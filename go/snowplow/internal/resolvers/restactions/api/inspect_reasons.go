@@ -1,6 +1,8 @@
 package api
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -15,7 +17,12 @@ import (
 // Each token is one cause of "this stage cannot be enumerated without
 // dispatching". They are documented for clients in
 // docs/restaction-rbac-endpoint-design.md (section 4) and on the GET /rbac
-// swagger comment (internal/handlers/rbac.go); keep the three in step.
+// swagger comment (internal/handlers/rbac.go); the canonical, machine-readable
+// list is api/rbac/unresolved-reasons.json, generated from UnresolvedReasons and
+// UnresolvedReasonInfo (go generate ./internal/resolvers/restactions/api) and
+// pinned to them by inspect_reasons_contract_test.go. Adding a token means: the
+// const, UnresolvedReasons, UnresolvedReasonInfo, the enums tag on
+// Unresolved.Reason, then go generate.
 const (
 	// ReasonStageDataInResourcesFrom: a userAccessFilter's resourcesFrom reads
 	// the output of an upstream stage, which does not exist before dispatch.
@@ -82,6 +89,73 @@ var UnresolvedReasons = []string{
 	ReasonUnknownDependency,
 	ReasonCyclicDependency,
 }
+
+// UnresolvedReasonMeaning is what a client is told about one token: a one-line
+// meaning and whether retrying the same request can succeed. Retryable is true
+// only when the cause is transient and independent of the RESTAction and of the
+// cluster's configuration (decided from each const's comment above): that is
+// discoveryFailed alone, which "says nothing about the stage". Every other
+// token is a property of the RESTAction (or of what the apiserver serves), so
+// the same request fails the same way until one of them changes.
+type UnresolvedReasonMeaning struct {
+	Meaning   string
+	Retryable bool
+}
+
+// UnresolvedReasonInfo has exactly one entry per UnresolvedReasons token
+// (inspect_reasons_contract_test.go fails on a missing or an extra one).
+var UnresolvedReasonInfo = map[string]UnresolvedReasonMeaning{
+	ReasonStageDataInResourcesFrom: {"A userAccessFilter's resourcesFrom reads the output of an upstream stage, which does not exist before dispatch.", false},
+	ReasonResourceNotServed:        {"The apiserver serves no such resource, group or version; the stage would 404 at /call.", false},
+	ReasonDiscoveryFailed:          {"The apiserver's discovery could not be read, so the resource could not be validated; says nothing about the stage.", true},
+	ReasonNoRequestPath:            {"The stage plans no request at all (an iterator that yields nothing, with nothing refused).", false},
+	ReasonUnrenderedTemplate:       {"A literal ${...} survived rendering, so the coordinate is not determinable.", false},
+	ReasonPathNotAsServed:          {"The rendered path is one the apiserver would read as a different path: no leading slash, an empty segment, or more than one ${...} embedded in one path.", false},
+	ReasonPathValueRefused:         {"A value spliced into the path could not be one segment or one query value, the path has a '.' or '..' segment, or an apiserver path carries a percent-escape.", false},
+	ReasonJQPathError:              {"The stage's path jq expression errored when rendered.", false},
+	ReasonJQPayloadError:           {"The stage's payload jq expression errored when rendered.", false},
+	ReasonJQHeaderError:            {"The stage's header jq expression errored when rendered.", false},
+	ReasonTemplatedResource:        {"The resource segment of the path is an expression, so what is read is undetermined.", false},
+	ReasonNoStaticResource:         {"The path template has no static (group, version, resource) to enumerate from.", false},
+	ReasonNotEnumerablePath:        {"The rendered path is not an in-cluster apiserver resource path (a residual template, upstream-dependent, or non-kube).", false},
+	ReasonUnknownDependency:        {"The stage's dependsOn names a stage the RESTAction does not declare; the RESTAction is invalid and the other stages are still enumerated.", false},
+	ReasonCyclicDependency:         {"The stage is on a dependsOn cycle, or depends on a stage that is.", false},
+}
+
+// unresolvedReasonsContractComment is the file's only prose: how a client uses it.
+const unresolvedReasonsContractComment = "Closed set of the reason tokens in the unresolved[] entries of the GET /rbac 422 body. " +
+	"Generated from UnresolvedReasons (go generate ./internal/resolvers/restactions/api); do not edit. " +
+	"The file carries no version field: pin it by snowplow tag (the file at that tag is the set that release can emit); " +
+	"a token added in a later release appears only at a later tag. " +
+	"retryable is true when the same request can succeed later with no change to the RESTAction."
+
+// UnresolvedReasonsContractJSON renders api/rbac/unresolved-reasons.json: the
+// generator writes it and the guard test compares the file to it byte for byte.
+func UnresolvedReasonsContractJSON() ([]byte, error) {
+	type entry struct {
+		Reason    string `json:"reason"`
+		Meaning   string `json:"meaning"`
+		Retryable bool   `json:"retryable"`
+	}
+	doc := struct {
+		Comment string  `json:"$comment"`
+		Reasons []entry `json:"reasons"`
+	}{Comment: unresolvedReasonsContractComment}
+	for _, r := range UnresolvedReasons {
+		m := UnresolvedReasonInfo[r]
+		doc.Reasons = append(doc.Reasons, entry{r, m.Meaning, m.Retryable})
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(doc); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+//go:generate go run gen_unresolved_reasons.go
 
 // unresolvedError is an enumeration failure that carries its token. It is what
 // the inspect helpers return, so the token is chosen where the cause is known and
