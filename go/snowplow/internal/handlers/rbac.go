@@ -79,7 +79,7 @@ var (
 // @Description Enumerates the (group, version, resource, namespace, verb) read-set a RESTAction would perform, without dispatching.
 // @Description 200: every stage was enumerated; body {restaction, readSet}.
 // @Description 422: at least one stage was not; same body plus "unresolved": [{stage, reason, message}], and readSet holds the rows of the stages that were enumerated. It is incomplete: do not grant from it as if whole.
-// @Description reason is a stable token, never parsed from message: stageDataInResourcesFrom, resourceNotServed, discoveryFailed, noRequestPath, unrenderedTemplate, pathNotAsServed, pathValueRefused, jqPathError, jqPayloadError, jqHeaderError, templatedResource, noStaticResource, notEnumerablePath, unknownDependency, cyclicDependency.
+// @Description reason is a stable token, never parsed from message (canonical list with meanings: api/rbac/unresolved-reasons.json, pinned by snowplow tag): stageDataInResourcesFrom, resourceNotServed, discoveryFailed, noRequestPath, unrenderedTemplate, pathNotAsServed, pathValueRefused, jqPathError, jqPayloadError, jqHeaderError, templatedResource, noStaticResource, notEnumerablePath, unknownDependency, cyclicDependency.
 // @ID rbac
 // @Param  apiRefName       query   string  true  "RESTAction name"
 // @Param  apiRefNamespace  query   string  true  "RESTAction namespace"
