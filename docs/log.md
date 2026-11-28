@@ -28,10 +28,13 @@ for every list edge, with the new closed `why=untracked_stage` on
 "Tracked" is defined by coverage: a call is tracked iff it recorded a dependency edge on a GVR
 whose informer is registered and the stage targets this cluster, whoever dialled it. A
 fall-through GET of a watched GVR is therefore tracked (its own edge still widens as
-`not_informer_served`). Every resolve under one L1 key (a widget's apiRefs, their RESTActions,
-nested resolves) shares one scope, installed where the key is established
-(`cache.WithL1KeyContext`): an untracked read anywhere under the key widens every edge of the key,
-committed or not, whichever resolve finishes first. See the file doc of
+`not_informer_served`). One decision per key: every resolve under an L1 key (a widget's apiRefs,
+their RESTActions, nested resolves) and every edge that reaches it by replay (a memo hit, a slice
+of the shared full-list cell) is collected in a scope installed where the key is established
+(`cache.WithL1KeyContext`). Until the key's terminal accepted Put every edge is pending, which reads
+as all; at the Put the scope decides them together, narrowing an edge only when nothing under the key
+read an untracked input. A replayed edge's producer state is an input to that decision, never copied
+through, and a key that never reaches a Put narrows nothing. See the file doc of
 `go/snowplow/internal/resolvers/restactions/api/narrow.go`.
 
 ## 2026-11-28 — the GET /rbac 422 reason tokens get a machine-readable contract

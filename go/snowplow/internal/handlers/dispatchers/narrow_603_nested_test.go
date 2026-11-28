@@ -24,6 +24,16 @@ import (
 	"k8s.io/client-go/rest"
 )
 
+// n603Put is the key's terminal accepted Put: a real gen-guarded store write,
+// the one point that decides every list edge of the key (cache.NarrowScope).
+func n603Put(t *testing.T, ctx context.Context, key string) {
+	t.Helper()
+	c := cache.ResolvedCache()
+	if !c.PutResolvedIfGen(ctx, fixtureStoreVerdict, key, &cache.ResolvedEntry{RawJSON: []byte(`{}`)}, c.CaptureGen(key)) {
+		t.Fatalf("setup: the Put of %s was not accepted", key)
+	}
+}
+
 const n603Path = "/apis/templates.krateo.io/v1/namespaces/%s/restactions"
 
 func n603Inner(ns, name string) *unstructured.Unstructured {
@@ -88,6 +98,10 @@ func n603Run(t *testing.T, key string, order string) string {
 		t.Fatalf("setup: the nested stage produced nothing: %v", dict)
 	}
 	dk := cache.DepKey{GVR: nestedCallInnerGVR, Namespace: ns, Name: "*"}
+	if got := cache.ListInterestStateForTest(key, dk); strings.HasPrefix(got, "narrowed:") {
+		t.Fatalf("an edge was narrowed BEFORE the key's Put: %q", got)
+	}
+	n603Put(t, ctx, key)
 	return cache.ListInterestStateForTest(key, dk)
 }
 

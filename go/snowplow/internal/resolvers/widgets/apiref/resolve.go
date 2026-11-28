@@ -483,7 +483,7 @@ func Resolve(ctx context.Context, opts ResolveOptions) (map[string]any, error) {
 		// #765 B (C2): snapshot the producer's per-edge interest states HERE —
 		// after the producing restactions.Resolve returned, so its commit (deferred
 		// inside Resolve) has settled every edge it recorded.
-		states := cache.Deps().EdgeNarrowStates(l1Key, deps)
+		states := cache.Deps().EdgeNarrowStatesCtx(ctx, l1Key, deps)
 		if encoded == nil {
 			b, err := json.Marshal(out)
 			if err != nil {

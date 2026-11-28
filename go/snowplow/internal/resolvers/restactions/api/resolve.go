@@ -2498,10 +2498,9 @@ func ResolveWithFailure(ctx context.Context, opts ResolveOptions) (map[string]an
 	// per-stage mutable primitives stay loop-local (see the resolveRun
 	// concurrency note).
 	r := newResolveRun(ctx, opts, log, user)
-	// #603 PR-2 SHADOW — settle the interest of every list edge this resolve
-	// recorded, on every return below (narrow.go).
+	// #603 SHADOW — this resolve registers with its L1 key's scope, which decides
+	// its list edges at the key's terminal Put (narrow.go).
 	r.narrow = newNarrowRun(r)
-	defer r.commitNarrow()
 	r.outcomes = claimStageOutcomes(ctx)
 	r.outcomes.register(names)
 	// Each api stage runs through runStage in topological order. runStage

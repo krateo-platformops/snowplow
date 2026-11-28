@@ -433,7 +433,13 @@ func (d *DepTracker) replayListEdge(ctx context.Context, dst string, dk DepKey, 
 	if Inert(ctx) {
 		return
 	}
-	d.commitReads(dst, dk, st.li.reads)
+	// The producer's read set is an INPUT to dst's decision, not a decision: it
+	// narrows the edge at dst's terminal Put, and only if nothing under dst's
+	// key read an untracked input (narrow_scope.go). A ctx with no scope for dst
+	// leaves the edge pending, which reads as all.
+	if sc := NarrowScopeFromContext(ctx, dst); sc != nil {
+		sc.addReplay(dk, st.li)
+	}
 }
 
 func (n *listNarrow) noteReplay(reason uint8, site string) {

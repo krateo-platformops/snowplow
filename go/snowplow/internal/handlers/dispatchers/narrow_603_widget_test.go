@@ -66,7 +66,12 @@ func n603Widget(t *testing.T, key string, order ...string) string {
 			t.Fatalf("setup: apiref.Resolve(%s): %v", name, err)
 		}
 	}
-	return cache.ListInterestStateForTest(key, cache.DepKey{GVR: nestedCallInnerGVR, Namespace: ns, Name: "*"})
+	dk := cache.DepKey{GVR: nestedCallInnerGVR, Namespace: ns, Name: "*"}
+	if got := cache.ListInterestStateForTest(key, dk); strings.HasPrefix(got, "narrowed:") {
+		t.Fatalf("an edge was narrowed BEFORE the key's Put: %q", got)
+	}
+	n603Put(t, ctx, key)
+	return cache.ListInterestStateForTest(key, dk)
 }
 
 func TestNarrow603_Widget_AnUntrackedRESTActionOfTheKeyWidensTheCleanOnesEdge(t *testing.T) {

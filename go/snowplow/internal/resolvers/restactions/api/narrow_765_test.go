@@ -41,6 +41,7 @@ func resolve765(t *testing.T, key string, specFilter *string, stages ...*templat
 		RC: &rest.Config{}, Items: stages, SpecFilter: specFilter,
 		RESTActionNamespace: "default", RESTActionName: "c765",
 	})
+	cache.NarrowScopeFromContext(ctx, key).Commit() // the key's terminal Put
 	if _, ok := dict["w"]; !ok {
 		t.Fatalf("setup: stage w produced nothing: %v", dict)
 	}

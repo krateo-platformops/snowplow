@@ -1,8 +1,9 @@
 // narrow.go — #603 PR-2 / #765 option B SHADOW, the record side.
 //
 // A RESTAction resolve records a LIST edge per inner GET (edge-3, resolve.go).
-// This file decides, once the resolve is done, what that edge's interest is:
-// the item fields the resolved cell can observe (cache/deps_list_interest.go).
+// This file decides what that edge's interest is: the item fields the resolved
+// cell can observe (cache/deps_list_interest.go). The run only DECIDES
+// (NarrowDecide); the key's scope applies the decisions at its terminal Put.
 //
 // The edge is narrowed (CommitListInterest; a union with any read set it
 // already had) only when ALL of these hold:
@@ -40,17 +41,20 @@
 //	    requester-credential CR fetch), which is not "read something no mark
 //	    covers".
 //
-//	    ONE SCOPE PER L1 KEY, whatever resolves under it. A cell's output is a
-//	    function of every resolve under its key: a widget's several apiRefs,
-//	    each apiRef's RESTAction, a RESTAction nested in a stage. They share a
-//	    cache.NarrowScope, installed where the key is established
-//	    (cache.WithL1KeyContext), so no resolver kind can miss it. An untracked
-//	    read anywhere under the key marks the scope; the mark is monotone, so it
-//	    needs no "finish" hook: it widens every edge the registered runs have
-//	    recorded, committed or not, and a run that commits later reads the mark
-//	    and widens its own. An untracked read before, after or beside another
-//	    resolve of the key therefore widens that resolve's edges too, in either
-//	    order.
+//	    ONE SCOPE PER L1 KEY, ONE COMMIT PER KEY. A cell's output is a function
+//	    of every resolve under its key (a widget's several apiRefs, each
+//	    apiRef's RESTAction, a RESTAction nested in a stage) and of every edge
+//	    that reaches the key by replay (a memo hit, a slice of the shared
+//	    full-list cell). They share a cache.NarrowScope, installed where the key
+//	    is established (cache.WithL1KeyContext), so no resolver kind can miss
+//	    it. The scope COLLECTS the runs, the replayed edges (the producer's state
+//	    is an input to the decision, never copied through) and the untracked
+//	    fact. Until the key's terminal accepted Put every edge is pending, which
+//	    reads as all: nothing is narrowed before the key's computation is
+//	    complete. At the Put the scope decides all of them together, so an
+//	    untracked read before, after or beside any other resolve of the key
+//	    widens that resolve's edges in either order. A key that never reaches an
+//	    accepted Put (an error, a declined or cancelled Put) narrows nothing.
 //	(b) every call of that stage on that edge was served from the informer
 //	    (the "informer" dispatch) or from the informer-filled content cell
 //	    ("apistage-content"). An apiserver fall-through may hold a state the
@@ -132,7 +136,7 @@ func newNarrowRun(r *resolveRun) *narrowRun {
 	if n.scope == nil {
 		n.scope = cache.NewNarrowScope(l1Key)
 	}
-	n.scope.Register(n.widenAll)
+	n.scope.Register(n)
 	return n
 }
 
@@ -201,57 +205,23 @@ func (r *resolveRun) noteCoverage(gvr schema.GroupVersionResource, covered bool)
 	n.mu.Unlock()
 }
 
-// widenAll widens every edge this run recorded: the scope became untracked.
-func (n *narrowRun) widenAll() {
-	if cache.Inert(n.run.ctx) { // #443 — a dry-run resolve changes no shared state
-		return
-	}
-	n.mu.Lock()
-	dks := make([]cache.DepKey, 0, len(n.edges))
-	for k := range n.edges {
-		dks = append(dks, k.dk)
-	}
-	n.mu.Unlock()
-	for _, dk := range dks {
-		cache.Deps().WidenListInterest(n.l1Key, dk, cache.CommitWhyUntrackedStage)
-	}
-}
-
-// checkRegistry marks the scope untracked when a GVR this run read an edge on
-// has no informer: no event of it will ever produce a mark.
-func (n *narrowRun) checkRegistry() {
+// NarrowRegistryMissing implements cache.NarrowRunner: a GVR this run read an
+// edge on has no informer, so no event of it will ever produce a mark.
+func (n *narrowRun) NarrowRegistryMissing() bool {
 	rw := cache.Global()
 	n.mu.Lock()
-	missing := false
+	defer n.mu.Unlock()
 	for gvr := range n.covered {
 		if !rw.IsRegistered(gvr) {
-			missing = true
-			break
+			return true
 		}
 	}
-	n.mu.Unlock()
-	if missing {
-		n.scope.MarkUntracked()
-	}
+	return false
 }
 
-// commitNarrow settles every edge this resolve recorded (see the file doc). It
-// runs when THIS resolve finishes; a resolve of the same key that finishes
-// earlier or later is reconciled through the scope (cache.NarrowScope), so the
-// order does not matter.
-func (r *resolveRun) commitNarrow() {
-	n := r.narrow
-	// #443 — an inert (dry-run) resolve records no edge (newNarrowRun already
-	// returns nil for it); checked here too, where the side effects are.
-	if n == nil || cache.Inert(r.ctx) {
-		return
-	}
-	n.checkRegistry()
-	n.commitNarrow(n.scope.Untracked())
-}
-
-// commitNarrow settles this run's edges.
-func (n *narrowRun) commitNarrow(untracked bool) {
+// NarrowDecide implements cache.NarrowRunner: this run's verdict for each of its
+// list edges. Pure; the scope applies it at the key's terminal Put.
+func (n *narrowRun) NarrowDecide(untracked bool) []cache.NarrowDecision {
 	r := n.run
 	n.mu.Lock()
 	edges := make(map[narrowEdgeKey]narrowEdgeStat, len(n.edges))
@@ -260,22 +230,25 @@ func (n *narrowRun) commitNarrow(untracked bool) {
 	}
 	n.mu.Unlock()
 	if len(edges) == 0 {
-		return
+		return nil
 	}
-	deps := cache.Deps()
 	dirty := n.dirty.Load()
+	out := make([]cache.NarrowDecision, 0, len(edges))
+	widen := func(dk cache.DepKey, why string) {
+		out = append(out, cache.NarrowDecision{DK: dk, Why: why})
+	}
 	var ra *jqinterest.RESTAction
 	for k, st := range edges {
 		if dirty {
-			deps.WidenListInterest(n.l1Key, k.dk, cache.CommitWhyStageError)
+			widen(k.dk, cache.CommitWhyStageError)
 			continue
 		}
 		if untracked {
-			deps.WidenListInterest(n.l1Key, k.dk, cache.CommitWhyUntrackedStage)
+			widen(k.dk, cache.CommitWhyUntrackedStage)
 			continue
 		}
 		if st.recorded == 0 || st.served != st.recorded {
-			deps.WidenListInterest(n.l1Key, k.dk, cache.CommitWhyNotInformer)
+			widen(k.dk, cache.CommitWhyNotInformer)
 			continue
 		}
 		if ra == nil {
@@ -284,13 +257,14 @@ func (n *narrowRun) commitNarrow(untracked bool) {
 		in := analyzeNarrow(ra, k.stage)
 		switch {
 		case in.All:
-			deps.WidenListInterest(n.l1Key, k.dk, cache.CommitWhyOfAnalysis(in.Why))
+			widen(k.dk, cache.CommitWhyOfAnalysis(in.Why))
 		case in.ReadsEverything():
-			deps.WidenListInterest(n.l1Key, k.dk, cache.CommitWhyReadsWholeItem)
+			widen(k.dk, cache.CommitWhyReadsWholeItem)
 		default:
-			deps.CommitListInterest(n.l1Key, k.dk, in.Reads)
+			out = append(out, cache.NarrowDecision{DK: k.dk, Narrow: true, Reads: in.Reads})
 		}
 	}
+	return out
 }
 
 // narrowChainRA maps the RESTAction spec onto the analyzer's chain model.

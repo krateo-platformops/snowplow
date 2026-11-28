@@ -1580,6 +1580,9 @@ func (d *DepTracker) remarkIfDepsMovedFrom(ctx context.Context, l1Key string, bo
 	if d == nil || l1Key == "" {
 		return
 	}
+	// #603 — the key's terminal ACCEPTED Put: the one point where every list edge
+	// recorded or replayed under it is decided together (narrow_scope.go).
+	NarrowScopeFromContext(ctx, l1Key).commit(d)
 	s := depGenSinkFromContext(ctx)
 	if s == nil {
 		d.unguardedPutTotal.Add(1)

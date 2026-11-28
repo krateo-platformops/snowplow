@@ -57,6 +57,7 @@ func resolve603(t *testing.T, ctx context.Context, key, serverURL string, stages
 		RC: &rest.Config{}, Items: stages,
 		RESTActionNamespace: "default", RESTActionName: "c603",
 	})
+	cache.NarrowScopeFromContext(ctx, key).Commit() // the key's terminal Put
 	if _, ok := dict["w"]; !ok {
 		t.Fatalf("setup: stage w produced nothing: %v", dict)
 	}
@@ -145,6 +146,7 @@ func TestNarrow603_U7_AnUncoveredLaterIteratorItemWidens(t *testing.T) {
 			}},
 			RESTActionNamespace: "default", RESTActionName: "c603",
 		})
+		cache.NarrowScopeFromContext(ctx, key).Commit() // the key's terminal Put
 		if _, bad := d["error"]; bad {
 			t.Fatalf("setup: an iterator item failed: %v", d["error"])
 		}
