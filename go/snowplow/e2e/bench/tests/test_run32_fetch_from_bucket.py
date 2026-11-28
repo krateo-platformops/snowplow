@@ -95,6 +95,29 @@ def test_the_single_launcher_copies_its_evidence_directory_at_its_final_stage(si
     assert "MANIFEST.json" in m["files"]
 
 
+def test_the_single_launcher_copies_the_arms_own_evidence_directory_too(singlebed, tmp_path_factory, monkeypatch):  # noqa: F811
+    """Run 32's layout: the arm (run606.sh) publishes its own evidence directory (972 MB there, the big one), the launcher
+    publishes the launch's. Both reach the bucket, verified, so the VM holds nothing unique (the stand-in run here
+    publishes none, so the test publishes the arm's as run606.sh does, before the launcher's final stage)."""
+    repo, fake, env, tmp = singlebed
+    _verdict(fake, "PASS")
+    src = tmp_path_factory.mktemp("armsrc")
+    (src / "k6").mkdir()
+    (src / "k6" / "k6.json.gz").write_bytes(b"k" * 5000)
+    (src / "verdict.json").write_text("{}")
+    evidence.publish(src, evidence.evidence_dir(NA), "arm", "final")
+    p = _single(repo, env)
+    assert p.returncode == 0, p.stderr[-3000:]
+    log = (tmp / "single" / "single.log").read_text()
+    launch = _launch_id(tmp)
+    root = fake / "gcs" / BUCKET / "runs" / launch / "evidence"
+    for name in (NA, f"single-{NA}"):
+        m = json.loads((root / f"{name}.durable-manifest.json").read_text())
+        assert "MANIFEST.json" in m["files"], name
+    assert "k6/k6.json.gz" in json.loads((root / f"{NA}.durable-manifest.json").read_text())["files"]
+    assert f"evidence (run A): durable copy verified: gs://{BUCKET}/runs/{launch}/evidence/{NA}/" in log, log[-2500:]
+
+
 def test_evidence_that_did_not_reach_the_bucket_is_exit_5_whatever_the_verdict(singlebed):  # noqa: F811
     """the run directory has no MANIFEST.json, the evidence directories do: a listing short of it fails only the
     evidence copies (mutation: not counting their failure turns this RED)"""
