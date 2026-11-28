@@ -234,7 +234,8 @@ func (w *depWatch) mergeMask(k depEventKey, m *eventMask) {
 	} else {
 		cp := *m
 		cp.changed = nil
-		cp.merge(&eventMask{gen: m.gen, changed: m.changed})
+		cp.paths = changedPaths{} // never alias the submitter's slice
+		cp.merge(&eventMask{gen: m.gen, changed: m.changed, paths: m.paths})
 		w.masks[k] = &cp
 	}
 	w.maskMu.Unlock()

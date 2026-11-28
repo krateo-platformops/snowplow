@@ -31,8 +31,11 @@
 // spurious avoid-only.
 //
 // RESIDUAL NON-DETERMINISM (the #612 caveat) reads as changed. That can only
-// fail the gate, never pass it falsely. A changed verdict logs the key hash and
-// the two sha256 digests and sizes, never a body (debug-surface rule).
+// fail the gate, never pass it falsely. A changed verdict logs the key hash, the
+// two sha256 digests and sizes, and the case's detail (cell class and
+// RESTAction/widget ref, the avoided edges, the trigger GVRs with the field
+// PATHS that differed, the first differing path of the body): paths, never a
+// value or a body (debug-surface rule). See deps_list_interest_audit_detail.go.
 package cache
 
 import (
@@ -43,6 +46,8 @@ import (
 	"log/slog"
 	"sync"
 	"sync/atomic"
+
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 // Audit verdicts (closed enum, OTLP attribute).
@@ -73,11 +78,17 @@ type narrowAuditCell struct {
 	token   int
 	avoided bool
 	tainted bool
+	// detail is what the cell's avoided marks reported (class, edges, trigger
+	// GVR + changed paths) since the last take. Bounded (see
+	// deps_list_interest_audit_detail.go); never a value.
+	detail *narrowAuditDetail
 }
 
-// narrowAuditSnap is a key's pair, taken at dequeue.
+// narrowAuditSnap is a key's pair, taken at dequeue, with the detail the
+// avoided marks carried.
 type narrowAuditSnap struct {
 	avoided, tainted bool
+	detail           *narrowAuditDetail
 }
 
 func (s narrowAuditSnap) avoidOnly() bool { return s.avoided && !s.tainted }
@@ -87,11 +98,22 @@ func (a *narrowAudit) cell(key string) *narrowAuditCell {
 	return c.(*narrowAuditCell)
 }
 
-// tokenBegin / tokenEnd bracket the enqueue of a would-avoid mark.
-func (a *narrowAudit) tokenBegin(key string) {
+// tokenBegin / tokenEnd bracket the enqueue of a would-avoid mark. note is the
+// mark's detail; it is merged into the cell here, before the enqueue, so it
+// rides the same one-shot token as the avoid flag. A token that is never
+// consumed (the enqueue deduplicated) leaves its detail behind: the next
+// take reports it only if the cell is avoid-only, and every path in it did
+// mark this cell, so it can only over-describe, never miss a trigger.
+func (a *narrowAudit) tokenBegin(key string, note *narrowAuditNote) {
 	c := a.cell(key)
 	c.mu.Lock()
 	c.token++
+	if note != nil {
+		if c.detail == nil {
+			c.detail = &narrowAuditDetail{}
+		}
+		c.detail.addNote(note)
+	}
 	c.mu.Unlock()
 }
 
@@ -127,8 +149,8 @@ func (a *narrowAudit) take(key string) narrowAuditSnap {
 	}
 	c := v.(*narrowAuditCell)
 	c.mu.Lock()
-	s := narrowAuditSnap{avoided: c.avoided, tainted: c.tainted}
-	c.avoided, c.tainted = false, false
+	s := narrowAuditSnap{avoided: c.avoided, tainted: c.tainted, detail: c.detail}
+	c.avoided, c.tainted, c.detail = false, false, nil
 	c.mu.Unlock()
 	// The cell is NOT deleted here: an enqueue racing this take must land on
 	// the same cell, never on a deleted one (a lost taint). Cells leave with
@@ -145,6 +167,13 @@ func (a *narrowAudit) restore(key string, s narrowAuditSnap) {
 	c.mu.Lock()
 	c.avoided = c.avoided || s.avoided
 	c.tainted = c.tainted || s.tainted
+	if s.detail != nil {
+		if c.detail == nil {
+			c.detail = s.detail
+		} else {
+			c.detail.mergeFrom(s.detail)
+		}
+	}
 	c.mu.Unlock()
 }
 
@@ -158,9 +187,9 @@ func (a *narrowAudit) forget(key string) { a.cells.Delete(key) }
 
 // narrowAuditTokenBegin / narrowAuditTokenEnd bracket the enqueue of a
 // would-avoid mark (OnObjectEvent).
-func narrowAuditTokenBegin(key string) {
+func narrowAuditTokenBegin(key string, note *narrowAuditNote) {
 	if r := refresherPeek(); r != nil {
-		r.narrowAudit.tokenBegin(key)
+		r.narrowAudit.tokenBegin(key, note)
 	}
 }
 
@@ -266,9 +295,23 @@ func NoteNarrowAuditWrite(ctx context.Context, key string, prior *ResolvedEntry,
 		a.changed.Add(1)
 		ps := sha256.Sum256(priorRaw)
 		ns := sha256.Sum256(encoded)
+		// #603 audit detail — computed ONLY here, on the changed branch: the
+		// identical branch above stays a byte compare. PATHS ONLY.
+		d := t.snap.detail
+		if d == nil {
+			d = &narrowAuditDetail{}
+		}
+		class, cellRes, cellRef := auditCellIdentity(prior, d)
 		slog.WarnContext(ctx, "deps.list_narrow.would_change",
 			slog.String("subsystem", "cache"),
 			slog.String("key_hash", key),
+			slog.String("cell_class", class),
+			slog.String("cell_resource", cellRes),
+			slog.String("cell_ref", cellRef),
+			slog.Any("avoided_edges", d.edgesOut()),
+			slog.Any("triggers", d.triggersOut()),
+			slog.Bool("detail_truncated", d.truncated),
+			slog.String("first_diff_path", FirstDiffPath(priorRaw, encoded)),
 			slog.String("prior_sha256", hex.EncodeToString(ps[:])),
 			slog.String("rebuilt_sha256", hex.EncodeToString(ns[:])),
 			slog.Int("prior_bytes", len(priorRaw)),
@@ -278,6 +321,26 @@ func NoteNarrowAuditWrite(ctx context.Context, key string, prior *ResolvedEntry,
 				"Nothing was skipped; the enforcement gate requires zero of these."),
 		)
 	}
+}
+
+// auditCellIdentity names the cell of a would_change case: its entry class, the
+// dispatched CR's resource, and that CR's namespace/name (a RESTAction or a
+// widget; never the key's identity components). The class prefers the entry's
+// own, falling back to the one learned on the dep edge.
+func auditCellIdentity(prior *ResolvedEntry, d *narrowAuditDetail) (class, resource, ref string) {
+	class = d.class
+	if prior != nil && prior.Inputs != nil {
+		in := prior.Inputs
+		if in.CacheEntryClass != "" {
+			class = in.CacheEntryClass
+		}
+		resource = schema.GroupVersionResource{Group: in.Group, Version: in.Version, Resource: in.Resource}.String()
+		ref = in.Namespace + "/" + in.Name
+	}
+	if class == "" {
+		class = dmEntryClassUnknown
+	}
+	return class, resource, ref
 }
 
 // WithNarrowAuditAvoidOnlyForTest installs on ctx the dequeue token of an
