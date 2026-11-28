@@ -116,7 +116,7 @@ type Resource struct {
 // parsed (#1619).
 type Unresolved struct {
 	Stage   string `json:"stage"`
-	Reason  string `json:"reason"`
+	Reason  string `json:"reason" enums:"stageDataInResourcesFrom,resourceNotServed,discoveryFailed,noRequestPath,unrenderedTemplate,pathNotAsServed,pathValueRefused,jqPathError,jqPayloadError,jqHeaderError,templatedResource,noStaticResource,notEnumerablePath,unknownDependency,cyclicDependency"`
 	Message string `json:"message"`
 }
 
