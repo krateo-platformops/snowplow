@@ -508,6 +508,10 @@ func triggerCRDDiscovery(obj interface{}, kind crdLifecycleKind) {
 		return
 	}
 
+	// #603 audit detail: the declared property names of this CRD's served
+	// versions (paths in the would_change line name only declared keys).
+	registerCRDPathSchemas(u.Object)
+
 	// Add to navigation-discovered set FIRST so the watcher's
 	// removable-discriminator (watcher.go:749/:1064) sees the group as
 	// nav-discovered when EnsureResourceType spawns the GVR informer — both
@@ -920,6 +924,7 @@ func triggerCRDDelete(obj interface{}) {
 	// / RESTMapper without the recreated GVR.
 	c.dropCRDFingerprints(u.GetName())
 	c.forgetServedVersions(u) // #807
+	forgetCRDPathSchemas(u.Object)
 
 	group, _, _ := unstructured.NestedString(u.Object, "spec", "group")
 	plural, _, _ := unstructured.NestedString(u.Object, "spec", "names", "plural")
