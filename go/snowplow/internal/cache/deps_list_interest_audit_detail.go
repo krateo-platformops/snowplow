@@ -377,7 +377,7 @@ func firstDiff(p string, sc *pathSchema, a, b interface{}) (string, bool) {
 }
 
 func sortedUnionKeys(a, b map[string]interface{}) []string {
-	keys := make([]string, 0, len(a)+len(b))
+	keys := make([]string, 0, len(a)) // append grows for b: no len(a)+len(b) size sum (CodeQL overflow)
 	for k := range a {
 		keys = append(keys, k)
 	}
