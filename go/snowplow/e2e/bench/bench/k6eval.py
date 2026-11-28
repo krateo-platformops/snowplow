@@ -960,32 +960,69 @@ def warm_final_check(o: dict | None) -> dict | None:
     FAIL when (1) every warm load is recorded as 0 ms, or (2) a warm load that made requests reports a time
     before its last request answered (call_timing: from_load_ms + response_end, by load_id; WARM_FINAL_SLACK_MS).
     A live update's re-fetch (call_timing `live`) is not the load's own and is not compared: it does not extend a load.
+
+    WHOSE CALL IS IT (run 32, load 4:814: 137.7 ms, two own-looking /calls at ~1.23 s). browser.js drains the calls
+    since the last drain and tagged them all `during=load` with the load's id, the load having been read first.
+    Two rules, by what the data carries; each is reported (never judged) as a count of calls it set aside:
+      - the load carries `read_ms` (load_final: the instant the page was read for it, ms from the click; a bench
+        from this fix on, which itself books a call that started after it as during=between): a `during=load` call
+        whose from_load_ms exceeds read_ms was attributed after its load was read. The measure and this check
+        disagree then, so it is a validity failure (`attributed_after_read`), not a call set aside.
+      - no `read_ms` (run 32 and earlier): an own (non-live) call whose from_load_ms is GREATER than the load's recorded
+        ms is not the load's. Provable from the stored data: an own call that started after the load's end and
+        before it settled would have been pending (settle waits for no own request pending, QUIET_MS after the last
+        answer) or would have moved the end to its own answer, so the load's ms would be at least its start. It is
+        set aside (`set_aside_started_after_end`), not compared. RESIDUAL: a call that started between the last
+        settled poll and the read (at most one 50 ms poll plus a frame) was neither pending at the poll nor yet
+        part of the end, yet is the same shape as one started a second later: that data cannot separate them, so
+        such a call is set aside too, and this rule cannot see a late own request there.
     None when the stream holds no warm load: the k6 path's `warm_nav_p95_ms` fails that ("no data"); the
     `driver.warm_navs` check is the non-k6 path's."""
     if o is None:
         return None
     from bench import calltiming
     warm = {}
+    read: dict[str, float] = {}
     for v, t, md, _ in calltiming._aligned(o, "browser_page_load_ms"):
         lid = md.get("load_id")
         if t.get("visit") == "warm" and t.get("timeout") != "yes" and lid and calltiming._num(v) is not None:
             warm[str(lid)] = float(v)
+            raw = md.get("load_final")
+            try:
+                rd = calltiming._num(json.loads(raw).get("read_ms")) if isinstance(raw, str) else None
+            except (ValueError, AttributeError, TypeError):
+                rd = None
+            if rd is not None:
+                read[str(lid)] = float(rd)
     if not warm:
         return None
     last: dict[str, float] = {}
+    after_read: list[tuple] = []
+    set_aside = 0
     for _, t, md, _ in calltiming._aligned(o, "browser_call_ms"):
         m = calltiming.timing_of(md)
         if t.get("during") != "load" or m is None or str(m.get("load_id")) not in warm or m.get("live"):
             continue
+        lid = str(m["load_id"])
         a, b = calltiming._num(m.get("from_load_ms")), calltiming._num(m.get("response_end"))
-        if a is not None and b is not None:
-            last[str(m["load_id"])] = max(last.get(str(m["load_id"]), 0.0), a + b)
+        if a is None or b is None:
+            continue
+        if lid in read:
+            if a > read[lid]:
+                after_read.append((lid, round(read[lid], 1), round(a, 1)))
+                continue
+        elif a > warm[lid]:
+            set_aside += 1
+            continue
+        last[lid] = max(last.get(lid, 0.0), a + b)
     early = sorted((lid, round(warm[lid], 1), round(e, 1)) for lid, e in last.items()
                    if warm[lid] + WARM_FINAL_SLACK_MS < e)
     all_zero = all(w == 0 for w in warm.values())
-    ok = not all_zero and not early
+    ok = not all_zero and not early and not after_read
     value = {"warm_loads": len(warm), "warm_loads_with_requests": len(last),
-             "warm_loads_at_0_ms": sum(1 for w in warm.values() if w == 0), "ended_before_last_request": len(early)}
+             "warm_loads_at_0_ms": sum(1 for w in warm.values() if w == 0), "ended_before_last_request": len(early),
+             "warm_loads_with_read_ms": len(read), "attributed_after_read": len(after_read),
+             "set_aside_started_after_end": set_aside}
     why = []
     if all_zero:
         why.append(f"all {len(warm)} warm loads are recorded as 0 ms: the instrument did not see their end "
@@ -993,8 +1030,12 @@ def warm_final_check(o: dict | None) -> dict | None:
     if early:
         why.append(f"{len(early)} warm load(s) report a time before their last own request answered "
                    f"(load_id, ms, last request end ms): {early[:3]}")
+    if after_read:
+        why.append(f"{len(after_read)} call(s) attributed to a load after it was read (a call attributed after the "
+                   f"load was read; load_id, read ms, call start ms): {after_read[:3]}")
     return {"check": "browser.warm_loads_final", "value": value,
-            "bar": "not all warm loads 0 ms; none ends before its last own request answered",
+            "bar": "not all warm loads 0 ms; none ends before its last own request answered; no call attributed "
+                   "after its load was read",
             "result": "PASS" if ok else "FAIL", **({} if ok else {"why": "; ".join(why)})}
 
 
