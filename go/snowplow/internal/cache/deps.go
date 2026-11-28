@@ -2111,7 +2111,11 @@ func (d *DepTracker) onObjectEventMasked(gvr schema.GroupVersionResource, namesp
 	// #603 PR-2 SHADOW — the would-avoid list_dep marks (their enqueue carries
 	// the audit token). Classification only: toMark is built exactly as before.
 	shadow := listNarrowShadowOn()
-	var wouldAvoid map[string]struct{}
+	type avoidInfo struct {
+		edgeBits uint8
+		class    uint32
+	}
+	var wouldAvoid map[string]avoidInfo
 	classCounts := map[string]int{} // #239: self / list_dep / exact_dep of the marked keys
 	// #479 1b / #603 PR-0: entry class of the marked keys, read off the edge.
 	var entryClasses dmEntryClassCounts
@@ -2161,13 +2165,13 @@ func (d *DepTracker) onObjectEventMasked(gvr schema.GroupVersionResource, namesp
 		classCounts[dirtyMarkClassFor(m.listOnly, isSelf)]++
 		entryClasses[m.ds.entryClassIdx()]++
 		if shadow && m.listOnly {
-			r := narrowDecide(m.ds, gvr, namespace, state, mask)
+			r, edgeBits := narrowDecideEdges(m.ds, gvr, namespace, state, mask)
 			d.narrow.decisions[r].Add(1)
 			if r.avoided() {
 				if wouldAvoid == nil {
-					wouldAvoid = map[string]struct{}{}
+					wouldAvoid = map[string]avoidInfo{}
 				}
-				wouldAvoid[l1Key] = struct{}{}
+				wouldAvoid[l1Key] = avoidInfo{edgeBits: edgeBits, class: m.ds.entryClassIdx()}
 			}
 		}
 	}
@@ -2185,10 +2189,24 @@ func (d *DepTracker) onObjectEventMasked(gvr schema.GroupVersionResource, namesp
 	}
 	for _, l1Key := range toMark {
 		if enqueue != nil {
-			if _, avoid := wouldAvoid[l1Key]; avoid {
+			if av, avoid := wouldAvoid[l1Key]; avoid {
 				// #603 PR-2 — the would-avoid mark's enqueue consumes a one-shot
-				// audit token; it is still enqueued exactly like any other.
-				narrowAuditTokenBegin(l1Key)
+				// audit token; it is still enqueued exactly like any other. The
+				// token carries the mark's detail (class, avoided edges, trigger
+				// GVR + changed paths) to the dequeue and the terminal Put.
+				note := narrowAuditNote{class: dmEntryClassLabels[av.class], gvr: gvr}
+				if av.edgeBits&1 != 0 {
+					note.edges[note.nedge] = auditEdge{gvr: gvr, ns: namespace}
+					note.nedge++
+				}
+				if av.edgeBits&2 != 0 {
+					note.edges[note.nedge] = auditEdge{gvr: gvr, ns: ""}
+					note.nedge++
+				}
+				if mask != nil {
+					note.paths = mask.paths
+				}
+				narrowAuditTokenBegin(l1Key, &note)
 				enqueue(l1Key, gvr)
 				narrowAuditTokenEnd(l1Key)
 				continue

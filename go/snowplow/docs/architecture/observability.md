@@ -346,6 +346,40 @@ A RESTAction resolve whose stages failed is answered **HTTP 200**: the failure i
 
 **No identity.** The parser drops the header's stage names: no stage, RESTAction or target name, user, message or body reaches the span. Distinct from #1265's `snowplow.serve.*`.
 
+### RESTAction resolve and stage spans
+Defined in `internal/resolvers/restactions/api/stage_trace.go`; started in `api.ResolveWithFailure` (the one function every resolve path goes through) and in the stage loop. Gated by `tracing.Active()` (set by `tracing.Setup` when the trace pipeline is on): with tracing off the cost is one atomic load and no allocation (`BenchmarkStageTraceOff`: 0 allocs/op; the paired `BenchmarkResolveThreeStages` is 710 allocs/op before and after).
+
+| Span | One per | Parent | Attributes |
+|---|---|---|---|
+| `restaction.resolve` | RESTAction resolve | the request's Server span on a customer `/call`; a background resolve is traced only inside an existing recording trace | `snowplow.restaction.source` (`customer` \| `refresher` \| `prewarm` \| `background` \| `unknown`), `.namespace`, `.name`, `.stage_count`, `.outcome` (`ok` \| `failed`) |
+| `restaction.stage` | stage the loop reached, in order (stages run one after another) | the resolve span | `snowplow.restaction.namespace`, `.name`, `snowplow.restaction.stage` (the stage's name), `.stage.target` (`in_cluster` \| `external`), `.stage.shape` (`single` \| `iterator`), `.stage.items` (calls planned), `.stage.outcome` (`ok` \| `item_errors` \| `failed` \| `not_executed`), `.stage.budget_cause` (`not_sent` \| `exhausted_connect` \| `exhausted_answer`, only when the page budget cut an exchange of the stage) |
+
+**Background resolves are traced only inside an existing trace.** A refresher or prewarm resolve emits these spans only when its context already carries a recording span; with none it emits nothing. Under `parentbased_always_on` each background resolve would otherwise be a new 100%-sampled root: about 150 spans/s against about 0.01/s today, sharing the 2048-span export queue with the customer Server spans the SLIs count. Background cost has its own counters; these spans measure the stage time a customer sees. The rule is a property of the context (is there a recording parent), so no background path can opt in by forgetting a marker. `source` is positive: `customer` is set by the /call dispatchers (`api.WithCustomerResolve`), and an unmarked resolve reads `unknown`. `budget_cause` is read from the stage's item errors, which a stage with `continueOnError` does not keep, so it appears on stages without it.
+
+A stage's dial and client spans (`HTTP GET`, `HTTP POST`) are children of its stage span, so a trace shows the stage tree. `failed` is a truncating exit; `item_errors` a stage that ran and recorded a failure (the resolve went on); `not_executed` a stage snowplow did not run (a write behind a failed stage, a refused write, a dry run). Status stays Unset, as for #1264. **No identity:** namespace, name and stage are author config; a span never carries a username, group, token, CN, Secret name, URL, query value or response content. The key set is closed (`TestF8_AttributeHygiene` in `internal/metrics`, `TestStageTrace_AttributesAreAClosedSet`).
+
+Per-stage p50/p95/max for one RESTAction, from `otel_traces` (ClickHouse, durations in ms):
+
+```sql
+SELECT
+    SpanAttributes['snowplow.restaction.stage']         AS stage,
+    SpanAttributes['snowplow.restaction.source']        AS source,
+    count()                                             AS n,
+    quantile(0.5)(Duration)  / 1e6                      AS p50_ms,
+    quantile(0.95)(Duration) / 1e6                      AS p95_ms,
+    max(Duration) / 1e6                                 AS max_ms
+FROM otel_traces
+WHERE ServiceName = 'snowplow'
+  AND SpanName = 'restaction.stage'
+  AND SpanAttributes['snowplow.restaction.namespace'] = 'krateo-system'
+  AND SpanAttributes['snowplow.restaction.name']      = 'dashboard-inbox'
+  AND Timestamp > now() - INTERVAL 1 HOUR
+GROUP BY stage, source
+ORDER BY p95_ms DESC
+```
+
+The `source` split matters: a refresher or prewarm stage runs on a different clock than a customer's. Traces are tail-sampled at the collectors (every error trace, 5% of the rest), so read these as a sample of the distribution, not a count.
+
 ### Self-loopback recursion guard — cycle and depth stops (#1274)
 Defined in `internal/cache/nested_loopback_guard_metrics.go`; on OTLP in `internal/metrics/nested_loopback_guard_metrics.go`.
 
@@ -1636,6 +1670,7 @@ The operator-notable events:
 | `apiserver_fallthrough` | Debug | `internal/cache/fallthrough_meter.go` | a read punted to the apiserver — the log companion to `snowplow_apiserver_fallthrough_total`; includes path/gvr/reason. **Demoted Warn→Debug in 1.12.2** (commit `52eb46d`): a warm pod still punts routinely, so at Warn it drowned the log. Track the counter, not the line; raise `LOG_LEVEL=debug` to see it. |
 | `cache.read_paths_scoped.violation` | Error | `internal/cache/fallthrough_assert.go` | architectural invariant breach — a `/call` route is not scope-wrapped |
 | `cache.serve_requires_servable.violation` | Error | `internal/cache/serve_assert.go` | **P1** invariant breach — a cache HIT was about to be served from a not-servable informer (names the gvr + serve_path) |
+| `deps.list_narrow.would_change` | Warn | `internal/cache/deps_list_interest_audit.go` | **#603 / #765 shadow audit.** ONE line per refresh whose every mark was a would-avoid and whose rebuilt bytes differ from the entry they replace (the enforcement gate needs zero). Carries the digests and sizes (`prior_sha256`, `rebuilt_sha256`, `prior_bytes`, `rebuilt_bytes`) and, since the audit-detail change, what makes each case classifiable: `cell_class` (`widgets` / `restactions` / `apistage` …), `cell_resource` and `cell_ref` (the dispatched CR's GVR and `namespace/name`: the RESTAction or the widget); `avoided_edges` (`[{gvr, namespace}]`, the list edges the shadow would have narrowed); `triggers` (`[{gvr, paths}]`: for every avoided mark since the cell's last accepted Put, the trigger object's GVR and the field PATHS that differed between its old and new object, `$.spec.phase` style); `first_diff_path` (the first differing JSON path between the two bodies, in sorted-key order; `(json_equal)` when only the spelling differs, `(unparseable)` when a body is not JSON); `detail_truncated`. **Paths only: never a value, a body, an identity or a data-derived key.** An object key appears in a path only if it is a property name DECLARED in a schema snowplow already holds for that object; every other key (all keys of a map-typed or free-form field: labels, annotations, `data`, a status map keyed by user) reads `[*]`, and array positions read `[]` (`$.status.byUser[*].n`, `$.metadata.annotations[*]`). Trigger paths use the CRD's structural schema (registered by the CRD lifecycle bridge) plus the typed `apiVersion`/`kind`/`metadata` fields; a built-in kind or a CRD not yet seen has no schema, so only those fixed fields are named and the rest is `[*]`. `first_diff_path` uses the widget CRD's schema for a widget body and has none for a RESTAction or apistage body (structure only: `$[*][*][]`). Bounds are fixed: 16 distinct trigger paths per cell between Puts (and per event), 8 avoided edges, 8 path segments, 256 bytes per path; any cut sets `detail_truncated=true`. The mask diff runs on every UPDATE where some live interest did not change; compare `evalNS`/`evalTransitions` before and after the roll. The detail is computed only on the changed branch; the identical branch is still one byte compare. Read it as: `triggers` paths that the cell's read set does not cover = a too-narrow read set; `first_diff_path` inside an untracked stage's output (ClickHouse, sse-proxy) = a cell that is not a function of its tracked inputs |
 | `deps.delete_worker.panic` | Warn | `internal/cache/deps_watch.go` | **1.12.5** — an `OnDelete` panicked; names the `gvr`/`ns`/`name` whose L1 eviction was LOST (stale until TTL) and the panic value. The worker survives and drains the next event. Pairs with `snowplow_deps` stat `delete_worker_panics_total`. Before 1.12.5 this was an Error with no coordinates, and the first occurrence killed DELETE handling process-wide until restart (#187 H1) |
 | `deps.delete_queue_full` | Warn | `internal/cache/deps_watch.go` | a DELETE storm outran the eviction worker; `OnDelete` ran inline. Not data loss |
 | `refresher.self_object_gone_evicted` | Warn | `internal/cache/refresher.go` | **1.12.5** — a background refresh re-fetched the entry's own object and got a confirmed apiserver 404 on every attempt across the full requeue budget, so the entry was evicted rather than dropped-to-TTL with its stale body resident. REPLACES `refresher.refresh_dropped` for that key (#187) |
