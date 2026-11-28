@@ -139,6 +139,23 @@ def launch_ids(bucket: str, launch_dir: str) -> list[str]:
                    and str(o.get("name")).startswith(stem) and str(o["name"]).count("/") >= 2})
 
 
+def held(bucket: str, launch: str, name: str, sub: str = "") -> bool:
+    """Does the bucket hold a durable copy of this directory (its manifest object, written last)? False when it
+    does not; raises when the listing did not answer (an unreadable bucket is not an absent copy)."""
+    obj = prefix(launch, name, sub) + MANIFEST_SUFFIX
+    rc, out, err = _gcloud(["gcloud", "storage", "objects", "list", f"gs://{bucket}/{obj}", "--raw", "--exhaustive",
+                            "--format", "json"])
+    if rc != 0 and "matched no objects" in err:
+        return False
+    try:
+        got = json.loads(out) if rc == 0 else None
+    except ValueError:
+        got = None
+    if not isinstance(got, list):
+        raise RuntimeError(f"gs://{bucket}/{obj} could not be listed (rc={rc}; {gke.error_summary(err)})")
+    return any(isinstance(o, dict) and o.get("name") == obj for o in got)
+
+
 def compare(objects: dict[str, dict], m: dict, *, with_manifest: bool) -> list[str]:
     """What of the listing differs from the manifest: each file missing, of another size or MD5, and each object
     the manifest does not name (the manifest object itself only when `with_manifest`)."""

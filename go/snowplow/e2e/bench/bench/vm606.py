@@ -180,8 +180,9 @@ a run's archive truncated for run 31 and failed twice for run 32). The launch id
 (<launch dir>-<time>-<pid>); --launch-id says which when it holds more than one. Everything is unpacked
 beside the laptop's trees, every evidence directory verified against its own MANIFEST.json
 (bench.evidence.verify, stage final), and only then moved into ~/.local/share/snowplow-bench/
-{runs,evidence}/606/; a directory the laptop already holds is never overwritten. A bucket that cannot be
-read is said, and everything is scp'd as before: fetch needs no role beyond SSH.
+{runs,evidence}/606/; a directory the laptop already holds is never overwritten. An item the bucket holds whose
+copy does not verify, and a bucket that cannot be read, REFUSE the fetch (named, exit non-zero): never an scp
+in their place. An older launch with nothing in the bucket is scp'd whole.
 
 SELECTION. vm606 passes no `--filter` to gcloud. gcloud 561 parses `name ~ ^(a|b)$` into `name eq
 ".*(^).*"` and answers an empty list with rc 0 (#1307 re-review N1, --log-http), and `labels.x=y` is
@@ -2152,17 +2153,19 @@ def bucket_members(project: str, names: list[str], launch_dir: str, staging: Pat
     """(members, wanted): what the evidence bucket gave, downloaded into `staging` and verified per file against
     its durable manifest (members: <runs|evidence>/<campaign>/<name>), and what it did not (wanted: for the VM to
     pack). The bucket holds a run's directory (each name but the launch's own) and each evidence directory of
-    the launches that copy them; a copy that cannot be read or does not verify is said and fetched over scp."""
+    the launches that copy them; a copy the bucket holds that does not verify, or a bucket that cannot be read, is REFUSED (never an scp in
+    its place: it would re-enter the archive transfer that failed for runs 31 and 32); only what the bucket does not
+    hold is scp'd."""
     say = say or _say
     every = [f"{t}/{evidence.CAMPAIGN}/{n}" for n in names for t in ("runs", "evidence")]
     bucket = durable.bucket_name(project)
     try:
         ids = [launch_id] if launch_id else durable.launch_ids(bucket, launch_dir)
     except RuntimeError as e:
-        say(f"the evidence bucket gave no answer ({e}): everything is fetched over scp")
-        return [], every
+        raise Refused(f"the evidence bucket could not be read ({e}): nothing is fetched over scp in its place")
     if not ids:
-        say(f"gs://{bucket}/runs/{launch_dir}-*: no launch of this name there: everything is fetched over scp")
+        say(f"gs://{bucket}/runs/{launch_dir}-*: no launch of this name there (a launch before the bucket): "
+            "everything is fetched over scp")
         return [], every
     if len(ids) > 1:
         raise Refused(f"gs://{bucket}/runs/ holds {len(ids)} launches of {launch_dir}: {', '.join(ids)}; "
@@ -2175,19 +2178,24 @@ def bucket_members(project: str, names: list[str], launch_dir: str, staging: Pat
             if t == "runs" and n == launch_dir:
                 wanted.append(member)            # the launch's own directory: small, and the bucket holds its plan only
                 continue
+            try:
+                is_held = durable.held(bucket, lid, n, sub)
+            except RuntimeError as e:
+                raise Refused(f"{member}: the bucket could not be asked whether it holds it ({e}): nothing is "
+                              "fetched over scp in its place")
+            if not is_held:
+                say(f"{member}: not in the bucket: fetched over scp")
+                wanted.append(member)
+                continue
             dest = staging / t / evidence.CAMPAIGN
             ok, msg = durable.download(bucket, lid, n, str(dest), sub)
-            if ok:
-                got.append(member)
-                say(f"{member}: {msg}")
-                continue
-            for junk in (dest / n, dest / (n + durable.MANIFEST_SUFFIX)):
-                if junk.is_dir():
-                    shutil.rmtree(junk)
-                elif junk.exists():
-                    junk.unlink()
-            say(f"{member}: not from the bucket ({msg}): fetched over scp")
-            wanted.append(member)
+            if not ok:
+                # the bucket holds it and it does not verify: a durable-copy defect to see, never an scp (a 1 GB scp
+                # failed twice for run 32) in its place
+                raise Refused(f"{member}: the bucket's copy does not verify ({msg}); not fetched over scp. "
+                              f"Nothing was moved (staging: {staging})")
+            got.append(member)
+            say(f"{member}: {msg}")
     return got, wanted
 
 

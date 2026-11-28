@@ -122,7 +122,7 @@ def test_fetch_takes_the_run_directory_from_the_bucket_and_scps_only_the_rest(fa
     got = {p.relative_to(evidence.run_dir(N1)).as_posix(): p.read_bytes() for p in evidence.run_dir(N1).rglob("*") if p.is_file()}
     assert got == want
     assert f"runs/606/{N1}: durable copy downloaded and verified" in out
-    assert "evidence/606/" + N1 + ": not from the bucket" in out and "fetched over scp" in out
+    assert f"evidence/606/{N1}: not in the bucket: fetched over scp" in out
     for n in (N1, SINGLE):
         assert f"evidence {n}: verified against its MANIFEST.json (stage final)" in out
     assert sorted(_wanted[-1]) == sorted([f"evidence/606/{N1}", f"runs/606/{SINGLE}", f"evidence/606/{SINGLE}"])
@@ -145,23 +145,33 @@ def test_fetch_with_everything_in_the_bucket_scps_only_the_launchs_own_directory
     assert f"evidence {N1}: verified against its MANIFEST.json (stage final)" in out
 
 
-def test_a_bucket_copy_that_does_not_verify_is_fetched_over_scp_instead(fake, capsys, monkeypatch):  # noqa: F811
+def test_a_bucket_copy_that_does_not_verify_refuses_the_fetch_and_never_scps(fake, capsys, monkeypatch, _wanted):  # noqa: F811
     data = _vm_after_one_arm(fake, monkeypatch)
     _put(data, runs=[N1])
     monkeypatch.setenv("FAKE_GCS_CORRUPT", "run.log")
     rc, out, err = _run(capsys, "fetch", "--run", RUN)
-    assert rc == 0, err + out
-    assert f"runs/606/{N1}: not from the bucket" in out and "run.log: sha256" in out
-    assert (evidence.run_dir(N1) / "run.log").read_text() == f"{N1}: run complete\n"     # the VM's, not the corrupt copy
-    assert _state()["fetched_from_bucket"] == []
+    assert rc == 2, err + out
+    assert f"runs/606/{N1}: the bucket's copy does not verify" in err and "not fetched over scp" in err
+    assert "run.log: sha256" in err
+    assert _wanted == []                                              # the VM was never asked to pack anything
+    assert not [c for c in fake_vm606.calls(fake) if c["argv"][:2] in (["compute", "scp"], ["compute", "ssh"])
+                and "fetch.tar" in " ".join(c["argv"])]
+    assert not evidence.run_dir(N1).exists() and _state().get("fetched") is not True
 
 
-def test_a_bucket_that_cannot_be_read_falls_back_to_scp_and_says_so(fake, capsys, monkeypatch):  # noqa: F811
+def test_a_bucket_that_cannot_be_read_refuses_the_fetch_and_never_scps(fake, capsys, monkeypatch, _wanted):  # noqa: F811
     _vm_after_one_arm(fake, monkeypatch)
     monkeypatch.setenv("FAKE_GCS_LIST_FAIL", "1")
     rc, out, err = _run(capsys, "fetch", "--run", RUN)
+    assert rc == 2 and "the evidence bucket could not be read" in err and "nothing is fetched over scp" in err
+    assert _wanted == [] and not evidence.run_dir(N1).exists()
+
+
+def test_a_launch_the_bucket_does_not_hold_is_scpd_whole(fake, capsys, monkeypatch, _wanted):  # noqa: F811
+    _vm_after_one_arm(fake, monkeypatch)                              # nothing was ever uploaded
+    rc, out, err = _run(capsys, "fetch", "--run", RUN)
     assert rc == 0, err + out
-    assert "the evidence bucket gave no answer" in out and "everything is fetched over scp" in out
+    assert "no launch of this name there" in out and len(_wanted[-1]) == 4
     assert (evidence.run_dir(N1) / "run.log").is_file()
 
 
