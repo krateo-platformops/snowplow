@@ -8,12 +8,14 @@ package api
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/endpoints"
 	"github.com/krateo-platformops/plumbing/ptr"
 	"go.opentelemetry.io/otel"
@@ -228,6 +230,28 @@ func TestStageTrace_SourceFromContext(t *testing.T) {
 		{sourcePrewarm, func() context.Context {
 			return cache.WithBackgroundResolveOrigin(iterResolveCtx(), cache.BackgroundOriginPrewarmEngineBoot)
 		}},
+		{sourcePrewarm, func() context.Context {
+			return cache.WithBackgroundResolveOrigin(iterResolveCtx(), cache.BackgroundOriginCohortSeed)
+		}},
+		{sourceBackground, func() context.Context { return cache.WithBackgroundResolve(iterResolveCtx()) }},
+		// Precedence: a background marker outranks the customer one, whichever
+		// order they were set in (a customer handler re-entered by background work).
+		{sourceRefresher, func() context.Context {
+			return WithCustomerResolve(cache.WithBackgroundResolveOrigin(iterResolveCtx(), cache.BackgroundOriginRefresher))
+		}},
+		{sourceRefresher, func() context.Context {
+			return cache.WithBackgroundResolveOrigin(WithCustomerResolve(iterResolveCtx()), cache.BackgroundOriginRefresher)
+		}},
+		{sourcePrewarm, func() context.Context {
+			return WithCustomerResolve(cache.WithBackgroundResolveOrigin(iterResolveCtx(), cache.BackgroundOriginPrewarmEngineBoot))
+		}},
+		{sourcePrewarm, func() context.Context {
+			return WithCustomerResolve(cache.WithBackgroundResolveOrigin(iterResolveCtx(), cache.BackgroundOriginCohortSeed))
+		}},
+		{sourcePrewarm, func() context.Context { return WithCustomerResolve(cache.WithPrewarmPath(iterResolveCtx())) }},
+		{sourceBackground, func() context.Context {
+			return WithCustomerResolve(cache.WithBackgroundResolve(iterResolveCtx()))
+		}},
 	} {
 		sr := withRecorder(t)
 		ctx, parent := otel.Tracer("test").Start(c.ctx(), "server")
@@ -368,6 +392,48 @@ func TestStageTrace_BudgetCauseOnTheStageSpan(t *testing.T) {
 	a := attrMap(st[0])
 	if got := a[attrStageBudget].AsString(); got != pagebudget.NotSent.String() {
 		t.Fatalf("budget_cause = %q, want %q (attrs %v)", got, pagebudget.NotSent.String(), st[0].Attributes())
+	}
+}
+
+// panicHandler is a slog handler that panics on one log line the stage emits
+// from its own goroutine, so a stage panics mid-run.
+type panicHandler struct{ msg string }
+
+func (panicHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h panicHandler) Handle(_ context.Context, r slog.Record) error {
+	if r.Message == h.msg {
+		panic("injected stage panic")
+	}
+	return nil
+}
+func (h panicHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h panicHandler) WithGroup(string) slog.Handler      { return h }
+
+// A stage that panics still ends its span and the resolve's, both failed.
+func TestStageTrace_PanicEndsBothSpansFailed(t *testing.T) {
+	sr := withRecorder(t)
+	srv := traceFixture(t)
+	ctx := xcontext.BuildContext(iterResolveCtx(),
+		xcontext.WithLogger(slog.New(panicHandler{msg: "resolved endpoint for api call"})))
+
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("the injected panic did not reach the caller: the arm is vacuous")
+			}
+		}()
+		runTraced(ctx, srv, threeStages()[:2], nil)
+	}()
+
+	res, st := spansNamed(sr, SpanRestactionResolve), spansNamed(sr, SpanRestactionStage)
+	if len(res) != 1 || len(st) != 1 {
+		t.Fatalf("a panic must still end the resolve and the running stage span: %d resolve, %d stage", len(res), len(st))
+	}
+	if got := attrMap(res[0])[attrRAOutcome].AsString(); got != outcomeFailed {
+		t.Errorf("resolve outcome after a panic = %q, want %q", got, outcomeFailed)
+	}
+	if got := attrMap(st[0])[attrStageOutcome].AsString(); got != outcomeFailed {
+		t.Errorf("stage outcome after a panic = %q, want %q", got, outcomeFailed)
 	}
 }
 
