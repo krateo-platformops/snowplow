@@ -139,7 +139,7 @@ The chart wires **livenessProbe → `/health`**, **startupProbe → `/health`**
   (#1264, see [Stage outcomes on the Server span](#stage-outcomes-on-the-server-span-1264)). `/health`, `/readyz`, `/debug/*` and the browser RUM upload
   `POST /telemetry/v1/traces` (#1020 D6: telemetry about the portal, not
   platform API; read its health from the `snowplow_rum_ingest_*` counters,
-  see `howto/rum-ingest.md`) get no span. Sampled at
+  see `howto/rum-ingest.md`) get no span. The ingest forwards an allowlisted copy of each browser span; on `krateo.widget.fetch` that includes `krateo.widget.resource`, `krateo.widget.namespace` and `krateo.widget.name` (the widget's plural, namespace and name, each a DNS-1123 name checked by length and shape AND against snowplow's own informer cache, so the values are bounded by the widgets in the cluster, not by the browser; any other value is dropped and counted in `snowplow_rum_ingest_attributes_dropped_total`; no identity). Sampled at
   100% by the chart's `parentbased_always_on` (see `OTEL_TRACES_SAMPLER` in
   `docs/configuration.md`). **Sampling trade (installer#402, #1013):** the
   platform gateway traces 100% and decides nothing (agentgateway-policies
@@ -345,6 +345,40 @@ A RESTAction resolve whose stages failed is answered **HTTP 200**: the failure i
 **Not covered: widgets.** A widget's `apiRef` resolve runs in process; the widget response carries no `X-Snowplow-Stage-Outcomes`, and a widget cell stores none, so a widgets span carries neither attribute.
 
 **No identity.** The parser drops the header's stage names: no stage, RESTAction or target name, user, message or body reaches the span. Distinct from #1265's `snowplow.serve.*`.
+
+### RESTAction resolve and stage spans
+Defined in `internal/resolvers/restactions/api/stage_trace.go`; started in `api.ResolveWithFailure` (the one function every resolve path goes through) and in the stage loop. Gated by `tracing.Active()` (set by `tracing.Setup` when the trace pipeline is on): with tracing off the cost is one atomic load and no allocation (`BenchmarkStageTraceOff`: 0 allocs/op; the paired `BenchmarkResolveThreeStages` is 710 allocs/op before and after).
+
+| Span | One per | Parent | Attributes |
+|---|---|---|---|
+| `restaction.resolve` | RESTAction resolve | the request's Server span on a customer `/call`; a background resolve is traced only inside an existing recording trace | `snowplow.restaction.source` (`customer` \| `refresher` \| `prewarm` \| `background` \| `unknown`), `.namespace`, `.name`, `.stage_count`, `.outcome` (`ok` \| `failed`) |
+| `restaction.stage` | stage the loop reached, in order (stages run one after another) | the resolve span | `snowplow.restaction.namespace`, `.name`, `snowplow.restaction.stage` (the stage's name), `.stage.target` (`in_cluster` \| `external`), `.stage.shape` (`single` \| `iterator`), `.stage.items` (calls planned), `.stage.outcome` (`ok` \| `item_errors` \| `failed` \| `not_executed`), `.stage.budget_cause` (`not_sent` \| `exhausted_connect` \| `exhausted_answer`, only when the page budget cut an exchange of the stage) |
+
+**Background resolves are traced only inside an existing trace.** A refresher or prewarm resolve emits these spans only when its context already carries a recording span; with none it emits nothing. Under `parentbased_always_on` each background resolve would otherwise be a new 100%-sampled root: about 150 spans/s against about 0.01/s today, sharing the 2048-span export queue with the customer Server spans the SLIs count. Background cost has its own counters; these spans measure the stage time a customer sees. The rule is a property of the context (is there a recording parent), so no background path can opt in by forgetting a marker. `source` is positive: `customer` is set by the /call dispatchers (`api.WithCustomerResolve`), and an unmarked resolve reads `unknown`. `budget_cause` is read from the stage's item errors, which a stage with `continueOnError` does not keep, so it appears on stages without it.
+
+A stage's dial and client spans (`HTTP GET`, `HTTP POST`) are children of its stage span, so a trace shows the stage tree. `failed` is a truncating exit; `item_errors` a stage that ran and recorded a failure (the resolve went on); `not_executed` a stage snowplow did not run (a write behind a failed stage, a refused write, a dry run). Status stays Unset, as for #1264. **No identity:** namespace, name and stage are author config; a span never carries a username, group, token, CN, Secret name, URL, query value or response content. The key set is closed (`TestF8_AttributeHygiene` in `internal/metrics`, `TestStageTrace_AttributesAreAClosedSet`).
+
+Per-stage p50/p95/max for one RESTAction, from `otel_traces` (ClickHouse, durations in ms):
+
+```sql
+SELECT
+    SpanAttributes['snowplow.restaction.stage']         AS stage,
+    SpanAttributes['snowplow.restaction.source']        AS source,
+    count()                                             AS n,
+    quantile(0.5)(Duration)  / 1e6                      AS p50_ms,
+    quantile(0.95)(Duration) / 1e6                      AS p95_ms,
+    max(Duration) / 1e6                                 AS max_ms
+FROM otel_traces
+WHERE ServiceName = 'snowplow'
+  AND SpanName = 'restaction.stage'
+  AND SpanAttributes['snowplow.restaction.namespace'] = 'krateo-system'
+  AND SpanAttributes['snowplow.restaction.name']      = 'dashboard-inbox'
+  AND Timestamp > now() - INTERVAL 1 HOUR
+GROUP BY stage, source
+ORDER BY p95_ms DESC
+```
+
+The `source` split matters: a refresher or prewarm stage runs on a different clock than a customer's. Traces are tail-sampled at the collectors (every error trace, 5% of the rest), so read these as a sample of the distribution, not a count.
 
 ### Self-loopback recursion guard — cycle and depth stops (#1274)
 Defined in `internal/cache/nested_loopback_guard_metrics.go`; on OTLP in `internal/metrics/nested_loopback_guard_metrics.go`.

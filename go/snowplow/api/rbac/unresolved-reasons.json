@@ -1,0 +1,80 @@
+{
+  "$comment": "Closed set of the reason tokens in the unresolved[] entries of the GET /rbac 422 body. Generated from UnresolvedReasons (go generate ./internal/resolvers/restactions/api); do not edit. The file carries no version field: pin it by snowplow tag (the file at that tag is the set that release can emit); a token added in a later release appears only at a later tag. retryable is true when the same request can succeed later with no change to the RESTAction.",
+  "reasons": [
+    {
+      "reason": "stageDataInResourcesFrom",
+      "meaning": "A userAccessFilter's resourcesFrom reads the output of an upstream stage, which does not exist before dispatch.",
+      "retryable": false
+    },
+    {
+      "reason": "resourceNotServed",
+      "meaning": "The apiserver serves no such resource, group or version; the stage would 404 at /call.",
+      "retryable": false
+    },
+    {
+      "reason": "discoveryFailed",
+      "meaning": "The apiserver's discovery could not be read, so the resource could not be validated; says nothing about the stage.",
+      "retryable": true
+    },
+    {
+      "reason": "noRequestPath",
+      "meaning": "The stage plans no request at all (an iterator that yields nothing, with nothing refused).",
+      "retryable": false
+    },
+    {
+      "reason": "unrenderedTemplate",
+      "meaning": "A literal ${...} survived rendering, so the coordinate is not determinable.",
+      "retryable": false
+    },
+    {
+      "reason": "pathNotAsServed",
+      "meaning": "The rendered path is one the apiserver would read as a different path: no leading slash, an empty segment, or more than one ${...} embedded in one path.",
+      "retryable": false
+    },
+    {
+      "reason": "pathValueRefused",
+      "meaning": "A value spliced into the path could not be one segment or one query value, the path has a '.' or '..' segment, or an apiserver path carries a percent-escape.",
+      "retryable": false
+    },
+    {
+      "reason": "jqPathError",
+      "meaning": "The stage's path jq expression errored when rendered.",
+      "retryable": false
+    },
+    {
+      "reason": "jqPayloadError",
+      "meaning": "The stage's payload jq expression errored when rendered.",
+      "retryable": false
+    },
+    {
+      "reason": "jqHeaderError",
+      "meaning": "The stage's header jq expression errored when rendered.",
+      "retryable": false
+    },
+    {
+      "reason": "templatedResource",
+      "meaning": "The resource segment of the path is an expression, so what is read is undetermined.",
+      "retryable": false
+    },
+    {
+      "reason": "noStaticResource",
+      "meaning": "The path template has no static (group, version, resource) to enumerate from.",
+      "retryable": false
+    },
+    {
+      "reason": "notEnumerablePath",
+      "meaning": "The rendered path is not an in-cluster apiserver resource path (a residual template, upstream-dependent, or non-kube).",
+      "retryable": false
+    },
+    {
+      "reason": "unknownDependency",
+      "meaning": "The stage's dependsOn names a stage the RESTAction does not declare; the RESTAction is invalid and the other stages are still enumerated.",
+      "retryable": false
+    },
+    {
+      "reason": "cyclicDependency",
+      "meaning": "The stage is on a dependsOn cycle, or depends on a stage that is.",
+      "retryable": false
+    }
+  ]
+}
