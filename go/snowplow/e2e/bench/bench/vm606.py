@@ -2160,9 +2160,14 @@ def bucket_members(project: str, names: list[str], launch_dir: str, staging: Pat
     every = [f"{t}/{evidence.CAMPAIGN}/{n}" for n in names for t in ("runs", "evidence")]
     bucket = durable.bucket_name(project)
     try:
-        ids = [launch_id] if launch_id else durable.launch_ids(bucket, launch_dir)
+        ids = durable.launch_ids(bucket, launch_dir)
     except RuntimeError as e:
         raise Refused(f"the evidence bucket could not be read ({e}): nothing is fetched over scp in its place")
+    if launch_id:
+        if launch_id not in ids:
+            raise Refused(f"--launch-id {launch_id}: not a launch of {launch_dir} in gs://{bucket}/runs/ "
+                          f"(it holds: {', '.join(ids) or 'none'}): nothing is fetched")
+        ids = [launch_id]
     if not ids:
         say(f"gs://{bucket}/runs/{launch_dir}-*: no launch of this name there (a launch before the bucket): "
             "everything is fetched over scp")

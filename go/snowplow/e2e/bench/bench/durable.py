@@ -41,6 +41,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -134,9 +135,11 @@ def launch_ids(bucket: str, launch_dir: str) -> list[str]:
         got = None
     if not isinstance(got, list):
         raise RuntimeError(f"gs://{bucket}/runs/{launch_dir}-* could not be listed (rc={rc}; {gke.error_summary(err)})")
-    stem = f"runs/{launch_dir}-"
+    # exactly <launch dir>-<UTC time>-<pid>: launch X must not match X-other-<time>-<pid>
+    shape = re.compile(re.escape(launch_dir) + r"-\d{8}T\d{6}Z-\d+")
     return sorted({str(o["name"]).split("/")[1] for o in got if isinstance(o, dict)
-                   and str(o.get("name")).startswith(stem) and str(o["name"]).count("/") >= 2})
+                   and str(o.get("name")).startswith("runs/") and str(o["name"]).count("/") >= 2
+                   and shape.fullmatch(str(o["name"]).split("/")[1])})
 
 
 def held(bucket: str, launch: str, name: str, sub: str = "") -> bool:

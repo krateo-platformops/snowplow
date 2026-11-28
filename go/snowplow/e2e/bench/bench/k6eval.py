@@ -946,6 +946,11 @@ def k6_checks(o: dict | None, th: dict | None = None) -> list[dict]:
     return out
 
 
+#: what ended a load (loadOf `ended`) when the instrument SAW its end: its skeleton gone, its last own request answered,
+#: its last counted DOM change. `start` is no end at all (nothing after the click moved): the load's ms is ~0 whatever
+#: its requests did, so it says nothing about when a call began.
+MEASURED_ENDS = ("skeleton", "request", "mutation")
+
 #: rounding slack: a call's offsets are rounded to 0.1 ms and a load's time is a difference of two clock reads
 WARM_FINAL_SLACK_MS = 1.0
 
@@ -968,14 +973,22 @@ def warm_final_check(o: dict | None) -> dict | None:
         from this fix on, which itself books a call that started after it as during=between): a `during=load` call
         whose from_load_ms exceeds read_ms was attributed after its load was read. The measure and this check
         disagree then, so it is a validity failure (`attributed_after_read`), not a call set aside.
-      - no `read_ms` (run 32 and earlier): an own (non-live) call whose from_load_ms is GREATER than the load's recorded
-        ms is not the load's. Provable from the stored data: an own call that started after the load's end and
+      - no `read_ms` (run 32 and earlier), and only for a load whose end was MEASURED (`ended_by` skeleton, request or
+        mutation; a load that ended `start`, or carries no `ended_by`, had no end the instrument saw, so its ms says
+        nothing about when a call began and its own calls are judged as before): an own (non-live) call whose
+        from_load_ms is GREATER than the load's recorded ms is not the load's. Provable from the stored data: an own call that started after the load's end and
         before it settled would have been pending (settle waits for no own request pending, QUIET_MS after the last
         answer) or would have moved the end to its own answer, so the load's ms would be at least its start. It is
         set aside (`set_aside_started_after_end`), not compared. RESIDUAL: a call that started between the last
         settled poll and the read (at most one 50 ms poll plus a frame) was neither pending at the poll nor yet
         part of the end, yet is the same shape as one started a second later: that data cannot separate them, so
-        such a call is set aside too, and this rule cannot see a late own request there.
+        such a call is set aside too, and this rule cannot see a late own request there. The rule is on any own call
+        the stored data carries as a /call, which includes a non-fetch (XHR) one: the page's own-request
+        accounting (settle's pending count and reqEnd) counts fetch and XHR /calls alike, so an XHR that began after
+        the end would equally have blocked settle or moved the end; setting it aside is as correct as for a fetch.
+        With `read_ms` the read rule is conservative in the other direction: a call that started between the
+        settle and the read, harmless to the measure, stays during=load and fails the check (a false FAIL, never
+        a false PASS).
     None when the stream holds no warm load: the k6 path's `warm_nav_p95_ms` fails that ("no data"); the
     `driver.warm_navs` check is the non-k6 path's."""
     if o is None:
@@ -983,10 +996,13 @@ def warm_final_check(o: dict | None) -> dict | None:
     from bench import calltiming
     warm = {}
     read: dict[str, float] = {}
+    measured: set[str] = set()
     for v, t, md, _ in calltiming._aligned(o, "browser_page_load_ms"):
         lid = md.get("load_id")
         if t.get("visit") == "warm" and t.get("timeout") != "yes" and lid and calltiming._num(v) is not None:
             warm[str(lid)] = float(v)
+            if t.get("ended_by") in MEASURED_ENDS:
+                measured.add(str(lid))
             raw = md.get("load_final")
             try:
                 rd = calltiming._num(json.loads(raw).get("read_ms")) if isinstance(raw, str) else None
@@ -1011,7 +1027,7 @@ def warm_final_check(o: dict | None) -> dict | None:
             if a > read[lid]:
                 after_read.append((lid, round(read[lid], 1), round(a, 1)))
                 continue
-        elif a > warm[lid]:
+        elif lid in measured and a > warm[lid]:
             set_aside += 1
             continue
         last[lid] = max(last.get(lid, 0.0), a + b)

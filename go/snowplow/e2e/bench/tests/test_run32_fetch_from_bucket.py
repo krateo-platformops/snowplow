@@ -210,6 +210,24 @@ def test_two_launches_of_one_name_in_the_bucket_are_refused_unless_one_is_named(
     assert f"runs/606/{N1}: durable copy downloaded and verified" in out
 
 
+def test_launch_ids_match_the_exact_launch_shape_only(fake, monkeypatch):  # noqa: F811
+    data = _vm_after_one_arm(fake, monkeypatch)
+    _put(data, runs=[N1])
+    other = f"{SINGLE}-other-20261128T034500Z-4242"                  # a launch whose name merely starts with ours
+    ok, msg = durable.upload(BUCKET, other, str(data / "runs" / "606" / N1))
+    assert ok, msg
+    assert durable.launch_ids(BUCKET, SINGLE) == [LAUNCH]
+    assert durable.launch_ids(BUCKET, SINGLE + "-other") == [other]
+
+
+def test_a_launch_id_the_bucket_does_not_hold_is_refused_never_a_full_scp(fake, capsys, monkeypatch, _wanted):  # noqa: F811
+    data = _vm_after_one_arm(fake, monkeypatch)
+    _put(data, runs=[N1])
+    rc, out, err = _run(capsys, "fetch", "--run", RUN, "--launch-id", LAUNCH + "0")      # a typo
+    assert rc == 2 and "not a launch of" in err and LAUNCH in err
+    assert _wanted == [] and not evidence.run_dir(N1).exists()
+
+
 def test_launch_ids_reads_the_ids_under_a_launch_name_only(fake, monkeypatch):  # noqa: F811
     data = _vm_after_one_arm(fake, monkeypatch)
     _put(data, runs=[N1])

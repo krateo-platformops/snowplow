@@ -105,12 +105,13 @@ def test_browser_js_hands_the_read_instant_to_both_drains_of_a_load():
 
 # ─── the checker ────────────────────────────────────────────────────────────────────────────────
 
-def _stream(ms, calls, read_ms=None, extra_calls=()):
+def _stream(ms, calls, read_ms=None, ended_by="request"):
     """One warm load of `ms`, its read_ms (None: a bench before the fix) and calls [(from_load_ms, response_end[, live])]."""
     lf = {"skeleton_ms": None, "request_ms": 1.0, "mutation_ms": None, "live_refetches": 0, "live_frames": 0}
     if read_ms is not None:
         lf["read_ms"] = read_ms
-    pts = {"browser_page_load_ms": [(ms, {"visit": "warm", "timeout": "no", "session": "s1"})], "browser_call_ms": []}
+    tags = {"visit": "warm", "timeout": "no", "session": "s1", **({"ended_by": ended_by} if ended_by else {})}
+    pts = {"browser_page_load_ms": [(ms, tags)], "browser_call_ms": []}
     md = {"browser_page_load_ms": [{"load_id": "4:814", "load_final": json.dumps(lf)}], "browser_call_ms": []}
     for c in calls:
         frm, end, *live = c
@@ -158,6 +159,41 @@ def test_a_live_refetch_is_neither_set_aside_nor_attributed_after_the_read():
     assert c["result"] == "PASS" and c["value"]["set_aside_started_after_end"] == 0
 
 
+def _merge(a, b):
+    """two streams as one (load ids differ: b's is renamed 4:900)"""
+    out = {"points": {}, "metadata": {}, "times": {}}
+    for k in ("points", "metadata"):
+        for m in set(a[k]) | set(b[k]):
+            out[k][m] = list(a[k].get(m, [])) + list(b[k].get(m, []))
+    for i, md in enumerate(b["metadata"]["browser_page_load_ms"]):
+        md["load_id"] = "4:900"
+    for md in b["metadata"]["browser_call_ms"]:
+        m = json.loads(md["call_timing"]); m["load_id"] = "4:900"; md["call_timing"] = json.dumps(m)
+    return out
+
+
+def _zero_ms_mixed(ended_by="start"):
+    """the reviewer's stream: load A recorded at 0 ms (no end seen) with an own call answered at 305 ms, and a
+    normal load B"""
+    return _merge(_stream(0.0, [(5.0, 300.0)], ended_by=ended_by), _stream(400.0, [(5.0, 300.0)]))
+
+
+def test_a_load_whose_end_was_never_seen_keeps_its_own_calls_judged():
+    """ended_by=start: ms ~0 says nothing about when a call began, so the call answered at 305 ms is judged as before
+    the fix: the load ended before it (FAIL), and nothing is set aside"""
+    c = k6eval.warm_final_check(_zero_ms_mixed())
+    assert c["result"] == "FAIL" and c["value"]["ended_before_last_request"] == 1, c
+    assert c["value"]["set_aside_started_after_end"] == 0
+    c = k6eval.warm_final_check(_zero_ms_mixed(ended_by=None))          # no ended_by: no measured end either
+    assert c["result"] == "FAIL" and c["value"]["set_aside_started_after_end"] == 0
+
+
+def test_a_measured_end_still_sets_aside_a_call_that_started_after_it():
+    for e in ("skeleton", "request", "mutation"):
+        c = k6eval.warm_final_check(_stream(137.7, RUN32, ended_by=e))
+        assert c["result"] == "PASS" and c["value"]["set_aside_started_after_end"] == 1, e
+
+
 def _mutant(tmp_path, a, b):
     src = (BENCH_DIR / "bench" / "k6eval.py").read_text()
     assert src.count(a) == 1, a
@@ -174,10 +210,13 @@ def test_mutating_the_checkers_comparisons_fails_the_tests_above(tmp_path):
     cases = [(_stream(137.7, RUN32, read_ms=400.0), "FAIL"), (_stream(400.0, [(5.0, 120.0)], read_ms=400.0), "PASS"), (_stream(400.0, [(400.0, 0.5)], read_ms=400.0), "PASS"),   # a call AT the read instant is the load's
              (_stream(137.7, [(137.7, 5.0)]), "FAIL"),            # a call AT the end is not after it
             
-             (_stream(137.7, RUN32), "PASS"), (_stream(137.7, [(5.0, 300.0)]), "FAIL")]
+             (_stream(137.7, RUN32), "PASS"), (_stream(137.7, [(5.0, 300.0)]), "FAIL"),
+             (_zero_ms_mixed(), "FAIL")]
     for a, b in (("if a > read[lid]:", "if a < read[lid]:"), ("if a > read[lid]:", "if a >= read[lid]:"),
-                 ("elif a > warm[lid]:", "elif a < warm[lid]:"), ("elif a > warm[lid]:", "elif a >= warm[lid]:"),
-                 ("elif a > warm[lid]:", "elif False:"), ("if lid in read:", "if False:")):
+                 ("elif lid in measured and a > warm[lid]:", "elif lid in measured and a < warm[lid]:"),
+                 ("elif lid in measured and a > warm[lid]:", "elif lid in measured and a >= warm[lid]:"),
+                 ("elif lid in measured and a > warm[lid]:", "elif False:"),
+                 ("elif lid in measured and a > warm[lid]:", "elif a > warm[lid]:"), ("if lid in read:", "if False:")):
         m = _mutant(tmp_path, a, b)
         got = [m.warm_final_check(o)["result"] for o, _ in cases]
         assert got != [w for _, w in cases], (a, b)
