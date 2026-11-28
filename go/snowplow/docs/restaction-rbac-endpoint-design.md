@@ -143,6 +143,19 @@ the user must hold, so that is precisely what we emit.
 - Status codes are otherwise unchanged: 400 (missing/invalid parameters, reserved extras keys),
   401, 500 (the inspect pass itself failed, e.g. no ServiceAccount rest.Config).
 
+The canonical, machine-readable list is
+[`go/snowplow/api/rbac/unresolved-reasons.json`](../api/rbac/unresolved-reasons.json): every token
+with a one-line meaning and a `retryable` flag (true only for `discoveryFailed`: the cause is
+transient and independent of the RESTAction; every other token is a property of the RESTAction or
+of what the apiserver serves, so the same request fails the same way until one of them changes).
+It is generated from the const block (`go generate ./internal/resolvers/restactions/api`), and
+the guards in `inspect_reasons_contract_test.go` fail if the file, the const block, the swagger enum tag or the
+swagger comment differ, in either direction. **Pinning:** the file has no version field of its
+own; a client pins it by snowplow tag (the file at a tag is exactly the set that release can
+emit), and a token added in a later release appears only at a later tag, which is what lets a
+client's exhaustive switch fail a test on upgrade instead of falling into a default. The table
+below is the same list in prose; if it disagrees with the file, the file wins.
+
 | `reason` | Cause |
 |---|---|
 | `stageDataInResourcesFrom` | a `userAccessFilter.resourcesFrom` reads upstream stage output, which does not exist before dispatch |
