@@ -2130,9 +2130,7 @@ for f in launch.log dry.log launch-env.sh; do
 done
 # the names are the bench's own (snowplow-bench-*, pair-...): no blank in any, word splitting is safe.
 # COPYFILE_DISABLE: a bsdtar (macOS) would add AppleDouble ._ members; GNU tar ignores it
-# --exclude='*.durable': the launcher's verified download of the bucket's copy (<dir>.durable, anywhere in a member) IS
-# the bucket's content, already fetched from it: the archive holds only bytes that exist nowhere else
-COPYFILE_DISABLE=1 tar -cf "$R/fetch.tar" --exclude='*.durable' ${{members:+-C "$D" $members}} -C "$R/fetch" "vm606/{run}"
+COPYFILE_DISABLE=1 tar -cf "$R/fetch.tar" ${{members:+-C "$D" $members}} -C "$R/fetch" "vm606/{run}"
 echo "VM606_FETCH_SHA256=$({_HASH_PY} "$R/fetch.tar")"
 echo "VM606_FETCH_MEMBERS=$members"
 """)
