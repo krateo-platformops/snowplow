@@ -34,7 +34,9 @@ of the shared full-list cell) is collected in a scope installed where the key is
 (`cache.WithL1KeyContext`). Until the key's terminal accepted Put every edge is pending, which reads
 as all; at the Put the scope decides them together, narrowing an edge only when nothing under the key
 read an untracked input. A replayed edge's producer state is an input to that decision, never copied
-through, and a key that never reaches a Put narrows nothing. See the file doc of
+through, and a key that never reaches a Put narrows nothing. A re-resolve of the key (a spec
+edit, a refresher pass, a concurrent `/call`) resets a narrowed edge to pending when it records it;
+only the last computation to start narrows it again, at its own Put. See the file doc of
 `go/snowplow/internal/resolvers/restactions/api/narrow.go`.
 
 ## 2026-11-28 — #603 audit: every would_change case is now classifiable

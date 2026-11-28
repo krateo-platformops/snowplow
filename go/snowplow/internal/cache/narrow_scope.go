@@ -25,11 +25,19 @@
 // own conditions hold; otherwise it widens with its why. A key that never
 // reaches an accepted Put (an error, a declined or cancelled Put) narrows
 // nothing.
+//
+// The same rule holds across computations of one key: the scope that last
+// recorded an edge OWNS it (edgeInterest.take). Recording resets a narrowed edge
+// to pending, so a re-resolve, a refresher pass and a concurrent /call never
+// meet a read set an earlier computation decided, and only the owner's Put may
+// narrow it again. A superseded computation's own accepted Put leaves the edge
+// pending, never narrowed.
 package cache
 
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 
 	"github.com/krateo-platformops/snowplow/internal/cache/jqinterest"
 )
@@ -61,6 +69,7 @@ type narrowReplay struct {
 // NarrowScope is the list-interest commit state shared by every resolve under
 // one L1 key.
 type NarrowScope struct {
+	id        uint64 // the ownership token of the edges this computation records
 	key       string
 	mu        sync.Mutex
 	untracked bool
@@ -74,7 +83,11 @@ type ctxKeyNarrowScopeType struct{}
 var ctxKeyNarrowScope = ctxKeyNarrowScopeType{}
 
 // NewNarrowScope returns a scope for key.
-func NewNarrowScope(key string) *NarrowScope { return &NarrowScope{key: key} }
+func NewNarrowScope(key string) *NarrowScope {
+	return &NarrowScope{id: narrowScopeSeq.Add(1), key: key}
+}
+
+var narrowScopeSeq atomic.Uint64
 
 func withNarrowScope(ctx context.Context, key string) context.Context {
 	return context.WithValue(ctx, ctxKeyNarrowScope, NewNarrowScope(key))
@@ -157,7 +170,7 @@ func (s *NarrowScope) commit(d *DepTracker) {
 	for _, r := range runners {
 		for _, dec := range r.NarrowDecide(untracked) {
 			if dec.Narrow {
-				d.CommitListInterest(s.key, dec.DK, dec.Reads)
+				d.commitListInterestFor(s.id, s.key, dec.DK, dec.Reads)
 			} else {
 				d.WidenListInterest(s.key, dec.DK, dec.Why)
 			}
@@ -168,7 +181,7 @@ func (s *NarrowScope) commit(d *DepTracker) {
 			d.widenReplayed(s.key, rp.dk)
 			continue
 		}
-		d.commitReads(s.key, rp.dk, rp.li.reads)
+		d.commitReadsFor(s.id, s.key, rp.dk, rp.li.reads)
 	}
 }
 

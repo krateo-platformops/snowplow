@@ -55,6 +55,11 @@
 //	    untracked read before, after or beside any other resolve of the key
 //	    widens that resolve's edges in either order. A key that never reaches an
 //	    accepted Put (an error, a declined or cancelled Put) narrows nothing.
+//	    A RE-resolve of the key (a spec edit, a refresher pass, a concurrent
+//	    /call) is the same rule: the scope that last recorded an edge OWNS it,
+//	    recording resets a narrowed edge to pending, and only the owner's Put
+//	    narrows it again; another computation's accepted Put leaves it pending.
+//	    The cost is a few kept marks per refresh; it is sound by construction.
 //	(b) every call of that stage on that edge was served from the informer
 //	    (the "informer" dispatch) or from the informer-filled content cell
 //	    ("apistage-content"). An apiserver fall-through may hold a state the
