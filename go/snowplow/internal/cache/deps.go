@@ -99,7 +99,7 @@ func WithL1KeyContext(ctx context.Context, l1Key string) context.Context {
 	// populate path keyed directly) is caught by remarkIfDepsMoved's nil-sink detector.
 	ctx = WithDepGenSink(context.WithValue(ctx, ctxKeyL1Record, l1Key))
 	depGenSinkFromContext(ctx).key = l1Key // #890: this resolve's own key
-	return ctx
+	return withNarrowScope(ctx, l1Key)     // #603: the key's list-interest scope
 }
 
 // DepGenEpochNow returns the current dep-event sequence (#375). A customer handler
@@ -137,12 +137,12 @@ func WithL1KeyContextFromEpoch(ctx context.Context, l1Key string, epoch uint64, 
 	if now := depEventSeq.Load(); epoch > now {
 		epoch = now
 	}
-	return context.WithValue(context.WithValue(ctx, ctxKeyL1Record, l1Key), ctxKeyDepGenSink, &depGenSink{
+	return withNarrowScope(context.WithValue(context.WithValue(ctx, ctxKeyL1Record, l1Key), ctxKeyDepGenSink, &depGenSink{
 		startSeq: epoch,
 		deps:     append([]DepKey(nil), pre...),
 		parent:   depGenSinkFromContext(ctx),
 		key:      l1Key, // #890
-	})
+	}), l1Key) // #603: the key's list-interest scope
 }
 
 // loudFailEmptyL1Key implements the O15 empty-l1Key contract: panic in
@@ -1580,6 +1580,9 @@ func (d *DepTracker) remarkIfDepsMovedFrom(ctx context.Context, l1Key string, bo
 	if d == nil || l1Key == "" {
 		return
 	}
+	// #603 — the key's terminal ACCEPTED Put: the one point where every list edge
+	// recorded or replayed under it is decided together (narrow_scope.go).
+	NarrowScopeFromContext(ctx, l1Key).commit(d)
 	s := depGenSinkFromContext(ctx)
 	if s == nil {
 		d.unguardedPutTotal.Add(1)

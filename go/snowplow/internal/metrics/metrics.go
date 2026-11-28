@@ -1441,7 +1441,7 @@ func registerListNarrowInstruments(m metric.Meter) error {
 		return err
 	}
 	verdicts, err := m.Int64ObservableCounter("snowplow_deps_interest_verdict_total",
-		metric.WithDescription("SHADOW (#603/#765) record-side outcome per list edge of a RESTAction resolve: outcome=narrowed (reason=ok) or outcome=all by reason (stage_error, not_informer_served, reads_whole_item, registry_full, sticky_all, list_level_read, query_unapplied, parse, jq_unprovable). Says which templates block narrowing."))
+		metric.WithDescription("SHADOW (#603/#765) record-side outcome per list edge of a RESTAction resolve: outcome=narrowed (reason=ok) or outcome=all by reason (stage_error, untracked_stage, not_informer_served, reads_whole_item, registry_full, sticky_all, list_level_read, query_unapplied, parse, jq_unprovable). Says which templates block narrowing."))
 	if err != nil {
 		return err
 	}

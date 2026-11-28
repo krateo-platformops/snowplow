@@ -2287,7 +2287,11 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 		// re-dispatches that one call.
 		if l1Key := cache.L1KeyFromContext(r.ctx); l1Key != "" && !cache.Disabled() {
 			if ptr.Deref(call.Verb, http.MethodGet) == http.MethodGet {
-				if gvr, ns, name, parseOK := cache.ParseAPIServerPathToDep(call.Path); parseOK {
+				gvr, ns, name, parseOK := cache.ParseAPIServerPathToDep(call.Path)
+				// #603: tracked by COVERAGE (narrow.go (a')): an edge, on a stage
+				// that targets this cluster.
+				r.noteCoverage(gvr, parseOK && targetsOwnCluster(gctx))
+				if parseOK {
 					if name == "" {
 						r.recordListEdge(id, l1Key, gvr, ns) // #603 PR-2: narrowable
 					} else {
@@ -2302,6 +2306,8 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 						slog.String("l1_key", l1Key),
 					)
 				}
+			} else {
+				r.noteCoverage(schema.GroupVersionResource{}, false) // #603: a write has no edge
 			}
 		}
 
@@ -2512,10 +2518,9 @@ func resolveStages(ctx context.Context, opts ResolveOptions) (map[string]any, *S
 	// per-stage mutable primitives stay loop-local (see the resolveRun
 	// concurrency note).
 	r := newResolveRun(ctx, opts, log, user)
-	// #603 PR-2 SHADOW — settle the interest of every list edge this resolve
-	// recorded, on every return below (narrow.go).
+	// #603 SHADOW — this resolve registers with its L1 key's scope, which decides
+	// its list edges at the key's terminal Put (narrow.go).
 	r.narrow = newNarrowRun(r)
-	defer r.commitNarrow()
 	r.outcomes = claimStageOutcomes(ctx)
 	r.outcomes.register(names)
 	// Each api stage runs through runStage in topological order. runStage

@@ -185,6 +185,9 @@ func (e *env765b) seed(t *testing.T, memo *cache.SeedResolveMemo, keys ...string
 			t.Fatalf("Resolve(%s): %v", k, err)
 		}
 		out[k] = body
+		// The widget's terminal accepted Put decides its edges (narrow_scope.go);
+		// the scope's Commit is the call that Put makes.
+		cache.NarrowScopeFromContext(ctx, k).Commit()
 	}
 	return out
 }

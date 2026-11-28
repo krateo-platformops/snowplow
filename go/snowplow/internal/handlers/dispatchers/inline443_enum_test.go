@@ -67,12 +67,15 @@ var cacheAllow443 = map[string]cacheClass443{
 	// --- side-effecting, gated inside the cache package ---------------------
 	"DepTracker.Record":     gatedInCache443,
 	"DepTracker.RecordList": gatedInCache443,
-	// #603 PR-2 SHADOW: RecordListNarrowable checks Inert itself; the commit
-	// and the widen are ctx-less and run only from commitNarrow, which checks it.
+	// #603 PR-2 SHADOW: RecordListNarrowable checks Inert itself; the commit and
+	// the widen run inside the cache package, from the key's terminal accepted Put.
 	"DepTracker.RecordListNarrowable":              gatedInCache443,
-	"DepTracker.CommitListInterest":                gatedAtCaller443,
-	"DepTracker.WidenListInterest":                 gatedAtCaller443,
 	"ListNarrowShadowOn":                           readOnly443,
+	"NewNarrowScope":                               readOnly443, // #603: the per-key scope; narrowRun exists only for a non-inert resolve
+	"NarrowScopeFromContext":                       readOnly443,
+	"NarrowScope.Register":                         readOnly443, // per-resolve state; the edges are decided by the key's Put (cache.NarrowScope.Commit)
+	"NarrowScope.MarkUntracked":                    readOnly443,
+	"ResourceWatcher.IsRegistered":                 readOnly443, // #603: the commit asks whether a GVR has an informer
 	"CommitWhyOfAnalysis":                          readOnly443,
 	"DepTracker.ReplayEdgesWithStates":             gatedInCache443, // #765 B: ReplayEdges carrying the producer's interest states
 	"DepTracker.ReleaseUnstored":                   gatedInCache443, // #890/#893: strips a non-resident key's edges at a resolve's end; returns under Inert
@@ -355,7 +358,7 @@ var cacheAllow443 = map[string]cacheClass443{
 	"ResourceWatcher.ListServableEnvelopeJSONWhere": readOnly443 /* #618: ListServableEnvelopeJSON + a pure read-only predicate */, "ResourceWatcher.ServabilitySnapshotFor": readOnly443,
 	"ResourceWatcher.Snapshot": readOnly443, "ResourceWatcher.WaitForGVRSync": readOnly443,
 	"SecretsCacheNamespace": readOnly443, "SecretsCacheServable": readOnly443, "SecretsSnapshotLoad": readOnly443,
-	"SeedResolveMemo.Key": readOnly443, "SeedResolveMemo.LoadLayeredWithStates": readOnly443, "DepTracker.EdgeNarrowStates": readOnly443,
+	"SeedResolveMemo.Key": readOnly443, "SeedResolveMemo.LoadLayeredWithStates": readOnly443, "DepTracker.EdgeNarrowStates": readOnly443, "DepTracker.EdgeNarrowStatesCtx": readOnly443,
 	"SeedResolveMemoFromContext": readOnly443, "ServeWatcherFromContext": readOnly443,
 	"ServiceAccountDialFromContext": readOnly443, "SliceShapeHash": readOnly443,
 	"SliceabilityShapeKnownNegative": readOnly443, "StageErrorSink.Bump": readOnly443,
@@ -404,8 +407,6 @@ var callerAllow443 = map[string][]string{
 	"ResolvedCacheStore.ForgetRAFullListConsumer": {"ra_full_list.go:raFullListServe"},
 	"AddNavigationDiscoveredGroup":                {"resolve.go:lazyRegisterInnerCallPaths"},
 	"BumpExternalSkippedPut":                      {"ra_full_list.go:raFullListPermanentDecline"},
-	"DepTracker.CommitListInterest":               {"narrow.go:commitNarrow"},
-	"DepTracker.WidenListInterest":                {"narrow.go:commitNarrow"},
 }
 
 // goAllow443: every `go` statement on the resolve path, by "<file>:<func>",
