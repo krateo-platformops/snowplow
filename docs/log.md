@@ -18,13 +18,19 @@ not authoritative).
 
 The list-interest commit (shadow) narrowed an edge whenever its own stage was informer-served
 and the JQ read set was provable, without looking at the RESTAction's other stages. A stage whose
-input the dependency graph does not track (an `endpointRef` call to an external endpoint, a
-read served from the shared external fetch, a GET with no apiserver resource path) makes the
-cell's output not a function of its tracked inputs, so "this event cannot change the cell" is
-false for every edge of that resolve. Such a resolve now commits All for every list edge, with
-the new closed `why=untracked_stage` on `snowplow_deps_interest_verdict_total`. "Untracked" is
-the existing external classification (the external-touch sink) plus a GET that records no edge;
-see the file doc of `go/snowplow/internal/resolvers/restactions/api/narrow.go`.
+input the dependency graph does not cover (an `endpointRef` call to an external or other-cluster
+endpoint, a read served from the shared external fetch, a write, a bare discovery GET, a GVR
+with no informer) makes the cell's output not a function of its tracked inputs, so "this event
+cannot change the cell" is false for every edge of that resolve. Such a resolve now commits All
+for every list edge, with the new closed `why=untracked_stage` on
+`snowplow_deps_interest_verdict_total`.
+
+"Tracked" is defined by coverage: a call is tracked iff it recorded a dependency edge on a GVR
+whose informer is registered and the stage targets this cluster, whoever dialled it. A
+fall-through GET of a watched GVR is therefore tracked (its own edge still widens as
+`not_informer_served`). Nested resolves share the outer L1 key, so they share one scope and the
+outermost resolve commits every edge once, when it finishes. See the file doc of
+`go/snowplow/internal/resolvers/restactions/api/narrow.go`.
 
 ## 2026-08-06 — adopted the Krateo Documentation Standard (pilot repo)
 

@@ -73,6 +73,7 @@ var cacheAllow443 = map[string]cacheClass443{
 	"DepTracker.CommitListInterest":                gatedAtCaller443,
 	"DepTracker.WidenListInterest":                 gatedAtCaller443,
 	"ListNarrowShadowOn":                           readOnly443,
+	"ResourceWatcher.IsRegistered":                 readOnly443, // #603: the commit asks whether a GVR has an informer
 	"CommitWhyOfAnalysis":                          readOnly443,
 	"DepTracker.ReplayEdgesWithStates":             gatedInCache443, // #765 B: ReplayEdges carrying the producer's interest states
 	"DepTracker.ReleaseUnstored":                   gatedInCache443, // #890/#893: strips a non-resident key's edges at a resolve's end; returns under Inert

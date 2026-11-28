@@ -257,7 +257,7 @@ func nestedCallGetRole() *rbacv1.ClusterRole {
 		Rules: []rbacv1.PolicyRule{
 			{APIGroups: []string{nestedCallInnerGVR.Group},
 				Resources: []string{nestedCallInnerGVR.Resource},
-				Verbs:     []string{"get"}},
+				Verbs:     []string{"get", "list"}},
 		},
 	}
 }

@@ -1681,7 +1681,6 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		return nil
 	}
 	sc.sent.Add(1)
-	r.noteUntrackedCall() // #603: the external fall-through reads what no edge covers
 	if sc.thirdPartyDial {
 		cache.ExternalTouchedSinkFromContext(gctx).BumpThirdParty()
 	} else {
@@ -2283,7 +2282,11 @@ func (r *resolveRun) runStage(id string, apiMap map[string]*templates.API) (stop
 		// re-dispatches that one call.
 		if l1Key := cache.L1KeyFromContext(r.ctx); l1Key != "" && !cache.Disabled() {
 			if ptr.Deref(call.Verb, http.MethodGet) == http.MethodGet {
-				if gvr, ns, name, parseOK := cache.ParseAPIServerPathToDep(call.Path); parseOK {
+				gvr, ns, name, parseOK := cache.ParseAPIServerPathToDep(call.Path)
+				// #603: tracked by COVERAGE (narrow.go (a')): an edge, on a stage
+				// that targets this cluster.
+				r.noteCoverage(gvr, parseOK && targetsOwnCluster(gctx))
+				if parseOK {
 					if name == "" {
 						r.recordListEdge(id, l1Key, gvr, ns) // #603 PR-2: narrowable
 					} else {
@@ -2297,9 +2300,9 @@ func (r *resolveRun) runStage(id string, apiMap map[string]*templates.API) (stop
 						slog.String("name", name),
 						slog.String("l1_key", l1Key),
 					)
-				} else {
-					r.noteUntrackedCall() // #603: a GET with no edge to carry it
 				}
+			} else {
+				r.noteCoverage(schema.GroupVersionResource{}, false) // #603: a write has no edge
 			}
 		}
 
