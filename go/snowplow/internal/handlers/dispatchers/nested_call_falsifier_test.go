@@ -293,6 +293,14 @@ func newNestedCallWatcher(t *testing.T, ns, name string, bindings ...*rbacv1.Rol
 func newNestedCallWatcherWithInner(t *testing.T, ns, name string,
 	inner *unstructured.Unstructured, bindings ...*rbacv1.RoleBinding) *cache.ResourceWatcher {
 	t.Helper()
+	return newNestedCallWatcherWithInners(t, []*unstructured.Unstructured{inner}, bindings...)
+}
+
+// newNestedCallWatcherWithInners seeds several RESTAction CRs (a widget with
+// more than one RESTAction under one key, #603).
+func newNestedCallWatcherWithInners(t *testing.T,
+	inners []*unstructured.Unstructured, bindings ...*rbacv1.RoleBinding) *cache.ResourceWatcher {
+	t.Helper()
 	t.Setenv("CACHE_ENABLED", "true")
 	t.Setenv("RESOLVED_CACHE_ENABLED", "true")
 	// #57: informer pivot is implicit under CACHE_ENABLED (RESOLVER_USE_INFORMER retired).
@@ -303,7 +311,10 @@ func newNestedCallWatcherWithInner(t *testing.T, ns, name string,
 		cache.ResetDepsForTest()
 	})
 
-	seed := []k8sruntime.Object{inner, nestedCallGetRole()}
+	seed := []k8sruntime.Object{nestedCallGetRole()}
+	for _, in := range inners {
+		seed = append(seed, in)
+	}
 	for _, b := range bindings {
 		seed = append(seed, b)
 	}

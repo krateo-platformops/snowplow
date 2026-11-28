@@ -28,8 +28,10 @@ for every list edge, with the new closed `why=untracked_stage` on
 "Tracked" is defined by coverage: a call is tracked iff it recorded a dependency edge on a GVR
 whose informer is registered and the stage targets this cluster, whoever dialled it. A
 fall-through GET of a watched GVR is therefore tracked (its own edge still widens as
-`not_informer_served`). Nested resolves share the outer L1 key, so they share one scope and the
-outermost resolve commits every edge once, when it finishes. See the file doc of
+`not_informer_served`). Every resolve under one L1 key (a widget's apiRefs, their RESTActions,
+nested resolves) shares one scope, installed where the key is established
+(`cache.WithL1KeyContext`): an untracked read anywhere under the key widens every edge of the key,
+committed or not, whichever resolve finishes first. See the file doc of
 `go/snowplow/internal/resolvers/restactions/api/narrow.go`.
 
 ## 2026-08-06 — adopted the Krateo Documentation Standard (pilot repo)

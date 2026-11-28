@@ -73,6 +73,11 @@ var cacheAllow443 = map[string]cacheClass443{
 	"DepTracker.CommitListInterest":                gatedAtCaller443,
 	"DepTracker.WidenListInterest":                 gatedAtCaller443,
 	"ListNarrowShadowOn":                           readOnly443,
+	"NewNarrowScope":                               readOnly443, // #603: the per-key scope; narrowRun exists only for a non-inert resolve
+	"NarrowScopeFromContext":                       readOnly443,
+	"NarrowScope.Untracked":                        readOnly443,
+	"NarrowScope.Register":                         readOnly443, // per-resolve state; the global widen runs in narrow.go:widenAll, which checks Inert
+	"NarrowScope.MarkUntracked":                    readOnly443,
 	"ResourceWatcher.IsRegistered":                 readOnly443, // #603: the commit asks whether a GVR has an informer
 	"CommitWhyOfAnalysis":                          readOnly443,
 	"DepTracker.ReplayEdgesWithStates":             gatedInCache443, // #765 B: ReplayEdges carrying the producer's interest states
@@ -406,7 +411,7 @@ var callerAllow443 = map[string][]string{
 	"AddNavigationDiscoveredGroup":                {"resolve.go:lazyRegisterInnerCallPaths"},
 	"BumpExternalSkippedPut":                      {"ra_full_list.go:raFullListPermanentDecline"},
 	"DepTracker.CommitListInterest":               {"narrow.go:commitNarrow"},
-	"DepTracker.WidenListInterest":                {"narrow.go:commitNarrow"},
+	"DepTracker.WidenListInterest":                {"narrow.go:commitNarrow", "narrow.go:widenAll"},
 }
 
 // goAllow443: every `go` statement on the resolve path, by "<file>:<func>",

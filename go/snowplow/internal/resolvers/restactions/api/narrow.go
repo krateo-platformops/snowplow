@@ -40,11 +40,17 @@
 //	    requester-credential CR fetch), which is not "read something no mark
 //	    covers".
 //
-//	    NESTED RESOLVES share the outer L1 key, so they share one narrowScope:
-//	    the untracked flag and the list of runs. A nested run does not commit;
-//	    the OUTERMOST resolve of the key commits every run once, when it
-//	    finishes, reading the flag as it then stands. An untracked read
-//	    before or after a nested resolve is therefore seen by both.
+//	    ONE SCOPE PER L1 KEY, whatever resolves under it. A cell's output is a
+//	    function of every resolve under its key: a widget's several apiRefs,
+//	    each apiRef's RESTAction, a RESTAction nested in a stage. They share a
+//	    cache.NarrowScope, installed where the key is established
+//	    (cache.WithL1KeyContext), so no resolver kind can miss it. An untracked
+//	    read anywhere under the key marks the scope; the mark is monotone, so it
+//	    needs no "finish" hook: it widens every edge the registered runs have
+//	    recorded, committed or not, and a run that commits later reads the mark
+//	    and widens its own. An untracked read before, after or beside another
+//	    resolve of the key therefore widens that resolve's edges too, in either
+//	    order.
 //	(b) every call of that stage on that edge was served from the informer
 //	    (the "informer" dispatch) or from the informer-filled content cell
 //	    ("apistage-content"). An apiserver fall-through may hold a state the
@@ -70,7 +76,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"sync"
 	"sync/atomic"
@@ -101,26 +106,13 @@ type narrowRun struct {
 	mu    sync.Mutex
 	edges map[narrowEdgeKey]*narrowEdgeStat
 	dirty atomic.Bool
-	// scope is shared with every resolve nested under the same L1 key;
-	// owner is true for the outermost one, which commits for all of them.
-	scope *narrowScope
-	owner bool
+	// scope is the L1 key's, shared by every resolve under it (cache.NarrowScope).
+	scope *cache.NarrowScope
 	run   *resolveRun
 	// covered: the GVRs of this run's calls that recorded an edge. Checked
 	// against the informer registry at commit, when lazy registration is done.
 	covered map[schema.GroupVersionResource]struct{}
 }
-
-// narrowScope is the per-L1-key state of one outermost resolve and everything
-// nested under it (see (a')).
-type narrowScope struct {
-	l1Key     string
-	mu        sync.Mutex
-	runs      []*narrowRun
-	untracked atomic.Bool
-}
-
-type narrowScopeCtxKey struct{}
 
 // newNarrowRun returns nil (plain recording) when there is nothing to narrow:
 // cache off, shadow off, an inert resolve, or no L1 key on the ctx.
@@ -134,16 +126,13 @@ func newNarrowRun(r *resolveRun) *narrowRun {
 	}
 	n := &narrowRun{l1Key: l1Key, run: r, edges: map[narrowEdgeKey]*narrowEdgeStat{},
 		covered: map[schema.GroupVersionResource]struct{}{}}
-	if sc, _ := r.ctx.Value(narrowScopeCtxKey{}).(*narrowScope); sc != nil && sc.l1Key == l1Key {
-		n.scope = sc
-	} else {
-		n.scope = &narrowScope{l1Key: l1Key}
-		n.owner = true
-		r.ctx = context.WithValue(r.ctx, narrowScopeCtxKey{}, n.scope)
+	// The scope WithL1KeyContext installed; a ctx that carries none for this key
+	// (a test building one by hand) gets a private scope.
+	n.scope = cache.NarrowScopeFromContext(r.ctx, l1Key)
+	if n.scope == nil {
+		n.scope = cache.NewNarrowScope(l1Key)
 	}
-	n.scope.mu.Lock()
-	n.scope.runs = append(n.scope.runs, n)
-	n.scope.mu.Unlock()
+	n.scope.Register(n.widenAll)
 	return n
 }
 
@@ -204,7 +193,7 @@ func (r *resolveRun) noteCoverage(gvr schema.GroupVersionResource, covered bool)
 		return
 	}
 	if !covered {
-		n.scope.untracked.Store(true)
+		n.scope.MarkUntracked()
 		return
 	}
 	n.mu.Lock()
@@ -212,45 +201,53 @@ func (r *resolveRun) noteCoverage(gvr schema.GroupVersionResource, covered bool)
 	n.mu.Unlock()
 }
 
-// untrackedScope reports whether any call of any run of the scope was not
-// covered. Called once, by the outermost resolve, after every run finished.
-func (sc *narrowScope) untrackedScope() bool {
-	if sc.untracked.Load() {
-		return true
+// widenAll widens every edge this run recorded: the scope became untracked.
+func (n *narrowRun) widenAll() {
+	if cache.Inert(n.run.ctx) { // #443 — a dry-run resolve changes no shared state
+		return
 	}
-	rw := cache.Global()
-	sc.mu.Lock()
-	runs := append([]*narrowRun(nil), sc.runs...)
-	sc.mu.Unlock()
-	for _, n := range runs {
-		n.mu.Lock()
-		for gvr := range n.covered {
-			if !rw.IsRegistered(gvr) {
-				n.mu.Unlock()
-				return true
-			}
-		}
-		n.mu.Unlock()
+	n.mu.Lock()
+	dks := make([]cache.DepKey, 0, len(n.edges))
+	for k := range n.edges {
+		dks = append(dks, k.dk)
 	}
-	return false
+	n.mu.Unlock()
+	for _, dk := range dks {
+		cache.Deps().WidenListInterest(n.l1Key, dk, cache.CommitWhyUntrackedStage)
+	}
 }
 
-// commitNarrow settles every edge this resolve, and the resolves nested under
-// it, recorded (see the file doc). A nested resolve defers to the outermost.
+// checkRegistry marks the scope untracked when a GVR this run read an edge on
+// has no informer: no event of it will ever produce a mark.
+func (n *narrowRun) checkRegistry() {
+	rw := cache.Global()
+	n.mu.Lock()
+	missing := false
+	for gvr := range n.covered {
+		if !rw.IsRegistered(gvr) {
+			missing = true
+			break
+		}
+	}
+	n.mu.Unlock()
+	if missing {
+		n.scope.MarkUntracked()
+	}
+}
+
+// commitNarrow settles every edge this resolve recorded (see the file doc). It
+// runs when THIS resolve finishes; a resolve of the same key that finishes
+// earlier or later is reconciled through the scope (cache.NarrowScope), so the
+// order does not matter.
 func (r *resolveRun) commitNarrow() {
 	n := r.narrow
 	// #443 — an inert (dry-run) resolve records no edge (newNarrowRun already
 	// returns nil for it); checked here too, where the side effects are.
-	if n == nil || cache.Inert(r.ctx) || !n.owner {
+	if n == nil || cache.Inert(r.ctx) {
 		return
 	}
-	untracked := n.scope.untrackedScope()
-	n.scope.mu.Lock()
-	runs := append([]*narrowRun(nil), n.scope.runs...)
-	n.scope.mu.Unlock()
-	for _, run := range runs {
-		run.commitNarrow(untracked)
-	}
+	n.checkRegistry()
+	n.commitNarrow(n.scope.Untracked())
 }
 
 // commitNarrow settles this run's edges.
