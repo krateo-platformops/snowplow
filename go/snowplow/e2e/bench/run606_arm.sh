@@ -55,3 +55,19 @@ durable_fetch() {
     log "EVIDENCE NOT DURABLE (run $1): its durable copy could not be downloaded and verified: ${msg}"
   fi
 }
+
+# durable_evidence <label> <dir>: the evidence directory (bench.evidence's published copy: the launch's own, a run's),
+# once its final stage is published and verified, to the bucket beside the run directories (runs/<launch>/evidence/),
+# verified as a run directory is: the VM then holds nothing unique, and `vm606 fetch` needs no scp. A directory that is
+# not there (a run that never reached a cluster publishes none) has nothing to copy. Said loudly on failure
+# (DURABLE_FAILED = 1)
+durable_evidence() {
+  local msg
+  [[ -d "$2" ]] || { log "evidence ($1): none at $2 (nothing to copy to the bucket)"; return 0; }
+  if msg="$(python3 -m bench.durable upload --bucket "$EVIDENCE_BUCKET" --launch "$LAUNCH_ID" --src "$2" --sub evidence 2>&1)"; then
+    log "evidence ($1): ${msg}"
+  else
+    DURABLE_FAILED=1
+    log "EVIDENCE NOT DURABLE (evidence $1): ${msg}: that evidence directory is only on this machine"
+  fi
+}

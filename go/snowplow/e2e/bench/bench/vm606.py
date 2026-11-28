@@ -170,12 +170,18 @@ the one arm's run.log; the record carries shape and launch_dir; fetch brings bac
 launch directory, whatever its shape; status and down are the same. BENCH_606_REHEARSAL (run606.sh's no-load
 test hook) stays refused: this arm measures.
 
-FETCH. Once the launcher has exited (refused while it runs): one tar on the VM of every run's
-directory and evidence directory and the pair's, its sha256 checked after the copy, unpacked beside
-the laptop's trees, every evidence directory verified against its own MANIFEST.json
+FETCH. Once the launcher has exited (refused while it runs): everything the evidence bucket holds comes from
+the bucket, verified per file against the durable manifest (bench.durable: sha256 and size), and only what it
+does not hold is packed in one tar on the VM and copied over IAP (its sha256 checked after the copy). The
+bucket holds each run's directory (the launcher copies it as the run exits) and, from the launcher that
+copies them at its final stage, each evidence directory (runs/<launch>/evidence/); an older launch's
+evidence directories, and the launch's own directory, are scp'd (a few MB, not the run's GB: a single scp of
+a run's archive truncated for run 31 and failed twice for run 32). The launch id is found in the bucket
+(<launch dir>-<time>-<pid>); --launch-id says which when it holds more than one. Everything is unpacked
+beside the laptop's trees, every evidence directory verified against its own MANIFEST.json
 (bench.evidence.verify, stage final), and only then moved into ~/.local/share/snowplow-bench/
-{runs,evidence}/606/; a directory the laptop already holds is never overwritten. No bucket: fetch
-needs no role beyond SSH.
+{runs,evidence}/606/; a directory the laptop already holds is never overwritten. A bucket that cannot be
+read is said, and everything is scp'd as before: fetch needs no role beyond SSH.
 
 SELECTION. vm606 passes no `--filter` to gcloud. gcloud 561 parses `name ~ ^(a|b)$` into `name eq
 ".*(^).*"` and answers an empty list with rc 0 (#1307 re-review N1, --log-http), and `labels.x=y` is
@@ -2106,25 +2112,24 @@ def cmd_status(a) -> int:
 
 # ─── fetch ──────────────────────────────────────────────────────────────────
 
-def fetch_script(run: str, sha: str, names: list[str]) -> str:
+def fetch_script(run: str, sha: str, wanted: list[str]) -> str:
+    """The VM packs the `wanted` members (<runs|evidence>/<campaign>/<name>, those the bucket did not give) that
+    exist there, and always the launch's own small files."""
     q = shlex.quote
     return remote(run, _bench_vars(sha) + LAUNCHER_STATE + f"""\
 case "$(launcher_state)" in running*) refuse "the launcher is still running: fetch once it has exited";; esac
 D="$("$V/bin/python3" -c 'import sys; sys.path.insert(0, sys.argv[1]); from bench import evidence; print(evidence.data_root())' "$B")"
 members=""
-for n in {" ".join(q(n) for n in names)}; do
-  for t in runs evidence; do
-    if [ -d "$D/$t/{evidence.CAMPAIGN}/$n" ]; then members="$members $t/{evidence.CAMPAIGN}/$n"; fi
-  done
+for m in {" ".join(q(m) for m in wanted)}; do
+  if [ -d "$D/$m" ]; then members="$members $m"; fi
 done
-[ -n "$members" ] || refuse "no run or evidence directory of {", ".join(names)} under $D"
 rm -rf "$R/fetch"; mkdir -p "$R/fetch/vm606/{run}"
 for f in launch.log dry.log launch-env.sh; do
   if [ -f "$R/$f" ]; then cp "$R/$f" "$R/fetch/vm606/{run}/$f"; fi
 done
 # the names are the bench's own (snowplow-bench-*, pair-...): no blank in any, word splitting is safe.
 # COPYFILE_DISABLE: a bsdtar (macOS) would add AppleDouble ._ members; GNU tar ignores it
-COPYFILE_DISABLE=1 tar -cf "$R/fetch.tar" -C "$D" $members -C "$R/fetch" "vm606/{run}"
+COPYFILE_DISABLE=1 tar -cf "$R/fetch.tar" ${{members:+-C "$D" $members}} -C "$R/fetch" "vm606/{run}"
 echo "VM606_FETCH_SHA256=$({_HASH_PY} "$R/fetch.tar")"
 echo "VM606_FETCH_MEMBERS=$members"
 """)
@@ -2140,6 +2145,50 @@ def _dest_of(rel: str, run: str) -> Path | None:
     if parts[:2] == ("vm606", run) and len(parts) == 2:
         return state_dir(run) / "vm"
     return None
+
+
+def bucket_members(project: str, names: list[str], launch_dir: str, staging: Path, launch_id: str | None,
+                   *, say=None) -> tuple[list[str], list[str]]:
+    """(members, wanted): what the evidence bucket gave, downloaded into `staging` and verified per file against
+    its durable manifest (members: <runs|evidence>/<campaign>/<name>), and what it did not (wanted: for the VM to
+    pack). The bucket holds a run's directory (each name but the launch's own) and each evidence directory of
+    the launches that copy them; a copy that cannot be read or does not verify is said and fetched over scp."""
+    say = say or _say
+    every = [f"{t}/{evidence.CAMPAIGN}/{n}" for n in names for t in ("runs", "evidence")]
+    bucket = durable.bucket_name(project)
+    try:
+        ids = [launch_id] if launch_id else durable.launch_ids(bucket, launch_dir)
+    except RuntimeError as e:
+        say(f"the evidence bucket gave no answer ({e}): everything is fetched over scp")
+        return [], every
+    if not ids:
+        say(f"gs://{bucket}/runs/{launch_dir}-*: no launch of this name there: everything is fetched over scp")
+        return [], every
+    if len(ids) > 1:
+        raise Refused(f"gs://{bucket}/runs/ holds {len(ids)} launches of {launch_dir}: {', '.join(ids)}; "
+                      "--launch-id says which")
+    lid = ids[0]
+    got, wanted = [], []
+    for n in names:
+        for t, sub in (("runs", ""), ("evidence", durable.EVIDENCE)):
+            member = f"{t}/{evidence.CAMPAIGN}/{n}"
+            if t == "runs" and n == launch_dir:
+                wanted.append(member)            # the launch's own directory: small, and the bucket holds its plan only
+                continue
+            dest = staging / t / evidence.CAMPAIGN
+            ok, msg = durable.download(bucket, lid, n, str(dest), sub)
+            if ok:
+                got.append(member)
+                say(f"{member}: {msg}")
+                continue
+            for junk in (dest / n, dest / (n + durable.MANIFEST_SUFFIX)):
+                if junk.is_dir():
+                    shutil.rmtree(junk)
+                elif junk.exists():
+                    junk.unlink()
+            say(f"{member}: not from the bucket ({msg}): fetched over scp")
+            wanted.append(member)
+    return got, wanted
 
 
 def cmd_fetch(a) -> int:
@@ -2158,18 +2207,21 @@ def cmd_fetch(a) -> int:
                 raise Refused(f"{dest} exists on the laptop: a fetch never overwrites a run")
     _parents(project, zone, st)
     _trusted(run, st, _present(name, project, zone))
-    rc, out, err = ssh(name, project, zone, fetch_script(run, st["bench_sha"], names), timeout=3600)
+    d = state_dir(run)
+    staging = d / "staging"
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir(parents=True)
+    from_bucket, wanted = bucket_members(project, names, launch_dir, staging, getattr(a, "launch_id", None))
+    rc, out, err = ssh(name, project, zone, fetch_script(run, st["bench_sha"], wanted), timeout=3600)
     if rc != 0:
         raise _failed("packing the run on the VM", rc, out, err)
     want = _marker(out, "VM606_FETCH_SHA256") or ""
     members = (_marker(out, "VM606_FETCH_MEMBERS") or "").split()
     if not HEX64.fullmatch(want):
         raise Refused("the VM reported no sha256 for the fetch archive")
-    d = state_dir(run)
-    staging = d / "staging"
-    if staging.exists():
-        shutil.rmtree(staging)
-    staging.mkdir(parents=True)
+    if not (from_bucket or members):
+        raise Refused(f"no run or evidence directory of {', '.join(names)} in the bucket or on the VM")
     tar = d / "fetch.tar"
     rc, _o, err = scp(f"{name}:{vm_dir(run)}/fetch.tar", str(tar), project, zone)
     if rc != 0:
@@ -2177,14 +2229,16 @@ def cmd_fetch(a) -> int:
     got = _sha256(str(tar))
     if got != want:
         raise Refused(f"the fetch archive arrived with sha256 {got}, the VM's is {want}: nothing was moved")
-    _say(f"fetch archive: sha256 {got} (the VM's), {tar.stat().st_size} bytes")
-    allowed = {f"{t}/{evidence.CAMPAIGN}/{n}" for t in ("runs", "evidence") for n in names} | {f"vm606/{run}"}
+    _say(f"fetch archive: sha256 {got} (the VM's), {tar.stat().st_size} bytes "
+         f"({len(members)} directories; {len(from_bucket)} came from the bucket)")
+    allowed = set(wanted) | {f"vm606/{run}"}
     with tarfile.open(tar) as tf:
         for m in tf.getmembers():
             parts = Path(m.name).parts
             if not any("/".join(parts[:k]) in allowed for k in (2, 3)):
                 raise Refused(f"the fetch archive holds {m.name!r}, outside the run's directories: nothing was moved")
         tf.extractall(staging, filter="data")
+    members = from_bucket + members
     problems = []
     for n in names:
         ev = staging / "evidence" / evidence.CAMPAIGN / n
@@ -2193,9 +2247,9 @@ def cmd_fetch(a) -> int:
             problems += bad
             _say(f"evidence {n}: {'NOT verified' if bad else 'verified against its MANIFEST.json (stage final)'}")
         elif (staging / "runs" / evidence.CAMPAIGN / n).is_dir():
-            _say(f"evidence {n}: none on the VM (a run that never reached a cluster publishes none)")
+            _say(f"evidence {n}: none in the bucket or on the VM (a run that never reached a cluster publishes none)")
         else:
-            _say(f"{n}: nothing on the VM")
+            _say(f"{n}: nothing in the bucket or on the VM")
     if problems:
         raise Refused("the evidence did not verify; nothing was moved (staging: "
                       f"{staging}):\n  " + "\n  ".join(problems[:evidence.MAX_NAMED]))
@@ -2209,7 +2263,8 @@ def cmd_fetch(a) -> int:
         moved.append(str(dest))
     shutil.rmtree(staging)
     tar.unlink()
-    _save_state(run, fetched=True, fetch_sha256=got, fetched_at=time.time(), fetched_to=moved)
+    _save_state(run, fetched=True, fetch_sha256=got, fetched_at=time.time(), fetched_to=moved,
+                fetched_from_bucket=from_bucket)
     for m in moved:
         _say(f"in place: {m}")
     return 0
@@ -2430,8 +2485,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--lines", type=int, default=40)
     p.set_defaults(func=cmd_status)
 
-    p = sub.add_parser("fetch", help="copy the run and evidence directories back, verified")
+    p = sub.add_parser("fetch", help="copy the run and evidence directories back, verified: from the evidence "
+                                     "bucket what it holds, over scp the rest")
     common(p, yes=False)
+    p.add_argument("--launch-id", default=None, help="the launch's id in the bucket (runs/<id>/), when it holds "
+                                                     "more than one of this launch's name")
     p.set_defaults(func=cmd_fetch)
 
     p = sub.add_parser("fetch-evidence", help="#1390: download a launch's durable copy from the evidence bucket, "

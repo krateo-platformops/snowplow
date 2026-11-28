@@ -86,7 +86,7 @@ import os
 from pathlib import Path
 
 from bench import gke
-from tests import fake_region
+from tests import fake_gcs, fake_region
 
 IDENTITY = "jane_doe_example_com"       # an OS Login POSIX name: the operator's account
 VM_ROOT = "/srv/snowplow-bench"
@@ -784,7 +784,8 @@ def install(bin_dir: Path, state: Path) -> None:
         "PROJECT", "ACCOUNT_404", "DISK_404", "PARENT_404", "PROJECT_403", "ZONE_400", "DESCRIBE_FAILURES", "ZONES",
         "SSH_FAILURES", "IDENTITY", "VM_ROOT", "VM_ROOTS", "GCLOUD_FAILURES", "NOT_READY_CAP", "NODE_SA_ROLES",
         "NODE_SA_BINDINGS")) + BUILDER
-    g.write_text(SOURCE.replace("API = ", consts + fake_region.LOADER + "API = ", 1))
+    g.write_text(SOURCE.replace("API = ", consts + fake_region.LOADER + "API = ", 1)
+                 .replace("def load(kind, name):", fake_gcs.HANDLER + "gcs(a)\ndef load(kind, name):", 1))
     g.chmod(0o755)
 
 
