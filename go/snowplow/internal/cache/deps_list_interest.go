@@ -153,7 +153,7 @@ func newListNarrow() *listNarrow {
 	// is present (a cumulative counter that appears only on its first
 	// increment is indistinguishable from one that is not wired).
 	n.verdicts.Store(commitVerdictKey{CommitVerdictNarrowed, CommitWhyOK}, new(atomic.Uint64))
-	for _, why := range []string{CommitWhyStageError, CommitWhyNotInformer, CommitWhyReadsWholeItem,
+	for _, why := range []string{CommitWhyStageError, CommitWhyUntrackedStage, CommitWhyNotInformer, CommitWhyReadsWholeItem,
 		CommitWhyRegistryFull, CommitWhySticky, CommitWhyListLevelRead, CommitWhyQueryUnapplied,
 		CommitWhyParse, CommitWhyUnknownConstruct} {
 		n.verdicts.Store(commitVerdictKey{CommitVerdictAll, why}, new(atomic.Uint64))
@@ -237,9 +237,13 @@ const (
 // Commit "why" values. The analysis's own reasons are folded onto a closed
 // set by commitWhyOf; the runtime ones are produced by restactions/api.
 const (
-	CommitWhyOK               = "ok"
-	CommitWhyStageError       = "stage_error"
-	CommitWhyNotInformer      = "not_informer_served"
+	CommitWhyOK          = "ok"
+	CommitWhyStageError  = "stage_error"
+	CommitWhyNotInformer = "not_informer_served"
+	// CommitWhyUntrackedStage: a stage of the resolve read an input the
+	// dependency graph does not track (an external endpoint, a path
+	// with no edge), so no event can be proved not to change the cell (#603).
+	CommitWhyUntrackedStage   = "untracked_stage"
 	CommitWhyReadsWholeItem   = "reads_whole_item"
 	CommitWhyRegistryFull     = "registry_full"
 	CommitWhySticky           = "sticky_all"

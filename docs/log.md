@@ -14,6 +14,18 @@ Curated history, newest first. Durable decisions live in
 ship-log is [`go/snowplow/docs/notes/`](../go/snowplow/docs/notes/) (point-in-time,
 not authoritative).
 
+## 2026-11-28 — #603: a resolve that read an untracked input never narrows a list edge
+
+The list-interest commit (shadow) narrowed an edge whenever its own stage was informer-served
+and the JQ read set was provable, without looking at the RESTAction's other stages. A stage whose
+input the dependency graph does not track (an `endpointRef` call to an external endpoint, a
+read served from the shared external fetch, a GET with no apiserver resource path) makes the
+cell's output not a function of its tracked inputs, so "this event cannot change the cell" is
+false for every edge of that resolve. Such a resolve now commits All for every list edge, with
+the new closed `why=untracked_stage` on `snowplow_deps_interest_verdict_total`. "Untracked" is
+the existing external classification (the external-touch sink) plus a GET that records no edge;
+see the file doc of `go/snowplow/internal/resolvers/restactions/api/narrow.go`.
+
 ## 2026-08-06 — adopted the Krateo Documentation Standard (pilot repo)
 
 This bundle: root `docs/` + `examples/` + thin README. The README's eight doc links had

@@ -1681,6 +1681,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		return nil
 	}
 	sc.sent.Add(1)
+	r.noteUntrackedCall() // #603: the external fall-through reads what no edge covers
 	if sc.thirdPartyDial {
 		cache.ExternalTouchedSinkFromContext(gctx).BumpThirdParty()
 	} else {
@@ -2296,6 +2297,8 @@ func (r *resolveRun) runStage(id string, apiMap map[string]*templates.API) (stop
 						slog.String("name", name),
 						slog.String("l1_key", l1Key),
 					)
+				} else {
+					r.noteUntrackedCall() // #603: a GET with no edge to carry it
 				}
 			}
 		}

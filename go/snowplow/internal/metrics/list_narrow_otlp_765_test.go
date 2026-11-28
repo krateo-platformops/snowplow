@@ -103,6 +103,8 @@ func TestListNarrow765_GateCountersExportCumulativeMonotonic(t *testing.T) {
 		"snowplow_deps_interest_verdict_total{narrowed,ok}",
 		"snowplow_deps_interest_verdict_total{all,not_informer_served}",
 		"snowplow_deps_interest_verdict_total{all,stage_error}",
+		"snowplow_deps_interest_verdict_total{all,untracked_stage}",
+		"snowplow_deps_interest_verdict_total{all,untracked_stage}",
 	}
 	for _, l := range mustHave {
 		if !labels[l] {

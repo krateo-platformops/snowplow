@@ -10,6 +10,36 @@
 //	(a) no stage of this resolve recorded an error, and it was not truncated:
 //	    an error can put raw or partial data into the output, and a #681
 //	    denial-only Put can store it;
+//	(a') no stage of this resolve read an input the dependency graph does not
+//	    track (#603 step 2, "untracked_stage"). The cell's output is then not a
+//	    function of its tracked inputs, so "this event cannot change the cell"
+//	    is false for EVERY edge of the resolve, not only the stage's own. A
+//	    call is tracked exactly when the graph holds an edge that an event on
+//	    its input marks:
+//	      - an informer-served read (informer / apistage-content): TRACKED
+//	        (its LIST or exact edge);
+//	      - an apiserver fall-through of a GET that parses to a (GVR, ns[, name])
+//	        (internal-rest-config, or any branch that reaches the apiserver):
+//	        TRACKED by the same edge, recorded for every such GET whatever
+//	        served it; the edge's own "served from the informer" test (b) still
+//	        widens THAT edge, because the state it read may never have arrived
+//	        as an event;
+//	      - an in-process resolve:true of a direct RESTAction/widget path:
+//	        TRACKED (the path is an apiserver path with its own edge, and the
+//	        nested resolve records its own under the same key);
+//	      - a GET whose path is not an apiserver resource path (a bare
+//	        group-discovery URL): UNTRACKED, no edge exists (noteUntrackedCall,
+//	        at the edge recorder). A write verb is never served in-process: it
+//	        reaches the external fall-through below;
+//	      - anything that reached the external fall-through (an endpointRef to
+//	        ClickHouse, sse-proxy, the blueprints endpoint, ...; a read served
+//	        from the shared external read of #1320, which is entered only after
+//	        it; a branch-E SA-endpoint dial): UNTRACKED. The definition of
+//	        "external" is the existing one: the dispatch site that bumps the
+//	        ExternalTouchedSink (the external-fetch Put decline), read here
+//	        through the same site and, for a nested in-process resolve, through
+//	        the sink's parent chain. It is not re-derived from endpoint names,
+//	        GVRs or RESTAction names.
 //	(b) every call of that stage on that edge was served from the informer
 //	    (the "informer" dispatch) or from the informer-filled content cell
 //	    ("apistage-content"). An apiserver fall-through may hold a state the
@@ -65,6 +95,8 @@ type narrowRun struct {
 	mu    sync.Mutex
 	edges map[narrowEdgeKey]*narrowEdgeStat
 	dirty atomic.Bool
+	// untracked: a call of this resolve read an input no edge covers (see (a')).
+	untracked atomic.Bool
 }
 
 // newNarrowRun returns nil (plain recording) when there is nothing to narrow:
@@ -127,6 +159,24 @@ func (r *resolveRun) taintNarrow() {
 	}
 }
 
+// noteUntrackedCall marks the resolve as having read an input the dependency
+// graph does not track: every edge it recorded widens, why=untracked_stage. It
+// is called where "tracked" is knowable: the edge recorder (no edge exists for
+// this call) and the external fall-through (the ExternalTouchedSink bump).
+func (r *resolveRun) noteUntrackedCall() {
+	if r.narrow != nil {
+		r.narrow.untracked.Store(true)
+	}
+}
+
+// untrackedRead reports whether any stage of this resolve, or of a resolve
+// nested in it, read an untracked input. The sink is the existing external
+// classification; it covers a nested in-process resolve (child sinks forward
+// every bump to their parent) and is nil-safe.
+func (n *narrowRun) untrackedRead(r *resolveRun) bool {
+	return n.untracked.Load() || cache.ExternalTouchedSinkFromContext(r.ctx).Count() > 0
+}
+
 // commitNarrow settles every edge this resolve recorded (see the file doc).
 func (r *resolveRun) commitNarrow() {
 	n := r.narrow
@@ -146,10 +196,15 @@ func (r *resolveRun) commitNarrow() {
 	}
 	deps := cache.Deps()
 	dirty := n.dirty.Load()
+	untracked := n.untrackedRead(r)
 	var ra *jqinterest.RESTAction
 	for k, st := range edges {
 		if dirty {
 			deps.WidenListInterest(n.l1Key, k.dk, cache.CommitWhyStageError)
+			continue
+		}
+		if untracked {
+			deps.WidenListInterest(n.l1Key, k.dk, cache.CommitWhyUntrackedStage)
 			continue
 		}
 		if st.recorded == 0 || st.served != st.recorded {
