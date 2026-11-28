@@ -311,7 +311,7 @@ func NoteNarrowAuditWrite(ctx context.Context, key string, prior *ResolvedEntry,
 			slog.Any("avoided_edges", d.edgesOut()),
 			slog.Any("triggers", d.triggersOut()),
 			slog.Bool("detail_truncated", d.truncated),
-			slog.String("first_diff_path", FirstDiffPath(priorRaw, encoded)),
+			slog.String("first_diff_path", FirstDiffPath(priorRaw, encoded, auditBodySchema(prior))),
 			slog.String("prior_sha256", hex.EncodeToString(ps[:])),
 			slog.String("rebuilt_sha256", hex.EncodeToString(ns[:])),
 			slog.Int("prior_bytes", len(priorRaw)),
@@ -341,6 +341,16 @@ func auditCellIdentity(prior *ResolvedEntry, d *narrowAuditDetail) (class, resou
 		class = dmEntryClassUnknown
 	}
 	return class, resource, ref
+}
+
+// auditBodySchema is the schema of the cell's body for FirstDiffPath: a
+// widget's CRD schema, nothing (every key "[*]") for any other class.
+func auditBodySchema(prior *ResolvedEntry) *pathSchema {
+	if prior == nil || prior.Inputs == nil {
+		return nil
+	}
+	in := prior.Inputs
+	return bodySchemaFor(in.CacheEntryClass, schema.GroupVersionResource{Group: in.Group, Version: in.Version, Resource: in.Resource})
 }
 
 // WithNarrowAuditAvoidOnlyForTest installs on ctx the dequeue token of an

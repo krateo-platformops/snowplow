@@ -19,6 +19,7 @@ import (
 	"strings"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
@@ -26,41 +27,64 @@ func gvrOf(g, v, r string) schema.GroupVersionResource {
 	return schema.GroupVersionResource{Group: g, Version: v, Resource: r}
 }
 
+// testPathSchema compiles a CRD-style openAPIV3Schema for the arms.
+func testPathSchema(t *testing.T, js string) *pathSchema {
+	t.Helper()
+	var m map[string]interface{}
+	if err := json.Unmarshal([]byte(js), &m); err != nil {
+		t.Fatal(err)
+	}
+	return mergeRootSchema(compilePathSchema(m, 0))
+}
+
+const testSchemaJSON = `{"type":"object","properties":{
+  "spec":{"type":"object","properties":{
+     "phase":{"type":"string"},
+     "items":{"type":"array","items":{"type":"object","properties":{"k":{"type":"string"}}}},
+     "free":{"type":"object","x-kubernetes-preserve-unknown-fields":true},
+     "byUser":{"type":"object","additionalProperties":{"type":"object","properties":{"n":{"type":"integer"}}}}}},
+  "status":{"type":"object","properties":{"c":{"type":"array","items":{"type":"object","properties":{"t":{"type":"string"},"s":{"type":"string"}}}}}}}}`
+
 func TestAuditDetail603_D1_FirstDiffPath(t *testing.T) {
+	sc := testPathSchema(t, testSchemaJSON)
 	cases := []struct {
-		name, a, b, want string
+		name, a, b string
+		root       *pathSchema
+		want       string
 	}{
-		{"equal bytes", `{"a":1}`, `{"a":1}`, FirstDiffJSONEqual},
-		{"whitespace only", `{"a": 1}`, `{"a":1}`, FirstDiffJSONEqual},
-		{"key order only", `{"a":1,"b":2}`, `{"b":2,"a":1}`, FirstDiffJSONEqual},
-		{"scalar", `{"a":1,"b":2}`, `{"a":1,"b":3}`, "$.b"},
-		{"nested", `{"a":{"b":{"c":"x"}}}`, `{"a":{"b":{"c":"y"}}}`, "$.a.b.c"},
-		{"first in sorted order", `{"b":1,"a":1}`, `{"b":2,"a":2}`, "$.a"},
-		{"key only in rebuilt", `{"a":1}`, `{"a":1,"z":0}`, "$.z"},
-		{"key only in prior", `{"a":1,"z":0}`, `{"a":1}`, "$.z"},
-		{"array element", `{"l":[1,2,3]}`, `{"l":[1,9,3]}`, "$.l[1]"},
-		{"array longer", `{"l":[1,2]}`, `{"l":[1,2,3]}`, "$.l[2]"},
-		{"array shorter", `{"l":[1,2,3]}`, `{"l":[1]}`, "$.l[1]"},
-		{"array of objects", `{"l":[{"k":1},{"k":2}]}`, `{"l":[{"k":1},{"k":3}]}`, "$.l[1].k"},
-		{"root array", `[1,2]`, `[1,3]`, "$[1]"},
-		{"type change object to array", `{"a":{"x":1}}`, `{"a":[1]}`, "$.a"},
-		{"type change scalar to object", `{"a":1}`, `{"a":{"x":1}}`, "$.a"},
-		{"null vs value", `{"a":null}`, `{"a":0}`, "$.a"},
-		{"bool vs string", `{"a":true}`, `{"a":"true"}`, "$.a"},
-		{"number spelling is not folded", `{"a":1}`, `{"a":1.0}`, "$.a"},
-		{"root scalar", `1`, `2`, "$"},
-		{"dotted key is quoted", `{"app.k8s.io/n":1}`, `{"app.k8s.io/n":2}`, `$["app.k8s.io/n"]`},
-		{"prior not json", `nope`, `{"a":1}`, FirstDiffUnparseable},
-		{"rebuilt not json", `{"a":1}`, `{"a":`, FirstDiffUnparseable},
-		{"trailing garbage", `{"a":1} x`, `{"a":1}`, FirstDiffUnparseable},
+		{"equal bytes", `{"a":1}`, `{"a":1}`, nil, FirstDiffJSONEqual},
+		{"whitespace only", `{"a": 1}`, `{"a":1}`, nil, FirstDiffJSONEqual},
+		{"key order only", `{"a":1,"b":2}`, `{"b":2,"a":1}`, nil, FirstDiffJSONEqual},
+		{"no schema: key is a placeholder", `{"a":1,"b":2}`, `{"a":1,"b":3}`, nil, "$[*]"},
+		{"no schema: nested structure kept", `{"a":{"b":{"c":"x"}}}`, `{"a":{"b":{"c":"y"}}}`, nil, "$[*][*][*]"},
+		{"key only in rebuilt", `{"a":1}`, `{"a":1,"z":0}`, nil, "$[*]"},
+		{"array element", `{"l":[1,2,3]}`, `{"l":[1,9,3]}`, nil, "$[*][]"},
+		{"array longer", `{"l":[1,2]}`, `{"l":[1,2,3]}`, nil, "$[*][]"},
+		{"root array", `[1,2]`, `[1,3]`, nil, "$[]"},
+		{"type change object to array", `{"a":{"x":1}}`, `{"a":[1]}`, nil, "$[*]"},
+		{"null vs value", `{"a":null}`, `{"a":0}`, nil, "$[*]"},
+		{"number spelling is not folded", `{"a":1}`, `{"a":1.0}`, nil, "$[*]"},
+		{"root scalar", `1`, `2`, nil, "$"},
+		{"declared keys appear", `{"spec":{"phase":"a"}}`, `{"spec":{"phase":"b"}}`, sc, "$.spec.phase"},
+		{"declared array item key", `{"spec":{"items":[{"k":"a"},{"k":"b"}]}}`, `{"spec":{"items":[{"k":"a"},{"k":"c"}]}}`, sc, "$.spec.items[].k"},
+		{"declared status condition", `{"status":{"c":[{"t":"A","s":"1"}]}}`, `{"status":{"c":[{"t":"A","s":"2"}]}}`, sc, "$.status.c[].s"},
+		{"free-form map key is a placeholder", `{"spec":{"free":{"alice@corp.com":1}}}`, `{"spec":{"free":{"alice@corp.com":2}}}`, sc, "$.spec.free[*]"},
+		{"additionalProperties key placeholder, declared value key kept", `{"spec":{"byUser":{"cn=bob,ou=x":{"n":1}}}}`, `{"spec":{"byUser":{"cn=bob,ou=x":{"n":2}}}}`, sc, "$.spec.byUser[*].n"},
+		{"labels are a map: placeholder", `{"metadata":{"labels":{"owner/alice":"1"}}}`, `{"metadata":{"labels":{"owner/alice":"2"}}}`, sc, "$.metadata.labels[*]"},
+		{"undeclared top-level key", `{"user-bob":1}`, `{"user-bob":2}`, sc, "$[*]"},
+		{"prior not json", `nope`, `{"a":1}`, nil, FirstDiffUnparseable},
+		{"rebuilt not json", `{"a":1}`, `{"a":`, nil, FirstDiffUnparseable},
+		{"trailing garbage", `{"a":1} x`, `{"a":1}`, nil, FirstDiffUnparseable},
 	}
 	for _, c := range cases {
-		if got := FirstDiffPath([]byte(c.a), []byte(c.b)); got != c.want {
+		if got := FirstDiffPath([]byte(c.a), []byte(c.b), c.root); got != c.want {
 			t.Errorf("D1 %s: FirstDiffPath(%s, %s) = %q, want %q", c.name, c.a, c.b, got, c.want)
 		}
 	}
+	// A deep, long, all-declared path is cut.
 	long := strings.Repeat("k", 400)
-	got := FirstDiffPath([]byte(`{"`+long+`":1}`), []byte(`{"`+long+`":2}`))
+	deep := &pathSchema{props: map[string]*pathSchema{long: nil}}
+	got := FirstDiffPath([]byte(`{"`+long+`":1}`), []byte(`{"`+long+`":2}`), deep)
 	if len(got) > auditMaxPathLen+len("…") {
 		t.Errorf("D1: a path must be cut at %d bytes, got %d", auditMaxPathLen, len(got))
 	}
@@ -74,41 +98,77 @@ func TestAuditDetail603_D2_DiffObjectPaths(t *testing.T) {
 		}
 		return m
 	}
+	sc := testPathSchema(t, testSchemaJSON)
 	got := diffObjectPaths(
-		obj(`{"metadata":{"labels":{"a":"1"}},"spec":{"p":"x"},"status":{"c":[{"t":"a","s":"1"},{"t":"b","s":"1"}]}}`),
-		obj(`{"metadata":{"labels":{"a":"2"}},"spec":{"p":"x"},"status":{"c":[{"t":"a","s":"2"},{"t":"b","s":"2"}]}}`),
-		auditMaxPathDepth)
-	want := []string{"$.metadata.labels.a", "$.status.c[].s"}
+		obj(`{"metadata":{"labels":{"a":"1"}},"spec":{"phase":"x"},"status":{"c":[{"t":"a","s":"1"},{"t":"b","s":"1"}]}}`),
+		obj(`{"metadata":{"labels":{"a":"2"}},"spec":{"phase":"x"},"status":{"c":[{"t":"a","s":"2"},{"t":"b","s":"2"}]}}`), sc)
+	want := []string{"$.metadata.labels[*]", "$.status.c[].s"}
 	if !reflect.DeepEqual(got.paths, want) || got.truncated {
-		t.Fatalf("D2: array elements collapse to []: got %v (truncated=%v), want %v", got.paths, got.truncated, want)
+		t.Fatalf("D2: got %v (truncated=%v), want %v", got.paths, got.truncated, want)
 	}
-	if g := diffObjectPaths(obj(`{"a":1}`), obj(`{"a":1}`), auditMaxPathDepth); len(g.paths) != 0 || g.truncated {
+	if g := diffObjectPaths(obj(`{"a":1}`), obj(`{"a":1}`), sc); len(g.paths) != 0 || g.truncated {
 		t.Fatalf("D2: equal objects have no path, got %+v", g)
 	}
-	if g := diffObjectPaths(obj(`{"a":1}`), obj(`{"a":1,"b":2}`), auditMaxPathDepth); !reflect.DeepEqual(g.paths, []string{"$.b"}) {
-		t.Fatalf("D2: an added key is a path, got %+v", g)
+	// A built-in kind (no schema): only metadata's fixed fields are named.
+	base := baseObjectSchema()
+	g := diffObjectPaths(
+		obj(`{"data":{"user-bob":"A"},"metadata":{"name":"n","annotations":{"owner/alice":"1"},"resourceVersion":"1"}}`),
+		obj(`{"data":{"user-bob":"B"},"metadata":{"name":"n","annotations":{"owner/alice":"2"},"resourceVersion":"2"}}`), base)
+	if !reflect.DeepEqual(g.paths, []string{"$[*][*]", "$.metadata.annotations[*]", "$.metadata.resourceVersion"}) {
+		t.Fatalf("D2: built-in kind paths, got %v", g.paths)
 	}
-	if g := diffObjectPaths(obj(`{"a":{"b":{"c":{"d":1}}}}`), obj(`{"a":{"b":{"c":{"d":2}}}}`), 2); !reflect.DeepEqual(g.paths, []string{"$.a.b"}) {
-		t.Fatalf("D2: a difference below the depth cut is reported at its ancestor, got %+v", g)
+	if g := diffObjectPaths(obj(`{"a":{"b":{"c":{"d":1}}}}`), obj(`{"a":{"b":{"c":{"d":2}}}}`), nil); !reflect.DeepEqual(g.paths, []string{"$[*][*][*][*]"}) {
+		t.Fatalf("D2: structure kept, got %+v", g)
 	}
-	// The core secrets GVR is cut to the first segment: no data key names.
-	g := diffObjectPaths(obj(`{"data":{"password":"A"},"metadata":{"x":1}}`),
-		obj(`{"data":{"password":"B"},"metadata":{"x":2}}`), triggerPathDepth(gvrOf("", "v1", "secrets")))
-	if !reflect.DeepEqual(g.paths, []string{"$.data", "$.metadata"}) {
-		t.Fatalf("D2: secrets paths must stop at the first segment, got %v", g.paths)
-	}
-	if triggerPathDepth(gvrOf("apps", "v1", "secrets")) != auditMaxPathDepth {
-		t.Fatalf("D2: only the CORE secrets group is cut")
-	}
-	// Bound: more distinct differing keys than the cap.
+	// Bound: more distinct differing paths than the cap (all declared).
+	props := map[string]*pathSchema{}
 	a, b := map[string]interface{}{}, map[string]interface{}{}
 	for i := 0; i < auditMaxTriggerPaths+5; i++ {
 		k := "k" + string(rune('a'+i))
+		props[k] = nil
 		a[k], b[k] = 1, 2
 	}
-	g = diffObjectPaths(a, b, auditMaxPathDepth)
+	g = diffObjectPaths(a, b, &pathSchema{props: props})
 	if len(g.paths) != auditMaxTriggerPaths || !g.truncated {
 		t.Fatalf("D2: the cap must bound the set and say it truncated, got %d paths truncated=%v", len(g.paths), g.truncated)
+	}
+	// Reflection-derived metadata: labels/annotations are maps, name is declared.
+	m := baseObjectSchema().props["metadata"]
+	if seg, _ := m.key("name"); seg != ".name" {
+		t.Fatalf("D2: metadata.name must be declared, got %q", seg)
+	}
+	if seg, _ := m.key("alice"); seg != "[*]" {
+		t.Fatalf("D2: an undeclared metadata key must be a placeholder, got %q", seg)
+	}
+	if seg, ch := m.key("labels"); seg != ".labels" {
+		t.Fatalf("D2: metadata.labels is declared, got %q", seg)
+	} else if s2, _ := ch.key("anything"); s2 != "[*]" {
+		t.Fatalf("D2: label KEYS must be placeholders, got %q", s2)
+	}
+}
+
+// D2b: the CRD lifecycle registry feeds the schema; a forgotten CRD falls back.
+func TestAuditDetail603_D2b_CRDRegistry(t *testing.T) {
+	gvr := gvrOf("g.example", "v1", "things")
+	t.Cleanup(func() { crdPathSchemas.Delete(gvr) })
+	crd := map[string]interface{}{"spec": map[string]interface{}{
+		"group": "g.example", "names": map[string]interface{}{"plural": "things"},
+		"versions": []interface{}{map[string]interface{}{"name": "v1", "schema": map[string]interface{}{
+			"openAPIV3Schema": map[string]interface{}{"properties": map[string]interface{}{
+				"spec": map[string]interface{}{"properties": map[string]interface{}{"phase": map[string]interface{}{}}}}}}}}}}
+	registerCRDPathSchemas(crd)
+	if seg, _ := triggerSchemaFor(gvr).key("spec"); seg != ".spec" {
+		t.Fatalf("D2b: a registered CRD declares spec, got %q", seg)
+	}
+	if seg, _ := bodySchemaFor("widgets", gvr).key("spec"); seg != ".spec" {
+		t.Fatalf("D2b: a widget body uses the CRD schema, got %q", seg)
+	}
+	if bodySchemaFor("restactions", gvr) != nil || bodySchemaFor("apistage", gvr) != nil {
+		t.Fatalf("D2b: only widget bodies have a schema")
+	}
+	forgetCRDPathSchemas(crd)
+	if seg, _ := triggerSchemaFor(gvr).key("spec"); seg != "[*]" {
+		t.Fatalf("D2b: a forgotten CRD falls back to the base fields, got %q", seg)
 	}
 }
 
@@ -189,6 +249,28 @@ const detailCanary = "CANARY-VALUE-9f3a"
 // phaseValue) and returns the raw log and the parsed would_change lines.
 func wouldChangeRun(t *testing.T, phaseValue string) (string, []map[string]any) {
 	t.Helper()
+	return wouldChangeRunWith(t, true, setPhase(phaseValue))
+}
+
+// flexCRD is the CRD the end-to-end arms register for the Flex GVR: spec.phase
+// is declared, spec.byUser and spec.free are free-form maps.
+func flexCRD(gvr schema.GroupVersionResource) map[string]interface{} {
+	var oa map[string]interface{}
+	_ = json.Unmarshal([]byte(testSchemaJSON), &oa)
+	return map[string]interface{}{"spec": map[string]interface{}{
+		"group": gvr.Group, "names": map[string]interface{}{"plural": gvr.Resource},
+		"versions": []interface{}{map[string]interface{}{"name": gvr.Version,
+			"schema": map[string]interface{}{"openAPIV3Schema": oa}}}}}
+}
+
+// wouldChangeRunWith runs the S1 scenario with the given mutation of the
+// object; withCRD registers the Flex CRD schema (else the base fields only).
+func wouldChangeRunWith(t *testing.T, withCRD bool, mutate func(*unstructured.Unstructured)) (string, []map[string]any) {
+	t.Helper()
+	if withCRD {
+		registerCRDPathSchemas(flexCRD(gvrFlexes()))
+		t.Cleanup(func() { forgetCRDPathSchemas(flexCRD(gvrFlexes())) })
+	}
 	sink := &lockedLog765{}
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(sink, &slog.HandlerOptions{Level: slog.LevelWarn})))
@@ -198,7 +280,7 @@ func wouldChangeRun(t *testing.T, phaseValue string) (string, []map[string]any) 
 	narrowCreate(t, h.rw, h.dyn, h.gvr, narrowObj(h.gvr, "a", "p1", "n1"))
 	waitQueueIdle(t, harnessWaitBound)
 	h.cell(t, key, filterNameOnly) // body shows spec.phase; interest cut to {metadata.name}
-	narrowUpdate(t, h.dyn, h.gvr, "a", setPhase(phaseValue))
+	narrowUpdate(t, h.dyn, h.gvr, "a", mutate)
 	h.waitRefreshed(t, key, 1)
 	out := sink.String()
 	var lines []map[string]any
@@ -233,7 +315,7 @@ func TestAuditDetail603_D4_WouldChangeCarriesTheCase(t *testing.T) {
 	eq("cell_ref", narrowNS+"/L1_d4_too_narrow")
 	eq("avoided_edges", []any{map[string]any{"gvr": gvr.String(), "namespace": narrowNS}})
 	eq("detail_truncated", false)
-	eq("first_diff_path", "$[0]")
+	eq("first_diff_path", "$[]")
 	trig, _ := l["triggers"].([]any)
 	if len(trig) != 1 {
 		t.Fatalf("D4 RED: want one trigger, got %v", l["triggers"])
@@ -291,5 +373,80 @@ func TestAuditDetail603_D6_IdenticalBranchWritesNothing(t *testing.T) {
 	NoteNarrowAuditWrite(ctx, "L1_d6", prior, true, []byte(`{"v":1}`), true)
 	if strings.Contains(sink.String(), "would_change") {
 		t.Fatalf("D6: an identical rebuild wrote a line: %s", sink.String())
+	}
+}
+
+// D7: key canaries. Keys of free-form maps of the watched object (an email, a
+// cn=, a username-like key, an annotation key) must not reach the line; the
+// schema-declared key must.
+func TestAuditDetail603_D7_DataDerivedKeysNeverReachTheLine(t *testing.T) {
+	keys := []string{"alice@corp.com", "cn=carol,ou=eng", "user-bob", "owner/dave"}
+	mutate := func(u *unstructured.Unstructured) {
+		_ = unstructured.SetNestedField(u.Object, map[string]interface{}{keys[0]: map[string]interface{}{"n": int64(1)}}, "spec", "byUser")
+		_ = unstructured.SetNestedField(u.Object, map[string]interface{}{keys[1]: int64(1)}, "spec", "free")
+		_ = unstructured.SetNestedField(u.Object, keys[3], "metadata", "annotations", keys[3])
+		_ = unstructured.SetNestedField(u.Object, int64(1), "spec", keys[2])
+		setPhase("p-changed")(u)
+	}
+	out, lines := wouldChangeRunWith(t, true, mutate)
+	if len(lines) != 1 {
+		t.Fatalf("D7: want one would_change line, got %d:\n%s", len(lines), out)
+	}
+	for _, k := range keys {
+		if strings.Contains(out, k) {
+			t.Fatalf("D7 RED: the data-derived key %q reached the log:\n%s", k, out)
+		}
+	}
+	for _, want := range []string{"$.spec.byUser", "$.spec.free", "$.metadata.annotations[*]", "$.spec[*]", "$.spec.phase"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("D7: want the placeholder path %s in the line:\n%s", want, out)
+		}
+	}
+	forgetCRDPathSchemas(flexCRD(gvrFlexes()))
+	// No CRD known for the GVR: only the base fields are declared, the rest is [*].
+	out, lines = wouldChangeRunWith(t, false, mutate)
+	if len(lines) != 1 {
+		t.Fatalf("D7b: want one would_change line, got %d:\n%s", len(lines), out)
+	}
+	for _, k := range keys {
+		if strings.Contains(out, k) {
+			t.Fatalf("D7b RED: the data-derived key %q reached the log:\n%s", k, out)
+		}
+	}
+	if strings.Contains(out, "$.spec") || strings.Contains(out, "phase") {
+		t.Fatalf("D7b RED: without a schema no spec key may be named:\n%s", out)
+	}
+}
+
+// D8: a body key canary. A body with identity-keyed maps: no schema (a
+// RESTAction body) gives structure only; a widget CRD gives declared names only.
+func TestAuditDetail603_D8_BodyKeysNeverReachFirstDiffPath(t *testing.T) {
+	gvr := gvrOf("g.example", "v1", "cards")
+	crd := flexCRD(gvr)
+	registerCRDPathSchemas(crd)
+	t.Cleanup(func() { forgetCRDPathSchemas(crd) })
+	a := `{"status":{"byUser":{"alice@corp.com":{"n":1}},"cn=carol,ou=eng":1},"spec":{"phase":"x"}}`
+	b := `{"status":{"byUser":{"alice@corp.com":{"n":2}},"cn=carol,ou=eng":1},"spec":{"phase":"x"}}`
+	mk := func(class string) *ResolvedEntry {
+		return &ResolvedEntry{Inputs: &ResolvedKeyInputs{CacheEntryClass: class, Group: gvr.Group, Version: gvr.Version, Resource: gvr.Resource}}
+	}
+	for _, class := range []string{"restactions", "apistage", "raFullList"} {
+		got := FirstDiffPath([]byte(a), []byte(b), auditBodySchema(mk(class)))
+		if got != "$[*][*][*][*]" || strings.Contains(got, "alice") || strings.Contains(got, "carol") {
+			t.Fatalf("D8 RED: a %s body has no schema: structure only, got %q", class, got)
+		}
+	}
+	// A widget body whose CRD declares status.c and spec only: byUser is undeclared.
+	got := FirstDiffPath([]byte(a), []byte(b), auditBodySchema(mk("widgets")))
+	if got != "$.status[*][*].n" && got != "$.status[*][*][*]" {
+		t.Fatalf("D8 RED: widget body path = %q", got)
+	}
+	if strings.Contains(got, "alice") || strings.Contains(got, "carol") {
+		t.Fatalf("D8 RED: body key leaked: %q", got)
+	}
+	a2 := `{"spec":{"byUser":{"alice@corp.com":{"n":1}}}}`
+	b2 := `{"spec":{"byUser":{"alice@corp.com":{"n":2}}}}`
+	if got := FirstDiffPath([]byte(a2), []byte(b2), auditBodySchema(mk("widgets"))); got != "$.spec.byUser[*].n" {
+		t.Fatalf("D8: declared names (spec, byUser, n) must appear, got %q", got)
 	}
 }

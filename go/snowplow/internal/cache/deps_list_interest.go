@@ -618,7 +618,7 @@ func (d *DepTracker) updateMask(gvr schema.GroupVersionResource, oldObj, newObj 
 	// #603 audit detail: which fields differ, only when an avoided mark is
 	// possible (some interest's projection did not change).
 	if len(m.changed) < len(list) {
-		m.paths = diffObjectPaths(ou.Object, nu.Object, triggerPathDepth(gvr))
+		m.paths = diffObjectPaths(ou.Object, nu.Object, triggerSchemaFor(gvr))
 	}
 	return m
 }
