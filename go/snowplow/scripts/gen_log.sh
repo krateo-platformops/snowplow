@@ -1,31 +1,28 @@
 #!/bin/bash
-# gen_log.sh — generate the repo's docs/log.md from its fragments (#1652).
+# gen_log.sh — print the whole log, in order, from its fragments (#1652).
 #
-# THE DEFECT: every PR put its entry at the top of the one docs/log.md, so any two
-# open PRs conflicted on those lines, and each hand merge cost a full CI cycle.
-# An entry is now ONE FILE, go/snowplow/docs/log.d/<YYYY-MM-DD>-<issue>-<slug>.md,
-# so two PRs never touch the same lines; the repo-root docs/log.md is the
-# generated, checked-in view:
-#
-#   docs/log.header.md   the frontmatter, title and intro (everything above the entries)
-#   docs/log.d/*.md      one entry each, starting with its "## <date> — <title>" line
+# docs/log.md is STATIC (frontmatter, intro, where entries live) and never changes per
+# PR. An entry is ONE FILE, go/snowplow/docs/log.d/<YYYY-MM-DD>-<issue>-<slug>.md
+# starting with its "## <date> — <title>" line, so two PRs never touch the same lines.
+# This script assembles the ordered view for readers and releases; nothing commits it.
 #
 # Order is newest first: filename date, then issue number (numeric), then filename,
 # all descending. An entry with no issue number uses 0; a partial date in the
 # heading ("2026-06") uses day 01 in the filename only.
 #
-#   bash scripts/gen_log.sh            # rewrite ../../docs/log.md
-#   bash scripts/gen_log.sh --stdout   # print it instead (check_log_generated.sh uses this)
+#   bash scripts/gen_log.sh             # print the log to stdout
+#   bash scripts/gen_log.sh OUT.md      # or write it to OUT.md
 set -euo pipefail
 
+out=${1:-}
+case "$out" in "" | /*) ;; *) out="$PWD/$out" ;; esac
 cd "$(dirname "$0")/.."
-frag=docs/log.d
-out=../../docs/log.md
+frag=${LOG_D:-docs/log.d}
 re='^([0-9]{4}-[0-9]{2}-[0-9]{2})-([0-9]+)-[a-z0-9][a-z0-9-]*\.md$'
 
 render() {
 	local f b keys=""
-	cat docs/log.header.md
+	printf '# Log\n'
 	for f in "$frag"/*.md; do
 		[ -e "$f" ] || continue
 		b=$(basename "$f")
@@ -46,9 +43,8 @@ render() {
 	done
 }
 
-if [ "${1:-}" = "--stdout" ]; then
-	render
+if [ -n "$out" ]; then
+	render >"$out"
 else
-	render >"$out.tmp"
-	mv "$out.tmp" "$out"
+	render
 fi

@@ -137,8 +137,8 @@ jobs:
       # malformed entry would match nothing in installer and let the pin through.
       - name: retracted-versions.yaml gate
         run: bash scripts/check_retracted_versions.sh
-      # #1652: the repo-root docs/log.md is generated from go/snowplow/docs/log.d/
-      # fragments (one file per entry, so concurrent PRs never share lines). The
-      # checked-in file must equal what scripts/gen_log.sh produces.
-      - name: docs/log.md equals the generated log gate
+      # #1652: the log is one fragment file per entry under go/snowplow/docs/log.d/,
+      # so concurrent PRs never share lines. Every fragment is well-formed and the
+      # repo-root docs/log.md stays static (it holds no entry).
+      - name: log fragments well-formed, docs/log.md static gate
         run: bash scripts/check_log_generated.sh --self-test && bash scripts/check_log_generated.sh
