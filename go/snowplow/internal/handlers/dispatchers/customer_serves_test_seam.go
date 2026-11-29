@@ -37,3 +37,10 @@ func RecordCustomerServeForTest(handler, outcome, cause string) {
 	}
 	s.end()
 }
+
+// RecordColdAgeAtExpiryForTest records one expiry sample through the same
+// observer customerServe.end uses (cross-package seam for the OTLP histogram's
+// falsifier). Production code MUST NOT call it.
+func RecordColdAgeAtExpiryForTest(cause, class string, ageMS int64) {
+	observeColdAgeAtExpiry(cause, class, ageMS)
+}

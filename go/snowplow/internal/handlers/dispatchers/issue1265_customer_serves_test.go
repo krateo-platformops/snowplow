@@ -199,6 +199,14 @@ func s1265Header(t *testing.T, what string, rec *httptest.ResponseRecorder, want
 	}
 }
 
+// s1265Cause asserts the X-Snowplow-Serve-Cause header of a cold serve.
+func s1265Cause(t *testing.T, what string, rec *httptest.ResponseRecorder, want string) {
+	t.Helper()
+	if got := rec.Header().Get(ServeCauseHeader); got != want {
+		t.Fatalf("%s: %s = %q, want %q", what, ServeCauseHeader, got, want)
+	}
+}
+
 func (e *s1265Env) wantResolves(t *testing.T, what string, want int64) {
 	t.Helper()
 	if got := e.resolves.Load(); got != want {
@@ -215,13 +223,14 @@ func TestIssue1265_C1_EveryLiveServeIsCountedColdWithItsCause(t *testing.T) {
 			return map[string]uint64{h + "|cold": 1, "cold|" + h + "|" + cause: 1}
 		}
 
-		t.Run(h+"/no_cell", func(t *testing.T) {
+		t.Run(h+"/never_stored", func(t *testing.T) {
 			e := s1265Setup(t, tg)
 			before := s1265Snap(t)
 			rec := e.serve(h1ReqCtx(h1User), nil)
 			e.wantResolves(t, "a miss", 1)
 			s1265Header(t, "a miss", rec, "cold")
-			s1265AssertDelta(t, "a miss", before, cold(coldCauseNoCell))
+			s1265AssertDelta(t, "a miss", before, cold(coldCauseNeverStored))
+			s1265Cause(t, "a miss", rec, coldCauseNeverStored)
 		})
 
 		t.Run(h+"/expired_ttl", func(t *testing.T) {
@@ -235,6 +244,7 @@ func TestIssue1265_C1_EveryLiveServeIsCountedColdWithItsCause(t *testing.T) {
 			e.wantResolves(t, "a lookup that finds the cell past its TTL", 1)
 			s1265Header(t, "expired", rec, "cold")
 			s1265AssertDelta(t, "expired", before, cold(coldCauseExpiredTTL))
+			s1265Cause(t, "expired", rec, coldCauseExpiredTTL)
 		})
 
 		t.Run(h+"/evicted_maxage", func(t *testing.T) {
@@ -249,6 +259,7 @@ func TestIssue1265_C1_EveryLiveServeIsCountedColdWithItsCause(t *testing.T) {
 			e.wantResolves(t, "a lookup that finds the cell past the max age", 1)
 			s1265Header(t, "past max age", rec, "cold")
 			s1265AssertDelta(t, "past max age", before, cold(coldCauseEvictedMaxAge))
+			s1265Cause(t, "past max age", rec, coldCauseEvictedMaxAge)
 		})
 
 		// A requester the bindings do not name derives a "" first-match
@@ -265,6 +276,7 @@ func TestIssue1265_C1_EveryLiveServeIsCountedColdWithItsCause(t *testing.T) {
 			e.wantResolves(t, "an unservable key", 1)
 			s1265Header(t, "ineligible", rec, "cold")
 			s1265AssertDelta(t, "ineligible", before, cold(coldCauseIneligibleKey))
+			s1265Cause(t, "ineligible", rec, coldCauseIneligibleKey)
 		})
 
 		t.Run(h+"/dry_run", func(t *testing.T) {
@@ -274,6 +286,7 @@ func TestIssue1265_C1_EveryLiveServeIsCountedColdWithItsCause(t *testing.T) {
 			e.wantResolves(t, "a dry run", 1)
 			s1265Header(t, "dry run", rec, "cold")
 			s1265AssertDelta(t, "dry run", before, cold(coldCauseDryRun))
+			s1265Cause(t, "dry run", rec, coldCauseDryRun)
 		})
 
 		t.Run(h+"/cache_off_l1", func(t *testing.T) {
@@ -307,6 +320,13 @@ func TestIssue1265_C1_EveryLiveServeIsCountedColdWithItsCause(t *testing.T) {
 			for i := 0; i < 3; i++ {
 				rec := e.serve(ctx, nil)
 				s1265Header(t, "a declined visit", rec, "cold")
+				// #1265: the first visit has no record of the key; the Put it then
+				// declines is what the next two read.
+				wantCause := coldCauseDeclined
+				if i == 0 {
+					wantCause = coldCauseNeverStored
+				}
+				s1265Cause(t, "a declined visit", rec, wantCause)
 			}
 			e.wantResolves(t, "three declined visits", 3)
 			key, handle, _ := e.key(t, ctx)
@@ -314,7 +334,7 @@ func TestIssue1265_C1_EveryLiveServeIsCountedColdWithItsCause(t *testing.T) {
 				t.Fatal("setup: the requester-credential read must decline the Put")
 			}
 			s1265AssertDelta(t, "three declined visits", before,
-				map[string]uint64{h + "|cold": 3, "cold|" + h + "|" + coldCauseNoCell: 3})
+				map[string]uint64{h + "|cold": 3, "cold|" + h + "|" + coldCauseNeverStored: 1, "cold|" + h + "|" + coldCauseDeclined: 2})
 		})
 
 		// Ruling Q6: on a cell miss, a resolve fed a known-stale apistage input
@@ -338,7 +358,8 @@ func TestIssue1265_C1_EveryLiveServeIsCountedColdWithItsCause(t *testing.T) {
 			if !ok || !got.StaleDerived {
 				t.Fatalf("setup: the D2 pass must store a stale-derived cell (ok=%v)", ok)
 			}
-			s1265AssertDelta(t, "a D2 stale-input serve", before, cold(coldCauseNoCell))
+			s1265AssertDelta(t, "a D2 stale-input serve", before, cold(coldCauseStaleInputResolve))
+			s1265Cause(t, "a D2 stale-input serve", rec, coldCauseStaleInputResolve)
 			e.onResolve = nil
 			before = s1265Snap(t)
 			rec = e.serve(ctx, nil)
@@ -361,7 +382,7 @@ func TestIssue1265_C1_EveryLiveServeIsCountedColdWithItsCause(t *testing.T) {
 			rec := e.serve(h1ReqCtx(h1User), nil)
 			e.wantResolves(t, "a withdrawn pass and its re-run", 2)
 			s1265Header(t, "a withdrawn pass", rec, "cold")
-			s1265AssertDelta(t, "a withdrawn pass", before, cold(coldCauseNoCell))
+			s1265AssertDelta(t, "a withdrawn pass", before, cold(coldCauseNeverStored))
 		})
 
 		t.Run(h+"/refused", func(t *testing.T) {
@@ -666,9 +687,9 @@ func TestIssue1265_ServerSpanCarriesTheOutcomeAndNoIdentity(t *testing.T) {
 				return out
 			}
 			got := serve() // miss
-			if got[spanAttrServeOutcome] != "cold" || got[spanAttrServeColdCause] != coldCauseNoCell || len(got) != 2 {
+			if got[spanAttrServeOutcome] != "cold" || got[spanAttrServeColdCause] != coldCauseNeverStored || len(got) != 2 {
 				t.Fatalf("a cold serve's span attributes = %v, want exactly %s=cold, %s=%s",
-					got, spanAttrServeOutcome, spanAttrServeColdCause, coldCauseNoCell)
+					got, spanAttrServeOutcome, spanAttrServeColdCause, coldCauseNeverStored)
 			}
 			got = serve() // hit
 			if got[spanAttrServeOutcome] != "fresh" || len(got) != 1 {
@@ -695,7 +716,7 @@ func TestIssue1265_ClosedLabelSets(t *testing.T) {
 	if len(cold) != len(serveHandlerNames)*len(coldCauses) {
 		t.Fatalf("cold cells = %d, want handlers × causes", len(cold))
 	}
-	want := []string{"no_cell", "expired_ttl", "evicted_maxage", "ineligible_key", "dry_run", "cache_off"}
+	want := []string{"never_stored", "declined", "evicted", "stale_input_resolve", "expired_ttl", "evicted_maxage", "ineligible_key", "dry_run", "cache_off"}
 	if len(coldCauses) != len(want) {
 		t.Fatalf("causes = %v, want %v", coldCauses, want)
 	}

@@ -65,7 +65,13 @@ func dispatchEvicter(ctx context.Context, h cacheHandle, key string, inputs *cac
 // resolve ctx carries (cache.EvictOnPermanentDecline). Nil-safe on h. Returns
 // true iff a cell was evicted.
 func evictOnPermanentDecline(ctx context.Context, h unstorableEvicter, v cache.PutVerdict, key string) bool {
-	if h == nil || key == "" || !v.Permanent() {
+	if h == nil || key == "" {
+		return false
+	}
+	if !v.Store() {
+		noteDeclined(ctx, h, key) // #1265: the key is left with no cell by a declined resolve
+	}
+	if !v.Permanent() {
 		return false
 	}
 	return h.EvictOnPermanentDecline(ctx, v, key)
@@ -77,5 +83,24 @@ func evictUnstorable(ctx context.Context, h unstorableEvicter, key, reason strin
 	if h == nil || key == "" {
 		return false
 	}
+	noteDeclined(ctx, h, key) // #1265
 	return h.EvictUnstorable(ctx, key, reason)
+}
+
+// declineNoter is the store's #1265 absence-ledger write: a Put-gate decline
+// leaves the key with no cell, and the next lookup of it names that.
+type declineNoter interface{ NoteDeclined(key string) }
+
+// noteDeclined records, on h when it keeps the absence ledger, that key's
+// resolve was declined. h is an eviction surface a decline site already holds
+// (nil when the request may not write its cell at all, so no record is made for
+// a key the request could not have stored). A stub without the ledger is a no-op.
+func noteDeclined(ctx context.Context, h any, key string) {
+	// An inert (dry-run) resolve leaves no trace (#443).
+	if cache.Inert(ctx) {
+		return
+	}
+	if d, ok := h.(declineNoter); ok {
+		d.NoteDeclined(key)
+	}
 }

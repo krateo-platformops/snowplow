@@ -93,9 +93,9 @@ func (h *getRecordingHandle) Get(key string) (*cache.ResolvedEntry, bool) {
 }
 
 // GetReportingMiss is Get with the miss reason (#1265 P0): always absent.
-func (h *getRecordingHandle) GetReportingMiss(key string) (*cache.ResolvedEntry, cache.LookupMiss) {
+func (h *getRecordingHandle) GetReportingMiss(key string) (*cache.ResolvedEntry, cache.LookupResult) {
 	h.Get(key)
-	return nil, cache.LookupAbsent
+	return nil, cache.LookupResult{Miss: cache.LookupAbsent}
 }
 
 // GetNoTouch is the #376 internal no-stamp read the seed-skip decision now uses
