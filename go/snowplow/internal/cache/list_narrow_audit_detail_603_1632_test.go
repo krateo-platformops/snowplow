@@ -128,3 +128,36 @@ func TestCRDRegistry1632(t *testing.T) {
 		}
 	})
 }
+
+// Concurrent writers (different CRDs at once) never lose each other's update.
+func TestCRDRegistry1632_ConcurrentWritersKeepEveryUpdate(t *testing.T) {
+	const g, n = "writers1632.example", 32
+	plural := func(i int) string { return "kind" + string(rune('a'+i%26)) + string(rune('a'+i/26)) }
+	t.Cleanup(func() {
+		for i := 0; i < n; i++ {
+			forgetCRDPathSchemas(crd1632(g, plural(i)))
+		}
+	})
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			c := crd1632(g, plural(i), crdVer1632{name: "v1"})
+			registerCRDPathSchemas(c)
+			if i%4 == 0 { // some forget what they registered
+				forgetCRDPathSchemas(c)
+			}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	for i := 0; i < n; i++ {
+		gvr := schema.GroupVersionResource{Group: g, Version: "v1", Resource: plural(i)}
+		if want := i%4 != 0; registered1632(gvr) != want {
+			t.Fatalf("1632 RED: %s registered=%v want %v (a concurrent writer lost an update)", plural(i), !want, want)
+		}
+	}
+}
