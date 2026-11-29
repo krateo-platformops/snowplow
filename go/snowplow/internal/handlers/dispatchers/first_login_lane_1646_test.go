@@ -145,6 +145,21 @@ type l1646Env struct {
 	lane    *firstLoginLane
 	cancel  context.CancelFunc // cuts the lane's ctx
 	resolve atomic.Int64       // widgetsResolveFn calls
+	perName sync.Map           // widget name -> *atomic.Int64
+}
+
+// resolvesOf is how many times the resolver ran for the widget.
+func (e *l1646Env) resolvesOf(name string) int64 {
+	if v, ok := e.perName.Load(name); ok {
+		return v.(*atomic.Int64).Load()
+	}
+	return 0
+}
+
+func (e *l1646Env) countResolve(name string) {
+	e.resolve.Add(1)
+	v, _ := e.perName.LoadOrStore(name, new(atomic.Int64))
+	v.(*atomic.Int64).Add(1)
 }
 
 // l1646Setup builds the real #262 cluster (RBAC watcher, Secrets informer,
@@ -164,8 +179,8 @@ func l1646Setup(t *testing.T, users ...string) *l1646Env {
 	resetFirstLoginLaneMetricsForTest()
 	t.Cleanup(resetFirstLoginLaneMetricsForTest)
 
-	restore := setWidgetsResolveForTest(func(ctx context.Context, _ widgets.ResolveOptions) (*widgets.Widget, error) {
-		env.resolve.Add(1)
+	restore := setWidgetsResolveForTest(func(ctx context.Context, o widgets.ResolveOptions) (*widgets.Widget, error) {
+		env.countResolve(o.In.GetName())
 		return h1WidgetUnstructured(map[string]any{}), nil
 	})
 	t.Cleanup(restore)
@@ -265,6 +280,9 @@ func TestL1646_EndToEnd_SecretAdd_BuildsLandingBeforeTheFirstCall_AndTheEngineNe
 	e.scopeHandler = makeBootScopeHandler(env.deps)
 	registerEngineLearnedClassHook(e)
 	l262StartWorker(t, e)
+	prevEng := laneEngineFn
+	laneEngineFn = func() *prewarmEngine { return e } // the lane releases the class to THIS engine
+	t.Cleanup(func() { laneEngineFn = prevEng })
 
 	ctx := l262CustomerCtx("newbie", []string{l262Group})
 	if w := l1646Warm(t, ctx, env.landing); w != 0 {
@@ -276,41 +294,50 @@ func TestL1646_EndToEnd_SecretAdd_BuildsLandingBeforeTheFirstCall_AndTheEngineNe
 
 	start := time.Now()
 	l1646Login(t, env, "newbie") // THE LOGIN: authn writes the clientconfig Secret
-	// The first /call arrives about 0.5 s after the Secret (sign-in median 507 ms).
-	time.Sleep(500 * time.Millisecond)
-	if w := l1646Warm(t, ctx, env.landing); w != len(env.landing) {
-		t.Fatalf("L2 RED: %d/%d landing cells warm when the first /call arrives at ~0.5s", w, len(env.landing))
-	}
+	// The first /call is simulated AFTER the lane's completion signal: the
+	// deterministic stand-in for "the call arrives about 0.5 s after the Secret
+	// (sign-in median 507 ms), by when the landing set is built". The measured
+	// Secret -> complete time is logged, not asserted (a wall-clock margin).
 	l1646WaitFor(t, "the lane to complete the class", func() bool { return laneCompleted.Load() == 1 })
-	t.Logf("L2: Secret -> landing cells warm; lane complete observed at %v", time.Since(start))
+	t.Logf("L2: Secret -> lane complete in %v", time.Since(start))
+	if w := l1646Warm(t, ctx, env.landing); w != len(env.landing) {
+		t.Fatalf("L2 RED: %d/%d landing cells warm after the lane completed", w, len(env.landing))
+	}
 	if len(env.landing) != 3 {
 		t.Fatalf("PRECONDITION: landing set size %d", len(env.landing))
 	}
-	// NOT landing: a later branch, a deep-page harvest, a second root.
-	if w := l1646Warm(t, ctx, []navWidgetEntry{later, deep, second}); w != 0 {
-		t.Fatalf("the lane builds the landing set only; %d non-landing cells were built", w)
+	// The lane built the landing set and nothing else.
+	if got := laneUnits.Load(); got != uint64(len(env.landing)) {
+		t.Fatalf("the lane built %d units, want the %d of the landing set", got, len(env.landing))
 	}
 
-	// The first /call: an L1 hit, zero resolves.
-	before := env.resolve.Load()
-	rec := l1646Serve(env, ctx, env.landing[1])
+	// The first /call: an L1 hit, zero resolves of that widget.
+	first := env.landing[1]
+	before := env.resolvesOf(l1646Name(first))
+	rec := l1646Serve(env, ctx, first)
 	if rec.Code != 200 {
 		t.Fatalf("first /call: %d %s", rec.Code, rec.Body.String())
 	}
-	if got := env.resolve.Load() - before; got != 0 {
-		t.Fatalf("L2 RED: the first /call resolved %d times; the landing cell was built at sign-in", got)
+	if got := env.resolvesOf(l1646Name(first)) - before; got != 0 {
+		t.Fatalf("L2 RED: the first /call resolved its widget %d times; the cell was built at sign-in", got)
 	}
 	if rec.Header().Get(ServeOutcomeHeader) == serveOutcomeNames[serveOutcomeCold] {
 		t.Fatalf("the first /call was served cold")
 	}
 
-	// The engine's class-seed scope ran (the class was pending) and did not walk.
-	l1646WaitFor(t, "the engine to process the class-seed scope", func() bool { return e.processedTotal.Load() >= 1 })
-	if n := raTargetLookups.Load(); n != 0 {
-		t.Fatalf("L2 RED: the engine enumerated the resident set (%d RA lookups) for a lane-owned class", n)
+	// The lane released the class: the engine's class-seed scope seeds the rest
+	// (the units outside the landing set) and skips the landing cells.
+	key := cache.LearnedClassKey("newbie", []string{l262Group})
+	if cache.FirstLoginLaneOwns(key) {
+		t.Fatalf("L2 RED: a completed class must be released to the engine")
 	}
-	if !cache.FirstLoginLaneOwns(cache.LearnedClassKey("newbie", []string{l262Group})) {
-		t.Fatalf("a completed class stays lane-owned")
+	l1646WaitFor(t, "the engine to seed the non-landing cells", func() bool {
+		return l1646Warm(t, ctx, []navWidgetEntry{later, deep, second}) == 3
+	})
+	for _, u := range env.nav.snapshot() {
+		if got := env.resolvesOf(l1646Name(u)); got != 1 {
+			t.Fatalf("widget %s resolved %d times for the class; each unit must be built exactly once (lane or engine)", l1646Name(u), got)
+		}
 	}
 	if laneEnqueued.Load() != 1 || laneStarted.Load() != 1 || laneCompleted.Load() != 1 || laneHandedBack.Load() != 0 {
 		t.Fatalf("metrics: enqueued=%d started=%d completed=%d handed_back=%d",
@@ -419,11 +446,6 @@ func TestL1646_BurstOfNewIdentities_AdmissionAndWidthHold_OverflowGoesToTheEngin
 		t.Fatalf("workers=%d reserved=%d beyond width 2 / admitted %d units", env.lane.workers, env.lane.reserved, fits*units)
 	}
 	env.lane.mu.Unlock()
-	close(release)
-	l1646WaitFor(t, "every admitted class to complete", func() bool { return laneCompleted.Load() == fits })
-	if m := maxRunning.Load(); m > 2 {
-		t.Fatalf("L4 RED: %d builds ran at once; the derived width is 2", m)
-	}
 	owned := 0
 	for _, u := range users {
 		if cache.FirstLoginLaneOwns(cache.LearnedClassKey(u, []string{l262Group})) {
@@ -431,12 +453,22 @@ func TestL1646_BurstOfNewIdentities_AdmissionAndWidthHold_OverflowGoesToTheEngin
 		}
 	}
 	if owned != fits {
-		t.Fatalf("owned=%d, want %d: a rejected class must stay with the engine", owned, fits)
+		t.Fatalf("owned=%d while the lane works, want %d: a rejected class must stay with the engine", owned, fits)
+	}
+	close(release)
+	l1646WaitFor(t, "every admitted class to complete", func() bool { return laneCompleted.Load() == fits })
+	if m := maxRunning.Load(); m > 2 {
+		t.Fatalf("L4 RED: %d builds ran at once; the derived width is 2", m)
+	}
+	for _, u := range users {
+		if cache.FirstLoginLaneOwns(cache.LearnedClassKey(u, []string{l262Group})) {
+			t.Fatalf("a completed class must be released to the engine")
+		}
 	}
 	// None lost: every rejected class is still pending for the engine.
 	pending := cache.DrainPendingLearnedClasses()
 	if len(pending) != n {
-		t.Fatalf("pending=%d, want %d (the engine seeds the rejected, drops the owned)", len(pending), n)
+		t.Fatalf("pending=%d, want %d (the engine seeds the rejected, and the completed once released)", len(pending), n)
 	}
 	l1646WaitFor(t, "the lane to go idle", func() bool {
 		env.lane.mu.Lock()

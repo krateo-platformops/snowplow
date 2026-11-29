@@ -38,9 +38,13 @@
 // DEDUP WITH THE ENGINE. The class is marked lane-owned when accepted
 // (synchronously in the hook, before the engine's own hook runs); the engine's
 // class-seed scope drops owned classes before it enumerates (so it skips the
-// walk), a lane failure clears ownership and re-merges, a unit the engine
-// reaches anyway is skipped by the rbac-shift liveness check, and two builds of
-// one key never run at once (build_flight.go).
+// walk) while the lane works on it. When the lane FINISHES, whether it completed
+// the landing set or failed, it releases the class: ownership cleared, class
+// re-merged, the engine's class-seed scope enqueued, so the engine seeds the
+// rest of the class (the units outside the landing set) and, on a failure, the
+// landing set too. A unit the engine reaches that the lane already built is
+// skipped by the rbac-shift liveness check, and two builds of one key never run
+// at once (build_flight.go).
 
 package dispatchers
 
@@ -129,14 +133,18 @@ var (
 		return reseedWithRefusalPolicy(ctx, deps, req, seedModeRBACShift)
 	}
 	laneRequestsFn = laneRequests
-	// laneHandBackFn hands a class to the engine's class-seed scope.
+	// laneHandBackFn releases a class to the engine's class-seed scope: on a
+	// failure (nothing is lost) and on completion (the engine seeds what the
+	// landing set did not cover).
 	laneHandBackFn = func(key string) {
 		cache.SetFirstLoginLaneOwned(key, false)
 		cache.RemergePendingLearnedClasses(map[string]struct{}{key: {}})
-		if e := prewarmEngineSingleton(); e != nil {
+		if e := laneEngineFn(); e != nil {
 			e.enqueueScope(prewarmScope{kind: scopeKindLearnedClass})
 		}
 	}
+	// laneEngineFn is the engine a released class is handed to.
+	laneEngineFn = prewarmEngineSingleton
 	laneClock = time.Now
 )
 
@@ -315,6 +323,10 @@ func (l *firstLoginLane) run(job *laneJob) {
 		laneHandBackFn(job.key)
 		return
 	}
+	// The landing set is built; the rest of the class belongs to the engine.
+	// Released BEFORE completed is counted, so an observer of completed sees
+	// the class released.
+	laneHandBackFn(job.key)
 	laneCompleted.Add(1)
 	laneSecretToComplete.observe(laneClock().Sub(job.enqueued))
 	slog.Info("prewarm.first_login_lane.done",

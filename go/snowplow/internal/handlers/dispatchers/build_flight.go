@@ -278,18 +278,20 @@ func leadBuild(joinable, waited bool, key string) (end func()) {
 
 // seedAwaitInFlightBuild is the seeds' join step (seedOneWidget /
 // seedOneRestaction): when another build of the SAME key is in flight, wait for
-// it, and report skip=true if it left a live cell (an identical key means
-// identical resolve inputs, so the cell is as current as this seed's would be).
-// A build that left nothing (it failed or was cancelled) leaves skip=false and
-// the seed resolves itself. A cancelled seed returns skip=false and fails on
-// its own ctx at the admission.
-func seedAwaitInFlightBuild(ctx context.Context, handle cacheHandle, key string) (skip bool) {
+// it, then re-apply the mode's OWN skip rule (seedSkipDecision, the one
+// derivation: boot and rbac-shift skip a live cell, keepwarm skips by age,
+// gvr-discovered never skips except its resume) and report skip=true when it
+// says so. There is no separate liveness rule here: a build that left a cell the
+// mode would not skip (gvr-discovered must re-resolve to record its dep edge,
+// F4-C3) is resolved by this seed as before. A build that left nothing (it
+// failed or was cancelled) is resolved by this seed too. A cancelled seed
+// returns skip=false and fails on its own ctx at the admission.
+func seedAwaitInFlightBuild(ctx context.Context, mode seedScopeMode, handle cacheHandle, key, class, target string) (skip bool) {
 	waited, err := joinBuild(ctx, key)
 	if !waited || err != nil || handle == nil {
 		return false
 	}
-	if entry, live := handle.GetNoTouch(key); live && entry != nil {
-		cache.BootSeededSetFromContext(ctx).Mark(key) // a live cell is warm progress (#105), as a fresh-skip
+	if seedSkipDecision(ctx, mode, handle, key, class, target) {
 		return true
 	}
 	joinBuildFellThrough()

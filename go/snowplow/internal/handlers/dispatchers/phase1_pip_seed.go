@@ -1086,7 +1086,7 @@ func seedOneRestaction(ctx context.Context, ref templatesv1.ObjectReference, aut
 	// #1646 — a build of this exact key already in flight is waited for BEFORE
 	// the admission (a seed never holds the memory gate while it waits); if it
 	// left a live cell there is nothing to resolve.
-	if seedAwaitInFlightBuild(ctx, handle, key) {
+	if seedAwaitInFlightBuild(ctx, mode, handle, key, "restactions", ref.Namespace+"/"+ref.Name) {
 		return nil
 	}
 	seedRelease, seedErr := enterSeedUnit(ctx, "restaction/"+ref.Namespace+"/"+ref.Name)
@@ -1540,7 +1540,7 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	// the seed's dominant allocation). Transparent when GOMEMLIMIT is unset.
 	// #1646 — as seedOneRestaction: wait for an in-flight build of this key
 	// before the admission, and lead it only past the admission.
-	if seedAwaitInFlightBuild(ctx, handle, key) {
+	if seedAwaitInFlightBuild(ctx, mode, handle, key, "widgets", e.W.GetNamespace()+"/"+e.W.GetName()) {
 		return nil
 	}
 	seedRelease, seedErr := enterSeedUnit(ctx, "widget/"+e.W.GetNamespace()+"/"+e.W.GetName())
