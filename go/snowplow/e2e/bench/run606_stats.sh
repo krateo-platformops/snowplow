@@ -32,6 +32,9 @@ pair_cmd() {
   PAIR_CMD=(python3 -m bench.custlat pair --a "${!sa}/verdict.json" --b "${!sb}/verdict.json"
             --a-dir "${!sa}" --b-dir "${!sb}" --replica "$REPLICA" --expect-a "${!da}" --expect-b "${!db}"
             --a-label "$a" --b-label "$b" --launch "$PAIR_RUN_ID" --not-comparable "${NOT_COMPARABLE_WITH:-}")
+  # #1656: the launch's record names a candidate arm's PRs and commit in the verdict (the launcher's, or a re-judge's plan/)
+  local rec="${PAIR_RECORD:-$PAIR_OUT/pair.json}"
+  [[ ! -f "$rec" ]] || PAIR_CMD+=(--record "$rec")
 }
 # replica_cmd: REPLICA_CMD = the declared A/A pair's in-run replica (custlat replica --in-run), from the durable
 # copies, recording this launch's id: a pair says "measured in this launch" only on its own id
@@ -150,6 +153,7 @@ print("\n".join(["FAIL: " + r for r in v.get("fail_reasons") or [] if ".candidat
                 + ["INVALID: " + r for r in v["invalid_reasons"]]
                 + [((v.get("replica_source") or {}).get("line") or "INFO replica: not said (a verdict before run 24)")]
                 + ((v.get("arms") or {}).get("lines") or [])
+                + ((v.get("candidate_arms") or {}).get("lines") or [])
                 + ([v["frontend"]["line"]] if v.get("frontend") else [])
                 + ["NOTE: " + n for n in v.get("notes") or []]
                 + ["EXCLUDED from both runs: %s (A %.0f s, B %.0f s): %s" % (i["what"], sum(b - a for a, b in i["a"]),

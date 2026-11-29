@@ -148,8 +148,14 @@ for x in "${LABELS[@]}"; do
     w="${v}_$x"; [[ -n "${!w:-}" ]] || refuse "$w is required (one per run)"
   done
 done
-for v in RUN_NAME SNOWPLOW_TAG EXPECTED_IMAGE_DIGEST BENCH_606_GO BENCH_1004_GO OUT FRONTEND_TAG EXPECTED_FRONTEND_DIGEST SNOWPLOW_ENV; do
+for v in RUN_NAME SNOWPLOW_TAG EXPECTED_IMAGE_DIGEST BENCH_606_GO BENCH_1004_GO OUT FRONTEND_TAG EXPECTED_FRONTEND_DIGEST SNOWPLOW_ENV SNOWPLOW_IMAGE_REPOSITORY CANDIDATE_PRS CANDIDATE_COMMIT; do
   [[ -z "${!v:-}" ]] || refuse "$v is per run (set ${v}_<run>, one per run of ${LABELS[*]}): unset it"
+done
+# #1656: a CANDIDATE arm (bench/candidate.py: SNOWPLOW_IMAGE_REPOSITORY_<L>, CANDIDATE_PRS_<L>, CANDIDATE_COMMIT_<L>, with
+# SNOWPLOW_TAG_<L> the commit) declares its whole and consistent, offline here (its live facts are the kit's
+# conditions: bench.candidate verify). A candidate never stands in the A/A replica pair: a replica runs ONE image twice.
+for x in "${LABELS[@]}"; do
+  candidate_check "$x" || refuse "${CANDIDATE_MSG#refusing: }"
 done
 # Run 26: the frontend image, per run like snowplow's (FRONTEND_TAG_<L> and
 # EXPECTED_FRONTEND_DIGEST_<L>, both or neither; run606.sh renders and gates it).
@@ -196,6 +202,10 @@ if [[ -n "$REPLICA_PAIR" ]]; then
     || refuse "REPLICA_PAIR $REPLICA_PAIR is not in PAIRS (${PAIR_LIST[*]}): the A/A replica must be one of the launch's pairs"
   (( ${#PAIR_LIST[@]} >= 2 )) \
     || refuse "REPLICA_PAIR $REPLICA_PAIR is the only pair: an A/A replica calibrates other pairs, and there is none"
+  for x in "${REPLICA_PAIR%%:*}" "${REPLICA_PAIR##*:}"; do
+    ir="SNOWPLOW_IMAGE_REPOSITORY_$x"
+    [[ -z "${!ir:-}" ]] || refuse "REPLICA_PAIR $REPLICA_PAIR: run $x is a candidate arm (${!ir}): an A/A replica runs ONE release image on both arms"
+  done
   da="EXPECTED_IMAGE_DIGEST_${REPLICA_PAIR%%:*}" db="EXPECTED_IMAGE_DIGEST_${REPLICA_PAIR##*:}"
   [[ "${!da}" == "${!db}" ]] \
     || refuse "REPLICA_PAIR $REPLICA_PAIR: an A/A replica runs ONE image on both arms; ${da} (${!da}) and ${db} (${!db}) differ"
@@ -280,6 +290,8 @@ runs_line=""
 for x in "${LABELS[@]}"; do
   nm="RUN_NAME_$x" tg="SNOWPLOW_TAG_$x" ft="FRONTEND_TAG_$x" fd="EXPECTED_FRONTEND_DIGEST_$x" se="SNOWPLOW_ENV_$x"
   envs="${!se:+, snowplow env ${!se}}"
+  cp="CANDIDATE_PRS_$x" cc="CANDIDATE_COMMIT_$x" ir_="SNOWPLOW_IMAGE_REPOSITORY_$x"
+  envs="${envs}${!cp:+, CANDIDATE PRs ${!cp} at ${!cc} from ${!ir_}}"
   if [[ -n "${!ft:-}" ]]; then
     runs_line="${runs_line} ${x}=${!nm} (${!tg}${envs}, frontend ${!ft} ${!fd})"
   else
@@ -364,6 +376,10 @@ doc = {"kind": "pair", "bench_sha": sha, "started": time.time(), "runs": runs,
 if replica != "-":
     doc["replica_pair"] = dict(zip(("first", "second"), replica.split(":")))
 json.dump(doc, open(out, "w"), indent=1)' "${pj_args[@]}"
+# #1656: a candidate arm is named in the launch's record (its PRs, commit and package), the source of every verdict's naming
+for x in "${LABELS[@]}"; do
+  candidate_check "$x" "$PAIR_OUT/pair.json" || refuse "${CANDIDATE_MSG#refusing: }: nothing was created"
+done
 # #1194: a launch that cannot publish its own record spends nothing
 if ! msg="$(publish_pair started 2>&1)"; then
   refuse "the pair's evidence could not be published: ${msg}: nothing was created"

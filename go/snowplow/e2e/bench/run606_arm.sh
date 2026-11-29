@@ -18,6 +18,11 @@ runenv() {
   # both arms of a pair: compared after the measure, from each run's record, by custlat pair and replica)
   local se="SNOWPLOW_ENV_$1"
   RUNENV+=(SNOWPLOW_ENV="${!se:-}" BENCH_ARM="$1")
+  # #1656: a candidate arm's image repository, PRs and commit (bench/candidate.py), only when it has them
+  local ir="SNOWPLOW_IMAGE_REPOSITORY_$1" cp="CANDIDATE_PRS_$1" cc="CANDIDATE_COMMIT_$1"
+  if [[ -n "${!ir:-}${!cp:-}${!cc:-}" ]]; then
+    RUNENV+=(SNOWPLOW_IMAGE_REPOSITORY="${!ir:-}" CANDIDATE_PRS="${!cp:-}" CANDIDATE_COMMIT="${!cc:-}")
+  fi
   # run 26: the run's frontend override, only when it has one
   local ft="FRONTEND_TAG_$1" fd="EXPECTED_FRONTEND_DIGEST_$1"
   if [[ -n "${!ft:-}" ]]; then
@@ -70,4 +75,14 @@ durable_evidence() {
     DURABLE_FAILED=1
     log "EVIDENCE NOT DURABLE (evidence $1): ${msg}: that evidence directory is only on this machine"
   fi
+}
+
+# candidate_check <L> [record file [--single]]: #1656, the arm's candidate declaration (bench/candidate.py check-env, offline):
+# whole and consistent, or a refusal naming it (CANDIDATE_MSG); with a record file, the candidate is named in it. Returns 1 on refusal.
+candidate_check() {
+  local tg="SNOWPLOW_TAG_$1" dg="EXPECTED_IMAGE_DIGEST_$1" ir="SNOWPLOW_IMAGE_REPOSITORY_$1" cp="CANDIDATE_PRS_$1" cc="CANDIDATE_COMMIT_$1"
+  local extra=()
+  [[ -z "${2:-}" ]] || extra=(--annotate "$2" ${3:+"$3"})
+  CANDIDATE_MSG="$(python3 -m bench.candidate check-env --label "$1" --tag "${!tg}" --digest "${!dg}" \
+      --repository "${!ir:-}" --prs "${!cp:-}" --commit "${!cc:-}" ${extra[@]+"${extra[@]}"} 2>&1)" || return 1
 }

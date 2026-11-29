@@ -1760,6 +1760,13 @@ def check_env(env: dict[str, str]) -> list[str]:
         for v in ("RUN_NAME", "SNOWPLOW_TAG", "EXPECTED_IMAGE_DIGEST", "BENCH_606_GO"):
             if not env.get(f"{v}_{x}"):
                 raise Refused(f"the env file lacks {v}_{x} (one per run of RUNS)")
+        from bench import candidate
+        try:   # #1656: a candidate arm's declaration is whole and consistent (its live facts are the kit's conditions')
+            candidate.check_declaration(x, env[f"SNOWPLOW_TAG_{x}"], env[f"EXPECTED_IMAGE_DIGEST_{x}"],
+                                        env.get(f"SNOWPLOW_IMAGE_REPOSITORY_{x}", ""), env.get(f"CANDIDATE_PRS_{x}", ""),
+                                        env.get(f"CANDIDATE_COMMIT_{x}", ""))
+        except candidate.Refused as e:
+            raise Refused(str(e)) from None
     if not env.get("INSTALLER_VERSION"):
         raise Refused("the env file lacks INSTALLER_VERSION")
     return labels
@@ -1821,7 +1828,8 @@ def chart_check(env: dict[str, str], labels: list[str], helm: str = "helm") -> l
                 declared = snowplow_env.parse(env.get(f"SNOWPLOW_ENV_{x}", ""))
             except snowplow_env.Refused as e:
                 raise Refused(f"run {x}: {e}") from None
-            doc = installer_values.document(env[f"SNOWPLOW_TAG_{x}"], env.get(f"FRONTEND_TAG_{x}", ""), declared)
+            doc = installer_values.document(env[f"SNOWPLOW_TAG_{x}"], env.get(f"FRONTEND_TAG_{x}", ""), declared,
+                                            env.get(f"SNOWPLOW_IMAGE_REPOSITORY_{x}", ""))
             try:
                 values = ghcr_pull._load_yaml(doc, f"run {x}'s installer values: ") or {}
                 paths = ghcr_pull.private_image_paths(pulled, values, helm)
