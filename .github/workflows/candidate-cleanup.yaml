@@ -1,0 +1,61 @@
+# Retention for the candidate package (#1656, part A): delete every version of
+# ghcr.io/krateo-platformops/snowplow-candidate older than RETENTION_DAYS (tagged or not).
+#
+# Age is taken on ALL versions: a multi-arch push also creates untagged child manifests, and
+# deleting only the untagged ones would break a live image. A child is created in the same push as
+# its tagged index, so any index younger than the cutoff has no child older than it.
+#
+# A PR open longer than the retention loses its image until its next push or a workflow re-run.
+name: candidate-cleanup
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "List what would be deleted, delete nothing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: candidate-cleanup
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      ORG: krateo-platformops
+      PACKAGE: snowplow-candidate
+      RETENTION_DAYS: "14"
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
+    steps:
+      - name: Delete candidate versions older than the retention
+        run: |
+          set -euo pipefail
+          cutoff=$(date -u -d "${RETENTION_DAYS} days ago" +%Y-%m-%dT%H:%M:%SZ)
+          echo "cutoff ${cutoff} dry_run=${DRY_RUN}"
+          # An absent package (nothing published yet) is not an error.
+          if ! versions=$(gh api --paginate "/orgs/${ORG}/packages/container/${PACKAGE}/versions?per_page=100" \
+              --jq ".[] | select(.created_at < \"${cutoff}\") | [.id, .created_at, (.metadata.container.tags | join(\",\"))] | @tsv" 2>err.txt); then
+            if grep -q "Not Found" err.txt; then echo "package ${PACKAGE} not found: nothing to do"; exit 0; fi
+            cat err.txt; exit 1
+          fi
+          n=0
+          while IFS=$'\t' read -r id created tags; do
+            [ -n "${id}" ] || continue
+            echo "delete version ${id} created ${created} tags=[${tags}]"
+            if [ "${DRY_RUN}" != "true" ]; then
+              gh api -X DELETE "/orgs/${ORG}/packages/container/${PACKAGE}/versions/${id}"
+            fi
+            n=$((n+1))
+          done <<< "${versions}"
+          echo "${n} version(s) selected (dry_run=${DRY_RUN})"

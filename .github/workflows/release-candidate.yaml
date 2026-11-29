@@ -1,0 +1,102 @@
+# Candidate images for the bench (#1656, part A): publish the build of a reviewed, UNMERGED pull
+# request to a SEPARATE package, tagged only by the full commit SHA, so a scheduling change gets its
+# paired throughput run before it merges.
+#
+# What gets published, where, when:
+#   - WHAT   a multi-platform (linux/amd64,linux/arm64) image built from go/snowplow/Dockerfile with
+#            COMMIT_HASH=<PR head sha>: the same Dockerfile, build arg and platforms as release-tag.
+#   - WHERE  ghcr.io/krateo-platformops/snowplow-candidate:<full 40-hex PR head sha>. That is the
+#            ONLY tag: never `latest`, never a version number.
+#   - WHEN   each time a pull request whose head branch is in THIS repository is opened, pushed to
+#            or reopened. Never for a fork, never for Dependabot, never on main or a release tag.
+#
+# Why this is not a call to the org reusable component-image-build.yaml: on a pull_request event it
+# checks out the MERGE ref (refs/pull/N/merge), not the reviewed head, and labels the image with the
+# merge commit; it has no input for either. The candidate must be exactly the reviewed commit, with
+# an OCI revision label equal to it. See #1656 "Plan A" for the minimal org change that would let this
+# job be replaced by a call to the shared workflow.
+#
+# Old candidates are deleted by candidate-cleanup.yaml.
+name: release-candidate
+
+on:
+  pull_request:
+    branches:
+      - main
+
+# A newer push to the same PR supersedes the older head: only the head is ever reviewed and measured.
+concurrency:
+  group: release-candidate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    name: Build & push candidate image
+    # Same-repo head only. A fork PR has no packages: write token and is never published. The head
+    # repo comparison is the guard; Dependabot's token is read-only, so it is skipped rather than
+    # left to fail.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/krateo-platformops/snowplow-candidate
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Assert the tag is a full commit SHA
+        run: |
+          set -euo pipefail
+          if ! [[ "${HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::head sha '${HEAD_SHA}' is not a full 40-hex commit; refusing to publish"
+            exit 1
+          fi
+
+      - name: Checkout the PR head (not the merge ref)
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Login to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build and push
+        uses: docker/build-push-action@v7
+        with:
+          context: go/snowplow
+          file: go/snowplow/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ env.IMAGE }}:${{ env.HEAD_SHA }}
+          labels: |
+            org.opencontainers.image.revision=${{ env.HEAD_SHA }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.title=snowplow-candidate
+          build-args: COMMIT_HASH=${{ env.HEAD_SHA }}
+          provenance: true
+          sbom: true
+          # Read the cache the PR validation build (release-pullrequest) writes; keep our own scope.
+          cache-from: |
+            type=gha,scope=snowplow
+            type=gha,scope=snowplow-candidate
+          cache-to: type=gha,mode=max,scope=snowplow-candidate
+
+      - name: Inspect image (verify multi-arch manifest)
+        run: docker buildx imagetools inspect "${IMAGE}:${HEAD_SHA}"
