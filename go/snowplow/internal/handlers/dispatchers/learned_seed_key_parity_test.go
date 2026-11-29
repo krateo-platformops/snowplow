@@ -369,17 +369,13 @@ func lskRun(t *testing.T, id lskIdentity, shapes []lskShape) map[string]lskResul
 // the components that differ. A shape absent from the table must be fresh.
 // Delete an entry when the divergence is fixed (the arm then demands parity).
 var lskWantDiverge = map[string]map[string][]string{
+	// #1644 flipped the identity-groups and inline-get-parent pins to equal: the
+	// seed's UserInfo is the credential's own groups, as a request's is, so the
+	// key folds {"groups":["l262-devs"]} on both sides (no system:authenticated).
 	"fresh-group-only-user": {
-		"identity-groups": {lskExtrasDiff(`{"groups":["l262-devs","system:authenticated"]}`, `{"groups":["l262-devs"]}`)},
-		// The seed runs as the group representative (Username=""), so a
-		// username-declared widget folds nothing on the seed side.
-		"identity-username":             {lskExtrasDiff(`{}`, `{"username":"fresh-alice"}`)},
-		"inline-get-parent":             {lskExtrasDiff(`{"groups":["l262-devs","system:authenticated"]}`, `{"groups":["l262-devs"],"username":"fresh-alice"}`)},
 		"keyextras-declared-route-sent": {lskExtrasDiff(`{}`, `{"name":"some-composition"}`)},
 	},
 	"fresh-user-with-own-binding": {
-		"identity-groups":               {lskExtrasDiff(`{"groups":["l262-devs","system:authenticated"]}`, `{"groups":["l262-devs"]}`)},
-		"inline-get-parent":             {lskExtrasDiff(`{"groups":["l262-devs","system:authenticated"],"username":"fresh-bob"}`, `{"groups":["l262-devs"],"username":"fresh-bob"}`)},
 		"keyextras-declared-route-sent": {lskExtrasDiff(`{}`, `{"name":"some-composition"}`)},
 	},
 }
@@ -389,7 +385,15 @@ func lskExtrasDiff(seed, dispatch string) string {
 }
 
 // lskWantUnseeded pins the shapes the class-seed leaves with no cell at all.
-var lskWantUnseeded = map[string]map[string]bool{}
+//
+// #1644 divergence 3: a group-only class seeds as the group representative, which
+// has no username, so a widget whose key folds the username (a declared
+// identityContext: [username], or an inline-embedding parent) is skipped, counted
+// as prewarm_resolve_skipped{site=widget_seed,reason=needs_username}, instead of
+// stored under a key no member reads.
+var lskWantUnseeded = map[string]map[string]bool{
+	"fresh-group-only-user": {"identity-username": true, "inline-get-parent": true},
+}
 
 func TestLearnedSeedKeyEqualsDispatchKey(t *testing.T) {
 	ids := []lskIdentity{
@@ -400,7 +404,13 @@ func TestLearnedSeedKeyEqualsDispatchKey(t *testing.T) {
 		id := id
 		t.Run(id.name, func(t *testing.T) {
 			shapes := lskShapes()
+			skipBefore := backgroundResolveSkipped[bgSkipSiteWidgetSeed][bgSkipReasonNeedsUsername].Load()
 			got := lskRun(t, id, shapes)
+			if n := len(lskWantUnseeded[id.name]); n > 0 {
+				if d := backgroundResolveSkipped[bgSkipSiteWidgetSeed][bgSkipReasonNeedsUsername].Load() - skipBefore; d < uint64(n) {
+					t.Errorf("%s: %d username-folding widgets left unseeded but needs_username counted only %d", id.name, n, d)
+				}
+			}
 			var report strings.Builder
 			fmt.Fprintf(&report, "\nidentity=%s (seen only via its clientconfig Secret)\n", id.name)
 			names := make([]string, 0, len(got))
