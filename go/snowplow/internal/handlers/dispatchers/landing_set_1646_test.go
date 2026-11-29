@@ -19,7 +19,6 @@ import (
 	"testing"
 
 	"github.com/krateo-platformops/snowplow/internal/cache"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 // ── fixtures ─────────────────────────────────────────────────────────────────
@@ -93,9 +92,10 @@ func l1646Declared(name func(string) string) *navWidgetHarvester {
 	h.noteRoot(h1WidgetGVR, h1NS, name("ishell"))
 	add("ishell", "", map[string]any{"widgetData": map[string]any{"headerContext": "hc"}})
 	add("sider", "ishell", nil)
-	add("nav", "sider", map[string]any{"widgetData": map[string]any{"items": []any{
-		map[string]any{"path": "/a", "resourceRefId": "ra"},
-	}}})
+	// The nav stores no items (the portal's stores `items: []` and fills it by
+	// widgetDataTemplate): the walk learns it declares them from the RESOLVED output.
+	add("nav", "sider", map[string]any{"widgetData": map[string]any{"items": []any{}}})
+	h.noteNavDeclared(h1WidgetGVR, h1NS, name("nav"), l1646ResolvedMenu([]any{l1646Item("/a", "ra", nil, nil)}, nil))
 	add("pa", "nav", nil)
 	add("pa1", "pa", nil)
 	add("pb", "nav", nil)
@@ -261,12 +261,20 @@ func TestH2_1646_ReadingAResolvedMenu(t *testing.T) {
 	if got := navItemsOf(map[string]any{}, "status"); got != nil {
 		t.Fatalf("an empty object has no items: %v", got)
 	}
-	if declaresNavItems(nil) || declaresNavItems(l1646Widget("x")) {
-		t.Fatal("a widget without items declares none")
+	if resolvedDeclaresNavItems(nil) || resolvedDeclaresNavItems(l1646Widget("x").Object) {
+		t.Fatal("a widget without resolved items declares none")
 	}
-	w := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"widgetData": map[string]any{"items": []any{map[string]any{"label": "no path"}}}}}}
-	if declaresNavItems(w) {
+	noPath := map[string]any{"status": map[string]any{"widgetData": map[string]any{"items": []any{map[string]any{"label": "no path"}}}}}
+	if resolvedDeclaresNavItems(noPath) {
 		t.Fatal("an item without a path declares no route")
+	}
+	// The STORED spec never decides: items in the spec and none resolved is not a nav.
+	specOnly := map[string]any{"spec": map[string]any{"widgetData": map[string]any{"items": []any{map[string]any{"path": "/a"}}}}}
+	if resolvedDeclaresNavItems(specOnly) {
+		t.Fatal("the stored spec must not decide")
+	}
+	if !resolvedDeclaresNavItems(l1646ResolvedMenu([]any{l1646Item("/a", "ra", nil, nil)}, nil)) {
+		t.Fatal("resolved items with a path declare nav items")
 	}
 }
 

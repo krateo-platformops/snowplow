@@ -33,8 +33,11 @@ Secret precedes the first /call by about 0.5 s.
      nav, the header-context widget (Layout `widgetData.headerContext` names it;
      listing it in `resourcesRefs` puts it in the declared tree) and that
      widget's own subtree. A widget that declares nav items
-     (`widgetData.items[].path`) is a leaf of the shell: its refs are the routes'
-     pages.
+     is a leaf of the shell: its refs are the routes' pages. "Declares nav items"
+     is decided from the widget's RESOLVED output (`status.widgetData.items[]` with
+     a `path`), which the walk already produces and records on the harvested entry
+     (`navWidgetEntry.DeclaresNav`): the portal's nav stores `items: []` and fills
+     it by `widgetDataTemplate`, so the stored spec cannot say it.
    - **Home page.** The nav widget is resolved under the class's identity and
      `landingOf` (one function, the frontend's rule verbatim from the
      `items[].home` schema description) picks the item: candidates are items with
@@ -100,6 +103,21 @@ Reading them: `rejected_total` and `handed_back_total` rising means the lane's
 admission is binding and the engine is carrying classes again. `no_units_total`
 means no landing set was harvested yet. `join_fell_through_total` is joiners whose
 lookup after the wait still missed (the build failed or its cell was declined).
+
+## Tests on the real portal
+
+`testdata/portal_d3a3ef22` holds fixtures rendered from krateo-platformops/portal
+at d3a3ef222c6811c66cfbab1e52921489bc357bac (`helm template`): layout.app-shell,
+menu.sidebar-nav, restaction.sidebar-nav, flex.sider-content, flex.header-context,
+tenant-chip, project-select, the shell's brand and theme widgets, and the widgets
+of the dashboard and blueprints page charts. `landing_set_portal_1646_test.go`
+emulates the walk from those CRs through the production harvester primitives (the
+Menu's items and refs come from the portal's own widgetDataTemplate and
+resourcesRefsTemplate over the portal's own RESTAction filter, evaluated with the
+production jq engine) and asserts the landing set equals the shell plus the home
+page's subtree and not the other pages. The frontend#839 shape (`headerContext`,
+`items[].home`) has no portal render yet: it is the same render plus those two
+fields.
 
 ## Known risk
 

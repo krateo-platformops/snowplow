@@ -1696,6 +1696,10 @@ func (w *phase1Walker) walk(ctx context.Context, in *unstructured.Unstructured, 
 	// apiRef RESTAction resolve — reaches populateWidgetContentL1's
 	// Cache-A gate. The bare ctx carries no sink; resolveCtx does.
 	populateWidgetContentL1(resolveCtx, gvr, in, pg.PerPage, pg.Page, res, wcGen0)
+	// #1646 — whether this widget declares nav items is read from what the walk
+	// just RESOLVED (the browser reads the resolved shape), not from the stored
+	// spec: a portal nav stores `items: []` and fills it by widgetDataTemplate.
+	w.navWidgetHarvester.noteNavDeclared(gvr, in.GetNamespace(), in.GetName(), res.Object)
 
 	// Path 3.2.2.b (0.30.221) — DEFERRED apiRef pagination. Path 3.2.2
 	// (0.30.220) ran iterateApiRefPages INLINE here on the Phase 1

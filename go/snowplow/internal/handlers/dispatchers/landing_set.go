@@ -11,7 +11,7 @@
 // sider, the sidebar nav, the header-context widget (Layout
 // widgetData.headerContext names it; listing it in resourcesRefs puts it in the
 // declared tree) and that widget's own subtree. A widget that declares nav
-// items (widgetData.items[].path) is a LEAF of the shell: its resourcesRefs are
+// items (RESOLVED status.widgetData.items[].path, navWidgetEntry.DeclaresNav) is a LEAF of the shell: its resourcesRefs are
 // the routes' pages, not shell, and the home rule below picks which one is built.
 //
 // THE HOME PAGE is where `/` opens for THIS class: the nav widget is resolved
@@ -156,8 +156,8 @@ func toFloat(v any) (float64, bool) {
 	return 0, false
 }
 
-// navItemsOf reads widgetData.items[] of obj under top ("status" for a resolved
-// widget, "spec" for a stored one).
+// navItemsOf reads widgetData.items[] of obj under top ("status": the resolved
+// widget).
 func navItemsOf(obj map[string]any, top string) []navItem {
 	raw, _, _ := unstructured.NestedSlice(obj, top, "widgetData", "items")
 	var out []navItem
@@ -177,13 +177,13 @@ func navItemsOf(obj map[string]any, top string) []navItem {
 	return out
 }
 
-// declaresNavItems reports a widget whose stored spec declares nav items: an
-// item with a `path`. Such a widget is a leaf of the shell.
-func declaresNavItems(w *unstructured.Unstructured) bool {
-	if w == nil {
-		return false
-	}
-	for _, it := range navItemsOf(w.Object, "spec") {
+// resolvedDeclaresNavItems reports a widget whose RESOLVED output declares nav
+// items: status.widgetData.items[] with a `path`. Such a widget is a leaf of the
+// shell. It is decided from the resolved output, never the stored spec: the
+// portal's nav stores `items: []` and fills it by widgetDataTemplate, so the
+// items exist only after the resolve (what the browser reads).
+func resolvedDeclaresNavItems(resolved map[string]any) bool {
+	for _, it := range navItemsOf(resolved, "status") {
 		if it.Path != "" {
 			return true
 		}
@@ -281,7 +281,7 @@ func (t *landingTree) subtree(rootCoord string) []navWidgetEntry {
 		es := t.byCoord[c]
 		out = append(out, es...)
 		for _, e := range es {
-			if declaresNavItems(e.W) {
+			if e.DeclaresNav {
 				return
 			}
 		}
@@ -313,7 +313,7 @@ func shellOf(snap []navWidgetEntry, roots []navRootRef) (shell, menus []navWidge
 	r := roots[0] // config.json api.INIT; the walk enters it first
 	shell = tree.subtree(navWidgetCoordKey(r.GVR, r.Namespace, r.Name))
 	for _, e := range shell {
-		if declaresNavItems(e.W) {
+		if e.DeclaresNav {
 			menus = append(menus, e)
 		}
 	}
@@ -403,9 +403,6 @@ func landingSetFor(ctx context.Context, deps rePrewarmDeps, id cache.LearnedIden
 			continue
 		}
 		items := navItemsOf(obj, "status")
-		if len(items) == 0 {
-			items = navItemsOf(obj, "spec")
-		}
 		refs, paths := navRefsOf(obj)
 		it, ok := landingOf(items, refs)
 		if !ok || it.ResourceRefID == "" {

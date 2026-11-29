@@ -209,6 +209,14 @@ type navWidgetEntry struct {
 	// root and for a widget the walk reached outside any descent. The
 	// first-login lane reads the declared tree from it (landing_set.go).
 	Parent string
+
+	// DeclaresNav (#1646) is the walk's finding, from the widget's RESOLVED
+	// output, that it declares nav items: status.widgetData.items[] with a
+	// `path`. A nav widget stores `items: []` and fills them at resolve time
+	// (widgetDataTemplate), so the stored spec cannot say it; what the browser
+	// reads is the resolved shape. Filled in by snapshot() from the harvester's
+	// per-coordinate record (noteNavDeclared).
+	DeclaresNav bool
 }
 
 // navWidgetHarvester accumulates the deduplicated navigation widget
@@ -241,6 +249,10 @@ type navWidgetHarvester struct {
 	// roots the walk entered, in order (config.json: INIT first).
 	curParent string
 	rootRefs  []navRootRef
+	// navDeclared (#1646) — per widget coordinate: whether its last RESOLVE
+	// declared nav items (noteNavDeclared). Folded into every entry of the
+	// coordinate by snapshot().
+	navDeclared map[string]bool
 
 	// ── 1.12.7 / #220 — PER-PASS COVERAGE OBSERVATION. Four sets, written
 	// under the mu above (no new lock), read ONLY by recordWalkCoverage
@@ -467,6 +479,23 @@ func (h *navWidgetHarvester) roots() []navRootRef {
 	return append([]navRootRef(nil), h.rootRefs...)
 }
 
+// noteNavDeclared records, from a widget's RESOLVED output, whether it declares
+// nav items (resolvedDeclaresNavItems). Called by the walk after each resolve;
+// the latest resolve wins. Nil-safe.
+func (h *navWidgetHarvester) noteNavDeclared(gvr schema.GroupVersionResource, ns, name string, resolved map[string]any) {
+	if h == nil {
+		return
+	}
+	declares := resolvedDeclaresNavItems(resolved)
+	k := navWidgetCoordKey(gvr, ns, name)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.navDeclared == nil {
+		h.navDeclared = map[string]bool{}
+	}
+	h.navDeclared[k] = declares
+}
+
 // swapParent sets the parent a first harvest is stamped with and returns the
 // previous one (walkChild brackets a child's descent with it). Nil-safe.
 func (h *navWidgetHarvester) swapParent(coord string) string {
@@ -628,6 +657,9 @@ func (h *navWidgetHarvester) snapshot() []navWidgetEntry {
 	defer h.mu.Unlock()
 	out := make([]navWidgetEntry, 0, len(h.entries))
 	for _, e := range h.entries {
+		if e.W != nil {
+			e.DeclaresNav = h.navDeclared[navWidgetCoordKey(e.GVR, e.W.GetNamespace(), e.W.GetName())]
+		}
 		out = append(out, e)
 	}
 	return out
