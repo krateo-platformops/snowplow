@@ -269,6 +269,33 @@ func TestL1646_EndToEnd_SecretAdd_BuildsLandingBeforeTheFirstCall_AndTheEngineNe
 	}
 }
 
+func TestL1646_TheLaneBuildsTheLoggedInClassesOwnHomePage(t *testing.T) {
+	env := l1646Setup(t, "newbie")
+	// THIS class is denied page b: its nav resolves with a only, so its home is a.
+	l1646StubMenu(t, func(id cache.LearnedIdentity) (map[string]any, error) {
+		if id.Username != "newbie" {
+			t.Errorf("the nav was resolved for %q, not the class that logged in", id.Username)
+		}
+		return l1646ResolvedMenu(
+			[]any{l1646Item("/a", "ra", int64(10), nil), l1646Item("/b", "rb", int64(20), map[string]any{"home": true})},
+			[]any{l1646Ref("ra", "pa", true), l1646Ref("rb", "pb", false)}), nil
+	})
+	ctx := l262CustomerCtx("newbie", []string{l262Group})
+	l1646Login(t, env, "newbie")
+	l1646WaitFor(t, "the lane to complete the class", func() bool { return laneCompleted.Load() == 1 })
+	pa, pa1 := l1646Unit(t, env.nav, "pa"), l1646Unit(t, env.nav, "pa1")
+	pb := l1646Unit(t, env.nav, "pb")
+	if w := l1646Warm(t, ctx, []navWidgetEntry{pa, pa1}); w != 2 {
+		t.Fatalf("the class's own home page (a) was not built: %d/2 warm", w)
+	}
+	// b is not this class's home; the lane built the shell and page a only
+	// (the engine releases and seeds the rest later, so only the lane's own count is exact).
+	if got, want := laneUnits.Load(), uint64(len(l1646Shell)+2); got != want {
+		t.Fatalf("the lane built %d units, want the shell plus page a = %d", got, want)
+	}
+	_ = pb
+}
+
 // ── L3 ───────────────────────────────────────────────────────────────────────
 
 func TestL1646_ACallDuringTheLanesBuildJoinsIt_ExactlyOneResolve(t *testing.T) {
