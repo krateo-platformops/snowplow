@@ -1417,13 +1417,7 @@ func (w *phase1Walker) walkRoot(ctx context.Context, root *unstructured.Unstruct
 // choose different paginations (#966 review F2). got is the child CR the
 // caller fetched; the child's pagination comes from child.Path — the URL the
 // browser requests for it — and the walk resolves AND keys with it.
-func (w *phase1Walker) walkChild(ctx context.Context, child navChildRef, got objects.Result, depth int,
-	parent *unstructured.Unstructured, parentGVR schema.GroupVersionResource) error {
-	// #1646 — the child is stamped with the widget it was reached under.
-	if parent != nil {
-		prev := w.navWidgetHarvester.swapParent(navWidgetCoordKey(parentGVR, parent.GetNamespace(), parent.GetName()))
-		defer w.navWidgetHarvester.swapParent(prev)
-	}
+func (w *phase1Walker) walkChild(ctx context.Context, child navChildRef, got objects.Result, depth int) error {
 	return w.walk(ctx, got.Unstructured, got.GVR, depth+1, prewarmPaginationFor(ctx, child.Path))
 }
 
@@ -1806,6 +1800,10 @@ func (w *phase1Walker) descendChildren(ctx context.Context, gvr schema.GroupVers
 		if refHasUnresolvedTemplateToken(ref) {
 			continue
 		}
+		// #1646 — the declared edge parent -> child, for EVERY recursed child,
+		// also one already walked: a widget shared by two pages hangs under both.
+		w.navWidgetHarvester.noteEdge(gvr, in.GetNamespace(), in.GetName(),
+			navChildKey{Resource: ref.Resource, Namespace: ref.Namespace, Name: ref.Name})
 		key := navWidgetEndpointKey(ref)
 		if _, seen := w.visited[key]; seen {
 			// Already walked (cycle-safety + shared-subtree dedup). The
@@ -1864,7 +1862,7 @@ func (w *phase1Walker) descendChildren(ctx context.Context, gvr schema.GroupVers
 		// from objects.Get's return shape (internal/objects/get.go:22-26)
 		// so populateWidgetContentL1 down the recursion has the GVR the
 		// serve-time dispatcher will compose its key under.
-		_ = w.walkChild(ctx, child, got, depth, in, gvr)
+		_ = w.walkChild(ctx, child, got, depth)
 	}
 	return nil
 }

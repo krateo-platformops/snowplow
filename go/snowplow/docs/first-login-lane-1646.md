@@ -26,8 +26,11 @@ Secret precedes the first /call by about 0.5 s.
    Classes the Secrets informer registers while the pod boots stay with the boot seed.
 3. **Landing set** (`landing_set.go`), declared by the portal; spec:
    frontend#839. Landing set = the SHELL plus the HOME PAGE, both read from the
-   declared tree the walk harvested (`navWidgetEntry.Parent` is the declared edge
-   parent to child; the walk also records the nav roots it entered, INIT first).
+   declared tree the walk harvested
+   (`navWidgetEntry.Children`: every declared child the walk saw below a widget,
+   recorded for each recursed child whether or not it had already been visited, so
+   the declared tree is a DAG; the walk also records the nav roots it entered, INIT
+   first).
    - **Shell.** INIT's widget (the Layout) and its declared subtree: whatever
      the Layout lists in `resourcesRefs`, which includes the sider, the sidebar
      nav, the header-context widget (Layout `widgetData.headerContext` names it;
@@ -57,6 +60,20 @@ Secret precedes the first /call by about 0.5 s.
      (the frontend derives such an endpoint from a naming convention, which is a
      name this code does not read): the lane builds the shell only
      (`home_unresolved_total`) and the engine seeds the rest.
+   - **Every parent is kept.** A widget shared by two pages (the walk visits it
+     once, under the first) hangs under both, so each page's subtree is complete
+     whichever page the walk met it under first.
+   - **An unknown boundary is not "no".** `navWidgetEntry.NavKnown` says whether
+     the walk ever resolved the widget. A widget it never resolved (a failed
+     resolve, or a declined-external replay that descended without one) has an
+     UNKNOWN nav boundary. The lane does not read it as "not a nav" and expand into
+     what may be the whole tree of pages: the shell stops at that widget, the lane
+     builds what is known, counts it (`nav_boundary_unknown_total`) and hands the
+     class back to the engine. The alternative, deciding it from the lane's own
+     resolve of the widget under the class identity, was not chosen: the harvest
+     holds no children below a widget whose walk resolve failed, so a later
+     successful resolve could not supply the subtree to build; handing back to the
+     engine, which re-walks, is the clearer way to complete it.
    - **No names.** No route, page, widget or kind literal: only the field names
      the frontend schemas declare. One extra resolve of the nav widget per class
      is the price of resolving it under the class's own identity.
@@ -95,7 +112,7 @@ Secret precedes the first /call by about 0.5 s.
 ## Metrics (`/debug/vars`, no identity, no key)
 
 `snowplow_first_login_lane_{enqueued,started,completed,handed_back,rejected,no_units,units}_total`,
-`home_unresolved_total`, `_running`, `_queue_depth`, `_secret_to_complete_seconds` (histogram: buckets,
+`home_unresolved_total`, `nav_boundary_unknown_total`, `_running`, `_queue_depth`, `_secret_to_complete_seconds` (histogram: buckets,
 count, sum_sec); `snowplow_build_inflight`, `snowplow_build_join_{waiting,total,fell_through_total,cancelled_total}`,
 `snowplow_build_join_wait_seconds`.
 

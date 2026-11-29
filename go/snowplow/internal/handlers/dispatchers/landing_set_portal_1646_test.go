@@ -12,7 +12,7 @@ package dispatchers
 // hand-written here.
 //
 // The walk is emulated from those CRs through the production harvester
-// primitives (noteRoot, swapParent, harvestNavWidget, noteNavDeclared): from INIT
+// primitives (noteRoot, noteEdge, harvestNavWidget, noteNavDeclared): from INIT
 // down the CRs' own declared resourcesRefs, and, for the nav Menu, through the
 // refs and items the portal's own widgetDataTemplate / resourcesRefsTemplate
 // produce from the portal's own restaction.sidebar-nav filter over the page
@@ -247,6 +247,13 @@ func (r *portalRender) newShape(t *testing.T) {
 // walkPortal emulates the walk from INIT (layouts/app-shell) over the render
 // through the production harvester primitives; menuResolved is the resolved Menu.
 func (r *portalRender) walkPortal(t *testing.T, editItems func([]any)) (*navWidgetHarvester, map[string]any) {
+	return r.walkPortalOpt(t, editItems, false)
+}
+
+// walkPortalOpt: failNav leaves the nav's resolve out of the record (a failed
+// resolve): the walk harvests it and descends its refs (a replay) but cannot say
+// whether it declares nav items.
+func (r *portalRender) walkPortalOpt(t *testing.T, editItems func([]any), failNav bool) (*navWidgetHarvester, map[string]any) {
 	t.Helper()
 	h := newNavWidgetHarvester()
 	visited := map[string]bool{}
@@ -259,30 +266,34 @@ func (r *portalRender) walkPortal(t *testing.T, editItems func([]any)) (*navWidg
 		}
 		visited[key] = true
 		gvr := portalGroupVersion.WithResource(c.resource)
-		h.swapParent(parentCoord)
 		h.harvestNavWidget(c.obj.DeepCopy(), gvr, unpaginatedPrewarm)
-		h.swapParent("")
 		resolved := map[string]any{}
-		var refs []map[string]string // resource, name
+		var refs []map[string]string // resource, namespace, name
 		if c.obj.GetKind() == "Menu" {
 			resolved = r.resolveMenu(t, c.obj, editItems)
 			resolvedMenu = resolved
 			items, _, _ := unstructured.NestedSlice(resolved, "status", "resourcesRefs", "items")
 			for _, it := range items {
 				u, _ := url.Parse(it.(map[string]any)["path"].(string))
-				refs = append(refs, map[string]string{"resource": u.Query().Get("resource"), "name": u.Query().Get("name")})
+				refs = append(refs, map[string]string{"resource": u.Query().Get("resource"), "namespace": u.Query().Get("namespace"), "name": u.Query().Get("name")})
 			}
 		}
-		h.noteNavDeclared(gvr, c.obj.GetNamespace(), c.obj.GetName(), resolved)
+		if !(failNav && c.obj.GetKind() == "Menu") {
+			h.noteNavDeclared(gvr, c.obj.GetNamespace(), c.obj.GetName(), resolved)
+		}
 		static, _, _ := unstructured.NestedSlice(c.obj.Object, "spec", "resourcesRefs", "items")
 		for _, it := range static {
 			m := it.(map[string]any)
 			if v, _ := m["verb"].(string); v == "GET" {
-				refs = append(refs, map[string]string{"resource": m["resource"].(string), "name": m["name"].(string)})
+				ns, _ := m["namespace"].(string)
+				refs = append(refs, map[string]string{"resource": m["resource"].(string), "namespace": ns, "name": m["name"].(string)})
 			}
 		}
 		coord := navWidgetCoordKey(gvr, c.obj.GetNamespace(), c.obj.GetName())
 		for _, ref := range refs {
+			// The declared edge is recorded for every recursed child, visited or not.
+			h.noteEdge(gvr, c.obj.GetNamespace(), c.obj.GetName(),
+				navChildKey{Resource: ref["resource"], Namespace: ref["namespace"], Name: ref["name"]})
 			if child, ok := r.crs[ref["resource"]+"/"+ref["name"]]; ok {
 				visit(coord, child)
 			}
@@ -352,7 +363,11 @@ func sameSet(t *testing.T, what string, got, want []string) {
 func portalLanding(t *testing.T, h *navWidgetHarvester, menu map[string]any) ([]navWidgetEntry, bool) {
 	t.Helper()
 	l1646StubMenu(t, func(cache.LearnedIdentity) (map[string]any, error) { return menu, nil })
-	return landingSetFor(context.Background(), rePrewarmDeps{navHarv: h}, cache.LearnedIdentity{Username: "u"})
+	units, home, unknown := landingSetFor(context.Background(), rePrewarmDeps{navHarv: h}, cache.LearnedIdentity{Username: "u"})
+	if unknown {
+		t.Fatal("every widget of the render was resolved by the emulated walk: no unknown boundary")
+	}
+	return units, home
 }
 
 // the shell the app-shell declares in the portal's current render: the Layout
@@ -467,5 +482,25 @@ func TestP1646_RealPortal_TheAdmissionReservationIsNotTheWholePortal(t *testing.
 	}
 	if bound >= len(snap) {
 		t.Fatalf("the reservation (%d) must be less than the whole harvested portal (%d)", bound, len(snap))
+	}
+}
+
+// The nav's FIRST resolve fails (or the walk replays without one): its fact is
+// unknown. On the real render the lane does not expand into the whole tree of
+// pages: the landing set is what is known, flagged unknown.
+func TestP1646_RealPortal_TheNavsFirstResolveFails_NoExpansionIntoTheWholeTree(t *testing.T) {
+	r := loadPortal(t)
+	h, menu := r.walkPortalOpt(t, nil, true)
+	l1646StubMenu(t, func(cache.LearnedIdentity) (map[string]any, error) { return menu, nil })
+	units, home, unknown := landingSetFor(context.Background(), rePrewarmDeps{navHarv: h}, cache.LearnedIdentity{Username: "u"})
+	if !unknown {
+		t.Fatal("the nav was never resolved: the boundary is unknown and must be reported")
+	}
+	if home {
+		t.Fatal("no home page from a nav not known to declare items")
+	}
+	sameSet(t, "landing set with an unknown nav boundary", sortedNames(units), portalShellOld)
+	if all := len(h.snapshot()); len(units) >= all {
+		t.Fatalf("the unknown boundary must not expand into the whole tree (%d of %d)", len(units), all)
 	}
 }

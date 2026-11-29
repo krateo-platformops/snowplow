@@ -277,9 +277,15 @@ func (l *firstLoginLane) run(job *laneJob) {
 
 	// The class's landing set: the declared shell plus ITS home page, resolved
 	// under its own identity (landing_set.go).
-	units, home := laneLandingSetFn(ctx, l.deps, job.id)
+	units, home, unknown := laneLandingSetFn(ctx, l.deps, job.id)
 	if !home {
 		laneHomeUnresolved.Add(1)
+	}
+	if unknown {
+		// A widget in the declared tree was never resolved by the walk, so whether
+		// it declares nav items is UNKNOWN (not "no"): the lane builds what is
+		// known and hands the class back, rather than expand into the whole tree.
+		laneNavUnknown.Add(1)
 	}
 	reqs := laneRequestsFn(job.id, units)
 	built, failed := 0, false
@@ -304,7 +310,7 @@ func (l *firstLoginLane) run(job *laneJob) {
 		built++
 		laneUnits.Add(1)
 	}
-	if failed || len(reqs) == 0 {
+	if failed || unknown || len(reqs) == 0 {
 		laneHandedBack.Add(1)
 		laneHandBackFn(job.key)
 		return
@@ -335,6 +341,7 @@ var (
 	laneRejected         atomic.Uint64 // refused at admission (memory-derived bound)
 	laneNoUnits          atomic.Uint64 // refused: no declared shell harvested yet
 	laneHomeUnresolved   atomic.Uint64 // built the shell only: no home page resolvable for the class
+	laneNavUnknown       atomic.Uint64 // a widget's nav boundary was never resolved by the walk: built what is known, handed back
 	laneUnits            atomic.Uint64
 	laneRunning          atomic.Int64
 	laneSecretToComplete = newSecondsHistogram()
@@ -351,6 +358,7 @@ func registerFirstLoginLaneMetrics(l *firstLoginLane) {
 		pub("rejected_total", func() any { return laneRejected.Load() })
 		pub("no_units_total", func() any { return laneNoUnits.Load() })
 		pub("home_unresolved_total", func() any { return laneHomeUnresolved.Load() })
+		pub("nav_boundary_unknown_total", func() any { return laneNavUnknown.Load() })
 		pub("units_total", func() any { return laneUnits.Load() })
 		pub("running", func() any { return laneRunning.Load() })
 		pub("queue_depth", func() any {
@@ -370,6 +378,7 @@ func resetFirstLoginLaneMetricsForTest() {
 	laneRejected.Store(0)
 	laneNoUnits.Store(0)
 	laneHomeUnresolved.Store(0)
+	laneNavUnknown.Store(0)
 	laneUnits.Store(0)
 	laneRunning.Store(0)
 	laneSecretToComplete.reset()

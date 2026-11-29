@@ -13,11 +13,10 @@ import (
 	"github.com/krateo-platformops/plumbing/endpoints"
 	"github.com/krateo-platformops/snowplow/internal/objects"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/rest"
 )
 
-func TestW1646_WalkRootRecordsTheRoot_WalkChildStampsItsParent_AndRestores(t *testing.T) {
+func TestW1646_WalkRootRecordsTheRoot_DescendRecordsEveryDeclaredEdge_VisitedOrNot(t *testing.T) {
 	t.Cleanup(widgets.SetResolveApiRefForTest(func(context.Context, widgets.ResolveOptions) (map[string]any, error) {
 		return map[string]any{}, nil
 	}))
@@ -35,25 +34,31 @@ func TestW1646_WalkRootRecordsTheRoot_WalkChildStampsItsParent_AndRestores(t *te
 	if len(roots) != 1 || roots[0].Name != "the-root" || roots[0].Namespace != h1NS || roots[0].GVR != h1WidgetGVR {
 		t.Fatalf("roots = %+v", roots)
 	}
-	if e := l1646Unit(t, h, "the-root"); e.Parent != "" {
-		t.Fatalf("a nav root has no parent, got %q", e.Parent)
-	}
 
-	// A child reached under the root, then a grandchild under the child.
-	child := objects.Result{GVR: h1WidgetGVR, Unstructured: l1646Widget("the-child")}
-	_ = w.walkChild(ctx, navChildRef{}, child, 0, root, h1WidgetGVR)
-	grand := objects.Result{GVR: h1WidgetGVR, Unstructured: l1646Widget("the-grandchild")}
-	_ = w.walkChild(ctx, navChildRef{}, grand, 1, child.Unstructured, h1WidgetGVR)
-	if got, want := l1646Unit(t, h, "the-child").Parent, navWidgetCoordKey(h1WidgetGVR, h1NS, "the-root"); got != want {
-		t.Fatalf("child parent = %q, want %q", got, want)
+	// descendChildren records the edge to EVERY recursed child: one already
+	// visited (a widget shared with another page), one whose fetch fails, and one
+	// that is not a GET (never recursed, no edge).
+	childPath := func(name string) string {
+		return "/call?resource=panels&apiVersion=widgets.templates.krateo.io%2Fv1beta1&name=" + name + "&namespace=" + h1NS
 	}
-	if got, want := l1646Unit(t, h, "the-grandchild").Parent, navWidgetCoordKey(h1WidgetGVR, h1NS, "the-child"); got != want {
-		t.Fatalf("grandchild parent = %q, want %q", got, want)
+	visitedRef, _ := objects.ParseCallPathToObjectRef(childPath("shared-child"))
+	w.visited[navWidgetEndpointKey(visitedRef)] = struct{}{}
+	_ = w.descendChildren(ctx, h1WidgetGVR, root, 0, []navChildRef{
+		{ID: "a", Path: childPath("shared-child"), Verb: "GET"},
+		{ID: "b", Path: childPath("fresh-child"), Verb: "GET"},
+		{ID: "c", Path: childPath("write-child"), Verb: "POST"},
+	})
+	got := map[string]bool{}
+	for _, c := range l1646Unit(t, h, "the-root").Children {
+		got[c.Name] = true
 	}
-	// The bracket restored: a harvest after the descents is reached under nothing.
-	h.harvestNavWidget(l1646Widget("later"), h1WidgetGVR, unpaginatedPrewarm)
-	if p := l1646Unit(t, h, "later").Parent; p != "" {
-		t.Fatalf("the parent bracket leaked: %q", p)
+	if !got["shared-child"] || !got["fresh-child"] || got["write-child"] || len(got) != 2 {
+		t.Fatalf("declared edges = %v, want shared-child (visited) and fresh-child, not the POST", got)
+	}
+	// The same edge recorded twice is one edge.
+	_ = w.descendChildren(ctx, h1WidgetGVR, root, 0, []navChildRef{{ID: "a", Path: childPath("shared-child"), Verb: "GET"}})
+	if n := len(l1646Unit(t, h, "the-root").Children); n != 2 {
+		t.Fatalf("edges must not duplicate, got %d", n)
 	}
 
 	// The same root entered twice (a re-walk) is one root.
@@ -62,8 +67,6 @@ func TestW1646_WalkRootRecordsTheRoot_WalkChildStampsItsParent_AndRestores(t *te
 		t.Fatalf("a re-walked root is recorded once, got %d", len(h.roots()))
 	}
 }
-
-var _ = (*unstructured.Unstructured)(nil)
 
 // The walk records, from what it just RESOLVED, whether a widget declares nav
 // items: the stored spec holds `items: []` and widgetDataTemplate fills it.

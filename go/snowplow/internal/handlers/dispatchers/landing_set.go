@@ -6,8 +6,10 @@
 //
 // THE SHELL is what the INIT widget (the first nav root the walk entered,
 // config.json api.INIT) declares: the widget itself and its declared subtree, as
-// the walk reached it (navWidgetEntry.Parent is the declared edge parent ->
-// child). That includes whatever the Layout lists in its resourcesRefs: the
+// the walk harvested it (navWidgetEntry.Children: every declared edge parent ->
+// child, all parents kept, so a widget shared by two pages is in both subtrees;
+// a widget the walk never resolved has an UNKNOWN boundary and is not expanded:
+// NavKnown). That includes whatever the Layout lists in its resourcesRefs: the
 // sider, the sidebar nav, the header-context widget (Layout
 // widgetData.headerContext names it; listing it in resourcesRefs puts it in the
 // declared tree) and that widget's own subtree. A widget that declares nav
@@ -229,7 +231,7 @@ func navRefsOf(obj map[string]any) (navRefs, map[string]string) {
 
 type landingTree struct {
 	byCoord  map[string][]navWidgetEntry // coordinate -> every entry (pagination tuples)
-	children map[string][]string         // coordinate -> distinct child coordinates, in first-seen NavOrder
+	children map[string][]string         // coordinate -> declared child coordinates (every parent, a DAG), in NavOrder
 }
 
 func coordOf(e navWidgetEntry) string {
@@ -244,33 +246,47 @@ func newLandingTree(snap []navWidgetEntry) *landingTree {
 			es = append(es, e)
 		}
 	}
-	sort.SliceStable(es, func(i, j int) bool {
-		if es[i].NavOrder != es[j].NavOrder {
-			return es[i].NavOrder < es[j].NavOrder
-		}
-		return reseedWidgetNSName(es[i]) < reseedWidgetNSName(es[j])
-	})
-	seenChild := map[string]struct{}{}
+	sortNavOrder(es)
+	byRef := map[navChildKey][]string{} // a declared child, by what its /call path names
 	for _, e := range es {
 		c := coordOf(e)
+		if len(t.byCoord[c]) == 0 {
+			k := navChildKey{Resource: e.GVR.Resource, Namespace: e.W.GetNamespace(), Name: e.W.GetName()}
+			byRef[k] = append(byRef[k], c)
+		}
 		t.byCoord[c] = append(t.byCoord[c], e)
-		if e.Parent == "" || e.Parent == c {
-			continue
+	}
+	// EVERY declared parent keeps its edge: a widget shared by two pages is a
+	// child of both, so each page's subtree is complete.
+	for c, entries := range t.byCoord {
+		seen := map[string]struct{}{}
+		var kids []string
+		for _, e := range entries {
+			for _, ck := range e.Children {
+				for _, child := range byRef[ck] {
+					if _, dup := seen[child]; dup || child == c {
+						continue
+					}
+					seen[child] = struct{}{}
+					kids = append(kids, child)
+				}
+			}
 		}
-		if _, dup := seenChild[e.Parent+"\x00"+c]; dup {
-			continue
-		}
-		seenChild[e.Parent+"\x00"+c] = struct{}{}
-		t.children[e.Parent] = append(t.children[e.Parent], c)
+		sort.SliceStable(kids, func(i, j int) bool {
+			return t.byCoord[kids[i]][0].NavOrder < t.byCoord[kids[j]][0].NavOrder
+		})
+		t.children[c] = kids
 	}
 	return t
 }
 
 // subtree returns the entries of root's coordinate and of every declared
 // descendant, in nav order. A widget that declares nav items is included but not
-// descended (its refs are routes' pages).
-func (t *landingTree) subtree(rootCoord string) []navWidgetEntry {
-	var out []navWidgetEntry
+// descended (its refs are routes' pages). A widget the walk never RESOLVED has an
+// UNKNOWN boundary: unknown is not "no", so it is included but not descended and
+// the result says so (unknown), instead of expanding into what may be a whole
+// tree of pages.
+func (t *landingTree) subtree(rootCoord string) (out []navWidgetEntry, unknown bool) {
 	seen := map[string]struct{}{}
 	var walk func(c string)
 	walk = func(c string) {
@@ -281,6 +297,10 @@ func (t *landingTree) subtree(rootCoord string) []navWidgetEntry {
 		es := t.byCoord[c]
 		out = append(out, es...)
 		for _, e := range es {
+			if !e.NavKnown {
+				unknown = true
+				return
+			}
 			if e.DeclaresNav {
 				return
 			}
@@ -291,7 +311,7 @@ func (t *landingTree) subtree(rootCoord string) []navWidgetEntry {
 	}
 	walk(rootCoord)
 	sortNavOrder(out)
-	return out
+	return out, unknown
 }
 
 func sortNavOrder(es []navWidgetEntry) {
@@ -305,19 +325,21 @@ func sortNavOrder(es []navWidgetEntry) {
 
 // shellOf is the INIT widget and its declared subtree: the entries, and the
 // nav-declaring widgets among them (the Menus to resolve for the home rule).
-func shellOf(snap []navWidgetEntry, roots []navRootRef) (shell, menus []navWidgetEntry, tree *landingTree) {
+// unknown reports a widget in the shell whose nav boundary the walk never
+// resolved.
+func shellOf(snap []navWidgetEntry, roots []navRootRef) (shell, menus []navWidgetEntry, tree *landingTree, unknown bool) {
 	tree = newLandingTree(snap)
 	if len(roots) == 0 {
-		return nil, nil, tree
+		return nil, nil, tree, false
 	}
 	r := roots[0] // config.json api.INIT; the walk enters it first
-	shell = tree.subtree(navWidgetCoordKey(r.GVR, r.Namespace, r.Name))
+	shell, unknown = tree.subtree(navWidgetCoordKey(r.GVR, r.Namespace, r.Name))
 	for _, e := range shell {
 		if e.DeclaresNav {
 			menus = append(menus, e)
 		}
 	}
-	return shell, menus, tree
+	return shell, menus, tree, unknown
 }
 
 // pageRoot finds the harvested widget a resolved ref path names, by the
@@ -340,14 +362,15 @@ func (t *landingTree) pageRoot(path string) (string, bool) {
 // the shell plus the largest page below any nav widget. The lane's admission
 // reserves it before the class's own home page is known.
 func landingUpperBound(snap []navWidgetEntry, roots []navRootRef) int {
-	shell, menus, tree := shellOf(snap, roots)
+	shell, menus, tree, _ := shellOf(snap, roots)
 	if len(shell) == 0 {
 		return 0
 	}
 	most := 0
 	for _, m := range menus {
 		for _, ch := range tree.children[coordOf(m)] {
-			if n := len(tree.subtree(ch)); n > most {
+			sub, _ := tree.subtree(ch)
+			if n := len(sub); n > most {
 				most = n
 			}
 		}
@@ -390,11 +413,11 @@ var laneResolveMenuFn = func(ctx context.Context, deps rePrewarmDeps, id cache.L
 
 // landingSetFor is the class's landing set: the shell plus its home page's
 // subtree, in nav order. home reports whether a home page was found.
-func landingSetFor(ctx context.Context, deps rePrewarmDeps, id cache.LearnedIdentity) (units []navWidgetEntry, home bool) {
+func landingSetFor(ctx context.Context, deps rePrewarmDeps, id cache.LearnedIdentity) (units []navWidgetEntry, home, unknown bool) {
 	snap := deps.navHarv.snapshot()
-	shell, menus, tree := shellOf(snap, deps.navHarv.roots())
+	shell, menus, tree, unknown := shellOf(snap, deps.navHarv.roots())
 	if len(shell) == 0 {
-		return nil, false
+		return nil, false, false
 	}
 	units = append(units, shell...)
 	for _, m := range menus {
@@ -412,11 +435,13 @@ func landingSetFor(ctx context.Context, deps rePrewarmDeps, id cache.LearnedIden
 		if !found {
 			continue
 		}
-		units = append(units, tree.subtree(coord)...)
+		page, pageUnknown := tree.subtree(coord)
+		units = append(units, page...)
+		unknown = unknown || pageUnknown
 		home = true
 		break
 	}
-	return dedupeUnits(units), home
+	return dedupeUnits(units), home, unknown
 }
 
 func dedupeUnits(es []navWidgetEntry) []navWidgetEntry {

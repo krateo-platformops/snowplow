@@ -88,7 +88,7 @@ func l1646Setup(t *testing.T, users ...string) *l1646Env {
 	env.deps.navHarv = env.nav
 	// Every class's nav resolves to the standard menu: page b is home.
 	l1646StubMenu(t, func(cache.LearnedIdentity) (map[string]any, error) { return l1646StdMenu(), nil })
-	env.landing, _ = landingSetFor(context.Background(), env.deps, cache.LearnedIdentity{Username: "newbie"})
+	env.landing, _, _ = landingSetFor(context.Background(), env.deps, cache.LearnedIdentity{Username: "newbie"})
 	env.widgets = env.landing
 
 	resetBuildFlightForTest()
@@ -294,6 +294,30 @@ func TestL1646_TheLaneBuildsTheLoggedInClassesOwnHomePage(t *testing.T) {
 		t.Fatalf("the lane built %d units, want the shell plus page a = %d", got, want)
 	}
 	_ = pb
+}
+
+func TestL1646_AnUnknownNavBoundary_BuildsWhatIsKnown_CountsIt_AndHandsTheClassBack(t *testing.T) {
+	env := l1646Setup(t, "newbie")
+	// The walk never resolved the nav (its first resolve failed): the boundary is unknown.
+	env.nav = l1646DeclaredOpt(l1646Id, l1646Opt{unknownNav: true})
+	env.deps.navHarv = env.nav
+	env.lane.deps = env.deps
+	l1646Login(t, env, "newbie")
+	key := cache.LearnedClassKey("newbie", []string{l262Group})
+	l1646WaitFor(t, "the lane to hand the class back", func() bool { return laneHandedBack.Load() == 1 })
+	if laneNavUnknown.Load() != 1 || laneCompleted.Load() != 0 {
+		t.Fatalf("nav_boundary_unknown=%d completed=%d", laneNavUnknown.Load(), laneCompleted.Load())
+	}
+	// What is known was built: the shell up to the unknown widget, no page of the nav.
+	if got := laneUnits.Load(); got != uint64(len(l1646Shell)) {
+		t.Fatalf("the lane built %d units, want the %d of the known shell", got, len(l1646Shell))
+	}
+	if cache.FirstLoginLaneOwns(key) {
+		t.Fatal("the class must be handed back to the engine")
+	}
+	if _, ok := cache.DrainPendingLearnedClasses()[key]; !ok {
+		t.Fatal("the class must be pending for the engine")
+	}
 }
 
 // ── L3 ───────────────────────────────────────────────────────────────────────

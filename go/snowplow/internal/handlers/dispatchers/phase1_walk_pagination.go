@@ -538,6 +538,9 @@ func iterateApiRefPages(
 			if !ok {
 				continue
 			}
+			// #1646 — the declared edge, as in descendChildren.
+			w.navWidgetHarvester.noteEdge(gvr, in.GetNamespace(), in.GetName(),
+				navChildKey{Resource: childRef.Resource, Namespace: childRef.Namespace, Name: childRef.Name})
 			key := navWidgetEndpointKey(childRef)
 			if _, seen := w.visited[key]; seen {
 				continue
@@ -557,7 +560,7 @@ func iterateApiRefPages(
 			}
 			// #966 — the SAME child entry as the page-1 children loop
 			// (descendChildren): walkChild owns the child's pagination.
-			_ = w.walkChild(ctx, child, childGot, depth, in, gvr)
+			_ = w.walkChild(ctx, child, childGot, depth)
 		}
 
 		// Decide whether to continue. The resolver's

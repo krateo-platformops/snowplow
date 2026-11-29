@@ -80,6 +80,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sort"
 	"sync"
 	"time"
 
@@ -203,12 +204,16 @@ type navWidgetEntry struct {
 	// widget_targets telemetry. Walk-derived, no literal.
 	RootIndex int
 
-	// Parent (#1646) is the coordinate (navWidgetCoordKey) of the widget this one
-	// was FIRST reached under: the walk descends a widget's resolved
-	// resourcesRefs, so Parent is the declared edge parent -> child. "" for a nav
-	// root and for a widget the walk reached outside any descent. The
-	// first-login lane reads the declared tree from it (landing_set.go).
-	Parent string
+	// Children (#1646) are the widgets this one DECLARES as children: every
+	// resourcesRefs child the walk saw below it, whether or not the walk was the
+	// first to reach that child (a widget shared by two pages has an edge from
+	// each: the declared tree is a DAG). Filled by snapshot() from the
+	// harvester's per-coordinate edge record (noteEdge).
+	Children []navChildKey
+
+	// NavKnown (#1646) says whether the walk ever RESOLVED this widget: until it
+	// has, whether the widget declares nav items is UNKNOWN, which is not "no".
+	NavKnown bool
 
 	// DeclaresNav (#1646) is the walk's finding, from the widget's RESOLVED
 	// output, that it declares nav items: status.widgetData.items[] with a
@@ -244,11 +249,12 @@ type navWidgetHarvester struct {
 	// BeginRoot() sets it to 0 (the default-route/dashboard subtree). Stamped
 	// into RootIndex on first harvest; no consumer here (FIX-F builds the latch).
 	curRoot int
-	// curParent (#1646) — the coordinate of the widget whose children the walk is
-	// descending now (walkChild); "" outside a descent. rootRefs are the nav
-	// roots the walk entered, in order (config.json: INIT first).
-	curParent string
-	rootRefs  []navRootRef
+	// edges (#1646) — per widget coordinate, the children it declares
+	// (noteEdge), recorded for EVERY recursed child, including one the walk had
+	// already visited. rootRefs are the nav roots the walk entered, in order
+	// (config.json: INIT first).
+	edges    map[string]map[navChildKey]struct{}
+	rootRefs []navRootRef
 	// navDeclared (#1646) — per widget coordinate: whether its last RESOLVE
 	// declared nav items (noteNavDeclared). Folded into every entry of the
 	// coordinate by snapshot().
@@ -496,17 +502,31 @@ func (h *navWidgetHarvester) noteNavDeclared(gvr schema.GroupVersionResource, ns
 	h.navDeclared[k] = declares
 }
 
-// swapParent sets the parent a first harvest is stamped with and returns the
-// previous one (walkChild brackets a child's descent with it). Nil-safe.
-func (h *navWidgetHarvester) swapParent(coord string) string {
+// navChildKey names a declared child as the walk reaches it: the resource and
+// the coordinate its /call path carries.
+type navChildKey struct {
+	Resource  string
+	Namespace string
+	Name      string
+}
+
+// noteEdge records that the widget at (gvr, ns, name) declares child as a
+// child. Called for every recursed child (walk and deep-page drain), visited or
+// not. Nil-safe.
+func (h *navWidgetHarvester) noteEdge(gvr schema.GroupVersionResource, ns, name string, child navChildKey) {
 	if h == nil {
-		return ""
+		return
 	}
+	k := navWidgetCoordKey(gvr, ns, name)
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	prev := h.curParent
-	h.curParent = coord
-	return prev
+	if h.edges == nil {
+		h.edges = map[string]map[navChildKey]struct{}{}
+	}
+	if h.edges[k] == nil {
+		h.edges[k] = map[navChildKey]struct{}{}
+	}
+	h.edges[k][child] = struct{}{}
 }
 
 // harvestNavWidget records a navigation widget CR plus the GVR + the
@@ -582,7 +602,6 @@ func (h *navWidgetHarvester) harvestNavWidget(w *unstructured.Unstructured, gvr 
 		Pagination: pg,
 		NavOrder:   seq,
 		RootIndex:  rootIdx,
-		Parent:     h.curParent,
 	}
 }
 
@@ -658,7 +677,21 @@ func (h *navWidgetHarvester) snapshot() []navWidgetEntry {
 	out := make([]navWidgetEntry, 0, len(h.entries))
 	for _, e := range h.entries {
 		if e.W != nil {
-			e.DeclaresNav = h.navDeclared[navWidgetCoordKey(e.GVR, e.W.GetNamespace(), e.W.GetName())]
+			k := navWidgetCoordKey(e.GVR, e.W.GetNamespace(), e.W.GetName())
+			e.DeclaresNav, e.NavKnown = h.navDeclared[k]
+			for c := range h.edges[k] {
+				e.Children = append(e.Children, c)
+			}
+			sort.Slice(e.Children, func(i, j int) bool {
+				a, b := e.Children[i], e.Children[j]
+				if a.Resource != b.Resource {
+					return a.Resource < b.Resource
+				}
+				if a.Namespace != b.Namespace {
+					return a.Namespace < b.Namespace
+				}
+				return a.Name < b.Name
+			})
 		}
 		out = append(out, e)
 	}

@@ -72,43 +72,70 @@ func l1646Same(t *testing.T, got, want []string) {
 //
 // name maps the fixture's names, so a test can prove the derivation reads none.
 func l1646Declared(name func(string) string) *navWidgetHarvester {
+	return l1646DeclaredOpt(name, l1646Opt{})
+}
+
+type l1646Opt struct {
+	unknownNav bool // the walk never resolved the nav (a failed resolve, or a replay): its fact is unknown
+	shared     bool // a widget "shared" is a child of BOTH page pa and page pb
+}
+
+func l1646DeclaredOpt(name func(string) string, o l1646Opt) *navWidgetHarvester {
 	h := newNavWidgetHarvester()
-	coord := func(n string) string { return navWidgetCoordKey(h1WidgetGVR, h1NS, name(n)) }
-	add := func(n, parent string, spec map[string]any) {
-		h.swapParent(func() string {
-			if parent == "" {
-				return ""
-			}
-			return coord(parent)
-		}())
+	add := func(n, parent string, spec map[string]any, known bool) {
 		w := l1646Widget(name(n))
 		if spec != nil {
 			w.Object["spec"] = spec
 		}
 		h.harvestNavWidget(w, h1WidgetGVR, unpaginatedPrewarm)
-		h.swapParent("")
+		if known {
+			h.noteNavDeclared(h1WidgetGVR, h1NS, name(n), map[string]any{}) // resolved: no nav items
+		}
+		_ = parent
+	}
+	edge := func(parent, child string) {
+		h.noteEdge(h1WidgetGVR, h1NS, name(parent), navChildKey{Resource: h1WidgetGVR.Resource, Namespace: h1NS, Name: name(child)})
 	}
 	h.BeginRoot()
 	h.noteRoot(h1WidgetGVR, h1NS, name("ishell"))
-	add("ishell", "", map[string]any{"widgetData": map[string]any{"headerContext": "hc"}})
-	add("sider", "ishell", nil)
+	add("ishell", "", map[string]any{"widgetData": map[string]any{"headerContext": "hc"}}, true)
+	add("sider", "ishell", nil, true)
+	edge("ishell", "sider")
 	// The nav stores no items (the portal's stores `items: []` and fills it by
 	// widgetDataTemplate): the walk learns it declares them from the RESOLVED output.
-	add("nav", "sider", map[string]any{"widgetData": map[string]any{"items": []any{}}})
-	h.noteNavDeclared(h1WidgetGVR, h1NS, name("nav"), l1646ResolvedMenu([]any{l1646Item("/a", "ra", nil, nil)}, nil))
-	add("pa", "nav", nil)
-	add("pa1", "pa", nil)
-	add("pb", "nav", nil)
-	add("pb1", "pb", nil)
-	add("pb2", "pb", nil)
-	add("pc", "nav", nil)
-	add("ctx", "ishell", nil)
-	add("chip", "ctx", nil)
-	add("switcher", "ctx", nil)
+	add("nav", "sider", map[string]any{"widgetData": map[string]any{"items": []any{}}}, false)
+	edge("sider", "nav")
+	if !o.unknownNav {
+		h.noteNavDeclared(h1WidgetGVR, h1NS, name("nav"), l1646ResolvedMenu([]any{l1646Item("/a", "ra", nil, nil)}, nil))
+	}
+	add("pa", "nav", nil, true)
+	edge("nav", "pa")
+	add("pa1", "pa", nil, true)
+	edge("pa", "pa1")
+	add("pb", "nav", nil, true)
+	edge("nav", "pb")
+	add("pb1", "pb", nil, true)
+	edge("pb", "pb1")
+	add("pb2", "pb", nil, true)
+	edge("pb", "pb2")
+	add("pc", "nav", nil, true)
+	edge("nav", "pc")
+	if o.shared {
+		// First reached under pa; pb declares it too (the walk had visited it).
+		add("shared", "pa", nil, true)
+		edge("pa", "shared")
+		edge("pb", "shared")
+	}
+	add("ctx", "ishell", nil, true)
+	edge("ishell", "ctx")
+	add("chip", "ctx", nil, true)
+	edge("ctx", "chip")
+	add("switcher", "ctx", nil, true)
+	edge("ctx", "switcher")
 	h.BeginRoot()
 	h.noteRoot(h1WidgetGVR, h1NS, name("other-root"))
-	add("other-root", "", nil)
-	add("stray", "", nil)
+	add("other-root", "", nil, true)
+	add("stray", "", nil, true)
 	return h
 }
 
@@ -179,7 +206,10 @@ func l1646StdMenu() map[string]any {
 func l1646Landing(t *testing.T, h *navWidgetHarvester, menu map[string]any, menuErr error) ([]string, bool) {
 	t.Helper()
 	l1646StubMenu(t, func(cache.LearnedIdentity) (map[string]any, error) { return menu, menuErr })
-	units, home := landingSetFor(context.Background(), rePrewarmDeps{navHarv: h}, cache.LearnedIdentity{Username: "u"})
+	units, home, unknown := landingSetFor(context.Background(), rePrewarmDeps{navHarv: h}, cache.LearnedIdentity{Username: "u"})
+	if unknown {
+		t.Fatal("PRECONDITION: every widget in this fixture was resolved by the walk")
+	}
 	return l1646Names(units), home
 }
 
@@ -282,7 +312,7 @@ func TestH2_1646_ReadingAResolvedMenu(t *testing.T) {
 
 func TestS1_1646_TheShellIsINITsDeclaredSubtree_HeaderContextIncluded_NavIsALeaf(t *testing.T) {
 	h := l1646Declared(l1646Id)
-	shell, menus, _ := shellOf(h.snapshot(), h.roots())
+	shell, menus, _, _ := shellOf(h.snapshot(), h.roots())
 	l1646Same(t, l1646Names(shell), l1646Shell)
 	if len(menus) != 1 || l1646Name(menus[0]) != "nav" {
 		t.Fatalf("nav widgets = %v", l1646Names(menus))
@@ -308,7 +338,7 @@ func TestS1_1646_TheShellIsINITsDeclaredSubtree_HeaderContextIncluded_NavIsALeaf
 func TestS1_1646_NoRootsNoShell(t *testing.T) {
 	h := newNavWidgetHarvester()
 	h.harvestNavWidget(l1646Widget("x"), h1WidgetGVR, unpaginatedPrewarm)
-	if shell, _, _ := shellOf(h.snapshot(), h.roots()); len(shell) != 0 {
+	if shell, _, _, _ := shellOf(h.snapshot(), h.roots()); len(shell) != 0 {
 		t.Fatalf("a harvest with no entered root has no shell: %v", l1646Names(shell))
 	}
 	if landingUpperBound(h.snapshot(), h.roots()) != 0 {
@@ -437,8 +467,8 @@ func TestS2_1646_EachClassGetsItsOwnHomePage(t *testing.T) {
 			[]any{l1646Item("/a", "ra", int64(10), nil), l1646Item("/b", "rb", int64(20), map[string]any{"home": true})},
 			[]any{l1646Ref("ra", "pa", true), l1646Ref("rb", "pb", false)}), nil
 	})
-	alice, _ := landingSetFor(context.Background(), rePrewarmDeps{navHarv: h}, cache.LearnedIdentity{Username: "alice"})
-	bob, _ := landingSetFor(context.Background(), rePrewarmDeps{navHarv: h}, cache.LearnedIdentity{Username: "bob"})
+	alice, _, _ := landingSetFor(context.Background(), rePrewarmDeps{navHarv: h}, cache.LearnedIdentity{Username: "alice"})
+	bob, _, _ := landingSetFor(context.Background(), rePrewarmDeps{navHarv: h}, cache.LearnedIdentity{Username: "bob"})
 	l1646Same(t, l1646Names(alice), append(append([]string{}, l1646Shell...), "pb", "pb1", "pb2"))
 	l1646Same(t, l1646Names(bob), append(append([]string{}, l1646Shell...), "pa", "pa1"))
 }
@@ -453,7 +483,7 @@ func TestS3_1646_TheSameStructureUnderOtherNamesDerivesTheSameSet(t *testing.T) 
 			[]any{l1646Item("/a", "ra", int64(10), nil), l1646Item("/b", "rb", int64(20), map[string]any{"home": true})},
 			[]any{l1646Ref("ra", rename("pa"), true), l1646Ref("rb", rename("pb"), true)}), nil
 	})
-	units, home := landingSetFor(context.Background(), rePrewarmDeps{navHarv: h}, cache.LearnedIdentity{Username: "u"})
+	units, home, _ := landingSetFor(context.Background(), rePrewarmDeps{navHarv: h}, cache.LearnedIdentity{Username: "u"})
 	if !home {
 		t.Fatal("home page")
 	}
@@ -462,4 +492,60 @@ func TestS3_1646_TheSameStructureUnderOtherNamesDerivesTheSameSet(t *testing.T) 
 		want = append(want, rename(n))
 	}
 	l1646Same(t, l1646Names(units), want)
+}
+
+// ── an unknown boundary is not "no" ──────────────────────────────────────────
+
+// The walk never resolved the nav (a failed resolve, or a declined-external
+// replay that descended without one): whether it declares nav items is UNKNOWN.
+// It must not read as "no" and expand into the whole tree of pages: the landing
+// set is what is known, flagged unknown.
+func TestU1_1646_AnUnknownNavBoundary_IsNotExpandedIntoTheWholeTree(t *testing.T) {
+	h := l1646DeclaredOpt(l1646Id, l1646Opt{unknownNav: true})
+	l1646StubMenu(t, func(cache.LearnedIdentity) (map[string]any, error) { return l1646StdMenu(), nil })
+	units, home, unknown := landingSetFor(context.Background(), rePrewarmDeps{navHarv: h}, cache.LearnedIdentity{Username: "u"})
+	if !unknown {
+		t.Fatal("U1 RED: the nav was never resolved by the walk, its boundary is unknown and must be reported")
+	}
+	// No page of the nav is in the set: the shell stops at the unknown widget and
+	// no home page is read from a nav not known to be one.
+	l1646Same(t, l1646Names(units), l1646Shell)
+	if home {
+		t.Fatal("no home page can be derived from a widget not known to declare nav items")
+	}
+}
+
+func TestU1_1646_AWidgetThatWasResolvedIsKnown_EvenWithNoNavItems(t *testing.T) {
+	h := l1646Declared(l1646Id)
+	for _, e := range h.snapshot() {
+		if e.W.GetName() == "stray" || e.W.GetName() == "other-root" || e.W.GetName() == "sider" {
+			if !e.NavKnown || e.DeclaresNav {
+				t.Fatalf("%s: resolved without nav items must be known=true declares=false, got known=%v declares=%v", e.W.GetName(), e.NavKnown, e.DeclaresNav)
+			}
+		}
+	}
+	// never noted: unknown, not false
+	h2 := newNavWidgetHarvester()
+	h2.harvestNavWidget(l1646Widget("x"), h1WidgetGVR, unpaginatedPrewarm)
+	if e := l1646Unit(t, h2, "x"); e.NavKnown {
+		t.Fatal("a widget the walk never resolved is unknown, not known-false")
+	}
+}
+
+// ── the declared tree is a DAG ───────────────────────────────────────────────
+
+// A widget shared by two pages hangs under both: each page's subtree is complete
+// whichever page the walk reached it under first.
+func TestD1_1646_ASharedWidgetIsInEveryDeclaringPagesSubtree(t *testing.T) {
+	h := l1646DeclaredOpt(l1646Id, l1646Opt{shared: true})
+	// home = pb: the shared widget was first reached under pa, but pb declares it too.
+	got, home := l1646Landing(t, h, l1646StdMenu(), nil)
+	if !home {
+		t.Fatal("home page")
+	}
+	l1646Same(t, got, append(append([]string{}, l1646Shell...), "pb", "pb1", "pb2", "shared"))
+	// and under pa as well
+	menu := l1646ResolvedMenu([]any{l1646Item("/a", "ra", int64(1), nil)}, []any{l1646Ref("ra", "pa", true)})
+	got, _ = l1646Landing(t, h, menu, nil)
+	l1646Same(t, got, append(append([]string{}, l1646Shell...), "pa", "pa1", "shared"))
 }
