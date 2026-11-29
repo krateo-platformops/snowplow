@@ -2381,18 +2381,14 @@ def _per_node_group(metric: str, what: str) -> Callable[[Footprint], list[tuple[
 EXTERNAL_LB_SCHEMES = ("EXTERNAL", "EXTERNAL_MANAGED")
 
 
-def _in_region(url, region: str | None) -> bool:
-    """A zone or region URL (or name) is in `region`; with no region (the project-wide count), any regional one: a
-    resource that names no region (a global address) is a regional quota's holder in none."""
-    if region is None:
-        return bool(url)
+def _in_region(url, region: str) -> bool:
+    """A zone or region URL (or name) is in `region`."""
     return region_of(_region_of_url(url)) == region
 
 
-def in_use_addresses(listed: dict[str, list[dict]], region: str | None) -> tuple[int, str]:
+def in_use_addresses(listed: dict[str, list[dict]], region: str) -> tuple[int, str]:
     """The region's external IP addresses in use, counted from what holds
-    them (module comment above): (count, what they are). `region` None: the
-    whole project's (every region), the scope of the project-wide quota."""
+    them (module comment above): (count, what they are)."""
     vm = 0
     for i in listed["instances"]:
         if not _in_region(i.get("zone"), region):
@@ -2410,17 +2406,42 @@ def in_use_addresses(listed: dict[str, list[dict]], region: str | None) -> tuple
                             f"neither")
 
 
-def regions_holding(listed: dict[str, list[dict]]) -> list[str]:
-    """Every region that holds one of the listed resources, sorted."""
-    urls = [i.get("zone") for i in listed.get("instances") or []]
-    urls += [x.get("region") for k in ("forwarding-rules", "addresses") for x in listed.get(k) or []]
-    return sorted({region_of(_region_of_url(u)) for u in urls if u})
+def address_holders(listed: dict[str, list[dict]]) -> dict[str, set[str]]:
+    """The project's external IP addresses by what holds them: {scope: {ip}}, the scope a region or "global". UNIQUE
+    addresses: two forwarding rules on one IP, or a rule on a reserved address, are one address. For ATTRIBUTION
+    only (what holds the project-wide IN_USE_ADDRESSES); GCE's own usage, never this count, decides a fit."""
+    out: dict[str, set[str]] = {}
+
+    def add(scope_url, ip) -> None:
+        if ip:
+            out.setdefault(region_of(_region_of_url(scope_url)) if scope_url else "global", set()).add(ip)
+
+    for i in listed.get("instances") or []:
+        for nic in i.get("networkInterfaces") or []:
+            for ac in nic.get("accessConfigs") or []:
+                add(i.get("zone"), ac.get("natIP"))
+            for ac in nic.get("ipv6AccessConfigs") or []:
+                add(i.get("zone"), ac.get("externalIpv6"))
+    for r in listed.get("forwarding-rules") or []:           # a global rule has no region
+        if r.get("loadBalancingScheme") in EXTERNAL_LB_SCHEMES:
+            add(r.get("region"), r.get("IPAddress"))
+    for a in listed.get("addresses") or []:
+        if (a.get("addressType") or "EXTERNAL") == "EXTERNAL":
+            add(a.get("region"), a.get("address"))
+    return out
 
 
-def in_use_by_region(listed: dict[str, list[dict]]) -> str:
-    """What holds the project-wide IN_USE_ADDRESSES, region by region: "europe-west3: 4, europe-west4: 10"."""
-    rows = [(r, in_use_addresses(listed, r)[0]) for r in regions_holding(listed)]
-    return ", ".join(f"{r}: {n}" for r, n in rows if n) or "no region holds one"
+def held_by_scope(listed: dict[str, list[dict]], reported: float) -> str:
+    """What holds the project-wide use, scope by scope, beside what GCE reports: both are printed, and when they
+    differ it is said, and that GCE's number is the one the fit uses."""
+    holders = address_holders(listed)
+    total = len(set().union(*holders.values())) if holders else 0
+    parts = ", ".join(f"{k}: {len(v)}" for k, v in sorted(holders.items())) or "nothing listed"
+    text = f"{parts} = {total} unique external IP(s) listed; GCE reports {reported:g}"
+    if total != reported:
+        text += (f"; they differ (attribution only, the fit uses GCE's {reported:g}: the listing counts addresses "
+                 f"GCE may not charge to this quota, or misses some it does)")
+    return text
 
 
 # #1361: the FIREWALLS quota is the PROJECT's (project-info describe; 100 in operations-dev-krateo-io), and every
@@ -2476,9 +2497,9 @@ class RunQuota:
     needs: Callable[[Footprint], list[tuple[str, int, str]]]
     hint: str = ""
     reads: tuple[str, ...] = ()
-    used: Callable[[dict[str, list[dict]], str | None], tuple[int, str]] | None = None
+    used: Callable[[dict[str, list[dict]], str], tuple[int, str]] | None = None
     # what holds the project-wide use, scope by scope, for a refusal at project scope to name (None: no breakdown)
-    held_by: Callable[[dict[str, list[dict]]], str] | None = None
+    held_by: Callable[[dict[str, list[dict]], float], str] | None = None
     # the docs give the quota to some projects only: a project that does not list it has no such limit
     some_projects_only: bool = False
 
@@ -2513,7 +2534,7 @@ RUN_QUOTAS: tuple[RunQuota, ...] = (
              hint="Every VM external IP, every external forwarding rule and every unattached reserved address in "
                   "the region counts, any cluster's (gcloud compute instances list; gcloud compute "
                   "forwarding-rules list; gcloud compute addresses list)",
-             reads=("instances", "forwarding-rules", "addresses"), used=in_use_addresses, held_by=in_use_by_region),
+             reads=("instances", "forwarding-rules", "addresses"), used=in_use_addresses, held_by=held_by_scope),
     RunQuota(STATIC_QUOTA_METRIC, "region", "",
              lambda fp: [(STATIC_QUOTA_METRIC, fp.lb_services,
                           f"the run creates {fp.lb_services} LoadBalancer Service(s), each needs one while GKE "
@@ -2605,20 +2626,21 @@ def _project_scope(project: dict, row: RunQuota, metric: str, need: float, what:
                    listed: dict[str, list[dict] | None], fits: list[str], refusals: list[str]) -> None:
     """A regional quota GCE also enforces PROJECT-WIDE (run 33, 2026-11-29: IN_USE_ADDRESSES was 1 of 24 in
     europe-west4 and 14 of 14 in the project, the other regions' clusters holding the rest; GCE refused the
-    forwarding rule 46 min in): `project-info describe` lists the metric, so the run's need is checked there too,
-    over every region. A metric project-info does not list has no project-wide limit. The refusal names both
-    readings, and for a row that counts its use from resources, what holds the project's use region by region."""
-    if not any(q.get("metric") == metric for q in project.get("quotas") or []):
+    forwarding rule 46 min in): `project-info describe` lists the metric, so the run's need is checked there too.
+    The fit is GCE's reported usage and limit of that scope, the authoritative number; never the listed count and
+    never the larger of the two. The listings only say what holds it. A metric project-info does not list has no
+    project-wide limit. The refusal names both readings, and for a row that can attribute its use, what holds it."""
+    q = next((x for x in project.get("quotas") or [] if x.get("metric") == metric), None)
+    if q is None:
         return
-    counted = row.used(listed, None) if row.used is not None else None
-    ok, msg = quota_fit(project, metric, need, what, row.unit, counted)
+    ok, msg = quota_fit(project, metric, need, what, row.unit)
     msg = msg.replace(f"{metric} in {project.get('name')}", f"{metric} PROJECT-WIDE in {project.get('name')}", 1)
     if ok:
         fits.append(msg)
         return
     parts = [msg, f"the regional reading is {region_msg.split('; ')[0]}"]
-    if row.held_by is not None:
-        parts.append(f"held by region: {row.held_by(listed)}")
+    if row.held_by is not None and q.get("usage") is not None and all(v is not None for v in listed.values()):
+        parts.append(f"held by (unique IPs): {row.held_by(listed, float(q['usage']))}")
     refusals.append("; ".join(parts) + (f". {row.hint}" if row.hint else ""))
 
 

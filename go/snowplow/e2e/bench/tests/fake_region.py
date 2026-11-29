@@ -137,21 +137,30 @@ def read_failure(what: str, env=None) -> tuple[int, str, str] | None:
 
 # ─── rows, shaped as gcloud prints them ─────────────────────────────────────
 
+def _ip(name: str, prefix: int = 35) -> str:
+    """A stable, distinct external IP per name (the project-wide attribution counts UNIQUE addresses)."""
+    import zlib
+    h = zlib.crc32(name.encode())
+    return f"{prefix}.{(h >> 16) & 255}.{(h >> 8) & 255}.{h & 255}"
+
+
 def vm(name: str, zone: str = "europe-west4-a", external_ips: int = 1) -> dict:
     return {"name": name, "zone": f"{API}/zones/{zone}",
             "networkInterfaces": [{"networkIP": "10.0.0.2",
-                                   "accessConfigs": [{"type": "ONE_TO_ONE_NAT", "natIP": f"34.0.0.{k + 1}"}
+                                   "accessConfigs": [{"type": "ONE_TO_ONE_NAT", "natIP": _ip(f"{name}/{k}", 34)}
                                                      for k in range(external_ips)]}]}
 
 
-def forwarding_rule(name: str, region: str = "europe-west4", scheme: str = "EXTERNAL") -> dict:
-    return {"name": name, "region": f"{API}/regions/{region}", "loadBalancingScheme": scheme,
-            "IPAddress": "35.0.0.1", "target": f"{API}/regions/{region}/targetPools/{name}"}
+def forwarding_rule(name: str, region: str | None = "europe-west4", scheme: str = "EXTERNAL",
+                    ip: str | None = None) -> dict:
+    """`region` None: a GLOBAL rule (no region key, as gcloud prints one)."""
+    return {"name": name, **({"region": f"{API}/regions/{region}"} if region else {}), "loadBalancingScheme": scheme,
+            "IPAddress": ip or _ip(name), "target": f"{API}/regions/{region}/targetPools/{name}"}
 
 
 def address(name: str, region: str = "europe-west4", users: list | None = None,
             address_type: str = "EXTERNAL") -> dict:
-    return {"name": name, "region": f"{API}/regions/{region}", "addressType": address_type,
+    return {"name": name, "region": f"{API}/regions/{region}", "addressType": address_type, "address": _ip(name, 36),
             "status": "IN_USE" if users else "RESERVED", **({"users": users} if users else {})}
 
 

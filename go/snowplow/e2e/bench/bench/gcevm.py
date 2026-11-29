@@ -764,15 +764,15 @@ def quota_check(project: str, zone: str, footprint) -> tuple[list[str], list[str
         src = project_quotas if metric in gke.PROJECT_QUOTAS else quotas
         ok, msg = gke.quota_fit(src, metric, need, f"the VM needs {need}{unit}: {what}", unit, used)
         (fits if ok else refusals).append(msg)
-        if src is quotas and any(q.get("metric") == metric for q in project_quotas.get("quotas") or []):
-            # the same metric at the project's scope (every region's use), naming both readings on a refusal
-            counted = gke.in_use_addresses(listed, None) if metric == "IN_USE_ADDRESSES" else None
-            pok, pmsg = gke.quota_fit(project_quotas, metric, need, f"the VM needs {need}{unit}: {what}", unit, counted)
+        pq = next((q for q in project_quotas.get("quotas") or [] if q.get("metric") == metric), None)
+        if src is quotas and pq is not None:
+            # the same metric at the project's scope: GCE's reported usage decides (never the listing), both readings named
+            pok, pmsg = gke.quota_fit(project_quotas, metric, need, f"the VM needs {need}{unit}: {what}", unit)
             pmsg = pmsg.replace(f"{metric} in {project}", f"{metric} PROJECT-WIDE in {project}", 1)
             if not pok:
                 pmsg += f"; the regional reading is {msg.split('; ')[0]}"
-                if counted is not None:
-                    pmsg += f"; held by region: {gke.in_use_by_region(listed)}"
+                if metric == "IN_USE_ADDRESSES" and pq.get("usage") is not None:
+                    pmsg += f"; held by (unique IPs): {gke.held_by_scope(listed, float(pq['usage']))}"
             (fits if pok else refusals).append(pmsg)
     return fits, refusals
 
