@@ -24,15 +24,40 @@ Secret precedes the first /call by about 0.5 s.
    the lane's liveness skip makes that near free for live cells.
 2. **Readiness guard.** The lane takes a login only when `cache.IsPhase1Done()`.
    Classes the Secrets informer registers while the pod boots stay with the boot seed.
-3. **Landing set** (`landingUnits`). From the nav harvest, no enumeration: the
-   first nav root the walk visited, `Branch` 0 (the root widget, the shell) and
-   `Branch` 1 (the subtree of its first walked child, the first route in the root's
-   own order), in `NavOrder`. `navWidgetEntry.Branch` is stamped at harvest time by
-   the walk: 0 root, k the k-th walked child of the root, -1 outside a root descent
-   (the deep-page drain). No widget list, page, kind or depth literal.
+3. **Landing set** (`landing_set.go`), declared by the portal; spec:
+   frontend#839. Landing set = the SHELL plus the HOME PAGE, both read from the
+   declared tree the walk harvested (`navWidgetEntry.Parent` is the declared edge
+   parent to child; the walk also records the nav roots it entered, INIT first).
+   - **Shell.** INIT's widget (the Layout) and its declared subtree: whatever
+     the Layout lists in `resourcesRefs`, which includes the sider, the sidebar
+     nav, the header-context widget (Layout `widgetData.headerContext` names it;
+     listing it in `resourcesRefs` puts it in the declared tree) and that
+     widget's own subtree. A widget that declares nav items
+     (`widgetData.items[].path`) is a leaf of the shell: its refs are the routes'
+     pages.
+   - **Home page.** The nav widget is resolved under the class's identity and
+     `landingOf` (one function, the frontend's rule verbatim from the
+     `items[].home` schema description) picks the item: candidates are items with
+     `path` and not `linkOnly`, stable-sorted by `order` (missing = 100); allowed
+     is the frontend's `isNavEntryAllowed` (no `resourceRefId`; or the ref is
+     present in the resolved `resourcesRefs`; or the ref failed; or nothing was
+     checked or denied at all); the result is the first allowed item with
+     `home: true`, else the first allowed candidate, else no home page. The
+     item's ref names the page root; the page root and its declared subtree are
+     built.
+   - **Absent fields.** A portal without `home` (for example 1.8.238) has no
+     marked item, so the rule's own fallback applies: the first allowed
+     candidate. That is the rule, not a guess. The shell is built as declared in
+     either shape. An item with no `resourceRefId` has no declared page to build
+     (the frontend derives such an endpoint from a naming convention, which is a
+     name this code does not read): the lane builds the shell only
+     (`home_unresolved_total`) and the engine seeds the rest.
+   - **No names.** No route, page, widget or kind literal: only the field names
+     the frontend schemas declare. One extra resolve of the nav widget per class
+     is the price of resolving it under the class's own identity.
 4. **Lane** (`first_login_lane.go`). Bounded, separate from the engine worker.
    Admission is the memory side of the learned-class bound (`learnedMemoryInputs`):
-   units already in the lane plus the job's units must fit the L1 byte and entry
+   units already in the lane plus the job's reservation (the shell plus the largest page below a nav widget, known before the class's own home page is) must fit the L1 byte and entry
    headroom and the adaptive admission ceiling. Width is min(GOMAXPROCS, ceiling /
    per-unit estimate), floor 1. Every unit passes `enterSeedUnit`. Each unit is
    built with the engine's own reseed primitive in `seedModeRBACShift` (liveness
@@ -65,7 +90,7 @@ Secret precedes the first /call by about 0.5 s.
 ## Metrics (`/debug/vars`, no identity, no key)
 
 `snowplow_first_login_lane_{enqueued,started,completed,handed_back,rejected,no_units,units}_total`,
-`_running`, `_queue_depth`, `_secret_to_complete_seconds` (histogram: buckets,
+`home_unresolved_total`, `_running`, `_queue_depth`, `_secret_to_complete_seconds` (histogram: buckets,
 count, sum_sec); `snowplow_build_inflight`, `snowplow_build_join_{waiting,total,fell_through_total,cancelled_total}`,
 `snowplow_build_join_wait_seconds`.
 
@@ -76,9 +101,10 @@ lookup after the wait still missed (the build failed or its cell was declined).
 
 ## Known risk
 
-If the shell widgets are reached from a branch other than the first, the landing
-set misses them; `X-Snowplow-Serve-Cause` on first visits shows it. The remedy
-would be a harvest-derived rule, not a list.
+The landing set is only as complete as the declared tree: a portal whose Layout
+does not list a shell widget in `resourcesRefs`, or a home page chosen by a
+convention instead of a `resourceRefId`, is left to the engine.
+`X-Snowplow-Serve-Cause` on first visits shows it.
 
 ## Measurement (not yet run)
 

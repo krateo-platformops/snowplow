@@ -557,7 +557,7 @@ func iterateApiRefPages(
 			}
 			// #966 — the SAME child entry as the page-1 children loop
 			// (descendChildren): walkChild owns the child's pagination.
-			_ = w.walkChild(ctx, child, childGot, depth)
+			_ = w.walkChild(ctx, child, childGot, depth, in, gvr)
 		}
 
 		// Decide whether to continue. The resolver's

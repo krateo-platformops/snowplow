@@ -203,16 +203,12 @@ type navWidgetEntry struct {
 	// widget_targets telemetry. Walk-derived, no literal.
 	RootIndex int
 
-	// Branch (#1646) is where under its root the widget was FIRST reached:
-	// 0 = the nav root widget itself, k>=1 = the subtree of the root's k-th
-	// walked child, -1 = reached outside a root descent (the deep-page drain).
-	// The walk descends a root's children in the order the root lists them (the
-	// portal's root RESTAction sorts them by the item's own order), so the
-	// first root's Branch 0 and Branch 1 are the shell the SPA loads first and
-	// the first route in that root's own order: the landing set the
-	// first-login lane builds (landingUnits). Structural only: no page, kind
-	// or depth literal.
-	Branch int
+	// Parent (#1646) is the coordinate (navWidgetCoordKey) of the widget this one
+	// was FIRST reached under: the walk descends a widget's resolved
+	// resourcesRefs, so Parent is the declared edge parent -> child. "" for a nav
+	// root and for a widget the walk reached outside any descent. The
+	// first-login lane reads the declared tree from it (landing_set.go).
+	Parent string
 }
 
 // navWidgetHarvester accumulates the deduplicated navigation widget
@@ -240,10 +236,11 @@ type navWidgetHarvester struct {
 	// BeginRoot() sets it to 0 (the default-route/dashboard subtree). Stamped
 	// into RootIndex on first harvest; no consumer here (FIX-F builds the latch).
 	curRoot int
-	// curBranch (#1646) — the Branch stamped on a first harvest: 0 while the
-	// root widget itself is walked (BeginRoot), k while the root's k-th walked
-	// child subtree is, -1 outside a root descent.
-	curBranch int
+	// curParent (#1646) — the coordinate of the widget whose children the walk is
+	// descending now (walkChild); "" outside a descent. rootRefs are the nav
+	// roots the walk entered, in order (config.json: INIT first).
+	curParent string
+	rootRefs  []navRootRef
 
 	// ── 1.12.7 / #220 — PER-PASS COVERAGE OBSERVATION. Four sets, written
 	// under the mu above (no new lock), read ONLY by recordWalkCoverage
@@ -325,7 +322,6 @@ func newNavWidgetHarvester() *navWidgetHarvester {
 	return &navWidgetHarvester{
 		entries:       map[string]navWidgetEntry{},
 		curRoot:       -1,
-		curBranch:     -1,
 		passReached:   map[string]struct{}{},
 		prevReached:   map[string]struct{}{},
 		forgottenPass: map[string]struct{}{},
@@ -435,19 +431,53 @@ func (h *navWidgetHarvester) BeginRoot() {
 	}
 	h.mu.Lock()
 	h.curRoot++
-	h.curBranch = 0
 	h.mu.Unlock()
 }
 
-// setBranch (#1646) sets the Branch the next first harvests are stamped with
-// (see navWidgetEntry.Branch). Nil-safe.
-func (h *navWidgetHarvester) setBranch(n int) {
+// navRootRef is a nav root's coordinate, as the walk entered it.
+type navRootRef struct {
+	GVR       schema.GroupVersionResource
+	Namespace string
+	Name      string
+}
+
+// noteRoot records a nav root the walk enters (walkRoot), once. Nil-safe.
+func (h *navWidgetHarvester) noteRoot(gvr schema.GroupVersionResource, ns, name string) {
 	if h == nil {
 		return
 	}
+	r := navRootRef{GVR: gvr, Namespace: ns, Name: name}
 	h.mu.Lock()
-	h.curBranch = n
-	h.mu.Unlock()
+	defer h.mu.Unlock()
+	for _, have := range h.rootRefs {
+		if have == r {
+			return
+		}
+	}
+	h.rootRefs = append(h.rootRefs, r)
+}
+
+// roots returns the nav roots the walk entered, in order. Nil-safe.
+func (h *navWidgetHarvester) roots() []navRootRef {
+	if h == nil {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]navRootRef(nil), h.rootRefs...)
+}
+
+// swapParent sets the parent a first harvest is stamped with and returns the
+// previous one (walkChild brackets a child's descent with it). Nil-safe.
+func (h *navWidgetHarvester) swapParent(coord string) string {
+	if h == nil {
+		return ""
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	prev := h.curParent
+	h.curParent = coord
+	return prev
 }
 
 // harvestNavWidget records a navigation widget CR plus the GVR + the
@@ -523,7 +553,7 @@ func (h *navWidgetHarvester) harvestNavWidget(w *unstructured.Unstructured, gvr 
 		Pagination: pg,
 		NavOrder:   seq,
 		RootIndex:  rootIdx,
-		Branch:     h.curBranch,
+		Parent:     h.curParent,
 	}
 }
 

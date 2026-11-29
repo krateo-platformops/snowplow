@@ -13,10 +13,11 @@
 // that class's LANDING SET, in nav order, under the class's own identity: no
 // queue behind the fleet prewarm, no 1,000-unit enumeration.
 //
-// THE LANDING SET (landingUnits) is derived from the nav harvest, generically:
-// the first nav root the walk visited, the root widget itself (the shell) and
-// the subtree of its first walked child (the first route in the root's own
-// order). No widget list, no page, kind or depth literal.
+// THE LANDING SET (landing_set.go) is declared by the portal (frontend#839):
+// the shell (INIT's Layout and its declared subtree, the header-context widget's
+// subtree included) plus the class's HOME PAGE, which the frontend's own rule
+// picks from the nav resolved under the class's identity. No widget list, no
+// page, kind or depth literal.
 //
 // BOUNDS, derived from the existing admission code, no knob:
 //   - what may ENTER: the memory side of the learned-class bound
@@ -53,66 +54,41 @@ import (
 	"expvar"
 	"log/slog"
 	"runtime"
-	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/workclass"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-// landingUnits returns the harvested widget units the first-login lane builds,
-// in nav order: the first root the walk visited, Branch 0 (the root widget) and
-// Branch 1 (its first walked child's subtree). See navWidgetEntry.Branch.
-func landingUnits(snap []navWidgetEntry) []navWidgetEntry {
-	first := -1
-	for _, e := range snap {
-		if e.Branch < 0 || e.W == nil {
-			continue
-		}
-		if first < 0 || e.RootIndex < first {
-			first = e.RootIndex
-		}
-	}
-	if first < 0 {
-		return nil
-	}
-	var out []navWidgetEntry
-	for _, e := range snap {
-		if e.W != nil && e.RootIndex == first && (e.Branch == 0 || e.Branch == 1) {
-			out = append(out, e)
+// laneTargetFor is the class's own seed target for a GVR: the learned target,
+// or the representative holding the class's signature (the rule
+// rePrewarmLearnedClasses and newlyMatchedBaseReqs use). ok=false when the class
+// is not authorised for the GVR.
+func laneTargetFor(id cache.LearnedIdentity, gvr schema.GroupVersionResource) (seedTarget, bool) {
+	key := id.Key()
+	sig := learnedClassSignature(id.Username, id.Groups)
+	for _, t := range reseedIdentityTargetsAll(gvr) {
+		if t.Learned {
+			if learnedKey(t) == key {
+				return t, true
+			}
+		} else if learnedClassSignature(t.Username, t.Groups) == sig {
+			return t, true
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].NavOrder != out[j].NavOrder {
-			return out[i].NavOrder < out[j].NavOrder
-		}
-		return reseedWidgetNSName(out[i]) < reseedWidgetNSName(out[j])
-	})
-	return out
+	return seedTarget{}, false
 }
 
 // laneRequests is the class's own seed request for each landing unit, in the
-// order given: the identity target the engine's class-seed scope would seed for
-// that unit (the learned target, or the representative holding the class's
-// signature). A unit the class is not authorised for has none and is skipped.
+// order given. A unit the class is not authorised for has none and is skipped.
 func laneRequests(id cache.LearnedIdentity, units []navWidgetEntry) []reseedRequest {
-	key := id.Key()
-	sig := learnedClassSignature(id.Username, id.Groups)
 	var reqs []reseedRequest
 	for _, u := range units {
-		for _, t := range reseedIdentityTargetsAll(u.GVR) {
-			match := false
-			if t.Learned {
-				match = learnedKey(t) == key
-			} else {
-				match = learnedClassSignature(t.Username, t.Groups) == sig
-			}
-			if match {
-				reqs = append(reqs, reseedRequest{identity: t, isWidget: true, widget: u})
-				break
-			}
+		if t, ok := laneTargetFor(id, u.GVR); ok {
+			reqs = append(reqs, reseedRequest{identity: t, isWidget: true, widget: u})
 		}
 	}
 	return reqs
@@ -133,6 +109,8 @@ var (
 		return reseedWithRefusalPolicy(ctx, deps, req, seedModeRBACShift)
 	}
 	laneRequestsFn = laneRequests
+	// laneLandingSetFn derives the class's landing set (shell + home page).
+	laneLandingSetFn = landingSetFor
 	// laneHandBackFn releases a class to the engine's class-seed scope: on a
 	// failure (nothing is lost) and on completion (the engine seeds what the
 	// landing set did not cover).
@@ -174,7 +152,7 @@ func laneWidth() int {
 type laneJob struct {
 	id       cache.LearnedIdentity
 	key      string
-	units    []navWidgetEntry
+	reserve  int // the landing set's upper bound, reserved at admission
 	enqueued time.Time
 }
 
@@ -230,10 +208,12 @@ func (l *firstLoginLane) onFirstLogin(id cache.LearnedIdentity) {
 		return // booting: the boot seed reads the whole registry
 	}
 	key := id.Key()
-	units := landingUnits(l.deps.navHarv.snapshot())
-	if len(units) == 0 {
+	// What admission reserves: the shell plus the largest page below any nav
+	// widget (the class's own home page is known only once its nav is resolved).
+	reserve := landingUpperBound(l.deps.navHarv.snapshot(), l.deps.navHarv.roots())
+	if reserve == 0 {
 		laneNoUnits.Add(1)
-		return // nothing harvested to build: the engine path
+		return // no declared shell harvested: the engine path
 	}
 	l.mu.Lock()
 	if _, dup := l.inLane[key]; dup {
@@ -241,7 +221,7 @@ func (l *firstLoginLane) onFirstLogin(id cache.LearnedIdentity) {
 		return
 	}
 	mem, entries, avg := l.admit()
-	need := int64(l.reserved + len(units))
+	need := int64(l.reserved + reserve)
 	if need*avg > mem || need > entries {
 		l.mu.Unlock()
 		laneRejected.Add(1)
@@ -250,8 +230,8 @@ func (l *firstLoginLane) onFirstLogin(id cache.LearnedIdentity) {
 	// Owned before the engine's own hook can drain it.
 	cache.SetFirstLoginLaneOwned(key, true)
 	l.inLane[key] = struct{}{}
-	l.reserved += len(units)
-	l.queue = append(l.queue, &laneJob{id: id, key: key, units: units, enqueued: laneClock()})
+	l.reserved += reserve
+	l.queue = append(l.queue, &laneJob{id: id, key: key, reserve: reserve, enqueued: laneClock()})
 	laneEnqueued.Add(1)
 	l.startWorkersLocked()
 	l.mu.Unlock()
@@ -280,7 +260,7 @@ func (l *firstLoginLane) worker() {
 		l.mu.Unlock()
 		l.run(job)
 		l.mu.Lock()
-		l.reserved -= len(job.units)
+		l.reserved -= job.reserve
 		delete(l.inLane, job.key)
 		l.mu.Unlock()
 	}
@@ -295,7 +275,13 @@ func (l *firstLoginLane) run(job *laneJob) {
 	defer endWork()
 	ctx = cache.WithPrewarmScope(ctx, "first-login")
 
-	reqs := laneRequestsFn(job.id, job.units)
+	// The class's landing set: the declared shell plus ITS home page, resolved
+	// under its own identity (landing_set.go).
+	units, home := laneLandingSetFn(ctx, l.deps, job.id)
+	if !home {
+		laneHomeUnresolved.Add(1)
+	}
+	reqs := laneRequestsFn(job.id, units)
 	built, failed := 0, false
 	for _, req := range reqs {
 		if ctx.Err() != nil {
@@ -332,7 +318,8 @@ func (l *firstLoginLane) run(job *laneJob) {
 	slog.Info("prewarm.first_login_lane.done",
 		slog.String("subsystem", "cache"),
 		slog.String("class", cache.LearnedClassLabel(job.id.Username, job.id.Groups)),
-		slog.Int("landing_units", len(job.units)),
+		slog.Int("landing_units", len(units)),
+		slog.Bool("home_page", home),
 		slog.Int("built", built),
 		slog.Int64("secret_to_complete_ms", laneClock().Sub(job.enqueued).Milliseconds()),
 	)
@@ -346,7 +333,8 @@ var (
 	laneCompleted        atomic.Uint64
 	laneHandedBack       atomic.Uint64 // finished incomplete or failed: the engine seeds the class
 	laneRejected         atomic.Uint64 // refused at admission (memory-derived bound)
-	laneNoUnits          atomic.Uint64 // refused: no landing set harvested yet
+	laneNoUnits          atomic.Uint64 // refused: no declared shell harvested yet
+	laneHomeUnresolved   atomic.Uint64 // built the shell only: no home page resolvable for the class
 	laneUnits            atomic.Uint64
 	laneRunning          atomic.Int64
 	laneSecretToComplete = newSecondsHistogram()
@@ -362,6 +350,7 @@ func registerFirstLoginLaneMetrics(l *firstLoginLane) {
 		pub("handed_back_total", func() any { return laneHandedBack.Load() })
 		pub("rejected_total", func() any { return laneRejected.Load() })
 		pub("no_units_total", func() any { return laneNoUnits.Load() })
+		pub("home_unresolved_total", func() any { return laneHomeUnresolved.Load() })
 		pub("units_total", func() any { return laneUnits.Load() })
 		pub("running", func() any { return laneRunning.Load() })
 		pub("queue_depth", func() any {
@@ -380,6 +369,7 @@ func resetFirstLoginLaneMetricsForTest() {
 	laneHandedBack.Store(0)
 	laneRejected.Store(0)
 	laneNoUnits.Store(0)
+	laneHomeUnresolved.Store(0)
 	laneUnits.Store(0)
 	laneRunning.Store(0)
 	laneSecretToComplete.reset()

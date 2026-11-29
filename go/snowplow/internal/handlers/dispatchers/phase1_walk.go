@@ -1405,10 +1405,9 @@ func resolveNavigationRoot(ctx context.Context, root *unstructured.Unstructured,
 // with no page/perPage, so prewarmPaginationFor("") is the unpaginated
 // (-1,-1), and the walk both resolves the root and keys its cell with it.
 func (w *phase1Walker) walkRoot(ctx context.Context, root *unstructured.Unstructured, gvr schema.GroupVersionResource) error {
-	// #1646 — a harvest after this root's descent (the deep-page drain) is
-	// reached outside any branch of it.
-	w.navWidgetHarvester.setBranch(0)
-	defer w.navWidgetHarvester.setBranch(-1)
+	// #1646 — the nav roots, in the order entered (INIT first): the first-login
+	// lane's declared tree starts at INIT.
+	w.navWidgetHarvester.noteRoot(gvr, root.GetNamespace(), root.GetName())
 	return w.walk(ctx, root, gvr, 0, prewarmPaginationFor(ctx, ""))
 }
 
@@ -1418,7 +1417,13 @@ func (w *phase1Walker) walkRoot(ctx context.Context, root *unstructured.Unstruct
 // choose different paginations (#966 review F2). got is the child CR the
 // caller fetched; the child's pagination comes from child.Path — the URL the
 // browser requests for it — and the walk resolves AND keys with it.
-func (w *phase1Walker) walkChild(ctx context.Context, child navChildRef, got objects.Result, depth int) error {
+func (w *phase1Walker) walkChild(ctx context.Context, child navChildRef, got objects.Result, depth int,
+	parent *unstructured.Unstructured, parentGVR schema.GroupVersionResource) error {
+	// #1646 — the child is stamped with the widget it was reached under.
+	if parent != nil {
+		prev := w.navWidgetHarvester.swapParent(navWidgetCoordKey(parentGVR, parent.GetNamespace(), parent.GetName()))
+		defer w.navWidgetHarvester.swapParent(prev)
+	}
 	return w.walk(ctx, got.Unstructured, got.GVR, depth+1, prewarmPaginationFor(ctx, child.Path))
 }
 
@@ -1771,7 +1776,6 @@ func (w *phase1Walker) descendChildren(ctx context.Context, gvr schema.GroupVers
 		)
 	}
 
-	branch := 0 // #1646: the ordinal of the root's walked child (depth 0 only)
 	for _, child := range children {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -1849,12 +1853,6 @@ func (w *phase1Walker) descendChildren(ctx context.Context, gvr schema.GroupVers
 		if got.Unstructured == nil {
 			continue
 		}
-		// #1646 — the root's k-th walked child: every widget first reached
-		// below it carries Branch k (navWidgetEntry.Branch).
-		if depth == 0 {
-			branch++
-			w.navWidgetHarvester.setBranch(branch)
-		}
 		// Recurse into the child widget subtree (#966: walkChild takes the
 		// child's one pagination from child.Path).
 		//
@@ -1862,7 +1860,7 @@ func (w *phase1Walker) descendChildren(ctx context.Context, gvr schema.GroupVers
 		// from objects.Get's return shape (internal/objects/get.go:22-26)
 		// so populateWidgetContentL1 down the recursion has the GVR the
 		// serve-time dispatcher will compose its key under.
-		_ = w.walkChild(ctx, child, got, depth)
+		_ = w.walkChild(ctx, child, got, depth, in, gvr)
 	}
 	return nil
 }

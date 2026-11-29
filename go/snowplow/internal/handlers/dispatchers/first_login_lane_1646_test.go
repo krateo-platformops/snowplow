@@ -3,8 +3,7 @@ package dispatchers
 // first_login_lane_1646_test.go — #1646: the first-login lane and the
 // single-flight join of an in-flight build.
 //
-//	L1  landing set: first root only, Branch 0 and 1, NavOrder; renaming
-//	    changes nothing; deep-page harvests and other branches excluded.
+//	L1  (the landing set itself: landing_set_1646_test.go)
 //	L2  END TO END: a clientconfig Secret add (the real informer, the real
 //	    registry hook) builds the new class's landing cells before a simulated
 //	    first /call at ~0.5 s; that /call is an L1 hit with ZERO resolves; the
@@ -52,90 +51,6 @@ func l1646Widget(name string) *unstructured.Unstructured {
 	}}
 }
 
-// l1646Nav is a harvest shaped like one walk of two roots:
-//
-//	root 0: the root widget (Branch 0), its first child's subtree (Branch 1:
-//	        two widgets), its second child's subtree (Branch 2), then a
-//	        deep-page drain harvest (Branch -1);
-//	root 1: one widget.
-//
-// names are caller-chosen: the derivation must not read them.
-type l1646Names struct{ root, a1, a2, b1, drain, other string }
-
-func l1646Nav(n l1646Names) *navWidgetHarvester {
-	h := newNavWidgetHarvester()
-	h.BeginRoot()
-	h.harvestNavWidget(l1646Widget(n.root), h1WidgetGVR, unpaginatedPrewarm)
-	h.setBranch(1)
-	h.harvestNavWidget(l1646Widget(n.a1), h1WidgetGVR, unpaginatedPrewarm)
-	h.harvestNavWidget(l1646Widget(n.a2), h1WidgetGVR, unpaginatedPrewarm)
-	h.setBranch(2)
-	h.harvestNavWidget(l1646Widget(n.b1), h1WidgetGVR, unpaginatedPrewarm)
-	h.setBranch(-1)
-	h.harvestNavWidget(l1646Widget(n.drain), h1WidgetGVR, unpaginatedPrewarm)
-	h.BeginRoot()
-	h.harvestNavWidget(l1646Widget(n.other), h1WidgetGVR, unpaginatedPrewarm)
-	return h
-}
-
-func l1646Name(e navWidgetEntry) string { return e.W.GetName() }
-
-func l1646Names1() l1646Names {
-	return l1646Names{root: "shell", a1: "landing-a", a2: "landing-b", b1: "later-page", drain: "deep-page", other: "second-root"}
-}
-
-// l1646Unit reads the harvest back by widget name.
-func l1646Unit(t *testing.T, h *navWidgetHarvester, name string) navWidgetEntry {
-	t.Helper()
-	for _, e := range h.snapshot() {
-		if e.W.GetName() == name {
-			return e
-		}
-	}
-	t.Fatalf("no harvested widget %q", name)
-	return navWidgetEntry{}
-}
-
-// ── L1 ───────────────────────────────────────────────────────────────────────
-
-func TestL1646_LandingSet_FirstRootBranchZeroAndOne_InNavOrder(t *testing.T) {
-	h := l1646Nav(l1646Names1())
-	got := landingUnits(h.snapshot())
-	var names []string
-	for _, e := range got {
-		names = append(names, l1646Name(e))
-	}
-	want := []string{"shell", "landing-a", "landing-b"}
-	if len(names) != len(want) {
-		t.Fatalf("landing set = %v, want %v", names, want)
-	}
-	for i := range want {
-		if names[i] != want[i] {
-			t.Fatalf("landing set = %v, want %v (nav order)", names, want)
-		}
-	}
-}
-
-func TestL1646_LandingSet_ReadsNoNames(t *testing.T) {
-	// The same harvest shape under other names derives the same structure.
-	h := l1646Nav(l1646Names{root: "zz-nav", a1: "aa", a2: "mm", b1: "bb", drain: "dd", other: "oo"})
-	got := landingUnits(h.snapshot())
-	if len(got) != 3 || l1646Name(got[0]) != "zz-nav" || l1646Name(got[1]) != "aa" || l1646Name(got[2]) != "mm" {
-		t.Fatalf("landing set must follow the walk's structure, not names: %v", got)
-	}
-}
-
-func TestL1646_LandingSet_EmptyWithoutAStampedRoot(t *testing.T) {
-	h := newNavWidgetHarvester() // no BeginRoot: every harvest is Branch -1
-	h.harvestNavWidget(l1646Widget("x"), h1WidgetGVR, unpaginatedPrewarm)
-	if got := landingUnits(h.snapshot()); len(got) != 0 {
-		t.Fatalf("a harvest outside any root descent has no landing set, got %d units", len(got))
-	}
-	if got := landingUnits(nil); got != nil {
-		t.Fatalf("nil harvest: %v", got)
-	}
-}
-
 // ── lane harness ─────────────────────────────────────────────────────────────
 
 type l1646Env struct {
@@ -169,9 +84,11 @@ func l1646Setup(t *testing.T, users ...string) *l1646Env {
 	t.Helper()
 	env := &l1646Env{l262Env: l262Setup(t, l262Opts{extraUsers: users})}
 	l262Stubs(t, l262StubOpts{})
-	env.nav = l1646Nav(l1646Names1())
+	env.nav = l1646Declared(l1646Id)
 	env.deps.navHarv = env.nav
-	env.landing = landingUnits(env.nav.snapshot())
+	// Every class's nav resolves to the standard menu: page b is home.
+	l1646StubMenu(t, func(cache.LearnedIdentity) (map[string]any, error) { return l1646StdMenu(), nil })
+	env.landing, _ = landingSetFor(context.Background(), env.deps, cache.LearnedIdentity{Username: "newbie"})
 	env.widgets = env.landing
 
 	resetBuildFlightForTest()
@@ -203,6 +120,8 @@ func l1646Setup(t *testing.T, users ...string) *l1646Env {
 	})
 	env.lane = newFirstLoginLane(lctx, env.deps)
 	env.lane.ready = func() bool { return true } // readiness is on: post-readiness logins
+	// Admission has room for any landing set here; the admission arms set their own.
+	env.lane.admit = func() (int64, int64, int64) { return 1 << 40, 1 << 30, 1 << 10 }
 	cache.RegisterFirstLoginHook(env.lane.onFirstLogin)
 	return env
 }
@@ -288,9 +207,11 @@ func TestL1646_EndToEnd_SecretAdd_BuildsLandingBeforeTheFirstCall_AndTheEngineNe
 	if w := l1646Warm(t, ctx, env.landing); w != 0 {
 		t.Fatalf("PRECONDITION: the new identity's landing cells are cold, got %d warm", w)
 	}
-	later := l1646Unit(t, env.nav, "later-page")
-	deep := l1646Unit(t, env.nav, "deep-page")
-	second := l1646Unit(t, env.nav, "second-root")
+	// Not landing: the other pages, the second root, the stray.
+	var nonLanding []navWidgetEntry
+	for _, n := range []string{"pa", "pa1", "pc", "other-root", "stray"} {
+		nonLanding = append(nonLanding, l1646Unit(t, env.nav, n))
+	}
 
 	start := time.Now()
 	l1646Login(t, env, "newbie") // THE LOGIN: authn writes the clientconfig Secret
@@ -303,7 +224,7 @@ func TestL1646_EndToEnd_SecretAdd_BuildsLandingBeforeTheFirstCall_AndTheEngineNe
 	if w := l1646Warm(t, ctx, env.landing); w != len(env.landing) {
 		t.Fatalf("L2 RED: %d/%d landing cells warm after the lane completed", w, len(env.landing))
 	}
-	if len(env.landing) != 3 {
+	if len(env.landing) != len(l1646Shell)+3 { // the shell, page pb and its two children
 		t.Fatalf("PRECONDITION: landing set size %d", len(env.landing))
 	}
 	// The lane built the landing set and nothing else.
@@ -332,7 +253,7 @@ func TestL1646_EndToEnd_SecretAdd_BuildsLandingBeforeTheFirstCall_AndTheEngineNe
 		t.Fatalf("L2 RED: a completed class must be released to the engine")
 	}
 	l1646WaitFor(t, "the engine to seed the non-landing cells", func() bool {
-		return l1646Warm(t, ctx, []navWidgetEntry{later, deep, second}) == 3
+		return l1646Warm(t, ctx, nonLanding) == len(nonLanding)
 	})
 	for _, u := range env.nav.snapshot() {
 		if got := env.resolvesOf(l1646Name(u)); got != 1 {
@@ -401,7 +322,7 @@ func TestL1646_BurstOfNewIdentities_AdmissionAndWidthHold_OverflowGoesToTheEngin
 		users[i] = "burst" + itoaLine(i)
 	}
 	env := l1646Setup(t, users...)
-	units := int64(len(env.landing))
+	units := int64(landingUpperBound(env.nav.snapshot(), env.nav.roots()))
 	const fits = 4 // classes the memory-derived bound admits
 	env.lane.admit = func() (int64, int64, int64) { return fits * units * 100, 1 << 30, 100 }
 	env.lane.widthF = func() int { return 2 }

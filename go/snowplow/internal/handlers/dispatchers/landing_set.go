@@ -1,0 +1,418 @@
+// landing_set.go — #1646: the first-login lane's LANDING SET, read from the
+// portal's declared tree. Spec: frontend#839 (krateo-platformops/frontend, "the
+// header-context and the landing page come from the declared tree").
+//
+//	landing set = the SHELL ∪ the HOME PAGE
+//
+// THE SHELL is what the INIT widget (the first nav root the walk entered,
+// config.json api.INIT) declares: the widget itself and its declared subtree, as
+// the walk reached it (navWidgetEntry.Parent is the declared edge parent ->
+// child). That includes whatever the Layout lists in its resourcesRefs: the
+// sider, the sidebar nav, the header-context widget (Layout
+// widgetData.headerContext names it; listing it in resourcesRefs puts it in the
+// declared tree) and that widget's own subtree. A widget that declares nav
+// items (widgetData.items[].path) is a LEAF of the shell: its resourcesRefs are
+// the routes' pages, not shell, and the home rule below picks which one is built.
+//
+// THE HOME PAGE is where `/` opens for THIS class: the nav widget is resolved
+// under the class's identity and landingOf (the one function holding the rule)
+// picks the item; its page root (the resolved ref the item's resourceRefId names)
+// and that page's declared subtree are built.
+//
+// NO NAMES. No route, page, widget or kind literal is read here; only the field
+// names the frontend schemas declare: widgetData.items, items[].path / linkOnly /
+// order / resourceRefId / home, status.resourcesRefs.items[].id / allowed / path
+// / error.
+//
+// ABSENT FIELDS. A portal without `home` marks (for example 1.8.238) has no item
+// with home:true: the rule's own fallback applies, the first allowed route item.
+// A nav item with no resourceRefId has no declared page to build (the frontend
+// derives its endpoint from a naming convention, which is a name literal this
+// code does not read): the lane builds the shell only and says so
+// (laneHomeUnresolved), and the engine seeds the rest.
+
+package dispatchers
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+
+	"github.com/krateo-platformops/snowplow/internal/cache"
+	"github.com/krateo-platformops/snowplow/internal/objects"
+	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+)
+
+// ── the home rule (frontend#839) ─────────────────────────────────────────────
+
+// navItem is one nav item of a resolved Menu (widgetData.items[]).
+type navItem struct {
+	Path          string
+	LinkOnly      bool
+	Order         float64
+	HasOrder      bool
+	ResourceRefID string
+	Home          bool
+}
+
+// navRefs is what the resolved Menu's status.resourcesRefs.items says about the
+// nav items' pages, in the frontend's terms:
+//
+//	Present — a ref answered allowed:true (the frontend's WidgetRenderer drops
+//	          every allowed:false ref before the Menu sees it, so "present" is
+//	          "survived the allowed filter");
+//	Denied  — a ref answered allowed:false with no error (deniedRefIds);
+//	Failed  — a ref that could not be resolved (an entry carrying an error:
+//	          failedRefs), neither allowed nor denied.
+type navRefs struct {
+	Present map[string]bool
+	Denied  map[string]bool
+	Failed  map[string]bool
+}
+
+// navItemAllowed is the frontend's isNavEntryAllowed (frontend#839 navModel.ts):
+// an item with no resourceRefId is allowed; so is one whose ref is present, and
+// one whose ref failed; and when nothing was checked at all (no ref present, none
+// denied) every item is allowed rather than none.
+func navItemAllowed(it navItem, refs navRefs) bool {
+	if it.ResourceRefID == "" {
+		return true
+	}
+	if refs.Present[it.ResourceRefID] || refs.Failed[it.ResourceRefID] {
+		return true
+	}
+	return len(refs.Present) == 0 && len(refs.Denied) == 0
+}
+
+// landingOf is THE home rule, verbatim from the `items[].home` schema
+// description (frontend#839, Menu.schema.json), and the frontend's `landingOf`
+// in navModel.ts:
+//
+//  1. the candidates are the items that register a route (`path` set, not
+//     `linkOnly`), in `order` (a stable sort; a missing order counts as 100);
+//  2. an item is ALLOWED by navItemAllowed;
+//  3. `/` opens the first allowed item with `home: true`, else the first allowed
+//     candidate; with no allowed candidate there is no home page (ok=false).
+//
+// Several items with home:true are not an error: the first in order wins.
+func landingOf(items []navItem, refs navRefs) (navItem, bool) {
+	sorted := append([]navItem(nil), items...)
+	sort.SliceStable(sorted, func(i, j int) bool { return orderOf(sorted[i]) < orderOf(sorted[j]) })
+	var first *navItem
+	for i := range sorted {
+		it := sorted[i]
+		if it.Path == "" || it.LinkOnly || !navItemAllowed(it, refs) {
+			continue
+		}
+		if it.Home {
+			return it, true
+		}
+		if first == nil {
+			first = &sorted[i]
+		}
+	}
+	if first == nil {
+		return navItem{}, false
+	}
+	return *first, true
+}
+
+func orderOf(it navItem) float64 {
+	if !it.HasOrder {
+		return 100
+	}
+	return it.Order
+}
+
+// ── reading a Menu (field names only) ────────────────────────────────────────
+
+func toFloat(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case int64:
+		return float64(n), true
+	case int:
+		return float64(n), true
+	}
+	return 0, false
+}
+
+// navItemsOf reads widgetData.items[] of obj under top ("status" for a resolved
+// widget, "spec" for a stored one).
+func navItemsOf(obj map[string]any, top string) []navItem {
+	raw, _, _ := unstructured.NestedSlice(obj, top, "widgetData", "items")
+	var out []navItem
+	for _, r := range raw {
+		m, ok := r.(map[string]any)
+		if !ok {
+			continue
+		}
+		var it navItem
+		it.Path, _ = m["path"].(string)
+		it.LinkOnly, _ = m["linkOnly"].(bool)
+		it.ResourceRefID, _ = m["resourceRefId"].(string)
+		it.Home, _ = m["home"].(bool)
+		it.Order, it.HasOrder = toFloat(m["order"])
+		out = append(out, it)
+	}
+	return out
+}
+
+// declaresNavItems reports a widget whose stored spec declares nav items: an
+// item with a `path`. Such a widget is a leaf of the shell.
+func declaresNavItems(w *unstructured.Unstructured) bool {
+	if w == nil {
+		return false
+	}
+	for _, it := range navItemsOf(w.Object, "spec") {
+		if it.Path != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// navRefsOf reads a resolved widget's status.resourcesRefs.items[].
+func navRefsOf(obj map[string]any) (navRefs, map[string]string) {
+	refs := navRefs{Present: map[string]bool{}, Denied: map[string]bool{}, Failed: map[string]bool{}}
+	paths := map[string]string{}
+	raw, _, _ := unstructured.NestedSlice(obj, "status", "resourcesRefs", "items")
+	for _, r := range raw {
+		m, ok := r.(map[string]any)
+		if !ok {
+			continue
+		}
+		id, _ := m["id"].(string)
+		if id == "" {
+			continue
+		}
+		allowed, _ := m["allowed"].(bool)
+		_, failed := m["error"]
+		switch {
+		case failed && m["error"] != nil:
+			refs.Failed[id] = true
+		case allowed:
+			refs.Present[id] = true
+			if p, _ := m["path"].(string); p != "" {
+				paths[id] = p
+			}
+		default:
+			refs.Denied[id] = true
+		}
+	}
+	return refs, paths
+}
+
+// ── the declared tree ────────────────────────────────────────────────────────
+
+type landingTree struct {
+	byCoord  map[string][]navWidgetEntry // coordinate -> every entry (pagination tuples)
+	children map[string][]string         // coordinate -> distinct child coordinates, in first-seen NavOrder
+}
+
+func coordOf(e navWidgetEntry) string {
+	return navWidgetCoordKey(e.GVR, e.W.GetNamespace(), e.W.GetName())
+}
+
+func newLandingTree(snap []navWidgetEntry) *landingTree {
+	t := &landingTree{byCoord: map[string][]navWidgetEntry{}, children: map[string][]string{}}
+	es := make([]navWidgetEntry, 0, len(snap))
+	for _, e := range snap {
+		if e.W != nil {
+			es = append(es, e)
+		}
+	}
+	sort.SliceStable(es, func(i, j int) bool {
+		if es[i].NavOrder != es[j].NavOrder {
+			return es[i].NavOrder < es[j].NavOrder
+		}
+		return reseedWidgetNSName(es[i]) < reseedWidgetNSName(es[j])
+	})
+	seenChild := map[string]struct{}{}
+	for _, e := range es {
+		c := coordOf(e)
+		t.byCoord[c] = append(t.byCoord[c], e)
+		if e.Parent == "" || e.Parent == c {
+			continue
+		}
+		if _, dup := seenChild[e.Parent+"\x00"+c]; dup {
+			continue
+		}
+		seenChild[e.Parent+"\x00"+c] = struct{}{}
+		t.children[e.Parent] = append(t.children[e.Parent], c)
+	}
+	return t
+}
+
+// subtree returns the entries of root's coordinate and of every declared
+// descendant, in nav order. A widget that declares nav items is included but not
+// descended (its refs are routes' pages).
+func (t *landingTree) subtree(rootCoord string) []navWidgetEntry {
+	var out []navWidgetEntry
+	seen := map[string]struct{}{}
+	var walk func(c string)
+	walk = func(c string) {
+		if _, dup := seen[c]; dup {
+			return
+		}
+		seen[c] = struct{}{}
+		es := t.byCoord[c]
+		out = append(out, es...)
+		for _, e := range es {
+			if declaresNavItems(e.W) {
+				return
+			}
+		}
+		for _, ch := range t.children[c] {
+			walk(ch)
+		}
+	}
+	walk(rootCoord)
+	sortNavOrder(out)
+	return out
+}
+
+func sortNavOrder(es []navWidgetEntry) {
+	sort.SliceStable(es, func(i, j int) bool {
+		if es[i].NavOrder != es[j].NavOrder {
+			return es[i].NavOrder < es[j].NavOrder
+		}
+		return reseedWidgetNSName(es[i]) < reseedWidgetNSName(es[j])
+	})
+}
+
+// shellOf is the INIT widget and its declared subtree: the entries, and the
+// nav-declaring widgets among them (the Menus to resolve for the home rule).
+func shellOf(snap []navWidgetEntry, roots []navRootRef) (shell, menus []navWidgetEntry, tree *landingTree) {
+	tree = newLandingTree(snap)
+	if len(roots) == 0 {
+		return nil, nil, tree
+	}
+	r := roots[0] // config.json api.INIT; the walk enters it first
+	shell = tree.subtree(navWidgetCoordKey(r.GVR, r.Namespace, r.Name))
+	for _, e := range shell {
+		if declaresNavItems(e.W) {
+			menus = append(menus, e)
+		}
+	}
+	return shell, menus, tree
+}
+
+// pageRoot finds the harvested widget a resolved ref path names, by the
+// coordinate the /call URL carries (resource, namespace, name).
+func (t *landingTree) pageRoot(path string) (string, bool) {
+	ref, ok := objects.ParseCallPathToObjectRef(path)
+	if !ok {
+		return "", false
+	}
+	for c, es := range t.byCoord {
+		e := es[0]
+		if e.GVR.Resource == ref.Resource && e.W.GetNamespace() == ref.Namespace && e.W.GetName() == ref.Name {
+			return c, true
+		}
+	}
+	return "", false
+}
+
+// landingUpperBound is how many units one class's landing set can hold at most:
+// the shell plus the largest page below any nav widget. The lane's admission
+// reserves it before the class's own home page is known.
+func landingUpperBound(snap []navWidgetEntry, roots []navRootRef) int {
+	shell, menus, tree := shellOf(snap, roots)
+	if len(shell) == 0 {
+		return 0
+	}
+	most := 0
+	for _, m := range menus {
+		for _, ch := range tree.children[coordOf(m)] {
+			if n := len(tree.subtree(ch)); n > most {
+				most = n
+			}
+		}
+	}
+	return len(shell) + most
+}
+
+// ── the class's landing set ──────────────────────────────────────────────────
+
+var errHomeNotAuthorised = errors.New("class not authorised for the nav widget")
+
+// laneResolveMenuFn resolves a nav widget under the class's own identity and
+// returns the resolved object: the seed's own resolve call (seedOneWidget), so
+// the Menu is read exactly as the class's /call would resolve it. A seam.
+var laneResolveMenuFn = func(ctx context.Context, deps rePrewarmDeps, id cache.LearnedIdentity, u navWidgetEntry) (map[string]any, error) {
+	t, ok := laneTargetFor(id, u.GVR)
+	if !ok {
+		return nil, errHomeNotAuthorised
+	}
+	if err := cache.WaitRBACSnapshotComplete(ctx); err != nil {
+		return nil, err
+	}
+	cctx, cancel := reseedCohortCtx(ctx, deps, t)
+	defer cancel()
+	res, err := widgetsResolveFn(cctx, widgets.ResolveOptions{
+		In:      u.W.DeepCopy(),
+		RC:      rcFromCtx(cctx),
+		AuthnNS: deps.authnNS,
+		PerPage: u.Pagination.PerPage,
+		Page:    u.Pagination.Page,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if res == nil {
+		return nil, fmt.Errorf("nav widget resolved to nothing")
+	}
+	return res.Object, nil
+}
+
+// landingSetFor is the class's landing set: the shell plus its home page's
+// subtree, in nav order. home reports whether a home page was found.
+func landingSetFor(ctx context.Context, deps rePrewarmDeps, id cache.LearnedIdentity) (units []navWidgetEntry, home bool) {
+	snap := deps.navHarv.snapshot()
+	shell, menus, tree := shellOf(snap, deps.navHarv.roots())
+	if len(shell) == 0 {
+		return nil, false
+	}
+	units = append(units, shell...)
+	for _, m := range menus {
+		obj, err := laneResolveMenuFn(ctx, deps, id, m)
+		if err != nil {
+			continue
+		}
+		items := navItemsOf(obj, "status")
+		if len(items) == 0 {
+			items = navItemsOf(obj, "spec")
+		}
+		refs, paths := navRefsOf(obj)
+		it, ok := landingOf(items, refs)
+		if !ok || it.ResourceRefID == "" {
+			continue // no home page, or none declared by a ref (see the file header)
+		}
+		coord, found := tree.pageRoot(paths[it.ResourceRefID])
+		if !found {
+			continue
+		}
+		units = append(units, tree.subtree(coord)...)
+		home = true
+		break
+	}
+	return dedupeUnits(units), home
+}
+
+func dedupeUnits(es []navWidgetEntry) []navWidgetEntry {
+	seen := map[string]struct{}{}
+	var out []navWidgetEntry
+	for _, e := range es {
+		k := navWidgetHarvestKey(e.GVR, e.W.GetNamespace(), e.W.GetName(), e.Pagination.PerPage, e.Pagination.Page)
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		out = append(out, e)
+	}
+	return out // shell first, then the home page: each already in nav order
+}
