@@ -1674,6 +1674,10 @@ WHERE JSONExtractString(Body, 'msg') = 'api call response failure'
 GROUP BY origin ORDER BY n DESC
 ```
 
+**Demand revalidation reads `customer`.** A demand revalidation (`demand_revalidate.go`) re-enters `ServeHTTP` with the request's context, which carries the customer marker, so the lines it logs say `customer` although the work is detached from the request. It is the customer's own serve being revalidated; a refresher resolve it runs underneath outranks the marker only where that resolve stamps its own origin.
+
+**Lines with no context read `unknown`, by design.** Informers, watchers, startup, shutdown and plumbing's own lines are emitted without a request or driver context, so no marker exists to read. They are not a gap in the stamping and are not guessed; filter them out with `work_origin != 'unknown'` when counting driver-attributed lines.
+
 A record gains the field for every logger, including a derived one (`log.With`, `log.WithGroup`): it stays top level.
 
 **No line carries a user name or groups, in clear or as a label** (#1192). The audit record is

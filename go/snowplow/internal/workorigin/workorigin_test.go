@@ -26,3 +26,31 @@ func TestUnstampedAndNilAreUnknown(t *testing.T) {
 		t.Fatal("an unstamped ctx must read unknown")
 	}
 }
+
+// Every member of the closed set is ranked and appears once, so an origin
+// added to All without a rank (it would read unknown) or twice fails here.
+func TestEveryOriginIsRankedOnce(t *testing.T) {
+	seen := map[string]bool{}
+	for _, o := range All {
+		if seen[o] {
+			t.Errorf("%s appears twice in All", o)
+		}
+		seen[o] = true
+		if o != Unknown && rank(o) == 0 {
+			t.Errorf("%s is in All but has no rank", o)
+		}
+	}
+	if Count != len(seen) {
+		t.Errorf("Count %d, distinct origins %d", Count, len(seen))
+	}
+}
+
+// The decorator's per-origin cache is sized by Count: Index never exceeds it.
+func TestIndexIsInsideCount(t *testing.T) {
+	for _, o := range All {
+		ctx := Stamp(context.Background(), o)
+		if i := Index(ctx); i < 0 || i >= Count {
+			t.Errorf("%s: index %d outside [0,%d)", o, i, Count)
+		}
+	}
+}

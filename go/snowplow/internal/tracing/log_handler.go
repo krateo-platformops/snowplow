@@ -77,7 +77,7 @@ type traceCorrelationHandler struct {
 // carries work_origin. The set is closed (workorigin.All), so the cache is at
 // most len(All) handlers per derived logger and a record costs no allocation.
 type originHandlers struct {
-	h [8]atomic.Pointer[slog.Handler]
+	h [workorigin.Count]atomic.Pointer[slog.Handler]
 }
 
 // attrWorkOrigin is the top-level field every record carries (#1260): which

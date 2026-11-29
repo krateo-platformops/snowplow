@@ -45,7 +45,6 @@ package cache
 
 import (
 	"context"
-
 	"github.com/krateo-platformops/snowplow/internal/workorigin"
 	"log/slog"
 	"os"

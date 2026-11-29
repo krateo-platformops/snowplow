@@ -45,7 +45,7 @@ const (
 
 // All is the closed set From can return, lowest rank first. The log field
 // enumerates exactly these.
-var All = []string{
+var All = [...]string{
 	Unknown,
 	Customer,
 	Background,
@@ -55,6 +55,11 @@ var All = []string{
 	PrewarmEngineBoot,
 	D2StaleReplace,
 }
+
+// Count is the size of the closed set. It is len(All), so a table sized by it
+// (the log decorator's per-origin handler cache) grows with the set and cannot
+// go out of range when an origin is added.
+const Count = len(All)
 
 // rank orders the origins; the three named background drivers share one rank
 // because none of them runs inside another.

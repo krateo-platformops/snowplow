@@ -75,7 +75,7 @@ func TestWorkOrigin1260_AnUnmarkedRecordReadsUnknown(t *testing.T) {
 
 func TestWorkOrigin1260_TheFieldIsAClosedSetWithNoIdentity(t *testing.T) {
 	want := []string{"unknown", "customer", "background", "prewarm-path", "refresher", "cohort-seed", "prewarm-engine-boot", "d2-stale-replace"}
-	if !slices.Equal(workorigin.All, want) {
+	if !slices.Equal(workorigin.All[:], want) {
 		t.Fatalf("the closed set changed: %v (a new origin is a docs + dashboard decision, edit this list with it)", workorigin.All)
 	}
 	// An origin outside the set (a name carrying an identity, say) is dropped,
