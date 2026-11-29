@@ -478,9 +478,12 @@ for x in "${LABELS[@]}"; do
     log "EVIDENCE NOT SAFE (run $x): ${msg}"
   fi
 done
+# the evidence directories leave the VM too, once their final stage is published and verified
+durable_evidence "pair" "$PAIR_EVIDENCE"
+for x in "${LABELS[@]}"; do name="RUN_NAME_$x"; durable_evidence "run $x" "$(python3 -m bench.evidence dest "${!name}")"; done
 if [[ "$DURABLE_FAILED" == "1" ]]; then
   safe=0
-  log "EVIDENCE NOT DURABLE: a run's directory could not be copied to gs://${EVIDENCE_BUCKET}/runs/${PAIR_RUN_ID}/ (above)"
+  log "EVIDENCE NOT DURABLE: a run's directory or its evidence could not be copied to gs://${EVIDENCE_BUCKET}/runs/${PAIR_RUN_ID}/ (above)"
 fi
 if [[ "$safe" != "1" ]]; then
   log "the launch is NOT finished: its evidence is not safe (exit 5); the paired verdicts, exit ${vrc} together, stand in $PAIR_OUT"

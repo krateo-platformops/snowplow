@@ -181,8 +181,9 @@ function record (res, tags, actionAt, loadId) {
 // sample's call_timing METADATA, set on the VU for that one synchronous add
 // and removed at once (per-call numbers as tags would each be a time series);
 // `loadT0` / `loadId`: the load these calls belong to (pageload.loadStart;
-// nextLoadId), for a load's own calls only.
-async function drainCalls (page, tags, loadT0, loadId) {
+// nextLoadId), for a load's own calls only; `readAt`: the instant that load was read (loadOf's `read`): a call
+// that started after it is during=between, not the load's (run 32).
+async function drainCalls (page, tags, loadT0, loadId, readAt) {
   let calls
   try {
     calls = await page.evaluate(() => (window.__benchCalls || []).splice(0))
@@ -190,7 +191,7 @@ async function drainCalls (page, tags, loadT0, loadId) {
     return
   }
   const md = exec.vu.metrics.metadata
-  for (const [, value, t, timing] of callOps(calls, tags, loadT0, loadId)) {
+  for (const [, value, t, timing] of callOps(calls, tags, loadT0, loadId, readAt)) {
     if (timing === null) {
       CALL.add(value, t)
       continue
@@ -427,7 +428,7 @@ async function runClass (s, user, k, last, deadline, prevToken, secrets) {
     }
     record(arrival, Object.assign({ route: landed, visit: 'first', method: 'login' }, base), loginAt, firstId)
     await drainCalls(page, Object.assign({ route: landed, visit: 'first', during: 'load' }, base),
-      loadStart(first, loginAt), firstId)
+      loadStart(first, loginAt), firstId, first === null ? undefined : first.read)
     if (first === null) {
       // #1508: reported once (the login load above, timed out with its cause); nothing of this class runs on
       signinFailed = arrival.cause
@@ -470,7 +471,8 @@ async function runClass (s, user, k, last, deadline, prevToken, secrets) {
       const r = res.load
       const visit = visits[route] ? 'warm' : 'first'
       record(res, Object.assign({ route, visit, method }, base), actionAt, loadId)
-      await drainCalls(page, Object.assign({ route, visit, during: 'load' }, base), loadStart(r, actionAt), loadId)
+      await drainCalls(page, Object.assign({ route, visit, during: 'load' }, base), loadStart(r, actionAt), loadId,
+      r === null ? undefined : r.read)
       visits[route] = (visits[route] || 0) + 1
       shown = route
     }

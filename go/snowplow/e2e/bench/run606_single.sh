@@ -214,9 +214,12 @@ if [[ -e "${!out}/.evidence-due" ]]; then
     log "EVIDENCE NOT SAFE (run $L): ${msg}"
   fi
 fi
+# the evidence directories leave the VM too, once their final stage is published and verified
+durable_evidence "launch" "$SINGLE_EVIDENCE"
+durable_evidence "run $L" "$(python3 -m bench.evidence dest "${!nm}")"
 if [[ "$DURABLE_FAILED" == "1" ]]; then
   safe=0
-  log "EVIDENCE NOT DURABLE: the run's directory could not be copied to gs://${EVIDENCE_BUCKET}/runs/${LAUNCH_ID}/ and read back (above)"
+  log "EVIDENCE NOT DURABLE: the run's directory or its evidence could not be copied to gs://${EVIDENCE_BUCKET}/runs/${LAUNCH_ID}/ and read back (above)"
 fi
 if [[ "$safe" != "1" ]]; then
   log "the launch is NOT finished: its evidence is not safe (exit 5); the run's verdict, exit ${vrc}, stands in ${!out}"

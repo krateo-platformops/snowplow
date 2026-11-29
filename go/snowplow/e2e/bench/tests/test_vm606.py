@@ -62,6 +62,7 @@ def fake(tmp_path, monkeypatch, run_trees):
     fake_vm606.install(tmp_path / "bin", st)
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("FAKE_STATE", str(st))
+    monkeypatch.setenv("FAKE_GCS", str(tmp_path / "gcs"))
     home = tmp_path / "laptop"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))

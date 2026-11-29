@@ -316,6 +316,14 @@ export function loadStart (r, actionAt) {
   return r === null ? actionAt : r.t0
 }
 
+// Run 32 (load 4:814): did this call start after its load was read (`readAt`: loadOf's `read`, the instant the
+// page was read for the load, epoch ms on the clock a call's start is on)? Then it is not the load's: the load
+// had ended and settled before it was made (a live update's re-fetch, ~1.2 s after the click). No read instant
+// (a load that never settled, a caller before this) or no start: it cannot be told, and stays as given.
+function startedAfter (c, readAt) {
+  return Number.isFinite(readAt) && typeof c.start === 'number' && c.start > readAt
+}
+
 // #1089: one call's timing as k6 sample METADATA (callOps' fourth element;
 // browser.js sets it on the VU for that one add): per-call numbers must never
 // be tags (each distinct tag set is a time series k6 keeps for the whole run).
@@ -325,12 +333,12 @@ export function loadStart (r, actionAt) {
 // same id browser.js puts on the load's own page-load points; Chrome's request
 // samples are placed in a load by time instead, see browser.js nextLoadId).
 // null: no timing recorded (a browser.js before #1089).
-export function callTiming (c, loadT0, loadId) {
+export function callTiming (c, loadT0, loadId, readAt) {
   if (!c || !('fetch' in c)) return null
   const m = { fetch: c.fetch, connect_start: c.connectStart, connect_end: c.connectEnd,
               request_start: c.requestStart, response_start: c.responseStart, response_end: c.responseEnd }
   if (c.live) m.live = true            // the re-fetch of a live update (isLiveRefetch): not the load's own
-  if (Number.isFinite(loadT0) && typeof c.start === 'number' && loadId) {
+  if (Number.isFinite(loadT0) && typeof c.start === 'number' && loadId && !startedAfter(c, readAt)) {
     m.from_load_ms = Math.round((c.start - loadT0) * 10) / 10
     m.load_id = String(loadId)
   }
@@ -342,11 +350,13 @@ export function callTiming (c, loadT0, loadId) {
 // call's resource, name, namespace, status and (#1089) negotiated protocol;
 // the fourth element is its call_timing metadata (callTiming). `loadT0` /
 // `loadId`: the load these calls belong to (during=load), else undefined.
-export function callOps (calls, tags, loadT0, loadId) {
-  return (calls || []).map((c) => ['browser_call_ms', c.ms, Object.assign({}, tags, {
+// `readAt` (run 32): the instant the load was read; a call that started after it is during=between, with no
+// load_id and no from_load_ms, whatever `tags` said.
+export function callOps (calls, tags, loadT0, loadId, readAt) {
+  return (calls || []).map((c) => ['browser_call_ms', c.ms, Object.assign({}, tags, startedAfter(c, readAt) ? { during: 'between' } : {}, {
     call_resource: c.resource, call_name: c.name, call_namespace: c.namespace, call_status: String(c.status),
     call_protocol: typeof c.protocol === 'string' ? c.protocol : '',
-  }), callTiming(c, loadT0, loadId)])
+  }), callTiming(c, loadT0, loadId, readAt)])
 }
 
 // A request's per-request tags (#919): `request` tells a /call from any
@@ -510,10 +520,14 @@ function loadOf (b, here, testids) {
   // measured on: where its interval sits against the CPU windows (#1042, #1043 review B1)
   // the three ends, ms from the click (null: none after it) and the live updates that reached the load
   const off = (v) => (v > b.navT0 ? v - b.navT0 : null)
+  // the instant this record is read, on the clock of t0 and of a call's start (epoch ms), and ms from the click
+  // (Run 32: the calls the page made after it are not this load's)
+  const readNow = performance.now()
   const finalOf = { skeletonMs: b.saw ? skel - b.navT0 : null, requestMs: off(b.reqEnd || 0), mutationMs: off(b.lastMut || 0),
                     liveRefetches: b.liveRefetches || 0, liveFrames: b.liveFrames || 0,
-                    liveFirst: b.liveFirst || 0 }
-  return { ms: end - b.navT0, saw: b.saw, ended, final: finalOf, path: here, states, t0: performance.timeOrigin + b.navT0 }
+                    liveFirst: b.liveFirst || 0, readMs: readNow - b.navT0 }
+  return { ms: end - b.navT0, saw: b.saw, ended, final: finalOf, path: here, states, t0: performance.timeOrigin + b.navT0,
+           read: performance.timeOrigin + readNow }
 }
 
 // The metric points one load writes. A page that did not settle within its
@@ -572,7 +586,8 @@ export function loadFinalOf (r) {
   if (!r || !r.final) return null
   return JSON.stringify({ skeleton_ms: r.final.skeletonMs, request_ms: r.final.requestMs,
                           mutation_ms: r.final.mutationMs, live_refetches: r.final.liveRefetches,
-                          live_frames: r.final.liveFrames, live_first: r.final.liveFirst || 0 })
+                          live_frames: r.final.liveFrames, live_first: r.final.liveFirst || 0,
+                          read_ms: r.final.readMs })
 }
 
 // #1508: why the watch of a load ended without it settling: one line, at most 200 characters, never an

@@ -520,7 +520,7 @@ def test_browser_js_puts_timing_the_load_and_the_vu_in_metadata_never_tags():
     loop = loop[:loop.index("  } finally {")]
     assert loop.index("const loadId = nextLoadId()") < loop.index("await item.click()")
     assert "record(res, Object.assign({ route, visit, method }, base), actionAt, loadId)" in loop
-    assert "loadStart(r, actionAt), loadId)" in loop
+    assert "loadStart(r, actionAt), loadId," in loop             # then run 32's read instant: r.read
     login = src[src.index("const loginAt = Date.now()"):src.index("while (Date.now() < deadline")]
     assert login.index("nextLoadId()") < login.index("submit.click(opts)") < login.index("loginAt, firstId)")
     # no url / name system tag still: the extras (the user) never reach a point

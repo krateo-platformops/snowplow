@@ -1458,6 +1458,10 @@ def test_pageload_load_time_and_widget_states(tmp_path):
     # #1043 review B1: the load's own start, on the wall clock, from the clock its time is measured on
     t0 = out["loads"][0].pop("t0")
     assert t0 == pytest.approx(out["origin"] + 100)
+    # run 32: the instant it was read, on the clock of a call's start (a time this test does not fix), and ms from the click
+    read = out["loads"][0].pop("read")
+    read_ms = out["loads"][0]["final"].pop("readMs")
+    assert read == pytest.approx(t0 + read_ms, abs=1.0)    # (navT0 here is a fixture value, so read_ms may be < 0)
     assert out["loads"][0] == {"ms": 403, "saw": True, "ended": "skeleton", "path": "/err",
                                "final": {"skeletonMs": 403, "requestMs": None, "mutationMs": None,
                                          "liveRefetches": 0, "liveFrames": 0, "liveFirst": 0},
