@@ -2381,14 +2381,18 @@ def _per_node_group(metric: str, what: str) -> Callable[[Footprint], list[tuple[
 EXTERNAL_LB_SCHEMES = ("EXTERNAL", "EXTERNAL_MANAGED")
 
 
-def _in_region(url, region: str) -> bool:
-    """A zone or region URL (or name) is in `region`."""
+def _in_region(url, region: str | None) -> bool:
+    """A zone or region URL (or name) is in `region`; with no region (the project-wide count), any regional one: a
+    resource that names no region (a global address) is a regional quota's holder in none."""
+    if region is None:
+        return bool(url)
     return region_of(_region_of_url(url)) == region
 
 
-def in_use_addresses(listed: dict[str, list[dict]], region: str) -> tuple[int, str]:
+def in_use_addresses(listed: dict[str, list[dict]], region: str | None) -> tuple[int, str]:
     """The region's external IP addresses in use, counted from what holds
-    them (module comment above): (count, what they are)."""
+    them (module comment above): (count, what they are). `region` None: the
+    whole project's (every region), the scope of the project-wide quota."""
     vm = 0
     for i in listed["instances"]:
         if not _in_region(i.get("zone"), region):
@@ -2404,6 +2408,19 @@ def in_use_addresses(listed: dict[str, list[dict]], region: str) -> tuple[int, s
                and not any("/instances/" in u or "/forwardingRules/" in u for u in a.get("users") or []))
     return vm + fr + held, (f"{vm} VM external IP(s) + {fr} forwarding-rule use(s) + {held} address(es) held by "
                             f"neither")
+
+
+def regions_holding(listed: dict[str, list[dict]]) -> list[str]:
+    """Every region that holds one of the listed resources, sorted."""
+    urls = [i.get("zone") for i in listed.get("instances") or []]
+    urls += [x.get("region") for k in ("forwarding-rules", "addresses") for x in listed.get(k) or []]
+    return sorted({region_of(_region_of_url(u)) for u in urls if u})
+
+
+def in_use_by_region(listed: dict[str, list[dict]]) -> str:
+    """What holds the project-wide IN_USE_ADDRESSES, region by region: "europe-west3: 4, europe-west4: 10"."""
+    rows = [(r, in_use_addresses(listed, r)[0]) for r in regions_holding(listed)]
+    return ", ".join(f"{r}: {n}" for r, n in rows if n) or "no region holds one"
 
 
 # #1361: the FIREWALLS quota is the PROJECT's (project-info describe; 100 in operations-dev-krateo-io), and every
@@ -2459,7 +2476,9 @@ class RunQuota:
     needs: Callable[[Footprint], list[tuple[str, int, str]]]
     hint: str = ""
     reads: tuple[str, ...] = ()
-    used: Callable[[dict[str, list[dict]], str], tuple[int, str]] | None = None
+    used: Callable[[dict[str, list[dict]], str | None], tuple[int, str]] | None = None
+    # what holds the project-wide use, scope by scope, for a refusal at project scope to name (None: no breakdown)
+    held_by: Callable[[dict[str, list[dict]]], str] | None = None
     # the docs give the quota to some projects only: a project that does not list it has no such limit
     some_projects_only: bool = False
 
@@ -2478,12 +2497,23 @@ RUN_QUOTAS: tuple[RunQuota, ...] = (
     # as a sum of all your vCPUs in all regions" (compute/resource-usage, read 2026-11-05)
     RunQuota("CPUS_ALL_REGIONS", "project", "", _all_regions_cpus_need, some_projects_only=True),
     RunQuota("FIREWALLS", "project", "", _firewalls_need, hint=FIREWALLS_HINT),
+    # run 33 (2026-11-29, project-info read): TARGET_POOLS 41 of 50 and HEALTH_CHECKS 39 of 75 used, both project-wide
+    # (no regional counterpart in `regions describe`): GKE < 1.37's external load balancers are target pool-based,
+    # a target pool per LoadBalancer Service and a legacy HTTP health check per cluster that has one
+    RunQuota("TARGET_POOLS", "project", "",
+             lambda fp: [("TARGET_POOLS", fp.lb_services - fp.lb_backend_services,
+                          f"the run needs {fp.lb_services - fp.lb_backend_services}: one per LoadBalancer Service "
+                          f"before GKE 1.37")]),
+    RunQuota("HEALTH_CHECKS", "project", "",
+             lambda fp: [("HEALTH_CHECKS", min(fp.clusters, fp.lb_services),
+                          f"the run needs {min(fp.clusters, fp.lb_services)}: one per cluster with a LoadBalancer "
+                          f"Service")]),
     RunQuota("INSTANCES", "region", "", lambda fp: [("INSTANCES", fp.nodes, f"the run needs {fp.nodes} (its nodes)")]),
     RunQuota("IN_USE_ADDRESSES", "region", "", _in_use_need,
              hint="Every VM external IP, every external forwarding rule and every unattached reserved address in "
                   "the region counts, any cluster's (gcloud compute instances list; gcloud compute "
                   "forwarding-rules list; gcloud compute addresses list)",
-             reads=("instances", "forwarding-rules", "addresses"), used=in_use_addresses),
+             reads=("instances", "forwarding-rules", "addresses"), used=in_use_addresses, held_by=in_use_by_region),
     RunQuota(STATIC_QUOTA_METRIC, "region", "",
              lambda fp: [(STATIC_QUOTA_METRIC, fp.lb_services,
                           f"the run creates {fp.lb_services} LoadBalancer Service(s), each needs one while GKE "
@@ -2566,13 +2596,37 @@ def region_fit(quotas: dict[str, dict], fp: Footprint, listed: dict[str, list[di
                 fits.append(msg)
             else:
                 refusals.append(f"{msg}. {row.hint}" if row.hint else msg)
+            if row.source == "region":
+                _project_scope(quotas["project"], row, metric, need, what, msg, listed, fits, refusals)
     return fits, refusals
 
 
-def region_list_command(kind: str, project: str, region: str) -> list[str]:
+def _project_scope(project: dict, row: RunQuota, metric: str, need: float, what: str, region_msg: str,
+                   listed: dict[str, list[dict] | None], fits: list[str], refusals: list[str]) -> None:
+    """A regional quota GCE also enforces PROJECT-WIDE (run 33, 2026-11-29: IN_USE_ADDRESSES was 1 of 24 in
+    europe-west4 and 14 of 14 in the project, the other regions' clusters holding the rest; GCE refused the
+    forwarding rule 46 min in): `project-info describe` lists the metric, so the run's need is checked there too,
+    over every region. A metric project-info does not list has no project-wide limit. The refusal names both
+    readings, and for a row that counts its use from resources, what holds the project's use region by region."""
+    if not any(q.get("metric") == metric for q in project.get("quotas") or []):
+        return
+    counted = row.used(listed, None) if row.used is not None else None
+    ok, msg = quota_fit(project, metric, need, what, row.unit, counted)
+    msg = msg.replace(f"{metric} in {project.get('name')}", f"{metric} PROJECT-WIDE in {project.get('name')}", 1)
+    if ok:
+        fits.append(msg)
+        return
+    parts = [msg, f"the regional reading is {region_msg.split('; ')[0]}"]
+    if row.held_by is not None:
+        parts.append(f"held by region: {row.held_by(listed)}")
+    refusals.append("; ".join(parts) + (f". {row.hint}" if row.hint else ""))
+
+
+def region_list_command(kind: str, project: str, region: str | None = None) -> list[str]:
     """Every <kind> of the project (instances: all zones; the bench keeps the
-    region's own), the region's for the regional kinds; a read."""
-    where = [] if kind == "instances" else ["--regions", region]
+    region's own), the region's for the regional kinds, or every region's when
+    `region` is None (the project-wide quotas count them all); a read."""
+    where = [] if kind == "instances" or region is None else ["--regions", region]
     return ["gcloud", "compute", kind, "list", "--project", project, *where, "--format", "json"]
 
 
@@ -2606,7 +2660,7 @@ def quota_check(project: str, zone: str, fp: Footprint, *, run=execute, fetch=No
     listed: dict[str, list[dict] | None] = {}
     unread: dict[str, str] = {}
     for kind in sorted({k for row in RUN_QUOTAS for k in row.reads}):
-        argv = region_list_command(kind, project, region_of(zone))
+        argv = region_list_command(kind, project)     # every region: the project-wide quotas count them all
         rc, out = run(argv, dry_run=False, log=quiet)      # execute() runs it with COMPUTE_LIST_ENV
         got = _json(out) if rc == 0 else None
         listed[kind] = got if isinstance(got, list) else None

@@ -744,16 +744,15 @@ def quota_check(project: str, zone: str, footprint) -> tuple[list[str], list[str
     if not isinstance(quotas, dict):
         raise Refused(f"the quotas of {region} could not be read (rc={rc}; {gcloud_cause(err)}): whether the VM fits "
                       f"is unknown")
-    project_quotas = None
-    if any(metric in gke.PROJECT_QUOTAS for metric, *_ in footprint):
-        rc, out, err = gcloud(gke.project_quotas_command(project)[1:], quiet=True)
-        project_quotas = gke._json(out) if rc == 0 else None
-        if not isinstance(project_quotas, dict):
-            raise Refused(f"the quotas of project {project} could not be read (rc={rc}; {gcloud_cause(err)}): whether "
-                          f"the VM fits is unknown")
+    # always read: a regional quota the project also limits project-wide (IN_USE_ADDRESSES, run 33) is checked there too
+    rc, out, err = gcloud(gke.project_quotas_command(project)[1:], quiet=True)
+    project_quotas = gke._json(out) if rc == 0 else None
+    if not isinstance(project_quotas, dict):
+        raise Refused(f"the quotas of project {project} could not be read (rc={rc}; {gcloud_cause(err)}): whether "
+                      f"the VM fits is unknown")
     listed: dict[str, list[dict]] = {}
     for kind in ("instances", "forwarding-rules", "addresses"):
-        rc, out, err = gcloud(gke.region_list_command(kind, project, region)[1:], quiet=True)
+        rc, out, err = gcloud(gke.region_list_command(kind, project)[1:], quiet=True)
         got = gke._json(out) if rc == 0 else None
         if not isinstance(got, list):
             raise Refused(f"the {kind} of {region} could not be listed (rc={rc}; {gcloud_cause(err)}): whether the "
@@ -765,6 +764,16 @@ def quota_check(project: str, zone: str, footprint) -> tuple[list[str], list[str
         src = project_quotas if metric in gke.PROJECT_QUOTAS else quotas
         ok, msg = gke.quota_fit(src, metric, need, f"the VM needs {need}{unit}: {what}", unit, used)
         (fits if ok else refusals).append(msg)
+        if src is quotas and any(q.get("metric") == metric for q in project_quotas.get("quotas") or []):
+            # the same metric at the project's scope (every region's use), naming both readings on a refusal
+            counted = gke.in_use_addresses(listed, None) if metric == "IN_USE_ADDRESSES" else None
+            pok, pmsg = gke.quota_fit(project_quotas, metric, need, f"the VM needs {need}{unit}: {what}", unit, counted)
+            pmsg = pmsg.replace(f"{metric} in {project}", f"{metric} PROJECT-WIDE in {project}", 1)
+            if not pok:
+                pmsg += f"; the regional reading is {msg.split('; ')[0]}"
+                if counted is not None:
+                    pmsg += f"; held by region: {gke.in_use_by_region(listed)}"
+            (fits if pok else refusals).append(pmsg)
     return fits, refusals
 
 
