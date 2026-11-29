@@ -1521,8 +1521,14 @@ def delete_registry(run: str, project: str, zone: str, *, dry: bool) -> str:
 def registry_list(project: str, zone: str) -> list[dict]:
     """Every bench repository of the region, unfiltered (a fake or a mis-parsed filter cannot read as empty): id, labels."""
     from bench import candidate
-    got = _list(["artifacts", "repositories", "list", *_registry_where(project, zone), "--format", "json"],
-                "the region's Artifact Registry repositories")
+    rc, out, err = gcloud(["artifacts", "repositories", "list", *_registry_where(project, zone), "--format", "json"],
+                          quiet=True, env=gke.COMPUTE_LIST_ENV)
+    try:
+        got = json.loads(out) if rc == 0 else None
+    except ValueError:
+        got = None
+    if not isinstance(got, list):      # never a failed "[]"
+        raise Refused(f"the region's Artifact Registry repositories could not be listed (rc={rc}; {gcevm.gcloud_cause(err)}): refusing")
     out = []
     for r in got:
         rid = str(r.get("name", "")).rsplit("/", 1)[-1]
@@ -2256,8 +2262,11 @@ def cmd_launch(a) -> int:
         raise Refused("--pin-sha256: 64 lowercase hex")
     env = read_env_file(a.env_file)
     shape, labels = launch_shape(env, a.single)          # decided once: every step below reads it
-    st0, project0, zone0 = _recorded(run)
-    for line in chart_check(env, labels, registry=registry_path(project0, run, zone0)):   # #1395: before any SSH (the env file may differ from up's)
+    reg0 = ""
+    if candidate_labels(env):       # #1656: a candidate arm's values carry the run's registry (read from the record)
+        _st0, project0, zone0 = _recorded(run)
+        reg0 = registry_path(project0, run, zone0)
+    for line in chart_check(env, labels, registry=reg0):      # #1395: before any SSH (the env file may differ from up's)
         _say(line)
     if env.get("ZONE", a.bench_zone) != a.bench_zone:
         raise Refused(f"the env file's ZONE={env['ZONE']} is not --bench-zone {a.bench_zone}: one zone for the clusters")
