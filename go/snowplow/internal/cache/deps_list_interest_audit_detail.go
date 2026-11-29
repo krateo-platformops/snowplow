@@ -49,6 +49,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -197,12 +198,61 @@ func baseObjectSchema() *pathSchema {
 	return baseRootSchema
 }
 
-// crdPathSchemas maps a served GVR to its compiled root schema (base fields +
-// the CRD's declared properties). Fed by the CRD lifecycle bridge. Bounded by
-// the number of served CRD versions.
-var crdPathSchemas sync.Map // schema.GroupVersionResource -> *pathSchema
+// crdSchemaRegistry maps a served GVR to its compiled root schema (base fields
+// + the CRD's declared properties). Readers are lock-free: they Load an
+// immutable snapshot map. Writers (the CRD lifecycle bridge) serialise on mu,
+// copy the snapshot, change it and publish it in one atomic store, so a reader
+// sees either the whole old set of a CRD's versions or the whole new one.
+// Bounded by the number of served CRD versions.
+type crdSchemaRegistry struct {
+	mu   sync.Mutex
+	snap atomic.Pointer[map[schema.GroupVersionResource]*pathSchema]
+}
 
-// registerCRDPathSchemas compiles every served version of a decoded CRD.
+var crdPathSchemas crdSchemaRegistry
+
+// Load returns the schema registered for gvr.
+func (r *crdSchemaRegistry) Load(gvr schema.GroupVersionResource) (interface{}, bool) {
+	m := r.snap.Load()
+	if m == nil {
+		return nil, false
+	}
+	v, ok := (*m)[gvr]
+	return v, ok
+}
+
+// Delete drops one GVR.
+func (r *crdSchemaRegistry) Delete(gvr schema.GroupVersionResource) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.replace(nil, func(k schema.GroupVersionResource) bool { return k == gvr })
+}
+
+// replace publishes a copy of the snapshot without every entry drop selects,
+// plus add, in one atomic store. The caller holds mu.
+func (r *crdSchemaRegistry) replace(add map[schema.GroupVersionResource]*pathSchema, drop func(schema.GroupVersionResource) bool) {
+	old := r.snap.Load()
+	n := len(add)
+	if old != nil {
+		n += len(*old)
+	}
+	next := make(map[schema.GroupVersionResource]*pathSchema, n)
+	if old != nil {
+		for k, v := range *old {
+			if !drop(k) {
+				next[k] = v
+			}
+		}
+	}
+	for k, v := range add {
+		next[k] = v
+	}
+	r.snap.Store(&next)
+}
+
+// registerCRDPathSchemas makes the CRD's registry entries exactly the served
+// versions of the decoded CRD: it adds the new ones and removes any version
+// the object no longer lists or no longer serves (a CRD update).
 func registerCRDPathSchemas(crd map[string]interface{}) {
 	group, _ := nestedStr(crd, "spec", "group")
 	plural, _ := nestedStr(crd, "spec", "names", "plural")
@@ -211,6 +261,7 @@ func registerCRDPathSchemas(crd map[string]interface{}) {
 	if group == "" || plural == "" {
 		return
 	}
+	add := map[schema.GroupVersionResource]*pathSchema{}
 	for _, v := range versions {
 		vm, ok := v.(map[string]interface{})
 		if !ok {
@@ -220,22 +271,29 @@ func registerCRDPathSchemas(crd map[string]interface{}) {
 		if name == "" {
 			continue
 		}
+		if served, has := vm["served"].(bool); has && !served {
+			continue
+		}
 		gvr := schema.GroupVersionResource{Group: group, Version: name, Resource: plural}
 		sch, _ := vm["schema"].(map[string]interface{})
 		oa, _ := sch["openAPIV3Schema"].(map[string]interface{})
-		crdPathSchemas.Store(gvr, mergeRootSchema(compilePathSchema(oa, 0)))
+		add[gvr] = mergeRootSchema(compilePathSchema(oa, 0))
 	}
+	crdPathSchemas.mu.Lock()
+	defer crdPathSchemas.mu.Unlock()
+	crdPathSchemas.replace(add, func(k schema.GroupVersionResource) bool {
+		return k.Group == group && k.Resource == plural
+	})
 }
 
-// forgetCRDPathSchemas drops every served version of a deleted CRD.
+// forgetCRDPathSchemas drops every version of a deleted CRD.
 func forgetCRDPathSchemas(crd map[string]interface{}) {
 	group, _ := nestedStr(crd, "spec", "group")
 	plural, _ := nestedStr(crd, "spec", "names", "plural")
-	crdPathSchemas.Range(func(k, _ interface{}) bool {
-		if g := k.(schema.GroupVersionResource); g.Group == group && g.Resource == plural {
-			crdPathSchemas.Delete(k)
-		}
-		return true
+	crdPathSchemas.mu.Lock()
+	defer crdPathSchemas.mu.Unlock()
+	crdPathSchemas.replace(nil, func(k schema.GroupVersionResource) bool {
+		return k.Group == group && k.Resource == plural
 	})
 }
 
