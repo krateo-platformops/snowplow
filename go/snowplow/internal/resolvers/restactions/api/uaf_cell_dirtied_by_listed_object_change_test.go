@@ -233,6 +233,14 @@ func newUAFCellFixture(t *testing.T) *uafCellFixture {
 	rctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	cache.StartRefresher(rctx)
+	// Quiesce before the reset cleanups run: the last mutation's dep event may still
+	// be walking its marks on the dep worker, and ResetResolvedCacheForTest would
+	// race its read of the sliceability worker (CI -race, #1642).
+	t.Cleanup(func() {
+		for end := time.Now().Add(5 * time.Second); cache.DepWatchStatsSnapshot().DeleteQueueDepth != 0 && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		}
+		time.Sleep(200 * time.Millisecond)
+	})
 
 	octx, sink := cache.WithUAFTouchedSink(cache.WithL1KeyContext(context.Background(), f.key))
 	gen0 := f.store.CaptureGen(f.key)

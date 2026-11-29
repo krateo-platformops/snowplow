@@ -294,6 +294,14 @@ func newUAFWidgetFixture(t *testing.T) *uafwFixture {
 	rctx, rcancel := context.WithCancel(context.Background())
 	t.Cleanup(rcancel)
 	cache.StartRefresher(rctx)
+	// Quiesce before the reset cleanups run: the last mutation's dep event may still
+	// be walking its marks on the dep worker, and ResetResolvedCacheForTest would
+	// race its read of the sliceability worker (CI -race, #1642).
+	t.Cleanup(func() {
+		for end := time.Now().Add(5 * time.Second); cache.DepWatchStatsSnapshot().DeleteQueueDepth != 0 && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		}
+		time.Sleep(200 * time.Millisecond)
+	})
 	return f
 }
 
