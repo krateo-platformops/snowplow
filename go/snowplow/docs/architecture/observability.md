@@ -1649,6 +1649,39 @@ integration contract they implement is `docs/howto-frontend-live-refresh-sse.md`
 
 JSON structured logs on stdout. Message strings are stable, dotted, and greppable.
 
+### `work_origin` on every line (#1260)
+
+Every record carries a top-level `work_origin`: which driver produced the work. The log decorator (`internal/tracing/log_handler.go`) adds it the way it adds `trace_id`, from the record's context, so a resolve-path WARN or ERROR ("api call response failure", "verb is not a read verb", "unable to resolve api endpoint reference", ...) says whether a customer request, the refresher, the cohort seed, a prewarm or a D2 stale replace was behind it. No call site names it.
+
+| `work_origin` | Driver (where it is stamped) |
+|---|---|
+| `customer` | a `/call` request (`api.WithCustomerResolve`, set by the RESTAction and widget dispatchers) |
+| `refresher` | the refresher's re-resolve (`refresherResolveCtx`) |
+| `cohort-seed` | the per-identity cohort seed (`withCohortSeedContext`) |
+| `prewarm-engine-boot` | the prewarm engine's boot-scope re-drive (`engineBootRewalkCtx`) |
+| `prewarm-path` | the content prewarm and the discovery walk (`cache.WithPrewarmPath`) |
+| `d2-stale-replace` | a D2 debt's refill or a stale dependent's replace (`apistage_stale_debt.go`) |
+| `background` | a background marker with no named driver (a hole: the census keeps it empty in production) |
+| `unknown` | no marker. Startup lines, plumbing's own lines and any path that forgot its marker read this; it is never guessed. |
+
+The value is derived from the markers the drivers already stamp (package `internal/workorigin`; `cache.WithBackgroundResolveOrigin`, `cache.WithPrewarmPath` and `api.WithCustomerResolve` set it). Precedence, the same as the resolve span's `source`: D2 over a named background driver over the prewarm-path marker over a bare background marker over the customer marker, whatever the stamping order; between two named drivers the innermost wins (the seed inside the boot re-drive reads `cohort-seed`). `snowplow.restaction.source` is this value folded to its coarser set (`cohort-seed`, `prewarm-engine-boot`, `prewarm-path` read `prewarm`; `d2-stale-replace` reads `background`). The set is closed and carries no identity. `sa_regate_origin` on the SA re-gate line is the same classification (`cache.RefDenialOrigin`) and now agrees with `work_origin` by test.
+
+Split a failure line by driver from `otel_logs` (once the collector parses the JSON body):
+
+```sql
+SELECT JSONExtractString(Body, 'work_origin') AS origin, count() AS n
+FROM otel_logs
+WHERE JSONExtractString(Body, 'msg') = 'api call response failure'
+  AND Timestamp > now() - INTERVAL 20 MINUTE
+GROUP BY origin ORDER BY n DESC
+```
+
+**Demand revalidation reads `customer`.** A demand revalidation (`demand_revalidate.go`) re-enters `ServeHTTP` with the request's context, which carries the customer marker, so the lines it logs say `customer` although the work is detached from the request. It is the customer's own serve being revalidated; a refresher resolve it runs underneath outranks the marker only where that resolve stamps its own origin.
+
+**Lines with no context read `unknown`, by design.** Informers, watchers, startup, shutdown and plumbing's own lines are emitted without a request or driver context, so no marker exists to read. They are not a gap in the stamping and are not guessed; filter them out with `work_origin != 'unknown'` when counting driver-attributed lines.
+
+A record gains the field for every logger, including a derived one (`log.With`, `log.WithGroup`): it stays top level.
+
 **No line carries a user name or groups, in clear or as a label** (#1192). The audit record is
 the one place that stores identity: to find who hit an error, join the line's trace id to the
 audit record. `internal/redact`'s guard fails on an identity attribute, and the log handler

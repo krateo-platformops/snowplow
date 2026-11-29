@@ -27,7 +27,9 @@ package cache
 
 import (
 	"context"
+
 	"expvar"
+	"github.com/krateo-platformops/snowplow/internal/workorigin"
 	"sync"
 )
 
@@ -92,7 +94,9 @@ func WithBackgroundResolveOrigin(ctx context.Context, origin string) context.Con
 	if ctx == nil {
 		return ctx
 	}
-	return context.WithValue(WithBackgroundResolve(ctx), ctxKeyBackgroundOrigin, origin)
+	// #1260: the same stamp names the work origin the log decorator adds to
+	// every record (workorigin.With ignores a name outside its closed set).
+	return workorigin.Stamp(context.WithValue(WithBackgroundResolve(ctx), ctxKeyBackgroundOrigin, origin), origin)
 }
 
 // BackgroundResolveOriginFromContext returns the background driver's name, and

@@ -76,6 +76,7 @@ import (
 	"github.com/krateo-platformops/plumbing/ptr"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/workclass"
+	"github.com/krateo-platformops/snowplow/internal/workorigin"
 )
 
 // staleMaxMS is the ratified maximum time from a stale serve to its push
@@ -453,7 +454,7 @@ func staleDebtRefillOnce(d *staleDebt) (bool, cache.StaleRetryOutcome) {
 	defer endWork()
 	ctx, cancel := context.WithTimeout(ctx, cache.DemandRevalidationDeadline())
 	defer cancel()
-	ctx, out := withFillOutcome(withContentDebtRefill(ctx))
+	ctx, out := withFillOutcome(withContentDebtRefill(workorigin.Stamp(ctx, workorigin.D2StaleReplace))) // #1260 work origin
 	store := cache.ResolvedCache()
 	if store == nil {
 		return false, cache.StaleRetryGenuine
@@ -673,7 +674,7 @@ func replaceStaleDependentOnce(sink *cache.StaleServeSink) bool {
 	// #871 — measurement only: one replace is one fill_bg unit (see
 	// staleDebtRefillOnce).
 	wctx, endWork := workclass.Begin(workclass.Background(workclass.FillBG), workclass.FillBG)
-	ctx, cancel := context.WithTimeout(cache.WithCustomerTriggeredRefresh(wctx), cache.DemandRevalidationDeadline())
+	ctx, cancel := context.WithTimeout(cache.WithCustomerTriggeredRefresh(workorigin.Stamp(wctx, workorigin.D2StaleReplace)), cache.DemandRevalidationDeadline()) // #1260 work origin
 	err := cache.RunRefreshNow(ctx, l1Key)
 	cancel()
 	endWork()
