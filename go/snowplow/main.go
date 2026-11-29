@@ -129,6 +129,10 @@ func snowplowCORSOptions() cors.Options {
 			// /call. The SPA ignores it; a browser-side reader (the bench's
 			// Chrome driver) needs it exposed like the refresh key.
 			dispatchers.ServeOutcomeHeader,
+			// #1265 — the closed cause token of a COLD serve (never_stored, declined,
+			// evicted, stale_input_resolve, expired_ttl, ...); absent on every other
+			// outcome. Identity-free.
+			dispatchers.ServeCauseHeader,
 			// #1324 — the digest of the bytes an armed /call wrote: the SPA
 			// echoes it as `held` when it arms, so a tab that missed a frame
 			// gets one catch-up frame (docs/howto-frontend-refresh-digest-catch-up.md).

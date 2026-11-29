@@ -297,10 +297,10 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	// shared "" cell to a different ""-deriving identity (cross-identity read of
 	// a cell resolved under someone else's narrowing). Sibling of FIX-C's
 	// populate-side skip; uniform predicate (serveFromCacheEligible, helpers.go).
-	lookupMiss := cache.LookupAbsent
+	lookupMiss := cache.LookupResult{Miss: cache.LookupAbsent}
 	if !demand && cacheHandle != nil && serveFromCacheEligible(cacheInputs) {
 		var entry *cache.ResolvedEntry
-		if entry, lookupMiss = l1Get(req.Context(), cacheHandle, cacheKey); lookupMiss == cache.LookupHit {
+		if entry, lookupMiss = l1Get(req.Context(), cacheHandle, cacheKey); lookupMiss.Miss == cache.LookupHit {
 			emitResolvedCacheLookup(log, "widgets", got.GVR.String(), cacheKey, true, entry.SeededAtBoot, len(entry.RawJSON))
 			// #444 — the requester joins the cell's representative pool (the
 			// refresher's replacement if the recorded representative drifts).
@@ -559,6 +559,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		)
 	} else if drift := identityClassDriftCtx(ctx, cacheInputs); cacheHandle != nil && cacheKey != "" && drift != "" {
 		noteIdentityClassDrift("widgets", drift)
+		noteDeclined(ctx, cacheHandle, cacheKey) // #1265: the key is left with no cell
 		log.Debug("Widget requester's RBAC class moved during the resolve; declining to cache",
 			slog.String("key_hash", cacheKey),
 			slog.String("drift", drift),
@@ -834,6 +835,9 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	// + the armed header (+ an owed-push mark); otherwise re-run fresh.
 	if staleWritePoint(r, wri, req, staleSink, refreshArmable, encoded) {
 		return
+	}
+	if staleSink.StaleDerived() {
+		serve.staleInputResolve() // #1265: the absent cell's live resolve was served a stale input
 	}
 	setRefreshKeyHeaderIfArmable(wri, cacheKey, "widgets", refreshArmable)
 	stampRefreshDigest(wri, func() string { return cache.AnswerDigest(encoded, stageOutcomes) }) // #1324, #1319: the stored and written answer

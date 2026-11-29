@@ -49,8 +49,8 @@ func TestCustomerServes1265_MirroredOnOTLPWithTheExpvarValues(t *testing.T) {
 	// Registered whatever the cache mode (with the cache off every serve is
 	// cold{cache_off}): no CACHE_ENABLED here.
 	served0, cold0 := serves1265(collect1265(t))
-	if len(served0) != 2*4 || len(cold0) != 2*6 {
-		t.Fatalf("pre-populated cells: served %d (want 8), cold %d (want 12): %v %v", len(served0), len(cold0), served0, cold0)
+	if len(served0) != 2*4 || len(cold0) != 2*9 {
+		t.Fatalf("pre-populated cells: served %d (want 8), cold %d (want 18): %v %v", len(served0), len(cold0), served0, cold0)
 	}
 	for k := range served0 {
 		if k[len(k)-len("|none"):] != "|none" {
@@ -58,8 +58,8 @@ func TestCustomerServes1265_MirroredOnOTLPWithTheExpvarValues(t *testing.T) {
 		}
 	}
 
-	dispatchers.RecordCustomerServeForTest("widgets", "cold", "no_cell")
-	dispatchers.RecordCustomerServeForTest("widgets", "cold", "no_cell")
+	dispatchers.RecordCustomerServeForTest("widgets", "cold", "never_stored")
+	dispatchers.RecordCustomerServeForTest("widgets", "cold", "never_stored")
 	dispatchers.RecordCustomerServeForTest("restactions", "cold", "expired_ttl")
 	dispatchers.RecordCustomerServeForTest("widgets", "stale", "")
 	dispatchers.RecordCustomerServeForTest("restactions", "fresh", "")
@@ -83,7 +83,7 @@ func TestCustomerServes1265_MirroredOnOTLPWithTheExpvarValues(t *testing.T) {
 			t.Fatalf("snowplow_customer_serves_total{%s} moved %d, want %d", k, v-served0[k], want[k])
 		}
 	}
-	wantCold := map[string]int64{"widgets|no_cell": 2, "restactions|expired_ttl": 1}
+	wantCold := map[string]int64{"widgets|never_stored": 2, "restactions|expired_ttl": 1}
 	for k, v := range cold {
 		if v-cold0[k] != wantCold[k] {
 			t.Fatalf("snowplow_customer_serves_cold_total{%s} moved %d, want %d", k, v-cold0[k], wantCold[k])

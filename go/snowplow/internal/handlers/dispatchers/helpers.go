@@ -724,7 +724,7 @@ func inlineParentIdentityForKey(ctx context.Context, cr map[string]any) map[stri
 // request's l1_get phase (#1054): the store's single mutex plus a map read,
 // so time here is that lock. miss is what the lookup found (cache.LookupHit on
 // a hit), the #1265 served-cold counter's cause for a miss.
-func l1Get(ctx context.Context, h cacheHandle, key string) (*cache.ResolvedEntry, cache.LookupMiss) {
+func l1Get(ctx context.Context, h cacheHandle, key string) (*cache.ResolvedEntry, cache.LookupResult) {
 	defer slowcall.Start(ctx, slowcall.PhaseL1Get).End()
 	return h.GetReportingMiss(key)
 }
@@ -735,9 +735,9 @@ func l1Get(ctx context.Context, h cacheHandle, key string) (*cache.ResolvedEntry
 // so it never leaks beyond dispatchers.
 type cacheHandle interface {
 	Get(key string) (*cache.ResolvedEntry, bool)
-	// #1265 P0 — Get plus what the lookup found (cache.LookupMiss): the
+	// #1265 P0 — Get plus what the lookup found (cache.LookupResult): the
 	// customer serve's read (l1Get), so a cold serve names its cause.
-	GetReportingMiss(key string) (*cache.ResolvedEntry, cache.LookupMiss)
+	GetReportingMiss(key string) (*cache.ResolvedEntry, cache.LookupResult)
 	// #930 — Now is the store clock: a cell's age (the keep-warm age-skip) is
 	// Now() minus the CreatedAt the store stamped on that clock, never
 	// time.Since, so the decision and the store's own TTL agree on one clock.
