@@ -62,9 +62,7 @@ func TestIssue1265_Cause_HeaderIsPresentExactlyOnColdAndAbsentElsewhere(t *testi
 			// served a cell, so it has no cause.
 			key, handle, _ := e.key(t, ctx)
 			cell, _ := handle.GetNoTouch(key)
-			stale := *cell
-			stale.StaleDerived = true
-			putFixture(handle, key, &stale)
+			putFixture(handle, key, &cache.ResolvedEntry{RawJSON: cell.RawJSON, Inputs: cell.Inputs, StaleDerived: true})
 			rec = e.serve(ctx, nil)
 			s1265Header(t, "a stale-derived hit", rec, "stale")
 			if v, ok := rec.Header()[http.CanonicalHeaderKey(ServeCauseHeader)]; ok {

@@ -211,3 +211,71 @@ func TestAbsence1265_ResultCarriesNoKeyOrIdentity(t *testing.T) {
 		}
 	}
 }
+
+// A flood of notes of ONE key (a decline on every visit) must not push any other
+// key's record out: the bound is on distinct keys. (The #1645 review defect.)
+func TestAbsence1265_RepeatedNotesOfOneKeyDoNotFlushOtherKeys(t *testing.T) {
+	CompleteRBACSnapshotForTest(t)
+	const limit = 100
+	c := newResolvedCache(limit, 1<<20, time.Hour)
+	others := make([]string, 10)
+	for i := range others {
+		others[i] = "other-" + string(rune('a'+i))
+		c.put(others[i], &ResolvedEntry{RawJSON: []byte(`{}`)})
+		c.deleteForDep(others[i]) // an evicted record each
+	}
+	for i := 0; i < 200; i++ {
+		c.NoteDeclined("storm")
+	}
+	for _, k := range others {
+		if got := abs1265Get(c, k).Miss; got != LookupEvicted {
+			t.Fatalf("%s reads %v after a 200-note flood of one key, want LookupEvicted (record flushed)", k, got)
+		}
+	}
+	if got := abs1265Get(c, "storm").Miss; got != LookupDeclined {
+		t.Fatalf("the flooded key reads %v, want LookupDeclined", got)
+	}
+	if c.absenceOverwrites.Load() != 0 {
+		t.Fatalf("overwrites = %d, want 0 (the ledger never filled)", c.absenceOverwrites.Load())
+	}
+}
+
+// Note / clear cycles of one key (decline, store, decline, ...) reuse its slot.
+func TestAbsence1265_NoteClearCyclesOfOneKeyDoNotFlushOtherKeys(t *testing.T) {
+	CompleteRBACSnapshotForTest(t)
+	c := newResolvedCache(20, 1<<20, time.Hour)
+	for i := 0; i < 10; i++ {
+		c.NoteDeclined("keep-" + string(rune('a'+i)))
+	}
+	for i := 0; i < 500; i++ {
+		c.NoteDeclined("cycle")
+		c.put("cycle", &ResolvedEntry{RawJSON: []byte(`{}`)}) // a re-Put clears the record
+		c.deleteForDep("cycle")
+	}
+	for i := 0; i < 10; i++ {
+		if got := abs1265Get(c, "keep-"+string(rune('a'+i))).Miss; got != LookupDeclined {
+			t.Fatalf("keep-%d reads %v after note/clear cycles of another key", i, got)
+		}
+	}
+}
+
+// A ring overwrite (a live record forgotten for room) is counted; nothing else is.
+func TestAbsence1265_OverwritesAreCounted(t *testing.T) {
+	CompleteRBACSnapshotForTest(t)
+	c := newResolvedCache(5, 1<<20, time.Hour)
+	for i := 0; i < 5; i++ {
+		c.NoteDeclined("k" + string(rune('a'+i)))
+	}
+	if n := c.absenceOverwrites.Load(); n != 0 {
+		t.Fatalf("overwrites = %d before the ledger is full", n)
+	}
+	for i := 0; i < 7; i++ {
+		c.NoteDeclined("n" + string(rune('a'+i)))
+	}
+	if n := c.absenceOverwrites.Load(); n != 7 {
+		t.Fatalf("overwrites = %d, want 7", n)
+	}
+	if got := c.Stats().AbsenceLedgerOverwritesTotal; got != 7 {
+		t.Fatalf("Stats overwrites = %d, want 7", got)
+	}
+}

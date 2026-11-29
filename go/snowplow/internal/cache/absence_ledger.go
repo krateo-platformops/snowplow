@@ -16,7 +16,14 @@ package cache
 // resident again, and the record described a cell that no longer matters.
 //
 // BOUND. The ledger holds at most the store's own entry budget (maxEntries)
-// records: a fixed-size FIFO over the departures, the oldest forgotten first. It
+// records: a fixed-size FIFO over the departures, the oldest forgotten first. A
+// key that already has a record is updated in place, so the bound is on DISTINCT
+// keys and one key noted again and again forgets nobody. Worst case at the
+// default 100,000 entries: about 160 B per record (the 64-byte key digest shared
+// by the map and the ring, a 16-byte ring string header, a 32-byte record, map
+// overhead), so about 16 MB. Every record forgotten for room counts on
+// absence_ledger_overwrites_total (resolved_cache stats on /debug/vars and
+// snowplow_resolved_cache{stat} on OTLP), so a saturated ledger is readable. It
 // is never an unbounded map and never grows with identities — keys are the opaque
 // L1 key digests the store already holds, and nothing here reaches a response,
 // a header or a metric label (the lookup result carries the cause, an age and a
@@ -104,51 +111,67 @@ type absenceRecord struct {
 	reason absenceReason
 	age    time.Duration
 	class  TTLClass
-	seq    uint64
-}
-
-type absenceSlot struct {
-	key string
-	seq uint64
+	slot   int // this record's position in the ring
 }
 
 // absenceLedger is the bounded FIFO. Guarded by the store's mu.
+//
+// INVARIANT. ring[i] is the key whose record sits in slot i, or "" for a dead
+// slot (its record was cleared by a re-Put), and every dead slot is in free.
+// A key with a record occupies exactly one slot for as long as it has one, so
+// the slots count DISTINCT keys: repeated notes of one key, and note/clear
+// cycles of one key, neither add slots nor push another key's record out.
 type absenceLedger struct {
 	recs map[string]absenceRecord
-	ring []absenceSlot
-	head int // the oldest slot, once the ring is full
-	seq  uint64
+	ring []string
+	free []int // dead slots, reused before the ring overwrites a live record
+	head int   // the oldest slot, once the ring is full and no slot is free
 }
 
-// noteLocked records key's departure, forgetting the oldest record when the
-// ledger holds limit slots already.
-func (l *absenceLedger) noteLocked(key string, rec absenceRecord, limit int) {
+// noteLocked records key's departure. A key that already has a record is
+// updated in place. A new key takes a dead slot if there is one, else a fresh
+// slot while the ring holds fewer than limit, else it overwrites the oldest
+// record. It reports whether a live record of ANOTHER key was forgotten to make
+// room (a ring overwrite).
+func (l *absenceLedger) noteLocked(key string, rec absenceRecord, limit int) (overwrote bool) {
 	if limit <= 0 {
-		return
+		return false
 	}
 	if l.recs == nil {
 		l.recs = map[string]absenceRecord{}
 	}
-	l.seq++
-	rec.seq = l.seq
+	if cur, ok := l.recs[key]; ok {
+		rec.slot = cur.slot
+		l.recs[key] = rec
+		return false
+	}
+	switch {
+	case len(l.free) > 0:
+		rec.slot = l.free[len(l.free)-1]
+		l.free = l.free[:len(l.free)-1]
+		l.ring[rec.slot] = key
+	case len(l.ring) < limit:
+		rec.slot = len(l.ring)
+		l.ring = append(l.ring, key)
+	default:
+		rec.slot = l.head
+		delete(l.recs, l.ring[l.head]) // free is empty, so the slot is live
+		overwrote = true
+		l.ring[l.head] = key
+		l.head = (l.head + 1) % len(l.ring)
+	}
 	l.recs[key] = rec
-	slot := absenceSlot{key: key, seq: rec.seq}
-	if len(l.ring) < limit {
-		l.ring = append(l.ring, slot)
-		return
-	}
-	old := l.ring[l.head]
-	if cur, ok := l.recs[old.key]; ok && cur.seq == old.seq {
-		delete(l.recs, old.key)
-	}
-	l.ring[l.head] = slot
-	l.head = (l.head + 1) % len(l.ring)
+	return overwrote
 }
 
 func (l *absenceLedger) clearLocked(key string) {
-	if len(l.recs) > 0 {
-		delete(l.recs, key)
+	rec, ok := l.recs[key]
+	if !ok {
+		return
 	}
+	delete(l.recs, key)
+	l.ring[rec.slot] = ""
+	l.free = append(l.free, rec.slot)
 }
 
 // resultLocked is the lookup result for an absent key: its record, else
@@ -159,6 +182,15 @@ func (l *absenceLedger) resultLocked(key string) LookupResult {
 		return LookupResult{Miss: LookupAbsent}
 	}
 	return LookupResult{Miss: rec.reason.miss(), AgeAtExpiry: rec.age, TTLClass: rec.class}
+}
+
+// noteAbsenceLocked writes one record and counts a ring overwrite (a live record
+// forgotten for room): the saturation signal. A never_stored reading while
+// absence_ledger_overwrites_total climbs may be a forgotten key. Callers hold c.mu.
+func (c *ResolvedCacheStore) noteAbsenceLocked(key string, rec absenceRecord) {
+	if c.absences.noteLocked(key, rec, c.maxEntries) {
+		c.absenceOverwrites.Add(1)
+	}
 }
 
 // recordDepartureLocked records why item's cell is leaving. Callers hold c.mu.
@@ -172,7 +204,7 @@ func (c *ResolvedCacheStore) recordDepartureLocked(item *lruItem, why absenceRea
 			rec.age, rec.class = now.Sub(item.entry.BornAt), c.ttlClassOfLocked(item.entry)
 		}
 	}
-	c.absences.noteLocked(item.key, rec, c.maxEntries)
+	c.noteAbsenceLocked(item.key, rec)
 	return rec
 }
 
@@ -190,7 +222,7 @@ func (c *ResolvedCacheStore) NoteDeclined(key string) {
 	if _, live := c.index[key]; live {
 		return
 	}
-	c.absences.noteLocked(key, absenceRecord{reason: absenceDeclined}, c.maxEntries)
+	c.noteAbsenceLocked(key, absenceRecord{reason: absenceDeclined})
 }
 
 // AbsenceLedgerLenForTest reports how many departure records the ledger holds.

@@ -832,6 +832,8 @@ type ResolvedCacheStore struct {
 	// #1255: cells evicted because a later resolve of their key proved it can
 	// no longer be stored (EvictOnPermanentDecline / EvictUnstorable).
 	evictUnstorableTotal atomic.Uint64
+	// #1265: live absence-ledger records forgotten for room (absence_ledger.go).
+	absenceOverwrites atomic.Uint64
 
 	// #248 — resident cells carrying a live refreshSuppressed marker, recomputed
 	// on every reaper walk (startResolvedCacheSummary tick). This is a GAUGE, not
@@ -2734,6 +2736,8 @@ type ResolvedCacheStats struct {
 	EvictNoRepresentativeTotal uint64
 	// #1255: evicted because a later resolve proved the key can no longer be stored.
 	EvictUnstorableTotal uint64
+	// #1265: absence-ledger records forgotten for room.
+	AbsenceLedgerOverwritesTotal uint64
 	EvictDeleteTotal     uint64 // 0.30.8: DELETE-event-driven evictions
 
 	// #248 — resident-suppressed gauge (see suppressedResidentGauge). Non-zero
@@ -2885,6 +2889,7 @@ func (c *ResolvedCacheStore) Stats() ResolvedCacheStats {
 		EvictMaxAgeTotal:             c.evictMaxAgeTotal.Load(),
 		EvictNoRepresentativeTotal:   c.evictNoRepresentativeTotal.Load(),
 		EvictUnstorableTotal:         c.evictUnstorableTotal.Load(),
+		AbsenceLedgerOverwritesTotal: c.absenceOverwrites.Load(),
 		EvictDeleteTotal:             c.evictDeleteTotal.Load(),
 		SuppressedResident:           c.suppressedResidentGauge.Load(),
 		WarmPastMaxAge:               c.warmPastMaxAgeGauge.Load(),
