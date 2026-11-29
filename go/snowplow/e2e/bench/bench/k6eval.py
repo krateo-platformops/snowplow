@@ -78,6 +78,8 @@ _KEEP = ("page_load_ms", "page_loads", "page_errors", "first_load_failed",
          "browser_http_req_duration", "browser_http_req_failed",
          "browser_call_ms", "browser_request_incomplete_ms", "browser_request_failed_start_unseen",
          "browser_fresh_class",
+         # the k6 load driver's answers counted by snowplow's cache outcome (X-Snowplow-Serve-Outcome)
+         "call_serve_outcome",
          # #1508: one per browser session, how it ended (early yes/no, its cause)
          "browser_session_end",
          # #1517: each wait for a renderer read (before a class's sign-in, after its last load): outside every load

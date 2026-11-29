@@ -41,6 +41,9 @@
 
 export const QUIET_MS = 1000
 
+// the closed set a /call's serve_outcome takes (serveOutcomeOf): snowplow's three, or none (no header)
+export const SERVE_OUTCOMES = ['fresh', 'stale', 'cold', 'none']
+
 // Installed in every document before the app runs (context.addInitScript).
 export const OBSERVER = `(() => {
   const b = window.__bench = { count: 0, goneAt: 0, navT0: 0, saw: false,
@@ -54,6 +57,7 @@ export const OBSERVER = `(() => {
   const timingOf = ${timingOf.toString()};
   const refreshKeysOf = ${refreshKeysOf.toString()};
   const isLiveRefetch = ${isLiveRefetch.toString()};
+  const serveOutcomeOf = ${serveOutcomeOf.toString()};
   const countsAsChange = ${countsAsChange.toString()};
   // a new load starts: what the last one saw of live updates and answers is not this one's
   const restart = (now) => {
@@ -162,7 +166,7 @@ export const OBSERVER = `(() => {
         if (tok.t >= b.navT0 && key) b.loadKeys[key] = true;
         // from now on this key is armed (the portal arms a widget for refreshes from an answer carrying its key)
         if (key && b.armedAt[key] === undefined) b.armedAt[key] = performance.now();
-        try { b.callClass.push({ url: new URL(url, window.location.href).href, t: tok.t, live: tok.live }); } catch (e) { /* no URL */ }
+        try { b.callClass.push({ url: new URL(url, window.location.href).href, t: tok.t, live: tok.live, serve: serveOutcomeOf(r.headers) }); } catch (e) { /* no URL */ }
         if (r.clone) drain(r.clone(), () => {}).then(done); else done();
       }, done);
     }
@@ -184,12 +188,12 @@ export const OBSERVER = `(() => {
   }
   // the entry of a /call IS the request the fetch wrapper classified: the same URL, the nearest start (a pairing of
   // one request's two records, not an attribution). A call it never classified is not a live re-fetch.
-  const takeLive = (name, startTime) => {
+  const takeClass = (name, startTime) => {
     let best = -1;
     b.callClass.forEach((c, i) => {
       if (c.url === name && (best < 0 || Math.abs(c.t - startTime) < Math.abs(b.callClass[best].t - startTime))) best = i;
     });
-    return best < 0 ? false : b.callClass.splice(best, 1)[0].live;
+    return best < 0 ? { live: false, serve: 'none' } : b.callClass.splice(best, 1)[0];
   };
   // #919: every /call the page fetches, from its own Resource Timing entry
   // (callOf); browser.js drains window.__benchCalls into browser_call_ms
@@ -199,8 +203,11 @@ export const OBSERVER = `(() => {
       new window.PerformanceObserver((list) => {
         for (const e of list.getEntries()) {
           const c = callOf(e.name, window.location.href, e.duration, e.responseStatus);
-          if (c) calls.push(Object.assign(c, timingOf(e, window.performance && window.performance.timeOrigin),
-            { live: takeLive(e.name, e.startTime) }));
+          if (c) {
+            const k = takeClass(e.name, e.startTime);
+            calls.push(Object.assign(c, timingOf(e, window.performance && window.performance.timeOrigin),
+              { live: k.live, serve_outcome: k.serve }));
+          }
         }
       }).observe({ type: 'resource', buffered: true });
     } catch (e) { /* no Resource Timing: no call recorded, the evaluator says none came */ }
@@ -267,6 +274,15 @@ function isLiveRefetch (key, startedAt, events, navT0, armedAt) {
 // Self-contained.
 function countsAsChange (pending, lastAnswer) {
   return pending > 0 || lastAnswer !== 'live'
+}
+
+// Snowplow's cache outcome for one /call serve: the X-Snowplow-Serve-Outcome response header (fresh | stale | cold;
+// handlers/dispatchers/customer_serves.go, in CORS ExposedHeaders). The header is absent on a refused or an uncounted
+// response, and on a request the page's fetch wrapper never saw: 'none'. A value outside the closed set is 'none' too
+// (never recorded verbatim). Identity-free by construction: one of four words. Self-contained, shipped into the page.
+function serveOutcomeOf (headers) {
+  const v = (headers && headers.get && headers.get('X-Snowplow-Serve-Outcome')) || ''
+  return v === 'fresh' || v === 'stale' || v === 'cold' ? v : 'none'
 }
 
 function callOf (url, base, duration, status) {
@@ -337,6 +353,7 @@ export function callTiming (c, loadT0, loadId, readAt) {
   if (!c || !('fetch' in c)) return null
   const m = { fetch: c.fetch, connect_start: c.connectStart, connect_end: c.connectEnd,
               request_start: c.requestStart, response_start: c.responseStart, response_end: c.responseEnd }
+  m.serve_outcome = SERVE_OUTCOMES.includes(c.serve_outcome) ? c.serve_outcome : 'none'   // the cache outcome the answer carried
   if (c.live) m.live = true            // the re-fetch of a live update (isLiveRefetch): not the load's own
   if (Number.isFinite(loadT0) && typeof c.start === 'number' && loadId && !startedAfter(c, readAt)) {
     m.from_load_ms = Math.round((c.start - loadT0) * 10) / 10
@@ -642,4 +659,4 @@ export function signinBoundMs (cfg, tries, retryMs, readMs) {
   return tries * page + (tries - 1) * retryMs + 3 * page + page + signin + readMs
 }
 
-export { callOf, countsAsChange, isLiveRefetch, loadOf, refreshKeysOf, settledNow, sseStreamOf, timingOf }
+export { callOf, countsAsChange, isLiveRefetch, loadOf, refreshKeysOf, serveOutcomeOf, settledNow, sseStreamOf, timingOf }

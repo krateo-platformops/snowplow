@@ -124,6 +124,15 @@ export function buildersList (buildersNs) {
   return buildersNs ? `/list?category=builders&ns=${buildersNs}` : null
 }
 
+// Snowplow's cache outcome for one /call answer: its X-Snowplow-Serve-Outcome header (fresh | stale | cold;
+// handlers/dispatchers/customer_serves.go). A missing header (a refused or an uncounted response) and a value
+// outside the closed set are 'none': the value is never recorded verbatim. `headers`: k6's response headers.
+export const SERVE_OUTCOMES = ['fresh', 'stale', 'cold']
+export function serveOutcomeOf (headers) {
+  const v = (headers && headers['X-Snowplow-Serve-Outcome']) || ''
+  return SERVE_OUTCOMES.includes(v) ? v : 'none'
+}
+
 // The refresh classes snowplow stamps on a /call answer (load606.REFRESH_CLASSES).
 export const REFRESH_CLASSES = ['widgets', 'widgetContent', 'restactions']
 

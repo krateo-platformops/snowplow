@@ -84,10 +84,10 @@ THRESHOLDS = {
     "warm_nav_p95_ms": 500,
     "cold_nav_p95_ms": 1000,
     "fresh_p95_ms": 1000,
-    # Zero cold navigations, measured from the client because snowplow sends
-    # no per-response cache-outcome signal: every FIRST navigation of a
+    # Zero cold navigations, judged on the client's wall time: every FIRST navigation of a
     # (user, page) must itself meet the WARM bar, and no navigation at all may
-    # exceed the cold bar.
+    # exceed the cold bar. Snowplow does stamp each counted /call serve with its cache outcome
+    # (X-Snowplow-Serve-Outcome); bench/serveoutcome.py REPORTS it against these bars, it does not judge.
     "first_nav_p95_ms_for_zero_cold": 500,
     "max_nav_ms_for_zero_cold": 1000,
     # Driver validity.
@@ -2771,6 +2771,11 @@ EGRESS_KEYS = {
 # on /debug/vars as members of the snowplow_resolve_memo map. An image without
 # the members reads ABSENT.
 RESOLVE_MEMO_KEY = "snowplow_resolve_memo"
+# snowplow #1265: the customer /call serves, once each (customer_serves.go). snowplow_customer_serves_total is
+# {handler: {outcome: {class_warm: n}}} (outcome fresh | stale | cold | refused), snowplow_customer_serves_cold_total
+# the cold ones by cause, {handler: {cause: n}}. Closed sets, identity-free.
+CUSTOMER_SERVES_KEY = "snowplow_customer_serves_total"
+CUSTOMER_COLD_KEY = "snowplow_customer_serves_cold_total"
 RESOLVE_MEMO_COUNTERS = ("hits_total", "misses_total", "stale_misses_total", "would_join_total")
 # #1082: stale serve -> the replacing frame written, per serving layer
 # (apistage, l1), with the serves left unreplaced past 10 s. Three narrow
@@ -2840,6 +2845,7 @@ RUN8_VARS_PREFIXES = (
     EGRESS_KEYS["connections"],
     "snowplow_endpoint_retries",
     RESOLVE_MEMO_KEY,                     # snowplow #1284: memo lookups and would-joins (resolve_memo_report)
+    "snowplow_customer_serves",           # snowplow #1265: customer serves by outcome, cold ones by cause
     # Diego 2026-11-18 (reviewer-1486: run29's "doubling" was the denominator, 1.12.74 sending HALF the stage
     # requests): #1322's external-fetch counters, so a pair can tell coalescing from lost reads:
     # snowplow_external_fetch_total / _by_driver_total / _abandoned_*, _flight_total, _flight_unwaited_panics_total,
@@ -2938,7 +2944,7 @@ def prefixes_missing(prefixes) -> list[str]:
     `prefixes` captures."""
     ps = tuple(p for p in prefixes if p)
     need = (set(RUN8_KEYS.values()) | set(RUN9_KEYS.values()) | set(TIER_KEYS.values())
-            | set(EGRESS_KEYS.values()) | {RESOLVE_MEMO_KEY})
+            | set(EGRESS_KEYS.values()) | {RESOLVE_MEMO_KEY, CUSTOMER_SERVES_KEY, CUSTOMER_COLD_KEY})
     return sorted(k for k in need if not ps or not k.startswith(ps))
 
 
@@ -3916,6 +3922,72 @@ def resolve_memo_report(mem: list[dict], fresh: list[dict] | None) -> dict:
     return out
 
 
+def _customer_serves_counters(m: dict) -> dict | None:
+    """One mem sample's customer serves, flat: serves/<handler>/<outcome> (class_warm summed) and
+    cold/<handler>/<cause>; None when the sample has neither expvar."""
+    extra = m.get("extra") or {}
+    serves, cold = extra.get(CUSTOMER_SERVES_KEY), extra.get(CUSTOMER_COLD_KEY)
+    if not isinstance(serves, dict) and not isinstance(cold, dict):
+        return None
+    out: dict = {}
+    for h, by_outcome in (serves if isinstance(serves, dict) else {}).items():
+        for oc, by_class in (by_outcome if isinstance(by_outcome, dict) else {}).items():
+            out[f"serves/{h}/{oc}"] = (sum(x for x in (_num(v) for v in by_class.values()) if x is not None)
+                                       if isinstance(by_class, dict) else _num(by_class))
+    for h, by_cause in (cold if isinstance(cold, dict) else {}).items():
+        for cause, n in (by_cause if isinstance(by_cause, dict) else {}).items():
+            out[f"cold/{h}/{cause}"] = _num(n)
+    return out
+
+
+def customer_serves_report(mem: list[dict], fresh: list[dict] | None = None) -> dict:
+    """INFO only, never judged: snowplow's customer serves by outcome and, for the cold ones, by cause, over the
+    load: the delta from the first /debug/vars sample taken once the load was detected (memwatch's load_detected;
+    else the first sample) to the last (a restart's pair counted from 0, like every phase counter). Per handler:
+    fresh / stale / cold / refused and cold by cause, with each outcome's share of the counted serves. An image
+    without the counters is ABSENT, never 0. `lines` is what the run log prints."""
+    n = sum(1 for m in mem if m.get("kind") == "mem")
+    out: dict = {"result": "INFO", "source": f"mem606's /debug/vars samples ({n}): {CUSTOMER_SERVES_KEY}, "
+                                             f"{CUSTOMER_COLD_KEY}"}
+    anchor = next((m["t"] for m in sorted(mem, key=lambda m: m.get("t") or 0)
+                   if m.get("kind") == "mem" and m.get("load_detected")), None)
+    window = [m for m in mem if anchor is None or m.get("kind") != "mem" or (m.get("t") or 0) >= anchor]
+    r = _phase_counter_report(window, fresh, CUSTOMER_SERVES_KEY, _customer_serves_counters)
+    if r["status"] != "present":
+        out["serves"] = {"status": "ABSENT",
+                         "why": f"{CUSTOMER_SERVES_KEY} is in none of the {n} mem606 samples: an image without "
+                                f"snowplow #1265, or mem606 did not capture it; absent, not 0"}
+        out["lines"] = [f"INFO customer serves: ABSENT ({out['serves']['why']})"]
+        return out
+    c = r["by_phase"]["all"]["counters"]
+    by_handler: dict[str, dict] = {}
+    for k, v in c.items():
+        kind, h, name = k.split("/", 2)
+        by_handler.setdefault(h, {"outcomes": {}, "cold_by_cause": {}})[
+            "outcomes" if kind == "serves" else "cold_by_cause"][name] = v
+    for h in by_handler.values():
+        counted = sum(h["outcomes"].get(o, 0) for o in ("fresh", "stale", "cold"))
+        h["counted"] = counted
+        h["shares"] = {o: _share(h["outcomes"].get(o, 0), counted) for o in ("fresh", "stale", "cold")}
+        h["cold_causes_sum"] = sum(h["cold_by_cause"].values())
+    out["serves"] = {"status": "present", "window_from": anchor, "seconds": r["by_phase"]["all"]["seconds"],
+                     "by_handler": by_handler, "restarts": r["restarts"], "samples": r["samples"]}
+    lines = []
+    for hn, h in sorted(by_handler.items()):
+        sh = h["shares"]
+        lines.append(f"INFO customer serves {hn} (load window, {out['serves']['seconds']:g} s): "
+                     + ", ".join(f"{o} {h['outcomes'].get(o, 0):g}" for o in ("fresh", "stale", "cold", "refused"))
+                     + "; shares of counted: " + ", ".join(f"{o} {'n/a' if sh[o] is None else f'{sh[o]:.1%}'}"
+                                                           for o in ("fresh", "stale", "cold")))
+        causes = {k: v for k, v in sorted(h["cold_by_cause"].items()) if v}
+        lines.append(f"INFO customer serves {hn} cold by cause: "
+                     + (", ".join(f"{k} {v:g}" for k, v in causes.items()) or "none"))
+    if r["restarts"]:
+        lines.append(f"INFO customer serves: {r['restarts']} restart(s) spanned (each pair after one counted from 0)")
+    out["lines"] = lines
+    return out
+
+
 def push_refetch_field(rows: list[dict], src: str) -> dict:
     """push_refetch_report over the driver's viewers' records, or UNMEASURED
     with why (#1066): none recorded is not none happened."""
@@ -4404,6 +4476,13 @@ def evaluate(navs: list[dict], fresh: list[dict], vars_series: list[dict],
     report["egress_connections_report_only"] = _report_only(egress_connections_report, mem or [], phase_src)
     # snowplow #1284: the refresher memo's lookups and would-joins per phase, INFO only
     report["resolve_memo_report_only"] = _report_only(resolve_memo_report, mem or [], phase_src)
+    # snowplow #1265: the customer serves by outcome and cold cause over the load, and what the clients saw per
+    # /call (X-Snowplow-Serve-Outcome), INFO only
+    report["customer_serves_report_only"] = _report_only(customer_serves_report, mem or [], phase_src)
+    if k6 is not None:
+        from bench import serveoutcome   # operator side only (this file also runs alone in Job pods)
+        report["serve_outcome_report_only"] = _report_only(
+            serveoutcome.report, k6.get("browser"), THRESHOLDS["max_nav_ms_for_zero_cold"], k6.get("k6"))
     # report-only warnings: a report that came out empty says so (run606
     # logs each one; the verdict never reads them)
     report["report_warnings"] = (
