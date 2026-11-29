@@ -41,7 +41,7 @@ import exec from 'k6/execution'
 import { sleep } from 'k6'
 import { SharedArray } from 'k6/data'
 import { Counter, Trend } from 'k6/metrics'
-import { firstLoad, firstLoadFailed, pickRoute, sameMenu, userRoutes, walkTree } from './spa.js'
+import { firstLoad, firstLoadFailed, pickRoute, sameMenu, serveOutcomeOf, userRoutes, walkTree } from './spa.js'
 
 const CFG = JSON.parse(open(__ENV.K6_CONFIG || '/opt/k6/config.json'))
 // Bearer tokens obtained by the pod's login initContainer (never under /out).
@@ -50,6 +50,10 @@ const TOKENS = new SharedArray('tokens', () => JSON.parse(open(__ENV.TOKENS_FILE
 const PAGE = new Trend('page_load_ms', true)
 const LOADS = new Counter('page_loads')
 const CALLS = new Counter('page_calls')
+// Snowplow's cache outcome per /call answer (X-Snowplow-Serve-Outcome: fresh | stale | cold; none = no header, a
+// refused or uncounted response). One count per request, tagged with the outcome and the load's kind only: the
+// load driver has no per-call record, so this is the aggregate by outcome. Identity-free.
+const SERVE_OUTCOME = new Counter('call_serve_outcome')
 const NAV_ERRORS = new Counter('page_errors')
 const FIRST_FAILED = new Counter('first_load_failed')
 const ROUTE_MISMATCH = new Counter('route_table_mismatch')
@@ -163,7 +167,10 @@ function fetcher (user, tags) {
       params: { headers: headers(user), tags: Object.assign({ level: String(depth), ub: bucketOf(user) }, tags),
                 timeout: '60s' },
     }))
-    return http.batch(reqs).map((r) => ({ status: r.status, body: r.body || '', refresh: refreshOf(r) }))
+    return http.batch(reqs).map((r) => {
+      SERVE_OUTCOME.add(1, { serve_outcome: serveOutcomeOf(r.headers), kind: (tags && tags.kind) || '' })
+      return { status: r.status, body: r.body || '', refresh: refreshOf(r) }
+    })
   }
 }
 
@@ -279,7 +286,7 @@ export function teardown () {
 export function handleSummary (data) {
   const keep = {}
   for (const [name, m] of Object.entries(data.metrics)) {
-    if (/^(page_load_ms|page_loads|page_calls|page_errors|first_load_failed|route_table_mismatch|bench_frame|dropped_iterations|iterations|arrivals|arrivals_late|arrival_lag_ms|first_loads|clicks_deferred|clicks|clicks_late|click_lag_ms|clicks_open_schedule|http_reqs|http_req_failed|http_req_duration|http_req_blocked|vus_max)(\{|$)/.test(name)) {
+    if (/^(page_load_ms|page_loads|page_calls|call_serve_outcome|page_errors|first_load_failed|route_table_mismatch|bench_frame|dropped_iterations|iterations|arrivals|arrivals_late|arrival_lag_ms|first_loads|clicks_deferred|clicks|clicks_late|click_lag_ms|clicks_open_schedule|http_reqs|http_req_failed|http_req_duration|http_req_blocked|vus_max)(\{|$)/.test(name)) {
       keep[name] = m.values
     }
   }

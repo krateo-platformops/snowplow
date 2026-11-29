@@ -204,7 +204,9 @@ def test_default_capture_prefixes_cover_every_run8_key():
     assert load606.prefixes_missing([]) == sorted(set(K.values()) | set(load606.RUN9_KEYS.values())
                                                   | set(load606.TIER_KEYS.values())    # #1085, run 22
                                                   | set(load606.EGRESS_KEYS.values())   # #1189, run 23
-                                                  | {load606.RESOLVE_MEMO_KEY})          # snowplow #1284
+                                                  | {load606.RESOLVE_MEMO_KEY,            # snowplow #1284
+                                                     load606.CUSTOMER_SERVES_KEY,         # snowplow #1265
+                                                     load606.CUSTOMER_COLD_KEY})
 
 
 # ─── 3. Q2–Q4 gates: the bars are the rulings, and both sides of each bar ──

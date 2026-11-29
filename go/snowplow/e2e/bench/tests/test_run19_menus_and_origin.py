@@ -28,6 +28,7 @@ import pytest
 import yaml
 
 from bench import k6_job, k6eval, load606, load606_job, menu_classes, rbac_model
+from tests.spa_stub import stubbed_spa
 from tests.test_k6_830 import INIT, NODE, NS, needs_node
 from tests.test_run606_real_sequence import BENCH_DIR
 
@@ -352,7 +353,7 @@ def _navigate(tmp_path, user_index, menu, fail=False):
     (tmp_path / "navigate.mjs").write_text(
         (BENCH_DIR / "k6" / "navigate.js").read_text().replace("'./spa.js'", "'./spa.mjs'"))
     (tmp_path / "spa_real.mjs").write_text((BENCH_DIR / "k6" / "spa.js").read_text())
-    (tmp_path / "spa.mjs").write_text(_SPA)
+    (tmp_path / "spa.mjs").write_text(stubbed_spa(_SPA))
     cfg = _cfg(users=30, burst_users=0, composite_routes=[], browser_users=[1], duration_s=30, think_s=1)
     (tmp_path / "config.json").write_text(json.dumps(dict(cfg, viewers=False)))
     (tmp_path / "tokens.json").write_text("[]")

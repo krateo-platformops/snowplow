@@ -32,6 +32,7 @@ import pytest
 from bench import custlat, goruntime, load606, nodes
 from bench import tracing as tr
 from tests.manifests import old_evidence_manifest
+from tests.spa_stub import write_stubbed_spa
 from tests.test_k6_830 import INIT, NODE, NS, needs_node
 from tests.test_run15_customer_latency import DIG_A, DIG_B, P14, _write_run, pairbed  # noqa: F401
 from tests.test_run22_three_runs import ROOM_FOR_THREE, _launch_env
@@ -639,7 +640,7 @@ def _k6_session(tmp_path, src: str, fn: str, i: int):
     for n, s in stubs.items():
         (pkg / n).write_text(s)
     (tmp_path / "navigate.mjs").write_text(src.replace("'./spa.js'", "'./spa.mjs'"))
-    (tmp_path / "spa.mjs").write_text(_SPA)
+    write_stubbed_spa(tmp_path, _SPA)
     routes = [{"path": "/a", "endpoint": "/route?p=/a"}, {"path": "/b", "endpoint": "/route?p=/b"}]
     cfg = k6_job.k6_config(snowplow_url="http://s", init=INIT, frontend_ns=NS, builders_ns=NS, routes=routes,
                            menu_classes={"devs": routes}, class_of=lambda i: "devs", users=1000, burst_users=200,

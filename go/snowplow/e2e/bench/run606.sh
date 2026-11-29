@@ -3292,6 +3292,7 @@ sys.exit(0 if isinstance(v, dict) and v.get("verdict") in ("PASS", "FAIL", "INVA
   done < <(python3 -c 'import json, sys; r = json.load(open(sys.argv[1])).get("report") or {}
 print("\n".join(ln for k in ("tracing_report_only", "egress_connections_report_only", "nodes_report_only",
                              "go_runtime_report_only", "user_buckets_report_only", "resolve_memo_report_only",
+                             "customer_serves_report_only", "serve_outcome_report_only",
                              "host_load_report_only", "incluster_report_only", "cluster_operations_report_only",
                              "snowplow_env", "boot_window_overlap_report_only")
                  for ln in (r.get(k) or {}).get("lines") or []))' \
