@@ -555,6 +555,18 @@ func TestL1646_NoHarvestedLandingSet_IsLeftToTheEngine(t *testing.T) {
 	}
 }
 
+func TestL1646_TheLaneDoesNotParkBehindInFlightCustomerCalls(t *testing.T) {
+	env := l1646Setup(t, "newbie")
+	zeroCustomerInFlight()
+	end := markCustomerInFlight() // a customer call is in flight for the whole arm
+	t.Cleanup(end)
+	if !customerInFlight() {
+		t.Fatal("PRECONDITION: a customer call is in flight")
+	}
+	l1646Login(t, env, "newbie")
+	l1646WaitFor(t, "the lane to complete WHILE a customer call is in flight", func() bool { return laneCompleted.Load() == 1 })
+}
+
 // ── L7 ───────────────────────────────────────────────────────────────────────
 
 func TestL1646_TheEngineClassSeedSkipsALaneOwnedClass_AndTakesItBack(t *testing.T) {
