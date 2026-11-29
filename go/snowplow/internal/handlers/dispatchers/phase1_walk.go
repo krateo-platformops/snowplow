@@ -1796,14 +1796,13 @@ func (w *phase1Walker) descendChildren(ctx context.Context, gvr schema.GroupVers
 			continue
 		}
 		// #74 Class 5 — skip a ref whose name/namespace still carries an
-		// UNSUBSTITUTED widget-template token. See refHasUnresolvedTemplateToken.
-		if refHasUnresolvedTemplateToken(ref) {
+		// UNSUBSTITUTED widget-template token — and #1646 — record the declared
+		// edge parent -> child for every other recursed child, also one already
+		// walked (a widget shared by two pages hangs under both). One helper, shared
+		// with the deep-page drain: declareChild.
+		if !w.declareChild(gvr, in, ref) {
 			continue
 		}
-		// #1646 — the declared edge parent -> child, for EVERY recursed child,
-		// also one already walked: a widget shared by two pages hangs under both.
-		w.navWidgetHarvester.noteEdge(gvr, in.GetNamespace(), in.GetName(),
-			navChildKey{Resource: ref.Resource, Namespace: ref.Namespace, Name: ref.Name})
 		key := navWidgetEndpointKey(ref)
 		if _, seen := w.visited[key]; seen {
 			// Already walked (cycle-safety + shared-subtree dedup). The
@@ -2045,6 +2044,21 @@ func extractResourcesRefsItems(obj map[string]any) []navChildRef {
 // key the visited-set is keyed on.
 func navWidgetEndpointKey(ref templatesv1.ObjectReference) string {
 	return ref.APIVersion + "|" + ref.Resource + "|" + ref.Namespace + "|" + ref.Name
+}
+
+// declareChild is the step BOTH descent loops (descendChildren and the deep-page
+// drain, iterateApiRefPages) take for a recursed child ref before the visited
+// check: a ref that still carries an unresolved template token (#74 Class 5) is
+// skipped entirely (false: no edge, the caller moves on), any other has its
+// declared edge parent -> child recorded for the first-login lane's declared
+// tree (#1646) and the walk continues (true).
+func (w *phase1Walker) declareChild(gvr schema.GroupVersionResource, in *unstructured.Unstructured, ref templatesv1.ObjectReference) bool {
+	if refHasUnresolvedTemplateToken(ref) {
+		return false
+	}
+	w.navWidgetHarvester.noteEdge(gvr, in.GetNamespace(), in.GetName(),
+		navChildKey{Resource: ref.Resource, Namespace: ref.Namespace, Name: ref.Name})
+	return true
 }
 
 // refHasUnresolvedTemplateToken reports whether a resolved child ref still

@@ -638,6 +638,11 @@ func (h *navWidgetHarvester) forgetCoordinate(gvr schema.GroupVersionResource, n
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	dropped := 0
+	// #1646 — the coordinate's declared edges and nav fact go with it: a widget
+	// re-harvested after a forget must not inherit what the gone one declared.
+	ck := navWidgetCoordKey(gvr, ns, name)
+	delete(h.edges, ck)
+	delete(h.navDeclared, ck)
 	for k, e := range h.entries {
 		if e.GVR != gvr || e.W == nil {
 			continue

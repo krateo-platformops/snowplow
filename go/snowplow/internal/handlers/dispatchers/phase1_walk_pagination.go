@@ -538,9 +538,11 @@ func iterateApiRefPages(
 			if !ok {
 				continue
 			}
-			// #1646 — the declared edge, as in descendChildren.
-			w.navWidgetHarvester.noteEdge(gvr, in.GetNamespace(), in.GetName(),
-				navChildKey{Resource: childRef.Resource, Namespace: childRef.Namespace, Name: childRef.Name})
+			// #74 Class 5 skip and #1646 declared edge: the same helper as
+			// descendChildren.
+			if !w.declareChild(gvr, in, childRef) {
+				continue
+			}
 			key := navWidgetEndpointKey(childRef)
 			if _, seen := w.visited[key]; seen {
 				continue
