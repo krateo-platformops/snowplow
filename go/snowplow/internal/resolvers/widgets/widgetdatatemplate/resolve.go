@@ -2,6 +2,12 @@
 // Each entry's jq expression is run against the resolved data dictionary to
 // produce a path/value pair, which the widget resolver merges into the
 // widget's widgetData status.
+//
+// An entry whose jq expression produces no output (`empty`) yields no
+// EvalResult, so the key is left as the static widgetData has it. `null`
+// yields a nil Value and `""` an empty-string Value. When an expression
+// produces several outputs, jqutil.Eval concatenates their JSON text and the
+// first JSON value of that text wins (unchanged behaviour).
 package widgetdatatemplate
 
 import (
@@ -59,6 +65,14 @@ func Resolve(ctx context.Context, opts ResolveOptions) (res []EvalResult, err er
 			if err != nil {
 				// #638: logged by the widget resolver — no value preview.
 				return res, jqsupport.SanitizeError(err)
+			}
+			// A jq expression that produced NO output (`empty`, a failed
+			// `select`) assigns nothing: the key stays as the widget's static
+			// widgetData left it, usually absent. jqutil.Eval returns "" only
+			// for zero outputs; an actual empty-string result is the two
+			// characters `""` and `null` is `null`, so both still assign.
+			if s == "" {
+				continue
 			}
 		}
 

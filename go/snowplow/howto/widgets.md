@@ -74,7 +74,17 @@ Each entry's `expression` is evaluated against `ds` **only when wrapped in
 returns the string unchanged (`widgetdatatemplate/resolve.go`, plumbing
 `jqutil.MaybeQuery`) — an unwrapped value is then stored **verbatim as a literal**,
 not evaluated. The (wrapped) result is set into the static `widgetData` at
-`forPath`. A *read* error on `widgetDataTemplate` **fails soft** to the
+`forPath`. The result's shape decides what is written:
+
+| jq result | effect on `status.widgetData` at `forPath` |
+|---|---|
+| no output (`empty`, a failed `select`, `.x // empty`) | **nothing is assigned**: the key stays as the static `widgetData` has it, usually absent. This is how a template omits an optional key. |
+| `null` | the key is set to `null` |
+| `""` | the key is set to the empty string |
+| any other value | the key is set to it |
+| several outputs | unchanged: `jqutil.Eval` concatenates their JSON text and the first JSON value of the text is used (`1, 2` is `12`, `"a", "b"` is `"a"`); do not rely on it |
+
+(Before this rule `empty` was written as `""`.) A *read* error on `widgetDataTemplate` **fails soft** to the
 static-only `widgetData` (`resolveWidgetData`, `resolve.go`) — a load-bearing
 invariant kept symmetric with the cache routing predicate so a read error can
 never land a ServiceAccount-maximal aggregate in the shared identity-free cell.
