@@ -46,12 +46,16 @@ type buildFlight struct {
 	done chan struct{}
 }
 
+// buildRegistry is a sync.Map of L1 key -> *buildFlight. Every /call asks it
+// "is my key in flight" (hits included), and nearly always the answer is no:
+// Load on a sync.Map reads a lock-free snapshot, so that common case takes no
+// shared lock and scales with the CPUs. Only a leader (LoadOrStore) and its end
+// (CompareAndDelete) write.
 type buildRegistry struct {
-	mu sync.Mutex
-	m  map[string]*buildFlight
+	m sync.Map // string -> *buildFlight
 }
 
-var builds = &buildRegistry{m: map[string]*buildFlight{}}
+var builds = &buildRegistry{}
 
 // beginBuild registers key as being built. leader is false (and end a no-op)
 // when a build for key is already in flight: the caller is then not the
@@ -60,23 +64,15 @@ func beginBuild(key string) (end func(), leader bool) {
 	if key == "" {
 		return func() {}, false
 	}
-	builds.mu.Lock()
-	if _, busy := builds.m[key]; busy {
-		builds.mu.Unlock()
+	f := &buildFlight{done: make(chan struct{})}
+	if _, busy := builds.m.LoadOrStore(key, f); busy {
 		return func() {}, false
 	}
-	f := &buildFlight{done: make(chan struct{})}
-	builds.m[key] = f
-	builds.mu.Unlock()
 	buildInflight.Add(1)
 	var once sync.Once
 	return func() {
 		once.Do(func() {
-			builds.mu.Lock()
-			if builds.m[key] == f {
-				delete(builds.m, key)
-			}
-			builds.mu.Unlock()
+			builds.m.CompareAndDelete(key, f)
 			buildInflight.Add(-1)
 			close(f.done)
 		})
@@ -86,9 +82,7 @@ func beginBuild(key string) (end func(), leader bool) {
 // buildInFlight reports whether a build for key is in flight (tests, and the
 // lane's gauge reasoning).
 func buildInFlight(key string) bool {
-	builds.mu.Lock()
-	defer builds.mu.Unlock()
-	_, ok := builds.m[key]
+	_, ok := builds.m.Load(key)
 	return ok
 }
 
@@ -99,12 +93,11 @@ func joinBuild(ctx context.Context, key string) (waited bool, err error) {
 	if key == "" {
 		return false, nil
 	}
-	builds.mu.Lock()
-	f, busy := builds.m[key]
-	builds.mu.Unlock()
+	v, busy := builds.m.Load(key)
 	if !busy {
 		return false, nil
 	}
+	f := v.(*buildFlight)
 	start := time.Now()
 	buildJoinWaiting.Add(1)
 	defer buildJoinWaiting.Add(-1)
@@ -300,9 +293,7 @@ func seedAwaitInFlightBuild(ctx context.Context, mode seedScopeMode, handle cach
 
 // resetBuildFlightForTest clears the registry and the counters.
 func resetBuildFlightForTest() {
-	builds.mu.Lock()
-	builds.m = map[string]*buildFlight{}
-	builds.mu.Unlock()
+	builds.m.Range(func(k, _ any) bool { builds.m.Delete(k); return true })
 	buildInflight.Store(0)
 	buildJoinWaiting.Store(0)
 	buildJoinTotal.Store(0)
