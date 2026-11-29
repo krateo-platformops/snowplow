@@ -94,6 +94,16 @@ Both headers are additive and only present when the response was cache-keyed
 there is nothing to arm). They are in the CORS `ExposedHeaders` list so a
 cross-origin fetch can read them.
 
+Two more response headers are in the same CORS `ExposedHeaders` list, for a
+browser-side reader (the bench's Chrome driver); the SPA ignores both.
+`X-Snowplow-Serve-Outcome` is `fresh`, `stale` or `cold` on every counted
+customer `/call`. `X-Snowplow-Serve-Cause` is present exactly when the outcome is
+`cold`, with one closed token: `never_stored`, `declined`, `evicted`,
+`stale_input_resolve`, `expired_ttl`, `evicted_maxage`, `ineligible_key`,
+`dry_run` or `cache_off`. Neither header ever carries an identity, a key, a
+resource name or a body (`docs/architecture/observability.md`, "Customer
+serves").
+
 ### 2.5 `class` — read it from the response, don't guess
 **Send back the value of `X-Snowplow-Refresh-Class` from the `/call` response.**
 That is the class snowplow keyed the response under, so it is always the

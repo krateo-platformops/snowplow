@@ -24,10 +24,24 @@ func registerCustomerServeInstruments(m metric.Meter) error {
 		return err
 	}
 	cold, err := m.Int64ObservableCounter("snowplow_customer_serves_cold_total",
-		metric.WithDescription("The cold serves of snowplow_customer_serves_total, by handler and cause {no_cell: the lookup found no cell (never stored, declined, evicted, or a D2 stale-input resolve); expired_ttl / evicted_maxage: this lookup found the cell past its TTL / the max entry age; ineligible_key: no servable key (\"\" BindingUID, no identity); dry_run: an inert request; cache_off: no resolved-output store}. #1265."))
+		metric.WithDescription("The cold serves of snowplow_customer_serves_total, by handler and cause {never_stored: no cell and no record of one leaving; declined: the resolve that would have stored it was refused by a Put gate; evicted: the store removed the cell (LRU or invalidation); stale_input_resolve: the cell was absent and the live resolve was served a stale input (D2); expired_ttl / evicted_maxage: the cell was past its TTL / the max entry age; ineligible_key: no servable key (\"\" BindingUID, no identity); dry_run: an inert request; cache_off: no resolved-output store}. #1265."))
 	if err != nil {
 		return err
 	}
+	// #1265 — the age of an expired cell, by cause and TTL class: a real histogram, fed
+	// by the recorder below (dispatchers cannot import this package). Closed attributes
+	// only: no key, no identity.
+	ageAtExpiry, err := m.Int64Histogram("snowplow_customer_serves_cold_age_at_expiry_ms",
+		metric.WithDescription("Age (ms) of the cell behind an expired_ttl / evicted_maxage cold serve when the store found it expired, by cause and ttl_class {store: the store TTL; uaf_override: the UAF_RESOLVED_TTL_SECONDS cap; other_override: any other shorter per-entry TTL}. #1265."),
+		metric.WithUnit("ms"),
+		metric.WithExplicitBucketBoundaries(dispatchers.ColdAgeAtExpiryBoundsMS...))
+	if err != nil {
+		return err
+	}
+	dispatchers.SetColdAgeAtExpiryRecorder(func(cause, class string, ageMS int64) {
+		ageAtExpiry.Record(context.Background(), ageMS, metric.WithAttributes(
+			attribute.String("cause", cause), attribute.String("ttl_class", class)))
+	})
 	_, err = m.RegisterCallback(func(_ context.Context, o metric.Observer) error {
 		for _, c := range dispatchers.CustomerServesSnapshot() {
 			o.ObserveInt64(serves, int64(c.Count), metric.WithAttributes(

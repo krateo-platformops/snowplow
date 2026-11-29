@@ -187,6 +187,8 @@ var nonCacheInitPublishers = map[string][]string{
 	// cache-off control arm reads it); gating it would report "no cold serves"
 	// as an absence exactly where every serve is cold.
 	"internal/handlers/dispatchers/customer_serves.go": {"snowplow_customer_serves_cold_total", "snowplow_customer_serves_total"},
+	// #1265 — the age-at-expiry buckets: same reason (published whatever the cache mode).
+	"internal/handlers/dispatchers/customer_serves_age.go": {"snowplow_customer_serves_cold_age_at_expiry_ms"},
 }
 
 // legacyHG321Keys are the five names the shell falsifier asserted since
