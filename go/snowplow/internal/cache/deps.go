@@ -45,6 +45,8 @@ package cache
 
 import (
 	"context"
+
+	"github.com/krateo-platformops/snowplow/internal/workorigin"
 	"log/slog"
 	"os"
 	"strconv"
@@ -338,7 +340,7 @@ func WithBackgroundResolve(ctx context.Context) context.Context {
 	if ctx == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, ctxKeyBackgroundResolve, true)
+	return workorigin.Stamp(context.WithValue(ctx, ctxKeyBackgroundResolve, true), workorigin.Background) // #1260: the log decorator reads it
 }
 
 // BackgroundResolveFromContext reports whether ctx was marked by

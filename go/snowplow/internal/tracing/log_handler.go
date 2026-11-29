@@ -3,7 +3,9 @@ package tracing
 import (
 	"context"
 	"log/slog"
+	"sync/atomic"
 
+	"github.com/krateo-platformops/snowplow/internal/workorigin"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -68,13 +70,42 @@ type traceCorrelationHandler struct {
 	ops     []func(slog.Handler) slog.Handler // derivation chain, in order
 	derived slog.Handler                      // ops applied to root, cached for the no-span path
 	level   level                             // the keys the current level holds, each once (#916)
+	byOrig  *originHandlers                   // derived + work_origin, one per origin, built on first use (#1260)
+}
+
+// originHandlers caches, per work origin, the derived handler that already
+// carries work_origin. The set is closed (workorigin.All), so the cache is at
+// most len(All) handlers per derived logger and a record costs no allocation.
+type originHandlers struct {
+	h [8]atomic.Pointer[slog.Handler]
+}
+
+// attrWorkOrigin is the top-level field every record carries (#1260): which
+// driver produced the work (request, refresher, cohort seed, prewarm, D2
+// stale replace) or "unknown" when the ctx carries no marker. It is stamped
+// ONCE at each driver's root (package workorigin) and added here, the way
+// trace_id is; no call site names it. A closed set of constants, never identity.
+const attrWorkOrigin = "work_origin"
+
+// forOrigin returns the derived handler with work_origin applied at the TOP
+// level (root first, then the derivation chain, as for trace_id).
+func (h *traceCorrelationHandler) forOrigin(i int) slog.Handler {
+	if p := h.byOrig.h[i].Load(); p != nil {
+		return *p
+	}
+	target := h.root.WithAttrs([]slog.Attr{slog.String(attrWorkOrigin, workorigin.All[i])})
+	for _, op := range h.ops {
+		target = op(target)
+	}
+	h.byOrig.h[i].Store(&target)
+	return target
 }
 
 // NewTraceCorrelationHandler wraps base in the decorator. buildLogHandler in
 // package main is the production caller; it lives here so an arm anywhere in
 // the module can send a record through the real decorator.
 func NewTraceCorrelationHandler(base slog.Handler) slog.Handler {
-	return &traceCorrelationHandler{root: base, derived: base}
+	return &traceCorrelationHandler{root: base, derived: base, byOrig: &originHandlers{}}
 }
 
 // Enabled defers to the derived handler so level filtering is unchanged.
@@ -87,12 +118,14 @@ func (h *traceCorrelationHandler) Enabled(ctx context.Context, l slog.Level) boo
 // handler untouched.
 func (h *traceCorrelationHandler) Handle(ctx context.Context, r slog.Record) error {
 	sc := trace.SpanContextFromContext(ctx)
+	oi := workorigin.Index(ctx)
 	if !sc.IsValid() {
-		return h.derived.Handle(ctx, r)
+		return h.forOrigin(oi).Handle(ctx, r)
 	}
 	target := h.root.WithAttrs([]slog.Attr{
 		slog.String("trace_id", sc.TraceID().String()),
 		slog.String("span_id", sc.SpanID().String()),
+		slog.String(attrWorkOrigin, workorigin.All[oi]),
 	})
 	for _, op := range h.ops {
 		target = op(target)
@@ -131,5 +164,5 @@ func (h *traceCorrelationHandler) extend(op func(slog.Handler) slog.Handler) *tr
 	ops := make([]func(slog.Handler) slog.Handler, len(h.ops), len(h.ops)+1)
 	copy(ops, h.ops)
 	ops = append(ops, op)
-	return &traceCorrelationHandler{root: h.root, ops: ops, derived: op(h.derived)}
+	return &traceCorrelationHandler{root: h.root, ops: ops, derived: op(h.derived), byOrig: &originHandlers{}}
 }
