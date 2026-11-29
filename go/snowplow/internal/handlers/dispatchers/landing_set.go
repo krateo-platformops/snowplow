@@ -94,16 +94,29 @@ func navItemAllowed(it navItem, refs navRefs) bool {
 //     `linkOnly`), in `order` (a stable sort; a missing order counts as 100);
 //  2. an item is ALLOWED by navItemAllowed;
 //  3. `/` opens the first allowed item with `home: true`, else the first allowed
-//     candidate; with no allowed candidate there is no home page (ok=false).
+//     candidate, and if no route item is allowed, the first route item (the
+//     browser keeps routes[0]); ok=false only when there is no route item.
+//
+// Step 3 is the schema line: "`/` opens the first allowed item with `home: true`;
+// if there is none, the first allowed route item; if no route item is allowed,
+// the first route item." (frontend#839, Menu.schema.json, items[].home). The lane
+// builds that page under the class's own identity, so whatever the browser would
+// get, a denial included, is what gets built.
 //
 // Several items with home:true are not an error: the first in order wins.
 func landingOf(items []navItem, refs navRefs) (navItem, bool) {
 	sorted := append([]navItem(nil), items...)
 	sort.SliceStable(sorted, func(i, j int) bool { return orderOf(sorted[i]) < orderOf(sorted[j]) })
-	var first *navItem
+	var first, firstRoute *navItem
 	for i := range sorted {
 		it := sorted[i]
-		if it.Path == "" || it.LinkOnly || !navItemAllowed(it, refs) {
+		if it.Path == "" || it.LinkOnly {
+			continue
+		}
+		if firstRoute == nil {
+			firstRoute = &sorted[i]
+		}
+		if !navItemAllowed(it, refs) {
 			continue
 		}
 		if it.Home {
@@ -113,10 +126,13 @@ func landingOf(items []navItem, refs navRefs) (navItem, bool) {
 			first = &sorted[i]
 		}
 	}
-	if first == nil {
-		return navItem{}, false
+	if first != nil {
+		return *first, true
 	}
-	return *first, true
+	if firstRoute != nil {
+		return *firstRoute, true // no route item is allowed: the first route item
+	}
+	return navItem{}, false
 }
 
 func orderOf(it navItem) float64 {
@@ -201,6 +217,9 @@ func navRefsOf(obj map[string]any) (navRefs, map[string]string) {
 			}
 		default:
 			refs.Denied[id] = true
+			if p, _ := m["path"].(string); p != "" {
+				paths[id] = p // a denied page is still the page the browser opens
+			}
 		}
 	}
 	return refs, paths

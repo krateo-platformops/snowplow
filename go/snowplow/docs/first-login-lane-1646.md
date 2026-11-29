@@ -42,7 +42,9 @@ Secret precedes the first /call by about 0.5 s.
      is the frontend's `isNavEntryAllowed` (no `resourceRefId`; or the ref is
      present in the resolved `resourcesRefs`; or the ref failed; or nothing was
      checked or denied at all); the result is the first allowed item with
-     `home: true`, else the first allowed candidate, else no home page. The
+     `home: true`, else the first allowed candidate, and if no route item is
+     allowed, the first route item (the browser keeps `routes[0]`; the schema line
+     of frontend#839, `items[].home`), else no home page. The
      item's ref names the page root; the page root and its declared subtree are
      built.
    - **Absent fields.** A portal without `home` (for example 1.8.238) has no

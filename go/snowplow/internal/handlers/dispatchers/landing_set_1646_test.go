@@ -209,12 +209,14 @@ func TestH1_1646_HomeRule_Table(t *testing.T) {
 		{"home denied: the first allowed route", []navItem{a, b, c}, only("ra", "rc"), "/a"},
 		{"home denied and first denied too: the next allowed", []navItem{a, b, c}, only("rc"), "/c"},
 		{"no home marked (a portal without the field): the first allowed route", []navItem{a, {Path: "/b", ResourceRefID: "rb", Order: 20, HasOrder: true}, c}, refsAll, "/a"},
-		{"no allowed candidate: no home page", []navItem{a, b, c}, only("zz"), ""},
+		{"no allowed candidate: the first route item (the browser keeps routes[0])", []navItem{a, b, c}, only("zz"), "/a"},
+		{"no allowed candidate: link-only and path-less items are not route items", []navItem{{Path: "/l", ResourceRefID: "rl", LinkOnly: true, Order: 1, HasOrder: true}, {ResourceRefID: "rn", Order: 2, HasOrder: true}, c}, only("zz"), "/c"},
+		{"no route item at all: no home page", []navItem{{ResourceRefID: "ra"}, {Path: "/l", LinkOnly: true}}, refsAll, ""},
 		{"link-only home is never a candidate", []navItem{a, {Path: "/b", ResourceRefID: "rb", Order: 20, HasOrder: true, Home: true, LinkOnly: true}, c}, refsAll, "/a"},
 		{"an alias item without a path is not a candidate", []navItem{{ResourceRefID: "ra", Order: 1, HasOrder: true, Home: true}, b}, refsAll, "/b"},
 		{"a failed ref counts as allowed", []navItem{a, b}, navRefs{Present: map[string]bool{"ra": true}, Denied: map[string]bool{}, Failed: map[string]bool{"rb": true}}, "/b"},
 		{"nothing checked and nothing denied: every item is allowed", []navItem{a, b, c}, navRefs{Present: map[string]bool{}, Denied: map[string]bool{}, Failed: map[string]bool{}}, "/b"},
-		{"something denied and nothing present: an absent ref is denied", []navItem{a, b, c}, navRefs{Present: map[string]bool{}, Denied: map[string]bool{"rb": true}, Failed: map[string]bool{}}, ""},
+		{"something denied and nothing present: every ref is denied, so the first route item", []navItem{a, b, c}, navRefs{Present: map[string]bool{}, Denied: map[string]bool{"ra": true, "rb": true, "rc": true}, Failed: map[string]bool{}}, "/a"},
 		{"an item with no resourceRefId is allowed", []navItem{{Path: "/x", Order: 5, HasOrder: true}, b}, only("ra"), "/x"},
 		{"a home item with no resourceRefId is allowed", []navItem{a, {Path: "/h", Order: 50, HasOrder: true, Home: true}}, only("ra"), "/h"},
 		{"a missing order counts 100", []navItem{{Path: "/late", ResourceRefID: "ra", Order: 150, HasOrder: true}, {Path: "/none", ResourceRefID: "ra"}}, only("ra"), "/none"},
@@ -330,6 +332,25 @@ func TestS2_1646_HomeDenied_FirstAllowedRoute(t *testing.T) {
 	got, home := l1646Landing(t, l1646Declared(l1646Id), menu, nil)
 	if !home {
 		t.Fatal("a fallback home page")
+	}
+	l1646Same(t, got, append(append([]string{}, l1646Shell...), "pa", "pa1"))
+}
+
+// No route item is allowed: the browser keeps routes[0], so the lane builds that
+// page too, under the class's own identity (frontend#839 schema: "if no route
+// item is allowed, the first route item"). A denied ref still names its page.
+func TestS2_1646_NoAllowedRoute_TheFirstRouteItemsPageIsBuilt(t *testing.T) {
+	denied := func(id, page string) map[string]any {
+		m := l1646Ref(id, page, false)
+		m["path"] = l1646RefPath(page)
+		return m
+	}
+	menu := l1646ResolvedMenu(
+		[]any{l1646Item("/b", "rb", int64(20), map[string]any{"home": true}), l1646Item("/a", "ra", int64(10), nil)},
+		[]any{denied("ra", "pa"), denied("rb", "pb")})
+	got, home := l1646Landing(t, l1646Declared(l1646Id), menu, nil)
+	if !home {
+		t.Fatal("the first route item is the home page")
 	}
 	l1646Same(t, got, append(append([]string{}, l1646Shell...), "pa", "pa1"))
 }
