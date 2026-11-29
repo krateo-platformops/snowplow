@@ -15,7 +15,9 @@ package cache
 
 import (
 	"context"
+
 	"expvar"
+	"github.com/krateo-platformops/snowplow/internal/workorigin"
 	"sync/atomic"
 )
 
@@ -31,7 +33,7 @@ func WithPrewarmPath(ctx context.Context) context.Context {
 	if ctx == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, ctxKeyPrewarmPath, true)
+	return workorigin.Stamp(context.WithValue(ctx, ctxKeyPrewarmPath, true), workorigin.PrewarmPath) // #1260
 }
 
 // PrewarmPathFromContext reports whether ctx is on a prewarm walk (#214).
