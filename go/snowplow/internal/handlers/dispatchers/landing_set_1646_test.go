@@ -218,6 +218,7 @@ func TestH1_1646_HomeRule_Table(t *testing.T) {
 		{"an item with no resourceRefId is allowed", []navItem{{Path: "/x", Order: 5, HasOrder: true}, b}, only("ra"), "/x"},
 		{"a home item with no resourceRefId is allowed", []navItem{a, {Path: "/h", Order: 50, HasOrder: true, Home: true}}, only("ra"), "/h"},
 		{"a missing order counts 100", []navItem{{Path: "/late", ResourceRefID: "ra", Order: 150, HasOrder: true}, {Path: "/none", ResourceRefID: "ra"}}, only("ra"), "/none"},
+		{"a missing order counts 100, after an order of 50", []navItem{{Path: "/none", ResourceRefID: "ra"}, {Path: "/fifty", ResourceRefID: "ra", Order: 50, HasOrder: true}}, only("ra"), "/fifty"},
 		{"two homes: the first in order wins", []navItem{{Path: "/h2", ResourceRefID: "ra", Order: 20, HasOrder: true, Home: true}, {Path: "/h1", ResourceRefID: "ra", Order: 10, HasOrder: true, Home: true}}, only("ra"), "/h1"},
 		{"equal orders keep the declared order (stable)", []navItem{{Path: "/first", ResourceRefID: "ra", Order: 10, HasOrder: true}, {Path: "/second", ResourceRefID: "ra", Order: 10, HasOrder: true}}, only("ra"), "/first"},
 		{"no items", nil, refsAll, ""},
