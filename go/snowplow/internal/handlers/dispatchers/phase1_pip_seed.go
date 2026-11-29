@@ -85,7 +85,6 @@ import (
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/endpoints"
-	"github.com/krateo-platformops/plumbing/jwtutil"
 	"github.com/krateo-platformops/snowplow/apis"
 	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
@@ -604,15 +603,6 @@ type seedTarget struct {
 	Population int
 }
 
-// seedUserInfo is the UserInfo a seed resolves under: the credential's own
-// username and groups, as the authn JWT hands them to a request (a copy; never
-// aliasing the cohort's slice). The one place the seed derives an identity for
-// the key fold and the template (#1644); widgets.IdentityExtras reads it on
-// both paths.
-func seedUserInfo(username string, groups []string) jwtutil.UserInfo {
-	return jwtutil.UserInfo{Username: username, Groups: append([]string(nil), groups...)}
-}
-
 // withCohortSeedContext builds the per-cohort seed context. Mirrors
 // withContentPrewarmSAContext (phase1_content_prewarm.go) for the SA
 // transport seam (WithUserConfig / WithInternalEndpoint /
@@ -645,18 +635,13 @@ func withCohortSeedContext(ctx context.Context, cohort seedTarget,
 		// is NOT in it; the apiserver adds it only when RBAC is evaluated, and so
 		// does the evaluator (rbac.EvaluationGroups), for a group representative
 		// below (#424).
-		xcontext.WithUserInfo(seedUserInfo(cohort.Username, cohort.Groups)),
 	}
 	rctx := xcontext.BuildContext(ctx, opts...)
-	if cohort.Username == "" {
-		// #424 — a group representative (Username=="", pickRepresentativeFromSubjects)
-		// stands for any member of its groups; EvaluateRBAC matches a
-		// system:authenticated subject only for a non-empty username, so without
-		// this mark the seeded body would lack every grant a real member gets
-		// through system:authenticated: a NARROWER body under the very key that
-		// member derives. The mark adds the group to the EVALUATION only (#1644).
-		rctx = rbac.WithGroupRepresentative(rctx)
-	}
+	// #1644 / #424 — the cohort's identity is the credential's own (what the
+	// widget folds and renders); a group representative's RBAC evaluation gets
+	// system:authenticated at the evaluator. rbac.WithBackgroundIdentity is the one
+	// constructor the refresher and the repick use too.
+	rctx = rbac.WithBackgroundIdentity(rctx, cohort.Username, cohort.Groups)
 	// #841 — the seed class the primitives stamp on the cells they insert
 	// (cache.ResolvedEntry.SeedOrigin; counts only, never identity).
 	// cohort.Learned, not the privacy predicate: a base representative whose

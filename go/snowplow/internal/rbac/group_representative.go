@@ -2,6 +2,10 @@ package rbac
 
 import (
 	"context"
+	"sync/atomic"
+
+	xcontext "github.com/krateo-platformops/plumbing/context"
+	"github.com/krateo-platformops/plumbing/jwtutil"
 
 	"github.com/krateo-platformops/snowplow/internal/cache"
 )
@@ -27,12 +31,33 @@ import (
 // paths.
 type groupRepresentativeKey struct{}
 
-// WithGroupRepresentative marks ctx as resolving for a group representative: a
-// requester with no username whose RBAC evaluation holds the apiserver's
-// implicit group. It never changes UserInfo. A request path never sets it.
-func WithGroupRepresentative(ctx context.Context) context.Context {
-	return context.WithValue(ctx, groupRepresentativeKey{}, true)
+// WithBackgroundIdentity is the ONE constructor of the identity a background
+// resolve (the prewarm seed, the refresher, a repick) runs under. It installs
+// UserInfo{username, a copy of groups}: the credential's own identity, exactly
+// what a request carries, which is what the widget folds and renders. For a
+// requester with no username (a group representative) it also marks the ctx so
+// the evaluator gives its RBAC evaluation the apiserver's implicit group
+// (EvaluationGroups). Nothing else sets the mark: a username-less UserInfo built
+// any other way is evaluated as "no requester" (TestNoUsernamelessEvaluationIsUnmarked1644).
+func WithBackgroundIdentity(ctx context.Context, username string, groups []string) context.Context {
+	ctx = xcontext.BuildContext(ctx, xcontext.WithUserInfo(jwtutil.UserInfo{
+		Username: username,
+		Groups:   append([]string(nil), groups...),
+	}))
+	if username == "" {
+		ctx = context.WithValue(ctx, groupRepresentativeKey{}, true)
+	}
+	return ctx
 }
+
+// unmarkedUsernameless counts evaluations of a username-less requester that
+// carries groups and no mark: a group representative built without
+// WithBackgroundIdentity, whose evaluation would silently lack
+// system:authenticated (#424, #1644). Always zero in production.
+var unmarkedUsernameless atomic.Uint64
+
+// UnmarkedUsernamelessEvaluations is the guard's reading.
+func UnmarkedUsernamelessEvaluations() uint64 { return unmarkedUsernameless.Load() }
 
 // EvaluationGroups is the group set an RBAC evaluation of (username, groups)
 // under ctx uses: groups unchanged, except for a marked group representative,
@@ -44,6 +69,9 @@ func EvaluationGroups(ctx context.Context, username string, groups []string) []s
 		return groups
 	}
 	if v, _ := ctx.Value(groupRepresentativeKey{}).(bool); !v {
+		if len(groups) > 0 {
+			unmarkedUsernameless.Add(1)
+		}
 		return groups
 	}
 	return cache.WithAuthenticatedGroup(username, groups)

@@ -178,19 +178,18 @@ func TestGroupOnlySeedSkipsUsernameFoldingWidget1644(t *testing.T) {
 // copy that never aliases the cohort's slice.
 func TestSeedUserInfoIsTheCredentialsOwnIdentity1644(t *testing.T) {
 	cohortGroups := []string{"devs", "ops"}
-	ui := seedUserInfo("", cohortGroups)
-	if !reflect.DeepEqual(ui, jwtutil.UserInfo{Groups: []string{"devs", "ops"}}) {
-		t.Fatalf("seed UserInfo = %+v", ui)
-	}
-	ui.Groups[0] = "mutated"
-	if cohortGroups[0] != "devs" {
-		t.Fatalf("seed UserInfo aliases the cohort's groups")
-	}
 	cohort := seedTarget{Username: "", Groups: cohortGroups}
 	ctx := withCohortSeedContext(context.Background(), cohort, endpoints.Endpoint{}, nil)
 	got, err := xcontext.UserInfo(ctx)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, jwtutil.UserInfo{Groups: []string{"devs", "ops"}}) {
+		t.Fatalf("seed UserInfo = %+v", got)
+	}
+	got.Groups[0] = "mutated"
+	if cohortGroups[0] != "devs" {
+		t.Fatalf("seed UserInfo aliases the cohort's groups")
 	}
 	for _, g := range got.Groups {
 		if g == "system:authenticated" || g == "system:unauthenticated" {

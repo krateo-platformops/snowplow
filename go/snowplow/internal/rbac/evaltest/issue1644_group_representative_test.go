@@ -49,7 +49,7 @@ func p1644Can(t *testing.T, ctx context.Context, username string, groups []strin
 func TestIssue1644_AuthenticatedGroupAddedOnlyAtTheEvaluator(t *testing.T) {
 	newTestWatcher(t, p1644World()...)
 	plain := context.Background()
-	rep := rbac.WithGroupRepresentative(plain)
+	rep := rbac.WithBackgroundIdentity(plain, "", nil)
 	devs := []string{"l1644-devs"}
 
 	cases := []struct {
@@ -93,7 +93,7 @@ func TestIssue1644_AuthenticatedGroupAddedOnlyAtTheEvaluator(t *testing.T) {
 // the caller's slice is never grown in place (UserInfo.Groups is shared with
 // the key fold and the template).
 func TestIssue1644_EvaluationGroups(t *testing.T) {
-	rep := rbac.WithGroupRepresentative(context.Background())
+	rep := rbac.WithBackgroundIdentity(context.Background(), "", nil)
 	plain := context.Background()
 	in := make([]string, 1, 4) // spare capacity: an append would write into it
 	in[0] = "g"
@@ -120,5 +120,23 @@ func TestIssue1644_EvaluationGroups(t *testing.T) {
 	}
 	if got := rbac.EvaluationGroups(rep, "", []string{"system:unauthenticated"}); !reflect.DeepEqual(got, []string{"system:unauthenticated"}) {
 		t.Errorf("rep presenting system:unauthenticated got %q", got)
+	}
+}
+
+// The guard: a username-less requester carrying groups that reaches the
+// evaluator WITHOUT the mark is counted (always zero in production, asserted
+// zero by the seed, refresher and repick arms in the dispatchers package).
+func TestNoUsernamelessEvaluationIsUnmarked1644(t *testing.T) {
+	newTestWatcher(t, p1644World()...)
+	before := rbac.UnmarkedUsernamelessEvaluations()
+	p1644Can(t, context.Background(), "", []string{"l1644-devs"}, "viaauth")
+	if got := rbac.UnmarkedUsernamelessEvaluations() - before; got != 1 {
+		t.Fatalf("an unmarked username-less evaluation was counted %d times, want 1", got)
+	}
+	before = rbac.UnmarkedUsernamelessEvaluations()
+	p1644Can(t, rbac.WithBackgroundIdentity(context.Background(), "", []string{"l1644-devs"}), "", []string{"l1644-devs"}, "viaauth")
+	p1644Can(t, context.Background(), "alice", []string{"l1644-devs"}, "viaauth")
+	if got := rbac.UnmarkedUsernamelessEvaluations() - before; got != 0 {
+		t.Fatalf("a marked representative or a requester with a username was counted %d times", got)
 	}
 }
