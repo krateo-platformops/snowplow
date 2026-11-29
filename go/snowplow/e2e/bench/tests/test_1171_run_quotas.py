@@ -152,7 +152,7 @@ def _needs(fp) -> dict[str, int]:
 
 
 def test_the_table_reads_every_part_of_the_footprint_and_each_row_reads_one():
-    fp = gke.footprint(gke.default_spec(NAME, cluster_version="1.37"), lb_services=1)
+    fp = gke.footprint(gke.default_spec(NAME, cluster_version="1.37"), lb_services=2)   # 2 > 1 cluster: HEALTH_CHECKS reads clusters
     base = _needs(fp)
     read_by_some_row = set()
     rows_reading = {row.quota: False for row in gke.RUN_QUOTAS}
@@ -169,7 +169,8 @@ def test_the_table_reads_every_part_of_the_footprint_and_each_row_reads_one():
     # every regional row names a quota the region really lists (the 10-25 reading)
     region_metrics = {m for row in gke.RUN_QUOTAS if row.source == "region" for m, _, _ in row.needs(fp)}
     assert region_metrics <= LISTED, region_metrics - LISTED
-    assert set(base) == region_metrics | {gke.CLUSTER_QUOTA_ID, "CPUS_ALL_REGIONS", "FIREWALLS"}
+    assert set(base) == region_metrics | {gke.CLUSTER_QUOTA_ID, "CPUS_ALL_REGIONS", "FIREWALLS",
+                                                         "TARGET_POOLS", "HEALTH_CHECKS"}
 
 
 def test_the_table_holds_every_quota_the_issues_name():
@@ -413,7 +414,7 @@ def test_gke_1_37_adds_a_backend_service_and_a_neg_per_zone_for_each_load_balanc
     assert (old["REGIONAL_EXTERNAL_NETWORK_LB_BACKEND_SERVICES"], old["NETWORK_ENDPOINT_GROUPS"]) == (0, 0)
     assert (new["REGIONAL_EXTERNAL_NETWORK_LB_BACKEND_SERVICES"], new["NETWORK_ENDPOINT_GROUPS"]) == (4, 4)
     assert {k: v for k, v in new.items() if old[k] != v} == {"REGIONAL_EXTERNAL_NETWORK_LB_BACKEND_SERVICES": 4,
-                                                             "NETWORK_ENDPOINT_GROUPS": 4}
+                                                             "NETWORK_ENDPOINT_GROUPS": 4, "TARGET_POOLS": 0}
     region = fake_region.quotas({"FAKE_USAGE_NETWORK_ENDPOINT_GROUPS": "98"})
     assert quota_line(region, _pair(lb=2, version="1.36"), "NETWORK_ENDPOINT_GROUPS")[0]
     ok, msg = quota_line(region, _pair(lb=2, version="1.37.1-gke.100"), "NETWORK_ENDPOINT_GROUPS")

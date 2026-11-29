@@ -19,7 +19,7 @@ the live API rather than on an outcome:
     returned them on 2026-11-12 (fixtures/project_quotas_20261112.json: FIREWALLS
     68 of 100 among them, no CPUS_ALL_REGIONS), FAKE_PROJECT_USAGE_<METRIC>
     steering a usage, and FAKE_PROJECT_QUOTAS (a JSON list) replacing or adding
-    quotas by metric;
+    quotas by metric (IN_USE_ADDRESSES: limit 500 and the VM IPs of every region unless an arm states it);
   - FAKE_FAIL_READ: those reads fail as real gcloud fails them (#1172 B2,
     B3; read_failure below): a failed LIST exits 0 with "[]" and a WARNING
     unless the call sets CLOUDSDK_COMPUTE_ALLOW_PARTIAL_ERROR=false.
@@ -53,12 +53,12 @@ def region_list(kind: str, env=None) -> list:
     return json.loads(_env(env).get(LISTS[kind]) or "[]")
 
 
-def reported_in_use(env=None, region: str = "europe-west4") -> int:
+def reported_in_use(env=None, region: str | None = "europe-west4") -> int:
     """What `regions describe` reports for IN_USE_ADDRESSES: the region's VM
-    external IPs; no forwarding rule's (the three readings, module doc)."""
+    external IPs; no forwarding rule's (the three readings, module doc). `region` None: every region's."""
     n = 0
     for i in region_list("instances", env):
-        if str(i.get("zone", "")).rsplit("/", 1)[-1].rsplit("-", 1)[0] != region:
+        if region is not None and str(i.get("zone", "")).rsplit("/", 1)[-1].rsplit("-", 1)[0] != region:
             continue
         for nic in i.get("networkInterfaces") or []:
             n += sum(1 for ac in nic.get("accessConfigs") or [] if ac.get("natIP"))
@@ -93,6 +93,11 @@ def quotas(env=None, name: str = "europe-west4") -> dict:
 def project_quotas(env=None) -> dict:
     env = _env(env)
     got = {q["metric"]: q for q in json.loads(PROJECT_FIXTURE.read_text())["quotas"]}
+    # IN_USE_ADDRESSES is the project's own limit too (run 33, 2026-11-29: 14 of 14): the fixture reads 14, which no
+    # arm built around europe-west4's 24 / 16 could start a pair under. Unless an arm states the project's quota
+    # (FAKE_PROJECT_QUOTAS), the fake's project has room (limit 500) and reports what the live API does, the VM
+    # external IPs of every region, so an arm that is about the region is not bound by the project.
+    got["IN_USE_ADDRESSES"] = {"metric": "IN_USE_ADDRESSES", "limit": 500.0, "usage": float(reported_in_use(env, None))}
     for q in json.loads(env.get("FAKE_PROJECT_QUOTAS") or "[]"):
         got[q["metric"]] = q
     for m, q in got.items():
@@ -132,21 +137,30 @@ def read_failure(what: str, env=None) -> tuple[int, str, str] | None:
 
 # ─── rows, shaped as gcloud prints them ─────────────────────────────────────
 
+def _ip(name: str, prefix: int = 35) -> str:
+    """A stable, distinct external IP per name (the project-wide attribution counts UNIQUE addresses)."""
+    import zlib
+    h = zlib.crc32(name.encode())
+    return f"{prefix}.{(h >> 16) & 255}.{(h >> 8) & 255}.{h & 255}"
+
+
 def vm(name: str, zone: str = "europe-west4-a", external_ips: int = 1) -> dict:
     return {"name": name, "zone": f"{API}/zones/{zone}",
             "networkInterfaces": [{"networkIP": "10.0.0.2",
-                                   "accessConfigs": [{"type": "ONE_TO_ONE_NAT", "natIP": f"34.0.0.{k + 1}"}
+                                   "accessConfigs": [{"type": "ONE_TO_ONE_NAT", "natIP": _ip(f"{name}/{k}", 34)}
                                                      for k in range(external_ips)]}]}
 
 
-def forwarding_rule(name: str, region: str = "europe-west4", scheme: str = "EXTERNAL") -> dict:
-    return {"name": name, "region": f"{API}/regions/{region}", "loadBalancingScheme": scheme,
-            "IPAddress": "35.0.0.1", "target": f"{API}/regions/{region}/targetPools/{name}"}
+def forwarding_rule(name: str, region: str | None = "europe-west4", scheme: str = "EXTERNAL",
+                    ip: str | None = None) -> dict:
+    """`region` None: a GLOBAL rule (no region key, as gcloud prints one)."""
+    return {"name": name, **({"region": f"{API}/regions/{region}"} if region else {}), "loadBalancingScheme": scheme,
+            "IPAddress": ip or _ip(name), "target": f"{API}/regions/{region}/targetPools/{name}"}
 
 
 def address(name: str, region: str = "europe-west4", users: list | None = None,
             address_type: str = "EXTERNAL") -> dict:
-    return {"name": name, "region": f"{API}/regions/{region}", "addressType": address_type,
+    return {"name": name, "region": f"{API}/regions/{region}", "addressType": address_type, "address": _ip(name, 36),
             "status": "IN_USE" if users else "RESERVED", **({"users": users} if users else {})}
 
 

@@ -161,7 +161,9 @@ def quota_line(region: dict, fp, metric: str, env: dict | None = None) -> tuple[
     env = env or {}
     listed = {k: fake_region.region_list(k, env) for k in fake_region.LISTS}
     fits, refusals = gke.region_fit({"region": region, "project": fake_region.project_quotas(env)}, fp, listed)
-    line = next(m for m in fits + refusals if m.startswith((metric + " ", metric + ":")))
+    # the metric's own scope: its project-wide line (PROJECT-WIDE, run 33) is test_run33_project_scope_quotas.py's
+    line = next(m for m in fits + refusals if m.startswith((metric + " ", metric + ":"))
+                and not m.startswith(metric + " PROJECT-WIDE"))
     return line in fits, line
 
 
