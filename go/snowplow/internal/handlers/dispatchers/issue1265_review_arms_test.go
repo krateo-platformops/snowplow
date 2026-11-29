@@ -51,7 +51,7 @@ func TestIssue1265_LoopbackMarkersExcludeOnlyFromTheSelfHost(t *testing.T) {
 				e.wantResolves(t, "an untrusted marker", 1)
 				s1265Header(t, "an untrusted "+name, rec, "cold")
 				s1265AssertDelta(t, "an untrusted "+name, before,
-					map[string]uint64{h + "|cold": 1, "cold|" + h + "|" + coldCauseNoCell: 1})
+					map[string]uint64{h + "|cold": 1, "cold|" + h + "|" + coldCauseNeverStored: 1})
 			})
 			t.Run(h+"/"+name+"/from_the_self_host_is_excluded", func(t *testing.T) {
 				e := s1265Setup(t, tg)
@@ -161,7 +161,7 @@ func TestIssue1265_SelfLoopbackHostFormsMatchTheEgress(t *testing.T) {
 					rec := e.serve(h1ReqCtx(h1User), func(r *http.Request) { r.Host = host; set(r) })
 					s1265Header(t, "markers from "+host, rec, "cold")
 					s1265AssertDelta(t, "markers from "+host, before,
-						map[string]uint64{h + "|cold": 1, "cold|" + h + "|" + coldCauseNoCell: 1})
+						map[string]uint64{h + "|cold": 1, "cold|" + h + "|" + coldCauseNeverStored: 1})
 				})
 			}
 		}
@@ -193,7 +193,7 @@ func TestIssue1265_CustomerNestedHopByShortNameCountsOnceAtTheTop(t *testing.T) 
 			s1265Header(t, "the nested hop", hop, "")
 			e.wantResolves(t, "the call and its hop", 2)
 			s1265AssertDelta(t, "a call and its short-name hop", before,
-				map[string]uint64{h + "|cold": 1, "cold|" + h + "|" + coldCauseNoCell: 1})
+				map[string]uint64{h + "|cold": 1, "cold|" + h + "|" + coldCauseNeverStored: 1})
 		})
 	}
 }

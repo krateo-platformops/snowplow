@@ -21,11 +21,13 @@
 // (apiRef -> real restactions resolve with a real UAF stage and the real RBAC
 // refilter -> widgetDataTemplate -> resourcesRefsTemplate -> resourcesrefs); the
 // real recordWidgetDeps; the real DepTracker, ResolvedCacheStore and refresher.
-// STAND-IN: the RefreshFunc. resolveAndPopulateL1 pulls in the dispatcher's
-// request machinery; the stand-in has its shape (WithL1KeyContext, widgets.Resolve,
-// recordWidgetDeps, gated Replace) and stamps the UAF TTLOverride through the shared
-// cache.UAFTTLOverrideForEntry. The CRD-status validation hop is swapped for a
-// no-op (it needs discovery); nothing else in widgets.Resolve is.
+// NO STAND-IN IN THE RESOLVE OR REFRESH PATH. The cold fill is the real
+// widgetsHandler.ServeHTTP; the refresh is the real resolveAndPopulateL1 ->
+// resolveOnceProd -> resolveWidgetForRefresh, driven by the real refresher (the
+// registered RefreshFunc only counts invocations before delegating). HasUAF and
+// the TTL cap come from the production Put's UAF sink. The seams: the dispatched
+// CR fetch, the dispatch RBAC gate, and the CRD-status validation hop (it needs
+// discovery).
 package dispatchers
 
 import (
