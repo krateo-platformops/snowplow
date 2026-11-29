@@ -40,18 +40,24 @@ Secret precedes the first /call by about 0.5 s.
 5. **No customer yield.** The lane does not park on in-flight customer calls: it
    is anticipatory customer work (the call arrives about 0.5 s later), and the
    parking was the defect. Other customers are protected by the bounds above.
-6. **Hand back.** A job refused at admission, cut, or with a failed unit is handed
+6. **Release.** A job refused at admission, cut, or with a failed unit is handed
    to the engine: ownership cleared, class re-merged into the pending set, the
-   engine's class-seed scope enqueued. Nothing is lost.
-7. **Engine dedup.** `rePrewarmLearnedClasses` drops lane-owned classes from the
-   pending set it drains, before the resident enumeration. Ownership ends when the
-   class is detached.
+   engine's class-seed scope enqueued. Nothing is lost. A COMPLETED class is
+   released the same way: the landing set is built, and the engine's class-seed
+   scope seeds the rest of the class (the cells outside the landing set), skipping
+   the landing cells by the rbac-shift liveness rule.
+7. **Engine dedup.** While the lane works on a class, `rePrewarmLearnedClasses`
+   drops it from the pending set it drains, before the resident enumeration.
 8. **Single flight** (`build_flight.go`). One registry keyed by L1 key. Leaders:
    the seed primitives (registered after the memory admission, before the resolve)
    and a /call that missed and is about to resolve (`widgets.go`, `restactions.go`).
    A /call joins before its L1 lookup: it waits for the in-flight build of its own
    key (bound to its own ctx), then runs the unchanged lookup and is served by the
-   ordinary hit path. It never receives anything from the build. A failed or
+   ordinary hit path. A /call leader ends its flight where it knows whether the
+   cell was stored (a resolve error, or the end of the Put-gate chain), not at
+   handler exit. A seed that finds a build in flight waits, then re-applies its
+   mode's own `seedSkipDecision` (gvr-discovered never skips, keepwarm skips by
+   age, boot and rbac-shift skip a live cell). It never receives anything from the build. A failed or
    cancelled build wakes the joiners; they resolve for themselves once. Demand
    revalidations, ineligible keys (#95) and nested loopback re-entries (the guard
    headers) never join and never lead.
