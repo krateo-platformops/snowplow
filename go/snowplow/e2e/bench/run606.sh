@@ -104,13 +104,15 @@ if [[ ! "$EXPECTED_IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
   echo "refusing: EXPECTED_IMAGE_DIGEST must be sha256:<64 lowercase hex>, got '${EXPECTED_IMAGE_DIGEST}'" >&2
   exit 2
 fi
-# #1656: a CANDIDATE arm (bench/candidate.py): the image comes from the candidate package, tagged by the full commit SHA of
-# the reviewed PR build. All three or none; the declaration is checked here (the dry pass too), its live facts by the kit.
+# #1656: a CANDIDATE arm (bench/candidate.py): the image was BUILT for this run from the verified commit into the run's private
+# registry (tag = the full commit SHA, digest = the build's). It arrives whole (registry, repository, PRs, commit, digest) or not
+# at all; the declaration is checked here (the dry pass too), its live facts by the kit's conditions and the build's read-back.
+SNOWPLOW_IMAGE_REGISTRY="${SNOWPLOW_IMAGE_REGISTRY:-}"
 SNOWPLOW_IMAGE_REPOSITORY="${SNOWPLOW_IMAGE_REPOSITORY:-}"
 CANDIDATE_PRS="${CANDIDATE_PRS:-}"
 CANDIDATE_COMMIT="${CANDIDATE_COMMIT:-}"
 if ! cand_msg="$(python3 -m bench.candidate check-env --label "${BENCH_ARM:-run}" --tag "$SNOWPLOW_TAG" \
-      --digest "$EXPECTED_IMAGE_DIGEST" --repository "$SNOWPLOW_IMAGE_REPOSITORY" --prs "$CANDIDATE_PRS" \
+      --digest "$EXPECTED_IMAGE_DIGEST" --registry "$SNOWPLOW_IMAGE_REGISTRY" --repository "$SNOWPLOW_IMAGE_REPOSITORY" --prs "$CANDIDATE_PRS" \
       --commit "$CANDIDATE_COMMIT" 2>&1)"; then
   echo "${cand_msg}" >&2
   exit 2
@@ -1098,9 +1100,9 @@ write_installer_values() {
   # #1395: the document is bench/installer_values.py's, ONE source with bench.vm606's laptop-side
   # chart check (which renders the installer's private-image components with these same values
   # before any paid step); run 26: FRONTEND_TAG appends the frontend's image override
-  [[ -z "$SNOWPLOW_IMAGE_REPOSITORY" ]] || log "CANDIDATE ARM (#1656): ${cand_msg}; image ghcr.io/${SNOWPLOW_IMAGE_REPOSITORY}:${SNOWPLOW_TAG}, digest ${EXPECTED_IMAGE_DIGEST}"
+  [[ -z "$SNOWPLOW_IMAGE_REPOSITORY" ]] || log "CANDIDATE ARM (#1656): ${cand_msg}; image ${SNOWPLOW_IMAGE_REGISTRY}/${SNOWPLOW_IMAGE_REPOSITORY}:${SNOWPLOW_TAG}, digest ${EXPECTED_IMAGE_DIGEST}"
   python3 -m bench.installer_values --snowplow-tag "$SNOWPLOW_TAG" --frontend-tag "$FRONTEND_TAG" \
-      --snowplow-repository "$SNOWPLOW_IMAGE_REPOSITORY" --snowplow-env "$SNOWPLOW_ENV" --out "$OUT/installer-values.yaml"
+      --snowplow-registry "$SNOWPLOW_IMAGE_REGISTRY" --snowplow-repository "$SNOWPLOW_IMAGE_REPOSITORY" --snowplow-env "$SNOWPLOW_ENV" --out "$OUT/installer-values.yaml"
 }
 # snowplow_env_render: the declared snowplow env, as the pulled installer chart renders it with this
 # run's values (helm template, offline): every declared key must be in the Installer CR the chart

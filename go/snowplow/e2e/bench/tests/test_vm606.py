@@ -81,7 +81,7 @@ def fake(tmp_path, monkeypatch, run_trees):
     # about the VM, so the check is recorded here and tests/test_1395_private_render.py runs the real one
     CHART_CHECKS.clear()
 
-    def chart_check(env, labels, helm="helm"):
+    def chart_check(env, labels, helm="helm", registry=""):
         CHART_CHECKS.append((env["INSTALLER_VERSION"], list(labels)))
         return [f"chart check (recorded): installer {env['INSTALLER_VERSION']}"]
     monkeypatch.setattr(vm606, "chart_check", chart_check)

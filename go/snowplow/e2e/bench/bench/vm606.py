@@ -661,6 +661,8 @@ OPERATOR_NEEDS = (
     "iap.tunnelResourceAccessor and compute.osAdminLogin: SSH and scp to the VM through IAP",
     "resourcemanager.projects.get and compute.zones.get: each subcommand confirms the run's project and zone "
     "before it reads anything there as absent",
+    "artifactregistry.repositories.create, .delete, .get, .list and .setIamPolicy: up makes a candidate arm's registry and its two "
+    "repository-level bindings, down and reap delete it (a run with no candidate arm calls none)",
     "iam.serviceAccounts.create, iam.roles.create and resourcemanager.projects.setIamPolicy: node-sa makes the bench "
     "clusters' node SA, its reaper role and its project bindings, once",
 )
@@ -1162,6 +1164,12 @@ def cmd_plan_iam(a) -> int:
     for c in cmds[1:]:
         _say(c)
     _say("")
+    _say(f"# a CANDIDATE arm's private registry (#1656), made by `up` only when the env file declares one, deleted and verified absent "
+         f"by `down`: repository snowplow-bench-<run> in {registry_location(DEFAULT_ZONE)} ({registry_location(DEFAULT_ZONE)}-docker.pkg.dev); "
+         f"REPOSITORY-level bindings only, under the run's condition: {AR_WRITER} for {sa_email(a.project)} (the build pushes), "
+         f"{AR_READER} for {node_sa(a.project)} (the cluster's nodes pull); no Artifact Registry role on the project; the "
+         f"{gcp_apis.CANDIDATE_API} API must be enabled")
+    _say("")
     for ln in node_sa_plan_lines(a.project):
         _say(ln)
     _say("")
@@ -1185,7 +1193,7 @@ install -d -m 0755 "$M"
 [ -s "$M/bootstrap.json" ] && exit 0
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
-apt-get install -y -q --no-install-recommends git python3 python3-venv python3-pip ca-certificates curl gnupg
+apt-get install -y -q --no-install-recommends git python3 python3-venv python3-pip ca-certificates curl gnupg podman
 if ! apt-cache madison google-cloud-cli | grep -q " {GCLOUD_APT_VERSION} "; then
   curl -fsSL https://packages.cloud.google.com/apt/doc/apt-key.gpg | gpg --dearmor -o /usr/share/keyrings/vm606-cloud.google.gpg
   echo "deb [signed-by=/usr/share/keyrings/vm606-cloud.google.gpg] https://packages.cloud.google.com/apt cloud-sdk main" \\
@@ -1216,6 +1224,7 @@ print(json.dumps({{
     "python3": out("python3", "--version"),
     "bash": out("bash", "--version").splitlines()[0],
     "git": out("git", "--version"),
+    "podman": out("podman", "--version"),
 }}))
 PY
 mv "$M/bootstrap.json.tmp" "$M/bootstrap.json"
@@ -1338,8 +1347,223 @@ def reap_expired_rules(project: str, *, dry: bool) -> list[str]:
     return deleted
 
 
+# ─── the candidate arm's private registry (#1656) ───────────────────────────
+# A candidate arm's image is built for the run, on its orchestrator VM, into an Artifact Registry repository that lives and dies with
+# the run: made by `up` (the operator), deleted and verified absent by `down`, swept by `reap` once expired. IAM is REPOSITORY-level
+# only: the orchestrator SA may push to that one repository (artifactregistry.writer, under the run's expiring condition), the bench
+# clusters' node SA may read it (artifactregistry.reader, same condition); neither holds an Artifact Registry role on the project.
+
+AR_WRITER = "roles/artifactregistry.writer"
+AR_READER = "roles/artifactregistry.reader"
+_AR_404 = re.compile(r"NOT_FOUND|not found|\b404\b", re.I)
+
+
+def candidate_declared(env: dict[str, str], label: str) -> bool:
+    return bool(env.get(f"CANDIDATE_PRS_{label}") or env.get(f"CANDIDATE_COMMIT_{label}"))
+
+
+def candidate_labels(env: dict[str, str]) -> list[str]:
+    return [x for x in (env.get("RUNS") or "").split() if candidate_declared(env, x)]
+
+
+def registry_name(run: str) -> str:
+    from bench import candidate
+    return f"{candidate.REPO_PREFIX}{run}"
+
+
+def registry_location(zone: str) -> str:
+    """The run's registry is in the bench cluster's region: its pulls cost no egress."""
+    return gke.region_of(zone)
+
+
+def registry_path(project: str, run: str, zone: str) -> str:
+    """<location>-docker.pkg.dev/<project>/snowplow-bench-<run>: where the build pushes (CANDIDATE_REGISTRY)."""
+    return f"{registry_location(zone)}-docker.pkg.dev/{project}/{registry_name(run)}"
+
+
+def _registry_where(project: str, zone: str) -> list[str]:
+    return ["--project", project, "--location", registry_location(zone)]
+
+
+def registry_labels(run: str, ttl_hours: int, terminates_at: str) -> str:
+    import datetime
+    epoch = int(datetime.datetime.fromisoformat(terminates_at.replace("Z", "+00:00")).timestamp())
+    return f"owner={OWNER},run={run},ttl-hours={ttl_hours},expires-at={epoch}"
+
+
+def registry_doc(run: str, project: str, zone: str) -> dict | None:
+    """The run's repository as Artifact Registry describes it, or None when it answers NotFound; any other failure refuses."""
+    rc, out, err = gcloud(["artifacts", "repositories", "describe", registry_name(run), *_registry_where(project, zone),
+                           "--format", "json"], quiet=True)
+    if rc != 0:
+        if _AR_404.search(err or ""):
+            return None
+        raise Refused(f"the registry {registry_name(run)} could not be read (rc={rc}; {gcevm.gcloud_cause(err)}): refusing")
+    try:
+        got = json.loads(out)
+    except ValueError:
+        got = None
+    if not isinstance(got, dict):
+        raise Refused(f"the registry {registry_name(run)} answered no JSON object: refusing")
+    return got
+
+
+def registry_drift(run: str, doc: dict, project: str, zone: str) -> list[str]:
+    """What differs between the repository and what up makes: Docker format, this project and region, the run's owner and
+    run labels. Empty when it is as made."""
+    want = f"projects/{project}/locations/{registry_location(zone)}/repositories/{registry_name(run)}"
+    labels = doc.get("labels") or {}
+    off = []
+    if doc.get("name") != want:
+        off.append(f"its name is {doc.get('name')!r}, not {want!r}")
+    if doc.get("format") != "DOCKER":
+        off.append(f"its format is {doc.get('format')!r}, not DOCKER")
+    for k, v in (("owner", OWNER), ("run", run)):
+        if labels.get(k) != v:
+            off.append(f"its label {k} is {labels.get(k)!r}, not {v!r}")
+    return off
+
+
+def registry_members(project: str) -> list[tuple[str, str]]:
+    """(member, role) of the run's two repository bindings: the orchestrator SA pushes, the node SA reads."""
+    return [(f"serviceAccount:{sa_email(project)}", AR_WRITER), (f"serviceAccount:{node_sa(project)}", AR_READER)]
+
+
+def registry_policy(run: str, project: str, zone: str) -> dict:
+    rc, out, err = gcloud(["artifacts", "repositories", "get-iam-policy", registry_name(run), *_registry_where(project, zone),
+                           "--format", "json"], quiet=True)
+    try:
+        got = json.loads(out) if rc == 0 else None
+    except ValueError:
+        got = None
+    if not isinstance(got, dict):
+        raise Refused(f"the IAM policy of the registry {registry_name(run)} could not be read (rc={rc}; "
+                      f"{gcevm.gcloud_cause(err)})")
+    return got
+
+
+def registry_bindings_off(run: str, project: str, zone: str, terminates_at: str) -> list[str]:
+    """What differs between the repository's IAM policy and EXACTLY the run's two bindings, each under the run's condition."""
+    cond = iam_condition(run, terminates_at)
+    held = sorted((m, b.get("role"), (b.get("condition") or {}).get("title"), (b.get("condition") or {}).get("expression"))
+                  for b in registry_policy(run, project, zone).get("bindings") or [] for m in b.get("members") or [])
+    want = sorted((m, role, cond["title"], cond["expression"]) for m, role in registry_members(project))
+    return ([f"{r} for {m} under the condition {e!r} is not held" for m, r, _t, e in want if (m, r, _t, e) not in held]
+            + [f"{r} for {m} is held under {t!r}/{e!r}, which up does not grant" for m, r, t, e in held
+               if (m, r, t, e) not in want])
+
+
+def registry_preflight(run: str, project: str, zone: str) -> None:
+    """Before anything is made: the Artifact Registry API is enabled and no repository of the run's name exists."""
+    from bench import candidate  # noqa: F401  (REPO_PREFIX via registry_name)
+    try:
+        on = gcp_apis.enabled(project, lambda argv: gcloud(argv[1:], quiet=True, env=gke.COMPUTE_LIST_ENV))
+    except gcp_apis.Refused as e:
+        raise Refused(str(e)) from None
+    if gcp_apis.CANDIDATE_API not in on:
+        raise Refused(f"{gcp_apis.CANDIDATE_API} is not enabled in {project}: a candidate arm's image is built into a private "
+                      f"Artifact Registry repository, which needs it (gcloud services enable {gcp_apis.CANDIDATE_API} "
+                      f"--project {project}). Nothing was created")
+    if registry_doc(run, project, zone) is not None:
+        raise Refused(f"the registry {registry_name(run)} already exists in {project}: `down --run {run}` removes it; a new "
+                      f"launch takes a new --run")
+
+
+def make_registry(run: str, project: str, zone: str, ttl_hours: int, terminates_at: str, *, dry: bool) -> list[str]:
+    """Create the run's repository and its two repository-level bindings, then read both back (every property). The lines."""
+    name = registry_name(run)
+    rc, _o, err = gcloud(["artifacts", "repositories", "create", name, "--repository-format", "docker",
+                          *_registry_where(project, zone), "--labels", registry_labels(run, ttl_hours, terminates_at),
+                          "--description", f"vm606: candidate arm image of run {run} (owner={OWNER}); deleted by down"], dry=dry)
+    if rc != 0:
+        raise Refused(f"the registry {name} could not be created (rc={rc}; {gcevm.gcloud_cause(err)}); {down_hint(run)}")
+    cond_file = _cond_file(run, iam_condition(run, terminates_at), "registry")
+    for member, role in registry_members(project):
+        rc, _o, err = gcloud(["artifacts", "repositories", "add-iam-policy-binding", name, *_registry_where(project, zone),
+                              "--member", member, "--role", role, "--condition-from-file", cond_file], dry=dry)
+        if rc != 0:
+            raise Refused(f"granting {role} to {member} on the registry {name} failed (rc={rc}; "
+                          f"{gcevm.gcloud_cause(err)}); {down_hint(run)}")
+    if dry:
+        return [f"DRY: would read the registry {name} and its policy back: Docker format, the run's labels, exactly the 2 "
+                f"repository-level bindings ({', '.join(f'{r} for {m}' for m, r in registry_members(project))})"]
+    doc = registry_doc(run, project, zone)
+    if doc is None:
+        raise Refused(f"the registry {name} answers NotFound after its create; {down_hint(run)}")
+    off = registry_drift(run, doc, project, zone) + registry_bindings_off(run, project, zone, terminates_at)
+    if off:
+        raise Refused(f"after its create, the registry {name} is not as up makes it: {'; '.join(off)}; {down_hint(run)}")
+    return [f"registry {registry_path(project, run, zone)} made and read back: Docker, labelled, 2 repository-level bindings "
+            f"under the run's condition (the orchestrator SA pushes, the node SA reads); down deletes it"]
+
+
+def delete_registry(run: str, project: str, zone: str, *, dry: bool) -> str:
+    """Delete the run's repository (its images and bindings go with it) and verify it absent, by describe and by the region's
+    list. A repository left behind refuses (a leaked registry is a finding). Returns the line to say."""
+    name = registry_name(run)
+    doc = registry_doc(run, project, zone)
+    if doc is None:
+        return f"registry {name}: none (never made, or already gone)"
+    rc, _o, err = gcloud(["artifacts", "repositories", "delete", name, *_registry_where(project, zone), "--quiet"], dry=dry)
+    if rc != 0:
+        raise Refused(f"the registry {name} could not be deleted (rc={rc}; {gcevm.gcloud_cause(err)})")
+    if dry:
+        return f"DRY: would delete the registry {name} and verify it absent"
+    if registry_doc(run, project, zone) is not None:
+        raise Refused(f"the registry {name} still answers after its delete: delete it by hand (gcloud artifacts repositories "
+                      f"delete {name} --project {project} --location {registry_location(zone)})")
+    left = [r for r in registry_list(project, zone) if r["id"] == name]
+    if left:
+        raise Refused(f"the registry {name} is still listed in {registry_location(zone)} after its delete")
+    return f"registry {name} deleted and verified absent"
+
+
+def registry_list(project: str, zone: str) -> list[dict]:
+    """Every bench repository of the region, unfiltered (a fake or a mis-parsed filter cannot read as empty): id, labels."""
+    from bench import candidate
+    got = _list(["artifacts", "repositories", "list", *_registry_where(project, zone), "--format", "json"],
+                "the region's Artifact Registry repositories")
+    out = []
+    for r in got:
+        rid = str(r.get("name", "")).rsplit("/", 1)[-1]
+        if rid.startswith(candidate.REPO_PREFIX):
+            out.append({"id": rid, "labels": r.get("labels") or {}})
+    return out
+
+
+def reap_registries(project: str, zone: str, *, now: float, dry: bool) -> list[str]:
+    """Delete every bench registry of the region whose recorded expiry (label expires-at) has passed and that vm606 owns (label
+    owner): a run that ended at its TTL, never `down`, leaves none behind. A repository without a readable expiry is said,
+    never deleted. Returns the lines."""
+    lines = []
+    for r in registry_list(project, zone):
+        lab = r["labels"]
+        if lab.get("owner") != OWNER:
+            lines.append(f"registry {r['id']}: not vm606's (owner {lab.get('owner')!r}): left alone")
+            continue
+        exp = lab.get("expires-at", "")
+        if not exp.isdigit():
+            lines.append(f"registry {r['id']}: LEFT: no readable expiry (expires-at {exp!r}); `down --run {lab.get('run')}` removes it")
+            continue
+        if int(exp) > now:
+            lines.append(f"registry {r['id']}: in use until its expiry {gcevm.rfc3339(int(exp))}")
+            continue
+        rc, _o, err = gcloud(["artifacts", "repositories", "delete", r["id"], *_registry_where(project, zone), "--quiet"], dry=dry)
+        if rc != 0:
+            raise Refused(f"the expired registry {r['id']} could not be deleted (rc={rc}; {gcevm.gcloud_cause(err)})")
+        lines.append(f"registry {r['id']}: expired {gcevm.rfc3339(int(exp))}, " + ("would be deleted" if dry else "deleted"))
+    if not dry:
+        still = [r["id"] for r in registry_list(project, zone) if r["labels"].get("owner") == OWNER
+                 and r["labels"].get("expires-at", "").isdigit() and int(r["labels"]["expires-at"]) <= now]
+        if still:
+            raise Refused(f"expired registries are left: {', '.join(still)}")
+    return lines
+
+
 def cmd_reap(a) -> int:
     reap_expired_rules(a.project, dry=not a.yes)
+    for ln in reap_registries(a.project, DEFAULT_ZONE, now=time.time(), dry=not a.yes):
+        _say(ln)
     return 0
 
 
@@ -1498,7 +1722,8 @@ def cmd_up(a) -> int:
     check_storage_roles(roles)
     # #1395: what the launch will install, checked on the laptop before anything is made or resumed
     env = read_env_file(a.env_file)
-    for line in chart_check(env, launch_shape(env, a.single)[1]):
+    for line in chart_check(env, launch_shape(env, a.single)[1],
+                            registry=registry_path(a.project or DEFAULT_PROJECT, run, a.zone or DEFAULT_ZONE)):
         _say(line)
     if resumable(st, run):
         return resume_up(run, st, a, roles)
@@ -1508,6 +1733,8 @@ def cmd_up(a) -> int:
     # #1383 gap 6: first the SSH rules of earlier runs whose recorded expiry has passed (a run that ended at its
     # TTL, never `down`), each verified gone; one that cannot be removed refuses this up
     reap_expired_rules(a.project, dry=not a.yes)
+    for ln in reap_registries(a.project, a.zone, now=time.time(), dry=not a.yes):   # #1656: an earlier run's expired registry
+        _say(ln)
     used = run_in_use(run, a.project)
     if used:
         raise Refused(f"run {run} is in use: {'; '.join(used)}. `down --run {run}` removes what vm606 made; a new "
@@ -1521,6 +1748,9 @@ def cmd_up(a) -> int:
         _say(msg)
     if refusals:
         raise Refused(f"the VM does not fit {gke.region_of(a.zone)}'s or {a.project}'s quotas: " + "; ".join(refusals))
+    cand = candidate_labels(env)
+    if cand:       # #1656: before anything is made
+        registry_preflight(run, a.project, a.zone)
     d = state_dir(run)
     d.mkdir(parents=True, exist_ok=True)
     sf = d / "startup.sh"
@@ -1535,6 +1765,12 @@ def cmd_up(a) -> int:
     _say(ensure_bucket(a.project, run, dry=not a.yes))
     # 1. the grants, expiring with the VM, before the VM exists
     grant(run, a.project, roles, terminates_at, dry=not a.yes)
+    # 1b. #1656: a candidate arm's private registry, its two repository-level bindings under the same condition
+    if cand:
+        if a.yes:
+            _save_state(run, registry=registry_path(a.project, run, a.zone), registry_arms=cand)
+        for ln in make_registry(run, a.project, a.zone, a.ttl_hours, terminates_at, dry=not a.yes):
+            _say(ln)
     # 2. SSH through IAP only, before the VM exists
     for fw, rule in firewall_rules(run, terminates_at).items():
         rc, _out, err = gcevm.create(firewall_create_argv(fw, rule, a.project), dry=not a.yes, poll_s=a.poll_s,
@@ -1757,16 +1993,26 @@ def check_env(env: dict[str, str]) -> list[str]:
     for x in labels:
         if not re.fullmatch(r"[A-Z][A-Z0-9]*", x):
             raise Refused(f"RUNS: {x!r} is not a label")
+        from bench import candidate
+        # #1656: a candidate arm's image is BUILT for the run: its digest, registry and repository are the build's, never
+        # in the env file; its declaration (PRs, commit, tag = commit) is whole and consistent (its live facts are the
+        # kit's conditions' and the build's read-back)
+        for v in ("SNOWPLOW_IMAGE_REGISTRY", "SNOWPLOW_IMAGE_REPOSITORY"):
+            if env.get(f"{v}_{x}"):
+                raise Refused(f"the env file sets {v}_{x}: a candidate arm's image is built into the run's own registry, "
+                              f"which gives it")
         for v in ("RUN_NAME", "SNOWPLOW_TAG", "EXPECTED_IMAGE_DIGEST", "BENCH_606_GO"):
+            if v == "EXPECTED_IMAGE_DIGEST" and (env.get(f"CANDIDATE_PRS_{x}") or env.get(f"CANDIDATE_COMMIT_{x}")):
+                continue
             if not env.get(f"{v}_{x}"):
                 raise Refused(f"the env file lacks {v}_{x} (one per run of RUNS)")
-        from bench import candidate
-        try:   # #1656: a candidate arm's declaration is whole and consistent (its live facts are the kit's conditions')
-            candidate.check_declaration(x, env[f"SNOWPLOW_TAG_{x}"], env[f"EXPECTED_IMAGE_DIGEST_{x}"],
-                                        env.get(f"SNOWPLOW_IMAGE_REPOSITORY_{x}", ""), env.get(f"CANDIDATE_PRS_{x}", ""),
-                                        env.get(f"CANDIDATE_COMMIT_{x}", ""))
+        try:
+            candidate.check_declaration(x, env[f"SNOWPLOW_TAG_{x}"], env.get(f"EXPECTED_IMAGE_DIGEST_{x}", ""), "", "",
+                                        env.get(f"CANDIDATE_PRS_{x}", ""), env.get(f"CANDIDATE_COMMIT_{x}", ""))
         except candidate.Refused as e:
             raise Refused(str(e)) from None
+    if env.get("CANDIDATE_REGISTRY"):
+        raise Refused("the env file sets CANDIDATE_REGISTRY: it is the run's own registry, given by `launch` from the run's record")
     if not env.get("INSTALLER_VERSION"):
         raise Refused("the env file lacks INSTALLER_VERSION")
     return labels
@@ -1777,7 +2023,7 @@ def check_env(env: dict[str, str]) -> list[str]:
 INSTALLER_CHART = "oci://ghcr.io/krateo-platformops/charts/installer"
 
 
-def chart_check(env: dict[str, str], labels: list[str], helm: str = "helm") -> list[str]:
+def chart_check(env: dict[str, str], labels: list[str], helm: str = "helm", registry: str = "") -> list[str]:
     """#1395: the installer's private-image component list (inst.privateImageComponents), rendered on
     the LAPTOP from the chart the launch installs and every run's values, before any paid step. Run
     26f: the first place that list was read was the launcher's dry pass ON THE VM, after `up` had
@@ -1822,14 +2068,17 @@ def chart_check(env: dict[str, str], labels: list[str], helm: str = "helm") -> l
                           f"{' (NO ANSWER from the registry)' if cm.get('no_answer') else ''}: "
                           + "; ".join(cm.get("failures") or ["no reason given"]))
         crn = cm.get("cluster_resource_namespace") or ""
+        from bench import candidate
         for x in labels:
             from bench import snowplow_env
             try:
                 declared = snowplow_env.parse(env.get(f"SNOWPLOW_ENV_{x}", ""))
             except snowplow_env.Refused as e:
                 raise Refused(f"run {x}: {e}") from None
+            # #1656: a candidate arm's values carry the run's registry (the one `up` makes), as the launch will write them
+            host, _, rest = (registry if candidate_declared(env, x) else "").partition("/")
             doc = installer_values.document(env[f"SNOWPLOW_TAG_{x}"], env.get(f"FRONTEND_TAG_{x}", ""), declared,
-                                            env.get(f"SNOWPLOW_IMAGE_REPOSITORY_{x}", ""))
+                                            f"{rest}/{candidate.IMAGE_NAME}" if rest else "", host)
             try:
                 values = ghcr_pull._load_yaml(doc, f"run {x}'s installer values: ") or {}
                 paths = ghcr_pull.private_image_paths(pulled, values, helm)
@@ -2007,7 +2256,8 @@ def cmd_launch(a) -> int:
         raise Refused("--pin-sha256: 64 lowercase hex")
     env = read_env_file(a.env_file)
     shape, labels = launch_shape(env, a.single)          # decided once: every step below reads it
-    for line in chart_check(env, labels):      # #1395: before any SSH (the env file may differ from up's)
+    st0, project0, zone0 = _recorded(run)
+    for line in chart_check(env, labels, registry=registry_path(project0, run, zone0)):   # #1395: before any SSH (the env file may differ from up's)
         _say(line)
     if env.get("ZONE", a.bench_zone) != a.bench_zone:
         raise Refused(f"the env file's ZONE={env['ZONE']} is not --bench-zone {a.bench_zone}: one zone for the clusters")
@@ -2023,6 +2273,18 @@ def cmd_launch(a) -> int:
     names = [env[f"RUN_NAME_{x}"] for x in labels]
     st, project, zone = _recorded(run)
     _bootstrapped(st, run)
+    if candidate_labels(env):
+        # #1656: the run's own registry, as up made it (up made it for exactly this run), given to the launcher as the
+        # place its candidate arms are built into; never from the env file
+        doc = registry_doc(run, project, zone)
+        if doc is None:
+            raise Refused(f"the env file declares candidate arm(s) {', '.join(candidate_labels(env))} and the registry "
+                          f"{registry_name(run)} does not exist: up made it only when its env file declared one")
+        off = registry_drift(run, doc, project, zone) + registry_bindings_off(run, project, zone, st["terminates_at"])
+        if off:
+            raise Refused(f"the registry {registry_name(run)} is not as up made it: {'; '.join(off)}")
+        env["CANDIDATE_REGISTRY"] = registry_path(project, run, zone)
+        _say(f"candidate arm(s) {', '.join(candidate_labels(env))}: built on the VM into {env['CANDIDATE_REGISTRY']}")
     remote_pin = f"{vm_dir(run)}/pin/{pin.name}"
     prep = prepare_script(run, a.bench_sha, a.repo_url, env, pin.name, got, lname, shape)
     go = launch_script(run, a.bench_sha, env, labels, pin.name, got, lname, a.started_timeout_s, shape)
@@ -2411,6 +2673,9 @@ def cmd_down(a) -> int:
         _say(f"WARNING: drifted since up, removed all the same: {d}")
     if a.yes and bdrift:
         _save_state(run, down_drift=drift + bdrift)
+    # #1656: the candidate arm's private registry (no-op for a run that never made one), verified absent
+    registry_line = delete_registry(run, project, zone, dry=not a.yes)
+    _say(registry_line)
     if not a.yes:
         _say(f"DRY: would verify {name} answers NotFound, its disks {disks}, its {len(rules)} firewall rule(s) and "
              f"its {removed} grant(s) gone; nothing was deleted")

@@ -103,22 +103,23 @@ core-provider:
 
 
 def document(snowplow_tag: str, frontend_tag: str = "", snowplow_env: dict[str, str] | None = None,
-             snowplow_repository: str = "") -> str:
+             snowplow_repository: str = "", snowplow_registry: str = "") -> str:
     """The values document of a run whose snowplow image tag is `snowplow_tag` (SNOWPLOW_TAG), whose
     frontend image tag override is `frontend_tag` (FRONTEND_TAG; empty: none) and whose declared
     snowplow environment is `snowplow_env` (SNOWPLOW_ENV, bench/snowplow_env.py: Go runtime keys,
     each an explicit value, written as strings under componentValues.snowplow.env; none: the
-    document is the one without it, and the installer's own values apply). `snowplow_repository` (#1656: a CANDIDATE arm,
-    bench/candidate.py) is the image repository written beside the tag, componentValues.snowplow.image.repository (the
-    chart's own key, helm/snowplow/values.yaml image.repository); empty, the document is the one without it."""
+    document is the one without it, and the installer's own values apply). `snowplow_registry` and
+    `snowplow_repository` (#1656: a CANDIDATE arm, bench/candidate.py, built into the run's private registry) are written beside
+    the tag as componentValues.snowplow.image.registry and .repository (the chart's own keys, helm/snowplow/values.yaml image.*);
+    empty, the document is the one without them."""
     import yaml
     from bench import installer_component_values as icv
     own: dict = {"snowplow": {"image": {"tag": snowplow_tag},
                               "nodeSelector": {"bench.krateo.io/pool": "snowplow"},
                               "tolerations": [dict(SNOWPLOW_POOL_TOLERATION)]},
                  PORTAL_COMPONENT: {"readerGroups": [READER_GROUP]}}
-    if snowplow_repository:
-        own["snowplow"]["image"]["repository"] = snowplow_repository
+    if snowplow_repository or snowplow_registry:
+        own["snowplow"]["image"].update(registry=snowplow_registry, repository=snowplow_repository)
     if snowplow_env:
         own["snowplow"]["env"] = {k: str(v) for k, v in sorted(snowplow_env.items())}
     if frontend_tag:
@@ -173,8 +174,10 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="bench.installer_values")
     ap.add_argument("--snowplow-tag", required=True)
     ap.add_argument("--frontend-tag", default="")
+    ap.add_argument("--snowplow-registry", default="",
+                    help="SNOWPLOW_IMAGE_REGISTRY: a candidate arm's image registry (the run's, bench/candidate.py)")
     ap.add_argument("--snowplow-repository", default="",
-                    help="SNOWPLOW_IMAGE_REPOSITORY: a candidate arm's image repository (bench/candidate.py PACKAGE)")
+                    help="SNOWPLOW_IMAGE_REPOSITORY: a candidate arm's image repository (the run's, bench/candidate.py)")
     ap.add_argument("--snowplow-env", default="",
                     help="SNOWPLOW_ENV: the run's declared snowplow environment (bench/snowplow_env.py)")
     ap.add_argument("--out", required=True)
@@ -190,7 +193,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     tmp = a.out + ".part"
     with open(tmp, "w") as fh:
-        fh.write(document(a.snowplow_tag, a.frontend_tag, env, a.snowplow_repository))
+        fh.write(document(a.snowplow_tag, a.frontend_tag, env, a.snowplow_repository, a.snowplow_registry))
     os.replace(tmp, a.out)
     return 0
 

@@ -19,9 +19,9 @@ runenv() {
   local se="SNOWPLOW_ENV_$1"
   RUNENV+=(SNOWPLOW_ENV="${!se:-}" BENCH_ARM="$1")
   # #1656: a candidate arm's image repository, PRs and commit (bench/candidate.py), only when it has them
-  local ir="SNOWPLOW_IMAGE_REPOSITORY_$1" cp="CANDIDATE_PRS_$1" cc="CANDIDATE_COMMIT_$1"
-  if [[ -n "${!ir:-}${!cp:-}${!cc:-}" ]]; then
-    RUNENV+=(SNOWPLOW_IMAGE_REPOSITORY="${!ir:-}" CANDIDATE_PRS="${!cp:-}" CANDIDATE_COMMIT="${!cc:-}")
+  local ig="SNOWPLOW_IMAGE_REGISTRY_$1" ir="SNOWPLOW_IMAGE_REPOSITORY_$1" cp="CANDIDATE_PRS_$1" cc="CANDIDATE_COMMIT_$1"
+  if [[ -n "${!cp:-}${!cc:-}" ]]; then
+    RUNENV+=(SNOWPLOW_IMAGE_REGISTRY="${!ig:-}" SNOWPLOW_IMAGE_REPOSITORY="${!ir:-}" CANDIDATE_PRS="${!cp:-}" CANDIDATE_COMMIT="${!cc:-}")
   fi
   # run 26: the run's frontend override, only when it has one
   local ft="FRONTEND_TAG_$1" fd="EXPECTED_FRONTEND_DIGEST_$1"
@@ -77,12 +77,57 @@ durable_evidence() {
   fi
 }
 
+# is_candidate <L>: the arm declares CANDIDATE_PRS or CANDIDATE_COMMIT (#1656): its image is built for the run, so its
+# EXPECTED_IMAGE_DIGEST is not in the env file
+is_candidate() { local cp="CANDIDATE_PRS_$1" cc="CANDIDATE_COMMIT_$1"; [[ -n "${!cp:-}${!cc:-}" ]]; }
+# arm_image <L>: what identifies the arm's image before any build: its digest, else its candidate commit
+arm_image() {
+  local dg="EXPECTED_IMAGE_DIGEST_$1" cc="CANDIDATE_COMMIT_$1"
+  if [[ -n "${!dg:-}" ]]; then echo "${!dg}"; else echo "commit:${!cc:-}"; fi
+}
+
 # candidate_check <L> [record file [--single]]: #1656, the arm's candidate declaration (bench/candidate.py check-env, offline):
-# whole and consistent, or a refusal naming it (CANDIDATE_MSG); with a record file, the candidate is named in it. Returns 1 on refusal.
+# whole and consistent (unbuilt as the env file has it, built once candidate_build set the registry, repository and digest), or a
+# refusal naming it (CANDIDATE_MSG); with a record file, the candidate is named in it. Returns 1 on refusal.
 candidate_check() {
-  local tg="SNOWPLOW_TAG_$1" dg="EXPECTED_IMAGE_DIGEST_$1" ir="SNOWPLOW_IMAGE_REPOSITORY_$1" cp="CANDIDATE_PRS_$1" cc="CANDIDATE_COMMIT_$1"
+  local tg="SNOWPLOW_TAG_$1" dg="EXPECTED_IMAGE_DIGEST_$1" ig="SNOWPLOW_IMAGE_REGISTRY_$1" ir="SNOWPLOW_IMAGE_REPOSITORY_$1"
+  local cp="CANDIDATE_PRS_$1" cc="CANDIDATE_COMMIT_$1"
   local extra=()
   [[ -z "${2:-}" ]] || extra=(--annotate "$2" ${3:+"$3"})
-  CANDIDATE_MSG="$(python3 -m bench.candidate check-env --label "$1" --tag "${!tg}" --digest "${!dg}" \
-      --repository "${!ir:-}" --prs "${!cp:-}" --commit "${!cc:-}" ${extra[@]+"${extra[@]}"} 2>&1)" || return 1
+  CANDIDATE_MSG="$(python3 -m bench.candidate check-env --label "$1" --tag "${!tg}" --digest "${!dg:-}" \
+      --registry "${!ig:-}" --repository "${!ir:-}" --prs "${!cp:-}" --commit "${!cc:-}" ${extra[@]+"${extra[@]}"} 2>&1)" || return 1
+}
+
+# candidate_build <L> <record dir>: #1656, a candidate arm's image, BUILT for the run on this VM (bench/candidate.py build): the
+# verified commit, the release Dockerfile and COMMIT_HASH, pushed to the run's private registry (CANDIDATE_REGISTRY, which vm606
+# launch gives from the run's record), read back (digest and revision label). Sets the arm's SNOWPLOW_IMAGE_REGISTRY_<L>,
+# SNOWPLOW_IMAGE_REPOSITORY_<L> and EXPECTED_IMAGE_DIGEST_<L> from the build record; a launcher's dry pass (DRY=1) builds nothing
+# and the digest reads as an all-zero placeholder only the dry gate prints. A release arm: nothing. Returns 1 on refusal (CANDIDATE_MSG).
+candidate_build() {
+  local L="$1" dir="$2" cc="CANDIDATE_COMMIT_$1" reg rest rec work dg
+  is_candidate "$L" || return 0
+  reg="${CANDIDATE_REGISTRY:-}"
+  if [[ -z "$reg" ]]; then
+    CANDIDATE_MSG="run $L is a candidate arm and CANDIDATE_REGISTRY is not set (vm606 launch gives it: the run's private registry)"
+    return 1
+  fi
+  if [[ "${DRY:-0}" == "1" ]]; then
+    dg="sha256:$(printf '0%.0s' {1..64})"
+    log "DRY: run $L (candidate): would build ${!cc} from github.com/krateo-platformops/snowplow into ${reg}/snowplow and read it back; its digest is the build's"
+  else
+    mkdir -p "$dir"
+    rec="$dir/candidate-build-$L.json"
+    work="$(mktemp -d)"
+    if ! CANDIDATE_MSG="$(python3 -m bench.candidate build --commit "${!cc}" --registry "$reg" --workdir "$work" --out "$rec" 2>&1)"; then
+      rm -rf "$work"
+      return 1
+    fi
+    rm -rf "$work"
+    log "run $L: ${CANDIDATE_MSG}"
+    dg="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["digest"])' "$rec")"
+  fi
+  rest="${reg#*/}"
+  printf -v "SNOWPLOW_IMAGE_REGISTRY_$L" '%s' "${reg%%/*}"
+  printf -v "SNOWPLOW_IMAGE_REPOSITORY_$L" '%s' "${rest}/snowplow"
+  printf -v "EXPECTED_IMAGE_DIGEST_$L" '%s' "$dg"
 }
