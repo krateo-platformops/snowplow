@@ -424,3 +424,19 @@ def test_evaluate_reports_the_counters_and_the_serve_outcome_section(tmp_path):
     # this fixture's browser calls predate the field: said so, never read as zero cold
     assert so["browser"]["status"] == "UNMEASURED" and so["load_driver"]["status"] == "UNMEASURED"
     assert any(ln.startswith("INFO serve outcome (browser): UNMEASURED") for ln in so["lines"])
+
+
+# --- the shared spa stub: a new spa.js export can never break a stub written before it ---
+
+def test_a_stubbed_spa_reexports_every_name_navigate_imports_that_it_does_not_define():
+    from tests import spa_stub
+    names = spa_stub.navigate_imports()
+    assert "serveOutcomeOf" in names and "walkTree" in names
+    got = spa_stub.stubbed_spa("export function walkTree () {}\nexport function firstLoad () {}\n")
+    tail = got.splitlines()[-1]
+    assert tail.startswith("export {") and tail.endswith("} from './spa_real.mjs'")
+    re_exported = {n.strip() for n in tail[len("export {"):tail.index("}")].split(",")}
+    assert re_exported == set(names) - {"walkTree", "firstLoad"} and "serveOutcomeOf" in re_exported
+    # a stub that defines everything is left alone
+    full = "".join(f"export function {n} () {{}}\n" for n in names)
+    assert spa_stub.stubbed_spa(full) == full

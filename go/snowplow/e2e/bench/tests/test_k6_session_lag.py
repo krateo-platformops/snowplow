@@ -17,6 +17,7 @@ import json
 import subprocess
 
 from bench import k6_job
+from tests.spa_stub import write_stubbed_spa
 from tests.test_k6_830 import INIT, NODE, NS, needs_node
 from tests.test_run606_real_sequence import BENCH_DIR
 
@@ -63,7 +64,7 @@ def _session(tmp_path, *, fn="navigate", i=0, clock0=T0, oversleep=(), scenario_
         (pkg / n).write_text(src)
     (tmp_path / "navigate.mjs").write_text(
         (BENCH_DIR / "k6" / "navigate.js").read_text().replace("'./spa.js'", "'./spa.mjs'"))
-    (tmp_path / "spa.mjs").write_text(SPA)
+    write_stubbed_spa(tmp_path, SPA)
     cfg = k6_job.k6_config(snowplow_url="http://s", init=INIT, frontend_ns=NS, builders_ns=NS,
                            routes=ROUTES, menu_classes={"devs": ROUTES}, class_of=lambda i: "devs", users=6, burst_users=2, think_s=THINK_MS / 1000,
                            duration_s=20, burst_at_s=8, composite_routes=["/b"], viewers=False)

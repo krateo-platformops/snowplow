@@ -21,6 +21,7 @@ import subprocess
 from collections import defaultdict
 
 from bench import k6_job, k6eval
+from tests.spa_stub import stubbed_spa
 from tests.test_k6_830 import INIT, NS, needs_docker
 from tests.test_run606_real_sequence import BENCH_DIR
 
@@ -37,7 +38,8 @@ def _k6_navigate(tmp_path, *, users=6, burst=2, duration_s=12, burst_at_s=4):
         d.mkdir()
         d.chmod(0o777)
     shutil.copy(BENCH_DIR / "k6" / "navigate.js", k6dir / "navigate.js")
-    shutil.copy(FIX / "k6_spa_stub.js", k6dir / "spa.js")
+    shutil.copy(BENCH_DIR / "k6" / "spa.js", k6dir / "spa_real.js")
+    (k6dir / "spa.js").write_text(stubbed_spa((FIX / "k6_spa_stub.js").read_text(), "spa_real.js"))
     cfg = k6_job.k6_config(snowplow_url=f"http://{fx}:8081", init=INIT, frontend_ns=NS,
                            builders_ns=NS, routes=ROUTES, menu_classes={"devs": ROUTES}, class_of=lambda i: "devs", users=users, burst_users=burst,
                            think_s=THINK_S, duration_s=duration_s, burst_at_s=burst_at_s,
