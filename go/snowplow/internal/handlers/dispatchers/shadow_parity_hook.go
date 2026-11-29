@@ -242,7 +242,7 @@ func installShadowParity(ctx context.Context, derive func() AccessDomain) (out c
 	if err != nil {
 		return ctx
 	}
-	id := rbac.EvaluateOptions{Username: ui.Username, Groups: ui.Groups}
+	id := rbac.EvaluateOptions{Username: ui.Username, Groups: rbac.EvaluationGroups(ctx, ui.Username, ui.Groups)}
 
 	d := derive()
 
