@@ -55,9 +55,9 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	templates "github.com/krateo-platformops/snowplow/apis/templates/v1"
-	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/pagebudget"
 	"github.com/krateo-platformops/snowplow/internal/tracing"
+	"github.com/krateo-platformops/snowplow/internal/workorigin"
 )
 
 // Span names and attribute keys. TraceAttrKeys lists them for the hygiene test:
@@ -116,31 +116,29 @@ func TraceAttrEnumValues() map[string][]string {
 	}
 }
 
-type customerResolveKey struct{}
-
 // WithCustomerResolve marks ctx as a customer's own request (the /call dispatchers
-// set it). It is what makes snowplow.restaction.source read "customer": a path
-// that forgets the marker reads "unknown", so the omission is visible.
+// set it). It is what makes snowplow.restaction.source read "customer" and the
+// log field work_origin read "customer": a path that forgets the marker reads
+// "unknown" on both, so the omission is visible.
 func WithCustomerResolve(ctx context.Context) context.Context {
-	return context.WithValue(ctx, customerResolveKey{}, true)
+	return workorigin.Stamp(ctx, workorigin.Customer)
 }
 
-// traceSource folds the resolve's context into the closed source set. A
-// background marker outranks the customer one.
+// traceSource folds the work origin (the one value the log decorator also
+// reads, #1260) into the closed source set. A background marker outranks the
+// customer one: the ranking lives in package workorigin.
 func traceSource(ctx context.Context) string {
-	switch cache.RefDenialOrigin(ctx) {
-	case cache.RefDenialOriginServe:
-		if v, _ := ctx.Value(customerResolveKey{}).(bool); v {
-			return sourceCustomer
-		}
-		return sourceUnknown
-	case cache.BackgroundOriginRefresher:
+	switch workorigin.From(ctx) {
+	case workorigin.Customer:
+		return sourceCustomer
+	case workorigin.Refresher:
 		return sourceRefresher
-	case cache.BackgroundOriginCohortSeed, cache.BackgroundOriginPrewarmEngineBoot, cache.RefDenialOriginPrewarmPath:
+	case workorigin.CohortSeed, workorigin.PrewarmEngineBoot, workorigin.PrewarmPath:
 		return sourcePrewarm
-	default:
+	case workorigin.Background, workorigin.D2StaleReplace:
 		return sourceBackground
 	}
+	return sourceUnknown
 }
 
 func resolveTracer() trace.Tracer { return otel.Tracer(traceTracerScope) }

@@ -95,7 +95,7 @@ func TestF6_DerivedLoggersKeepCorrelation(t *testing.T) {
 
 // TestF6_NoSpanRecordIsByteIdentical: with no active span the field is
 // ABSENT and the record is byte-identical to what the bare JSON handler
-// produces today — the off-path contract (tracing disabled, or a
+// produces today plus work_origin=unknown (#1260) — the off-path contract (tracing disabled, or a
 // context-less slog call reaching the handler with context.Background()).
 func TestF6_NoSpanRecordIsByteIdentical(t *testing.T) {
 	// Pin the clock so the two emissions carry the same "time".
@@ -106,7 +106,8 @@ func TestF6_NoSpanRecordIsByteIdentical(t *testing.T) {
 		return a
 	}}
 	var want bytes.Buffer
-	slog.New(slog.NewJSONHandler(&want, opts)).Info("plain.event", slog.Int("n", 1))
+	// #1260: the one field a no-span record gains is work_origin, "unknown" with no marker.
+	slog.New(slog.NewJSONHandler(&want, opts)).With(slog.String("work_origin", "unknown")).Info("plain.event", slog.Int("n", 1))
 
 	var got bytes.Buffer
 	// Same options through the decorator: ReplaceAttr is part of the
