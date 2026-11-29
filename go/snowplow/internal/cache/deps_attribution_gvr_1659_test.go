@@ -112,19 +112,6 @@ func TestIssue1659_C_UnwatchedGoesToTheClosedBucket(t *testing.T) {
 	if r := gvrRow1659(dz, dmGVROther); r.Events != 1 || len(dz.dirtyMarkGVRSnapshot()) != 1 {
 		t.Fatalf("zero GVR not in the closed bucket alone: %+v", dz.dirtyMarkGVRSnapshot())
 	}
-	// Cardinality guard: more watched GVRs than the cap -> cap series + other.
-	d2 := newTestDepTracker(t, 10)
-	d2.dmAttr.watched = func(schema.GroupVersionResource) bool { return true }
-	for i := 0; i < dmGVRCap+50; i++ {
-		c := d2.dmAttr.gvrCell(schema.GroupVersionResource{Group: "g", Version: "v1", Resource: "r" + itoa(i)})
-		c.events.Add(1)
-	}
-	if got := len(d2.dirtyMarkGVRSnapshot()); got != dmGVRCap+1 {
-		t.Fatalf("series = %d, want %d (cap + the closed bucket)", got, dmGVRCap+1)
-	}
-	if r := gvrRow1659(d2, dmGVROther); r.Events != 50 {
-		t.Fatalf("overflow in other = %+v, want 50", r)
-	}
 }
 
 // The /debug/vars view carries the same rows the OTLP callback ranges.

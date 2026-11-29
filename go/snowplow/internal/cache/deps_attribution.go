@@ -58,9 +58,8 @@ const (
 	dmSourceStoreSwap = "store_swap" // #870: a swap delivery (store_swap.go)
 	dmSourceReconcile = "reconcile"
 
-	// dmGVRCap bounds the per-GVR split; an unwatched, unknown or overflow GVR
-	// folds into dmGVROther (the single closed bucket).
-	dmGVRCap   = 256
+	// dmGVROther is the single closed bucket of the per-GVR split: an
+	// unwatched or unknown GVR folds into it.
 	dmGVROther = "__other__"
 )
 
@@ -96,11 +95,10 @@ type dmAttribution struct {
 	// string built per event) to *dmGVRCell; a cell is created once per GVR
 	// (LoadOrStore) and every later event is a lock-free Load + two atomic
 	// adds. Closed set: only GVRs the watcher has an informer for get a cell
-	// (watched answers that, once per new GVR), at most dmGVRCap of them;
-	// every other GVR folds into the single dmGVROther cell. Cardinality
-	// bound: |watched GVRs| <= dmGVRCap, plus one.
+	// (watched answers that, once per new GVR); every other GVR folds into
+	// the single dmGVROther cell. Cardinality bound: the watched-GVR set,
+	// plus one.
 	gvrCells sync.Map // schema.GroupVersionResource -> *dmGVRCell
-	gvrN     atomic.Int64
 	gvrOther dmGVRCell
 	watched  func(schema.GroupVersionResource) bool
 }
@@ -281,20 +279,17 @@ func globalWatches(gvr schema.GroupVersionResource) bool {
 }
 
 // gvrCell returns gvr's cell: lock-free for a GVR already seen. A GVR with no
-// cell is asked of watched once; unwatched, unknown (zero) or over the cap, it
+// cell is asked of watched once; unwatched or unknown (zero), it
 // gets the shared closed cell and no entry, so a stream of distinct unwatched
 // GVRs cannot grow the map.
 func (a *dmAttribution) gvrCell(gvr schema.GroupVersionResource) *dmGVRCell {
 	if c, ok := a.gvrCells.Load(gvr); ok {
 		return c.(*dmGVRCell)
 	}
-	if gvr == (schema.GroupVersionResource{}) || a.watched == nil || !a.watched(gvr) || a.gvrN.Load() >= dmGVRCap {
+	if gvr == (schema.GroupVersionResource{}) || a.watched == nil || !a.watched(gvr) {
 		return &a.gvrOther
 	}
-	c, loaded := a.gvrCells.LoadOrStore(gvr, new(dmGVRCell))
-	if !loaded {
-		a.gvrN.Add(1)
-	}
+	c, _ := a.gvrCells.LoadOrStore(gvr, new(dmGVRCell))
 	return c.(*dmGVRCell)
 }
 
