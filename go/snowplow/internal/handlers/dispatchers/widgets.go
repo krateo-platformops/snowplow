@@ -777,10 +777,10 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 			cacheInputs.HasUAF = true
 		}
 		noteCustomerPut(cacheKey, "putifgen", staleSink.StaleDerived())
+		// scope-waiver:TTLOverride: a permission-filtered cell lives the standard store lifetime (#1651): an RBAC change rotates its key and a listed-object change dirties it, so no per-entry bound is needed.
 		if put := cacheHandle.PutResolvedIfGenOutcome(ctx, verdict, cacheKey, &cache.ResolvedEntry{
 			RawJSON:       encoded,
 			Inputs:        cacheInputs,
-			TTLOverride:   uafTTLOverrideForEntry(cacheInputs),
 			StaleDerived:  staleSink.StaleDerived(), // #710 PR-2b
 			StageOutcomes: stageOutcomes,            // #1319
 		}, cacheGen0); put.Stored() {

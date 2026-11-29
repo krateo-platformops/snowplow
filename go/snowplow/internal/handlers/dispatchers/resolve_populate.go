@@ -669,16 +669,15 @@ func resolveAndPopulateL1(ctx context.Context, inputs cache.ResolvedKeyInputs, s
 			inputs.CacheEntryClass, inputs.Name, drift, errRepresentativeDriftedMidRefresh)
 	}
 
-	// #561 — carry the UAF fact forward across the re-Put. The refresher builds a
-	// FRESH entry with a zero CreatedAt, so a cell that slides forward on every
-	// data-plane refresh keeps its cap only if HasUAF survives the round trip.
-	// The declaration limb already does (it is stored on the Inputs); the
-	// OBSERVED limb does not, so a nested-UAF cell would quietly lose its cap the
-	// first time the refresher touched it. Stamp it from this re-resolve's own
-	// sink, the same way the dispatch and seed Puts now do.
+	// #561 — carry the UAF fact forward across the re-Put. The declaration limb
+	// is stored on the Inputs; the OBSERVED limb is not, so stamp it from this
+	// re-resolve's own sink, the same way the dispatch and seed Puts do. (HasUAF
+	// no longer selects a TTL, #1651; it still drives the identity-free decline
+	// and the cached-UAF acceptance counter.)
 	if uafTouchedSink.Count() > 0 {
 		inputs.HasUAF = true
 	}
+	// scope-waiver:TTLOverride: a permission-filtered cell lives the standard store lifetime (#1651): an RBAC change rotates its key and a listed-object change dirties it, so no per-entry bound is needed.
 	entry := &cache.ResolvedEntry{
 		RawJSON: encoded,
 		Inputs:  &inputs,
@@ -687,16 +686,6 @@ func resolveAndPopulateL1(ctx context.Context, inputs cache.ResolvedKeyInputs, s
 		// expensive cell to the transient LRU. Put honours the pin subject
 		// to the resident budget (else demotes — the safe degrade).
 		Pinned: prePinned,
-		// #118 (d) interim — C-118-6 CRUX: re-stamp the short UAF TTLOverride on
-		// the REFRESHER re-Put too. The refresher builds a FRESH entry with zero
-		// CreatedAt (Put stamps a new time.Now()), so a hot, data-plane-refreshed
-		// UAF cell would slide its CreatedAt forward every refresh and OUTLIVE the
-		// cap if the override were stamped only on the first customer Put. inputs
-		// is the STORED ResolvedKeyInputs (carrying HasUAF from the original
-		// dispatch), so uafTTLOverrideForEntry re-derives the same override here
-		// without needing the RESTAction CR. Returns 0 (no override) when the knob
-		// is unset or the cell is non-UAF → byte-identical to today.
-		TTLOverride: uafTTLOverrideForEntry(&inputs),
 		// #904, #1319 — the cell keeps its resolve's stage outcomes. A
 		// re-resolve whose stages all succeeded stores "" and its hit answers
 		// complete: a widget's notice clears on the refetch its frame triggers.

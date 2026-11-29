@@ -1113,11 +1113,10 @@ func seedOneRestaction(ctx context.Context, ref templatesv1.ObjectReference, aut
 	// cold navigation.
 	//
 	// WHAT SURVIVES is the stamp. HasUAF records that this cell holds per-requester
-	// narrowed rows, which is what makes uafTTLOverrideForEntry cap it at the short
-	// UAF_RESOLVED_TTL_SECONDS at the tail Put instead of letting it inherit the
-	// full store TTL. The cell is no longer declined, so the cap is the only thing
-	// bounding how long one member's narrowing stays warm after an out-of-band RBAC
-	// change — see #118 (d), which this change makes load-bearing again.
+	// narrowed rows (it drives the cached-UAF acceptance counter and the
+	// identity-free decline; since #1651 it selects no TTL). The cell lives the
+	// standard store lifetime: an RBAC change rotates the key, a listed-object
+	// change dirties the cell.
 	if inputs != nil {
 		inputs.HasUAF = restactionHasUAFStage(&cr)
 	}
@@ -1261,38 +1260,24 @@ func seedRestactionResolveAndPutProd(
 		return nil
 	}
 
-	// #118 (d) interim — THE THIRD PUT SITE (arch gate on 3783e65). The boot
-	// seed Puts a UAF restactions cell under a cohort REPRESENTATIVE identity
-	// (proactive_ra_seed enumerates ALL RBAC-reachable RESTActions incl. UAF
-	// composition-list RAs), but `inputs` came from dispatchCacheLookupKey which
-	// NEVER sets HasUAF (only the customer path does). Without this stamp a
-	// boot-seeded UAF cell is governed by the LONG standard TTL AND stays
-	// un-capped across refresher re-Puts (HasUAF not carried) until a customer
-	// /call overwrites it — exactly the seeded/warm-without-a-fresh-dispatch
-	// population (d) exists to cap. Set HasUAF from the typed CR (`cr`, converted
-	// above) and stamp the short override via the SAME single-source helper the
-	// customer + refresher Puts use, so all THREE Put sites cap identically
-	// (C-118-6 extended to the seed). uafTTLOverrideForEntry returns 0 (no
-	// override) when the knob is unset or the RA has no UAF stage → byte-identical
-	// to today for a non-UAF seed cell and when disabled.
+	// HasUAF — the declaration limb, stamped from the typed CR (`cr`, converted
+	// above), because `inputs` came from dispatchCacheLookupKey which never sets
+	// it. It no longer selects a TTL (#1651: a permission-filtered cell lives the
+	// standard store lifetime); it still drives the cached-UAF acceptance counter
+	// and the identity-free decline.
 	if inputs != nil {
 		inputs.HasUAF = restactionHasUAFStage(cr)
 	}
-	// #561 — the OBSERVED limb, which is now a STAMP and no longer a decline.
-	// An RA that declares no userAccessFilter of its own but NESTS one produces a
-	// narrowed body that the declaration stamp above cannot see; only the sink
-	// installed by seedOneRestaction knows. Before #561 this site declined the Put
-	// for it. The restactions class is identity-bound, so it no longer must — but
-	// the cell still holds per-requester narrowed rows, so it must still be CAPPED,
-	// and uafTTLOverrideForEntry reads nothing but HasUAF. Without this stamp a
-	// nested-UAF seed cell would silently inherit the full store TTL, which is the
-	// same gap #561 found written into the widgets waiver.
+	// #561 — the OBSERVED limb: an RA that declares no userAccessFilter of its
+	// own but NESTS one produces a narrowed body the declaration stamp above
+	// cannot see; only the sink installed by seedOneRestaction knows.
 	if inputs != nil && cache.UAFTouchedSinkFromContext(resCtx).Count() > 0 {
 		inputs.HasUAF = true
 	}
 	// Put under the per-user key — exactly the shape restactions.go
 	// :212-216 puts under at serve time.
 	terminalGuard := seedTerminalGuardFromContext(resCtx)
+	// scope-waiver:TTLOverride: a permission-filtered cell lives the standard store lifetime (#1651): an RBAC change rotates its key and a listed-object change dirties it, so no per-entry bound is needed.
 	entry := &cache.ResolvedEntry{
 		RawJSON: encoded,
 		Inputs:  inputs,
@@ -1305,7 +1290,6 @@ func seedRestactionResolveAndPutProd(
 		// seed entry: true for a boot seed, otherwise whatever the resident cell
 		// already holds. See seedProvenanceForMode.
 		SeededAtBoot: terminalGuard.seededAtBoot,
-		TTLOverride:  uafTTLOverrideForEntry(inputs),
 		// #841 — the seed class, kept only if this Put INSERTS the cell (the store
 		// keeps a resident cell's own origin on a replace).
 		SeedOrigin: cache.SeedOriginFromContext(resCtx),
@@ -1673,27 +1657,15 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	// (TestKey423_SeedRepresentativeParity), so the cell it warms is that cohort's
 	// own, not a stranger's.
 	//
-	// What remains true is that the body is narrowed per requester, so the cell
-	// must not live the full store TTL: an out-of-band RBAC change would otherwise
-	// leave a member's own view stale for hours with nothing to evict it (#118 (d),
-	// which this change makes load-bearing again). The sink is the ONLY signal that
-	// can say so here — a widget CR declares no userAccessFilter of its own; the
-	// declaration sits several resolver frames down on the apiRef'd RA — so HasUAF
-	// is stamped from it, and uafTTLOverrideForEntry at the Put below turns that
-	// into the short UAF_RESOLVED_TTL_SECONDS cap.
+	// The sink is the ONLY signal that can say the body is narrowed here — a
+	// widget CR declares no userAccessFilter of its own; the declaration sits
+	// several resolver frames down on the apiRef'd RA — so HasUAF is stamped from
+	// it. Since #1651 it selects no TTL: the cell lives the standard store
+	// lifetime.
 	if inputs != nil && uafTouchedSink.Count() > 0 {
 		inputs.HasUAF = true
 	}
-	// #561 — this site USED to carry a scope-waiver:TTLOverride annotation whose
-	// stated reason was "a refilter-touched widget can no longer REACH this Put
-	// (the UAFTouchedSink gate immediately above declines it), so every cell
-	// written here is refilter-free and needs no UAF cap". That reason is now
-	// FALSE BY DESIGN: #561 scopes the decline to identity-free classes and widgets
-	// is identity-bound, so a refilter-touched widget reaches this Put every time.
-	// The waiver is therefore withdrawn and the field is set, like the restactions
-	// seed Put above — HasUAF was stamped from the sink before the Put, so
-	// uafTTLOverrideForEntry yields the short UAF_RESOLVED_TTL_SECONDS for a
-	// narrowed cell and 0 (unchanged, full store TTL) for every other widget.
+	// scope-waiver:TTLOverride: a permission-filtered cell lives the standard store lifetime (#1651): an RBAC change rotates its key and a listed-object change dirties it, so no per-entry bound is needed.
 	entry := &cache.ResolvedEntry{
 		RawJSON: encoded,
 		Inputs:  inputs,
@@ -1703,7 +1675,6 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 		// flag, so an internal sweep write can no longer make a never-read cell test
 		// warm (warmLocked) and ride #378's re-mint past #496's gate.
 		SeededAtBoot: terminalGuard.seededAtBoot,
-		TTLOverride:  uafTTLOverrideForEntry(inputs),
 		// #841 — the seed class, kept only if this Put INSERTS the cell (the store
 		// keeps a resident cell's own origin on a replace).
 		SeedOrigin: cache.SeedOriginFromContext(resCtx),
