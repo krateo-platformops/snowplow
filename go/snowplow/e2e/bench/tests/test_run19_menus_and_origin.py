@@ -325,7 +325,7 @@ _STUBS = {
 }
 # spa.js's real sameMenu / userRoutes / pickRoute; a first load that returns
 # globalThis.__menu (failing when __fail), and a walk that records its endpoint
-_SPA = """export { sameMenu, userRoutes, pickRoute } from './spa_real.mjs'
+_SPA = """export { sameMenu, userRoutes, pickRoute, serveOutcomeOf } from './spa_real.mjs'
 export function firstLoad (portal, fetch, deepLink) {
   globalThis.__clock += 100
   const routes = globalThis.__fail ? [] : globalThis.__menu
