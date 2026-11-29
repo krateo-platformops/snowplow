@@ -151,7 +151,7 @@ func (c *ResolvedCacheStore) evictPredating(ctx context.Context, key, reason str
 	if isRAFullListEntry(e) {
 		consumers = c.raLayerConsumersLocked(key)
 	}
-	c.removeElementLocked(el)
+	c.removeElementLocked(el, absenceDeclined)
 	c.mu.Unlock()
 	remarkLayerConsumers(consumers)
 	c.evictUnstorableTotal.Add(1)

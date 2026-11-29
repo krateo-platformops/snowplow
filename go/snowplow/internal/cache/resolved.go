@@ -957,6 +957,8 @@ type ResolvedCacheStore struct {
 	// pre-removal generation and a DELETE-evicted body is never resurrected. All
 	// three fields are guarded by mu.
 	tombstones       map[string]tombstone
+	// absences — #1265: why a key has no cell (absence_ledger.go). Guarded by mu.
+	absences absenceLedger
 	tombstoneTTL     time.Duration // comparable window for a bumped gen = the request write deadline (self-adapting; 0 disables the guard)
 	tombstoneSweepAt time.Time
 
@@ -1509,8 +1511,8 @@ func (c *ResolvedCacheStore) effectiveTTLLocked(entry *ResolvedEntry) time.Durat
 // front and bumps hitTotal — the customer-warmth effects. GetNoTouch is the
 // internal, non-stamping twin.
 func (c *ResolvedCacheStore) Get(key string) (*ResolvedEntry, bool) {
-	entry, miss := c.GetReportingMiss(key)
-	return entry, miss == LookupHit
+	entry, res := c.GetReportingMiss(key)
+	return entry, res.Miss == LookupHit
 }
 
 // LookupMiss is what one Get found under its key (#1265 P0): a live cell
@@ -1521,6 +1523,11 @@ func (c *ResolvedCacheStore) Get(key string) (*ResolvedEntry, bool) {
 // expiry that an earlier read or the reaper already removed) reads
 // LookupAbsent. Only a cell this lookup itself finds past a bound reads
 // LookupExpiredTTL or LookupPastMaxAge.
+//
+// #1265 — a cell that left EARLIER is now remembered, boundedly, by the absence
+// ledger (absence_ledger.go): such a lookup reads LookupEvicted, LookupDeclined,
+// LookupExpiredTTL or LookupPastMaxAge. LookupAbsent is a key with no record:
+// never stored (or its record was forgotten at the ledger's bound).
 type LookupMiss uint8
 
 const (
@@ -1535,14 +1542,22 @@ const (
 	// LookupPastMaxAge — the cell was past the max entry age (#378) and this
 	// lookup evicted it.
 	LookupPastMaxAge
+	// LookupEvicted — #1265: the cell was removed by the store before this
+	// lookup: the LRU capacity sweep, or an invalidation (a DELETE of an input,
+	// an unrefreshable or stale-derived terminal). Read from the absence ledger.
+	LookupEvicted
+	// LookupDeclined — #1265: the resolve that would have stored this key's cell
+	// was refused by a Put gate (or the cell was evicted as unstorable). Read from
+	// the absence ledger.
+	LookupDeclined
 )
 
 // GetReportingMiss is Get plus what the lookup found (LookupMiss). Get is
 // exactly this call with the reason folded to a bool: the same lookup, the same
 // customer-warmth effects and the same miss accounting.
-func (c *ResolvedCacheStore) GetReportingMiss(key string) (*ResolvedEntry, LookupMiss) {
+func (c *ResolvedCacheStore) GetReportingMiss(key string) (*ResolvedEntry, LookupResult) {
 	entry, miss := c.getCore(key, true)
-	if miss == LookupHit {
+	if miss.Miss == LookupHit {
 		// #354 P3 (C) — AFTER c.mu is released (getCore's deferred unlock). Get is
 		// the one funnel every hit_total-counted hit goes through
 		// (TestIssue354_P3_StaleServeNoteCoversEveryCountedHit), so a stale serve
@@ -1577,8 +1592,8 @@ func (c *ResolvedCacheStore) noteServeWhileDirty(key string) {
 // it the prompt orphan backstop at maxAge (a customer-cold cell an internal read
 // touches past maxAge is still evicted, not stranded to the reaper tick).
 func (c *ResolvedCacheStore) GetNoTouch(key string) (*ResolvedEntry, bool) {
-	entry, miss := c.getCore(key, false)
-	return entry, miss == LookupHit
+	entry, res := c.getCore(key, false)
+	return entry, res.Miss == LookupHit
 }
 
 // getCore is the shared body of Get (touch=true) and GetNoTouch (touch=false). The
@@ -1587,9 +1602,9 @@ func (c *ResolvedCacheStore) GetNoTouch(key string) (*ResolvedEntry, bool) {
 // AND the miss accounting, so a GetNoTouch read is fully metric-neutral — it never
 // inflates hit_total NOR miss_total (freshness-audit: full metric neutrality for
 // internal reads). One implementation so the evict discipline can never drift.
-func (c *ResolvedCacheStore) getCore(key string, touch bool) (*ResolvedEntry, LookupMiss) {
+func (c *ResolvedCacheStore) getCore(key string, touch bool) (*ResolvedEntry, LookupResult) {
 	if c == nil {
-		return nil, LookupAbsent
+		return nil, LookupResult{Miss: LookupAbsent}
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1599,7 +1614,7 @@ func (c *ResolvedCacheStore) getCore(key string, touch bool) (*ResolvedEntry, Lo
 		if touch {
 			c.missTotal.Add(1)
 		}
-		return nil, LookupAbsent
+		return nil, c.absences.resultLocked(key) // #1265: why it is absent
 	}
 	item := el.Value.(*lruItem)
 	// #315/#316 — one time reference for both bound checks AND the lastRead
@@ -1620,12 +1635,12 @@ func (c *ResolvedCacheStore) getCore(key string, touch bool) (*ResolvedEntry, Lo
 		if touch && c.warmLocked(item, now) {
 			c.evictTTLWarmCustomerTotal.Add(1)
 		}
-		c.removeElementLocked(el)
+		rec := c.removeElementLocked(el, absenceExpiredTTL)
 		c.evictTTLTotal.Add(1)
 		if touch {
 			c.missTotal.Add(1)
 		}
-		return nil, LookupExpiredTTL
+		return nil, LookupResult{Miss: LookupExpiredTTL, AgeAtExpiry: rec.age, TTLClass: rec.class}
 	}
 	// 1.12.6 C5 (design §7) — bounded LIFETIME, measured from the first Put
 	// under this key (BornAt), which a refresh re-Put does not reset. Past
@@ -1659,12 +1674,12 @@ func (c *ResolvedCacheStore) getCore(key string, touch bool) (*ResolvedEntry, Lo
 				c.evictMaxAgeWarmInternalTotal.Add(1)
 			}
 		}
-		c.removeElementLocked(el)
+		rec := c.removeElementLocked(el, absenceExpiredMax)
 		c.evictMaxAgeTotal.Add(1)
 		if touch {
 			c.missTotal.Add(1)
 		}
-		return nil, LookupPastMaxAge
+		return nil, LookupResult{Miss: LookupPastMaxAge, AgeAtExpiry: rec.age, TTLClass: rec.class}
 	}
 	// Customer-warmth effects — ONLY on the touch (customer Get) path (#376). A HIT
 	// here means a customer served this cell, so it is warm as of `now`: move to
@@ -1677,7 +1692,7 @@ func (c *ResolvedCacheStore) getCore(key string, touch bool) (*ResolvedEntry, Lo
 		c.hitTotal.Add(1)
 		noteSeedOriginHitLocked(item) // #841
 	}
-	return item.entry, LookupHit
+	return item.entry, LookupResult{Miss: LookupHit}
 }
 
 // Has reports whether key is currently resident, WITHOUT any of Get's side
@@ -2532,6 +2547,7 @@ func (c *ResolvedCacheStore) putCoreLocked(key string, entry *ResolvedEntry, byt
 	}
 	el := c.order.PushFront(item)
 	c.index[key] = el
+	c.absences.clearLocked(key) // #1265: resident again
 	if entry.Pinned {
 		c.curResidentBytes += bytes
 		c.residentEntries++
@@ -3471,7 +3487,7 @@ func (c *ResolvedCacheStore) evictUntilUnderCapsLocked() {
 			// resident cells, which is forbidden.
 			return
 		}
-		c.removeElementLocked(victim)
+		c.removeElementLocked(victim, absenceEvicted)
 		c.evictLRUTotal.Add(1)
 		transientEntries--
 	}
@@ -3484,8 +3500,11 @@ func (c *ResolvedCacheStore) evictUntilUnderCapsLocked() {
 // dep records don't outlive the L1 entry. RemoveL1Key is itself
 // lock-free (sync.Map ops) so calling it while holding c.mu is safe;
 // the reverse path never re-enters the store.
-func (c *ResolvedCacheStore) removeElementLocked(el *list.Element) {
+func (c *ResolvedCacheStore) removeElementLocked(el *list.Element, why absenceReason) absenceRecord {
 	item := el.Value.(*lruItem)
+	// #1265 — record WHY the cell leaves (absence_ledger.go), at the one funnel
+	// every TTL / max-age / LRU / evict removal goes through.
+	rec := c.recordDepartureLocked(item, why, c.now())
 	// #189 — bump the key's generation into a tombstone so an in-flight PutIfGen
 	// carrying the pre-eviction generation is refused. This funnel is TTL / LRU /
 	// max-age eviction, and the bump here is a STRUCTURAL necessity, not a
@@ -3550,6 +3569,7 @@ func (c *ResolvedCacheStore) removeElementLocked(el *list.Element) {
 	// (stripDepEdges always resolves to a strip); a no-op when no edges were
 	// ever recorded for this key.
 	c.stripDepEdges(item.key)
+	return rec
 }
 
 // depStripFn removes every dep edge recorded against an L1 key. The production
@@ -3687,6 +3707,7 @@ func (c *ResolvedCacheStore) deleteForDep(key string) bool {
 	// pre-DELETE generation is refused. deleteForDep is the DELETE-eviction
 	// funnel and bypasses removeElementLocked, so it bumps directly here.
 	c.bumpGenTombstoneLocked(item.key, item.gen)
+	c.recordDepartureLocked(item, absenceEvicted, c.now()) // #1265
 	delete(c.index, item.key)
 	c.order.Remove(el)
 	c.raLayerForgetLocked(item.key) // #406
@@ -4070,7 +4091,7 @@ func (c *ResolvedCacheStore) EvictUnrefreshable(key string, want *ResolvedEntry)
 	if !ok || el.Value.(*lruItem).entry != want {
 		return false
 	}
-	c.removeElementLocked(el)
+	c.removeElementLocked(el, absenceEvicted)
 	c.evictNoRepresentativeTotal.Add(1)
 	return true
 }
@@ -4092,7 +4113,7 @@ func (c *ResolvedCacheStore) EvictStaleDerived(key string, want *ResolvedEntry) 
 	if !ok || el.Value.(*lruItem).entry != want {
 		return false
 	}
-	c.removeElementLocked(el)
+	c.removeElementLocked(el, absenceEvicted)
 	return true
 }
 
@@ -4124,7 +4145,7 @@ func (c *ResolvedCacheStore) reapOneMaxAgeSuppressed(key string) bool {
 	if item.entry.incremental() {
 		return false // #882 F1 — no max entry age applies to an incremental cell
 	}
-	c.removeElementLocked(el)
+	c.removeElementLocked(el, absenceExpiredMax)
 	c.evictMaxAgeTotal.Add(1)
 	return true
 }
@@ -4166,7 +4187,7 @@ func (c *ResolvedCacheStore) reapOneMaxAgeCold(key string) bool {
 	if c.warmLocked(item, c.now()) {
 		return false // served/seeded since the walk — NEVER evict a warm cell (C3)
 	}
-	c.removeElementLocked(el)
+	c.removeElementLocked(el, absenceExpiredMax)
 	c.evictMaxAgeTotal.Add(1)
 	return true
 }

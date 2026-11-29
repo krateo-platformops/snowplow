@@ -6,8 +6,8 @@ package dispatchers
 // THE DEFINITION (Diego, 2026-11-08). A navigation is cold when at least one
 // widget had nothing cached to show, fresh or stale, so the user waited on live
 // computation. Stale-then-replace (#710) is warm. A widget-cell miss served
-// from a stale apistage input (D2) is cold, cause no_cell: the user still
-// waited on the refilter and the jq (ruling Q6).
+// from a stale apistage input (D2) is cold, cause stale_input_resolve: the user
+// still waited on the refilter and the jq (ruling Q6).
 //
 // WHAT IS COUNTED. Exactly one outcome per top-level customer /call to the
 // restactions or widgets handler, decided at the serve decision:
@@ -48,7 +48,9 @@ package dispatchers
 // THE HEADER. Every counted response that reached the serve decision carries
 // X-Snowplow-Serve-Outcome: fresh | stale | cold, set at the decision and so
 // before the first byte, and the request's server span carries
-// snowplow.serve.outcome (plus snowplow.serve.cold_cause on a cold serve). A
+// snowplow.serve.outcome (plus snowplow.serve.cold_cause on a cold serve), and a
+// cold response carries X-Snowplow-Serve-Cause: <cause> (ServeCauseHeader), set
+// exactly when the outcome is cold. A
 // refused response carries neither (there was no serve to describe), and
 // neither does a response that is not counted, so the header and the counter
 // describe the same population. Neither carries identity, a key, a resource
@@ -81,10 +83,24 @@ import (
 // (main.go), like X-Snowplow-Refresh-Key.
 const ServeOutcomeHeader = "X-Snowplow-Serve-Outcome"
 
+// ServeCauseHeader carries the closed cause token (coldCauses) of a COLD serve,
+// set exactly when ServeOutcomeHeader is "cold" and absent on every other
+// outcome (a fresh or stale serve has no cause: it was served a cell; a
+// refused one was not served). Identity-free: the closed token only, never a
+// key, a resource name or a body. It must be in the CORS ExposedHeaders
+// (main.go) beside ServeOutcomeHeader. The Outcome header's format is
+// unchanged: the bench parses its exact words.
+const ServeCauseHeader = "X-Snowplow-Serve-Cause"
+
 // Span attribute names (#1265). Distinct from #1264's snowplow.stages.*.
 const (
 	spanAttrServeOutcome   = "snowplow.serve.outcome"
 	spanAttrServeColdCause = "snowplow.serve.cold_cause"
+	// The cell's age when the store found it expired (ms) and the class of the
+	// TTL that governed it (cache.TTLClass). Set only on an expired_ttl or
+	// evicted_maxage cold serve.
+	spanAttrServeAgeAtExpiryMS = "snowplow.serve.age_at_expiry_ms"
+	spanAttrServeTTLClass      = "snowplow.serve.ttl_class"
 )
 
 type serveHandler uint8
@@ -119,14 +135,33 @@ var serveOutcomeNames = [numServeOutcomes]string{
 
 // The cold causes. Each names why there was nothing cached to show:
 const (
-	// coldCauseNoCell — the lookup found no cell under the request's key: never
-	// stored, declined at Put, evicted (LRU, DELETE) or expired and already
-	// removed. A D2 stale-input resolve is this cause too (ruling Q6).
-	coldCauseNoCell = "no_cell"
-	// coldCauseExpiredTTL — this lookup found the cell past its TTL.
+	// The four causes that were one "no_cell" until #1265 split it. Each is
+	// classified at the decision that made it (cache/absence_ledger.go), never
+	// inferred from a counter.
+	//
+	// coldCauseNeverStored — the lookup found no cell and no record of one
+	// leaving: never stored for this key, or its departure record was forgotten
+	// at the ledger's bound (the ledger cannot tell those two apart).
+	coldCauseNeverStored = "never_stored"
+	// coldCauseDeclined — the resolve that would have stored this key's cell was
+	// refused by a Put gate (a UAF narrowing, a declared write, a sensitive or
+	// external read, a stage error, an identity-class drift), or the cell was
+	// evicted as unstorable.
+	coldCauseDeclined = "declined"
+	// coldCauseEvicted — the store removed the cell before this lookup: the LRU
+	// capacity sweep, or an invalidation (DELETE of an input, an unrefreshable or
+	// stale-derived terminal).
+	coldCauseEvicted = "evicted"
+	// coldCauseStaleInputResolve — the cell was absent and this live resolve was
+	// served a stale apistage input (D2, ruling Q6): the user still waited on the
+	// refilter and the jq. It replaces never_stored / declined / evicted for that
+	// serve (the stale input is what the serve is read by).
+	coldCauseStaleInputResolve = "stale_input_resolve"
+	// coldCauseExpiredTTL — the cell was past its TTL (found by this lookup, or
+	// removed by an earlier read or the reaper; the ledger remembers which).
 	coldCauseExpiredTTL = "expired_ttl"
-	// coldCauseEvictedMaxAge — this lookup found the cell past the max entry
-	// age (#378).
+	// coldCauseEvictedMaxAge — the cell was past the max entry age (#378), found
+	// by this lookup or removed earlier by the reaper.
 	coldCauseEvictedMaxAge = "evicted_maxage"
 	// coldCauseIneligibleKey — no servable key: the key's first-match
 	// BindingUID is "" (#95, never served), or the request carries no identity.
@@ -139,7 +174,8 @@ const (
 
 // coldCauses is the closed cause set, in emit order.
 var coldCauses = []string{
-	coldCauseNoCell, coldCauseExpiredTTL, coldCauseEvictedMaxAge,
+	coldCauseNeverStored, coldCauseDeclined, coldCauseEvicted, coldCauseStaleInputResolve,
+	coldCauseExpiredTTL, coldCauseEvictedMaxAge,
 	coldCauseIneligibleKey, coldCauseDryRun, coldCauseCacheOff,
 }
 
@@ -285,6 +321,16 @@ type customerServe struct {
 	decided bool
 	outcome serveOutcome
 	cause   string
+	// expiry — set on an expired_ttl / evicted_maxage cold serve (#1265): the
+	// cell's age when found expired and the TTL class that governed it.
+	expiry *expiryDetail
+}
+
+// expiryDetail is the bounded data of an expiry cause: an age and a closed TTL
+// class (cache.TTLClass.String()). No key, no identity.
+type expiryDetail struct {
+	ageMS    int64
+	ttlClass string
 }
 
 // beginCustomerServe starts the recorder for one restactions / widgets
@@ -310,6 +356,12 @@ func (s *customerServe) end() {
 			customerColdServes[s.handler][i].Add(1)
 		}
 		attrs = append(attrs, attribute.String(spanAttrServeColdCause, s.cause))
+		if s.expiry != nil {
+			observeColdAgeAtExpiry(s.cause, s.expiry.ttlClass, s.expiry.ageMS)
+			attrs = append(attrs,
+				attribute.Int64(spanAttrServeAgeAtExpiryMS, s.expiry.ageMS),
+				attribute.String(spanAttrServeTTLClass, s.expiry.ttlClass))
+		}
 	}
 	// Set at the end, with the final outcome: the request's server span is
 	// still open (the handler runs inside it).
@@ -324,8 +376,9 @@ func (s *customerServe) refused() {
 	if !s.counted {
 		return
 	}
-	s.decided, s.outcome, s.cause = true, serveOutcomeRefused, ""
+	s.decided, s.outcome, s.cause, s.expiry = true, serveOutcomeRefused, "", nil
 	s.wri.Header().Del(ServeOutcomeHeader)
+	s.wri.Header().Del(ServeCauseHeader)
 }
 
 // servedCell decides a serve of the resident cell entry stored under key:
@@ -340,9 +393,31 @@ func (s *customerServe) servedCell(key string, entry *cache.ResolvedEntry) {
 }
 
 // servedLive decides a cold serve: the body will come from a live resolve run
-// for this request, for cause (one of coldCauses). Call it before the resolve.
-func (s *customerServe) servedLive(cause string) {
+// for this request, for cause (one of coldCauses) and, for an expiry, its bounded
+// detail. Call it before the resolve.
+func (s *customerServe) servedLive(cause string, expiry *expiryDetail) {
+	if !s.counted || s.decided {
+		return
+	}
+	s.expiry = expiry
 	s.decide(serveOutcomeCold, cause)
+}
+
+// staleInputResolve refines a cold serve whose cell was absent (never_stored,
+// declined or evicted) once the live resolve is known to have been served a
+// stale apistage input (D2): the serve is then stale_input_resolve. An expiry
+// cause is kept (the cell was there and old, which says more), and so is any
+// other cause. Call it before the body is written, after the stale write point
+// has let the pass stand.
+func (s *customerServe) staleInputResolve() {
+	if !s.counted || !s.decided || s.outcome != serveOutcomeCold {
+		return
+	}
+	switch s.cause {
+	case coldCauseNeverStored, coldCauseDeclined, coldCauseEvicted:
+		s.cause = coldCauseStaleInputResolve
+		s.wri.Header().Set(ServeCauseHeader, s.cause)
+	}
 }
 
 func (s *customerServe) decide(o serveOutcome, cause string) {
@@ -351,26 +426,42 @@ func (s *customerServe) decide(o serveOutcome, cause string) {
 	}
 	s.decided, s.outcome, s.cause = true, o, cause
 	s.wri.Header().Set(ServeOutcomeHeader, serveOutcomeNames[o])
+	// The cause rides only a cold serve, set with the outcome and so before the
+	// first byte.
+	if o == serveOutcomeCold && cause != "" {
+		s.wri.Header().Set(ServeCauseHeader, cause)
+	}
 }
 
 // coldCauseOfLookup names why a request with this key mint and lookup result
-// had no cell to serve. handle and inputs are dispatchCacheLookupKey's; miss is
-// l1Get's result, or cache.LookupAbsent when no lookup ran (demand).
-func coldCauseOfLookup(ctx context.Context, handle cacheHandle, inputs *cache.ResolvedKeyInputs, miss cache.LookupMiss) string {
+// had no cell to serve. handle and inputs are dispatchCacheLookupKey's; res is
+// l1Get's result, or the zero cache.LookupResult (LookupAbsent) when no lookup
+// ran (demand). Every cell-absent cause is read from the store's own record of
+// the decision that removed or refused the cell (cache.LookupResult), never
+// inferred. An expiry also returns its bounded detail (age, TTL class).
+func coldCauseOfLookup(ctx context.Context, handle cacheHandle, inputs *cache.ResolvedKeyInputs, res cache.LookupResult) (string, *expiryDetail) {
 	if handle == nil {
 		if _, _, bypass := keyMintInputs(ctx); bypass != "" {
-			return bypass
+			return bypass, nil
 		}
-		return coldCauseIneligibleKey
+		return coldCauseIneligibleKey, nil
 	}
 	if !serveFromCacheEligible(inputs) {
-		return coldCauseIneligibleKey
+		return coldCauseIneligibleKey, nil
 	}
-	switch miss {
+	switch res.Miss {
 	case cache.LookupExpiredTTL:
-		return coldCauseExpiredTTL
+		return coldCauseExpiredTTL, expiryOf(res)
 	case cache.LookupPastMaxAge:
-		return coldCauseEvictedMaxAge
+		return coldCauseEvictedMaxAge, expiryOf(res)
+	case cache.LookupEvicted:
+		return coldCauseEvicted, nil
+	case cache.LookupDeclined:
+		return coldCauseDeclined, nil
 	}
-	return coldCauseNoCell
+	return coldCauseNeverStored, nil
+}
+
+func expiryOf(res cache.LookupResult) *expiryDetail {
+	return &expiryDetail{ageMS: res.AgeAtExpiry.Milliseconds(), ttlClass: res.TTLClass.String()}
 }
