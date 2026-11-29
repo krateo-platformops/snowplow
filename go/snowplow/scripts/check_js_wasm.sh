@@ -16,9 +16,46 @@
 #      credhttp's guardedTransport dialguard's own).
 #
 # Run from go/snowplow. Needs node on PATH for steps 3 and 4.
+#
+# Every Node run below goes through one launcher (WASM_NODE) that
+# is Go's own go_js_wasm_exec with one more V8 flag, --no-maglev. Why (#1627): a wasm test binary
+# intermittently stopped at its first instruction, with Node idle at 0% CPU and Go's own -timeout never
+# firing (the go command's kill at timeout+1m, "signal: quit", was the only end of it). A native stack
+# sample of the stuck node showed V8 itself deadlocked: the main thread drained the platform's tasks
+# while a Maglev compile job, building its deoptimisation data on a background thread, waited for a
+# garbage collection that waited for it. No Go code is in that state, so no test timeout can name it
+# and no retry makes the gate mean anything; Maglev is the tier that deadlocks, so it is off, and the
+# runs go on in V8's other tiers (the wasm runs are the sandbox's tests, not a benchmark).
+# The -timeout values stay what they were: a bound on a test that really stalls, a defect.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+WASM_DIR="$(go env GOROOT)/lib/wasm"
+RUNNER="$WASM_DIR/wasm_exec_node.js"
+NODE_FLAGS=(--stack-size=8192 --no-maglev)
+# go_js_wasm_exec, with NODE_FLAGS (the go command's -exec takes one program, not a flag list)
+WASM_NODE="$TMP/go_js_wasm_exec"
+printf '#!/usr/bin/env bash\nexec node %s "%s" "$@"\n' "${NODE_FLAGS[*]}" "$RUNNER" >"$WASM_NODE"
+chmod +x "$WASM_NODE"
+
+# wasm_test runs the js/wasm `go test`, its whole output on the screen as it comes, and on a failure
+# says so with the command, so the output above is the failing test's in full (#1627: nobody had captured
+# one). A run the go command had to kill ("signal: quit") that never printed Go's own "panic: test timed
+# out" is not a test that was slow: the program stopped under Go's runtime, which is named here.
+wasm_test() {
+  local rc=0
+  GOOS=js GOARCH=wasm go test "$@" 2>&1 | tee "$TMP/gotest.out" || rc="${PIPESTATUS[0]}"
+  if [ "$rc" -ne 0 ]; then
+    echo "check_js_wasm: FAIL: go test $* (js/wasm); its whole output is above" >&2
+    if grep -q 'signal: quit' "$TMP/gotest.out" && ! grep -q 'panic: test timed out' "$TMP/gotest.out"; then
+      echo "check_js_wasm: the test binary was killed without Go's own timeout ever firing: node stopped under it (see #1627), not a test result" >&2
+    fi
+  fi
+  return "$rc"
+}
 
 echo "== js/wasm: build"
 GOOS=js GOARCH=wasm go build -o /dev/null .
@@ -28,32 +65,29 @@ GOOS=js GOARCH=wasm go vet . ./internal/browserbridge ./internal/sandbox/... ./i
 
 echo "== js/wasm: bridge and fake apiserver tests under Node"
 command -v node >/dev/null || { echo "node is required to run the js/wasm tests" >&2; exit 1; }
-GOOS=js GOARCH=wasm go test -count=1 -timeout 120s \
-  -exec "$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./internal/browserbridge ./internal/sandbox/...
+wasm_test -count=1 -timeout 120s \
+  -exec "$WASM_NODE" ./internal/browserbridge ./internal/sandbox/...
 # Phase 1's own frontend-ConfigMap reader against the fake apiserver (the ConfigMap the fake synthesises,
 # fakeapiserver §8), and Phase 1 completing with the root INIT names while authn is unavailable, as in the sandbox
 # (#1530): the dispatchers tests that run in the browser build
 echo "== js/wasm: Phase 1's frontend ConfigMap read and roots against the fake apiserver"
-GOOS=js GOARCH=wasm go test -count=1 -timeout 120s -v \
+wasm_test -count=1 -timeout 120s -v \
   -run '^(TestPhase1ReadsINITFromTheFakeEnvsFrontendConfigMap|TestPhase1CompletesWithTheRootFromINITAgainstTheFakeWithAuthnUnavailable)$' \
-  -exec "$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./internal/handlers/dispatchers
+  -exec "$WASM_NODE" ./internal/handlers/dispatchers
 
 # The egress tests under both of net/http's js/wasm modes: plain `node` (argv0
 # "node": Go's in-process network, where BrowserEgress must
 # be the identity) and a renamed argv0 (net/http uses Node's fetch, as a
 # browser's). In fetch mode no TestBrowserFetch_ test may skip: a skip there
 # means the mode was not the one this script meant, and nothing was checked.
-TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
-RUNNER="$(go env GOROOT)/lib/wasm/wasm_exec_node.js"
 EGRESS_TESTS='^TestBrowser(Egress|Fetch)_'
 
 run_node() { # mode binary
-  SNOWPLOW_JS_MODE=node node --stack-size=8192 "$RUNNER" "$2" -test.run "$EGRESS_TESTS" -test.v -test.count=1 -test.timeout=120s >"$TMP/out" 2>&1 || { cat "$TMP/out"; return 1; }
+  SNOWPLOW_JS_MODE=node node "${NODE_FLAGS[@]}" "$RUNNER" "$2" -test.run "$EGRESS_TESTS" -test.v -test.count=1 -test.timeout=120s >"$TMP/out" 2>&1 || { cat "$TMP/out"; return 1; }
   grep -E '^(--- |ok|PASS|FAIL)' "$TMP/out"
 }
 run_fetch() { # binary
-  SNOWPLOW_JS_MODE=fetch bash -c 'exec -a snowplow-js-fetch node --stack-size=8192 "$0" "$@"' "$RUNNER" "$1" -test.run "$EGRESS_TESTS" -test.v -test.count=1 -test.timeout=120s >"$TMP/out" 2>&1 || { cat "$TMP/out"; return 1; }
+  SNOWPLOW_JS_MODE=fetch bash -c 'exec -a snowplow-js-fetch node "$@"' _ "${NODE_FLAGS[@]}" "$RUNNER" "$1" -test.run "$EGRESS_TESTS" -test.v -test.count=1 -test.timeout=120s >"$TMP/out" 2>&1 || { cat "$TMP/out"; return 1; }
   grep -E '^(--- |ok|PASS|FAIL)' "$TMP/out"
   if grep -E '^--- SKIP: TestBrowserFetch_' "$TMP/out"; then
     echo "a fetch-mode test skipped in fetch mode" >&2
