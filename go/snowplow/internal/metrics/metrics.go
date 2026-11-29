@@ -749,6 +749,18 @@ func registerInstruments(m metric.Meter, build string) error {
 	if err != nil {
 		return err
 	}
+	dirtyMarkEventsByGVR, err := m.Int64ObservableCounter(
+		"snowplow_deps_dirty_mark_events_by_gvr_total",
+		metric.WithDescription("Events that dirty-marked >=1 entry, by the GVR of the changed object (#1659). gvr is GroupVersionResource.String(), no identity; bounded by the watched-GVR set, and an unwatched or unknown GVR is the single bucket gvr=__other__. Their sum equals snowplow_deps_dirty_mark_events_total."))
+	if err != nil {
+		return err
+	}
+	dirtyMarkMarksByGVR, err := m.Int64ObservableCounter(
+		"snowplow_deps_dirty_mark_marks_by_gvr_total",
+		metric.WithDescription("Dirty-marks emitted, by the GVR of the changed object (#1659). marks / events for one gvr is its fan-out. Their sum equals snowplow_deps{stat=dirty_mark_total}."))
+	if err != nil {
+		return err
+	}
 	dirtyMarkSubmits, err := m.Int64ObservableCounter(
 		"snowplow_deps_dirty_mark_submits_total",
 		metric.WithDescription("Dep-event submissions by source (watch/store_swap/reconcile), counted PRE-dedup — which mechanism drives the queue. store_swap = a store swap's per-key deliveries (#870)."))
@@ -1125,6 +1137,10 @@ func registerInstruments(m metric.Meter, build string) error {
 			o.ObserveInt64(dirtyMarkByEntryClass, int64(n),
 				metric.WithAttributes(attribute.String("class", class)))
 		}
+		for _, r := range cache.DirtyMarkGVRSnapshot() {
+			o.ObserveInt64(dirtyMarkEventsByGVR, int64(r.Events), metric.WithAttributes(attribute.String("gvr", r.GVR)))
+			o.ObserveInt64(dirtyMarkMarksByGVR, int64(r.Marks), metric.WithAttributes(attribute.String("gvr", r.GVR)))
+		}
 		for source, n := range cache.DirtyMarkSubmitSourceSnapshot() {
 			o.ObserveInt64(dirtyMarkSubmits, int64(n),
 				metric.WithAttributes(attribute.String("source", source)))
@@ -1257,7 +1273,7 @@ func registerInstruments(m metric.Meter, build string) error {
 		// --- #918 ---
 		storeDivergencePendingByGVR,
 		// --- #239: dirty-mark attribution ---
-		dirtyMarkAttributed, dirtyMarkEvents, dirtyMarkSubmits, dirtyMarkUnattributed,
+		dirtyMarkAttributed, dirtyMarkEvents, dirtyMarkSubmits, dirtyMarkEventsByGVR, dirtyMarkMarksByGVR, dirtyMarkUnattributed,
 		// --- #479 1b / #603 PR-0 ---
 		dirtyMarkByEntryClass,
 	}, derivedObservables...)...)
