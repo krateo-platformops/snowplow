@@ -184,8 +184,11 @@
 //     to that role, and bumps when in doubt.
 //   - listed-object data change — the edge-3 recorder plus recordWidgetDeps mark
 //     the cell dirty, on refresh too (#1642).
-//   - the boot window before the bindings index is ready — see
-//     cache.SetBindingsIndexReady / the #1651 note in bindings_by_gvr_delta.go.
+//   - a role edit before the bindings index is ready — onRoleUpdated returns early
+//     then, but the #682 note makes the ready transition rotate every identity's
+//     key once (rbac_subgen_epoch.go). A UAF cell can be Put in that window (the
+//     store admits writes from the complete RBAC snapshot, before the index is
+//     marked ready) and it does not outlive such an edit.
 //
 // So the UAF cells take the normal store lifetime and the same proactive
 // keep-warm as every other identity-bound cell. The sites still stamp HasUAF

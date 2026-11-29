@@ -766,13 +766,11 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		// binding sets (#423; falsified in #588, and shown end-to-end by the A-1
 		// cross-user arm). They therefore occupy DIFFERENT cells.
 		//
-		// But "different cells" is not "unbounded lifetime": this cell now holds
-		// per-requester narrowed rows, so it takes the SAME short cap the
-		// restactions carrier has always had. HasUAF is stamped from the sink
-		// immediately below, which is what makes uafTTLOverrideForEntry return
-		// UAF_RESOLVED_TTL_SECONDS (300s shipped) instead of 0 — without that
-		// stamp this cell would have silently inherited the full 3600s TTL, which
-		// is precisely the gap this comment used to paper over.
+		// The cell holds per-requester narrowed rows, but it needs no short cap
+		// (#1651 removed the #118 (d) one): an RBAC change rotates the key and a
+		// listed-object change dirties the cell. HasUAF is stamped from the sink
+		// immediately below for the cached-UAF counter and the identity-free
+		// decline; it selects no TTL.
 		if uafTouchedSink.Count() > 0 && cacheInputs != nil {
 			cacheInputs.HasUAF = true
 		}

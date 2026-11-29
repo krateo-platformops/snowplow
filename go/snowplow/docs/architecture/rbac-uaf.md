@@ -257,8 +257,9 @@ the cell left the cache (#118). The durable fix is the **per-subject sub-generat
   change to *your* RBAC → *your* `restactions`/`widgets` keys rotate → cold miss → fresh
   resolve + fresh refilter. Blast radius is herd-proportional.
 - The interim exposure cap — a short TTL override on UAF-bearing cells
-  (`UAF_RESOLVED_TTL_SECONDS`, `dispatchers/uaf_shortttl.go`) — remains available,
-  default-disabled.
+  (`UAF_RESOLVED_TTL_SECONDS`) — was removed in #1651: the key rotation above covers binding and
+  role changes, the dirty-mark covers listed-object changes, and the #682 rotation at ready covers
+  a role edit made before the bindings index is ready.
 
 ---
 
