@@ -488,7 +488,7 @@ def test_each_call_keeps_its_protocol_and_offsets_from_its_start_never_its_url(t
     m = json.loads(timing)
     assert m == {"fetch": 0.2, "connect_start": 0.2, "connect_end": 0.2, "request_start": 240.2,
                  "response_start": 255.0, "response_end": 260.0, "from_load_ms": 10.0, "load_id": "3:7",
-                 "serve_outcome": "none"}       # a call with no serve outcome recorded (run 33+: X-Snowplow-Serve-Outcome)
+                 "serve_outcome": "none"}       # the fake page answered with no X-Snowplow-Serve-Outcome header
     assert calltiming.queue_ms(m) == 240.0
     assert calltiming.queue_ms(json.loads(out["load"][1][3])) is None             # its own connect
     between = json.loads(out["between"][0][3])
