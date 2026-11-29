@@ -14,6 +14,12 @@ Curated history, newest first. Durable decisions live in
 ship-log is [`go/snowplow/docs/notes/`](../go/snowplow/docs/notes/) (point-in-time,
 not authoritative).
 
+This file is generated. To add an entry, write one fragment
+`go/snowplow/docs/log.d/<YYYY-MM-DD>-<issue>-<slug>.md` (issue `0` if none; it starts with its
+`## <date> — <title>` line) and run `bash go/snowplow/scripts/gen_log.sh`; never edit this file by
+hand, so two PRs never touch the same lines. CI runs `scripts/check_log_generated.sh`. Order is newest
+first: date, then issue number.
+
 ## 2026-11-29 — dirty marks and the events behind them, by GVR (#1659)
 
 A change in refresh load could not be traced to the resource that caused it: no dirty-mark series carried the GVR.
@@ -38,17 +44,6 @@ is untouched. A group representative has no username, so it cannot produce the c
 `snowplow_prewarm_resolve_skipped_total{site="widget_seed",reason="needs_username"}`, instead of storing a cell under a key no
 member reads. The #1643 key-parity pins for these shapes flip to equal.
 
-## 2026-11-29 — a cold serve names its cause on the response (#1265)
-
-A customer /call served cold now says why: `X-Snowplow-Serve-Cause` (exposed through CORS) carries
-the closed cause token beside `X-Snowplow-Serve-Outcome`, set exactly when the outcome is `cold`, and the span
-carries it as `snowplow.serve.cold_cause`. `no_cell` is retired: the store records, at the decision that
-removes or refuses a cell (a bounded absence ledger, never an unbounded map), why a key has none, so the
-cause is `never_stored`, `declined`, `evicted` or `stale_input_resolve`, not a guess. For `expired_ttl` /
-`evicted_maxage` the cell's age and TTL class (`store`, `uaf_override`, `other_override`) are recorded as a
-bucketed histogram and as span attributes. `first_for_identity` is not provided (it needs an unbounded set).
-Attribution only: what is served and cached is unchanged.
-
 ## 2026-11-29 — a widget refresh records the cell's declarative dep edges (#1642)
 
 The refresher re-resolved a widget cell (`resolveWidgetForRefresh`) without recording its
@@ -67,6 +62,25 @@ verifying that UAF cells are marked by a listed-object change (they are: the RA 
 the widget cell and a `resourcesRefsTemplate` target), now pinned by tests that drive
 the production cold fill and refresh paths.
 
+## 2026-11-29 — a CRD update replaces the audit-detail path registry entries (#1632)
+
+The #603 audit-detail path registry kept the entry of a CRD version that a CRD update
+dropped or set `served: false`, until the CRD was deleted. A CRD add or update now makes
+the CRD's entries exactly the versions the new object serves, published as one atomic
+snapshot swap, so a reader sees the old set or the new one, never a mix. Reads stay
+lock-free. Not a privacy leak (a stale schema only named schema-declared keys).
+
+## 2026-11-29 — a cold serve names its cause on the response (#1265)
+
+A customer /call served cold now says why: `X-Snowplow-Serve-Cause` (exposed through CORS) carries
+the closed cause token beside `X-Snowplow-Serve-Outcome`, set exactly when the outcome is `cold`, and the span
+carries it as `snowplow.serve.cold_cause`. `no_cell` is retired: the store records, at the decision that
+removes or refuses a cell (a bounded absence ledger, never an unbounded map), why a key has none, so the
+cause is `never_stored`, `declined`, `evicted` or `stale_input_resolve`, not a guess. For `expired_ttl` /
+`evicted_maxage` the cell's age and TTL class (`store`, `uaf_override`, `other_override`) are recorded as a
+bucketed histogram and as span attributes. `first_for_identity` is not provided (it needs an unbounded set).
+Attribution only: what is served and cached is unchanged.
+
 ## 2026-11-29 — every log line says which driver produced it (#1260)
 
 Resolve-path WARN and ERROR lines fire on the request path and on background drivers, and
@@ -77,14 +91,6 @@ driver's root, through the markers that already exist, and added by the log deco
 `trace_id` is, so no call site changed. The resolve span's `source` folds the same value.
 Additive: a record that had no field gains one (the no-span byte-identity tests now expect
 `work_origin`). Unblocks observability OTEL-14.
-
-## 2026-11-29 — a CRD update replaces the audit-detail path registry entries (#1632)
-
-The #603 audit-detail path registry kept the entry of a CRD version that a CRD update
-dropped or set `served: false`, until the CRD was deleted. A CRD add or update now makes
-the CRD's entries exactly the versions the new object serves, published as one atomic
-snapshot swap, so a reader sees the old set or the new one, never a mix. Reads stay
-lock-free. Not a privacy leak (a stale schema only named schema-declared keys).
 
 ## 2026-11-29 — BEHAVIOUR CHANGE: a widgetDataTemplate expression with no output omits its key
 

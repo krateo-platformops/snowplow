@@ -63,4 +63,5 @@ cross-repo CRD publish job is gone with the monorepo fold. If you change
 ## Docs
 
 `docs/llms.txt` pins this bundle to the release tag — update the pin (and
-[log](./log.md), when the release is notable) as part of the release PR.
+[log](./log.md), when the release is notable, as a fragment under `go/snowplow/docs/log.d/`
+plus `bash go/snowplow/scripts/gen_log.sh`; the log is generated) as part of the release PR.
