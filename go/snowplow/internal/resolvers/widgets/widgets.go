@@ -7,6 +7,7 @@ import (
 	"log/slog"
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
+	"github.com/krateo-platformops/plumbing/jwtutil"
 	"github.com/krateo-platformops/plumbing/maps"
 	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
 )
@@ -167,8 +168,20 @@ func DeclaredIdentity(ctx context.Context, obj map[string]any) map[string]any {
 	if err != nil {
 		return nil // no authenticated principal → inject nothing (fail-safe)
 	}
+	return IdentityExtras(ui, declared)
+}
+
+// IdentityExtras is the ONE materialiser of an identity into key/template
+// extras (#1644): the named enum keys of ui, nothing else. DeclaredIdentity
+// (a widget's declared identityContext) and the dispatchers' inline-parent
+// marker (username + groups) both call it, so the key fold and the template see
+// the same value for the same UserInfo. ui is the credential's OWN identity:
+// authn issues no system: group, and system:authenticated is added only where
+// RBAC is evaluated (rbac.EvaluationGroups), never in the UserInfo that feeds
+// this function. Only non-empty values are injected; nil when none.
+func IdentityExtras(ui jwtutil.UserInfo, keys []string) map[string]any {
 	out := map[string]any{}
-	for _, key := range declared {
+	for _, key := range keys {
 		switch key {
 		case identityContextEnumUsername:
 			if ui.Username != "" {
@@ -178,14 +191,13 @@ func DeclaredIdentity(ctx context.Context, obj map[string]any) map[string]any {
 			if len(ui.Groups) > 0 {
 				// JSON-native []any (NOT []string): this identity map is folded
 				// into opts.Extras (resolve.go:64-73) and threaded through
-				// resolveApiRef → mergeRequestWins → plumbing/maps.DeepCopyJSON,
+				// resolveApiRef -> mergeRequestWins -> plumbing/maps.DeepCopyJSON,
 				// which PANICS on a Go []string ("cannot deep copy []string" — it
 				// only handles the json.Unmarshal-produced []any). A fresh []any
-				// keeps the value deep-copy-safe AND non-aliasing
-				// (feedback_shared_vs_copy_is_a_concurrency_change), and is
+				// keeps the value deep-copy-safe AND non-aliasing, and is
 				// key-parity byte-identical: json.Marshal([]string{"devs"}) ==
 				// json.Marshal([]any{"devs"}) == ["devs"], so canonicaliseExtras
-				// hashes it identically (the A1 prod-inert goldens stay green).
+				// hashes it identically.
 				g := make([]any, len(ui.Groups))
 				for i, v := range ui.Groups {
 					g[i] = v
@@ -198,6 +210,18 @@ func DeclaredIdentity(ctx context.Context, obj map[string]any) map[string]any {
 		return nil
 	}
 	return out
+}
+
+// DeclaresUsername reports whether the widget's declared identityContext folds
+// the username: the one fact the prewarm seed needs to know it cannot render
+// the widget for a requester that has none (#1644).
+func DeclaresUsername(obj map[string]any) bool {
+	for _, k := range GetIdentityContext(obj) {
+		if k == identityContextEnumUsername {
+			return true
+		}
+	}
+	return false
 }
 
 func GetAPIVersion(obj map[string]any) string {

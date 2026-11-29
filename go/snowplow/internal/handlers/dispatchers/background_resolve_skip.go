@@ -30,7 +30,9 @@
 //
 // THE COUNTER. snowplow_prewarm_resolve_skipped_total{site,reason}: one count
 // per skipped resolve. site is the closed set below, reason the closed set
-// {needs_request_extras}; every cell is published, so a 0 is a reading.
+// {needs_request_extras, needs_username}; every cell is published, so a 0 is a
+// reading. needs_username (#1644): the widget seed's skip of a username-folding
+// widget for a requester with no username (a group representative).
 
 package dispatchers
 
@@ -59,13 +61,19 @@ const (
 )
 
 // Skip reasons (closed set).
-const bgSkipReasonNeedsRequestExtras = "needs_request_extras"
+const (
+	bgSkipReasonNeedsRequestExtras = "needs_request_extras"
+	// bgSkipReasonNeedsUsername (#1644): a seed run as a group representative
+	// (no username) of a widget whose key folds the username. The cell it would
+	// store sits under a key no member reads, so it is not resolved.
+	bgSkipReasonNeedsUsername = "needs_username"
+)
 
 var backgroundResolveSkipSites = []string{
 	bgSkipSiteRestactionSeed, bgSkipSiteWidgetSeed, bgSkipSiteWalk, bgSkipSiteContentPrewarm,
 }
 
-var backgroundResolveSkipReasons = []string{bgSkipReasonNeedsRequestExtras}
+var backgroundResolveSkipReasons = []string{bgSkipReasonNeedsRequestExtras, bgSkipReasonNeedsUsername}
 
 // backgroundResolveSkipped holds every {site, reason} cell, pre-populated;
 // the maps are never written after init, only the counters.
@@ -253,6 +261,20 @@ func predicateStepsOf(obj map[string]any) (steps []*templatesv1.API, templated b
 		steps = append(steps, st)
 	}
 	return steps, true
+}
+
+// logSeedNeedsUsernameSkip counts and logs (DEBUG, widget name only, never an
+// identity) a widget seed skipped because the requester has no username to fold
+// (#1644).
+func logSeedNeedsUsernameSkip(widget string) {
+	bumpBackgroundResolveSkip(bgSkipSiteWidgetSeed, bgSkipReasonNeedsUsername)
+	slog.Default().Debug("prewarm.resolve.skip.needs_username",
+		slog.String("subsystem", "cache"),
+		slog.String("site", bgSkipSiteWidgetSeed),
+		slog.String("widget", widget),
+		slog.String("effect", "the widget's key folds the username and this seed's requester is a group "+
+			"representative with none: its cell would sit under a key no member reads (#1644); not resolved"),
+	)
 }
 
 // logBackgroundResolveSkip counts the skip and writes its DEBUG line: the

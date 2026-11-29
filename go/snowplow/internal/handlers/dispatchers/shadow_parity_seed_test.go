@@ -231,12 +231,13 @@ func TestF2E_Identity_CohortDeniedClassifiesDeniedNotSA(t *testing.T) {
 	if sc.identity.Username != denied {
 		t.Fatalf("F-2E-IDENTITY: sc.identity.Username=%q, want the cohort %q (reading the SA transport identity is the leak vector this arm exists to catch)", sc.identity.Username, denied)
 	}
-	// #424: the seed resolves the cohort as an AUTHENTICATED identity — its
-	// effective groups are the cohort groups plus system:authenticated
-	// (rbac.WithAuthenticatedGroup), never anything of the SA's.
-	want := rbac.WithAuthenticatedGroup(denied, []string{a1Group})
-	if len(sc.identity.Groups) != len(want) || sc.identity.Groups[0] != want[0] || sc.identity.Groups[1] != want[1] {
-		t.Fatalf("F-2E-IDENTITY: sc.identity.Groups=%v, want the cohort's effective groups %v", sc.identity.Groups, want)
+	// #1644: the seed's UserInfo is the credential's own groups, as a request's is;
+	// the implicit system:authenticated is added by the evaluator's matcher for a
+	// requester with a username (and by rbac.EvaluationGroups for a username-less
+	// group representative), never carried in the identity (#424 moved there).
+	want := []string{a1Group}
+	if len(sc.identity.Groups) != len(want) || sc.identity.Groups[0] != want[0] {
+		t.Fatalf("F-2E-IDENTITY: sc.identity.Groups=%v, want the cohort's own groups %v", sc.identity.Groups, want)
 	}
 }
 
