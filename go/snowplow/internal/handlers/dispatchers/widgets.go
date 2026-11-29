@@ -298,10 +298,15 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	// a cell resolved under someone else's narrowing). Sibling of FIX-C's
 	// populate-side skip; uniform predicate (serveFromCacheEligible, helpers.go).
 	lookupMiss := cache.LookupAbsent
+	// #1646 — a build of THIS key already in flight (the first-login lane, a
+	// seed, another request) is waited for, then the lookup below finds its
+	// cell. The wait reads nothing from the build; see build_flight.go.
+	joinable := joinableRequest(req, demand, cacheHandle, cacheInputs, cacheKey)
+	joined := awaitInFlightBuild(req.Context(), joinable, cacheKey)
 	if !demand && cacheHandle != nil && serveFromCacheEligible(cacheInputs) {
 		var entry *cache.ResolvedEntry
 		if entry, lookupMiss = l1Get(req.Context(), cacheHandle, cacheKey); lookupMiss == cache.LookupHit {
-			emitResolvedCacheLookup(log, "widgets", got.GVR.String(), cacheKey, true, entry.SeededAtBoot, len(entry.RawJSON))
+			emitResolvedCacheLookup(log, "widgets",got.GVR.String(), cacheKey, true, entry.SeededAtBoot, len(entry.RawJSON))
 			// #444 — the requester joins the cell's representative pool (the
 			// refresher's replacement if the recorded representative drifts).
 			entry.NoteHitter(cacheInputs.RepresentativeUsername, cacheInputs.RepresentativeGroups)
@@ -335,6 +340,9 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		pcs.l1Hit = "miss"
 	}
 	serve.servedLive(coldCauseOfLookup(req.Context(), cacheHandle, cacheInputs, lookupMiss))
+	// #1646 — this request builds the cell: later requests for the same key
+	// wait for it (ended after the terminal Put, at handler exit).
+	defer leadBuild(joinable, joined, cacheKey)()
 
 	// #189 — capture the widget key's generation BEFORE the resolve below, so the
 	// tail PutIfGen (main per-user-fallback branch) refuses rather than

@@ -540,6 +540,12 @@ func Phase1Warmup(ctx context.Context, rc *rest.Config, authnNS string) error {
 			// retention this hook exists to bound.
 			registerHarvesterGoneForgetHook(deps)
 
+			// #1646 — the first-login lane: a new identity class's landing page
+			// is built at sign-in by its own bounded worker, outside the
+			// fleet-wide prewarm queue. Subscribed here, beside the engine, with
+			// the same process-lifetime ctx.
+			startFirstLoginLane(processCtx, deps)
+
 			StartPrewarmEngine(processCtx, makeBootScopeHandler(deps), func(s prewarmScope, err error) {
 				if s.kind == scopeKindBoot {
 					// C-F4R-2: assign bootErr INSIDE closeOnce.Do. F.4's engine-owned
@@ -1399,6 +1405,10 @@ func resolveNavigationRoot(ctx context.Context, root *unstructured.Unstructured,
 // with no page/perPage, so prewarmPaginationFor("") is the unpaginated
 // (-1,-1), and the walk both resolves the root and keys its cell with it.
 func (w *phase1Walker) walkRoot(ctx context.Context, root *unstructured.Unstructured, gvr schema.GroupVersionResource) error {
+	// #1646 — a harvest after this root's descent (the deep-page drain) is
+	// reached outside any branch of it.
+	w.navWidgetHarvester.setBranch(0)
+	defer w.navWidgetHarvester.setBranch(-1)
 	return w.walk(ctx, root, gvr, 0, prewarmPaginationFor(ctx, ""))
 }
 
@@ -1761,6 +1771,7 @@ func (w *phase1Walker) descendChildren(ctx context.Context, gvr schema.GroupVers
 		)
 	}
 
+	branch := 0 // #1646: the ordinal of the root's walked child (depth 0 only)
 	for _, child := range children {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -1837,6 +1848,12 @@ func (w *phase1Walker) descendChildren(ctx context.Context, gvr schema.GroupVers
 		}
 		if got.Unstructured == nil {
 			continue
+		}
+		// #1646 — the root's k-th walked child: every widget first reached
+		// below it carries Branch k (navWidgetEntry.Branch).
+		if depth == 0 {
+			branch++
+			w.navWidgetHarvester.setBranch(branch)
 		}
 		// Recurse into the child widget subtree (#966: walkChild takes the
 		// child's one pagination from child.Path).

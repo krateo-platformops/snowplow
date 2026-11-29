@@ -202,6 +202,17 @@ type navWidgetEntry struct {
 	// (b) it is emitted as a diagnostic-only `root_index` field in the
 	// widget_targets telemetry. Walk-derived, no literal.
 	RootIndex int
+
+	// Branch (#1646) is where under its root the widget was FIRST reached:
+	// 0 = the nav root widget itself, k>=1 = the subtree of the root's k-th
+	// walked child, -1 = reached outside a root descent (the deep-page drain).
+	// The walk descends a root's children in the order the root lists them (the
+	// portal's root RESTAction sorts them by the item's own order), so the
+	// first root's Branch 0 and Branch 1 are the shell the SPA loads first and
+	// the first route in that root's own order: the landing set the
+	// first-login lane builds (landingUnits). Structural only: no page, kind
+	// or depth literal.
+	Branch int
 }
 
 // navWidgetHarvester accumulates the deduplicated navigation widget
@@ -229,6 +240,10 @@ type navWidgetHarvester struct {
 	// BeginRoot() sets it to 0 (the default-route/dashboard subtree). Stamped
 	// into RootIndex on first harvest; no consumer here (FIX-F builds the latch).
 	curRoot int
+	// curBranch (#1646) — the Branch stamped on a first harvest: 0 while the
+	// root widget itself is walked (BeginRoot), k while the root's k-th walked
+	// child subtree is, -1 outside a root descent.
+	curBranch int
 
 	// ── 1.12.7 / #220 — PER-PASS COVERAGE OBSERVATION. Four sets, written
 	// under the mu above (no new lock), read ONLY by recordWalkCoverage
@@ -310,6 +325,7 @@ func newNavWidgetHarvester() *navWidgetHarvester {
 	return &navWidgetHarvester{
 		entries:       map[string]navWidgetEntry{},
 		curRoot:       -1,
+		curBranch:     -1,
 		passReached:   map[string]struct{}{},
 		prevReached:   map[string]struct{}{},
 		forgottenPass: map[string]struct{}{},
@@ -419,6 +435,18 @@ func (h *navWidgetHarvester) BeginRoot() {
 	}
 	h.mu.Lock()
 	h.curRoot++
+	h.curBranch = 0
+	h.mu.Unlock()
+}
+
+// setBranch (#1646) sets the Branch the next first harvests are stamped with
+// (see navWidgetEntry.Branch). Nil-safe.
+func (h *navWidgetHarvester) setBranch(n int) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.curBranch = n
 	h.mu.Unlock()
 }
 
@@ -495,6 +523,7 @@ func (h *navWidgetHarvester) harvestNavWidget(w *unstructured.Unstructured, gvr 
 		Pagination: pg,
 		NavOrder:   seq,
 		RootIndex:  rootIdx,
+		Branch:     h.curBranch,
 	}
 }
 
@@ -1054,11 +1083,21 @@ func seedOneRestaction(ctx context.Context, ref templatesv1.ObjectReference, aut
 	// identity short-circuit so the customer /call path is untouched.
 	// seedOneRestaction is the engine seed's shared primitive. Transparent when
 	// GOMEMLIMIT is unset (unlimited headroom).
+	// #1646 — a build of this exact key already in flight is waited for BEFORE
+	// the admission (a seed never holds the memory gate while it waits); if it
+	// left a live cell there is nothing to resolve.
+	if seedAwaitInFlightBuild(ctx, handle, key) {
+		return nil
+	}
 	seedRelease, seedErr := enterSeedUnit(ctx, "restaction/"+ref.Namespace+"/"+ref.Name)
 	if seedErr != nil {
 		return seedErr // ctx cancelled while blocked on the bound
 	}
 	defer seedRelease()
+	// #1646 — registered only now, past the admission: an in-flight build is
+	// one that is resolving, never one parked on the gate.
+	endBuild, _ := beginBuild(key)
+	defer endBuild()
 
 	scheme := k8sruntime.NewScheme()
 	if err := apis.AddToScheme(scheme); err != nil {
@@ -1499,11 +1538,18 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	// is the engine seed's shared primitive; this bracket covers both
 	// widgets.Resolve AND seedRAFullListForWidget (the unpaginated full-list —
 	// the seed's dominant allocation). Transparent when GOMEMLIMIT is unset.
+	// #1646 — as seedOneRestaction: wait for an in-flight build of this key
+	// before the admission, and lead it only past the admission.
+	if seedAwaitInFlightBuild(ctx, handle, key) {
+		return nil
+	}
 	seedRelease, seedErr := enterSeedUnit(ctx, "widget/"+e.W.GetNamespace()+"/"+e.W.GetName())
 	if seedErr != nil {
 		return seedErr // ctx cancelled while blocked on the bound
 	}
 	defer seedRelease()
+	endBuild, _ := beginBuild(key)
+	defer endBuild()
 
 	// DeepCopy the widget CR — widgets.Resolve mutates its In object
 	// (sets status.widgetData etc.). The harvester already DeepCopied
