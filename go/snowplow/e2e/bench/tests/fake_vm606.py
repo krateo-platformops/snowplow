@@ -495,6 +495,8 @@ if a[:2] == ["artifacts", "repositories"] and a[2] in ("create", "describe", "de
         labels = dict(x.split("=", 1) for x in (opt("--labels") or "").split(",") if x)
         doc = {"name": ar_path(a[3]), "format": opt("--repository-format").upper(), "labels": labels,
                "description": opt("--description")}
+        if opt("--cleanup-policies"):
+            doc["cleanupPolicies"] = json.loads(Path(opt("--cleanup-policies")).read_text())
         doc.update(json.loads(os.environ.get("FAKE_AR_ON_CREATE") or "{}"))
         rp.write_text(json.dumps(doc)); sys.exit(0)
     if a[2] == "describe":

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import subprocess
 import tempfile
@@ -34,6 +35,8 @@ REGISTRY = "europe-west4-docker.pkg.dev/operations-dev-krateo-io/snowplow-bench-
 REPO = "operations-dev-krateo-io/snowplow-bench-run34/snowplow"
 HOST = "europe-west4-docker.pkg.dev"
 NUMBERS = [1648, 1654]
+BASELINE_TAG = "1.12.85"
+RUN = "run34"
 
 
 # ─── a scratch repository and a fake GitHub ─────────────────────────────────
@@ -70,10 +73,11 @@ def repo(tmp_path):
     return out
 
 
-def octopus(repo, heads, extra=None, message="combined"):
-    """The merge commit of main and `heads` (one commit, parents main + heads); `extra`: a file change of its own."""
+def octopus(repo, heads, extra=None, message="combined", base=None):
+    """The merge commit of `base` (default: the baseline, main's commit) and `heads` (one commit, parents base + heads); `extra`: a
+    file change of its own."""
     r = repo["dir"]
-    git(r, "checkout", "-q", "--detach", repo["main"])
+    git(r, "checkout", "-q", "--detach", base or repo["main"])
     git(r, "merge", "-q", "--no-ff", "--no-commit", *heads)
     if extra:
         Path(r, extra).write_text("extra code\n")
@@ -83,10 +87,11 @@ def octopus(repo, heads, extra=None, message="combined"):
 
 
 class FakeGithub:
-    """gh api, from the scratch repository: PRs, comments, commits and compare, each a plain dict a test edits."""
+    """gh api, from the scratch repository: PRs, comments, commits, tags and compare, each a plain dict a test edits."""
 
     def __init__(self, repo, prs):
         self.repo = repo
+        self.tags = {BASELINE_TAG: repo["main"]}
         self.pulls = {n: {"state": "open", "head": {"sha": sha, "repo": {"full_name": candidate.REPO, "fork": False}},
                           "base": {"ref": "main"}} for n, sha in prs.items()}
         self.comments = {n: [self.review(n, sha)] for n, sha in prs.items()}
@@ -96,6 +101,9 @@ class FakeGithub:
         return {"body": body or f"PASS at {sha}\nlooks right", "author_association": assoc,
                 "user": {"login": "reviewer"}, "html_url": f"https://example.invalid/{n}#{sha[:8]}"}
 
+    def _rev(self, name):
+        return git(self.repo["dir"], "rev-parse", name)
+
     def __call__(self, path, paginate=False):
         p = path.removeprefix(f"repos/{candidate.REPO}/")
         d = self.repo["dir"]
@@ -103,21 +111,28 @@ class FakeGithub:
             return self.pulls.get(int(p.split("/")[1]))
         if p.startswith("issues/"):
             return self.comments.get(int(p.split("/")[1]))
+        if p.startswith("git/ref/tags/"):
+            sha = self.tags.get(p.removeprefix("git/ref/tags/"))
+            return {"object": {"type": "commit", "sha": sha}} if sha else None
         if p.startswith("commits/"):
             sha = p.split("/")[1]
             parents = git(d, "rev-list", "--parents", "-n", "1", sha).split()[1:]
             return {"parents": [{"sha": x} for x in parents], "commit": {"tree": {"sha": git(d, "rev-parse", f"{sha}^{{tree}}")}}}
         if p.startswith("compare/"):
-            a = p.removeprefix("compare/").split("...")[0]
-            if a == self.repo["main"]:
-                return {"status": "identical"}
-            anc = subprocess.run(["git", "-C", d, "merge-base", "--is-ancestor", a, self.repo["main"]]).returncode == 0
-            return {"status": "ahead" if anc else "diverged"}
+            a, b = (self._rev(x) for x in p.removeprefix("compare/").split("..."))
+            anc = lambda x, y: subprocess.run(["git", "-C", d, "merge-base", "--is-ancestor", x, y]).returncode == 0  # noqa: E731
+            status = "identical" if a == b else "ahead" if anc(a, b) else "behind" if anc(b, a) else "diverged"
+            return {"status": status, "merge_base_commit": {"sha": git(d, "merge-base", a, b)}}
         return None
 
 
 def run_verify(repo, gh, prs, commit):
-    return candidate.verify(prs, commit, repo["dir"], api=gh)
+    return candidate.verify(prs, commit, repo["dir"], run=RUN, baseline_tag=BASELINE_TAG, api=gh)
+
+
+def merged(repo, *names):
+    """The candidate for these PRs: the merge of the baseline and their heads."""
+    return octopus(repo, [repo[n] for n in names])
 
 
 def failed(res):
@@ -127,46 +142,117 @@ def failed(res):
 # ─── the dry pass: a valid candidate ────────────────────────────────────────
 
 
-def test_a_single_pr_candidate_is_its_head(repo):
+def test_a_single_pr_candidate_is_the_merge_of_the_baseline_and_its_head(repo):
     gh = FakeGithub(repo, {1648: repo["pr1"]})
-    res = run_verify(repo, gh, [1648], repo["pr1"])
+    c1 = merged(repo, "pr1")
+    res = run_verify(repo, gh, [1648], c1)
     assert res["ok"], failed(res)
     c = res["candidate"]
-    assert c["kind"] == "candidate_arm/1" and "digest" not in c and "package" not in c   # the image is the build's
-    assert c["tag"] == c["commit"] == repo["pr1"] and c["prs"] == [1648]
-    assert c["tree"] == git(repo["dir"], "rev-parse", f"{repo['pr1']}^{{tree}}") or c["tree"] is None
-    assert c["pull_requests"][0]["pass"]["login"] == "reviewer"
+    assert c["kind"] == "candidate_arm/1" and c["run"] == RUN and "digest" not in c and "package" not in c
+    assert c["tag"] == c["commit"] == c1 and c["prs"] == [1648] and c["tree"] == git(repo["dir"], "rev-parse", f"{c1}^{{tree}}")
+    assert c["baseline"] == {"tag": BASELINE_TAG, "commit": repo["main"]} and c["merge_parents"] == [repo["main"], repo["pr1"]]
+    assert c["pull_requests"][0]["pass"]["form"] == "PASS at" and c["pull_requests"][0]["base"] == "main"
 
 
-def test_a_combined_candidate_is_main_plus_exactly_the_pass_heads_with_no_code_of_its_own(repo):
+def test_a_bare_pr_head_is_never_the_candidate(repo):
+    gh = FakeGithub(repo, {1648: repo["pr1"]})
+    res = run_verify(repo, gh, [1648], repo["pr1"])
+    assert not res["ok"] and any("the candidate is ALWAYS the merge" in x for x in failed(res))
+
+
+def test_a_combined_candidate_is_the_baseline_plus_exactly_the_pass_heads_with_no_code_of_its_own(repo):
     gh = FakeGithub(repo, {1648: repo["pr1"], 1654: repo["pr2"]})
-    combined = octopus(repo, [repo["pr1"], repo["pr2"]])
+    combined = merged(repo, "pr1", "pr2")
     res = run_verify(repo, gh, NUMBERS, combined)
     assert res["ok"], failed(res)
     assert res["candidate"]["merge_parents"] == [repo["main"], repo["pr1"], repo["pr2"]]
     assert any("has no code of its own" in x["line"] for x in res["checks"])
 
 
-def test_a_code_pass_line_stands_for_a_pr_held_open_only_for_the_measurement(repo):
+def test_a_code_pass_line_is_accepted_and_each_prs_form_is_recorded(repo):
+    gh = FakeGithub(repo, {1648: repo["pr1"], 1654: repo["pr2"]})
+    gh.comments[1648] = [gh.review(1648, repo["pr1"], body=f"code review\ncode: PASS at {repo['pr1']}\n")]
+    res = run_verify(repo, gh, NUMBERS, merged(repo, "pr1", "pr2"))
+    assert res["ok"], failed(res)
+    assert [p["pass"]["form"] for p in res["candidate"]["pull_requests"]] == ["code: PASS", "PASS at"]
+
+
+def test_the_latest_verdict_at_a_sha_decides_in_both_orders(repo):
     gh = FakeGithub(repo, {1648: repo["pr1"]})
-    gh.comments[1648] = [gh.review(1648, repo["pr1"], body=f"held open for run 34\ncode: PASS at {repo['pr1']}\n")]
-    assert run_verify(repo, gh, [1648], repo["pr1"])["ok"]
+    c1 = merged(repo, "pr1")
+    sha = repo["pr1"]
+    gh.comments[1648] = [gh.review(1648, sha, body=f"PASS at {sha}"), gh.review(1648, sha, body=f"BLOCKED at {sha}\nnot yet")]
+    res = run_verify(repo, gh, [1648], c1)
+    assert not res["ok"] and any("WITHDRAWN" in x for x in failed(res))
+    gh.comments[1648] = [gh.review(1648, sha, body=f"BLOCKED at {sha}"), gh.review(1648, sha, body=f"PASS at {sha}\nfixed")]
+    assert run_verify(repo, gh, [1648], c1)["ok"]
+    # a later BLOCKED that carries a `code: PASS` line is still a code pass
+    gh.comments[1648] = [gh.review(1648, sha, body=f"PASS at {sha}"),
+                         gh.review(1648, sha, body=f"BLOCKED at {sha}\ncode: PASS at {sha}\nthe doc is wrong")]
+    res = run_verify(repo, gh, [1648], c1)
+    assert res["ok"] and res["candidate"]["pull_requests"][0]["pass"]["form"] == "code: PASS"
+    # a later comment with no verdict at this sha changes nothing; a verdict at ANOTHER sha neither
+    gh.comments[1648] = [gh.review(1648, sha, body=f"PASS at {sha}"), gh.review(1648, sha, body="thanks"),
+                         gh.review(1648, sha, body=f"BLOCKED at {repo['pr2']}")]
+    assert run_verify(repo, gh, [1648], c1)["ok"]
+
+
+def test_a_blocked_by_a_stranger_does_not_withdraw_a_pass(repo):
+    gh = FakeGithub(repo, {1648: repo["pr1"]})
+    sha = repo["pr1"]
+    gh.comments[1648] = [gh.review(1648, sha, body=f"PASS at {sha}"), gh.review(1648, sha, body=f"BLOCKED at {sha}", assoc="NONE")]
+    assert run_verify(repo, gh, [1648], merged(repo, "pr1"))["ok"]
 
 
 # ─── one refusal each ───────────────────────────────────────────────────────
 
 
+def test_refuses_a_stacked_pr_whose_base_is_not_main(repo):
+    for prs, names in (({1648: repo["pr1"]}, ("pr1",)), ({1648: repo["pr1"], 1654: repo["pr2"]}, ("pr1", "pr2"))):
+        gh = FakeGithub(repo, prs)
+        gh.pulls[1648]["base"]["ref"] = "feature/another-pr"
+        res = run_verify(repo, gh, list(prs), merged(repo, *names))
+        assert not res["ok"] and any("#1648 base is 'feature/another-pr'" in x and "NOT main" in x for x in failed(res))
+
+
+def test_refuses_a_pr_head_that_carries_main_commits_the_baseline_lacks(repo):
+    d = repo["dir"]
+    git(d, "checkout", "-q", "main")
+    m1 = commit_file(d, "c.txt", "newer main\n", "main moved after the baseline")
+    git(d, "checkout", "-q", "-b", "pr4", m1)
+    pr4 = commit_file(d, "a.txt", "a4\n", "pr4 on the newer main")
+    gh = FakeGithub(repo, {1648: pr4})
+    res = run_verify(repo, gh, [1648], octopus({**repo, "pr4": pr4}, [pr4]))
+    assert not res["ok"] and any("NEWER than the baseline" in x for x in failed(res))
+
+
+def test_the_merges_first_parent_must_equal_the_baseline_not_merely_be_on_main(repo):
+    d = repo["dir"]
+    git(d, "checkout", "-q", "main")
+    m1 = commit_file(d, "c.txt", "newer main\n", "main moved after the baseline")
+    gh = FakeGithub(repo, {1648: repo["pr1"]})
+    off = octopus(repo, [repo["pr1"]], base=m1)          # a clean merge, onto a main commit that is not the baseline
+    res = run_verify(repo, gh, [1648], off)
+    assert not res["ok"] and any("EQUAL to it" in x for x in failed(res))
+
+
 def test_refuses_a_fork_pr(repo):
     gh = FakeGithub(repo, {1648: repo["pr1"]})
     gh.pulls[1648]["head"]["repo"] = {"full_name": "someone/snowplow", "fork": True}
-    res = run_verify(repo, gh, [1648], repo["pr1"])
+    res = run_verify(repo, gh, [1648], merged(repo, "pr1"))
     assert not res["ok"] and any("NOT a branch of" in x for x in failed(res))
 
 
 def test_refuses_a_pr_that_is_not_open(repo):
     gh = FakeGithub(repo, {1648: repo["pr1"]})
     gh.pulls[1648]["state"] = "closed"
-    assert any("must be open" in x for x in failed(run_verify(repo, gh, [1648], repo["pr1"])))
+    assert any("must be open" in x for x in failed(run_verify(repo, gh, [1648], merged(repo, "pr1"))))
+
+
+def test_refuses_a_baseline_tag_that_does_not_peel(repo):
+    gh = FakeGithub(repo, {1648: repo["pr1"]})
+    res = candidate.verify([1648], merged(repo, "pr1"), repo["dir"], run=RUN, baseline_tag="9.9.9", api=gh)
+    assert not res["ok"] and any("could not be peeled" in x for x in failed(res))
 
 
 def test_refuses_a_head_that_moved_after_pass(repo):
@@ -174,28 +260,28 @@ def test_refuses_a_head_that_moved_after_pass(repo):
     git(repo["dir"], "checkout", "-q", "pr1")
     moved = commit_file(repo["dir"], "a.txt", "a1\nmore\n", "after the review")
     gh.pulls[1648]["head"]["sha"] = moved
-    res = run_verify(repo, gh, [1648], moved)
-    assert not res["ok"] and any("MOVED after PASS" in x for x in failed(res))
+    res = run_verify(repo, gh, [1648], octopus({**repo, "pr1": moved}, [moved]))
+    assert not res["ok"] and any("MOVED after a verdict" in x for x in failed(res))
 
 
 def test_refuses_a_missing_pass(repo):
     gh = FakeGithub(repo, {1648: repo["pr1"]})
     gh.comments[1648] = [gh.review(1648, repo["pr1"], body="looks fine to me, no verdict")]
-    res = run_verify(repo, gh, [1648], repo["pr1"])
-    assert not res["ok"] and any("NO reviewer PASS" in x for x in failed(res))
+    res = run_verify(repo, gh, [1648], merged(repo, "pr1"))
+    assert not res["ok"] and any("NO reviewer verdict" in x for x in failed(res))
 
 
 def test_a_pass_by_a_stranger_is_no_pass(repo):
     gh = FakeGithub(repo, {1648: repo["pr1"]})
     gh.comments[1648] = [gh.review(1648, repo["pr1"], assoc="NONE")]
-    assert any("NO reviewer PASS" in x for x in failed(run_verify(repo, gh, [1648], repo["pr1"])))
+    assert any("NO reviewer verdict" in x for x in failed(run_verify(repo, gh, [1648], merged(repo, "pr1"))))
 
 
 def test_a_pass_must_be_a_full_sha_at_the_start_of_the_comment(repo):
     gh = FakeGithub(repo, {1648: repo["pr1"]})
     for body in (f"PASS at {repo['pr1'][:12]}", f"I think PASS at {repo['pr1']}", f"FAIL at {repo['pr1']}"):
         gh.comments[1648] = [gh.review(1648, repo["pr1"], body=body)]
-        assert not run_verify(repo, gh, [1648], repo["pr1"])["ok"], body
+        assert not run_verify(repo, gh, [1648], merged(repo, "pr1"))["ok"], body
 
 
 def test_refuses_a_combined_commit_with_extra_changes(repo):
@@ -210,8 +296,8 @@ def test_refuses_a_combined_commit_missing_or_adding_a_parent(repo):
     # missing: the merge of main and pr1 alone names two PRs' worth of heads wrongly
     only_one = octopus(repo, [repo["pr1"]])
     assert any("merge parents" in x for x in failed(run_verify(repo, gh, NUMBERS, only_one)))
-    # one PASS head alone cannot stand for two PRs
-    assert any("ONE merge commit" in x for x in failed(run_verify(repo, gh, NUMBERS, repo["pr1"])))
+    # one PASS head alone cannot stand for two PRs (nor for one)
+    assert any("the candidate is ALWAYS the merge" in x for x in failed(run_verify(repo, gh, NUMBERS, repo["pr1"])))
     # adding: a commit with a third parent (the unreviewed pr3) beside the two PASS heads
     d = repo["dir"]
     tree = git(d, "rev-parse", f"{octopus(repo, [repo['pr1'], repo['pr2']])}^{{tree}}")
@@ -226,7 +312,7 @@ def test_refuses_a_combined_commit_whose_first_parent_is_not_main(repo):
     # parents (pr1's head, main, pr2's head): the set is right, the first parent is not main
     off = git(d, "commit-tree", tree, "-p", repo["pr1"], "-p", repo["main"], "-p", repo["pr2"], "-m", "x")
     res = run_verify(repo, gh, NUMBERS, off)
-    assert not res["ok"] and any("merge parents" in x or "is on main" in x for x in failed(res))
+    assert not res["ok"] and any("merge parents" in x for x in failed(res))
 
 
 def test_refuses_two_prs_that_do_not_merge_cleanly(repo):
@@ -243,12 +329,13 @@ def test_refuses_two_prs_that_do_not_merge_cleanly(repo):
 def test_an_unread_fact_is_a_failure_never_a_pass(repo):
     gh = FakeGithub(repo, {1648: repo["pr1"]})
     del gh.pulls[1648]
-    assert not run_verify(repo, gh, [1648], repo["pr1"])["ok"]
+    c1 = merged(repo, "pr1")
+    assert not run_verify(repo, gh, [1648], c1)["ok"]
     gh = FakeGithub(repo, {1648: repo["pr1"]})
     del gh.comments[1648]
-    assert not run_verify(repo, gh, [1648], repo["pr1"])["ok"]
+    assert not run_verify(repo, gh, [1648], c1)["ok"]
     assert not run_verify(repo, gh, [1648], "abc")["ok"]
-    assert not candidate.verify([], repo["pr1"], repo["dir"], api=gh)["ok"]
+    assert not candidate.verify([], c1, repo["dir"], run=RUN, baseline_tag=BASELINE_TAG, api=gh)["ok"]
 
 
 # ─── the declaration, offline ───────────────────────────────────────────────
@@ -256,8 +343,20 @@ def test_an_unread_fact_is_a_failure_never_a_pass(repo):
 SHA = "a1" * 20
 
 
+def record(**o):
+    r = {"kind": "candidate_arm/1", "run": RUN, "commit": SHA, "tag": SHA, "prs": [1648, 1654], "tree": "t" * 40,
+         "baseline": {"tag": BASELINE_TAG, "commit": "b1" * 20},
+         "pull_requests": [{"number": 1648, "head": "c1" * 20, "base": "main", "pass": {"form": "PASS at"}},
+                           {"number": 1654, "head": "c2" * 20, "base": "main", "pass": {"form": "code: PASS"}}]}
+    r.update(o)
+    return r
+
+
+REC = candidate.compact(record())
+
+
 def decl(**o):
-    v = dict(label="N2", tag=SHA, digest="", registry="", repository="", prs="1648 1654", commit=SHA)
+    v = dict(label="N2", tag=SHA, digest="", registry="", repository="", prs="1648 1654", commit=SHA, record=REC)
     v.update(o)
     return candidate.check_declaration(**v)
 
@@ -266,11 +365,11 @@ BUILT = dict(digest=DIG, registry=HOST, repository=REPO)
 
 
 def test_a_release_arm_declares_nothing_and_a_whole_declaration_is_named():
-    assert decl(prs="", commit="") is None
+    assert decl(prs="", commit="", record="") is None
     d = decl()
     assert d["prs"] == [1648, 1654] and not d["built"] and "#1648, #1654 at a1a1a1a1a1a1" in candidate.name(d)
     b = decl(**BUILT)
-    assert b["built"] and f"from {HOST}/{REPO}" in candidate.name(b)
+    assert b["built"] and f"from {HOST}/{REPO}" in candidate.name(b) and b["record"]["run"] == RUN
 
 
 @pytest.mark.parametrize("over,words", [
@@ -280,6 +379,11 @@ def test_a_release_arm_declares_nothing_and_a_whole_declaration_is_named():
     ({"tag": "latest", "commit": "latest"}, "not a full 40-hex"),
     ({"prs": "1648 x"}, "not a PR number"),
     ({"prs": "1648 1648"}, "names a PR twice"),
+    ({"record": ""}, "is not verify's record"),
+    ({"record": "{not json"}, "is not verify's record"),
+    ({"record": candidate.compact(record(kind="other/1"))}, "is not verify's record"),
+    ({"record": candidate.compact(record(commit="b2" * 20))}, "one path from verify to build"),
+    ({"record": candidate.compact(record(prs=[1648]))}, "one path from verify to build"),
     ({"digest": DIG}, "never typed"),                                    # an unbuilt arm has no digest of its own
     ({**BUILT, "registry": ""}, "set together or not at all"),
     ({**BUILT, "registry": "ghcr.io"}, "not an Artifact Registry host"),
@@ -295,14 +399,18 @@ def test_an_inconsistent_declaration_is_refused_by_name(over, words):
 
 
 class Shim:
-    """`run` for candidate.build: git is real (against the scratch repository), sudo podman is recorded and its push writes the
-    digest file; `sudo -n podman login` receives the token on stdin and must never see it in argv."""
+    """`run` for candidate.build: git is real (against the scratch repository), sudo podman and sudo iptables are recorded and
+    podman push writes the digest file; `sudo -n podman login` receives the token on stdin and must never see it in argv."""
 
     def __init__(self, repo, digest=DIG, fail=None, head=None):
         self.repo, self.digest, self.fail, self.head, self.calls, self.stdin = repo, digest, fail, head, [], []
 
     def __call__(self, argv, **kw):
         self.calls.append(argv)
+        if argv[:3] == ["sudo", "-n", "iptables"]:
+            if self.fail == "iptables" and "-I" in argv:
+                return subprocess.CompletedProcess(argv, 1, "", "iptables: no permission")
+            return subprocess.CompletedProcess(argv, 0, "", "")
         if argv[:3] == ["sudo", "-n", "podman"]:
             verb = argv[3]
             if verb == self.fail:
@@ -317,14 +425,18 @@ class Shim:
         return candidate._run(argv, **kw)
 
 
-def run_build(repo, tmp_path, commit=None, shim=None, read_back=None):
+def run_build(repo, tmp_path, commit=None, shim=None, read_back=None, rec=None):
     commit = commit or repo["pr1"]
     shim = shim or Shim(repo)
     work = Path(tempfile.mkdtemp(dir=tmp_path))
     rb = read_back or (lambda tag, package, host, bearer: (shim.digest, commit, ""))
-    rec = candidate.build(commit, REGISTRY, str(work), repo_url=repo["dir"], run=shim, token=lambda run: "TOKEN-sentinel",
-                          read_back=rb)
-    return rec, shim, work
+    rec = rec if rec is not None else {"kind": "candidate_arm/1", "run": RUN, "commit": commit}
+
+    def token(run):
+        shim.calls.append(["<token read>"])
+        return "TOKEN-sentinel"
+    out = candidate.build(rec, REGISTRY, str(work), repo_url=repo["dir"], run=shim, token=token, read_back=rb)
+    return out, shim, work
 
 
 def test_a_valid_build_pushes_the_verified_commit_and_records_the_read_back_digest(repo, tmp_path):
@@ -339,7 +451,47 @@ def test_a_valid_build_pushes_the_verified_commit_and_records_the_read_back_dige
     # the token goes in on stdin only, and the auth file that held it is gone
     assert shim.stdin == ["TOKEN-sentinel"] and not any("TOKEN-sentinel" in " ".join(x) for x in shim.calls)
     assert not (work / "registry-auth.json").exists()
-    assert set(rec) >= {"revision_label", "built_at"}
+    assert set(rec) >= {"revision_label", "built_at"} and rec["run"] == RUN
+
+
+def test_the_build_runs_with_the_metadata_server_unreachable_and_reads_its_credential_after_it(repo, tmp_path):
+    rec, shim, _work = run_build(repo, tmp_path)
+    seq = [" ".join(x) if x[:1] != ["<token read>"] else "token" for x in shim.calls if x[:1] in (["sudo"], ["<token read>"])]
+    block = "sudo -n iptables -I FORWARD -d 169.254.169.254"
+    unblock = "sudo -n iptables -D FORWARD -d 169.254.169.254"
+    i_block = next(i for i, x in enumerate(seq) if x.startswith(block))
+    i_build = next(i for i, x in enumerate(seq) if x.startswith("sudo -n podman build"))
+    i_token = seq.index("token")
+    i_unblock = next(i for i, x in enumerate(seq) if x.startswith(unblock))
+    assert i_block < i_build < i_token < i_unblock                      # blocked before the build, token after it
+    assert ["sudo", "-n", "iptables", "-I", "FORWARD", "-d", "169.254.169.254", "-j", "REJECT"] in shim.calls
+    build = next(x for x in shim.calls if x[3:4] == ["build"])
+    assert ["--add-host", "metadata.google.internal:192.0.2.1"] == build[build.index("--add-host"):build.index("--add-host") + 2]
+    assert "metadata:192.0.2.1" in build
+    assert rec["metadata_server_blocked_during_build"] is True
+
+
+def test_no_build_starts_when_the_metadata_block_cannot_be_put_in_place(repo, tmp_path):
+    shim = Shim(repo, fail="iptables")
+    with pytest.raises(candidate.Refused, match="metadata-server block"):
+        run_build(repo, tmp_path, shim=shim)
+    assert not [x for x in shim.calls if x[3:4] == ["build"]] and not [x for x in shim.calls if "<token read>" in x]
+
+
+def test_the_block_is_removed_even_when_the_build_fails(repo, tmp_path):
+    shim = Shim(repo, fail="build")
+    with pytest.raises(candidate.Refused, match="podman build failed"):
+        run_build(repo, tmp_path, shim=shim)
+    assert ["sudo", "-n", "iptables", "-D", "FORWARD", "-d", "169.254.169.254", "-j", "REJECT"] in shim.calls
+
+
+def test_the_build_takes_only_verifys_record_for_this_run(repo, tmp_path):
+    with pytest.raises(candidate.Refused, match="takes verify's record"):
+        run_build(repo, tmp_path, rec={"commit": repo["pr1"]})
+    with pytest.raises(candidate.Refused, match="is for run 'run99'"):
+        run_build(repo, tmp_path, rec={"kind": "candidate_arm/1", "run": "run99", "commit": repo["pr1"]})
+    with pytest.raises(candidate.Refused, match="not a full 40-hex"):
+        run_build(repo, tmp_path, rec={"kind": "candidate_arm/1", "run": RUN, "commit": "abc"})
 
 
 @pytest.mark.parametrize("fail,words", [("build", "podman build failed"), ("login", "podman login failed"),
@@ -374,7 +526,8 @@ def test_the_build_refuses_a_revision_label_that_is_not_the_commit(repo, tmp_pat
 
 def test_the_build_refuses_a_registry_that_is_not_the_runs_private_one(repo, tmp_path):
     with pytest.raises(candidate.Refused, match="is not <location>-docker.pkg.dev"):
-        candidate.build(repo["pr1"], "ghcr.io/krateo-platformops", str(tmp_path), repo_url=repo["dir"])
+        candidate.build({"kind": "candidate_arm/1", "run": RUN, "commit": repo["pr1"]}, "ghcr.io/krateo-platformops",
+                        str(tmp_path), repo_url=repo["dir"])
 
 
 def test_the_read_back_goes_through_the_registry_api_with_the_vm_token_by_the_commit_tag():
@@ -422,7 +575,8 @@ def _cand_env_file():
     for x, tag in (("N1", "1.12.77"), ("N2", SHA)):
         env.update({f"RUN_NAME_{x}": f"n-{x}", f"SNOWPLOW_TAG_{x}": tag, f"BENCH_606_GO_{x}": "20261129-x"})
     env["EXPECTED_IMAGE_DIGEST_N1"] = DIG
-    env.update(CANDIDATE_PRS_N2="1648", CANDIDATE_COMMIT_N2=SHA)
+    env.update(CANDIDATE_PRS_N2="1648", CANDIDATE_COMMIT_N2=SHA,
+               CANDIDATE_RECORD_N2=candidate.compact(record(prs=[1648])))
     return env
 
 
@@ -433,7 +587,8 @@ def test_the_laptop_check_takes_a_candidate_arm_with_no_digest_and_refuses_what_
                         ("SNOWPLOW_IMAGE_REGISTRY_N2", HOST, "built into the run's own registry"),
                         ("SNOWPLOW_IMAGE_REPOSITORY_N2", REPO, "built into the run's own registry"),
                         ("CANDIDATE_REGISTRY", REGISTRY, "given by `launch`"),
-                        ("SNOWPLOW_TAG_N2", "1.12.78", "not the candidate commit")):
+                        ("SNOWPLOW_TAG_N2", "1.12.78", "not the candidate commit"),
+                        ("CANDIDATE_RECORD_N2", "", "is not verify's record")):
         with pytest.raises(vm606.Refused, match=words):
             vm606.check_env({**env, k: v})
     # a release arm still needs its digest
@@ -446,7 +601,8 @@ def test_the_laptop_check_takes_a_candidate_arm_with_no_digest_and_refuses_what_
 
 def _cand_env(**o):
     e = dict(SNOWPLOW_TAG=SHA, EXPECTED_IMAGE_DIGEST=DIG, SNOWPLOW_IMAGE_REGISTRY=HOST, SNOWPLOW_IMAGE_REPOSITORY=REPO,
-             CANDIDATE_PRS="1648 1654", CANDIDATE_COMMIT=SHA, BENCH_606_DRY_RUN="1", FAKE_FRONTEND_PIN="1.8.40")
+             CANDIDATE_PRS="1648 1654", CANDIDATE_COMMIT=SHA, CANDIDATE_RECORD=REC, BENCH_606_DRY_RUN="1",
+             FAKE_FRONTEND_PIN="1.8.40")
     e.update(o)
     return e
 
@@ -463,6 +619,7 @@ def test_run606_dry_pass_writes_the_runs_registry_repository_and_tag_and_names_t
 def test_run606_refuses_a_half_declared_or_inconsistent_candidate_before_anything(tmp_path):
     for over, words in (({"CANDIDATE_PRS": ""}, "CANDIDATE_PRS not set"), ({"SNOWPLOW_TAG": "1.12.77"}, "not the candidate commit"),
                         ({"SNOWPLOW_IMAGE_REGISTRY": ""}, "set together or not at all"),
+                        ({"CANDIDATE_RECORD": ""}, "is not verify's record"),
                         ({"SNOWPLOW_IMAGE_REGISTRY": "", "SNOWPLOW_IMAGE_REPOSITORY": ""}, "never typed")):
         p = _run606(tmp_path, **_cand_env(**over))
         assert p.returncode == 2 and words in p.stderr, (over, p.stderr[-500:])
@@ -479,7 +636,8 @@ def test_run606_release_arm_is_unchanged(tmp_path):
 def _cand_pair(env, **o):
     """The pair bed with B a candidate: no digest in the env file, the commit as its tag, the run's registry from vm606."""
     e = {k: v for k, v in env.items() if k != "EXPECTED_IMAGE_DIGEST_B"}
-    e.update(SNOWPLOW_TAG_B=SHA, CANDIDATE_PRS_B="1648 1654", CANDIDATE_COMMIT_B=SHA, CANDIDATE_REGISTRY=REGISTRY)
+    e.update(SNOWPLOW_TAG_B=SHA, CANDIDATE_PRS_B="1648 1654", CANDIDATE_COMMIT_B=SHA, CANDIDATE_REGISTRY=REGISTRY,
+             CANDIDATE_RECORD_B=REC)
     e.update(o)
     return {k: v for k, v in e.items() if v is not None}
 
@@ -506,10 +664,13 @@ def test_the_pair_record_and_the_paired_verdict_name_the_candidate_arm(pairbed, 
         (tmp_path / f"{k}.json").write_text(json.dumps(f))
     out = subprocess.run([sys.executable, "-m", "bench.candidate", "check-env", "--label", "B", "--tag", SHA, "--digest", DIG_B,
                           "--registry", HOST, "--repository", REPO, "--prs", "1648 1654", "--commit", SHA,
-                          "--annotate", str(pj)], capture_output=True, text=True, cwd=BENCH)
+                          "--record", REC, "--annotate", str(pj)], capture_output=True, text=True, cwd=BENCH)
     assert out.returncode == 0, out.stderr
     rec = json.loads(pj.read_text())
-    assert rec["runs"]["B"]["candidate"] == {"prs": [1648, 1654], "commit": SHA, "registry": HOST, "repository": REPO}
+    assert rec["runs"]["B"]["candidate"] == {
+        "prs": [1648, 1654], "commit": SHA, "baseline": {"tag": BASELINE_TAG, "commit": "b1" * 20},
+        "passes": [{"number": 1648, "head": "c1" * 20, "form": "PASS at"}, {"number": 1654, "head": "c2" * 20, "form": "code: PASS"}],
+        "registry": HOST, "repository": REPO}
     assert "candidate" not in rec["runs"]["A"]
     r = subprocess.run([sys.executable, "-m", "bench.custlat", "pair", "--a", str(tmp_path / "a.json"), "--b",
                         str(tmp_path / "b.json"), "--a-label", "A", "--b-label", "B", "--record", str(pj),
@@ -519,7 +680,9 @@ def test_the_pair_record_and_the_paired_verdict_name_the_candidate_arm(pairbed, 
     assert arms["arms"]["B"]["candidate"]["commit"] == SHA and arms["arms"]["B"]["role"] == "candidate"
     assert "INFO arm A (baseline) is a release arm" in arms["lines"][0]
     assert f"INFO arm B (candidate) is a CANDIDATE ARM: PRs #1648, #1654, commit {SHA}" in arms["lines"][1]
-    assert f"{HOST}/{REPO}" in arms["lines"][1]
+    assert f"{HOST}/{REPO}" in arms["lines"][1] and f"baseline {BASELINE_TAG} " in arms["lines"][1]
+    assert any("PR #1648" in x and "passed with PASS at" in x for x in arms["lines"])
+    assert any("PR #1654" in x and "passed with code: PASS" in x for x in arms["lines"])
     # an unreadable record says UNKNOWN, never "release arm"
     bad = candidate.pair_report(str(tmp_path / "nope.json"), ("A", "B"))
     assert "UNKNOWN" in bad["lines"][0]
@@ -531,10 +694,12 @@ def test_pair_refuses_each_inconsistent_candidate_before_any_run(pairbed, va):  
                         ({"SNOWPLOW_TAG_B": "1.12.77"}, "not the candidate commit"),
                         ({"EXPECTED_IMAGE_DIGEST_B": DIG_B}, "never typed"),
                         ({"CANDIDATE_REGISTRY": None}, "CANDIDATE_REGISTRY is not set"),
+                        ({"CANDIDATE_RECORD_B": None}, "CANDIDATE_PRS/CANDIDATE_COMMIT|is not verify's record"),
+                        ({"CANDIDATE_RECORD": REC}, "is per run"),
                         ({"CANDIDATE_PRS": "1648"}, "is per run"),
                         ({"SNOWPLOW_IMAGE_REGISTRY": HOST}, "is per run")):
         p = _launch(repo, _cand_pair(env, **over), BENCH_606_DRY_RUN="1")
-        assert p.returncode == 2 and words in p.stderr, (over, p.stderr[-500:])
+        assert p.returncode == 2 and re.search(words, p.stderr), (over, p.stderr[-500:])
         assert not [c for c in _pair_calls(fake) if " dry=" in c]
 
 
@@ -551,7 +716,9 @@ def test_a_candidate_arm_never_stands_in_the_replica_pair(pairbed, va):  # noqa:
 def test_two_candidate_arms_of_one_commit_compare_nothing(pairbed, va):  # noqa: F811
     repo, fake, env, tmp = pairbed
     other = "b2" * 20
-    e = _cand_pair({**env, "SNOWPLOW_TAG_A": other, "CANDIDATE_PRS_A": "1648", "CANDIDATE_COMMIT_A": other,
-                    "EXPECTED_IMAGE_DIGEST_A": ""}, SNOWPLOW_TAG_B=other, CANDIDATE_COMMIT_B=other)
+    rec = candidate.compact(record(commit=other, prs=[1648, 1654]))
+    e = _cand_pair({**env, "SNOWPLOW_TAG_A": other, "CANDIDATE_PRS_A": "1648 1654", "CANDIDATE_COMMIT_A": other,
+                    "CANDIDATE_RECORD_A": rec, "EXPECTED_IMAGE_DIGEST_A": ""}, SNOWPLOW_TAG_B=other,
+                   CANDIDATE_COMMIT_B=other, CANDIDATE_RECORD_B=rec)
     p = _launch(repo, e, BENCH_606_DRY_RUN="1")
     assert p.returncode == 2 and "nothing to compare" in p.stderr, p.stderr[-800:]

@@ -11,38 +11,54 @@ Per arm label `L`, in the env file, beside `SNOWPLOW_TAG_L`:
 
 | variable | value |
 |---|---|
-| `CANDIDATE_PRS_L` | the PR numbers in krateo-platformops/snowplow, space separated (`"1648 1654"`) |
-| `CANDIDATE_COMMIT_L` | the candidate commit, 40 hex (a PR head, or the verified combined merge) |
+| `CANDIDATE_RECORD_L` | `candidate.json` from `verify`, as ONE JSON line (`verify` prints it): the only evidence the build takes |
+| `CANDIDATE_PRS_L` | the PR numbers, space separated; must equal the record's |
+| `CANDIDATE_COMMIT_L` | the candidate commit, 40 hex; must equal the record's |
 | `SNOWPLOW_TAG_L` | the same commit |
 
 NOT in the env file (refused if present): `EXPECTED_IMAGE_DIGEST_L`, `SNOWPLOW_IMAGE_REGISTRY_L`,
 `SNOWPLOW_IMAGE_REPOSITORY_L`, `CANDIDATE_REGISTRY`. The build makes the digest; the run's registry gives the others
-(`vm606 launch` hands the launcher `CANDIDATE_REGISTRY` from the run's record). A candidate arm is never in `REPLICA_PAIR`
-(an A/A replica runs one release image twice). An arm with none of the candidate variables is a release arm; its installer
-values are byte-identical to before.
+(`vm606 launch` hands the launcher `CANDIDATE_REGISTRY` from the run's record, and refuses a record verified for another run).
+A candidate arm is never in `REPLICA_PAIR`. An arm with none of the candidate variables is a release arm; its installer values
+are byte-identical to before.
 
-## Three steps
+## Three steps, and ONE path from the first to the second
 
-1. **Live conditions, before `up`** (`python3 -m bench.candidate verify --prs "1648 1654" --commit <sha> --repo-dir <scratch
-   checkout> --out candidate.json`; the kit's conditions call it in place of condition 3 for that arm). Exit 0 only when all hold.
-   1. each PR is open and its head is a branch of this repository (never a fork);
-   2. its live head SHA has a reviewer comment (OWNER / MEMBER / COLLABORATOR) starting `PASS at <full sha>`; a PR held
-      open only for the measurement may carry a line `code: PASS at <full sha>` instead;
-   3. the candidate commit is that head (one PR), or a merge commit whose parents are main (first) and exactly those PASS
-      heads, whose tree equals the clean merge of them (`git merge-tree`): a combined candidate has no code of its own.
-   Anything that could not be read is a failure. `candidate.json` records the commit and its tree. A combined merge commit
-   must be fetchable from GitHub (a pushed ref of this repository; it publishes nothing).
-2. **The build, on the run's own VM, before any cluster** (`python3 -m bench.candidate build`, called by
-   `candidate_build` in `run606_arm.sh` from both launchers): clone at exactly the commit (HEAD must be it), `podman build`
-   with the commit's `go/snowplow/Dockerfile`, `COMMIT_HASH=<commit>` and `org.opencontainers.image.revision=<commit>`
-   (single-arch linux/amd64, what the nodes run), push to the run's registry, then READ THE PUSHED IMAGE BACK through the
-   registry API with the VM identity's token: its digest must be the pushed one and its revision label the commit. The digest
-   (`candidate-build-<L>.json`, kind `candidate_build/1`) becomes the arm's `EXPECTED_IMAGE_DIGEST`, so `digest_gate` proves
-   the pods run exactly it. A launcher's dry pass builds nothing (an all-zero placeholder digest only the dry gate prints).
+1. **Live conditions, before `up`** (`python3 -m bench.candidate verify --run <vm606 run> --baseline-tag <the baseline arm's
+   SNOWPLOW_TAG> --prs "1648 1654" --commit <merge sha> --repo-dir <scratch checkout> --out candidate.json`; the kit's conditions
+   call it in place of condition 3 for that arm). Exit 0 only when all hold; anything unread is a failure.
+   0. the baseline tag peels to a commit that is on main;
+   1. each PR is open, its head is a branch of this repository (never a fork), **its base is main** (a stacked PR carries another
+      branch's unreviewed commits: refused, single or combined), and its head carries no main commit the baseline lacks (it leaves
+      main at the baseline or older);
+   2. each PR's live head SHA is passed by the **latest** reviewer verdict comment at that SHA (an OWNER / MEMBER / COLLABORATOR
+      comment): `PASS at <sha>` passes; `code: PASS [at] <sha>` is a code pass (accepted for any PR; the form each PR passed with is
+      recorded in `candidate.json`, the pair record and the verdict); a later `BLOCKED at <sha>` or `FAIL at <sha>` without a
+      `code: PASS` line withdraws an earlier pass, a later PASS restores it, in either order;
+   3. the candidate commit is **always** a merge commit whose first parent is **equal to the baseline commit** (the peeled commit of
+      the baseline arm's `SNOWPLOW_TAG`, not merely an ancestor of main) and whose other parents are exactly the PASS heads, with a
+      tree equal to the clean merge of them (`git merge-tree`). So the pair differs by exactly the named PRs and the candidate has
+      no code of its own. One rule for one or many PRs, chosen over "a single PR may be its bare head": a bare head could carry
+      main commits the baseline lacks, and proving otherwise needs this same merge. The merge commit must be fetchable from GitHub (a
+      pushed ref of this repository; it publishes nothing).
+2. **The build, on the run's own VM, before any cluster** (`python3 -m bench.candidate build --record-json ...`, called by
+   `candidate_build` in `run606_arm.sh` from both launchers). It takes ONLY `candidate.json`; its `run` must be the registry's run.
+   Clone at exactly the record's commit (HEAD must be it), `sudo -n podman build` with the commit's `go/snowplow/Dockerfile`,
+   `COMMIT_HASH=<commit>` and `org.opencontainers.image.revision=<commit>` (single-arch linux/amd64), push to the run's registry, then
+   READ THE PUSHED IMAGE BACK through the registry API: its digest must be the pushed one and its revision label the commit. The digest
+   (`candidate-build-<L>.json`, kind `candidate_build/1`) becomes the arm's `EXPECTED_IMAGE_DIGEST`, so `digest_gate` proves the pods run
+   exactly it. A launcher's dry pass builds nothing (an all-zero placeholder digest only the dry gate prints).
+   **The build cannot reach the GCE metadata server.** Dockerfile steps run as root with network access, and the metadata server would
+   hand them the orchestrator service account's access token, which holds more than the registry writer role. So, before the build,
+   `sudo iptables -I FORWARD -d 169.254.169.254 -j REJECT` is put in place (no build starts if it cannot be), and `metadata.google.internal`
+   and `metadata` resolve to a dead address inside the build (`--add-host`). The rule judges forwarded traffic, that is the build's
+   containers, and not the VM's own, so the Go module download still has the network and the host's gcloud keeps its credential. The
+   push credential is read AFTER the build, outside it (`gcloud auth print-access-token`, on the host), used through a registry auth
+   file in a scratch directory that is removed, and never put in an argv. The rule is removed when the build ends.
    podman runs through `sudo -n` (OS Login's admin role): a rootless podman needs subuid ranges an OS Login user lacks.
-3. **Offline declaration check** in every launcher, `vm606` and `run606.sh`'s dry pass (`python3 -m bench.candidate
-   check-env`; unbuilt in the env file, built once the registry, repository and digest are set): whole and consistent. It proves
-   no live fact.
+3. **Offline declaration check** in every launcher, `vm606` and `run606.sh`'s dry pass (`python3 -m bench.candidate check-env`;
+   unbuilt in the env file, built once the registry, repository and digest are set): the declaration and its record are whole and
+   consistent. It proves no live fact.
 
 ## The registry and its identity scope (`bench/vm606.py`)
 
@@ -62,6 +78,14 @@ the region's unfiltered list; a repository left behind refuses `down` (a leaked 
 should list the region's repositories too: `gcloud artifacts repositories list --project <p> --location <region>` (anything named
 `snowplow-bench-*` after `down` is a leak).
 
+### How long the repository lives
+
+It persists until `down`, `reap` or the next `up` (the sweep that deletes registries past their `expires-at` label). Nothing else
+deletes it. As a backstop the repository is created with a cleanup policy in the SAME create call (`--cleanup-policies FILE`, one
+policy: delete versions older than the run's lifetime). It applies at creation, not afterwards. It is only a backstop: Artifact
+Registry evaluates cleanup policies on its own schedule (about daily), it removes image versions and never the repository, and
+whether this gcloud accepts the flag at creation is not proven offline (a refusal there fails `up` before the VM exists).
+
 ## Cost (kit README line; an estimate, not measured)
 
 Artifact Registry storage is about US$0.10 per GB-month; the image (distroless plus one Go binary) is roughly 50 to 100 MB and
@@ -71,12 +95,15 @@ No second VM, no Cloud Build, nothing on ghcr.
 
 ## What the evidence says
 
-`pair.json` / `single.json` name the arm (`runs.L.candidate`: PRs, commit, registry, repository); the `runs:` line of the pair
+`pair.json` / `single.json` name the arm (`runs.L.candidate`: PRs, commit, the baseline tag and commit, the form each PR passed with,
+registry, repository; the verdict's lines say `PR #n at <head> passed with PASS at` or `code: PASS`); the `runs:` line of the pair
 log says `CANDIDATE PRs ... at <sha> built into <repository>`; every paired verdict carries `candidate_arms` (report only,
 never changes PASS/FAIL) and the pair log prints its lines. `durable rejudge` reads the same record from `plan/pair.json`.
 
 ## Not proven offline
 
-Everything here is tested with fakes and shims. Three things only a real run shows: that the podman build and push work on the
-VM (packages from apt at bootstrap), that the snowplow node pool's default scopes (`devstorage.read_only`) let the nodes pull
-from Artifact Registry (the digest gate is the proof, before any load), and the real registry API's answers to the read-back.
+Everything here is tested with fakes and shims. Four things only a real run shows: that the podman build and push work on the
+VM (packages from apt at bootstrap); that the FORWARD rule really stops the build's containers from reaching the metadata server
+under the VM's podman network (netavark) while the module download still works; that the snowplow node pool's default scopes
+(`devstorage.read_only`) let the nodes pull from Artifact Registry (the digest gate is the proof, before any load); and the real
+registry API's answers to the read-back, and gcloud's acceptance of `--cleanup-policies` at creation.

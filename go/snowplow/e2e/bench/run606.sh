@@ -111,9 +111,10 @@ SNOWPLOW_IMAGE_REGISTRY="${SNOWPLOW_IMAGE_REGISTRY:-}"
 SNOWPLOW_IMAGE_REPOSITORY="${SNOWPLOW_IMAGE_REPOSITORY:-}"
 CANDIDATE_PRS="${CANDIDATE_PRS:-}"
 CANDIDATE_COMMIT="${CANDIDATE_COMMIT:-}"
+CANDIDATE_RECORD="${CANDIDATE_RECORD:-}"
 if ! cand_msg="$(python3 -m bench.candidate check-env --label "${BENCH_ARM:-run}" --tag "$SNOWPLOW_TAG" \
       --digest "$EXPECTED_IMAGE_DIGEST" --registry "$SNOWPLOW_IMAGE_REGISTRY" --repository "$SNOWPLOW_IMAGE_REPOSITORY" --prs "$CANDIDATE_PRS" \
-      --commit "$CANDIDATE_COMMIT" 2>&1)"; then
+      --commit "$CANDIDATE_COMMIT" --record "$CANDIDATE_RECORD" 2>&1)"; then
   echo "${cand_msg}" >&2
   exit 2
 fi

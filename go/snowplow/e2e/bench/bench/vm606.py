@@ -1359,7 +1359,7 @@ _AR_404 = re.compile(r"NOT_FOUND|not found|\b404\b", re.I)
 
 
 def candidate_declared(env: dict[str, str], label: str) -> bool:
-    return bool(env.get(f"CANDIDATE_PRS_{label}") or env.get(f"CANDIDATE_COMMIT_{label}"))
+    return bool(env.get(f"CANDIDATE_PRS_{label}") or env.get(f"CANDIDATE_COMMIT_{label}") or env.get(f"CANDIDATE_RECORD_{label}"))
 
 
 def candidate_labels(env: dict[str, str]) -> list[str]:
@@ -1389,6 +1389,13 @@ def registry_labels(run: str, ttl_hours: int, terminates_at: str) -> str:
     import datetime
     epoch = int(datetime.datetime.fromisoformat(terminates_at.replace("Z", "+00:00")).timestamp())
     return f"owner={OWNER},run={run},ttl-hours={ttl_hours},expires-at={epoch}"
+
+
+def registry_cleanup_policies(ttl_hours: int) -> list[dict]:
+    """The repository's cleanup policy, given in the create call itself (`--cleanup-policies FILE`): delete versions older than the
+    run's lifetime. A backstop only: Artifact Registry evaluates cleanup policies on its own schedule (about daily), it deletes
+    image versions and never the repository, and the repository itself goes at down, reap or the next up."""
+    return [{"name": "delete-after-the-run", "action": {"type": "Delete"}, "condition": {"olderThan": f"{ttl_hours * 3600}s"}}]
 
 
 def registry_doc(run: str, project: str, zone: str) -> dict | None:
@@ -1472,8 +1479,10 @@ def registry_preflight(run: str, project: str, zone: str) -> None:
 def make_registry(run: str, project: str, zone: str, ttl_hours: int, terminates_at: str, *, dry: bool) -> list[str]:
     """Create the run's repository and its two repository-level bindings, then read both back (every property). The lines."""
     name = registry_name(run)
+    policy = _cond_file(run, registry_cleanup_policies(ttl_hours), "cleanup")
     rc, _o, err = gcloud(["artifacts", "repositories", "create", name, "--repository-format", "docker",
                           *_registry_where(project, zone), "--labels", registry_labels(run, ttl_hours, terminates_at),
+                          "--cleanup-policies", policy,
                           "--description", f"vm606: candidate arm image of run {run} (owner={OWNER}); deleted by down"], dry=dry)
     if rc != 0:
         raise Refused(f"the registry {name} could not be created (rc={rc}; {gcevm.gcloud_cause(err)}); {down_hint(run)}")
@@ -2008,13 +2017,14 @@ def check_env(env: dict[str, str]) -> list[str]:
                 raise Refused(f"the env file sets {v}_{x}: a candidate arm's image is built into the run's own registry, "
                               f"which gives it")
         for v in ("RUN_NAME", "SNOWPLOW_TAG", "EXPECTED_IMAGE_DIGEST", "BENCH_606_GO"):
-            if v == "EXPECTED_IMAGE_DIGEST" and (env.get(f"CANDIDATE_PRS_{x}") or env.get(f"CANDIDATE_COMMIT_{x}")):
+            if v == "EXPECTED_IMAGE_DIGEST" and candidate_declared(env, x):
                 continue
             if not env.get(f"{v}_{x}"):
                 raise Refused(f"the env file lacks {v}_{x} (one per run of RUNS)")
         try:
             candidate.check_declaration(x, env[f"SNOWPLOW_TAG_{x}"], env.get(f"EXPECTED_IMAGE_DIGEST_{x}", ""), "", "",
-                                        env.get(f"CANDIDATE_PRS_{x}", ""), env.get(f"CANDIDATE_COMMIT_{x}", ""))
+                                        env.get(f"CANDIDATE_PRS_{x}", ""), env.get(f"CANDIDATE_COMMIT_{x}", ""),
+                                        env.get(f"CANDIDATE_RECORD_{x}", ""))
         except candidate.Refused as e:
             raise Refused(str(e)) from None
     if env.get("CANDIDATE_REGISTRY"):
@@ -2292,6 +2302,10 @@ def cmd_launch(a) -> int:
         off = registry_drift(run, doc, project, zone) + registry_bindings_off(run, project, zone, st["terminates_at"])
         if off:
             raise Refused(f"the registry {registry_name(run)} is not as up made it: {'; '.join(off)}")
+        for x in candidate_labels(env):
+            rr = json.loads(env[f"CANDIDATE_RECORD_{x}"]).get("run")
+            if rr != run:
+                raise Refused(f"run {x}'s candidate record is for run {rr!r}, not this launch's {run!r}: verify it again with --run {run}")
         env["CANDIDATE_REGISTRY"] = registry_path(project, run, zone)
         _say(f"candidate arm(s) {', '.join(candidate_labels(env))}: built on the VM into {env['CANDIDATE_REGISTRY']}")
     remote_pin = f"{vm_dir(run)}/pin/{pin.name}"

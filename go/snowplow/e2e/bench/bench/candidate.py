@@ -10,25 +10,35 @@ and NOT EXPECTED_IMAGE_DIGEST_L, SNOWPLOW_IMAGE_REGISTRY_L or SNOWPLOW_IMAGE_REP
 run's registry gives the other two; the launcher sets all three after the build, and run606.sh receives the whole set.
 An arm with none of the candidate variables is a release arm, unchanged.
 
-THREE steps, never one:
+THREE steps, never one, and ONE path from the first to the second (build takes only verify's record):
   verify     LIVE, before `up` (the kit's conditions call it in place of the release-tag condition 3 for that arm):
-             GitHub through `gh`, the merge through local git. Anything unread is a failure.
-               C1 each named PR is OPEN and its head is in THIS repo (never a fork)
-               C2 its live head SHA is the one a reviewer comment passed: a comment by the repo's own OWNER / MEMBER /
-                  COLLABORATOR starting `PASS at <40 hex>`; a PR held open only for the measurement may carry a line
-                  `code: PASS at <40 hex>` instead
-               C3 the candidate commit is that head (one PR), or a merge commit whose parents are main (first) and EXACTLY
-                  those PASS heads, whose tree equals the clean merge of them: a combined candidate has no code of its own
-  build      on the VM, before any cluster: clone at exactly the commit (HEAD must be it), `podman build` with the commit's
-             go/snowplow/Dockerfile, COMMIT_HASH and an OCI revision label equal to the commit, push to the run's registry,
-             then read the PUSHED image back through the registry API: its digest is the pushed one and its revision label is
-             the commit. That digest is the arm's EXPECTED_IMAGE_DIGEST (digest_gate proves the pods run exactly it).
-  check-env  OFFLINE, in every launcher, vm606 and run606.sh's dry pass: the declaration is whole and consistent. It proves
-             no live fact; candidate.json (verify's) and candidate-build-L.json (build's) are their evidence.
+             GitHub through `gh`, the merge through local git. Anything unread is a failure. The baseline arm's release tag
+             (--baseline-tag) is peeled to its commit; that commit must be on main.
+               C1 each named PR is OPEN, its head is in THIS repo (never a fork), its base is main, and its head carries no
+                  main commit beyond the baseline (it leaves main at the baseline or older (it carries no main commit the baseline lacks))
+               C2 its live head SHA is passed by the LATEST reviewer verdict comment at that SHA (an OWNER / MEMBER /
+                  COLLABORATOR comment): `PASS at <sha>` passes; `code: PASS [at] <sha>` is a code pass; a later `BLOCKED at
+                  <sha>` / `FAIL at <sha>` without a `code: PASS` line withdraws an earlier pass. The form each PR passed with
+                  is recorded
+               C3 the candidate commit is ALWAYS a merge commit whose parents are the BASELINE commit (first, equal to it, not
+                  merely an ancestor of main) and EXACTLY the PASS heads, whose tree equals the clean merge of them: the pair
+                  differs by exactly the named PRs, and the candidate has no code of its own. (One rule for one or many PRs:
+                  a single PR's bare head could carry main commits the baseline lacks, and proving otherwise needs this same merge.)
+             The record (candidate.json, kind candidate_arm/1) carries the run, commit, tree, baseline, PRs, heads and forms.
+  build      on the VM, before any cluster, from the record ALONE (CANDIDATE_RECORD_<L>): its run must be the registry's run and
+             its commit the arm's. Clone at exactly the commit, `podman build` with the commit's go/snowplow/Dockerfile,
+             COMMIT_HASH and an OCI revision label equal to the commit, with the GCE metadata server UNREACHABLE from the build
+             (a FORWARD rule on the VM drops 169.254.169.254 for the build's containers only, and the metadata names resolve to
+             nothing: Dockerfile steps run as root and must not mint the orchestrator SA's token; the Go module download still
+             has the network). The push credential is read AFTER the build, outside it. Push to the run's registry, then read the
+             PUSHED image back through the registry API: its digest is the pushed one and its revision label is the commit. That
+             digest is the arm's EXPECTED_IMAGE_DIGEST (digest_gate proves the pods run exactly it).
+  check-env  OFFLINE, in every launcher, vm606 and run606.sh's dry pass: the declaration (and its record) is whole and consistent.
+             It proves no live fact; candidate.json and candidate-build-L.json are their evidence.
 
-    python3 -m bench.candidate verify --prs "1648 1654" --commit <sha> --repo-dir <checkout> --out candidate.json
-    python3 -m bench.candidate build --commit <sha> --registry <host>/<project>/<repo> --out candidate-build-N2.json
-    python3 -m bench.candidate check-env --label N2 --tag T --digest D --registry H --repository R --prs P --commit C
+    python3 -m bench.candidate verify --run run34 --baseline-tag 1.12.85 --prs "1648 1654" --commit <merge sha> --repo-dir <checkout> --out candidate.json
+    python3 -m bench.candidate build --record-json "$CANDIDATE_RECORD_N2" --registry <host>/<project>/<repo> --workdir D --out candidate-build-N2.json
+    python3 -m bench.candidate check-env --label N2 --tag T --digest D --registry H --repository R --prs P --commit C --record J
 """
 
 from __future__ import annotations
@@ -37,6 +47,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -53,6 +64,12 @@ DOCKERFILE = "go/snowplow/Dockerfile"
 #: podman runs as root through sudo on the VM (OS Login's admin role): a rootless podman needs subuid ranges an OS Login user does
 #: not have. The VM is the run's own, disposable, and its identity can push to the run's one registry repository only.
 PODMAN = ["sudo", "-n", "podman"]
+#: the GCE metadata server, which the build must not reach (Dockerfile steps run as root and could mint the orchestrator SA's
+#: token): its address is dropped for the build's containers, and its names resolve to a dead address inside them
+METADATA_IP = "169.254.169.254"
+METADATA_HOSTS = ("metadata.google.internal", "metadata")
+IPTABLES = ["sudo", "-n", "iptables"]
+_METADATA_RULE = ["FORWARD", "-d", METADATA_IP, "-j", "REJECT"]
 CONTEXT = "go/snowplow"
 BUILD_KIND = "candidate_build/1"
 #: the registry host and the repository path the build produces (the chart's image.registry and image.repository)
@@ -64,7 +81,7 @@ SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 #: whose PASS counts: the repository's own people, never an arbitrary commenter
 REVIEWER_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
-_PASS_AT = re.compile(r"\A\s*PASS at ([0-9a-f]{40})\b")
+_VERDICT_AT = re.compile(r"\A\s*(PASS|BLOCKED|FAIL) at ([0-9a-f]{40})\b")
 _CODE_PASS = re.compile(r"^[ \t]*code:[ \t]*PASS(?:[ \t]+at)?[ \t]+([0-9a-f]{40})[ \t]*$", re.M)
 ACCEPT = ", ".join(("application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json",
                     "application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json"))
@@ -89,13 +106,14 @@ def parse_prs(text: str) -> list[int]:
 
 
 def check_declaration(label: str, tag: str, digest: str, registry: str, repository: str, prs: str,
-                      commit: str) -> dict | None:
+                      commit: str, record: str = "") -> dict | None:
     """The arm's declaration, whole and consistent, or None for a release arm (no candidate variable set). Two forms:
     UNBUILT (the env file's: PRs, commit, tag = commit, and no digest, registry or repository: the build makes them) and
     BUILT (run606.sh's: the registry and repository set too, and the digest the build recorded). Raises Refused naming the arm."""
     registry, repository, prs, commit = (registry or "").strip(), (repository or "").strip(), (prs or "").strip(), (commit or "").strip()
     digest = (digest or "").strip()
-    if not (registry or repository or prs or commit):
+    record = (record or "").strip()
+    if not (registry or repository or prs or commit or record):
         return None
     w = f"run {label}: candidate arm"
     missing = [n for n, v in (("CANDIDATE_PRS", prs), ("CANDIDATE_COMMIT", commit)) if not v]
@@ -112,6 +130,17 @@ def check_declaration(label: str, tag: str, digest: str, registry: str, reposito
         raise Refused(f"{w}: {e}") from None
     if not numbers:
         raise Refused(f"{w}: CANDIDATE_PRS names no PR")
+    rec = None
+    try:
+        rec = json.loads(record) if record else None
+    except ValueError:
+        pass
+    if not (isinstance(rec, dict) and rec.get("kind") == KIND):
+        raise Refused(f"{w}: CANDIDATE_RECORD is not verify's record ({KIND}): a candidate's evidence is the record `bench.candidate "
+                      f"verify` wrote, and the build takes nothing else")
+    if rec.get("commit") != commit or rec.get("prs") != numbers:
+        raise Refused(f"{w}: CANDIDATE_PRS/CANDIDATE_COMMIT ({numbers}, {commit[:12]}) are not the record's "
+                      f"({rec.get('prs')}, {str(rec.get('commit'))[:12]}): one path from verify to build")
     built = bool(registry or repository)
     if built:
         if not (registry and repository):
@@ -125,7 +154,7 @@ def check_declaration(label: str, tag: str, digest: str, registry: str, reposito
     elif digest:
         raise Refused(f"{w}: EXPECTED_IMAGE_DIGEST is set in the env file: a candidate's digest is the build's, never typed")
     return {"label": label, "built": built, "registry": registry, "repository": repository, "tag": tag, "digest": digest,
-            "commit": commit, "prs": numbers}
+            "commit": commit, "prs": numbers, "record": rec}
 
 
 def name(c: dict) -> str:
@@ -227,24 +256,54 @@ class Checks:
         return bool(self.lines) and all(x["ok"] for x in self.lines)
 
 
-def passes(comments: list[dict]) -> list[tuple[str, dict]]:
-    """(sha, comment) for every reviewer PASS in `comments`: by an OWNER / MEMBER / COLLABORATOR, `PASS at <sha>` at the start
-    of the body, or a `code: PASS [at] <sha>` line anywhere in it."""
+def peel_tag(api, tag: str) -> str | None:
+    """The commit a release tag peels to (lightweight or annotated), or None when it cannot be read."""
+    obj = (api(f"repos/{REPO}/git/ref/tags/{tag}") or {}).get("object") or {}
+    if obj.get("type") == "commit":
+        return obj.get("sha")
+    if obj.get("type") == "tag":
+        o2 = (api(f"repos/{REPO}/git/tags/{obj.get('sha')}") or {}).get("object") or {}
+        return o2.get("sha") if o2.get("type") == "commit" else None
+    return None
+
+
+def reviewer_verdicts(comments: list[dict], sha: str) -> list[tuple[str, str, dict]]:
+    """(verdict, form, comment) of every reviewer comment (OWNER / MEMBER / COLLABORATOR) that gives a verdict AT `sha`, in
+    comment order: `PASS at <sha>` / `BLOCKED at <sha>` / `FAIL at <sha>` at the start of the body, and/or a `code: PASS [at] <sha>`
+    line. A comment's verdict is a pass when it opens `PASS at` (form "PASS at") or carries a `code: PASS` line (form "code: PASS");
+    otherwise it is the withdrawal its opening word says."""
     out = []
     for c in comments:
         if (c.get("author_association") or "") not in REVIEWER_ASSOCIATIONS:
             continue
         body = c.get("body") or ""
-        m = _PASS_AT.match(body)
-        if m:
-            out.append((m.group(1), c))
-        out += [(s, c) for s in _CODE_PASS.findall(body)]
+        m = _VERDICT_AT.match(body)
+        head = m.group(1) if m and m.group(2) == sha else None
+        code = sha in _CODE_PASS.findall(body)
+        if head == "PASS":
+            out.append(("pass", "PASS at", c))
+        elif code:
+            out.append(("pass", "code: PASS", c))
+        elif head:
+            out.append(("withdrawn", head, c))
     return out
 
 
-def verify(prs: list[int], commit: str, repo_dir: str, *, api=gh_api, tree_of=clean_merge_tree) -> dict:
-    """Every live condition of the candidate commit (C1 to C3; the image is the build's). Returns {"ok", "checks", "candidate"}; `candidate` (candidate_arm/1) only
-    when every check holds. Nothing here raises for a live fact: a failure is a check line."""
+def verdict_shas(comments: list[dict]) -> set[str]:
+    """Every SHA a reviewer verdict names (any verdict), for the head-moved message."""
+    shas = set()
+    for c in comments:
+        if (c.get("author_association") or "") in REVIEWER_ASSOCIATIONS:
+            body = c.get("body") or ""
+            m = _VERDICT_AT.match(body)
+            shas |= ({m.group(2)} if m else set()) | set(_CODE_PASS.findall(body))
+    return shas
+
+
+def verify(prs: list[int], commit: str, repo_dir: str, *, run: str, baseline_tag: str, api=gh_api,
+           tree_of=clean_merge_tree) -> dict:
+    """Every live condition of the candidate commit (C1 to C3; the image is the build's). Returns {"ok", "checks", "candidate"};
+    `candidate` (candidate_arm/1) only when every check holds. Nothing here raises for a live fact: a failure is a check line."""
     ck = Checks()
     heads: list[str] = []
     prs_rec = []
@@ -253,6 +312,12 @@ def verify(prs: list[int], commit: str, repo_dir: str, *, api=gh_api, tree_of=cl
     if not SHA_RE.match(commit or ""):
         ck.add(False, f"the candidate commit {commit!r} is not a full 40-hex commit")
         return {"ok": False, "checks": ck.lines}
+    baseline = peel_tag(api, baseline_tag)
+    if not baseline:
+        ck.add(False, f"C0 the baseline tag {baseline_tag!r} could not be peeled to a commit")
+        return {"ok": False, "checks": ck.lines}
+    on_main = (api(f"repos/{REPO}/compare/{baseline}...{MAIN}") or {}).get("status")
+    ck.add(on_main in ("identical", "ahead"), f"C0 the baseline {baseline_tag} peels to {baseline}, on {MAIN} (compare: {on_main})")
     for n in prs:
         pr = api(f"repos/{REPO}/pulls/{n}")
         if not isinstance(pr, dict) or not pr:
@@ -260,36 +325,47 @@ def verify(prs: list[int], commit: str, repo_dir: str, *, api=gh_api, tree_of=cl
             continue
         head = ((pr.get("head") or {}).get("sha") or "")
         hrepo = (pr.get("head") or {}).get("repo") or {}
+        base_ref = (pr.get("base") or {}).get("ref")
         same = hrepo.get("full_name") == REPO and hrepo.get("fork") is False
         ck.add(pr.get("state") == "open", f"C1 #{n} is {pr.get('state')!r} (must be open)")
         ck.add(same, f"C1 #{n} head repo {hrepo.get('full_name')!r} fork={hrepo.get('fork')!r}: "
                      f"{'this repository' if same else 'NOT a branch of ' + REPO + ' (a fork is refused)'}")
+        ck.add(base_ref == MAIN, f"C1 #{n} base is {base_ref!r}: "
+                                 f"{'main' if base_ref == MAIN else 'NOT main (a stacked PR carries another branch’s unreviewed commits)'}")
+        cmp_ = api(f"repos/{REPO}/compare/{MAIN}...{head}") or {}
+        mb = (cmp_.get("merge_base_commit") or {}).get("sha")
+        st = (api(f"repos/{REPO}/compare/{mb}...{baseline}") or {}).get("status") if mb else None
+        ck.add(bool(mb) and (mb == baseline or st in ("identical", "ahead")),
+               f"C1 #{n} head {head[:12]} leaves {MAIN} at {(mb or '?')[:12]}: "
+               f"{'the baseline or older' if mb and (mb == baseline or st in ('identical', 'ahead')) else 'NEWER than the baseline: the head carries main commits the baseline lacks'}")
         comments = api(f"repos/{REPO}/issues/{n}/comments?per_page=100", paginate=True)
         if comments is None:
             ck.add(False, f"C2 #{n}: the comments could not be read")
             continue
-        ps = passes(comments)
-        at_head = [c for s, c in ps if s == head]
-        if at_head:
-            c = at_head[-1]
-            ck.add(True, f"C2 #{n} head {head} has a reviewer PASS ({(c.get('user') or {}).get('login')}, "
-                         f"{c.get('html_url')})")
-            who = {"login": (c.get("user") or {}).get("login"), "url": c.get("html_url")}
+        vs = reviewer_verdicts(comments, head)
+        who = None
+        if vs and vs[-1][0] == "pass":
+            _v, form, c = vs[-1]
+            ck.add(True, f"C2 #{n} head {head} is passed by the latest reviewer verdict ({form}, "
+                         f"{(c.get('user') or {}).get('login')}, {c.get('html_url')})")
+            who = {"form": form, "login": (c.get("user") or {}).get("login"), "url": c.get("html_url")}
+        elif vs:
+            ck.add(False, f"C2 #{n} head {head} is WITHDRAWN: the latest reviewer verdict at it is {vs[-1][1]} "
+                          f"({vs[-1][2].get('html_url')}), not a pass")
         else:
-            moved = sorted({s for s, _ in ps})
-            ck.add(False, f"C2 #{n} head {head or '?'} has NO reviewer PASS"
-                          + (f": the head MOVED after PASS at {', '.join(x[:12] for x in moved)}" if moved else ""))
-            who = None
+            moved = sorted(verdict_shas(comments))
+            ck.add(False, f"C2 #{n} head {head or '?'} has NO reviewer verdict"
+                          + (f": the head MOVED after a verdict at {', '.join(x[:12] for x in moved)}" if moved else ""))
         heads.append(head)
-        prs_rec.append({"number": n, "head": head, "base": (pr.get("base") or {}).get("ref"), "pass": who})
+        prs_rec.append({"number": n, "head": head, "base": base_ref, "pass": who})
     if not ck.ok or len(heads) != len(prs):
         return {"ok": False, "checks": ck.lines}
 
     parents: list[str] = []
-    if len(prs) == 1 and commit == heads[0]:
-        ck.add(True, f"C3 the candidate commit is #{prs[0]}'s head {commit}")
-    elif len(prs) > 1 and commit in heads:
-        ck.add(False, f"C3 the candidate commit is one PASS head: {len(prs)} PRs need ONE merge commit of them all")
+    tree = None
+    if commit in heads:
+        ck.add(False, f"C3 the candidate commit is a PASS head: the candidate is ALWAYS the merge of the baseline and the PASS "
+                      f"heads (one rule, one or many PRs: it is what proves the pair differs by exactly the named PRs)")
     else:
         c = api(f"repos/{REPO}/commits/{commit}")
         parents = [p.get("sha") for p in ((c or {}).get("parents") or [])]
@@ -298,22 +374,26 @@ def verify(prs: list[int], commit: str, repo_dir: str, *, api=gh_api, tree_of=cl
             ck.add(False, f"C3 the candidate commit {commit} could not be read, or has no parent")
         else:
             rest = parents[1:]
-            ck.add(len(parents) == len(prs) + 1 and len(set(rest)) == len(rest) and set(rest) == set(heads),
-                   f"C3 merge parents {[p[:12] for p in parents]}: [main, then exactly the PASS heads "
-                   f"{[h[:12] for h in heads]}]")
-            st = (api(f"repos/{REPO}/compare/{parents[0]}...{MAIN}") or {}).get("status")
-            ck.add(st in ("identical", "ahead"), f"C3 first parent {parents[0][:12]} is on {MAIN} (compare: {st})")
+            ck.add(parents[0] == baseline and len(parents) == len(prs) + 1 and len(set(rest)) == len(rest)
+                   and set(rest) == set(heads),
+                   f"C3 merge parents {[p[:12] for p in parents]}: [the baseline {baseline[:12]} (EQUAL to it), then exactly "
+                   f"the PASS heads {[h[:12] for h in heads]}]")
             if ck.ok:
                 want, why = tree_of(repo_dir, parents[0], rest)
                 ck.add(bool(want) and want == tree,
-                       f"C3 the candidate's tree {tree[:12]} equals the clean merge of main and the PASS heads "
+                       f"C3 the candidate's tree {tree[:12]} equals the clean merge of the baseline and the PASS heads "
                        f"({(want or '?')[:12]}{'; ' + why if why else ''}): a combined candidate has no code of its own")
     out: dict = {"ok": ck.ok, "checks": ck.lines}
     if ck.ok:
-        tree = (api(f"repos/{REPO}/commits/{commit}") or {}).get("commit", {}).get("tree", {}).get("sha")
-        out["candidate"] = {"kind": KIND, "tag": commit, "commit": commit, "tree": tree,
+        out["candidate"] = {"kind": KIND, "run": run, "tag": commit, "commit": commit, "tree": tree,
+                            "baseline": {"tag": baseline_tag, "commit": baseline},
                             "prs": [p["number"] for p in prs_rec], "pull_requests": prs_rec, "merge_parents": parents}
     return out
+
+
+def compact(record: dict) -> str:
+    """The record as one JSON line: the value of CANDIDATE_RECORD_<L> in the env file (it travels to the VM in it)."""
+    return json.dumps(record, sort_keys=True, separators=(",", ":"))
 
 
 def annotate(record: str, label: str, d: dict, single: bool = False) -> None:
@@ -322,7 +402,10 @@ def annotate(record: str, label: str, d: dict, single: bool = False) -> None:
     with open(record) as fh:
         doc = json.load(fh)
     run = doc["run"] if single else doc["runs"][label]
-    run["candidate"] = {"prs": d["prs"], "commit": d["commit"],
+    rec = d.get("record") or {}
+    run["candidate"] = {"prs": d["prs"], "commit": d["commit"], "baseline": rec.get("baseline"),
+                        "passes": [{"number": p["number"], "head": p["head"], "form": (p.get("pass") or {}).get("form")}
+                                   for p in rec.get("pull_requests") or []],
                         **({"registry": d["registry"], "repository": d["repository"]} if d["built"] else {})}
     with open(record + ".part", "w") as fh:
         json.dump(doc, fh, indent=1)
@@ -350,8 +433,11 @@ def pair_report(record: str, labels: tuple[str, str]) -> dict:
         arms[lab] = {"role": role, **({"candidate": c} if c else {})}
         if c:
             lines.append(f"INFO arm {lab} ({role}) is a CANDIDATE ARM: PRs {', '.join('#%d' % n for n in c['prs'])}, commit "
-                         f"{c['commit']}, image built for this run"
+                         f"{c['commit']} (baseline {((c.get('baseline') or {}).get('tag'))} "
+                         f"{str((c.get('baseline') or {}).get('commit'))[:12]}), image built for this run"
                          + (f" at {c['registry']}/{c['repository']}" if c.get("registry") else ""))
+            lines += [f"INFO arm {lab}: PR #{p['number']} at {str(p['head'])[:12]} passed with {p.get('form')}"
+                      for p in c.get("passes") or []]
         else:
             lines.append(f"INFO arm {lab} ({role}) is a release arm (no candidate declared)")
     return {"result": "INFO", "arms": arms, "lines": lines}
@@ -373,29 +459,46 @@ def access_token(run=_run) -> str:
     return tok
 
 
-def build(commit: str, registry_path: str, workdir: str, *, repo_url: str = REPO_URL, run=_run, token=access_token,
+def metadata_blocked(run, ip: str = METADATA_IP) -> tuple[list[str], list[str]]:
+    """(the argv that adds the build's metadata-server block, the one that removes it): a FORWARD rule on the VM. It judges the
+    traffic of the containers the build runs (forwarded through the bridge) and not the VM's own, so the host's gcloud and
+    the push keep their credential."""
+    return [*IPTABLES, "-I", *_METADATA_RULE], [*IPTABLES, "-D", *_METADATA_RULE]
+
+
+def build(record: dict, registry_path: str, workdir: str, *, repo_url: str = REPO_URL, run=_run, token=access_token,
           read_back=registry) -> dict:
-    """Build the candidate image of exactly `commit` and push it to `registry_path` (<host>/<project>/<repo>, the run's
-    registry): returns the candidate_build/1 record, whose digest is the arm's EXPECTED_IMAGE_DIGEST. Raises Refused, before any
-    cluster exists, unless: the checkout's HEAD is the commit; the push gave a digest; and the pushed image, READ BACK through the
-    registry API, has that digest and an OCI revision label equal to the commit. The access token lives only in a registry
-    auth file inside `workdir`, which is removed."""
+    """Build the candidate image of the commit in `record` (verify's record, the ONLY input) and push it to `registry_path`
+    (<host>/<project>/<repo>, the run's registry): returns the candidate_build/1 record, whose digest is the arm's
+    EXPECTED_IMAGE_DIGEST. Raises Refused, before any cluster exists, unless: the record is verify's and for THIS run (the
+    registry's `snowplow-bench-<run>`); the metadata-server block is in place before the build starts; the checkout's HEAD is the
+    commit; the push gave a digest; and the pushed image, READ BACK through the registry API, has that digest and an OCI revision
+    label equal to the commit. The push credential is read after the build, outside it, and lives only in a registry auth file
+    inside `workdir`, which is removed."""
+    if not (isinstance(record, dict) and record.get("kind") == KIND):
+        raise Refused(f"the build takes verify's record ({KIND}) and nothing else")
+    commit = record.get("commit")
     if not SHA_RE.match(commit or ""):
-        raise Refused(f"the candidate commit {commit!r} is not a full 40-hex commit")
+        raise Refused(f"the record's commit {commit!r} is not a full 40-hex commit")
     host, _, rest = registry_path.partition("/")
     project, _, repo = rest.partition("/")
     if not (_HOST_RE.match(host) and project and repo.startswith(REPO_PREFIX) and "/" not in repo):
         raise Refused(f"the registry {registry_path!r} is not <location>-docker.pkg.dev/<project>/{REPO_PREFIX}<run>")
+    if record.get("run") != repo[len(REPO_PREFIX):]:
+        raise Refused(f"the record is for run {record.get('run')!r}, the registry {repo} is run {repo[len(REPO_PREFIX):]!r}: "
+                      f"one path from verify to build, for one run")
     package = f"{project}/{repo}/{IMAGE_NAME}"
     ref = f"{host}/{package}:{commit}"
     src = os.path.join(workdir, "src")
     authfile = os.path.join(workdir, "registry-auth.json")
+    block, unblock = metadata_blocked(run)
 
     def step(argv, what, **kw):
         r = run(argv, **kw)
         if r.returncode != 0:
             raise Refused(f"{what} failed (rc={r.returncode}): {(r.stderr or r.stdout or '').strip()[-300:]}")
         return (r.stdout or "").strip()
+    blocked = False
     try:
         step(["git", "clone", "--quiet", repo_url, src], "git clone")
         if run(["git", "-C", src, "checkout", "--quiet", "--detach", commit]).returncode != 0:
@@ -406,11 +509,15 @@ def build(commit: str, registry_path: str, workdir: str, *, repo_url: str = REPO
             raise Refused(f"the checkout's HEAD {head} is not the candidate commit {commit}")
         if not os.path.isfile(os.path.join(src, DOCKERFILE)):
             raise Refused(f"the commit has no {DOCKERFILE}")
+        # the build's containers must not reach the metadata server: no build without the block in place
+        step(block, "the metadata-server block (a build whose steps could mint the orchestrator SA's token never starts)")
+        blocked = True
         step([*PODMAN, "build", "--platform", "linux/amd64", "--file", os.path.join(src, DOCKERFILE),
+              *[x for h in METADATA_HOSTS for x in ("--add-host", f"{h}:192.0.2.1")],
               "--build-arg", f"COMMIT_HASH={commit}", "--label", f"org.opencontainers.image.revision={commit}",
               "--label", f"org.opencontainers.image.source=https://github.com/{REPO}",
               "--tag", ref, os.path.join(src, CONTEXT)], "podman build")
-        tok = token(run)
+        tok = token(run)               # AFTER the build, outside it
         step([*PODMAN, "login", "--authfile", authfile, "--username", "oauth2accesstoken", "--password-stdin", host],
              "podman login", input=tok)
         digestfile = os.path.join(workdir, "digest")
@@ -425,13 +532,16 @@ def build(commit: str, registry_path: str, workdir: str, *, repo_url: str = REPO
         if label != commit:
             raise Refused(f"the pushed image's OCI revision label is {label!r}, not the candidate commit {commit}")
     finally:
+        if blocked:
+            run(unblock)              # best effort: on the run's disposable VM a rule left behind blocks only forwarded metadata traffic
         for f in (authfile,):
             try:
                 os.remove(f)
             except OSError:
                 pass
-    return {"kind": BUILD_KIND, "commit": commit, "registry": host, "repository": package, "ref": f"{ref}@{pushed}",
-            "digest": pushed, "revision_label": label, "built_at": time.time()}
+    return {"kind": BUILD_KIND, "run": record["run"], "commit": commit, "registry": host, "repository": package,
+            "ref": f"{ref}@{pushed}", "digest": pushed, "revision_label": label, "built_at": time.time(),
+            "metadata_server_blocked_during_build": True}
 
 
 # ─── the CLI ────────────────────────────────────────────────────────────────
@@ -441,17 +551,19 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="bench.candidate")
     sub = ap.add_subparsers(dest="cmd", required=True)
     v = sub.add_parser("verify", help="the live conditions of a candidate arm")
+    v.add_argument("--run", required=True, help="the vm606 run (its registry is snowplow-bench-<run>): the record is for it")
+    v.add_argument("--baseline-tag", required=True, help="the baseline arm's release tag (its SNOWPLOW_TAG): the merge's first parent")
     v.add_argument("--prs", required=True)
-    v.add_argument("--commit", required=True)
+    v.add_argument("--commit", required=True, help="the candidate: the merge of the baseline and the PASS heads")
     v.add_argument("--repo-dir", required=True, help="a scratch checkout of the repository (merge objects are written in it)")
     v.add_argument("--out", required=True)
     c = sub.add_parser("check-env", help="the arm's declaration, whole and consistent (offline)")
     for f in ("--label", "--tag", "--digest"):
         c.add_argument(f, required=True)
-    for f in ("--registry", "--repository", "--prs", "--commit"):
+    for f in ("--registry", "--repository", "--prs", "--commit", "--record"):
         c.add_argument(f, default="")
     bd = sub.add_parser("build", help="build and push the candidate image of a commit to the run's registry (on the VM)")
-    bd.add_argument("--commit", required=True)
+    bd.add_argument("--record-json", required=True, help="verify's record (CANDIDATE_RECORD_<L>), the only input")
     bd.add_argument("--registry", required=True, help="<location>-docker.pkg.dev/<project>/snowplow-bench-<run>")
     bd.add_argument("--workdir", required=True, help="a scratch directory (the clone, the registry auth file); removed by the caller")
     bd.add_argument("--out", required=True)
@@ -460,7 +572,7 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     if a.cmd == "check-env":
         try:
-            d = check_declaration(a.label, a.tag, a.digest, a.registry, a.repository, a.prs, a.commit)
+            d = check_declaration(a.label, a.tag, a.digest, a.registry, a.repository, a.prs, a.commit, a.record)
         except Refused as e:
             print(f"refusing: {e}", file=sys.stderr)
             return 2
@@ -470,8 +582,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if a.cmd == "build":
         try:
-            rec = build(a.commit.strip(), a.registry, a.workdir)
-        except Refused as e:
+            rec = build(json.loads(a.record_json), a.registry, a.workdir)
+        except (Refused, ValueError) as e:
             print(f"refusing: {e}", file=sys.stderr)
             return 2
         with open(a.out + ".part", "w") as fh:
@@ -484,7 +596,7 @@ def main(argv: list[str] | None = None) -> int:
     except Refused as e:
         print(f"refusing: {e}", file=sys.stderr)
         return 2
-    res = verify(prs, a.commit.strip(), a.repo_dir)
+    res = verify(prs, a.commit.strip(), a.repo_dir, run=a.run, baseline_tag=a.baseline_tag)
     for x in res["checks"]:
         print(("OK    " if x["ok"] else "FAIL  ") + x["line"])
     if not res["ok"]:
@@ -494,6 +606,7 @@ def main(argv: list[str] | None = None) -> int:
         json.dump(res["candidate"], fh, indent=1)
     os.replace(a.out + ".part", a.out)
     print(f"candidate conditions: ALL MET -> {a.out}")
+    print(f"CANDIDATE_RECORD_<arm>={shlex.quote(compact(res['candidate']))}")
     return 0
 
 

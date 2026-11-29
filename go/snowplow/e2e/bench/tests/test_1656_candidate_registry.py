@@ -26,7 +26,9 @@ REGION = "europe-west3"           # ZONE's region: the registry is in the bench 
 
 def _env(**more) -> dict[str, str]:
     e = {k: v for k, v in ENV.items() if k != "EXPECTED_IMAGE_DIGEST_N2"}
-    e.update(SNOWPLOW_TAG_N2=SHA, CANDIDATE_PRS_N2="1648 1654", CANDIDATE_COMMIT_N2=SHA)
+    rec = {"kind": "candidate_arm/1", "run": RUN, "commit": SHA, "prs": [1648, 1654]}
+    e.update(SNOWPLOW_TAG_N2=SHA, CANDIDATE_PRS_N2="1648 1654", CANDIDATE_COMMIT_N2=SHA,
+             CANDIDATE_RECORD_N2=candidate.compact(rec))
     e.update(more)
     return e
 
@@ -78,6 +80,16 @@ def test_up_makes_the_runs_registry_with_repository_level_bindings_before_the_vm
     assert last_grant < create_repo < create_vm
     assert _state()["registry"] == f"{REGION}-docker.pkg.dev/{PROJECT}/{NAME}" and _state()["registry_arms"] == ["N2"]
     assert f"registry {REGION}-docker.pkg.dev/{PROJECT}/{NAME} made and read back" in out
+
+
+def test_the_registry_is_made_with_a_cleanup_policy_in_the_same_create_call(fake, capsys, monkeypatch):
+    rc, _out, err = _up(capsys, monkeypatch)
+    assert rc == 0, err
+    create = next(c["argv"] for c in fake_vm606.calls(fake) if c["argv"][:3] == ["artifacts", "repositories", "create"])
+    assert "--cleanup-policies" in create
+    doc = json.loads(_repo_file(fake).read_text())
+    assert doc["cleanupPolicies"] == [{"name": "delete-after-the-run", "action": {"type": "Delete"},
+                                       "condition": {"olderThan": f"{15 * 3600}s"}}]
 
 
 def test_a_run_with_no_candidate_arm_makes_no_registry(fake, capsys, monkeypatch):

@@ -19,9 +19,10 @@ runenv() {
   local se="SNOWPLOW_ENV_$1"
   RUNENV+=(SNOWPLOW_ENV="${!se:-}" BENCH_ARM="$1")
   # #1656: a candidate arm's image repository, PRs and commit (bench/candidate.py), only when it has them
-  local ig="SNOWPLOW_IMAGE_REGISTRY_$1" ir="SNOWPLOW_IMAGE_REPOSITORY_$1" cp="CANDIDATE_PRS_$1" cc="CANDIDATE_COMMIT_$1"
-  if [[ -n "${!cp:-}${!cc:-}" ]]; then
-    RUNENV+=(SNOWPLOW_IMAGE_REGISTRY="${!ig:-}" SNOWPLOW_IMAGE_REPOSITORY="${!ir:-}" CANDIDATE_PRS="${!cp:-}" CANDIDATE_COMMIT="${!cc:-}")
+  local ig="SNOWPLOW_IMAGE_REGISTRY_$1" ir="SNOWPLOW_IMAGE_REPOSITORY_$1" cp="CANDIDATE_PRS_$1" cc="CANDIDATE_COMMIT_$1" cr="CANDIDATE_RECORD_$1"
+  if [[ -n "${!cp:-}${!cc:-}${!cr:-}" ]]; then
+    RUNENV+=(SNOWPLOW_IMAGE_REGISTRY="${!ig:-}" SNOWPLOW_IMAGE_REPOSITORY="${!ir:-}" CANDIDATE_PRS="${!cp:-}" CANDIDATE_COMMIT="${!cc:-}"
+             CANDIDATE_RECORD="${!cr:-}")
   fi
   # run 26: the run's frontend override, only when it has one
   local ft="FRONTEND_TAG_$1" fd="EXPECTED_FRONTEND_DIGEST_$1"
@@ -79,7 +80,7 @@ durable_evidence() {
 
 # is_candidate <L>: the arm declares CANDIDATE_PRS or CANDIDATE_COMMIT (#1656): its image is built for the run, so its
 # EXPECTED_IMAGE_DIGEST is not in the env file
-is_candidate() { local cp="CANDIDATE_PRS_$1" cc="CANDIDATE_COMMIT_$1"; [[ -n "${!cp:-}${!cc:-}" ]]; }
+is_candidate() { local cp="CANDIDATE_PRS_$1" cc="CANDIDATE_COMMIT_$1" cr="CANDIDATE_RECORD_$1"; [[ -n "${!cp:-}${!cc:-}${!cr:-}" ]]; }
 # arm_image <L>: what identifies the arm's image before any build: its digest, else its candidate commit
 arm_image() {
   local dg="EXPECTED_IMAGE_DIGEST_$1" cc="CANDIDATE_COMMIT_$1"
@@ -91,11 +92,11 @@ arm_image() {
 # refusal naming it (CANDIDATE_MSG); with a record file, the candidate is named in it. Returns 1 on refusal.
 candidate_check() {
   local tg="SNOWPLOW_TAG_$1" dg="EXPECTED_IMAGE_DIGEST_$1" ig="SNOWPLOW_IMAGE_REGISTRY_$1" ir="SNOWPLOW_IMAGE_REPOSITORY_$1"
-  local cp="CANDIDATE_PRS_$1" cc="CANDIDATE_COMMIT_$1"
+  local cp="CANDIDATE_PRS_$1" cc="CANDIDATE_COMMIT_$1" cr="CANDIDATE_RECORD_$1"
   local extra=()
   [[ -z "${2:-}" ]] || extra=(--annotate "$2" ${3:+"$3"})
   CANDIDATE_MSG="$(python3 -m bench.candidate check-env --label "$1" --tag "${!tg}" --digest "${!dg:-}" \
-      --registry "${!ig:-}" --repository "${!ir:-}" --prs "${!cp:-}" --commit "${!cc:-}" ${extra[@]+"${extra[@]}"} 2>&1)" || return 1
+      --registry "${!ig:-}" --repository "${!ir:-}" --prs "${!cp:-}" --commit "${!cc:-}" --record "${!cr:-}" ${extra[@]+"${extra[@]}"} 2>&1)" || return 1
 }
 
 # candidate_build <L> <record dir>: #1656, a candidate arm's image, BUILT for the run on this VM (bench/candidate.py build): the
@@ -104,7 +105,7 @@ candidate_check() {
 # SNOWPLOW_IMAGE_REPOSITORY_<L> and EXPECTED_IMAGE_DIGEST_<L> from the build record; a launcher's dry pass (DRY=1) builds nothing
 # and the digest reads as an all-zero placeholder only the dry gate prints. A release arm: nothing. Returns 1 on refusal (CANDIDATE_MSG).
 candidate_build() {
-  local L="$1" dir="$2" cc="CANDIDATE_COMMIT_$1" reg rest rec work dg
+  local L="$1" dir="$2" cc="CANDIDATE_COMMIT_$1" cr="CANDIDATE_RECORD_$1" reg rest rec work dg
   is_candidate "$L" || return 0
   reg="${CANDIDATE_REGISTRY:-}"
   if [[ -z "$reg" ]]; then
@@ -118,7 +119,7 @@ candidate_build() {
     mkdir -p "$dir"
     rec="$dir/candidate-build-$L.json"
     work="$(mktemp -d)"
-    if ! CANDIDATE_MSG="$(python3 -m bench.candidate build --commit "${!cc}" --registry "$reg" --workdir "$work" --out "$rec" 2>&1)"; then
+    if ! CANDIDATE_MSG="$(python3 -m bench.candidate build --record-json "${!cr}" --registry "$reg" --workdir "$work" --out "$rec" 2>&1)"; then
       rm -rf "$work"
       return 1
     fi
