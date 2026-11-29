@@ -145,7 +145,7 @@ var (
 	}
 	// laneEngineFn is the engine a released class is handed to.
 	laneEngineFn = prewarmEngineSingleton
-	laneClock = time.Now
+	laneClock    = time.Now
 )
 
 // laneWidth is how many classes build at once: what the seed gate itself can

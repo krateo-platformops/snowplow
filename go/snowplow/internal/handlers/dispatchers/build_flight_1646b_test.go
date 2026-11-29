@@ -246,7 +246,7 @@ type j1646Handle struct {
 }
 
 func (h *j1646Handle) GetNoTouch(string) (*cache.ResolvedEntry, bool) { return h.entry, h.entry != nil }
-func (h *j1646Handle) Now() time.Time                                   { return h.now }
+func (h *j1646Handle) Now() time.Time                                 { return h.now }
 
 func TestJ1646_ASeedAfterAJoinAppliesTheModesOwnSkipRule(t *testing.T) {
 	resetBuildFlightForTest()
