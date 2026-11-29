@@ -212,15 +212,19 @@ func newUAFCellFixture(t *testing.T) *uafCellFixture {
 	t.Cleanup(cache.SetRefresherRateFloorForTest("0"))
 	cache.ResetRefresherForTest()
 	f.store = cache.ResolvedCache()
-	in := cache.ResolvedKeyInputs{CacheEntryClass: "restactions", Namespace: "default", Name: "uafc", HasUAF: true}
+	in := cache.ResolvedKeyInputs{CacheEntryClass: "restactions", Namespace: "default", Name: "uafc"}
 	f.key = cache.ComputeKey(in)
 
 	cache.RegisterRefreshFunc("restactions", func(hctx context.Context, k string, used cache.ResolvedKeyInputs) error {
 		f.refreshes.Add(1)
 		gen0 := f.store.CaptureGen(k)
-		rctx := cache.WithL1KeyContext(hctx, k)
+		rctx, sink := cache.WithUAFTouchedSink(cache.WithL1KeyContext(hctx, k))
 		dict := uafCellResolve(rctx, uafCellStage())
 		body, _ := json.Marshal(dict["rows"])
+		// Stamped from the OBSERVED sink, as resolveAndPopulateL1 does (never by hand).
+		if sink.Count() > 0 {
+			used.HasUAF = true
+		}
 		f.store.ReplaceResolvedIfGen(rctx, fixtureStoreVerdict, k, &cache.ResolvedEntry{
 			RawJSON: body, Inputs: &used, TTLOverride: cache.UAFTTLOverrideForEntry(&used),
 		}, gen0)
@@ -230,9 +234,12 @@ func newUAFCellFixture(t *testing.T) *uafCellFixture {
 	t.Cleanup(cancel)
 	cache.StartRefresher(rctx)
 
-	octx := cache.WithL1KeyContext(context.Background(), f.key)
+	octx, sink := cache.WithUAFTouchedSink(cache.WithL1KeyContext(context.Background(), f.key))
 	gen0 := f.store.CaptureGen(f.key)
 	dict := uafCellResolve(octx, uafCellStage())
+	if sink.Count() > 0 {
+		in.HasUAF = true // the observed-sink stamp the dispatcher Put sites use
+	}
 	if got := uafCellRows(dict); got != `["widget-a=v1"]` {
 		t.Fatalf("setup: the UAF refilter must narrow to team-a's widget only (real RBAC); got %s", got)
 	}

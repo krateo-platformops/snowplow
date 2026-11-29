@@ -30,8 +30,8 @@ package dispatchers
 
 import (
 	"context"
-	"encoding/json"
-	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -42,6 +42,7 @@ import (
 	xenv "github.com/krateo-platformops/plumbing/env"
 	"github.com/krateo-platformops/plumbing/jwtutil"
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	"github.com/krateo-platformops/snowplow/internal/objects"
 	restactionsapi "github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets"
 
@@ -130,27 +131,7 @@ type uafwFixture struct {
 	store     *cache.ResolvedCacheStore
 	key       string
 	refreshes atomic.Int32
-}
-
-func (f *uafwFixture) resolveWidget(parent context.Context, k string) (*widgets.Widget, error) {
-	ctx := xcontext.BuildContext(parent,
-		xcontext.WithUserInfo(jwtutil.UserInfo{Username: uafwUser}),
-		xcontext.WithUserConfig(endpoints.Endpoint{ServerURL: "https://test.invalid"}))
-	ctx = cache.WithInternalRESTConfig(ctx, &rest.Config{Host: "https://test.invalid"})
-	ctx = cache.WithInternalEndpoint(ctx, &endpoints.Endpoint{ServerURL: "http://test.invalid"})
-	w := uafwWidget()
-	got, err := widgets.Resolve(ctx, widgets.ResolveOptions{In: w, RC: &rest.Config{}, AuthnNS: uafwRAns})
-	if err != nil {
-		return nil, err
-	}
-	// The dispatcher records the widget's declarative edges from the RESOLVED object.
-	recordWidgetDeps(ctx, slog.Default(), k, uafwPanel, got)
-	return got, nil
-}
-
-func uafwBody(w *widgets.Widget) []byte {
-	b, _ := json.Marshal(w.Object["status"])
-	return b
+	inputs    cache.ResolvedKeyInputs
 }
 
 func newUAFWidgetFixture(t *testing.T) *uafwFixture {
@@ -173,6 +154,7 @@ func newUAFWidgetFixture(t *testing.T) *uafwFixture {
 
 	cmRule := []rbacv1.PolicyRule{
 		{APIGroups: []string{"templates.krateo.io"}, Resources: []string{"restactions"}, Verbs: []string{"get", "list"}},
+		{APIGroups: []string{"widgets.templates.krateo.io"}, Resources: []string{"panels"}, Verbs: []string{"get", "list"}},
 		{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{"get"}},
 	}
 	seed := []runtime.Object{
@@ -184,7 +166,7 @@ func newUAFWidgetFixture(t *testing.T) *uafwFixture {
 			"metadata": map[string]any{"namespace": uafwNS, "name": "thing-a"},
 			"data":     map[string]any{"k": "v1"},
 		}},
-		uafwRACR(),
+		uafwRACR(), uafwWidget(),
 		&rbacv1.ClusterRole{
 			TypeMeta:   metav1.TypeMeta{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "ClusterRole"},
 			ObjectMeta: metav1.ObjectMeta{Name: "uafw-reader"}, Rules: cmRule,
@@ -225,7 +207,7 @@ func newUAFWidgetFixture(t *testing.T) *uafwFixture {
 		t.Fatalf("NewResourceWatcher: %v", err)
 	}
 	t.Cleanup(rw.Stop)
-	for _, g := range []schema.GroupVersionResource{uafwBacking, uafwOther, uafwRAGVR, uafwCMGVR} {
+	for _, g := range []schema.GroupVersionResource{uafwBacking, uafwOther, uafwRAGVR, uafwPanel, uafwCMGVR} {
 		_, syncCh := rw.EnsureResourceType(g)
 		select {
 		case <-syncCh:
@@ -258,49 +240,60 @@ func newUAFWidgetFixture(t *testing.T) *uafwFixture {
 	t.Cleanup(widgets.SetValidateObjectStatusForTest(func(context.Context, *rest.Config, map[string]any) error { return nil }))
 
 	f := &uafwFixture{dyn: dyn, store: cache.ResolvedCache()}
-	in := cache.ResolvedKeyInputs{CacheEntryClass: "widgets", Group: uafwPanel.Group, Version: uafwPanel.Version,
-		Resource: uafwPanel.Resource, Namespace: uafwRAns, Name: "uafw-panel", HasUAF: true}
-	f.key = cache.ComputeKey(in)
+	saEP := &endpoints.Endpoint{ServerURL: "http://sa.invalid", Token: "tok-sa"}
+	saRC := &rest.Config{Host: "http://sa.invalid"}
 
-	cache.RegisterRefreshFunc("widgets", func(hctx context.Context, k string, used cache.ResolvedKeyInputs) error {
-		f.refreshes.Add(1)
-		gen0 := f.store.CaptureGen(k)
-		rctx := cache.WithL1KeyContext(hctx, k)
-		w, rerr := f.resolveWidget(rctx, k)
-		if rerr != nil {
-			return rerr
+	// COLD FILL through the REAL widgetsHandler: the real resolve, the real Put
+	// gates, HasUAF stamped from the UAF sink, the real recordWidgetDeps. Two seams
+	// only: the dispatched CR is handed over (the request-path object fetch) and
+	// the dispatch RBAC gate allows (orthogonal to freshness).
+	t.Cleanup(setFetchObjectForTest(func(*http.Request) objects.Result {
+		return objects.Result{GVR: uafwPanel, Unstructured: uafwWidget()}
+	}))
+	t.Cleanup(setCheckDispatchRBACForTest(func(context.Context, schema.GroupVersionResource, string) bool { return true }))
+	reqCtx := xcontext.BuildContext(context.Background(),
+		xcontext.WithUserInfo(jwtutil.UserInfo{Username: uafwUser}),
+		xcontext.WithUserConfig(endpoints.Endpoint{ServerURL: "https://test.invalid"}))
+	reqCtx = cache.WithInternalRESTConfig(reqCtx, &rest.Config{Host: "https://test.invalid"})
+	reqCtx = cache.WithInternalEndpoint(reqCtx, &endpoints.Endpoint{ServerURL: "http://test.invalid"})
+	rec := httptest.NewRecorder()
+	(&widgetsHandler{authnNS: uafwRAns, saRC: saRC}).ServeHTTP(rec, httptest.NewRequest("GET", "/call", nil).WithContext(reqCtx))
+	if rec.Code != 200 {
+		t.Fatalf("setup: widgets /call: %d %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `"name":"thing-a"`) || strings.Contains(body, "thing-b") {
+		t.Fatalf("setup: the widget must fold the UAF-narrowed rows (thing-a only, real RBAC); body=%s", body)
+	}
+	if !strings.Contains(body, "configmaps") {
+		t.Fatalf("setup: the resourcesRefsTemplate must have expanded a configmaps ref per row; body=%s", body)
+	}
+	for _, k := range f.store.KeysForTest() {
+		if e, ok := f.store.GetNoTouch(k); ok && e != nil && e.Inputs != nil && e.Inputs.CacheEntryClass == "widgets" {
+			f.key, f.inputs = k, *e.Inputs
 		}
-		f.store.ReplaceResolvedIfGen(rctx, fixtureStoreVerdict, k, &cache.ResolvedEntry{
-			RawJSON: uafwBody(w), Inputs: &used, TTLOverride: cache.UAFTTLOverrideForEntry(&used),
-		}, gen0)
-		return nil
+	}
+	e, ok := f.store.GetNoTouch(f.key)
+	if f.key == "" || !ok {
+		t.Fatalf("setup: the cold fill stored no widgets cell")
+	}
+	// The UAF cap and the stamp come from the production Put, not from this test.
+	if !e.Inputs.HasUAF || e.TTLOverride <= 0 {
+		t.Fatalf("setup: the production Put must stamp HasUAF from the UAF sink and cap the cell (HasUAF=%v TTLOverride=%v)",
+			e.Inputs.HasUAF, e.TTLOverride)
+	}
+
+	// REFRESH through the REAL resolveAndPopulateL1 -> resolveOnceProd ->
+	// resolveWidgetForRefresh, driven by the real refresher. Only the
+	// invocation count is added.
+	i187RefresherEnv(t)
+	cache.RegisterRefreshFunc("widgets", func(ctx context.Context, _ string, in cache.ResolvedKeyInputs) error {
+		f.refreshes.Add(1)
+		return resolveAndPopulateL1(ctx, in, saEP, saRC)
 	})
 	rctx, rcancel := context.WithCancel(context.Background())
 	t.Cleanup(rcancel)
 	cache.StartRefresher(rctx)
-
-	// Cold fill through the real widgets.Resolve, Put as the dispatcher does.
-	octx := cache.WithL1KeyContext(context.Background(), f.key)
-	gen0 := f.store.CaptureGen(f.key)
-	w, err := f.resolveWidget(octx, f.key)
-	if err != nil {
-		t.Fatalf("setup: widgets.Resolve: %v", err)
-	}
-	body := string(uafwBody(w))
-	if !strings.Contains(body, `"name":"thing-a"`) || strings.Contains(body, "thing-b") {
-		t.Fatalf("setup: the widget must fold the UAF-narrowed rows (thing-a only, real RBAC); status=%s", body)
-	}
-	if !strings.Contains(body, `"path"`) || !strings.Contains(body, "configmaps") {
-		t.Fatalf("setup: the resourcesRefsTemplate must have expanded a configmaps ref per row; status=%s", body)
-	}
-	if !f.store.PutResolvedIfGen(octx, fixtureStoreVerdict, f.key, &cache.ResolvedEntry{
-		RawJSON: uafwBody(w), Inputs: &in, TTLOverride: cache.UAFTTLOverrideForEntry(&in),
-	}, gen0) {
-		t.Fatalf("setup: PutResolvedIfGen refused")
-	}
-	if e, ok := f.store.Get(f.key); !ok || e.TTLOverride <= 0 {
-		t.Fatalf("setup: the widget cell must be resident and UAF-capped; ok=%v", ok)
-	}
 	return f
 }
 
@@ -379,6 +372,44 @@ func TestUAFWidgetCell_DirtiedByListedObjectChange(t *testing.T) {
 	}
 	if f.refreshes.Load() == before {
 		t.Fatalf("CASE 4: a change to the resourcesRefsTemplate target did not enqueue the UAF widget cell")
+	}
+
+	// Ref-set growth: a refresh can ADD a resourcesRefsTemplate target the cold fill
+	// never saw (a new visible row). The refresh path must record that target's edge
+	// the way the cold fill does, or a later change to it marks nothing (#1642).
+	time.Sleep(300 * time.Millisecond)
+	if _, err := f.dyn.Resource(uafwBacking).Namespace(uafwNS).Create(context.Background(),
+		uafwThing(uafwBacking, "Thing", uafwNS, "thing-c", "v1"), metav1.CreateOptions{}); err != nil {
+		t.Fatalf("create thing-c: %v", err)
+	}
+	if got, ok := f.waitBody("cm-thing-c"); !ok {
+		t.Fatalf("GROWTH: the refresh did not fold the new row's ref into the cell: %s", got)
+	}
+	time.Sleep(300 * time.Millisecond) // the growth refresh settles
+	grown := false
+	for _, e := range cache.Deps().EdgesUnder(f.key) {
+		grown = grown || (e.GVR == uafwCMGVR && e.Name == "thing-c")
+	}
+	if !grown {
+		t.Fatalf("GROWTH RED: the refresh folded cm-thing-c into the widget cell but recorded NO edge on it; edges=%v",
+			cache.Deps().EdgesUnder(f.key))
+	}
+	before = f.refreshes.Load()
+	newCM := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]any{"namespace": uafwNS, "name": "thing-c"},
+		"data":     map[string]any{"k": "v1"},
+	}}
+	seq0 := cache.DepEventSeqForTest()
+	if _, err := f.dyn.Resource(uafwCMGVR).Namespace(uafwNS).Create(context.Background(), newCM, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("create cm thing-c: %v", err)
+	}
+	for end := time.Now().Add(5 * time.Second); cache.DepEventSeqForTest() == seq0 && time.Now().Before(end); time.Sleep(2 * time.Millisecond) {
+	}
+	for end := time.Now().Add(6 * time.Second); f.refreshes.Load() == before && time.Now().Before(end); time.Sleep(15 * time.Millisecond) {
+	}
+	if f.refreshes.Load() == before {
+		t.Fatalf("GROWTH RED: a change to the target the refresh added (cm thing-c) did not enqueue the UAF widget cell")
 	}
 
 	// Case 5: an unrelated GVR does not enqueue it.
