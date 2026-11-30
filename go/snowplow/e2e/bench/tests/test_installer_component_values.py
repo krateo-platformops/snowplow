@@ -23,7 +23,7 @@ import yaml
 from bench import installer_component_values as icv
 from bench import installer_features, installer_values
 
-# the reading of 2026-11-28 (installer 0.3.714): the record's bytes, and what the owner's ruling turns on
+# the reading of 2026-11-30 (installer 0.3.735): the record's bytes, and what the owner's ruling turns on
 KAGENT_SWITCHES = {"kagent.perUserRbac.enabled": True, "kagent.kagentapp.kagent-tools.enabled": False}
 
 
@@ -31,22 +31,24 @@ def _sha(path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-# sha256 of bench/installer_component_values_057.json as re-taken 2026-11-28 on installer 0.3.714
-# (read first on 0.3.697, then 0.3.698, 0.3.700, 0.3.701, 0.3.703 and 0.3.707; no recorded switch or size of 057's ever moved.
+# sha256 of bench/installer_component_values_057.json as re-taken 2026-11-30 09:49Z on installer 0.3.735
+# (read first on 0.3.697, then 0.3.698, 0.3.700, 0.3.701, 0.3.703 and 0.3.707 and 0.3.735; no recorded switch or size of 057's ever moved.
 # On 0.3.700 three not-recorded paths left 057's CR, agentgateway-policies.llm.retry.*, and the installer's schema
 # declared the agent's toleration, installer #1121: installer_schema true. On 0.3.707 the installer's schema describes
 # nine more switches (0.3.704's and 0.3.705's #1144, #1147, #1149), each at its default: the record gains them, 057 changed
-# nothing. 0.3.714, read 2026-11-28 about 10:07Z while 057 ran it (before the roll to 0.3.715 at 10:43Z), moved no
+# nothing. 0.3.735, read 2026-11-30 about 10:07Z while 057 ran it (before the roll to 0.3.715 at 10:43Z), moved no
 # recorded switch or size and no path 057 sets; its schema declares more string-typed keys 057 does not set
 # (selfservicePlatform.*, agentgateway-policies.mcpSessionRouting, krateo-audit-worm seal/verify credentialsSecret,
-# a ClickHouse extraUsersConfig.profiles), so the 66 / 147 counts cover boolean leaves only)
-PINNED = "9bb302e78b28ae8ab9fbf38effcfa5b8dc487a0eaf9b46a0f11067b17e998c59"
+# a ClickHouse extraUsersConfig.profiles), so the 66 / 147 counts cover boolean leaves only. 0.3.735, read 2026-11-30 09:49Z
+# while 057 ran it, records 74 switches and sizes / 165 not-recorded paths: the 0.3.735 schema declares more switches, and the
+# bench's pins follow the record taken by `record`, never an edit)
+PINNED = "5bf3025faca17074ecb8b55096432d6e2573fb4cce1da83d35e311525e4f697c"
 
 
-def test_the_committed_record_is_the_reading_of_2026_11_28():
+def test_the_committed_record_is_the_reading_of_2026_11_30():
     rec = icv.load()
-    assert rec["read"]["date"] == "2026-11-28" and rec["read"]["installer_version"] == "0.3.714"
-    assert len(rec["recorded"]) == 66 and len(rec["not_recorded"]) == 147
+    assert rec["read"]["date"] == "2026-11-30" and rec["read"]["installer_version"] == "0.3.735"
+    assert len(rec["recorded"]) == 74 and len(rec["not_recorded"]) == 165
     assert {p: rec["recorded"][p] for p in KAGENT_SWITCHES} == KAGENT_SWITCHES
     assert rec["recorded"]["kagent.kagentapp.database.postgres.bundled.storage"] == "8Gi"
     assert rec["recorded"]["snowplow.env.OTEL_LOGS_ENABLED"] == "true"
@@ -151,9 +153,10 @@ def test_privacy_a_user_keyed_or_unsaid_free_form_map_never_has_a_key_recorded(d
     assert rec == {} and nr == {"comp.byName": icv.FREE_FORM.format(n=1)}
     assert USER not in json.dumps(icv.record({"items": [{"spec": {"componentValues": cv}}]}, schema, "d", "v"))
     # the committed record: the ClickHouse users map is a gap, never a key
+    # (0.3.735's reading: 057's map is empty, so no gap to count; with a key it is "a free-form map: N key(s)")
     assert icv.load()["not_recorded"][
         "krateo-observability.clickstack.clickhouse.cluster.spec.settings.extraUsersConfig.users"].startswith(
-        "a free-form map: 1 key(s)")
+        ("a free-form map: ", "an empty map"))
 
 
 def test_falsifier_a_schema_that_declares_a_free_form_key_would_store_it():
@@ -292,8 +295,7 @@ def test_an_identity_or_outside_switch_is_copied_off_and_never_copied_on():
     assert sorted(off) == [
         "agentgateway-policies.cors.allowCredentials", "agentgateway-policies.cors.enabled",
         "agentgateway-policies.uiTokenHop.impersonation.enabled", "cert-manager-issuers.acmeDns01.enabled",
-        "frontend.ingress.enabled", "krateo-keycloak-realm.agentRegistration.enabled",
-        "krateo-keycloak-realm.hermesClient.enabled", "krateo-observability.hyperdxLoadBalancer.enabled",
+        "frontend.ingress.enabled", "krateo-observability.hyperdxLoadBalancer.enabled",
         "zendesk-kog.plugin.webhookReceiver.enabled", "zendesk-kog.restDefinitions.ticket.enabled",
         "zendesk-kog.restDefinitions.webhook.enabled", "zendesk-kog.snowplow.restActions.enabled"]
     assert sorted(on) == [
@@ -305,7 +307,9 @@ def test_an_identity_or_outside_switch_is_copied_off_and_never_copied_on():
         "keycloak-config-kog.restDefinitions.clientprofiles.enabled",
         "keycloak-config-kog.restDefinitions.clientregistrationpolicy.enabled",
         "keycloak-config-kog.restDefinitions.clientscopeprotocolmapper.enabled",
-        "keycloak-config-kog.restDefinitions.defaultclientregistrationpolicy.enabled", "portal.enableAdminUser", "portal.enableCyberjokerUser", "portal.enableIncidentResponse",
+        "keycloak-config-kog.restDefinitions.defaultclientregistrationpolicy.enabled",
+        "krateo-keycloak-realm.agentRegistration.enabled", "krateo-keycloak-realm.hermesClient.enabled",
+        "portal.enableAdminUser", "portal.enableCyberjokerUser", "portal.enableIncidentResponse",
         "zendesk-kog.restDefinitions.request.enabled"]
     written = icv.bench_paths(rec)
     assert {p: written[p] for p in off} == {p: False for p in off} and not set(on) & set(written)
@@ -372,7 +376,7 @@ def test_every_deviation_says_why_and_the_owners_ruling_and_every_check_says_the
     assert any("writes componentValues.portal.readerGroups itself" in ln for ln in lines)
     gaps = [ln for ln in lines if ln.startswith("fidelity gap, componentValues.")]
     assert len(gaps) == sum(1 for w in rec["not_recorded"].values()
-                            if w.startswith(("not settable", "a free-form map"))) == 8
+                            if w.startswith(("not settable", "a free-form map"))) == 7
     # the switches that create an identity or reach outside, as the owner named them
     for p in ("portal.enableCyberjokerUser", "agentgateway-policies.stt.enabled", "agentgateway-policies.tts.enabled"):
         assert p in icv.deviations(rec)
@@ -383,7 +387,7 @@ def test_falsifier_the_chart_check_refuses_an_installer_that_cannot_express_a_re
     with pytest.raises(icv.Refused, match=r"installer 0\.3\.641 cannot express \d+ of 057's recorded component"):
         icv.check_chart(schema, "0.3.641")
     full = _schema_with(icv.bench_paths(), icv.receiver_on_snowplow_node())
-    icv.check_chart(full, "0.3.714")
+    icv.check_chart(full, "0.3.735")
 
 
 def test_drift_names_what_moved():
@@ -413,7 +417,7 @@ def _schema_with(paths, receiver: bool) -> dict:
 
 
 def test_the_record_keeps_that_the_recorded_installer_can_express_the_agents_toleration(tmp_path):
-    """Read from installer 0.3.714's own values schema (the archive the record was taken against; installer
+    """Read from installer 0.3.735's own values schema (the archive the record was taken against; installer
     #1121 declared the collector agent's tolerations in 0.3.700)."""
     from bench import installer_features
     from tests import installer_archives as ia
@@ -431,7 +435,7 @@ def test_falsifier_without_the_toleration_in_the_schema_the_deviation_is_said_an
     rec = _rec_with_receiver(False)
     monkeypatch.setattr(icv, "load", lambda path=icv.RECORD_PATH: rec)
     why, ruling = icv.deviations(rec)["snowplow.env.OTEL_LOGS_ENABLED"]
-    assert why == ("no OTLP receiver on the bench's snowplow node: installer 0.3.714 cannot express the daemonset "
+    assert why == ("no OTLP receiver on the bench's snowplow node: installer 0.3.735 cannot express the daemonset "
                    "toleration (componentValues.otel-collector-daemonset.opentelemetry-collector.tolerations is not in "
                    "its values schema; 057 has a receiver there)") and ruling == icv.RULING_RECEIVER
     cv = _cv_of(installer_values.document("1.12.75"))
@@ -445,7 +449,7 @@ def test_falsifier_without_the_toleration_in_the_schema_the_deviation_is_said_an
 
 
 def test_with_the_toleration_in_the_schema_the_bench_writes_it_and_copies_otel_logs():
-    """The branch in force (installer 0.3.714 declares the path): the bench's own toleration, 057's OTEL_LOGS_ENABLED."""
+    """The branch in force (installer 0.3.735 declares the path): the bench's own toleration, 057's OTEL_LOGS_ENABLED."""
     assert icv.load()["installer_schema"][icv.RECEIVER_TOLERATION] is True
     assert "snowplow.env.OTEL_LOGS_ENABLED" not in icv.deviations()
     cv = _cv_of(installer_values.document("1.12.75", "", {"GOGC": "100"}))

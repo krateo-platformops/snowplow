@@ -677,7 +677,7 @@ def test_the_values_point_the_arms_image_registry_repository_and_tag_at_the_runs
 
 
 def _cand_env_file():
-    env = {"RUNS": "N1 N2", "INSTALLER_VERSION": "0.3.714"}
+    env = {"RUNS": "N1 N2", "INSTALLER_VERSION": "0.3.735"}
     for x, tag in (("N1", "1.12.77"), ("N2", SHA)):
         env.update({f"RUN_NAME_{x}": f"n-{x}", f"SNOWPLOW_TAG_{x}": tag, f"BENCH_606_GO_{x}": "20261129-x"})
     env["EXPECTED_IMAGE_DIGEST_N1"] = DIG

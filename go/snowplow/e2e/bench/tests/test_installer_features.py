@@ -7,7 +7,7 @@ steps answered 404, and snowplow declined to cache four dashboard widgets (a ben
 
 What is held here, each with its falsifier (break the derivation and the test fails):
   - the committed record IS the reading of 2026-11-23 (feature keys and booleans of 057's Installer
-    CR, installer 0.3.714, READ_VERSION): a record edited by hand, one feature flipped, fails;
+    CR, installer 0.3.735, READ_VERSION): a record edited by hand, one feature flipped, fails;
   - the run's values write every feature of the record, each at 057's value or at a named deviation's:
     a record that changes, changes the values (they are derived, not a second list);
   - the chart check refuses an installer that cannot express 057's features (0.3.641: no internalTls)
@@ -37,19 +37,22 @@ BENCH_DIR = Path(__file__).resolve().parent.parent
 READ_20261122_CR = {
     "accessReview": False, "agentGateway": True, "auditWorm": True, "capabilityRoles": False,
     "codegenAgents": False, "configConnector": True, "coreAgents": True, "coreProvider": True,
-    "externalDns": False, "githubProviderKogConfig": False, "identityLifecycle": False, "ingress": False,
-    "internalTls": True, "keycloak": False, "oasgenProvider": True, "openstack": False, "portal": True,
+    "externalDns": False, "githubProviderKogConfig": False, "identityLifecycle": True, "ingress": False,
+    "internalTls": True, "keycloak": True, "oasgenProvider": True, "openstack": False, "portal": True,
     "publicPages": False, "selfservice": False, "serviceDesk": True, "showback": False, "sloRollup": True,
     "specialistAgents": True, "tenantOnboarding": False,
+    "cloudnativePg": False, "repoGraph": False, "structureGraph": False,
 }
-# installer 0.3.714 (helm pull, digest sha256:6427817ecce6d305cf9757346fe73ad0c8ac948efc61e9122ee0a23591de828e):
-# the features its values.schema.json declares that the CR leaves out, at their values.yaml defaults
-READ_20261122_DEFAULTS = {"cloudnativePg": False, "repoGraph": False, "structureGraph": False}
-# the installer 057 ran at the reading (re-taken 2026-11-28 about 10:07Z on 0.3.714 (057 rolled to 0.3.715 at 10:43Z), no feature moved;
-# readings: 0.3.697 and 0.3.698 on 2026-11-22, 0.3.700 to 0.3.703 on 2026-11-23, 0.3.707 on 2026-11-24; the features never moved): every
+# installer 0.3.735 (helm pull, digest sha256:8a79fad1e6b878ee96cb9e845430fe52e5310008235e2a2ff7b44733ee9cfff3):
+# the features its values.schema.json declares that the CR leaves out, at their values.yaml defaults (none on 0.3.735:
+# 057's CR now sets cloudnativePg, repoGraph and structureGraph itself, all off)
+READ_20261122_DEFAULTS: dict = {}
+# the installer 057 ran at the reading (re-taken 2026-11-30 09:49Z on 0.3.735 (057 ran 0.3.735 at the read), 057's CR moved: identityLifecycle and keycloak went on, and cloudnativePg, repoGraph and structureGraph
+# entered the CR (off, as the chart defaults were);
+# readings: 0.3.697 and 0.3.698 on 2026-11-22, 0.3.700 to 0.3.703 on 2026-11-23, 0.3.707 on 2026-11-24, 0.3.714 on 2026-11-28; through 0.3.714 the features never moved): every
 # test below names it and the reading's date through these pins
-READ_VERSION = "0.3.714"
-READ_DATE = "2026-11-28"
+READ_VERSION = "0.3.735"
+READ_DATE = "2026-11-30"
 READ_CR_VERSION = "v" + READ_VERSION.replace(".", "-")
 
 
@@ -217,7 +220,7 @@ def test_the_suite_holds_the_archive_of_the_recorded_installer(tmp_path):
 
 # the published archives before the record, and the features of 057's record each cannot express
 CANNOT_EXPRESS = {
-    "0.3.545": (7, "capabilityRoles=False, cloudnativePg=False, internalTls=True, keycloak=False, openstack=False, "
+    "0.3.545": (7, "capabilityRoles=False, cloudnativePg=False, internalTls=True, keycloak=True, openstack=False, "
                    "publicPages=False, tenantOnboarding=False"),
     "0.3.616": (3, "internalTls=True, publicPages=False, tenantOnboarding=False"),
     "0.3.641": (2, "internalTls=True, publicPages=False")}
