@@ -1166,7 +1166,7 @@ def cmd_plan_iam(a) -> int:
     _say("")
     _say(f"# a CANDIDATE arm's private registry (#1656), made by `up` only when the env file declares one, deleted and verified absent "
          f"by `down`: repository snowplow-bench-<run> in {registry_location(DEFAULT_ZONE)} ({registry_location(DEFAULT_ZONE)}-docker.pkg.dev); "
-         f"REPOSITORY-level bindings only, under the run's condition: {AR_WRITER} for {sa_email(a.project)} (the build pushes), "
+         f"REPOSITORY-level bindings only, UNCONDITIONAL (a repository takes no IAM condition; the repository's own lifetime bounds them): {AR_WRITER} for {sa_email(a.project)} (the build pushes), "
          f"{AR_READER} for {node_sa(a.project)} (the cluster's nodes pull); no Artifact Registry role on the project; the "
          f"{gcp_apis.CANDIDATE_API} API must be enabled")
     _say("")
@@ -1358,8 +1358,8 @@ def reap_expired_rules(project: str, *, dry: bool) -> list[str]:
 # ─── the candidate arm's private registry (#1656) ───────────────────────────
 # A candidate arm's image is built for the run, on its orchestrator VM, into an Artifact Registry repository that lives and dies with
 # the run: made by `up` (the operator), deleted and verified absent by `down`, swept by `reap` once expired. IAM is REPOSITORY-level
-# only: the orchestrator SA may push to that one repository (artifactregistry.writer, under the run's expiring condition), the bench
-# clusters' node SA may read it (artifactregistry.reader, same condition); neither holds an Artifact Registry role on the project.
+# only: the orchestrator SA may push to that one repository (artifactregistry.writer, unconditional: a repository takes no IAM condition; the repository's lifetime bounds it), the bench
+# clusters' node SA may read it (artifactregistry.reader, likewise); neither holds an Artifact Registry role on the project.
 
 AR_WRITER = "roles/artifactregistry.writer"
 AR_READER = "roles/artifactregistry.reader"
@@ -1545,15 +1545,23 @@ def registry_policy(run: str, project: str, zone: str) -> dict:
     return got
 
 
-def registry_bindings_off(run: str, project: str, zone: str, terminates_at: str) -> list[str]:
-    """What differs between the repository's IAM policy and EXACTLY the run's two bindings, each under the run's condition."""
-    cond = iam_condition(run, terminates_at)
-    held = sorted((m, b.get("role"), (b.get("condition") or {}).get("title"), (b.get("condition") or {}).get("expression"))
-                  for b in registry_policy(run, project, zone).get("bindings") or [] for m in b.get("members") or [])
-    want = sorted((m, role, cond["title"], cond["expression"]) for m, role in registry_members(project))
-    return ([f"{r} for {m} under the condition {e!r} is not held" for m, r, _t, e in want if (m, r, _t, e) not in held]
-            + [f"{r} for {m} is held under {t!r}/{e!r}, which up does not grant" for m, r, t, e in held
-               if (m, r, t, e) not in want])
+#: Artifact Registry repositories take NO IAM condition (run 34 probe, 2026-11-30 20:30Z: `repositories add-iam-policy-binding ...
+#: --condition-from-file` answered "INVALID_ARGUMENT: Can't set conditional policy on this resource"). The repository-level bindings are
+#: therefore unconditional; their lifetime is the per-run repository's, which `down` deletes and `reap_registries` sweeps by its
+#: expires-at label (a repository goes, its bindings go with it). The project, SA and bucket bindings keep their condition (they
+#: take one: made live).
+REGISTRY_BINDINGS_UNCONDITIONAL = True
+
+
+def registry_bindings_off(run: str, project: str, zone: str) -> list[str]:
+    """What differs between the repository's IAM policy and EXACTLY the run's two bindings, each UNCONDITIONAL (a repository takes no
+    condition: REGISTRY_BINDINGS_UNCONDITIONAL)."""
+    held = sorted((m, b.get("role"), bool(b.get("condition"))) for b in registry_policy(run, project, zone).get("bindings") or []
+                  for m in b.get("members") or [])
+    want = sorted((m, role, False) for m, role in registry_members(project))
+    return ([f"{r} for {m} is not held" for m, r, c in want if (m, r, c) not in held]
+            + [f"{r} for {m} is held {'under a condition' if c else 'unconditionally'}, which up does not grant" for m, r, c in held
+               if (m, r, c) not in want])
 
 
 def registry_preflight(run: str, project: str, zone: str) -> None:
@@ -1573,7 +1581,9 @@ def registry_preflight(run: str, project: str, zone: str) -> None:
 
 
 def make_registry(run: str, project: str, zone: str, ttl_hours: int, terminates_at: str, *, dry: bool) -> list[str]:
-    """Create the run's repository and its two repository-level bindings, then read both back (every property). The lines."""
+    """Create the run's repository, set its cleanup policy, add its two repository-level bindings (UNCONDITIONAL: a repository takes no
+    IAM condition), then read all of it back. ANY failure after the create deletes the repository again (verified absent) before up
+    refuses: no leak (#1679: run 34's probe refused at the binding and left the repository). The lines."""
     name = registry_name(run)
     policy = _cond_file(run, registry_cleanup_policies(ttl_hours), "cleanup")
     rc, _o, err = gcloud(["artifacts", "repositories", "create", name, "--repository-format", "docker",
@@ -1581,41 +1591,47 @@ def make_registry(run: str, project: str, zone: str, ttl_hours: int, terminates_
                           "--description", f"vm606: candidate arm image of run {run} (owner={OWNER}); deleted by down"], dry=dry)
     if rc != 0:
         raise Refused(f"the registry {name} could not be created (rc={rc}; {gcevm.gcloud_cause(err)}); {down_hint(run)}")
-    # #1676: the cleanup policy is its own command; when it cannot be set or does not read back as written, the repository just made
-    # is deleted again (no leak) and up refuses
-    rc, _o, err = gcloud(registry_set_policy_argv(name, project, zone, policy), dry=dry)
-    why = f"its cleanup policy could not be set (rc={rc}; {gcevm.gcloud_cause(err)})" if rc != 0 else ""
-    if not why and not dry:
-        off = registry_policy_off(run, project, zone, ttl_hours)
-        why = "; ".join(off)
-    if why:
+
+    def refuse(why: str):
         gone = ""
         try:
             gone = delete_registry(run, project, zone, dry=dry)
         except Refused as e:
             gone = f"and it could NOT be deleted again ({e})"
         raise Refused(f"the registry {name} was created but {why}: refusing up; {gone}; {down_hint(run)}")
-    cond_file = _cond_file(run, iam_condition(run, terminates_at), "registry")
+
+    # #1676: the cleanup policy is its own command; when it cannot be set or does not read back as written, the repository just made
+    # is deleted again (no leak) and up refuses
+    rc, _o, err = gcloud(registry_set_policy_argv(name, project, zone, policy), dry=dry)
+    if rc != 0:
+        refuse(f"its cleanup policy could not be set (rc={rc}; {gcevm.gcloud_cause(err)})")
+    if not dry:
+        off = registry_policy_off(run, project, zone, ttl_hours)
+        if off:
+            refuse("; ".join(off))
     for member, role in registry_members(project):
         rc, _o, err = gcloud(["artifacts", "repositories", "add-iam-policy-binding", name, *_registry_where(project, zone),
-                              "--member", member, "--role", role, "--condition-from-file", cond_file], dry=dry)
+                              "--member", member, "--role", role], dry=dry)
         if rc != 0:
-            raise Refused(f"granting {role} to {member} on the registry {name} failed (rc={rc}; "
-                          f"{gcevm.gcloud_cause(err)}); {down_hint(run)}")
+            refuse(f"granting {role} to {member} failed (rc={rc}; {gcevm.gcloud_cause(err)})")
     if dry:
         return [f"DRY: would set and read back the registry {name}'s cleanup policy, then read the registry and its policy back: Docker "
-                f"format, the run's labels, exactly the 2 repository-level bindings "
+                f"format, the run's labels, exactly the 2 unconditional repository-level bindings "
                 f"({', '.join(f'{r} for {m}' for m, r in registry_members(project))})"]
-    doc = registry_doc(run, project, zone)
+    try:
+        doc = registry_doc(run, project, zone)
+    except Refused as e:
+        refuse(f"it could not be read back ({e})")
     if doc is None:
         raise Refused(f"the registry {name} answers NotFound after its create; {down_hint(run)}")
     off = (registry_drift(run, doc, project, zone) + registry_policy_off(run, project, zone, ttl_hours)
-           + registry_bindings_off(run, project, zone, terminates_at))
+           + registry_bindings_off(run, project, zone))
     if off:
-        raise Refused(f"after its create, the registry {name} is not as up makes it: {'; '.join(off)}; {down_hint(run)}")
+        refuse(f"it is not as up makes it: {'; '.join(off)}")
     return [f"registry {registry_path(project, run, zone)} made and read back: Docker, labelled, its cleanup policy "
-            f"({CLEANUP_POLICY_NAME}, {ttl_hours * 3600}s) set separately and read back, 2 repository-level bindings "
-            f"under the run's condition (the orchestrator SA pushes, the node SA reads); down deletes it"]
+            f"({CLEANUP_POLICY_NAME}, {ttl_hours * 3600}s) set separately and read back, 2 UNCONDITIONAL repository-level bindings "
+            f"(the orchestrator SA pushes, the node SA reads; a repository takes no IAM condition; the repository's lifetime bounds "
+            f"them: down deletes it, reap sweeps it by its expires-at label)"]
 
 
 def delete_registry(run: str, project: str, zone: str, *, dry: bool) -> str:
@@ -1892,7 +1908,7 @@ def cmd_up(a) -> int:
     _say(ensure_bucket(a.project, run, dry=not a.yes))
     # 1. the grants, expiring with the VM, before the VM exists
     grant(run, a.project, roles, terminates_at, dry=not a.yes)
-    # 1b. #1656: a candidate arm's private registry, its two repository-level bindings under the same condition
+    # 1b. #1656: a candidate arm's private registry, its two repository-level bindings (unconditional: #1679)
     if cand:
         if a.yes:
             _save_state(run, registry=registry_path(a.project, run, a.zone), registry_arms=cand)
@@ -2412,7 +2428,7 @@ def cmd_launch(a) -> int:
             raise Refused(f"the env file declares candidate arm(s) {', '.join(candidate_labels(env))} and the registry "
                           f"{registry_name(run)} does not exist: up made it only when its env file declared one")
         off = (registry_drift(run, doc, project, zone) + registry_policy_off(run, project, zone, st["ttl_hours"])
-               + registry_bindings_off(run, project, zone, st["terminates_at"]))
+               + registry_bindings_off(run, project, zone))
         if off:
             raise Refused(f"the registry {registry_name(run)} is not as up made it: {'; '.join(off)}")
         for x in candidate_labels(env):
