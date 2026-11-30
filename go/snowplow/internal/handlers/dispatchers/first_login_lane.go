@@ -301,9 +301,10 @@ func (l *firstLoginLane) run(job *laneJob) {
 			}
 			slog.WarnContext(ctx, "prewarm.first_login_lane.unit_error",
 				slog.String("subsystem", "cache"),
-				slog.String("class", cache.LearnedClassLabel(job.id.Username, job.id.Groups)),
+				// No class label and no error text: a resolve error can name the
+				// requester. The unit is the widget coordinate; the class is handed back.
 				slog.String("target", reseedTargetLabel(req)),
-				slog.String("err", err.Error()),
+				slog.String("reason", "unit_build_failed"),
 			)
 			continue
 		}
@@ -323,7 +324,6 @@ func (l *firstLoginLane) run(job *laneJob) {
 	laneSecretToComplete.observe(laneClock().Sub(job.enqueued))
 	slog.Info("prewarm.first_login_lane.done",
 		slog.String("subsystem", "cache"),
-		slog.String("class", cache.LearnedClassLabel(job.id.Username, job.id.Groups)),
 		slog.Int("landing_units", len(units)),
 		slog.Bool("home_page", home),
 		slog.Int("built", built),
