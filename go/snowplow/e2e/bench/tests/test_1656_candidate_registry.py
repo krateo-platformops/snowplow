@@ -1,0 +1,247 @@
+"""#1656: the candidate arm's private registry, made by `vm606 up`, deleted and verified absent by `down`, swept by `reap`.
+
+Through the fake gcloud of tests/fake_vm606.py (no GCP, no money): the repository is Docker, labelled for the run and its expiry,
+in the bench region; IAM is REPOSITORY-level only (the orchestrator SA pushes, the node SA reads), under the run's expiring
+condition; a run with no candidate arm makes and deletes nothing; a repository left behind refuses `down`.
+"""
+
+from __future__ import annotations
+
+import json
+import shlex
+import time
+from pathlib import Path
+
+import pytest
+
+from bench import candidate, gcevm, vm606
+from tests import fake_vm606
+from tests.test_vm606 import (  # noqa: F401
+    BOOT, ENV, NODE_SA, PROJECT, RUN, SA, VM, ZONE, _run, _state, _verbs, _vm, fake)
+
+SHA = "a1" * 20
+NAME = f"snowplow-bench-{RUN}"
+REGION = "europe-west3"           # ZONE's region: the registry is in the bench cluster's region
+
+
+def _env(**more) -> dict[str, str]:
+    e = {k: v for k, v in ENV.items() if k != "EXPECTED_IMAGE_DIGEST_N2"}
+    rec = {"kind": "candidate_arm/1", "run": RUN, "commit": SHA, "prs": [1648, 1654]}
+    e.update(SNOWPLOW_TAG_N2=SHA, CANDIDATE_PRS_N2="1648 1654", CANDIDATE_COMMIT_N2=SHA,
+             CANDIDATE_RECORD_N2=candidate.compact(rec))
+    e.update(more)
+    return e
+
+
+def _file(tmp: Path, env: dict[str, str]) -> str:
+    p = tmp / "cand.env"
+    p.write_text("".join(f"{k}={shlex.quote(v)}\n" for k, v in env.items()))
+    return str(p)
+
+
+TOOLS_BOOT = {**BOOT, "podman": "podman version 5.4.2", "iptables": "iptables v1.8.11 (nf_tables)",
+              "ip6tables": "ip6tables v1.8.11 (nf_tables)"}
+
+
+def _up(capsys, monkeypatch, env=None, *extra, yes=True, boot=None):
+    monkeypatch.setenv("FAKE_BOOTSTRAP", json.dumps(boot or TOOLS_BOOT))
+    path = _file(Path(__import__("os").environ["HOME"]), env or _env())
+    return _run(capsys, "up", "--env-file", path, "--run", RUN, "--ttl-hours", "15", *(["--yes"] if yes else []),
+                "--poll-s", "0", "--zone", ZONE, *extra)
+
+
+def _repo_file(fake) -> Path:
+    return fake / "repos" / f"{NAME}.json"
+
+
+def _ar_changes(fake) -> list[str]:
+    return [" ".join(c["argv"][:4]) for c in fake_vm606.calls(fake)
+            if c["argv"][:1] == ["artifacts"] and any(w in c["argv"] for w in ("create", "delete", "add-iam-policy-binding"))]
+
+
+def test_up_makes_the_runs_registry_with_repository_level_bindings_before_the_vm(fake, capsys, monkeypatch):
+    rc, out, err = _up(capsys, monkeypatch)
+    assert rc == 0, err
+    doc = json.loads(_repo_file(fake).read_text())
+    assert doc["format"] == "DOCKER" and doc["name"] == f"projects/{PROJECT}/locations/{REGION}/repositories/{NAME}"
+    assert doc["labels"]["owner"] == "snowplow-bench" and doc["labels"]["run"] == RUN and doc["labels"]["ttl-hours"] == "15"
+    tt = _state()["terminates_at"]
+    import datetime as dt
+    assert int(doc["labels"]["expires-at"]) == int(dt.datetime.fromisoformat(tt.replace("Z", "+00:00")).timestamp())
+    pol = fake_vm606.policy(fake, f"repo-{NAME}")["bindings"]
+    cond = {"title": f"snowplow-bench-{RUN}", "expression": f'request.time < timestamp("{tt}")',
+            "description": f"vm606: expires with {VM} (owner=snowplow-bench, run={RUN})"}
+    assert sorted((b["role"], tuple(b["members"]), json.dumps(b["condition"], sort_keys=True)) for b in pol) == sorted([
+        ("roles/artifactregistry.writer", (SA,), json.dumps(cond, sort_keys=True)),
+        ("roles/artifactregistry.reader", (f"serviceAccount:{NODE_SA}",), json.dumps(cond, sort_keys=True))])
+    # no Artifact Registry role anywhere on the project: repository-level only
+    proj = fake_vm606.policy(fake, f"project-{PROJECT}")["bindings"]
+    assert not [b for b in proj if "artifactregistry" in b["role"]]
+    calls = [c["argv"] for c in fake_vm606.calls(fake)]
+    create_repo = next(i for i, c in enumerate(calls) if c[:3] == ["artifacts", "repositories", "create"])
+    create_vm = next(i for i, c in enumerate(calls) if c[:3] == ["compute", "instances", "create"])
+    last_grant = max(i for i, c in enumerate(calls) if "add-iam-policy-binding" in c and c[0] == "projects")
+    assert last_grant < create_repo < create_vm
+    assert _state()["registry"] == f"{REGION}-docker.pkg.dev/{PROJECT}/{NAME}" and _state()["registry_arms"] == ["N2"]
+    assert f"registry {REGION}-docker.pkg.dev/{PROJECT}/{NAME} made and read back" in out
+
+
+def test_the_registry_is_made_with_a_cleanup_policy_in_the_same_create_call(fake, capsys, monkeypatch):
+    rc, _out, err = _up(capsys, monkeypatch)
+    assert rc == 0, err
+    create = next(c["argv"] for c in fake_vm606.calls(fake) if c["argv"][:3] == ["artifacts", "repositories", "create"])
+    assert "--cleanup-policies" in create
+    doc = json.loads(_repo_file(fake).read_text())
+    assert doc["cleanupPolicies"] == [{"name": "delete-after-the-run", "action": {"type": "Delete"},
+                                       "condition": {"olderThan": f"{15 * 3600}s"}}]
+
+
+def test_a_run_with_no_candidate_arm_makes_no_registry(fake, capsys, monkeypatch):
+    rc, _out, err = _up(capsys, monkeypatch, env=dict(ENV))
+    assert rc == 0, err
+    assert _ar_changes(fake) == []
+    assert not (fake / "repos").exists() or not list((fake / "repos").glob("*.json"))
+    assert "registry" not in _state()
+
+
+def test_up_dry_creates_nothing(fake, capsys, monkeypatch):
+    rc, out, err = _up(capsys, monkeypatch, yes=False)
+    assert rc == 0, err
+    assert f"DRY-RUN: gcloud artifacts repositories create {NAME}" in out and _ar_changes(fake) == []
+    assert not _repo_file(fake).exists()
+
+
+def test_up_refuses_before_anything_when_the_artifact_registry_api_is_not_enabled(fake, capsys, monkeypatch):
+    monkeypatch.setenv("FAKE_SERVICES_DISABLED", "artifactregistry.googleapis.com")
+    rc, _out, err = _up(capsys, monkeypatch)
+    assert rc != 0 and "artifactregistry.googleapis.com is not enabled" in err and "Nothing was created" in err
+    assert not [v for v in _verbs(fake) if "create" in v or "add-iam-policy-binding" in v]
+
+
+def test_up_refuses_a_registry_of_the_runs_name_that_already_exists(fake, capsys, monkeypatch):
+    (fake / "repos").mkdir()
+    _repo_file(fake).write_text(json.dumps({"name": f"projects/{PROJECT}/locations/{REGION}/repositories/{NAME}",
+                                            "format": "DOCKER", "labels": {}}))
+    rc, _out, err = _up(capsys, monkeypatch)
+    assert rc != 0 and f"the registry {NAME} already exists" in err
+    assert not [v for v in _verbs(fake) if "instances create" in v]
+
+
+def test_up_reads_the_registry_back_and_refuses_one_that_is_not_as_made(fake, capsys, monkeypatch):
+    monkeypatch.setenv("FAKE_AR_ON_CREATE", json.dumps({"format": "MAVEN"}))
+    rc, _out, err = _up(capsys, monkeypatch)
+    assert rc != 0 and "is not as up makes it" in err and "its format is 'MAVEN'" in err
+    monkeypatch.delenv("FAKE_AR_ON_CREATE")
+
+
+def test_up_reads_the_bindings_back_and_refuses_a_lost_one(fake, capsys, monkeypatch):
+    monkeypatch.setenv("FAKE_IAM_LOST_WRITE", "roles/artifactregistry.reader")
+    rc, _out, err = _up(capsys, monkeypatch)
+    assert rc != 0 and "roles/artifactregistry.reader" in err and "is not held" in err
+
+
+def test_the_bindings_check_names_an_extra_one(fake, capsys, monkeypatch):
+    rc, _out, err = _up(capsys, monkeypatch)
+    assert rc == 0, err
+    tt = _state()["terminates_at"]
+    with gcevm.call_bound(60):
+        assert vm606.registry_bindings_off(RUN, PROJECT, ZONE, tt) == []
+    pol = fake_vm606.policy(fake, f"repo-{NAME}")
+    pol["bindings"].append({"role": "roles/artifactregistry.repoAdmin", "members": ["user:x@example.invalid"]})
+    (fake / "policies" / f"repo-{NAME}.json").write_text(json.dumps(pol))
+    with gcevm.call_bound(60):
+        off = vm606.registry_bindings_off(RUN, PROJECT, ZONE, tt)
+    assert any("repoAdmin" in x and "which up does not grant" in x for x in off)
+
+
+def test_down_deletes_the_registry_and_verifies_it_absent(fake, capsys, monkeypatch):
+    rc, _out, err = _up(capsys, monkeypatch)
+    assert rc == 0, err
+    rc, out, err = _run(capsys, "down", "--run", RUN, "--yes", "--discard-unfetched", "--skip-launcher-check")
+    assert rc == 0, err
+    assert f"registry {NAME} deleted and verified absent" in out
+    assert not _repo_file(fake).exists() and not (fake / "policies" / f"repo-{NAME}.json").exists()
+
+
+def test_down_refuses_and_names_a_registry_that_is_left_behind(fake, capsys, monkeypatch):
+    rc, _out, err = _up(capsys, monkeypatch)
+    assert rc == 0, err
+    monkeypatch.setenv("FAKE_AR_DELETE_LOST", "1")
+    rc, _out, err = _run(capsys, "down", "--run", RUN, "--yes", "--discard-unfetched", "--skip-launcher-check")
+    assert rc != 0 and f"the registry {NAME} still answers after its delete" in err
+
+
+def test_down_of_a_run_that_made_no_registry_says_so(fake, capsys, monkeypatch):
+    rc, _out, err = _up(capsys, monkeypatch, env=dict(ENV))
+    assert rc == 0, err
+    rc, out, err = _run(capsys, "down", "--run", RUN, "--yes", "--discard-unfetched", "--skip-launcher-check")
+    assert rc == 0, err
+    assert f"registry {NAME}: none" in out
+
+
+def _repo(fake, name, labels):
+    (fake / "repos").mkdir(exist_ok=True)
+    (fake / "repos" / f"{name}.json").write_text(json.dumps({
+        "name": f"projects/{PROJECT}/locations/{vm606.registry_location(vm606.DEFAULT_ZONE)}/repositories/{name}",
+        "format": "DOCKER", "labels": labels}))
+
+
+def test_reap_deletes_an_expired_registry_and_leaves_the_rest(fake, capsys):
+    now = int(time.time())
+    _repo(fake, "snowplow-bench-old", {"owner": "snowplow-bench", "run": "old", "expires-at": str(now - 60)})
+    _repo(fake, "snowplow-bench-live", {"owner": "snowplow-bench", "run": "live", "expires-at": str(now + 3600)})
+    _repo(fake, "snowplow-bench-nolabel", {"owner": "snowplow-bench", "run": "x"})
+    _repo(fake, "snowplow-bench-theirs", {"owner": "someone-else", "expires-at": str(now - 60)})
+    _repo(fake, "unrelated-repo", {"owner": "snowplow-bench", "expires-at": str(now - 60)})
+    rc, out, err = _run(capsys, "reap", "--yes")
+    assert rc == 0, err
+    left = sorted(p.stem for p in (fake / "repos").glob("*.json"))
+    assert left == ["snowplow-bench-live", "snowplow-bench-nolabel", "snowplow-bench-theirs", "unrelated-repo"]
+    assert "registry snowplow-bench-old: expired" in out and "in use until its expiry" in out
+    assert "LEFT: no readable expiry" in out and "not vm606's" in out
+
+
+def test_reap_dry_deletes_nothing(fake, capsys):
+    _repo(fake, "snowplow-bench-old", {"owner": "snowplow-bench", "run": "old", "expires-at": str(int(time.time()) - 60)})
+    rc, out, err = _run(capsys, "reap")
+    assert rc == 0, err
+    assert (fake / "repos" / "snowplow-bench-old.json").exists() and "would be deleted" in out
+
+
+def test_the_registrys_names_are_the_runs_own():
+    assert vm606.registry_name("run34") == "snowplow-bench-run34" == candidate.REPO_PREFIX + "run34"
+    assert vm606.registry_path("p", "run34", "europe-west4-a") == "europe-west4-docker.pkg.dev/p/snowplow-bench-run34"
+    assert vm606.registry_labels("run34", 15, "2026-11-29T12:00:00Z").endswith(",expires-at=1795953600")
+
+
+def test_plan_iam_says_the_registry_is_repository_level_and_the_vm_gets_podman(fake, capsys):
+    rc, out, err = _run(capsys, "plan-iam")
+    assert rc == 0, err
+    assert "REPOSITORY-level bindings only" in out and "roles/artifactregistry.writer" in out and "roles/artifactregistry.reader" in out
+    assert "no Artifact Registry role on the project" in out
+    assert "artifactregistry.repositories.create" in out
+    assert " podman" in vm606.startup_script() and '"podman": out("podman", "--version")' in vm606.startup_script()
+    # the required APIs of a release run do not include Artifact Registry (only a candidate run calls it)
+    from bench import gcp_apis
+    assert gcp_apis.CANDIDATE_API not in gcp_apis.required()["apis"]
+
+
+def test_the_startup_script_installs_what_the_build_needs_and_the_readiness_checks_it():
+    script = vm606.startup_script()
+    assert "podman iptables" in script and '"iptables": out("iptables", "--version")' in script
+    assert '"ip6tables": out("ip6tables", "--version")' in script
+    assert vm606.bootstrap_mismatch(BOOT) == []                     # a release run's readiness is unchanged
+    assert vm606.bootstrap_mismatch(BOOT, vm606.CANDIDATE_TOOLS) == [
+        "podman missing (a candidate arm's build needs it)", "iptables missing (a candidate arm's build needs it)",
+        "ip6tables missing (a candidate arm's build needs it)"]
+    assert vm606.bootstrap_mismatch(TOOLS_BOOT, vm606.CANDIDATE_TOOLS) == []
+
+
+def test_up_for_a_candidate_run_refuses_a_vm_that_bootstrapped_without_podman_or_iptables(fake, capsys, monkeypatch):
+    rc, _out, err = _up(capsys, monkeypatch, boot=BOOT)
+    assert rc != 0 and "podman missing" in err and "iptables missing" in err and "ip6tables missing" in err
+
+
+def test_up_for_a_release_run_does_not_need_them(fake, capsys, monkeypatch):
+    rc, _out, err = _up(capsys, monkeypatch, env=dict(ENV), boot=BOOT)
+    assert rc == 0, err

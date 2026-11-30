@@ -475,8 +475,49 @@ if a[:3] == ["storage", "buckets", "create"]:
     doc.update(json.loads(os.environ.get("FAKE_BUCKET_ON_CREATE") or "{}"))   # what GCS made differs
     bp.write_text(json.dumps(doc))
     sys.exit(0)
+# ── #1656: the candidate arm's Artifact Registry repositories (a directory of descriptions, labels as made) ──
+def ar_path(name):
+    return f"projects/{opt('--project')}/locations/{opt('--location')}/repositories/{name}"
+def ar_404(verb):
+    sys.stderr.write(f"ERROR: (gcloud.artifacts.repositories.{verb}) NOT_FOUND: Requested entity was not found.\n"); sys.exit(1)
+if a[:2] == ["artifacts", "repositories"] and a[2] in ("create", "describe", "delete", "list"):
+    (st / "repos").mkdir(exist_ok=True)
+    rp = st / "repos" / (a[3] + ".json") if len(a) > 3 and not a[3].startswith("-") else None
+    if a[2] == "list":
+        docs = [json.loads(x.read_text()) for x in sorted((st / "repos").glob("*.json"))]
+        print(json.dumps([d for d in docs if d["name"].startswith(f"projects/{opt('--project')}/locations/{opt('--location')}/")]))
+        sys.exit(0)
+    if a[2] == "create":
+        if os.environ.get("FAKE_AR_CREATE_FAIL") == "1":
+            sys.stderr.write("ERROR: (gcloud.artifacts.repositories.create) PERMISSION_DENIED: denied\n"); sys.exit(1)
+        if rp.exists():
+            sys.stderr.write("ERROR: (gcloud.artifacts.repositories.create) ALREADY_EXISTS: the repository exists.\n"); sys.exit(1)
+        labels = dict(x.split("=", 1) for x in (opt("--labels") or "").split(",") if x)
+        doc = {"name": ar_path(a[3]), "format": opt("--repository-format").upper(), "labels": labels,
+               "description": opt("--description")}
+        if opt("--cleanup-policies"):
+            doc["cleanupPolicies"] = json.loads(Path(opt("--cleanup-policies")).read_text())
+        doc.update(json.loads(os.environ.get("FAKE_AR_ON_CREATE") or "{}"))
+        rp.write_text(json.dumps(doc)); sys.exit(0)
+    if a[2] == "describe":
+        if not rp.exists():
+            ar_404("describe")
+        print(rp.read_text()); sys.exit(0)
+    if a[2] == "delete":
+        if not rp.exists():
+            ar_404("delete")
+        if os.environ.get("FAKE_AR_DELETE_LOST") != "1":
+            rp.unlink()
+            pp = st / "policies" / f"repo-{a[3]}.json"
+            if pp.exists():
+                pp.unlink()
+        sys.exit(0)
 # ── IAM policies ──
 iam = None
+if a[:2] == ["artifacts", "repositories"] and "iam-policy" in a[2]:
+    if not (st / "repos" / (a[3] + ".json")).exists():
+        ar_404(a[2])
+    iam = (a[2], "repo-" + a[3])
 if a[:3] == ["storage", "buckets", "get-iam-policy"] or (a[:2] == ["storage", "buckets"] and "iam-policy" in a[2]):
     if not (st / "buckets" / (a[3][len("gs://"):] + ".json")).exists():
         bucket_404(a[3])

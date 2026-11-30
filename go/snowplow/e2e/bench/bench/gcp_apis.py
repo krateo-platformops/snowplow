@@ -64,7 +64,11 @@ GCLOUD_API: dict[str, str | None] = {
     "services": "serviceusage.googleapis.com",
     "auth": None,
     "version": None,
+    # #1656: an OPTIONAL API: only a candidate run calls it (bench.vm606 makes and deletes the run's private registry), so the
+    # run's APIs do not require it; vm606's registry preflight checks it (CANDIDATE_API) for a run that declares a candidate
+    "artifacts": None,
 }
+CANDIDATE_API = "artifactregistry.googleapis.com"
 #: a gcloud flag or a VM setting (as the code writes it, quoted) -> the API it makes gcloud call: an SSH / scp
 #: through an IAP tunnel, and OS Login's key import on an instance with enable-oslogin
 FLAG_API = {"--tunnel-through-iap": "iap.googleapis.com", "enable-oslogin": "oslogin.googleapis.com"}

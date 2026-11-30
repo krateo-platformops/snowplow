@@ -2124,6 +2124,8 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("--replica", default=None, help="a customer_latency_replica/1 file")
     pr.add_argument("--expect-a", default=None, help="A's EXPECTED_IMAGE_DIGEST")
     pr.add_argument("--expect-b", default=None, help="B's EXPECTED_IMAGE_DIGEST")
+    pr.add_argument("--record", default=None,
+                    help="#1656: the launch's record (pair.json / single.json): names a CANDIDATE arm's PRs and commit")
     pr.add_argument("--launch", default=None,
                     help="this pair's launch id (run606_pair.sh's PAIR_RUN_ID): an in-run replica is "
                          "'measured in this launch' only when it recorded the same id")
@@ -2220,6 +2222,9 @@ def main(argv: list[str] | None = None) -> int:
                             "lines": [f"INFO {section}: report failed: {type(e).__name__}: {e}"]}
     # what the arms differ in: the image, the declared snowplow env (verified from each pod), both or neither
     out["arms"] = arms_pair(va, vb, (f"{a.a_label} (baseline)", f"{a.b_label} (candidate)"), a.not_comparable)
+    if a.record:
+        from bench import candidate
+        out["candidate_arms"] = candidate.pair_report(a.record, (a.a_label, a.b_label))
     # ... and, AFTER the measure, whether a key no arm declared reads the same on both (the owner's ruling,
     # 2026-11-16: no arm waits for another before its load): one that differs makes the pair INVALID, named
     # #1494 (1): the comparison fails CLOSED: one that raised (arms_pair caught it, report-only) is INVALID too,

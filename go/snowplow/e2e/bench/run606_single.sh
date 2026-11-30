@@ -57,11 +57,14 @@ L="${LABELS[0]}"
 # test hook, never a launch's
 [[ -z "${BENCH_606_REHEARSAL:-}" ]] || refuse "BENCH_606_REHEARSAL is set (${BENCH_606_REHEARSAL}): a launch never carries it (this one measures its arm in full): unset it"
 for v in RUN_NAME SNOWPLOW_TAG EXPECTED_IMAGE_DIGEST; do
+  [[ "$v" == EXPECTED_IMAGE_DIGEST ]] && is_candidate "$L" && continue   # #1656: a candidate's digest is the build's
   w="${v}_$L"; [[ -n "${!w:-}" ]] || refuse "$w is required (the run's)"
 done
-for v in RUN_NAME SNOWPLOW_TAG EXPECTED_IMAGE_DIGEST BENCH_606_GO BENCH_1004_GO OUT FRONTEND_TAG EXPECTED_FRONTEND_DIGEST SNOWPLOW_ENV; do
+for v in RUN_NAME SNOWPLOW_TAG EXPECTED_IMAGE_DIGEST BENCH_606_GO BENCH_1004_GO OUT FRONTEND_TAG EXPECTED_FRONTEND_DIGEST SNOWPLOW_ENV SNOWPLOW_IMAGE_REGISTRY SNOWPLOW_IMAGE_REPOSITORY CANDIDATE_PRS CANDIDATE_COMMIT CANDIDATE_RECORD; do
   [[ -z "${!v:-}" ]] || refuse "$v is per run (set ${v}_$L): unset it"
 done
+# #1656: a candidate arm's declaration, whole and consistent (bench/candidate.py; its live facts are the kit's conditions')
+candidate_check "$L" || refuse "${CANDIDATE_MSG#refusing: }"
 ft="FRONTEND_TAG_$L" fd="EXPECTED_FRONTEND_DIGEST_$L"
 if [[ -n "${!ft:-}" && -z "${!fd:-}" ]] || [[ -z "${!ft:-}" && -n "${!fd:-}" ]]; then
   refuse "$ft and $fd are set together or not at all (run $L)"
@@ -113,6 +116,9 @@ publish_single() {
 }
 
 tg="SNOWPLOW_TAG_$L"
+# #1656: a candidate arm's image is BUILT now, on this VM, before any cluster exists; a dry pass builds nothing
+candidate_build "$L" "$SINGLE_OUT" || refuse "${CANDIDATE_MSG#refusing: }: nothing was created"
+candidate_check "$L" || refuse "${CANDIDATE_MSG#refusing: }: nothing was created"
 log "run: ${L}=${!nm} (${!tg}${!se:+, snowplow env ${!se}}${!ft:+, frontend ${!ft} ${!fd}}); one arm, no pair; bench ${BENCH_SHA}, ${BASH} ${BASH_VERSION}"
 runenv "$L"
 rm -f "$SINGLE_OUT/dry-$L/footprint.json"   # #1171: only THIS dry pass's derivation counts
@@ -154,6 +160,7 @@ if ft != "-":                         # run 26: the run overrode its frontend (F
     run["frontend_tag"], run["frontend_digest"] = ft, fd
 json.dump({"kind": "single", "bench_sha": sha, "started": time.time(), "run": run}, open(out, "w"), indent=1)' \
   "$SINGLE_OUT/single.json" "$BENCH_SHA" "$L" "${!nm}" "${!tg}" "${!dg}" "${!out}" "${!ft:--}" "${!fd:--}"
+candidate_check "$L" "$SINGLE_OUT/single.json" --single || refuse "${CANDIDATE_MSG#refusing: }: nothing was created"
 # #1194: a launch that cannot publish its own record spends nothing
 if ! msg="$(publish_single started 2>&1)"; then
   refuse "the launch's evidence could not be published: ${msg}: nothing was created"

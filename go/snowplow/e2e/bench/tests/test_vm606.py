@@ -81,7 +81,7 @@ def fake(tmp_path, monkeypatch, run_trees):
     # about the VM, so the check is recorded here and tests/test_1395_private_render.py runs the real one
     CHART_CHECKS.clear()
 
-    def chart_check(env, labels, helm="helm"):
+    def chart_check(env, labels, helm="helm", registry=""):
         CHART_CHECKS.append((env["INSTALLER_VERSION"], list(labels)))
         return [f"chart check (recorded): installer {env['INSTALLER_VERSION']}"]
     monkeypatch.setattr(vm606, "chart_check", chart_check)
@@ -991,7 +991,8 @@ def test_up_reads_the_vms_footprint_against_the_region_it_sits_in(fake, capsys, 
                      rf"IAP-only SSH rules \({VM}-deny-ssh, {VM}-iap-ssh\)$", out, re.M), out
     lists = [c for c in fake_vm606.calls(fake) if c["argv"][2:3] == ["list"]]
     # the quota pre-check's lists, and #1383 gap 6's reap of the project's expired SSH rules before them
-    assert {c["argv"][1] for c in lists} == {"firewall-rules", "instances", "forwarding-rules", "addresses"}
+    # #1656: and the reap of earlier runs' expired registries (its list is the region's repositories)
+    assert {c["argv"][1] for c in lists} == {"firewall-rules", "instances", "forwarding-rules", "addresses", "repositories"}
     assert all(c["partial_error"] == "false" for c in lists)
     monkeypatch.setenv("FAKE_LIMIT_E2_CPUS", "4")
     rc, _out, err = _run(capsys, "up", "--env-file", _up_env(), "--run", RUN, "--ttl-hours", "15", "--yes", "--poll-s", "0",

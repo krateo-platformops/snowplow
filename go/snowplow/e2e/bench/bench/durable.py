@@ -285,7 +285,7 @@ def rejudge(bucket: str, launch: str, dest: str, *, say=print) -> int:
     except (OSError, ValueError, KeyError) as e:
         say(f"the launch's record pair.json is not readable ({type(e).__name__}): nothing to re-judge")
         return 2
-    env = dict(os.environ, PAIR_OUT=str(Path(dest, "pair")), PAIR_RUN_ID=launch, STATS_LABELS=" ".join(runs),
+    env = dict(os.environ, PAIR_OUT=str(Path(dest, "pair")), PAIR_RECORD=str(Path(dest, PLAN, "pair.json")), PAIR_RUN_ID=launch, STATS_LABELS=" ".join(runs),
                PAIRS=" ".join(f"{p['baseline']}:{p['candidate']}" for p in pairs),
                REPLICA_PAIR=(f"{pj['replica_pair']['first']}:{pj['replica_pair']['second']}"
                              if pj.get("replica_pair") else ""))
