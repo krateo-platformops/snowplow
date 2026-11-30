@@ -828,3 +828,163 @@ def test_two_candidate_arms_of_one_commit_compare_nothing(pairbed, va):  # noqa:
                    CANDIDATE_COMMIT_B=other, CANDIDATE_RECORD_B=rec)
     p = _launch(repo, e, BENCH_606_DRY_RUN="1")
     assert p.returncode == 2 and "nothing to compare" in p.stderr, p.stderr[-800:]
+
+
+# ─── the reviewers' verdicts are markdown ───────────────────────────────────
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def _real(name):
+    d = json.loads((FIXTURES / name).read_text())
+    return d["body"], d["author_association"]
+
+
+def test_the_two_old_free_form_reviewer_comments_are_not_canonical_and_refuse():
+    for name, sha in (("verdict_1654_7266528263.json", "225de821bce3e637ff372a84a38c9db8cbc26398"),
+                      ("verdict_1648_7266599804.json", "b856a3c00e071bc835eff16a9edac9d5cafc364d")):
+        body, assoc = _real(name)
+        c = {"body": body, "author_association": assoc}
+        # never a pass: the 1654 comment's first line has trailing words (no verdict); the 1648 comment's first line is a valid
+        # BLOCKED, and its `**code: PASS.**` line has no SHA of its own, so there is no code pass
+        assert [v for v, _, _ in candidate.reviewer_verdicts([c], sha)] in ([], ["withdrawn"])
+        assert "pass" not in [v for v, _, _ in candidate.reviewer_verdicts([c], sha)]
+        assert candidate.verdict_shas([c]) in (set(), {sha}) and (name.startswith("verdict_1654") == (not candidate.verdict_shas([c])))
+
+
+def test_the_canonical_fixtures_are_read():
+    body, assoc = _real("canonical_pass_1654.json")
+    sha = "225de821bce3e637ff372a84a38c9db8cbc26398"
+    c = {"body": body, "author_association": assoc}
+    assert [(v, f) for v, f, _ in candidate.reviewer_verdicts([c], sha)] == [("pass", "PASS at")]
+    assert candidate.reviewer_verdicts([c], "b856a3c00e071bc835eff16a9edac9d5cafc364d") == []
+    body, assoc = _real("canonical_blocked_code_pass_1648.json")
+    sha = "b856a3c00e071bc835eff16a9edac9d5cafc364d"
+    c = {"body": body, "author_association": assoc}
+    assert [(v, f) for v, f, _ in candidate.reviewer_verdicts([c], sha)] == [("pass", "code: PASS")]
+    assert candidate.reviewer_verdicts([c], "225de821bce3e637ff372a84a38c9db8cbc26398") == []
+    assert candidate.verdict_shas([c]) == {sha}
+
+
+def test_a_markdown_verdict_passes_through_verify(repo):
+    sha = repo["pr1"]
+    for body in (f"**PASS at {sha}**\n\n(comment review) body", f"\n\n**PASS at {sha}**", f"PASS at {sha}   \nbody"):
+        gh = FakeGithub(repo, {1648: sha})
+        gh.comments[1648] = [gh.review(1648, sha, body=body)]
+        res = run_verify(repo, gh, [1648], merged(repo, "pr1"))
+        assert res["ok"], (body, failed(res))
+        assert res["candidate"]["pull_requests"][0]["pass"]["form"] == "PASS at"
+
+
+def test_a_blocked_comment_with_a_markdown_code_pass_line_is_a_code_pass(repo):
+    sha = repo["pr1"]
+    for tail in (f"**code: PASS at {sha}**", f"code: PASS at {sha}"):
+        gh = FakeGithub(repo, {1648: sha})
+        gh.comments[1648] = [gh.review(1648, sha, body=f"**BLOCKED at {sha}**\n\ntext\n{tail}\nmore")]
+        res = run_verify(repo, gh, [1648], merged(repo, "pr1"))
+        assert res["ok"], (tail, failed(res))
+        assert res["candidate"]["pull_requests"][0]["pass"]["form"] == "code: PASS"
+
+
+def test_markdown_does_not_weaken_the_verdict_rules(repo):
+    sha, other = repo["pr1"], repo["pr2"]
+    refused = (
+        f"**PASS at {sha[:12]}**",                                  # a short SHA
+        f"**PASS at {other}**",                                     # a PASS for another SHA
+        f"**BLOCKED at {sha}**\ncode: PASS at {other}",             # a code pass for another SHA
+        f"**BLOCKED at {other}**\n**code: PASS.**",                 # its own first-line SHA is another one
+        f"**BLOCKED at {sha[:12]}**\n**code: PASS.**",              # a short first-line SHA gives a code pass no SHA
+        f"**BLOCKED at {sha}**\nbut a line says code: PASSED?",     # not a code: PASS line
+        f"I think **PASS at {sha}**",                               # not at the start
+        f"thanks\n\n> PASS at {sha}\n\nquoted above",               # a quoted PASS later in the comment
+        f"**FAIL at {sha}**",
+        f"code: PASS\n**PASS at {other}**",                         # a bare code: PASS, first line is not a verdict at this sha
+        f"**PASS at {sha}** (comment review)",                     # trailing words after a wrapper
+        f"**BLOCKED at {sha}**\n**code: PASS** but tests fail",
+        f"**BLOCKED at {sha}**\n**code: PASS.**",                   # no SHA on the code line, no borrowing
+        f"**BLOCKED at {sha}**\ncode: PASS",
+        f"__PASS at {sha}__", f"`PASS at {sha}`", f"*PASS at {sha}*",   # only ** wraps
+        f"**BLOCKED at {sha}**\n`code: PASS at {sha}`",
+        f"**BLOCKED at {sha}**\ncode: PASS at {sha}.",
+        # the reviewer's reproductions of #1663
+        f"> PASS at {sha}",                                         # a quoted verdict
+        f"> **PASS at {sha}**",
+        f"**BLOCKED at {sha}**\n> code: PASS",                      # a quoted code: PASS
+        f"**BLOCKED at {sha}**\n> **code: PASS.**",
+        f"**BLOCKED at {sha}**\ncode: PASS not",                    # trailing words on a bare code: PASS line
+        f"**BLOCKED at {sha}**\ncode: PASS but tests fail",
+        f"**BLOCKED at {sha}**\ncode: PASS is wrong",
+        f"**BLOCKED at {sha}**\ncode: pass",                        # case-sensitive
+        f"**BLOCKED at {sha}**\nCode: PASS",
+        f"pass at {sha}", f"Pass at {sha}",
+        f"PASS at {sha} but not really",                            # a bare verdict is the whole line
+        f"PASS at {sha[:20]}_{sha[21:]}", f"PASS at {sha[:20]}*{sha[21:]}",   # nothing stripped inside the sha
+        f"**PASS at {sha[:20]}**{sha[20:]}",
+        f"**PASS at {sha}",                                         # an unbalanced wrapper
+        f"**PASS at {sha}*",
+        f"- **PASS at {sha}**", f"1. PASS at {sha}",                 # a list marker is not a wrapper
+        f" PASS at {sha}",
+    )
+    for body in refused:
+        gh = FakeGithub(repo, {1648: sha})
+        gh.comments[1648] = [gh.review(1648, sha, body=body)]
+        assert not run_verify(repo, gh, [1648], merged(repo, "pr1"))["ok"], body
+    gh = FakeGithub(repo, {1648: sha})
+    gh.comments[1648] = [gh.review(1648, sha, body=f"**PASS at {sha}**", assoc="NONE")]       # a non-member's markdown PASS
+    assert not run_verify(repo, gh, [1648], merged(repo, "pr1"))["ok"]
+
+
+def test_the_latest_markdown_verdict_wins(repo):
+    sha = repo["pr1"]
+    c1 = merged(repo, "pr1")
+    gh = FakeGithub(repo, {1648: sha})
+    gh.comments[1648] = [gh.review(1648, sha, body=f"**PASS at {sha}**"), gh.review(1648, sha, body=f"**BLOCKED at {sha}**\nno")]
+    assert any("WITHDRAWN" in x for x in failed(run_verify(repo, gh, [1648], c1)))
+    gh.comments[1648].append(gh.review(1648, sha, body=f"**PASS at {sha}**\nfixed"))
+    assert run_verify(repo, gh, [1648], c1)["ok"]
+
+
+def test_a_later_blocked_withdraws_an_older_pass_and_a_code_pass_survives_it(repo):
+    sha = repo["pr1"]
+    c1 = merged(repo, "pr1")
+    gh = FakeGithub(repo, {1648: sha})
+    gh.comments[1648] = [gh.review(1648, sha, body=f"**PASS at {sha}**"),
+                         gh.review(1648, sha, body=f"**BLOCKED at {sha}**\n\nthe doc is wrong, code: PASS at {sha} but docs not")]
+    assert any("WITHDRAWN" in x for x in failed(run_verify(repo, gh, [1648], c1)))
+    gh.comments[1648][1] = gh.review(1648, sha, body=f"**BLOCKED at {sha}**\n\n**code: PASS at {sha}**\nthe doc is wrong")
+    res = run_verify(repo, gh, [1648], c1)
+    assert res["ok"] and res["candidate"]["pull_requests"][0]["pass"]["form"] == "code: PASS"
+
+
+def test_ordering_is_comment_creation_order_never_updated_at(repo):
+    """Comments are read in the order GitHub lists them (creation); an EDIT of an older comment (a later `updated_at`) does not
+    move it after a newer one, so an old PASS edited after a newer BLOCKED is still the older verdict."""
+    sha = repo["pr1"]
+    old_pass = FakeGithub.review(1648, sha, body=f"**PASS at {sha}**")
+    new_blocked = FakeGithub.review(1648, sha, body=f"**BLOCKED at {sha}**\nno")
+    old_pass["created_at"], old_pass["updated_at"] = "2026-11-30T10:00:00Z", "2026-11-30T12:00:00Z"
+    new_blocked["created_at"] = new_blocked["updated_at"] = "2026-11-30T11:00:00Z"
+    vs = candidate.reviewer_verdicts([old_pass, new_blocked], sha)
+    assert [v for v, _, _ in vs] == ["pass", "withdrawn"] and vs[-1][0] == "withdrawn"
+
+
+def test_only_a_newline_splits_a_line_and_only_space_tab_cr_trail_it(repo):
+    """GitHub renders only \\n (and \\r\\n) as a line break: U+2028, U+2029, U+0085, VT and FF stay inside the line, so a quoted
+    line cannot smuggle a verdict or a code pass; a trailing NBSP (or other Unicode space) is trailing text, not whitespace."""
+    sha = repo["pr1"]
+    for sep in ("\u2028", "\u2029", "\u0085", "\x0b", "\x0c"):
+        for body in (f"> x{sep}code: PASS at {sha}\nBLOCKED at {sha}",              # the reviewer's smuggle (code pass)
+                     f"**BLOCKED at {sha}**\n> x{sep}code: PASS at {sha}",
+                     f"> x{sep}**PASS at {sha}**",                                   # a quoted line smuggling a first line
+                     f"{sep}PASS at {sha}", f"PASS at {sha}{sep}"):
+            c = {"body": body, "author_association": "MEMBER"}
+            assert not any(v == "pass" for v, _, _ in candidate.reviewer_verdicts([c], sha)), (sep, body)
+    for body in (f"PASS at {sha}\u00a0", f"**PASS at {sha}**\u00a0", f"**BLOCKED at {sha}**\ncode: PASS at {sha}\u00a0",
+                 f"\u00a0\nPASS at {sha}"):
+        c = {"body": body, "author_association": "MEMBER"}
+        assert not any(v == "pass" for v, _, _ in candidate.reviewer_verdicts([c], sha)), body
+    # CRLF bodies (GitHub stores what the browser posts) are read as ordinary lines
+    c = {"body": f"**BLOCKED at {sha}**\r\n\r\n**code: PASS at {sha}**\r\ntext", "author_association": "MEMBER"}
+    assert [f for _, f, _ in candidate.reviewer_verdicts([c], sha)] == ["code: PASS"]
+    c = {"body": f"\r\nPASS at {sha}  \r\n", "author_association": "MEMBER"}
+    assert [f for _, f, _ in candidate.reviewer_verdicts([c], sha)] == ["PASS at"]

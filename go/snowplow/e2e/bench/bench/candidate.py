@@ -17,9 +17,12 @@ THREE steps, never one, and ONE path from the first to the second (build takes o
                C1 each named PR is OPEN, its head is in THIS repo (never a fork), its base is main, and its head carries no
                   main commit beyond the baseline (it leaves main at the baseline or older (it carries no main commit the baseline lacks))
                C2 its live head SHA is passed by the LATEST reviewer verdict comment at that SHA (an OWNER / MEMBER /
-                  COLLABORATOR comment): `PASS at <sha>` passes; `code: PASS [at] <sha>` is a code pass; a later `BLOCKED at
-                  <sha>` / `FAIL at <sha>` without a `code: PASS` line withdraws an earlier pass. The form each PR passed with
-                  is recorded
+                  COLLABORATOR comment, in COMMENT-CREATION order: an edit never moves a comment, `updated_at` is not read).
+                  The contract (exact, case-sensitive, full 40-hex SHA; each line is the token and nothing else, optionally
+                  wrapped in one balanced `**...**`): line 1 `PASS at <sha>` passes; line 1 `BLOCKED at <sha>` / `FAIL at
+                  <sha>` withdraws an earlier pass unless the comment also has a separate line `code: PASS at <sha>` (a code
+                  pass, for a PR held open only for the paired run; self-contained, no first-line fallback). Everything else
+                  is free prose, never parsed. The form each PR passed with is recorded
                C3 the candidate commit is ALWAYS a merge commit whose parents are the BASELINE commit (first, equal to it, not
                   merely an ancestor of main) and EXACTLY the PASS heads, whose tree equals the clean merge of them: the pair
                   differs by exactly the named PRs, and the candidate has no code of its own. (One rule for one or many PRs:
@@ -96,8 +99,44 @@ SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 #: whose PASS counts: the repository's own people, never an arbitrary commenter
 REVIEWER_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
-_VERDICT_AT = re.compile(r"\A\s*(PASS|BLOCKED|FAIL) at ([0-9a-f]{40})\b")
-_CODE_PASS = re.compile(r"^[ \t]*code:[ \t]*PASS(?:[ \t]+at)?[ \t]+([0-9a-f]{40})[ \t]*$", re.M)
+#: THE verdict contract (reviewers post exactly this; CANDIDATE_ARM.md states it), exact and case-sensitive:
+#:   line 1 (the comment's first non-empty line)  `PASS at <40-hex>` | `BLOCKED at <40-hex>` | `FAIL at <40-hex>`
+#:   code-pass line (any line)                    `code: PASS at <40-hex>`   (self-contained: its own full SHA, no fallback)
+#: Each line is the token and NOTHING else, optionally wrapped in ONE balanced `**...**` that encloses the whole line. Quote
+#: and list markers, leading whitespace, trailing words, other emphasis and any text inside the token make it no verdict at
+#: all. Everything else in a comment is free prose and is never parsed.
+_VERDICT_AT = re.compile(r"(?P<v>PASS|BLOCKED|FAIL) at (?P<sha>[0-9a-f]{40})")
+_CODE_PASS = re.compile(r"code: PASS at (?P<sha>[0-9a-f]{40})")
+
+
+def _lines(body: str) -> list[str]:
+    """The body's lines as GitHub renders them: `\\r\\n` is one break, and ONLY `\\n` splits (str.splitlines also splits on U+2028,
+    U+2029, U+0085, VT, FF, which GitHub does not render as breaks, so a quoted line could smuggle a verdict past the parser)."""
+    return body.replace("\r\n", "\n").split("\n")
+
+
+def _line_match(rx, line: str):
+    """`rx` against the whole line (trailing whitespace aside), or against what ONE `**...**` pair around the whole line encloses."""
+    line = line.rstrip(" \t\r")
+    if len(line) > 4 and line.startswith("**") and line.endswith("**"):
+        line = line[2:-2]
+    return rx.fullmatch(line)
+
+
+def _first_verdict(body: str):
+    """(verdict, sha) of the comment's FIRST non-empty line when it is a verdict line, else None."""
+    for line in _lines(body):
+        if line.strip(" \t\r"):
+            m = _line_match(_VERDICT_AT, line)
+            return (m.group("v"), m.group("sha")) if m else None
+    return None
+
+
+def _code_pass_shas(body: str) -> set[str]:
+    """SHAs the comment's `code: PASS at <sha>` lines name."""
+    return {m.group("sha") for line in _lines(body) if (m := _line_match(_CODE_PASS, line))}
+
+
 ACCEPT = ", ".join(("application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json",
                     "application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json"))
 
@@ -292,9 +331,9 @@ def reviewer_verdicts(comments: list[dict], sha: str) -> list[tuple[str, str, di
         if (c.get("author_association") or "") not in REVIEWER_ASSOCIATIONS:
             continue
         body = c.get("body") or ""
-        m = _VERDICT_AT.match(body)
-        head = m.group(1) if m and m.group(2) == sha else None
-        code = sha in _CODE_PASS.findall(body)
+        fv = _first_verdict(body)
+        head = fv[0] if fv and fv[1] == sha else None
+        code = sha in _code_pass_shas(body)
         if head == "PASS":
             out.append(("pass", "PASS at", c))
         elif code:
@@ -310,8 +349,8 @@ def verdict_shas(comments: list[dict]) -> set[str]:
     for c in comments:
         if (c.get("author_association") or "") in REVIEWER_ASSOCIATIONS:
             body = c.get("body") or ""
-            m = _VERDICT_AT.match(body)
-            shas |= ({m.group(2)} if m else set()) | set(_CODE_PASS.findall(body))
+            fv = _first_verdict(body)
+            shas |= ({fv[1]} if fv else set()) | _code_pass_shas(body)
     return shas
 
 

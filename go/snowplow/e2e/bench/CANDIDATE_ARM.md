@@ -32,9 +32,17 @@ are byte-identical to before.
       branch's unreviewed commits: refused, single or combined), and its head carries no main commit the baseline lacks (it leaves
       main at the baseline or older);
    2. each PR's live head SHA is passed by the **latest** reviewer verdict comment at that SHA (an OWNER / MEMBER / COLLABORATOR
-      comment): `PASS at <sha>` passes; `code: PASS [at] <sha>` is a code pass (accepted for any PR; the form each PR passed with is
-      recorded in `candidate.json`, the pair record and the verdict); a later `BLOCKED at <sha>` or `FAIL at <sha>` without a
-      `code: PASS` line withdraws an earlier pass, a later PASS restores it, in either order;
+      comment, read in comment-creation order; an edit never moves a comment, `updated_at` is not read). The form each PR passed
+      with is recorded in `candidate.json`, the pair record and the verdict; a later `BLOCKED` or `FAIL` without a code pass
+      withdraws an earlier pass, a later PASS restores it, in either order. **The verdict format reviewers must post** (exact,
+      case-sensitive, the full 40-hex SHA; anything else in the comment is free prose and is never parsed):
+      - **line 1** (the comment's first non-empty line) is exactly one of `PASS at <40-hex>`, `BLOCKED at <40-hex>` or
+        `FAIL at <40-hex>`, optionally wrapped in one balanced `**...**`, and nothing else on the line;
+      - **code pass**, for a PR held open only for the paired run: a separate line, exactly `code: PASS at <40-hex>`, optionally
+        `**...**`-wrapped, and nothing else on the line. It names its own SHA (it is self-contained; the first line's SHA is not
+        borrowed). A `BLOCKED` / `FAIL` comment carrying it counts as a code pass;
+      - a quoted (`>`) or list-marked line, an indented line, trailing words on the line, a short SHA or other emphasis is not a
+        verdict;
    3. the candidate commit is **always** a merge commit whose first parent is **equal to the baseline commit** (the peeled commit of
       the baseline arm's `SNOWPLOW_TAG`, not merely an ancestor of main) and whose other parents are exactly the PASS heads, with a
       tree equal to the clean merge of them (`git merge-tree`). So the pair differs by exactly the named PRs and the candidate has
