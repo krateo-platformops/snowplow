@@ -259,7 +259,6 @@ func i187Watcher(t *testing.T, registerSelfGVR bool) *cache.ResourceWatcher {
 			RoleRef:    rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "i187-reader"},
 		})
 
-
 	// #1233 — the store admits no write until the RBAC snapshot is complete, and
 	// this watcher's RBAC informers publish a partial one first. Clear what an
 	// earlier test left, so the wait below reads this watcher's snapshot.
