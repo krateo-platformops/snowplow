@@ -294,3 +294,81 @@ def test_the_no_project_calls_are_the_two_listed():
         assert gke.quota_project_of(["gcloud", *words]) is None
     assert candidate  # (candidate.py's `gcloud auth print-access-token` runs on the VM as the orchestrator SA: not a user login)
     assert vm606
+
+
+# ─── fail closed: a gcloud call that names no project raises (never the shared SDK client project, silently) ──────────────
+
+@pytest.mark.parametrize("argv", [
+    ["gcloud", "compute", "instances", "list"],
+    ["gcloud", "services", "list", "--enabled"],
+    ["gcloud", "storage", "cp", "x", "gs://some-custom-bucket/y"],              # a custom bucket names no project
+    ["gcloud", "projects", "list"],
+    ["gcloud", "compute", "instances", "list", "--project", "NOT_A_PROJECT"],
+    ["gcloud", "compute", "ssh", "vm", "--", "--project", PROJECT],            # after `--` is the remote command's
+])
+def test_a_gcloud_call_that_names_no_project_raises(argv):
+    with pytest.raises(gke.NoQuotaProject) as e:
+        gke.gcloud_env(argv, None)
+    assert "names no project" in str(e.value) and "gcloud " + " ".join(argv[1:3]) in str(e.value)
+
+
+@pytest.mark.parametrize("argv", [["gcloud", "auth", "print-access-token"], ["gcloud", "version"], ["gcloud", "version", "--format", "json"]])
+def test_the_two_listed_calls_may_name_none(argv):
+    assert gke.gcloud_env(argv, None) is None
+
+
+def test_every_executor_raises_for_an_unnamed_project_before_spawning(monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("spawned")
+    for mod in (gke, gcevm, gcp_apis):
+        monkeypatch.setattr(mod.subprocess, "run", boom)
+        monkeypatch.setattr(mod.subprocess, "Popen", boom)
+    with pytest.raises(gke.NoQuotaProject):
+        gke.execute(["gcloud", "compute", "instances", "list"], dry_run=False, log=lambda _m: None)
+    with pytest.raises(gke.NoQuotaProject):
+        gcevm.gcloud(["compute", "instances", "list"], timeout=5, quiet=True)
+    with pytest.raises(gke.NoQuotaProject):
+        gcp_apis._gcloud_read(["gcloud", "services", "list", "--enabled"])
+    with pytest.raises(gke.NoQuotaProject):
+        gcevm.stream(["compute", "ssh", "vm", "--command", "true"], what="t", nbytes=1, bound_s=5, stall_s=5)
+
+
+def test_a_custom_bucket_call_passes_its_project_explicitly(monkeypatch):
+    seen = []
+    monkeypatch.setattr(gke.subprocess, "run", _fake_run(seen))
+    ok_argv = ["gcloud", "storage", "cp", "x", "gs://a-custom-bucket/y"]
+    with pytest.raises(gke.NoQuotaProject):
+        durable._gcloud(ok_argv)                                           # no project: refused
+    durable._gcloud(ok_argv, project=PROJECT)
+    assert seen[-1][VAR] == PROJECT
+
+
+def test_the_durable_flag_goes_after_the_command_words(monkeypatch):
+    got = []
+    monkeypatch.setattr(gke, "execute", lambda argv, **kw: (got.append(argv), (0, "")) [1])
+    durable._gcloud(["gcloud", "storage", "cp", "x", "gs://a-custom-bucket/y"], project=PROJECT)
+    assert got[-1] == ["gcloud", "storage", "cp", "--project", PROJECT, "x", "gs://a-custom-bucket/y"]   # the object URL stays last
+
+
+def test_the_evidence_bucket_needs_no_explicit_project(monkeypatch):
+    seen = []
+    monkeypatch.setattr(gke.subprocess, "run", _fake_run(seen))
+    durable._gcloud(["gcloud", "storage", "objects", "list", f"gs://{durable.bucket_name(PROJECT)}/runs/x/**"])
+    assert seen[-1][VAR] == PROJECT
+
+
+@pytest.mark.parametrize("builder, args", [
+    ("project_quotas_command", (PROJECT,)),
+    ("region_list_command", ("instances", PROJECT)),
+    ("all_clusters_command", (PROJECT,)),
+])
+def test_mutant_a_real_builder_that_drops_its_project_makes_the_executor_refuse(monkeypatch, builder, args):
+    real = getattr(gke, builder)
+    full = real(*args)
+    assert gke.quota_project_of(full) == PROJECT
+    cut = full.index("--project")
+    assert gke.quota_project_of(full[:cut] + full[cut + 2:]) is None
+    monkeypatch.setattr(gke, builder, lambda *a, **k: (lambda v: v[:v.index("--project")] + v[v.index("--project") + 2:])(real(*a, **k)))
+    monkeypatch.setattr(gke.subprocess, "run", _fake_run([]))
+    with pytest.raises(gke.NoQuotaProject):
+        gke.execute(getattr(gke, builder)(*args), dry_run=False, log=lambda _m: None)

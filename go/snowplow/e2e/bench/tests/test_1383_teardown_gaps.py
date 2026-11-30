@@ -131,8 +131,8 @@ def test_the_list_env_has_one_definition():
     (gke.region_list_command("instances", PROJECT, REGION), True),
     (["compute", "firewall-rules", "list", "--project", PROJECT], True),
     (["compute", "operations", "list", "--regions", REGION], True),
-    (["gcloud", "compute", "instances", "describe", "vm", "--zone", ZONE], False),
-    (["compute", "ssh", "vm", "--zone", ZONE, "--", "ls list"], False),
+    (["gcloud", "compute", "instances", "describe", "vm", "--zone", ZONE, "--project", PROJECT], False),
+    (["compute", "ssh", "vm", "--zone", ZONE, "--project", PROJECT, "--", "ls list"], False),
     (gke.all_clusters_command(PROJECT), False),     # a container list: its own fail-closed read (gap 5)
 ])
 def test_the_executors_know_a_compute_list(argv, listing):
@@ -142,7 +142,7 @@ def test_the_executors_know_a_compute_list(argv, listing):
 
 
 def test_the_property_wins_over_a_callers_own_value():
-    env = gke.gcloud_env(["gcloud", "compute", "disks", "list"], {PARTIAL: "true"})
+    env = gke.gcloud_env(["gcloud", "compute", "disks", "list", "--project", PROJECT], {PARTIAL: "true"})
     assert env[PARTIAL] == "false"
 
 
