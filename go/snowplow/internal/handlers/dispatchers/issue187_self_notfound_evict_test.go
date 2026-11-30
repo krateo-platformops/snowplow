@@ -67,6 +67,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/rest"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 const (
@@ -77,6 +78,23 @@ const (
 	i187NS       = "krateo-system"
 	i187Name     = "alerts-new-cta"
 )
+
+// blockInformerListForTest keeps the informer of resource from ever syncing: its
+// LIST blocks until the test ends. Registered but unsynced, the GVR is not
+// servable, so objects.Get reaches the test's apiserver, as it does in
+// production for a type whose informer has not synced. A SYNCED informer that
+// misses answers the absence itself (#1668), which no arm whose subject is an
+// apiserver answer or an impersonated dial can use. A fixture whose world has
+// the object on the apiserver only is not a synced informer's world.
+func blockInformerListForTest(t *testing.T, dyn *dynamicfake.FakeDynamicClient, resource string) {
+	t.Helper()
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	dyn.PrependReactor("list", resource, func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+		<-release
+		return true, nil, errors.New("informer LIST released at test cleanup")
+	})
+}
 
 func i187GVR() schema.GroupVersionResource {
 	return schema.GroupVersionResource{Group: i187Group, Version: i187Version, Resource: i187Resource}
@@ -209,9 +227,11 @@ func i187StatusReason(code int) metav1.StatusReason {
 //	        portal release does). The apiserver then 404s EVERY object of the
 //	        GVR, and evicting on that would empty L1 of the whole type.
 //
-// Registering the informer does not make the arms vacuous: the fake client
-// holds no flexes, so objects.Get's informer branch MISSES and falls through
-// to the httptest apiserver exactly as production does on a real miss.
+// The informer is registered but NEVER SYNCED (its LIST blocks until cleanup), so
+// it is not servable and objects.Get falls through to the httptest apiserver, as
+// production does for a type whose informer has not synced. A SYNCED informer
+// that misses answers the absence itself (#1668), which would never reach the
+// apiserver whose answers these arms classify.
 func i187Watcher(t *testing.T, registerSelfGVR bool) *cache.ResourceWatcher {
 	t.Helper()
 
@@ -239,6 +259,7 @@ func i187Watcher(t *testing.T, registerSelfGVR bool) *cache.ResourceWatcher {
 			RoleRef:    rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "i187-reader"},
 		})
 
+
 	// #1233 — the store admits no write until the RBAC snapshot is complete, and
 	// this watcher's RBAC informers publish a partial one first. Clear what an
 	// earlier test left, so the wait below reads this watcher's snapshot.
@@ -253,14 +274,13 @@ func i187Watcher(t *testing.T, registerSelfGVR bool) *cache.ResourceWatcher {
 		t.Fatalf("NewResourceWatcher returned nil with CACHE_ENABLED=true")
 	}
 	t.Cleanup(rw.Stop)
+	blockInformerListForTest(t, dyn, i187Resource)
 	cache.WaitCompleteRBACSnapshotForTest(t, 10*time.Second)
 
 	if registerSelfGVR {
-		_, syncCh := rw.EnsureResourceType(i187GVR())
-		select {
-		case <-syncCh:
-		case <-time.After(10 * time.Second):
-			t.Fatalf("EnsureResourceType(%s): informer did not sync", i187GVR())
+		rw.EnsureResourceType(i187GVR())
+		if rw.IsServable(i187GVR()) {
+			t.Fatalf("setup: %s must not be servable — a synced informer answers a miss itself (#1668)", i187GVR())
 		}
 		if !rw.IsRegistered(i187GVR()) {
 			t.Fatalf("setup: %s should be registered after EnsureResourceType", i187GVR())

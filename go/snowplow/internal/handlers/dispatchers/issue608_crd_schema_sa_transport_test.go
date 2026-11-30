@@ -454,12 +454,27 @@ func f608Setup(t *testing.T, cohortGroups []string, informerWidgets map[f608Kind
 		}
 	}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(sch, listKinds, objs...)
+	// Clear the snapshot an earlier test left, so the wait below reads THIS
+	// watcher's own first publish.
+	prevSnap := cache.RBACSnapshotForTest()
+	cache.PublishRBACSnapshotForTest(nil)
+	t.Cleanup(func() { cache.PublishRBACSnapshotForTest(prevSnap) })
 	rw, err := cache.NewResourceWatcher(context.Background(), dyn)
 	if err != nil || rw == nil {
 		t.Fatalf("NewResourceWatcher: rw=%v err=%v", rw, err)
 	}
 	t.Cleanup(rw.Stop)
+	// A kind whose widgets live on the apiserver only is not a synced informer's
+	// world (#1668: a synced one answers a miss itself): its informer never syncs.
 	for _, k := range f608Kinds {
+		if len(informerWidgets[k]) == 0 {
+			blockInformerListForTest(t, dyn, k.resource)
+		}
+	}
+	for _, k := range f608Kinds {
+		if len(informerWidgets[k]) == 0 {
+			continue // registered lazily by the first read, which never syncs
+		}
 		_, syncCh := rw.EnsureResourceType(k.gvr())
 		select {
 		case <-syncCh:
@@ -467,6 +482,9 @@ func f608Setup(t *testing.T, cohortGroups []string, informerWidgets map[f608Kind
 			t.Fatalf("EnsureResourceType(%s): informer did not sync", k.gvr())
 		}
 	}
+	// The watcher's own first RBAC publish is asynchronous and partial; wait it
+	// out before rebuilding, or it lands after and the store admits no write.
+	cache.WaitCompleteRBACSnapshotForTest(t, 10*time.Second)
 	cache.RebuildRBACSnapshotForTest(rw)
 	cache.SetGlobal(rw)
 	t.Cleanup(func() { cache.SetGlobal(nil) })

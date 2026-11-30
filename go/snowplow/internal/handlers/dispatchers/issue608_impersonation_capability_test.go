@@ -226,8 +226,9 @@ type i608Cohort struct{ user, group string }
 // i608Watcher publishes a synced RBAC snapshot in which every cohort's GROUP is
 // granted `get restactions` (so the SA fallback's re-gate PASSES the RA read and
 // the cell can be refreshed) but NOT pods (so a pod-subresource step is a read
-// the re-gate must refuse). restactions holds no objects, so objects.Get misses
-// the informer and falls through to the apiserver dial under test.
+// the re-gate must refuse). restactions' informer never syncs (#1668: a synced one
+// would answer the absence itself), so objects.Get falls through to the
+// apiserver dial under test.
 func i608Watcher(t *testing.T, cohorts []i608Cohort) *cache.ResourceWatcher {
 	t.Helper()
 	scheme := runtime.NewScheme()
@@ -264,6 +265,8 @@ func i608Watcher(t *testing.T, cohorts []i608Cohort) *cache.ResourceWatcher {
 		t.Fatalf("NewResourceWatcher: rw=%v err=%v", rw, err)
 	}
 	t.Cleanup(rw.Stop)
+	// restactions is never synced, so the RA read reaches the apiserver (#1668).
+	blockInformerListForTest(t, dyn, "restactions")
 	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := rw.WaitForCacheSync(sctx, 5*time.Second); err != nil {
