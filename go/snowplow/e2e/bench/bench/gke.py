@@ -2237,12 +2237,14 @@ ADDRESS_REFUSAL_HINT = ("Free STATIC_ADDRESSES first (leaked addresses are RESER
 # beside 13 instances and 13 external forwarding rules; 2026-11-04 22:20Z: 13
 # used beside 13 node IPs and 9; 2026-11-05 01:0xZ: 0 used beside 5 leaked
 # forwarding rules and no nodes), while GCE refused run 21's forwarding rule on
-# this quota. So used = every VM external IP + every external forwarding
-# rule's use of an address + every regional external address held by neither
-# (reserved and unattached, or held by another resource: the docs do not say
-# whether an unattached reservation counts, so it does). Both numbers go in
-# every line, the listed one and the one GCE reports, and used is the larger:
-# each counts addresses GCE enforces, neither is known to be complete.
+# this quota. That was the PROJECT-WIDE meter (#1641, 2026-11-30: a regional LB forwarding rule is in the project's
+# IN_USE_ADDRESSES and NOT in the region's: europe-west3's regional meter read 9 = its 9 VMs with an external IP,
+# beside 6 regional LB forwarding rules). So the REGIONAL listed count is the set the regional meter counts: every VM
+# external IP + every regional external address held by neither a VM nor a forwarding rule (reserved and unattached,
+# or held by another resource such as a NAT router: the docs say static regional addresses count and do not say
+# whether an unattached reservation does; no reading settles it, so it does). Forwarding rules are listed
+# project-wide only (address_holders, attribution). Both numbers go in every line, the listed one and the one GCE
+# reports, and used is the larger: each counts addresses GCE enforces, neither is known to be complete.
 
 
 @dataclasses.dataclass
@@ -2429,8 +2431,9 @@ def _in_region(url, region: str) -> bool:
 
 
 def in_use_addresses(listed: dict[str, list[dict]], region: str) -> tuple[int, str]:
-    """The region's external IP addresses in use, counted from what holds
-    them (module comment above): (count, what they are)."""
+    """The region's external IP addresses in use as the REGIONAL meter counts them (module comment above: VM
+    external IPs and addresses held by neither; never a forwarding rule), counted from what holds them:
+    (count, what they are)."""
     vm = 0
     for i in listed["instances"]:
         if not _in_region(i.get("zone"), region):
@@ -2438,14 +2441,10 @@ def in_use_addresses(listed: dict[str, list[dict]], region: str) -> tuple[int, s
         for nic in i.get("networkInterfaces") or []:
             vm += sum(1 for ac in nic.get("accessConfigs") or [] if ac.get("natIP"))
             vm += sum(1 for ac in nic.get("ipv6AccessConfigs") or [] if ac.get("externalIpv6"))
-    fr = sum(1 for r in listed["forwarding-rules"]
-             if _in_region(r.get("region"), region) and r.get("loadBalancingScheme") in EXTERNAL_LB_SCHEMES
-             and r.get("IPAddress"))
     held = sum(1 for a in listed["addresses"]
                if _in_region(a.get("region"), region) and (a.get("addressType") or "EXTERNAL") == "EXTERNAL"
                and not any("/instances/" in u or "/forwardingRules/" in u for u in a.get("users") or []))
-    return vm + fr + held, (f"{vm} VM external IP(s) + {fr} forwarding-rule use(s) + {held} address(es) held by "
-                            f"neither")
+    return vm + held, f"{vm} VM external IP(s) + {held} address(es) held by neither"
 
 
 def address_holders(listed: dict[str, list[dict]]) -> dict[str, set[str]]:
