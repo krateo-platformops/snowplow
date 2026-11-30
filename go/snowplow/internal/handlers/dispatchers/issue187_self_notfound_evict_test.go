@@ -88,6 +88,8 @@ const (
 // the object on the apiserver only is not a synced informer's world. (The
 // refusal returns at once: a blocking reactor would hold the fake's lock and
 // stall every other call on the same fake.)
+// MUST be called before cache.NewResourceWatcher is built on dyn: PrependReactor
+// writes the fake's reactor chain, which a running informer reads.
 func blockInformerListForTest(t *testing.T, dyn *dynamicfake.FakeDynamicClient, resource string) {
 	t.Helper()
 	dyn.PrependReactor("list", resource, func(k8stesting.Action) (bool, k8sruntime.Object, error) {
@@ -264,6 +266,8 @@ func i187Watcher(t *testing.T, registerSelfGVR bool) *cache.ResourceWatcher {
 	prevSnap := cache.RBACSnapshotForTest()
 	cache.PublishRBACSnapshotForTest(nil)
 	t.Cleanup(func() { cache.PublishRBACSnapshotForTest(prevSnap) })
+	// Before the watcher exists: the running informers read the reactor chain.
+	blockInformerListForTest(t, dyn, i187Resource)
 	rw, err := cache.NewResourceWatcher(context.Background(), dyn)
 	if err != nil {
 		t.Fatalf("NewResourceWatcher: %v", err)
@@ -272,7 +276,6 @@ func i187Watcher(t *testing.T, registerSelfGVR bool) *cache.ResourceWatcher {
 		t.Fatalf("NewResourceWatcher returned nil with CACHE_ENABLED=true")
 	}
 	t.Cleanup(rw.Stop)
-	blockInformerListForTest(t, dyn, i187Resource)
 	cache.WaitCompleteRBACSnapshotForTest(t, 10*time.Second)
 
 	if registerSelfGVR {

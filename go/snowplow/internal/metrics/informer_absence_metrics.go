@@ -16,7 +16,7 @@ import (
 
 func registerInformerAbsenceInstrument(m metric.Meter) error {
 	absence, err := m.Int64ObservableCounter("snowplow_objects_informer_absence_total",
-		metric.WithDescription("GETs of an object a synced informer does not hold, answered by the informer with no apiserver round trip, by outcome: not_found (the caller may get it, 404) and forbidden (the caller may not, 403; the same answer whether or not the object exists, #1668)."))
+		metric.WithDescription("GETs of an object a synced informer does not hold, answered by the informer with no apiserver round trip, by outcome: not_found (the caller may get it: answered 404) and denied_deferred (the caller may not, by the in-process RBAC: NOT answered, sent to the apiserver, #1668)."))
 	if err != nil {
 		return err
 	}

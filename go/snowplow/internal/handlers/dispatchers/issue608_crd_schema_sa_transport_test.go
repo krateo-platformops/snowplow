@@ -454,6 +454,14 @@ func f608Setup(t *testing.T, cohortGroups []string, informerWidgets map[f608Kind
 		}
 	}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(sch, listKinds, objs...)
+	// A kind whose widgets live on the apiserver only is not a synced informer's
+	// world (#1668: a synced one answers a miss itself): its informer never syncs.
+	for _, k := range f608Kinds {
+		if len(informerWidgets[k]) == 0 {
+			blockInformerListForTest(t, dyn, k.resource)
+		}
+	}
+	// (before the watcher exists: PrependReactor writes the chain its informers read)
 	// Clear the snapshot an earlier test left, so the wait below reads THIS
 	// watcher's own first publish.
 	prevSnap := cache.RBACSnapshotForTest()
@@ -464,13 +472,6 @@ func f608Setup(t *testing.T, cohortGroups []string, informerWidgets map[f608Kind
 		t.Fatalf("NewResourceWatcher: rw=%v err=%v", rw, err)
 	}
 	t.Cleanup(rw.Stop)
-	// A kind whose widgets live on the apiserver only is not a synced informer's
-	// world (#1668: a synced one answers a miss itself): its informer never syncs.
-	for _, k := range f608Kinds {
-		if len(informerWidgets[k]) == 0 {
-			blockInformerListForTest(t, dyn, k.resource)
-		}
-	}
 	for _, k := range f608Kinds {
 		if len(informerWidgets[k]) == 0 {
 			continue // registered lazily by the first read, which never syncs

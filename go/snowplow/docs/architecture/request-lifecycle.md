@@ -242,28 +242,31 @@ Both `ServeHTTP` methods follow the same skeleton:
   or an RBAC-denied GET of an object the informer holds falls through to
   `getFromAPIServer` under the user's token, which returns the authoritative
   403/404.
-- **cache-on, a miss on a servable GVR (#1668)**: the informer answers the
-  absence itself, in the apiserver's own order, authorize then look up
-  (`answerAbsence`). The in-process evaluator decides `get` on that exact
-  group/resource/namespace/name (`resourceNames` honoured): allowed gives the
-  404 the apiserver gives an absent object, denied gives the 403 it gives a
-  caller with no grant (`User "<u>" cannot get resource ... in the namespace
-  "<ns>"`, the same body whether or not the object exists, so a caller without
-  access learns nothing about existence). Neither pays a client-config lookup
-  or an apiserver round trip. The read still falls through to the apiserver
-  when no verdict is trustworthy: no identity or an evaluator error, a
-  namespaced GVR referenced with no namespace, a deny with no published RBAC
-  snapshot, or a GVR that is not yet servable. An object created later reaches
-  the indexer and is served at once. `snowplow_objects_informer_absence_total
-  {outcome=not_found|forbidden}` counts the answers (no identity, GVR or name).
-  The decision is ONE function, `absence.Decide` (`internal/absence`), and two
-  read sites adapt only its output: `objects.Get` (a response status) and the
-  RESTAction stage resolver's get-miss fall-through
-  (`restactions/api/absence_answer.go`), which records the same canonical
-  per-identity 403 / definite 404 bodies the stage records for the apiserver's
-  own answers (errorKey and `continueOnError` unchanged). The stage's exact-name
-  dependency edge is recorded before the decision, as it was before a dial, so a
-  later create still marks the cell.
+- **cache-on, a miss on a servable GVR (#1668)**: when the in-process evaluator
+  says the caller may `get` that exact group/resource/namespace/name
+  (`resourceNames` honoured), the informer answers the absence itself, the 404
+  the apiserver gives for an absent object, with no client-config lookup and no
+  apiserver round trip. The caller may read the object, so learning it does not
+  exist leaks nothing. A DENY is never answered locally: the apiserver also
+  authorizes through a webhook (GKE's IAM authorizer) that snowplow's RBAC
+  cannot see, so a local 403 could be spurious for an IAM-granted caller, and a
+  local 403 for a missing object beside the apiserver's answer for an existing
+  one would be a timing oracle. A denied read, missing or existing, and every
+  read the decision cannot make (no identity, an evaluator error or no published
+  RBAC snapshot, a namespaced GVR referenced with no namespace, a GVR that is not
+  yet servable, an object the informer holds that the caller is denied) falls
+  through to the apiserver with the same path, timing and body. An object created
+  later reaches the indexer and is served at once.
+  `snowplow_objects_informer_absence_total{outcome=not_found|denied_deferred}`
+  counts the answered 404s and the denied misses sent on (no identity, GVR or
+  name).
+  The decision is ONE function, `absence.Decide` (`internal/absence`); two read
+  sites adapt only its output: `objects.Get` (a 404 status) and the RESTAction
+  stage resolver's get-miss fall-through (`restactions/api/absence_answer.go`),
+  which records the same canonical definite-NotFound body the stage records for
+  the apiserver's own 404 (errorKey and `continueOnError` unchanged). The stage's
+  exact-name dependency edge is recorded before the decision, as it was before a
+  dial, so a later create still marks the cell.
 
 When `ctx` carries an L1 key (`cache.WithL1KeyContext`), a successful Get
 records a dependency edge `(GVR, ns, name)` so a later DELETE/ADD/UPDATE of

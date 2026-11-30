@@ -260,13 +260,13 @@ func i608Watcher(t *testing.T, cohorts []i608Cohort) *cache.ResourceWatcher {
 		})
 	}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, listKinds, seed...)
+	// restactions is never synced, so the RA read reaches the apiserver (#1668).
+	blockInformerListForTest(t, dyn, "restactions")
 	rw, err := cache.NewResourceWatcher(context.Background(), dyn)
 	if err != nil || rw == nil {
 		t.Fatalf("NewResourceWatcher: rw=%v err=%v", rw, err)
 	}
 	t.Cleanup(rw.Stop)
-	// restactions is never synced, so the RA read reaches the apiserver (#1668).
-	blockInformerListForTest(t, dyn, "restactions")
 	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := rw.WaitForCacheSync(sctx, 5*time.Second); err != nil {

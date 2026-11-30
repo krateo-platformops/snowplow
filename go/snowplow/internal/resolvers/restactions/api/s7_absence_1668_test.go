@@ -4,16 +4,17 @@ package api
 // caller's own ConfigMap, named by a digest of the username) through the real
 // api.Resolve, with the informer holding the type:
 //
-//	leg 1  no grant            -> the 403 the apiserver answers, ZERO requests
-//	leg 2  grant, no object    -> the 404, ZERO requests
+//	leg 1  no grant            -> the read REACHES the apiserver, whose 403 is
+//	                              recorded (a deny is never answered locally)
+//	leg 2  grant, no object    -> a local 404, ZERO further apiserver requests
 //	leg 3  object created      -> the object (served from the informer)
 //
 // The stage is dialled as the caller (no endpointRef) and continueOnError, so a
 // 403 / 404 is recorded under errorKey as the #681 / #1080 canonical bodies. The
 // exact-name dependency edge is recorded on every leg, so the create marks the
 // cell. Both read sites (objects.Get, this resolver) answer through
-// internal/absence.Decide; the arm at the end pins that this site holds no rule
-// of its own.
+// internal/absence.Decide; the last arm pins that this site holds no rule of its
+// own.
 
 import (
 	"context"
@@ -57,8 +58,8 @@ func newS7Absence(t *testing.T) *s7Absence {
 	a.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		a.reqs.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404}`))
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403,"message":"configmaps is forbidden"}`))
 	}))
 	t.Cleanup(a.srv.Close)
 
@@ -204,8 +205,8 @@ func waitS7(t *testing.T, what string, ok func() bool) {
 
 func TestS7Absence1668_ThroughResolve(t *testing.T) {
 	a := newS7Absence(t)
-	// Leg 1: no grant. The apiserver would answer 403 (and the same for an
-	// object that exists); the informer settles it, with no request.
+	// Leg 1: no grant. A deny is never answered locally: the read reaches the
+	// apiserver (here, its own 403), the same for an object that exists or not.
 	dict := a.resolve(t)
 	body := errBody1668(t, dict)
 	if !strings.Contains(body, `"code":403`) || !strings.Contains(body, "Forbidden") {
@@ -214,8 +215,8 @@ func TestS7Absence1668_ThroughResolve(t *testing.T) {
 	if strings.Contains(body, s7User) {
 		t.Fatalf("leg 1: the recorded body names the requester: %s", body)
 	}
-	if n := a.reqs.Load(); n != 0 {
-		t.Fatalf("leg 1: %d apiserver request(s), want 0", n)
+	if n := a.reqs.Load(); n == 0 {
+		t.Fatalf("leg 1: the denied read must reach the apiserver, 0 requests made")
 	}
 	a.requireEdge(t, "leg 1 (403)")
 
@@ -223,15 +224,15 @@ func TestS7Absence1668_ThroughResolve(t *testing.T) {
 	a.grant(t)
 	waitS7(t, "the grant to reach the evaluator", func() bool {
 		cache.RebuildRBACSnapshotForTest(a.rw)
-		b := errBody1668(t, a.resolve(t))
-		return strings.Contains(b, `"code":404`)
+		return strings.Contains(errBody1668(t, a.resolve(t)), `"code":404`)
 	})
+	n0 := a.reqs.Load()
 	body = errBody1668(t, a.resolve(t))
 	if !strings.Contains(body, "NotFound") || !strings.Contains(body, `configmaps \"`+a.name+`\" not found`) {
 		t.Fatalf("leg 2: want the canonical 404, got %s", body)
 	}
-	if n := a.reqs.Load(); n != 0 {
-		t.Fatalf("leg 2: %d apiserver request(s), want 0", n)
+	if n := a.reqs.Load(); n != n0 {
+		t.Fatalf("leg 2: %d apiserver request(s) for the granted 404, want 0", n-n0)
 	}
 	a.requireEdge(t, "leg 2 (404)")
 
@@ -259,7 +260,7 @@ func TestS7Absence1668_ThroughResolve(t *testing.T) {
 	// Not asserted on this leg: a read that missed the informer an instant before
 	// the object reached it falls through to the apiserver (the shared decision
 	// sees it present and stands down), which is the correct answer to a race.
-	if s := absence.Snapshot(); s[absence.OutcomeForbidden] == 0 || s[absence.OutcomeNotFound] == 0 {
+	if s := absence.Snapshot(); s[absence.OutcomeDeniedDeferred] == 0 || s[absence.OutcomeNotFound] == 0 {
 		t.Fatalf("both outcomes must be counted through the shared decision: %v", s)
 	}
 }
@@ -286,7 +287,7 @@ func TestS7Absence1668_SiteFollowsTheSharedDecision(t *testing.T) {
 	if n := a.reqs.Load(); n == 0 {
 		t.Fatalf("the shared decision falls through for a namespaced GVR with no namespace; the site must dial, made %d requests", n)
 	}
-	if s := absence.Snapshot(); s[absence.OutcomeForbidden]+s[absence.OutcomeNotFound] != 0 {
+	if s := absence.Snapshot(); s[absence.OutcomeDeniedDeferred]+s[absence.OutcomeNotFound] != 0 {
 		t.Fatalf("a fall-through must not count: %v", s)
 	}
 }

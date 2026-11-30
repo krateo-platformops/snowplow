@@ -1,21 +1,26 @@
 package objects
 
 // issue1668_informer_absence_test.go — #1668: a GET of an object a SERVABLE
-// informer does not hold is answered by the informer, in the apiserver's own
-// order (authorize, then look up), with no apiserver round trip.
+// informer does not hold, for a caller the in-process evaluator ALLOWS, is
+// answered 404 by the informer with no apiserver round trip. A DENY is never
+// answered locally (the apiserver authorizes through webhooks snowplow cannot
+// see, and a local 403 for a missing object beside the apiserver's answer for an
+// existing one would be a timing oracle): denied or undecided, missing or
+// existing, the read goes to the apiserver.
 //
-//	A  allowed  -> 404, ZERO apiserver requests, not_found counted
-//	D  denied   -> 403, ZERO apiserver requests, forbidden counted, and the
-//	               answer does not depend on whether the object exists (no oracle)
-//	R  a resourceNames grant decides per name
+//	A  allowed miss -> 404, ZERO apiserver requests, not_found counted
+//	D  denied miss and denied hit BOTH dial the apiserver, same path, same body
+//	I  IAM-style: the in-process RBAC denies, the apiserver allows -> served by it
+//	R  a resourceNames grant: the granted name is answered, any other dials
 //	P  a pre-sync miss falls through (the apiserver is asked)
 //	C  an object created later is served at once
-//	B  the 403 and 404 equal, byte for byte, what getFromAPIServer returns for
-//	   the apiserver's own Status bodies
+//	B  the 404 equals, byte for byte, what getFromAPIServer returns
 //	G  a background identity (rbac.WithBackgroundIdentity) is decided the same way
-//	S  the S7 shape: GET of the caller's own ConfigMap: 403 before the grant,
-//	   404 before the object exists, the object after
-//	U  fall-throughs: no identity; a namespaced GVR with no namespace
+//	S  the S7 shape: GET of the caller's own ConfigMap: before the grant the
+//	   apiserver answers (403), with the grant and no object a local 404 with
+//	   zero calls, after create the object
+//	U  fall-throughs: no identity; a namespaced GVR with no namespace; cluster scope
+//	N  an evaluator error (no published snapshot) falls through
 //	L  the outcome label set is closed; the log carries no identity
 
 import (
@@ -125,6 +130,10 @@ func newAbsence1668(t *testing.T, preSync bool, extra ...runtime.Object) *absenc
 		default:
 			name := p[strings.LastIndex(p, "/")+1:]
 			code := int(h.status.Load())
+			if code == http.StatusOK {
+				_, _ = w.Write([]byte(`{"apiVersion":"templates.krateo.io/v1","kind":"RESTAction","metadata":{"namespace":"` + ns1668 + `","name":"` + name + `"},"spec":{"marker":"from-the-apiserver"}}`))
+				return
+			}
 			w.WriteHeader(code)
 			_, _ = w.Write([]byte(apiserverBody1668(code, "restactions.templates.krateo.io", name, u1668Denied, "templates.krateo.io", "restactions", ns1668)))
 		}
@@ -231,44 +240,48 @@ func TestIssue1668_A_AllowedAbsenceIs404WithNoApiserverCall(t *testing.T) {
 	}
 }
 
-func TestIssue1668_D_DeniedAbsenceIs403WithNoApiserverCall_NoOracle(t *testing.T) {
+// D — a denied caller's read of a MISSING object and of an EXISTING one take the
+// same path: both reach the apiserver, whose body they both return. Nothing is
+// answered locally, so timing and body say nothing about existence.
+func TestIssue1668_D_DeniedMissAndDeniedHitBothDialTheApiserver(t *testing.T) {
 	h := newAbsence1668(t, false)
+	h.status.Store(http.StatusForbidden) // the apiserver's own answer to a caller with no grant
 	ctx := h.ctx(u1668Denied)
-	h.status.Store(http.StatusForbidden) // a denied read of an EXISTING object is the apiserver's 403
-	absent := Get(ctx, ref1668(ns1668, "app-theme"))
-	present := Get(ctx, ref1668(ns1668, "present"))
-	for name, res := range map[string]Result{"absent": absent, "present": present} {
-		if res.Err == nil || res.Err.Code != http.StatusForbidden || string(res.Err.Reason) != "Forbidden" {
-			t.Fatalf("%s: want the 403 Forbidden, got %+v", name, res.Err)
-		}
-		if res.Unstructured != nil || !res.PerIdentityDenied {
-			t.Errorf("%s: a deny serves nothing and is the identity's: %+v", name, res)
+
+	missing := Get(ctx, ref1668(ns1668, "app-theme"))
+	afterMiss := h.calls.Load()
+	if afterMiss == 0 {
+		t.Fatalf("RED: a denied read of a missing object was answered locally (0 apiserver requests)")
+	}
+	existing := Get(ctx, ref1668(ns1668, "present"))
+	if h.calls.Load() <= afterMiss {
+		t.Fatalf("RED: a denied read of an existing object did not reach the apiserver")
+	}
+	for name, res := range map[string]Result{"missing": missing, "existing": existing} {
+		if res.Err == nil || res.Err.Code != http.StatusForbidden || res.Unstructured != nil {
+			t.Fatalf("%s: want the apiserver's 403, got %+v", name, res.Err)
 		}
 	}
-	// no oracle: the denied caller's answer for an absent name and for a
-	// name that exists are the same status, reason, and shape (message names
-	// the object it asked for, nothing else)
-	a, p := absent.Err, present.Err
-	if a.Code != p.Code || a.Reason != p.Reason {
-		t.Errorf("RED: oracle: absent %d/%s vs present %d/%s", a.Code, a.Reason, p.Code, p.Reason)
+	if s := InformerAbsenceSnapshot(); s["not_found"] != 0 || s["denied_deferred"] != 1 {
+		t.Errorf("the denied miss is counted once as deferred and never as an answer: %v", s)
 	}
 }
 
-func TestIssue1668_D2_DeniedAbsenceNeverDials(t *testing.T) {
+// I — GKE authorizes through IAM, a webhook authorizer snowplow's in-process
+// RBAC cannot see: the caller is denied here and allowed there. The apiserver
+// serves it (a local deny would have been spurious).
+func TestIssue1668_I_AnIAMOnlyAllowIsServedByTheApiserver(t *testing.T) {
 	h := newAbsence1668(t, false)
-	res := Get(h.ctx(u1668Denied), ref1668(ns1668, "app-theme"))
-	if res.Err == nil || res.Err.Code != http.StatusForbidden {
-		t.Fatalf("want 403, got %+v", res.Err)
+	h.status.Store(http.StatusOK)
+	res := Get(h.ctx(u1668Denied), ref1668(ns1668, "iam-granted"))
+	if res.Err != nil || res.Unstructured == nil {
+		t.Fatalf("RED: an IAM-allowed caller was not served by the apiserver: %+v", res.Err)
 	}
-	if n := h.calls.Load(); n != 0 {
-		t.Errorf("RED: the denied absence made %d apiserver request(s), want 0", n)
+	if got, _, _ := unstructuredString(res.Unstructured.Object, "spec", "marker"); got != "from-the-apiserver" {
+		t.Errorf("served %v, want the apiserver's object", res.Unstructured.Object)
 	}
-	if got := absence1668Count("forbidden"); got != 1 {
-		t.Errorf("forbidden = %d, want 1", got)
-	}
-	want := `restactions.templates.krateo.io "app-theme" is forbidden: User "` + u1668Denied + `" cannot get resource "restactions" in API group "templates.krateo.io" in the namespace "team-b"`
-	if res.Err.Message != want {
-		t.Errorf("403 message:\n got %q\nwant %q", res.Err.Message, want)
+	if h.calls.Load() == 0 {
+		t.Errorf("the read never reached the apiserver")
 	}
 }
 
@@ -278,11 +291,11 @@ func TestIssue1668_R_AResourceNamesGrantDecidesPerName(t *testing.T) {
 	if res := Get(ctx, ref1668(ns1668, "only-this")); res.Err == nil || res.Err.Code != http.StatusNotFound {
 		t.Fatalf("the granted name must answer 404, got %+v", res.Err)
 	}
-	if res := Get(ctx, ref1668(ns1668, "something-else")); res.Err == nil || res.Err.Code != http.StatusForbidden {
-		t.Fatalf("a name outside resourceNames must answer 403, got %+v", res.Err)
-	}
 	if n := h.calls.Load(); n != 0 {
-		t.Errorf("RED: %d apiserver request(s), want 0", n)
+		t.Fatalf("RED: the granted name made %d apiserver request(s), want 0", n)
+	}
+	if res := Get(ctx, ref1668(ns1668, "something-else")); res.Err == nil || h.calls.Load() == 0 {
+		t.Fatalf("a name outside resourceNames must go to the apiserver (calls %d), got %+v", h.calls.Load(), res.Err)
 	}
 }
 
@@ -323,9 +336,9 @@ func TestIssue1668_C_AnObjectCreatedLaterIsServedAtOnce(t *testing.T) {
 	}
 }
 
-// B — the bodies equal the apiserver's: the same Status the dial returns for the
-// apiserver's own 404 and 403 of the same read.
-func TestIssue1668_B_BodiesEqualTheApiservers(t *testing.T) {
+// B — the 404 equals the apiserver's: the same Status the dial returns for the
+// apiserver's own 404 of the same read.
+func TestIssue1668_B_The404EqualsTheApiservers(t *testing.T) {
 	h := newAbsence1668(t, false)
 	const name = "app-theme"
 
@@ -339,17 +352,6 @@ func TestIssue1668_B_BodiesEqualTheApiservers(t *testing.T) {
 	if a, b := errJSON1668(t, ours), errJSON1668(t, theirs); a != b {
 		t.Errorf("404 body differs\n ours:   %s\n apiserver: %s", a, b)
 	}
-
-	// 403
-	h.status.Store(http.StatusForbidden)
-	ours = Get(h.ctx(u1668Denied), ref1668(ns1668, name))
-	theirs = getFromAPIServer(h.ctx(u1668Denied), ref1668(ns1668, name))
-	if a, b := errJSON1668(t, ours), errJSON1668(t, theirs); a != b {
-		t.Errorf("403 body differs\n ours:   %s\n apiserver: %s", a, b)
-	}
-	if ours.PerIdentityDenied != theirs.PerIdentityDenied {
-		t.Errorf("PerIdentityDenied: ours %v, apiserver %v", ours.PerIdentityDenied, theirs.PerIdentityDenied)
-	}
 }
 
 // G — the identity a background resolve runs under (the prewarm seed, the
@@ -361,11 +363,12 @@ func TestIssue1668_G_ABackgroundIdentityIsDecidedTheSameWay(t *testing.T) {
 	if res := Get(allowed, ref1668(ns1668, "app-theme")); res.Err == nil || res.Err.Code != http.StatusNotFound {
 		t.Fatalf("allowed background identity: want 404, got %+v", res.Err)
 	}
-	if res := Get(denied, ref1668(ns1668, "app-theme")); res.Err == nil || res.Err.Code != http.StatusForbidden {
-		t.Fatalf("denied background identity: want 403, got %+v", res.Err)
-	}
 	if n := h.calls.Load(); n != 0 {
-		t.Errorf("RED: %d apiserver request(s), want 0", n)
+		t.Fatalf("RED: the allowed background identity made %d apiserver request(s), want 0", n)
+	}
+	h.status.Store(http.StatusForbidden)
+	if res := Get(denied, ref1668(ns1668, "app-theme")); res.Err == nil || res.Err.Code != http.StatusForbidden || h.calls.Load() == 0 {
+		t.Fatalf("denied background identity: want the apiserver's 403 (calls %d), got %+v", h.calls.Load(), res.Err)
 	}
 }
 
@@ -377,8 +380,11 @@ func TestIssue1668_S7_OwnConfigMapShape(t *testing.T) {
 	ctx := h.ctx(s7User1668)
 	ref := cmRef1668(s7Ns1668, s7Name1668)
 
-	if res := Get(ctx, ref); res.Err == nil || res.Err.Code != http.StatusForbidden {
-		t.Fatalf("before the grant: want 403, got %+v", res.Err)
+	// Before the grant the apiserver answers (here: its own 403 for the
+	// ConfigMap), whether or not the object exists.
+	h.status.Store(http.StatusForbidden)
+	if res := Get(ctx, ref); res.Err == nil || res.Err.Code != http.StatusForbidden || h.calls.Load() == 0 {
+		t.Fatalf("before the grant: want the apiserver's 403 (calls %d), got %+v", h.calls.Load(), res.Err)
 	}
 
 	// the grant: a ClusterRole on exactly that name, bound in the namespace
@@ -390,8 +396,16 @@ func TestIssue1668_S7_OwnConfigMapShape(t *testing.T) {
 	waitFor1668(t, "the grant", func() bool {
 		cache.RebuildRBACSnapshotForTest(h.rw)
 		res := Get(ctx, ref)
-		return res.Err != nil && res.Err.Code == http.StatusNotFound
+		return res.Err != nil && res.Err.Code == http.StatusNotFound && res.Err.Message != "" && !strings.Contains(res.Err.Message, "forbidden")
 	})
+	// With the grant and no object: a local 404, zero further apiserver calls.
+	before := h.calls.Load()
+	if res := Get(ctx, ref); res.Err == nil || res.Err.Code != http.StatusNotFound {
+		t.Fatalf("granted, no object: want 404, got %+v", res.Err)
+	}
+	if n := h.calls.Load(); n != before {
+		t.Errorf("RED: the granted 404 made %d apiserver request(s)", n-before)
+	}
 
 	cm := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "v1", "kind": "ConfigMap",
@@ -405,9 +419,6 @@ func TestIssue1668_S7_OwnConfigMapShape(t *testing.T) {
 		res := Get(ctx, ref)
 		return res.Err == nil && res.Unstructured != nil
 	})
-	if n := h.calls.Load(); n != 0 {
-		t.Errorf("RED: the S7 sequence made %d apiserver request(s), want 0", n)
-	}
 }
 
 func mustCreate1668(t *testing.T, h *absence1668, gvr schema.GroupVersionResource, ns string, o runtime.Object) {
@@ -462,20 +473,19 @@ func TestIssue1668_U_UndecidedVerdictsFallThrough(t *testing.T) {
 		prev := absence.ScopeFn
 		absence.ScopeFn = func(schema.GroupVersionResource) (bool, error) { return false, nil }
 		t.Cleanup(func() { absence.ScopeFn = prev })
-		// the allowed user has only a namespaced binding: denied at cluster scope
+		// the allowed user has only a namespaced binding: denied at cluster scope,
+		// so the read goes to the apiserver (never a local 403)
+		h.status.Store(http.StatusForbidden)
 		res := Get(h.ctx(u1668Allowed), ref1668("", "app-theme"))
-		if res.Err == nil || res.Err.Code != http.StatusForbidden || !strings.Contains(res.Err.Message, "at the cluster scope") {
-			t.Fatalf("want a cluster-scope 403, got %+v", res.Err)
-		}
-		if n := h.calls.Load(); n != 0 {
-			t.Errorf("%d apiserver request(s), want 0", n)
+		if res.Err == nil || res.Err.Code != http.StatusForbidden || h.calls.Load() == 0 {
+			t.Fatalf("want the apiserver's 403 (calls %d), got %+v", h.calls.Load(), res.Err)
 		}
 	})
 }
 
 // L — the counter's labels are a closed set, and the decision logs no identity.
 func TestIssue1668_L_ClosedLabelsAndNoIdentityInLogs(t *testing.T) {
-	if len(InformerAbsenceOutcomes) != 2 || InformerAbsenceOutcomes[0] != "not_found" || InformerAbsenceOutcomes[1] != "forbidden" {
+	if len(InformerAbsenceOutcomes) != 2 || InformerAbsenceOutcomes[0] != "not_found" || InformerAbsenceOutcomes[1] != "denied_deferred" {
 		t.Fatalf("outcome set = %v", InformerAbsenceOutcomes)
 	}
 	if len(InformerAbsenceSnapshot()) != len(InformerAbsenceOutcomes) {
@@ -493,13 +503,17 @@ func TestIssue1668_L_ClosedLabelsAndNoIdentityInLogs(t *testing.T) {
 	}
 }
 
-// N — a deny while no RBAC snapshot is published is not trusted (#677 RC1): the
-// read falls through to the apiserver, whose answer is authoritative.
-func TestIssue1668_N_ADenyWithNoPublishedSnapshotFallsThrough(t *testing.T) {
+// N — an evaluator ERROR (no RBAC snapshot published) is not a verdict: even a
+// caller who would be allowed is sent to the apiserver.
+func TestIssue1668_N_AnEvaluatorErrorFallsThrough(t *testing.T) {
 	h := newAbsence1668(t, false)
 	cache.PublishRBACSnapshotForTest(nil) // the watcher stays; no RBAC snapshot is published
 	t.Cleanup(func() { cache.RebuildRBACSnapshotForTest(h.rw) })
-	if res, ok := answerAbsence(h.ctx(u1668Denied), serveTestGVR, ns1668, "app-theme"); ok {
-		t.Fatalf("RED: a deny with no published snapshot was answered: %+v", res.Err)
+	if res, ok := answerAbsence(h.ctx(u1668Allowed), serveTestGVR, ns1668, "app-theme"); ok {
+		t.Fatalf("RED: an evaluator error was answered: %+v", res.Err)
+	}
+	_ = Get(h.ctx(u1668Allowed), ref1668(ns1668, "app-theme"))
+	if h.calls.Load() == 0 {
+		t.Fatalf("RED: the read must reach the apiserver")
 	}
 }

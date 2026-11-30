@@ -4,10 +4,12 @@ package absence
 // two read sites gate on servability and presence themselves, so a dropped rule
 // here would not show through them):
 //
-//	servable   a GVR whose informer is not servable is Undecided
-//	present    an object the informer holds is Undecided (the caller serves it)
-//	absent     allowed -> NotFound, denied -> Forbidden, each counted once
-//	unpublished a deny with no published RBAC snapshot is Undecided, uncounted
+//	allowed     an absent object the caller may get -> NotFound, counted once
+//	denied      NEVER answered: Undecided (the apiserver answers), counted as deferred
+//	resourceNames a grant on one name decides per name
+//	servable    a GVR whose informer is not servable is Undecided
+//	present     an object the informer holds is Undecided (the caller serves it)
+//	evaluator   an evaluator error (no published snapshot) is Undecided, never a verdict
 
 import (
 	"context"
@@ -35,25 +37,31 @@ func userCtx(name string) context.Context {
 func harness(t *testing.T) {
 	t.Helper()
 	t.Setenv("CACHE_ENABLED", "true")
-	rb := func(kind, name string) schema.GroupVersionResource {
+	rb := func(kind string) schema.GroupVersionResource {
 		return schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: kind}
 	}
 	kinds := map[schema.GroupVersionResource]string{
 		cmGVR: "ConfigMapList", unwatchedGVR: "ThingList",
-		rb("roles", ""): "RoleList", rb("rolebindings", ""): "RoleBindingList",
-		rb("clusterroles", ""): "ClusterRoleList", rb("clusterrolebindings", ""): "ClusterRoleBindingList",
+		rb("roles"): "RoleList", rb("rolebindings"): "RoleBindingList",
+		rb("clusterroles"): "ClusterRoleList", rb("clusterrolebindings"): "ClusterRoleBindingList",
 	}
 	sch := runtime.NewScheme()
 	_ = rbacv1.AddToScheme(sch)
 	meta := func(k string) metav1.TypeMeta {
 		return metav1.TypeMeta{APIVersion: "rbac.authorization.k8s.io/v1", Kind: k}
 	}
+	role := func(name string, names ...string) *rbacv1.ClusterRole {
+		return &rbacv1.ClusterRole{TypeMeta: meta("ClusterRole"), ObjectMeta: metav1.ObjectMeta{Name: name},
+			Rules: []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{"get"}, ResourceNames: names}}}
+	}
+	bind := func(name, user, roleName string) *rbacv1.RoleBinding {
+		return &rbacv1.RoleBinding{TypeMeta: meta("RoleBinding"), ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: name},
+			Subjects: []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: "rbac.authorization.k8s.io", Name: user}},
+			RoleRef:  rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: roleName}}
+	}
 	seed := []runtime.Object{
-		&rbacv1.ClusterRole{TypeMeta: meta("ClusterRole"), ObjectMeta: metav1.ObjectMeta{Name: "cm-getter"},
-			Rules: []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{"get"}}}},
-		&rbacv1.RoleBinding{TypeMeta: meta("RoleBinding"), ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "allowed"},
-			Subjects: []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: "rbac.authorization.k8s.io", Name: "allowed-user"}},
-			RoleRef:  rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "cm-getter"}},
+		role("cm-getter"), bind("allowed", "allowed-user", "cm-getter"),
+		role("cm-named", "only-this"), bind("named", "named-user", "cm-named"),
 		&unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
 			"metadata": map[string]any{"namespace": "ns", "name": "present"}}},
 	}
@@ -84,20 +92,40 @@ func harness(t *testing.T) {
 	ResetForTest()
 }
 
-func TestDecide_Rules(t *testing.T) {
+func TestDecide_AllowedAbsentIsNotFound_DeniedIsNeverAnswered(t *testing.T) {
 	harness(t)
-	allowed, denied := userCtx("allowed-user"), userCtx("nobody")
-
-	if d := Decide(allowed, cmGVR, "ns", "ghost"); d.Verdict != NotFound {
+	if d := Decide(userCtx("allowed-user"), cmGVR, "ns", "ghost"); d.Verdict != NotFound {
 		t.Fatalf("allowed + absent: want NotFound, got %v", d.Verdict)
 	}
-	if d := Decide(denied, cmGVR, "ns", "ghost"); d.Verdict != Forbidden {
-		t.Fatalf("denied + absent: want Forbidden, got %v", d.Verdict)
+	if s := Snapshot(); s[OutcomeNotFound] != 1 || s[OutcomeDeniedDeferred] != 0 {
+		t.Fatalf("one answered absence: %v", s)
 	}
-	if s := Snapshot(); s[OutcomeNotFound] != 1 || s[OutcomeForbidden] != 1 {
-		t.Fatalf("each answer counts once: %v", s)
+	// Denied: the same verdict for a missing and an existing object, and never a
+	// local answer (an IAM-granted caller is served by the apiserver).
+	for _, name := range []string{"ghost", "present"} {
+		if d := Decide(userCtx("nobody"), cmGVR, "ns", name); d.Verdict != Undecided {
+			t.Fatalf("denied %q must be left to the apiserver, got %v", name, d.Verdict)
+		}
 	}
+	if s := Snapshot(); s[OutcomeNotFound] != 1 || s[OutcomeDeniedDeferred] != 1 {
+		t.Fatalf("a denied miss is counted once as deferred (a present object never reaches the evaluator): %v", s)
+	}
+}
 
+func TestDecide_AResourceNamesGrantDecidesPerName(t *testing.T) {
+	harness(t)
+	ctx := userCtx("named-user")
+	if d := Decide(ctx, cmGVR, "ns", "only-this"); d.Verdict != NotFound {
+		t.Fatalf("the granted name, absent: want NotFound, got %v", d.Verdict)
+	}
+	if d := Decide(ctx, cmGVR, "ns", "something-else"); d.Verdict != Undecided {
+		t.Fatalf("a name outside resourceNames must go to the apiserver, got %v", d.Verdict)
+	}
+}
+
+func TestDecide_FallsThroughWhenItCannotAnswer(t *testing.T) {
+	harness(t)
+	allowed := userCtx("allowed-user")
 	before := Snapshot()
 	if d := Decide(allowed, cmGVR, "ns", "present"); d.Verdict != Undecided {
 		t.Fatalf("an object the informer holds is the caller's to serve: got %v", d.Verdict)
@@ -108,18 +136,24 @@ func TestDecide_Rules(t *testing.T) {
 	if d := Decide(context.Background(), cmGVR, "ns", "ghost"); d.Verdict != Undecided {
 		t.Fatalf("no identity must fall through: got %v", d.Verdict)
 	}
-	if after := Snapshot(); after[OutcomeNotFound] != before[OutcomeNotFound] || after[OutcomeForbidden] != before[OutcomeForbidden] {
+	if after := Snapshot(); after[OutcomeNotFound] != before[OutcomeNotFound] || after[OutcomeDeniedDeferred] != before[OutcomeDeniedDeferred] {
 		t.Fatalf("an undecided verdict must not count: %v -> %v", before, after)
 	}
 }
 
-func TestDecide_ADenyWithNoPublishedSnapshotIsUndecided(t *testing.T) {
+// An evaluator ERROR (no published RBAC snapshot) is not a verdict: even for a
+// caller who would be allowed, the read goes to the apiserver.
+func TestDecide_AnEvaluatorErrorFallsThrough(t *testing.T) {
 	harness(t)
 	cache.PublishRBACSnapshotForTest(nil)
-	if d := Decide(userCtx("nobody"), cmGVR, "ns", "ghost"); d.Verdict != Undecided {
-		t.Fatalf("no published snapshot must fall through: got %v", d.Verdict)
+	allowed, decided, noIdentity, err := EvaluateGet(userCtx("allowed-user"), cmGVR, "ns", "ghost")
+	if decided || noIdentity || err == nil || allowed {
+		t.Fatalf("PRE: with no snapshot the evaluator must error (allowed=%v decided=%v noIdentity=%v err=%v)", allowed, decided, noIdentity, err)
 	}
-	if s := Snapshot(); s[OutcomeForbidden] != 0 {
+	if d := Decide(userCtx("allowed-user"), cmGVR, "ns", "ghost"); d.Verdict != Undecided {
+		t.Fatalf("an evaluator error must fall through, got %v", d.Verdict)
+	}
+	if s := Snapshot(); s[OutcomeNotFound] != 0 || s[OutcomeDeniedDeferred] != 0 {
 		t.Fatalf("must not count: %v", s)
 	}
 }

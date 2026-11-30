@@ -1,14 +1,21 @@
 // Package absence is the ONE decision about a GET of an object a servable
-// informer does not hold (#1668): authorize the caller's `get` on those exact
-// coordinates with the in-process evaluator, then answer 404 (allowed) or 403
-// (denied) without the apiserver round trip the miss used to pay. It is the
-// apiserver's own order, so a caller without access never learns whether the
-// object exists.
+// informer does not hold (#1668): when the in-process evaluator says the caller
+// may `get` those exact coordinates, the object's absence is answered 404 from
+// the informer, without the apiserver round trip the miss used to pay. The
+// caller may read the object, so learning that it does not exist leaks nothing.
 //
-// Both read sites call Decide and adapt only the output shape: objects.Get
-// (a response status) and the RESTAction stage resolver (an errorKey value and
-// item error). The servable check, the authorization, every fall-through
-// condition and the metric live here and nowhere else.
+// A DENY is never answered here. The apiserver also authorizes through a
+// webhook (GKE's IAM authorizer) that snowplow's in-process RBAC cannot see, so
+// a local deny can be a spurious 403 for an IAM-granted caller; and a local 403
+// for a missing object, beside the apiserver's answer for an existing one, would
+// tell the caller which exists by timing alone. A denied read, missing or
+// existing alike, and any read this cannot decide, goes to the apiserver, with
+// the same path, timing and body.
+//
+// Both read sites call Decide and adapt only its output: objects.Get (a 404
+// status) and the RESTAction stage resolver (an errorKey value and item error).
+// The servable check, the authorization, every fall-through condition and the
+// metric live here and nowhere else.
 //
 // The package sits below both callers (it imports cache, rbac and dynamic only),
 // so neither gains an import edge on the other.
@@ -16,8 +23,6 @@ package absence
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"log/slog"
 	"sync/atomic"
 
@@ -37,22 +42,23 @@ const (
 	Undecided Verdict = iota
 	// NotFound: the caller may `get` the object and the informer does not hold it.
 	NotFound
-	// Forbidden: the caller may not `get` it (whether or not it exists).
-	Forbidden
 )
 
 // Counter outcomes (the closed label set of snowplow_objects_informer_absence_total).
 const (
-	OutcomeNotFound  = "not_found"
-	OutcomeForbidden = "forbidden"
+	OutcomeNotFound = "not_found"
+	// OutcomeDeniedDeferred counts a missing object whose caller the in-process
+	// evaluator denies: sent to the apiserver, which answers (and may allow it
+	// through a webhook authorizer snowplow cannot see).
+	OutcomeDeniedDeferred = "denied_deferred"
 )
 
 // Outcomes is the closed outcome set.
-var Outcomes = []string{OutcomeNotFound, OutcomeForbidden}
+var Outcomes = []string{OutcomeNotFound, OutcomeDeniedDeferred}
 
 var counts = map[string]*atomic.Uint64{
-	OutcomeNotFound:  new(atomic.Uint64),
-	OutcomeForbidden: new(atomic.Uint64),
+	OutcomeNotFound:       new(atomic.Uint64),
+	OutcomeDeniedDeferred: new(atomic.Uint64),
 }
 
 // Snapshot returns the answered-absence counts by outcome.
@@ -89,26 +95,11 @@ type Decision struct {
 	GVR       schema.GroupVersionResource
 	Namespace string
 	Name      string
-	// Username is the requester the 403's apiserver wording names (to that
-	// requester only; never logged, never a label).
-	Username string
 }
 
 // NotFoundError is the NotFound the apiserver answers for the coordinates.
 func (d Decision) NotFoundError() error {
 	return apierrors.NewNotFound(d.GVR.GroupResource(), d.Name)
-}
-
-// ForbiddenError is the Forbidden the apiserver's RBAC authorizer answers a
-// caller with no `get` grant on the coordinates.
-func (d Decision) ForbiddenError() error {
-	msg := fmt.Sprintf("User %q cannot get resource %q in API group %q", d.Username, d.GVR.Resource, d.GVR.Group)
-	if d.Namespace == "" {
-		msg += " at the cluster scope"
-	} else {
-		msg += fmt.Sprintf(" in the namespace %q", d.Namespace)
-	}
-	return apierrors.NewForbidden(d.GVR.GroupResource(), d.Name, errors.New(msg))
 }
 
 // EvaluateGet is the in-process evaluation of the ctx identity's `get` of
@@ -132,28 +123,19 @@ func EvaluateGet(ctx context.Context, gvr schema.GroupVersionResource, namespace
 	return allowed, true, false, nil
 }
 
-// snapshotUnpublished is #677's RC1 signal: the RBAC snapshot the evaluator
-// reads is not published yet. With the cache off the evaluator asks the
-// apiserver, so it never applies.
-func snapshotUnpublished() bool {
-	if cache.Disabled() {
-		return false
-	}
-	return cache.Global() == nil || cache.LiveRBACSnapshot() == nil
-}
-
 // Decide answers whether a GET of (gvr, namespace, name) is settled by the
-// informer alone. Verdict Undecided means "ask the apiserver, as before", and
-// is the answer whenever any of these holds: the cache is off, passthrough or
-// metadata-only; the GVR's informer is not servable (not registered, not
-// synced, watch broken, type unconfirmed); the informer HOLDS the object (the
-// caller serves it); there is no identity or the evaluator errored; a namespaced
-// GVR is read with no namespace (never authorized cluster-wide here); or the
-// verdict is a deny while no RBAC snapshot is published. Generic over every GVR.
+// informer alone: NotFound, or Undecided, which means "ask the apiserver, as
+// before". It is Undecided whenever any of these holds: the cache is off,
+// passthrough or metadata-only; the GVR's informer is not servable (not
+// registered, not synced, watch broken, type unconfirmed); the informer HOLDS
+// the object (the caller serves it); there is no identity or the evaluator
+// errored (no published RBAC snapshot included); a namespaced GVR is read with
+// no namespace (never authorized cluster-wide here); or the in-process evaluator
+// DENIES the caller (counted as denied_deferred, never answered here). Generic
+// over every GVR.
 //
-// Allowed and absent: NotFound. Denied: Forbidden, the same whether or not the
-// object exists. Each answered absence is counted once (no identity, GVR or name
-// on the counter).
+// Allowed and absent: NotFound, counted once (no identity, GVR or name on the
+// counter).
 func Decide(ctx context.Context, gvr schema.GroupVersionResource, namespace, name string) Decision {
 	d := Decision{GVR: gvr, Namespace: namespace, Name: name}
 	if cache.Disabled() {
@@ -179,20 +161,11 @@ func Decide(ctx context.Context, gvr schema.GroupVersionResource, namespace, nam
 			slog.Bool("no_identity", noIdentity), slog.Bool("evaluator_error", err != nil && !noIdentity))
 		return d
 	}
-	if allowed {
-		counts[OutcomeNotFound].Add(1)
-		d.Verdict = NotFound
+	if !allowed {
+		counts[OutcomeDeniedDeferred].Add(1)
 		return d
 	}
-	if snapshotUnpublished() {
-		return d
-	}
-	user, err := xcontext.UserInfo(ctx)
-	if err != nil {
-		return d
-	}
-	counts[OutcomeForbidden].Add(1)
-	d.Verdict = Forbidden
-	d.Username = user.Username
+	counts[OutcomeNotFound].Add(1)
+	d.Verdict = NotFound
 	return d
 }

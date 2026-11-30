@@ -4,9 +4,9 @@ package api
 // shared absence decision (internal/absence). A named GET the informer pivot
 // could not serve because its servable informer does not hold the object (the
 // get-miss fall-through, ReasonGetMissLetApiserver404) used to be dialled; the
-// decision (authorize first, then 404 or 403, with every fall-through) is
+// decision (authorize first; only an allowed miss is answered, as a 404; a deny or an undecided verdict is dialled) is
 // absence.Decide's, shared with objects.Get. This file only adapts the answer to
-// what the stage records today for the apiserver's 403 and 404: the canonical
+// what the stage records today for the apiserver's 404: the canonical
 // per-identity bodies, the item error, the stage outcome and the per-identity
 // sink. The dependency edge on the exact coordinate is recorded from the stage
 // path BEFORE this point (as before any dial), so a later CREATE of the object
@@ -46,12 +46,6 @@ func (r *resolveRun) answerAbsenceFromInformer(ctx context.Context, dictMu *sync
 	}
 	d := absence.Decide(ctx, gvr, namespace, name)
 	switch d.Verdict {
-	case absence.Forbidden:
-		// The same recording as the apiserver's 403 on the requester's own dial
-		// (#681 F2) and as a served LIST's deny (#961): the one identity-free
-		// canonical body, the same item error, a bump of the per-identity sink.
-		r.recordServedListDeny(dictMu, itemErrs, id, i, call, newRegateForbiddenVerb(gvr, namespace, name, "get"), "informer-absence")
-		return true
 	case absence.NotFound:
 		if msg, definite := definiteNotFoundMessage(call); definite {
 			// #1080 N1: the continueOnError stage's definite NotFound for this

@@ -380,20 +380,15 @@ func InformerAbsenceSnapshot() map[string]uint64 { return absence.Snapshot() }
 func RecordInformerAbsenceForTest(outcome string) { absence.RecordForTest(outcome) }
 
 // answerAbsence adapts the shared absence decision (internal/absence, #1668) to
-// objects.Get's output: the apiserver's 404 or 403 as a response status. All of
-// the rules (servable check, authorize first, every fall-through) are Decide's.
+// objects.Get's output: the apiserver's 404 as a response status, for a caller
+// the in-process evaluator allows. Every other case, a deny included, is not
+// answered here and goes to the apiserver. All of the rules are Decide's.
 func answerAbsence(ctx context.Context, gvr schema.GroupVersionResource, namespace, name string) (res Result, ok bool) {
 	d := absence.Decide(ctx, gvr, namespace, name)
-	switch d.Verdict {
-	case absence.NotFound:
-		res.GVR = gvr
-		res.Err = response.New(http.StatusNotFound, d.NotFoundError())
-		return res, true
-	case absence.Forbidden:
-		res.GVR = gvr
-		res.Err = response.New(http.StatusForbidden, d.ForbiddenError())
-		res.PerIdentityDenied = true
-		return res, true
+	if d.Verdict != absence.NotFound {
+		return Result{}, false
 	}
-	return Result{}, false
+	res.GVR = gvr
+	res.Err = response.New(http.StatusNotFound, d.NotFoundError())
+	return res, true
 }

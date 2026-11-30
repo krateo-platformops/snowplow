@@ -17,8 +17,8 @@ func TestIssue1668_InformerAbsenceReachesOTLP(t *testing.T) {
 	for _, p := range pointsFor(flatten(collectViaRealCallback(t, "deadbeef")), "snowplow_objects_informer_absence_total") {
 		before[p.attrs["outcome"]] = p.value
 	}
-	objects.RecordInformerAbsenceForTest("forbidden")
-	objects.RecordInformerAbsenceForTest("forbidden")
+	objects.RecordInformerAbsenceForTest("denied_deferred")
+	objects.RecordInformerAbsenceForTest("denied_deferred")
 	objects.RecordInformerAbsenceForTest("not_found")
 
 	pts := pointsFor(flatten(collectViaRealCallback(t, "deadbeef")), "snowplow_objects_informer_absence_total")
@@ -32,7 +32,7 @@ func TestIssue1668_InformerAbsenceReachesOTLP(t *testing.T) {
 		}
 		got[p.attrs["outcome"]] = p.value
 	}
-	if got["forbidden"]-before["forbidden"] != 2 || got["not_found"]-before["not_found"] != 1 {
+	if got["denied_deferred"]-before["denied_deferred"] != 2 || got["not_found"]-before["not_found"] != 1 {
 		t.Fatalf("values did not move with the counter: before %v after %v", before, got)
 	}
 }

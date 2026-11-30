@@ -212,11 +212,6 @@ func i677SetupCM(t *testing.T, ra *unstructured.Unstructured, blockCM bool) *i67
 	}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(sch, kinds, append(i677RBAC(), ra)...)
 	e.dyn = dyn
-	rw, err := cache.NewResourceWatcher(context.Background(), dyn)
-	if err != nil || rw == nil {
-		t.Fatalf("NewResourceWatcher: %v", err)
-	}
-	t.Cleanup(rw.Stop)
 	// The configmaps informer never syncs unless an arm asks for it: a synced one
 	// that misses answers the absence itself (#1668), and the arms of this file
 	// are about the ServiceAccount dial an unserved read makes (#677 pre-dial
@@ -225,6 +220,11 @@ func i677SetupCM(t *testing.T, ra *unstructured.Unstructured, blockCM bool) *i67
 	if blockCM {
 		blockInformerListForTest(t, dyn, "configmaps")
 	}
+	rw, err := cache.NewResourceWatcher(context.Background(), dyn)
+	if err != nil || rw == nil {
+		t.Fatalf("NewResourceWatcher: %v", err)
+	}
+	t.Cleanup(rw.Stop)
 	_, syncCh := rw.EnsureResourceType(restActionGVR)
 	select {
 	case <-syncCh:
