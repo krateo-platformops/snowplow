@@ -39,8 +39,11 @@ are byte-identical to before.
       the baseline arm's `SNOWPLOW_TAG`, not merely an ancestor of main) and whose other parents are exactly the PASS heads, with a
       tree equal to the clean merge of them (`git merge-tree`). So the pair differs by exactly the named PRs and the candidate has
       no code of its own. One rule for one or many PRs, chosen over "a single PR may be its bare head": a bare head could carry
-      main commits the baseline lacks, and proving otherwise needs this same merge. The merge commit must be fetchable from GitHub (a
-      pushed ref of this repository; it publishes nothing).
+      main commits the baseline lacks, and proving otherwise needs this same merge. **Where the merge commit lives:** on a branch named
+      `bench/candidate-<run>` in this repository (the run is the vm606 run, e.g. `bench/candidate-run34`), pushed by hand; the
+      build fetches it from there. Never a version-shaped tag (`N.N.N` tags are release tags and publish images), and never a PR
+      opened from it. Pushing a branch triggers no workflow here (the repository's workflows run on `pull_request` and on release
+      tags, not on a push to a branch), so the commit publishes nothing and is never built by CI. Delete the branch with the run.
 2. **The build, on the run's own VM, before any cluster** (`python3 -m bench.candidate build --record-json ...`, called by
    `candidate_build` in `run606_arm.sh` from both launchers). It takes ONLY `candidate.json`; its `run` must be the registry's run.
    Clone at exactly the record's commit (HEAD must be it), `sudo -n podman build` with the commit's `go/snowplow/Dockerfile`,
@@ -48,13 +51,21 @@ are byte-identical to before.
    READ THE PUSHED IMAGE BACK through the registry API: its digest must be the pushed one and its revision label the commit. The digest
    (`candidate-build-<L>.json`, kind `candidate_build/1`) becomes the arm's `EXPECTED_IMAGE_DIGEST`, so `digest_gate` proves the pods run
    exactly it. A launcher's dry pass builds nothing (an all-zero placeholder digest only the dry gate prints).
-   **The build cannot reach the GCE metadata server.** Dockerfile steps run as root with network access, and the metadata server would
-   hand them the orchestrator service account's access token, which holds more than the registry writer role. So, before the build,
-   `sudo iptables -I FORWARD -d 169.254.169.254 -j REJECT` is put in place (no build starts if it cannot be), and `metadata.google.internal`
-   and `metadata` resolve to a dead address inside the build (`--add-host`). The rule judges forwarded traffic, that is the build's
-   containers, and not the VM's own, so the Go module download still has the network and the host's gcloud keeps its credential. The
-   push credential is read AFTER the build, outside it (`gcloud auth print-access-token`, on the host), used through a registry auth
-   file in a scratch directory that is removed, and never put in an argv. The rule is removed when the build ends.
+   **The build cannot reach the GCE metadata server, and that is proven before the build.** Dockerfile steps run as root with network
+   access, and the metadata server would hand them the orchestrator service account's access token, which holds more than the registry
+   writer role. So, in order: a podman network named `snowplow-bench-build-<run>` is created for the build; `sudo iptables -I FORWARD
+   -d 169.254.169.254 -j REJECT` is put in place (no build starts if it cannot be); then a throwaway container of the Dockerfile's own
+   build image, ON THAT NETWORK, runs two `curl` probes with a 3 s limit: a POSITIVE CONTROL that must reach `https://proxy.golang.org/`
+   (the Go module proxy the build needs anyway, so "no network at all" can never read as "blocked") and the metadata server, which must
+   fail with curl exit 7 (refused) or 28 (timed out). The build refuses if the probe cannot run (podman or curl failing, exit 125-127),
+   if the control fails, if the metadata server answers, or if its exit is any other. Only then does `podman build --network
+   snowplow-bench-build-<run>` start; `metadata.google.internal` and `metadata` also resolve to a dead address inside it (`--add-host`).
+   The record's `metadata_server_blocked_during_build` and `block_probe` (network, image, both curl exit codes) come from the probe,
+   never a constant. The rule judges forwarded traffic, that is the build's containers, and not the VM's own, so the host's gcloud keeps
+   its credential. The push credential is read AFTER the build, outside it (`gcloud auth print-access-token`, on the host), used through
+   a registry auth file in a scratch directory that is removed, and never put in an argv. The rule and the network are removed when the
+   build ends. The VM's startup script installs `podman` and `iptables`, and `up` for a candidate run refuses a VM whose bootstrap marker
+   lacks either, so a missing tool fails the bring-up, not the build.
    podman runs through `sudo -n` (OS Login's admin role): a rootless podman needs subuid ranges an OS Login user lacks.
 3. **Offline declaration check** in every launcher, `vm606` and `run606.sh`'s dry pass (`python3 -m bench.candidate check-env`;
    unbuilt in the env file, built once the registry, repository and digest are set): the declaration and its record are whole and
@@ -103,7 +114,7 @@ never changes PASS/FAIL) and the pair log prints its lines. `durable rejudge` re
 ## Not proven offline
 
 Everything here is tested with fakes and shims. Four things only a real run shows: that the podman build and push work on the
-VM (packages from apt at bootstrap); that the FORWARD rule really stops the build's containers from reaching the metadata server
-under the VM's podman network (netavark) while the module download still works; that the snowplow node pool's default scopes
+VM (packages from apt at bootstrap); that the FORWARD rule and the probe behave as the shims say on the VM's real podman network (netavark): the
+probe must see the metadata server fail and the Go module proxy answer (the build refuses otherwise, before any image exists); that the snowplow node pool's default scopes
 (`devstorage.read_only`) let the nodes pull from Artifact Registry (the digest gate is the proof, before any load); and the real
 registry API's answers to the read-back, and gcloud's acceptance of `--cleanup-policies` at creation.

@@ -70,6 +70,14 @@ METADATA_IP = "169.254.169.254"
 METADATA_HOSTS = ("metadata.google.internal", "metadata")
 IPTABLES = ["sudo", "-n", "iptables"]
 _METADATA_RULE = ["FORWARD", "-d", METADATA_IP, "-j", "REJECT"]
+#: the positive control: an endpoint the build needs anyway (the Go module proxy), which the probe container MUST reach, so that "no
+#: network at all" can never read as "metadata blocked"
+CONTROL_URL = "https://proxy.golang.org/"
+PROBE_TIMEOUT_S = 3
+#: curl's exit codes that say the connection did not happen (7: refused / unreachable, 28: timed out): the only ones that count as
+#: "blocked". 125-127 are podman or the shell failing to run the probe at all.
+_CURL_BLOCKED = (7, 28)
+_FROM = re.compile(r"^\s*FROM\s+(\S+)", re.M | re.I)
 CONTEXT = "go/snowplow"
 BUILD_KIND = "candidate_build/1"
 #: the registry host and the repository path the build produces (the chart's image.registry and image.repository)
@@ -466,6 +474,30 @@ def metadata_blocked(run, ip: str = METADATA_IP) -> tuple[list[str], list[str]]:
     return [*IPTABLES, "-I", *_METADATA_RULE], [*IPTABLES, "-D", *_METADATA_RULE]
 
 
+def probe_block(run, network: str, image: str) -> dict:
+    """PROVE the block, on the network the build will use, before the build: a throwaway container of `image` (the Dockerfile's own
+    build image, so nothing extra is pulled) on `network` must (1) reach CONTROL_URL (positive control) and (2) FAIL to reach the
+    metadata server (curl exit 7 or 28 within PROBE_TIMEOUT_S). Raises Refused when the probe cannot run, the control fails, or the
+    metadata server answers; returns the probe's own result, which is what the build record's flag comes from."""
+    def curl(url: str, *more: str):
+        return run([*PODMAN, "run", "--rm", "--network", network, image, "curl", "--silent", "--show-error", "--output", "/dev/null",
+                    "--max-time", str(PROBE_TIMEOUT_S), *more, url])
+    control = curl(CONTROL_URL)
+    if control.returncode != 0:
+        why = ("the probe container could not run" if control.returncode in (125, 126, 127) else
+               f"the container could not reach {CONTROL_URL} (curl exit {control.returncode}): with no network at all a blocked "
+               f"metadata server proves nothing")
+        raise Refused(f"the build's network control failed: {why}: {(control.stderr or '').strip()[-200:]}")
+    meta = curl(f"http://{METADATA_IP}/")
+    if meta.returncode == 0:
+        raise Refused(f"the build's network REACHES the metadata server ({METADATA_IP}): a build step could mint the orchestrator SA's token")
+    if meta.returncode not in _CURL_BLOCKED:
+        raise Refused(f"the metadata probe could not run (exit {meta.returncode}), so the block is unproven: "
+                      f"{(meta.stderr or '').strip()[-200:]}")
+    return {"network": network, "image": image, "control_url": CONTROL_URL, "control_rc": control.returncode,
+            "metadata_ip": METADATA_IP, "metadata_rc": meta.returncode, "metadata_blocked": True}
+
+
 def build(record: dict, registry_path: str, workdir: str, *, repo_url: str = REPO_URL, run=_run, token=access_token,
           read_back=registry) -> dict:
     """Build the candidate image of the commit in `record` (verify's record, the ONLY input) and push it to `registry_path`
@@ -499,6 +531,9 @@ def build(record: dict, registry_path: str, workdir: str, *, repo_url: str = REP
             raise Refused(f"{what} failed (rc={r.returncode}): {(r.stderr or r.stdout or '').strip()[-300:]}")
         return (r.stdout or "").strip()
     blocked = False
+    network = f"{REPO_PREFIX}build-{record['run']}"
+    made_network = False
+    probe: dict = {}
     try:
         step(["git", "clone", "--quiet", repo_url, src], "git clone")
         if run(["git", "-C", src, "checkout", "--quiet", "--detach", commit]).returncode != 0:
@@ -509,10 +544,17 @@ def build(record: dict, registry_path: str, workdir: str, *, repo_url: str = REP
             raise Refused(f"the checkout's HEAD {head} is not the candidate commit {commit}")
         if not os.path.isfile(os.path.join(src, DOCKERFILE)):
             raise Refused(f"the commit has no {DOCKERFILE}")
-        # the build's containers must not reach the metadata server: no build without the block in place
+        # the build's containers must not reach the metadata server: no build without the block in place AND PROVEN, on the very
+        # network the build uses, with a positive control
+        base = _FROM.search(open(os.path.join(src, DOCKERFILE)).read())
+        if not base:
+            raise Refused(f"{DOCKERFILE} names no FROM image: the block cannot be probed")
+        step([*PODMAN, "network", "create", network], "podman network create")
+        made_network = True
         step(block, "the metadata-server block (a build whose steps could mint the orchestrator SA's token never starts)")
         blocked = True
-        step([*PODMAN, "build", "--platform", "linux/amd64", "--file", os.path.join(src, DOCKERFILE),
+        probe = probe_block(run, network, base.group(1))
+        step([*PODMAN, "build", "--platform", "linux/amd64", "--network", network, "--file", os.path.join(src, DOCKERFILE),
               *[x for h in METADATA_HOSTS for x in ("--add-host", f"{h}:192.0.2.1")],
               "--build-arg", f"COMMIT_HASH={commit}", "--label", f"org.opencontainers.image.revision={commit}",
               "--label", f"org.opencontainers.image.source=https://github.com/{REPO}",
@@ -532,6 +574,8 @@ def build(record: dict, registry_path: str, workdir: str, *, repo_url: str = REP
         if label != commit:
             raise Refused(f"the pushed image's OCI revision label is {label!r}, not the candidate commit {commit}")
     finally:
+        if made_network:
+            run([*PODMAN, "network", "rm", "--force", network])
         if blocked:
             run(unblock)              # best effort: on the run's disposable VM a rule left behind blocks only forwarded metadata traffic
         for f in (authfile,):
@@ -541,7 +585,7 @@ def build(record: dict, registry_path: str, workdir: str, *, repo_url: str = REP
                 pass
     return {"kind": BUILD_KIND, "run": record["run"], "commit": commit, "registry": host, "repository": package,
             "ref": f"{ref}@{pushed}", "digest": pushed, "revision_label": label, "built_at": time.time(),
-            "metadata_server_blocked_during_build": True}
+            "metadata_server_blocked_during_build": probe.get("metadata_blocked") is True, "block_probe": probe}
 
 
 # ─── the CLI ────────────────────────────────────────────────────────────────

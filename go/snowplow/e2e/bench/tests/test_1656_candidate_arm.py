@@ -63,7 +63,7 @@ def repo(tmp_path):
     git(r, "init", "-q", "-b", "main")
     commit_file(r, "a.txt", "a\n", "base a")
     (r / "go" / "snowplow").mkdir(parents=True)
-    commit_file(r, "go/snowplow/Dockerfile", "FROM scratch\n", "the Dockerfile")
+    commit_file(r, "go/snowplow/Dockerfile", "FROM golang:1.27.3-trixie AS builder\nRUN true\n", "the Dockerfile")
     m0 = commit_file(r, "b.txt", "b\n", "base b")
     out = {"dir": str(r), "main": m0}
     for name, (f, text) in {"pr1": ("a.txt", "a1\n"), "pr2": ("b.txt", "b2\n"), "pr3": ("a.txt", "conflicting\n")}.items():
@@ -402,8 +402,9 @@ class Shim:
     """`run` for candidate.build: git is real (against the scratch repository), sudo podman and sudo iptables are recorded and
     podman push writes the digest file; `sudo -n podman login` receives the token on stdin and must never see it in argv."""
 
-    def __init__(self, repo, digest=DIG, fail=None, head=None):
+    def __init__(self, repo, digest=DIG, fail=None, head=None, control_rc=0, metadata_rc=7):
         self.repo, self.digest, self.fail, self.head, self.calls, self.stdin = repo, digest, fail, head, [], []
+        self.control_rc, self.metadata_rc = control_rc, metadata_rc      # the probe container's curl exits (7: refused)
 
     def __call__(self, argv, **kw):
         self.calls.append(argv)
@@ -413,6 +414,9 @@ class Shim:
             return subprocess.CompletedProcess(argv, 0, "", "")
         if argv[:3] == ["sudo", "-n", "podman"]:
             verb = argv[3]
+            if verb == "run":     # the probe container: curl to the control URL, or to the metadata server
+                rc = self.metadata_rc if "169.254.169.254" in " ".join(argv) else self.control_rc
+                return subprocess.CompletedProcess(argv, rc, "", "curl: (7) Failed to connect" if rc else "")
             if verb == self.fail:
                 return subprocess.CompletedProcess(argv, 125, "", f"{verb}: boom")
             if verb == "login":
@@ -469,6 +473,51 @@ def test_the_build_runs_with_the_metadata_server_unreachable_and_reads_its_crede
     assert ["--add-host", "metadata.google.internal:192.0.2.1"] == build[build.index("--add-host"):build.index("--add-host") + 2]
     assert "metadata:192.0.2.1" in build
     assert rec["metadata_server_blocked_during_build"] is True
+    # the flag is the probe's result: its network, image, the control and the metadata exit codes
+    assert rec["block_probe"] == {"network": "snowplow-bench-build-run34", "image": "golang:1.27.3-trixie",
+                                  "control_url": "https://proxy.golang.org/", "control_rc": 0, "metadata_ip": "169.254.169.254",
+                                  "metadata_rc": 7, "metadata_blocked": True}
+    # the probe ran on the SAME named network the build uses, after the block and before the build
+    net = "snowplow-bench-build-run34"
+    assert ["sudo", "-n", "podman", "network", "create", net] in shim.calls
+    assert build[build.index("--network") + 1] == net
+    runs = [i for i, x in enumerate(shim.calls) if x[3:4] == ["run"]]
+    i_rule = shim.calls.index(["sudo", "-n", "iptables", "-I", "FORWARD", "-d", "169.254.169.254", "-j", "REJECT"])
+    i_build_call = next(i for i, x in enumerate(shim.calls) if x[3:4] == ["build"])
+    assert len(runs) == 2 and i_rule < min(runs) and max(runs) < i_build_call
+    assert all(shim.calls[i][shim.calls[i].index("--network") + 1] == net for i in runs)
+    assert any("https://proxy.golang.org/" in shim.calls[i] for i in runs) and any("http://169.254.169.254/" in shim.calls[i] for i in runs)
+    assert ["sudo", "-n", "podman", "network", "rm", "--force", net] in shim.calls
+
+
+def _refused_before_the_build(repo, tmp_path, words, **kw):
+    shim = Shim(repo, **kw)
+    with pytest.raises(candidate.Refused, match=words):
+        run_build(repo, tmp_path, shim=shim)
+    assert not [x for x in shim.calls if x[3:4] == ["build"]] and not [x for x in shim.calls if "<token read>" in x]
+    assert [x for x in shim.calls if x[3:5] == ["network", "rm"]]       # the network is cleaned up
+    assert ["sudo", "-n", "iptables", "-D", "FORWARD", "-d", "169.254.169.254", "-j", "REJECT"] in shim.calls
+
+
+def test_the_build_refuses_when_the_probe_reaches_the_metadata_server(repo, tmp_path):
+    _refused_before_the_build(repo, tmp_path, "REACHES the metadata server", metadata_rc=0)
+
+
+def test_the_build_refuses_when_the_positive_control_fails(repo, tmp_path):
+    # no network at all would block the metadata server too: it must not read as "blocked"
+    _refused_before_the_build(repo, tmp_path, "network control failed.*could not reach https://proxy.golang.org/", control_rc=6,
+                              metadata_rc=7)
+
+
+def test_the_build_refuses_when_the_probe_cannot_run(repo, tmp_path):
+    _refused_before_the_build(repo, tmp_path, "network control failed: the probe container could not run", control_rc=125,
+                              metadata_rc=125)
+    _refused_before_the_build(repo, tmp_path, "metadata probe could not run .exit 126., so the block is unproven",
+                              control_rc=0, metadata_rc=126)
+
+
+def test_the_block_is_unproven_by_an_exit_that_is_neither_refused_nor_timed_out(repo, tmp_path):
+    _refused_before_the_build(repo, tmp_path, "block is unproven", metadata_rc=6)
 
 
 def test_no_build_starts_when_the_metadata_block_cannot_be_put_in_place(repo, tmp_path):

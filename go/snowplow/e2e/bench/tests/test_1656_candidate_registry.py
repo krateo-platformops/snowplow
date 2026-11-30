@@ -39,8 +39,11 @@ def _file(tmp: Path, env: dict[str, str]) -> str:
     return str(p)
 
 
-def _up(capsys, monkeypatch, env=None, *extra, yes=True):
-    monkeypatch.setenv("FAKE_BOOTSTRAP", json.dumps(BOOT))
+TOOLS_BOOT = {**BOOT, "podman": "podman version 5.4.2", "iptables": "iptables v1.8.11 (nf_tables)"}
+
+
+def _up(capsys, monkeypatch, env=None, *extra, yes=True, boot=None):
+    monkeypatch.setenv("FAKE_BOOTSTRAP", json.dumps(boot or TOOLS_BOOT))
     path = _file(Path(__import__("os").environ["HOME"]), env or _env())
     return _run(capsys, "up", "--env-file", path, "--run", RUN, "--ttl-hours", "15", *(["--yes"] if yes else []),
                 "--poll-s", "0", "--zone", ZONE, *extra)
@@ -220,3 +223,22 @@ def test_plan_iam_says_the_registry_is_repository_level_and_the_vm_gets_podman(f
     # the required APIs of a release run do not include Artifact Registry (only a candidate run calls it)
     from bench import gcp_apis
     assert gcp_apis.CANDIDATE_API not in gcp_apis.required()["apis"]
+
+
+def test_the_startup_script_installs_what_the_build_needs_and_the_readiness_checks_it():
+    script = vm606.startup_script()
+    assert "podman iptables" in script and '"iptables": out("iptables", "--version")' in script
+    assert vm606.bootstrap_mismatch(BOOT) == []                     # a release run's readiness is unchanged
+    assert vm606.bootstrap_mismatch(BOOT, vm606.CANDIDATE_TOOLS) == [
+        "podman missing (a candidate arm's build needs it)", "iptables missing (a candidate arm's build needs it)"]
+    assert vm606.bootstrap_mismatch(TOOLS_BOOT, vm606.CANDIDATE_TOOLS) == []
+
+
+def test_up_for_a_candidate_run_refuses_a_vm_that_bootstrapped_without_podman_or_iptables(fake, capsys, monkeypatch):
+    rc, _out, err = _up(capsys, monkeypatch, boot=BOOT)
+    assert rc != 0 and "podman missing" in err and "iptables missing" in err
+
+
+def test_up_for_a_release_run_does_not_need_them(fake, capsys, monkeypatch):
+    rc, _out, err = _up(capsys, monkeypatch, env=dict(ENV), boot=BOOT)
+    assert rc == 0, err

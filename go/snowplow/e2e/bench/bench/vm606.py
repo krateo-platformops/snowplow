@@ -1193,7 +1193,7 @@ install -d -m 0755 "$M"
 [ -s "$M/bootstrap.json" ] && exit 0
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
-apt-get install -y -q --no-install-recommends git python3 python3-venv python3-pip ca-certificates curl gnupg podman
+apt-get install -y -q --no-install-recommends git python3 python3-venv python3-pip ca-certificates curl gnupg podman iptables
 if ! apt-cache madison google-cloud-cli | grep -q " {GCLOUD_APT_VERSION} "; then
   curl -fsSL https://packages.cloud.google.com/apt/doc/apt-key.gpg | gpg --dearmor -o /usr/share/keyrings/vm606-cloud.google.gpg
   echo "deb [signed-by=/usr/share/keyrings/vm606-cloud.google.gpg] https://packages.cloud.google.com/apt cloud-sdk main" \\
@@ -1225,6 +1225,7 @@ print(json.dumps({{
     "bash": out("bash", "--version").splitlines()[0],
     "git": out("git", "--version"),
     "podman": out("podman", "--version"),
+    "iptables": out("iptables", "--version"),
 }}))
 PY
 mv "$M/bootstrap.json.tmp" "$M/bootstrap.json"
@@ -1234,16 +1235,22 @@ mv "$M/bootstrap.json.tmp" "$M/bootstrap.json"
 def _bootstrapped(st: dict, run: str) -> None:
     """push-secret and launch act only on a VM whose bootstrap up verified (the record's `bootstrap`)."""
     got = st.get("bootstrap")
-    if not isinstance(got, dict) or bootstrap_mismatch(got):
+    if not isinstance(got, dict) or bootstrap_mismatch(got, CANDIDATE_TOOLS if st.get("registry") else ()):
         raise Refused(f"run {run}'s record holds no verified bootstrap of {vm_name(run)}: "
                       f"`python3 -m bench.vm606 up --run {run} --yes` resumes its bootstrap wait")
 
 
-def bootstrap_mismatch(got: dict) -> list[str]:
+#: what a CANDIDATE run's build needs on the VM beyond the base tools (#1656): checked by up's readiness, so a VM that lacks them
+#: fails the bring-up at once, not at the build
+CANDIDATE_TOOLS = ("podman", "iptables")
+
+
+def bootstrap_mismatch(got: dict, need: tuple[str, ...] = ()) -> list[str]:
     want = {"kubectl": KUBECTL_VERSION, "helm": HELM_VERSION, "gcloud": GCLOUD_APT_VERSION.split("-")[0]}
     bad = [f"{k} {got.get(k)!r}, want {v!r}" for k, v in want.items() if got.get(k) != v]
     if not got.get("gke-gcloud-auth-plugin"):
         bad.append("gke-gcloud-auth-plugin missing")
+    bad += [f"{t} missing (a candidate arm's build needs it)" for t in need if not got.get(t)]
     return bad
 
 
@@ -1832,7 +1839,7 @@ def wait_for_bootstrap(run: str, a) -> None:
     got = gcevm.wait_for_marker(name, a.project, a.zone, script, ready_timeout_s=a.ssh_ready_timeout_s,
                                 timeout_s=a.bootstrap_timeout_s, poll_s=a.poll_s, hint=resume_hint(run),
                                 marker_path=BOOTSTRAP_MARKER, attempt_s=SSH_ATTEMPT_S)
-    bad = bootstrap_mismatch(got)
+    bad = bootstrap_mismatch(got, CANDIDATE_TOOLS if _state(run).get("registry") else ())
     if bad:
         raise Refused(f"{name}'s tools are not the laptop's: {'; '.join(bad)}; {down_hint(run)}")
     _save_state(run, bootstrap=got)
