@@ -560,8 +560,8 @@ func evalJQE(q string, ds any) (string, error) {
 
 	// Not cancellable, as on context.TODO() before; Background is the context
 	// the gojq fork does not poll per opcode (execute.go:24) — run 23.
-	out, err := jqutil.Eval(context.Background(),
-		jqutil.EvalOptions{
+	out, err := jqsupport.Eval(context.Background(),
+		jqsupport.EvalOptions{
 			Query:        q,
 			Unquote:      true,
 			Data:         ds,

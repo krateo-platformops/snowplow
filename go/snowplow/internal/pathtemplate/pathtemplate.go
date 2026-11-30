@@ -259,8 +259,7 @@ func Compile(tmpl string) *Template {
 	if err != nil {
 		return &Template{err: jqsupport.SanitizeError(fmt.Errorf("invalid jq query %q: %w", q, err))}
 	}
-	code, err := gojq.Compile(rewrite(parsed),
-		gojq.WithModuleLoader(jqsupport.ModuleLoader()),
+	code, err := jqsupport.CompileQuery(rewrite(parsed), jqsupport.ModuleLoader(),
 		gojq.WithFunction(rawFunc, 0, 0, func(v any, _ []any) any { return rawOf(v) }),
 		gojq.WithFunction(expressionFunc, 0, 0, func(v any, _ []any) any { return expressionParts(v) }),
 	)

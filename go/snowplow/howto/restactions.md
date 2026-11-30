@@ -630,6 +630,60 @@ A stage that has no `path` at all has no template and is unchanged. `${ .path }`
 without `segments()` is one value, and jq's `tostring` of null is the text
 `null`.
 
+### jq builtins snowplow adds (#1664)
+
+Every jq program snowplow runs (a stage `filter`, an iterator, a `path`,
+`payload`, `headers` or `endpointRef.name` template, and a widget's
+`widgetDataTemplate` / `resourcesRefsTemplate`) is compiled with the same set of
+extra builtins, so each is available everywhere with one meaning:
+
+| builtin | input | output |
+|---|---|---|
+| `sha256` | a string | the lowercase hex SHA-256 of its UTF-8 bytes (64 characters). Any other input (`null`, number, boolean, array, object) is a jq error: nothing is converted. |
+
+`sha256` is pure: the same string always gives the same digest.
+
+#### Reading the caller's own object by a hashed username (the S7 pattern)
+
+A per-user object can be named by a digest of the username, for example a
+dashboard layout in ConfigMap `krateo-user-layouts/dashboard-<first 16 hex of
+sha256(username)>`. The username reaches the RESTAction as a widget's declared
+identity, never as client input:
+
+```yaml
+# the Widget: declares the identity it depends on, and points at the RESTAction
+spec:
+  identityContext: [username]
+  apiRef: { name: dashboard-layout, namespace: demo-system }
+---
+# the RESTAction: the stage reads the caller's own ConfigMap
+spec:
+  api:
+    - name: layout
+      path: ${ "/api/v1/namespaces/krateo-user-layouts/configmaps/dashboard-\(.username | sha256 | .[0:16])" }
+      errorKey: layoutError      # a missing ConfigMap maps to a default
+      continueOnError: true
+```
+
+The security contract:
+
+- **The stage is dialled as the caller.** Give it no `endpointRef` and no
+  `userAccessFilter`. The Kubernetes apiserver then answers the GET with the
+  caller's own credential, so RBAC on that ConfigMap name is the authorization.
+- **The username is a lookup key, not an authorization.** A widget with
+  `identityContext: [username]` gets `username` from the authenticated JWT; a
+  `?extras=username=...` the client sends is replaced. A direct `/call` of the
+  RESTAction with a forged `?extras=username=...` computes another user's name,
+  and the apiserver answers that GET with a 403 for the caller, never with the
+  other user's data.
+- With an `endpointRef` (a ServiceAccount or third-party credential) or a
+  `userAccessFilter` stage the read is no longer made as the caller, and the
+  contract does not hold: do not use this pattern there.
+- The cell is per user (the declared `username` is folded into the cache key),
+  a ConfigMap created or updated later marks the cell for refresh, and an RBAC
+  grant for the caller rotates the caller's key, so a cached 403 is not served
+  after a grant.
+
 ### `endpointRef` never names a per-user credential
 
 A stage's `endpointRef` may never name a per-user credential Secret: the

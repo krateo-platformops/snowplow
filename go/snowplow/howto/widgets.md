@@ -84,6 +84,13 @@ not evaluated. The (wrapped) result is set into the static `widgetData` at
 | any other value | the key is set to it |
 | several outputs | unchanged: `jqutil.Eval` concatenates their JSON text and the first JSON value of the text is used (`1, 2` is `12`, `"a", "b"` is `"a"`); do not rely on it |
 
+`widgetDataTemplate` and `resourcesRefsTemplate` run with snowplow's shared jq
+builtins (#1664): `sha256` maps a string to the lowercase hex SHA-256 of its
+UTF-8 bytes and is a jq error on any other input. A widget that declares
+`identityContext: [username]` and whose `apiRef` RESTAction reads the caller's own
+object by `\(.username | sha256 | .[0:16])` must dial that read as the caller; the
+contract is in [`restactions.md`](restactions.md#jq-builtins-snowplow-adds-1664).
+
 (Before this rule `empty` was written as `""`.) A *read* error on `widgetDataTemplate` **fails soft** to the
 static-only `widgetData` (`resolveWidgetData`, `resolve.go`) — a load-bearing
 invariant kept symmetric with the cache routing predicate so a read error can

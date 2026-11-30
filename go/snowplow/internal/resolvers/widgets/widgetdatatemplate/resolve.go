@@ -57,7 +57,7 @@ func Resolve(ctx context.Context, opts ResolveOptions) (res []EvalResult, err er
 		if exp, ok := jqutil.MaybeQuery(expression); ok {
 
 			jq := slowcall.Start(ctx, slowcall.PhaseJQ) // #1054
-			s, err = jqutil.Eval(ctx, jqutil.EvalOptions{
+			s, err = jqsupport.Eval(ctx, jqsupport.EvalOptions{
 				Query: exp, Data: opts.DataSource, Unquote: false,
 				ModuleLoader: jqsupport.ModuleLoader(),
 			})

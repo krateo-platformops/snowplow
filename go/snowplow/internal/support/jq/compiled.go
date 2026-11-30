@@ -8,8 +8,9 @@ package jq
 // WHAT A PROGRAM DEPENDS ON. gojq.Compile's output is a function of the query
 // text, the compiler options, and the source of every module the query
 // imports or includes (read through the loader at compile time). Compile always
-// uses the same option — WithModuleLoader(ModuleLoader()), the process loader —
-// so an entry is keyed by the query text and carries the module sources the
+// uses the same options — Builtins() (#1664, one set at every compile site, so
+// it is no part of the key) and WithModuleLoader(ModuleLoader()), the process
+// loader — so an entry is keyed by the query text and carries the module sources the
 // compile read that can change:
 //   - built-in modules are embedded in the binary: they cannot change;
 //   - operator modules are files under JQ_MODULES_PATH (a ConfigMap mount the
@@ -189,7 +190,7 @@ func (c *programCache) compileRecording(query string) (*gojq.Code, []moduleSourc
 		return nil, nil, fmt.Errorf("invalid jq query %q: %w", query, err)
 	}
 	rec := &recordingLoader{base: c.loader()}
-	code, err := gojq.Compile(pq, gojq.WithModuleLoader(rec))
+	code, err := CompileQuery(pq, rec)
 	custom := rec.finish()
 	if err != nil {
 		return nil, nil, fmt.Errorf("unable to compile jq query %q: %w", query, err)

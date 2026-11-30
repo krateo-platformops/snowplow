@@ -31,11 +31,7 @@ func IterateValues(ctx context.Context, query string, data any, ml gojq.ModuleLo
 	if err != nil {
 		return nil, fmt.Errorf("invalid jq query %q: %w", query, err)
 	}
-	var opts []gojq.CompilerOption
-	if ml != nil {
-		opts = append(opts, gojq.WithModuleLoader(ml))
-	}
-	code, err := gojq.Compile(q, opts...)
+	code, err := CompileQuery(q, ml)
 	if err != nil {
 		return nil, fmt.Errorf("unable to compile jq query %q: %w", query, err)
 	}
