@@ -698,26 +698,17 @@ func inlineParentIdentityForKey(ctx context.Context, cr map[string]any) map[stri
 	if err != nil {
 		return nil
 	}
-	out := map[string]any{}
-	if ui.Username != "" {
-		out["username"] = ui.Username
-	}
-	if len(ui.Groups) > 0 {
-		// JSON-native []any (NOT []string) — key-only here, so this doesn't hit
-		// the resolve-input DeepCopyJSON panic today, but mirror DeclaredIdentity
-		// so ALL identity-extras are JSON-native by construction (shape
-		// uniformity, feedback_no_special_cases). Key-parity byte-identical:
-		// json.Marshal treats []string and []any identically.
-		g := make([]any, len(ui.Groups))
-		for i, v := range ui.Groups {
-			g[i] = v
-		}
-		out["groups"] = g
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
+	// #1644: the same materialiser a declared identityContext uses, so the key
+	// fold and the template cannot drift on the identity's shape.
+	return widgets.IdentityExtras(ui, []string{"username", "groups"})
+}
+
+// widgetFoldsUsername reports whether the widget's key (and so its cell) folds
+// the requester's USERNAME: a declared identityContext naming it, or an
+// inline-embedding parent (the inline marker folds {username, groups}). A seed
+// run as a group representative has no username and cannot produce that cell.
+func widgetFoldsUsername(cr map[string]any) bool {
+	return widgets.DeclaresUsername(cr) || hasInlineGETRef(cr)
 }
 
 // l1Get is a customer dispatch's L1 read of its response cell, timed as the

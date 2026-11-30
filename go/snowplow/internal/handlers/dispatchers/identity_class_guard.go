@@ -193,8 +193,7 @@ const (
 // the class NOW (the sub-gen is monotone, so an identity that has left a class
 // can never be promoted back into it):
 //
-//	(a) the canonical group representative ("", RepresentativeGroups ∪
-//	    system:authenticated) — the seed's own representative shape
+//	(a) the canonical group representative ("", RepresentativeGroups) — the seed's own representative shape
 //	    (withCohortSeedContext); covers every group-only class with no per-user
 //	    tracking;
 //	(b) the cell's recent hitters (ResolvedEntry.RecentHitters, most recent
@@ -206,7 +205,10 @@ func repickRepresentative(ctx context.Context, inputs *cache.ResolvedKeyInputs, 
 	if inputs == nil {
 		return "", nil, "", false
 	}
-	g := rbac.WithAuthenticatedGroup("", inputs.RepresentativeGroups)
+	// #1644: the recorded representative is the credential's own groups (bare),
+	// the identity the refresh folds and renders; the class check evaluates the
+	// apiserver's group set itself (IdentityClassOf).
+	g := slices.Clone(inputs.RepresentativeGroups)
 	if identityClassDrift(ctx, inputs, "", g) == "" {
 		return "", g, repSourceGroup, true
 	}
