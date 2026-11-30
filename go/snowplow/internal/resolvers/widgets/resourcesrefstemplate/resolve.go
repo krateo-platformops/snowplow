@@ -127,8 +127,8 @@ func evalJQE(ctx context.Context, q string, ds any) (string, error) {
 	}
 
 	defer slowcall.Start(ctx, slowcall.PhaseJQ).End() // #1054
-	out, err := jqutil.Eval(ctx,
-		jqutil.EvalOptions{
+	out, err := jqsupport.Eval(ctx,
+		jqsupport.EvalOptions{
 			Query:        q,
 			Unquote:      true,
 			Data:         ds,

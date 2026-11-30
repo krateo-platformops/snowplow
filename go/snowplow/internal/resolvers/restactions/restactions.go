@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
-	"github.com/krateo-platformops/plumbing/jqutil"
 	"github.com/krateo-platformops/plumbing/ptr"
 	templates "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/redact"
@@ -182,7 +181,7 @@ func resolve(ctx context.Context, opts ResolveOptions) (ra *templates.RESTAction
 // in the same order, and the same text, written by jqutil's own encoder.
 // jqutil.Eval encodes each output as the iterator yields it, through one
 // encoder, with no separator; the identity program yields its input
-// unchanged, so jqutil.Eval(".") of one output is that encoder applied to it,
+// unchanged, so jqsupport.Eval(".") of one output is that encoder applied to it,
 // and the concatenation is jqutil.Eval's text for the whole stream.
 //
 // The program comes from jqsupport.Compile (run 23: the per-resolve parse +
@@ -210,7 +209,7 @@ func evalFilter(ctx context.Context, query string, data any) ([]any, string, err
 		if verr, isErr := v.(error); isErr {
 			return nil, "", verr
 		}
-		s, err := jqutil.Eval(ctx, jqutil.EvalOptions{Query: ".", Data: v})
+		s, err := jqsupport.EncodeValue(ctx, v)
 		if err != nil {
 			return nil, "", err
 		}

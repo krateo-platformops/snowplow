@@ -17,7 +17,6 @@ import (
 	"time"
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
-	"github.com/krateo-platformops/plumbing/jqutil"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/handlers/dispatchers"
 	"github.com/krateo-platformops/snowplow/internal/handlers/middleware"
@@ -692,7 +691,7 @@ func passThroughCallFailure(wri http.ResponseWriter, rec *exportRecorder) {
 // explicit jq path wins; otherwise common list shapes are auto-detected.
 func extractRows(ctx context.Context, doc any, rowsPath string) ([]any, error) {
 	if rowsPath != "" {
-		s, err := jqutil.Eval(ctx, jqutil.EvalOptions{
+		s, err := jqsupport.Eval(ctx, jqsupport.EvalOptions{
 			Query:        rowsPath,
 			Data:         doc,
 			ModuleLoader: jqsupport.ModuleLoader(),
