@@ -109,11 +109,11 @@ def test_the_cleanup_policy_is_set_by_its_own_command_after_the_create_never_a_c
     assert i_create < i_pol < i_list < i_bind                    # set, then read back, before the bindings
     doc = json.loads(_repo_file(fake).read_text())
     assert doc["cleanupPolicies"] == {"delete-after-the-run": {"id": "delete-after-the-run", "action": "DELETE",
-                                                              "condition": {"olderThan": f"{15 * 3600}s"}}}
+                                                              "condition": {"olderThan": f"{15 * 3600}s", "tagState": "ANY"}}}
     # the policy FILE the bench wrote is what the SDK's --policy parser reads: a list, name, action.type the enum NAME, one condition
     pf = pol[0][pol[0].index("--policy") + 1]
     assert json.loads(Path(pf).read_text()) == [{"name": "delete-after-the-run", "action": {"type": "DELETE"},
-                                                 "condition": {"olderThan": f"{15 * 3600}s"}}]
+                                                 "condition": {"tagState": "ANY", "olderThan": f"{15 * 3600}s"}}]
     assert doc["cleanupPolicyDryRun"] is False
 
 
@@ -128,17 +128,23 @@ def test_a_policy_that_cannot_be_set_refuses_up_and_deletes_the_repository_just_
 
 
 @pytest.mark.parametrize("bad, says", [
-    ('[{"name": "delete-after-the-run", "action": {"type": "KEEP"}, "condition": {"olderThan": "54000s"}}]', "cleanup policies are"),
-    ('[{"name": "delete-after-the-run", "action": {"type": "DELETE"}, "condition": {"olderThan": "1s"}}]', "cleanup policies are"),
+    ('[{"name": "delete-after-the-run", "action": {"type": "KEEP"}, "condition": {"olderThan": "54000s", "tagState": "ANY"}}]', "cleanup policies are"),
+    ('[{"name": "delete-after-the-run", "action": {"type": "DELETE"}, "condition": {"olderThan": "1s", "tagState": "ANY"}}]', "cleanup policies are"),
+    # run 34 attempt 3: the server stored a tagState the file did not name
+    ('[{"name": "delete-after-the-run", "action": {"type": "DELETE"}, "condition": {"olderThan": "54000s", "tagState": "TAG_STATE_UNSPECIFIED"}}]',
+     '"tagState": "TAG_STATE_UNSPECIFIED"'),
+    ('[{"name": "delete-after-the-run", "action": {"type": "DELETE"}, "condition": {"olderThan": "54000s", "tagState": "UNTAGGED"}}]',
+     '"tagState": "UNTAGGED"'),
+    ('[{"name": "delete-after-the-run", "action": {"type": "DELETE"}, "condition": {"olderThan": "54000s"}}]', '"olderThan": "54000s"}'),
     ('[{"name": "other", "action": {"type": "DELETE"}, "condition": {"olderThan": "54000s"}}]', "cleanup policies are"),
-    ('[{"name": "delete-after-the-run", "action": {"type": "DELETE"}, "condition": {"olderThan": "54000s", "tagState": "tagged"}}]',
+    ('[{"name": "delete-after-the-run", "action": {"type": "DELETE"}, "condition": {"olderThan": "54000s", "tagState": "ANY", "tagPrefixes": ["v"]}}]',
      "cleanup policies are"),
-    ('[{"name": "delete-after-the-run", "action": {"type": "DELETE"}, "condition": {"olderThan": "54000s"}, "mostRecentVersions": {}}]',
+    ('[{"name": "delete-after-the-run", "action": {"type": "DELETE"}, "condition": {"olderThan": "54000s", "tagState": "ANY"}, "mostRecentVersions": {}}]',
      "cleanup policies are"),
     ('[]', "cleanup policies are []"),
-    ('{"delete-after-the-run": {"id": "delete-after-the-run", "action": "DELETE", "condition": {"olderThan": "54000s"}}}',
+    ('{"delete-after-the-run": {"id": "delete-after-the-run", "action": "DELETE", "condition": {"olderThan": "54000s", "tagState": "ANY"}}}',
      "not the list `list-cleanup-policies --format json` prints"),                       # a map is NOT the SDK's output: refused
-    ('[{"id": "delete-after-the-run", "action": "DELETE", "condition": {"olderThan": "54000s"}}]',
+    ('[{"id": "delete-after-the-run", "action": "DELETE", "condition": {"olderThan": "54000s", "tagState": "ANY"}}]',
      "not the list `list-cleanup-policies --format json` prints"),                       # the API's raw shape: not what the command prints
     ('"not a list"', "not the list `list-cleanup-policies --format json` prints"),
 ])
@@ -147,6 +153,18 @@ def test_a_policy_that_does_not_read_back_as_written_refuses_up_and_deletes_the_
     rc, _out, err = _up(capsys, monkeypatch)
     assert rc == 2 and "was created but" in err and says in err, err
     assert not _repo_file(fake).exists()
+
+
+def test_mutant_a_policy_file_without_tagstate_is_read_back_with_the_servers_value_and_refused(fake, capsys, monkeypatch):
+    """Run 34, attempt 3 (19:36Z): the file named no tagState and the live API stored one; the read-back refused, and its message hid the value.
+    The file now names tagState ANY; a file that does not is refused, and the refusal prints the FULL condition, keys and values."""
+    monkeypatch.setattr(vm606, "registry_cleanup_policies",
+                        lambda ttl: [{"name": vm606.CLEANUP_POLICY_NAME, "action": {"type": "DELETE"},
+                                      "condition": {"olderThan": f"{ttl * 3600}s"}}])
+    rc, _out, err = _up(capsys, monkeypatch)
+    assert rc == 2 and "was created but" in err, err
+    assert '"tagState": "TAG_STATE_UNSPECIFIED"' in err and '"olderThan": "54000s"' in err and '"tagState": "ANY"' in err, err
+    assert not _repo_file(fake).exists()                    # no leak
 
 
 def test_a_policy_left_in_dry_run_is_not_a_policy(fake, capsys, monkeypatch):
@@ -166,9 +184,11 @@ def test_a_policy_left_in_dry_run_is_not_a_policy(fake, capsys, monkeypatch):
 
 def test_the_read_back_accepts_exactly_the_shape_the_sdk_prints():
     """SDK 561.0.0 cleanup_policy_util.py:118-132: a list sorted by id; name = id; action {"type": <enum name>}; camelCase API fields."""
-    ok = [{"name": "delete-after-the-run", "action": {"type": "DELETE"}, "condition": {"olderThan": "54000s"}}]
-    assert vm606._policy_rows(ok) == [{"name": "delete-after-the-run", "action": "DELETE", "older_s": 54000.0,
-                                       "condition_keys": ["olderThan"], "other": []}]
+    ok = [{"name": "delete-after-the-run", "action": {"type": "DELETE"}, "condition": {"olderThan": "54000s", "tagState": "ANY"}}]
+    assert vm606._policy_rows(ok) == [{"name": "delete-after-the-run", "action": "DELETE",
+                                       "condition": {"olderThan": "54000s", "tagState": "ANY"}, "other": []}]
+    ok2 = [dict(ok[0], condition={"olderThan": "54000.0s", "tagState": "ANY"})]          # the same duration, spelled as the SDK sends it
+    assert vm606._policy_rows(ok2) == vm606._policy_rows(ok)
     assert vm606._policy_rows([]) == []
     for bad in ({"a": {}}, "x", None, [1], [{"name": "n", "action": "DELETE"}], [{"id": "n", "name": "n", "action": {"type": "DELETE"}}],
                 [{"name": "n", "action": {"type": 1}}]):
@@ -182,9 +202,10 @@ def test_the_policy_file_the_bench_writes_is_what_the_sdks_parser_takes(tmp_path
     assert isinstance(rows, list) and len(rows) == 1
     r = rows[0]
     assert r["name"] == vm606.CLEANUP_POLICY_NAME and r["action"] == {"type": "DELETE"}
-    assert "condition" in r and "mostRecentVersions" not in r and set(r["condition"]) == {"olderThan"}
+    assert "condition" in r and "mostRecentVersions" not in r and set(r["condition"]) == {"olderThan", "tagState"}
     assert r["condition"]["olderThan"] == f"{15 * 3600}s"          # the parser reads a duration like "54000s"
     assert r["action"]["type"] in ("DELETE", "KEEP")
+    assert r["condition"]["tagState"] == "ANY"                       # every version, tagged or not (#1678)
 
 
 # ─── the argv shapes the bench passes to gcloud, against the flags gcloud 561.0.0 accepts (checked-in excerpt) ────────────────

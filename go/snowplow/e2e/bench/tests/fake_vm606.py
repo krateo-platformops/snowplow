@@ -529,6 +529,7 @@ if a[:2] == ["artifacts", "repositories"] and a[2] in AR_VERBS:
                         sec = float(re.fullmatch(r"(\d+(?:\.\d+)?)s", cond[k]).group(1))
                         cond[k] = (str(int(sec)) if sec == int(sec) else str(sec)) + "s"
                 act = r["action"]["type"]
+                cond.setdefault("tagState", "TAG_STATE_UNSPECIFIED")      # the live API stored a tagState the file did not name (#1678)
                 pol = {"id": r["name"], "condition": cond}
                 if act in ("DELETE", "KEEP"):
                     pol["action"] = act

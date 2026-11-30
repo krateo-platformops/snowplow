@@ -1411,7 +1411,13 @@ def registry_cleanup_policies(ttl_hours: int) -> list[dict]:
     an unknown name is dropped from the enum): the enum's names are DELETE and KEEP (artifactregistry_v1_messages.py:1490-1496), so
     the type is written "DELETE", exactly; and exactly one of `condition` / `mostRecentVersions` (:82-102), the condition's
     olderThan parsed as a duration (:88-91, "54000s" is read, and sent as "54000.0s")."""
-    return [{"name": CLEANUP_POLICY_NAME, "action": {"type": "DELETE"}, "condition": {"olderThan": f"{ttl_hours * 3600}s"}}]
+    # tagState ANY, explicitly (#1678): the live API stored a tagState the file did not name (run 34, attempt 3, 19:36Z); the intent is
+    # EVERY version older than the run's lifetime, tagged or not. TagStateValueValuesEnum: TAG_STATE_UNSPECIFIED, TAGGED, UNTAGGED, ANY
+    # ("Applies to all versions"): artifactregistry_v1_messages.py:1508-1544. Every other CleanupPolicyCondition field is a string or a
+    # repeated string with no enum default (moreStaleThan, newerThan, packageNamePrefixes, tagPrefixes, versionNamePrefixes), so tagState is
+    # the only one a server can fill in.
+    return [{"name": CLEANUP_POLICY_NAME, "action": {"type": "DELETE"},
+             "condition": {"tagState": "ANY", "olderThan": f"{ttl_hours * 3600}s"}}]
 
 
 CLEANUP_POLICY_NAME = "delete-after-the-run"
@@ -1447,11 +1453,15 @@ def _policy_rows(got) -> list[dict] | None:
                 and isinstance(r["action"].get("type"), str) and "id" not in r):
             return None
         cond = r.get("condition")
-        old = (cond or {}).get("olderThan") if isinstance(cond, dict) else None
-        m = re.fullmatch(r"(\d+(?:\.\d+)?)s", old) if isinstance(old, str) else None
-        extra = sorted(set(r) - {"name", "action", "condition"})
-        rows.append({"name": r["name"], "action": r["action"]["type"], "older_s": float(m.group(1)) if m else None,
-                     "condition_keys": sorted(cond) if isinstance(cond, dict) else None, "other": extra})
+        if isinstance(cond, dict):
+            cond = dict(cond)
+            old = cond.get("olderThan")
+            m = re.fullmatch(r"(\d+(?:\.\d+)?)s", old) if isinstance(old, str) else None
+            if m:        # a proto Duration string: "54000s" and "54000.0s" are one duration, spelled canonically
+                sec = float(m.group(1))
+                cond["olderThan"] = (str(int(sec)) if sec == int(sec) else str(sec)) + "s"
+        rows.append({"name": r["name"], "action": r["action"]["type"], "condition": cond,
+                     "other": sorted(set(r) - {"name", "action", "condition"})})
     return rows
 
 
@@ -1476,10 +1486,11 @@ def registry_policy_off(run: str, project: str, zone: str, ttl_hours: int) -> li
     if rows is None:
         return [f"its cleanup policies are not the list `list-cleanup-policies --format json` prints (name, action.type, condition): "
                 f"{json.dumps(got)[:300]}"]
-    want = {"name": CLEANUP_POLICY_NAME, "action": "DELETE", "older_s": float(ttl_hours * 3600), "condition_keys": ["olderThan"],
-            "other": []}
+    want = {"name": CLEANUP_POLICY_NAME, "action": "DELETE",
+            "condition": {"olderThan": f"{ttl_hours * 3600}s", "tagState": "ANY"}, "other": []}
     if rows != [want]:
-        return [f"its cleanup policies are {rows}, not exactly [{want}]"]
+        # the whole policy, every condition key AND value, so a mismatch is diagnosable from the log alone (#1678)
+        return [f"its cleanup policies are {json.dumps(rows, sort_keys=True)}, not exactly {json.dumps([want], sort_keys=True)}"]
     return []
 
 
