@@ -1800,7 +1800,16 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			failLevel = FailureLogLevel(r.ctx, slog.LevelError, stageFailureTarget(id, call.Path),
 				externalFailureClass(res, fetchErr, answer.LastStatus()))
 		}
+		// #1682 — snowplow's OWN fault (a dial, a parse of the endpoint URL, a
+		// body read: fetchErr, already ErrorURL-cleaned) is not upstream text,
+		// so it keeps its "error" attribute (#523, scrubbed). An upstream's
+		// answer (res.Message of a Status) never does.
+		ownFault := slog.Attr{}
+		if fetchErr != nil {
+			ownFault = slog.String("error", redact.Err(fetchErr))
+		}
 		r.log.Log(fctx, failLevel, "api call response failure", slog.String("name", id),
+			ownFault,
 			slog.String("restaction_namespace", r.opts.RESTActionNamespace),
 			slog.String("restaction_name", r.opts.RESTActionName),
 			slog.String("host", redact.URL(call.Endpoint.ServerURL)),
@@ -1811,7 +1820,10 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			// SA-endpoint token (#267 gap, cause a′) vs sa_dial=false a
 			// rejected per-user clientconfig (cause b).
 			slog.Bool("sa_dial", cache.ServiceAccountDialFromContext(gctx)),
-			slog.String("error", res.Message))
+			slog.Int("status", res.Code),
+			slog.String("reason", string(res.Reason)),
+			redact.UpstreamText(res.Message), // #1682: digest and service accounts only, never the upstream text
+			redact.ServiceAccountsAttr(res.Message))
 
 		asMap, mapErr := response.AsMap(res)
 		if mapErr != nil {

@@ -161,6 +161,7 @@ func TestS523_ResolveErrorTextNeverCarriesAServerURLPassword(t *testing.T) {
 	}
 
 	assertNoSentinelAnywhere(t, rec)
+	assertFailureRecordAnchored1682(t, rec)
 
 	// NON-VACUITY 3 and the OTHER direction: at least one of those Error records
 	// must still SAY what went wrong. A fix that emptied the message would pass
@@ -237,6 +238,7 @@ func TestS523_TransportErrorTextNeverCarriesAServerURLQueryToken(t *testing.T) {
 	}
 
 	assertNoSentinelAnywhere(t, rec)
+	assertFailureRecordAnchored1682(t, rec)
 
 	// The diagnostic: the record must still say a dial failed.
 	useful := false
@@ -337,4 +339,18 @@ func TestS523_AnOrdinaryFetchErrorStillRendersUsefully(t *testing.T) {
 	if !strings.Contains(strings.ToLower(st.Message), "yaml") {
 		t.Errorf("#523: an ordinary conversion failure no longer explains itself: %q", st.Message)
 	}
+}
+
+// assertFailureRecordAnchored1682 (#1682): the stage failure line no longer
+// carries the upstream's text, only status, reason and a digest; the no-leak
+// assertion above must still have looked at that record. snowplow's own fault
+// (the dial or parse error, ErrorURL-cleaned) keeps its "error" attribute.
+func assertFailureRecordAnchored1682(t *testing.T, c *s503Capture) {
+	t.Helper()
+	for _, r := range c.snapshot() {
+		if _, ok := r.attrs["msg_sha256"]; ok && r.attrs["status"] != "" && strings.Contains(r.all, "api call response failure") {
+			return
+		}
+	}
+	t.Fatalf("NON-VACUITY (#1682): no failure record carries status and msg_sha256; records=%d", len(c.snapshot()))
 }

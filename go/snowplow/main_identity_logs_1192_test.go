@@ -281,14 +281,14 @@ func TestS1192_RequestPath_NoIdentityOnAnyLine(t *testing.T) {
 
 			levels := map[string]bool{}
 			messages := map[string]bool{}
-			apiserverTextSeen, serviceAccountSeen := false, false
+			apiserverTextSeen, serviceAccountSeen := false, false // the failure line carries the digest, the reason and the service accounts (#1682)
 			for _, line := range lines {
 				for _, tok := range []string{sentinelUser1192, sentinelGroup1192, sentinelShaped1192} {
 					if strings.Contains(line, tok) {
 						t.Errorf("#1192: identity on a log line: %s", line)
 					}
 				}
-				serviceAccountSeen = serviceAccountSeen || strings.Contains(line, serviceAccount1192)
+				serviceAccountSeen = serviceAccountSeen || (strings.Contains(line, serviceAccount1192) && strings.Contains(line, "service_accounts"))
 				rec := decodeLine1192(t, h.pretty, line)
 				for _, k := range []string{"user", "username", "groups", "identity"} {
 					if rec.keys[k] {
@@ -306,6 +306,9 @@ func TestS1192_RequestPath_NoIdentityOnAnyLine(t *testing.T) {
 					}
 				}
 				if strings.Contains(line, "cannot list resource") {
+					t.Errorf("#1682: the apiserver's text reached a line: %s", line)
+				}
+				if msg == "api call response failure" && rec.keys["msg_sha256"] && rec.values["reason"] == "Forbidden" {
 					apiserverTextSeen = true
 				}
 			}
@@ -323,10 +326,10 @@ func TestS1192_RequestPath_NoIdentityOnAnyLine(t *testing.T) {
 				}
 			}
 			if !apiserverTextSeen {
-				t.Errorf("CONTROL: the apiserver's refusal never reached a line, so its text was not scrubbed but absent; lines=%v", lines)
+				t.Errorf("CONTROL: the failure line carries no msg_sha256 and reason (#1682); lines=%v", lines)
 			}
 			if !serviceAccountSeen {
-				t.Errorf("a service account's name must stay on the line (Diego's ruling on #1199); lines=%v", lines)
+				t.Errorf("a service account's name must stay on the failure line, as service_accounts (Diego's ruling on #1199); lines=%v", lines)
 			}
 			if calls() == 0 {
 				t.Error("CONTROL: the denied stage never dialled the apiserver")
