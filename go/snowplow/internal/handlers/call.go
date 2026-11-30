@@ -29,6 +29,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
 	"github.com/krateo-platformops/snowplow/internal/dynamic"
 	"github.com/krateo-platformops/snowplow/internal/handlers/util"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/slowcall"
 	"github.com/krateo-platformops/snowplow/internal/support/audit"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -294,7 +295,12 @@ func (r *callHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		log.ErrorContext(dctx, "unable to call endpoint",
 			slog.String("verb", strings.ToUpper(opts.verb)),
 			slog.String("uri", uri),
-			slog.String("err", rt.Message))
+			// #1682: never the upstream's text (it can name the requesting user
+			// in a shape no pattern lists). The caller's response below carries
+			// the message verbatim; msg_sha256 correlates this line to it.
+			slog.Int("status", rt.Code),
+			slog.String("reason", string(rt.Reason)),
+			redact.UpstreamText(rt.Message))
 		response.Encode(wri, rt)
 		return
 	}

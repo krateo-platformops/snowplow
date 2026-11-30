@@ -22,6 +22,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
 	"github.com/krateo-platformops/snowplow/internal/dynamic"
 	"github.com/krateo-platformops/snowplow/internal/rbac"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	resolveapi "github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	"github.com/krateo-platformops/snowplow/internal/statusdetails"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -70,7 +71,8 @@ func Get(ctx context.Context, ref templatesv1.ObjectReference) (res Result) {
 	// discovery, before any dial.
 	if st := checkReference(ref); st != nil {
 		xcontext.Logger(ctx).Log(ctx, resolveapi.FailureLogLevel(ctx, slog.LevelError, getTarget("objects.reference", ref), strconv.Itoa(st.Code)),
-			"reference is not an apiserver path", slog.String("err", st.Message))
+			"reference is not an apiserver path",
+			slog.Int("status", st.Code), redact.UpstreamText(st.Message)) // #1682
 		res.Err = st
 		return res
 	}

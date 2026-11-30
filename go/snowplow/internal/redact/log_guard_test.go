@@ -208,7 +208,35 @@ func (s *scanner) identityExpr(e ast.Expr) string {
 	return hit
 }
 
+// upstreamTextExpr returns the first read of an upstream Status text that e
+// makes outside a redact.* call ("" when none). #1682: an apiserver
+// Status.message (a Status Message field, however reached: rt.Message,
+// res.Message, statusErr.Status().Message) can name the requesting user in
+// admission text no pattern lists, so it never reaches a log attribute or a
+// span, scrubbed or not. Only redact.UpstreamText(msg), a digest, may carry it.
+func (s *scanner) upstreamTextExpr(e ast.Expr) string {
+	hit := ""
+	ast.Inspect(e, func(n ast.Node) bool {
+		if hit != "" {
+			return false
+		}
+		if x, ok := n.(ast.Expr); ok && s.clean(x) {
+			return false
+		}
+		if v, ok := n.(*ast.SelectorExpr); ok && v.Sel.Name == "Message" {
+			hit = "." + v.Sel.Name
+			return false
+		}
+		return true
+	})
+	return hit
+}
+
 func (s *scanner) checkAttr(n ast.Node, key string, val ast.Expr) {
+	if src := s.upstreamTextExpr(val); src != "" {
+		s.add(n, "attribute %q reads upstream Status text %s: log redact.UpstreamText (a digest), never the text (#1682)", key, src)
+		return
+	}
 	if isIdentityKey(key) {
 		s.add(n, "identity key %q: no identity reaches a log line, redacted or not", key)
 		return
@@ -297,7 +325,9 @@ func (s *scanner) checkAttrLiteral(cl *ast.CompositeLit) {
 func (s *scanner) visitCall(c *ast.CallExpr) {
 	pkg, name := calleeName(c.Fun)
 	if pkg == "slog" && slogValueCtors[name] && len(c.Args) == 1 {
-		if fn := labelledIdentity(c.Args[0]); fn != "" {
+		if src := s.upstreamTextExpr(c.Args[0]); src != "" {
+			s.add(c, "slog.%s reads upstream Status text %s (#1682)", name, src)
+		} else if fn := labelledIdentity(c.Args[0]); fn != "" {
 			s.add(c, "slog.%s is an identity label (%s)", name, fn)
 		} else if src := s.identityExpr(c.Args[0]); src != "" {
 			s.add(c, "slog.%s reads identity source %s", name, src)
@@ -471,6 +501,12 @@ func TestS453_GuardDetectsEveryShape(t *testing.T) {
 		"group of identity": `log.With(slog.Group("user", slog.String("name", n), slog.String("groups", g)))`,
 		"plumbing logger":   `c := use.NewChain(use.Logger(log)); _ = c`,
 		"identity kv with":  `l := log.With("traceId", id, "user", u); _ = l`,
+		// #1682: upstream Status text, scrubbed or not, is never an attribute.
+		"upstream message":        `log.Error("m", slog.String("err", rt.Message))`,
+		"upstream message kv":     `log.Error("m", "error", res.Message)`,
+		"upstream status message": `log.Error("m", slog.Any("e", statusErr.Status().Message))`,
+		"upstream scrubbed":       `log.Error("m", slog.String("e", redact.ErrorText(x)+res.Message))`,
+		"upstream value":          `v := slog.StringValue(rt.Message); _ = v`,
 	}
 	for name, stmt := range leaks {
 		src := "package p\nfunc f() {\n" + stmt + "\n}\n"
@@ -484,6 +520,7 @@ func TestS453_GuardDetectsEveryShape(t *testing.T) {
 		"prefix concat": `log.Info("m", slog.String("target", "url "+redact.URL(u)))`,
 		"opaque label":  `log.Info("m", slog.String("key", redact.Prefixed("key", k)))`,
 		"scrubbed err":  `log.Info("m", slog.String("err", redact.Err(err)))`,
+		"digest":        `log.Info("m", redact.UpstreamText(rt.Message), slog.Int("status", rt.Code))`,
 		"non-log Info":  `x.Info()`,
 		"other logger":  `c := use.NewChain(use.TraceId(), middleware.RequestLogger(log)); _ = c`,
 		"group of attr": `log.Info("m", slog.Group("page", slog.Int("size", n)))`,

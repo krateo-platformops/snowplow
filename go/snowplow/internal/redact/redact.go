@@ -90,6 +90,19 @@ func Digest(s string) string {
 	return hex.EncodeToString(m.Sum(nil))[:labelHexLen]
 }
 
+// UpstreamText is the one way an upstream's free text (an apiserver
+// Status.message, a webhook or admission reason, a raw upstream body) may appear
+// on a log line or a span (#1682): as a fixed-length digest, never as text.
+// Admission messages name the requesting user in shapes no pattern can list
+// (`user alice@corp.com`, `requested by alice`, `username=alice`), so the text
+// is not scrubbed, it is not logged. The attribute is the first 12 hex of the
+// message's plain SHA-256: an operator hashes the message the caller received
+// and finds the line. Log the HTTP status and the Status reason beside it.
+func UpstreamText(msg string) slog.Attr {
+	sum := sha256.Sum256([]byte(msg))
+	return slog.String("msg_sha256", hex.EncodeToString(sum[:])[:labelHexLen])
+}
+
 // User labels a username (a JWT subject, a cert CN, a binding subject name).
 func User(username string) string {
 	if username == "" {

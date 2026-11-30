@@ -1811,7 +1811,9 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			// SA-endpoint token (#267 gap, cause a′) vs sa_dial=false a
 			// rejected per-user clientconfig (cause b).
 			slog.Bool("sa_dial", cache.ServiceAccountDialFromContext(gctx)),
-			slog.String("error", res.Message))
+			slog.Int("status", res.Code),
+			slog.String("reason", string(res.Reason)),
+			redact.UpstreamText(res.Message)) // #1682: digest, never the upstream text
 
 		asMap, mapErr := response.AsMap(res)
 		if mapErr != nil {
