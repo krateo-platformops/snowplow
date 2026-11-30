@@ -856,8 +856,8 @@ def test_the_real_reviewer_comments_are_read_as_their_markdown_verdicts():
 
 def test_a_markdown_verdict_passes_through_verify(repo):
     sha = repo["pr1"]
-    for body in (f"**PASS at {sha}** (comment review)\nbody", f"__PASS at {sha}__", f"`PASS at {sha}`", f"> PASS at {sha}",
-                 f"\n\n- **PASS at {sha}**", f"1. *PASS at {sha}*"):
+    for body in (f"**PASS at {sha}** (comment review)\nbody", f"__PASS at {sha}__", f"`PASS at {sha}`", f"*PASS at {sha}*",
+                 f"\n\n**PASS at {sha}**", f"PASS at {sha}   \nbody"):
         gh = FakeGithub(repo, {1648: sha})
         gh.comments[1648] = [gh.review(1648, sha, body=body)]
         res = run_verify(repo, gh, [1648], merged(repo, "pr1"))
@@ -867,8 +867,8 @@ def test_a_markdown_verdict_passes_through_verify(repo):
 
 def test_a_blocked_comment_with_a_markdown_code_pass_line_is_a_code_pass(repo):
     sha = repo["pr1"]
-    for tail in ("**code: PASS.** same code as before", "- **code: PASS**", "> code: PASS", f"**code: PASS at {sha}**",
-                 "`code: PASS`"):
+    for tail in ("**code: PASS.** same code as before", "**code: PASS**", "code: PASS", "code: PASS.", f"**code: PASS at {sha}**",
+                 "`code: PASS`", f"code: PASS at {sha}"):
         gh = FakeGithub(repo, {1648: sha})
         gh.comments[1648] = [gh.review(1648, sha, body=f"**BLOCKED at {sha}**\n\ntext\n{tail}\nmore")]
         res = run_verify(repo, gh, [1648], merged(repo, "pr1"))
@@ -889,6 +889,24 @@ def test_markdown_does_not_weaken_the_verdict_rules(repo):
         f"thanks\n\n> PASS at {sha}\n\nquoted above",               # a quoted PASS later in the comment
         f"**FAIL at {sha}**",
         f"code: PASS\n**PASS at {other}**",                         # a bare code: PASS, first line is not a verdict at this sha
+        # the reviewer's reproductions of #1663
+        f"> PASS at {sha}",                                         # a quoted verdict
+        f"> **PASS at {sha}**",
+        f"**BLOCKED at {sha}**\n> code: PASS",                      # a quoted code: PASS
+        f"**BLOCKED at {sha}**\n> **code: PASS.**",
+        f"**BLOCKED at {sha}**\ncode: PASS not",                    # trailing words on a bare code: PASS line
+        f"**BLOCKED at {sha}**\ncode: PASS but tests fail",
+        f"**BLOCKED at {sha}**\ncode: PASS is wrong",
+        f"**BLOCKED at {sha}**\ncode: pass",                        # case-sensitive
+        f"**BLOCKED at {sha}**\nCode: PASS",
+        f"pass at {sha}", f"Pass at {sha}",
+        f"PASS at {sha} but not really",                            # a bare verdict is the whole line
+        f"PASS at {sha[:20]}_{sha[21:]}", f"PASS at {sha[:20]}*{sha[21:]}",   # nothing stripped inside the sha
+        f"**PASS at {sha[:20]}**{sha[20:]}",
+        f"**PASS at {sha}",                                         # an unbalanced wrapper
+        f"**PASS at {sha}*",
+        f"- **PASS at {sha}**", f"1. PASS at {sha}",                 # a list marker is not a wrapper
+        f" PASS at {sha}",
     )
     for body in refused:
         gh = FakeGithub(repo, {1648: sha})
@@ -907,3 +925,27 @@ def test_the_latest_markdown_verdict_wins(repo):
     assert any("WITHDRAWN" in x for x in failed(run_verify(repo, gh, [1648], c1)))
     gh.comments[1648].append(gh.review(1648, sha, body=f"**PASS at {sha}**\nfixed"))
     assert run_verify(repo, gh, [1648], c1)["ok"]
+
+
+def test_a_later_blocked_withdraws_an_older_pass_and_a_code_pass_survives_it(repo):
+    sha = repo["pr1"]
+    c1 = merged(repo, "pr1")
+    gh = FakeGithub(repo, {1648: sha})
+    gh.comments[1648] = [gh.review(1648, sha, body=f"**PASS at {sha}**"),
+                         gh.review(1648, sha, body=f"**BLOCKED at {sha}**\n\nthe doc is wrong, code: PASS but docs not")]
+    assert any("WITHDRAWN" in x for x in failed(run_verify(repo, gh, [1648], c1)))
+    gh.comments[1648][1] = gh.review(1648, sha, body=f"**BLOCKED at {sha}**\n\n**code: PASS.** the doc is wrong")
+    res = run_verify(repo, gh, [1648], c1)
+    assert res["ok"] and res["candidate"]["pull_requests"][0]["pass"]["form"] == "code: PASS"
+
+
+def test_ordering_is_comment_creation_order_never_updated_at(repo):
+    """Comments are read in the order GitHub lists them (creation); an EDIT of an older comment (a later `updated_at`) does not
+    move it after a newer one, so an old PASS edited after a newer BLOCKED is still the older verdict."""
+    sha = repo["pr1"]
+    old_pass = FakeGithub.review(1648, sha, body=f"**PASS at {sha}**")
+    new_blocked = FakeGithub.review(1648, sha, body=f"**BLOCKED at {sha}**\nno")
+    old_pass["created_at"], old_pass["updated_at"] = "2026-11-30T10:00:00Z", "2026-11-30T12:00:00Z"
+    new_blocked["created_at"] = new_blocked["updated_at"] = "2026-11-30T11:00:00Z"
+    vs = candidate.reviewer_verdicts([old_pass, new_blocked], sha)
+    assert [v for v, _, _ in vs] == ["pass", "withdrawn"] and vs[-1][0] == "withdrawn"

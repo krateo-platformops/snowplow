@@ -17,9 +17,13 @@ THREE steps, never one, and ONE path from the first to the second (build takes o
                C1 each named PR is OPEN, its head is in THIS repo (never a fork), its base is main, and its head carries no
                   main commit beyond the baseline (it leaves main at the baseline or older (it carries no main commit the baseline lacks))
                C2 its live head SHA is passed by the LATEST reviewer verdict comment at that SHA (an OWNER / MEMBER /
-                  COLLABORATOR comment): `PASS at <sha>` passes; `code: PASS [at] <sha>` is a code pass; a later `BLOCKED at
-                  <sha>` / `FAIL at <sha>` without a `code: PASS` line withdraws an earlier pass. The form each PR passed with
-                  is recorded
+                  COLLABORATOR comment, in COMMENT-CREATION order: an edit never moves a comment, `updated_at` is not read).
+                  Grammar, case-sensitive, full 40-hex SHA: the comment's FIRST non-empty line `PASS at <sha>` passes;
+                  `code: PASS` [` at <sha>`] [`.`] on any line is a code pass (a line without a SHA takes the first-line
+                  verdict's); a first line `BLOCKED at <sha>` / `FAIL at <sha>` without a code pass withdraws an earlier
+                  pass. Each token is the whole line, or is wrapped in ONE balanced emphasis pair (`**` `__` `*` `_` or
+                  backticks) at column 0 with free text allowed after the closer; a quoted (`>`) or list-marked line is
+                  never a verdict. The form each PR passed with is recorded
                C3 the candidate commit is ALWAYS a merge commit whose parents are the BASELINE commit (first, equal to it, not
                   merely an ancestor of main) and EXACTLY the PASS heads, whose tree equals the clean merge of them: the pair
                   differs by exactly the named PRs, and the candidate has no code of its own. (One rule for one or many PRs:
@@ -96,25 +100,25 @@ SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 #: whose PASS counts: the repository's own people, never an arbitrary commenter
 REVIEWER_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
-_VERDICT_AT = re.compile(r"(PASS|BLOCKED|FAIL) at ([0-9a-f]{40})\b")
-#: `code: PASS`, optionally `at <40-hex>` (a line without its own full SHA takes the comment's first-line verdict SHA)
-_CODE_PASS = re.compile(r"code:[ \t]*PASS\b(?:[ \t]+at[ \t]+([0-9a-f]{40})\b)?", re.I)
-_MD_LEAD = re.compile(r"^(?:[ \t]*(?:>|[-+*]|\d{1,3}[.)])(?=[ \t]))*")
-_MD_EMPHASIS = re.compile(r"[*_`]+")
-
-
-def _md_line(line: str) -> str:
-    """A body line with its markdown dressing removed: leading quote / list markers, then emphasis markers (`**` `__` `*` `_`
-    and backticks), so `**PASS at <sha>**`, `- **code: PASS**` and `> PASS at <sha>` read as the plain words they carry."""
-    return _MD_EMPHASIS.sub("", _MD_LEAD.sub("", line)).strip()
+#: The verdict grammar, exact and case-sensitive (a comment's markdown dressing is only ever a WRAPPER around the whole token):
+#:   verdict line  the comment's FIRST non-empty line: `(PASS|BLOCKED|FAIL) at <40-hex>`
+#:   code-pass line  any line: `code: PASS`, optionally ` at <40-hex>`, optionally one trailing `.`
+#: Each token is bare (then it is the WHOLE line, trailing whitespace aside) or wrapped in ONE balanced emphasis pair
+#: (`**` `__` `*` `_` or a backtick) that opens at column 0, encloses exactly the token and closes right after it; free text may
+#: follow a closing wrapper (`**PASS at <sha>** (comment review)`). Nothing is stripped inside a token, and a line that opens
+#: with anything else, a quote `>` or a list marker included, is never a verdict: quoted text is not the commenter's word.
+_WRAP = r"(?P<w>\*\*|__|\*|_|`)?"
+_END = r"(?(w)(?P=w)|[ \t]*$)"
+_VERDICT_AT = re.compile(_WRAP + r"(?P<v>PASS|BLOCKED|FAIL) at (?P<sha>[0-9a-f]{40})" + _END)
+_CODE_PASS = re.compile(_WRAP + r"code: PASS(?: at (?P<sha>[0-9a-f]{40}))?\.?" + _END)
 
 
 def _first_verdict(body: str):
-    """(verdict, sha) of the comment's FIRST non-empty line when it is `PASS|BLOCKED|FAIL at <40-hex>`, else None."""
+    """(verdict, sha) of the comment's FIRST non-empty line when it is a verdict line, else None."""
     for line in body.splitlines():
         if line.strip():
-            m = _VERDICT_AT.match(_md_line(line))
-            return (m.group(1), m.group(2)) if m else None
+            m = _VERDICT_AT.match(line)
+            return (m.group("v"), m.group("sha")) if m else None
     return None
 
 
@@ -123,12 +127,14 @@ def _code_pass_shas(body: str) -> set[str]:
     fv = _first_verdict(body)
     out = set()
     for line in body.splitlines():
-        m = _CODE_PASS.match(_md_line(line))
+        m = _CODE_PASS.match(line)
         if m:
-            sha = m.group(1) or (fv[1] if fv else None)
+            sha = m.group("sha") or (fv[1] if fv else None)
             if sha:
                 out.add(sha)
     return out
+
+
 ACCEPT = ", ".join(("application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json",
                     "application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json"))
 
