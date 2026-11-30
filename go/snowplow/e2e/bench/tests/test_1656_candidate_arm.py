@@ -828,3 +828,82 @@ def test_two_candidate_arms_of_one_commit_compare_nothing(pairbed, va):  # noqa:
                    CANDIDATE_COMMIT_B=other, CANDIDATE_RECORD_B=rec)
     p = _launch(repo, e, BENCH_606_DRY_RUN="1")
     assert p.returncode == 2 and "nothing to compare" in p.stderr, p.stderr[-800:]
+
+
+# ─── the reviewers' verdicts are markdown ───────────────────────────────────
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def _real(name):
+    d = json.loads((FIXTURES / name).read_text())
+    return d["body"], d["author_association"]
+
+
+def test_the_real_reviewer_comments_are_read_as_their_markdown_verdicts():
+    body, assoc = _real("verdict_1654_7266528263.json")
+    sha = "225de821bce3e637ff372a84a38c9db8cbc26398"
+    c = {"body": body, "author_association": assoc}
+    assert [(v, f) for v, f, _ in candidate.reviewer_verdicts([c], sha)] == [("pass", "PASS at")]
+    assert candidate.reviewer_verdicts([c], "b856a3c00e071bc835eff16a9edac9d5cafc364d") == []
+    body, assoc = _real("verdict_1648_7266599804.json")
+    sha = "b856a3c00e071bc835eff16a9edac9d5cafc364d"        # BLOCKED, but its `**code: PASS.**` line is a code pass at the same sha
+    c = {"body": body, "author_association": assoc}
+    assert [(v, f) for v, f, _ in candidate.reviewer_verdicts([c], sha)] == [("pass", "code: PASS")]
+    assert candidate.reviewer_verdicts([c], "225de821bce3e637ff372a84a38c9db8cbc26398") == []
+    assert candidate.verdict_shas([c]) == {sha}
+
+
+def test_a_markdown_verdict_passes_through_verify(repo):
+    sha = repo["pr1"]
+    for body in (f"**PASS at {sha}** (comment review)\nbody", f"__PASS at {sha}__", f"`PASS at {sha}`", f"> PASS at {sha}",
+                 f"\n\n- **PASS at {sha}**", f"1. *PASS at {sha}*"):
+        gh = FakeGithub(repo, {1648: sha})
+        gh.comments[1648] = [gh.review(1648, sha, body=body)]
+        res = run_verify(repo, gh, [1648], merged(repo, "pr1"))
+        assert res["ok"], (body, failed(res))
+        assert res["candidate"]["pull_requests"][0]["pass"]["form"] == "PASS at"
+
+
+def test_a_blocked_comment_with_a_markdown_code_pass_line_is_a_code_pass(repo):
+    sha = repo["pr1"]
+    for tail in ("**code: PASS.** same code as before", "- **code: PASS**", "> code: PASS", f"**code: PASS at {sha}**",
+                 "`code: PASS`"):
+        gh = FakeGithub(repo, {1648: sha})
+        gh.comments[1648] = [gh.review(1648, sha, body=f"**BLOCKED at {sha}**\n\ntext\n{tail}\nmore")]
+        res = run_verify(repo, gh, [1648], merged(repo, "pr1"))
+        assert res["ok"], (tail, failed(res))
+        assert res["candidate"]["pull_requests"][0]["pass"]["form"] == "code: PASS"
+
+
+def test_markdown_does_not_weaken_the_verdict_rules(repo):
+    sha, other = repo["pr1"], repo["pr2"]
+    refused = (
+        f"**PASS at {sha[:12]}**",                                  # a short SHA
+        f"**PASS at {other}**",                                     # a PASS for another SHA
+        f"**BLOCKED at {sha}**\ncode: PASS at {other}",             # a code pass for another SHA
+        f"**BLOCKED at {other}**\n**code: PASS.**",                 # its own first-line SHA is another one
+        f"**BLOCKED at {sha[:12]}**\n**code: PASS.**",              # a short first-line SHA gives a code pass no SHA
+        f"**BLOCKED at {sha}**\nbut a line says code: PASSED?",     # not a code: PASS line
+        f"I think **PASS at {sha}**",                               # not at the start
+        f"thanks\n\n> PASS at {sha}\n\nquoted above",               # a quoted PASS later in the comment
+        f"**FAIL at {sha}**",
+        f"code: PASS\n**PASS at {other}**",                         # a bare code: PASS, first line is not a verdict at this sha
+    )
+    for body in refused:
+        gh = FakeGithub(repo, {1648: sha})
+        gh.comments[1648] = [gh.review(1648, sha, body=body)]
+        assert not run_verify(repo, gh, [1648], merged(repo, "pr1"))["ok"], body
+    gh = FakeGithub(repo, {1648: sha})
+    gh.comments[1648] = [gh.review(1648, sha, body=f"**PASS at {sha}**", assoc="NONE")]       # a non-member's markdown PASS
+    assert not run_verify(repo, gh, [1648], merged(repo, "pr1"))["ok"]
+
+
+def test_the_latest_markdown_verdict_wins(repo):
+    sha = repo["pr1"]
+    c1 = merged(repo, "pr1")
+    gh = FakeGithub(repo, {1648: sha})
+    gh.comments[1648] = [gh.review(1648, sha, body=f"**PASS at {sha}**"), gh.review(1648, sha, body=f"**BLOCKED at {sha}**\nno")]
+    assert any("WITHDRAWN" in x for x in failed(run_verify(repo, gh, [1648], c1)))
+    gh.comments[1648].append(gh.review(1648, sha, body=f"**PASS at {sha}**\nfixed"))
+    assert run_verify(repo, gh, [1648], c1)["ok"]

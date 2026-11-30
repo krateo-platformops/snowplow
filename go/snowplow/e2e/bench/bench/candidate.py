@@ -96,8 +96,39 @@ SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 #: whose PASS counts: the repository's own people, never an arbitrary commenter
 REVIEWER_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
-_VERDICT_AT = re.compile(r"\A\s*(PASS|BLOCKED|FAIL) at ([0-9a-f]{40})\b")
-_CODE_PASS = re.compile(r"^[ \t]*code:[ \t]*PASS(?:[ \t]+at)?[ \t]+([0-9a-f]{40})[ \t]*$", re.M)
+_VERDICT_AT = re.compile(r"(PASS|BLOCKED|FAIL) at ([0-9a-f]{40})\b")
+#: `code: PASS`, optionally `at <40-hex>` (a line without its own full SHA takes the comment's first-line verdict SHA)
+_CODE_PASS = re.compile(r"code:[ \t]*PASS\b(?:[ \t]+at[ \t]+([0-9a-f]{40})\b)?", re.I)
+_MD_LEAD = re.compile(r"^(?:[ \t]*(?:>|[-+*]|\d{1,3}[.)])(?=[ \t]))*")
+_MD_EMPHASIS = re.compile(r"[*_`]+")
+
+
+def _md_line(line: str) -> str:
+    """A body line with its markdown dressing removed: leading quote / list markers, then emphasis markers (`**` `__` `*` `_`
+    and backticks), so `**PASS at <sha>**`, `- **code: PASS**` and `> PASS at <sha>` read as the plain words they carry."""
+    return _MD_EMPHASIS.sub("", _MD_LEAD.sub("", line)).strip()
+
+
+def _first_verdict(body: str):
+    """(verdict, sha) of the comment's FIRST non-empty line when it is `PASS|BLOCKED|FAIL at <40-hex>`, else None."""
+    for line in body.splitlines():
+        if line.strip():
+            m = _VERDICT_AT.match(_md_line(line))
+            return (m.group(1), m.group(2)) if m else None
+    return None
+
+
+def _code_pass_shas(body: str) -> set[str]:
+    """SHAs a comment gives a `code: PASS` for: the full SHA the line names, else the first-line verdict's SHA."""
+    fv = _first_verdict(body)
+    out = set()
+    for line in body.splitlines():
+        m = _CODE_PASS.match(_md_line(line))
+        if m:
+            sha = m.group(1) or (fv[1] if fv else None)
+            if sha:
+                out.add(sha)
+    return out
 ACCEPT = ", ".join(("application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json",
                     "application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json"))
 
@@ -292,9 +323,9 @@ def reviewer_verdicts(comments: list[dict], sha: str) -> list[tuple[str, str, di
         if (c.get("author_association") or "") not in REVIEWER_ASSOCIATIONS:
             continue
         body = c.get("body") or ""
-        m = _VERDICT_AT.match(body)
-        head = m.group(1) if m and m.group(2) == sha else None
-        code = sha in _CODE_PASS.findall(body)
+        fv = _first_verdict(body)
+        head = fv[0] if fv and fv[1] == sha else None
+        code = sha in _code_pass_shas(body)
         if head == "PASS":
             out.append(("pass", "PASS at", c))
         elif code:
@@ -310,8 +341,8 @@ def verdict_shas(comments: list[dict]) -> set[str]:
     for c in comments:
         if (c.get("author_association") or "") in REVIEWER_ASSOCIATIONS:
             body = c.get("body") or ""
-            m = _VERDICT_AT.match(body)
-            shas |= ({m.group(2)} if m else set()) | set(_CODE_PASS.findall(body))
+            fv = _first_verdict(body)
+            shas |= ({fv[1]} if fv else set()) | _code_pass_shas(body)
     return shas
 
 
