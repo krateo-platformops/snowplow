@@ -109,9 +109,15 @@ _VERDICT_AT = re.compile(r"(?P<v>PASS|BLOCKED|FAIL) at (?P<sha>[0-9a-f]{40})")
 _CODE_PASS = re.compile(r"code: PASS at (?P<sha>[0-9a-f]{40})")
 
 
+def _lines(body: str) -> list[str]:
+    """The body's lines as GitHub renders them: `\\r\\n` is one break, and ONLY `\\n` splits (str.splitlines also splits on U+2028,
+    U+2029, U+0085, VT, FF, which GitHub does not render as breaks, so a quoted line could smuggle a verdict past the parser)."""
+    return body.replace("\r\n", "\n").split("\n")
+
+
 def _line_match(rx, line: str):
     """`rx` against the whole line (trailing whitespace aside), or against what ONE `**...**` pair around the whole line encloses."""
-    line = line.rstrip()
+    line = line.rstrip(" \t\r")
     if len(line) > 4 and line.startswith("**") and line.endswith("**"):
         line = line[2:-2]
     return rx.fullmatch(line)
@@ -119,8 +125,8 @@ def _line_match(rx, line: str):
 
 def _first_verdict(body: str):
     """(verdict, sha) of the comment's FIRST non-empty line when it is a verdict line, else None."""
-    for line in body.splitlines():
-        if line.strip():
+    for line in _lines(body):
+        if line.strip(" \t\r"):
             m = _line_match(_VERDICT_AT, line)
             return (m.group("v"), m.group("sha")) if m else None
     return None
@@ -128,7 +134,7 @@ def _first_verdict(body: str):
 
 def _code_pass_shas(body: str) -> set[str]:
     """SHAs the comment's `code: PASS at <sha>` lines name."""
-    return {m.group("sha") for line in body.splitlines() if (m := _line_match(_CODE_PASS, line))}
+    return {m.group("sha") for line in _lines(body) if (m := _line_match(_CODE_PASS, line))}
 
 
 ACCEPT = ", ".join(("application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json",

@@ -966,3 +966,25 @@ def test_ordering_is_comment_creation_order_never_updated_at(repo):
     new_blocked["created_at"] = new_blocked["updated_at"] = "2026-11-30T11:00:00Z"
     vs = candidate.reviewer_verdicts([old_pass, new_blocked], sha)
     assert [v for v, _, _ in vs] == ["pass", "withdrawn"] and vs[-1][0] == "withdrawn"
+
+
+def test_only_a_newline_splits_a_line_and_only_space_tab_cr_trail_it(repo):
+    """GitHub renders only \\n (and \\r\\n) as a line break: U+2028, U+2029, U+0085, VT and FF stay inside the line, so a quoted
+    line cannot smuggle a verdict or a code pass; a trailing NBSP (or other Unicode space) is trailing text, not whitespace."""
+    sha = repo["pr1"]
+    for sep in ("\u2028", "\u2029", "\u0085", "\x0b", "\x0c"):
+        for body in (f"> x{sep}code: PASS at {sha}\nBLOCKED at {sha}",              # the reviewer's smuggle (code pass)
+                     f"**BLOCKED at {sha}**\n> x{sep}code: PASS at {sha}",
+                     f"> x{sep}**PASS at {sha}**",                                   # a quoted line smuggling a first line
+                     f"{sep}PASS at {sha}", f"PASS at {sha}{sep}"):
+            c = {"body": body, "author_association": "MEMBER"}
+            assert not any(v == "pass" for v, _, _ in candidate.reviewer_verdicts([c], sha)), (sep, body)
+    for body in (f"PASS at {sha}\u00a0", f"**PASS at {sha}**\u00a0", f"**BLOCKED at {sha}**\ncode: PASS at {sha}\u00a0",
+                 f"\u00a0\nPASS at {sha}"):
+        c = {"body": body, "author_association": "MEMBER"}
+        assert not any(v == "pass" for v, _, _ in candidate.reviewer_verdicts([c], sha)), body
+    # CRLF bodies (GitHub stores what the browser posts) are read as ordinary lines
+    c = {"body": f"**BLOCKED at {sha}**\r\n\r\n**code: PASS at {sha}**\r\ntext", "author_association": "MEMBER"}
+    assert [f for _, f, _ in candidate.reviewer_verdicts([c], sha)] == ["code: PASS"]
+    c = {"body": f"\r\nPASS at {sha}  \r\n", "author_association": "MEMBER"}
+    assert [f for _, f, _ in candidate.reviewer_verdicts([c], sha)] == ["PASS at"]
