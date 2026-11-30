@@ -66,56 +66,20 @@ func (c *ResolvedCacheStore) PutRAFullList(v PutVerdict, key string, inputs Reso
 	}
 	pin := int64(len(encoded)) >= raFullListPinBytesThreshold()
 	in := inputs // copy onto the heap for the entry
-	// #592 — BOTH PRIOR WAIVERS HERE WERE WITHDRAWN, because both rested on the
-	// raFullListServe bypass that #592 removed. They read "UNREACHABLE for a
-	// refilter-narrowed body ... the only caller bypasses this whole layer for a
-	// RESTAction declaring a userAccessFilter BEFORE it derives the key" and
-	// "every cell written here is non-UAF and needs no UAF cap". A narrowed body
-	// now reaches this Put BY DESIGN, so neither sentence is true any more. (This
-	// is the third time a waiver outlived the gate it cited — #561 withdrew the
-	// widgets.go and seedOneWidget pair for the same reason. Grep the waivers
-	// citing a gate before scoping it.)
+	// #592 — a refilter-narrowed body reaches this Put BY DESIGN. What makes it
+	// safe is the key: raFullList is identity-BOUND (not in identityFreeClasses),
+	// and RAFullListKeyInputs folds the #423 SubjectBindingSet digest + the
+	// per-subject sub-gen via SetIdentity, so two requesters owed different
+	// narrowings occupy different cells (#588). An RBAC change rotates the key, a
+	// listed-object change dirties the cell, so the cell lives the standard store
+	// lifetime (#1651; the former short cap is gone).
 	//
-	// WHAT MAKES IT SAFE is not the bypass but the key: raFullList is
-	// identity-BOUND (not in identityFreeClasses), and RAFullListKeyInputs folds
-	// the #423 SubjectBindingSet digest + #435 sub-gen via SetIdentity, so two
-	// requesters owed different narrowings occupy different cells (#588, and the
-	// #561 argument this class was named in but not reached by).
-	//
-	// WHAT IS STILL EXPOSED is staleness, not leakage: the key folds the
-	// requester's bindings, not the per-object verdicts the refilter re-evaluates,
-	// so an out-of-band RBAC change makes that requester's OWN view wrong with
-	// nothing to evict it. UAFTTLOverrideForEntry caps exactly that window, from
-	// the HasUAF the caller stamps (declared + observed limbs, ra_full_list.go).
-	// It returns 0 for a non-UAF cell, so every non-UAF raFullList cell keeps the
-	// standard TTL and the 4a resident-budget pin path is unchanged.
-	//
-	// uaf-scope-waiver: CAPPED HERE, STAMPED BY THE CALLER — the one disposition
-	// TestA1_EveryResolvedEntryPutSiteIsUAFGatedOrWaived cannot see, because it
-	// matches at FUNCTION granularity and this is the first Put site whose two
-	// halves sit either side of a package boundary. The cap is local and
-	// unconditional (UAFTTLOverrideForEntry immediately below); the stamp is
-	// apiref.raFullListServe's, which sets inputs.HasUAF from the declaration on
-	// the RA it holds and from the UAFTouchedSink delta across its resolve — a
-	// frame this package cannot reach and the guard cannot follow.
-	//
-	// WHY THIS IS NOT THE WAIVER SHAPE #592 JUST WITHDREW TWICE. Those asserted
-	// "unreachable, because a gate elsewhere refuses" — a claim about someone
-	// else's control flow, which went silently false the moment that gate was
-	// removed. This asserts "the cap is here and the stamp is the caller's", and
-	// it is backed by a live arm rather than by structure: deleting the caller's
-	// stamp turns TestA1_RAFullList_UAFCrossUser_NoSharedCellServe RED on the
-	// TTLOverride assertion (mutation 2 of the #592 falsifier), and making the
-	// observed limb inert turns the ObservedUAFLimb arm RED (mutation 8). A
-	// waiver whose failure mode is covered by a test that fails cannot rot
-	// quietly; one that reasons about a gate can.
-	//
-	// uaf-scope-waiver: capped here via UAFTTLOverrideForEntry; HasUAF is stamped by the sole caller apiref.raFullListServe (declared + observed limbs) — see the paragraphs above.
+	// uaf-scope-waiver: stamped by the sole caller apiref.raFullListServe (HasUAF from the declared + observed limbs), a frame this package cannot reach; held by TestA1_RAFullList_UAFCrossUser_NoSharedCellServe and its ObservedUAFLimb arm.
+	// scope-waiver:TTLOverride: standard store lifetime (#1651).
 	stored := c.put(key, &ResolvedEntry{
 		RawJSON:     encoded,
 		Inputs:      &in,
 		Pinned:      pin,
-		TTLOverride: UAFTTLOverrideForEntry(&in),
 	})
 	// #592 acceptance signal — counted AFTER the write, so it measures cells that
 	// exist rather than Puts attempted. The store's admission (#1233) can refuse
@@ -183,26 +147,16 @@ func (c *ResolvedCacheStore) putRAFullListIfGen(ctx context.Context, v PutVerdic
 	}
 	pin := int64(len(encoded)) >= raFullListPinBytesThreshold()
 	in := inputs // copy onto the heap for the entry
-	// #592 — twin of PutRAFullList above: both prior waivers withdrawn, same
-	// reason (they cited the removed bypass), same cap from the same single
-	// derivation. The #323 generation guard is orthogonal to the UAF scope — it
+	// #592 — twin of PutRAFullList above (same key, same lifetime, same sole
+	// caller). The #323 generation guard is orthogonal to the UAF scope: it
 	// governs WHETHER this write lands, not what the body is narrowed by.
 	//
-	// Note the prior waiver also called this "the same identity-free cell as
-	// PutRAFullList". That was wrong twice over: raFullList is identity-BOUND
-	// (ComputeKey writes its identity segment), and being identity-bound is
-	// precisely why the body may be cached at all.
-	//
-	// CAPPED HERE, STAMPED BY THE CALLER — twin of PutRAFullList above; see its
-	// waiver for why this shape is not the one #592 withdrew. Same single caller
-	// (apiref.raFullListServe), same two stamp limbs, same arms holding it up.
-	//
-	// uaf-scope-waiver: capped here via UAFTTLOverrideForEntry; HasUAF is stamped by the sole caller apiref.raFullListServe (declared + observed limbs) — twin of PutRAFullList above.
+	// uaf-scope-waiver: stamped by the sole caller apiref.raFullListServe (declared + observed limbs) — twin of PutRAFullList above.
+	// scope-waiver:TTLOverride: standard store lifetime (#1651).
 	put := c.putIfGenWrite(ctx, key, &ResolvedEntry{
 		RawJSON:       encoded,
 		Inputs:        &in,
 		Pinned:        pin,
-		TTLOverride:   UAFTTLOverrideForEntry(&in),
 		StageOutcomes: stageOutcomes, // #1319
 	}, capturedGen, outcome)
 	// #592 acceptance signal — gated on `stored`, NOT on reaching the Put: a

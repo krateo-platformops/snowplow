@@ -298,6 +298,11 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	// a cell resolved under someone else's narrowing). Sibling of FIX-C's
 	// populate-side skip; uniform predicate (serveFromCacheEligible, helpers.go).
 	lookupMiss := cache.LookupResult{Miss: cache.LookupAbsent}
+	// #1646 — a build of THIS key already in flight (the first-login lane, a
+	// seed, another request) is waited for, then the lookup below finds its
+	// cell. The wait reads nothing from the build; see build_flight.go.
+	joinable := joinableRequest(req, demand, cacheHandle, cacheInputs, cacheKey)
+	joined := awaitInFlightBuild(req.Context(), joinable, cacheKey)
 	if !demand && cacheHandle != nil && serveFromCacheEligible(cacheInputs) {
 		var entry *cache.ResolvedEntry
 		if entry, lookupMiss = l1Get(req.Context(), cacheHandle, cacheKey); lookupMiss.Miss == cache.LookupHit {
@@ -335,6 +340,13 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		pcs.l1Hit = "miss"
 	}
 	serve.servedLive(coldCauseOfLookup(req.Context(), cacheHandle, cacheInputs, lookupMiss))
+	// #1646 — this request builds the cell: later requests for the same key
+	// wait for it. The flight ends where this request knows whether the cell
+	// was stored: on a resolve error, or when the Put-gate chain below has
+	// decided (accepted, declined or refused). The defer is the safety net for
+	// every other exit.
+	endBuild := leadBuild(joinable, joined, cacheKey)
+	defer endBuild()
 
 	// #189 — capture the widget key's generation BEFORE the resolve below, so the
 	// tail PutIfGen (main per-user-fallback branch) refuses rather than
@@ -452,6 +464,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	stageOutcomes := storableStageOutcomes(outcomes)
 	setWidgetStageOutcomesHeader(wri, stageOutcomes)
 	if err != nil {
+		endBuild() // #1646: no cell will be stored; wake the joiners now
 		// #1116 — the request's extras name a key the widget's apiRef
 		// RESTAction writes itself: the same 400 a RESTAction /call answers,
 		// naming the keys. Rendered before the ERROR line below: the refusal
@@ -766,21 +779,19 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		// binding sets (#423; falsified in #588, and shown end-to-end by the A-1
 		// cross-user arm). They therefore occupy DIFFERENT cells.
 		//
-		// But "different cells" is not "unbounded lifetime": this cell now holds
-		// per-requester narrowed rows, so it takes the SAME short cap the
-		// restactions carrier has always had. HasUAF is stamped from the sink
-		// immediately below, which is what makes uafTTLOverrideForEntry return
-		// UAF_RESOLVED_TTL_SECONDS (300s shipped) instead of 0 — without that
-		// stamp this cell would have silently inherited the full 3600s TTL, which
-		// is precisely the gap this comment used to paper over.
+		// The cell holds per-requester narrowed rows, but it needs no short cap
+		// (#1651 removed the #118 (d) one): an RBAC change rotates the key and a
+		// listed-object change dirties the cell. HasUAF is stamped from the sink
+		// immediately below for the cached-UAF counter and the identity-free
+		// decline; it selects no TTL.
 		if uafTouchedSink.Count() > 0 && cacheInputs != nil {
 			cacheInputs.HasUAF = true
 		}
 		noteCustomerPut(cacheKey, "putifgen", staleSink.StaleDerived())
+		// scope-waiver:TTLOverride: a permission-filtered cell lives the standard store lifetime (#1651): an RBAC change rotates its key and a listed-object change dirties it, so no per-entry bound is needed.
 		if put := cacheHandle.PutResolvedIfGenOutcome(ctx, verdict, cacheKey, &cache.ResolvedEntry{
 			RawJSON:       encoded,
 			Inputs:        cacheInputs,
-			TTLOverride:   uafTTLOverrideForEntry(cacheInputs),
 			StaleDerived:  staleSink.StaleDerived(), // #710 PR-2b
 			StageOutcomes: stageOutcomes,            // #1319
 		}, cacheGen0); put.Stored() {
@@ -814,6 +825,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		}
 	}
 
+	endBuild() // #1646: the Put-gate chain has decided; joiners re-read L1 now
 	log.Info("Widget successfully resolved",
 		slog.String("duration", util.ETA(start)),
 		slog.String("l1", "miss"),

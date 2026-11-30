@@ -46,7 +46,6 @@ package dispatchers
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/krateo-platformops/plumbing/endpoints"
 	"github.com/krateo-platformops/snowplow/internal/cache"
@@ -58,13 +57,6 @@ import (
 // seedOneWidget end-to-end with only the resolver seamed.
 func TestR1_SeedOneWidget_ResolveCtxCarriesTheGatesSink(t *testing.T) {
 	a1BuildTwoTenantWatcher(t)
-	// The cap must be ENABLED, or uafTTLOverrideForEntry returns 0 whether or
-	// not HasUAF was stamped and the arm cannot tell the two apart.
-	const capSeconds = 300
-	t.Setenv("UAF_RESOLVED_TTL_SECONDS", "300")
-	if got := cache.UAFResolvedTTL(); got != capSeconds*time.Second {
-		t.Fatalf("PRECONDITION: the UAF cap must be live for this arm to observe it; UAFResolvedTTL()=%v", got)
-	}
 	cache.RegisterUAFPutDeclineMetricsForTest()
 	cache.ResetUAFPutDeclineCountersForTest()
 	t.Cleanup(cache.ResetUAFPutDeclineCountersForTest)
@@ -146,10 +138,8 @@ func TestR1_SeedOneWidget_ResolveCtxCarriesTheGatesSink(t *testing.T) {
 			"are different objects, so the stamp is wired but INERT on this path and this cell will hold one "+
 			"requester's narrowed rows for the FULL store TTL. Inputs=%+v", key, stored.Inputs)
 	}
-	if stored.TTLOverride != capSeconds*time.Second {
-		t.Fatalf("the seeded UAF cell must carry the short cap: TTLOverride=%v want %v. HasUAF was stamped, so a "+
-			"zero here means the Put site never passed the inputs through uafTTLOverrideForEntry — the stamp "+
-			"reached nothing", stored.TTLOverride, capSeconds*time.Second)
+	if stored.TTLOverride != 0 {
+		t.Fatalf("#1651: the seeded UAF cell must take the standard store lifetime: TTLOverride=%v want 0", stored.TTLOverride)
 	}
 	if got := cache.WidgetsUAFPutDeclined(); got != 0 {
 		t.Fatalf("#561: the widgets class is identity-BOUND and must not be declined; counter=%d want 0", got)

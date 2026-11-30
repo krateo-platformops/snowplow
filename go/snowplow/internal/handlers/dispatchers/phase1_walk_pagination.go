@@ -538,6 +538,11 @@ func iterateApiRefPages(
 			if !ok {
 				continue
 			}
+			// #74 Class 5 skip and #1646 declared edge: the same helper as
+			// descendChildren.
+			if !w.declareChild(gvr, in, childRef) {
+				continue
+			}
 			key := navWidgetEndpointKey(childRef)
 			if _, seen := w.visited[key]; seen {
 				continue
