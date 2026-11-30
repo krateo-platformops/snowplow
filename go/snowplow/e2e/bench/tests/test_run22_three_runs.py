@@ -109,20 +109,21 @@ def test_three_runs_two_pairs_one_window_the_candidate_shared(pairbed, va, run_t
 
 
 def test_one_quota_read_for_every_cluster_refuses_three_that_two_would_fit(pairbed, va):  # noqa: F811
-    """europe-west4 as listed: 16 in-use addresses, each cluster 6. Any two fit (12), three (18) do
+    """a region limit of 12 in-use addresses, each cluster's 5 node IPs. Any two fit (10), three (15) do
     not, so the third cluster is what refuses the launch: before any run starts."""
     repo, fake, env, tmp = pairbed
     _verdicts3(fake, va)
-    room = {k: v for k, v in ROOM_FOR_THREE.items() if k != "FAKE_LIMIT_IN_USE_ADDRESSES"}
+    room = {**{k: v for k, v in ROOM_FOR_THREE.items() if k != "FAKE_LIMIT_IN_USE_ADDRESSES"},
+            "FAKE_LIMIT_IN_USE_ADDRESSES": "12"}
     p = _launch(repo, _three(env, tmp, **room))
     assert p.returncode == 2, p.stderr[-2000:]
-    assert "refusing: IN_USE_ADDRESSES in europe-west4: 0 of 16 used" in p.stderr
-    assert "the run needs 18: 15 node external IP(s) + 3 LoadBalancer IP(s)" in p.stderr
+    assert "refusing: IN_USE_ADDRESSES in europe-west4: 0 of 12 used" in p.stderr
+    assert "the run needs 15 (regional: VM external IPs): 15 node external IP(s)" in p.stderr
     assert [c.split()[1] for c in _calls(fake) if " dry=" in c] == ["dry=1"] * 3 and not _started(fake)
     # the same region holds two of them
     p = _launch(repo, _three(env, tmp, RUNS="R C", PAIRS="R:C", BENCH_606_DRY_RUN="1", **room))
     assert p.returncode == 0, p.stderr[-2000:]
-    assert "the run needs 12" in p.stderr and "DRY: all 2 runs would start now" in p.stderr
+    assert "the run needs 10" in p.stderr and "DRY: all 2 runs would start now" in p.stderr
 
 
 def test_a_run_that_fails_as_tooling_stops_only_the_runs_left_in_no_pair(pairbed, va):  # noqa: F811

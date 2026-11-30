@@ -34,13 +34,13 @@ def _live_20261130() -> dict:
             "FAKE_LIMIT_IN_USE_ADDRESSES": "24", **_project(IN_USE_ADDRESSES=(14.0, 6.0))}
 
 
-def test_two_arms_need_two_project_wide_and_twelve_regionally_and_the_footprint_says_so():
+def test_two_arms_need_two_project_wide_and_ten_regionally_and_the_footprint_says_so():
     fp = _fp(runs=2)
-    assert fp.in_use_need() == {"region": 12, "project": 2}
-    assert fp.to_json()["in_use_addresses_need"] == {"region": 12, "project": 2}
+    assert fp.in_use_need() == {"region": 10, "project": 2}
+    assert fp.to_json()["in_use_addresses_need"] == {"region": 10, "project": 2}
     assert gke.Footprint.from_json(json.loads(json.dumps(fp.to_json()))) == fp
     with pytest.raises(ValueError):
-        gke.Footprint.from_json({**fp.to_json(), "in_use_addresses_need": {"region": 12, "project": 12}})
+        gke.Footprint.from_json({**fp.to_json(), "in_use_addresses_need": {"region": 10, "project": 12}})
 
 
 def test_two_arms_fit_a_project_at_6_of_14_and_each_scope_names_its_need():
@@ -51,22 +51,22 @@ def test_two_arms_fit_a_project_at_6_of_14_and_each_scope_names_its_need():
             in msg), msg
     assert "2 LoadBalancer forwarding rule(s) + 0 static address(es) the bench reserves" in msg
     assert any(m.startswith("IN_USE_ADDRESSES in europe-west4: 1 of 24 used")
-               and "the run needs 12: 10 node external IP(s) + 2 LoadBalancer IP(s)" in m for m in fits), fits
+               and "the run needs 10 (regional: VM external IPs): 10 node external IP(s)" in m for m in fits), fits
 
 
 def test_two_arms_are_refused_project_wide_at_13_of_14_naming_both_needs():
     env = {**_live_20261130(), **_project(IN_USE_ADDRESSES=(14.0, 13.0))}
     [msg] = _in_use(_lines(env, _fp(runs=2))[1])
     assert msg.startswith(f"IN_USE_ADDRESSES PROJECT-WIDE in {PROJECT}: 13 of 14 used, 1 free; the run needs 2 "), msg
-    assert "the regional need is a different one: the run needs 12: 10 node external IP(s) + 2 LoadBalancer IP(s)" in msg
+    assert "the regional need is a different one: the run needs 10 (regional: VM external IPs): 10 node external IP(s)" in msg
     assert not _in_use(_lines(env, _fp(runs=1))[1])             # one arm needs 1: the one free address
 
 
 def test_regional_exhaustion_still_refuses_two_arms():
-    env = {**_live_20261130(), "FAKE_LIMIT_IN_USE_ADDRESSES": "12"}        # 1 used, 11 free < 12
+    env = {**_live_20261130(), "FAKE_LIMIT_IN_USE_ADDRESSES": "10"}        # 1 used, 9 free < 10
     fits, refusals = _lines(env, _fp(runs=2))
     [msg] = _in_use(refusals)
-    assert msg.startswith("IN_USE_ADDRESSES in europe-west4: 1 of 12 used") and "the run needs 12" in msg, msg
+    assert msg.startswith("IN_USE_ADDRESSES in europe-west4: 1 of 10 used") and "the run needs 10" in msg, msg
     assert any(m.startswith(f"IN_USE_ADDRESSES PROJECT-WIDE in {PROJECT}: 6 of 14 used") for m in fits)
 
 
@@ -85,4 +85,4 @@ def test_mutant_the_regional_need_applied_project_wide_is_caught(monkeypatch):
     assert not _in_use(_lines(_live_20261130(), _fp(runs=2))[1])
     _with_row(monkeypatch, "IN_USE_ADDRESSES", project_needs=None)             # the behaviour before this change
     fits, refusals = _lines(_live_20261130(), _fp(runs=2))
-    assert any("PROJECT-WIDE" in m and "the run needs 12" in m for m in fits + refusals)
+    assert any("PROJECT-WIDE" in m and "the run needs 10" in m for m in fits + refusals)

@@ -2382,22 +2382,27 @@ def _all_regions_cpus_need(fp: Footprint) -> list[tuple[str, int, str]]:
 #     6 = 3 forwarding rules + 3 reserved: the 12 ephemeral VM IPs are NOT in the project-wide meter;
 #   - run 33 (2026-11-29): creating a regional LoadBalancer forwarding rule failed with "QUOTA_EXCEEDED - Quota
 #     'IN_USE_ADDRESSES' exceeded. Limit: 14.0 globally" while 13 leaked LB forwarding rules existed, and the node
-#     IPs in europe-west4 counted in the REGIONAL quota ("1 of 24 used", GCE reports 1).
-# So: project-wide = external forwarding rules + static (reserved or assigned) addresses; regional = in-use external
-# IPs in that region, node ephemeral IPs and an orchestrator VM's included. What decides a fit is still GCE's
-# REPORTED usage at that scope, never this reading; only the need differs. Before this, the pre-check applied an
-# arm's regional need (5 nodes + 1 LoadBalancer = 6) project-wide, so two arms needed 14 and were refused in a
-# project at 6 of 14, which GCE would let through (they need 2 there). Issue #1641:
-# https://github.com/krateo-platformops/snowplow/issues/1641
-# An orchestrator VM's own ephemeral IP: bench.gcevm.quota_check needs 1 regionally and 0 project-wide, the same way.
+#     IPs in europe-west4 counted in the REGIONAL quota ("1 of 24 used", GCE reports 1);
+#   - the same day, later (project-info and the regional meters re-read): the global rule and the reserved
+#     addresses were gone; project-wide 6 = the 6 regional LB forwarding rules, and europe-west3's REGIONAL meter
+#     read 9 = exactly the 9 VMs there with an external IP, the 6 regional LB forwarding rules NOT in it.
+# So: project-wide = external forwarding rules + static (reserved or assigned) addresses; regional = the VMs'
+# external IPs in that region (node ephemeral IPs, an orchestrator VM's): a LoadBalancer's forwarding rule is
+# project-wide only. What decides a fit is still GCE's REPORTED usage at that scope, never this reading; only the
+# need differs. Before this, the pre-check applied an arm's regional need (5 nodes + 1 LoadBalancer = 6)
+# project-wide, so two arms needed 14 and were refused in a project at 6 of 14, which GCE would let through (they
+# need 2 there). Issue #1641: https://github.com/krateo-platformops/snowplow/issues/1641
+# An orchestrator VM's own ephemeral IP: bench.gcevm.quota_check needs 1 regionally and 0 project-wide. When a run
+# starts on that VM (it exists), its IP is already in the region's usage, so the run's own regional need is its nodes'.
 BENCH_RESERVED_STATIC_ADDRESSES = 0      # the bench reserves no static address: its LB IPs are held by the rule
 
 
 def _in_use_need(fp: Footprint) -> list[tuple[str, int, str]]:
-    """REGIONAL: every external IP the run puts in the region: a node's ephemeral IP, a LoadBalancer's."""
-    n = fp.node_external_ips + fp.lb_services
-    return [("IN_USE_ADDRESSES", n, f"the run needs {n}: {fp.node_external_ips} node external IP(s) + "
-                                    f"{fp.lb_services} LoadBalancer IP(s)")]
+    """REGIONAL: the external IPs the run's VMs hold in the region: a node's ephemeral IP. A LoadBalancer's
+    forwarding rule is not in this meter (comment above)."""
+    n = fp.node_external_ips
+    return [("IN_USE_ADDRESSES", n, f"the run needs {n} (regional: VM external IPs): {n} node external IP(s); a "
+                                    f"LoadBalancer's forwarding rule is not in the regional meter")]
 
 
 def _in_use_project_need(fp: Footprint) -> list[tuple[str, int, str]]:

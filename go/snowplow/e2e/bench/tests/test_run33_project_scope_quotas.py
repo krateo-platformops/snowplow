@@ -64,9 +64,9 @@ def _in_use(lines: list[str]) -> list[str]:
 # ─── the refusal ───────────────────────────────────────────────────────────
 
 def test_run33_is_refused_before_anything_is_created_naming_both_readings_and_the_holders():
-    """regional 1 of 24 (23 free, the run needs 6), project-wide 14 of 14: refused."""
+    """regional 1 of 24 (23 free, the run needs 5), project-wide 14 of 14: refused."""
     fits, refusals = _lines(_run33_region())
-    assert any(m.startswith("IN_USE_ADDRESSES in europe-west4: 1 of 24 used") and "23 free; the run needs 6" in m
+    assert any(m.startswith("IN_USE_ADDRESSES in europe-west4: 1 of 24 used") and "23 free; the run needs 5" in m
                for m in fits), fits
     [msg] = _in_use(refusals)
     assert msg.startswith(f"IN_USE_ADDRESSES PROJECT-WIDE in {PROJECT}: 14 of 14 used"), msg

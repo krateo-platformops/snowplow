@@ -2,7 +2,7 @@
 stayed pending: "Quota 'IN_USE_ADDRESSES' exceeded" (limit 16 in
 europe-west4). The launcher's pre-check had said "STATIC_ADDRESSES in
 europe-west4: 0 of 8 used, 8 free": the wrong quota. Every node's external IP
-and every LoadBalancer IP counts against IN_USE_ADDRESSES.
+and every node IP counts against the region's IN_USE_ADDRESSES (a LoadBalancer's forwarding rule, project-wide only: #1641).
 
 #1173: and the usage `regions describe` reports for IN_USE_ADDRESSES leaves
 the forwarding rules' IPs out (three readings), so what is used is counted
@@ -18,7 +18,7 @@ addresses held by neither.
      here from that argv, and every gcloud create in the bench's sources is
      one the footprint parses: a newly consumed resource fails a test;
   3. THE ISSUES' ARMS: attempt 2's region (3 node IPs + 7 forwarding rules,
-     reported 3) and a pair that needs 12 is refused; 13 of 16 refused, 4 of 16
+     reported 3) and a pair that needs 10 is refused; 13 of 16 refused, 4 of 16
      starts; the need follows the pool sizes and the GKE version.
 
 No cloud call: the fake gcloud plays the live API (tests/fake_region.py): the
@@ -226,15 +226,15 @@ def test_run21_attempt2s_region_is_refused_though_it_reports_3_used():
     assert not ok, msg
     assert msg.startswith("IN_USE_ADDRESSES in europe-west4: 10 of 16 used (listed: 3 VM external IP(s) + 7 "
                           "forwarding-rule use(s) + 0 address(es) held by neither = 10; GCE reports 3), 6 free; "
-                          "the run needs 12: 10 node external IP(s) + 2 LoadBalancer IP(s)")
+                          "the run needs 10 (regional: VM external IPs): 10 node external IP(s)")
 
 
-def test_13_of_16_refuses_a_pair_that_needs_12_and_4_of_16_starts_it():
+def test_13_of_16_refuses_a_pair_that_needs_10_and_4_of_16_starts_it():
     ok, msg = _in_use(region_env(vms=13))
     assert not ok and "13 of 16 used (listed: 13 VM external IP(s) + 0 forwarding-rule use(s) + 0 address(es) " \
-                      "held by neither = 13; GCE reports 13), 3 free; the run needs 12" in msg
+                      "held by neither = 13; GCE reports 13), 3 free; the run needs 10" in msg
     ok, msg = _in_use(region_env(vms=4))
-    assert ok and "4 of 16 used" in msg and "12 free; the run needs 12" in msg
+    assert ok and "4 of 16 used" in msg and "12 free; the run needs 10" in msg
     ok, msg = _in_use(region_env(vms=2, forwarding_rules=2))
     assert ok and "4 of 16 used (listed: 2 VM external IP(s) + 2 forwarding-rule use(s)" in msg
 
@@ -260,11 +260,11 @@ def test_every_holder_counts_once_and_only_the_regions_external_ones():
 
 def test_a_leaked_reservation_is_counted_and_tips_a_pair_that_would_fit():
     """The docs do not say whether a reserved, unattached address counts: it
-    does (#1171 ruling). 4 VM IPs leave exactly the 12 a pair needs; one
+    does (#1171 ruling). 6 VM IPs leave exactly the 10 a pair needs; one
     leaked reservation more and the pair is refused."""
-    ok, msg = _in_use(region_env(vms=4, addresses=[address("a" + "0" * 31)]))
-    assert not ok and "5 of 16 used (listed: 4 VM external IP(s) + 0 forwarding-rule use(s) + 1 address(es) held " \
-                      "by neither = 5; GCE reports 4), 11 free; the run needs 12" in msg
+    ok, msg = _in_use(region_env(vms=6, addresses=[address("a" + "0" * 31)]))
+    assert not ok and "7 of 16 used (listed: 6 VM external IP(s) + 0 forwarding-rule use(s) + 1 address(es) held " \
+                      "by neither = 7; GCE reports 6), 9 free; the run needs 10" in msg
 
 
 def test_used_is_the_larger_of_the_listed_and_the_reported():
@@ -393,20 +393,20 @@ def test_the_fake_never_takes_an_in_use_number():
 def test_the_need_follows_the_node_pool_sizes():
     base = gke.default_spec(NAME)
     n = _needs(gke.footprint(base, lb_services=1))
-    assert (n["IN_USE_ADDRESSES"], n["INSTANCES"], n["N2_CPUS"], n["DISKS_TOTAL_GB"]) == (6, 5, 40, 500)
+    assert (n["IN_USE_ADDRESSES"], n["INSTANCES"], n["N2_CPUS"], n["DISKS_TOTAL_GB"]) == (5, 5, 40, 500)
     bigger = dataclasses.replace(base, platform_pool=dataclasses.replace(base.platform_pool, count=4))
     n = _needs(gke.footprint(bigger, lb_services=1))
-    assert (n["IN_USE_ADDRESSES"], n["INSTANCES"], n["N2_CPUS"], n["DISKS_TOTAL_GB"]) == (7, 6, 48, 600)
+    assert (n["IN_USE_ADDRESSES"], n["INSTANCES"], n["N2_CPUS"], n["DISKS_TOTAL_GB"]) == (6, 6, 48, 600)
     smaller = dataclasses.replace(base, extra_pools=base.extra_pools[:1])
     n = _needs(gke.footprint(smaller, lb_services=1))
-    assert (n["IN_USE_ADDRESSES"], n["INSTANCE_GROUP_MANAGERS"]) == (5, 2)
-    # 12 free: the default pair fits, one more platform node in each cluster does not
-    env = region_env(vms=4)
+    assert (n["IN_USE_ADDRESSES"], n["INSTANCE_GROUP_MANAGERS"]) == (4, 2)
+    # 11 free: the default pair (10) fits, one more platform node in each cluster (12) does not
+    env = region_env(vms=5)
     assert _in_use(env)[0]
     spec = gke.default_spec(NAME, loadgen_machine_type="n2-standard-16")
     spec = dataclasses.replace(spec, platform_pool=dataclasses.replace(spec.platform_pool, count=4))
     ok, msg = _in_use(env, gke.footprint(spec, lb_services=1) + gke.footprint(spec, lb_services=1))
-    assert not ok and "12 free; the run needs 14: 12 node external IP(s) + 2 LoadBalancer IP(s)" in msg
+    assert not ok and "11 free; the run needs 12 (regional: VM external IPs): 12 node external IP(s)" in msg
 
 
 def test_gke_1_37_adds_a_backend_service_and_a_neg_per_zone_for_each_load_balancer():
@@ -447,26 +447,26 @@ def test_the_loadgen_machine_type_and_version_move_the_need_through_the_cli(tmp_
                          "--address-need", "1", "--out", str(out)]) == 0
         fp = json.loads(out.read_text())
         assert (fp["vcpus"], fp["lb_negs"]) == ({"n2": want_cpu}, want_neg)
-    assert "footprint: IN_USE_ADDRESSES: the run needs 6: 5 node external IP(s) + 1 LoadBalancer IP(s)" \
+    assert "footprint: IN_USE_ADDRESSES: the run needs 5 (regional: VM external IPs): 5 node external IP(s)" \
         in capsys.readouterr().err
 
 
 # ─── through gke-up, the pair launcher and run606.sh ───────────────────────
 
 def test_gke_up_counts_the_regions_forwarding_rules(fakes, monkeypatch, capsys):  # noqa: F811
-    for k, v in region_env(vms=3, forwarding_rules=8).items():
+    for k, v in region_env(vms=3, forwarding_rules=9).items():
         monkeypatch.setenv(k, v)
     assert gke.main(["gke-up", "--name", NAME, "--address-need", "1", "--yes"]) == 2
     err = capsys.readouterr().err
-    assert ("refusing: IN_USE_ADDRESSES in europe-west4: 11 of 16 used (listed: 3 VM external IP(s) + 8 "
-            "forwarding-rule use(s) + 0 address(es) held by neither = 11; GCE reports 3), 5 free; the run needs 6: "
-            "5 node external IP(s) + 1 LoadBalancer IP(s)") in err and "nothing was created" in err
+    assert ("refusing: IN_USE_ADDRESSES in europe-west4: 12 of 16 used (listed: 3 VM external IP(s) + 9 "
+            "forwarding-rule use(s) + 0 address(es) held by neither = 12; GCE reports 3), 4 free; the run needs 5 (regional: VM external IPs): "
+            "5 node external IP(s)") in err and "nothing was created" in err
     assert not any(x[:4] == ["gcloud", "container", "clusters", "create"] for x in _calls(fakes))
     for k, v in region_env(vms=3, forwarding_rules=7).items():
         monkeypatch.setenv(k, v)
     assert gke.main(["gke-up", "--name", NAME, "--address-need", "1", "--yes"]) == 0
     assert "IN_USE_ADDRESSES in europe-west4: 10 of 16 used (listed: 3 VM external IP(s) + 7 forwarding-rule " \
-           "use(s) + 0 address(es) held by neither = 10; GCE reports 3), 6 free; the run needs 6" \
+           "use(s) + 0 address(es) held by neither = 10; GCE reports 3), 6 free; the run needs 5" \
         in capsys.readouterr().out
     assert any(x[:4] == ["gcloud", "container", "clusters", "create"] for x in _calls(fakes))
     # the reads, before the create, all read-only
@@ -482,14 +482,14 @@ def test_the_pair_refuses_attempt_2s_region_and_starts_at_4_of_16(pairbed):  # n
     p = _launch(repo, env, **region_env(vms=3, forwarding_rules=7))
     assert p.returncode == 2, p.stderr[-1500:]
     assert ("refusing: IN_USE_ADDRESSES in europe-west4: 10 of 16 used (listed: 3 VM external IP(s) + 7 "
-            "forwarding-rule use(s) + 0 address(es) held by neither = 10; GCE reports 3), 6 free; the run needs 12: "
-            "10 node external IP(s) + 2 LoadBalancer IP(s)") in p.stderr
+            "forwarding-rule use(s) + 0 address(es) held by neither = 10; GCE reports 3), 6 free; the run needs 10 (regional: VM external IPs): "
+            "10 node external IP(s)") in p.stderr
     assert "refusing: refusing:" not in p.stderr
     assert not [c for c in _pair_calls(fake) if " dry=0 " in c]          # neither run started
     p = _launch(repo, env, BENCH_606_DRY_RUN="1", **region_env(vms=4))
     assert p.returncode == 0, p.stderr[-1500:]
     assert "IN_USE_ADDRESSES in europe-west4: 4 of 16 used (listed: 4 VM external IP(s)" in p.stderr
-    assert "12 free; the run needs 12" in p.stderr and "DRY: all 2 runs would start now" in p.stderr
+    assert "12 free; the run needs 10" in p.stderr and "DRY: all 2 runs would start now" in p.stderr
     # both numbers, listed and reported, in the pair's log: each launch is #1173's falsifier
     assert "GCE reports 4)" in (tmp / "pair" / "pair.log").read_text()
 
@@ -506,13 +506,13 @@ def test_the_pair_names_every_quota_that_does_not_fit(pairbed):  # noqa: F811
 
 def test_run606_refuses_before_any_cluster_when_the_regions_forwarding_rules_leave_no_room(harness):  # noqa: F811
     env, state, _, tmp = harness
-    p = subprocess.run(["bash", str(BENCH_DIR / "run606.sh")], env=dict(env, **region_env(vms=3, forwarding_rules=8)),
+    p = subprocess.run(["bash", str(BENCH_DIR / "run606.sh")], env=dict(env, **region_env(vms=3, forwarding_rules=9)),
                        capture_output=True, text=True, timeout=600)
     assert p.returncode != 0
     log = (tmp / "out" / "run.log").read_text()
     line = next(ln for ln in log.splitlines() if "up FAILED: gke-up exited 2" in ln)
-    assert "IN_USE_ADDRESSES in europe-west4: 11 of 16 used (listed: 3 VM external IP(s) + 8 forwarding-rule " \
-           "use(s) + 0 address(es) held by neither = 11; GCE reports 3), 5 free; the run needs 6" in line
+    assert "IN_USE_ADDRESSES in europe-west4: 12 of 16 used (listed: 3 VM external IP(s) + 9 forwarding-rule " \
+           "use(s) + 0 address(es) held by neither = 12; GCE reports 3), 4 free; the run needs 5" in line
     fp = json.loads((tmp / "out" / "footprint.json").read_text())       # derived before gke-up, kept
     assert (fp["nodes"], fp["node_external_ips"], fp["lb_services"]) == (5, 5, 1)
     calls = [json.loads(x) for x in (state / "calls.jsonl").read_text().splitlines()]
@@ -526,7 +526,7 @@ def test_run606_logs_both_in_use_numbers_when_the_run_fits(harness):  # noqa: F8
     assert p.returncode == 0, p.stderr[-3000:]
     log = (tmp / "out" / "run.log").read_text()
     assert "IN_USE_ADDRESSES in europe-west4: 5 of 16 used (listed: 3 VM external IP(s) + 2 forwarding-rule " \
-           "use(s) + 0 address(es) held by neither = 5; GCE reports 3), 11 free; the run needs 6" in log
+           "use(s) + 0 address(es) held by neither = 5; GCE reports 3), 11 free; the run needs 5" in log
 
 
 def test_run606_derives_the_footprint_with_gke_ups_own_flags():
