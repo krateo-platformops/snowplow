@@ -263,6 +263,8 @@ GCLOUD_FAILURES = {
 }
 # a create the fake has answered "not ready" more often than this was made again in a loop (FAKE_NOT_READY)
 NOT_READY_CAP = 4
+#: gcloud 561.0.0's `artifacts repositories <verb> --help` flags, checked in (tests/gcloud_artifacts_help_excerpt.json)
+AR_HELP = json.loads((Path(__file__).resolve().parent / "gcloud_artifacts_help_excerpt.json").read_text())["commands"]
 
 SOURCE = r'''#!/usr/bin/env python3
 import json, os, re, shutil, signal, subprocess, sys
@@ -480,7 +482,14 @@ def ar_path(name):
     return f"projects/{opt('--project')}/locations/{opt('--location')}/repositories/{name}"
 def ar_404(verb):
     sys.stderr.write(f"ERROR: (gcloud.artifacts.repositories.{verb}) NOT_FOUND: Requested entity was not found.\n"); sys.exit(1)
-if a[:2] == ["artifacts", "repositories"] and a[2] in ("create", "describe", "delete", "list"):
+AR_VERBS = ("create", "describe", "delete", "list", "set-cleanup-policies", "list-cleanup-policies")
+if a[:2] == ["artifacts", "repositories"] and a[2] in AR_VERBS:
+    # the real gcloud rejects a flag the command does not have, BEFORE any API call (a parse error, rc 2)
+    known = set(AR_HELP[a[2]]["flags"])
+    bad = [t for t in a[3:] if t.startswith("--") and t.split("=", 1)[0] not in known
+           and not (t.startswith("--no-") and "--" + t[5:].split("=", 1)[0] in known)]
+    if bad:
+        sys.stderr.write(f"ERROR: (gcloud.artifacts.repositories.{a[2]}) unrecognized arguments:\n  " + "\n  ".join(bad) + "\n"); sys.exit(2)
     (st / "repos").mkdir(exist_ok=True)
     rp = st / "repos" / (a[3] + ".json") if len(a) > 3 and not a[3].startswith("-") else None
     if a[2] == "list":
@@ -495,10 +504,30 @@ if a[:2] == ["artifacts", "repositories"] and a[2] in ("create", "describe", "de
         labels = dict(x.split("=", 1) for x in (opt("--labels") or "").split(",") if x)
         doc = {"name": ar_path(a[3]), "format": opt("--repository-format").upper(), "labels": labels,
                "description": opt("--description")}
-        if opt("--cleanup-policies"):
-            doc["cleanupPolicies"] = json.loads(Path(opt("--cleanup-policies")).read_text())
         doc.update(json.loads(os.environ.get("FAKE_AR_ON_CREATE") or "{}"))
         rp.write_text(json.dumps(doc)); sys.exit(0)
+    if a[2] == "set-cleanup-policies":
+        if not rp.exists():
+            ar_404("set-cleanup-policies")
+        if os.environ.get("FAKE_AR_SETPOLICY_FAIL") == "1":
+            sys.stderr.write("ERROR: (gcloud.artifacts.repositories.set-cleanup-policies) PERMISSION_DENIED: denied\n"); sys.exit(1)
+        if not opt("--policy") and "--dry-run" not in a and "--no-dry-run" not in a:
+            sys.stderr.write("ERROR: (gcloud.artifacts.repositories.set-cleanup-policies) At least one of --dry-run | --policy must be specified.\n"); sys.exit(2)
+        doc = json.loads(rp.read_text())
+        if opt("--policy"):
+            rows = json.loads(Path(opt("--policy")).read_text())
+            # the API's Repository.cleanupPolicies: a map of id to {id, action: "DELETE", condition}
+            doc["cleanupPolicies"] = {r["name"]: {"id": r["name"], "action": r["action"]["type"].upper(), "condition": r["condition"]}
+                                      for r in rows}
+        doc["cleanupPolicyDryRun"] = "--dry-run" in a
+        rp.write_text(json.dumps(doc)); sys.exit(0)
+    if a[2] == "list-cleanup-policies":
+        if not rp.exists():
+            ar_404("list-cleanup-policies")
+        doc = json.loads(rp.read_text())
+        if os.environ.get("FAKE_AR_LISTPOLICY_BAD"):
+            print(os.environ["FAKE_AR_LISTPOLICY_BAD"]); sys.exit(0)
+        print(json.dumps(doc.get("cleanupPolicies") or {})); sys.exit(0)
     if a[2] == "describe":
         if not rp.exists():
             ar_404("describe")
@@ -824,7 +853,7 @@ def install(bin_dir: Path, state: Path) -> None:
     consts = "".join(f"{k} = {globals()[k]!r}\n" for k in (
         "PROJECT", "ACCOUNT_404", "DISK_404", "PARENT_404", "PROJECT_403", "ZONE_400", "DESCRIBE_FAILURES", "ZONES",
         "SSH_FAILURES", "IDENTITY", "VM_ROOT", "VM_ROOTS", "GCLOUD_FAILURES", "NOT_READY_CAP", "NODE_SA_ROLES",
-        "NODE_SA_BINDINGS")) + BUILDER
+        "NODE_SA_BINDINGS", "AR_HELP")) + BUILDER
     g.write_text(SOURCE.replace("API = ", consts + fake_region.LOADER + "API = ", 1)
                  .replace("def load(kind, name):", fake_gcs.HANDLER + "gcs(a)\ndef load(kind, name):", 1))
     g.chmod(0o755)

@@ -661,7 +661,7 @@ OPERATOR_NEEDS = (
     "iap.tunnelResourceAccessor and compute.osAdminLogin: SSH and scp to the VM through IAP",
     "resourcemanager.projects.get and compute.zones.get: each subcommand confirms the run's project and zone "
     "before it reads anything there as absent",
-    "artifactregistry.repositories.create, .delete, .get, .list and .setIamPolicy: up makes a candidate arm's registry and its two "
+    "artifactregistry.repositories.create, .delete, .get, .list, .update (the cleanup policy) and .setIamPolicy: up makes a candidate arm's registry and its two "
     "repository-level bindings, down and reap delete it (a run with no candidate arm calls none)",
     "iam.serviceAccounts.create, iam.roles.create and resourcemanager.projects.setIamPolicy: node-sa makes the bench "
     "clusters' node SA, its reaper role and its project bindings, once",
@@ -1400,10 +1400,69 @@ def registry_labels(run: str, ttl_hours: int, terminates_at: str) -> str:
 
 
 def registry_cleanup_policies(ttl_hours: int) -> list[dict]:
-    """The repository's cleanup policy, given in the create call itself (`--cleanup-policies FILE`): delete versions older than the
-    run's lifetime. A backstop only: Artifact Registry evaluates cleanup policies on its own schedule (about daily), it deletes
-    image versions and never the repository, and the repository itself goes at down, reap or the next up."""
-    return [{"name": "delete-after-the-run", "action": {"type": "Delete"}, "condition": {"olderThan": f"{ttl_hours * 3600}s"}}]
+    """The repository's cleanup policy: delete versions older than the run's lifetime. A backstop only: Artifact Registry evaluates
+    cleanup policies on its own schedule (about daily), it deletes image versions and never the repository, and the repository
+    itself goes at down, reap or the next up. #1676: `repositories create` has NO cleanup flag (SDK 561.0.0: run 34's up refused
+    "unrecognized arguments: --cleanup-policies"); the policy is set by its own command, `set-cleanup-policies`, right after the
+    create, and read back (registry_policy_off) before up goes on."""
+    return [{"name": CLEANUP_POLICY_NAME, "action": {"type": "Delete"}, "condition": {"olderThan": f"{ttl_hours * 3600}s"}}]
+
+
+CLEANUP_POLICY_NAME = "delete-after-the-run"
+
+
+def registry_set_policy_argv(name: str, project: str, zone: str, policy_file: str) -> list[str]:
+    """`gcloud artifacts repositories set-cleanup-policies REPOSITORY --project P --location L --policy FILE --no-dry-run` (SDK
+    561.0.0 synopsis: `(REPOSITORY : --location=LOCATION) (--dry-run --policy=POLICY)`: at least one of --dry-run / --policy;
+    --no-dry-run, the negation of the boolean --dry-run, keeps the policy ENFORCED rather than only logged)."""
+    return ["artifacts", "repositories", "set-cleanup-policies", name, *_registry_where(project, zone),
+            "--policy", policy_file, "--no-dry-run"]
+
+
+def registry_list_policies_argv(name: str, project: str, zone: str) -> list[str]:
+    return ["artifacts", "repositories", "list-cleanup-policies", name, *_registry_where(project, zone), "--format", "json"]
+
+
+def _policy_rows(got) -> list[dict]:
+    """The cleanup policies as `list-cleanup-policies --format json` gives them, whichever the container (a list, or a map of id to
+    policy as the API's Repository.cleanupPolicies is): [{"name", "action", "older_s"}], the action lower-cased whether a string
+    or {"type": ...}, olderThan in seconds ("64800s", "64800.5s", or None when absent)."""
+    if isinstance(got, dict) and isinstance(got.get("cleanupPolicies"), (dict, list)):
+        got = got["cleanupPolicies"]
+    if isinstance(got, dict):
+        got = [dict(v, id=(v.get("id") or v.get("name") or k)) if isinstance(v, dict) else {} for k, v in got.items()]
+    rows = []
+    for r in got if isinstance(got, list) else []:
+        if not isinstance(r, dict):
+            continue
+        act = r.get("action")
+        act = (act.get("type") if isinstance(act, dict) else act) or ""
+        old = (r.get("condition") or {}).get("olderThan")
+        m = re.fullmatch(r"(\d+(?:\.\d+)?)s", str(old)) if old is not None else None
+        rows.append({"name": str(r.get("id") or r.get("name") or "").rsplit("/", 1)[-1], "action": str(act).lower(),
+                     "older_s": float(m.group(1)) if m else None})
+    return rows
+
+
+def registry_policy_off(run: str, project: str, zone: str, ttl_hours: int) -> list[str]:
+    """What differs between the repository's cleanup policies and what up wrote (exactly one: CLEANUP_POLICY_NAME, action Delete,
+    olderThan the run's lifetime in seconds). Read through `list-cleanup-policies`; a read that fails or answers no list is a
+    difference too (never an unread policy taken as set). Empty when it is as written."""
+    name = registry_name(run)
+    rc, out, err = gcloud(registry_list_policies_argv(name, project, zone), quiet=True)
+    if rc != 0:
+        return [f"its cleanup policies could not be read (rc={rc}; {gcevm.gcloud_cause(err)})"]
+    try:
+        got = json.loads(out)
+    except ValueError:
+        got = None
+    if not isinstance(got, (list, dict)):
+        return ["its cleanup policies answered no list"]
+    rows = _policy_rows(got)
+    want = {"name": CLEANUP_POLICY_NAME, "action": "delete", "older_s": float(ttl_hours * 3600)}
+    if rows != [want]:
+        return [f"its cleanup policies are {rows}, not exactly [{want}]"]
+    return []
 
 
 def registry_doc(run: str, project: str, zone: str) -> dict | None:
@@ -1490,10 +1549,23 @@ def make_registry(run: str, project: str, zone: str, ttl_hours: int, terminates_
     policy = _cond_file(run, registry_cleanup_policies(ttl_hours), "cleanup")
     rc, _o, err = gcloud(["artifacts", "repositories", "create", name, "--repository-format", "docker",
                           *_registry_where(project, zone), "--labels", registry_labels(run, ttl_hours, terminates_at),
-                          "--cleanup-policies", policy,
                           "--description", f"vm606: candidate arm image of run {run} (owner={OWNER}); deleted by down"], dry=dry)
     if rc != 0:
         raise Refused(f"the registry {name} could not be created (rc={rc}; {gcevm.gcloud_cause(err)}); {down_hint(run)}")
+    # #1676: the cleanup policy is its own command; when it cannot be set or does not read back as written, the repository just made
+    # is deleted again (no leak) and up refuses
+    rc, _o, err = gcloud(registry_set_policy_argv(name, project, zone, policy), dry=dry)
+    why = f"its cleanup policy could not be set (rc={rc}; {gcevm.gcloud_cause(err)})" if rc != 0 else ""
+    if not why and not dry:
+        off = registry_policy_off(run, project, zone, ttl_hours)
+        why = "; ".join(off)
+    if why:
+        gone = ""
+        try:
+            gone = delete_registry(run, project, zone, dry=dry)
+        except Refused as e:
+            gone = f"and it could NOT be deleted again ({e})"
+        raise Refused(f"the registry {name} was created but {why}: refusing up; {gone}; {down_hint(run)}")
     cond_file = _cond_file(run, iam_condition(run, terminates_at), "registry")
     for member, role in registry_members(project):
         rc, _o, err = gcloud(["artifacts", "repositories", "add-iam-policy-binding", name, *_registry_where(project, zone),
@@ -1502,15 +1574,18 @@ def make_registry(run: str, project: str, zone: str, ttl_hours: int, terminates_
             raise Refused(f"granting {role} to {member} on the registry {name} failed (rc={rc}; "
                           f"{gcevm.gcloud_cause(err)}); {down_hint(run)}")
     if dry:
-        return [f"DRY: would read the registry {name} and its policy back: Docker format, the run's labels, exactly the 2 "
-                f"repository-level bindings ({', '.join(f'{r} for {m}' for m, r in registry_members(project))})"]
+        return [f"DRY: would set and read back the registry {name}'s cleanup policy, then read the registry and its policy back: Docker "
+                f"format, the run's labels, exactly the 2 repository-level bindings "
+                f"({', '.join(f'{r} for {m}' for m, r in registry_members(project))})"]
     doc = registry_doc(run, project, zone)
     if doc is None:
         raise Refused(f"the registry {name} answers NotFound after its create; {down_hint(run)}")
-    off = registry_drift(run, doc, project, zone) + registry_bindings_off(run, project, zone, terminates_at)
+    off = (registry_drift(run, doc, project, zone) + registry_policy_off(run, project, zone, ttl_hours)
+           + registry_bindings_off(run, project, zone, terminates_at))
     if off:
         raise Refused(f"after its create, the registry {name} is not as up makes it: {'; '.join(off)}; {down_hint(run)}")
-    return [f"registry {registry_path(project, run, zone)} made and read back: Docker, labelled, 2 repository-level bindings "
+    return [f"registry {registry_path(project, run, zone)} made and read back: Docker, labelled, its cleanup policy "
+            f"({CLEANUP_POLICY_NAME}, {ttl_hours * 3600}s) set separately and read back, 2 repository-level bindings "
             f"under the run's condition (the orchestrator SA pushes, the node SA reads); down deletes it"]
 
 
@@ -2307,7 +2382,8 @@ def cmd_launch(a) -> int:
         if doc is None:
             raise Refused(f"the env file declares candidate arm(s) {', '.join(candidate_labels(env))} and the registry "
                           f"{registry_name(run)} does not exist: up made it only when its env file declared one")
-        off = registry_drift(run, doc, project, zone) + registry_bindings_off(run, project, zone, st["terminates_at"])
+        off = (registry_drift(run, doc, project, zone) + registry_policy_off(run, project, zone, st["ttl_hours"])
+               + registry_bindings_off(run, project, zone, st["terminates_at"]))
         if off:
             raise Refused(f"the registry {registry_name(run)} is not as up made it: {'; '.join(off)}")
         for x in candidate_labels(env):

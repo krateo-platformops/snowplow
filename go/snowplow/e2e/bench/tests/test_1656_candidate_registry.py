@@ -86,14 +86,113 @@ def test_up_makes_the_runs_registry_with_repository_level_bindings_before_the_vm
     assert f"registry {REGION}-docker.pkg.dev/{PROJECT}/{NAME} made and read back" in out
 
 
-def test_the_registry_is_made_with_a_cleanup_policy_in_the_same_create_call(fake, capsys, monkeypatch):
+def _policy_calls(fake) -> list[list[str]]:
+    return [c["argv"] for c in fake_vm606.calls(fake) if c["argv"][:3] == ["artifacts", "repositories", "set-cleanup-policies"]]
+
+
+def test_the_cleanup_policy_is_set_by_its_own_command_after_the_create_never_a_create_flag(fake, capsys, monkeypatch):
+    """#1676: run 34's `up` refused at 16:24Z, "unrecognized arguments: --cleanup-policies" (SDK 561.0.0: `repositories create` has no
+    cleanup flag). The policy is `set-cleanup-policies REPO --project P --location L --policy FILE --no-dry-run`, after the create."""
     rc, _out, err = _up(capsys, monkeypatch)
     assert rc == 0, err
-    create = next(c["argv"] for c in fake_vm606.calls(fake) if c["argv"][:3] == ["artifacts", "repositories", "create"])
-    assert "--cleanup-policies" in create
+    calls = [c["argv"] for c in fake_vm606.calls(fake)]
+    create = next(c for c in calls if c[:3] == ["artifacts", "repositories", "create"])
+    assert not [t for t in create if "cleanup" in t]
+    pol = _policy_calls(fake)
+    assert len(pol) == 1 and pol[0][:4] == ["artifacts", "repositories", "set-cleanup-policies", NAME]
+    assert "--no-dry-run" in pol[0] and "--dry-run" not in pol[0] and pol[0][pol[0].index("--project") + 1] == PROJECT
+    assert pol[0][pol[0].index("--location") + 1] == REGION
+    i_create = calls.index(create)
+    i_pol = calls.index(pol[0])
+    i_bind = next(i for i, c in enumerate(calls) if c[:3] == ["artifacts", "repositories", "add-iam-policy-binding"])
+    i_list = next(i for i, c in enumerate(calls) if c[:3] == ["artifacts", "repositories", "list-cleanup-policies"])
+    assert i_create < i_pol < i_list < i_bind                    # set, then read back, before the bindings
     doc = json.loads(_repo_file(fake).read_text())
-    assert doc["cleanupPolicies"] == [{"name": "delete-after-the-run", "action": {"type": "Delete"},
-                                       "condition": {"olderThan": f"{15 * 3600}s"}}]
+    assert doc["cleanupPolicies"] == {"delete-after-the-run": {"id": "delete-after-the-run", "action": "DELETE",
+                                                              "condition": {"olderThan": f"{15 * 3600}s"}}}
+    assert doc["cleanupPolicyDryRun"] is False
+
+
+def test_a_policy_that_cannot_be_set_refuses_up_and_deletes_the_repository_just_made(fake, capsys, monkeypatch):
+    monkeypatch.setenv("FAKE_AR_SETPOLICY_FAIL", "1")
+    rc, _out, err = _up(capsys, monkeypatch)
+    assert rc == 2 and "was created but its cleanup policy could not be set" in err and "PERMISSION_DENIED" in err, err
+    assert not _repo_file(fake).exists()                          # no leak: the repository is gone
+    calls = [c["argv"] for c in fake_vm606.calls(fake)]
+    assert any(c[:3] == ["artifacts", "repositories", "delete"] for c in calls)
+    assert not [c for c in calls if c[:3] == ["compute", "instances", "create"]]     # nothing after it was made
+
+
+@pytest.mark.parametrize("bad, says", [
+    ('{"delete-after-the-run": {"id": "delete-after-the-run", "action": "KEEP", "condition": {"olderThan": "54000s"}}}', "cleanup policies are"),
+    ('{"delete-after-the-run": {"id": "delete-after-the-run", "action": "DELETE", "condition": {"olderThan": "1s"}}}', "cleanup policies are"),
+    ('{"other": {"id": "other", "action": "DELETE", "condition": {"olderThan": "54000s"}}}', "cleanup policies are"),
+    ('{}', "cleanup policies are []"),
+    ('"not a list"', "answered no list"),
+])
+def test_a_policy_that_does_not_read_back_as_written_refuses_up_and_deletes_the_repository(fake, capsys, monkeypatch, bad, says):
+    monkeypatch.setenv("FAKE_AR_LISTPOLICY_BAD", bad)
+    rc, _out, err = _up(capsys, monkeypatch)
+    assert rc == 2 and "was created but" in err and says in err, err
+    assert not _repo_file(fake).exists()
+
+
+def test_the_policy_shapes_the_read_back_accepts():
+    """list-cleanup-policies' answer, whichever container: the API's map of id to policy, or a list of policies."""
+    want = [{"name": "delete-after-the-run", "action": "delete", "older_s": 54000.0}]
+    api = {"delete-after-the-run": {"id": "delete-after-the-run", "action": "DELETE", "condition": {"olderThan": "54000s"}}}
+    lst = [{"name": "projects/p/locations/l/repositories/r/cleanupPolicies/delete-after-the-run", "action": {"type": "Delete"},
+            "condition": {"olderThan": "54000.000s"}}]
+    assert vm606._policy_rows(api) == want and vm606._policy_rows(lst) == want
+    assert vm606._policy_rows({"cleanupPolicies": api}) == want
+    assert vm606._policy_rows([]) == [] and vm606._policy_rows("x") == []
+
+
+# ─── the argv shapes the bench passes to gcloud, against the flags gcloud 561.0.0 accepts (checked-in excerpt) ────────────────
+
+HELP = json.loads((Path(__file__).resolve().parent / "gcloud_artifacts_help_excerpt.json").read_text())
+
+
+def _accepted(verb: str, argv: list[str]) -> list[str]:
+    known = set(HELP["commands"][verb]["flags"])
+    return [t for t in argv if t.startswith("--") and t.split("=", 1)[0] not in known
+            and not (t.startswith("--no-") and "--" + t[5:].split("=", 1)[0] in known)]
+
+
+def test_the_excerpt_is_gcloud_561_help_and_create_has_no_cleanup_flag():
+    assert HELP["sdk"] == "Google Cloud SDK 561.0.0"
+    assert not [f for f in HELP["commands"]["create"]["flags"] if "cleanup" in f]
+    assert {"--policy", "--dry-run"} <= set(HELP["commands"]["set-cleanup-policies"]["flags"])
+    assert "--dry-run --policy" in HELP["commands"]["set-cleanup-policies"]["synopsis"].replace("[", "").replace("]", "")
+
+
+def test_every_artifact_registry_argv_the_bench_builds_uses_only_flags_gcloud_has(tmp_path):
+    pol = str(tmp_path / "p.json")
+    argvs = {
+        "set-cleanup-policies": vm606.registry_set_policy_argv(NAME, PROJECT, ZONE, pol),
+        "list-cleanup-policies": vm606.registry_list_policies_argv(NAME, PROJECT, ZONE),
+    }
+    for verb, argv in argvs.items():
+        assert argv[:3] == ["artifacts", "repositories", verb]
+        assert _accepted(verb, argv) == [], (verb, _accepted(verb, argv))
+    # the create argv, as make_registry passes it (captured through the fake: it now rejects what gcloud rejects)
+    assert _accepted("create", ["--repository-format", "docker", "--project", PROJECT, "--location", REGION, "--labels", "a=b",
+                                "--description", "d"]) == []
+    # the flag that failed run 34, and the mutant of this fix (the create flag put back), are what the test catches
+    assert _accepted("create", ["--cleanup-policies", pol]) == ["--cleanup-policies"]
+    assert _accepted("set-cleanup-policies", ["--policy", pol, "--no-dry-run"]) == []
+
+
+def test_mutant_the_create_flag_put_back_is_refused_by_the_fake_as_by_gcloud(fake, capsys, monkeypatch):
+    real = vm606.make_registry.__globals__["gcloud"]
+
+    def with_flag(args, **kw):
+        if args[:3] == ["artifacts", "repositories", "create"]:
+            args = [*args, "--cleanup-policies", "/x.json"]
+        return real(args, **kw)
+    monkeypatch.setitem(vm606.make_registry.__globals__, "gcloud", with_flag)
+    rc, _out, err = _up(capsys, monkeypatch)
+    assert rc == 2 and "unrecognized arguments" in err and "--cleanup-policies" in err, err
 
 
 def test_a_run_with_no_candidate_arm_makes_no_registry(fake, capsys, monkeypatch):
