@@ -80,19 +80,18 @@ const (
 )
 
 // blockInformerListForTest keeps the informer of resource from ever syncing: its
-// LIST blocks until the test ends. Registered but unsynced, the GVR is not
+// LIST is refused for the whole test. Registered but unsynced, the GVR is not
 // servable, so objects.Get reaches the test's apiserver, as it does in
 // production for a type whose informer has not synced. A SYNCED informer that
 // misses answers the absence itself (#1668), which no arm whose subject is an
 // apiserver answer or an impersonated dial can use. A fixture whose world has
-// the object on the apiserver only is not a synced informer's world.
+// the object on the apiserver only is not a synced informer's world. (The
+// refusal returns at once: a blocking reactor would hold the fake's lock and
+// stall every other call on the same fake.)
 func blockInformerListForTest(t *testing.T, dyn *dynamicfake.FakeDynamicClient, resource string) {
 	t.Helper()
-	release := make(chan struct{})
-	t.Cleanup(func() { close(release) })
 	dyn.PrependReactor("list", resource, func(k8stesting.Action) (bool, k8sruntime.Object, error) {
-		<-release
-		return true, nil, errors.New("informer LIST released at test cleanup")
+		return true, nil, errors.New("informer LIST refused for the test: this type never syncs")
 	})
 }
 

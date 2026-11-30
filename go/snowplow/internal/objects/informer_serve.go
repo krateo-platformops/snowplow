@@ -45,8 +45,6 @@ package objects
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -57,11 +55,10 @@ import (
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/http/response"
+	"github.com/krateo-platformops/snowplow/internal/absence"
 	"github.com/krateo-platformops/snowplow/internal/cache"
-	"github.com/krateo-platformops/snowplow/internal/rbac"
 	resolveapi "github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	"github.com/krateo-platformops/snowplow/internal/workclass"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -331,9 +328,9 @@ func authorizeGetOf(ctx context.Context, gvr schema.GroupVersionResource, namesp
 // absence answer, #1668) reads both.
 func evaluateGetOf(ctx context.Context, gvr schema.GroupVersionResource, namespace, name string) (allowed, decided bool) {
 	log := xcontext.Logger(ctx)
-
-	user, err := xcontext.UserInfo(ctx)
-	if err != nil {
+	allowed, decided, noIdentity, err := absence.EvaluateGet(ctx, gvr, namespace, name)
+	switch {
+	case noIdentity:
 		// FAIL-CLOSED: no identity → cannot vouch for the object. Fall
 		// through to the apiserver, whose per-user-token gate is the
 		// authoritative answer.
@@ -346,22 +343,7 @@ func evaluateGetOf(ctx context.Context, gvr schema.GroupVersionResource, namespa
 			slog.Any("err", err),
 			slog.String("action", "fallthrough_to_apiserver"),
 		)
-		return false, false
-	}
-
-	// #1046 — the check is about obj itself: rbac.ObjectCheck over the
-	// object's own namespace AND name, so a resourceNames-scoped `get` grant
-	// is served from the informer instead of falling through to the
-	// apiserver (and, on the SA re-gate in getFromAPIServer, instead of
-	// failing closed).
-	// Ship 0.30.242 H.c-layered Phase 2 step 2a — per-item caller ignores
-	// matchedBindingUID.
-	opts := rbac.ObjectCheck(user.Username, user.Groups, "get", rbac.TargetOf(gvr, namespace, name))
-	// Ship L1 (0.30.252): per-item caller discards matchedBindingUID — skip
-	// the CRB/RB stable-sort.
-	opts.SkipBindingUID = true
-	allowed, _, err = rbac.EvaluateRBAC(ctx, opts)
-	if err != nil {
+	case err != nil:
 		// FAIL-CLOSED: an evaluator hiccup never permits a serve.
 		log.Log(ctx, resolveapi.FailureLevelOf(ctx, slog.LevelWarn, "objects.rbac.evaluate\x00"+gvr.String()+"\x00"+namespace+"/"+name, err),
 			"objects.Get.rbac_get_filter.evaluate_error",
@@ -372,104 +354,46 @@ func evaluateGetOf(ctx context.Context, gvr schema.GroupVersionResource, namespa
 			slog.Any("err", err),
 			slog.String("action", "fallthrough_to_apiserver"),
 		)
-		return false, false
+	default:
+		log.Debug("objects.Get.rbac_get_filter",
+			slog.String("subsystem", "cache"),
+			slog.String("gvr", gvr.String()),
+			slog.String("namespace", namespace),
+			slog.String("name", name),
+			slog.Bool("allowed", allowed),
+		)
 	}
-
-	log.Debug("objects.Get.rbac_get_filter",
-		slog.String("subsystem", "cache"),
-		slog.String("gvr", gvr.String()),
-		slog.String("namespace", namespace),
-		slog.String("name", name),
-		slog.Bool("allowed", allowed),
-	)
-	return allowed, true
+	return allowed, decided
 }
 
-// Informer-answered absences (#1668), by outcome. A closed set; the counter
-// carries no identity, no GVR, no name.
-const (
-	absenceNotFound  = "not_found"
-	absenceForbidden = "forbidden"
-)
-
-// InformerAbsenceOutcomes is the closed outcome set of the counter.
-var InformerAbsenceOutcomes = []string{absenceNotFound, absenceForbidden}
-
-var objectsInformerAbsence = map[string]*atomic.Uint64{
-	absenceNotFound:  new(atomic.Uint64),
-	absenceForbidden: new(atomic.Uint64),
-}
+// InformerAbsenceOutcomes is the closed outcome set of
+// snowplow_objects_informer_absence_total.
+var InformerAbsenceOutcomes = absence.Outcomes
 
 // InformerAbsenceSnapshot returns the count of GETs answered from a synced
-// informer's absence, by outcome.
-func InformerAbsenceSnapshot() map[string]uint64 {
-	out := make(map[string]uint64, len(objectsInformerAbsence))
-	for k, v := range objectsInformerAbsence {
-		out[k] = v.Load()
-	}
-	return out
-}
-
-// answerAbsence answers a GET of an object a SERVABLE informer does not hold,
-// without the apiserver round trip the miss used to pay (#1668). It is the
-// apiserver's own order: authorize, then look up.
-//
-//   - the ctx identity may `get` (gvr, namespace, name): 404, as the apiserver
-//     answers an absent object. The informer is synced, so absence is exact;
-//     an object created later reaches the indexer and is served from it.
-//   - denied: the 403 the apiserver answers a caller with no `get` grant, whose
-//     body does not depend on whether the object exists. A caller without
-//     access therefore never learns whether it does (no existence oracle).
-//
-// The verdict is the in-process evaluator's (resourceNames honoured). ok is
-// false, and the read falls through to the apiserver as before, whenever the
-// verdict is not trustworthy: no identity or an evaluator error, a namespaced
-// GVR read with no namespace (never authorized cluster-wide here), or a deny
-// while no RBAC snapshot is published (#677's RC1 guard). Generic over every
-// GVR; the caller has already established that the GVR is servable.
-func answerAbsence(ctx context.Context, gvr schema.GroupVersionResource, namespace, name string) (res Result, ok bool) {
-	if namespace == "" {
-		if namespaced, err := preDialScopeFn(gvr); err != nil || namespaced {
-			return res, false
-		}
-	}
-	allowed, decided := evaluateGetOf(ctx, gvr, namespace, name)
-	if !decided {
-		return res, false
-	}
-	res.GVR = gvr
-	if allowed {
-		objectsInformerAbsence[absenceNotFound].Add(1)
-		res.Err = response.New(http.StatusNotFound, apierrors.NewNotFound(gvr.GroupResource(), name))
-		return res, true
-	}
-	if rbacSnapshotUnpublished() {
-		return Result{}, false
-	}
-	user, err := xcontext.UserInfo(ctx)
-	if err != nil {
-		return Result{}, false
-	}
-	objectsInformerAbsence[absenceForbidden].Add(1)
-	res.Err = response.New(http.StatusForbidden, apierrors.NewForbidden(gvr.GroupResource(), name, errors.New(apiserverDenyMessage(user.Username, gvr, namespace))))
-	res.PerIdentityDenied = true
-	return res, true
-}
-
-// apiserverDenyMessage is the reason the apiserver's RBAC authorizer gives a
-// denied `get`: the text after `<resource> "<name>" is forbidden: `.
-func apiserverDenyMessage(username string, gvr schema.GroupVersionResource, namespace string) string {
-	msg := fmt.Sprintf("User %q cannot get resource %q in API group %q", username, gvr.Resource, gvr.Group)
-	if namespace == "" {
-		return msg + " at the cluster scope"
-	}
-	return msg + fmt.Sprintf(" in the namespace %q", namespace)
-}
+// informer's absence, by outcome (both read sites: this one and the RESTAction
+// stage resolver count through the same decision).
+func InformerAbsenceSnapshot() map[string]uint64 { return absence.Snapshot() }
 
 // RecordInformerAbsenceForTest moves the counter the way an answered absence
 // does, for the OTLP wiring test in internal/metrics. TEST-ONLY.
-func RecordInformerAbsenceForTest(outcome string) {
-	if c, ok := objectsInformerAbsence[outcome]; ok {
-		c.Add(1)
+func RecordInformerAbsenceForTest(outcome string) { absence.RecordForTest(outcome) }
+
+// answerAbsence adapts the shared absence decision (internal/absence, #1668) to
+// objects.Get's output: the apiserver's 404 or 403 as a response status. All of
+// the rules (servable check, authorize first, every fall-through) are Decide's.
+func answerAbsence(ctx context.Context, gvr schema.GroupVersionResource, namespace, name string) (res Result, ok bool) {
+	d := absence.Decide(ctx, gvr, namespace, name)
+	switch d.Verdict {
+	case absence.NotFound:
+		res.GVR = gvr
+		res.Err = response.New(http.StatusNotFound, d.NotFoundError())
+		return res, true
+	case absence.Forbidden:
+		res.GVR = gvr
+		res.Err = response.New(http.StatusForbidden, d.ForbiddenError())
+		res.PerIdentityDenied = true
+		return res, true
 	}
+	return Result{}, false
 }

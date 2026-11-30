@@ -186,7 +186,9 @@ const n1080Ghost = "/api/v1/namespaces/team-a/configmaps/ghost"
 
 func n1080RefresherSetup(t *testing.T) *i677Env {
 	t.Helper()
-	e := i677Setup(t, i677RAObject(i677Stage("ghost", n1080Ghost)))
+	// #1080's definite NotFound needs the watcher authoritative for the type: the
+	// configmaps informer syncs here.
+	e := i677SetupCM(t, i677RAObject(i677Stage("ghost", n1080Ghost)), false)
 	rw := cache.Global()
 	if _, ch := rw.EnsureResourceType(i677CMGVR); ch != nil {
 		select {
@@ -204,8 +206,10 @@ func n1080RefresherSetup(t *testing.T) *i677Env {
 func TestIssue1080_R1_AuthorizedNotFoundRefresh_IsPut(t *testing.T) {
 	e := n1080RefresherSetup(t)
 	e.cycle(t)
-	if d := e.pathDials(n1080Ghost); d != 1 {
-		t.Fatalf("PRE: the 404 stage dialled %d, want 1", d)
+	// #1668: the watcher is authoritative for the type and holds no ghost, so the
+	// authorized 404 is the informer's own answer, with no dial.
+	if d := e.pathDials(n1080Ghost); d != 0 {
+		t.Fatalf("PRE: the authorized 404 dialled %d, want 0 (answered by the informer)", d)
 	}
 	if b := e.body(t); b == `{"prior":true}` || !strings.Contains(b, n1080Msg) {
 		t.Fatalf("R1 RED: an authorized NotFound refresh was not Put: %s", b)

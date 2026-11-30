@@ -141,6 +141,13 @@ func i677RBAC() []k8sruntime.Object {
 
 func i677Setup(t *testing.T, ra *unstructured.Unstructured) *i677Env {
 	t.Helper()
+	return i677SetupCM(t, ra, true)
+}
+
+// i677SetupCM is i677Setup with the configmaps informer either never synced
+// (blockCM) or free to sync.
+func i677SetupCM(t *testing.T, ra *unstructured.Unstructured, blockCM bool) *i677Env {
+	t.Helper()
 	i187RefresherEnv(t)
 	t.Setenv("CACHE_ENABLED", "true")
 	t.Setenv("RESOLVED_CACHE_ENABLED", "true")
@@ -210,6 +217,14 @@ func i677Setup(t *testing.T, ra *unstructured.Unstructured) *i677Env {
 		t.Fatalf("NewResourceWatcher: %v", err)
 	}
 	t.Cleanup(rw.Stop)
+	// The configmaps informer never syncs unless an arm asks for it: a synced one
+	// that misses answers the absence itself (#1668), and the arms of this file
+	// are about the ServiceAccount dial an unserved read makes (#677 pre-dial
+	// authorization, the re-gate, the stage outcomes), with its objects on the
+	// apiserver only.
+	if blockCM {
+		blockInformerListForTest(t, dyn, "configmaps")
+	}
 	_, syncCh := rw.EnsureResourceType(restActionGVR)
 	select {
 	case <-syncCh:
@@ -309,7 +324,6 @@ func (e *i677Env) grant(t *testing.T) {
 		return err == nil && ok
 	})
 }
-
 
 func i681DenialPuts(site string) uint64 {
 	for _, c := range cache.DenialOnlyPutSnapshot() {

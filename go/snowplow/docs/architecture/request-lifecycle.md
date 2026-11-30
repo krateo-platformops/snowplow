@@ -256,8 +256,14 @@ Both `ServeHTTP` methods follow the same skeleton:
   snapshot, or a GVR that is not yet servable. An object created later reaches
   the indexer and is served at once. `snowplow_objects_informer_absence_total
   {outcome=not_found|forbidden}` counts the answers (no identity, GVR or name).
-  The RESTAction GET-stage dispatch (`restactions/api/informer_dispatch.go`)
-  has its own miss site and is not changed by this.
+  The decision is ONE function, `absence.Decide` (`internal/absence`), and two
+  read sites adapt only its output: `objects.Get` (a response status) and the
+  RESTAction stage resolver's get-miss fall-through
+  (`restactions/api/absence_answer.go`), which records the same canonical
+  per-identity 403 / definite 404 bodies the stage records for the apiserver's
+  own answers (errorKey and `continueOnError` unchanged). The stage's exact-name
+  dependency edge is recorded before the decision, as it was before a dial, so a
+  later create still marks the cell.
 
 When `ctx` carries an L1 key (`cache.WithL1KeyContext`), a successful Get
 records a dependency edge `(GVR, ns, name)` so a later DELETE/ADD/UPDATE of

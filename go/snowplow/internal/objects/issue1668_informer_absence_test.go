@@ -34,6 +34,7 @@ import (
 	"github.com/krateo-platformops/plumbing/endpoints"
 	"github.com/krateo-platformops/plumbing/env"
 	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
+	"github.com/krateo-platformops/snowplow/internal/absence"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/rbac"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -173,9 +174,7 @@ func newAbsence1668(t *testing.T, preSync bool, extra ...runtime.Object) *absenc
 	cache.SetGlobal(rw)
 	t.Cleanup(func() { cache.SetGlobal(nil) })
 	resetServeCounters()
-	for _, c := range objectsInformerAbsence {
-		c.Store(0)
-	}
+	absence.ResetForTest()
 	return h
 }
 
@@ -450,9 +449,9 @@ func TestIssue1668_U_UndecidedVerdictsFallThrough(t *testing.T) {
 	})
 	t.Run("namespaced GVR, no namespace", func(t *testing.T) {
 		h := newAbsence1668(t, false)
-		prev := preDialScopeFn
-		preDialScopeFn = func(schema.GroupVersionResource) (bool, error) { return true, nil }
-		t.Cleanup(func() { preDialScopeFn = prev })
+		prev := absence.ScopeFn
+		absence.ScopeFn = func(schema.GroupVersionResource) (bool, error) { return true, nil }
+		t.Cleanup(func() { absence.ScopeFn = prev })
 		_ = Get(h.ctx(u1668Allowed), ref1668("", "app-theme"))
 		if h.calls.Load() == 0 {
 			t.Fatalf("RED: a namespaced GVR with no namespace must fall through")
@@ -460,9 +459,9 @@ func TestIssue1668_U_UndecidedVerdictsFallThrough(t *testing.T) {
 	})
 	t.Run("cluster-scoped GVR, no namespace", func(t *testing.T) {
 		h := newAbsence1668(t, false)
-		prev := preDialScopeFn
-		preDialScopeFn = func(schema.GroupVersionResource) (bool, error) { return false, nil }
-		t.Cleanup(func() { preDialScopeFn = prev })
+		prev := absence.ScopeFn
+		absence.ScopeFn = func(schema.GroupVersionResource) (bool, error) { return false, nil }
+		t.Cleanup(func() { absence.ScopeFn = prev })
 		// the allowed user has only a namespaced binding: denied at cluster scope
 		res := Get(h.ctx(u1668Allowed), ref1668("", "app-theme"))
 		if res.Err == nil || res.Err.Code != http.StatusForbidden || !strings.Contains(res.Err.Message, "at the cluster scope") {
