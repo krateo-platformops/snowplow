@@ -98,7 +98,13 @@ func TestGet_InformerOnlyReads_Mutation_ErrorLineReappears(t *testing.T) {
 	newServeWatcher(t, newServeTestObject("default", "alpha", "m"))
 
 	ctx, logBuf := refreshAuthShapedCtx(false) // MUTATION: marker dropped
-	res := Get(ctx, serveTestRef("default", "missing"))
+	// #1668: a miss on a SYNCED informer is answered by the informer (authorize,
+	// then 404) and never falls through, marker or not. The fall-through this arm
+	// proves the marker suppresses is the not-yet-servable one: a GVR with no
+	// synced informer.
+	ref := serveTestRef("default", "missing")
+	ref.Resource = "notyetwatched"
+	res := Get(ctx, ref)
 
 	// Without the marker the fallthrough runs: getFromAPIServer dies at the
 	// UserConfig read → 401-shaped Err AND the noisy endpoint-error line.
@@ -136,5 +142,26 @@ func TestGet_InformerOnlyReads_HitStillServes(t *testing.T) {
 	}
 	if got := logBuf.String(); strings.Contains(got, endpointErrFragment) {
 		t.Fatalf("informer-only HIT: unexpected endpoint-error line on a served hit:\n%s", got)
+	}
+}
+
+// TestGet_InformerOnlyReads_NotServable_QuietNotFound (#1668): the marker own
+// arm now that a miss on a synced informer is answered by the informer. A GVR
+// with no synced informer is the fall-through the marker suppresses.
+func TestGet_InformerOnlyReads_NotServable_QuietNotFound(t *testing.T) {
+	resetServeCounters()
+	newServeWatcher(t, newServeTestObject("default", "alpha", "m"))
+	ctx, logBuf := refreshAuthShapedCtx(true)
+	ref := serveTestRef("default", "missing")
+	ref.Resource = "notyetwatched"
+	res := Get(ctx, ref)
+	if res.Err == nil || res.Err.Code != 404 {
+		t.Fatalf("expected the quiet 404, got %+v", res.Err)
+	}
+	if got := logBuf.String(); strings.Contains(got, endpointErrFragment) {
+		t.Fatalf("expected ZERO %q log lines; got:\n%s", endpointErrFragment, got)
+	}
+	if s := ObjectsGetStatsSnapshot(); s.ApiserverFallthrough != 0 {
+		t.Fatalf("ApiserverFallthrough want 0; got %d", s.ApiserverFallthrough)
 	}
 }

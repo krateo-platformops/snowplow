@@ -1308,6 +1308,13 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		}
 	}
 
+	// #1668 — the informer pivot's get-miss: a servable informer that does not
+	// hold the named object settles the read itself (authorize, then 404 or 403)
+	// through the one shared decision, with no dial. See absence_answer.go.
+	if r.answerAbsenceFromInformer(gctx, dictMu, itemErrs, id, i, call) {
+		return nil
+	}
+
 	// 0.30.104 Phase-1 TLS-CA fix — when an internal-dispatch
 	// *rest.Config is on the context (Phase 1's SA-credentialed
 	// startup walk attaches its rest.InClusterConfig() config

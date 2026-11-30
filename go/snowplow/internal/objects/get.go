@@ -192,10 +192,18 @@ func Get(ctx context.Context, ref templatesv1.ObjectReference) (res Result) {
 					res.GVR = gvr
 					res.Unstructured = out
 					return res
+				} else if !hit {
+					// #1668 — a synced informer that does not hold the object
+					// answers its absence itself, in the apiserver's own order:
+					// authorize, then look up. See answerAbsence.
+					if absent, ok := answerAbsence(ctx, gvr, ref.Namespace, ref.Name); ok {
+						return absent
+					}
 				}
 				// Fall through to the apiserver for either:
-				//   - GET-miss (informer synced, object absent) — the
-				//     caller sees the apiserver NotFound envelope shape;
+				//   - GET-miss (informer synced, object absent) whose
+				//     verdict is not trustworthy (#1668: otherwise
+				//     answerAbsence has answered above);
 				//   - GET-hit but RBAC-denied / no-identity / evaluator
 				//     error (Tag 0.30.101 filterGetByRBAC) — the
 				//     apiserver issues the GET under the user's own

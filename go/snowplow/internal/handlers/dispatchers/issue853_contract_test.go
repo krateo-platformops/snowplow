@@ -153,19 +153,15 @@ func TestIssue853_DeleteEvictedWidget_Is404_NeverTheDependencyPath(t *testing.T)
 
 // TestIssue853_WidgetCRRead410_IsNot424: a 410 on the widget CR read itself
 // is not a dependency failure and never becomes 424. On the real read path
-// (informer miss, then the caller's apiserver answering 410) objects.Get
+// (informer not yet synced, then the caller's apiserver answering 410) objects.Get
 // answers it 500: it maps only NotFound (404) and Forbidden (403) and every
 // other apiserver error to 500 — unchanged by #853. The resolve never runs.
 // A CR read that does yield a 410 Status is encoded as it is (seam arm).
 func TestIssue853_WidgetCRRead410_IsNot424(t *testing.T) {
 	t.Run("real_read_path", func(t *testing.T) {
+		// The widget informer is NOT synced: a synced informer that misses answers
+		// the absence itself (#1668), so the read must reach the apiserver.
 		h1BuildWatcherWithRA(t)
-		_, syncCh := cache.Global().EnsureResourceType(h1WidgetGVR)
-		select {
-		case <-syncCh:
-		case <-time.After(5 * time.Second):
-			t.Fatalf("widget informer did not sync")
-		}
 		apiserver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusGone)

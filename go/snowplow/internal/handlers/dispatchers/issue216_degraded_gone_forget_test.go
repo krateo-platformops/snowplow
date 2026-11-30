@@ -131,6 +131,10 @@ func TestIssue216_DegradedConfirmed404_ForgetsHarvestAndStopsSeedReplay(t *testi
 	// Drive the REAL degraded confirmed-404 loop → EvictSelfGone → notifyObjectGone.
 	saEP := &endpoints.Endpoint{ServerURL: srv.URL}
 	saRC := &rest.Config{Host: srv.URL}
+	// The 404 under test is the APISERVER's: a synced informer that does not hold
+	// an object the caller may read answers 404 itself (#1668), so the widget
+	// watch is broken for the cycle and the re-fetch must dial.
+	cache.Global().FireWatchError(fixCWidgetGVR)
 	invocations := i187RunRefreshCycle(t, del, delKey, saEP, saRC, store)
 
 	// PRECONDITION — the real loop actually evicted via a confirmed apiserver 404.
@@ -140,7 +144,7 @@ func TestIssue216_DegradedConfirmed404_ForgetsHarvestAndStopsSeedReplay(t *testi
 			invocations, srv.objectGets.Load())
 	}
 	if srv.objectGets.Load() == 0 {
-		t.Fatalf("precondition: the apiserver never served the object GET — not driving the real re-fetch boundary")
+		t.Fatalf("precondition: the apiserver never served the object GET — not driving the real re-fetch boundary (%d invocations)", invocations)
 	}
 
 	// THE FIX (#216) — the harvested copy of the DELETED coordinate must be dropped.
@@ -248,6 +252,10 @@ func TestIssue216_DropPointNon404_DoesNotForgetHarvest(t *testing.T) {
 	registerHarvesterGoneForgetHook(rePrewarmDeps{navHarv: nav, harvester: newContentPrewarmHarvester()})
 
 	beforeSelfGone := cache.Deps().Stats().EvictSelfGoneTotal
+	// The apiserver's 500 is what this arm classifies, so the read must reach it:
+	// a SYNCED informer that misses answers the absence itself (#1668). Its watch
+	// is broken, as when the apiserver is in an outage, so it is not servable.
+	cache.Global().FireWatchError(fixCWidgetGVR)
 	saEP := &endpoints.Endpoint{ServerURL: srv.URL}
 	saRC := &rest.Config{Host: srv.URL}
 	invocations := i187RunRefreshCycle(t, in, key, saEP, saRC, store)
