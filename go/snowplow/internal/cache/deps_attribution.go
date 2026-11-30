@@ -21,7 +21,8 @@
 //
 // Plus a fan-out denominator (events that dirty-marked >=1) so mean fan-out =
 // dirtyMarkTotal / dirty_mark_events_total, and a /debug/vars-only per-GVR
-// drill-down map (kept OFF OTLP — hundreds of GVRs would explode cardinality).
+// per-GVR split (#1659: on /debug/vars AND OTLP; bounded by the watched-GVR
+// set plus one closed bucket, see dmAttribution.gvrCells).
 //
 // SUM INVARIANT BY CONSTRUCTION: recordDirtyMarks is the SINGLE writer of both
 // dirtyMarkTotal and the per-bucket counters, bumping them together, so
@@ -57,9 +58,8 @@ const (
 	dmSourceStoreSwap = "store_swap" // #870: a swap delivery (store_swap.go)
 	dmSourceReconcile = "reconcile"
 
-	// dmGVRCap bounds the /debug/vars-only per-GVR drill-down; overflow folds
-	// into dmGVROther (the fallthroughCells cardinality idiom).
-	dmGVRCap   = 256
+	// dmGVROther is the single closed bucket of the per-GVR split: an
+	// unwatched or unknown GVR folds into it.
 	dmGVROther = "__other__"
 )
 
@@ -90,8 +90,28 @@ type dmAttribution struct {
 	// Indexed by dmEntryClassIndex; labels in dmEntryClassLabels.
 	byEntryClass [dmEntryClassN]atomic.Uint64
 
-	gvrMu sync.Mutex
-	gvr   map[string]uint64 // /debug/vars-only drill-down, capped at dmGVRCap
+	// #1659 — the same events and marks split by the GVR of the changed
+	// object. gvrCells maps schema.GroupVersionResource (a struct key: no
+	// string built per event) to *dmGVRCell; a cell is created once per GVR
+	// (LoadOrStore) and every later event is a lock-free Load + two atomic
+	// adds. Closed set: only GVRs the watcher has an informer for get a cell
+	// (watched answers that, once per new GVR); every other GVR folds into
+	// the single dmGVROther cell. Cardinality bound: the watched-GVR set,
+	// plus one.
+	gvrCells sync.Map // schema.GroupVersionResource -> *dmGVRCell
+	gvrOther dmGVRCell
+	watched  func(schema.GroupVersionResource) bool
+}
+
+// dmGVRCell is one GVR's pair: events that dirty-marked >=1 key, and the keys
+// they marked. marks/events is that GVR's mean fan-out.
+type dmGVRCell struct{ events, marks atomic.Uint64 }
+
+// DirtyMarkGVRRow is the exported per-GVR snapshot row (expvar + OTLP).
+type DirtyMarkGVRRow struct {
+	GVR    string `json:"gvr"`
+	Events uint64 `json:"events"`
+	Marks  uint64 `json:"marks"`
 }
 
 // Entry-class label values beyond the CacheEntryClass set (RemintClasses).
@@ -174,7 +194,7 @@ func newDMAttribution() *dmAttribution {
 	a := &dmAttribution{
 		byBucket: map[dmBucket]*atomic.Uint64{},
 		bySource: map[string]*atomic.Uint64{},
-		gvr:      map[string]uint64{},
+		watched:  globalWatches,
 	}
 	for _, b := range dmValidBuckets() {
 		a.byBucket[b] = new(atomic.Uint64)
@@ -246,18 +266,31 @@ func (d *DepTracker) recordDirtyMarks(path, cause string, counts map[string]int,
 		}
 	}
 	d.dmAttr.events.Add(1)
-	d.dmAttr.addGVR(gvr.String(), total)
+	c := d.dmAttr.gvrCell(gvr)
+	c.events.Add(1)
+	c.marks.Add(uint64(total))
 }
 
-// addGVR records n dirty-marks against gvr in the capped drill-down map.
-func (a *dmAttribution) addGVR(gvr string, n int) {
-	a.gvrMu.Lock()
-	defer a.gvrMu.Unlock()
-	if _, ok := a.gvr[gvr]; !ok && len(a.gvr) >= dmGVRCap {
-		a.gvr[dmGVROther] += uint64(n)
-		return
+// globalWatches reports whether the global watcher has an informer for gvr.
+// It takes the watcher's read lock, so gvrCell calls it only for a GVR with no
+// cell yet.
+func globalWatches(gvr schema.GroupVersionResource) bool {
+	return Global().IsRegistered(gvr)
+}
+
+// gvrCell returns gvr's cell: lock-free for a GVR already seen. A GVR with no
+// cell is asked of watched once; unwatched or unknown (zero), it
+// gets the shared closed cell and no entry, so a stream of distinct unwatched
+// GVRs cannot grow the map.
+func (a *dmAttribution) gvrCell(gvr schema.GroupVersionResource) *dmGVRCell {
+	if c, ok := a.gvrCells.Load(gvr); ok {
+		return c.(*dmGVRCell)
 	}
-	a.gvr[gvr] += uint64(n)
+	if gvr == (schema.GroupVersionResource{}) || a.watched == nil || !a.watched(gvr) {
+		return &a.gvrOther
+	}
+	c, _ := a.gvrCells.LoadOrStore(gvr, new(dmGVRCell))
+	return c.(*dmGVRCell)
 }
 
 // recordSubmitSource bumps the pre-dedup submit-source counter. Called from
@@ -349,17 +382,21 @@ func (d *DepTracker) dirtyMarkUnattributedTotal() uint64 {
 	return d.dmAttr.unattributed.Load()
 }
 
-func (d *DepTracker) dirtyMarkGVRSnapshot() map[string]uint64 {
+// dirtyMarkGVRSnapshot returns every GVR with a cell plus the closed
+// dmGVROther row (always present, zero included), sorted by GVR. expvar and
+// OTLP range this one slice (C7 anti-drift).
+func (d *DepTracker) dirtyMarkGVRSnapshot() []DirtyMarkGVRRow {
 	if d == nil || d.dmAttr == nil {
 		return nil
 	}
-	d.dmAttr.gvrMu.Lock()
-	defer d.dmAttr.gvrMu.Unlock()
-	out := make(map[string]uint64, len(d.dmAttr.gvr))
-	for k, v := range d.dmAttr.gvr {
-		out[k] = v
-	}
-	return out
+	var out []DirtyMarkGVRRow
+	d.dmAttr.gvrCells.Range(func(k, v any) bool {
+		c := v.(*dmGVRCell)
+		out = append(out, DirtyMarkGVRRow{k.(schema.GroupVersionResource).String(), c.events.Load(), c.marks.Load()})
+		return true
+	})
+	sort.Slice(out, func(i, j int) bool { return out[i].GVR < out[j].GVR })
+	return append(out, DirtyMarkGVRRow{dmGVROther, d.dmAttr.gvrOther.events.Load(), d.dmAttr.gvrOther.marks.Load()})
 }
 
 // --- package-level accessors the metrics/expvar layer ranges over ------------
@@ -386,8 +423,11 @@ func DirtyMarkEventsTotal() uint64 { return Deps().dirtyMarkEventsTotal() }
 // pre-registered — a classifier bug; must read 0.
 func DirtyMarkUnattributedTotal() uint64 { return Deps().dirtyMarkUnattributedTotal() }
 
-// DirtyMarkGVRSnapshot returns the /debug/vars-only per-GVR drill-down (capped).
-func DirtyMarkGVRSnapshot() map[string]uint64 { return Deps().dirtyMarkGVRSnapshot() }
+// DirtyMarkGVRSnapshot returns events and marks by the GVR of the changed
+// object (#1659; OTLP snowplow_deps_dirty_mark_events_by_gvr_total and
+// snowplow_deps_dirty_mark_marks_by_gvr_total, and /debug/vars "by_gvr").
+// Σ marks == dirty_mark_total and Σ events == dirty_mark_events_total.
+func DirtyMarkGVRSnapshot() []DirtyMarkGVRRow { return Deps().dirtyMarkGVRSnapshot() }
 
 // DirtyMarkAttributionExpvar is the /debug/vars view: the OTLP {path,cause,class}
 // distribution PLUS the /debug/vars-only per-GVR drill-down, the pre-dedup submit
@@ -401,4 +441,14 @@ func DirtyMarkAttributionExpvar() any {
 		"unattributed":   DirtyMarkUnattributedTotal(),
 		"by_gvr":         DirtyMarkGVRSnapshot(),
 	}
+}
+
+// SetDirtyMarkWatchedForTest replaces the "is this GVR watched" answer of the
+// process tracker's per-GVR split (#1659) and returns the restore. Cells made
+// under the old answer are kept; tests use fresh GVRs.
+func SetDirtyMarkWatchedForTest(w func(schema.GroupVersionResource) bool) (restore func()) {
+	a := Deps().dmAttr
+	old := a.watched
+	a.watched = w
+	return func() { a.watched = old }
 }

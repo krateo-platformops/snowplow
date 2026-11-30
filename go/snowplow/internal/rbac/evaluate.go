@@ -227,6 +227,10 @@ type EvaluateOptions struct {
 func EvaluateRBAC(ctx context.Context, opts EvaluateOptions) (allowed bool, matchedBindingUID string, err error) {
 	log := xcontext.Logger(ctx)
 	evaluateRBACCallCount.Add(1)
+	// #1644: the evaluation's group set. A request's UserInfo carries the
+	// credential's own groups; a marked group representative (no username) gets
+	// the apiserver's implicit group here, and nowhere else.
+	opts.Groups = EvaluationGroups(ctx, opts.Username, opts.Groups)
 
 	// v7 Step 2D — DARK shadow-parity hook. NAMED RETURNS + hoisted `snap`
 	// exist ONLY so this defer can read the final (allowed, err) and the

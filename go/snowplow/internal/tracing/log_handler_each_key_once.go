@@ -71,6 +71,7 @@ func (h *traceCorrelationHandler) replacing(attrs []slog.Attr) slog.Handler {
 	}
 	d := *h
 	d.ops, d.derived, d.level = ops, derived, level{start: h.level.start, attrs: merged}
+	d.byOrig = &originHandlers{}
 	return &d
 }
 
