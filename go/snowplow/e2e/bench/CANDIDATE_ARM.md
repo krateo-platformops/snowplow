@@ -104,10 +104,13 @@ should list the region's repositories too: `gcloud artifacts repositories list -
 ### How long the repository lives
 
 It persists until `down`, `reap` or the next `up` (the sweep that deletes registries past their `expires-at` label). Nothing else
-deletes it. As a backstop the repository is created with a cleanup policy in the SAME create call (`--cleanup-policies FILE`, one
-policy: delete versions older than the run's lifetime). It applies at creation, not afterwards. It is only a backstop: Artifact
-Registry evaluates cleanup policies on its own schedule (about daily), it removes image versions and never the repository, and
-whether this gcloud accepts the flag at creation is not proven offline (a refusal there fails `up` before the VM exists).
+deletes it. As a backstop the repository gets a cleanup policy (one policy: delete versions older than the run's lifetime), set by its OWN
+command right after the create: `gcloud artifacts repositories set-cleanup-policies REPO --project P --location L --policy FILE
+--no-dry-run` (`repositories create` has no cleanup flag: run 34's `up` refused on `--cleanup-policies`, #1676), then read back with
+`list-cleanup-policies --format json` and required to be exactly that one policy. If it cannot be set or does not read back, `up`
+deletes the repository it just made and refuses. It is only a backstop: Artifact Registry evaluates cleanup policies on its own
+schedule (about daily), it removes image versions and never the repository. The shape of `list-cleanup-policies`' answer is not
+proven offline (the read-back accepts a list or the API's map of id to policy; anything else refuses `up`).
 
 ## Cost (kit README line; an estimate, not measured)
 
@@ -129,4 +132,4 @@ Everything here is tested with fakes and shims. Four things only a real run show
 VM (packages from apt at bootstrap); that the FORWARD rule and the probe behave as the shims say on the VM's real podman network (netavark): the
 probe must see the metadata server fail and the Go module proxy answer (the build refuses otherwise, before any image exists); that the snowplow node pool's default scopes
 (`devstorage.read_only`) let the nodes pull from Artifact Registry (the digest gate is the proof, before any load); and the real
-registry API's answers to the read-back, and gcloud's acceptance of `--cleanup-policies` at creation.
+registry API's answers to the read-back, and the shape of `list-cleanup-policies`' answer (the policy read-back).
