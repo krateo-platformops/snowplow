@@ -309,10 +309,42 @@ def test_an_identity_or_outside_switch_is_copied_off_and_never_copied_on():
         "keycloak-config-kog.restDefinitions.clientscopeprotocolmapper.enabled",
         "keycloak-config-kog.restDefinitions.defaultclientregistrationpolicy.enabled",
         "krateo-keycloak-realm.agentRegistration.enabled", "krateo-keycloak-realm.hermesClient.enabled",
+        "krateo-keycloak-realm.ideClient.enabled", "krateo-keycloak-realm.identityLifecycle.enabled",
+        "krateo-keycloak-realm.realm.smtp.enabled",
         "portal.enableAdminUser", "portal.enableCyberjokerUser", "portal.enableIncidentResponse",
         "zendesk-kog.restDefinitions.request.enabled"]
     written = icv.bench_paths(rec)
     assert {p: written[p] for p in off} == {p: False for p in off} and not set(on) & set(written)
+
+
+KEYCLOAK_IDENTITY_SWITCHES = ["krateo-keycloak-realm.agentRegistration.enabled",
+                              "krateo-keycloak-realm.hermesClient.enabled", "krateo-keycloak-realm.ideClient.enabled",
+                              "krateo-keycloak-realm.identityLifecycle.enabled",
+                              "krateo-keycloak-realm.realm.smtp.enabled"]
+
+
+def test_the_keycloak_identity_switches_are_on_in_the_record_and_never_written_by_the_bench():
+    """Diego, 2026-11-30: the bench keeps Keycloak and its identity stack off. The record keeps 057's ON values
+    (its truth); each switch is a deviation (not written, so the feature's OFF stands) and is said by every check."""
+    rec = icv.load()
+    dev = icv.deviations(rec)
+    written = icv.bench_paths(rec)
+    lines = icv.lines(rec)
+    for p in KEYCLOAK_IDENTITY_SWITCHES:
+        assert rec["recorded"][p] is True and p in dev and p not in written, p
+        assert sum(f"does not copy componentValues.{p} " in ln for ln in lines) == 1, p
+    doc = _cv_of(installer_values.document("1.12.75"))
+    realm = doc.get("krateo-keycloak-realm") or {}
+    assert not any(k in realm for k in ("agentRegistration", "hermesClient", "ideClient", "identityLifecycle"))
+    assert "enabled" not in ((realm.get("realm") or {}).get("smtp") or {})
+
+
+@pytest.mark.parametrize("dropped", KEYCLOAK_IDENTITY_SWITCHES)
+def test_falsifier_a_bench_that_drops_one_keycloak_identity_deviation_writes_that_switch_on(monkeypatch, dropped):
+    classified = {p: w for p, w in icv.IDENTITY_OR_OUTSIDE.items() if p != dropped}
+    monkeypatch.setattr(icv, "IDENTITY_OR_OUTSIDE", classified)
+    assert icv.bench_paths(icv.load())[dropped] is True
+    assert dropped not in icv.deviations(icv.load())
 
 
 def test_kagent_per_user_rbac_is_copied_with_the_reason_it_is_outside_the_ruling_said_by_every_check():

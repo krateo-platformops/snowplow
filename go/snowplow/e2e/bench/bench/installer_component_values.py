@@ -110,7 +110,7 @@ IDENTITY_OR_OUTSIDE: dict[str, str] = {
                                                    "feature deviation too)",
     "keycloak-config-kog.auth.bootstrap.enabled": "bootstraps Keycloak identities",
     # described by the installer's schema from 0.3.705 (0.3.704's #1149), so recorded from the 0.3.707 reading on; the
-    # owner (Diego), 2026-11-24: identity switches, by this rule. The keycloak feature is off on 057 and here.
+    # owner (Diego), 2026-11-24: identity switches, by this rule. The keycloak feature was off on 057 then; ON on 057 from 2026-11-30, off on the bench.
     "keycloak-config-kog.restDefinitions.clientoptionalclientscope.enabled": "manages Keycloak clients' scopes",
     "keycloak-config-kog.restDefinitions.clientpolicies.enabled": "manages Keycloak client policies",
     "keycloak-config-kog.restDefinitions.clientprofiles.enabled": "manages Keycloak client profiles",
@@ -119,6 +119,11 @@ IDENTITY_OR_OUTSIDE: dict[str, str] = {
     "keycloak-config-kog.restDefinitions.defaultclientregistrationpolicy.enabled": "manages who may register Keycloak clients",
     "krateo-keycloak-realm.agentRegistration.enabled": "lets agents register Keycloak clients",
     "krateo-keycloak-realm.hermesClient.enabled": "creates a Keycloak client",
+    # ON on 057 from the 0.3.735 reading (2026-11-30); the owner (Diego), 2026-11-30: the bench keeps Keycloak and
+    # its identity stack off (features.keycloak and features.identityLifecycle are deviations too)
+    "krateo-keycloak-realm.ideClient.enabled": "creates a Keycloak client for the IDE",
+    "krateo-keycloak-realm.identityLifecycle.enabled": "manages identities in Keycloak (the identity lifecycle)",
+    "krateo-keycloak-realm.realm.smtp.enabled": "has the realm send mail through an outside SMTP server",
     "zendesk-kog.plugin.webhookReceiver.enabled": "receives Zendesk's webhooks (outside)",
     "zendesk-kog.restDefinitions.request.enabled": "calls Zendesk (outside)",
     "zendesk-kog.restDefinitions.ticket.enabled": "calls Zendesk (outside)",

@@ -206,6 +206,38 @@ def test_the_runs_effective_spec_renders_every_enabled_component(pulled):
     assert not any(n.startswith("00-bench") for n in os.listdir(os.path.join(pulled, "installer", "templates")))
 
 
+KEYCLOAK_AND_IDENTITY_COMPONENTS = {"cloudnative-pg", "keycloak-operator", "keycloak", "keycloak-config-kog",
+                                    "krateo-keycloak-realm", "identity-lifecycle-crd", "kyverno", "identity-lifecycle"}
+
+
+def test_the_runs_effective_spec_renders_no_keycloak_and_no_identity_lifecycle_component(pulled):
+    """Diego, 2026-11-30: the bench keeps Keycloak off. Off by the features' deviations, not by a faked path: the
+    values carry no keycloak path prefix, and the installer needs none."""
+    values = _values()
+    assert values["features"]["keycloak"] is False and values["features"]["identityLifecycle"] is False
+    assert "http" not in ((values["componentValues"].get("keycloak") or {}).get("keycloak") or {})
+    rec = installer_render.check(pulled, values, CRN)
+    assert not KEYCLOAK_AND_IDENTITY_COMPONENTS & set(rec["rendered"]), sorted(
+        KEYCLOAK_AND_IDENTITY_COMPONENTS & set(rec["rendered"]))
+    assert {"keycloak-operator", "keycloak", "keycloak-config-kog", "krateo-keycloak-realm", "identity-lifecycle",
+            "identity-lifecycle-crd", "kyverno"}.isdisjoint(rec["enabled"])
+
+
+@pytest.mark.parametrize("dropped", ["keycloak", "identityLifecycle"])
+def test_falsifier_a_mutant_that_drops_a_keycloak_deviation_is_refused_or_renders_the_stack(pulled, monkeypatch,
+                                                                                            dropped):
+    monkeypatch.setattr(installer_features, "DEVIATIONS",
+                        {f: d for f, d in installer_features.DEVIATIONS.items() if f != dropped})
+    values = _values()
+    assert values["features"][dropped] is True
+    try:
+        rec = installer_render.check(pulled, values, CRN)
+    except installer_render.Refused as e:           # keycloak on: the installer wants the path prefix 057 has
+        assert dropped == "keycloak" and "keycloak.keycloak.http.relativePath" in str(e), str(e)
+    else:
+        assert dropped == "identityLifecycle" and {"identity-lifecycle", "kyverno"} <= set(rec["rendered"])
+
+
 @pytest.mark.parametrize("case", ["no_cert_manager_namespace", "no_target_namespaces"])
 def test_falsifier_what_the_installer_refuses_is_refused_before_any_cluster(pulled, case):
     values = _values()

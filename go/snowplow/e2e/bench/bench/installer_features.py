@@ -64,6 +64,11 @@ _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 #: The features the bench runs differently from 057, by name: {feature: (the bench's value, why, ruling)}.
 #: Each needs a credential or an endpoint outside the bench's reach; the owner rules on each, and
 #: every check says each one, with the fidelity gap it leaves.
+_KEYCLOAK_WHY = (
+    "the bench's users sign in through authn basic login; Keycloak and its identity stack are not exercised, and "
+    "runs 32/33 ran without them, so run 34 stays comparable. Fidelity gap: Keycloak, its realm and the identity "
+    "lifecycle are not installed on the bench")
+_KEYCLOAK_RULING = "the owner (Diego), 2026-11-30: OFF"
 DEVIATIONS: dict[str, tuple[bool, str, str]] = {
     "configConnector": (
         False,
@@ -77,6 +82,8 @@ DEVIATIONS: dict[str, tuple[bool, str, str]] = {
         "would add a bench-only failure tail. Fidelity gap: the service-desk page and its Zendesk "
         "components are not installed on the bench",
         "the owner (Diego), 2026-11-22: OFF"),
+    "keycloak": (False, _KEYCLOAK_WHY, _KEYCLOAK_RULING),
+    "identityLifecycle": (False, _KEYCLOAK_WHY, _KEYCLOAK_RULING),
 }
 
 

@@ -462,10 +462,34 @@ def test_the_installer_version_cli_prints_it_and_records_nothing_else(tmp_path, 
 
 
 def test_the_deviations_are_the_owners_rulings_and_name_their_fidelity_gap():
-    assert set(installer_features.DEVIATIONS) == {"configConnector", "serviceDesk"}
+    assert set(installer_features.DEVIATIONS) == {"configConnector", "serviceDesk", "keycloak", "identityLifecycle"}
     for f, (value, why, ruling) in installer_features.DEVIATIONS.items():
-        assert value is False and ruling == "the owner (Diego), 2026-11-22: OFF" and "Fidelity gap:" in why
+        want = "the owner (Diego), 2026-11-30: OFF" if f in ("keycloak", "identityLifecycle") \
+            else "the owner (Diego), 2026-11-22: OFF"
+        assert value is False and ruling == want and "Fidelity gap:" in why
     assert "~274 cnrm.cloud.google.com CRDs" in installer_features.DEVIATIONS["configConnector"][1]
+    for f in ("keycloak", "identityLifecycle"):
+        assert "authn basic login" in installer_features.DEVIATIONS[f][1] \
+            and "runs 32/33 ran without them" in installer_features.DEVIATIONS[f][1]
+
+
+def test_keycloak_and_the_identity_lifecycle_are_on_in_the_record_and_off_on_the_bench():
+    """The record is 057's truth (both ON, read 2026-11-30); the bench writes both OFF, a deviation, never an edit
+    of the record; and the drift check still compares 057 with the record, not with the bench."""
+    rec = installer_features.load()
+    assert rec["features"]["keycloak"] is True and rec["features"]["identityLifecycle"] is True
+    got = _doc_features(installer_values.document("1.12.75"))
+    assert got["keycloak"] is False and got["identityLifecycle"] is False
+    assert installer_features.drift(rec, _listed(READ_20261122_CR)) == []      # a deviation is not drift
+    moved = installer_features.drift(rec, _listed({**READ_20261122_CR, "keycloak": False}))
+    assert moved == ["keycloak: True in the record, False on 057 now"]
+
+
+@pytest.mark.parametrize("dropped", ["keycloak", "identityLifecycle"])
+def test_falsifier_a_bench_that_drops_one_keycloak_deviation_writes_that_feature_on(monkeypatch, dropped):
+    monkeypatch.setattr(installer_features, "DEVIATIONS",
+                        {f: d for f, d in installer_features.DEVIATIONS.items() if f != dropped})
+    assert _doc_features(installer_values.document("1.12.75"))[dropped] is True
 
 
 # ─── end to end: run606.sh against the harness's fakes ─────────────────────
