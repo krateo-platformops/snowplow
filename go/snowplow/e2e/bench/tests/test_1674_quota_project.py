@@ -154,9 +154,42 @@ def test_every_gcloud_spawn_site_bills_the_project_it_names(monkeypatch):
         "gke.execute": PROJECT, "gcevm.gcloud": PROJECT, "gcevm.stream": PROJECT, "gcp_apis._gcloud_read": PROJECT}
 
 
-SPAWNS = {"run", "Popen", "check_output", "check_call", "call"}
+SPAWN_ATTRS = {"run", "Popen", "check_output", "check_call", "call", "getoutput", "getstatusoutput"}
 #: the spawn sites that run gcloud (function qualified by its module): each must call gke.gcloud_env
 GCLOUD_SPAWNERS = {"gke.execute", "gcevm.gcloud", "gcevm.stream", "gcp_apis._gcloud_read"}
+#: EVERY other place in bench/*.py that spawns a process, or holds subprocess.run/Popen to be called later (a default argument, a
+#: type), and why it is not a gcloud call. A spawn that is on neither list fails the guard, whatever the function says: a new
+#: site is classified here, with its reason, or goes through gke.gcloud_env.
+NOT_GCLOUD = {
+    # kubectl, one argv per call, always a kubectl binary
+    **{q: "kubectl" for q in (
+        "browser._read_password_from_secret", "cli._gke_context_guard", "cluster.gke_context_guard", "cluster.kubectl",
+        "clusterops._read_pods", "data606_parity._kubectl", "flowcontrol._kubectl", "lifecycle._start_port_forward",
+        "load606.kubectl_annotate", "load606.kubectl_status_condition", "phases._supervise", "s6browser._kubectl",
+        "testvm._kubectl", "verify_serve_stale.run")},
+    # helm (a pull from ghcr or a template), through its own bounded runner or an injected `run`
+    **{q: "helm" for q in (
+        "cli._gate_helm_lockstep", "ghcr_pull.run", "lifecycle._set_cache_via_helm", "noanswer.helm", "cert_manager.preflight",
+        "crd_schema.pull", "crd_schema.pull_all", "installer_src.oci_preflight", "installer_src.prepare")},
+    # git and gh (GitHub's API), never gcloud
+    **{q: "git / gh" for q in ("candidate._git", "candidate.gh_api", "testvm._git", "testvm.make_bundle")},
+    "browser.record_video_to_gif": "ffmpeg",
+    "durable.rejudge": "bash run606_stats.sh (the statistics stage; no gcloud in it)",
+    "incluster.run_data606": "python -m bench data606, the in-cluster driver (bench's own entry point)",
+    "incluster.launch": "a process whose argv its caller built (kubectl / python); not gcloud",
+    "sampler.run": "a sampler's argv from its caller (kubectl); not gcloud",
+    # names of the process type only (an annotation or a held handle), no spawn
+    **{q: "holds a Popen handle; the spawn is elsewhere on this list" for q in (
+        "gcevm._kill", "incluster.__init__", "incluster._kill_group", "phases.__init__", "sampler.__init__",
+        "verify_serve_stale.__init__")},
+    "diag606.__init__": "an injected `run` defaulting to subprocess.run, used for kubectl reads",
+    # the orchestrator VM's own call: `gcloud auth print-access-token` as the orchestrator SA (metadata-server credentials, billed to
+    # that SA's project, not a user login), through bench.candidate's runner; it is in NO_PROJECT_CALLS
+    "candidate._run": "the orchestrator VM's runner (as its SA); gcloud auth print-access-token is a NO_PROJECT_CALLS call",
+}
+#: members of NOT_GCLOUD whose text names gcloud although they do not spawn it (a comment, a message)
+MAY_NAME_GCLOUD = {"gcevm._kill", "candidate._run", "diag606.__init__", "cli._gke_context_guard", "cluster.gke_context_guard", "ghcr_pull.run",
+                   "installer_src.prepare", "installer_src.oci_preflight", "durable.rejudge", "lifecycle._set_cache_via_helm"}
 
 
 def _functions(tree: ast.AST):
@@ -165,37 +198,54 @@ def _functions(tree: ast.AST):
             yield node
 
 
-def _spawns(fn: ast.AST) -> list[ast.Call]:
-    out = []
-    for n in ast.walk(fn):
-        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in SPAWNS \
-                and isinstance(n.func.value, ast.Name) and n.func.value.id == "subprocess":
-            out.append(n)
+def _own_nodes(fn: ast.AST):
+    """The nodes of a function that are its own: not those of a function nested in it (that one is its own site)."""
+    stack = list(ast.iter_child_nodes(fn))
+    while stack:
+        n = stack.pop()
+        yield n
+        if not isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            stack.extend(ast.iter_child_nodes(n))
+
+
+def _spawn_owners(src: str) -> dict[str, ast.AST]:
+    """{function name: function node} for every function that spawns a process OR names subprocess.<spawner> (a call or a
+    reference, e.g. `run=subprocess.run`): the places a process can be started from."""
+    tree = ast.parse(src)
+    out: dict[str, ast.AST] = {}
+    for fn in _functions(tree):
+        for n in _own_nodes(fn):
+            if isinstance(n, ast.Attribute) and n.attr in SPAWN_ATTRS and isinstance(n.value, ast.Name) \
+                    and n.value.id == "subprocess":
+                out[fn.name] = fn
     return out
 
 
 def unguarded_gcloud_spawn_sites(sources: dict[str, str]) -> list[str]:
-    """{module: source} -> the spawn sites that run gcloud and do not pass gke.gcloud_env. A site runs gcloud when its function
-    names gcloud (a literal "gcloud", or the word in its text) or is one of GCLOUD_SPAWNERS; it is held when it calls gcloud_env.
-    A function that spawns and mentions gcloud but is not in GCLOUD_SPAWNERS is a NEW site: it fails until it is classified."""
+    """{module: source} -> what the guard refuses: a spawn site that is on neither GCLOUD_SPAWNERS nor NOT_GCLOUD (a new one,
+    classified or routed through gke.gcloud_env), a GCLOUD_SPAWNERS site that does not call gcloud_env, a NOT_GCLOUD site
+    whose function names gcloud without being listed in MAY_NAME_GCLOUD, and a listed site that no longer exists."""
     bad = []
+    seen: set[str] = set()
     for mod, src in sources.items():
-        tree = ast.parse(src)
-        for fn in _functions(tree):
-            sp = _spawns(fn)
-            if not sp:
-                continue
-            q = f"{mod}.{fn.name}"
+        for name, fn in _spawn_owners(src).items():
+            q = f"{mod}.{name}"
+            seen.add(q)
             text = ast.get_source_segment(src, fn) or ""
-            names_gcloud = "gcloud" in text
             calls_env = any(isinstance(n, ast.Call) and ((isinstance(n.func, ast.Attribute) and n.func.attr == "gcloud_env")
                                                          or (isinstance(n.func, ast.Name) and n.func.id == "gcloud_env"))
                             for n in ast.walk(fn))
-            if q in GCLOUD_SPAWNERS and not calls_env:
-                bad.append(f"{q}: spawns gcloud without gke.gcloud_env")
-            elif q not in GCLOUD_SPAWNERS and names_gcloud:
-                bad.append(f"{q}: spawns a process and mentions gcloud but is not a classified gcloud spawn site "
-                           f"(add it to GCLOUD_SPAWNERS and have it call gke.gcloud_env, or stop it naming gcloud)")
+            if q in GCLOUD_SPAWNERS:
+                if not calls_env:
+                    bad.append(f"{q}: spawns gcloud without gke.gcloud_env")
+            elif q in NOT_GCLOUD:
+                if "gcloud" in text and q not in MAY_NAME_GCLOUD:
+                    bad.append(f"{q}: listed as not gcloud ({NOT_GCLOUD[q]}) but its text names gcloud")
+            else:
+                bad.append(f"{q}: spawns a process and is not classified: route it through gke.gcloud_env (GCLOUD_SPAWNERS) or "
+                           f"list it in NOT_GCLOUD with the reason it is not gcloud")
+    for q in sorted((GCLOUD_SPAWNERS | set(NOT_GCLOUD)) - seen):
+        bad.append(f"{q}: listed, but no longer a spawn site: remove it from the guard's lists")
     return bad
 
 
@@ -209,8 +259,8 @@ def test_the_enumeration_guard_holds_over_the_whole_bench():
 
 def test_the_classified_sites_exist():
     src = _sources()
-    found = {f"{m}.{fn.name}" for m, s in src.items() for fn in _functions(ast.parse(s)) if _spawns(fn)}
-    assert GCLOUD_SPAWNERS <= found
+    found = {f"{m}.{n}" for m, s in src.items() for n in _spawn_owners(s)}
+    assert GCLOUD_SPAWNERS <= found and set(NOT_GCLOUD) <= found
 
 
 def test_a_new_spawn_site_that_names_gcloud_fails_the_guard():
@@ -221,6 +271,37 @@ def test_a_new_spawn_site_that_names_gcloud_fails_the_guard():
             return subprocess.run(["gcloud", "projects", "describe", project], capture_output=True)
     ''')
     assert any(b.startswith("newmod.run_it") for b in unguarded_gcloud_spawn_sites(src))
+
+
+def test_a_new_spawn_site_that_never_says_gcloud_fails_the_guard_too():
+    """The earlier guard only saw functions that name gcloud: an argv built elsewhere escaped it. Now every spawn is classified."""
+    src = _sources()
+    src["newmod"] = textwrap.dedent('''
+        import subprocess
+        def run_it(argv):
+            return subprocess.run(argv, capture_output=True)
+    ''')
+    assert [b for b in unguarded_gcloud_spawn_sites(src) if b.startswith("newmod.run_it")] \
+        and "not classified" in unguarded_gcloud_spawn_sites(src)[0]
+
+
+def test_a_new_spawn_reference_is_a_spawn_site_too():
+    src = _sources()
+    src["newmod"] = "import subprocess\ndef make(run=subprocess.run):\n    return run\n"
+    assert any(b.startswith("newmod.make") for b in unguarded_gcloud_spawn_sites(src))
+
+
+def test_mutant_an_unlisted_subprocess_run_in_a_real_module_goes_red():
+    src = _sources()
+    src["flowcontrol"] += "\n\ndef _sneaky(argv):\n    return subprocess.run(argv)\n"
+    bad = unguarded_gcloud_spawn_sites(src)
+    assert any(b.startswith("flowcontrol._sneaky") for b in bad)
+
+
+def test_a_listed_site_that_vanished_is_reported():
+    src = _sources()
+    src.pop("flowcontrol")
+    assert any(b.startswith("flowcontrol._kubectl: listed, but no longer") for b in unguarded_gcloud_spawn_sites(src))
 
 
 # ─── 3. mutants ──────────────────────────────────────────────────────────────
