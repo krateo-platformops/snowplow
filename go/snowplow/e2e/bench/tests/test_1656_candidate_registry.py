@@ -39,7 +39,8 @@ def _file(tmp: Path, env: dict[str, str]) -> str:
     return str(p)
 
 
-TOOLS_BOOT = {**BOOT, "podman": "podman version 5.4.2", "iptables": "iptables v1.8.11 (nf_tables)"}
+TOOLS_BOOT = {**BOOT, "podman": "podman version 5.4.2", "iptables": "iptables v1.8.11 (nf_tables)",
+              "ip6tables": "ip6tables v1.8.11 (nf_tables)"}
 
 
 def _up(capsys, monkeypatch, env=None, *extra, yes=True, boot=None):
@@ -228,15 +229,17 @@ def test_plan_iam_says_the_registry_is_repository_level_and_the_vm_gets_podman(f
 def test_the_startup_script_installs_what_the_build_needs_and_the_readiness_checks_it():
     script = vm606.startup_script()
     assert "podman iptables" in script and '"iptables": out("iptables", "--version")' in script
+    assert '"ip6tables": out("ip6tables", "--version")' in script
     assert vm606.bootstrap_mismatch(BOOT) == []                     # a release run's readiness is unchanged
     assert vm606.bootstrap_mismatch(BOOT, vm606.CANDIDATE_TOOLS) == [
-        "podman missing (a candidate arm's build needs it)", "iptables missing (a candidate arm's build needs it)"]
+        "podman missing (a candidate arm's build needs it)", "iptables missing (a candidate arm's build needs it)",
+        "ip6tables missing (a candidate arm's build needs it)"]
     assert vm606.bootstrap_mismatch(TOOLS_BOOT, vm606.CANDIDATE_TOOLS) == []
 
 
 def test_up_for_a_candidate_run_refuses_a_vm_that_bootstrapped_without_podman_or_iptables(fake, capsys, monkeypatch):
     rc, _out, err = _up(capsys, monkeypatch, boot=BOOT)
-    assert rc != 0 and "podman missing" in err and "iptables missing" in err
+    assert rc != 0 and "podman missing" in err and "iptables missing" in err and "ip6tables missing" in err
 
 
 def test_up_for_a_release_run_does_not_need_them(fake, capsys, monkeypatch):

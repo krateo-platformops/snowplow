@@ -402,20 +402,22 @@ class Shim:
     """`run` for candidate.build: git is real (against the scratch repository), sudo podman and sudo iptables are recorded and
     podman push writes the digest file; `sudo -n podman login` receives the token on stdin and must never see it in argv."""
 
-    def __init__(self, repo, digest=DIG, fail=None, head=None, control_rc=0, metadata_rc=7):
+    def __init__(self, repo, digest=DIG, fail=None, head=None, control_rc=0, metadata_rc=7, ipv6_rc=7):
         self.repo, self.digest, self.fail, self.head, self.calls, self.stdin = repo, digest, fail, head, [], []
-        self.control_rc, self.metadata_rc = control_rc, metadata_rc      # the probe container's curl exits (7: refused)
+        self.control_rc, self.metadata_rc, self.ipv6_rc = control_rc, metadata_rc, ipv6_rc   # the probe container's curl exits
 
     def __call__(self, argv, **kw):
         self.calls.append(argv)
-        if argv[:3] == ["sudo", "-n", "iptables"]:
-            if self.fail == "iptables" and "-I" in argv:
+        if argv[:3] in (["sudo", "-n", "iptables"], ["sudo", "-n", "ip6tables"]):
+            if self.fail == argv[2] and "-I" in argv:
                 return subprocess.CompletedProcess(argv, 1, "", "iptables: no permission")
             return subprocess.CompletedProcess(argv, 0, "", "")
         if argv[:3] == ["sudo", "-n", "podman"]:
             verb = argv[3]
             if verb == "run":     # the probe container: curl to the control URL, or to the metadata server
-                rc = self.metadata_rc if "169.254.169.254" in " ".join(argv) else self.control_rc
+                line = " ".join(argv)
+                rc = (self.metadata_rc if "169.254.169.254" in line else self.ipv6_rc if "fd20:ce::254" in line
+                      else self.control_rc)
                 return subprocess.CompletedProcess(argv, rc, "", "curl: (7) Failed to connect" if rc else "")
             if verb == self.fail:
                 return subprocess.CompletedProcess(argv, 125, "", f"{verb}: boom")
@@ -476,7 +478,10 @@ def test_the_build_runs_with_the_metadata_server_unreachable_and_reads_its_crede
     # the flag is the probe's result: its network, image, the control and the metadata exit codes
     assert rec["block_probe"] == {"network": "snowplow-bench-build-run34", "image": "golang:1.27.3-trixie",
                                   "control_url": "https://proxy.golang.org/", "control_rc": 0, "metadata_ip": "169.254.169.254",
-                                  "metadata_rc": 7, "metadata_blocked": True}
+                                  "metadata_rc": 7, "metadata_ipv6": "fd20:ce::254", "metadata_ipv6_rc": 7,
+                                  "blocked_exit_codes": [7, 28], "metadata_blocked": True}
+    assert ["sudo", "-n", "ip6tables", "-I", "FORWARD", "-d", "fd20:ce::254", "-j", "REJECT"] in shim.calls
+    assert ["sudo", "-n", "ip6tables", "-D", "FORWARD", "-d", "fd20:ce::254", "-j", "REJECT"] in shim.calls
     # the probe ran on the SAME named network the build uses, after the block and before the build
     net = "snowplow-bench-build-run34"
     assert ["sudo", "-n", "podman", "network", "create", net] in shim.calls
@@ -484,9 +489,15 @@ def test_the_build_runs_with_the_metadata_server_unreachable_and_reads_its_crede
     runs = [i for i, x in enumerate(shim.calls) if x[3:4] == ["run"]]
     i_rule = shim.calls.index(["sudo", "-n", "iptables", "-I", "FORWARD", "-d", "169.254.169.254", "-j", "REJECT"])
     i_build_call = next(i for i, x in enumerate(shim.calls) if x[3:4] == ["build"])
-    assert len(runs) == 2 and i_rule < min(runs) and max(runs) < i_build_call
+    i_rule6 = shim.calls.index(["sudo", "-n", "ip6tables", "-I", "FORWARD", "-d", "fd20:ce::254", "-j", "REJECT"])
+    assert len(runs) == 3 and max(i_rule, i_rule6) < min(runs) and max(runs) < i_build_call
     assert all(shim.calls[i][shim.calls[i].index("--network") + 1] == net for i in runs)
     assert any("https://proxy.golang.org/" in shim.calls[i] for i in runs) and any("http://169.254.169.254/" in shim.calls[i] for i in runs)
+    assert any("http://[fd20:ce::254]/" in shim.calls[i] and "--ipv6" in shim.calls[i] and "--globoff" in shim.calls[i] for i in runs)
+    # the control has 10 s, the metadata probes 3 s
+    limit = lambda i: shim.calls[i][shim.calls[i].index("--max-time") + 1]  # noqa: E731
+    assert [limit(i) for i in runs if "proxy.golang.org" in " ".join(shim.calls[i])] == ["10"]
+    assert [limit(i) for i in runs if "proxy.golang.org" not in " ".join(shim.calls[i])] == ["3", "3"]
     assert ["sudo", "-n", "podman", "network", "rm", "--force", net] in shim.calls
 
 
@@ -497,6 +508,47 @@ def _refused_before_the_build(repo, tmp_path, words, **kw):
     assert not [x for x in shim.calls if x[3:4] == ["build"]] and not [x for x in shim.calls if "<token read>" in x]
     assert [x for x in shim.calls if x[3:5] == ["network", "rm"]]       # the network is cleaned up
     assert ["sudo", "-n", "iptables", "-D", "FORWARD", "-d", "169.254.169.254", "-j", "REJECT"] in shim.calls
+    assert ["sudo", "-n", "ip6tables", "-D", "FORWARD", "-d", "fd20:ce::254", "-j", "REJECT"] in shim.calls
+
+
+def test_the_build_refuses_when_the_probe_reaches_the_ipv6_metadata_server(repo, tmp_path):
+    _refused_before_the_build(repo, tmp_path, r"REACHES the metadata server \(fd20:ce::254\)", ipv6_rc=0)
+
+
+def test_the_ipv6_probe_accepts_exit_7_no_route_or_refused_and_28_timeout_and_nothing_else(repo, tmp_path):
+    for rc in (7, 28):
+        rec, _shim, _w = run_build(repo, tmp_path, shim=Shim(repo, ipv6_rc=rc))
+        assert rec["block_probe"]["metadata_ipv6_rc"] == rc and rec["block_probe"]["blocked_exit_codes"] == [7, 28]
+    _refused_before_the_build(repo, tmp_path, r"metadata probe \(fd20:ce::254\) could not run \(exit 6; blocked is curl exit 7 or 28\)",
+                              ipv6_rc=6)
+
+
+def test_no_build_starts_when_the_ipv6_block_cannot_be_put_in_place(repo, tmp_path):
+    shim = Shim(repo, fail="ip6tables")
+    with pytest.raises(candidate.Refused, match="metadata-server block"):
+        run_build(repo, tmp_path, shim=shim)
+    assert not [x for x in shim.calls if x[3:4] == ["build"]]
+    assert ["sudo", "-n", "iptables", "-D", "FORWARD", "-d", "169.254.169.254", "-j", "REJECT"] in shim.calls   # the v4 rule goes too
+
+
+@pytest.mark.parametrize("line,image", [
+    ("FROM golang:1.27.3-trixie AS builder", "golang:1.27.3-trixie"),
+    ("FROM --platform=linux/amd64 golang:1.27.3-trixie AS builder", "golang:1.27.3-trixie"),
+    ("from --platform=$BUILDPLATFORM --other=x registry.example/go:1 as b", "registry.example/go:1"),
+    ("  FROM golang@sha256:" + "ab" * 32, "golang@sha256:" + "ab" * 32),
+])
+def test_the_dockerfile_from_line_is_read_past_its_flags(line, image):
+    assert candidate._FROM.search("# comment\n" + line + "\nRUN true\n").group(1) == image
+
+
+def test_the_probe_uses_the_image_after_a_platform_flag(repo, tmp_path):
+    d = repo["dir"]
+    git(d, "checkout", "-q", "--detach", repo["pr1"])
+    Path(d, "go/snowplow/Dockerfile").write_text("FROM --platform=linux/amd64 golang:1.27.3-trixie AS builder\nRUN true\n")
+    git(d, "commit", "-aq", "-m", "platform flag")
+    flagged = git(d, "rev-parse", "HEAD")
+    rec, shim, _w = run_build(repo, tmp_path, commit=flagged)
+    assert rec["block_probe"]["image"] == "golang:1.27.3-trixie"
 
 
 def test_the_build_refuses_when_the_probe_reaches_the_metadata_server(repo, tmp_path):
@@ -512,12 +564,17 @@ def test_the_build_refuses_when_the_positive_control_fails(repo, tmp_path):
 def test_the_build_refuses_when_the_probe_cannot_run(repo, tmp_path):
     _refused_before_the_build(repo, tmp_path, "network control failed: the probe container could not run", control_rc=125,
                               metadata_rc=125)
-    _refused_before_the_build(repo, tmp_path, "metadata probe could not run .exit 126., so the block is unproven",
+    _refused_before_the_build(repo, tmp_path, r"metadata probe \(169.254.169.254\) could not run .exit 126; blocked is curl exit 7 or 28.",
                               control_rc=0, metadata_rc=126)
 
 
 def test_the_block_is_unproven_by_an_exit_that_is_neither_refused_nor_timed_out(repo, tmp_path):
     _refused_before_the_build(repo, tmp_path, "block is unproven", metadata_rc=6)
+
+
+def test_the_probe_refuses_a_ten_second_control_that_is_cut_short_by_nothing_but_curl(repo, tmp_path):
+    # a slow proxy that still answers within 10 s passes (curl exit 0); one that times out (28) is a failed control
+    _refused_before_the_build(repo, tmp_path, "network control failed.*curl exit 28", control_rc=28)
 
 
 def test_no_build_starts_when_the_metadata_block_cannot_be_put_in_place(repo, tmp_path):

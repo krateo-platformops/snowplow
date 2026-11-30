@@ -53,19 +53,23 @@ are byte-identical to before.
    exactly it. A launcher's dry pass builds nothing (an all-zero placeholder digest only the dry gate prints).
    **The build cannot reach the GCE metadata server, and that is proven before the build.** Dockerfile steps run as root with network
    access, and the metadata server would hand them the orchestrator service account's access token, which holds more than the registry
-   writer role. So, in order: a podman network named `snowplow-bench-build-<run>` is created for the build; `sudo iptables -I FORWARD
-   -d 169.254.169.254 -j REJECT` is put in place (no build starts if it cannot be); then a throwaway container of the Dockerfile's own
-   build image, ON THAT NETWORK, runs two `curl` probes with a 3 s limit: a POSITIVE CONTROL that must reach `https://proxy.golang.org/`
-   (the Go module proxy the build needs anyway, so "no network at all" can never read as "blocked") and the metadata server, which must
-   fail with curl exit 7 (refused) or 28 (timed out). The build refuses if the probe cannot run (podman or curl failing, exit 125-127),
-   if the control fails, if the metadata server answers, or if its exit is any other. Only then does `podman build --network
-   snowplow-bench-build-<run>` start; `metadata.google.internal` and `metadata` also resolve to a dead address inside it (`--add-host`).
-   The record's `metadata_server_blocked_during_build` and `block_probe` (network, image, both curl exit codes) come from the probe,
+   writer role. GCE serves it on `169.254.169.254` and, to IPv6-enabled VMs, on `fd20:ce::254`, so both are blocked. In order: a podman
+   network named `snowplow-bench-build-<run>` is created for the build; `sudo iptables -I FORWARD -d 169.254.169.254 -j REJECT` and
+   `sudo ip6tables -I FORWARD -d fd20:ce::254 -j REJECT` are put in place (no build starts if either cannot be); then a throwaway
+   container of the Dockerfile's own build image (the first stage's `FROM`, read past `--platform=...` and other flags), ON THAT
+   NETWORK, runs three `curl` probes: a POSITIVE CONTROL that must reach `https://proxy.golang.org/` within 10 s (the Go module proxy
+   the build needs anyway, so "no network at all" can never read as "blocked", and a slow proxy does not refuse a build), and the two
+   metadata addresses within 3 s, each of which must fail. The accepted exit codes for "blocked" are curl 7 (could not connect: the
+   REJECT rule, and also "network is unreachable" when the network has no IPv6 route) and 28 (timed out), for both addresses. The
+   build refuses if the probe cannot run (podman or curl failing, exit 125-127), if the control fails, if either metadata address
+   answers, or if either exit is any other code. Only then does `podman build --network snowplow-bench-build-<run>` start;
+   `metadata.google.internal` and `metadata` also resolve to a dead address inside it (`--add-host`).
+   The record's `metadata_server_blocked_during_build` and `block_probe` (network, image, the control's and both metadata curl exit codes, the accepted codes) come from the probe,
    never a constant. The rule judges forwarded traffic, that is the build's containers, and not the VM's own, so the host's gcloud keeps
    its credential. The push credential is read AFTER the build, outside it (`gcloud auth print-access-token`, on the host), used through
-   a registry auth file in a scratch directory that is removed, and never put in an argv. The rule and the network are removed when the
-   build ends. The VM's startup script installs `podman` and `iptables`, and `up` for a candidate run refuses a VM whose bootstrap marker
-   lacks either, so a missing tool fails the bring-up, not the build.
+   a registry auth file in a scratch directory that is removed, and never put in an argv. Both rules and the network are removed when the
+   build ends. The VM's startup script installs `podman` and `iptables` (which brings `ip6tables`), and `up` for a candidate run refuses a
+   VM whose bootstrap marker lacks any of the three, so a missing tool fails the bring-up, not the build.
    podman runs through `sudo -n` (OS Login's admin role): a rootless podman needs subuid ranges an OS Login user lacks.
 3. **Offline declaration check** in every launcher, `vm606` and `run606.sh`'s dry pass (`python3 -m bench.candidate check-env`;
    unbuilt in the env file, built once the registry, repository and digest are set): the declaration and its record are whole and

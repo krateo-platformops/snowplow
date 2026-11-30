@@ -1226,6 +1226,7 @@ print(json.dumps({{
     "git": out("git", "--version"),
     "podman": out("podman", "--version"),
     "iptables": out("iptables", "--version"),
+    "ip6tables": out("ip6tables", "--version"),
 }}))
 PY
 mv "$M/bootstrap.json.tmp" "$M/bootstrap.json"
@@ -1242,7 +1243,7 @@ def _bootstrapped(st: dict, run: str) -> None:
 
 #: what a CANDIDATE run's build needs on the VM beyond the base tools (#1656): checked by up's readiness, so a VM that lacks them
 #: fails the bring-up at once, not at the build
-CANDIDATE_TOOLS = ("podman", "iptables")
+CANDIDATE_TOOLS = ("podman", "iptables", "ip6tables")
 
 
 def bootstrap_mismatch(got: dict, need: tuple[str, ...] = ()) -> list[str]:

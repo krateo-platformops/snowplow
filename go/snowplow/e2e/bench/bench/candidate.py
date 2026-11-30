@@ -67,17 +67,24 @@ PODMAN = ["sudo", "-n", "podman"]
 #: the GCE metadata server, which the build must not reach (Dockerfile steps run as root and could mint the orchestrator SA's
 #: token): its address is dropped for the build's containers, and its names resolve to a dead address inside them
 METADATA_IP = "169.254.169.254"
+#: GCE also serves metadata on this IPv6 address to IPv6-enabled VMs
+METADATA_IPV6 = "fd20:ce::254"
 METADATA_HOSTS = ("metadata.google.internal", "metadata")
 IPTABLES = ["sudo", "-n", "iptables"]
+IP6TABLES = ["sudo", "-n", "ip6tables"]
 _METADATA_RULE = ["FORWARD", "-d", METADATA_IP, "-j", "REJECT"]
+_METADATA_RULE6 = ["FORWARD", "-d", METADATA_IPV6, "-j", "REJECT"]
 #: the positive control: an endpoint the build needs anyway (the Go module proxy), which the probe container MUST reach, so that "no
 #: network at all" can never read as "metadata blocked"
 CONTROL_URL = "https://proxy.golang.org/"
-PROBE_TIMEOUT_S = 3
-#: curl's exit codes that say the connection did not happen (7: refused / unreachable, 28: timed out): the only ones that count as
-#: "blocked". 125-127 are podman or the shell failing to run the probe at all.
+PROBE_TIMEOUT_S = 3            # the metadata probes: a block answers at once, so a short limit
+CONTROL_TIMEOUT_S = 10         # the control: a slow proxy must not refuse a build
+#: curl's exit codes that count as "blocked", for the IPv4 and the IPv6 metadata probe alike: 7 (could not connect: refused by the
+#: REJECT rule, and also "network is unreachable" when the network has no IPv6 route) and 28 (timed out). Nothing else: 125-127 are
+#: podman or the shell failing to run the probe at all, and any other exit leaves the block unproven.
 _CURL_BLOCKED = (7, 28)
-_FROM = re.compile(r"^\s*FROM\s+(\S+)", re.M | re.I)
+#: the image of the Dockerfile's first stage: `FROM [--flag=value ...] image [AS name]`
+_FROM = re.compile(r"^\s*FROM\s+(?:--\S+\s+)*(\S+)", re.M | re.I)
 CONTEXT = "go/snowplow"
 BUILD_KIND = "candidate_build/1"
 #: the registry host and the repository path the build produces (the chart's image.registry and image.repository)
@@ -467,11 +474,12 @@ def access_token(run=_run) -> str:
     return tok
 
 
-def metadata_blocked(run, ip: str = METADATA_IP) -> tuple[list[str], list[str]]:
-    """(the argv that adds the build's metadata-server block, the one that removes it): a FORWARD rule on the VM. It judges the
-    traffic of the containers the build runs (forwarded through the bridge) and not the VM's own, so the host's gcloud and
-    the push keep their credential."""
-    return [*IPTABLES, "-I", *_METADATA_RULE], [*IPTABLES, "-D", *_METADATA_RULE]
+def metadata_blocked(run) -> tuple[list[list[str]], list[list[str]]]:
+    """(the argvs that add the build's metadata-server blocks, the ones that remove them): a FORWARD rule on the VM for the IPv4
+    address and one (ip6tables) for the IPv6 address. They judge the traffic of the containers the build runs (forwarded through the
+    bridge) and not the VM's own, so the host's gcloud and the push keep their credential."""
+    return ([[*IPTABLES, "-I", *_METADATA_RULE], [*IP6TABLES, "-I", *_METADATA_RULE6]],
+            [[*IPTABLES, "-D", *_METADATA_RULE], [*IP6TABLES, "-D", *_METADATA_RULE6]])
 
 
 def probe_block(run, network: str, image: str) -> dict:
@@ -479,23 +487,27 @@ def probe_block(run, network: str, image: str) -> dict:
     build image, so nothing extra is pulled) on `network` must (1) reach CONTROL_URL (positive control) and (2) FAIL to reach the
     metadata server (curl exit 7 or 28 within PROBE_TIMEOUT_S). Raises Refused when the probe cannot run, the control fails, or the
     metadata server answers; returns the probe's own result, which is what the build record's flag comes from."""
-    def curl(url: str, *more: str):
+    def curl(url: str, limit: int, *more: str):
         return run([*PODMAN, "run", "--rm", "--network", network, image, "curl", "--silent", "--show-error", "--output", "/dev/null",
-                    "--max-time", str(PROBE_TIMEOUT_S), *more, url])
-    control = curl(CONTROL_URL)
+                    "--max-time", str(limit), *more, url])
+    control = curl(CONTROL_URL, CONTROL_TIMEOUT_S)
     if control.returncode != 0:
         why = ("the probe container could not run" if control.returncode in (125, 126, 127) else
                f"the container could not reach {CONTROL_URL} (curl exit {control.returncode}): with no network at all a blocked "
                f"metadata server proves nothing")
         raise Refused(f"the build's network control failed: {why}: {(control.stderr or '').strip()[-200:]}")
-    meta = curl(f"http://{METADATA_IP}/")
-    if meta.returncode == 0:
-        raise Refused(f"the build's network REACHES the metadata server ({METADATA_IP}): a build step could mint the orchestrator SA's token")
-    if meta.returncode not in _CURL_BLOCKED:
-        raise Refused(f"the metadata probe could not run (exit {meta.returncode}), so the block is unproven: "
-                      f"{(meta.stderr or '').strip()[-200:]}")
+    rcs = {}
+    for ip, url, more in ((METADATA_IP, f"http://{METADATA_IP}/", ()), (METADATA_IPV6, f"http://[{METADATA_IPV6}]/", ("--ipv6", "--globoff"))):
+        meta = curl(url, PROBE_TIMEOUT_S, *more)
+        if meta.returncode == 0:
+            raise Refused(f"the build's network REACHES the metadata server ({ip}): a build step could mint the orchestrator SA's token")
+        if meta.returncode not in _CURL_BLOCKED:
+            raise Refused(f"the metadata probe ({ip}) could not run (exit {meta.returncode}; blocked is curl exit "
+                          f"{' or '.join(map(str, _CURL_BLOCKED))}), so the block is unproven: {(meta.stderr or '').strip()[-200:]}")
+        rcs[ip] = meta.returncode
     return {"network": network, "image": image, "control_url": CONTROL_URL, "control_rc": control.returncode,
-            "metadata_ip": METADATA_IP, "metadata_rc": meta.returncode, "metadata_blocked": True}
+            "metadata_ip": METADATA_IP, "metadata_rc": rcs[METADATA_IP], "metadata_ipv6": METADATA_IPV6,
+            "metadata_ipv6_rc": rcs[METADATA_IPV6], "blocked_exit_codes": list(_CURL_BLOCKED), "metadata_blocked": True}
 
 
 def build(record: dict, registry_path: str, workdir: str, *, repo_url: str = REPO_URL, run=_run, token=access_token,
@@ -551,8 +563,9 @@ def build(record: dict, registry_path: str, workdir: str, *, repo_url: str = REP
             raise Refused(f"{DOCKERFILE} names no FROM image: the block cannot be probed")
         step([*PODMAN, "network", "create", network], "podman network create")
         made_network = True
-        step(block, "the metadata-server block (a build whose steps could mint the orchestrator SA's token never starts)")
-        blocked = True
+        blocked = True       # (set first: a block half in place is still removed)
+        for argv in block:
+            step(argv, "the metadata-server block (a build whose steps could mint the orchestrator SA's token never starts)")
         probe = probe_block(run, network, base.group(1))
         step([*PODMAN, "build", "--platform", "linux/amd64", "--network", network, "--file", os.path.join(src, DOCKERFILE),
               *[x for h in METADATA_HOSTS for x in ("--add-host", f"{h}:192.0.2.1")],
@@ -577,7 +590,8 @@ def build(record: dict, registry_path: str, workdir: str, *, repo_url: str = REP
         if made_network:
             run([*PODMAN, "network", "rm", "--force", network])
         if blocked:
-            run(unblock)              # best effort: on the run's disposable VM a rule left behind blocks only forwarded metadata traffic
+            for argv in unblock:
+                run(argv)              # best effort: on the run's disposable VM a rule left behind blocks only forwarded metadata traffic
         for f in (authfile,):
             try:
                 os.remove(f)
