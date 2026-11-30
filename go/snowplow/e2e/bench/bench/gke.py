@@ -1118,12 +1118,65 @@ def is_compute_list(argv: list[str]) -> bool:
     return words[:1] == ["compute"] and "list" in words[1:]
 
 
+# #1674 (run 34, 13:38:45Z): with user credentials and no quota project, gcloud sends no X-Goog-User-Project header, so Google
+# bills the call to gcloud's own shared SDK client project (32555940559, CLOUDSDK_CLIENT_ID in googlecloudsdk/core/config.py):
+# `projects describe` answered 429 on ITS ReadRequestsPerMinutePerProject (2400, shared by every gcloud user on a user account)
+# while our project had made 6 such reads in 24 h. The bench bills the run's OWN project for every gcloud call: the variable
+# below is set by gcloud_env, the ONE environment builder every gcloud spawn site uses, from the project the argv itself names
+# (never a constant, never a knob). A call that names no project is listed in NO_PROJECT_CALLS and runs as before.
+QUOTA_PROJECT_ENV = "CLOUDSDK_BILLING_QUOTA_PROJECT"
+#: the evidence bucket's name is the project's (bench.durable.bucket_name): its project is read back from it
+EVIDENCE_BUCKET_PREFIX = "snowplow-bench-evidence-"
+_PROJECT_ID = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
+_EVIDENCE_URL = re.compile(rf"^gs://{re.escape(EVIDENCE_BUCKET_PREFIX)}([a-z0-9-]+)(?:/|$)")
+#: the gcloud calls that name no project and call no quota-limited project API: `auth print-access-token` (the OAuth token
+#: endpoint) and `version`. Nothing else may run without one (tests/test_1674_quota_project.py holds the argv builders to it).
+NO_PROJECT_CALLS = (("auth", "print-access-token"), ("version",))
+
+
+def quota_project_of(argv: list[str]) -> str | None:
+    """The project a gcloud argv names, which its calls are billed to: `--project P` / `--project=P` (the flags before a
+    `--` that starts a remote command), else `projects <verb> P`, else the project's evidence bucket gs://<prefix><P>/...
+    (a project id only: anything else is None). None for an argv that names none."""
+    toks = [str(t) for t in (argv[1:] if argv[:1] == ["gcloud"] else argv)]
+    cut = toks.index("--") if "--" in toks else len(toks)
+    toks = toks[:cut]
+    found: str | None = None
+    for i, t in enumerate(toks):
+        if t == "--project" and i + 1 < len(toks):
+            found = toks[i + 1]
+        elif t.startswith("--project="):
+            found = t.split("=", 1)[1]
+        if found:
+            break
+    if not found:
+        words: list[str] = []
+        for t in toks:
+            if t.startswith("-"):
+                break
+            words.append(t)
+        if words[:1] == ["projects"] and len(words) >= 3:
+            found = words[2]
+    if not found:
+        for t in toks:
+            m = _EVIDENCE_URL.match(t)
+            if m:
+                found = m.group(1)
+                break
+    return found if found and _PROJECT_ID.match(found) else None
+
+
 def gcloud_env(argv: list[str], env: dict | None) -> dict | None:
-    """The environment `argv` runs with: `env` (None: inherited) and, for a compute list,
-    COMPUTE_LIST_ENV over it (it wins over a caller's own value)."""
-    if not is_compute_list(argv):
-        return env
-    return dict(os.environ if env is None else env, **COMPUTE_LIST_ENV)
+    """The environment `argv` runs with: `env` (None: inherited), for a compute list COMPUTE_LIST_ENV over it (it wins over a
+    caller's own value), and for a gcloud argv that names a project QUOTA_PROJECT_ENV = that project over it (#1674: the call
+    is billed to the run's own project, never to gcloud's shared SDK client project). An argv that names none keeps `env`."""
+    out = env
+    if is_compute_list(argv):
+        out = dict(os.environ if out is None else out, **COMPUTE_LIST_ENV)
+    project = quota_project_of(argv) if argv[:1] == ["gcloud"] else None
+    if project:
+        out = dict(os.environ if out is None else out, **{QUOTA_PROJECT_ENV: project})
+    return out
 
 
 def execute(argv: list[str], *, dry_run: bool, env: dict | None = None,

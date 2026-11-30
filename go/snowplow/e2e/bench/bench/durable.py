@@ -57,7 +57,7 @@ UPLOAD_ENV = {"CLOUDSDK_STORAGE_PARALLEL_COMPOSITE_UPLOAD_ENABLED": "False"}
 
 def bucket_name(project: str) -> str:
     """One bucket per project, its name the project's (bucket names are global)."""
-    return f"snowplow-bench-evidence-{project}"
+    return f"{gke.EVIDENCE_BUCKET_PREFIX}{project}"
 
 
 def prefix(launch: str, name: str, sub: str = "") -> str:
