@@ -516,18 +516,37 @@ if a[:2] == ["artifacts", "repositories"] and a[2] in AR_VERBS:
         doc = json.loads(rp.read_text())
         if opt("--policy"):
             rows = json.loads(Path(opt("--policy")).read_text())
-            # the API's Repository.cleanupPolicies: a map of id to {id, action: "DELETE", condition}
-            doc["cleanupPolicies"] = {r["name"]: {"id": r["name"], "action": r["action"]["type"].upper(), "condition": r["condition"]}
-                                      for r in rows}
+            # the SDK's ParseCleanupPolicy (cleanup_policy_util.py:29-109): a JSON list; each policy needs name, an action dict (its
+            # type goes into the API enum BY NAME: DELETE / KEEP, an unknown name is dropped), condition XOR mostRecentVersions; a
+            # duration is read and sent as "<seconds as a float>s" ("54000s" -> "54000.0s"), which the server canonicalises ("54000s")
+            if not isinstance(rows, list):
+                sys.stderr.write("ERROR: (gcloud.artifacts.repositories.set-cleanup-policies) Policy file must contain a list of policies.\n"); sys.exit(1)
+            pols = {}
+            for r in rows:
+                cond = dict(r.get("condition") or {})
+                for k in ("versionAge", "olderThan", "newerThan"):
+                    if k in cond:
+                        sec = float(re.fullmatch(r"(\d+(?:\.\d+)?)s", cond[k]).group(1))
+                        cond[k] = (str(int(sec)) if sec == int(sec) else str(sec)) + "s"
+                act = r["action"]["type"]
+                pol = {"id": r["name"], "condition": cond}
+                if act in ("DELETE", "KEEP"):
+                    pol["action"] = act
+                pols[r["name"]] = pol
+            doc["cleanupPolicies"] = pols
         doc["cleanupPolicyDryRun"] = "--dry-run" in a
         rp.write_text(json.dumps(doc)); sys.exit(0)
     if a[2] == "list-cleanup-policies":
         if not rp.exists():
             ar_404("list-cleanup-policies")
         doc = json.loads(rp.read_text())
+        sys.stderr.write("Dry run is enabled.\n" if doc.get("cleanupPolicyDryRun") else "Dry run is disabled.\n")   # :120-123 (log.status: stderr)
         if os.environ.get("FAKE_AR_LISTPOLICY_BAD"):
             print(os.environ["FAKE_AR_LISTPOLICY_BAD"]); sys.exit(0)
-        print(json.dumps(doc.get("cleanupPolicies") or {})); sys.exit(0)
+        # RepositoryToCleanupPoliciesResponse (cleanup_policy_util.py:118-132): a list sorted by id; name = id, no id, action {"type": ...}
+        pols = sorted((doc.get("cleanupPolicies") or {}).values(), key=lambda p: p["id"])
+        print(json.dumps([{**{k: v for k, v in p.items() if k not in ("id", "action")}, "name": p["id"],
+                           **({"action": {"type": p["action"]}} if "action" in p else {})} for p in pols])); sys.exit(0)
     if a[2] == "describe":
         if not rp.exists():
             ar_404("describe")

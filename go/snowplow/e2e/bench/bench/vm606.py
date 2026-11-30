@@ -1404,8 +1404,14 @@ def registry_cleanup_policies(ttl_hours: int) -> list[dict]:
     cleanup policies on its own schedule (about daily), it deletes image versions and never the repository, and the repository
     itself goes at down, reap or the next up. #1676: `repositories create` has NO cleanup flag (SDK 561.0.0: run 34's up refused
     "unrecognized arguments: --cleanup-policies"); the policy is set by its own command, `set-cleanup-policies`, right after the
-    create, and read back (registry_policy_off) before up goes on."""
-    return [{"name": CLEANUP_POLICY_NAME, "action": {"type": "Delete"}, "condition": {"olderThan": f"{ttl_hours * 3600}s"}}]
+    create, and read back (registry_policy_off) before up goes on.
+    The file is what the SDK's `--policy` parser takes (googlecloudsdk/command_lib/artifacts/cleanup_policy_util.py:29-109
+    ParseCleanupPolicy): a JSON LIST of dicts (:48-51), each with `name` (:59-63), `action` a dict whose `type` is read (:68-81) and
+    which goes into the API's enum field BY NAME (apitools decode_field, lib/third_party/apitools/base/py/encoding_helper.py:332-341:
+    an unknown name is dropped from the enum): the enum's names are DELETE and KEEP (artifactregistry_v1_messages.py:1490-1496), so
+    the type is written "DELETE", exactly; and exactly one of `condition` / `mostRecentVersions` (:82-102), the condition's
+    olderThan parsed as a duration (:88-91, "54000s" is read, and sent as "54000.0s")."""
+    return [{"name": CLEANUP_POLICY_NAME, "action": {"type": "DELETE"}, "condition": {"olderThan": f"{ttl_hours * 3600}s"}}]
 
 
 CLEANUP_POLICY_NAME = "delete-after-the-run"
@@ -1423,29 +1429,34 @@ def registry_list_policies_argv(name: str, project: str, zone: str) -> list[str]
     return ["artifacts", "repositories", "list-cleanup-policies", name, *_registry_where(project, zone), "--format", "json"]
 
 
-def _policy_rows(got) -> list[dict]:
-    """The cleanup policies as `list-cleanup-policies --format json` gives them, whichever the container (a list, or a map of id to
-    policy as the API's Repository.cleanupPolicies is): [{"name", "action", "older_s"}], the action lower-cased whether a string
-    or {"type": ...}, olderThan in seconds ("64800s", "64800.5s", or None when absent)."""
-    if isinstance(got, dict) and isinstance(got.get("cleanupPolicies"), (dict, list)):
-        got = got["cleanupPolicies"]
-    if isinstance(got, dict):
-        got = [dict(v, id=(v.get("id") or v.get("name") or k)) if isinstance(v, dict) else {} for k, v in got.items()]
+def _policy_rows(got) -> list[dict] | None:
+    """The cleanup policies exactly as `gcloud artifacts repositories list-cleanup-policies --format json` prints them, or None
+    when the answer is not that shape. From the SDK 561.0.0 source (~/google-cloud-sdk/lib):
+      surface/artifacts/repositories/list_cleanup_policies.yaml:30-36: `output: format: json`, through
+      googlecloudsdk/command_lib/artifacts/cleanup_policy_util.py:118-132 RepositoryToCleanupPoliciesResponse: [] when the repository
+      has none (:124-125); else the API's cleanupPolicies map as a LIST sorted by id (:127), each policy a dict with `name` = its id
+      (:129), no `id` (:130), `action` = {"type": <the API enum name, DELETE or KEEP>} (:131, generated_clients/apis/artifactregistry/
+      v1/artifactregistry_v1_messages.py:1490-1496), and the API's own fields in camelCase (`condition`: {"olderThan": "<N>s"}
+      as a proto Duration JSON string; `mostRecentVersions`).
+    Anything else (a map, a bare string, a policy with another key set) is not this shape: None."""
+    if not isinstance(got, list):
+        return None
     rows = []
-    for r in got if isinstance(got, list) else []:
-        if not isinstance(r, dict):
-            continue
-        act = r.get("action")
-        act = (act.get("type") if isinstance(act, dict) else act) or ""
-        old = (r.get("condition") or {}).get("olderThan")
-        m = re.fullmatch(r"(\d+(?:\.\d+)?)s", str(old)) if old is not None else None
-        rows.append({"name": str(r.get("id") or r.get("name") or "").rsplit("/", 1)[-1], "action": str(act).lower(),
-                     "older_s": float(m.group(1)) if m else None})
+    for r in got:
+        if not (isinstance(r, dict) and isinstance(r.get("name"), str) and isinstance(r.get("action"), dict)
+                and isinstance(r["action"].get("type"), str) and "id" not in r):
+            return None
+        cond = r.get("condition")
+        old = (cond or {}).get("olderThan") if isinstance(cond, dict) else None
+        m = re.fullmatch(r"(\d+(?:\.\d+)?)s", old) if isinstance(old, str) else None
+        extra = sorted(set(r) - {"name", "action", "condition"})
+        rows.append({"name": r["name"], "action": r["action"]["type"], "older_s": float(m.group(1)) if m else None,
+                     "condition_keys": sorted(cond) if isinstance(cond, dict) else None, "other": extra})
     return rows
 
 
 def registry_policy_off(run: str, project: str, zone: str, ttl_hours: int) -> list[str]:
-    """What differs between the repository's cleanup policies and what up wrote (exactly one: CLEANUP_POLICY_NAME, action Delete,
+    """What differs between the repository's cleanup policies and what up wrote (exactly one: CLEANUP_POLICY_NAME, action DELETE,
     olderThan the run's lifetime in seconds). Read through `list-cleanup-policies`; a read that fails or answers no list is a
     difference too (never an unread policy taken as set). Empty when it is as written."""
     name = registry_name(run)
@@ -1456,10 +1467,17 @@ def registry_policy_off(run: str, project: str, zone: str, ttl_hours: int) -> li
         got = json.loads(out)
     except ValueError:
         got = None
-    if not isinstance(got, (list, dict)):
-        return ["its cleanup policies answered no list"]
+    # the command also says on stderr whether the policies are enforced (cleanup_policy_util.py:120-123: "Dry run is enabled." /
+    # "Dry run is disabled."); `--no-dry-run` must have taken: a policy that is only logged deletes nothing
+    if "Dry run is disabled." not in (err or ""):
+        return ["its cleanup policies are not enforced: list-cleanup-policies did not say \"Dry run is disabled.\" (dry run is on, or "
+                "the answer is unreadable)"]
     rows = _policy_rows(got)
-    want = {"name": CLEANUP_POLICY_NAME, "action": "delete", "older_s": float(ttl_hours * 3600)}
+    if rows is None:
+        return [f"its cleanup policies are not the list `list-cleanup-policies --format json` prints (name, action.type, condition): "
+                f"{json.dumps(got)[:300]}"]
+    want = {"name": CLEANUP_POLICY_NAME, "action": "DELETE", "older_s": float(ttl_hours * 3600), "condition_keys": ["olderThan"],
+            "other": []}
     if rows != [want]:
         return [f"its cleanup policies are {rows}, not exactly [{want}]"]
     return []
