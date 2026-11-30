@@ -767,7 +767,11 @@ def quota_check(project: str, zone: str, footprint) -> tuple[list[str], list[str
         pq = next((q for q in project_quotas.get("quotas") or [] if q.get("metric") == metric), None)
         if src is quotas and pq is not None:
             # the same metric at the project's scope: GCE's reported usage decides (never the listing), both readings named
-            pok, pmsg = gke.quota_fit(project_quotas, metric, need, f"the VM needs {need}{unit}: {what}", unit)
+            # a VM's ephemeral external IP is in the region's meter, not the project-wide one (gke._in_use_need)
+            pneed = 0 if metric == "IN_USE_ADDRESSES" else need
+            pwhat = ("its ephemeral external IP is not counted project-wide (forwarding rules + static addresses only)"
+                     if metric == "IN_USE_ADDRESSES" else what)
+            pok, pmsg = gke.quota_fit(project_quotas, metric, pneed, f"the VM needs {pneed}{unit}: {pwhat}", unit)
             pmsg = pmsg.replace(f"{metric} in {project}", f"{metric} PROJECT-WIDE in {project}", 1)
             if not pok:
                 pmsg += f"; the regional reading is {msg.split('; ')[0]}"
