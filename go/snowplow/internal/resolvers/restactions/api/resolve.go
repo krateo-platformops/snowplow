@@ -1813,7 +1813,8 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			slog.Bool("sa_dial", cache.ServiceAccountDialFromContext(gctx)),
 			slog.Int("status", res.Code),
 			slog.String("reason", string(res.Reason)),
-			redact.UpstreamText(res.Message)) // #1682: digest, never the upstream text
+			redact.UpstreamText(res.Message), // #1682: digest and service accounts only, never the upstream text
+			redact.ServiceAccountsAttr(res.Message))
 
 		asMap, mapErr := response.AsMap(res)
 		if mapErr != nil {

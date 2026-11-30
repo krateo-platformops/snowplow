@@ -300,7 +300,8 @@ func (r *callHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 			// the message verbatim; msg_sha256 correlates this line to it.
 			slog.Int("status", rt.Code),
 			slog.String("reason", string(rt.Reason)),
-			redact.UpstreamText(rt.Message))
+			redact.UpstreamText(rt.Message),
+			redact.ServiceAccountsAttr(rt.Message))
 		response.Encode(wri, rt)
 		return
 	}

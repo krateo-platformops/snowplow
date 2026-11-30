@@ -26,6 +26,7 @@ func TestCall1682_FailureLogCarriesNoUpstreamText(t *testing.T) {
 		{"unquoted user", `admission webhook "policy.corp" denied the request: user ` + who + ` may not create this`, who},
 		{"requested by", `denied: requested by ` + who, who},
 		{"username=", `denied: username=alice-1682 is not allowed`, "alice-1682"},
+		{"user and service account", `User "` + who + `" and system:serviceaccount:krateo-system:snowplow cannot create; requested by ` + who, who},
 		{"quoted RBAC", `configmaps "cm-x" is forbidden: User "` + who + `" cannot create resource "configmaps" in API group "" in the namespace "default"`, who},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -67,6 +68,12 @@ func TestCall1682_FailureLogCarriesNoUpstreamText(t *testing.T) {
 			sum := sha256.Sum256([]byte(c.msg))
 			if want := hex.EncodeToString(sum[:])[:12]; !strings.Contains(out, `"msg_sha256":"`+want+`"`) {
 				t.Errorf("the digest attr is missing or wrong, want msg_sha256=%s:\n%s", want, out)
+			}
+			if strings.Contains(c.msg, "system:serviceaccount:") && !strings.Contains(out, `"service_accounts":"system:serviceaccount:krateo-system:snowplow"`) {
+				t.Errorf("the service account (#1199) is missing from the failure line:\n%s", out)
+			}
+			if !strings.Contains(c.msg, "system:serviceaccount:") && strings.Contains(out, "service_accounts") {
+				t.Errorf("service_accounts on a message naming none:\n%s", out)
 			}
 			for _, want := range []string{`"status":403`, `"reason":"Forbidden"`} {
 				if !strings.Contains(out, want) {

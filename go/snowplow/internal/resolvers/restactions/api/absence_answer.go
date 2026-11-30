@@ -69,7 +69,8 @@ func (r *resolveRun) answerAbsenceFromInformer(ctx context.Context, dictMu *sync
 			slog.String("dispatch", "informer-absence"),
 			slog.Int("status", res.Code),
 			slog.String("reason", string(res.Reason)),
-			redact.UpstreamText(res.Message)) // #1682: digest, never the upstream text
+			redact.UpstreamText(res.Message), // #1682: digest and service accounts only
+			redact.ServiceAccountsAttr(res.Message))
 		var accumVal any = res.Message
 		if m, err := response.AsMap(res); err == nil && len(m) > 0 {
 			accumVal = m

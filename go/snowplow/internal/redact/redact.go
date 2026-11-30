@@ -103,6 +103,53 @@ func UpstreamText(msg string) slog.Attr {
 	return slog.String("msg_sha256", hex.EncodeToString(sum[:])[:labelHexLen])
 }
 
+// maxServiceAccountsIn caps how many service accounts one message may log.
+const maxServiceAccountsIn = 8
+
+// saDelims split a message into candidate tokens: whitespace, quotes (and the
+// backslash of an escaped quote), and the punctuation a message puts around a name.
+func saDelim(r rune) bool {
+	switch r {
+	case ' ', '\t', '\n', '\r', '"', '\'', '`', '\\', ',', ';', '(', ')', '[', ']', '{', '}', '<', '>', '=':
+		return true
+	}
+	return false
+}
+
+// ServiceAccountsIn extracts, by POSITIVE match, the service accounts an
+// upstream message names (#1682, Diego's #1199 ruling: service-account names
+// stay on the line). A token counts only when the whole token is exactly
+// system:serviceaccount:<namespace>:<name> (isServiceAccount: DNS-1123 label
+// and subdomain, length-limited). Anything else, an email-shaped or over-long
+// name, `serviceaccount:` without `system:`, a username, is not extracted and
+// not logged. Deduplicated, in order of first appearance, at most
+// maxServiceAccountsIn. Nothing else of the message is returned.
+func ServiceAccountsIn(msg string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, tok := range strings.FieldsFunc(msg, saDelim) {
+		tok = strings.TrimRight(tok, ".:")
+		if !strings.HasPrefix(tok, "system:serviceaccount:") || seen[tok] || !isServiceAccount(tok) {
+			continue
+		}
+		seen[tok] = true
+		if out = append(out, tok); len(out) == maxServiceAccountsIn {
+			break
+		}
+	}
+	return out
+}
+
+// ServiceAccountsAttr is the service_accounts log attribute of ServiceAccountsIn
+// (the zero Attr, which a handler drops, when the message names none).
+func ServiceAccountsAttr(msg string) slog.Attr {
+	sa := ServiceAccountsIn(msg)
+	if len(sa) == 0 {
+		return slog.Attr{}
+	}
+	return slog.String("service_accounts", strings.Join(sa, ","))
+}
+
 // User labels a username (a JWT subject, a cert CN, a binding subject name).
 func User(username string) string {
 	if username == "" {
