@@ -529,6 +529,7 @@ if a[:2] == ["artifacts", "repositories"] and a[2] in AR_VERBS:
                         sec = float(re.fullmatch(r"(\d+(?:\.\d+)?)s", cond[k]).group(1))
                         cond[k] = (str(int(sec)) if sec == int(sec) else str(sec)) + "s"
                 act = r["action"]["type"]
+                cond.setdefault("tagState", "TAG_STATE_UNSPECIFIED")      # the live API stored a tagState the file did not name (#1678)
                 pol = {"id": r["name"], "condition": cond}
                 if act in ("DELETE", "KEEP"):
                     pol["action"] = act
@@ -586,6 +587,13 @@ if iam:
         cond = {k: cond[k] for k in ("title", "expression", "description") if k in cond}
     if verb != "get-iam-policy" and os.environ.get("FAKE_IAM_LOST_WRITE") == role:
         print(json.dumps(pol)); sys.exit(0)          # answered, then lost to a concurrent policy write
+    if key.startswith("repo-") and verb == "add-iam-policy-binding":
+        # Artifact Registry repositories take no IAM condition (run 34 probe, 20:30Z): the live API's answer
+        if cond is not None:
+            sys.stderr.write("ERROR: (gcloud.artifacts.repositories.add-iam-policy-binding) INVALID_ARGUMENT: Can't set conditional "
+                             "policy on this resource\n"); sys.exit(1)
+        if os.environ.get("FAKE_AR_BINDING_FAIL") == "1":
+            sys.stderr.write("ERROR: (gcloud.artifacts.repositories.add-iam-policy-binding) PERMISSION_DENIED: denied\n"); sys.exit(1)
     if verb == "add-iam-policy-binding":
         for b in pol["bindings"]:
             if b["role"] == role and b.get("condition") == cond:

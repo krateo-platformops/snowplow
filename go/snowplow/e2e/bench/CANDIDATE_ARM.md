@@ -87,7 +87,9 @@ are byte-identical to before.
 
 Made by `up` ONLY when the env file declares a candidate arm; deleted and verified absent by `down`; swept by `reap` (and
 every `up`) once expired. Artifact Registry repository `snowplow-bench-<run>` (Docker) in the bench cluster's region, labelled
-`owner`, `run`, `ttl-hours`, `expires-at`. IAM is REPOSITORY-level only, under the run's expiring condition:
+`owner`, `run`, `ttl-hours`, `expires-at`. IAM is REPOSITORY-level only and UNCONDITIONAL (Artifact Registry repositories take no IAM condition: run 34's probe, "INVALID_ARGUMENT: Can't
+set conditional policy on this resource"; the repository's own lifetime bounds the bindings: `down` deletes it, `reap` sweeps it by its
+`expires-at` label, and any failure after the create deletes it again):
 
 * the orchestrator SA (the build machine; never `snowplow-build-1`, which holds no identity) gets `roles/artifactregistry.writer`
   on that repository: it can push there and nothing else (it cannot create or delete repositories);

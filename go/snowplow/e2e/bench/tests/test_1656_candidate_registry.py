@@ -69,11 +69,10 @@ def test_up_makes_the_runs_registry_with_repository_level_bindings_before_the_vm
     import datetime as dt
     assert int(doc["labels"]["expires-at"]) == int(dt.datetime.fromisoformat(tt.replace("Z", "+00:00")).timestamp())
     pol = fake_vm606.policy(fake, f"repo-{NAME}")["bindings"]
-    cond = {"title": f"snowplow-bench-{RUN}", "expression": f'request.time < timestamp("{tt}")',
-            "description": f"vm606: expires with {VM} (owner=snowplow-bench, run={RUN})"}
-    assert sorted((b["role"], tuple(b["members"]), json.dumps(b["condition"], sort_keys=True)) for b in pol) == sorted([
-        ("roles/artifactregistry.writer", (SA,), json.dumps(cond, sort_keys=True)),
-        ("roles/artifactregistry.reader", (f"serviceAccount:{NODE_SA}",), json.dumps(cond, sort_keys=True))])
+    # UNCONDITIONAL: a repository takes no IAM condition (run 34's probe); the repository's lifetime bounds the bindings
+    assert sorted((b["role"], tuple(b["members"]), "condition" in b) for b in pol) == sorted([
+        ("roles/artifactregistry.writer", (SA,), False),
+        ("roles/artifactregistry.reader", (f"serviceAccount:{NODE_SA}",), False)])
     # no Artifact Registry role anywhere on the project: repository-level only
     proj = fake_vm606.policy(fake, f"project-{PROJECT}")["bindings"]
     assert not [b for b in proj if "artifactregistry" in b["role"]]
@@ -109,11 +108,11 @@ def test_the_cleanup_policy_is_set_by_its_own_command_after_the_create_never_a_c
     assert i_create < i_pol < i_list < i_bind                    # set, then read back, before the bindings
     doc = json.loads(_repo_file(fake).read_text())
     assert doc["cleanupPolicies"] == {"delete-after-the-run": {"id": "delete-after-the-run", "action": "DELETE",
-                                                              "condition": {"olderThan": f"{15 * 3600}s"}}}
+                                                              "condition": {"olderThan": f"{15 * 3600}s", "tagState": "ANY"}}}
     # the policy FILE the bench wrote is what the SDK's --policy parser reads: a list, name, action.type the enum NAME, one condition
     pf = pol[0][pol[0].index("--policy") + 1]
     assert json.loads(Path(pf).read_text()) == [{"name": "delete-after-the-run", "action": {"type": "DELETE"},
-                                                 "condition": {"olderThan": f"{15 * 3600}s"}}]
+                                                 "condition": {"tagState": "ANY", "olderThan": f"{15 * 3600}s"}}]
     assert doc["cleanupPolicyDryRun"] is False
 
 
@@ -128,17 +127,23 @@ def test_a_policy_that_cannot_be_set_refuses_up_and_deletes_the_repository_just_
 
 
 @pytest.mark.parametrize("bad, says", [
-    ('[{"name": "delete-after-the-run", "action": {"type": "KEEP"}, "condition": {"olderThan": "54000s"}}]', "cleanup policies are"),
-    ('[{"name": "delete-after-the-run", "action": {"type": "DELETE"}, "condition": {"olderThan": "1s"}}]', "cleanup policies are"),
+    ('[{"name": "delete-after-the-run", "action": {"type": "KEEP"}, "condition": {"olderThan": "54000s", "tagState": "ANY"}}]', "cleanup policies are"),
+    ('[{"name": "delete-after-the-run", "action": {"type": "DELETE"}, "condition": {"olderThan": "1s", "tagState": "ANY"}}]', "cleanup policies are"),
+    # run 34 attempt 3: the server stored a tagState the file did not name
+    ('[{"name": "delete-after-the-run", "action": {"type": "DELETE"}, "condition": {"olderThan": "54000s", "tagState": "TAG_STATE_UNSPECIFIED"}}]',
+     '"tagState": "TAG_STATE_UNSPECIFIED"'),
+    ('[{"name": "delete-after-the-run", "action": {"type": "DELETE"}, "condition": {"olderThan": "54000s", "tagState": "UNTAGGED"}}]',
+     '"tagState": "UNTAGGED"'),
+    ('[{"name": "delete-after-the-run", "action": {"type": "DELETE"}, "condition": {"olderThan": "54000s"}}]', '"olderThan": "54000s"}'),
     ('[{"name": "other", "action": {"type": "DELETE"}, "condition": {"olderThan": "54000s"}}]', "cleanup policies are"),
-    ('[{"name": "delete-after-the-run", "action": {"type": "DELETE"}, "condition": {"olderThan": "54000s", "tagState": "tagged"}}]',
+    ('[{"name": "delete-after-the-run", "action": {"type": "DELETE"}, "condition": {"olderThan": "54000s", "tagState": "ANY", "tagPrefixes": ["v"]}}]',
      "cleanup policies are"),
-    ('[{"name": "delete-after-the-run", "action": {"type": "DELETE"}, "condition": {"olderThan": "54000s"}, "mostRecentVersions": {}}]',
+    ('[{"name": "delete-after-the-run", "action": {"type": "DELETE"}, "condition": {"olderThan": "54000s", "tagState": "ANY"}, "mostRecentVersions": {}}]',
      "cleanup policies are"),
     ('[]', "cleanup policies are []"),
-    ('{"delete-after-the-run": {"id": "delete-after-the-run", "action": "DELETE", "condition": {"olderThan": "54000s"}}}',
+    ('{"delete-after-the-run": {"id": "delete-after-the-run", "action": "DELETE", "condition": {"olderThan": "54000s", "tagState": "ANY"}}}',
      "not the list `list-cleanup-policies --format json` prints"),                       # a map is NOT the SDK's output: refused
-    ('[{"id": "delete-after-the-run", "action": "DELETE", "condition": {"olderThan": "54000s"}}]',
+    ('[{"id": "delete-after-the-run", "action": "DELETE", "condition": {"olderThan": "54000s", "tagState": "ANY"}}]',
      "not the list `list-cleanup-policies --format json` prints"),                       # the API's raw shape: not what the command prints
     ('"not a list"', "not the list `list-cleanup-policies --format json` prints"),
 ])
@@ -147,6 +152,18 @@ def test_a_policy_that_does_not_read_back_as_written_refuses_up_and_deletes_the_
     rc, _out, err = _up(capsys, monkeypatch)
     assert rc == 2 and "was created but" in err and says in err, err
     assert not _repo_file(fake).exists()
+
+
+def test_mutant_a_policy_file_without_tagstate_is_read_back_with_the_servers_value_and_refused(fake, capsys, monkeypatch):
+    """Run 34, attempt 3 (19:36Z): the file named no tagState and the live API stored one; the read-back refused, and its message hid the value.
+    The file now names tagState ANY; a file that does not is refused, and the refusal prints the FULL condition, keys and values."""
+    monkeypatch.setattr(vm606, "registry_cleanup_policies",
+                        lambda ttl: [{"name": vm606.CLEANUP_POLICY_NAME, "action": {"type": "DELETE"},
+                                      "condition": {"olderThan": f"{ttl * 3600}s"}}])
+    rc, _out, err = _up(capsys, monkeypatch)
+    assert rc == 2 and "was created but" in err, err
+    assert '"tagState": "TAG_STATE_UNSPECIFIED"' in err and '"olderThan": "54000s"' in err and '"tagState": "ANY"' in err, err
+    assert not _repo_file(fake).exists()                    # no leak
 
 
 def test_a_policy_left_in_dry_run_is_not_a_policy(fake, capsys, monkeypatch):
@@ -166,9 +183,11 @@ def test_a_policy_left_in_dry_run_is_not_a_policy(fake, capsys, monkeypatch):
 
 def test_the_read_back_accepts_exactly_the_shape_the_sdk_prints():
     """SDK 561.0.0 cleanup_policy_util.py:118-132: a list sorted by id; name = id; action {"type": <enum name>}; camelCase API fields."""
-    ok = [{"name": "delete-after-the-run", "action": {"type": "DELETE"}, "condition": {"olderThan": "54000s"}}]
-    assert vm606._policy_rows(ok) == [{"name": "delete-after-the-run", "action": "DELETE", "older_s": 54000.0,
-                                       "condition_keys": ["olderThan"], "other": []}]
+    ok = [{"name": "delete-after-the-run", "action": {"type": "DELETE"}, "condition": {"olderThan": "54000s", "tagState": "ANY"}}]
+    assert vm606._policy_rows(ok) == [{"name": "delete-after-the-run", "action": "DELETE",
+                                       "condition": {"olderThan": "54000s", "tagState": "ANY"}, "other": []}]
+    ok2 = [dict(ok[0], condition={"olderThan": "54000.0s", "tagState": "ANY"})]          # the same duration, spelled as the SDK sends it
+    assert vm606._policy_rows(ok2) == vm606._policy_rows(ok)
     assert vm606._policy_rows([]) == []
     for bad in ({"a": {}}, "x", None, [1], [{"name": "n", "action": "DELETE"}], [{"id": "n", "name": "n", "action": {"type": "DELETE"}}],
                 [{"name": "n", "action": {"type": 1}}]):
@@ -182,9 +201,10 @@ def test_the_policy_file_the_bench_writes_is_what_the_sdks_parser_takes(tmp_path
     assert isinstance(rows, list) and len(rows) == 1
     r = rows[0]
     assert r["name"] == vm606.CLEANUP_POLICY_NAME and r["action"] == {"type": "DELETE"}
-    assert "condition" in r and "mostRecentVersions" not in r and set(r["condition"]) == {"olderThan"}
+    assert "condition" in r and "mostRecentVersions" not in r and set(r["condition"]) == {"olderThan", "tagState"}
     assert r["condition"]["olderThan"] == f"{15 * 3600}s"          # the parser reads a duration like "54000s"
     assert r["action"]["type"] in ("DELETE", "KEEP")
+    assert r["condition"]["tagState"] == "ANY"                       # every version, tagged or not (#1678)
 
 
 # ─── the argv shapes the bench passes to gcloud, against the flags gcloud 561.0.0 accepts (checked-in excerpt) ────────────────
@@ -234,6 +254,48 @@ def test_mutant_the_create_flag_put_back_is_refused_by_the_fake_as_by_gcloud(fak
     assert rc == 2 and "unrecognized arguments" in err and "--cleanup-policies" in err, err
 
 
+def test_a_conditional_binding_on_a_repository_is_refused_by_the_api_and_the_repository_is_deleted(fake, capsys, monkeypatch):
+    """MUTANT of this fix: the condition put back. Run 34's probe (2026-11-30 20:30Z): `repositories add-iam-policy-binding ...
+    --condition-from-file` answered INVALID_ARGUMENT "Can't set conditional policy on this resource"; the registry was left behind."""
+    real = vm606.make_registry.__globals__["gcloud"]
+
+    def with_condition(args, **kw):
+        if args[:3] == ["artifacts", "repositories", "add-iam-policy-binding"]:
+            args = [*args, "--condition-from-file", str(Path(__import__("os").environ["HOME"]) / "cond.json")]
+        return real(args, **kw)
+    (Path(__import__("os").environ["HOME"]) / "cond.json").write_text(json.dumps({"title": "t", "expression": "true"}))
+    monkeypatch.setitem(vm606.make_registry.__globals__, "gcloud", with_condition)
+    rc, _out, err = _up(capsys, monkeypatch)
+    assert rc == 2 and "Can't set conditional policy on this resource" in err and "was created but granting" in err, err
+    assert not _repo_file(fake).exists() and "deleted and verified absent" in err
+
+
+def test_no_binding_up_adds_to_a_repository_carries_a_condition(fake, capsys, monkeypatch):
+    rc, _out, err = _up(capsys, monkeypatch)
+    assert rc == 0, err
+    adds = [c["argv"] for c in fake_vm606.calls(fake) if c["argv"][:3] == ["artifacts", "repositories", "add-iam-policy-binding"]]
+    assert len(adds) == 2 and not [a for a in adds if any("condition" in x for x in a)]
+
+
+def test_a_binding_that_cannot_be_granted_deletes_the_repository(fake, capsys, monkeypatch):
+    monkeypatch.setenv("FAKE_AR_BINDING_FAIL", "1")
+    rc, _out, err = _up(capsys, monkeypatch)
+    assert rc == 2 and "was created but granting" in err and "PERMISSION_DENIED" in err, err
+    assert not _repo_file(fake).exists() and "deleted and verified absent" in err
+    calls = [c["argv"] for c in fake_vm606.calls(fake)]
+    assert not [c for c in calls if c[:3] == ["compute", "instances", "create"]]
+
+
+def test_every_other_conditional_binding_the_bench_makes_is_on_a_resource_that_takes_one():
+    """The three places the bench passes a condition: _binding_argv (project, service account, bucket: made live with a condition) and
+    the node SA's project bindings; a repository is not among them (vm606 `up`'s repository bindings have none)."""
+    import inspect
+    src = inspect.getsource(vm606)
+    conds = [ln.strip() for ln in src.splitlines() if "--condition-from-file" in ln and not ln.strip().startswith("#")]
+    assert len(conds) == 2, conds                               # _binding_argv and node_binding_argv: not the repository's add
+    assert "artifacts" not in inspect.getsource(vm606._binding_argv)
+
+
 def test_a_run_with_no_candidate_arm_makes_no_registry(fake, capsys, monkeypatch):
     rc, _out, err = _up(capsys, monkeypatch, env=dict(ENV))
     assert rc == 0, err
@@ -269,6 +331,7 @@ def test_up_reads_the_registry_back_and_refuses_one_that_is_not_as_made(fake, ca
     monkeypatch.setenv("FAKE_AR_ON_CREATE", json.dumps({"format": "MAVEN"}))
     rc, _out, err = _up(capsys, monkeypatch)
     assert rc != 0 and "is not as up makes it" in err and "its format is 'MAVEN'" in err
+    assert not _repo_file(fake).exists() and "deleted and verified absent" in err          # no leak
     monkeypatch.delenv("FAKE_AR_ON_CREATE")
 
 
@@ -276,20 +339,27 @@ def test_up_reads_the_bindings_back_and_refuses_a_lost_one(fake, capsys, monkeyp
     monkeypatch.setenv("FAKE_IAM_LOST_WRITE", "roles/artifactregistry.reader")
     rc, _out, err = _up(capsys, monkeypatch)
     assert rc != 0 and "roles/artifactregistry.reader" in err and "is not held" in err
+    assert not _repo_file(fake).exists() and "deleted and verified absent" in err          # no leak
 
 
 def test_the_bindings_check_names_an_extra_one(fake, capsys, monkeypatch):
     rc, _out, err = _up(capsys, monkeypatch)
     assert rc == 0, err
-    tt = _state()["terminates_at"]
     with gcevm.call_bound(60):
-        assert vm606.registry_bindings_off(RUN, PROJECT, ZONE, tt) == []
+        assert vm606.registry_bindings_off(RUN, PROJECT, ZONE) == []
     pol = fake_vm606.policy(fake, f"repo-{NAME}")
     pol["bindings"].append({"role": "roles/artifactregistry.repoAdmin", "members": ["user:x@example.invalid"]})
     (fake / "policies" / f"repo-{NAME}.json").write_text(json.dumps(pol))
     with gcevm.call_bound(60):
-        off = vm606.registry_bindings_off(RUN, PROJECT, ZONE, tt)
+        off = vm606.registry_bindings_off(RUN, PROJECT, ZONE)
     assert any("repoAdmin" in x and "which up does not grant" in x for x in off)
+    # a binding that carries a condition is not what up grants either
+    pol["bindings"] = [b for b in pol["bindings"] if "repoAdmin" not in b["role"]]
+    pol["bindings"][0]["condition"] = {"title": "x", "expression": "true"}
+    (fake / "policies" / f"repo-{NAME}.json").write_text(json.dumps(pol))
+    with gcevm.call_bound(60):
+        off = vm606.registry_bindings_off(RUN, PROJECT, ZONE)
+    assert any("under a condition" in x for x in off)
 
 
 def test_down_deletes_the_registry_and_verifies_it_absent(fake, capsys, monkeypatch):
