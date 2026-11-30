@@ -2268,16 +2268,22 @@ class Footprint:
         return Footprint(**out)
 
     def to_json(self) -> dict:
-        return {"kind": "run_footprint", **dataclasses.asdict(self)}
+        """The fields, and the IN_USE_ADDRESSES need at both scopes it is checked at (derived: from_json verifies it)."""
+        return {"kind": "run_footprint", **dataclasses.asdict(self), "in_use_addresses_need": self.in_use_need()}
+
+    def in_use_need(self) -> dict:
+        return {"region": _in_use_need(self)[0][1], "project": _in_use_project_need(self)[0][1]}
 
     @classmethod
     def from_json(cls, d) -> "Footprint":
         if not isinstance(d, dict) or d.get("kind") != "run_footprint":
             raise ValueError("not a run footprint")
         names = {f.name for f in dataclasses.fields(cls)}
-        if set(d) - {"kind"} != names:
+        if set(d) - {"kind", "in_use_addresses_need"} != names:
             raise ValueError(f"a run footprint has exactly the fields {sorted(names)}")
         fp = cls(**{k: d[k] for k in names})
+        if "in_use_addresses_need" in d and d["in_use_addresses_need"] != fp.in_use_need():
+            raise ValueError("in_use_addresses_need is not what the fields give")
         for f in dataclasses.fields(cls):
             v = getattr(fp, f.name)
             vals = list(v.values()) if isinstance(v, dict) else [v]
@@ -2367,10 +2373,41 @@ def _all_regions_cpus_need(fp: Footprint) -> list[tuple[str, int, str]]:
     return [("CPUS_ALL_REGIONS", n, f"the run needs {n} vCPUs (every node, any family)")]
 
 
+# IN_USE_ADDRESSES counts differently at its two scopes, so the run's need is stated per scope (#1641 made the
+# check read GCE's usage at each scope; this makes the NEED per scope too). Read 2026-11-30, GCE's own numbers for
+# operations-dev-krateo-io:
+#   - `gcloud compute project-info describe`: IN_USE_ADDRESSES usage 6 of 14;
+#   - what is there: 11 GKE node VMs and 1 VM (osh-harness) with EXTERNAL EPHEMERAL IPs; 3 external forwarding rules
+#     (1 global ingress, 2 regional LBs); 1 Cloud NAT auto IP; 3 RESERVED regional static addresses.
+#     6 = 3 forwarding rules + 3 reserved: the 12 ephemeral VM IPs are NOT in the project-wide meter;
+#   - run 33 (2026-11-29): creating a regional LoadBalancer forwarding rule failed with "QUOTA_EXCEEDED - Quota
+#     'IN_USE_ADDRESSES' exceeded. Limit: 14.0 globally" while 13 leaked LB forwarding rules existed, and the node
+#     IPs in europe-west4 counted in the REGIONAL quota ("1 of 24 used", GCE reports 1).
+# So: project-wide = external forwarding rules + static (reserved or assigned) addresses; regional = in-use external
+# IPs in that region, node ephemeral IPs and an orchestrator VM's included. What decides a fit is still GCE's
+# REPORTED usage at that scope, never this reading; only the need differs. Before this, the pre-check applied an
+# arm's regional need (5 nodes + 1 LoadBalancer = 6) project-wide, so two arms needed 14 and were refused in a
+# project at 6 of 14, which GCE would let through (they need 2 there). Issue #1641:
+# https://github.com/krateo-platformops/snowplow/issues/1641
+# An orchestrator VM's own ephemeral IP: bench.gcevm.quota_check needs 1 regionally and 0 project-wide, the same way.
+BENCH_RESERVED_STATIC_ADDRESSES = 0      # the bench reserves no static address: its LB IPs are held by the rule
+
+
 def _in_use_need(fp: Footprint) -> list[tuple[str, int, str]]:
+    """REGIONAL: every external IP the run puts in the region: a node's ephemeral IP, a LoadBalancer's."""
     n = fp.node_external_ips + fp.lb_services
     return [("IN_USE_ADDRESSES", n, f"the run needs {n}: {fp.node_external_ips} node external IP(s) + "
                                     f"{fp.lb_services} LoadBalancer IP(s)")]
+
+
+def _in_use_project_need(fp: Footprint) -> list[tuple[str, int, str]]:
+    """PROJECT-WIDE: external forwarding rules (one per LoadBalancer Service) and static addresses; a node's
+    ephemeral IP is not counted there (comment above)."""
+    n = fp.lb_services + BENCH_RESERVED_STATIC_ADDRESSES
+    return [("IN_USE_ADDRESSES", n, f"the run needs {n} (project-wide: forwarding rules + static addresses; node "
+                                    f"ephemeral IPs are not counted): {fp.lb_services} LoadBalancer forwarding "
+                                    f"rule(s) + {BENCH_RESERVED_STATIC_ADDRESSES} static address(es) the bench "
+                                    f"reserves")]
 
 
 def _per_node_group(metric: str, what: str) -> Callable[[Footprint], list[tuple[str, int, str]]]:
@@ -2498,6 +2535,8 @@ class RunQuota:
     hint: str = ""
     reads: tuple[str, ...] = ()
     used: Callable[[dict[str, list[dict]], str], tuple[int, str]] | None = None
+    # the need at the PROJECT's scope when it differs from `needs` (the regional one): IN_USE_ADDRESSES
+    project_needs: Callable[[Footprint], list[tuple[str, int, str]]] | None = None
     # what holds the project-wide use, scope by scope, for a refusal at project scope to name (None: no breakdown)
     held_by: Callable[[dict[str, list[dict]], float], str] | None = None
     # the docs give the quota to some projects only: a project that does not list it has no such limit
@@ -2530,7 +2569,7 @@ RUN_QUOTAS: tuple[RunQuota, ...] = (
                           f"the run needs {min(fp.clusters, fp.lb_services)}: one per cluster with a LoadBalancer "
                           f"Service")]),
     RunQuota("INSTANCES", "region", "", lambda fp: [("INSTANCES", fp.nodes, f"the run needs {fp.nodes} (its nodes)")]),
-    RunQuota("IN_USE_ADDRESSES", "region", "", _in_use_need,
+    RunQuota("IN_USE_ADDRESSES", "region", "", _in_use_need, project_needs=_in_use_project_need,
              hint="Every VM external IP, every external forwarding rule and every unattached reserved address in "
                   "the region counts, any cluster's (gcloud compute instances list; gcloud compute "
                   "forwarding-rules list; gcloud compute addresses list)",
@@ -2618,17 +2657,23 @@ def region_fit(quotas: dict[str, dict], fp: Footprint, listed: dict[str, list[di
             else:
                 refusals.append(f"{msg}. {row.hint}" if row.hint else msg)
             if row.source == "region":
-                _project_scope(quotas["project"], row, metric, need, what, msg, listed, fits, refusals)
+                pneed, pwhat = need, what
+                if row.project_needs is not None:
+                    pneed, pwhat = next((n, w) for m, n, w in row.project_needs(fp) if m == metric)
+                _project_scope(quotas["project"], row, metric, pneed, pwhat, msg, listed, fits, refusals,
+                               region_what=what)
     return fits, refusals
 
 
 def _project_scope(project: dict, row: RunQuota, metric: str, need: float, what: str, region_msg: str,
-                   listed: dict[str, list[dict] | None], fits: list[str], refusals: list[str]) -> None:
+                   listed: dict[str, list[dict] | None], fits: list[str], refusals: list[str],
+                   region_what: str = "") -> None:
     """A regional quota GCE also enforces PROJECT-WIDE (run 33, 2026-11-29: IN_USE_ADDRESSES was 1 of 24 in
     europe-west4 and 14 of 14 in the project, the other regions' clusters holding the rest; GCE refused the
     forwarding rule 46 min in): `project-info describe` lists the metric, so the run's need is checked there too.
     The fit is GCE's reported usage and limit of that scope, the authoritative number; never the listed count and
-    never the larger of the two. The listings only say what holds it. A metric project-info does not list has no
+    never the larger of the two. The need is the row's project-wide one when it has one (`project_needs`). The
+    listings only say what holds it. A metric project-info does not list has no
     project-wide limit. The refusal names both readings, and for a row that can attribute its use, what holds it."""
     q = next((x for x in project.get("quotas") or [] if x.get("metric") == metric), None)
     if q is None:
@@ -2639,6 +2684,8 @@ def _project_scope(project: dict, row: RunQuota, metric: str, need: float, what:
         fits.append(msg)
         return
     parts = [msg, f"the regional reading is {region_msg.split('; ')[0]}"]
+    if region_what and region_what != what:
+        parts.append(f"the regional need is a different one: {region_what}")
     if row.held_by is not None and q.get("usage") is not None and all(v is not None for v in listed.values()):
         parts.append(f"held by (unique IPs): {row.held_by(listed, float(q['usage']))}")
     refusals.append("; ".join(parts) + (f". {row.hint}" if row.hint else ""))

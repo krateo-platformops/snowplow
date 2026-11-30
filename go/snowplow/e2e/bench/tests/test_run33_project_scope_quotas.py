@@ -1,4 +1,7 @@
-"""Run 33 (2026-11-29): the launcher's quota pre-check passed, and GCE refused the run's forwarding rule 46 min in:
+"""NOTE (#1641, 2026-11-30): at the project's scope the run's IN_USE_ADDRESSES need is its forwarding rules (one per
+LoadBalancer Service), not its node IPs: one arm needs 1 there, 5 + 1 in the region (tests/test_quota_scope_need.py).
+
+Run 33 (2026-11-29): the launcher's quota pre-check passed, and GCE refused the run's forwarding rule 46 min in:
 
     Quota 'IN_USE_ADDRESSES' exceeded.  Limit: 14.0 globally.
 
@@ -67,7 +70,7 @@ def test_run33_is_refused_before_anything_is_created_naming_both_readings_and_th
                for m in fits), fits
     [msg] = _in_use(refusals)
     assert msg.startswith(f"IN_USE_ADDRESSES PROJECT-WIDE in {PROJECT}: 14 of 14 used"), msg
-    assert "0 free; the run needs 6: 5 node external IP(s) + 1 LoadBalancer IP(s)" in msg
+    assert "0 free; the run needs 1 (project-wide: forwarding rules + static addresses; node ephemeral IPs are not counted)" in msg
     assert "the regional reading is IN_USE_ADDRESSES in europe-west4: 1 of 24 used" in msg
     assert "held by (unique IPs): europe-west1: 7, europe-west3: 6, europe-west4: 1 = 14 unique external IP(s) listed; GCE reports 14" in msg, msg
 
@@ -103,7 +106,7 @@ def test_the_fit_is_gces_reported_usage_not_the_listed_count():
     assert sum(len(v) for v in listed.values()) == 18
     fits, refusals = _lines(env)
     assert not _in_use(refusals), refusals
-    assert any(m.startswith(f"IN_USE_ADDRESSES PROJECT-WIDE in {PROJECT}: 7 of 14 used, 7 free; the run needs 6")
+    assert any(m.startswith(f"IN_USE_ADDRESSES PROJECT-WIDE in {PROJECT}: 7 of 14 used, 7 free; the run needs 1")
                for m in fits), fits
     assert not any("listed:" in m for m in fits if "PROJECT-WIDE" in m)       # the line carries no listed count
 
@@ -113,7 +116,7 @@ def test_reported_14_of_14_refuses_whatever_the_listings_hold():
     env = {"FAKE_REGION_INSTANCES": "[]", "FAKE_REGION_FORWARDING_RULES": "[]", "FAKE_REGION_ADDRESSES": "[]",
            **_project(IN_USE_ADDRESSES=(14.0, 14.0))}
     [msg] = _in_use(_lines(env)[1])
-    assert msg.startswith(f"IN_USE_ADDRESSES PROJECT-WIDE in {PROJECT}: 14 of 14 used, 0 free; the run needs 6"), msg
+    assert msg.startswith(f"IN_USE_ADDRESSES PROJECT-WIDE in {PROJECT}: 14 of 14 used, 0 free; the run needs 1"), msg
     assert "nothing listed = 0 unique external IP(s) listed; GCE reports 14; they differ" in msg, msg
 
 
@@ -136,10 +139,10 @@ def test_two_rules_on_one_ip_are_one_address_and_a_global_rule_is_attributed_to_
 
 def test_a_reservation_in_another_region_is_attributed_not_decided():
     env = {"FAKE_REGION_INSTANCES": "[]", "FAKE_REGION_FORWARDING_RULES": "[]",
-           "FAKE_REGION_ADDRESSES": json.dumps([address(f"r{k}", region="europe-west1") for k in range(10)]),
-           **_project(IN_USE_ADDRESSES=(14.0, 10.0))}                      # GCE reports 10: 4 free < 6
+           "FAKE_REGION_ADDRESSES": json.dumps([address(f"r{k}", region="europe-west1") for k in range(14)]),
+           **_project(IN_USE_ADDRESSES=(14.0, 14.0))}                      # GCE reports 14: 0 free < 1
     [msg] = _in_use(_lines(env)[1])
-    assert "held by (unique IPs): europe-west1: 10 = 10 unique external IP(s) listed; GCE reports 10" in msg
+    assert "held by (unique IPs): europe-west1: 14 = 14 unique external IP(s) listed; GCE reports 14" in msg
     env.update(_project(IN_USE_ADDRESSES=(14.0, 0.0)))
     assert not _in_use(_lines(env)[1])                                       # GCE reports none: fits, listings aside
 
@@ -147,19 +150,19 @@ def test_a_reservation_in_another_region_is_attributed_not_decided():
 # ─── room: it passes ───────────────────────────────────────────────────────
 
 def test_global_with_room_passes_and_says_so():
-    env = {**_run33_region(), **_project(IN_USE_ADDRESSES=(24.0, 14.0))}      # 10 free >= 6
+    env = {**_run33_region(), **_project(IN_USE_ADDRESSES=(24.0, 14.0))}      # 10 free >= 1
     fits, refusals = _lines(env)
     assert not _in_use(refusals), refusals
-    assert any(m.startswith(f"IN_USE_ADDRESSES PROJECT-WIDE in {PROJECT}: 14 of 24 used") and "10 free; the run needs 6"
+    assert any(m.startswith(f"IN_USE_ADDRESSES PROJECT-WIDE in {PROJECT}: 14 of 24 used") and "10 free; the run needs 1"
                in m for m in fits), fits
 
 
 def test_the_exact_boundary():
     """free == need fits, one less does not."""
     base = _run33_region()
-    _, refusals = _lines({**base, **_project(IN_USE_ADDRESSES=(20.0, 14.0))})        # 6 free
+    _, refusals = _lines({**base, **_project(IN_USE_ADDRESSES=(15.0, 14.0))})        # 1 free
     assert not _in_use(refusals)
-    _, refusals = _lines({**base, **_project(IN_USE_ADDRESSES=(19.0, 14.0))})        # 5 free
+    _, refusals = _lines({**base, **_project(IN_USE_ADDRESSES=(14.0, 14.0))})        # 0 free
     assert _in_use(refusals)
 
 
@@ -180,7 +183,7 @@ def test_every_regional_row_the_project_lists_too_is_checked_at_both_scopes():
         q["metric"] for q in fake_region.project_quotas({})["quotas"]}
     assert {"IN_USE_ADDRESSES", "STATIC_ADDRESSES", "INSTANCE_TEMPLATES", "NETWORK_ENDPOINT_GROUPS"} <= both
     for metric in sorted(both):
-        need = next(n for row in gke.RUN_QUOTAS for m, n, _ in row.needs(fp) if m == metric)
+        need = next(n for row in gke.RUN_QUOTAS for m, n, _ in (row.project_needs or row.needs)(fp) if m == metric)
         if need == 0:
             continue
         # the project has `need - 1` free, the region plenty: refused at the project's scope, and only there
@@ -241,14 +244,10 @@ def test_a_vms_in_use_address_is_checked_project_wide_too(monkeypatch):
     monkeypatch.setattr(gcevm, "gcloud", fake_gcloud)
     fits, refusals = gcevm.quota_check(PROJECT, "europe-west4-a", (("IN_USE_ADDRESSES", 1, "its ephemeral external IP", ""),))
     assert any(m.startswith("IN_USE_ADDRESSES in europe-west4: 1 of 24") for m in fits), fits
-    [msg] = refusals
-    assert msg.startswith(f"IN_USE_ADDRESSES PROJECT-WIDE in {PROJECT}: 14 of 14 used") and "0 free" in msg
-    assert "the regional reading is IN_USE_ADDRESSES in europe-west4: 1 of 24 used" in msg
-    assert "held by (unique IPs): europe-west1: 7, europe-west3: 6, europe-west4: 1 = 14 unique external IP(s) listed; GCE reports 14" in msg
-    # with room, the VM starts
-    answers["project-info"] = fake_region.project_quotas({**env, **_project(IN_USE_ADDRESSES=(24.0, 14.0))})
-    _, refusals = gcevm.quota_check(PROJECT, "europe-west4-a", (("IN_USE_ADDRESSES", 1, "its ephemeral external IP", ""),))
-    assert not refusals
+    # its ephemeral IP is not in the project-wide meter (#1641): 14 of 14 there does not refuse it (test_quota_scope_need.py)
+    assert not refusals, refusals
+    assert any(m.startswith(f"IN_USE_ADDRESSES PROJECT-WIDE in {PROJECT}: 14 of 14 used") and "the VM needs 0" in m
+               for m in fits), fits
 
 
 # ─── MUTANTS: each arm above must fail when the code is broken as run 33 was ──
@@ -320,8 +319,8 @@ def test_mutant_without_the_holders_or_the_regional_reading_is_caught(monkeypatc
 
 
 def test_mutant_strict_boundary_refuses_an_exact_fit(monkeypatch):
-    """`free > need` for `free >= need`: test_the_exact_boundary's 6 free for a need of 6 would be refused."""
+    """`free > need` for `free >= need`: test_the_exact_boundary's 6 free for a need of 1 would be refused."""
     real = gke.quota_fit
     monkeypatch.setattr(gke, "quota_fit", lambda q, m, need, *a, **k: real(q, m, need + 0.5, *a, **k))
-    _, refusals = _lines({**_run33_region(), **_project(IN_USE_ADDRESSES=(20.0, 14.0))})   # exactly 6 free
+    _, refusals = _lines({**_run33_region(), **_project(IN_USE_ADDRESSES=(15.0, 14.0))})   # exactly 1 free
     assert _in_use(refusals)
