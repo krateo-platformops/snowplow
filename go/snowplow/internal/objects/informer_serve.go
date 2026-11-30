@@ -45,7 +45,10 @@ package objects
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"strconv"
 	"sync"
@@ -53,10 +56,12 @@ import (
 	"time"
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
+	"github.com/krateo-platformops/plumbing/http/response"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/rbac"
 	resolveapi "github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	"github.com/krateo-platformops/snowplow/internal/workclass"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -314,6 +319,17 @@ func filterGetByRBAC(ctx context.Context, gvr schema.GroupVersionResource, obj *
 // same call decides an object already in hand (filterGetByRBAC) and one not yet
 // fetched (getFromAPIServer's authorize-before-dial step, #1483).
 func authorizeGetOf(ctx context.Context, gvr schema.GroupVersionResource, namespace, name string) bool {
+	allowed, decided := evaluateGetOf(ctx, gvr, namespace, name)
+	return allowed && decided
+}
+
+// evaluateGetOf is authorizeGetOf's evaluation with its two outcomes kept
+// apart: decided is false when no verdict was reached (no identity on ctx, or
+// an evaluator error), true when the evaluator answered, allowed or not. A
+// caller that falls through on "not allowed" reads only the conjunction
+// (authorizeGetOf); a caller that must tell a deny from "not decided" (the
+// absence answer, #1668) reads both.
+func evaluateGetOf(ctx context.Context, gvr schema.GroupVersionResource, namespace, name string) (allowed, decided bool) {
 	log := xcontext.Logger(ctx)
 
 	user, err := xcontext.UserInfo(ctx)
@@ -330,7 +346,7 @@ func authorizeGetOf(ctx context.Context, gvr schema.GroupVersionResource, namesp
 			slog.Any("err", err),
 			slog.String("action", "fallthrough_to_apiserver"),
 		)
-		return false
+		return false, false
 	}
 
 	// #1046 — the check is about obj itself: rbac.ObjectCheck over the
@@ -344,7 +360,7 @@ func authorizeGetOf(ctx context.Context, gvr schema.GroupVersionResource, namesp
 	// Ship L1 (0.30.252): per-item caller discards matchedBindingUID — skip
 	// the CRB/RB stable-sort.
 	opts.SkipBindingUID = true
-	allowed, _, err := rbac.EvaluateRBAC(ctx, opts)
+	allowed, _, err = rbac.EvaluateRBAC(ctx, opts)
 	if err != nil {
 		// FAIL-CLOSED: an evaluator hiccup never permits a serve.
 		log.Log(ctx, resolveapi.FailureLevelOf(ctx, slog.LevelWarn, "objects.rbac.evaluate\x00"+gvr.String()+"\x00"+namespace+"/"+name, err),
@@ -356,7 +372,7 @@ func authorizeGetOf(ctx context.Context, gvr schema.GroupVersionResource, namesp
 			slog.Any("err", err),
 			slog.String("action", "fallthrough_to_apiserver"),
 		)
-		return false
+		return false, false
 	}
 
 	log.Debug("objects.Get.rbac_get_filter",
@@ -366,5 +382,94 @@ func authorizeGetOf(ctx context.Context, gvr schema.GroupVersionResource, namesp
 		slog.String("name", name),
 		slog.Bool("allowed", allowed),
 	)
-	return allowed
+	return allowed, true
+}
+
+// Informer-answered absences (#1668), by outcome. A closed set; the counter
+// carries no identity, no GVR, no name.
+const (
+	absenceNotFound  = "not_found"
+	absenceForbidden = "forbidden"
+)
+
+// InformerAbsenceOutcomes is the closed outcome set of the counter.
+var InformerAbsenceOutcomes = []string{absenceNotFound, absenceForbidden}
+
+var objectsInformerAbsence = map[string]*atomic.Uint64{
+	absenceNotFound:  new(atomic.Uint64),
+	absenceForbidden: new(atomic.Uint64),
+}
+
+// InformerAbsenceSnapshot returns the count of GETs answered from a synced
+// informer's absence, by outcome.
+func InformerAbsenceSnapshot() map[string]uint64 {
+	out := make(map[string]uint64, len(objectsInformerAbsence))
+	for k, v := range objectsInformerAbsence {
+		out[k] = v.Load()
+	}
+	return out
+}
+
+// answerAbsence answers a GET of an object a SERVABLE informer does not hold,
+// without the apiserver round trip the miss used to pay (#1668). It is the
+// apiserver's own order: authorize, then look up.
+//
+//   - the ctx identity may `get` (gvr, namespace, name): 404, as the apiserver
+//     answers an absent object. The informer is synced, so absence is exact;
+//     an object created later reaches the indexer and is served from it.
+//   - denied: the 403 the apiserver answers a caller with no `get` grant, whose
+//     body does not depend on whether the object exists. A caller without
+//     access therefore never learns whether it does (no existence oracle).
+//
+// The verdict is the in-process evaluator's (resourceNames honoured). ok is
+// false, and the read falls through to the apiserver as before, whenever the
+// verdict is not trustworthy: no identity or an evaluator error, a namespaced
+// GVR read with no namespace (never authorized cluster-wide here), or a deny
+// while no RBAC snapshot is published (#677's RC1 guard). Generic over every
+// GVR; the caller has already established that the GVR is servable.
+func answerAbsence(ctx context.Context, gvr schema.GroupVersionResource, namespace, name string) (res Result, ok bool) {
+	if namespace == "" {
+		if namespaced, err := preDialScopeFn(gvr); err != nil || namespaced {
+			return res, false
+		}
+	}
+	allowed, decided := evaluateGetOf(ctx, gvr, namespace, name)
+	if !decided {
+		return res, false
+	}
+	res.GVR = gvr
+	if allowed {
+		objectsInformerAbsence[absenceNotFound].Add(1)
+		res.Err = response.New(http.StatusNotFound, apierrors.NewNotFound(gvr.GroupResource(), name))
+		return res, true
+	}
+	if rbacSnapshotUnpublished() {
+		return Result{}, false
+	}
+	user, err := xcontext.UserInfo(ctx)
+	if err != nil {
+		return Result{}, false
+	}
+	objectsInformerAbsence[absenceForbidden].Add(1)
+	res.Err = response.New(http.StatusForbidden, apierrors.NewForbidden(gvr.GroupResource(), name, errors.New(apiserverDenyMessage(user.Username, gvr, namespace))))
+	res.PerIdentityDenied = true
+	return res, true
+}
+
+// apiserverDenyMessage is the reason the apiserver's RBAC authorizer gives a
+// denied `get`: the text after `<resource> "<name>" is forbidden: `.
+func apiserverDenyMessage(username string, gvr schema.GroupVersionResource, namespace string) string {
+	msg := fmt.Sprintf("User %q cannot get resource %q in API group %q", username, gvr.Resource, gvr.Group)
+	if namespace == "" {
+		return msg + " at the cluster scope"
+	}
+	return msg + fmt.Sprintf(" in the namespace %q", namespace)
+}
+
+// RecordInformerAbsenceForTest moves the counter the way an answered absence
+// does, for the OTLP wiring test in internal/metrics. TEST-ONLY.
+func RecordInformerAbsenceForTest(outcome string) {
+	if c, ok := objectsInformerAbsence[outcome]; ok {
+		c.Add(1)
+	}
 }

@@ -238,9 +238,26 @@ Both `ServeHTTP` methods follow the same skeleton:
   endpoint/token. RBAC is enforced inline by the apiserver.
 - **cache-on**: served from the in-process informer cache *iff* the GVR is
   servable (registered + `HasSynced`) **and** the requester passes
-  `filterGetByRBAC` (`objects/informer_serve.go`). A miss, a not-yet-synced
-  informer, or an RBAC-denied GET all fall through to `getFromAPIServer` under
-  the user's token, which returns the authoritative 403/404.
+  `filterGetByRBAC` (`objects/informer_serve.go`). A not-yet-synced informer
+  or an RBAC-denied GET of an object the informer holds falls through to
+  `getFromAPIServer` under the user's token, which returns the authoritative
+  403/404.
+- **cache-on, a miss on a servable GVR (#1668)**: the informer answers the
+  absence itself, in the apiserver's own order, authorize then look up
+  (`answerAbsence`). The in-process evaluator decides `get` on that exact
+  group/resource/namespace/name (`resourceNames` honoured): allowed gives the
+  404 the apiserver gives an absent object, denied gives the 403 it gives a
+  caller with no grant (`User "<u>" cannot get resource ... in the namespace
+  "<ns>"`, the same body whether or not the object exists, so a caller without
+  access learns nothing about existence). Neither pays a client-config lookup
+  or an apiserver round trip. The read still falls through to the apiserver
+  when no verdict is trustworthy: no identity or an evaluator error, a
+  namespaced GVR referenced with no namespace, a deny with no published RBAC
+  snapshot, or a GVR that is not yet servable. An object created later reaches
+  the indexer and is served at once. `snowplow_objects_informer_absence_total
+  {outcome=not_found|forbidden}` counts the answers (no identity, GVR or name).
+  The RESTAction GET-stage dispatch (`restactions/api/informer_dispatch.go`)
+  has its own miss site and is not changed by this.
 
 When `ctx` carries an L1 key (`cache.WithL1KeyContext`), a successful Get
 records a dependency edge `(GVR, ns, name)` so a later DELETE/ADD/UPDATE of

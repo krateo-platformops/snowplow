@@ -366,7 +366,10 @@ SkipBindingUID=true)` and consuming only `allowed`:
 - **`cluster_list.go`** — the cluster-scoped list gate; a not-yet-published snapshot degrades to
   deny.
 - **`objects/informer_serve.go`** — `filterGetByRBAC`: no identity, an `EvaluateRBAC` error, or
-  a deny all fail closed.
+  a deny all fail closed. `answerAbsence` (#1668) reads the same evaluation (`evaluateGetOf`) for
+  an object the informer does not hold: allowed answers 404 and denied answers the apiserver's 403,
+  both without a dial; an undecided verdict (no identity, evaluator error, deny with no published
+  snapshot, a namespaced GVR with no namespace) falls through.
 - **`dispatchers/helpers.go`** — `checkDispatchRBAC`: the per-request dispatch gate.
 
 Because every per-item site discards `matchedBindingUID`, they pass `SkipBindingUID: true` to
