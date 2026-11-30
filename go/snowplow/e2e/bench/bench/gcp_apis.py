@@ -200,7 +200,7 @@ def _gcloud_read(argv: list[str]) -> tuple[int, str, str]:
     property false (a list whose request failed exits non-zero, not 0 with an empty answer)."""
     try:
         p = subprocess.run(argv, capture_output=True, text=True, timeout=SERVICES_LIST_BOUND_S,
-                           env=dict(os.environ, **gke.COMPUTE_LIST_ENV))
+                           env=gke.gcloud_env(argv, dict(os.environ, **gke.COMPUTE_LIST_ENV)))
     except subprocess.TimeoutExpired:
         return 124, "", f"no answer within its {SERVICES_LIST_BOUND_S:g} s bound"
     except OSError as e:

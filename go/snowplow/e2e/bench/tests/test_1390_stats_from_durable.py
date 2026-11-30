@@ -21,6 +21,8 @@ from tests.test_run24_aa_replica_nodes_goenv import (DIG_N1, DIG_N2, NAMES, ROOM
                                                     steady_of)  # noqa: F401
 
 
+PROJECT = "operations-dev-krateo-io"   # #1674: a calls' billing project, explicit beside a fake bucket
+
 def _launch_id(tmp: Path) -> str:
     return json.loads((tmp / "pair" / "replica-N2-N2B.json").read_text())["in_run"]["launch"]
 
@@ -91,7 +93,7 @@ def test_a_vm_lost_after_the_arms_loses_no_verdict(pairbed, steady_of, tmp_path)
 def test_vm606_fetch_evidence_re_judges_from_the_bucket(monkeypatch, capsys, tmp_path):
     seen = {}
 
-    def fake_rejudge(bucket, launch, dest, say=print):
+    def fake_rejudge(bucket, launch, dest, say=print, project=None):
         seen.update(bucket=bucket, launch=launch, dest=dest)
         return 0
     monkeypatch.setattr(durable, "rejudge", fake_rejudge)
@@ -106,6 +108,6 @@ def test_a_re_judge_without_the_launchs_record_judges_nothing(tmp_path, monkeypa
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("FAKE", str(tmp_path / "fake"))
     lines = []
-    assert durable.rejudge(BUCKET, "pair-never", str(tmp_path / "d"), say=lines.append) == 2
+    assert durable.rejudge(BUCKET, "pair-never", str(tmp_path / "d"), say=lines.append, project=PROJECT) == 2
     assert any("no verified copy of plan" in ln for ln in lines)
     assert not (tmp_path / "d" / "pair").exists()

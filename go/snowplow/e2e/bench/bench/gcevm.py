@@ -381,6 +381,26 @@ def disk(name: str, project: str, zone: str) -> dict | None:
                f"projects/{project}/zones/{zone}/disks/{name}", f"disk {name}")
 
 
+# #1674: every gcloud call is billed to the project it names (bench.gke.gcloud_env sets CLOUDSDK_BILLING_QUOTA_PROJECT), so a
+# refusal of THAT billing is a quota-project fact, said as one: the account lacks serviceusage.services.use on the project, or
+# the project's own per-minute quota is spent. (Before #1674 the calls were billed to gcloud's shared SDK client project, and a
+# 429 there, run 34 at 13:38:45Z, looked like the project's own.)
+_QUOTA_PROJECT_DENIED = ("USER_PROJECT_DENIED", "serviceusage.services.use", "Caller does not have required permission to use project")
+_QUOTA_EXHAUSTED = ("RESOURCE_EXHAUSTED", "Quota exceeded", "rateLimitExceeded")
+
+
+def quota_project_hint(err: str | None, project: str) -> str:
+    """"; <why>" when a failed call's own words show its billing project, `project`, is the cause; else ""."""
+    text = err or ""
+    if any(m in text for m in _QUOTA_PROJECT_DENIED):
+        return (f"; the quota project {project} refused the call: this account lacks serviceusage.services.use on it (every "
+                f"gcloud call is billed to the project it names, #1674)")
+    if any(m in text for m in _QUOTA_EXHAUSTED) or " 429" in text:
+        return (f"; HTTP 429 / quota exhausted: the call is billed to {project} itself (#1674), so this is {project}'s own "
+                f"per-minute quota, not gcloud's shared SDK client project")
+    return ""
+
+
 def project_doc(project: str) -> dict:
     """The project (`projects describe`): it exists, is ACTIVE and is the one asked. A parent every
     absent verdict in it needs (#1307 round-3 S5); an unknown project refuses here, before anything."""
@@ -391,7 +411,7 @@ def project_doc(project: str) -> dict:
         got = None
     if not isinstance(got, dict) or got.get("projectId") != project or not str(got.get("projectNumber", "")).isdigit():
         raise Refused(f"project {project} could not be read (rc={rc}; {gcloud_cause(err)}): unknown, or not "
-                      f"visible to this account; nothing in it is read as absent")
+                      f"visible to this account; nothing in it is read as absent{quota_project_hint(err, project)}")
     if got.get("lifecycleState") != "ACTIVE":
         raise Refused(f"project {project} is {got.get('lifecycleState')}, not ACTIVE: refusing")
     return got
@@ -836,7 +856,8 @@ def stream(argv: list[str], *, what: str, nbytes: int, bound_s: float, stall_s: 
         dst_fh = open(dst, "wb") if dst else None
         try:
             p = subprocess.Popen(full, stdin=subprocess.PIPE if src else subprocess.DEVNULL,
-                                 stdout=subprocess.PIPE if dst else outf, stderr=errf, start_new_session=True)
+                                 stdout=subprocess.PIPE if dst else outf, stderr=errf, start_new_session=True,
+                                 env=gke.gcloud_env(full, None))
             t0 = last = time.monotonic()
             moved = 0
             sel = selectors.DefaultSelector()

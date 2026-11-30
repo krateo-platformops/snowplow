@@ -26,6 +26,8 @@ def gcs(argv):
     if argv[:2] not in (["storage", "cp"], ["storage", "objects"]):
         return
     root = _os.environ.get("FAKE_GCS") or _os.path.join(_os.environ["FAKE"], "gcs")
+    # #1674: `--project P` (the call's billing project) is a flag with a value, as real gcloud reads it: P is not a positional
+    argv = [x for i, x in enumerate(argv) if not (x == "--project" or (i and argv[i - 1] == "--project"))]
     flags = [x for x in argv if x.startswith("-")]
     pos = [x for x in argv[2:] if not x.startswith("-")]
     def obj_path(url):

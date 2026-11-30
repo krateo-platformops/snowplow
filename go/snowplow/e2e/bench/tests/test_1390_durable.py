@@ -13,6 +13,8 @@ import pytest
 from bench import durable
 from tests import fake_gcs
 
+PROJECT = "operations-dev-krateo-io"   # #1674: a calls' billing project, explicit beside a fake bucket
+
 B = "snowplow-bench-evidence-test"
 L = "pair-a-b-20261113T000000Z-1"
 
@@ -52,7 +54,7 @@ def _objects(tmp):
 
 def test_an_arm_goes_up_verified_and_comes_back_identical(gcs):
     tmp, arm = gcs
-    ok, msg = durable.upload(B, L, str(arm))
+    ok, msg = durable.upload(B, L, str(arm), project=PROJECT)
     assert ok, msg
     pfx = f"runs/{L}/{arm.name}"
     assert f"durable copy verified: gs://{B}/{pfx}/ (4 files" in msg
@@ -67,7 +69,7 @@ def test_an_arm_goes_up_verified_and_comes_back_identical(gcs):
     assert all(c["pcu"] == "False" for c in calls if c["argv"][:2] == ["storage", "cp"])   # every object has an MD5
     lst = calls[i_list]["argv"]
     assert "--raw" in lst and "--exhaustive" in lst
-    ok, msg = durable.download(B, L, arm.name, str(tmp / "dl"))
+    ok, msg = durable.download(B, L, arm.name, str(tmp / "dl"), project=PROJECT)
     assert ok, msg
     for p in arm.rglob("*"):
         if p.is_file():
@@ -84,7 +86,7 @@ def test_a_copy_not_verified_fails_and_writes_no_manifest(gcs, monkeypatch, env,
     tmp, arm = gcs
     for k, v in env.items():
         monkeypatch.setenv(k, v)
-    ok, msg = durable.upload(B, L, str(arm))
+    ok, msg = durable.upload(B, L, str(arm), project=PROJECT)
     assert not ok and says in msg, msg
     assert not [o for o in _objects(tmp) if o.endswith(".durable-manifest.json")]
 
@@ -94,37 +96,37 @@ def test_an_object_the_manifest_does_not_name_fails_the_copy(gcs):
     stray = tmp / "fake" / "gcs" / B / "runs" / L / arm.name / "planted.txt"
     stray.parent.mkdir(parents=True)
     stray.write_text("not the run's")
-    ok, msg = durable.upload(B, L, str(arm))
+    ok, msg = durable.upload(B, L, str(arm), project=PROJECT)
     assert not ok and f"runs/{L}/{arm.name}/planted.txt: in the bucket, not in the manifest" in msg, msg
 
 
 def test_a_download_is_verified_against_the_manifest(gcs, monkeypatch):
     tmp, arm = gcs
-    assert durable.upload(B, L, str(arm))[0]
+    assert durable.upload(B, L, str(arm), project=PROJECT)[0]
     monkeypatch.setenv("FAKE_GCS_CORRUPT", "k6.json.gz")
-    ok, msg = durable.download(B, L, arm.name, str(tmp / "dl1"))
+    ok, msg = durable.download(B, L, arm.name, str(tmp / "dl1"), project=PROJECT)
     assert not ok and "k6/k6.json.gz: sha256" in msg, msg
     monkeypatch.delenv("FAKE_GCS_CORRUPT")
-    ok, msg = durable.download(B, L, arm.name, str(tmp / "dl1"))
+    ok, msg = durable.download(B, L, arm.name, str(tmp / "dl1"), project=PROJECT)
     assert not ok and "already exists" in msg                       # never over an earlier copy
-    ok, msg = durable.download(B, L, "snowplow-bench-never-uploaded", str(tmp / "dl2"))
+    ok, msg = durable.download(B, L, "snowplow-bench-never-uploaded", str(tmp / "dl2"), project=PROJECT)
     assert not ok and "no verified copy of snowplow-bench-never-uploaded" in msg
 
 
 def test_a_copy_whose_manifest_never_landed_is_not_a_copy(gcs, monkeypatch):
     tmp, arm = gcs
     monkeypatch.setenv("FAKE_GCS_LOSE", ".durable-manifest.json")
-    ok, msg = durable.upload(B, L, str(arm))
+    ok, msg = durable.upload(B, L, str(arm), project=PROJECT)
     assert not ok and "manifest" in msg
     monkeypatch.delenv("FAKE_GCS_LOSE")
-    ok, msg = durable.download(B, L, arm.name, str(tmp / "dl"))
+    ok, msg = durable.download(B, L, arm.name, str(tmp / "dl"), project=PROJECT)
     assert not ok and "no verified copy" in msg
 
 
 def test_a_symlink_is_refused_before_anything_is_copied(gcs):
     tmp, arm = gcs
     (arm / "link").symlink_to("/etc/hosts")
-    ok, msg = durable.upload(B, L, str(arm))
+    ok, msg = durable.upload(B, L, str(arm), project=PROJECT)
     assert not ok and "link" in msg and "not a regular file" in msg
     assert _objects(tmp) == []
 

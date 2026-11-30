@@ -883,7 +883,7 @@ def cmd_fetch_evidence(a) -> int:
     """#1390: a launch's evidence from the bucket, verified, and its statistics re-run from it offline (the
     launcher's own statistics stage, bench.durable.rejudge): what a lost VM leaves is enough for its verdicts."""
     dest = a.dest or str(evidence.runs_root() / "606" / f"durable-{a.launch}")
-    return durable.rejudge(durable.bucket_name(a.project), a.launch, dest, say=_say)
+    return durable.rejudge(durable.bucket_name(a.project), a.launch, dest, say=_say, project=a.project)
 
 
 def cmd_bucket(a) -> int:

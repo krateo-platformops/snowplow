@@ -57,7 +57,7 @@ UPLOAD_ENV = {"CLOUDSDK_STORAGE_PARALLEL_COMPOSITE_UPLOAD_ENABLED": "False"}
 
 def bucket_name(project: str) -> str:
     """One bucket per project, its name the project's (bucket names are global)."""
-    return f"snowplow-bench-evidence-{project}"
+    return f"{gke.EVIDENCE_BUCKET_PREFIX}{project}"
 
 
 def prefix(launch: str, name: str, sub: str = "") -> str:
@@ -101,17 +101,26 @@ def manifest(src: str, *, launch: str, bucket: str, sub: str = "") -> dict:
             "prefix": prefix(launch, root.name, sub), "files": files}
 
 
-def _gcloud(argv: list[str], *, env: dict | None = None, timeout: float = 3600) -> tuple[int, str, str]:
+def _gcloud(argv: list[str], *, project: str | None = None, env: dict | None = None,
+            timeout: float = 3600) -> tuple[int, str, str]:
+    """One gcloud call, billed to the project it names (#1674): the evidence bucket's own name names it; a bucket of another
+    name needs `project` (the caller's, explicit), which goes on the call as --project. A call that names none raises
+    (bench.gke.NoQuotaProject): it would bill gcloud's shared SDK client project."""
+    if project and gke.quota_project_of(argv) != project:
+        # right after the command (`gcloud storage cp --project P <src> <dst>`): the object URL stays the argv's last word
+        cmd = next((c for c in (("storage", "objects", "list"), ("storage", "cp")) if tuple(argv[1:1 + len(c)]) == c), ())
+        at = 1 + len(cmd) if cmd else len(argv)
+        argv = [*argv[:at], "--project", project, *argv[at:]]
     err: list[str] = []
     rc, out = gke.execute(argv, dry_run=False, log=lambda _m: None, stderr_out=err,
                           env=dict(os.environ, **env) if env else None, timeout=timeout)
     return rc, out, err[-1] if err else ""
 
 
-def listed(bucket: str, pfx: str) -> dict[str, dict]:
+def listed(bucket: str, pfx: str, *, project: str | None = None) -> dict[str, dict]:
     """{object name: object} under gs://bucket/pfx/, one exhaustive raw listing; raises when it did not answer."""
     rc, out, err = _gcloud(["gcloud", "storage", "objects", "list", f"gs://{bucket}/{pfx}/**", "--raw", "--exhaustive",
-                            "--format", "json"])
+                            "--format", "json"], project=project)
     try:
         got = json.loads(out) if rc == 0 else None
     except ValueError:
@@ -121,12 +130,12 @@ def listed(bucket: str, pfx: str) -> dict[str, dict]:
     return {str(o.get("name")): o for o in got if isinstance(o, dict)}
 
 
-def launch_ids(bucket: str, launch_dir: str) -> list[str]:
+def launch_ids(bucket: str, launch_dir: str, *, project: str | None = None) -> list[str]:
     """The launch ids the bucket holds for a launch directory (the launcher's PAIR_RUN_ID / LAUNCH_ID is
     <launch dir>-<UTC time>-<pid>), one listing of runs/<launch dir>-*; none when it holds no object there, raises
     when the listing did not answer."""
     rc, out, err = _gcloud(["gcloud", "storage", "objects", "list", f"gs://{bucket}/runs/{launch_dir}-**", "--raw",
-                            "--exhaustive", "--format", "json"])
+                            "--exhaustive", "--format", "json"], project=project)
     if rc != 0 and "matched no objects" in err:
         return []
     try:
@@ -142,12 +151,12 @@ def launch_ids(bucket: str, launch_dir: str) -> list[str]:
                    and shape.fullmatch(str(o["name"]).split("/")[1])})
 
 
-def held(bucket: str, launch: str, name: str, sub: str = "") -> bool:
+def held(bucket: str, launch: str, name: str, sub: str = "", *, project: str | None = None) -> bool:
     """Does the bucket hold a durable copy of this directory (its manifest object, written last)? False when it
     does not; raises when the listing did not answer (an unreadable bucket is not an absent copy)."""
     obj = prefix(launch, name, sub) + MANIFEST_SUFFIX
     rc, out, err = _gcloud(["gcloud", "storage", "objects", "list", f"gs://{bucket}/{obj}", "--raw", "--exhaustive",
-                            "--format", "json"])
+                            "--format", "json"], project=project)
     if rc != 0 and "matched no objects" in err:
         return False
     try:
@@ -180,7 +189,7 @@ def compare(objects: dict[str, dict], m: dict, *, with_manifest: bool) -> list[s
     return off
 
 
-def upload(bucket: str, launch: str, src: str, sub: str = "") -> tuple[bool, str]:
+def upload(bucket: str, launch: str, src: str, sub: str = "", *, project: str | None = None) -> tuple[bool, str]:
     """(verified, the line saying so or why not): the module doc's UPLOAD."""
     src = os.path.abspath(src)
     name = os.path.basename(src)
@@ -190,11 +199,11 @@ def upload(bucket: str, launch: str, src: str, sub: str = "") -> tuple[bool, str
     except (OSError, RuntimeError) as e:
         return False, f"the manifest of {src} could not be built ({e})"
     rc, _out, err = _gcloud(["gcloud", "storage", "cp", "--recursive", "--no-clobber", src, f"gs://{bucket}/runs/{launch}/{sub + '/' if sub else ''}"],
-                            env=UPLOAD_ENV)
+                            project=project, env=UPLOAD_ENV)
     if rc != 0:
         return False, f"copying {src} to gs://{bucket}/{pfx}/ failed (rc={rc}; {gke.error_summary(err)})"
     try:
-        off = compare(listed(bucket, pfx), m, with_manifest=False)
+        off = compare(listed(bucket, pfx, project=project), m, with_manifest=False)
     except RuntimeError as e:
         return False, str(e)
     if off:
@@ -205,11 +214,11 @@ def upload(bucket: str, launch: str, src: str, sub: str = "") -> tuple[bool, str
         mp.write_text(json.dumps(m, indent=1, sort_keys=True) + "\n")
         _sha, md5, size = _digests(mp)
         rc, _out, err = _gcloud(["gcloud", "storage", "cp", "--no-clobber", str(mp), f"gs://{bucket}/{pfx}{MANIFEST_SUFFIX}"],
-                                env=UPLOAD_ENV)
+                                project=project, env=UPLOAD_ENV)
     if rc != 0:
         return False, f"the manifest of {name} could not be written to the bucket (rc={rc}; {gke.error_summary(err)})"
     try:
-        objects = listed(bucket, f"runs/{launch}")
+        objects = listed(bucket, f"runs/{launch}", project=project)
     except RuntimeError as e:
         return False, str(e)
     mo = objects.get(pfx + MANIFEST_SUFFIX)
@@ -224,7 +233,7 @@ def upload(bucket: str, launch: str, src: str, sub: str = "") -> tuple[bool, str
                   f"listed back with its size and MD5; manifest {pfx}{MANIFEST_SUFFIX})")
 
 
-def download(bucket: str, launch: str, name: str, dest: str, sub: str = "") -> tuple[bool, str]:
+def download(bucket: str, launch: str, name: str, dest: str, sub: str = "", *, project: str | None = None) -> tuple[bool, str]:
     """(verified, the line or why not): the module doc's DOWNLOAD, into dest/name (which must not exist)."""
     pfx = prefix(launch, name, sub)
     out = Path(dest, name)
@@ -232,7 +241,7 @@ def download(bucket: str, launch: str, name: str, dest: str, sub: str = "") -> t
         return False, f"{out} already exists: a download never lands on an earlier copy"
     Path(dest).mkdir(parents=True, exist_ok=True)
     mpath = Path(dest, name + MANIFEST_SUFFIX)
-    rc, _o, err = _gcloud(["gcloud", "storage", "cp", f"gs://{bucket}/{pfx}{MANIFEST_SUFFIX}", str(mpath)])
+    rc, _o, err = _gcloud(["gcloud", "storage", "cp", f"gs://{bucket}/{pfx}{MANIFEST_SUFFIX}", str(mpath)], project=project)
     if rc != 0:
         return False, (f"gs://{bucket}/{pfx}{MANIFEST_SUFFIX} could not be read (rc={rc}; {gke.error_summary(err)}): "
                        f"no verified copy of {name}")
@@ -242,7 +251,7 @@ def download(bucket: str, launch: str, name: str, dest: str, sub: str = "") -> t
         assert m.get("prefix") == pfx and isinstance(files, dict) and files
     except (OSError, ValueError, KeyError, AssertionError):
         return False, f"the manifest of {name} in the bucket is not a manifest of {pfx}"
-    rc, _o, err = _gcloud(["gcloud", "storage", "cp", "--recursive", f"gs://{bucket}/{pfx}", str(dest) + "/"])
+    rc, _o, err = _gcloud(["gcloud", "storage", "cp", "--recursive", f"gs://{bucket}/{pfx}", str(dest) + "/"], project=project)
     if rc != 0:
         return False, f"downloading gs://{bucket}/{pfx}/ failed (rc={rc}; {gke.error_summary(err)})"
     off = []
@@ -268,17 +277,17 @@ PLAN = "plan"
 BENCH_DIR = Path(__file__).resolve().parent.parent
 
 
-def rejudge(bucket: str, launch: str, dest: str, *, say=print) -> int:
+def rejudge(bucket: str, launch: str, dest: str, *, say=print, project: str | None = None) -> int:
     """#1390 item 2: a launch's statistics, offline, from its durable copy alone: its record (plan/pair.json) and
     every run directory downloaded and verified into `dest`, then run606_stats.sh, the very statistics stage the
     launcher runs, into dest/pair. Returns the statistics' exit (the verdicts ranked), 2 when the record itself
     cannot be read. A run whose copy does not verify has no statistics (its pairs INVALID, saying so)."""
-    ok, msg = download(bucket, launch, PLAN, dest)
+    ok, msg = download(bucket, launch, PLAN, dest, project=project)
     say(msg)
     if not ok:
         return 2
     if Path(dest, PLAN, "single.json").is_file() and not Path(dest, PLAN, "pair.json").exists():
-        return rejudge_single(bucket, launch, dest, say=say)
+        return rejudge_single(bucket, launch, dest, say=say, project=project)
     try:
         pj = json.loads(Path(dest, PLAN, "pair.json").read_text())
         runs, pairs = pj["runs"], pj["pairs"]
@@ -294,7 +303,7 @@ def rejudge(bucket: str, launch: str, dest: str, *, say=print) -> int:
         return 2
     for label, r in runs.items():
         name = os.path.basename(str(r.get("out") or r["run_name"]).rstrip("/"))
-        ok, msg = download(bucket, launch, name, dest)
+        ok, msg = download(bucket, launch, name, dest, project=project)
         say(f"run {label}: {msg}")
         src = str(Path(dest, name)) if ok else ""
         try:
@@ -307,7 +316,7 @@ def rejudge(bucket: str, launch: str, dest: str, *, say=print) -> int:
     return subprocess.run(["bash", str(BENCH_DIR / "run606_stats.sh")], env=env, cwd=str(BENCH_DIR)).returncode
 
 
-def rejudge_single(bucket: str, launch: str, dest: str, *, say=print) -> int:
+def rejudge_single(bucket: str, launch: str, dest: str, *, say=print, project: str | None = None) -> int:
     """A single-arm launch (run606_single.sh: plan/single.json, `kind: single`) has no pair statistics: its one run
     directory is downloaded and verified from the durable copy, and evaluated again by bench.reevaluate, the very
     path a pair's run directory is re-evaluated by (its settings read from the run's own evidence, an unstated
@@ -324,7 +333,7 @@ def rejudge_single(bucket: str, launch: str, dest: str, *, say=print) -> int:
     if out.exists():
         say(f"{out} already exists: a re-judge never writes over earlier verdicts")
         return 2
-    ok, msg = download(bucket, launch, name, dest)
+    ok, msg = download(bucket, launch, name, dest, project=project)
     say(f"run {run.get('label', '?')}: {msg}")
     if not ok:
         say(f"run {name} has no verified durable copy: INVALID, nothing is evaluated from a run directory that is not the run's")
@@ -340,12 +349,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("project", nargs="?", default=gke.DEFAULT_PROJECT)
     p = sub.add_parser("upload")
     p.add_argument("--bucket", required=True)
+    p.add_argument("--project", default=None, help="the project the calls are billed to (#1674); default: the evidence bucket's own (snowplow-bench-evidence-<project>)")
     p.add_argument("--launch", required=True)
     p.add_argument("--src", required=True)
     p.add_argument("--sub", default="", choices=["", EVIDENCE], help="a launch's evidence directory: --sub evidence")
     p = sub.add_parser("download")
     for f in ("--bucket", "--launch", "--name", "--dest"):
         p.add_argument(f, required=True)
+    p.add_argument("--project", default=None, help="the project the calls are billed to (#1674); default: the evidence bucket's own (snowplow-bench-evidence-<project>)")
     p.add_argument("--sub", default="", choices=["", EVIDENCE])
     p = sub.add_parser("rejudge", help="#1390: a launch's statistics, offline, from its durable copy")
     p.add_argument("--bucket", default=None, help=f"default: the project's ({bucket_name('<project>')})")
@@ -357,9 +368,9 @@ def main(argv: list[str] | None = None) -> int:
         print(bucket_name(a.project))
         return 0
     if a.cmd == "rejudge":
-        return rejudge(a.bucket or bucket_name(a.project), a.launch, a.dest)
-    ok, msg = (upload(a.bucket, a.launch, a.src, a.sub) if a.cmd == "upload"
-               else download(a.bucket, a.launch, a.name, a.dest, a.sub))
+        return rejudge(a.bucket or bucket_name(a.project), a.launch, a.dest, project=a.project)
+    ok, msg = (upload(a.bucket, a.launch, a.src, a.sub, project=a.project) if a.cmd == "upload"
+               else download(a.bucket, a.launch, a.name, a.dest, a.sub, project=a.project))
     print(msg, file=sys.stdout if ok else sys.stderr)
     return 0 if ok else 1
 

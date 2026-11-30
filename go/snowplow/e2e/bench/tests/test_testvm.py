@@ -646,13 +646,13 @@ def test_a_transfer_that_completes_passes_and_one_slower_than_its_bound_is_refus
     (p / "gcloud").write_text("#!/bin/sh\nexec cat \"$1\"\n")
     (p / "gcloud").chmod(0o755)
     monkeypatch.setenv("PATH", f"{p}{os.pathsep}{os.environ['PATH']}")
-    rc, _o, _e = gcevm.stream([str(src)], what="the copy", nbytes=1 << 20, bound_s=60, stall_s=60, dst=str(dst))
+    rc, _o, _e = gcevm.stream([str(src), "--project", "p"], what="the copy", nbytes=1 << 20, bound_s=60, stall_s=60, dst=str(dst))
     assert rc == 0 and dst.read_bytes() == src.read_bytes()
     # a trickle: bytes keep moving (no stall), slower than the bound allows
     (p / "gcloud").write_text("#!/bin/sh\nwhile :; do head -c 1024 \"$1\"; sleep 0.2; done\n")
     t0 = time.monotonic()
     with pytest.raises(gcevm.Refused, match=r"the copy ran past its bound of 2 s at \d+ of 1048576 bytes"):
-        gcevm.stream([str(src)], what="the copy", nbytes=1 << 20, bound_s=2, stall_s=60, dst=str(dst))
+        gcevm.stream([str(src), "--project", "p"], what="the copy", nbytes=1 << 20, bound_s=2, stall_s=60, dst=str(dst))
     assert time.monotonic() - t0 < 10
 
 
@@ -966,7 +966,7 @@ def test_a_slow_but_moving_download_is_not_a_stall(tmp_path, monkeypatch):
                     "    sys.stdout.buffer.write(b'x' * 1024); sys.stdout.buffer.flush(); time.sleep(0.15)\n")
     dst = tmp_path / "dst"
     t0 = time.monotonic()
-    rc, _o, _e = gcevm.stream(["x"], what="the trickle", nbytes=20 * 1024, bound_s=60, stall_s=1.0, dst=str(dst))
+    rc, _o, _e = gcevm.stream(["x", "--project", "p"], what="the trickle", nbytes=20 * 1024, bound_s=60, stall_s=1.0, dst=str(dst))
     assert rc == 0 and dst.stat().st_size == 20 * 1024
     assert time.monotonic() - t0 > 2 * 1.0                               # longer than the stall window, in total
 
@@ -980,7 +980,7 @@ def test_a_slow_but_moving_upload_is_not_a_stall(tmp_path, monkeypatch):
     src = tmp_path / "src"
     src.write_bytes(os.urandom(2 << 20))                                 # 32 reads of 64 KiB, ~5 s in all
     t0 = time.monotonic()
-    rc, out, _e = gcevm.stream(["x"], what="the trickle", nbytes=2 << 20, bound_s=60, stall_s=1.0, src=str(src))
+    rc, out, _e = gcevm.stream(["x", "--project", "p"], what="the trickle", nbytes=2 << 20, bound_s=60, stall_s=1.0, src=str(src))
     assert rc == 0 and f"GOT={2 << 20}" in out
     assert time.monotonic() - t0 > 2 * 1.0
 
