@@ -175,6 +175,12 @@ func Resolve(ctx context.Context, opts ResolveOptions) (*Widget, error) {
 		)
 	}()
 
+	// #1687 — the templates this resolve renders join the cell's narrow scope
+	// BEFORE the apiRef resolve records its list edges, so the analysis of every
+	// edge of the key sees the widget's own jq (a clock read there is an input no
+	// edge covers).
+	registerNarrowWidget(ctx, opts.In.Object)
+
 	apirefStart := time.Now()
 	ds, err := resolveApiRefFn(ctx, opts)
 	// #1319 — the widget's stage outcomes are its apiRef RESTAction's, and that
@@ -728,4 +734,20 @@ func mergeRequestWins(inline, request map[string]any) map[string]any {
 		out[k] = v
 	}
 	return out
+}
+
+// registerNarrowWidget hands the templates resolveWidgetData and
+// resolveResourceRefs render to the cell's narrow scope (#1687). It reads them
+// through the SAME accessors, with the SAME fail-soft on a read error (a
+// template that cannot be read is not rendered, so it is not analysed).
+func registerNarrowWidget(ctx context.Context, obj map[string]any) {
+	wdt, err := GetWidgetDataTemplate(obj)
+	if err != nil {
+		wdt = nil
+	}
+	rrt, err := GetResourcesRefsTemplate(obj)
+	if err != nil {
+		rrt = nil
+	}
+	cache.RegisterNarrowWidget(ctx, api.NarrowWidget(wdt, rrt))
 }

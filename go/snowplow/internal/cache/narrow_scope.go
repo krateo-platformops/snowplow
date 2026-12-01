@@ -36,6 +36,7 @@ package cache
 
 import (
 	"context"
+	"reflect"
 	"sync"
 	"sync/atomic"
 
@@ -76,6 +77,9 @@ type NarrowScope struct {
 	committed bool
 	runners   []NarrowRunner
 	replays   []narrowReplay
+	// widgets: the widget templates rendered under this key (#1687), one per
+	// widgets.Resolve under it (a nested resolve:true widget shares the key).
+	widgets []*jqinterest.Widget
 }
 
 type ctxKeyNarrowScopeType struct{}
@@ -110,6 +114,43 @@ func (s *NarrowScope) Register(r NarrowRunner) {
 	s.mu.Lock()
 	s.runners = append(s.runners, r)
 	s.mu.Unlock()
+}
+
+// AddWidget records the templates of a widget rendered under the key, so the
+// analysis of every list edge of the key sees the widget's own jq (#1687): a
+// clock read or any unprovable construct there is an input the dependency
+// graph does not cover. Duplicates (a re-resolve under the same scope) are kept
+// once.
+func (s *NarrowScope) AddWidget(w *jqinterest.Widget) {
+	if s == nil || w == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, have := range s.widgets {
+		if reflect.DeepEqual(have, w) {
+			return
+		}
+	}
+	s.widgets = append(s.widgets, w)
+}
+
+// Widgets returns the widgets recorded under the key (nil for a RESTAction cell).
+func (s *NarrowScope) Widgets() []*jqinterest.Widget {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]*jqinterest.Widget(nil), s.widgets...)
+}
+
+// RegisterNarrowWidget adds w to the narrow scope of ctx's L1 key. A strict
+// no-op when ctx carries no scope (cache off, no key).
+func RegisterNarrowWidget(ctx context.Context, w *jqinterest.Widget) {
+	if l1 := L1KeyFromContext(ctx); l1 != "" {
+		NarrowScopeFromContext(ctx, l1).AddWidget(w)
+	}
 }
 
 // MarkUntracked records that a call under the key read an input no edge covers.
