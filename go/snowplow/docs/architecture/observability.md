@@ -1721,6 +1721,29 @@ The operator-notable events:
 | `dispatcher.call.complete` | Info | `dispatchers/per_call_log.go` | per-dispatch structured timing (the per-call diagnostic) |
 | `cache.secrets.informer.assertion_violation` | Error | `internal/cache/secrets_informer.go` | secrets-informer invariant breach |
 
+### The one shape of an error on a log line: the `err` group (#1684, #1686, #1688)
+
+Every error that reaches a log line is written by `redact.UpstreamErr(key, err)`, and every apiserver, conversion-webhook or aggregated-API `Status` by `redact.UpstreamStatus(key, code, reason, msg)`. The conventional key is `err`. A free-text apiserver message can name the requesting user in a shape no pattern lists, so its text is never logged: it is logged as a digest, with the service accounts it names extracted by positive match.
+
+When the error is, or wraps with `%w` (also through `errors.Join`), a `Status`, the line carries a group:
+
+| field | meaning |
+|---|---|
+| `err.status` | the HTTP status of the Status |
+| `err.reason` | the Status reason (`Forbidden`, `NotFound`, ...; empty when the source has none) |
+| `err.msg_sha256` | first 12 hex of the plain SHA-256 of the message: hash the body the caller received to find the line |
+| `err.service_accounts` | comma-separated `system:serviceaccount:<ns>:<name>` tokens the message names, absent when none (#1199: the service account stays on the line) |
+
+```json
+{"time":"2026-12-01T09:14:07.512+01:00","level":"WARN","msg":"debug.authz.unavailable","reason":"review_unavailable","path":"/debug/vars","err":{"status":403,"reason":"Forbidden","msg_sha256":"3f7a91c04b2e","service_accounts":"system:serviceaccount:krateo-system:snowplow"}}
+```
+
+Any other error (a dial, parse or context error, snowplow's own) is a string under the same key, scrubbed by `redact.Err`: `"err":"context deadline exceeded"`. So `err` is an object for an upstream Status and a string otherwise; an alert rule on `err.status` or `err.reason` matches only the former, and one on the failure itself reads the line's message.
+
+The same group is used by every site that holds a `Status` rather than an error (the `unable to call endpoint` line of `/call`, `api call response failure`, the informer-absence answer, `reference is not an apiserver path`). `msg_sha256` and `service_accounts` appear only inside `err`; a top-level `msg_sha256` is a regression, and `TestUpstreamStatusIsTheOnlyShape1688` fails the build on one.
+
+Enforcement: `TestS453_NoLoggedValueIsUpstreamStatusText` fails the build when any error value, `.Error()` of one, apiserver Status carrier or its `.Message` reaches a log attribute, key/value pair, `slog.Value`, message or print sink outside a `redact.*` call. It checks the type of the value, so no call shape (a helper, a func value, a method value, a struct field) hides one.
+
 ### Failure lines: logged again only when they change (#711, #1476, #1569)
 
 A resident cell is re-resolved on every refresh, keepwarm pass and prewarm pass, and a stage

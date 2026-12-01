@@ -22,6 +22,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/handlers/util"
 	"github.com/krateo-platformops/snowplow/internal/objects"
 	"github.com/krateo-platformops/snowplow/internal/rbac"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets"
 	"github.com/krateo-platformops/snowplow/internal/slowcall"
 	"github.com/krateo-platformops/snowplow/internal/viewercontext"
@@ -87,7 +88,7 @@ func paginationFromQuery(ctx context.Context, log *slog.Logger, q url.Values) (p
 		perPage, err = strconv.Atoi(val)
 		if err != nil {
 			log.ErrorContext(ctx, "unable convert perPage parameter to int",
-				slog.Any("err", err))
+				redact.UpstreamErr("err", err))
 		}
 	}
 
@@ -96,7 +97,7 @@ func paginationFromQuery(ctx context.Context, log *slog.Logger, q url.Values) (p
 		page, err = strconv.Atoi(val)
 		if err != nil {
 			log.ErrorContext(ctx, "unable convert page parameter to int",
-				slog.Any("err", err))
+				redact.UpstreamErr("err", err))
 		}
 	}
 
@@ -170,7 +171,7 @@ func checkDispatchRBAC(ctx context.Context, gvr schema.GroupVersionResource, obj
 	ui, err := xcontext.UserInfo(ctx)
 	if err != nil {
 		log.ErrorContext(ctx, "checkDispatchRBAC: unable to extract UserInfo",
-			slog.Any("err", err),
+			redact.UpstreamErr("err", err),
 		)
 		return false
 	}
@@ -190,7 +191,7 @@ func checkDispatchRBAC(ctx context.Context, gvr schema.GroupVersionResource, obj
 			slog.String("gvr", gvr.String()),
 			slog.String("namespace", target.Namespace),
 			slog.String("name", target.Name),
-			slog.Any("err", evalErr),
+			redact.UpstreamErr("err", evalErr),
 		)
 		return false
 	}

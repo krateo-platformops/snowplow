@@ -348,9 +348,12 @@ func TestS523_AnOrdinaryFetchErrorStillRendersUsefully(t *testing.T) {
 func assertFailureRecordAnchored1682(t *testing.T, c *s503Capture) {
 	t.Helper()
 	for _, r := range c.snapshot() {
-		if _, ok := r.attrs["msg_sha256"]; ok && r.attrs["status"] != "" && strings.Contains(r.all, "api call response failure") {
+		// #1688: the one shape, a group err (rendered "[status=... reason=... msg_sha256=...]"), never top-level
+		g := r.attrs["err"]
+		if _, top := r.attrs["msg_sha256"]; !top && strings.Contains(g, "status=") && strings.Contains(g, "msg_sha256=") &&
+			strings.Contains(r.all, "api call response failure") {
 			return
 		}
 	}
-	t.Fatalf("NON-VACUITY (#1682): no failure record carries status and msg_sha256; records=%d", len(c.snapshot()))
+	t.Fatalf("NON-VACUITY (#1682): no failure record carries the err group with status and msg_sha256; records=%d", len(c.snapshot()))
 }

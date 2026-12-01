@@ -90,7 +90,7 @@ func Digest(s string) string {
 	return hex.EncodeToString(m.Sum(nil))[:labelHexLen]
 }
 
-// UpstreamText is the one way an upstream's free text (an apiserver
+// upstreamText is the one way an upstream's free text (an apiserver
 // Status.message, a webhook or admission reason, a raw upstream body) may appear
 // on a log line or a span (#1682): as a fixed-length digest, never as text.
 // Admission messages name the requesting user in shapes no pattern can list
@@ -98,7 +98,7 @@ func Digest(s string) string {
 // is not scrubbed, it is not logged. The attribute is the first 12 hex of the
 // message's plain SHA-256: an operator hashes the message the caller received
 // and finds the line. Log the HTTP status and the Status reason beside it.
-func UpstreamText(msg string) slog.Attr {
+func upstreamText(msg string) slog.Attr {
 	sum := sha256.Sum256([]byte(msg))
 	return slog.String("msg_sha256", hex.EncodeToString(sum[:])[:labelHexLen])
 }
@@ -140,9 +140,9 @@ func ServiceAccountsIn(msg string) []string {
 	return out
 }
 
-// ServiceAccountsAttr is the service_accounts log attribute of ServiceAccountsIn
+// serviceAccountsAttr is the service_accounts log attribute of ServiceAccountsIn
 // (the zero Attr, which a handler drops, when the message names none).
-func ServiceAccountsAttr(msg string) slog.Attr {
+func serviceAccountsAttr(msg string) slog.Attr {
 	sa := ServiceAccountsIn(msg)
 	if len(sa) == 0 {
 		return slog.Attr{}

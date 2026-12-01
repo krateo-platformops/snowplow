@@ -9,13 +9,13 @@ import (
 
 // UpstreamStatus is the one log form of an upstream Status (#1684, after #1682):
 // a group attribute named key holding the HTTP status, the Status reason, the
-// message's digest (UpstreamText) and the service accounts the message names by
-// positive extraction (ServiceAccountsAttr, Diego's #1199 ruling). Never the
+// message's digest (upstreamText) and the service accounts the message names by
+// positive extraction (serviceAccountsAttr, Diego's #1199 ruling). Never the
 // message text: an apiserver, conversion-webhook or aggregated-API answer can
 // name the requesting user in a shape no pattern lists.
 func UpstreamStatus(key string, code int, reason, msg string) slog.Attr {
-	attrs := []slog.Attr{slog.Int("status", code), slog.String("reason", reason), UpstreamText(msg)}
-	if sa := ServiceAccountsAttr(msg); sa.Key != "" {
+	attrs := []slog.Attr{slog.Int("status", code), slog.String("reason", reason), upstreamText(msg)}
+	if sa := serviceAccountsAttr(msg); sa.Key != "" {
 		attrs = append(attrs, sa)
 	}
 	return slog.GroupAttrs(key, attrs...)

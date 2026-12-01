@@ -13,6 +13,7 @@ import (
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/jqutil"
 	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	"github.com/krateo-platformops/snowplow/internal/slowcall"
 	jqsupport "github.com/krateo-platformops/snowplow/internal/support/jq"
@@ -83,10 +84,10 @@ func createResourceReferencesFromTemplate(ctx context.Context, in *templatesv1.R
 			// Iterator walked a null/absent upstream value → zero refs, exactly
 			// like an empty iterator. Data-dependent and benign — DEBUG, not the
 			// ERROR that would flood the WARN-floor firehose on a healthy cluster.
-			log.Debug("iterator yielded no items (nil upstream)", slog.String("iterator", it), slog.Any("err", err))
+			log.Debug("iterator yielded no items (nil upstream)", slog.String("iterator", it), redact.UpstreamErr("err", err))
 		} else {
 			log.Log(ctx, api.FailureLevelOf(ctx, slog.LevelError, "widget.resourcesRefsTemplate.iterator\x00"+it, err),
-				"unable to execute iterator", slog.String("iterator", it), slog.Any("err", err))
+				"unable to execute iterator", slog.String("iterator", it), redact.UpstreamErr("err", err))
 		}
 	}
 

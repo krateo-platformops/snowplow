@@ -7,6 +7,8 @@ import (
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	"github.com/krateo-platformops/snowplow/internal/redact"
 )
 
 // Dispatcher routes a GET /call whose addressed GVR is handled (restactions /
@@ -84,7 +86,7 @@ func dispatcherForMethod(handlers map[string]http.Handler, dispatchMethod string
 			gv, err := schema.ParseGroupVersion(api)
 			if err != nil {
 				log.ErrorContext(req.Context(), "unable to create schema.GroupVersion",
-					slog.String("api", api), slog.Any("err", err))
+					slog.String("api", api), redact.UpstreamErr("err", err))
 			}
 			gvr := gv.WithResource(res)
 

@@ -115,6 +115,7 @@ import (
 	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/objects"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -387,7 +388,7 @@ func iterateApiRefPages(
 				slog.String("name", name),
 				slog.Int("page", page),
 				slog.Int("pages_walked", pagesWalked),
-				slog.Any("err", err),
+				redact.UpstreamErr("err", err),
 			)
 			return
 		}
@@ -478,7 +479,7 @@ func iterateApiRefPages(
 				slog.String("ns", ns),
 				slog.String("name", name),
 				slog.Int("page", page),
-				slog.Any("err", err),
+				redact.UpstreamErr("err", err),
 			)
 			return
 		}

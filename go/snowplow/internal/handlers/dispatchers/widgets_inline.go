@@ -131,7 +131,7 @@ func embedInlineChildren(ctx context.Context, log *slog.Logger, res *unstructure
 			log.WarnContext(ctx, "inline child decode failed; serving parent without this rendered child",
 				slog.String("id", asString(m["id"])),
 				redact.PathAttr("path", pathStr),
-				slog.Any("err", uerr),
+				redact.UpstreamErr("err", uerr),
 			)
 			continue
 		}

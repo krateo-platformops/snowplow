@@ -64,11 +64,11 @@ package api
 import (
 	"context"
 	"errors"
-	"github.com/krateo-platformops/snowplow/internal/redact"
 	"log/slog"
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/snowplow/internal/rbac"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -152,7 +152,7 @@ func filterListByRBAC(
 			"informer_dispatch.rbac_filter.no_identity",
 			slog.String("subsystem", "cache"),
 			slog.String("gvr", gvr.String()),
-			slog.Any("err", err),
+			redact.UpstreamErr("err", err),
 			slog.String("action", "fallthrough_to_apiserver"),
 		)
 		return nil, errGateFallthrough
@@ -380,7 +380,7 @@ func authorizeGetByRBAC(
 			slog.String("gvr", gvr.String()),
 			slog.String("namespace", namespace),
 			slog.String("name", name),
-			slog.Any("err", err),
+			redact.UpstreamErr("err", err),
 			slog.String("action", "fallthrough_to_apiserver"),
 		)
 		return false

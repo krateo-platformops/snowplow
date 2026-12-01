@@ -13,6 +13,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
 	"github.com/krateo-platformops/snowplow/internal/handlers/util"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets"
 	"github.com/krateo-platformops/snowplow/internal/slowcall"
@@ -47,7 +48,7 @@ var _ http.Handler = (*widgetsHandler)(nil)
 func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	// #443 (j) ingest — FIRST, before observeLiveCaller and the L1 key mint.
 	req = reseedInertFromHeaders(req)
-	req = reseedBackgroundFromHeaders(req) // #903
+	req = reseedBackgroundFromHeaders(req)                        // #903
 	req = req.WithContext(api.WithCustomerResolve(req.Context())) // snowplow.restaction.source=customer (stage_trace.go)
 	// #871 — measurement only: the dispatch's work class (customer, or a
 	// demand revalidation's fill_bg, or a background caller's class across a
@@ -468,7 +469,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		if staleWritePoint(r, wri, req, staleSink, false, nil) {
 			return
 		}
-		log.ErrorContext(ctx, "unable to resolve widget", slog.Any("err", err))
+		log.ErrorContext(ctx, "unable to resolve widget", redact.UpstreamErr("err", err))
 		// #853 — the CR exists; a dependency's 404 is answered 424.
 		encodeWidgetResolveError(ctx, wri, err)
 		return
@@ -478,7 +479,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	if traceId != "" {
 		err := maps.SetNestedField(res.Object, traceId, "status", "traceId")
 		if err != nil {
-			log.WarnContext(ctx, "unable to set traceId in status", slog.Any("err", err))
+			log.WarnContext(ctx, "unable to set traceId in status", redact.UpstreamErr("err", err))
 		}
 	}
 
@@ -503,7 +504,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	encoded, err := encodeResolvedJSON(res)
 	enc.End()
 	if err != nil {
-		log.ErrorContext(ctx, "unable to encode widget response", slog.Any("err", err))
+		log.ErrorContext(ctx, "unable to encode widget response", redact.UpstreamErr("err", err))
 		response.InternalError(wri, err)
 		return
 	}

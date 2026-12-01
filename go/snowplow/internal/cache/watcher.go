@@ -1143,7 +1143,7 @@ func (rw *ResourceWatcher) addResourceTypeMetadataOnlyLocked(ctx context.Context
 			slog.String("subsystem", "cache"),
 			slog.String("resource_type", resourceType),
 			slog.String("path", "metadata-only"),
-			slog.String("error", err.Error()),
+			redact.UpstreamErr("error", err),
 		)
 	}
 
@@ -1646,7 +1646,7 @@ func (rw *ResourceWatcher) addResourceTypeLocked(ctx context.Context, gvr schema
 		slog.WarnContext(ctx, "cache.strip.set_transform_failed",
 			slog.String("subsystem", "cache"),
 			slog.String("resource_type", resourceType),
-			slog.String("error", err.Error()),
+			redact.UpstreamErr("error", err),
 			slog.Bool("post_start", rw.started),
 		)
 	}

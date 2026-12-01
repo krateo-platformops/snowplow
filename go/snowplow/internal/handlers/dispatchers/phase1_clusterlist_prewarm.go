@@ -41,6 +41,7 @@ import (
 	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/objects"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
@@ -59,10 +60,10 @@ type clusterListPrewarmFn func(ctx context.Context)
 // the F2 content pass).
 //
 // Returns a closure that:
-//   1. Resolves every harvested RA reference to its RESTAction CR.
-//   2. Enumerates the cell roster via api.EnumerateClusterListCells.
-//   3. Populates the roster via api.PrewarmClusterListCells, bounded
-//      by a 60s deadline.
+//  1. Resolves every harvested RA reference to its RESTAction CR.
+//  2. Enumerates the cell roster via api.EnumerateClusterListCells.
+//  3. Populates the roster via api.PrewarmClusterListCells, bounded
+//     by a 60s deadline.
 //
 // Returns nil when cache or apistage L1 is OFF (no store to populate).
 func makeClusterListPrewarmFn(h *contentPrewarmHarvester, saEP endpoints.Endpoint, saRC *rest.Config, authnNS string) clusterListPrewarmFn {
@@ -92,7 +93,7 @@ func makeClusterListPrewarmFn(h *contentPrewarmHarvester, saEP endpoints.Endpoin
 			log.WarnContext(parent, "cluster_list.prewarm.skipped",
 				slog.String("subsystem", "cache"),
 				slog.String("reason", "the RBAC snapshot did not complete before the prewarm's deadline"),
-				slog.Any("err", err),
+				redact.UpstreamErr("err", err),
 			)
 			return
 		}
@@ -176,4 +177,3 @@ func makeClusterListPrewarmFn(h *contentPrewarmHarvester, saEP endpoints.Endpoin
 		)
 	}
 }
-

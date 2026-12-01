@@ -40,7 +40,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"github.com/krateo-platformops/snowplow/internal/redact"
 	"log/slog"
 	"net/http"
 	"runtime"
@@ -56,6 +55,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/pathtemplate"
 	"github.com/krateo-platformops/snowplow/internal/rbac"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	jqsupport "github.com/krateo-platformops/snowplow/internal/support/jq"
 	"github.com/krateo-platformops/snowplow/internal/workclass"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -834,7 +834,7 @@ func deriveClusterListTarget(
 			slog.String("subsystem", "cache"),
 			slog.String("ra_stage", apiCall.Name),
 			slog.Bool("diverged", diverged),
-			slog.Any("err", probeErr),
+			redact.UpstreamErr("err", probeErr),
 		)
 		return schema.GroupVersionResource{}, "", false
 	}

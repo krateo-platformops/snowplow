@@ -213,6 +213,22 @@ func (r record1192) addKey(key string) {
 	}
 }
 
+// flatten stores each string leaf under its dotted path (err.reason).
+func (r record1192) flatten(prefix string, v any) {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, sub := range x {
+			p := k
+			if prefix != "" {
+				p = prefix + "." + k
+			}
+			r.flatten(p, sub)
+		}
+	case string:
+		r.values[prefix] = x
+	}
+}
+
 // collectKeys adds every key of a decoded JSON value, nested ones included.
 func (r record1192) collectKeys(v any) {
 	switch x := v.(type) {
@@ -237,11 +253,7 @@ func decodeLine1192(t *testing.T, pretty bool, line string) record1192 {
 			t.Fatalf("a line is not one JSON object (%v): %s", err, line)
 		}
 		rec.collectKeys(obj)
-		for k, v := range obj {
-			if text, ok := v.(string); ok {
-				rec.values[k] = text
-			}
-		}
+		rec.flatten("", obj) // a group is read as dotted keys, like the text handler's
 		return rec
 	}
 	for rest := line; rest != ""; rest = strings.TrimPrefix(rest, " ") {
@@ -308,7 +320,7 @@ func TestS1192_RequestPath_NoIdentityOnAnyLine(t *testing.T) {
 				if strings.Contains(line, "cannot list resource") {
 					t.Errorf("#1682: the apiserver's text reached a line: %s", line)
 				}
-				if msg == "api call response failure" && rec.keys["msg_sha256"] && rec.values["reason"] == "Forbidden" {
+				if msg == "api call response failure" && rec.keys["msg_sha256"] && rec.values["err.reason"] == "Forbidden" && rec.values["reason"] == "" {
 					apiserverTextSeen = true
 				}
 			}

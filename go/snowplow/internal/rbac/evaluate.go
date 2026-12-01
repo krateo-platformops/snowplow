@@ -22,6 +22,7 @@ import (
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -370,7 +371,7 @@ func EvaluateRBAC(ctx context.Context, opts EvaluateOptions) (allowed bool, matc
 	var winClass WinningSubjectClass
 	allowed, matchedBindingUID, winClass, err = evaluateAgainstInformerFirstMatch(ctx, snap, opts)
 	if err != nil {
-		log.ErrorContext(ctx, "rbac.evaluate: informer evaluation failed", slog.Any("err", err))
+		log.ErrorContext(ctx, "rbac.evaluate: informer evaluation failed", redact.UpstreamErr("err", err))
 		return false, "", err
 	}
 

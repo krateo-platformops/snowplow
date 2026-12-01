@@ -1,57 +1,46 @@
 package redact
 
-// log_guard_upstream_test.go is the TYPED upstream-text half of the log guard
-// (#1684, follow-up of #1682/#1683). The syntactic half (log_guard_test.go,
-// upstreamTextExpr) flags a literal `.Message` selector only. This half follows
-// the VALUE with go/types, so an alias (`m := rt.Message; slog.String("e", m)`),
-// `err.Error()` and `slog.Any("err", err)` of an apiserver error are caught too.
+// log_guard_upstream_test.go is the upstream-text half of the log guard
+// (#1684, #1686): no error value reaches a log attribute, a key/value pair, a
+// slog.Value, a log message or a print sink except through a redact.* helper.
 //
-// What an upstream value is (an apiserver, conversion-webhook or aggregated-API
-// answer can carry free text naming the requesting user in shapes no pattern
-// lists, so the text never reaches a log attribute or a span):
+// WHY A RULE ON THE TYPE, NOT A TAINT. An apiserver, conversion-webhook or
+// aggregated-API answer carries free text that can name the requesting user in
+// a shape no pattern lists. Such an error reaches a log line through any
+// number of snowplow helpers, func values, method values, struct fields and
+// channels. #1685 followed the value with go/types, #1688's first cut followed
+// it across functions to a fixpoint, and the reviewer still found two
+// production paths through func values (resolveApiRefFn, the refresher's
+// handler table). Precision-based taint keeps leaking at the call shapes it
+// cannot resolve, so the rule is on the TYPE of the value, which no call shape
+// can hide:
 //
-//   - an expression whose static type is *apierrors.StatusError, metav1.Status
-//     or plumbing's response.Status (any pointer/slice of them);
-//   - the .Message field of such a value (however reached, incl. Status().Message);
-//   - err.Error() / fmt.Errorf / errors.* / a string concatenation / a
-//     conversion built from an upstream value;
-//   - a local assigned from an upstream expression (flow-insensitive, per
-//     declaration, to a fixpoint), which is the alias case;
-//   - an error returned by a call into the apiserver client path (every
-//     function or method declared under k8s.io/client-go/ or snowplow's
-//     internal/dynamic, whose Get/List/... return the apiserver's StatusError
-//     as a plain error), and an error PARAMETER of a function whose signature
-//     also takes a client-go type (the reflector watch-error handler).
+//	every expression whose static type is an error (or is, or points to, or
+//	holds as a field, a type implementing error), every .Error() of one, every
+//	apiserver Status carrier (*apierrors.StatusError, metav1.Status,
+//	response.Status) and its .Message, and every string built from one by
+//	fmt/errors/strings/strconv or a conversion, or assigned to a local that is
+//	then logged, MUST be wrapped in a call into internal/redact:
+//	redact.UpstreamErr(key, err) for an error (a Status in the chain is logged
+//	as status, reason, digest and service accounts, anything else as its
+//	scrubbed text), redact.UpstreamStatus for a code/reason/message triple,
+//	redact.Err for a string form.
 //
-// An upstream value is clean only inside a call into this package (redact.*):
-// UpstreamText/ServiceAccountsAttr (digest, positive extraction) or Err/ErrorText
-// (a snowplow-own error, scrubbed).
+// THE CONVENTION: redact.UpstreamErr("err", err) is the attribute of an error
+// on a log line. redact.Err (a scrubbed string) stays where it already is; it
+// satisfies the guard and prints the same text for a non-Status error.
 //
-// INTERPROCEDURAL (#1686). The taint crosses function and struct boundaries,
-// computed to a fixpoint over every package of the module (go/packages +
-// go/types; no SSA, no new dependency):
+// ALLOWLIST: none today. upstreamProd.allow names, with a reason each, a
+// snowplow-only sentinel variable or error type that may be logged raw.
 //
-//   - a function whose returned error (any return statement, incl. a bare
-//     return of a named result, and a returning closure inside it) is upstream is
-//     itself an "upstream-returning" function, and its callers' error results
-//     are upstream (`_, err := helper()`, `slog.Any("e", helper())`);
-//   - a struct field assigned (x.f = v, T{f: v}, T{v}) an upstream value is an
-//     upstream field, and every read of it is upstream;
-//   - an error PARAMETER of a snowplow function that some caller feeds an
-//     upstream value is upstream inside it (debugAuthzUnavailable(w, r, why, err));
-//   - errgroup's Wait() returns the first closure error, so it is upstream
-//     inside a function whose closures return an upstream error.
-//
-// PRECISION, said plainly. Per function, not per result index: one upstream
-// return path taints the function for every caller (over-approximation; the
-// remedy is the same, log through redact.UpstreamErr). Static calls only: a call
-// through an interface method or a func value is not resolved, so a wrapper
-// reached only that way is missed. Parameter flow is per error-typed parameter
-// of a statically called function; an upstream value stored in a struct and
-// passed whole (the struct, not its error field) is followed only through the
-// field. Package-level variables,
-// channel and map elements are not tracked. Files behind a build tag are not
-// loaded. Those gaps are covered by the review rule and by the per-site tests.
+// PRECISION, said plainly. The rule is an over-approximation by design: it
+// flags a snowplow-own error as well (its remedy is the same one-token change,
+// and UpstreamErr prints its text unchanged). It does not see a value whose
+// static type is an interface other than error (a bare `any`), a string that a
+// snowplow helper builds from an error and returns (describe(err) string), a
+// package-level variable's or a channel element's contents, or files behind a
+// build tag (the load uses the default build context). Those stay with the
+// review rule and the per-site tests.
 
 import (
 	"fmt"
@@ -68,11 +57,9 @@ import (
 )
 
 type upstreamCfg struct {
-	typeNames   map[string]bool // "pkgpath.TypeName" of an upstream Status carrier
-	srcPrefixes []string        // functions declared under these paths return apiserver errors
-	paramTypes  []string        // an error param beside a param of a type under these paths is an apiserver error
-	cleanPkgs   map[string]bool // calls into these packages are redaction helpers
-	groupPkgs   map[string]bool // packages whose Group.Wait returns a closure's error (errgroup)
+	typeNames map[string]bool   // "pkgpath.TypeName" of an upstream Status carrier
+	cleanPkgs map[string]bool   // calls into these packages are redaction helpers
+	allow     map[string]string // "pkgpath.Name" of a snowplow-only error var or type -> why it is safe raw
 }
 
 var upstreamProd = upstreamCfg{
@@ -81,72 +68,8 @@ var upstreamProd = upstreamCfg{
 		"k8s.io/apimachinery/pkg/apis/meta/v1.Status":                 true,
 		"github.com/krateo-platformops/plumbing/http/response.Status": true,
 	},
-	srcPrefixes: []string{"k8s.io/client-go/dynamic", "k8s.io/client-go/kubernetes/", "github.com/krateo-platformops/snowplow/internal/dynamic"},
-	paramTypes:  []string{"k8s.io/client-go/tools/cache"},
-	cleanPkgs:   map[string]bool{"github.com/krateo-platformops/snowplow/internal/redact": true},
-	groupPkgs:   map[string]bool{"golang.org/x/sync/errgroup": true},
-}
-
-// taintState is the module-wide interprocedural summary, grown to a fixpoint.
-type taintState struct {
-	funcs   map[string]bool // functions whose returned error is upstream (types.Func.FullName)
-	fields  map[string]bool // struct fields that hold an upstream value ("pkg.Type.field")
-	params  map[string]bool // error parameters some caller passes an upstream value into ("FullName#index")
-	changed bool
-}
-
-func newTaintState() *taintState {
-	return &taintState{funcs: map[string]bool{}, fields: map[string]bool{}, params: map[string]bool{}}
-}
-
-// Packages are loaded without NeedDeps, so an imported package is a distinct
-// *types.Package in each importer: objects are keyed by name, never by identity.
-func (t *taintState) markFunc(f *types.Func) {
-	if f != nil && !t.funcs[f.Origin().FullName()] {
-		t.funcs[f.Origin().FullName()] = true
-		t.changed = true
-	}
-}
-
-func (t *taintState) markParam(f *types.Func, i int) {
-	k := fmt.Sprintf("%s#%d", f.Origin().FullName(), i)
-	if !t.params[k] {
-		t.params[k] = true
-		t.changed = true
-	}
-}
-
-func (t *taintState) markField(key string) {
-	if key != "" && !t.fields[key] {
-		t.fields[key] = true
-		t.changed = true
-	}
-}
-
-// fieldKey names a field of a named struct type; "" for an anonymous struct.
-func fieldKey(owner types.Type, name string) string {
-	for owner != nil {
-		switch u := owner.(type) {
-		case *types.Pointer:
-			owner = u.Elem()
-			continue
-		case *types.Named:
-			if u.Obj().Pkg() == nil {
-				return ""
-			}
-			return u.Obj().Pkg().Path() + "." + u.Obj().Name() + "." + name
-		}
-		return ""
-	}
-	return ""
-}
-
-// selFieldKey is the fieldKey of a selector expression that names a field.
-func (s *upstreamScan) selFieldKey(sel *ast.SelectorExpr) string {
-	if x, ok := s.info.Selections[sel]; ok && x.Kind() == types.FieldVal {
-		return fieldKey(x.Recv(), sel.Sel.Name)
-	}
-	return ""
+	cleanPkgs: map[string]bool{"github.com/krateo-platformops/snowplow/internal/redact": true},
+	allow:     map[string]string{},
 }
 
 func (c upstreamCfg) upstreamType(t types.Type) bool {
@@ -168,29 +91,48 @@ func (c upstreamCfg) upstreamType(t types.Type) bool {
 	return false
 }
 
-func hasPrefixIn(path string, prefixes []string) bool {
-	for _, p := range prefixes {
-		if strings.HasPrefix(path, p) {
-			return true
+// errorish reports whether t is an error, or holds one (a pointer or slice of
+// it, a map value, a struct field, to depth 2).
+func errorish(t types.Type, depth int) bool {
+	if t == nil || depth > 2 {
+		return false
+	}
+	errIface, _ := types.Universe.Lookup("error").Type().Underlying().(*types.Interface)
+	if types.Implements(t, errIface) {
+		return true
+	}
+	if _, isIface := t.Underlying().(*types.Interface); !isIface && types.Implements(types.NewPointer(t), errIface) {
+		return true
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Pointer:
+		return errorish(u.Elem(), depth+1)
+	case *types.Slice:
+		return errorish(u.Elem(), depth+1)
+	case *types.Array:
+		return errorish(u.Elem(), depth+1)
+	case *types.Map:
+		return errorish(u.Elem(), depth+1)
+	case *types.Struct:
+		for i := 0; i < u.NumFields(); i++ {
+			if errorish(u.Field(i).Type(), depth+1) {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-func (c upstreamCfg) fromSrcPkg(path string) bool { return hasPrefixIn(path, c.srcPrefixes) }
-
-// asgn is one assignment to a local: from pos on, the local holds upstream text or not.
+// asgn is one assignment to a local: from pos on, the local holds error text or not.
 type asgn struct {
 	pos token.Pos
 	bad bool
 }
 
 type upstreamScan struct {
-	c         upstreamCfg
-	info      *types.Info
-	st        *taintState
-	closureOK bool                    // a closure of this declaration returns an upstream error
-	asg       map[types.Object][]asgn // assignments of each local, in source order
+	c    upstreamCfg
+	info *types.Info
+	asg  map[types.Object][]asgn // assignments of each local, in source order
 }
 
 func (s *upstreamScan) callee(call *ast.CallExpr) *types.Func {
@@ -210,38 +152,10 @@ func (s *upstreamScan) callee(call *ast.CallExpr) *types.Func {
 	return fn
 }
 
-// srcCall reports a call into the apiserver client path.
-func (s *upstreamScan) srcCall(e ast.Expr) bool {
-	call, ok := ast.Unparen(e).(*ast.CallExpr)
-	if !ok {
-		return false
-	}
-	fn := s.callee(call)
-	if fn == nil || fn.Pkg() == nil {
-		return false
-	}
-	if s.st.funcs[fn.Origin().FullName()] {
-		return true // a snowplow helper that returns a wrapped apiserver error (#1686)
-	}
-	if s.closureOK && fn.Name() == "Wait" && s.c.groupPkgs[fn.Pkg().Path()] {
-		return true
-	}
-	return s.c.fromSrcPkg(fn.Pkg().Path()) && upstreamVerbs[fn.Name()]
-}
-
-// upstreamVerbs are the apiserver round trips: an error these return is the
-// apiserver's (or a conversion webhook's, or an aggregated API's) StatusError.
-// Client construction, discovery set-up and credential lookup are not in it.
-var upstreamVerbs = map[string]bool{
-	"Get": true, "List": true, "ListObjects": true, "Create": true, "Update": true,
-	"UpdateStatus": true, "Delete": true, "DeleteCollection": true, "Patch": true,
-	"Watch": true, "Apply": true,
-}
-
-// holdsAt reports whether local o holds upstream text at pos: its last
+// holdsAt reports whether local o holds error text at pos: its last
 // assignment before pos did. Source order approximates control flow (a local
 // reused after a clean assignment is clean again), which a flow-insensitive set
-// cannot do and which would flag every reused err.
+// cannot do and which would flag every reused string.
 func (s *upstreamScan) holdsAt(o types.Object, pos token.Pos) bool {
 	bad := false
 	for _, a := range s.asg[o] {
@@ -253,19 +167,52 @@ func (s *upstreamScan) holdsAt(o types.Object, pos token.Pos) bool {
 	return bad
 }
 
-// tainted reports whether e carries upstream text, outside a redact.* call.
+// allowed reports whether e names an allowlisted snowplow-only sentinel
+// variable or a value of an allowlisted error type.
+func (s *upstreamScan) allowed(e ast.Expr) bool {
+	if len(s.c.allow) == 0 {
+		return false
+	}
+	var obj types.Object
+	switch v := e.(type) {
+	case *ast.Ident:
+		obj = s.info.ObjectOf(v)
+	case *ast.SelectorExpr:
+		obj = s.info.ObjectOf(v.Sel)
+	}
+	if o, ok := obj.(*types.Var); ok && o.Pkg() != nil && o.Parent() == o.Pkg().Scope() && s.c.allow[o.Pkg().Path()+"."+o.Name()] != "" {
+		return true
+	}
+	if tv, ok := s.info.Types[e]; ok && tv.Type != nil {
+		t := tv.Type
+		if p, isPtr := t.(*types.Pointer); isPtr {
+			t = p.Elem()
+		}
+		if n, ok := t.(*types.Named); ok && n.Obj().Pkg() != nil && s.c.allow[n.Obj().Pkg().Path()+"."+n.Obj().Name()] != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// tainted reports whether e carries an error's text, outside a redact.* call.
 func (s *upstreamScan) tainted(e ast.Expr) bool {
 	e = ast.Unparen(e)
-	if tv, ok := s.info.Types[e]; ok && tv.Type != nil && s.c.upstreamType(tv.Type) {
+	if tv, ok := s.info.Types[e]; ok && tv.Type != nil && (s.c.upstreamType(tv.Type) || errorish(tv.Type, 0)) {
+		if s.allowed(e) {
+			return false
+		}
+		if call, isCall := e.(*ast.CallExpr); isCall {
+			if fn := s.callee(call); fn != nil && fn.Pkg() != nil && s.c.cleanPkgs[fn.Pkg().Path()] {
+				return false
+			}
+		}
 		return true
 	}
 	switch v := e.(type) {
 	case *ast.Ident:
 		return s.holdsAt(s.info.ObjectOf(v), v.Pos())
 	case *ast.SelectorExpr:
-		if k := s.selFieldKey(v); k != "" && s.st.fields[k] {
-			return true
-		}
 		return v.Sel.Name == "Message" && s.tainted(v.X)
 	case *ast.StarExpr:
 		return s.tainted(v.X)
@@ -278,11 +225,8 @@ func (s *upstreamScan) tainted(e ast.Expr) bool {
 		if fn != nil && fn.Pkg() != nil && s.c.cleanPkgs[fn.Pkg().Path()] {
 			return false
 		}
-		if sel, ok := v.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Error" && len(v.Args) == 0 && s.tainted(sel.X) {
+		if sel, ok := v.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Error" && len(v.Args) == 0 && s.taintedRecv(sel.X) {
 			return true
-		}
-		if tv, ok := s.info.Types[v]; ok && tv.Type != nil && isErrorType(tv.Type) && s.srcCall(v) {
-			return true // helper(...) used directly as a value
 		}
 		// a conversion, or a stdlib text combinator, passes its arguments' text on
 		passes := fn == nil // a conversion has no callee
@@ -303,53 +247,47 @@ func (s *upstreamScan) tainted(e ast.Expr) bool {
 	return false
 }
 
+// taintedRecv is tainted for the receiver of .Error(): an error-typed receiver
+// is flagged unless it is an allowlisted sentinel.
+func (s *upstreamScan) taintedRecv(x ast.Expr) bool {
+	x = ast.Unparen(x)
+	if s.allowed(x) {
+		return false
+	}
+	if call, isCall := x.(*ast.CallExpr); isCall {
+		if fn := s.callee(call); fn != nil && fn.Pkg() != nil && s.c.cleanPkgs[fn.Pkg().Path()] {
+			return false // redact.ErrorURL(err).Error(): the helper's scrubbed error
+		}
+	}
+	if tv, ok := s.info.Types[x]; ok && tv.Type != nil && (s.c.upstreamType(tv.Type) || errorish(tv.Type, 0)) {
+		return true
+	}
+	return s.tainted(x)
+}
+
 func (s *upstreamScan) record(id *ast.Ident, at token.Pos, bad bool) {
 	if o := s.info.ObjectOf(id); o != nil && id.Name != "_" {
 		s.asg[o] = append(s.asg[o], asgn{pos: at, bad: bad})
 	}
 }
 
-// collect records, in source order, each local's assignments: from an upstream
-// expression, from an apiserver round trip (error results), and the error
-// parameters that sit beside a client-go parameter.
+// collect records, in source order, each local's assignments from an error
+// expression: the alias case (m := err.Error(); log(m)).
 func (s *upstreamScan) collect(root ast.Node) {
 	ast.Inspect(root, func(n ast.Node) bool {
-		var ft *ast.FuncType
 		switch f := n.(type) {
-		case *ast.FuncDecl:
-			ft = f.Type
-			s.recordTaintedParams(f)
-		case *ast.CallExpr:
-			// an upstream error passed into a static callee taints that parameter
-			if fn := s.callee(f); fn != nil && fn.Pkg() != nil && !s.c.cleanPkgs[fn.Pkg().Path()] {
-				for i, a := range f.Args {
-					if t := s.info.TypeOf(a); t != nil && isErrorType(t) && (s.tainted(a) || s.srcCall(a)) {
-						s.st.markParam(fn, i)
-					}
-				}
-			}
-		case *ast.FuncLit:
-			ft = f.Type
 		case *ast.AssignStmt:
 			for i, l := range f.Lhs {
-				rhs := f.Rhs[0]
-				if len(f.Lhs) == len(f.Rhs) {
-					rhs = f.Rhs[i]
-				}
-				if sel, isSel := l.(*ast.SelectorExpr); isSel {
-					if k := s.selFieldKey(sel); k != "" && (s.tainted(rhs) || (s.srcCall(rhs) && isErrorType(s.info.TypeOf(sel)))) {
-						s.st.markField(k)
-					}
-					continue
-				}
 				id, ok := l.(*ast.Ident)
 				if !ok {
 					continue
 				}
-				s.record(id, f.End(), s.tainted(rhs) || (s.srcCall(rhs) && isErrorObj(s.info.ObjectOf(id))))
+				rhs := f.Rhs[0]
+				if len(f.Lhs) == len(f.Rhs) {
+					rhs = f.Rhs[i]
+				}
+				s.record(id, f.End(), s.tainted(rhs))
 			}
-		case *ast.CompositeLit:
-			s.compositeFields(f)
 		case *ast.ValueSpec:
 			for i, id := range f.Names {
 				if len(f.Values) == 0 {
@@ -359,155 +297,18 @@ func (s *upstreamScan) collect(root ast.Node) {
 				if len(f.Names) == len(f.Values) {
 					rhs = f.Values[i]
 				}
-				s.record(id, f.End(), s.tainted(rhs) || (s.srcCall(rhs) && isErrorObj(s.info.ObjectOf(id))))
-			}
-		}
-		if ft == nil || ft.Params == nil {
-			return true
-		}
-		src := false
-		for _, p := range ft.Params.List {
-			if tv, ok := s.info.Types[p.Type]; ok && s.typeFromSrc(tv.Type) {
-				src = true
-			}
-		}
-		if !src {
-			return true
-		}
-		for _, p := range ft.Params.List {
-			if tv, ok := s.info.Types[p.Type]; ok && isErrorType(tv.Type) {
-				for _, id := range p.Names {
-					s.record(id, ft.Pos(), true)
-				}
+				s.record(id, f.End(), s.tainted(rhs))
 			}
 		}
 		return true
 	})
 }
 
-// recordTaintedParams marks the error parameters of d that a caller feeds an
-// upstream value (the debugAuthzUnavailable(…, err) shape).
-func (s *upstreamScan) recordTaintedParams(d *ast.FuncDecl) {
-	fn, _ := s.info.Defs[d.Name].(*types.Func)
-	if fn == nil || d.Type.Params == nil {
-		return
-	}
-	i := 0
-	for _, p := range d.Type.Params.List {
-		n := max(len(p.Names), 1)
-		for j := 0; j < n; j++ {
-			if j < len(p.Names) && s.st.params[fmt.Sprintf("%s#%d", fn.Origin().FullName(), i)] {
-				if o := s.info.ObjectOf(p.Names[j]); o != nil && isErrorObj(o) {
-					s.record(p.Names[j], d.Pos(), true)
-				}
-			}
-			i++
-		}
-	}
-}
-
-// compositeFields marks the struct fields a composite literal initialises
-// from an upstream value (keyed or positional).
-func (s *upstreamScan) compositeFields(cl *ast.CompositeLit) {
-	tv, ok := s.info.Types[cl]
-	if !ok || tv.Type == nil {
-		return
-	}
-	t := tv.Type
-	if p, isPtr := t.Underlying().(*types.Pointer); isPtr {
-		t = p.Elem()
-	}
-	st, ok := t.Underlying().(*types.Struct)
-	if !ok {
-		return
-	}
-	for i, el := range cl.Elts {
-		var fld *types.Var
-		val := el
-		if kv, isKV := el.(*ast.KeyValueExpr); isKV {
-			if k, isID := kv.Key.(*ast.Ident); isID {
-				fld, _ = s.info.ObjectOf(k).(*types.Var)
-			}
-			val = kv.Value
-		} else if i < st.NumFields() {
-			fld = st.Field(i)
-		}
-		if fld != nil && (s.tainted(val) || (s.srcCall(val) && isErrorType(fld.Type()))) {
-			s.st.markField(fieldKey(tv.Type, fld.Name()))
-		}
-	}
-}
-
-// returnsUpstream marks the declaration's function when a return statement
-// yields an upstream error, and reports whether a closure of it does.
-func (s *upstreamScan) returnsUpstream(d *ast.FuncDecl) (closureBad bool) {
-	if d.Body == nil {
-		return false
-	}
-	fn, _ := s.info.Defs[d.Name].(*types.Func)
-	var named []types.Object
-	if d.Type.Results != nil {
-		for _, r := range d.Type.Results.List {
-			for _, id := range r.Names {
-				if o := s.info.ObjectOf(id); o != nil && isErrorObj(o) {
-					named = append(named, o)
-				}
-			}
-		}
-	}
-	var walk func(n ast.Node, inLit bool)
-	walk = func(n ast.Node, inLit bool) {
-		ast.Inspect(n, func(m ast.Node) bool {
-			switch r := m.(type) {
-			case *ast.FuncLit:
-				if r != n {
-					walk(r.Body, true)
-					return false
-				}
-			case *ast.ReturnStmt:
-				bad := false
-				if len(r.Results) == 0 && !inLit {
-					for _, o := range named {
-						bad = bad || s.holdsAt(o, r.Pos())
-					}
-				}
-				for _, e := range r.Results {
-					if tv, ok := s.info.Types[e]; ok && tv.Type != nil {
-						if _, isTuple := tv.Type.(*types.Tuple); !isTuple && !isErrorType(tv.Type) {
-							continue
-						}
-					}
-					bad = bad || s.tainted(e) || s.srcCall(e)
-				}
-				if bad {
-					if inLit {
-						closureBad = true
-					} else {
-						s.st.markFunc(fn)
-					}
-				}
-			}
-			return true
-		})
-	}
-	walk(d.Body, false)
-	return closureBad
-}
-
-func isErrorObj(o types.Object) bool { return o != nil && isErrorType(o.Type()) }
-
-func (s *upstreamScan) typeFromSrc(t types.Type) bool {
-	for t != nil {
-		switch u := t.(type) {
-		case *types.Pointer:
-			t = u.Elem()
-		case *types.Named:
-			return u.Obj().Pkg() != nil && hasPrefixIn(u.Obj().Pkg().Path(), s.c.paramTypes)
-		default:
-			return false
-		}
-	}
-	return false
+// devToolFile: build-time tools and test support print diagnostics to stderr;
+// they are not part of the served binary and log nothing a caller or an
+// operator's log pipeline sees.
+func devToolFile(path string) bool {
+	return strings.Contains(path, "/scripts/") || strings.Contains(path, "/internal/testsupport/") || strings.Contains(path, "/e2e/")
 }
 
 // sinkArgs are the expressions a call renders to a log line or a span: every
@@ -529,76 +330,46 @@ func sinkArgs(c *ast.CallExpr) []ast.Expr {
 }
 
 // upstreamScanPkgs reports every logged argument of a production file that
-// carries upstream text outside a redact.* helper.
+// carries an error (or upstream Status text) outside a redact.* helper.
 func upstreamScanPkgs(pkgs []*packages.Package, cfg upstreamCfg) []string {
-	type unit struct {
-		p *packages.Package
-		d ast.Decl
-	}
-	var units []unit
+	var hits []string
 	for _, p := range pkgs {
 		for _, f := range p.Syntax {
-			if strings.HasSuffix(p.Fset.Position(f.Pos()).Filename, "_test.go") {
+			fname := p.Fset.Position(f.Pos()).Filename
+			if strings.HasSuffix(fname, "_test.go") || devToolFile(fname) {
 				continue
 			}
 			for _, d := range f.Decls {
-				units = append(units, unit{p, d})
+				s := &upstreamScan{c: cfg, info: p.TypesInfo, asg: map[types.Object][]asgn{}}
+				s.collect(d)
+				ast.Inspect(d, func(n ast.Node) bool {
+					c, ok := n.(*ast.CallExpr)
+					if !ok {
+						return true
+					}
+					if fn := s.callee(c); fn != nil && fn.Pkg() != nil {
+						if cfg.cleanPkgs[fn.Pkg().Path()] {
+							return false // redact.*(...): its arguments are the helper's input
+						}
+						if fn.Pkg().Path() == "net/http" {
+							return true // http.Error writes the caller's response, not a log line
+						}
+					}
+					for _, a := range sinkArgs(c) {
+						if tv, ok := p.TypesInfo.Types[a]; ok && tv.Type != nil && isSlogType(tv.Type) {
+							continue // an Attr/Value: its own constructor call is checked
+						}
+						if s.tainted(a) {
+							pos := p.Fset.Position(a.Pos())
+							hits = append(hits, fmt.Sprintf("%s/%s:%d: logged %s is, or carries, an error: log it through redact.UpstreamErr(key, err) "+
+								"(or redact.UpstreamStatus / redact.Err), never raw (#1684, #1686)",
+								filepath.Base(filepath.Dir(pos.Filename)), filepath.Base(pos.Filename), pos.Line, types.ExprString(a)))
+						}
+					}
+					return true
+				})
 			}
 		}
-	}
-	st := newTaintState()
-	// analyze builds the per-declaration scan against the current summary. A
-	// declaration whose closure returns an upstream error makes errgroup.Wait
-	// upstream inside it, which needs a second collect.
-	analyze := func(u unit, summarize bool) *upstreamScan {
-		s := &upstreamScan{c: cfg, info: u.p.TypesInfo, st: st, asg: map[types.Object][]asgn{}}
-		s.collect(u.d)
-		if fd, ok := u.d.(*ast.FuncDecl); ok {
-			if s.returnsUpstream(fd) {
-				s.closureOK = true
-				s.asg = map[types.Object][]asgn{}
-				s.collect(u.d)
-			}
-			if summarize {
-				s.returnsUpstream(fd)
-			}
-		}
-		return s
-	}
-	for round := 0; round < 100; round++ { // fixpoint: the summary only grows
-		st.changed = false
-		for _, u := range units {
-			analyze(u, true)
-		}
-		if !st.changed {
-			break
-		}
-	}
-	var hits []string
-	for _, u := range units {
-		p, d := u.p, u.d
-		s := analyze(u, false)
-		ast.Inspect(d, func(n ast.Node) bool {
-			c, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			if fn := s.callee(c); fn != nil && fn.Pkg() != nil && cfg.cleanPkgs[fn.Pkg().Path()] {
-				return false // redact.*(...): its arguments are the helper's input
-			}
-			for _, a := range sinkArgs(c) {
-				if tv, ok := p.TypesInfo.Types[a]; ok && tv.Type != nil && isSlogType(tv.Type) {
-					continue // an Attr/Value: its own constructor call is checked
-				}
-				if s.tainted(a) {
-					pos := p.Fset.Position(a.Pos())
-					hits = append(hits, fmt.Sprintf("%s/%s:%d: logged %s carries upstream error/Status text — log status, reason, "+
-						"redact.UpstreamText and redact.ServiceAccountsAttr (or redact.Err for a snowplow-own error)",
-						filepath.Base(filepath.Dir(pos.Filename)), filepath.Base(pos.Filename), pos.Line, types.ExprString(a)))
-				}
-			}
-			return true
-		})
 	}
 	sort.Strings(hits)
 	return hits
@@ -613,7 +384,7 @@ func TestS453_NoLoggedValueIsUpstreamStatusText(t *testing.T) {
 		t.Fatalf("NON-VACUITY: only %d packages loaded", len(pkgs))
 	}
 	for _, h := range upstreamScanPkgs(pkgs, upstreamProd) {
-		t.Errorf("#1684 upstream text on a log line: %s", h)
+		t.Errorf("#1686 raw error on a log line: %s", h)
 	}
 }
 
@@ -622,7 +393,7 @@ func TestS453_NoLoggedValueIsUpstreamStatusText(t *testing.T) {
 // each clean shape not.
 func TestS453_UpstreamScanDetectsEveryShape(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "fixture")
-	for _, d := range []string{"", "api", "client", "redact", "errgroup"} {
+	for _, d := range []string{"", "api", "client", "redact"} {
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -636,19 +407,13 @@ func (e *StatusError) Error() string { return e.ErrStatus.Message }
 func (e *StatusError) Status() Status { return e.ErrStatus }
 `,
 		"client/client.go": `package client
-type Reflector struct{}
 func Get(name string) (string, error) { return name, nil }
-`,
-		"errgroup/eg.go": `package errgroup
-type Group struct{}
-func (g *Group) Go(f func() error) {}
-func (g *Group) Wait() error { return nil }
 `,
 		"redact/redact.go": `package redact
 import "log/slog"
-func UpstreamText(s string) slog.Attr { return slog.String("msg_sha256", s[:1]) }
+func UpstreamErr(key string, err error) slog.Attr { return slog.String(key, "x") }
+func UpstreamStatus(key string, code int, reason, msg string) slog.Attr { return slog.Group(key, slog.Int("status", code)) }
 func Err(err error) string { return "x" }
-func ServiceAccountsAttr(s string) slog.Attr { return slog.Attr{} }
 `,
 		"f.go": `package fixture
 
@@ -659,94 +424,29 @@ import (
 
 	"fixture/api"
 	"fixture/client"
-	"fixture/errgroup"
 	"fixture/redact"
 )
 
-// ---- #1686 interprocedural shapes ----
+// ErrOwn is the one allowlisted sentinel.
+var ErrOwn = errors.New("own sentinel")
 
-// helper returning a wrapped apiserver error (the rbac.selfSubjectAccessReview shape)
+// a helper returning a wrapped apiserver error (the rbac.selfSubjectAccessReview shape)
 func review() error {
 	_, err := client.Get("ssar")
-	return fmt.Errorf("%w: %w", errors.New("unavailable"), err)
+	return fmt.Errorf("%w: %w", ErrOwn, err)
 }
-
-// a helper of a helper: the summary is a fixpoint
-func evaluate() (bool, error) {
-	if err := review(); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-// named result, bare return
-func named() (err error) {
-	_, err = client.Get("n")
-	return
-}
-
-// a closure of the function returns it; Wait() carries it out
-func group() error {
-	var g errgroup.Group
-	g.Go(func() error {
-		_, err := client.Get("g")
-		return err
-	})
-	return g.Wait()
-}
-
-// a snowplow-own error only
-func ownOnly() error { return errors.New("dial") }
 
 type holder struct{ err error }
 
-func fill() *holder {
-	h := &holder{}
-	_, e := client.Get("f")
-	h.err = e
-	return h
+func (h *holder) Do() error { return h.err }
+
+type wrapper struct {
+	n   int
+	err error
 }
-
-func lit() holder {
-	_, e := client.Get("l")
-	return holder{err: e}
-}
-
-func lit2() holder {
-	_, e := client.Get("l2")
-	return holder{e}
-}
-
-type clean struct{ err error }
-
-func mkClean() clean { return clean{err: errors.New("x")} }
 
 func sink(reason string, err error) {
 	slog.Warn("s", slog.String("reason", reason), slog.Any("err", err)) // LEAK
-}
-
-func feedSink() { sink("r", review()) }
-
-func Callers(l *slog.Logger) {
-	_, err := evaluate()
-	slog.Error("q1", slog.Any("err", err)) // LEAK
-	if e := review(); e != nil {
-		l.Error("q2", "err", e) // LEAK
-	}
-	slog.Error("q3", slog.Any("err", named())) // LEAK
-	slog.Error("q4", slog.Any("err", group())) // LEAK
-	slog.Error("q5", slog.Any("err", fill().err)) // LEAK
-	h := lit()
-	slog.Error("q6", slog.Any("err", h.err)) // LEAK
-	h2 := lit2()
-	slog.Error("q7", slog.Any("err", h2.err)) // LEAK
-	slog.Error("q8", slog.Any("err", ownOnly())) // CLEAN
-	slog.Error("q9", slog.Any("err", mkClean().err)) // CLEAN
-	slog.Error("q10", redact.UpstreamText(review().Error())) // CLEAN
-	ok, err2 := evaluate()
-	slog.Error("q11", slog.Bool("ok", ok), slog.Bool("failed", err2 != nil && !ok)) // CLEAN
-	var w *slog.Logger = l
-	_ = w
 }
 
 func F(l *slog.Logger, rt api.Status, se *api.StatusError, own error) {
@@ -764,16 +464,32 @@ func F(l *slog.Logger, rt api.Status, se *api.StatusError, own error) {
 	n := m + "!"
 	slog.Error("i", slog.String("e", n)) // LEAK
 	slog.Error("j: "+m, slog.Int("code", rt.Code)) // LEAK
-	h := func(r *client.Reflector, e error) {
+	h := func(e error) {
 		slog.Warn("k", slog.Any("err", e)) // LEAK
 	}
 	_ = h
-	slog.Error("l", redact.UpstreamText(rt.Message), slog.Int("status", rt.Code), slog.String("reason", rt.Reason)) // CLEAN
-	slog.Error("m", slog.String("err", redact.Err(err)), redact.ServiceAccountsAttr(rt.Message)) // CLEAN
-	slog.Error("n", slog.Any("err", own), slog.String("e", errors.New("x").Error())) // CLEAN
+	// #1686 shapes: a helper's wrapped error, a func value, a method value, a field, a holder
+	slog.Error("q1", slog.Any("err", review())) // LEAK
+	fv := func() error { return review() }
+	slog.Error("q2", slog.Any("err", fv())) // LEAK
+	hh := &holder{}
+	mv := hh.Do
+	slog.Error("q3", slog.Any("err", mv())) // LEAK
+	slog.Error("q4", slog.Any("err", hh.err)) // LEAK
+	slog.Error("q5", slog.Any("w", wrapper{err: review()})) // LEAK
+	slog.Error("q6", slog.Any("err", own)) // LEAK
+	slog.Error("q7", slog.Any("err", errors.New("x"))) // LEAK
+	slog.Error("q8", slog.String("e", fmt.Sprintf("%v", own))) // LEAK
+	feedSink := func() { sink("r", review()) }
+	_ = feedSink
+
+	slog.Error("l", redact.UpstreamStatus("err", rt.Code, rt.Reason, rt.Message)) // CLEAN
+	slog.Error("m", slog.String("err", redact.Err(err)), redact.UpstreamErr("err2", own)) // CLEAN
 	slog.Error("o", slog.Int("code", rt.Code), slog.String("reason", se.Status().Reason)) // CLEAN
-	own2 := errors.New("dial")
-	slog.Error("p", slog.Any("err", own2)) // CLEAN
+	slog.Error("p", slog.Any("err", ErrOwn)) // CLEAN (allowlisted sentinel)
+	slog.Error("r", slog.Bool("failed", err != nil && !errors.Is(err, ErrOwn))) // CLEAN
+	slog.Error("s", redact.UpstreamErr("err", review())) // CLEAN
+	slog.Error("t", slog.String("e", ErrOwn.Error())) // CLEAN (allowlisted sentinel)
 }
 `,
 	}
@@ -783,11 +499,9 @@ func F(l *slog.Logger, rt api.Status, se *api.StatusError, own error) {
 		}
 	}
 	cfg := upstreamCfg{
-		typeNames:   map[string]bool{"fixture/api.StatusError": true, "fixture/api.Status": true},
-		srcPrefixes: []string{"fixture/client"},
-		paramTypes:  []string{"fixture/client"},
-		cleanPkgs:   map[string]bool{"fixture/redact": true},
-		groupPkgs:   map[string]bool{"fixture/errgroup": true},
+		typeNames: map[string]bool{"fixture/api.StatusError": true, "fixture/api.Status": true},
+		cleanPkgs: map[string]bool{"fixture/redact": true},
+		allow:     map[string]string{"fixture.ErrOwn": "a constant sentinel with no upstream text"},
 	}
 	hits := upstreamScanPkgs(loadPackages(t, dir), cfg)
 	src := files["f.go"]
@@ -797,8 +511,8 @@ func F(l *slog.Logger, rt api.Status, se *api.StatusError, own error) {
 			want[i+1] = true
 		}
 	}
-	if len(want) != 19 {
-		t.Fatalf("fixture has %d LEAK markers, want 19", len(want))
+	if len(want) != 20 {
+		t.Fatalf("fixture has %d LEAK markers, want 20", len(want))
 	}
 	got := map[int]bool{}
 	for _, h := range hits {

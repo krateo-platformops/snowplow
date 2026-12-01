@@ -75,6 +75,8 @@ import (
 	clientfeatures "k8s.io/client-go/features"
 	"k8s.io/client-go/metadata"
 	clientcache "k8s.io/client-go/tools/cache"
+
+	"github.com/krateo-platformops/snowplow/internal/redact"
 )
 
 // StartStoreVerification starts the deadline walker. Called from main.go
@@ -389,7 +391,7 @@ func forcedVerify(ctx context.Context, gvr schema.GroupVersionResource) {
 		slog.WarnContext(ctx, "cache.store.verification_list_failed",
 			slog.String("subsystem", "cache"),
 			slog.String("gvr", gvr.String()),
-			slog.String("error", err.Error()),
+			redact.UpstreamErr("error", err),
 			slog.String("hint", "the deadline pass could not read this GVR, so it stays unverified and "+
 				"store_gvrs_unverified will count it — a divergence zero for this GVR means "+
 				"nothing until this clears"))

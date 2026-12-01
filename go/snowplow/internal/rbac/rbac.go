@@ -49,7 +49,7 @@ func UserCan(ctx context.Context, opts UserCanOptions) (ok bool) {
 	if !cache.Disabled() {
 		ui, err := xcontext.UserInfo(ctx)
 		if err != nil {
-			log.ErrorContext(ctx, "rbac.UserCan: unable to extract UserInfo", slog.Any("err", err))
+			log.ErrorContext(ctx, "rbac.UserCan: unable to extract UserInfo", redact.UpstreamErr("err", err))
 			return false
 		}
 		// Ship 0.30.242 H.c-layered Phase 2 step 2a — EvaluateRBAC returns
@@ -108,13 +108,13 @@ func selfSubjectAccessReview(ctx context.Context, check EvaluateOptions) (ok boo
 
 	ep, err := xcontext.UserConfig(ctx)
 	if err != nil {
-		log.ErrorContext(ctx, "unable to get user endpoint", slog.Any("err", err))
+		log.ErrorContext(ctx, "unable to get user endpoint", redact.UpstreamErr("err", err))
 		return false, fmt.Errorf("%w: no user endpoint: %w", ErrReviewUnavailable, err)
 	}
 
 	clientset, err := sarClientsetForEndpoint(ctx, ep)
 	if err != nil {
-		log.ErrorContext(ctx, "unable to create kubernetes clientset for SAR", slog.Any("err", err))
+		log.ErrorContext(ctx, "unable to create kubernetes clientset for SAR", redact.UpstreamErr("err", err))
 		return false, fmt.Errorf("%w: no clientset: %w", ErrReviewUnavailable, err)
 	}
 

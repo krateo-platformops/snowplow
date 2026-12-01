@@ -5,13 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"strings"
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/http/response"
 	"github.com/krateo-platformops/plumbing/jqutil"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	jqsupport "github.com/krateo-platformops/snowplow/internal/support/jq"
 )
 
@@ -44,7 +44,7 @@ func JQ() http.HandlerFunc {
 
 		_, err := xcontext.UserConfig(req.Context())
 		if err != nil {
-			log.ErrorContext(req.Context(), "unable to get user endpoint", slog.Any("err", err))
+			log.ErrorContext(req.Context(), "unable to get user endpoint", redact.UpstreamErr("err", err))
 			response.Unauthorized(wri, err)
 			return
 		}
@@ -52,7 +52,7 @@ func JQ() http.HandlerFunc {
 		contentType := req.Header.Get("Content-Type")
 		if !strings.Contains(contentType, "application/json") {
 			err := fmt.Errorf("unsupported content type '%s' use 'application/json'", contentType)
-			log.ErrorContext(req.Context(), err.Error())
+			log.ErrorContext(req.Context(), "unsupported content type", redact.UpstreamErr("err", err))
 			response.NotAcceptable(wri, err)
 			return
 		}
@@ -61,7 +61,7 @@ func JQ() http.HandlerFunc {
 		dec := json.NewDecoder(io.LimitReader(req.Body, MaxBodySize))
 		err = dec.Decode(in)
 		if err != nil {
-			log.ErrorContext(req.Context(), "unable to decode JSON body", slog.Any("err", err))
+			log.ErrorContext(req.Context(), "unable to decode JSON body", redact.UpstreamErr("err", err))
 			response.InternalError(wri, err)
 			return
 		}
@@ -72,7 +72,7 @@ func JQ() http.HandlerFunc {
 			ModuleLoader: jqsupport.ModuleLoader(),
 		})
 		if err != nil {
-			log.ErrorContext(req.Context(), "unable to evaluate JQ query", slog.Any("err", err))
+			log.ErrorContext(req.Context(), "unable to evaluate JQ query", redact.UpstreamErr("err", err))
 			response.InternalError(wri, err)
 			return
 		}

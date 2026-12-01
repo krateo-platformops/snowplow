@@ -90,6 +90,7 @@ import (
 	"k8s.io/client-go/metadata/metadatainformer"
 	clientcache "k8s.io/client-go/tools/cache"
 
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/workclass"
 )
 
@@ -306,7 +307,7 @@ func (rw *ResourceWatcher) wireInstanceLocked(ctx context.Context, gvr schema.Gr
 			slog.String("subsystem", "cache"),
 			slog.String("resource_type", resourceType),
 			slog.String("path", path),
-			slog.String("error", regErr.Error()),
+			redact.UpstreamErr("error", regErr),
 		)
 	}
 	attachMatchingHandlerExtensions(rw, gvr, &adaptingAttacher{
@@ -467,7 +468,7 @@ func (rw *ResourceWatcher) constructCandidateLocked(gvr schema.GroupVersionResou
 			slog.String("subsystem", "cache"),
 			slog.String("resource_type", gvrResourceTypeString(gvr)),
 			slog.String("path", "swap-candidate"),
-			slog.String("error", err.Error()),
+			redact.UpstreamErr("error", err),
 		)
 	}
 	// log-ctx-waiver: detached: a store rebuild runs for the CRD worker or the repair path, never a request

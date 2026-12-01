@@ -67,6 +67,7 @@ import (
 	"github.com/krateo-platformops/plumbing/endpoints"
 	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/objects"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets"
 	"github.com/krateo-platformops/snowplow/internal/workclass"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -387,7 +388,7 @@ func drainApiRefPaginationJobs(
 				slog.String("subsystem", "cache"),
 				slog.Int("completed", completed),
 				slog.Int("remaining", len(jobs)-completed),
-				slog.Any("err", err),
+				redact.UpstreamErr("err", err),
 				slog.Int64("elapsed_ms", time.Since(start).Milliseconds()),
 			)
 			return
@@ -538,7 +539,7 @@ func recollectPendingApiRefPaginationJobs(ctx context.Context, c *apiRefPaginati
 			log.WarnContext(ctx, "phase1.pagination_recollect.ctx_cancel_during_settle",
 				slog.String("subsystem", "cache"),
 				slog.Int("candidates", len(candidates)),
-				slog.Any("err", ctx.Err()),
+				redact.UpstreamErr("err", ctx.Err()),
 			)
 			return
 		case <-t.C:
@@ -551,7 +552,7 @@ func recollectPendingApiRefPaginationJobs(ctx context.Context, c *apiRefPaginati
 			log.WarnContext(ctx, "phase1.pagination_recollect.ctx_cancel",
 				slog.String("subsystem", "cache"),
 				slog.Int("recollected", recollected),
-				slog.Any("err", err),
+				redact.UpstreamErr("err", err),
 			)
 			return
 		}
@@ -592,7 +593,7 @@ func recollectPendingApiRefPaginationJobs(ctx context.Context, c *apiRefPaginati
 				slog.String("gvr", cand.GVR.String()),
 				slog.String("ns", ns),
 				slog.String("name", name),
-				slog.Any("err", err),
+				redact.UpstreamErr("err", err),
 			)
 			continue
 		}

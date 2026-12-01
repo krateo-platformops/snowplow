@@ -56,6 +56,7 @@ import (
 	"sync"
 
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -173,12 +174,12 @@ var annotatedGVRs sync.Map // map[schema.GroupVersionResource]struct{}
 //
 // Decision rule:
 //
-//   1. RBAC GVRs are NEVER metadata-only (typed-RBAC needs spec/rules).
-//   2. bytes-override groups are NEVER metadata-only (Ship H1 — see
-//      below): the bytes representation needs the FULL object.
-//   3. If the annotated set contains this exact GVR, return true.
-//   4. If any seed pattern matches (Group + Resource-prefix), return true.
-//   5. Otherwise, return false (default: full Unstructured informer).
+//  1. RBAC GVRs are NEVER metadata-only (typed-RBAC needs spec/rules).
+//  2. bytes-override groups are NEVER metadata-only (Ship H1 — see
+//     below): the bytes representation needs the FULL object.
+//  3. If the annotated set contains this exact GVR, return true.
+//  4. If any seed pattern matches (Group + Resource-prefix), return true.
+//  5. Otherwise, return false (default: full Unstructured informer).
 //
 // Per the binding constraint in `feedback_no_special_cases.md`: this
 // function is the only place per-GVR routing logic lives. `EnsureResourceType`
@@ -295,7 +296,7 @@ func DiscoverMetadataOnlyAnnotations(ctx context.Context, cfg *rest.Config) {
 	if err != nil {
 		slog.WarnContext(ctx, "cache.discover_metadata_only.client_construct_failed",
 			slog.String("subsystem", "cache"),
-			slog.String("error", err.Error()),
+			redact.UpstreamErr("error", err),
 			slog.String("hint", "annotation discovery offline; seed-only routing remains active"))
 		return
 	}
@@ -336,7 +337,7 @@ func discoverMetadataOnlyAnnotationsWithClient(ctx context.Context, lister crdLi
 		if err != nil {
 			slog.WarnContext(ctx, "cache.discover_metadata_only.list_failed",
 				slog.String("subsystem", "cache"),
-				slog.String("error", err.Error()),
+				redact.UpstreamErr("error", err),
 				slog.Int("discovered_before_failure", discovered),
 				slog.String("hint", "partial annotation set; seed remains active for OOM-safety"))
 			return

@@ -68,6 +68,7 @@ import (
 	"time"
 
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/slowcall"
 	"github.com/krateo-platformops/snowplow/internal/workclass"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -807,7 +808,7 @@ func (e *prewarmEngine) processScope(ctx context.Context, s prewarmScope) {
 		slog.WarnContext(ctx, "prewarm.engine.scope_incomplete",
 			slog.String("subsystem", "cache"),
 			slog.String("scope", s.key()),
-			slog.Any("err", err),
+			redact.UpstreamErr("err", err),
 			slog.String("kind", string(s.kind)),
 			slog.String("outcome", outcome),
 			slog.Int64("planned", passStats.plannedN()),
@@ -845,7 +846,7 @@ func (e *prewarmEngine) processScope(ctx context.Context, s prewarmScope) {
 				slog.Int("attempt", e.queue.NumRequeues(s)),
 				slog.Bool("progress", progress),
 				slog.Uint64("new_done", newDone),
-				slog.Any("err", err),
+				redact.UpstreamErr("err", err),
 				slog.String("effect", "engine-owned resume: cut/failed scope re-enqueued with "+
 					"rate-limited backoff (F.4); a boot deadline-cut resumes as a continuation chunk, "+
 					"no dependence on config-vars events"),

@@ -213,7 +213,7 @@ func (s *scanner) identityExpr(e ast.Expr) string {
 // Status.message (a Status Message field, however reached: rt.Message,
 // res.Message, statusErr.Status().Message) can name the requesting user in
 // admission text no pattern lists, so it never reaches a log attribute or a
-// span, scrubbed or not. Only redact.UpstreamText(msg), a digest, may carry it.
+// span, scrubbed or not. Only redact.UpstreamStatus (a digest and positively extracted service accounts, inside the err group) may carry it.
 func (s *scanner) upstreamTextExpr(e ast.Expr) string {
 	hit := ""
 	ast.Inspect(e, func(n ast.Node) bool {
@@ -234,7 +234,7 @@ func (s *scanner) upstreamTextExpr(e ast.Expr) string {
 
 func (s *scanner) checkAttr(n ast.Node, key string, val ast.Expr) {
 	if src := s.upstreamTextExpr(val); src != "" {
-		s.add(n, "attribute %q reads upstream Status text %s: log redact.UpstreamText (a digest), never the text (#1682)", key, src)
+		s.add(n, "attribute %q reads upstream Status text %s: log redact.UpstreamStatus (a digest), never the text (#1682)", key, src)
 		return
 	}
 	if isIdentityKey(key) {
@@ -520,7 +520,7 @@ func TestS453_GuardDetectsEveryShape(t *testing.T) {
 		"prefix concat": `log.Info("m", slog.String("target", "url "+redact.URL(u)))`,
 		"opaque label":  `log.Info("m", slog.String("key", redact.Prefixed("key", k)))`,
 		"scrubbed err":  `log.Info("m", slog.String("err", redact.Err(err)))`,
-		"digest":        `log.Info("m", redact.UpstreamText(rt.Message), slog.Int("status", rt.Code))`,
+		"digest":        `log.Info("m", redact.UpstreamStatus("err", rt.Code, "", rt.Message))`,
 		"non-log Info":  `x.Info()`,
 		"other logger":  `c := use.NewChain(use.TraceId(), middleware.RequestLogger(log)); _ = c`,
 		"group of attr": `log.Info("m", slog.Group("page", slog.Int("size", n)))`,

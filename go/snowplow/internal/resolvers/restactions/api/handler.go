@@ -13,6 +13,7 @@ import (
 	"github.com/krateo-platformops/plumbing/ptr"
 	templates "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/listenvelope"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/slowcall"
 	jqsupport "github.com/krateo-platformops/snowplow/internal/support/jq"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -306,7 +307,7 @@ func jsonHandlerCore(ctx context.Context, opts jsonHandlerOptions, tmp any) erro
 				slog.String("stage", opts.key),
 				slog.String("restaction_namespace", opts.raNamespace),
 				slog.String("restaction_name", opts.raName),
-				slog.String("filter", q), slog.Any("error", err))
+				slog.String("filter", q), redact.UpstreamErr("error", err))
 			return fmt.Errorf("jq filter %q failed: %w", q, err)
 		case !ok:
 			// Zero-yield (jq `empty`). Current: jqutil.Eval returns "",

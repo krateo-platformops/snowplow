@@ -241,7 +241,7 @@ func StartSecretsInformer(ctx context.Context, rc *rest.Config, namespace string
 		// wait below).
 		slog.WarnContext(ctx, "cache.secrets.informer.add_event_handler_failed",
 			slog.String("subsystem", "cache"),
-			slog.Any("err", err),
+			redact.UpstreamErr("err", err),
 		)
 	}
 

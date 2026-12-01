@@ -356,7 +356,7 @@ func installControllerHealthHandlers(inf clientcache.SharedIndexInformer) {
 		// log-ctx-waiver: boot: wired once, before the controller-health informers start
 		slog.Warn("cache.controller_health.add_event_handler_failed",
 			slog.String("subsystem", "cache"),
-			slog.Any("err", err),
+			redact.UpstreamErr("err", err),
 		)
 	}
 }
@@ -669,7 +669,7 @@ func (h *controllerHealthHandle) podRestartCounts(dep *appsv1.Deployment) (map[s
 			slog.String("subsystem", "cache"),
 			slog.String("ns", dep.Namespace),
 			slog.String("name", dep.Name),
-			slog.Any("err", err),
+			redact.UpstreamErr("err", err),
 			slog.String("consequence", "pod-restart conjunct reports nothing for this controller rather than counting every pod in the namespace"),
 		)
 		return out, total

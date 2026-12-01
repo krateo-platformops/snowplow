@@ -451,7 +451,7 @@ func (r *resolveRun) recordServedListDeny(dictMu *sync.Mutex, itemErrs []error, 
 		slog.String("restaction_name", r.opts.RESTActionName),
 		redact.PathAttr("path", call.Path),
 		slog.String("dispatch", dispatch),
-		slog.String("error", deny.Error()))
+		redact.UpstreamErr("error", deny))
 	r.recordRBACDeny(dictMu, itemErrs, id, i, call, deny)
 }
 
@@ -517,7 +517,7 @@ func (r *resolveRun) resolveStageEndpoint(id string, apiCall *templates.API, uaf
 		if saErr != nil {
 			r.log.Log(r.ctx, FailureLevelOf(r.ctx, slog.LevelError, "stage.uaf.saEndpoint\x00"+id, saErr),
 				"userAccessFilter: cannot acquire ServiceAccount endpoint; falling through to per-user dispatch (degraded mode)",
-				slog.String("name", id), slog.Any("err", saErr))
+				slog.String("name", id), redact.UpstreamErr("err", saErr))
 			// Fail-closed-but-respond: per Revision 5 atomic
 			// ship there is no toggle to fall back to the
 			// per-user path correctly (we'd leak the user
@@ -655,7 +655,7 @@ func (r *resolveRun) evalEndpointRef(ref *templates.Reference) (*templates.Refer
 		bumpNondialJQError(nondialEndpointRefName)
 		r.log.Debug("endpoint_ref.name.jq_error",
 			slog.String("ref_name", ref.Name),
-			slog.Any("err", jqErr),
+			redact.UpstreamErr("err", jqErr),
 		)
 		rendered = jqErr.Error() // byte-identical to evalJQ's pre-#341 swallow value
 	}
@@ -1085,7 +1085,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 				slog.String("name", id),
 				redact.PathAttr("path", call.Path),
 				slog.String("dispatch", dispatch+"-resolve"),
-				slog.String("error", rerr.Error()))
+				redact.UpstreamErr("error", rerr))
 			var itemErr error
 			if !call.ContinueOnError {
 				itemErr = fmt.Errorf("api %s item %d failed: %w", id, i, rerr)
@@ -1104,7 +1104,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 				slog.String("name", id),
 				redact.PathAttr("path", call.Path),
 				slog.String("dispatch", dispatch),
-				slog.String("error", ferr.Error()))
+				redact.UpstreamErr("error", ferr))
 			var itemErr error
 			if !call.ContinueOnError {
 				itemErr = fmt.Errorf("api %s item %d failed: %w", id, i, ferr)
@@ -1177,7 +1177,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 					"apistage content fill not admitted",
 					slog.String("name", id),
 					redact.PathAttr("path", call.Path),
-					slog.String("error", cerr.Error()))
+					redact.UpstreamErr("error", cerr))
 				var itemErr error
 				if !call.ContinueOnError {
 					itemErr = fmt.Errorf("api %s item %d failed: %w", id, i, cerr)
@@ -1218,7 +1218,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 							slog.String("name", id),
 							redact.PathAttr("path", call.Path),
 							slog.String("dispatch", "apistage-content-resolve"),
-							slog.String("error", rerr.Error()))
+							redact.UpstreamErr("error", rerr))
 						var itemErr error
 						if !call.ContinueOnError {
 							itemErr = fmt.Errorf("api %s item %d failed: %w", id, i, rerr)
@@ -1243,7 +1243,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 								slog.String("name", id),
 								redact.PathAttr("path", call.Path),
 								slog.String("dispatch", dispatch),
-								slog.String("error", ferr.Error()))
+								redact.UpstreamErr("error", ferr))
 							var itemErr error
 							if !call.ContinueOnError {
 								itemErr = fmt.Errorf("api %s item %d failed: %w", id, i, ferr)
@@ -1395,7 +1395,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 				// token (#267 gap, cause a′) vs sa_dial=false a rejected
 				// per-user clientconfig (cause b).
 				slog.Bool("sa_dial", cache.ServiceAccountDialFromContext(gctx)),
-				slog.String("error", ierr.Error()))
+				redact.UpstreamErr("error", ierr))
 			// Ship 0.30.257 (#313) W-A + layer (b) + Option C-A,
 			// deduplicated into recordItemError. The %w-wrapped cause
 			// moves from g.Wait() to itemErrs[i], built lazily only
@@ -1502,7 +1502,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 				// the clean a′/b read via sa_dial is the internal-rest-config and
 				// external/owned-fetch sites.
 				slog.Bool("sa_dial", cache.ServiceAccountDialFromContext(gctx)),
-				slog.String("error", derr.Error()))
+				redact.UpstreamErr("error", derr))
 			var itemErr error
 			if !call.ContinueOnError {
 				itemErr = fmt.Errorf("api %s item %d failed: %w", id, i, derr)
@@ -1515,7 +1515,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 				slog.String("name", id),
 				redact.PathAttr("path", call.Path),
 				slog.String("dispatch", dispatch),
-				slog.String("error", ferr.Error()))
+				redact.UpstreamErr("error", ferr))
 			var itemErr error
 			if !call.ContinueOnError {
 				itemErr = fmt.Errorf("api %s item %d failed: %w", id, i, ferr)
@@ -1573,7 +1573,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 				slog.String("name", id),
 				redact.PathAttr("path", call.Path),
 				slog.String("dispatch", dispatch),
-				slog.String("error", rerr.Error()))
+				redact.UpstreamErr("error", rerr))
 			var itemErr error
 			if !call.ContinueOnError {
 				itemErr = fmt.Errorf("api %s item %d failed: %w", id, i, rerr)
@@ -1586,7 +1586,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 				slog.String("name", id),
 				redact.PathAttr("path", call.Path),
 				slog.String("dispatch", dispatch),
-				slog.String("error", ferr.Error()))
+				redact.UpstreamErr("error", ferr))
 			var itemErr error
 			if !call.ContinueOnError {
 				itemErr = fmt.Errorf("api %s item %d failed: %w", id, i, ferr)
@@ -1820,15 +1820,13 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			// SA-endpoint token (#267 gap, cause a′) vs sa_dial=false a
 			// rejected per-user clientconfig (cause b).
 			slog.Bool("sa_dial", cache.ServiceAccountDialFromContext(gctx)),
-			slog.Int("status", res.Code),
-			slog.String("reason", string(res.Reason)),
-			redact.UpstreamText(res.Message), // #1682: digest and service accounts only, never the upstream text
-			redact.ServiceAccountsAttr(res.Message))
+			// #1682, #1688: status, reason, digest and service accounts only, never the upstream text
+			redact.UpstreamStatus("err", res.Code, string(res.Reason), res.Message))
 
 		asMap, mapErr := response.AsMap(res)
 		if mapErr != nil {
 			r.log.Log(fctx, FailureLevelOf(r.ctx, slog.LevelWarn, "stage.status\x00"+id+"\x00"+call.Path, mapErr),
-				"unable to encode status as dict", slog.Any("err", mapErr))
+				"unable to encode status as dict", redact.UpstreamErr("err", mapErr))
 		}
 
 		// Ship 0.30.257 (#313) W-A + layer (b) + Option C-A,
@@ -1983,7 +1981,7 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 	// atomic load) and inert on the happy path.
 	if err := r.ctx.Err(); err != nil {
 		r.log.Debug("api.Resolve: caller context cancelled; aborting remaining stages",
-			slog.String("name", id), slog.Any("err", err))
+			slog.String("name", id), redact.UpstreamErr("err", err))
 		recordStageTiming()
 		return true
 	}
@@ -2353,7 +2351,7 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 	st.noteItemErrs(itemErrs)
 	if err != nil {
 		r.log.Debug("api stage short-circuited on hard error",
-			slog.String("name", id), slog.Any("err", err))
+			slog.String("name", id), redact.UpstreamErr("err", err))
 		stageTiming.IteratorElapsedMs = time.Since(iterStart).Milliseconds()
 		recordStageTiming()
 		return true
@@ -2387,7 +2385,7 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 	// above) decide whether the partial-with-errors result is PERSISTED.
 	if joined := errors.Join(itemErrs...); joined != nil {
 		r.log.Debug("api stage had per-item errors (continuing)",
-			slog.String("name", id), slog.Any("err", joined))
+			slog.String("name", id), redact.UpstreamErr("err", joined))
 	}
 	if r.failure == nil {
 		r.failure = firstStageFailure(itemErrs, sc.calls)
@@ -2508,7 +2506,7 @@ func resolveStages(ctx context.Context, opts ResolveOptions) (map[string]any, *S
 	user, err := xcontext.UserInfo(ctx)
 	if err != nil {
 		log.Log(ctx, FailureLevelOf(ctx, slog.LevelError, "resolve.userInfo", err),
-			"unable to fetch user info from context", slog.Any("err", err))
+			"unable to fetch user info from context", redact.UpstreamErr("err", err))
 		return abortedResolve(ctx, opts.Items)
 	}
 
@@ -2516,7 +2514,7 @@ func resolveStages(ctx context.Context, opts ResolveOptions) (map[string]any, *S
 	names, err := topologicalSort(opts.Items)
 	if err != nil {
 		log.Log(ctx, FailureLevelOf(ctx, slog.LevelError, "resolve.dependsOn", err),
-			"unable to sorted api by deps", slog.Any("error", err))
+			"unable to sorted api by deps", redact.UpstreamErr("error", err))
 		return abortedResolve(ctx, opts.Items)
 	}
 	log.Debug("sorted api by deps", slog.Any("names", names))
@@ -2748,7 +2746,7 @@ func lazyRegisterInnerCallPaths(ctx context.Context, log *slog.Logger, opts []ht
 								log.Debug("cache.discovery.group_resources_fetch_failed",
 									slog.String("subsystem", "cache"),
 									slog.String("group", grp),
-									slog.Any("err", err),
+									redact.UpstreamErr("err", err),
 								)
 							}
 						}
