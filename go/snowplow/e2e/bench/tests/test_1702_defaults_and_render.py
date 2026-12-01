@@ -77,19 +77,24 @@ def test_nulls_are_pruned_unless_nullable_and_unknown_fields_of_a_closed_object_
     assert schema_defaults.apply_defaults({"a": None, "n": None, "zz": 1}, s) == {"a": 1, "n": None}      # null = absent, so the default
     open_ = {"properties": {"a": {}}, "additionalProperties": True}
     assert schema_defaults.apply_defaults({"a": 1, "zz": 2}, open_) == {"a": 1, "zz": 2}
-    # an object schema with NO properties (and nothing open) loses every field, as the API server prunes it (#1703 review item 7)
-    assert schema_defaults.apply_defaults({"zz": 2}, {"properties": {}}) == {}
-    assert schema_defaults.apply_defaults({"zz": 2}, {"type": "object"}) == {}
+    # a bare typed object is OPEN in the CRD plumbing crdgen generates (transpile.go:386-397), so the API server keeps its fields; only
+    # additionalProperties:false makes it the empty closed object (#1703 review A)
+    assert schema_defaults.apply_defaults({"zz": 2}, {"type": "object"}) == {"zz": 2}
+    assert schema_defaults.apply_defaults({"zz": 2}, {"properties": {}, "type": "object"}) == {"zz": 2}
+    assert schema_defaults.apply_defaults({"zz": 2}, {"type": "object", "additionalProperties": False}) == {}
     assert schema_defaults.apply_defaults({"zz": 2}, {"type": "object", "x-kubernetes-preserve-unknown-fields": True}) == {"zz": 2}
-    assert schema_defaults.apply_defaults({"zz": 2}, {"type": "object", "additionalProperties": {"type": "integer"}}) == {"zz": 2}
     assert schema_defaults.apply_defaults({"zz": 2}, {"type": "object", "additionalProperties": True}) == {"zz": 2}
-    assert schema_defaults.apply_defaults({"zz": 2}, {"description": "no type, no properties"}) == {"zz": 2}   # not an object schema: kept
-    # the pruning goes down: a nested object with no properties is emptied, one marked preserve-unknown is not
-    nested = {"type": "object", "properties": {"a": {"type": "object"}, "b": {"type": "object", "x-kubernetes-preserve-unknown-fields": True}}}
-    assert schema_defaults.apply_defaults({"a": {"x": 1}, "b": {"y": 2}}, nested) == {"a": {}, "b": {"y": 2}}
-    # additionalProperties as a schema defaults and prunes every other key's value by that schema
+    assert schema_defaults.apply_defaults({"zz": 2}, {"description": "no type, no properties"}) == {"zz": 2}   # untyped: any value
+    # properties + an additionalProperties SCHEMA keeps the extras untouched (transpile.go:466-473); a pure map types its values by it
+    mixed = {"type": "object", "properties": {"a": {"default": 1}}, "additionalProperties": {"type": "object", "properties": {"k": {"default": 7}}}}
+    assert schema_defaults.apply_defaults({"x": {"z": 1}}, mixed) == {"a": 1, "x": {"z": 1}}
+    # the closing goes down: a nested closed object is pruned, a nested bare object is not
+    nested = {"type": "object", "properties": {"a": {"type": "object", "properties": {"p": {}}}, "b": {"type": "object"}}}
+    assert schema_defaults.apply_defaults({"a": {"x": 1, "p": 2}, "b": {"y": 2}}, nested) == {"a": {"p": 2}, "b": {"y": 2}}
     ap = {"type": "object", "additionalProperties": {"type": "object", "properties": {"k": {"default": 7}}}}
-    assert schema_defaults.apply_defaults({"one": {"zz": 1}, "two": {}}, ap) == {"one": {"k": 7}, "two": {"k": 7}}
+    assert schema_defaults.apply_defaults({"one": {"zz": 1}, "two": {}}, ap) == {"one": {"k": 7}, "two": {"k": 7}}   # each map value is a closed object
+    # a ["T","null"] node is nullable, as the generator maps it (transpile.go:340-342)
+    assert schema_defaults.apply_defaults({"n": None}, {"type": "object", "properties": {"n": {"type": ["string", "null"]}}}) == {"n": None}
 
 
 def test_the_input_is_not_mutated_and_a_default_is_a_copy():

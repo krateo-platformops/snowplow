@@ -39,6 +39,7 @@ import pytest
 from bench import gke, installer_component_values, installer_features
 from bench.load606 import SCALEUSER_PASSWORD
 from tests import _planted, fake_gke_api, fake_gke_ops, fake_region
+from tests import installer_archives as ia
 
 BENCH_DIR = Path(__file__).resolve().parent.parent
 RUN_NAME = "snowplow-bench-1014-1300"
@@ -1890,11 +1891,12 @@ FAKE_HELM = _COMMON + textwrap.dedent("""\
                 {"name": "authn-crd", "kind": "AuthnCrds", "chart": "authn-crds", "version": "0.27.3"},
                 {"name": "snowplow-crd", "kind": "SnowplowCrds", "chart": "snowplow-crds", "version": "1.12.56"},
                 # not good: gated on a feature the run keeps off (showback: off on krateo-057, #1572)
-                {"name": "alert-provider-crd", "feature": "portal" if good else "showback"},
+                # (#1703: every pin of the installer carries a version, 0.3.735's 66 all do; the render check refuses a versionless one)
+                {"name": "alert-provider-crd", "version": "0.2.53", "feature": "portal" if good else "showback"},
                 # as at 0.3.468: on through portal, no repo of its own (the installer's ociRepo), a
                 # private-image component (#1041 review F1 / N1)
                 {"name": "alert-provider", "version": "0.2.53", "feature": "portal"},
-                {"name": "krateo-observability", "feature": "portal",
+                {"name": "krateo-observability", "version": "0.1.66", "feature": "portal",
                  "deps": ["clickhouse-operator"] + (["alert-provider-crd"] if good else [])},
                 # PRIVATE (krateo-agentiko), as at 0.3.468: the ghcr pull token resolves them
                 {"name": "agentgateway-controller", "version": os.environ.get("FAKE_AGW_VERSION", "0.2.0"),
@@ -1969,9 +1971,24 @@ FAKE_HELM = _COMMON + textwrap.dedent("""\
                 for seg in segs[:-1]:
                     node = node.setdefault(seg, {"type": "object"}).setdefault("properties", {})
                 node.setdefault(segs[-1], {})
+            # #1703: the ROOT keys are the real installer's (its archive's own values.schema.json): the render check applies the Installer CRD's
+            # pruning, so a stub that listed only these two would drop every other key of the CR (internalTls, ...) and the dry pass would refuse
+            real = json.load(open("@@REAL_SCHEMA@@"))
+            if schema != "no-agent-tolerations":
+                # the componentValues the bench writes beyond the record's paths (internal-ca-bundle.target.namespaces, ...) are declared by the
+                # real schema too, or the Installer CRD's pruning drops them: take every real node the stub did not build. `portal` is the
+                # variants' own (reader groups above) and stays as built; the no-agent-tolerations variant is a schema WITHOUT those facts.
+                def _fill(mine, theirs):
+                    for k, v in theirs.items():
+                        if k not in mine:
+                            mine[k] = v
+                        elif isinstance(mine[k].get("properties"), dict) and isinstance(v.get("properties"), dict):
+                            _fill(mine[k]["properties"], v["properties"])
+                _fill(cv, {k: v for k, v in real["properties"]["componentValues"]["properties"].items() if k != "portal"})
             open(os.path.join(d, "values.schema.json"), "w").write(json.dumps({
                 "$schema": "http://json-schema.org/draft-07/schema#", "type": "object",
-                "properties": {"componentValues": {"type": "object", "properties": cv},
+                "additionalProperties": real.get("additionalProperties", False),
+                "properties": {**real["properties"], "componentValues": {"type": "object", "properties": cv},
                     "features": {"type": "object", "additionalProperties": False,
                                  "properties": {f: {"type": "boolean"} for f in feats}}}}))
         sys.exit(0)
@@ -2009,7 +2026,8 @@ FAKE_HELM = _COMMON + textwrap.dedent("""\
     sys.exit(0)
     """).replace("@@FEATURES_RECORD@@", installer_features.RECORD_PATH).replace(
         "@@CV_RECORD@@", installer_component_values.RECORD_PATH).replace(
-        "@@CV_EMPTY@@", repr(installer_component_values.empty_paths()))
+        "@@CV_EMPTY@@", repr(installer_component_values.empty_paths())).replace(
+        "@@REAL_SCHEMA@@", ia.values_schema_file())
 
 
 def _fake_server(state: Path):

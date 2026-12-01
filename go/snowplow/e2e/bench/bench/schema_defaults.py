@@ -4,20 +4,24 @@ Run 34 attempt 6 failed at `platform` because the installer's values.schema.json
 entries) never applied: a structural default fills a field only when its PARENT exists, and the bench's Installer CR had no builder-gate
 section. A chart's own `fail` (builder-gate gate.yaml:27: ".Values.instances is empty") then refused the render.
 
-THE RULE (k8s.io/apiextensions-apiserver pkg/apiserver/schema/defaulting: Default): for an object value with a schema, (0) a key the schema does not
-declare is PRUNED when the schema is an OBJECT schema (`type: object`, or it has `properties`, even an empty list: an object with no `properties` at all
-loses EVERY field, as the API server prunes it) and is closed (`additionalProperties` neither true nor a schema, no x-kubernetes-preserve-unknown-fields): a CRD generated from a
-chart's schema is structural, and the API server drops unknown fields on create, so the installer's rendered spec carries fields
-(hitlApproval, rollGuard, vertexAI, agentgateway on the agent charts) the chart never receives, (1) a key whose value is
-`null` is dropped unless the schema marks it nullable (the API server prunes nulls of non-nullable fields before it defaults), (2) every
-property the schema gives a `default` and the object lacks is set to a deep copy of that default, (3) then each property the object holds, the
-defaulted ones included, is defaulted by its own schema; `additionalProperties` that is a schema defaults the other keys, `items` defaults every
-list element. A property with no default is never created, and an object that is absent is never created for the sake of its children's
-defaults: that is the whole reason attempt 6 failed.
+THE RULE has two steps, as the cluster has them. STEP 1, WHAT CRD THE SCHEMA BECOMES: a composition's CRD (and the Installer's, which is itself
+a composition of the installer chart) is GENERATED from the chart's values.schema.json by plumbing crdgen (core-provider calls it), and the generator
+decides which objects are closed: (a) a node with `properties` is a closed object (plumbing crdgen/transpile.go:376-377 -> fillObject :446-485);
+(b) `properties` + an `additionalProperties` SCHEMA is "keep properties + preserve-unknown" (:466-473): the extra keys are kept, untouched; (c) an
+`additionalProperties` schema without `properties` is a pure map whose values are typed by it (:474-479); (d) `additionalProperties: true` is
+preserve-unknown (:481-482); (e) a typed object with NO properties is an OPEN object, x-kubernetes-preserve-unknown-fields, unless its
+`additionalProperties` is `false`, which is the one empty CLOSED object (:386-397, the comment "Typed object with no declared properties -> open
+object (accept arbitrary content)"); (f) a node with no usable type is any value (:405-417, untyped :962-978); `["T","null"]` is `nullable`
+(:340-342). STEP 2, THE API SERVER on that CRD (k8s.io/apiextensions-apiserver pkg/apiserver/schema/pruning and defaulting): a key a CLOSED object
+does not declare is PRUNED (so the installer's rendered spec carries fields -- hitlApproval, rollGuard, vertexAI, agentgateway on the agent
+charts -- the chart never receives); a `null` is dropped unless the node is nullable; every property the schema gives a `default` and the object lacks
+is set to a deep copy of it; then each property the object holds, the defaulted ones included, is processed by its own schema; a pure map's values
+by its additionalProperties schema; `items` every list element. A property with no default is never created, and an object that is absent is
+never created for the sake of its children's defaults: that is the whole reason attempt 6 failed.
 
 NOT HANDLED (said, never approximated): `allOf` / `anyOf` / `oneOf` / `$ref` (crdgen inlines none of them into a structural schema's defaults;
-a chart that relies on one is not defaulted by them here), `x-kubernetes-preserve-unknown-fields` (its fields are kept, as the API server keeps them; nothing beneath it is
-pruned), x-kubernetes-validations (CEL) are not evaluated, and a value whose schema has no `type` and no `properties` is kept as it is.
+a chart that relies on one is not defaulted by them here), `x-kubernetes-preserve-unknown-fields` in the SOURCE schema is honoured as the generator keeps it (fields kept), x-kubernetes-validations (CEL)
+are not evaluated, and a value whose schema has no `type` and no `properties` is kept as it is (:405-417).
 """
 
 from __future__ import annotations
@@ -30,19 +34,31 @@ def apply_defaults(value, schema):
     return _walk(copy.deepcopy(value), schema)
 
 
+def _closed(schema: dict, props: dict, extra) -> bool:
+    """Whether the CRD generated from this object schema prunes the keys it does not declare (the module doc, step 1)."""
+    if schema.get("x-kubernetes-preserve-unknown-fields") is True:
+        return False
+    if props:                                              # (a): closed, unless (b) an additionalProperties schema or (d) true keeps the extras
+        return extra is not True and not isinstance(extra, dict)
+    return schema.get("type") == "object" and extra is False   # (e): a bare typed object is open; only additionalProperties:false closes it
+
+
+def _nullable(sub) -> bool:
+    typ = sub.get("type") if isinstance(sub, dict) else None
+    return isinstance(sub, dict) and (sub.get("nullable") is True or (isinstance(typ, list) and "null" in typ))
+
+
 def _walk(value, schema):
     if not isinstance(schema, dict):
         return value
     if isinstance(value, dict):
         props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
         extra = schema.get("additionalProperties")
-        is_object = schema.get("type") == "object" or "properties" in schema
-        if is_object and extra is not True and not isinstance(extra, dict) and schema.get("x-kubernetes-preserve-unknown-fields") is not True:
+        if _closed(schema, props, extra):
             for k in [k for k in value if k not in props]:
                 del value[k]
         for k in [k for k, v in value.items() if v is None]:
-            sub = props.get(k) if isinstance(props.get(k), dict) else None
-            if not (sub and sub.get("nullable") is True):
+            if not _nullable(props.get(k)):
                 del value[k]
         for k, sub in props.items():
             if isinstance(sub, dict) and k not in value and "default" in sub:
@@ -50,7 +66,7 @@ def _walk(value, schema):
         for k in list(value):
             if k in props:
                 value[k] = _walk(value[k], props[k])
-            elif isinstance(extra, dict):
+            elif isinstance(extra, dict) and not props:    # (c) a pure map; with properties (b) the extras are kept untouched
                 value[k] = _walk(value[k], extra)
         return value
     if isinstance(value, list) and isinstance(schema.get("items"), dict):
