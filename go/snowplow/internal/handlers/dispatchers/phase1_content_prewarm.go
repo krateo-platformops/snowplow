@@ -54,6 +54,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"log/slog"
 	"sync"
 	"time"
@@ -341,7 +342,7 @@ func runContentPrewarmPass(ctx context.Context, h *contentPrewarmHarvester,
 			log.WarnContext(ctx, "content.prewarm.resolve_failed",
 				slog.String("subsystem", "cache"),
 				slog.String("restaction", ref.Namespace+"/"+ref.Name),
-				slog.Any("err", err),
+				redact.UpstreamErr("err", err),
 				slog.String("effect", "content entry stays cold — lazy-warmed on first request"),
 			)
 			continue

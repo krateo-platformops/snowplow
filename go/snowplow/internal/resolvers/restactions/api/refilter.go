@@ -35,6 +35,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"log/slog"
 
 	"github.com/itchyny/gojq"
@@ -614,7 +615,7 @@ func evalSingleMemo(ctx context.Context, log *slog.Logger, username string, grou
 				slog.String("resource", resource),
 				slog.String("namespace", namespace),
 				slog.String("name", name),
-				slog.Any("err", err),
+				redact.UpstreamErr("err", err),
 			)
 			// #1362: a cache=off SelfSubjectAccessReview that could not be
 			// asked or answered is recorded as a deny FOR THIS INVOCATION.

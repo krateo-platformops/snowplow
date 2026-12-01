@@ -34,6 +34,7 @@ package middleware
 import (
 	"errors"
 	"fmt"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"log/slog"
 	"net/http"
 
@@ -125,6 +126,6 @@ func debugAuthzUnavailable(wri http.ResponseWriter, req *http.Request, reason st
 	xcontext.Logger(ctx).WarnContext(ctx, "debug.authz.unavailable",
 		slog.String("reason", reason),
 		slog.String("path", req.URL.Path),
-		slog.Any("err", err))
+		redact.UpstreamErr("err", err))
 	response.ServiceUnavailable(wri, fmt.Errorf("debug authorization unavailable (%s)", reason))
 }

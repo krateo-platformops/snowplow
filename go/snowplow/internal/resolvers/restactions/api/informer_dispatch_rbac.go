@@ -64,6 +64,7 @@ package api
 import (
 	"context"
 	"errors"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"log/slog"
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
@@ -232,7 +233,7 @@ func filterListByRBAC(
 					slog.String("subsystem", "cache"),
 					slog.String("gvr", gvr.String()),
 					slog.String("namespace", ns),
-					slog.Any("err", err),
+					redact.UpstreamErr("err", err),
 					slog.String("action", "drop_item"),
 				)
 				dropped++
@@ -288,7 +289,7 @@ func listScopeAllowed(ctx context.Context, scope rbac.EvaluateOptions) (allowed,
 			slog.String("subsystem", "cache"),
 			slog.String("gvr", scope.Group+"/"+scope.Resource),
 			slog.String("namespace", scope.Namespace),
-			slog.Any("err", err),
+			redact.UpstreamErr("err", err),
 			slog.String("action", "fallthrough_to_apiserver"),
 		)
 		return false, false
@@ -405,7 +406,7 @@ func authorizeGetByRBAC(
 			slog.String("gvr", gvr.String()),
 			slog.String("namespace", namespace),
 			slog.String("name", name),
-			slog.Any("err", err),
+			redact.UpstreamErr("err", err),
 			slog.String("action", "fallthrough_to_apiserver"),
 		)
 		return false

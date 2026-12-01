@@ -40,6 +40,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"log/slog"
 	"net/http"
 	"runtime"
@@ -275,7 +276,7 @@ func attemptClusterListCollapse(
 			slog.String("ra_stage", apiCall.Name),
 			slog.String("gvr", gvr.String()),
 			slog.Bool("permit", permit),
-			slog.Any("eval_err", evalErr),
+			redact.UpstreamErr("eval_err", evalErr),
 		)
 		return nil, false, 5
 	}

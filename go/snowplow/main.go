@@ -18,6 +18,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"io"
 	"log/slog"
 	"net/http"
@@ -1133,7 +1134,7 @@ func main() {
 						inv, invErr := cache.CollectResourceTypesFromRestActions(invCtx, dynCli)
 						if invErr != nil {
 							log.WarnContext(invCtx, "cache: RestAction inventory walk failed; falling through to lazy registration",
-								slog.Any("err", invErr))
+								redact.UpstreamErr("err", invErr))
 							// Mark eager-done with an empty set so any
 							// post-startup AddResourceType is treated as
 							// expected-lazy (no WARN spam).
@@ -1226,7 +1227,7 @@ func main() {
 							pwCancel()
 							if pwErr != nil {
 								log.WarnContext(pwCtx, "cache: startup navigation GVR-walk incomplete; lazy register-on-navigation covers the gap",
-									slog.Any("err", pwErr))
+									redact.UpstreamErr("err", pwErr))
 							} else {
 								log.Info("cache: startup navigation GVR-walk done",
 									slog.String("subsystem", "cache"),

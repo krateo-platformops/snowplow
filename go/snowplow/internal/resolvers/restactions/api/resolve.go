@@ -506,7 +506,7 @@ func (r *resolveRun) resolveStageEndpoint(id string, apiCall *templates.API, uaf
 			r.auditEndpointUnresolved(apiCall, nil, err)
 			r.log.Log(r.ctx, FailureLevelOf(r.ctx, slog.LevelError, "stage.uaf.callerEndpoint\x00"+id, err),
 				"userAccessFilter (caller-supplied): unable to resolve the caller's endpoint",
-				slog.String("name", id), slog.Any("error", err))
+				slog.String("name", id), redact.UpstreamErr("error", err))
 			return endpoints.Endpoint{}, false, false, stageReturn
 		}
 		// nil ref: the caller's own clientconfig, which snowplow holds.
@@ -546,7 +546,7 @@ func (r *resolveRun) resolveStageEndpoint(id string, apiCall *templates.API, uaf
 		// generation logs once at ERROR, then DEBUG (failure_log.go).
 		r.log.Log(r.ctx, FailureLogLevel(r.ctx, slog.LevelError, endpointRefTarget(id, ref), FailureClassOf(err)),
 			"unable to resolve api endpoint reference",
-			slog.String("name", id), slog.Any("ref", ref), slog.Any("error", err))
+			slog.String("name", id), slog.Any("ref", ref), redact.UpstreamErr("error", err))
 		// #1115 — the endpointRef Secret read is a network exchange of this
 		// request: if the page budget ended it, the stage outcome reads
 		// Timeout (the truncating exit's Error ranks below it).

@@ -57,7 +57,7 @@ func UserCan(ctx context.Context, opts UserCanOptions) (ok bool) {
 		// matchedBindingUID is ignored.
 		allowed, _, evalErr := EvaluateRBAC(ctx, ObjectCheck(ui.Username, ui.Groups, opts.Verb, opts.target()))
 		if evalErr != nil {
-			log.ErrorContext(ctx, "rbac.UserCan: EvaluateRBAC failed", slog.Any("err", evalErr))
+			log.ErrorContext(ctx, "rbac.UserCan: EvaluateRBAC failed", redact.UpstreamErr("err", evalErr))
 			return false
 		}
 		return allowed

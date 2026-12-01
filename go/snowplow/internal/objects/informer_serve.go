@@ -45,6 +45,7 @@ package objects
 
 import (
 	"context"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"log/slog"
 	"net/http"
 	"os"
@@ -340,7 +341,7 @@ func evaluateGetOf(ctx context.Context, gvr schema.GroupVersionResource, namespa
 			slog.String("gvr", gvr.String()),
 			slog.String("namespace", namespace),
 			slog.String("name", name),
-			slog.Any("err", err),
+			redact.UpstreamErr("err", err),
 			slog.String("action", "fallthrough_to_apiserver"),
 		)
 	case err != nil:
@@ -351,7 +352,7 @@ func evaluateGetOf(ctx context.Context, gvr schema.GroupVersionResource, namespa
 			slog.String("gvr", gvr.String()),
 			slog.String("namespace", namespace),
 			slog.String("name", name),
-			slog.Any("err", err),
+			redact.UpstreamErr("err", err),
 			slog.String("action", "fallthrough_to_apiserver"),
 		)
 	default:
