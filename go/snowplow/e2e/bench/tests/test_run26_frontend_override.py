@@ -44,9 +44,10 @@ SP_DIG = "sha256:" + "ab" * 32      # the snowplow digest test_606._run606 launc
 
 def _frontend_with_tag(tag: str) -> dict:
     """componentValues.frontend as a run writes it with FRONTEND_TAG=`tag`: krateo-057's recorded frontend
-    switches and sizes (#1572, bench/installer_component_values.py), and the bench's image tag beside them."""
+    switches and sizes (#1572, bench/installer_component_values.py), its empty maps as `{}` (#1694: with_empty_maps, the tool's own
+    source), and the bench's image tag beside them."""
     from bench import installer_component_values as icv
-    want = icv.nest(icv.bench_paths()).get("frontend", {})
+    want = icv.nest(icv.with_empty_maps()).get("frontend", {})
     return {**want, "image": {"tag": tag}}
 
 

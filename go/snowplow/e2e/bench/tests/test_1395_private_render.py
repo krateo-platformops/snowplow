@@ -299,7 +299,8 @@ def test_the_values_are_the_heredocs_byte_for_byte(tmp_path, snowplow, frontend,
         own["otel-collector-daemonset"] = {"opentelemetry-collector": {"tolerations": own["snowplow"]["tolerations"]}}
     # #1588 follow-up: features.internalTls's CA bundle targets the namespace the bench installs krateo into
     own["internal-ca-bundle"] = {"target": {"namespaces": [installer_values.KRATEO_NAMESPACE]}}
-    assert yaml.safe_load(block)["componentValues"] == icv.merge(icv.nest(icv.bench_paths()), own)
+    # #1694: and 057's empty maps as `{}`, from the same source the tool writes them from (with_empty_maps), never hand-typed
+    assert yaml.safe_load(block)["componentValues"] == icv.merge(icv.nest(icv.with_empty_maps()), own)
     out = tmp_path / "v.yaml"
     assert installer_values.main(["--snowplow-tag", snowplow, "--frontend-tag", frontend, "--out", str(out)]) == 0
     assert out.read_text() == got

@@ -1963,7 +1963,8 @@ FAKE_HELM = _COMMON + textwrap.dedent("""\
             cvr = json.load(open("@@CV_RECORD@@"))
             facts = [p for p, declared in sorted(cvr["installer_schema"].items())
                      if declared and schema != "no-agent-tolerations"]
-            for path in sorted(cvr["recorded"]) + facts:
+            # #1694: and the empty maps the bench now writes as `{}` (installer_component_values.empty_paths, substituted below)
+            for path in sorted(cvr["recorded"]) + @@CV_EMPTY@@ + facts:
                 node, segs = cv, path.split(".")
                 for seg in segs[:-1]:
                     node = node.setdefault(seg, {"type": "object"}).setdefault("properties", {})
@@ -2007,7 +2008,8 @@ FAKE_HELM = _COMMON + textwrap.dedent("""\
                            "status": "deployed", "chart": "installer-0.3.422"}]))
     sys.exit(0)
     """).replace("@@FEATURES_RECORD@@", installer_features.RECORD_PATH).replace(
-        "@@CV_RECORD@@", installer_component_values.RECORD_PATH)
+        "@@CV_RECORD@@", installer_component_values.RECORD_PATH).replace(
+        "@@CV_EMPTY@@", repr(installer_component_values.empty_paths()))
 
 
 def _fake_server(state: Path):

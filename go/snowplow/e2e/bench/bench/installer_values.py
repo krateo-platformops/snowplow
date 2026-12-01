@@ -138,7 +138,7 @@ def document(snowplow_tag: str, frontend_tag: str = "", snowplow_env: dict[str, 
         for seg in rest[:-1]:
             node = node.setdefault(seg, {})
         node[rest[-1]] = [dict(SNOWPLOW_POOL_TOLERATION)]
-    cv = icv.merge(icv.nest(icv.bench_paths(rec)), own)
+    cv = icv.merge(icv.nest(icv.with_empty_maps(rec)), own)      # #1694: 057's empty maps too, as `{}`
     feats = installer_features.bench_features()
     return TEMPLATE.format(features=installer_features.values_block(feats), internal_tls=internal_tls_block(feats),
                            component_values=yaml.safe_dump({"componentValues": cv}, sort_keys=True,
