@@ -10,7 +10,9 @@ package jq
 // evaluator cannot land without a row; a row whose test does not exist fails too.
 // The row tests are in the packages of the sites (they need their unexported
 // functions). A site that is not part of any resolve (the /jq and export
-// handlers: no Put-gate sink, nothing is stored) is waived with its reason.
+// handlers: no Put-gate sink, nothing is stored) is waived with its reason, pinned
+// to the NAMED function it covers: a new evaluation in another function of the same
+// file is a new site and fails.
 //
 // Why the rows matter: the filter, stage filter, payload/headers and path render
 // run on context.Background() (the one context the gojq fork does not poll,
@@ -38,6 +40,9 @@ var clockEvaluators = map[string]string{
 	"evalJQE": "", "evalJQStringCompiled": "", "evalJQString": "",
 	"evalFilter": "", "evalFilterOn": "",
 	"Render": "", "RenderDetached": "", // pathtemplate
+	// the Program run methods themselves: a new function that compiles and runs a
+	// program directly, bypassing every wrapper above, is a site too
+	"RunWithContext": "", "RunDetached": "", "RunOn": "",
 }
 
 // clockSites maps a site to the rows (TestClockSite_<row>) that drive it, or to
@@ -64,11 +69,17 @@ var clockSites = map[string][]string{
 	"resolvers/widgets/resourcesrefstemplate/resolve.go:createResourceReferencesFromTemplate→IterateValues": {"resourcesRefsTemplate_iterator"},
 	"resolvers/widgets/resourcesrefstemplate/resolve.go:createResourceRef→evalJQE":                          {"resourcesRefsTemplate_fields"},
 	"resolvers/widgets/resourcesrefstemplate/resolve.go:evalJQE→Eval":                                       {"resourcesRefsTemplate_fields"},
+	// the Program run methods, called directly (outside support/jq)
+	"resolvers/restactions/restactions.go:evalFilterOn→RunOn":               {"spec_filter"},
+	"resolvers/restactions/api/jqvalue.go:EvalValueCompiled→RunWithContext": {"uaf_namespaceFrom", "uaf_nameFrom", "uaf_resourcesFrom"},
+	"resolvers/restactions/api/jqvalue.go:EvalValueDetached→RunDetached":    {"stage_filter"},
+	"pathtemplate/pathtemplate.go:Render→RunWithContext":                    {"pathtemplate"},
+	"pathtemplate/pathtemplate.go:RenderDetached→RunDetached":               {"pathtemplate"},
 	// path templates
 	"pathtemplate/pathtemplate.go:Render→Render": {"pathtemplate"},
 	// not a resolve: no Put-gate sink, nothing is stored
-	"handlers/export.go:" + "*→Eval": {"waive: the export handler evaluates a user-supplied filter over a list response; it is not a resolve and stores nothing"},
-	"handlers/jq.go:*→Eval":          {"waive: the /jq debug endpoint evaluates a user-supplied query; it is not a resolve and stores nothing"},
+	"handlers/export.go:extractRows→Eval": {"waive: the export handler evaluates a user-supplied filter over a list response; it is not a resolve and stores nothing"},
+	"handlers/jq.go:JQ→Eval":              {"waive: the /jq debug endpoint evaluates a user-supplied query; it is not a resolve and stores nothing"},
 }
 
 func TestClockSiteCensus_1699(t *testing.T) {
@@ -129,9 +140,6 @@ func TestClockSiteCensus_1699(t *testing.T) {
 					return true
 				}
 				key := rel + ":" + fd.Name.Name + "→" + name
-				if strings.HasPrefix(rel, "handlers/") && !strings.HasPrefix(rel, "handlers/dispatchers/") {
-					key = rel + ":*→" + name
-				}
 				found[key] = true
 				return true
 			})
