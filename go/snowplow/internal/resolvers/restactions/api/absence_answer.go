@@ -76,7 +76,7 @@ func (r *resolveRun) answerAbsenceFromInformer(ctx context.Context, dictMu *sync
 		if !call.ContinueOnError {
 			itemErr = fmt.Errorf("api %s item %d failed: %s", id, i, res.Message)
 		}
-		r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, accumVal, res.Message, itemErr)
+		r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, accumVal, statusSample(res.Code, string(res.Reason), res.Message), itemErr)
 		return true
 	}
 	return false

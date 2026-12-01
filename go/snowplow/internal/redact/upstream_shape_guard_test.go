@@ -10,7 +10,7 @@ package redact
 // so no other package can emit them. This guard closes the in-package gap and
 // the string-literal route: in production code, the attribute keys
 // "msg_sha256" and "service_accounts" may appear only inside upstreamText and
-// serviceAccountsAttr, and those two may be called only from UpstreamStatus.
+// serviceAccountsAttr, and those two may be called only from upstreamAttrs.
 //
 // ONE KEY. An error on a log line has the key "err" (redact.ErrKey), fixed
 // inside UpstreamErr/UpstreamStatus, which take no key. The second route to a
@@ -34,15 +34,16 @@ var shapeKeys = map[string]bool{"msg_sha256": true, "service_accounts": true}
 
 var shapeBlocks = map[string]bool{"upstreamText": true, "serviceAccountsAttr": true}
 
+// shapeCallers is the one function that may call them (it derives the Status values for
+// UpstreamStatus and UpstreamStatusText alike).
+const shapeCaller = "upstreamAttrs"
+
 // redactErrForms are the redact calls that render an error as a string or a
 // scrubbed error.
 var redactErrForms = map[string]bool{"Err": true, "ErrorText": true, "ErrorURL": true}
 
 // stageErrKeyExceptions are the keys a redact error form may carry besides err.
-var stageErrKeyExceptions = map[string]string{
-	"stage_err_sample": "the first stage-error TEXT a StageErrorSink recorded (a string, not an error value), beside stage_err_stage; " +
-		"RESIDUAL tracked for follow-up: the sink can hold an upstream message (Bump(id, res.Message) in absence_answer.go and resolve.go)",
-}
+var stageErrKeyExceptions = map[string]string{}
 
 var logMethodNames = map[string]bool{"Debug": true, "Info": true, "Warn": true, "Error": true,
 	"DebugContext": true, "InfoContext": true, "WarnContext": true, "ErrorContext": true, "Log": true}
@@ -109,8 +110,8 @@ func shapeViolations(fset *token.FileSet, f *ast.File) []string {
 						}
 					}
 				}
-				if id, ok := v.Fun.(*ast.Ident); ok && shapeBlocks[id.Name] && inRedact && owner != "UpstreamStatus" {
-					out = append(out, fset.Position(v.Pos()).String()+": "+id.Name+" called outside UpstreamStatus")
+				if id, ok := v.Fun.(*ast.Ident); ok && shapeBlocks[id.Name] && inRedact && owner != shapeCaller {
+					out = append(out, fset.Position(v.Pos()).String()+": "+id.Name+" called outside upstreamAttrs")
 				}
 			}
 			return true
@@ -186,12 +187,12 @@ func f() { log.Info("m", slog.Any("cause", redact.ErrorURL(e))) }`, 1)
 func f() { log.Info("m", "cause", redact.ErrorText(e)) }`, 1)
 	check("err_key_ok", `package p
 func f() { log.Info("m", slog.String("err", redact.Err(e)), "err", redact.ErrorText(e)) }`, 0)
-	check("sample_exception", `package p
-func f() { log.Info("m", slog.String("stage_err_sample", redact.ErrorText(e))) }`, 0)
+	check("sample_key_is_not_exempt", `package p
+func f() { log.Info("m", slog.String("stage_err_sample", redact.ErrorText(e))) }`, 1)
 	check("clean_building_blocks", `package redact
 func upstreamText(m string) slog.Attr { return slog.String("msg_sha256", h) }
 func serviceAccountsAttr(m string) slog.Attr { return slog.String("service_accounts", s) }
-func UpstreamStatus(k string) slog.Attr { return slog.Group(k, upstreamText(m), serviceAccountsAttr(m)) }`, 0)
+func upstreamAttrs(k string) []slog.Attr { return []slog.Attr{upstreamText(m), serviceAccountsAttr(m)} }`, 0)
 	check("clean_caller", `package p
 func f() { log.Info("m", redact.UpstreamStatus(403, "", m)) }`, 0)
 }

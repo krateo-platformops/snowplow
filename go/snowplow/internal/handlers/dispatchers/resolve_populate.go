@@ -579,7 +579,7 @@ func resolveAndPopulateL1(ctx context.Context, inputs cache.ResolvedKeyInputs, s
 					slog.String("rep_source", repSource),
 					slog.Int64("stage_errors", stageErrSink.Count()),
 					slog.String("stage_err_stage", sampleStage),
-					slog.String("stage_err_sample", redact.ErrorText(sampleErr)),
+					slog.String(redact.ErrKey, sampleErr), // recorded as status/reason/digest or own text, never an upstream message (#1688)
 					slog.Bool("suppressed", suppressed),
 					slog.String("effect", "prior entry kept and marked KNOWN-STALE: served and counted, revalidated "+
 						"on the next read under the requester, re-enqueued by the next change (#547)"),

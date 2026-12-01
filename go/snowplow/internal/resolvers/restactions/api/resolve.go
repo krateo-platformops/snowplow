@@ -384,19 +384,28 @@ func newResolveRun(ctx context.Context, opts ResolveOptions, log *slog.Logger, u
 // dict[errKey] append against peer workers, and itemErrs[i] is a disjoint
 // pre-sized slot (no lock needed — same property the inline code relied on).
 // Exercised under -race by TestResolve_IteratorErrorCollection_Race.
-func (r *resolveRun) recordItemError(mu *sync.Mutex, itemErrs []error, id string, i int, errKey string, accumVal any, bumpMsg string, itemErr error) {
-	r.recordItemErrorAs(stageReasonOf(accumVal), mu, itemErrs, id, i, errKey, accumVal, bumpMsg, itemErr)
+func (r *resolveRun) recordItemError(mu *sync.Mutex, itemErrs []error, id string, i int, errKey string, accumVal any, bump stageSample, itemErr error) {
+	r.recordItemErrorAs(stageReasonOf(accumVal), mu, itemErrs, id, i, errKey, accumVal, bump, itemErr)
 }
 
 // recordItemErrorAs is recordItemError with the stage outcome's reason named by
 // the caller instead of read from accumVal: a refusal snowplow decided whose
 // errorKey value is plain text (background_write.go, #1288 WriteRefused).
-func (r *resolveRun) recordItemErrorAs(reason string, mu *sync.Mutex, itemErrs []error, id string, i int, errKey string, accumVal any, bumpMsg string, itemErr error) {
+func (r *resolveRun) recordItemErrorAs(reason string, mu *sync.Mutex, itemErrs []error, id string, i int, errKey string, accumVal any, bump stageSample, itemErr error) {
 	mu.Lock()
 	accumulateErrorKey(r.dict, errKey, accumVal)
 	mu.Unlock()
-	r.taintNarrow() // #603 PR-2 — an errored resolve narrows nothing
-	r.stageErrSink.Bump(id, bumpMsg)
+	// Each case taints the narrowing right before its bump (R6, narrow_765_test.go).
+	if bump.err != nil {
+		r.taintNarrow() // #603 PR-2 — an errored resolve narrows nothing
+		r.stageErrSink.BumpErr(id, bump.err)
+	} else if bump.status {
+		r.taintNarrow() // #603 PR-2
+		r.stageErrSink.BumpStatus(id, bump.code, bump.reason, bump.msg)
+	} else {
+		r.taintNarrow() // #603 PR-2
+		r.stageErrSink.Bump(id, bump.own)
+	}
 	r.outcomes.fail(id, reason)
 	if itemErr != nil {
 		// #709 — keep the status this item recorded, so a resolve whose
@@ -419,7 +428,7 @@ func (r *resolveRun) recordRBACDeny(dictMu *sync.Mutex, itemErrs []error, id str
 	if !call.ContinueOnError {
 		itemErr = fmt.Errorf("api %s item %d failed: %w", id, i, deny)
 	}
-	r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, canonicalForbiddenBody(msg), msg, itemErr)
+	r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, canonicalForbiddenBody(msg), errSample(deny), itemErr)
 	notePerIdentityForbidden(r.ctx, false)
 }
 
@@ -437,7 +446,7 @@ func (r *resolveRun) recordDefiniteNotFound(dictMu *sync.Mutex, itemErrs []error
 	// #1319 — its own closed code (NotFoundForRequester, a denial for the
 	// client), not the NotFound a plain 404 reads: the errorKey body is the
 	// same canonical 404 Status.
-	r.recordItemErrorAs(StageReasonNotFoundForRequester, dictMu, itemErrs, id, i, call.ErrorKey, canonicalNotFoundBody(msg), msg, itemErr)
+	r.recordItemErrorAs(StageReasonNotFoundForRequester, dictMu, itemErrs, id, i, call.ErrorKey, canonicalNotFoundBody(msg), ownSample(msg), itemErr)
 	notePerIdentityForbidden(r.ctx, false)
 }
 
@@ -699,7 +708,7 @@ func (r *resolveRun) planStage(planCtx context.Context, id string, apiCall *temp
 			slog.String("restaction_name", r.opts.RESTActionName))
 		accumulateErrorKey(r.dict, ptr.Deref(apiCall.ErrorKey, "error"), msg)
 		r.taintNarrow() // #603 PR-2
-		r.stageErrSink.Bump(id, msg)
+		r.stageErrSink.BumpErr(id, iterErr)
 		r.outcomes.fail(id, StageReasonError)
 		return nil, false
 	}
@@ -918,7 +927,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			itemErr = fmt.Errorf("api %s item %d failed: %s", id, i, msg)
 		}
 		r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey,
-			map[string]any{"reason": StageReasonNotExecuted, "message": msg}, msg, itemErr)
+			map[string]any{"reason": StageReasonNotExecuted, "message": msg}, ownSample(msg), itemErr)
 		// audit#22 (a) — denied, dry_run_not_executed: what the item would
 		// have written, as far as it was built.
 		r.auditStageRefusal(gctx, stageRefusal{apiCall: sc.apiCall, method: verb, path: call.Path,
@@ -1090,7 +1099,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			if !call.ContinueOnError {
 				itemErr = fmt.Errorf("api %s item %d failed: %w", id, i, rerr)
 			}
-			r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, itemErrorValue(rerr), rerr.Error(), itemErr)
+			r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, itemErrorValue(rerr), errSample(rerr), itemErr)
 			return dispatch + "-resolve-error"
 		}
 		bytesToFeed := raw
@@ -1109,7 +1118,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			if !call.ContinueOnError {
 				itemErr = fmt.Errorf("api %s item %d failed: %w", id, i, ferr)
 			}
-			r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, ferr.Error(), ferr.Error(), itemErr)
+			r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, ferr.Error(), errSample(ferr), itemErr)
 		}
 		return dispatch
 	}
@@ -1182,7 +1191,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 				if !call.ContinueOnError {
 					itemErr = fmt.Errorf("api %s item %d failed: %w", id, i, cerr)
 				}
-				r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, itemErrorValue(cerr), cerr.Error(), itemErr)
+				r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, itemErrorValue(cerr), errSample(cerr), itemErr)
 				return nil
 			}
 			if ok {
@@ -1223,7 +1232,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 						if !call.ContinueOnError {
 							itemErr = fmt.Errorf("api %s item %d failed: %w", id, i, rerr)
 						}
-						r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, itemErrorValue(rerr), rerr.Error(), itemErr)
+						r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, itemErrorValue(rerr), errSample(rerr), itemErr)
 						dispatch = "apistage-content-resolve-error"
 					} else {
 						var ferr error
@@ -1248,7 +1257,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 							if !call.ContinueOnError {
 								itemErr = fmt.Errorf("api %s item %d failed: %w", id, i, ferr)
 							}
-							r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, ferr.Error(), ferr.Error(), itemErr)
+							r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, ferr.Error(), errSample(ferr), itemErr)
 						}
 					}
 					// Ship #6 — see depthForLog (support.go).
@@ -1418,7 +1427,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 				if !call.ContinueOnError {
 					itemErr = fmt.Errorf("api %s item %d failed: %w", id, i, ierr)
 				}
-				r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, itemErrorValue(ierr), ierr.Error(), itemErr)
+				r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, itemErrorValue(ierr), errSample(ierr), itemErr)
 			}
 			dispatch = "internal-rest-config-error"
 		} else {
@@ -1507,7 +1516,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			if !call.ContinueOnError {
 				itemErr = fmt.Errorf("api %s item %d failed: %w", id, i, derr)
 			}
-			r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, itemErrorValue(derr), derr.Error(), itemErr)
+			r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, itemErrorValue(derr), errSample(derr), itemErr)
 			dispatch = "discovery-error"
 		} else if ferr := feedBytes(raw); ferr != nil {
 			r.log.Log(gctx, FailureLevelOf(r.ctx, slog.LevelError, stageSiteTarget("stage.handler", id, call.Path), ferr),
@@ -1520,7 +1529,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			if !call.ContinueOnError {
 				itemErr = fmt.Errorf("api %s item %d failed: %w", id, i, ferr)
 			}
-			r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, ferr.Error(), ferr.Error(), itemErr)
+			r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, ferr.Error(), errSample(ferr), itemErr)
 		}
 		depth := depthForLog(r.ctx, r.log, dictMu, dict)
 		r.log.Debug("api successfully resolved",
@@ -1578,7 +1587,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			if !call.ContinueOnError {
 				itemErr = fmt.Errorf("api %s item %d failed: %w", id, i, rerr)
 			}
-			r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, itemErrorValue(rerr), rerr.Error(), itemErr)
+			r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, itemErrorValue(rerr), errSample(rerr), itemErr)
 			dispatch = "cache-off-inprocess-resolve-error"
 		} else if ferr := feedBytes(substituted); ferr != nil {
 			r.log.Log(gctx, FailureLevelOf(r.ctx, slog.LevelError, stageSiteTarget("stage.handler", id, call.Path), ferr),
@@ -1591,7 +1600,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			if !call.ContinueOnError {
 				itemErr = fmt.Errorf("api %s item %d failed: %w", id, i, ferr)
 			}
-			r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, ferr.Error(), ferr.Error(), itemErr)
+			r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, ferr.Error(), errSample(ferr), itemErr)
 		}
 		depth := depthForLog(r.ctx, r.log, dictMu, dict)
 		r.log.Debug("api successfully resolved",
@@ -1671,7 +1680,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		if !call.ContinueOnError {
 			itemErr = fmt.Errorf("api %s item %d failed: %s", id, i, msg)
 		}
-		r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, msg, msg, itemErr)
+		r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, msg, ownSample(msg), itemErr)
 		r.log.Debug("api resolved (branch-E SA-endpoint dial re-gated, fail-closed)",
 			slog.String("name", id), slog.String("host", redact.URL(call.Endpoint.ServerURL)),
 			redact.PathAttr("path", call.Path),
@@ -1842,12 +1851,19 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			accumVal = asMap
 		}
 		bumpMsg := res.Message
+		// The sink records the same values the log line carries: snowplow's own
+		// fault as scrubbed text, an upstream Status as status, reason, digest
+		// and service accounts, never the message (#1688).
+		bump := statusSample(res.Code, string(res.Reason), res.Message)
+		if fetchErr != nil {
+			bump = errSample(fetchErr)
+		}
 		// F2 / N1 (classified above): the identity-free canonical bodies.
 		if isOwnDenied {
-			accumVal, bumpMsg = canonicalForbiddenBody(ownDenied), ownDenied
+			accumVal, bumpMsg, bump = canonicalForbiddenBody(ownDenied), ownDenied, ownSample(ownDenied)
 		}
 		if isOwnNotFound {
-			accumVal, bumpMsg = canonicalNotFoundBody(ownNotFound), ownNotFound
+			accumVal, bumpMsg, bump = canonicalNotFoundBody(ownNotFound), ownNotFound, ownSample(ownNotFound)
 		}
 		var itemErr error
 		if !call.ContinueOnError {
@@ -1876,7 +1892,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		if isOwnNotFound {
 			reason = StageReasonNotFoundForRequester
 		}
-		r.recordItemErrorAs(reason, dictMu, itemErrs, id, i, call.ErrorKey, accumVal, bumpMsg, itemErr)
+		r.recordItemErrorAs(reason, dictMu, itemErrs, id, i, call.ErrorKey, accumVal, bump, itemErr)
 		if isOwnDenied || isOwnNotFound {
 			notePerIdentityForbidden(r.ctx, true)
 		}
@@ -2808,4 +2824,25 @@ func lazyRegisterInnerCallPaths(ctx context.Context, log *slog.Logger, opts []ht
 func k8sListGVR(path string) (schema.GroupVersionResource, bool) {
 	gvr, _, name, ok := cache.ParseAPIServerPathToDep(path)
 	return gvr, ok && name == ""
+}
+
+// stageSample is what the stage-error sink records of a failed stage (#1688):
+// one of snowplow's own text, an error (its Status values or its scrubbed text)
+// or an upstream Status (status, reason, digest, service accounts). It cannot
+// carry an upstream message: the sink API has no way to record one.
+type stageSample struct {
+	own    string // snowplow's own fixed text
+	err    error  // an error: recorded as its Status values or its scrubbed text
+	status bool   // an upstream Status: code, reason and msg are recorded as values
+	code   int
+	reason string
+	msg    string
+}
+
+func ownSample(text string) stageSample { return stageSample{own: text} }
+
+func errSample(err error) stageSample { return stageSample{err: err} }
+
+func statusSample(code int, reason, msg string) stageSample {
+	return stageSample{status: true, code: code, reason: reason, msg: msg}
 }

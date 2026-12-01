@@ -1989,7 +1989,7 @@ func declineSeedPutOnError(ctx context.Context, class, target, key string, verdi
 			slog.String("reason", string(verdict.Reason())),
 			slog.Int64("stage_errors", stageErrSink.Count()),
 			slog.String("stage_err_stage", stage),
-			slog.String("stage_err_sample", redact.ErrorText(sampleErr)),
+			slog.String(redact.ErrKey, sampleErr), // recorded as status/reason/digest or own text, never an upstream message (#1688)
 			slog.String("effect", "seed re-resolve observed a swallowed stage error; declining the Put "+
 				"(keeps any prior good entry; TTL is the outer net) — GTTL-1 backstop, uniform with the refresher"),
 		)

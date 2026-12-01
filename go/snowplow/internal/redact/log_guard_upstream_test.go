@@ -21,7 +21,7 @@ package redact
 //	response.Status) and its .Message, and every string built from one by
 //	fmt/errors/strings/strconv or a conversion, or assigned to a local that is
 //	then logged, MUST be wrapped in a call into internal/redact:
-//	redact.UpstreamErr(key, err) for an error (a Status in the chain is logged
+//	redact.UpstreamErr(err) for an error (a Status in the chain is logged
 //	as status, reason, digest and service accounts, anything else as its
 //	scrubbed text), redact.UpstreamStatus for a code/reason/message triple,
 //	redact.Err for a string form.
@@ -321,6 +321,16 @@ func sinkArgs(c *ast.CallExpr) []ast.Expr {
 	if first, ok := printSinks[pkg+"."+name]; ok {
 		return c.Args[min(first, len(c.Args)):]
 	}
+	// StageErrorSink.Bump(stage, own): the sink's sample is logged later, so what
+	// is recorded is what is logged (#1688). BumpErr/BumpStatus record through
+	// redact and are not sinks.
+	if sel, isSel := c.Fun.(*ast.SelectorExpr); isSel && sel.Sel.Name == "Bump" && len(c.Args) == 2 {
+		return c.Args[1:]
+	}
+	// ownSample(text) is the resolver's wrapper of Bump for snowplow's own text.
+	if id, isID := c.Fun.(*ast.Ident); isID && id.Name == "ownSample" && len(c.Args) == 1 {
+		return c.Args
+	}
 	if _, isSel := c.Fun.(*ast.SelectorExpr); isSel {
 		if msgIdx, ok := logMethods[name]; ok {
 			return c.Args[min(max(msgIdx, 0), len(c.Args)):]
@@ -361,7 +371,7 @@ func upstreamScanPkgs(pkgs []*packages.Package, cfg upstreamCfg) []string {
 						}
 						if s.tainted(a) {
 							pos := p.Fset.Position(a.Pos())
-							hits = append(hits, fmt.Sprintf("%s/%s:%d: logged %s is, or carries, an error: log it through redact.UpstreamErr(key, err) "+
+							hits = append(hits, fmt.Sprintf("%s/%s:%d: logged %s is, or carries, an error: log it through redact.UpstreamErr(err) "+
 								"(or redact.UpstreamStatus / redact.Err), never raw (#1684, #1686)",
 								filepath.Base(filepath.Dir(pos.Filename)), filepath.Base(pos.Filename), pos.Line, types.ExprString(a)))
 						}
@@ -449,6 +459,24 @@ func sink(reason string, err error) {
 	slog.Warn("s", slog.String("reason", reason), slog.Any("err", err)) // LEAK
 }
 
+type sinkT struct{}
+
+func (s *sinkT) Bump(stage, own string)                     {}
+func (s *sinkT) BumpErr(stage string, err error)            {}
+func (s *sinkT) BumpStatus(stage string, c int, r, m string) {}
+
+func ownSample(text string) func() { return func() {} }
+
+func Sink(s *sinkT, rt api.Status, own error) {
+	_ = ownSample(rt.Message)         // LEAK
+	_ = ownSample("a fixed own text") // CLEAN
+	s.Bump("a", rt.Message)         // LEAK
+	s.Bump("b", own.Error())        // LEAK
+	s.Bump("c", "a fixed own text") // CLEAN
+	s.BumpErr("d", own)             // CLEAN
+	s.BumpStatus("e", rt.Code, rt.Reason, rt.Message) // CLEAN
+}
+
 func F(l *slog.Logger, rt api.Status, se *api.StatusError, own error) {
 	slog.Error("a", slog.String("err", rt.Message)) // LEAK
 	m := rt.Message
@@ -511,8 +539,8 @@ func F(l *slog.Logger, rt api.Status, se *api.StatusError, own error) {
 			want[i+1] = true
 		}
 	}
-	if len(want) != 20 {
-		t.Fatalf("fixture has %d LEAK markers, want 20", len(want))
+	if len(want) != 23 {
+		t.Fatalf("fixture has %d LEAK markers, want 23", len(want))
 	}
 	got := map[int]bool{}
 	for _, h := range hits {

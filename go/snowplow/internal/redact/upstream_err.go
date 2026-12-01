@@ -3,6 +3,7 @@ package redact
 import (
 	"errors"
 	"log/slog"
+	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -19,11 +20,43 @@ const ErrKey = "err"
 // message text: an apiserver, conversion-webhook or aggregated-API answer can
 // name the requesting user in a shape no pattern lists.
 func UpstreamStatus(code int, reason, msg string) slog.Attr {
+	return slog.GroupAttrs(ErrKey, upstreamAttrs(code, reason, msg)...)
+}
+
+// upstreamAttrs is the one derivation of what a log line may say of an upstream
+// Status: its code, reason, the message's digest and the service accounts it names.
+func upstreamAttrs(code int, reason, msg string) []slog.Attr {
 	attrs := []slog.Attr{slog.Int("status", code), slog.String("reason", reason), upstreamText(msg)}
 	if sa := serviceAccountsAttr(msg); sa.Key != "" {
 		attrs = append(attrs, sa)
 	}
-	return slog.GroupAttrs(ErrKey, attrs...)
+	return attrs
+}
+
+// UpstreamStatusText is UpstreamStatus as one string, for a value that is
+// recorded now and logged later (the stage-error sink's sample): the same
+// values, "status=403 reason=Forbidden msg_sha256=... service_accounts=...",
+// never the message.
+func UpstreamStatusText(code int, reason, msg string) string {
+	var parts []string
+	for _, a := range upstreamAttrs(code, reason, msg) {
+		parts = append(parts, a.Key+"="+a.Value.String())
+	}
+	return strings.Join(parts, " ")
+}
+
+// UpstreamErrText is UpstreamErr as one string: UpstreamStatusText for an error
+// that is, or wraps, a Status, else the scrubbed text (Err).
+func UpstreamErrText(err error) string {
+	if err == nil {
+		return ""
+	}
+	var st interface{ Status() metav1.Status }
+	if errors.As(err, &st) {
+		s := st.Status()
+		return UpstreamStatusText(int(s.Code), string(s.Reason), s.Message)
+	}
+	return Err(err)
 }
 
 // UpstreamErr is the log attribute of an error returned by an apiserver round
