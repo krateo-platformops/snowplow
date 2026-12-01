@@ -11,7 +11,8 @@ package cache
 //       driven too) refuses a reads_clock verdict and leaves the resident cell as
 //       it was.
 //   R4  the decline counter and the reads_clock latency.
-//   R5  an external-TTL cell is evicted on a reads_clock decline.
+//   R5  an external-TTL cell is evicted on a reads_clock decline (put_verdict_1699_evict_test.go,
+//       which needs the unit-tagged #1255 fixtures).
 
 import (
 	"context"
@@ -256,26 +257,5 @@ func TestIssue1699_R4_DeclineCounterAndLatency(t *testing.T) {
 	NotePutDecline(WithInert(context.Background()), v, ext)
 	if PutDeclineStats()["reads_clock_total"] != b2["reads_clock_total"] {
 		t.Fatal("an inert resolve was counted")
-	}
-}
-
-func TestIssue1699_R5_ReadsClockEvictsAnExternalTTLCell(t *testing.T) {
-	g := freshSinks(nil, nil, nil)
-	g.External.BumpThirdParty()
-	ctl := PutGateVerdict(g, "widgets")
-	g.External.MarkReadsClock()
-	clock := PutGateVerdict(g, "widgets")
-
-	// control: a third-party external decline of an external-TTL cell keeps it, its
-	// own opt-in stores exactly that resolve
-	c := u1255Store(t)
-	u1255Put(t, c, u1255Resolve("k"), "k", `{"v":1}`, func(e *ResolvedEntry) { e.ExternalTTL = true })
-	u1255Change()
-	if c.EvictOnPermanentDecline(u1255Resolve("k"), ctl, "k") || !c.Has("k") {
-		t.Fatal("control: an external decline evicted an external-TTL cell its own opt-in stores")
-	}
-	// a reads_clock decline proves the key unstorable whatever the opt-in: evicted
-	if !c.EvictOnPermanentDecline(u1255Resolve("k"), clock, "k") || c.Has("k") {
-		t.Fatal("#1699 RED: a reads_clock decline kept an external-TTL cell (its frozen now would be served until the TTL)")
 	}
 }
