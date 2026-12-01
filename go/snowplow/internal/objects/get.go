@@ -434,7 +434,10 @@ func getFromAPIServer(ctx context.Context, ref templatesv1.ObjectReference) (res
 		log.Log(ctx, resolveapi.FailureLevelOf(ctx, slog.LevelError, getTarget("objects.get", ref), err),
 			"unable to get resource",
 			slog.String("name", ref.Name), slog.String("namespace", ref.Namespace),
-			slog.String("gvr", res.GVR.String()), slog.Any("err", err))
+			// #1684: this error is the apiserver's (or a conversion webhook's, or an
+			// aggregated API's) StatusError, whose text can name the requesting
+			// user unquoted: status, reason, digest, service accounts only.
+			slog.String("gvr", res.GVR.String()), redact.UpstreamErr("err", err))
 
 		res.Err = response.New(http.StatusInternalServerError, err)
 		if st, ok := credhttp.BudgetStatus(err); ok {
@@ -581,4 +584,16 @@ func recordGetDep(ctx context.Context, res *Result) {
 		return
 	}
 	cache.Deps().Record(ctx, l1Key, res.GVR, res.Unstructured.GetNamespace(), res.Unstructured.GetName())
+}
+
+// ErrAttr is the log attribute of a Get result's Err (#1684). Err is a
+// response.Status whose message can be the apiserver's (or a conversion
+// webhook's) own text, which names the requesting user in shapes no pattern
+// lists. Only status, reason, digest and service accounts are logged; the
+// digest correlates the line to the objects.get line and to the caller's body.
+func ErrAttr(key string, st *response.Status) slog.Attr {
+	if st == nil {
+		return slog.String(key, "")
+	}
+	return redact.UpstreamStatus(key, st.Code, string(st.Reason), st.Message)
 }

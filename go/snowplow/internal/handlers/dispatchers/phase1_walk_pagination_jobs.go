@@ -66,6 +66,7 @@ import (
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/endpoints"
 	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
+	"github.com/krateo-platformops/snowplow/internal/objects"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets"
 	"github.com/krateo-platformops/snowplow/internal/workclass"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -571,7 +572,7 @@ func recollectPendingApiRefPaginationJobs(ctx context.Context, c *apiRefPaginati
 				slog.String("gvr", cand.GVR.String()),
 				slog.String("ns", ns),
 				slog.String("name", name),
-				slog.Any("err", got.Err),
+				objects.ErrAttr("err", got.Err),
 			)
 			continue
 		}

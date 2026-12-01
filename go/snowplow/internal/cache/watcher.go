@@ -23,6 +23,7 @@ import (
 	clientcache "k8s.io/client-go/tools/cache"
 
 	"github.com/krateo-platformops/snowplow/internal/listenvelope"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/workclass"
 )
 
@@ -2686,7 +2687,7 @@ func (rw *ResourceWatcher) listPassthrough(gvr schema.GroupVersionResource, name
 				slog.String("subsystem", "cache"),
 				slog.String("gvr", gvr.String()),
 				slog.String("namespace", namespace),
-				slog.Any("err", err),
+				redact.UpstreamErr("err", err), // #1684: the apiserver's StatusError text is never logged
 			)
 			return out
 		}

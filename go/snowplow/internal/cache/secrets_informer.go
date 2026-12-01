@@ -36,6 +36,7 @@ import (
 
 	"github.com/krateo-platformops/plumbing/env"
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
@@ -340,7 +341,7 @@ func installSecretsWatchErrorHandler(inf clientcache.SharedIndexInformer) {
 		// log-ctx-waiver: boot: wired once, before the Secrets informer starts
 		slog.Warn("cache.secrets.watch.set_error_handler_failed",
 			slog.String("subsystem", "cache"),
-			slog.Any("err", err),
+			slog.String("err", redact.Err(err)), // #1684: client-go's own "informer has already started"
 		)
 	}
 }
@@ -363,7 +364,7 @@ func secretsWatchErrorHandler() func(*clientcache.Reflector, error) {
 		// log-ctx-waiver: informer-event: a watch error on the reflector goroutine
 		slog.Warn("cache.secrets.watch.broken",
 			slog.String("subsystem", "cache"),
-			slog.Any("err", err),
+			redact.UpstreamErr("err", err), // #1684
 			slog.String("effect", "SecretsCacheServable=false until pod restart; "+
 				"FromInformerSecret falls through to upstream"),
 		)
