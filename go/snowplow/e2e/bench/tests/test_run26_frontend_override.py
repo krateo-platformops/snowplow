@@ -28,6 +28,7 @@ import pytest
 import yaml
 
 from bench import custlat, load606
+from tests import installer_archives as ia
 from tests.test_606 import _run606
 from tests.test_run606_real_sequence import (  # noqa: F401
     BENCH_DIR, FAKE_DIGEST, OTHER_DIGEST, _calls, harness)
@@ -42,13 +43,22 @@ FTAG = "1.8.38"
 SP_DIG = "sha256:" + "ab" * 32      # the snowplow digest test_606._run606 launches with
 
 
-def _frontend_with_tag(tag: str) -> dict:
-    """componentValues.frontend as a run writes it with FRONTEND_TAG=`tag`: krateo-057's recorded frontend
-    switches and sizes (#1572, bench/installer_component_values.py), its empty maps as `{}` (#1694: with_empty_maps, the tool's own
-    source), and the bench's image tag beside them."""
+def _frontend_unset() -> dict:
+    """componentValues.frontend as a run writes it with NO override: krateo-057's recorded frontend switches and sizes (#1572,
+    bench/installer_component_values.py), its empty maps as `{}` (#1694: with_empty_maps), and the installer schema's own default for every
+    frontend path 057 sets and the bench does not record (#1702: fill_unrecorded_defaults, here with the real 0.3.735 values.schema.json), all from
+    the tool's own source. The defaults are the frontend chart's own values.yaml (16 of 16 paths compared against frontend 1.8.135)."""
     from bench import installer_component_values as icv
-    want = icv.nest(icv.with_empty_maps()).get("frontend", {})
-    return {**want, "image": {"tag": tag}}
+    cv = icv.nest(icv.with_empty_maps())
+    icv.fill_unrecorded_defaults(cv, icv.load(), json.load(open(ia.values_schema_file())))
+    return cv.get("frontend", {})
+
+
+def _frontend_with_tag(tag: str) -> dict:
+    """componentValues.frontend as a run writes it with FRONTEND_TAG=`tag`: the unset block, with the bench's image tag replacing the schema's
+    own default for it ('')."""
+    want = _frontend_unset()
+    return {**want, "image": {**want.get("image", {}), "tag": tag}}
 
 
 def _fpod(name, digest, terminating=False):
@@ -277,14 +287,14 @@ def test_unset_the_installer_values_are_byte_identical_and_nothing_is_added(tmp_
     assert ps.returncode == 0, ps.stderr[-3000:]
     unset = (a / "out" / "installer-values.yaml").read_text()
     with_fe = (b / "out" / "installer-values.yaml").read_text()
-    # the override is componentValues.frontend.image.tag, and nothing else: since #1572 the frontend block
-    # also carries krateo-057's recorded frontend switches and sizes, in both documents alike, so the set
-    # document is the unset one with exactly the image block's lines added and none removed
+    # the override is componentValues.frontend.image.tag, and nothing else: the frontend block also carries krateo-057's recorded switches
+    # and sizes (#1572) and the installer schema's own defaults for what is not recorded (#1702, image.tag '' among them), in both documents
+    # alike, so the set document is the unset one with exactly that one line changed: the tag '' replaced by the override
     import difflib
     diff = [ln for ln in difflib.ndiff(unset.splitlines(), with_fe.splitlines()) if ln[:2] in ("+ ", "- ")]
-    assert diff == ["+     image:", f"+       tag: {FTAG}"], diff
+    assert diff == ["-       tag: ''", f"+       tag: {FTAG}"], diff
     unset_cv, vals = yaml.safe_load(unset)["componentValues"], yaml.safe_load(with_fe)
-    assert "image" not in unset_cv.get("frontend", {})
+    assert unset_cv["frontend"] == _frontend_unset() and unset_cv["frontend"]["image"]["tag"] == ""
     assert vals["componentValues"]["frontend"] == _frontend_with_tag(FTAG)
     assert {k: v for k, v in vals["componentValues"].items() if k != "frontend"} == \
         {k: v for k, v in unset_cv.items() if k != "frontend"}
