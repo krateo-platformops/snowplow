@@ -338,11 +338,15 @@ does not vouch for. It may be an upstream 401 snowplow relayed, a route
 mounted without its auth middleware (no route is, today), or a hop in front
 of snowplow.
 
-Snowplow relays an upstream 401 in four places. Each one writes plumbing's
-Status, which has no `details` field. So a relayed 401 **never** carries a
-cause or a `WWW-Authenticate` header, even when the upstream body or headers
-carry one. Snowplow tests send a forged cause and challenge from upstream on
-the first two paths and check that both are dropped. The relays are:
+Snowplow relays an upstream 401 in four places. Each one writes a Status whose
+`details` is cut down to Kubernetes' documented field causes and
+`retryAfterSeconds` (the 13 reasons of `metav1.CauseType`; see
+`howto-frontend-call-dryrun-raw.md`, section 3a). So a relayed 401 **never**
+carries a snowplow pre-dispatch cause (the nine) or a `WWW-Authenticate`
+header, even when the upstream body or headers carry one; it may carry a
+documented Kubernetes field cause the upstream gave. Snowplow tests send a
+forged cause and challenge from upstream on the first two paths and check that
+both are dropped. The relays are:
 
 - **A raw `/call` passthrough** (`internal/handlers/call.go`). The apiserver
   answered 401 to the call snowplow sent with the caller's credential. On a
@@ -355,7 +359,7 @@ the first two paths and check that both are dropped. The relays are:
 - **A widget dependency**
   (`internal/handlers/dispatchers/widgets_resolve_error.go`;
   `docs/howto-frontend-widget-dependency-status.md`). It answers with the
-  dependency's 401 and no cause.
+  dependency's 401 and no pre-dispatch cause.
 - **An export** (`passThroughCallFailure` in `internal/handlers/export.go`).
   It passes through the inner `/call` lane's failure, and that lane runs
   without the auth middleware, so its 401 can only be one of the relays
@@ -387,7 +391,7 @@ What this means for a client:
   the credential once, before the handler runs. If the Secret disappears while
   the request is already being resolved (for example, the step-up credential
   expires mid-request), a stage that dials the caller's own credential gets a
-  401 from upstream. That 401 is **relayed**, so it carries no cause
+  401 from upstream. That 401 is **relayed**, so it carries no pre-dispatch cause
   (section 3):
   - if the stage has `continueOnError`, or the filter does not need it, the
     failure shows inside the response: in the RESTAction's stage outcomes, or
@@ -579,7 +583,9 @@ if (replayAfterLogin(res.status, body)) {
 if (res.status === 401 && causeOf(body) === 'StepUpRequired') {
   return startStepUp() // the step-up flow owns what happens next; never re-login-and-replay
 }
-// Anything else (no cause, an unknown cause, "", null): surface it. Never replay:
+// Anything else (no cause, an unknown cause, "", null): surface it. A cause outside
+// snowplow's nine (a FieldValueInvalid, say) belongs to the upstream: display it, and
+// never treat it as a login instruction. Never replay:
 // snowplow does not vouch that nothing was dispatched, and a write may have happened.
 ```
 
@@ -638,9 +644,9 @@ The snowplow tests that pin all of the above:
 - `internal/handlers/middleware/credential_status_closedset_1076_internal_test.go`
   (the set is closed);
 - `internal/handlers/dispatchers/predispatch_401_relay_1076_test.go` (a stage
-  401 after a write carries no cause, even a forged one);
+  401 after a write carries no pre-dispatch cause, even a forged one);
 - `internal/handlers/call_401_relay_1076_test.go` (a passthrough 401 carries
-  no cause, even a forged one);
+  no pre-dispatch cause, even a forged one);
 - `internal/handlers/middleware/userconfig_delegated_1560_test.go` (a
   delegated token reads its delegated credential from the informer and the
   apiserver, a stale informer copy is re-read once, and each outcome gets its

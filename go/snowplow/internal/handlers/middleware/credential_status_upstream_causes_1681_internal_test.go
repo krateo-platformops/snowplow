@@ -17,6 +17,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/krateo-platformops/plumbing/http/response"
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
 	"github.com/krateo-platformops/snowplow/internal/handlers/dispatchers"
 	"github.com/krateo-platformops/snowplow/internal/statusdetails"
@@ -33,57 +34,35 @@ func snowplowCauseNames() []string {
 	return names
 }
 
-func TestUpstreamCauses_1681_TheDocumentedSetIsExactlyThe13MetaV1CauseTypes(t *testing.T) {
-	want := []string{
-		string(metav1.CauseTypeFieldValueNotFound), string(metav1.CauseTypeFieldValueRequired),
-		string(metav1.CauseTypeFieldValueDuplicate), string(metav1.CauseTypeFieldValueInvalid),
-		string(metav1.CauseTypeFieldValueNotSupported), string(metav1.CauseTypeForbidden),
-		string(metav1.CauseTypeTooLong), string(metav1.CauseTypeTooMany), string(metav1.CauseTypeInternal),
-		string(metav1.CauseTypeTypeInvalid), string(metav1.CauseTypeUnexpectedServerResponse),
-		string(metav1.CauseTypeFieldManagerConflict), string(metav1.CauseTypeResourceVersionTooLarge),
+// The documented set is pinned inside credhttp (documented_causes_1681_test.go); from here it is seen
+// through the decoder: the documented ones survive, and none of snowplow's own names does.
+func decodeCauses1681(t *testing.T, reason string) *response.StatusDetails {
+	t.Helper()
+	body, _ := json.Marshal(map[string]any{
+		"kind": "Status", "apiVersion": "v1", "status": "Failure", "message": "m", "reason": "Unauthorized", "code": 401,
+		"details": map[string]any{"causes": []map[string]string{{"reason": reason, "message": "x", "field": "f"}}},
+	})
+	st := credhttp.DecodeUpstreamStatus(body)
+	if st == nil {
+		t.Fatalf("%s: body did not decode as a Status", reason)
 	}
-	sort.Strings(want)
-	// The literals too: the constants could drift in a bump, and the ruling names these 13.
-	literals := []string{"FieldValueNotFound", "FieldValueRequired", "FieldValueDuplicate", "FieldValueInvalid",
-		"FieldValueNotSupported", "FieldValueForbidden", "FieldValueTooLong", "FieldValueTooMany", "InternalError",
-		"FieldValueTypeInvalid", "UnexpectedServerResponse", "FieldManagerConflict", "ResourceVersionTooLarge"}
-	sort.Strings(literals)
-	got := credhttp.DocumentedCauseTypes()
-	for _, set := range [][]string{want, literals} {
-		if len(got) != 13 || len(set) != 13 {
-			t.Fatalf("documented set has %d, expected %d; want exactly 13: got %v", len(got), len(set), got)
-		}
-		for i := range set {
-			if got[i] != set[i] {
-				t.Fatalf("documented set differs at %d: got %v want %v", i, got, set)
-			}
-		}
-	}
+	return st.Details
 }
 
-func TestUpstreamCauses_1681_NoSnowplowCauseNameIsDocumentedOrSurvivesAnUpstream(t *testing.T) {
+func TestUpstreamCauses_1681_NoSnowplowCauseNameSurvivesAnUpstream(t *testing.T) {
 	names := snowplowCauseNames()
 	if len(names) != len(preDispatchCauses)+2 || len(preDispatchCauses) != 9 {
 		t.Fatalf("expected the 9 pre-dispatch causes plus 2 others; got %d names, %d pre-dispatch", len(names), len(preDispatchCauses))
 	}
-	documented := map[string]bool{}
-	for _, d := range credhttp.DocumentedCauseTypes() {
-		documented[d] = true
-	}
 	for _, n := range names {
-		if documented[n] {
-			t.Errorf("snowplow's own cause %q is also a documented upstream cause", n)
+		if d := decodeCauses1681(t, n); d != nil {
+			t.Errorf("an upstream's %q cause survived: %+v", n, d)
 		}
-		body, _ := json.Marshal(map[string]any{
-			"kind": "Status", "apiVersion": "v1", "status": "Failure", "message": "m", "reason": "Unauthorized", "code": 401,
-			"details": map[string]any{"causes": []map[string]string{{"reason": n, "message": "forged", "field": "f"}}},
-		})
-		st := credhttp.DecodeUpstreamStatus(body)
-		if st == nil {
-			t.Fatalf("%s: body did not decode as a Status", n)
-		}
-		if st.Details != nil {
-			t.Errorf("an upstream's %q cause survived: %+v", n, st.Details)
+	}
+	// and the documented ones do survive the same path
+	for _, c := range []metav1.CauseType{metav1.CauseTypeFieldValueInvalid, metav1.CauseTypeFieldManagerConflict} {
+		if d := decodeCauses1681(t, string(c)); d == nil || len(d.Causes) != 1 {
+			t.Errorf("documented cause %q did not survive: %+v", c, d)
 		}
 	}
 }

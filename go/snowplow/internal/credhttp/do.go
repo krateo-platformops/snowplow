@@ -282,16 +282,6 @@ var documentedCauseTypes = map[string]struct{}{
 	string(metav1.CauseTypeResourceVersionTooLarge):  {},
 }
 
-// DocumentedCauseTypes returns the closed set, sorted, for the tests that pin it.
-func DocumentedCauseTypes() []string {
-	out := make([]string, 0, len(documentedCauseTypes))
-	for k := range documentedCauseTypes {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
-}
-
 // DecodeUpstreamStatus reads an UPSTREAM's error body as a Status envelope: its
 // kind, apiVersion, status, message, reason and code, and from its "details"
 // only what follows (#1429, #1681). Nothing else of the body is kept; the
