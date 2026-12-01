@@ -416,7 +416,7 @@ func discoverGroupResources(ctx context.Context, rc *rest.Config, group string, 
 		slog.WarnContext(ctx, "cache.discovery.client_build_failed",
 			slog.String("subsystem", "cache"),
 			slog.String("group", group),
-			redact.UpstreamErr("err", err),
+			redact.UpstreamErr(err),
 		)
 		return 0, err
 	}
@@ -442,7 +442,7 @@ func discoverGroupResources(ctx context.Context, rc *rest.Config, group string, 
 		slog.WarnContext(ctx, "cache.discovery.server_groups_failed",
 			slog.String("subsystem", "cache"),
 			slog.String("group", group),
-			redact.UpstreamErr("err", err),
+			redact.UpstreamErr(err),
 		)
 		return 0, err
 	}
@@ -459,7 +459,7 @@ func discoverGroupResources(ctx context.Context, rc *rest.Config, group string, 
 			slog.WarnContext(ctx, "cache.discovery.server_resources_failed",
 				slog.String("subsystem", "cache"),
 				slog.String("group_version", gv.String()),
-				redact.UpstreamErr("err", lerr),
+				redact.UpstreamErr(lerr),
 			)
 			continue
 		}

@@ -179,7 +179,7 @@ func (r *callHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 
 	ep, err := xcontext.UserConfig(req.Context())
 	if err != nil {
-		log.ErrorContext(req.Context(), "unable to get user endpoint", redact.UpstreamErr("err", err))
+		log.ErrorContext(req.Context(), "unable to get user endpoint", redact.UpstreamErr(err))
 		response.Unauthorized(wri, err)
 		return
 	}
@@ -298,7 +298,7 @@ func (r *callHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 			// #1682: never the upstream's text (it can name the requesting user
 			// in a shape no pattern lists). The caller's response below carries
 			// the message verbatim; err.msg_sha256 correlates this line to it.
-			redact.UpstreamStatus("err", rt.Code, string(rt.Reason), rt.Message))
+			redact.UpstreamStatus(rt.Code, string(rt.Reason), rt.Message))
 		response.Encode(wri, rt)
 		return
 	}
@@ -315,7 +315,7 @@ func (r *callHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	enc := json.NewEncoder(wri)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(dict); err != nil {
-		log.ErrorContext(dctx, "unable to serve api call response", redact.UpstreamErr("err", err))
+		log.ErrorContext(dctx, "unable to serve api call response", redact.UpstreamErr(err))
 	}
 }
 

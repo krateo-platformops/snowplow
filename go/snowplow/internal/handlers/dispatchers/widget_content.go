@@ -299,7 +299,7 @@ func populateWidgetContentL1(
 			slog.String("gvr", gvr.String()),
 			slog.String("ns", in.GetNamespace()),
 			slog.String("name", in.GetName()),
-			redact.UpstreamErr("err", err),
+			redact.UpstreamErr(err),
 		)
 		return
 	}

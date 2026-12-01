@@ -112,7 +112,7 @@ func reseedTargets(ctx context.Context, deps rePrewarmDeps, reqs []reseedRequest
 				slog.String("mode", seedModeRBACShift.String()),
 				slog.String("class", reseedClass(reqs[i])),
 				slog.String("target", reseedTargetLabel(reqs[i])),
-				redact.UpstreamErr("err", err),
+				redact.UpstreamErr(err),
 			)
 		}
 	}

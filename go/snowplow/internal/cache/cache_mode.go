@@ -296,7 +296,7 @@ func DiscoverMetadataOnlyAnnotations(ctx context.Context, cfg *rest.Config) {
 	if err != nil {
 		slog.WarnContext(ctx, "cache.discover_metadata_only.client_construct_failed",
 			slog.String("subsystem", "cache"),
-			redact.UpstreamErr("error", err),
+			redact.UpstreamErr(err),
 			slog.String("hint", "annotation discovery offline; seed-only routing remains active"))
 		return
 	}
@@ -337,7 +337,7 @@ func discoverMetadataOnlyAnnotationsWithClient(ctx context.Context, lister crdLi
 		if err != nil {
 			slog.WarnContext(ctx, "cache.discover_metadata_only.list_failed",
 				slog.String("subsystem", "cache"),
-				redact.UpstreamErr("error", err),
+				redact.UpstreamErr(err),
 				slog.Int("discovered_before_failure", discovered),
 				slog.String("hint", "partial annotation set; seed remains active for OOM-safety"))
 			return

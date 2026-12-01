@@ -46,7 +46,7 @@ func List() http.HandlerFunc {
 
 		ep, err := xcontext.UserConfig(req.Context())
 		if err != nil {
-			log.ErrorContext(req.Context(), "unable to get user endpoint", redact.UpstreamErr("err", err))
+			log.ErrorContext(req.Context(), "unable to get user endpoint", redact.UpstreamErr(err))
 			response.Unauthorized(wri, err)
 			return
 		}
@@ -60,7 +60,7 @@ func List() http.HandlerFunc {
 		// exactly as before.
 		rc, err := cache.ClientConfigFor(req.Context(), ep)
 		if err != nil {
-			log.ErrorContext(req.Context(), "unable to create user client config", redact.UpstreamErr("err", err))
+			log.ErrorContext(req.Context(), "unable to create user client config", redact.UpstreamErr(err))
 			response.InternalError(wri, err)
 			return
 		}
@@ -76,7 +76,7 @@ func List() http.HandlerFunc {
 		// context.TODO(), so the page budget is bound to the client.
 		cli, err := dynamic.NewClient(credhttp.BindRequestBudget(req.Context(), rc))
 		if err != nil {
-			log.ErrorContext(lctx, "cannot create dynamic client", redact.UpstreamErr("err", err))
+			log.ErrorContext(lctx, "cannot create dynamic client", redact.UpstreamErr(err))
 			response.InternalError(wri, err)
 			return
 		}
@@ -98,7 +98,7 @@ func List() http.HandlerFunc {
 			// whole point of discriminating.
 			pd, partial := dynamic.AsPartialDiscovery(err)
 			if !partial {
-				log.ErrorContext(lctx, "discovery failed", redact.UpstreamErr("err", err))
+				log.ErrorContext(lctx, "discovery failed", redact.UpstreamErr(err))
 				response.InternalError(wri, err)
 				return
 			}
@@ -108,7 +108,7 @@ func List() http.HandlerFunc {
 			log.WarnContext(lctx, "discovery is DEGRADED: serving the healthy API groups only",
 				slog.String("category", cat),
 				slog.Any("failedGroups", pd.FailedGroupVersions()),
-				redact.UpstreamErr("cause", pd))
+				redact.UpstreamErr(pd))
 		}
 		log.Debug(fmt.Sprintf("discovery terminated (found: %d)", len(res)))
 
@@ -124,7 +124,7 @@ func List() http.HandlerFunc {
 			if err != nil {
 				log.ErrorContext(lctx, "cannot list resources",
 					// #1684: the apiserver's StatusError text is never logged.
-					slog.String("gvr", gvr.String()), redact.UpstreamErr("err", err))
+					slog.String("gvr", gvr.String()), redact.UpstreamErr(err))
 				// #1115 — the page budget ran out: a clear 504, never a list
 				// silently missing the GVRs it could not read.
 				if credhttp.WriteBudgetError(wri, err) {

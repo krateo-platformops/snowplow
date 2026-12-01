@@ -300,8 +300,15 @@ func TestS1192_RequestPath_NoIdentityOnAnyLine(t *testing.T) {
 						t.Errorf("#1192: identity on a log line: %s", line)
 					}
 				}
-				serviceAccountSeen = serviceAccountSeen || (strings.Contains(line, serviceAccount1192) && strings.Contains(line, "service_accounts"))
 				rec := decodeLine1192(t, h.pretty, line)
+				// the service account (#1199) is the decoded err.service_accounts, and no
+				// line carries service_accounts anywhere else (#1688: one shape)
+				if strings.Contains(rec.values["err.service_accounts"], serviceAccount1192) {
+					serviceAccountSeen = true
+				}
+				if rec.keys["service_accounts"] && rec.values["err.service_accounts"] == "" {
+					t.Errorf("#1688: service_accounts outside the err group: %s", line)
+				}
 				for _, k := range []string{"user", "username", "groups", "identity"} {
 					if rec.keys[k] {
 						t.Errorf("#1192: identity attribute %q on a log line: %s", k, line)
@@ -341,7 +348,7 @@ func TestS1192_RequestPath_NoIdentityOnAnyLine(t *testing.T) {
 				t.Errorf("CONTROL: the failure line carries no msg_sha256 and reason (#1682); lines=%v", lines)
 			}
 			if !serviceAccountSeen {
-				t.Errorf("a service account's name must stay on the failure line, as service_accounts (Diego's ruling on #1199); lines=%v", lines)
+				t.Errorf("a service account's name must stay on the failure line, as err.service_accounts (Diego's ruling on #1199); lines=%v", lines)
 			}
 			if calls() == 0 {
 				t.Error("CONTROL: the denied stage never dialled the apiserver")

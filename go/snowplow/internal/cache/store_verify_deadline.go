@@ -391,7 +391,7 @@ func forcedVerify(ctx context.Context, gvr schema.GroupVersionResource) {
 		slog.WarnContext(ctx, "cache.store.verification_list_failed",
 			slog.String("subsystem", "cache"),
 			slog.String("gvr", gvr.String()),
-			redact.UpstreamErr("error", err),
+			redact.UpstreamErr(err),
 			slog.String("hint", "the deadline pass could not read this GVR, so it stays unverified and "+
 				"store_gvrs_unverified will count it — a divergence zero for this GVR means "+
 				"nothing until this clears"))

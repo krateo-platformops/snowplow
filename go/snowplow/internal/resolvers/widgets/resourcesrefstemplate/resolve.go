@@ -84,10 +84,10 @@ func createResourceReferencesFromTemplate(ctx context.Context, in *templatesv1.R
 			// Iterator walked a null/absent upstream value → zero refs, exactly
 			// like an empty iterator. Data-dependent and benign — DEBUG, not the
 			// ERROR that would flood the WARN-floor firehose on a healthy cluster.
-			log.Debug("iterator yielded no items (nil upstream)", slog.String("iterator", it), redact.UpstreamErr("err", err))
+			log.Debug("iterator yielded no items (nil upstream)", slog.String("iterator", it), redact.UpstreamErr(err))
 		} else {
 			log.Log(ctx, api.FailureLevelOf(ctx, slog.LevelError, "widget.resourcesRefsTemplate.iterator\x00"+it, err),
-				"unable to execute iterator", slog.String("iterator", it), redact.UpstreamErr("err", err))
+				"unable to execute iterator", slog.String("iterator", it), redact.UpstreamErr(err))
 		}
 	}
 

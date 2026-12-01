@@ -33,7 +33,7 @@ func TestUpstreamErr_1684(t *testing.T) {
 			"wrapped": fmt.Errorf("get cm: %w", st),
 			"joined":  errors.Join(errors.New("other"), st),
 		} {
-			out := line(UpstreamErr("err", err))
+			out := line(UpstreamErr(err))
 			for _, leak := range []string{"alice", "may not read", "requested by", "webhook"} {
 				if strings.Contains(out, leak) {
 					t.Errorf("%s: %q leaked: %s", name, leak, out)
@@ -51,10 +51,10 @@ func TestUpstreamErr_1684(t *testing.T) {
 		}
 	}
 	// A snowplow-own error is logged as its scrubbed text: that is the diagnostic.
-	if out := line(UpstreamErr("err", errors.New("dial tcp 10.0.0.1:443: connect: connection refused"))); !strings.Contains(out, "connection refused") {
+	if out := line(UpstreamErr(errors.New("dial tcp 10.0.0.1:443: connect: connection refused"))); !strings.Contains(out, "connection refused") {
 		t.Errorf("an own error keeps its text: %s", out)
 	}
-	if out := line(UpstreamErr("err", nil)); !strings.Contains(out, `"err":""`) {
+	if out := line(UpstreamErr(nil)); !strings.Contains(out, `"err":""`) {
 		t.Errorf("nil error: %s", out)
 	}
 }

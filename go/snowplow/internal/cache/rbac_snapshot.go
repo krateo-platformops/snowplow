@@ -971,7 +971,7 @@ func convertUnstructuredCRB(obj interface{}) (*rbacv1.ClusterRoleBinding, bool) 
 			slog.String("subsystem", "cache"),
 			slog.String("kind", "ClusterRoleBinding"),
 			slog.String("name", uns.GetName()),
-			redact.UpstreamErr("error", err),
+			redact.UpstreamErr(err),
 		)
 		return nil, false
 	}
@@ -999,7 +999,7 @@ func convertUnstructuredRB(obj interface{}) (*rbacv1.RoleBinding, bool) {
 			slog.String("kind", "RoleBinding"),
 			slog.String("name", uns.GetName()),
 			slog.String("namespace", uns.GetNamespace()),
-			redact.UpstreamErr("error", err),
+			redact.UpstreamErr(err),
 		)
 		return nil, false
 	}
@@ -1027,7 +1027,7 @@ func convertUnstructuredCR(obj interface{}) (*rbacv1.ClusterRole, bool) {
 			slog.String("subsystem", "cache"),
 			slog.String("kind", "ClusterRole"),
 			slog.String("name", uns.GetName()),
-			redact.UpstreamErr("error", err),
+			redact.UpstreamErr(err),
 		)
 		return nil, false
 	}
@@ -1055,7 +1055,7 @@ func convertUnstructuredR(obj interface{}) (*rbacv1.Role, bool) {
 			slog.String("kind", "Role"),
 			slog.String("name", uns.GetName()),
 			slog.String("namespace", uns.GetNamespace()),
-			redact.UpstreamErr("error", err),
+			redact.UpstreamErr(err),
 		)
 		return nil, false
 	}

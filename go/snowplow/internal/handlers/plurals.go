@@ -72,7 +72,7 @@ func (r *pluralsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	rc, err := credhttp.InClusterConfig()
 	if err != nil {
 		log.ErrorContext(req.Context(), "unable to load in-cluster rest config",
-			slog.String("gvk", gvk.String()), redact.UpstreamErr("err", err))
+			slog.String("gvk", gvk.String()), redact.UpstreamErr(err))
 		response.InternalError(wri, err)
 		return
 	}
@@ -121,7 +121,7 @@ func (r *pluralsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	enc := json.NewEncoder(wri)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(&tmp); err != nil {
-		log.ErrorContext(req.Context(), "unable to serve api call response", redact.UpstreamErr("err", err))
+		log.ErrorContext(req.Context(), "unable to serve api call response", redact.UpstreamErr(err))
 	}
 }
 

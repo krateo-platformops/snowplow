@@ -57,6 +57,6 @@ func InstallErrorHandler(log *slog.Logger) {
 	}
 	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
 		// log-ctx-waiver: worker: the OTel SDK calls this from its export goroutines, with no context
-		log.Warn("otel export/sdk error", redact.UpstreamErr("err", err))
+		log.Warn("otel export/sdk error", redact.UpstreamErr(err))
 	}))
 }

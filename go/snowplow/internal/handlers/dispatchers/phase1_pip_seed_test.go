@@ -190,10 +190,10 @@ func TestSeedScopeYielding_CtxCancelEmitsAbortLog(t *testing.T) {
 	if phase, _ := found["phase"].(string); phase != "restactions" {
 		t.Errorf("Fix-C(engine): phase = %q; want %q (full record: %+v)", phase, "restactions", found)
 	}
-	// cause carries the underlying cancellation reason — non-empty is the
+	// err carries the underlying cancellation reason — non-empty is the
 	// contract; the exact string ("context canceled") is stdlib-set.
-	if s, _ := found["cause"].(string); s == "" {
-		t.Errorf("Fix-C(engine): cause is empty; want non-empty cancellation reason (full record: %+v)", found)
+	if s, _ := found["err"].(string); s == "" {
+		t.Errorf("Fix-C(engine): err is empty; want non-empty cancellation reason (full record: %+v)", found)
 	}
 	// targets_processed decoded as float64 by encoding/json; 0 (aborted before
 	// the first target seed completed).

@@ -265,7 +265,7 @@ func (r *exportHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	if format == "pdf" {
 		code, err := servePDF(wri, req, table, labels, rowCount, truncated, filename, stages)
 		if err != nil {
-			log.ErrorContext(req.Context(), "unable to serve pdf export", slog.Int("code", code), redact.UpstreamErr("err", err))
+			log.ErrorContext(req.Context(), "unable to serve pdf export", slog.Int("code", code), redact.UpstreamErr(err))
 		}
 		rec.done(code, err)
 		return
@@ -294,7 +294,7 @@ func (r *exportHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		err = writeCSV(wri, rows, fields, labels)
 	}
 	if err != nil {
-		log.ErrorContext(req.Context(), "unable to serialize export", redact.UpstreamErr("err", err))
+		log.ErrorContext(req.Context(), "unable to serialize export", redact.UpstreamErr(err))
 	}
 	rec.done(http.StatusOK, err)
 }

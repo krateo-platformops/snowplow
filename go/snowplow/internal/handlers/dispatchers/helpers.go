@@ -88,7 +88,7 @@ func paginationFromQuery(ctx context.Context, log *slog.Logger, q url.Values) (p
 		perPage, err = strconv.Atoi(val)
 		if err != nil {
 			log.ErrorContext(ctx, "unable convert perPage parameter to int",
-				redact.UpstreamErr("err", err))
+				redact.UpstreamErr(err))
 		}
 	}
 
@@ -97,7 +97,7 @@ func paginationFromQuery(ctx context.Context, log *slog.Logger, q url.Values) (p
 		page, err = strconv.Atoi(val)
 		if err != nil {
 			log.ErrorContext(ctx, "unable convert page parameter to int",
-				redact.UpstreamErr("err", err))
+				redact.UpstreamErr(err))
 		}
 	}
 
@@ -171,7 +171,7 @@ func checkDispatchRBAC(ctx context.Context, gvr schema.GroupVersionResource, obj
 	ui, err := xcontext.UserInfo(ctx)
 	if err != nil {
 		log.ErrorContext(ctx, "checkDispatchRBAC: unable to extract UserInfo",
-			redact.UpstreamErr("err", err),
+			redact.UpstreamErr(err),
 		)
 		return false
 	}
@@ -191,7 +191,7 @@ func checkDispatchRBAC(ctx context.Context, gvr schema.GroupVersionResource, obj
 			slog.String("gvr", gvr.String()),
 			slog.String("namespace", target.Namespace),
 			slog.String("name", target.Name),
-			redact.UpstreamErr("err", evalErr),
+			redact.UpstreamErr(evalErr),
 		)
 		return false
 	}

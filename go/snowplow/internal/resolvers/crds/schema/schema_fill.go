@@ -206,7 +206,7 @@ func readCRDSchema(ctx context.Context, rc *rest.Config, gvr runtimeschema.Group
 		// per-call discovery downloads.
 		slog.WarnContext(ctx, "schema: SA discovery singleton unavailable; "+
 			"falling back to per-call client",
-			redact.UpstreamErr("error", err))
+			redact.UpstreamErr(err))
 		// #1318 — the per-call client serves this flight alone, so every
 		// exchange it sends ends with the flight: its mapper's discovery, which
 		// client-go sends on its own context.TODO(), included (review F1).

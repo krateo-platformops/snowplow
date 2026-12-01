@@ -357,7 +357,7 @@ func PrewarmClusterListCells(
 			slog.String("subsystem", "cache"),
 			slog.Int("populated", popOK),
 			slog.Int("attempted", len(roster.Cells)),
-			redact.UpstreamErr("err", err),
+			redact.UpstreamErr(err),
 			slog.String("effect", "MarkPhase1Done fires regardless; remaining cells lazy-warm via cold-fallback async populate"),
 		)
 	}

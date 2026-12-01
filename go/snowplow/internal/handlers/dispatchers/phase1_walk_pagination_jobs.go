@@ -388,7 +388,7 @@ func drainApiRefPaginationJobs(
 				slog.String("subsystem", "cache"),
 				slog.Int("completed", completed),
 				slog.Int("remaining", len(jobs)-completed),
-				redact.UpstreamErr("err", err),
+				redact.UpstreamErr(err),
 				slog.Int64("elapsed_ms", time.Since(start).Milliseconds()),
 			)
 			return
@@ -539,7 +539,7 @@ func recollectPendingApiRefPaginationJobs(ctx context.Context, c *apiRefPaginati
 			log.WarnContext(ctx, "phase1.pagination_recollect.ctx_cancel_during_settle",
 				slog.String("subsystem", "cache"),
 				slog.Int("candidates", len(candidates)),
-				redact.UpstreamErr("err", ctx.Err()),
+				redact.UpstreamErr(ctx.Err()),
 			)
 			return
 		case <-t.C:
@@ -552,7 +552,7 @@ func recollectPendingApiRefPaginationJobs(ctx context.Context, c *apiRefPaginati
 			log.WarnContext(ctx, "phase1.pagination_recollect.ctx_cancel",
 				slog.String("subsystem", "cache"),
 				slog.Int("recollected", recollected),
-				redact.UpstreamErr("err", err),
+				redact.UpstreamErr(err),
 			)
 			return
 		}
@@ -573,7 +573,7 @@ func recollectPendingApiRefPaginationJobs(ctx context.Context, c *apiRefPaginati
 				slog.String("gvr", cand.GVR.String()),
 				slog.String("ns", ns),
 				slog.String("name", name),
-				objects.ErrAttr("err", got.Err),
+				objects.ErrAttr(got.Err),
 			)
 			continue
 		}
@@ -593,7 +593,7 @@ func recollectPendingApiRefPaginationJobs(ctx context.Context, c *apiRefPaginati
 				slog.String("gvr", cand.GVR.String()),
 				slog.String("ns", ns),
 				slog.String("name", name),
-				redact.UpstreamErr("err", err),
+				redact.UpstreamErr(err),
 			)
 			continue
 		}

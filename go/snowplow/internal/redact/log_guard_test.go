@@ -520,7 +520,7 @@ func TestS453_GuardDetectsEveryShape(t *testing.T) {
 		"prefix concat": `log.Info("m", slog.String("target", "url "+redact.URL(u)))`,
 		"opaque label":  `log.Info("m", slog.String("key", redact.Prefixed("key", k)))`,
 		"scrubbed err":  `log.Info("m", slog.String("err", redact.Err(err)))`,
-		"digest":        `log.Info("m", redact.UpstreamStatus("err", rt.Code, "", rt.Message))`,
+		"digest":        `log.Info("m", redact.UpstreamStatus(rt.Code, "", rt.Message))`,
 		"non-log Info":  `x.Info()`,
 		"other logger":  `c := use.NewChain(use.TraceId(), middleware.RequestLogger(log)); _ = c`,
 		"group of attr": `log.Info("m", slog.Group("page", slog.Int("size", n)))`,

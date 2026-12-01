@@ -93,7 +93,7 @@ func makeClusterListPrewarmFn(h *contentPrewarmHarvester, saEP endpoints.Endpoin
 			log.WarnContext(parent, "cluster_list.prewarm.skipped",
 				slog.String("subsystem", "cache"),
 				slog.String("reason", "the RBAC snapshot did not complete before the prewarm's deadline"),
-				redact.UpstreamErr("err", err),
+				redact.UpstreamErr(err),
 			)
 			return
 		}

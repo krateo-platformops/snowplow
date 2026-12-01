@@ -66,7 +66,7 @@ func RegisterRefreshHandlers(saRC *rest.Config) {
 		// log-ctx-waiver: boot: main wires the refresher once at start
 		slog.Warn("refresher.no_sa_transport",
 			slog.String("subsystem", "cache"),
-			redact.UpstreamErr("err", err),
+			redact.UpstreamErr(err),
 			slog.String("effect", "background refresh runs identity-only; widget-kind re-resolves that read xcontext.UserConfig will fail and drop to TTL after the requeue cap"),
 		)
 	} else {

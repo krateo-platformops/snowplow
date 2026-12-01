@@ -579,7 +579,7 @@ func triggerCRDDiscovery(obj interface{}, kind crdLifecycleKind) {
 			slog.WarnContext(ctx, "cache.crd_discovery.discover_group_failed",
 				slog.String("subsystem", "cache"),
 				slog.String("group", group),
-				redact.UpstreamErr("err", derr),
+				redact.UpstreamErr(derr),
 			)
 		}
 		// #322/#318-R2 — invalidate the SA cached discovery client AFTER

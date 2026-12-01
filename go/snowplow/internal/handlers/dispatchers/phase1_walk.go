@@ -349,7 +349,7 @@ func Phase1Warmup(ctx context.Context, rc *rest.Config, authnNS string) error {
 	if saErr != nil {
 		log.ErrorContext(ctx, "phase1.warmup.no_sa_endpoint",
 			slog.String("subsystem", "cache"),
-			redact.UpstreamErr("err", saErr),
+			redact.UpstreamErr(saErr),
 			slog.String("effect", "Phase 1 cannot resolve under SA identity; readiness is released "+
 				"Ready-DEGRADED with nothing prewarmed (lazy register-on-navigation still covers every GVR "+
 				"on first request). Check the projected service-account volume: the token "+
@@ -376,7 +376,7 @@ func Phase1Warmup(ctx context.Context, rc *rest.Config, authnNS string) error {
 	if dynErr != nil {
 		log.ErrorContext(ctx, "phase1.warmup.no_dyn_client",
 			slog.String("subsystem", "cache"),
-			redact.UpstreamErr("err", dynErr),
+			redact.UpstreamErr(dynErr),
 			slog.String("effect", "Phase 1 cannot read the navigation roots; readiness is released "+
 				"Ready-DEGRADED with nothing prewarmed"),
 		)
@@ -761,7 +761,7 @@ func phase1WarmupWith(ctx context.Context, rw *cache.ResourceWatcher, lister roo
 		// then). project_readyz_gates_on_prewarm_complete is intact.
 		log.WarnContext(ctx, "phase1.warmup.roots_list_failed",
 			slog.String("subsystem", "cache"),
-			redact.UpstreamErr("err", listErr),
+			redact.UpstreamErr(listErr),
 			slog.String("effect", "no roots to walk YET; the config-vars ConfigMap informer will drive a "+
 				"scopeKindBoot re-walk when the ConfigMap appears (self-heal, no restart); "+
 				"lazy register-on-navigation still covers GVRs on first request meanwhile"),
@@ -806,7 +806,7 @@ func phase1WarmupWith(ctx context.Context, rw *cache.ResourceWatcher, lister roo
 			log.WarnContext(ctx, "phase1.warmup.root_resolve_failed",
 				slog.String("subsystem", "cache"),
 				slog.String("root", rootKey(root.Root)),
-				redact.UpstreamErr("err", err),
+				redact.UpstreamErr(err),
 			)
 			if walkErr == nil {
 				walkErr = err
@@ -867,7 +867,7 @@ func phase1WarmupWith(ctx context.Context, rw *cache.ResourceWatcher, lister roo
 	if err := cache.WaitRBACSnapshotComplete(ctx); err != nil {
 		log.WarnContext(ctx, "phase1.rbac_snapshot_incomplete",
 			slog.String("subsystem", "cache"),
-			redact.UpstreamErr("err", err),
+			redact.UpstreamErr(err),
 			slog.String("effect", "the content prewarm and the seeds below write nothing until the RBAC snapshot completes"),
 		)
 	}
@@ -990,7 +990,7 @@ func phase1WarmupWith(ctx context.Context, rw *cache.ResourceWatcher, lister roo
 			if err := seedErr; err != nil {
 				log.WarnContext(seedCtx, "phase1.seed.sync_incomplete",
 					slog.String("subsystem", "cache"),
-					redact.UpstreamErr("err", err),
+					redact.UpstreamErr(err),
 					slog.String("effect", "readiness flips (backstop); first /call per affected "+
 						"cohort falls back to per-user resolve"),
 					slog.Int64("elapsed_ms", time.Since(seedStart).Milliseconds()),
@@ -1651,7 +1651,7 @@ func (w *phase1Walker) walk(ctx context.Context, in *unstructured.Unstructured, 
 			slog.String("subsystem", "cache"),
 			slog.Int("depth", depth),
 			slog.String("widget", rootKey(in)),
-			redact.UpstreamErr("err", err),
+			redact.UpstreamErr(err),
 		)
 		return nil
 	}
@@ -1832,7 +1832,7 @@ func (w *phase1Walker) descendChildren(ctx context.Context, gvr schema.GroupVers
 				slog.Int("depth", depth),
 				slog.String("child", key),
 				slog.Bool("gone", gone),
-				objects.ErrAttr("err", got.Err),
+				objects.ErrAttr(got.Err),
 			)
 			continue
 		}

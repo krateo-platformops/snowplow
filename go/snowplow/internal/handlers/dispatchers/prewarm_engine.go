@@ -808,7 +808,7 @@ func (e *prewarmEngine) processScope(ctx context.Context, s prewarmScope) {
 		slog.WarnContext(ctx, "prewarm.engine.scope_incomplete",
 			slog.String("subsystem", "cache"),
 			slog.String("scope", s.key()),
-			redact.UpstreamErr("err", err),
+			redact.UpstreamErr(err),
 			slog.String("kind", string(s.kind)),
 			slog.String("outcome", outcome),
 			slog.Int64("planned", passStats.plannedN()),
@@ -846,7 +846,7 @@ func (e *prewarmEngine) processScope(ctx context.Context, s prewarmScope) {
 				slog.Int("attempt", e.queue.NumRequeues(s)),
 				slog.Bool("progress", progress),
 				slog.Uint64("new_done", newDone),
-				redact.UpstreamErr("err", err),
+				redact.UpstreamErr(err),
 				slog.String("effect", "engine-owned resume: cut/failed scope re-enqueued with "+
 					"rate-limited backoff (F.4); a boot deadline-cut resumes as a continuation chunk, "+
 					"no dependence on config-vars events"),

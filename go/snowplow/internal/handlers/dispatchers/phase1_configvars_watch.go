@@ -262,7 +262,7 @@ func StartConfigVarsWatch(ctx context.Context, rc *rest.Config, authnNS string) 
 	if err != nil {
 		log.WarnContext(ctx, "prewarm.configvars.watch_client_failed",
 			slog.String("subsystem", "cache"),
-			redact.UpstreamErr("err", err),
+			redact.UpstreamErr(err),
 			slog.String("effect", "config-vars watch not wired; eager one-shot read remains the only trigger (degraded, not fatal)"),
 		)
 		configVarsWatchStarted.Store(false) // allow a later retry
@@ -328,7 +328,7 @@ func StartConfigVarsWatch(ctx context.Context, rc *rest.Config, authnNS string) 
 	}); err != nil {
 		log.WarnContext(ctx, "prewarm.configvars.add_event_handler_failed",
 			slog.String("subsystem", "cache"),
-			redact.UpstreamErr("err", err),
+			redact.UpstreamErr(err),
 		)
 	}
 

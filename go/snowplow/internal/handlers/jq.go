@@ -44,7 +44,7 @@ func JQ() http.HandlerFunc {
 
 		_, err := xcontext.UserConfig(req.Context())
 		if err != nil {
-			log.ErrorContext(req.Context(), "unable to get user endpoint", redact.UpstreamErr("err", err))
+			log.ErrorContext(req.Context(), "unable to get user endpoint", redact.UpstreamErr(err))
 			response.Unauthorized(wri, err)
 			return
 		}
@@ -52,7 +52,7 @@ func JQ() http.HandlerFunc {
 		contentType := req.Header.Get("Content-Type")
 		if !strings.Contains(contentType, "application/json") {
 			err := fmt.Errorf("unsupported content type '%s' use 'application/json'", contentType)
-			log.ErrorContext(req.Context(), "unsupported content type", redact.UpstreamErr("err", err))
+			log.ErrorContext(req.Context(), "unsupported content type", redact.UpstreamErr(err))
 			response.NotAcceptable(wri, err)
 			return
 		}
@@ -61,7 +61,7 @@ func JQ() http.HandlerFunc {
 		dec := json.NewDecoder(io.LimitReader(req.Body, MaxBodySize))
 		err = dec.Decode(in)
 		if err != nil {
-			log.ErrorContext(req.Context(), "unable to decode JSON body", redact.UpstreamErr("err", err))
+			log.ErrorContext(req.Context(), "unable to decode JSON body", redact.UpstreamErr(err))
 			response.InternalError(wri, err)
 			return
 		}
@@ -72,7 +72,7 @@ func JQ() http.HandlerFunc {
 			ModuleLoader: jqsupport.ModuleLoader(),
 		})
 		if err != nil {
-			log.ErrorContext(req.Context(), "unable to evaluate JQ query", redact.UpstreamErr("err", err))
+			log.ErrorContext(req.Context(), "unable to evaluate JQ query", redact.UpstreamErr(err))
 			response.InternalError(wri, err)
 			return
 		}

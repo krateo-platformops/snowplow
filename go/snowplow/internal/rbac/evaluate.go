@@ -371,7 +371,7 @@ func EvaluateRBAC(ctx context.Context, opts EvaluateOptions) (allowed bool, matc
 	var winClass WinningSubjectClass
 	allowed, matchedBindingUID, winClass, err = evaluateAgainstInformerFirstMatch(ctx, snap, opts)
 	if err != nil {
-		log.ErrorContext(ctx, "rbac.evaluate: informer evaluation failed", redact.UpstreamErr("err", err))
+		log.ErrorContext(ctx, "rbac.evaluate: informer evaluation failed", redact.UpstreamErr(err))
 		return false, "", err
 	}
 

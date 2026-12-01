@@ -26,7 +26,7 @@ package redact
 //	scrubbed text), redact.UpstreamStatus for a code/reason/message triple,
 //	redact.Err for a string form.
 //
-// THE CONVENTION: redact.UpstreamErr("err", err) is the attribute of an error
+// THE CONVENTION: redact.UpstreamErr(err) is the attribute of an error
 // on a log line. redact.Err (a scrubbed string) stays where it already is; it
 // satisfies the guard and prints the same text for a non-Status error.
 //
@@ -411,8 +411,8 @@ func Get(name string) (string, error) { return name, nil }
 `,
 		"redact/redact.go": `package redact
 import "log/slog"
-func UpstreamErr(key string, err error) slog.Attr { return slog.String(key, "x") }
-func UpstreamStatus(key string, code int, reason, msg string) slog.Attr { return slog.Group(key, slog.Int("status", code)) }
+func UpstreamErr(err error) slog.Attr { return slog.String("err", "x") }
+func UpstreamStatus(code int, reason, msg string) slog.Attr { return slog.Group("err", slog.Int("status", code)) }
 func Err(err error) string { return "x" }
 `,
 		"f.go": `package fixture
@@ -483,12 +483,12 @@ func F(l *slog.Logger, rt api.Status, se *api.StatusError, own error) {
 	feedSink := func() { sink("r", review()) }
 	_ = feedSink
 
-	slog.Error("l", redact.UpstreamStatus("err", rt.Code, rt.Reason, rt.Message)) // CLEAN
-	slog.Error("m", slog.String("err", redact.Err(err)), redact.UpstreamErr("err2", own)) // CLEAN
+	slog.Error("l", redact.UpstreamStatus(rt.Code, rt.Reason, rt.Message)) // CLEAN
+	slog.Error("m", slog.String("err", redact.Err(err)), redact.UpstreamErr(own)) // CLEAN
 	slog.Error("o", slog.Int("code", rt.Code), slog.String("reason", se.Status().Reason)) // CLEAN
 	slog.Error("p", slog.Any("err", ErrOwn)) // CLEAN (allowlisted sentinel)
 	slog.Error("r", slog.Bool("failed", err != nil && !errors.Is(err, ErrOwn))) // CLEAN
-	slog.Error("s", redact.UpstreamErr("err", review())) // CLEAN
+	slog.Error("s", redact.UpstreamErr(review())) // CLEAN
 	slog.Error("t", slog.String("e", ErrOwn.Error())) // CLEAN (allowlisted sentinel)
 }
 `,

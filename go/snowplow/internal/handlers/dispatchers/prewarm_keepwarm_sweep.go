@@ -132,7 +132,7 @@ func runKeepwarmSweepLoop(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			slog.Default().Info("prewarm.keepwarm.sweep.stopped",
 				slog.String("subsystem", "cache"),
-				redact.UpstreamErr("cause", ctx.Err()),
+				redact.UpstreamErr(ctx.Err()),
 			)
 			return
 		case <-ticker.C:

@@ -1898,7 +1898,7 @@ func seedRAFullListForWidget(ctx context.Context, w *unstructured.Unstructured, 
 			slog.String("subsystem", "cache"),
 			slog.String("widget", ns+"/"+name),
 			slog.String("apiref", apiRef.Namespace+"/"+apiRef.Name),
-			redact.UpstreamErr("err", rerr),
+			redact.UpstreamErr(rerr),
 			slog.String("effect", "RAFullList prewarm skipped for this (widget,cohort); first /call cold-resolves + pins lazily"),
 		)
 	}

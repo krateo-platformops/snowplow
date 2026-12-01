@@ -141,7 +141,7 @@ func decide(fsys fs.FS, getenv func(string) string, setLimit func(int64) int64, 
 		// log-ctx-waiver: boot: main applies the limit once at start, before a context exists
 		log.Warn("memory limit: the container's cgroup memory limit could not be read; no soft memory limit is set",
 			slog.String("subsystem", "runtime"),
-			redact.UpstreamErr("err", err))
+			redact.UpstreamErr(err))
 		return Decision{Source: SourceUnreadable}
 	}
 	if limit == 0 {
@@ -175,7 +175,7 @@ func decideEnv(v string, limit int64, src Source, err error, effective int64, lo
 			slog.String("subsystem", "runtime"),
 			slog.String("gomemlimit", v),
 			slog.Int64("memory_limit_bytes", effective),
-			redact.UpstreamErr("err", err))
+			redact.UpstreamErr(err))
 		return Decision{Source: SourceEnv}
 	case limit > 0 && effective >= limit:
 		// log-ctx-waiver: boot: main applies the limit once at start, before a context exists

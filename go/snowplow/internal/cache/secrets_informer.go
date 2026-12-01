@@ -241,7 +241,7 @@ func StartSecretsInformer(ctx context.Context, rc *rest.Config, namespace string
 		// wait below).
 		slog.WarnContext(ctx, "cache.secrets.informer.add_event_handler_failed",
 			slog.String("subsystem", "cache"),
-			redact.UpstreamErr("err", err),
+			redact.UpstreamErr(err),
 		)
 	}
 
@@ -364,7 +364,7 @@ func secretsWatchErrorHandler() func(*clientcache.Reflector, error) {
 		// log-ctx-waiver: informer-event: a watch error on the reflector goroutine
 		slog.Warn("cache.secrets.watch.broken",
 			slog.String("subsystem", "cache"),
-			redact.UpstreamErr("err", err), // #1684
+			redact.UpstreamErr(err), // #1684
 			slog.String("effect", "SecretsCacheServable=false until pod restart; "+
 				"FromInformerSecret falls through to upstream"),
 		)

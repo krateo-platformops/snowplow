@@ -133,7 +133,7 @@ func RBAC() http.Handler {
 			log.ErrorContext(req.Context(), "rbac: unable to convert unstructured to typed RESTAction",
 				slog.String("name", name),
 				slog.String("namespace", namespace),
-				redact.UpstreamErr("err", err))
+				redact.UpstreamErr(err))
 			response.InternalError(wri, err)
 			return
 		}
@@ -151,7 +151,7 @@ func RBAC() http.Handler {
 			log.ErrorContext(req.Context(), "rbac: inspect pass failed",
 				slog.String("name", name),
 				slog.String("namespace", namespace),
-				redact.UpstreamErr("err", err))
+				redact.UpstreamErr(err))
 			response.InternalError(wri, err)
 			return
 		}

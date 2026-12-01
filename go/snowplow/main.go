@@ -204,7 +204,7 @@ func newRUMIngest(ctx context.Context, mux *http.ServeMux) http.Handler {
 	if err != nil {
 		// #1535: an endpoint no attempt could reach is a configuration error, reported once at start like a
 		// failed tracing setup; the route stays off (404) rather than accepting spans it can never forward.
-		slog.ErrorContext(ctx, "rum ingest off: collector endpoint refused", redact.UpstreamErr("err", err))
+		slog.ErrorContext(ctx, "rum ingest off: collector endpoint refused", redact.UpstreamErr(err))
 		return nil
 	}
 	fwd.Start(ctx)
@@ -526,7 +526,7 @@ func main() {
 	// configured for the #57 token exchange — one URL to get wrong, not two.
 	if err := checkJWKSRequestTimeout(*jwksTimeout); err != nil {
 		// log-ctx-waiver: boot: process start, before a context exists
-		log.Error("invalid jwks request timeout", redact.UpstreamErr("err", err))
+		log.Error("invalid jwks request timeout", redact.UpstreamErr(err))
 		os.Exit(1)
 	}
 	resolvedJWKSURL := strings.TrimSpace(*jwksURL)
@@ -599,13 +599,13 @@ func main() {
 	otelresource.InstallErrorHandler(log)
 	traceShutdown, err := tracing.Setup(otelCtx, build)
 	if err != nil {
-		log.ErrorContext(otelCtx, "otel tracing setup failed", redact.UpstreamErr("err", err))
+		log.ErrorContext(otelCtx, "otel tracing setup failed", redact.UpstreamErr(err))
 	}
 	defer func() { _ = traceShutdown(context.Background()) }()
 
 	metricShutdown, err := metrics.Setup(otelCtx, build)
 	if err != nil {
-		log.ErrorContext(otelCtx, "otel metrics setup failed", redact.UpstreamErr("err", err))
+		log.ErrorContext(otelCtx, "otel metrics setup failed", redact.UpstreamErr(err))
 	}
 	defer func() { _ = metricShutdown(context.Background()) }()
 
@@ -620,7 +620,7 @@ func main() {
 	// untouched.
 	logProvider, logShutdown, err := logging.Setup(otelCtx, build)
 	if err != nil {
-		log.ErrorContext(otelCtx, "otel logs setup failed", redact.UpstreamErr("err", err))
+		log.ErrorContext(otelCtx, "otel logs setup failed", redact.UpstreamErr(err))
 	}
 	defer func() { _ = logShutdown(context.Background()) }()
 	if logProvider != nil {
@@ -708,7 +708,7 @@ func main() {
 		rc, rcErr := credhttp.InClusterConfig()
 		if rcErr != nil {
 			log.WarnContext(cacheCtx, "cache: rest.InClusterConfig failed; staying on apiserver branch",
-				redact.UpstreamErr("err", rcErr))
+				redact.UpstreamErr(rcErr))
 		} else {
 			// #237 A3 — install the reflector-path classifier BEFORE the
 			// first client is built. Every informer family descends from this
@@ -750,13 +750,13 @@ func main() {
 				reviewer, revErr := cache.NewSSARImpersonationReviewer(rc)
 				if revErr != nil {
 					log.WarnContext(cacheCtx, "cache: #574 impersonation probe could not build a clientset; refresher keeps the SA transport",
-						redact.UpstreamErr("err", revErr))
+						redact.UpstreamErr(revErr))
 					return false
 				}
 				usersOK, ssarErr := reviewer(cacheCtx, cache.ImpersonateResourceUsers, "", "")
 				if ssarErr != nil {
 					log.WarnContext(cacheCtx, "cache: #574 impersonation probe failed; refresher keeps the SA transport",
-						redact.UpstreamErr("err", ssarErr))
+						redact.UpstreamErr(ssarErr))
 					return false
 				}
 				if !usersOK {
@@ -774,9 +774,17 @@ func main() {
 				cache.SetImpersonationProbeResult(true, gErr == nil && groupsAll, sErr == nil && sasAll)
 				switch {
 				case gErr != nil || sErr != nil:
-					log.WarnContext(cacheCtx, "cache: #574 impersonation granted for users; the groups/serviceaccounts probe FAILED — "+
-						"each cohort is checked on its first refresh and falls back to the re-gated SA transport if refused",
-						redact.UpstreamErr("groups_err", gErr), redact.UpstreamErr("serviceaccounts_err", sErr))
+					// One line per failed probe: an error has the one key, err (#1688).
+					if gErr != nil {
+						log.WarnContext(cacheCtx, "cache: #574 impersonation granted for users; the groups probe FAILED — "+
+							"each cohort is checked on its first refresh and falls back to the re-gated SA transport if refused",
+							redact.UpstreamErr(gErr))
+					}
+					if sErr != nil {
+						log.WarnContext(cacheCtx, "cache: #574 impersonation granted for users; the serviceaccounts probe FAILED — "+
+							"each cohort is checked on its first refresh and falls back to the re-gated SA transport if refused",
+							redact.UpstreamErr(sErr))
+					}
 				case !groupsAll:
 					log.WarnContext(cacheCtx, "cache: #574 impersonation granted for users only — groups are NOT granted for every name. "+
 						"A cohort whose groups are not all in rbac.impersonateGroups is refreshed over snowplow's ServiceAccount "+
@@ -795,12 +803,12 @@ func main() {
 			dynCli, dynErr := credhttp.Dynamic(rc)
 			if dynErr != nil {
 				log.WarnContext(cacheCtx, "cache: dynamic.NewForConfig failed; staying on apiserver branch",
-					redact.UpstreamErr("err", dynErr))
+					redact.UpstreamErr(dynErr))
 			} else {
 				w, wErr := cache.NewResourceWatcher(cacheCtx, dynCli)
 				if wErr != nil {
 					log.WarnContext(cacheCtx, "cache: NewResourceWatcher failed; staying on apiserver branch",
-						redact.UpstreamErr("err", wErr))
+						redact.UpstreamErr(wErr))
 				} else {
 					cacheWatcher = w
 					cache.SetGlobal(w)
@@ -864,7 +872,7 @@ func main() {
 					metaCli, metaErr := credhttp.Metadata(rc)
 					if metaErr != nil {
 						log.WarnContext(cacheCtx, "cache: metadata.NewForConfig failed; metadata-only routing offline (full-informer fallback)",
-							redact.UpstreamErr("err", metaErr))
+							redact.UpstreamErr(metaErr))
 					} else {
 						w.SetMetadataClient(metaCli)
 					}
@@ -890,7 +898,7 @@ func main() {
 					discoCli, discoErr := credhttp.Discovery(rc)
 					if discoErr != nil {
 						log.WarnContext(cacheCtx, "cache: discovery.NewDiscoveryClientForConfig failed; resource-type confirmation offline (S4 gate degrades to HasSynced-only)",
-							redact.UpstreamErr("err", discoErr))
+							redact.UpstreamErr(discoErr))
 					} else {
 						w.SetDiscoveryClient(discoCli)
 						// Launch the ~30s discovery-refresh ticker. It
@@ -1020,7 +1028,7 @@ func main() {
 					syncCtx, syncCancel := context.WithTimeout(cacheCtx, 60*time.Second)
 					if err := w.WaitForCacheSync(syncCtx, 60*time.Second); err != nil {
 						log.WarnContext(syncCtx, "cache: initial WaitForCacheSync incomplete after 60s; boot continues, and /readyz stays NotReady until every RBAC informer has synced",
-							redact.UpstreamErr("err", err),
+							redact.UpstreamErr(err),
 							slog.Any("unsynced_rbac_informers", cache.UnsyncedRBACInformers()))
 					} else {
 						log.Info("cache: RBAC informers fully synced")
@@ -1081,7 +1089,7 @@ func main() {
 						if err := cache.StartSecretsInformer(cacheCtx, rc, *authnNS); err != nil {
 							log.WarnContext(syncCtx, "cache: StartSecretsInformer failed; F-3 cache offline (upstream fallback)",
 								slog.String("authn_ns", *authnNS),
-								redact.UpstreamErr("err", err))
+								redact.UpstreamErr(err))
 						}
 					}
 					cache.AssertSecretsInformerWired()
@@ -1099,7 +1107,7 @@ func main() {
 					controllerHealthNamespaces := splitCommaList(*controllerHealthNS)
 					if err := cache.StartControllerHealthInformer(cacheCtx, rc, controllerHealthNamespaces); err != nil {
 						log.WarnContext(syncCtx, "cache: StartControllerHealthInformer failed; Resilience-1 gauges offline",
-							redact.UpstreamErr("err", err))
+							redact.UpstreamErr(err))
 					}
 
 					// Tag 0.30.6 binding: walk every RestAction in the
@@ -1134,7 +1142,7 @@ func main() {
 						inv, invErr := cache.CollectResourceTypesFromRestActions(invCtx, dynCli)
 						if invErr != nil {
 							log.WarnContext(invCtx, "cache: RestAction inventory walk failed; falling through to lazy registration",
-								redact.UpstreamErr("err", invErr))
+								redact.UpstreamErr(invErr))
 							// Mark eager-done with an empty set so any
 							// post-startup AddResourceType is treated as
 							// expected-lazy (no WARN spam).
@@ -1144,7 +1152,7 @@ func main() {
 							if regErr != nil {
 								log.WarnContext(invCtx, "cache: eager registration WaitForCacheSync incomplete",
 									slog.Int("resource_types", n),
-									redact.UpstreamErr("err", regErr))
+									redact.UpstreamErr(regErr))
 							}
 							w.MarkEagerSet(inv)
 						}
@@ -1227,7 +1235,7 @@ func main() {
 							pwCancel()
 							if pwErr != nil {
 								log.WarnContext(pwCtx, "cache: startup navigation GVR-walk incomplete; lazy register-on-navigation covers the gap",
-									redact.UpstreamErr("err", pwErr))
+									redact.UpstreamErr(pwErr))
 							} else {
 								log.Info("cache: startup navigation GVR-walk done",
 									slog.String("subsystem", "cache"),
@@ -1292,7 +1300,7 @@ func main() {
 								if err := dispatchers.Phase1Warmup(p1Ctx, rc, *authnNS); err != nil {
 									log.WarnContext(p1Ctx, "cache: Phase 1 startup warmup incomplete",
 										slog.String("subsystem", "cache"),
-										redact.UpstreamErr("err", err))
+										redact.UpstreamErr(err))
 								}
 								// Phase1Warmup always calls
 								// cache.MarkPhase1Done internally before it
@@ -1340,19 +1348,19 @@ func main() {
 		rc, rcErr := credhttp.InClusterConfig()
 		if rcErr != nil {
 			log.Info("cache: rest.InClusterConfig unavailable in disabled mode; watcher will be nil",
-				redact.UpstreamErr("err", rcErr))
+				redact.UpstreamErr(rcErr))
 			_, _ = cache.NewResourceWatcher(cacheCtx, nil)
 		} else {
 			dynCli, dynErr := credhttp.Dynamic(rc)
 			if dynErr != nil {
 				log.WarnContext(cacheCtx, "cache: dynamic.NewForConfig failed in disabled mode; watcher will be nil",
-					redact.UpstreamErr("err", dynErr))
+					redact.UpstreamErr(dynErr))
 				_, _ = cache.NewResourceWatcher(cacheCtx, nil)
 			} else {
 				w, wErr := cache.NewResourceWatcher(cacheCtx, dynCli)
 				if wErr != nil {
 					log.WarnContext(cacheCtx, "cache: NewResourceWatcher failed in disabled mode; watcher will be nil",
-						redact.UpstreamErr("err", wErr))
+						redact.UpstreamErr(wErr))
 				} else if w != nil {
 					cacheWatcher = w
 					cache.SetGlobal(w)
@@ -1565,7 +1573,7 @@ func main() {
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.ErrorContext(cacheCtx, "server cannot run",
 				slog.String("addr", server.Addr),
-				redact.UpstreamErr("err", err))
+				redact.UpstreamErr(err))
 		}
 	}()
 
@@ -1582,7 +1590,7 @@ func main() {
 
 	server.SetKeepAlivesEnabled(false)
 	if err := server.Shutdown(ctx); err != nil {
-		log.ErrorContext(ctx, "server forced to shutdown", redact.UpstreamErr("err", err))
+		log.ErrorContext(ctx, "server forced to shutdown", redact.UpstreamErr(err))
 	}
 
 	log.Info("server gracefully stopped")
@@ -1687,12 +1695,12 @@ func splitCommaList(s string) []string {
 func startAuditNamespaceReader(ctx context.Context, log *slog.Logger) {
 	rc, err := credhttp.InClusterConfig()
 	if err != nil {
-		log.WarnContext(ctx, "audit: no in-cluster config; records of a namespaced target are marked preview", redact.UpstreamErr("err", err))
+		log.WarnContext(ctx, "audit: no in-cluster config; records of a namespaced target are marked preview", redact.UpstreamErr(err))
 		return
 	}
 	mc, err := credhttp.Metadata(rc)
 	if err != nil {
-		log.WarnContext(ctx, "audit: metadata client failed; records of a namespaced target are marked preview", redact.UpstreamErr("err", err))
+		log.WarnContext(ctx, "audit: metadata client failed; records of a namespaced target are marked preview", redact.UpstreamErr(err))
 		return
 	}
 	audit.SetNamespaceReader(audit.StartNamespaceReader(ctx, mc))

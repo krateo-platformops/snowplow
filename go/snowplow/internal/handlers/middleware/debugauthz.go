@@ -126,6 +126,6 @@ func debugAuthzUnavailable(wri http.ResponseWriter, req *http.Request, reason st
 	xcontext.Logger(ctx).WarnContext(ctx, "debug.authz.unavailable",
 		slog.String("reason", reason),
 		slog.String("path", req.URL.Path),
-		redact.UpstreamErr("err", err))
+		redact.UpstreamErr(err))
 	response.ServiceUnavailable(wri, fmt.Errorf("debug authorization unavailable (%s)", reason))
 }

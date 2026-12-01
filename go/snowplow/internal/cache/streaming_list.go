@@ -205,7 +205,7 @@ func newStreamingDynamicInformer(
 		slog.WarnContext(ctx, "cache.streaming_list.rest_client_failed",
 			slog.String("subsystem", "cache"),
 			slog.String("gvr", gvr.String()),
-			redact.UpstreamErr("error", err),
+			redact.UpstreamErr(err),
 			slog.String("effect", "falling back to the standard dynamic informer for this GVR"),
 		)
 		return nil, false
@@ -548,7 +548,7 @@ func decodeItemsArrayStreaming(
 			slog.Warn("cache.streaming_list.item_strip_failed",
 				slog.String("subsystem", "cache"),
 				slog.Int("item_index", *totalItems),
-				redact.UpstreamErr("error", serr),
+				redact.UpstreamErr(serr),
 				slog.String("effect", "item skipped — streaming relist continues"),
 			)
 			*totalItems++
@@ -565,7 +565,7 @@ func decodeItemsArrayStreaming(
 			slog.Warn("cache.streaming_list.item_decode_failed",
 				slog.String("subsystem", "cache"),
 				slog.Int("item_index", *totalItems),
-				redact.UpstreamErr("error", berr),
+				redact.UpstreamErr(berr),
 				slog.String("effect", "item skipped — streaming relist continues"),
 			)
 			*totalItems++

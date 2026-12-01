@@ -7,18 +7,23 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// ErrKey is the one key an error or an upstream Status has on a log line (#1688):
+// observability's alert rules read err.status, err.reason, err.msg_sha256 and
+// err.service_accounts, so there is no key parameter.
+const ErrKey = "err"
+
 // UpstreamStatus is the one log form of an upstream Status (#1684, after #1682):
-// a group attribute named key holding the HTTP status, the Status reason, the
+// a group attribute named ErrKey holding the HTTP status, the Status reason, the
 // message's digest (upstreamText) and the service accounts the message names by
 // positive extraction (serviceAccountsAttr, Diego's #1199 ruling). Never the
 // message text: an apiserver, conversion-webhook or aggregated-API answer can
 // name the requesting user in a shape no pattern lists.
-func UpstreamStatus(key string, code int, reason, msg string) slog.Attr {
+func UpstreamStatus(code int, reason, msg string) slog.Attr {
 	attrs := []slog.Attr{slog.Int("status", code), slog.String("reason", reason), upstreamText(msg)}
 	if sa := serviceAccountsAttr(msg); sa.Key != "" {
 		attrs = append(attrs, sa)
 	}
-	return slog.GroupAttrs(key, attrs...)
+	return slog.GroupAttrs(ErrKey, attrs...)
 }
 
 // UpstreamErr is the log attribute of an error returned by an apiserver round
@@ -30,14 +35,14 @@ func UpstreamStatus(key string, code int, reason, msg string) slog.Attr {
 //
 // LIMIT: only the %w chain is inspected. A wrapper that formats the upstream
 // text into a plain string with %v hides the Status from this function.
-func UpstreamErr(key string, err error) slog.Attr {
+func UpstreamErr(err error) slog.Attr {
 	if err == nil {
-		return slog.String(key, "")
+		return slog.String(ErrKey, "")
 	}
 	var st interface{ Status() metav1.Status }
 	if errors.As(err, &st) {
 		s := st.Status()
-		return UpstreamStatus(key, int(s.Code), string(s.Reason), s.Message)
+		return UpstreamStatus(int(s.Code), string(s.Reason), s.Message)
 	}
-	return slog.String(key, Err(err))
+	return slog.String(ErrKey, Err(err))
 }

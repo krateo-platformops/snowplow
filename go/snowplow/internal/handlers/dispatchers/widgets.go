@@ -469,7 +469,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		if staleWritePoint(r, wri, req, staleSink, false, nil) {
 			return
 		}
-		log.ErrorContext(ctx, "unable to resolve widget", redact.UpstreamErr("err", err))
+		log.ErrorContext(ctx, "unable to resolve widget", redact.UpstreamErr(err))
 		// #853 — the CR exists; a dependency's 404 is answered 424.
 		encodeWidgetResolveError(ctx, wri, err)
 		return
@@ -479,7 +479,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	if traceId != "" {
 		err := maps.SetNestedField(res.Object, traceId, "status", "traceId")
 		if err != nil {
-			log.WarnContext(ctx, "unable to set traceId in status", redact.UpstreamErr("err", err))
+			log.WarnContext(ctx, "unable to set traceId in status", redact.UpstreamErr(err))
 		}
 	}
 
@@ -504,7 +504,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	encoded, err := encodeResolvedJSON(res)
 	enc.End()
 	if err != nil {
-		log.ErrorContext(ctx, "unable to encode widget response", redact.UpstreamErr("err", err))
+		log.ErrorContext(ctx, "unable to encode widget response", redact.UpstreamErr(err))
 		response.InternalError(wri, err)
 		return
 	}

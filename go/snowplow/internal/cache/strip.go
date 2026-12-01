@@ -311,7 +311,7 @@ func StripBulkyFieldsForResourceType(resourceType string, gvr schema.GroupVersio
 					slog.String("resource_type", resourceType),
 					slog.String("name", uns.GetName()),
 					slog.String("namespace", uns.GetNamespace()),
-					redact.UpstreamErr("error", err),
+					redact.UpstreamErr(err),
 				)
 			}
 		}
@@ -342,7 +342,7 @@ func stripAndType(uns *unstructured.Unstructured, newTyped func() runtime.Object
 			slog.String("typed_kind", typedKind),
 			slog.String("name", uns.GetName()),
 			slog.String("namespace", uns.GetNamespace()),
-			redact.UpstreamErr("error", err),
+			redact.UpstreamErr(err),
 		)
 		return uns, pre, post, typedKind, conversionMs
 	}

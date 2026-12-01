@@ -132,7 +132,7 @@ func (rw *ResourceWatcher) PrewarmRegisterFromNavigation(ctx context.Context, dy
 	if walkErr != nil {
 		slog.WarnContext(ctx, "cache.prewarm.inventory_walk_failed",
 			slog.String("subsystem", "cache"),
-			redact.UpstreamErr("err", walkErr),
+			redact.UpstreamErr(walkErr),
 			slog.String("effect", "no startup prewarm; lazy register-on-navigation still covers every GVR on first request"),
 		)
 		return 0, 0, walkErr

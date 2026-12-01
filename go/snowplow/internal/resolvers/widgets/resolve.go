@@ -188,7 +188,7 @@ func Resolve(ctx context.Context, opts ResolveOptions) (*Widget, error) {
 		// at WARN where it was decided (api.RefuseReservedExtras); any caller
 		// can send one, so it must not also write an ERROR line.
 		if _, refused := api.AsReservedExtrasError(err); !refused {
-			log.Log(ctx, apiRefFailureLevel(ctx, opts.In, err), "unable to resolve api reference", redact.UpstreamErr("err", err))
+			log.Log(ctx, apiRefFailureLevel(ctx, opts.In, err), "unable to resolve api reference", redact.UpstreamErr(err))
 		}
 		maps.SetNestedField(opts.In.Object, err.Error(), "status", "error")
 		return opts.In, cache.WrapResolveStage(cache.ResolveStageApiRef, "resolve apiRef "+stageObject(opts.In), err)
@@ -223,7 +223,7 @@ func Resolve(ctx context.Context, opts ResolveOptions) (*Widget, error) {
 	phaseWidgetDataMs = time.Since(widgetDataStart).Milliseconds()
 	if err != nil {
 		log.Log(ctx, api.FailureLevelOf(ctx, slog.LevelError, "widget.widgetData", err),
-			"unable to resolve widget data", redact.UpstreamErr("err", err))
+			"unable to resolve widget data", redact.UpstreamErr(err))
 		maps.SetNestedField(opts.In.Object, err.Error(), "status", "error")
 		return opts.In, cache.WrapResolveStage(cache.ResolveStageWidgetData, "resolve widgetData "+stageObject(opts.In), err)
 	}
@@ -231,7 +231,7 @@ func Resolve(ctx context.Context, opts ResolveOptions) (*Widget, error) {
 	err = maps.SetNestedField(opts.In.Object, widgetData, "status", widgetDataKey)
 	if err != nil {
 		log.Log(ctx, api.FailureLevelOf(ctx, slog.LevelError, "widget.status", err),
-			"unable to set status as unstructured.NestedMap", redact.UpstreamErr("err", err))
+			"unable to set status as unstructured.NestedMap", redact.UpstreamErr(err))
 		return opts.In, err
 	}
 
@@ -471,7 +471,7 @@ func resolveWidgetData(ctx context.Context, obj *Widget, ds map[string]any) (map
 	wdt, err := GetWidgetDataTemplate(obj.Object)
 	if err != nil {
 		log.Log(ctx, api.FailureLevelOf(ctx, slog.LevelWarn, "widget.spec.widgetDataTemplate", err),
-			"unable to get widgetDataTemplate", redact.UpstreamErr("err", err))
+			"unable to get widgetDataTemplate", redact.UpstreamErr(err))
 		return src, nil
 	}
 
@@ -481,7 +481,7 @@ func resolveWidgetData(ctx context.Context, obj *Widget, ds map[string]any) (map
 	})
 	if err != nil {
 		log.Log(ctx, api.FailureLevelOf(ctx, slog.LevelError, "widget.widgetDataTemplate", err),
-			"unable to resolve widgetDataTemplate", redact.UpstreamErr("err", err))
+			"unable to resolve widgetDataTemplate", redact.UpstreamErr(err))
 		return src, err
 	}
 	// #487: JQ eval VALUES are resolved data (stage bodies, per-user rows,
@@ -519,7 +519,7 @@ func resolveWidgetData(ctx context.Context, obj *Widget, ds map[string]any) (map
 				"unable to set nested value",
 				slog.Any("fields", fields),
 				redact.ValueAttr("value", &el.Value),
-				redact.UpstreamErr("err", err))
+				redact.UpstreamErr(err))
 			return src, err
 		}
 	}
@@ -535,7 +535,7 @@ func resolveResourceRefs(ctx context.Context, obj *Widget, ds map[string]any) ([
 	resrefs, err := GetResourcesRefs(obj.Object)
 	if err != nil {
 		log.Log(ctx, api.FailureLevelOf(ctx, slog.LevelWarn, "widget.spec.resourcesRefs", err),
-			"unable to get resources references", redact.UpstreamErr("err", err))
+			"unable to get resources references", redact.UpstreamErr(err))
 	} else {
 		all = append(all, resrefs...)
 	}
@@ -543,7 +543,7 @@ func resolveResourceRefs(ctx context.Context, obj *Widget, ds map[string]any) ([
 	resrefstpl, err := GetResourcesRefsTemplate(obj.Object)
 	if err != nil {
 		log.Log(ctx, api.FailureLevelOf(ctx, slog.LevelWarn, "widget.spec.resourcesRefsTemplate", err),
-			"unable to get resource references template", redact.UpstreamErr("err", err))
+			"unable to get resource references template", redact.UpstreamErr(err))
 	}
 	if len(resrefstpl) > 0 {
 		resrefsExtra, err := resourcesrefstemplate.Resolve(ctx, resrefstpl, ds)

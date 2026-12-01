@@ -1357,7 +1357,7 @@ func (r *refresher) processNext(ctx context.Context) bool {
 					slog.Int("requeues", maxRefreshRequeues),
 					slog.Bool("cluster_list_tier", fromCL),
 					slog.Bool("evicted", evicted),
-					redact.UpstreamErr("err", err),
+					redact.UpstreamErr(err),
 					slog.String("effect", "the entry's own object returned a confirmed apiserver 404 "+
 						"on every attempt across the full requeue budget — evicted instead of left "+
 						"resident until TTL (#187)"),
@@ -1533,7 +1533,7 @@ func (r *refresher) processOne(ctx context.Context, key string, entry *ResolvedE
 			slog.String("err_class", errClass),
 			slog.String("stage", stage),
 			slog.Bool("non_retryable", IsNonRetryableRefreshError(err)),
-			redact.UpstreamErr("err", err),
+			redact.UpstreamErr(err),
 		)
 		return err
 	}

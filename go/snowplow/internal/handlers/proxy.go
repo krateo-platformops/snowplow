@@ -86,7 +86,7 @@ func dispatcherForMethod(handlers map[string]http.Handler, dispatchMethod string
 			gv, err := schema.ParseGroupVersion(api)
 			if err != nil {
 				log.ErrorContext(req.Context(), "unable to create schema.GroupVersion",
-					slog.String("api", api), redact.UpstreamErr("err", err))
+					slog.String("api", api), redact.UpstreamErr(err))
 			}
 			gvr := gv.WithResource(res)
 

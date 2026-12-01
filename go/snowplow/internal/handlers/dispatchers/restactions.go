@@ -346,7 +346,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	scheme := runtime.NewScheme()
 	if err := apis.AddToScheme(scheme); err != nil {
 		log.ErrorContext(req.Context(), "unable to add apis to scheme",
-			redact.UpstreamErr("err", err))
+			redact.UpstreamErr(err))
 		response.InternalError(wri, err)
 		return
 	}
@@ -357,7 +357,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		log.ErrorContext(req.Context(), "unable to convert unstructured to typed rest action",
 			slog.String("name", got.Unstructured.GetName()),
 			slog.String("namespace", got.Unstructured.GetNamespace()),
-			redact.UpstreamErr("err", err))
+			redact.UpstreamErr(err))
 		response.InternalError(wri, err)
 		return
 	}
@@ -518,7 +518,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		log.ErrorContext(ctx, "unable to resolve rest action",
 			slog.String("name", cr.GetName()),
 			slog.String("namespace", cr.GetNamespace()),
-			redact.UpstreamErr("err", err))
+			redact.UpstreamErr(err))
 		// #709 — a stage that failed without continueOnError is reported with
 		// its upstream status (restactions.Resolve returns it typed), as the
 		// widget handler already does for an apiRef error: a 404 stays a 404.
@@ -553,7 +553,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		log.ErrorContext(ctx, "unable to encode rest action response",
 			slog.String("name", cr.Name),
 			slog.String("namespace", cr.Namespace),
-			redact.UpstreamErr("err", err))
+			redact.UpstreamErr(err))
 		response.InternalError(wri, err)
 		return
 	}

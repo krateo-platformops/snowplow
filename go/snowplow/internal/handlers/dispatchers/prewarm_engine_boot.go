@@ -231,7 +231,7 @@ func rePrewarmGVRDiscovered(ctx context.Context, deps rePrewarmDeps) error {
 	if err != nil {
 		slog.WarnContext(ctx, "prewarm.engine.gvr_discovered.incomplete",
 			slog.String("subsystem", "cache"),
-			redact.UpstreamErr("err", err),
+			redact.UpstreamErr(err),
 		)
 		return err
 	}
@@ -404,7 +404,7 @@ func rePrewarmBootScoped(ctx context.Context, deps rePrewarmDeps, mode seedScope
 		if listErr != nil {
 			log.WarnContext(ctx, "prewarm.engine.boot.roots_list_failed",
 				slog.String("subsystem", "cache"),
-				redact.UpstreamErr("err", listErr),
+				redact.UpstreamErr(listErr),
 				slog.String("effect", "boot re-walk has no roots; first /call per cohort falls back to per-user resolve"),
 			)
 			return listErr
@@ -483,7 +483,7 @@ func rePrewarmBootScoped(ctx context.Context, deps rePrewarmDeps, mode seedScope
 			log.WarnContext(ctx, "prewarm.engine.boot.root_rewalk_failed",
 				slog.String("subsystem", "cache"),
 				slog.String("root", rootKey(root.Root)),
-				redact.UpstreamErr("err", err),
+				redact.UpstreamErr(err),
 			)
 			continue
 		}
@@ -746,7 +746,7 @@ func seedScopeYielding(ctx context.Context,
 		log.WarnContext(ctx, "prewarm.seed.abort",
 			slog.String("subsystem", "cache"),
 			slog.String("phase", phase),
-			redact.UpstreamErr("cause", cause),
+			redact.UpstreamErr(cause),
 			slog.Int("targets_processed", targetsProcessed),
 			slog.Int64("elapsed_ms", time.Since(start).Milliseconds()),
 			// #643 PR-A — the pass's plan and progress on the shipped (Warn) line;

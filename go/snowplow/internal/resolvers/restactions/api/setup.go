@@ -126,12 +126,12 @@ func stagePlanElements(ctx context.Context, log *slog.Logger, in *templates.API,
 			// options; the stage continues exactly as the empty-iterator case
 			// (C-3). Data-dependent and benign — DEBUG, not the ERROR that would
 			// flood the WARN-floor firehose on a healthy cluster.
-			log.Debug("iterator yielded no items (nil upstream)", slog.String("query", it), redact.UpstreamErr("err", err))
+			log.Debug("iterator yielded no items (nil upstream)", slog.String("query", it), redact.UpstreamErr(err))
 		} else {
 			// err is query-derived (parse/compile) or a sanitized runtime
 			// error: no response bytes reach the log or the stage error.
 			log.Log(ctx, FailureLevelOf(ctx, slog.LevelError, stageIteratorTarget(in), err),
-				"unable to execute iterator", slog.String("query", it), redact.UpstreamErr("err", err))
+				"unable to execute iterator", slog.String("query", it), redact.UpstreamErr(err))
 			iterErr = fmt.Errorf("iterator %q failed: %w", it, err)
 		}
 		return nil, iterErr

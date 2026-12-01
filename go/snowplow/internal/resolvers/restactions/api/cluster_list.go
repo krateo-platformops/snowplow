@@ -276,7 +276,7 @@ func attemptClusterListCollapse(
 			slog.String("ra_stage", apiCall.Name),
 			slog.String("gvr", gvr.String()),
 			slog.Bool("permit", permit),
-			redact.UpstreamErr("eval_err", evalErr),
+			redact.UpstreamErr(evalErr),
 		)
 		return nil, false, 5
 	}
@@ -834,7 +834,7 @@ func deriveClusterListTarget(
 			slog.String("subsystem", "cache"),
 			slog.String("ra_stage", apiCall.Name),
 			slog.Bool("diverged", diverged),
-			redact.UpstreamErr("err", probeErr),
+			redact.UpstreamErr(probeErr),
 		)
 		return schema.GroupVersionResource{}, "", false
 	}

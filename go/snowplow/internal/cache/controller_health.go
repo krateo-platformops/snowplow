@@ -356,7 +356,7 @@ func installControllerHealthHandlers(inf clientcache.SharedIndexInformer) {
 		// log-ctx-waiver: boot: wired once, before the controller-health informers start
 		slog.Warn("cache.controller_health.add_event_handler_failed",
 			slog.String("subsystem", "cache"),
-			redact.UpstreamErr("err", err),
+			redact.UpstreamErr(err),
 		)
 	}
 }
@@ -391,7 +391,7 @@ func controllerHealthWatchErrorHandler() func(*clientcache.Reflector, error) {
 		// log-ctx-waiver: informer-event: a watch error on the reflector goroutine
 		slog.Warn("cache.controller_health.watch.broken",
 			slog.String("subsystem", "cache"),
-			redact.UpstreamErr("err", err), // #1684
+			redact.UpstreamErr(err), // #1684
 			slog.String("effect", "ControllerHealthCacheServable=false until pod restart; gauge values stay at last-published"),
 		)
 	}
@@ -669,7 +669,7 @@ func (h *controllerHealthHandle) podRestartCounts(dep *appsv1.Deployment) (map[s
 			slog.String("subsystem", "cache"),
 			slog.String("ns", dep.Namespace),
 			slog.String("name", dep.Name),
-			redact.UpstreamErr("err", err),
+			redact.UpstreamErr(err),
 			slog.String("consequence", "pod-restart conjunct reports nothing for this controller rather than counting every pod in the namespace"),
 		)
 		return out, total
@@ -705,7 +705,7 @@ func (h *controllerHealthHandle) podRestartCounts(dep *appsv1.Deployment) (map[s
 			slog.String("subsystem", "cache"),
 			slog.String("ns", dep.Namespace),
 			slog.String("name", dep.Name),
-			redact.UpstreamErr("err", err), // #1684
+			redact.UpstreamErr(err), // #1684
 		)
 		return out, total
 	}

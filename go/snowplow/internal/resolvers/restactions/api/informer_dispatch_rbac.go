@@ -152,7 +152,7 @@ func filterListByRBAC(
 			"informer_dispatch.rbac_filter.no_identity",
 			slog.String("subsystem", "cache"),
 			slog.String("gvr", gvr.String()),
-			redact.UpstreamErr("err", err),
+			redact.UpstreamErr(err),
 			slog.String("action", "fallthrough_to_apiserver"),
 		)
 		return nil, errGateFallthrough
@@ -233,7 +233,7 @@ func filterListByRBAC(
 					slog.String("subsystem", "cache"),
 					slog.String("gvr", gvr.String()),
 					slog.String("namespace", ns),
-					redact.UpstreamErr("err", err),
+					redact.UpstreamErr(err),
 					slog.String("action", "drop_item"),
 				)
 				dropped++
@@ -289,7 +289,7 @@ func listScopeAllowed(ctx context.Context, scope rbac.EvaluateOptions) (allowed,
 			slog.String("subsystem", "cache"),
 			slog.String("gvr", scope.Group+"/"+scope.Resource),
 			slog.String("namespace", scope.Namespace),
-			redact.UpstreamErr("err", err),
+			redact.UpstreamErr(err),
 			slog.String("action", "fallthrough_to_apiserver"),
 		)
 		return false, false
@@ -380,7 +380,7 @@ func authorizeGetByRBAC(
 			slog.String("gvr", gvr.String()),
 			slog.String("namespace", namespace),
 			slog.String("name", name),
-			redact.UpstreamErr("err", err),
+			redact.UpstreamErr(err),
 			slog.String("action", "fallthrough_to_apiserver"),
 		)
 		return false
@@ -406,7 +406,7 @@ func authorizeGetByRBAC(
 			slog.String("gvr", gvr.String()),
 			slog.String("namespace", namespace),
 			slog.String("name", name),
-			redact.UpstreamErr("err", err),
+			redact.UpstreamErr(err),
 			slog.String("action", "fallthrough_to_apiserver"),
 		)
 		return false

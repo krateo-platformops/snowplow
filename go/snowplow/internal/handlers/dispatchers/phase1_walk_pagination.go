@@ -388,7 +388,7 @@ func iterateApiRefPages(
 				slog.String("name", name),
 				slog.Int("page", page),
 				slog.Int("pages_walked", pagesWalked),
-				redact.UpstreamErr("err", err),
+				redact.UpstreamErr(err),
 			)
 			return
 		}
@@ -411,7 +411,7 @@ func iterateApiRefPages(
 				slog.String("ns", ns),
 				slog.String("name", name),
 				slog.Int("page", page),
-				objects.ErrAttr("err", got.Err),
+				objects.ErrAttr(got.Err),
 			)
 			return
 		}
@@ -479,7 +479,7 @@ func iterateApiRefPages(
 				slog.String("ns", ns),
 				slog.String("name", name),
 				slog.Int("page", page),
-				redact.UpstreamErr("err", err),
+				redact.UpstreamErr(err),
 			)
 			return
 		}

@@ -192,7 +192,7 @@ func recordUnrenderableStoreItem(ctx context.Context, site string, gvr schema.Gr
 		slog.String("subsystem", "cache"),
 		slog.String("site", site),
 		slog.String("gvr", gvr.String()),
-		redact.UpstreamErr("error", err),
+		redact.UpstreamErr(err),
 		slog.String("action", "fallthrough_to_apiserver"),
 	)
 }

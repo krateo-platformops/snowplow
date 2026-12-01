@@ -307,7 +307,7 @@ func (rw *ResourceWatcher) wireInstanceLocked(ctx context.Context, gvr schema.Gr
 			slog.String("subsystem", "cache"),
 			slog.String("resource_type", resourceType),
 			slog.String("path", path),
-			redact.UpstreamErr("error", regErr),
+			redact.UpstreamErr(regErr),
 		)
 	}
 	attachMatchingHandlerExtensions(rw, gvr, &adaptingAttacher{
@@ -468,7 +468,7 @@ func (rw *ResourceWatcher) constructCandidateLocked(gvr schema.GroupVersionResou
 			slog.String("subsystem", "cache"),
 			slog.String("resource_type", gvrResourceTypeString(gvr)),
 			slog.String("path", "swap-candidate"),
-			redact.UpstreamErr("error", err),
+			redact.UpstreamErr(err),
 		)
 	}
 	// log-ctx-waiver: detached: a store rebuild runs for the CRD worker or the repair path, never a request
