@@ -1278,6 +1278,7 @@ s_rehearsal() {
 s_registry() {
   write_installer_values
   installer_render_check || return 1
+  spec_required_check || return 1
   local rc=0 ln override=()
   # run 26: the frontend image the run overrides is rendered and resolved too
   if [[ -n "$FRONTEND_TAG" ]]; then
@@ -1347,6 +1348,23 @@ installer_render_check() {
   why="$(sed -n 's/^refusing: //p' "$KERR" | head -1)"
   : > "$KERR"
   record_failure "registry FAILED: installer render: ${why:-bench.installer_render exited ${rc} ($OUT/installer-render.json)}"
+  return 1
+}
+# spec_required_check (#1694): every component spec that render rendered, held to its pinned chart's values.schema.json `required` lists
+# (bench/spec_required.py), so a CR the API server would refuse on the cluster ("spec.acme: Required value", run 34) fails here. The charts are
+# read in-process with the ghcr pull token, by path. $OUT/spec-required.json.
+spec_required_check() {
+  local rc=0 ln why
+  python3 -m bench.spec_required check --render "$OUT/installer-render.json" --installer-pulled "$OUT/installer-pulled" \
+      --env-file "$GHCR_PULL_ENV_FILE" --out "$OUT/spec-required.json" >"$OUT/.spec-required.out" 2>"$KERR" || rc=$?
+  while IFS= read -r ln; do
+    if [[ -n "$ln" ]]; then log "$ln"; fi
+  done < "$OUT/.spec-required.out"
+  rm -f "$OUT/.spec-required.out"
+  (( rc == 0 )) && return 0
+  why="$(sed -n 's/^refusing: //p' "$KERR" | head -1)"
+  : > "$KERR"
+  record_failure "registry FAILED: spec required fields: ${why:-bench.spec_required exited ${rc} ($OUT/spec-required.json)}"
   return 1
 }
 # s_cert_manager: the verified archive installed (never a second pull), then

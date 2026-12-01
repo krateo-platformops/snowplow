@@ -1,0 +1,16 @@
+{
+ "component": {
+  "kind": "CertManagerIssuers",
+  "name": "cert-manager-issuers",
+  "namespace": "krateo-system",
+  "spec": {
+   "acmeDns01": {
+    "enabled": false
+   },
+   "internalCA": {
+    "namespace": "cert-manager"
+   }
+  }
+ },
+ "source": "run 34 attempt 5 (2026-12-01), snowplow-bench-run34b-825086eb/installer-render.json (verified durable copy): the cert-manager-issuers component of the render"
+}

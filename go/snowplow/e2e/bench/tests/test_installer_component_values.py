@@ -254,9 +254,11 @@ def test_the_values_carry_every_recorded_switch_and_size_but_the_deviations():
             assert _get(cv, p) is KeyError, p
         else:
             assert _get(cv, p) == v, p
+    for p in icv.empty_paths(rec):                                  # #1694: 057's empty maps are written as `{}`
+        assert _get(cv, p) == {}, p
     # the identity / outside-service switches OFF on 057 are written off (the owner's ruling, 2026-11-22)
     assert cv["agentgateway-policies"]["cors"] == {"enabled": False, "allowCredentials": False}
-    assert cv["frontend"]["ingress"] == {"enabled": False}
+    assert cv["frontend"]["ingress"] == {"enabled": False, "annotations": {}}      # 057's empty annotations map too (#1694)
     assert cv["krateo-observability"]["hyperdxLoadBalancer"] == {"enabled": False}
     # the run-30 blocker: kagent's per-user tool server on, its upstream tools server off, as on 057
     assert {p: _get(cv, p) for p in KAGENT_SWITCHES} == KAGENT_SWITCHES

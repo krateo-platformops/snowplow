@@ -1,0 +1,141 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema",
+  "type": "object",
+  "title": "cert-manager and platform issuers",
+  "description": "The platform's cert-manager ClusterIssuers: an internal self-signed CA chain and an optional public ACME issuer solving HTTP-01 through the Gateway API edge. Requires cert-manager to be installed first (the cert-manager blueprint).",
+  "additionalProperties": false,
+  "required": [
+    "internalCA",
+    "acme"
+  ],
+  "properties": {
+    "global": {
+      "type": "object",
+      "title": "Global values"
+    },
+    "internalCA": {
+      "type": "object",
+      "title": "Internal CA",
+      "description": "Self-signed CA chain used as the platform trust anchor. Certificates issued by it are not publicly trusted.",
+      "additionalProperties": false,
+      "required": [
+        "enabled"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "title": "Enable internal CA",
+          "default": true
+        },
+        "name": {
+          "type": "string",
+          "title": "ClusterIssuer name",
+          "minLength": 1,
+          "default": "krateo-selfsigned-ca"
+        },
+        "namespace": {
+          "type": "string",
+          "title": "CA namespace",
+          "description": "The namespace the root CA Certificate and its Secret krateo-root-ca-key-pair are written in. Must be cert-manager's cluster resource namespace (by default the namespace cert-manager runs in), or the CA ClusterIssuer never becomes Ready. Empty: this release's namespace.",
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
+          "maxLength": 63,
+          "default": ""
+        }
+      }
+    },
+    "acme": {
+      "type": "object",
+      "title": "Public ACME issuer",
+      "description": "Publicly trusted certificates via ACME (Let's Encrypt), solving HTTP-01 through the Gateway API edge. Requires a reachable Gateway and correct public DNS before it can succeed.",
+      "additionalProperties": false,
+      "required": [
+        "enabled"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "title": "Enable ACME",
+          "default": false
+        },
+        "email": {
+          "type": "string",
+          "title": "ACME account email",
+          "description": "Required when enabled. Let's Encrypt sends expiry notices here."
+        },
+        "server": {
+          "type": "string",
+          "title": "ACME directory URL",
+          "default": "https://acme-v02.api.letsencrypt.org/directory"
+        },
+        "gatewayRef": {
+          "type": "object",
+          "title": "Challenge Gateway",
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "namespace": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "acmeDns01": {
+      "type": "object",
+      "title": "ACME issuer (DNS-01)",
+      "description": "A second ACME ClusterIssuer solving DNS-01. Required for wildcard certificates, which HTTP-01 cannot issue. Off by default because it needs a DNS provider API token.",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "title": "Enabled",
+          "default": false
+        },
+        "name": {
+          "type": "string",
+          "title": "ClusterIssuer name",
+          "default": "krateo-acme-dns01"
+        },
+        "email": {
+          "type": "string",
+          "title": "ACME account email",
+          "description": "Required when enabled. Let's Encrypt uses it for expiry warnings."
+        },
+        "server": {
+          "type": "string",
+          "title": "ACME server",
+          "default": "https://acme-v02.api.letsencrypt.org/directory"
+        },
+        "cloudflare": {
+          "type": "object",
+          "title": "Cloudflare",
+          "properties": {
+            "apiTokenSecretRef": {
+              "type": "object",
+              "title": "API token reference",
+              "description": "Reference to a Secret holding the Cloudflare API token. Placed out-of-band; never part of this blueprint.",
+              "required": [
+                "name",
+                "key"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "title": "Secret name"
+                },
+                "key": {
+                  "type": "string",
+                  "title": "Secret key",
+                  "default": "api-token"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
