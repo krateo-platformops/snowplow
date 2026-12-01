@@ -17,7 +17,7 @@ version (values.schema.json componentValues), never by a value:
     instances).
 Everything else is NOT recorded, and the record names it by its path and why, never its value:
 endpoints, URLs, hostnames, issuers, groups, identities, credential references (none of them is a
-switch or a size), lists and empty maps, and every key the schema does not name: under a closed map
+switch or a size), lists, and every key the schema does not name: under a closed map
 (additionalProperties: false) "not settable through the installer" (no values file can carry it);
 under an open one, a free-form map (installer 0.3.697: agentiko's agents by name, frontend.config,
 model-configs.models, a ClickHouse map keyed by user name, ...), whose keys may name identities. Under
@@ -32,6 +32,13 @@ does not copy it (deviations: no value is written, the chart's or the installer'
 before #1572). Which is which is read from the record, never listed by hand, and every check says
 each one. portal.readerGroups is written by the bench itself (bench/installer_values.py: its base
 group), never 057's.
+
+EMPTY MAPS (#1694, the owner's ruling 2026-12-01): a path 057 holds as an EMPTY map is written as an empty map, `{}`. It carries no value,
+identity or credential, so "switches and sizes, never a value" is not engaged: it is STRUCTURE, and a component's schema may require it.
+Run 34 (2026-12-01) failed at `platform` because 057's `cert-manager-issuers.acme: {}` was not copied: the CRD generated from chart
+cert-manager-issuers 0.18.0 requires `spec.acme`, 057's empty map satisfies it (the CRD defaults its inner keys), the bench's absence does not.
+The record keeps these paths under not_recorded with AN_EMPTY_MAP as their reason (the record file, and its pinned sha256, are unchanged:
+they are not recorded as VALUES, because there is none); empty_paths(rec) reads them and installer_values.py writes each as `{}`.
 
 Imports nothing from bench but installer_features' Refused; stdlib + PyYAML.
 """
@@ -76,7 +83,7 @@ def _resource_list(segments: list[str]) -> bool:
 
 NOT_A_SWITCH_OR_SIZE = "neither a switch nor a size (the owner's ruling, 2026-11-22: switches and sizes are recorded)"
 A_LIST = "a list (neither a switch nor a size)"
-AN_EMPTY_MAP = "an empty map (neither a switch nor a size)"
+AN_EMPTY_MAP = "an empty map (neither a switch nor a size)"   # the record's reason; the bench still writes the empty map (empty_paths)
 NOT_SETTABLE = "not settable through the installer: its values schema rejects {n} key(s) here (a fidelity gap)"
 FREE_FORM = ("a free-form map: {n} key(s) the schema does not name, not recorded (a free-form key may name an "
              "identity; a fidelity gap)")
@@ -399,6 +406,19 @@ def bench_paths(rec: dict | None = None, classified: dict | None = None) -> dict
     return {p: v for p, v in rec["recorded"].items() if p not in skip}
 
 
+def empty_paths(rec: dict | None = None) -> list[str]:
+    """The paths 057 holds as an EMPTY map (the record's not_recorded entries whose reason is AN_EMPTY_MAP), which the bench writes as
+    `{}` (#1694): no value, identity or credential in them, and a component's schema may require them (cert-manager-issuers.acme)."""
+    rec = load() if rec is None else validate(rec)
+    return sorted(p for p, why in rec["not_recorded"].items() if why == AN_EMPTY_MAP)
+
+
+def with_empty_maps(rec: dict | None = None, classified: dict | None = None) -> dict:
+    """{path: value} of everything the bench writes from the record: bench_paths (the switches and sizes) and each empty map as `{}`."""
+    rec = load() if rec is None else validate(rec)
+    return {**bench_paths(rec, classified), **{p: {} for p in empty_paths(rec)}}
+
+
 def nest(paths: dict) -> dict:
     out: dict = {}
     for path, v in sorted(paths.items()):
@@ -440,9 +460,11 @@ def lines(rec: dict | None = None) -> list[str]:
     rec = load() if rec is None else validate(rec)
     written = bench_paths(rec)
     gaps = {p: w for p, w in rec["not_recorded"].items() if w.startswith(("not settable", "a free-form map"))}
+    empties = empty_paths(rec)
     out = [f"component values: {len(written)} switch(es) and size(s) written as 057 (installer "
-           f"{rec['read']['installer_version']}, read {rec['read']['date']}) sets them; "
-           f"{len(rec['not_recorded'])} path(s) not recorded (no endpoint, group, identity or credential is ever copied)"]
+           f"{rec['read']['installer_version']}, read {rec['read']['date']}) sets them, and {len(empties)} empty map(s) as `{{}}` "
+           f"(structure a schema may require: no value in them); "
+           f"{len(rec['not_recorded']) - len(empties)} path(s) not recorded (no endpoint, group, identity or credential is ever copied)"]
     out += [f"the bench does not copy componentValues.{p} ({ruling}): {why}"
             for p, (why, ruling) in deviations(rec).items()]
     out += [f"the bench writes componentValues.{p} off, as 057 has it ({RULING_OFF}): {why}"
@@ -500,7 +522,8 @@ def check_chart(schema: dict, version: str, rec: dict | None = None) -> None:
     """Refused unless the chart's schema declares every path the bench writes from the record, and agrees
     with the record's installer_schema facts (what decides the bench's own receiver toleration)."""
     rec = load() if rec is None else validate(rec)
-    missing = sorted(p for p in bench_paths(rec) if not declared(schema, p))
+    # every path the bench writes: the switches and sizes, and the empty maps (#1694: a closed map would reject a `{}` the schema does not name)
+    missing = sorted(p for p in with_empty_maps(rec) if not declared(schema, p))
     if missing:
         raise Refused(f"installer {version} cannot express {len(missing)} of 057's recorded component value(s): "
                       f"{', '.join(missing[:8])}{' ...' if len(missing) > 8 else ''}")

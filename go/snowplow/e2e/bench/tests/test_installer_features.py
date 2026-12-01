@@ -158,7 +158,8 @@ def _chart(tmp_path: Path, version: str, features: dict, krateo_ns: str = "krate
     cvr = installer_component_values.load()
     # #1575: and the schema facts the record keeps (installer 0.3.700 declares the collector agent's tolerations)
     facts = [p for p, declared in sorted(cvr["installer_schema"].items()) if declared]
-    for path in sorted(cvr["recorded"]) + facts:
+    # #1694: and the empty maps the bench writes as `{}`
+    for path in sorted(cvr["recorded"]) + installer_component_values.empty_paths(cvr) + facts:
         node, segs = cv, path.split(".")
         for seg in segs[:-1]:
             node = node.setdefault(seg, {"type": "object"}).setdefault("properties", {})
