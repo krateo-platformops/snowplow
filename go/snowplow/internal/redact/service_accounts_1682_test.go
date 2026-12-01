@@ -37,10 +37,10 @@ func TestServiceAccountsIn_1682_PositiveExtractionOnly(t *testing.T) {
 	if got := ServiceAccountsIn(strings.Join(many, " ")); len(got) != maxServiceAccountsIn {
 		t.Errorf("the count is capped at %d, got %d", maxServiceAccountsIn, len(got))
 	}
-	if a := serviceAccountsAttr("nobody"); a.Key != "" {
+	if a := serviceAccountsAttr(serviceAccountsOf("nobody")); a.Key != "" {
 		t.Errorf("no service account: no attribute, got %v", a)
 	}
-	if a := serviceAccountsAttr("x " + sa); a.Key != "service_accounts" || a.Value.String() != sa {
+	if a := serviceAccountsAttr(serviceAccountsOf("x " + sa)); a.Key != "service_accounts" || a.Value.String() != sa {
 		t.Errorf("attr = %v", a)
 	}
 }

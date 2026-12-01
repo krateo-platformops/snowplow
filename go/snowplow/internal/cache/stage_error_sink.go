@@ -62,8 +62,8 @@ type StageErrorSink struct {
 }
 
 type stageErrSample struct {
-	stage string
-	err   string
+	stage  string
+	sample redact.UpstreamSample
 }
 
 // Bump records one stage error: increments the count and, on the FIRST
@@ -77,29 +77,29 @@ func (s *StageErrorSink) Bump(stage, own string) {
 	if s == nil {
 		return
 	}
-	s.bump(stage, own)
+	s.bump(stage, redact.OwnSample(own))
 }
 
 // BumpStatus records an upstream Status as status, reason, digest and service
-// accounts (redact.UpstreamStatusText), never its message.
+// accounts (redact.StatusSample), never its message.
 func (s *StageErrorSink) BumpStatus(stage string, code int, reason, msg string) {
 	if s == nil {
 		return
 	}
-	s.bump(stage, redact.UpstreamStatusText(code, reason, msg))
+	s.bump(stage, redact.StatusSample(code, reason, msg))
 }
 
-// BumpErr records an error as redact.UpstreamErrText: the Status values when it
+// BumpErr records an error as redact.ErrSample: the Status values when it
 // is, or wraps, one, else its scrubbed text.
 func (s *StageErrorSink) BumpErr(stage string, err error) {
 	if s == nil {
 		return
 	}
-	s.bump(stage, redact.UpstreamErrText(err))
+	s.bump(stage, redact.ErrSample(err))
 }
 
-func (s *StageErrorSink) bump(stage, err string) {
-	smp := &stageErrSample{stage: stage, err: err}
+func (s *StageErrorSink) bump(stage string, sample redact.UpstreamSample) {
+	smp := &stageErrSample{stage: stage, sample: sample}
 	for cur := s; cur != nil; cur = cur.parent {
 		cur.count.Add(1)
 		// First-sample-wins via CAS from nil. Subsequent bumps leave the
@@ -120,14 +120,14 @@ func (s *StageErrorSink) Count() int64 {
 
 // Sample returns the first recorded (stage, err) sample, or ("","") when
 // none was recorded. nil-receiver-safe.
-func (s *StageErrorSink) Sample() (stage, err string) {
+func (s *StageErrorSink) Sample() (stage string, sample redact.UpstreamSample) {
 	if s == nil {
-		return "", ""
+		return "", redact.UpstreamSample{}
 	}
 	if smp := s.sample.Load(); smp != nil {
-		return smp.stage, smp.err
+		return smp.stage, smp.sample
 	}
-	return "", ""
+	return "", redact.UpstreamSample{}
 }
 
 // WithStageErrorSink returns a child context carrying a fresh

@@ -27,7 +27,8 @@ func TestStageSamples1688_RecordNoUpstreamMessage(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			sink := &cache.StageErrorSink{}
 			recordSample1688(sample, sink, "stage-a")
-			stage, got := sink.Sample()
+			stage, smp := sink.Sample()
+			got := smp.LogAttr().Value.String()
 			if stage != "stage-a" || !strings.Contains(got, "status=403") {
 				t.Fatalf("SETUP: stage=%q sample=%q", stage, got)
 			}
@@ -40,8 +41,8 @@ func TestStageSamples1688_RecordNoUpstreamMessage(t *testing.T) {
 	}
 	sink := &cache.StageErrorSink{}
 	recordSample1688(ownSample("the request ended before every item was dispatched"), sink, "s")
-	if _, got := sink.Sample(); !strings.Contains(got, "request ended") {
-		t.Errorf("snowplow's own text is recorded as is: %q", got)
+	if _, smp := sink.Sample(); !strings.Contains(smp.Own, "request ended") {
+		t.Errorf("snowplow's own text is recorded as is: %+v", smp)
 	}
 }
 

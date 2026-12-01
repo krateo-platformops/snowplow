@@ -56,7 +56,6 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/objects"
 	"github.com/krateo-platformops/snowplow/internal/rbac"
-	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions"
 	restactionsapi "github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets"
@@ -579,7 +578,7 @@ func resolveAndPopulateL1(ctx context.Context, inputs cache.ResolvedKeyInputs, s
 					slog.String("rep_source", repSource),
 					slog.Int64("stage_errors", stageErrSink.Count()),
 					slog.String("stage_err_stage", sampleStage),
-					slog.String(redact.ErrKey, sampleErr), // recorded as status/reason/digest or own text, never an upstream message (#1688)
+					sampleErr.LogAttr(), // the err group for a Status, a string for own text; never an upstream message (#1688)
 					slog.Bool("suppressed", suppressed),
 					slog.String("effect", "prior entry kept and marked KNOWN-STALE: served and counted, revalidated "+
 						"on the next read under the requester, re-enqueued by the next change (#547)"),

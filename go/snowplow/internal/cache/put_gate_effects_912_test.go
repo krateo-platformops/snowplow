@@ -53,7 +53,7 @@ func e912Same(t *testing.T, label string, got, want e912Sinks) {
 	ws, we := want.stage.Sample()
 	switch {
 	case got.stage.Count() != want.stage.Count(), gs != ws, ge != we:
-		t.Errorf("%s: stage errors %d (%q,%q), want %d (%q,%q)", label, got.stage.Count(), gs, ge, want.stage.Count(), ws, we)
+		t.Errorf("%s: stage errors %d (%q,%+v), want %d (%q,%+v)", label, got.stage.Count(), gs, ge, want.stage.Count(), ws, we)
 	case got.forb.Stage() != want.forb.Stage(), got.forb.External() != want.forb.External():
 		t.Errorf("%s: forbidden %d/%d, want %d/%d", label, got.forb.Stage(), got.forb.External(), want.forb.Stage(), want.forb.External())
 	case got.ext.Count() != want.ext.Count(), got.ext.DeclaredWrite() != want.ext.DeclaredWrite():

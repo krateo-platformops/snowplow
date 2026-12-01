@@ -24,14 +24,18 @@
 
 package cache
 
-import "context"
+import (
+	"context"
+
+	"github.com/krateo-platformops/snowplow/internal/redact"
+)
 
 // PutGateEffects is what one resolve recorded on the Put-gate sinks. Immutable
 // value; the zero value is "no effect".
 type PutGateEffects struct {
 	StageErrors       int64
 	StageSampleStage  string
-	StageSampleErr    string
+	StageSampleErr    redact.UpstreamSample
 	ForbiddenStage    int64
 	ForbiddenExternal int64
 	External          int64
@@ -120,7 +124,7 @@ func (e PutGateEffects) Replay(ctx context.Context) {
 		return
 	}
 	if e.StageErrors > 0 {
-		smp := &stageErrSample{stage: e.StageSampleStage, err: e.StageSampleErr}
+		smp := &stageErrSample{stage: e.StageSampleStage, sample: e.StageSampleErr}
 		for cur := StageErrorSinkFromContext(ctx); cur != nil; cur = cur.parent {
 			cur.count.Add(e.StageErrors)
 			cur.sample.CompareAndSwap(nil, smp)

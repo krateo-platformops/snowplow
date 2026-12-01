@@ -6,11 +6,11 @@ package redact
 // against err.status, so a line that carries msg_sha256 or service_accounts
 // anywhere else is a second shape.
 //
-// The two building blocks are unexported (upstreamText, serviceAccountsAttr),
+// The two building blocks are unexported (digestAttr, serviceAccountsAttr),
 // so no other package can emit them. This guard closes the in-package gap and
 // the string-literal route: in production code, the attribute keys
-// "msg_sha256" and "service_accounts" may appear only inside upstreamText and
-// serviceAccountsAttr, and those two may be called only from upstreamAttrs.
+// "msg_sha256" and "service_accounts" may appear only inside digestAttr and
+// serviceAccountsAttr, and those two may be called only from statusAttrs.
 //
 // ONE KEY. An error on a log line has the key "err" (redact.ErrKey), fixed
 // inside UpstreamErr/UpstreamStatus, which take no key. The second route to a
@@ -32,11 +32,11 @@ import (
 
 var shapeKeys = map[string]bool{"msg_sha256": true, "service_accounts": true}
 
-var shapeBlocks = map[string]bool{"upstreamText": true, "serviceAccountsAttr": true}
+var shapeBlocks = map[string]bool{"digestAttr": true, "serviceAccountsAttr": true}
 
 // shapeCallers is the one function that may call them (it derives the Status values for
 // UpstreamStatus and UpstreamStatusText alike).
-const shapeCaller = "upstreamAttrs"
+const shapeCaller = "statusAttrs"
 
 // redactErrForms are the redact calls that render an error as a string or a
 // scrubbed error.
@@ -111,7 +111,7 @@ func shapeViolations(fset *token.FileSet, f *ast.File) []string {
 					}
 				}
 				if id, ok := v.Fun.(*ast.Ident); ok && shapeBlocks[id.Name] && inRedact && owner != shapeCaller {
-					out = append(out, fset.Position(v.Pos()).String()+": "+id.Name+" called outside upstreamAttrs")
+					out = append(out, fset.Position(v.Pos()).String()+": "+id.Name+" called outside statusAttrs")
 				}
 			}
 			return true
@@ -174,7 +174,7 @@ func f() { log.Info("m", slog.String("msg_sha256", h)) }`, 1)
 	check("toplevel_sa", `package p
 func f() { log.Info("m", "service_accounts", sa) }`, 1)
 	check("in_package_digest", `package redact
-func other() slog.Attr { return upstreamText(m) }`, 1)
+func other() slog.Attr { return digestAttr(m) }`, 1)
 	check("in_package_sa", `package redact
 func other() slog.Attr { return slog.Group("x", serviceAccountsAttr(m)) }`, 1)
 	check("in_package_literal", `package redact
@@ -190,9 +190,9 @@ func f() { log.Info("m", slog.String("err", redact.Err(e)), "err", redact.ErrorT
 	check("sample_key_is_not_exempt", `package p
 func f() { log.Info("m", slog.String("stage_err_sample", redact.ErrorText(e))) }`, 1)
 	check("clean_building_blocks", `package redact
-func upstreamText(m string) slog.Attr { return slog.String("msg_sha256", h) }
+func digestAttr(m string) slog.Attr { return slog.String("msg_sha256", h) }
 func serviceAccountsAttr(m string) slog.Attr { return slog.String("service_accounts", s) }
-func upstreamAttrs(k string) []slog.Attr { return []slog.Attr{upstreamText(m), serviceAccountsAttr(m)} }`, 0)
+func statusAttrs(k string) []slog.Attr { return []slog.Attr{digestAttr(m), serviceAccountsAttr(m)} }`, 0)
 	check("clean_caller", `package p
 func f() { log.Info("m", redact.UpstreamStatus(403, "", m)) }`, 0)
 }

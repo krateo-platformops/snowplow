@@ -3,7 +3,6 @@ package redact
 import (
 	"errors"
 	"log/slog"
-	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -13,50 +12,69 @@ import (
 // err.service_accounts, so there is no key parameter.
 const ErrKey = "err"
 
-// UpstreamStatus is the one log form of an upstream Status (#1684, after #1682):
-// a group attribute named ErrKey holding the HTTP status, the Status reason, the
-// message's digest (upstreamText) and the service accounts the message names by
-// positive extraction (serviceAccountsAttr, Diego's #1199 ruling). Never the
-// message text: an apiserver, conversion-webhook or aggregated-API answer can
-// name the requesting user in a shape no pattern lists.
-func UpstreamStatus(code int, reason, msg string) slog.Attr {
-	return slog.GroupAttrs(ErrKey, upstreamAttrs(code, reason, msg)...)
+// UpstreamSample is what is kept of an upstream Status, or of a snowplow-own
+// fault, once the message is gone: status, reason, the message's digest and the
+// service accounts it names, or the scrubbed own text. It holds no message, is
+// comparable, and is logged by LogAttr: the group err for a Status, a string for
+// an own fault. UpstreamStatus and UpstreamErr are LogAttr of one; the
+// stage-error sink records one now and a decline line logs it later (#1688).
+type UpstreamSample struct {
+	IsStatus        bool
+	Code            int
+	Reason          string
+	Digest          string
+	ServiceAccounts string
+	Own             string // the scrubbed text of an own fault (IsStatus false)
 }
 
-// upstreamAttrs is the one derivation of what a log line may say of an upstream
-// Status: its code, reason, the message's digest and the service accounts it names.
-func upstreamAttrs(code int, reason, msg string) []slog.Attr {
-	attrs := []slog.Attr{slog.Int("status", code), slog.String("reason", reason), upstreamText(msg)}
-	if sa := serviceAccountsAttr(msg); sa.Key != "" {
+// StatusSample is the sample of an upstream Status given as a code, a reason and
+// a message; the message itself is not kept.
+func StatusSample(code int, reason, msg string) UpstreamSample {
+	return UpstreamSample{IsStatus: true, Code: code, Reason: reason, Digest: digestOf(msg), ServiceAccounts: serviceAccountsOf(msg)}
+}
+
+// OwnSample is the sample of a fault snowplow decided (a fixed text of its own).
+func OwnSample(text string) UpstreamSample { return UpstreamSample{Own: text} }
+
+// ErrSample is the sample of an error: StatusSample when it is, or wraps with %w
+// (also through errors.Join), a Status, else OwnSample of its scrubbed text.
+func ErrSample(err error) UpstreamSample {
+	if err == nil {
+		return UpstreamSample{}
+	}
+	var st interface{ Status() metav1.Status }
+	if errors.As(err, &st) {
+		s := st.Status()
+		return StatusSample(int(s.Code), string(s.Reason), s.Message)
+	}
+	return OwnSample(Err(err))
+}
+
+// LogAttr is the one log form: ErrKey, a group {status, reason, msg_sha256,
+// service_accounts} for a Status, a string for an own fault.
+func (s UpstreamSample) LogAttr() slog.Attr {
+	if !s.IsStatus {
+		return slog.String(ErrKey, s.Own)
+	}
+	return slog.GroupAttrs(ErrKey, statusAttrs(s.Code, s.Reason, s.Digest, s.ServiceAccounts)...)
+}
+
+// statusAttrs is the one place the group's fields are assembled.
+func statusAttrs(code int, reason, digest, accounts string) []slog.Attr {
+	attrs := []slog.Attr{slog.Int("status", code), slog.String("reason", reason), digestAttr(digest)}
+	if sa := serviceAccountsAttr(accounts); sa.Key != "" {
 		attrs = append(attrs, sa)
 	}
 	return attrs
 }
 
-// UpstreamStatusText is UpstreamStatus as one string, for a value that is
-// recorded now and logged later (the stage-error sink's sample): the same
-// values, "status=403 reason=Forbidden msg_sha256=... service_accounts=...",
-// never the message.
-func UpstreamStatusText(code int, reason, msg string) string {
-	var parts []string
-	for _, a := range upstreamAttrs(code, reason, msg) {
-		parts = append(parts, a.Key+"="+a.Value.String())
-	}
-	return strings.Join(parts, " ")
-}
-
-// UpstreamErrText is UpstreamErr as one string: UpstreamStatusText for an error
-// that is, or wraps, a Status, else the scrubbed text (Err).
-func UpstreamErrText(err error) string {
-	if err == nil {
-		return ""
-	}
-	var st interface{ Status() metav1.Status }
-	if errors.As(err, &st) {
-		s := st.Status()
-		return UpstreamStatusText(int(s.Code), string(s.Reason), s.Message)
-	}
-	return Err(err)
+// UpstreamStatus is the one log form of an upstream Status (#1684, after #1682):
+// the group err holding the HTTP status, the Status reason, the message's digest
+// and the service accounts the message names by positive extraction (Diego's
+// #1199 ruling). Never the message text: an apiserver, conversion-webhook or
+// aggregated-API answer can name the requesting user in a shape no pattern lists.
+func UpstreamStatus(code int, reason, msg string) slog.Attr {
+	return StatusSample(code, reason, msg).LogAttr()
 }
 
 // UpstreamErr is the log attribute of an error returned by an apiserver round
@@ -68,14 +86,4 @@ func UpstreamErrText(err error) string {
 //
 // LIMIT: only the %w chain is inspected. A wrapper that formats the upstream
 // text into a plain string with %v hides the Status from this function.
-func UpstreamErr(err error) slog.Attr {
-	if err == nil {
-		return slog.String(ErrKey, "")
-	}
-	var st interface{ Status() metav1.Status }
-	if errors.As(err, &st) {
-		s := st.Status()
-		return UpstreamStatus(int(s.Code), string(s.Reason), s.Message)
-	}
-	return slog.String(ErrKey, Err(err))
-}
+func UpstreamErr(err error) slog.Attr { return ErrSample(err).LogAttr() }

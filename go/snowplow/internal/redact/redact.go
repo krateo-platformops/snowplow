@@ -90,7 +90,7 @@ func Digest(s string) string {
 	return hex.EncodeToString(m.Sum(nil))[:labelHexLen]
 }
 
-// upstreamText is the one way an upstream's free text (an apiserver
+// digestOf is the one way an upstream's free text (an apiserver
 // Status.message, a webhook or admission reason, a raw upstream body) may appear
 // on a log line or a span (#1682): as a fixed-length digest, never as text.
 // Admission messages name the requesting user in shapes no pattern can list
@@ -98,10 +98,13 @@ func Digest(s string) string {
 // is not scrubbed, it is not logged. The attribute is the first 12 hex of the
 // message's plain SHA-256: an operator hashes the message the caller received
 // and finds the line. Log the HTTP status and the Status reason beside it.
-func upstreamText(msg string) slog.Attr {
+func digestOf(msg string) string {
 	sum := sha256.Sum256([]byte(msg))
-	return slog.String("msg_sha256", hex.EncodeToString(sum[:])[:labelHexLen])
+	return hex.EncodeToString(sum[:])[:labelHexLen]
 }
+
+// digestAttr is the message digest attribute: the one place the key msg_sha256 is written.
+func digestAttr(digest string) slog.Attr { return slog.String("msg_sha256", digest) }
 
 // maxServiceAccountsIn caps how many service accounts one message may log.
 const maxServiceAccountsIn = 8
@@ -140,14 +143,16 @@ func ServiceAccountsIn(msg string) []string {
 	return out
 }
 
-// serviceAccountsAttr is the service_accounts log attribute of ServiceAccountsIn
-// (the zero Attr, which a handler drops, when the message names none).
-func serviceAccountsAttr(msg string) slog.Attr {
-	sa := ServiceAccountsIn(msg)
-	if len(sa) == 0 {
+// serviceAccountsOf is ServiceAccountsIn as the comma-separated list a log line carries.
+func serviceAccountsOf(msg string) string { return strings.Join(ServiceAccountsIn(msg), ",") }
+
+// serviceAccountsAttr is the service_accounts attribute (the zero Attr, which a
+// handler drops, when the list is empty): the one place the key is written.
+func serviceAccountsAttr(accounts string) slog.Attr {
+	if accounts == "" {
 		return slog.Attr{}
 	}
-	return slog.String("service_accounts", strings.Join(sa, ","))
+	return slog.String("service_accounts", accounts)
 }
 
 // User labels a username (a JWT subject, a cert CN, a binding subject name).
