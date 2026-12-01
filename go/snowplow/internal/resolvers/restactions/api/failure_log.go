@@ -502,6 +502,11 @@ func ReplayFailures(ctx context.Context, stored string) {
 // FailureLogLevel, so an unchanged failure of a resident cell is DEBUG at every
 // site (#1569).
 func FailureLevelOf(ctx context.Context, own slog.Level, target string, err error) slog.Level {
+	// #1705 — a cancelled request's error is no failure of the cell: DEBUG, and
+	// never noted, so it can neither mark a recovery nor spend a first line.
+	if ClientCanceled(ctx, err) {
+		return slog.LevelDebug
+	}
 	return FailureLogLevel(ctx, own, target, FailureClassOf(err))
 }
 

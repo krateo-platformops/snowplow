@@ -499,6 +499,9 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		Provenance: provenanceFor(inline),
 	})
 	wri.Header().Set(util.HeaderStageOutcomes, outcomes.HeaderValue())
+	if answerClientGone(ctx, req, wri) { // #1705
+		return
+	}
 	if err != nil {
 		// #1116 — extras that name a key the resolver writes: a 400 naming
 		// the keys. Nothing was read or dialled, so there is no stale-derived
