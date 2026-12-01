@@ -132,7 +132,7 @@ func resolve(ctx context.Context, opts ResolveOptions) (ra *templates.RESTAction
 			// value): report the stage's upstream status, not the jq error.
 			if failure != nil {
 				log.Debug("restaction filter failed after a stage failure",
-					slog.String("stage", failure.Stage), slog.Any("err", jqsupport.SanitizeError(err)))
+					slog.String("stage", failure.Stage), redact.UpstreamErr(jqsupport.SanitizeError(err)))
 				return opts.In, nil, false, failure.Err(opts.In.GetNamespace(), opts.In.GetName())
 			}
 			return opts.In, nil, false, fmt.Errorf("unable to resolve filter: %w", jqsupport.SanitizeError(err))

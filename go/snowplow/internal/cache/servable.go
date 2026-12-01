@@ -135,7 +135,7 @@ func (rw *ResourceWatcher) setWatchErrorHandlerLocked(ctx context.Context, gvr s
 			slog.String("gvr", gvr.String()),
 			// #1684: client-go's own "informer has already started"; no
 			// apiserver answer reaches this error (TestSetWatchErrorHandlerError_1684).
-			slog.String("error", redact.Err(err)),
+			redact.UpstreamErr(err),
 		)
 		return
 	}
@@ -234,7 +234,7 @@ func (rw *ResourceWatcher) watchErrorHandlerForInstance(gvr schema.GroupVersionR
 				slog.String("subsystem", "cache"),
 				slog.String("gvr", gvr.String()),
 				// #1684: the reflector's LIST/WATCH error is the apiserver's StatusError.
-				redact.UpstreamErr("err", err),
+				redact.UpstreamErr(err),
 				slog.String("effect", "servable=false until reflector relists; pivot falls through to apiserver"),
 			)
 		}

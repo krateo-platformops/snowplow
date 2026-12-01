@@ -142,9 +142,9 @@ func TestS523_ResolveErrorTextNeverCarriesAServerURLPassword(t *testing.T) {
 	})
 
 	// NON-VACUITY 1: the site must have fired, carrying an "error" attribute.
-	recs := rec.withAttr("error")
+	recs := rec.withAttr("err")
 	if len(recs) == 0 {
-		t.Fatalf("SETUP/NON-VACUITY: the resolver emitted no record carrying an \"error\" attribute, so the "+
+		t.Fatalf("SETUP/NON-VACUITY: the resolver emitted no record carrying an \"err\" attribute, so the "+
 			"no-leak assertion would be vacuous. records=%d", len(rec.snapshot()))
 	}
 	// NON-VACUITY 2: specifically at ERROR level. Error is always on in
@@ -168,7 +168,7 @@ func TestS523_ResolveErrorTextNeverCarriesAServerURLPassword(t *testing.T) {
 	// every assertion above.
 	useful := false
 	for _, r := range errLevel {
-		msg := r.attrs["error"]
+		msg := r.attrs["err"]
 		if strings.Contains(msg, "parse") && strings.Contains(msg, "invalid control character") {
 			useful = true
 		}
@@ -179,7 +179,7 @@ func TestS523_ResolveErrorTextNeverCarriesAServerURLPassword(t *testing.T) {
 	if !useful {
 		var seen []string
 		for _, r := range errLevel {
-			seen = append(seen, r.attrs["error"])
+			seen = append(seen, r.attrs["err"])
 		}
 		t.Errorf("#523: no ERROR record names the parse failure any more, so the redaction destroyed the "+
 			"diagnostic instead of cleaning it. error attributes seen: %q", seen)
@@ -221,9 +221,9 @@ func TestS523_TransportErrorTextNeverCarriesAServerURLQueryToken(t *testing.T) {
 		RESTActionName:      "s523-transport-redaction",
 	})
 
-	recs := rec.withAttr("error")
+	recs := rec.withAttr("err")
 	if len(recs) == 0 {
-		t.Fatalf("SETUP/NON-VACUITY: the resolver emitted no record carrying an \"error\" attribute. records=%d",
+		t.Fatalf("SETUP/NON-VACUITY: the resolver emitted no record carrying an \"err\" attribute. records=%d",
 			len(rec.snapshot()))
 	}
 	var errLevel []s503Record
@@ -243,7 +243,7 @@ func TestS523_TransportErrorTextNeverCarriesAServerURLQueryToken(t *testing.T) {
 	// The diagnostic: the record must still say a dial failed.
 	useful := false
 	for _, r := range errLevel {
-		msg := r.attrs["error"]
+		msg := r.attrs["err"]
 		if strings.Contains(msg, "127.0.0.1") && (strings.Contains(msg, "refused") || strings.Contains(msg, "dial")) {
 			useful = true
 		}
@@ -251,7 +251,7 @@ func TestS523_TransportErrorTextNeverCarriesAServerURLQueryToken(t *testing.T) {
 	if !useful {
 		var seen []string
 		for _, r := range errLevel {
-			seen = append(seen, r.attrs["error"])
+			seen = append(seen, r.attrs["err"])
 		}
 		t.Errorf("#523: no ERROR record names the dial failure any more, so the redaction destroyed the "+
 			"diagnostic. error attributes seen: %q", seen)
@@ -341,16 +341,24 @@ func TestS523_AnOrdinaryFetchErrorStillRendersUsefully(t *testing.T) {
 	}
 }
 
-// assertFailureRecordAnchored1682 (#1682): the stage failure line no longer
-// carries the upstream's text, only status, reason and a digest; the no-leak
-// assertion above must still have looked at that record. snowplow's own fault
-// (the dial or parse error, ErrorURL-cleaned) keeps its "error" attribute.
+// assertFailureRecordAnchored1682 (#1682, #1688): the stage failure line carries
+// the error under the one key, err, never the upstream's text and never as a
+// top-level status/digest; the no-leak assertion above must still have looked at
+// that record. These arms drive snowplow's OWN fault (the dial or parse error,
+// ErrorURL-cleaned), so err is its scrubbed text; an upstream Status is the err
+// group (asserted by TestS1192 and the per-site tests).
 func assertFailureRecordAnchored1682(t *testing.T, c *s503Capture) {
 	t.Helper()
 	for _, r := range c.snapshot() {
-		if _, ok := r.attrs["msg_sha256"]; ok && r.attrs["status"] != "" && strings.Contains(r.all, "api call response failure") {
+		if !strings.Contains(r.all, "api call response failure") {
+			continue
+		}
+		if _, top := r.attrs["msg_sha256"]; top {
+			t.Errorf("#1688: msg_sha256 outside the err group: %s", r.all)
+		}
+		if r.attrs["err"] != "" {
 			return
 		}
 	}
-	t.Fatalf("NON-VACUITY (#1682): no failure record carries status and msg_sha256; records=%d", len(c.snapshot()))
+	t.Fatalf("NON-VACUITY (#1682): no failure record carries an err attribute; records=%d", len(c.snapshot()))
 }

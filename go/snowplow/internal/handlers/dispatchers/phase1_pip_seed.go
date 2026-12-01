@@ -1898,7 +1898,7 @@ func seedRAFullListForWidget(ctx context.Context, w *unstructured.Unstructured, 
 			slog.String("subsystem", "cache"),
 			slog.String("widget", ns+"/"+name),
 			slog.String("apiref", apiRef.Namespace+"/"+apiRef.Name),
-			slog.Any("err", rerr),
+			redact.UpstreamErr(rerr),
 			slog.String("effect", "RAFullList prewarm skipped for this (widget,cohort); first /call cold-resolves + pins lazily"),
 		)
 	}
@@ -1989,7 +1989,7 @@ func declineSeedPutOnError(ctx context.Context, class, target, key string, verdi
 			slog.String("reason", string(verdict.Reason())),
 			slog.Int64("stage_errors", stageErrSink.Count()),
 			slog.String("stage_err_stage", stage),
-			slog.String("stage_err_sample", redact.ErrorText(sampleErr)),
+			sampleErr.LogAttr(), // the err group for a Status, a string for own text; never an upstream message (#1688)
 			slog.String("effect", "seed re-resolve observed a swallowed stage error; declining the Put "+
 				"(keeps any prior good entry; TTL is the outer net) — GTTL-1 backstop, uniform with the refresher"),
 		)

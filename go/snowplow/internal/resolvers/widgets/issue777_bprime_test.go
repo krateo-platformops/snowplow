@@ -311,6 +311,9 @@ var b777Consumers = map[string]string{
 	// failure line's level (the cell's failure-log round); it puts nothing in
 	// the body.
 	"api.FailureLevelOf": "none: classifies an error for its log level only; extras-free, writes no body",
+	// #1688 — the failure lines log an error through the redaction helper
+	// (status, reason, digest, service accounts); it writes no body.
+	"redact.UpstreamErr": "none: renders an error as a log attribute only; extras-free, writes no body",
 	// #1687 — hands the CR's widgetDataTemplate / resourcesRefsTemplate text to
 	// the cell's narrow scope for the list-narrowing shadow; it reads no extra
 	// and puts nothing in the body.

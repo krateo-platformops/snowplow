@@ -72,7 +72,7 @@ func Get(ctx context.Context, ref templatesv1.ObjectReference) (res Result) {
 	if st := checkReference(ref); st != nil {
 		xcontext.Logger(ctx).Log(ctx, resolveapi.FailureLogLevel(ctx, slog.LevelError, getTarget("objects.reference", ref), strconv.Itoa(st.Code)),
 			"reference is not an apiserver path",
-			slog.Int("status", st.Code), redact.UpstreamText(st.Message)) // #1682
+			redact.UpstreamStatus(st.Code, string(st.Reason), st.Message)) // #1682, #1688
 		res.Err = st
 		return res
 	}
@@ -330,7 +330,7 @@ func getFromAPIServer(ctx context.Context, ref templatesv1.ObjectReference) (res
 	gv, err := schema.ParseGroupVersion(ref.APIVersion)
 	if err != nil {
 		log.Log(ctx, resolveapi.FailureLevelOf(ctx, slog.LevelError, getTarget("objects.groupVersion", ref), err),
-			"unable to parse group version", slog.Any("reference", ref), slog.Any("err", err))
+			"unable to parse group version", slog.Any("reference", ref), redact.UpstreamErr(err))
 		res.Err = response.New(http.StatusBadRequest, err)
 		return
 	}
@@ -338,7 +338,7 @@ func getFromAPIServer(ctx context.Context, ref templatesv1.ObjectReference) (res
 	ep, err := xcontext.UserConfig(ctx)
 	if err != nil {
 		log.Log(ctx, resolveapi.FailureLevelOf(ctx, slog.LevelError, getTarget("objects.userEndpoint", ref), err),
-			"unable to get user endpoint", slog.Any("err", err))
+			"unable to get user endpoint", redact.UpstreamErr(err))
 		res.Err = response.New(http.StatusUnauthorized, err)
 		return
 	}
@@ -355,7 +355,7 @@ func getFromAPIServer(ctx context.Context, ref templatesv1.ObjectReference) (res
 	rc, err := cache.ClientConfigFor(ctx, ep)
 	if err != nil {
 		log.Log(ctx, resolveapi.FailureLevelOf(ctx, slog.LevelError, getTarget("objects.clientConfig", ref), err),
-			"unable to create kubernetes client config", slog.Any("err", err))
+			"unable to create kubernetes client config", redact.UpstreamErr(err))
 		res.Err = response.New(http.StatusInternalServerError, err)
 		return
 	}
@@ -400,7 +400,7 @@ func getFromAPIServer(ctx context.Context, ref templatesv1.ObjectReference) (res
 	cli, err := dynamic.NewClient(credhttp.BindRequestBudget(ctx, rc))
 	if err != nil {
 		log.Log(ctx, resolveapi.FailureLevelOf(ctx, slog.LevelError, getTarget("objects.dynamicClient", ref), err),
-			"unable to create kubernetes dynamic client", slog.Any("err", err))
+			"unable to create kubernetes dynamic client", redact.UpstreamErr(err))
 		res.Err = response.New(http.StatusInternalServerError, err)
 		return
 	}
@@ -437,7 +437,7 @@ func getFromAPIServer(ctx context.Context, ref templatesv1.ObjectReference) (res
 			// #1684: this error is the apiserver's (or a conversion webhook's, or an
 			// aggregated API's) StatusError, whose text can name the requesting
 			// user unquoted: status, reason, digest, service accounts only.
-			slog.String("gvr", res.GVR.String()), redact.UpstreamErr("err", err))
+			slog.String("gvr", res.GVR.String()), redact.UpstreamErr(err))
 
 		res.Err = response.New(http.StatusInternalServerError, err)
 		if st, ok := credhttp.BudgetStatus(err); ok {
@@ -591,9 +591,9 @@ func recordGetDep(ctx context.Context, res *Result) {
 // webhook's) own text, which names the requesting user in shapes no pattern
 // lists. Only status, reason, digest and service accounts are logged; the
 // digest correlates the line to the objects.get line and to the caller's body.
-func ErrAttr(key string, st *response.Status) slog.Attr {
+func ErrAttr(st *response.Status) slog.Attr {
 	if st == nil {
-		return slog.String(key, "")
+		return slog.String(redact.ErrKey, "")
 	}
-	return redact.UpstreamStatus(key, st.Code, string(st.Reason), st.Message)
+	return redact.UpstreamStatus(st.Code, string(st.Reason), st.Message)
 }

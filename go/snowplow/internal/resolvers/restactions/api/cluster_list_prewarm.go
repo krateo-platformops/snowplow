@@ -32,6 +32,7 @@ import (
 	"github.com/krateo-platformops/plumbing/endpoints"
 	templates "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"golang.org/x/sync/errgroup"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -76,18 +77,18 @@ type ClusterListCellEntry struct {
 // parent-stage output the empty-dict jq probe cannot resolve. The new
 // algorithm covers BOTH cases:
 //
-//   1. Literal apiserver paths (cluster-scope OR namespace-scope with
-//      hardcoded ns): ParseAPIServerPathToDep extracts the GVR
-//      directly. No jq evaluation required. Covers the majority of
-//      harvested-RA stages (all-routes, blueprints-list,
-//      blueprints-panels, compositions-panels, compositions-get-ns-
-//      and-crd, sidebar-nav-menu-items in the 0.30.218 RA roster).
+//  1. Literal apiserver paths (cluster-scope OR namespace-scope with
+//     hardcoded ns): ParseAPIServerPathToDep extracts the GVR
+//     directly. No jq evaluation required. Covers the majority of
+//     harvested-RA stages (all-routes, blueprints-list,
+//     blueprints-panels, compositions-panels, compositions-get-ns-
+//     and-crd, sidebar-nav-menu-items in the 0.30.218 RA roster).
 //
-//   2. Iterator stages with parent-derived templates (Path like
-//      `${ ".../<group>/<ver>/<plural>" }` where the substitution comes
-//      from a prior stage): the empty-dict jq probe FAILS — these stay
-//      cold-fallback-served until the refresher's lazy populate fires
-//      at first customer touch.
+//  2. Iterator stages with parent-derived templates (Path like
+//     `${ ".../<group>/<ver>/<plural>" }` where the substitution comes
+//     from a prior stage): the empty-dict jq probe FAILS — these stay
+//     cold-fallback-served until the refresher's lazy populate fires
+//     at first customer touch.
 //
 // All registered cells share the cluster-scope LIST key
 // `contentKeyInputs(gvr, "", "")` — the apistage cache contract is
@@ -164,21 +165,21 @@ func EnumerateClusterListCells(
 // Rules (all conservative — false-negatives are acceptable, false-
 // positives are not):
 //
-//   1. A stage whose verb is not a plain GET is skipped (isPlainGet, the
-//      collapse's own verb gate, #1011). The cluster_list cell models a
-//      LIST response that stands in for the stage's calls; a write, a
-//      HEAD, an empty or lower-case verb must never seed it.
-//   2. Inter-RA `/call?...` paths are skipped — not apiserver paths.
-//   3. Paths with unresolved `${...}` JQ template fragments are skipped
-//      — we can't know the target GVR without running the iterator's
-//      first-element jq evaluation, and parent-derived iterators have
-//      no parent output at boot.
-//   4. ParseAPIServerPathToDep must succeed AND return name=="" (LIST
-//      form). A GET-by-name path (`/apis/.../<plural>/<name>`) targets
-//      one object and is NOT a cluster-LIST seed candidate.
-//   5. UserAccessFilter stages are accepted — the cluster-LIST seed
-//      under SA scope still loads the apistage cell; the per-user
-//      refilter applies at customer /call serve time, not at seed.
+//  1. A stage whose verb is not a plain GET is skipped (isPlainGet, the
+//     collapse's own verb gate, #1011). The cluster_list cell models a
+//     LIST response that stands in for the stage's calls; a write, a
+//     HEAD, an empty or lower-case verb must never seed it.
+//  2. Inter-RA `/call?...` paths are skipped — not apiserver paths.
+//  3. Paths with unresolved `${...}` JQ template fragments are skipped
+//     — we can't know the target GVR without running the iterator's
+//     first-element jq evaluation, and parent-derived iterators have
+//     no parent output at boot.
+//  4. ParseAPIServerPathToDep must succeed AND return name=="" (LIST
+//     form). A GET-by-name path (`/apis/.../<plural>/<name>`) targets
+//     one object and is NOT a cluster-LIST seed candidate.
+//  5. UserAccessFilter stages are accepted — the cluster-LIST seed
+//     under SA scope still loads the apistage cell; the per-user
+//     refilter applies at customer /call serve time, not at seed.
 //
 // The returned GVR is what populateClusterListCellSync will dispatch
 // against — always cluster-scope (buildClusterListCall strips any
@@ -356,7 +357,7 @@ func PrewarmClusterListCells(
 			slog.String("subsystem", "cache"),
 			slog.Int("populated", popOK),
 			slog.Int("attempted", len(roster.Cells)),
-			slog.Any("err", err),
+			redact.UpstreamErr(err),
 			slog.String("effect", "MarkPhase1Done fires regardless; remaining cells lazy-warm via cold-fallback async populate"),
 		)
 	}

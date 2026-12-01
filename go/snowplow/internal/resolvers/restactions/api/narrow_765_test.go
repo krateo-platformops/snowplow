@@ -162,7 +162,8 @@ func TestNarrow765_R6_EveryStageErrorSiteTaintsTheNarrowing(t *testing.T) {
 	// isBumpSel: the selector names a Bump method on the sink, or on an
 	// interface the sink satisfies.
 	isBumpSel := func(sel *ast.SelectorExpr) bool {
-		if sel.Sel.Name != "Bump" {
+		// Bump (own text), BumpErr and BumpStatus (#1688) are the sink's writes.
+		if sel.Sel.Name != "Bump" && sel.Sel.Name != "BumpErr" && sel.Sel.Name != "BumpStatus" {
 			return false
 		}
 		fn, ok := pkg.TypesInfo.Uses[sel.Sel].(*types.Func)

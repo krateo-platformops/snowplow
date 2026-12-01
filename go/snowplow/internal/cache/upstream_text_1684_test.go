@@ -152,7 +152,7 @@ func TestSetWatchErrorHandlerError_1684_IsClientGoOwnConstant(t *testing.T) {
 	defer slog.SetDefault(prev)
 	(&ResourceWatcher{}).setWatchErrorHandlerLocked(context.Background(), obsGVR(), fakeGenericInformer1684{inf}, nil, false)
 	if out := buf.String(); !strings.Contains(out, "cache.watch.set_error_handler_failed") ||
-		!strings.Contains(out, `"error":"informer has already started"`) {
+		!strings.Contains(out, `"err":"informer has already started"`) {
 		t.Fatalf("the failure line must carry the constant text: %s", out)
 	}
 }

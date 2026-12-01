@@ -53,6 +53,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/workclass"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -578,7 +579,7 @@ func triggerCRDDiscovery(obj interface{}, kind crdLifecycleKind) {
 			slog.WarnContext(ctx, "cache.crd_discovery.discover_group_failed",
 				slog.String("subsystem", "cache"),
 				slog.String("group", group),
-				slog.Any("err", derr),
+				redact.UpstreamErr(derr),
 			)
 		}
 		// #322/#318-R2 — invalidate the SA cached discovery client AFTER

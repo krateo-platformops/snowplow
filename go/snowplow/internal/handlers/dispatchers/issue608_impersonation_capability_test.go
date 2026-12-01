@@ -516,8 +516,8 @@ func TestIssue608_FallbackDialIsRegated(t *testing.T) {
 		}
 		out, err := resolveOnceProd(ctx, in)
 		if sink := cache.StageErrorSinkFromContext(ctx); sink != nil && sink.Count() > 0 {
-			_, msg := sink.Sample()
-			stageErr.Store(msg)
+			_, smp := sink.Sample()
+			stageErr.Store(smp.Own)
 		}
 		return out, err
 	}))

@@ -62,6 +62,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/objects"
 	"github.com/krateo-platformops/snowplow/internal/rbac"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -298,7 +299,7 @@ func populateWidgetContentL1(
 			slog.String("gvr", gvr.String()),
 			slog.String("ns", in.GetNamespace()),
 			slog.String("name", in.GetName()),
-			slog.Any("err", err),
+			redact.UpstreamErr(err),
 		)
 		return
 	}

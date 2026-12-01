@@ -363,7 +363,7 @@ var cacheAllow443 = map[string]cacheClass443{
 	"SeedResolveMemo.Key": readOnly443, "SeedResolveMemo.LoadLayeredWithStates": readOnly443, "DepTracker.EdgeNarrowStates": readOnly443, "DepTracker.EdgeNarrowStatesCtx": readOnly443,
 	"SeedResolveMemoFromContext": readOnly443, "ServeWatcherFromContext": readOnly443,
 	"ServiceAccountDialFromContext": readOnly443, "SliceShapeHash": readOnly443,
-	"SliceabilityShapeKnownNegative": readOnly443, "StageErrorSink.Bump": readOnly443,
+	"SliceabilityShapeKnownNegative": readOnly443, "StageErrorSink.Bump": readOnly443, "StageErrorSink.BumpErr": readOnly443, "StageErrorSink.BumpStatus": readOnly443,
 	"StageErrorSinkFromContext": readOnly443, "WithApistageContentResolve": readOnly443,
 	// #681: the per-identity forbidden sibling of StageErrorSink — per-resolve
 	// counters on a ctx-carried sink (nil, a no-op, where none is installed).

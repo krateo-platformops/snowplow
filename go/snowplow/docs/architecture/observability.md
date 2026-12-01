@@ -1721,6 +1721,33 @@ The operator-notable events:
 | `dispatcher.call.complete` | Info | `dispatchers/per_call_log.go` | per-dispatch structured timing (the per-call diagnostic) |
 | `cache.secrets.informer.assertion_violation` | Error | `internal/cache/secrets_informer.go` | secrets-informer invariant breach |
 
+### The one shape of an error on a log line: the `err` key (#1684, #1686, #1688)
+
+Every snowplow failure line that carries an error uses the key `err`: a group `{status, reason, msg_sha256, service_accounts}` for an apiserver `Status`, a scrubbed string otherwise. The key is fixed: `redact.UpstreamErr(err)` (an error) and `redact.UpstreamStatus(code, reason, msg)` (a Status held as a code, reason and message) take no key parameter and always write `err`. A line that has two errors is two lines (the #574 impersonation probe logs one line per failed probe). A free-text apiserver message can name the requesting user in a shape no pattern lists, so its text is never logged: it is logged as a digest, with the service accounts it names extracted by positive match.
+
+When the error is, or wraps with `%w` (also through `errors.Join`), a `Status`, `err` is a group:
+
+| field | meaning |
+|---|---|
+| `err.status` | the HTTP status of the Status |
+| `err.reason` | the Status reason (`Forbidden`, `NotFound`, ...; empty when the source has none) |
+| `err.msg_sha256` | first 12 hex of the plain SHA-256 of the message: hash the body the caller received to find the line |
+| `err.service_accounts` | comma-separated `system:serviceaccount:<ns>:<name>` tokens the message names, absent when none (#1199: the service account stays on the line) |
+
+```json
+{"time":"2026-12-01T09:14:07.512+01:00","level":"WARN","msg":"debug.authz.unavailable","reason":"review_unavailable","path":"/debug/vars","err":{"status":403,"reason":"Forbidden","msg_sha256":"3f7a91c04b2e","service_accounts":"system:serviceaccount:krateo-system:snowplow"}}
+```
+
+Any other error (a dial, parse or context error, snowplow's own) is a string under the same key, scrubbed by `redact.Err`: `"err":"context deadline exceeded"`. So `err` is an object for an upstream Status and a string otherwise; an alert rule on `err.status` or `err.reason` matches only the former, and one on the failure itself reads the line's message.
+
+Lines that hold a Status rather than an error use the same group (the `unable to call endpoint` line of `/call`, `api call response failure`, the informer-absence answer, `reference is not an apiserver path`). `msg_sha256` and `service_accounts` appear only inside `err`; a top-level `msg_sha256` is a regression.
+
+On `api call response failure`, snowplow's own faults (a 504 page-budget Timeout, a 502 DestinationRefused, a dial or parse error) carry `err` as a STRING, not a group: the group is for an upstream Status only, so an alert on those faults must match the string (and an alert on `err.status` does not see them).
+
+Lines whose error key changed to `err` in #1688 (an old query on `error`, `cause`, `eval_err`, `groups_err` or `serviceaccounts_err` must read `err`): from `cause`: `discovery is DEGRADED: serving the healthy API groups only`, `prewarm.keepwarm.sweep.stopped`, `prewarm.seed.abort`; from `eval_err`: `cluster_list.gate_deny.rbac_deny`; from `groups_err` and `serviceaccounts_err`: the #574 impersonation probe line, now one line per failed probe; from `error`: `api call response failure` (both own-fault dispatches), `apistage content fill not admitted`, `apistage-content response handler failed`, `response handler failed`, `discovery response handler failed`, `in-process resolve failed` (with its cache-off variants), `in-process resolve response handler failed (cache-off path)`, `stage filter failed; stage response not merged`, `unable to resolve api endpoint reference`, `unable to sorted api by deps`, `userAccessFilter (caller-supplied): unable to resolve the caller's endpoint`, `falling back to per-call client`, `cache.watch.set_error_handler_failed`, `cache.deps.add_event_handler_failed`, `cache.discover_metadata_only.client_construct_failed`, `cache.discover_metadata_only.list_failed`, `cache.rbac.snapshot.unstructured_convert_failed`, `cache.store.delivery_record_not_installed`, `cache.store.verification_list_failed`, `cache.store_item.unrenderable`, `cache.streaming_list.item_decode_failed`, `cache.streaming_list.item_strip_failed`, `cache.streaming_list.rest_client_failed`, `cache.strip.bytes_conversion_failed`, `cache.strip.set_transform_failed`, `cache.strip.typed_conversion_failed`. The "stage error during refresh; declining to overwrite good entry" lines (refresher, phase-1 seed) used to carry the first recorded stage error as the string `stage_err_sample`; they now carry `err` in the same shape as every other line: the group `{status, reason, msg_sha256, service_accounts}` (a JSON object) when the recorded stage error was an upstream Status, a string when it was snowplow's own fault. The stage-error sink stores a structured sample (`redact.UpstreamSample`: a kind plus the status, reason, digest and service accounts, or the scrubbed own text), never a message, and the decline line logs it with `LogAttr()`. `Bump` takes only snowplow's own fixed text, `BumpStatus` and `BumpErr` record no message, and the log guard fails the build on a `Bump` argument that is, or derives from, an error or a Status message.
+
+Enforcement: `TestS453_NoLoggedValueIsUpstreamStatusText` fails the build when any error value, `.Error()` of one, apiserver Status carrier or its `.Message` reaches a log attribute, key/value pair, `slog.Value`, message or print sink outside a `redact.*` call (it checks the type of the value, so no call shape hides one). `TestUpstreamStatusIsTheOnlyShape1688` fails the build on a top-level `msg_sha256` or `service_accounts`, and on a redact string form of an error (`redact.Err`, `ErrorText`, `ErrorURL`) under any key other than `err` (no exceptions).
+
 ### Failure lines: logged again only when they change (#711, #1476, #1569)
 
 A resident cell is re-resolved on every refresh, keepwarm pass and prewarm pass, and a stage

@@ -118,8 +118,8 @@ func TestIssue760_SAEndpointAcquireFailureIsAStageError(t *testing.T) {
 			if sink.Count() == 0 {
 				t.Fatalf("#760 RED: SA-endpoint acquire failure served an empty with no stage error — every L1 Put gate would store it")
 			}
-			if st, msg := sink.Sample(); st != "items" || strings.Contains(msg, "injected") {
-				t.Errorf("sink sample = (%q, %q): want stage items and a fixed class, never the acquire error's text", st, msg)
+			if st, smp := sink.Sample(); st != "items" || strings.Contains(smp.Own, "injected") {
+				t.Errorf("sink sample = (%q, %+v): want stage items and a fixed class, never the acquire error's text", st, smp)
 			}
 			if _, ok := dict["after"]; !ok {
 				t.Errorf("the downstream stage did not run")
@@ -166,7 +166,7 @@ func TestIssue760_LegitimateEmptyAndAllDenied_StayCacheable(t *testing.T) {
 			}
 			if sink.Count() != 0 {
 				st, msg := sink.Sample()
-				t.Fatalf("a legitimate empty answer was marked a stage error (%s: %s) — it would never be cached", st, msg)
+				t.Fatalf("a legitimate empty answer was marked a stage error (%s: %+v) — it would never be cached", st, msg)
 			}
 		})
 	}
@@ -209,7 +209,7 @@ func TestIssue760_ComposesWithTheNullElementSkip(t *testing.T) {
 		}
 		if sink.Count() != 0 {
 			st, msg := sink.Sample()
-			t.Fatalf("a [null]-only resource set was marked a stage error (%s: %s) — #767 makes it a quiet deny", st, msg)
+			t.Fatalf("a [null]-only resource set was marked a stage error (%s: %+v) — #767 makes it a quiet deny", st, msg)
 		}
 	})
 	t.Run("sa_unavailable_still_a_stage_error", func(t *testing.T) {

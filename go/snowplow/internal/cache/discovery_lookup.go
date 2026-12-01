@@ -42,6 +42,7 @@ import (
 	"log/slog"
 
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/slowcall"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -415,7 +416,7 @@ func discoverGroupResources(ctx context.Context, rc *rest.Config, group string, 
 		slog.WarnContext(ctx, "cache.discovery.client_build_failed",
 			slog.String("subsystem", "cache"),
 			slog.String("group", group),
-			slog.Any("err", err),
+			redact.UpstreamErr(err),
 		)
 		return 0, err
 	}
@@ -441,7 +442,7 @@ func discoverGroupResources(ctx context.Context, rc *rest.Config, group string, 
 		slog.WarnContext(ctx, "cache.discovery.server_groups_failed",
 			slog.String("subsystem", "cache"),
 			slog.String("group", group),
-			slog.Any("err", err),
+			redact.UpstreamErr(err),
 		)
 		return 0, err
 	}
@@ -458,7 +459,7 @@ func discoverGroupResources(ctx context.Context, rc *rest.Config, group string, 
 			slog.WarnContext(ctx, "cache.discovery.server_resources_failed",
 				slog.String("subsystem", "cache"),
 				slog.String("group_version", gv.String()),
-				slog.Any("err", lerr),
+				redact.UpstreamErr(lerr),
 			)
 			continue
 		}

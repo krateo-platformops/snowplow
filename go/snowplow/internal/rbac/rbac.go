@@ -49,7 +49,7 @@ func UserCan(ctx context.Context, opts UserCanOptions) (ok bool) {
 	if !cache.Disabled() {
 		ui, err := xcontext.UserInfo(ctx)
 		if err != nil {
-			log.ErrorContext(ctx, "rbac.UserCan: unable to extract UserInfo", slog.Any("err", err))
+			log.ErrorContext(ctx, "rbac.UserCan: unable to extract UserInfo", redact.UpstreamErr(err))
 			return false
 		}
 		// Ship 0.30.242 H.c-layered Phase 2 step 2a — EvaluateRBAC returns
@@ -57,7 +57,7 @@ func UserCan(ctx context.Context, opts UserCanOptions) (ok bool) {
 		// matchedBindingUID is ignored.
 		allowed, _, evalErr := EvaluateRBAC(ctx, ObjectCheck(ui.Username, ui.Groups, opts.Verb, opts.target()))
 		if evalErr != nil {
-			log.ErrorContext(ctx, "rbac.UserCan: EvaluateRBAC failed", slog.Any("err", evalErr))
+			log.ErrorContext(ctx, "rbac.UserCan: EvaluateRBAC failed", redact.UpstreamErr(evalErr))
 			return false
 		}
 		return allowed
@@ -108,13 +108,13 @@ func selfSubjectAccessReview(ctx context.Context, check EvaluateOptions) (ok boo
 
 	ep, err := xcontext.UserConfig(ctx)
 	if err != nil {
-		log.ErrorContext(ctx, "unable to get user endpoint", slog.Any("err", err))
+		log.ErrorContext(ctx, "unable to get user endpoint", redact.UpstreamErr(err))
 		return false, fmt.Errorf("%w: no user endpoint: %w", ErrReviewUnavailable, err)
 	}
 
 	clientset, err := sarClientsetForEndpoint(ctx, ep)
 	if err != nil {
-		log.ErrorContext(ctx, "unable to create kubernetes clientset for SAR", slog.Any("err", err))
+		log.ErrorContext(ctx, "unable to create kubernetes clientset for SAR", redact.UpstreamErr(err))
 		return false, fmt.Errorf("%w: no clientset: %w", ErrReviewUnavailable, err)
 	}
 
@@ -138,7 +138,7 @@ func selfSubjectAccessReview(ctx context.Context, check EvaluateOptions) (ok boo
 		Create(ctx, &selfCheck, metav1.CreateOptions{}) // #1115: the request's page budget
 	if err != nil {
 		log.ErrorContext(ctx, "unable to perform SelfSubjectAccessReviews",
-			slog.Any("selfCheck", selfCheck), redact.UpstreamErr("err", err)) // #1684
+			slog.Any("selfCheck", selfCheck), redact.UpstreamErr(err)) // #1684
 		return false, fmt.Errorf("%w: %w", ErrReviewUnavailable, err)
 	}
 

@@ -33,7 +33,7 @@ func n1319Run(stages ...string) *resolveRun {
 // the Status value under errorKey, its reason read from the code.
 func n1319Plain404(r *resolveRun, mu *sync.Mutex, errs []error, id string, i int) {
 	r.recordItemError(mu, errs, id, i, id+"Err",
-		map[string]any{"kind": "Status", "status": "Failure", "reason": "NotFound", "code": 404}, "not found", nil)
+		map[string]any{"kind": "Status", "status": "Failure", "reason": "NotFound", "code": 404}, ownSample("not found"), nil)
 }
 
 func TestIssue1319_N1_DefiniteNotFoundReadsItsOwnCode(t *testing.T) {

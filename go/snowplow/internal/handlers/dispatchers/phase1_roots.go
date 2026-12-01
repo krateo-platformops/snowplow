@@ -50,6 +50,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"log/slog"
 
 	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
@@ -140,7 +141,7 @@ func listNavigationRootsFromConfigMap(ctx context.Context, dynCli k8sdynamic.Int
 		log.WarnContext(ctx, "phase1.roots.configmap_read_failed",
 			slog.String("subsystem", "cache"),
 			slog.String("configmap", cfgNamespace+"/"+cmName),
-			slog.Any("err", err),
+			redact.UpstreamErr(err),
 			slog.String("effect", "no navigation roots; lazy register-on-navigation still covers GVRs on first request"),
 		)
 		return nil, err
@@ -245,7 +246,7 @@ func listNavigationRootsFromConfigMap(ctx context.Context, dynCli k8sdynamic.Int
 				slog.String("subsystem", "cache"),
 				slog.String("root", ref.Resource+"/"+ref.Name),
 				slog.String("namespace", ref.Namespace),
-				objects.ErrAttr("err", got.Err),
+				objects.ErrAttr(got.Err),
 				slog.String("effect", "this navigation root not walked; other roots + lazy register-on-navigation still cover GVRs"),
 			)
 			continue

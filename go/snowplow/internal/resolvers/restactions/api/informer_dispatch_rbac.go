@@ -68,6 +68,7 @@ import (
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/snowplow/internal/rbac"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -151,7 +152,7 @@ func filterListByRBAC(
 			"informer_dispatch.rbac_filter.no_identity",
 			slog.String("subsystem", "cache"),
 			slog.String("gvr", gvr.String()),
-			slog.Any("err", err),
+			redact.UpstreamErr(err),
 			slog.String("action", "fallthrough_to_apiserver"),
 		)
 		return nil, errGateFallthrough
@@ -232,7 +233,7 @@ func filterListByRBAC(
 					slog.String("subsystem", "cache"),
 					slog.String("gvr", gvr.String()),
 					slog.String("namespace", ns),
-					slog.Any("err", err),
+					redact.UpstreamErr(err),
 					slog.String("action", "drop_item"),
 				)
 				dropped++
@@ -288,7 +289,7 @@ func listScopeAllowed(ctx context.Context, scope rbac.EvaluateOptions) (allowed,
 			slog.String("subsystem", "cache"),
 			slog.String("gvr", scope.Group+"/"+scope.Resource),
 			slog.String("namespace", scope.Namespace),
-			slog.Any("err", err),
+			redact.UpstreamErr(err),
 			slog.String("action", "fallthrough_to_apiserver"),
 		)
 		return false, false
@@ -379,7 +380,7 @@ func authorizeGetByRBAC(
 			slog.String("gvr", gvr.String()),
 			slog.String("namespace", namespace),
 			slog.String("name", name),
-			slog.Any("err", err),
+			redact.UpstreamErr(err),
 			slog.String("action", "fallthrough_to_apiserver"),
 		)
 		return false
@@ -405,7 +406,7 @@ func authorizeGetByRBAC(
 			slog.String("gvr", gvr.String()),
 			slog.String("namespace", namespace),
 			slog.String("name", name),
-			slog.Any("err", err),
+			redact.UpstreamErr(err),
 			slog.String("action", "fallthrough_to_apiserver"),
 		)
 		return false

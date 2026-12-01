@@ -66,7 +66,7 @@ func TestCall1682_FailureLogCarriesNoUpstreamText(t *testing.T) {
 				}
 			}
 			sum := sha256.Sum256([]byte(c.msg))
-			if want := hex.EncodeToString(sum[:])[:12]; !strings.Contains(out, `"msg_sha256":"`+want+`"`) {
+			if want := hex.EncodeToString(sum[:])[:12]; !strings.Contains(out, `"err":{"status":403,"reason":"Forbidden","msg_sha256":"`+want+`"`) {
 				t.Errorf("the digest attr is missing or wrong, want msg_sha256=%s:\n%s", want, out)
 			}
 			if strings.Contains(c.msg, "system:serviceaccount:") && !strings.Contains(out, `"service_accounts":"system:serviceaccount:krateo-system:snowplow"`) {
@@ -75,10 +75,9 @@ func TestCall1682_FailureLogCarriesNoUpstreamText(t *testing.T) {
 			if !strings.Contains(c.msg, "system:serviceaccount:") && strings.Contains(out, "service_accounts") {
 				t.Errorf("service_accounts on a message naming none:\n%s", out)
 			}
-			for _, want := range []string{`"status":403`, `"reason":"Forbidden"`} {
-				if !strings.Contains(out, want) {
-					t.Errorf("the failure line lacks %s:\n%s", want, out)
-				}
+			// #1688: one shape, the err group; never top-level
+			if strings.Contains(out, `"msg_sha256":"`) && !strings.Contains(out, `"err":{`) {
+				t.Errorf("status/msg_sha256 outside the err group:\n%s", out)
 			}
 		})
 	}

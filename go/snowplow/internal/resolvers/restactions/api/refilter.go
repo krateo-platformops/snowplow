@@ -42,6 +42,7 @@ import (
 	templates "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/rbac"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/slowcall"
 	jqsupport "github.com/krateo-platformops/snowplow/internal/support/jq"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -237,7 +238,7 @@ func applyUserAccessFilter(ctx context.Context, dict map[string]any, apiCall *te
 		log.Log(ctx, FailureLevelOf(ctx, slog.LevelError, "uaf.userInfo\x00"+apiCall.Name, err),
 			"userAccessFilter: cannot extract UserInfo; dropping all items (fail-closed)",
 			slog.String("api", apiCall.Name),
-			slog.Any("err", err),
+			redact.UpstreamErr(err),
 		)
 		// Replace with empty result set. Conservative-deny per
 		// security model.
@@ -528,7 +529,7 @@ func evalSingleMemo(ctx context.Context, log *slog.Logger, username string, grou
 		log.Log(ctx, FailureLevelOf(ctx, slog.LevelWarn, "uaf.namespaceFrom\x00"+nsExpr, err),
 			"userAccessFilter: NamespaceFrom JQ eval failed; treating item as denied",
 			slog.String("expr", nsExpr),
-			slog.Any("err", err),
+			redact.UpstreamErr(err),
 		)
 		return false
 	}
@@ -564,7 +565,7 @@ func evalSingleMemo(ctx context.Context, log *slog.Logger, username string, grou
 			log.Log(ctx, FailureLevelOf(ctx, slog.LevelWarn, "uaf.nameFrom\x00"+nameExpr, err),
 				"userAccessFilter: NameFrom JQ eval failed; treating item as denied",
 				slog.String("expr", nameExpr),
-				slog.Any("err", err),
+				redact.UpstreamErr(err),
 			)
 			return false
 		}
@@ -614,7 +615,7 @@ func evalSingleMemo(ctx context.Context, log *slog.Logger, username string, grou
 				slog.String("resource", resource),
 				slog.String("namespace", namespace),
 				slog.String("name", name),
-				slog.Any("err", err),
+				redact.UpstreamErr(err),
 			)
 			// #1362: a cache=off SelfSubjectAccessReview that could not be
 			// asked or answered is recorded as a deny FOR THIS INVOCATION.
@@ -828,7 +829,7 @@ func uafResourceSet(ctx context.Context, log *slog.Logger, uaf *templates.UserAc
 		log.Log(ctx, FailureLevelOf(ctx, slog.LevelWarn, "uaf.resourcesFrom\x00"+uaf.ResourcesFrom, err),
 			"userAccessFilter: ResourcesFrom JQ eval failed; fail-closed",
 			slog.String("expr", uaf.ResourcesFrom),
-			slog.Any("err", err),
+			redact.UpstreamErr(err),
 		)
 		return nil, false, 0
 	}
@@ -1029,7 +1030,7 @@ func applyUserAccessFilterOnPig(ctx context.Context, pig map[string]any, dict ma
 		log.Log(ctx, FailureLevelOf(ctx, slog.LevelError, "uaf.userInfo\x00"+stageName, err),
 			"userAccessFilter: cannot extract UserInfo; dropping all items (fail-closed)",
 			slog.String("api", stageName),
-			slog.Any("err", err),
+			redact.UpstreamErr(err),
 		)
 		_ = setRefilteredEmpty(pig, stageName)
 		res.UserInfoMissing = true

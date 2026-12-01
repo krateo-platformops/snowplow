@@ -23,6 +23,7 @@ import (
 
 	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 )
 
 // reseedRequest is one reseed unit: a resident target (widget OR restaction)
@@ -111,7 +112,7 @@ func reseedTargets(ctx context.Context, deps rePrewarmDeps, reqs []reseedRequest
 				slog.String("mode", seedModeRBACShift.String()),
 				slog.String("class", reseedClass(reqs[i])),
 				slog.String("target", reseedTargetLabel(reqs[i])),
-				slog.String("err", err.Error()),
+				redact.UpstreamErr(err),
 			)
 		}
 	}

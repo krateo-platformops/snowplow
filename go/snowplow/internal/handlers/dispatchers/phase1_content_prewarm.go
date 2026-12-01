@@ -65,6 +65,7 @@ import (
 	"github.com/krateo-platformops/snowplow/apis"
 	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -290,7 +291,7 @@ func runContentPrewarmPass(ctx context.Context, h *contentPrewarmHarvester,
 		log.WarnContext(ctx, "content.prewarm.skipped",
 			slog.String("subsystem", "cache"),
 			slog.String("reason", "the RBAC snapshot did not complete before the pass's deadline"),
-			slog.Any("err", err),
+			redact.UpstreamErr(err),
 		)
 		return
 	}
@@ -341,7 +342,7 @@ func runContentPrewarmPass(ctx context.Context, h *contentPrewarmHarvester,
 			log.WarnContext(ctx, "content.prewarm.resolve_failed",
 				slog.String("subsystem", "cache"),
 				slog.String("restaction", ref.Namespace+"/"+ref.Name),
-				slog.Any("err", err),
+				redact.UpstreamErr(err),
 				slog.String("effect", "content entry stays cold — lazy-warmed on first request"),
 			)
 			continue
