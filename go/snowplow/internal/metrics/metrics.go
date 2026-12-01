@@ -71,6 +71,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/rbac"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/crds/schema"
 	restactionsapi "github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
+	"github.com/krateo-platformops/snowplow/internal/viewercontext"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -748,6 +749,18 @@ func registerInstruments(m metric.Meter, build string) error {
 	if err != nil {
 		return err
 	}
+	dirtyMarkEventsByGVR, err := m.Int64ObservableCounter(
+		"snowplow_deps_dirty_mark_events_by_gvr_total",
+		metric.WithDescription("Events that dirty-marked >=1 entry, by the GVR of the changed object (#1659). gvr is GroupVersionResource.String(), no identity; bounded by the watched-GVR set, and an unwatched or unknown GVR is the single bucket gvr=__other__. Their sum equals snowplow_deps_dirty_mark_events_total."))
+	if err != nil {
+		return err
+	}
+	dirtyMarkMarksByGVR, err := m.Int64ObservableCounter(
+		"snowplow_deps_dirty_mark_marks_by_gvr_total",
+		metric.WithDescription("Dirty-marks emitted, by the GVR of the changed object (#1659). marks / events for one gvr is its fan-out. Their sum equals snowplow_deps{stat=dirty_mark_total}."))
+	if err != nil {
+		return err
+	}
 	dirtyMarkSubmits, err := m.Int64ObservableCounter(
 		"snowplow_deps_dirty_mark_submits_total",
 		metric.WithDescription("Dep-event submissions by source (watch/store_swap/reconcile), counted PRE-dedup — which mechanism drives the queue. store_swap = a store swap's per-key deliveries (#870)."))
@@ -813,6 +826,17 @@ func registerInstruments(m metric.Meter, build string) error {
 	malformedDialSkipped, err := m.Int64ObservableCounter(
 		"snowplow_malformed_dial_skipped_total",
 		metric.WithDescription("Malformed single-object apiserver dials SKIPPED by the #288/#293/#302 guard, by bounded reason {empty_interp, unrendered_template, jq_path_error, jq_payload_error, jq_header_error, path_not_as_served, path_value_refused}. Non-zero is a DETECTOR: an upstream render defect was caught (collapsed interpolation / unrendered ${ template / jq error in path|payload|header / a value that cannot be one path segment or query value / an own-cluster path the apiserver would read as another path, #1137) — fix the RESTAction or the key-minting. #311."))
+	if err != nil {
+		return err
+	}
+
+	// Viewer-context drop detector, per fixed viewer-context key. Same shape as
+	// malformedDialSkipped: one counter + a `viewer_key` attribute drawn from the fixed
+	// vocabulary-derived enum (viewercontext.DroppedKeyEnum), never request data
+	// and never the dropped value.
+	viewerContextDropped, err := m.Int64ObservableCounter(
+		"snowplow_viewer_context_dropped_total",
+		metric.WithDescription("Viewer-context values (today only tz) dropped at the request edge because they failed their key's validator, by viewer-context key (attribute viewer_key) {tz}. The request is served as if the value had not been sent. Expected 0, or a slow trickle from odd clients; a jump means the frontend or portal sends names snowplow refuses. Counts only, never the value."))
 	if err != nil {
 		return err
 	}
@@ -1113,6 +1137,10 @@ func registerInstruments(m metric.Meter, build string) error {
 			o.ObserveInt64(dirtyMarkByEntryClass, int64(n),
 				metric.WithAttributes(attribute.String("class", class)))
 		}
+		for _, r := range cache.DirtyMarkGVRSnapshot() {
+			o.ObserveInt64(dirtyMarkEventsByGVR, int64(r.Events), metric.WithAttributes(attribute.String("gvr", r.GVR)))
+			o.ObserveInt64(dirtyMarkMarksByGVR, int64(r.Marks), metric.WithAttributes(attribute.String("gvr", r.GVR)))
+		}
 		for source, n := range cache.DirtyMarkSubmitSourceSnapshot() {
 			o.ObserveInt64(dirtyMarkSubmits, int64(n),
 				metric.WithAttributes(attribute.String("source", source)))
@@ -1150,6 +1178,12 @@ func registerInstruments(m metric.Meter, build string) error {
 		for reason, n := range restactionsapi.MalformedDialSkippedByReasonSnapshot() {
 			o.ObserveInt64(malformedDialSkipped, int64(n),
 				metric.WithAttributes(attribute.String("reason", reason)))
+		}
+
+		// --- viewer-context drop detector, per fixed key ---
+		for key, n := range viewercontext.DroppedByKeySnapshot() {
+			o.ObserveInt64(viewerContextDropped, int64(n),
+				metric.WithAttributes(attribute.String("viewer_key", key)))
 		}
 
 		// --- #375: dep-generation guard detector (expected 0) ---
@@ -1229,6 +1263,7 @@ func registerInstruments(m metric.Meter, build string) error {
 		unparseableCADelegations,
 		// --- #311/#293 ---
 		malformedDialSkipped,
+		viewerContextDropped,
 		// --- #375 ---
 		unguardedPutTotal,
 		// --- #408 ---
@@ -1238,7 +1273,7 @@ func registerInstruments(m metric.Meter, build string) error {
 		// --- #918 ---
 		storeDivergencePendingByGVR,
 		// --- #239: dirty-mark attribution ---
-		dirtyMarkAttributed, dirtyMarkEvents, dirtyMarkSubmits, dirtyMarkUnattributed,
+		dirtyMarkAttributed, dirtyMarkEvents, dirtyMarkSubmits, dirtyMarkEventsByGVR, dirtyMarkMarksByGVR, dirtyMarkUnattributed,
 		// --- #479 1b / #603 PR-0 ---
 		dirtyMarkByEntryClass,
 	}, derivedObservables...)...)
@@ -1318,6 +1353,9 @@ func registerInstruments(m metric.Meter, build string) error {
 		return err
 	}
 	if err := registerRefreshCycleInstruments(m); err != nil { // #1070
+		return err
+	}
+	if err := registerInformerAbsenceInstrument(m); err != nil { // #1668
 		return err
 	}
 	if err := registerNestedLoopbackGuardInstruments(m); err != nil { // #1274
@@ -1422,7 +1460,7 @@ func registerListNarrowInstruments(m metric.Meter) error {
 		return err
 	}
 	verdicts, err := m.Int64ObservableCounter("snowplow_deps_interest_verdict_total",
-		metric.WithDescription("SHADOW (#603/#765) record-side outcome per list edge of a RESTAction resolve: outcome=narrowed (reason=ok) or outcome=all by reason (stage_error, not_informer_served, reads_whole_item, registry_full, sticky_all, list_level_read, query_unapplied, parse, jq_unprovable). Says which templates block narrowing."))
+		metric.WithDescription("SHADOW (#603/#765) record-side outcome per list edge of a RESTAction resolve: outcome=narrowed (reason=ok) or outcome=all by reason (stage_error, untracked_stage, not_informer_served, reads_whole_item, registry_full, sticky_all, list_level_read, query_unapplied, parse, jq_unprovable). Says which templates block narrowing."))
 	if err != nil {
 		return err
 	}

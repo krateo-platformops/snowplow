@@ -24,6 +24,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/rbac"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets"
 	"github.com/krateo-platformops/snowplow/internal/slowcall"
+	"github.com/krateo-platformops/snowplow/internal/viewercontext"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 )
@@ -489,7 +490,7 @@ func filterDeclaredKeyExtras(cr map[string]any, requestExtras map[string]any) ma
 //
 //	An identity key can only reach the resolve dict AT ALL if the widget
 //	DECLARES it — widgets.Resolve strips every undeclared identity key from
-//	opts.Extras before mergeExtras (sanitizeUndeclaredIdentityExtras,
+//	opts.Extras before mergeExtras (sanitizeUndeclaredViewerContextExtras,
 //	internal/resolvers/widgets/resolve.go). And a DECLARED one cannot pollute a
 //	shared cell either: declared in spec.identityContext means DeclaredIdentity
 //	overwrites it with the JWT's own value server-side, so it is not
@@ -518,18 +519,27 @@ func filterDeclaredKeyExtras(cr map[string]any, requestExtras map[string]any) ma
 // NON-identity request key (the F6-6 `foo` case) — that is the only shared-cell
 // pollution this guard exists to stop, and the only one still reachable.
 //
-// identityDimensionKeys is the closed set the frontend can put on the wire as
-// identity (audit §1: buildExtrasParam sends username + displayName when not
-// injecting) plus groups (the other A2 identityContext enum value). Not a
-// widget-name/route table (feedback_no_special_cases) — a fixed, mechanism-level
-// identity vocabulary, the same axis DeclaredIdentity honors. It is duplicated
-// (not shared) with the twin in internal/resolvers/widgets/resolve.go: the two
-// packages must not import each other, and both are pinned to the same three
-// keys by TestA3_IdentityVocabularyIsInSync.
-var identityDimensionKeys = map[string]struct{}{
+// viewerContextKeys is the closed set the frontend can put on the wire as a fact
+// about the viewer: identity (audit §1: buildExtrasParam sends username +
+// displayName when not injecting; groups is the other A2 identityContext enum
+// value) and the viewer's IANA time zone, tz (client-asserted: not in the JWT,
+// never an identityContext value, so never injected). Not a widget-name/route
+// table (feedback_no_special_cases) — a fixed, mechanism-level vocabulary. It is
+// duplicated (not shared) with the twin in internal/resolvers/widgets/resolve.go,
+// and both are pinned to each other and to internal/viewercontext (which also
+// owns per-key VALUE validation, applied at the request edge) by
+// TestA3_ViewerContextVocabularyIsInSync.
+//
+// tz and the Put quarantine: an UNDECLARED tz is stripped from the resolve input
+// by widgets.Resolve, so it cannot shape the body and the Put is safe — the same
+// by-construction argument as the identity keys. A DECLARED tz partitions the
+// key (a forged value reaches only its own cell). One exception, below, in
+// requestExtrasFullyDeclared: an inline-embedding parent.
+var viewerContextKeys = map[string]struct{}{
 	"username":    {},
 	"groups":      {},
 	"displayName": {},
+	"tz":          {},
 }
 
 // Returns TRUE (fully declared → safe to Put) when the request carries no extras,
@@ -550,8 +560,17 @@ func requestExtrasFullyDeclared(cr map[string]any, requestExtras map[string]any)
 		if _, ok := declaredSet[k]; ok {
 			continue // author-declared keyExtras key — partitions the key, safe
 		}
-		if _, ok := identityDimensionKeys[k]; ok {
-			continue // A2/A6 identity axis — folder handles it, never shared-cell pollution
+		if _, ok := viewerContextKeys[k]; ok {
+			// A2/A6 identity axis, or the client-asserted tz: widgets.Resolve strips
+			// it when undeclared, so it never shapes the body — except for an
+			// inline-embedding parent, whose embedded children receive the RAW
+			// request extras (embedInlineChildren) and may declare it themselves
+			// while the parent cell is not partitioned by it. The identity keys
+			// are already covered there by the per-user inline marker
+			// (inlineParentIdentityForKey); a client-asserted key is not.
+			if !(viewercontext.ClientAsserted(k) && hasInlineGETRef(cr)) {
+				continue
+			}
 		}
 		// #777 b′ — an undeclared request extra can only shape the body through
 		// an extras-reading spec surface (apiRef, widgetDataTemplate,
@@ -679,33 +698,24 @@ func inlineParentIdentityForKey(ctx context.Context, cr map[string]any) map[stri
 	if err != nil {
 		return nil
 	}
-	out := map[string]any{}
-	if ui.Username != "" {
-		out["username"] = ui.Username
-	}
-	if len(ui.Groups) > 0 {
-		// JSON-native []any (NOT []string) — key-only here, so this doesn't hit
-		// the resolve-input DeepCopyJSON panic today, but mirror DeclaredIdentity
-		// so ALL identity-extras are JSON-native by construction (shape
-		// uniformity, feedback_no_special_cases). Key-parity byte-identical:
-		// json.Marshal treats []string and []any identically.
-		g := make([]any, len(ui.Groups))
-		for i, v := range ui.Groups {
-			g[i] = v
-		}
-		out["groups"] = g
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
+	// #1644: the same materialiser a declared identityContext uses, so the key
+	// fold and the template cannot drift on the identity's shape.
+	return widgets.IdentityExtras(ui, []string{"username", "groups"})
+}
+
+// widgetFoldsUsername reports whether the widget's key (and so its cell) folds
+// the requester's USERNAME: a declared identityContext naming it, or an
+// inline-embedding parent (the inline marker folds {username, groups}). A seed
+// run as a group representative has no username and cannot produce that cell.
+func widgetFoldsUsername(cr map[string]any) bool {
+	return widgets.DeclaresUsername(cr) || hasInlineGETRef(cr)
 }
 
 // l1Get is a customer dispatch's L1 read of its response cell, timed as the
 // request's l1_get phase (#1054): the store's single mutex plus a map read,
 // so time here is that lock. miss is what the lookup found (cache.LookupHit on
 // a hit), the #1265 served-cold counter's cause for a miss.
-func l1Get(ctx context.Context, h cacheHandle, key string) (*cache.ResolvedEntry, cache.LookupMiss) {
+func l1Get(ctx context.Context, h cacheHandle, key string) (*cache.ResolvedEntry, cache.LookupResult) {
 	defer slowcall.Start(ctx, slowcall.PhaseL1Get).End()
 	return h.GetReportingMiss(key)
 }
@@ -716,9 +726,9 @@ func l1Get(ctx context.Context, h cacheHandle, key string) (*cache.ResolvedEntry
 // so it never leaks beyond dispatchers.
 type cacheHandle interface {
 	Get(key string) (*cache.ResolvedEntry, bool)
-	// #1265 P0 — Get plus what the lookup found (cache.LookupMiss): the
+	// #1265 P0 — Get plus what the lookup found (cache.LookupResult): the
 	// customer serve's read (l1Get), so a cold serve names its cause.
-	GetReportingMiss(key string) (*cache.ResolvedEntry, cache.LookupMiss)
+	GetReportingMiss(key string) (*cache.ResolvedEntry, cache.LookupResult)
 	// #930 — Now is the store clock: a cell's age (the keep-warm age-skip) is
 	// Now() minus the CreatedAt the store stamped on that clock, never
 	// time.Since, so the decision and the store's own TTL agree on one clock.

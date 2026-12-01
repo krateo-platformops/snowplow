@@ -71,6 +71,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	// #443 (j) ingest — FIRST, before observeLiveCaller and the L1 key mint.
 	req = reseedInertFromHeaders(req)
 	req = reseedBackgroundFromHeaders(req) // #903
+	req = req.WithContext(api.WithCustomerResolve(req.Context())) // snowplow.restaction.source=customer (stage_trace.go)
 	// #871 — measurement only: the dispatch's work class (customer, or a
 	// demand revalidation's fill_bg, or a background caller's class across a
 	// self-loopback) as a pprof label on req's context and goroutine.
@@ -153,7 +154,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	//
 	// If this path ever adopts a declared-key filter, it inherits the A-3 defect
 	// with it and needs the same sanitiser — widgets.Resolve's
-	// sanitizeUndeclaredIdentityExtras — applied to the resolve input.
+	// sanitizeUndeclaredViewerContextExtras — applied to the resolve input.
 
 	// #375 — the dep-generation epoch is taken at handler ENTRY, BEFORE the dispatched
 	// CR is read: an edit of that CR anywhere in [fetch, Put] must remark the Put (its
@@ -260,10 +261,10 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	// to the shared empty-identity row → treat as a CACHE MISS, fall through to
 	// a direct resolve under THIS request's identity; never serve the shared ""
 	// cell to a different ""-deriving identity. See serveFromCacheEligible.
-	lookupMiss := cache.LookupAbsent
+	lookupMiss := cache.LookupResult{Miss: cache.LookupAbsent}
 	if !demand && cacheHandle != nil && serveFromCacheEligible(cacheInputs) {
 		var entry *cache.ResolvedEntry
-		if entry, lookupMiss = l1Get(req.Context(), cacheHandle, cacheKey); lookupMiss == cache.LookupHit {
+		if entry, lookupMiss = l1Get(req.Context(), cacheHandle, cacheKey); lookupMiss.Miss == cache.LookupHit {
 			emitResolvedCacheLookup(log, "restactions", got.GVR.String(), cacheKey, true, entry.SeededAtBoot, len(entry.RawJSON))
 			// #444 — the requester joins the cell's representative pool (the
 			// refresher's replacement if the recorded representative drifts).
@@ -623,6 +624,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		)
 	} else if drift := identityClassDriftCtx(ctx, cacheInputs); cacheHandle != nil && cacheKey != "" && drift != "" {
 		noteIdentityClassDrift("restactions", drift)
+		noteDeclined(ctx, cacheHandle, cacheKey) // #1265: the key is left with no cell
 		log.Debug("RESTAction requester's RBAC class moved during the resolve; declining to cache",
 			slog.String("key_hash", cacheKey),
 			slog.String("drift", drift),
@@ -816,6 +818,9 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	// + the armed header (+ an owed-push mark); otherwise re-run fresh.
 	if staleWritePoint(r, wri, req, staleSink, refreshArmable, encoded) {
 		return
+	}
+	if staleSink.StaleDerived() {
+		serve.staleInputResolve() // #1265: the absent cell's live resolve was served a stale input
 	}
 	setRefreshKeyHeaderIfArmable(wri, cacheKey, "restactions", refreshArmable)
 	stampRefreshDigest(wri, func() string { return cache.AnswerDigest(encoded, storableStageOutcomes(outcomes)) }) // #1324, #1319: the stored and written answer

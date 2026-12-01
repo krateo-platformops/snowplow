@@ -9,6 +9,7 @@ import (
 	"github.com/krateo-platformops/plumbing/endpoints"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	authv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -137,7 +138,7 @@ func selfSubjectAccessReview(ctx context.Context, check EvaluateOptions) (ok boo
 		Create(ctx, &selfCheck, metav1.CreateOptions{}) // #1115: the request's page budget
 	if err != nil {
 		log.ErrorContext(ctx, "unable to perform SelfSubjectAccessReviews",
-			slog.Any("selfCheck", selfCheck), slog.Any("err", err))
+			slog.Any("selfCheck", selfCheck), redact.UpstreamErr("err", err)) // #1684
 		return false, fmt.Errorf("%w: %w", ErrReviewUnavailable, err)
 	}
 

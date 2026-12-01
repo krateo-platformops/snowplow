@@ -205,7 +205,13 @@ import (
 // v1.103.0 → v1.106.0 (#1504): re-audited by `diff -r` of every plumbing
 // package this module imports. Only crdgen/ (the chart guard's; see chartcrd)
 // changed; every package this file transcribes is byte-identical.
-const PinnedPlumbingVersion = "v1.106.0"
+//
+// v1.106.0 → v1.111.0 (#1596): re-audited by `diff -r` of the two module trees.
+// Non-test changes are in endpoints/ (DelegatedSecretName takes the groups; a
+// caller, credsecret.Select, passes them), jwtutil/ (audience options on the
+// validators, not used here), and helm/, helm/v3 (not imported). server/use,
+// which this file transcribes, is byte-identical.
+const PinnedPlumbingVersion = "v1.111.0"
 
 // UserConfig is the snowplow-local cache-aware sibling of plumbing's
 // `use.UserConfig`. Signature is byte-identical (same parameters,
@@ -283,8 +289,8 @@ const PinnedPlumbingVersion = "v1.106.0"
 // is invoked on every call → apiserver-side rate returns to within
 // ±10% of the pre-D.3 baseline. The flag is verified-removable
 // (`project_caching_is_provisional`).
-func UserConfig(keys jwtutil.KeySource, authnNS string) func(http.Handler) http.Handler {
-	return userConfig(keys, authnNS, nil)
+func UserConfig(keys jwtutil.KeySource, authnNS string, opts ...jwtutil.ValidateOption) func(http.Handler) http.Handler {
+	return userConfig(keys, authnNS, nil, opts)
 }
 
 // UserConfigOrPublic is UserConfig with the #1334 public identity: a request
@@ -292,11 +298,11 @@ func UserConfig(keys jwtutil.KeySource, authnNS string) func(http.Handler) http.
 // (public_identity.go) instead of 401 TokenMissing. A nil public is exactly
 // UserConfig. Every request that carries an Authorization header — valid or
 // not — takes UserConfig's path unchanged.
-func UserConfigOrPublic(keys jwtutil.KeySource, authnNS string, public *PublicIdentity) func(http.Handler) http.Handler {
-	return userConfig(keys, authnNS, public)
+func UserConfigOrPublic(keys jwtutil.KeySource, authnNS string, public *PublicIdentity, opts ...jwtutil.ValidateOption) func(http.Handler) http.Handler {
+	return userConfig(keys, authnNS, public, opts)
 }
 
-func userConfig(keys jwtutil.KeySource, authnNS string, public *PublicIdentity) func(http.Handler) http.Handler {
+func userConfig(keys jwtutil.KeySource, authnNS string, public *PublicIdentity, opts []jwtutil.ValidateOption) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		fn := func(wri http.ResponseWriter, req *http.Request) {
 			// #1115 — a customer request's network exchanges share the page's
@@ -369,7 +375,7 @@ func userConfig(keys jwtutil.KeySource, authnNS string, public *PublicIdentity) 
 			// names: ErrKeyNotPublished (a retired signing key) →
 			// KeyNotPublished, ErrTokenExpired → TokenExpired, anything else
 			// → TokenInvalid (tokenRejected).
-			userInfo, err := jwtutil.ValidateWithKeySource(keys, parts[1])
+			userInfo, err := jwtutil.ValidateWithKeySource(keys, parts[1], opts...)
 			if err != nil {
 				// Upstream — an unresolvable key (JWKS unreachable, or a kid
 				// the cached set may predate) is OUR failure, not a bad
@@ -384,7 +390,7 @@ func userConfig(keys jwtutil.KeySource, authnNS string, public *PublicIdentity) 
 					response.ServiceUnavailable(wri, err)
 					return
 				}
-				tokenRejected(wri, err)
+				rejectToken(wri, req, userInfo, err)
 				return
 			}
 			// #1379 re-review — the caller is verified from here on: an
@@ -416,7 +422,7 @@ func userConfig(keys jwtutil.KeySource, authnNS string, public *PublicIdentity) 
 			// #1560 — credsecret.Select is the one selector, shared with
 			// every RESTAction own-credential stage. A token that carries
 			// `act` reads its delegated credential,
-			// endpoints.DelegatedSecretName(username, outermost act.sub),
+			// endpoints.DelegatedSecretName(username, outermost act.sub, groups),
 			// proven the token's by endpoints.CheckDelegatedCredential with
 			// the token's groups as issued; it has no step-up branch and no
 			// fallback to the person's session Secret. A token without `act`

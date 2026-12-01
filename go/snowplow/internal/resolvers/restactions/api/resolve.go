@@ -1308,6 +1308,13 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		}
 	}
 
+	// #1668 — the informer pivot's get-miss: a servable informer that does not
+	// hold the named object settles the read itself (authorize, then 404 or 403)
+	// through the one shared decision, with no dial. See absence_answer.go.
+	if r.answerAbsenceFromInformer(gctx, dictMu, itemErrs, id, i, call) {
+		return nil
+	}
+
 	// 0.30.104 Phase-1 TLS-CA fix — when an internal-dispatch
 	// *rest.Config is on the context (Phase 1's SA-credentialed
 	// startup walk attaches its rest.InClusterConfig() config
@@ -1793,7 +1800,16 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			failLevel = FailureLogLevel(r.ctx, slog.LevelError, stageFailureTarget(id, call.Path),
 				externalFailureClass(res, fetchErr, answer.LastStatus()))
 		}
+		// #1682 — snowplow's OWN fault (a dial, a parse of the endpoint URL, a
+		// body read: fetchErr, already ErrorURL-cleaned) is not upstream text,
+		// so it keeps its "error" attribute (#523, scrubbed). An upstream's
+		// answer (res.Message of a Status) never does.
+		ownFault := slog.Attr{}
+		if fetchErr != nil {
+			ownFault = slog.String("error", redact.Err(fetchErr))
+		}
 		r.log.Log(fctx, failLevel, "api call response failure", slog.String("name", id),
+			ownFault,
 			slog.String("restaction_namespace", r.opts.RESTActionNamespace),
 			slog.String("restaction_name", r.opts.RESTActionName),
 			slog.String("host", redact.URL(call.Endpoint.ServerURL)),
@@ -1804,7 +1820,10 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			// SA-endpoint token (#267 gap, cause a′) vs sa_dial=false a
 			// rejected per-user clientconfig (cause b).
 			slog.Bool("sa_dial", cache.ServiceAccountDialFromContext(gctx)),
-			slog.String("error", res.Message))
+			slog.Int("status", res.Code),
+			slog.String("reason", string(res.Reason)),
+			redact.UpstreamText(res.Message), // #1682: digest and service accounts only, never the upstream text
+			redact.ServiceAccountsAttr(res.Message))
 
 		asMap, mapErr := response.AsMap(res)
 		if mapErr != nil {
@@ -1904,7 +1923,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 // The per-stage mutable primitives (dictMu, g, gctx, itemErrs, iterStart,
 // wireVerbose) are method-locals here, bundled into the method-local stageCtx
 // — never resolveRun fields (the concurrency flag / PM CONDITION 2).
-func (r *resolveRun) runStage(id string, apiMap map[string]*templates.API) (stop bool) {
+func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string, apiMap map[string]*templates.API) (stop bool) {
 	// Get the api with this identifier
 	apiCall, ok := apiMap[id]
 	if !ok {
@@ -1999,7 +2018,10 @@ func (r *resolveRun) runStage(id string, apiMap map[string]*templates.API) (stop
 		return true
 	}
 	heldCred := stageHoldsCredential(uafActive, apiCall.EndpointRef)
-	planCtx := credhttp.WithHeldCredentialValue(r.ctx, heldCred)
+	// spanCtx carries the stage span (stage_trace.go): the plan, the endpoint
+	// hop and the errgroup all derive from it, so a stage's dial and client
+	// spans are its children.
+	planCtx := credhttp.WithHeldCredentialValue(spanCtx, heldCred)
 	elems, planned := r.planStage(planCtx, id, apiCall)
 	if !planned {
 		recordStageTiming()
@@ -2161,6 +2183,8 @@ func (r *resolveRun) runStage(id string, apiMap map[string]*templates.API) (stop
 	// empty tmp (every item refused) is C-3 (emptyPlan ran inside) — the
 	// orchestrator owns the recordStageTiming()+continue.
 	tmp := r.collapseOrFanoutPlan(provCtx, id, apiCall, ep, elems, &stageTiming)
+	st.planned(apiCall.DependsOn != nil && ptr.Deref(apiCall.DependsOn.Iterator, "") != "",
+		isSA || apiCall.EndpointRef == nil, len(tmp))
 	if len(tmp) == 0 {
 		recordStageTiming()
 		return false
@@ -2282,7 +2306,11 @@ func (r *resolveRun) runStage(id string, apiMap map[string]*templates.API) (stop
 		// re-dispatches that one call.
 		if l1Key := cache.L1KeyFromContext(r.ctx); l1Key != "" && !cache.Disabled() {
 			if ptr.Deref(call.Verb, http.MethodGet) == http.MethodGet {
-				if gvr, ns, name, parseOK := cache.ParseAPIServerPathToDep(call.Path); parseOK {
+				gvr, ns, name, parseOK := cache.ParseAPIServerPathToDep(call.Path)
+				// #603: tracked by COVERAGE (narrow.go (a')): an edge, on a stage
+				// that targets this cluster.
+				r.noteCoverage(gvr, parseOK && targetsOwnCluster(gctx))
+				if parseOK {
 					if name == "" {
 						r.recordListEdge(id, l1Key, gvr, ns) // #603 PR-2: narrowable
 					} else {
@@ -2297,6 +2325,8 @@ func (r *resolveRun) runStage(id string, apiMap map[string]*templates.API) (stop
 						slog.String("l1_key", l1Key),
 					)
 				}
+			} else {
+				r.noteCoverage(schema.GroupVersionResource{}, false) // #603: a write has no edge
 			}
 		}
 
@@ -2319,7 +2349,9 @@ func (r *resolveRun) runStage(id string, apiMap map[string]*templates.API) (stop
 	// error — NOT in #313's scope) or a genuine ctx-cancellation
 	// surfacing through such a handler. For THOSE we preserve the
 	// pre-0.30.257 short-circuit + truncated-dict return verbatim.
-	if err := g.Wait(); err != nil {
+	err := g.Wait()
+	st.noteItemErrs(itemErrs)
+	if err != nil {
 		r.log.Debug("api stage short-circuited on hard error",
 			slog.String("name", id), slog.Any("err", err))
 		stageTiming.IteratorElapsedMs = time.Since(iterStart).Milliseconds()
@@ -2399,6 +2431,19 @@ func ResolveWithFailure(ctx context.Context, opts ResolveOptions) (map[string]an
 	if len(opts.Items) == 0 {
 		return map[string]any{}, nil
 	}
+	// One span per resolve and one per stage (stage_trace.go). Off: one atomic load.
+	ctx, rt := startResolveTrace(ctx, opts)
+	completed := false
+	var failure *StageFailure
+	defer func() { rt.end(failure, completed) }() // a panic still ends the span
+	var dict map[string]any
+	dict, failure = resolveStages(ctx, opts)
+	completed = true
+	return dict, failure
+}
+
+// resolveStages is ResolveWithFailure's body, run under the resolve span.
+func resolveStages(ctx context.Context, opts ResolveOptions) (map[string]any, *StageFailure) {
 
 	// #1476 — this resolve is one failure-log round of its cell (or joins the
 	// round its caller opened for the same cell): a failure unchanged since the
@@ -2492,10 +2537,9 @@ func ResolveWithFailure(ctx context.Context, opts ResolveOptions) (map[string]an
 	// per-stage mutable primitives stay loop-local (see the resolveRun
 	// concurrency note).
 	r := newResolveRun(ctx, opts, log, user)
-	// #603 PR-2 SHADOW — settle the interest of every list edge this resolve
-	// recorded, on every return below (narrow.go).
+	// #603 SHADOW — this resolve registers with its L1 key's scope, which decides
+	// its list edges at the key's terminal Put (narrow.go).
 	r.narrow = newNarrowRun(r)
-	defer r.commitNarrow()
 	r.outcomes = claimStageOutcomes(ctx)
 	r.outcomes.register(names)
 	// Each api stage runs through runStage in topological order. runStage
@@ -2511,6 +2555,7 @@ func ResolveWithFailure(ctx context.Context, opts ResolveOptions) (map[string]an
 		// (an iterator of zero items, a failed dependency) and nothing is sent
 		// (uaf_non_read.go).
 		if r.refuseUAFOnNonReadVerb(id, apiMap[id]) {
+			r.traceNotRun(id)
 			continue
 		}
 		// #904 — a write stage whose dependsOn stage did not succeed is not
@@ -2518,14 +2563,15 @@ func ResolveWithFailure(ctx context.Context, opts ResolveOptions) (map[string]an
 		// of it is ever dispatched.
 		if dep, skip := r.dependentWriteBlocked(apiMap[id]); skip {
 			r.skipDependentWrite(id, apiMap[id], dep)
+			r.traceNotRun(id)
 			continue
 		}
 		r.outcomes.ran(id)
-		if r.runStage(id, apiMap) {
+		if r.runStageTraced(id, apiMap) {
 			// A truncating exit: this stage failed (its own item errors, if
 			// any, already carry a more specific reason).
 			r.taintNarrow() // #603 PR-2
-			r.outcomes.fail(id, StageReasonError)
+			// (runStageTraced recorded the stage's Error reason before ending its span.)
 			// #709 — a truncating exit is a failure of this stage whatever its
 			// continueOnError says. Reported by class only: the endpoint error
 			// can name the requester's clientconfig Secret, so its text stays

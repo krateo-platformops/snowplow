@@ -51,11 +51,11 @@ import (
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/endpoints"
 	"github.com/krateo-platformops/plumbing/env"
-	"github.com/krateo-platformops/plumbing/jwtutil"
 	"github.com/krateo-platformops/snowplow/apis"
 	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/objects"
+	"github.com/krateo-platformops/snowplow/internal/rbac"
 	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions"
 	restactionsapi "github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
@@ -280,12 +280,7 @@ func resolveAndPopulateL1(ctx context.Context, inputs cache.ResolvedKeyInputs, s
 			learnedRep = true
 		}
 	}
-	opts := []xcontext.WithContextFunc{
-		xcontext.WithUserInfo(jwtutil.UserInfo{
-			Username: refreshUser,
-			Groups:   refreshGroups,
-		}),
-	}
+	var opts []xcontext.WithContextFunc
 	// Ship 0.30.113 Part B — SA transport. A background refresh has no
 	// per-user token; the widget resolver reads xcontext.UserConfig
 	// directly. Supply the SA endpoint as the transport so that read
@@ -300,6 +295,9 @@ func resolveAndPopulateL1(ctx context.Context, inputs cache.ResolvedKeyInputs, s
 		opts = append(opts, xcontext.WithLogger(log))
 	}
 	rctx := xcontext.BuildContext(ctx, opts...)
+	// #1644 — the recorded (or repicked) representative's identity: the credential's
+	// own groups, and for a group representative the evaluator's implicit group.
+	rctx = rbac.WithBackgroundIdentity(rctx, refreshUser, refreshGroups)
 	// #574/#608 — the cohort's impersonating transport, when the apiserver
 	// will accept every principal on it (used below).
 	// An unauthenticated identity has no ServiceAccount fallback (below), so its
@@ -1152,5 +1150,16 @@ func resolveWidgetForRefresh(ctx context.Context, got objects.Result, inputs cac
 	if err != nil {
 		return nil, fmt.Errorf("resolve widget: %w", err)
 	}
+	// The refresh re-derives the cell's DECLARATIVE dep edges from the object it
+	// just resolved, exactly as the cold fill (widgets.go), the seed
+	// (phase1_pip_seed.go) and the content walker (widget_content.go) do after
+	// their Put. status.resourcesRefs is a function of the data (the apiRef rows,
+	// the resourcesRefsTemplate expansion), so a refresh can ADD a target the
+	// cold fill never saw; without this its edge never exists and a later change
+	// to that target marks nothing (#1642). Recorded before the Put, like the
+	// resolver's own edge-3 records: a write that is then declined or refused
+	// leaves its edges to resolveAndPopulateL1's ReleaseUnstored. Idempotent for
+	// the edges the cell already holds.
+	recordWidgetDeps(ctx, xcontext.Logger(ctx), cache.ComputeKey(inputs), got.GVR, res)
 	return encodeResolvedJSON(res)
 }

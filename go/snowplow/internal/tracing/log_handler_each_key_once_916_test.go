@@ -87,7 +87,7 @@ func TestS916_LaterValueWinsInPlaceOfTheEarlier(t *testing.T) {
 	log, buf := newLogger916()
 	log.With("a", 1, "k", "old", "b", 2).With("k", "new").With("k", "newest", "c", 3, "c", 4).Warn("m")
 	got, line := read916(t, buf)
-	if want := []string{"time", "level", "msg", "a", "b", "k", "c"}; !reflect.DeepEqual(got.Top, want) {
+	if want := []string{"time", "level", "msg", "work_origin", "a", "b", "k", "c"}; !reflect.DeepEqual(got.Top, want) {
 		t.Fatalf("keys %v, want %v: %s", got.Top, want, line)
 	}
 	if !strings.Contains(line, `"k":"newest"`) || !strings.Contains(line, `"c":4`) {

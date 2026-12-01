@@ -102,6 +102,15 @@ Before any change is committed or merged it passes a two-role review:
 
 A change without an architect sign-off on design and a PM falsifier does not merge.
 
+## The log: one fragment per entry
+
+A notable change adds one fragment, `go/snowplow/docs/log.d/<YYYY-MM-DD>-<issue>-<slug>.md`
+(issue `0` if none), holding the entry: a `## <date> — <title>` line and its body. Add that file and
+nothing else. `docs/log.md` is static and holds no entries; never edit it, so two PRs never touch the
+same lines. `bash go/snowplow/scripts/gen_log.sh` prints the whole log in order (newest first: date, then
+issue) for reading. CI runs `scripts/check_log_generated.sh`: every fragment is well-formed and
+`docs/log.md` carries no entry.
+
 ## Release process
 
 snowplow is a **monorepo**: the app (`go/snowplow/`) and its Helm charts (`helm/snowplow/`,

@@ -108,6 +108,30 @@ var edgeNarrowAll = &edgeNarrow{all: true}
 // pointer is pending (reads as all).
 type edgeInterest struct {
 	p atomic.Pointer[edgeNarrow]
+	// mu guards owner and orders a scope's take/commit against another's.
+	mu sync.Mutex
+	// owner is the id of the NarrowScope whose computation last recorded this
+	// edge (0: none). Only the owner's terminal Put may narrow it, so a
+	// re-resolve, a refresher pass and a concurrent /call of one key cannot
+	// narrow it under each other: the last computation to start decides.
+	owner uint64
+}
+
+// take makes the scope id the edge's owner. A NEW owner resets a narrowed edge
+// to pending (reads as all): nothing is narrowed while the key's computation is
+// in progress, a re-resolve included, so a spec edit that widens what the cell
+// reads cannot meet a stale read set. A sticky-all edge stays all. Idempotent
+// for the owner (a resolve records the same edge once per call).
+func (ei *edgeInterest) take(id uint64) {
+	ei.mu.Lock()
+	defer ei.mu.Unlock()
+	if ei.owner == id {
+		return
+	}
+	ei.owner = id
+	if cur := ei.p.Load(); cur != nil && !cur.all {
+		ei.p.Store(nil)
+	}
 }
 
 // gvrInterests is the per-GVR list of live interests the handler evaluates.
@@ -153,7 +177,7 @@ func newListNarrow() *listNarrow {
 	// is present (a cumulative counter that appears only on its first
 	// increment is indistinguishable from one that is not wired).
 	n.verdicts.Store(commitVerdictKey{CommitVerdictNarrowed, CommitWhyOK}, new(atomic.Uint64))
-	for _, why := range []string{CommitWhyStageError, CommitWhyNotInformer, CommitWhyReadsWholeItem,
+	for _, why := range []string{CommitWhyStageError, CommitWhyUntrackedStage, CommitWhyNotInformer, CommitWhyReadsWholeItem,
 		CommitWhyRegistryFull, CommitWhySticky, CommitWhyListLevelRead, CommitWhyQueryUnapplied,
 		CommitWhyParse, CommitWhyUnknownConstruct} {
 		n.verdicts.Store(commitVerdictKey{CommitVerdictAll, why}, new(atomic.Uint64))
@@ -210,7 +234,57 @@ func (d *DepTracker) RecordListNarrowable(ctx context.Context, l1Key string, gvr
 	if !listNarrowShadowOn() {
 		mode = recordPlain
 	}
-	d.recordInternalMode(ctx, l1Key, DepKey{GVR: gvr, Namespace: namespace, Name: listWildcard}, mode)
+	dk := DepKey{GVR: gvr, Namespace: namespace, Name: listWildcard}
+	d.recordInternalMode(ctx, l1Key, dk, mode)
+	// The key's computation owns the edge from here until its Put: a narrowed
+	// edge of an earlier computation reads as all meanwhile (narrow_scope.go).
+	if sc := NarrowScopeFromContext(ctx, l1Key); sc != nil {
+		if ei := d.edgeInterestOf(l1Key, dk); ei != nil {
+			ei.take(sc.id)
+		}
+	}
+}
+
+// supersededPut is an accepted Put of a computation that no longer owns the edge
+// (a later computation of the key started after it): the body it stored was not
+// decided by the owner, so the edge reads as all (pending) until the owner's
+// Put. A sticky-all edge stays all. Caller holds ei.mu.
+func (ei *edgeInterest) supersededPut() {
+	if cur := ei.p.Load(); cur != nil && !cur.all {
+		ei.p.Store(nil)
+	}
+}
+
+// commitListInterestFor is CommitListInterest for the key's scope at its Put:
+// it narrows only while scope id still owns the edge (a later computation of
+// the key took it over, and its own Put decides).
+func (d *DepTracker) commitListInterestFor(id uint64, l1Key string, dk DepKey, reads []jqinterest.Read) {
+	if d == nil || !listNarrowShadowOn() || dk.Name != listWildcard {
+		return
+	}
+	if ei := d.edgeInterestOf(l1Key, dk); ei != nil {
+		ei.mu.Lock()
+		defer ei.mu.Unlock()
+		if ei.owner != id {
+			ei.supersededPut()
+			return
+		}
+	}
+	verdict, why := d.commitReads(l1Key, dk, reads)
+	d.narrow.noteVerdict(verdict, why)
+}
+
+// commitReadsFor is commitReads for a replayed edge, under the same ownership rule.
+func (d *DepTracker) commitReadsFor(id uint64, l1Key string, dk DepKey, reads []jqinterest.Read) {
+	if ei := d.edgeInterestOf(l1Key, dk); ei != nil {
+		ei.mu.Lock()
+		defer ei.mu.Unlock()
+		if ei.owner != id {
+			ei.supersededPut()
+			return
+		}
+	}
+	d.commitReads(l1Key, dk, reads)
 }
 
 // edgeInterestOf returns the narrowable state of (l1Key, dk), or nil when the
@@ -237,9 +311,13 @@ const (
 // Commit "why" values. The analysis's own reasons are folded onto a closed
 // set by commitWhyOf; the runtime ones are produced by restactions/api.
 const (
-	CommitWhyOK               = "ok"
-	CommitWhyStageError       = "stage_error"
-	CommitWhyNotInformer      = "not_informer_served"
+	CommitWhyOK          = "ok"
+	CommitWhyStageError  = "stage_error"
+	CommitWhyNotInformer = "not_informer_served"
+	// CommitWhyUntrackedStage: a stage of the resolve read an input the
+	// dependency graph does not track (an external endpoint, a path
+	// with no edge), so no event can be proved not to change the cell (#603).
+	CommitWhyUntrackedStage   = "untracked_stage"
 	CommitWhyReadsWholeItem   = "reads_whole_item"
 	CommitWhyRegistryFull     = "registry_full"
 	CommitWhySticky           = "sticky_all"
@@ -429,7 +507,13 @@ func (d *DepTracker) replayListEdge(ctx context.Context, dst string, dk DepKey, 
 	if Inert(ctx) {
 		return
 	}
-	d.commitReads(dst, dk, st.li.reads)
+	// The producer's read set is an INPUT to dst's decision, not a decision: it
+	// narrows the edge at dst's terminal Put, and only if nothing under dst's
+	// key read an untracked input (narrow_scope.go). A ctx with no scope for dst
+	// leaves the edge pending, which reads as all.
+	if sc := NarrowScopeFromContext(ctx, dst); sc != nil {
+		sc.addReplay(dk, st.li)
+	}
 }
 
 func (n *listNarrow) noteReplay(reason uint8, site string) {
@@ -547,12 +631,18 @@ type eventMask struct {
 	gen uint64
 	// changed: the interests whose projection differed on some transition.
 	changed map[uint32]struct{}
+	// paths (#603 audit detail): the field PATHS that differed between the old
+	// and the new object, bounded (auditMaxTriggerPaths). Paths only, never
+	// values. Computed by updateMask only when some live interest did NOT
+	// change (an avoided mark is then possible); empty otherwise.
+	paths changedPaths
 }
 
 func (m *eventMask) merge(o *eventMask) {
 	if o == nil {
 		return
 	}
+	m.paths.merge(o.paths)
 	m.unknown = m.unknown || o.unknown
 	m.membership = m.membership || o.membership
 	if o.gen < m.gen {
@@ -608,6 +698,11 @@ func (d *DepTracker) updateMask(gvr schema.GroupVersionResource, oldObj, newObj 
 			}
 			m.changed[li.id] = struct{}{}
 		}
+	}
+	// #603 audit detail: which fields differ, only when an avoided mark is
+	// possible (some interest's projection did not change).
+	if len(m.changed) < len(list) {
+		m.paths = diffObjectPaths(ou.Object, nu.Object, triggerSchemaFor(gvr))
 	}
 	return m
 }
@@ -668,6 +763,15 @@ func (r narrowReason) String() string {
 // an event on (gvr, namespace) in the given probe state with the given mask.
 // Read-only: it never changes what is marked.
 func narrowDecide(ds *depSet, gvr schema.GroupVersionResource, namespace string, state objectState, mask *eventMask) narrowReason {
+	r, _ := narrowDecideEdges(ds, gvr, namespace, state, mask)
+	return r
+}
+
+// narrowDecideEdges is narrowDecide plus the edges it found narrowed: bit 0 is
+// the (gvr, namespace) edge, bit 1 the cluster-wide (gvr, "") edge. For an
+// avoided verdict these are the avoided edges (an avoided verdict means every
+// edge the event matched on the depSet was narrowed).
+func narrowDecideEdges(ds *depSet, gvr schema.GroupVersionResource, namespace string, state objectState, mask *eventMask) (narrowReason, uint8) {
 	// The list edges an event on (gvr, namespace) matches (rangeMatchBuckets).
 	dks := [2]DepKey{{GVR: gvr, Namespace: namespace, Name: listWildcard}}
 	nd := 1
@@ -676,6 +780,7 @@ func narrowDecide(ds *depSet, gvr schema.GroupVersionResource, namespace string,
 		nd = 2
 	}
 	var narrowed [2]*listInterest
+	var edgeBits uint8
 	nn := 0
 	best := narrowReasonCount
 	keep := func(r narrowReason) {
@@ -684,7 +789,7 @@ func narrowDecide(ds *depSet, gvr schema.GroupVersionResource, namespace string,
 		}
 	}
 	if ds == nil {
-		return nrKeptInterestAll
+		return nrKeptInterestAll, 0
 	}
 	for i := 0; i < nd; i++ {
 		v, ok := ds.deps.Load(dks[i])
@@ -705,15 +810,16 @@ func narrowDecide(ds *depSet, gvr schema.GroupVersionResource, namespace string,
 		default:
 			narrowed[nn] = cur.li
 			nn++
+			edgeBits |= 1 << uint(i)
 		}
 	}
 	if nn == 0 {
 		if best == narrowReasonCount {
 			// No list edge found on the depSet (a racing RemoveL1Key):
 			// unknown, so kept.
-			return nrKeptInterestAll
+			return nrKeptInterestAll, 0
 		}
-		return best
+		return best, 0
 	}
 	switch {
 	case state == objUnknownDegraded:
@@ -739,9 +845,9 @@ func narrowDecide(ds *depSet, gvr schema.GroupVersionResource, namespace string,
 		}
 	}
 	if best < narrowReasonCount {
-		return best
+		return best, edgeBits
 	}
-	return nrAvoidUnreadField
+	return nrAvoidUnreadField, edgeBits
 }
 
 // ListInterestStateForTest reports the interest state of (l1Key, dk):

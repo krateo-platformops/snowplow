@@ -85,7 +85,6 @@ import (
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/endpoints"
-	"github.com/krateo-platformops/plumbing/jwtutil"
 	"github.com/krateo-platformops/snowplow/apis"
 	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
@@ -630,22 +629,19 @@ func withCohortSeedContext(ctx context.Context, cohort seedTarget,
 	opts := []xcontext.WithContextFunc{
 		xcontext.WithUserConfig(saEP),
 		xcontext.WithLogger(seedLogger),
-		// #424 — resolve the representative as an AUTHENTICATED identity. A
-		// group representative carries Username=="" (pickRepresentativeFromSubjects),
-		// and EvaluateRBAC matches a system:authenticated subject only for a
-		// non-empty username; without the explicit group the seeded body would
-		// lack every grant a real member gets through system:authenticated —
-		// a NARROWER body under the very key that member derives (the binding-set
-		// digest counts the apiserver's implicit group). WithAuthenticatedGroup
-		// is the apiserver's rule (#1334), so this is the member's effective
-		// group set — system:authenticated for an authenticated cohort, none for
-		// a cohort presenting system:unauthenticated.
-		xcontext.WithUserInfo(jwtutil.UserInfo{
-			Username: cohort.Username,
-			Groups:   rbac.WithAuthenticatedGroup(cohort.Username, cohort.Groups),
-		}),
+		// #1644 — the cohort's identity is the credential's OWN identity, exactly
+		// what a request's UserInfo carries (seedUserInfo): it is what the widget
+		// folds into its key and renders into its template. system:authenticated
+		// is NOT in it; the apiserver adds it only when RBAC is evaluated, and so
+		// does the evaluator (rbac.EvaluationGroups), for a group representative
+		// below (#424).
 	}
 	rctx := xcontext.BuildContext(ctx, opts...)
+	// #1644 / #424 — the cohort's identity is the credential's own (what the
+	// widget folds and renders); a group representative's RBAC evaluation gets
+	// system:authenticated at the evaluator. rbac.WithBackgroundIdentity is the one
+	// constructor the refresher and the repick use too.
+	rctx = rbac.WithBackgroundIdentity(rctx, cohort.Username, cohort.Groups)
 	// #841 — the seed class the primitives stamp on the cells they insert
 	// (cache.ResolvedEntry.SeedOrigin; counts only, never identity).
 	// cohort.Learned, not the privacy predicate: a base representative whose
@@ -1369,6 +1365,13 @@ func seedRestactionResolveAndPutProd(
 //     each resourcesRefs GVR, satisfying AC-PIP.5 for widgets).
 func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode seedScopeMode) error {
 	if e.W == nil {
+		return nil
+	}
+	// #1644 — a group representative has no username, so it cannot produce the
+	// cell of a widget whose key folds one: that cell is under a key no member
+	// reads. Skip it, counted, instead of storing an unreadable cell.
+	if ui, uerr := xcontext.UserInfo(ctx); uerr == nil && ui.Username == "" && widgetFoldsUsername(e.W.Object) {
+		logSeedNeedsUsernameSkip(e.W.GetNamespace() + "/" + e.W.GetName())
 		return nil
 	}
 	// #1233 — as seedOneRestaction: mint and resolve on a complete RBAC snapshot.

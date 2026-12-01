@@ -22,6 +22,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
 	"github.com/krateo-platformops/snowplow/internal/dynamic"
 	"github.com/krateo-platformops/snowplow/internal/rbac"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	resolveapi "github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	"github.com/krateo-platformops/snowplow/internal/statusdetails"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -70,7 +71,8 @@ func Get(ctx context.Context, ref templatesv1.ObjectReference) (res Result) {
 	// discovery, before any dial.
 	if st := checkReference(ref); st != nil {
 		xcontext.Logger(ctx).Log(ctx, resolveapi.FailureLogLevel(ctx, slog.LevelError, getTarget("objects.reference", ref), strconv.Itoa(st.Code)),
-			"reference is not an apiserver path", slog.String("err", st.Message))
+			"reference is not an apiserver path",
+			slog.Int("status", st.Code), redact.UpstreamText(st.Message)) // #1682
 		res.Err = st
 		return res
 	}
@@ -192,10 +194,18 @@ func Get(ctx context.Context, ref templatesv1.ObjectReference) (res Result) {
 					res.GVR = gvr
 					res.Unstructured = out
 					return res
+				} else if !hit {
+					// #1668 — a synced informer that does not hold the object
+					// answers its absence itself, in the apiserver's own order:
+					// authorize, then look up. See answerAbsence.
+					if absent, ok := answerAbsence(ctx, gvr, ref.Namespace, ref.Name); ok {
+						return absent
+					}
 				}
 				// Fall through to the apiserver for either:
-				//   - GET-miss (informer synced, object absent) — the
-				//     caller sees the apiserver NotFound envelope shape;
+				//   - GET-miss (informer synced, object absent) whose
+				//     verdict is not trustworthy (#1668: otherwise
+				//     answerAbsence has answered above);
 				//   - GET-hit but RBAC-denied / no-identity / evaluator
 				//     error (Tag 0.30.101 filterGetByRBAC) — the
 				//     apiserver issues the GET under the user's own
@@ -424,7 +434,10 @@ func getFromAPIServer(ctx context.Context, ref templatesv1.ObjectReference) (res
 		log.Log(ctx, resolveapi.FailureLevelOf(ctx, slog.LevelError, getTarget("objects.get", ref), err),
 			"unable to get resource",
 			slog.String("name", ref.Name), slog.String("namespace", ref.Namespace),
-			slog.String("gvr", res.GVR.String()), slog.Any("err", err))
+			// #1684: this error is the apiserver's (or a conversion webhook's, or an
+			// aggregated API's) StatusError, whose text can name the requesting
+			// user unquoted: status, reason, digest, service accounts only.
+			slog.String("gvr", res.GVR.String()), redact.UpstreamErr("err", err))
 
 		res.Err = response.New(http.StatusInternalServerError, err)
 		if st, ok := credhttp.BudgetStatus(err); ok {
@@ -571,4 +584,16 @@ func recordGetDep(ctx context.Context, res *Result) {
 		return
 	}
 	cache.Deps().Record(ctx, l1Key, res.GVR, res.Unstructured.GetNamespace(), res.Unstructured.GetName())
+}
+
+// ErrAttr is the log attribute of a Get result's Err (#1684). Err is a
+// response.Status whose message can be the apiserver's (or a conversion
+// webhook's) own text, which names the requesting user in shapes no pattern
+// lists. Only status, reason, digest and service accounts are logged; the
+// digest correlates the line to the objects.get line and to the caller's body.
+func ErrAttr(key string, st *response.Status) slog.Attr {
+	if st == nil {
+		return slog.String(key, "")
+	}
+	return redact.UpstreamStatus(key, st.Code, string(st.Reason), st.Message)
 }

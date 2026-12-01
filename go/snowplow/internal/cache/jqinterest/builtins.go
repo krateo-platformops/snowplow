@@ -49,6 +49,9 @@ var genericBuiltins = map[string]bool{
 	// SegmentsFunc): it yields its argument's string, split and escaped. A
 	// deterministic function of its argument, so the generic rule is sound.
 	"segments/1": true,
+	// #1664 — the shared jq builtin sha256 (support/jq Builtins): a pure
+	// function of its string input (lowercase hex of its UTF-8 SHA-256).
+	"sha256/0": true,
 }
 
 // unprovable are builtins whose output is not a function of the program's

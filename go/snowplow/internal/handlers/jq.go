@@ -66,7 +66,7 @@ func JQ() http.HandlerFunc {
 			return
 		}
 
-		res, err := jqutil.Eval(req.Context(), jqutil.EvalOptions{
+		res, err := jqsupport.Eval(req.Context(), jqsupport.EvalOptions{
 			Query:        in.Query,
 			Data:         in.Data,
 			ModuleLoader: jqsupport.ModuleLoader(),
