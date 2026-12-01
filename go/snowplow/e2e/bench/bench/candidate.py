@@ -55,6 +55,8 @@ import subprocess
 import sys
 import time
 import urllib.request
+
+from bench import errtail
 from typing import Callable
 
 REPO = "krateo-platformops/snowplow"
@@ -534,7 +536,7 @@ def probe_block(run, network: str, image: str) -> dict:
         why = ("the probe container could not run" if control.returncode in (125, 126, 127) else
                f"the container could not reach {CONTROL_URL} (curl exit {control.returncode}): with no network at all a blocked "
                f"metadata server proves nothing")
-        raise Refused(f"the build's network control failed: {why}: {(control.stderr or '').strip()[-200:]}")
+        raise Refused(f"the build's network control failed: {why}: {errtail.why(control.stderr)}")
     rcs = {}
     for ip, url, more in ((METADATA_IP, f"http://{METADATA_IP}/", ()), (METADATA_IPV6, f"http://[{METADATA_IPV6}]/", ("--ipv6", "--globoff"))):
         meta = curl(url, PROBE_TIMEOUT_S, *more)
@@ -542,7 +544,7 @@ def probe_block(run, network: str, image: str) -> dict:
             raise Refused(f"the build's network REACHES the metadata server ({ip}): a build step could mint the orchestrator SA's token")
         if meta.returncode not in _CURL_BLOCKED:
             raise Refused(f"the metadata probe ({ip}) could not run (exit {meta.returncode}; blocked is curl exit "
-                          f"{' or '.join(map(str, _CURL_BLOCKED))}), so the block is unproven: {(meta.stderr or '').strip()[-200:]}")
+                          f"{' or '.join(map(str, _CURL_BLOCKED))}), so the block is unproven: {errtail.why(meta.stderr)}")
         rcs[ip] = meta.returncode
     return {"network": network, "image": image, "control_url": CONTROL_URL, "control_rc": control.returncode,
             "metadata_ip": METADATA_IP, "metadata_rc": rcs[METADATA_IP], "metadata_ipv6": METADATA_IPV6,
@@ -579,7 +581,7 @@ def build(record: dict, registry_path: str, workdir: str, *, repo_url: str = REP
     def step(argv, what, **kw):
         r = run(argv, **kw)
         if r.returncode != 0:
-            raise Refused(f"{what} failed (rc={r.returncode}): {(r.stderr or r.stdout or '').strip()[-300:]}")
+            raise Refused(f"{what} failed (rc={r.returncode}): {errtail.why(r.stderr or r.stdout)}")
         return (r.stdout or "").strip()
     blocked = False
     network = f"{REPO_PREFIX}build-{record['run']}"

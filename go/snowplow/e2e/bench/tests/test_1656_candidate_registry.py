@@ -40,7 +40,8 @@ def _file(tmp: Path, env: dict[str, str]) -> str:
 
 
 TOOLS_BOOT = {**BOOT, "podman": "podman version 5.4.2", "iptables": "iptables v1.8.11 (nf_tables)",
-              "ip6tables": "ip6tables v1.8.11 (nf_tables)"}
+              "ip6tables": "ip6tables v1.8.11 (nf_tables)", "nft": "nftables v1.1.3 (Commodore Bullmoose #4)",
+              "aardvark-dns": "1.14.0-1", "container_start": "ok"}
 
 
 def _up(capsys, monkeypatch, env=None, *extra, yes=True, boot=None):
@@ -436,18 +437,82 @@ def test_plan_iam_says_the_registry_is_repository_level_and_the_vm_gets_podman(f
 
 def test_the_startup_script_installs_what_the_build_needs_and_the_readiness_checks_it():
     script = vm606.startup_script()
-    assert "podman iptables" in script and '"iptables": out("iptables", "--version")' in script
+    assert "podman iptables nftables aardvark-dns" in script and '"iptables": out("iptables", "--version")' in script
     assert '"ip6tables": out("ip6tables", "--version")' in script
     assert vm606.bootstrap_mismatch(BOOT) == []                     # a release run's readiness is unchanged
-    assert vm606.bootstrap_mismatch(BOOT, vm606.CANDIDATE_TOOLS) == [
+    assert vm606.bootstrap_mismatch(BOOT, vm606.CANDIDATE_TOOLS)[:5] == [
         "podman missing (a candidate arm's build needs it)", "iptables missing (a candidate arm's build needs it)",
-        "ip6tables missing (a candidate arm's build needs it)"]
+        "ip6tables missing (a candidate arm's build needs it)", "nft missing (a candidate arm's build needs it)",
+        "aardvark-dns missing (a candidate arm's build needs it)"]
     assert vm606.bootstrap_mismatch(TOOLS_BOOT, vm606.CANDIDATE_TOOLS) == []
 
 
 def test_up_for_a_candidate_run_refuses_a_vm_that_bootstrapped_without_podman_or_iptables(fake, capsys, monkeypatch):
     rc, _out, err = _up(capsys, monkeypatch, boot=BOOT)
     assert rc != 0 and "podman missing" in err and "iptables missing" in err and "ip6tables missing" in err
+
+
+# ─── #1690: run 34's launch refused at the build's network control: netavark needs `nft` (the bootstrap installed podman and iptables with
+# --no-install-recommends, so nftables and aardvark-dns were never there) ───────────────────────────────────────────────────────────
+
+def test_the_apt_list_names_every_package_the_build_network_needs_explicitly_and_keeps_no_install_recommends():
+    script = vm606.startup_script()
+    line = next(ln for ln in script.splitlines() if ln.startswith("apt-get install") and "podman" in ln)
+    assert "--no-install-recommends" in line
+    for pkg in ("podman", "iptables", "nftables", "aardvark-dns"):
+        assert f" {pkg}" in line, pkg
+    assert vm606.BOOT_APT_PACKAGES == "podman iptables nftables aardvark-dns"
+    assert {"nft", "aardvark-dns"} <= set(vm606.CANDIDATE_TOOLS)
+
+
+def test_the_bootstrap_starts_one_container_on_a_throwaway_network_and_records_the_result():
+    script = vm606.startup_script()
+    assert 'subprocess.run(["podman", "network", "create", net]' in script
+    assert '"podman", "run", "--rm", "--network", net, "golang:1.25.11-trixie", "true"' in script
+    assert 'subprocess.run(["podman", "network", "rm", "-f", net]' in script                    # removed in every case (finally)
+    assert '"container_start": container_start()' in script and '"nft": out("nft", "--version")' in script
+    assert 'dpkg-query", "-W", "-f=${Version}", "aardvark-dns"' in script
+
+
+def test_the_probe_image_is_the_dockerfiles_first_stage():
+    """`up` must prove exactly what launch needs: the image the build's probe runs (candidate.probe_block: the Dockerfile's FROM)."""
+    dockerfile = Path(__file__).resolve().parents[3] / "Dockerfile"
+    assert candidate._FROM.search(dockerfile.read_text()).group(1) == vm606.PROBE_IMAGE, (
+        "go/snowplow/Dockerfile's first stage changed: the bootstrap's probe image (vm606.PROBE_IMAGE) must follow it")
+
+
+def test_the_bootstrap_script_is_valid_bash_and_its_python_compiles(tmp_path):
+    import subprocess
+    script = vm606.startup_script()
+    f = tmp_path / "boot.sh"
+    f.write_text(script)
+    assert subprocess.run(["bash", "-n", str(f)]).returncode == 0
+    py = script.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    compile(py, "bootstrap", "exec")
+
+
+def test_up_refuses_a_bootstrap_with_no_container_start_result(fake, capsys, monkeypatch):
+    boot = {k: v for k, v in TOOLS_BOOT.items() if k != "container_start"}
+    rc, _out, err = _up(capsys, monkeypatch, boot=boot)
+    assert rc != 0 and "container start is not recorded" in err, err
+
+
+def test_up_refuses_a_failed_container_start_with_its_real_error(fake, capsys, monkeypatch):
+    real = ("podman run rc=126: 2026-12-01T06:36:11Z\" level=warning msg=\"aardvark-dns binary not found, container dns will not be "
+            "enabled\"\nError: netavark: nftables error: unable to execute nft: No such file or directory (os error 2)")
+    rc, _out, err = _up(capsys, monkeypatch, boot={**TOOLS_BOOT, "container_start": "FAILED: " + real})
+    assert rc != 0 and "unable to execute nft" in err and "container start is 'FAILED:" in err, err
+
+
+def test_mutant_a_missing_nft_is_refused_for_a_candidate_run_and_not_for_a_release_run(fake, capsys, monkeypatch):
+    boot = {k: v for k, v in TOOLS_BOOT.items() if k != "nft"}
+    rc, _out, err = _up(capsys, monkeypatch, boot=boot)
+    assert rc != 0 and "nft missing" in err, err
+
+
+def test_a_release_run_does_not_need_the_container_start(fake, capsys, monkeypatch):
+    rc, _out, err = _up(capsys, monkeypatch, env=dict(ENV), boot={**BOOT, "container_start": "FAILED: x"})
+    assert rc == 0, err
 
 
 def test_up_for_a_release_run_does_not_need_them(fake, capsys, monkeypatch):

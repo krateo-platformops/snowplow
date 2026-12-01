@@ -724,7 +724,7 @@ def lb_progress(svc_list: dict, events: list[dict] | None = None) -> tuple[dict,
     for e in events or []:
         io = e.get("involvedObject") or {}
         if io.get("kind") == "Service" and e.get("reason") == "SyncLoadBalancerFailed":
-            last_err[io.get("name")] = (e.get("message") or "")[-200:]
+            last_err[io.get("name")] = errtail.why(e.get("message"))
     for env, _ in _ENDPOINT_SERVICES:
         svc = _svc_for(svc_list, env)
         req = env in REQUIRED_ENDPOINTS
@@ -1091,6 +1091,7 @@ def prove_ttl_delete(spec: ClusterSpec, *, run=None, clock: Callable[[], float] 
 # record or verdict.json (#900 review): only the code — bench.identity, the
 # bench's one identity redaction (run606.sh's kerr_line uses it too).
 from bench.identity import error_summary  # noqa: E402,F401  (imports nothing from bench)
+from bench import errtail  # noqa: E402  (imports nothing from bench)
 
 
 # #1172 B3 / #1383 gap 1: gcloud's `compute ... list` commands go through the SDK's
