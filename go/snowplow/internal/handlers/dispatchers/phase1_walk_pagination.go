@@ -410,7 +410,7 @@ func iterateApiRefPages(
 				slog.String("ns", ns),
 				slog.String("name", name),
 				slog.Int("page", page),
-				slog.Any("err", got.Err),
+				objects.ErrAttr("err", got.Err),
 			)
 			return
 		}

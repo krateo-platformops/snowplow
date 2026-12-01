@@ -13,6 +13,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
 	"github.com/krateo-platformops/snowplow/internal/dynamic"
 	"github.com/krateo-platformops/snowplow/internal/handlers/util"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -122,7 +123,8 @@ func List() http.HandlerFunc {
 			obj, err := dynamic.ListObjects(lctx, cli, opts)
 			if err != nil {
 				log.ErrorContext(lctx, "cannot list resources",
-					slog.String("gvr", gvr.String()), slog.Any("err", err))
+					// #1684: the apiserver's StatusError text is never logged.
+					slog.String("gvr", gvr.String()), redact.UpstreamErr("err", err))
 				// #1115 — the page budget ran out: a clear 504, never a list
 				// silently missing the GVRs it could not read.
 				if credhttp.WriteBudgetError(wri, err) {

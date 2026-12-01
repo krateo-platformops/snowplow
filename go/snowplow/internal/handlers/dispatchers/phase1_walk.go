@@ -1831,7 +1831,7 @@ func (w *phase1Walker) descendChildren(ctx context.Context, gvr schema.GroupVers
 				slog.Int("depth", depth),
 				slog.String("child", key),
 				slog.Bool("gone", gone),
-				slog.Any("err", got.Err),
+				objects.ErrAttr("err", got.Err),
 			)
 			continue
 		}
