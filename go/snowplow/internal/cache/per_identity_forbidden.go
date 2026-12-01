@@ -202,7 +202,7 @@ func GenuineExternal(ext *ExternalTouchedSink, f *PerIdentityForbiddenSink) int6
 // shared identity-free shell must never hold one requester's denial).
 func DenialOnly(stage *StageErrorSink, f *PerIdentityForbiddenSink, ext *ExternalTouchedSink, class string) bool {
 	n := stage.Count()
-	return n > 0 && n == f.Stage() && GenuineExternal(ext, f) == 0 && !IsIdentityFreeClass(class)
+	return n > 0 && !stage.Degraded() && n == f.Stage() && GenuineExternal(ext, f) == 0 && !IsIdentityFreeClass(class)
 }
 
 // WatchedAbsent reports whether the process watcher is authoritative for gvr

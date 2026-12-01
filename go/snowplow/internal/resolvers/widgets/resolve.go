@@ -196,6 +196,18 @@ func Resolve(ctx context.Context, opts ResolveOptions) (*Widget, error) {
 		if _, refused := api.AsReservedExtrasError(err); !refused {
 			log.Log(ctx, apiRefFailureLevel(ctx, opts.In, err), "unable to resolve api reference", redact.UpstreamErr(err))
 		}
+		// #1697 — a widget that opted in (krateo.io/api-ref-on-error: template)
+		// renders its template from a fixed-class stand-in, with no status.error;
+		// the body is declined by the Put-gate (apiref_on_error.go).
+		if apiRefOnErrorTemplate(opts.In) {
+			if standIn, reason, ok := apiRefStandIn(err); ok {
+				markApiRefDegraded(ctx, reason)
+				ds = standIn
+				err = nil
+			}
+		}
+	}
+	if err != nil {
 		maps.SetNestedField(opts.In.Object, err.Error(), "status", "error")
 		return opts.In, cache.WrapResolveStage(cache.ResolveStageApiRef, "resolve apiRef "+stageObject(opts.In), err)
 	}

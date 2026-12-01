@@ -287,16 +287,16 @@ var b777Consumers = map[string]string{
 	"resolveResourceRefs": "spec.resourcesRefsTemplate (static spec.resourcesRefs go to " +
 		"resourcesrefs.Resolve without the dict)",
 	// extras-MOVING or extras-FREE handlers — proven not to put an extra in the body:
-	"mergeExtras":                      "puts the extras into the dict only; the dict reaches the body only through the templates above",
-	"injectSlice":                      "writes ds[slice] from request pagination; reads no extra",
+	"mergeExtras":                           "puts the extras into the dict only; the dict reaches the body only through the templates above",
+	"injectSlice":                           "writes ds[slice] from request pagination; reads no extra",
 	"sanitizeUndeclaredViewerContextExtras": "strips undeclared identity keys (A-3); emits a subset of its input",
 	// #1477 — the A-3 strip + A2 declared-identity injection Resolve applied
 	// inline before, extracted so ApiRefExtras derives from the same pair.
-	"resolveInputExtras": "strips undeclared identity keys (A-3) and injects the declared identity (A2, from the JWT); emits a subset of its input plus server-side identity values",
-	"resourcesrefstemplate.Resolve":    "spec.resourcesRefsTemplate (inside resolveResourceRefs)",
-	"widgetdatatemplate.Resolve":       "spec.widgetDataTemplate (inside resolveWidgetData)",
-	"apiref.Resolve":                   "spec.apiRef (inside resolveApiRef)",
-	"apirefOptionsFor":                 "spec.apiRef (builds the apiref.Resolve options inside resolveApiRef; #874)",
+	"resolveInputExtras":            "strips undeclared identity keys (A-3) and injects the declared identity (A2, from the JWT); emits a subset of its input plus server-side identity values",
+	"resourcesrefstemplate.Resolve": "spec.resourcesRefsTemplate (inside resolveResourceRefs)",
+	"widgetdatatemplate.Resolve":    "spec.widgetDataTemplate (inside resolveWidgetData)",
+	"apiref.Resolve":                "spec.apiRef (inside resolveApiRef)",
+	"apirefOptionsFor":              "spec.apiRef (builds the apiref.Resolve options inside resolveApiRef; #874)",
 	// #1116 — reads only the apiRef error's TYPE (a reserved-extras refusal)
 	// to keep it out of the ERROR log; it puts nothing in the body.
 	"api.AsReservedExtrasError": "spec.apiRef (classifies the apiRef error; extras-free, writes no body)",
@@ -317,7 +317,14 @@ var b777Consumers = map[string]string{
 	// #1687 — hands the CR's widgetDataTemplate / resourcesRefsTemplate text to
 	// the cell's narrow scope for the list-narrowing shadow; it reads no extra
 	// and puts nothing in the body.
-	"registerNarrowWidget": "none: reads the CR's templates for the narrowing analysis only; extras-free, writes no body",
+	// #1697 — reached only when the apiRef FAILED (an absent apiRef resolves to an
+	// empty dict and never errors), so each is gated by spec.apiRef; they read the
+	// CR's annotation and the error's type and put a fixed-class stand-in into ds,
+	// no extra and no error text.
+	"apiRefOnErrorTemplate": "spec.apiRef (reads the CR's opt-in annotation on an apiRef failure; extras-free, writes no body)",
+	"apiRefStandIn":         "spec.apiRef (builds the fixed-class stand-in from the apiRef error's type; reads no extra, no error text)",
+	"markApiRefDegraded":    "spec.apiRef (bumps the stage-error sink so the Put-gate declines the body; writes no body)",
+	"registerNarrowWidget":  "none: reads the CR's templates for the narrowing analysis only; extras-free, writes no body",
 }
 
 // TestB777_ExtrasConsumersAreEnumerated — B10, the Go-side structural guard. It

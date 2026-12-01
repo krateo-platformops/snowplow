@@ -55,6 +55,30 @@ evaluate against. Pagination (`?page` / `?perPage`) and `?extras` flow
 error preserves the upstream apiserver status code (a 403 stays a 403 on the
 wire, not a 500).
 
+#### `krateo.io/api-ref-on-error: template` (opt-in)
+
+By default an apiRef failure is the widget's failure: `status.error` is set and
+the widget's templates do not run. A widget whose template already has a "data
+not available" branch can opt in with the annotation
+`krateo.io/api-ref-on-error: template` (any other value, or no annotation, leaves
+the behaviour above unchanged). When the apiRef then fails, `widgetDataTemplate`
+(and `resourcesRefsTemplate`) run against this stand-in for the apiRef result,
+and `status.error` is not set:
+
+```json
+{"available": false, "reason": "Forbidden", "status": 403}
+```
+
+- `reason` is one of `Forbidden`, `NotFound`, `Timeout`, `JQCompile`, `JQRuntime`,
+  `Upstream5xx`, `Unavailable`, chosen from the type of the failure. It is never
+  error text: no apiserver message, no jq message, no identity.
+- `status` is the HTTP code the failure carries, else `0`.
+- On success the apiRef result is unchanged and has no `available` key, so test
+  `.available == false`, not `.available`.
+- A result rendered from the stand-in is served but never stored in the cache:
+  the next request or refresh resolves the real apiRef again.
+- Not covered: a reserved-extras refusal (400) and a cancelled request.
+
 A widget needs no `apiRef`: a static widget (only `widgetData` + `resourcesRefs`)
 resolves against an empty `ds` (still seeded with `extras` — see below).
 
