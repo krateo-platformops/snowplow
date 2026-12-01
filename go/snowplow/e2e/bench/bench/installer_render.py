@@ -167,7 +167,7 @@ def check(installer_pulled: str, values: dict, cluster_resource_namespace: str, 
     return {"kind": "installer_render_check", "ok": True, "cr_api_version": cr["apiVersion"],
             "internal_tls": spec.get("internalTls"), "cluster_resource_namespace": cluster_resource_namespace,
             "enabled": sorted(enabled), "rendered": rendered,
-            "components": [{"name": (d.get("metadata") or {}).get("name"), "kind": d.get("kind"),
+            "components": [{"name": (d.get("metadata") or {}).get("name"), "kind": d.get("kind"), "apiVersion": d.get("apiVersion"),
                             "namespace": (d.get("metadata") or {}).get("namespace"), "spec": d.get("spec")}
                            for d in comps]}
 

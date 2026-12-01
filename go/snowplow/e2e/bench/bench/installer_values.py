@@ -103,7 +103,14 @@ core-provider:
 
 
 def document(snowplow_tag: str, frontend_tag: str = "", snowplow_env: dict[str, str] | None = None,
-             snowplow_repository: str = "", snowplow_registry: str = "") -> str:
+             snowplow_repository: str = "", snowplow_registry: str = "", installer_schema: dict | None = None) -> str:
+    """The values document (see document_filled); the defaults it filled are what document_filled also returns."""
+    return document_filled(snowplow_tag, frontend_tag, snowplow_env, snowplow_repository, snowplow_registry, installer_schema)[0]
+
+
+def document_filled(snowplow_tag: str, frontend_tag: str = "", snowplow_env: dict[str, str] | None = None,
+                    snowplow_repository: str = "", snowplow_registry: str = "",
+                    installer_schema: dict | None = None) -> tuple[str, dict]:
     """The values document of a run whose snowplow image tag is `snowplow_tag` (SNOWPLOW_TAG), whose
     frontend image tag override is `frontend_tag` (FRONTEND_TAG; empty: none) and whose declared
     snowplow environment is `snowplow_env` (SNOWPLOW_ENV, bench/snowplow_env.py: Go runtime keys,
@@ -139,11 +146,15 @@ def document(snowplow_tag: str, frontend_tag: str = "", snowplow_env: dict[str, 
             node = node.setdefault(seg, {})
         node[rest[-1]] = [dict(SNOWPLOW_POOL_TOLERATION)]
     cv = icv.merge(icv.nest(icv.with_empty_maps(rec)), own)      # #1694: 057's empty maps too, as `{}`
+    # #1702: the installer's own schema default for every path 057 sets and the bench does not record, where the schema declares one
+    # (no installer schema given: none, as before: the callers that write a run's values pass the pulled installer's)
+    filled = icv.fill_unrecorded_defaults(cv, rec, installer_schema) if installer_schema else {}
     feats = installer_features.bench_features()
-    return TEMPLATE.format(features=installer_features.values_block(feats), internal_tls=internal_tls_block(feats),
+    text = TEMPLATE.format(features=installer_features.values_block(feats), internal_tls=internal_tls_block(feats),
                            component_values=yaml.safe_dump({"componentValues": cv}, sort_keys=True,
                                                            default_flow_style=False, width=1000),
                            krateo_namespace=KRATEO_NAMESPACE)
+    return text, filled
 
 
 def internal_tls_block(features: dict[str, bool]) -> str:
@@ -180,6 +191,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="SNOWPLOW_IMAGE_REPOSITORY: a candidate arm's image repository (the run's, bench/candidate.py)")
     ap.add_argument("--snowplow-env", default="",
                     help="SNOWPLOW_ENV: the run's declared snowplow environment (bench/snowplow_env.py)")
+    ap.add_argument("--installer-pulled", default="",
+                    help="the pulled installer (<dir>/installer/values.schema.json): its schema defaults fill what 057 sets and the bench "
+                         "does not record (#1702); with --out, the filled paths go to <out dir>/installer-values-defaults.json")
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     if not a.snowplow_tag:
@@ -191,10 +205,28 @@ def main(argv: list[str] | None = None) -> int:
     except snowplow_env.Refused as e:
         print(f"refusing: {e}", file=sys.stderr)
         return 2
+    schema = None
+    if a.installer_pulled:
+        import json
+        try:
+            with open(os.path.join(a.installer_pulled, "installer", "values.schema.json"), encoding="utf-8") as fh:
+                schema = json.load(fh)
+        except (OSError, ValueError) as e:
+            print(f"refusing: the installer's values.schema.json could not be read ({type(e).__name__}): {e}", file=sys.stderr)
+            return 2
+    text, filled = document_filled(a.snowplow_tag, a.frontend_tag, env, a.snowplow_repository, a.snowplow_registry, schema)
     tmp = a.out + ".part"
     with open(tmp, "w") as fh:
-        fh.write(document(a.snowplow_tag, a.frontend_tag, env, a.snowplow_repository, a.snowplow_registry))
+        fh.write(text)
     os.replace(tmp, a.out)
+    if a.installer_pulled:
+        import json
+        side = os.path.join(os.path.dirname(os.path.abspath(a.out)), "installer-values-defaults.json")
+        with open(side, "w", encoding="utf-8") as fh:
+            json.dump({"kind": "installer_values_defaults", "rule": "the installer's own values.schema.json default for a path 057 sets "
+                       "and the bench does not record (#1702); no 057 value", "filled": filled}, fh, indent=1, sort_keys=True)
+        print(f"installer values: {len(filled)} unrecorded path(s) filled with the installer schema's own default"
+              + (": " + ", ".join(f"{p}={json.dumps(d, sort_keys=True)[:80]}" for p, d in sorted(filled.items())) if filled else ""))
     return 0
 
 
