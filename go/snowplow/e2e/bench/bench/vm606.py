@@ -1216,6 +1216,14 @@ python3 - > "$M/bootstrap.json.tmp" <<'PY'
 import json, subprocess
 def out(*a):
     return subprocess.run(a, capture_output=True, text=True, check=True).stdout.strip()
+def why(t):
+    # the head, then the LAST line that starts with Error: whole (bench/errtail.py's rule; this script cannot import the bench): a bare
+    # tail cut run 34's cause off. Without an Error: line, the head and the tail.
+    t = t.strip()
+    errs = [l.strip() for l in t.splitlines() if l.strip().startswith("Error:")]
+    if errs:
+        return errs[-1][:400] if t.startswith(errs[-1]) else t[:160] + " ... " + errs[-1][:400]
+    return t if len(t) <= 460 else t[:160] + " ... " + t[len(t) - 300:]
 def container_start():
     # #1690: ONE throwaway container on a throwaway netavark network, the image the candidate build probe uses (the Dockerfile first
     # stage). Run 34 launch failed here after up had passed: netavark needs nft. The result, or the real error, goes in the record.
@@ -1231,7 +1239,7 @@ def container_start():
         err = "%s: %s" % (type(e).__name__, e)
     finally:
         subprocess.run(["podman", "network", "rm", "-f", net], capture_output=True, text=True)
-    return "ok" if not err else "FAILED: " + err[-1500:]
+    return "ok" if not err else "FAILED: " + why(err)
 print(json.dumps({{
     "kubectl": json.loads(out("kubectl", "version", "--client", "-o", "json"))["clientVersion"]["gitVersion"],
     "helm": out("helm", "version", "--template", "{{{{.Version}}}}"),
@@ -1439,9 +1447,11 @@ def registry_cleanup_policies(ttl_hours: int) -> list[dict]:
     create, and read back (registry_policy_off) before up goes on.
     The file is what the SDK's `--policy` parser takes (googlecloudsdk/command_lib/artifacts/cleanup_policy_util.py:29-109
     ParseCleanupPolicy): a JSON LIST of dicts (:48-51), each with `name` (:59-63), `action` a dict whose `type` is read (:68-81) and
-    which goes into the API's enum field BY NAME (apitools decode_field, lib/third_party/apitools/base/py/encoding_helper.py:332-341:
-    an unknown name is dropped from the enum): the enum's names are DELETE and KEEP (artifactregistry_v1_messages.py:1490-1496), so
-    the type is written "DELETE", exactly; and exactly one of `condition` / `mostRecentVersions` (:82-102), the condition's
+    which goes into the API's enum field BY NAME: the enum's names are DELETE and KEEP (artifactregistry_v1_messages.py:1490-1496), so
+    the type is written "DELETE", the enum's own name. (The client sends what the file says: a reviewer's run of the real gcloud against a
+    loopback stub showed the request body carries "Delete" as written. The drop of an unknown name is apitools' DECODE of a RESPONSE,
+    lib/third_party/apitools/base/py/encoding_helper.py:332-341, not an encode of the request: DELETE is the canonical spelling, not a
+    workaround for a client-side drop.); and exactly one of `condition` / `mostRecentVersions` (:82-102), the condition's
     olderThan parsed as a duration (:88-91, "54000s" is read, and sent as "54000.0s")."""
     # tagState ANY, explicitly (#1678): the live API stored a tagState the file did not name (run 34, attempt 3, 19:36Z); the intent is
     # EVERY version older than the run's lifetime, tagged or not. TagStateValueValuesEnum: TAG_STATE_UNSPECIFIED, TAGGED, UNTAGGED, ANY
