@@ -83,3 +83,24 @@ func TestIssue1705_WrappedGojqErrorKeepsClassAndTypes(t *testing.T) {
 		}
 	}
 }
+
+// #1705 review B1: IterateValues built its error with toRuntimeError directly,
+// so a cancelled ctx became "jq runtime error: errorString". It keeps the
+// context error now, and a real failure is still a *RuntimeError.
+func TestIssue1705_IterateValuesKeepsAContextError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	data := map[string]any{"items": []any{map[string]any{"a": "x"}}}
+	_, err := IterateValues(ctx, `[.items[] | .a | ascii_downcase]`, data, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("#1705 RED: err=%v, want context.Canceled preserved", err)
+	}
+	var re *RuntimeError
+	if errors.As(err, &re) {
+		t.Fatalf("#1705 RED: a cancelled iterator became a RuntimeError: %v", err)
+	}
+	_, err = IterateValues(context.Background(), `.a | keys`, map[string]any{"a": "text"}, nil)
+	if !errors.As(err, &re) || !strings.Contains(err.Error(), "(got string)") {
+		t.Fatalf("a real iterator error must stay a RuntimeError with its types: %v", err)
+	}
+}

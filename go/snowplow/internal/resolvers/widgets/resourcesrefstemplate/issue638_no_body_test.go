@@ -77,3 +77,35 @@ func TestIssue638_TemplateFieldRender_NoResponseBytes(t *testing.T) {
 		t.Errorf("a log line carries response bytes: %s", logs.String())
 	}
 }
+
+// #1705 review B1: a cancelled request is not an iterator failure of the
+// resourcesRefsTemplate: no ERROR/WARN, one client_canceled DEBUG line.
+func TestIssue1705_TemplateIterator_CancelledRequestIsNotAFailure(t *testing.T) {
+	run := func(cancelled bool) string {
+		var logs bytes.Buffer
+		ctx := xcontext.BuildContext(context.Background(),
+			xcontext.WithLogger(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))))
+		if cancelled {
+			c, cancel := context.WithCancel(ctx)
+			cancel()
+			ctx = c
+		}
+		ds := map[string]any{"items": []any{map[string]any{"name": "cm-a"}}}
+		items := []templatesv1.ResourceRefTemplate{{
+			Iterator: ptr.To("${ [.items[] | .name | ascii_downcase] }"),
+			Template: templatesv1.ResourceRef{ID: "x", Verb: "get", Resource: "configmaps", APIVersion: "v1", Name: "${ . }", Namespace: "ns"},
+		}}
+		_, _ = Resolve(ctx, items, ds)
+		return logs.String()
+	}
+	got := run(true)
+	if strings.Contains(got, `"level":"ERROR"`) || strings.Contains(got, `"level":"WARN"`) {
+		t.Fatalf("#1705 RED: a cancelled request logged ERROR/WARN:\n%s", got)
+	}
+	if strings.Count(got, `"reason":"client_canceled"`) != 1 {
+		t.Fatalf("want exactly one client_canceled DEBUG line:\n%s", got)
+	}
+	if ctl := run(false); strings.Contains(ctl, "client_canceled") {
+		t.Fatalf("control: a live request logged client_canceled:\n%s", ctl)
+	}
+}

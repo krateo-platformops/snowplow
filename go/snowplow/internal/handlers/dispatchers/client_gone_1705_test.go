@@ -13,6 +13,7 @@ package dispatchers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -20,9 +21,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/itchyny/gojq"
 	xcontext "github.com/krateo-platformops/plumbing/context"
+	"github.com/krateo-platformops/plumbing/http/response"
+	"github.com/krateo-platformops/snowplow/internal/objects"
 	"github.com/krateo-platformops/snowplow/internal/pagebudget"
 	restactionsapi "github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets"
@@ -115,11 +119,22 @@ type c1705Result struct {
 // and receives the request's cancel func; cancelled=true makes the client
 // leave before it returns.
 func c1705Serve(t *testing.T, resolve func(cancel context.CancelFunc) error) c1705Result {
+	return c1705ServeWith(t, false, resolve)
+}
+
+// c1705ServeWith is c1705Serve; expired=true gives the request an already
+// EXPIRED deadline instead of a cancel func (the request's own deadline is not
+// a client leaving).
+func c1705ServeWith(t *testing.T, expired bool, resolve func(cancel context.CancelFunc) error) c1705Result {
 	t.Helper()
 	h1BuildWatcher(t)
 	rec := &c1705Records{}
 	base := xcontext.BuildContext(h1ReqCtx(h1User), xcontext.WithLogger(slog.New(rec)))
 	reqCtx, cancel := context.WithCancel(base)
+	if expired {
+		cancel() // release the unused cancel ctx, then use a deadline ctx instead
+		reqCtx, cancel = context.WithDeadline(base, time.Now().Add(-time.Second))
+	}
 	defer cancel()
 
 	cr := h1WidgetUnstructured(map[string]any{})
@@ -275,5 +290,69 @@ func TestIssue1705_PageBudgetErrorIsNotAClientCancel(t *testing.T) {
 	}
 	if restactionsapi.ClientCanceled(context.Background(), context.Canceled) {
 		t.Fatalf("a context.Canceled under a live ctx is not this request's cancel")
+	}
+}
+
+// Review B2: the request's own DEADLINE expiring is not a client leaving. A real
+// error under an expired deadline is a failure: ERROR logged, 5xx, no 499, no
+// client_canceled line (RequestCanceled must be context.Canceled, not any Err).
+func TestIssue1705_ExpiredDeadlineIsNotAClientCancel(t *testing.T) {
+	typeErr := c1705RealTypeError(t)
+	got := c1705ServeWith(t, true, func(context.CancelFunc) error {
+		return fmt.Errorf("unable to resolve widgetDataTemplate: %w", jqsupport.SanitizeError(typeErr))
+	})
+	if got.code == 499 || got.code < 500 {
+		t.Fatalf("an expired deadline answered %d, want a 5xx and never 499", got.code)
+	}
+	if got.debug != 0 {
+		t.Fatalf("an expired deadline logged client_canceled")
+	}
+	joined := strings.Join(got.loud, "\n")
+	if !strings.Contains(joined, "ERROR unable to resolve widget") {
+		t.Fatalf("a real error under an expired deadline must still log at ERROR, got %q", got.loud)
+	}
+	if len(got.spans) != 1 || got.spans[0].Status().Code != codes.Error {
+		t.Fatalf("span must end in Error")
+	}
+	if got.cached {
+		t.Fatalf("a failed resolve was cached")
+	}
+}
+
+// The dispatched-CR read (fetchObjectFn) runs before the resolve: a read cut by
+// the client leaving answers 499 with no ERROR line, on both handlers; with the
+// client present the read's own error is answered as before.
+func TestIssue1705_CRFetchCutByClientLeaving_Is499(t *testing.T) {
+	for _, h := range []struct {
+		name string
+		mk   func() http.Handler
+	}{{"widgets", Widgets}, {"restactions", RESTAction}} {
+		for _, cancelled := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/cancelled=%v", h.name, cancelled), func(t *testing.T) {
+				h1BuildWatcher(t)
+				rec := &c1705Records{}
+				ctx := xcontext.BuildContext(h1ReqCtx(h1User), xcontext.WithLogger(slog.New(rec)))
+				ctx, cancel := context.WithCancel(ctx)
+				defer cancel()
+				if cancelled {
+					cancel()
+				}
+				restore := setFetchObjectForTest(func(*http.Request) objects.Result {
+					return objects.Result{Err: response.New(http.StatusInternalServerError, errors.New("read failed"))}
+				})
+				defer restore()
+				w := httptest.NewRecorder()
+				h.mk().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/call", nil).WithContext(ctx))
+				if cancelled {
+					if w.Code != 499 || len(rec.loud()) != 0 || rec.debugWithReason("client_canceled") != 1 {
+						t.Fatalf("code=%d loud=%q debug=%d, want 499, silent, one client_canceled", w.Code, rec.loud(), rec.debugWithReason("client_canceled"))
+					}
+					return
+				}
+				if w.Code != http.StatusInternalServerError {
+					t.Fatalf("control: code=%d, want the read's own 500", w.Code)
+				}
+			})
+		}
 	}
 }

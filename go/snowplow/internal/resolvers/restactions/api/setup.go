@@ -116,6 +116,12 @@ func stagePlanElements(ctx context.Context, log *slog.Logger, in *templates.API,
 	// logged and the stage silently dispatched nothing.
 	elems, err := jqsupport.IterateValues(ctx, it, dict, nil)
 	if err != nil {
+		if ClientCanceled(ctx, err) {
+			// #1705 — the client left: not an iterator failure. One DEBUG line;
+			// the caller records no stage failure for it (planStage).
+			LogClientCanceled(ctx, log, "iterator")
+			return nil, err
+		}
 		if errors.Is(err, jqsupport.ErrIteratorNoValue) {
 			// The iterator read a null or no value: the upstream produced
 			// nothing. Same empty plan as pre-#638 (which logged it at ERROR

@@ -37,6 +37,8 @@ func (c *c1705Log) Handle(_ context.Context, r slog.Record) error {
 func (c *c1705Log) WithAttrs([]slog.Attr) slog.Handler { return c }
 func (c *c1705Log) WithGroup(string) slog.Handler      { return c }
 
+func (c *c1705Log) logger() *slog.Logger { return slog.New(c) }
+
 func (c *c1705Log) loud() (out []string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

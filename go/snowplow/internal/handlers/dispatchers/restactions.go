@@ -162,6 +162,9 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	depEpoch := cache.DepGenEpochNow()
 	got := fetchObjectFn(req)
 	if got.Err != nil {
+		if answerClientGone(req.Context(), req, wri) { // #1705: a read cut by the client's leaving
+			return
+		}
 		response.Encode(wri, got.Err)
 		return
 	}
