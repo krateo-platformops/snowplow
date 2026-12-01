@@ -314,6 +314,10 @@ var b777Consumers = map[string]string{
 	// #1688 — the failure lines log an error through the redaction helper
 	// (status, reason, digest, service accounts); it writes no body.
 	"redact.UpstreamErr": "none: renders an error as a log attribute only; extras-free, writes no body",
+	// #1687 — hands the CR's widgetDataTemplate / resourcesRefsTemplate text to
+	// the cell's narrow scope for the list-narrowing shadow; it reads no extra
+	// and puts nothing in the body.
+	"registerNarrowWidget": "none: reads the CR's templates for the narrowing analysis only; extras-free, writes no body",
 }
 
 // TestB777_ExtrasConsumersAreEnumerated — B10, the Go-side structural guard. It

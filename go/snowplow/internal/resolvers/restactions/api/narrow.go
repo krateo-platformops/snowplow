@@ -69,12 +69,19 @@
 //
 // Anything else WIDENS the edge to all, for good. Unknown is never narrowed.
 //
-// THE CHAIN IS THE RESTACTION'S ONLY (Widget == nil), even when the cell is a
-// widget whose resolve runs this RESTAction in-process. That is sound: a
-// widget's output is a function of its RESTAction's output and of cell
-// constants (extras and slice are in its key), so a list change that leaves
-// the RESTAction's output unchanged leaves the widget's unchanged. It is less
-// precise than analysing the widget templates too, which is a follow-up.
+// THE CHAIN CARRIES THE WIDGET'S OWN TEMPLATES (#1687). A widget cell's bytes
+// are a function of its RESTAction's output AND of the widget's
+// widgetDataTemplate / resourcesRefsTemplate jq, and that jq can read an input
+// no edge covers (the clock: `now`; any builtin that is not a function of its
+// input). widgets.Resolve registers the templates it renders on the key's
+// NarrowScope (cache.RegisterNarrowWidget, from the same accessors the
+// resolver renders from), and NarrowDecide analyses the chain WITH each of
+// them (jqinterest.Chain.Widget): an unprovable construct widens every edge of
+// the key, a widget that reads fields of the RESTAction output narrows by what
+// it reads. A scope with no widget is a RESTAction cell (Widget == nil). A
+// nested resolve:true widget shares its parent's key, so a scope holds every
+// widget rendered under it and an edge keeps the union of the analyses
+// (widened as soon as one is).
 //
 // spec.filter comes from ResolveOptions.SpecFilter; a caller that does not
 // pass it gets the analysis of the whole dict, which is a sound
@@ -86,6 +93,7 @@ package api
 
 import (
 	"encoding/json"
+	"reflect"
 	"sync"
 	"sync/atomic"
 
@@ -259,7 +267,7 @@ func (n *narrowRun) NarrowDecide(untracked bool) []cache.NarrowDecision {
 		if ra == nil {
 			ra = narrowChainRA(r.opts.Items, r.opts.SpecFilter)
 		}
-		in := analyzeNarrow(ra, k.stage)
+		in := analyzeNarrowWidgets(ra, n.scope.Widgets(), k.stage)
 		switch {
 		case in.All:
 			widen(k.dk, cache.CommitWhyOfAnalysis(in.Why))
@@ -313,11 +321,65 @@ var (
 	narrowMemoN atomic.Int64
 )
 
-func analyzeNarrow(ra *jqinterest.RESTAction, tracked string) jqinterest.Interest {
+// sourcePaginationRead is the one ds read widgets.Resolve makes outside the
+// templates: cache.SourcePagination(ds) takes slice.continue and slice.cursor
+// of the data source into the resourcesRefs slice. It is part of the widget's
+// reads, so a source that derives them from the list keeps its marks.
+const sourcePaginationRead = "${ [.slice.continue, .slice.cursor] }"
+
+// NarrowWidget maps the templates a widget renders onto the analyzer's model.
+// widgets.Resolve calls it with the exact values it renders (the accessors'
+// results), so the analysed templates are the rendered ones.
+func NarrowWidget(wdt []templates.WidgetDataTemplate, rrt []templates.ResourceRefTemplate) *jqinterest.Widget {
+	w := &jqinterest.Widget{DataTemplates: []string{sourcePaginationRead}}
+	for _, t := range wdt {
+		w.DataTemplates = append(w.DataTemplates, t.Expression)
+	}
+	for _, t := range rrt {
+		w.ResourcesRefs = append(w.ResourcesRefs, jqinterest.ResourcesRef{
+			Iterator: ptr.Deref(t.Iterator, ""),
+			Fields: []string{t.Template.ID, t.Template.APIVersion, t.Template.Name,
+				t.Template.Namespace, t.Template.Resource},
+		})
+	}
+	return w
+}
+
+// analyzeNarrowWidgets is the edge's interest for a cell holding widgets: the
+// union of the analyses of the chain with each widget, All as soon as one is.
+// No widget is the RESTAction cell's analysis.
+func analyzeNarrowWidgets(ra *jqinterest.RESTAction, ws []*jqinterest.Widget, tracked string) jqinterest.Interest {
+	if len(ws) == 0 {
+		return analyzeNarrow(ra, nil, tracked)
+	}
+	var out jqinterest.Interest
+	for _, w := range ws {
+		in := analyzeNarrow(ra, w, tracked)
+		if in.All || in.ReadsEverything() {
+			return in
+		}
+		for _, rd := range in.Reads {
+			dup := false
+			for _, have := range out.Reads {
+				if reflect.DeepEqual(have, rd) {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				out.Reads = append(out.Reads, rd)
+			}
+		}
+	}
+	return out
+}
+
+func analyzeNarrow(ra *jqinterest.RESTAction, w *jqinterest.Widget, tracked string) jqinterest.Interest {
 	b, err := json.Marshal(struct {
 		RA      *jqinterest.RESTAction
+		Widget  *jqinterest.Widget
 		Tracked string
-	}{ra, tracked})
+	}{ra, w, tracked})
 	if err != nil {
 		return jqinterest.Interest{All: true, Why: "parse: unmarshalable chain"}
 	}
@@ -325,7 +387,7 @@ func analyzeNarrow(ra *jqinterest.RESTAction, tracked string) jqinterest.Interes
 	if v, ok := narrowMemo.Load(key); ok {
 		return v.(jqinterest.Interest)
 	}
-	in := jqinterest.Analyze(jqinterest.Chain{RA: *ra, Tracked: tracked}, jqsupport.ModuleLoader())
+	in := jqinterest.Analyze(jqinterest.Chain{RA: *ra, Tracked: tracked, Widget: w}, jqsupport.ModuleLoader())
 	if narrowMemoN.Load() < narrowMemoMax {
 		if _, loaded := narrowMemo.LoadOrStore(key, in); !loaded {
 			narrowMemoN.Add(1)
