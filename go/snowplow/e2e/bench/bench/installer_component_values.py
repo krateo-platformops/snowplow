@@ -522,7 +522,8 @@ def check_chart(schema: dict, version: str, rec: dict | None = None) -> None:
     """Refused unless the chart's schema declares every path the bench writes from the record, and agrees
     with the record's installer_schema facts (what decides the bench's own receiver toleration)."""
     rec = load() if rec is None else validate(rec)
-    missing = sorted(p for p in bench_paths(rec) if not declared(schema, p))
+    # every path the bench writes: the switches and sizes, and the empty maps (#1694: a closed map would reject a `{}` the schema does not name)
+    missing = sorted(p for p in with_empty_maps(rec) if not declared(schema, p))
     if missing:
         raise Refused(f"installer {version} cannot express {len(missing)} of 057's recorded component value(s): "
                       f"{', '.join(missing[:8])}{' ...' if len(missing) > 8 else ''}")

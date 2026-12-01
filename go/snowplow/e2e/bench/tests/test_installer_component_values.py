@@ -420,8 +420,12 @@ def test_falsifier_the_chart_check_refuses_an_installer_that_cannot_express_a_re
     schema = {"properties": {"componentValues": {"properties": {}}}}
     with pytest.raises(icv.Refused, match=r"installer 0\.3\.641 cannot express \d+ of 057's recorded component"):
         icv.check_chart(schema, "0.3.641")
-    full = _schema_with(icv.bench_paths(), icv.receiver_on_snowplow_node())
+    full = _schema_with(icv.with_empty_maps(), icv.receiver_on_snowplow_node())
     icv.check_chart(full, "0.3.735")
+    # #1694: an installer whose schema does not name a path the bench writes as `{}` cannot express it either
+    only_switches = _schema_with(icv.bench_paths(), icv.receiver_on_snowplow_node())
+    with pytest.raises(icv.Refused, match=r"cannot express \d+ of 057's recorded component"):
+        icv.check_chart(only_switches, "0.3.735")
 
 
 def test_drift_names_what_moved():
@@ -510,8 +514,8 @@ def test_falsifier_a_chart_whose_schema_disagrees_with_the_records_fact_is_refus
     with pytest.raises(icv.Refused, match=rf"installer 9\.9\.9's values schema {'declares' if schema_has else 'does not declare'} "
                                           rf"componentValues\.otel-collector-daemonset\.opentelemetry-collector\.tolerations, "
                                           rf"and the record .* says it {'does' if record_has else 'does not'}: record 057 again"):
-        icv.check_chart(_schema_with(icv.bench_paths(rec), schema_has), "9.9.9", rec)
-    icv.check_chart(_schema_with(icv.bench_paths(rec), record_has), "9.9.9", rec)       # agreeing: passes
+        icv.check_chart(_schema_with(icv.with_empty_maps(rec), schema_has), "9.9.9", rec)
+    icv.check_chart(_schema_with(icv.with_empty_maps(rec), record_has), "9.9.9", rec)       # agreeing: passes
 
 
 def test_drift_names_a_schema_fact_that_moved():

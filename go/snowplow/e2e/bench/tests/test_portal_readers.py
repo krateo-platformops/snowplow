@@ -56,7 +56,7 @@ def _portal_block() -> dict:
     portal switches (#1572, bench/installer_component_values.py; its identity switches ON on 057 are not
     written: no demo or admin user)."""
     from bench import installer_component_values as icv
-    return {**icv.nest(icv.bench_paths()).get("portal", {}), "readerGroups": [rbac_model.BASE_GROUP]}
+    return {**icv.nest(icv.with_empty_maps()).get("portal", {}), "readerGroups": [rbac_model.BASE_GROUP]}
 
 
 def _values(tmp_path, doc=None):
