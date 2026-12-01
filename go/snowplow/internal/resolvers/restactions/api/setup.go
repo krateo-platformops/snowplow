@@ -176,7 +176,7 @@ func recordMalformedDialSkip(log *slog.Logger, name, path string, sr skipReason)
 	// a spike alert needs — 3 fixed compile-time keys, no per-path cardinality); the
 	// finer sub-reason DETAIL rides the DEBUG line for coordinate-shape triage.
 	bumpMalformedDialSkipped(sr.class)
-	log.Debug("skipping api call: "+sr.detail+" — not dialing",
+	attrs := []slog.Attr{
 		slog.String("name", name),
 		// #1138 — the rendered path can hold caller input or an author-templated
 		// query value: logged as every logged URL is, its query values replaced.
@@ -184,8 +184,18 @@ func recordMalformedDialSkip(log *slog.Logger, name, path string, sr skipReason)
 		// the option carries the rule instead (createRequestOptionWith).
 		slog.String("path", redact.Path(path)),
 		slog.String("reason_class", sr.class),
-		slog.String("reason", sr.detail),
-	)
+		slog.String("reason", sr.logText()),
+	}
+	if sr.jq != (jqFault{}) {
+		// #1692 — a jq skip is logged by what is known of the failed filter, never
+		// by the error's text: a runtime error quotes the data it evaluated, which
+		// can hold an identity. The stage name and the path are above.
+		attrs = append(attrs,
+			slog.String("jq_phase", sr.jq.phase),
+			slog.String("jq_class", sr.jq.class),
+			slog.String("filter_sha256", sr.jq.filterDigest))
+	}
+	log.LogAttrs(context.Background(), slog.LevelDebug, "skipping api call: "+sr.logText()+" — not dialing", attrs...)
 }
 
 // createRequestOption renders one api-call RequestOptions from the stage `in`
@@ -226,6 +236,7 @@ func createRequestOptionWith(in *templates.API, pt *pathtemplate.Template, ds an
 	// out.Payload / out.Headers hold the evalJQE result ("" on error) — never the
 	// error text — and are not dialed at all on the skip path.
 	var payloadErr, headerErr error
+	var headerFilter string // the header whose error is headerErr
 	if in.Payload != nil {
 		var pv string
 		pv, payloadErr = evalJQE(*in.Payload, ds)
@@ -237,7 +248,7 @@ func createRequestOptionWith(in *templates.API, pt *pathtemplate.Template, ds an
 		for _, h := range in.Headers {
 			hv, herr := evalJQE(h, ds)
 			if herr != nil && headerErr == nil {
-				headerErr = herr // first erroring header wins the skip reason
+				headerErr, headerFilter = herr, h // first erroring header wins the skip reason
 			}
 			out.Headers = append(out.Headers, hv)
 		}
@@ -265,8 +276,8 @@ func createRequestOptionWith(in *templates.API, pt *pathtemplate.Template, ds an
 		// as a garbage apiserver path → 404). Mark invalid so the caller SKIPS the
 		// dial; the error text is surfaced in out.Path for the skip DEBUG only,
 		// never dialed.
-		out.Path = pathErr.Error()
-		return out, false, skipReason{class: reasonJQPathError, detail: "path jq expression errored: " + pathErr.Error()}
+		out.Path = ""
+		return out, false, jqSkip(reasonJQPathError, "path jq expression", in.Path, pathErr)
 	}
 	// #1123 — a template that rendered no path names nothing to call: it produced
 	// no output (`${ empty }`); an expression that rendered empty is refused above
@@ -283,10 +294,10 @@ func createRequestOptionWith(in *templates.API, pt *pathtemplate.Template, ds an
 	// wire. Precedence: path first (it decides dialability), then payload, then
 	// header.
 	if payloadErr != nil {
-		return out, false, skipReason{class: reasonJQPayloadError, detail: "payload jq expression errored: " + payloadErr.Error()}
+		return out, false, jqSkip(reasonJQPayloadError, "payload jq expression", *in.Payload, payloadErr)
 	}
 	if headerErr != nil {
-		return out, false, skipReason{class: reasonJQHeaderError, detail: "header jq expression errored: " + headerErr.Error()}
+		return out, false, jqSkip(reasonJQHeaderError, "header jq expression", headerFilter, headerErr)
 	}
 	if !apiserver {
 		// #1112 D2 — a named endpoint: the collapse refusal applies (a missing

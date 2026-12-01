@@ -72,7 +72,7 @@ func JQ() http.HandlerFunc {
 			ModuleLoader: jqsupport.ModuleLoader(),
 		})
 		if err != nil {
-			log.ErrorContext(req.Context(), "unable to evaluate JQ query", redact.UpstreamErr(err))
+			log.ErrorContext(req.Context(), "unable to evaluate JQ query", redact.UpstreamErr(jqsupport.SanitizeError(err)))
 			response.InternalError(wri, err)
 			return
 		}

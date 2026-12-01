@@ -80,8 +80,59 @@ func isQueryDerived(err error) bool {
 	if errors.As(err, &pe) {
 		return true
 	}
+	// The wrappers are fmt.Errorf("... %w", cause): they WRAP. A runtime error
+	// raised by the data (jq `error(.field)`) renders as the data's own string
+	// and wraps nothing, so a message that merely STARTS with the wrapper text
+	// ("invalid jq query ...") must not pass for one (#1692).
+	if errors.Unwrap(err) == nil {
+		return false
+	}
 	msg := err.Error()
 	return strings.HasPrefix(msg, "invalid jq query ") || strings.HasPrefix(msg, "unable to compile jq query ")
+}
+
+// Fault phases: where in the life of a filter it failed.
+const (
+	FaultParse   = "parse"
+	FaultCompile = "compile"
+	FaultRuntime = "runtime"
+)
+
+// FaultOf is what may be said about a jq error on a log line or a span without
+// quoting anything: the phase (FaultParse, FaultCompile, FaultRuntime) and the
+// class (the gojq error's Go type name, e.g. "ParseError" or "iteratorError").
+// It reads no message, so a runtime error that quotes data (#1692) is reduced
+// to its class by construction. nil gives "", "".
+func FaultOf(err error) (phase, class string) {
+	if err == nil {
+		return "", ""
+	}
+	var re *RuntimeError
+	if errors.As(err, &re) {
+		return FaultRuntime, re.Class
+	}
+	var pe *gojq.ParseError
+	switch {
+	case errors.As(err, &pe):
+		phase = FaultParse
+	case isQueryDerived(err):
+		phase = FaultCompile
+	default:
+		return FaultRuntime, toRuntimeError(err).Class
+	}
+	inner := err
+	for u := errors.Unwrap(inner); u != nil; u = errors.Unwrap(inner) {
+		inner = u
+	}
+	return phase, goTypeName(inner)
+}
+
+func goTypeName(err error) string {
+	class := reflect.TypeOf(err).String()
+	if i := strings.LastIndex(class, "."); i >= 0 {
+		class = class[i+1:]
+	}
+	return class
 }
 
 func toRuntimeError(err error) *RuntimeError {
@@ -94,12 +145,7 @@ func toRuntimeError(err error) *RuntimeError {
 		}
 		inner = u
 	}
-	t := reflect.TypeOf(inner)
-	class := t.String()
-	if i := strings.LastIndex(class, "."); i >= 0 {
-		class = class[i+1:]
-	}
-	re := &RuntimeError{Class: class}
+	re := &RuntimeError{Class: goTypeName(inner)}
 	v := reflect.ValueOf(inner)
 	if v.Kind() == reflect.Pointer {
 		v = v.Elem()
