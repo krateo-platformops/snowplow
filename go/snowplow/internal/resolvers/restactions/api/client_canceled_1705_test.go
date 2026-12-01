@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/jwtutil"
@@ -128,6 +129,16 @@ func TestIssue1705_FailureLevelOf_CancelIsDebugAndNotNoted(t *testing.T) {
 	ctx, _ := c1705Ctx(true)
 	if got := FailureLevelOf(ctx, slog.LevelError, "t", context.Canceled); got != slog.LevelDebug {
 		t.Fatalf("level=%v, want DEBUG for a cancelled request's error", got)
+	}
+	// A request whose own DEADLINE expired is not a client leaving (review B2):
+	// even a context.Canceled error under it keeps its level.
+	dctx, dcancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer dcancel()
+	if got := FailureLevelOf(dctx, slog.LevelError, "t", context.Canceled); got != slog.LevelError {
+		t.Fatalf("level=%v: an expired deadline must not demote a failure line", got)
+	}
+	if RequestCanceled(dctx) {
+		t.Fatalf("RequestCanceled counted an expired deadline as a client cancel")
 	}
 	live, _ := c1705Ctx(false)
 	if got := FailureLevelOf(live, slog.LevelError, "t", context.Canceled); got != slog.LevelError {
