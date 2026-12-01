@@ -1278,7 +1278,6 @@ s_rehearsal() {
 s_registry() {
   write_installer_values
   installer_render_check || return 1
-  spec_required_check || return 1
   local rc=0 ln override=()
   # run 26: the frontend image the run overrides is rendered and resolved too
   if [[ -n "$FRONTEND_TAG" ]]; then
@@ -1301,6 +1300,8 @@ s_registry() {
     4) record_failure "registry FAILED: the registry gave NO ANSWER for some of this install's private charts and images within the step's bound (above: which call, how often): whether the ghcr pull token resolves them is unknown"; return 1 ;;
     *) record_failure "registry FAILED: the ghcr pull token does not resolve this install's private charts and images"; return 1 ;;
   esac
+  # #1694: after the token resolved the charts (its own refusals keep their messages), every rendered spec against its chart's required list
+  spec_required_check || return 1
 }
 # installer#614: cert-manager BEFORE the installer, exactly as krateo-057 has it
 # (bench/cert_manager.py says what and why). Installer 0.3.506 ships it only

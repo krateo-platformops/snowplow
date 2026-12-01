@@ -158,11 +158,12 @@ def test_mutant_the_required_check_off_lets_run34s_render_through(monkeypatch):
         assert spec_required.check([RUN34], PINS, OCI, _fetch({"cert-manager-issuers": SCHEMA}))["ok"] is False
 
 
-def test_the_registry_step_runs_the_check_right_after_the_render_and_refuses_on_it():
+def test_the_registry_step_runs_the_check_after_the_preflight_and_refuses_on_it():
     sh = (BENCH / "run606.sh").read_text()
     body = sh[sh.index("s_registry() {"):]
     i, j = body.index("installer_render_check || return 1"), body.index("spec_required_check || return 1")
-    assert 0 < i < j < body.index("bench.ghcr_pull preflight")
+    assert 0 < i < body.index("bench.ghcr_pull preflight") < j          # after the token resolved the charts: its refusals keep their messages
+    assert j < body.index("\n}\n")                                     # still inside s_registry
     fn = sh[sh.index("spec_required_check() {"):]
     fn = fn[:fn.index("\n}\n") + 3]
     assert "python3 -m bench.spec_required check" in fn and '--render "$OUT/installer-render.json"' in fn and '--env-file "$GHCR_PULL_ENV_FILE"' in fn
