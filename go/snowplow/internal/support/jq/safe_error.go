@@ -127,6 +127,27 @@ func FaultOf(err error) (phase, class string) {
 	return phase, goTypeName(inner)
 }
 
+// PhaseIn is the phase (FaultParse, FaultCompile, FaultRuntime) of the jq fault
+// err wraps anywhere in its chain, and false when it wraps none. FaultOf reads
+// the error itself; PhaseIn is for a caller that holds an error a stage wrapped
+// ("unable to resolve filter: %w") and must tell a jq fault from any other
+// failure without reading a message.
+func PhaseIn(err error) (phase string, ok bool) {
+	for cur := err; cur != nil; cur = errors.Unwrap(cur) {
+		var re *RuntimeError
+		var pe *gojq.ParseError
+		switch {
+		case errors.As(cur, &re):
+			return FaultRuntime, true
+		case errors.As(cur, &pe):
+			return FaultParse, true
+		case isQueryDerived(cur):
+			return FaultCompile, true
+		}
+	}
+	return "", false
+}
+
 func goTypeName(err error) string {
 	class := reflect.TypeOf(err).String()
 	if i := strings.LastIndex(class, "."); i >= 0 {

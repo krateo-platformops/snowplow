@@ -59,6 +59,10 @@ type StageErrorSink struct {
 	// (WithChildPutGateSinks, #684); every bump is forwarded to it. nil for a
 	// sink installed by WithStageErrorSink.
 	parent *StageErrorSink
+	// degraded is set by BumpDegraded: the body was rendered from a stand-in for
+	// a failed input (#1697), so the verdict never admits it as a denial-only
+	// store, whatever the per-identity forbidden sink holds.
+	degraded atomic.Bool
 }
 
 type stageErrSample struct {
@@ -97,6 +101,24 @@ func (s *StageErrorSink) BumpErr(stage string, err error) {
 	}
 	s.bump(stage, redact.ErrSample(err))
 }
+
+// BumpDegraded records one stage error like Bump and marks the sink degraded: the
+// resolve's body was rendered from a stand-in for a failed input (#1697), never
+// from the input. Unlike a plain stage error it is never a denial-only store:
+// the 403 that caused it is recorded on the forbidden sink too, and that must
+// not make the stand-in storable. own is snowplow's fixed text, as for Bump.
+func (s *StageErrorSink) BumpDegraded(stage, own string) {
+	if s == nil {
+		return
+	}
+	for cur := s; cur != nil; cur = cur.parent {
+		cur.degraded.Store(true)
+	}
+	s.bump(stage, redact.OwnSample(own))
+}
+
+// Degraded reports a BumpDegraded on this sink or a child of it. nil-safe.
+func (s *StageErrorSink) Degraded() bool { return s != nil && s.degraded.Load() }
 
 func (s *StageErrorSink) bump(stage string, sample redact.UpstreamSample) {
 	smp := &stageErrSample{stage: stage, sample: sample}
