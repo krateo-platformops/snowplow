@@ -55,6 +55,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/pagebudget"
 	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/support/audit"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 )
 
@@ -255,18 +256,64 @@ func WriteBudgetError(w http.ResponseWriter, err error) bool {
 	return true
 }
 
-// DecodeUpstreamStatus reads an UPSTREAM's error body as a Status envelope: its
-// kind, apiVersion, status, message, reason and code, and nothing else. It is
-// nil when the body is not JSON of that shape.
+// documentedCauseTypes is the closed set of cause reasons an upstream's
+// details may carry through (#1681): the 13 metav1.CauseType values Kubernetes
+// documents (apimachinery pkg/apis/meta/v1/types.go), each naming a field of
+// the request's object. It is built from the metav1 constants, and a test pins
+// the set to exactly those 13.
 //
-// #1429 — plumbing's Status carries Details (plumbing#173), which snowplow
-// sets on its OWN answers (a type that is not installed). An upstream's
-// "details" is not part of what snowplow answers: an apiserver's carries the
-// object's name and uid, an external endpoint's can carry anything, and an
-// upstream must never present a cause snowplow did not produce. So the member
-// is taken by a field that shadows Status.Details, accepts any JSON value and
-// is dropped. Without it a body with details would pass them through, and a
-// body whose "details" is not an object would stop decoding as a Status.
+// It is disjoint from every cause snowplow produces itself (the pre-dispatch
+// 401 causes, ReservedExtrasKey, TypeNotInstalled), so an upstream still can
+// never present a cause snowplow gave: a test derives that from the source
+// constants.
+var documentedCauseTypes = map[string]struct{}{
+	string(metav1.CauseTypeFieldValueNotFound):       {},
+	string(metav1.CauseTypeFieldValueRequired):       {},
+	string(metav1.CauseTypeFieldValueDuplicate):      {},
+	string(metav1.CauseTypeFieldValueInvalid):        {},
+	string(metav1.CauseTypeFieldValueNotSupported):   {},
+	string(metav1.CauseTypeForbidden):                {},
+	string(metav1.CauseTypeTooLong):                  {},
+	string(metav1.CauseTypeTooMany):                  {},
+	string(metav1.CauseTypeInternal):                 {},
+	string(metav1.CauseTypeTypeInvalid):              {},
+	string(metav1.CauseTypeUnexpectedServerResponse): {},
+	string(metav1.CauseTypeFieldManagerConflict):     {},
+	string(metav1.CauseTypeResourceVersionTooLarge):  {},
+}
+
+// DocumentedCauseTypes returns the closed set, sorted, for the tests that pin it.
+func DocumentedCauseTypes() []string {
+	out := make([]string, 0, len(documentedCauseTypes))
+	for k := range documentedCauseTypes {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// DecodeUpstreamStatus reads an UPSTREAM's error body as a Status envelope: its
+// kind, apiVersion, status, message, reason and code, and from its "details"
+// only what follows (#1429, #1681). Nothing else of the body is kept; the
+// Status "metadata" is not (plumbing's Status has no field for it).
+//
+// The kept part of details is:
+//
+//   - causes[] entries whose reason is one of the 13 documented metav1.CauseType
+//     values (documentedCauseTypes), each with its field and message: they name
+//     the fields of the request's object a 422 refused, which is what a form
+//     needs to mark them;
+//   - retryAfterSeconds.
+//
+// Dropped: name, group, kind and uid (an apiserver's carry the object's name and
+// uid, an external endpoint's can carry anything), and every cause whose reason
+// is not documented. So an upstream can never present a cause snowplow did not
+// produce (a type that is not installed, a pre-dispatch 401 cause: the sandbox
+// capture and the browser bridge act on those), and a body whose "details" is
+// not an object, or keeps nothing, has no details at all, as before #1681.
+// The envelope's Details is only ever a value built here, never a decoded one.
+//
+// It is nil when the body is not JSON of the Status shape.
 //
 // The one decoder for every place that reads an upstream body into a Status
 // (nonOKEnvelope here, nonOKStatus in the RESTAction stages).
@@ -278,7 +325,36 @@ func DecodeUpstreamStatus(dat []byte) *response.Status {
 	if err := json.Unmarshal(dat, &envelope); err != nil {
 		return nil
 	}
+	envelope.Status.Details = keepUpstreamDetails(envelope.Details)
 	return &envelope.Status
+}
+
+// keepUpstreamDetails is the part of an upstream's details DecodeUpstreamStatus
+// keeps; nil when nothing is kept.
+func keepUpstreamDetails(raw json.RawMessage) *response.StatusDetails {
+	if len(raw) == 0 {
+		return nil
+	}
+	var in struct {
+		Causes            []response.StatusCause `json:"causes"`
+		RetryAfterSeconds int32                  `json:"retryAfterSeconds"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return nil // not an object, or a member of another type: nothing is kept
+	}
+	var out response.StatusDetails
+	for _, c := range in.Causes {
+		if _, ok := documentedCauseTypes[string(c.Type)]; ok {
+			out.Causes = append(out.Causes, response.StatusCause{Type: c.Type, Field: c.Field, Message: c.Message})
+		}
+	}
+	if in.RetryAfterSeconds > 0 {
+		out.RetryAfterSeconds = in.RetryAfterSeconds
+	}
+	if len(out.Causes) == 0 && out.RetryAfterSeconds == 0 {
+		return nil
+	}
+	return &out
 }
 
 // nonOKEnvelope shapes a non-2xx answer into the envelope Do returns. A non-2xx

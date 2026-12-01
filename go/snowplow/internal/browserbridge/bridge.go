@@ -222,6 +222,23 @@ func newRequest(ctx context.Context, addr string, req Request) (*http.Request, e
 	return hreq, nil
 }
 
+// preDispatchCauseReasons is snowplow's closed set of pre-dispatch 401 causes
+// (internal/handlers/middleware/credential_status.go preDispatchCauses). This
+// package imports no other of snowplow's, so the set is written here, and
+// middleware's credential_status_upstream_causes_1681_internal_test.go reads
+// this declaration from the source and fails when the two differ.
+var preDispatchCauseReasons = map[string]struct{}{
+	"TokenMissing":                {},
+	"TokenInvalid":                {},
+	"TokenExpired":                {},
+	"KeyNotPublished":             {},
+	"TokenAudienceMismatch":       {},
+	"SessionCredentialMissing":    {},
+	"StepUpRequired":              {},
+	"DelegatedCredentialMissing":  {},
+	"DelegatedCredentialMismatch": {},
+}
+
 // unauthorizedMessage is the error a 401 becomes. It names the route and the
 // cause snowplow's answer gives, and never the query, which can carry
 // identity, nor the Status message, which can name the user.
@@ -230,9 +247,12 @@ func newRequest(ctx context.Context, addr string, req Request) (*http.Request, e
 // snowplow writes one on every 401 it answers itself, from a closed set
 // (internal/handlers/middleware/credential_status.go), each with a fixed
 // sentence that carries no identity (details.causes[].message): that sentence
-// is the explanation. A 401 with no cause is one snowplow relayed: an upstream
-// it called for the request (in the sandbox, the fake cluster or an endpoint
-// it serves) refused the credential snowplow sent.
+// is the explanation. A 401 with no cause of that set is one snowplow relayed:
+// an upstream it called for the request (in the sandbox, the fake cluster or an
+// endpoint it serves) refused the credential snowplow sent. An upstream's body
+// can carry causes of its own (#1681: the documented field causes a 422 has),
+// and those never make a 401 snowplow's own: only a reason in
+// preDispatchCauseReasons does.
 func unauthorizedMessage(hreq *http.Request, resp *http.Response) string {
 	var st struct {
 		Details struct {
@@ -245,7 +265,7 @@ func unauthorizedMessage(hreq *http.Request, resp *http.Response) string {
 	var causes []string
 	if b, err := io.ReadAll(io.LimitReader(resp.Body, unauthorizedBodyBytes)); err == nil && json.Unmarshal(b, &st) == nil {
 		for _, c := range st.Details.Causes {
-			if c.Reason == "" {
+			if _, own := preDispatchCauseReasons[c.Reason]; !own {
 				continue
 			}
 			cause := c.Reason
