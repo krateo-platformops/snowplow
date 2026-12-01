@@ -311,6 +311,10 @@ var b777Consumers = map[string]string{
 	// failure line's level (the cell's failure-log round); it puts nothing in
 	// the body.
 	"api.FailureLevelOf": "none: classifies an error for its log level only; extras-free, writes no body",
+	// #1687 — hands the CR's widgetDataTemplate / resourcesRefsTemplate text to
+	// the cell's narrow scope for the list-narrowing shadow; it reads no extra
+	// and puts nothing in the body.
+	"registerNarrowWidget": "none: reads the CR's templates for the narrowing analysis only; extras-free, writes no body",
 }
 
 // TestB777_ExtrasConsumersAreEnumerated — B10, the Go-side structural guard. It
