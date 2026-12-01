@@ -174,6 +174,12 @@ func TestIssue1699_R3_EveryGatedWriteRefusesAReadsClockVerdict(t *testing.T) {
 			}
 		}
 		if !takesVerdict {
+			// every exported store write takes a verdict, but PutContentIfGen (a GET-only
+			// apistage cell no RESTAction can reach): a new ungated exported write fails
+			// HERE, not only in the #1321 census
+			if (strings.HasPrefix(m.Name, "Put") || strings.HasPrefix(m.Name, "Replace")) && m.Name != "PutContentIfGen" {
+				t.Errorf("#1699 RED: exported store write %s takes no PutVerdict — a reads_clock cell could be stored through it", m.Name)
+			}
 			continue
 		}
 		in := ResolvedKeyInputs{CacheEntryClass: CacheEntryClassRAFullList, Namespace: "r1699", Name: m.Name}
