@@ -346,7 +346,8 @@ What a reader does with that:
   is the type-not-installed answer only when `details.causes` holds the one
   `TypeNotInstalled` cause. A 424 with `reason: "FailedDependency"` and no
   `details` is a dependency's missing object (sections 1 to 5). A 424 with no
-  `reason` and no `details` is an upstream's own, relayed; its `message` is
+  `reason` and no `details` (or only documented Kubernetes field causes) is an
+  upstream's own, relayed; its `message` is
   the upstream's words.
 - A relayed 424's `status` field reads `"Success"` today. That is plumbing's
   `response.New` defaulting a code it does not list; it is fixed in plumbing
