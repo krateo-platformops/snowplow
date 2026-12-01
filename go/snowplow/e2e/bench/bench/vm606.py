@@ -1193,7 +1193,7 @@ install -d -m 0755 "$M"
 [ -s "$M/bootstrap.json" ] && exit 0
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
-apt-get install -y -q --no-install-recommends git python3 python3-venv python3-pip ca-certificates curl gnupg podman iptables
+apt-get install -y -q --no-install-recommends git python3 python3-venv python3-pip ca-certificates curl gnupg {BOOT_APT_PACKAGES}
 if ! apt-cache madison google-cloud-cli | grep -q " {GCLOUD_APT_VERSION} "; then
   curl -fsSL https://packages.cloud.google.com/apt/doc/apt-key.gpg | gpg --dearmor -o /usr/share/keyrings/vm606-cloud.google.gpg
   echo "deb [signed-by=/usr/share/keyrings/vm606-cloud.google.gpg] https://packages.cloud.google.com/apt cloud-sdk main" \\
@@ -1216,6 +1216,22 @@ python3 - > "$M/bootstrap.json.tmp" <<'PY'
 import json, subprocess
 def out(*a):
     return subprocess.run(a, capture_output=True, text=True, check=True).stdout.strip()
+def container_start():
+    # #1690: ONE throwaway container on a throwaway netavark network, the image the candidate build probe uses (the Dockerfile first
+    # stage). Run 34 launch failed here after up had passed: netavark needs nft. The result, or the real error, goes in the record.
+    net = "{PROBE_NETWORK}"
+    err = ""
+    try:
+        subprocess.run(["podman", "network", "create", net], capture_output=True, text=True, check=True)
+        r = subprocess.run(["podman", "run", "--rm", "--network", net, "{PROBE_IMAGE}", "true"], capture_output=True, text=True, timeout=900)
+        err = "" if r.returncode == 0 else "podman run rc=%d: %s" % (r.returncode, (r.stderr or r.stdout).strip())
+    except subprocess.CalledProcessError as e:
+        err = "podman network create rc=%d: %s" % (e.returncode, (e.stderr or e.stdout or "").strip())
+    except Exception as e:
+        err = "%s: %s" % (type(e).__name__, e)
+    finally:
+        subprocess.run(["podman", "network", "rm", "-f", net], capture_output=True, text=True)
+    return "ok" if not err else "FAILED: " + err[-1500:]
 print(json.dumps({{
     "kubectl": json.loads(out("kubectl", "version", "--client", "-o", "json"))["clientVersion"]["gitVersion"],
     "helm": out("helm", "version", "--template", "{{{{.Version}}}}"),
@@ -1227,6 +1243,9 @@ print(json.dumps({{
     "podman": out("podman", "--version"),
     "iptables": out("iptables", "--version"),
     "ip6tables": out("ip6tables", "--version"),
+    "nft": out("nft", "--version"),
+    "aardvark-dns": out("dpkg-query", "-W", "-f=${{Version}}", "aardvark-dns"),
+    "container_start": container_start(),
 }}))
 PY
 mv "$M/bootstrap.json.tmp" "$M/bootstrap.json"
@@ -1243,7 +1262,15 @@ def _bootstrapped(st: dict, run: str) -> None:
 
 #: what a CANDIDATE run's build needs on the VM beyond the base tools (#1656): checked by up's readiness, so a VM that lacks them
 #: fails the bring-up at once, not at the build
-CANDIDATE_TOOLS = ("podman", "iptables", "ip6tables")
+CANDIDATE_TOOLS = ("podman", "iptables", "ip6tables", "nft", "aardvark-dns")
+#: #1690: every package the candidate build's podman needs, EXPLICIT (--no-install-recommends skipped the ones podman and netavark only
+#: recommend, and run 34's launch refused: "netavark: nftables error: unable to execute nft"). nftables = the `nft` binary netavark's
+#: firewall driver runs; aardvark-dns = container DNS on a custom network; iptables brings ip6tables (the metadata block).
+BOOT_APT_PACKAGES = "podman iptables nftables aardvark-dns"
+#: the container the bootstrap starts on a throwaway network: the candidate build's probe image, the Dockerfile's first stage
+#: (go/snowplow/Dockerfile; tests/test_1690 holds the two equal)
+PROBE_IMAGE = "golang:1.25.11-trixie"
+PROBE_NETWORK = "vm606-bootstrap-probe"
 
 
 def bootstrap_mismatch(got: dict, need: tuple[str, ...] = ()) -> list[str]:
@@ -1252,6 +1279,11 @@ def bootstrap_mismatch(got: dict, need: tuple[str, ...] = ()) -> list[str]:
     if not got.get("gke-gcloud-auth-plugin"):
         bad.append("gke-gcloud-auth-plugin missing")
     bad += [f"{t} missing (a candidate arm's build needs it)" for t in need if not got.get(t)]
+    if need:
+        cs = got.get("container_start")
+        if cs != "ok":
+            bad.append("the bootstrap's container start is " + ("not recorded" if not cs else
+                       f"{cs!r}") + " (a throwaway container on a netavark network is what the candidate build's probe needs)")
     return bad
 
 
