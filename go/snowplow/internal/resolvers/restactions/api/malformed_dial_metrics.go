@@ -20,6 +20,9 @@ import (
 	"expvar"
 	"sync"
 	"sync/atomic"
+
+	"github.com/krateo-platformops/snowplow/internal/redact"
+	jqsupport "github.com/krateo-platformops/snowplow/internal/support/jq"
 )
 
 // #293/#302 reason keys — the canonical, stable metric label values (also the
@@ -73,6 +76,37 @@ type skipReason struct {
 	// refused render inspect may keep, because it is validated, and the only part
 	// that is not a value around the refusal. "" when it did not render.
 	namespace string
+	// jq is, on a jq skip class, what may be said of the jq error on a log line
+	// without quoting it (#1692). detail holds the error's text for inspect's
+	// reason, which is not a log line; a jq runtime error can quote the data it
+	// was evaluating, so nothing logs detail: logText reads jq.
+	jq jqFault
+}
+
+// jqFault is the identity-free description of a failed jq filter: its digest
+// (the filter is the author's text, never data), the phase it failed in and the
+// gojq error class.
+type jqFault struct {
+	phase, class, filterDigest string
+}
+
+// jqSkip is the verdict on a jq filter that errored: class is the skip class,
+// what names the filter's place in the stage, filter is its text and err what
+// evaluating it returned.
+func jqSkip(class, what, filter string, err error) skipReason {
+	phase, errClass := jqsupport.FaultOf(err)
+	return skipReason{class: class, detail: what + " errored: " + err.Error(),
+		jq: jqFault{phase: phase, class: errClass, filterDigest: redact.TextDigest(filter)}}
+}
+
+// logText is the skip's wording on a log line: the class of a jq skip, the
+// detail of every other (a fixed text, or a path rule's text; never an error's
+// message). It is the only reader of detail on a logging path (#1692).
+func (sr skipReason) logText() string {
+	if sr.jq != (jqFault{}) {
+		return sr.class
+	}
+	return sr.detail
 }
 
 // malformedDialSkipped counts api-call plan entries dropped by the guard, broken

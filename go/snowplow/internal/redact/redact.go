@@ -103,6 +103,11 @@ func digestOf(msg string) string {
 	return hex.EncodeToString(sum[:])[:labelHexLen]
 }
 
+// TextDigest is digestOf for a text snowplow's own author wrote and an operator
+// can hash again to find it (a jq filter, #1692): the first 12 hex of its plain
+// SHA-256, never the text. Not for a value read from data or from a caller.
+func TextDigest(text string) string { return digestOf(text) }
+
 // digestAttr is the message digest attribute: the one place the key msg_sha256 is written.
 func digestAttr(digest string) slog.Attr { return slog.String("msg_sha256", digest) }
 
