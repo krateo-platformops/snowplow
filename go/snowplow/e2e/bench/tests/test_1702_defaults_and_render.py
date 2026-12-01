@@ -77,7 +77,19 @@ def test_nulls_are_pruned_unless_nullable_and_unknown_fields_of_a_closed_object_
     assert schema_defaults.apply_defaults({"a": None, "n": None, "zz": 1}, s) == {"a": 1, "n": None}      # null = absent, so the default
     open_ = {"properties": {"a": {}}, "additionalProperties": True}
     assert schema_defaults.apply_defaults({"a": 1, "zz": 2}, open_) == {"a": 1, "zz": 2}
-    assert schema_defaults.apply_defaults({"zz": 2}, {"properties": {}}) == {"zz": 2}                      # no properties: kept
+    # an object schema with NO properties (and nothing open) loses every field, as the API server prunes it (#1703 review item 7)
+    assert schema_defaults.apply_defaults({"zz": 2}, {"properties": {}}) == {}
+    assert schema_defaults.apply_defaults({"zz": 2}, {"type": "object"}) == {}
+    assert schema_defaults.apply_defaults({"zz": 2}, {"type": "object", "x-kubernetes-preserve-unknown-fields": True}) == {"zz": 2}
+    assert schema_defaults.apply_defaults({"zz": 2}, {"type": "object", "additionalProperties": {"type": "integer"}}) == {"zz": 2}
+    assert schema_defaults.apply_defaults({"zz": 2}, {"type": "object", "additionalProperties": True}) == {"zz": 2}
+    assert schema_defaults.apply_defaults({"zz": 2}, {"description": "no type, no properties"}) == {"zz": 2}   # not an object schema: kept
+    # the pruning goes down: a nested object with no properties is emptied, one marked preserve-unknown is not
+    nested = {"type": "object", "properties": {"a": {"type": "object"}, "b": {"type": "object", "x-kubernetes-preserve-unknown-fields": True}}}
+    assert schema_defaults.apply_defaults({"a": {"x": 1}, "b": {"y": 2}}, nested) == {"a": {}, "b": {"y": 2}}
+    # additionalProperties as a schema defaults and prunes every other key's value by that schema
+    ap = {"type": "object", "additionalProperties": {"type": "object", "properties": {"k": {"default": 7}}}}
+    assert schema_defaults.apply_defaults({"one": {"zz": 1}, "two": {}}, ap) == {"one": {"k": 7}, "two": {"k": 7}}
 
 
 def test_the_input_is_not_mutated_and_a_default_is_a_copy():
@@ -149,6 +161,7 @@ def test_the_cli_writes_the_filled_paths_beside_the_values_and_says_them(tmp_pat
     assert installer_values.main(["--snowplow-tag", "1.12.86", "--installer-pulled", str(pulled), "--out", str(out)]) == 0
     said = capsys.readouterr().out
     assert "unrecorded path(s) filled with the installer schema's own default" in said and "builder-gate.instances=" in said
+    assert "controller-builder" in said                       # the default is printed whole (it was cut at 80 characters)
     side = json.loads((tmp_path / "installer-values-defaults.json").read_text())
     assert side["filled"]["builder-gate.instances"] == THREE and side["kind"] == "installer_values_defaults"
     assert yaml.safe_load(out.read_text())["componentValues"]["builder-gate"]["instances"] == THREE
@@ -229,13 +242,19 @@ def test_the_injected_globals_are_plumbings_ten_keys_and_the_chart_schema_accept
     assert vals["global"] == g                                   # and the values the CDC hands the chart carry them
 
 
-def test_a_component_with_no_pin_or_an_unreadable_chart_is_refused_and_a_versionless_pin_is_said():
+def test_a_component_with_no_pin_an_unreadable_chart_or_a_versionless_pin_is_refused():
     with pytest.raises(chart_render.Refused, match="no pin of that name"):
         chart_render.check([_comp("ghost", "G", "composition.krateo.io/v1", {})], PINS, OCI, _fetch)
     with pytest.raises(chart_render.Refused, match="could not be read"):
         chart_render.check([_bg({})], PINS, OCI, lambda h, r, v: (_ for _ in ()).throw(RuntimeError("no answer")))
-    rec = chart_render.check([_comp("floating", "F", "composition.krateo.io/v1", {})], [*PINS, {"name": "floating", "kind": "F"}], OCI, _fetch)
-    assert rec["unpinned"] == ["floating"] and "1 pin(s) with no version" in chart_render.lines(rec)[0]
+    with pytest.raises(chart_render.Refused, match="floating: its pin has no version|floating.*no version"):
+        chart_render.check([_comp("floating", "F", "composition.krateo.io/v1", {})], [*PINS, {"name": "floating", "kind": "F"}], OCI, _fetch)
+
+
+def test_the_specs_own_global_is_replaced_by_the_injected_one_as_the_cdc_does():
+    """plumbing InjectGlobalValues: SetNestedField(v, gv, "global") REPLACES the map (#1703 review)."""
+    vals = chart_render.values_of(_bg({"global": {"mine": "x", "compositionName": "spoofed"}}), None)
+    assert vals["global"] == chart_render.injected_globals(_bg({})) and "mine" not in vals["global"]
 
 
 def test_the_cli_refuses_attempt6_and_passes_the_fix_and_the_archives_are_cached(tmp_path, monkeypatch, capsys):

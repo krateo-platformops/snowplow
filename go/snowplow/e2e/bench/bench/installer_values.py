@@ -226,7 +226,7 @@ def main(argv: list[str] | None = None) -> int:
             json.dump({"kind": "installer_values_defaults", "rule": "the installer's own values.schema.json default for a path 057 sets "
                        "and the bench does not record (#1702); no 057 value", "filled": filled}, fh, indent=1, sort_keys=True)
         print(f"installer values: {len(filled)} unrecorded path(s) filled with the installer schema's own default"
-              + (": " + ", ".join(f"{p}={json.dumps(d, sort_keys=True)[:80]}" for p, d in sorted(filled.items())) if filled else ""))
+              + (": " + ", ".join(f"{p}={json.dumps(d, sort_keys=True)}" for p, d in sorted(filled.items())) if filled else ""))
     return 0
 
 

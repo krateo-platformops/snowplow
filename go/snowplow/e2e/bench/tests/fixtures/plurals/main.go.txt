@@ -1,0 +1,18 @@
+// Prints "<word>\t<flect.Pluralize(word)>" for every line of stdin (github.com/gobuffalo/flect v1.0.3).
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+
+	"github.com/gobuffalo/flect"
+)
+
+func main() {
+	s := bufio.NewScanner(os.Stdin)
+	for s.Scan() {
+		k := s.Text()
+		fmt.Printf("%s\t%s\n", k, flect.Pluralize(k))
+	}
+}

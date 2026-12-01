@@ -47,7 +47,8 @@ the installer's, the same one the API server writes into an Installer CR for a p
 default fills a field only when its parent object exists, so a component 057 configures only through an unrecorded LIST (builder-gate.instances)
 got no section in the bench's CR and none of its defaults. Run 34 attempt 6 failed there: the chart's `fail` (builder-gate gate.yaml:27) refused
 an empty instances list. A path with no schema default stays omitted; a path the bench itself writes, or a recorded switch or size, is never
-overwritten. Every path filled this way, with the default written, is listed by every check (lines) and in $OUT/installer-values-defaults.json.
+overwritten. Every path filled this way, with the default written, is listed in the output of the values CLI (bench.installer_values --installer-pulled: "installer values: N unrecorded path(s) filled") and in
+$OUT/installer-values-defaults.json, and nowhere else: no check re-lists them.
 
 Imports nothing from bench but installer_features' Refused; stdlib + PyYAML.
 """

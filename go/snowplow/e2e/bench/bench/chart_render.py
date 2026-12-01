@@ -12,7 +12,7 @@ WHAT IT DOES, per component of installer_render's record (name, kind, namespace,
   2. the values: the spec defaulted by the CHART's values.schema.json the way the API server defaults the composition CR (the
      CompositionDefinition's CRD is generated from that schema, so a default applies only where its parent exists:
      bench/schema_defaults.py), plus the global values the composition-dynamic-controller injects: plumbing helm/utils/values.go:37-66
-     InjectGlobalValues (v1.7.3) writes values["global"] = {compositionName, compositionNamespace, compositionId, compositionApiVersion,
+     InjectGlobalValues (v1.7.3) REPLACES values["global"] (SetNestedField(v, gv, "global"): a spec's own `global` never reaches the chart) with {compositionName, compositionNamespace, compositionId, compositionApiVersion,
      compositionGroup, compositionKind, compositionResource, compositionInstalledVersion, gracefullyPaused, krateoNamespace}; the CDC takes the
      spec as the values (values.go:21-35 ValuesFromSpec) and injects the globals before every install and upgrade
      (composition-dynamic-controller internal/composition/composition.go:254-258, 426-431, 684-688, 1194-1198);
@@ -29,7 +29,10 @@ dry pass (on the laptop in the rehearsal), before any cluster exists.
 WHAT IT COVERS OF THE REQUIRED-FIELDS CHECK'S KNOWN FALSE NEGATIVES (bench/spec_required.py): `null` counted as present (nulls are pruned before
 the defaults, as the API server does, so a null is absent here), the children of a required parent whose own default is `{}` (the default is
 applied and the render sees what the chart sees), `items` arrays (defaults apply per element and helm validates each element). NOT COVERED:
-`allOf` / `oneOf` / `anyOf` / `$ref` (not defaulted here, said in schema_defaults.py; helm's own schema validation still applies them).
+`allOf` / `oneOf` / `anyOf` / `$ref` (not defaulted here, said in schema_defaults.py; helm's own schema validation still applies them);
+CEL `x-kubernetes-validations` (never evaluated, here or by helm); CRD-level `enum`, `pattern` and `format` (the CRD-admission step, 2b, checks
+only `required`; helm's own schema validation, step 3, covers `enum`, `pattern` and `type`, `format` only as far as helm's validator does);
+`x-kubernetes-preserve-unknown-fields` (kept, not pruned beneath it).
 
 NOT CONFIRMED (said): values the installer derives from the live cluster, `lookup` (empty under helm template), `.Capabilities` (helm template's
 built-in set: a guard keyed on a served API, as builder-gate's, does not fire), and a chart that renders differently inside the CDC than under
@@ -68,15 +71,26 @@ def _kube_version() -> str:
 KUBE_VERSION = _kube_version()      # the bench cluster's Kubernetes (GKE 1.36, as 057): oasgen-provider requires kubeVersion >=1.36.0-0
 
 
+def composition_plural(kind: str) -> str:
+    """The `plural` of the composition CRD for this kind, which is what the CDC's discovery returns as compositionResource. core-provider has
+    plumbing's crdgen name the CRD `strings.ToLower(flect.Pluralize(Kind))` (plumbing crdgen/transpile.go:1055, `Names.Plural` at :1079; the older
+    controller-gen path is the same call, controller-tools pkg/crd/spec.go:66). bench/flect_pluralize.py is that rule (flect v1.0.3, ported and
+    held to flect's own output by tests/test_1703_flect_pluralize.py): kind+"s" is wrong for 16 of the 66 kinds, and a list would drift."""
+    from bench import flect_pluralize
+    if not kind:
+        raise Refused("a composition with no kind: its CRD plural cannot be derived")
+    return flect_pluralize.crd_plural(kind)
+
+
 def injected_globals(component: dict) -> dict:
     """The `global` map the CDC injects for this composition (plumbing values.go:48-59), from the component's rendered record. The UID is not
-    known before the object exists: a placeholder; the resource is the lower-case plural of the kind (the CDC asks the cluster's discovery)."""
+    known before the object exists: a placeholder; the resource is the plural the composition CRD carries (composition_plural)."""
     api = component.get("apiVersion") or "composition.krateo.io/v0-0-0"
     group, _, version = api.partition("/")
     kind = component.get("kind") or ""
     return {"compositionName": component["name"], "compositionNamespace": component.get("namespace") or "",
             "compositionId": "00000000-0000-0000-0000-000000000000", "compositionApiVersion": api, "compositionGroup": group,
-            "compositionKind": kind, "compositionResource": kind.lower() + "s", "compositionInstalledVersion": version,
+            "compositionKind": kind, "compositionResource": composition_plural(kind), "compositionInstalledVersion": version,
             "gracefullyPaused": "false", "krateoNamespace": KRATEO_NAMESPACE}
 
 
@@ -84,7 +98,7 @@ def values_of(component: dict, schema: dict | None) -> dict:
     """The values the CDC hands the chart: the spec, defaulted by the chart's schema (the composition CRD's), plus the injected globals."""
     spec = component.get("spec") or {}
     vals = schema_defaults.apply_defaults(spec, schema) if isinstance(schema, dict) else dict(spec)
-    vals["global"] = {**(vals.get("global") if isinstance(vals.get("global"), dict) else {}), **injected_globals(component)}
+    vals["global"] = injected_globals(component)      # REPLACED, as the CDC does (plumbing InjectGlobalValues: SetNestedField(v, gv, "global")): a spec's own `global` never reaches the chart
     return vals
 
 
@@ -106,16 +120,16 @@ def helm_template(name: str, archive: bytes, values: dict, namespace: str, helm:
 
 def check(components: list[dict], pins: list[dict], oci_repo: str, fetch, helm: str = "helm", workers: int = WORKERS) -> dict:
     """The record of the render of every component: {"ok", "rendered": [{component, chart, seconds}], "failed": [{component, chart, why}],
-    "unpinned": [...]}. Raises Refused for a component with no pin or a chart that cannot be read (never skipped)."""
+    Raises Refused for a component with no pin, a pin with no version, a kind whose CRD plural is not known, or a chart that cannot be read
+    (never skipped, never counted and passed)."""
     by_name = {p["name"]: p for p in pins}
-    jobs, unpinned = [], []
+    jobs = []
     for c in components:
         p = by_name.get(c["name"])
         if p is None:
             raise Refused(f"component {c['name']}: no pin of that name in the installer's component pins")
         if not p.get("version"):
-            unpinned.append(c["name"])
-            continue
+            raise Refused(f"component {c['name']}: its pin has no version, so its chart cannot be fetched and rendered")
         jobs.append((c, spec_required.chart_ref(p, oci_repo)))
 
     def one(job):
@@ -149,13 +163,12 @@ def check(components: list[dict], pins: list[dict], oci_repo: str, fetch, helm: 
                 failed.append({"component": c["name"], "chart": chart, "why": why,
                                "line": f"{c['name']} ({chart.rsplit('/', 1)[-1]}): {why}"})
     return {"kind": "chart_render_check", "ok": not failed, "components": len(components),
-            "rendered": sorted(rendered, key=lambda x: x["component"]), "failed": failed, "unpinned": sorted(unpinned)}
+            "rendered": sorted(rendered, key=lambda x: x["component"]), "failed": failed}
 
 
 def lines(rec: dict) -> list[str]:
     head = (f"chart render check: {len(rec['rendered'])} of {rec['components']} component charts rendered with `helm template` at their pinned "
-            f"version, their composition spec defaulted by the chart's schema and the CDC's globals injected ({len(rec['unpinned'])} pin(s) with "
-            f"no version); " + ("every render passed" if rec["ok"] else f"{len(rec['failed'])} REFUSED"))
+            f"version, their composition spec defaulted by the chart's schema and the CDC's globals injected; " + ("every render passed" if rec["ok"] else f"{len(rec['failed'])} REFUSED"))
     return [head] + [f["line"] for f in rec["failed"]]
 
 
