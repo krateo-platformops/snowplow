@@ -31,7 +31,7 @@ package jq
 // one-off filter, fall out by themselves. The GC paces the sweep, so there is
 // nothing to tune: no size, no TTL.
 //
-// CONCURRENT REUSE, NO RUN STATE. A *gojq.Code is immutable once compiled:
+// CONCURRENT REUSE, NO RUN STATE. A *Program is immutable once compiled:
 // Run builds a fresh env per call (gojq: "It is safe to call this method in
 // goroutines, to reuse a compiled *Code"; execute only reads bc.codes), and it
 // holds nothing from any run. Upstream gojq caches the regexps test/match/sub/…
@@ -65,7 +65,7 @@ type moduleSource struct {
 // compile read. used is set by every lookup that returns it and cleared by
 // every sweep.
 type programEntry struct {
-	code   *gojq.Code
+	code   *Program
 	custom []moduleSource
 	used   atomic.Bool
 }
@@ -102,7 +102,7 @@ func init() {
 //
 // The program's outputs can be its constants, shared with every other run of
 // it: the caller must not modify them.
-func Compile(query string) (*gojq.Code, error) {
+func Compile(query string) (*Program, error) {
 	return processPrograms.compile(query)
 }
 
@@ -115,7 +115,7 @@ func IsCompiledForTest(query string) bool {
 	return ok
 }
 
-func (c *programCache) compile(query string) (*gojq.Code, error) {
+func (c *programCache) compile(query string) (*Program, error) {
 	if code := c.lookup(query); code != nil {
 		return code, nil
 	}
@@ -133,7 +133,7 @@ func (c *programCache) compile(query string) (*gojq.Code, error) {
 
 // lookup returns the cached program for query whose operator modules are
 // unchanged, or nil.
-func (c *programCache) lookup(query string) *gojq.Code {
+func (c *programCache) lookup(query string) *Program {
 	c.mu.RLock()
 	e := c.entries[query]
 	c.mu.RUnlock()
@@ -183,7 +183,7 @@ func afterEveryGC(f func()) {
 
 // compileRecording is gojq.Parse + gojq.Compile(WithModuleLoader(loader)) that
 // also returns every operator module file the compile read.
-func (c *programCache) compileRecording(query string) (*gojq.Code, []moduleSource, error) {
+func (c *programCache) compileRecording(query string) (*Program, []moduleSource, error) {
 	c.compiles.Add(1)
 	pq, err := gojq.Parse(query)
 	if err != nil {

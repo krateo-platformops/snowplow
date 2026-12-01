@@ -587,7 +587,14 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		// #1255 — a PERMANENT decline also evicts an older cell of this key (see
 		// restactions.go); a transient one keeps it.
 		evictOnPermanentDecline(ctx, dispatchEvicter(ctx, cacheHandle, cacheKey, cacheInputs), verdict, cacheKey)
+		cache.NotePutDecline(ctx, verdict, extTouchedSink) // #1699: declines by reason + reads_clock latency
 		switch verdict.Reason() {
+		case cache.PutReasonReadsClock:
+			// DEBUG: designed, and it fires on every /call of such a widget. It wins
+			// over the external-TTL opt-in (the verdict above kept its reason).
+			log.Debug("Widget reads the clock; declining to cache",
+				slog.String("effect", "envelope served (200) resolved now; not persisted — a value derived from now goes stale by itself (#1699)"),
+			)
 		case cache.PutReasonDeclaredWrite:
 			// DEBUG: designed, and it fires on every /call of such a widget.
 			log.Debug("Widget's RESTAction declares a write stage; declining to cache",

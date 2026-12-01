@@ -284,7 +284,7 @@ func jsonHandlerCore(ctx context.Context, opts jsonHandlerOptions, tmp any) erro
 		// context.Background(), the one context the gojq fork does not poll
 		// before every opcode (execute.go:24) — run 23.
 		jq := slowcall.Start(ctx, slowcall.PhaseJQ)
-		v, ok, err := EvalValue(context.Background(), q, pig, jqsupport.ModuleLoader())
+		v, ok, err := EvalValueDetached(ctx, q, pig, jqsupport.ModuleLoader())
 		jq.End()
 		switch {
 		case errors.Is(err, ErrMultiYield):

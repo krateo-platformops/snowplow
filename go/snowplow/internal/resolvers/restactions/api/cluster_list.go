@@ -812,7 +812,7 @@ func deriveClusterListTarget(
 		if diverged {
 			break
 		}
-		gvr, query, ok := clusterListElementTargetWith(pt, sa)
+		gvr, query, ok := clusterListElementTargetWith(ctx, pt, sa)
 		if !ok {
 			// cluster-scope / by-name / empty / jq|parse error / a query the
 			// cluster call cannot carry → collapse-unsafe.
@@ -851,27 +851,27 @@ func deriveClusterListTarget(
 // never dialed (buildClusterListCall synthesises the LIST path from the GVR), so
 // a jq error fails safe to no-collapse. The ns==""/name!="" guards are keyed on
 // the parsed path SHAPE, never resource/name literals (feedback_no_special_cases).
-func gvrForClusterListElement(pathTmpl string, element any) (schema.GroupVersionResource, bool) {
-	gvr, _, ok := clusterListElementTarget(pathTmpl, element)
+func gvrForClusterListElement(ctx context.Context, pathTmpl string, element any) (schema.GroupVersionResource, bool) {
+	gvr, _, ok := clusterListElementTarget(ctx, pathTmpl, element)
 	return gvr, ok
 }
 
 // clusterListElementTarget is gvrForClusterListElement plus the element's
 // canonical query as the CLUSTER-scope call would carry it (#602). ok=false
 // when that query cannot be applied in process on a cluster path.
-func clusterListElementTarget(pathTmpl string, element any) (schema.GroupVersionResource, string, bool) {
-	return clusterListElementTargetWith(pathtemplate.Compile(pathTmpl), element)
+func clusterListElementTarget(ctx context.Context, pathTmpl string, element any) (schema.GroupVersionResource, string, bool) {
+	return clusterListElementTargetWith(ctx, pathtemplate.Compile(pathTmpl), element)
 }
 
 // clusterListElementTargetWith is clusterListElementTarget with the stage path
 // already compiled.
-func clusterListElementTargetWith(pt *pathtemplate.Template, element any) (schema.GroupVersionResource, string, bool) {
+func clusterListElementTargetWith(ctx context.Context, pt *pathtemplate.Template, element any) (schema.GroupVersionResource, string, bool) {
 	// #1123 — the same render as the dial (createRequestOption), so the probe
 	// reads the path that would be sent. A refused path is not a jq error: it
 	// is simply not a collapsible LIST.
 	// Not cancellable, as on context.TODO() before; Background is the context
 	// the gojq fork does not poll per opcode (execute.go:24) — run 23.
-	resolvedPath, jqErr := pt.Render(context.Background(), element)
+	resolvedPath, jqErr := pt.RenderDetached(ctx, element)
 	if jqErr != nil {
 		if !pathtemplate.IsRefused(jqErr) {
 			bumpNondialJQError(nondialClusterListGVRProbe)

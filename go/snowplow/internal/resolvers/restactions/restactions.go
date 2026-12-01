@@ -124,7 +124,7 @@ func resolve(ctx context.Context, opts ResolveOptions) (ra *templates.RESTAction
 		// any other it polls ctx.Done() before every opcode — ~2.7% of all
 		// CPU on run 23 for a channel that could never close.
 		jq := slowcall.Start(ctx, slowcall.PhaseJQ)
-		vals, s, err := evalFilter(context.Background(), q, dict)
+		vals, s, err := evalFilterOn(ctx, context.Background(), q, dict)
 		jq.End()
 		if err != nil {
 			// #709 — when a stage without continueOnError failed, the filter
@@ -191,6 +191,13 @@ func resolve(ctx context.Context, opts ResolveOptions) (ra *templates.RESTAction
 // jqutil's encoder (below) and jqsupport.DecodedObjectOf (ResolveStatusTree),
 // which reads them into a fresh tree.
 func evalFilter(ctx context.Context, query string, data any) ([]any, string, error) {
+	return evalFilterOn(ctx, ctx, query, data)
+}
+
+// evalFilterOn is evalFilter run on run, reporting a clock read of the filter to
+// resolve, the resolve's own context (#1699). The resolve passes
+// context.Background() as run: the filter is not cancellable (run 23).
+func evalFilterOn(resolve, run context.Context, query string, data any) ([]any, string, error) {
 	code, err := jqsupport.Compile(query)
 	if err != nil {
 		return nil, "", err
@@ -200,7 +207,7 @@ func evalFilter(ctx context.Context, query string, data any) ([]any, string, err
 		first string
 		rest  strings.Builder // the text once there are several outputs
 	)
-	iter := code.RunWithContext(ctx, data)
+	iter := code.RunOn(resolve, run, data)
 	for {
 		v, ok := iter.Next()
 		if !ok {
@@ -209,7 +216,7 @@ func evalFilter(ctx context.Context, query string, data any) ([]any, string, err
 		if verr, isErr := v.(error); isErr {
 			return nil, "", verr
 		}
-		s, err := jqsupport.EncodeValue(ctx, v)
+		s, err := jqsupport.EncodeValue(run, v)
 		if err != nil {
 			return nil, "", err
 		}
