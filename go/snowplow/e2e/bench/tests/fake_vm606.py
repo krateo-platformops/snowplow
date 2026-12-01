@@ -486,8 +486,9 @@ AR_VERBS = ("create", "describe", "delete", "list", "set-cleanup-policies", "lis
 if a[:2] == ["artifacts", "repositories"] and a[2] in AR_VERBS:
     # the real gcloud rejects a flag the command does not have, BEFORE any API call (a parse error, rc 2)
     known = set(AR_HELP[a[2]]["flags"])
+    booleans = set(AR_HELP[a[2]].get("booleans") or [])        # gcloud gives --no-X only for a boolean flag --X (a flag with no =VALUE)
     bad = [t for t in a[3:] if t.startswith("--") and t.split("=", 1)[0] not in known
-           and not (t.startswith("--no-") and "--" + t[5:].split("=", 1)[0] in known)]
+           and not (t.startswith("--no-") and "--" + t[5:].split("=", 1)[0] in booleans)]
     if bad:
         sys.stderr.write(f"ERROR: (gcloud.artifacts.repositories.{a[2]}) unrecognized arguments:\n  " + "\n  ".join(bad) + "\n"); sys.exit(2)
     (st / "repos").mkdir(exist_ok=True)
@@ -529,7 +530,9 @@ if a[:2] == ["artifacts", "repositories"] and a[2] in AR_VERBS:
                         sec = float(re.fullmatch(r"(\d+(?:\.\d+)?)s", cond[k]).group(1))
                         cond[k] = (str(int(sec)) if sec == int(sec) else str(sec)) + "s"
                 act = r["action"]["type"]
-                cond.setdefault("tagState", "TAG_STATE_UNSPECIFIED")      # the live API stored a tagState the file did not name (#1678)
+                # ASSUMPTION (#1678): the live API stored SOME tagState the file did not name (run 34 attempt 3); the old refusal printed only
+                # the keys, so the value was never seen. TAG_STATE_UNSPECIFIED, the enum's zero value, is what this fake guesses
+                cond.setdefault("tagState", "TAG_STATE_UNSPECIFIED")
                 pol = {"id": r["name"], "condition": cond}
                 if act in ("DELETE", "KEEP"):
                     pol["action"] = act

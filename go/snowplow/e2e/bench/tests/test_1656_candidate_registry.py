@@ -197,7 +197,7 @@ def test_the_read_back_accepts_exactly_the_shape_the_sdk_prints():
 
 def test_the_policy_file_the_bench_writes_is_what_the_sdks_parser_takes(tmp_path):
     """cleanup_policy_util.ParseCleanupPolicy (SDK 561.0.0, :29-109): a list; name; action a dict with `type` (an ENUM NAME: DELETE/KEEP
-    of artifactregistry_v1_messages.py:1490-1496, or apitools drops it); condition XOR mostRecentVersions."""
+    of artifactregistry_v1_messages.py:1490-1496; DELETE is the canonical spelling); condition XOR mostRecentVersions."""
     rows = vm606.registry_cleanup_policies(15)
     assert isinstance(rows, list) and len(rows) == 1
     r = rows[0]
@@ -215,8 +215,9 @@ HELP = json.loads((Path(__file__).resolve().parent / "gcloud_artifacts_help_exce
 
 def _accepted(verb: str, argv: list[str]) -> list[str]:
     known = set(HELP["commands"][verb]["flags"])
+    booleans = set(HELP["commands"][verb]["booleans"])        # gcloud gives --no-<flag> only for a boolean flag
     return [t for t in argv if t.startswith("--") and t.split("=", 1)[0] not in known
-            and not (t.startswith("--no-") and "--" + t[5:].split("=", 1)[0] in known)]
+            and not (t.startswith("--no-") and "--" + t[5:].split("=", 1)[0] in booleans)]
 
 
 def test_the_excerpt_is_gcloud_561_help_and_create_has_no_cleanup_flag():
@@ -224,6 +225,10 @@ def test_the_excerpt_is_gcloud_561_help_and_create_has_no_cleanup_flag():
     assert not [f for f in HELP["commands"]["create"]["flags"] if "cleanup" in f]
     assert {"--policy", "--dry-run"} <= set(HELP["commands"]["set-cleanup-policies"]["flags"])
     assert "--dry-run --policy" in HELP["commands"]["set-cleanup-policies"]["synopsis"].replace("[", "").replace("]", "")
+    # the create synopsis is kept WHOLE (an earlier extraction cut it at the word DESCRIPTION inside "--description=DESCRIPTION")
+    syn = HELP["commands"]["create"]["synopsis"]
+    assert syn.endswith("[GCLOUD_WIDE_FLAG ...]") and "--description=DESCRIPTION" in syn and "--repository-format=REPOSITORY_FORMAT" in syn
+    assert len(syn) > 600
 
 
 def test_every_artifact_registry_argv_the_bench_builds_uses_only_flags_gcloud_has(tmp_path):
@@ -241,6 +246,63 @@ def test_every_artifact_registry_argv_the_bench_builds_uses_only_flags_gcloud_ha
     # the flag that failed run 34, and the mutant of this fix (the create flag put back), are what the test catches
     assert _accepted("create", ["--cleanup-policies", pol]) == ["--cleanup-policies"]
     assert _accepted("set-cleanup-policies", ["--policy", pol, "--no-dry-run"]) == []
+
+
+def test_no_x_is_accepted_only_for_a_boolean_flag():
+    """gcloud takes --no-<flag> for a boolean --<flag> only (the earlier fake took any --no-X whose positive form exists)."""
+    assert _accepted("set-cleanup-policies", ["--policy", "p.json", "--no-dry-run"]) == []             # --dry-run is a boolean
+    assert _accepted("create", ["--no-async"]) == []                                                    # --async is a boolean
+    assert _accepted("create", ["--no-repository-format"]) == ["--no-repository-format"]                # valued: no --no- form
+    assert _accepted("set-cleanup-policies", ["--no-policy"]) == ["--no-policy"]
+    assert "--dry-run" in HELP["commands"]["set-cleanup-policies"]["booleans"]
+    assert "--repository-format" not in HELP["commands"]["create"]["booleans"]
+
+
+def test_the_fake_refuses_no_x_of_a_valued_flag_as_gcloud_does(fake, capsys, monkeypatch):
+    real = vm606.make_registry.__globals__["gcloud"]
+
+    def odd(args, **kw):
+        if args[:3] == ["artifacts", "repositories", "set-cleanup-policies"]:
+            args = [*args, "--no-policy"]
+        return real(args, **kw)
+    monkeypatch.setitem(vm606.make_registry.__globals__, "gcloud", odd)
+    rc, _out, err = _up(capsys, monkeypatch)
+    assert rc == 2 and "unrecognized arguments" in err and "--no-policy" in err, err
+
+
+# ─── the bootstrap script's own Python is held to the error-text rule too (#1690 follow-up): a bare tail inside a string literal is
+# invisible to the AST guard of tests/test_1690_errtail.py ───────────────────────────────────────────────────────────────────
+
+_BARE_TAIL = __import__("re").compile(r"\[-\s*\d+\s*:\s*\]")
+
+
+def test_the_bootstrap_script_has_no_bare_tail_of_an_error_text():
+    script = vm606.startup_script()
+    py = script.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    assert not _BARE_TAIL.search(py), _BARE_TAIL.search(py).group(0)
+    assert 'startswith("Error:")' in py and '"FAILED: " + why(err)' in py
+
+
+def test_mutant_the_bare_tail_back_in_the_bootstrap_is_caught():
+    script = vm606.startup_script().replace('"FAILED: " + why(err)', '"FAILED: " + err[-1500:]')
+    py = script.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    assert _BARE_TAIL.search(py)
+
+
+def test_the_bootstrap_why_keeps_the_error_line_whole():
+    script = vm606.startup_script()
+    py = script.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    start = py.index("def why(t):")
+    end = py.index("def container_start():")
+    ns: dict = {}
+    exec(py[start:end], ns)                                       # the function as the VM runs it
+    today = ('time="2026-12-01T06:36:11Z" level=warning msg="aardvark-dns binary not found, container dns will not be enabled"\n'
+             "Error: netavark: nftables error: unable to execute nft: No such file or directory (os error 2)\n")
+    got = ns["why"]("podman run rc=126: " + today)
+    assert "unable to execute nft: No such file or directory" in got and "level=warning" in got
+    assert ns["why"]("short") == "short"
+    long = "a" * 100 + "b" * 2000 + "z" * 100
+    assert ns["why"](long).startswith("a" * 100) and ns["why"](long).endswith("z" * 100) and len(ns["why"](long)) < 500
 
 
 def test_mutant_the_create_flag_put_back_is_refused_by_the_fake_as_by_gcloud(fake, capsys, monkeypatch):

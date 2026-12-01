@@ -1,6 +1,12 @@
 {
  "commands": {
   "add-iam-policy-binding": {
+   "booleans": [
+    "--help",
+    "--log-http",
+    "--quiet",
+    "--user-output-enabled"
+   ],
    "flags": [
     "--access-token-file",
     "--account",
@@ -26,6 +32,18 @@
    "synopsis": "gcloud artifacts repositories add-iam-policy-binding (REPOSITORY : --location=LOCATION) --member=PRINCIPAL --role=ROLE [--condition=[KEY=VALUE,...] | --condition-from-file=PATH_TO_FILE] [GCLOUD_WIDE_FLAG ...]"
   },
   "create": {
+   "booleans": [
+    "--allow-snapshot-overwrites",
+    "--allow-vulnerability-scanning",
+    "--async",
+    "--disable-remote-validation",
+    "--disable-vulnerability-scanning",
+    "--help",
+    "--immutable-tags",
+    "--log-http",
+    "--quiet",
+    "--user-output-enabled"
+   ],
    "flags": [
     "--access-token-file",
     "--account",
@@ -69,9 +87,16 @@
     "--verbosity",
     "--version-policy"
    ],
-   "synopsis": "gcloud artifacts repositories create (REPOSITORY : --location=LOCATION) --repository-format=REPOSITORY_FORMAT [--allow-snapshot-overwrites] [--async] [--description="
+   "synopsis": "gcloud artifacts repositories create (REPOSITORY : --location=LOCATION) --repository-format=REPOSITORY_FORMAT [--allow-snapshot-overwrites] [--async] [--description=DESCRIPTION] [--disable-remote-validation] [--immutable-tags] [--kms-key=KMS_KEY] [--labels=[KEY=VALUE,...]] [--mode=MODE; default=\"NONE\"] [--remote-apt-repo=REMOTE_APT_REPO] [--remote-apt-repo-path=REMOTE_APT_REPO_PATH] [--remote-docker-repo=REMOTE_DOCKER_REPO] [--remote-go-repo=REMOTE_GO_REPO] [--remote-mvn-repo=REMOTE_MVN_REPO] [--remote-npm-repo=REMOTE_NPM_REPO] [--remote-password-secret-version=REMOTE_PASSWORD_SECRET_VERSION] [--remote-python-repo=REMOTE_PYTHON_REPO] [--remote-repo-config-desc=REMOTE_REPO_CONFIG_DESC] [--remote-username=REMOTE_USERNAME] [--remote-yum-repo=REMOTE_YUM_REPO] [--remote-yum-repo-path=REMOTE_YUM_REPO_PATH] [--upstream-policy-file=FILE] [--version-policy=VERSION_POLICY] [--allow-vulnerability-scanning | --disable-vulnerability-scanning] [GCLOUD_WIDE_FLAG ...]"
   },
   "delete": {
+   "booleans": [
+    "--async",
+    "--help",
+    "--log-http",
+    "--quiet",
+    "--user-output-enabled"
+   ],
    "flags": [
     "--access-token-file",
     "--account",
@@ -94,6 +119,12 @@
    "synopsis": "gcloud artifacts repositories delete (REPOSITORY : --location=LOCATION) [--async] [GCLOUD_WIDE_FLAG ...]"
   },
   "describe": {
+   "booleans": [
+    "--help",
+    "--log-http",
+    "--quiet",
+    "--user-output-enabled"
+   ],
    "flags": [
     "--access-token-file",
     "--account",
@@ -115,6 +146,12 @@
    "synopsis": "gcloud artifacts repositories describe (REPOSITORY : --location=LOCATION) [GCLOUD_WIDE_FLAG ...]"
   },
   "get-iam-policy": {
+   "booleans": [
+    "--help",
+    "--log-http",
+    "--quiet",
+    "--user-output-enabled"
+   ],
    "flags": [
     "--access-token-file",
     "--account",
@@ -140,6 +177,12 @@
    "synopsis": "gcloud artifacts repositories get-iam-policy (REPOSITORY : --location=LOCATION) [--filter=EXPRESSION] [--limit=LIMIT] [--page-size=PAGE_SIZE] [--sort-by=[FIELD,...]] [GCLOUD_WIDE_FLAG ...]"
   },
   "list": {
+   "booleans": [
+    "--help",
+    "--log-http",
+    "--quiet",
+    "--user-output-enabled"
+   ],
    "flags": [
     "--access-token-file",
     "--account",
@@ -165,6 +208,12 @@
    "synopsis": "gcloud artifacts repositories list [--location=LOCATION] [--filter=EXPRESSION] [--limit=LIMIT] [--page-size=PAGE_SIZE] [--sort-by=[FIELD,...]] [GCLOUD_WIDE_FLAG ...]"
   },
   "list-cleanup-policies": {
+   "booleans": [
+    "--help",
+    "--log-http",
+    "--quiet",
+    "--user-output-enabled"
+   ],
    "flags": [
     "--access-token-file",
     "--account",
@@ -186,6 +235,13 @@
    "synopsis": "gcloud artifacts repositories list-cleanup-policies (REPOSITORY : --location=LOCATION) [GCLOUD_WIDE_FLAG ...]"
   },
   "set-cleanup-policies": {
+   "booleans": [
+    "--dry-run",
+    "--help",
+    "--log-http",
+    "--quiet",
+    "--user-output-enabled"
+   ],
    "flags": [
     "--access-token-file",
     "--account",
@@ -210,5 +266,5 @@
   }
  },
  "sdk": "Google Cloud SDK 561.0.0",
- "source": "gcloud artifacts repositories <command> --help (offline), flags named in the help text"
+ "source": "gcloud artifacts repositories <command> --help (offline): flags named in the help text; synopsis = the SYNOPSIS section whole; booleans = flags the SYNOPSIS shows without =VALUE (plus the four boolean wide flags, by hand)"
 }
