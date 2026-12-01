@@ -146,8 +146,11 @@ func (s *NarrowScope) Widgets() []*jqinterest.Widget {
 }
 
 // RegisterNarrowWidget adds w to the narrow scope of ctx's L1 key. A strict
-// no-op when ctx carries no scope (cache off, no key).
+// no-op when ctx carries no scope (cache off, no key) and on an inert resolve.
 func RegisterNarrowWidget(ctx context.Context, w *jqinterest.Widget) {
+	if Inert(ctx) {
+		return
+	}
 	if l1 := L1KeyFromContext(ctx); l1 != "" {
 		NarrowScopeFromContext(ctx, l1).AddWidget(w)
 	}
