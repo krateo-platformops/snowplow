@@ -240,7 +240,7 @@ var (
 // element.
 type Template struct {
 	literal string     // the path, when it is not a ${...} template
-	code    *gojq.Code // the rewritten program, when it is
+	code    *jqsupport.Program // the rewritten program, when it is
 	err     error      // the parse or compile error, returned by every Render
 }
 
@@ -281,13 +281,24 @@ func Render(ctx context.Context, tmpl string, data any) (string, error) {
 // the plain jq render returns them; a path the rule refuses returns a
 // *RefusedError.
 func (t *Template) Render(ctx context.Context, data any) (string, error) {
+	return t.render(func() gojq.Iter { return t.code.RunWithContext(ctx, data) })
+}
+
+// RenderDetached is Render on context.Background(), the one context the gojq
+// fork does not poll per opcode (run 23); resolve is the resolve's own context,
+// which a clock read of the template is reported to (#1699).
+func (t *Template) RenderDetached(resolve context.Context, data any) (string, error) {
+	return t.render(func() gojq.Iter { return t.code.RunDetached(resolve, data) })
+}
+
+func (t *Template) render(run func() gojq.Iter) (string, error) {
 	if t.err != nil {
 		return "", t.err
 	}
 	if t.code == nil {
 		return t.literal, nil
 	}
-	iter := t.code.RunWithContext(ctx, data)
+	iter := run()
 	var out any
 	n := 0
 	for {

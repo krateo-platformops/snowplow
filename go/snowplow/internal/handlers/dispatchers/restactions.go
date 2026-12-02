@@ -661,7 +661,15 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		// #547 demand revalidation re-enters here over a resident known-stale
 		// one): no writer can ever replace it. A transient one keeps it.
 		evictOnPermanentDecline(ctx, dispatchEvicter(ctx, cacheHandle, cacheKey, cacheInputs), verdict, cacheKey)
+		cache.NotePutDecline(ctx, verdict, extTouchedSink) // #1699: declines by reason + reads_clock latency
 		switch verdict.Reason() {
+		case cache.PutReasonReadsClock:
+			// DEBUG: designed, and it fires on every /call of such a RESTAction.
+			log.Debug("RESTAction reads the clock; declining to cache",
+				slog.String("name", cr.Name),
+				slog.String("namespace", cr.Namespace),
+				slog.String("effect", "body served (200) resolved now; not persisted — a value derived from now goes stale by itself (#1699)"),
+			)
 		case cache.PutReasonDeclaredWrite:
 			// DEBUG: designed, and it fires on every /call of a write RESTAction.
 			log.Debug("RESTAction declares a write stage; declining to cache",

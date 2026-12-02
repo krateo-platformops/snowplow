@@ -515,7 +515,19 @@ func resolveAndPopulateL1(ctx context.Context, inputs cache.ResolvedKeyInputs, s
 		// opt-in stores exactly this resolve (cache/evict_unstorable.go). A
 		// transient decline keeps the prior entry KNOWN-STALE (#547).
 		evicted := evictOnPermanentDecline(rctx, inClassEvicter(rctx, c, &inputs), verdict, key)
+		cache.NotePutDecline(rctx, verdict, extTouchedSink) // #1699
 		switch verdict.Reason() {
+		case cache.PutReasonReadsClock:
+			// A cell that reads the clock is never stored, so the refresher meets one
+			// only through a demand revalidation or a stale key; nothing is written.
+			if !evicted {
+				log.Debug("resolveAndPopulateL1: the resolve reads the clock; declining to re-Put",
+					slog.String("subsystem", "cache"),
+					slog.String("key_hash", key),
+					slog.String("handler", inputs.CacheEntryClass),
+					slog.String("effect", "never stored: a value derived from now goes stale by itself (#1699)"),
+				)
+			}
 		case cache.PutReasonDeclaredWrite:
 			if !evicted {
 				log.Debug("resolveAndPopulateL1: the RESTAction declares a write stage; declining to re-Put",

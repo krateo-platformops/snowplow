@@ -362,14 +362,14 @@ func TestFalsifier302_HeaderJQError_SkipsDial(t *testing.T) {
 // (arch-1217): evalJQE SIGNALS a path jq-eval error (the #293 signal), while
 // evalJQ stays byte-identical (err.Error()) for payload/header parity.
 func TestFalsifier293_EvalJQErrorContract(t *testing.T) {
-	_, err := evalJQE("${1/0}", nil)
+	_, err := evalJQE(context.Background(), "${1/0}", nil)
 	if err == nil {
 		t.Fatalf("evalJQE must return a non-nil error on a jq eval failure (the #293 path-eval signal)")
 	}
 	if got := evalJQ("${1/0}", nil); got != err.Error() {
 		t.Fatalf("evalJQ must stay byte-identical (err.Error()) for payload/header parity; got %q want %q", got, err.Error())
 	}
-	if v, e := evalJQE("/api/v1/namespaces/default/configmaps", nil); e != nil || v != "/api/v1/namespaces/default/configmaps" {
+	if v, e := evalJQE(context.Background(), "/api/v1/namespaces/default/configmaps", nil); e != nil || v != "/api/v1/namespaces/default/configmaps" {
 		t.Fatalf("evalJQE must pass a non-template path through with nil error; got (%q,%v)", v, e)
 	}
 }

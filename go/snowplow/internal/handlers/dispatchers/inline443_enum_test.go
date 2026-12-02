@@ -66,6 +66,7 @@ const (
 var cacheAllow443 = map[string]cacheClass443{
 	// --- side-effecting, gated inside the cache package ---------------------
 	"DepTracker.Record":     gatedInCache443,
+	"NotePutDecline":        gatedInCache443, // #1699: counts a Put decline; checks Inert itself (an inert resolve leaves no trace)
 	"DepTracker.RecordList": gatedInCache443,
 	// #603 PR-2 SHADOW: RecordListNarrowable checks Inert itself; the commit and
 	// the widen run inside the cache package, from the key's terminal accepted Put.
@@ -75,9 +76,9 @@ var cacheAllow443 = map[string]cacheClass443{
 	"NarrowScopeFromContext":                       readOnly443,
 	"NarrowScope.Register":                         readOnly443, // per-resolve state; the edges are decided by the key's Put (cache.NarrowScope.Commit)
 	"NarrowScope.MarkUntracked":                    readOnly443,
-	"NarrowScope.Widgets":                          readOnly443, // #1687: a copy of the widgets recorded under the key
+	"NarrowScope.Widgets":                          readOnly443,     // #1687: a copy of the widgets recorded under the key
 	"RegisterNarrowWidget":                         gatedInCache443, // #1687: gated on Inert; adds the widget's templates to the key's scope
-	"ResourceWatcher.IsRegistered":                 readOnly443, // #603: the commit asks whether a GVR has an informer
+	"ResourceWatcher.IsRegistered":                 readOnly443,     // #603: the commit asks whether a GVR has an informer
 	"CommitWhyOfAnalysis":                          readOnly443,
 	"DepTracker.ReplayEdgesWithStates":             gatedInCache443, // #765 B: ReplayEdges carrying the producer's interest states
 	"DepTracker.ReleaseUnstored":                   gatedInCache443, // #890/#893: strips a non-resident key's edges at a resolve's end; returns under Inert

@@ -9,6 +9,7 @@ package jq
 //	go test ./internal/support/jq/ -run '^$' -bench CompileCache -benchmem -count=6
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -37,9 +38,17 @@ func compileFresh(query string, ml gojq.ModuleLoader) (*gojq.Code, error) {
 
 // runAll drains a program, keeping every output (an error value included, as
 // the last element) — the full observable result of one run.
-func runAll(code *gojq.Code, data any) []any {
+func runAll(code any, data any) []any {
 	var out []any
-	iter := code.Run(data)
+	var iter gojq.Iter
+	switch c := code.(type) {
+	case *gojq.Code:
+		iter = c.Run(data)
+	case *Program:
+		iter = c.RunWithContext(context.Background(), data)
+	default:
+		panic("runAll: unknown program type")
+	}
 	for {
 		v, ok := iter.Next()
 		if !ok {
@@ -297,7 +306,7 @@ func TestCompileCache_OperatorModuleEditIsSeen(t *testing.T) {
 	}
 	const q = `include "site"; [.[] | label_of]`
 	in := []any{map[string]any{"name": "a"}, map[string]any{"name": "b"}}
-	check := func(stage string, wantCompiles int64) *gojq.Code {
+	check := func(stage string, wantCompiles int64) *Program {
 		t.Helper()
 		code, err := c.compile(q)
 		fresh, ferr := compileFresh(q, l)
@@ -488,7 +497,7 @@ func TestCompileCache_CachedProgramRetainsNoRunState(t *testing.T) {
 	runtime.KeepAlive(first)
 }
 
-var compileCacheSink *gojq.Code
+var compileCacheSink any
 
 // BenchmarkCompileCache_PortalCorpus — obtaining the program for every
 // deployed portal filter once: path=before parses and compiles each (the

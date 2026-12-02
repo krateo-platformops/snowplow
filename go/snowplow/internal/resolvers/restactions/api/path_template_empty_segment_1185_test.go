@@ -541,7 +541,7 @@ func TestIssue1185_TheProbeCountsAJQErrorAndNotARefusal(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			before := NondialJQErrorByReason(nondialClusterListGVRProbe)
-			if gvr, _, ok := clusterListElementTarget(tmpl, el); ok {
+			if gvr, _, ok := clusterListElementTarget(context.Background(), tmpl, el); ok {
 				t.Fatalf("a refused element probed as a list of %v", gvr)
 			}
 			if d := NondialJQErrorByReason(nondialClusterListGVRProbe) - before; d != 0 {
@@ -551,14 +551,14 @@ func TestIssue1185_TheProbeCountsAJQErrorAndNotARefusal(t *testing.T) {
 	}
 
 	before := NondialJQErrorByReason(nondialClusterListGVRProbe)
-	if _, _, ok := clusterListElementTarget(`${ "/apis/g.io/v1/namespaces/" + (1 | error) + "/things" }`, map[string]any{}); ok {
+	if _, _, ok := clusterListElementTarget(context.Background(), `${ "/apis/g.io/v1/namespaces/" + (1 | error) + "/things" }`, map[string]any{}); ok {
 		t.Fatal("a jq error probed as a list")
 	}
 	if d := NondialJQErrorByReason(nondialClusterListGVRProbe) - before; d != 1 {
 		t.Fatalf("a jq error moved the counter by %d, want 1", d)
 	}
 
-	if gvr, _, ok := clusterListElementTarget(tmpl, map[string]any{"ns": "demo"}); !ok || gvr.Resource != "things" {
+	if gvr, _, ok := clusterListElementTarget(context.Background(), tmpl, map[string]any{"ns": "demo"}); !ok || gvr.Resource != "things" {
 		t.Fatalf("a clean element: %v ok=%v", gvr, ok)
 	}
 }

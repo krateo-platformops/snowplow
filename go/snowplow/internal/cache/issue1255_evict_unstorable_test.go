@@ -341,7 +341,7 @@ func TestIssue1255_U7_EvictionsAreCountedByReason(t *testing.T) {
 			t.Fatal("PRECONDITION: the cell must be evicted")
 		}
 	}
-	for _, r := range []PutReason{PutReasonDeclaredWrite, PutReasonExternal, PutReasonStageError} {
+	for _, r := range []PutReason{PutReasonDeclaredWrite, PutReasonExternal, PutReasonStageError, PutReasonReadsClock} {
 		evict(func(c *ResolvedCacheStore, ctx context.Context) bool {
 			return c.EvictOnPermanentDecline(ctx, PutVerdict{decision: PutDeclinePermanent, reason: r}, "k")
 		})

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/itchyny/gojq"
+	jqsupport "github.com/krateo-platformops/snowplow/internal/support/jq"
 )
 
 // uafExpr is a userAccessFilter per-item expression (NamespaceFrom /
@@ -25,7 +26,7 @@ import (
 // stay exactly gojq's. A nil *uafExpr is a compile failure; the callers
 // deny on it, as they did on a nil *gojq.Code.
 type uafExpr struct {
-	code  *gojq.Code
+	code  *jqsupport.Program
 	plain bool     // the expression is a plain field path
 	path  []string // its keys; empty for "."
 }

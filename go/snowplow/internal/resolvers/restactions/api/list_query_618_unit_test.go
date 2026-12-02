@@ -5,6 +5,7 @@
 package api
 
 import (
+	"context"
 	"expvar"
 	"go/ast"
 	"go/parser"
@@ -95,7 +96,7 @@ func TestIssue602_PrewarmCanonEqualsCollapseCanon(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s: prewarm did not enumerate it", path)
 		}
-		cgvr, collapseCanon, cok := clusterListElementTarget(path, nil)
+		cgvr, collapseCanon, cok := clusterListElementTarget(context.Background(), path, nil)
 		if !cok || cgvr != gvr {
 			t.Fatalf("%s: collapse target = %v ok=%v, prewarm %v", path, cgvr, cok, gvr)
 		}
@@ -114,7 +115,7 @@ func TestIssue602_PrewarmCanonEqualsCollapseCanon(t *testing.T) {
 	if _, _, ok := extractClusterListTargetFromStage(&templates.API{Name: "s", Path: ns}); ok {
 		t.Fatalf("prewarm must skip %s", ns)
 	}
-	if _, _, ok := clusterListElementTarget(ns, nil); ok {
+	if _, _, ok := clusterListElementTarget(context.Background(), ns, nil); ok {
 		t.Fatalf("collapse must decline %s", ns)
 	}
 }

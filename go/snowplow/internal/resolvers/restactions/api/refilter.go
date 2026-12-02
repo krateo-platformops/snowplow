@@ -37,7 +37,6 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/itchyny/gojq"
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	templates "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
@@ -921,7 +920,7 @@ func evalJQString(ctx context.Context, expr string, data any) (string, error) {
 // switching from evalJQString to this pays the compile once (CompileJQ) and
 // gets the SAME string/error result per item, including the DELIBERATE
 // multi-yield error surface (§3.4.5).
-func evalJQStringCompiled(ctx context.Context, code *gojq.Code, data any) (string, error) {
+func evalJQStringCompiled(ctx context.Context, code *jqsupport.Program, data any) (string, error) {
 	v, ok, err := EvalValueCompiled(ctx, code, data)
 	return jqValueToString(v, ok, err)
 }

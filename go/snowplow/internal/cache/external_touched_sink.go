@@ -36,6 +36,9 @@ package cache
 import (
 	"context"
 	"sync/atomic"
+	"time"
+
+	jqsupport "github.com/krateo-platformops/snowplow/internal/support/jq"
 )
 
 // ctxKeyExternalTouchedSinkType is the typed empty-struct context key used by
@@ -64,6 +67,13 @@ type ExternalTouchedSink struct {
 	// sink only because this sink already travels with every resolve that may
 	// Put, child sinks included.
 	declaredWrite atomic.Bool
+	// readsClock (#1699): a filter evaluated under this sink calls `now`
+	// (jq `now`, found on the program's AST, support/jq clock.go). Like
+	// declaredWrite it is not an external touch (count is untouched) and rides this
+	// sink because the sink already travels with every resolve that may Put, child
+	// sinks included, which is how a nested RESTAction's mark reaches the cell that
+	// embeds its output. It is an input of the verdict (reason reads_clock).
+	readsClock atomic.Bool
 	// startedIncomplete (#1233): the resolve under this sink began while the RBAC
 	// snapshot was incomplete. Set when the sink is installed (the resolve's
 	// start) and by a memo hit replaying a producer that began so. The store
@@ -73,11 +83,14 @@ type ExternalTouchedSink struct {
 	// parent is the enclosing resolve's sink when this is a CHILD sink
 	// (WithChildPutGateSinks, #684); every bump is forwarded to it.
 	parent *ExternalTouchedSink
+	// startedAt is when the resolve under this sink began (newExternalTouchedSink):
+	// the latency a reads_clock decline reports (#1699). Zero on a hand-built sink.
+	startedAt time.Time
 }
 
 // newExternalTouchedSink is a sink for a resolve that starts now, under parent.
 func newExternalTouchedSink(parent *ExternalTouchedSink) *ExternalTouchedSink {
-	s := &ExternalTouchedSink{parent: parent}
+	s := &ExternalTouchedSink{parent: parent, startedAt: time.Now()}
 	if !rbacSnapshotComplete() {
 		s.startedIncomplete.Store(true)
 	}
@@ -149,6 +162,26 @@ func (s *ExternalTouchedSink) MarkDeclaredWrite() {
 // a write stage (MarkDeclaredWrite). nil-receiver-safe (false).
 func (s *ExternalTouchedSink) DeclaredWrite() bool {
 	return s != nil && s.declaredWrite.Load()
+}
+
+// MarkReadsClock (#1699) records that a filter evaluated under this sink reads the
+// clock, here and in every parent sink (like MarkDeclaredWrite). nil-receiver-safe.
+func (s *ExternalTouchedSink) MarkReadsClock() {
+	for cur := s; cur != nil; cur = cur.parent {
+		cur.readsClock.Store(true)
+	}
+}
+
+// ReadsClock reports whether a filter evaluated under this sink reads the clock
+// (MarkReadsClock). nil-receiver-safe (false).
+func (s *ExternalTouchedSink) ReadsClock() bool {
+	return s != nil && s.readsClock.Load()
+}
+
+func init() {
+	jqsupport.SetClockReadHook(func(ctx context.Context) {
+		ExternalTouchedSinkFromContext(ctx).MarkReadsClock()
+	})
 }
 
 // Count returns the number of external-fetch touches recorded.
