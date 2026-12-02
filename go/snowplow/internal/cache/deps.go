@@ -562,6 +562,12 @@ type depGenSink struct {
 	// recordInternal appends to the child AND every ancestor, so the outer resolve's
 	// Put-check still sees every dep its nested content reads recorded.
 	parent *depGenSink
+	// edgeDropped (#1724) — an edge of THIS resolve's key was dropped at
+	// DEPS_MAX_RECORDS (recordInternal's cap branch). The Put this resolve makes
+	// copies it onto the entry (putPreamble), so the entry is untracked for its
+	// whole life whatever became of the tracker-side marker. Owned by the resolve:
+	// it dies with the sink.
+	edgeDropped atomic.Bool
 	// seen dedups deps (a resolve re-Records the same coordinate many times, and every
 	// Record is appended to each ancestor sink). Lazily initialised under mu.
 	seen map[DepKey]bool // value: recorded under the sink's own key (#890)
@@ -1225,9 +1231,16 @@ func (d *DepTracker) recordInternalMode(ctx context.Context, l1Key string, dk De
 		// #1724 — a drop is ALWAYS remembered for the key, whether or not it has
 		// an edge yet: a key whose FIRST edge was dropped and that records a later
 		// one (once a slot frees) must not read as tracked with a lost edge. The
-		// set is created here if needed and dies with the key (RemoveL1Key).
+		// set is created here if needed and dies with the key (RemoveL1Key); for a
+		// key that is never stored the reaper walk sweeps it (sweepDroppedMarkers),
+		// and the resolve's own sink has already carried the mark to the entry.
 		dsI, _ := d.reverse.LoadOrStore(l1Key, &depSet{})
 		dsI.(*depSet).incomplete.Store(true)
+		for s := depGenSinkFromContext(ctx); s != nil; s = s.parent {
+			if s.key == l1Key {
+				s.edgeDropped.Store(true) // the entry this resolve Puts carries the mark itself
+			}
+		}
 		// #242 — if WE created this bucket (!loadedBucket, so WE did the
 		// coordinates.Add(1) above) and no concurrent Record has committed an
 		// edge into it (ks.count is still 0 — the commit path at ks.count.Add(1)
@@ -1990,6 +2003,34 @@ func (d *DepTracker) EdgesUnder(l1Key string) []DepKey {
 		return true
 	})
 	return out
+}
+
+// sweepDroppedMarkers removes the drop marks of keys that have no resident
+// entry and no edge: a drop for a key that is never stored must not leave a
+// permanent record (#1724). A key whose entry is resident keeps its mark until
+// RemoveL1Key; a resolve that drops an edge BEFORE its Put is covered by the sink
+// flag the entry copies (putPreamble), so sweeping its marker cannot untrack it.
+// resident reports whether a key has a cell. Returns how many it removed.
+func (d *DepTracker) sweepDroppedMarkers(resident func(string) bool) int {
+	if d == nil {
+		return 0
+	}
+	n := 0
+	d.reverse.Range(func(k, v any) bool {
+		ds := v.(*depSet)
+		if ds.count.Load() != 0 || !ds.incomplete.Load() {
+			return true
+		}
+		key := k.(string)
+		if resident(key) {
+			return true
+		}
+		if d.reverse.CompareAndDelete(key, v) {
+			n++
+		}
+		return true
+	})
+	return n
 }
 
 // keyDepsComplete reports whether l1Key has a recorded dependency set with at

@@ -285,6 +285,10 @@ type ResolvedEntry struct {
 	// not tell it (replaces, stale_push.go).
 	resolveStart    uint64
 	hasResolveStart bool
+	// edgesDropped (#1724) — the resolve that produced this body lost an edge at
+	// DEPS_MAX_RECORDS (depGenSink.edgeDropped, copied by putPreamble). Such an
+	// entry is untracked for its whole life.
+	edgesDropped bool
 
 	// SeedOrigin (#841, metadata only) is the seed class whose seed INSERTED
 	// this cell — SeedOriginBase / SeedOriginLearned — or "" for a cell traffic
@@ -2455,6 +2459,11 @@ func (c *ResolvedCacheStore) putPreamble(ctx context.Context, entry *ResolvedEnt
 	// #1198 — where this body's resolve began, for a stale serve that opens after
 	// this Put. Here, not under c.mu: the entry is not published yet.
 	entry.resolveStart, entry.hasResolveStart = DepGenStartSeqFromContext(ctx)
+	// #1724 — a resolve that lost an edge at the record cap makes an untracked
+	// entry (tracked.go), a fact the entry itself carries.
+	if s := depGenSinkFromContext(ctx); s != nil && s.edgeDropped.Load() {
+		entry.edgesDropped = true
+	}
 	return entryBytes(entry), extrasHashForEntry(entry)
 }
 
@@ -4171,6 +4180,7 @@ func (c *ResolvedCacheStore) reapPastMaxEntryAge() int {
 		}
 		return true // FULL walk
 	})
+	Deps().sweepDroppedMarkers(c.Has) // #1724: no drop mark outlives a key that was never stored
 	c.trackedResidentGauge.Store(uint64(trackedResident))
 	c.untrackedIncompleteGauge.Store(uint64(untrackedIncomplete))
 	c.healMissedMarks(markProbes)

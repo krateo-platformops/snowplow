@@ -51,7 +51,7 @@ func EntryTracked(key string, entry *ResolvedEntry) bool {
 	if entry == nil || key == "" {
 		return false
 	}
-	if entry.TTLOverride > 0 || entry.ExternalTTL {
+	if entry.TTLOverride > 0 || entry.ExternalTTL || entry.edgesDropped {
 		return false
 	}
 	if depEventsDegraded.Load() {

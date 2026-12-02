@@ -218,14 +218,17 @@ const orphanSnapshotChunk = 4096
 var orphanSnapshotMaxHoldNanos atomic.Int64
 
 // snapshotKeysChunked copies the resident keys WITHOUT holding c.mu for the whole
-// copy: it walks the LRU list from the tail orphanSnapshotChunk keys per hold,
-// resuming after the last key it took (the list is the one order every cell is
-// in). A key evicted between holds loses the bookmark: the walk then restarts
-// from the tail and skips what it already took, so the result is the same set a
-// single locked copy would give, up to the cells that came or went meanwhile
-// (a cell minted after the rotation is in the new class; one evicted is gone).
-// The old copy held c.mu for the whole index (4 ms at 200K keys, back to back in
-// an RBAC storm).
+// copy: it walks the LRU list from the tail, taking at most
+// orphanSnapshotChunk keys per hold, and resumes at the first element it has
+// not examined. A customer hit moves a cell to the front of the list, so the
+// resume element can move (or be evicted) between two holds; the walk then
+// cannot trust the element and restarts from the tail, skipping every key it
+// already took (a dedupe set, kept for the whole pass), still in chunk-sized
+// holds. The result is every key resident for the whole pass exactly once: a
+// cell touched meanwhile is reached at the front end, a cell evicted meanwhile
+// may or may not appear (it is gone), and a cell minted after the rotation is in
+// the new class. The old copy held c.mu for the whole index (4 ms at 200K keys,
+// back to back in an RBAC storm).
 func (c *ResolvedCacheStore) snapshotKeysChunked() []string {
 	// Sized once, outside any hold, so no append regrows (and copies) the slice
 	// while c.mu is held.
@@ -233,57 +236,70 @@ func (c *ResolvedCacheStore) snapshotKeysChunked() []string {
 	size := len(c.index)
 	c.mu.Unlock()
 	keys := make([]string, 0, size+size/8+orphanSnapshotChunk)
-	var seen map[string]struct{} // built only once a bookmark is lost
-	bookmark := ""
+	seen := make(map[string]struct{}, size+size/8+orphanSnapshotChunk)
+	var (
+		cur     *list.Element // the next element to examine; nil before the first hold
+		curKey  string
+		curNext *list.Element // cur's tail-side neighbour when the last hold ended
+		started bool
+	)
 	for {
-		t0 := time.Now()
 		c.mu.Lock()
+		t0 := time.Now() // the HOLD, not the wait for the lock
 		var el *list.Element
-		lost := false
 		switch {
-		case bookmark == "":
+		case !started:
 			el = c.order.Back()
-		default:
-			if b, ok := c.index[bookmark]; ok {
-				el = b.Prev()
-			} else {
-				lost, el = true, c.order.Back()
-			}
-		}
-		if lost && seen == nil {
+		case cur == nil:
 			c.mu.Unlock()
-			seen = make(map[string]struct{}, len(keys))
-			for _, k := range keys {
-				seen[k] = struct{}{}
+			return keys
+		default:
+			if e, ok := c.index[curKey]; ok && e == cur && cur.Next() == curNext {
+				el = cur // in place: resume
+			} else {
+				el = c.order.Back() // moved or evicted: restart from the tail, dedupe
 			}
-			continue // retry the hold with the dedupe set in place
 		}
-		n := 0
-		for ; el != nil && n < orphanSnapshotChunk; el = el.Prev() {
+		started = true
+		// The budget counts keys TAKEN, not elements examined: a restart from the
+		// tail must pass the already-taken prefix to make progress, so a hold that
+		// follows a disturbance can be as long as the old single copy (never
+		// longer), and every hold takes orphanSnapshotChunk new keys or ends the
+		// walk. An undisturbed hold examines exactly what it takes.
+		taken := 0
+		for ; el != nil && taken < orphanSnapshotChunk; el = el.Prev() {
 			k := el.Value.(*lruItem).key
-			if seen != nil {
-				if _, dup := seen[k]; dup {
-					continue
-				}
-				seen[k] = struct{}{}
+			if _, dup := seen[k]; dup {
+				continue
 			}
+			seen[k] = struct{}{}
 			keys = append(keys, k)
-			bookmark = k
-			n++
+			taken++
 		}
-		done := el == nil
+		cur = el
+		if el != nil {
+			curKey, curNext = el.Value.(*lruItem).key, el.Next()
+		}
 		c.mu.Unlock()
-		if d := time.Since(t0).Nanoseconds(); d > orphanSnapshotMaxHoldNanos.Load() {
+		d := time.Since(t0).Nanoseconds()
+		if d > orphanSnapshotMaxHoldNanos.Load() {
 			orphanSnapshotMaxHoldNanos.Store(d)
 		}
-		if done {
+		if f := orphanSnapshotHoldObserver; f != nil {
+			f(d)
+		}
+		if cur == nil {
 			return keys
 		}
 		if f := orphanSnapshotBetweenChunks; f != nil {
-			f(bookmark)
+			f(curKey)
 		}
 	}
 }
+
+// orphanSnapshotHoldObserver receives each hold's duration (a measurement seam;
+// production never sets it).
+var orphanSnapshotHoldObserver func(nanos int64)
 
 // orphanSnapshotBetweenChunks is a test seam run between two holds. Production
 // never sets it.

@@ -6,6 +6,7 @@ package cache
 
 import (
 	"fmt"
+	"sort"
 	"testing"
 	"time"
 )
@@ -249,10 +250,108 @@ func TestIssue1724_OrphanSnapshotHoldMeasurement(t *testing.T) {
 	c.mu.Unlock()
 	oldHold := time.Since(t0)
 	orphanSnapshotMaxHoldNanos.Store(0)
+	var holds []int64
+	orphanSnapshotHoldObserver = func(d int64) { holds = append(holds, d) }
+	t.Cleanup(func() { orphanSnapshotHoldObserver = nil })
 	keys := c.snapshotKeysChunked()
-	t.Logf("N=%d: one locked copy held c.mu %v; chunked snapshot longest single hold %v (chunk=%d, %d keys)",
-		n, oldHold, time.Duration(orphanSnapshotMaxHoldNanos.Load()), orphanSnapshotChunk, len(keys))
+	sort.Slice(holds, func(i, j int) bool { return holds[i] < holds[j] })
+	t.Logf("N=%d: one locked copy held c.mu %v; chunked snapshot: %d holds, median %v, longest %v (chunk=%d, %d keys; the longest is scheduler noise on a shared host)",
+		n, oldHold, len(holds), time.Duration(holds[len(holds)/2]), time.Duration(orphanSnapshotMaxHoldNanos.Load()), orphanSnapshotChunk, len(keys))
 	if len(keys) != len(old) {
 		t.Fatalf("snapshot size %d != %d", len(keys), len(old))
+	}
+}
+
+// The drop marker is owned by the key's life: sustained drops for keys that are
+// never stored leave no state once the reaper walk has run, while the B1 key
+// (resident) keeps its mark.
+func TestIssue1724_DropMarkersForNeverStoredKeysDoNotAccumulate(t *testing.T) {
+	c, _ := t1724Store(t, 10)
+	d := Deps()
+	d.maxRecords = 1
+	t1724Put(t, c, "holder", nil, false)
+	d.Record(t.Context(), "holder", t1724GVR, "ns", "h") // takes the one slot
+	t1724Put(t, c, "B", nil, false)
+	d.Record(t.Context(), "B", t1724GVR, "ns", "b1") // resident key, first edge dropped
+	const n = 1000
+	for i := 0; i < n; i++ {
+		d.Record(t.Context(), fmt.Sprintf("ghost-%d", i), t1724GVR, "ns", "g") // never stored
+	}
+	count := func() (ghosts int) {
+		d.reverse.Range(func(k, _ any) bool {
+			if len(k.(string)) > 6 && k.(string)[:6] == "ghost-" {
+				ghosts++
+			}
+			return true
+		})
+		return
+	}
+	if got := count(); got != n {
+		t.Fatalf("precondition: %d drop markers expected before the sweep, got %d", n, got)
+	}
+	c.ReapPastMaxEntryAgeForTest() // the reaper walk sweeps them
+	if got := count(); got != 0 {
+		t.Fatalf("drop markers of never-stored keys must not outlive the reaper walk: %d left", got)
+	}
+	d.RemoveL1Key("holder")
+	d.Record(t.Context(), "B", t1724GVR, "ns", "b2")
+	if EntryTracked("B", c.index["B"].Value.(*lruItem).entry) {
+		t.Fatalf("the resident key B keeps its drop mark through the sweep and stays untracked")
+	}
+}
+
+// A resolve that drops an edge BEFORE its Put (the seeds) carries the fact on the
+// entry itself, so sweeping its tracker marker cannot make the entry tracked.
+func TestIssue1724_EntryCarriesTheDropOfItsOwnResolve(t *testing.T) {
+	c, _ := t1724Store(t, 10)
+	d := Deps()
+	d.maxRecords = 1
+	t1724Put(t, c, "holder", nil, false)
+	d.Record(t.Context(), "holder", t1724GVR, "ns", "h")
+	ctx := WithL1KeyContext(t.Context(), "S")
+	d.Record(ctx, "S", t1724GVR, "ns", "s1") // dropped; S is not stored yet
+	c.ReapPastMaxEntryAgeForTest()           // sweeps S's marker: no entry, no edge
+	if d.keyDepsIncomplete("S") {
+		t.Fatalf("precondition: the sweep removed the marker of the not-yet-stored key")
+	}
+	d.RemoveL1Key("holder")
+	d.Record(ctx, "S", t1724GVR, "ns", "s2") // a later edge of the same resolve fits
+	if !c.putPlain(ctx, false, false, "S", &ResolvedEntry{RawJSON: []byte(`{}`)}).Stored() {
+		t.Fatalf("put S refused")
+	}
+	e := c.index["S"].Value.(*lruItem).entry
+	if !e.edgesDropped || EntryTracked("S", e) {
+		t.Fatalf("the entry made by a resolve that lost an edge must be untracked (edgesDropped=%v)", e.edgesDropped)
+	}
+}
+
+// Item 1 — a customer hit on the bookmark between two holds moves it to the LRU
+// front; the walk must still visit every key.
+func TestIssue1724_OrphanSnapshotSurvivesTheBookmarkBeingTouched(t *testing.T) {
+	c, _ := t1724Store(t, 100000)
+	n := 3*orphanSnapshotChunk + 29
+	for i := 0; i < n; i++ {
+		t1724Put(t, c, fmt.Sprintf("k-%06d", i), nil, false)
+	}
+	touches := 0
+	orphanSnapshotBetweenChunks = func(bookmark string) {
+		if _, ok := c.Get(bookmark); ok { // a customer hit: MoveToFront
+			touches++
+		}
+	}
+	t.Cleanup(func() { orphanSnapshotBetweenChunks = nil })
+	keys := c.snapshotKeysChunked()
+	if touches == 0 {
+		t.Fatalf("precondition: the seam never touched a bookmark")
+	}
+	seen := map[string]int{}
+	for _, k := range keys {
+		seen[k]++
+		if seen[k] > 1 {
+			t.Fatalf("key %s taken twice", k)
+		}
+	}
+	if len(seen) != n {
+		t.Fatalf("the walk visited %d of %d keys after %d bookmark touches", len(seen), n, touches)
 	}
 }
