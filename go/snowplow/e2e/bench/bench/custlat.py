@@ -123,7 +123,9 @@ Restarts and Ready time (run 15: both arms OOMKilled twice; team lead
     (storm, churn, steady) is an INVALID cell when either arm had an operation of its cluster overlapping that
     phase, the operation's window being [start, end + the control-plane settle margin `settle` uses]; the cells
     left are judged as ever (the multiple-comparison family keeps its full size) and the pair's verdict comes
-    from them, the INVALID cells listed. No judged cell left, or an arm whose effect cannot be bounded (its
+    from them, the INVALID cells listed. PASS needs EVERY gate phase valid in both arms: with a phase INVALID
+    and the rest PASSing the verdict is PARTIAL (closed value; exit 5), `cluster_operations_gate.phase_results`
+    saying VALID/INVALID and the result per phase; a FAIL or INCONCLUSIVE cell still decides as ever. No judged cell left, or an arm whose effect cannot be bounded (its
     operations unread, one not ended at the read, every one of ITS gate phases overlapped), is an INVALID pair;
   - a control-plane outage is its whole window from run606's polls, [t0,
     t1]: the send time of the last poll answered before to the return of the
@@ -192,6 +194,7 @@ RESTART_CHECK = "snowplow.restarts_during_measure"
 ERROR_RATE_CHECK = "k6.error_rate"
 OPS_CHECK = "environment.cluster_operations"      # clusterops.OVERLAP_CHECK, judged per gate phase by the pair
 INCONCLUSIVE = "INCONCLUSIVE"
+PARTIAL = "PARTIAL"     # #1710: every judged cell passes, but a gate phase is INVALID by environment
 
 
 def _pct(xs: list[float], p: float) -> float | None:
@@ -1130,6 +1133,10 @@ def _voiding(v: dict, rd: dict | None, *, restarted: bool | None = None) -> list
                     or c.get("check") == OPS_CHECK)]
 
 
+def _worst(results: list[str]) -> str:
+    return next((r for r in ("FAIL", INCONCLUSIVE) if r in results), "PASS" if results else "NONE")
+
+
 def _gates(va: dict, vb: dict) -> dict:
     """Each arm's cluster-operations gate section (clusterops.gate_of_verdict), None where the arm was evaluated
     with no operations record. A crash reads as undecided, never as no overlap."""
@@ -1386,6 +1393,7 @@ def pair(va: dict, vb: dict, *, replica: dict | None = None,
     # itself said so: as is; where only the sampler lacked a reply or a sample,
     # k6 is the witness (below, with B's own calls)
     nr = list(cand["not_ready"])
+    bad: dict[str, list[str]] = {}
     raw_cache: dict = {}
 
     def get_raw(x):
@@ -1711,7 +1719,16 @@ def pair(va: dict, vb: dict, *, replica: dict | None = None,
     out["verdict"] = ("FAIL" if b_fail else
                       "INVALID" if any(c["result"] == "FAIL" for c in validity) else
                       "FAIL" if "FAIL" in results else
-                      INCONCLUSIVE if INCONCLUSIVE in results else "PASS")
+                      INCONCLUSIVE if INCONCLUSIVE in results else
+                      # #1710 (Diego's ruling on run 34): PASS needs EVERY gate phase valid in both arms; a gate
+                      # phase GKE's operations made INVALID leaves the rest judged but the pair PARTIAL
+                      PARTIAL if bad else "PASS")
+    if bad:
+        out["cluster_operations_gate"]["phase_results"] = {
+            p: ({"validity": "INVALID", "result": "INVALID"} if p in bad else
+                {"validity": "VALID", "result": _worst([c["result"] for c in out["checks"]
+                                                        if c["check"].startswith(f"customer_latency.pair[{p}]")])})
+            for p in judged}
     out["invalid_reasons"] = [f"{c['check']}: {c['why']}" for c in validity if c["result"] == "FAIL"]
     out["fail_reasons"] = [f"{c['check']}: {c['why']}" for c in out["checks"] if c["result"] == "FAIL"]
     # beside the verdict: both runs' per-phase reports, side by side
@@ -2333,7 +2350,7 @@ def main(argv: list[str] | None = None) -> int:
                "invalid_reasons": [f"the paired verdict could not be written: {type(e).__name__}: {e}"]}
         text = json.dumps(out, indent=1, default=str)
     print(text)
-    return {"PASS": 0, "FAIL": 1, "INVALID": 3, INCONCLUSIVE: 4}.get(out.get("verdict"), 3)
+    return {"PASS": 0, "FAIL": 1, "INVALID": 3, INCONCLUSIVE: 4, PARTIAL: 5}.get(out.get("verdict"), 3)
 
 
 if __name__ == "__main__":
