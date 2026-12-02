@@ -39,3 +39,12 @@ dd3b8b1c73acc2f6ee3e9d85121ae9cd24113dc1:go/snowplow/internal/resolvers/restacti
 # token-shaped base64 placeholder. Not a credential; the value is a plain one-byte placeholder at
 # head, so no later commit adds it. Exactly this one finding; no path or rule allowlist.
 a7a4058025967c897260d02c7ffefe14f6a77ef1:go/snowplow/internal/sandbox/fakeapiserver/frontendconfig_test.go:generic-api-key:120
+
+# Computed golden digest (#1725 / #1727): the key-freeze test pins one golden cache key as the
+# hex output of ComputeKey (a sha256 over fixed test inputs: widgets/panels/demo, uid-1, set-1).
+# The constant keyFreezeGoldenKey1725 is a derived hash, not a credential, and is the only line of
+# that file the entropy rule flags. The finding exists in commit 8115ae80 (head of #1727, branch
+# fix/1725-caller-class); a commit never changes, so the fingerprint is stable. Exactly this one
+# finding; no path or rule allowlist. If #1727 is amended or rebased the commit id changes and the
+# new fingerprint from the job log must be added the same way.
+8115ae807dc0d2be705f18d535e7721f0876c162:go/snowplow/internal/cache/decline_reason_1725_test.go:generic-api-key:190
