@@ -276,7 +276,7 @@ def test_rejudge_writes_a_new_verdict_and_never_overwrites_anything(tmp_path, ca
     out = tmp_path / "pair" / "rejudged-1710-A-B.json"
     rc = rejudge_pair.main([str(pd), "--a-dir", str(tmp_path / "a"), "--b-dir", str(tmp_path / "b"), "--out", str(out)])
     v = json.loads(out.read_text())
-    assert v["verdict"] == "PARTIAL" and rc == 5 and v["rejudged"]["original_verdict"] == "INVALID"
+    assert v["verdict"] == "PARTIAL" and rc == 6 and v["rejudged"]["original_verdict"] == "INVALID"
     assert v["cluster_operations_gate"]["invalid_cells"].keys() == {"steady"}
     assert {p: p.read_bytes() for p in before} == before                      # every original byte-identical
     err = capsys.readouterr().err
@@ -340,3 +340,56 @@ def test_a_gate_phase_whose_bounds_are_not_recorded_leaves_the_arm_undecided():
     g = clusterops.gate_section(sec, {"customer_latency": {}}, [("storm", 1.0, None)])
     assert g["state"] == clusterops.UNKNOWN and "phase storm" in g["why"]
     assert clusterops.gate_invalid(g).startswith(clusterops.UNDECIDED)
+
+
+# ─── the launch's exit: PARTIAL is its own outcome, never INVALID by accident (run606_stats.sh / run606_pair.sh) ───
+
+STATS = BENCH / "run606_stats.sh"
+
+
+def _sh(script: str, cwd=BENCH, env=None):
+    import os
+    import subprocess
+    return subprocess.run(["bash", "-c", script], cwd=cwd, capture_output=True, text=True, timeout=300,
+                          env=dict(os.environ, **(env or {})))
+
+
+@pytest.mark.parametrize("pairs,want", [
+    ([0], 0), ([6], 6), ([0, 6], 6), ([6, 0], 6),               # PARTIAL is not a PASS
+    ([6, 4], 4), ([4, 6], 4),                                    # INCONCLUSIVE outranks it
+    ([6, 3], 3), ([3, 6], 3), ([6, 1], 1), ([1, 6], 1),          # INVALID, FAIL outrank it
+    ([0, 7], 3), ([5], 3),                                       # exit 5 is no verdict: never PARTIAL, never PASS
+])
+def test_the_launch_ranks_partial_between_pass_and_inconclusive(pairs, want):
+    r = _sh(f'source {STATS}; v=0; for p in {" ".join(map(str, pairs))}; do v=$(worse_vrc "$p" "$v"); done; echo $v')
+    assert r.returncode == 0 and r.stdout.strip() == str(want), r.stderr
+
+
+def test_the_launch_names_partial(tmp_path):
+    names = {0: "PASS", 1: "FAIL", 3: "INVALID", 4: "INCONCLUSIVE", 6: "PARTIAL", 9: "INVALID"}
+    for code, name in names.items():
+        assert _sh(f"source {STATS}; verdict_name {code}").stdout.strip() == name
+
+
+def test_a_stats_run_whose_pair_is_partial_exits_6_and_says_partial(tmp_path):
+    """The statistics step of the launcher over a real PARTIAL pair (custlat's exit 6): STATS_VRC 6, the
+    paired-verdict file says PARTIAL, and the log names the PARTIAL outcome beside its exit."""
+    m = STEADY_MID("b")
+    a, b = arm("a", []), arm("b", [op(1, m, m + 300)])
+    b["report"]["customer_latency"]["gate_phases"] = copy.deepcopy(a["report"]["customer_latency"]["gate_phases"])
+    for x, v in (("A", a), ("B", b)):
+        (tmp_path / x).mkdir()
+        (tmp_path / x / "verdict.json").write_text(json.dumps(v))
+    out = tmp_path / "pair"
+    out.mkdir()
+    da, db = (v["report"]["image_digest"]["expected"] for v in (a, b))
+    r = _sh(f'''source {STATS}
+log() {{ echo "$*"; }}
+LABELS=(A B); PAIR_LIST=(A:B); PAIR_OUT={out}; PAIR_RUN_ID=t; REPLICA={BENCH}/customer_latency_replica_runs12_13.json
+REPLICA_PAIR=""; NOT_COMPARABLE_WITH=""
+SRC_A={tmp_path}/A; SRC_B={tmp_path}/B; EXPECTED_IMAGE_DIGEST_A={da}; EXPECTED_IMAGE_DIGEST_B={db}; DONE_A=1; DONE_B=1
+stats_main
+echo "STATS_VRC=$STATS_VRC outcome=$(verdict_name "$STATS_VRC")"''')
+    assert "STATS_VRC=6 outcome=PARTIAL" in r.stdout, r.stdout[-1500:] + r.stderr[-1500:]
+    assert "exit=6 (PARTIAL;" in r.stdout
+    assert json.loads((out / "paired-verdict-A-B.json").read_text())["verdict"] == "PARTIAL"

@@ -10,7 +10,7 @@ pair.json, each arm's digest, the committed replica file unless --replica, pair.
 only difference from the original is bench/clusterops.py's rule, which custlat applies from each arm's own recorded
 operations, customer windows and span (a verdict written before #1710 included). The new file is the pair verdict
 plus `rejudged`: what it was judged from, the original verdict's sha256 and its verdict, and the argv. Exit code
-as `custlat pair`s (PASS 0, FAIL 1, INVALID 3, INCONCLUSIVE 4, PARTIAL 5).
+as `custlat pair`s (PASS 0, FAIL 1, INVALID 3, INCONCLUSIVE 4, PARTIAL 6).
 """
 
 from __future__ import annotations

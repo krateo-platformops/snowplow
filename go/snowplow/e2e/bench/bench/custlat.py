@@ -124,7 +124,7 @@ Restarts and Ready time (run 15: both arms OOMKilled twice; team lead
     phase, the operation's window being [start, end + the control-plane settle margin `settle` uses]; the cells
     left are judged as ever (the multiple-comparison family keeps its full size) and the pair's verdict comes
     from them, the INVALID cells listed. PASS needs EVERY gate phase valid in both arms: with a phase INVALID
-    and the rest PASSing the verdict is PARTIAL (closed value; exit 5), `cluster_operations_gate.phase_results`
+    and the rest PASSing the verdict is PARTIAL (closed value; exit 6: 5 is the launcher's "evidence not safe"), `cluster_operations_gate.phase_results`
     saying VALID/INVALID and the result per phase; a FAIL or INCONCLUSIVE cell still decides as ever. No judged cell left, or an arm whose effect cannot be bounded (its
     operations unread, one not ended at the read, every one of ITS gate phases overlapped), is an INVALID pair;
   - a control-plane outage is its whole window from run606's polls, [t0,
@@ -2350,7 +2350,7 @@ def main(argv: list[str] | None = None) -> int:
                "invalid_reasons": [f"the paired verdict could not be written: {type(e).__name__}: {e}"]}
         text = json.dumps(out, indent=1, default=str)
     print(text)
-    return {"PASS": 0, "FAIL": 1, "INVALID": 3, INCONCLUSIVE: 4, PARTIAL: 5}.get(out.get("verdict"), 3)
+    return {"PASS": 0, "FAIL": 1, "INVALID": 3, INCONCLUSIVE: 4, PARTIAL: 6}.get(out.get("verdict"), 3)
 
 
 if __name__ == "__main__":
