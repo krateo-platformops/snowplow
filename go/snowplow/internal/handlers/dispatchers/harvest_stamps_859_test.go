@@ -12,7 +12,45 @@ import (
 	"testing"
 
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
+
+// TestS859_ACoveragePassIsAnObservation — recordWalkCoverage reads the live
+// apiRefs for its figure. It must not act on a verdict: no seed counter moves
+// and no harvested coordinate is forgotten, whether the widget is gone or has
+// no servable informer.
+func TestS859_ACoveragePassIsAnObservation(t *testing.T) {
+	r := newCovRig(t)
+	mk := func(name string) *unstructured.Unstructured {
+		w := s859Widget("1", s859RA_A, nil)
+		w.SetName(name)
+		return w
+	}
+	present, gone, unknown := mk("cov-present"), mk("cov-gone"), mk("cov-unknown")
+	putLive(h1WidgetGVR, present)
+	putLive(h1WidgetGVR, gone)
+	deleteLive(h1WidgetGVR, h1NS, "cov-gone") // an authoritative absence
+	// "cov-unknown": in no store, no informer: the read answers Unknown.
+	for _, w := range []*unstructured.Unstructured{present, gone, unknown} {
+		r.nav.harvestNavWidget(w, h1WidgetGVR, unpaginatedPrewarm)
+	}
+	t.Cleanup(func() { deleteLive(h1WidgetGVR, h1NS, "cov-present") })
+
+	goneBefore, unknownBefore := seedWidgetLiveGoneTotal.Load(), seedWidgetLiveUnknownTotal.Load()
+	forgottenBefore := harvestForgottenNavTotal.Load()
+
+	recordWalkCoverage(1, walkPassCompleted)
+
+	if seedWidgetLiveGoneTotal.Load() != goneBefore || seedWidgetLiveUnknownTotal.Load() != unknownBefore {
+		t.Fatal("a coverage pass moved a seed live-verdict counter: an observation counted a seed event")
+	}
+	if harvestForgottenNavTotal.Load() != forgottenBefore || len(r.nav.snapshot()) != 3 {
+		t.Fatalf("a coverage pass forgot a harvested coordinate (set size %d)", len(r.nav.snapshot()))
+	}
+	if got := lastHarvestedRestActions.Load(); got != 1 {
+		t.Fatalf("the figure must count the one live apiRef (RA-A, from the present widget), got %d", got)
+	}
+}
 
 // TestS859_KeepwarmSeedsTheLiveSpec_AndAgeSkipsTheWarmCell is the keep-warm
 // mode of the non-walking seed: an edited widget is resolved with its NEW spec

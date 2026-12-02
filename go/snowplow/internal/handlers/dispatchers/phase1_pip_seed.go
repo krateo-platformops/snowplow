@@ -1790,13 +1790,10 @@ var liveWidgetReadFn = objects.GetFromInformer
 //     Boot reaches the seed after the informer sync barrier, so the case is a
 //     relist window or a broken watch, and the next pass resolves.
 func liveWidget(e navWidgetEntry) (*unstructured.Unstructured, bool) {
-	w, st := liveWidgetReadFn(e.GVR, e.Namespace, e.Name)
+	w, st := peekLiveWidget(e)
 	switch st {
 	case cache.ObjectPresent:
-		if w == nil {
-			return nil, false
-		}
-		return w, true
+		return w, w != nil
 	case cache.ObjectAbsent:
 		seedWidgetLiveGoneTotal.Add(1)
 		e.owner.forgetCoordinate(e.GVR, e.Namespace, e.Name)
@@ -1804,6 +1801,20 @@ func liveWidget(e navWidgetEntry) (*unstructured.Unstructured, bool) {
 		seedWidgetLiveUnknownTotal.Add(1)
 	}
 	return nil, false
+}
+
+// peekLiveWidget is liveWidget's pure read: the live object and its presence
+// verdict, with no counting and no forgetting. An observation (the walk
+// coverage figure) reads through it so it can never move a seed counter or
+// drop a harvested coordinate; only the seed's liveWidget acts on a verdict.
+func peekLiveWidget(e navWidgetEntry) (*unstructured.Unstructured, cache.ObjectPresence) {
+	return liveWidgetReadFn(e.GVR, e.Namespace, e.Name)
+}
+
+// peekLiveWidgetOK adapts peekLiveWidget to liveWidget's (object, ok) shape.
+func peekLiveWidgetOK(e navWidgetEntry) (*unstructured.Unstructured, bool) {
+	w, st := peekLiveWidget(e)
+	return w, st == cache.ObjectPresent && w != nil
 }
 
 // seedRAFullListForWidget prewarms + pins the page-independent RAFullList

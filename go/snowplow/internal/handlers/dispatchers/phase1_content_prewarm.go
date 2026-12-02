@@ -177,7 +177,7 @@ func apiRefObjectReference(w *unstructured.Unstructured) (templatesv1.ObjectRefe
 // one-shot boot content pass that drains it right after the boot walk, when
 // the union is that walk's own sighting.
 func liveRestActionRefs(ctx context.Context, navHarv *navWidgetHarvester) []templatesv1.ObjectReference {
-	return liveRestActionRefsWalk(navHarv, func() bool {
+	return liveRestActionRefsWalk(navHarv, liveWidget, func() bool {
 		// One indexer read plus a copy per harvested widget (about 0.25 s per
 		// 1000): the same per-unit customer-yield checkpoint every seed loop
 		// takes, and a ctx cut returns the prefix reached.
@@ -194,14 +194,14 @@ func liveRestActionRefs(ctx context.Context, navHarv *navWidgetHarvester) []temp
 // with the prefix reached. A nil step never pauses. The walk coverage figure
 // (an observation, never a seed) counts through it with no checkpoint, so it
 // agrees with the seed on which apiRefs are live without parking.
-func liveRestActionRefsWalk(navHarv *navWidgetHarvester, step func() bool) []templatesv1.ObjectReference {
+func liveRestActionRefsWalk(navHarv *navWidgetHarvester, read func(navWidgetEntry) (*unstructured.Unstructured, bool), step func() bool) []templatesv1.ObjectReference {
 	seen := map[string]struct{}{}
 	var out []templatesv1.ObjectReference
 	for _, e := range navHarv.snapshot() {
 		if step != nil && !step() {
 			return out
 		}
-		w, ok := liveWidget(e)
+		w, ok := read(e)
 		if !ok {
 			continue
 		}
