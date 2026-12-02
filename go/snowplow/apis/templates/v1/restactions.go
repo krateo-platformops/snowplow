@@ -59,6 +59,26 @@ func (in *RESTAction) HasUserAccessFilterStage() bool {
 	return false
 }
 
+// HasAccessStage reports whether ANY api-step of this RESTAction is an access
+// stage (#1730): a stage whose output is the CALLER's RBAC verdict. Like
+// HasUserAccessFilterStage it keys on the presence of the contract itself,
+// never on a name or path literal. Nil receiver and nil steps are guarded.
+//
+// It feeds the access observed-sink (cache.BumpAccessTouched), NOT the UAF
+// sink or the UAF short-TTL cap: an RBAC change rotates the identity-bound
+// cell's key, which is the invalidation; a time cap would be a TTL backstop.
+func (in *RESTAction) HasAccessStage() bool {
+	if in == nil {
+		return false
+	}
+	for _, step := range in.Spec.API {
+		if step != nil && step.Access != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // UserAccessFilterOnNonReadVerb reports whether this api-step carries a
 // userAccessFilter on a verb the CRD's first stage rule (core.go, on API)
 // rejects: anything but an absent or empty verb, GET, HEAD, get or head. It is
