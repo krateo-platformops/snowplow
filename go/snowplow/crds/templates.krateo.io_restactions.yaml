@@ -89,6 +89,37 @@ spec:
                     TestA4_UAFVerbBound_NotReintroduced (uaf_verb_cel_test.go) fail if the rule
                     comes back, and name the three portal files it would break.
                   properties:
+                    access:
+                      description: |-
+                        Access makes this stage an RBAC question about the CALLER instead of a
+                        call (#1730): "may the caller <verb> <group>/<resource> [in <namespace>]
+                        [named <name>]?". The stage dials nothing; its output, dict[name], is
+                        always a list with one {verb, group, resource, namespace, name, allowed}
+                        element per planned item (one element when the stage has no iterator),
+                        in iterator order. Mutually exclusive with path, endpointRef, payload and
+                        userAccessFilter (CEL rule above).
+                      properties:
+                        group:
+                          description: Group is the API group; "" (or absent) is the
+                            core group.
+                          type: string
+                        name:
+                          description: 'Name: absent or "" asks about the kind as
+                            a whole.'
+                          type: string
+                        namespace:
+                          description: 'Namespace: absent or "" asks at cluster scope.'
+                          type: string
+                        resource:
+                          minLength: 1
+                          type: string
+                        verb:
+                          minLength: 1
+                          type: string
+                      required:
+                      - resource
+                      - verb
+                      type: object
                     continueOnError:
                       type: boolean
                     dependsOn:
@@ -311,6 +342,10 @@ spec:
                       && size(self.userAccessFilter.resource) > 0) || (has(self.userAccessFilter.resourcesFrom)
                       && size(self.userAccessFilter.resourcesFrom) > 0)) && self.userAccessFilter.verb
                       != '''''
+                  - message: 'access is a stage kind of its own: it cannot be combined
+                      with path, endpointRef, payload or userAccessFilter.'
+                    rule: '!has(self.access) || (!has(self.path) && !has(self.endpointRef)
+                      && !has(self.payload) && !has(self.userAccessFilter))'
                 type: array
                 x-kubernetes-list-type: atomic
               filter:
