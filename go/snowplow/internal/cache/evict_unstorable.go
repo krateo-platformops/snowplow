@@ -152,6 +152,9 @@ func (c *ResolvedCacheStore) evictPredating(ctx context.Context, key, reason str
 		consumers = c.raLayerConsumersLocked(key)
 	}
 	c.removeElementLocked(el, absenceDeclined)
+	// #1725 — the same record, with the decline's closed reason (an in-place
+	// update of the key's slot; measurement only).
+	c.noteAbsenceLocked(key, absenceRecord{reason: absenceDeclined, decline: DeclineReasonOfUnstorable(reason)})
 	c.mu.Unlock()
 	remarkLayerConsumers(consumers)
 	c.evictUnstorableTotal.Add(1)

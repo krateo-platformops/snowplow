@@ -27,6 +27,7 @@ import (
 	"context"
 
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	"github.com/krateo-platformops/snowplow/internal/workclass"
 )
 
 // unstorableEvicter is the store's #1255 eviction surface (cacheHandle carries
@@ -69,7 +70,7 @@ func evictOnPermanentDecline(ctx context.Context, h unstorableEvicter, v cache.P
 		return false
 	}
 	if !v.Store() {
-		noteDeclined(ctx, h, key) // #1265: the key is left with no cell by a declined resolve
+		noteDeclined(ctx, h, key, cache.DeclineReasonOfPut(v.Reason())) // #1265, #1725: the key is left with no cell by a declined resolve
 	}
 	if !v.Permanent() {
 		return false
@@ -83,24 +84,31 @@ func evictUnstorable(ctx context.Context, h unstorableEvicter, key, reason strin
 	if h == nil || key == "" {
 		return false
 	}
-	noteDeclined(ctx, h, key) // #1265
+	noteDeclined(ctx, h, key, cache.DeclineReasonOfUnstorable(reason)) // #1265, #1725
 	return h.EvictUnstorable(ctx, key, reason)
 }
 
 // declineNoter is the store's #1265 absence-ledger write: a Put-gate decline
 // leaves the key with no cell, and the next lookup of it names that.
-type declineNoter interface{ NoteDeclined(key string) }
+type declineNoter interface {
+	NoteDeclined(key string, why cache.DeclineReason)
+}
 
 // noteDeclined records, on h when it keeps the absence ledger, that key's
 // resolve was declined. h is an eviction surface a decline site already holds
 // (nil when the request may not write its cell at all, so no record is made for
 // a key the request could not have stored). A stub without the ledger is a no-op.
-func noteDeclined(ctx context.Context, h any, key string) {
+func noteDeclined(ctx context.Context, h any, key string, why cache.DeclineReason) {
 	// An inert (dry-run) resolve leaves no trace (#443).
 	if cache.Inert(ctx) {
 		return
 	}
 	if d, ok := h.(declineNoter); ok {
-		d.NoteDeclined(key)
+		// #1725 — a non-customer writer (the refresher, a seed, a walk) whose
+		// decline has no attributable base reason is refresher_or_seed.
+		if (why == cache.DeclineOther || why == cache.DeclineUnobserved) && workclass.Of(ctx) != workclass.Customer {
+			why = cache.DeclineRefresherOrSeed
+		}
+		d.NoteDeclined(key, why)
 	}
 }
