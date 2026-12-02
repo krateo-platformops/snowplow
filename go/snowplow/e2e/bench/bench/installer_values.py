@@ -32,6 +32,15 @@ from bench import cert_manager, installer_features, rbac_model
 PORTAL_COMPONENT = "portal"
 #: the group granted the shell: the one every bench user is in (ONE definition, bench/rbac_model.py)
 READER_GROUP = rbac_model.BASE_GROUP
+#: #1717 item 7: the page charts whose pages the bench's browser drives beyond the ones that already grant `devs`: their
+#: reader groups default to [admins] only (incidents-page, alerts-page, reviews-page, observability-page at portal 1.8.242),
+#: so a bench user's menu never listed them (run 34: 69k browser calls, none to them). The page chart's own key,
+#: componentValues.<page>.readerGroups (the installer schema declares it on each of the four), is written as the chart's
+#: default groups plus the base group: [admins, devs]. A page chart is never granted a cluster role: the chart binds a
+#: Role in its own page namespace (rbac.page-readers.yaml)
+PAGE_READER_PAGES = ("incidents-page", "alerts-page", "reviews-page", "observability-page")
+#: the chart default each of them already grants, kept (the bench adds its group, it does not take the admins' away)
+PAGE_DEFAULT_GROUPS = ("admins",)
 #: the namespace the bench installs krateo into: s_install's release namespace (run606.sh, `helm install installer
 #: -n`) and the installer's namespaces.krateo, which the bench leaves at the chart's default (installer_features
 #: check_chart refuses a chart whose default is another)
@@ -124,7 +133,8 @@ def document_filled(snowplow_tag: str, frontend_tag: str = "", snowplow_env: dic
     own: dict = {"snowplow": {"image": {"tag": snowplow_tag},
                               "nodeSelector": {"bench.krateo.io/pool": "snowplow"},
                               "tolerations": [dict(SNOWPLOW_POOL_TOLERATION)]},
-                 PORTAL_COMPONENT: {"readerGroups": [READER_GROUP]}}
+                 PORTAL_COMPONENT: {"readerGroups": [READER_GROUP]},
+                 **{page: {"readerGroups": [*PAGE_DEFAULT_GROUPS, READER_GROUP]} for page in PAGE_READER_PAGES}}
     if snowplow_repository or snowplow_registry:
         own["snowplow"]["image"].update(registry=snowplow_registry, repository=snowplow_repository)
     if snowplow_env:

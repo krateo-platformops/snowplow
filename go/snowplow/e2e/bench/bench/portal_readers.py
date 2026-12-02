@@ -335,6 +335,15 @@ def check(installer_pulled: str, values_file: str, creds: tuple[str, str], budge
     if pages and not rec["granting"]:
         raise Refused(f"none of the {len(pages)} page chart(s) this installer pins grants the bench's base group "
                       f"`{group}` ({', '.join(rec['not_granting'])}): its users would get a menu with no page")
+    # #1717 item 7: the pages the bench's route mix needs beyond the default ones (installer_values.PAGE_READER_PAGES) must
+    # grant the group too, by the chart's own rendering: a pinned one that does not leaves the menu without its route, and the
+    # run would measure a mix without it (run 34's menu had none of them)
+    need_pages = [c for c in installer_values.PAGE_READER_PAGES if c in {x["component"] for x in rec["pages"]}]
+    rec["required_pages"] = need_pages
+    short = [c for c in need_pages if c in rec["not_granting"]]
+    if short:
+        raise Refused(f"the page chart(s) {', '.join(short)} do not grant the bench's base group `{group}` with the values "
+                      f"this run installs them with: their routes would be missing from every bench user's menu")
     rec["ok"] = True
     return rec
 
