@@ -181,10 +181,7 @@ func distinctHarvestedWidgets(h *navWidgetHarvester) int {
 	}
 	seen := map[string]struct{}{}
 	for _, e := range h.snapshot() {
-		if e.W == nil {
-			continue
-		}
-		seen[navWidgetCoordKey(e.GVR, e.W.GetNamespace(), e.W.GetName())] = struct{}{}
+		seen[navWidgetCoordKey(e.GVR, e.Namespace, e.Name)] = struct{}{}
 	}
 	return len(seen)
 }
@@ -250,7 +247,9 @@ func recordWalkCoverage(walkedRoots int, outcome walkPassOutcome) {
 	}
 
 	widgets := int64(distinctHarvestedWidgets(src.nav))
-	restActions := int64(len(src.apiRef.snapshot()))
+	// #859: the seeds read the apiRefs the live widgets name now, so the figure
+	// counts those, not the harvester's add-only union (a moved apiRef is not one).
+	restActions := int64(len(liveRestActionRefsWalk(src.nav, peekLiveWidgetOK, nil)))
 
 	// The figures of the pass that actually walked — a partial pass updates
 	// them too, because an operator looking at /debug/vars should see what the

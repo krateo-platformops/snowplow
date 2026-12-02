@@ -229,7 +229,7 @@ func TestIssue1233_TheContentPrewarmWaitsForTheCompleteSnapshotAndLosesNoCell(t 
 		api: []any{h643OwnStage("ns", nsPath)},
 	}}})
 	for _, w := range env.widgets {
-		env.deps.harvester.harvestApiRef(w.W)
+		env.deps.harvester.harvestApiRef(liveObj(w))
 	}
 	if len(env.deps.harvester.snapshot()) == 0 {
 		t.Fatal("PRECONDITION: the pass needs a harvested data source")
@@ -268,7 +268,7 @@ func TestIssue1233_TheClusterListPrewarmWaitsForTheCompleteSnapshotAndLosesNoCel
 		api: []any{h643OwnStage("all", listPath)},
 	}}})
 	for _, w := range env.widgets {
-		env.deps.harvester.harvestApiRef(w.W)
+		env.deps.harvester.harvestApiRef(liveObj(w))
 	}
 	if len(env.deps.harvester.snapshot()) == 0 {
 		t.Fatal("PRECONDITION: the prewarm needs a harvested RESTAction")

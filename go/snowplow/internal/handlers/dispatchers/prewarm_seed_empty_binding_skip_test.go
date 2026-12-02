@@ -146,7 +146,7 @@ func fixCWidgetEntry() navWidgetEntry {
 	w.SetGroupVersionKind(schema.GroupVersionKind{
 		Group: fixCWidgetGVR.Group, Version: fixCWidgetGVR.Version, Kind: "Flex",
 	})
-	return navWidgetEntry{W: w, GVR: fixCWidgetGVR}
+	return liveEntry(w, fixCWidgetGVR, prewarmPagination{})
 }
 
 // ARM-1 — the REAL trigger derivation: deny cohort → BindingUID ""; granted →

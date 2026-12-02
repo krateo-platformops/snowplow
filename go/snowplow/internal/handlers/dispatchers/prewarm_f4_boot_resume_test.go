@@ -62,13 +62,13 @@ import (
 // skip consumes it, not that a parallel key matches.
 func f4WidgetKey(ctx context.Context, e navWidgetEntry) (string, cacheHandle, *cache.ResolvedKeyInputs) {
 	seedKeyExtras := unionForKey(
-		widgets.GetApiRefExtras(e.W.Object),
-		widgets.GetResourcesRefsExtras(e.W.Object),
+		widgets.GetApiRefExtras(liveObj(e).Object),
+		widgets.GetResourcesRefsExtras(liveObj(e).Object),
 		nil,
 	)
 	return dispatchCacheLookupKey(ctx, "widgets",
 		e.GVR.Group, e.GVR.Version, e.GVR.Resource,
-		e.W.GetNamespace(), e.W.GetName(),
+		e.Namespace, e.Name,
 		e.Pagination.PerPage, e.Pagination.Page, seedKeyExtras)
 }
 
