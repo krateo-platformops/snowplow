@@ -1,6 +1,7 @@
 package jq
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"strings"
@@ -55,12 +56,20 @@ func (e *RuntimeError) Error() string {
 }
 
 // SanitizeError returns err with every evaluated value removed. A parse or
-// compile error (query-derived) is returned unchanged; anything else is a
-// runtime error and becomes a *RuntimeError. nil stays nil; an already
-// sanitized error is returned as-is.
+// compile error (query-derived) is returned unchanged; a context cancellation
+// or deadline passes through as the context error itself (#1705); anything
+// else is a runtime error and becomes a *RuntimeError. nil stays nil; an
+// already sanitized error is returned as-is.
 func SanitizeError(err error) error {
 	if err == nil {
 		return nil
+	}
+	// #1705 — gojq returns env.ctx.Err() when the context is done. That is not
+	// a jq fault and holds no evaluated value: it passes through so errors.Is
+	// holds at every caller. The SENTINEL is returned, never the chain around
+	// it: a wrapper's own text is not vetted here.
+	if c := contextCause(err); c != nil {
+		return c
 	}
 	var re *RuntimeError
 	if errors.As(err, &re) {
@@ -70,6 +79,19 @@ func SanitizeError(err error) error {
 		return err
 	}
 	return toRuntimeError(err)
+}
+
+// contextCause is context.Canceled or context.DeadlineExceeded when the chain
+// of err holds that very value, else nil. It matches the sentinel by identity,
+// not by errors.Is: pagebudget.ExhaustedError answers Is(DeadlineExceeded) and
+// is snowplow's own deadline, which keeps its own handling.
+func contextCause(err error) error {
+	for cur := err; cur != nil; cur = errors.Unwrap(cur) {
+		if cur == context.Canceled || cur == context.DeadlineExceeded { //nolint:errorlint // identity on purpose, see above
+			return cur
+		}
+	}
+	return nil
 }
 
 // isQueryDerived reports whether err was produced from the query text alone:
@@ -157,14 +179,47 @@ func goTypeName(err error) string {
 }
 
 func toRuntimeError(err error) *RuntimeError {
-	// The class is the innermost gojq error's type.
-	inner := err
-	for {
-		u := errors.Unwrap(inner)
-		if u == nil {
-			break
+	// The class is the gojq error's type. gojq's errors wrap nothing, so the
+	// outermost gojq error in the chain is the one to read; a wrapper that joins
+	// several causes (fmt.Errorf with two %w, errors.Join) has no single
+	// Unwrap, so the walk takes every branch (#1705).
+	//
+	// find is a closure, not a package function: the log guard (#1692) treats a
+	// package-level function of this package that returns an error as a jq call.
+	var find func(error) error
+	find = func(e error) error {
+		if e == nil {
+			return nil
 		}
-		inner = u
+		t := reflect.TypeOf(e)
+		if t.Kind() == reflect.Pointer {
+			t = t.Elem()
+		}
+		if strings.HasSuffix(t.PkgPath(), "/gojq") {
+			return e
+		}
+		switch u := e.(type) {
+		case interface{ Unwrap() error }:
+			return find(u.Unwrap())
+		case interface{ Unwrap() []error }:
+			for _, c := range u.Unwrap() {
+				if g := find(c); g != nil {
+					return g
+				}
+			}
+		}
+		return nil
+	}
+	inner := find(err)
+	if inner == nil {
+		inner = err
+		for {
+			u := errors.Unwrap(inner)
+			if u == nil {
+				break
+			}
+			inner = u
+		}
 	}
 	re := &RuntimeError{Class: goTypeName(inner)}
 	v := reflect.ValueOf(inner)

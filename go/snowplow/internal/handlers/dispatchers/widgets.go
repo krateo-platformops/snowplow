@@ -107,6 +107,9 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	depEpoch := cache.DepGenEpochNow()
 	got := fetchObjectFn(req)
 	if got.Err != nil {
+		if answerClientGone(req.Context(), req, wri) { // #1705: a read cut by the client's leaving
+			return
+		}
 		response.Encode(wri, got.Err)
 		return
 	}
@@ -452,6 +455,9 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	})
 	stageOutcomes := storableStageOutcomes(outcomes)
 	setWidgetStageOutcomesHeader(wri, stageOutcomes)
+	if answerClientGone(ctx, req, wri) { // #1705
+		return
+	}
 	if err != nil {
 		// #1116 — the request's extras name a key the widget's apiRef
 		// RESTAction writes itself: the same 400 a RESTAction /call answers,

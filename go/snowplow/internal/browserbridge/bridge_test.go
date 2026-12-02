@@ -443,6 +443,11 @@ func TestForward_A401NamesItsCauseFromTheReasonCode(t *testing.T) {
 		{"SessionCredentialMissing", sessionMissing, []string{"refused GET /call", "SessionCredentialMissing: the session credential is missing"}},
 		{"StepUpRequired", stepUp, []string{"refused GET /call", "StepUpRequired: the step-up credential is missing"}},
 		{"relayed", relayed, []string{"relayed a 401 to GET /call", "upstream", "no cause"}},
+		// #1681: a documented field cause (or any reason outside snowplow's closed set) in an
+		// upstream's 401 is the upstream's, so the 401 is a relayed one.
+		{"upstream field cause", `{"kind":"Status","status":"Failure","message":"Unauthorized: user alice","reason":"Unauthorized","code":401,` +
+			`"details":{"causes":[{"reason":"FieldValueInvalid","message":"bad","field":"spec.x"}]}}`,
+			[]string{"relayed a 401 to GET /call", "upstream", "no cause"}},
 		{"not JSON", "Unauthorized\n", []string{"relayed a 401 to GET /call"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -461,6 +466,9 @@ func TestForward_A401NamesItsCauseFromTheReasonCode(t *testing.T) {
 				if !strings.Contains(msg, w) {
 					t.Errorf("error %q does not say %q", msg, w)
 				}
+			}
+			if tc.name == "upstream field cause" && strings.Contains(msg, "FieldValueInvalid") {
+				t.Errorf("error %q names an upstream's cause as snowplow's own", msg)
 			}
 			if strings.Contains(msg, "JWKS") {
 				t.Errorf("error %q blames the JWKS, which the reason code does not name", msg)

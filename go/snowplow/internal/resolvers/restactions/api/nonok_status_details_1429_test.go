@@ -1,7 +1,9 @@
 package api
 
-// nonok_status_details_1429_test.go (#1429): nonOKStatus reads an UPSTREAM's error body (a
-// RESTAction stage's endpoint), and what it returns never includes that body's "details".
+// nonok_status_details_1429_test.go (#1429, #1681): nonOKStatus reads an UPSTREAM's error body (a
+// RESTAction stage's endpoint), and of that body's "details" it keeps only the documented field
+// causes (the 13 metav1.CauseType values) and retryAfterSeconds (credhttp.DecodeUpstreamStatus,
+// the one decoder). The other rows give the Status they gave before plumbing's Details existed.
 //
 // plumbing's response.Status gains a Details field (plumbing#173). nonOKStatus decodes an
 // upstream body into a Status, so without care the field would change its meaning with no line
@@ -19,8 +21,11 @@ import (
 	"testing"
 )
 
-func TestNonOKStatus_AnUpstreamsDetailsNeverReachTheStageFailure(t *testing.T) {
+func TestNonOKStatus_OnlyDocumentedFieldCausesAndRetryAfterReachTheStageFailure(t *testing.T) {
 	const want = `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"things \"x\" not found","reason":"NotFound","code":404}`
+	// #1681: the one row whose details carry something kept.
+	const wantKept = `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"things \"x\" not found","reason":"NotFound",` +
+		`"details":{"causes":[{"reason":"FieldValueInvalid","message":"bad","field":"spec.x"}],"retryAfterSeconds":3},"code":404}`
 	for name, details := range map[string]string{
 		"absent":                   ``,
 		"apiserver_object":         `,"details":{"name":"x","group":"g.example.org","kind":"things","uid":"0000-1111"}`,
@@ -39,10 +44,14 @@ func TestNonOKStatus_AnUpstreamsDetailsNeverReachTheStageFailure(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if string(got) != want {
-				t.Fatalf("nonOKStatus returned\n got: %s\nwant: %s", got, want)
+			w := want
+			if name == "causes_and_retry" {
+				w = wantKept
 			}
-			for _, leak := range []string{"details", "TypeNotInstalled", "0000-1111", "see the log"} {
+			if string(got) != w {
+				t.Fatalf("nonOKStatus returned\n got: %s\nwant: %s", got, w)
+			}
+			for _, leak := range []string{"TypeNotInstalled", "0000-1111", "see the log"} {
 				if strings.Contains(string(got), leak) {
 					t.Errorf("the stage failure carries the upstream's %q: %s", leak, got)
 				}

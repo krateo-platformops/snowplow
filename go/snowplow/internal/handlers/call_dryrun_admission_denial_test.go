@@ -7,6 +7,9 @@ package handlers
 // (call_443_test.go). The wizard shows the policy text to the user, so any
 // wrapping, genericising or redaction of it is a regression.
 //
+// #1681: the apiserver's documented field causes (details.causes with a metav1.CauseType
+// reason) and retryAfterSeconds reach the caller; its details.name/kind/uid never do.
+//
 // The denial messages are PLACEHOLDER fixtures in the Kyverno CEL
 // ValidatingPolicy shape. TODO: replace with acmp's exact V7a denial text
 // when it arrives.
@@ -46,9 +49,11 @@ func TestCallDryRun_AdmissionDenialPassesThroughVerbatim(t *testing.T) {
 		body       string
 		wantMsg    string
 		wantReason string
+		wantCauses []any // the details.causes that must arrive; nil = no details at all
 	}{
-		{"403 Forbidden", http.StatusForbidden, deny403, denyMsg403, "Forbidden"},
-		{"422 Invalid with causes", http.StatusUnprocessableEntity, deny422, denyMsg422, "Invalid"},
+		{"403 Forbidden", http.StatusForbidden, deny403, denyMsg403, "Forbidden", nil},
+		{"422 Invalid with causes", http.StatusUnprocessableEntity, deny422, denyMsg422, "Invalid", []any{
+			map[string]any{"reason": "FieldValueInvalid", "message": `Invalid value: "v": validation failure: service-descriptor-v7a: k must match ^[a-z]+$`, "field": "data.k"}}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -85,12 +90,20 @@ func TestCallDryRun_AdmissionDenialPassesThroughVerbatim(t *testing.T) {
 			if v := rec.Header().Get(HeaderDryRun); v != "All" {
 				t.Errorf("%s=%q, want All", HeaderDryRun, v)
 			}
-			// CURRENT BEHAVIOUR, pinned on purpose: the failure envelope is
-			// rebuilt as {kind,apiVersion,status,message,reason,code}, so the
-			// apiserver's details.causes (422) is NOT forwarded. If that is
-			// ever changed to forward details, update this check deliberately.
-			if _, has := st["details"]; has {
-				t.Errorf("details now forwarded: %v (update this test and the S10 notes)", st["details"])
+			// #1681: the documented field causes are forwarded, byte-equal after
+			// decoding; the object's name and kind (and uid) are not.
+			if c.wantCauses == nil {
+				if _, has := st["details"]; has {
+					t.Errorf("details = %v, want none (the apiserver's carried no documented cause)", st["details"])
+				}
+			} else {
+				want := map[string]any{"causes": c.wantCauses}
+				got, _ := st["details"].(map[string]any)
+				gb, _ := json.Marshal(got)
+				wb, _ := json.Marshal(want)
+				if string(gb) != string(wb) {
+					t.Errorf("details = %s, want %s", gb, wb)
+				}
 			}
 		})
 	}
