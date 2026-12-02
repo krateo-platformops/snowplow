@@ -119,6 +119,14 @@ Restarts and Ready time (run 15: both arms OOMKilled twice; team lead
   - k6's error rate (> 1 % voids) is counted only inside the jointly-Ready
     time, and only B's voids; A's whole-run rate is reported beside it.
     Every other reason a run's own verdict is INVALID still voids the pair;
+  - GKE's control-plane operations are judged PER GATE PHASE (#1710, bench/clusterops.py THE RULE): a gate cell
+    (storm, churn, steady) is an INVALID cell when either arm had an operation of its cluster overlapping that
+    phase, the operation's window being [start, end + the control-plane settle margin `settle` uses]; the cells
+    left are judged as ever (the multiple-comparison family keeps its full size) and the pair's verdict comes
+    from them, the INVALID cells listed. PASS needs EVERY gate phase valid in both arms: with a phase INVALID
+    and the rest PASSing the verdict is PARTIAL (closed value; exit 6: 5 is the launcher's "evidence not safe"), `cluster_operations_gate.phase_results`
+    saying VALID/INVALID and the result per phase; a FAIL or INCONCLUSIVE cell still decides as ever. No judged cell left, or an arm whose effect cannot be bounded (its
+    operations unread, one not ended at the read, every one of ITS gate phases overlapped), is an INVALID pair;
   - a control-plane outage is its whole window from run606's polls, [t0,
     t1]: the send time of the last poll answered before to the return of the
     first answered after — the drop began somewhere in it, so all of it is
@@ -184,7 +192,9 @@ _TOP_CPU = re.compile(r"(\S+)\s+(\d+)m\s+\d+\w*")
 READY_STATUS = 200
 RESTART_CHECK = "snowplow.restarts_during_measure"
 ERROR_RATE_CHECK = "k6.error_rate"
+OPS_CHECK = "environment.cluster_operations"      # clusterops.OVERLAP_CHECK, judged per gate phase by the pair
 INCONCLUSIVE = "INCONCLUSIVE"
+PARTIAL = "PARTIAL"     # #1710: every judged cell passes, but a gate phase is INVALID by environment
 
 
 def _pct(xs: list[float], p: float) -> float | None:
@@ -1115,9 +1125,50 @@ def _voiding(v: dict, rd: dict | None, *, restarted: bool | None = None) -> list
         return ["the run is INVALID and states no reason"]
     if restarted is None:
         restarted = (((rd or {}).get("restarts") or {}).get("restarted")) is True
+    # the cluster operations check is judged per gate phase by the pair itself (_gate_void, clusterops THE RULE),
+    # whatever the arm's own verdict said of it (a verdict written before #1710 made it a whole-run INVALID)
     return [f"{c.get('check')}: {c.get('why') or str(c.get('value')) + ' vs ' + str(c.get('bar'))}"
             for c in fails
-            if not (c.get("check") == ERROR_RATE_CHECK or (c.get("check") == RESTART_CHECK and restarted))]
+            if not (c.get("check") == ERROR_RATE_CHECK or (c.get("check") == RESTART_CHECK and restarted)
+                    or c.get("check") == OPS_CHECK)]
+
+
+def _worst(results: list[str]) -> str:
+    return next((r for r in ("FAIL", INCONCLUSIVE) if r in results), "PASS" if results else "NONE")
+
+
+def _gates(va: dict, vb: dict) -> dict:
+    """Each arm's cluster-operations gate section (clusterops.gate_of_verdict), None where the arm was evaluated
+    with no operations record. A crash reads as undecided, never as no overlap."""
+    from bench import clusterops
+    out = {}
+    for x, v in (("a", va), ("b", vb)):
+        try:
+            out[x] = clusterops.gate_of_verdict(v)
+        except Exception as e:  # noqa: BLE001 — undecided is INVALID, never "no operation"
+            out[x] = {"state": clusterops.UNKNOWN, "why": f"the gate phases could not be read: "
+                                                         f"{type(e).__name__}: {e}", "phases": [], "unbounded": []}
+    return out
+
+
+def _gate_void(gate: dict | None) -> list[str]:
+    from bench import clusterops
+    why = clusterops.gate_invalid(gate)
+    return [f"{clusterops.OVERLAP_CHECK}: {why}"] if why else []
+
+
+def _invalid_phases(gates: dict) -> dict[str, list[str]]:
+    """{gate phase: why it is an INVALID cell}: the phases either arm's operations (with their settle tail)
+    overlapped."""
+    from bench import clusterops
+    out: dict[str, list[str]] = {}
+    for x, g in gates.items():
+        for r in (g or {}).get("phases") or []:
+            if r["overlap"] == clusterops.OVERLAPPED:
+                out.setdefault(r["phase"], []).append(
+                    f"{x.upper()}: " + "; ".join(clusterops.op_text(o) for o in r["by"])
+                    + (f" (settle tail only: {', '.join(r['tail_only'])})" if r["tail_only"] else ""))
+    return out
 
 
 def _wins(r: dict) -> list[tuple[str, float, float]]:
@@ -1250,7 +1301,9 @@ def pair(va: dict, vb: dict, *, replica: dict | None = None,
     rda, rdb = (ra or {}).get("readiness"), (rb or {}).get("readiness")
     dig = [((v.get("report") or {}).get("image_digest") or {}).get("expected") for v in (va, vb)]
     cand = _candidate(vb)
-    void = {"a": _voiding(va, rda), "b": _voiding(vb, rdb, restarted=cand["restarted"])}
+    gates = _gates(va, vb)
+    void = {"a": _voiding(va, rda) + _gate_void(gates["a"]),
+            "b": _voiding(vb, rdb, restarted=cand["restarted"]) + _gate_void(gates["b"])}
     validity = [
         _validity("runs_valid", not void["a"] and not void["b"], void,
                   "each run's own verdict carries no INVALID reason but a known restart and k6's "
@@ -1340,6 +1393,7 @@ def pair(va: dict, vb: dict, *, replica: dict | None = None,
     # itself said so: as is; where only the sampler lacked a reply or a sample,
     # k6 is the witness (below, with B's own calls)
     nr = list(cand["not_ready"])
+    bad: dict[str, list[str]] = {}
     raw_cache: dict = {}
 
     def get_raw(x):
@@ -1563,6 +1617,7 @@ def pair(va: dict, vb: dict, *, replica: dict | None = None,
                              shown=list(SHOWN) + ["each churn step"],
                              no_replica=[f"{p}.{m}" for p, m in cells if _replica(replica, p, m) is None])
         wa, wb = pooled(_wins(ra)), pooled(_wins(rb))
+        bad = {p: w for p, w in _invalid_phases(gates).items() if p in judged}
         for p in judged:
             if not (gb.get(p) or {}).get("n"):
                 validity.append(_validity(f"measured[{p}]", False, 0, "> 0 k6 calls in B",
@@ -1570,6 +1625,14 @@ def pair(va: dict, vb: dict, *, replica: dict | None = None,
                 continue
             if ka is None:
                 continue                              # raw_calls INVALID: nothing to compute on
+            if p in bad:
+                # #1710: an operation of either arm's cluster overlapped this phase: not a measurement of the
+                # images; no PASS/FAIL, and it carries no check (the verdict is the judged cells')
+                for m in METRICS:
+                    why = f"{p} {m}: INVALID, GKE's control plane was operated on during this phase: " + "; ".join(bad[p])
+                    out["cells"].append({"phase": p, "metric": m, "judged": True, "result": "INVALID",
+                                         "why": why, "line": f"INVALID {why}"})
+                continue
             e = _excluded(p, ex, wa, wb)
             for m in METRICS:
                 c = _cell(p, m, ka.get(p), kb.get(p), z, replica, judged=True,
@@ -1594,6 +1657,22 @@ def pair(va: dict, vb: dict, *, replica: dict | None = None,
                     "excluded": e,
                     "result": c["result"],
                     **({} if c["result"] == "PASS" else {"why": c["why"]})})
+        if bad and ka is not None:
+            left = [p for p in judged if p not in bad]
+            validity.append(_validity(
+                "judged_cells", bool(left), {"judged": left, "invalid": sorted(bad)},
+                "at least one gate phase left to judge after the phases GKE's control-plane operations overlapped",
+                f"every gate phase ({', '.join(sorted(bad))}) is an INVALID cell: nothing is left to judge"))
+            out["cluster_operations_gate"] = {
+                "rule": "clusterops THE RULE (#1710): a gate cell is INVALID when either arm's operation window "
+                        "[start, end + settle margin] overlaps the phase; the other cells are judged",
+                "settle_margin_s": next((g.get("settle_margin_s") for g in gates.values() if g), None),
+                "invalid_cells": {p: bad[p] for p in sorted(bad)}, "judged_cells": left,
+                "a": gates["a"], "b": gates["b"]}
+            notes.append("INVALID cells (GKE's control plane was operated on in a gate phase, "
+                         + f"settle margin {out['cluster_operations_gate']['settle_margin_s']:g} s): "
+                         + "; ".join(f"{p} [{' | '.join(w)}]" for p, w in sorted(bad.items()))
+                         + f"; judged: {', '.join(left) or 'none'}")
         # shown, never judged: burst, and each churn step on its own
         if ka is not None:
             sw = [(p, ga, gb, ka, kb, wa, wb) for p in SHOWN] + [
@@ -1640,7 +1719,16 @@ def pair(va: dict, vb: dict, *, replica: dict | None = None,
     out["verdict"] = ("FAIL" if b_fail else
                       "INVALID" if any(c["result"] == "FAIL" for c in validity) else
                       "FAIL" if "FAIL" in results else
-                      INCONCLUSIVE if INCONCLUSIVE in results else "PASS")
+                      INCONCLUSIVE if INCONCLUSIVE in results else
+                      # #1710 (Diego's ruling on run 34): PASS needs EVERY gate phase valid in both arms; a gate
+                      # phase GKE's operations made INVALID leaves the rest judged but the pair PARTIAL
+                      PARTIAL if bad else "PASS")
+    if bad:
+        out["cluster_operations_gate"]["phase_results"] = {
+            p: ({"validity": "INVALID", "result": "INVALID"} if p in bad else
+                {"validity": "VALID", "result": _worst([c["result"] for c in out["checks"]
+                                                        if c["check"].startswith(f"customer_latency.pair[{p}]")])})
+            for p in judged}
     out["invalid_reasons"] = [f"{c['check']}: {c['why']}" for c in validity if c["result"] == "FAIL"]
     out["fail_reasons"] = [f"{c['check']}: {c['why']}" for c in out["checks"] if c["result"] == "FAIL"]
     # beside the verdict: both runs' per-phase reports, side by side
@@ -2262,7 +2350,7 @@ def main(argv: list[str] | None = None) -> int:
                "invalid_reasons": [f"the paired verdict could not be written: {type(e).__name__}: {e}"]}
         text = json.dumps(out, indent=1, default=str)
     print(text)
-    return {"PASS": 0, "FAIL": 1, "INVALID": 3, INCONCLUSIVE: 4}.get(out.get("verdict"), 3)
+    return {"PASS": 0, "FAIL": 1, "INVALID": 3, INCONCLUSIVE: 4, PARTIAL: 6}.get(out.get("verdict"), 3)
 
 
 if __name__ == "__main__":

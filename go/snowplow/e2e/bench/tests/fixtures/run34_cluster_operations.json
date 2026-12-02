@@ -1,0 +1,356 @@
+{
+ "source": "run 34 attempt 7 (bench 513e7213): each arm's report.cluster_operations_report_only (operations, phases) and customer_latency windows/k6_span, nothing else; arm B = run34b, arm C = run34c",
+ "B": {
+  "cluster_operations_report_only": {
+   "state": "READ",
+   "why": null,
+   "operations": [
+    {
+     "id": "operation-1796171247328-019458b1-e043-4d38-ba31-6bcceeb79f11",
+     "type": "CREATE_CLUSTER",
+     "status": "DONE",
+     "target": "cluster",
+     "start_t": 1796171247.3280714,
+     "end_t": 1796171533.4148803
+    },
+    {
+     "id": "operation-1796171536893-b19ac4e2-f8a7-4701-9c1f-158c911a1a5d",
+     "type": "CREATE_NODE_POOL",
+     "status": "DONE",
+     "target": "nodePool/snowplow",
+     "start_t": 1796171536.893243,
+     "end_t": 1796171605.0223253
+    },
+    {
+     "id": "operation-1796171609637-ab7a77b4-6d9c-4a8a-8246-ccd4b38dd94b",
+     "type": "CREATE_NODE_POOL",
+     "status": "DONE",
+     "target": "nodePool/loadgen",
+     "start_t": 1796171609.6374533,
+     "end_t": 1796171681.194969
+    },
+    {
+     "id": "operation-1796171736799-02c7052c-7c88-429f-9c4b-c60c74573be6",
+     "type": "UPDATE_CLUSTER",
+     "status": "DONE",
+     "target": "cluster",
+     "start_t": 1796171736.7999806,
+     "end_t": 1796171737.053223
+    },
+    {
+     "id": "operation-1796177772290-ed64ead2-230c-4448-8f34-f6ad863a6bec",
+     "type": "RESIZE_CLUSTER",
+     "status": "DONE",
+     "target": "cluster",
+     "start_t": 1796177772.2902455,
+     "end_t": 1796178065.5871475
+    },
+    {
+     "id": "operation-1796178072218-432e52ec-6b43-4796-8eea-64d3151c44e8",
+     "type": "RESIZE_CLUSTER",
+     "status": "DONE",
+     "target": "cluster",
+     "start_t": 1796178072.2183676,
+     "end_t": 1796178358.7964823
+    }
+   ],
+   "phases": [
+    {
+     "phase": "measure",
+     "t0": 1796174122.719053,
+     "t1": 1796190918.6370225,
+     "overlap": "OVERLAPPED",
+     "by": []
+    },
+    {
+     "phase": "boot",
+     "t0": 1796174122.719053,
+     "t1": 1796174537.0,
+     "overlap": "NONE",
+     "by": []
+    },
+    {
+     "phase": "storm",
+     "t0": 1796174597.4018357,
+     "t1": 1796175197.4018357,
+     "overlap": "NONE",
+     "by": []
+    },
+    {
+     "phase": "burst",
+     "t0": 1796175437.4018357,
+     "t1": 1796175737.4018357,
+     "overlap": "NONE",
+     "by": []
+    },
+    {
+     "phase": "churn:list_dep@1",
+     "t0": 1796174626.672,
+     "t1": 1796174945.027,
+     "overlap": "NONE",
+     "by": []
+    },
+    {
+     "phase": "churn:list_dep@10",
+     "t0": 1796174945.028,
+     "t1": 1796175270.073,
+     "overlap": "NONE",
+     "by": []
+    },
+    {
+     "phase": "churn:list_dep@50",
+     "t0": 1796175270.075,
+     "t1": 1796175590.945,
+     "overlap": "NONE",
+     "by": []
+    },
+    {
+     "phase": "churn:list_dep_status@1",
+     "t0": 1796175590.984,
+     "t1": 1796175911.816,
+     "overlap": "NONE",
+     "by": []
+    },
+    {
+     "phase": "churn:list_dep_status@10",
+     "t0": 1796175911.817,
+     "t1": 1796176230.575,
+     "overlap": "NONE",
+     "by": []
+    },
+    {
+     "phase": "churn:list_dep_status@50",
+     "t0": 1796176230.593,
+     "t1": 1796176569.702,
+     "overlap": "NONE",
+     "by": []
+    }
+   ]
+  },
+  "customer_latency": {
+   "windows": [
+    [
+     "storm",
+     -Infinity,
+     1796175197.4018357
+    ],
+    [
+     "burst",
+     1796175437.4018357,
+     1796175737.4018357
+    ],
+    [
+     "churn:list_dep@1",
+     1796174626.672,
+     1796174945.027
+    ],
+    [
+     "churn:list_dep@10",
+     1796174945.028,
+     1796175270.073
+    ],
+    [
+     "churn:list_dep@50",
+     1796175270.075,
+     1796175590.945
+    ],
+    [
+     "churn:list_dep_status@1",
+     1796175590.984,
+     1796175911.816
+    ],
+    [
+     "churn:list_dep_status@10",
+     1796175911.817,
+     1796176230.575
+    ],
+    [
+     "churn:list_dep_status@50",
+     1796176230.593,
+     1796176569.702
+    ]
+   ],
+   "k6_span": [
+    1796174748.740235,
+    1796190918.6370225
+   ]
+  }
+ },
+ "C": {
+  "cluster_operations_report_only": {
+   "state": "READ",
+   "why": null,
+   "operations": [
+    {
+     "id": "operation-1796171244570-076c1dff-b09e-4a19-8f11-227f4a7796f3",
+     "type": "CREATE_CLUSTER",
+     "status": "DONE",
+     "target": "cluster",
+     "start_t": 1796171244.570927,
+     "end_t": 1796171500.2445908
+    },
+    {
+     "id": "operation-1796171504685-77e1f6c4-2580-474d-87b6-b00f2de87083",
+     "type": "CREATE_NODE_POOL",
+     "status": "DONE",
+     "target": "nodePool/snowplow",
+     "start_t": 1796171504.6858072,
+     "end_t": 1796171578.8903358
+    },
+    {
+     "id": "operation-1796171582809-28118038-f261-4f02-bda9-4dace54e08e6",
+     "type": "CREATE_NODE_POOL",
+     "status": "DONE",
+     "target": "nodePool/loadgen",
+     "start_t": 1796171582.8090715,
+     "end_t": 1796171654.2548711
+    },
+    {
+     "id": "operation-1796171709299-a222011e-3bd4-47f7-be04-023d195f9e96",
+     "type": "UPDATE_CLUSTER",
+     "status": "DONE",
+     "target": "cluster",
+     "start_t": 1796171709.2991457,
+     "end_t": 1796171709.5678067
+    },
+    {
+     "id": "operation-1796175753686-9b3c78d5-7b7e-435e-b6f6-f27b5770ef88",
+     "type": "RESIZE_CLUSTER",
+     "status": "DONE",
+     "target": "cluster",
+     "start_t": 1796175753.6869879,
+     "end_t": 1796176057.7048514
+    },
+    {
+     "id": "operation-1796176113690-a8abf56c-ff41-40ba-9339-107f36cf3ffc",
+     "type": "RESIZE_CLUSTER",
+     "status": "DONE",
+     "target": "cluster",
+     "start_t": 1796176113.6909525,
+     "end_t": 1796176388.6778924
+    }
+   ],
+   "phases": [
+    {
+     "phase": "measure",
+     "t0": 1796174119.4960508,
+     "t1": 1796190930.6285386,
+     "overlap": "OVERLAPPED",
+     "by": []
+    },
+    {
+     "phase": "boot",
+     "t0": 1796174119.4960508,
+     "t1": 1796174544.0,
+     "overlap": "NONE",
+     "by": []
+    },
+    {
+     "phase": "storm",
+     "t0": 1796174595.8680103,
+     "t1": 1796175195.8680103,
+     "overlap": "NONE",
+     "by": []
+    },
+    {
+     "phase": "burst",
+     "t0": 1796175435.8680103,
+     "t1": 1796175735.8680103,
+     "overlap": "NONE",
+     "by": []
+    },
+    {
+     "phase": "churn:list_dep@1",
+     "t0": 1796174641.92,
+     "t1": 1796174960.019,
+     "overlap": "NONE",
+     "by": []
+    },
+    {
+     "phase": "churn:list_dep@10",
+     "t0": 1796174960.02,
+     "t1": 1796175280.011,
+     "overlap": "NONE",
+     "by": []
+    },
+    {
+     "phase": "churn:list_dep@50",
+     "t0": 1796175280.097,
+     "t1": 1796175603.888,
+     "overlap": "NONE",
+     "by": []
+    },
+    {
+     "phase": "churn:list_dep_status@1",
+     "t0": 1796175603.928,
+     "t1": 1796175920.447,
+     "overlap": "OVERLAPPED",
+     "by": []
+    },
+    {
+     "phase": "churn:list_dep_status@10",
+     "t0": 1796175920.448,
+     "t1": 1796176307.776,
+     "overlap": "OVERLAPPED",
+     "by": []
+    },
+    {
+     "phase": "churn:list_dep_status@50",
+     "t0": 1796176307.788,
+     "t1": 1796176625.612,
+     "overlap": "OVERLAPPED",
+     "by": []
+    }
+   ]
+  },
+  "customer_latency": {
+   "windows": [
+    [
+     "storm",
+     -Infinity,
+     1796175195.8680103
+    ],
+    [
+     "burst",
+     1796175435.8680103,
+     1796175735.8680103
+    ],
+    [
+     "churn:list_dep@1",
+     1796174641.92,
+     1796174960.019
+    ],
+    [
+     "churn:list_dep@10",
+     1796174960.02,
+     1796175280.011
+    ],
+    [
+     "churn:list_dep@50",
+     1796175280.097,
+     1796175603.888
+    ],
+    [
+     "churn:list_dep_status@1",
+     1796175603.928,
+     1796175920.447
+    ],
+    [
+     "churn:list_dep_status@10",
+     1796175920.448,
+     1796176307.776
+    ],
+    [
+     "churn:list_dep_status@50",
+     1796176307.788,
+     1796176625.612
+    ]
+   ],
+   "k6_span": [
+    1796174760.7544327,
+    1796190930.6285386
+   ]
+  }
+ },
+ "expected_gate": {}
+}

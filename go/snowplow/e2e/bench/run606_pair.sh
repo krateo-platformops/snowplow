@@ -87,7 +87,8 @@
 # replica-<L1>-<L2>.json (no verdict of its own). Exit: the pairs' verdicts
 # together: 1 when any pair FAILs (a pair's FAIL is that comparison's result,
 # whatever another pair says), else 3 when any is INVALID, else 4 when any is
-# INCONCLUSIVE, else 0 (every pair PASS); one pair's exit is its own verdict's.
+# INCONCLUSIVE, else 6 when any is PARTIAL (#1710: every judged cell passes but a gate phase is INVALID by
+# environment: not a PASS), else 0 (every pair PASS); one pair's exit is its own verdict's.
 # 2 = refused before anything was created (#1171: every run's footprint,
 # together, against every regional quota they consume: bench/gke.py
 # RUN_QUOTAS); 5 = the evidence is not safe (#1194): whatever the verdicts
@@ -481,6 +482,7 @@ STATS_DIR="${PAIR_OUT}.durable"
 for x in "${LABELS[@]}"; do durable_fetch "$x" "$STATS_DIR"; done
 stats_main
 vrc="$STATS_VRC"
+log "launch outcome: $(verdict_name "$vrc") (exit ${vrc}; 0 PASS, 1 FAIL, 3 INVALID, 4 INCONCLUSIVE, 6 PARTIAL)"
 required=("${STATS_REQUIRED[@]}")
 # #1194: the launch is finished when its evidence is safe, whatever the verdicts
 safe=1
