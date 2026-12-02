@@ -61,7 +61,7 @@ func TestS398_SeedMemoHitStillDeclinesSecret(t *testing.T) {
 	declinedBefore := cache.SensitiveSkippedPutForTest()
 	memoSkippedBefore := sensitiveMemoSkipped398()
 	for _, w := range []*unstructured.Unstructured{w1, w2} {
-		e := navWidgetEntry{W: w, GVR: h1WidgetGVR, Pagination: unpaginatedPrewarm}
+		e := liveEntry(w, h1WidgetGVR, unpaginatedPrewarm)
 		_ = seedOneWidget(cohort, e, psAuthnNS, seedModeBoot)
 	}
 	hits, misses := memo.Stats()

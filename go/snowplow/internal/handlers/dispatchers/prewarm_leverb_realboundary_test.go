@@ -102,7 +102,7 @@ func (l *walkCountingLister) lister(_ context.Context) ([]navigationRoot, error)
 			Group: engineSeedWidgetGVR.Group, Version: engineSeedWidgetGVR.Version, Kind: "Table",
 		})
 		// REAL harvest primitive (first-write-wins) into the shared accumulator.
-		l.navHarv.harvestNavWidget(w, engineSeedWidgetGVR, unpaginatedPrewarm)
+		harvestLive(l.navHarv, w, engineSeedWidgetGVR, unpaginatedPrewarm)
 	}
 	l.walked = append(l.walked, names)
 	// Return NO roots → the cluster-bound per-root w.walk loop is a no-op.
@@ -222,9 +222,9 @@ func TestLeverB_C1_RealBoundary_ForgetRace_ReWalksNewTopology(t *testing.T) {
 		buf := leverBSeedSeams(t, func(ctx context.Context, e navWidgetEntry) error {
 			// Model the real success site: Mark the BootSeededSet (so #105's
 			// set-delta sees growth) + record the widget name we seeded.
-			cache.BootSeededSetFromContext(ctx).Mark(stableSeededKey(ctx, e.W.GetName()))
+			cache.BootSeededSetFromContext(ctx).Mark(stableSeededKey(ctx, e.Name))
 			seededMu.Lock()
-			seeded[e.W.GetName()] = struct{}{}
+			seeded[e.Name] = struct{}{}
 			seededMu.Unlock()
 			return nil
 		})
@@ -375,7 +375,7 @@ func TestLeverB_C2_Compose105_ReuseDoesNotPerturbSetDeltaBound(t *testing.T) {
 	lister.setTopology("healthy-w", "det-failer-w")
 
 	buf := leverBSeedSeams(t, func(ctx context.Context, e navWidgetEntry) error {
-		switch e.W.GetName() {
+		switch e.Name {
 		case "det-failer-w":
 			// Deterministic non-apierror/non-ctx failure every pass (the #105
 			// marketplace-detail class) → recorded into the pass failedSet.
@@ -383,7 +383,7 @@ func TestLeverB_C2_Compose105_ReuseDoesNotPerturbSetDeltaBound(t *testing.T) {
 		default:
 			// Healthy: Mark the STABLE (widget,cohort) key every pass — grows the
 			// seeded set on pass 0, no growth after (the set-delta crux).
-			cache.BootSeededSetFromContext(ctx).Mark(stableSeededKey(ctx, e.W.GetName()))
+			cache.BootSeededSetFromContext(ctx).Mark(stableSeededKey(ctx, e.Name))
 			return nil
 		}
 	})

@@ -188,7 +188,7 @@ func runBootConvergence(t *testing.T, targets []bootConvTarget, maxIters int, he
 
 	prevSeed := seedOneWidgetFn
 	seedOneWidgetFn = func(ctx context.Context, e navWidgetEntry, _ string, _ seedScopeMode) error {
-		name := e.W.GetName()
+		name := e.Name
 		var tgt *bootConvTarget
 		for i := range targets {
 			if targets[i].name == name {

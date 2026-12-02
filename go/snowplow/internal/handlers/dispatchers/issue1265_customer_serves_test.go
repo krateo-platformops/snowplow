@@ -592,7 +592,7 @@ func TestIssue1265_C3_NonCustomerTrafficIsNeverCounted(t *testing.T) {
 	// The real seed (cohort / keep-warm units go through seedOneWidget).
 	t.Run("widgets/seed", func(t *testing.T) {
 		e := s1265Setup(t, s1265Targets[1])
-		entry := navWidgetEntry{W: h1WidgetUnstructured(map[string]any{}), GVR: h1WidgetGVR, Pagination: unpaginatedPrewarm}
+		entry := liveEntry(h1WidgetUnstructured(map[string]any{}), h1WidgetGVR, unpaginatedPrewarm)
 		seedCtx := withCohortSeedContext(context.Background(),
 			seedTarget{Username: h1User, Groups: []string{"devs"}}, endpoints.Endpoint{}, nil)
 		before := s1265Snap(t)
