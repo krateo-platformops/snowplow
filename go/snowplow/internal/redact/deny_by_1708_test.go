@@ -138,12 +138,12 @@ func TestDenyBy1708_TheSampleCarriesItToALaterLine(t *testing.T) {
 // statusKeys are the log keys that name an HTTP status. A line that sets one of
 // them reports a status outside the err group, so it can say 403 without
 // err.deny_by.
-var statusKeys1708 = map[string]bool{"status": true, "upstream_code": true, "status_code": true}
+var statusKeys1708 = map[string]bool{"status": true, "upstream_code": true, "status_code": true, "code": true, "http_status": true, "http_code": true, "statusCode": true, "resp_status": true}
 
 // census1708Allow names, with a reason, the files whose status attribute is not
 // a dispatched call's outcome.
 var census1708Allow = map[string]string{
-	"internal/telemetry/rum/handler.go": "RUM ingest refusal to its own client, not a dispatched call",
+	"internal/telemetry/rum/handler.go:refuse": "RUM ingest refusal to its own client, not a dispatched call",
 }
 
 // carriesDecider1708 reports whether one of a log call's arguments is a call
@@ -169,6 +169,16 @@ func carriesDecider1708(args []ast.Expr) bool {
 // logs a numeric attribute naming an HTTP status unless the same log call also
 // carries the decider (the err group, or redact.StatusDenyBy). A new site that
 // logs a 401/403 by its own key, or builds an err group by hand, fails here.
+//
+// WHAT IT CATCHES, exactly: a slog.Int/Int64/Any call (or element of a
+// []slog.Attr literal) keyed by one of statusKeys1708, and a slog.Int/Int64 with
+// a non-literal key whose value names a status or a code, in a call or literal
+// that does not also carry redact.UpstreamErr/UpstreamStatus/StatusDenyBy/
+// SnowplowForbiddenAttr; and an err group built outside LogAttr. WHAT IT CANNOT
+// SEE: a value-derivation hole (an error whose origin is lost on the way to the
+// line, as StageFailure.Err and the 401 of objects.Get were). Those are pinned by
+// the type-based arms (deny_by_1708_test.go, get_deny_by_1708_test.go) and the
+// constructor census (deny_by_constructors_1708_test.go).
 func TestDenyBy1708_EveryErrStatusIsWrittenByTheOneFunction(t *testing.T) {
 	root := filepath.Join("..", "..") // go/snowplow
 	fset := token.NewFileSet()
@@ -193,12 +203,6 @@ func TestDenyBy1708_EveryErrStatusIsWrittenByTheOneFunction(t *testing.T) {
 		}
 		slash := filepath.ToSlash(path)
 		inRedact := strings.Contains(slash, "internal/redact/")
-		allowed := false
-		for k := range census1708Allow {
-			if strings.HasSuffix(slash, k) {
-				allowed = true
-			}
-		}
 		var fn string
 		ast.Inspect(f, func(n ast.Node) bool {
 			if d, ok := n.(*ast.FuncDecl); ok {
@@ -233,8 +237,21 @@ func TestDenyBy1708_EveryErrStatusIsWrittenByTheOneFunction(t *testing.T) {
 					continue
 				}
 				k, ok := stringLit1708(c.Args[0])
-				if !ok || !statusKeys1708[k] {
+				if !ok {
+					// A key that is not a literal cannot be read: an int attribute
+					// under it whose VALUE is a status or a code is refused the same way.
+					if sel.Sel.Name == "Any" || len(c.Args) < 2 || !mentionsStatus1708(c.Args[1]) {
+						continue
+					}
+					k = "<non-literal key>"
+				} else if !statusKeys1708[k] {
 					continue
+				}
+				allowed := false
+				for a := range census1708Allow {
+					if strings.HasSuffix(slash+":"+fn, a) {
+						allowed = true
+					}
 				}
 				if inRedact && fn == "statusAttrs" && k == "status" {
 					sites = append(sites, where)
@@ -285,4 +302,20 @@ func keyIsErr(e ast.Expr) bool {
 		return id.Name == "ErrKey"
 	}
 	return false
+}
+
+// mentionsStatus1708 reports whether an expression names a status or a code
+// (resp.StatusCode, st.Code, status).
+func mentionsStatus1708(e ast.Expr) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok {
+			l := strings.ToLower(id.Name)
+			if strings.Contains(l, "status") || l == "code" {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
 }

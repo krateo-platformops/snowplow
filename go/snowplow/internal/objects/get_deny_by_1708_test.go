@@ -7,6 +7,7 @@ package objects
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -16,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/krateo-platformops/plumbing/http/response"
+	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/redact"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -59,6 +61,19 @@ func TestGetDenyBy1708_RegateForbiddenIsSnowplow_ApiserverForbiddenIsApiserver(t
 	}
 }
 
+// B2 — the 401 snowplow builds when the caller has no user endpoint is its own
+// decision: the read never reached an apiserver.
+func TestGetDenyBy1708_NoUserEndpointIs401BySnowplow(t *testing.T) {
+	res := Get(context.Background(), templatesv1.ObjectReference{
+		Reference: templatesv1.Reference{Name: "x", Namespace: "ns"}, APIVersion: "v1", Resource: "configmaps"})
+	if res.Err == nil || res.Err.Code != http.StatusUnauthorized {
+		t.Fatalf("PRECONDITION: want a 401 for a ctx with no user endpoint, got %+v", res.Err)
+	}
+	if got := denyByOf1708(t, ErrAttr(res)); got != redact.DenyBySnowplow {
+		t.Fatalf("no user endpoint: err.deny_by=%v, want snowplow", got)
+	}
+}
+
 type regateCount1708 struct{ calls, marked int }
 
 // regateCallers1708 counts, in get.go, the calls of regateForbidden (the
@@ -81,7 +96,7 @@ func TestGetDenyBy1708_BothReGateSitesMarkTheResult(t *testing.T) {
 	// regateForbidden is only called together with SnowplowDenied = true: the
 	// pre-dial and the post-fetch deny. A third caller without it fails here.
 	got := regateCallers1708(t)
-	if got.calls != got.marked || got.calls != 2 {
-		t.Fatalf("regateForbidden is called %d times and marks SnowplowDenied %d times, want 2 and 2", got.calls, got.marked)
+	if got.calls != 2 || got.marked != 3 {
+		t.Fatalf("regateForbidden is called %d times and marks SnowplowDenied %d times, want 2 and 3 (two re-gates and the no-user-endpoint 401)", got.calls, got.marked)
 	}
 }

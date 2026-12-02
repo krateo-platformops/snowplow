@@ -1678,7 +1678,8 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			slog.String("sa_regate_origin", rbac.SARegateOrigin(gctx)),
 			slog.String("sa_regate_trigger", rbac.SARegateTrigger(gctx)),
 			slog.String("sa_regate_scope", rbac.SARegateScope(gctx)),
-			slog.String("key_hash", rbac.SARegateKeyHash(gctx)))
+			slog.String("key_hash", rbac.SARegateKeyHash(gctx)),
+			branchEDenyAttr(branchE)) // #1708
 		var itemErr error
 		if !call.ContinueOnError {
 			itemErr = fmt.Errorf("api %s item %d failed: %s", id, i, msg)
@@ -2850,4 +2851,14 @@ func errSample(err error) stageSample { return stageSample{err: err} }
 
 func statusSample(code int, reason, msg string) stageSample {
 	return stageSample{status: true, code: code, reason: reason, msg: msg}
+}
+
+// branchEDenyAttr (#1708) is the err group of the branch-E re-gate line: the
+// per-identity re-gate is a 403 snowplow decided (err.deny_by=snowplow). A
+// refusal under impersonation reports no status of its own, so no group.
+func branchEDenyAttr(branchE branchEDecision) slog.Attr {
+	if branchE == branchEFailClosed {
+		return slog.Attr{}
+	}
+	return redact.SnowplowForbiddenAttr()
 }

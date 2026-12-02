@@ -233,6 +233,8 @@ func infoAttrs(prefix string, w waitInfo, withPhase bool) []slog.Attr {
 		out = append(out,
 			slog.Int64(prefix+"attempts", d.attempts.Load()),
 			slog.Int64(prefix+"status", d.lastStatus.Load()),
+			// #1708: the status of a response read off the wire is an apiserver's or an upstream's.
+			redact.StatusDenyBy(int(d.lastStatus.Load()), redact.DenyByApiserver),
 			slog.String(prefix+"last_cause", class),
 			slog.Int64(prefix+"retry_wait_ms", ms(d.retryWait.Load())),
 			slog.Int64(prefix+"conn_wait_ms", ms(d.connWait.Load())),

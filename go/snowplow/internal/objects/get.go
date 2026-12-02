@@ -58,9 +58,9 @@ type Result struct {
 	// reports it as an expected per-identity deny (WARN), never as a fault. The
 	// ServiceAccount's own 403, the impersonation refused included, is not one.
 	PerIdentityDenied bool
-	// SnowplowDenied (#1708): Err is a 403 snowplow itself decided, the
-	// ServiceAccount read re-gated and denied for the ctx identity (regateForbidden),
-	// not one an apiserver answered. A caller that turns Err into an error or a
+	// SnowplowDenied (#1708): Err is a 401 or 403 snowplow itself decided, not one
+	// an apiserver answered: the ServiceAccount read re-gated and denied for the
+	// ctx identity (regateForbidden), or no user endpoint for the caller. A caller that turns Err into an error or a
 	// log attribute carries it (ErrAttr, AsError), so deny_by is snowplow.
 	SnowplowDenied bool
 }
@@ -361,6 +361,8 @@ func getFromAPIServer(ctx context.Context, ref templatesv1.ObjectReference) (res
 		log.Log(ctx, resolveapi.FailureLevelOf(ctx, slog.LevelError, getTarget("objects.userEndpoint", ref), err),
 			"unable to get user endpoint", redact.UpstreamErr(err))
 		res.Err = response.New(http.StatusUnauthorized, err)
+		res.SnowplowDenied = true // #1708: snowplow found no credential for the caller; no apiserver was asked
+
 		return
 	}
 

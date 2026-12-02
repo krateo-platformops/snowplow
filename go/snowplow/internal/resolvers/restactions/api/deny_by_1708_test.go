@@ -156,3 +156,47 @@ func TestDenyBy1708_InformerServedListDenyIsSnowplow_DirectDialIsApiserver(t *te
 		}
 	}
 }
+
+// B1 — the StageFailure a resolve returns rebuilds a StatusError from the
+// recorded code, which carries no origin. The decider is recorded with the
+// failure and put back on the error every caller reports (restactions.Resolve
+// returns failure.Err), so a re-gate deny stays snowplow's and an apiserver 403
+// stays the apiserver's, through the line a downstream caller logs.
+func TestDenyBy1708_StageFailureKeepsTheDecider(t *testing.T) {
+	setup711(t, func(string) bool { return true })
+	f, rc := newFakeAPI677(t)
+	f.forbidden["fb"] = true
+	for _, c := range []struct {
+		name, path, want string
+	}{
+		{"re-gate deny", "/api/v1/namespaces/team-b/configmaps/catalog", redact.DenyBySnowplow},
+		{"apiserver 403", "/api/v1/namespaces/team-a/configmaps/fb", redact.DenyByApiserver},
+	} {
+		ctx := cache.WithInternalRESTConfig(ctxWithUser("u677"), rc)
+		ctx = cache.WithInternalEndpoint(ctx, &endpoints.Endpoint{ServerURL: rc.Host})
+		ctx = cache.WithL1KeyContext(ctx, "cell-1708-"+c.want)
+		ctx, _ = withSinks681(ctx)
+		stage := stage681("s", c.path)
+		stage.ContinueOnError = nil // the stage's failure is the resolve's
+		_, failure := ResolveWithFailure(context.WithoutCancel(ctx), ResolveOptions{
+			RC: rc, Items: []*templates.API{stage}, RESTActionNamespace: "krateo-system", RESTActionName: "ra1708",
+		})
+		if failure == nil || failure.Code != 403 {
+			t.Fatalf("%s: PRECONDITION: want a 403 stage failure, got %+v", c.name, failure)
+		}
+		err := failure.Err("krateo-system", "ra1708")
+		if got := redact.DenyBy(err); got != c.want {
+			t.Fatalf("%s: DenyBy(StageFailure.Err)=%s, want %s", c.name, got, c.want)
+		}
+		// The line a downstream caller (the widget's apiRef, the dispatcher) logs.
+		log, buf := newLogger1708()
+		log.Warn("downstream", redact.UpstreamErr(err))
+		var rec map[string]any
+		if e := json.Unmarshal(bytes.TrimSpace(buf.b.Bytes()), &rec); e != nil {
+			t.Fatal(e)
+		}
+		if st, by := errGroup1708(t, rec); st != 403 || by != c.want {
+			t.Fatalf("%s: the downstream line says status=%d deny_by=%q, want 403 / %s", c.name, st, by, c.want)
+		}
+	}
+}
