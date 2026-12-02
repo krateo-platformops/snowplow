@@ -74,6 +74,7 @@ Defines a single HTTP request and its dependencies.
 | `dependsOn` | `object` | Declares a dependency on another API call defined in this spec. | ❌ |
 | `resolve` | `boolean` | When this stage's `path` is a **direct apiserver path to a `RESTAction` or `Widget` CR**, controls whether snowplow runs the fetched CR through the resolver in-process. **Opt-in — defaults to `false`** (the raw stored CR is returned). See [resolving a referenced RESTAction/Widget in-process](#resolving-a-referenced-restactionwidget-in-process). | ❌ |
 | `userAccessFilter` | `object` | Dispatch this read stage via snowplow's ServiceAccount and RBAC-refilter the result per item against the requesting user. Read-verb stages only. See below. | ❌ |
+| `access` | `object` | Make this stage an RBAC question about the caller (`verb`, `group`, `resource`, `namespace?`, `name?`) with no call; its output is a list of `{…, allowed}`. Exclusive with `path`/`endpointRef`/`payload`/`userAccessFilter`. See [`spec.api[].access`](#specapiaccess--ask-what-the-caller-may-do-1730). | ❌ |
 
 ### `spec.api[].endpointRef`
 
@@ -176,6 +177,46 @@ CEL also forbids `exportJwt: true` on such a stage. Type `UserAccessFilterSpec`
 | `resourcesFrom` | `string` | jq over the resolve dict yielding a `[]string` of plurals; an item is kept if the user may act on **any** of them (OR). | conditional |
 | `namespaceFrom` | `string` | jq evaluated per item to derive the namespace for the RBAC check. Defaults to `.metadata.namespace`. | ❌ |
 | `nameFrom` | `string` | jq evaluated per item to derive the object **name** for the RBAC check, so `resourceNames`-scoped grants are honoured on name-specific verbs. Defaults to `.metadata.name`; use `"."` when the items are bare name strings. No effect on collection verbs (`list`/`watch`/…). | ❌ |
+
+### `spec.api[].access` — ask what the CALLER may do (#1730)
+
+A stage with `access` is a stage kind of its own: it asks "may the **caller**
+`<verb>` `<group>/<resource>` [in `<namespace>`] [named `<name>`]?" and dials
+nothing. It is mutually exclusive with `path`, `endpointRef`, `payload` and
+`userAccessFilter` (a CEL rule on the CRD). Type `AccessSpec`
+(`apis/templates/v1/core.go`).
+
+| Field | Description | Required |
+|--------|-------------|-----------|
+| `verb` | Kubernetes RBAC verb (`get`, `list`, `create`, …). | ✅ |
+| `resource` | Plural resource. | ✅ |
+| `group` | API group (`""` or absent = core group). | ❌ |
+| `namespace` | Absent or `""` asks at **cluster scope**. A namespaced grant (RoleBinding) does **not** satisfy a cluster-scope question; a ClusterRoleBinding does. | ❌ |
+| `name` | Absent or `""` asks about the kind as a whole; a name asks about that object, so a `resourceNames`-scoped grant answers it. | ❌ |
+
+Every field may be a jq `${ … }` template over the dict (like a `path`), rendered
+once per planned item, so a `dependsOn.iterator` can fan one stage over a list of
+verbs or namespaces.
+
+**Output.** `dict[<stage name>]` is always a list, one element per planned item
+(one when the stage has no iterator), in iterator order:
+`[{verb, group, resource, namespace, name, allowed}]`. The stage name is reserved
+like any stage's (request extras cannot inject it).
+
+**`"*"` is the literal RBAC wildcard request, not "any".** `verb: "*"` (or `group`
+or `resource` `"*"`) is `true` only when a rule grants `"*"` there. A caller whose
+rules list the individual verbs or kinds, with no `"*"` grant, gets `false`.
+
+**Identity and cache.** The answer is computed as the requesting user, with the
+same function a widget's `resourcesRefs[].allowed` uses, never as snowplow's
+ServiceAccount. A RESTAction's cached result is already keyed by the caller's
+bindings, so adding or removing a binding rotates the key: the next call answers
+afresh, with no time limit and no new key input. A widget's shared (identity-free)
+cell never stores a body that holds an access verdict.
+
+**Limit.** Only RBAC objects are consulted. Webhook and other authorizers are not
+seen (the same limit as `resourcesRefs[].allowed`). The stage's `filter` is not
+applied.
 
 ## Passing per-request context
 
