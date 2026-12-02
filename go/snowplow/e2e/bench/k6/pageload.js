@@ -55,6 +55,7 @@ export const OBSERVER = `(() => {
   const sel = '[data-widget-renderer]';
   const markNameOf = ${markNameOf.toString()};
   const hopPathOf = ${hopPathOf.toString()};
+  const endpointPathOf = ${endpointPathOf.toString()};
   const sseStreamOf = ${sseStreamOf.toString()};
   const callOf = ${callOf.toString()};
   const timingOf = ${timingOf.toString()};
@@ -219,7 +220,7 @@ export const OBSERVER = `(() => {
           const name = markNameOf(e.name);
           // a krateo:* name outside the closed form (or past the buffer) is counted; other libraries' marks are not ours
           if (name === null) { if (String(e.name).indexOf('krateo:') === 0) b.marksRejected++; continue; }
-          if (b.marks.length < 4096) b.marks.push({ name, t: e.startTime }); else b.marksRejected++;
+          if (b.marks.length < 4096) b.marks.push({ name, t: e.startTime, ep: endpointPathOf(e.detail && e.detail.endpoint, window.location.href) }); else b.marksRejected++;
         }
       }).observe({ type: 'mark', buffered: true });
       b.marksObserved = true;
@@ -324,6 +325,16 @@ function hopPathOf (loc) {
   return loc && typeof loc.pathname === 'string' ? loc.pathname : ''
 }
 
+// #1717: the endpoint a krateo:* mark names in its `detail.endpoint` (frontend 1.8.175: krateo:nav-answer, page-read-start,
+// page-answer and page-drawn each carry one): its PATH only, never the query or the hash (a /call's query carries the
+// signed-in user in its extras). Anything that is not a string, or does not parse, is ''. Self-contained.
+function endpointPathOf (v, base) {
+  if (typeof v !== 'string' || v === '') return ''
+  let u
+  try { u = new URL(v, base) } catch (e) { return '' }
+  return u.pathname.slice(0, 200)
+}
+
 // #1717: what a load saw of its own navigation, as the page's observer collected it: `hops` [[kind, path, ms from the
 // load's t0]] (pushState, replaceState, popstate, in order, path only), and `marks` {name: [first ms, last ms, n]} of
 // the krateo:* User Timing marks that fired from `from` (the load's t0; for the sign-in arrival the submit) to
@@ -335,7 +346,7 @@ function navOf (b, from, until) {
     if (m.t < from || m.t > until) continue
     const k = marks[m.name]
     const off = Math.round((m.t - b.navT0) * 10) / 10
-    if (!k) marks[m.name] = [off, off, 1]
+    if (!k) marks[m.name] = [off, off, 1, m.ep || '']
     else { k[1] = off; k[2]++ }
   }
   return {
@@ -728,4 +739,4 @@ export function signinBoundMs (cfg, tries, retryMs, readMs) {
   return tries * page + (tries - 1) * retryMs + 3 * page + page + signin + readMs
 }
 
-export { callOf, countsAsChange, hopPathOf, isLiveRefetch, loadOf, markNameOf, navOf, refreshKeysOf, serveOutcomeOf, settledNow, sseStreamOf, timingOf }
+export { callOf, countsAsChange, endpointPathOf, hopPathOf, isLiveRefetch, loadOf, markNameOf, navOf, refreshKeysOf, serveOutcomeOf, settledNow, sseStreamOf, timingOf }

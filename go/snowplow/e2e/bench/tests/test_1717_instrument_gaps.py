@@ -66,7 +66,7 @@ for (const step of cases.steps) {
     if (step.arm) { b.armLogin = true; b.submitAt = step.t; b.signinMs = null }
     if (step.go) go(step.go[0], step.go[1])
     if (step.click) { b.armClick = true; document.addEventListener = () => {}; }
-    if (step.marks) marks(step.marks.map(([name, startTime]) => ({ name, startTime })))
+    if (step.marks) marks(step.marks.map(([name, startTime, endpoint]) => ({ name, startTime, detail: endpoint === undefined ? undefined : { endpoint } })))
   })
 }
 clock = cases.read
@@ -123,18 +123,23 @@ def test_a_route_click_starts_its_own_sequence_and_a_hop_before_it_is_not_in_it(
 
 @needs_node
 def test_the_marks_are_krateo_only_named_in_the_closed_form_and_relative_to_t0(tmp_path):
+    EP = "http://localhost:8081/call?apiVersion=widgets.templates.krateo.io%2Fv1beta1&resource=flexes&name=page-dashboard&extras=%7B%22username%22%3A%22alice%22%7D"
     out = _observer(tmp_path, [
         {"t": 100, "arm": True}, {"t": 400, "go": ["pushState", "/"]},
-        {"t": 450, "marks": [["krateo:nav-answer", 430.5], ["react:render", 431], ["krateo:Upper", 432],
+        {"t": 450, "marks": [["krateo:nav-answer", 430.5, "/call?resource=menus&name=sidebar-nav&u=alice"],
+                             ["react:render", 431], ["krateo:Upper", 432],
                              ["krateo:/dashboard?user=alice", 433]]},
-        {"t": 900, "marks": [["krateo:page-read-start", 520], ["krateo:page-answer", 880],
-                             ["krateo:page-answer", 890], ["krateo:before-submit", 50]]}], read=950)
+        {"t": 900, "marks": [["krateo:page-read-start", 520, EP], ["krateo:page-answer", 880, EP],
+                             ["krateo:page-answer", 890, "/other"], ["krateo:page-drawn", 910, EP],
+                             ["krateo:before-submit", 50]]}], read=950)
     n = out["nav"]
-    assert n["marks"] == {"krateo:nav-answer": [30.5, 30.5, 1], "krateo:page-read-start": [120, 120, 1],
-                          "krateo:page-answer": [480, 490, 2]}     # first, last, count; the mark before the submit is out
+    assert n["marks"] == {"krateo:nav-answer": [30.5, 30.5, 1, "/call"],
+                          "krateo:page-read-start": [120, 120, 1, "/call"],
+                          "krateo:page-answer": [480, 490, 2, "/call"],      # the first fire's endpoint, path only
+                          "krateo:page-drawn": [510, 510, 1, "/call"]}       # first, last, count; the mark before the submit is out
     assert n["rejected"] == 2 and n["observed"] is True              # two krateo:* names outside the form, counted
     assert out["markObserver"] and out["buffered"] is True and out["hasResource"]
-    assert "alice" not in json.dumps(out) and "react" not in json.dumps(n)
+    assert "alice" not in json.dumps(out) and "react" not in json.dumps(n) and "extras" not in json.dumps(n)
     assert out["marksOf"] == ["krateo:nav-answer", "krateo:page-read-start", "krateo:page-answer", "krateo:a.b_c-1",
                               None, None, None, None, None, None, None, None, None]
     assert out["paths"] == ["/a/b", "", ""]
@@ -638,10 +643,14 @@ def test_the_profilers_cost_is_read_inside_versus_outside_a_profile_per_phase_an
 # ─── the verdict.json fixture ────────────────────────────────────────────────
 
 def _fixture_verdict(tmp_path):
-    pts = ([_load("/dashboard", "first", 2500, _nav(SEQ_A, {"krateo:nav-answer": [120, 120, 1],
-                                                           "krateo:page-read-start": [300, 300, 1],
-                                                           "krateo:page-answer": [900, 950, 2]}), i) for i in range(3)]
-           + [_load("/dashboard", "first", 3500, _nav(SEQ_B, {"krateo:nav-answer": [200, 200, 1]}), 3)]
+    # frontend 1.8.175's four marks (frontend #891), each with its endpoint's path; the 4th load fired only the first
+    def four(k):
+        return {"krateo:nav-answer": [120 + k, 120 + k, 1, "/call"],
+                "krateo:page-read-start": [300 + 2 * k, 300 + 2 * k, 1, "/call"],
+                "krateo:page-answer": [900, 950, 2, "/call"],
+                "krateo:page-drawn": [1400 + k, 1400 + k, 1, "/call"]}
+    pts = ([_load("/dashboard", "first", 2500, _nav(SEQ_A, four(i)), i) for i in range(3)]
+           + [_load("/dashboard", "first", 3500, _nav(SEQ_B, {"krateo:nav-answer": [200, 200, 1, "/call"]}), 3)]
            + [_load("/compositions", "warm", 400, _nav([["pushState", "/compositions", 2]]), 4)])
     browser = k6eval.browser_report(_browser(tmp_path, pts))
     mem = _mem(with_lane=True) + _profiles([BURST[0] + 30 * i for i in range(6)])
@@ -680,3 +689,11 @@ def test_the_new_fields_in_a_verdict_match_the_committed_fixture(tmp_path):
     assert not re.search(r"alice|user=|\?[a-z]+=|password", text)
     assert want["report.expvar_families_report_only"]["families"]["first_login_lane"]["status"] == "present"
     assert want["validity.fresh_samples[list_dep@10]"]["mutate_failed"] == 2
+    m = want["report.browser.nav_sequence_report_only"]["by_route_visit"]["/dashboard first"]["marks"]
+    assert set(m["by_mark"]) == set(instr1717.MARK_SEQUENCE) and m["absent_from_sequence"] == []
+    assert m["by_mark"]["krateo:page-drawn"]["endpoints"] == {"/call": 3}
+    # the deltas between consecutive marks (first fires), over the three loads that fired both
+    assert m["deltas_first_ms"]["krateo:nav-answer -> krateo:page-read-start"]["n"] == 3
+    assert m["deltas_first_ms"]["krateo:nav-answer -> krateo:page-read-start"]["p50_ms"] == 181.0
+    assert m["deltas_first_ms"]["krateo:page-read-start -> krateo:page-answer"]["p50_ms"] == 598.0
+    assert m["deltas_first_ms"]["krateo:page-answer -> krateo:page-drawn"]["p50_ms"] == 501.0

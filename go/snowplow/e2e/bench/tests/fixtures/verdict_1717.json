@@ -98,27 +98,34 @@
     ],
     "loads": 4,
     "marks": {
+     "absent_from_sequence": [],
      "by_mark": {
       "krateo:nav-answer": {
+       "endpoints": {
+        "/call": 4
+       },
        "fires_per_load_max": 1,
        "first_ms": {
         "max_ms": 200.0,
         "n": 4,
-        "p50_ms": 120.0,
-        "p95_ms": 188.0,
-        "sum_ms": 560.0
+        "p50_ms": 121.5,
+        "p95_ms": 188.3,
+        "sum_ms": 563.0
        },
        "last_ms": {
         "max_ms": 200.0,
         "n": 4,
-        "p50_ms": 120.0,
-        "p95_ms": 188.0,
-        "sum_ms": 560.0
+        "p50_ms": 121.5,
+        "p95_ms": 188.3,
+        "sum_ms": 563.0
        },
        "loads": 4,
        "share": 1.0
       },
       "krateo:page-answer": {
+       "endpoints": {
+        "/call": 3
+       },
        "fires_per_load_max": 2,
        "first_ms": {
         "max_ms": 900.0,
@@ -137,24 +144,72 @@
        "loads": 3,
        "share": 0.75
       },
-      "krateo:page-read-start": {
+      "krateo:page-drawn": {
+       "endpoints": {
+        "/call": 3
+       },
        "fires_per_load_max": 1,
        "first_ms": {
-        "max_ms": 300.0,
+        "max_ms": 1402.0,
         "n": 3,
-        "p50_ms": 300.0,
-        "p95_ms": 300.0,
-        "sum_ms": 900.0
+        "p50_ms": 1401.0,
+        "p95_ms": 1401.9,
+        "sum_ms": 4203.0
        },
        "last_ms": {
-        "max_ms": 300.0,
+        "max_ms": 1402.0,
         "n": 3,
-        "p50_ms": 300.0,
-        "p95_ms": 300.0,
-        "sum_ms": 900.0
+        "p50_ms": 1401.0,
+        "p95_ms": 1401.9,
+        "sum_ms": 4203.0
        },
        "loads": 3,
        "share": 0.75
+      },
+      "krateo:page-read-start": {
+       "endpoints": {
+        "/call": 3
+       },
+       "fires_per_load_max": 1,
+       "first_ms": {
+        "max_ms": 304.0,
+        "n": 3,
+        "p50_ms": 302.0,
+        "p95_ms": 303.8,
+        "sum_ms": 906.0
+       },
+       "last_ms": {
+        "max_ms": 304.0,
+        "n": 3,
+        "p50_ms": 302.0,
+        "p95_ms": 303.8,
+        "sum_ms": 906.0
+       },
+       "loads": 3,
+       "share": 0.75
+      }
+     },
+     "deltas_first_ms": {
+      "krateo:nav-answer -> krateo:page-read-start": {
+       "max_ms": 182.0,
+       "n": 3,
+       "p50_ms": 181.0,
+       "p95_ms": 181.9,
+       "sum_ms": 543.0
+      },
+      "krateo:page-answer -> krateo:page-drawn": {
+       "max_ms": 502.0,
+       "n": 3,
+       "p50_ms": 501.0,
+       "p95_ms": 501.9,
+       "sum_ms": 1503.0
+      },
+      "krateo:page-read-start -> krateo:page-answer": {
+       "max_ms": 600.0,
+       "n": 3,
+       "p50_ms": 598.0,
+       "p95_ms": 599.8,
+       "sum_ms": 1794.0
       }
      },
      "observed_loads": 4,
@@ -246,6 +301,7 @@
   "marks_seen": [
    "krateo:nav-answer",
    "krateo:page-answer",
+   "krateo:page-drawn",
    "krateo:page-read-start"
   ],
   "note": "report only; a hop is a path alone (never a query), offsets are ms from the load's t0 (the sign-in arrival's t0 is the hop that leaves /login, so its first hop is at 0); marks are krateo:* only; first_ms / last_ms are a mark's first and last fire in the load",

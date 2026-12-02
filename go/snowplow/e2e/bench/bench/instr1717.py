@@ -34,6 +34,10 @@ from bench import calltiming
 UNMEASURED = calltiming.UNMEASURED
 MARK_NAME = re.compile(r"^krateo:[a-z0-9][a-z0-9._-]{0,63}$")
 HOP_KINDS = ("pushState", "replaceState", "popstate")
+#: the order frontend 1.8.175 fires its marks in on a first load (frontend #891): the answer to the navigation, the page's read
+#: begins, its answer, its drawing. The deltas between consecutive ones are reported when both fired in a load: nav-answer ->
+#: page-read-start is the first fix's saving, the redirect (the wait before the page's read starts) the second's
+MARK_SEQUENCE = ("krateo:nav-answer", "krateo:page-read-start", "krateo:page-answer", "krateo:page-drawn")
 
 
 def _pct(vals, p):
@@ -77,13 +81,21 @@ def nav_of(meta: dict | None) -> dict | None:
             bad += 1
     marks = {}
     for name, v in (d.get("marks") or {}).items() if isinstance(d.get("marks"), dict) else []:
-        if (isinstance(name, str) and MARK_NAME.match(name) and isinstance(v, list) and len(v) == 3
-                and all(_num(x) is not None for x in v)):
-            marks[name] = (float(v[0]), float(v[1]), int(v[2]))
+        if (isinstance(name, str) and MARK_NAME.match(name) and isinstance(v, list) and len(v) in (3, 4)
+                and all(_num(x) is not None for x in v[:3]) and (len(v) == 3 or isinstance(v[3], str))):
+            # [first ms, last ms, fires, endpoint path of the first fire]: a path only (frontend 1.8.175 `detail.endpoint`)
+            marks[name] = (float(v[0]), float(v[1]), int(v[2]), (hop_path(v[3]) or "")[:200] if len(v) == 4 else "")
         else:
             bad += 1
     return {"hops": hops, "marks": marks, "rejected": int(_num(d.get("rejected")) or 0),
             "observed": bool(d.get("observed")), "bad": bad}
+
+
+def _count(xs) -> dict:
+    out: dict = {}
+    for x in xs:
+        out[x] = out.get(x, 0) + 1
+    return out
 
 
 def _sequence_key(hops) -> str:
@@ -113,9 +125,13 @@ def _group_report(items: list[dict]) -> dict:
     # --- marks
     observed = sum(1 for x in items if x["observed"])
     per_mark: dict[str, list[tuple]] = defaultdict(list)
+    deltas: dict[str, list[float]] = defaultdict(list)
     for x in items:
         for name, m in x["marks"].items():
             per_mark[name].append(m)
+        for a, b in zip(MARK_SEQUENCE, MARK_SEQUENCE[1:]):
+            if a in x["marks"] and b in x["marks"]:
+                deltas[f"{a} -> {b}"].append(round(x["marks"][b][0] - x["marks"][a][0], 1))
     if observed == 0:
         marks = {"status": "unobservable",
                  "why": f"none of the {n} loads' pages could observe User Timing marks (PerformanceObserver took no "
@@ -127,9 +143,12 @@ def _group_report(items: list[dict]) -> dict:
     else:
         marks = {"status": "present", "observed_loads": observed,
                  "by_mark": {name: {"loads": len(v), "share": round(len(v) / n, 4),
-                                    "first_ms": _dist([a for a, _, _ in v]), "last_ms": _dist([b for _, b, _ in v]),
-                                    "fires_per_load_max": max(c for _, _, c in v)}
-                             for name, v in sorted(per_mark.items())}}
+                                    "first_ms": _dist([a for a, _, _, _ in v]), "last_ms": _dist([b for _, b, _, _ in v]),
+                                    "fires_per_load_max": max(c for _, _, c, _ in v),
+                                    "endpoints": dict(sorted(_count(e for _, _, _, e in v if e).items()))}
+                             for name, v in sorted(per_mark.items())},
+                 "deltas_first_ms": {k: _dist(d) for k, d in deltas.items()},
+                 "absent_from_sequence": [n for n in MARK_SEQUENCE if n not in per_mark]}
     return {"loads": n, "sequences": sequences, "hops": hops, "marks": marks,
             "marks_rejected": sum(x["rejected"] for x in items)}
 
