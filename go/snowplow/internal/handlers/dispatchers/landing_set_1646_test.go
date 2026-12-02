@@ -189,7 +189,9 @@ func l1646StubMenu(t *testing.T, f func(id cache.LearnedIdentity) (map[string]an
 	laneResolveMenuFn = func(_ context.Context, _ rePrewarmDeps, id cache.LearnedIdentity, _ navWidgetEntry) (map[string]any, error) {
 		return f(id)
 	}
-	t.Cleanup(func() { laneResolveMenuFn = prev })
+	prevObj := laneMenuObjectFn
+	laneMenuObjectFn = laneResolveMenuFn
+	t.Cleanup(func() { laneResolveMenuFn = prev; laneMenuObjectFn = prevObj })
 }
 
 // l1646StdMenu: pages a, b (home), c; every ref allowed.

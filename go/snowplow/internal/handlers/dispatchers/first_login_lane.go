@@ -205,6 +205,7 @@ func startFirstLoginLane(ctx context.Context, deps rePrewarmDeps) {
 // goroutine and only admits and enqueues: it never resolves, never blocks.
 func (l *firstLoginLane) onFirstLogin(id cache.LearnedIdentity) {
 	if !l.ready() {
+		cache.NoteFirstLoginLane(cache.LaneRejectedNotReady)
 		return // booting: the boot seed reads the whole registry
 	}
 	key := id.Key()
@@ -218,6 +219,7 @@ func (l *firstLoginLane) onFirstLogin(id cache.LearnedIdentity) {
 	l.mu.Lock()
 	if _, dup := l.inLane[key]; dup {
 		l.mu.Unlock()
+		cache.NoteFirstLoginLane(cache.LaneRejectedDuplicate)
 		return
 	}
 	mem, entries, avg := l.admit()
@@ -275,6 +277,19 @@ func (l *firstLoginLane) run(job *laneJob) {
 	defer endWork()
 	ctx = cache.WithPrewarmScope(ctx, "first-login")
 
+	// #1718 — the landing keys are CLAIMED before anything is built, and every
+	// exit of this job ends every claim it still holds (first_login_lane_claims.go).
+	claims := newLaneClaims(job.enqueued)
+	defer claims.releaseAll()
+	ctx = withLaneClaims(ctx, claims)
+	if shell, _, _, _ := shellOf(l.deps.navHarv.snapshot(), l.deps.navHarv.roots()); len(shell) > 0 {
+		if err := claims.claim(ctx, l.deps, job.id, shell); err != nil {
+			laneHandedBack.Add(1)
+			laneHandBackFn(job.key)
+			return
+		}
+	}
+
 	// The class's landing set: the declared shell plus ITS home page, resolved
 	// under its own identity (landing_set.go).
 	units, home, unknown := laneLandingSetFn(ctx, l.deps, job.id)
@@ -289,12 +304,16 @@ func (l *firstLoginLane) run(job *laneJob) {
 	}
 	reqs := laneRequestsFn(job.id, units)
 	built, failed := 0, false
+	// The home page's keys are known now (the Nav is built): claim them too.
+	if err := claims.claim(ctx, l.deps, job.id, units); err != nil {
+		failed = true
+	}
 	for _, req := range reqs {
 		if ctx.Err() != nil {
 			failed = true
 			break
 		}
-		if err := laneBuildFn(ctx, l.deps, req); err != nil {
+		if err := laneBuildUnit(ctx, l.deps, req); err != nil {
 			failed = true
 			if ctx.Err() != nil {
 				break
@@ -310,6 +329,9 @@ func (l *firstLoginLane) run(job *laneJob) {
 		}
 		built++
 		laneUnits.Add(1)
+	}
+	if len(reqs) == 0 {
+		cache.NoteFirstLoginLane(cache.LaneLandingEmpty)
 	}
 	if failed || unknown || len(reqs) == 0 {
 		laneHandedBack.Add(1)
@@ -345,7 +367,9 @@ var (
 	laneUnits            atomic.Uint64
 	laneRunning          atomic.Int64
 	laneSecretToComplete = newSecondsHistogram()
-	laneMetricsOnce      sync.Once
+	// #1718 — Secret to the first landing unit built.
+	laneSecretToFirstUnit = newSecondsHistogram()
+	laneMetricsOnce       sync.Once
 )
 
 func registerFirstLoginLaneMetrics(l *firstLoginLane) {
@@ -367,6 +391,7 @@ func registerFirstLoginLaneMetrics(l *firstLoginLane) {
 			return len(l.queue)
 		})
 		pub("secret_to_complete_seconds", func() any { return laneSecretToComplete.snapshot() })
+		pub("secret_to_first_unit_seconds", func() any { return laneSecretToFirstUnit.snapshot() })
 	})
 }
 
@@ -382,4 +407,6 @@ func resetFirstLoginLaneMetricsForTest() {
 	laneUnits.Store(0)
 	laneRunning.Store(0)
 	laneSecretToComplete.reset()
+	laneSecretToFirstUnit.reset()
+	cache.ResetFirstLoginLaneStatsForTest()
 }

@@ -299,6 +299,17 @@ func TaggedStatFamilies() []StatFamily {
 			Untagged: untaggedNumericFields(reflect.TypeOf(StoreSwapStats{})),
 			typ:      reflect.TypeOf(StoreSwapStats{}),
 		},
+		// #1718 — the first-login lane's claims and the /call-side outcome.
+		// APPENDED, not inserted — see the note above.
+		{
+			Expvar:   "snowplow_first_login_lane",
+			OTelName: "snowplow_first_login_lane",
+			Desc:     "First-login lane claim and /call-side counters (#1718), labelled by stat.",
+			Values:   FirstLoginLaneStatsByStat,
+			Specs:    statSpecsOf(reflect.TypeOf(FirstLoginLaneStats{})),
+			Untagged: untaggedNumericFields(reflect.TypeOf(FirstLoginLaneStats{})),
+			typ:      reflect.TypeOf(FirstLoginLaneStats{}),
+		},
 	}
 }
 
