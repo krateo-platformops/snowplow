@@ -30,20 +30,19 @@
 //
 // RBAC objects only: webhook and other authorizers are not seen.
 //
-// The stage's `filter` is not applied: the output is already the answer.
+// The stage's `filter` is applied to the list output like any stage's filter.
+//
+// An RBAC evaluation error is a stage error (the Put declines), never a cached
+// allowed:false; see rbac.UserCanE.
 
 package api
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 
-	"github.com/krateo-platformops/plumbing/http/response"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/utils/ptr"
 
 	templates "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
@@ -51,9 +50,11 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/redact"
 )
 
-// accessUserCanFn is the seam over rbac.UserCan the mutant arm swaps for an
-// evaluation as the ServiceAccount.
-var accessUserCanFn = rbac.UserCan
+// accessUserCanFn is the seam over rbac.UserCanE the mutant arm swaps for an
+// evaluation as the ServiceAccount. UserCanE, not UserCan: UserCan folds an
+// evaluation error into false (a definite "no"), and a verdict cached from a
+// transient failure would be wrong until the key next rotates.
+var accessUserCanFn = rbac.UserCanE
 
 // renderAccessField renders one access field over the element. A field with no
 // template returns as written.
@@ -106,24 +107,37 @@ func (r *resolveRun) runAccessStage(id string, apiCall *templates.API) (stop boo
 			slog.String("name", id), redact.UpstreamErr(err))
 		return true
 	}
-	elems, planned := r.planStage(spanCtx, id, apiCall)
-	if !planned {
+	elems, planned, empty := r.planStageKind(spanCtx, id, apiCall)
+	out := make([]any, 0, len(elems))
+	switch {
+	case planned:
+	case empty:
+		// An iterator that yielded nothing asked no question: the answer is the
+		// empty list, never an unset key (the output is always a list, so a
+		// consumer's `.stage | map(.allowed)` is [] and not null). The body still
+		// holds a caller-specific shape, so the sink is bumped below as usual.
+	default:
+		// An iterator failure (recorded by planStage) or a client cancel.
 		return false
 	}
-
-	out := make([]any, 0, len(elems))
 	for _, ds := range elems {
 		q, err := renderAccessQuestion(apiCall.Access, ds)
 		if err != nil {
 			r.failAccessStage(id, apiCall, err)
 			return false
 		}
-		allowed := accessUserCanFn(r.ctx, rbac.UserCanOptions{
+		allowed, err := accessUserCanFn(r.ctx, rbac.UserCanOptions{
 			Verb:          q.verb,
 			GroupResource: schema.GroupResource{Group: q.group, Resource: q.resource},
 			Namespace:     q.namespace,
 			Name:          q.name,
 		})
+		if err != nil {
+			// An evaluation that could not be answered is not a "no": it is a
+			// stage error, so every L1 Put declines and nothing stores it.
+			r.failAccessStage(id, apiCall, fmt.Errorf("access evaluation failed: %w", err))
+			return false
+		}
 		out = append(out, map[string]any{
 			"verb":      q.verb,
 			"group":     q.group,
@@ -136,25 +150,38 @@ func (r *resolveRun) runAccessStage(id string, apiCall *templates.API) (stop boo
 	// The body now holds the caller's verdict: no identity-free cell may store
 	// it (cache.DeclineAccessPut).
 	cache.BumpAccessTouched(r.ctx)
-	r.dict[id] = out
+	if apiCall.Filter == nil {
+		r.dict[id] = out
+		return false
+	}
+	// The stage's filter runs over the stage's list output exactly as another
+	// stage's filter runs over its response (jsonHandlerCore): the same input
+	// shape ({<stage>: <list>, extras, slice}), single-value rule and error path.
+	if err := jsonHandlerCore(r.ctx, jsonHandlerOptions{
+		key:         id,
+		out:         r.dict,
+		dict:        r.dict,
+		filter:      apiCall.Filter,
+		apiCallName: apiCall.Name,
+		extras:      r.opts.Extras,
+		raNamespace: r.opts.RESTActionNamespace,
+		raName:      r.opts.RESTActionName,
+	}, out); err != nil {
+		r.failAccessStage(id, apiCall, err)
+	}
 	return false
 }
 
-// failAccessStage records a stage that could not be answered: the same triad as
-// an iterator failure (errorKey entry, stage-error sink so every Put declines,
-// Error outcome) and, unless continueOnError, the resolve's failure. dict[id]
-// stays unset. The error names the field and the jq class, never data.
+// failAccessStage records a stage that could not be answered: exactly the
+// outcome of an iterator failure (recordStageFailure: errorKey entry, stage-error
+// sink so every Put declines, Error outcome), with dict[id] unset. It does not
+// set the resolve's failure: like an iterator failure, the other stages still
+// run and the response is served with the errorKey entry. The error names the
+// field and the jq class, never data.
 func (r *resolveRun) failAccessStage(id string, apiCall *templates.API, err error) {
 	msg := fmt.Sprintf("stage %q access was not evaluated: %s", id, err.Error())
-	accumulateErrorKey(r.dict, ptr.Deref(apiCall.ErrorKey, defaultErrorKey), msg)
-	r.taintNarrow()
-	r.stageErrSink.BumpErr(id, err)
-	r.outcomes.fail(id, StageReasonError)
-	if !ptr.Deref(apiCall.ContinueOnError, false) && r.failure == nil {
-		r.failure = &StageFailure{Stage: id, Code: http.StatusInternalServerError,
-			Reason: string(response.New(http.StatusInternalServerError, nil).Reason), Message: msg}
-	}
-	r.log.Log(context.Background(), FailureLevelOf(r.ctx, slog.LevelWarn, "stage.access\x00"+id, err),
+	r.recordStageFailure(id, apiCall, msg, err)
+	r.log.Log(r.ctx, FailureLevelOf(r.ctx, slog.LevelWarn, "stage.access\x00"+id, err),
 		"stage access not evaluated",
 		slog.String("name", id),
 		slog.String("restaction_namespace", r.opts.RESTActionNamespace),

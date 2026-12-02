@@ -292,6 +292,28 @@ func TestIssue1730_Access_EvaluatesAsTheCallerNotTheServiceAccount(t *testing.T)
 
 // The executed stage marks the resolve: an identity-free Put (widgetContent)
 // declines on this sink, and it is NOT the UAF sink.
+// An iterator that yields nothing asked no question: dict[stage] is the empty
+// list, never unset (the output is always a list), through the real RBAC path.
+func TestIssue1730_Access_EmptyIteratorYieldsAnEmptyList(t *testing.T) {
+	newTestWatcher(t, a1730Seed()...)
+	t.Setenv("TEST_MODE", "true")
+
+	first := a1730Stage("first", templates.AccessSpec{Verb: "get", Group: a1730Group, Resource: a1730Res})
+	q := &templates.API{
+		Name:      "q",
+		Access:    &templates.AccessSpec{Verb: "${ . }", Group: a1730Group, Resource: a1730Res},
+		DependsOn: &templates.Dependency{Name: "first", Iterator: ptr.To(".verbs")},
+	}
+	d := a1730Resolve(t, "tenant", []*templates.API{first, q}, map[string]any{"verbs": []any{}})
+	got, present := d["q"]
+	if !present {
+		t.Fatalf("an empty iterator must leave dict[q] = [] but the key is unset")
+	}
+	if l, ok := got.([]any); !ok || len(l) != 0 {
+		t.Fatalf("dict[q] = %#v, want an empty list", got)
+	}
+}
+
 func TestIssue1730_Access_ExecutionBumpsTheAccessSinkOnly(t *testing.T) {
 	newTestWatcher(t, a1730Seed()...)
 	t.Setenv("TEST_MODE", "true")

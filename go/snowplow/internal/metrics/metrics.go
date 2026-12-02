@@ -2354,7 +2354,7 @@ func registerSecurityInstruments(m metric.Meter) error {
 	// LOG_LEVEL=warn, so this is the signal that leaves the pod. ---
 	evictUnstorable, err := m.Int64ObservableCounter(
 		"snowplow_l1_evict_unstorable_total",
-		metric.WithDescription("L1 cells evicted because a later resolve of their key was declined PERMANENTLY, so no writer could ever replace the old body (#1255), by reason {declared_write, external_touched, stage_error, sensitive_resource, uaf, other}. Each is one edit that made a cached RESTAction/widget unstorable; the next request resolves live instead of serving the pre-change body until its TTL."))
+		metric.WithDescription("L1 cells evicted because a later resolve of their key was declined PERMANENTLY, so no writer could ever replace the old body (#1255), by reason {declared_write, external_touched, stage_error, sensitive_resource, uaf, access, other}. Each is one edit that made a cached RESTAction/widget unstorable; the next request resolves live instead of serving the pre-change body until its TTL."))
 	if err != nil {
 		return err
 	}

@@ -200,8 +200,20 @@ verbs or namespaces.
 
 **Output.** `dict[<stage name>]` is always a list, one element per planned item
 (one when the stage has no iterator), in iterator order:
-`[{verb, group, resource, namespace, name, allowed}]`. The stage name is reserved
+`[{verb, group, resource, namespace, name, allowed}]`. An iterator that yields
+nothing gives `[]` (an empty list), never an unset key. The stage name is reserved
 like any stage's (request extras cannot inject it).
+
+**`filter`.** The stage's `filter` is applied to this list, exactly as another
+stage's `filter` is applied to its response (the input is `{<stage>: <list>,
+extras, slice}`, so `.<stage> | map(select(.allowed))` works); the filter's result
+replaces the list in the dict.
+
+**Errors.** A field that fails to render (a jq error, or a `verb`/`resource` that
+renders empty) or an RBAC evaluation that could not be answered fails the stage
+the way an iterator failure does: the message is added under the stage's
+`errorKey`, `dict[<stage name>]` stays unset, the other stages still run, and the
+result is not cached. An evaluation error is never stored as `allowed: false`.
 
 **`"*"` is the literal RBAC wildcard request, not "any".** `verb: "*"` (or `group`
 or `resource` `"*"`) is `true` only when a rule grants `"*"` there. A caller whose
@@ -215,8 +227,9 @@ afresh, with no time limit and no new key input. A widget's shared (identity-fre
 cell never stores a body that holds an access verdict.
 
 **Limit.** Only RBAC objects are consulted. Webhook and other authorizers are not
-seen (the same limit as `resourcesRefs[].allowed`). The stage's `filter` is not
-applied.
+seen (the same limit as `resourcesRefs[].allowed`). One difference from
+`resourcesRefs[].allowed`: there an RBAC evaluation error is logged and reads as
+`allowed: false`; an access stage reports it as a stage error instead.
 
 ## Passing per-request context
 
