@@ -69,6 +69,7 @@ import (
 	"time"
 
 	"github.com/krateo-platformops/snowplow/internal/workclass"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	clientcache "k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/workqueue"
@@ -96,6 +97,14 @@ type depWatchCounters struct {
 	// addPropagated).
 	addInitialListPastSync atomic.Uint64
 	addLivePreSyncCh       atomic.Uint64
+
+	// #1714 — UPDATEs dropped before submit because old and new carry the same
+	// non-empty resourceVersion (a relist/resync replay of an unchanged
+	// object), by delivery source. updateSameRVSwap stays 0 in practice: the
+	// swap's C1 filter already drops byte-identical deliveries, so a swap
+	// UPDATE only reaches the handler when the bytes differ and is then kept.
+	updateSameRVWatch atomic.Uint64
+	updateSameRVSwap  atomic.Uint64
 
 	// workerPanics — events whose processing panicked. Each one is a
 	// SINGLE lost action (the worker survives and processes the next
@@ -677,6 +686,11 @@ func (rw *ResourceWatcher) depEventHandler(gvr schema.GroupVersionResource) depE
 	update := func(oldObj, newObj interface{}, source string) {
 		ns, name := metaNSName(newObj)
 		rw.noteInformerEvent(gvr) // 1.12.5 #187 — freshness clock
+		// #1714 — a replay of an unchanged object is not a change.
+		if sameRVUnchanged(oldObj, newObj, source) {
+			w.countUpdateSameRV(source)
+			return
+		}
 		// #603 PR-2 SHADOW — the ONLY place the pre-image exists: compare it
 		// with the new object on every live interest of the GVR, per
 		// transition, before the queue coalesces it (read-only on both).
@@ -709,6 +723,56 @@ func (rw *ResourceWatcher) depEventHandler(gvr schema.GroupVersionResource) depE
 		UpdateFunc: func(oldObj, newObj interface{}) { update(oldObj, newObj, dmSourceWatch) },
 		DeleteFunc: func(obj interface{}) { del(obj, dmSourceWatch) },
 	}}
+}
+
+// sameRVUnchanged reports whether an UPDATE is a replay of an object that did
+// not change (#1714): old and new carry the same NON-EMPTY resourceVersion.
+// The apiserver bumps resourceVersion on every write, so equal versions mean
+// the same persisted object; a relist or resync on a live informer replays
+// every object as exactly such an UPDATE. A missing version on either side is
+// not evidence of sameness, so it still propagates; so does any UPDATE with a
+// different version, which is how a relist heals a missed event.
+//
+// The informer transform (strip, typed override, bytesObject) is a pure
+// function of the object, so two same-version objects differ after it only if
+// the transform itself changed, and that is a schema change, delivered by a
+// store swap, not by the informer. A swap delivery is therefore compared on
+// version AND bytes: store_swap's C1 (sameDelivered) already drops an
+// identical one, so a same-version swap UPDATE that reaches this handler
+// carries different bytes (a same-version schema widen) and must mark.
+func sameRVUnchanged(oldObj, newObj any, source string) bool {
+	rvOld, ok := nonEmptyRV(oldObj)
+	if !ok {
+		return false
+	}
+	rvNew, ok := nonEmptyRV(newObj)
+	if !ok || rvOld != rvNew {
+		return false
+	}
+	if source == dmSourceStoreSwap {
+		return sameBytes(oldObj, newObj)
+	}
+	return true
+}
+
+func nonEmptyRV(obj any) (string, bool) {
+	if obj == nil {
+		return "", false
+	}
+	acc, err := meta.Accessor(obj)
+	if err != nil {
+		return "", false
+	}
+	rv := acc.GetResourceVersion()
+	return rv, rv != ""
+}
+
+func (w *depWatch) countUpdateSameRV(source string) {
+	if source == dmSourceStoreSwap {
+		w.counters.updateSameRVSwap.Add(1)
+		return
+	}
+	w.counters.updateSameRVWatch.Add(1)
 }
 
 // probeObjectState is the tri-state probe the dep-event worker derives its
@@ -840,6 +904,12 @@ type DepWatchStats struct {
 	DeleteWorkerPanics uint64
 	DeleteQueueDepth   int
 
+	// UpdateSameRVWatch / UpdateSameRVSwap (#1714) count UPDATEs dropped before
+	// submit because old and new carry the same non-empty resourceVersion, by
+	// source: a relist or resync replay of an unchanged object.
+	UpdateSameRVWatch uint64
+	UpdateSameRVSwap  uint64
+
 	ProbeExists          uint64
 	ProbeAbsent          uint64
 	ProbeUnknown         uint64
@@ -866,6 +936,8 @@ func DepWatchStatsSnapshot() DepWatchStats {
 		AddLivePreSyncCh:       w.counters.addLivePreSyncCh.Load(),
 		DeleteWorkerPanics:     w.counters.workerPanics.Load(),
 		DeleteQueueDepth:       depth,
+		UpdateSameRVWatch:      w.counters.updateSameRVWatch.Load(),
+		UpdateSameRVSwap:       w.counters.updateSameRVSwap.Load(),
 		ProbeExists:            w.counters.probeExists.Load(),
 		ProbeAbsent:            w.counters.probeAbsent.Load(),
 		ProbeUnknown:           w.counters.probeUnknown.Load(),
