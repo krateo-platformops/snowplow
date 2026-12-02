@@ -43,10 +43,19 @@ The owner's ruling of 2026-11-16 (#1422: "warm up until settled, then measure") 
     decided on a readable listing only (an unreadable one is never "settled"). A deadline DERIVED from
     the operations GKE has run on bench clusters (`cadence()`, gke_operations_evidence.json) bounds it;
     not settled by then, the arm is INVALID by environment, named, and is not measured.
-  - `validity()` (evaluate): any operation of the cluster that overlaps the measure (the reboot to the
-    drivers' last record, and each measured phase in it) makes the arm INVALID by environment, named;
-    an overlap that cannot be decided (no record, an unreadable one, a measure whose own bounds are not
-    recorded) makes it INVALID too (undecided), never valid. An INVALID arm voids its pair (custlat).
+  - `overlap_check()` (evaluate): validity is PER GATE PHASE (#1710). The gate judges three phases (storm, churn,
+    steady: custlat.JUDGED); an operation of the cluster overlaps a gate phase when it ran during the phase or
+    its SETTLE TAIL reached into it: its window is [operation start, operation end + the control-plane settle
+    margin], the margin being the window `settle` waits out before it measures (`settle_margin()`: two of GKE's
+    check periods, derived from gke_operations_evidence.json, never a constant of its own). THE RULE. An
+    operation overlapping some gate phases does not make the arm INVALID: those phases are INVALID cells (the
+    pair, bench.custlat, judges the rest, whichever arm the operation was in), the others are judged as ever. The
+    arm IS INVALID by environment when the effect cannot be bounded or nothing is left to judge: (a) the
+    operations could not be read; (b) a gate phase's bounds are not recorded; (c) an operation had not ended at the read and started before the last gate phase ended (its end,
+    and so its tail, is unknown); (d) every gate phase is overlapped. The whole measure and the boot are marked
+    in the report as before, but overlapping them alone invalidates nothing. A run with NO gate phase (no
+    customers, no storm, no churn step: it has no cell to protect, and no pair) is judged as before #1710: any
+    operation overlapping any measured phase, or one that cannot be decided, makes it INVALID.
 
 What GKE's checks look like (RUN, every cluster-operations.json of runs 26j/27c, and run 26i's listing):
 GKE starts a RESIZE_CLUSTER by itself; it re-checks a cadence after the previous one started (300 s
@@ -91,6 +100,7 @@ KIND = "cluster_operations"
 SECTION = "cluster_operations_report_only"
 # the three outcomes of a phase; a report line carries exactly one of the three wordings below
 NONE, OVERLAPPED, UNKNOWN = "NONE", "OVERLAPPED", "UNKNOWN"
+READ = "READ"
 SAID_NONE = "no operation overlapped"
 SAID_OVERLAPPED = "overlapped by: "
 SAID_UNKNOWN = "operations could not be read: "
@@ -287,6 +297,145 @@ def op_text(op: dict) -> str:
     return f"{op.get('type')}{where} {stamp(op.get('start_t'))}..{end} ({op.get('status')}, {op.get('id')})"
 
 
+# ─── the gate phases and the settle tail (#1710) ────────────────────────────
+
+#: the phases the pair gate judges (bench.custlat.JUDGED; a test pins them equal): an operation overlapping one
+#: makes that phase an INVALID cell, never the whole run
+GATE_PHASES = ("storm", "churn", "steady")
+
+
+def settle_margin(evidence_path: str | None = None) -> tuple[float | None, str]:
+    """(the settle margin in seconds, where it comes from) or (None, why it cannot be derived): the window
+    `settle` waits out before the measure (cadence()["window_s"], two of GKE's check periods, derived from the
+    operations GKE ran on bench clusters). An operation's after-effects are taken to last that long after its
+    end: the same notion that decides the control plane SETTLED (settle_decision's `window`)."""
+    try:
+        doc, sha = load_evidence(evidence_path)
+        cad = cadence(doc)
+    except (OSError, ValueError) as e:
+        return None, f"the settle margin cannot be derived from the operations evidence: {e}"
+    return cad["window_s"], (f"settle window_s = 2 x the {cad['period_s']:g} s check period (cadence() of "
+                             f"gke_operations_evidence.json, sha256 {sha[:12]})")
+
+
+def overlaps_with_tail(op: dict, t0: float, t1: float, margin: float) -> bool:
+    """`op` ran during [t0, t1], or its settle tail (its end + `margin`) reaches into it: the operation window
+    is [start, end + margin]; one with no end overlaps everything after its start."""
+    end = op.get("end_t")
+    return op["start_t"] < t1 and (end is None or end + margin > t0)
+
+
+def gate_intervals(report: dict, phases) -> tuple[dict[str, list[tuple[float, float]]], list[str]]:
+    """({gate phase: its intervals}, why some bound is not recorded) of a run. A run with customers (k6): each
+    gate phase's time inside k6's span, as custlat splits it (storm, burst, churn steps pooled as churn, steady
+    the rest). A run without: its measured storm and churn steps (`phases`: name, start, end) pooled the same
+    way. A phase with no time is absent; a measured gate phase with no recorded start or end is named."""
+    cl = report.get("customer_latency") or {}
+    wins, span = cl.get("windows"), cl.get("k6_span")
+    if wins is not None and span:
+        from bench import custlat
+        pooled = custlat.pooled([(n, float(a), float(b)) for n, a, b in wins])
+        got = {p: custlat._region(p, pooled, float(span[0]), float(span[1])) for p in GATE_PHASES}
+        return {p: ivs for p, ivs in got.items() if ivs}, []
+    out: dict[str, list[tuple[float, float]]] = {}
+    missing: list[str] = []
+    for name, t0, t1 in phases:
+        gate = "churn" if name.startswith("churn:") else name
+        if gate not in GATE_PHASES:
+            continue
+        if t0 is None or t1 is None:
+            missing.append(name)
+        else:
+            out.setdefault(gate, []).append((float(t0), float(t1)))
+    return out, [f"phase {n}: the phase's own start or end is not recorded" for n in missing]
+
+
+def gate_overlap(ops: list[dict], intervals: dict[str, list[tuple[float, float]]], margin: float) -> dict:
+    """The gate section: per gate phase, the operations overlapping it with their settle tail
+    ([start, end + margin]), `tail_only` naming those the tail alone brought in; `unbounded`: operations with
+    no end at the read that started before the last gate phase ended."""
+    rows = []
+    for p in GATE_PHASES:
+        ivs = intervals.get(p)
+        if not ivs:
+            continue
+        by = [o for o in ops if any(overlaps_with_tail(o, a, b, margin) for a, b in ivs)]
+        tail = [o["id"] for o in by if not any(overlaps(o, a, b) for a, b in ivs)]
+        rows.append({"phase": p, "intervals": [[a, b] for a, b in ivs], "by": by, "tail_only": tail,
+                     "overlap": OVERLAPPED if by else NONE})
+    last = max((b for ivs in intervals.values() for _, b in ivs), default=None)
+    unbounded = [o["id"] for o in ops if o.get("end_t") is None and last is not None and o["start_t"] < last]
+    return {"state": READ, "why": None, "settle_margin_s": margin, "phases": rows, "unbounded": unbounded}
+
+
+def gate_section(sec: dict, report: dict, phases) -> dict:
+    """report["cluster_operations_report_only"]["gate"]: from the section just built (its operations) and the
+    run's report (its gate phases). UNKNOWN, saying why, when the operations could not be read, the margin cannot
+    be derived or a gate phase's bounds are not recorded."""
+    def unknown(why):
+        return {"state": UNKNOWN, "why": why, "phases": [], "unbounded": []}
+    if sec.get("state") != READ:
+        return unknown(f"the cluster's operations could not be read ({sec.get('why')})")
+    margin, src = settle_margin()
+    if margin is None:
+        return unknown(src)
+    ivs, missing = gate_intervals(report, phases)
+    if missing:
+        return unknown("; ".join(missing))
+    g = gate_overlap(sec["operations"], ivs, margin)
+    g["settle_margin_from"] = src
+    if not g["phases"]:
+        g["whole_measure"] = [{k: p.get(k) for k in ("phase", "overlap", "why", "by")} for p in sec.get("phases") or []]
+    return g
+
+
+def gate_of_verdict(v: dict | None) -> dict | None:
+    """The gate section of an arm's verdict.json, recomputed from what it recorded (its operations, its customers'
+    windows and span), so a verdict written before #1710 is judged by the same rule. None: the arm has no
+    environment.cluster_operations check (it was evaluated with no operations record): nothing to judge."""
+    if not isinstance(v, dict) or not any(c.get("check") == OVERLAP_CHECK for c in v.get("validity") or []):
+        return None
+    report = v.get("report") or {}
+    sec = report.get(SECTION)
+    if not isinstance(sec, dict):
+        return {"state": UNKNOWN, "why": f"the verdict has no {SECTION}", "phases": [], "unbounded": []}
+    phases = [(p.get("phase"), p.get("t0"), p.get("t1")) for p in sec.get("phases") or [] if p.get("phase")]
+    return gate_section(sec, report, phases)
+
+
+def gate_invalid(gate: dict | None) -> str | None:
+    """Why an arm is INVALID by environment under the per-phase rule (module doc, THE RULE), or None."""
+    if gate is None:
+        return None
+    if gate.get("state") != READ:
+        return UNDECIDED + str(gate.get("why"))
+    rows = gate.get("phases") or []
+    if not rows:
+        # no gate phase: the whole measure, as before #1710 (gate_section's `whole_measure`)
+        wm = gate.get("whole_measure") or []
+        hit = [p for p in wm if p.get("overlap") == OVERLAPPED]
+        if not wm:
+            return UNDECIDED + "the run records no measured phase to judge"
+        if hit:
+            ops = {o["id"]: o for p in hit for o in p.get("by") or []}
+            return BY_ENV + (f"GKE's {'; '.join(op_text(o) for o in ops.values())} overlapped the measured "
+                             f"phase(s) {', '.join(p['phase'] for p in hit)}")
+        unknown = [p for p in wm if p.get("overlap") != NONE]
+        if unknown:
+            return UNDECIDED + "; ".join(f"phase {p['phase']}: {p.get('why')}" for p in unknown)
+        return None
+    if gate.get("unbounded"):
+        return BY_ENV + (f"operation(s) {', '.join(gate['unbounded'])} had not ended at the read: their effect "
+                         f"(end and settle tail) cannot be bounded")
+    hit = [r for r in rows if r["overlap"] == OVERLAPPED]
+    if len(hit) == len(rows):
+        ops = {o["id"]: o for r in hit for o in r["by"]}
+        return BY_ENV + (f"GKE's {'; '.join(op_text(o) for o in ops.values())} (with its settle tail of "
+                         f"{gate['settle_margin_s']:g} s) overlapped every gate phase "
+                         f"({', '.join(r['phase'] for r in rows)})")
+    return None
+
+
 def load(path: str | None) -> tuple[dict | None, str]:
     """(the record, "") or (None, why there is none to read)."""
     if not path:
@@ -303,12 +452,15 @@ def load(path: str | None) -> tuple[dict | None, str]:
     return rec, ""
 
 
-def report(path: str | None, phases: list[tuple[str, float | None, float | None]], blocks=None) -> dict:
+def report(path: str | None, phases: list[tuple[str, float | None, float | None]], blocks=None,
+           run_report: dict | None = None) -> dict:
     """report["cluster_operations_report_only"] of one run: the record's operations and, per measured
     phase (name, start, end: unix seconds), its outcome. UNKNOWN for every phase when the operations
     could not be read (no record, an UNREADABLE one, an operation with no start time), and for one
     phase when its own start or end is not recorded. `blocks`: (k6 span, gate windows, block seconds,
-    custlat's split of an interval by phase), for the per-block marks (block_marks)."""
+    custlat's split of an interval by phase), for the per-block marks (block_marks). `run_report`: the run's
+    report (its customers' windows and span), from which the gate phases and their per-phase overlap (`gate`, #1710)
+    are read; without it `gate` is UNKNOWN."""
     rec, why = load(path)
     if rec is not None and not rec.get("readable"):
         why = str(rec.get("unreadable") or "the record says neither readable nor why not")
@@ -348,6 +500,14 @@ def report(path: str | None, phases: list[tuple[str, float | None, float | None]
             said = SAID_OVERLAPPED + "; ".join(op_text(o) for o in row["by"]) if row["by"] else SAID_NONE
         out["phases"].append(row)
         out["lines"].append(f"INFO cluster operations, phase {name} [{stamp(t0)}..{stamp(t1)}]: {said}")
+    out["gate"] = gate_section(out, run_report, phases) if run_report is not None else {
+        "state": UNKNOWN, "why": "no run report was given to read the gate phases from", "phases": [], "unbounded": []}
+    if out["gate"]["state"] == READ:
+        for r in out["gate"]["phases"]:
+            out["lines"].append(f"INFO cluster operations, gate phase {r['phase']}: " + (
+                SAID_OVERLAPPED + "; ".join(op_text(o) for o in r["by"])
+                + (f" (settle tail only: {', '.join(r['tail_only'])})" if r["tail_only"] else "")
+                if r["by"] else SAID_NONE) + f" [operation window = start .. end + {out['gate']['settle_margin_s']:g} s]")
     if blocks is not None:
         span, wins, block_s, split = blocks
         out["blocks"] = block_marks(ops if not why else None, why or None, span, wins, block_s, split)
@@ -790,28 +950,25 @@ def settle_check(path: str | None) -> dict:
 
 
 def overlap_check(section: dict) -> dict:
-    """evaluate's environment.cluster_operations, from report()'s section: FAIL (INVALID by environment) when
-    any operation of the cluster overlapped the measure or one of its phases, or when that cannot be
-    decided; PASS when every phase reads NONE."""
-    phases = section.get("phases") or []
-    hit = [p for p in phases if p.get("overlap") == OVERLAPPED]
-    unknown = [p for p in phases if p.get("overlap") not in (OVERLAPPED, NONE)]
-    base = {"check": OVERLAP_CHECK, "bar": "no operation of the cluster overlaps the measure"}
-    if section.get("state") != "READ":
+    """evaluate's environment.cluster_operations, per gate phase (#1710, module doc THE RULE): FAIL (INVALID by
+    environment) when the operations could not be read, no gate phase can be decided, an operation's effect cannot
+    be bounded, or every gate phase is overlapped (an operation's window is [start, end + the settle margin]);
+    PASS otherwise, its `value` naming the overlapped gate phases, which the pair makes INVALID cells."""
+    g = section.get("gate") or {"state": UNKNOWN, "why": "the section holds no gate phases"}
+    base = {"check": OVERLAP_CHECK, "bar": "the cluster's operations (with their settle tail) overlap fewer than "
+                                           "all of the gate phases, and none has an unbounded effect"}
+    if section.get("state") != READ:
         return dict(base, value=None, result="FAIL",
                     why=UNDECIDED + f"the cluster's operations could not be read ({section.get('why')}): whether one "
                                     f"overlapped the measure is unknown")
-    if not phases:
-        return dict(base, value=None, result="FAIL", why=UNDECIDED + "the run records no measured phase to judge")
-    if hit:
-        ops = {o["id"]: o for p in hit for o in p.get("by") or []}
-        return dict(base, value=[p["phase"] for p in hit], result="FAIL",
-                    why=BY_ENV + f"GKE's {'; '.join(op_text(o) for o in ops.values())} overlapped the measured "
-                                 f"phase(s) {', '.join(p['phase'] for p in hit)}")
-    if unknown:
-        return dict(base, value=None, result="FAIL",
-                    why=UNDECIDED + "; ".join(f"phase {p['phase']}: {p.get('why')}" for p in unknown))
-    return dict(base, value=[], result="PASS")
+    why = gate_invalid(g)
+    if why:
+        return dict(base, value=[r["phase"] for r in g.get("phases") or [] if r["overlap"] == OVERLAPPED] or None,
+                    result="FAIL", why=why)
+    hit = [r["phase"] for r in g["phases"] if r["overlap"] == OVERLAPPED]
+    return dict(base, value=hit, judged=[r["phase"] for r in g["phases"] if r["overlap"] != OVERLAPPED],
+                result="PASS", **({"note": f"gate phase(s) {', '.join(hit)} overlapped: INVALID cells in the pair, "
+                                           f"the other gate phases are judged"} if hit else {}))
 
 
 # ─── CLI (run606's collect) ─────────────────────────────────────────────────

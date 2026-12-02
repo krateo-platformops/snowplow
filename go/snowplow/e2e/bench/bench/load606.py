@@ -6761,7 +6761,8 @@ def cluster_operations_report(path: str | None, recs: list[dict], report: dict, 
     from bench import clusterops
     try:
         phases = measured_phases(recs, report)
-        sec = clusterops.report(path, [measure_span(recs, report, browser, phases), *phases], measured_blocks(report))
+        sec = clusterops.report(path, [measure_span(recs, report, browser, phases), *phases], measured_blocks(report),
+                                run_report=report)
     except Exception as e:  # noqa: BLE001 — a report-only section never changes, nor stops, the verdict
         why = f"the report failed: {type(e).__name__}: {e}"
         sec = {"state": "UNREADABLE", "why": why, "operations": None, "phases": [],
