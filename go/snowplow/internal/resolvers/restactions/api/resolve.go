@@ -2598,6 +2598,14 @@ func resolveStages(ctx context.Context, opts ResolveOptions) (map[string]any, *S
 			continue
 		}
 		r.outcomes.ran(id)
+		// #1730 — an access stage asks the caller's RBAC question and dials
+		// nothing: it never enters runStage (no endpoint, no workers).
+		if a := apiMap[id]; a != nil && a.Access != nil {
+			if r.runAccessStage(id, a) {
+				return r.dict, r.failure
+			}
+			continue
+		}
 		if r.runStageTraced(id, apiMap) {
 			// A truncating exit: this stage failed (its own item errors, if
 			// any, already carry a more specific reason).

@@ -409,6 +409,35 @@ func (st *deriveState) restActionStep(step *templatesv1.API) {
 	if step == nil {
 		return
 	}
+	// Row: access stage (#1730). The runtime check is rbac.UserCan(verb,
+	// group/resource, namespace, name) on the caller, the same class shape as a
+	// widget resourcesRef: literal fields → exact; a templated namespace or
+	// name → namespace-set; a templated verb, group or resource → wildcard on
+	// the templated part. The stage dials nothing, so it is the only class the
+	// step contributes.
+	if a := step.Access; a != nil {
+		verb, grp, res := strings.ToLower(a.Verb), a.Group, a.Resource
+		vT, gT, rT := isTemplated(a.Verb), isTemplated(a.Group), isTemplated(a.Resource)
+		switch {
+		case vT || gT || rT:
+			if vT {
+				verb = AccessWildcard
+			}
+			if gT {
+				grp = AccessWildcard
+			}
+			if rT {
+				res = AccessWildcard
+			}
+			st.b.wildcard(verb, grp, res)
+		case isTemplated(a.Namespace) || isTemplated(a.Name):
+			st.b.nsSet(verb, grp, res)
+		default:
+			st.b.exact(verb, grp, res, a.Namespace, a.Name)
+		}
+		return
+	}
+
 	httpVerb := "GET"
 	if step.Verb != nil && *step.Verb != "" {
 		httpVerb = strings.ToUpper(*step.Verb)

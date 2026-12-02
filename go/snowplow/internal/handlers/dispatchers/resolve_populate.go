@@ -419,6 +419,10 @@ func resolveAndPopulateL1(ctx context.Context, inputs cache.ResolvedKeyInputs, s
 	// re-resolve runs a refilter — including a widgets-class cell, whose stored
 	// Inputs never carry HasUAF because the declaration lives on the apiRef'd RA.
 	rctx, uafTouchedSink := cache.WithUAFTouchedSink(rctx)
+	// #1730 — the access observed-sink, a sibling of the UAF one but with no TTL
+	// effect: a re-resolve that holds the caller's access verdict must not be
+	// re-Put into an identity-free class.
+	rctx, _ = cache.WithAccessTouchedSink(rctx)
 	// #904, #1319 — the re-resolve's stage outcomes, kept on the entry (every
 	// class) so an L1 hit answers with the header its cold resolve would have:
 	// a RESTAction cell's, a widget cell's (its apiRef RESTAction's stages) and
@@ -636,6 +640,24 @@ func resolveAndPopulateL1(ctx context.Context, inputs cache.ResolvedKeyInputs, s
 			slog.String("uaf_reason", reason),
 			slog.Int64("uaf_touches", uafTouchedSink.Count()),
 			slog.String("effect", "not stored, no older entry to evict; a UAF body is per-requester-narrowed and the key does not separate co-bound users (1.12.3 A-1)"),
+		)
+		return nil
+	}
+
+	// #1730 — the identity-free leg of the access gate: one cell serves every
+	// requester, so a body holding a caller's access verdict is never re-Put
+	// (permanent: the RESTAction keeps declaring the stage) and an older entry is
+	// evicted, as for UAF. Identity-bound classes never reach it: their key
+	// rotates with the caller's bindings.
+	if cache.IsIdentityFreeClass(inputs.CacheEntryClass) && cache.DeclineAccessPut(rctx) {
+		cache.NoteRefreshDecline(key, "access", true)
+		if evictUnstorable(rctx, inClassEvicter(rctx, c, &inputs), key, cache.UnstorableAccess) {
+			return nil
+		}
+		log.Debug("resolveAndPopulateL1: re-resolve holds a caller-specific access verdict; declining to re-Put",
+			slog.String("subsystem", "cache"),
+			slog.String("key_hash", key),
+			slog.String("handler", inputs.CacheEntryClass),
 		)
 		return nil
 	}
