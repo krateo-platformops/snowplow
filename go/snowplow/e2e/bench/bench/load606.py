@@ -6967,9 +6967,10 @@ def _cmd_evaluate(a) -> int:
         a.cluster_operations, recs, result["report"], (k6 or {}).get("browser"))
     for ln in ops.get("lines") or []:
         print(ln, file=sys.stderr, flush=True)
-    # #1422, the owner's ruling (2026-11-16): an operation of the cluster overlapping the measure, or an overlap
-    # that cannot be decided, makes the run INVALID by environment; so does a control plane not settled before
-    # the measured reboot. INVALID wins over FAIL (#1495)
+    # #1422, the owner's ruling (2026-11-16): an overlap that cannot be decided makes the run INVALID by
+    # environment; so does a control plane not settled before the measured reboot. #1710: an operation of the
+    # cluster invalidates the run only when it overlaps EVERY gate phase or its effect cannot be bounded (the
+    # phases it overlaps are INVALID cells of the pair: bench/clusterops.py THE RULE). INVALID wins over FAIL (#1495)
     from bench import clusterops
     env_checks = ([clusterops.overlap_check(ops)] if a.cluster_operations is not None else []) + (
         [clusterops.settle_check(a.settle)] if a.settle is not None else [])

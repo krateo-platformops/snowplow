@@ -232,7 +232,6 @@ def test_the_arms_check_passes_with_overlapped_phases_and_fails_when_every_phase
 RUN34 = FIX / "run34_cluster_operations.json"
 
 
-@pytest.mark.skipif(not RUN34.exists(), reason="the fixture is added with the fetched run 34 evidence")
 def test_run34_attempt7_real_records():
     fx = json.loads(RUN34.read_text())
     out = {}
@@ -241,7 +240,16 @@ def test_run34_attempt7_real_records():
              "report": {clusterops.SECTION: fx[x]["cluster_operations_report_only"],
                         "customer_latency": fx[x]["customer_latency"]}}
         out[x] = {r["phase"]: r["overlap"] for r in clusterops.gate_of_verdict(v)["phases"]}
-    assert out == fx["expected_gate"]
+    assert out == {"B": {"storm": "NONE", "churn": "NONE", "steady": "OVERLAPPED"},
+                   "C": {"storm": "NONE", "churn": "OVERLAPPED", "steady": "OVERLAPPED"}}
+    # the pair of the two: storm is the one cell left to judge (C's resize 01:42-01:53Z in churn and the start of
+    # steady, B's 02:16-02:26Z inside steady; no storm overlap in either arm)
+    arms = [{"validity": [{"check": clusterops.OVERLAP_CHECK}],
+             "report": {clusterops.SECTION: fx[x]["cluster_operations_report_only"],
+                        "customer_latency": fx[x]["customer_latency"]}} for x in ("B", "C")]
+    gates = custlat._gates(*arms)
+    assert sorted(custlat._invalid_phases(gates)) == ["churn", "steady"]
+    assert all(clusterops.gate_invalid(g) is None for g in gates.values())      # neither arm is INVALID as a whole
 
 
 # ─── the offline re-judge CLI ───────────────────────────────────────────────

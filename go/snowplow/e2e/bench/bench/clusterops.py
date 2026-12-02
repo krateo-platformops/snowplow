@@ -336,6 +336,8 @@ def gate_intervals(report: dict, phases) -> tuple[dict[str, list[tuple[float, fl
         from bench import custlat
         pooled = custlat.pooled([(n, float(a), float(b)) for n, a, b in wins])
         got = {p: custlat._region(p, pooled, float(span[0]), float(span[1])) for p in GATE_PHASES}
+        # an interval with no time (two windows touching) is no part of a phase
+        got = {p: [(a, b) for a, b in ivs if b > a] for p, ivs in got.items()}
         return {p: ivs for p, ivs in got.items() if ivs}, []
     out: dict[str, list[tuple[float, float]]] = {}
     missing: list[str] = []
