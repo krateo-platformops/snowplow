@@ -131,6 +131,8 @@ DEBUG_READERS = {
         "memwatch": "(helper: reached through _cmd_memwatch)",
         "mem_sample": "(helper: reached through memwatch)",
         "cpu_profiler": "(helper: reached through memwatch)",
+        "_cmd_preflight": "test_the_preflight_reads_the_expvar_families_as_the_debug_reader",
+        "expvar_families_read": "(helper: reached through _cmd_preflight)",
     },
     "bench/full_widen.py": {
         "main": "test_the_full_widen_cli_wires_debug_to_the_debug_reader_and_the_probe_to_its_user",
@@ -159,6 +161,21 @@ def test_every_function_that_reads_debug_is_one_whose_identity_is_proven():
         fns = [re.match(r"(?:export )?(?:default )?(?:async )?function\s*(\w*)", c).group(1) or "<default>"
                for c in chunks if re.match(r"(?:export )?(?:default )?(?:async )?function\b", c) and "/debug/" in c]
         assert fns == (["learnedCounts"] if f.name == "browser.js" else []), (f.name, fns)
+
+
+def test_the_preflight_reads_the_expvar_families_as_the_debug_reader(monkeypatch, capsys):
+    """#1717: the preflight's /debug/vars read for the declared families is signed in as --debug-user (the debug reader), not as
+    the preflight user, whose token walks the portal and holds no /debug grant."""
+    logins = []
+    monkeypatch.setattr(load606, "login", lambda authn, user, pw, timeout=30: logins.append(user) or f"tok-{user}")
+    monkeypatch.setattr(load606, "preflight", lambda *a, **k: {"ok": True, "refused": []})
+    seen = {}
+    monkeypatch.setattr(load606, "expvar_families_read", lambda c, t, exp, deadline: seen.update(token=t) or {
+        "kind": "expvar_families", "status": "read", "expected": exp, "missing": [], "unknown": [], "families": {}, "why": None})
+    assert load606.main(["preflight", "--snowplow-url", "http://s", "--authn-url", "http://a", "--user", "scaleuser-0001",
+                         "--password", "p", "--init", "/x", "--debug-user", rbac_model.DEBUG_READER]) == 0
+    assert logins == ["scaleuser-0001", rbac_model.DEBUG_READER] and seen["token"] == f"tok-{rbac_model.DEBUG_READER}"
+    capsys.readouterr()
 
 
 def test_the_role_grants_exactly_the_debug_paths_the_run_requests():
