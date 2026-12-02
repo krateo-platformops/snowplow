@@ -1103,7 +1103,8 @@ write_installer_values() {
   # before any paid step); run 26: FRONTEND_TAG appends the frontend's image override
   [[ -z "$SNOWPLOW_IMAGE_REPOSITORY" ]] || log "CANDIDATE ARM (#1656): ${cand_msg}; image ${SNOWPLOW_IMAGE_REGISTRY}/${SNOWPLOW_IMAGE_REPOSITORY}:${SNOWPLOW_TAG}, digest ${EXPECTED_IMAGE_DIGEST}"
   python3 -m bench.installer_values --snowplow-tag "$SNOWPLOW_TAG" --frontend-tag "$FRONTEND_TAG" \
-      --snowplow-registry "$SNOWPLOW_IMAGE_REGISTRY" --snowplow-repository "$SNOWPLOW_IMAGE_REPOSITORY" --snowplow-env "$SNOWPLOW_ENV" --out "$OUT/installer-values.yaml"
+      --snowplow-registry "$SNOWPLOW_IMAGE_REGISTRY" --snowplow-repository "$SNOWPLOW_IMAGE_REPOSITORY" --snowplow-env "$SNOWPLOW_ENV" \
+      --installer-pulled "$OUT/installer-pulled" --out "$OUT/installer-values.yaml" | while IFS= read -r ln; do log "$ln"; done
 }
 # snowplow_env_render: the declared snowplow env, as the pulled installer chart renders it with this
 # run's values (helm template, offline): every declared key must be in the Installer CR the chart
@@ -1302,6 +1303,7 @@ s_registry() {
   esac
   # #1694: after the token resolved the charts (its own refusals keep their messages), every rendered spec against its chart's required list
   spec_required_check || return 1
+  chart_render_check || return 1
 }
 # installer#614: cert-manager BEFORE the installer, exactly as krateo-057 has it
 # (bench/cert_manager.py says what and why). Installer 0.3.506 ships it only
@@ -1357,7 +1359,7 @@ installer_render_check() {
 spec_required_check() {
   local rc=0 ln why
   python3 -m bench.spec_required check --render "$OUT/installer-render.json" --installer-pulled "$OUT/installer-pulled" \
-      --env-file "$GHCR_PULL_ENV_FILE" --out "$OUT/spec-required.json" >"$OUT/.spec-required.out" 2>"$KERR" || rc=$?
+      --env-file "$GHCR_PULL_ENV_FILE" --cache-dir "$OUT/chart-cache" --out "$OUT/spec-required.json" >"$OUT/.spec-required.out" 2>"$KERR" || rc=$?
   while IFS= read -r ln; do
     if [[ -n "$ln" ]]; then log "$ln"; fi
   done < "$OUT/.spec-required.out"
@@ -1366,6 +1368,24 @@ spec_required_check() {
   why="$(sed -n 's/^refusing: //p' "$KERR" | head -1)"
   : > "$KERR"
   record_failure "registry FAILED: spec required fields: ${why:-bench.spec_required exited ${rc} ($OUT/spec-required.json)}"
+  return 1
+}
+# chart_render_check (#1702): every component the installer will create, its pinned chart rendered by `helm template` with the values the cluster
+# would give it (the composition spec defaulted by the chart's own schema, the CDC's global values injected), so a chart `fail` chart-inspector
+# would answer "400 TemplateRefused" to (run 34 attempt 6: builder-gate gate.yaml:27) refuses here (bench/chart_render.py). The archives are the
+# required-fields check's cache. $OUT/chart-render.json.
+chart_render_check() {
+  local rc=0 ln why
+  python3 -m bench.chart_render check --render "$OUT/installer-render.json" --installer-pulled "$OUT/installer-pulled" \
+      --env-file "$GHCR_PULL_ENV_FILE" --cache-dir "$OUT/chart-cache" --out "$OUT/chart-render.json" >"$OUT/.chart-render.out" 2>"$KERR" || rc=$?
+  while IFS= read -r ln; do
+    if [[ -n "$ln" ]]; then log "$ln"; fi
+  done < "$OUT/.chart-render.out"
+  rm -f "$OUT/.chart-render.out"
+  (( rc == 0 )) && return 0
+  why="$(sed -n 's/^refusing: //p' "$KERR" | head -1)"
+  : > "$KERR"
+  record_failure "registry FAILED: chart render: ${why:-bench.chart_render exited ${rc} ($OUT/chart-render.json)}"
   return 1
 }
 # s_cert_manager: the verified archive installed (never a second pull), then

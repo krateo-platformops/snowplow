@@ -175,6 +175,7 @@ NOT_GCLOUD = {
     **{q: "git / gh" for q in ("candidate._git", "candidate.gh_api", "testvm._git", "testvm.make_bundle")},
     "browser.record_video_to_gif": "ffmpeg",
     "durable.rejudge": "bash run606_stats.sh (the statistics stage; no gcloud in it)",
+    "chart_render.helm_template": "helm template of a component chart (#1702)",
     "incluster.run_data606": "python -m bench data606, the in-cluster driver (bench's own entry point)",
     "incluster.launch": "a process whose argv its caller built (kubectl / python); not gcloud",
     "sampler.run": "a sampler's argv from its caller (kubectl); not gcloud",

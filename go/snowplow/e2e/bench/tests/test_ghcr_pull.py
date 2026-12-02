@@ -1558,6 +1558,7 @@ def _s_registry(tmp_path, rc: int, lines: list[str]) -> str:
               "write_installer_values() { :; }\n"
               "installer_render_check() { :; }\n"        # #1590: before the preflight, tests/test_installer_render.py's
               "spec_required_check() { :; }\n"          # #1694: after it, tests/test_1694_spec_required.py's
+              "chart_render_check() { :; }\n"           # #1702: and after that, tests/test_1702_defaults_and_render.py's
               f"python3() {{ {stub}return {rc}; }}\n"
               f"{fn}s_registry; echo \"rc=$?\" >> {log}\n")
     subprocess.run(["bash", "-c", script], check=True)

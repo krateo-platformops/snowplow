@@ -77,6 +77,27 @@ def schema_of(archive: bytes) -> dict | None:
             raise Refused(f"{best.name} is not JSON") from None
 
 
+def cached(fetch, cache_dir: str):
+    """`fetch` with a directory cache of the archives (one file per host/repository:version): the required-fields check and the render check
+    (bench/chart_render.py, #1702) read the same pinned charts once. A cache file is an archive fetch_chart already digest-verified."""
+    def get(host: str, repository: str, version: str) -> bytes:
+        name = f"{host}_{repository}_{version}".replace("/", "_") + ".tgz"
+        path = os.path.join(cache_dir, name)
+        try:
+            with open(path, "rb") as fh:
+                return fh.read()
+        except OSError:
+            pass
+        data = fetch(host, repository, version)
+        os.makedirs(cache_dir, exist_ok=True)
+        tmp = f"{path}.{os.getpid()}.part"
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, path)
+        return data
+    return get
+
+
 def chart_ref(pin: dict, oci_repo: str) -> tuple[str, str, str]:
     """(registry host, repository path, version) of a pin's chart: its own repo, else the installer's ociRepo."""
     repo = (pin.get("repo") or oci_repo or "").rstrip("/")
@@ -148,6 +169,7 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--render", required=True, help="bench.installer_render's record (installer-render.json)")
     c.add_argument("--installer-pulled", required=True)
     c.add_argument("--env-file", required=True, help="the ghcr pull token file (by path)")
+    c.add_argument("--cache-dir", default="", help="a directory the pinned chart archives are cached in (shared with bench.chart_render)")
     c.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     try:
@@ -167,7 +189,7 @@ def main(argv: list[str] | None = None) -> int:
             if host != ghcr_pull.REGISTRY_HOST:
                 raise Refused(f"oci://{host}/{repository}: not on {ghcr_pull.REGISTRY_HOST}, which the pull token authenticates")
             return ghcr_pull.fetch_chart(host, repository, version, user, token)[0]
-        rec = check(render["components"], pins, oci, fetch)
+        rec = check(render["components"], pins, oci, cached(fetch, a.cache_dir) if a.cache_dir else fetch)
     except (Refused, OSError, ValueError, KeyError, ImportError) as e:
         print(f"refusing: {type(e).__name__}: {e}" if not isinstance(e, Refused) else f"refusing: {e}", file=sys.stderr)
         return 2

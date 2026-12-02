@@ -2255,6 +2255,12 @@ def chart_check(env: dict[str, str], labels: list[str], helm: str = "helm", regi
                           + "; ".join(cm.get("failures") or ["no reason given"]))
         crn = cm.get("cluster_resource_namespace") or ""
         from bench import candidate
+        # #1702: the installer's own schema defaults fill what 057 sets and the bench does not record, as the run's values do
+        try:
+            with open(os.path.join(pulled, "installer", "values.schema.json"), encoding="utf-8") as fh:
+                inst_schema = json.load(fh)
+        except (OSError, ValueError) as e:
+            raise Refused(f"installer {version}: its values.schema.json could not be read ({type(e).__name__}: {e})") from None
         for x in labels:
             from bench import snowplow_env
             try:
@@ -2264,7 +2270,7 @@ def chart_check(env: dict[str, str], labels: list[str], helm: str = "helm", regi
             # #1656: a candidate arm's values carry the run's registry (the one `up` makes), as the launch will write them
             host, _, rest = (registry if candidate_declared(env, x) else "").partition("/")
             doc = installer_values.document(env[f"SNOWPLOW_TAG_{x}"], env.get(f"FRONTEND_TAG_{x}", ""), declared,
-                                            f"{rest}/{candidate.IMAGE_NAME}" if rest else "", host)
+                                            f"{rest}/{candidate.IMAGE_NAME}" if rest else "", host, inst_schema)
             try:
                 values = ghcr_pull._load_yaml(doc, f"run {x}'s installer values: ") or {}
                 paths = ghcr_pull.private_image_paths(pulled, values, helm)

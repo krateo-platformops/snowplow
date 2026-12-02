@@ -47,3 +47,23 @@ def pull(into: Path, version: str) -> Path:
     with tarfile.open(archive(version)) as tf:
         tf.extractall(into, filter="data")
     return into
+
+
+def values_schema_file(version: str = RECORDED) -> str:
+    """The path of a copy of that installer archive's own installer/values.schema.json (extracted once per process into a temp directory): what a
+    harness fake installer takes its ROOT keys from, so a stub schema cannot drift from the real one (#1703: the stub declared only componentValues
+    and features, and the Installer CRD's pruning, applied by the render check, dropped internalTls)."""
+    import tempfile
+    cache = _SCHEMA_FILES
+    if version not in cache:
+        d = tempfile.mkdtemp(prefix="installer-schema-")
+        with tarfile.open(archive(version)) as tf:
+            member = tf.extractfile("installer/values.schema.json")
+            assert member is not None, f"installer-{version}.tgz has no installer/values.schema.json"
+            path = Path(d) / "values.schema.json"
+            path.write_bytes(member.read())
+        cache[version] = str(path)
+    return cache[version]
+
+
+_SCHEMA_FILES: dict[str, str] = {}

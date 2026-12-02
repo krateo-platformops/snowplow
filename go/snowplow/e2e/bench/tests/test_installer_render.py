@@ -386,3 +386,19 @@ def test_run606s_dry_pass_renders_the_cr_the_values_write(harness):  # noqa: F81
     log = (tmp / "out" / "run.log").read_text()
     assert p.returncode == 0, log[-3000:]
     assert "installer render: rendered " in log and "installer internalTls in that CR: " in log
+
+
+def test_the_render_sees_the_specs_the_cluster_sees_the_installer_crds_defaults_are_applied_first(pulled, monkeypatch):
+    """#1703 review F1: the API server applies the Installer CRD's (values.schema.json) defaults and prunes unknown fields BEFORE the installer
+    renders its compositions; helm does not. With them, frontend carries serviceAccount.create/automount and portal enableAdminUser."""
+    spec = lambda rec, n: next(c for c in rec["components"] if c["name"] == n)["spec"]  # noqa: E731
+    rec = installer_render.check(pulled, _values(), CRN)
+    assert rec["installer_defaults_applied"], "no default was applied: the Installer CRD's defaults are not read"
+    fe = spec(rec, "frontend")
+    assert fe["serviceAccount"]["create"] is True and fe["serviceAccount"]["automount"] is True
+    assert spec(rec, "portal")["enableAdminUser"] is True
+    # MUTANT: the defaults not applied = the render the review found (those paths absent)
+    monkeypatch.setattr(installer_render, "with_installer_defaults", lambda p, s: (s, []))
+    bare = installer_render.check(pulled, _values(), CRN)
+    assert "create" not in (spec(bare, "frontend").get("serviceAccount") or {})
+    assert "enableAdminUser" not in spec(bare, "portal")

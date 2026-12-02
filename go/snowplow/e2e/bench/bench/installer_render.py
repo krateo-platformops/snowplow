@@ -133,6 +133,22 @@ def not_held(want: dict, have, path: str) -> list[str]:
     return out
 
 
+def with_installer_defaults(installer_pulled: str, spec: dict) -> tuple[dict, list[str]]:
+    """The CR spec as the API server stores it: the Installer CRD is generated from the installer's own values.schema.json, and the server
+    prunes unknown fields and applies that schema's defaults (structural: a default only where its parent exists) BEFORE the installer renders
+    its compositions (#1703 review F1). Helm does not do this (it only coalesces values.yaml). Returns (the spec, the paths a default added)."""
+    from bench import schema_defaults
+    path = os.path.join(installer_pulled, "installer", "values.schema.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            schema = json.load(fh)
+    except (OSError, ValueError) as e:
+        raise Refused(f"the installer's values.schema.json ({path}) cannot be read, so the Installer CRD's defaults cannot be applied "
+                      f"({type(e).__name__})") from None
+    out = schema_defaults.apply_defaults(spec, schema)
+    return out, schema_defaults.changes(spec, out)
+
+
 def check(installer_pulled: str, values: dict, cluster_resource_namespace: str, helm: str = "helm") -> dict:
     """The record of the composition render of the run's effective spec, or Refused naming why: the values'
     internalTls not in the CR or not where cert-manager reads (effective_spec), a guard of the installer that fails
@@ -141,6 +157,7 @@ def check(installer_pulled: str, values: dict, cluster_resource_namespace: str, 
     vals.setdefault("registryAuth", {}).setdefault("username", REGISTRY_USER_PLACEHOLDER)
     cr = self_cr(installer_pulled, vals, helm)
     spec = effective_spec(values, cr, cluster_resource_namespace)
+    spec, installer_defaults = with_installer_defaults(installer_pulled, spec)
     probe = f"templates/zz-bench-render-check-{secrets.token_hex(4)}.yaml"
     try:
         docs = _render(installer_pulled, spec, {BYPASS_TEMPLATE: BYPASS, probe: PROBE}, [COMPOSITIONS, probe], helm)
@@ -165,9 +182,9 @@ def check(installer_pulled: str, values: dict, cluster_resource_namespace: str, 
                       + (f"; not rendered: {', '.join(missing)}" if missing else "")
                       + (f"; rendered though not enabled: {', '.join(extra)}" if extra else ""))
     return {"kind": "installer_render_check", "ok": True, "cr_api_version": cr["apiVersion"],
-            "internal_tls": spec.get("internalTls"), "cluster_resource_namespace": cluster_resource_namespace,
+            "internal_tls": spec.get("internalTls"), "installer_defaults_applied": installer_defaults, "cluster_resource_namespace": cluster_resource_namespace,
             "enabled": sorted(enabled), "rendered": rendered,
-            "components": [{"name": (d.get("metadata") or {}).get("name"), "kind": d.get("kind"),
+            "components": [{"name": (d.get("metadata") or {}).get("name"), "kind": d.get("kind"), "apiVersion": d.get("apiVersion"),
                             "namespace": (d.get("metadata") or {}).get("namespace"), "spec": d.get("spec")}
                            for d in comps]}
 
@@ -177,7 +194,9 @@ def lines(rec: dict) -> list[str]:
             f"the run's effective spec (the CR its values write; the installer's cluster-state emission gate "
             f"bypassed in this check only), every guard passed: {', '.join(rec['rendered'])}",
             f"installer internalTls in that CR: {json.dumps(rec['internal_tls'], sort_keys=True)}; cert-manager's "
-            f"--cluster-resource-namespace: {rec['cluster_resource_namespace']!r}"]
+            f"--cluster-resource-namespace: {rec['cluster_resource_namespace']!r}",
+            f"installer render: the Installer CRD's own defaults (its values.schema.json, as the API server applies them) added "
+            f"{len(rec.get('installer_defaults_applied') or [])} path(s) to the CR spec before the render"]
 
 
 def rendered_names(path: str) -> list[str]:

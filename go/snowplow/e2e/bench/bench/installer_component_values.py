@@ -40,6 +40,16 @@ cert-manager-issuers 0.18.0 requires `spec.acme`, 057's empty map satisfies it (
 The record keeps these paths under not_recorded with AN_EMPTY_MAP as their reason (the record file, and its pinned sha256, are unchanged:
 they are not recorded as VALUES, because there is none); empty_paths(rec) reads them and installer_values.py writes each as `{}`.
 
+SCHEMA DEFAULTS FOR WHAT IS NOT RECORDED (#1702, the owner's ruling 2026-12-01): where 057 sets a path the bench does not record (every
+not_recorded entry but an empty map, which is written as `{}`), the bench writes the INSTALLER'S OWN values.schema.json default for that path, when
+the schema declares one (unrecorded_defaults / fill_unrecorded_defaults). No 057 value is copied, so the 2026-11-22 ruling holds: the default is
+the installer's, the same one the API server writes into an Installer CR for a path whose parent exists. The point is the parent: a structural
+default fills a field only when its parent object exists, so a component 057 configures only through an unrecorded LIST (builder-gate.instances)
+got no section in the bench's CR and none of its defaults. Run 34 attempt 6 failed there: the chart's `fail` (builder-gate gate.yaml:27) refused
+an empty instances list. A path with no schema default stays omitted; a path the bench itself writes, or a recorded switch or size, is never
+overwritten. Every path filled this way, with the default written, is listed in the output of the values CLI (bench.installer_values --installer-pulled: "installer values: N unrecorded path(s) filled") and in
+$OUT/installer-values-defaults.json, and nowhere else: no check re-lists them.
+
 Imports nothing from bench but installer_features' Refused; stdlib + PyYAML.
 """
 
@@ -417,6 +427,50 @@ def with_empty_maps(rec: dict | None = None, classified: dict | None = None) -> 
     """{path: value} of everything the bench writes from the record: bench_paths (the switches and sizes) and each empty map as `{}`."""
     rec = load() if rec is None else validate(rec)
     return {**bench_paths(rec, classified), **{p: {} for p in empty_paths(rec)}}
+
+
+def unrecorded_defaults(rec: dict | None, schema: dict) -> dict:
+    """{path: the installer schema's own default} of every not_recorded path (an empty map aside: it is written as `{}`) whose schema node
+    declares a `default`. The schema is the installer's values.schema.json at the version the run installs."""
+    import copy
+    rec = load() if rec is None else validate(rec)
+    out = {}
+    for p, why in sorted(rec["not_recorded"].items()):
+        if why == AN_EMPTY_MAP or p.startswith("("):
+            continue
+        node = schema_node(schema, p.split("."))
+        if isinstance(node, dict) and "default" in node:
+            out[p] = copy.deepcopy(node["default"])
+    return out
+
+
+def fill_unrecorded_defaults(cv: dict, rec: dict | None, schema: dict) -> dict:
+    """Write each unrecorded_defaults path into `cv` (the nested componentValues the bench has built) when nothing is there yet: a path
+    the bench or the record already wrote, even as `{}`, and one under a non-map, is left alone. Returns {path: default} of what it wrote."""
+    import copy
+    filled = {}
+    for p, d in unrecorded_defaults(rec, schema).items():
+        segs = p.split(".")
+        cur, free = cv, True
+        for s in segs[:-1]:
+            if s not in cur:
+                break
+            if not isinstance(cur[s], dict):
+                free = False
+                break
+            cur = cur[s]
+        else:
+            free = free and segs[-1] not in cur
+        if not free:
+            continue
+        cur = cv
+        for s in segs[:-1]:
+            cur = cur.setdefault(s, {})
+        if segs[-1] in cur:
+            continue
+        cur[segs[-1]] = copy.deepcopy(d)
+        filled[p] = d
+    return filled
 
 
 def nest(paths: dict) -> dict:
