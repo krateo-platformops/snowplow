@@ -99,7 +99,7 @@ func TestDeclineReason1725_ClosedSetCensus(t *testing.T) {
 		seen[n] = true
 	}
 	// The exact label values the bench report and the OTLP series use.
-	want := "declared_write,external,stage_error,sensitive,class_drift,uaf_identity_free,undeclared_extras,reads_clock,refresher_or_seed,unobserved,other"
+	want := "declared_write,external,stage_error,sensitive,class_drift,uaf_identity_free,access_identity_free,undeclared_extras,reads_clock,refresher_or_seed,unobserved,other"
 	var got []string
 	for _, r := range DeclineReasons {
 		got = append(got, r.String())
@@ -129,6 +129,7 @@ func TestDeclineReason1725_Mappings(t *testing.T) {
 		string(PutReasonUnobserved):    DeclineUnobserved,
 		UnstorableSensitive:            DeclineSensitive,
 		UnstorableUAF:                  DeclineUAFIdentityFree,
+		UnstorableAccess:               DeclineAccessIdentityFree,
 		"something-new":                DeclineOther,
 	} {
 		if got := DeclineReasonOfUnstorable(in); got != want {
@@ -189,3 +190,17 @@ const (
 	keyFreezeFieldsDigest1725 = "72df510b87b8e4c255754361dbc48a25642c87f6a5d7e58d17275850d34318a4"
 	keyFreezeGoldenKey1725    = "c84c05015a3fbbdf107b3bc1a47ad9c9ad678531dd850679e89add7b9134055c"
 )
+
+// Every EvictUnstorableReasons member except the literal "other" must name its
+// own decline reason: adding an Unstorable constant to the closed list without a
+// DeclineReasonOfUnstorable mapping fails here (#1730 fell through to other).
+func TestDeclineReason1725_EveryUnstorableReasonIsMapped(t *testing.T) {
+	for _, r := range EvictUnstorableReasons {
+		if r == "other" {
+			continue
+		}
+		if got := DeclineReasonOfUnstorable(r); got == DeclineOther {
+			t.Errorf("unstorable reason %q maps to other: add it to DeclineReasonOfUnstorable", r)
+		}
+	}
+}
