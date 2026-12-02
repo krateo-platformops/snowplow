@@ -54,8 +54,10 @@ package cache
 // fresh, in-class representative and survives).
 
 import (
+	"container/list"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // orphanDropBatch is the per-hold batch of the walk, the same order as the
@@ -164,12 +166,7 @@ func (c *ResolvedCacheStore) dropRotatedOrphans(rotated RotatedSubjectSet, all b
 	if pred == nil {
 		return 0
 	}
-	c.mu.Lock()
-	keys := make([]string, 0, len(c.index))
-	for k := range c.index {
-		keys = append(keys, k)
-	}
-	c.mu.Unlock()
+	keys := c.snapshotKeysChunked()
 
 	dropped := 0
 	for len(keys) > 0 {
@@ -211,6 +208,86 @@ func (c *ResolvedCacheStore) dropRotatedOrphans(rotated RotatedSubjectSet, all b
 	}
 	return dropped
 }
+
+// orphanSnapshotChunk is how many keys one hold of c.mu copies while the pass
+// takes its key snapshot.
+const orphanSnapshotChunk = 4096
+
+// orphanSnapshotMaxHoldNanos is the longest single hold of c.mu the snapshot
+// took since process start (a measurement, read by the test and the bench).
+var orphanSnapshotMaxHoldNanos atomic.Int64
+
+// snapshotKeysChunked copies the resident keys WITHOUT holding c.mu for the whole
+// copy: it walks the LRU list from the tail orphanSnapshotChunk keys per hold,
+// resuming after the last key it took (the list is the one order every cell is
+// in). A key evicted between holds loses the bookmark: the walk then restarts
+// from the tail and skips what it already took, so the result is the same set a
+// single locked copy would give, up to the cells that came or went meanwhile
+// (a cell minted after the rotation is in the new class; one evicted is gone).
+// The old copy held c.mu for the whole index (4 ms at 200K keys, back to back in
+// an RBAC storm).
+func (c *ResolvedCacheStore) snapshotKeysChunked() []string {
+	// Sized once, outside any hold, so no append regrows (and copies) the slice
+	// while c.mu is held.
+	c.mu.Lock()
+	size := len(c.index)
+	c.mu.Unlock()
+	keys := make([]string, 0, size+size/8+orphanSnapshotChunk)
+	var seen map[string]struct{} // built only once a bookmark is lost
+	bookmark := ""
+	for {
+		t0 := time.Now()
+		c.mu.Lock()
+		var el *list.Element
+		lost := false
+		switch {
+		case bookmark == "":
+			el = c.order.Back()
+		default:
+			if b, ok := c.index[bookmark]; ok {
+				el = b.Prev()
+			} else {
+				lost, el = true, c.order.Back()
+			}
+		}
+		if lost && seen == nil {
+			c.mu.Unlock()
+			seen = make(map[string]struct{}, len(keys))
+			for _, k := range keys {
+				seen[k] = struct{}{}
+			}
+			continue // retry the hold with the dedupe set in place
+		}
+		n := 0
+		for ; el != nil && n < orphanSnapshotChunk; el = el.Prev() {
+			k := el.Value.(*lruItem).key
+			if seen != nil {
+				if _, dup := seen[k]; dup {
+					continue
+				}
+				seen[k] = struct{}{}
+			}
+			keys = append(keys, k)
+			bookmark = k
+			n++
+		}
+		done := el == nil
+		c.mu.Unlock()
+		if d := time.Since(t0).Nanoseconds(); d > orphanSnapshotMaxHoldNanos.Load() {
+			orphanSnapshotMaxHoldNanos.Store(d)
+		}
+		if done {
+			return keys
+		}
+		if f := orphanSnapshotBetweenChunks; f != nil {
+			f(bookmark)
+		}
+	}
+}
+
+// orphanSnapshotBetweenChunks is a test seam run between two holds. Production
+// never sets it.
+var orphanSnapshotBetweenChunks func(bookmark string)
 
 // evictOrphan removes key's cell iff the live entry is still want.
 func (c *ResolvedCacheStore) evictOrphan(key string, want *ResolvedEntry) bool {

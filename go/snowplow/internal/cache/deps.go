@@ -760,10 +760,10 @@ type depSet struct {
 	// DEPS_MAX_RECORDS (recordInternal's cap branch). The key's dependency set
 	// is then not the whole of what its body read, so nothing can promise that
 	// every input change reaches it: the entry is UNTRACKED and keeps the TTL
-	// and max-entry-age bounds (EntryTracked). Set only on a key that already
-	// has a reverse set (a key whose very first edge was dropped has none, which
-	// EntryTracked also reads as untracked), so a cap-hit never creates reverse
-	// state for a key that is never stored. Dies with the set (RemoveL1Key).
+	// and max-entry-age bounds (EntryTracked). A drop is always remembered, even
+	// for a key with no edge yet (the cap branch creates the set), so a key whose
+	// first edge was dropped cannot become tracked by a later edge. Dies with
+	// the set (RemoveL1Key).
 	incomplete atomic.Bool
 }
 
@@ -1222,9 +1222,12 @@ func (d *DepTracker) recordInternalMode(ctx context.Context, l1Key string, dk De
 		// add, we accept the off-by-one (worst case 1 extra record).
 		ks.keys.Delete(l1Key)
 		d.recordDroppedCap.Add(1)
-		if dsI, ok := d.reverse.Load(l1Key); ok { // #1724 — the key's set is now incomplete
-			dsI.(*depSet).incomplete.Store(true)
-		}
+		// #1724 — a drop is ALWAYS remembered for the key, whether or not it has
+		// an edge yet: a key whose FIRST edge was dropped and that records a later
+		// one (once a slot frees) must not read as tracked with a lost edge. The
+		// set is created here if needed and dies with the key (RemoveL1Key).
+		dsI, _ := d.reverse.LoadOrStore(l1Key, &depSet{})
+		dsI.(*depSet).incomplete.Store(true)
 		// #242 — if WE created this bucket (!loadedBucket, so WE did the
 		// coordinates.Add(1) above) and no concurrent Record has committed an
 		// edge into it (ks.count is still 0 — the commit path at ks.count.Add(1)

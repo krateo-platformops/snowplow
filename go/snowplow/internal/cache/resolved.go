@@ -2832,6 +2832,7 @@ type ResolvedCacheStats struct {
 	// the field doc on ResolvedCacheStore.warmInLeadWindowGauge.
 	WarmInLeadWindow uint64
 	// #1724 — see the field docs on ResolvedCacheStore.trackedResidentGauge.
+	DepEventsDegraded           uint64 // #1724: 1 while no cell can be tracked (dep-event worker down / nil syncCh)
 	TrackedResident             uint64
 	UntrackedIncompleteResident uint64
 	MissedMarkHealedTotal       uint64
@@ -2959,6 +2960,7 @@ func (c *ResolvedCacheStore) Stats() ResolvedCacheStats {
 		RemintRefusedColdTotal:       c.remintRefusedColdTotal.Load(),
 		RemintDeadlineEnqueuedTotal:  c.remintDeadlineEnqueuedTotal.Load(),
 		WarmInLeadWindow:             c.warmInLeadWindowGauge.Load(),
+		DepEventsDegraded:            boolToU64(depEventsDegraded.Load()),
 		TrackedResident:              c.trackedResidentGauge.Load(),
 		UntrackedIncompleteResident:  c.untrackedIncompleteGauge.Load(),
 		MissedMarkHealedTotal:        c.missedMarkHealedTotal.Load(),
@@ -4955,4 +4957,11 @@ func loadB3(g *[b3Classes]atomic.Uint64) [b3Classes]uint64 {
 func (c *ResolvedCacheStore) staleServedAgeMSMax() int64 {
 	_, mx := c.staleServedAge.read()
 	return int64(mx)
+}
+
+func boolToU64(b bool) uint64 {
+	if b {
+		return 1
+	}
+	return 0
 }

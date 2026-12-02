@@ -1,5 +1,7 @@
 package cache
 
+import "sync/atomic"
+
 // tracked.go — #1724: change-driven expiry. A TRACKED entry is one whose
 // freshness is guaranteed by dependency tracking, so it leaves the store only
 // through memory eviction (the LRU sweep) or invalidation, never on a timer.
@@ -14,7 +16,14 @@ package cache
 //   - its key has a recorded dependency set with at least one edge, and no edge
 //     of it was dropped at DEPS_MAX_RECORDS (depSet.incomplete);
 //   - its key is not refresh-suppressed (the refresher permanently skips it, so
-//     nothing replaces its body).
+//     nothing replaces its body);
+//   - it is not KNOWN-STALE (#547: its last refresh failed, so its dependencies
+//     are not refreshing it). It keeps the untracked bounds exactly as before
+//     #1724, which preserves #547's premise, and becomes tracked again when an
+//     accepted Put clears the stamp;
+//   - the dependency event pipeline is not degraded (DepEventsDegraded): with
+//     the dep-event worker down for good, or a GVR's sync channel unallocated,
+//     NO cell is being refreshed by its dependencies.
 //
 // The Put-gate already refuses a declared write, an external touch and a stage
 // error (put_verdict.go), so a stored entry that fails none of the four tests
@@ -22,6 +31,18 @@ package cache
 //
 // An UNTRACKED entry keeps exactly today's bounds: the store TTL (or its own
 // override) and the max entry age.
+
+// depEventsDegraded is the process-wide state "dependency events are not
+// reaching the refresher": the dep-event worker stayed down past its re-spawn
+// cap, or a GVR's ADD handler found no sync channel. While it is set no entry
+// is tracked, so every cell keeps its TTL and max entry age as before #1724.
+// It is set, never cleared, in production (a restart clears it); tests clear it
+// through the dep-watch reset.
+var depEventsDegraded atomic.Bool
+
+// DepEventsDegraded reports depEventsDegraded (published as the stat
+// dep_events_degraded; healthy 0).
+func DepEventsDegraded() bool { return depEventsDegraded.Load() }
 
 // EntryTracked reports whether the entry stored under key is tracked. Nil-safe;
 // lock-free (sync.Map loads only), so it is safe under the store lock, like the
@@ -33,7 +54,13 @@ func EntryTracked(key string, entry *ResolvedEntry) bool {
 	if entry.TTLOverride > 0 || entry.ExternalTTL {
 		return false
 	}
+	if depEventsDegraded.Load() {
+		return false
+	}
 	if _, suppressed := RefreshSuppressedReason(key); suppressed {
+		return false
+	}
+	if _, ok := knownStaleStamp(key); ok {
 		return false
 	}
 	return Deps().keyDepsComplete(key)

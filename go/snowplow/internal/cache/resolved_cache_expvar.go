@@ -171,6 +171,7 @@ func resolvedCacheStatsByStatOf(s ResolvedCacheStats) map[string]int64 {
 		// from state). orphan_drop_total: cells dropped at a key-rotating RBAC
 		// event. refresh_unread_since_put_total: refresher dequeues of a cell no
 		// customer read since its last Put. Memory evictions are evict_lru_total.
+		"dep_events_degraded":           int64(s.DepEventsDegraded),
 		"tracked_resident":              int64(s.TrackedResident),
 		"untracked_incomplete_resident": int64(s.UntrackedIncompleteResident),
 		"missed_mark_healed_total":      int64(s.MissedMarkHealedTotal),
