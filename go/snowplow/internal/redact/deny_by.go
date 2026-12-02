@@ -87,11 +87,15 @@ func closedDenyBy(by string) string {
 // error): deny_by=by for a 401 or 403, the zero Attr (which slog drops) for any
 // other status. by is DenyBySnowplow or DenyByApiserver; anything else reads
 // DenyByApiserver.
-func StatusDenyBy(code int, by string) slog.Attr {
+func StatusDenyBy(code int, by string) slog.Attr { return StatusDenyByPrefixed("", code, by) }
+
+// StatusDenyByPrefixed is StatusDenyBy under prefix+"deny_by", for a line whose
+// status key is prefixed too, so two prefixes on one line cannot collide.
+func StatusDenyByPrefixed(prefix string, code int, by string) slog.Attr {
 	if !isDenyStatus(code) {
 		return slog.Attr{}
 	}
-	return slog.String(DenyByKey, closedDenyBy(by))
+	return slog.String(prefix+DenyByKey, closedDenyBy(by))
 }
 
 // SnowplowForbiddenAttr is the err group of a 403 Forbidden snowplow decided

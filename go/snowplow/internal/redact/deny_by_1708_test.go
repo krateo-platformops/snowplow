@@ -24,6 +24,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -124,6 +125,16 @@ func TestDenyBy1708_EveryConstructorWritesItOn401And403Only(t *testing.T) {
 	}
 }
 
+// A prefixed status key gets a prefixed deny_by, and a non-deny status none.
+func TestDenyBy1708_PrefixedStatusDenyBy(t *testing.T) {
+	if a := StatusDenyByPrefixed("slow_", 403, DenyByApiserver); a.Key != "slow_deny_by" || a.Value.String() != DenyByApiserver {
+		t.Fatalf("got %v", a)
+	}
+	if a := StatusDenyByPrefixed("slow_", 200, DenyByApiserver); a.Key != "" {
+		t.Fatalf("a 200 must carry none, got %v", a)
+	}
+}
+
 // The sample the stage-error sink keeps carries the decider to the decline line.
 func TestDenyBy1708_TheSampleCarriesItToALaterLine(t *testing.T) {
 	own := &snowplowDeny1708{st: status1708(403, metav1.StatusReasonForbidden)}
@@ -135,10 +146,13 @@ func TestDenyBy1708_TheSampleCarriesItToALaterLine(t *testing.T) {
 	}
 }
 
-// statusKeys are the log keys that name an HTTP status. A line that sets one of
-// them reports a status outside the err group, so it can say 403 without
-// err.deny_by.
-var statusKeys1708 = map[string]bool{"status": true, "upstream_code": true, "status_code": true, "code": true, "http_status": true, "http_code": true, "statusCode": true, "resp_status": true}
+// statusKeyRe matches a log key that names an HTTP status or code, by token and
+// case-insensitively: any key containing "status" (status, statuscode,
+// upstream_status, httpStatus, status_code), and a "code" token (code,
+// resp_code, http_code, respCode). Not "barcode" or "decode".
+var statusKeyRe1708 = regexp.MustCompile(`(?i:status|(^|[_\-.])code($|[_\-.]))|[a-z]Code($|[_\-.])`)
+
+func isStatusKey1708(k string) bool { return statusKeyRe1708.MatchString(k) }
 
 // census1708Allow names, with a reason, the files whose status attribute is not
 // a dispatched call's outcome.
@@ -156,7 +170,7 @@ func carriesDecider1708(args []ast.Expr) bool {
 		}
 		if sel, ok := c.Fun.(*ast.SelectorExpr); ok {
 			switch sel.Sel.Name {
-			case "UpstreamErr", "UpstreamStatus", "StatusDenyBy", "SnowplowForbiddenAttr", "LogAttr":
+			case "UpstreamErr", "UpstreamStatus", "StatusDenyBy", "StatusDenyByPrefixed", "SnowplowForbiddenAttr", "LogAttr":
 				return true
 			}
 		}
@@ -171,7 +185,9 @@ func carriesDecider1708(args []ast.Expr) bool {
 // logs a 401/403 by its own key, or builds an err group by hand, fails here.
 //
 // WHAT IT CATCHES, exactly: a slog.Int/Int64/Any call (or element of a
-// []slog.Attr literal) keyed by one of statusKeys1708, and a slog.Int/Int64 with
+// []slog.Attr literal) whose literal key matches statusKeyRe1708 (a "status"
+// substring or a "code" token, any case: statuscode, upstream_status, resp_code,
+// httpStatus), and a slog.Int/Int64 with
 // a non-literal key whose value names a status or a code, in a call or literal
 // that does not also carry redact.UpstreamErr/UpstreamStatus/StatusDenyBy/
 // SnowplowForbiddenAttr; and an err group built outside LogAttr. WHAT IT CANNOT
@@ -244,7 +260,7 @@ func TestDenyBy1708_EveryErrStatusIsWrittenByTheOneFunction(t *testing.T) {
 						continue
 					}
 					k = "<non-literal key>"
-				} else if !statusKeys1708[k] {
+				} else if !isStatusKey1708(k) {
 					continue
 				}
 				allowed := false

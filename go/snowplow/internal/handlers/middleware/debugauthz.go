@@ -103,7 +103,8 @@ func DebugAuthz() func(http.Handler) http.Handler {
 				audit.DenyRoute(ctx, audit.DenialRBACNotAllowed)
 				log.DebugContext(ctx, "debug.authz.denied",
 					slog.String("verb", check.Verb),
-					slog.String("path", check.NonResourcePath))
+					slog.String("path", check.NonResourcePath),
+					redact.SnowplowForbiddenAttr()) // #1708: snowplow's own RBAC refusal
 				response.Forbidden(wri, fmt.Errorf("forbidden: User %q cannot %s path %q",
 					ui.Username, check.Verb, check.NonResourcePath))
 				return
