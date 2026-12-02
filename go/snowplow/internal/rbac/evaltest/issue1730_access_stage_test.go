@@ -289,3 +289,23 @@ func TestIssue1730_Access_EvaluatesAsTheCallerNotTheServiceAccount(t *testing.T)
 		t.Fatalf("CONTROL: admin must be allowed")
 	}
 }
+
+// The executed stage marks the resolve: an identity-free Put (widgetContent)
+// declines on this sink, and it is NOT the UAF sink.
+func TestIssue1730_Access_ExecutionBumpsTheAccessSinkOnly(t *testing.T) {
+	newTestWatcher(t, a1730Seed()...)
+	t.Setenv("TEST_MODE", "true")
+
+	ctx, access := cache.WithAccessTouchedSink(a1730Ctx("tenant"))
+	ctx, uaf := cache.WithUAFTouchedSink(ctx)
+	_ = api.Resolve(ctx, api.ResolveOptions{
+		RC:    &rest.Config{Host: "https://unused.test"},
+		Items: []*templates.API{a1730Stage("q", templates.AccessSpec{Verb: "list", Resource: a1730Res})},
+	})
+	if access.Count() == 0 {
+		t.Errorf("a resolve that ran an access stage must mark the access sink")
+	}
+	if uaf.Count() != 0 {
+		t.Errorf("the access stage must not feed the UAF sink (no UAF short TTL)")
+	}
+}
