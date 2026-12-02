@@ -265,7 +265,7 @@ func lskRun(t *testing.T, id lskIdentity, shapes []lskShape) map[string]lskResul
 	raHarv := newContentPrewarmHarvester()
 	for _, s := range shapes {
 		w := s.cr()
-		navHarv.harvestNavWidget(w, h1WidgetGVR, prewarmPaginationFor(context.Background(), s.path))
+		harvestLive(navHarv, w, h1WidgetGVR, prewarmPaginationFor(context.Background(), s.path))
 		raHarv.harvestApiRef(w)
 	}
 	env.deps = rePrewarmDeps{harvester: raHarv, navHarv: navHarv, authnNS: l262AuthnNS}

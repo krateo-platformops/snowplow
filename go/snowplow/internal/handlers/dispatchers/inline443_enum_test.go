@@ -344,7 +344,7 @@ var cacheAllow443 = map[string]cacheClass443{
 	// resident: an index lookup under c.mu, no LRU touch, no warmth stamp. An
 	// inert resolve never reaches it (expectedDenyLevel returns first).
 	"ResolvedCacheStore.Has":    readOnly443,
-	"ResourceWatcher.GetObject": readOnly443, "ResourceWatcher.IsMetadataOnly": readOnly443,
+	"ResourceWatcher.GetObject": readOnly443, "ResourceWatcher.LiveObject": readOnly443, "ResourceWatcher.IsMetadataOnly": readOnly443,
 	"ResourceWatcher.IsPassthrough": readOnly443, "ResourceWatcher.IsServable": readOnly443,
 	"ResourceWatcher.IsSynced": readOnly443, "ResourceWatcher.ListObjectsServable": readOnly443,
 	// #578 — the zero-decode twin of ListObjectsServable: the SAME four-conjunct

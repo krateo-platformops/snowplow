@@ -393,3 +393,27 @@ func answerAbsence(ctx context.Context, gvr schema.GroupVersionResource, namespa
 	res.Err = response.New(http.StatusNotFound, d.NotFoundError())
 	return res, true
 }
+
+// GetFromInformer is the background paths' read of one object (the prewarm
+// seeds, which resolve a widget at the moment they run): the SAME informer
+// indexer read objects.Get serves a customer from, with the same serve strips,
+// and NEVER an apiserver call. It is identity-free: it does no RBAC narrowing,
+// because it is not a serve; the caller resolves under its own identity.
+//
+// The presence verdict is the cache's: ObjectAbsent only from a servable
+// informer whose indexer lacks the object (the fact the GONE verdict is
+// derived from); ObjectUnknown when the GVR is not servable, which a caller
+// must treat as "no answer", never as absent. On ObjectPresent the object is a
+// private copy.
+func GetFromInformer(gvr schema.GroupVersionResource, namespace, name string) (*unstructured.Unstructured, cache.ObjectPresence) {
+	if cache.Disabled() {
+		return nil, cache.ObjectUnknown
+	}
+	obj, st := cache.Global().LiveObject(gvr, namespace, name)
+	if st != cache.ObjectPresent {
+		return nil, st
+	}
+	out := obj.DeepCopy()
+	stripForServe(out)
+	return out, cache.ObjectPresent
+}
