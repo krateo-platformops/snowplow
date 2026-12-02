@@ -44,13 +44,25 @@ func (o UserCanOptions) target() ObjectTarget {
 // SelfSubjectAccessReview path — preserves the CACHE_ENABLED toggle's
 // removability contract (project_redis_removal.md).
 func UserCan(ctx context.Context, opts UserCanOptions) (ok bool) {
+	ok, _ = UserCanE(ctx, opts)
+	return ok
+}
+
+// UserCanE is UserCan with the evaluation error returned instead of folded into
+// false. UserCan is `ok, _ := UserCanE(...)`: every caller of UserCan (a
+// widget's resourcesRefs `allowed` among them) keeps its behaviour, a failed
+// evaluation reading as a plain false. A caller that must not turn a transient
+// failure into a stored "no" (the RESTAction access stage, #1730) uses this.
+// The error is non-nil exactly when the answer could not be computed; ok is
+// then false.
+func UserCanE(ctx context.Context, opts UserCanOptions) (ok bool, err error) {
 	log := xcontext.Logger(ctx)
 
 	if !cache.Disabled() {
 		ui, err := xcontext.UserInfo(ctx)
 		if err != nil {
 			log.ErrorContext(ctx, "rbac.UserCan: unable to extract UserInfo", redact.UpstreamErr(err))
-			return false
+			return false, fmt.Errorf("rbac.UserCan: no user info: %w", err)
 		}
 		// Ship 0.30.242 H.c-layered Phase 2 step 2a — EvaluateRBAC returns
 		// (allowed, matchedBindingUID, err). UserCan is a per-item caller;
@@ -58,18 +70,17 @@ func UserCan(ctx context.Context, opts UserCanOptions) (ok bool) {
 		allowed, _, evalErr := EvaluateRBAC(ctx, ObjectCheck(ui.Username, ui.Groups, opts.Verb, opts.target()))
 		if evalErr != nil {
 			log.ErrorContext(ctx, "rbac.UserCan: EvaluateRBAC failed", redact.UpstreamErr(evalErr))
-			return false
+			return false, fmt.Errorf("rbac.UserCan: evaluation failed: %w", evalErr)
 		}
-		return allowed
+		return allowed, nil
 	}
 
 	// #1046 — the review asks about the request the apiserver would see,
 	// built by the same ObjectCheck as the in-process path: the object's
 	// name rides along iff the verb names a single object.
-	// A review that could not be answered is a deny here: UserCan answers a
-	// bool, and its callers have no "unavailable" to give.
-	ok, _ = selfSubjectAccessReview(ctx, ObjectCheck("", nil, opts.Verb, opts.target()))
-	return ok
+	// UserCan folds a review that could not be answered into a deny: it answers
+	// a bool. UserCanE returns the error.
+	return selfSubjectAccessReview(ctx, ObjectCheck("", nil, opts.Verb, opts.target()))
 }
 
 // sarClientsetForEndpoint builds the per-user kubernetes clientset the

@@ -690,11 +690,20 @@ func (r *resolveRun) evalEndpointRef(ref *templates.Reference) (*templates.Refer
 // credential provenance (stageHoldsCredential), which is all planning needs of
 // the endpoint.
 func (r *resolveRun) planStage(planCtx context.Context, id string, apiCall *templates.API) (elems []any, ok bool) {
+	elems, ok, _ = r.planStageKind(planCtx, id, apiCall)
+	return elems, ok
+}
+
+// planStageKind is planStage that also says WHY ok is false: empty is true only
+// for the C-3 empty plan (an iterator that evaluated to zero items), never for
+// an iterator failure or a client cancel. The access stage (#1730) needs the
+// difference: its output for an empty plan is the empty list.
+func (r *resolveRun) planStageKind(planCtx context.Context, id string, apiCall *templates.API) (elems []any, ok, empty bool) {
 	elems, iterErr := stagePlanElements(r.ctx, r.log, apiCall, r.dict)
 	if iterErr != nil && ClientCanceled(r.ctx, iterErr) {
 		// #1705 — the client left (stagePlanElements logged the one DEBUG line):
 		// no stage error, no sink bump, no outcome. Nothing is dispatched.
-		return nil, false
+		return nil, false, false
 	}
 	if iterErr != nil {
 		// #638 — a non-benign iterator compile/eval error FAILS the stage. It
@@ -713,17 +722,26 @@ func (r *resolveRun) planStage(planCtx context.Context, id string, apiCall *temp
 			slog.String("name", id),
 			slog.String("restaction_namespace", r.opts.RESTActionNamespace),
 			slog.String("restaction_name", r.opts.RESTActionName))
-		accumulateErrorKey(r.dict, ptr.Deref(apiCall.ErrorKey, "error"), msg)
-		r.taintNarrow() // #603 PR-2
-		r.stageErrSink.BumpErr(id, iterErr)
-		r.outcomes.fail(id, StageReasonError)
-		return nil, false
+		r.recordStageFailure(id, apiCall, msg, iterErr)
+		return nil, false, false
 	}
 	if len(elems) == 0 {
 		r.emptyPlan(id, apiCall)
-		return nil, false
+		return nil, false, true
 	}
-	return elems, true
+	return elems, true, false
+}
+
+// recordStageFailure is the stage-error triad an iterator failure takes (#638):
+// dict[errorKey] accumulates msg, the stage-error sink is bumped so every L1 Put
+// declines, and the stage outcome is Error. It sets no resolve failure and
+// leaves dict[id] unset. The access stage (#1730) takes the same path for a
+// field render error or an RBAC evaluation error.
+func (r *resolveRun) recordStageFailure(id string, apiCall *templates.API, msg string, err error) {
+	accumulateErrorKey(r.dict, ptr.Deref(apiCall.ErrorKey, "error"), msg)
+	r.taintNarrow() // #603 PR-2
+	r.stageErrSink.BumpErr(id, err)
+	r.outcomes.fail(id, StageReasonError)
 }
 
 // emptyPlan is C-3 (a normal "continue" condition): a stage whose plan has no
@@ -2598,6 +2616,14 @@ func resolveStages(ctx context.Context, opts ResolveOptions) (map[string]any, *S
 			continue
 		}
 		r.outcomes.ran(id)
+		// #1730 — an access stage asks the caller's RBAC question and dials
+		// nothing: it never enters runStage (no endpoint, no workers).
+		if a := apiMap[id]; a != nil && a.Access != nil {
+			if r.runAccessStage(id, a) {
+				return r.dict, r.failure
+			}
+			continue
+		}
 		if r.runStageTraced(id, apiMap) {
 			// A truncating exit: this stage failed (its own item errors, if
 			// any, already carry a more specific reason).

@@ -103,7 +103,7 @@ func TestIssue1255_U1_TheRuleIsTheDeclineReason(t *testing.T) {
 			}
 		})
 	}
-	for _, reason := range []string{UnstorableSensitive, UnstorableUAF} {
+	for _, reason := range []string{UnstorableSensitive, UnstorableUAF, UnstorableAccess} {
 		t.Run("evicts/"+reason, func(t *testing.T) {
 			c := u1255Store(t)
 			u1255Put(t, c, u1255Resolve("k"), "k", `{"pre":"edit"}`)
@@ -346,7 +346,7 @@ func TestIssue1255_U7_EvictionsAreCountedByReason(t *testing.T) {
 			return c.EvictOnPermanentDecline(ctx, PutVerdict{decision: PutDeclinePermanent, reason: r}, "k")
 		})
 	}
-	for _, r := range []string{UnstorableSensitive, UnstorableUAF, "something-new"} {
+	for _, r := range []string{UnstorableSensitive, UnstorableUAF, UnstorableAccess, "something-new"} {
 		evict(func(c *ResolvedCacheStore, ctx context.Context) bool { return c.EvictUnstorable(ctx, "k", r) })
 	}
 	for _, r := range EvictUnstorableReasons {
