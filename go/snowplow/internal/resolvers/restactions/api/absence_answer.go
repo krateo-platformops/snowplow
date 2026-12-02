@@ -31,7 +31,7 @@ import (
 // before. It acts only on the informer pivot's own get-miss fall-through, so
 // every pivot gate (plain GET, parseable apiserver path, no subresource, own
 // cluster, cache on) has already held.
-func (r *resolveRun) answerAbsenceFromInformer(ctx context.Context, dictMu *sync.Mutex, itemErrs []error, id string, i int, call httpcall.RequestOptions) bool {
+func (r *resolveRun) answerAbsenceFromInformer(ctx context.Context, dictMu *sync.Mutex, itemErrs *stageSlots, id string, i int, call httpcall.RequestOptions) bool {
 	if cache.FallthroughReasonOf(ctx) != cache.ReasonGetMissLetApiserver404 {
 		return false
 	}
