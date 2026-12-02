@@ -12,19 +12,16 @@ from bench import installer_values, page_data1717 as pd
 BENCH_DIR = Path(__file__).resolve().parent.parent
 
 
-def test_the_four_pages_grant_the_base_group_beside_the_charts_own_admins_and_keep_the_recorded_tracing():
+def test_the_four_pages_stay_at_their_chart_default_admins_and_the_recorded_tracing_is_kept():
+    """The `devs` persona lacks read on the pages' data (observability.krateo.io, review.krateo.io, CompositionDefinitions), so
+    granting it the pages would benchmark a persona that does not exist: their readerGroups are not written (an `admins`
+    cohort drives them instead). 057's recorded reconcileTracing is."""
     cv = yaml.safe_load(installer_values.document("1.0.0"))["componentValues"]
-    for page in ("incidents-page", "alerts-page", "reviews-page", "observability-page"):
-        assert cv[page]["readerGroups"] == ["admins", "devs"], page
-    assert installer_values.READER_GROUP == "devs"
-    # 057's recorded value, written by the existing path (no hand patch): the reconciliation tab's ClickHouse stage
+    for page in ("incidents-page", "alerts-page", "reviews-page"):
+        assert page not in cv, page
+    assert "readerGroups" not in cv["observability-page"]
     assert cv["observability-page"]["observability"]["reconcileTracing"] is True
     assert cv["portal"]["readerGroups"] == ["devs"]
-
-
-def test_portal_readers_refuses_a_required_page_that_does_not_grant_the_group():
-    src = (BENCH_DIR / "bench" / "portal_readers.py").read_text()
-    assert "PAGE_READER_PAGES" in src and "do not grant the bench's base group" in src
 
 
 def test_the_page_data_sizes_are_057s_labelled_not_production_and_the_10x_tier_is_synthetic():
