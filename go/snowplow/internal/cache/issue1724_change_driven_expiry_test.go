@@ -343,3 +343,33 @@ func TestIssue1724_TheFlushDropsTheOrphansAtTheEvent(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+// The boot-window epoch is the second key-rotating event: it moves EVERY
+// identity's sub-generation, so the cells minted before it are re-examined.
+func TestIssue1724_TheBootWindowEpochDropsTheOrphansToo(t *testing.T) {
+	c, _ := t1724Store(t, 10)
+	ResetRBACSubGenForTest()
+	t.Cleanup(ResetRBACSubGenForTest)
+	t1724InstallPredicate(t)
+	published := resolvedCachePublished.Load()
+	resolvedCachePublished.Store(c)
+	t.Cleanup(func() { resolvedCachePublished.Store(published) })
+	e := &ResolvedEntry{Inputs: &ResolvedKeyInputs{CacheEntryClass: "restactions",
+		RepresentativeUsername: "erin", RepresentativeGroups: []string{"g"},
+		RBACSubGen: RBACSubGenForSubject("erin", WithAuthenticatedGroup("erin", []string{"g"}))}}
+	t1724Put(t, c, "erin-cell", e, true)
+	rbacEventSeenPreBuild.Store(true)
+	if !rotateIfRBACEventSeenPreBuild() {
+		t.Fatalf("the noted pre-build event must rotate")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, ok := c.GetNoTouch("erin-cell"); !ok {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the epoch rotation must drop the orphaned cell without any further call")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
