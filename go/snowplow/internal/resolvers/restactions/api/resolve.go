@@ -384,16 +384,18 @@ func newResolveRun(ctx context.Context, opts ResolveOptions, log *slog.Logger, u
 // dict[errKey] append against peer workers, and itemErrs[i] is a disjoint
 // pre-sized slot (no lock needed — same property the inline code relied on).
 // Exercised under -race by TestResolve_IteratorErrorCollection_Race.
-func (r *resolveRun) recordItemError(mu *sync.Mutex, itemErrs []error, id string, i int, errKey string, accumVal any, bump stageSample, itemErr error) {
+func (r *resolveRun) recordItemError(mu *sync.Mutex, itemErrs *stageSlots, id string, i int, errKey string, accumVal any, bump stageSample, itemErr error) {
 	r.recordItemErrorAs(stageReasonOf(accumVal), mu, itemErrs, id, i, errKey, accumVal, bump, itemErr)
 }
 
 // recordItemErrorAs is recordItemError with the stage outcome's reason named by
 // the caller instead of read from accumVal: a refusal snowplow decided whose
 // errorKey value is plain text (background_write.go, #1288 WriteRefused).
-func (r *resolveRun) recordItemErrorAs(reason string, mu *sync.Mutex, itemErrs []error, id string, i int, errKey string, accumVal any, bump stageSample, itemErr error) {
+func (r *resolveRun) recordItemErrorAs(reason string, mu *sync.Mutex, itemErrs *stageSlots, id string, i int, errKey string, accumVal any, bump stageSample, itemErr error) {
+	// #1713 — recorded into this item's slot; the stage folds the slots into
+	// dict[errKey] in item order after g.Wait() (stageSlots.merge).
 	mu.Lock()
-	accumulateErrorKey(r.dict, errKey, accumVal)
+	itemErrs.addErr(i, errKey, accumVal)
 	mu.Unlock()
 	// Each case taints the narrowing right before its bump (R6, narrow_765_test.go).
 	if bump.err != nil {
@@ -410,7 +412,7 @@ func (r *resolveRun) recordItemErrorAs(reason string, mu *sync.Mutex, itemErrs [
 	if itemErr != nil {
 		// #709 — keep the status this item recorded, so a resolve whose
 		// RESTAction filter cannot produce a value reports it (stage_failure.go).
-		itemErrs[i] = newStageItemFailure(id, accumVal, itemErr)
+		itemErrs.errs[i] = newStageItemFailure(id, accumVal, itemErr)
 	}
 }
 
@@ -422,7 +424,7 @@ func (r *resolveRun) recordItemErrorAs(reason string, mu *sync.Mutex, itemErrs [
 // Forbidden and continueOnError behaves the same), the same item error, and a
 // bump of the per-identity forbidden sink at the same site, for the same item,
 // as the stage-error bump. external is false: nothing was dialed.
-func (r *resolveRun) recordRBACDeny(dictMu *sync.Mutex, itemErrs []error, id string, i int, call httpcall.RequestOptions, deny error) {
+func (r *resolveRun) recordRBACDeny(dictMu *sync.Mutex, itemErrs *stageSlots, id string, i int, call httpcall.RequestOptions, deny error) {
 	msg := deny.Error()
 	var itemErr error
 	if !call.ContinueOnError {
@@ -438,7 +440,7 @@ func (r *resolveRun) recordRBACDeny(dictMu *sync.Mutex, itemErrs []error, id str
 // and a bump of the per-identity definite-answer sink at the same site, for the
 // same item, as the stage-error bump. Not external: branch C's SA dial is not an
 // external touch.
-func (r *resolveRun) recordDefiniteNotFound(dictMu *sync.Mutex, itemErrs []error, id string, i int, call httpcall.RequestOptions, msg string) {
+func (r *resolveRun) recordDefiniteNotFound(dictMu *sync.Mutex, itemErrs *stageSlots, id string, i int, call httpcall.RequestOptions, msg string) {
 	var itemErr error
 	if !call.ContinueOnError {
 		itemErr = fmt.Errorf("api %s item %d failed: %s", id, i, msg)
@@ -454,7 +456,7 @@ func (r *resolveRun) recordDefiniteNotFound(dictMu *sync.Mutex, itemErrs []error
 // the api-stage content cell (dispatch names which), with the failure line an
 // expected per-identity deny logs (#711: WARN once per cell generation, DEBUG
 // after).
-func (r *resolveRun) recordServedListDeny(dictMu *sync.Mutex, itemErrs []error, id string, i int, call httpcall.RequestOptions, deny error, dispatch string) {
+func (r *resolveRun) recordServedListDeny(dictMu *sync.Mutex, itemErrs *stageSlots, id string, i int, call httpcall.RequestOptions, deny error, dispatch string) {
 	r.log.Log(r.ctx, expectedDenyLevel(r.ctx, stageFailureTarget(id, call.Path)), "api call response failure", slog.String("name", id),
 		slog.String("restaction_namespace", r.opts.RESTActionNamespace),
 		slog.String("restaction_name", r.opts.RESTActionName),
@@ -870,7 +872,7 @@ type stageCtx struct {
 	dictMu      *sync.Mutex
 	g           *errgroup.Group
 	gctx        context.Context
-	itemErrs    []error
+	itemErrs    *stageSlots
 	iterStart   time.Time
 	wireVerbose bool
 	ep          endpoints.Endpoint
@@ -1015,6 +1017,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		// stage failure (recordItemError), against THIS resolve's own stage:
 		// a nested resolve records into its own private outcomes
 		// (claimStageOutcomes), so it never marks a caller's stage by name.
+		collect: func(v any) { itemErrs.addValue(i, v) }, // #1713: item i's slot
 		stageFailed: func(msg string) {
 			r.taintNarrow() // #603 PR-2 — a served-but-failed stage narrows nothing
 			r.stageErrSink.Bump(id, msg)
@@ -2264,7 +2267,7 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 	// a pre-sized array; proven by TestResolve_IteratorErrorCollection_Race
 	// under -race). The shared dict[errorKey] accumulation (W-A) is a
 	// SEPARATE concern and stays under dictMu.
-	itemErrs := make([]error, len(tmp))
+	itemErrs := newStageSlots(len(tmp))
 
 	// Ship 0.30.192 — record iterator fan-out cost. tmp slice
 	// length is the call count (1 after cluster-list collapse,
@@ -2374,7 +2377,11 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 	// surfacing through such a handler. For THOSE we preserve the
 	// pre-0.30.257 short-circuit + truncated-dict return verbatim.
 	err := g.Wait()
-	st.noteItemErrs(itemErrs)
+	// #1713 — fold the items' results into dict in item order, whichever
+	// order the workers finished in. Before the error return below: the
+	// truncated dict of a short-circuit is built the same way.
+	itemErrs.merge(r.dict, id, apiCall.Filter != nil)
+	st.noteItemErrs(itemErrs.errs)
 	if err != nil {
 		r.log.Debug("api stage short-circuited on hard error",
 			slog.String("name", id), redact.UpstreamErr(err))
@@ -2409,12 +2416,12 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 	// the accumulated per-item errors under errorKey". The refresher /
 	// request-path Cache-A guards (keyed on stageErrSink.Count(), bumped
 	// above) decide whether the partial-with-errors result is PERSISTED.
-	if joined := errors.Join(itemErrs...); joined != nil {
+	if joined := errors.Join(itemErrs.errs...); joined != nil {
 		r.log.Debug("api stage had per-item errors (continuing)",
 			slog.String("name", id), redact.UpstreamErr(joined))
 	}
 	if r.failure == nil {
-		r.failure = firstStageFailure(itemErrs, sc.calls)
+		r.failure = firstStageFailure(itemErrs.errs, sc.calls)
 	}
 	// #1112 D2 — the catch-all: a write stage none of whose refusals reported
 	// itself did not do what it declared (undialled_write.go).
