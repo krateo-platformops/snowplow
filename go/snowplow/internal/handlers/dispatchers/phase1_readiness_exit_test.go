@@ -136,7 +136,7 @@ func exitFixture(t *testing.T, seedWidget func(ctx context.Context, widget, coho
 		})
 	prevW := seedOneWidgetFn
 	seedOneWidgetFn = func(ctx context.Context, e navWidgetEntry, _ string, _ seedScopeMode) error {
-		return seedWidget(ctx, e.W.GetName(), eIdentityLabel(ctx))
+		return seedWidget(ctx, e.Name, eIdentityLabel(ctx))
 	}
 	t.Cleanup(func() { seedOneWidgetFn = prevW })
 	return widgets

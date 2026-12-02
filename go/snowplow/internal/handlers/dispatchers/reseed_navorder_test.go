@@ -29,9 +29,9 @@ func TestS258_ReseedTargetsOrderedByNavOrder(t *testing.T) {
 	want := []string{"zz-first-nav", "mm-middle", "aa-last"} // harvest (= NavOrder) order
 	for _, name := range want {
 		e := reseedWidgetEntry()
-		w := e.W.DeepCopy()
+		w := liveObj(e)
 		w.SetName(name)
-		navHarv.harvestNavWidget(w, e.GVR, e.Pagination)
+		harvestLive(navHarv, w, e.GVR, e.Pagination)
 	}
 	deps := rePrewarmDeps{harvester: newContentPrewarmHarvester(), navHarv: navHarv, authnNS: h1NS}
 
@@ -41,10 +41,10 @@ func TestS258_ReseedTargetsOrderedByNavOrder(t *testing.T) {
 			t.Fatalf("iter %d: want %d alice targets, got %d", iter, len(want), len(reqs))
 		}
 		for i, r := range reqs {
-			if got := r.widget.W.GetName(); got != want[i] {
+			if got := r.widget.Name; got != want[i] {
 				names := make([]string, len(reqs))
 				for k := range reqs {
-					names[k] = reqs[k].widget.W.GetName()
+					names[k] = reqs[k].widget.Name
 				}
 				t.Fatalf("iter %d: reseed order %v, want NavOrder order %v (first-nav pages must warm first)",
 					iter, names, want)

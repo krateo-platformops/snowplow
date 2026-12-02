@@ -153,11 +153,7 @@ func drive2ERestaction(t *testing.T, cohort context.Context, name string, dGated
 }
 
 func seed2EWidgetEntry() navWidgetEntry {
-	return navWidgetEntry{
-		W:          h1WidgetUnstructured(map[string]any{"apiRef": map[string]any{"name": a1RAName2, "namespace": h1NS}}),
-		GVR:        h1WidgetGVR,
-		Pagination: unpaginatedPrewarm,
-	}
+	return liveEntry(h1WidgetUnstructured(map[string]any{"apiRef": map[string]any{"name": a1RAName2, "namespace": h1NS}}), h1WidgetGVR, unpaginatedPrewarm)
 }
 
 // ───────────────────────── F-2E-LOADBEARING ─────────────────────────
@@ -292,7 +288,7 @@ func TestF2E_Dark_WidgetPutAndKeyByteIdenticalOnVsOff(t *testing.T) {
 	cohort := seed2ECohortCtx(a1Alice)
 	key, handle, inputs := dispatchCacheLookupKey(cohort, "widgets",
 		h1WidgetGVR.Group, h1WidgetGVR.Version, h1WidgetGVR.Resource,
-		h1NS, h1WName, -1, -1, effectiveKeyExtras(cohort, entry.W.Object, nil))
+		h1NS, h1WName, -1, -1, effectiveKeyExtras(cohort, liveObj(entry).Object, nil))
 	if handle == nil || key == "" || inputs == nil || inputs.BindingUID == "" {
 		t.Fatalf("precondition: a live widgets key with a non-empty BindingUID; key=%q handle=%v inputs=%+v", key, handle != nil, inputs)
 	}
@@ -317,7 +313,7 @@ func TestF2E_Dark_WidgetPutAndKeyByteIdenticalOnVsOff(t *testing.T) {
 		// deterministic, so both runs derive the identical key.
 		rk, rh, _ := dispatchCacheLookupKey(cohort, "widgets",
 			h1WidgetGVR.Group, h1WidgetGVR.Version, h1WidgetGVR.Resource,
-			h1NS, h1WName, -1, -1, effectiveKeyExtras(cohort, entry.W.Object, nil))
+			h1NS, h1WName, -1, -1, effectiveKeyExtras(cohort, liveObj(entry).Object, nil))
 		if err := seedOneWidget(cohort, entry, h1NS, seedModeBoot); err != nil {
 			t.Fatalf("seedOneWidget(on=%v): %v", on, err)
 		}
@@ -353,7 +349,7 @@ func TestF2E_Panic_DerivePanicNotCountedSeedCompletes(t *testing.T) {
 	cohort := seed2ECohortCtx(a1Alice)
 	key, handle, _ := dispatchCacheLookupKey(cohort, "widgets",
 		h1WidgetGVR.Group, h1WidgetGVR.Version, h1WidgetGVR.Resource,
-		h1NS, h1WName, -1, -1, effectiveKeyExtras(cohort, entry.W.Object, nil))
+		h1NS, h1WName, -1, -1, effectiveKeyExtras(cohort, liveObj(entry).Object, nil))
 	if handle == nil || key == "" {
 		t.Fatalf("precondition: a live widgets key; key=%q handle=%v", key, handle != nil)
 	}

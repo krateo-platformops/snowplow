@@ -26,11 +26,7 @@ import (
 // reseedWidgetEntry / reseedSeedCtx — the shared widget-seed fixture (apiRef'd
 // widget under a co-bound cohort), matching a1_uaf_seed_ctx_propagation_test.go.
 func reseedWidgetEntry() navWidgetEntry {
-	return navWidgetEntry{
-		W:          h1WidgetUnstructured(map[string]any{"apiRef": map[string]any{"name": a1RAName2, "namespace": h1NS}}),
-		GVR:        h1WidgetGVR,
-		Pagination: unpaginatedPrewarm,
-	}
+	return liveEntry(h1WidgetUnstructured(map[string]any{"apiRef": map[string]any{"name": a1RAName2, "namespace": h1NS}}), h1WidgetGVR, unpaginatedPrewarm)
 }
 
 func reseedSeedCtx() context.Context {
@@ -54,7 +50,7 @@ func reseedWidgetKey(t *testing.T, ctx context.Context, e navWidgetEntry) (strin
 	t.Helper()
 	key, handle, inputs := dispatchCacheLookupKey(ctx, "widgets",
 		e.GVR.Group, e.GVR.Version, e.GVR.Resource,
-		h1NS, h1WName, -1, -1, effectiveKeyExtras(ctx, e.W.Object, nil))
+		h1NS, h1WName, -1, -1, effectiveKeyExtras(ctx, liveObj(e).Object, nil))
 	if handle == nil || key == "" || inputs == nil || inputs.BindingUID == "" {
 		t.Fatalf("precondition: a live widgets key with non-empty BindingUID; key=%q handle=%v inputs=%+v",
 			key, handle != nil, inputs)

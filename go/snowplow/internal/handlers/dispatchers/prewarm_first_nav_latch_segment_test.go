@@ -287,7 +287,7 @@ func TestNavWidgetHarvester_RedriveWalk_StampsRootIndexZeroForRootZero(t *testin
 
 	got := map[string]int{}
 	for _, e := range h.snapshot() {
-		got[e.W.GetName()] = e.RootIndex
+		got[e.Name] = e.RootIndex
 	}
 	if got["r0-widget"] != 0 {
 		t.Fatalf("Fix-2: root-0 widget stamped RootIndex %d; want 0 (RED without the re-walk BeginWalk reset: it resumes at curRoot=1 and stamps 2). got=%+v", got["r0-widget"], got)
