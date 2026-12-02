@@ -183,8 +183,12 @@ func DepsStatsByStat() map[string]int64 {
 		// event is the flood that used to dirty-mark every dependent.
 		"update_same_rv_watch_total":      int64(w.UpdateSameRVWatch),
 		"update_same_rv_store_swap_total": int64(w.UpdateSameRVSwap),
-		"dep_event_queue_depth":           int64(w.DeleteQueueDepth),
-		"delete_worker_panics_total":      int64(w.DeleteWorkerPanics),
+		// Same version, DIFFERENT content: kept and marked (a schema-widen
+		// relist). Should stay ~0; non-zero is that case, handled and visible.
+		"update_same_rv_changed_watch_total":      int64(w.UpdateSameRVChangedWatch),
+		"update_same_rv_changed_store_swap_total": int64(w.UpdateSameRVChangedSwap),
+		"dep_event_queue_depth":                   int64(w.DeleteQueueDepth),
+		"delete_worker_panics_total":              int64(w.DeleteWorkerPanics),
 		// probe outcomes: what the worker derived each action from.
 		// probe_unknown_total is the rate at which the indexer was not
 		// authoritative (relist windows, unsynced informers);

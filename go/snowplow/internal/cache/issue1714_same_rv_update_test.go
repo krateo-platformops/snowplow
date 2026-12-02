@@ -137,6 +137,26 @@ func TestIssue1714_InformerRelistReplayMarksNothing(t *testing.T) {
 	if got := issue1714Marks() - m0; got != 1 {
 		t.Errorf("%d dirty marks, want exactly the changed object's one dependent", got)
 	}
+
+	// Same version, DIFFERENT content (a shared-factory relist under a widened
+	// schema): must mark once, counted as changed, never as a dropped replay.
+	b = DepWatchStatsSnapshot()
+	m0 = issue1714Marks()
+	issue1714Update(t, dyn, gvr, "q-1", "100", "widened")
+	issue1714WaitFor(func() bool { return DepWatchStatsSnapshot().EventsSubmitted-b.EventsSubmitted >= 1 })
+	a = DepWatchStatsSnapshot()
+	if got := a.EventsSubmitted - b.EventsSubmitted; got != 1 {
+		t.Errorf("same-version different-content watch UPDATE submitted %d events, want 1", got)
+	}
+	if got := issue1714Marks() - m0; got != 1 {
+		t.Errorf("same-version different-content watch UPDATE marked %d, want 1", got)
+	}
+	if got := a.UpdateSameRVChangedWatch - b.UpdateSameRVChangedWatch; got != 1 {
+		t.Errorf("update_same_rv_changed_watch_total moved %d, want 1", got)
+	}
+	if got := a.UpdateSameRVWatch - b.UpdateSameRVWatch; got != 0 {
+		t.Errorf("a changed UPDATE was counted as a dropped replay (%d)", got)
+	}
 }
 
 // TestIssue1714_SwapDeliveryKeepsSameVersionDifferentBytes is the swap path.
@@ -187,7 +207,10 @@ func TestIssue1714_SwapDeliveryKeepsSameVersionDifferentBytes(t *testing.T) {
 		t.Errorf("same-version different-bytes swap UPDATE marked %d, want 1", got)
 	}
 	if got := a.UpdateSameRVSwap - b.UpdateSameRVSwap; got != 0 {
-		t.Errorf("a changed swap UPDATE was counted as same-RV (%d)", got)
+		t.Errorf("a changed swap UPDATE was counted as a dropped replay (%d)", got)
+	}
+	if got := a.UpdateSameRVChangedSwap - b.UpdateSameRVChangedSwap; got != 1 {
+		t.Errorf("update_same_rv_changed_store_swap_total moved %d, want 1", got)
 	}
 
 	// A different version marks; a missing version on either side marks.
@@ -204,23 +227,58 @@ func TestIssue1714_SwapDeliveryKeepsSameVersionDifferentBytes(t *testing.T) {
 // TestIssue1714_SameRVPredicate pins the decision table at the unit level.
 func TestIssue1714_SameRVPredicate(t *testing.T) {
 	gvr := issue688GVR()
-	u := func(rv string) *unstructured.Unstructured { return issue1714Obj(gvr, "x", rv, "b") }
+	u := func(rv, body string) *unstructured.Unstructured { return issue1714Obj(gvr, "x", rv, body) }
 	cases := []struct {
 		name     string
 		old, new any
-		want     bool
+		want     sameRVClass
 	}{
-		{"same non-empty", u("5"), u("5"), true},
-		{"different", u("5"), u("6"), false},
-		{"old empty", u(""), u("5"), false},
-		{"new empty", u("5"), u(""), false},
-		{"both empty", u(""), u(""), false},
-		{"nil old", nil, u("5"), false},
-		{"not an object", "x", "x", false},
+		{"same rv same content", u("5", "b"), u("5", "b"), sameRVReplay},
+		{"same rv different content", u("5", "b"), u("5", "c"), sameRVContentChanged},
+		{"different rv", u("5", "b"), u("6", "b"), sameRVNone},
+		{"old empty", u("", "b"), u("5", "b"), sameRVNone},
+		{"new empty", u("5", "b"), u("", "b"), sameRVNone},
+		{"both empty", u("", "b"), u("", "b"), sameRVNone},
+		{"nil old", nil, u("5", "b"), sameRVNone},
+		{"not an object", "x", "x", sameRVNone},
 	}
 	for _, c := range cases {
-		if got := sameRVUnchanged(c.old, c.new, dmSourceWatch); got != c.want {
+		if got := classifySameRV(c.old, c.new); got != c.want {
 			t.Errorf("%s: got %v want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// BenchmarkIssue1714_ClassifySameRV is the cost of the predicate per UPDATE on
+// a composition-shaped bytesObject (a relist hands the handler two distinct
+// allocations, so the pointer fast path never applies: identical content is
+// the worst case, a full compare). Compare with BenchmarkScaleFanOut_OnObjectEvent,
+// the dirty-mark each dropped UPDATE saves.
+func BenchmarkIssue1714_ClassifySameRV(b *testing.B) {
+	gvr := issue688GVR()
+	for _, kb := range []int{4, 32, 256} {
+		mk := func() *bytesObject {
+			u := issue1714Obj(gvr, "comp", "100", "x")
+			items := make([]any, 0, kb*8)
+			for i := 0; i < kb*8; i++ { // ~128 B per entry
+				items = append(items, map[string]any{"type": "Ready", "reason": "Available", "msg": fmt.Sprintf("condition-%05d", i)})
+			}
+			u.Object["status"] = map[string]any{"conditions": items}
+			bo, err := newBytesObject(u)
+			if err != nil {
+				b.Fatal(err)
+			}
+			return bo
+		}
+		oldO, newO := mk(), mk()
+		b.Run(fmt.Sprintf("identical_%dKB", len(newO.raw)/1024), func(b *testing.B) {
+			b.ReportAllocs()
+			b.SetBytes(int64(len(newO.raw)))
+			for i := 0; i < b.N; i++ {
+				if classifySameRV(oldO, newO) != sameRVReplay {
+					b.Fatal("not a replay")
+				}
+			}
+		})
 	}
 }
