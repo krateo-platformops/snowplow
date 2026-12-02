@@ -105,6 +105,15 @@ func bumpUAFSinkIfDeclared(ctx context.Context, ra *templatesv1.RESTAction) {
 	}
 }
 
+// bumpAccessSinkIfDeclared marks the enclosing resolve as holding a
+// caller-specific access verdict when the apiRef'd RESTAction declares an
+// access stage (#1730). nil ra and a ctx with no sink are no-ops.
+func bumpAccessSinkIfDeclared(ctx context.Context, ra *templatesv1.RESTAction) {
+	if ra.HasAccessStage() {
+		cache.BumpAccessTouched(ctx)
+	}
+}
+
 // DeclaresExternalEndpoint reports, BEFORE any resolve, that Resolve(ctx, …)
 // for this ref would dispatch at least one api[] stage against a named
 // EndpointRef — an endpoint outside the apiserver, reached over HTTP (#594).
@@ -270,6 +279,11 @@ func Resolve(ctx context.Context, opts ResolveOptions) (map[string]any, error) {
 	// No-op when no sink is installed on ctx (BumpUAFTouched is nil-safe), so
 	// every path that does not cache is byte-unchanged.
 	bumpUAFSinkIfDeclared(ctx, &ra)
+	// #1730 — the access limb, a SEPARATE sink: a RESTAction that declares an
+	// access stage puts the CALLER's RBAC verdict in its body, which no
+	// identity-free cell may store. Not the UAF sink (that one drives the UAF
+	// short TTL; the verdict needs none, its key rotates on an RBAC change).
+	bumpAccessSinkIfDeclared(ctx, &ra)
 
 	// resolveRA is the page-keyed resolve seam: it runs the SAME
 	// restactions.Resolve pipeline at the given pagination and returns the RA
