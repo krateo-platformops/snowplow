@@ -24,6 +24,7 @@ import (
 	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/redact"
+	"github.com/krateo-platformops/snowplow/internal/workorigin"
 )
 
 // reseedRequest is one reseed unit: a resident target (widget OR restaction)
@@ -92,6 +93,9 @@ func reseedTargets(ctx context.Context, deps rePrewarmDeps, reqs []reseedRequest
 	// #643 PR-A — the pass's unit plan and progress (nil-safe outside the
 	// engine). A target counts as done once it is attempted and not handed back
 	// for re-enqueue, whether it seeded or failed operationally.
+	// #1708 — every line on the reseed path names its driver: the pass ctx is
+	// the engine's and carries no origin of its own.
+	ctx = workorigin.Stamp(ctx, workorigin.PrewarmReseed)
 	passStats := prewarmPassStatsFromContext(ctx)
 	passStats.addPlanned(len(reqs))
 	for i := range reqs {

@@ -139,12 +139,12 @@ func TestErrAttr1684_StatusIsProjectedNeverLogged(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			logs := &syncBuf1684{}
 			st := &response.Status{Code: http.StatusForbidden, Reason: response.StatusReasonForbidden, Message: c.msg}
-			slog.New(slog.NewJSONHandler(logs, nil)).Warn("phase1.roots.root_fetch_failed", ErrAttr(st))
+			slog.New(slog.NewJSONHandler(logs, nil)).Warn("phase1.roots.root_fetch_failed", ErrAttr(Result{Err: st}))
 			assertNoUpstreamText1684(t, logs.String(), c.msg, c.leak)
 		})
 	}
 	logs := &syncBuf1684{}
-	slog.New(slog.NewJSONHandler(logs, nil)).Warn("m", ErrAttr(nil))
+	slog.New(slog.NewJSONHandler(logs, nil)).Warn("m", ErrAttr(Result{}))
 	if !strings.Contains(logs.String(), `"err":""`) {
 		t.Errorf("a nil Err must not panic or invent a status: %s", logs.String())
 	}

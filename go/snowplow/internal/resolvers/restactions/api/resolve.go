@@ -1397,12 +1397,15 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 				slog.String("host", redact.URL(call.Endpoint.ServerURL)),
 				redact.PathAttr("path", call.Path),
 				slog.String("dispatch", "internal-rest-config"),
-				// diagnostic for #271 — self-name the SAR-401 root cause. sa_dial
-				// reads the SAME provenance marker the dial consumes (gctx :=
-				// sc.gctx, marked at runStage when isSA), so at this
-				// internal-rest-config site sa_dial=true names a stale SA-endpoint
-				// token (#267 gap, cause a′) vs sa_dial=false a rejected
-				// per-user clientconfig (cause b).
+				// diagnostic for #271. sa_dial is ENDPOINT PROVENANCE only: it
+				// reads the SAME marker the dial consumes (gctx := sc.gctx, marked
+				// at runStage when isSA), i.e. which connection the call used. It
+				// names a stale SA-endpoint token (#267 gap, cause a′) ONLY for a
+				// real apiserver 401/403 (err.deny_by=apiserver); sa_dial=false
+				// there is a rejected per-user clientconfig (cause b). On a
+				// snowplow re-gate deny (err.deny_by=snowplow, #1708) it is just
+				// the endpoint used: the refresher and cohort-seed stages with no
+				// endpointRef dial through the SA endpoint by construction.
 				slog.Bool("sa_dial", cache.ServiceAccountDialFromContext(gctx)),
 				redact.UpstreamErr(ierr))
 			// Ship 0.30.257 (#313) W-A + layer (b) + Option C-A,
@@ -1509,7 +1512,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 				// do NOT read it as the a′/b discriminator. At this site the
 				// operative discriminator is the dispatch="discovery" field above;
 				// the clean a′/b read via sa_dial is the internal-rest-config and
-				// external/owned-fetch sites.
+				// external/owned-fetch sites, and only for err.deny_by=apiserver.
 				slog.Bool("sa_dial", cache.ServiceAccountDialFromContext(gctx)),
 				redact.UpstreamErr(derr))
 			var itemErr error
@@ -1824,9 +1827,11 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			slog.String("restaction_name", r.opts.RESTActionName),
 			slog.String("host", redact.URL(call.Endpoint.ServerURL)),
 			redact.PathAttr("path", call.Path),
-			// diagnostic for #271 — external/owned-fetch site. sa_dial reads
-			// the SAME provenance marker the dial consumes (gctx := sc.gctx,
-			// marked at runStage when isSA): sa_dial=true names a stale
+			// diagnostic for #271 — external/owned-fetch site. sa_dial is
+			// ENDPOINT PROVENANCE only: it reads the SAME marker the dial
+			// consumes (gctx := sc.gctx, marked at runStage when isSA).
+			// Here the status is always the dialled endpoint's own
+			// (err.deny_by=apiserver), so sa_dial=true names a stale
 			// SA-endpoint token (#267 gap, cause a′) vs sa_dial=false a
 			// rejected per-user clientconfig (cause b).
 			slog.Bool("sa_dial", cache.ServiceAccountDialFromContext(gctx)))

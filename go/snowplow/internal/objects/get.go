@@ -58,6 +58,21 @@ type Result struct {
 	// reports it as an expected per-identity deny (WARN), never as a fault. The
 	// ServiceAccount's own 403, the impersonation refused included, is not one.
 	PerIdentityDenied bool
+	// SnowplowDenied (#1708): Err is a 403 snowplow itself decided, the
+	// ServiceAccount read re-gated and denied for the ctx identity (regateForbidden),
+	// not one an apiserver answered. A caller that turns Err into an error or a
+	// log attribute carries it (ErrAttr, AsError), so deny_by is snowplow.
+	SnowplowDenied bool
+}
+
+// AsError is err marked as a refusal snowplow decided when this read's Err was
+// one (SnowplowDenied), else err unchanged. The conversion of a Result's Err
+// into an error rebuilds it from a Status, which carries no origin; this keeps it.
+func (r Result) AsError(err error) error {
+	if r.SnowplowDenied {
+		return redact.SnowplowDeny(err)
+	}
+	return err
 }
 
 func Get(ctx context.Context, ref templatesv1.ObjectReference) (res Result) {
@@ -324,6 +339,12 @@ func regateForbidden(gvr schema.GroupVersionResource, namespace, name string) *r
 			fmt.Errorf("user not authorized to get %s/%s", namespace, name)))
 }
 
+// regateDenyAttr is the err group of the 403 the re-gate decided: status,
+// reason and err.deny_by=snowplow, no message (#1708).
+func regateDenyAttr() slog.Attr {
+	return redact.SnowplowDenySample(http.StatusForbidden, string(response.StatusReasonForbidden)).LogAttr()
+}
+
 func getFromAPIServer(ctx context.Context, ref templatesv1.ObjectReference) (res Result) {
 	log := xcontext.Logger(ctx)
 
@@ -384,9 +405,11 @@ func getFromAPIServer(ctx context.Context, ref templatesv1.ObjectReference) (res
 			slog.String("sa_regate_trigger", rbac.SARegateTrigger(ctx)),
 			slog.String("sa_regate_scope", rbac.SARegateScope(ctx)),
 			slog.String("key_hash", rbac.SARegateKeyHash(ctx)),
+			regateDenyAttr(), // #1708
 		)
 		res.Err = regateForbidden(res.GVR, ref.Namespace, ref.Name)
 		res.PerIdentityDenied = true // #1476 — denied for the ctx identity
+		res.SnowplowDenied = true    // #1708
 		return
 	}
 
@@ -481,10 +504,12 @@ func getFromAPIServer(ctx context.Context, ref templatesv1.ObjectReference) (res
 			slog.String("sa_regate_trigger", rbac.SARegateTrigger(ctx)),
 			slog.String("sa_regate_scope", rbac.SARegateScope(ctx)),
 			slog.String("key_hash", rbac.SARegateKeyHash(ctx)),
+			regateDenyAttr(), // #1708
 		)
 		res.Unstructured = nil
 		res.Err = regateForbidden(res.GVR, ref.Namespace, ref.Name)
 		res.PerIdentityDenied = true // #1476 — denied for the ctx identity
+		res.SnowplowDenied = true    // #1708
 		return
 	}
 
@@ -591,9 +616,14 @@ func recordGetDep(ctx context.Context, res *Result) {
 // webhook's) own text, which names the requesting user in shapes no pattern
 // lists. Only status, reason, digest and service accounts are logged; the
 // digest correlates the line to the objects.get line and to the caller's body.
-func ErrAttr(st *response.Status) slog.Attr {
+func ErrAttr(res Result) slog.Attr {
+	st := res.Err
 	if st == nil {
 		return slog.String(redact.ErrKey, "")
 	}
-	return redact.UpstreamStatus(st.Code, string(st.Reason), st.Message)
+	smp := redact.StatusSample(st.Code, string(st.Reason), st.Message)
+	if res.SnowplowDenied {
+		smp = smp.DecidedBySnowplow() // #1708
+	}
+	return smp.LogAttr()
 }

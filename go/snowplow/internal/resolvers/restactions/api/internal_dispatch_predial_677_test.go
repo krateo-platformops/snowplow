@@ -59,11 +59,14 @@ type fakeAPI677 struct {
 	dials   atomic.Int64
 	respNS  atomic.Value // string
 	missing map[string]bool
+	// forbidden names answer 403 Forbidden, as an apiserver refusing the
+	// ServiceAccount does (#1708).
+	forbidden map[string]bool
 }
 
 func newFakeAPI677(t *testing.T) (*fakeAPI677, *rest.Config) {
 	t.Helper()
-	f := &fakeAPI677{missing: map[string]bool{}}
+	f := &fakeAPI677{missing: map[string]bool{}, forbidden: map[string]bool{}}
 	f.respNS.Store("")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.dials.Add(1)
@@ -79,6 +82,11 @@ func newFakeAPI677(t *testing.T) (*fakeAPI677, *rest.Config) {
 			ns, name := seg[3], seg[5]
 			if f.missing[name] {
 				notFound()
+				return
+			}
+			if f.forbidden[name] {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403,"message":"configmaps \"x\" is forbidden: User \"system:serviceaccount:krateo-system:snowplow\" cannot get resource","details":{"kind":"configmaps"}}`)
 				return
 			}
 			if o, _ := f.respNS.Load().(string); o != "" {

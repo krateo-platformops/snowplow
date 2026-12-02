@@ -40,6 +40,7 @@ const (
 	Refresher         = "refresher"
 	CohortSeed        = "cohort-seed"
 	PrewarmEngineBoot = "prewarm-engine-boot"
+	PrewarmReseed     = "prewarm-reseed" // the prewarm engine's reseed pass (#1708)
 	D2StaleReplace    = "d2-stale-replace"
 )
 
@@ -53,6 +54,7 @@ var All = [...]string{
 	Refresher,
 	CohortSeed,
 	PrewarmEngineBoot,
+	PrewarmReseed,
 	D2StaleReplace,
 }
 
@@ -71,7 +73,7 @@ func rank(o string) int {
 		return 2
 	case PrewarmPath:
 		return 3
-	case Refresher, CohortSeed, PrewarmEngineBoot:
+	case Refresher, CohortSeed, PrewarmEngineBoot, PrewarmReseed:
 		return 4
 	case D2StaleReplace:
 		return 5

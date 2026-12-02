@@ -246,7 +246,7 @@ func listNavigationRootsFromConfigMap(ctx context.Context, dynCli k8sdynamic.Int
 				slog.String("subsystem", "cache"),
 				slog.String("root", ref.Resource+"/"+ref.Name),
 				slog.String("namespace", ref.Namespace),
-				objects.ErrAttr(got.Err),
+				objects.ErrAttr(got),
 				slog.String("effect", "this navigation root not walked; other roots + lazy register-on-navigation still cover GVRs"),
 			)
 			continue

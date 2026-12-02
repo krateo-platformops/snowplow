@@ -25,12 +25,17 @@ type UpstreamSample struct {
 	Digest          string
 	ServiceAccounts string
 	Own             string // the scrubbed text of an own fault (IsStatus false)
+	// DenyBy is who decided a 401 or 403 (deny_by.go): DenyByApiserver for a
+	// Status that came from an apiserver or an upstream, DenyBySnowplow for a
+	// refusal snowplow built. Empty for any other status; logged by LogAttr as
+	// err.deny_by on a 401 or 403 and only there.
+	DenyBy string
 }
 
 // StatusSample is the sample of an upstream Status given as a code, a reason and
 // a message; the message itself is not kept.
 func StatusSample(code int, reason, msg string) UpstreamSample {
-	return UpstreamSample{IsStatus: true, Code: code, Reason: reason, Digest: digestOf(msg), ServiceAccounts: serviceAccountsOf(msg)}
+	return UpstreamSample{IsStatus: true, Code: code, Reason: reason, Digest: digestOf(msg), ServiceAccounts: serviceAccountsOf(msg), DenyBy: DenyByApiserver}
 }
 
 // OwnSample is the sample of a fault snowplow decided (a fixed text of its own).
@@ -45,7 +50,7 @@ func ErrSample(err error) UpstreamSample {
 	var st interface{ Status() metav1.Status }
 	if errors.As(err, &st) {
 		s := st.Status()
-		return StatusSample(int(s.Code), string(s.Reason), s.Message)
+		return StatusSample(int(s.Code), string(s.Reason), s.Message).decidedBy(DenyBy(err))
 	}
 	return OwnSample(Err(err))
 }
@@ -56,12 +61,15 @@ func (s UpstreamSample) LogAttr() slog.Attr {
 	if !s.IsStatus {
 		return slog.String(ErrKey, s.Own)
 	}
-	return slog.GroupAttrs(ErrKey, statusAttrs(s.Code, s.Reason, s.Digest, s.ServiceAccounts)...)
+	return slog.GroupAttrs(ErrKey, statusAttrs(s.Code, s.Reason, s.Digest, s.ServiceAccounts, s.DenyBy)...)
 }
 
 // statusAttrs is the one place the group's fields are assembled.
-func statusAttrs(code int, reason, digest, accounts string) []slog.Attr {
+func statusAttrs(code int, reason, digest, accounts, denyBy string) []slog.Attr {
 	attrs := []slog.Attr{slog.Int("status", code), slog.String("reason", reason), digestAttr(digest)}
+	if isDenyStatus(code) {
+		attrs = append(attrs, slog.String(DenyByKey, closedDenyBy(denyBy)))
+	}
 	if sa := serviceAccountsAttr(accounts); sa.Key != "" {
 		attrs = append(attrs, sa)
 	}

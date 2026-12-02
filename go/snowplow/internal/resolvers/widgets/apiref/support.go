@@ -75,7 +75,7 @@ func errorFromResult(res objects.Result, ref templatesv1.ObjectReference) error 
 	if res.TypeNotInstalled != nil {
 		return res.TypeNotInstalled
 	}
-	return statusErrorFromResponse(res.Err, ref)
+	return res.AsError(statusErrorFromResponse(res.Err, ref)) // #1708: keeps who decided a 403
 }
 
 func rawExtensionToMap(raw *runtime.RawExtension) (map[string]any, error) {

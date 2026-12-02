@@ -129,6 +129,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		if !checkDispatchRBACFn(req.Context(), got.GVR, got.Unstructured) {
 			log.WarnContext(req.Context(), "widget dispatch denied by EvaluateRBAC",
 				slog.String("gvr", got.GVR.String()),
+				redact.SnowplowForbiddenAttr(), // #1708
 			)
 			response.Encode(wri, response.New(http.StatusForbidden,
 				fmt.Errorf("forbidden: cannot get %s in namespace %q",
