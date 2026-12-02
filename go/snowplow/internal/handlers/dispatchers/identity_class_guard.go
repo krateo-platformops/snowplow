@@ -171,6 +171,23 @@ func identityClassDriftCtx(ctx context.Context, inputs *cache.ResolvedKeyInputs)
 	return identityClassDrift(ctx, inputs, ui.Username, ui.Groups)
 }
 
+func init() {
+	// #1724 — the orphan drop at a key-rotating RBAC event asks the refresher's
+	// own question (#444), at the event instead of at the cell's next dependency
+	// change: is any identity in the cell's key class NOW? The recorded
+	// representative, else the canonical group representative or a recent hitter
+	// (repickRepresentative). None: no request can derive this key again, so the
+	// cell is dropped rather than left resident and refreshed for nobody.
+	cache.RegisterOrphanPredicate(func(in *cache.ResolvedKeyInputs, entry *cache.ResolvedEntry) bool {
+		ctx := context.Background()
+		if identityClassDrift(ctx, in, in.RepresentativeUsername, in.RepresentativeGroups) == "" {
+			return false
+		}
+		_, _, _, ok := repickRepresentative(ctx, in, entry)
+		return !ok
+	})
+}
+
 // errRepresentativeDriftedMidRefresh is returned when the representative's RBAC
 // class moved DURING a refresh re-resolve (#444). The body is not written; the
 // error is retryable, so the refresher requeues the key and the next attempt

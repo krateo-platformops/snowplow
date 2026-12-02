@@ -265,6 +265,7 @@ func TestIssue444_PromotedHitterNeverLogged(t *testing.T) {
 func TestIssue444_NoInClassRepresentative_Evicts(t *testing.T) {
 	a := psArm{target: psConfigmapsGVR}
 	e := i444Setup(t, append(k423PortalReaders(a), i444CarolDave())...)
+	orphan0 := cache.ResolvedCache().Stats().OrphanDropTotal
 	e.drift(t) // dave never hit: no verifiable in-class identity remains
 	before := representativeRepickForTest("evicted")
 	evict0 := cache.ResolvedCache().Stats().EvictNoRepresentativeTotal
@@ -274,9 +275,13 @@ func TestIssue444_NoInClassRepresentative_Evicts(t *testing.T) {
 		t.Fatalf("#444: a cell with no in-class representative must be EVICTED (not kept stale until TTL); body=%s",
 			psTrunc(e.body(), 300))
 	}
-	if representativeRepickForTest("evicted") <= before ||
-		cache.ResolvedCache().Stats().EvictNoRepresentativeTotal <= evict0 {
-		t.Fatalf("the eviction must be the #444 no-representative eviction")
+	// #1724: the same decision (no in-class representative: evict) is also made at
+	// the rotation event itself, by the orphan drop, before any dependency change
+	// reaches the refresher. Either is the #444 eviction.
+	if (representativeRepickForTest("evicted") <= before ||
+		cache.ResolvedCache().Stats().EvictNoRepresentativeTotal <= evict0) &&
+		cache.ResolvedCache().Stats().OrphanDropTotal <= orphan0 {
+		t.Fatalf("the eviction must be the #444 no-representative eviction (refresher or orphan drop)")
 	}
 	// dave's next call is a MISS: a fresh fill under his own identity, which
 	// makes him the cell's (in-class) representative from then on. (The body's

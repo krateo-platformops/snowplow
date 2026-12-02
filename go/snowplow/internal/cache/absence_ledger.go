@@ -93,6 +93,7 @@ const (
 	absenceDeclined                        // a Put-gate decline
 	absenceExpiredTTL                      // past its TTL
 	absenceExpiredMax                      // past the max entry age
+	absenceEvictedMemory                   // #1724: the LRU capacity sweep (memory pressure) only
 )
 
 func (r absenceReason) miss() LookupMiss {
@@ -103,6 +104,8 @@ func (r absenceReason) miss() LookupMiss {
 		return LookupExpiredTTL
 	case absenceExpiredMax:
 		return LookupPastMaxAge
+	case absenceEvictedMemory:
+		return LookupEvictedMemory
 	}
 	return LookupEvicted
 }

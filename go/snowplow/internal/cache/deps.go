@@ -148,7 +148,11 @@ func WithL1KeyContextFromEpoch(ctx context.Context, l1Key string, epoch uint64, 
 
 // loudFailEmptyL1Key implements the O15 empty-l1Key contract: panic in
 // test mode (so a missing-key regression cannot ship), WARN + counter in
-// production (the TTL outer net keeps the cache correct). The counter
+// production. #1724: there is NO TTL outer net behind this for a tracked entry,
+// and the entry cannot be marked incomplete because the key it would belong to
+// is exactly what was not threaded; the counter (dropped_no_key) is the detector,
+// and a non-zero reading is a wiring defect to fix, not a state to live with.
+// The counter
 // lives on the Deps() singleton; Deps() is always non-nil.
 func loudFailEmptyL1Key(ctx context.Context, callsite string) {
 	Deps().recordDroppedNoKey.Add(1)
@@ -160,7 +164,7 @@ func loudFailEmptyL1Key(ctx context.Context, callsite string) {
 		slog.String("subsystem", "cache"),
 		slog.String("callsite", callsite),
 		slog.String("hint", "dep edge dropped — L1 key was not threaded through; "+
-			"TTL purge keeps cache correct but stale-while-revalidate is degraded for this entry"),
+			"the resolve's own dependency set is incomplete for this entry (#1724: no TTL backstop for a tracked entry; fix the wiring)"),
 	)
 }
 
@@ -752,6 +756,15 @@ type depSet struct {
 	// Holds a dmEntryClassIndex; 0 (the zero value) = not learned (yet), and
 	// the mark is then attributed "unknown".
 	classIdx atomic.Uint32
+	// incomplete (#1724) — at least one edge of this key was DROPPED at
+	// DEPS_MAX_RECORDS (recordInternal's cap branch). The key's dependency set
+	// is then not the whole of what its body read, so nothing can promise that
+	// every input change reaches it: the entry is UNTRACKED and keeps the TTL
+	// and max-entry-age bounds (EntryTracked). Set only on a key that already
+	// has a reverse set (a key whose very first edge was dropped has none, which
+	// EntryTracked also reads as untracked), so a cap-hit never creates reverse
+	// state for a key that is never stored. Dies with the set (RemoveL1Key).
+	incomplete atomic.Bool
 }
 
 // entryClassIdx returns the learned class index, or the unknown index when not
@@ -1209,6 +1222,9 @@ func (d *DepTracker) recordInternalMode(ctx context.Context, l1Key string, dk De
 		// add, we accept the off-by-one (worst case 1 extra record).
 		ks.keys.Delete(l1Key)
 		d.recordDroppedCap.Add(1)
+		if dsI, ok := d.reverse.Load(l1Key); ok { // #1724 — the key's set is now incomplete
+			dsI.(*depSet).incomplete.Store(true)
+		}
 		// #242 — if WE created this bucket (!loadedBucket, so WE did the
 		// coordinates.Add(1) above) and no concurrent Record has committed an
 		// edge into it (ks.count is still 0 — the commit path at ks.count.Add(1)
@@ -1225,7 +1241,7 @@ func (d *DepTracker) recordInternalMode(ctx context.Context, l1Key string, dk De
 			slog.WarnContext(ctx, "deps.record.cap_reached",
 				slog.String("subsystem", "cache"),
 				slog.Int64("max_records", d.maxRecords),
-				slog.String("hint", "subsequent records will be dropped silently — TTL purge keeps cache correct"),
+				slog.String("hint", "subsequent records will be dropped; an entry that loses an edge is UNTRACKED and keeps the TTL and max entry age (#1724), counted on untracked_incomplete_resident"),
 			)
 		}
 		return
@@ -1971,6 +1987,59 @@ func (d *DepTracker) EdgesUnder(l1Key string) []DepKey {
 		return true
 	})
 	return out
+}
+
+// keyDepsComplete reports whether l1Key has a recorded dependency set with at
+// least one edge and no edge dropped at the record cap (#1724). It is the
+// dependency half of EntryTracked. Lock-free (one sync.Map load).
+func (d *DepTracker) keyDepsComplete(l1Key string) bool {
+	if d == nil || l1Key == "" {
+		return false
+	}
+	dsI, ok := d.reverse.Load(l1Key)
+	if !ok {
+		return false
+	}
+	ds := dsI.(*depSet)
+	return ds.count.Load() > 0 && !ds.incomplete.Load()
+}
+
+// keyDepsIncomplete reports whether an edge of l1Key was dropped at the record
+// cap (#1724). Lock-free.
+func (d *DepTracker) keyDepsIncomplete(l1Key string) bool {
+	if d == nil || l1Key == "" {
+		return false
+	}
+	dsI, ok := d.reverse.Load(l1Key)
+	return ok && dsI.(*depSet).incomplete.Load()
+}
+
+// keyDepsMovedSince reports whether any JUDGEABLE dependency of l1Key moved on
+// the dep-event sequence after seq (#1724 P3). Every informer event stamps its
+// buckets whether or not a dirty-mark followed (bumpCoordinateGen), so this is
+// the state-derived witness of a change a mark may have missed. A narrowable
+// list edge (*edgeInterest) is skipped: its marks are filtered on purpose
+// (#603), so a bump there proves nothing about a missed mark. Lock-free.
+func (d *DepTracker) keyDepsMovedSince(l1Key string, seq uint64) bool {
+	if d == nil || l1Key == "" {
+		return false
+	}
+	dsI, ok := d.reverse.Load(l1Key)
+	if !ok {
+		return false
+	}
+	moved := false
+	dsI.(*depSet).deps.Range(func(k, v any) bool {
+		if _, narrowable := v.(*edgeInterest); narrowable {
+			return true
+		}
+		if d.depMovedSince(k.(DepKey), seq) {
+			moved = true
+			return false
+		}
+		return true
+	})
+	return moved
 }
 
 // hasEdge reports whether an ABSENT verdict for dk can reach l1Key at all:

@@ -111,6 +111,12 @@ func TestResolvedCacheStatsByStat_ReportsLiveStore(t *testing.T) {
 		// one of them is readable alone (served/parsed is the reads-per-generation
 		// ratio; eager is the Put-time-Items population).
 		"lazy_items_parsed_total", "lazy_items_served_total", "lazy_items_eager_total",
+		// #1724 — change-driven expiry: the tracked population, the cap-dropped
+		// untracked one, the missed-mark heal, the orphan drop, the work an unread
+		// cell costs the refresher, and the reconcile audit's cursor.
+		"tracked_resident", "untracked_incomplete_resident", "missed_mark_healed_total",
+		"orphan_drop_total", "refresh_unread_since_put_total",
+		"reconcile_cursor_position", "reconcile_cursor_size", "reconcile_cursor_cycles_total",
 	}
 	for _, k := range want {
 		if _, ok := stats[k]; !ok {

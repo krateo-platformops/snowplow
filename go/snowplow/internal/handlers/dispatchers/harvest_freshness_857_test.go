@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/krateo-platformops/plumbing/endpoints"
+	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -80,6 +81,9 @@ func TestS857_KeepwarmResolvesTheEditedWidgetSpec(t *testing.T) {
 	if e, ok := handle.GetNoTouch(key); !ok || !strings.Contains(string(e.RawJSON), "s857-ra-a") {
 		t.Fatalf("PRECONDITION: the boot seed Put erin's cell from spec A (ok=%v)", ok)
 	}
+	// #1724: a tracked cell is skipped by the keep-warm sweep at any age; this arm
+	// is about the sweep re-walking an UNTRACKED cell with the harvest edit.
+	cache.MarkKeyUntrackedForTest(key)
 
 	// The edit (new resourceVersion, apiRef → B), seen by the keep-warm
 	// sweep's re-walk exactly as walk() harvests it.

@@ -380,7 +380,17 @@ func TestIssue681_R2_GrantRotates_RefreshDropsThePreGrantCell(t *testing.T) {
 	i1126WaitFor(t, 10*time.Second, "the grant's sub-generation bump", func() bool {
 		return cache.RBACSubGenForSubject(i677Rep, nil) > sg0
 	})
-	e.cycle(t)
+	// #1724: the grant rotated the representative's key, so the orphan drop evicts
+	// the pre-grant cell AT the event; when it does not (an in-class identity
+	// remains), the refresh below finds the representative out of class and evicts.
+	for dl := time.Now().Add(3 * time.Second); time.Now().Before(dl); time.Sleep(10 * time.Millisecond) {
+		if _, resident := e.store.GetNoTouch(e.key); !resident {
+			break
+		}
+	}
+	if _, resident := e.store.GetNoTouch(e.key); resident {
+		e.cycle(t)
+	}
 	if got, ok := e.store.GetNoTouch(e.key); ok {
 		t.Fatalf("R2 RED: after the grant rotated the representative's key, the refresh kept the pre-grant cell alive: %s", got.RawJSON)
 	}
