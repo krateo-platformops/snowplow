@@ -204,11 +204,25 @@ func laneBuildUnit(ctx context.Context, deps rePrewarmDeps, req reseedRequest) e
 // took the key over) built, so the Nav is resolved ONCE, by the one builder of
 // that key, and a /call for it never races a second resolve of it.
 func laneCellObject(ctx context.Context, deps rePrewarmDeps, req reseedRequest) (map[string]any, bool) {
+	return laneReadCell(ctx, deps, req, false)
+}
+
+// laneReadCell is laneCellObject with an optional join: with join set, a miss
+// first waits for the in-flight build of the key (a customer that promoted the
+// claim and is still building it) and reads the cell again, so the lane never
+// resolves what a customer is already resolving. The join is bounded by the
+// flight's own end and the caller's ctx; with no flight it returns at once.
+func laneReadCell(ctx context.Context, deps rePrewarmDeps, req reseedRequest, join bool) (map[string]any, bool) {
 	cctx, cancel := reseedCohortCtx(ctx, deps, req.identity)
 	defer cancel()
 	key, handle, _, _ := seedWidgetKey(cctx, req.widget, req.widget.Pagination)
 	if handle == nil || key == "" {
 		return nil, false
+	}
+	if join {
+		if _, ok := handle.GetNoTouch(key); !ok {
+			joinBuild(ctx, key, false)
+		}
 	}
 	entry, ok := handle.GetNoTouch(key)
 	if !ok || entry == nil {

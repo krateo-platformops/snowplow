@@ -17,6 +17,7 @@ package dispatchers
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -37,6 +38,7 @@ type l1718Gates struct {
 	env     *l1646Env
 	mu      sync.Mutex
 	gate    map[string]chan struct{}
+	failOne map[string]bool // the named widget's NEXT resolve fails (after its gate)
 	entered chan string
 }
 
@@ -63,6 +65,13 @@ func (g *l1718Gates) stub(ctx context.Context, o widgets.ResolveOptions) (*widge
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
+	}
+	g.mu.Lock()
+	fail := g.failOne[name]
+	delete(g.failOne, name)
+	g.mu.Unlock()
+	if fail {
+		return nil, errors.New("injected resolve failure")
 	}
 	if name == "nav" {
 		return &unstructured.Unstructured{Object: l1646StdMenu()}, nil
@@ -95,7 +104,7 @@ func l1718Setup(t *testing.T) (*l1646Env, *l1718Gates) {
 	t.Cleanup(func() { laneMenuObjectFn = prevMenu })
 	cache.ResetFirstLoginLaneStatsForTest()
 	t.Cleanup(cache.ResetFirstLoginLaneStatsForTest)
-	g := &l1718Gates{env: env, gate: map[string]chan struct{}{}, entered: make(chan string, 4096)}
+	g := &l1718Gates{env: env, gate: map[string]chan struct{}{}, failOne: map[string]bool{}, entered: make(chan string, 4096)}
 	t.Cleanup(setWidgetsResolveForTest(g.stub))
 	t.Cleanup(setFetchObjectForTest(func(req *http.Request) objects.Result {
 		for _, e := range env.landing {

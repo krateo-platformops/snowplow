@@ -426,7 +426,9 @@ func laneMenuFromCell(ctx context.Context, deps rePrewarmDeps, id cache.LearnedI
 	}
 	req := reseedRequest{identity: t, isWidget: true, widget: u}
 	if err := laneBuildUnit(ctx, deps, req); err == nil {
-		if obj, found := laneCellObject(ctx, deps, req); found {
+		// A nil with no cell is a promoted claim: the customer that took the key
+		// over is still building it, so wait for that flight, not resolve twice.
+		if obj, found := laneReadCell(ctx, deps, req, true); found {
 			return obj, nil
 		}
 	}
