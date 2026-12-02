@@ -677,7 +677,7 @@ func enumerateResident(ctx context.Context, deps rePrewarmDeps, withProactive bo
 		}
 		return reseedWidgetNSName(widgetUnits[i]) < reseedWidgetNSName(widgetUnits[j])
 	})
-	raUnits := deps.harvester.snapshot()
+	raUnits := liveRestActionRefs(deps.navHarv) // #859: live apiRefs, not the harvest union
 	harvested := make(map[string]struct{}, len(raUnits))
 	for _, r := range raUnits {
 		harvested[r.Namespace+"/"+r.Name] = struct{}{}

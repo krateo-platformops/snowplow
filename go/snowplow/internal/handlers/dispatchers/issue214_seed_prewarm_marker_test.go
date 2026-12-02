@@ -25,11 +25,7 @@ import (
 func TestIssue214_SeedOneWidget_ResolveCtxIsPrewarmMarked(t *testing.T) {
 	a1BuildTwoTenantWatcher(t)
 
-	entry := navWidgetEntry{
-		W:          h1WidgetUnstructured(map[string]any{"apiRef": map[string]any{"name": a1RAName2, "namespace": h1NS}}),
-		GVR:        h1WidgetGVR,
-		Pagination: unpaginatedPrewarm,
-	}
+	entry := liveEntry(h1WidgetUnstructured(map[string]any{"apiRef": map[string]any{"name": a1RAName2, "namespace": h1NS}}), h1WidgetGVR, unpaginatedPrewarm)
 
 	// A cohort representative that presents the GROUP the shared CRB grants, so
 	// the seed derives a live BindingUID and reaches the resolve (else vacuous).
@@ -38,7 +34,7 @@ func TestIssue214_SeedOneWidget_ResolveCtxIsPrewarmMarked(t *testing.T) {
 
 	key, handle, inputs := dispatchCacheLookupKey(seedCtx, "widgets",
 		h1WidgetGVR.Group, h1WidgetGVR.Version, h1WidgetGVR.Resource,
-		h1NS, h1WName, -1, -1, effectiveKeyExtras(seedCtx, entry.W.Object, nil))
+		h1NS, h1WName, -1, -1, effectiveKeyExtras(seedCtx, liveObj(entry).Object, nil))
 	if handle == nil || key == "" || inputs == nil || inputs.BindingUID == "" {
 		t.Fatalf("PRECONDITION: the seed cohort must derive a live, non-empty-BindingUID widgets key — otherwise "+
 			"seedOneWidget short-circuits (#95) and this arm proves nothing; key=%q handle=%v inputs=%+v",

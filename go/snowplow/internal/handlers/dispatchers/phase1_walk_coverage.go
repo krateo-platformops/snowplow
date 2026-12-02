@@ -181,10 +181,7 @@ func distinctHarvestedWidgets(h *navWidgetHarvester) int {
 	}
 	seen := map[string]struct{}{}
 	for _, e := range h.snapshot() {
-		if e.W == nil {
-			continue
-		}
-		seen[navWidgetCoordKey(e.GVR, e.W.GetNamespace(), e.W.GetName())] = struct{}{}
+		seen[navWidgetCoordKey(e.GVR, e.Namespace, e.Name)] = struct{}{}
 	}
 	return len(seen)
 }

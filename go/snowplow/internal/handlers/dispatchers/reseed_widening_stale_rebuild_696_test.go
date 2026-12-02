@@ -58,7 +58,7 @@ func s696BindingUID(user string) string {
 	e := reseedWidgetEntry()
 	ctx := s258IdentityCtx(user)
 	_, _, inputs := dispatchCacheLookupKey(ctx, "widgets", e.GVR.Group, e.GVR.Version, e.GVR.Resource,
-		h1NS, h1WName, -1, -1, effectiveKeyExtras(ctx, e.W.Object, nil))
+		h1NS, h1WName, -1, -1, effectiveKeyExtras(ctx, liveObj(e).Object, nil))
 	if inputs == nil {
 		return ""
 	}

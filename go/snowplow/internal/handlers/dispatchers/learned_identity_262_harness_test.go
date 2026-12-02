@@ -282,7 +282,7 @@ func l262Setup(t *testing.T, o l262Opts) *l262Env {
 			"metadata":   map[string]any{"name": "l262-w" + itoaLine(i), "namespace": h1NS},
 			"spec":       map[string]any{"apiRef": map[string]any{"name": raName, "namespace": h1NS}},
 		}}
-		navHarv.harvestNavWidget(w, h1WidgetGVR, unpaginatedPrewarm)
+		harvestLive(navHarv, w, h1WidgetGVR, unpaginatedPrewarm)
 		raHarv.harvestApiRef(w)
 	}
 	env.widgets = navHarv.snapshot()
@@ -432,9 +432,9 @@ func l262Keys(t *testing.T, env *l262Env, ctx context.Context) (keys []string, h
 	t.Helper()
 	for _, e := range env.widgets {
 		k, h, in := dispatchCacheLookupKey(ctx, "widgets", e.GVR.Group, e.GVR.Version, e.GVR.Resource,
-			e.W.GetNamespace(), e.W.GetName(), -1, -1, effectiveKeyExtras(ctx, e.W.Object, nil))
+			e.Namespace, e.Name, -1, -1, effectiveKeyExtras(ctx, liveObj(e).Object, nil))
 		if h == nil || k == "" || in == nil || in.BindingUID == "" {
-			t.Fatalf("precondition: a live widgets key with a non-empty BindingUID for %s", e.W.GetName())
+			t.Fatalf("precondition: a live widgets key with a non-empty BindingUID for %s", e.Name)
 		}
 		keys, handle = append(keys, k), h
 	}

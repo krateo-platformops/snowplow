@@ -137,7 +137,7 @@ func b2W2Sequence(t *testing.T, name string, skipOn bool, mutate func()) b2W2Run
 		}
 		out.skips = WalkSkipDeclinedExternalTotal() - skip0
 		for _, e := range env.deps.navHarv.snapshot() {
-			out.nav = append(out.nav, e.W.GetName()+"|"+e.GVR.String())
+			out.nav = append(out.nav, e.Name+"|"+e.GVR.String())
 		}
 		sort.Strings(out.nav)
 		for _, r := range env.deps.harvester.snapshot() {

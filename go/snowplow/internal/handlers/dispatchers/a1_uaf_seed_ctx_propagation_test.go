@@ -69,11 +69,7 @@ func TestR1_SeedOneWidget_ResolveCtxCarriesTheGatesSink(t *testing.T) {
 	cache.ResetUAFPutDeclineCountersForTest()
 	t.Cleanup(cache.ResetUAFPutDeclineCountersForTest)
 
-	entry := navWidgetEntry{
-		W:          h1WidgetUnstructured(map[string]any{"apiRef": map[string]any{"name": a1RAName2, "namespace": h1NS}}),
-		GVR:        h1WidgetGVR,
-		Pagination: unpaginatedPrewarm,
-	}
+	entry := liveEntry(h1WidgetUnstructured(map[string]any{"apiRef": map[string]any{"name": a1RAName2, "namespace": h1NS}}), h1WidgetGVR, unpaginatedPrewarm)
 
 	// The cohort ctx must present the GROUP the shared CRB grants (a1Group),
 	// exactly as a real cohort representative does — a username-only cohort
@@ -83,7 +79,7 @@ func TestR1_SeedOneWidget_ResolveCtxCarriesTheGatesSink(t *testing.T) {
 		seedTarget{Username: a1Alice, Groups: []string{a1Group}}, endpoints.Endpoint{}, nil)
 	key, handle, inputs := dispatchCacheLookupKey(seedCtx, "widgets",
 		h1WidgetGVR.Group, h1WidgetGVR.Version, h1WidgetGVR.Resource,
-		h1NS, h1WName, -1, -1, effectiveKeyExtras(seedCtx, entry.W.Object, nil))
+		h1NS, h1WName, -1, -1, effectiveKeyExtras(seedCtx, liveObj(entry).Object, nil))
 	if handle == nil || key == "" || inputs == nil || inputs.BindingUID == "" {
 		t.Fatalf("PRECONDITION: the seed cohort must derive a live, non-empty-BindingUID widgets key — otherwise "+
 			"seedOneWidget short-circuits for the #95 reason and this arm proves nothing; key=%q handle=%v inputs=%+v",
@@ -163,7 +159,7 @@ func TestR1_SeedOneWidget_ResolveCtxCarriesTheGatesSink(t *testing.T) {
 	t.Cleanup(cache.ResetResolvedCacheForTest)
 	ctlKey, ctlHandle, ctlInputs := dispatchCacheLookupKey(seedCtx, "widgets",
 		h1WidgetGVR.Group, h1WidgetGVR.Version, h1WidgetGVR.Resource,
-		h1NS, h1WName, -1, -1, effectiveKeyExtras(seedCtx, entry.W.Object, nil))
+		h1NS, h1WName, -1, -1, effectiveKeyExtras(seedCtx, liveObj(entry).Object, nil))
 	if ctlHandle == nil || ctlKey == "" || ctlInputs == nil {
 		t.Fatal("control: the store reset left no live handle to re-derive the key through")
 	}

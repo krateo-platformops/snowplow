@@ -39,7 +39,7 @@ func TestS258_V7_ReseededKeyEqualsRotatedCustomerKey(t *testing.T) {
 
 	navHarv := newNavWidgetHarvester()
 	e := reseedWidgetEntry()
-	navHarv.harvestNavWidget(e.W, e.GVR, e.Pagination)
+	harvestEntry(navHarv, e)
 	deps := rePrewarmDeps{harvester: newContentPrewarmHarvester(), navHarv: navHarv, authnNS: h1NS}
 
 	// The rotation: a real binding ADD for carol.

@@ -149,7 +149,7 @@ func eHarvestWidget(h *navWidgetHarvester, name string, gvr schema.GroupVersionR
 	w.SetNamespace("krateo-system")
 	w.SetName(name)
 	w.SetGroupVersionKind(schema.GroupVersionKind{Group: gvr.Group, Version: gvr.Version, Kind: "W"})
-	h.harvestNavWidget(w, gvr, unpaginatedPrewarm)
+	harvestLive(h, w, gvr, unpaginatedPrewarm)
 }
 
 func eRA(name string) templatesv1.ObjectReference {
@@ -216,7 +216,7 @@ func TestF3bR2_NavOrderFlatSeedOrder(t *testing.T) {
 
 	prevW := seedOneWidgetFn
 	seedOneWidgetFn = func(ctx context.Context, e navWidgetEntry, _ string, _ seedScopeMode) error {
-		rec.record("widget", e.W.GetName(), eIdentityLabel(ctx))
+		rec.record("widget", e.Name, eIdentityLabel(ctx))
 		return nil
 	}
 	t.Cleanup(func() { seedOneWidgetFn = prevW })
@@ -399,7 +399,7 @@ func TestF3bR2_C_r2_1_NavOrderTotalOrder_RootIndexInverted(t *testing.T) {
 
 	prevW := seedOneWidgetFn
 	seedOneWidgetFn = func(ctx context.Context, e navWidgetEntry, _ string, _ seedScopeMode) error {
-		rec.record("widget", e.W.GetName(), eIdentityLabel(ctx))
+		rec.record("widget", e.Name, eIdentityLabel(ctx))
 		return nil
 	}
 	t.Cleanup(func() { seedOneWidgetFn = prevW })

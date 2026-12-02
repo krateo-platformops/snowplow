@@ -1,8 +1,10 @@
 // reseed_engine.go — #258 reseed engine: the composition over the seed
 // primitives (seedOneWidgetFn/seedOneRestactionFn) that re-resolves a target
 // under its CURRENT sub-generation key. reseedTargets takes units IN HAND from
-// the harvester — NEVER re-fetched (the #258 amplification bound depends on not
-// walking/fetching).
+// the harvester as COORDINATES (#859: no widget copy); the seed reads each widget
+// from the live informer when it resolves it, so a reseed resolves the spec the
+// informer holds now. It never walks and never reads the apiserver (the #258
+// amplification bound depends on that): the read is an informer indexer read.
 //
 // It funnels reseedUnderCurrentIdentity, which stamps the current sub-gen under
 // the subject/representative identity (NEVER the SA), customer-priority-yielded
@@ -132,10 +134,7 @@ func reseedClass(req reseedRequest) string {
 
 func reseedTargetLabel(req reseedRequest) string {
 	if req.isWidget {
-		if req.widget.W != nil {
-			return req.widget.W.GetNamespace() + "/" + req.widget.W.GetName()
-		}
-		return "<nil-widget>"
+		return req.widget.Namespace + "/" + req.widget.Name
 	}
 	return req.ra.Namespace + "/" + req.ra.Name
 }
@@ -164,8 +163,5 @@ func enumerateRotatedResidentTargets(ctx context.Context, deps rePrewarmDeps, ro
 }
 
 func reseedWidgetNSName(e navWidgetEntry) string {
-	if e.W == nil {
-		return ""
-	}
-	return e.W.GetNamespace() + "/" + e.W.GetName()
+	return e.Namespace + "/" + e.Name
 }

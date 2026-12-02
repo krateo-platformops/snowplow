@@ -36,7 +36,7 @@ func obsHarvestWidget(h *navWidgetHarvester, ns, name string, perPage, page int)
 	w.SetGroupVersionKind(schema.GroupVersionKind{
 		Group: obsWidgetGVR().Group, Version: obsWidgetGVR().Version, Kind: "Flex",
 	})
-	h.harvestNavWidget(w, obsWidgetGVR(), newPrewarmPagination(perPage, page))
+	harvestLive(h, w, obsWidgetGVR(), newPrewarmPagination(perPage, page))
 }
 
 func TestIssue1127Obs_HarvestForgotten_CountsRemovalsNotHookFirings(t *testing.T) {
