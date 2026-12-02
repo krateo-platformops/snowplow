@@ -53,7 +53,9 @@ class ProfSnow:
         return load606.Response(200, b"\x1f\x8bcpu", 1)
 
 
-PLAN = load606.CpuPlan(profile_s=30, storm_s=600, every_s=300, burst_at_s=1350)
+# #1717: these tests pin the profiler's schedule when it MAY profile the gated phases (profile_gated); the default
+# (kept out of them) is pinned in tests/test_1717_instrument_gaps.py
+PLAN = load606.CpuPlan(profile_s=30, storm_s=600, every_s=300, burst_at_s=1350, profile_gated=True)
 
 
 def _profile(tmp_path, plan=PLAN, until=2700.0, anchor=0.0, fail_first=0):
@@ -193,14 +195,15 @@ class ThreadSnow(SampleSnow):
 
 def test_memwatch_profiles_on_its_own_thread_and_keeps_its_cadence(tmp_path):
     snow, recs = ThreadSnow(), []
-    plan = load606.CpuPlan(profile_s=1, storm_s=100, every_s=300)
+    plan = load606.CpuPlan(profile_s=1, storm_s=100, every_s=300, profile_gated=True)
     out = tmp_path / "out"
     load606.memwatch(snow, lambda: TOKEN, duration_s=3.2, interval_s=0.2, burst_interval_s=0.2,
                      out_dir=str(out), sink=recs.append, cpu=plan)
     kinds = [r["kind"] for r in recs]
     assert kinds[0] == "mem_start" and kinds[-1] == "mem_end"
     assert recs[0]["cpu_plan"] == {"profile_s": 1, "storm_s": 100, "every_s": 300,
-                                   "burst_at_s": None, "burst_pre_s": 60, "burst_post_s": 240}
+                                   "burst_at_s": None, "burst_pre_s": 60, "burst_post_s": 240,
+                                   "profile_gated": True}
     cpus = [r for r in recs if r["kind"] == "cpu_profile"]
     assert len(cpus) >= 2 and all(r["profile"] and r["window"] == "storm" for r in cpus)
     assert recs[-1]["cpu_profiles"] == len(cpus)
@@ -238,7 +241,7 @@ def test_the_storm_runs_until_storm_s_after_the_load_is_seen(tmp_path):
     1.5 s after the start; the load is seen at ~2 s, so profiles keep going
     back to back until ~3.5 s."""
     snow, recs = LoadSnow(), []
-    plan = load606.CpuPlan(profile_s=1, storm_s=1.5, every_s=100)
+    plan = load606.CpuPlan(profile_s=1, storm_s=1.5, every_s=100, profile_gated=True)
     load606.memwatch(snow, lambda: TOKEN, duration_s=4.6, interval_s=0.2, burst_interval_s=0.2,
                      out_dir=str(tmp_path / "out"), sink=recs.append, cpu=plan)
     t0 = recs[0]["t"]
@@ -433,7 +436,7 @@ def test_the_default_plan_profiles_t0_30_60_120_and_the_burst_at_900(tmp_path):
     """The schedule the lead asked for: the storm back to back from t=0 (0,
     30, 60, ..., 120, ...), and the composite burst at t=900 covered from 840
     to 1140."""
-    plan = load606.CpuPlan(burst_at_s=900)                 # every other field: the default
+    plan = load606.CpuPlan(burst_at_s=900, profile_gated=True)    # every other field: the default
     n, recs = _profile(tmp_path, plan=plan, until=1800)
     starts = [r["t_start"] for r in recs if r["profile"]]
     for t in (0, 30, 60, 120):

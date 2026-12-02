@@ -1285,6 +1285,32 @@ class Driver:
 # ─── Freshness ──────────────────────────────────────────────────────────────
 
 
+#: the two spellings a freshness record's `error` takes when the write itself failed (freshness_probe: "mutate
+#: failed"; phases.py's probe proof: "mutate_failed")
+MUTATE_FAILED_ERRORS = ("mutate failed", "mutate_failed")
+
+
+def is_mutate_failed(rec: dict) -> bool:
+    """#1717: a freshness sample whose write failed: its clock never started (no poll), so it says nothing about
+    convergence."""
+    return rec.get("error") in MUTATE_FAILED_ERRORS and not rec.get("polls")
+
+
+def mutate_failed_report(lost: list[dict], total: int) -> dict:
+    """One label's lost samples: how many of `total`, by the write's HTTP status and by the failure's class
+    (never its message: that can quote a URL)."""
+    by_status: dict[str, int] = {}
+    by_class: dict[str, int] = {}
+    for r in lost:
+        st = str(r.get("write_status"))
+        by_status[st] = by_status.get(st, 0) + 1
+        c = r.get("write_error_class") or "unrecorded"
+        by_class[c] = by_class.get(c, 0) + 1
+    return {"lost": len(lost), "of": total, "by_write_status": dict(sorted(by_status.items())),
+            "by_error_class": dict(sorted(by_class.items())),
+            "note": "the write failed, so no freshness clock started; not counted as unconverged"}
+
+
 def freshness_probe(client: HttpClient, token: str, path: str,
                     mutate: Callable[[str], bool], *, samples: int = 60,
                     poll_ms: int = 100, budget_s: float = 30.0,
@@ -1338,7 +1364,8 @@ def freshness_probe(client: HttpClient, token: str, path: str,
             rec = {"kind": "fresh", "label": label, "marker": marker,
                    "converged": False, "latency_ms": None, "polls": 0,
                    "error": "mutate failed", "poll_ms": poll_ms, "t": tw,
-                   "write_status": w.status, "write_error": w.error}
+                   "write_status": w.status, "write_error": w.error,
+                   "write_error_class": getattr(w, "error_class", "")}
             out.append(rec)
             sink(rec)
             continue
@@ -2079,9 +2106,63 @@ def cpu_profile_windows(mem: list[dict]) -> dict | None:
                        for r in mem if r.get("kind") == "cpu_profile" and not r.get("profile")]}
 
 
+PROFILING_KEPT_OUT = "kept_out_of_gated_phases"
+PROFILING_IN_GATED = "profiled_gated_phases"
+PROFILING_LEGACY = "legacy_plan_profiled_gated_phases"
+
+
+def profiling_policy(win: dict | None) -> str | None:
+    """#1717: what the plan said about the gated phases (storm, churn, steady): kept out (the bench's choice:
+    profiles only inside the burst window), profiled them (`--cpu-profile-gated`: a profiling run), or, for a plan
+    recorded before #1717 (no `profile_gated` key), the old behaviour: back-to-back profiles through the storm
+    and periodic ones after it."""
+    if win is None:
+        return None
+    pg = win["plan"].get("profile_gated")
+    return PROFILING_LEGACY if pg is None else PROFILING_IN_GATED if pg else PROFILING_KEPT_OUT
+
+
+def profiled_by_phase(win: dict) -> dict:
+    """The seconds the written profiles cover, by gate phase: the storm window, the burst window (the only phase no
+    latency gate judges) and everything else (churn and steady, the periodic profiles' share), from what each
+    profile recorded itself."""
+    iv = [(p["t_start"], p["t_end"]) for p in win["profiles"]]
+    total = _covered(iv, float("-inf"), float("inf"))
+    storm = _covered(iv, win["storm"]["t0"], win["storm"]["t1"])
+    burst = _covered(iv, win["burst"]["t0"], win["burst"]["t1"]) if win.get("burst") else 0.0
+    return {"profiles": len(win["profiles"]), "profiled_s": round(total, 1),
+            "in_storm_s": round(storm, 1), "in_burst_s": round(burst, 1),
+            "in_churn_or_steady_s": round(max(0.0, total - storm - burst), 1)}
+
+
+def profiling_gate_check(win: dict | None) -> dict | None:
+    """#1717 validity: the profiler stayed out of the gated phases, or the run says it did not. None for a plan
+    recorded before #1717 (its profiled seconds are reported, profiling_report), PASS for a plan that kept out
+    and did, FAIL for one that kept out and profiled a gated phase anyway, and FAIL for a plan that opted in
+    (`--cpu-profile-gated`): a run whose gated phases were profiled is a profiling run, not a gate run, and its
+    latency gates are not judged."""
+    pol = profiling_policy(win)
+    if pol is None or pol == PROFILING_LEGACY:
+        return None
+    by = profiled_by_phase(win)
+    gated_s = round(by["in_storm_s"] + by["in_churn_or_steady_s"], 1)
+    c = {"check": "mem606.profiling_gated_phases", "value": gated_s, "bar": "== 0 s profiled in storm, churn or steady",
+         "profiled_by_phase": by}
+    if pol == PROFILING_IN_GATED:
+        return dict(c, result="FAIL", why="the plan profiles the gated phases (--cpu-profile-gated): this is a "
+                                          "profiling run, its latency gates are not judged")
+    if gated_s > 0:
+        return dict(c, result="FAIL", why=f"the plan keeps the profiler out of the gated phases, and "
+                                          f"{gated_s} s of profile fall in them (storm {by['in_storm_s']} s, churn "
+                                          f"or steady {by['in_churn_or_steady_s']} s)")
+    return dict(c, result="PASS")
+
+
 def cpu_storm_check(win: dict | None) -> dict | None:
     if win is None:
         return None
+    if profiling_policy(win) == PROFILING_KEPT_OUT:
+        return None         # #1717: the plan does not profile the storm, so its coverage is not owed
     cov = win["storm"]["coverage"]
     c = {"check": "mem606.cpu_profiles_storm", "value": cov,
          "bar": f">= {CPU_STORM_MIN_COVERAGE} of the storm window "
@@ -2673,12 +2754,27 @@ def store_verification_report(mem: list[dict], fresh: list[dict] | None = None) 
 
 
 def profiling_report(mem: list[dict], navs: list[dict],
-                     k6_loads: list[tuple[float, float, dict]] | None = None) -> dict | None:
+                     k6_loads: list[tuple[float, float, dict]] | None = None,
+                     tops: list[dict] | None = None, fresh: list[dict] | None = None) -> dict | None:
     win = cpu_profile_windows(mem)
     gc = gc_sched_report(mem, win)
     if win is None and gc is None:
         return None
     out = {"cpu": None, "gc_sched": gc, "overhead_measured_on_kind": CPU_PROFILE_OVERHEAD_KIND}
+    if win is not None:
+        # #1717: what the plan said about the gated phases, how many seconds of profile fell in each phase, and what
+        # the profiler cost the pod where the evidence can tell (kubectl top inside vs outside a profile, per phase)
+        from bench import instr1717
+        out["policy"] = {"profiling": profiling_policy(win), "profiled_by_phase": profiled_by_phase(win),
+                         "why": ("profiles are taken only inside the composite burst window, the one phase no "
+                                 "latency gate judges (the bench's choice, #1717)"
+                                 if profiling_policy(win) == PROFILING_KEPT_OUT else
+                                 "this plan profiled the gated phases: its latency is not a gate measurement"
+                                 if profiling_policy(win) == PROFILING_IN_GATED else
+                                 "a plan recorded before #1717: profiles ran back to back through the storm and "
+                                 "periodically after it, inside the gated phases; its latency gates were judged "
+                                 "with them (see latency inside / outside a profile, below)")}
+        out["profiler_cost"] = instr1717.profiler_cost_report(tops or [], win, run_phases(mem, fresh), _phase_of)
     if win is not None:
         by_window = {}
         for p in win["profiles"]:
@@ -2790,6 +2886,25 @@ EXTERNAL_FETCH_PREFIX = "snowplow_external_fetch"
 # The /debug/vars prefixes memwatch must capture so every key above is seen.
 # run606's MEM_VARS_PREFIXES default IS this tuple (printed by `prefixes`), and
 # `check-prefixes` refuses a run-8 run whose prefixes miss any RUN8_KEYS value.
+#: #1717: the /debug/vars families whose presence is a fact about the SUT, not about the bench: name -> the expvar
+#: key prefix (a family of several keys ends with `_`; a single gauge is its whole name). Names as the SUT publishes
+#: them: first_login_lane (dispatchers/first_login_lane.go registerFirstLoginLaneMetrics, snowplow #1646 / PR #1648,
+#: NOT on main at 513e7213), build_join (dispatchers/build_flight.go registerBuildFlightMetrics, the same PR) and
+#: learned_classes_unseeded_capacity (cache/learned_identities.go publishLearnedClassesExpvar, on main). A family
+#: the SUT does not publish is recorded ABSENT per sample (mem_sample `families`), never 0; one the arm DECLARES
+#: expected (EXPECTED_EXPVAR_FAMILIES) and the SUT lacks refuses the run at the preflight (expvar_families_read).
+TRACKED_FAMILIES = {
+    "first_login_lane": "snowplow_first_login_lane_",
+    "build_join": "snowplow_build_join_",
+    "learned_classes_unseeded_capacity": "snowplow_learned_classes_unseeded_capacity",
+}
+
+
+def families_present(doc: dict) -> dict[str, bool]:
+    """Which TRACKED_FAMILIES a /debug/vars document carries (a key with the family's prefix)."""
+    return {n: any(k.startswith(p) for k in doc) for n, p in TRACKED_FAMILIES.items()}
+
+
 RUN8_VARS_PREFIXES = (
     "snowplow_apistage_content_fill",     # PR-0 family + #719 admission_*
     "snowplow_nested_resolve_",           # #720 nested gate
@@ -2835,6 +2950,8 @@ RUN8_VARS_PREFIXES = (
     "snowplow_apiserver_fallthrough_cells",
     "snowplow_resolve_collection_lists",  # #988 (PR #991): a resolve's collection LISTs on the wire
     "snowplow_crd_discovery",             # schema relists / build requests, on both mechanisms
+    # #1717: the first-login lane, the build-join and the unseeded-capacity gauge (TRACKED_FAMILIES, one source)
+    *TRACKED_FAMILIES.values(),
     SLOW_REQUEST_PREFIX,                  # #1054: the slow-call record, phase histogram and snapshots
     REFRESH_CYCLE_PREFIX,                 # #1099: refresh-cycle Puts, wait and duration per tier
     STALE_TO_PUSH_PREFIX,                 # #1082: stale serve -> frame written, per layer
@@ -2944,7 +3061,8 @@ def prefixes_missing(prefixes) -> list[str]:
     `prefixes` captures."""
     ps = tuple(p for p in prefixes if p)
     need = (set(RUN8_KEYS.values()) | set(RUN9_KEYS.values()) | set(TIER_KEYS.values())
-            | set(EGRESS_KEYS.values()) | {RESOLVE_MEMO_KEY, CUSTOMER_SERVES_KEY, CUSTOMER_COLD_KEY})
+            | set(EGRESS_KEYS.values()) | {RESOLVE_MEMO_KEY, CUSTOMER_SERVES_KEY, CUSTOMER_COLD_KEY}
+            | set(TRACKED_FAMILIES.values()))
     return sorted(k for k in need if not ps or not k.startswith(ps))
 
 
@@ -4279,6 +4397,7 @@ def evaluate(navs: list[dict], fresh: list[dict], vars_series: list[dict],
     # EVERY mode present. An annotation-only run gates exactly as before.
     gate_labels = set(th.get("fresh_gate_labels", ("list_dep@10",)))
     curve = {}
+    mutate_failed: dict[str, dict] = {}
     labels = sorted({f.get("label", "?") for f in fresh})
     rated = [l for l in labels if "@" in l]
     gate_rate = th.get("fresh_gate_rate", "10")
@@ -4294,10 +4413,17 @@ def evaluate(navs: list[dict], fresh: list[dict], vars_series: list[dict],
         # A sample taken while snowplow was not Ready measures the outage, not
         # freshness: it is excluded from the gate and counted in the report.
         rows = [f for f in fresh if f.get("label") == label and f.get("valid") is not False]
+        # #1717: a sample whose WRITE failed never started a freshness clock (polls=0): the probe lost it, snowplow
+        # did not fail to converge. It leaves the convergence count and is reported apart (mutate_failed), and
+        # the phase's validity says how many samples were lost this way
+        lost = [f for f in rows if is_mutate_failed(f)]
+        rows = [f for f in rows if not is_mutate_failed(f)]
         lat = [f["latency_ms"] for f in rows if f.get("converged")]
         unconverged = sum(1 for f in rows if not f.get("converged"))
+        if lost:
+            mutate_failed[label] = mutate_failed_report(lost, len(rows) + len(lost))
         if "@" in label and label not in gate_labels:
-            curve[label] = {"samples": len(rows), "unconverged": unconverged,
+            curve[label] = {"samples": len(rows), "unconverged": unconverged, "mutate_failed": len(lost),
                             "p50_ms": pct(lat, 50), "p95_ms": pct(lat, 95),
                             "max_ms": max(lat) if lat else None}
             continue
@@ -4313,6 +4439,10 @@ def evaluate(navs: list[dict], fresh: list[dict], vars_series: list[dict],
                    th["fresh_p95_ms"], checks)
         _check(f"fresh_samples[{label}]", len(rows), ">=",
                th["min_fresh_samples"], validity)
+        validity[-1]["mutate_failed"] = len(lost)
+        if lost:
+            validity[-1]["note"] = (f"{len(lost)} sample(s) lost to a failed write (mutate_failed): not counted "
+                                    f"here, and not counted as unconverged")
     if not fresh:
         _check("fresh_p95_ms", None, "<=", th["fresh_p95_ms"], checks)
 
@@ -4402,6 +4532,12 @@ def evaluate(navs: list[dict], fresh: list[dict], vars_series: list[dict],
     storm = cpu_storm_check(cpu_profile_windows(mem or []))
     if storm is not None:
         validity.append(storm)
+    # #1717: the profiler stayed out of the gated phases (or the plan said it would not), and every expvar family
+    # the arm declared expected was carried by the SUT's samples
+    from bench import instr1717
+    for c in (profiling_gate_check(cpu_profile_windows(mem or [])), instr1717.families_check(preflights, mem or [])):
+        if c is not None:
+            validity.append(c)
 
     econ = None
     if len(vars_series) >= 2:
@@ -4425,6 +4561,8 @@ def evaluate(navs: list[dict], fresh: list[dict], vars_series: list[dict],
         "max_nav_ms": max((n["wall_ms"] for n in navs), default=None),
         **refresher_gauges_report(vars_series, mem or [], k6 is not None),
         "fresh_curve_report_only": curve,
+        # #1717: samples whose write failed (the mutator refused, polls=0), per label; not convergence
+        "fresh_mutate_failed_report_only": mutate_failed,
         # churn modes present ("list_dep" = annotation, "list_dep_status" =
         # status condition); each gates at its own @10 label
         "fresh_modes": modes,
@@ -4516,7 +4654,10 @@ def evaluate(navs: list[dict], fresh: list[dict], vars_series: list[dict],
                 f"{what} is missing, not zero")
     report["profiling"] = profiling_report(
         mem or [], navs,
-        k6eval.k6_page_loads(k6.get("k6")) if k6 is not None else None)
+        k6eval.k6_page_loads(k6.get("k6")) if k6 is not None else None, tops or [], phase_src)
+    # #1717: the first-login lane, build-join and unseeded-capacity families, and the viewed-tier enqueue bursts
+    report["expvar_families_report_only"] = _report_only(instr1717.families_report, mem or [], phase_src)
+    report["viewed_burst_report_only"] = _report_only(instr1717.viewed_burst_report, mem or [], phase_src)
     # #1054: the slow-call record per run (report only; UNMEASURED on a build without it)
     from bench import slowcall
     report["slow_requests"] = slowcall.report(mem or [], SLOW_REQUEST_PREFIX)
@@ -5173,6 +5314,11 @@ def _cmd_preflight_summary(a) -> int:
             + (f" reread: routes={m['reread'].get('routes')} same={m['reread'].get('same')}"
                if m.get("reread") else "")),
             flush=True)
+    ef = rec.get("expvar_families")
+    if ef:
+        said = ", ".join(f"{n}={'present' if v else 'ABSENT'}" for n, v in sorted((ef.get("families") or {}).items()))
+        print(f"[preflight] expvar families (#1717): {said or 'not read: ' + str(ef.get('why'))}; declared expected: "
+              f"{', '.join(ef.get('expected') or []) or 'none'}", flush=True)
     for x in rec.get("refused") or []:
         print(f"[preflight] REFUSED {x.get('path')} -> {x.get('status')}: "
               f"{(x.get('body') or '')[:200]}", flush=True)
@@ -5307,6 +5453,58 @@ def _preflight(client: HttpClient, token: str, portal: "Portal", *,
     return out
 
 
+def parse_expected_families(text: str | None) -> list[str]:
+    """The arm's EXPECTED_EXPVAR_FAMILIES (space- or comma-separated TRACKED_FAMILIES names), sorted and without
+    repeats. A name that is not tracked is refused at once (a typo would otherwise declare nothing)."""
+    names = sorted({x for x in (text or "").replace(",", " ").split() if x})
+    bad = [x for x in names if x not in TRACKED_FAMILIES]
+    if bad:
+        raise ValueError(f"EXPECTED_EXPVAR_FAMILIES names {', '.join(bad)}: not a tracked family "
+                         f"({', '.join(sorted(TRACKED_FAMILIES))})")
+    return names
+
+
+def _cmd_families_parse(a) -> int:
+    try:
+        print(" ".join(parse_expected_families(a.declared)))
+    except ValueError as e:
+        print(f"refusing: {e}", file=sys.stderr)
+        return 2
+    return 0
+
+
+#: how long the preflight's one /debug/vars read for the declared families keeps trying (read_answered)
+FAMILIES_READ_S = 60.0
+
+
+def expvar_families_read(client: HttpClient, token: str, expected: list[str], *, deadline: float,
+                         clock: Callable[[], float] = time.time,
+                         sleep: Callable[[float], None] = time.sleep) -> dict:
+    """#1717: which TRACKED_FAMILIES the SUT publishes now, and whether every one the arm DECLARED expected
+    (EXPECTED_EXPVAR_FAMILIES) is among them. {"status": "read" | "unread", "families": {name: bool}, "expected":
+    [...], "missing": [declared and absent], "unknown": [declared, not a tracked name], "why"}. A read that got no
+    JSON document is "unread" and refuses like a missing family: a declaration is never checked against nothing."""
+    out: dict = {"kind": "expvar_families", "status": "unread", "families": None, "expected": sorted(expected),
+                 "missing": [], "unknown": sorted(x for x in expected if x not in TRACKED_FAMILIES), "why": None}
+    r, attempts = read_answered(client, "/debug/vars", token, deadline=deadline, clock=clock, sleep=sleep)
+    if r is None:
+        out["why"] = f"/debug/vars gave no answer in {len(attempts)} attempt(s) before the preflight's bound"
+        return out
+    if r.status != 200:
+        out["why"] = f"/debug/vars answered {r.status}"
+        return out
+    try:
+        doc = json.loads(r.body)
+    except ValueError:
+        doc = None
+    if not isinstance(doc, dict):
+        out["why"] = "/debug/vars answered no JSON object"
+        return out
+    out.update(status="read", families=families_present(doc))
+    out["missing"] = sorted(x for x in expected if x in TRACKED_FAMILIES and not out["families"][x])
+    return out
+
+
 def _cmd_preflight(a) -> int:
     client = HttpClient(a.snowplow_url)
     t0 = time.perf_counter()
@@ -5320,6 +5518,25 @@ def _cmd_preflight(a) -> int:
     login_ms = (time.perf_counter() - t0) * 1000
     res = preflight(client, tok, _portal_from_args(a), full_walk=a.full_walk)
     res["login_ms"] = round(login_ms, 1)
+    if a.debug_user:
+        # #1717: the SUT's tracked expvar families, read as the debug reader; a family the arm declared and the SUT
+        # lacks (or a read that did not happen) refuses the run here, before any data or load
+        try:
+            fams = expvar_families_read(client, login(a.authn_url, a.debug_user, a.password),
+                                        list(a.expect_family or ()), deadline=time.time() + FAMILIES_READ_S)
+        except Exception as e:  # noqa: BLE001
+            fams = {"kind": "expvar_families", "status": "unread", "families": None,
+                    "expected": sorted(a.expect_family or ()), "missing": [], "unknown": [],
+                    "why": f"the debug reader's login failed ({type(e).__name__})"}
+        res["expvar_families"] = fams
+        problems = ([f"declared expected, absent from this SUT: {n}" for n in fams["missing"]]
+                    + [f"declared, not a tracked family: {n}" for n in fams["unknown"]]
+                    + ([f"the families could not be read: {fams['why']}"]
+                       if fams["status"] != "read" and a.expect_family else []))
+        for why in problems:
+            res["refused"].append({"path": "(expvar families)", "status": None, "body": why})
+        if problems:
+            res["ok"] = False
     print(json.dumps(res, default=str), flush=True)
     if not res["ok"]:
         print("preflight REFUSED: " + "; ".join(
@@ -6242,6 +6459,9 @@ def mem_sample(client: HttpClient, token: str | None,
         rec["prewarm_complete"] = v.get("snowplow_prewarm_complete")
         hit, miss = _sum_l1(v.get("snowplow_dispatch_l1_lookups"))
         rec["l1_lookups"] = (hit + miss) if hit is not None else None
+        # #1717: which tracked families this SUT publishes, read from the whole document (not from the prefixes the
+        # capture was asked for): a family the SUT lacks is a recorded state of every sample, not a missing field
+        rec["families"] = families_present(v)
         if extra_prefixes:
             rec["extra"] = {k: v[k] for k in sorted(v) if k.startswith(tuple(extra_prefixes))}
         g = client.get("/debug/pprof/goroutine?debug=1", token)
@@ -6273,6 +6493,15 @@ class CpuPlan:
     burst_at_s: float | None = None
     burst_pre_s: float = 60.0
     burst_post_s: float = 240.0
+    # #1717: may the profiler run in the GATED phases (storm, churn, steady)? A run's latency gates judge those
+    # phases; a back-to-back profile in the storm sat on a pod at 3.99 of 4 cores (run 34 attempt 7), a cost nothing
+    # measured at that load. The bench's choice (`--cpu-profile-gated` opts in): False, profile only inside the
+    # burst window, the one phase no latency gate judges. The windows still define the phases either way. The
+    # dataclass default is that choice too; a plan recorded before #1717 has no such key (profiling_policy: "legacy").
+    profile_gated: bool = False
+
+    def burst_end(self, anchor: float) -> float | None:
+        return None if self.burst_at_s is None else anchor + self.burst_at_s + self.burst_post_s
 
     def window(self, now: float, anchor: float) -> str | None:
         """The back-to-back window `now` lies in (anchor = when the load was
@@ -6346,7 +6575,15 @@ def cpu_profiler(client: HttpClient, plan: CpuPlan, *, token_fn: Callable[[], st
     while not stopped():
         now, anchor = clock(), anchor_fn()
         window = plan.window(now, anchor)
-        if window is None:
+        if not plan.profile_gated:
+            # #1717: only a profile that ENDS inside the burst window is taken; anywhere else the profiler waits
+            # (for the burst window's start, or, once it is over, until the stream ends)
+            end = plan.burst_end(anchor)
+            if window != "burst" or end is None or now + plan.profile_s > end:
+                nxt = plan.next_window_start(now, anchor)
+                sleep(max(0.1, retry_s if nxt is None else min(nxt - now, retry_s)))
+                continue
+        elif window is None:
             if last is None or now - last >= plan.every_s:
                 window = "periodic"
             else:
@@ -6509,7 +6746,8 @@ def _cmd_memwatch(a) -> int:
     client = HttpClient(a.snowplow_url)
     sink = _jsonl_sink(a.out)
     cpu = (CpuPlan(profile_s=a.cpu_profile_s, storm_s=a.cpu_storm_s, every_s=a.cpu_every_s,
-                   burst_at_s=a.burst_at_s) if a.cpu_profile_s > 0 else None)
+                   burst_at_s=a.burst_at_s, profile_gated=a.cpu_profile_gated)
+           if a.cpu_profile_s > 0 else None)
     memwatch(client, lambda: login(a.authn_url, a.user, a.password),
              duration_s=a.duration_s, interval_s=a.interval_s,
              profile_every_s=a.profile_every_s, out_dir=a.out_dir, sink=sink,
@@ -7107,7 +7345,17 @@ def main(argv: list[str] | None = None) -> int:
     pf.add_argument("--builders-ns", default="krateo-system")
     pf.add_argument("--full-walk", action="store_true",
                     help="also record the closure walk (report-only metric)")
+    pf.add_argument("--debug-user", default=None,
+                    help="#1717: also read /debug/vars as this identity (the debug reader) and record which "
+                         "tracked expvar families the SUT publishes")
+    pf.add_argument("--expect-family", action="append", default=None,
+                    help="#1717: a family (TRACKED_FAMILIES name) the arm declares the SUT must publish "
+                         "(repeatable); absent = the preflight refuses")
     pf.set_defaults(func=_cmd_preflight)
+    fp = sub.add_parser("families-parse", help="#1717: check an arm's EXPECTED_EXPVAR_FAMILIES declaration "
+                                               "(offline) and print its names")
+    fp.add_argument("--declared", default="")
+    fp.set_defaults(func=_cmd_families_parse)
     gr = sub.add_parser("go-runtime", help="the GC settings the snowplow process runs with "
                                            "(/debug/vars snowplow_go_runtime), and its boot window, as JSON lines")
     for flag in ("--snowplow-url", "--authn-url", "--user", "--password", "--preflight-user", "--init"):
@@ -7153,6 +7401,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="one CPU profile every this many seconds outside the windows")
     mw.add_argument("--burst-at-s", type=float, default=None,
                     help="the composite burst, seconds after the load is seen")
+    mw.add_argument("--cpu-profile-gated", action="store_true",
+                    help="#1717: also profile in the gated phases (storm, churn, steady); default: only in the "
+                         "burst window")
     mw.set_defaults(func=_cmd_memwatch)
     ds = sub.add_parser("driver-stuck", help="kubectl get pods -l job-name=<job> -o json on "
                         "stdin -> exit 1 + the reason when a driver pod will not start")

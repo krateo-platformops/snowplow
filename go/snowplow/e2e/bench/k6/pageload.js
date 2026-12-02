@@ -50,8 +50,11 @@ export const OBSERVER = `(() => {
                                armLogin: false, submitAt: 0, signinMs: null, armClick: false,
                                reqEnd: 0, lastMut: 0, open: [], lastAnswer: null, liveEv: [],
                                liveFrames: 0, liveRefetches: 0, liveFirst: 0, callClass: [],
-                               armedAt: {}, loadKeys: {} };
+                               armedAt: {}, loadKeys: {}, hops: [], marks: [], marksRejected: 0, marksObserved: false,
+                               markFrom: 0 };
   const sel = '[data-widget-renderer]';
+  const markNameOf = ${markNameOf.toString()};
+  const hopPathOf = ${hopPathOf.toString()};
   const sseStreamOf = ${sseStreamOf.toString()};
   const callOf = ${callOf.toString()};
   const timingOf = ${timingOf.toString()};
@@ -60,10 +63,13 @@ export const OBSERVER = `(() => {
   const serveOutcomeOf = ${serveOutcomeOf.toString()};
   const countsAsChange = ${countsAsChange.toString()};
   // a new load starts: what the last one saw of live updates and answers is not this one's
-  const restart = (now) => {
+  const restart = (now, from) => {
     b.navT0 = now; b.saw = false; b.goneAt = 0; b.lastAnswer = null;
     b.liveFrames = 0; b.liveRefetches = 0; b.liveFirst = 0; b.liveEv = []; b.loadKeys = {};
+    b.hops = []; b.markFrom = from === undefined ? now : from;
   };
+  // #1717: one history hop, as the page's own router made it: its kind and the path ALONE, on the load's clock
+  const hop = (kind) => { b.hops.push([kind, hopPathOf(window.location), performance.now()]); };
   const tick = (records) => {
     const n = document.querySelectorAll(sel).length;
     const now = performance.now();
@@ -81,15 +87,19 @@ export const OBSERVER = `(() => {
     const now = performance.now();
     b.armLogin = false;
     b.signinMs = now - b.submitAt;
-    restart(now);
+    // the first page's marks count from the submit (a mark between the submit and the app leaving /login is the
+    // arrival's: its offset is negative against t0)
+    restart(now, b.submitAt);
     b.count = document.querySelectorAll(sel).length;
     b.saw = b.count > 0;
   };
   for (const k of ['pushState', 'replaceState']) {
     const orig = history[k];
-    history[k] = function () { const r = orig.apply(this, arguments); leave(); return r; };
+    // #1717: the hop is recorded AFTER leave(): the hop that leaves /login starts the first page's clock, so it is
+    // the sequence's first entry, at 0
+    history[k] = function () { const r = orig.apply(this, arguments); leave(); hop(k); return r; };
   }
-  window.addEventListener('popstate', leave);
+  window.addEventListener('popstate', () => { leave(); hop('popstate'); });
   // a route click's clock starts AT the click, in the page (not when k6's
   // driver, a CDP round trip earlier, armed it)
   document.addEventListener('click', () => {
@@ -199,6 +209,21 @@ export const OBSERVER = `(() => {
   // (callOf); browser.js drains window.__benchCalls into browser_call_ms
   const calls = window.__benchCalls = [];
   if (window.PerformanceObserver) {
+    // #1717: the frontend's own User Timing marks, krateo:* only (markNameOf), buffered so a mark made before this
+    // observer registered is still seen. Each is kept with its time on the load clock (performance.now()); a
+    // load reads the ones inside its window (navOf). A browser that cannot observe 'mark' leaves marksObserved
+    // false: the report says "cannot see", never "none fired".
+    try {
+      new window.PerformanceObserver((list) => {
+        for (const e of list.getEntries()) {
+          const name = markNameOf(e.name);
+          // a krateo:* name outside the closed form (or past the buffer) is counted; other libraries' marks are not ours
+          if (name === null) { if (String(e.name).indexOf('krateo:') === 0) b.marksRejected++; continue; }
+          if (b.marks.length < 4096) b.marks.push({ name, t: e.startTime }); else b.marksRejected++;
+        }
+      }).observe({ type: 'mark', buffered: true });
+      b.marksObserved = true;
+    } catch (e) { /* no User Timing observer: marksObserved stays false */ }
     try {
       new window.PerformanceObserver((list) => {
         for (const e of list.getEntries()) {
@@ -283,6 +308,42 @@ function countsAsChange (pending, lastAnswer) {
 function serveOutcomeOf (headers) {
   const v = (headers && headers.get && headers.get('X-Snowplow-Serve-Outcome')) || ''
   return v === 'fresh' || v === 'stale' || v === 'cold' ? v : 'none'
+}
+
+// #1717: a User Timing mark name the bench records: `krateo:` and a short lowercase word with digits, dots, dashes
+// or underscores (the frontend's krateo:nav-answer, krateo:page-read-start, krateo:page-answer, and any later
+// krateo:*). Anything else (another prefix, a name that carries a path, an id or a user: a mark name is free text)
+// is not recorded, only counted. Returns the name or null. Self-contained, shipped into the page as source text.
+function markNameOf (name) {
+  return typeof name === 'string' && /^krateo:[a-z0-9][a-z0-9._-]{0,63}$/.test(name) ? name : null
+}
+
+// #1717: a history hop's path: the pathname only, never the query or the hash (the SPA puts the signed-in user into
+// query strings). Self-contained, shipped into the page as source text.
+function hopPathOf (loc) {
+  return loc && typeof loc.pathname === 'string' ? loc.pathname : ''
+}
+
+// #1717: what a load saw of its own navigation, as the page's observer collected it: `hops` [[kind, path, ms from the
+// load's t0]] (pushState, replaceState, popstate, in order, path only), and `marks` {name: [first ms, last ms, n]} of
+// the krateo:* User Timing marks that fired from `from` (the load's t0; for the sign-in arrival the submit) to
+// `until`. `rejected`: marks outside the closed name form, counted not named. `observed`: the page could observe
+// marks at all (PerformanceObserver took 'mark'), so "none fired" and "cannot see" stay apart. Self-contained.
+function navOf (b, from, until) {
+  const marks = {}
+  for (const m of b.marks || []) {
+    if (m.t < from || m.t > until) continue
+    const k = marks[m.name]
+    const off = Math.round((m.t - b.navT0) * 10) / 10
+    if (!k) marks[m.name] = [off, off, 1]
+    else { k[1] = off; k[2]++ }
+  }
+  return {
+    hops: (b.hops || []).filter((h) => h[2] <= until).map((h) => [h[0], h[1], Math.round((h[2] - b.navT0) * 10) / 10]),
+    marks,
+    rejected: b.marksRejected || 0,
+    observed: !!b.marksObserved,
+  }
 }
 
 function callOf (url, base, duration, status) {
@@ -607,6 +668,14 @@ export function loadFinalOf (r) {
                           read_ms: r.final.readMs })
 }
 
+// #1717: a settled load's navigation record (navOf: its history hops and krateo:* marks), as the JSON string browser.js
+// sets on the load's page-load point as metadata `load_nav` (never tags: per-load numbers). Null for a load that never
+// settled, or one read without the page's nav record.
+export function loadNavOf (r) {
+  if (!r || !r.nav) return null
+  return JSON.stringify({ hops: r.nav.hops, marks: r.nav.marks, rejected: r.nav.rejected, observed: r.nav.observed })
+}
+
 // #1508: why the watch of a load ended without it settling: one line, at most 200 characters, never an
 // identity (`secrets`: the session's users and the password, each replaced). A waitForFunction that ran
 // out its timeout ran to the drive's end; anything else ended the watch early (the page's context went).
@@ -659,4 +728,4 @@ export function signinBoundMs (cfg, tries, retryMs, readMs) {
   return tries * page + (tries - 1) * retryMs + 3 * page + page + signin + readMs
 }
 
-export { callOf, countsAsChange, isLiveRefetch, loadOf, refreshKeysOf, serveOutcomeOf, settledNow, sseStreamOf, timingOf }
+export { callOf, countsAsChange, hopPathOf, isLiveRefetch, loadOf, markNameOf, navOf, refreshKeysOf, serveOutcomeOf, settledNow, sseStreamOf, timingOf }

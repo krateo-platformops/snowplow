@@ -30,8 +30,8 @@ import exec from 'k6/execution'
 import http from 'k6/http'
 import { Counter, Trend } from 'k6/metrics'
 import {
-  LOGIN, OBSERVER, QUIET_MS, callOps, freshClassTags, loadFinalOf, loadOf, loadStart, recordOps, requestLedger, sessionEndTags,
-  settledNow, signinBoundMs, switchDue, watchCause,
+  LOGIN, OBSERVER, QUIET_MS, callOps, freshClassTags, loadFinalOf, loadNavOf, loadOf, loadStart, navOf, recordOps,
+  requestLedger, sessionEndTags, settledNow, signinBoundMs, switchDue, watchCause,
 } from './pageload.js'
 
 const CFG = JSON.parse(open(__ENV.BROWSER_CONFIG || '/opt/k6/browser-config.json'))
@@ -118,6 +118,7 @@ async function markStart (page) {
   await page.evaluate(() => {
     const b = window.__bench
     b.navT0 = performance.now(); b.saw = false; b.goneAt = 0; b.lastAnswer = null; b.armClick = true
+    b.hops = []; b.markFrom = b.navT0
   })
 }
 
@@ -148,9 +149,12 @@ async function settled (page, path, deadline, secrets) {
   if (ms > bound) console.warn(`page settled (${path || 'sign-in'}) after ${ms} ms, past its bound of ${bound} ms`)
   // page.evaluate takes only a function: run loadOf's source as an
   // expression (waitForFunction), keep its value on window, read it back
+  // #1717: the load's own navigation record (its history hops and krateo:* marks, path-only and name-only) rides on
+  // the same read: navOf, shipped like loadOf, run on the page's own observer state at the instant of the read
   await page.waitForFunction(
     `(window.__benchLoad = (${loadOf.toString()})(window.__bench, window.location.pathname, ` +
-    `Array.from(document.querySelectorAll('[data-testid^="widget-"]')).map((e) => e.getAttribute('data-testid'))), true)`,
+    `Array.from(document.querySelectorAll('[data-testid^="widget-"]')).map((e) => e.getAttribute('data-testid'))), ` +
+    `window.__benchLoad.nav = (${navOf.toString()})(window.__bench, window.__bench.markFrom, performance.now()), true)`,
     { polling: 'raf', timeout: LOAD_READ_MS })
   return { load: await page.evaluate(() => window.__benchLoad), bound, ms, cause: null }
 }
@@ -164,12 +168,15 @@ function record (res, tags, actionAt, loadId) {
   md.load_id = loadId
   const fin = loadFinalOf(res.load)
   if (fin !== null) md.load_final = fin
+  const nav = loadNavOf(res.load)
+  if (nav !== null) md.load_nav = nav
   try {
     const watch = { ms: res.ms, cause: res.cause }
     for (const [metric, value, t] of recordOps(res.load, tags, res.bound, actionAt, watch)) METRICS[metric].add(value, t)
   } finally {
     delete md.load_id
     delete md.load_final
+    delete md.load_nav
   }
 }
 
@@ -463,6 +470,7 @@ async function runClass (s, user, k, last, deadline, prevToken, secrets) {
           const b = window.__bench
           b.navT0 = performance.now(); b.saw = false; b.goneAt = 0; b.lastAnswer = null
           b.liveFrames = 0; b.liveRefetches = 0; b.liveFirst = 0; b.liveEv = []; b.loadKeys = {}; b.armClick = false
+          b.hops = []; b.markFrom = b.navT0
           window.history.pushState({}, '', p)
           window.dispatchEvent(new PopStateEvent('popstate'))
         }, route)

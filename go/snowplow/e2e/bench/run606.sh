@@ -141,6 +141,13 @@ EXPECTED_FRONTEND_DIGEST="${EXPECTED_FRONTEND_DIGEST:-}"
 # Unset: the installer's own values apply, and nothing here changes.
 SNOWPLOW_ENV="${SNOWPLOW_ENV:-}"
 python3 -m bench.snowplow_env parse --declared "$SNOWPLOW_ENV" >/dev/null || exit 2
+# #1717: the /debug/vars families this run's SUT must publish (bench.load606 TRACKED_FAMILIES: first_login_lane,
+# build_join, learned_classes_unseeded_capacity), declared per arm like the snowplow env (an image that has a family
+# is declared to; a candidate carrying snowplow PR #1648 declares first_login_lane build_join). The declaration is
+# checked here, offline, and the live SUT at the preflight step: a declared family it does not publish refuses the
+# run before any data or load. Nothing declared: the sampler still records each family present or ABSENT per sample.
+EXPECTED_EXPVAR_FAMILIES="${EXPECTED_EXPVAR_FAMILIES:-}"
+EXPECTED_EXPVAR_FAMILIES="$(python3 -m bench.load606 families-parse --declared "$EXPECTED_EXPVAR_FAMILIES")" || exit 2
 # In a launch of several runs (run606_pair.sh sets it): this run's label, in its snowplow-env record. A Go
 # runtime key NO run declared (GOMEMLIMIT, GOMAXPROCS, ...) that differs between two runs makes their pair
 # INVALID, named; it is compared AFTER the measure, from each run's recorded reading (custlat pair and
@@ -1879,9 +1886,15 @@ s_preflight() {
   log "portal boot root (config.json INIT): $PORTAL_INIT"
   preflight_user
   debug_reader
+  # #1717: the same Job reads the SUT's tracked expvar families as the debug reader (made above) and refuses a
+  # declared one the SUT does not publish
+  local fam_args=()
+  local f
+  for f in $EXPECTED_EXPVAR_FAMILIES; do fam_args+=(--expect-family "$f"); done
   python3 -m bench.load606_job --preflight-only --snowplow-url "$SNOWPLOW_URL" \
       --authn-url "$AUTHN_URL" --password "$PW" --init "$PORTAL_INIT" \
       --frontend-ns "$PORTAL_FRONTEND_NS" --builders-ns "$PORTAL_BUILDERS_NS" \
+      --check-families ${fam_args[@]+"${fam_args[@]}"} \
       > "$OUT/preflight-job.yaml"
   kapply "$OUT/preflight-job.yaml"
   run_preflight_job preflight606 "$OUT/preflight.jsonl" "the run" || return 1
@@ -2210,6 +2223,7 @@ s_measure() {
       --fresh-gap-s "$FRESH_GAP_S" --fresh-delay-s "$THINK_S" \
       --namespaces "$NAMESPACES" \
       --mem-duration-s "$MEASURE_WAIT_S" \
+      $([[ "${CPU_PROFILE_GATED:-0}" != "1" ]] || printf -- '--cpu-profile-gated') \
       $([[ "$FRESH_MODES" == "annotation" ]] || printf -- '--fresh-modes %s' "$FRESH_MODES") \
       $(for x in $MEM_VARS_PREFIXES; do printf -- '--mem-vars-prefix %s ' "$x"; done) \
       --burst-users "$COMPOSITE_BURST_USERS" --burst-at-s "$COMPOSITE_BURST_AT_S" \

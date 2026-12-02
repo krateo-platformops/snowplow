@@ -178,19 +178,25 @@ spec:
 def render_preflight(*, snowplow_url: str, authn_url: str, user: str,
                      password: str, init: str, frontend_ns: str,
                      builders_ns: str, src: str | None = None,
-                     job_name: str = "preflight606") -> str:
+                     job_name: str = "preflight606", debug_user: str | None = None,
+                     expect_families: tuple[str, ...] = ()) -> str:
     """Namespace + ConfigMap + the preflight606 Job: one user, seconds-scale
     (`load606 preflight --full-walk`). Exit 2 = refused (an unserved type or
     a 404 on INIT or a menu route, no sidebar route, a sidebar that changed
     between two reads); product 5xx are recorded in its JSON line, never a
     refusal. The ConfigMap ships bench/identity.py beside load606.py, mounted
-    as bench/identity.py: the record is redacted with it."""
+    as bench/identity.py: the record is redacted with it.
+    #1717: with `debug_user` the Job also reads /debug/vars as that identity (the debug reader) and records which
+    tracked expvar families the SUT publishes; each of `expect_families` the SUT lacks is a refusal (exit 2)."""
+    families = ("" if debug_user is None else
+                f" \\\n  --debug-user {json.dumps(debug_user)}"
+                + "".join(f" --expect-family {json.dumps(f)}" for f in expect_families))
     script = f"""set -eu
 exec python3 -u /opt/load606/load606.py preflight \\
   --snowplow-url {json.dumps(snowplow_url)} --authn-url {json.dumps(authn_url)} \\
   --user {json.dumps(user)} --password {json.dumps(password)} \\
   --init {json.dumps(init)} --frontend-ns {json.dumps(frontend_ns)} \\
-  --builders-ns {json.dumps(builders_ns)} --full-walk
+  --builders-ns {json.dumps(builders_ns)} --full-walk{families}
 """
     return _one_shot_job(job_name, script, src)
 
@@ -287,7 +293,8 @@ def render_mem(*, snowplow_url: str, authn_url: str, user: str, password: str,
                profile_every_s: float = 120.0,
                vars_prefixes: tuple[str, ...] = (), linger_s: float = 3600.0,
                cpu_profile_s: int = 30, cpu_storm_s: float = 600.0,
-               cpu_every_s: float = 300.0, burst_at_s: float | None = None) -> str:
+               cpu_every_s: float = 300.0, burst_at_s: float | None = None,
+               cpu_profile_gated: bool = False) -> str:
     """mem606: the standard memory capture for every run (#710) — memstats
     every interval_s and heap profiles at Ready / under load / after any
     restart, kept in the pod's /out until the collect step copies them.
@@ -307,7 +314,7 @@ python3 -u /opt/load606/load606.py memwatch \\
   --user {json.dumps(user)} --password {json.dumps(password)} \\
   --duration-s {duration_s:g} --interval-s {interval_s:g} --linger-s 0 --stop-file /out/stop \\
   --profile-every-s {profile_every_s:g} --cpu-profile-s {cpu_profile_s:d} \\
-  --cpu-storm-s {cpu_storm_s:g} --cpu-every-s {cpu_every_s:g}{"" if burst_at_s is None else f" --burst-at-s {burst_at_s:g}"} \\
+  --cpu-storm-s {cpu_storm_s:g} --cpu-every-s {cpu_every_s:g}{"" if burst_at_s is None else f" --burst-at-s {burst_at_s:g}"}{" --cpu-profile-gated" if cpu_profile_gated else ""} \\
   --out-dir /out --out {MEM_OUT}{"".join(f" --vars-prefix {json.dumps(x)}" for x in vars_prefixes)} || rc=$?
 printf '{{"kind": "mem_exit", "rc": %d, "t": %d}}\\n' "$rc" "$(date +%s)" >> {MEM_OUT}
 echo "$rc" > /out/exited
@@ -620,6 +627,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--preflight-user", default="scaleuser-0000")
     p.add_argument("--debug-user", default=rbac_model.DEBUG_READER,
                    help="the ONE identity every /debug read is done as (bench/rbac_model.py THE DEBUG READER)")
+    p.add_argument("--check-families", action="store_true",
+                   help="--preflight-only (#1717): the Job also reads the SUT's tracked expvar families as "
+                        "--debug-user; each --expect-family the SUT lacks refuses the preflight")
+    p.add_argument("--expect-family", action="append", default=None,
+                   help="--check-families: a family (bench.load606 TRACKED_FAMILIES name) the arm declares the "
+                        "SUT must publish (repeatable)")
     p.add_argument("--go-runtime-only", action="store_true",
                    help="render only the runtime606 Job: the debug reader reads the GC settings the snowplow "
                         "process runs with (/debug/vars snowplow_go_runtime); its boot window probes /readyz "
@@ -643,6 +656,10 @@ def main(argv: list[str] | None = None) -> int:
                    help="extra /debug/vars key prefixes for mem606 (repeatable)")
     p.add_argument("--mem-duration-s", type=float, default=0.0,
                    help=">0 also renders the mem606 memory/heap sampler Job")
+    p.add_argument("--cpu-profile-gated", action="store_true",
+                   help="#1717: let mem606 take CPU profiles in the GATED phases too (storm, churn, steady). "
+                        "Default: only inside the composite burst window, the one phase no latency gate judges; "
+                        "a run with this flag is a profiling run, its latency gates are not judged")
     p.add_argument("--probe-name", default="bench-app-01-01")
     p.add_argument("--namespaces", type=int, default=50)
     p.add_argument("--comp-group", default="composition.krateo.io")
@@ -691,7 +708,9 @@ def main(argv: list[str] | None = None) -> int:
             snowplow_url=a.snowplow_url, authn_url=a.authn_url,
             user=a.preflight_user, password=a.password, init=a.init,
             frontend_ns=a.frontend_ns, builders_ns=a.builders_ns,
-            job_name=a.preflight_job_name))
+            job_name=a.preflight_job_name,
+            debug_user=a.debug_user if a.check_families else None,
+            expect_families=tuple(a.expect_family or ())))
         return 0
     if a.driver == "k6":
         sys.stdout.write(render_base() + render_k6_driver(a))
@@ -714,7 +733,8 @@ def main(argv: list[str] | None = None) -> int:
             user=a.debug_user, password=a.password,
             duration_s=a.mem_duration_s,
             vars_prefixes=tuple(a.mem_vars_prefix or ()), linger_s=a.linger_s,
-            burst_at_s=a.burst_at_s if a.burst_users > 0 else None))
+            burst_at_s=a.burst_at_s if a.burst_users > 0 else None,
+            cpu_profile_gated=a.cpu_profile_gated))
     if a.fresh_rates:
         sys.stdout.write(render_fresh(
             snowplow_url=a.snowplow_url, authn_url=a.authn_url,
