@@ -206,7 +206,8 @@ def test_default_capture_prefixes_cover_every_run8_key():
                                                   | set(load606.EGRESS_KEYS.values())   # #1189, run 23
                                                   | {load606.RESOLVE_MEMO_KEY,            # snowplow #1284
                                                      load606.CUSTOMER_SERVES_KEY,         # snowplow #1265
-                                                     load606.CUSTOMER_COLD_KEY})
+                                                     load606.CUSTOMER_COLD_KEY}
+                                                  | set(load606.TRACKED_FAMILIES.values()))    # #1717
 
 
 # ─── 3. Q2–Q4 gates: the bars are the rulings, and both sides of each bar ──

@@ -1,0 +1,786 @@
+{
+ "_what": "the #1717 fields of a verdict.json, from synthetic evidence shaped like run 34 attempt 7 (tests/test_1717_instrument_gaps.py::_fixture_verdict); regenerate with UPDATE_1717_FIXTURE=1",
+ "checks.fresh_p95_ms[list_dep@10]": {
+  "bar": "<= 1000",
+  "check": "fresh_p95_ms[list_dep@10]",
+  "result": "PASS",
+  "value": 100
+ },
+ "report.browser.nav_sequence_report_only": {
+  "by_route_visit": {
+   "/compositions warm": {
+    "hops": [
+     {
+      "first_offset": {
+       "max_ms": 2.0,
+       "n": 1,
+       "p50_ms": 2.0,
+       "p95_ms": 2.0,
+       "sum_ms": 2.0
+      },
+      "kind": "pushState",
+      "loads": 1,
+      "path": "/compositions",
+      "share": 1.0
+     }
+    ],
+    "loads": 1,
+    "marks": {
+     "status": "absent",
+     "why": "the pages observed marks in 1 of 1 loads and no krateo:* mark fired: this frontend version has none; absent, not 0"
+    },
+    "marks_rejected": 0,
+    "route": "/compositions",
+    "sequences": [
+     {
+      "hops": [
+       {
+        "i": 0,
+        "kind": "pushState",
+        "offset": {
+         "max_ms": 2.0,
+         "n": 1,
+         "p50_ms": 2.0,
+         "p95_ms": 2.0,
+         "sum_ms": 2.0
+        },
+        "path": "/compositions"
+       }
+      ],
+      "loads": 1,
+      "sequence": "pushState /compositions",
+      "share": 1.0
+     }
+    ],
+    "visit": "warm"
+   },
+   "/dashboard first": {
+    "hops": [
+     {
+      "first_offset": {
+       "max_ms": 0.0,
+       "n": 4,
+       "p50_ms": 0.0,
+       "p95_ms": 0.0,
+       "sum_ms": 0.0
+      },
+      "kind": "pushState",
+      "loads": 4,
+      "path": "/",
+      "share": 1.0
+     },
+     {
+      "first_offset": {
+       "max_ms": 360.0,
+       "n": 4,
+       "p50_ms": 240.0,
+       "p95_ms": 342.0,
+       "sum_ms": 1080.0
+      },
+      "kind": "replaceState",
+      "loads": 4,
+      "path": "/dashboard",
+      "share": 1.0
+     },
+     {
+      "first_offset": {
+       "max_ms": 365.0,
+       "n": 1,
+       "p50_ms": 365.0,
+       "p95_ms": 365.0,
+       "sum_ms": 365.0
+      },
+      "kind": "popstate",
+      "loads": 1,
+      "path": "/dashboard",
+      "share": 0.25
+     }
+    ],
+    "loads": 4,
+    "marks": {
+     "absent_from_sequence": [],
+     "by_mark": {
+      "krateo:nav-answer": {
+       "endpoints": {
+        "/call": 4
+       },
+       "fires_per_load_max": 1,
+       "first_ms": {
+        "max_ms": 200.0,
+        "n": 4,
+        "p50_ms": 121.5,
+        "p95_ms": 188.3,
+        "sum_ms": 563.0
+       },
+       "last_ms": {
+        "max_ms": 200.0,
+        "n": 4,
+        "p50_ms": 121.5,
+        "p95_ms": 188.3,
+        "sum_ms": 563.0
+       },
+       "loads": 4,
+       "share": 1.0
+      },
+      "krateo:page-answer": {
+       "endpoints": {
+        "/call": 3
+       },
+       "fires_per_load_max": 2,
+       "first_ms": {
+        "max_ms": 900.0,
+        "n": 3,
+        "p50_ms": 900.0,
+        "p95_ms": 900.0,
+        "sum_ms": 2700.0
+       },
+       "last_ms": {
+        "max_ms": 950.0,
+        "n": 3,
+        "p50_ms": 950.0,
+        "p95_ms": 950.0,
+        "sum_ms": 2850.0
+       },
+       "loads": 3,
+       "share": 0.75
+      },
+      "krateo:page-drawn": {
+       "endpoints": {
+        "/call": 3
+       },
+       "fires_per_load_max": 1,
+       "first_ms": {
+        "max_ms": 1402.0,
+        "n": 3,
+        "p50_ms": 1401.0,
+        "p95_ms": 1401.9,
+        "sum_ms": 4203.0
+       },
+       "last_ms": {
+        "max_ms": 1402.0,
+        "n": 3,
+        "p50_ms": 1401.0,
+        "p95_ms": 1401.9,
+        "sum_ms": 4203.0
+       },
+       "loads": 3,
+       "share": 0.75
+      },
+      "krateo:page-read-start": {
+       "endpoints": {
+        "/call": 3
+       },
+       "fires_per_load_max": 1,
+       "first_ms": {
+        "max_ms": 304.0,
+        "n": 3,
+        "p50_ms": 302.0,
+        "p95_ms": 303.8,
+        "sum_ms": 906.0
+       },
+       "last_ms": {
+        "max_ms": 304.0,
+        "n": 3,
+        "p50_ms": 302.0,
+        "p95_ms": 303.8,
+        "sum_ms": 906.0
+       },
+       "loads": 3,
+       "share": 0.75
+      }
+     },
+     "deltas_first_ms": {
+      "krateo:nav-answer -> krateo:page-read-start": {
+       "max_ms": 182.0,
+       "n": 3,
+       "p50_ms": 181.0,
+       "p95_ms": 181.9,
+       "sum_ms": 543.0
+      },
+      "krateo:page-answer -> krateo:page-drawn": {
+       "max_ms": 502.0,
+       "n": 3,
+       "p50_ms": 501.0,
+       "p95_ms": 501.9,
+       "sum_ms": 1503.0
+      },
+      "krateo:page-read-start -> krateo:page-answer": {
+       "max_ms": 600.0,
+       "n": 3,
+       "p50_ms": 598.0,
+       "p95_ms": 599.8,
+       "sum_ms": 1794.0
+      }
+     },
+     "observed_loads": 4,
+     "status": "present"
+    },
+    "marks_rejected": 0,
+    "route": "/dashboard",
+    "sequences": [
+     {
+      "hops": [
+       {
+        "i": 0,
+        "kind": "pushState",
+        "offset": {
+         "max_ms": 0.0,
+         "n": 3,
+         "p50_ms": 0.0,
+         "p95_ms": 0.0,
+         "sum_ms": 0.0
+        },
+        "path": "/"
+       },
+       {
+        "i": 1,
+        "kind": "replaceState",
+        "offset": {
+         "max_ms": 240.0,
+         "n": 3,
+         "p50_ms": 240.0,
+         "p95_ms": 240.0,
+         "sum_ms": 720.0
+        },
+        "path": "/dashboard"
+       }
+      ],
+      "loads": 3,
+      "sequence": "pushState / > replaceState /dashboard",
+      "share": 0.75
+     },
+     {
+      "hops": [
+       {
+        "i": 0,
+        "kind": "pushState",
+        "offset": {
+         "max_ms": 0.0,
+         "n": 1,
+         "p50_ms": 0.0,
+         "p95_ms": 0.0,
+         "sum_ms": 0.0
+        },
+        "path": "/"
+       },
+       {
+        "i": 1,
+        "kind": "replaceState",
+        "offset": {
+         "max_ms": 360.0,
+         "n": 1,
+         "p50_ms": 360.0,
+         "p95_ms": 360.0,
+         "sum_ms": 360.0
+        },
+        "path": "/dashboard"
+       },
+       {
+        "i": 2,
+        "kind": "popstate",
+        "offset": {
+         "max_ms": 365.0,
+         "n": 1,
+         "p50_ms": 365.0,
+         "p95_ms": 365.0,
+         "sum_ms": 365.0
+        },
+        "path": "/dashboard"
+       }
+      ],
+      "loads": 1,
+      "sequence": "pushState / > replaceState /dashboard > popstate /dashboard",
+      "share": 0.25
+     }
+    ],
+    "visit": "first"
+   }
+  },
+  "loads": 5,
+  "loads_with_nav": 5,
+  "marks_seen": [
+   "krateo:nav-answer",
+   "krateo:page-answer",
+   "krateo:page-drawn",
+   "krateo:page-read-start"
+  ],
+  "note": "report only; a hop is a path alone (never a query), offsets are ms from the load's t0 (the sign-in arrival's t0 is the hop that leaves /login, so its first hop is at 0); marks are krateo:* only; first_ms / last_ms are a mark's first and last fire in the load",
+  "status": "present"
+ },
+ "report.expvar_families_report_only": {
+  "families": {
+   "build_join": {
+    "by_phase": {
+     "all": {
+      "seconds": 600.0,
+      "snowplow_build_join_cancelled_total": 0,
+      "snowplow_build_join_fell_through_total": 40,
+      "snowplow_build_join_total": 280,
+      "snowplow_build_join_wait_seconds/count": 280,
+      "snowplow_build_join_wait_seconds/sum_sec": 28.0
+     },
+     "burst": {
+      "seconds": 180.0,
+      "snowplow_build_join_cancelled_total": 0,
+      "snowplow_build_join_fell_through_total": 12,
+      "snowplow_build_join_total": 84,
+      "snowplow_build_join_wait_seconds/count": 84,
+      "snowplow_build_join_wait_seconds/sum_sec": 8.399999999999999
+     },
+     "steady": {
+      "seconds": 360.0,
+      "snowplow_build_join_cancelled_total": 0,
+      "snowplow_build_join_fell_through_total": 24,
+      "snowplow_build_join_total": 168,
+      "snowplow_build_join_wait_seconds/count": 168,
+      "snowplow_build_join_wait_seconds/sum_sec": 16.8
+     },
+     "storm": {
+      "seconds": 60.0,
+      "snowplow_build_join_cancelled_total": 0,
+      "snowplow_build_join_fell_through_total": 4,
+      "snowplow_build_join_total": 28,
+      "snowplow_build_join_wait_seconds/count": 28,
+      "snowplow_build_join_wait_seconds/sum_sec": 2.8
+     }
+    },
+    "derived": {
+     "fell_through_share_of_joins": 0.1429
+    },
+    "gauges": {
+     "snowplow_build_join_waiting": {
+      "last": 0,
+      "max": 1
+     }
+    },
+    "restarts": 0,
+    "samples": 41,
+    "samples_with": 41,
+    "status": "present"
+   },
+   "first_login_lane": {
+    "by_phase": {
+     "all": {
+      "seconds": 600.0,
+      "snowplow_first_login_lane_completed_total": 80,
+      "snowplow_first_login_lane_enqueued_total": 120,
+      "snowplow_first_login_lane_handed_back_total": 40,
+      "snowplow_first_login_lane_no_units_total": 4,
+      "snowplow_first_login_lane_rejected_total": 8,
+      "snowplow_first_login_lane_secret_to_complete_seconds/count": 80,
+      "snowplow_first_login_lane_secret_to_complete_seconds/sum_sec": 60.0,
+      "snowplow_first_login_lane_started_total": 120,
+      "snowplow_first_login_lane_units_total": 1600
+     },
+     "burst": {
+      "seconds": 180.0,
+      "snowplow_first_login_lane_completed_total": 24,
+      "snowplow_first_login_lane_enqueued_total": 36,
+      "snowplow_first_login_lane_handed_back_total": 12,
+      "snowplow_first_login_lane_no_units_total": 1,
+      "snowplow_first_login_lane_rejected_total": 2,
+      "snowplow_first_login_lane_secret_to_complete_seconds/count": 24,
+      "snowplow_first_login_lane_secret_to_complete_seconds/sum_sec": 18.0,
+      "snowplow_first_login_lane_started_total": 36,
+      "snowplow_first_login_lane_units_total": 480
+     },
+     "steady": {
+      "seconds": 360.0,
+      "snowplow_first_login_lane_completed_total": 48,
+      "snowplow_first_login_lane_enqueued_total": 72,
+      "snowplow_first_login_lane_handed_back_total": 24,
+      "snowplow_first_login_lane_no_units_total": 3,
+      "snowplow_first_login_lane_rejected_total": 6,
+      "snowplow_first_login_lane_secret_to_complete_seconds/count": 48,
+      "snowplow_first_login_lane_secret_to_complete_seconds/sum_sec": 36.0,
+      "snowplow_first_login_lane_started_total": 72,
+      "snowplow_first_login_lane_units_total": 960
+     },
+     "storm": {
+      "seconds": 60.0,
+      "snowplow_first_login_lane_completed_total": 8,
+      "snowplow_first_login_lane_enqueued_total": 12,
+      "snowplow_first_login_lane_handed_back_total": 4,
+      "snowplow_first_login_lane_no_units_total": 0,
+      "snowplow_first_login_lane_rejected_total": 0,
+      "snowplow_first_login_lane_secret_to_complete_seconds/count": 8,
+      "snowplow_first_login_lane_secret_to_complete_seconds/sum_sec": 6.0,
+      "snowplow_first_login_lane_started_total": 12,
+      "snowplow_first_login_lane_units_total": 160
+     }
+    },
+    "derived": {
+     "completed_share_of_enqueued": 0.6667,
+     "handed_back_share_of_enqueued": 0.3333,
+     "secret_to_complete_mean_s": 0.75
+    },
+    "gauges": {
+     "snowplow_first_login_lane_queue_depth": {
+      "last": 0,
+      "max": 3
+     },
+     "snowplow_first_login_lane_running": {
+      "last": 1,
+      "max": 2
+     }
+    },
+    "restarts": 0,
+    "samples": 41,
+    "samples_with": 41,
+    "status": "present"
+   },
+   "learned_classes_unseeded_capacity": {
+    "by_phase": {
+     "all": {
+      "seconds": 600.0
+     },
+     "burst": {
+      "seconds": 180.0
+     },
+     "steady": {
+      "seconds": 360.0
+     },
+     "storm": {
+      "seconds": 60.0
+     }
+    },
+    "derived": {},
+    "gauges": {
+     "snowplow_learned_classes_unseeded_capacity": {
+      "last": 2,
+      "max": 2
+     }
+    },
+    "restarts": 0,
+    "samples": 41,
+    "samples_with": 41,
+    "status": "present"
+   }
+  },
+  "result": "INFO",
+  "samples": 41,
+  "status": "sampled"
+ },
+ "report.fresh_curve_report_only": {},
+ "report.fresh_mutate_failed_report_only": {
+  "list_dep@10": {
+   "by_error_class": {
+    "ConnectionRefusedError": 2
+   },
+   "by_write_status": {
+    "0": 2
+   },
+   "lost": 2,
+   "note": "the write failed, so no freshness clock started; not counted as unconverged",
+   "of": 40
+  }
+ },
+ "report.profiling.policy": {
+  "profiled_by_phase": {
+   "in_burst_s": 180.0,
+   "in_churn_or_steady_s": 0.0,
+   "in_storm_s": 0.0,
+   "profiled_s": 180.0,
+   "profiles": 6
+  },
+  "profiling": "kept_out_of_gated_phases",
+  "why": "profiles are taken only inside the composite burst window, the one phase no latency gate judges (the bench's choice, #1717)"
+ },
+ "report.profiling.profiler_cost": {
+  "by_phase": {
+   "burst": {
+    "inside_profile": {
+     "max_m": 3990,
+     "n": 12,
+     "p50_m": 3990.0,
+     "p95_m": 3990.0
+    },
+    "not_separable": "every sample of the phase is inside a profile",
+    "outside_profile": null
+   },
+   "steady": {
+    "inside_profile": null,
+    "not_separable": "no sample of the phase is inside a profile",
+    "outside_profile": {
+     "max_m": 3300,
+     "n": 24,
+     "p50_m": 3300.0,
+     "p95_m": 3300.0
+    }
+   },
+   "storm": {
+    "inside_profile": null,
+    "not_separable": "no sample of the phase is inside a profile",
+    "outside_profile": {
+     "max_m": 3300,
+     "n": 5,
+     "p50_m": 3300.0,
+     "p95_m": 3300.0
+    }
+   }
+  },
+  "profiles": 6,
+  "resolution": "kubectl top is metrics-server's average over its own window, sampled every top period; a profile lasts profile_s: a difference below that resolution is not a finding",
+  "samples": 41,
+  "status": "measured"
+ },
+ "report.viewed_burst_report_only": {
+  "by_phase": {
+   "burst": {
+    "intervals": 12,
+    "per_15s": {
+     "max_enq": 5448.0,
+     "n": 12,
+     "p50_enq": 40.0,
+     "p95_enq": 3488.35
+    },
+    "viewed_enqueues": 7733
+   },
+   "steady": {
+    "intervals": 24,
+    "per_15s": {
+     "max_enq": 40.0,
+     "n": 24,
+     "p50_enq": 40.0,
+     "p95_enq": 40.0
+    },
+    "viewed_enqueues": 960
+   },
+   "storm": {
+    "intervals": 4,
+    "per_15s": {
+     "max_enq": 40.0,
+     "n": 4,
+     "p50_enq": 40.0,
+     "p95_enq": 40.0
+    },
+    "viewed_enqueues": 160
+   }
+  },
+  "companions": [
+   "snowplow_refresher_dropped_total",
+   "snowplow_refresher_enqueue_total",
+   "snowplow_refresher_viewed_customer_triggered_total",
+   "snowplow_refresher_viewed_dequeued_total",
+   "snowplow_refresher_viewed_promoted_total",
+   "snowplow_refresher_viewed_skipped_consumed_total",
+   "snowplow_refresher_viewed_unsubscribed_total",
+   "snowplow_deps_dirty_mark_attribution"
+  ],
+  "counter": "snowplow_refresher_viewed_enqueue_total",
+  "intervals": 40,
+  "missing_attribution": [
+   "viewed enqueues by path (which caller enqueued: a dirty mark, a viewer's arming, a promotion, a re-enqueue)",
+   "viewed enqueues by entry class / GVR",
+   "viewed enqueues by identity class (only as a count of classes, never an identity)"
+  ],
+  "note": "per_15s = the interval's viewed enqueues scaled to 15 s; the concurrent deltas and the dirty-mark classes are what moved in the same interval, not a proven source",
+  "result": "INFO",
+  "status": "present",
+  "top_intervals": [
+   {
+    "concurrent": {
+     "enqueue": 16351,
+     "viewed_customer_triggered": 1,
+     "viewed_promoted": 2
+    },
+    "dirty_marks_by_class": {
+     "get": 3,
+     "list_dep": 1600
+    },
+    "dt_s": 15.0,
+    "per_15s": 5448.0,
+    "phase": "burst",
+    "restart": false,
+    "t": 1793000315.0,
+    "viewed_enqueue": 5448
+   },
+   {
+    "concurrent": {
+     "enqueue": 5662,
+     "viewed_customer_triggered": 1,
+     "viewed_promoted": 902
+    },
+    "dirty_marks_by_class": {
+     "get": 3,
+     "list_dep": 100
+    },
+    "dt_s": 15.0,
+    "per_15s": 1885.0,
+    "phase": "burst",
+    "restart": false,
+    "t": 1793000300.0,
+    "viewed_enqueue": 1885
+   },
+   {
+    "concurrent": {
+     "enqueue": 127,
+     "viewed_customer_triggered": 1,
+     "viewed_promoted": 2
+    },
+    "dirty_marks_by_class": {
+     "get": 3,
+     "list_dep": 100
+    },
+    "dt_s": 15.0,
+    "per_15s": 40.0,
+    "phase": "storm",
+    "restart": false,
+    "t": 1793000015.0,
+    "viewed_enqueue": 40
+   },
+   {
+    "concurrent": {
+     "enqueue": 127,
+     "viewed_customer_triggered": 1,
+     "viewed_promoted": 2
+    },
+    "dirty_marks_by_class": {
+     "get": 3,
+     "list_dep": 100
+    },
+    "dt_s": 15.0,
+    "per_15s": 40.0,
+    "phase": "storm",
+    "restart": false,
+    "t": 1793000030.0,
+    "viewed_enqueue": 40
+   },
+   {
+    "concurrent": {
+     "enqueue": 127,
+     "viewed_customer_triggered": 1,
+     "viewed_promoted": 2
+    },
+    "dirty_marks_by_class": {
+     "get": 3,
+     "list_dep": 100
+    },
+    "dt_s": 15.0,
+    "per_15s": 40.0,
+    "phase": "storm",
+    "restart": false,
+    "t": 1793000045.0,
+    "viewed_enqueue": 40
+   },
+   {
+    "concurrent": {
+     "enqueue": 127,
+     "viewed_customer_triggered": 1,
+     "viewed_promoted": 2
+    },
+    "dirty_marks_by_class": {
+     "get": 3,
+     "list_dep": 100
+    },
+    "dt_s": 15.0,
+    "per_15s": 40.0,
+    "phase": "storm",
+    "restart": false,
+    "t": 1793000060.0,
+    "viewed_enqueue": 40
+   },
+   {
+    "concurrent": {
+     "enqueue": 127,
+     "viewed_customer_triggered": 1,
+     "viewed_promoted": 2
+    },
+    "dirty_marks_by_class": {
+     "get": 3,
+     "list_dep": 100
+    },
+    "dt_s": 15.0,
+    "per_15s": 40.0,
+    "phase": "steady",
+    "restart": false,
+    "t": 1793000075.0,
+    "viewed_enqueue": 40
+   },
+   {
+    "concurrent": {
+     "enqueue": 127,
+     "viewed_customer_triggered": 1,
+     "viewed_promoted": 2
+    },
+    "dirty_marks_by_class": {
+     "get": 3,
+     "list_dep": 100
+    },
+    "dt_s": 15.0,
+    "per_15s": 40.0,
+    "phase": "steady",
+    "restart": false,
+    "t": 1793000090.0,
+    "viewed_enqueue": 40
+   },
+   {
+    "concurrent": {
+     "enqueue": 127,
+     "viewed_customer_triggered": 1,
+     "viewed_promoted": 2
+    },
+    "dirty_marks_by_class": {
+     "get": 3,
+     "list_dep": 100
+    },
+    "dt_s": 15.0,
+    "per_15s": 40.0,
+    "phase": "steady",
+    "restart": false,
+    "t": 1793000105.0,
+    "viewed_enqueue": 40
+   },
+   {
+    "concurrent": {
+     "enqueue": 127,
+     "viewed_customer_triggered": 1,
+     "viewed_promoted": 2
+    },
+    "dirty_marks_by_class": {
+     "get": 3,
+     "list_dep": 100
+    },
+    "dt_s": 15.0,
+    "per_15s": 40.0,
+    "phase": "steady",
+    "restart": false,
+    "t": 1793000120.0,
+    "viewed_enqueue": 40
+   }
+  ]
+ },
+ "validity.fresh_samples[list_dep@10]": {
+  "bar": ">= 30",
+  "check": "fresh_samples[list_dep@10]",
+  "mutate_failed": 2,
+  "note": "2 sample(s) lost to a failed write (mutate_failed): not counted here, and not counted as unconverged",
+  "result": "PASS",
+  "value": 38
+ },
+ "validity.mem606.expected_expvar_families": {
+  "bar": "every declared family in at least one mem606 sample",
+  "check": "mem606.expected_expvar_families",
+  "result": "PASS",
+  "value": {
+   "declared": [
+    "build_join",
+    "first_login_lane"
+   ],
+   "missing": []
+  }
+ },
+ "validity.mem606.profiling_gated_phases": {
+  "bar": "== 0 s profiled in storm, churn or steady",
+  "check": "mem606.profiling_gated_phases",
+  "profiled_by_phase": {
+   "in_burst_s": 180.0,
+   "in_churn_or_steady_s": 0.0,
+   "in_storm_s": 0.0,
+   "profiled_s": 180.0,
+   "profiles": 6
+  },
+  "result": "PASS",
+  "value": 0.0
+ }
+}

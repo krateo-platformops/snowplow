@@ -18,6 +18,10 @@ runenv() {
   # both arms of a pair: compared after the measure, from each run's record, by custlat pair and replica)
   local se="SNOWPLOW_ENV_$1"
   RUNENV+=(SNOWPLOW_ENV="${!se:-}" BENCH_ARM="$1")
+  # #1717: the /debug/vars families this arm's SUT must publish (bench.load606 TRACKED_FAMILIES names), refused at
+  # the preflight when one is absent; the declaration is the arm's, like its snowplow env (an arm that has none declares none)
+  local ef="EXPECTED_EXPVAR_FAMILIES_$1"
+  RUNENV+=(EXPECTED_EXPVAR_FAMILIES="${!ef:-}")
   # #1656: a candidate arm's image repository, PRs and commit (bench/candidate.py), only when it has them
   local ig="SNOWPLOW_IMAGE_REGISTRY_$1" ir="SNOWPLOW_IMAGE_REPOSITORY_$1" cp="CANDIDATE_PRS_$1" cc="CANDIDATE_COMMIT_$1" cr="CANDIDATE_RECORD_$1"
   if [[ -n "${!cp:-}${!cc:-}${!cr:-}" ]]; then

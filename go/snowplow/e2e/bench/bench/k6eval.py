@@ -1587,7 +1587,7 @@ def k6_report(o: dict | None) -> dict | None:
 def browser_report(o: dict | None) -> dict | None:
     if o is None:
         return None
-    from bench import calltiming
+    from bench import calltiming, instr1717
     p = o["points"]
     states = defaultdict(int)
     for v, t in p.get("browser_widget_states", []):
@@ -1612,6 +1612,8 @@ def browser_report(o: dict | None) -> dict | None:
             "calls_report_only": calls_report(p.get("browser_call_ms", [])),
             # #1089: each /call's protocol, connection queueing and waterfall
             "call_timing_report_only": calltiming.report(o),
+            # #1717: each load's history hops (path only) and krateo:* User Timing marks, per route and visit
+            "nav_sequence_report_only": instr1717.nav_report(o),
             "incomplete_requests_report_only": incomplete_report(p.get("browser_request_incomplete_ms", []),
                                                                  p.get("browser_request_failed_start_unseen", [])),
             "cpu": cpu_stats((o.get("cpu") or {}).get("browser"))}

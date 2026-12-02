@@ -60,7 +60,7 @@ for v in RUN_NAME SNOWPLOW_TAG EXPECTED_IMAGE_DIGEST; do
   [[ "$v" == EXPECTED_IMAGE_DIGEST ]] && is_candidate "$L" && continue   # #1656: a candidate's digest is the build's
   w="${v}_$L"; [[ -n "${!w:-}" ]] || refuse "$w is required (the run's)"
 done
-for v in RUN_NAME SNOWPLOW_TAG EXPECTED_IMAGE_DIGEST BENCH_606_GO BENCH_1004_GO OUT FRONTEND_TAG EXPECTED_FRONTEND_DIGEST SNOWPLOW_ENV SNOWPLOW_IMAGE_REGISTRY SNOWPLOW_IMAGE_REPOSITORY CANDIDATE_PRS CANDIDATE_COMMIT CANDIDATE_RECORD; do
+for v in RUN_NAME SNOWPLOW_TAG EXPECTED_IMAGE_DIGEST BENCH_606_GO BENCH_1004_GO OUT FRONTEND_TAG EXPECTED_FRONTEND_DIGEST SNOWPLOW_ENV EXPECTED_EXPVAR_FAMILIES SNOWPLOW_IMAGE_REGISTRY SNOWPLOW_IMAGE_REPOSITORY CANDIDATE_PRS CANDIDATE_COMMIT CANDIDATE_RECORD; do
   [[ -z "${!v:-}" ]] || refuse "$v is per run (set ${v}_$L): unset it"
 done
 # #1656: a candidate arm's declaration, whole and consistent (bench/candidate.py; its live facts are the kit's conditions')
