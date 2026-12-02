@@ -1661,12 +1661,13 @@ Every record carries a top-level `work_origin`: which driver produced the work. 
 | `refresher` | the refresher's re-resolve (`refresherResolveCtx`) |
 | `cohort-seed` | the per-identity cohort seed (`withCohortSeedContext`) |
 | `prewarm-engine-boot` | the prewarm engine's boot-scope re-drive (`engineBootRewalkCtx`) |
+| `prewarm-reseed` | the prewarm engine's reseed pass (`reseedTargets`, #1708): the RBAC-shift and learned-identity reseeds; `prewarm.engine.reseed.target_error` carries it |
 | `prewarm-path` | the content prewarm and the discovery walk (`cache.WithPrewarmPath`) |
 | `d2-stale-replace` | a D2 debt's refill or a stale dependent's replace (`apistage_stale_debt.go`) |
 | `background` | a background marker with no named driver (a hole: the census keeps it empty in production) |
 | `unknown` | no marker. Startup lines, plumbing's own lines and any path that forgot its marker read this; it is never guessed. |
 
-The value is derived from the markers the drivers already stamp (package `internal/workorigin`; `cache.WithBackgroundResolveOrigin`, `cache.WithPrewarmPath` and `api.WithCustomerResolve` set it). Precedence, the same as the resolve span's `source`: D2 over a named background driver over the prewarm-path marker over a bare background marker over the customer marker, whatever the stamping order; between two named drivers the innermost wins (the seed inside the boot re-drive reads `cohort-seed`). `snowplow.restaction.source` is this value folded to its coarser set (`cohort-seed`, `prewarm-engine-boot`, `prewarm-path` read `prewarm`; `d2-stale-replace` reads `background`). The set is closed and carries no identity. `sa_regate_origin` on the SA re-gate line is the same classification (`cache.RefDenialOrigin`) and now agrees with `work_origin` by test.
+The value is derived from the markers the drivers already stamp (package `internal/workorigin`; `cache.WithBackgroundResolveOrigin`, `cache.WithPrewarmPath` and `api.WithCustomerResolve` set it). Precedence, the same as the resolve span's `source`: D2 over a named background driver (the named drivers, `prewarm-reseed` among them, share one rank: the innermost stamp wins) over the prewarm-path marker over a bare background marker over the customer marker, whatever the stamping order; between two named drivers the innermost wins (the seed inside the boot re-drive reads `cohort-seed`). `snowplow.restaction.source` is this value folded to its coarser set (`cohort-seed`, `prewarm-engine-boot`, `prewarm-reseed`, `prewarm-path` read `prewarm`; `d2-stale-replace` reads `background`). The set is closed and carries no identity. `sa_regate_origin` on the SA re-gate line is the same classification (`cache.RefDenialOrigin`) and now agrees with `work_origin` by test.
 
 Split a failure line by driver from `otel_logs` (once the collector parses the JSON body):
 
@@ -1733,9 +1734,28 @@ When the error is, or wraps with `%w` (also through `errors.Join`), a `Status`, 
 | `err.reason` | the Status reason (`Forbidden`, `NotFound`, ...; empty when the source has none) |
 | `err.msg_sha256` | first 12 hex of the plain SHA-256 of the message: hash the body the caller received to find the line |
 | `err.service_accounts` | comma-separated `system:serviceaccount:<ns>:<name>` tokens the message names, absent when none (#1199: the service account stays on the line) |
+| `err.deny_by` | only when `err.status` is 401 or 403: who decided the refusal, `snowplow` or `apiserver` (#1708, below) |
 
 ```json
 {"time":"2026-12-01T09:14:07.512+01:00","level":"WARN","msg":"debug.authz.unavailable","reason":"review_unavailable","path":"/debug/vars","err":{"status":403,"reason":"Forbidden","msg_sha256":"3f7a91c04b2e","service_accounts":"system:serviceaccount:krateo-system:snowplow"}}
+```
+
+#### `err.deny_by`: who decided a 401 or 403 (#1708)
+
+A line whose `err.status` is 401 or 403 carries `err.deny_by`, a closed set with no identity:
+
+| `err.deny_by` | meaning |
+|---|---|
+| `snowplow` | snowplow decided the refusal itself, with no apiserver round trip for it: the per-identity re-gate deny of a cohort representative (`newRegateForbidden`), the pre-dial deny, the per-identity RBAC deny of a LIST or GET served from an informer, the dispatch RBAC gate (`denied by EvaluateRBAC`), and a `objects.Get` read of the ServiceAccount re-gated for the ctx identity. By design: a portal RESTAction's `gate*` stages are meant to drop a source the caller cannot read. |
+| `apiserver` | the status came from an apiserver or an upstream (an aggregated API, a conversion webhook, an external endpoint). A real refusal. |
+
+It is derived from the error value, never from the call site: a deny snowplow builds implements `redact.SnowplowDecider`, and `redact.DenyBy(err)` reads it through the `%w` chain; a Status that arrives from a round trip does not. It is written inside the `err` group by the one place that writes `err.status` (`redact.statusAttrs`), so a line cannot carry a 401 or 403 without it. Alert on `err.deny_by = 'apiserver'` for a real refusal; the level is not a signal (a repeat of a failure is demoted to DEBUG, `failure_log.go`).
+
+`sa_dial` is a different fact: which endpoint the call used (snowplow's ServiceAccount endpoint or the caller's own). Read it only with `err.deny_by`: `sa_dial=true` with `deny_by=apiserver` names a stale ServiceAccount-endpoint token, while with `deny_by=snowplow` it is just the endpoint the stage dialled (the refresher and cohort-seed stages with no `endpointRef` dial through it by construction).
+
+```json
+{"time":"2026-12-02T10:41:03.118+01:00","level":"WARN","msg":"api call response failure","name":"gateInbox","restaction_namespace":"krateo-system","restaction_name":"dashboard-inbox","host":"https://10.96.0.1:443","path":"/apis/composition.krateo.io/v1-1-0/namespaces/bench-ns-01/fireworksapps/fa-01","dispatch":"internal-rest-config","sa_dial":true,"err":{"status":403,"reason":"Forbidden","msg_sha256":"9d3c51a07be2","deny_by":"snowplow"},"work_origin":"refresher"}
+{"time":"2026-12-02T10:41:03.402+01:00","level":"ERROR","msg":"api call response failure","name":"gateInbox","restaction_namespace":"krateo-system","restaction_name":"dashboard-inbox","host":"https://10.96.0.1:443","path":"/apis/composition.krateo.io/v1-1-0/namespaces/bench-ns-01/fireworksapps/fa-01","dispatch":"internal-rest-config","sa_dial":true,"err":{"status":403,"reason":"Forbidden","msg_sha256":"41be0c7a92d5","deny_by":"apiserver"},"work_origin":"refresher"}
 ```
 
 Any other error (a dial, parse or context error, snowplow's own) is a string under the same key, scrubbed by `redact.Err`: `"err":"context deadline exceeded"`. So `err` is an object for an upstream Status and a string otherwise; an alert rule on `err.status` or `err.reason` matches only the former, and one on the failure itself reads the line's message.

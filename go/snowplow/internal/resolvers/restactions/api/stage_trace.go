@@ -133,7 +133,7 @@ func traceSource(ctx context.Context) string {
 		return sourceCustomer
 	case workorigin.Refresher:
 		return sourceRefresher
-	case workorigin.CohortSeed, workorigin.PrewarmEngineBoot, workorigin.PrewarmPath:
+	case workorigin.CohortSeed, workorigin.PrewarmEngineBoot, workorigin.PrewarmReseed, workorigin.PrewarmPath:
 		return sourcePrewarm
 	case workorigin.Background, workorigin.D2StaleReplace:
 		return sourceBackground

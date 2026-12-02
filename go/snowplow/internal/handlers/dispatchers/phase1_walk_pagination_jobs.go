@@ -573,7 +573,7 @@ func recollectPendingApiRefPaginationJobs(ctx context.Context, c *apiRefPaginati
 				slog.String("gvr", cand.GVR.String()),
 				slog.String("ns", ns),
 				slog.String("name", name),
-				objects.ErrAttr(got.Err),
+				objects.ErrAttr(got),
 			)
 			continue
 		}

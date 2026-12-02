@@ -16,6 +16,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/objects"
 	"github.com/krateo-platformops/snowplow/internal/rbac"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	"k8s.io/client-go/rest"
@@ -215,6 +216,7 @@ func Resolve(ctx context.Context, opts ResolveOptions) (map[string]any, error) {
 				slog.String("gvr_resource", res.GVR.Resource),
 				slog.String("name", opts.ApiRef.Name),
 				slog.String("namespace", opts.ApiRef.Namespace),
+				redact.UpstreamErr(statusErr), // #1708: err.deny_by names who decided a 401/403
 			)
 		}
 		return map[string]any{}, wrapped

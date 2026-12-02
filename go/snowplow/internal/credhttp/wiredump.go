@@ -110,6 +110,8 @@ func (t *wireDump) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	log.Debug("response details",
 		slog.Int("status", resp.StatusCode),
+		// #1708: a response read off the wire is an apiserver's or an upstream's.
+		redact.StatusDenyBy(resp.StatusCode, redact.DenyByApiserver),
 		slog.Any("headers", dumpHeaders(resp.Header)),
 		slog.String("body", "declared length "+strconv.FormatInt(resp.ContentLength, 10)))
 	return resp, nil

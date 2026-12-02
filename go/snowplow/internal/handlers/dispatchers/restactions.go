@@ -180,6 +180,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 				slog.String("name", got.Unstructured.GetName()),
 				slog.String("namespace", got.Unstructured.GetNamespace()),
 				slog.String("gvr", got.GVR.String()),
+				redact.SnowplowForbiddenAttr(), // #1708
 			)
 			response.Encode(wri, response.New(http.StatusForbidden,
 				fmt.Errorf("forbidden: cannot get %s in namespace %q",

@@ -64,6 +64,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
 	"github.com/krateo-platformops/snowplow/internal/pagebudget"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/statusdetails"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -96,6 +97,12 @@ type StageFailure struct {
 	// Forbidden). Err marks its error as one, so the site that reports the
 	// failed resolve (a widget's apiRef) classifies it by type.
 	perIdentity bool
+	// snowplowDecided (#1708) is set, at record time and from the item's error,
+	// when the refusal that failed the stage was snowplow's own decision (a
+	// re-gate deny, redact.DenyBy). Err rebuilds a StatusError from Code, which
+	// carries no origin, so the decider is recorded here and put back on the
+	// error, and a line that reports it says deny_by=snowplow.
+	snowplowDecided bool
 }
 
 // Err is the failure as the error a caller reports: snowplow's own
@@ -108,10 +115,14 @@ func (f *StageFailure) Err(raNamespace, raName string) error {
 	if f.notInstalled != nil {
 		return fmt.Errorf("restaction %s/%s stage %q failed: %w", raNamespace, raName, f.Stage, f.notInstalled)
 	}
+	var err error = f.StatusError(raNamespace, raName)
 	if f.perIdentity {
-		return MarkPerIdentityDenied(f.StatusError(raNamespace, raName))
+		err = MarkPerIdentityDenied(err)
 	}
-	return f.StatusError(raNamespace, raName)
+	if f.snowplowDecided {
+		err = redact.SnowplowDeny(err) // #1708
+	}
+	return err
 }
 
 // StatusError renders the failure as a typed apiserver status, so every
@@ -201,6 +212,8 @@ func newStageItemFailure(stage string, accumVal any, itemErr error) *stageItemFa
 	errors.As(itemErr, &f.notInstalled)
 	// #1476 — an expected per-identity deny, by type.
 	f.perIdentity = IsPerIdentityDenied(itemErr)
+	// #1708 — who decided it, from the original error, before it is rebuilt.
+	f.snowplowDecided = redact.DenyBy(itemErr) == redact.DenyBySnowplow
 	// #1131 — the destination policy refused the dial: the error chain, never a
 	// recorded value, says so.
 	if st, ok := credhttp.DestinationStatus(itemErr); ok {
