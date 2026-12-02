@@ -6999,7 +6999,8 @@ def cluster_operations_report(path: str | None, recs: list[dict], report: dict, 
     from bench import clusterops
     try:
         phases = measured_phases(recs, report)
-        sec = clusterops.report(path, [measure_span(recs, report, browser, phases), *phases], measured_blocks(report))
+        sec = clusterops.report(path, [measure_span(recs, report, browser, phases), *phases], measured_blocks(report),
+                                run_report=report)
     except Exception as e:  # noqa: BLE001 — a report-only section never changes, nor stops, the verdict
         why = f"the report failed: {type(e).__name__}: {e}"
         sec = {"state": "UNREADABLE", "why": why, "operations": None, "phases": [],
@@ -7204,9 +7205,10 @@ def _cmd_evaluate(a) -> int:
         a.cluster_operations, recs, result["report"], (k6 or {}).get("browser"))
     for ln in ops.get("lines") or []:
         print(ln, file=sys.stderr, flush=True)
-    # #1422, the owner's ruling (2026-11-16): an operation of the cluster overlapping the measure, or an overlap
-    # that cannot be decided, makes the run INVALID by environment; so does a control plane not settled before
-    # the measured reboot. INVALID wins over FAIL (#1495)
+    # #1422, the owner's ruling (2026-11-16): an overlap that cannot be decided makes the run INVALID by
+    # environment; so does a control plane not settled before the measured reboot. #1710: an operation of the
+    # cluster invalidates the run only when it overlaps EVERY gate phase or its effect cannot be bounded (the
+    # phases it overlaps are INVALID cells of the pair: bench/clusterops.py THE RULE). INVALID wins over FAIL (#1495)
     from bench import clusterops
     env_checks = ([clusterops.overlap_check(ops)] if a.cluster_operations is not None else []) + (
         [clusterops.settle_check(a.settle)] if a.settle is not None else [])

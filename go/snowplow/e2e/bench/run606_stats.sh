@@ -18,7 +18,7 @@
 # PAIRS="A:B ..."), and per label SRC_<L> (its verified durable copy; empty when it has none),
 # EXPECTED_IMAGE_DIGEST_<L> and DONE_<L> (1 when its evaluate step ran).
 # Out: replica-<L1>-<L2>.json and paired-verdict-<A>-<B>.json in PAIR_OUT; STATS_VRC, the verdicts ranked (FAIL 1,
-# INVALID 3, INCONCLUSIVE 4, PASS 0); STATS_REQUIRED, the files the pair's evidence must hold. On its own it exits
+# INVALID 3, INCONCLUSIVE 4, PARTIAL 6, PASS 0); STATS_REQUIRED, the files the pair's evidence must hold. On its own it exits
 # STATS_VRC.
 
 # verdict_file <pair>: that pair's paired verdict
@@ -75,8 +75,19 @@ print(json.dumps({"kind": "customer_latency_pair", "verdict": "INVALID", "checks
                                       "from a run directory that exists only on the orchestrator VM" % r
                                       for r in sys.argv[1:]]}, indent=1))' "$@" > "$f"
 }
-# the verdicts ranked into the launch's exit (header of run606_pair.sh): FAIL, INVALID, INCONCLUSIVE, PASS
-rank() { case "$1" in 1) echo 4 ;; 4) echo 2 ;; 0) echo 1 ;; *) echo 3 ;; esac; }
+# the verdicts ranked into the launch's exit (header of run606_pair.sh), worst first: FAIL 1, INVALID 3,
+# INCONCLUSIVE 4, PARTIAL 6 (#1710: not a PASS, and not an undecided cell), PASS 0. Any other exit of a pair's
+# statistics is INVALID (a crashed tool is never a PASS). Exit 5 is NOT a verdict: it is the launcher's "evidence not
+# safe", and never comes out of a pair's statistics.
+rank() { case "$1" in 1) echo 5 ;; 3) echo 4 ;; 4) echo 3 ;; 6) echo 2 ;; 0) echo 1 ;; *) echo 4 ;; esac; }
+# verdict_name <exit>: the verdict an exit stands for, said in the launch's summary
+verdict_name() { case "$1" in 0) echo PASS ;; 1) echo FAIL ;; 4) echo INCONCLUSIVE ;; 6) echo PARTIAL ;; *) echo INVALID ;; esac; }
+# worse_vrc <pair's exit> <launch's exit so far>: the exit the launch carries on
+worse_vrc() {
+  if (( $(rank "$1") <= $(rank "$2") )); then echo "$2"; else
+    case "$1" in 1 | 4 | 6 | 0) echo "$1" ;; *) echo 3 ;; esac
+  fi
+}
 
 stats_main() {
   local ra rb da db sa sb p a b f prc missing r
@@ -144,7 +155,7 @@ print("\n".join(out))' "$REPLICA_FILE" "$ra" "${!sa:-/nonexistent}" "$rb" "${!sb
           "${PAIR_CMD[@]}" --completed-a "${!da}" --completed-b "${!db}" || prc=$?
     fi
     STATS_REQUIRED+=(--require "${f##*/}")
-    log "paired verdict ${a} vs ${b} exit=${prc} (0 PASS, 1 FAIL, 3 INVALID, 4 INCONCLUSIVE) -> $f"
+    log "paired verdict ${a} vs ${b} exit=${prc} ($(verdict_name "$prc"); 0 PASS, 1 FAIL, 3 INVALID, 4 INCONCLUSIVE, 6 PARTIAL) -> $f"
     while IFS= read -r r; do
       [[ -n "$r" ]] && log "${a} vs ${b}: $r"
     done < <(python3 -c 'import json, sys; v = json.load(open(sys.argv[1]))
@@ -166,7 +177,7 @@ print("\n".join(["FAIL: " + r for r in v.get("fail_reasons") or [] if ".candidat
                                 "cluster_operations_report_only", "boot_window_overlap_report_only")
                    for ln in (v.get(k) or {}).get("lines") or []]))' \
                "$f" 2>/dev/null || true)
-    (( $(rank "$prc") <= $(rank "$STATS_VRC") )) || STATS_VRC=$(( prc == 1 || prc == 4 || prc == 0 ? prc : 3 ))
+    STATS_VRC="$(worse_vrc "$prc" "$STATS_VRC")"
   done
 }
 

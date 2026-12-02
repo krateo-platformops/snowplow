@@ -296,14 +296,15 @@ def _evaluate(d: Path, files, *extra):
 
 @pytest.mark.parametrize("ops,hit", [
     # N2's shape: a resize during a churn step
-    ([("RESIZE_CLUSTER", BOOT + 1300, BOOT + 1570)], ["measure", "churn:list_dep@10"]),
-    # between the reboot and the first phase: only the measure as a whole saw it
-    ([("RESIZE_CLUSTER", BOOT + 100, BOOT + 400)], ["measure"]),
+    ([("RESIZE_CLUSTER", BOOT + 1300, BOOT + 1570)], ["churn"]),
+    # between the reboot and the first phase: its settle tail (#1710) reaches the first churn step
+    ([("RESIZE_CLUSTER", BOOT + 100, BOOT + 400)], ["churn"]),
     # a 1 s check inside the measure is an operation overlapping it all the same
-    ([("RESIZE_CLUSTER", BOOT + 700, BOOT + 701)], ["measure", "churn:list_dep@1"]),
+    ([("RESIZE_CLUSTER", BOOT + 700, BOOT + 701)], ["churn"]),
 ])
-def test_an_operation_overlapping_the_measure_makes_the_arm_invalid_by_environment(tmp_path, ops, hit):
-    """Mutation guarded: overlap_check ignoring OVERLAPPED phases, or the measure span left out, turns RED."""
+def test_an_operation_overlapping_every_gate_phase_makes_the_arm_invalid_by_environment(tmp_path, ops, hit):
+    """These runs have ONE gate phase (churn), so an operation overlapping it overlaps every gate phase (#1710).
+    Mutation guarded: overlap_check ignoring OVERLAPPED gate phases, or the settle tail left out, turns RED."""
     v, rc = _evaluate(tmp_path, _run_dir(tmp_path, ops))
     chk = _check(v["validity"], "environment.cluster_operations")
     assert chk["result"] == "FAIL" and chk["value"] == hit and v["verdict"] == "INVALID" and rc == 3, chk
@@ -320,7 +321,6 @@ def test_operations_before_the_reboot_leave_the_arm_valid(tmp_path):
 
 @pytest.mark.parametrize("kw,said", [
     ({"readable": False}, "the cluster's operations could not be read"),
-    ({"boot": False}, "phase measure: the phase's own start or end is not recorded"),
 ])
 def test_an_overlap_that_cannot_be_decided_is_invalid_never_valid(tmp_path, kw, said):
     """Mutation guarded: overlap_check returning PASS for UNREADABLE / UNKNOWN phases turns RED."""
