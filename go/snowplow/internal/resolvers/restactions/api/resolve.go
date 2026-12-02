@@ -689,6 +689,11 @@ func (r *resolveRun) evalEndpointRef(ref *templates.Reference) (*templates.Refer
 // the endpoint.
 func (r *resolveRun) planStage(planCtx context.Context, id string, apiCall *templates.API) (elems []any, ok bool) {
 	elems, iterErr := stagePlanElements(r.ctx, r.log, apiCall, r.dict)
+	if iterErr != nil && ClientCanceled(r.ctx, iterErr) {
+		// #1705 — the client left (stagePlanElements logged the one DEBUG line):
+		// no stage error, no sink bump, no outcome. Nothing is dispatched.
+		return nil, false
+	}
 	if iterErr != nil {
 		// #638 — a non-benign iterator compile/eval error FAILS the stage. It
 		// used to be logged only: the stage ran a partial-or-empty plan and the

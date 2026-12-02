@@ -43,6 +43,11 @@ func IterateValues(ctx context.Context, query string, data any, ml gojq.ModuleLo
 			break
 		}
 		if e, isErr := v.(error); isErr {
+			// #1705 — a cancelled ctx is not a jq fault: it passes through, so
+			// errors.Is holds, exactly as SanitizeError does.
+			if c := contextCause(e); c != nil {
+				return nil, c
+			}
 			return nil, toRuntimeError(e)
 		}
 		vals = append(vals, v)

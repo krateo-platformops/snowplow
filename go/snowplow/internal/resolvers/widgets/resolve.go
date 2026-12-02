@@ -498,6 +498,10 @@ func resolveWidgetData(ctx context.Context, obj *Widget, ds map[string]any) (map
 		DataSource: ds,
 	})
 	if err != nil {
+		if api.ClientCanceled(ctx, err) { // #1705 — the client left: not a failure
+			api.LogClientCanceled(ctx, log, "widget.widgetDataTemplate")
+			return src, err
+		}
 		log.Log(ctx, api.FailureLevelOf(ctx, slog.LevelError, "widget.widgetDataTemplate", err),
 			"unable to resolve widgetDataTemplate", redact.UpstreamErr(err))
 		return src, err

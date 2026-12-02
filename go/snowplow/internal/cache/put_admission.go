@@ -49,6 +49,7 @@ package cache
 
 import (
 	"context"
+	"errors"
 	"expvar"
 	"sort"
 	"sync"
@@ -72,6 +73,7 @@ func RBACSnapshotComplete() bool { return rbacSnapshotComplete() }
 // caller stores nothing, when:
 //   - the resolve is inert (#443 (a): a dry run persists nothing; not counted as
 //     an RBAC decline, whatever the snapshot is), or
+//   - the resolve's context was cancelled (#1705: its client went away), or
 //   - the RBAC snapshot is not complete now, or was not when the resolve began
 //     (#1233; the ExternalTouchedSink every Put-capable resolve installs at its
 //     start carries that, and a memo hit replays its producer's). A body read
@@ -81,6 +83,12 @@ func RBACSnapshotComplete() bool { return rbacSnapshotComplete() }
 //     counted.
 func admitWrite(ctx context.Context, entry *ResolvedEntry) bool {
 	if Inert(ctx) {
+		return false
+	}
+	// #1705 — a resolve whose context was cancelled (its client went away) ran
+	// part of its work under a context that said stop: what it holds is a
+	// truncated answer for nobody, so it is stored in no cell.
+	if ctx != nil && errors.Is(ctx.Err(), context.Canceled) {
 		return false
 	}
 	if !rbacSnapshotComplete() || ExternalTouchedSinkFromContext(ctx).StartedIncomplete() {

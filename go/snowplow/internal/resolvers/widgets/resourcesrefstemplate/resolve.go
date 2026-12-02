@@ -80,7 +80,9 @@ func createResourceReferencesFromTemplate(ctx context.Context, in *templatesv1.R
 	}
 	if err != nil {
 		log := xcontext.Logger(ctx)
-		if jqsupport.IsBenignNilIteration(err) {
+		if api.ClientCanceled(ctx, err) {
+			api.LogClientCanceled(ctx, log, "widget.resourcesRefsTemplate.iterator") // #1705
+		} else if jqsupport.IsBenignNilIteration(err) {
 			// Iterator walked a null/absent upstream value → zero refs, exactly
 			// like an empty iterator. Data-dependent and benign — DEBUG, not the
 			// ERROR that would flood the WARN-floor firehose on a healthy cluster.
