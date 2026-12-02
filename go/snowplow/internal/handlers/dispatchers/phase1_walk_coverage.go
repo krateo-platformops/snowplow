@@ -247,7 +247,9 @@ func recordWalkCoverage(walkedRoots int, outcome walkPassOutcome) {
 	}
 
 	widgets := int64(distinctHarvestedWidgets(src.nav))
-	restActions := int64(len(src.apiRef.snapshot()))
+	// #859: the seeds read the apiRefs the live widgets name now, so the figure
+	// counts those, not the harvester's add-only union (a moved apiRef is not one).
+	restActions := int64(len(liveRestActionRefsWalk(src.nav, nil)))
 
 	// The figures of the pass that actually walked — a partial pass updates
 	// them too, because an operator looking at /debug/vars should see what the

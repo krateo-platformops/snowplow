@@ -535,7 +535,7 @@ func rePrewarmBootScoped(ctx context.Context, deps rePrewarmDeps, mode seedScope
 	// ── (4) SEED per cohort with PER-TARGET-GVR scoping.
 	// #859 — the RESTActions come from the live widgets' current spec.apiRef,
 	// not from the harvester's add-only union (see liveRestActionRefs).
-	restactionRefs := liveRestActionRefs(deps.navHarv)
+	restactionRefs := liveRestActionRefs(ctx, deps.navHarv)
 	widgetEntries := deps.navHarv.snapshot()
 
 	// Proactive composition-page RESTAction seed (Option A) — UNION the

@@ -245,7 +245,7 @@ func TestS859_AnApiRefMoveStopsSeedingTheOldRESTAction(t *testing.T) {
 	}
 
 	refs := map[string]bool{}
-	for _, r := range liveRestActionRefs(env.deps.navHarv) {
+	for _, r := range liveRestActionRefs(context.Background(), env.deps.navHarv) {
 		refs[r.Name] = true
 	}
 	if refs[s859RA_A] || !refs[s859RA_B] {
