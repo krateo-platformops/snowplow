@@ -35,11 +35,12 @@ import (
 // ── harness ──────────────────────────────────────────────────────────────────
 
 type l1718Gates struct {
-	env     *l1646Env
-	mu      sync.Mutex
-	gate    map[string]chan struct{}
-	failOne map[string]bool // the named widget's NEXT resolve fails (after its gate)
-	entered chan string
+	env        *l1646Env
+	mu         sync.Mutex
+	gate       map[string]chan struct{}
+	failOne    map[string]bool // the named widget's NEXT resolve fails (after its gate)
+	declineOne map[string]bool // the named widget's NEXT request resolve completes but touches an external endpoint, so its Put is declined
+	entered    chan string
 }
 
 // hold makes the resolver of the named widget block until the returned
@@ -73,6 +74,15 @@ func (g *l1718Gates) stub(ctx context.Context, o widgets.ResolveOptions) (*widge
 	if fail {
 		return nil, errors.New("injected resolve failure")
 	}
+	g.mu.Lock()
+	decline := g.declineOne[name]
+	g.mu.Unlock()
+	if sink := cache.ExternalTouchedSinkFromContext(ctx); decline && sink != nil {
+		g.mu.Lock()
+		delete(g.declineOne, name)
+		g.mu.Unlock()
+		sink.Bump() // the resolve touched an external endpoint: the Put gate declines the cell
+	}
 	if name == "nav" {
 		return &unstructured.Unstructured{Object: l1646StdMenu()}, nil
 	}
@@ -104,7 +114,7 @@ func l1718Setup(t *testing.T) (*l1646Env, *l1718Gates) {
 	t.Cleanup(func() { laneMenuObjectFn = prevMenu })
 	cache.ResetFirstLoginLaneStatsForTest()
 	t.Cleanup(cache.ResetFirstLoginLaneStatsForTest)
-	g := &l1718Gates{env: env, gate: map[string]chan struct{}{}, failOne: map[string]bool{}, entered: make(chan string, 4096)}
+	g := &l1718Gates{env: env, gate: map[string]chan struct{}{}, failOne: map[string]bool{}, declineOne: map[string]bool{}, entered: make(chan string, 4096)}
 	t.Cleanup(setWidgetsResolveForTest(g.stub))
 	t.Cleanup(setFetchObjectForTest(func(req *http.Request) objects.Result {
 		for _, e := range env.landing {

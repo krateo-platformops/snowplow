@@ -148,6 +148,27 @@ func TestL1728_F1_WhenTheCustomersBuildLeavesNoCell_TheLaneResolvesDirectlyExact
 	l1718NoLandingFlights(t, env)
 }
 
+func TestL1728_F1_WhenTheCustomersPutIsDeclined_TheLaneResolvesDirectlyExactlyOnce(t *testing.T) {
+	env, g := l1718Setup(t)
+	direct := l1728CountDirectMenuResolves(t)
+	g.mu.Lock()
+	g.declineOne["nav"] = true // the customer's build completes, its Put is declined: no cell
+	g.mu.Unlock()
+	done, navGate, releaseLane := l1728CustomerMidNavBuild(t, env, g)
+	releaseLane()
+	l1646WaitFor(t, "the lane to join the customer's flight", func() bool { return buildJoinWaiting.Load() == 1 })
+	if got := direct.Load(); got != 0 {
+		t.Fatalf("the lane resolved before the customer's build ended: %d direct resolves", got)
+	}
+	close(navGate)
+	l1718Recv(t, "customer /call", done) // the build completed: the customer is served 200
+	l1646WaitFor(t, "the lane to complete", func() bool { return laneCompleted.Load() == 1 })
+	if got := direct.Load(); got != 1 {
+		t.Fatalf("%d direct Menu resolves, want exactly one fallback after the customer's Put was declined", got)
+	}
+	l1718NoLandingFlights(t, env)
+}
+
 // ── F2 ───────────────────────────────────────────────────────────────────────
 
 func TestL1728_F2_AWidgetUnitParkedOnTheGate_SkipsWhenAnotherPathStoredItsCell(t *testing.T) {
