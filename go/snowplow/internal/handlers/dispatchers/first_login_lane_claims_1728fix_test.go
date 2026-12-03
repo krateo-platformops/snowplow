@@ -299,3 +299,80 @@ func TestL1728_F3_ThePromotersCtxCancelledMidBuild_WakesEveryJoiner_EachResolves
 	l1646WaitFor(t, "the lane to complete", func() bool { return laneCompleted.Load() == 1 })
 	l1718NoLandingFlights(t, env)
 }
+
+// ── F4 ───────────────────────────────────────────────────────────────────────
+
+// The lane's wait on a customer's build is bounded by the LANE's ctx: when the
+// lane is killed while it waits, it leaves at once (through its own ctx), before
+// the customer's build is released, and leaves no claim or flight behind.
+func TestL1728_F4_TheLaneKilledWhileItWaitsOnACustomersBuild_LeavesAtOnce(t *testing.T) {
+	env, g := l1718Setup(t)
+	done, navGate, releaseLane := l1728CustomerMidNavBuild(t, env, g)
+	released := false
+	releaseNav := func() {
+		if !released {
+			released = true
+			close(navGate)
+		}
+	}
+	t.Cleanup(releaseNav) // never leave the customer's resolver parked, whatever fails
+	releaseLane()
+	l1646WaitFor(t, "the lane to join the customer's flight", func() bool { return buildJoinWaiting.Load() == 1 })
+
+	env.cancel() // the lane is killed; the customer's build is still held
+	l1646WaitFor(t, "the lane to leave its wait through its own ctx", func() bool { return buildJoinWaiting.Load() == 0 })
+	if n := buildJoinCancelled.Load(); n != 1 {
+		t.Fatalf("joins left through a cancelled ctx: %d, want exactly the lane's", n)
+	}
+	l1646WaitFor(t, "the lane job to end", func() bool {
+		env.lane.mu.Lock()
+		defer env.lane.mu.Unlock()
+		return env.lane.workers == 0
+	})
+	if !released && !buildInFlight(l1718KeyOf(t, l1718Unit(t, env, "nav"))) {
+		t.Fatal("the customer's flight must still be in flight: it was not released")
+	}
+	releaseNav()
+	l1718Recv(t, "customer /call", done)
+	l1718NoLandingFlights(t, env)
+}
+
+// A claim the lane did not make (another class's lane holds an unstarted claim
+// on the shared key) is not the lane's to take over: the lane's join on a miss
+// returns at once, leaves that claim unstarted, and never ends it for its owner.
+// Reachable when the lane's own unit skipped with no cell (the engine's
+// declined-external mark is keyed per cohort and a sibling class claimed the key).
+func TestL1728_F4_TheLaneJoin_NeverTakesOverAForeignUnstartedClaim(t *testing.T) {
+	env, _ := l1718Setup(t)
+	nav := l1718Unit(t, env, "nav")
+	env.lane.ready = func() bool { return false } // the hook leaves the class to this test
+	l1646Login(t, env, "newbie")
+	id, _ := learnedIdentityFor(t, env)
+	tgt, ok := laneTargetFor(id, nav.GVR)
+	if !ok {
+		t.Fatal("PRECONDITION: the class has a target for the Nav")
+	}
+	req := reseedRequest{identity: tgt, isWidget: true, widget: nav}
+	cctx, cancel := reseedCohortCtx(context.Background(), env.deps, tgt)
+	key, _, _, _ := seedWidgetKey(cctx, nav, nav.Pagination)
+	cancel()
+	if key == "" {
+		t.Fatal("PRECONDITION: a servable Nav key")
+	}
+	foreign := claimBuild(key)
+	if foreign == nil {
+		t.Fatal("PRECONDITION: the foreign claim")
+	}
+	t.Cleanup(func() { foreign.release() })
+	ctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stop()
+	if _, found := laneReadCell(ctx, env.deps, req, true); found {
+		t.Fatal("no cell was stored: nothing to find")
+	}
+	if ctx.Err() != nil {
+		t.Fatal("the lane waited on a foreign unstarted claim instead of leaving at once")
+	}
+	if st := foreign.state.Load(); st != flightClaimed {
+		t.Fatalf("the foreign claim was taken over by the lane's join: state=%d, want still unstarted", st)
+	}
+}
