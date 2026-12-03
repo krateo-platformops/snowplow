@@ -57,10 +57,17 @@ func (r *servedRecorder) fn(objs []cache.DepKey) {
 	r.calls = append(r.calls, append([]cache.DepKey(nil), objs...))
 }
 
+func mustSetServed(t *testing.T, fn ServedObjectsObserver) {
+	t.Helper()
+	if err := SetServedObjectsObserver(fn); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+}
+
 func registerServedRecorder(t *testing.T) *servedRecorder {
 	t.Helper()
 	r := &servedRecorder{}
-	SetServedObjectsObserver(r.fn)
+	mustSetServed(t, r.fn)
 	t.Cleanup(func() { SetServedObjectsObserver(nil) })
 	return r
 }
@@ -411,7 +418,7 @@ func TestServedObserver_NilObserverChangesNothing(t *testing.T) {
 		run := func(t *testing.T, observe bool) outcome {
 			e := s1265Setup(t, tg)
 			if observe {
-				SetServedObjectsObserver(func([]cache.DepKey) {})
+				mustSetServed(t, func([]cache.DepKey) {})
 				t.Cleanup(func() { SetServedObjectsObserver(nil) })
 			}
 			e.onResolve = recordsObject
@@ -458,7 +465,7 @@ func TestServedObserver_AStuckObserverNeverBlocksAServeAndTheQueueIsBounded(t *t
 	tg := s1265Targets[0]
 	e := s1265Setup(t, tg)
 	rec := &servedRecorder{block: make(chan struct{})}
-	SetServedObjectsObserver(rec.fn)
+	mustSetServed(t, rec.fn)
 	t.Cleanup(func() { SetServedObjectsObserver(nil) })
 	released := false
 	release := func() {
@@ -505,7 +512,7 @@ func TestServedObserver_APanickingObserverKillsNeitherTheServeNorTheWorker(t *te
 	e := s1265Setup(t, s1265Targets[0])
 	var mu sync.Mutex
 	calls := 0
-	SetServedObjectsObserver(func(objs []cache.DepKey) {
+	mustSetServed(t, func(objs []cache.DepKey) {
 		mu.Lock()
 		calls++
 		n := calls

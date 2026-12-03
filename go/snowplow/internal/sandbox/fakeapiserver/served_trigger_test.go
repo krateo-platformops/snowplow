@@ -9,6 +9,7 @@ package fakeapiserver
 // is the one capture proofs time from.
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -34,7 +35,7 @@ func zrObj(name string) ServedObject {
 func servedEvents(h *harness) []map[string]any {
 	var out []map[string]any
 	for _, l := range h.log() {
-		if l["event"] == "served" {
+		if l["event"] == "applyStatus.served" {
 			out = append(out, l)
 		}
 	}
@@ -71,7 +72,8 @@ func TestServed_TimerStartsAtTheServeOnceAndNotAtTheWrite(t *testing.T) {
 	h.s.ObserveServed([]ServedObject{zrObj(name)})
 	ev := servedEvents(h)
 	eq(t, len(ev), 1, "served lines after the first serve")
-	eq(t, ev[0], map[string]any{"event": "served", "id": "file-served-request", "group": zrGroup, "resource": "zendeskrequests", "namespace": "krateo-system", "name": name}, "the served line: the rule and the object, no identity")
+	objUID := get(h.do("GET", zrPath+"/"+name, req{as: "sa"}).body, "metadata", "uid")
+	eq(t, ev[0], map[string]any{"event": "applyStatus.served", "id": "file-served-request", "group": zrGroup, "resource": "zendeskrequests", "namespace": "krateo-system", "name": name, "uid": objUID, "afterMs": zrFileWait.Milliseconds(), "at": h.clockNow().UTC().Format(time.RFC3339Nano)}, "the served line: exactly the nine keys, no identity")
 	h.advance(zrFileWait - time.Millisecond)
 	eq(t, cardOf(h, name), "filing", "the status is not written before afterMs from the serve")
 	h.advance(time.Millisecond)
@@ -164,6 +166,65 @@ func TestServed_AnUnknownVerbIsRefusedAtLoad(t *testing.T) {
 func setRuleVerb(snap map[string]any, verb string) {
 	rule := get(snap, "scripted").(map[string]any)["applyStatus"].([]any)[0].(map[string]any)
 	rule["on"].(map[string]any)["verb"] = verb
+}
+
+// clockNow is the harness's fake clock, the one the fake's timers and its `at` run on.
+func (h *harness) clockNow() time.Time {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.now
+}
+
+// The line's `at` is the instant the afterMs timer starts from, on the injected clock: the status
+// write lands afterMs after `at`, to the nanosecond, when the clock has moved between the create
+// and the serve.
+func TestServed_TheStatusWriteLandsAfterMsAfterTheLinesAt(t *testing.T) {
+	h, uid := servedHarness(t)
+	name := "zr-served-5"
+	raise(t, h, name, uid)
+	h.advance(7*time.Second + 123*time.Millisecond)
+	h.s.ObserveServed([]ServedObject{zrObj(name)})
+	ev := servedEvents(h)
+	eq(t, len(ev), 1, "served lines")
+	eq(t, len(ev[0]), 9, "keys of the line")
+	for _, k := range []string{"event", "id", "group", "resource", "namespace", "name", "uid", "afterMs", "at"} {
+		if _, ok := ev[0][k]; !ok {
+			t.Errorf("the served line has no %q: %v", k, ev[0])
+		}
+	}
+	at, err := time.Parse(time.RFC3339Nano, ev[0]["at"].(string))
+	if err != nil {
+		t.Fatalf("at is not RFC 3339 nano: %v", err)
+	}
+	eq(t, at, h.clockNow().UTC(), "at is the clock's instant at the serve")
+	after := time.Duration(ev[0]["afterMs"].(int64)) * time.Millisecond
+	h.advance(after - time.Nanosecond)
+	eq(t, len(controllerLines(h.log())), 0, "no write before at+afterMs")
+	h.advance(time.Nanosecond)
+	eq(t, len(controllerLines(h.log())), 1, "the write at at+afterMs")
+	eq(t, h.clockNow().UTC(), at.Add(after), "the write's instant")
+	eq(t, get(h.do("GET", zrPath+"/"+name, req{as: "sa"}).body, "status", "created_at"), at.Add(after).Format(time.RFC3339), "the stamp is written at at+afterMs")
+}
+
+// With snowplow's served-objects observer unavailable (the cache is off) a snapshot with a `served`
+// rule is refused at load, naming the rule and why: it could never arm. Rules of every other verb
+// load as before.
+func TestServed_ARuleThatCouldNeverArmIsRefusedAtLoad(t *testing.T) {
+	why := errors.New("served rules need the cache on: test")
+	_, err := loadHarness(t, opts{servedUnavailable: why, edit: func(s map[string]any) { setRuleVerb(s, "served") }})
+	if err == nil {
+		t.Fatal("a served rule loaded with the observer unavailable: it would run silently inert")
+	}
+	if !errors.Is(err, why) || !strings.Contains(err.Error(), "served rules need the cache on") {
+		t.Errorf("the refusal does not say why: %v", err)
+	}
+	if _, err := loadHarness(t, opts{servedUnavailable: why}); err != nil {
+		t.Errorf("a snapshot with no served rule is refused with the observer unavailable: %v", err)
+	}
+	h := newHarness(t, opts{})
+	eq(t, h.s.HasServedRules(), false, "a snapshot with no served rule")
+	h2, _ := servedHarness(t)
+	eq(t, h2.s.HasServedRules(), true, "a snapshot with a served rule")
 }
 
 // No served rule in the snapshot: the observer has nothing to do and nothing is logged.

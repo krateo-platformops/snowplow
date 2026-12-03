@@ -31,7 +31,10 @@ const HostConfig = "snowplowFakeApiserver"
 // its address, for browserbridge to relay snowplow's requests to, and the Server, whose ObserveServed the js main registers
 // as snowplow's served-objects observer (#1735). Request-log lines go to the
 // worker's console as console.debug('fake-env', line).
-func Listen() (string, *Server, error) {
+//
+// servedObserverUnavailable is why snowplow's served-objects observer can never be told anything,
+// or nil: a snapshot with a `served` rule is then refused (Options.ServedObserverUnavailable).
+func Listen(servedObserverUnavailable error) (string, *Server, error) {
 	cfg := js.Global().Get(HostConfig)
 	if cfg.Type() != js.TypeObject {
 		return "", nil, errors.New(HostConfig + " is not defined; bridge.js defines it before it runs the program")
@@ -80,7 +83,7 @@ func Listen() (string, *Server, error) {
 	console := js.Global().Get("console")
 	jsonParse := js.Global().Get("JSON").Get("parse")
 	s, err := New(Options{
-		Snapshot: []byte(snap), Pages: pages, SAToken: sa, VisitorToken: visitor, FrontendConfig: []byte(frontend),
+		Snapshot: []byte(snap), Pages: pages, SAToken: sa, VisitorToken: visitor, FrontendConfig: []byte(frontend), ServedObserverUnavailable: servedObserverUnavailable,
 		Log: func(line map[string]any) {
 			if b, err := json.Marshal(line); err == nil {
 				console.Call("debug", "fake-env", jsonParse.Invoke(string(b)))

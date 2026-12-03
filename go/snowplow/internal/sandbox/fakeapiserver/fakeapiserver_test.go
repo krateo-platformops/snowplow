@@ -56,6 +56,8 @@ type opts struct {
 	edit     func(snap map[string]any)
 	pageEdit func(objects []map[string]any)
 	extra    []map[string]any
+	// servedUnavailable is Options.ServedObserverUnavailable.
+	servedUnavailable error
 	// rawSnap and rawPage rewrite snapshot.json's and page 0's text, after edit and pageEdit: for
 	// what a Go map cannot hold (a key twice).
 	rawSnap, rawPage func(string) string
@@ -131,7 +133,7 @@ func loadHarness(t *testing.T, o opts) (*harness, error) {
 		frontend = *o.frontend
 	}
 	s, err := New(Options{
-		Snapshot: snap, Pages: pages, SAToken: "sa-token", VisitorToken: "visitor-token", FrontendConfig: []byte(frontend),
+		Snapshot: snap, Pages: pages, SAToken: "sa-token", VisitorToken: "visitor-token", FrontendConfig: []byte(frontend), ServedObserverUnavailable: o.servedUnavailable,
 		Clock: func() time.Time { h.mu.Lock(); defer h.mu.Unlock(); return h.now },
 		AfterFunc: func(d time.Duration, f func()) func() bool {
 			h.mu.Lock()

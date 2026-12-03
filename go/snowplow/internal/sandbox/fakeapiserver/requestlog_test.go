@@ -22,8 +22,8 @@ var eventLineKeys = map[string][]string{
 	"applyStatus.failed": {"event", "id", "pointer", "reason"},
 	"fake.unimplemented": {"event", "what"},
 	"fake.watchExpired":  {"event", "what"},
-	// #1735: a served rule armed on an object snowplow served. The rule and the object, no identity.
-	"served": {"event", "group", "id", "name", "namespace", "resource"},
+	// #1735: a served rule armed on an object snowplow served. The rule, the object and its uid, afterMs and the instant the timer starts from; no identity.
+	"applyStatus.served": {"afterMs", "at", "event", "group", "id", "name", "namespace", "resource", "uid"},
 }
 
 func keysOf(l map[string]any) []string {

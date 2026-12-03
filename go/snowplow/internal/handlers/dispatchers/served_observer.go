@@ -33,6 +33,15 @@ package dispatchers
 //     its resolve read the objects all the same. The sink is that resolve's own record,
 //     and is filled before the cap check, so it is complete even when
 //     DEPS_MAX_RECORDS dropped the tracker's edge.
+//   - Three cold causes carry no resolve record by construction
+//     (TestServedObserver_EveryColdCauseResolvesUnderADepGenSink): cache_off and cache_off_l1 (no
+//     key is minted, so nothing is recorded anywhere) and dry_run (an inert resolve records nothing).
+//     Cache off is refused at setup, not per serve: SetServedObjectsObserver returns an error
+//     (ServedObserverAvailable), the sandbox's js main stops at boot on it ("served rules need
+//     the cache on"), and the fake refuses to load `served` rules when told the observer is
+//     unavailable (fakeapiserver Options.ServedObserverUnavailable). A dry run is no serve the
+//     visitor sees: it never arms and logs nothing. The per-serve WARN of a cold serve with no
+//     record at all stays as the last resort for any path not named here.
 //   - An edge a RESIDENT cell lacks because the tracker's cap dropped it cannot be read
 //     back. That is not worked around: the observer sees nothing for that cell, and a
 //     WARN names the state (servedEdgesCapWarning), once per process.
@@ -51,12 +60,12 @@ package dispatchers
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"sync/atomic"
 
 	"github.com/krateo-platformops/snowplow/internal/cache"
-	"github.com/krateo-platformops/snowplow/internal/redact"
 )
 
 // ServedObjectsObserver receives the objects one top-level customer call was served: the exact
@@ -97,11 +106,17 @@ var (
 // one; nil removes it. Call it at program start, before the server takes requests (the sandbox's
 // js main does; nothing in the server build does). A replaced observer's worker drains what it
 // was already handed and ends.
-func SetServedObjectsObserver(fn ServedObjectsObserver) {
+//
+// It returns an error, and registers nothing, when the observer could never be told anything
+// (ServedObserverAvailable): a caller that needs it must stop at boot on that error.
+func SetServedObjectsObserver(fn ServedObjectsObserver) error {
 	servedSetMu.Lock()
 	defer servedSetMu.Unlock()
 	var next *servedObserverState
 	if fn != nil {
+		if err := ServedObserverAvailable(); err != nil {
+			return err
+		}
 		next = &servedObserverState{fn: fn, queue: make(chan servedNote, servedQueueCap), done: make(chan struct{}), stopped: make(chan struct{})}
 		go next.run()
 	}
@@ -109,6 +124,19 @@ func SetServedObjectsObserver(fn ServedObjectsObserver) {
 		close(prev.done)
 		<-prev.stopped
 	}
+	return nil
+}
+
+// ServedObserverAvailable returns nil when a served-objects observer can ever be told something,
+// and otherwise why not: with the resolved-output cache off (CACHE_ENABLED, RESOLVED_CACHE_ENABLED)
+// no key is minted and no dependency edge is recorded, so every serve is cold with nothing to
+// report. A program that depends on the observer (the sandbox with `served` rules) fails at boot
+// on this error, rather than running with its rules silently inert.
+func ServedObserverAvailable() error {
+	if !cache.ResolvedCacheEnabled() {
+		return errors.New("served rules need the cache on: the served-objects observer reads dependency edges, and none is recorded while CACHE_ENABLED or RESOLVED_CACHE_ENABLED is off")
+	}
+	return nil
 }
 
 func (st *servedObserverState) run() {
@@ -167,39 +195,40 @@ func exactObjects(edges []cache.DepKey) []cache.DepKey {
 	return out
 }
 
-// servedCellObjects notifies the observer of the objects the resident cell stored under key was
-// served from. Call it right after the cell's body was written. No-op without an observer, on a
-// call customerServe does not count, and on one that was refused.
-func (s *customerServe) servedCellObjects(key string) {
+// servedObjects is the ONE place that decides where the objects of a serve are read from, by the
+// serve's outcome; every serve site calls it right after the body was written. resolveCtx is the
+// resolve's context for a cold serve (nil for a serve of a resident cell); key is the cell's key.
+// No-op without an observer, on a call customerServe does not count, and on one that was refused.
+//
+//   - cold: the resolve's own dep-gen sink (see the file comment). A cold serve whose ctx carries
+//     no sink is said loudly (a WARN) and reports nothing: no other source is read in its place.
+//   - fresh or stale (a hit, a seeded cell): the tracker's edges under key.
+func (s *customerServe) servedObjects(resolveCtx context.Context, key string) {
 	st := servedObserver.Load()
-	if st == nil || !s.servable() {
-		return
+	if st == nil || !s.servable() || cache.Inert(s.ctx) {
+		return // a dry run is no serve the visitor sees: it never arms and says nothing
 	}
-	objs := exactObjects(cache.Deps().EdgesUnder(key))
+	var edges []cache.DepKey
+	if s.outcome == serveOutcomeCold {
+		var ok bool
+		if edges, _, ok = cache.DepGenDepsFromContext(resolveCtx); !ok {
+			slog.WarnContext(s.ctx, "a cold serve's resolve carries no dependency record; the served-objects observer sees nothing for it (#1735)",
+				slog.String("subsystem", "served_observer"), slog.String("cause", s.cause))
+			return
+		}
+	} else {
+		edges = cache.Deps().EdgesUnder(key)
+	}
+	objs := exactObjects(edges)
 	if len(objs) == 0 && cache.Deps().Stats().RecordDroppedCap > 0 && servedEdgesCapWarned.CompareAndSwap(false, true) {
 		// The cell may have lost its edge to the DEPS_MAX_RECORDS cap: the observer can not be told
 		// what it was served, and a rule waiting on it will not arm. Said, not worked around.
-		slog.WarnContext(s.ctx, "a served cell has no object edge while the dependency tracker has dropped records at its cap; the served-objects observer sees nothing for it (#1735)",
-			slog.String("subsystem", "served_observer"), slog.String("key_hash", redact.Digest(key)))
+		// No key, rule or object is logged: a key hash folds identity inputs, and a cell that lost its edge has no object to name.
+		slog.WarnContext(s.ctx, "served rule may miss an object: the dependency tracker has dropped records at its cap (#1735)",
+			slog.String("subsystem", "served_observer"),
+			slog.Uint64("dropped_records", cache.Deps().Stats().RecordDroppedCap))
 	}
 	if len(objs) > 0 {
-		st.notify(s.ctx, objs)
-	}
-}
-
-// servedLiveObjects notifies the observer of the objects a cold serve's own resolve read, from the
-// resolve's dep-gen sink under ctx (the resolve's context). Call it right after the body was
-// written. See the file comment for why the tracker is not read here.
-func (s *customerServe) servedLiveObjects(ctx context.Context) {
-	st := servedObserver.Load()
-	if st == nil || !s.servable() {
-		return
-	}
-	edges, _, ok := cache.DepGenDepsFromContext(ctx)
-	if !ok {
-		return
-	}
-	if objs := exactObjects(edges); len(objs) > 0 {
 		st.notify(s.ctx, objs)
 	}
 }

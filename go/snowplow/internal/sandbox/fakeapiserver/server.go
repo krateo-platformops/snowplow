@@ -44,6 +44,10 @@ type Options struct {
 	AfterFunc      func(d time.Duration, f func()) (stop func() bool)
 	Log            func(line map[string]any)
 	NewUID         func() string
+	// ServedObserverUnavailable, when non-nil, says why snowplow's served-objects observer can never
+	// be told anything (the cache is off): New then refuses a `served` rule, which could never arm,
+	// naming it, instead of loading it inert (#1735).
+	ServedObserverUnavailable error
 }
 
 // Server is the fake apiserver: an http.Handler.
@@ -239,6 +243,9 @@ func New(o Options) (*Server, error) {
 			return nil, fmt.Errorf("snapshot.json: scripted.applyStatus rule %q: on.verb %q is not one of create, patch, update, delete, served", r.ID, r.On.Verb)
 		}
 		if r.On.Verb == verbServed {
+			if o.ServedObserverUnavailable != nil {
+				return nil, fmt.Errorf("snapshot.json: scripted.applyStatus rule %q has on.verb \"served\", and snowplow's served-objects observer is unavailable, so it could never arm: %w", r.ID, o.ServedObserverUnavailable)
+			}
 			s.hasServed = true
 		}
 	}

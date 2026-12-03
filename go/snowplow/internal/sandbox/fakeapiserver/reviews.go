@@ -169,6 +169,10 @@ type ServedObject struct {
 	Group, Resource, Namespace, Name string
 }
 
+// HasServedRules reports whether the snapshot has a rule whose verb is `served`: whether the host
+// has any reason to register ObserveServed.
+func (s *Server) HasServedRules() bool { return s.hasServed }
+
 // ObserveServed is the sandbox's served-objects observer (#1735, dispatchers.SetServedObjectsObserver):
 // snowplow calls it, off its serve goroutine, with the objects the top-level customer call it just
 // answered depends on. Each object that is stored arms every `served` rule it matches, once per
@@ -229,10 +233,13 @@ func (s *Server) fireRules(c *reqCtx, verb string, stored map[string]any) {
 				continue // this object armed this rule already: a page served again re-arms nothing
 			}
 			s.servedArmed[k] = struct{}{}
-			// The line capture proofs time from: the rule and the object, no identity.
-			s.o.Log(map[string]any{"event": "served", "id": rule.ID, "group": c.group, "resource": c.resource, "namespace": c.ns, "name": name})
 		}
 		rule := rule
+		if verb == verbServed {
+			// The line capture proofs time from: the rule and the object, no identity. `at` is the instant
+			// the afterMs timer below starts from, read from the clock the timer uses.
+			s.o.Log(map[string]any{"event": "applyStatus.served", "id": rule.ID, "group": c.group, "resource": c.resource, "namespace": c.ns, "name": name, "uid": uid, "afterMs": rule.AfterMs, "at": s.o.Clock().UTC().Format(time.RFC3339Nano)})
+		}
 		s.o.AfterFunc(time.Duration(rule.AfterMs)*time.Millisecond, func() { s.applyStatus(rule, t) })
 	}
 }
