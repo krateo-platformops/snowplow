@@ -171,7 +171,7 @@ func TestAbsence1265_LedgerIsBounded(t *testing.T) {
 	const limit = 5
 	c := newResolvedCache(limit, 1<<20, time.Hour)
 	for i := 0; i < 50; i++ {
-		c.NoteDeclined(string(rune('a'+i%26)) + string(rune('A'+i/26)), DeclineOther)
+		c.NoteDeclined(string(rune('a'+i%26))+string(rune('A'+i/26)), DeclineOther)
 		if n := c.AbsenceLedgerLenForTest(); n > limit {
 			t.Fatalf("ledger grew to %d records past its bound %d", n, limit)
 		}
@@ -245,7 +245,7 @@ func TestAbsence1265_NoteClearCyclesOfOneKeyDoNotFlushOtherKeys(t *testing.T) {
 	CompleteRBACSnapshotForTest(t)
 	c := newResolvedCache(20, 1<<20, time.Hour)
 	for i := 0; i < 10; i++ {
-		c.NoteDeclined("keep-" + string(rune('a'+i)), DeclineOther)
+		c.NoteDeclined("keep-"+string(rune('a'+i)), DeclineOther)
 	}
 	for i := 0; i < 500; i++ {
 		c.NoteDeclined("cycle", DeclineOther)
@@ -264,13 +264,13 @@ func TestAbsence1265_OverwritesAreCounted(t *testing.T) {
 	CompleteRBACSnapshotForTest(t)
 	c := newResolvedCache(5, 1<<20, time.Hour)
 	for i := 0; i < 5; i++ {
-		c.NoteDeclined("k" + string(rune('a'+i)), DeclineOther)
+		c.NoteDeclined("k"+string(rune('a'+i)), DeclineOther)
 	}
 	if n := c.absenceOverwrites.Load(); n != 0 {
 		t.Fatalf("overwrites = %d before the ledger is full", n)
 	}
 	for i := 0; i < 7; i++ {
-		c.NoteDeclined("n" + string(rune('a'+i)), DeclineOther)
+		c.NoteDeclined("n"+string(rune('a'+i)), DeclineOther)
 	}
 	if n := c.absenceOverwrites.Load(); n != 7 {
 		t.Fatalf("overwrites = %d, want 7", n)

@@ -686,7 +686,7 @@ func TestIssue1265_ServerSpanCarriesTheOutcomeAndNoIdentity(t *testing.T) {
 				}
 				return out
 			}
-			got := serve() // miss
+			got := serve()                                                                                                                                                 // miss
 			if got[spanAttrServeOutcome] != "cold" || got[spanAttrServeColdCause] != coldCauseNeverStored || got[spanAttrServeCallerClass] != "unknown" || len(got) != 3 { // + caller_class (#1725)
 				t.Fatalf("a cold serve's span attributes = %v, want exactly %s=cold, %s=%s and caller_class=unknown (no signed principal)",
 					got, spanAttrServeOutcome, spanAttrServeColdCause, coldCauseNeverStored)
