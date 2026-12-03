@@ -272,7 +272,7 @@ func TestIssue1264_P4_ANonRESTActionRouteIsUnaffected(t *testing.T) {
 		e.wantResolves(t, "a widget miss", 1)
 		s.wantNoStages(t, "a widgets /call")
 		// #1265's attributes are exactly as its own arm pins them.
-		if got := s.attrs[spanAttrServeOutcome].AsString(); got != "cold" || len(s.attrs) != 2 {
+		if got := s.attrs[spanAttrServeOutcome].AsString(); got != "cold" || len(s.attrs) != 3 { // + caller_class (#1725)
 			t.Fatalf("a widgets cold serve's attributes = %v, want exactly %s=cold and its cause", s.attrs, spanAttrServeOutcome)
 		}
 	})
