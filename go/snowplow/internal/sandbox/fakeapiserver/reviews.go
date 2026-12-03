@@ -156,13 +156,49 @@ func normalizeScalar(v any) any {
 	return v
 }
 
-// fireRules schedules every rule a write matches. Holds s.mu.
+// servedKey is one served rule's once-ness: the rule (its index in the snapshot, ids are not
+// relied on to be unique) and the uid of the object it armed on.
+type servedKey struct {
+	rule int
+	uid  string
+}
+
+// ServedObject is one object snowplow served to a top-level customer call: its coordinate, no
+// identity and no body. The js main converts snowplow's exact object edges to these.
+type ServedObject struct {
+	Group, Resource, Namespace, Name string
+}
+
+// ObserveServed is the sandbox's served-objects observer (#1735, dispatchers.SetServedObjectsObserver):
+// snowplow calls it, off its serve goroutine, with the objects the top-level customer call it just
+// answered depends on. Each object that is stored arms every `served` rule it matches, once per
+// object uid per rule: the rule's afterMs timer starts here, when snowplow first answered a call
+// that depends on the object, and a page served again re-arms nothing. The match is the rule's
+// on {group, resource, namespace, name?, match} against the stored object, as for a write. An
+// object that is not stored (deleted since) arms nothing. The arm is bound to the uid read here, so
+// a write the timer later makes is for that object and not for one that took its name (applyStatus).
+func (s *Server) ObserveServed(objs []ServedObject) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.hasServed {
+		return
+	}
+	for _, o := range objs {
+		stored := s.store[o.Group+"/"+o.Resource][o.Namespace+"/"+o.Name]
+		if stored == nil {
+			continue
+		}
+		s.fireRules(&reqCtx{group: o.Group, resource: o.Resource, ns: o.Namespace}, verbServed, stored)
+	}
+}
+
+// fireRules schedules every rule a write (or, for verbServed, a serve) matches. Holds s.mu.
 func (s *Server) fireRules(c *reqCtx, verb string, stored map[string]any) {
 	if c.dryRun {
 		return // a dry run commits nothing, so no controller reacts to it
 	}
 	name, _ := meta(stored)["name"].(string)
-	for _, rule := range s.rules {
+	for i, rule := range s.rules {
 		on := rule.On
 		if on.Verb != verb || on.Group != c.group || on.Resource != c.resource || on.Namespace != c.ns {
 			continue
@@ -178,9 +214,23 @@ func (s *Server) fireRules(c *reqCtx, verb string, stored map[string]any) {
 			s.o.Log(map[string]any{"event": "applyStatus.failed", "id": rule.ID, "pointer": "", "reason": err.Error()})
 			continue
 		}
+		uid, _ := meta(stored)["uid"].(string)
 		if t.Trigger {
-			uid, _ := meta(stored)["uid"].(string)
 			t = target{Group: c.group, Resource: c.resource, Namespace: c.ns, Name: name, UID: uid}
+		}
+		if verb == verbServed {
+			if uid == "" {
+				// Once-ness and the delete guard are both by uid: an object without one cannot be armed.
+				s.o.Log(map[string]any{"event": "applyStatus.failed", "id": rule.ID, "pointer": "", "reason": fmt.Sprintf("served object %s %s/%s has no metadata.uid: a served rule is bound to the uid it armed on", c.resource, c.ns, name)})
+				continue
+			}
+			k := servedKey{rule: i, uid: uid}
+			if _, armed := s.servedArmed[k]; armed {
+				continue // this object armed this rule already: a page served again re-arms nothing
+			}
+			s.servedArmed[k] = struct{}{}
+			// The line capture proofs time from: the rule and the object, no identity.
+			s.o.Log(map[string]any{"event": "served", "id": rule.ID, "group": c.group, "resource": c.resource, "namespace": c.ns, "name": name})
 		}
 		rule := rule
 		s.o.AfterFunc(time.Duration(rule.AfterMs)*time.Millisecond, func() { s.applyStatus(rule, t) })

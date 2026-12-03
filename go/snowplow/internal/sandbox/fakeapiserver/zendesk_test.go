@@ -126,6 +126,11 @@ func zrStatusWrites(h *harness) map[string]int {
 }
 
 func zrHarness(t *testing.T, more ...map[string]any) (*harness, string) {
+	return zrHarnessRule(t, zrRule, more...)
+}
+
+// zrHarnessRule is zrHarness with the story rule rule(incident uid) in place of the create rule.
+func zrHarnessRule(t *testing.T, rule func(incidentUID string) map[string]any, more ...map[string]any) (*harness, string) {
 	t.Helper()
 	// The incident's uid, from the fixture.
 	var pg struct {
@@ -163,7 +168,7 @@ func zrHarness(t *testing.T, more ...map[string]any) (*harness, string) {
 			map[string]any{"name": "zendeskrequestconfigurations/status", "singularName": "", "namespaced": true, "kind": "ZendeskRequestConfiguration", "verbs": []any{"get", "patch", "update"}},
 		}}
 		sc := s["scripted"].(map[string]any)
-		sc["applyStatus"] = append(sc["applyStatus"].([]any), zrRule(uid))
+		sc["applyStatus"] = append(sc["applyStatus"].([]any), rule(uid))
 	}})
 	return h, uid
 }

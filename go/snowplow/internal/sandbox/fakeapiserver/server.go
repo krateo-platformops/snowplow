@@ -67,6 +67,10 @@ type Server struct {
 	sa       identity
 	visitor  identity
 	rules    []Rule
+	// hasServed: some rule's verb is `served`, so ObserveServed has anything to do.
+	hasServed bool
+	// servedArmed is every (rule, object uid) a served rule has armed on (once-ness, reviews.go).
+	servedArmed map[servedKey]struct{}
 }
 
 type continuation struct {
@@ -100,7 +104,7 @@ func New(o Options) (*Server, error) {
 		o.NewUID = newUID
 	}
 	s := &Server{o: o, gvs: map[string]map[string]metav1.APIResource{}, custom: map[string]bool{}, store: map[string]map[string]map[string]any{},
-		caches: map[string]*watchCache{}, watchers: map[*watcher]struct{}{}, conts: map[string]*continuation{}, selectable: map[string][]string{}, crds: map[string]*crdInfo{}}
+		caches: map[string]*watchCache{}, watchers: map[*watcher]struct{}{}, conts: map[string]*continuation{}, selectable: map[string][]string{}, crds: map[string]*crdInfo{}, servedArmed: map[servedKey]struct{}{}}
 	read, err := strictJSON(o.Snapshot, reflect.TypeOf(s.snap))
 	if err != nil {
 		return nil, fmt.Errorf("snapshot.json: %w", err)
@@ -229,6 +233,14 @@ func New(o Options) (*Server, error) {
 	}
 	if s.authz, err = newAuthorizer(objects); err != nil {
 		return nil, err
+	}
+	for _, r := range s.snap.Scripted.ApplyStatus {
+		if !ruleVerbs[r.On.Verb] {
+			return nil, fmt.Errorf("snapshot.json: scripted.applyStatus rule %q: on.verb %q is not one of create, patch, update, delete, served", r.ID, r.On.Verb)
+		}
+		if r.On.Verb == verbServed {
+			s.hasServed = true
+		}
 	}
 	s.rules = s.snap.Scripted.ApplyStatus
 	return s, nil

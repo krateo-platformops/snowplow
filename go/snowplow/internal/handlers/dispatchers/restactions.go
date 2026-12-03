@@ -320,6 +320,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 			noteStaleWrite(cacheKey, entry.StaleDerived, true)
 			serve.servedCell(cacheKey, entry)
 			writeResolvedJSON(wri, entry.RawJSON)
+			serve.servedCellObjects(cacheKey) // #1735: nil observer in production
 			// #547 — served (zero cold navigation); if the cell is KNOWN-STALE,
 			// revalidate it on demand under this requester, detached.
 			revalidateKnownStale(r, req, cacheKey)
@@ -833,4 +834,5 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	stampRefreshDigest(wri, func() string { return cache.AnswerDigest(encoded, storableStageOutcomes(outcomes)) }) // #1324, #1319: the stored and written answer
 	noteStaleWrite(cacheKey, staleSink.StaleDerived(), refreshArmable)
 	writeResolvedJSON(wri, encoded)
+	serve.servedLiveObjects(ctx) // #1735: nil observer in production
 }
