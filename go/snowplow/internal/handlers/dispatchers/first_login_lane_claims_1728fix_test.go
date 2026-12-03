@@ -227,3 +227,54 @@ func TestL1728_F2_ARestactionUnitParkedOnTheGate_SkipsWhenAnotherPathStoredItsCe
 		t.Fatalf("the parked unit resolved a key whose cell was already live: %d resolve tails", n)
 	}
 }
+
+// ── F3 ───────────────────────────────────────────────────────────────────────
+
+// The customer that took a claim over is cancelled mid-build while three
+// joiners wait on its flight: all three wake (through the flight's end, not
+// their own ctx), each resolves for itself, nothing hangs and no flight or
+// claim is left.
+func TestL1728_F3_ThePromotersCtxCancelledMidBuild_WakesEveryJoiner_EachResolvesForItself(t *testing.T) {
+	env, g := l1718Setup(t)
+	lead := g.hold("ishell") // park the lane on an earlier unit: chip's claim stays unstarted
+	chipGate := g.hold("chip")
+	chip := l1718Unit(t, env, "chip")
+	key := l1718KeyOf(t, chip)
+	l1646Login(t, env, "newbie")
+	g.waitEntered(t, "ishell")
+	l1718WaitClaim(t, key)
+
+	pctx, pcancel := context.WithCancel(l1718Ctx())
+	defer pcancel()
+	promoter := l1718Async(env, pctx, chip) // promotes chip's claim and builds it
+	g.waitEntered(t, "chip")
+
+	const joiners = 3
+	var outs [joiners]<-chan *httptest.ResponseRecorder
+	for i := range outs {
+		outs[i] = l1718Async(env, l1718Ctx(), chip)
+	}
+	l1646WaitFor(t, "three joiners to wait on the promoter's flight", func() bool { return buildJoinWaiting.Load() == joiners })
+
+	pcancel() // the promoter's request is cancelled mid-build
+	select {  // its status is not under test
+	case <-promoter:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the cancelled promoter never returned")
+	}
+	// every joiner wakes through the flight's end, none through its own ctx
+	l1646WaitFor(t, "every joiner to wake", func() bool { return buildJoinWaiting.Load() == 0 })
+	if n := buildJoinCancelled.Load(); n != 0 {
+		t.Fatalf("%d joiners left through their own ctx, not through the flight's end", n)
+	}
+	close(chipGate) // the joiners resolve for themselves
+	for i, o := range outs {
+		l1718Recv(t, "joiner "+string(rune('0'+i)), o)
+	}
+	if got := env.resolvesOf("chip"); got != 1+joiners {
+		t.Fatalf("resolves(chip)=%d, want the cancelled promoter's one plus one per joiner (%d)", got, 1+joiners)
+	}
+	close(lead)
+	l1646WaitFor(t, "the lane to complete", func() bool { return laneCompleted.Load() == 1 })
+	l1718NoLandingFlights(t, env)
+}
