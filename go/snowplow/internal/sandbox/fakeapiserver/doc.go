@@ -47,6 +47,17 @@
 // A snapshot that holds either one is refused, naming its key: a synthesised object is never one a
 // cluster supplied (one rule for both, not left to bridge.js's snapshot rules alone). Readers reach both through the snapshot's RBAC alone, as any other object.
 //
+// SCRIPTED STATUS WRITES (snapshot.json scripted.applyStatus, SNAPSHOT.md §6) stand for a controller's
+// reconcile. A rule's on.verb is create, patch, update or delete (the timer starts when that write
+// commits) or served (#1735: the timer starts when snowplow first serves the object to a top-level
+// customer call). A served rule is armed by ObserveServed, which the js main registers as snowplow's
+// served-objects observer (dispatchers.SetServedObjectsObserver); the observer is handed object
+// coordinates only, never an identity. The rule's on {group, resource, namespace, name?, match} is
+// matched against the stored object as for a write; a rule arms once per object uid, the uid read at
+// the serve, so a page served again re-arms nothing and a write is never made to an object that took
+// the name of the one served. Arming logs one `served` event line (the rule's id and the object, no
+// identity), which capture proofs time from. Any other on.verb is refused at load.
+//
 // Every request is logged as one line (Options.Log) in SNAPSHOT.md §4's format; the js main sends
 // the lines to the worker's console.
 //
