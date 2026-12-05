@@ -24,27 +24,22 @@
 // A waiver is a legitimate answer for the identity-free, pre-refilter substrate
 // classes — but it must state WHY, and an empty reason is rejected.
 //
-// #561 CHANGED WHAT COUNTS AS COVERAGE, and this guard changed with it.
+// #561 CHANGED WHAT COUNTS AS COVERAGE, and #1651 changed it again.
 //
 // Before #561 there was exactly one acceptable disposition for a Put site that
-// could hold a narrowed body: DECLINE it. That is no longer true. For an
-// identity-BOUND class the post-#423 key separates two requesters whose
-// narrowed bodies differ, so the body may be cached — but it is still narrowed
-// per requester, so the cell must not outlive the requester's RBAC: it has to
-// carry the short #118 (d) cap, which means stamping inputs.HasUAF AND passing
-// those inputs to uafTTLOverrideForEntry.
+// could hold a narrowed body: DECLINE it. For an identity-BOUND class the
+// post-#423 key separates two requesters whose narrowed bodies differ, so the
+// body may be cached. #561 required it to carry the short #118 (d) cap; #1651
+// removed that cap (an RBAC change rotates the key, a listed-object change
+// dirties the cell), so the disposition is now just the STAMP.
 //
 // So a site is covered when it does ONE of:
 //
-//   DECLINE  — consults the gate (declineUAFPut / declineWidgetUAFPut /
-//              uafDeclineReason, or reads the sink off ctx) and skips the Put;
-//   STAMP+CAP — stamps HasUAF from the UAF signal AND sets TTLOverride from
-//              uafTTLOverrideForEntry. BOTH are required and that conjunction
-//              is the point: widgets.go called uafTTLOverrideForEntry's sibling
-//              helper for months while never stamping HasUAF on this path, so
-//              the cap derived 0 every time and the cell silently inherited the
-//              full store TTL. A guard that accepted either half alone would
-//              have called that site covered.
+//   DECLINE — consults the gate (declineUAFPut / declineWidgetUAFPut /
+//             uafDeclineReason, or reads the sink off ctx) and skips the Put;
+//   STAMP   — stamps HasUAF from the UAF signal. The stamp is what the
+//             identity-free decline and the cached-UAF acceptance counter read;
+//             a site that writes a narrowed body without it is invisible to both.
 
 package dispatchers
 
@@ -73,27 +68,10 @@ var uafGateTokens = []string{
 	"BumpRestactionsUAFPutDeclined(", // ditto
 }
 
-// uafStampTokens and uafCapTokens are the two halves of the STAMP+CAP
-// disposition (#561). Both must appear in the enclosing function: a stamp
-// without a cap derives nothing, and a cap without a stamp always derives 0.
+// uafStampTokens are the STAMP disposition (#561, #1651).
 var uafStampTokens = []string{
 	"HasUAF = true",             // stamped from the observed sink
 	"HasUAF = restactionHasUAF", // stamped from the declaration
-}
-
-var uafCapTokens = []string{
-	"uafTTLOverrideForEntry(",
-	// #592 moved THE derivation into package cache (cache.UAFTTLOverrideForEntry)
-	// because the raFullList store Puts are a third caller in a package that
-	// cannot import this one; the dispatchers-side name above is now a delegate.
-	// Both spellings are the same rule, so both count as a cap.
-	//
-	// This does NOT by itself dispose of those two raFullList sites: they cap
-	// here but are stamped by apiref.raFullListServe, a frame away, so they carry
-	// an explicit `uaf-scope-waiver:` naming the caller and the arms that hold
-	// it. The token is listed so a FUTURE in-package site using the cache-side
-	// name is recognised as capped rather than silently reading as ungated.
-	"UAFTTLOverrideForEntry(",
 }
 
 // uafWaiverPrefix mirrors scripts/checkresolvedentrysites' `scope-waiver:<field>:`
@@ -110,7 +88,7 @@ type uafPutSite struct {
 	line    int
 	fn      string
 	gated   bool
-	capped  bool   // stamps HasUAF AND sets TTLOverride (the #561 disposition)
+	capped  bool   // stamps HasUAF (the #561/#1651 disposition)
 	waiver  string // "" when absent
 	waived  bool
 	waivedE bool // waiver present but reason empty
@@ -137,9 +115,8 @@ func TestA1_EveryResolvedEntryPutSiteIsUAFGatedOrWaived(t *testing.T) {
 		case s.gated:
 			// covered by the gate in its enclosing function
 		case s.capped:
-			// covered by the #561 disposition: the narrowed body is cached
-			// under a key that separates requesters, and capped so it cannot
-			// outlive their RBAC.
+			// covered by the #561/#1651 disposition: the narrowed body is cached
+			// under a key that separates requesters, and the site stamps HasUAF.
 		case s.waivedE:
 			emptyReason = append(emptyReason, s.file+":"+itoaLine(s.line)+" ("+s.fn+")")
 		case s.waived:
@@ -157,17 +134,15 @@ func TestA1_EveryResolvedEntryPutSiteIsUAFGatedOrWaived(t *testing.T) {
 	}
 
 	if len(ungated) > 0 {
-		t.Errorf("A-1/R-1/#561: %d ResolvedEntry Put site(s) do none of: consult the UAF gate, stamp HasUAF AND cap "+
-			"via uafTTLOverrideForEntry, or carry a `// uaf-scope-waiver: <reason>` annotation:\n  %s\n\n"+
+		t.Errorf("A-1/R-1/#561: %d ResolvedEntry Put site(s) do none of: consult the UAF gate, stamp HasUAF, or carry a `// uaf-scope-waiver: <reason>` annotation:\n  %s\n\n"+
 			"Every L1 cell that can hold a userAccessFilter-narrowed body must either DECLINE the Put (identity-free "+
-			"class: one cell is shared by every requester, so a narrowed body in it is read by everyone) or CAP it "+
-			"(identity-bound class: the key folds the requester's binding set, so the body is their own — but it is "+
-			"still narrowed per requester and must not outlive their RBAC).\n"+
+			"class: one cell is shared by every requester, so a narrowed body in it is read by everyone) or STAMP it "+
+			"(identity-bound class: the key folds the requester's binding set, so the body is their own).\n"+
 			"THE R-1 LESSON: this is exactly the check that a hand-written list of files failed to make. The widgets "+
 			"class carried the refiltered apiRef output all along (widgets/resolve.go folds it into status.widgetData) "+
 			"and was omitted from the list because the author believed the comment that said it could not.\n"+
-			"THE #561 LESSON: a cap derived from an unstamped HasUAF is always 0. Half a disposition is not a "+
-			"disposition — stamp and cap, or decline, or write the waiver.",
+			"THE #561 LESSON: a narrowed body written without the HasUAF stamp is invisible to the decline and the "+
+			"acceptance counter. Stamp, or decline, or write the waiver.",
 			len(ungated), strings.Join(ungated, "\n  "))
 	}
 }
@@ -226,16 +201,10 @@ func collectUAFPutSites(t *testing.T) []uafPutSite {
 						break
 					}
 				}
-				stamped, capped := false, false
+				stamped := false
 				for _, tok := range uafStampTokens {
 					if strings.Contains(body, tok) {
 						stamped = true
-						break
-					}
-				}
-				for _, tok := range uafCapTokens {
-					if strings.Contains(body, tok) {
-						capped = true
 						break
 					}
 				}
@@ -251,7 +220,7 @@ func collectUAFPutSites(t *testing.T) []uafPutSite {
 						line:    pos.Line,
 						fn:      fn.Name.Name,
 						gated:   gated,
-						capped:  stamped && capped,
+						capped:  stamped,
 						waiver:  reason,
 						waived:  waived,
 						waivedE: waived && strings.TrimSpace(reason) == "",

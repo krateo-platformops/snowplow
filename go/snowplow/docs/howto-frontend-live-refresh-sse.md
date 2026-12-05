@@ -99,6 +99,7 @@ browser-side reader (the bench's Chrome driver); the SPA ignores both.
 `X-Snowplow-Serve-Outcome` is `fresh`, `stale` or `cold` on every counted
 customer `/call`. `X-Snowplow-Serve-Cause` is present exactly when the outcome is
 `cold`, with one closed token: `never_stored`, `declined`, `evicted`,
+`evicted_memory` (#1724: the LRU sweep removed the cell under memory pressure),
 `stale_input_resolve`, `expired_ttl`, `evicted_maxage`, `ineligible_key`,
 `dry_run` or `cache_off`. Neither header ever carries an identity, a key, a
 resource name or a body (`docs/architecture/observability.md`, "Customer

@@ -67,6 +67,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 )
 
@@ -94,6 +95,7 @@ const (
 // two users — the arm asserts that equality rather than assuming it.
 func a1BuildTwoTenantWatcher(t *testing.T) {
 	t.Helper()
+	a1Dyn = nil
 	t.Setenv("CACHE_ENABLED", "true")
 	t.Setenv("RESOLVED_CACHE_ENABLED", "true")
 	cache.ResetResolvedCacheForTest()
@@ -153,8 +155,10 @@ func a1BuildTwoTenantWatcher(t *testing.T) {
 		},
 	}
 
+	seed = append(seed, a1ExtraSeed...)
 	wctx, wcancel := context.WithCancel(context.Background())
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, listKinds, seed...)
+	a1Dyn = dyn
 	rw, err := cache.NewResourceWatcher(wctx, dyn)
 	if err != nil {
 		wcancel()
@@ -179,6 +183,14 @@ func a1BuildTwoTenantWatcher(t *testing.T) {
 		cache.PublishRBACSnapshotForTest(nil)
 	})
 }
+
+// a1ExtraSeed lets a test add objects to the two-tenant fixture before it is
+// built (#1651); a1Dyn is the fixture's dynamic client, so a test can edit or
+// delete RBAC objects and let the REAL informer hooks see the event.
+var (
+	a1ExtraSeed []runtime.Object
+	a1Dyn       dynamic.Interface
+)
 
 // a1UserCtx is a /call request context for one of the two co-bound users. Both
 // present the SAME group — the grant that makes them share a binding.
