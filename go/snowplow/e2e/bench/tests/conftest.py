@@ -136,6 +136,10 @@ FAKE_CHART_VALUES = {
     # #1572: the private-image components coreAgents turns on, their real charts' defaults (see their templates)
     "repo-mcp-server": {"imagePullSecrets": []},
     "config-refs-mcp-server": {"imagePullSecrets": []},
+    # installer 0.3.754 added agentiko-mcp-server (the agentiko bridge) to the private-image list: on krateo-057 (read-only, 2026-12-05) its
+    # Deployment runs ghcr.io/krateo-agentiko/agentiko-mcp-server:0.3.1 with imagePullSecrets at spec.imagePullSecrets, the installer's
+    # injection path (imagePullSecrets)
+    "agentiko-mcp-server": {"imagePullSecrets": []},
     "core-provider-agent": {"mcpServers": {"chartGate": {"imagePullSecrets": []}}},
     "kagent": {"kagentapp": {"fullnameOverride": "kagent"},
                "perUserRbac": {"enabled": False, "toolImagePullSecrets": []}},
@@ -386,6 +390,8 @@ spec:
         image="ghcr.io/krateo-agentiko/repo-mcp-server")},
     "config-refs-mcp-server": {"templates/deployment.yaml": _fake_secret_pod(
         name="config-refs", secrets=".Values.imagePullSecrets", image="ghcr.io/krateo-agentiko/config-refs-mcp")},
+    "agentiko-mcp-server": {"templates/deployment.yaml": _fake_secret_pod(
+        name="agentiko-mcp-server", secrets=".Values.imagePullSecrets", image="ghcr.io/krateo-agentiko/agentiko-mcp-server")},
     "core-provider-agent": {"templates/chart-gate.yaml": _fake_secret_pod(
         name="core-provider-chart-gate-mcp-server", secrets=".Values.mcpServers.chartGate.imagePullSecrets",
         image="ghcr.io/krateo-agentiko/krateo-core-provider-chart-gate-mcp-server")},

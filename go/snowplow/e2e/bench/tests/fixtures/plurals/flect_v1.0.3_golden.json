@@ -1,5 +1,5 @@
 {
-"_source": "flect.Pluralize output of github.com/gobuffalo/flect v1.0.3, run by tests/fixtures/plurals/main.go.txt over these words (installer 0.3.735's pin kinds, flect's own dictionary words in several shapes, every suffix rule, compound and separator shapes), 2026-12-01",
+"_source": "flect.Pluralize output of github.com/gobuffalo/flect v1.0.3, run by tests/fixtures/plurals/main.go.txt over these words (installer 0.3.735's pin kinds, flect's own dictionary words in several shapes, every suffix rule, compound and separator shapes), 2026-12-01; 2026-12-05: plus AgentikoMcpServer, the one kind installer 0.3.754's pins add, run by the same program",
 "pluralize": {
 "": "",
 "ABUSE": "Abuses",
@@ -50,6 +50,7 @@
 "AgentgatewayPolicies": "AgentgatewayPolicies",
 "AgentgatewayPolicy": "AgentgatewayPolicies",
 "Agentiko": "Agentikoes",
+"AgentikoMcpServer": "AgentikoMcpServers",
 "Aircraft": "Aircraft",
 "AlertProvider": "AlertProviders",
 "AlertProviderCrds": "AlertProviderCrds",

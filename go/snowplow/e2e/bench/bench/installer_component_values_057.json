@@ -1,10 +1,23 @@
 {
  "kind": "installer_component_values_057",
  "read": {
-  "date": "2026-11-30",
-  "installer_version": "0.3.735",
+  "date": "2026-12-05",
+  "installer_version": "0.3.754",
   "object": "installers.composition.krateo.io (the one Installer CR), spec.componentValues",
-  "rule": "switches and sizes by installer 0.3.735's values schema; every other path by path and reason only, never its value"
+  "rule": "switches and sizes by installer 0.3.754's values schema; every other path by path and reason only, never its value",
+  "schema_source": {
+   "url": "https://raw.githubusercontent.com/krateo-platformops/installer/69312dbd061c2fb79df8723b0083a857e320f522/chart/values.schema.json",
+   "repository": "krateo-platformops/installer",
+   "path": "chart/values.schema.json",
+   "tag": "0.3.754",
+   "commit": "69312dbd061c2fb79df8723b0083a857e320f522",
+   "source_sha256": "b4a60af112d663d21311f4e2c92d64df00cd7e9012effad8faa7a4a80576e413",
+   "published_sha256": "1315faf1c6ba48cdccc3febc10b195ee773716fe8c7d7c38dbac194971e2e3a8",
+   "stripped_keys": [
+    "description"
+   ],
+   "proof": "the source stripped with the installer's values_schema_strip algorithm, serialised as it does, equals the published chart's values.schema.json byte for byte"
+  }
  },
  "recorded": {
   "agentgateway-policies.cors.allowCredentials": false,
@@ -66,6 +79,7 @@
   "krateo-observability.hyperdxLoadBalancer.enabled": false,
   "krateo-sse-proxy.otel.enabled": true,
   "krateo-sse-proxy.rbacScoping.enabled": true,
+  "nightly-review.otel.enabled": true,
   "oasgen-provider.rdc.otel.nodeLocalEndpoint": true,
   "observability-page.observability.reconcileTracing": true,
   "observability-page.observability.snowplowSli": true,
@@ -105,12 +119,14 @@
   "agentgateway-policies.llm.turnBudget.maxMessages": "neither a switch nor a size (the owner's ruling, 2026-11-22: switches and sizes are recorded)",
   "agentgateway-policies.llm.turnBudget.messagesField": "neither a switch nor a size (the owner's ruling, 2026-11-22: switches and sizes are recorded)",
   "agentgateway-policies.llm.turnBudget.routeName": "neither a switch nor a size (the owner's ruling, 2026-11-22: switches and sizes are recorded)",
+  "agentgateway-policies.mcpEntry.backend": "neither a switch nor a size (the owner's ruling, 2026-11-22: switches and sizes are recorded)",
   "agentgateway-policies.tracing.platform.filter": "neither a switch nor a size (the owner's ruling, 2026-11-22: switches and sizes are recorded)",
   "agentgateway-policies.uiTokenHop.impersonation.defaultUser": "neither a switch nor a size (the owner's ruling, 2026-11-22: switches and sizes are recorded)",
   "agentgateway.controllerName": "neither a switch nor a size (the owner's ruling, 2026-11-22: switches and sizes are recorded)",
   "agentgateway.gateway.listeners": "a list (neither a switch nor a size)",
   "agentgateway.gateway.name": "neither a switch nor a size (the owner's ruling, 2026-11-22: switches and sizes are recorded)",
   "agentgateway.gatewayClassName": "neither a switch nor a size (the owner's ruling, 2026-11-22: switches and sizes are recorded)",
+  "agentiko-mcp-server.auth.mode": "neither a switch nor a size (the owner's ruling, 2026-11-22: switches and sizes are recorded)",
   "alert-provider.alertPatcherGroups": "a list (neither a switch nor a size)",
   "alert-provider.crdReaderGroups": "a list (neither a switch nor a size)",
   "alerts-page.namespace": "neither a switch nor a size (the owner's ruling, 2026-11-22: switches and sizes are recorded)",
@@ -200,12 +216,11 @@
   "keycloak.keycloak.name": "neither a switch nor a size (the owner's ruling, 2026-11-22: switches and sizes are recorded)",
   "krateo-keycloak-realm.agentRegistration.maxClients": "neither a switch nor a size (the owner's ruling, 2026-11-22: switches and sizes are recorded)",
   "krateo-keycloak-realm.deletionPolicy": "neither a switch nor a size (the owner's ruling, 2026-11-22: switches and sizes are recorded)",
-  "krateo-keycloak-realm.groups": "a list (neither a switch nor a size)",
   "krateo-keycloak-realm.hermesClient.clientId": "neither a switch nor a size (the owner's ruling, 2026-11-22: switches and sizes are recorded)",
   "krateo-keycloak-realm.hermesClient.name": "neither a switch nor a size (the owner's ruling, 2026-11-22: switches and sizes are recorded)",
   "krateo-keycloak-realm.mcp.audience": "neither a switch nor a size (the owner's ruling, 2026-11-22: switches and sizes are recorded)",
-  "krateo-keycloak-realm.oidcConfig.allowedGroups": "a list (neither a switch nor a size)",
   "krateo-keycloak-realm.oidcConfig.keycloakUrl": "neither a switch nor a size (the owner's ruling, 2026-11-22: switches and sizes are recorded)",
+  "krateo-keycloak-realm.oidcConfig.name": "neither a switch nor a size (the owner's ruling, 2026-11-22: switches and sizes are recorded)",
   "krateo-keycloak-realm.parentClient.redirectUris": "a list (neither a switch nor a size)",
   "krateo-keycloak-realm.parentClient.webOrigins": "a list (neither a switch nor a size)",
   "krateo-keycloak-realm.realm.name": "neither a switch nor a size (the owner's ruling, 2026-11-22: switches and sizes are recorded)",
@@ -249,6 +264,9 @@
   "zendesk-organisations.organisations": "a list (neither a switch nor a size)",
   "zendesk-organisations.zendesk.baseUrl": "neither a switch nor a size (the owner's ruling, 2026-11-22: switches and sizes are recorded)"
  },
+ "product_keyed_maps": [
+  "agentiko.agents"
+ ],
  "installer_schema": {
   "otel-collector-daemonset.opentelemetry-collector.tolerations": true
  }
