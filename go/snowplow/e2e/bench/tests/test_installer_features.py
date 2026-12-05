@@ -51,8 +51,8 @@ READ_20261122_DEFAULTS: dict = {}
 # entered the CR (off, as the chart defaults were);
 # readings: 0.3.697 and 0.3.698 on 2026-11-22, 0.3.700 to 0.3.703 on 2026-11-23, 0.3.707 on 2026-11-24, 0.3.714 on 2026-11-28; through 0.3.714 the features never moved): every
 # test below names it and the reading's date through these pins
-READ_VERSION = "0.3.735"
-READ_DATE = "2026-11-30"
+READ_VERSION = "0.3.754"
+READ_DATE = "2026-12-05"
 READ_CR_VERSION = "v" + READ_VERSION.replace(".", "-")
 
 
@@ -225,6 +225,20 @@ CANNOT_EXPRESS = {
                    "publicPages=False, tenantOnboarding=False"),
     "0.3.616": (3, "internalTls=True, publicPages=False, tenantOnboarding=False"),
     "0.3.641": (2, "internalTls=True, publicPages=False")}
+# Re-derived 2026-12-05 for the 0.3.754 reading by running installer_features.check_chart on every archive before it: 0.3.735
+# (the previous reading's installer) now declares every one of the 27 features 057 runs, so the chart check ACCEPTS it and it moved
+# out of CANNOT_EXPRESS into this set. The three older archives refuse for the same features as before. "Before the record" is
+# partitioned by the check, never hand-picked: an archive is in exactly one of the two sets (asserted below).
+EXPRESSES_THE_RECORD = ("0.3.735",)
+
+
+@pytest.mark.parametrize("version", sorted(EXPRESSES_THE_RECORD))
+def test_an_archive_before_the_record_that_declares_every_feature_is_accepted_by_the_chart_check(tmp_path, version):
+    """The other side of the partition: a chart that can express the record is not refused (refusing it would
+    make the check a version gate, not a feature check)."""
+    from tests import installer_archives as ia
+    lines = installer_features.check_chart(str(ia.pull(tmp_path / "p", version)))
+    assert lines[0].startswith(f"installer features: 27 written, as 057 (installer {READ_VERSION}")
 
 
 @pytest.mark.parametrize("version", sorted(CANNOT_EXPRESS))
@@ -233,7 +247,8 @@ def test_every_published_archive_before_the_record_is_refused_by_the_chart_check
     cannot express them is refused by the chart check, with its message, before any value is written. No
     version is special: each archive is refused for the features its own schema lacks."""
     from tests import installer_archives as ia
-    assert set(CANNOT_EXPRESS) == set(ia.BEFORE_THE_RECORD)
+    assert set(CANNOT_EXPRESS) | set(EXPRESSES_THE_RECORD) == set(ia.BEFORE_THE_RECORD)
+    assert not set(CANNOT_EXPRESS) & set(EXPRESSES_THE_RECORD)
     n, named = CANNOT_EXPRESS[version]
     with pytest.raises(installer_features.Refused, match=rf"installer {re.escape(version)} cannot express {n} "
                                                          rf"feature\(s\) 057 \(installer {re.escape(READ_VERSION)}, "

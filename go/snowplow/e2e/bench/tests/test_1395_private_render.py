@@ -63,7 +63,10 @@ AT_0_3_616 = {**AT_0_3_545, "kagent": [["perUserRbac", "toolImagePullSecrets"]]}
 # installer 0.3.698's: the same, plus zendesk-kog's wrapper plugin (behind a comment too); 0.3.700's to 0.3.735's (the record's): the same
 AT_0_3_698 = {**AT_0_3_616, "zendesk-kog": [["plugin", "imagePullSecrets"]]}
 AT_0_3_735 = dict(AT_0_3_698)
-AT_RECORDED = {"0.3.735": AT_0_3_735}[RECORDED]
+# installer 0.3.754's (the record's, 2026-12-05; _helpers.tpl read from the pulled archive): the same, plus the agentiko bridge
+# (agentiko-mcp-server runs a PRIVATE krateo-agentiko image; its chart's top-level imagePullSecrets), behind a comment too
+AT_0_3_754 = {**AT_0_3_735, "agentiko-mcp-server": [["imagePullSecrets"]]}
+AT_RECORDED = {"0.3.754": AT_0_3_754}[RECORDED]
 
 
 def _values(snowplow_tag="1.12.69", frontend_tag="1.8.41", **over) -> dict:
@@ -128,6 +131,7 @@ def test_the_entries_the_history_added_are_in_the_render():
     """0.3.616 added kagent's per-user tool server (installer #829), 0.3.698 zendesk-kog's plugin: both are in
     the recorded installer's render, nothing taught about either (the render above)."""
     assert set(AT_0_3_616) - set(AT_0_3_545) == {"kagent"} and set(AT_0_3_698) - set(AT_0_3_616) == {"zendesk-kog"}
+    assert set(AT_0_3_754) - set(AT_0_3_735) == {"agentiko-mcp-server"}   # 0.3.754 (the record's): the agentiko bridge
     assert {k: AT_RECORDED[k] for k in AT_0_3_545} == AT_0_3_545
 
 
@@ -419,7 +423,7 @@ def test_falsifier_the_laptop_refuses_a_run_whose_values_leave_the_ca_bundle_tar
         REAL_CHART_CHECK(_env(), ["N1", "N2"])
     assert str(e.value).startswith(f"installer {RECORDED}, run N1's values: the installer refuses to render its "
                                    "components with the run's effective spec"), str(e.value)
-    assert ("compositions.yaml:1055:4): features.internalTls is on but componentValues.internal-ca-bundle.target"
+    assert ("compositions.yaml:1140:4): features.internalTls is on but componentValues.internal-ca-bundle.target"
             ".namespaces is empty") in str(e.value), str(e.value)
 
 
@@ -550,7 +554,7 @@ def test_the_bench_enable_rule_is_the_installers(tmp_path, snowplow):
     assert rule == stock
     # with coreAgents on (#1572), its private-image components are registered too
     assert sorted(set(ghcr_pull.private_image_paths(str(pulled), run)) & stock) == [
-        "agentgateway-policies", "alert-provider", "config-refs-mcp-server", "core-provider-agent", "kagent",
+        "agentgateway-policies", "agentiko-mcp-server", "alert-provider", "config-refs-mcp-server", "core-provider-agent", "kagent",
         "repo-mcp-server"]
 
 

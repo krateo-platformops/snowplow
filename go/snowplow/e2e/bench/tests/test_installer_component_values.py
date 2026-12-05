@@ -42,13 +42,24 @@ def _sha(path) -> str:
 # a ClickHouse extraUsersConfig.profiles), so the 66 / 147 counts cover boolean leaves only. 0.3.735, read 2026-11-30 09:49Z
 # while 057 ran it, records 74 switches and sizes / 165 not-recorded paths: the 0.3.735 schema declares more switches, and the
 # bench's pins follow the record taken by `record`, never an edit)
-PINNED = "5bf3025faca17074ecb8b55096432d6e2573fb4cce1da83d35e311525e4f697c"
+# RE-TAKEN 2026-12-05 on installer 0.3.754 (057 ran 0.3.754 at the read; the reading is `bench.installer_features record`, never an
+# edit): 71 switches and sizes / 167 not-recorded paths. What moved against the 2026-11-30 reading above, each cause READ (057's
+# CR on 0.3.754 and the two charts' values.schema.json), none guessed:
+#   - agentiko.agents.{helm,k8s}.{enabled,owned} (4 switches) left the RECORD, not 057: 057's CR still sets all four on 0.3.754.
+#     The recorder keeps a free-form map's keys only when the schema's own description says the map is "keyed by agent name" (the
+#     privacy rule below); 0.3.735's schema had that description on componentValues.agentiko.agents, 0.3.754's has NO description
+#     there. So the map is now "a free-form map: 2 key(s) the schema does not name, not recorded ... a fidelity gap" (one more gap
+#     line in every check's output: 7 -> 8). Nothing else is inferred from a key's text.
+#   - nightly-review.otel.enabled (true) entered the record: both schemas declare the switch; 057's CR set it between the readings.
+#   - not-recorded list/strings that left or entered 057's CR: krateo-keycloak-realm.groups and .oidcConfig.allowedGroups left;
+#     krateo-keycloak-realm.oidcConfig.name, agentiko-mcp-server.auth.mode (a string 057 sets) entered.
+PINNED = "d78ef7ad894f96b4f79a7f198ead527d52934fea851548545ed023c5e071a8e9"
 
 
-def test_the_committed_record_is_the_reading_of_2026_11_30():
+def test_the_committed_record_is_the_reading_of_2026_12_05():
     rec = icv.load()
-    assert rec["read"]["date"] == "2026-11-30" and rec["read"]["installer_version"] == "0.3.735"
-    assert len(rec["recorded"]) == 74 and len(rec["not_recorded"]) == 165
+    assert rec["read"]["date"] == "2026-12-05" and rec["read"]["installer_version"] == "0.3.754"
+    assert len(rec["recorded"]) == 71 and len(rec["not_recorded"]) == 167
     assert {p: rec["recorded"][p] for p in KAGENT_SWITCHES} == KAGENT_SWITCHES
     assert rec["recorded"]["kagent.kagentapp.database.postgres.bundled.storage"] == "8Gi"
     assert rec["recorded"]["snowplow.env.OTEL_LOGS_ENABLED"] == "true"
@@ -138,10 +149,22 @@ def test_the_allow_list_records_a_product_keyed_maps_switches_as_agentikos_schem
     assert rec == {"comp.byName.helm.enabled": True}
     assert nr == {"comp.byName": icv.FREE_FORM.format(n=1), "comp.byName.helm.secretName": icv.NOT_A_SWITCH_OR_SIZE}
     assert icv.declared(schema, "comp.byName.helm.enabled")
-    # the committed record: agentiko's two agents, as 057 sets them
-    r = icv.load()["recorded"]
-    assert {p: r[p] for p in ("agentiko.agents.helm.enabled", "agentiko.agents.k8s.enabled")} == \
-        {"agentiko.agents.helm.enabled": True, "agentiko.agents.k8s.enabled": True}
+    # the committed record, 0.3.754 (2026-12-05): the schema of 0.3.754 carries NO description on componentValues.agentiko.agents (0.3.735's
+    # said "keyed by agent name"), so the allow-list does not apply: the two agents 057 sets (helm, k8s: enabled and owned) are a
+    # named fidelity gap, and no key of the map is in the record. The rule stays as strict as above; it is the installer's text that moved.
+    rec = icv.load()
+    assert not [p for p in rec["recorded"] if p.startswith("agentiko.agents.")]
+    assert rec["not_recorded"]["agentiko.agents"] == icv.FREE_FORM.format(n=2)
+    # and the 0.3.735 archive still carries the description that made the keys recordable (the cause, read from the archive)
+    import tarfile
+    from tests import installer_archives as ia
+
+    def agents_description(version: str) -> str:
+        with tarfile.open(ia.archive(version)) as tf:
+            sch = json.load(tf.extractfile("installer/values.schema.json"))
+        return sch["properties"]["componentValues"]["properties"]["agentiko"]["properties"]["agents"].get("description") or ""
+    assert icv.PRODUCT_KEYED.search(agents_description("0.3.735"))
+    assert agents_description("0.3.754") == "" and not icv.PRODUCT_KEYED.search(agents_description("0.3.754"))
 
 
 @pytest.mark.parametrize("description", ["Users keyed by user name.", "ClickHouse users.", "", "keyed by agent"])
@@ -410,7 +433,7 @@ def test_every_deviation_says_why_and_the_owners_ruling_and_every_check_says_the
     assert any("writes componentValues.portal.readerGroups itself" in ln for ln in lines)
     gaps = [ln for ln in lines if ln.startswith("fidelity gap, componentValues.")]
     assert len(gaps) == sum(1 for w in rec["not_recorded"].values()
-                            if w.startswith(("not settable", "a free-form map"))) == 7
+                            if w.startswith(("not settable", "a free-form map"))) == 8   # 0.3.754: + agentiko.agents (see PINNED)
     # the switches that create an identity or reach outside, as the owner named them
     for p in ("portal.enableCyberjokerUser", "agentgateway-policies.stt.enabled", "agentgateway-policies.tts.enabled"):
         assert p in icv.deviations(rec)
@@ -455,7 +478,7 @@ def _schema_with(paths, receiver: bool) -> dict:
 
 
 def test_the_record_keeps_that_the_recorded_installer_can_express_the_agents_toleration(tmp_path):
-    """Read from installer 0.3.735's own values schema (the archive the record was taken against; installer
+    """Read from installer 0.3.754's own values schema (the archive the record was taken against; installer
     #1121 declared the collector agent's tolerations in 0.3.700)."""
     from bench import installer_features
     from tests import installer_archives as ia
@@ -473,7 +496,7 @@ def test_falsifier_without_the_toleration_in_the_schema_the_deviation_is_said_an
     rec = _rec_with_receiver(False)
     monkeypatch.setattr(icv, "load", lambda path=icv.RECORD_PATH: rec)
     why, ruling = icv.deviations(rec)["snowplow.env.OTEL_LOGS_ENABLED"]
-    assert why == ("no OTLP receiver on the bench's snowplow node: installer 0.3.735 cannot express the daemonset "
+    assert why == ("no OTLP receiver on the bench's snowplow node: installer 0.3.754 cannot express the daemonset "
                    "toleration (componentValues.otel-collector-daemonset.opentelemetry-collector.tolerations is not in "
                    "its values schema; 057 has a receiver there)") and ruling == icv.RULING_RECEIVER
     cv = _cv_of(installer_values.document("1.12.75"))
@@ -487,7 +510,7 @@ def test_falsifier_without_the_toleration_in_the_schema_the_deviation_is_said_an
 
 
 def test_with_the_toleration_in_the_schema_the_bench_writes_it_and_copies_otel_logs():
-    """The branch in force (installer 0.3.735 declares the path): the bench's own toleration, 057's OTEL_LOGS_ENABLED."""
+    """The branch in force (installer 0.3.754 declares the path): the bench's own toleration, 057's OTEL_LOGS_ENABLED."""
     assert icv.load()["installer_schema"][icv.RECEIVER_TOLERATION] is True
     assert "snowplow.env.OTEL_LOGS_ENABLED" not in icv.deviations()
     cv = _cv_of(installer_values.document("1.12.75", "", {"GOGC": "100"}))

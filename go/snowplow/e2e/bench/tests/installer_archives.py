@@ -28,9 +28,11 @@ SHA256 = {
     "0.3.641": "d6692a9f3910d29b7b2ea7bf4fafa1d7499bab5686281259ce31fa25ecbc309b",
     # pulled 2026-11-30, the registry's manifest digest sha256:8a79fad1e6b878ee96cb9e845430fe52e5310008235e2a2ff7b44733ee9cfff3
     "0.3.735": "d39a194e05bf6318c3d6c4c76ea599e40edc032ce587fc42558da6c6f2bbf8ab",
+    # pulled 2026-12-05, the registry's manifest digest sha256:c0bb0ddc16e04531d65b2dde3c6bd3a4a5f1850c93be8d677c0c53f7900fe4e0
+    "0.3.754": "339ef634122a8c446c698bdd76a3bb67c6190fd4b315f166902fcc411dc2ed9f",
 }
 #: the archive of the installer krateo-057's record was read on: the one a run's values render against
-RECORDED = "0.3.735"
+RECORDED = "0.3.754"
 #: the archives a run's chart check refuses (they cannot express 057's recorded features)
 BEFORE_THE_RECORD = tuple(v for v in SHA256 if v != RECORDED)
 
