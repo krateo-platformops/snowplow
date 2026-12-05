@@ -73,6 +73,11 @@ func TestUAFCell_1651_PastThreeQuartersTTLIsKeptWarm(t *testing.T) {
 	key := ComputeKey(in)
 	c.put(key, &ResolvedEntry{RawJSON: []byte(coherenceV1), Inputs: &in, CreatedAt: time.Now().Add(-16 * time.Second)})
 	Deps().Record(context.Background(), key, gvr, "team-a", "uaf-warm")
+	// #1724: with the cap gone (#1651) a UAF cell with a complete depSet is TRACKED
+	// and change-driven, so keep-warm skips it (see the _TrackedCellIsNotKeptWarm
+	// test below). This test holds the still-true case: an UNTRACKED UAF cell (an
+	// edge dropped at DEPS_MAX_RECORDS) keeps the keep-warm age rule.
+	MarkKeyUntrackedForTest(key)
 	if _, ok := c.Get(key); !ok {
 		t.Fatal("precondition: the UAF cell (4 s left of 20 s) must HIT, which warms it")
 	}
@@ -96,6 +101,75 @@ func TestUAFCell_1651_PastThreeQuartersTTLIsKeptWarm(t *testing.T) {
 	}
 	if reresolves.Load() == 0 {
 		t.Fatal("#1651 RED: the enqueued UAF cell was never re-resolved")
+	}
+}
+
+// (f3) #1724 x #1651: a TRACKED per-identity UAF cell (complete depSet, no
+// TTLOverride now that the cap is gone) is change-driven. Keep-warm must NOT
+// enqueue it past 3/4 TTL (its freshness comes from listed-object dep edges; a
+// caller RBAC change rotates its key), and a change to a listed object DOES
+// refresh it through the dirty mark. Mutant: make reapPastMaxEntryAge keep-warm
+// tracked cells again -> the first assertion goes RED.
+func TestUAFCell_1651_TrackedCellIsNotKeptWarmButIsRefreshedOnDepChange(t *testing.T) {
+	CompleteRBACSnapshotForTest(t)
+	cleanup := withCleanRefresher(t, 4, 0)
+	defer cleanup()
+	t.Setenv("CACHE_ENABLED", "true")
+	t.Setenv("RESOLVED_CACHE_ENABLED", "true")
+	t.Setenv("RESOLVED_CACHE_TTL_SECONDS", "20") // 3/4 = 15 s
+	t.Setenv("RESOLVED_CACHE_MAX_ENTRY_AGE_SECONDS", "86400")
+	t.Setenv("RESOLVED_CACHE_SUMMARY_EVERY_SECONDS", "36000")
+	t.Cleanup(SetRefresherRateFloorForTest("0"))
+	resetResolvedCacheForTest()
+	t.Cleanup(resetResolvedCacheForTest)
+	resetRefresherForTest()
+
+	c := ResolvedCache()
+	if c == nil {
+		t.Skip("resolved cache disabled in this environment")
+	}
+	Deps().SetStore(c)
+
+	gvr := coherenceProbeGVR()
+	in := uafInputs1651("uaf-tracked")
+	key := ComputeKey(in)
+	c.put(key, &ResolvedEntry{RawJSON: []byte(coherenceV1), Inputs: &in, CreatedAt: time.Now().Add(-16 * time.Second)})
+	Deps().Record(context.Background(), key, gvr, "team-a", "uaf-tracked")
+	got, ok := c.Get(key)
+	if !ok {
+		t.Fatal("precondition: the tracked UAF cell must HIT past 3/4 TTL")
+	}
+	if !EntryTracked(key, got) {
+		t.Fatal("precondition: a UAF cell with a complete depSet and no override must be TRACKED")
+	}
+
+	var reresolves atomic.Int32
+	RegisterRefreshFunc("widgets", func(_ context.Context, k string, used ResolvedKeyInputs) error {
+		reresolves.Add(1)
+		c.put(k, &ResolvedEntry{RawJSON: []byte(coherenceV2), Inputs: &used})
+		return nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	StartRefresher(ctx)
+
+	before := c.Stats().ProactiveRefreshTotal
+	c.reapPastMaxEntryAge()
+	if got := c.Stats().ProactiveRefreshTotal; got != before {
+		t.Fatalf("#1724 RED: keep-warm enqueued a TRACKED UAF cell past 3/4 TTL (%d->%d); it is change-driven", before, got)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if n := reresolves.Load(); n != 0 {
+		t.Fatalf("#1724 RED: the tracked UAF cell was re-resolved %d time(s) with no dependency change", n)
+	}
+
+	if marked := Deps().OnUpdate(gvr, "team-a", "uaf-tracked"); marked != 1 {
+		t.Fatalf("OnUpdate dirty-marked %d keys, want 1 (the listed-object edge must mark the UAF cell)", marked)
+	}
+	for end := time.Now().Add(5 * time.Second); reresolves.Load() == 0 && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+	}
+	if reresolves.Load() == 0 {
+		t.Fatal("#1724 RED: a change to a listed object did not refresh the tracked UAF cell")
 	}
 }
 

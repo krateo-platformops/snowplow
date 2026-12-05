@@ -10,8 +10,12 @@ import "sync/atomic"
 // resource list:
 //
 //   - it carries no bound of its own: TTLOverride == 0. Every per-entry bound is
-//     a deliberate stopgap for an input no edge covers (the UAF cap, the
-//     catalog-unservable backstop, the external-TTL widget);
+//     a deliberate stopgap for an input no edge covers (the catalog-unservable
+//     backstop, the external-TTL widget). The UAF 300 s cap was such a stopgap
+//     until #1654 removed it: a per-identity UAF cell with a complete depSet is
+//     now TRACKED and change-driven (listed-object edges mark it dirty; caller
+//     RBAC changes rotate its key via BindingUID/RBACSubGen), so keep-warm skips
+//     it;
 //   - it is not ExternalTTL (an external endpoint no edge can invalidate);
 //   - its key has a recorded dependency set with at least one edge, and no edge
 //     of it was dropped at DEPS_MAX_RECORDS (depSet.incomplete);
