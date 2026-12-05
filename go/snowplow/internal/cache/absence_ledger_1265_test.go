@@ -104,13 +104,11 @@ func TestAbsence1265_TTLClassAndAgeOfALazyExpiry(t *testing.T) {
 	c := newResolvedCache(10, 1<<20, time.Hour)
 	old := time.Now().Add(-2 * time.Hour)
 	c.put("store", &ResolvedEntry{RawJSON: []byte(`{}`), CreatedAt: old})
-	c.put("uaf", &ResolvedEntry{RawJSON: []byte(`{}`), CreatedAt: time.Now().Add(-10 * time.Minute),
-		TTLOverride: 5 * time.Minute, Inputs: &ResolvedKeyInputs{HasUAF: true}})
 	c.put("other", &ResolvedEntry{RawJSON: []byte(`{}`), CreatedAt: time.Now().Add(-10 * time.Minute),
 		TTLOverride: 5 * time.Minute})
 	// An override LONGER than the store TTL is not the governing bound.
 	c.put("longoverride", &ResolvedEntry{RawJSON: []byte(`{}`), CreatedAt: old,
-		TTLOverride: 24 * time.Hour, Inputs: &ResolvedKeyInputs{HasUAF: true}})
+		TTLOverride: 24 * time.Hour})
 
 	for _, tc := range []struct {
 		key   string
@@ -118,7 +116,6 @@ func TestAbsence1265_TTLClassAndAgeOfALazyExpiry(t *testing.T) {
 		min   time.Duration
 	}{
 		{"store", TTLClassStore, 2 * time.Hour},
-		{"uaf", TTLClassUAFOverride, 10 * time.Minute},
 		{"other", TTLClassOtherOverride, 10 * time.Minute},
 		{"longoverride", TTLClassStore, 2 * time.Hour},
 	} {
@@ -135,13 +132,13 @@ func TestAbsence1265_ExpiredEarlierByAnInternalReadStillReadsExpired(t *testing.
 	CompleteRBACSnapshotForTest(t)
 	c := newResolvedCache(10, 1<<20, time.Hour)
 	c.put("k", &ResolvedEntry{RawJSON: []byte(`{}`), CreatedAt: time.Now().Add(-10 * time.Minute),
-		TTLOverride: 5 * time.Minute, Inputs: &ResolvedKeyInputs{HasUAF: true}})
+		TTLOverride: 5 * time.Minute})
 	if _, ok := c.GetNoTouch("k"); ok {
-		t.Fatal("setup: the cell is past its UAF cap")
+		t.Fatal("setup: the cell is past its per-entry override")
 	}
 	res := abs1265Get(c, "k")
-	if res.Miss != LookupExpiredTTL || res.TTLClass != TTLClassUAFOverride {
-		t.Fatalf("got %+v, want expired_ttl / uaf_override", res)
+	if res.Miss != LookupExpiredTTL || res.TTLClass != TTLClassOtherOverride {
+		t.Fatalf("got %+v, want expired_ttl / other_override", res)
 	}
 }
 

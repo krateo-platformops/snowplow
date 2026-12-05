@@ -235,17 +235,26 @@ Dedup here is **cell-sharing by equivalence class**, not byte-interning:
 
 ### 3.4 Per-entry TTL overrides
 
-Three mechanisms shorten (never lengthen) an entry's lifetime via `TTLOverride`; the effective
+Two mechanisms shorten (never lengthen) an entry's lifetime via `TTLOverride`; the effective
 TTL is always `min(override, store TTL)`:
 
-- **UAF short-TTL (interim #118 (d))** — a cell whose RESTAction declares a `userAccessFilter`
-  carries `Inputs.HasUAF`; when `UAF_RESOLVED_TTL_SECONDS > 0` both Put sites (customer
-  dispatch and refresher re-Put) stamp the short override (`uaf_shortttl.go`), capping the
-  RBAC-staleness window the per-object refilter can otherwise accumulate. Default 0 =
-  disabled — the durable fix is the `RBACSubGen` key fold (§3.1).
+- **Catalog-unservable backstop (#36)** — `CATALOG_UNSERVABLE_TTL_SECONDS`, stamped on an
+  apistage / cluster-list cell stored while its GVR informer is not servable.
+- **UAF cells carry no override (#1651).** A cell whose RESTAction declares a
+  `userAccessFilter` (or whose resolve ran a refilter) carries `Inputs.HasUAF`, which selects no
+  TTL: the cell lives the standard store lifetime and is kept warm like any identity-bound cell.
+  The interim #118 (d) 300 s cap (`UAF_RESOLVED_TTL_SECONDS`) and its keep-warm exclusion are
+  removed because every way the cell can go stale is covered without a clock: a binding grant or
+  revoke bumps the per-subject sub-generation (§3.1); a Role/ClusterRole rule change bumps it for
+  every subject bound to the role (`onRoleUpdated` → `onRoleRulesChanged`, bump-when-in-doubt); a
+  listed-object change dirties the cell (edge-3 recorder + `recordWidgetDeps`, also on refresh,
+  #1642); a role edit before the bindings index is ready is rotated once at ready (#682, the
+  boot window). Only cells whose `TTLOverride` IS their freshness mechanism (this catalog backstop
+  and the external-widget TTL below) are excluded from proactive keep-warm: a refresh would reset
+  `CreatedAt` and extend the very bound.
 - **External-widget bounded-TTL (opt-in)** — see §4 step 4 and `external_ttl.go`.
 
-(A third mechanism, the `PARTIAL_RESULT_TTL_SECONDS` bounded Put of a partial-with-errors
+(A further mechanism, the `PARTIAL_RESULT_TTL_SECONDS` bounded Put of a partial-with-errors
 body, was retired in 1.12.6 C9. It was default-off and never enabled on any deployment; a
 partial body is exactly the content §5.3 and the lifetime bound below exist to keep out of L1.
 The env var is now a retired flag: setting it to anything but `0` logs a startup WARN.)
@@ -639,8 +648,7 @@ and the SPA's recovery are OPEN rows owned by the chart review checklist and fro
    `RESOLVED_CACHE_APISTAGE_ENABLED`, `PREWARM_CONTENT_ENABLED`, `PREWARM_PIP_ENABLED`,
    `PREWARM_ENGINE_ENABLED`, `PROACTIVE_RA_SEED_ENABLED`) are ignored with a one-shot audit log
    (`retired_flags.go`). Fine-grained back-out knobs that remain explicit:
-   `RESOLVED_CACHE_ENABLED`, `WIDGET_CONTENT_L1_ENABLED`, `REFRESH_SSE_ENABLED`,
-   `UAF_RESOLVED_TTL_SECONDS`.
+   `RESOLVED_CACHE_ENABLED`, `WIDGET_CONTENT_L1_ENABLED`, `REFRESH_SSE_ENABLED`.
 2. **RBAC is never short-circuited by a hit.** The EvaluateRBAC gate runs *before* the L1
    lookup; the identity-free widget cell is re-personalised per request by `gateWidgetEnvelope`
    and is bypassed entirely for RBAC-sensitive `widgetData` widgets. The cached body is the
@@ -736,6 +744,6 @@ and the SPA's recovery are OPEN rows owned by the chart review checklist and fro
 | Dispatcher seam — RESTAction | `internal/handlers/dispatchers/restactions.go` | RBAC gate, L1 lookup, gated Put |
 | Dispatcher seam — Widget | `internal/handlers/dispatchers/widgets.go` | content fast-path, per-binding lookup, external-TTL Put arm |
 | External bounded-TTL opt-in | `internal/handlers/dispatchers/external_ttl.go` | `krateo.io/external-cache-ttl-seconds`, 120s cap |
-| UAF short-TTL | `internal/handlers/dispatchers/uaf_shortttl.go` | `UAF_RESOLVED_TTL_SECONDS` |
+| UAF cache posture (decline rule; the #118 (d) TTL cap was removed in #1651) | `internal/handlers/dispatchers/uaf_shortttl.go` | none |
 | Refresher wiring | `internal/handlers/dispatchers/dispatchers.go`, `resolve_populate.go` | `RegisterRefreshFunc`, `resolveAndPopulateL1` |
 | Live-refresh signal | `internal/cache/refresh_broadcaster.go` | `PublishRefresh`, `PublishEviction` (paced per subscriber: `REFRESH_EVICTION_PUBLISH_RATE_PER_SECOND` / `_BURST`, provisional), `REFRESH_SSE_ENABLED` |

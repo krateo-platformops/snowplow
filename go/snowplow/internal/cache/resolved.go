@@ -76,21 +76,6 @@ const (
 	// before). Operators set it via the chart value.
 	envCatalogUnservableTTLSeconds = "CATALOG_UNSERVABLE_TTL_SECONDS"
 
-	// envUAFResolvedTTLSeconds — #118 (d) INTERIM stopgap for the
-	// userAccessFilter RBAC stale-read (design docs/118-uaf-rbac-stale-read-
-	// design-2026-07-22.md). A resolved cell whose RESTAction declares a
-	// userAccessFilter stage is stamped this short TTLOverride so its
-	// staleness window after an out-of-band RBAC change is CAPPED at this
-	// value — even for a hot, data-plane-refreshed cell (the override is
-	// re-stamped on the refresher re-Put too, else the CreatedAt-slide would
-	// defeat it: #118 C-118-6). This does NOT fix the cache key (a within-TTL
-	// RBAC change is still served stale — that is #118 (c)'s job); it only
-	// bounds the exposure window. Default 0 = DISABLED (purely additive, the
-	// per-entry override is unset → UAF cells use the standard TTL exactly as
-	// today). Operators set it via the chart value; cleanly removable per
-	// project_caching_is_provisional.
-	envUAFResolvedTTLSeconds = "UAF_RESOLVED_TTL_SECONDS"
-
 	// envResolvedCacheMaxResidentBytes is the Ship 4a (0.30.198) byte
 	// budget for the PINNED resident region — the eviction-protected cells
 	// (expensive prewarmed RAFullList full-list caches). Resident bytes are
@@ -621,18 +606,17 @@ type ResolvedKeyInputs struct {
 	// re-dispatch re-applies the same selector.
 	Query string
 
-	// HasUAF — #118 (d) interim: true when the resolved cell's RESTAction
-	// declares a userAccessFilter stage. Set by the customer dispatch (which
-	// has the resolved CR in hand) into the cacheInputs before Put, and CARRIED
-	// on ResolvedEntry.Inputs so the refresher re-Put (which only has the stored
-	// Inputs, not the CR) can re-stamp the short UAF TTLOverride too — the
-	// #118 C-118-6 both-Put-sites requirement (else the CreatedAt-slide on a hot
-	// refreshed cell defeats the cap).
+	// HasUAF — true when the resolved cell holds a userAccessFilter-narrowed
+	// body: the RESTAction declares the stage, or the resolve's UAFTouchedSink
+	// observed a refilter. Stamped at every Put site that can write such a body
+	// and CARRIED on ResolvedEntry.Inputs so the refresher re-Put (which has only
+	// the stored Inputs, not the CR) keeps it. It selects NO TTL (#1651 removed
+	// the #118 (d) short cap); it drives the identity-free-class Put decline and
+	// the cached-UAF acceptance counter.
 	//
 	// EXCLUDED FROM COMPUTEKEY. Like RepresentativeUsername/Groups above, this
 	// is bookkeeping carried on Inputs, NOT key material — ComputeKey does not
-	// hash it, so adding it does NOT shift the key space (no resolvedKeyVersion
-	// bump) and a UAF cell keeps the SAME key as before, only a shorter TTL.
+	// hash it, so it does NOT shift the key space.
 	HasUAF bool
 
 	// RBACSubGen — #118 (c) DURABLE fix. The requesting identity's EFFECTIVE
@@ -3111,8 +3095,8 @@ type ResolvedEntryMeta struct {
 	// same coordinates and different digests are two RBAC-distinct identity
 	// classes, which is exactly the separation #423 adds.
 	SubjectBindingSet string `json:"subjectBindingSet,omitempty"`
-	// TTLOverrideSeconds is the per-entry override when one is stamped (UAF
-	// cells), 0 otherwise. It can only ever SHORTEN the effective TTL.
+	// TTLOverrideSeconds is the per-entry override when one is stamped (a
+	// catalog-unservable or external-TTL cell), 0 otherwise. It can only ever SHORTEN the effective TTL.
 	TTLOverrideSeconds int64 `json:"ttlOverrideSeconds,omitempty"`
 	// Incremental (#882 F1) — an anchored incremental LIST content cell
 	// (list_cell.go). No TTL or max entry age applies to it: it leaves through
@@ -4093,12 +4077,17 @@ func (c *ResolvedCacheStore) reapPastMaxEntryAge() int {
 			// a refresh candidate.
 			//
 			// EXCLUDE TTLOverride cells (arch-1217): a per-entry TTLOverride>0 is a
-			// DELIBERATE short bounded-staleness stopgap (UAF #118-d, degraded #36
-			// R1-L2 catalog). Proactively refreshing it resets CreatedAt and extends
-			// its life, undermining that stopgap — so leave it to its own short
+			// DELIBERATE short bounded-staleness bound that IS the cell's freshness
+			// mechanism: the degraded #36 R1-L2 catalog entry (backstop for a missed
+			// dirty-mark) and the external-widget TTL cell (third-party data nothing
+			// can invalidate, no dep-Record, so the TTL is the only way it is ever
+			// refetched). Proactively refreshing either resets CreatedAt and extends
+			// its life, defeating that bound — so leave it to its own short
 			// effective-TTL expiry. This also keeps the 300s-tick vs TTL/4 sampling
 			// valid: the standard TTL (3600s) gives a ~900s window sampled ~3× per
 			// tick, while the short-TTL cells the tick could UNDER-sample are excluded.
+			// userAccessFilter cells are NOT excluded (#1651): they carry no override,
+			// so they are kept warm like every other identity-bound cell.
 			// m.TTLRemainingSeconds is already the EFFECTIVE-TTL remaining
 			// (metaForItemLocked uses effectiveTTLLocked); for the non-override cells
 			// that remain, effective == standard, so refreshBelow (standard TTL/4) is
@@ -4716,51 +4705,6 @@ func CatalogUnservableTTL() time.Duration {
 		return 0
 	}
 	return time.Duration(s) * time.Second
-}
-
-// UAFResolvedTTL returns the #118 (d) interim short-TTL stamped on resolved
-// cells whose RESTAction declares a userAccessFilter stage, or 0 when DISABLED
-// (the default — env unset/0/invalid). When > 0, a UAF-bearing entry should
-// carry this as ResolvedEntry.TTLOverride at BOTH Put sites (customer dispatch
-// AND refresher re-Put — #118 C-118-6) so its RBAC-staleness window is capped
-// even under CreatedAt-sliding data-plane refresh churn. Read at Put time
-// (cheap os.Getenv + Atoi), mirroring CatalogUnservableTTL. effectiveTTLLocked
-// already honours the SHORTER of TTLOverride and the store ttl, so a UAF TTL
-// only ever TIGHTENS the bound. INTERIM ONLY: caps the window, does not fix the
-// key (#118 (c) is the durable per-user-RBAC-subgen key fix).
-func UAFResolvedTTL() time.Duration {
-	s := intFromEnv(envUAFResolvedTTLSeconds, 0)
-	if s <= 0 {
-		return 0
-	}
-	return time.Duration(s) * time.Second
-}
-
-// UAFTTLOverrideForEntry returns the short UAF TTLOverride to stamp on a
-// resolved entry, or 0 (no override → standard TTL) when either the knob is
-// disabled (UAF_RESOLVED_TTL_SECONDS unset/0) OR the entry is not UAF-bearing
-// (inputs.HasUAF false / inputs nil).
-//
-// THE SINGLE DERIVATION, and it lives here rather than in dispatchers because
-// #592 gave it a THIRD caller in a package that cannot import dispatchers. It
-// reads nothing but this package's own UAFResolvedTTL() and inputs.HasUAF, so
-// the dispatchers-side uafTTLOverrideForEntry is now a thin delegate and the
-// raFullList store Puts derive the identical cap from the identical rule. A
-// second copy would be exactly the #64 anti-shadow-drift hazard the one shared
-// HasUserAccessFilterStage predicate already exists to avoid — and the cap is
-// load-bearing since #561, so a drifted copy is a real staleness window, not a
-// cosmetic divergence.
-//
-// Called at EVERY Put site that can write a narrowed body (customer dispatch,
-// refresher re-Put, boot seed, raFullList serve) so the cap is derived
-// identically regardless of which path writes the cell (C-118-6).
-// effectiveTTLLocked already honours the SHORTER of the override and the store
-// TTL, so this only ever TIGHTENS the bound.
-func UAFTTLOverrideForEntry(inputs *ResolvedKeyInputs) time.Duration {
-	if inputs == nil || !inputs.HasUAF {
-		return 0
-	}
-	return UAFResolvedTTL()
 }
 
 // ResolvedCacheTTL returns the effective standard resolved-cache entry TTL —

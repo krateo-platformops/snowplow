@@ -3,12 +3,12 @@ package dispatchers
 // customer_serves_age.go — #1265: the age at expiry of the cells that made an
 // expired_ttl / evicted_maxage cold serve, by the class of the TTL that governed
 // them. It answers, per run, whether the cold serves were cells expiring at the
-// 3600 s store TTL or at the 300 s userAccessFilter cap (UAF_RESOLVED_TTL_SECONDS),
-// which the cause alone cannot say.
+// 3600 s store TTL or at a shorter per-entry bound (the catalog-unservable
+// backstop, an external-TTL widget), which the cause alone cannot say.
 //
 // BOUNDED. A fixed bucket array per {cause, ttl_class}: both closed sets
 // (coldCauseExpiredTTL, coldCauseEvictedMaxAge; cache.TTLClasses), so the series
-// count is 2 x 3 x (len(bounds)+1) whatever the traffic. No key, no identity, no
+// count is 2 x 2 x (len(bounds)+1) whatever the traffic. No key, no identity, no
 // resource name: an age and two closed tokens. /debug/vars carries it as
 // snowplow_customer_serves_cold_age_at_expiry_ms, and the OTLP mirror records a
 // real histogram of the same samples through the recorder hook below (cache and
