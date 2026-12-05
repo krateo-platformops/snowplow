@@ -342,6 +342,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		pcs.l1Hit = "miss"
 	}
 	serve.servedLive(coldCauseOfLookup(req.Context(), cacheHandle, cacheInputs, lookupMiss))
+	serve.noteLedgerDecline(lookupMiss) // #1725
 
 	// #189 — capture the widget key's generation BEFORE the resolve below, so the
 	// tail PutIfGen (main per-user-fallback branch) refuses rather than
@@ -563,13 +564,15 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		// #398 — see restactions.go: a Secret-bearing envelope is never persisted,
 		// and (#1255) an older cell of this key is evicted.
 		evictUnstorable(ctx, dispatchEvicter(ctx, cacheHandle, cacheKey, cacheInputs), cacheKey, cache.UnstorableSensitive)
+		serve.declinedBy(cache.DeclineSensitive) // #1725
 		log.Debug("Widget resolve read a sensitive resource; declining to cache",
 			slog.String("key_hash", cacheKey),
 			slog.String("effect", "envelope served (200); not persisted — Secret reads are always live (#398)"),
 		)
 	} else if drift := identityClassDriftCtx(ctx, cacheInputs); cacheHandle != nil && cacheKey != "" && drift != "" {
 		noteIdentityClassDrift("widgets", drift)
-		noteDeclined(ctx, cacheHandle, cacheKey) // #1265: the key is left with no cell
+		noteDeclined(ctx, cacheHandle, cacheKey, cache.DeclineClassDrift) // #1265, #1725: the key is left with no cell
+		serve.declinedBy(cache.DeclineClassDrift)
 		log.Debug("Widget requester's RBAC class moved during the resolve; declining to cache",
 			slog.String("key_hash", cacheKey),
 			slog.String("drift", drift),
@@ -578,6 +581,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	} else if declineWidgetUAFPut(cacheInputs, uafTouchedSink) {
 		// #1255 — see restactions.go: an older cell of this key is evicted.
 		evictUnstorable(ctx, dispatchEvicter(ctx, cacheHandle, cacheKey, cacheInputs), cacheKey, cache.UnstorableUAF)
+		serve.declinedBy(cache.DeclineUAFIdentityFree) // #1725
 		// DEBUG, not WARN: on a portal rendering UAF-backed widgets this fires on
 		// essentially every /call, and LOG_LEVEL=warn is the production floor.
 		// snowplow_widgets_uaf_put_declined_total carries the rate.
@@ -596,6 +600,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		// #1255 — a PERMANENT decline also evicts an older cell of this key (see
 		// restactions.go); a transient one keeps it.
 		evictOnPermanentDecline(ctx, dispatchEvicter(ctx, cacheHandle, cacheKey, cacheInputs), verdict, cacheKey)
+		serve.declinedBy(cache.DeclineReasonOfPut(verdict.Reason())) // #1725
 		switch verdict.Reason() {
 		case cache.PutReasonDeclaredWrite:
 			// DEBUG: designed, and it fires on every /call of such a widget.
@@ -727,6 +732,14 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		// (their supplied extras are all declared, or they send none). Placed BEFORE
 		// the genuine-Put branch so a polluting request cannot fall into it.
 		bumpWidgetSkippedUndeclaredExtrasPut()
+		// #1725 — the F6 quarantine is a decline like the others: record it, so the
+		// next cold serve of this key reads declined{undeclared_extras} instead of
+		// never_stored. A ledger write only (its sole reader names a cold cause);
+		// the eligibility guard is the one every decline site keeps.
+		if cacheHandle != nil && cacheKey != "" && serveFromCacheEligible(cacheInputs) {
+			noteDeclined(ctx, cacheHandle, cacheKey, cache.DeclineUndeclaredExtras)
+		}
+		serve.declinedBy(cache.DeclineUndeclaredExtras)
 		log.WarnContext(ctx, "Widget request carried extras not declared in spec.keyExtras; declining to cache (would pollute the shared per-cohort cell post-F6)",
 			slog.String("effect", "body served (200) under this request's own extras; not persisted — a co-cohort request without these extras must not be served this extras-shaped body"),
 		)

@@ -336,6 +336,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		pcs.l1Hit = "miss"
 	}
 	serve.servedLive(coldCauseOfLookup(req.Context(), cacheHandle, cacheInputs, lookupMiss))
+	serve.noteLedgerDecline(lookupMiss) // #1725
 
 	// #189 — capture the cache key's generation BEFORE the resolve below. If the
 	// RESTAction CR is DELETE-evicted during the (live-apiserver) resolve, the
@@ -626,13 +627,15 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		// (a #547 demand revalidation re-enters here over one): no writer can
 		// ever replace it.
 		evictUnstorable(ctx, dispatchEvicter(ctx, cacheHandle, cacheKey, cacheInputs), cacheKey, cache.UnstorableSensitive)
+		serve.declinedBy(cache.DeclineSensitive) // #1725
 		log.Debug("RESTAction resolve read a sensitive resource; declining to cache",
 			slog.String("key_hash", cacheKey),
 			slog.String("effect", "body served (200); not persisted — Secret reads are always live (#398)"),
 		)
 	} else if drift := identityClassDriftCtx(ctx, cacheInputs); cacheHandle != nil && cacheKey != "" && drift != "" {
 		noteIdentityClassDrift("restactions", drift)
-		noteDeclined(ctx, cacheHandle, cacheKey) // #1265: the key is left with no cell
+		noteDeclined(ctx, cacheHandle, cacheKey, cache.DeclineClassDrift) // #1265, #1725: the key is left with no cell
+		serve.declinedBy(cache.DeclineClassDrift)
 		log.Debug("RESTAction requester's RBAC class moved during the resolve; declining to cache",
 			slog.String("key_hash", cacheKey),
 			slog.String("drift", drift),
@@ -643,6 +646,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		// #1255 — the same class-driven gate as the refresher's: an older cell of
 		// this key can never be replaced, so it is evicted.
 		evictUnstorable(ctx, dispatchEvicter(ctx, cacheHandle, cacheKey, cacheInputs), cacheKey, cache.UnstorableUAF)
+		serve.declinedBy(cache.DeclineUAFIdentityFree) // #1725
 		// DEBUG, not WARN: this fires on EVERY /call of a UAF RA and
 		// LOG_LEVEL=warn is the production floor — a WARN here would flood.
 		// snowplow_restactions_uaf_put_declined_total carries the rate.
@@ -662,6 +666,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		// #547 demand revalidation re-enters here over a resident known-stale
 		// one): no writer can ever replace it. A transient one keeps it.
 		evictOnPermanentDecline(ctx, dispatchEvicter(ctx, cacheHandle, cacheKey, cacheInputs), verdict, cacheKey)
+		serve.declinedBy(cache.DeclineReasonOfPut(verdict.Reason())) // #1725
 		switch verdict.Reason() {
 		case cache.PutReasonDeclaredWrite:
 			// DEBUG: designed, and it fires on every /call of a write RESTAction.
