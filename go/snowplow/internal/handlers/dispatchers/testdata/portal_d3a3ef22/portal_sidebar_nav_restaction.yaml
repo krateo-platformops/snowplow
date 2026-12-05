@@ -1,0 +1,37 @@
+# Rendered from krateo-platformops/portal @ d3a3ef222c6811c66cfbab1e52921489bc357bac (helm template rel ./helm/portal --namespace krateo-system --set platformName=demo,
+# Chart.yaml version placeholders set to 0.0.0). Read-only fixture for snowplow#1646; do not edit by hand.
+apiVersion: templates.krateo.io/v1
+kind: RESTAction
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: sidebar-nav
+  namespace: krateo-system
+spec:
+  api:
+  - continueOnError: true
+    errorKey: namespacesError
+    filter: '[ .namespaces.items[]? | .metadata.name | select(. != "krateo-preview") ]'
+    headers:
+    - 'Accept: application/json'
+    name: namespaces
+    path: /api/v1/namespaces
+    userAccessFilter:
+      group: widgets.templates.krateo.io
+      namespaceFrom: .metadata.name
+      resource: flexes
+      verb: list
+    verb: GET
+  - continueOnError: true
+    dependsOn:
+      iterator: "[ ((.namespaces // []) | if length > 0 then . else [\"krateo-system\"] end)[]\n  | { ns: . } | select(.ns != \"\") ]"
+      name: namespaces
+    errorKey: pagesError
+    filter: "[ .pages.items[]?\n  | select(((.metadata.labels // {})[\"krateo.io/purpose\"] // \"\") != \"preview-draft\")\n  | { metadata: { name: .metadata.name,\n                  namespace: .metadata.namespace,\n                  annotations: (.metadata.annotations // {}) } } ]\n"
+    headers:
+    - 'Accept: application/json'
+    name: pages
+    path: ${ "/apis/widgets.templates.krateo.io/v1beta1/namespaces/" + .ns + "/flexes" }
+    verb: GET
+  filter: "[ (.pages // [])[]\n  | select(((.metadata.annotations // {})[\"krateo.io/nav-path\"] // \"\") != \"\")\n] as $roots | ( [ $roots[]\n  | (.metadata.annotations // {}) as $a\n  | (.metadata.name) as $root\n  | (.metadata.namespace) as $rootNs\n  | (.metadata.name | sub(\"^page-\"; \"\")) as $slug\n  | (($a[\"krateo.io/nav-order\"] // \"100\") | tonumber) as $ord\n  | ((($a[\"krateo.io/nav-link-only\"] // \"\") == \"true\") as $linkOnly\n  | ( (if $linkOnly\n         then { path: $a[\"krateo.io/nav-path\"], page: $slug, order: $ord, linkOnly: true }\n         else { path: $a[\"krateo.io/nav-path\"], page: $slug, namespace: $rootNs, order: $ord, resourceRefId: $root }\n       end)\n      + (if $a[\"krateo.io/nav-label\"] then { label: $a[\"krateo.io/nav-label\"] } else {} end)\n      + (if $a[\"krateo.io/nav-icon\"]  then { icon:  $a[\"krateo.io/nav-icon\"]  } else {} end)\n      + (if $a[\"krateo.io/nav-group\"] then { group: $a[\"krateo.io/nav-group\"] } else {} end) ),\n    (\
+    \ if $linkOnly then empty\n      else ( ($a[\"krateo.io/nav-alias\"] // \"\") | split(\",\")[] | select(length > 0)\n             | { path: ., page: $slug, namespace: $rootNs, order: $ord, resourceRefId: $root } )\n      end ))\n] ) as $entries | { items: ( $entries | unique | sort_by(.order) ),\n    refs:  ( [ $roots[]\n                | select((((.metadata.annotations // {})[\"krateo.io/nav-link-only\"]) // \"\") != \"true\")\n                | { id: .metadata.name, name: .metadata.name, namespace: .metadata.namespace } ] | unique ) }\n"
