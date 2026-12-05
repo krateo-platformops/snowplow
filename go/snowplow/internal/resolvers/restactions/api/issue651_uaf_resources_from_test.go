@@ -189,7 +189,7 @@ func TestIssue651b_ResolvingResourcesFrom_Control(t *testing.T) {
 		res := a651Resolve(srv.URL, "u651-control", []string{"cohort-651-0"}, pv, a651Stages("[ .crds[] | .plural ]"))
 		if res.sink.Count() != 0 {
 			st, msg := res.sink.Sample()
-			t.Fatalf("control: sink=%d (%s: %s), want 0 — the arm cannot tell a resolving set from a failing one", res.sink.Count(), st, msg)
+			t.Fatalf("control: sink=%d (%s: %+v), want 0 — the arm cannot tell a resolving set from a failing one", res.sink.Count(), st, msg)
 		}
 		if _, ok := res.dict["items"]; !ok {
 			t.Fatalf("control: dict[items] absent")

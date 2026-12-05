@@ -63,6 +63,7 @@ import (
 	"time"
 
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -355,7 +356,7 @@ func installControllerHealthHandlers(inf clientcache.SharedIndexInformer) {
 		// log-ctx-waiver: boot: wired once, before the controller-health informers start
 		slog.Warn("cache.controller_health.add_event_handler_failed",
 			slog.String("subsystem", "cache"),
-			slog.Any("err", err),
+			redact.UpstreamErr(err),
 		)
 	}
 }
@@ -368,7 +369,7 @@ func installControllerHealthWatchErrorHandler(inf clientcache.SharedIndexInforme
 		// log-ctx-waiver: boot: wired once, before the controller-health informers start
 		slog.Warn("cache.controller_health.watch.set_error_handler_failed",
 			slog.String("subsystem", "cache"),
-			slog.Any("err", err),
+			slog.String("err", redact.Err(err)), // #1684: client-go's own "informer has already started"
 		)
 	}
 }
@@ -390,7 +391,7 @@ func controllerHealthWatchErrorHandler() func(*clientcache.Reflector, error) {
 		// log-ctx-waiver: informer-event: a watch error on the reflector goroutine
 		slog.Warn("cache.controller_health.watch.broken",
 			slog.String("subsystem", "cache"),
-			slog.Any("err", err),
+			redact.UpstreamErr(err), // #1684
 			slog.String("effect", "ControllerHealthCacheServable=false until pod restart; gauge values stay at last-published"),
 		)
 	}
@@ -668,7 +669,7 @@ func (h *controllerHealthHandle) podRestartCounts(dep *appsv1.Deployment) (map[s
 			slog.String("subsystem", "cache"),
 			slog.String("ns", dep.Namespace),
 			slog.String("name", dep.Name),
-			slog.Any("err", err),
+			redact.UpstreamErr(err),
 			slog.String("consequence", "pod-restart conjunct reports nothing for this controller rather than counting every pod in the namespace"),
 		)
 		return out, total
@@ -704,7 +705,7 @@ func (h *controllerHealthHandle) podRestartCounts(dep *appsv1.Deployment) (map[s
 			slog.String("subsystem", "cache"),
 			slog.String("ns", dep.Namespace),
 			slog.String("name", dep.Name),
-			slog.Any("err", err),
+			redact.UpstreamErr(err), // #1684
 		)
 		return out, total
 	}

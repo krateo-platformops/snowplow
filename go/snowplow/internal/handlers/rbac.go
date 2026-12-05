@@ -32,6 +32,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/handlers/dispatchers"
 	"github.com/krateo-platformops/snowplow/internal/handlers/util"
 	"github.com/krateo-platformops/snowplow/internal/objects"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -132,7 +133,7 @@ func RBAC() http.Handler {
 			log.ErrorContext(req.Context(), "rbac: unable to convert unstructured to typed RESTAction",
 				slog.String("name", name),
 				slog.String("namespace", namespace),
-				slog.Any("err", err))
+				redact.UpstreamErr(err))
 			response.InternalError(wri, err)
 			return
 		}
@@ -150,7 +151,7 @@ func RBAC() http.Handler {
 			log.ErrorContext(req.Context(), "rbac: inspect pass failed",
 				slog.String("name", name),
 				slog.String("namespace", namespace),
-				slog.Any("err", err))
+				redact.UpstreamErr(err))
 			response.InternalError(wri, err)
 			return
 		}

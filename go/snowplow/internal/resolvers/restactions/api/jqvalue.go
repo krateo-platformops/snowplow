@@ -104,11 +104,7 @@ func CompileJQ(query string, ml gojq.ModuleLoader) (*gojq.Code, error) {
 
 	// Compile — jqutil.go:28-38. ModuleLoader option only when non-nil,
 	// matching jqutil's conditional CompilerOption append.
-	comopts := []gojq.CompilerOption{}
-	if ml != nil {
-		comopts = append(comopts, gojq.WithModuleLoader(ml))
-	}
-	code, cerr := gojq.Compile(q, comopts...)
+	code, cerr := jqsupport.CompileQuery(q, ml)
 	if cerr != nil {
 		return nil, fmt.Errorf("unable to compile jq query %q: %w", query, cerr)
 	}

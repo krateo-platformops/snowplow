@@ -186,7 +186,7 @@ var nonCacheInitPublishers = map[string][]string{
 	// off every serve is cold{cache_off}, which is the true reading (a
 	// cache-off control arm reads it); gating it would report "no cold serves"
 	// as an absence exactly where every serve is cold.
-	"internal/handlers/dispatchers/customer_serves.go": {"snowplow_customer_serves_cold_total", "snowplow_customer_serves_total"},
+	"internal/handlers/dispatchers/customer_serves.go": {"snowplow_customer_serves_by_caller_total", "snowplow_customer_serves_cold_by_caller_total", "snowplow_customer_serves_cold_total", "snowplow_customer_serves_declined_total", "snowplow_customer_serves_total"},
 	// #1265 — the age-at-expiry buckets: same reason (published whatever the cache mode).
 	"internal/handlers/dispatchers/customer_serves_age.go": {"snowplow_customer_serves_cold_age_at_expiry_ms"},
 }

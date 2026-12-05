@@ -45,11 +45,7 @@ func s394Cohort() seedTarget {
 }
 
 func s394WidgetEntry() navWidgetEntry {
-	return navWidgetEntry{
-		W:          h1WidgetUnstructured(map[string]any{}),
-		GVR:        h1WidgetGVR,
-		Pagination: unpaginatedPrewarm,
-	}
+	return liveEntry(h1WidgetUnstructured(map[string]any{}), h1WidgetGVR, unpaginatedPrewarm)
 }
 
 func s394RARef() templatesv1.ObjectReference {
@@ -83,7 +79,7 @@ func s394Keys(t *testing.T) (widgetKey, raKey string, handle cacheHandle, wInput
 	e := s394WidgetEntry()
 	widgetKey, handle, wInputs = dispatchCacheLookupKey(cctx, "widgets",
 		h1WidgetGVR.Group, h1WidgetGVR.Version, h1WidgetGVR.Resource,
-		h1NS, h1WName, -1, -1, effectiveKeyExtras(cctx, e.W.Object, nil))
+		h1NS, h1WName, -1, -1, effectiveKeyExtras(cctx, liveObj(e).Object, nil))
 	raKey, _, raInputs = dispatchCacheLookupKey(cctx, "restactions",
 		restActionGVR.Group, restActionGVR.Version, restActionGVR.Resource,
 		h1NS, s394RAName, -1, -1, nil)

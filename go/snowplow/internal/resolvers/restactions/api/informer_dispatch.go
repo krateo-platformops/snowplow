@@ -730,7 +730,7 @@ func dispatchViaInformer(ctx context.Context, call httpcall.RequestOptions) ([]b
 					slog.String("gvr", gvr.String()),
 					slog.String("ns", namespace),
 					slog.String("shape", "raw"),
-					slog.Any("err", err),
+					redact.UpstreamErr(err),
 				)
 				dispatchInformerFallthrough.Add(1)
 				return nil, false, cache.RecordApiserverFallthrough(ctx, cache.ReasonInformerNotServable, gvr.String()), nil
@@ -822,7 +822,7 @@ func dispatchViaInformer(ctx context.Context, call httpcall.RequestOptions) ([]b
 				"informer_dispatch.list_marshal_failed",
 				slog.String("gvr", gvr.String()),
 				slog.String("ns", namespace),
-				slog.Any("err", err),
+				redact.UpstreamErr(err),
 			)
 			dispatchInformerFallthrough.Add(1)
 			// Ship D — F-2 sub-reason: marshal failure is a defensive
@@ -912,7 +912,7 @@ func dispatchViaInformer(ctx context.Context, call httpcall.RequestOptions) ([]b
 			slog.String("gvr", gvr.String()),
 			slog.String("ns", namespace),
 			slog.String("name", name),
-			slog.Any("err", err),
+			redact.UpstreamErr(err),
 		)
 		dispatchInformerFallthrough.Add(1)
 		// Ship D — F-2 sub-reason: GET marshal failure (defensive;

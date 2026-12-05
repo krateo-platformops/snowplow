@@ -266,7 +266,7 @@ func (r *portalRender) walkPortalOpt(t *testing.T, editItems func([]any), failNa
 		}
 		visited[key] = true
 		gvr := portalGroupVersion.WithResource(c.resource)
-		h.harvestNavWidget(c.obj.DeepCopy(), gvr, unpaginatedPrewarm)
+		harvestLive(h, c.obj.DeepCopy(), gvr, unpaginatedPrewarm)
 		resolved := map[string]any{}
 		var refs []map[string]string // resource, namespace, name
 		if c.obj.GetKind() == "Menu" {
@@ -339,7 +339,7 @@ func sortedNames(es []navWidgetEntry) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, e := range es {
-		n := e.W.GetName()
+		n := e.Name
 		if !seen[n] {
 			seen[n] = true
 			out = append(out, n)
@@ -390,7 +390,7 @@ func TestP1646_RealPortal_TheMenuStoresNoItems_TheNavIsDetectedFromTheResolvedOu
 	declares := map[string]bool{}
 	for _, e := range h.snapshot() {
 		if e.DeclaresNav {
-			declares[e.W.GetName()] = true
+			declares[e.Name] = true
 		}
 	}
 	if len(declares) != 1 || !declares["sidebar-nav"] {

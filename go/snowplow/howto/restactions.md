@@ -74,6 +74,7 @@ Defines a single HTTP request and its dependencies.
 | `dependsOn` | `object` | Declares a dependency on another API call defined in this spec. | ❌ |
 | `resolve` | `boolean` | When this stage's `path` is a **direct apiserver path to a `RESTAction` or `Widget` CR**, controls whether snowplow runs the fetched CR through the resolver in-process. **Opt-in — defaults to `false`** (the raw stored CR is returned). See [resolving a referenced RESTAction/Widget in-process](#resolving-a-referenced-restactionwidget-in-process). | ❌ |
 | `userAccessFilter` | `object` | Dispatch this read stage via snowplow's ServiceAccount and RBAC-refilter the result per item against the requesting user. Read-verb stages only. See below. | ❌ |
+| `access` | `object` | Make this stage an RBAC question about the caller (`verb`, `group`, `resource`, `namespace?`, `name?`) with no call; its output is a list of `{…, allowed}`. Exclusive with `path`/`endpointRef`/`payload`/`userAccessFilter`. See [`spec.api[].access`](#specapiaccess--ask-what-the-caller-may-do-1730). | ❌ |
 
 ### `spec.api[].endpointRef`
 
@@ -176,6 +177,59 @@ CEL also forbids `exportJwt: true` on such a stage. Type `UserAccessFilterSpec`
 | `resourcesFrom` | `string` | jq over the resolve dict yielding a `[]string` of plurals; an item is kept if the user may act on **any** of them (OR). | conditional |
 | `namespaceFrom` | `string` | jq evaluated per item to derive the namespace for the RBAC check. Defaults to `.metadata.namespace`. | ❌ |
 | `nameFrom` | `string` | jq evaluated per item to derive the object **name** for the RBAC check, so `resourceNames`-scoped grants are honoured on name-specific verbs. Defaults to `.metadata.name`; use `"."` when the items are bare name strings. No effect on collection verbs (`list`/`watch`/…). | ❌ |
+
+### `spec.api[].access` — ask what the CALLER may do (#1730)
+
+A stage with `access` is a stage kind of its own: it asks "may the **caller**
+`<verb>` `<group>/<resource>` [in `<namespace>`] [named `<name>`]?" and dials
+nothing. It is mutually exclusive with `path`, `endpointRef`, `payload` and
+`userAccessFilter` (a CEL rule on the CRD). Type `AccessSpec`
+(`apis/templates/v1/core.go`).
+
+| Field | Description | Required |
+|--------|-------------|-----------|
+| `verb` | Kubernetes RBAC verb (`get`, `list`, `create`, …). | ✅ |
+| `resource` | Plural resource. | ✅ |
+| `group` | API group (`""` or absent = core group). | ❌ |
+| `namespace` | Absent or `""` asks at **cluster scope**. A namespaced grant (RoleBinding) does **not** satisfy a cluster-scope question; a ClusterRoleBinding does. | ❌ |
+| `name` | Absent or `""` asks about the kind as a whole; a name asks about that object, so a `resourceNames`-scoped grant answers it. | ❌ |
+
+Every field may be a jq `${ … }` template over the dict (like a `path`), rendered
+once per planned item, so a `dependsOn.iterator` can fan one stage over a list of
+verbs or namespaces.
+
+**Output.** `dict[<stage name>]` is always a list, one element per planned item
+(one when the stage has no iterator), in iterator order:
+`[{verb, group, resource, namespace, name, allowed}]`. An iterator that yields
+nothing gives `[]` (an empty list), never an unset key. The stage name is reserved
+like any stage's (request extras cannot inject it).
+
+**`filter`.** The stage's `filter` is applied to this list, exactly as another
+stage's `filter` is applied to its response (the input is `{<stage>: <list>,
+extras, slice}`, so `.<stage> | map(select(.allowed))` works); the filter's result
+replaces the list in the dict.
+
+**Errors.** A field that fails to render (a jq error, or a `verb`/`resource` that
+renders empty) or an RBAC evaluation that could not be answered fails the stage
+the way an iterator failure does: the message is added under the stage's
+`errorKey`, `dict[<stage name>]` stays unset, the other stages still run, and the
+result is not cached. An evaluation error is never stored as `allowed: false`.
+
+**`"*"` is the literal RBAC wildcard request, not "any".** `verb: "*"` (or `group`
+or `resource` `"*"`) is `true` only when a rule grants `"*"` there. A caller whose
+rules list the individual verbs or kinds, with no `"*"` grant, gets `false`.
+
+**Identity and cache.** The answer is computed as the requesting user, with the
+same function a widget's `resourcesRefs[].allowed` uses, never as snowplow's
+ServiceAccount. A RESTAction's cached result is already keyed by the caller's
+bindings, so adding or removing a binding rotates the key: the next call answers
+afresh, with no time limit and no new key input. A widget's shared (identity-free)
+cell never stores a body that holds an access verdict.
+
+**Limit.** Only RBAC objects are consulted. Webhook and other authorizers are not
+seen (the same limit as `resourcesRefs[].allowed`). One difference from
+`resourcesRefs[].allowed`: there an RBAC evaluation error is logged and reads as
+`allowed: false`; an access stage reports it as a stage error instead.
 
 ## Passing per-request context
 
@@ -629,6 +683,60 @@ that yields no element when the value is absent.
 A stage that has no `path` at all has no template and is unchanged. `${ .path }`
 without `segments()` is one value, and jq's `tostring` of null is the text
 `null`.
+
+### jq builtins snowplow adds (#1664)
+
+Every jq program snowplow runs (a stage `filter`, an iterator, a `path`,
+`payload`, `headers` or `endpointRef.name` template, and a widget's
+`widgetDataTemplate` / `resourcesRefsTemplate`) is compiled with the same set of
+extra builtins, so each is available everywhere with one meaning:
+
+| builtin | input | output |
+|---|---|---|
+| `sha256` | a string | the lowercase hex SHA-256 of its UTF-8 bytes (64 characters). Any other input (`null`, number, boolean, array, object) is a jq error: nothing is converted. |
+
+`sha256` is pure: the same string always gives the same digest.
+
+#### Reading the caller's own object by a hashed username (the S7 pattern)
+
+A per-user object can be named by a digest of the username, for example a
+dashboard layout in ConfigMap `krateo-user-layouts/dashboard-<first 16 hex of
+sha256(username)>`. The username reaches the RESTAction as a widget's declared
+identity, never as client input:
+
+```yaml
+# the Widget: declares the identity it depends on, and points at the RESTAction
+spec:
+  identityContext: [username]
+  apiRef: { name: dashboard-layout, namespace: demo-system }
+---
+# the RESTAction: the stage reads the caller's own ConfigMap
+spec:
+  api:
+    - name: layout
+      path: ${ "/api/v1/namespaces/krateo-user-layouts/configmaps/dashboard-\(.username | sha256 | .[0:16])" }
+      errorKey: layoutError      # a missing ConfigMap maps to a default
+      continueOnError: true
+```
+
+The security contract:
+
+- **The stage is dialled as the caller.** Give it no `endpointRef` and no
+  `userAccessFilter`. The Kubernetes apiserver then answers the GET with the
+  caller's own credential, so RBAC on that ConfigMap name is the authorization.
+- **The username is a lookup key, not an authorization.** A widget with
+  `identityContext: [username]` gets `username` from the authenticated JWT; a
+  `?extras=username=...` the client sends is replaced. A direct `/call` of the
+  RESTAction with a forged `?extras=username=...` computes another user's name,
+  and the apiserver answers that GET with a 403 for the caller, never with the
+  other user's data.
+- With an `endpointRef` (a ServiceAccount or third-party credential) or a
+  `userAccessFilter` stage the read is no longer made as the caller, and the
+  contract does not hold: do not use this pattern there.
+- The cell is per user (the declared `username` is folded into the cache key),
+  a ConfigMap created or updated later marks the cell for refresh, and an RBAC
+  grant for the caller rotates the caller's key, so a cached 403 is not served
+  after a grant.
 
 ### `endpointRef` never names a per-user credential
 

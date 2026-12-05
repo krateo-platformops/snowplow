@@ -23,6 +23,8 @@ import (
 	"strings"
 
 	"sigs.k8s.io/yaml"
+
+	"github.com/krateo-platformops/snowplow/internal/redact"
 )
 
 type Corpus struct {
@@ -122,7 +124,7 @@ func main() {
 }
 
 func fail(err error) {
-	fmt.Fprintln(os.Stderr, "corpusgen:", err)
+	fmt.Fprintln(os.Stderr, "corpusgen:", redact.Err(err))
 	os.Exit(1)
 }
 

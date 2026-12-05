@@ -31,11 +31,7 @@ func IterateValues(ctx context.Context, query string, data any, ml gojq.ModuleLo
 	if err != nil {
 		return nil, fmt.Errorf("invalid jq query %q: %w", query, err)
 	}
-	var opts []gojq.CompilerOption
-	if ml != nil {
-		opts = append(opts, gojq.WithModuleLoader(ml))
-	}
-	code, err := gojq.Compile(q, opts...)
+	code, err := CompileQuery(q, ml)
 	if err != nil {
 		return nil, fmt.Errorf("unable to compile jq query %q: %w", query, err)
 	}
@@ -47,6 +43,11 @@ func IterateValues(ctx context.Context, query string, data any, ml gojq.ModuleLo
 			break
 		}
 		if e, isErr := v.(error); isErr {
+			// #1705 — a cancelled ctx is not a jq fault: it passes through, so
+			// errors.Is holds, exactly as SanitizeError does.
+			if c := contextCause(e); c != nil {
+				return nil, c
+			}
 			return nil, toRuntimeError(e)
 		}
 		vals = append(vals, v)

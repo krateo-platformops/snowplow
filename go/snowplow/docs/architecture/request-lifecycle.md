@@ -238,9 +238,35 @@ Both `ServeHTTP` methods follow the same skeleton:
   endpoint/token. RBAC is enforced inline by the apiserver.
 - **cache-on**: served from the in-process informer cache *iff* the GVR is
   servable (registered + `HasSynced`) **and** the requester passes
-  `filterGetByRBAC` (`objects/informer_serve.go`). A miss, a not-yet-synced
-  informer, or an RBAC-denied GET all fall through to `getFromAPIServer` under
-  the user's token, which returns the authoritative 403/404.
+  `filterGetByRBAC` (`objects/informer_serve.go`). A not-yet-synced informer
+  or an RBAC-denied GET of an object the informer holds falls through to
+  `getFromAPIServer` under the user's token, which returns the authoritative
+  403/404.
+- **cache-on, a miss on a servable GVR (#1668)**: when the in-process evaluator
+  says the caller may `get` that exact group/resource/namespace/name
+  (`resourceNames` honoured), the informer answers the absence itself, the 404
+  the apiserver gives for an absent object, with no client-config lookup and no
+  apiserver round trip. The caller may read the object, so learning it does not
+  exist leaks nothing. A DENY is never answered locally: the apiserver also
+  authorizes through a webhook (GKE's IAM authorizer) that snowplow's RBAC
+  cannot see, so a local 403 could be spurious for an IAM-granted caller, and a
+  local 403 for a missing object beside the apiserver's answer for an existing
+  one would be a timing oracle. A denied read, missing or existing, and every
+  read the decision cannot make (no identity, an evaluator error or no published
+  RBAC snapshot, a namespaced GVR referenced with no namespace, a GVR that is not
+  yet servable, an object the informer holds that the caller is denied) falls
+  through to the apiserver with the same path, timing and body. An object created
+  later reaches the indexer and is served at once.
+  `snowplow_objects_informer_absence_total{outcome=not_found|denied_deferred}`
+  counts the answered 404s and the denied misses sent on (no identity, GVR or
+  name).
+  The decision is ONE function, `absence.Decide` (`internal/absence`); two read
+  sites adapt only its output: `objects.Get` (a 404 status) and the RESTAction
+  stage resolver's get-miss fall-through (`restactions/api/absence_answer.go`),
+  which records the same canonical definite-NotFound body the stage records for
+  the apiserver's own 404 (errorKey and `continueOnError` unchanged). The stage's
+  exact-name dependency edge is recorded before the decision, as it was before a
+  dial, so a later create still marks the cell.
 
 When `ctx` carries an L1 key (`cache.WithL1KeyContext`), a successful Get
 records a dependency edge `(GVR, ns, name)` so a later DELETE/ADD/UPDATE of

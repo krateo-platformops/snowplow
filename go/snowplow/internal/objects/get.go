@@ -22,6 +22,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
 	"github.com/krateo-platformops/snowplow/internal/dynamic"
 	"github.com/krateo-platformops/snowplow/internal/rbac"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	resolveapi "github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	"github.com/krateo-platformops/snowplow/internal/statusdetails"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -57,6 +58,21 @@ type Result struct {
 	// reports it as an expected per-identity deny (WARN), never as a fault. The
 	// ServiceAccount's own 403, the impersonation refused included, is not one.
 	PerIdentityDenied bool
+	// SnowplowDenied (#1708): Err is a 401 or 403 snowplow itself decided, not one
+	// an apiserver answered: the ServiceAccount read re-gated and denied for the
+	// ctx identity (regateForbidden), or no user endpoint for the caller. A caller that turns Err into an error or a
+	// log attribute carries it (ErrAttr, AsError), so deny_by is snowplow.
+	SnowplowDenied bool
+}
+
+// AsError is err marked as a refusal snowplow decided when this read's Err was
+// one (SnowplowDenied), else err unchanged. The conversion of a Result's Err
+// into an error rebuilds it from a Status, which carries no origin; this keeps it.
+func (r Result) AsError(err error) error {
+	if r.SnowplowDenied {
+		return redact.SnowplowDeny(err)
+	}
+	return err
 }
 
 func Get(ctx context.Context, ref templatesv1.ObjectReference) (res Result) {
@@ -70,7 +86,8 @@ func Get(ctx context.Context, ref templatesv1.ObjectReference) (res Result) {
 	// discovery, before any dial.
 	if st := checkReference(ref); st != nil {
 		xcontext.Logger(ctx).Log(ctx, resolveapi.FailureLogLevel(ctx, slog.LevelError, getTarget("objects.reference", ref), strconv.Itoa(st.Code)),
-			"reference is not an apiserver path", slog.String("err", st.Message))
+			"reference is not an apiserver path",
+			redact.UpstreamStatus(st.Code, string(st.Reason), st.Message)) // #1682, #1688
 		res.Err = st
 		return res
 	}
@@ -192,10 +209,18 @@ func Get(ctx context.Context, ref templatesv1.ObjectReference) (res Result) {
 					res.GVR = gvr
 					res.Unstructured = out
 					return res
+				} else if !hit {
+					// #1668 — a synced informer that does not hold the object
+					// answers its absence itself, in the apiserver's own order:
+					// authorize, then look up. See answerAbsence.
+					if absent, ok := answerAbsence(ctx, gvr, ref.Namespace, ref.Name); ok {
+						return absent
+					}
 				}
 				// Fall through to the apiserver for either:
-				//   - GET-miss (informer synced, object absent) — the
-				//     caller sees the apiserver NotFound envelope shape;
+				//   - GET-miss (informer synced, object absent) whose
+				//     verdict is not trustworthy (#1668: otherwise
+				//     answerAbsence has answered above);
 				//   - GET-hit but RBAC-denied / no-identity / evaluator
 				//     error (Tag 0.30.101 filterGetByRBAC) — the
 				//     apiserver issues the GET under the user's own
@@ -314,13 +339,19 @@ func regateForbidden(gvr schema.GroupVersionResource, namespace, name string) *r
 			fmt.Errorf("user not authorized to get %s/%s", namespace, name)))
 }
 
+// regateDenyAttr is the err group of the 403 the re-gate decided: status,
+// reason and err.deny_by=snowplow, no message (#1708).
+func regateDenyAttr() slog.Attr {
+	return redact.SnowplowDenySample(http.StatusForbidden, string(response.StatusReasonForbidden)).LogAttr()
+}
+
 func getFromAPIServer(ctx context.Context, ref templatesv1.ObjectReference) (res Result) {
 	log := xcontext.Logger(ctx)
 
 	gv, err := schema.ParseGroupVersion(ref.APIVersion)
 	if err != nil {
 		log.Log(ctx, resolveapi.FailureLevelOf(ctx, slog.LevelError, getTarget("objects.groupVersion", ref), err),
-			"unable to parse group version", slog.Any("reference", ref), slog.Any("err", err))
+			"unable to parse group version", slog.Any("reference", ref), redact.UpstreamErr(err))
 		res.Err = response.New(http.StatusBadRequest, err)
 		return
 	}
@@ -328,8 +359,10 @@ func getFromAPIServer(ctx context.Context, ref templatesv1.ObjectReference) (res
 	ep, err := xcontext.UserConfig(ctx)
 	if err != nil {
 		log.Log(ctx, resolveapi.FailureLevelOf(ctx, slog.LevelError, getTarget("objects.userEndpoint", ref), err),
-			"unable to get user endpoint", slog.Any("err", err))
+			"unable to get user endpoint", redact.UpstreamErr(err))
 		res.Err = response.New(http.StatusUnauthorized, err)
+		res.SnowplowDenied = true // #1708: snowplow found no credential for the caller; no apiserver was asked
+
 		return
 	}
 
@@ -345,7 +378,7 @@ func getFromAPIServer(ctx context.Context, ref templatesv1.ObjectReference) (res
 	rc, err := cache.ClientConfigFor(ctx, ep)
 	if err != nil {
 		log.Log(ctx, resolveapi.FailureLevelOf(ctx, slog.LevelError, getTarget("objects.clientConfig", ref), err),
-			"unable to create kubernetes client config", slog.Any("err", err))
+			"unable to create kubernetes client config", redact.UpstreamErr(err))
 		res.Err = response.New(http.StatusInternalServerError, err)
 		return
 	}
@@ -374,9 +407,11 @@ func getFromAPIServer(ctx context.Context, ref templatesv1.ObjectReference) (res
 			slog.String("sa_regate_trigger", rbac.SARegateTrigger(ctx)),
 			slog.String("sa_regate_scope", rbac.SARegateScope(ctx)),
 			slog.String("key_hash", rbac.SARegateKeyHash(ctx)),
+			regateDenyAttr(), // #1708
 		)
 		res.Err = regateForbidden(res.GVR, ref.Namespace, ref.Name)
 		res.PerIdentityDenied = true // #1476 — denied for the ctx identity
+		res.SnowplowDenied = true    // #1708
 		return
 	}
 
@@ -390,7 +425,7 @@ func getFromAPIServer(ctx context.Context, ref templatesv1.ObjectReference) (res
 	cli, err := dynamic.NewClient(credhttp.BindRequestBudget(ctx, rc))
 	if err != nil {
 		log.Log(ctx, resolveapi.FailureLevelOf(ctx, slog.LevelError, getTarget("objects.dynamicClient", ref), err),
-			"unable to create kubernetes dynamic client", slog.Any("err", err))
+			"unable to create kubernetes dynamic client", redact.UpstreamErr(err))
 		res.Err = response.New(http.StatusInternalServerError, err)
 		return
 	}
@@ -424,7 +459,10 @@ func getFromAPIServer(ctx context.Context, ref templatesv1.ObjectReference) (res
 		log.Log(ctx, resolveapi.FailureLevelOf(ctx, slog.LevelError, getTarget("objects.get", ref), err),
 			"unable to get resource",
 			slog.String("name", ref.Name), slog.String("namespace", ref.Namespace),
-			slog.String("gvr", res.GVR.String()), slog.Any("err", err))
+			// #1684: this error is the apiserver's (or a conversion webhook's, or an
+			// aggregated API's) StatusError, whose text can name the requesting
+			// user unquoted: status, reason, digest, service accounts only.
+			slog.String("gvr", res.GVR.String()), redact.UpstreamErr(err))
 
 		res.Err = response.New(http.StatusInternalServerError, err)
 		if st, ok := credhttp.BudgetStatus(err); ok {
@@ -468,10 +506,12 @@ func getFromAPIServer(ctx context.Context, ref templatesv1.ObjectReference) (res
 			slog.String("sa_regate_trigger", rbac.SARegateTrigger(ctx)),
 			slog.String("sa_regate_scope", rbac.SARegateScope(ctx)),
 			slog.String("key_hash", rbac.SARegateKeyHash(ctx)),
+			regateDenyAttr(), // #1708
 		)
 		res.Unstructured = nil
 		res.Err = regateForbidden(res.GVR, ref.Namespace, ref.Name)
 		res.PerIdentityDenied = true // #1476 — denied for the ctx identity
+		res.SnowplowDenied = true    // #1708
 		return
 	}
 
@@ -571,4 +611,21 @@ func recordGetDep(ctx context.Context, res *Result) {
 		return
 	}
 	cache.Deps().Record(ctx, l1Key, res.GVR, res.Unstructured.GetNamespace(), res.Unstructured.GetName())
+}
+
+// ErrAttr is the log attribute of a Get result's Err (#1684). Err is a
+// response.Status whose message can be the apiserver's (or a conversion
+// webhook's) own text, which names the requesting user in shapes no pattern
+// lists. Only status, reason, digest and service accounts are logged; the
+// digest correlates the line to the objects.get line and to the caller's body.
+func ErrAttr(res Result) slog.Attr {
+	st := res.Err
+	if st == nil {
+		return slog.String(redact.ErrKey, "")
+	}
+	smp := redact.StatusSample(st.Code, string(st.Reason), st.Message)
+	if res.SnowplowDenied {
+		smp = smp.DecidedBySnowplow() // #1708
+	}
+	return smp.LogAttr()
 }

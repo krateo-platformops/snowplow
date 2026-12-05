@@ -74,9 +74,41 @@ in the middle of a rolling deploy, whichever pod you land on.
   through yet.
 - `fieldValidation` on `GET`, `DELETE` or `POST /call/read` is a `400`.
 - Under `Strict`, an unknown field is the apiserver's rejection, and the
-  message names the field (for example `unknown field "spec.bogusField"`). Known
-  gap: snowplow currently returns at most 2 KiB of an apiserver error body and
-  drops `details.causes`, so read the field from `message`.
+  message names the field (for example `unknown field "spec.bogusField"`).
+  Snowplow returns at most 2 KiB of an apiserver error body; the field-level
+  `details.causes` are described in section 3a.
+
+### 3a. What an apiserver error carries: `details.causes` and `retryAfterSeconds`
+
+An error from the apiserver (through `/call` and `/call/dry-run`, 4xx or 5xx)
+keeps the HTTP status code and the Status's `kind`, `apiVersion`, `status`,
+`message`, `reason` and `code`. Its `details` is cut down to two things:
+
+- `details.causes[]`: only the causes whose `reason` is one of Kubernetes' 13
+  documented values (`FieldValueNotFound`, `FieldValueRequired`,
+  `FieldValueDuplicate`, `FieldValueInvalid`, `FieldValueNotSupported`,
+  `FieldValueForbidden`, `FieldValueTooLong`, `FieldValueTooMany`,
+  `InternalError`, `FieldValueTypeInvalid`, `UnexpectedServerResponse`,
+  `FieldManagerConflict`, `ResourceVersionTooLarge`), each as
+  `{reason, field, message}`. `field` names the offending field of the object
+  you sent, so a form can mark it.
+- `details.retryAfterSeconds`, when the apiserver set it (a `429`, for example).
+
+Nothing else of `details` is passed on: no `name`, `uid`, `group` or `kind`, and
+no `metadata`. A cause with any other reason is dropped. When nothing is left,
+`details` is absent. Read `details` defensively: a body can have none.
+
+A `422` for a field that breaks the CRD schema:
+
+```json
+{"kind":"Status","apiVersion":"v1","status":"Failure",
+ "message":"ConfigMap \"cm-x\" is invalid: data.k: Invalid value: \"v\"",
+ "reason":"Invalid",
+ "details":{"causes":[{"reason":"FieldValueInvalid","message":"Invalid value: \"v\"","field":"data.k"}]},
+ "code":422}
+```
+
+A body that is not a Status (plain text, other JSON) keeps no `details`.
 
 ## 4. Raw reads: `raw=true`
 

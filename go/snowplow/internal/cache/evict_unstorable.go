@@ -82,6 +82,7 @@ import (
 const (
 	UnstorableSensitive = "sensitive_resource"
 	UnstorableUAF       = "uaf"
+	UnstorableAccess    = "access" // #1730: a caller-specific access verdict in an identity-free body
 )
 
 // EvictOnPermanentDecline evicts key's cell when v is a PERMANENT decline of a
@@ -152,6 +153,9 @@ func (c *ResolvedCacheStore) evictPredating(ctx context.Context, key, reason str
 		consumers = c.raLayerConsumersLocked(key)
 	}
 	c.removeElementLocked(el, absenceDeclined)
+	// #1725 — the same record, with the decline's closed reason (an in-place
+	// update of the key's slot; measurement only).
+	c.noteAbsenceLocked(key, absenceRecord{reason: absenceDeclined, decline: DeclineReasonOfUnstorable(reason)})
 	c.mu.Unlock()
 	remarkLayerConsumers(consumers)
 	c.evictUnstorableTotal.Add(1)
@@ -181,12 +185,12 @@ func (c *ResolvedCacheStore) evictPredating(ctx context.Context, key, reason str
 // two non-verdict ones, then "other" for anything outside them).
 var EvictUnstorableReasons = []string{
 	string(PutReasonDeclaredWrite), string(PutReasonExternal), string(PutReasonStageError),
-	UnstorableSensitive, UnstorableUAF, "other",
+	UnstorableSensitive, UnstorableUAF, UnstorableAccess, "other",
 }
 
 // evictUnstorableByReason counts unstorable evictions per EvictUnstorableReasons
 // index (process-lifetime, monotonic).
-var evictUnstorableByReason [6]atomic.Uint64
+var evictUnstorableByReason [7]atomic.Uint64
 
 func noteEvictUnstorable(reason string) {
 	last := len(EvictUnstorableReasons) - 1

@@ -17,12 +17,12 @@ import (
 	"time"
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
-	"github.com/krateo-platformops/plumbing/jqutil"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/handlers/dispatchers"
 	"github.com/krateo-platformops/snowplow/internal/handlers/middleware"
 	"github.com/krateo-platformops/snowplow/internal/handlers/util"
 	"github.com/krateo-platformops/snowplow/internal/pagebudget"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	"github.com/krateo-platformops/snowplow/internal/support/audit"
 	jqsupport "github.com/krateo-platformops/snowplow/internal/support/jq"
@@ -265,7 +265,7 @@ func (r *exportHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	if format == "pdf" {
 		code, err := servePDF(wri, req, table, labels, rowCount, truncated, filename, stages)
 		if err != nil {
-			log.ErrorContext(req.Context(), "unable to serve pdf export", slog.Int("code", code), slog.Any("err", err))
+			log.ErrorContext(req.Context(), "unable to serve pdf export", slog.Int("code", code), redact.UpstreamErr(err))
 		}
 		rec.done(code, err)
 		return
@@ -294,7 +294,7 @@ func (r *exportHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		err = writeCSV(wri, rows, fields, labels)
 	}
 	if err != nil {
-		log.ErrorContext(req.Context(), "unable to serialize export", slog.Any("err", err))
+		log.ErrorContext(req.Context(), "unable to serialize export", redact.UpstreamErr(err))
 	}
 	rec.done(http.StatusOK, err)
 }
@@ -692,7 +692,7 @@ func passThroughCallFailure(wri http.ResponseWriter, rec *exportRecorder) {
 // explicit jq path wins; otherwise common list shapes are auto-detected.
 func extractRows(ctx context.Context, doc any, rowsPath string) ([]any, error) {
 	if rowsPath != "" {
-		s, err := jqutil.Eval(ctx, jqutil.EvalOptions{
+		s, err := jqsupport.Eval(ctx, jqsupport.EvalOptions{
 			Query:        rowsPath,
 			Data:         doc,
 			ModuleLoader: jqsupport.ModuleLoader(),

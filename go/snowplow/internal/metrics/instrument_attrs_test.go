@@ -253,6 +253,12 @@ var closedAttributeKeys = map[string]struct{}{
 	// outcome; cause on _cold_total): handler is {restactions, widgets},
 	// class_warm {none} until P3; pinned by customer_serves_otlp_1265_test.go.
 	"handler": {}, "class_warm": {},
+	// #1725 — caller_class on snowplow_customer_serves_total / _cold_total /
+	// _declined_total: the closed {browser, machine, unknown} set read from the
+	// verified token's principal claim (dispatchers.CallerClasses); decline_reason
+	// on _declined_total: the closed cache.DeclineReasons set. Both are pinned by
+	// customer_serves_caller_1725_test.go.
+	"caller_class": {}, "decline_reason": {},
 	// viewer_key on snowplow_viewer_context_dropped_total: the fixed
 	// viewercontext.DroppedKeyEnum() set (viewer-context keys that have a
 	// validator, today {tz}); never the dropped value. Named viewer_key so it

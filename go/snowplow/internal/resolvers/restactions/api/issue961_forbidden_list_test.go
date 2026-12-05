@@ -53,6 +53,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -61,6 +62,7 @@ import (
 	"testing"
 	"time"
 
+	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/env"
 	"github.com/krateo-platformops/plumbing/kubeutil"
 	"github.com/krateo-platformops/plumbing/ptr"
@@ -258,6 +260,9 @@ const (
 	armDirect  arm961 = "direct"
 )
 
+// logger961 is the logger resolve961 puts on the ctx when a test sets one.
+var logger961 atomic.Pointer[slog.Logger]
+
 // resolve961 runs ONE resolve of a single LIST stage as user, on arm.
 func resolve961(t *testing.T, rw *cache.ResourceWatcher, arm arm961, user, path string, coe bool, answer apiAnswer961) seen961 {
 	t.Helper()
@@ -289,6 +294,9 @@ func resolve961(t *testing.T, rw *cache.ResourceWatcher, arm arm961, user, path 
 	defer func() { cache.ResetSecretsSnapshotForTest(); cache.ResetSecretsInformerForTest() }()
 
 	ctx, s := withSinks681(ctxWithUser(user, groups961(user)...))
+	if l := logger961.Load(); l != nil { // #1708: a test that reads the failure line sets it
+		ctx = xcontext.BuildContext(ctx, xcontext.WithLogger(l))
+	}
 	ctx, outcomes := WithStageOutcomes(ctx)
 	stage := &templates.API{Name: "ra", Path: path, Verb: ptr.To(http.MethodGet),
 		ContinueOnError: ptr.To(coe), ErrorKey: ptr.To("raErr")}

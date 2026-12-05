@@ -152,9 +152,9 @@ func l1646WaitFor(t *testing.T, what string, cond func() bool) {
 func l1646Key(t *testing.T, ctx context.Context, e navWidgetEntry) (string, cacheHandle) {
 	t.Helper()
 	k, h, in := dispatchCacheLookupKey(ctx, "widgets", e.GVR.Group, e.GVR.Version, e.GVR.Resource,
-		e.W.GetNamespace(), e.W.GetName(), -1, -1, effectiveKeyExtras(ctx, e.W.Object, nil))
+		e.Namespace, e.Name, -1, -1, effectiveKeyExtras(ctx, liveObj(e).Object, nil))
 	if h == nil || k == "" || in == nil || in.BindingUID == "" {
-		t.Fatalf("PRECONDITION: a live widgets key with a BindingUID for %s", e.W.GetName())
+		t.Fatalf("PRECONDITION: a live widgets key with a BindingUID for %s", e.Name)
 	}
 	return k, h
 }
@@ -172,7 +172,7 @@ func l1646Warm(t *testing.T, ctx context.Context, units []navWidgetEntry) (warm 
 
 func l1646Serve(env *l1646Env, ctx context.Context, e navWidgetEntry) *httptest.ResponseRecorder {
 	restoreFetch := setFetchObjectForTest(func(*http.Request) objects.Result {
-		return objects.Result{GVR: e.GVR, Unstructured: e.W.DeepCopy()}
+		return objects.Result{GVR: e.GVR, Unstructured: liveObj(e)}
 	})
 	defer restoreFetch()
 	restoreRBAC := setCheckDispatchRBACForTest(func(context.Context, schema.GroupVersionResource, string) bool { return true })
@@ -575,6 +575,12 @@ func TestL1646_TheLaneDoesNotParkBehindInFlightCustomerCalls(t *testing.T) {
 
 func TestL1646_TheEngineClassSeedSkipsALaneOwnedClass_AndTakesItBack(t *testing.T) {
 	env := l1646Setup(t, "owned", "unowned")
+	// #859 — the resident set's RESTActions are the live widgets' apiRefs, no
+	// longer a separate harvest union: one harvested widget declares one, so the
+	// class-seed scope has a RESTAction to look up (what the lookups count sees).
+	apiRefW := l1646Widget("l7-apiref-holder")
+	apiRefW.Object["spec"] = map[string]any{"apiRef": map[string]any{"name": "l1646-l7-ra", "namespace": h1NS}}
+	harvestLive(env.nav, apiRefW, h1WidgetGVR, unpaginatedPrewarm)
 	var lookups atomic.Int64
 	prevT := restActionTargetGVRFn
 	restActionTargetGVRFn = func(ctx context.Context, ref templatesv1.ObjectReference) (schema.GroupVersionResource, string) {

@@ -69,6 +69,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	clientcache "k8s.io/client-go/tools/cache"
+
+	"github.com/krateo-platformops/snowplow/internal/redact"
 )
 
 // RBACSnapshot is an immutable, atomically-published view of the four
@@ -969,7 +971,7 @@ func convertUnstructuredCRB(obj interface{}) (*rbacv1.ClusterRoleBinding, bool) 
 			slog.String("subsystem", "cache"),
 			slog.String("kind", "ClusterRoleBinding"),
 			slog.String("name", uns.GetName()),
-			slog.String("error", err.Error()),
+			redact.UpstreamErr(err),
 		)
 		return nil, false
 	}
@@ -997,7 +999,7 @@ func convertUnstructuredRB(obj interface{}) (*rbacv1.RoleBinding, bool) {
 			slog.String("kind", "RoleBinding"),
 			slog.String("name", uns.GetName()),
 			slog.String("namespace", uns.GetNamespace()),
-			slog.String("error", err.Error()),
+			redact.UpstreamErr(err),
 		)
 		return nil, false
 	}
@@ -1025,7 +1027,7 @@ func convertUnstructuredCR(obj interface{}) (*rbacv1.ClusterRole, bool) {
 			slog.String("subsystem", "cache"),
 			slog.String("kind", "ClusterRole"),
 			slog.String("name", uns.GetName()),
-			slog.String("error", err.Error()),
+			redact.UpstreamErr(err),
 		)
 		return nil, false
 	}
@@ -1053,7 +1055,7 @@ func convertUnstructuredR(obj interface{}) (*rbacv1.Role, bool) {
 			slog.String("kind", "Role"),
 			slog.String("name", uns.GetName()),
 			slog.String("namespace", uns.GetNamespace()),
-			slog.String("error", err.Error()),
+			redact.UpstreamErr(err),
 		)
 		return nil, false
 	}

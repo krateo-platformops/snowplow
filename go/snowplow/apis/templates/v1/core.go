@@ -31,6 +31,8 @@ type Dependency struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.userAccessFilter) || !has(self.exportJwt) || !self.exportJwt",message="userAccessFilter stages MUST NOT have exportJwt: true; would leak the raw JWT through the user-facing filtered response."
 // +kubebuilder:validation:XValidation:rule="!has(self.userAccessFilter) || ((has(self.userAccessFilter.resource) && size(self.userAccessFilter.resource) > 0) || (has(self.userAccessFilter.resourcesFrom) && size(self.userAccessFilter.resourcesFrom) > 0)) && self.userAccessFilter.verb != ''",message="userAccessFilter must specify a non-empty verb and exactly one of resource or resourcesFrom; a degenerate filter would collapse the SubjectAccessReview check to a wildcard."
 //
+// +kubebuilder:validation:XValidation:rule="!has(self.access) || (!has(self.path) && !has(self.endpointRef) && !has(self.payload) && !has(self.userAccessFilter))",message="access is a stage kind of its own: it cannot be combined with path, endpointRef, payload or userAccessFilter."
+//
 // A-4 (1.12.3) — THERE IS DELIBERATELY NO FOURTH RULE BOUNDING
 // userAccessFilter.verb. Do not add one; it was tried and reverted.
 //
@@ -129,6 +131,52 @@ type API struct {
 	// whether the outer dispatch is RBAC-gated. The refilter step
 	// also calls EvaluateRBAC per object returned by the SA call.
 	UserAccessFilter *UserAccessFilterSpec `json:"userAccessFilter,omitempty"`
+
+	// Access makes this stage an RBAC question about the CALLER instead of a
+	// call (#1730): "may the caller <verb> <group>/<resource> [in <namespace>]
+	// [named <name>]?". The stage dials nothing; its output, dict[name], is
+	// always a list with one {verb, group, resource, namespace, name, allowed}
+	// element per planned item (one element when the stage has no iterator),
+	// in iterator order. Mutually exclusive with path, endpointRef, payload and
+	// userAccessFilter (CEL rule above).
+	//
+	// +optional
+	Access *AccessSpec `json:"access,omitempty"`
+}
+
+// AccessSpec is the question an access stage asks (#1730). Every field is a
+// plain string or a jq template over the dict (like a path template; inside
+// an iterator the template reads the iterated element), rendered once per
+// planned item.
+//
+//   - verb: the Kubernetes verb ("get", "list", "create", ...). Templated
+//     allowed, e.g. with an iterator over a list of verbs.
+//   - group, resource: the group and plural resource. "" is the core group.
+//   - namespace: absent or "" asks at CLUSTER scope; a namespaced grant does
+//     NOT satisfy a cluster-scope question.
+//   - name: absent or "" asks about the kind as a whole; a name asks about
+//     that one object (a resourceNames-scoped grant answers it).
+//
+// "*" is the literal RBAC wildcard REQUEST, not "any": it is true only when
+// a rule grants "*" there. A caller holding per-kind grants but no wildcard
+// grant gets false for "*".
+//
+// Only RBAC objects are consulted; webhook or other authorizers are not seen
+// (the same limit as a widget's resourcesRefs allowed flag).
+type AccessSpec struct {
+	// +kubebuilder:validation:MinLength=1
+	Verb string `json:"verb"`
+	// +kubebuilder:validation:MinLength=1
+	Resource string `json:"resource"`
+	// Group is the API group; "" (or absent) is the core group.
+	// +optional
+	Group string `json:"group,omitempty"`
+	// Namespace: absent or "" asks at cluster scope.
+	// +optional
+	Namespace string `json:"namespace,omitempty"`
+	// Name: absent or "" asks about the kind as a whole.
+	// +optional
+	Name string `json:"name,omitempty"`
 }
 
 // UserAccessFilterSpec declares the per-object refilter contract.

@@ -70,7 +70,9 @@ func registerTimedRefresh(t *testing.T, c *ResolvedCacheStore, cost time.Duratio
 		// Put's #375 check sees no moved dep and does not remark the key itself.
 		rctx := WithL1KeyContext(ctx, k)
 		time.Sleep(cost)
-		if !c.replaceIfGenRefresh(rctx, k, &ResolvedEntry{RawJSON: []byte(`{}`), Inputs: &used}, gen).Stored() {
+		// #1705 — the store refuses a write whose ctx was cancelled; a refresh
+		// still running when the test ends (its deferred cancel) is that case.
+		if !c.replaceIfGenRefresh(rctx, k, &ResolvedEntry{RawJSON: []byte(`{}`), Inputs: &used}, gen).Stored() && ctx.Err() == nil {
 			t.Errorf("terminal Put refused for %s", k)
 		}
 		mu.Lock()

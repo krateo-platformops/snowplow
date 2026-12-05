@@ -62,6 +62,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/objects"
 	"github.com/krateo-platformops/snowplow/internal/rbac"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -142,6 +143,9 @@ func withWidgetContentPutSinks(ctx context.Context) context.Context {
 	ctx, _ = cache.WithExternalTouchedSink(ctx)
 	ctx, _ = cache.WithSensitiveTouchedSink(ctx)
 	ctx, _ = cache.WithUAFTouchedSink(ctx)
+	// #1730 — the access observed-sink: a body holding the caller's RBAC verdict
+	// (an access stage) must not reach this identity-free cell.
+	ctx, _ = cache.WithAccessTouchedSink(ctx)
 	// #1319 — not a Put-gate sink: the collector the widget's apiRef
 	// RESTAction reports its stage outcomes into, read back by
 	// populateWidgetContentL1 (api.StageOutcomesFromContext) and kept on the
@@ -298,7 +302,7 @@ func populateWidgetContentL1(
 			slog.String("gvr", gvr.String()),
 			slog.String("ns", in.GetNamespace()),
 			slog.String("name", in.GetName()),
-			slog.Any("err", err),
+			redact.UpstreamErr(err),
 		)
 		return
 	}
@@ -408,6 +412,19 @@ func populateWidgetContentL1(
 			slog.Int("page", page),
 			slog.Int64("uaf_touches", uafSink.Count()),
 			slog.String("reason", "apiRef RESTAction ran a userAccessFilter refilter — the envelope is narrowed for the resolving identity, and this cell is identity-FREE and shared; not seeding it (1.12.3 A-1/R-1)"),
+		)
+		return
+	}
+
+	// #1730 — this cell folds no identity, so it must never hold the caller's
+	// access-stage verdict (RESTAction spec.api[].access). Decline, and evict an
+	// older shell no writer can replace (#1255). Not the UAF sink: no time cap.
+	if cache.DeclineAccessPut(ctx) {
+		evictUnstorable(ctx, c, key, cache.UnstorableAccess)
+		log.Debug("widget_content.populate_declined_access",
+			slog.String("subsystem", "cache"),
+			slog.String("gvr", gvr.String()),
+			slog.String("effect", "the resolve holds a caller-specific access verdict; the identity-free content cell is not seeded (#1730)"),
 		)
 		return
 	}

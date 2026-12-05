@@ -69,6 +69,11 @@ type regateDeniedError struct{ status *apierrors.StatusError }
 func (e *regateDeniedError) Error() string { return e.status.Error() }
 func (e *regateDeniedError) Unwrap() error { return e.status }
 
+// SnowplowDecided makes the deny a redact.SnowplowDecider: snowplow decided it
+// from RBAC, so a log line that reports it carries err.deny_by=snowplow (#1708),
+// whatever the call site.
+func (e *regateDeniedError) SnowplowDecided() bool { return true }
+
 // newRegateForbidden builds the deny both branch C GET deny points return. Its
 // text IS the #681 canonical identity-free message (canonicalForbiddenMessage).
 func newRegateForbidden(gvr schema.GroupVersionResource, namespace, name string) error {

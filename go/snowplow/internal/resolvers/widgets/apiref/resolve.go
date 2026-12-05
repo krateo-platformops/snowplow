@@ -16,6 +16,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/objects"
 	"github.com/krateo-platformops/snowplow/internal/rbac"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	"k8s.io/client-go/rest"
@@ -101,6 +102,15 @@ func IsPaginatedResolve(perPage, page int) bool {
 func bumpUAFSinkIfDeclared(ctx context.Context, ra *templatesv1.RESTAction) {
 	if ra.HasUserAccessFilterStage() {
 		cache.BumpUAFTouched(ctx)
+	}
+}
+
+// bumpAccessSinkIfDeclared marks the enclosing resolve as holding a
+// caller-specific access verdict when the apiRef'd RESTAction declares an
+// access stage (#1730). nil ra and a ctx with no sink are no-ops.
+func bumpAccessSinkIfDeclared(ctx context.Context, ra *templatesv1.RESTAction) {
+	if ra.HasAccessStage() {
+		cache.BumpAccessTouched(ctx)
 	}
 }
 
@@ -215,6 +225,7 @@ func Resolve(ctx context.Context, opts ResolveOptions) (map[string]any, error) {
 				slog.String("gvr_resource", res.GVR.Resource),
 				slog.String("name", opts.ApiRef.Name),
 				slog.String("namespace", opts.ApiRef.Namespace),
+				redact.UpstreamErr(statusErr), // #1708: err.deny_by names who decided a 401/403
 			)
 		}
 		return map[string]any{}, wrapped
@@ -268,6 +279,11 @@ func Resolve(ctx context.Context, opts ResolveOptions) (map[string]any, error) {
 	// No-op when no sink is installed on ctx (BumpUAFTouched is nil-safe), so
 	// every path that does not cache is byte-unchanged.
 	bumpUAFSinkIfDeclared(ctx, &ra)
+	// #1730 — the access limb, a SEPARATE sink: a RESTAction that declares an
+	// access stage puts the CALLER's RBAC verdict in its body, which no
+	// identity-free cell may store. Not the UAF sink (that one drives the UAF
+	// short TTL; the verdict needs none, its key rotates on an RBAC change).
+	bumpAccessSinkIfDeclared(ctx, &ra)
 
 	// resolveRA is the page-keyed resolve seam: it runs the SAME
 	// restactions.Resolve pipeline at the given pagination and returns the RA

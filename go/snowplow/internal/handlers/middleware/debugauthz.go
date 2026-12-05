@@ -34,6 +34,7 @@ package middleware
 import (
 	"errors"
 	"fmt"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"log/slog"
 	"net/http"
 
@@ -102,7 +103,8 @@ func DebugAuthz() func(http.Handler) http.Handler {
 				audit.DenyRoute(ctx, audit.DenialRBACNotAllowed)
 				log.DebugContext(ctx, "debug.authz.denied",
 					slog.String("verb", check.Verb),
-					slog.String("path", check.NonResourcePath))
+					slog.String("path", check.NonResourcePath),
+					redact.SnowplowForbiddenAttr()) // #1708: snowplow's own RBAC refusal
 				response.Forbidden(wri, fmt.Errorf("forbidden: User %q cannot %s path %q",
 					ui.Username, check.Verb, check.NonResourcePath))
 				return
@@ -125,6 +127,6 @@ func debugAuthzUnavailable(wri http.ResponseWriter, req *http.Request, reason st
 	xcontext.Logger(ctx).WarnContext(ctx, "debug.authz.unavailable",
 		slog.String("reason", reason),
 		slog.String("path", req.URL.Path),
-		slog.Any("err", err))
+		redact.UpstreamErr(err))
 	response.ServiceUnavailable(wri, fmt.Errorf("debug authorization unavailable (%s)", reason))
 }

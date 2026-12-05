@@ -23,6 +23,7 @@ import (
 	clientcache "k8s.io/client-go/tools/cache"
 
 	"github.com/krateo-platformops/snowplow/internal/listenvelope"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/workclass"
 )
 
@@ -1142,7 +1143,7 @@ func (rw *ResourceWatcher) addResourceTypeMetadataOnlyLocked(ctx context.Context
 			slog.String("subsystem", "cache"),
 			slog.String("resource_type", resourceType),
 			slog.String("path", "metadata-only"),
-			slog.String("error", err.Error()),
+			redact.UpstreamErr(err),
 		)
 	}
 
@@ -1645,7 +1646,7 @@ func (rw *ResourceWatcher) addResourceTypeLocked(ctx context.Context, gvr schema
 		slog.WarnContext(ctx, "cache.strip.set_transform_failed",
 			slog.String("subsystem", "cache"),
 			slog.String("resource_type", resourceType),
-			slog.String("error", err.Error()),
+			redact.UpstreamErr(err),
 			slog.Bool("post_start", rw.started),
 		)
 	}
@@ -2686,7 +2687,7 @@ func (rw *ResourceWatcher) listPassthrough(gvr schema.GroupVersionResource, name
 				slog.String("subsystem", "cache"),
 				slog.String("gvr", gvr.String()),
 				slog.String("namespace", namespace),
-				slog.Any("err", err),
+				redact.UpstreamErr(err), // #1684: the apiserver's StatusError text is never logged
 			)
 			return out
 		}
