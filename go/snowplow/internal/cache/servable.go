@@ -33,6 +33,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -132,7 +133,9 @@ func (rw *ResourceWatcher) setWatchErrorHandlerLocked(ctx context.Context, gvr s
 		slog.WarnContext(ctx, "cache.watch.set_error_handler_failed",
 			slog.String("subsystem", "cache"),
 			slog.String("gvr", gvr.String()),
-			slog.String("error", err.Error()),
+			// #1684: client-go's own "informer has already started"; no
+			// apiserver answer reaches this error (TestSetWatchErrorHandlerError_1684).
+			redact.UpstreamErr(err),
 		)
 		return
 	}
@@ -230,7 +233,8 @@ func (rw *ResourceWatcher) watchErrorHandlerForInstance(gvr schema.GroupVersionR
 			slog.Warn("cache.watch.broken",
 				slog.String("subsystem", "cache"),
 				slog.String("gvr", gvr.String()),
-				slog.Any("err", err),
+				// #1684: the reflector's LIST/WATCH error is the apiserver's StatusError.
+				redact.UpstreamErr(err),
 				slog.String("effect", "servable=false until reflector relists; pivot falls through to apiserver"),
 			)
 		}

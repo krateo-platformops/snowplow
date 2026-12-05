@@ -151,5 +151,5 @@ func statusErrFromResult(got objects.Result) error {
 	if got.TypeNotInstalled != nil {
 		return got.TypeNotInstalled
 	}
-	return statusErrFromResponse(got.Err)
+	return got.AsError(statusErrFromResponse(got.Err)) // #1708: keeps who decided a 403
 }

@@ -118,8 +118,8 @@ func l1718Setup(t *testing.T) (*l1646Env, *l1718Gates) {
 	t.Cleanup(setWidgetsResolveForTest(g.stub))
 	t.Cleanup(setFetchObjectForTest(func(req *http.Request) objects.Result {
 		for _, e := range env.landing {
-			if e.W.GetName() == req.URL.Query().Get("u") {
-				return objects.Result{GVR: e.GVR, Unstructured: e.W.DeepCopy()}
+			if e.Name == req.URL.Query().Get("u") {
+				return objects.Result{GVR: e.GVR, Unstructured: liveObj(e)}
 			}
 		}
 		return objects.Result{}
@@ -131,7 +131,7 @@ func l1718Setup(t *testing.T) (*l1646Env, *l1718Gates) {
 func l1718Unit(t *testing.T, env *l1646Env, name string) navWidgetEntry {
 	t.Helper()
 	for _, e := range env.landing {
-		if e.W.GetName() == name {
+		if e.Name == name {
 			return e
 		}
 	}
@@ -145,7 +145,7 @@ func l1718Ctx() context.Context { return l262CustomerCtx("newbie", []string{l262
 // (without the leading "?"). The fetch and RBAC seams are installed once by
 // l1718Setup: concurrent /calls must not swap process globals.
 func l1718Serve(env *l1646Env, ctx context.Context, e navWidgetEntry, query string) *httptest.ResponseRecorder {
-	url := "/call?u=" + e.W.GetName()
+	url := "/call?u=" + e.Name
 	if query != "" {
 		url += "&" + query
 	}
@@ -196,7 +196,7 @@ func l1718NoLandingFlights(t *testing.T, env *l1646Env) {
 	t.Helper()
 	for _, e := range env.landing {
 		k := l1718KeyOf(t, e)
-		l1646WaitFor(t, "no flight left on "+e.W.GetName(), func() bool { return !buildInFlight(k) })
+		l1646WaitFor(t, "no flight left on "+e.Name, func() bool { return !buildInFlight(k) })
 	}
 	if n := buildInflight.Load(); n != 0 {
 		t.Fatalf("a build is still counted in flight: %d", n)
@@ -206,8 +206,8 @@ func l1718NoLandingFlights(t *testing.T, env *l1646Env) {
 func l1718AtMostOnce(t *testing.T, env *l1646Env) {
 	t.Helper()
 	for _, e := range env.landing {
-		if n := env.resolvesOf(e.W.GetName()); n > 1 {
-			t.Fatalf("%s was resolved %d times", e.W.GetName(), n)
+		if n := env.resolvesOf(e.Name); n > 1 {
+			t.Fatalf("%s was resolved %d times", e.Name, n)
 		}
 	}
 }
@@ -493,7 +493,7 @@ func TestL1718_KeyParity_APaginatedLandingWidget(t *testing.T) {
 	ctx := l1718Ctx()
 	// the customer's own derivation for /call?perPage=5&page=2
 	customerKey, handle, _ := dispatchCacheLookupKey(ctx, "widgets", paged.GVR.Group, paged.GVR.Version, paged.GVR.Resource,
-		paged.W.GetNamespace(), paged.W.GetName(), 5, 2, effectiveKeyExtras(ctx, paged.W.Object, nil))
+		paged.Namespace, paged.Name, 5, 2, effectiveKeyExtras(ctx, liveObj(paged).Object, nil))
 	if !buildInFlight(customerKey) {
 		t.Fatal("the claimed key is not the key the customer's paginated /call mints")
 	}

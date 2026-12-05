@@ -13,6 +13,7 @@ import (
 	"github.com/krateo-platformops/plumbing/ptr"
 	templates "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/listenvelope"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/slowcall"
 	jqsupport "github.com/krateo-platformops/snowplow/internal/support/jq"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -79,6 +80,9 @@ type jsonHandlerOptions struct {
 	// declines on, and the Error stage outcome. Set by the resolver for its
 	// own stage; nil-safe.
 	stageFailed func(msg string)
+	// collect, when set, receives the stage value the merge would have folded
+	// into out[key] (#1713: an iterator worker's slot); nil merges at once.
+	collect func(tmp any)
 }
 
 // stageEnvelopeCheck is the E6 behavioural chokepoint (#603 §1, #674): every
@@ -306,7 +310,7 @@ func jsonHandlerCore(ctx context.Context, opts jsonHandlerOptions, tmp any) erro
 				slog.String("stage", opts.key),
 				slog.String("restaction_namespace", opts.raNamespace),
 				slog.String("restaction_name", opts.raName),
-				slog.String("filter", q), slog.Any("error", err))
+				slog.String("filter", q), redact.UpstreamErr(err))
 			return fmt.Errorf("jq filter %q failed: %w", q, err)
 		case !ok:
 			// Zero-yield (jq `empty`). Current: jqutil.Eval returns "",
@@ -319,10 +323,26 @@ func jsonHandlerCore(ctx context.Context, opts jsonHandlerOptions, tmp any) erro
 		}
 	}
 
-	got, ok := opts.out[opts.key]
-	if !ok {
-		opts.out[opts.key] = tmp
+	// #1713 — an iterator worker does not merge: it hands its post-filter value
+	// to its item's slot, and the stage merges the slots in item order after
+	// every worker finished (stageSlots.merge), so the output does not depend
+	// on which worker finished first. A nil collect merges now (one call).
+	if opts.collect != nil {
+		opts.collect(tmp)
 		return nil
+	}
+	mergeStageValue(opts.out, opts.key, tmp, opts.filter != nil)
+	return nil
+}
+
+// mergeStageValue folds one stage value into out[key]: the first value is
+// stored as is, later ones accumulate into a slice. flatten is the stage's
+// FILTER-PRODUCED provenance (see below), never a property of the value.
+func mergeStageValue(out map[string]any, key string, tmp any, flatten bool) {
+	got, ok := out[key]
+	if !ok {
+		out[key] = tmp
+		return
 	}
 
 	// #74 Class 3 R1' — PROVENANCE-DISCRIMINATED flatten. A bare []any element
@@ -349,34 +369,31 @@ func jsonHandlerCore(ctx context.Context, opts jsonHandlerOptions, tmp any) erro
 	// STRUCTURAL predicate (feedback_no_special_cases) — keyed on
 	// `opts.filter != nil`, never on a resource/name/GVR literal. Global, no
 	// per-RA config, no CRD field.
-	flatten := opts.filter != nil
 	switch existingSlice := got.(type) {
 	case []any:
 		if arr, isArr := tmp.([]any); isArr {
 			if flatten && len(arr) > 0 {
 				// (A) filter-produced array → splice members (preserves the
 				// pre-R1' len>0 empty-slice skip).
-				opts.out[opts.key] = append(existingSlice, arr...)
+				out[key] = append(existingSlice, arr...)
 			} else if !flatten {
 				// (B) raw-response array → single element, never spliced.
-				opts.out[opts.key] = append(existingSlice, tmp)
+				out[key] = append(existingSlice, tmp)
 			}
 			// flatten && len==0: empty filtered array contributes nothing
 			// (unchanged from the pre-R1' len(v) > 0 guard).
 		} else {
 			// scalar/object element → single element (wrapAsSlice's old
 			// default branch).
-			opts.out[opts.key] = append(existingSlice, tmp)
+			out[key] = append(existingSlice, tmp)
 		}
 	default:
 		// Second element arriving (existing accumulator value is not yet a
 		// slice). Same A/B discrimination as above.
 		if arr, isArr := tmp.([]any); isArr && flatten {
-			opts.out[opts.key] = append([]any{got}, arr...)
+			out[key] = append([]any{got}, arr...)
 		} else {
-			opts.out[opts.key] = []any{got, tmp}
+			out[key] = []any{got, tmp}
 		}
 	}
-
-	return nil
 }

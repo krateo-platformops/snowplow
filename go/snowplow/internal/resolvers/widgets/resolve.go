@@ -175,6 +175,12 @@ func Resolve(ctx context.Context, opts ResolveOptions) (*Widget, error) {
 		)
 	}()
 
+	// #1687 — the templates this resolve renders join the cell's narrow scope
+	// BEFORE the apiRef resolve records its list edges, so the analysis of every
+	// edge of the key sees the widget's own jq (a clock read there is an input no
+	// edge covers).
+	registerNarrowWidget(ctx, opts.In.Object)
+
 	apirefStart := time.Now()
 	ds, err := resolveApiRefFn(ctx, opts)
 	// #1319 — the widget's stage outcomes are its apiRef RESTAction's, and that
@@ -188,8 +194,20 @@ func Resolve(ctx context.Context, opts ResolveOptions) (*Widget, error) {
 		// at WARN where it was decided (api.RefuseReservedExtras); any caller
 		// can send one, so it must not also write an ERROR line.
 		if _, refused := api.AsReservedExtrasError(err); !refused {
-			log.Log(ctx, apiRefFailureLevel(ctx, opts.In, err), "unable to resolve api reference", slog.Any("err", err))
+			log.Log(ctx, apiRefFailureLevel(ctx, opts.In, err), "unable to resolve api reference", redact.UpstreamErr(err))
 		}
+		// #1697 — a widget that opted in (krateo.io/api-ref-on-error: template)
+		// renders its template from a fixed-class stand-in, with no status.error;
+		// the body is declined by the Put-gate (apiref_on_error.go).
+		if apiRefOnErrorTemplate(opts.In) {
+			if standIn, reason, ok := apiRefStandIn(err); ok {
+				markApiRefDegraded(ctx, reason)
+				ds = standIn
+				err = nil
+			}
+		}
+	}
+	if err != nil {
 		maps.SetNestedField(opts.In.Object, err.Error(), "status", "error")
 		return opts.In, cache.WrapResolveStage(cache.ResolveStageApiRef, "resolve apiRef "+stageObject(opts.In), err)
 	}
@@ -223,7 +241,7 @@ func Resolve(ctx context.Context, opts ResolveOptions) (*Widget, error) {
 	phaseWidgetDataMs = time.Since(widgetDataStart).Milliseconds()
 	if err != nil {
 		log.Log(ctx, api.FailureLevelOf(ctx, slog.LevelError, "widget.widgetData", err),
-			"unable to resolve widget data", slog.Any("err", err))
+			"unable to resolve widget data", redact.UpstreamErr(err))
 		maps.SetNestedField(opts.In.Object, err.Error(), "status", "error")
 		return opts.In, cache.WrapResolveStage(cache.ResolveStageWidgetData, "resolve widgetData "+stageObject(opts.In), err)
 	}
@@ -231,7 +249,7 @@ func Resolve(ctx context.Context, opts ResolveOptions) (*Widget, error) {
 	err = maps.SetNestedField(opts.In.Object, widgetData, "status", widgetDataKey)
 	if err != nil {
 		log.Log(ctx, api.FailureLevelOf(ctx, slog.LevelError, "widget.status", err),
-			"unable to set status as unstructured.NestedMap", slog.Any("err", err))
+			"unable to set status as unstructured.NestedMap", redact.UpstreamErr(err))
 		return opts.In, err
 	}
 
@@ -471,7 +489,7 @@ func resolveWidgetData(ctx context.Context, obj *Widget, ds map[string]any) (map
 	wdt, err := GetWidgetDataTemplate(obj.Object)
 	if err != nil {
 		log.Log(ctx, api.FailureLevelOf(ctx, slog.LevelWarn, "widget.spec.widgetDataTemplate", err),
-			"unable to get widgetDataTemplate", slog.Any("err", err))
+			"unable to get widgetDataTemplate", redact.UpstreamErr(err))
 		return src, nil
 	}
 
@@ -480,8 +498,12 @@ func resolveWidgetData(ctx context.Context, obj *Widget, ds map[string]any) (map
 		DataSource: ds,
 	})
 	if err != nil {
+		if api.ClientCanceled(ctx, err) { // #1705 — the client left: not a failure
+			api.LogClientCanceled(ctx, log, "widget.widgetDataTemplate")
+			return src, err
+		}
 		log.Log(ctx, api.FailureLevelOf(ctx, slog.LevelError, "widget.widgetDataTemplate", err),
-			"unable to resolve widgetDataTemplate", slog.Any("err", err))
+			"unable to resolve widgetDataTemplate", redact.UpstreamErr(err))
 		return src, err
 	}
 	// #487: JQ eval VALUES are resolved data (stage bodies, per-user rows,
@@ -519,7 +541,7 @@ func resolveWidgetData(ctx context.Context, obj *Widget, ds map[string]any) (map
 				"unable to set nested value",
 				slog.Any("fields", fields),
 				redact.ValueAttr("value", &el.Value),
-				slog.Any("err", err))
+				redact.UpstreamErr(err))
 			return src, err
 		}
 	}
@@ -535,7 +557,7 @@ func resolveResourceRefs(ctx context.Context, obj *Widget, ds map[string]any) ([
 	resrefs, err := GetResourcesRefs(obj.Object)
 	if err != nil {
 		log.Log(ctx, api.FailureLevelOf(ctx, slog.LevelWarn, "widget.spec.resourcesRefs", err),
-			"unable to get resources references", slog.Any("err", err))
+			"unable to get resources references", redact.UpstreamErr(err))
 	} else {
 		all = append(all, resrefs...)
 	}
@@ -543,7 +565,7 @@ func resolveResourceRefs(ctx context.Context, obj *Widget, ds map[string]any) ([
 	resrefstpl, err := GetResourcesRefsTemplate(obj.Object)
 	if err != nil {
 		log.Log(ctx, api.FailureLevelOf(ctx, slog.LevelWarn, "widget.spec.resourcesRefsTemplate", err),
-			"unable to get resource references template", slog.Any("err", err))
+			"unable to get resource references template", redact.UpstreamErr(err))
 	}
 	if len(resrefstpl) > 0 {
 		resrefsExtra, err := resourcesrefstemplate.Resolve(ctx, resrefstpl, ds)
@@ -728,4 +750,20 @@ func mergeRequestWins(inline, request map[string]any) map[string]any {
 		out[k] = v
 	}
 	return out
+}
+
+// registerNarrowWidget hands the templates resolveWidgetData and
+// resolveResourceRefs render to the cell's narrow scope (#1687). It reads them
+// through the SAME accessors, with the SAME fail-soft on a read error (a
+// template that cannot be read is not rendered, so it is not analysed).
+func registerNarrowWidget(ctx context.Context, obj map[string]any) {
+	wdt, err := GetWidgetDataTemplate(obj)
+	if err != nil {
+		wdt = nil
+	}
+	rrt, err := GetResourcesRefsTemplate(obj)
+	if err != nil {
+		rrt = nil
+	}
+	cache.RegisterNarrowWidget(ctx, api.NarrowWidget(wdt, rrt))
 }

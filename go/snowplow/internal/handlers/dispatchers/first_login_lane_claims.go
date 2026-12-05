@@ -65,7 +65,7 @@ func newLaneClaims(enqueued time.Time) *laneClaims {
 }
 
 func unitClaimKey(e navWidgetEntry) string {
-	return navWidgetHarvestKey(e.GVR, e.W.GetNamespace(), e.W.GetName(), e.Pagination.PerPage, e.Pagination.Page)
+	return navWidgetHarvestKey(e.GVR, e.Namespace, e.Name, e.Pagination.PerPage, e.Pagination.Page)
 }
 
 // claim registers every not-yet-claimed unit's key as a claim, under the
@@ -82,9 +82,6 @@ func (c *laneClaims) claim(ctx context.Context, deps rePrewarmDeps, id cache.Lea
 		return err
 	}
 	for _, u := range units {
-		if u.W == nil {
-			continue
-		}
 		uk := unitClaimKey(u)
 		c.mu.Lock()
 		_, have := c.byUnit[uk]
@@ -96,8 +93,15 @@ func (c *laneClaims) claim(ctx context.Context, deps rePrewarmDeps, id cache.Lea
 		if !ok {
 			continue
 		}
+		// #859 — the key folds the widget's inline extras, read from the live
+		// informer now (a pure read: the lane forgets and counts nothing). A
+		// widget the informer does not hold claims nothing.
+		w, live := peekLiveWidgetOK(u)
+		if !live {
+			continue
+		}
 		cctx, cancel := reseedCohortCtx(ctx, deps, t)
-		key, handle, inputs, _ := seedWidgetKey(cctx, u, u.Pagination)
+		key, handle, inputs, _ := seedWidgetKey(cctx, u, w, u.Pagination)
 		cancel()
 		if handle == nil || key == "" || (inputs != nil && inputs.BindingUID == "") {
 			continue
@@ -119,9 +123,6 @@ func (c *laneClaims) claim(ctx context.Context, deps rePrewarmDeps, id cache.Lea
 // customer's (it ends it); a started one was built and ended by the unit itself.
 // Idempotent per unit.
 func (c *laneClaims) settle(e navWidgetEntry, err error) {
-	if e.W == nil {
-		return
-	}
 	c.mu.Lock()
 	cl := c.byUnit[unitClaimKey(e)]
 	if cl == nil || cl.settled {
@@ -213,9 +214,13 @@ func laneCellObject(ctx context.Context, deps rePrewarmDeps, req reseedRequest) 
 // resolves what a customer is already resolving. The join is bounded by the
 // flight's own end and the caller's ctx; with no flight it returns at once.
 func laneReadCell(ctx context.Context, deps rePrewarmDeps, req reseedRequest, join bool) (map[string]any, bool) {
+	w, live := peekLiveWidgetOK(req.widget) // #859: the live widget, a pure read
+	if !live {
+		return nil, false
+	}
 	cctx, cancel := reseedCohortCtx(ctx, deps, req.identity)
 	defer cancel()
-	key, handle, _, _ := seedWidgetKey(cctx, req.widget, req.widget.Pagination)
+	key, handle, _, _ := seedWidgetKey(cctx, req.widget, w, req.widget.Pagination)
 	if handle == nil || key == "" {
 		return nil, false
 	}

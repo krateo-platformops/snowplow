@@ -70,7 +70,7 @@ var _ http.Handler = (*restActionHandler)(nil)
 func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	// #443 (j) ingest — FIRST, before observeLiveCaller and the L1 key mint.
 	req = reseedInertFromHeaders(req)
-	req = reseedBackgroundFromHeaders(req) // #903
+	req = reseedBackgroundFromHeaders(req)                        // #903
 	req = req.WithContext(api.WithCustomerResolve(req.Context())) // snowplow.restaction.source=customer (stage_trace.go)
 	// #871 — measurement only: the dispatch's work class (customer, or a
 	// demand revalidation's fill_bg, or a background caller's class across a
@@ -162,6 +162,9 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	depEpoch := cache.DepGenEpochNow()
 	got := fetchObjectFn(req)
 	if got.Err != nil {
+		if answerClientGone(req.Context(), req, wri) { // #1705: a read cut by the client's leaving
+			return
+		}
 		response.Encode(wri, got.Err)
 		return
 	}
@@ -177,6 +180,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 				slog.String("name", got.Unstructured.GetName()),
 				slog.String("namespace", got.Unstructured.GetNamespace()),
 				slog.String("gvr", got.GVR.String()),
+				redact.SnowplowForbiddenAttr(), // #1708
 			)
 			response.Encode(wri, response.New(http.StatusForbidden,
 				fmt.Errorf("forbidden: cannot get %s in namespace %q",
@@ -336,6 +340,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		pcs.l1Hit = "miss"
 	}
 	serve.servedLive(coldCauseOfLookup(req.Context(), cacheHandle, cacheInputs, lookupMiss))
+	serve.noteLedgerDecline(lookupMiss) // #1725
 	// #1646 — this request builds the cell: later requests for the same key
 	// wait for it. The flight ends where this request knows whether the cell
 	// was stored: on a resolve error, or when the Put-gate chain below has
@@ -358,7 +363,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	scheme := runtime.NewScheme()
 	if err := apis.AddToScheme(scheme); err != nil {
 		log.ErrorContext(req.Context(), "unable to add apis to scheme",
-			slog.Any("err", err))
+			redact.UpstreamErr(err))
 		response.InternalError(wri, err)
 		return
 	}
@@ -369,7 +374,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		log.ErrorContext(req.Context(), "unable to convert unstructured to typed rest action",
 			slog.String("name", got.Unstructured.GetName()),
 			slog.String("namespace", got.Unstructured.GetNamespace()),
-			slog.Any("err", err))
+			redact.UpstreamErr(err))
 		response.InternalError(wri, err)
 		return
 	}
@@ -511,6 +516,9 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		Provenance: provenanceFor(inline),
 	})
 	wri.Header().Set(util.HeaderStageOutcomes, outcomes.HeaderValue())
+	if answerClientGone(ctx, req, wri) { // #1705
+		return
+	}
 	if err != nil {
 		endBuild() // #1646: no cell will be stored; wake the joiners now
 		// #1116 — extras that name a key the resolver writes: a 400 naming
@@ -531,7 +539,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		log.ErrorContext(ctx, "unable to resolve rest action",
 			slog.String("name", cr.GetName()),
 			slog.String("namespace", cr.GetNamespace()),
-			slog.Any("err", err))
+			redact.UpstreamErr(err))
 		// #709 — a stage that failed without continueOnError is reported with
 		// its upstream status (restactions.Resolve returns it typed), as the
 		// widget handler already does for an apiRef error: a 404 stays a 404.
@@ -566,7 +574,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		log.ErrorContext(ctx, "unable to encode rest action response",
 			slog.String("name", cr.Name),
 			slog.String("namespace", cr.Namespace),
-			slog.Any("err", err))
+			redact.UpstreamErr(err))
 		response.InternalError(wri, err)
 		return
 	}
@@ -631,13 +639,15 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		// (a #547 demand revalidation re-enters here over one): no writer can
 		// ever replace it.
 		evictUnstorable(ctx, dispatchEvicter(ctx, cacheHandle, cacheKey, cacheInputs), cacheKey, cache.UnstorableSensitive)
+		serve.declinedBy(cache.DeclineSensitive) // #1725
 		log.Debug("RESTAction resolve read a sensitive resource; declining to cache",
 			slog.String("key_hash", cacheKey),
 			slog.String("effect", "body served (200); not persisted — Secret reads are always live (#398)"),
 		)
 	} else if drift := identityClassDriftCtx(ctx, cacheInputs); cacheHandle != nil && cacheKey != "" && drift != "" {
 		noteIdentityClassDrift("restactions", drift)
-		noteDeclined(ctx, cacheHandle, cacheKey) // #1265: the key is left with no cell
+		noteDeclined(ctx, cacheHandle, cacheKey, cache.DeclineClassDrift) // #1265, #1725: the key is left with no cell
+		serve.declinedBy(cache.DeclineClassDrift)
 		log.Debug("RESTAction requester's RBAC class moved during the resolve; declining to cache",
 			slog.String("key_hash", cacheKey),
 			slog.String("drift", drift),
@@ -648,6 +658,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		// #1255 — the same class-driven gate as the refresher's: an older cell of
 		// this key can never be replaced, so it is evicted.
 		evictUnstorable(ctx, dispatchEvicter(ctx, cacheHandle, cacheKey, cacheInputs), cacheKey, cache.UnstorableUAF)
+		serve.declinedBy(cache.DeclineUAFIdentityFree) // #1725
 		// DEBUG, not WARN: this fires on EVERY /call of a UAF RA and
 		// LOG_LEVEL=warn is the production floor — a WARN here would flood.
 		// snowplow_restactions_uaf_put_declined_total carries the rate.
@@ -667,6 +678,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		// #547 demand revalidation re-enters here over a resident known-stale
 		// one): no writer can ever replace it. A transient one keeps it.
 		evictOnPermanentDecline(ctx, dispatchEvicter(ctx, cacheHandle, cacheKey, cacheInputs), verdict, cacheKey)
+		serve.declinedBy(cache.DeclineReasonOfPut(verdict.Reason())) // #1725
 		switch verdict.Reason() {
 		case cache.PutReasonDeclaredWrite:
 			// DEBUG: designed, and it fires on every /call of a write RESTAction.

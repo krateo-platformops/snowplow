@@ -42,6 +42,7 @@ import (
 	templates "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/rbac"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/slowcall"
 	jqsupport "github.com/krateo-platformops/snowplow/internal/support/jq"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -153,6 +154,10 @@ type refilterResult struct {
 	// (fail-closed). Like ResourcesUnresolved, a stage failure the caller
 	// records, not an answer.
 	UserInfoMissing bool
+	// ClientCanceled (#1705): the request's client went away while the resource
+	// set was being resolved. The empty answer goes to nobody: it is neither a
+	// denial nor a stage failure, and the caller records neither.
+	ClientCanceled bool
 }
 
 // uafUserInfoMissingMsg / uafSAEndpointUnavailableMsg are the #760 stage-error
@@ -237,7 +242,7 @@ func applyUserAccessFilter(ctx context.Context, dict map[string]any, apiCall *te
 		log.Log(ctx, FailureLevelOf(ctx, slog.LevelError, "uaf.userInfo\x00"+apiCall.Name, err),
 			"userAccessFilter: cannot extract UserInfo; dropping all items (fail-closed)",
 			slog.String("api", apiCall.Name),
-			slog.Any("err", err),
+			redact.UpstreamErr(err),
 		)
 		// Replace with empty result set. Conservative-deny per
 		// security model.
@@ -254,6 +259,11 @@ func applyUserAccessFilter(ctx context.Context, dict map[string]any, apiCall *te
 	// slice — and evalSingle with an empty resource set DENIES every
 	// item (no resource to grant against), never allow-all.
 	resources, resOK := resolveRefilterUAFResources(ctx, log, apiCall.Name, uaf, dict)
+	if !resOK && RequestCanceled(ctx) { // #1705 — the client left: no denial, no stage failure
+		_ = setRefilteredEmpty(dict, apiCall.Name)
+		res.ClientCanceled = true
+		return res
+	}
 	if !resOK {
 		log.Log(ctx, FailureLogLevel(ctx, slog.LevelError, "uaf.resources\x00"+apiCall.Name, "unresolved"),
 			"userAccessFilter: resource set unresolved; dropping all items (fail-closed)",
@@ -525,10 +535,14 @@ func evalSingleMemo(ctx context.Context, log *slog.Logger, username string, grou
 	}
 	ns, err := nsCode.eval(ctx, item)
 	if err != nil {
+		if ClientCanceled(ctx, err) { // #1705 — the client left; not a denial
+			LogClientCanceled(ctx, log, "uaf.namespaceFrom")
+			return false
+		}
 		log.Log(ctx, FailureLevelOf(ctx, slog.LevelWarn, "uaf.namespaceFrom\x00"+nsExpr, err),
 			"userAccessFilter: NamespaceFrom JQ eval failed; treating item as denied",
 			slog.String("expr", nsExpr),
-			slog.Any("err", err),
+			redact.UpstreamErr(err),
 		)
 		return false
 	}
@@ -561,10 +575,14 @@ func evalSingleMemo(ctx context.Context, log *slog.Logger, username string, grou
 		}
 		n, err := nameCode.eval(ctx, item)
 		if err != nil {
+			if ClientCanceled(ctx, err) { // #1705
+				LogClientCanceled(ctx, log, "uaf.nameFrom")
+				return false
+			}
 			log.Log(ctx, FailureLevelOf(ctx, slog.LevelWarn, "uaf.nameFrom\x00"+nameExpr, err),
 				"userAccessFilter: NameFrom JQ eval failed; treating item as denied",
 				slog.String("expr", nameExpr),
-				slog.Any("err", err),
+				redact.UpstreamErr(err),
 			)
 			return false
 		}
@@ -614,7 +632,7 @@ func evalSingleMemo(ctx context.Context, log *slog.Logger, username string, grou
 				slog.String("resource", resource),
 				slog.String("namespace", namespace),
 				slog.String("name", name),
-				slog.Any("err", err),
+				redact.UpstreamErr(err),
 			)
 			// #1362: a cache=off SelfSubjectAccessReview that could not be
 			// asked or answered is recorded as a deny FOR THIS INVOCATION.
@@ -797,7 +815,7 @@ func resolveUAFResources(ctx context.Context, log *slog.Logger, uaf *templates.U
 // stages skipping NOW are visible at the shipped LOG_LEVEL=warn.
 func resolveRefilterUAFResources(ctx context.Context, log *slog.Logger, stageName string, uaf *templates.UserAccessFilterSpec, dict map[string]any) ([]string, bool) {
 	out, ok, nulls := uafResourceSet(ctx, log, uaf, dict, true)
-	if uaf.ResourcesFrom != "" {
+	if uaf.ResourcesFrom != "" && (ok || !RequestCanceled(ctx)) { // #1705: a cancelled evaluation is none
 		recordUAFResourcesEvaluated(ctx, stageName, ok && nulls > 0)
 	}
 	if ok && nulls > 0 {
@@ -820,6 +838,10 @@ func uafResourceSet(ctx context.Context, log *slog.Logger, uaf *templates.UserAc
 	// (design §3.4.3). Fail-closed for every non-single-array outcome.
 	v, ok, err := EvalValue(ctx, uaf.ResourcesFrom, dict, jqsupport.ModuleLoader())
 	if err != nil {
+		if ClientCanceled(ctx, err) { // #1705 — the callers see RequestCanceled
+			LogClientCanceled(ctx, log, "uaf.resourcesFrom")
+			return nil, false, 0
+		}
 		// Parse/compile/runtime error OR ErrMultiYield. Pre-Ship-A the
 		// jqutil.Eval err branch logs "JQ eval failed"; the multi-yield
 		// case surfaced as a json.Unmarshal error logged "not a JSON
@@ -828,7 +850,7 @@ func uafResourceSet(ctx context.Context, log *slog.Logger, uaf *templates.UserAc
 		log.Log(ctx, FailureLevelOf(ctx, slog.LevelWarn, "uaf.resourcesFrom\x00"+uaf.ResourcesFrom, err),
 			"userAccessFilter: ResourcesFrom JQ eval failed; fail-closed",
 			slog.String("expr", uaf.ResourcesFrom),
-			slog.Any("err", err),
+			redact.UpstreamErr(err),
 		)
 		return nil, false, 0
 	}
@@ -1029,7 +1051,7 @@ func applyUserAccessFilterOnPig(ctx context.Context, pig map[string]any, dict ma
 		log.Log(ctx, FailureLevelOf(ctx, slog.LevelError, "uaf.userInfo\x00"+stageName, err),
 			"userAccessFilter: cannot extract UserInfo; dropping all items (fail-closed)",
 			slog.String("api", stageName),
-			slog.Any("err", err),
+			redact.UpstreamErr(err),
 		)
 		_ = setRefilteredEmpty(pig, stageName)
 		res.UserInfoMissing = true
@@ -1041,6 +1063,11 @@ func applyUserAccessFilterOnPig(ctx context.Context, pig map[string]any, dict ma
 	// the per-stage `pig`. `dict` carries upstream stage outputs that
 	// resourcesFrom expressions reference (e.g. `.crds`).
 	resources, resOK := resolveRefilterUAFResources(ctx, log, stageName, uaf, dict)
+	if !resOK && RequestCanceled(ctx) { // #1705
+		_ = setRefilteredEmpty(pig, stageName)
+		res.ClientCanceled = true
+		return res
+	}
 	if !resOK {
 		log.Log(ctx, FailureLogLevel(ctx, slog.LevelError, "uaf.resources\x00"+stageName, "unresolved"),
 			"userAccessFilter: resource set unresolved; dropping all items (fail-closed)",

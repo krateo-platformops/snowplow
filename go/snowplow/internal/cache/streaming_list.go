@@ -72,6 +72,7 @@ import (
 	"log/slog"
 
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -204,7 +205,7 @@ func newStreamingDynamicInformer(
 		slog.WarnContext(ctx, "cache.streaming_list.rest_client_failed",
 			slog.String("subsystem", "cache"),
 			slog.String("gvr", gvr.String()),
-			slog.String("error", err.Error()),
+			redact.UpstreamErr(err),
 			slog.String("effect", "falling back to the standard dynamic informer for this GVR"),
 		)
 		return nil, false
@@ -547,7 +548,7 @@ func decodeItemsArrayStreaming(
 			slog.Warn("cache.streaming_list.item_strip_failed",
 				slog.String("subsystem", "cache"),
 				slog.Int("item_index", *totalItems),
-				slog.String("error", serr.Error()),
+				redact.UpstreamErr(serr),
 				slog.String("effect", "item skipped — streaming relist continues"),
 			)
 			*totalItems++
@@ -564,7 +565,7 @@ func decodeItemsArrayStreaming(
 			slog.Warn("cache.streaming_list.item_decode_failed",
 				slog.String("subsystem", "cache"),
 				slog.Int("item_index", *totalItems),
-				slog.String("error", berr.Error()),
+				redact.UpstreamErr(berr),
 				slog.String("effect", "item skipped — streaming relist continues"),
 			)
 			*totalItems++

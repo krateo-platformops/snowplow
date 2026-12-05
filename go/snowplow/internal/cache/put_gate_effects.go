@@ -24,14 +24,18 @@
 
 package cache
 
-import "context"
+import (
+	"context"
+
+	"github.com/krateo-platformops/snowplow/internal/redact"
+)
 
 // PutGateEffects is what one resolve recorded on the Put-gate sinks. Immutable
 // value; the zero value is "no effect".
 type PutGateEffects struct {
 	StageErrors       int64
 	StageSampleStage  string
-	StageSampleErr    string
+	StageSampleErr    redact.UpstreamSample
 	ForbiddenStage    int64
 	ForbiddenExternal int64
 	External          int64
@@ -39,6 +43,9 @@ type PutGateEffects struct {
 	ExternalThirdParty int64
 	DeclaredWrite      bool
 	UAF                int64
+	// Access (#1730): access-stage touches (a caller-specific RBAC verdict in the
+	// body). A memo hit replays them so an identity-free Put still declines.
+	Access int64
 	// StartedIncomplete (#1233): the producing resolve began while the RBAC
 	// snapshot was incomplete, so its body was filtered by it. A hit marks the
 	// hitter so, and the store admits no write of it.
@@ -67,6 +74,7 @@ type PutGateCapture struct {
 	forbidden *PerIdentityForbiddenSink
 	external  *ExternalTouchedSink
 	uaf       *UAFTouchedSink
+	access    *AccessTouchedSink
 }
 
 // WithPutGateEffectsCapture installs CHILD stage-error, per-identity forbidden,
@@ -80,6 +88,7 @@ func WithPutGateEffectsCapture(ctx context.Context) (context.Context, *PutGateCa
 		forbidden: &PerIdentityForbiddenSink{parent: PerIdentityForbiddenSinkFromContext(ctx)},
 		external:  newExternalTouchedSink(ExternalTouchedSinkFromContext(ctx)),
 		uaf:       &UAFTouchedSink{parent: UAFTouchedSinkFromContext(ctx)},
+		access:    &AccessTouchedSink{parent: AccessTouchedSinkFromContext(ctx)},
 	}
 	if ctx == nil {
 		return ctx, c
@@ -88,6 +97,7 @@ func WithPutGateEffectsCapture(ctx context.Context) (context.Context, *PutGateCa
 	ctx = context.WithValue(ctx, ctxKeyPerIdentityForbiddenSink, c.forbidden)
 	ctx = context.WithValue(ctx, ctxKeyExternalTouchedSink, c.external)
 	ctx = context.WithValue(ctx, ctxKeyUAFTouchedSink, c.uaf)
+	ctx = context.WithValue(ctx, ctxKeyAccessTouchedSink, c.access)
 	return ctx, c
 }
 
@@ -108,6 +118,7 @@ func (c *PutGateCapture) Effects() PutGateEffects {
 		ExternalThirdParty: c.external.thirdParty.Load(),
 		DeclaredWrite:      c.external.DeclaredWrite(),
 		UAF:                c.uaf.Count(),
+		Access:             c.access.Count(),
 		StartedIncomplete:  c.external.StartedIncomplete(),
 	}
 }
@@ -120,7 +131,7 @@ func (e PutGateEffects) Replay(ctx context.Context) {
 		return
 	}
 	if e.StageErrors > 0 {
-		smp := &stageErrSample{stage: e.StageSampleStage, err: e.StageSampleErr}
+		smp := &stageErrSample{stage: e.StageSampleStage, sample: e.StageSampleErr}
 		for cur := StageErrorSinkFromContext(ctx); cur != nil; cur = cur.parent {
 			cur.count.Add(e.StageErrors)
 			cur.sample.CompareAndSwap(nil, smp)
@@ -142,5 +153,8 @@ func (e PutGateEffects) Replay(ctx context.Context) {
 	}
 	for cur := UAFTouchedSinkFromContext(ctx); cur != nil; cur = cur.parent {
 		cur.count.Add(e.UAF)
+	}
+	for cur := AccessTouchedSinkFromContext(ctx); cur != nil; cur = cur.parent {
+		cur.count.Add(e.Access)
 	}
 }

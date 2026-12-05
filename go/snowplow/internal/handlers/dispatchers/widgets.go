@@ -13,6 +13,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
 	"github.com/krateo-platformops/snowplow/internal/handlers/util"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets"
 	"github.com/krateo-platformops/snowplow/internal/slowcall"
@@ -47,7 +48,7 @@ var _ http.Handler = (*widgetsHandler)(nil)
 func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	// #443 (j) ingest — FIRST, before observeLiveCaller and the L1 key mint.
 	req = reseedInertFromHeaders(req)
-	req = reseedBackgroundFromHeaders(req) // #903
+	req = reseedBackgroundFromHeaders(req)                        // #903
 	req = req.WithContext(api.WithCustomerResolve(req.Context())) // snowplow.restaction.source=customer (stage_trace.go)
 	// #871 — measurement only: the dispatch's work class (customer, or a
 	// demand revalidation's fill_bg, or a background caller's class across a
@@ -106,6 +107,9 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	depEpoch := cache.DepGenEpochNow()
 	got := fetchObjectFn(req)
 	if got.Err != nil {
+		if answerClientGone(req.Context(), req, wri) { // #1705: a read cut by the client's leaving
+			return
+		}
 		response.Encode(wri, got.Err)
 		return
 	}
@@ -128,6 +132,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		if !checkDispatchRBACFn(req.Context(), got.GVR, got.Unstructured) {
 			log.WarnContext(req.Context(), "widget dispatch denied by EvaluateRBAC",
 				slog.String("gvr", got.GVR.String()),
+				redact.SnowplowForbiddenAttr(), // #1708
 			)
 			response.Encode(wri, response.New(http.StatusForbidden,
 				fmt.Errorf("forbidden: cannot get %s in namespace %q",
@@ -341,6 +346,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		pcs.l1Hit = "miss"
 	}
 	serve.servedLive(coldCauseOfLookup(req.Context(), cacheHandle, cacheInputs, lookupMiss))
+	serve.noteLedgerDecline(lookupMiss) // #1725
 	// #1646 — this request builds the cell: later requests for the same key
 	// wait for it. The flight ends where this request knows whether the cell
 	// was stored: on a resolve error, or when the Put-gate chain below has
@@ -464,6 +470,9 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	})
 	stageOutcomes := storableStageOutcomes(outcomes)
 	setWidgetStageOutcomesHeader(wri, stageOutcomes)
+	if answerClientGone(ctx, req, wri) { // #1705
+		return
+	}
 	if err != nil {
 		endBuild() // #1646: no cell will be stored; wake the joiners now
 		// #1116 — the request's extras name a key the widget's apiRef
@@ -482,7 +491,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		if staleWritePoint(r, wri, req, staleSink, false, nil) {
 			return
 		}
-		log.ErrorContext(ctx, "unable to resolve widget", slog.Any("err", err))
+		log.ErrorContext(ctx, "unable to resolve widget", redact.UpstreamErr(err))
 		// #853 — the CR exists; a dependency's 404 is answered 424.
 		encodeWidgetResolveError(ctx, wri, err)
 		return
@@ -492,7 +501,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	if traceId != "" {
 		err := maps.SetNestedField(res.Object, traceId, "status", "traceId")
 		if err != nil {
-			log.WarnContext(ctx, "unable to set traceId in status", slog.Any("err", err))
+			log.WarnContext(ctx, "unable to set traceId in status", redact.UpstreamErr(err))
 		}
 	}
 
@@ -517,7 +526,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	encoded, err := encodeResolvedJSON(res)
 	enc.End()
 	if err != nil {
-		log.ErrorContext(ctx, "unable to encode widget response", slog.Any("err", err))
+		log.ErrorContext(ctx, "unable to encode widget response", redact.UpstreamErr(err))
 		response.InternalError(wri, err)
 		return
 	}
@@ -567,13 +576,15 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		// #398 — see restactions.go: a Secret-bearing envelope is never persisted,
 		// and (#1255) an older cell of this key is evicted.
 		evictUnstorable(ctx, dispatchEvicter(ctx, cacheHandle, cacheKey, cacheInputs), cacheKey, cache.UnstorableSensitive)
+		serve.declinedBy(cache.DeclineSensitive) // #1725
 		log.Debug("Widget resolve read a sensitive resource; declining to cache",
 			slog.String("key_hash", cacheKey),
 			slog.String("effect", "envelope served (200); not persisted — Secret reads are always live (#398)"),
 		)
 	} else if drift := identityClassDriftCtx(ctx, cacheInputs); cacheHandle != nil && cacheKey != "" && drift != "" {
 		noteIdentityClassDrift("widgets", drift)
-		noteDeclined(ctx, cacheHandle, cacheKey) // #1265: the key is left with no cell
+		noteDeclined(ctx, cacheHandle, cacheKey, cache.DeclineClassDrift) // #1265, #1725: the key is left with no cell
+		serve.declinedBy(cache.DeclineClassDrift)
 		log.Debug("Widget requester's RBAC class moved during the resolve; declining to cache",
 			slog.String("key_hash", cacheKey),
 			slog.String("drift", drift),
@@ -582,6 +593,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	} else if declineWidgetUAFPut(cacheInputs, uafTouchedSink) {
 		// #1255 — see restactions.go: an older cell of this key is evicted.
 		evictUnstorable(ctx, dispatchEvicter(ctx, cacheHandle, cacheKey, cacheInputs), cacheKey, cache.UnstorableUAF)
+		serve.declinedBy(cache.DeclineUAFIdentityFree) // #1725
 		// DEBUG, not WARN: on a portal rendering UAF-backed widgets this fires on
 		// essentially every /call, and LOG_LEVEL=warn is the production floor.
 		// snowplow_widgets_uaf_put_declined_total carries the rate.
@@ -600,6 +612,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		// #1255 — a PERMANENT decline also evicts an older cell of this key (see
 		// restactions.go); a transient one keeps it.
 		evictOnPermanentDecline(ctx, dispatchEvicter(ctx, cacheHandle, cacheKey, cacheInputs), verdict, cacheKey)
+		serve.declinedBy(cache.DeclineReasonOfPut(verdict.Reason())) // #1725
 		switch verdict.Reason() {
 		case cache.PutReasonDeclaredWrite:
 			// DEBUG: designed, and it fires on every /call of such a widget.
@@ -731,6 +744,14 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		// (their supplied extras are all declared, or they send none). Placed BEFORE
 		// the genuine-Put branch so a polluting request cannot fall into it.
 		bumpWidgetSkippedUndeclaredExtrasPut()
+		// #1725 — the F6 quarantine is a decline like the others: record it, so the
+		// next cold serve of this key reads declined{undeclared_extras} instead of
+		// never_stored. A ledger write only (its sole reader names a cold cause);
+		// the eligibility guard is the one every decline site keeps.
+		if cacheHandle != nil && cacheKey != "" && serveFromCacheEligible(cacheInputs) {
+			noteDeclined(ctx, cacheHandle, cacheKey, cache.DeclineUndeclaredExtras)
+		}
+		serve.declinedBy(cache.DeclineUndeclaredExtras)
 		log.WarnContext(ctx, "Widget request carried extras not declared in spec.keyExtras; declining to cache (would pollute the shared per-cohort cell post-F6)",
 			slog.String("effect", "body served (200) under this request's own extras; not persisted — a co-cohort request without these extras must not be served this extras-shaped body"),
 		)

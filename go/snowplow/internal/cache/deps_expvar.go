@@ -176,9 +176,19 @@ func DepsStatsByStat() map[string]int64 {
 		// case any more). delete_worker_panics_total keeps its 1.12.5 name —
 		// it is still the "an action was LOST" signature the H1 procedure
 		// reads; the worker it names is now the dep-event worker.
-		"events_submitted_total":     int64(w.EventsSubmitted),
-		"dep_event_queue_depth":      int64(w.DeleteQueueDepth),
-		"delete_worker_panics_total": int64(w.DeleteWorkerPanics),
+		"events_submitted_total": int64(w.EventsSubmitted),
+		// #1714: UPDATEs dropped before submit because old and new carry the
+		// same non-empty resourceVersion (a relist/resync replay of an
+		// unchanged object), by source. A burst here during a control-plane
+		// event is the flood that used to dirty-mark every dependent.
+		"update_same_rv_watch_total":      int64(w.UpdateSameRVWatch),
+		"update_same_rv_store_swap_total": int64(w.UpdateSameRVSwap),
+		// Same version, DIFFERENT content: kept and marked (a schema-widen
+		// relist). Should stay ~0; non-zero is that case, handled and visible.
+		"update_same_rv_changed_watch_total":      int64(w.UpdateSameRVChangedWatch),
+		"update_same_rv_changed_store_swap_total": int64(w.UpdateSameRVChangedSwap),
+		"dep_event_queue_depth":                   int64(w.DeleteQueueDepth),
+		"delete_worker_panics_total":              int64(w.DeleteWorkerPanics),
 		// probe outcomes: what the worker derived each action from.
 		// probe_unknown_total is the rate at which the indexer was not
 		// authoritative (relist windows, unsynced informers);

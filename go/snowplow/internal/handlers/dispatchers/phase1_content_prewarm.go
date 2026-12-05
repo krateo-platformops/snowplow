@@ -65,6 +65,7 @@ import (
 	"github.com/krateo-platformops/snowplow/apis"
 	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -131,21 +132,91 @@ func (h *contentPrewarmHarvester) harvestApiRef(w *unstructured.Unstructured) {
 	if h == nil || w == nil {
 		return
 	}
-	name, ns, ok := readApiRef(w)
+	ref, ok := apiRefObjectReference(w)
 	if !ok {
 		return
 	}
-	ref := templatesv1.ObjectReference{
+	h.mu.Lock()
+	h.refs[ref.Namespace+"/"+ref.Name] = ref
+	h.mu.Unlock()
+}
+
+// apiRefObjectReference is the data-source RESTAction a widget's CURRENT
+// spec.apiRef names, as the ObjectReference the seed fetches it by. ok is
+// false for a widget with no apiRef.
+func apiRefObjectReference(w *unstructured.Unstructured) (templatesv1.ObjectReference, bool) {
+	name, ns, ok := readApiRef(w)
+	if !ok {
+		return templatesv1.ObjectReference{}, false
+	}
+	return templatesv1.ObjectReference{
 		Reference: templatesv1.Reference{Name: name, Namespace: ns},
 		// apiRef always targets a RESTAction — the GVR is fixed
 		// (restActionGVR, deps_extract.go). Render the apiVersion the
 		// objects.Get fetch expects.
 		APIVersion: restActionGVR.Group + "/" + restActionGVR.Version,
 		Resource:   restActionGVR.Resource,
+	}, true
+}
+
+// liveRestActionRefs is the set of data-source RESTActions the engine's seed
+// paths seed (boot resume, keep-warm, reseed engine, learned/cohort seed,
+// #258 rbac-shift, #262 class-seed): the spec.apiRef of every harvested
+// widget as the live informer holds it NOW (#859), deduplicated by
+// (namespace, name), in no particular order.
+//
+// It replaces the harvester's add-only union as the seed's source. An apiRef an
+// edit moved stops being seeded as soon as no live widget names it (the union
+// kept the old address until the pod restarted), and a widget that is gone, or
+// whose GVR has no servable informer, contributes nothing (liveWidget).
+//
+// The harvester is not lost: its one producer is the walk, which harvests a
+// widget's apiRef and the widget itself from the same sighting (walk(),
+// harvestApiRef then harvestNavWidget), so every address it holds comes from
+// a coordinate the nav harvester also holds. The harvester still feeds the
+// one-shot boot content pass that drains it right after the boot walk, when
+// the union is that walk's own sighting.
+func liveRestActionRefs(ctx context.Context, navHarv *navWidgetHarvester) []templatesv1.ObjectReference {
+	return liveRestActionRefsWalk(navHarv, liveWidget, func() bool {
+		// One indexer read plus a copy per harvested widget (about 0.25 s per
+		// 1000): the same per-unit customer-yield checkpoint every seed loop
+		// takes, and a ctx cut returns the prefix reached.
+		if ctx.Err() != nil {
+			return false
+		}
+		engineYieldCheckpoint(ctx)
+		return true
+	})
+}
+
+// liveRestActionRefsWalk is liveRestActionRefs with the per-widget checkpoint
+// injected: step runs before each harvested widget and returns false to stop
+// with the prefix reached. A nil step never pauses. The walk coverage figure
+// (an observation, never a seed) counts through it with no checkpoint, so it
+// agrees with the seed on which apiRefs are live without parking.
+func liveRestActionRefsWalk(navHarv *navWidgetHarvester, read func(navWidgetEntry) (*unstructured.Unstructured, bool), step func() bool) []templatesv1.ObjectReference {
+	seen := map[string]struct{}{}
+	var out []templatesv1.ObjectReference
+	for _, e := range navHarv.snapshot() {
+		if step != nil && !step() {
+			return out
+		}
+		w, ok := read(e)
+		if !ok {
+			continue
+		}
+		ref, ok := apiRefObjectReference(w)
+		if !ok {
+			continue
+		}
+		k := ref.Namespace + "/" + ref.Name
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		out = append(out, ref)
 	}
-	h.mu.Lock()
-	h.refs[ns+"/"+name] = ref
-	h.mu.Unlock()
+	return out
 }
 
 // forgetCoordinate drops the harvested apiRef for (gvr, ns, name). 1.12.7 F6b
@@ -290,7 +361,7 @@ func runContentPrewarmPass(ctx context.Context, h *contentPrewarmHarvester,
 		log.WarnContext(ctx, "content.prewarm.skipped",
 			slog.String("subsystem", "cache"),
 			slog.String("reason", "the RBAC snapshot did not complete before the pass's deadline"),
-			slog.Any("err", err),
+			redact.UpstreamErr(err),
 		)
 		return
 	}
@@ -341,7 +412,7 @@ func runContentPrewarmPass(ctx context.Context, h *contentPrewarmHarvester,
 			log.WarnContext(ctx, "content.prewarm.resolve_failed",
 				slog.String("subsystem", "cache"),
 				slog.String("restaction", ref.Namespace+"/"+ref.Name),
-				slog.Any("err", err),
+				redact.UpstreamErr(err),
 				slog.String("effect", "content entry stays cold — lazy-warmed on first request"),
 			)
 			continue

@@ -60,7 +60,7 @@ func (r *resolveRun) refuseWriteFromStalePass(gctx context.Context, sc *stageCtx
 	if !call.ContinueOnError {
 		itemErr = fmt.Errorf("api %s item %d failed: %s", sc.id, i, msg)
 	}
-	r.recordItemError(sc.dictMu, sc.itemErrs, sc.id, i, call.ErrorKey, msg, msg, itemErr)
+	r.recordItemError(sc.dictMu, sc.itemErrs, sc.id, i, call.ErrorKey, msg, ownSample(msg), itemErr)
 	r.log.Debug("write stage held for the fresh re-run: this pass was served stale content",
 		slog.String("name", sc.id),
 		slog.String("verb", verb),

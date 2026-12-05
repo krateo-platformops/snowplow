@@ -116,6 +116,12 @@ func stagePlanElements(ctx context.Context, log *slog.Logger, in *templates.API,
 	// logged and the stage silently dispatched nothing.
 	elems, err := jqsupport.IterateValues(ctx, it, dict, nil)
 	if err != nil {
+		if ClientCanceled(ctx, err) {
+			// #1705 — the client left: not an iterator failure. One DEBUG line;
+			// the caller records no stage failure for it (planStage).
+			LogClientCanceled(ctx, log, "iterator")
+			return nil, err
+		}
 		if errors.Is(err, jqsupport.ErrIteratorNoValue) {
 			// The iterator read a null or no value: the upstream produced
 			// nothing. Same empty plan as pre-#638 (which logged it at ERROR
@@ -126,12 +132,12 @@ func stagePlanElements(ctx context.Context, log *slog.Logger, in *templates.API,
 			// options; the stage continues exactly as the empty-iterator case
 			// (C-3). Data-dependent and benign — DEBUG, not the ERROR that would
 			// flood the WARN-floor firehose on a healthy cluster.
-			log.Debug("iterator yielded no items (nil upstream)", slog.String("query", it), slog.Any("err", err))
+			log.Debug("iterator yielded no items (nil upstream)", slog.String("query", it), redact.UpstreamErr(err))
 		} else {
 			// err is query-derived (parse/compile) or a sanitized runtime
 			// error: no response bytes reach the log or the stage error.
 			log.Log(ctx, FailureLevelOf(ctx, slog.LevelError, stageIteratorTarget(in), err),
-				"unable to execute iterator", slog.String("query", it), slog.Any("err", err))
+				"unable to execute iterator", slog.String("query", it), redact.UpstreamErr(err))
 			iterErr = fmt.Errorf("iterator %q failed: %w", it, err)
 		}
 		return nil, iterErr
@@ -176,7 +182,7 @@ func recordMalformedDialSkip(log *slog.Logger, name, path string, sr skipReason)
 	// a spike alert needs — 3 fixed compile-time keys, no per-path cardinality); the
 	// finer sub-reason DETAIL rides the DEBUG line for coordinate-shape triage.
 	bumpMalformedDialSkipped(sr.class)
-	log.Debug("skipping api call: "+sr.detail+" — not dialing",
+	attrs := []slog.Attr{
 		slog.String("name", name),
 		// #1138 — the rendered path can hold caller input or an author-templated
 		// query value: logged as every logged URL is, its query values replaced.
@@ -184,8 +190,18 @@ func recordMalformedDialSkip(log *slog.Logger, name, path string, sr skipReason)
 		// the option carries the rule instead (createRequestOptionWith).
 		slog.String("path", redact.Path(path)),
 		slog.String("reason_class", sr.class),
-		slog.String("reason", sr.detail),
-	)
+		slog.String("reason", sr.logText()),
+	}
+	if sr.jq != (jqFault{}) {
+		// #1692 — a jq skip is logged by what is known of the failed filter, never
+		// by the error's text: a runtime error quotes the data it evaluated, which
+		// can hold an identity. The stage name and the path are above.
+		attrs = append(attrs,
+			slog.String("jq_phase", sr.jq.phase),
+			slog.String("jq_class", sr.jq.class),
+			slog.String("filter_sha256", sr.jq.filterDigest))
+	}
+	log.LogAttrs(context.Background(), slog.LevelDebug, "skipping api call: "+sr.logText()+" — not dialing", attrs...)
 }
 
 // createRequestOption renders one api-call RequestOptions from the stage `in`
@@ -226,6 +242,7 @@ func createRequestOptionWith(in *templates.API, pt *pathtemplate.Template, ds an
 	// out.Payload / out.Headers hold the evalJQE result ("" on error) — never the
 	// error text — and are not dialed at all on the skip path.
 	var payloadErr, headerErr error
+	var headerFilter string // the header whose error is headerErr
 	if in.Payload != nil {
 		var pv string
 		pv, payloadErr = evalJQE(*in.Payload, ds)
@@ -237,7 +254,7 @@ func createRequestOptionWith(in *templates.API, pt *pathtemplate.Template, ds an
 		for _, h := range in.Headers {
 			hv, herr := evalJQE(h, ds)
 			if herr != nil && headerErr == nil {
-				headerErr = herr // first erroring header wins the skip reason
+				headerErr, headerFilter = herr, h // first erroring header wins the skip reason
 			}
 			out.Headers = append(out.Headers, hv)
 		}
@@ -265,8 +282,8 @@ func createRequestOptionWith(in *templates.API, pt *pathtemplate.Template, ds an
 		// as a garbage apiserver path → 404). Mark invalid so the caller SKIPS the
 		// dial; the error text is surfaced in out.Path for the skip DEBUG only,
 		// never dialed.
-		out.Path = pathErr.Error()
-		return out, false, skipReason{class: reasonJQPathError, detail: "path jq expression errored: " + pathErr.Error()}
+		out.Path = ""
+		return out, false, jqSkip(reasonJQPathError, "path jq expression", in.Path, pathErr)
 	}
 	// #1123 — a template that rendered no path names nothing to call: it produced
 	// no output (`${ empty }`); an expression that rendered empty is refused above
@@ -283,10 +300,10 @@ func createRequestOptionWith(in *templates.API, pt *pathtemplate.Template, ds an
 	// wire. Precedence: path first (it decides dialability), then payload, then
 	// header.
 	if payloadErr != nil {
-		return out, false, skipReason{class: reasonJQPayloadError, detail: "payload jq expression errored: " + payloadErr.Error()}
+		return out, false, jqSkip(reasonJQPayloadError, "payload jq expression", *in.Payload, payloadErr)
 	}
 	if headerErr != nil {
-		return out, false, skipReason{class: reasonJQHeaderError, detail: "header jq expression errored: " + headerErr.Error()}
+		return out, false, jqSkip(reasonJQHeaderError, "header jq expression", headerFilter, headerErr)
 	}
 	if !apiserver {
 		// #1112 D2 — a named endpoint: the collapse refusal applies (a missing
@@ -560,8 +577,8 @@ func evalJQE(q string, ds any) (string, error) {
 
 	// Not cancellable, as on context.TODO() before; Background is the context
 	// the gojq fork does not poll per opcode (execute.go:24) — run 23.
-	out, err := jqutil.Eval(context.Background(),
-		jqutil.EvalOptions{
+	out, err := jqsupport.Eval(context.Background(),
+		jqsupport.EvalOptions{
 			Query:        q,
 			Unquote:      true,
 			Data:         ds,

@@ -47,6 +47,7 @@ import (
 	v1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/objects"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -143,6 +144,7 @@ func ResolveNestedCall(
 				slog.String("name", got.Unstructured.GetName()),
 				slog.String("namespace", got.Unstructured.GetNamespace()),
 				slog.String("gvr", got.GVR.String()),
+				redact.SnowplowForbiddenAttr(), // #1708
 			)
 			return nil, fmt.Errorf("forbidden: cannot get %s in namespace %q",
 				got.GVR.Resource, got.Unstructured.GetNamespace())

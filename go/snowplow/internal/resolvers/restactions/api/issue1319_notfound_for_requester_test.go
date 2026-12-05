@@ -31,15 +31,15 @@ func n1319Run(stages ...string) *resolveRun {
 
 // n1319Plain404 records a plain 404 the way an upstream answer is recorded:
 // the Status value under errorKey, its reason read from the code.
-func n1319Plain404(r *resolveRun, mu *sync.Mutex, errs []error, id string, i int) {
+func n1319Plain404(r *resolveRun, mu *sync.Mutex, errs *stageSlots, id string, i int) {
 	r.recordItemError(mu, errs, id, i, id+"Err",
-		map[string]any{"kind": "Status", "status": "Failure", "reason": "NotFound", "code": 404}, "not found", nil)
+		map[string]any{"kind": "Status", "status": "Failure", "reason": "NotFound", "code": 404}, ownSample("not found"), nil)
 }
 
 func TestIssue1319_N1_DefiniteNotFoundReadsItsOwnCode(t *testing.T) {
 	r := n1319Run("definite", "plain")
 	mu := &sync.Mutex{}
-	errs := make([]error, 2)
+	errs := newStageSlots(2)
 	call := httpcall.RequestOptions{ContinueOnError: true}
 	r.recordDefiniteNotFound(mu, errs, "definite", 0, call, "configmaps \"q\" not found")
 	n1319Plain404(r, mu, errs, "plain", 1)
@@ -52,6 +52,7 @@ func TestIssue1319_N1_DefiniteNotFoundReadsItsOwnCode(t *testing.T) {
 	if StageReasonGroup(StageReasonNotFoundForRequester) != StageGroupDenied || StageReasonGroup(StageReasonNotFound) != StageGroupCutFailed {
 		t.Fatal("N1 RED: NotFoundForRequester must be denied, NotFound cut / failed")
 	}
+	errs.merge(r.dict, "definite", false) // #1713: the slots reach the dict at the stage end
 	// The errorKey body is unchanged: the canonical 404 Status.
 	if b, ok := r.dict["definiteErr"].(map[string]any); ok && statusCodeOf(b["code"]) != 404 {
 		t.Fatalf("N1: the definite answer's errorKey body changed: %v", b)
@@ -62,7 +63,7 @@ func TestIssue1319_N2_APlain404OutranksTheDefiniteAnswerInOneStage(t *testing.T)
 	for _, order := range []string{"definite first", "plain first"} {
 		r := n1319Run("s")
 		mu := &sync.Mutex{}
-		errs := make([]error, 2)
+		errs := newStageSlots(2)
 		call := httpcall.RequestOptions{ContinueOnError: true}
 		if order == "definite first" {
 			r.recordDefiniteNotFound(mu, errs, "s", 0, call, "not found")

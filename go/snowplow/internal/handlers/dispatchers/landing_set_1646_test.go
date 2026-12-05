@@ -23,13 +23,13 @@ import (
 
 // ── fixtures ─────────────────────────────────────────────────────────────────
 
-func l1646Name(e navWidgetEntry) string { return e.W.GetName() }
+func l1646Name(e navWidgetEntry) string { return e.Name }
 
 // l1646Unit reads the harvest back by widget name.
 func l1646Unit(t *testing.T, h *navWidgetHarvester, name string) navWidgetEntry {
 	t.Helper()
 	for _, e := range h.snapshot() {
-		if e.W.GetName() == name {
+		if e.Name == name {
 			return e
 		}
 	}
@@ -87,7 +87,7 @@ func l1646DeclaredOpt(name func(string) string, o l1646Opt) *navWidgetHarvester 
 		if spec != nil {
 			w.Object["spec"] = spec
 		}
-		h.harvestNavWidget(w, h1WidgetGVR, unpaginatedPrewarm)
+		harvestLive(h, w, h1WidgetGVR, unpaginatedPrewarm)
 		if known {
 			h.noteNavDeclared(h1WidgetGVR, h1NS, name(n), map[string]any{}) // resolved: no nav items
 		}
@@ -339,7 +339,7 @@ func TestS1_1646_TheShellIsINITsDeclaredSubtree_HeaderContextIncluded_NavIsALeaf
 
 func TestS1_1646_NoRootsNoShell(t *testing.T) {
 	h := newNavWidgetHarvester()
-	h.harvestNavWidget(l1646Widget("x"), h1WidgetGVR, unpaginatedPrewarm)
+	harvestLive(h, l1646Widget("x"), h1WidgetGVR, unpaginatedPrewarm)
 	if shell, _, _, _ := shellOf(h.snapshot(), h.roots()); len(shell) != 0 {
 		t.Fatalf("a harvest with no entered root has no shell: %v", l1646Names(shell))
 	}
@@ -520,15 +520,15 @@ func TestU1_1646_AnUnknownNavBoundary_IsNotExpandedIntoTheWholeTree(t *testing.T
 func TestU1_1646_AWidgetThatWasResolvedIsKnown_EvenWithNoNavItems(t *testing.T) {
 	h := l1646Declared(l1646Id)
 	for _, e := range h.snapshot() {
-		if e.W.GetName() == "stray" || e.W.GetName() == "other-root" || e.W.GetName() == "sider" {
+		if e.Name == "stray" || e.Name == "other-root" || e.Name == "sider" {
 			if !e.NavKnown || e.DeclaresNav {
-				t.Fatalf("%s: resolved without nav items must be known=true declares=false, got known=%v declares=%v", e.W.GetName(), e.NavKnown, e.DeclaresNav)
+				t.Fatalf("%s: resolved without nav items must be known=true declares=false, got known=%v declares=%v", e.Name, e.NavKnown, e.DeclaresNav)
 			}
 		}
 	}
 	// never noted: unknown, not false
 	h2 := newNavWidgetHarvester()
-	h2.harvestNavWidget(l1646Widget("x"), h1WidgetGVR, unpaginatedPrewarm)
+	harvestLive(h2, l1646Widget("x"), h1WidgetGVR, unpaginatedPrewarm)
 	if e := l1646Unit(t, h2, "x"); e.NavKnown {
 		t.Fatal("a widget the walk never resolved is unknown, not known-false")
 	}

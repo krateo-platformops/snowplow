@@ -34,7 +34,7 @@ import (
 //   - a stage's name, and that stage's OUTPUT needs no uncarried extra
 //     (#1477 review B2): the stage's own dict reads — its endpointRef name,
 //     its iterator, its userAccessFilter resourcesFrom, and, for a stage
-//     without an iterator, its path, payload and headers (an iterator stage
+//     without an iterator, its path, payload, headers and access fields (an iterator stage
 //     renders those from its elements, which its iterator yields) — are
 //     satisfied by the same rule, transitively, and its filter reads no
 //     uncarried extra (its input holds the extras under `extras`, beside the
@@ -226,6 +226,14 @@ func (n *needsAnalysis) stageNeeds(name string) bool {
 		for _, h := range st.Headers {
 			if !needs && n.templateNeeds(h, true) {
 				needs = true
+			}
+		}
+		// #1730 — an access stage's five fields are jq templates over the dict.
+		if a := st.Access; !needs && a != nil {
+			for _, f := range []string{a.Verb, a.Group, a.Resource, a.Namespace, a.Name} {
+				if !needs && n.templateNeeds(f, true) {
+					needs = true
+				}
 			}
 		}
 	}

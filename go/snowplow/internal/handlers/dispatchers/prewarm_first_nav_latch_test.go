@@ -102,7 +102,7 @@ func harvestWidgetAtRoot(h *navWidgetHarvester, name string, gvr schema.GroupVer
 	w.SetNamespace("krateo-system")
 	w.SetName(name)
 	w.SetGroupVersionKind(schema.GroupVersionKind{Group: gvr.Group, Version: gvr.Version, Kind: "W"})
-	h.harvestNavWidget(w, gvr, unpaginatedPrewarm)
+	harvestLive(h, w, gvr, unpaginatedPrewarm)
 }
 
 func latchRA(name string) templatesv1.ObjectReference {
@@ -138,7 +138,7 @@ func installLatchSeams(t *testing.T, rec *latchRecorder,
 
 	prevW := seedOneWidgetFn
 	seedOneWidgetFn = func(ctx context.Context, e navWidgetEntry, _ string, _ seedScopeMode) error {
-		rec.rec(latchSeedEvent{class: "widget", label: e.W.GetName(), rootIdx: e.RootIndex, identity: eIdentityLabel(ctx)})
+		rec.rec(latchSeedEvent{class: "widget", label: e.Name, rootIdx: e.RootIndex, identity: eIdentityLabel(ctx)})
 		return nil
 	}
 	t.Cleanup(func() { seedOneWidgetFn = prevW })
@@ -239,7 +239,7 @@ func TestFirstNavLatch_AllNavWidgets_GreenAndEarlyFireRed(t *testing.T) {
 			prevW := seedOneWidgetFn
 			rootZeroSeeded := 0
 			seedOneWidgetFn = func(ctx context.Context, e navWidgetEntry, ns string, m seedScopeMode) error {
-				rec.rec(latchSeedEvent{class: "widget", label: e.W.GetName(), rootIdx: e.RootIndex, identity: eIdentityLabel(ctx)})
+				rec.rec(latchSeedEvent{class: "widget", label: e.Name, rootIdx: e.RootIndex, identity: eIdentityLabel(ctx)})
 				if e.RootIndex == 0 {
 					rootZeroSeeded++
 					if rootZeroSeeded == 2 { // both cohorts' dashboard-flex done

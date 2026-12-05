@@ -43,6 +43,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	"github.com/krateo-platformops/snowplow/internal/redact"
 )
 
 // lastAppliedAnnotation is the kubectl annotation that captures the
@@ -309,7 +311,7 @@ func StripBulkyFieldsForResourceType(resourceType string, gvr schema.GroupVersio
 					slog.String("resource_type", resourceType),
 					slog.String("name", uns.GetName()),
 					slog.String("namespace", uns.GetNamespace()),
-					slog.String("error", err.Error()),
+					redact.UpstreamErr(err),
 				)
 			}
 		}
@@ -340,7 +342,7 @@ func stripAndType(uns *unstructured.Unstructured, newTyped func() runtime.Object
 			slog.String("typed_kind", typedKind),
 			slog.String("name", uns.GetName()),
 			slog.String("namespace", uns.GetNamespace()),
-			slog.String("error", err.Error()),
+			redact.UpstreamErr(err),
 		)
 		return uns, pre, post, typedKind, conversionMs
 	}

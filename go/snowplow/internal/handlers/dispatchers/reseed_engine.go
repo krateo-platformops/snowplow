@@ -1,8 +1,10 @@
 // reseed_engine.go — #258 reseed engine: the composition over the seed
 // primitives (seedOneWidgetFn/seedOneRestactionFn) that re-resolves a target
 // under its CURRENT sub-generation key. reseedTargets takes units IN HAND from
-// the harvester — NEVER re-fetched (the #258 amplification bound depends on not
-// walking/fetching).
+// the harvester as COORDINATES (#859: no widget copy); the seed reads each widget
+// from the live informer when it resolves it, so a reseed resolves the spec the
+// informer holds now. It never walks and never reads the apiserver (the #258
+// amplification bound depends on that): the read is an informer indexer read.
 //
 // It funnels reseedUnderCurrentIdentity, which stamps the current sub-gen under
 // the subject/representative identity (NEVER the SA), customer-priority-yielded
@@ -23,6 +25,8 @@ import (
 
 	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	"github.com/krateo-platformops/snowplow/internal/redact"
+	"github.com/krateo-platformops/snowplow/internal/workorigin"
 )
 
 // reseedRequest is one reseed unit: a resident target (widget OR restaction)
@@ -91,6 +95,9 @@ func reseedTargets(ctx context.Context, deps rePrewarmDeps, reqs []reseedRequest
 	// #643 PR-A — the pass's unit plan and progress (nil-safe outside the
 	// engine). A target counts as done once it is attempted and not handed back
 	// for re-enqueue, whether it seeded or failed operationally.
+	// #1708 — every line on the reseed path names its driver: the pass ctx is
+	// the engine's and carries no origin of its own.
+	ctx = workorigin.Stamp(ctx, workorigin.PrewarmReseed)
 	passStats := prewarmPassStatsFromContext(ctx)
 	passStats.addPlanned(len(reqs))
 	for i := range reqs {
@@ -111,7 +118,7 @@ func reseedTargets(ctx context.Context, deps rePrewarmDeps, reqs []reseedRequest
 				slog.String("mode", seedModeRBACShift.String()),
 				slog.String("class", reseedClass(reqs[i])),
 				slog.String("target", reseedTargetLabel(reqs[i])),
-				slog.String("err", err.Error()),
+				redact.UpstreamErr(err),
 			)
 		}
 	}
@@ -127,10 +134,7 @@ func reseedClass(req reseedRequest) string {
 
 func reseedTargetLabel(req reseedRequest) string {
 	if req.isWidget {
-		if req.widget.W != nil {
-			return req.widget.W.GetNamespace() + "/" + req.widget.W.GetName()
-		}
-		return "<nil-widget>"
+		return req.widget.Namespace + "/" + req.widget.Name
 	}
 	return req.ra.Namespace + "/" + req.ra.Name
 }
@@ -159,8 +163,5 @@ func enumerateRotatedResidentTargets(ctx context.Context, deps rePrewarmDeps, ro
 }
 
 func reseedWidgetNSName(e navWidgetEntry) string {
-	if e.W == nil {
-		return ""
-	}
-	return e.W.GetNamespace() + "/" + e.W.GetName()
+	return e.Namespace + "/" + e.Name
 }

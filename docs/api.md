@@ -36,6 +36,7 @@ joins a shared context that later calls and JQ expressions can reference.
 | `exportJwt` | Export a JWT obtained by this stage for later stages. |
 | `resolve` | When `path` points at a `RESTAction`/`Widget` CR, resolve it in-process. Opt-in: omitted means `false`, and the raw stored CR is returned. |
 | `userAccessFilter` | Dispatch the read via snowplow's ServiceAccount, then RBAC-refilter the result per item against the requesting user. CEL rules on the CRD enforce read-verb-only, no `exportJwt`, and the `resource`/`resourcesFrom` XOR. |
+| `access` | A stage kind that asks "may the caller `verb` `group/resource` [in `namespace`] [named `name`]?" and dials nothing; output is a list of `{verb, group, resource, namespace, name, allowed}`. Mutually exclusive with `path`, `endpointRef`, `payload` and `userAccessFilter`. |
 
 A top-level `spec.filter` shapes the overall output.
 

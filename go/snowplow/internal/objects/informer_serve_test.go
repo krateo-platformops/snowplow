@@ -72,6 +72,7 @@ func serveTestRef(ns, name string) templatesv1.ObjectReference {
 func serveTestListKinds() map[schema.GroupVersionResource]string {
 	out := map[schema.GroupVersionResource]string{
 		serveTestGVR: "RestActionList",
+		{Group: "templates.krateo.io", Version: "v1", Resource: "notyetwatched"}: "NotYetWatchedList", // #1668: a registered kind no arm syncs first
 	}
 	out[schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles"}] = "RoleList"
 	out[schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "rolebindings"}] = "RoleBindingList"

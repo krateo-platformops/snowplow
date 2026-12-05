@@ -46,6 +46,7 @@ import (
 	"time"
 
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 )
 
 // keepwarmSweepStarted guards StartKeepwarmSweep against a double start
@@ -131,7 +132,7 @@ func runKeepwarmSweepLoop(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			slog.Default().Info("prewarm.keepwarm.sweep.stopped",
 				slog.String("subsystem", "cache"),
-				slog.Any("cause", ctx.Err()),
+				redact.UpstreamErr(ctx.Err()),
 			)
 			return
 		case <-ticker.C:

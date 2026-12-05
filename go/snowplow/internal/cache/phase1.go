@@ -78,6 +78,8 @@ import (
 	"github.com/krateo-platformops/plumbing/env"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	clientcache "k8s.io/client-go/tools/cache"
+
+	"github.com/krateo-platformops/snowplow/internal/redact"
 )
 
 // PrewarmEnabled reports whether the Tag B startup warmup runs. Folded
@@ -404,7 +406,7 @@ func (rw *ResourceWatcher) WaitAllInformersSynced(ctx context.Context) error {
 				slog.String("subsystem", "cache"),
 				slog.Int("pass", pass),
 				slog.Int64("waited_ms", time.Since(start).Milliseconds()),
-				slog.Any("err", ctx.Err()),
+				redact.UpstreamErr(ctx.Err()),
 			)
 			return ctx.Err()
 		}
@@ -449,7 +451,7 @@ func (rw *ResourceWatcher) WaitAllInformersSynced(ctx context.Context) error {
 				slog.Int("pass", pass),
 				slog.Int("informer_count", countBefore),
 				slog.Int64("waited_ms", time.Since(start).Milliseconds()),
-				slog.Any("err", ctx.Err()),
+				redact.UpstreamErr(ctx.Err()),
 			)
 			return ctx.Err()
 		}

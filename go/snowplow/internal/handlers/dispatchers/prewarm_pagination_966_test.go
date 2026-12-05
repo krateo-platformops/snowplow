@@ -388,7 +388,7 @@ func TestPrewarmPagination966_SeedCellsEqualTheLiveRequest(t *testing.T) {
 	cohort := h643CohortCtx(f.env)
 	entries := map[string]navWidgetEntry{}
 	for _, e := range f.env.deps.navHarv.snapshot() {
-		entries[e.W.GetName()] = e
+		entries[e.Name] = e
 	}
 	for _, tc := range []struct {
 		name, wantTitle string
@@ -406,7 +406,7 @@ func TestPrewarmPagination966_SeedCellsEqualTheLiveRequest(t *testing.T) {
 			}
 			pp, p := f.requestPagination(t, tc.name)
 			key, _, _ := dispatchCacheLookupKey(cohort, "widgets", h643WidgetGVR.Group, h643WidgetGVR.Version, h643WidgetGVR.Resource,
-				h643NS, tc.name, pp, p, effectiveKeyExtras(cohort, e.W.Object, nil))
+				h643NS, tc.name, pp, p, effectiveKeyExtras(cohort, liveObj(e).Object, nil))
 			got, ok := cache.ResolvedCache().GetNoTouch(key)
 			if !ok || got == nil {
 				t.Fatalf("#966 RED (PIP seed): no widgets cell for %s at the pagination its request carries (perPage=%d, page=%d; URL %s)",
@@ -522,10 +522,10 @@ func TestPrewarmPagination966_SiteCheck(t *testing.T) {
 					if !ok {
 						return true
 					}
-					if id.Name == "seedWidgetKey" && len(x.Args) == 3 {
+					if id.Name == "seedWidgetKey" && len(x.Args) == 4 {
 						// #1718 — the seed's one key derivation takes the pagination VALUE;
 						// its fields are the key's perPage and page.
-						keys = append(keys, [3]string{id.Name, expr(x.Args[2]) + ".PerPage", expr(x.Args[2]) + ".Page"})
+						keys = append(keys, [3]string{id.Name, expr(x.Args[3]) + ".PerPage", expr(x.Args[3]) + ".Page"})
 						return true
 					}
 					i, ok := s966KeyCalls[id.Name]

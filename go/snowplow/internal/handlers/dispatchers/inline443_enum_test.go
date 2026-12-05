@@ -75,7 +75,9 @@ var cacheAllow443 = map[string]cacheClass443{
 	"NarrowScopeFromContext":                       readOnly443,
 	"NarrowScope.Register":                         readOnly443, // per-resolve state; the edges are decided by the key's Put (cache.NarrowScope.Commit)
 	"NarrowScope.MarkUntracked":                    readOnly443,
-	"ResourceWatcher.IsRegistered":                 readOnly443, // #603: the commit asks whether a GVR has an informer
+	"NarrowScope.Widgets":                          readOnly443,     // #1687: a copy of the widgets recorded under the key
+	"RegisterNarrowWidget":                         gatedInCache443, // #1687: gated on Inert; adds the widget's templates to the key's scope
+	"ResourceWatcher.IsRegistered":                 readOnly443,     // #603: the commit asks whether a GVR has an informer
 	"CommitWhyOfAnalysis":                          readOnly443,
 	"DepTracker.ReplayEdgesWithStates":             gatedInCache443, // #765 B: ReplayEdges carrying the producer's interest states
 	"DepTracker.ReleaseUnstored":                   gatedInCache443, // #890/#893: strips a non-resident key's edges at a resolve's end; returns under Inert
@@ -162,6 +164,8 @@ var cacheAllow443 = map[string]cacheClass443{
 	// raFullList store Puts, so it is no longer reached from this path at all and
 	// a renamed entry would have been flagged stale — correctly.
 	"BumpUAFTouched": telemetry443, // request-scoped UAF-touched sink
+	// #1730 — the access observed-sink's bump: request-scoped, no store.
+	"BumpAccessTouched": telemetry443,
 	// #787: an OTLP-collection-time truncation count (a process counter only).
 	"NoteSeriesTruncated": telemetry443,
 	// #592 — the OBSERVED limb of the raFullList UAF stamp reads the sink that
@@ -340,7 +344,7 @@ var cacheAllow443 = map[string]cacheClass443{
 	// resident: an index lookup under c.mu, no LRU touch, no warmth stamp. An
 	// inert resolve never reaches it (expectedDenyLevel returns first).
 	"ResolvedCacheStore.Has":    readOnly443,
-	"ResourceWatcher.GetObject": readOnly443, "ResourceWatcher.IsMetadataOnly": readOnly443,
+	"ResourceWatcher.GetObject": readOnly443, "ResourceWatcher.LiveObject": readOnly443, "ResourceWatcher.IsMetadataOnly": readOnly443,
 	"ResourceWatcher.IsPassthrough": readOnly443, "ResourceWatcher.IsServable": readOnly443,
 	"ResourceWatcher.IsSynced": readOnly443, "ResourceWatcher.ListObjectsServable": readOnly443,
 	// #578 — the zero-decode twin of ListObjectsServable: the SAME four-conjunct
@@ -361,7 +365,7 @@ var cacheAllow443 = map[string]cacheClass443{
 	"SeedResolveMemo.Key": readOnly443, "SeedResolveMemo.LoadLayeredWithStates": readOnly443, "DepTracker.EdgeNarrowStates": readOnly443, "DepTracker.EdgeNarrowStatesCtx": readOnly443,
 	"SeedResolveMemoFromContext": readOnly443, "ServeWatcherFromContext": readOnly443,
 	"ServiceAccountDialFromContext": readOnly443, "SliceShapeHash": readOnly443,
-	"SliceabilityShapeKnownNegative": readOnly443, "StageErrorSink.Bump": readOnly443,
+	"SliceabilityShapeKnownNegative": readOnly443, "StageErrorSink.Bump": readOnly443, "StageErrorSink.BumpErr": readOnly443, "StageErrorSink.BumpDegraded": readOnly443, "StageErrorSink.BumpStatus": readOnly443,
 	"StageErrorSinkFromContext": readOnly443, "WithApistageContentResolve": readOnly443,
 	// #681: the per-identity forbidden sibling of StageErrorSink — per-resolve
 	// counters on a ctx-carried sink (nil, a no-op, where none is installed).

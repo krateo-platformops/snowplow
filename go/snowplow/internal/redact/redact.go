@@ -90,6 +90,76 @@ func Digest(s string) string {
 	return hex.EncodeToString(m.Sum(nil))[:labelHexLen]
 }
 
+// digestOf is the one way an upstream's free text (an apiserver
+// Status.message, a webhook or admission reason, a raw upstream body) may appear
+// on a log line or a span (#1682): as a fixed-length digest, never as text.
+// Admission messages name the requesting user in shapes no pattern can list
+// (`user alice@corp.com`, `requested by alice`, `username=alice`), so the text
+// is not scrubbed, it is not logged. The attribute is the first 12 hex of the
+// message's plain SHA-256: an operator hashes the message the caller received
+// and finds the line. Log the HTTP status and the Status reason beside it.
+func digestOf(msg string) string {
+	sum := sha256.Sum256([]byte(msg))
+	return hex.EncodeToString(sum[:])[:labelHexLen]
+}
+
+// TextDigest is digestOf for a text snowplow's own author wrote and an operator
+// can hash again to find it (a jq filter, #1692): the first 12 hex of its plain
+// SHA-256, never the text. Not for a value read from data or from a caller.
+func TextDigest(text string) string { return digestOf(text) }
+
+// digestAttr is the message digest attribute: the one place the key msg_sha256 is written.
+func digestAttr(digest string) slog.Attr { return slog.String("msg_sha256", digest) }
+
+// maxServiceAccountsIn caps how many service accounts one message may log.
+const maxServiceAccountsIn = 8
+
+// saDelims split a message into candidate tokens: whitespace, quotes (and the
+// backslash of an escaped quote), and the punctuation a message puts around a name.
+func saDelim(r rune) bool {
+	switch r {
+	case ' ', '\t', '\n', '\r', '"', '\'', '`', '\\', ',', ';', '(', ')', '[', ']', '{', '}', '<', '>', '=':
+		return true
+	}
+	return false
+}
+
+// ServiceAccountsIn extracts, by POSITIVE match, the service accounts an
+// upstream message names (#1682, Diego's #1199 ruling: service-account names
+// stay on the line). A token counts only when the whole token is exactly
+// system:serviceaccount:<namespace>:<name> (isServiceAccount: DNS-1123 label
+// and subdomain, length-limited). Anything else, an email-shaped or over-long
+// name, `serviceaccount:` without `system:`, a username, is not extracted and
+// not logged. Deduplicated, in order of first appearance, at most
+// maxServiceAccountsIn. Nothing else of the message is returned.
+func ServiceAccountsIn(msg string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, tok := range strings.FieldsFunc(msg, saDelim) {
+		tok = strings.TrimRight(tok, ".:")
+		if !strings.HasPrefix(tok, "system:serviceaccount:") || seen[tok] || !isServiceAccount(tok) {
+			continue
+		}
+		seen[tok] = true
+		if out = append(out, tok); len(out) == maxServiceAccountsIn {
+			break
+		}
+	}
+	return out
+}
+
+// serviceAccountsOf is ServiceAccountsIn as the comma-separated list a log line carries.
+func serviceAccountsOf(msg string) string { return strings.Join(ServiceAccountsIn(msg), ",") }
+
+// serviceAccountsAttr is the service_accounts attribute (the zero Attr, which a
+// handler drops, when the list is empty): the one place the key is written.
+func serviceAccountsAttr(accounts string) slog.Attr {
+	if accounts == "" {
+		return slog.Attr{}
+	}
+	return slog.String("service_accounts", accounts)
+}
+
 // User labels a username (a JWT subject, a cert CN, a binding subject name).
 func User(username string) string {
 	if username == "" {

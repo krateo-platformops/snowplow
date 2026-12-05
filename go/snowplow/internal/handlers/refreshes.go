@@ -51,6 +51,7 @@ import (
 	"github.com/krateo-platformops/plumbing/http/response"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/handlers/dispatchers"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 )
 
 const (
@@ -218,7 +219,7 @@ func Refreshes() http.HandlerFunc {
 			// stall rule still releases a wedged subscriber's backlog.
 			deadlineOK = false
 			log.Debug("refreshes: SetWriteDeadline unsupported; continuing",
-				slog.String("subsystem", "cache"), slog.Any("err", err))
+				slog.String("subsystem", "cache"), redact.UpstreamErr(err))
 		}
 		// writeFrame writes one SSE frame under a fresh write deadline and
 		// flushes it; false means the client is gone (or wedged past the

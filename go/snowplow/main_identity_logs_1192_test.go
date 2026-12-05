@@ -213,6 +213,22 @@ func (r record1192) addKey(key string) {
 	}
 }
 
+// flatten stores each string leaf under its dotted path (err.reason).
+func (r record1192) flatten(prefix string, v any) {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, sub := range x {
+			p := k
+			if prefix != "" {
+				p = prefix + "." + k
+			}
+			r.flatten(p, sub)
+		}
+	case string:
+		r.values[prefix] = x
+	}
+}
+
 // collectKeys adds every key of a decoded JSON value, nested ones included.
 func (r record1192) collectKeys(v any) {
 	switch x := v.(type) {
@@ -237,11 +253,7 @@ func decodeLine1192(t *testing.T, pretty bool, line string) record1192 {
 			t.Fatalf("a line is not one JSON object (%v): %s", err, line)
 		}
 		rec.collectKeys(obj)
-		for k, v := range obj {
-			if text, ok := v.(string); ok {
-				rec.values[k] = text
-			}
-		}
+		rec.flatten("", obj) // a group is read as dotted keys, like the text handler's
 		return rec
 	}
 	for rest := line; rest != ""; rest = strings.TrimPrefix(rest, " ") {
@@ -281,15 +293,22 @@ func TestS1192_RequestPath_NoIdentityOnAnyLine(t *testing.T) {
 
 			levels := map[string]bool{}
 			messages := map[string]bool{}
-			apiserverTextSeen, serviceAccountSeen := false, false
+			apiserverTextSeen, serviceAccountSeen := false, false // the failure line carries the digest, the reason and the service accounts (#1682)
 			for _, line := range lines {
 				for _, tok := range []string{sentinelUser1192, sentinelGroup1192, sentinelShaped1192} {
 					if strings.Contains(line, tok) {
 						t.Errorf("#1192: identity on a log line: %s", line)
 					}
 				}
-				serviceAccountSeen = serviceAccountSeen || strings.Contains(line, serviceAccount1192)
 				rec := decodeLine1192(t, h.pretty, line)
+				// the service account (#1199) is the decoded err.service_accounts, and no
+				// line carries service_accounts anywhere else (#1688: one shape)
+				if strings.Contains(rec.values["err.service_accounts"], serviceAccount1192) {
+					serviceAccountSeen = true
+				}
+				if rec.keys["service_accounts"] && rec.values["err.service_accounts"] == "" {
+					t.Errorf("#1688: service_accounts outside the err group: %s", line)
+				}
 				for _, k := range []string{"user", "username", "groups", "identity"} {
 					if rec.keys[k] {
 						t.Errorf("#1192: identity attribute %q on a log line: %s", k, line)
@@ -306,6 +325,9 @@ func TestS1192_RequestPath_NoIdentityOnAnyLine(t *testing.T) {
 					}
 				}
 				if strings.Contains(line, "cannot list resource") {
+					t.Errorf("#1682: the apiserver's text reached a line: %s", line)
+				}
+				if msg == "api call response failure" && rec.keys["msg_sha256"] && rec.values["err.reason"] == "Forbidden" && rec.values["reason"] == "" {
 					apiserverTextSeen = true
 				}
 			}
@@ -323,10 +345,10 @@ func TestS1192_RequestPath_NoIdentityOnAnyLine(t *testing.T) {
 				}
 			}
 			if !apiserverTextSeen {
-				t.Errorf("CONTROL: the apiserver's refusal never reached a line, so its text was not scrubbed but absent; lines=%v", lines)
+				t.Errorf("CONTROL: the failure line carries no msg_sha256 and reason (#1682); lines=%v", lines)
 			}
 			if !serviceAccountSeen {
-				t.Errorf("a service account's name must stay on the line (Diego's ruling on #1199); lines=%v", lines)
+				t.Errorf("a service account's name must stay on the failure line, as err.service_accounts (Diego's ruling on #1199); lines=%v", lines)
 			}
 			if calls() == 0 {
 				t.Error("CONTROL: the denied stage never dialled the apiserver")

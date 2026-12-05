@@ -177,7 +177,7 @@ func TestL1728_F2_AWidgetUnitParkedOnTheGate_SkipsWhenAnotherPathStoredItsCell(t
 	nav := l1718Unit(t, env, "nav")
 	ctx := l1718Ctx()
 	key, handle, in := dispatchCacheLookupKey(ctx, "widgets", nav.GVR.Group, nav.GVR.Version, nav.GVR.Resource,
-		nav.W.GetNamespace(), nav.W.GetName(), -1, -1, effectiveKeyExtras(ctx, nav.W.Object, nil))
+		nav.Namespace, nav.Name, -1, -1, effectiveKeyExtras(ctx, liveObj(nav).Object, nil))
 	if handle == nil || key == "" || in == nil {
 		t.Fatal("PRECONDITION: a live widgets key")
 	}
@@ -354,7 +354,7 @@ func TestL1728_F4_TheLaneJoin_NeverTakesOverAForeignUnstartedClaim(t *testing.T)
 	}
 	req := reseedRequest{identity: tgt, isWidget: true, widget: nav}
 	cctx, cancel := reseedCohortCtx(context.Background(), env.deps, tgt)
-	key, _, _, _ := seedWidgetKey(cctx, nav, nav.Pagination)
+	key, _, _, _ := seedWidgetKey(cctx, nav, liveObj(nav), nav.Pagination)
 	cancel()
 	if key == "" {
 		t.Fatal("PRECONDITION: a servable Nav key")

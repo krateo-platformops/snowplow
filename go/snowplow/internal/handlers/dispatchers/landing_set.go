@@ -235,23 +235,19 @@ type landingTree struct {
 }
 
 func coordOf(e navWidgetEntry) string {
-	return navWidgetCoordKey(e.GVR, e.W.GetNamespace(), e.W.GetName())
+	return navWidgetCoordKey(e.GVR, e.Namespace, e.Name)
 }
 
 func newLandingTree(snap []navWidgetEntry) *landingTree {
 	t := &landingTree{byCoord: map[string][]navWidgetEntry{}, children: map[string][]string{}}
 	es := make([]navWidgetEntry, 0, len(snap))
-	for _, e := range snap {
-		if e.W != nil {
-			es = append(es, e)
-		}
-	}
+	es = append(es, snap...) // #859: an entry is a coordinate, never a held copy
 	sortNavOrder(es)
 	byRef := map[navChildKey][]string{} // a declared child, by what its /call path names
 	for _, e := range es {
 		c := coordOf(e)
 		if len(t.byCoord[c]) == 0 {
-			k := navChildKey{Resource: e.GVR.Resource, Namespace: e.W.GetNamespace(), Name: e.W.GetName()}
+			k := navChildKey{Resource: e.GVR.Resource, Namespace: e.Namespace, Name: e.Name}
 			byRef[k] = append(byRef[k], c)
 		}
 		t.byCoord[c] = append(t.byCoord[c], e)
@@ -351,7 +347,7 @@ func (t *landingTree) pageRoot(path string) (string, bool) {
 	}
 	for c, es := range t.byCoord {
 		e := es[0]
-		if e.GVR.Resource == ref.Resource && e.W.GetNamespace() == ref.Namespace && e.W.GetName() == ref.Name {
+		if e.GVR.Resource == ref.Resource && e.Namespace == ref.Namespace && e.Name == ref.Name {
 			return c, true
 		}
 	}
@@ -395,8 +391,14 @@ var laneResolveMenuFn = func(ctx context.Context, deps rePrewarmDeps, id cache.L
 	}
 	cctx, cancel := reseedCohortCtx(ctx, deps, t)
 	defer cancel()
+	// #859 — the Menu is read from the live informer now, as seedOneWidget
+	// reads it: a private copy, never a copy held since the walk.
+	live, ok := liveWidget(u)
+	if !ok {
+		return nil, fmt.Errorf("nav widget is not in the live informer")
+	}
 	res, err := widgetsResolveFn(cctx, widgets.ResolveOptions{
-		In:      u.W.DeepCopy(),
+		In:      live,
 		RC:      rcFromCtx(cctx),
 		AuthnNS: deps.authnNS,
 		PerPage: u.Pagination.PerPage,
@@ -472,7 +474,7 @@ func dedupeUnits(es []navWidgetEntry) []navWidgetEntry {
 	seen := map[string]struct{}{}
 	var out []navWidgetEntry
 	for _, e := range es {
-		k := navWidgetHarvestKey(e.GVR, e.W.GetNamespace(), e.W.GetName(), e.Pagination.PerPage, e.Pagination.Page)
+		k := navWidgetHarvestKey(e.GVR, e.Namespace, e.Name, e.Pagination.PerPage, e.Pagination.Page)
 		if _, dup := seen[k]; dup {
 			continue
 		}

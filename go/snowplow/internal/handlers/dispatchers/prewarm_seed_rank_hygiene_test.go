@@ -87,7 +87,7 @@ func installRankObsSeams(t *testing.T, ev *[]rankObsEvent,
 
 	prevW := seedOneWidgetFn
 	seedOneWidgetFn = func(ctx context.Context, e navWidgetEntry, _ string, _ seedScopeMode) error {
-		*ev = append(*ev, rankObsEvent{class: "widget", unit: e.W.GetNamespace() + "/" + e.W.GetName(), identity: eIdentityLabel(ctx)})
+		*ev = append(*ev, rankObsEvent{class: "widget", unit: e.Namespace + "/" + e.Name, identity: eIdentityLabel(ctx)})
 		return nil
 	}
 	t.Cleanup(func() { seedOneWidgetFn = prevW })

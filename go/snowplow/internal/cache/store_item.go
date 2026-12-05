@@ -70,6 +70,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	kscheme "k8s.io/client-go/kubernetes/scheme"
+
+	"github.com/krateo-platformops/snowplow/internal/redact"
 )
 
 // storeItemToUnstructured renders one informer store slot as a FRESH
@@ -190,7 +192,7 @@ func recordUnrenderableStoreItem(ctx context.Context, site string, gvr schema.Gr
 		slog.String("subsystem", "cache"),
 		slog.String("site", site),
 		slog.String("gvr", gvr.String()),
-		slog.String("error", err.Error()),
+		redact.UpstreamErr(err),
 		slog.String("action", "fallthrough_to_apiserver"),
 	)
 }

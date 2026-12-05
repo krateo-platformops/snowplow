@@ -71,7 +71,7 @@ func TestE1646_TheDeepPageDrainRecordsItsDeclaredEdges_AndSkipsAnUnresolvedToken
 	gvr := drainPageCellGVR()
 	h := newNavWidgetHarvester()
 	in := newUnstructuredWidget(ns, name)
-	h.harvestNavWidget(in.DeepCopy(), gvr, unpaginatedPrewarm)
+	harvestLive(h, in.DeepCopy(), gvr, unpaginatedPrewarm)
 	w := newPhase1Walker(nil, ns, withNavWidgetHarvester(h))
 	// row-1 was walked on page 1: the drain still records its declared edge.
 	seen, _ := objects.ParseCallPathToObjectRef(e1646Path("row-1"))
@@ -93,7 +93,7 @@ func TestE1646_DescendChildrenSkipsAnUnresolvedToken_NoEdge(t *testing.T) {
 	h := newNavWidgetHarvester()
 	w := newPhase1Walker(nil, h1NS, withNavWidgetHarvester(h))
 	root := l1646Widget("the-root")
-	h.harvestNavWidget(root.DeepCopy(), h1WidgetGVR, unpaginatedPrewarm)
+	harvestLive(h, root.DeepCopy(), h1WidgetGVR, unpaginatedPrewarm)
 	_ = w.descendChildren(context.Background(), h1WidgetGVR, root, 0, []navChildRef{
 		{ID: "a", Path: e1646Path("fine"), Verb: "GET"},
 		{ID: "b", Path: e1646Path("{name}-composition-tablist"), Verb: "GET"},
@@ -108,7 +108,7 @@ func TestE1646_DeclareChildIsTheOneHelper(t *testing.T) {
 	h := newNavWidgetHarvester()
 	w := newPhase1Walker(nil, h1NS, withNavWidgetHarvester(h))
 	parent := l1646Widget("p")
-	h.harvestNavWidget(parent.DeepCopy(), h1WidgetGVR, unpaginatedPrewarm)
+	harvestLive(h, parent.DeepCopy(), h1WidgetGVR, unpaginatedPrewarm)
 	ok, _ := objects.ParseCallPathToObjectRef(e1646Path("kid"))
 	bad, _ := objects.ParseCallPathToObjectRef(e1646Path("{x}"))
 	if !w.declareChild(h1WidgetGVR, parent, ok) || w.declareChild(h1WidgetGVR, parent, bad) {
@@ -124,7 +124,7 @@ func TestE1646_DeclareChildIsTheOneHelper(t *testing.T) {
 func TestC1646_ACycleInTheDeclaredGraph_Terminates_EachUnitOnce(t *testing.T) {
 	h := newNavWidgetHarvester()
 	for _, n := range []string{"a", "b", "c"} {
-		h.harvestNavWidget(l1646Widget(n), h1WidgetGVR, unpaginatedPrewarm)
+		harvestLive(h, l1646Widget(n), h1WidgetGVR, unpaginatedPrewarm)
 		h.noteNavDeclared(h1WidgetGVR, h1NS, n, map[string]any{}) // resolved, no nav
 	}
 	edge := func(p, c string) {
@@ -167,7 +167,7 @@ func TestC1646_ACycleBackToTheRootStillTerminates_InTheShell(t *testing.T) {
 func TestF1646_AForgottenWidgetsEdgesAndNavFactGoWithIt(t *testing.T) {
 	h := newNavWidgetHarvester()
 	w := l1646Widget("gone")
-	h.harvestNavWidget(w.DeepCopy(), h1WidgetGVR, unpaginatedPrewarm)
+	harvestLive(h, w.DeepCopy(), h1WidgetGVR, unpaginatedPrewarm)
 	h.noteEdge(h1WidgetGVR, h1NS, "gone", navChildKey{Resource: h1WidgetGVR.Resource, Namespace: h1NS, Name: "kid"})
 	h.noteNavDeclared(h1WidgetGVR, h1NS, "gone", l1646ResolvedMenu([]any{l1646Item("/a", "ra", nil, nil)}, nil))
 	if e := l1646Unit(t, h, "gone"); !e.NavKnown || !e.DeclaresNav || len(e.Children) != 1 {
@@ -177,7 +177,7 @@ func TestF1646_AForgottenWidgetsEdgesAndNavFactGoWithIt(t *testing.T) {
 		t.Fatal("PRECONDITION: the forget dropped the entry")
 	}
 	// Re-harvested after the forget: it must not inherit what the gone one declared.
-	h.harvestNavWidget(w.DeepCopy(), h1WidgetGVR, unpaginatedPrewarm)
+	harvestLive(h, w.DeepCopy(), h1WidgetGVR, unpaginatedPrewarm)
 	e := l1646Unit(t, h, "gone")
 	if e.NavKnown || e.DeclaresNav || len(e.Children) != 0 {
 		t.Fatalf("F RED: a re-harvested widget kept stale values: known=%v declares=%v children=%v", e.NavKnown, e.DeclaresNav, e.Children)

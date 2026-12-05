@@ -45,7 +45,9 @@ package objects
 
 import (
 	"context"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"log/slog"
+	"net/http"
 	"os"
 	"strconv"
 	"sync"
@@ -53,8 +55,9 @@ import (
 	"time"
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
+	"github.com/krateo-platformops/plumbing/http/response"
+	"github.com/krateo-platformops/snowplow/internal/absence"
 	"github.com/krateo-platformops/snowplow/internal/cache"
-	"github.com/krateo-platformops/snowplow/internal/rbac"
 	resolveapi "github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	"github.com/krateo-platformops/snowplow/internal/workclass"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -314,10 +317,21 @@ func filterGetByRBAC(ctx context.Context, gvr schema.GroupVersionResource, obj *
 // same call decides an object already in hand (filterGetByRBAC) and one not yet
 // fetched (getFromAPIServer's authorize-before-dial step, #1483).
 func authorizeGetOf(ctx context.Context, gvr schema.GroupVersionResource, namespace, name string) bool {
-	log := xcontext.Logger(ctx)
+	allowed, decided := evaluateGetOf(ctx, gvr, namespace, name)
+	return allowed && decided
+}
 
-	user, err := xcontext.UserInfo(ctx)
-	if err != nil {
+// evaluateGetOf is authorizeGetOf's evaluation with its two outcomes kept
+// apart: decided is false when no verdict was reached (no identity on ctx, or
+// an evaluator error), true when the evaluator answered, allowed or not. A
+// caller that falls through on "not allowed" reads only the conjunction
+// (authorizeGetOf); a caller that must tell a deny from "not decided" (the
+// absence answer, #1668) reads both.
+func evaluateGetOf(ctx context.Context, gvr schema.GroupVersionResource, namespace, name string) (allowed, decided bool) {
+	log := xcontext.Logger(ctx)
+	allowed, decided, noIdentity, err := absence.EvaluateGet(ctx, gvr, namespace, name)
+	switch {
+	case noIdentity:
 		// FAIL-CLOSED: no identity → cannot vouch for the object. Fall
 		// through to the apiserver, whose per-user-token gate is the
 		// authoritative answer.
@@ -327,25 +341,10 @@ func authorizeGetOf(ctx context.Context, gvr schema.GroupVersionResource, namesp
 			slog.String("gvr", gvr.String()),
 			slog.String("namespace", namespace),
 			slog.String("name", name),
-			slog.Any("err", err),
+			redact.UpstreamErr(err),
 			slog.String("action", "fallthrough_to_apiserver"),
 		)
-		return false
-	}
-
-	// #1046 — the check is about obj itself: rbac.ObjectCheck over the
-	// object's own namespace AND name, so a resourceNames-scoped `get` grant
-	// is served from the informer instead of falling through to the
-	// apiserver (and, on the SA re-gate in getFromAPIServer, instead of
-	// failing closed).
-	// Ship 0.30.242 H.c-layered Phase 2 step 2a — per-item caller ignores
-	// matchedBindingUID.
-	opts := rbac.ObjectCheck(user.Username, user.Groups, "get", rbac.TargetOf(gvr, namespace, name))
-	// Ship L1 (0.30.252): per-item caller discards matchedBindingUID — skip
-	// the CRB/RB stable-sort.
-	opts.SkipBindingUID = true
-	allowed, _, err := rbac.EvaluateRBAC(ctx, opts)
-	if err != nil {
+	case err != nil:
 		// FAIL-CLOSED: an evaluator hiccup never permits a serve.
 		log.Log(ctx, resolveapi.FailureLevelOf(ctx, slog.LevelWarn, "objects.rbac.evaluate\x00"+gvr.String()+"\x00"+namespace+"/"+name, err),
 			"objects.Get.rbac_get_filter.evaluate_error",
@@ -353,18 +352,68 @@ func authorizeGetOf(ctx context.Context, gvr schema.GroupVersionResource, namesp
 			slog.String("gvr", gvr.String()),
 			slog.String("namespace", namespace),
 			slog.String("name", name),
-			slog.Any("err", err),
+			redact.UpstreamErr(err),
 			slog.String("action", "fallthrough_to_apiserver"),
 		)
-		return false
+	default:
+		log.Debug("objects.Get.rbac_get_filter",
+			slog.String("subsystem", "cache"),
+			slog.String("gvr", gvr.String()),
+			slog.String("namespace", namespace),
+			slog.String("name", name),
+			slog.Bool("allowed", allowed),
+		)
 	}
+	return allowed, decided
+}
 
-	log.Debug("objects.Get.rbac_get_filter",
-		slog.String("subsystem", "cache"),
-		slog.String("gvr", gvr.String()),
-		slog.String("namespace", namespace),
-		slog.String("name", name),
-		slog.Bool("allowed", allowed),
-	)
-	return allowed
+// InformerAbsenceOutcomes is the closed outcome set of
+// snowplow_objects_informer_absence_total.
+var InformerAbsenceOutcomes = absence.Outcomes
+
+// InformerAbsenceSnapshot returns the count of GETs answered from a synced
+// informer's absence, by outcome (both read sites: this one and the RESTAction
+// stage resolver count through the same decision).
+func InformerAbsenceSnapshot() map[string]uint64 { return absence.Snapshot() }
+
+// RecordInformerAbsenceForTest moves the counter the way an answered absence
+// does, for the OTLP wiring test in internal/metrics. TEST-ONLY.
+func RecordInformerAbsenceForTest(outcome string) { absence.RecordForTest(outcome) }
+
+// answerAbsence adapts the shared absence decision (internal/absence, #1668) to
+// objects.Get's output: the apiserver's 404 as a response status, for a caller
+// the in-process evaluator allows. Every other case, a deny included, is not
+// answered here and goes to the apiserver. All of the rules are Decide's.
+func answerAbsence(ctx context.Context, gvr schema.GroupVersionResource, namespace, name string) (res Result, ok bool) {
+	d := absence.Decide(ctx, gvr, namespace, name)
+	if d.Verdict != absence.NotFound {
+		return Result{}, false
+	}
+	res.GVR = gvr
+	res.Err = response.New(http.StatusNotFound, d.NotFoundError())
+	return res, true
+}
+
+// GetFromInformer is the background paths' read of one object (the prewarm
+// seeds, which resolve a widget at the moment they run): the SAME informer
+// indexer read objects.Get serves a customer from, with the same serve strips,
+// and NEVER an apiserver call. It is identity-free: it does no RBAC narrowing,
+// because it is not a serve; the caller resolves under its own identity.
+//
+// The presence verdict is the cache's: ObjectAbsent only from a servable
+// informer whose indexer lacks the object (the fact the GONE verdict is
+// derived from); ObjectUnknown when the GVR is not servable, which a caller
+// must treat as "no answer", never as absent. On ObjectPresent the object is a
+// private copy.
+func GetFromInformer(gvr schema.GroupVersionResource, namespace, name string) (*unstructured.Unstructured, cache.ObjectPresence) {
+	if cache.Disabled() {
+		return nil, cache.ObjectUnknown
+	}
+	obj, st := cache.Global().LiveObject(gvr, namespace, name)
+	if st != cache.ObjectPresent {
+		return nil, st
+	}
+	out := obj.DeepCopy()
+	stripForServe(out)
+	return out, cache.ObjectPresent
 }
