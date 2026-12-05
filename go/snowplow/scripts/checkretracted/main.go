@@ -14,6 +14,8 @@
 //   - every chart is one this repo publishes: a `name:` in helm/*/Chart.yaml, read
 //     from the tree, not a list kept here. A component name (snowplow-crd), or
 //     another repo's chart, would match nothing in installer;
+//   - a `use` is not itself retracted for any chart the entry names: following the
+//     pointer must not land on a forbidden version;
 //   - (online, the default) the retracted version and `use` are both PUBLISHED for
 //     every chart named, read anonymously from the chart registry. Retracting a
 //     version nobody can pin is noise, and a `use` that does not exist sends the
@@ -139,6 +141,23 @@ func check(doc any, known map[string]bool) ([]string, []entry) {
 		}
 		entries = append(entries, entry{Version: version, Charts: names, Use: use})
 	}
+	// A `use` must not itself be retracted for a chart the entry names.
+	retracted := map[string]map[string]bool{}
+	for _, e := range entries {
+		if retracted[e.Version] == nil {
+			retracted[e.Version] = map[string]bool{}
+		}
+		for _, c := range e.Charts {
+			retracted[e.Version][c] = true
+		}
+	}
+	for _, e := range entries {
+		for _, c := range e.Charts {
+			if retracted[e.Use][c] {
+				out = append(out, fmt.Sprintf("%s: use %s is itself a retracted version of %s; point at a version that is not retracted", e.Version, e.Use, c))
+			}
+		}
+	}
 	return out, entries
 }
 
@@ -222,6 +241,15 @@ func controls(known map[string]bool, online bool) []string {
 	if f, _ := check(map[string]any{"other": 1}, known); len(f) == 0 {
 		problems = append(problems, "control: a file without `retracted` was accepted")
 	}
+	// A use that is itself retracted needs two entries: A's use is B, and B is
+	// retracted.
+	chain := map[string]any{"retracted": []any{
+		with("use", "1.12.72"),
+		map[string]any{"version": "1.12.72", "charts": []any{"snowplow"}, "use": "1.12.70", "reason": "x"},
+	}}
+	if f, _ := check(chain, known); len(f) == 0 {
+		problems = append(problems, "control: a use that is itself a retracted version was NOT refused")
+	}
 	names := make([]string, 0, len(cases))
 	for n := range cases {
 		names = append(names, n)
@@ -271,7 +299,13 @@ func main() {
 		}
 		os.Exit(1)
 	}
-	fmt.Println("[PASS] controls: an unknown chart, a component name, a bad semver, use == version, a missing or empty reason, an extra key, a non-string use, an empty list and a file without `retracted` are refused" +
+	// The wrapper script runs this twice, --self-test first and then the file's
+	// run, which proves the controls again; the labels say which pass this is.
+	label := "controls (re-proved before reading the file)"
+	if selfTest {
+		label = "self-test controls"
+	}
+	fmt.Println("[PASS] " + label + ": an unknown chart, a component name, a bad semver, use == version, a use that is itself retracted, a missing or empty reason, an extra key, a non-string use, an empty list and a file without `retracted` are refused" +
 		map[bool]string{true: "", false: "; an unpublished version reads as unpublished"}[offline])
 	if selfTest {
 		return

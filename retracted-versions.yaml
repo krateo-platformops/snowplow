@@ -43,12 +43,13 @@ retracted:
       entry is permanent.
   - version: 1.12.91
     charts: [snowplow, snowplow-crds]
-    use: 1.12.92
+    use: 1.12.93
     reason: >-
       Released from main on 2026-12-02 but never pinned and never measured against the current
       release. Not known to be defective. Superseded by 1.12.92 (the owner's ruling of 2026-12-02:
       1.12.92 replaces 1.12.91), which contains all of its changes and is the version measured in the
-      next paired run. This entry is permanent.
+      next paired run. This entry is permanent. 1.12.92 was itself superseded by 1.12.93
+      (2026-12-05), so `use` points at 1.12.93.
   - version: 1.12.92
     charts: [snowplow, snowplow-crds]
     use: 1.12.93
