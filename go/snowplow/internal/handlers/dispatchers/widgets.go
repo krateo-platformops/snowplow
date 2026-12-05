@@ -256,6 +256,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 					cache.NoteStaleHit(req.Context(), contentKey, entry, staleSubjectOf)
 					serve.servedCell(contentKey, entry)
 					writeResolvedJSON(wri, gated)
+					serve.servedObjects(nil, contentKey) // #1735: nil observer in production
 					// #547 (owner ruling) — a KNOWN-STALE shared shell is SERVED
 					// instantly (counted in the Get funnel) and revalidated in the
 					// background by the refresher under its identity-free (SA)
@@ -332,6 +333,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 			noteStaleWrite(cacheKey, entry.StaleDerived, !entry.ExternalTTL)
 			serve.servedCell(cacheKey, entry)
 			writeResolvedJSON(wri, entry.RawJSON)
+			serve.servedObjects(nil, cacheKey) // #1735: nil observer in production
 			// #547 — served (zero cold navigation); if the cell is KNOWN-STALE,
 			// revalidate it on demand under this requester, detached.
 			revalidateKnownStale(r, req, cacheKey)
@@ -878,4 +880,5 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	stampRefreshDigest(wri, func() string { return cache.AnswerDigest(encoded, stageOutcomes) }) // #1324, #1319: the stored and written answer
 	noteStaleWrite(cacheKey, staleSink.StaleDerived(), refreshArmable)
 	writeResolvedJSON(wri, encoded)
+	serve.servedObjects(ctx, cacheKey) // #1735: nil observer in production
 }

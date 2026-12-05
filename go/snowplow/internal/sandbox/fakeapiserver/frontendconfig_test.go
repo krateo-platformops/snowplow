@@ -153,7 +153,7 @@ func TestListenRefusesAMissingOrInvalidFrontendConfig(t *testing.T) {
 		o.Set("port", 1)
 		c.set(o)
 		js.Global().Set(HostConfig, o)
-		if _, err := Listen(); err == nil || !strings.Contains(err.Error(), c.want) {
+		if _, _, err := Listen(nil); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Fatalf("want %q, got %v", c.want, err)
 		}
 	}
