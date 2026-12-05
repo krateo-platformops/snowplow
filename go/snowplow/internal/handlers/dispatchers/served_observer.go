@@ -66,6 +66,7 @@ import (
 	"sync/atomic"
 
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	"github.com/krateo-platformops/snowplow/internal/pagebudget"
 )
 
 // ServedObjectsObserver receives the objects one top-level customer call was served: the exact
@@ -170,7 +171,7 @@ func (st *servedObserverState) call(n servedNote) {
 
 // notify queues objs for the observer without blocking.
 func (st *servedObserverState) notify(ctx context.Context, objs []cache.DepKey) {
-	n := servedNote{ctx: context.WithoutCancel(ctx), objs: objs}
+	n := servedNote{ctx: pagebudget.Detach(ctx), objs: objs}
 	select {
 	case st.queue <- n:
 	default:
