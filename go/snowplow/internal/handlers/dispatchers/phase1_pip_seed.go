@@ -80,6 +80,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sort"
 	"sync"
 	"time"
 
@@ -211,6 +212,25 @@ type navWidgetEntry struct {
 	// (b) it is emitted as a diagnostic-only `root_index` field in the
 	// widget_targets telemetry. Walk-derived, no literal.
 	RootIndex int
+
+	// Children (#1646) are the widgets this one DECLARES as children: every
+	// resourcesRefs child the walk saw below it, whether or not the walk was the
+	// first to reach that child (a widget shared by two pages has an edge from
+	// each: the declared tree is a DAG). Filled by snapshot() from the
+	// harvester's per-coordinate edge record (noteEdge).
+	Children []navChildKey
+
+	// NavKnown (#1646) says whether the walk ever RESOLVED this widget: until it
+	// has, whether the widget declares nav items is UNKNOWN, which is not "no".
+	NavKnown bool
+
+	// DeclaresNav (#1646) is the walk's finding, from the widget's RESOLVED
+	// output, that it declares nav items: status.widgetData.items[] with a
+	// `path`. A nav widget stores `items: []` and fills them at resolve time
+	// (widgetDataTemplate), so the stored spec cannot say it; what the browser
+	// reads is the resolved shape. Filled in by snapshot() from the harvester's
+	// per-coordinate record (noteNavDeclared).
+	DeclaresNav bool
 }
 
 // navWidgetHarvester accumulates the deduplicated navigation widget
@@ -238,6 +258,16 @@ type navWidgetHarvester struct {
 	// BeginRoot() sets it to 0 (the default-route/dashboard subtree). Stamped
 	// into RootIndex on first harvest; no consumer here (FIX-F builds the latch).
 	curRoot int
+	// edges (#1646) — per widget coordinate, the children it declares
+	// (noteEdge), recorded for EVERY recursed child, including one the walk had
+	// already visited. rootRefs are the nav roots the walk entered, in order
+	// (config.json: INIT first).
+	edges    map[string]map[navChildKey]struct{}
+	rootRefs []navRootRef
+	// navDeclared (#1646) — per widget coordinate: whether its last RESOLVE
+	// declared nav items (noteNavDeclared). Folded into every entry of the
+	// coordinate by snapshot().
+	navDeclared map[string]bool
 
 	// ── 1.12.7 / #220 — PER-PASS COVERAGE OBSERVATION. Four sets, written
 	// under the mu above (no new lock), read ONLY by recordWalkCoverage
@@ -431,6 +461,83 @@ func (h *navWidgetHarvester) BeginRoot() {
 	h.mu.Unlock()
 }
 
+// navRootRef is a nav root's coordinate, as the walk entered it.
+type navRootRef struct {
+	GVR       schema.GroupVersionResource
+	Namespace string
+	Name      string
+}
+
+// noteRoot records a nav root the walk enters (walkRoot), once. Nil-safe.
+func (h *navWidgetHarvester) noteRoot(gvr schema.GroupVersionResource, ns, name string) {
+	if h == nil {
+		return
+	}
+	r := navRootRef{GVR: gvr, Namespace: ns, Name: name}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, have := range h.rootRefs {
+		if have == r {
+			return
+		}
+	}
+	h.rootRefs = append(h.rootRefs, r)
+}
+
+// roots returns the nav roots the walk entered, in order. Nil-safe.
+func (h *navWidgetHarvester) roots() []navRootRef {
+	if h == nil {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]navRootRef(nil), h.rootRefs...)
+}
+
+// noteNavDeclared records, from a widget's RESOLVED output, whether it declares
+// nav items (resolvedDeclaresNavItems). Called by the walk after each resolve;
+// the latest resolve wins. Nil-safe.
+func (h *navWidgetHarvester) noteNavDeclared(gvr schema.GroupVersionResource, ns, name string, resolved map[string]any) {
+	if h == nil {
+		return
+	}
+	declares := resolvedDeclaresNavItems(resolved)
+	k := navWidgetCoordKey(gvr, ns, name)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.navDeclared == nil {
+		h.navDeclared = map[string]bool{}
+	}
+	h.navDeclared[k] = declares
+}
+
+// navChildKey names a declared child as the walk reaches it: the resource and
+// the coordinate its /call path carries.
+type navChildKey struct {
+	Resource  string
+	Namespace string
+	Name      string
+}
+
+// noteEdge records that the widget at (gvr, ns, name) declares child as a
+// child. Called for every recursed child (walk and deep-page drain), visited or
+// not. Nil-safe.
+func (h *navWidgetHarvester) noteEdge(gvr schema.GroupVersionResource, ns, name string, child navChildKey) {
+	if h == nil {
+		return
+	}
+	k := navWidgetCoordKey(gvr, ns, name)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.edges == nil {
+		h.edges = map[string]map[navChildKey]struct{}{}
+	}
+	if h.edges[k] == nil {
+		h.edges[k] = map[navChildKey]struct{}{}
+	}
+	h.edges[k][child] = struct{}{}
+}
+
 // harvestNavWidget records a navigation widget CR plus the GVR + the
 // pagination it was reached under. Nil-safe: a nil harvester / nil widget
 // is a no-op (flag-off Phase 1 passes no harvester).
@@ -524,6 +631,11 @@ func (h *navWidgetHarvester) forgetCoordinate(gvr schema.GroupVersionResource, n
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	dropped := 0
+	// #1646 — the coordinate's declared edges and nav fact go with it: a widget
+	// re-harvested after a forget must not inherit what the gone one declared.
+	ck := navWidgetCoordKey(gvr, ns, name)
+	delete(h.edges, ck)
+	delete(h.navDeclared, ck)
 	for k, e := range h.entries {
 		if e.GVR != gvr || e.Namespace != ns || e.Name != name {
 			continue
@@ -560,6 +672,22 @@ func (h *navWidgetHarvester) snapshot() []navWidgetEntry {
 	out := make([]navWidgetEntry, 0, len(h.entries))
 	for _, e := range h.entries {
 		e.owner = h
+		// #1646 — nav facts are keyed by coordinate only; the harvested copy is gone (#859).
+		k := navWidgetCoordKey(e.GVR, e.Namespace, e.Name)
+		e.DeclaresNav, e.NavKnown = h.navDeclared[k]
+		for c := range h.edges[k] {
+			e.Children = append(e.Children, c)
+		}
+		sort.Slice(e.Children, func(i, j int) bool {
+			a, b := e.Children[i], e.Children[j]
+			if a.Resource != b.Resource {
+				return a.Resource < b.Resource
+			}
+			if a.Namespace != b.Namespace {
+				return a.Namespace < b.Namespace
+			}
+			return a.Name < b.Name
+		})
 		out = append(out, e)
 	}
 	return out
@@ -1042,11 +1170,21 @@ func seedOneRestaction(ctx context.Context, ref templatesv1.ObjectReference, aut
 	// identity short-circuit so the customer /call path is untouched.
 	// seedOneRestaction is the engine seed's shared primitive. Transparent when
 	// GOMEMLIMIT is unset (unlimited headroom).
+	// #1646 — a build of this exact key already in flight is waited for BEFORE
+	// the admission (a seed never holds the memory gate while it waits); if it
+	// left a live cell there is nothing to resolve.
+	if seedAwaitInFlightBuild(ctx, mode, handle, key, "restactions", ref.Namespace+"/"+ref.Name) {
+		return nil
+	}
 	seedRelease, seedErr := enterSeedUnit(ctx, "restaction/"+ref.Namespace+"/"+ref.Name)
 	if seedErr != nil {
 		return seedErr // ctx cancelled while blocked on the bound
 	}
 	defer seedRelease()
+	// #1646 — registered only now, past the admission: an in-flight build is
+	// one that is resolving, never one parked on the gate.
+	endBuild, _ := beginBuild(key)
+	defer endBuild()
 
 	scheme := k8sruntime.NewScheme()
 	if err := apis.AddToScheme(scheme); err != nil {
@@ -1499,11 +1637,18 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	// is the engine seed's shared primitive; this bracket covers both
 	// widgets.Resolve AND seedRAFullListForWidget (the unpaginated full-list —
 	// the seed's dominant allocation). Transparent when GOMEMLIMIT is unset.
+	// #1646 — as seedOneRestaction: wait for an in-flight build of this key
+	// before the admission, and lead it only past the admission.
+	if seedAwaitInFlightBuild(ctx, mode, handle, key, "widgets", e.Namespace+"/"+e.Name) {
+		return nil
+	}
 	seedRelease, seedErr := enterSeedUnit(ctx, "widget/"+w.GetNamespace()+"/"+w.GetName())
 	if seedErr != nil {
 		return seedErr // ctx cancelled while blocked on the bound
 	}
 	defer seedRelease()
+	endBuild, _ := beginBuild(key)
+	defer endBuild()
 
 	// DeepCopy the widget CR — widgets.Resolve mutates its In object
 	// (sets status.widgetData etc.). The harvester already DeepCopied
