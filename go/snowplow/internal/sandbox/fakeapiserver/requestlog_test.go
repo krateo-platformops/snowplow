@@ -4,7 +4,7 @@ package fakeapiserver
 
 // The request log's contract (sandbox SNAPSHOT.md §4, read by capture's §11.2 step 6.1): every line
 // the fake writes is either a request line with exactly the 10 keys verb, group, version, resource,
-// namespace, name, query, status, items and identity, or one of the two event lines with exactly its
+// namespace, name, query, status, items and identity, or one of the event lines with exactly its
 // own keys. The run below drives every kind of request the fake answers.
 
 import (
@@ -22,6 +22,8 @@ var eventLineKeys = map[string][]string{
 	"applyStatus.failed": {"event", "id", "pointer", "reason"},
 	"fake.unimplemented": {"event", "what"},
 	"fake.watchExpired":  {"event", "what"},
+	// #1735: a served rule armed on an object snowplow served. The rule, the object and its uid, afterMs and the instant the timer starts from; no identity.
+	"applyStatus.served": {"afterMs", "at", "event", "group", "id", "name", "namespace", "resource", "uid"},
 }
 
 func keysOf(l map[string]any) []string {
@@ -134,11 +136,17 @@ func TestRequestLog_EveryLineIsARequestLineOrAListedEvent(t *testing.T) {
 	e := newHarness(t, opts{})
 	_, _ = expiredWatch(t, e)
 
-	lines := append(append(h.log(), f.log()...), e.log()...)
+	// a served rule armed by a serve (served)
+	sv, svUID := servedHarness(t)
+	raise(t, sv, "zr-log-1", svUID)
+	sv.s.ObserveServed([]ServedObject{zrObj("zr-log-1")})
+	sv.advance(zrFileWait)
+
+	lines := append(append(append(h.log(), f.log()...), e.log()...), sv.log()...)
 	for _, b := range lineShapeErrors(lines) {
 		t.Error(b)
 	}
-	// The run covered what it claims: every verb, the error statuses and both event lines.
+	// The run covered what it claims: every verb, the error statuses and every event line.
 	seenVerb, seenStatus, seenEvent := map[string]bool{}, map[int]bool{}, map[string]bool{}
 	for _, l := range lines {
 		if ev, ok := l["event"].(string); ok {
