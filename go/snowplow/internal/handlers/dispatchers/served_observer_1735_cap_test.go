@@ -13,6 +13,32 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/cache"
 )
 
+// A cell with no readable edge and NO dropped record is not a cap loss: no WARN.
+func TestServedObserver_NoCapDropNoWarn(t *testing.T) {
+	for _, tg := range s1265Targets {
+		t.Run(tg.name, func(t *testing.T) {
+			e := s1265Setup(t, tg)
+			buf := captureDefaultSlogForTest(t, slog.LevelDebug)
+			rec := registerServedRecorder(t)
+			servedEdgesCapWarned.Store(false)
+			t.Cleanup(func() { servedEdgesCapWarned.Store(false) })
+			cache.ResetDepsForTest()
+			t.Cleanup(cache.ResetDepsForTest)
+			ctx := h1ReqCtx(h1User)
+			key, handle, inputs := e.key(t, ctx)
+			putFixture(handle, key, &cache.ResolvedEntry{RawJSON: []byte(`{"warm":1}` + "\n"), Inputs: inputs})
+			if cache.Deps().Stats().RecordDroppedCap != 0 {
+				t.Fatal("setup: the cap must not have dropped anything")
+			}
+			s1265Header(t, "a hit", e.serve(ctx, nil), "fresh")
+			rec.settle(t)
+			if strings.Contains(buf.String(), "served rule may miss an object") {
+				t.Fatalf("WARN without a cap drop: %s", buf.String())
+			}
+		})
+	}
+}
+
 func TestServedObserver_CapDroppedEdgeWarnsOncePerProcessWithoutKeyOrIdentity(t *testing.T) {
 	for _, tg := range s1265Targets {
 		t.Run(tg.name, func(t *testing.T) {
