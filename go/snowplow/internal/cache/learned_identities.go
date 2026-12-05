@@ -115,6 +115,11 @@ var learned struct {
 	secrets map[string]secretState // Secret name -> last parsed RV + class
 	pending map[string]struct{}    // classes new since the last drain
 	hooks   []func()
+	// #1646 — first-login hooks (payload: the new class, from a clientconfig
+	// Secret) and the classes the first-login lane owns (accepted, building or
+	// built). The engine's class-seed scope skips an owned class.
+	firstLoginHooks []func(LearnedIdentity)
+	laneOwned       map[string]struct{}
 	// everUsers is every username that has been a learned class in this
 	// process (append-only, bounded by the user population). The privacy rail
 	// keys on it: a cell a learned seed minted keeps that user as its
@@ -216,6 +221,7 @@ func purgeExpiredLiveOnly(now time.Time) {
 		if c.liveOnlyExpired(now) {
 			delete(learned.classes, k)
 			delete(learned.pending, k)
+			delete(learned.laneOwned, k)
 		}
 	}
 }
@@ -336,6 +342,7 @@ func detachSecretLocked(name string, st secretState, now time.Time) {
 	}
 	delete(learned.classes, st.classKey)
 	delete(learned.pending, st.classKey)
+	delete(learned.laneOwned, st.classKey)
 }
 
 // syncLearnedFromSecrets reconciles S1 with the Secrets informer's current
@@ -348,6 +355,7 @@ func syncLearnedFromSecrets(items []*corev1.Secret) {
 	ensureLearnedLocked()
 	seen := make(map[string]struct{}, len(items))
 	added := false
+	var newFromSecret []LearnedIdentity // #1646: classes this call created
 	unparseable := int64(0)
 	for _, sec := range items {
 		if !isClientconfigSecret(sec) {
@@ -398,6 +406,11 @@ func syncLearnedFromSecrets(items []*corev1.Secret) {
 			learned.pending[key] = struct{}{}
 			learned.everUsers[user] = struct{}{}
 			added = true
+			newFromSecret = append(newFromSecret, LearnedIdentity{
+				Username: user,
+				Groups:   append([]string(nil), c.groups...),
+				LastSeen: now,
+			})
 		}
 		c.secrets[sec.Name] = struct{}{}
 		// LastSeen orders admission newest-first: a future NotBefore (forged, or
@@ -420,11 +433,68 @@ func syncLearnedFromSecrets(items []*corev1.Secret) {
 	}
 	learned.unparseable.Store(unparseable)
 	var hooks []func()
+	var firstLogin []func(LearnedIdentity)
 	if added {
 		hooks = append(hooks, learned.hooks...)
+		firstLogin = append(firstLogin, learned.firstLoginHooks...)
 	}
 	learned.mu.Unlock()
+	// #1646 — the first-login hooks run BEFORE the plain ones: the lane claims
+	// the class (SetFirstLoginLaneOwned) before the engine's hook can enqueue a
+	// scope that drains it.
+	for _, id := range newFromSecret {
+		for _, fn := range firstLogin {
+			fn(id)
+		}
+	}
 	fireLearnedHooks(hooks)
+}
+
+// RegisterFirstLoginHook (#1646) adds a callback fired synchronously, after
+// the registry lock is released, for every class a clientconfig Secret creates
+// (a login of an identity class that was not registered). It is NOT fired for
+// a class that appears from live /call traffic (the first /call has already
+// arrived by then) nor for a class that already exists (its cells are warm or
+// owned by the refresher). The callback must not block; it receives the
+// class's identity (usernames and groups stay in memory, never logged).
+func RegisterFirstLoginHook(fn func(LearnedIdentity)) {
+	if fn == nil {
+		return
+	}
+	learned.mu.Lock()
+	learned.firstLoginHooks = append(learned.firstLoginHooks, fn)
+	learned.mu.Unlock()
+}
+
+// SetFirstLoginLaneOwned (#1646) records whether the first-login lane owns
+// the class key: it accepted it and is building it, or built it. The engine's
+// class-seed scope skips an owned class (FirstLoginLaneOwns); a lane that
+// cannot finish a class clears the flag and re-merges it
+// (RemergePendingLearnedClasses), so the engine seeds it. Ownership ends when
+// the class is detached.
+func SetFirstLoginLaneOwned(key string, owned bool) {
+	learned.mu.Lock()
+	defer learned.mu.Unlock()
+	ensureLearnedLocked()
+	if !owned {
+		delete(learned.laneOwned, key)
+		return
+	}
+	if _, live := learned.classes[key]; !live {
+		return
+	}
+	if learned.laneOwned == nil {
+		learned.laneOwned = map[string]struct{}{}
+	}
+	learned.laneOwned[key] = struct{}{}
+}
+
+// FirstLoginLaneOwns reports whether the lane owns the class key.
+func FirstLoginLaneOwns(key string) bool {
+	learned.mu.RLock()
+	defer learned.mu.RUnlock()
+	_, ok := learned.laneOwned[key]
+	return ok
 }
 
 // ObserveLiveIdentity records S2: a live customer /call's identity. exp is the
@@ -599,6 +669,8 @@ func ResetLearnedIdentitiesForTest() {
 	learned.pending = nil
 	learned.everUsers = nil
 	learned.hooks = nil
+	learned.firstLoginHooks = nil
+	learned.laneOwned = nil
 	learned.unparseable.Store(0)
 	learned.mu.Unlock()
 	SetLearnedAdmissionStats(0, 0, nil)
