@@ -66,7 +66,7 @@ func TestS398_SensitiveLeaderSavesNoJoiner(t *testing.T) {
 	}))
 
 	memoSkippedBefore := sensitiveMemoSkipped398()
-	_ = seedOneWidget(cohort, navWidgetEntry{W: w1, GVR: h1WidgetGVR, Pagination: unpaginatedPrewarm}, psAuthnNS, seedModeBoot)
+	_ = seedOneWidget(cohort, liveEntry(w1, h1WidgetGVR, unpaginatedPrewarm), psAuthnNS, seedModeBoot)
 	if joiner == nil {
 		t.Fatal("SETUP: the widget's resolve never registered a memo produce")
 	}

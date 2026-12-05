@@ -139,9 +139,11 @@ func registerEngineGVRDiscoveredHook(e *prewarmEngine) {
 // harvesters and publishes a registry instead.
 //
 // WHAT IT FIXES. Both harvesters are append-only. A widget harvested once
-// keeps its DeepCopy for the life of the process and the per-binding seed
-// re-resolves THAT COPY on every pass; the seed never fetches the object, so a
-// deleted widget can never 404 and no decline guard can fire. Eviction cannot
+// stays harvested for the life of the process. (Before #859 it also kept a
+// DeepCopy that the per-binding seed re-resolved on every pass, so a deleted
+// widget could never 404 and no decline guard could fire; the seed now reads
+// the widget from the live informer and forgets a coordinate it finds absent,
+// and this hook is the same removal driven by the dep tracker.) Eviction cannot
 // win — the re-drive skips live cells, so a successful eviction is exactly what
 // makes the cell eligible to be seeded again. This drops the copy on the
 // authoritative verdict the process already derives.
@@ -531,7 +533,9 @@ func rePrewarmBootScoped(ctx context.Context, deps rePrewarmDeps, mode seedScope
 	)
 
 	// ── (4) SEED per cohort with PER-TARGET-GVR scoping.
-	restactionRefs := deps.harvester.snapshot()
+	// #859 — the RESTActions come from the live widgets' current spec.apiRef,
+	// not from the harvester's add-only union (see liveRestActionRefs).
+	restactionRefs := liveRestActionRefs(ctx, deps.navHarv)
 	widgetEntries := deps.navHarv.snapshot()
 
 	// Proactive composition-page RESTAction seed (Option A) — UNION the
@@ -980,6 +984,13 @@ func seedScopeYielding(ctx context.Context,
 			return ctx.Err()
 		}
 		engineYieldCheckpoint(ctx)
+		// #859 — the widget as the informer holds it now: a gone widget is
+		// forgotten and a widget with no servable informer is declined here,
+		// before any target set is built for it.
+		lw, live := liveWidget(e)
+		if !live {
+			continue
+		}
 		targets, scoped := targetsFor(e.GVR, true)
 		targets, learnedTargets := splitLearned(targets)
 		lp.note(learnedTargets, true)
@@ -988,7 +999,7 @@ func seedScopeYielding(ctx context.Context,
 			// #594 — one informer-only read per harvested widget, here rather
 			// than in the comparator (which would make it O(n log n) reads on
 			// the readiness path).
-			external: seedWidgetIsExternalFn(ctx, e.W),
+			external: seedWidgetIsExternalFn(ctx, lw),
 		})
 	}
 	// COST CLASS, then FIRST-NAV WALK ORDER, within rank.
@@ -1013,7 +1024,7 @@ func seedScopeYielding(ctx context.Context,
 			return widgetSeeds[i].e.NavOrder < widgetSeeds[j].e.NavOrder
 		}
 		ei, ej := widgetSeeds[i].e, widgetSeeds[j].e
-		return ei.W.GetNamespace()+"/"+ei.W.GetName() < ej.W.GetNamespace()+"/"+ej.W.GetName()
+		return ei.Namespace+"/"+ei.Name < ej.Namespace+"/"+ej.Name
 	})
 
 	// (2) Precompute restaction target sets (yield/abort-aware); ascending
@@ -1142,7 +1153,7 @@ func seedScopeYielding(ctx context.Context,
 	for _, ws := range widgetSeeds {
 		log.Info("prewarm.engine.seed.widget_targets",
 			slog.String("subsystem", "cache"),
-			slog.String("widget", ws.e.W.GetNamespace()+"/"+ws.e.W.GetName()),
+			slog.String("widget", ws.e.Namespace+"/"+ws.e.Name),
 			slog.String("gvr", ws.e.GVR.String()),
 			slog.Bool("scoped", ws.scoped),
 			slog.Int("targets", len(ws.targets)),
@@ -1190,7 +1201,7 @@ func seedScopeYielding(ctx context.Context,
 			// removed during the resolve). ONE inline re-seed in the SAME mode
 			// (so PutIfGen again, fresh capture). NOT via failedSet →
 			// finalizeBootReEnqueue: that redrives a BOOT (plain-Put) scope.
-			err = reseedAfterTerminalPutRefusal("widget", e.W.GetNamespace()+"/"+e.W.GetName(),
+			err = reseedAfterTerminalPutRefusal("widget", e.Namespace+"/"+e.Name,
 				func() error { return seedOneTarget(c, true, do) })
 		}
 		// #397: the FINAL error of this unit, after the #394 one-shot re-seed. A
@@ -1204,7 +1215,7 @@ func seedScopeYielding(ctx context.Context,
 			return true
 		}
 		if err != nil {
-			classifyEngineSeedErr("widget", e.W.GetNamespace()+"/"+e.W.GetName(), err)
+			classifyEngineSeedErr("widget", e.Namespace+"/"+e.Name, err)
 		}
 		targetsProcessed++
 		passStats.unitDone() // #643 PR-A — resolved or skipped, the unit is done
@@ -1511,7 +1522,7 @@ func seedScopeYielding(ctx context.Context,
 	}
 	flat := make([]seedUnit, 0)
 	for _, ws := range widgetSeeds {
-		nsName := ws.e.W.GetNamespace() + "/" + ws.e.W.GetName()
+		nsName := ws.e.Namespace + "/" + ws.e.Name
 		for _, c := range ws.targets {
 			ri, ok := cohortRankIndex[identityKey(c)]
 			if !ok {

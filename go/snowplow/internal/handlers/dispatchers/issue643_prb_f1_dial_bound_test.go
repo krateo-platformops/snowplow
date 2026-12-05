@@ -99,7 +99,7 @@ func TestIssue643_F1b_BootCutBeforeExternalTail_FirstBackgroundPassDialsOnce(t *
 	t.Cleanup(func() { seedOneWidgetFn = prevW })
 	cutBoot := true
 	seedOneWidgetFn = func(ctx context.Context, e navWidgetEntry, authnNS string, mode seedScopeMode) error {
-		if cutBoot && mode == seedModeBoot && env.external[e.W.GetNamespace()+"/"+e.W.GetName()] {
+		if cutBoot && mode == seedModeBoot && env.external[e.Namespace+"/"+e.Name] {
 			return h643HoldUntilBudget(ctx)
 		}
 		return prevW(ctx, e, authnNS, mode)

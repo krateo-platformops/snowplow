@@ -144,7 +144,7 @@ func TestIssue574Scope_S2_BootScopeHandlerStampsScope_RBACShift(t *testing.T) {
 
 	navHarv := newNavWidgetHarvester()
 	w := reseedWidgetEntry()
-	navHarv.harvestNavWidget(w.W, w.GVR, w.Pagination)
+	harvestEntry(navHarv, w)
 	deps := rePrewarmDeps{harvester: newContentPrewarmHarvester(), navHarv: navHarv, authnNS: h1NS}
 
 	seen := &scopeStamp574Seen{}

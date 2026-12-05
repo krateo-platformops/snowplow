@@ -83,6 +83,9 @@ type LookupResult struct {
 	// BornAt-based for a max-age one.
 	AgeAtExpiry time.Duration
 	TTLClass    TTLClass
+	// Decline is set only for LookupDeclined (#1725): why the resolve was
+	// refused. DeclineNone when the record has none.
+	Decline DeclineReason
 }
 
 // absenceReason is why a key's cell is gone.
@@ -115,6 +118,9 @@ type absenceRecord struct {
 	age    time.Duration
 	class  TTLClass
 	slot   int // this record's position in the ring
+	// decline is the #1725 closed reason of an absenceDeclined record
+	// (DeclineNone otherwise): measurement only, read to name a cold serve.
+	decline DeclineReason
 }
 
 // absenceLedger is the bounded FIFO. Guarded by the store's mu.
@@ -184,7 +190,7 @@ func (l *absenceLedger) resultLocked(key string) LookupResult {
 	if !ok {
 		return LookupResult{Miss: LookupAbsent}
 	}
-	return LookupResult{Miss: rec.reason.miss(), AgeAtExpiry: rec.age, TTLClass: rec.class}
+	return LookupResult{Miss: rec.reason.miss(), AgeAtExpiry: rec.age, TTLClass: rec.class, Decline: rec.decline}
 }
 
 // noteAbsenceLocked writes one record and counts a ring overwrite (a live record
@@ -211,12 +217,13 @@ func (c *ResolvedCacheStore) recordDepartureLocked(item *lruItem, why absenceRea
 	return rec
 }
 
-// NoteDeclined records that the resolve for key was refused by a Put gate, so a
+// NoteDeclined records that the resolve for key was refused by a Put gate for
+// why (#1725), so a
 // later lookup that finds no cell reads LookupDeclined. A key with a live cell is
 // left alone (a transient decline keeps the cell, and a permanent one evicts it
 // through EvictUnstorable, which records its own). Nil-safe; the caller has
 // already excluded an inert resolve (#443).
-func (c *ResolvedCacheStore) NoteDeclined(key string) {
+func (c *ResolvedCacheStore) NoteDeclined(key string, why DeclineReason) {
 	if c == nil || key == "" {
 		return
 	}
@@ -225,7 +232,7 @@ func (c *ResolvedCacheStore) NoteDeclined(key string) {
 	if _, live := c.index[key]; live {
 		return
 	}
-	c.noteAbsenceLocked(key, absenceRecord{reason: absenceDeclined})
+	c.noteAbsenceLocked(key, absenceRecord{reason: absenceDeclined, decline: why})
 }
 
 // AbsenceLedgerLenForTest reports how many departure records the ledger holds.

@@ -86,7 +86,7 @@ func i594RunMode(t *testing.T, names []string, external map[string]bool, mode se
 	rec := &eSeedRecorder{}
 	prevW := seedOneWidgetFn
 	seedOneWidgetFn = func(ctx context.Context, e navWidgetEntry, _ string, _ seedScopeMode) error {
-		rec.record("widget", e.W.GetName(), eIdentityLabel(ctx))
+		rec.record("widget", e.Name, eIdentityLabel(ctx))
 		return nil
 	}
 	t.Cleanup(func() { seedOneWidgetFn = prevW })

@@ -592,7 +592,7 @@ func TestIssue1265_C3_NonCustomerTrafficIsNeverCounted(t *testing.T) {
 	// The real seed (cohort / keep-warm units go through seedOneWidget).
 	t.Run("widgets/seed", func(t *testing.T) {
 		e := s1265Setup(t, s1265Targets[1])
-		entry := navWidgetEntry{W: h1WidgetUnstructured(map[string]any{}), GVR: h1WidgetGVR, Pagination: unpaginatedPrewarm}
+		entry := liveEntry(h1WidgetUnstructured(map[string]any{}), h1WidgetGVR, unpaginatedPrewarm)
 		seedCtx := withCohortSeedContext(context.Background(),
 			seedTarget{Username: h1User, Groups: []string{"devs"}}, endpoints.Endpoint{}, nil)
 		before := s1265Snap(t)
@@ -686,13 +686,13 @@ func TestIssue1265_ServerSpanCarriesTheOutcomeAndNoIdentity(t *testing.T) {
 				}
 				return out
 			}
-			got := serve() // miss
-			if got[spanAttrServeOutcome] != "cold" || got[spanAttrServeColdCause] != coldCauseNeverStored || len(got) != 2 {
-				t.Fatalf("a cold serve's span attributes = %v, want exactly %s=cold, %s=%s",
+			got := serve()                                                                                                                                                 // miss
+			if got[spanAttrServeOutcome] != "cold" || got[spanAttrServeColdCause] != coldCauseNeverStored || got[spanAttrServeCallerClass] != "unknown" || len(got) != 3 { // + caller_class (#1725)
+				t.Fatalf("a cold serve's span attributes = %v, want exactly %s=cold, %s=%s and caller_class=unknown (no signed principal)",
 					got, spanAttrServeOutcome, spanAttrServeColdCause, coldCauseNeverStored)
 			}
 			got = serve() // hit
-			if got[spanAttrServeOutcome] != "fresh" || len(got) != 1 {
+			if got[spanAttrServeOutcome] != "fresh" || got[spanAttrServeCallerClass] != "unknown" || len(got) != 2 {
 				t.Fatalf("a fresh serve's span attributes = %v, want exactly %s=fresh", got, spanAttrServeOutcome)
 			}
 			for _, v := range got {

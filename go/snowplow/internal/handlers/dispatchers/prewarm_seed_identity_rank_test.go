@@ -85,7 +85,7 @@ func rankWidget(name string, gvr schema.GroupVersionResource) navWidgetEntry {
 	w.SetNamespace("krateo-system")
 	w.SetName(name)
 	w.SetGroupVersionKind(schema.GroupVersionKind{Group: gvr.Group, Version: gvr.Version, Kind: "W"})
-	return navWidgetEntry{W: w, GVR: gvr}
+	return liveEntry(w, gvr, prewarmPagination{})
 }
 
 func TestFixD_IdentityRankMajorSeedOrder(t *testing.T) {
@@ -113,7 +113,7 @@ func TestFixD_IdentityRankMajorSeedOrder(t *testing.T) {
 
 	prevSeed := seedOneWidgetFn
 	seedOneWidgetFn = func(ctx context.Context, e navWidgetEntry, _ string, _ seedScopeMode) error {
-		rec.record(e.W.GetName(), identityLabelFromCtx(ctx))
+		rec.record(e.Name, identityLabelFromCtx(ctx))
 		return nil
 	}
 	t.Cleanup(func() { seedOneWidgetFn = prevSeed })

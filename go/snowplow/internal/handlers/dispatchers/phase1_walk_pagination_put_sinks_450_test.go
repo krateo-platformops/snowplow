@@ -279,6 +279,12 @@ var widgetContentPutGates = []widgetContentPutGate{
 		s.Bump()
 		return s != nil
 	}},
+	// #1730: DeclineAccessPut reads the access observed-sink (cache/access_touched_sink.go).
+	{reader: "DeclineAccessPut", installer: "WithAccessTouchedSink", mark: func(ctx context.Context) bool {
+		present := cache.AccessTouchedSinkFromContext(ctx) != nil
+		cache.BumpAccessTouched(ctx)
+		return present
+	}},
 }
 
 func TestIssue450_WithWidgetContentPutSinks_InstallsEveryGateSink(t *testing.T) {
@@ -297,6 +303,9 @@ func TestIssue450_WithWidgetContentPutSinks_InstallsEveryGateSink(t *testing.T) 
 		}
 		if cache.SensitiveTouchedSinkFromContext(ctx) == nil {
 			t.Error("withWidgetContentPutSinks must install a SensitiveTouchedSink (#398 gate)")
+		}
+		if cache.AccessTouchedSinkFromContext(ctx) == nil {
+			t.Error("withWidgetContentPutSinks must install an AccessTouchedSink (#1730 gate)")
 		}
 	})
 

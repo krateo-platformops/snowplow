@@ -152,13 +152,23 @@ func PrewarmPIPEnabled() bool {
 	return cache.PrewarmEnabled() // implicit-on-cache (#57); was env "PREWARM_PIP_ENABLED"=="true"
 }
 
-// navWidgetEntry is one navigation widget CR captured during the
-// Phase-1 walk together with the GVR + the pagination it was reached
-// under. The seed loop re-resolves the SAME CR per cohort under per-
-// cohort identity and Puts the per-user widgets L1 entry.
+// navWidgetEntry is one navigation widget COORDINATE captured during the
+// Phase-1 walk together with the pagination it was reached under. It holds
+// no copy of the widget CR (#859): every seed path reads the widget from the
+// live informer at the moment it resolves (liveWidget), so a seed can never
+// resolve a spec older than the informer's. The seed loop resolves the SAME
+// widget per cohort under per-cohort identity and Puts the per-user widgets
+// L1 entry.
 type navWidgetEntry struct {
-	W   *unstructured.Unstructured
-	GVR schema.GroupVersionResource
+	GVR       schema.GroupVersionResource
+	Namespace string
+	Name      string
+
+	// owner is the harvester this entry was read from (stamped by snapshot()).
+	// A live NotFound is forgotten through THIS harvester's forgetCoordinate,
+	// the one removal path the harvester has, rather than through a parallel
+	// one. nil on an entry built by hand: nothing to forget.
+	owner *navWidgetHarvester
 
 	// Pagination is THE pagination of this widget's seed cell (#966): the
 	// seed resolves the widget with it AND keys the cell with it. It is the
@@ -451,31 +461,14 @@ func (h *navWidgetHarvester) harvestNavWidget(w *unstructured.Unstructured, gvr 
 		h.passReached = map[string]struct{}{}
 	}
 	h.passReached[navWidgetCoordKey(gvr, w.GetNamespace(), w.GetName())] = struct{}{}
-	if prev, seen := h.entries[key]; seen {
+	if _, seen := h.entries[key]; seen {
 		// First-write-wins for the entry's STAMPS (NavOrder, RootIndex, the
-		// pagination tuples): the walk's visited-set already prevents
+		// pagination tuple): the walk's visited-set already prevents
 		// re-traversal within a pass, and a second sighting across roots is the
-		// same CR. #857 — but not for the CR itself: every keep-warm sweep
-		// re-walks the nav roots from live reads, and the seeds resolve THIS
-		// copy, so keeping the boot-time copy resolved an edited widget with its
-		// boot-time spec for the whole pod lifetime (057: an apiRef moved by a
-		// portal upgrade was still resolved at its old address every sweep).
-		// A sighting of a different object version (UID or resourceVersion)
-		// replaces the copy; the stamps stay.
-		if prev.W == nil || prev.W.GetUID() != w.GetUID() || prev.W.GetResourceVersion() != w.GetResourceVersion() {
-			prev.W = w.DeepCopy()
-			h.entries[key] = prev
-			navWidgetHarvestRefreshedTotal.Add(1)
-		}
+		// same coordinate. There is nothing else to refresh: the entry holds no
+		// copy of the CR (#859), so an edit of the widget needs no sighting.
 		return
 	}
-	// Deep-copy the CR so a downstream resolver mutation does not race
-	// with the original walker's `in` (the resolver mutates the
-	// in-memory object during resolve — widgets.Resolve sets
-	// status.widgetData etc.). The seed loop runs its own Resolve per
-	// cohort against the CR; concurrent cohort resolves MUST NOT share
-	// a single *unstructured. The DeepCopy is bounded by the widget CR
-	// size (small) and runs once per distinct widget.
 	// #42 FIX-E — stamp the first-nav sequence number at first harvest. The
 	// walk reaches widgets in nav order (roots in config.json order,
 	// depth-first descent), so navSeq IS the frontend first-nav priority.
@@ -489,8 +482,9 @@ func (h *navWidgetHarvester) harvestNavWidget(w *unstructured.Unstructured, gvr 
 		rootIdx = 0
 	}
 	h.entries[key] = navWidgetEntry{
-		W:          w.DeepCopy(),
 		GVR:        gvr,
+		Namespace:  w.GetNamespace(),
+		Name:       w.GetName(),
 		Pagination: pg,
 		NavOrder:   seq,
 		RootIndex:  rootIdx,
@@ -531,10 +525,7 @@ func (h *navWidgetHarvester) forgetCoordinate(gvr schema.GroupVersionResource, n
 	defer h.mu.Unlock()
 	dropped := 0
 	for k, e := range h.entries {
-		if e.GVR != gvr || e.W == nil {
-			continue
-		}
-		if e.W.GetNamespace() != ns || e.W.GetName() != name {
+		if e.GVR != gvr || e.Namespace != ns || e.Name != name {
 			continue
 		}
 		delete(h.entries, k)
@@ -568,6 +559,7 @@ func (h *navWidgetHarvester) snapshot() []navWidgetEntry {
 	defer h.mu.Unlock()
 	out := make([]navWidgetEntry, 0, len(h.entries))
 	for _, e := range h.entries {
+		e.owner = h
 		out = append(out, e)
 	}
 	return out
@@ -1370,14 +1362,19 @@ func seedRestactionResolveAndPutProd(
 //     ensureWatcherInformerForGVR for the widget GVR + apiRef GVR +
 //     each resourcesRefs GVR, satisfying AC-PIP.5 for widgets).
 func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode seedScopeMode) error {
-	if e.W == nil {
+	// #859 — the widget is read from the live informer NOW, never from a copy
+	// held since the walk: every non-walking path (boot resume, reseed engine,
+	// learned/cohort seed, #258 rbac-shift, #262 class-seed) comes through here,
+	// so each resolves the spec the informer holds at this moment.
+	w, ok := liveWidget(e)
+	if !ok {
 		return nil
 	}
 	// #1644 — a group representative has no username, so it cannot produce the
 	// cell of a widget whose key folds one: that cell is under a key no member
 	// reads. Skip it, counted, instead of storing an unreadable cell.
-	if ui, uerr := xcontext.UserInfo(ctx); uerr == nil && ui.Username == "" && widgetFoldsUsername(e.W.Object) {
-		logSeedNeedsUsernameSkip(e.W.GetNamespace() + "/" + e.W.GetName())
+	if ui, uerr := xcontext.UserInfo(ctx); uerr == nil && ui.Username == "" && widgetFoldsUsername(w.Object) {
+		logSeedNeedsUsernameSkip(w.GetNamespace() + "/" + w.GetName())
 		return nil
 	}
 	// #1233 — as seedOneRestaction: mint and resolve on a complete RBAC snapshot.
@@ -1392,7 +1389,7 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	// per-cohort widget cell. The dispatcher keys this cell on the UNION of
 	// both inline maps + request (§1); the seed has NO request extras, so the
 	// union degenerates to unionForKey(apiRefInline, rrtInline, nil) read off
-	// the widget CR (e.W). Without this fold the seed would key on extras=nil
+	// the live widget CR. Without this fold the seed would key on extras=nil
 	// while the dispatcher keys on the non-empty union → every widget
 	// declaring inline extras MISSES its prewarmed cell and resolves cold on
 	// first paint (the #317 seed/serve key-mismatch class). The seed BODY
@@ -1408,7 +1405,7 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	// dispatcher key it must match. A2 wires declaredIdentityForKey; the seed ctx
 	// carries the cohort identity (WithUserInfo) so a declared widget's seed key
 	// will fold the same identity a live request folds.
-	seedKeyExtras := effectiveKeyExtras(ctx, e.W.Object, nil)
+	seedKeyExtras := effectiveKeyExtras(ctx, w.Object, nil)
 
 	// #966 — ONE pagination for this unit: the key below folds pg and the
 	// widgets.Resolve further down resolves with pg. It is the walk's
@@ -1417,7 +1414,7 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	pg := e.Pagination
 	key, handle, inputs := dispatchCacheLookupKey(ctx, "widgets",
 		e.GVR.Group, e.GVR.Version, e.GVR.Resource,
-		e.W.GetNamespace(), e.W.GetName(),
+		w.GetNamespace(), w.GetName(),
 		pg.PerPage, pg.Page, seedKeyExtras)
 	// Ship 0.30.188 — diagnostic slog: emit the widget seed Put cache
 	// key + components so it can be diff'd against the dispatcher_get
@@ -1425,7 +1422,7 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	emitDispatchCacheKeyDiag(seedDiagLogger(ctx), "seed", ctx,
 		key, inputs, "widgets",
 		e.GVR.Group, e.GVR.Version, e.GVR.Resource,
-		e.W.GetNamespace(), e.W.GetName(),
+		w.GetNamespace(), w.GetName(),
 		pg.PerPage, pg.Page, seedKeyExtras)
 	if handle == nil || key == "" {
 		// L1 disabled or no identity — same defensive skip as
@@ -1444,7 +1441,7 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 		slog.Default().Info("phase1.seed.skip.empty_binding",
 			slog.String("subsystem", "cache"),
 			slog.String("class", "widgets"),
-			slog.String("widget", e.W.GetNamespace()+"/"+e.W.GetName()),
+			slog.String("widget", w.GetNamespace()+"/"+w.GetName()),
 			slog.String("effect", "cohort re-derived first-match BindingUID=\"\" (RBAC deny/err fail-closed); "+
 				"skipping the shared empty-identity cell Put (A4 populate-side guard)"),
 		)
@@ -1460,7 +1457,7 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	// accelerator is skipped along with the widget resolve — correct, because a
 	// live widget cell implies its first paginated /call already found (or will
 	// lazily rebuild) the pinned full-list.
-	if seedSkipDecision(ctx, mode, handle, key, "widgets", e.W.GetNamespace()+"/"+e.W.GetName()) {
+	if seedSkipDecision(ctx, mode, handle, key, "widgets", w.GetNamespace()+"/"+w.GetName()) {
 		return nil
 	}
 	// #1477 — the #113 rule, inherited from the widget's apiRef RESTAction: a
@@ -1469,8 +1466,8 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	// carried) renders a Secret no customer's request selects, so no customer
 	// key can match the cell. Skipped before the admission, like the per-mode
 	// skip above, so it never consumes the #46 bound.
-	if widgetNeedsRequestExtras(ctx, e.W) {
-		logBackgroundResolveSkip(bgSkipSiteWidgetSeed, "widget", e.W.GetNamespace()+"/"+e.W.GetName())
+	if widgetNeedsRequestExtras(ctx, w) {
+		logBackgroundResolveSkip(bgSkipSiteWidgetSeed, "widget", w.GetNamespace()+"/"+w.GetName())
 		return nil
 	}
 	// #394 — capture the terminal-Put guard at seed ENTRY (mirror of
@@ -1508,7 +1505,7 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	// is the engine seed's shared primitive; this bracket covers both
 	// widgets.Resolve AND seedRAFullListForWidget (the unpaginated full-list —
 	// the seed's dominant allocation). Transparent when GOMEMLIMIT is unset.
-	seedRelease, seedErr := enterSeedUnit(ctx, "widget/"+e.W.GetNamespace()+"/"+e.W.GetName())
+	seedRelease, seedErr := enterSeedUnit(ctx, "widget/"+w.GetNamespace()+"/"+w.GetName())
 	if seedErr != nil {
 		return seedErr // ctx cancelled while blocked on the bound
 	}
@@ -1520,7 +1517,7 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	// give each cohort its own *unstructured to avoid the
 	// shared-vs-copy-is-a-concurrency-change defect
 	// (feedback_shared_vs_copy_is_a_concurrency_change.md).
-	in := e.W.DeepCopy()
+	in := w // liveWidget returned a private copy
 
 	// Ship 0.30.193 Checkpoint 1 — install per-widget PIP timing sink.
 	// Mirrors the restaction shape at lines 802-813: sink lives for the
@@ -1539,7 +1536,7 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 		snapshot := stageTimingSink.Snapshot()
 		slog.Default().Info("phase1.seed.widget.timing",
 			slog.String("subsystem", "cache"),
-			slog.String("widget", e.W.GetNamespace()+"/"+e.W.GetName()),
+			slog.String("widget", w.GetNamespace()+"/"+w.GetName()),
 			slog.String("gvr", e.GVR.String()),
 			slog.Int64("elapsed_ms_total", time.Since(widgetStart).Milliseconds()),
 			slog.Int("stages_total", len(snapshot)),
@@ -1547,23 +1544,17 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 		)
 	}()
 
-	// #375 C1 (widget) — the widget resolves from the HARVESTED e.W, not from a read
-	// here, and its self-dep is Recorded only after the terminal Put. Pre-declare the
-	// widget's own coordinate so an edit of the widget CR during [resolve entry,
-	// PutIfGen] remarks the cell (the body was resolved from the pre-edit spec).
-	// HARVEST-FRESHNESS RESIDUAL (tracked in PR #395): an edit of the widget in
-	// [harvest, this entry) is NOT seen by this sink — no epoch is carried from the
-	// harvest, and the bump precedes startSeq. The seed then Puts a body resolved from
-	// the pre-edit harvested spec with no remark; if the edit's own dirty-mark was
-	// already consumed (refresher re-resolve, or skipped_no_entry on a non-resident
-	// cell) the cell stays stale until its next dirty-mark or TTL.
-	// #857 bounds that window: a keep-warm sweep re-walks first, and the walk
-	// REPLACES a harvested copy whose object version moved (harvestNavWidget),
-	// so the sweep resolves the current spec. The reseed paths that do not walk
-	// (#258 rbac-shift, #262 class-seed) can still resolve a copy up to one sweep
-	// old — tracked in #859.
+	// #375 C1 (widget) — the widget resolves from the live informer read made at
+	// the top of this function (#859), and its self-dep is Recorded only after the
+	// terminal Put. Pre-declare the widget's own coordinate so an edit of the
+	// widget CR during [resolve entry, PutIfGen] remarks the cell (the body was
+	// resolved from the pre-edit spec). An edit between the live read and this
+	// entry is the same window, microseconds wide: no epoch is carried from the
+	// read, and an edit whose dirty-mark was already consumed there is corrected
+	// by the refresher's re-fetch on the next dirty-mark. The days-wide window
+	// #857/#859 closed (a copy held since the last walk) no longer exists.
 	resCtx := cache.WithL1KeyContextFromEpoch(ctx, key, cache.DepGenEpochNow(), cache.DepKey{
-		GVR: e.GVR, Namespace: e.W.GetNamespace(), Name: e.W.GetName()})
+		GVR: e.GVR, Namespace: w.GetNamespace(), Name: w.GetName()})
 	defer cache.Deps().ReleaseUnstored(resCtx, key) // #890/#893 — a seed whose cell is not stored leaves no edges
 	resCtx = cache.WithPIPStageTimingSink(resCtx, stageTimingSink)
 	// #102 GTTL-1 (arch Option A, uniform) — see seedOneRestaction: the
@@ -1601,8 +1592,8 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	// #643 PR-B — name the unit (the widget + its apiRef RESTAction) so a
 	// declined-external mark records what it retires on.
 	{
-		u := declineUnit{widget: cache.DepKey{GVR: e.GVR, Namespace: e.W.GetNamespace(), Name: e.W.GetName()}}
-		if ref, err := widgets.GetApiRef(e.W.Object); err == nil {
+		u := declineUnit{widget: cache.DepKey{GVR: e.GVR, Namespace: w.GetNamespace(), Name: w.GetName()}}
+		if ref, err := widgets.GetApiRef(w.Object); err == nil {
 			u.ra = raObjectRef(ref.Namespace, ref.Name)
 		}
 		resCtx = withDeclineUnit(resCtx, u)
@@ -1652,12 +1643,12 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 		Page:    pg.Page,
 	})
 	if err != nil {
-		return fmt.Errorf("resolve widget %s/%s: %w", e.W.GetNamespace(), e.W.GetName(), err)
+		return fmt.Errorf("resolve widget %s/%s: %w", w.GetNamespace(), w.GetName(), err)
 	}
 
 	encoded, err := encodeResolvedJSON(res)
 	if err != nil {
-		return fmt.Errorf("encode widget %s/%s: %w", e.W.GetNamespace(), e.W.GetName(), err)
+		return fmt.Errorf("encode widget %s/%s: %w", w.GetNamespace(), w.GetName(), err)
 	}
 
 	// #102 GTTL-1: decline the Put (best-effort, return nil) on a stage error
@@ -1665,7 +1656,7 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	// permanent one evicts an older entry, which no writer can replace (#1255).
 	// #643 PR-B — resCtx (deps, stamp, decline unit); see seedRestactionResolveAndPutProd.
 	verdict := cache.PutGateVerdict(cache.PutGateSinks{Stage: stageErrSink, Forbidden: forbiddenSink, External: extTouchedSink}, "widgets")
-	if declineSeedPutOnError(resCtx, "widgets", e.W.GetNamespace()+"/"+e.W.GetName(), key, verdict, stageErrSink, extTouchedSink) {
+	if declineSeedPutOnError(resCtx, "widgets", w.GetNamespace()+"/"+w.GetName(), key, verdict, stageErrSink, extTouchedSink) {
 		evictOnPermanentDecline(resCtx, inClassEvicter(resCtx, handle, inputs), verdict, key)
 		return nil
 	}
@@ -1723,8 +1714,8 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	// for boot); see seedOneRestaction's tail. A refusal skips the counter, the
 	// seeded-set Mark, the dep Record and the 4a full-list pin below.
 	if !seedTerminalPut(resCtx, handle, verdict, key, entry, terminalGuard) {
-		logSeedTerminalPutRefused("widgets", e.W.GetNamespace()+"/"+e.W.GetName())
-		return fmt.Errorf("widget %s/%s: %w", e.W.GetNamespace(), e.W.GetName(), errSeedTerminalPutRefused)
+		logSeedTerminalPutRefused("widgets", w.GetNamespace()+"/"+w.GetName())
+		return fmt.Errorf("widget %s/%s: %w", w.GetNamespace(), w.GetName(), errSeedTerminalPutRefused)
 	}
 	// counters-hygiene 2026-07-04 — see seedOneRestaction: this success Put is
 	// a seed UNIT resolved+written; wired so snowplow_phase1_bindingset_seed_resolves_total
@@ -1771,7 +1762,7 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	if !pg.paginated() {
 		slog.Default().Info("phase1.seed.rafulllist.skip_unpaginated",
 			slog.String("subsystem", "cache"),
-			slog.String("widget", e.W.GetNamespace()+"/"+e.W.GetName()),
+			slog.String("widget", w.GetNamespace()+"/"+w.GetName()),
 			slog.Int("perpage", pg.PerPage),
 			slog.Int("page", pg.Page),
 			slog.String("effect", "F4 Option 2 — widget consumes the list unpaginated; the 4a full-list "+
@@ -1779,8 +1770,57 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 		)
 		return nil
 	}
-	seedRAFullListForWidget(resCtx, in, authnNS, e.W.GetNamespace(), e.W.GetName(), pg)
+	seedRAFullListForWidget(resCtx, in, authnNS, w.GetNamespace(), w.GetName(), pg)
 	return nil
+}
+
+// liveWidgetReadFn is the seed's one read of a widget CR: the informer
+// indexer, the same read a customer /call is served from (objects.Get's
+// informer branch), never the apiserver. A var only so a hermetic test can
+// answer without an informer; production never reassigns it.
+var liveWidgetReadFn = objects.GetFromInformer
+
+// liveWidget reads the widget behind a harvested coordinate from the live
+// informer, at the moment a seed unit resolves it. It returns a copy private
+// to the caller.
+//
+//   - Present: the unit resolves the object the informer holds now.
+//   - Absent (a servable informer whose indexer lacks the object): the widget
+//     is gone. The coordinate is forgotten through the harvester's
+//     forgetCoordinate, the one removal path it has, and the unit is skipped.
+//   - Unknown (the widget GVR has no servable informer: not registered, not
+//     synced, watch broken): no answer. The unit is declined, counted, and
+//     the coordinate kept; the apiserver is never read. This differs from the
+//     harvested copy this replaces only in that nothing can be resolved
+//     without the object: the copy resolved a spec of unknown age instead.
+//     Boot reaches the seed after the informer sync barrier, so the case is a
+//     relist window or a broken watch, and the next pass resolves.
+func liveWidget(e navWidgetEntry) (*unstructured.Unstructured, bool) {
+	w, st := peekLiveWidget(e)
+	switch st {
+	case cache.ObjectPresent:
+		return w, w != nil
+	case cache.ObjectAbsent:
+		seedWidgetLiveGoneTotal.Add(1)
+		e.owner.forgetCoordinate(e.GVR, e.Namespace, e.Name)
+	default:
+		seedWidgetLiveUnknownTotal.Add(1)
+	}
+	return nil, false
+}
+
+// peekLiveWidget is liveWidget's pure read: the live object and its presence
+// verdict, with no counting and no forgetting. An observation (the walk
+// coverage figure) reads through it so it can never move a seed counter or
+// drop a harvested coordinate; only the seed's liveWidget acts on a verdict.
+func peekLiveWidget(e navWidgetEntry) (*unstructured.Unstructured, cache.ObjectPresence) {
+	return liveWidgetReadFn(e.GVR, e.Namespace, e.Name)
+}
+
+// peekLiveWidgetOK adapts peekLiveWidget to liveWidget's (object, ok) shape.
+func peekLiveWidgetOK(e navWidgetEntry) (*unstructured.Unstructured, bool) {
+	w, st := peekLiveWidget(e)
+	return w, st == cache.ObjectPresent && w != nil
 }
 
 // seedRAFullListForWidget prewarms + pins the page-independent RAFullList

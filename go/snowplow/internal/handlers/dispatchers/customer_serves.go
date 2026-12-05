@@ -59,6 +59,18 @@ package dispatchers
 // but every serve has an outcome. The SPA ignores the header; the bench reads
 // it per navigation (ruling Q8).
 //
+// CALLER CLASS AND DECLINE REASON (#1725). Every counted serve also carries
+// caller_class {browser, machine, unknown} (caller_class.go: the signed
+// principal kind, nothing claimed), and a cold serve whose resolve was refused a
+// Put carries the closed decline reason (cache.DeclineReason): from this
+// request's own Put-chain decline, else, for a cold{declined}, from the absence
+// ledger's record. They are measurement only and key nothing. The existing
+// expvar maps keep their shape (the bench parses them); the dimension is the
+// new keys snowplow_customer_serves_by_caller_total,
+// snowplow_customer_serves_cold_by_caller_total and
+// snowplow_customer_serves_declined_total, and a caller_class label on the OTLP
+// instruments (and a decline_reason one on the declined counter).
+//
 // LABELS are closed sets: handler {restactions, widgets}, outcome (above),
 // class_warm {none} and cause (coldCauses). class_warm reports the requester's
 // sign-in warm state; until that registry exists (#1265 P3) every serve is
@@ -96,6 +108,10 @@ const ServeCauseHeader = "X-Snowplow-Serve-Cause"
 const (
 	spanAttrServeOutcome   = "snowplow.serve.outcome"
 	spanAttrServeColdCause = "snowplow.serve.cold_cause"
+	// #1725 — the proven caller class and, on a cold serve whose resolve was
+	// refused a Put, the closed decline reason. Neither carries identity.
+	spanAttrServeCallerClass   = "snowplow.serve.caller_class"
+	spanAttrServeDeclineReason = "snowplow.serve.decline_reason"
 	// The cell's age when the store found it expired (ms) and the class of the
 	// TTL that governed it (cache.TTLClass). Set only on an expired_ttl or
 	// evicted_maxage cold serve.
@@ -193,11 +209,22 @@ var (
 	customerServes [numServeHandlers][numServeOutcomes]atomic.Uint64
 	// customerColdServes[h][i] — cold serves by coldCauses[i].
 	customerColdServes [numServeHandlers][]atomic.Uint64
+	// #1725 — the same counts with the caller class. The maps above keep summing
+	// every caller (their shape is parsed by the bench).
+	customerServesByCaller     [numServeHandlers][numServeOutcomes][numCallerClasses]atomic.Uint64
+	customerColdServesByCaller [numServeHandlers][numCallerClasses][]atomic.Uint64
+	// customerDeclinedServes[h][c][i] — cold serves refused a Put, by
+	// cache.DeclineReasons[i].
+	customerDeclinedServes [numServeHandlers][numCallerClasses][]atomic.Uint64
 )
 
 func init() {
 	for h := range customerColdServes {
 		customerColdServes[h] = make([]atomic.Uint64, len(coldCauses))
+		for c := range customerColdServesByCaller[h] {
+			customerColdServesByCaller[h][c] = make([]atomic.Uint64, len(coldCauses))
+			customerDeclinedServes[h][c] = make([]atomic.Uint64, len(cache.DeclineReasons))
+		}
 	}
 	// Published whatever the cache mode: with the cache off every serve is
 	// cold{cache_off}, which is the true answer (a control arm reads it). Not a
@@ -222,6 +249,124 @@ func init() {
 		}
 		return out
 	}))
+	// #1725 — the caller-class dimension, as NEW keys (the two above keep their
+	// shape).
+	expvar.Publish("snowplow_customer_serves_by_caller_total", expvar.Func(func() any {
+		out := map[string]map[string]map[string]uint64{}
+		for _, c := range CustomerServesByCallerSnapshot() {
+			if out[c.Handler] == nil {
+				out[c.Handler] = map[string]map[string]uint64{}
+			}
+			if out[c.Handler][c.Outcome] == nil {
+				out[c.Handler][c.Outcome] = map[string]uint64{}
+			}
+			out[c.Handler][c.Outcome][c.CallerClass] = c.Count
+		}
+		return out
+	}))
+	expvar.Publish("snowplow_customer_serves_cold_by_caller_total", expvar.Func(func() any {
+		out := map[string]map[string]map[string]uint64{}
+		for _, c := range CustomerColdServesByCallerSnapshot() {
+			if out[c.Handler] == nil {
+				out[c.Handler] = map[string]map[string]uint64{}
+			}
+			if out[c.Handler][c.Cause] == nil {
+				out[c.Handler][c.Cause] = map[string]uint64{}
+			}
+			out[c.Handler][c.Cause][c.CallerClass] = c.Count
+		}
+		return out
+	}))
+	expvar.Publish("snowplow_customer_serves_declined_total", expvar.Func(func() any {
+		out := map[string]map[string]map[string]uint64{}
+		for _, c := range CustomerDeclinedServesSnapshot() {
+			if out[c.Handler] == nil {
+				out[c.Handler] = map[string]map[string]uint64{}
+			}
+			if out[c.Handler][c.CallerClass] == nil {
+				out[c.Handler][c.CallerClass] = map[string]uint64{}
+			}
+			out[c.Handler][c.CallerClass][c.DeclineReason] = c.Count
+		}
+		return out
+	}))
+}
+
+// CustomerServeByCallerCell is one {handler, outcome, caller_class} count.
+type CustomerServeByCallerCell struct {
+	Handler, Outcome, ClassWarm, CallerClass string
+	Count                                    uint64
+}
+
+// CustomerServesByCallerSnapshot is every {handler, outcome, caller_class}
+// cell, pre-populated (a 0 is a reading).
+func CustomerServesByCallerSnapshot() []CustomerServeByCallerCell {
+	out := make([]CustomerServeByCallerCell, 0, int(numServeHandlers)*int(numServeOutcomes)*int(numCallerClasses))
+	for h := serveHandler(0); h < numServeHandlers; h++ {
+		for o := serveOutcome(0); o < numServeOutcomes; o++ {
+			for c := callerClass(0); c < numCallerClasses; c++ {
+				out = append(out, CustomerServeByCallerCell{
+					Handler: serveHandlerNames[h], Outcome: serveOutcomeNames[o], ClassWarm: classWarmNone,
+					CallerClass: callerClassNames[c], Count: customerServesByCaller[h][o][c].Load(),
+				})
+			}
+		}
+	}
+	return out
+}
+
+// CustomerColdServeByCallerCell is one {handler, cause, caller_class} count.
+type CustomerColdServeByCallerCell struct {
+	Handler, Cause, CallerClass string
+	Count                       uint64
+}
+
+// CustomerColdServesByCallerSnapshot is every cold cell by caller class.
+func CustomerColdServesByCallerSnapshot() []CustomerColdServeByCallerCell {
+	out := make([]CustomerColdServeByCallerCell, 0, int(numServeHandlers)*len(coldCauses)*int(numCallerClasses))
+	for h := serveHandler(0); h < numServeHandlers; h++ {
+		for i, cause := range coldCauses {
+			for c := callerClass(0); c < numCallerClasses; c++ {
+				out = append(out, CustomerColdServeByCallerCell{
+					Handler: serveHandlerNames[h], Cause: cause, CallerClass: callerClassNames[c],
+					Count: customerColdServesByCaller[h][c][i].Load(),
+				})
+			}
+		}
+	}
+	return out
+}
+
+// CustomerDeclinedServeCell is one {handler, caller_class, decline_reason}
+// count of cold serves whose resolve was refused a Put.
+type CustomerDeclinedServeCell struct {
+	Handler, CallerClass, DeclineReason string
+	Count                               uint64
+}
+
+// CustomerDeclinedServesSnapshot is every declined-serve cell, pre-populated.
+func CustomerDeclinedServesSnapshot() []CustomerDeclinedServeCell {
+	out := make([]CustomerDeclinedServeCell, 0, int(numServeHandlers)*int(numCallerClasses)*len(cache.DeclineReasons))
+	for h := serveHandler(0); h < numServeHandlers; h++ {
+		for c := callerClass(0); c < numCallerClasses; c++ {
+			for i, r := range cache.DeclineReasons {
+				out = append(out, CustomerDeclinedServeCell{
+					Handler: serveHandlerNames[h], CallerClass: callerClassNames[c],
+					DeclineReason: r.String(), Count: customerDeclinedServes[h][c][i].Load(),
+				})
+			}
+		}
+	}
+	return out
+}
+
+func declineIndex(d cache.DeclineReason) int {
+	for i, r := range cache.DeclineReasons {
+		if r == d {
+			return i
+		}
+	}
+	return -1
 }
 
 func coldCauseIndex(cause string) int {
@@ -326,6 +471,11 @@ type customerServe struct {
 	decided bool
 	outcome serveOutcome
 	cause   string
+	// caller — #1725, the proven caller class (caller_class.go).
+	caller callerClass
+	// ownDecline is this request's own Put-chain decline; ledgerDecline is the
+	// absence ledger's record for a cold{declined} lookup. Own wins.
+	ownDecline, ledgerDecline cache.DeclineReason
 	// expiry — set on an expired_ttl / evicted_maxage cold serve (#1265): the
 	// cell's age when found expired and the TTL class that governed it.
 	expiry *expiryDetail
@@ -344,6 +494,9 @@ type expiryDetail struct {
 // the decision, or refused when the dispatch returned before deciding.
 func beginCustomerServe(wri http.ResponseWriter, req *http.Request, h serveHandler) (*customerServe, func()) {
 	s := &customerServe{counted: isTopLevelCustomerCall(req), handler: h, wri: wri, ctx: req.Context()}
+	if s.counted {
+		s.caller = callerClassOf(req.Context())
+	}
 	return s, s.end
 }
 
@@ -352,15 +505,26 @@ func (s *customerServe) end() {
 		return
 	}
 	customerServes[s.handler][s.outcome].Add(1)
+	customerServesByCaller[s.handler][s.outcome][s.caller].Add(1)
 	if s.outcome == serveOutcomeRefused {
 		return // no serve to describe: no span attribute (and no header)
 	}
-	attrs := []attribute.KeyValue{attribute.String(spanAttrServeOutcome, serveOutcomeNames[s.outcome])}
+	attrs := []attribute.KeyValue{
+		attribute.String(spanAttrServeOutcome, serveOutcomeNames[s.outcome]),
+		attribute.String(spanAttrServeCallerClass, callerClassNames[s.caller]),
+	}
 	if s.outcome == serveOutcomeCold {
 		if i := coldCauseIndex(s.cause); i >= 0 {
 			customerColdServes[s.handler][i].Add(1)
+			customerColdServesByCaller[s.handler][s.caller][i].Add(1)
 		}
 		attrs = append(attrs, attribute.String(spanAttrServeColdCause, s.cause))
+		if d := s.declineReason(); d != cache.DeclineNone {
+			if i := declineIndex(d); i >= 0 {
+				customerDeclinedServes[s.handler][s.caller][i].Add(1)
+			}
+			attrs = append(attrs, attribute.String(spanAttrServeDeclineReason, d.String()))
+		}
 		if s.expiry != nil {
 			observeColdAgeAtExpiry(s.cause, s.expiry.ttlClass, s.expiry.ageMS)
 			attrs = append(attrs,
@@ -373,6 +537,33 @@ func (s *customerServe) end() {
 	trace.SpanFromContext(s.ctx).SetAttributes(attrs...)
 }
 
+// declineReason is why this serve's resolve was refused a Put, or DeclineNone:
+// the request's own decline, else the ledger's record for a cold{declined}.
+func (s *customerServe) declineReason() cache.DeclineReason {
+	if s.ownDecline != cache.DeclineNone {
+		return s.ownDecline
+	}
+	return s.ledgerDecline
+}
+
+// declinedBy records, at the Put-chain branch that refused this request's own
+// resolve, why (#1725). A no-op on a request that is not counted.
+func (s *customerServe) declinedBy(d cache.DeclineReason) {
+	if !s.counted || s.ownDecline != cache.DeclineNone {
+		return
+	}
+	s.ownDecline = d
+}
+
+// noteLedgerDecline records the ledger's reason for a cold{declined} serve,
+// right after servedLive: any other cause carries none from the ledger.
+func (s *customerServe) noteLedgerDecline(res cache.LookupResult) {
+	if !s.counted || s.cause != coldCauseDeclined || res.Miss != cache.LookupDeclined {
+		return
+	}
+	s.ledgerDecline = res.Decline
+}
+
 // refused records that the request was refused after all, by a check that
 // answers only once the resolve is entered (the #1116 reserved-extras 400:
 // nothing was read or dialled). It overrides a decision already made and
@@ -382,6 +573,7 @@ func (s *customerServe) refused() {
 		return
 	}
 	s.decided, s.outcome, s.cause, s.expiry = true, serveOutcomeRefused, "", nil
+	s.ownDecline, s.ledgerDecline = cache.DeclineNone, cache.DeclineNone
 	s.wri.Header().Del(ServeOutcomeHeader)
 	s.wri.Header().Del(ServeCauseHeader)
 }

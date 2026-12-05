@@ -97,7 +97,7 @@ func HarvestHoldsCoordinate(gvr schema.GroupVersionResource, namespace, name str
 		return false, false, false
 	}
 	for _, e := range src.nav.snapshot() {
-		if e.GVR == gvr && e.W != nil && e.W.GetNamespace() == namespace && e.W.GetName() == name {
+		if e.GVR == gvr && e.Namespace == namespace && e.Name == name {
 			nav = true
 			break
 		}

@@ -37,10 +37,10 @@ func collect1265(t *testing.T) []point {
 func serves1265(pts []point) (served, cold map[string]int64) {
 	served, cold = map[string]int64{}, map[string]int64{}
 	for _, p := range pointsFor(pts, "snowplow_customer_serves_total") {
-		served[p.attrs["handler"]+"|"+p.attrs["outcome"]+"|"+p.attrs["class_warm"]] = p.value
+		served[p.attrs["handler"]+"|"+p.attrs["outcome"]+"|"+p.attrs["class_warm"]] += p.value // summed over caller_class (#1725)
 	}
 	for _, p := range pointsFor(pts, "snowplow_customer_serves_cold_total") {
-		cold[p.attrs["handler"]+"|"+p.attrs["cause"]] = p.value
+		cold[p.attrs["handler"]+"|"+p.attrs["cause"]] += p.value // summed over caller_class (#1725)
 	}
 	return served, cold
 }
@@ -68,9 +68,9 @@ func TestCustomerServes1265_MirroredOnOTLPWithTheExpvarValues(t *testing.T) {
 	for _, p := range append(pointsFor(pts, "snowplow_customer_serves_total"), pointsFor(pts, "snowplow_customer_serves_cold_total")...) {
 		for k := range p.attrs {
 			switch k {
-			case "handler", "outcome", "class_warm", "cause":
+			case "handler", "outcome", "class_warm", "cause", "caller_class":
 			default:
-				t.Fatalf("%s emits attribute %q outside {handler, outcome, class_warm, cause}", p.metric, k)
+				t.Fatalf("%s emits attribute %q outside {handler, outcome, class_warm, cause, caller_class}", p.metric, k)
 			}
 		}
 	}

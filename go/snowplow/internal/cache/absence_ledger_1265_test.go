@@ -60,7 +60,7 @@ func TestAbsence1265_EvictedByADeleteReadsEvicted(t *testing.T) {
 func TestAbsence1265_DeclinedReadsDeclinedAndALiveCellIsLeftAlone(t *testing.T) {
 	CompleteRBACSnapshotForTest(t)
 	c := newResolvedCache(10, 1<<20, time.Hour)
-	c.NoteDeclined("never-resident")
+	c.NoteDeclined("never-resident", DeclineOther)
 	if got := abs1265Get(c, "never-resident").Miss; got != LookupDeclined {
 		t.Fatalf("a declined key reads %v, want LookupDeclined", got)
 	}
@@ -68,7 +68,7 @@ func TestAbsence1265_DeclinedReadsDeclinedAndALiveCellIsLeftAlone(t *testing.T) 
 	// later removal-less lookup could not be a hit and a later LRU eviction
 	// would read declined.
 	c.put("live", &ResolvedEntry{RawJSON: []byte(`{}`)})
-	c.NoteDeclined("live")
+	c.NoteDeclined("live", DeclineOther)
 	if got := abs1265Get(c, "live").Miss; got != LookupHit {
 		t.Fatalf("a live cell reads %v after a decline, want LookupHit", got)
 	}
@@ -77,14 +77,14 @@ func TestAbsence1265_DeclinedReadsDeclinedAndALiveCellIsLeftAlone(t *testing.T) 
 	}
 	// Nil-safe and empty-key-safe.
 	var nilStore *ResolvedCacheStore
-	nilStore.NoteDeclined("x")
-	c.NoteDeclined("")
+	nilStore.NoteDeclined("x", DeclineOther)
+	c.NoteDeclined("", DeclineOther)
 }
 
 func TestAbsence1265_RePutClearsTheRecord(t *testing.T) {
 	CompleteRBACSnapshotForTest(t)
 	c := newResolvedCache(10, 1<<20, time.Hour)
-	c.NoteDeclined("k")
+	c.NoteDeclined("k", DeclineOther)
 	c.put("k", &ResolvedEntry{RawJSON: []byte(`{}`)})
 	if c.AbsenceLedgerLenForTest() != 0 {
 		t.Fatalf("a re-Put left %d records, want 0", c.AbsenceLedgerLenForTest())
@@ -93,7 +93,7 @@ func TestAbsence1265_RePutClearsTheRecord(t *testing.T) {
 	c.put("k", &ResolvedEntry{RawJSON: []byte(`{}`)})
 	c.GetNoTouch("k")
 	// Evicted again later: the new departure is what is read, not a stale one.
-	c.NoteDeclined("other")
+	c.NoteDeclined("other", DeclineOther)
 	if got := abs1265Get(c, "k").Miss; got != LookupHit {
 		t.Fatalf("a re-stored key reads %v, want LookupHit", got)
 	}
@@ -173,7 +173,7 @@ func TestAbsence1265_LedgerIsBounded(t *testing.T) {
 	const limit = 5
 	c := newResolvedCache(limit, 1<<20, time.Hour)
 	for i := 0; i < 50; i++ {
-		c.NoteDeclined(string(rune('a'+i%26)) + string(rune('A'+i/26)))
+		c.NoteDeclined(string(rune('a'+i%26))+string(rune('A'+i/26)), DeclineOther)
 		if n := c.AbsenceLedgerLenForTest(); n > limit {
 			t.Fatalf("ledger grew to %d records past its bound %d", n, limit)
 		}
@@ -191,7 +191,7 @@ func TestAbsence1265_LedgerIsBounded(t *testing.T) {
 	}
 	// Re-noting one key does not consume extra slots as records.
 	for i := 0; i < 100; i++ {
-		c.NoteDeclined("same")
+		c.NoteDeclined("same", DeclineOther)
 	}
 	if n := c.AbsenceLedgerLenForTest(); n > limit {
 		t.Fatalf("re-noting one key grew the ledger to %d (> %d)", n, limit)
@@ -227,7 +227,7 @@ func TestAbsence1265_RepeatedNotesOfOneKeyDoNotFlushOtherKeys(t *testing.T) {
 		c.deleteForDep(others[i]) // an evicted record each
 	}
 	for i := 0; i < 200; i++ {
-		c.NoteDeclined("storm")
+		c.NoteDeclined("storm", DeclineOther)
 	}
 	for _, k := range others {
 		if got := abs1265Get(c, k).Miss; got != LookupEvicted {
@@ -247,10 +247,10 @@ func TestAbsence1265_NoteClearCyclesOfOneKeyDoNotFlushOtherKeys(t *testing.T) {
 	CompleteRBACSnapshotForTest(t)
 	c := newResolvedCache(20, 1<<20, time.Hour)
 	for i := 0; i < 10; i++ {
-		c.NoteDeclined("keep-" + string(rune('a'+i)))
+		c.NoteDeclined("keep-"+string(rune('a'+i)), DeclineOther)
 	}
 	for i := 0; i < 500; i++ {
-		c.NoteDeclined("cycle")
+		c.NoteDeclined("cycle", DeclineOther)
 		c.put("cycle", &ResolvedEntry{RawJSON: []byte(`{}`)}) // a re-Put clears the record
 		c.deleteForDep("cycle")
 	}
@@ -266,13 +266,13 @@ func TestAbsence1265_OverwritesAreCounted(t *testing.T) {
 	CompleteRBACSnapshotForTest(t)
 	c := newResolvedCache(5, 1<<20, time.Hour)
 	for i := 0; i < 5; i++ {
-		c.NoteDeclined("k" + string(rune('a'+i)))
+		c.NoteDeclined("k"+string(rune('a'+i)), DeclineOther)
 	}
 	if n := c.absenceOverwrites.Load(); n != 0 {
 		t.Fatalf("overwrites = %d before the ledger is full", n)
 	}
 	for i := 0; i < 7; i++ {
-		c.NoteDeclined("n" + string(rune('a'+i)))
+		c.NoteDeclined("n"+string(rune('a'+i)), DeclineOther)
 	}
 	if n := c.absenceOverwrites.Load(); n != 7 {
 		t.Fatalf("overwrites = %d, want 7", n)

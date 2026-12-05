@@ -302,7 +302,7 @@ func seed1477(t *testing.T, w *unstructured.Unstructured) (resolved bool) {
 		resolved = true
 		return h1WidgetUnstructured(map[string]any{}), nil
 	}
-	entry := navWidgetEntry{W: w, GVR: h1WidgetGVR, Pagination: unpaginatedPrewarm}
+	entry := liveEntry(w, h1WidgetGVR, unpaginatedPrewarm)
 	if err := seedOneWidget(seedCtx, entry, h1NS, seedModeBoot); err != nil {
 		t.Fatalf("seedOneWidget: %v", err)
 	}

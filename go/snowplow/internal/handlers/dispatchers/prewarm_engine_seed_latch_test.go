@@ -84,7 +84,7 @@ func makeWidgetEntry(ns, name string) navWidgetEntry {
 	w.SetGroupVersionKind(schema.GroupVersionKind{
 		Group: engineSeedWidgetGVR.Group, Version: engineSeedWidgetGVR.Version, Kind: "Table",
 	})
-	return navWidgetEntry{W: w, GVR: engineSeedWidgetGVR}
+	return liveEntry(w, engineSeedWidgetGVR, prewarmPagination{})
 }
 
 // makeTargets returns n per-binding targets for the seam enumerator. Each
