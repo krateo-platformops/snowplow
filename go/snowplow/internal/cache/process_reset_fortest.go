@@ -175,6 +175,10 @@ func ResetCacheProcessStateForTest() error {
 	// (process-global: keyed by reason and by L1 key). Composed — #471.
 	resetStoreSwapStatsForTest()
 
+	// 5h — #1718 the first-login lane's claim/call counters (process-global).
+	// Composed — #471.
+	ResetFirstLoginLaneStatsForTest()
+
 	// 6 — the publish container, after the incremental rebuild has quiesced.
 	err := WaitRBACRebuildQuiesceForTest(5 * time.Second)
 	PublishRBACSnapshotForTest(nil)

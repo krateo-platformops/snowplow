@@ -64,14 +64,14 @@ func TestS592_RAFullListUAFCachedCounter_CountsStoredNotAttempted(t *testing.T) 
 	}
 }
 
-// TestS592_RAFullListUAFCap_AppliesToStoredEntry pins the cap at the STORE
-// primitive, independently of the serve path that stamps HasUAF. The apiref arm
-// asserts the same thing end to end; this one fails without the harness, so a
-// future refactor of raFullListServe cannot take the cap down with it silently.
-func TestS592_RAFullListUAFCap_AppliesToStoredEntry(t *testing.T) {
+// TestS592_RAFullListUAFCell_TakesTheStandardLifetime pins, at the STORE
+// primitive, that a HasUAF raFullList cell carries NO per-entry TTLOverride
+// (#1651 removed the #118 (d) short cap). Mutant: stamp a TTLOverride for HasUAF
+// in either Put and this goes RED.
+func TestS592_RAFullListUAFCell_TakesTheStandardLifetime(t *testing.T) {
 	// #1233: this test writes the store under a complete snapshot.
 	CompleteRBACSnapshotForTest(t)
-	// A non-zero knob, so "capped" is distinguishable from "knob off".
+	// The retired knob must have no effect even when set.
 	t.Setenv("UAF_RESOLVED_TTL_SECONDS", "300")
 	ResetUAFPutDeclineCountersForTest()
 	t.Cleanup(ResetUAFPutDeclineCountersForTest)
@@ -88,14 +88,11 @@ func TestS592_RAFullListUAFCap_AppliesToStoredEntry(t *testing.T) {
 	if !ok {
 		t.Fatalf("setup: the stored cell must be readable")
 	}
-	if want := UAFResolvedTTL(); entry.TTLOverride != want {
-		t.Fatalf("#592 RED: a HasUAF raFullList cell carries TTLOverride=%v, want the short cap %v. The key stops "+
-			"this cell LEAKING; only the cap bounds it going STALE, because the key folds the requester's bindings "+
-			"and not the per-object verdicts the refilter re-evaluates.", entry.TTLOverride, want)
+	if entry.TTLOverride != 0 {
+		t.Fatalf("#1651 RED: a HasUAF raFullList cell carries TTLOverride=%v, want 0 (the standard store lifetime)", entry.TTLOverride)
 	}
 
-	// The twin primitive must agree — PutRAFullList is test-only today, but a
-	// divergence between the two would be invisible until something promoted it.
+	// The twin primitive must agree.
 	c2 := newResolvedCache(10, 1<<20, time.Hour)
 	c2.PutRAFullList(fixtureStoreVerdict, "rk-uaf2", ResolvedKeyInputs{
 		CacheEntryClass: CacheEntryClassRAFullList, HasUAF: true,
@@ -104,20 +101,7 @@ func TestS592_RAFullListUAFCap_AppliesToStoredEntry(t *testing.T) {
 	if !ok {
 		t.Fatalf("setup: PutRAFullList must store")
 	}
-	if e2.TTLOverride != UAFResolvedTTL() {
-		t.Fatalf("#592 RED: PutRAFullList and PutRAFullListIfGen disagree about the UAF cap (%v vs %v)",
-			e2.TTLOverride, UAFResolvedTTL())
-	}
-
-	// And a non-UAF cell is untouched by any of it.
-	if !c.PutRAFullListIfGen(context.Background(), fixtureStoreVerdict, "rk-plain", ResolvedKeyInputs{
-		CacheEntryClass: CacheEntryClassRAFullList,
-	}, full, c.CaptureGen("rk-plain")) {
-		t.Fatalf("setup: non-UAF cold-fill must be accepted")
-	}
-	plain, _ := c.Get("rk-plain")
-	if plain.TTLOverride != 0 {
-		t.Fatalf("#592 RED: a non-UAF raFullList cell took TTLOverride=%v, want 0 — the cap is unconditional and the "+
-			"whole class now churns at the short TTL", plain.TTLOverride)
+	if e2.TTLOverride != 0 {
+		t.Fatalf("#1651 RED: PutRAFullList stamped TTLOverride=%v on a HasUAF cell, want 0", e2.TTLOverride)
 	}
 }

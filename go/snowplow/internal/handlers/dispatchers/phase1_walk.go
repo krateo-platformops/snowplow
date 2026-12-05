@@ -541,6 +541,12 @@ func Phase1Warmup(ctx context.Context, rc *rest.Config, authnNS string) error {
 			// retention this hook exists to bound.
 			registerHarvesterGoneForgetHook(deps)
 
+			// #1646 — the first-login lane: a new identity class's landing page
+			// is built at sign-in by its own bounded worker, outside the
+			// fleet-wide prewarm queue. Subscribed here, beside the engine, with
+			// the same process-lifetime ctx.
+			startFirstLoginLane(processCtx, deps)
+
 			StartPrewarmEngine(processCtx, makeBootScopeHandler(deps), func(s prewarmScope, err error) {
 				if s.kind == scopeKindBoot {
 					// C-F4R-2: assign bootErr INSIDE closeOnce.Do. F.4's engine-owned
@@ -1400,6 +1406,9 @@ func resolveNavigationRoot(ctx context.Context, root *unstructured.Unstructured,
 // with no page/perPage, so prewarmPaginationFor("") is the unpaginated
 // (-1,-1), and the walk both resolves the root and keys its cell with it.
 func (w *phase1Walker) walkRoot(ctx context.Context, root *unstructured.Unstructured, gvr schema.GroupVersionResource) error {
+	// #1646 — the nav roots, in the order entered (INIT first): the first-login
+	// lane's declared tree starts at INIT.
+	w.navWidgetHarvester.noteRoot(gvr, root.GetNamespace(), root.GetName())
 	return w.walk(ctx, root, gvr, 0, prewarmPaginationFor(ctx, ""))
 }
 
@@ -1682,6 +1691,10 @@ func (w *phase1Walker) walk(ctx context.Context, in *unstructured.Unstructured, 
 	// apiRef RESTAction resolve — reaches populateWidgetContentL1's
 	// Cache-A gate. The bare ctx carries no sink; resolveCtx does.
 	populateWidgetContentL1(resolveCtx, gvr, in, pg.PerPage, pg.Page, res, wcGen0)
+	// #1646 — whether this widget declares nav items is read from what the walk
+	// just RESOLVED (the browser reads the resolved shape), not from the stored
+	// spec: a portal nav stores `items: []` and fills it by widgetDataTemplate.
+	w.navWidgetHarvester.noteNavDeclared(gvr, in.GetNamespace(), in.GetName(), res.Object)
 
 	// Path 3.2.2.b (0.30.221) — DEFERRED apiRef pagination. Path 3.2.2
 	// (0.30.220) ran iterateApiRefPages INLINE here on the Phase 1
@@ -1784,8 +1797,11 @@ func (w *phase1Walker) descendChildren(ctx context.Context, gvr schema.GroupVers
 			continue
 		}
 		// #74 Class 5 — skip a ref whose name/namespace still carries an
-		// UNSUBSTITUTED widget-template token. See refHasUnresolvedTemplateToken.
-		if refHasUnresolvedTemplateToken(ref) {
+		// UNSUBSTITUTED widget-template token — and #1646 — record the declared
+		// edge parent -> child for every other recursed child, also one already
+		// walked (a widget shared by two pages hangs under both). One helper, shared
+		// with the deep-page drain: declareChild.
+		if !w.declareChild(gvr, in, ref) {
 			continue
 		}
 		key := navWidgetEndpointKey(ref)
@@ -2029,6 +2045,21 @@ func extractResourcesRefsItems(obj map[string]any) []navChildRef {
 // key the visited-set is keyed on.
 func navWidgetEndpointKey(ref templatesv1.ObjectReference) string {
 	return ref.APIVersion + "|" + ref.Resource + "|" + ref.Namespace + "|" + ref.Name
+}
+
+// declareChild is the step BOTH descent loops (descendChildren and the deep-page
+// drain, iterateApiRefPages) take for a recursed child ref before the visited
+// check: a ref that still carries an unresolved template token (#74 Class 5) is
+// skipped entirely (false: no edge, the caller moves on), any other has its
+// declared edge parent -> child recorded for the first-login lane's declared
+// tree (#1646) and the walk continues (true).
+func (w *phase1Walker) declareChild(gvr schema.GroupVersionResource, in *unstructured.Unstructured, ref templatesv1.ObjectReference) bool {
+	if refHasUnresolvedTemplateToken(ref) {
+		return false
+	}
+	w.navWidgetHarvester.noteEdge(gvr, in.GetNamespace(), in.GetName(),
+		navChildKey{Resource: ref.Resource, Namespace: ref.Namespace, Name: ref.Name})
+	return true
 }
 
 // refHasUnresolvedTemplateToken reports whether a resolved child ref still
