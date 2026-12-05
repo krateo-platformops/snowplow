@@ -95,6 +95,7 @@ func TestRefreshEviction_S1d_TTLAndLRU_Silent(t *testing.T) {
 		d, store := evictionHarness(t, 100, 10*time.Millisecond)
 		const key = "L1_s1d_ttl"
 		putSelf(store, d, key, gvr, "ns", "ttl")
+		markUntrackedForTest(key) // #1724: a TTL expiry is an UNTRACKED cell's exit
 		ch, unsub := SubscribeRefresh(map[string]struct{}{key: {}})
 		defer unsub()
 

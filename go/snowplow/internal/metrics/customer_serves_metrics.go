@@ -24,7 +24,7 @@ func registerCustomerServeInstruments(m metric.Meter) error {
 		return err
 	}
 	cold, err := m.Int64ObservableCounter("snowplow_customer_serves_cold_total",
-		metric.WithDescription("The cold serves of snowplow_customer_serves_total, by handler and cause {never_stored: no cell and no record of one leaving; declined: the resolve that would have stored it was refused by a Put gate; evicted: the store removed the cell (LRU or invalidation); stale_input_resolve: the cell was absent and the live resolve was served a stale input (D2); expired_ttl / evicted_maxage: the cell was past its TTL / the max entry age; ineligible_key: no servable key (\"\" BindingUID, no identity); dry_run: an inert request; cache_off: no resolved-output store}, and caller_class (#1725, as on snowplow_customer_serves_total). #1265."))
+		metric.WithDescription("The cold serves of snowplow_customer_serves_total, by handler and cause {never_stored: no cell and no record of one leaving; declined: the resolve that would have stored it was refused by a Put gate; evicted: the store invalidated the cell (a DELETE of an input, an unrefreshable or stale-derived terminal, a rotated-key orphan drop); evicted_memory: the LRU capacity sweep removed it under memory pressure (#1724); stale_input_resolve: the cell was absent and the live resolve was served a stale input (D2); expired_ttl / evicted_maxage: the cell was past its TTL / the max entry age; ineligible_key: no servable key (\"\" BindingUID, no identity); dry_run: an inert request; cache_off: no resolved-output store}, and caller_class (#1725, as on snowplow_customer_serves_total). #1265."))
 	if err != nil {
 		return err
 	}

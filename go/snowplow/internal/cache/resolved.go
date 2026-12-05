@@ -270,6 +270,10 @@ type ResolvedEntry struct {
 	// not tell it (replaces, stale_push.go).
 	resolveStart    uint64
 	hasResolveStart bool
+	// edgesDropped (#1724) — the resolve that produced this body lost an edge at
+	// DEPS_MAX_RECORDS (depGenSink.edgeDropped, copied by putPreamble). Such an
+	// entry is untracked for its whole life.
+	edgesDropped bool
 
 	// SeedOrigin (#841, metadata only) is the seed class whose seed INSERTED
 	// this cell — SeedOriginBase / SeedOriginLearned — or "" for a cell traffic
@@ -917,6 +921,37 @@ type ResolvedCacheStore struct {
 	// shrink by ~the jitter fraction for no reason.
 	warmInLeadWindowGauge atomic.Uint64
 
+	// #1724 change-driven expiry instruments (the paired-throughput bench's
+	// inputs). Resident entries/bytes are entries/bytes; memory evictions are
+	// evict_lru_total (cold cause evicted_memory).
+	//
+	// trackedResidentGauge: resident TRACKED cells at the last reaper walk (a
+	// GAUGE). untrackedIncompleteGauge: resident cells whose dependency set lost
+	// an edge at DEPS_MAX_RECORDS and so kept the TTL (a GAUGE; > 0 means
+	// dropped_cap is leaving cells on a timer). missedMarkHealedTotal: refreshes
+	// the walk enqueued for a tracked cell whose dependency moved after its body
+	// was resolved with no dirty window open: a dirty-mark that was missed, found
+	// from state. orphanDropTotal: cells dropped at a key-rotating RBAC event
+	// because no identity known to the cell derives its key any more.
+	// refreshUnreadSincePutTotal: refresher dequeues of a cell no customer has
+	// read since its last Put, the work an orphan or an unread cell costs.
+	trackedResidentGauge       atomic.Uint64
+	untrackedIncompleteGauge   atomic.Uint64
+	missedMarkHealedTotal      atomic.Uint64
+	orphanDropTotal            atomic.Uint64
+	refreshUnreadSincePutTotal atomic.Uint64
+
+	// #1724 P2 — the reconcile audit's CURSOR over residency (cursorKeys /
+	// cursorPos, guarded by mu; see RangeMetadataCursor). The gauges publish its
+	// position and the size of the snapshot it walks, and cycles counts completed
+	// passes, so a bench reads "has every resident cell been audited, and how
+	// long does a pass take" from state.
+	cursorKeys        []string
+	cursorPos         int
+	cursorPosGauge    atomic.Uint64
+	cursorSizeGauge   atomic.Uint64
+	cursorCyclesTotal atomic.Uint64
+
 	// #354 P3 (E, B3) — warm cells whose key carries a page (Page>0 ||
 	// PerPage>0) or request extras, per identity-bound class, recomputed on the
 	// reaper walk (sizes #477). Index: b3Restactions, b3Widgets, b3RAFullList.
@@ -942,9 +977,9 @@ type ResolvedCacheStore struct {
 	// tombstone here, so PutIfGen refuses a stale in-flight write carrying a
 	// pre-removal generation and a DELETE-evicted body is never resurrected. All
 	// three fields are guarded by mu.
-	tombstones       map[string]tombstone
+	tombstones map[string]tombstone
 	// absences — #1265: why a key has no cell (absence_ledger.go). Guarded by mu.
-	absences absenceLedger
+	absences         absenceLedger
 	tombstoneTTL     time.Duration // comparable window for a bumped gen = the request write deadline (self-adapting; 0 disables the guard)
 	tombstoneSweepAt time.Time
 
@@ -1536,6 +1571,11 @@ const (
 	// was refused by a Put gate (or the cell was evicted as unstorable). Read from
 	// the absence ledger.
 	LookupDeclined
+	// LookupEvictedMemory — #1724: the cell was removed by the LRU capacity
+	// sweep under memory pressure (the byte or entry cap). It is split from
+	// LookupEvicted, which is now an invalidation only (a DELETE of an input, an
+	// unrefreshable or stale-derived terminal, a rotated-key orphan drop).
+	LookupEvictedMemory
 )
 
 // GetReportingMiss is Get plus what the lookup found (LookupMiss). Get is
@@ -1628,6 +1668,10 @@ func (c *ResolvedCacheStore) getCore(key string, touch bool) (*ResolvedEntry, Lo
 		}
 		return nil, LookupResult{Miss: LookupExpiredTTL, AgeAtExpiry: rec.age, TTLClass: rec.class}
 	}
+	// #1724 — itemExpiredLocked reports neither bound for a TRACKED entry
+	// (tracked.go): no timer removes it, only memory eviction or invalidation.
+	// Both bounds below keep applying to every UNTRACKED entry.
+	//
 	// 1.12.6 C5 (design §7) — bounded LIFETIME, measured from the first Put
 	// under this key (BornAt), which a refresh re-Put does not reset. Past
 	// the max age the entry is evicted here and the request that hit it
@@ -2186,6 +2230,11 @@ func (c *ResolvedCacheStore) inRemintWindowLocked(item *lruItem, now time.Time) 
 	if c.maxEntryAge <= 0 || item == nil || item.entry == nil || item.entry.BornAt.IsZero() {
 		return false
 	}
+	// #1724 — a tracked cell has no max entry age, so there is no window to
+	// re-mint it in (and no clock to reset).
+	if EntryTracked(item.key, item.entry) {
+		return false
+	}
 	if now.Sub(item.entry.BornAt) < c.maxEntryAge-c.remintLead() {
 		return false
 	}
@@ -2394,6 +2443,11 @@ func (c *ResolvedCacheStore) putPreamble(ctx context.Context, entry *ResolvedEnt
 	// #1198 — where this body's resolve began, for a stale serve that opens after
 	// this Put. Here, not under c.mu: the entry is not published yet.
 	entry.resolveStart, entry.hasResolveStart = DepGenStartSeqFromContext(ctx)
+	// #1724 — a resolve that lost an edge at the record cap makes an untracked
+	// entry (tracked.go), a fact the entry itself carries.
+	if s := depGenSinkFromContext(ctx); s != nil && s.edgeDropped.Load() {
+		entry.edgesDropped = true
+	}
 	return entryBytes(entry), extrasHashForEntry(entry)
 }
 
@@ -2722,7 +2776,7 @@ type ResolvedCacheStats struct {
 	EvictUnstorableTotal uint64
 	// #1265: absence-ledger records forgotten for room.
 	AbsenceLedgerOverwritesTotal uint64
-	EvictDeleteTotal     uint64 // 0.30.8: DELETE-event-driven evictions
+	EvictDeleteTotal             uint64 // 0.30.8: DELETE-event-driven evictions
 
 	// #248 — resident-suppressed gauge (see suppressedResidentGauge). Non-zero
 	// DURING the UAF-decline-freeze; distinguishes decline-frozen from
@@ -2770,6 +2824,18 @@ type ResolvedCacheStats struct {
 	// The denominator that makes a zero RemintDeadlineEnqueuedTotal readable; see
 	// the field doc on ResolvedCacheStore.warmInLeadWindowGauge.
 	WarmInLeadWindow uint64
+	// #1724 — see the field docs on ResolvedCacheStore.trackedResidentGauge.
+	DepEventsDegraded           uint64 // #1724: 1 while no cell can be tracked (dep-event worker down / nil syncCh)
+	TrackedResident             uint64
+	UntrackedIncompleteResident uint64
+	MissedMarkHealedTotal       uint64
+	OrphanDropTotal             uint64
+	RefreshUnreadSincePutTotal  uint64
+	// #1724 P2 — the reconcile audit cursor: position and size of the snapshot
+	// in this pass, and passes completed.
+	ReconcileCursorPosition    uint64
+	ReconcileCursorSize        uint64
+	ReconcileCursorCyclesTotal uint64
 
 	// #316 — proactive refreshes enqueued by the read-independent pass (see
 	// proactiveRefreshTotal). Monotonic; non-zero DURING a missed-dirty-mark
@@ -2887,6 +2953,15 @@ func (c *ResolvedCacheStore) Stats() ResolvedCacheStats {
 		RemintRefusedColdTotal:       c.remintRefusedColdTotal.Load(),
 		RemintDeadlineEnqueuedTotal:  c.remintDeadlineEnqueuedTotal.Load(),
 		WarmInLeadWindow:             c.warmInLeadWindowGauge.Load(),
+		DepEventsDegraded:            boolToU64(depEventsDegraded.Load()),
+		TrackedResident:              c.trackedResidentGauge.Load(),
+		UntrackedIncompleteResident:  c.untrackedIncompleteGauge.Load(),
+		MissedMarkHealedTotal:        c.missedMarkHealedTotal.Load(),
+		OrphanDropTotal:              c.orphanDropTotal.Load(),
+		RefreshUnreadSincePutTotal:   c.refreshUnreadSincePutTotal.Load(),
+		ReconcileCursorPosition:      c.cursorPosGauge.Load(),
+		ReconcileCursorSize:          c.cursorSizeGauge.Load(),
+		ReconcileCursorCyclesTotal:   c.cursorCyclesTotal.Load(),
 		ProactiveRefreshTotal:        c.proactiveRefreshTotal.Load(),
 		LazyItemsParsedTotal:         lazyItemsParsedTotal.Load(),
 		LazyItemsServedTotal:         lazyItemsServedTotal.Load(),
@@ -3029,6 +3104,15 @@ type ResolvedEntryMeta struct {
 	// the comparator pass, not the #378 rebuild. AgeSeconds, LifetimeSeconds and
 	// TTLRemainingSeconds still report the clocks; nothing acts on them.
 	Incremental bool `json:"incremental,omitempty"`
+	// Tracked (#1724) — the entry is TRACKED (tracked.go): its freshness is
+	// change-driven, so no TTL or max entry age applies to it. Read by the reaper
+	// walk, which then takes the missed-mark check in their place.
+	Tracked bool `json:"tracked,omitempty"`
+	// ResolveStartSeq / HasResolveStart (#1724 P3) — where the resolve that made
+	// this body began on the dep-event sequence (ResolvedEntry.resolveStart).
+	// Internal to the reaper's missed-mark check; never exported.
+	ResolveStartSeq uint64 `json:"-"`
+	HasResolveStart bool   `json:"-"`
 	// RBACSubGen is the per-subject RBAC sub-generation folded into this
 	// cell's key (#247 instrument). Together with PerPage/Page/ExtrasHash
 	// below, ResolvedEntryMeta now carries EVERY ComputeKey input except the
@@ -3246,6 +3330,51 @@ func (c *ResolvedCacheStore) RangeMetadataSample(n int, fn func(ResolvedEntryMet
 	}
 }
 
+// RangeMetadataCursor invokes fn with the metadata projection of the next UP TO
+// n live entries of a deterministic pass over residency (#1724 P2). The pass
+// snapshots the resident keys when the previous one is exhausted and walks that
+// snapshot n at a time, so every cell resident when a pass starts is visited
+// within ceil(N/n) calls: a BOUND, where RangeMetadataSample's random start gave
+// only a probability. That bound is what lets the reconcile audit stand in for
+// the TTL as the heal for a lost DELETE. A key evicted since the snapshot is
+// skipped; a cell inserted since is visited by the next pass. Cost per call is
+// O(n) under c.mu, plus one O(N) key snapshot per pass (what the reaper walk
+// already pays). The cursor's position, size and completed passes are published
+// on the stats.
+func (c *ResolvedCacheStore) RangeMetadataCursor(n int, fn func(ResolvedEntryMeta) bool) {
+	if c == nil || n <= 0 {
+		return
+	}
+	now := c.now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cursorPos >= len(c.cursorKeys) {
+		if len(c.cursorKeys) > 0 {
+			c.cursorCyclesTotal.Add(1)
+		}
+		c.cursorKeys = c.cursorKeys[:0]
+		for k := range c.index {
+			c.cursorKeys = append(c.cursorKeys, k)
+		}
+		c.cursorPos = 0
+		c.cursorSizeGauge.Store(uint64(len(c.cursorKeys)))
+	}
+	visited := 0
+	for c.cursorPos < len(c.cursorKeys) && visited < n {
+		k := c.cursorKeys[c.cursorPos]
+		c.cursorPos++
+		el, ok := c.index[k]
+		if !ok {
+			continue // evicted since the snapshot
+		}
+		visited++
+		if !fn(c.metaForItemLocked(el.Value.(*lruItem), now)) {
+			break
+		}
+	}
+	c.cursorPosGauge.Store(uint64(c.cursorPos))
+}
+
 // lifetimeSecondsOf is now − BornAt in whole seconds, 0 when BornAt is unset.
 // Split out so the walk and the single-key lookup cannot compute it
 // differently, and guarded the same way Get's max-age check is
@@ -3297,6 +3426,8 @@ func (c *ResolvedCacheStore) metaForItemLocked(item *lruItem, now time.Time) Res
 	}
 	meta.TTLOverrideSeconds = int64(entry.TTLOverride.Seconds())
 	meta.Incremental = entry.incremental() // #882 F1
+	meta.Tracked = !meta.Incremental && EntryTracked(item.key, entry)
+	meta.ResolveStartSeq, meta.HasResolveStart = entry.resolveStart, entry.hasResolveStart
 	// #247 instrument — the extras identity is NOT derived here. It was
 	// computed once at Put and carried on the item, so this stays O(1) and
 	// the full walk never hashes under c.mu (see lruItem.extrasHash).
@@ -3476,7 +3607,7 @@ func (c *ResolvedCacheStore) evictUntilUnderCapsLocked() {
 			// resident cells, which is forbidden.
 			return
 		}
-		c.removeElementLocked(victim, absenceEvicted)
+		c.removeElementLocked(victim, absenceEvictedMemory)
 		c.evictLRUTotal.Add(1)
 		transientEntries--
 	}
@@ -3513,7 +3644,7 @@ func (c *ResolvedCacheStore) removeElementLocked(el *list.Element, why absenceRe
 	c.bumpGenTombstoneLocked(item.key, item.gen)
 	delete(c.index, item.key)
 	c.order.Remove(el)
-	c.raLayerForgetLocked(item.key) // #406
+	c.raLayerForgetLocked(item.key)        // #406
 	closeListCellOf(item.entry, "evicted") // #854
 	// 1.12.6 C4 (§6.4) — a refresh-suppression marker must not outlive its
 	// key (every eviction path but deleteForDep funnels through here).
@@ -3699,7 +3830,7 @@ func (c *ResolvedCacheStore) deleteForDep(key string) bool {
 	c.recordDepartureLocked(item, absenceEvicted, c.now()) // #1265
 	delete(c.index, item.key)
 	c.order.Remove(el)
-	c.raLayerForgetLocked(item.key) // #406
+	c.raLayerForgetLocked(item.key)        // #406
 	closeListCellOf(item.entry, "deleted") // #854
 	// 1.12.7 F6a — strip the dep edges HERE, under the same hold as the
 	// index delete, so no window exists in which the key is gone and its
@@ -3854,6 +3985,10 @@ func (c *ResolvedCacheStore) reapPastMaxEntryAge() int {
 	var oldestWarm int64                                 // #378 scope gauge
 	var warmKeyedPage, warmKeyedExtras [b3Classes]uint64 // #354 P3 B3
 	var suppressedCandidates, coldCandidates, refreshCandidates []string
+	// #1724 — tracked cells carry no age bound and no body-age refresh; the walk
+	// takes their missed-mark probe instead (healMissedMarks).
+	trackedResident, untrackedIncomplete := 0, 0
+	var markProbes []missedMarkProbe
 	c.rangeMetadataBatched(reapMaxAgeBatch, func(metas []ResolvedEntryMeta, warms []bool, _ time.Duration) bool {
 		for i := range metas {
 			m := metas[i]
@@ -3873,7 +4008,7 @@ func (c *ResolvedCacheStore) reapPastMaxEntryAge() int {
 			// #378 — the verdict is warmLocked, evaluated per item under the batch
 			// hold (the same predicate getCore and reapOneMaxAgeCold use).
 			warm := warms[i]
-			if warm && !m.Incremental && m.LifetimeSeconds > oldestWarm {
+			if warm && !m.Incremental && !m.Tracked && m.LifetimeSeconds > oldestWarm {
 				oldestWarm = m.LifetimeSeconds
 			}
 			// #376 — decompose the warm set by SOURCE over this same walk. Seeded wins
@@ -3902,6 +4037,24 @@ func (c *ResolvedCacheStore) reapPastMaxEntryAge() int {
 			}
 			if m.Incremental {
 				continue // #882 F1 — no age bound applies; see the doc above
+			}
+			// #1724 — a TRACKED cell has no age bound (itemExpiredLocked) and its
+			// freshness is change-driven, so none of the three age-keyed decisions
+			// below apply: not the cold or suppressed reap, not the #316 body-age
+			// refresh, not the #506/#538 deadline refresh. In their place the walk
+			// asks whether a dependency moved after the body was resolved with no
+			// dirty window open (healMissedMarks): the state-derived witness of a
+			// missed dirty-mark, the property the body-age refresh used to cover
+			// for warm cells and the TTL for the rest.
+			if m.Tracked {
+				trackedResident++
+				if m.HasResolveStart && !proactiveRefreshDisabledForTest.Load() {
+					markProbes = append(markProbes, missedMarkProbe{key: m.KeyHash, seq: m.ResolveStartSeq})
+				}
+				continue
+			}
+			if Deps().keyDepsIncomplete(m.KeyHash) {
+				untrackedIncomplete++ // an edge was dropped at DEPS_MAX_RECORDS: this cell keeps the TTL
 			}
 			_, suppressed := RefreshSuppressedReason(m.KeyHash)
 			pastMaxAge := maxAgeSec > 0 && m.LifetimeSeconds > maxAgeSec
@@ -4016,6 +4169,10 @@ func (c *ResolvedCacheStore) reapPastMaxEntryAge() int {
 		}
 		return true // FULL walk
 	})
+	Deps().sweepDroppedMarkers(c.Has) // #1724: no drop mark outlives a key that was never stored
+	c.trackedResidentGauge.Store(uint64(trackedResident))
+	c.untrackedIncompleteGauge.Store(uint64(untrackedIncomplete))
+	c.healMissedMarks(markProbes)
 	c.suppressedResidentGauge.Store(uint64(suppressedResident))
 	c.warmPastMaxAgeGauge.Store(uint64(warmPastMaxAge))
 	c.warmSeededGauge.Store(uint64(warmSeeded))        // #376
@@ -4061,6 +4218,68 @@ func (c *ResolvedCacheStore) reapPastMaxEntryAge() int {
 		c.proactiveRefreshTotal.Add(1)
 	}
 	return reaped
+}
+
+// missedMarkProbe is one tracked cell's missed-mark question: did a dependency
+// move after the resolve that made its body began (seq).
+type missedMarkProbe struct {
+	key string
+	seq uint64
+}
+
+// unreadSinceLastPut reports whether no customer read the cell since the Put
+// that wrote its current body (#1724): no read at all, or the last read is not
+// after the body's CreatedAt. A fresh insert stamps lastRead as a cold-fill
+// (#494), so the first refresh after a fill reads as read; every later refresh
+// of a cell nobody reads counts.
+func (c *ResolvedCacheStore) unreadSinceLastPut(key string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	el, ok := c.index[key]
+	if !ok {
+		return false
+	}
+	item := el.Value.(*lruItem)
+	return item.entry != nil && (item.lastRead.IsZero() || !item.lastRead.After(item.entry.CreatedAt))
+}
+
+// missedMarkWindowOpen and missedMarkEnqueue are healMissedMarks' two effects,
+// package variables only so a test can observe the decision without standing up
+// the refresher singleton. Production never reassigns them.
+var (
+	missedMarkWindowOpen = func(key string) bool { _, open := dirtyStampFor(key); return open }
+	missedMarkEnqueue    = EnqueueRefresh
+)
+
+// healMissedMarks is #1724 P3. It enqueues a refresh for every tracked cell
+// whose dependency moved on the dep-event sequence after its body's resolve
+// began (keyDepsMovedSince) while no dirty window is open and the cell is not
+// known-stale. Every informer event stamps its buckets whether or not a
+// dirty-mark followed, so a cell that satisfies this was changed under and never
+// told: a mark lost to a panic, a teardown or a drop. It replaces the TTL (which
+// re-resolved every cell hourly) and the #316 body-age refresh as the heal for
+// that case, with no timer on the cell: the walk only reads state.
+//
+// An open dirty window (or a known-stale stamp) means a mark did arrive and the
+// refresher owns the cell, so it is left alone; a narrowable list edge is not
+// judged (its marks are filtered on purpose). The enqueue is the same
+// idempotent, deduplicated EnqueueRefresh the #316 pass uses, so the refresher's
+// customer yield, backoff and generation guard all apply. Runs outside c.mu.
+func (c *ResolvedCacheStore) healMissedMarks(probes []missedMarkProbe) {
+	if len(probes) == 0 {
+		return
+	}
+	d := Deps()
+	for _, p := range probes {
+		if !d.keyDepsMovedSince(p.key, p.seq) {
+			continue
+		}
+		if missedMarkWindowOpen(p.key) {
+			continue
+		}
+		missedMarkEnqueue(p.key)
+		c.missedMarkHealedTotal.Add(1)
+	}
 }
 
 // EvictUnrefreshable is the #444 terminal state for an identity-bound cell the
@@ -4692,4 +4911,11 @@ func loadB3(g *[b3Classes]atomic.Uint64) [b3Classes]uint64 {
 func (c *ResolvedCacheStore) staleServedAgeMSMax() int64 {
 	_, mx := c.staleServedAge.read()
 	return int64(mx)
+}
+
+func boolToU64(b bool) uint64 {
+	if b {
+		return 1
+	}
+	return 0
 }

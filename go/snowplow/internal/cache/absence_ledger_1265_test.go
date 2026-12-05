@@ -35,8 +35,10 @@ func TestAbsence1265_EvictedByTheLRUSweepReadsEvicted(t *testing.T) {
 	c.put("a", &ResolvedEntry{RawJSON: []byte(`{}`)})
 	c.put("b", &ResolvedEntry{RawJSON: []byte(`{}`)})
 	c.put("c", &ResolvedEntry{RawJSON: []byte(`{}`)}) // the sweep evicts the LRU tail: a
-	if got := abs1265Get(c, "a").Miss; got != LookupEvicted {
-		t.Fatalf("an LRU-evicted key reads %v, want LookupEvicted", got)
+	// #1724: an LRU eviction is memory pressure, read as LookupEvictedMemory;
+	// LookupEvicted is an invalidation only.
+	if got := abs1265Get(c, "a").Miss; got != LookupEvictedMemory {
+		t.Fatalf("an LRU-evicted key reads %v, want LookupEvictedMemory", got)
 	}
 	if got := abs1265Get(c, "b").Miss; got != LookupHit {
 		t.Fatalf("a resident key reads %v, want LookupHit", got)

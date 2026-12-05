@@ -20,18 +20,17 @@
 // takes rw.mu — so the audit cannot join the resolved.go / watcher.go lock
 // order (design §5.3; TestIssue1126_C3_LockOrder).
 //
-// COVERAGE — a DETECTOR, not a staleness bound. Each tick visits a random
-// window of `sample` entries, so against a residency of N the chance one
-// entry is still unvisited after T ticks is ≈ (1 − sample/N)^T. At the
-// signed defaults (512 / 30 s) and N = 100K: the expected first visit is
-// ≈ 195 ticks ≈ 1.6 h, and 99 % coverage needs ≈ 900 ticks ≈ 7.5 h —
-// LONGER than the 3600 s TTL. So for most entries the TTL fires first; the
-// audit is the backstop for entries that keep being re-Put (keep-warm
-// cells, entries C4 suppression keeps alive) and the detector that turns
-// a lost DELETE into reconcile_divergence_total > 0. It does NOT bound how
-// long a stranded entry can be served; nobody should expect it to catch a
-// lost DELETE "within a tick". Tune via DEPS_RECONCILE_SAMPLE for a
-// tighter bound (cost is O(sample) under the store mutex per tick).
+// COVERAGE — a BOUND since #1724. Each tick visits the next `sample` entries of
+// a deterministic pass over residency (ResolvedCacheStore.RangeMetadataCursor),
+// so every entry resident when a pass starts is audited within
+// ceil(N / sample) ticks: at the signed defaults (512 / 30 s) and N = 100K,
+// ≈ 196 ticks ≈ 98 min, whatever the entry's age. Until #1724 the visit was a
+// random window (≈ 7.5 h for 99 % coverage at that size) and the 3600 s TTL
+// fired first for most entries; a TRACKED entry has no TTL now, so this pass IS
+// the heal for a lost DELETE and its coverage had to become a bound, not a
+// probability. It still does not catch a lost DELETE "within a tick". Tune via
+// DEPS_RECONCILE_SAMPLE for a tighter bound (cost is O(sample) under the store
+// mutex per tick, plus one O(N) key snapshot per pass).
 //
 // OFF SWITCHES. CACHE_ENABLED=false builds nothing (no goroutine, no ticker).
 // DEPS_RECONCILE_PERIOD_SECONDS=0 disables the ticker with the cache on.
@@ -343,7 +342,7 @@ func reconcileWalk(store *ResolvedCacheStore, rw *ResourceWatcher, limit int, dr
 	}
 	if limit > 0 {
 		var cands []reconcileCandidate
-		store.RangeMetadataSample(limit, func(m ResolvedEntryMeta) bool {
+		store.RangeMetadataCursor(limit, func(m ResolvedEntryMeta) bool {
 			cands = st.collect(cands, m)
 			return true
 		})

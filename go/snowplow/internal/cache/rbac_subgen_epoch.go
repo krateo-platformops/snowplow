@@ -195,6 +195,7 @@ func rotateIfRBACEventSeenPreBuild() bool {
 	raiseSubGenTo(&rbacSubGenEpochState, nextRBACState())
 	rbacSubGenEpoch.Add(1)
 	noteIdentityClassesMayHaveMoved() // #819: tell armed tabs their keys rotated
+	scheduleOrphanDrop(nil)           // #1724: every identity rotated: re-examine every identity-bound cell (async)
 	return true
 }
 

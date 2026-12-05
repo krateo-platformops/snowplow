@@ -49,8 +49,8 @@ func TestCustomerServes1265_MirroredOnOTLPWithTheExpvarValues(t *testing.T) {
 	// Registered whatever the cache mode (with the cache off every serve is
 	// cold{cache_off}): no CACHE_ENABLED here.
 	served0, cold0 := serves1265(collect1265(t))
-	if len(served0) != 2*4 || len(cold0) != 2*9 {
-		t.Fatalf("pre-populated cells: served %d (want 8), cold %d (want 18): %v %v", len(served0), len(cold0), served0, cold0)
+	if len(served0) != 2*4 || len(cold0) != 2*10 {
+		t.Fatalf("pre-populated cells: served %d (want 8), cold %d (want 20): %v %v", len(served0), len(cold0), served0, cold0)
 	}
 	for k := range served0 {
 		if k[len(k)-len("|none"):] != "|none" {
