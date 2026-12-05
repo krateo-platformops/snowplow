@@ -172,7 +172,8 @@ NOT_GCLOUD = {
         "cli._gate_helm_lockstep", "ghcr_pull.run", "lifecycle._set_cache_via_helm", "noanswer.helm", "cert_manager.preflight",
         "crd_schema.pull", "crd_schema.pull_all", "installer_src.oci_preflight", "installer_src.prepare")},
     # git and gh (GitHub's API), never gcloud
-    **{q: "git / gh" for q in ("candidate._git", "candidate.gh_api", "testvm._git", "testvm.make_bundle")},
+    **{q: "git / gh" for q in ("candidate._git", "candidate.gh_api", "testvm._git", "testvm.make_bundle",
+                               "installer_schema_source.ls_remote")},   # git ls-remote of a public repository, no credential helper
     "browser.record_video_to_gif": "ffmpeg",
     "durable.rejudge": "bash run606_stats.sh (the statistics stage; no gcloud in it)",
     "chart_render.helm_template": "helm template of a component chart (#1702)",
