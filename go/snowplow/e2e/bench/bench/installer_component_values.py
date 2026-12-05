@@ -248,6 +248,12 @@ def _is_size(segments: list[str], value) -> bool:
 # switches and sizes are then recorded as everywhere else. A key must also be a product name (a DNS
 # label). Nothing is inferred from a key's text: every other free-form map, above all one keyed by user
 # name (a ClickHouse users map), is "a free-form map: N keys, not recorded", a named fidelity gap.
+#
+# WHERE THE TEXT COMES FROM (2026-12-05, installer 0.3.754): the installer PUBLISHES its values.schema.json without any `description`
+# (its release step values-schema-strip), so the rule above can only be applied to the installer's SOURCE schema, once
+# bench/installer_schema_source.py has proven that stripping it gives the published chart's bytes. The record keeps the maps the
+# text named (product_keyed_maps) and the proof's evidence (read.schema_source); a run's check, which sees only the published
+# schema, reads a map as product-keyed only when the RECORD lists its path and the schema still has the structure the rule needs.
 
 PRODUCT_KEYED = re.compile(r"\bkeyed by (?:the )?(?:agent|component) name\b", re.I)
 _PRODUCT_NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
@@ -259,9 +265,36 @@ def product_keyed_map(node) -> bool:
             and bool(PRODUCT_KEYED.search(str(node.get("description") or ""))))
 
 
-def component_reading(component_values, schema: dict) -> tuple[dict, dict]:
+def keyed_map_paths(schema: dict) -> list[str]:
+    """The componentValues paths (dotted, below componentValues) of the free-form maps the schema's text says are keyed by product
+    names (product_keyed_map): read from a schema that HAS its descriptions, i.e. the installer's source schema once it is proven to
+    be the published one (bench/installer_schema_source.py), never from a published chart, which carries none."""
+    out: list[str] = []
+
+    def walk(node, segs):
+        if not isinstance(node, dict):
+            return
+        if segs and product_keyed_map(node):
+            out.append(".".join(segs))
+        for k, v in _children(node).items():
+            walk(v, segs + [k])
+    walk((schema.get("properties") or {}).get("componentValues"), [])
+    return sorted(out)
+
+
+def _keyed_here(node, segments, keyed) -> bool:
+    """Whether the map at `segments` is a product-keyed one: by the schema's own text when `keyed` is None (a schema with its
+    descriptions), else by the RECORD's list of keyed map paths (a published schema has no text) AND the structure the rule
+    needs (its values have a schema of their own): a path the record does not list is never keyed, whatever the structure."""
+    if keyed is None:
+        return product_keyed_map(node)
+    return ".".join(segments) in keyed and isinstance(node, dict) and isinstance(node.get("additionalProperties"), dict)
+
+
+def component_reading(component_values, schema: dict, keyed=None) -> tuple[dict, dict]:
     """(recorded {path: switch or size}, not_recorded {path: why}) of an Installer CR's
-    spec.componentValues, by the installer chart's values `schema`."""
+    spec.componentValues, by the installer chart's values `schema`. `keyed`: the paths of the product-keyed maps when the
+    schema has no descriptions (the record's product_keyed_maps); None: the schema's own text decides."""
     if not isinstance(component_values, dict):
         raise Refused("the Installer's spec.componentValues is not a map")
     comps = _children(((schema.get("properties") or {}).get("componentValues")))
@@ -283,7 +316,7 @@ def component_reading(component_values, schema: dict) -> tuple[dict, dict]:
             # when it is a Kubernetes resource name (resource_name: standard, hugepages-<size>, or
             # domain-prefixed), and its value a size
             resource_list = _resource_list(segments)
-            product_keyed = product_keyed_map(node)
+            product_keyed = _keyed_here(node, segments, keyed)
             for k, v in value.items():
                 if k in kids:
                     walk(v, kids[k], segments + [k])
@@ -310,12 +343,12 @@ def component_reading(component_values, schema: dict) -> tuple[dict, dict]:
     return dict(sorted(recorded.items())), dict(sorted(not_recorded.items()))
 
 
-def schema_node(schema: dict, segments: list[str]) -> dict | None:
-    """The installer chart's values schema node for componentValues.<segments>, or None."""
+def schema_node(schema: dict, segments: list[str], keyed=None) -> dict | None:
+    """The installer chart's values schema node for componentValues.<segments>, or None. `keyed`: as component_reading's."""
     node = (schema.get("properties") or {}).get("componentValues")
-    for seg in segments:
+    for i, seg in enumerate(segments):
         nxt = _children(node).get(seg)
-        if nxt is None and product_keyed_map(node) and _PRODUCT_NAME.fullmatch(seg):
+        if nxt is None and i > 0 and _keyed_here(node, segments[:i], keyed) and _PRODUCT_NAME.fullmatch(seg):
             nxt = node["additionalProperties"]          # a product name under an allow-listed map
         if nxt is None:
             return None
@@ -323,13 +356,13 @@ def schema_node(schema: dict, segments: list[str]) -> dict | None:
     return node
 
 
-def declared(schema: dict, path: str) -> bool:
+def declared(schema: dict, path: str, keyed=None) -> bool:
     """The installer chart's values schema declares componentValues.<path> (a Kubernetes resource name,
     resource_name, under a declared, open resources.limits / resources.requests map counts)."""
     segs = path.split(".")
-    if schema_node(schema, segs) is not None:
+    if schema_node(schema, segs, keyed) is not None:
         return True
-    parent = schema_node(schema, segs[:-1])
+    parent = schema_node(schema, segs[:-1], keyed)
     return (parent is not None and _resource_list(segs[:-1]) and recordable_resource(segs[-1])
             and parent.get("additionalProperties") is not False)
 
@@ -357,6 +390,9 @@ def validate(rec) -> dict:
                 raise Refused(f"recorded {'.'.join(segs[:i + 2])}: a key that is no Kubernetes resource name "
                               f"(standard: {', '.join(sorted(STANDARD_RESOURCES))}, hugepages-<size>; extended: "
                               f"domain/name, without a '.')")
+    keyed = rec.get("product_keyed_maps")
+    if keyed is not None and not (isinstance(keyed, list) and all(isinstance(k, str) and k for k in keyed)):
+        raise Refused("product_keyed_maps is not a list of componentValues paths")
     for path, why in not_recorded.items():
         if not isinstance(why, str) or not why:
             raise Refused(f"not_recorded {path}: no reason")
@@ -429,6 +465,13 @@ def with_empty_maps(rec: dict | None = None, classified: dict | None = None) -> 
     return {**bench_paths(rec, classified), **{p: {} for p in empty_paths(rec)}}
 
 
+def keyed_of(rec: dict):
+    """The record's product-keyed map paths as a set (what a published schema, which has no text, is read with), or None for a record
+    taken before the list existed (the schema's own text decides)."""
+    ks = rec.get("product_keyed_maps")
+    return set(ks) if isinstance(ks, list) else None
+
+
 def unrecorded_defaults(rec: dict | None, schema: dict) -> dict:
     """{path: the installer schema's own default} of every not_recorded path (an empty map aside: it is written as `{}`) whose schema node
     declares a `default`. The schema is the installer's values.schema.json at the version the run installs."""
@@ -438,7 +481,7 @@ def unrecorded_defaults(rec: dict | None, schema: dict) -> dict:
     for p, why in sorted(rec["not_recorded"].items()):
         if why == AN_EMPTY_MAP or p.startswith("("):
             continue
-        node = schema_node(schema, p.split("."))
+        node = schema_node(schema, p.split("."), keyed_of(rec))
         if isinstance(node, dict) and "default" in node:
             out[p] = copy.deepcopy(node["default"])
     return out
@@ -536,20 +579,28 @@ def lines(rec: dict | None = None) -> list[str]:
     return out
 
 
-def record(listed, schema: dict, date: str, version: str) -> dict:
+def record(listed, schema: dict, date: str, version: str, schema_source: dict | None = None) -> dict:
+    """The record of an Installer CR's componentValues. `schema` is a schema WITH its descriptions: the installer's source schema, proven
+    to be the published chart's with its descriptions put back (bench/installer_schema_source.py; `schema_source` is that proof's
+    evidence, kept in the record's `read` block). The product-keyed maps it names are kept in the record (product_keyed_maps), because
+    the published schema a run installs has no text to name them again."""
     items = (listed or {}).get("items") if isinstance(listed, dict) else None
     if not isinstance(items, list) or len(items) != 1:
         raise Refused("the reading is not exactly one Installer")
     cv = ((items[0] or {}).get("spec") or {}).get("componentValues") or {}
     recorded, not_recorded = component_reading(cv, schema)
+    read = {"date": date, "installer_version": version,
+            "object": "installers.composition.krateo.io (the one Installer CR), spec.componentValues",
+            "rule": "switches and sizes by installer " + version + "'s values schema; every other path by "
+                    "path and reason only, never its value"}
+    if schema_source:
+        read["schema_source"] = schema_source
     return validate({
         "kind": RECORD_KIND,
-        "read": {"date": date, "installer_version": version,
-                 "object": "installers.composition.krateo.io (the one Installer CR), spec.componentValues",
-                 "rule": "switches and sizes by installer " + version + "'s values schema; every other path by "
-                         "path and reason only, never its value"},
+        "read": read,
         "recorded": recorded,
         "not_recorded": not_recorded,
+        "product_keyed_maps": keyed_map_paths(schema),
         "installer_schema": {RECEIVER_TOLERATION: receiver_settable(schema)},
     })
 
@@ -557,7 +608,7 @@ def record(listed, schema: dict, date: str, version: str) -> dict:
 def drift(rec: dict, listed, schema: dict) -> list[str]:
     items = (listed or {}).get("items") or [{}]
     cv = ((items[0] or {}).get("spec") or {}).get("componentValues") or {}
-    recorded, not_recorded = component_reading(cv, schema)
+    recorded, not_recorded = component_reading(cv, schema, keyed_of(rec))
     out = []
     for p in sorted(set(recorded) | set(rec["recorded"])):
         a, b = rec["recorded"].get(p, "absent"), recorded.get(p, "absent")
@@ -577,7 +628,8 @@ def check_chart(schema: dict, version: str, rec: dict | None = None) -> None:
     with the record's installer_schema facts (what decides the bench's own receiver toleration)."""
     rec = load() if rec is None else validate(rec)
     # every path the bench writes: the switches and sizes, and the empty maps (#1694: a closed map would reject a `{}` the schema does not name)
-    missing = sorted(p for p in with_empty_maps(rec) if not declared(schema, p))
+    keyed = keyed_of(rec)
+    missing = sorted(p for p in with_empty_maps(rec) if not declared(schema, p, keyed))
     if missing:
         raise Refused(f"installer {version} cannot express {len(missing)} of 057's recorded component value(s): "
                       f"{', '.join(missing[:8])}{' ...' if len(missing) > 8 else ''}")

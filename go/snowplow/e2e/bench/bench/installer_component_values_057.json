@@ -4,7 +4,20 @@
   "date": "2026-12-05",
   "installer_version": "0.3.754",
   "object": "installers.composition.krateo.io (the one Installer CR), spec.componentValues",
-  "rule": "switches and sizes by installer 0.3.754's values schema; every other path by path and reason only, never its value"
+  "rule": "switches and sizes by installer 0.3.754's values schema; every other path by path and reason only, never its value",
+  "schema_source": {
+   "url": "https://raw.githubusercontent.com/krateo-platformops/installer/69312dbd061c2fb79df8723b0083a857e320f522/chart/values.schema.json",
+   "repository": "krateo-platformops/installer",
+   "path": "chart/values.schema.json",
+   "tag": "0.3.754",
+   "commit": "69312dbd061c2fb79df8723b0083a857e320f522",
+   "source_sha256": "b4a60af112d663d21311f4e2c92d64df00cd7e9012effad8faa7a4a80576e413",
+   "published_sha256": "1315faf1c6ba48cdccc3febc10b195ee773716fe8c7d7c38dbac194971e2e3a8",
+   "stripped_keys": [
+    "description"
+   ],
+   "proof": "the source stripped with the installer's values_schema_strip algorithm, serialised as it does, equals the published chart's values.schema.json byte for byte"
+  }
  },
  "recorded": {
   "agentgateway-policies.cors.allowCredentials": false,
@@ -17,6 +30,10 @@
   "agentgateway-policies.tts.enabled": true,
   "agentgateway-policies.uiTokenHop.enabled": true,
   "agentgateway-policies.uiTokenHop.impersonation.enabled": false,
+  "agentiko.agents.helm.enabled": true,
+  "agentiko.agents.helm.owned": true,
+  "agentiko.agents.k8s.enabled": true,
+  "agentiko.agents.k8s.owned": true,
   "agentiko.knowledge.kubernetes.architecture": false,
   "agentiko.knowledge.kubernetes.playbook": false,
   "alert-provider.otel.enabled": true,
@@ -110,7 +127,6 @@
   "agentgateway.gateway.name": "neither a switch nor a size (the owner's ruling, 2026-11-22: switches and sizes are recorded)",
   "agentgateway.gatewayClassName": "neither a switch nor a size (the owner's ruling, 2026-11-22: switches and sizes are recorded)",
   "agentiko-mcp-server.auth.mode": "neither a switch nor a size (the owner's ruling, 2026-11-22: switches and sizes are recorded)",
-  "agentiko.agents": "a free-form map: 2 key(s) the schema does not name, not recorded (a free-form key may name an identity; a fidelity gap)",
   "alert-provider.alertPatcherGroups": "a list (neither a switch nor a size)",
   "alert-provider.crdReaderGroups": "a list (neither a switch nor a size)",
   "alerts-page.namespace": "neither a switch nor a size (the owner's ruling, 2026-11-22: switches and sizes are recorded)",
@@ -248,6 +264,9 @@
   "zendesk-organisations.organisations": "a list (neither a switch nor a size)",
   "zendesk-organisations.zendesk.baseUrl": "neither a switch nor a size (the owner's ruling, 2026-11-22: switches and sizes are recorded)"
  },
+ "product_keyed_maps": [
+  "agentiko.agents"
+ ],
  "installer_schema": {
   "otel-collector-daemonset.opentelemetry-collector.tolerations": true
  }

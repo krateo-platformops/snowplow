@@ -43,23 +43,29 @@ def _sha(path) -> str:
 # while 057 ran it, records 74 switches and sizes / 165 not-recorded paths: the 0.3.735 schema declares more switches, and the
 # bench's pins follow the record taken by `record`, never an edit)
 # RE-TAKEN 2026-12-05 on installer 0.3.754 (057 ran 0.3.754 at the read; the reading is `bench.installer_features record`, never an
-# edit): 71 switches and sizes / 167 not-recorded paths. What moved against the 2026-11-30 reading above, each cause READ (057's
+# edit): 75 switches and sizes / 166 not-recorded paths. What moved against the 2026-11-30 reading above, each cause READ (057's
 # CR on 0.3.754 and the two charts' values.schema.json), none guessed:
-#   - agentiko.agents.{helm,k8s}.{enabled,owned} (4 switches) left the RECORD, not 057: 057's CR still sets all four on 0.3.754.
-#     The recorder keeps a free-form map's keys only when the schema's own description says the map is "keyed by agent name" (the
-#     privacy rule below); 0.3.735's schema had that description on componentValues.agentiko.agents, 0.3.754's has NO description
-#     there. So the map is now "a free-form map: 2 key(s) the schema does not name, not recorded ... a fidelity gap" (one more gap
-#     line in every check's output: 7 -> 8). Nothing else is inferred from a key's text.
+#   - the four agentiko.agents.{helm,k8s}.{enabled,owned} switches are STILL recorded. The installer's release step strips every
+#     `description` from the schema it publishes (installer .github/actions/values-schema-strip), and the key allow-list reads the
+#     description "keyed by agent name"; the recorder now reads that text from the installer's SOURCE schema at the peeled tag,
+#     after proving that stripping it with the installer's own algorithm gives the published chart's bytes (bench/
+#     installer_schema_source.py; the proof's evidence is the record's read.schema_source), and keeps the keyed maps it names in
+#     product_keyed_maps (["agentiko.agents"]) for the run-time check, whose published schema has no text.
 #   - nightly-review.otel.enabled (true) entered the record: both schemas declare the switch; 057's CR set it between the readings.
 #   - not-recorded list/strings that left or entered 057's CR: krateo-keycloak-realm.groups and .oidcConfig.allowedGroups left;
 #     krateo-keycloak-realm.oidcConfig.name, agentiko-mcp-server.auth.mode (a string 057 sets) entered.
-PINNED = "d78ef7ad894f96b4f79a7f198ead527d52934fea851548545ed023c5e071a8e9"
+PINNED = "a38f57235e8a5c717c41064b872f6ae41a48fef764276980be9a4bd2ac61de52"
 
 
 def test_the_committed_record_is_the_reading_of_2026_12_05():
     rec = icv.load()
     assert rec["read"]["date"] == "2026-12-05" and rec["read"]["installer_version"] == "0.3.754"
-    assert len(rec["recorded"]) == 71 and len(rec["not_recorded"]) == 167
+    assert len(rec["recorded"]) == 75 and len(rec["not_recorded"]) == 166
+    assert rec["product_keyed_maps"] == ["agentiko.agents"]
+    ss = rec["read"]["schema_source"]
+    assert ss["tag"] == "0.3.754" and ss["commit"] == "69312dbd061c2fb79df8723b0083a857e320f522" and ss["stripped_keys"] == ["description"]
+    assert ss["url"] == f"https://raw.githubusercontent.com/krateo-platformops/installer/{ss['commit']}/chart/values.schema.json"
+    assert len(ss["source_sha256"]) == len(ss["published_sha256"]) == 64
     assert {p: rec["recorded"][p] for p in KAGENT_SWITCHES} == KAGENT_SWITCHES
     assert rec["recorded"]["kagent.kagentapp.database.postgres.bundled.storage"] == "8Gi"
     assert rec["recorded"]["snowplow.env.OTEL_LOGS_ENABLED"] == "true"
@@ -149,22 +155,57 @@ def test_the_allow_list_records_a_product_keyed_maps_switches_as_agentikos_schem
     assert rec == {"comp.byName.helm.enabled": True}
     assert nr == {"comp.byName": icv.FREE_FORM.format(n=1), "comp.byName.helm.secretName": icv.NOT_A_SWITCH_OR_SIZE}
     assert icv.declared(schema, "comp.byName.helm.enabled")
-    # the committed record, 0.3.754 (2026-12-05): the schema of 0.3.754 carries NO description on componentValues.agentiko.agents (0.3.735's
-    # said "keyed by agent name"), so the allow-list does not apply: the two agents 057 sets (helm, k8s: enabled and owned) are a
-    # named fidelity gap, and no key of the map is in the record. The rule stays as strict as above; it is the installer's text that moved.
-    rec = icv.load()
-    assert not [p for p in rec["recorded"] if p.startswith("agentiko.agents.")]
-    assert rec["not_recorded"]["agentiko.agents"] == icv.FREE_FORM.format(n=2)
-    # and the 0.3.735 archive still carries the description that made the keys recordable (the cause, read from the archive)
-    import tarfile
-    from tests import installer_archives as ia
+    # the committed record: agentiko's two agents, as 057 sets them (0.3.754 too: the text is read from the installer's source schema,
+    # since the published one has none: tests/test_installer_schema_source.py)
+    r = icv.load()["recorded"]
+    assert {p: r[p] for p in ("agentiko.agents.helm.enabled", "agentiko.agents.k8s.enabled", "agentiko.agents.helm.owned",
+                              "agentiko.agents.k8s.owned")} == dict.fromkeys(
+        ("agentiko.agents.helm.enabled", "agentiko.agents.k8s.enabled", "agentiko.agents.helm.owned", "agentiko.agents.k8s.owned"), True)
 
-    def agents_description(version: str) -> str:
-        with tarfile.open(ia.archive(version)) as tf:
-            sch = json.load(tf.extractfile("installer/values.schema.json"))
-        return sch["properties"]["componentValues"]["properties"]["agentiko"]["properties"]["agents"].get("description") or ""
-    assert icv.PRODUCT_KEYED.search(agents_description("0.3.735"))
-    assert agents_description("0.3.754") == "" and not icv.PRODUCT_KEYED.search(agents_description("0.3.754"))
+
+def test_a_published_schema_has_no_text_so_the_records_keyed_paths_decide_and_only_they():
+    """The run-time reading (published schema, no descriptions) records a product-keyed map's switches only for a path the RECORD lists,
+    and only where the structure the rule needs is there. The falsifier: the same structure at a path the record does not list (a users
+    map has it) records nothing."""
+    pub = _keyed("")                                  # a published schema: the same structure, no text
+    cv = {"comp": {"byName": {"helm": {"enabled": True, "secretName": PLANTED}, USER: {"enabled": True}}}}
+    rec, nr = icv.component_reading(cv, pub, keyed={"comp.byName"})
+    assert rec == {"comp.byName.helm.enabled": True, f"comp.byName.{USER}.enabled": True}   # a DNS-label name under a listed path
+    rec, nr = icv.component_reading(cv, pub, keyed=set())
+    assert rec == {} and nr == {"comp.byName": icv.FREE_FORM.format(n=2)}
+    assert USER not in json.dumps(icv.record({"items": [{"spec": {"componentValues": cv}}]}, pub, "d", "v"))
+    # a listed path whose schema node lost the structure (no object-valued additionalProperties) is not keyed either
+    bare = {"properties": {"componentValues": {"properties": {"comp": {"type": "object", "properties": {
+        "byName": {"type": "object"}}}}}}}
+    assert icv.component_reading(cv, bare, keyed={"comp.byName"})[0] == {}
+    # declared(): the check a run makes against the published schema accepts the recorded paths of a listed map, and refuses without
+    assert icv.declared(pub, "comp.byName.helm.enabled", {"comp.byName"})
+    assert not icv.declared(pub, "comp.byName.helm.enabled", set())
+    assert not icv.declared(bare, "comp.byName.helm.enabled", {"comp.byName"})
+
+
+def test_keyed_map_paths_come_from_the_text_only():
+    assert icv.keyed_map_paths(_keyed("Agents to deploy, keyed by agent name.")) == ["comp.byName"]
+    assert icv.keyed_map_paths(_keyed("Users keyed by user name.")) == []
+    assert icv.keyed_map_paths(_keyed("")) == []
+
+
+def test_check_chart_on_a_published_schema_needs_the_records_keyed_path():
+    """The launch-time check against the PUBLISHED chart: a record listing no keyed path cannot express agentiko's agents (run 34
+    attempt-style refusal), the committed one can."""
+    import copy
+    from bench import installer_features
+    from tests import installer_archives as ia
+    import tempfile
+    from pathlib import Path
+    with tempfile.TemporaryDirectory() as d:
+        schema = installer_features.chart_schema(str(ia.pull(Path(d) / "p", ia.RECORDED)))[1]
+    rec = icv.load()
+    icv.check_chart(schema, "0.3.754", rec)
+    no_keyed = copy.deepcopy(rec)
+    no_keyed["product_keyed_maps"] = []
+    with pytest.raises(icv.Refused, match=r"cannot express 4 of 057's recorded component value\(s\): agentiko\.agents\."):
+        icv.check_chart(schema, "0.3.754", no_keyed)
 
 
 @pytest.mark.parametrize("description", ["Users keyed by user name.", "ClickHouse users.", "", "keyed by agent"])
@@ -433,7 +474,7 @@ def test_every_deviation_says_why_and_the_owners_ruling_and_every_check_says_the
     assert any("writes componentValues.portal.readerGroups itself" in ln for ln in lines)
     gaps = [ln for ln in lines if ln.startswith("fidelity gap, componentValues.")]
     assert len(gaps) == sum(1 for w in rec["not_recorded"].values()
-                            if w.startswith(("not settable", "a free-form map"))) == 8   # 0.3.754: + agentiko.agents (see PINNED)
+                            if w.startswith(("not settable", "a free-form map"))) == 7
     # the switches that create an identity or reach outside, as the owner named them
     for p in ("portal.enableCyberjokerUser", "agentgateway-policies.stt.enabled", "agentgateway-policies.tts.enabled"):
         assert p in icv.deviations(rec)

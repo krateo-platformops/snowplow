@@ -420,7 +420,11 @@ def main(argv: list[str] | None = None) -> int:
             listed = _read_stdin()
             rec = record(listed, a.installer_pulled, a.date)
             try:
-                cvr = icv.record(listed, chart_schema(a.installer_pulled)[1], a.date, rec["read"]["installer_version"])
+                # the schema WITH its descriptions: the installer's source schema, proven to be the published chart's with them put
+                # back (the published schema has none: bench/installer_schema_source.py), fetched anonymously at the installer tag
+                from bench import installer_schema_source as iss
+                src, evidence = iss.source_schema(rec["read"]["installer_version"], a.installer_pulled)
+                cvr = icv.record(listed, src, a.date, rec["read"]["installer_version"], evidence)
             except icv.Refused as e:
                 raise Refused(str(e)) from None
             cv_out = a.component_values_out or os.path.join(os.path.dirname(os.path.abspath(a.out)),
