@@ -45,6 +45,24 @@ type Snapshot struct {
 	} `json:"scripted"`
 }
 
+// The verbs a scripted.applyStatus rule's on.verb may name (§6). A write verb arms the rule's
+// timer when that write commits (fireRules, from writes.go). verbServed arms it when snowplow first
+// serves the object to a top-level customer call (ObserveServed, #1735): the one verb no request
+// of the fake's own carries, so a story state that must stay visible for afterMs after the visitor
+// first SEES an object can be written without depending on how fast the page rendered. New refuses
+// any other verb at load: a rule whose verb is never fired is a defective rule, and leaving it
+// silent would be a capture that hangs.
+const (
+	verbCreate = "create"
+	verbPatch  = "patch"
+	verbUpdate = "update"
+	verbDelete = "delete"
+	verbServed = "served"
+)
+
+// ruleVerbs is every on.verb a rule may carry.
+var ruleVerbs = map[string]bool{verbCreate: true, verbPatch: true, verbUpdate: true, verbDelete: true, verbServed: true}
+
 // Rule is one scripted.applyStatus rule (§6).
 type Rule struct {
 	ID string `json:"id"`
