@@ -73,6 +73,7 @@ type seedAdmissionBound struct {
 	cond           *sync.Cond
 	inFlightWeight int64
 	inFlightCount  int
+	waiting        int // units parked on the gate (tests read it: waitersForTest)
 }
 
 var (
@@ -222,7 +223,10 @@ func enterSeedUnit(ctx context.Context, label string) (release func(), err error
 			b.mu.Unlock()
 			break
 		}
-		if werr := b.waitForReleaseOrCtx(ctx); werr != nil {
+		b.waiting++
+		werr := b.waitForReleaseOrCtx(ctx)
+		b.waiting--
+		if werr != nil {
 			b.mu.Unlock()
 			return nil, werr
 		}

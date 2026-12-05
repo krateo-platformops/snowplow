@@ -118,6 +118,7 @@ func i316WarmApproachingTTL(t *testing.T, c *ResolvedCacheStore, name string, tt
 	key := ComputeKey(in)
 	c.put(key, &ResolvedEntry{RawJSON: []byte(coherenceV1), Inputs: &in, CreatedAt: time.Now().Add(-ttlAgo)})
 	Deps().Record(context.Background(), key, gvr, ns, name)
+	markUntrackedForTest(key) // #1724: these tests cover the UNTRACKED #316 pass
 	if warmViaGet {
 		if _, ok := c.Get(key); !ok {
 			t.Fatalf("precondition: %s must still be a HIT (within TTL) to warm it via Get", name)

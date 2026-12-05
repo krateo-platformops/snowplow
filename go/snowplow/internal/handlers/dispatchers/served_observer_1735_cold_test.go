@@ -148,10 +148,11 @@ func TestServedObserver_RegistrationFailsWhenTheCacheIsOffAndADryRunNeverArms(t 
 	}
 }
 
-// Two concurrent calls of one permanently-declined key. The second is mid-resolve (its edge
-// recorded) while the first runs to its end: the first's deferred release strips EVERY edge of the
-// non-resident key, the second's included, before the second's body is written. Both calls are told
-// their object.
+// Two concurrent calls of one permanently-declined key. Call B parks mid-resolve holding the build
+// flight (#1646); call A, arriving meanwhile, JOINS that flight and waits instead of resolving. Once B
+// is released A wakes, re-reads, misses (the key is declined, nothing is stored) and resolves cold
+// under its own dep-gen sink. Both calls are told their object, and the declined key's tracker edges
+// are gone at the end.
 func TestServedObserver_TwoConcurrentDeclinedCallsAreEachToldTheirObject(t *testing.T) {
 	for _, tg := range s1265Targets {
 		t.Run(tg.name, func(t *testing.T) {
@@ -160,34 +161,55 @@ func TestServedObserver_TwoConcurrentDeclinedCallsAreEachToldTheirObject(t *test
 			e.requesterDialled.Store(true) // declined for every call: the key never has a cell
 			reachedB := make(chan struct{})
 			releaseB := make(chan struct{})
+			var once sync.Once
+			release := func() { once.Do(func() { close(releaseB) }) }
+			defer release() // a failing arm must never leave B parked
 			var n int
 			var mu sync.Mutex
+			resolves := func() int { mu.Lock(); defer mu.Unlock(); return n }
 			e.onResolve = func(ctx context.Context) {
 				recordsObject(ctx)
 				mu.Lock()
 				n++
 				me := n
 				mu.Unlock()
-				if me == 1 { // call B: parked mid-resolve, its edge in place
+				if me == 1 { // call B: parked mid-resolve, holding the flight
 					close(reachedB)
-					<-releaseB
+					select {
+					case <-releaseB:
+					case <-time.After(30 * time.Second):
+					}
 				}
 			}
 			ctx := h1ReqCtx(h1User)
-			done := make(chan struct{})
-			go func() { defer close(done); e.serve(ctx, nil) }() // B
+			doneB := make(chan struct{})
+			go func() { defer close(doneB); e.serve(ctx, nil) }() // B
 			select {
 			case <-reachedB:
 			case <-time.After(10 * time.Second):
 				t.Fatal("call B never reached its resolve")
 			}
-			e.serve(ctx, nil) // A runs to its end: its release strips the key's edges, B's too
+			doneA := make(chan struct{})
+			go func() { defer close(doneA); e.serve(ctx, nil) }() // A joins B's flight
+			l1646WaitFor(t, "call A to wait in the join", func() bool { return buildJoinWaiting.Load() == 1 })
+			if got := resolves(); got != 1 {
+				t.Fatalf("call A resolved (%d resolves) while B still held the flight: it did not wait for the build", got)
+			}
+			release()
+			for name, d := range map[string]chan struct{}{"A": doneA, "B": doneB} {
+				select {
+				case <-d:
+				case <-time.After(10 * time.Second):
+					t.Fatalf("call %s never finished after B was released", name)
+				}
+			}
+			if got := resolves(); got != 2 {
+				t.Fatalf("%d resolves after both calls, want 2: the joiner did not resolve cold after its wait", got)
+			}
 			key, _, _ := e.key(t, ctx)
 			if held := len(cache.Deps().EdgesUnder(key)); held != 0 {
-				t.Fatalf("setup: the tracker holds %d edges under the key after A's release; the arm proves nothing", held)
+				t.Fatalf("the tracker holds %d edges under the declined key after both calls", held)
 			}
-			close(releaseB)
-			<-done
 			calls := rec.settle(t)
 			if len(calls) != 2 {
 				t.Fatalf("two concurrent calls, %d notifications: %v", len(calls), calls)

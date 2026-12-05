@@ -1,0 +1,1798 @@
+# Rendered from krateo-platformops/portal @ d3a3ef222c6811c66cfbab1e52921489bc357bac (helm template rel ./helm/blueprints-page --namespace krateo-system --set platformName=demo,
+# Chart.yaml version placeholders set to 0.0.0). Read-only fixture for snowplow#1646; do not edit by hand.
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Alert
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: alert-blueprint-detail-defaults-folded
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: blueprint-detail
+    namespace: krateo-blueprints
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items: []
+  widgetData:
+    rowsMonospace: true
+    showIcon: true
+    title: ''
+    type: info
+  widgetDataTemplate:
+  - expression: ${ .schemaDefaults.title // "" }
+    forPath: title
+  - expression: ${ .schemaDefaults.action // "" }
+    forPath: description
+  - expression: ${ .schemaDefaults.rows // [] }
+    forPath: rows
+  - expression: '${ .schemaDefaults.rowsFold // { label: "" } }'
+    forPath: rowsFold
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Alert
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: alert-blueprint-detail-defaults
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: blueprint-detail
+    namespace: krateo-blueprints
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items: []
+  widgetData:
+    rowsMonospace: true
+    showIcon: true
+    title: ''
+    type: info
+  widgetDataTemplate:
+  - expression: ${ .schemaDefaults.title // "" }
+    forPath: title
+  - expression: ${ .schemaDefaults.action // "" }
+    forPath: description
+  - expression: ${ .schemaDefaults.rows // [] }
+    forPath: rows
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Alert
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: alert-blueprint-detail-definition-failed
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: blueprint-detail
+    namespace: krateo-blueprints
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items: []
+  widgetData:
+    showIcon: true
+    title: ''
+    type: error
+  widgetDataTemplate:
+  - expression: ${ .definitionAlert.title // "" }
+    forPath: title
+  - expression: ${ .definitionAlert.action // "" }
+    forPath: description
+  - expression: ${ .definitionAlert.reason // "" }
+    forPath: tag
+  - expression: ${ .definitionAlert.message // "" }
+    forPath: details
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Alert
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: alert-blueprint-detail-migrated
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: blueprint-detail
+    namespace: krateo-blueprints
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items: []
+  widgetData:
+    showIcon: true
+    title: ''
+  widgetDataTemplate:
+  - expression: ${ .migratedValues.alert.title // "" }
+    forPath: title
+  - expression: ${ .migratedValues.alert.description // "" }
+    forPath: description
+  - expression: ${ .migratedValues.alert.type // "info" }
+    forPath: type
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Button
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: blueprint-detail-ask-agentiko
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: blueprint-detail
+    namespace: krateo-blueprints
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items: []
+  widgetData:
+    actions:
+      navigate:
+      - id: ask
+        path: /blueprints
+        type: navigate
+    clickActionId: ask
+    intent: agentiko
+    label: "Ask Agentiko \u2192"
+    size: middle
+  widgetDataTemplate:
+  - expression: '${ { navigate: [ { id: "ask", type: "navigate", path: (if (.askHref // "") != "" then .askHref else "/blueprints" end) } ] } }'
+    forPath: actions
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Button
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: blueprint-detail-create
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: blueprint-detail
+    namespace: krateo-blueprints
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items: []
+  widgetData:
+    actions:
+      navigate:
+      - id: create
+        path: /blueprints
+        type: navigate
+    clickActionId: create
+    icon: fa-plus
+    label: Create
+    size: middle
+    type: primary
+  widgetDataTemplate:
+  - expression: '${ { navigate: [ { id: "create", type: "navigate", path: ("/blueprints/" + (.namespace) + "/" + (.name) + "/new") } ] } }'
+    forPath: actions
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Button
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: blueprint-detail-delete
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: blueprint-detail
+    namespace: krateo-blueprints
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items: []
+  resourcesRefsTemplate:
+  - template:
+      apiVersion: ${ .gvr.apiVersion }
+      id: delete-compdef
+      name: ${ .gvr.name }
+      namespace: ${ .gvr.namespace }
+      resource: ${ .gvr.resource }
+      verb: DELETE
+  widgetData:
+    actions:
+      rest:
+      - headers:
+        - 'Accept: application/json'
+        id: delete
+        loading:
+          display: true
+        onSuccessNavigateTo: /blueprints
+        requireConfirmation: true
+        resourceRefId: delete-compdef
+        successMessage: Blueprint uninstalled
+        type: rest
+    clickActionId: delete
+    danger: true
+    icon: fa-trash
+    label: Uninstall
+    size: middle
+    type: default
+  widgetDataTemplate:
+  - expression: ${ .confirmation }
+    forPath: actions.rest[0].confirmation
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Button
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: blueprint-detail-fleet
+  namespace: krateo-blueprints
+spec:
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items:
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: fleet-rollout-form
+      name: fleet-rollout
+      namespace: krateo-blueprints
+      resource: forms
+      verb: GET
+  widgetData:
+    actions:
+      openDrawer:
+      - id: open-fleet-rollout
+        resourceRefId: fleet-rollout-form
+        size: large
+        title: Deploy to fleet
+        type: openDrawer
+    clickActionId: open-fleet-rollout
+    icon: fa-share-nodes
+    label: Deploy to fleet
+    size: middle
+    type: default
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Button
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: blueprint-detail-marketplace
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: blueprint-detail
+    namespace: krateo-blueprints
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items: []
+  widgetData:
+    actions:
+      navigate:
+      - id: marketplace
+        path: /marketplace
+        type: navigate
+    clickActionId: marketplace
+    icon: fa-store
+    label: View in marketplace
+    size: middle
+    type: default
+  widgetDataTemplate:
+  - expression: '${ { navigate: [ { id: "marketplace", type: "navigate", path: (if (.marketplaceHref // "") != "" then .marketplaceHref else "/marketplace" end) } ] } }'
+    forPath: actions
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Button
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: blueprints-ask-agentiko
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: blueprints-cards
+    namespace: krateo-system
+  keyExtras:
+  - origin
+  - projects
+  - q
+  resourcesRefs:
+    items: []
+  widgetData:
+    actions:
+      navigate:
+      - id: ask
+        path: /blueprints
+        type: navigate
+    clickActionId: ask
+    intent: agentiko
+    label: "Ask Agentiko \u2192"
+    size: middle
+  widgetDataTemplate:
+  - expression: '${ { navigate: [ { id: "ask", type: "navigate", path: (if (.askHref // "") != "" then .askHref else "/blueprints" end) } ] } }'
+    forPath: actions
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Card
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: card-blueprint-detail-compositions
+  namespace: krateo-blueprints
+spec:
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items:
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: blueprint-detail-compositions
+      name: blueprint-detail-compositions
+      namespace: krateo-blueprints
+      resource: listies
+      verb: GET
+  widgetData:
+    items:
+    - resourceRefId: blueprint-detail-compositions
+    title: Running compositions
+    titleVariant: eyebrow
+    variant: outlined
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Card
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: card-blueprint-detail-contents
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: blueprint-detail
+    namespace: krateo-blueprints
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items:
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: list-blueprint-detail-contents
+      name: list-blueprint-detail-contents
+      namespace: krateo-blueprints
+      resource: listies
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: paragraph-blueprint-detail-contents-foot
+      name: blueprint-detail-contents-foot
+      namespace: krateo-blueprints
+      resource: paragraphs
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: paragraph-blueprint-detail-contents-title-unknown
+      name: blueprint-detail-contents-title-unknown
+      namespace: krateo-blueprints
+      resource: paragraphs
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: paragraph-blueprint-detail-contents-title-none
+      name: blueprint-detail-contents-title-none
+      namespace: krateo-blueprints
+      resource: paragraphs
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: paragraph-blueprint-detail-contents-body
+      name: blueprint-detail-contents-body
+      namespace: krateo-blueprints
+      resource: paragraphs
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: paragraph-blueprint-detail-contents-hint
+      name: blueprint-detail-contents-hint
+      namespace: krateo-blueprints
+      resource: paragraphs
+      verb: GET
+  widgetData:
+    extra: ''
+    items:
+    - resourceRefId: paragraph-blueprint-detail-contents-title-none
+    - resourceRefId: paragraph-blueprint-detail-contents-body
+    title: What it creates
+  widgetDataTemplate:
+  - expression: "${ .contents.extra // \"\u2014\" }"
+    forPath: extra
+  - expression: '${ (.contents.state // "none") as $s | if $s == "known" then [ { resourceRefId: "list-blueprint-detail-contents" }, { resourceRefId: "paragraph-blueprint-detail-contents-foot" } ] elif $s == "unknown" then [ { resourceRefId: "paragraph-blueprint-detail-contents-title-unknown" }, { resourceRefId: "paragraph-blueprint-detail-contents-body" }, { resourceRefId: "paragraph-blueprint-detail-contents-hint" } ] else [ { resourceRefId: "paragraph-blueprint-detail-contents-title-none" }, { resourceRefId: "paragraph-blueprint-detail-contents-body" } ] end }'
+    forPath: items
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Card
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: card-blueprint-detail-impact
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: upgrade-impact
+    namespace: krateo-blueprints
+  keyExtras:
+  - name
+  - namespace
+  - to
+  resourcesRefs:
+    items:
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: blueprint-impact-summary
+      name: blueprint-impact-summary
+      namespace: krateo-blueprints
+      resource: paragraphs
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: blueprint-impact-note
+      name: blueprint-impact-note
+      namespace: krateo-blueprints
+      resource: paragraphs
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: blueprint-impact-table
+      name: blueprint-impact-table
+      namespace: krateo-blueprints
+      resource: tables
+      verb: GET
+  widgetData:
+    extra: ''
+    items:
+    - resourceRefId: blueprint-impact-summary
+    - resourceRefId: blueprint-impact-note
+    title: What this update changes
+  widgetDataTemplate:
+  - expression: "${ (.from // \"?\") + \" \u2192 \" + (.to // \"?\") }"
+    forPath: extra
+  - expression: '${ [ { resourceRefId: "blueprint-impact-summary" }, { resourceRefId: "blueprint-impact-note" } ] + (if ((.rows // []) | length) > 0 then [ { resourceRefId: "blueprint-impact-table" } ] else [] end) }'
+    forPath: items
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Card
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: card-blueprint-detail-info
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: blueprint-detail
+    namespace: krateo-blueprints
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items:
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: descriptions-blueprint-detail-info
+      name: descriptions-blueprint-detail-info
+      namespace: krateo-blueprints
+      resource: descriptions
+      verb: GET
+  widgetData:
+    extra: ''
+    extraStatus: green
+    extraVariant: tag
+    items:
+    - resourceRefId: descriptions-blueprint-detail-info
+    title: Details
+  widgetDataTemplate:
+  - expression: "${ if .updateAvailable then (\"Update available \u2192 \" + .latestVersion) elif (.latestVersion // \"\") != \"\" then \"Up to date\" else \"\" end }"
+    forPath: extra
+  - expression: ${ if .updateAvailable then "orange" else "green" end }
+    forPath: extraStatus
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Card
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: card-blueprint-detail-metadata
+  namespace: krateo-blueprints
+spec:
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items:
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: descriptions-blueprint-detail-metadata
+      name: descriptions-blueprint-detail-metadata
+      namespace: krateo-blueprints
+      resource: descriptions
+      verb: GET
+  widgetData:
+    items:
+    - resourceRefId: descriptions-blueprint-detail-metadata
+    title: Metadata
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Card
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: card-blueprint-detail-update
+  namespace: krateo-blueprints
+spec:
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items:
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: blueprint-update-form
+      name: blueprint-update
+      namespace: krateo-blueprints
+      resource: forms
+      verb: GET
+  widgetData:
+    items:
+    - resourceRefId: blueprint-update-form
+    title: Update version
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Card
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: card-blueprint-impact-picker
+  namespace: krateo-blueprints
+spec:
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items:
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: blueprint-impact-target
+      name: blueprint-impact-target
+      namespace: krateo-blueprints
+      resource: selects
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: blueprint-impact-hint
+      name: blueprint-impact-hint
+      namespace: krateo-blueprints
+      resource: paragraphs
+      verb: GET
+  widgetData:
+    items:
+    - resourceRefId: blueprint-impact-target
+    - resourceRefId: blueprint-impact-hint
+    title: Preview update impact
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Card
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: create-form-card
+  namespace: krateo-blueprints
+spec:
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items:
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: blueprint-form
+      name: blueprint-create
+      namespace: krateo-blueprints
+      resource: forms
+      verb: GET
+  widgetData:
+    extra: Fields come from the selected blueprint
+    items:
+    - resourceRefId: blueprint-form
+    title: Configuration
+    titleVariant: eyebrow
+    variant: outlined
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Descriptions
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: descriptions-blueprint-detail-info
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: blueprint-detail
+    namespace: krateo-blueprints
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items: []
+  widgetData:
+    bordered: true
+    column: 1
+    items: []
+    size: small
+  widgetDataTemplate:
+  - expression: '${ [ { label: "Chart", value: (.chart // "") }, { label: "Installed version", value: (.currentVersion // "") }, { label: "Latest version", value: (.latestLabel // .latestVersion // "") } ] + (if ((.upgrades.line // "") | tostring) != "" then [ { label: "Upgrades", value: (.upgrades.line | tostring) } + (if ((.upgrades.href // "") | tostring) != "" then { href: (.upgrades.href | tostring) } else {} end) ] else [] end) + (if ((.inputs // "") | tostring) != "" then [ { label: "Inputs", value: (.inputs | tostring) } + (if ((.inputsHref // "") | tostring) != "" then { href: (.inputsHref | tostring) } else {} end) ] else [] end) + (if ((.migratedValues.line // "") | tostring) != "" then [ { label: "Values check", value: (.migratedValues.line | tostring) } ] else [] end) }'
+    forPath: items
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Descriptions
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: descriptions-blueprint-detail-metadata
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: blueprint-detail
+    namespace: krateo-blueprints
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items: []
+  widgetData:
+    bordered: true
+    column: 1
+    items: []
+    size: small
+  widgetDataTemplate:
+  - expression: '${ [ { label: "Namespace", value: (.detail.metadata.namespace // "") }, { label: "UID", value: (.detail.metadata.uid // "") } ] + ((.detail.metadata.labels // {}) | to_entries | map({ label: ("label/" + .key), value: .value })) }'
+    forPath: items
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Dropdown
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: blueprint-detail-more
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: blueprint-detail
+    namespace: krateo-blueprints
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items:
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: blueprint-detail-delete
+      name: blueprint-detail-delete
+      namespace: krateo-blueprints
+      resource: buttons
+      verb: GET
+  widgetData:
+    allowedResources:
+    - buttons
+    ariaLabel: More actions
+    items:
+    - resourceRefId: blueprint-detail-delete
+    placement: bottomRight
+  widgetDataTemplate:
+  - expression: '${ if (.may.uninstall != false) then [ { resourceRefId: "blueprint-detail-delete" } ] else [] end }'
+    forPath: items
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Flex
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: blueprint-detail-actions
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: blueprint-detail
+    namespace: krateo-blueprints
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items:
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: blueprint-detail-marketplace
+      name: blueprint-detail-marketplace
+      namespace: krateo-blueprints
+      resource: buttons
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: blueprint-detail-ask-agentiko
+      name: blueprint-detail-ask-agentiko
+      namespace: krateo-blueprints
+      resource: buttons
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: blueprint-detail-create
+      name: blueprint-detail-create
+      namespace: krateo-blueprints
+      resource: buttons
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: blueprint-detail-fleet
+      name: blueprint-detail-fleet
+      namespace: krateo-blueprints
+      resource: buttons
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: blueprint-detail-more
+      name: blueprint-detail-more
+      namespace: krateo-blueprints
+      resource: dropdowns
+      verb: GET
+  widgetData:
+    allowedResources:
+    - buttons
+    - dropdowns
+    gap: small
+    items:
+    - resourceRefId: blueprint-detail-marketplace
+    - resourceRefId: blueprint-detail-fleet
+    - resourceRefId: blueprint-detail-ask-agentiko
+    - resourceRefId: blueprint-detail-create
+    - resourceRefId: blueprint-detail-more
+    vertical: false
+  widgetDataTemplate:
+  - expression: '${ [ { resourceRefId: "blueprint-detail-marketplace" } ] + (if (.may.fleet != false) then [ { resourceRefId: "blueprint-detail-fleet" } ] else [] end) + [ { resourceRefId: "blueprint-detail-ask-agentiko" }, { resourceRefId: "blueprint-detail-create" }, { resourceRefId: "blueprint-detail-more" } ] }'
+    forPath: items
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Flex
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: blueprint-detail-col-left
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: blueprint-detail
+    namespace: krateo-blueprints
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items:
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: alert-blueprint-detail-migrated
+      name: alert-blueprint-detail-migrated
+      namespace: krateo-blueprints
+      resource: alerts
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: card-blueprint-detail-info
+      name: card-blueprint-detail-info
+      namespace: krateo-blueprints
+      resource: cards
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: card-blueprint-detail-metadata
+      name: card-blueprint-detail-metadata
+      namespace: krateo-blueprints
+      resource: cards
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: card-blueprint-detail-compositions
+      name: card-blueprint-detail-compositions
+      namespace: krateo-blueprints
+      resource: cards
+      verb: GET
+  widgetData:
+    allowedResources:
+    - cards
+    - alerts
+    gap: middle
+    items:
+    - resourceRefId: card-blueprint-detail-info
+    - resourceRefId: card-blueprint-detail-metadata
+    - resourceRefId: card-blueprint-detail-compositions
+    vertical: true
+  widgetDataTemplate:
+  - expression: '${ (if (.migratedValues.alert // null) != null then [ { resourceRefId: "alert-blueprint-detail-migrated" } ] else [] end) + [ { resourceRefId: "card-blueprint-detail-info" }, { resourceRefId: "card-blueprint-detail-metadata" }, { resourceRefId: "card-blueprint-detail-compositions" } ] }'
+    forPath: items
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Flex
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: blueprint-detail-col-right
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: blueprint-detail
+    namespace: krateo-blueprints
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items:
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: card-blueprint-detail-contents
+      name: card-blueprint-detail-contents
+      namespace: krateo-blueprints
+      resource: cards
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: card-blueprint-detail-update
+      name: card-blueprint-detail-update
+      namespace: krateo-blueprints
+      resource: cards
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: card-blueprint-impact-picker
+      name: card-blueprint-impact-picker
+      namespace: krateo-blueprints
+      resource: cards
+      verb: GET
+  widgetData:
+    allowedResources:
+    - cards
+    gap: middle
+    items:
+    - resourceRefId: card-blueprint-detail-contents
+    - resourceRefId: card-blueprint-detail-update
+    vertical: true
+  widgetDataTemplate:
+  - expression: '${ [ { resourceRefId: "card-blueprint-detail-contents" } ] + if .may.update == false then [] else [ { resourceRefId: "card-blueprint-detail-update" } ] + (if (((.availableVersions // []) - [(.currentVersion // "")]) | length) > 0 then [ { resourceRefId: "card-blueprint-impact-picker" } ] else [] end) end }'
+    forPath: items
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Flex
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: blueprints-filterbar
+  namespace: krateo-blueprints
+spec:
+  resourcesRefs:
+    items:
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: blueprints-category-chips
+      name: blueprints-category-chips
+      namespace: krateo-blueprints
+      resource: listies
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: blueprints-search
+      name: blueprints-search
+      namespace: krateo-blueprints
+      resource: inputs
+      verb: GET
+  widgetData:
+    align: center
+    allowedResources:
+    - listies
+    - inputs
+    gap: large
+    items:
+    - resourceRefId: blueprints-category-chips
+    - resourceRefId: blueprints-search
+    justify: space-between
+    wrap: true
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Flex
+metadata:
+  annotations:
+    krateo.io/nav-order: '910'
+    krateo.io/nav-path: /blueprints/{namespace}/{name}/new
+    krateo.io/verbose: 'true'
+  name: page-blueprint-create
+  namespace: krateo-blueprints
+spec:
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items:
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: blueprint-create-page-header
+      name: blueprint-create-page-header
+      namespace: krateo-blueprints
+      resource: pageheaders
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: create-wizard
+      name: create-wizard
+      namespace: krateo-blueprints
+      resource: steps
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: create-form-card
+      name: create-form-card
+      namespace: krateo-blueprints
+      resource: cards
+      verb: GET
+  widgetData:
+    allowedResources:
+    - pageheaders
+    - cards
+    - steps
+    gap: middle
+    items:
+    - resourceRefId: blueprint-create-page-header
+    - resourceRefId: create-wizard
+    - resourceRefId: create-form-card
+    vertical: true
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Flex
+metadata:
+  annotations:
+    krateo.io/nav-order: '920'
+    krateo.io/nav-path: /blueprints/{namespace}/{name}
+    krateo.io/verbose: 'true'
+  name: page-blueprint-detail
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: blueprint-detail
+    namespace: krateo-blueprints
+  keyExtras:
+  - name
+  - namespace
+  - to
+  resourcesRefs:
+    items:
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: blueprint-detail-page-header
+      name: blueprint-detail-page-header
+      namespace: krateo-blueprints
+      resource: pageheaders
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: alert-blueprint-detail-definition-failed
+      name: alert-blueprint-detail-definition-failed
+      namespace: krateo-blueprints
+      resource: alerts
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: alert-blueprint-detail-defaults
+      name: alert-blueprint-detail-defaults
+      namespace: krateo-blueprints
+      resource: alerts
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: alert-blueprint-detail-defaults-folded
+      name: alert-blueprint-detail-defaults-folded
+      namespace: krateo-blueprints
+      resource: alerts
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: blueprint-detail-grid
+      name: blueprint-detail-grid
+      namespace: krateo-blueprints
+      resource: rows
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: card-blueprint-detail-impact
+      name: card-blueprint-detail-impact
+      namespace: krateo-blueprints
+      resource: cards
+      verb: GET
+  widgetData:
+    allowedResources:
+    - pageheaders
+    - alerts
+    - rows
+    - cards
+    gap: middle
+    items:
+    - resourceRefId: blueprint-detail-page-header
+    - resourceRefId: blueprint-detail-grid
+    vertical: true
+  widgetDataTemplate:
+  - expression: '${ [ { resourceRefId: "blueprint-detail-page-header" } ] + (if (.definitionAlert // null) != null then [ { resourceRefId: "alert-blueprint-detail-definition-failed" } ] else [] end) + (if (.schemaDefaults // null) == null then [] elif (.schemaDefaults.rowsFold // null) != null then [ { resourceRefId: "alert-blueprint-detail-defaults-folded" } ] else [ { resourceRefId: "alert-blueprint-detail-defaults" } ] end) + [ { resourceRefId: "blueprint-detail-grid" } ] + (if (((.to // "") != "") and ((.to // "") != (.currentVersion // ""))) then [ { resourceRefId: "card-blueprint-detail-impact" } ] else [] end) }'
+    forPath: items
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Flex
+metadata:
+  annotations:
+    krateo.io/nav-group: Operations
+    krateo.io/nav-icon: fa-layer-group
+    krateo.io/nav-label: Blueprints
+    krateo.io/nav-order: '3'
+    krateo.io/nav-path: /blueprints
+    krateo.io/verbose: 'true'
+  name: page-blueprints
+  namespace: krateo-blueprints
+spec:
+  resourcesRefs:
+    items:
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: blueprints-page-header
+      name: blueprints-page-header
+      namespace: krateo-blueprints
+      resource: pageheaders
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: blueprints-filterbar
+      name: blueprints-filterbar
+      namespace: krateo-blueprints
+      resource: flexes
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: blueprints-grid
+      name: blueprints-grid
+      namespace: krateo-blueprints
+      resource: listies
+      verb: GET
+  widgetData:
+    allowedResources:
+    - pageheaders
+    - flexes
+    - listies
+    gap: middle
+    items:
+    - resourceRefId: blueprints-page-header
+    - resourceRefId: blueprints-filterbar
+    - resourceRefId: blueprints-grid
+    vertical: true
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Form
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: blueprint-create
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: blueprint-formdef
+    namespace: krateo-blueprints
+  identityContext:
+  - username
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items: []
+  resourcesRefsTemplate:
+  - template:
+      apiVersion: ${ .apiVersion }
+      id: create-composition
+      namespace: ${ .createNamespace }
+      resource: ${ .resource }
+      verb: POST
+  - iterator: ${ .optionRefs }
+    template:
+      apiVersion: templates.krateo.io/v1
+      id: ${ .id }
+      name: ${ .name }
+      namespace: ${ .namespace }
+      resource: restactions
+      verb: GET
+  widgetData:
+    actions:
+      rest:
+      - headers:
+        - 'Content-Type: application/json'
+        id: submit
+        onSuccessNavigateTo: ${ "/compositions/" + .json.metadata.namespace + "/" + .json.metadata.name }
+        payloadToOverride:
+        - name: metadata.name
+          value: ${ .json.__composition_name__ }
+        - name: metadata.namespace
+          value: ${ .json.__composition_namespace__ }
+        - name: spec
+          value: ${ .json | del(.__composition_name__) | del(.__composition_namespace__) }
+        resourceRefId: create-composition
+        successMessage: Composition created
+        type: rest
+    buttonConfig:
+      draft:
+        icon: fa-floppy-disk
+        label: Save draft
+      primary:
+        label: Create composition
+      secondary:
+        label: Cancel
+        navigateTo: /blueprints
+    draftActionId: save-draft
+    layout: vertical
+    reviewBeforeSubmit: true
+    schema: {}
+    submitActionId: submit
+  widgetDataTemplate:
+  - expression: ${ .schemaSpec }
+    forPath: schema
+  - expression: ${ .stringSchema }
+    forPath: stringSchema
+  - expression: ${ .propertiesToHide }
+    forPath: propertiesToHide
+  - expression: ${ .autocomplete // [] }
+    forPath: autocomplete
+  - expression: ${ .dependencies // [] }
+    forPath: dependencies
+  - expression: ${ .notice // "" }
+    forPath: notice
+  - expression: ${ .notices // [] }
+    forPath: notices
+  - expression: ${ .noNamespace // false }
+    forPath: submitDisabled
+  - expression: ${ .initialValues }
+    forPath: initialValues
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Form
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: blueprint-update
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: blueprint-detail
+    namespace: krateo-blueprints
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items: []
+  resourcesRefsTemplate:
+  - template:
+      apiVersion: ${ .gvr.apiVersion }
+      id: update-compdef
+      name: ${ .gvr.name }
+      namespace: ${ .gvr.namespace }
+      resource: ${ .gvr.resource }
+      verb: PATCH
+  widgetData:
+    actions:
+      rest:
+      - headers:
+        - 'Content-Type: application/merge-patch+json'
+        id: submit
+        loading:
+          display: true
+        payload: {}
+        payloadToOverride:
+        - name: spec.chart.version
+          value: ${ .json.version }
+        resourceRefId: update-compdef
+        successMessage: Blueprint version updated
+        type: rest
+    buttonConfig:
+      primary:
+        label: Update version
+    layout: inline
+    schema: {}
+    submitActionId: submit
+    submitDisabledWhenPristine: true
+  widgetDataTemplate:
+  - expression: ${ .versionSchema }
+    forPath: schema
+  - expression: ${ .versionInitial }
+    forPath: initialValues
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Form
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: fleet-rollout
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: fleet-rollout-formdef
+    namespace: krateo-blueprints
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items:
+    - apiVersion: core.krateo.io/v1alpha1
+      id: create-compdef
+      namespace: krateo-system
+      resource: compositiondefinitions
+      verb: POST
+  widgetData:
+    actions:
+      rest:
+      - fanOutPath: clusters
+        headers:
+        - 'Content-Type: application/json'
+        id: submit
+        onSuccessNavigateTo: /compositions
+        payload:
+          apiVersion: core.krateo.io/v1alpha1
+          kind: CompositionDefinition
+          metadata:
+            namespace: krateo-blueprints
+        payloadToOverride:
+        - name: metadata.name
+          value: ${ .json.name + "-" + .json.clusters }
+        - name: metadata.namespace
+          value: krateo-system
+        - name: spec
+          value: '${ { chart: .json.chart } + (if (.json.clusters == "local" or .json.clusters == "") then {} else { deploy: { targetRef: { name: .json.clusters } } } end) }'
+        resourceRefId: create-compdef
+        successMessage: Fleet rollout dispatched
+        type: rest
+    buttonConfig:
+      primary:
+        label: Deploy to fleet
+    layout: vertical
+    schema: {}
+    submitActionId: submit
+  widgetDataTemplate:
+  - expression: ${ .schemaSpec }
+    forPath: schema
+  - expression: ${ .initialValues }
+    forPath: initialValues
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Input
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: blueprints-search
+  namespace: krateo-blueprints
+spec:
+  resourcesRefs:
+    items: []
+  widgetData:
+    allowClear: true
+    name: q
+    placeholder: "Search blueprints by name or description\u2026"
+    queryParam: q
+    size: middle
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Listy
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: blueprint-detail-compositions
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: blueprint-detail
+    namespace: krateo-blueprints
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items: []
+  widgetData:
+    dataSource: []
+    itemLayout: horizontal
+    itemTemplate:
+      color:
+        default: gray
+        map:
+          degraded: red
+          drift: orange
+          failed: red
+          healthy: green
+          paused: gray
+          pending: orange
+          unknown: gray
+          unreadable: orange
+        value: '{readyColor}'
+      iconVariant: dot
+      navigateTo: '{navHref}'
+      primaryText: '{name}'
+      secondaryText: '{readyLabel}'
+      secondaryTextAsTag: true
+      subPrimaryText: '{namespace}'
+      subPrimaryTextMono: true
+    split: false
+  widgetDataTemplate:
+  - expression: ${ .compositions // [] }
+    forPath: dataSource
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Listy
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: list-blueprint-detail-contents
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: blueprint-detail
+    namespace: krateo-blueprints
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items: []
+  widgetData:
+    dataSource: []
+    itemTemplate:
+      ellipsis: true
+      primaryText: '{kind}'
+      secondaryText: '{countLabel}'
+      subPrimaryText: '{group}'
+      subPrimaryTextMono: true
+  widgetDataTemplate:
+  - expression: ${ .contents.kinds // [] }
+    forPath: dataSource
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Listy
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: blueprints-grid
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: blueprints-cards
+    namespace: krateo-system
+  keyExtras:
+  - origin
+  - projects
+  - q
+  resourcesRefs:
+    items: []
+  widgetData:
+    actions:
+      navigate:
+      - id: configure
+        path: /blueprints/${namespace}/${name}/new
+        type: navigate
+    dataSource: []
+    grid:
+      column: 3
+      gutter: 16
+    itemTemplate:
+      color:
+        default: gray
+      description: '{desc}'
+      icon: fa-cube
+      iconVariant: tile
+      navigateTo: /blueprints/{namespace}/{name}
+      primaryText: '{name}'
+      rowActions:
+      - actionId: configure
+        icon: fa-plus
+        label: Create
+        type: default
+      rowVariant: card
+      secondaryText: '{originTag}'
+      secondaryTextAsTag: true
+      status:
+        color: '{readyColor}'
+        icon: '{readyIcon}'
+        tooltip: '{readyReason}'
+      subPrimaryText: v{version}
+      subSecondaryText: '{namespace}'
+    pagination:
+      pageSize: 24
+  widgetDataTemplate:
+  - expression: "${ [ .cards[] | { name: .metadata.name, namespace: .metadata.namespace, version: .version, originTag: (.originTag // \"\"), readyIcon: .readyIcon, readyColor: .readyColor, readyReason: .readyReason, desc: ((.provisions // \"\") as $p | if $p != \"\" then (\"provisions \xB7 \" + $p) else .chart end) } ] }"
+    forPath: dataSource
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Listy
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: blueprints-category-chips
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: blueprints-cards
+    namespace: krateo-system
+  keyExtras:
+  - origin
+  - projects
+  - q
+  resourcesRefs:
+    items: []
+  widgetData:
+    dataSource: []
+    itemTemplate:
+      navigateTo: '{route}'
+      primaryText: '{label}'
+      rowVariant: chip
+  widgetDataTemplate:
+  - expression: ${ .origins // [] }
+    forPath: dataSource
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: PageHeader
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: blueprint-create-page-header
+  namespace: krateo-blueprints
+spec:
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items: []
+  widgetData:
+    subtitle: Configure and provision a new resource from the selected blueprint
+    title: Create composition
+  widgetDataTemplate:
+  - expression: ${ "Configure and provision a new resource from the " + (.name // "selected") + " blueprint" }
+    forPath: subtitle
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: PageHeader
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: blueprint-detail-page-header
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: blueprint-detail
+    namespace: krateo-blueprints
+  keyExtras:
+  - name
+  - namespace
+  - status
+  resourcesRefs:
+    items:
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: blueprint-detail-actions
+      name: blueprint-detail-actions
+      namespace: krateo-blueprints
+      resource: flexes
+      verb: GET
+  widgetData:
+    allowedResources:
+    - flexes
+    items:
+    - resourceRefId: blueprint-detail-actions
+    subtitle: ''
+    tags:
+    - color: gray
+      label: Unknown
+    title: Blueprint
+  widgetDataTemplate:
+  - expression: ${ .name }
+    forPath: title
+  - expression: "${ \"CompositionDefinition \xB7 \" + (.namespace // \"?\") + \" \xB7 created \" + ((.created // \"\") as $ts | if ($ts | length) == 0 then \"?\" else ((now - ($ts | fromdateiso8601)) as $sec | if $sec < 60 then \"just now\" elif $sec < 3600 then ((($sec/60)|floor)|tostring) + \"m ago\" elif $sec < 86400 then ((($sec/3600)|floor)|tostring) + \"h ago\" else ((($sec/86400)|floor)|tostring) + \"d ago\" end) end) }"
+    forPath: subtitle
+  - expression: "${ def cdReadyVerdict: {\"Available\": \"healthy\", \"ScaledToZero\": \"healthy\", \"Creating\": \"converging\", \"Unavailable\": \"failed\", \"RemoteChartUnreachable\": \"failed\", \"SchemaDefaultContradiction\": \"failed\", \"ValuesSchemaMissing\": \"failed\", \"DerivedNameTooLong\": \"failed\", \"Deleting\": \"converging\", \"NotObserved\": \"unevaluated\", \"CreateWithheldByPolicy\": \"failed\", \"UpdateWithheldByPolicy\": \"healthy\"}; def cdSyncedPaused: [\"ReconcilePaused\"]; def cdWithMessage($x): ($x.reason // \"\") + (if ($x.message // \"\") != \"\" then \" \xB7 \" + $x.message else \"\" end); def cdState: (. // []) as $c | ([ $c[]? | select(.type == \"Ready\") ][0] // {}) as $r | ([ $c[]? | select(.type == \"Synced\") ][0] // {}) as $s | (cdReadyVerdict[$r.reason // \"\"] // (if $r.status == \"False\" then \"failed\" elif $r.status == \"True\" then \"healthy\" elif $r == {} then \"converging\" else \"unevaluated\" end)) as $v | (if $s.status == \"False\" and (cdSyncedPaused\
+      \ | index($s.reason // \"\")) != null then \"paused\" elif $v == \"failed\" then \"failed\" elif $s.status == \"False\" and $r.status == \"True\" then \"drift\" elif $s.status == \"False\" then \"failed\" elif $r.status == \"True\" then \"ready\" elif $v == \"converging\" then \"installing\" else \"unobserved\" end) as $st | {state: $st, reason: (if $st == \"paused\" then \"Paused\" + (if ($r.reason // \"\") != \"\" then \" \xB7 Ready: \" + $r.reason else \"\" end) elif $st == \"failed\" and $v == \"failed\" then cdWithMessage($r) elif $st == \"failed\" or $st == \"drift\" then cdWithMessage($s) else ($r.reason // \"\") end)}; (.detail.status.conditions // []) as $c | ([ $c[]? | select(.type == \"Ready\") ][0] // {}) as $r | (($r.reason // \"\") | tostring) as $why | [ ( if ($c | length) == 0 then {label:\"Unknown\", color:\"gray\"} else ($c | cdState | .state) as $st | if $st == \"ready\" then {label:\"Ready\", color:\"green\"} elif $st == \"drift\" then {label:\"NotSynced\", color:\"\
+      violet\"} elif $st == \"failed\" then (if ((cdReadyVerdict[$why] // (if $r.status == \"False\" then \"failed\" else \"\" end)) == \"failed\") then {label:\"NotReady\", color:\"red\"} else {label:\"NotSynced\", color:\"red\"} end) elif $st == \"installing\" then {label:(if $why != \"\" then $why else \"Pending\" end), color:\"orange\"} elif $st == \"unobserved\" then {label:(if $why != \"\" then $why else \"Unknown\" end), color:\"orange\"} elif $st == \"paused\" then {label:\"Paused\", color:\"gray\"} else {label:\"Unknown\", color:\"gray\"} end end ) ] }"
+    forPath: tags
+  - expression: "${ (.detail.metadata.generation // null) as $g | (.detail.status.observedGeneration // null) as $o | if ($g | type) == \"number\" and ($o | type) == \"number\" and $o < $g and ((.detail.metadata.deletionTimestamp // \"\") == \"\") then { text: \"about the previous version \xB7 updating\", tooltip: (\"This state is from version \" + ($o | tostring) + \" of the definition; version \" + ($g | tostring) + \" has not been evaluated yet: it may still be applying, be paused, or be failing before a verdict.\") } else { text: \"\" } end }"
+    forPath: note
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: PageHeader
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: blueprints-page-header
+  namespace: krateo-blueprints
+spec:
+  resourcesRefs:
+    items:
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: blueprints-ask-agentiko
+      name: blueprints-ask-agentiko
+      namespace: krateo-blueprints
+      resource: buttons
+      verb: GET
+  widgetData:
+    allowedResources:
+    - buttons
+    items:
+    - resourceRefId: blueprints-ask-agentiko
+    subtitle: The blueprints installed on this Platform. Create a composition, a running instance, from one of them in your namespace.
+    title: Blueprints
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Paragraph
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: blueprint-detail-contents-body
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: blueprint-detail
+    namespace: krateo-blueprints
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items: []
+  widgetData:
+    text: ''
+    type: secondary
+  widgetDataTemplate:
+  - expression: ${ .contents.body // "" }
+    forPath: text
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Paragraph
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: blueprint-detail-contents-foot
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: blueprint-detail
+    namespace: krateo-blueprints
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items: []
+  widgetData:
+    text: ''
+    type: secondary
+  widgetDataTemplate:
+  - expression: ${ .contents.foot // "" }
+    forPath: text
+  - expression: ${ if .contents.stale == true then "warning" else "secondary" end }
+    forPath: type
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Paragraph
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: blueprint-detail-contents-hint
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: blueprint-detail
+    namespace: krateo-blueprints
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items: []
+  widgetData:
+    text: ''
+    type: secondary
+  widgetDataTemplate:
+  - expression: ${ .contents.hint // "" }
+    forPath: text
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Paragraph
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: blueprint-detail-contents-title-none
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: blueprint-detail
+    namespace: krateo-blueprints
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items: []
+  widgetData:
+    strong: true
+    text: ''
+  widgetDataTemplate:
+  - expression: ${ .contents.title // "" }
+    forPath: text
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Paragraph
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: blueprint-detail-contents-title-unknown
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: blueprint-detail
+    namespace: krateo-blueprints
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items: []
+  widgetData:
+    strong: true
+    text: ''
+    type: warning
+  widgetDataTemplate:
+  - expression: ${ .contents.title // "" }
+    forPath: text
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Paragraph
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: blueprint-impact-hint
+  namespace: krateo-blueprints
+spec:
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items: []
+  widgetData:
+    text: 'Read-only: renders both chart versions with default values and lists the added, removed and modified objects. Apply with the Update version form.'
+    type: secondary
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Paragraph
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: blueprint-impact-note
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: upgrade-impact
+    namespace: krateo-blueprints
+  keyExtras:
+  - name
+  - namespace
+  - to
+  resourcesRefs:
+    items: []
+  widgetData:
+    text: ''
+    type: secondary
+  widgetDataTemplate:
+  - expression: ${ .note // "" }
+    forPath: text
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Paragraph
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: blueprint-impact-summary
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: upgrade-impact
+    namespace: krateo-blueprints
+  keyExtras:
+  - name
+  - namespace
+  - to
+  resourcesRefs:
+    items: []
+  widgetData:
+    strong: true
+    text: ''
+  widgetDataTemplate:
+  - expression: ${ .summary // "" }
+    forPath: text
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Row
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: blueprint-detail-grid
+  namespace: krateo-blueprints
+spec:
+  keyExtras:
+  - name
+  - namespace
+  resourcesRefs:
+    items:
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: blueprint-detail-col-left
+      name: blueprint-detail-col-left
+      namespace: krateo-blueprints
+      resource: flexes
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: blueprint-detail-col-right
+      name: blueprint-detail-col-right
+      namespace: krateo-blueprints
+      resource: flexes
+      verb: GET
+  widgetData:
+    alignment: top
+    allowedResources:
+    - flexes
+    items:
+    - resourceRefId: blueprint-detail-col-left
+      size: 15
+    - resourceRefId: blueprint-detail-col-right
+      size: 9
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Select
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: blueprint-impact-target
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: blueprint-detail
+    namespace: krateo-blueprints
+  keyExtras:
+  - name
+  - namespace
+  - to
+  resourcesRefs:
+    items: []
+  widgetData:
+    allowClear: true
+    name: to
+    options: []
+    placeholder: Select a version to preview
+    queryParam: to
+    size: middle
+  widgetDataTemplate:
+  - expression: "${ (.currentVersion // \"\") as $cur | (.latestVersion // \"\") as $latest | [ (.availableVersions // [])[] | { value: ., label: (. + (if . == $cur then \" \xB7 installed\" elif . == $latest then \" \xB7 latest\" else \"\" end)) } ] }"
+    forPath: options
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Steps
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: create-wizard
+  namespace: krateo-blueprints
+spec:
+  keyExtras:
+  - name
+  - namespace
+  widgetData:
+    current: 1
+    items:
+    - description: Selected
+      eyebrow: Step 1
+      title: Blueprint
+    - description: Set parameters
+      eyebrow: Step 2
+      title: Configure
+    - description: Review & create
+      eyebrow: Step 3
+      title: Review
+    reviewCurrent: 2
+    size: small
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Table
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: blueprint-impact-table
+  namespace: krateo-blueprints
+spec:
+  apiRef:
+    name: upgrade-impact
+    namespace: krateo-blueprints
+  keyExtras:
+  - name
+  - namespace
+  - to
+  resourcesRefs:
+    items: []
+  widgetData:
+    allowedResources: []
+    bordered: false
+    columns:
+    - title: Change
+      valueKey: change
+    - title: Kind
+      valueKey: kind
+    - title: Name
+      valueKey: name
+    - title: Detail
+      valueKey: detail
+    dataSource: []
+    fitContent: true
+    size: small
+  widgetDataTemplate:
+  - expression: ${ [ (.rows // [])[] | [ {valueKey:"change",kind:"tag",stringValue:((.change // "") | if . == "" then "" else ((.[0:1] | ascii_upcase) + .[1:]) end),color:(.color // "gray")}, {valueKey:"kind",kind:"jsonSchemaType",type:"string",stringValue:(.kind // "")}, {valueKey:"name",kind:"jsonSchemaType",type:"string",stringValue:(.name // "")}, {valueKey:"detail",kind:"jsonSchemaType",type:"string",stringValue:(.detail // "")} ] ] }
+    forPath: dataSource
