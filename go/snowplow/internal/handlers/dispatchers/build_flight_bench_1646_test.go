@@ -25,7 +25,7 @@ func BenchmarkBuildFlight_JoinCheck_DistinctKeys(b *testing.B) {
 	b.RunParallel(func(pb *testing.PB) {
 		key := "bench-key-" + strconv.FormatInt(id.Add(1), 10)
 		for pb.Next() {
-			joinBuild(ctx, key)
+			joinBuild(ctx, key, true)
 		}
 	})
 }
@@ -35,7 +35,7 @@ func BenchmarkBuildFlight_JoinCheck_SameKey(b *testing.B) {
 	ctx := context.Background()
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
-			joinBuild(ctx, "bench-shared-key")
+			joinBuild(ctx, "bench-shared-key", true)
 		}
 	})
 }
@@ -48,7 +48,7 @@ func BenchmarkBuildFlight_JoinCheck_SameKeyInFlight(b *testing.B) {
 	cancel()
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
-			joinBuild(ctx, "bench-inflight-key")
+			joinBuild(ctx, "bench-inflight-key", true)
 		}
 	})
 }

@@ -235,11 +235,11 @@ func TestJ1646_Registry_OtherKeyNeverJoins_EndIsIdempotent_BusyKeyRefusesASecond
 	if _, second := beginBuild("kA"); second {
 		t.Fatal("a busy key must refuse a second leader")
 	}
-	waited, err := joinBuild(context.Background(), "kB")
-	if waited || err != nil {
-		t.Fatalf("another key must not join: %v %v", waited, err)
+	jr := joinBuild(context.Background(), "kB", true)
+	if jr.waited || jr.err != nil {
+		t.Fatalf("another key must not join: %v %v", jr.waited, jr.err)
 	}
-	if w, _ := joinBuild(context.Background(), ""); w {
+	if jr := joinBuild(context.Background(), "", true); jr.waited {
 		t.Fatal("the empty key never joins")
 	}
 	end()

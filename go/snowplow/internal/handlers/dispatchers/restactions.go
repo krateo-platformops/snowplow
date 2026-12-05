@@ -270,6 +270,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	// lookup below finds its cell (see build_flight.go).
 	joinable := joinableRequest(req, demand, cacheHandle, cacheInputs, cacheKey)
 	joined := awaitInFlightBuild(req.Context(), joinable, cacheKey)
+	defer joined.endPromoted() // a claim this call took over ends with the call, hit or not
 	if !demand && cacheHandle != nil && serveFromCacheEligible(cacheInputs) {
 		var entry *cache.ResolvedEntry
 		if entry, lookupMiss = l1Get(req.Context(), cacheHandle, cacheKey); lookupMiss.Miss == cache.LookupHit {
