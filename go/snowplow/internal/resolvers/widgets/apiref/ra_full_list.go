@@ -306,12 +306,12 @@ func raFullListServe(
 	// the shared Put-decline GATE; this was a SECOND, EARLIER mechanism reading
 	// the declaration predicate directly, and it outlived the gate by one release.
 	//
-	// WHAT REPLACES IT is not nothing: the cell cannot leak (two requesters
-	// deserving different rows hold different keys) but it CAN go stale, because
-	// the key folds the requester's bindings and not the per-object verdicts the
-	// refilter re-evaluates. That is what the #118 (d) short cap bounds, so
-	// HasUAF is stamped below and both tail Puts derive UAFTTLOverrideForEntry
-	// from it — the identical treatment every other identity-bound carrier gets.
+	// WHAT REPLACES IT: the cell cannot leak (two requesters deserving different
+	// rows hold different keys), and an RBAC change rotates the key (binding
+	// change: the sub-generation; role rule edit: onRoleRulesChanged) while a
+	// listed-object change dirties the cell. So it lives the standard store
+	// lifetime (#1651; the #118 (d) short cap is gone). HasUAF is stamped below
+	// for the cached-UAF acceptance counter.
 
 	// Ship 0.30.242 H.c-layered Phase 2b (§3.3 raFullList row) + #42 G2-A: the
 	// RAFullList cell keys on the RA-CR's GET-permit first-match BindingUID,
@@ -332,9 +332,8 @@ func raFullListServe(
 		return nil, false, nil
 	}
 
-	// #592 / #118 (d) — the DECLARED limb of the UAF stamp. Set here, on the
-	// inputs BOTH tail Puts write, so the cell this path populates carries the
-	// short cap. HasUAF is deliberately NOT folded into ComputeKey (resolved.go),
+	// #592 — the DECLARED limb of the UAF stamp. Set here, on the inputs BOTH
+	// tail Puts write, so the cell this path populates is counted. HasUAF is deliberately NOT folded into ComputeKey (resolved.go),
 	// so stamping it after seedFullListRAKey leaves raKey byte-identical to what
 	// the FIX-G seed pre-check and raKeyClassCurrent derive from the same
 	// function — the key-parity those three share is load-bearing and this must
