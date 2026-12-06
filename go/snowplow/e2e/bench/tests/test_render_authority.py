@@ -87,3 +87,15 @@ def test_the_repository_of_a_reference_drops_its_tag_and_digest_not_a_registry_p
     assert ghcr_pull.repository_of("ghcr.io/a/b@sha256:" + "a" * 64) == "ghcr.io/a/b"
     assert ghcr_pull.repository_of("ghcr.io/a/b:1@sha256:" + "a" * 64) == "ghcr.io/a/b"
     assert ghcr_pull.repository_of("localhost:5000/a/b:1") == "localhost:5000/a/b"
+
+
+def test_a_render_that_fails_still_refuses_the_run_on_its_own(monkeypatch, tmp_path, capsys):
+    """Keeping every guess probed when the render fails is not what stops the run: the render failure itself
+    refuses it (every component the install runs must render with the values the run installs with)."""
+    monkeypatch.setenv("FAKE_HELM_TEMPLATE_FAIL", "render-authority")
+    rc = ghcr_pull.main(_installer(tmp_path, charts=(("render-authority", VERSION),)))
+    err = capsys.readouterr().err
+    head = next(ln for ln in err.splitlines() if ln.startswith("refusing: "))
+    assert rc == ghcr_pull.EXIT_UNRENDERED, err[-1500:]
+    assert "cannot be rendered with the values the run installs with" in head and "component render-authority" in head
+    assert "component render-authority" in head and "it cannot be rendered with the values the run installs with" in head
