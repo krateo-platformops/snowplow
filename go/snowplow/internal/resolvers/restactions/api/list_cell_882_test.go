@@ -98,6 +98,14 @@ func TestListCell882_F1a_IncrementalCellIsNotExpiredByTTLOrMaxAge(t *testing.T) 
 	if lists.Load() != 1 || gets.Load() != 1 {
 		t.Fatalf("PRECONDITION: dispatches list=%d get=%d, want 1/1", lists.Load(), gets.Load())
 	}
+	// #1724: a TRACKED plain cell has no age bound either, so the control GET cell
+	// must be the UNTRACKED kind (a cell that lost an edge at the record cap) for
+	// the 1 s bounds to be live on this store.
+	for _, k := range store.KeysForTest() {
+		if k != fill710ListKey() {
+			cache.MarkKeyUntrackedForTest(k)
+		}
+	}
 
 	// 5 s of informer events (5× the TTL and the max entry age), with the
 	// read-independent reaper running every second as on the summary tick.
@@ -310,6 +318,10 @@ func TestListCell882_F1u_AnUnanchoredCellGetsItsAgeBoundsBack(t *testing.T) {
 	if c.Anchored() {
 		t.Fatal("PRECONDITION: the type-level event did not unanchor the cell")
 	}
+	// #1724: a plain cell with a complete dependency set is TRACKED and has no age
+	// bound either; this arm pins that the exemption follows the entry's tracking,
+	// not the cell being incremental, so it runs the UNTRACKED kind.
+	cache.MarkKeyUntrackedForTest(key)
 	if !fill710WaitFor(5*time.Second, func() bool {
 		_, live := store.CellPutSeq(key)
 		return !live

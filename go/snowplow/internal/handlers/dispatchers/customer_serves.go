@@ -168,6 +168,11 @@ const (
 	// capacity sweep, or an invalidation (DELETE of an input, an unrefreshable or
 	// stale-derived terminal).
 	coldCauseEvicted = "evicted"
+	// coldCauseEvictedMemory — #1724: the LRU capacity sweep removed the cell
+	// under memory pressure (the byte or entry cap). It is the only way a tracked
+	// cell leaves other than an invalidation, so it has its own cause; `evicted`
+	// now means an invalidation only.
+	coldCauseEvictedMemory = "evicted_memory"
 	// coldCauseStaleInputResolve — the cell was absent and this live resolve was
 	// served a stale apistage input (D2, ruling Q6): the user still waited on the
 	// refilter and the jq. It replaces never_stored / declined / evicted for that
@@ -190,7 +195,7 @@ const (
 
 // coldCauses is the closed cause set, in emit order.
 var coldCauses = []string{
-	coldCauseNeverStored, coldCauseDeclined, coldCauseEvicted, coldCauseStaleInputResolve,
+	coldCauseNeverStored, coldCauseDeclined, coldCauseEvicted, coldCauseEvictedMemory, coldCauseStaleInputResolve,
 	coldCauseExpiredTTL, coldCauseEvictedMaxAge,
 	coldCauseIneligibleKey, coldCauseDryRun, coldCauseCacheOff,
 }
@@ -615,7 +620,7 @@ func (s *customerServe) staleInputResolve() {
 		return
 	}
 	switch s.cause {
-	case coldCauseNeverStored, coldCauseDeclined, coldCauseEvicted:
+	case coldCauseNeverStored, coldCauseDeclined, coldCauseEvicted, coldCauseEvictedMemory:
 		s.cause = coldCauseStaleInputResolve
 		s.wri.Header().Set(ServeCauseHeader, s.cause)
 	}
@@ -657,6 +662,8 @@ func coldCauseOfLookup(ctx context.Context, handle cacheHandle, inputs *cache.Re
 		return coldCauseEvictedMaxAge, expiryOf(res)
 	case cache.LookupEvicted:
 		return coldCauseEvicted, nil
+	case cache.LookupEvictedMemory:
+		return coldCauseEvictedMemory, nil
 	case cache.LookupDeclined:
 		return coldCauseDeclined, nil
 	}

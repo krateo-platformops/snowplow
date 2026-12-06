@@ -151,6 +151,7 @@ func TestIssue378_F3_ReMintAcrossRotation_KeyAndOutput(t *testing.T) {
 	if !ok || ent0.Inputs.RepresentativeUsername != psCarol {
 		t.Fatalf("SETUP: K must be cached with carol as its representative")
 	}
+	cache.MarkKeyUntrackedForTest(K) // #1724: the re-mint window applies to UNTRACKED cells
 	if hits0 := r378CellHits("restactions"); serve(dave) == "" || r378CellHits("restactions") != hits0+1 {
 		t.Fatalf("SETUP: dave must be an L1 hit on K (he joins the hitter pool)")
 	}
@@ -314,6 +315,7 @@ func TestIssue378_F3b_RoleRulesRotation_SubGenOnly_NoFreshMint(t *testing.T) {
 	if !ok {
 		t.Fatalf("SETUP: K must be cached")
 	}
+	cache.MarkKeyUntrackedForTest(K) // #1724: the re-mint window applies to UNTRACKED cells
 	serve(dave) // dave joins the hitter pool
 	e.startRefresher(t)
 	r378SleepUntil(ent0.BornAt.Add(time.Duration(maxAgeS)*time.Second/2 + 300*time.Millisecond))
@@ -339,7 +341,14 @@ func TestIssue378_F3b_RoleRulesRotation_SubGenOnly_NoFreshMint(t *testing.T) {
 
 	drift0 := r378RefreshDrift()
 	i431UpdateCM(t, e.dyn, r378RotX2) // the in-window refresh trigger for K
-	if !i444Wait(10*time.Second, func() bool { return r378RefreshDrift()["rbac_subgen"] > drift0["rbac_subgen"] }) {
+	// #1724: K's whole class rotated away, so the rotation EVENT drops it (the
+	// orphan drop asks the refresher's own #444 question and finds no in-class
+	// identity). Either exit satisfies the arm: the refresher declines the drifted
+	// representative, or K is already gone and there is nothing to re-mint.
+	if !i444Wait(10*time.Second, func() bool {
+		_, resident := c.GetNoTouch(K)
+		return !resident || r378RefreshDrift()["rbac_subgen"] > drift0["rbac_subgen"]
+	}) {
 		t.Fatalf("#378 F3b KEY: the in-window refresh never declined the sub-gen-drifted representative "+
 			"(identity_class_drift{refresher} %v → %v)", drift0, r378RefreshDrift())
 	}

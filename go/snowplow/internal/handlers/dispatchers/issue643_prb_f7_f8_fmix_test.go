@@ -40,6 +40,9 @@ func TestIssue643_F7_Keepwarm_AgesInternalCells_SkipsMarkedExternal(t *testing.T
 	store := cache.ResolvedCache()
 	old := h643WidgetKeysFor("int-w0")[0]
 	young := h643WidgetKeysFor("int-w1")[0]
+	// #1724: a tracked cell has no TTL, max entry age or keep-warm age skip; this arm covers the UNTRACKED path
+	cache.MarkKeyUntrackedForTest(old)
+	cache.MarkKeyUntrackedForTest(young)
 	oldEntry, _ := store.GetNoTouch(old)
 	oldEntry.CreatedAt = time.Now().Add(-keepwarmAgeSkipThreshold() - time.Second)
 	oldStamp := oldEntry.CreatedAt

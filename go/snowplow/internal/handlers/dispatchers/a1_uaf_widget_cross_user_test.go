@@ -217,8 +217,7 @@ func TestR2_UAFCrossUser_WidgetNoSharedCellServe(t *testing.T) {
 	// The short UAF cap must be stamped on a cell that now holds per-requester
 	// narrowed rows — without it this cell silently inherits the full TTL.
 	if aliceEntry.Inputs == nil || !aliceEntry.Inputs.HasUAF {
-		t.Fatalf("R-1: a refilter-touched widgets cell must carry HasUAF so uafTTLOverrideForEntry stamps the short "+
-			"UAF_RESOLVED_TTL_SECONDS cap; Inputs=%+v", aliceEntry.Inputs)
+		t.Fatalf("R-1: a refilter-touched widgets cell must carry HasUAF so the cached-UAF counter and the decline see it; Inputs=%+v", aliceEntry.Inputs)
 	}
 	if got := cache.WidgetsUAFPutDeclined(); got != 0 {
 		t.Fatalf("R-1: the widgets class is identity-BOUND, so #561 must not decline its Put; counter=%d, want 0", got)

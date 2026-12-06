@@ -265,6 +265,12 @@ func TestIssue444_PromotedHitterNeverLogged(t *testing.T) {
 func TestIssue444_NoInClassRepresentative_Evicts(t *testing.T) {
 	a := psArm{target: psConfigmapsGVR}
 	e := i444Setup(t, append(k423PortalReaders(a), i444CarolDave())...)
+	// #1724: a rotation with NO sub-generation bump (the #261 AtRiskImplicitGroup
+	// class) reaches no event hook, so the orphan drop never sees it and the
+	// refresher's #444 eviction is its only exit. Disable the event-time drop to
+	// pin exactly that path.
+	cache.RegisterOrphanPredicate(nil)
+	t.Cleanup(func() { cache.RegisterOrphanPredicate(orphanPredicate) })
 	e.drift(t) // dave never hit: no verifiable in-class identity remains
 	before := representativeRepickForTest("evicted")
 	evict0 := cache.ResolvedCache().Stats().EvictNoRepresentativeTotal
