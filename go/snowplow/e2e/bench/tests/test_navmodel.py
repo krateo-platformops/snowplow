@@ -40,7 +40,8 @@ BUILDERS = "/list?category=builders&ns=krateo-system"
 def W(kind, refs: dict, wd: dict | None = None, denied=()):
     items = [{"id": i, "path": p, "verb": "GET", "allowed": i not in denied}
              for i, p in refs.items()]
-    return {"kind": kind, "status": {"widgetData": wd or {},
+    return {"apiVersion": "widgets.templates.krateo.io/v1beta1", "kind": kind,
+            "status": {"widgetData": wd or {},
                                      "resourcesRefs": {"items": items}}}
 
 
