@@ -77,10 +77,8 @@ func a1UAFRA(jq string) *templatesv1.RESTAction {
 func TestA1_RAFullList_UAFCrossUser_NoSharedCellServe(t *testing.T) {
 	t.Setenv("CACHE_ENABLED", "true")
 	t.Setenv("RESOLVED_CACHE_ENABLED", "true")
-	// A non-zero cap, so "the cap is applied" is DISTINGUISHABLE from "the knob
-	// is off". With UAF_RESOLVED_TTL_SECONDS unset, UAFTTLOverrideForEntry
-	// returns 0 for a UAF cell and a non-UAF cell alike and the assertion below
-	// would pass vacuously on a tree that never stamps HasUAF at all.
+	// The retired #118 (d) knob, set so a revived cap would be DISTINGUISHABLE
+	// from "off": the cell below must still carry no TTLOverride (#1651).
 	t.Setenv("UAF_RESOLVED_TTL_SECONDS", "300")
 	cache.ResetResolvedCacheForTest()
 	newF6Watcher(t, f6BuildFixture()...)
@@ -137,18 +135,15 @@ func TestA1_RAFullList_UAFCrossUser_NoSharedCellServe(t *testing.T) {
 			"caller pays the full resolve again and the accelerator never warms", raKeyA)
 	}
 
-	// THE SAFETY STAMP. A cell holding narrowed rows cannot leak (the key
-	// separates requesters) but it CAN go stale: the key folds the requester's
-	// BINDINGS, not the per-object verdicts the refilter re-evaluates, so an
-	// out-of-band RBAC change makes this requester's own view wrong with nothing
-	// to evict it. HasUAF is what makes the #118 (d) cap apply to that window.
+	// THE STAMP, and the lifetime (#1651). A cell holding narrowed rows cannot
+	// leak (the key separates requesters); an RBAC change rotates the key and a
+	// listed-object change dirties the cell, so it takes the standard store
+	// lifetime. HasUAF is what the acceptance counter reads.
 	if entryA.Inputs == nil || !entryA.Inputs.HasUAF {
-		t.Fatalf("#592 RED: the stored raFullList cell does NOT carry HasUAF, so UAFTTLOverrideForEntry returns 0 " +
-			"and the narrowed body inherits the FULL store TTL. Caching it is only defensible with the cap on.")
+		t.Fatalf("#592 RED: the stored raFullList cell does NOT carry HasUAF (the declared limb is inert)")
 	}
-	if want := cache.UAFResolvedTTL(); entryA.TTLOverride != want {
-		t.Fatalf("#592 RED: raFullList cell TTLOverride = %v, want the short UAF cap %v — the stamp reached Inputs "+
-			"but not the entry, so nothing actually bounds the staleness window", entryA.TTLOverride, want)
+	if entryA.TTLOverride != 0 {
+		t.Fatalf("#1651 RED: raFullList UAF cell TTLOverride = %v, want 0 (standard store lifetime) — the #118 (d) cap is back", entryA.TTLOverride)
 	}
 
 	// --- user B: served its OWN rows, from its OWN cell. ---
@@ -340,8 +335,8 @@ func TestA1_RAFullList_ObservedUAFLimb_StampsFromTheSinkDelta(t *testing.T) {
 				"is inert, so a NESTED userAccessFilter — which no declaration at this frame can see — produces a " +
 				"stored, narrowed, UNCAPPED raFullList cell. This is the R-1 shape exactly.")
 		}
-		if want := cache.UAFResolvedTTL(); entry.TTLOverride != want {
-			t.Fatalf("#592 RED: observed-limb cell TTLOverride=%v, want %v", entry.TTLOverride, want)
+		if entry.TTLOverride != 0 {
+			t.Fatalf("#1651 RED: observed-limb cell TTLOverride=%v, want 0 (standard store lifetime)", entry.TTLOverride)
 		}
 	})
 }

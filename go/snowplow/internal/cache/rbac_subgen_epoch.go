@@ -50,6 +50,14 @@
 // identity over time and is false ACROSS identities — another identity, with
 // the same binding set and a different history, reaches that earlier sum later.)
 //
+// #1651 — THIS IS WHAT CLOSES THE BOOT WINDOW FOR PERMISSION-FILTERED CELLS. The
+// store admits writes from the complete RBAC snapshot, which is published before
+// the index is marked ready, so a userAccessFilter cell can be Put in the window
+// between the two, and a Role edit in it reaches onRoleUpdated while it returns
+// early. With the #118 (d) 300 s cap removed nothing else would evict that cell;
+// this rotation does, because the cell's key folds RBACSubGen and the epoch moves
+// every identity's RBACSubGen (TestUAFCell_1651_BootWindow_*).
+//
 // COST. At most ONE global rotation per process, and only when an RBAC edit
 // really landed between the first publish and ready. The cells that exist in
 // that window are mostly the boot seed's; on rotation they miss on their next
