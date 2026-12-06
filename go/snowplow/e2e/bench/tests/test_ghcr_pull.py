@@ -10,11 +10,15 @@ The token never reaches argv, a log, the run dir or a diagnostic.
 Run 19 attempt 2 died at the platform step too: installer 0.3.468 renders its
 derived image-pull Secret only with coreAgents or specialistAgents on, yet
 injects its name into agentgateway-policies' private hop pods (ImagePullBackOff
-for 43 min). The bench now creates its own dockerconfigjson Secret
-(bench-ghcr-image-pull) from the same file and names it in
-registryAuth.imagePullSecretName (the installer's documented opt-out); the
-preflight also resolves every ghcr.io image the pinned charts' values name;
-and the platform step names an image that cannot be pulled.
+for 43 min). The bench then worked around it with a dockerconfigjson Secret of
+its own (bench-ghcr-image-pull) named in registryAuth.imagePullSecretName (the
+installer's documented opt-out). Installer 0.3.754 fixed the cause, and run 35
+showed the workaround wrong: the kagent chart names the DERIVED Secret
+(krateo-registry-image-pull) in its own values, which only an empty
+imagePullSecretName makes the installer create. The bench now installs as 057
+does (tests/test_pull_secret_fidelity.py): it creates only the token Secret.
+The preflight also resolves every ghcr.io image the pinned charts' values and
+renders name, and the platform step names an image that cannot be pulled.
 
 The suite never reads the operator's file nor reaches ghcr.io: conftest gives
 every run606 a fake file and a fake registry (FAKE_GHCR_*)."""

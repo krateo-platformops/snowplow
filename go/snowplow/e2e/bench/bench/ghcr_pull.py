@@ -397,11 +397,13 @@ def _probe_template(name: str) -> str:
 
 def _chart_with(root: str, extra: dict[str, str]) -> bytes:
     """The chart directory `root` as a helm archive (its files under one top directory, as helm
-    packs it) with `extra` (path in the chart -> text) added. In memory: the directory, which
+    packs it) with `extra` (path in the chart -> text) added, or replacing the chart's file of that path. In memory: the directory, which
     s_install installs from, is never written to."""
     buf = io.BytesIO()
+    replaced = {"installer/" + rel for rel in extra}
     with tarfile.open(fileobj=buf, mode="w:gz", compresslevel=1) as tf:
-        tf.add(root, arcname="installer")
+        # an extra file REPLACES the chart's own file of the same path (never a second entry for it)
+        tf.add(root, arcname="installer", filter=lambda ti: None if ti.name in replaced else ti)
         for rel, text in extra.items():
             data = text.encode()
             ti = tarfile.TarInfo("installer/" + rel)
@@ -707,11 +709,44 @@ def image_fields(o: dict, key, default_tag: str | None = None) -> list[str]:
     return out
 
 
+def env_pairs(items) -> dict | None:
+    """A list of `{name: ..., value: ...}` pairs (a pod's `env`, a chart's `extraEnv`) as one map of the pairs
+    that carry text; None for a list that is not such pairs. A pair with no `value` (valueFrom) names no text."""
+    if not isinstance(items, list) or not items:
+        return None
+    out = {}
+    for it in items:
+        if not (isinstance(it, dict) and isinstance(it.get("name"), str)):
+            return None
+        if isinstance(it.get("value"), str):
+            out[it["name"]] = it["value"]
+    return out
+
+
+def env_images(items, default_tag: str | None = None) -> list[str]:
+    """The images an env list names: a pair whose NAME is an image key (`KAGENT_IMAGE`, `IMAGE`) holds the whole
+    reference as its value; pairs that spell one in parts (`GO_IMAGE_REGISTRY`, `GO_IMAGE_REPOSITORY`,
+    `GO_IMAGE_TAG`) are read as the same map a ConfigMap's data is (image_fields)."""
+    pairs = env_pairs(items)
+    if not pairs:
+        return []
+    out = image_fields(pairs, None, default_tag)
+    for name, v in pairs.items():
+        if _is_image_key(name) and _looks_like_ref(v):
+            out.append(v.strip())
+    return out
+
+
+def _looks_like_ref(v: str) -> bool:
+    """Text that can be one image reference: non-empty, no whitespace (a sentence under a `...Image` key is not)."""
+    return bool(v.strip()) and not any(c.isspace() for c in v.strip())
+
+
 def images_in_values(values, app_version: str) -> list[str]:
     """Every image a chart's values name, as the charts template them: a map
     under an image key (`image`, `goAgentImage`) with a `repository` (see
-    image_fields; the chart's appVersion for a missing tag), or a string
-    under an `image` key. Sorted, unique. Walked with a stack of its
+    image_fields; the chart's appVersion for a missing tag), a string
+    under an image key, or an env list's pairs (env_images). Sorted, unique. Walked with a stack of its
     own, never Python's: no depth nears the recursion limit (NEST_MAX)."""
     out, seen = set(), set()
     todo = [(values, None)]
@@ -727,18 +762,19 @@ def images_in_values(values, app_version: str) -> list[str]:
             out.update(image_fields(o, key, app_version))
             todo.extend((v, k) for k, v in o.items())
         elif isinstance(o, list):
+            out.update(env_images(o, app_version))
             todo.extend((v, key) for v in o)
-        elif key == "image" and isinstance(o, str) and "/" in o:
+        elif _is_image_key(key) and isinstance(o, str) and "/" in o and _looks_like_ref(o):
             out.add(o if (":" in o.rpartition("/")[2] or "@" in o) else f"{o}:latest")
     return sorted(out)
 
 
 def images_in_manifests(docs) -> list[str]:
     """Every image the rendered manifests run or name: each string under an
-    `image` key, at any depth (containers, init containers, CRs that carry
+    image key (`image`, `goAgentImage`, ...), at any depth (containers, init containers, CRs that carry
     one), and each image a map names through its fields (image_fields: a CR's
-    `goAgentImage: {registry, repository, tag}`, a ConfigMap's GO_IMAGE_* keys),
-    which a controller starts at run time and no pod spec shows. Sorted,
+    `goAgentImage: {registry, repository, tag}`, a ConfigMap's GO_IMAGE_* keys), and each image
+    an env list names (env_images: `{name: KAGENT_IMAGE, value: ...}` pairs), which a controller starts at run time and no pod spec shows. Sorted,
     unique; YAML aliases walked once; a stack of its own (NEST_MAX)."""
     out, seen = set(), set()
     todo = [(docs, None)]
@@ -752,8 +788,9 @@ def images_in_manifests(docs) -> list[str]:
             out.update(image_fields(o, key))
             todo.extend((v, k) for k, v in o.items())
         elif isinstance(o, list):
+            out.update(env_images(o))
             todo.extend((v, key) for v in o)
-        elif key == "image" and isinstance(o, str) and o.strip():
+        elif _is_image_key(key) and isinstance(o, str) and _looks_like_ref(o):
             out.add(o.strip())
     return sorted(out)
 
@@ -1379,36 +1416,56 @@ def stale_notes(stale: list[dict]) -> list[str]:
             f"{RENDER_MARGIN} x margin is over a stale input; reported, not refused)" for x in stale]
 
 
-#: the default of the installer's inst.imagePullSecretName (templates/_helpers.tpl): the name it derives
-#: the image-pull Secret under while registryAuth.imagePullSecretName is empty
-_DERIVED_NAME = re.compile(r'define\s+"inst\.imagePullSecretName"\s*-?\}\}(.*?)\{\{-?\s*end', re.S)
-_DEFAULT_OF = re.compile(r'\|\s*default\s+"([^"]+)"')
+#: the installer's template that derives the image-pull Secret, and the one call in it that reads the cluster
+_DERIVE_TEMPLATE = "templates/imagepull-secret.yaml"
+_LOOKUP = re.compile(r'\blookup\s+"v1"\s+"Secret"\s+([^\s(){}|]+)\s+([^\s(){}|]+)')
+_STUB = "templates/zz-bench-lookup-stub.tpl"
 
 
-def derived_pull_secret(installer_pulled: str) -> str:
-    """The name the pulled installer derives its image-pull Secret under (registryAuth.imagePullSecretName
-    empty), read from its own template; refused when the template does not say."""
-    path = os.path.join(installer_pulled, "installer", "templates", "_helpers.tpl")
+def derived_pull_secrets(installer_pulled: str, values: dict, helm: str = "helm") -> set:
+    """The image-pull Secrets the pulled installer derives for `values`: the Secrets its own
+    templates/imagepull-secret.yaml renders, WHOLE guard included (the default name, composition mode,
+    inst.imagePullOn, a credential, a token Secret that exists), so a term a later installer adds to the guard
+    is evaluated, never missed. `helm template` has no cluster: its `lookup` answers empty, so the template
+    would render nothing whatever the guard says. The one `lookup "v1" "Secret" NS NAME` the template makes is
+    therefore STUBBED, in an in-memory copy, to answer as the cluster will: a Secret with the bench's token
+    (registryAuth.passwordRef: its namespace, name and key, the Secret the bench creates before helm) for that
+    reference, nothing for any other. Raises _Refused (fail closed) when the template is gone, makes no such
+    lookup, or does not render."""
+    root = os.path.join(installer_pulled, "installer")
+    why = f"the installer's {_DERIVE_TEMPLATE} cannot be evaluated"
     try:
-        with open(path, encoding="utf-8") as fh:
+        with open(os.path.join(root, _DERIVE_TEMPLATE), encoding="utf-8") as fh:
             text = fh.read()
     except OSError as e:
-        raise _Refused(f"the installer's templates/_helpers.tpl cannot be read ({e.__class__.__name__}): the name "
-                       f"it derives its image-pull Secret under is unknown") from None
-    m = _DERIVED_NAME.search(text)
-    d = _DEFAULT_OF.search(m.group(1)) if m else None
-    if not d:
-        raise _Refused("the installer's templates/_helpers.tpl does not define inst.imagePullSecretName with a "
-                       "default: the name it derives its image-pull Secret under is unknown")
-    return d.group(1)
+        raise _Refused(f"{why}: it cannot be read ({e.__class__.__name__})") from None
+    if len(_LOOKUP.findall(text)) != 1:
+        raise _Refused(f'{why}: it does not make exactly one `lookup "v1" "Secret" NAMESPACE NAME`')
+    ref = (values.get("registryAuth") or {}).get("passwordRef") or {}
+    ns, name, key = (json.dumps(str(ref.get(k) or "")) for k in ("namespace", "name", "key"))
+    stub = ('{{- define "bench.lookup" -}}{{- $ns := index . 0 -}}{{- $name := index . 1 -}}'
+            f'{{{{- if and (eq $ns {ns}) (eq $name {name}) -}}}}data:\n  {key}: dG9rZW4=\n{{{{- end -}}}}{{{{- end -}}}}\n')
+    stubbed = _LOOKUP.sub(lambda m: f'(include "bench.lookup" (list {m.group(1)} {m.group(2)}) | fromYaml)', text)
+    try:
+        docs = render(_chart_with(root, {_DERIVE_TEMPLATE: stubbed, _STUB: stub}), INSTALLER_RELEASE, values, helm,
+                      args=("--kube-version", KUBE_VERSION, "--show-only", _DERIVE_TEMPLATE))
+    except _Refused as e:
+        if "could not find template" in str(e):      # helm: --show-only a template that rendered nothing
+            return set()
+        raise _Refused(f"{why}: {e}") from None
+    except OSError as e:
+        raise _Refused(f"{why}: the chart could not be read ({e})") from None
+    return {(d.get("metadata") or {}).get("name") for d in docs
+            if isinstance(d, dict) and d.get("kind") == "Secret" and (d.get("metadata") or {}).get("name")}
 
 
-def pull_secrets_that_exist(installer_pulled: str, registry_auth: dict) -> tuple[set, str]:
+def pull_secrets_that_exist(installer_pulled: str, run_values: dict, helm: str = "helm") -> tuple[set, str]:
     """({the image-pull Secret names this install will have}, how). The bench creates the token Secret
-    (registryAuth.passwordRef) and nothing else; the installer derives the image-pull Secret from it, under
-    its default name, while registryAuth is enabled and imagePullSecretName is empty, exactly as on 057
-    (templates/imagepull-secret.yaml). A registryAuth.imagePullSecretName set names a Secret the installer
-    does not derive and the bench does not create."""
+    (registryAuth.passwordRef) and nothing else; the installer derives the image-pull Secret from it
+    (templates/imagepull-secret.yaml), exactly as on 057, when ITS guard holds: derived_pull_secrets evaluates
+    that guard from the chart. A registryAuth.imagePullSecretName set names a Secret the installer does not
+    derive and the bench does not create."""
+    registry_auth = run_values.get("registryAuth") or {}
     if not registry_auth.get("enabled"):
         return set(), "registryAuth is not enabled: the installer derives none"
     want = registry_auth.get("imagePullSecretName") or ""
@@ -1416,11 +1473,16 @@ def pull_secrets_that_exist(installer_pulled: str, registry_auth: dict) -> tuple
         return set(), (f"registryAuth.imagePullSecretName is {want!r}: the installer derives none, and the "
                        f"bench creates no Secret of that name")
     try:
-        name = derived_pull_secret(installer_pulled)
+        names = derived_pull_secrets(installer_pulled, run_values, helm)
     except _Refused as e:
         # not refused here: only a chart that NAMES a pull Secret needs the answer (one_chart)
-        return set(), f"imagePullSecretName is empty, so the installer derives one, but {e}"
-    return {name}, f"the installer derives {name} from registryAuth, as on 057 (imagePullSecretName empty)"
+        return set(), f"imagePullSecretName is empty, so the installer would derive one, but {e}"
+    if not names:
+        return set(), (f"imagePullSecretName is empty, but the installer's {_DERIVE_TEMPLATE} renders no Secret for "
+                       f"these values (its guard does not hold, or the token Secret the bench creates is not the "
+                       f"one it reads): the installer derives none")
+    return names, (f"the installer derives {', '.join(sorted(names))} from registryAuth, as on 057 "
+                   f"(imagePullSecretName empty)")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1471,7 +1533,7 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, _Refused) as e:  # the installer's enable rule unreadable: nothing to resolve against
         print(f"refusing: {str(e).replace(user, '<registry user>') if user else e}", file=sys.stderr)
         return 2
-    pull_exists, pull_how = pull_secrets_that_exist(a.installer_pulled, run_values.get("registryAuth") or {})
+    pull_exists, pull_how = pull_secrets_that_exist(a.installer_pulled, run_values, a.helm)
     absent = sorted(set(overrides) - {p["name"] for p in pins})
     if absent:
         print(f"refusing: the run overrides the image of {', '.join(absent)}, which this install does not "
