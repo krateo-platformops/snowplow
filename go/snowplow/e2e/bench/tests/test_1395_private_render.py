@@ -292,7 +292,11 @@ def test_the_values_are_the_heredocs_byte_for_byte(tmp_path, snowplow, frontend,
     assert got[k:m].split("\n", 2)[2] == installer_features.values_block(feats) + installer_values.internal_tls_block(feats)
     wc, wj = want.index("componentValues:\n"), want.index("registryAuth:")
     # every byte outside the two blocks is the heredoc's
-    assert got[:k] + heredoc + got[m:c] + want[wc:wj] + got[j:] == want
+    assert got[:k] + heredoc + got[m:c] + want[wc:wj] == want[:wj]
+    # registryAuth: the heredoc's, but for imagePullSecretName, which is 057's (EMPTY, run 35: the heredoc's
+    # bench-ghcr-image-pull left kagent's default pull Secret dangling); written from 057's record
+    assert yaml.safe_load(got[j:])["registryAuth"] == {**yaml.safe_load(want[wj:])["registryAuth"],
+                                                       "imagePullSecretName": ""}
     # the componentValues block: the heredoc's entries and the reader group, over 057's record
     block = got[c:j]
     assert all(ln.startswith("#") for ln in block[:block.index("componentValues:\n")].splitlines())

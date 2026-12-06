@@ -27,7 +27,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from bench import diag606, installer_component_values, installer_features, installer_values
+from bench import diag606, installer_component_values, installer_features, installer_registry_auth, installer_values
 
 BENCH_DIR = Path(__file__).resolve().parent.parent
 
@@ -166,6 +166,10 @@ def _chart(tmp_path: Path, version: str, features: dict, krateo_ns: str = "krate
         node.setdefault(segs[-1], {})
     (root / "values.schema.json").write_text(json.dumps(
         {"properties": {"componentValues": {"type": "object", "properties": cv},
+                        # run 35: 057's registryAuth is a recorded value too (bench/installer_registry_auth.py)
+                        "registryAuth": {"type": "object", "properties": {
+                            k: {} for k in ("enabled", "imagePullSecretName", "insecureSkipVerifyTLS",
+                                            "passwordRef", "registries", "username")}},
                         "features": {"type": "object", "additionalProperties": False,
                                      "properties": {f: {"type": "boolean"} for f in features}}}}))
     # as every published installer chart: namespaces.krateo (the bench's KRATEO_NAMESPACE is held to it)
@@ -184,13 +188,16 @@ ALL = {**READ_20261122_CR, **READ_20261122_DEFAULTS}
 
 
 def test_a_chart_that_declares_exactly_057s_features_passes_and_says_the_deviations(tmp_path):
-    lines = installer_features.check_chart(str(_chart(tmp_path, READ_VERSION, {f: False for f in ALL})))
+    chart = _chart(tmp_path, READ_VERSION, {f: False for f in ALL})
+    lines = installer_features.check_chart(str(chart))
     assert lines[0].startswith(f"installer features: 27 written, as 057 (installer {READ_VERSION}, read {READ_DATE})")
     dev = installer_features.deviation_lines()
     # the feature deviations, then the component values' own lines (#1572: switches and sizes, their deviations
     # and the not-recorded paths)
     assert lines[1:1 + len(dev)] == dev
-    assert lines[1 + len(dev):] == installer_component_values.lines() + installer_values.top_level_lines()
+    assert lines[1 + len(dev):] == (installer_component_values.lines()
+                                    + installer_registry_auth.check_chart(str(chart), installer_values.KRATEO_NAMESPACE)
+                                    + installer_values.top_level_lines())
     assert all(f"on {f}:" in "\n".join(lines) for f in installer_features.DEVIATIONS)
 
 
@@ -327,7 +334,7 @@ SECRETISH = "do-not-keep-me"
 def _listed(features: dict, version=READ_CR_VERSION, n=1) -> dict:
     it = {"apiVersion": f"composition.krateo.io/{version}", "kind": "Installer",
           "metadata": {"name": "installer", "namespace": "krateo-system"},
-          "spec": {"features": dict(features), "registryAuth": {"username": SECRETISH},
+          "spec": {"features": dict(features), "registryAuth": {"username": SECRETISH, **installer_registry_auth.load()["registry_auth"]},
                    "componentValues": {"x": {"token": SECRETISH}}}}
     return {"items": [copy.deepcopy(it) for _ in range(n)]}
 

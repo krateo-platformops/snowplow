@@ -2345,13 +2345,11 @@ def test_failure_path_writes_redacted_diagnostics_before_teardown(harness):
     def verb(c):
         a = [x for x in c["argv"] if not x.startswith(("--kubeconfig=", "--context="))]
         return a[2:] if a[:1] == ["-n"] else a
-    # no Secret is ever READ (the two writes: the ghcr pull Secret and the image-pull Secret,
-    # created at install from stdin)
+    # no Secret is ever READ (the one write: the ghcr token Secret, created at install from stdin)
     assert not any(a in ("secret", "secrets") for c in calls
                    if c["tool"] == "kubectl" and verb(c)[:1] != ["create"] for a in verb(c)[:3])
     assert [verb(c)[:4] for c in calls if c["tool"] == "kubectl" and verb(c)[:1] == ["create"]
-            and "secret" in verb(c)] == [["create", "secret", "generic", "krateo-agentiko-pull"],
-                                         ["create", "secret", "generic", "bench-ghcr-image-pull"]]
+            and "secret" in verb(c)] == [["create", "secret", "generic", "krateo-agentiko-pull"]]
     # diagnostics were taken BEFORE the delete, and the delete still happened
     idx_logs = max(i for i, c in enumerate(calls)
                    if c["tool"] == "kubectl" and verb(c)[:1] == ["logs"])

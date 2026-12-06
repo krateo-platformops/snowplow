@@ -26,7 +26,7 @@ import argparse
 import os
 import sys
 
-from bench import cert_manager, installer_features, rbac_model
+from bench import cert_manager, installer_features, installer_registry_auth, rbac_model
 
 #: the installer's component whose chart ships the portal's shell: the key of its componentValues
 PORTAL_COMPONENT = "portal"
@@ -89,17 +89,11 @@ core-provider:
 # default of the installer's values schema; from 0.3.630 that default is gone, and run 26j's three
 # clusters answered 403 on the boot root for every bench user. No demo user is installed.
 # bench/portal_readers.py holds the grant against the pinned charts before any cluster exists.
-{component_values}registryAuth:
-  enabled: true
-  # username: set at install from the pull-token file, piped into helm's -f - (not kept)
-  passwordRef:
-    name: krateo-agentiko-pull
-    namespace: {krateo_namespace}
-    key: token
-  imagePullSecretName: bench-ghcr-image-pull
-  insecureSkipVerifyTLS: false
-  registries: []
-"""
+{component_values}# 057's registryAuth, field for field (bench/installer_registry_auth.py: the record of 057's Installer CR),
+# imagePullSecretName included: EMPTY, so the installer derives the image-pull Secret from the token Secret under its
+# default name, which the kagent chart's own values name for every agent pod (run 35: a Secret of the bench's own,
+# under another name, left all 7 agent pods pulling golang-adk anonymously).
+{registry_auth}"""
 
 
 def document(snowplow_tag: str, frontend_tag: str = "", snowplow_env: dict[str, str] | None = None,
@@ -153,7 +147,7 @@ def document_filled(snowplow_tag: str, frontend_tag: str = "", snowplow_env: dic
     text = TEMPLATE.format(features=installer_features.values_block(feats), internal_tls=internal_tls_block(feats),
                            component_values=yaml.safe_dump({"componentValues": cv}, sort_keys=True,
                                                            default_flow_style=False, width=1000),
-                           krateo_namespace=KRATEO_NAMESPACE)
+                           registry_auth=installer_registry_auth.values_block())
     return text, filled
 
 
