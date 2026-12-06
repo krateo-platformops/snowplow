@@ -474,6 +474,13 @@ type customerServe struct {
 	// expiry — set on an expired_ttl / evicted_maxage cold serve (#1265): the
 	// cell's age when found expired and the TTL class that governed it.
 	expiry *expiryDetail
+	// #1759 — the read-set observer's inputs (readset_observer.go): the writer that records the
+	// status (nil without an observer), the call's own target, the live resolve's context and the
+	// resident cell's key. Coordinates only; none is identity.
+	statusW    *readStatusWriter
+	target     ReadSetCall
+	resolveCtx context.Context
+	cellKey    string
 }
 
 // expiryDetail is the bounded data of an expiry cause: an age and a closed TTL
@@ -499,6 +506,7 @@ func (s *customerServe) end() {
 	if !s.counted {
 		return
 	}
+	s.notifyReadSet() // #1759: a nil observer returns at once; any outcome, refused included
 	customerServes[s.handler][s.outcome].Add(1)
 	customerServesByCaller[s.handler][s.outcome][s.caller].Add(1)
 	if s.outcome == serveOutcomeRefused {
@@ -577,6 +585,7 @@ func (s *customerServe) refused() {
 // stale when its bytes are stale (the #1062 ledger's predicate, NoteStaleHit),
 // else fresh. Call it before the body is written.
 func (s *customerServe) servedCell(key string, entry *cache.ResolvedEntry) {
+	s.readCell(key) // #1759
 	if entry != nil && (entry.StaleDerived || cache.InputsMovedSincePut(key)) {
 		s.decide(serveOutcomeStale, "")
 		return

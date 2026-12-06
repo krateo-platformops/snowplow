@@ -66,7 +66,6 @@ import (
 	"sync/atomic"
 
 	"github.com/krateo-platformops/snowplow/internal/cache"
-	"github.com/krateo-platformops/snowplow/internal/pagebudget"
 )
 
 // ServedObjectsObserver receives the objects one top-level customer call was served: the exact
@@ -81,19 +80,8 @@ const (
 	servedDropLogEvery = 100
 )
 
-type servedNote struct {
-	ctx  context.Context // the request's values (trace correlation), never its cancellation
-	objs []cache.DepKey
-}
-
-// servedObserverState is one registration: the observer, its queue and its worker.
-type servedObserverState struct {
-	fn      ServedObjectsObserver
-	queue   chan servedNote
-	done    chan struct{} // closed when this registration is replaced: the worker drains and ends
-	stopped chan struct{} // closed when the worker has ended
-	dropped atomic.Uint64
-}
+// servedObserverState is one registration (observer_worker.go): the observer, its queue and its worker.
+type servedObserverState = observerWorker[[]cache.DepKey]
 
 var (
 	// servedObserver is nil in production. SetServedObjectsObserver is its only writer.
@@ -118,13 +106,9 @@ func SetServedObjectsObserver(fn ServedObjectsObserver) error {
 		if err := ServedObserverAvailable(); err != nil {
 			return err
 		}
-		next = &servedObserverState{fn: fn, queue: make(chan servedNote, servedQueueCap), done: make(chan struct{}), stopped: make(chan struct{})}
-		go next.run()
+		next = startObserverWorker("served-objects", "served_observer", servedQueueCap, func(objs []cache.DepKey) { fn(objs) })
 	}
-	if prev := servedObserver.Swap(next); prev != nil {
-		close(prev.done)
-		<-prev.stopped
-	}
+	replaceObserverWorker(&servedObserver, next)
 	return nil
 }
 
@@ -138,50 +122,6 @@ func ServedObserverAvailable() error {
 		return errors.New("served rules need the cache on: the served-objects observer reads dependency edges, and none is recorded while CACHE_ENABLED or RESOLVED_CACHE_ENABLED is off")
 	}
 	return nil
-}
-
-func (st *servedObserverState) run() {
-	defer close(st.stopped)
-	for {
-		select {
-		case n := <-st.queue:
-			st.call(n)
-		case <-st.done:
-			for { // what the replaced observer was already handed is still its to see
-				select {
-				case n := <-st.queue:
-					st.call(n)
-				default:
-					return
-				}
-			}
-		}
-	}
-}
-
-func (st *servedObserverState) call(n servedNote) {
-	defer func() {
-		if r := recover(); r != nil {
-			slog.ErrorContext(n.ctx, "served-objects observer panicked; the notification is lost",
-				slog.String("subsystem", "served_observer"), slog.Any("panic", r))
-		}
-	}()
-	st.fn(n.objs)
-}
-
-// notify queues objs for the observer without blocking.
-func (st *servedObserverState) notify(ctx context.Context, objs []cache.DepKey) {
-	n := servedNote{ctx: pagebudget.Detach(ctx), objs: objs}
-	select {
-	case st.queue <- n:
-	default:
-		d := st.dropped.Add(1)
-		if d == 1 || d%servedDropLogEvery == 0 {
-			slog.WarnContext(ctx, "served-objects observer queue is full; a notification was dropped",
-				slog.String("subsystem", "served_observer"),
-				slog.Uint64("dropped_total", d), slog.Int("queue_cap", servedQueueCap))
-		}
-	}
 }
 
 // exactObjects keeps the edges that name one object: not a list edge (name "*", or "").

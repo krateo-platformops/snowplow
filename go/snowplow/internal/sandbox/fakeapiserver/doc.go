@@ -47,6 +47,13 @@
 // A snapshot that holds either one is refused, naming its key: a synthesised object is never one a
 // cluster supplied (one rule for both, not left to bridge.js's snapshot rules alone). Readers reach both through the snapshot's RBAC alone, as any other object.
 //
+// READ SETS (#1759). ObserveRead, which the js main registers as snowplow's read-set observer
+// (dispatchers.SetReadSetObserver), writes one `snowplow.read` event line per dependency coordinate a
+// top-level customer call read, at any response status: {event, group, version, resource, namespace,
+// name, callGroup, callResource, callNamespace, callName, callStatus}, spelt as the request lines spell
+// them (group "" for core, the plural resource, name "*" for a list edge). Coordinates, the call's
+// target and its status only; no identity, body, path or message.
+//
 // SCRIPTED STATUS WRITES (snapshot.json scripted.applyStatus, SNAPSHOT.md §6) stand for a controller's
 // reconcile. A rule's on.verb is create, patch, update or delete (the timer starts when that write
 // commits) or served (#1735: the timer starts when snowplow first serves the object to a top-level
