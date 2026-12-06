@@ -1884,9 +1884,12 @@ FAKE_HELM = _COMMON + textwrap.dedent("""\
             + '{{- define "inst.emitDecision" -}}{{- end -}}' + chr(10))
         # the guard that derives the image-pull Secret: installer 0.3.754's own imagepull-secret.yaml, and its
         # three defines (inst.imagePullSecretName / imagePullOn / imagePullAuths) verbatim from its _helpers.tpl
-        # (tests/vendored_installer.py). The two defines they include stay this chart's own, as above. Not in the
-        # FAKE_PRIVATE_IMAGES=none installer: it has no inst.privateImageComponents, and the real guard cannot exist
-        # without it (it would fail the whole chart's render, not only the preflight's)
+        # (tests/vendored_installer.py). The two defines they include stay this chart's own, as above.
+        # FAKE_PRIVATE_IMAGES=none models an installer WITHOUT the inst.privateImageComponents define, NOT 0.3.754
+        # (whose define is a fixed list at _helpers.tpl L87-155 and is never absent or empty: "empty" covers a list
+        # that yields nothing, and keeps this guard). Such an installer cannot carry a guard that includes the
+        # define: it would fail the whole chart's render at the source step, before the registry preflight whose
+        # own refusal ("define missing", private_rule_missing) this variant exists to reach.
         if mode != "none":
             open(os.path.join(d, "templates", "_helpers.tpl"), "a").write(chr(10) + @@DERIVE_DEFINES@@)
             open(os.path.join(d, "templates", "imagepull-secret.yaml"), "w").write(open("@@DERIVE_TEMPLATE@@").read())
