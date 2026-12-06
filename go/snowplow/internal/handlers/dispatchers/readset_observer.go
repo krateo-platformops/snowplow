@@ -115,7 +115,10 @@ func ReadSetObserverAvailable() error {
 
 var errReadSetCacheOff = errors.New("the read-set observer reads dependency edges, and none is recorded while CACHE_ENABLED or RESOLVED_CACHE_ENABLED is off")
 
-// readStatusWriter records the status a handler wrote.
+// readStatusWriter records the status a handler wrote. It intercepts WriteHeader and nothing else:
+// the body goes through the embedded writer's own Write, untouched and unseen. A status of 0 at the
+// end of the dispatch means no WriteHeader was called, and net/http then answers 200 (an implicit
+// header on the first Write, or an empty 200), so notifyReadSet reads 0 as 200.
 type readStatusWriter struct {
 	http.ResponseWriter
 	status int
@@ -126,13 +129,6 @@ func (w *readStatusWriter) WriteHeader(code int) {
 		w.status = code
 	}
 	w.ResponseWriter.WriteHeader(code)
-}
-
-func (w *readStatusWriter) Write(b []byte) (int, error) {
-	if w.status == 0 {
-		w.status = http.StatusOK
-	}
-	return w.ResponseWriter.Write(b)
 }
 
 // Unwrap lets http.ResponseController reach the underlying writer.
