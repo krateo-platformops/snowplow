@@ -73,6 +73,10 @@ def test_the_real_shapes_every_kind_modelled_and_nothing_silently_dropped():
     assert rec["by_kind"] == {"restaction": 2, "widget": 2}                  # the template with a templated name is a widget ref
     assert rec["not_get"] == 1                                               # the DELETE of the draft ConfigMap is an action, not walked
     assert [d["owner"] for d in rec["dynamic"]] == ["Menu/sidebar-nav"] and len(rec["dynamic"]) == 1   # a jq apiVersion / resource: reported
+    assert rec["dynamic"][0]["templated"] == ["apiVersion", "resource"]
+    # the menu's first template has a literal apiVersion / resource and a templated name / namespace: its kind IS known, recorded as such
+    assert rec["templated_name"] == [{"component": "portal", "owner": "Menu/sidebar-nav", "source": "template", "kind": "widget",
+                                      "templated": ["name", "namespace"]}]
     assert rec["external"] == 1                                              # the menu's templated-name ref: no chart renders that object
     assert rec["restactions"] == [{"apiVersion": "templates.krateo.io/v1", "resource": "restactions", "name": "dashboard-pin-options"},
                                   {"apiVersion": "templates.krateo.io/v1", "resource": "restactions", "name": "form-options-namespaces"}]
@@ -91,6 +95,52 @@ def test_a_get_ref_of_a_kind_the_walk_does_not_model_refuses_naming_the_owner_an
 def test_the_same_ref_as_an_action_is_not_walked_and_does_not_refuse():
     rec = answer_kinds.check({"x-page": ref_manifest("v1", "configmaps", "select-a-draft", verb="DELETE")})
     assert rec["ok"] is True and rec["not_get"] == 1 and rec["refs"] == 0
+
+
+def tmpl_manifest(api, resource, name="${ .name }", verb="GET"):
+    return (f"apiVersion: {W}\nkind: Card\nmetadata: {{name: owner, namespace: {NS}}}\nspec:\n  resourcesRefsTemplate:\n  - template:\n"
+            f"      {{id: r, apiVersion: \"{api}\", name: \"{name}\", namespace: \"${{ .ns }}\", resource: \"{resource}\", verb: {verb}}}\n")
+
+
+def test_a_templated_name_with_a_literal_kind_is_classified_not_dynamic():
+    ok = answer_kinds.check({"p": tmpl_manifest("templates.krateo.io/v1", "restactions")})
+    assert ok["ok"] is True and ok["dynamic"] == [] and ok["by_kind"] == {"restaction": 1}
+    assert ok["templated_name"][0]["kind"] == "restaction" and ok["templated_name"][0]["templated"] == ["name", "namespace"]
+    # and a literal-kind template of a kind the walker does not model REFUSES whatever its name is
+    bad = answer_kinds.check({"p": tmpl_manifest("apps/v1", "deployments")})
+    assert bad["ok"] is False and bad["refused"][0]["ref"]["resource"] == "deployments" and bad["dynamic"] == []
+
+
+@pytest.mark.parametrize("api, resource, fields", [
+    ("${ .gvr.apiVersion }", "restactions", ["apiVersion"]),
+    ("templates.krateo.io/v1", "${ .gvr.resource }", ["resource"]),
+    ("${ .gvr.apiVersion }", "${ .gvr.resource }", ["apiVersion", "resource"]),
+])
+def test_only_a_templated_apiversion_or_resource_is_dynamic(api, resource, fields):
+    rec = answer_kinds.check({"p": tmpl_manifest(api, resource, name="x")})
+    assert rec["ok"] is True and rec["refused"] == [] and rec["by_kind"] == {}
+    assert [d["templated"][:len(fields)] for d in rec["dynamic"]] == [fields] and rec["refs"] == 1   # reported, never passed as modelled
+    assert "1 dynamic" in answer_kinds.lines(rec)[0]
+
+
+@pytest.mark.parametrize("verb", [None, "GET", "get", "Get", "DELETE", "POST", "PUT", "PATCH"])
+def test_the_check_and_the_walk_follow_the_same_refs(verb):
+    """ONE predicate (load606.is_get_ref): a ref is followed by the check exactly when extract_refs follows it on the resolved widget."""
+    item = {"id": "r", "apiVersion": "templates.krateo.io/v1", "resource": "restactions", "name": "x"}
+    if verb is not None:
+        item["verb"] = verb
+    spec_ref = answer_kinds._ref(item)
+    status_doc = {"apiVersion": W, "kind": "Form", "status": {"resourcesRefs": {"items": [{**item, "allowed": True, "path": "/call?r"}]}}}
+    walked = load606.extract_refs(status_doc) == ["/call?r"]
+    assert spec_ref["followed"] is walked is load606.is_get_ref(item)
+    assert walked is (verb is None or verb.upper() == "GET")
+    rec = answer_kinds.check({"p": ref_manifest("templates.krateo.io/v1", "restactions", "x", verb=verb or "GET")})
+    assert (rec["refs"] == 1) is walked and (rec["not_get"] == 1) is (not walked)
+
+
+def test_the_check_has_no_second_copy_of_the_verb_rule():
+    src = (BENCH / "bench" / "answer_kinds.py").read_text()
+    assert "load606.is_get_ref(" in src and '"GET"' not in src.split('"""', 2)[2]
 
 
 def test_a_ref_to_an_object_no_chart_renders_is_counted_external_not_refused():

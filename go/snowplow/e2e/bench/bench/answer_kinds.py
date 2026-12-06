@@ -11,11 +11,13 @@ WHAT IT CHECKS, per rendered object of group widgets.templates.krateo.io (a widg
      (templates.krateo.io, resource restactions). A ref naming anything else REFUSES, naming the owner and the ref's resource / apiVersion / name.
   (The answer side, load606.object_kind, cannot disagree with a ref offline: an object a ref addresses by group + plural + name has the kind that
   group and plural name. The walk's own both-sides check, load606.classify_answer, decides it on the cluster.)
-Only GET refs count: the walk follows GET refs only (load606.extract_refs), so an action target (verb DELETE / POST / PUT, e.g. a draft's ConfigMap)
-is counted under `not_get` and never classified.
-A ref whose apiVersion or resource is a jq expression (`${ ... }`, resolved per request by snowplow) cannot be decided offline: it is listed
-under `dynamic` with its owner and counted, never passed as modelled and never silently dropped (a templated NAME is fine: the kind is decided by
-apiVersion and resource). A ref to an object no chart renders (a cluster-created CR, or a templated name) is counted under `external`.
+Only refs the walk FOLLOWS count, decided by the walk's own verb rule (load606.is_get_ref, the predicate extract_refs uses): an action target (verb
+DELETE / POST / PUT, e.g. a draft's ConfigMap) is counted under `not_get` and never classified.
+The kind depends only on apiVersion and resource. A ref whose apiVersion and resource are literal is classified even when its name or namespace
+is a jq expression (`${ ... }`, resolved per request by snowplow): it is recorded under `templated_name` as kind-known. Only a ref whose apiVersion
+or resource is itself an expression cannot be decided offline: it is listed under `dynamic` with its owner and the templated fields, counted, never
+passed as modelled and never silently dropped. A ref to an object no chart renders (a cluster-created CR, or a templated name) is counted under
+`external`.
 
 NOT COVERED (said): the SHAPE of a RESTAction's answer (the walk models any JSON status; a form-options RESTAction answering a list is by design,
 useFieldOptions requires it), and what a dynamic ref resolves to on the cluster (only the preflight's walk sees that).
@@ -34,8 +36,9 @@ def _load_all(text: str) -> list:
     return [d for d in yaml.load_all(text, Loader=loader) if isinstance(d, dict)]
 
 
-def _dynamic(*values) -> bool:
-    return any(not isinstance(v, str) or "${" in v for v in values)
+def _templated(v) -> bool:
+    """A field that is a jq expression (`${ ... }`, resolved per request by snowplow) or not a string at all."""
+    return not isinstance(v, str) or "${" in v
 
 
 def _group(api_version) -> str:
@@ -64,8 +67,9 @@ def refs_of(doc: dict) -> list[dict]:
 
 
 def _ref(it: dict) -> dict:
-    return {"apiVersion": it.get("apiVersion"), "resource": it.get("resource"), "name": it.get("name"),
-            "namespace": it.get("namespace"), "verb": str(it.get("verb") or "GET").upper()}
+    fields = {k: it.get(k) for k in ("apiVersion", "resource", "name", "namespace")}
+    return {**fields, "followed": load606.is_get_ref(it),     # the walk's own verb rule, imported (load606.is_get_ref)
+            "templated": [k for k, v in fields.items() if v is not None and _templated(v)]}
 
 
 def check(manifests: dict[str, str]) -> dict:
@@ -86,17 +90,18 @@ def check(manifests: dict[str, str]) -> dict:
             if load606.object_kind(api, kind) == load606.WIDGET:
                 widgets.append((comp, d))
     by_kind: dict[str, int] = {}
-    dynamic, external, nrefs, not_get, restactions = [], 0, 0, 0, set()
+    dynamic, templated_name, external, nrefs, not_get, restactions = [], [], 0, 0, 0, set()
     for comp, w in widgets:
         meta = w.get("metadata") or {}
         owner = f"{w.get('kind')}/{meta.get('name')}"
         for r in refs_of(w):
-            if r["verb"] != "GET":
-                not_get += 1        # an action target (DELETE a draft's ConfigMap): the walk follows GET refs only (extract_refs)
+            if not r["followed"]:
+                not_get += 1        # an action target (DELETE a draft's ConfigMap): the walk follows GET refs only (load606.is_get_ref)
                 continue
             nrefs += 1
-            if _dynamic(r["apiVersion"], r["resource"]):
-                dynamic.append({"component": comp, "owner": owner, "source": r["source"]})
+            if {"apiVersion", "resource"} & set(r["templated"]):
+                # the kind depends only on apiVersion and resource: when either is itself an expression it is unknown offline
+                dynamic.append({"component": comp, "owner": owner, "source": r["source"], "templated": r["templated"]})
                 continue
             want, why = load606.ref_kind(r["apiVersion"], r["resource"], r["name"])
             if want is None:
@@ -104,20 +109,25 @@ def check(manifests: dict[str, str]) -> dict:
                                 "ref": {k: r[k] for k in ("apiVersion", "resource", "name")}, "why": why})
                 continue
             by_kind[want] = by_kind.get(want, 0) + 1
-            if want == load606.RESTACTION:
+            if r["templated"]:
+                # kind KNOWN (apiVersion and resource are literal), only the name / namespace is resolved per request
+                templated_name.append({"component": comp, "owner": owner, "source": r["source"], "kind": want,
+                                       "templated": r["templated"]})
+            elif want == load606.RESTACTION:
                 restactions.add((r["apiVersion"], r["resource"], r["name"]))
-            if (_group(r["apiVersion"]), r["resource"], r["name"], r.get("namespace") or "") not in rendered:
+            if r["templated"] or (_group(r["apiVersion"]), r["resource"], r["name"], r.get("namespace") or "") not in rendered:
                 external += 1
     return {"kind": "answer_kinds_check", "ok": not refused, "components": len(manifests), "widgets": len(widgets), "refs": nrefs,
-            "by_kind": dict(sorted(by_kind.items())), "refused": refused, "dynamic": dynamic, "external": external,
-            "not_get": not_get,
+            "by_kind": dict(sorted(by_kind.items())), "refused": refused, "dynamic": dynamic, "templated_name": templated_name,
+            "external": external, "not_get": not_get,
             "restactions": [{"apiVersion": a, "resource": r, "name": n} for a, r, n in sorted(restactions)]}
 
 
 def lines(rec: dict) -> list[str]:
     head = (f"answer kinds: {rec['refs']} GET ref(s) ({rec['not_get']} action ref(s) of another verb are not walked) of {rec['widgets']} rendered widget(s) in {rec['components']} component(s): "
             + ", ".join(f"{n} {k}" for k, n in rec["by_kind"].items()) + f"; {rec['external']} to objects no chart renders; "
-            f"{len(rec['dynamic'])} dynamic (a jq expression in apiVersion / resource / name: decided only by the preflight's walk); "
+            f"{len(rec['templated_name'])} of them with a templated name or namespace (kind known); "
+            f"{len(rec['dynamic'])} dynamic (a jq expression in apiVersion or resource: decided only by the preflight's walk); "
             + ("every kind modelled" if rec["ok"] else f"{len(rec['refused'])} REFUSED"))
     return [head] + [f"  {r['component']} {r['owner']}"
                      + (f" -> {r['ref']['resource']} / {r['ref']['apiVersion']} / {r['ref']['name']}" if "ref" in r else "") + f": {r['why']}"

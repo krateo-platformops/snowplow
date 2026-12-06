@@ -800,6 +800,13 @@ def classify_answer(doc, path: str | None = None) -> Answer:
     return Answer(got, status)
 
 
+def is_get_ref(item: dict) -> bool:
+    """The verb rule of what the SPA walk follows: a ref with no verb is a GET, and only a GET is fetched (a DELETE / POST / PUT
+    ref is an action's target, fired on a click). ONE definition: extract_refs and _allowed_ref_paths use it on a resolved
+    widget's status items, and the offline chart check (bench/answer_kinds.py) on the spec's items."""
+    return (item.get("verb") or "GET").upper() == "GET"
+
+
 def extract_refs(doc) -> list[str]:
     """Paths the SPA would fetch next from one resolved widget.
 
@@ -814,7 +821,7 @@ def extract_refs(doc) -> list[str]:
     for it in items:
         if not isinstance(it, dict):
             continue
-        if (it.get("verb") or "GET").upper() != "GET" or not it.get("allowed"):
+        if not is_get_ref(it) or not it.get("allowed"):
             continue
         if it.get("rendered"):
             continue
@@ -847,7 +854,7 @@ def _allowed_ref_paths(doc) -> dict[str, str]:
     for it in items:
         if not isinstance(it, dict) or not it.get("id"):
             continue
-        if (it.get("verb") or "GET").upper() != "GET" or not it.get("allowed"):
+        if not is_get_ref(it) or not it.get("allowed"):
             continue
         if it.get("rendered"):
             continue
