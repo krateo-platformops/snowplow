@@ -31,58 +31,61 @@ from tests.test_ghcr_pull import GOOD, _installer
 DERIVED = "krateo-registry-image-pull"
 GOLANG_ADK = "ghcr.io/krateo-agentiko/golang-adk:v0.10.1-krateo.3"
 BENCH_OWN = "bench-ghcr-image-pull"          # the name run 35's bench gave the Secret it created
-NAME_DEFINE = ('{{- define "inst.imagePullSecretName" -}}\n'
-               '{{- .Values.registryAuth.imagePullSecretName | default "krateo-registry-image-pull" -}}\n{{- end -}}\n')
-# the installer's inst.imagePullOn, verbatim (0.3.754 and 0.3.735 templates/_helpers.tpl: identical), over inst.imagePullAuths in its
-# global-registryAuth branch (the one 057 is in): the credential is registryAuth.passwordRef's
-ON_DEFINE = ('{{- define "inst.imagePullOn" -}}\n'
-             '{{- $ra := .Values.registryAuth -}}\n'
-             '{{- $active := or $ra.enabled (gt (len ($ra.registries | default list)) 0) -}}\n'
-             '{{- if and $active $ra.imagePullSecretName -}}true\n'
-             '{{- else if ne (include "inst.imagePullAuths" (list .)) "" -}}true\n'
-             '{{- end -}}\n{{- end -}}\n')
-AUTHS_DEFINE = ('{{- define "inst.imagePullAuths" -}}\n'
-                '{{- $top := index . 0 -}}{{- $ra := $top.Values.registryAuth -}}\n'
-                '{{- if and $ra.enabled $ra.passwordRef.name -}}\n'
-                '{{- list (dict "host" "ghcr.io" "username" "u" "secretName" $ra.passwordRef.name '
-                '"secretNamespace" ($ra.passwordRef.namespace | default "krateo-system") '
-                '"secretKey" $ra.passwordRef.key) | toJson -}}\n{{- end -}}\n{{- end -}}\n')
-HELPER = NAME_DEFINE + ON_DEFINE + AUTHS_DEFINE
-# THE INSTALLER'S OWN templates/imagepull-secret.yaml, verbatim, vendored as a fixture: installer tag 0.3.754
-# (tag object 6066bfbe3868f02542a211bf5cbf15434d342162 -> commit 69312dbd061c2fb79df8723b0083a857e320f522,
-# chart/templates/imagepull-secret.yaml), the version the bench pins. Byte-identical to the file at 0.3.735
-# (diffed 2026-12-06), and so are its inst.imagePullSecretName and inst.imagePullOn defines above: the guard
-# (default name, `not bootstrap.coreProvider.enabled`, inst.imagePullOn, a credential) and its one lookup.
-DERIVE_FIXTURE = Path(__file__).parent / "fixtures" / "installer_0_3_754" / "imagepull-secret.yaml"
-DERIVE_SHA256 = "b23b3c54411428996b4c09affb848f9906d5d4a9b43bff96076e82041ac814b2"
+# THE INSTALLER'S OWN FILES, verbatim, vendored as fixtures: installer tag 0.3.754 (tag object
+# 6066bfbe3868f02542a211bf5cbf15434d342162 -> commit 69312dbd061c2fb79df8723b0083a857e320f522), the version
+# the bench pins; sha256 of each pinned by test_the_vendored_installer_files_are_0_3_754s_byte_for_byte.
+#   chart/templates/imagepull-secret.yaml : the guard (default name, `not bootstrap.coreProvider.enabled`,
+#       inst.imagePullOn, a credential) and its one lookup. Byte-identical to 0.3.735's (diffed 2026-12-06).
+#   chart/templates/_helpers.tpl : the WHOLE file, so inst.imagePullSecretName, inst.imagePullOn,
+#       inst.imagePullAuths and everything they include (inst.privateImageComponents, inst.componentsYaml) are
+#       the real ones, none hand-modelled. Its inst.componentsYaml reads two chart files the fixture supplies
+#       below (files/component-pins.min.yaml, files/retired-components.yaml): the DATA, not the logic.
+FIXTURES = Path(__file__).parent / "fixtures" / "installer_0_3_754"
+DERIVE_FIXTURE = FIXTURES / "imagepull-secret.yaml"
+HELPERS_FIXTURE = FIXTURES / "_helpers.tpl"
+VENDORED = {DERIVE_FIXTURE: "b23b3c54411428996b4c09affb848f9906d5d4a9b43bff96076e82041ac814b2",
+            HELPERS_FIXTURE: "a8439e2bb42c7b2e47f99b1ac44e4e55964e214571c28fe2d9d7ad6ae5e39701"}
 DERIVE_TEMPLATE = DERIVE_FIXTURE.read_text(encoding="utf-8")
 
 
-def test_the_derive_template_fixture_is_installer_0_3_754s_file_byte_for_byte():
+def test_the_vendored_installer_files_are_0_3_754s_byte_for_byte():
     import hashlib
-    assert hashlib.sha256(DERIVE_FIXTURE.read_bytes()).hexdigest() == DERIVE_SHA256
+    assert {f: hashlib.sha256(f.read_bytes()).hexdigest() for f in VENDORED} == VENDORED
 
 
-def _kagent(tmp_path, pull_name="", helper=HELPER, token=GOOD, auth=None, template=DERIVE_TEMPLATE, boot=False):
+def _kagent(tmp_path, pull_name="", token=GOOD, auth=None, template=DERIVE_TEMPLATE, boot=False):
     """The preflight's argv for an installer whose one pin is kagent 0.1.27 (the fake registry serves it in the
     shape of the real chart's render: the controller ConfigMap), and registryAuth as 057 has it, except for
-    `pull_name` (registryAuth.imagePullSecretName) and `auth` (more of its fields). `helper`: the installer's
-    defines; `template`: its templates/imagepull-secret.yaml (None: the chart has none); `boot`: its
-    bootstrap.coreProvider.enabled."""
+    `pull_name` (registryAuth.imagePullSecretName) and `auth` (more of its fields). The installer's helpers are
+    0.3.754's own; `template`: its templates/imagepull-secret.yaml (None: the chart has none); `boot`: its
+    bootstrap.coreProvider.enabled. Its one private-image component with a credential to derive from is
+    repo-mcp-server, in the installer's DATA file (files/component-pins.min.yaml), as in the real chart."""
     argv = _installer(tmp_path, charts=(("kagent", "0.1.27"),))
     root = tmp_path / "installer"
-    tpl = root / "templates" / "_helpers.tpl"
-    tpl.write_text(tpl.read_text() + helper)
+    (root / "templates" / "_helpers.tpl").write_text(HELPERS_FIXTURE.read_text(encoding="utf-8"))
     if template is not None:
         (root / "templates" / "imagepull-secret.yaml").write_text(template)
+    pins = yaml.safe_dump({"components": [{"name": "kagent", "version": "0.1.27", "repo": ghcr_pull_repo()},
+                                          {"name": "repo-mcp-server", "version": "0.2.1", "repo": ghcr_pull_repo()}]})
+    (root / "files" / "component-pins.yaml").write_text(pins)       # the chart checks the two are the same set
+    (root / "files" / "component-pins.min.yaml").write_text(pins)
+    (root / "files" / "retired-components.yaml").write_text(yaml.safe_dump({"retired": []}))
     (root / "values.yaml").write_text(yaml.safe_dump({"features": {}, "namespaces": {"krateo": "krateo-system"},
+                                                      "ociRepo": "oci://ghcr.io/krateo-platformops/charts",
                                                       "bootstrap": {"coreProvider": {"enabled": boot}}}))
     ra = ira.load()["registry_auth"]
     values = tmp_path / "v.yaml"
-    values.write_text(yaml.safe_dump({"features": {}, "registryAuth": {**ra, "imagePullSecretName": pull_name,
+    # 057 turns kagent's per-user tool server on (a private image: the installer injects the pull secret there)
+    values.write_text(yaml.safe_dump({"features": {}, "componentValues": {"kagent": {"perUserRbac": {"enabled": True}}},
+                                      "registryAuth": {**ra, "imagePullSecretName": pull_name,
                                                                         **(auth or {})}}))
     (tmp_path / "ghcr-pull.env").write_text(token)
     return argv
+
+
+def ghcr_pull_repo():
+    from tests.test_ghcr_pull import AGW
+    return AGW
 
 
 # ─── the preflight sees what a controller starts, and the Secret its pods will name ─────────────────
@@ -311,8 +314,11 @@ def test_the_derived_secret_is_not_vouched_for_when_the_installer_derives_none(t
 def test_the_derived_secret_is_not_vouched_for_when_its_lookup_reads_another_token_secret(tmp_path, capsys):
     """imagePullOn is true, but the credential the installer resolves reads a token Secret the bench does not
     create: its lookup finds nothing, and no image-pull Secret is derived."""
-    other = AUTHS_DEFINE.replace('"secretName" $ra.passwordRef.name ', '"secretName" "someone-elses-token" ')
-    rc = ghcr_pull.main(_kagent(tmp_path, helper=NAME_DEFINE + ON_DEFINE + other))
+    # a registries[] entry for the private-image component's repo: the installer's own inst.imagePullAuths
+    # then takes THAT credential, whose token Secret is not the one the bench creates
+    entry = {"repo": ghcr_pull_repo(), "username": "u",
+             "passwordRef": {"name": "someone-elses-token", "namespace": "krateo-system", "key": "token"}}
+    rc = ghcr_pull.main(_kagent(tmp_path, auth={"registries": [entry]}))
     head = _refusal(_err(capsys))
     assert rc == ghcr_pull.EXIT_REFUSED, head
     assert "renders no Secret" in head and "is not the one it reads" in head and DERIVED in head
