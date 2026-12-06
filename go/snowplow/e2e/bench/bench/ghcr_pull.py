@@ -691,21 +691,28 @@ def _ref(repo: str, registry, tag, digest, default_tag: str | None) -> str:
     return f"{repo}:{default_tag}" if default_tag else repo
 
 
-def image_fields(o: dict, key, default_tag: str | None = None) -> list[str]:
+def image_fields(o: dict, key, default_tag: str | None = None,
+                 guessed: set | None = None) -> list[str]:
     """The image references a map names through its FIELDS, not as one string: `o` under an image key
     (`image`, `goAgentImage`) with a `repository` (an optional `registry` before it; its `tag`, else its
     `digest`, else `default_tag`), and `o`'s own sibling keys that spell one image in parts
     (`GO_IMAGE_REGISTRY`, `GO_IMAGE_REPOSITORY`, `GO_IMAGE_TAG`: a ConfigMap the kagent controller reads
-    to start every agent's pod, run 35). Only text values; a part that is not text names no image."""
+    to start every agent's pod, run 35). Only text values; a part that is not text names no image.
+    `guessed` (a set) gets each reference whose tag is only `default_tag` filled in: no tag and no digest in the
+    values, so what a pod pulls is whatever the chart's template spells (a digest, say), not this guess."""
     out = []
     if _is_image_key(key) and isinstance(o.get("repository"), str) and o["repository"]:
         out.append(_ref(o["repository"], o.get("registry"), o.get("tag"), o.get("digest"), default_tag))
+        if guessed is not None and default_tag and not o.get("tag") and not o.get("digest"):
+            guessed.add(out[-1])
     parts = {_norm(k): v for k, v in o.items() if isinstance(k, str)}
     for k, v in parts.items():
         if k.endswith("repository") and k != "repository" and k[:-len("repository")].endswith("image") \
                 and isinstance(v, str) and v:
             p = k[:-len("repository")]
             out.append(_ref(v, parts.get(p + "registry"), parts.get(p + "tag"), parts.get(p + "digest"), default_tag))
+            if guessed is not None and default_tag and not parts.get(p + "tag") and not parts.get(p + "digest"):
+                guessed.add(out[-1])
     return out
 
 
@@ -723,14 +730,14 @@ def env_pairs(items) -> dict | None:
     return out
 
 
-def env_images(items, default_tag: str | None = None) -> list[str]:
+def env_images(items, default_tag: str | None = None, guessed: set | None = None) -> list[str]:
     """The images an env list names: a pair whose NAME is an image key (`KAGENT_IMAGE`, `IMAGE`) holds the whole
     reference as its value; pairs that spell one in parts (`GO_IMAGE_REGISTRY`, `GO_IMAGE_REPOSITORY`,
     `GO_IMAGE_TAG`) are read as the same map a ConfigMap's data is (image_fields)."""
     pairs = env_pairs(items)
     if not pairs:
         return []
-    out = image_fields(pairs, None, default_tag)
+    out = image_fields(pairs, None, default_tag, guessed)
     for name, v in pairs.items():
         if _is_image_key(name) and _looks_like_ref(v):
             out.append(v.strip())
@@ -742,13 +749,14 @@ def _looks_like_ref(v: str) -> bool:
     return bool(v.strip()) and not any(c.isspace() for c in v.strip())
 
 
-def images_in_values(values, app_version: str) -> list[str]:
-    """Every image a chart's values name, as the charts template them: a map
+def values_images(values, app_version: str) -> tuple[set, set]:
+    """(explicit, guessed): every image a chart's values name, as the charts template them: a map
     under an image key (`image`, `goAgentImage`) with a `repository` (see
     image_fields; the chart's appVersion for a missing tag), a string
-    under an image key, or an env list's pairs (env_images). Sorted, unique. Walked with a stack of its
-    own, never Python's: no depth nears the recursion limit (NEST_MAX)."""
-    out, seen = set(), set()
+    under an image key, or an env list's pairs (env_images). `guessed`: the references whose tag is only the
+    appVersion filled in (no tag and no digest in the values); `explicit`: all the others. Walked with a stack of
+    its own, never Python's: no depth nears the recursion limit (NEST_MAX)."""
+    explicit, guessed, seen = set(), set(), set()
     todo = [(values, None)]
     while todo:
         o, key = todo.pop()
@@ -759,14 +767,33 @@ def images_in_values(values, app_version: str) -> list[str]:
                 continue
             seen.add((id(o), key))
         if isinstance(o, dict):
-            out.update(image_fields(o, key, app_version))
+            here: set = set()
+            refs = image_fields(o, key, app_version, here)
+            explicit.update(r for r in refs if r not in here)
+            guessed.update(here)
             todo.extend((v, k) for k, v in o.items())
         elif isinstance(o, list):
-            out.update(env_images(o, app_version))
+            here = set()
+            refs = env_images(o, app_version, here)
+            explicit.update(r for r in refs if r not in here)
+            guessed.update(here)
             todo.extend((v, key) for v in o)
         elif _is_image_key(key) and isinstance(o, str) and "/" in o and _looks_like_ref(o):
-            out.add(o if (":" in o.rpartition("/")[2] or "@" in o) else f"{o}:latest")
-    return sorted(out)
+            explicit.add(o if (":" in o.rpartition("/")[2] or "@" in o) else f"{o}:latest")
+    return explicit, guessed
+
+
+def images_in_values(values, app_version: str) -> list[str]:
+    """Every image a chart's values name (values_images), explicit and guessed. Sorted, unique."""
+    explicit, guessed = values_images(values, app_version)
+    return sorted(explicit | guessed)
+
+
+def repository_of(ref: str) -> str:
+    """The repository an image reference names: its registry host and path, without tag or digest."""
+    r = ref.partition("@")[0]
+    head, sep, last = r.rpartition("/")
+    return head + sep + last.partition(":")[0]
 
 
 def images_in_manifests(docs) -> list[str]:
@@ -1296,15 +1323,24 @@ def chart_images(repo: str, chart: str, version: str, user: str, token: str, val
         return walk(charts, vals, data)
 
     def walk(charts, vals, data):
-        imgs = set()
+        imgs, guessed = set(), set()
         for d, v in vals.items():
             c = charts.get(d) or {}
-            imgs.update(images_in_values(v, str(c.get("appVersion") or c.get("version") or version)))
+            explicit, guess = values_images(v, str(c.get("appVersion") or c.get("version") or version))
+            imgs.update(explicit)
+            guessed.update(guess - explicit)
         try:
             given = with_markers(values or {}, paths) if paths else (values or {})
             docs = _attempt("helm template", RENDER_BOUND_S,
                             lambda: render(data, release, given, helm, meta=out["measured"]), budget)
             out["rendered"] = images_in_manifests(docs)
+            # the render is what the kubelet pulls: a values reference whose tag is only the appVersion guess
+            # (no tag, no digest in the values) is not probed when the render names the same repository (a chart
+            # that spells it by digest in its template). An explicit tag or digest in the values is always probed;
+            # a guess whose repository the render never names stays probed (an image a controller starts at run
+            # time, which no pod spec shows: fail closed).
+            rendered_repos = {repository_of(i) for i in out["rendered"]}
+            guessed = {r for r in guessed if repository_of(r) not in rendered_repos}
             imgs.update(out["rendered"])
             out["pull_secrets"] = sorted(set(pull_secret_refs(docs)) - rendered_secrets(docs))
             if paths:
@@ -1312,7 +1348,7 @@ def chart_images(repo: str, chart: str, version: str, user: str, token: str, val
                 out["paths"] = path_results(docs, paths, _merge(vals.get(top) or {}, given))
         except _Refused as e:
             out["render_error"], out["render_no_answer"] = str(e), isinstance(e, _NoAnswer)
-        return sorted(imgs)
+        return sorted(imgs | guessed)
 
     res = _ref_error(ref, fetch)
     if isinstance(res, list):

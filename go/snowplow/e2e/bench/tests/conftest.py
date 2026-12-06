@@ -150,6 +150,13 @@ FAKE_CHART_VALUES = {
                "controller": {"agentImage": {"pullSecret": "krateo-registry-image-pull"},
                               "goAgentImage": {"registry": "ghcr.io", "repository": "krateo-agentiko/golang-adk",
                                                "tag": "v0.10.1-krateo.3"}}},
+    # #1762: three shapes of an image named in the values, against what the template renders. toolImage: repository
+    # only, the template pulls it BY DIGEST (kagent 0.1.27's toolImage); pinnedImage: an explicit tag in the values,
+    # the template pulls the same repository by digest; runtimeImage: repository only, no pod spec names it (an image
+    # a controller starts at run time).
+    "render-authority": {"toolImage": {"repository": "ghcr.io/krateo-agentiko/tool-by-digest"},
+                         "pinnedImage": {"repository": "ghcr.io/krateo-agentiko/tool-pinned", "tag": "1.2.3"},
+                         "runtimeImage": {"repository": "ghcr.io/krateo-agentiko/runtime-injected"}},
     # two page charts, as the real ones declare their readers (1.8.118 values.yaml): the dashboard is
     # for admins and devs, the settings for admins alone; each in its own namespace
     "dashboard-page": {"namespace": "krateo-dashboard", "readerGroups": ["admins", "devs"]},
@@ -402,6 +409,20 @@ spec:
     "core-provider-agent": {"templates/chart-gate.yaml": _fake_secret_pod(
         name="core-provider-chart-gate-mcp-server", secrets=".Values.mcpServers.chartGate.imagePullSecrets",
         image="ghcr.io/krateo-agentiko/krateo-core-provider-chart-gate-mcp-server")},
+    "render-authority": {"templates/pods.yaml": """{{- range $n, $img := dict "tool" "ghcr.io/krateo-agentiko/tool-by-digest@sha256:%s" "pinned" "ghcr.io/krateo-agentiko/tool-pinned@sha256:%s" }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $n }}
+spec:
+  template:
+    spec:
+      containers:
+      - name: main
+        image: {{ $img | quote }}
+{{- end }}
+""" % ("f" * 64, "e" * 64)},
     # kagent 0.1.24: the upstream controller, ui and tools run PUBLIC ghcr.io/kagent-dev images with no
     # pull secret; the per-user tool server (perUserRbac, off by the chart's default; 057 turns it on in
     # its componentValues) carries perUserRbac.toolImagePullSecrets

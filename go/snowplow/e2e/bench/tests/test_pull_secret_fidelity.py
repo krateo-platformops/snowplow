@@ -181,7 +181,7 @@ def test_the_pull_secret_references_are_every_form_a_chart_gives_one():
 def test_without_the_extraction_the_preflight_never_sees_the_agent_image(monkeypatch, tmp_path, capsys):
     """The mutant, in the suite: image_fields returns nothing, and the preflight passes WITHOUT golang-adk, the
     shape of run 35's preflight (golang-adk 0 times in ghcr-pull-preflight.json). The tests above fail on it."""
-    monkeypatch.setattr(ghcr_pull, "image_fields", lambda o, key, default_tag=None: [])
+    monkeypatch.setattr(ghcr_pull, "image_fields", lambda o, key, default_tag=None, guessed=None: [])
     rc = ghcr_pull.main(_kagent(tmp_path))
     assert rc == 0, capsys.readouterr().err[-2000:]
     pf = json.loads((tmp_path / "pf.json").read_text())
