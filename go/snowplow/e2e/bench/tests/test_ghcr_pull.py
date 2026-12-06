@@ -84,12 +84,10 @@ def _leaks():
     username, base64(user:token) (the Basic header), base64(token), and the
     bearer the registry exchanged the token for."""
     import base64
-    dcj = ghcr_pull.dockerconfigjson(FAKE_GHCR_USER, FAKE_GHCR_TOKEN)
     return {"token": FAKE_GHCR_TOKEN, "username": FAKE_GHCR_USER,
             "basic": base64.b64encode(f"{FAKE_GHCR_USER}:{FAKE_GHCR_TOKEN}".encode()).decode(),
             "b64token": base64.b64encode(FAKE_GHCR_TOKEN.encode()).decode(),
-            "bearer": fake_bearer(FAKE_GHCR_TOKEN),
-            "dockerconfigjson": dcj, "b64dockerconfigjson": base64.b64encode(dcj.encode()).decode()}
+            "bearer": fake_bearer(FAKE_GHCR_TOKEN)}
 
 
 @pytest.mark.parametrize("case,why", [
@@ -235,32 +233,25 @@ def test_the_install_carries_057s_registry_auth_and_the_token_reaches_only_the_s
         {"image": "cr.agentgateway.dev/agentgateway:v0.7.0", "charts": ["agentgateway-policies"]},
         {"image": "cr.agentgateway.dev/controller:v0.7.0", "charts": ["agentgateway-controller"]}]
     # registryAuth: 057's fields (installer-platform values, read-only), the username not in the
-    # record; the image-pull Secret is the bench's own (the installer's documented opt-out)
+    # record; imagePullSecretName EMPTY as on 057: the installer derives the image-pull Secret (run 35)
     vals = yaml.safe_load((tmp / "out" / "installer-values.yaml").read_text())
-    assert vals["registryAuth"] == {"enabled": True, "imagePullSecretName": "bench-ghcr-image-pull",
+    assert vals["registryAuth"] == {"enabled": True, "imagePullSecretName": "",
                                     "insecureSkipVerifyTLS": False, "registries": [],
                                     "passwordRef": {"name": "krateo-agentiko-pull",
                                                     "namespace": "krateo-system", "key": "token"}}
-    # the two Secrets: created from stdin, before the install, in krateo-system
+    # the token Secret, the only one the bench creates (the installer derives the image-pull Secret from it, as
+    # on 057): from stdin, before the install, in krateo-system
     secs = [json.loads(ln) for ln in (state / "created-secrets.jsonl").read_text().splitlines()]
-    assert [x["argv"][3] for x in secs] == ["krateo-agentiko-pull", "bench-ghcr-image-pull"]
-    tok, dcj = secs
+    assert [x["argv"][3] for x in secs] == ["krateo-agentiko-pull"]
+    tok, = secs
     assert tok["stdin"] == FAKE_GHCR_TOKEN and tok["ns"] == "krateo-system"
     assert "--from-file=token=/dev/stdin" in tok["argv"]
-    # the dockerconfigjson: the shape the installer's imagepull-secret.yaml renders, for ghcr.io
-    import base64
-    assert json.loads(dcj["stdin"]) == {"auths": {"ghcr.io": {
-        "username": FAKE_GHCR_USER, "password": FAKE_GHCR_TOKEN,
-        "auth": base64.b64encode(f"{FAKE_GHCR_USER}:{FAKE_GHCR_TOKEN}".encode()).decode()}}}
-    assert dcj["ns"] == "krateo-system"
-    assert "--type=kubernetes.io/dockerconfigjson" in dcj["argv"]
-    assert "--from-file=.dockerconfigjson=/dev/stdin" in dcj["argv"]
     calls = _calls(state)
     i_secrets = [i for i, c in enumerate(calls) if c["tool"] == "kubectl" and "secret" in c["argv"]]
     # the installer's own install (installer#614: cert-manager's comes before it)
     i_install = next(i for i, c in enumerate(calls) if c["tool"] == "helm" and "install" in c["argv"]
                      and "installer" in c["argv"])
-    assert len(i_secrets) == 2 and max(i_secrets) < i_install
+    assert len(i_secrets) == 1 and max(i_secrets) < i_install
     # the username: piped into helm's `-f -` (#1007 F2), no file: helm received it
     helm = calls[i_install]["argv"]
     assert [helm[i + 1] for i, x in enumerate(helm) if x == "-f"][1] == "-"
@@ -388,11 +379,13 @@ def test_the_images_are_what_the_chart_values_name():
     v = {"uiTokenHop": {"image": {"repository": "ghcr.io/krateo-agentiko/ui-token-hop", "tag": ""}},
          "proxy": {"image": {"registry": "cr.agentgateway.dev", "repository": "agentgateway", "tag": "v1"}},
          "sidecars": [{"image": {"repository": "ghcr.io/x/pinned", "digest": "sha256:" + "a" * 64}}],
-         "job": {"image": "ghcr.io/x/job"}, "notAnImage": {"repository": "ghcr.io/x/ignored"},
+         "job": {"image": "ghcr.io/x/job"}, "mirror": {"repository": "ghcr.io/x/ignored"},
+         # run 35: an image key that ENDS in `image` counts (kagent's goAgentImage); `mirror` (a repository map under a non-image key) does not
+         "goAgentImage": {"registry": "ghcr.io", "repository": "x/runtime", "tag": "v1"},
          "image": {"pullPolicy": "IfNotPresent"}}
     assert ghcr_pull.images_in_values(v, "0.2.18") == [
         "cr.agentgateway.dev/agentgateway:v1", "ghcr.io/krateo-agentiko/ui-token-hop:0.2.18",
-        "ghcr.io/x/job:latest", "ghcr.io/x/pinned@sha256:" + "a" * 64]
+        "ghcr.io/x/job:latest", "ghcr.io/x/pinned@sha256:" + "a" * 64, "ghcr.io/x/runtime:v1"]
     assert ghcr_pull.split_image("ghcr.io/krateo-agentiko/ui-token-hop:0.2.18") == (
         "ghcr.io", "krateo-agentiko/ui-token-hop", "0.2.18")
 
@@ -730,7 +723,8 @@ def test_yaml_aliases_are_walked_once():
     signal.alarm(20)
     try:
         assert ghcr_pull.images_in_values(values, "0") == ["ghcr.io/x/y:1"]
-        assert ghcr_pull.images_in_manifests([{"spec": values}]) == []
+        # a CR field that names an image through its fields is an image the manifests name (run 35)
+        assert ghcr_pull.images_in_manifests([{"spec": values}]) == ["ghcr.io/x/y:1"]
         assert ghcr_pull.images_in_manifests(yaml.safe_load(doc.replace("{image: {repository: ghcr.io/x/y, tag: '1'}}",
                                                                          "{image: ghcr.io/x/y:1}"))) == ["ghcr.io/x/y:1"]
     finally:

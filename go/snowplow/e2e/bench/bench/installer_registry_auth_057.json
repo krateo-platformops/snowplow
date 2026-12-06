@@ -1,0 +1,26 @@
+{
+ "kind": "installer_registry_auth_057",
+ "read": {
+  "date": "2026-12-05",
+  "installer_version": "0.3.754",
+  "object": "installers.composition.krateo.io (the one Installer CR), spec.registryAuth (every field but the username, which is never read)",
+  "source": "scratchpad/dev-run35-kit/inst057.json: a live read of 057's Installer CR taken by dev-run35-kit (the approved kit flow); file mtime 2026-12-05 12:53:03 (Rome time)",
+  "cr": {
+   "name": "installer",
+   "namespace": "krateo-system",
+   "resourceVersion": "1796455575650687016",
+   "generation": 633
+  }
+ },
+ "registry_auth": {
+  "enabled": true,
+  "imagePullSecretName": "",
+  "insecureSkipVerifyTLS": false,
+  "passwordRef": {
+   "name": "krateo-agentiko-pull",
+   "namespace": "krateo-system",
+   "key": "token"
+  },
+  "registries": []
+ }
+}

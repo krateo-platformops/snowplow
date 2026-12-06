@@ -14,12 +14,16 @@ THE IMAGES (run 19 attempt 2): installer 0.3.468 renders its derived
 image-pull Secret only when coreAgents or specialistAgents is on, yet injects
 its name into agentgateway-policies' private hop pods (ui-token-hop,
 cert-replay-hop): with only agentGateway on they sat in ImagePullBackOff for
-43 min (fixed in the installer's PR 599). The bench uses the installer's
-documented opt-out: it creates a kubernetes.io/dockerconfigjson Secret
-(IMAGE_PULL_SECRET, krateo-system, host ghcr.io) from the same file and sets
-registryAuth.imagePullSecretName to it, so the installer derives none and
-injects that name. Once PR 599 ships the derived path works too; switching
-back is a later decision.
+43 min (fixed in the installer's PR 599, in 0.3.754: imagepull-secret.yaml
+renders under the same predicate the injection reads, inst.imagePullOn). Until
+run 35 the bench worked around it with a Secret of its own and
+registryAuth.imagePullSecretName set to it; 057 leaves that empty, and the
+kagent chart names the DEFAULT derived name (krateo-registry-image-pull) in its
+own values, so every agent pod of run 35 referenced a Secret nothing created
+and pulled its private image anonymously. The bench now installs as 057 does:
+imagePullSecretName empty (bench/installer_registry_auth.py: 057's record),
+the token Secret below created before helm, the installer deriving the
+image-pull Secret from it.
 
 THE FILE, written by the operator (never by the bench), mode 0600:
 
@@ -44,11 +48,6 @@ that carry it (the Installer CR's registryAuth, chart.credentials).
     python3 -m bench.ghcr_pull preflight --env-file F --installer-pulled D --values V --out OUT.json
     python3 -m bench.ghcr_pull username --env-file F | helm install ... -f values.yaml -f -
     python3 -m bench.ghcr_pull token --env-file F | kubectl create secret generic ... --from-file=token=/dev/stdin
-    python3 -m bench.ghcr_pull dockerconfigjson --env-file F \
-      | kubectl create secret generic ... --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson=/dev/stdin
-
-The dockerconfigjson (and its base64 user:token) is built in-process and
-written only to that pipe.
 
 The preflight resolves, before any cluster exists:
   - every repo-override chart the installer turns on (see private_pins);
@@ -62,7 +61,17 @@ The preflight resolves, before any cluster exists:
     installer turns it on through componentValues). The images the chart's
     values.yaml files name count too (a component the installer could still
     turn on). An image the token cannot read is refused here, never as an
-    ImagePullBackOff on a paid cluster.
+    ImagePullBackOff on a paid cluster. An image a CONTROLLER starts at run
+    time counts as well, wherever the chart spells it: in parts under an image
+    key (`goAgentImage: {registry, repository, tag}`) or as sibling keys
+    (a ConfigMap's GO_IMAGE_REGISTRY / _REPOSITORY / _TAG): run 35's
+    golang-adk, which no pod spec of any chart names (image_fields).
+  - every image-pull Secret the rendered objects name (a pod's
+    imagePullSecrets, a controller's IMAGE_PULL_SECRET: pull_secret_refs) must
+    be one this install will have: the one the installer derives from
+    registryAuth under its default name while imagePullSecretName is empty, as
+    on 057 (pull_secrets_that_exist), or one the chart renders itself. Else the
+    run is refused: that image would be pulled anonymously (run 35).
   - the installer's own list of private-image components
     (inst.privateImageComponents), RENDERED from the installer chart the run
     installs (#1395, private_image_paths): each one this install enables must
@@ -111,6 +120,7 @@ import io
 import json
 import multiprocessing
 import os
+import re
 import secrets
 import stat
 import subprocess
@@ -130,9 +140,7 @@ KEYS = ("GHCR_PULL_USERNAME", "GHCR_PULL_TOKEN")
 DEFAULT_ENV_FILE = os.path.expanduser("~/.config/snowplow-bench/ghcr-pull.env")
 #: the Secret registryAuth.passwordRef names, as on 057 (installer-platform values): name, key, namespace
 SECRET_NAME, SECRET_KEY, SECRET_NS = "krateo-agentiko-pull", "token", "krateo-system"
-#: the bench's image-pull Secret (kubernetes.io/dockerconfigjson, in SECRET_NS), named by
-#: registryAuth.imagePullSecretName: the installer's documented opt-out of deriving its own
-IMAGE_PULL_SECRET = "bench-ghcr-image-pull"
+MARKER_PREFIX = "bench-preflight-path-"
 #: the registry the token authenticates: a GitHub token is a ghcr.io credential, nothing else's
 REGISTRY_HOST = "ghcr.io"
 MANIFEST_TYPES = ", ".join(("application/vnd.oci.image.index.v1+json", "application/vnd.oci.image.manifest.v1+json",
@@ -661,11 +669,49 @@ def _blob(host: str, name: str, digest: str, size: int, bearer: str) -> bytes:
     return data
 
 
+def _norm(k) -> str:
+    return str(k).lower().replace("_", "").replace("-", "")
+
+
+def _is_image_key(key) -> bool:
+    """A map key that names an image: `image`, or a compound that ends in it (`goAgentImage`,
+    `skillsInitImage`, GO_IMAGE): the controllers of a platform run images no manifest names."""
+    return isinstance(key, str) and _norm(key).endswith("image")
+
+
+def _ref(repo: str, registry, tag, digest, default_tag: str | None) -> str:
+    if isinstance(registry, str) and registry:
+        repo = f"{registry.rstrip('/')}/{repo}"
+    if tag:
+        return f"{repo}:{tag}"
+    if digest:
+        return f"{repo}@{digest}"
+    return f"{repo}:{default_tag}" if default_tag else repo
+
+
+def image_fields(o: dict, key, default_tag: str | None = None) -> list[str]:
+    """The image references a map names through its FIELDS, not as one string: `o` under an image key
+    (`image`, `goAgentImage`) with a `repository` (an optional `registry` before it; its `tag`, else its
+    `digest`, else `default_tag`), and `o`'s own sibling keys that spell one image in parts
+    (`GO_IMAGE_REGISTRY`, `GO_IMAGE_REPOSITORY`, `GO_IMAGE_TAG`: a ConfigMap the kagent controller reads
+    to start every agent's pod, run 35). Only text values; a part that is not text names no image."""
+    out = []
+    if _is_image_key(key) and isinstance(o.get("repository"), str) and o["repository"]:
+        out.append(_ref(o["repository"], o.get("registry"), o.get("tag"), o.get("digest"), default_tag))
+    parts = {_norm(k): v for k, v in o.items() if isinstance(k, str)}
+    for k, v in parts.items():
+        if k.endswith("repository") and k != "repository" and k[:-len("repository")].endswith("image") \
+                and isinstance(v, str) and v:
+            p = k[:-len("repository")]
+            out.append(_ref(v, parts.get(p + "registry"), parts.get(p + "tag"), parts.get(p + "digest"), default_tag))
+    return out
+
+
 def images_in_values(values, app_version: str) -> list[str]:
-    """Every image a chart's values name, as the charts template them: a dict
-    under an `image` key with a `repository` (an optional `registry` before
-    it; its `tag`, else its `digest`, else the chart's appVersion), or a
-    string under an `image` key. Sorted, unique. Walked with a stack of its
+    """Every image a chart's values name, as the charts template them: a map
+    under an image key (`image`, `goAgentImage`) with a `repository` (see
+    image_fields; the chart's appVersion for a missing tag), or a string
+    under an `image` key. Sorted, unique. Walked with a stack of its
     own, never Python's: no depth nears the recursion limit (NEST_MAX)."""
     out, seen = set(), set()
     todo = [(values, None)]
@@ -678,16 +724,7 @@ def images_in_values(values, app_version: str) -> list[str]:
                 continue
             seen.add((id(o), key))
         if isinstance(o, dict):
-            if key == "image" and isinstance(o.get("repository"), str) and o["repository"]:
-                repo = o["repository"]
-                if isinstance(o.get("registry"), str) and o["registry"]:
-                    repo = f"{o['registry'].rstrip('/')}/{repo}"
-                if o.get("tag"):
-                    out.add(f"{repo}:{o['tag']}")
-                elif o.get("digest"):
-                    out.add(f"{repo}@{o['digest']}")
-                else:
-                    out.add(f"{repo}:{app_version}")
+            out.update(image_fields(o, key, app_version))
             todo.extend((v, k) for k, v in o.items())
         elif isinstance(o, list):
             todo.extend((v, key) for v in o)
@@ -697,9 +734,12 @@ def images_in_values(values, app_version: str) -> list[str]:
 
 
 def images_in_manifests(docs) -> list[str]:
-    """Every image the rendered manifests run: each string under an `image`
-    key, at any depth (containers, init containers, CRs that carry one).
-    Sorted, unique; YAML aliases walked once; a stack of its own (NEST_MAX)."""
+    """Every image the rendered manifests run or name: each string under an
+    `image` key, at any depth (containers, init containers, CRs that carry
+    one), and each image a map names through its fields (image_fields: a CR's
+    `goAgentImage: {registry, repository, tag}`, a ConfigMap's GO_IMAGE_* keys),
+    which a controller starts at run time and no pod spec shows. Sorted,
+    unique; YAML aliases walked once; a stack of its own (NEST_MAX)."""
     out, seen = set(), set()
     todo = [(docs, None)]
     while todo:
@@ -709,12 +749,51 @@ def images_in_manifests(docs) -> list[str]:
                 continue
             seen.add(id(o))
         if isinstance(o, dict):
+            out.update(image_fields(o, key))
             todo.extend((v, k) for k, v in o.items())
         elif isinstance(o, list):
             todo.extend((v, key) for v in o)
         elif key == "image" and isinstance(o, str) and o.strip():
             out.add(o.strip())
     return sorted(out)
+
+
+# ─── the pull Secrets a render names ───────────────────────────────────────
+
+#: a key that names an image-pull Secret: imagePullSecrets, imagePullSecret, pullSecrets, pullSecret
+#: (a pod's, a chart's values, a controller's IMAGE_PULL_SECRET)
+def _is_pull_secret_key(key) -> bool:
+    return isinstance(key, str) and _norm(key).endswith(("pullsecret", "pullsecrets"))
+
+
+def pull_secret_refs(docs) -> list[str]:
+    """Every Secret name the rendered manifests give as an image-pull Secret, wherever a pod's pods
+    will read it (a pod's imagePullSecrets, a ServiceAccount's, a CR field, a controller's
+    IMAGE_PULL_SECRET): text or `{name: ...}` under a pull-secret key. The preflight's own markers
+    (marker()) are not names a Secret has. Sorted, unique; walked as images_in_manifests."""
+    out, seen = set(), set()
+    todo = [(docs, None)]
+    while todo:
+        o, key = todo.pop()
+        if isinstance(o, (dict, list)):
+            if id(o) in seen:
+                continue
+            seen.add(id(o))
+        if isinstance(o, dict):
+            if _is_pull_secret_key(key) and isinstance(o.get("name"), str) and o["name"].strip():
+                out.add(o["name"].strip())
+            todo.extend((v, k) for k, v in o.items())
+        elif isinstance(o, list):
+            todo.extend((v, key) for v in o)
+        elif _is_pull_secret_key(key) and isinstance(o, str) and o.strip():
+            out.add(o.strip())
+    return sorted(n for n in out if not n.startswith(MARKER_PREFIX))
+
+
+def rendered_secrets(docs) -> set:
+    """The Secrets the render itself creates (kind Secret, metadata.name)."""
+    return {(d.get("metadata") or {}).get("name") for d in (docs if isinstance(docs, list) else [docs])
+            if isinstance(d, dict) and d.get("kind") == "Secret" and (d.get("metadata") or {}).get("name")}
 
 
 #: the refusal of a YAML document nested past NEST_MAX (a values.yaml 1,000 deep), named
@@ -1046,7 +1125,7 @@ def pods(docs) -> list[dict]:
 
 def marker(i: int) -> str:
     """The pull-secret name the preflight injects at a component's i-th path."""
-    return f"bench-preflight-path-{i}"
+    return f"{MARKER_PREFIX}{i}"
 
 
 def with_markers(values: dict, paths: list[list[str]]) -> dict:
@@ -1166,13 +1245,14 @@ def chart_images(repo: str, chart: str, version: str, user: str, token: str, val
     a private-image component; then `paths` gets each one's pods (see
     path_results). `budget`: the step's (each call asked again after no
     answer while it has room); `no_answer` / `render_no_answer` say that
-    `error` / `render_error` is NO ANSWER, not the registry's or helm's."""
+    `error` / `render_error` is NO ANSWER, not the registry's or helm's.
+    `pull_secrets`: the image-pull Secrets the render names that it does not create itself."""
     import yaml
     release = name or chart
     host, name = _split_repo(repo, chart)
     ref = f"oci://{host}/{name}:{version}"
     out = {"images": [], "rendered": None, "render_error": None, "error": None, "paths": None, "measured": None,
-           "no_answer": False, "render_no_answer": False}
+           "pull_secrets": [], "no_answer": False, "render_no_answer": False}
 
     def fetch():
         data, charts, vals, out["measured"] = fetch_chart(host, name, version, user, token, budget)
@@ -1189,6 +1269,7 @@ def chart_images(repo: str, chart: str, version: str, user: str, token: str, val
                             lambda: render(data, release, given, helm, meta=out["measured"]), budget)
             out["rendered"] = images_in_manifests(docs)
             imgs.update(out["rendered"])
+            out["pull_secrets"] = sorted(set(pull_secret_refs(docs)) - rendered_secrets(docs))
             if paths:
                 top = min(vals, key=len) if vals else None
                 out["paths"] = path_results(docs, paths, _merge(vals.get(top) or {}, given))
@@ -1298,17 +1379,54 @@ def stale_notes(stale: list[dict]) -> list[str]:
             f"{RENDER_MARGIN} x margin is over a stale input; reported, not refused)" for x in stale]
 
 
-def dockerconfigjson(user: str, token: str) -> str:
-    """The image-pull Secret's .dockerconfigjson for REGISTRY_HOST, the shape
-    the installer's own imagepull-secret.yaml renders."""
-    auth = base64.b64encode(f"{user}:{token}".encode()).decode()
-    return json.dumps({"auths": {REGISTRY_HOST: {"username": user, "password": token, "auth": auth}}})
+#: the default of the installer's inst.imagePullSecretName (templates/_helpers.tpl): the name it derives
+#: the image-pull Secret under while registryAuth.imagePullSecretName is empty
+_DERIVED_NAME = re.compile(r'define\s+"inst\.imagePullSecretName"\s*-?\}\}(.*?)\{\{-?\s*end', re.S)
+_DEFAULT_OF = re.compile(r'\|\s*default\s+"([^"]+)"')
+
+
+def derived_pull_secret(installer_pulled: str) -> str:
+    """The name the pulled installer derives its image-pull Secret under (registryAuth.imagePullSecretName
+    empty), read from its own template; refused when the template does not say."""
+    path = os.path.join(installer_pulled, "installer", "templates", "_helpers.tpl")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError as e:
+        raise _Refused(f"the installer's templates/_helpers.tpl cannot be read ({e.__class__.__name__}): the name "
+                       f"it derives its image-pull Secret under is unknown") from None
+    m = _DERIVED_NAME.search(text)
+    d = _DEFAULT_OF.search(m.group(1)) if m else None
+    if not d:
+        raise _Refused("the installer's templates/_helpers.tpl does not define inst.imagePullSecretName with a "
+                       "default: the name it derives its image-pull Secret under is unknown")
+    return d.group(1)
+
+
+def pull_secrets_that_exist(installer_pulled: str, registry_auth: dict) -> tuple[set, str]:
+    """({the image-pull Secret names this install will have}, how). The bench creates the token Secret
+    (registryAuth.passwordRef) and nothing else; the installer derives the image-pull Secret from it, under
+    its default name, while registryAuth is enabled and imagePullSecretName is empty, exactly as on 057
+    (templates/imagepull-secret.yaml). A registryAuth.imagePullSecretName set names a Secret the installer
+    does not derive and the bench does not create."""
+    if not registry_auth.get("enabled"):
+        return set(), "registryAuth is not enabled: the installer derives none"
+    want = registry_auth.get("imagePullSecretName") or ""
+    if want:
+        return set(), (f"registryAuth.imagePullSecretName is {want!r}: the installer derives none, and the "
+                       f"bench creates no Secret of that name")
+    try:
+        name = derived_pull_secret(installer_pulled)
+    except _Refused as e:
+        # not refused here: only a chart that NAMES a pull Secret needs the answer (one_chart)
+        return set(), f"imagePullSecretName is empty, so the installer derives one, but {e}"
+    return {name}, f"the installer derives {name} from registryAuth, as on 057 (imagePullSecretName empty)"
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="bench.ghcr_pull")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for n in ("check", "username", "token", "dockerconfigjson"):
+    for n in ("check", "username", "token"):
         sub.add_parser(n).add_argument("--env-file", required=True)
     pf = sub.add_parser("preflight")
     pf.add_argument("--env-file", required=True)
@@ -1335,9 +1453,6 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "token":
         sys.stdout.write(token)
         return 0
-    if a.cmd == "dockerconfigjson":
-        sys.stdout.write(dockerconfigjson(user, token))
-        return 0
     overrides = {}
     for o in a.override:
         comp, eq, tag = o.partition("=")
@@ -1356,6 +1471,7 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, _Refused) as e:  # the installer's enable rule unreadable: nothing to resolve against
         print(f"refusing: {str(e).replace(user, '<registry user>') if user else e}", file=sys.stderr)
         return 2
+    pull_exists, pull_how = pull_secrets_that_exist(a.installer_pulled, run_values.get("registryAuth") or {})
     absent = sorted(set(overrides) - {p["name"] for p in pins})
     if absent:
         print(f"refusing: the run overrides the image of {', '.join(absent)}, which this install does not "
@@ -1394,6 +1510,15 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     err = (f"{ref}:{p['version']}: component {p['name']}{roles}: it cannot be rendered with the "
                            f"values the run installs with: {ci['render_error']}")
+            if not err:
+                # run 35: kagent's controller starts every agent pod with the pull Secret its chart names
+                # (IMAGE_PULL_SECRET) and the image its chart names in parts (GO_IMAGE_*): both are in the
+                # render, neither is a pod. A pull Secret nothing creates is an anonymous pull, a 401
+                dangling = [n for n in ci["pull_secrets"] if n not in pull_exists]
+                if dangling:
+                    err = (f"{ref}:{p['version']}: component {p['name']}: its rendered objects name the "
+                           f"image-pull Secret(s) {', '.join(dangling)}, which nothing on this install creates "
+                           f"({pull_how}): the pods that run its images would pull them anonymously")
             if not err and p["name"] in private:
                 # the installer injects image-pull Secrets into this one: its images MUST be known
                 missing = [r["path"] for r in ci["paths"] or [] if r["result"] == "missing"]
@@ -1414,7 +1539,8 @@ def main(argv: list[str] | None = None) -> int:
         return ({"chart": ref, "version": p["version"], "render": render,
                  "private_image_component": p["name"] in private,
                  **({"image_override": overrides[p["name"]]} if p["name"] in overrides else {}),
-                 "paths": ci["paths"] if ci else None, "measured": ci["measured"] if ci else None,
+                 "paths": ci["paths"] if ci else None,
+                 "pull_secrets": ci["pull_secrets"] if ci else None, "measured": ci["measured"] if ci else None,
                  "unrendered": bool(ci and not ci["error"] and ci["render_error"]),
                  "error": err, "no_answer": bool(err) and no_answer}, ci)
 
@@ -1444,6 +1570,7 @@ def main(argv: list[str] | None = None) -> int:
         json.dump({"kind": "ghcr_pull_preflight", "bound_s": bound, "bound": how, "caps": CAPS,
                    "stale_inputs": stale,
                    "private_image_components": sorted(private),
+                   "pull_secrets_created": sorted(pull_exists), "pull_secrets_why": pull_how,
                    "charts": res, "images": img_res,
                    "images_elsewhere": [{"image": i, "charts": c} for i, c in sorted(other.items())]}, fh, indent=1)
     print(f"[ghcr] the step's bound: {bound:g} s ({how}); a call with no answer is asked again within it",

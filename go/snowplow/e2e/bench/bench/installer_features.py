@@ -302,7 +302,7 @@ def check_chart(installer_pulled: str, rec: dict | None = None, deviations: dict
         cv_lines = icv.lines()
     except icv.Refused as e:
         raise Refused(str(e)) from None
-    from bench import installer_values
+    from bench import installer_registry_auth, installer_values
     ns = chart_krateo_namespace(installer_pulled)
     if ns != installer_values.KRATEO_NAMESPACE:
         raise Refused(f"installer {version} installs krateo into namespaces.krateo={ns!r} by default, and the bench "
@@ -310,8 +310,12 @@ def check_chart(installer_pulled: str, rec: dict | None = None, deviations: dict
                       f"KRATEO_NAMESPACE: s_install's release namespace, the CA bundle's target): the two must agree")
     if feats.get("internalTls"):
         cm_check(installer_pulled, version)
+    try:
+        ra_lines = installer_registry_auth.check_chart(installer_pulled, installer_values.KRATEO_NAMESPACE)
+    except installer_registry_auth.Refused as e:
+        raise Refused(str(e)) from None
     return [f"installer features: {len(feats)} written, as {src} runs them, {len(on)} on: {', '.join(on)}"] \
-        + deviation_lines(rec, deviations) + cv_lines + installer_values.top_level_lines()
+        + deviation_lines(rec, deviations) + cv_lines + ra_lines + installer_values.top_level_lines()
 
 
 def cm_check(installer_pulled: str, version: str) -> None:
@@ -399,6 +403,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--out", required=True)
     r.add_argument("--component-values-out",
                    help="the componentValues record (default: installer_component_values_057.json beside --out)")
+    r.add_argument("--registry-auth-out",
+                   help="the registryAuth record (default: installer_registry_auth_057.json beside --out)")
     d = sub.add_parser("drift", help="057's Installer CR list on stdin: what moved since the record")
     d.add_argument("--installer-pulled", help="the installer chart at the record's version: its componentValues too")
     v = sub.add_parser("installer-version",
@@ -429,7 +435,14 @@ def main(argv: list[str] | None = None) -> int:
                 raise Refused(str(e)) from None
             cv_out = a.component_values_out or os.path.join(os.path.dirname(os.path.abspath(a.out)),
                                                             os.path.basename(icv.RECORD_PATH))
-            for path, doc in ((a.out, rec), (cv_out, cvr)):
+            from bench import installer_registry_auth as ira
+            try:
+                rar = ira.record(listed, a.date)
+            except ira.Refused as e:
+                raise Refused(str(e)) from None
+            ra_out = a.registry_auth_out or os.path.join(os.path.dirname(os.path.abspath(a.out)),
+                                                         os.path.basename(ira.RECORD_PATH))
+            for path, doc in ((a.out, rec), (cv_out, cvr), (ra_out, rar)):
                 tmp = path + ".part"
                 with open(tmp, "w", encoding="utf-8") as fh:
                     json.dump(doc, fh, indent=1)
@@ -438,7 +451,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"recorded {len(rec['features'])} features of installer {rec['read']['installer_version']} "
                   f"({len(rec['cr_features'])} from the CR, {len(rec['chart_defaults'])} chart defaults); "
                   f"{len(cvr['recorded'])} componentValues switch(es) and size(s), {len(cvr['not_recorded'])} "
-                  f"path(s) not recorded")
+                  f"path(s) not recorded; registryAuth.imagePullSecretName "
+                  f"{rar['registry_auth']['imagePullSecretName']!r}")
         elif a.cmd == "installer-version":
             version = live_installer_version(_read_stdin())
             if a.out:
@@ -453,6 +467,11 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "drift":
             listed = _read_stdin()
             moved = drift(load(), listed)
+            from bench import installer_registry_auth as ira
+            try:
+                moved += ira.drift(ira.load(), listed)
+            except ira.Refused as e:
+                raise Refused(str(e)) from None
             if a.installer_pulled:
                 from bench import installer_component_values as icv
                 try:

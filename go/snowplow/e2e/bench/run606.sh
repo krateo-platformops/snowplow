@@ -1092,18 +1092,19 @@ s_up() {
 }
 # write_installer_values: the installer's values for this run (the registry
 # preflight reads their features; s_install applies them). registryAuth is
-# 057's (installer-platform values, read-only 2026-10-30): enabled, global
-# credentials (registries: []), passwordRef krateo-agentiko-pull/token in
-# krateo-system, TLS verified. Its username comes from the pull-token file
+# 057's, every field (bench/installer_registry_auth.py: the record of its
+# Installer CR): enabled, global credentials (registries: []), passwordRef
+# krateo-agentiko-pull/token in krateo-system, TLS verified, and
+# imagePullSecretName EMPTY. Its username comes from the pull-token file
 # at install time, piped into helm: no identity is kept in the run's record
 # (and diag606 redacts it from the Installer CR the installer copies it into).
-# The IMAGE-pull Secret is the bench's own (imagePullSecretName
-# bench-ghcr-image-pull), the installer's documented opt-out: 0.3.468
-# renders its derived Secret only when coreAgents or specialistAgents is on,
-# yet injects its name into agentgateway-policies' private hop pods (run 19
-# attempt 2: ImagePullBackOff for 43 min). Fixed in the installer's PR 599;
-# once that ships the derived path ("") works too, and going back is a later
-# decision.
+# The IMAGE-pull Secret is the installer's, derived from the token Secret under
+# its default name (krateo-registry-image-pull), as on 057. Until run 35 the
+# bench set imagePullSecretName to a Secret of its own: installer 0.3.468
+# rendered its derived Secret only when coreAgents or specialistAgents was on
+# (run 19: ImagePullBackOff for 43 min); fixed in the installer's PR 599, in
+# 0.3.754. The kagent chart names the default for every agent pod, so the
+# opt-out left run 35's 7 agent pods pulling golang-adk anonymously.
 write_installer_values() {
   # #1395: the document is bench/installer_values.py's, ONE source with bench.vm606's laptop-side
   # chart check (which renders the installer's private-image components with these same values
@@ -1442,13 +1443,11 @@ s_install() {
   [[ -s "$OUT/installer-values.yaml" ]] || write_installer_values
   # #1276: krateo-system before anything of the install exists in it
   tracing_preinstall
-  # registryAuth's Secret and the image-pull Secret, both created BEFORE the
-  # install renders. The token (and the dockerconfigjson, built in-process)
-  # goes through a pipe into kubectl's stdin: never argv, a variable, a log, a
-  # file or the run dir.
+  # registryAuth's token Secret, created BEFORE the install renders: the installer derives the
+  # image-pull Secret from it (as on 057). The token goes through a pipe into kubectl's stdin:
+  # never argv, a variable, a log, a file or the run dir.
   if [[ "$DRY" == "1" ]]; then
     log "DRY: kubectl create namespace krateo-system; bench.ghcr_pull token | kubectl -n krateo-system create secret generic krateo-agentiko-pull --from-file=token=/dev/stdin"
-    log "DRY: bench.ghcr_pull dockerconfigjson | kubectl -n krateo-system create secret generic bench-ghcr-image-pull --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson=/dev/stdin"
   else
     run "${K[@]}" create namespace krateo-system
     log "RUN: bench.ghcr_pull token | kubectl -n krateo-system create secret generic krateo-agentiko-pull --from-file=token=/dev/stdin"
@@ -1456,12 +1455,6 @@ s_install() {
       | "${K[@]}" -n krateo-system create secret generic krateo-agentiko-pull --from-file=token=/dev/stdin \
           >/dev/null 2>"$KERR" \
       || { record_failure "install FAILED: creating the ghcr pull Secret"; return 1; }
-    log "RUN: bench.ghcr_pull dockerconfigjson | kubectl -n krateo-system create secret generic bench-ghcr-image-pull --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson=/dev/stdin"
-    python3 -m bench.ghcr_pull dockerconfigjson --env-file "$GHCR_PULL_ENV_FILE" \
-      | "${K[@]}" -n krateo-system create secret generic bench-ghcr-image-pull \
-          --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson=/dev/stdin \
-          >/dev/null 2>"$KERR" \
-      || { record_failure "install FAILED: creating the image-pull Secret"; return 1; }
   fi
   # #1335 follow-up (R6): the installer is installed from the chart s_source pulled and verified
   # (INSTALLER_VERSION, its pins checked), never read from the registry a second time once the cluster

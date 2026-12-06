@@ -141,8 +141,15 @@ FAKE_CHART_VALUES = {
     # injection path (imagePullSecrets)
     "agentiko-mcp-server": {"imagePullSecrets": []},
     "core-provider-agent": {"mcpServers": {"chartGate": {"imagePullSecrets": []}}},
+    # run 35: kagent 0.1.27's controller values, as the real chart has them: the agent runtime image
+    # (golang-adk, PRIVATE) in parts, and the DEFAULT derived pull secret name the controller starts
+    # every agent pod with (the installer does not inject it)
     "kagent": {"kagentapp": {"fullnameOverride": "kagent"},
-               "perUserRbac": {"enabled": False, "toolImagePullSecrets": []}},
+               "perUserRbac": {"enabled": False, "toolImagePullSecrets": []},
+               "registry": "ghcr.io",
+               "controller": {"agentImage": {"pullSecret": "krateo-registry-image-pull"},
+                              "goAgentImage": {"registry": "ghcr.io", "repository": "krateo-agentiko/golang-adk",
+                                               "tag": "v0.10.1-krateo.3"}}},
     # two page charts, as the real ones declare their readers (1.8.118 values.yaml): the dashboard is
     # for admins and devs, the settings for admins alone; each in its own namespace
     "dashboard-page": {"namespace": "krateo-dashboard", "readerGroups": ["admins", "devs"]},
@@ -398,7 +405,18 @@ spec:
     # kagent 0.1.24: the upstream controller, ui and tools run PUBLIC ghcr.io/kagent-dev images with no
     # pull secret; the per-user tool server (perUserRbac, off by the chart's default; 057 turns it on in
     # its componentValues) carries perUserRbac.toolImagePullSecrets
-    "kagent": {"templates/upstream.yaml": """{{- range $n := list "kagent-controller" "kagent-ui" }}
+    "kagent": {"templates/controller-configmap.yaml": """apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kagent-controller
+data:
+  {{- if .Values.controller.agentImage.pullSecret }}
+  IMAGE_PULL_SECRET: {{ .Values.controller.agentImage.pullSecret | quote }}
+  {{- end }}
+  GO_IMAGE_REGISTRY: {{ .Values.controller.goAgentImage.registry | default .Values.registry | quote }}
+  GO_IMAGE_REPOSITORY: {{ .Values.controller.goAgentImage.repository | quote }}
+  GO_IMAGE_TAG: {{ .Values.controller.goAgentImage.tag | quote }}
+""", "templates/upstream.yaml": """{{- range $n := list "kagent-controller" "kagent-ui" }}
 ---
 apiVersion: apps/v1
 kind: Deployment
