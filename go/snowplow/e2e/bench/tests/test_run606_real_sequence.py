@@ -40,6 +40,7 @@ from bench import gke, installer_component_values, installer_features
 from bench.load606 import SCALEUSER_PASSWORD
 from tests import _planted, fake_gke_api, fake_gke_ops, fake_region
 from tests import installer_archives as ia
+from tests import vendored_installer
 
 BENCH_DIR = Path(__file__).resolve().parent.parent
 RUN_NAME = "snowplow-bench-1014-1300"
@@ -1881,6 +1882,15 @@ FAKE_HELM = _COMMON + textwrap.dedent("""\
             + chr(10)
             # the emission gate: a served CRD and Ready deps, `lookup`s that `helm template` answers empty
             + '{{- define "inst.emitDecision" -}}{{- end -}}' + chr(10))
+        # the guard that derives the image-pull Secret: installer 0.3.754's own imagepull-secret.yaml, and its
+        # three defines (inst.imagePullSecretName / imagePullOn / imagePullAuths) verbatim from its _helpers.tpl
+        # (tests/vendored_installer.py). The two defines they include stay this chart's own, as above. Not in the
+        # FAKE_PRIVATE_IMAGES=none installer: it has no inst.privateImageComponents, and the real guard cannot exist
+        # without it (it would fail the whole chart's render, not only the preflight's)
+        if mode != "none":
+            open(os.path.join(d, "templates", "_helpers.tpl"), "a").write(chr(10) + @@DERIVE_DEFINES@@)
+            open(os.path.join(d, "templates", "imagepull-secret.yaml"), "w").write(open("@@DERIVE_TEMPLATE@@").read())
+            open(os.path.join(d, "values.yaml"), "a").write("bootstrap: {coreProvider: {enabled: false}}" + chr(10))
         open(os.path.join(d, "Chart.yaml"), "w").write(json.dumps({
             "apiVersion": "v2", "name": "installer", "version": ver,
             "dependencies": [{"name": "core-provider", "version": "2.13.24"},
@@ -2027,7 +2037,9 @@ FAKE_HELM = _COMMON + textwrap.dedent("""\
     """).replace("@@FEATURES_RECORD@@", installer_features.RECORD_PATH).replace(
         "@@CV_RECORD@@", installer_component_values.RECORD_PATH).replace(
         "@@CV_EMPTY@@", repr(installer_component_values.empty_paths())).replace(
-        "@@REAL_SCHEMA@@", ia.values_schema_file())
+        "@@REAL_SCHEMA@@", ia.values_schema_file()).replace(
+        "@@DERIVE_TEMPLATE@@", str(vendored_installer.DERIVE_FIXTURE)).replace(
+        "@@DERIVE_DEFINES@@", repr(vendored_installer.derive_defines()))
 
 
 def _fake_server(state: Path):

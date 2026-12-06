@@ -1423,10 +1423,14 @@ _STUB = "templates/zz-bench-lookup-stub.tpl"
 
 
 def derived_pull_secrets(installer_pulled: str, values: dict, helm: str = "helm") -> set:
-    """The image-pull Secrets the pulled installer derives for `values`: the Secrets its own
+    """The image-pull Secrets the pulled installer derives for the run's `values`: the Secrets its own
     templates/imagepull-secret.yaml renders, WHOLE guard included (the default name, composition mode,
     inst.imagePullOn, a credential, a token Secret that exists), so a term a later installer adds to the guard
-    is evaluated, never missed. `helm template` has no cluster: its `lookup` answers empty, so the template
+    is evaluated, never missed. The template is rendered by core-provider's self-reconcile, in composition
+    mode, from the Installer CR the install writes, NOT from the values helm installs with (those carry
+    bootstrap.coreProvider.enabled: true, which the CR drops by design: self-bootstrap.yaml sets it false). So
+    it is rendered from that CR's spec, read from the chart as the composition render reads it
+    (installer_render.self_cr). `helm template` has no cluster: its `lookup` answers empty, so the template
     would render nothing whatever the guard says. The one `lookup "v1" "Secret" NS NAME` the template makes is
     therefore STUBBED, in an in-memory copy, to answer as the cluster will: a Secret with the bench's token
     (registryAuth.passwordRef: its namespace, name and key, the Secret the bench creates before helm) for that
@@ -1441,6 +1445,11 @@ def derived_pull_secrets(installer_pulled: str, values: dict, helm: str = "helm"
         raise _Refused(f"{why}: it cannot be read ({e.__class__.__name__})") from None
     if len(_LOOKUP.findall(text)) != 1:
         raise _Refused(f'{why}: it does not make exactly one `lookup "v1" "Secret" NAMESPACE NAME`')
+    from bench import installer_render
+    try:
+        values = installer_render.self_cr(installer_pulled, values, helm)["spec"]
+    except installer_render.Refused as e:
+        raise _Refused(f"{why}: the Installer CR the install writes cannot be read: {e}") from None
     ref = (values.get("registryAuth") or {}).get("passwordRef") or {}
     ns, name, key = (json.dumps(str(ref.get(k) or "")) for k in ("namespace", "name", "key"))
     stub = ('{{- define "bench.lookup" -}}{{- $ns := index . 0 -}}{{- $name := index . 1 -}}'

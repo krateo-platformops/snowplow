@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 
 import pytest
 import yaml
@@ -27,38 +26,38 @@ import yaml
 from bench import ghcr_pull, installer_features, installer_registry_auth as ira, installer_values
 from tests.conftest import FAKE_GHCR_USER
 from tests.test_ghcr_pull import GOOD, _installer
+from tests.vendored_installer import DERIVE_FIXTURE, HELPERS_FIXTURE, VENDORED, derive_defines, sha256
 
 DERIVED = "krateo-registry-image-pull"
 GOLANG_ADK = "ghcr.io/krateo-agentiko/golang-adk:v0.10.1-krateo.3"
 BENCH_OWN = "bench-ghcr-image-pull"          # the name run 35's bench gave the Secret it created
-# THE INSTALLER'S OWN FILES, verbatim, vendored as fixtures: installer tag 0.3.754 (tag object
-# 6066bfbe3868f02542a211bf5cbf15434d342162 -> commit 69312dbd061c2fb79df8723b0083a857e320f522), the version
-# the bench pins; sha256 of each pinned by test_the_vendored_installer_files_are_0_3_754s_byte_for_byte.
-#   chart/templates/imagepull-secret.yaml : the guard (default name, `not bootstrap.coreProvider.enabled`,
-#       inst.imagePullOn, a credential) and its one lookup. Byte-identical to 0.3.735's (diffed 2026-12-06).
-#   chart/templates/_helpers.tpl : the WHOLE file, so inst.imagePullSecretName, inst.imagePullOn,
-#       inst.imagePullAuths and everything they include (inst.privateImageComponents, inst.componentsYaml) are
-#       the real ones, none hand-modelled. Its inst.componentsYaml reads two chart files the fixture supplies
-#       below (files/component-pins.min.yaml, files/retired-components.yaml): the DATA, not the logic.
-FIXTURES = Path(__file__).parent / "fixtures" / "installer_0_3_754"
-DERIVE_FIXTURE = FIXTURES / "imagepull-secret.yaml"
-HELPERS_FIXTURE = FIXTURES / "_helpers.tpl"
-VENDORED = {DERIVE_FIXTURE: "b23b3c54411428996b4c09affb848f9906d5d4a9b43bff96076e82041ac814b2",
-            HELPERS_FIXTURE: "a8439e2bb42c7b2e47f99b1ac44e4e55964e214571c28fe2d9d7ad6ae5e39701"}
+# the installer's own files, vendored verbatim (tests/vendored_installer.py): here the whole _helpers.tpl, and the
+# fixture supplies only the DATA inst.componentsYaml reads (files/component-pins.min.yaml, retired-components.yaml)
 DERIVE_TEMPLATE = DERIVE_FIXTURE.read_text(encoding="utf-8")
 
 
 def test_the_vendored_installer_files_are_0_3_754s_byte_for_byte():
-    import hashlib
-    assert {f: hashlib.sha256(f.read_bytes()).hexdigest() for f in VENDORED} == VENDORED
+    assert {f: sha256(f) for f in VENDORED} == VENDORED
 
 
-def _kagent(tmp_path, pull_name="", token=GOOD, auth=None, template=DERIVE_TEMPLATE, boot=False):
+def test_the_harnesss_defines_are_the_vendored_files_own_text():
+    """The run606 harness's chart takes the guard's three defines out of the vendored _helpers.tpl by name: each
+    extract is a verbatim, balanced slice of it (it ends where the define does, not at a nested end)."""
+    text = HELPERS_FIXTURE.read_text(encoding="utf-8")
+    block = derive_defines()
+    for name in ("inst.imagePullSecretName", "inst.imagePullOn", "inst.imagePullAuths"):
+        assert f'define "{name}"' in block
+    for part in block.split("\n\n"):
+        assert part.strip() in text and part.rstrip().endswith("{{- end -}}")
+    assert "fromJsonArray" not in block and "inst.componentsYaml" in block      # imagePullAuths, whole
+
+
+def _kagent(tmp_path, pull_name="", token=GOOD, auth=None, template=DERIVE_TEMPLATE, cr_bootstrap=False):
     """The preflight's argv for an installer whose one pin is kagent 0.1.27 (the fake registry serves it in the
     shape of the real chart's render: the controller ConfigMap), and registryAuth as 057 has it, except for
     `pull_name` (registryAuth.imagePullSecretName) and `auth` (more of its fields). The installer's helpers are
-    0.3.754's own; `template`: its templates/imagepull-secret.yaml (None: the chart has none); `boot`: its
-    bootstrap.coreProvider.enabled. Its one private-image component with a credential to derive from is
+    0.3.754's own; `template`: its templates/imagepull-secret.yaml (None: the chart has none); `cr_bootstrap`: the
+    bootstrap.coreProvider.enabled its self-bootstrap writes into the Installer CR (the real one writes false). Its one private-image component with a credential to derive from is
     repo-mcp-server, in the installer's DATA file (files/component-pins.min.yaml), as in the real chart."""
     argv = _installer(tmp_path, charts=(("kagent", "0.1.27"),))
     root = tmp_path / "installer"
@@ -70,13 +69,22 @@ def _kagent(tmp_path, pull_name="", token=GOOD, auth=None, template=DERIVE_TEMPL
     (root / "files" / "component-pins.yaml").write_text(pins)       # the chart checks the two are the same set
     (root / "files" / "component-pins.min.yaml").write_text(pins)
     (root / "files" / "retired-components.yaml").write_text(yaml.safe_dump({"retired": []}))
+    # the Installer CR the install writes (installer-self-cr), as installer 0.3.754's self-bootstrap.yaml:204
+    # makes it: the run's picked values, with bootstrap.coreProvider.enabled set (false: composition mode)
+    (root / "templates" / "self-bootstrap.yaml").write_text(
+        'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: installer-self-cr\ndata:\n  installer.yaml: |\n'
+        '    {{- $spec := pick .Values "ociRepo" "namespaces" "features" "componentValues" "registryAuth" }}\n'
+        '    {{- $_ := set $spec "bootstrap" (dict "coreProvider" (dict "enabled" ' + str(cr_bootstrap).lower() + ')) }}\n'
+        '    {{- dict "apiVersion" "composition.krateo.io/v0-3-754" "kind" "Installer" "metadata" (dict "name" "installer") '
+        '"spec" $spec | toJson | nindent 4 }}\n')
     (root / "values.yaml").write_text(yaml.safe_dump({"features": {}, "namespaces": {"krateo": "krateo-system"},
                                                       "ociRepo": "oci://ghcr.io/krateo-platformops/charts",
-                                                      "bootstrap": {"coreProvider": {"enabled": boot}}}))
+                                                      "bootstrap": {"coreProvider": {"enabled": False}}}))
     ra = ira.load()["registry_auth"]
     values = tmp_path / "v.yaml"
     # 057 turns kagent's per-user tool server on (a private image: the installer injects the pull secret there)
-    values.write_text(yaml.safe_dump({"features": {}, "componentValues": {"kagent": {"perUserRbac": {"enabled": True}}},
+    values.write_text(yaml.safe_dump({"bootstrap": {"coreProvider": {"enabled": True}}, "features": {},
+                                      "componentValues": {"kagent": {"perUserRbac": {"enabled": True}}},
                                       "registryAuth": {**ra, "imagePullSecretName": pull_name,
                                                                         **(auth or {})}}))
     (tmp_path / "ghcr-pull.env").write_text(token)
@@ -332,13 +340,21 @@ def test_a_derive_template_that_reads_no_token_secret_cannot_be_evaluated(tmp_pa
 
 
 def test_a_term_of_the_guard_the_bench_never_named_flips_the_outcome(tmp_path, capsys):
-    """bootstrap.coreProvider.enabled true (the installer's bootstrap mode): the template renders no Secret
-    though registryAuth is enabled, the name empty, imagePullOn true and the token Secret exists. The guard is
-    evaluated whole, so the reference dangles."""
-    rc = ghcr_pull.main(_kagent(tmp_path, boot=True))
+    """The Installer CR keeps bootstrap.coreProvider.enabled true (an installer whose self-bootstrap does not drop
+    it): the template renders no Secret though registryAuth is enabled, the name empty, imagePullOn true and
+    the token Secret exists. The guard is evaluated whole, so the reference dangles."""
+    rc = ghcr_pull.main(_kagent(tmp_path, cr_bootstrap=True))
     head = _refusal(_err(capsys))
     assert rc == ghcr_pull.EXIT_REFUSED
     assert "renders no Secret" in head and DERIVED in head and "nothing on this install creates" in head
+
+
+def test_the_derived_secret_is_rendered_from_the_cr_not_from_the_bootstrap_values(tmp_path, capsys):
+    """The values the run installs with carry bootstrap.coreProvider.enabled: true (the bench's own file does);
+    the guard is evaluated on the CR, where it is false, as core-provider's self-reconcile renders it."""
+    argv = _kagent(tmp_path)
+    assert yaml.safe_load((tmp_path / "v.yaml").read_text())["bootstrap"]["coreProvider"]["enabled"] is True
+    assert ghcr_pull.main(argv) == 0, _err(capsys)[-1500:]
 
 
 def test_the_condition_holding_vouches_for_the_derived_secret(tmp_path, capsys):
