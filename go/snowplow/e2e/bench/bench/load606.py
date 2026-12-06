@@ -728,13 +728,29 @@ def _expected_kind(path: str) -> tuple[str | None, str]:
     if not path.startswith("/call"):
         return None, f"the ref {path.split('?', 1)[0]!r} is neither a /call nor a /list read"
     ident = ref_identity(path)
-    group = _group(ident["apiVersion"])
+    return ref_kind(ident["apiVersion"], ident["resource"], ident["name"])
+
+
+def ref_kind(api_version: str, resource: str, name: str = "") -> tuple[str | None, str]:
+    """(the kind a ref's apiVersion / resource names, why not when it is one this walk does not model): the ONE
+    definition of the ref side, used by the walk and by the offline chart check (bench/answer_kinds.py)."""
+    group = _group(api_version)
     if group == WIDGET_GROUP:
         return WIDGET, ""
-    if group == RESTACTION_GROUP and ident["resource"] == "restactions":
+    if group == RESTACTION_GROUP and resource == "restactions":
         return RESTACTION, ""
-    return None, (f"the ref names {ident['apiVersion'] or '(no apiVersion)'} / {ident['resource'] or '(no resource)'}"
-                  f" / {ident['name'] or '(no name)'}, a kind this walk does not model")
+    return None, (f"the ref names {api_version or '(no apiVersion)'} / {resource or '(no resource)'}"
+                  f" / {name or '(no name)'}, a kind this walk does not model")
+
+
+def object_kind(api_version, kind) -> str | None:
+    """The kind an object says it is, by its own apiVersion / kind (the answer side), None when this walk does not model it."""
+    group = _group(api_version)
+    if group == WIDGET_GROUP and isinstance(kind, str) and kind:
+        return WIDGET
+    if group == RESTACTION_GROUP and kind == "RESTAction":
+        return RESTACTION
+    return None
 
 
 @dataclass(frozen=True)
@@ -772,12 +788,8 @@ def classify_answer(doc, path: str | None = None) -> Answer:
     if not isinstance(doc, dict):
         return Answer(REFUSED, why=f"the answer is a JSON {_json_type(doc)}, not an object")
     api, kind = doc.get("apiVersion"), doc.get("kind")
-    group = _group(api)
-    if group == WIDGET_GROUP and isinstance(kind, str) and kind:
-        got = WIDGET
-    elif group == RESTACTION_GROUP and kind == "RESTAction":
-        got = RESTACTION
-    else:
+    got = object_kind(api, kind)
+    if got is None:
         return Answer(REFUSED, why=f"the answer is {kind!r} of {api!r}, a kind this walk does not model")
     if expected is not None and expected != got:
         return Answer(REFUSED, why=f"the ref names a {expected} but the answer is a {got} ({kind!r} of {api!r})")

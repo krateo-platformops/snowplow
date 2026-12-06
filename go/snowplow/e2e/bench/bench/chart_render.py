@@ -104,6 +104,12 @@ def values_of(component: dict, schema: dict | None) -> dict:
 
 def helm_template(name: str, archive: bytes, values: dict, namespace: str, helm: str = "helm", bound_s: float = HELM_BOUND_S) -> tuple[bool, str]:
     """(ok, the chart's own error text) of `helm template name archive -n namespace -f -`."""
+    ok, why, _ = helm_render(name, archive, values, namespace, helm, bound_s)
+    return ok, why
+
+
+def helm_render(name: str, archive: bytes, values: dict, namespace: str, helm: str = "helm", bound_s: float = HELM_BOUND_S) -> tuple[bool, str, str]:
+    """(ok, the chart's own error text, the rendered manifests) of `helm template name archive -n namespace -f -`."""
     with tempfile.TemporaryDirectory(prefix="chart-render-") as d:
         path = os.path.join(d, "chart.tgz")
         with open(path, "wb") as fh:
@@ -112,16 +118,18 @@ def helm_template(name: str, archive: bytes, values: dict, namespace: str, helm:
             p = subprocess.run([helm, "template", name, path, "--namespace", namespace or "default", "--kube-version", KUBE_VERSION, "-f", "-"],
                                input=json.dumps(values), capture_output=True, text=True, timeout=bound_s)
         except subprocess.TimeoutExpired:
-            return False, f"helm template did not answer within {bound_s:g} s"
+            return False, f"helm template did not answer within {bound_s:g} s", ""
         except OSError as e:
-            return False, f"helm could not run: {e.strerror}"
-    return p.returncode == 0, errtail.why(p.stderr or p.stdout)
+            return False, f"helm could not run: {e.strerror}", ""
+    return p.returncode == 0, errtail.why(p.stderr or p.stdout), (p.stdout if p.returncode == 0 else "")
 
 
-def check(components: list[dict], pins: list[dict], oci_repo: str, fetch, helm: str = "helm", workers: int = WORKERS) -> dict:
+def check(components: list[dict], pins: list[dict], oci_repo: str, fetch, helm: str = "helm", workers: int = WORKERS,
+          on_manifests=None) -> dict:
     """The record of the render of every component: {"ok", "rendered": [{component, chart, seconds}], "failed": [{component, chart, why}],
     Raises Refused for a component with no pin, a pin with no version, a kind whose CRD plural is not known, or a chart that cannot be read
-    (never skipped, never counted and passed)."""
+    (never skipped, never counted and passed). `on_manifests(component name, rendered text)`, when given, receives every render that passed
+    (the answer-kind check, bench/answer_kinds.py, reads them: ONE render, not a second helm run)."""
     by_name = {p["name"]: p for p in pins}
     jobs = []
     for c in components:
@@ -151,7 +159,9 @@ def check(components: list[dict], pins: list[dict], oci_repo: str, fetch, helm: 
             return (c, f"{repository}:{version}", False,
                     "the composition CRD would refuse the CR: " + "; ".join(f"{path}: Required value" for path, _ in missing)
                     + " (after the schema's pruning and defaults)", round(time.monotonic() - t0, 2))
-        ok, why = helm_template(c["name"], archive, vals, c.get("namespace") or "", helm)
+        ok, why, text = helm_render(c["name"], archive, vals, c.get("namespace") or "", helm)
+        if ok and on_manifests is not None:
+            on_manifests(c["name"], text)
         return c, f"{repository}:{version}", ok, ("" if ok else "helm template refused: " + why), round(time.monotonic() - t0, 2)
 
     rendered, failed = [], []
@@ -182,6 +192,8 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--cache-dir", required=True, help="the chart archives the required-fields check already fetched (shared)")
     c.add_argument("--helm", default="helm")
     c.add_argument("--out", required=True)
+    c.add_argument("--answer-kinds-out", default=None, help="also run the answer-kind check over the rendered manifests "
+                   "(bench/answer_kinds.py) and write its record here; a ref the SPA walk does not model refuses")
     a = ap.parse_args(argv)
     t0 = time.monotonic()
     try:
@@ -201,7 +213,9 @@ def main(argv: list[str] | None = None) -> int:
             if host != ghcr_pull.REGISTRY_HOST:
                 raise Refused(f"oci://{host}/{repository}: not on {ghcr_pull.REGISTRY_HOST}, which the pull token authenticates")
             return ghcr_pull.fetch_chart(host, repository, version, user, token)[0]
-        rec = check(render["components"], pins, oci, spec_required.cached(fetch_live, a.cache_dir), a.helm)
+        kept: dict[str, str] = {}
+        rec = check(render["components"], pins, oci, spec_required.cached(fetch_live, a.cache_dir), a.helm,
+                    on_manifests=kept.__setitem__ if a.answer_kinds_out else None)
     except (Refused, OSError, ValueError, KeyError, ImportError) as e:
         print(f"refusing: {type(e).__name__}: {e}" if not isinstance(e, Refused) else f"refusing: {e}", file=sys.stderr)
         return 2
@@ -209,6 +223,16 @@ def main(argv: list[str] | None = None) -> int:
     with open(a.out, "w", encoding="utf-8") as fh:
         json.dump(rec, fh, indent=1, sort_keys=True)
     print("\n".join(lines(rec)) + f"\nchart render check took {rec['seconds']} s")
+    if a.answer_kinds_out and rec["ok"]:
+        from bench import answer_kinds
+        ak = answer_kinds.check(kept)
+        with open(a.answer_kinds_out, "w", encoding="utf-8") as fh:
+            json.dump(ak, fh, indent=1, sort_keys=True)
+        print("\n".join(answer_kinds.lines(ak)))
+        if not ak["ok"]:
+            print(f"refusing: {len(ak['refused'])} ref(s) in the rendered charts name a kind the SPA walk does not model, or an object "
+                  f"of another kind than the ref names (above): the preflight would refuse the run on the cluster", file=sys.stderr)
+            return 2
     if not rec["ok"]:
         print(f"refusing: {len(rec['failed'])} component chart(s) refused to render with the values the cluster would give them (above): "
               f"chart-inspector would answer 400 TemplateRefused on the cluster", file=sys.stderr)
