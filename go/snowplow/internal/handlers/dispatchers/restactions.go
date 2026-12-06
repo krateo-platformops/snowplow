@@ -100,6 +100,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	// #1265 P0 — one serve outcome per top-level customer call (counter + header).
 	serve, serveEnd := beginCustomerServe(wri, req, serveHandlerRestactions)
 	defer serveEnd()
+	wri = serve.observeStatus(wri) // #1759: wri itself unless a read-set observer is registered
 
 	// Ship 1 — customer-priority signal. Mark this /call as in-flight so
 	// the prewarm engine yields its background re-seed work for the
@@ -169,6 +170,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		return
 	}
 	pcs.gvr = got.GVR.String()
+	serve.readTarget(got.GVR, got.Unstructured.GetNamespace(), got.Unstructured.GetName()) // #1759
 
 	// Revision 2 binding (0.30.4): in cache=on mode every RestAction
 	// dispatch is gated by EvaluateRBAC against the CR being dispatched.
@@ -396,6 +398,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		// replace"); the sink carries the fact to the Put below (StaleDerived) and
 		// the content layer's debt pushes this key once the fresh value lands.
 		ctx, staleSink = cache.WithStaleServeSink(ctx, cacheKey, "restactions", staleSubjectOf(ctx))
+		serve.readResolve(ctx) // #1759: the resolve's dep-gen sink is what the call read
 	}
 	// #83 Option A — seed THIS top-level RESTAction as an ancestor of the
 	// nested-resolve descent BEFORE resolving. The #79 cycle-stop

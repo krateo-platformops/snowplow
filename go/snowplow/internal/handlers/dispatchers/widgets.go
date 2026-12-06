@@ -60,6 +60,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	// header). First, so the inline-object 400 below counts as refused.
 	serve, serveEnd := beginCustomerServe(wri, req, serveHandlerWidgets)
 	defer serveEnd()
+	wri = serve.observeStatus(wri) // #1759: wri itself unless a read-set observer is registered
 
 	// #443 part 2 — an inline object is a RESTAction only. BodyExtrasDecode
 	// already refuses one addressed at the widgets group; this is the
@@ -114,6 +115,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		return
 	}
 	pcs.gvr = got.GVR.String()
+	serve.readTarget(got.GVR, got.Unstructured.GetNamespace(), got.Unstructured.GetName()) // #1759
 
 	log := xcontext.Logger(req.Context()).
 		With(
@@ -379,6 +381,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		// #710 PR-2b — armable response: its resolve may be served a known-stale
 		// content cell at once (D2); see restactions.go.
 		ctx, staleSink = cache.WithStaleServeSink(ctx, cacheKey, "widgets", staleSubjectOf(ctx))
+		serve.readResolve(ctx) // #1759: the resolve's dep-gen sink is what the call read
 	}
 	// #83 Option A — seed THIS top-level widget as an ancestor of the
 	// nested-resolve descent BEFORE resolving (symmetric with restactions.go).

@@ -497,7 +497,8 @@ func hasString(list []string, v string) bool {
 // returns no items (writes, reviews, discovery, errors); a get, list or watch sets it. identity is
 // the request's (sa, visitor, other or none), or controller on the line of a scripted status write
 // (applyStatus), which no request made. The fake's only other lines are its event lines:
-// applyStatus.failed, fake.unimplemented and fake.watchExpired.
+// applyStatus.failed, applyStatus.served, fake.unimplemented, fake.watchExpired and (#1759, readset.go)
+// snowplow.read.
 func requestLine(query string) map[string]any {
 	return map[string]any{"verb": "", "group": "", "version": "", "resource": "", "namespace": "", "name": "", "query": query, "status": 0, "items": 0, "identity": labelNone}
 }

@@ -24,6 +24,8 @@ var eventLineKeys = map[string][]string{
 	"fake.watchExpired":  {"event", "what"},
 	// #1735: a served rule armed on an object snowplow served. The rule, the object and its uid, afterMs and the instant the timer starts from; no identity.
 	"applyStatus.served": {"afterMs", "at", "event", "group", "id", "name", "namespace", "resource", "uid"},
+	// #1759: one coordinate a top-level customer call read, with the call's target and status; no identity.
+	"snowplow.read": {"callGroup", "callName", "callNamespace", "callResource", "callStatus", "event", "group", "name", "namespace", "resource", "version"},
 }
 
 func keysOf(l map[string]any) []string {
@@ -141,6 +143,8 @@ func TestRequestLog_EveryLineIsARequestLineOrAListedEvent(t *testing.T) {
 	raise(t, sv, "zr-log-1", svUID)
 	sv.s.ObserveServed([]ServedObject{zrObj("zr-log-1")})
 	sv.advance(zrFileWait)
+	sv.s.ObserveRead(ReadCall{Group: "templates.krateo.io", Resource: "restactions", Namespace: "krateo-system", Name: "ra", Status: 200},
+		[]ReadEdge{{Group: "", Version: "v1", Resource: "configmaps", Namespace: "krateo-system", Name: "*"}})
 
 	lines := append(append(append(h.log(), f.log()...), e.log()...), sv.log()...)
 	for _, b := range lineShapeErrors(lines) {
