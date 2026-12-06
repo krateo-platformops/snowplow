@@ -22,7 +22,7 @@ same way. The bench creates what 057 has before the installer runs: the token Se
 THE CHART CHECK (check_chart): the installer chart must declare every recorded field (its values.schema.json
 registryAuth), and the passwordRef namespace must be the one the bench creates the token Secret in. The
 name the installer derives its image-pull Secret under is read by the registry preflight
-(bench.ghcr_pull derived_pull_secret), which refuses any chart that names a pull Secret nothing creates.
+(bench.ghcr_pull derived_pull_secrets), which refuses any chart that names a pull Secret nothing creates.
 
 Stdlib + PyYAML.
 """
