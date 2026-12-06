@@ -39,6 +39,12 @@ package dispatchers
 // own target (group, resource, namespace, name of the RESTAction or widget) and the HTTP status.
 // No identity (no user, group or token), no key, no body, no path, no message.
 //
+// IDENTITY-NAMED COORDINATES. A stage may read a Secret whose name embeds identity
+// (`<user>-clientconfig[-stepup]`, `delegated-<sha256>`): its edge is recorded like any other
+// (resolve.go's innerCall site records every parsed GET path). Every namespace and name is passed
+// through redact's rule (scrubCoordinate: redact.ErrorText, #1192) before the notification is
+// queued, and a name it changes is replaced by redact.Redacted; the observer never holds the raw one.
+//
 // IT NEVER BLOCKS THE SERVE: the hand-off is the shared bounded queue (observer_worker.go).
 
 import (
@@ -51,6 +57,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 )
 
 // ReadSetCall is the call a read set belongs to: the RESTAction or widget the customer called and
@@ -170,12 +177,42 @@ func (s *customerServe) notifyReadSet() {
 	if len(edges) == 0 {
 		return
 	}
+	edges = scrubEdges(edges)
 	call := s.target
+	call.Namespace, call.Name = scrubCoordinate(call.Namespace), scrubCoordinate(call.Name)
 	call.Status = http.StatusOK // net/http answers 200 to a handler that wrote nothing
 	if s.statusW != nil && s.statusW.status != 0 {
 		call.Status = s.statusW.status
 	}
 	st.notify(s.ctx, readSetNote{call: call, edges: edges})
+}
+
+// scrubCoordinate applies redact's identity rule (#1192) to a namespace or name before it leaves
+// the dispatcher: a stage may read a Secret whose name embeds a tenant's username
+// (`<user>-clientconfig[-stepup]`) or a delegated credential Secret (`delegated-<sha256>`), and the
+// edge of that read is recorded like any other. redact.ErrorText is the one rule for such names (it
+// reads a quoted name, as an apiserver error quotes it); the name is replaced by redact.Redacted
+// when the rule changes it. No second pattern lives here.
+func scrubCoordinate(s string) string {
+	if s == "" || s == "*" {
+		return s
+	}
+	quoted := `"` + s + `"`
+	if redact.ErrorText(quoted) != quoted {
+		return redact.Redacted
+	}
+	return s
+}
+
+// scrubEdges returns edges with every namespace and name passed through scrubCoordinate. The
+// slice is a fresh copy (DepGenDepsFromContext and EdgesUnder return copies), so it is edited in
+// place; two identity names collapse to one redacted edge, so duplicates are dropped again.
+func scrubEdges(edges []cache.DepKey) []cache.DepKey {
+	for i := range edges {
+		edges[i].Namespace = scrubCoordinate(edges[i].Namespace)
+		edges[i].Name = scrubCoordinate(edges[i].Name)
+	}
+	return dedupeEdges(edges)
 }
 
 // dedupeEdges drops repeated coordinates, keeping the order of first sight.
