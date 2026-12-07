@@ -1385,7 +1385,8 @@ spec_required_check() {
 chart_render_check() {
   local rc=0 ln why
   python3 -m bench.chart_render check --render "$OUT/installer-render.json" --installer-pulled "$OUT/installer-pulled" \
-      --env-file "$GHCR_PULL_ENV_FILE" --cache-dir "$OUT/chart-cache" --out "$OUT/chart-render.json" >"$OUT/.chart-render.out" 2>"$KERR" || rc=$?
+      --env-file "$GHCR_PULL_ENV_FILE" --cache-dir "$OUT/chart-cache" --out "$OUT/chart-render.json" \
+      --answer-kinds-out "$OUT/answer-kinds.json" >"$OUT/.chart-render.out" 2>"$KERR" || rc=$?
   while IFS= read -r ln; do
     if [[ -n "$ln" ]]; then log "$ln"; fi
   done < "$OUT/.chart-render.out"

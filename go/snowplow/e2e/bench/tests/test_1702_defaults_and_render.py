@@ -296,7 +296,7 @@ def test_the_cli_refuses_attempt6_and_passes_the_fix_and_the_archives_are_cached
 
 
 def test_mutant_the_render_check_off_lets_attempt6_through(monkeypatch):
-    monkeypatch.setattr(chart_render, "helm_template", lambda *a, **k: (True, ""))
+    monkeypatch.setattr(chart_render, "helm_render", lambda *a, **k: (True, "", ""))
     assert chart_render.check([_bg({})], PINS, OCI, _fetch)["ok"] is True
     with pytest.raises(AssertionError):                                                # the refusal test above goes RED
         assert chart_render.check([_bg({})], PINS, OCI, _fetch)["ok"] is False
