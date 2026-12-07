@@ -118,8 +118,13 @@ _UNREACHABLE_TEXT = [
         r"name or service not known", r"connection refused", r"network is unreachable", r"no route to host")]
 
 
-#: what helm / Go say of a registry's own HTTP answer (as opposed to any other local failure)
-_ANSWER_TEXT = re.compile(r"\b(?:401|403|404|unauthorized|forbidden|not found|denied)\b", re.I)
+#: what helm prints of a registry's own HTTP answer, as opposed to a local failure ("permission denied", "executable
+#: file not found in $PATH"). Strings as helm v3.19.0 (oras-go) prints them, observed against a local HTTP server:
+#:   `... GET "http://h/v2/x/y/manifests/1": response status code 401: Unauthorized` (403: Forbidden alike; an older
+#:   oras-go says "unexpected status code 403: Forbidden", tests/test_run26_registry_reads_no_answer.py), a token
+#:   exchange's `failed to authorize: ... 401 Unauthorized`, and a missing reference `h/x/y:1.0.0: not found`.
+_ANSWER_TEXT = re.compile(r"(?:response|unexpected) status code (?:401|403|404)\b|\b(?:401 Unauthorized|403 Forbidden|404 Not Found)\b"
+                          r"|/\S+:[^\s:]+: not found\s*$", re.I | re.M)
 
 
 def unanswered_text(text: str) -> str | None:
@@ -177,8 +182,8 @@ class Budget:
         self.deadline: float | None = None
         self.total = 0.0
         #: host -> {"answered": n, "unreachable": n, "up_since": n}: the sequence number (`seq`, one counter for every
-        #: host) of its latest answer, of its latest unreachable, and of its first answer after that unreachable (0:
-        #: never answered, or unreachable again since) (#1773)
+        #: host) of its latest answer, of its latest and of its previous unreachable, and of its first answer after
+        #: its latest unreachable (0: never, or unreachable again since) (#1773)
         self.hosts: dict[str, dict[str, int]] = {}
         self.seq = 0
 
@@ -189,7 +194,7 @@ class Budget:
             with open(path) as fh:
                 d = json.load(fh)
             b.deadline, b.total = float(d["deadline"]), float(d["total"])
-            b.hosts = {str(h): {k: int(v.get(k) or 0) for k in ("answered", "unreachable", "up_since")}
+            b.hosts = {str(h): {k: int(v.get(k) or 0) for k in ("answered", "unreachable", "prev_unreachable", "up_since")}
                        for h, v in (d.get("hosts") or {}).items()}
             b.seq = int(d.get("seq") or 0)
         except (OSError, ValueError, KeyError, TypeError):
@@ -217,11 +222,12 @@ class Budget:
         if not host:
             return
         self.seq += 1
-        h = self.hosts.setdefault(host, {"answered": 0, "unreachable": 0, "up_since": 0})
-        h[outcome] = self.seq
+        h = self.hosts.setdefault(host, {"answered": 0, "unreachable": 0, "prev_unreachable": 0, "up_since": 0})
         if outcome == "unreachable":
+            h["prev_unreachable"] = h["unreachable"]
             h["up_since"] = 0
-        elif not h["up_since"]:
+        h[outcome] = self.seq
+        if outcome == "answered" and not h["up_since"]:
             h["up_since"] = self.seq
         self._save()
 
@@ -233,13 +239,13 @@ class Budget:
         return sorted(h for h, v in self.hosts.items() if v["unreachable"] and not v["answered"])
 
     def pin_dead(self, host: str | None) -> bool:
-        """`host` never answered, and its latest unreachable came AFTER another host was known up (that host answered
-        and has not been unreachable since): it was asked again once this host's network was known to be up, and
-        still gave no way in. Asking again cannot help (the pin or
-        the name is at fault). Not so while no other host has answered since its latest unreachable: that may be
-        one outage of this host's network, which it waits out within the bound."""
+        """`host` never answered, and it was ASKED AGAIN after another host was known up (that host answered and has
+        not been unreachable since) and still gave no way in: its latest unreachable came after that host's answer,
+        and it had failed before. Asking again cannot help (the pin or the name is at fault). Not so after a single
+        failure however many hosts answered before it (a hiccup: it is asked again), and not so while no other host is
+        known up (one outage of this host's network: waited out within the bound)."""
         h = self.hosts.get(host or "")
-        if not h or not h["unreachable"] or h["answered"]:
+        if not h or not h["unreachable"] or h["answered"] or not h["prev_unreachable"]:
             return False
         return any(v["up_since"] and v["up_since"] < h["unreachable"] for g, v in self.hosts.items() if g != host)
 

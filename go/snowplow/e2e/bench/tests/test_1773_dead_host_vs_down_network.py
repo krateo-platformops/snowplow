@@ -73,7 +73,7 @@ def test_one_host_unreachable_while_another_answers_points_at_the_pin_and_is_not
     assert "check this host's DNS and network" not in err and "does not resolve" not in err
     pol = _policies(pf)
     assert pol["host"] == DEAD and pol["no_answer"]
-    assert pol["attempts"] == 1 and seen["n"] == 1, (pol["attempts"], seen)          # not asked again
+    assert pol["attempts"] == 2 and seen["n"] == 2, (pol["attempts"], seen)   # asked a second time, never a third
     assert f"not asked again: {DEAD} is unreachable while ghcr.io answered" in pol["error"]
     assert "bound spent" not in pol["error"]
     ctl = next(c for c in pf["charts"] if c["chart"].endswith("/agentgateway-controller"))
@@ -157,7 +157,7 @@ def test_a_blip_in_one_step_does_not_condemn_a_host_in_the_next(tmp_path):
     assert len(calls) == 1 and two.hosts["quay.io"]["answered"] > two.hosts["quay.io"]["unreachable"]
 
 
-def test_a_dead_host_is_condemned_only_by_an_answer_that_came_before_its_latest_failure():
+def test_a_host_is_condemned_only_when_asked_again_after_another_answered_and_failing_again():
     b = FakeClockBudget()
     b.extend(100)
     b.note("quay.io", "unreachable")
@@ -168,6 +168,35 @@ def test_a_dead_host_is_condemned_only_by_an_answer_that_came_before_its_latest_
     assert b.pin_dead("quay.io") and not b.pin_dead("ghcr.io")
     b.note("quay.io", "answered")                          # it answered after all
     assert not b.pin_dead("quay.io")
+
+
+def test_one_failure_after_another_host_answered_is_a_hiccup_not_a_condemnation():
+    """The run-26 N1B shape: ghcr.io charts answer, then ONE hiccup on quay.io's pull. It is asked again."""
+    b = FakeClockBudget()
+    b.extend(100)
+    b.note("ghcr.io", "answered")
+    b.note("quay.io", "unreachable")
+    assert not b.pin_dead("quay.io")
+    b.note("quay.io", "unreachable")                        # asked again, after ghcr.io answered, and failed again
+    assert b.pin_dead("quay.io")
+
+
+def test_a_hiccup_after_another_host_answered_is_asked_again_and_answers_exit_0(monkeypatch, tmp_path, capsys):
+    """The pair at the real call: the pinned host's FIRST request fails (ghcr.io answered before it), the second answers."""
+    _small_bounds(monkeypatch)
+    dead_calls = {"n": 0}
+
+    def fails(req, n):
+        if _is_dead_host_call(req):
+            dead_calls["n"] += 1
+            return dead_calls["n"] == 1
+        return False
+    seen = _network(monkeypatch, fails)
+    rc = ghcr_pull.main(_pin_policies_on_a_dead_host(tmp_path))
+    err = capsys.readouterr().err
+    pf = json.loads((tmp_path / "pf.json").read_text())
+    assert rc == 0, err[-2000:]
+    assert seen["failed"] == 1 and _policies(pf)["attempts"] == 2 and _policies(pf)["error"] is None
 
 
 def test_an_answer_from_before_the_network_went_down_does_not_condemn_a_host():
@@ -191,9 +220,13 @@ def test_the_evidence_is_shared_across_the_runs_steps_in_order(tmp_path):
     one.note("ghcr.io", "answered")
     one.note("quay.io", "unreachable")
     two = noanswer.Budget.shared(f, sleep=lambda s: None)       # the next step's process
-    assert two.pin_dead("quay.io") and two.answered() == ["ghcr.io"] and two.dead() == ["quay.io"]
-    two.note("quay.io", "answered")
-    assert noanswer.Budget.shared(f, sleep=lambda s: None).hosts["quay.io"] == {"answered": 3, "unreachable": 2, "up_since": 3}
+    assert not two.pin_dead("quay.io")                         # one failure after an answer: asked again
+    two.note("quay.io", "unreachable")
+    three = noanswer.Budget.shared(f, sleep=lambda s: None)
+    assert three.pin_dead("quay.io") and three.answered() == ["ghcr.io"] and three.dead() == ["quay.io"]
+    three.note("quay.io", "answered")
+    assert noanswer.Budget.shared(f, sleep=lambda s: None).hosts["quay.io"] == {
+        "answered": 4, "unreachable": 3, "prev_unreachable": 2, "up_since": 4}
 
 
 def _raising(exc):
@@ -244,7 +277,7 @@ def test_helm_pull_of_a_dead_host_is_not_asked_again_once_another_host_answered(
     with pytest.raises(noanswer.NoAnswer) as e:
         noanswer.helm(["helm", "pull", "oci://quay.io/x/y"], "helm pull of oci://quay.io/x/y", 30, b, _helm_run(calls),
                       host="quay.io")
-    assert len(calls) == 1
+    assert len(calls) == 2                       # one hiccup is asked again; the second failure, after ghcr.io answered, ends it
     assert "quay.io is unreachable while ghcr.io answered" in str(e.value) and "check the pin's host quay.io" in str(e.value)
 
 
@@ -317,3 +350,29 @@ def test_nothing_in_the_repos_bench_sets_the_bounds_seam_except_the_test_files()
         if f.is_file() and f.name != "ghcr_pull.py" and SEAM in f.read_text(errors="replace"):
             hits.append(f.name)
     assert hits == []
+
+
+# ─── what counts as the registry's own HTTP answer in a helm failure ─────────────────────────────────
+
+@pytest.mark.parametrize("stderr,answer", [
+    # as helm v3.19.0 (oras-go) prints them, observed against a local HTTP server
+    ('Error: failed to perform "FetchReference" on source: GET "http://h/v2/x/y/manifests/1.0.0": response status code 401: Unauthorized', True),
+    ('Error: failed to perform "FetchReference" on source: GET "http://h/v2/x/y/manifests/1.0.0": response status code 403: Forbidden', True),
+    ('Error: failed to perform "FetchReference" on source: 127.0.0.1:52811/x/y:1.0.0: not found', True),
+    ("unexpected status code 403: Forbidden", True),                       # an older oras-go (test_run26_registry_reads_no_answer.py)
+    ("failed to authorize: failed to fetch anonymous token: 401 Unauthorized", True),
+    # local failures: no registry said anything
+    ("Error: open /root/.cache/helm/repository/x: permission denied", False),
+    ('Error: exec: "helm": executable file not found in $PATH', False),
+    ("Error: mkdir /nonexistent/zz: no such file or directory", False),
+    ("Error: Chart.yaml file is missing", False),
+])
+def test_only_the_registrys_own_status_text_makes_a_failed_helm_pull_an_answer(stderr, answer):
+    b = FakeClockBudget()
+    b.extend(100)
+
+    def run(argv, capture_output, text, timeout):
+        return subprocess.CompletedProcess(argv, 1, "", stderr)
+    with pytest.raises(noanswer.Refused):
+        noanswer.helm(["helm", "pull", "oci://quay.io/x/y"], "helm pull", 30, b, run, host="quay.io")
+    assert b.answered() == (["quay.io"] if answer else [])
