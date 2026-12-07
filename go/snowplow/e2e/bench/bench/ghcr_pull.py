@@ -101,7 +101,9 @@ holds the reference's whole share; the step never runs past its bound). Only
 when the bound has no room left is it refused, as NO ANSWER, naming the call
 (the token exchange, the manifest read, the chart blob read, the chart files
 read, helm template), its attempts and the bound: exit 4 (EXIT_NO_ANSWER; exit 6, EXIT_UNREACHABLE, when
-every such call never reached the registry: a name that does not resolve, a refused connection),
+every such call never reached the registry: a name that does not resolve, a refused connection; exit 7,
+EXIT_PIN_UNREACHABLE, when that is so for one host while another host answered: the pin names a host nobody reaches,
+this host's network is up, and the unreachable host is not asked again, #1773),
 apart from the registry's own answers (a 401 / 403 / 404, a manifest that does
 not parse: exit 3, EXIT_REFUSED, as before).
 
@@ -135,7 +137,7 @@ import urllib.request
 
 from bench.gke import DEFAULT_CLUSTER_VERSION
 from bench.noanswer import (NO_ANSWER_ERRORS, NO_ANSWER_STATUS, SSL_DROP_REASONS,  # noqa: F401
-                            SSL_DROPS, UNREACHABLE, Budget, NoAnswer, attempt, phase, unanswered)
+                            SSL_DROPS, UNREACHABLE, Budget, NoAnswer, attempt, host_of, phase, unanswered)
 
 KEYS = ("GHCR_PULL_USERNAME", "GHCR_PULL_TOKEN")
 DEFAULT_ENV_FILE = os.path.expanduser("~/.config/snowplow-bench/ghcr-pull.env")
@@ -164,6 +166,11 @@ HTTP_BOUND_S, BLOB_BOUND_S, RENDER_BOUND_S = 30.0, 60.0, 120.0
 _TEST_BOUNDS = os.environ.get("BENCH_TEST_REGISTRY_BOUNDS")
 if _TEST_BOUNDS:
     HTTP_BOUND_S, BLOB_BOUND_S, RENDER_BOUND_S = (float(x) for x in _TEST_BOUNDS.split(","))
+    # #1773: an operator's own `export` is inherited by run606.sh's children and fails closed (tiny bounds: the step
+    # refuses), but the refusal reads as a registry problem. One loud line per process says what it is.
+    print(f"[ghcr] WARNING: BENCH_TEST_REGISTRY_BOUNDS is set ({_TEST_BOUNDS}): the registry bounds are the TEST SEAM's "
+          f"({HTTP_BOUND_S:g} / {BLOB_BOUND_S:g} / {RENDER_BOUND_S:g} s), not the real ones; a registry refusal below "
+          f"is that tiny bound, not the registry: unset it for a real run", file=sys.stderr)
 PARSE_BOUND_S = RENDER_BOUND_S
 #: Size caps (#1041 review F3, round 2).
 #: - A chart's files: helm's OWN loader limits (helm v3 pkg/chart/loader: MaxDecompressedChartSize
@@ -244,6 +251,8 @@ EXIT_REFUSED, EXIT_NO_ANSWER, EXIT_UNRENDERED = 3, 4, 5
 #: every call with no answer was one that never reached the registry (#1771: a name that does not resolve, a
 #: refused connection, no route): this host's network, not the token and not the pin
 EXIT_UNREACHABLE = 6
+#: #1773: one host unreachable while another answered: the pin names a host nobody reaches, not this host's network
+EXIT_PIN_UNREACHABLE = 7
 #: the registry API. GHCR_API_URL may point it elsewhere (the suite's fake
 #: registry), over https only: the token is never sent in clear text.
 API = os.environ.get("GHCR_API_URL", "https://ghcr.io")
@@ -567,7 +576,7 @@ def _exchange(host: str, name: str, user: str, token: str, budget: Budget | None
                                  headers={"Authorization": f"Basic {basic}"})
     try:
         bearer = json.loads(_attempt("token exchange", HTTP_BOUND_S, lambda: _read(req, MANIFEST_MAX, HTTP_BOUND_S),
-                                     budget) or b"{}").get("token")
+                                     budget, host) or b"{}").get("token")
     except ValueError:
         raise _Refused(f"{host} answered the token exchange for {name} with no JSON") from None
     if not bearer:
@@ -604,7 +613,7 @@ def _head_manifest(host: str, name: str, tag: str, user: str, token: str, budget
     bearer = _exchange(host, name, user, token, budget)
     req = urllib.request.Request(f"{API}/v2/{name}/manifests/{tag}", method="HEAD",
                                  headers={"Authorization": f"Bearer {bearer}", "Accept": MANIFEST_TYPES})
-    _attempt("manifest read", HTTP_BOUND_S, lambda: _read(req, 0, HTTP_BOUND_S), budget)
+    _attempt("manifest read", HTTP_BOUND_S, lambda: _read(req, 0, HTTP_BOUND_S), budget, host)
     return None
 
 
@@ -1259,14 +1268,14 @@ def fetch_chart(host: str, name: str, version: str, user: str, token: str,
                                           "Accept": "application/vnd.oci.image.manifest.v1+json"})
     try:
         manifest = json.loads(_attempt("manifest read", HTTP_BOUND_S,
-                                       lambda: _read(req, MANIFEST_MAX, HTTP_BOUND_S), budget) or b"{}")
+                                       lambda: _read(req, MANIFEST_MAX, HTTP_BOUND_S), budget, host) or b"{}")
     except ValueError:
         raise _Refused("its manifest is not JSON") from None
     layers = [x for x in manifest.get("layers") or [] if x.get("mediaType") == HELM_CHART_LAYER]
     if len(layers) != 1:
         raise _Refused(f"{len(layers)} helm chart layers in its manifest")
     data = _attempt("chart blob read", BLOB_BOUND_S,
-                    lambda: _blob(host, name, layers[0]["digest"], layers[0].get("size"), bearer), budget)
+                    lambda: _blob(host, name, layers[0]["digest"], layers[0].get("size"), bearer), budget, host)
     charts, vals, inflated, largest, parsed, members, deepest = _attempt(
         "chart files read", PARSE_BOUND_S, lambda: _in_child(
             "read_chart_files", (data, chart_caps()), PARSE_BOUND_S,
@@ -1648,7 +1657,7 @@ def main(argv: list[str] | None = None) -> int:
                     err = (f"{ref}:{p['version']}: the run overrides its image (tag {want}), yet no "
                            f"{REGISTRY_HOST} image it renders carries that tag (rendered: "
                            f"{', '.join(ci['rendered'] or []) or 'none'})")
-        return ({"chart": ref, "version": p["version"], "render": render,
+        return ({"chart": ref, "host": host_of(p["repo"]), "version": p["version"], "render": render,
                  "private_image_component": p["name"] in private,
                  **({"image_override": overrides[p["name"]]} if p["name"] in overrides else {}),
                  "paths": ci["paths"] if ci else None,
@@ -1656,7 +1665,8 @@ def main(argv: list[str] | None = None) -> int:
                  "unrendered": bool(ci and not ci["error"] and ci["render_error"]),
                  "error": err, "no_answer": bool(err) and no_answer}, ci)
 
-    charts, chart_tries = _phase(budget, pins, chart_s, one_chart, lambda r: r[0]["no_answer"])
+    charts, chart_tries = _phase(budget, pins, chart_s, one_chart, lambda r: r[0]["no_answer"],
+                                 lambda p: host_of(p["repo"]))
     res, images, other = [], {}, {}
     for p, (r, ci), n in zip(pins, charts, chart_tries):
         res.append({**r, "attempts": n})
@@ -1666,14 +1676,20 @@ def main(argv: list[str] | None = None) -> int:
     def one_image(item):
         i, c = item
         err = resolve_image(i, user, token, budget)
-        return {"image": i, "charts": c, "error": err, "no_answer": bool(err) and err.no_answer}
+        return {"image": i, "host": split_image(i)[0], "charts": c, "error": err,
+                "no_answer": bool(err) and err.no_answer}
 
-    imgs, img_tries = _phase(budget, sorted(images.items()), image_s, one_image, lambda r: r["no_answer"])
+    imgs, img_tries = _phase(budget, sorted(images.items()), image_s, one_image, lambda r: r["no_answer"],
+                             lambda item: split_image(item[0])[0])
     img_res = [{**r, "attempts": n} for r, n in zip(imgs, img_tries)]
     for r in res + img_res:
         if r["no_answer"]:
-            r["error"] = (f"{r['error']}; {r['attempts']} attempt(s), the step's {budget.total:g} s bound spent: "
-                          f"whether the token resolves it is unknown")
+            if budget.pin_dead(r["host"]):         # #1773: not asked again, the bound was not spent
+                r["error"] = (f"{r['error']}; {r['attempts']} attempt(s), not asked again: {r['host']} is unreachable "
+                              f"while {', '.join(budget.answered())} answered: whether the token resolves it is unknown")
+            else:
+                r["error"] = (f"{r['error']}; {r['attempts']} attempt(s), the step's {budget.total:g} s bound spent: "
+                              f"whether the token resolves it is unknown")
     bound = budget.total - before                # this step's own share of the bound
     how = (f"{len(pins)} charts x (4 x {HTTP_BOUND_S:g} + {BLOB_BOUND_S:g} + {PARSE_BOUND_S:g} + "
            f"{RENDER_BOUND_S:g} s) + {len(img_res)} images x (2 x {HTTP_BOUND_S:g} s)")
@@ -1713,10 +1729,21 @@ def main(argv: list[str] | None = None) -> int:
               + ("" if refused else more), file=sys.stderr)
     if refused or unrendered:
         return EXIT_REFUSED if refused else EXIT_UNRENDERED
+    unreach = [r for r in res + img_res if r["error"] and r["no_answer"]]
+    if unreach and all(UNREACHABLE in r["error"] for r in unreach) and all(budget.pin_dead(r["host"]) for r in unreach):
+        # #1773: another host answered, so this host's network is up: the pin (or the name) at these hosts is at fault
+        dead = sorted({r["host"] for r in unreach})
+        print(f"refusing: {', '.join(dead)} is unreachable while {', '.join(budget.answered())} answered, so this "
+              f"host's DNS and network are up: check the pin (its registry host), not this host and not the token; "
+              f"{len(unanswered)} of this install's charts and images could not be asked: "
+              + "; ".join(unanswered), file=sys.stderr)
+        return EXIT_PIN_UNREACHABLE
     if unanswered and all(UNREACHABLE in e for e in unanswered):
         print(f"refusing: the {UNREACHABLE} (no answer within the step's {bound:g} s bound) for "
               f"{len(unanswered)} of this install's charts and images, so nothing is known about whether the ghcr "
-              f"pull token resolves them: check this host's DNS and network, not the token: "
+              f"pull token resolves them: " + (f"no host answered ({', '.join(budget.dead()) or 'none named'}): "
+                                              if not budget.answered() else "")
+              + f"check this host's DNS and network, not the token: "
               + "; ".join(unanswered), file=sys.stderr)
         return EXIT_UNREACHABLE
     if unanswered:

@@ -26,6 +26,12 @@ resolve". Run 26's N1B refused it on one `helm pull` of cert-manager from quay (
     token's charts and images) spend ONE bound together (`Budget.shared`, a file in the run's OUT, each
     step adding its own calls' share): what one step's answered calls did not use pays for another's
     retry.
+  - TELL A DEAD PIN FROM A DOWN NETWORK (#1773). Every call names its host; the Budget (shared across the run's
+    steps) remembers which hosts ANSWERED (any HTTP answer, a refusal too) and which gave only UNREACHABLE. One host
+    unreachable while another answered is a pin (or a name) that points at a host nobody can reach: it is not asked
+    again (the evidence already says waiting cannot help: this host's network is up), and the report says so, naming
+    the host. Every host unreachable (none answered) is this host's DNS or network: asked again within the bound, as
+    a transient outage deserves, and reported as such. No new knob: the bound is the one the reads derive.
   - SAY THE CAUSE. `cause` keeps a failure's whole text, its signed query strings and credentials
     redacted (`redact`); when it must be shortened, the END is kept: a helm / Go error ends with its
     cause ("...: context deadline exceeded", "...: 503 Service Unavailable").
@@ -44,7 +50,7 @@ import subprocess
 import time
 
 __all__ = ["NoAnswer", "Refused", "Budget", "UNREACHABLE", "unanswered", "unanswered_text", "redact", "cause", "attempt",
-           "phase", "helm"]
+           "phase", "helm", "host_of"]
 
 
 class NoAnswer(Exception):
@@ -164,6 +170,8 @@ class Budget:
         self.clock, self.sleep, self.path = clock, sleep, path
         self.deadline: float | None = None
         self.total = 0.0
+        #: host -> {"answered": bool, "unreachable": bool}: what each host has done in this run (#1773)
+        self.hosts: dict[str, dict[str, bool]] = {}
 
     @classmethod
     def shared(cls, path: str, sleep=time.sleep) -> "Budget":
@@ -172,6 +180,8 @@ class Budget:
             with open(path) as fh:
                 d = json.load(fh)
             b.deadline, b.total = float(d["deadline"]), float(d["total"])
+            b.hosts = {str(h): {"answered": bool(v.get("answered")), "unreachable": bool(v.get("unreachable"))}
+                       for h, v in (d.get("hosts") or {}).items()}
         except (OSError, ValueError, KeyError, TypeError):
             pass                                   # the first step of the run: a new bound
         return b
@@ -180,40 +190,82 @@ class Budget:
         now = self.clock()
         self.deadline = max(now, self.deadline if self.deadline is not None else now) + s
         self.total += s
-        if self.path:
+        self._save()
+
+    def _save(self) -> None:
+        if self.path and self.deadline is not None:
             tmp = f"{self.path}.part"
             with open(tmp, "w") as fh:
-                json.dump({"kind": "registry_read_bound", "deadline": self.deadline, "total": self.total}, fh)
+                json.dump({"kind": "registry_read_bound", "deadline": self.deadline, "total": self.total,
+                           "hosts": self.hosts}, fh)
             os.replace(tmp, self.path)
+
+    def note(self, host: str | None, outcome: str) -> None:
+        """`host` ANSWERED ("answered": any HTTP answer, a refusal too) or gave only "unreachable" (a call that never
+        reached it). Any other no answer (a timeout) says nothing about reachability and is not noted."""
+        if not host:
+            return
+        h = self.hosts.setdefault(host, {"answered": False, "unreachable": False})
+        if not h[outcome]:
+            h[outcome] = True
+            self._save()
+
+    def answered(self) -> list[str]:
+        return sorted(h for h, v in self.hosts.items() if v["answered"])
+
+    def dead(self) -> list[str]:
+        """Hosts that gave only unreachable so far: never an answer."""
+        return sorted(h for h, v in self.hosts.items() if v["unreachable"] and not v["answered"])
+
+    def pin_dead(self, host: str | None) -> bool:
+        """`host` is unreachable while another host answered: this host's network is not the problem, asking
+        again cannot help (the pin or the name is)."""
+        return bool(host) and host in self.dead() and any(h != host for h in self.answered())
 
     def holds(self, s: float) -> bool:
         return self.deadline is not None and self.deadline - self.clock() >= s
 
 
-def attempt(what: str, bound_s: float, fn, budget: Budget | None):
+def host_of(ref: str) -> str | None:
+    """The registry host a reference names: oci://host/..., https://host/..., or host/... ."""
+    r = (ref or "").split("://", 1)[-1]
+    return r.partition("/")[0] or None
+
+
+def attempt(what: str, bound_s: float, fn, budget: Budget | None, host: str | None = None):
     """fn(): one call, `what`, bounded by `bound_s`. Within a budget, no answer names the call and
     counts as the call's whole bound (the rest of it is waited out after a fast reset). Without one,
-    fn's own NoAnswer is raised as it is. The NoAnswer raised is of fn's own class."""
+    fn's own NoAnswer is raised as it is. The NoAnswer raised is of fn's own class. `host`: whom the call
+    asks; what it learns (answered, or unreachable) is noted in the budget (#1773)."""
     if budget is None:
         return fn()
     t0 = budget.clock()
     try:
-        return fn()
+        out = fn()
     except NoAnswer as e:
+        if UNREACHABLE in str(e):
+            budget.note(host, "unreachable")
         budget.sleep(max(0.0, t0 + bound_s - budget.clock()))
         raise type(e)(f"no answer from the {what} ({e})") from None
+    except BaseException:
+        budget.note(host, "answered")               # a refusal (401, 404...) is an answer: the host is up
+        raise
+    budget.note(host, "answered")
+    return out
 
 
-def phase(budget: Budget, items: list, share: float, one, no_answer) -> tuple[list, list[int]]:
+def phase(budget: Budget, items: list, share: float, one, no_answer, host_of=None) -> tuple[list, list[int]]:
     """`one(item)` for every item within the bound, extended by `share` per item: each once, then each
     whose result is NO ANSWER (`no_answer(result)`) again, the least-tried first, while what is left
     holds one more whole share. Returns the results (in `items`' order) and each one's attempts. An
-    answer (a refusal) is never asked again."""
+    answer (a refusal) is never asked again, and neither is one whose host is unreachable while another host
+    answered (`host_of(item)`, Budget.pin_dead: #1773, waiting cannot help)."""
     budget.extend(len(items) * share)
     out = [one(x) for x in items]
     tries = [1] * len(items)
     while True:
-        open_ = [k for k in range(len(items)) if no_answer(out[k])]
+        open_ = [k for k in range(len(items)) if no_answer(out[k])
+                 and not (host_of and budget.pin_dead(host_of(items[k])))]
         if not open_ or not budget.holds(share):
             return out, tries
         k = min(open_, key=lambda k: (tries[k], k))
@@ -229,12 +281,14 @@ def helm_read_bound() -> float:
     return 2 * ghcr_pull.HTTP_BOUND_S + ghcr_pull.BLOB_BOUND_S
 
 
-def helm(argv: list[str], what: str, bound_s: float, budget: Budget | None = None, run=subprocess.run):
+def helm(argv: list[str], what: str, bound_s: float, budget: Budget | None = None, run=subprocess.run,
+         host: str | None = None):
     """`argv`, a helm read of a registry (pull, show), bounded by `bound_s`: its CompletedProcess once
     it succeeds. A definitive failure raises Refused(its cause); no answer (the bound passed, or the
     error's text is no answer) is asked again, the attempt counted at its whole bound, while `budget`
     holds another; then NoAnswer naming `what`, the cause, the attempts and the bound. The caller's
-    share of the budget includes this call's `bound_s`."""
+    share of the budget includes this call's `bound_s`. `host`: the registry it reads (#1773): noted in the
+    budget; a host unreachable while another answered is not asked again."""
     clock = budget.clock if budget else time.monotonic
     n = 0
     while True:
@@ -246,13 +300,24 @@ def helm(argv: list[str], what: str, bound_s: float, budget: Budget | None = Non
             why = f"no whole answer within its {bound_s:g} s bound"
         else:
             if p.returncode == 0:
+                if budget:
+                    budget.note(host, "answered")
                 return p
             why = cause(p.stderr or f"exit {p.returncode}")
-            if unanswered_text(why) is None:
+            no = unanswered_text(why)
+            if no is None:
+                if budget:
+                    budget.note(host, "answered")
                 raise Refused(why)
+            if budget and no.startswith(UNREACHABLE):
+                budget.note(host, "unreachable")
         if budget is None:
             raise NoAnswer(f"no answer from the {what} ({why})")
         budget.sleep(max(0.0, t0 + bound_s - clock()))
+        if budget.pin_dead(host):
+            raise NoAnswer(f"NO ANSWER from the {what} ({why}): {host} is unreachable while "
+                           f"{', '.join(budget.answered())} answered in this run, so this host's network is up: not "
+                           f"asked again, check the pin's host {host}, not this host's DNS")
         if not budget.holds(bound_s):
             raise NoAnswer(f"NO ANSWER from the {what} ({why}) in {n} attempt(s) of its {bound_s:g} s bound, the "
                            f"registry reads' {budget.total:g} s bound spent: whether it resolves is unknown")

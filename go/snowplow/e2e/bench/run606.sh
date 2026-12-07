@@ -1311,6 +1311,7 @@ s_registry() {
     0) ;;
     5) record_failure "registry FAILED: a component this install runs cannot be rendered with the values the run installs with, so the install would fail on the cluster (above: the component and helm's error)"; return 1 ;;
     6) record_failure "registry FAILED: the registry was unreachable from this host (a name that cannot be looked up, a refused connection: above, per chart and image): not the token's fault and not a pin's, check this host's DNS and network"; return 1 ;;
+    7) record_failure "registry FAILED: one registry host is unreachable while another answered (above: which host, per chart and image): this host's DNS and network are up, so check the pin that names that host, not this host and not the token"; return 1 ;;
     4) record_failure "registry FAILED: the registry gave NO ANSWER for some of this install's private charts and images within the step's bound (above: which call, how often): whether the ghcr pull token resolves them is unknown"; return 1 ;;
     *) record_failure "registry FAILED: the ghcr pull token does not resolve this install's private charts and images"; return 1 ;;
   esac
