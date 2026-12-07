@@ -4,7 +4,7 @@ answered by a list; nothing before the cluster fed the walk such a ref.
 
 The refs below are reduced from the pinned portal 1.8.270 charts (dashboard-customize's pin-options / namespace-options RESTActions, a builders
 page's DELETE of a draft ConfigMap, the sidebar menu's templated ref) and the check was run once over ALL 67 rendered components of the run 35e
-installer (0.3.754): 1177 GET refs, 3 restaction, 1170 widget, 4 dynamic, every kind modelled.
+installer (0.3.754): 1177 GET refs, 5 restaction, 1171 widget, 1 dynamic, every kind modelled.
 """
 
 from __future__ import annotations
@@ -95,6 +95,25 @@ def test_a_get_ref_of_a_kind_the_walk_does_not_model_refuses_naming_the_owner_an
 def test_the_same_ref_as_an_action_is_not_walked_and_does_not_refuse():
     rec = answer_kinds.check({"x-page": ref_manifest("v1", "configmaps", "select-a-draft", verb="DELETE")})
     assert rec["ok"] is True and rec["not_get"] == 1 and rec["refs"] == 0
+
+
+def test_a_templated_verb_refuses_naming_the_component_and_the_ref_never_a_silent_non_get():
+    rec = answer_kinds.check({"x-page": ref_manifest("v1", "configmaps", "select-a-draft", verb="'${ .verb }'")})
+    assert rec["ok"] is False and rec["not_get"] == 0 and rec["refs"] == 0
+    assert rec["refused"] == [{"component": "x-page", "owner": "Card/owner",
+                               "ref": {"apiVersion": "v1", "resource": "configmaps", "name": "select-a-draft"},
+                               "why": "the ref's verb is an expression, so whether the walk follows it is unknown offline"}]
+    assert "x-page Card/owner" in answer_kinds.lines(rec)[1]
+    tmpl = answer_kinds.check({"x-page": tmpl_manifest(W, "forms", verb="'${ .verb }'")})
+    assert tmpl["ok"] is False and len(tmpl["refused"]) == 1 and tmpl["not_get"] == 0
+
+
+def test_the_mutant_that_counts_a_templated_verb_as_a_plain_non_get_is_caught(monkeypatch):
+    real = answer_kinds._ref
+    monkeypatch.setattr(answer_kinds, "_ref", lambda it: {**real(it), "templated": [t for t in real(it)["templated"] if t != "verb"]})
+    assert answer_kinds.check({"x-page": ref_manifest("v1", "configmaps", "d", verb="'${ .verb }'")})["ok"] is True   # the silent skip
+    monkeypatch.undo()
+    assert answer_kinds.check({"x-page": ref_manifest("v1", "configmaps", "d", verb="'${ .verb }'")})["ok"] is False
 
 
 def tmpl_manifest(api, resource, name="${ .name }", verb="GET"):

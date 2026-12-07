@@ -67,7 +67,7 @@ def refs_of(doc: dict) -> list[dict]:
 
 
 def _ref(it: dict) -> dict:
-    fields = {k: it.get(k) for k in ("apiVersion", "resource", "name", "namespace")}
+    fields = {k: it.get(k) for k in ("apiVersion", "resource", "name", "namespace", "verb")}
     return {**fields, "followed": load606.is_get_ref(it),     # the walk's own verb rule, imported (load606.is_get_ref)
             "templated": [k for k, v in fields.items() if v is not None and _templated(v)]}
 
@@ -95,6 +95,13 @@ def check(manifests: dict[str, str]) -> dict:
         meta = w.get("metadata") or {}
         owner = f"{w.get('kind')}/{meta.get('name')}"
         for r in refs_of(w):
+            if "verb" in r["templated"]:
+                # the walk follows a ref only if its verb is GET: an expression there is unknowable offline, so it is
+                # neither followed nor skipped silently: it refuses, as a ref of no modelled kind does
+                refused.append({"component": comp, "owner": owner,
+                                "ref": {k: r[k] for k in ("apiVersion", "resource", "name")},
+                                "why": "the ref's verb is an expression, so whether the walk follows it is unknown offline"})
+                continue
             if not r["followed"]:
                 not_get += 1        # an action target (DELETE a draft's ConfigMap): the walk follows GET refs only (load606.is_get_ref)
                 continue
