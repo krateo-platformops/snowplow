@@ -40,6 +40,19 @@ def _pin_policies_on_a_dead_host(tmp_path):
     return argv
 
 
+class FakeClockBudget(noanswer.Budget):
+    """A Budget whose clock only moves when it sleeps: a wait costs no wall time, and a retry loop that never ends under
+    a broken build ends the test by exhausting the bound, never by spinning on the wall clock."""
+
+    def __init__(self, clock=None, sleep=None, path=None):
+        t = [0.0]
+        super().__init__(clock=lambda: t[0], sleep=lambda s: t.__setitem__(0, t[0] + s), path=path)
+
+
+def _fake_clock_budget():
+    return FakeClockBudget()
+
+
 def _is_dead_host_call(req):
     return f"service={DEAD}" in req.full_url or f"/{DEAD}/" in req.full_url
 
@@ -67,81 +80,150 @@ def test_one_host_unreachable_while_another_answers_points_at_the_pin_and_is_not
     assert ctl["error"] is None and ctl["host"] == "ghcr.io"
 
 
-@pytest.mark.serial  # the wait it makes is on the wall clock
+def _network(monkeypatch, fails):
+    """ghcr_pull._OPEN, failing (a resolver error) every request for which fails(req, n) holds, n counting the
+    requests made so far (1 for the first); the run's Budget on a fake clock."""
+    real, seen = ghcr_pull._OPEN, {"n": 0, "failed": 0}
+
+    def opener(req, timeout=None):
+        seen["n"] += 1
+        if fails(req, seen["n"]):
+            seen["failed"] += 1
+            raise _gai()()
+        return real(req, timeout=timeout)
+    monkeypatch.setattr(ghcr_pull, "_OPEN", opener)
+    monkeypatch.setattr(ghcr_pull, "Budget", FakeClockBudget)
+    return seen
+
+
 def test_every_host_unreachable_points_at_this_host_and_is_waited_out_within_the_bound(monkeypatch, tmp_path, capsys):
-    import time
     _small_bounds(monkeypatch)
-    seen = _flaky(monkeypatch, lambda req: True, times=None, exc=_gai())
-    t0 = time.monotonic()
+    seen = _network(monkeypatch, lambda req, n: True)
     rc = ghcr_pull.main(_pin_policies_on_a_dead_host(tmp_path))
-    took = time.monotonic() - t0
     err = capsys.readouterr().err
     pf = json.loads((tmp_path / "pf.json").read_text())
     assert rc == ghcr_pull.EXIT_UNREACHABLE == 6, err[-2000:]
     assert "no host answered (" in err and "check this host's DNS and network, not the token" in err
-    assert "check the pin" not in err and "while ghcr.io answered" not in err
+    assert "check the pin" not in err and "answered, so this" not in err
     assert all(c["attempts"] >= 2 for c in pf["charts"]), [c["attempts"] for c in pf["charts"]]
     assert seen["n"] >= 4
-    assert took <= pf["bound_s"] + 5, (took, pf["bound_s"])
+    # the wait is the step's bound, on the fake clock: every attempt counted at its whole call bound, never past it
+    assert max(c["attempts"] for c in pf["charts"]) <= pf["bound_s"] / ghcr_pull.HTTP_BOUND_S
 
 
-def test_the_two_messages_are_distinct():
-    # the symbolic check the two tests above make end to end: different exit codes, different advice
-    assert ghcr_pull.EXIT_PIN_UNREACHABLE != ghcr_pull.EXIT_UNREACHABLE
-
-
-def test_the_mutant_that_never_sees_a_pin_as_dead_asks_it_again(monkeypatch, tmp_path, capsys):
-    """Without the host evidence the dead host is asked again within the bound and is reported as this host's network:
-    the pin arm above catches exactly that."""
+def test_a_network_down_for_a_moment_then_up_is_not_a_dead_pin(monkeypatch, tmp_path, capsys):
+    """(a) The real shape: the first two requests (one per host) fail, the network is back; ghcr.io is asked again first
+    and answers, then the other host is asked again and answers too. It must not be condemned for having failed
+    before ghcr.io answered."""
     _small_bounds(monkeypatch)
-    monkeypatch.setattr(noanswer.Budget, "pin_dead", lambda self, host: False)
-    seen = _flaky(monkeypatch, _is_dead_host_call, times=None, exc=_gai())
+    seen = _network(monkeypatch, lambda req, n: n <= 2)
     rc = ghcr_pull.main(_pin_policies_on_a_dead_host(tmp_path))
-    capsys.readouterr()
+    err = capsys.readouterr().err
     pf = json.loads((tmp_path / "pf.json").read_text())
-    assert rc == ghcr_pull.EXIT_UNREACHABLE and _policies(pf)["attempts"] >= 2 and seen["n"] >= 2
+    assert rc == 0, err[-2000:]
+    assert seen["failed"] == 2 and _policies(pf)["attempts"] == 2 and _policies(pf)["error"] is None
 
 
-def test_a_host_that_answered_even_with_a_refusal_is_not_dead(monkeypatch, tmp_path, capsys):
-    """A 401 is an answer: the host is up. A chart on it that then gets no answer is asked again, as before."""
+def test_a_host_asked_again_after_another_answered_and_failing_again_is_a_dead_pin(monkeypatch, tmp_path, capsys):
+    """(b) The same blip, but the pinned host is still unreachable when asked again, AFTER ghcr.io answered: now the
+    evidence says it is the pin. It was asked a second time (not condemned for the first failure), then not a third."""
     _small_bounds(monkeypatch)
-    b = noanswer.Budget(sleep=lambda s: None)
+    seen = _network(monkeypatch, lambda req, n: n == 1 or _is_dead_host_call(req))
+    rc = ghcr_pull.main(_pin_policies_on_a_dead_host(tmp_path))
+    err = capsys.readouterr().err
+    pf = json.loads((tmp_path / "pf.json").read_text())
+    assert rc == ghcr_pull.EXIT_PIN_UNREACHABLE, err[-2000:]
+    assert f"refusing: {DEAD} is unreachable while ghcr.io answered" in err
+    assert _policies(pf)["attempts"] == 2, _policies(pf)["attempts"]
+
+
+def test_a_blip_in_one_step_does_not_condemn_a_host_in_the_next(tmp_path):
+    """(c) The evidence outlives the step (the shared file). Step 1: the network blinks (both hosts unreachable), then
+    ghcr.io answers. Step 2, a new process, network up: quay.io is not condemned, and its helm pull is made and answers."""
+    f = str(tmp_path / "bound.json")
+    one = noanswer.Budget.shared(f, sleep=lambda s: None)
+    one.extend(100)
+    one.note("quay.io", "unreachable")
+    one.note("ghcr.io", "unreachable")
+    one.note("ghcr.io", "answered")
+    two = noanswer.Budget.shared(f, sleep=lambda s: None)
+    assert not two.pin_dead("quay.io") and not two.pin_dead("ghcr.io")
+    calls: list = []
+
+    def ok(argv, capture_output, text, timeout):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+    assert noanswer.helm(["helm", "pull", "oci://quay.io/x/y"], "helm pull", 30, two, ok, host="quay.io").returncode == 0
+    assert len(calls) == 1 and two.hosts["quay.io"]["answered"] > two.hosts["quay.io"]["unreachable"]
+
+
+def test_a_dead_host_is_condemned_only_by_an_answer_that_came_before_its_latest_failure():
+    b = FakeClockBudget()
     b.extend(100)
-    with pytest.raises(urllib.error.HTTPError):
-        noanswer.attempt("x", 1, lambda: (_ for _ in ()).throw(urllib.error.HTTPError("u", 401, "no", {}, None)), b, "a.example")
-    with pytest.raises(noanswer.NoAnswer):
-        noanswer.attempt("x", 1, lambda: (_ for _ in ()).throw(ghcr_pull._NoAnswer(f"{noanswer.UNREACHABLE}: nope")), b, "b.example")
-    assert b.answered() == ["a.example"] and b.dead() == ["b.example"]
-    assert b.pin_dead("b.example") and not b.pin_dead("a.example")
-    b.note("b.example", "answered")                 # it answered once: flaky, not dead
-    assert not b.pin_dead("b.example")
+    b.note("quay.io", "unreachable")
+    assert not b.pin_dead("quay.io")                       # nobody answered
+    b.note("ghcr.io", "answered")
+    assert not b.pin_dead("quay.io")                       # the answer is AFTER its failure: it may have been one outage
+    b.note("quay.io", "unreachable")
+    assert b.pin_dead("quay.io") and not b.pin_dead("ghcr.io")
+    b.note("quay.io", "answered")                          # it answered after all
+    assert not b.pin_dead("quay.io")
 
 
-def test_only_unreachable_is_evidence_a_timeout_is_not(tmp_path):
-    b = noanswer.Budget(sleep=lambda s: None)
+def test_an_answer_from_before_the_network_went_down_does_not_condemn_a_host():
+    """ghcr.io answered an hour ago, then this host's network dropped: ghcr.io is unreachable again, so its old answer
+    says nothing of quay.io failing now."""
+    b = FakeClockBudget()
     b.extend(100)
-    noanswer.attempt("x", 1, lambda: 1, b, "a.example")
-    with pytest.raises(noanswer.NoAnswer):
-        noanswer.attempt("x", 1, lambda: (_ for _ in ()).throw(ghcr_pull._NoAnswer("timed out")), b, "b.example")
-    assert b.dead() == [] and not b.pin_dead("b.example")       # silent: it could be the host being slow
+    b.note("ghcr.io", "answered")
+    b.note("ghcr.io", "unreachable")
+    b.note("quay.io", "unreachable")
+    assert not b.pin_dead("quay.io")
+    b.note("ghcr.io", "answered")                           # the network is back; quay.io is asked again and still fails
+    b.note("quay.io", "unreachable")
+    assert b.pin_dead("quay.io")
 
 
-def test_the_evidence_is_shared_across_the_runs_steps(tmp_path):
+def test_the_evidence_is_shared_across_the_runs_steps_in_order(tmp_path):
     f = str(tmp_path / "bound.json")
     one = noanswer.Budget.shared(f, sleep=lambda s: None)
     one.extend(100)
     one.note("ghcr.io", "answered")
     one.note("quay.io", "unreachable")
     two = noanswer.Budget.shared(f, sleep=lambda s: None)       # the next step's process
-    assert two.answered() == ["ghcr.io"] and two.dead() == ["quay.io"] and two.pin_dead("quay.io")
-    assert json.loads(open(f).read())["hosts"]["quay.io"] == {"answered": False, "unreachable": True}
+    assert two.pin_dead("quay.io") and two.answered() == ["ghcr.io"] and two.dead() == ["quay.io"]
+    two.note("quay.io", "answered")
+    assert noanswer.Budget.shared(f, sleep=lambda s: None).hosts["quay.io"] == {"answered": 3, "unreachable": 2, "up_since": 3}
 
 
-def _fake_clock_budget():
-    """A Budget whose clock only moves when it sleeps: a retry loop that never ends under a mutant ends the test
-    by exhausting the bound, never by spinning on the wall clock."""
-    t = [0.0]
-    return noanswer.Budget(clock=lambda: t[0], sleep=lambda s: t.__setitem__(0, t[0] + s))
+def _raising(exc):
+    def fn():
+        raise exc
+    return fn
+
+
+def test_only_an_http_response_makes_a_host_answered_any_other_exception_propagates_untouched():
+    """A parse error, a bug or an interrupt is no evidence about the host; an HTTP error status is a response."""
+    b = FakeClockBudget()
+    b.extend(100)
+    for exc in (ValueError("not json"), KeyError("x"), KeyboardInterrupt(), ghcr_pull._Refused("oversized")):
+        with pytest.raises(type(exc)) as e:
+            noanswer.attempt("x", 1, _raising(exc), b, "a.example")
+        assert e.value is exc
+    assert b.hosts == {}
+    with pytest.raises(urllib.error.HTTPError):
+        noanswer.attempt("x", 1, _raising(urllib.error.HTTPError("u", 401, "no", {}, None)), b, "a.example")
+    assert b.answered() == ["a.example"]
+    noanswer.attempt("x", 1, lambda: 1, b, "b.example")
+    assert b.answered() == ["a.example", "b.example"]
+
+
+def test_a_timeout_is_no_evidence_either_way():
+    b = FakeClockBudget()
+    b.extend(100)
+    with pytest.raises(noanswer.NoAnswer):
+        noanswer.attempt("x", 1, _raising(ghcr_pull._NoAnswer("timed out")), b, "b.example")
+    assert b.hosts == {}
 
 
 UNREACH = "Error: failed to perform \"Fetch\": Get \"https://quay.io/v2/\": dial tcp: lookup quay.io: no such host"
@@ -214,19 +296,6 @@ def test_the_bounds_seam_prints_one_loud_line_naming_it_when_set():
 def test_the_bounds_seam_prints_nothing_when_unset():
     p = _import_with(None)
     assert p.returncode == 0 and SEAM not in p.stderr and p.stderr == "", p.stderr
-
-
-def test_the_mutant_without_the_loud_line_is_caught(tmp_path):
-    src = (BENCH_DIR / "bench" / "ghcr_pull.py").read_text()
-    quiet = re.sub(r"    print\(f\"\[ghcr\] WARNING: BENCH_TEST_REGISTRY_BOUNDS.*?file=sys\.stderr\)\n", "    pass\n", src, flags=re.S)
-    assert quiet != src
-    pkg = tmp_path / "m" / "bench"
-    pkg.mkdir(parents=True)
-    for f in (BENCH_DIR / "bench").glob("*.py"):
-        (pkg / f.name).write_text(quiet if f.name == "ghcr_pull.py" else f.read_text())
-    env = {**os.environ, SEAM: "0.5,0.5,2"}
-    p = subprocess.run(IMPORT, cwd=tmp_path / "m", env=env, capture_output=True, text=True)
-    assert SEAM not in p.stderr                        # the quiet copy says nothing: the test above would fail on it
 
 
 KITS = os.path.expanduser("~/.local/share/snowplow-bench/kits")

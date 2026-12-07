@@ -27,10 +27,11 @@ resolve". Run 26's N1B refused it on one `helm pull` of cert-manager from quay (
     step adding its own calls' share): what one step's answered calls did not use pays for another's
     retry.
   - TELL A DEAD PIN FROM A DOWN NETWORK (#1773). Every call names its host; the Budget (shared across the run's
-    steps) remembers which hosts ANSWERED (any HTTP answer, a refusal too) and which gave only UNREACHABLE. One host
-    unreachable while another answered is a pin (or a name) that points at a host nobody can reach: it is not asked
-    again (the evidence already says waiting cannot help: this host's network is up), and the report says so, naming
-    the host. Every host unreachable (none answered) is this host's DNS or network: asked again within the bound, as
+    steps) remembers, per host, the ORDER of its last UNREACHABLE and its last ANSWER (a counter shared by all
+    hosts, never wall time). A host is condemned only when it was asked AFTER another host had answered and still
+    gave no way in: a network that was down for a moment fails every host once, and the host that fails first
+    and is asked again later, with the network up, answers. A condemned host (a pin or a name that points at a host
+    nobody can reach: this host's network is up) is not asked again, and the report says so, naming the host. Every host unreachable (none answered) is this host's DNS or network: asked again within the bound, as
     a transient outage deserves, and reported as such. No new knob: the bound is the one the reads derive.
   - SAY THE CAUSE. `cause` keeps a failure's whole text, its signed query strings and credentials
     redacted (`redact`); when it must be shortened, the END is kept: a helm / Go error ends with its
@@ -48,6 +49,7 @@ import socket
 import ssl
 import subprocess
 import time
+import urllib.error
 
 __all__ = ["NoAnswer", "Refused", "Budget", "UNREACHABLE", "unanswered", "unanswered_text", "redact", "cause", "attempt",
            "phase", "helm", "host_of"]
@@ -116,6 +118,10 @@ _UNREACHABLE_TEXT = [
         r"name or service not known", r"connection refused", r"network is unreachable", r"no route to host")]
 
 
+#: what helm / Go say of a registry's own HTTP answer (as opposed to any other local failure)
+_ANSWER_TEXT = re.compile(r"\b(?:401|403|404|unauthorized|forbidden|not found|denied)\b", re.I)
+
+
 def unanswered_text(text: str) -> str | None:
     """The no-answer phrase in a helm / Go error's text, or None when the text is an answer. A host that
     never reached the registry says UNREACHABLE first."""
@@ -170,8 +176,11 @@ class Budget:
         self.clock, self.sleep, self.path = clock, sleep, path
         self.deadline: float | None = None
         self.total = 0.0
-        #: host -> {"answered": bool, "unreachable": bool}: what each host has done in this run (#1773)
-        self.hosts: dict[str, dict[str, bool]] = {}
+        #: host -> {"answered": n, "unreachable": n, "up_since": n}: the sequence number (`seq`, one counter for every
+        #: host) of its latest answer, of its latest unreachable, and of its first answer after that unreachable (0:
+        #: never answered, or unreachable again since) (#1773)
+        self.hosts: dict[str, dict[str, int]] = {}
+        self.seq = 0
 
     @classmethod
     def shared(cls, path: str, sleep=time.sleep) -> "Budget":
@@ -180,8 +189,9 @@ class Budget:
             with open(path) as fh:
                 d = json.load(fh)
             b.deadline, b.total = float(d["deadline"]), float(d["total"])
-            b.hosts = {str(h): {"answered": bool(v.get("answered")), "unreachable": bool(v.get("unreachable"))}
+            b.hosts = {str(h): {k: int(v.get(k) or 0) for k in ("answered", "unreachable", "up_since")}
                        for h, v in (d.get("hosts") or {}).items()}
+            b.seq = int(d.get("seq") or 0)
         except (OSError, ValueError, KeyError, TypeError):
             pass                                   # the first step of the run: a new bound
         return b
@@ -197,30 +207,41 @@ class Budget:
             tmp = f"{self.path}.part"
             with open(tmp, "w") as fh:
                 json.dump({"kind": "registry_read_bound", "deadline": self.deadline, "total": self.total,
-                           "hosts": self.hosts}, fh)
+                           "hosts": self.hosts, "seq": self.seq}, fh)
             os.replace(tmp, self.path)
 
     def note(self, host: str | None, outcome: str) -> None:
-        """`host` ANSWERED ("answered": any HTTP answer, a refusal too) or gave only "unreachable" (a call that never
-        reached it). Any other no answer (a timeout) says nothing about reachability and is not noted."""
+        """`host` ANSWERED ("answered": an HTTP response arrived, a refusal too) or was "unreachable" (a call that never
+        reached it), at the next sequence number. Any other no answer (a timeout) says nothing about reachability and
+        is not noted."""
         if not host:
             return
-        h = self.hosts.setdefault(host, {"answered": False, "unreachable": False})
-        if not h[outcome]:
-            h[outcome] = True
-            self._save()
+        self.seq += 1
+        h = self.hosts.setdefault(host, {"answered": 0, "unreachable": 0, "up_since": 0})
+        h[outcome] = self.seq
+        if outcome == "unreachable":
+            h["up_since"] = 0
+        elif not h["up_since"]:
+            h["up_since"] = self.seq
+        self._save()
 
     def answered(self) -> list[str]:
         return sorted(h for h, v in self.hosts.items() if v["answered"])
 
     def dead(self) -> list[str]:
-        """Hosts that gave only unreachable so far: never an answer."""
+        """Hosts whose every try so far gave unreachable: never an answer."""
         return sorted(h for h, v in self.hosts.items() if v["unreachable"] and not v["answered"])
 
     def pin_dead(self, host: str | None) -> bool:
-        """`host` is unreachable while another host answered: this host's network is not the problem, asking
-        again cannot help (the pin or the name is)."""
-        return bool(host) and host in self.dead() and any(h != host for h in self.answered())
+        """`host` never answered, and its latest unreachable came AFTER another host was known up (that host answered
+        and has not been unreachable since): it was asked again once this host's network was known to be up, and
+        still gave no way in. Asking again cannot help (the pin or
+        the name is at fault). Not so while no other host has answered since its latest unreachable: that may be
+        one outage of this host's network, which it waits out within the bound."""
+        h = self.hosts.get(host or "")
+        if not h or not h["unreachable"] or h["answered"]:
+            return False
+        return any(v["up_since"] and v["up_since"] < h["unreachable"] for g, v in self.hosts.items() if g != host)
 
     def holds(self, s: float) -> bool:
         return self.deadline is not None and self.deadline - self.clock() >= s
@@ -247,10 +268,10 @@ def attempt(what: str, bound_s: float, fn, budget: Budget | None, host: str | No
             budget.note(host, "unreachable")
         budget.sleep(max(0.0, t0 + bound_s - budget.clock()))
         raise type(e)(f"no answer from the {what} ({e})") from None
-    except BaseException:
-        budget.note(host, "answered")               # a refusal (401, 404...) is an answer: the host is up
+    except urllib.error.HTTPError:
+        budget.note(host, "answered")               # a refusal (401, 404...) is a response: the host is up
         raise
-    budget.note(host, "answered")
+    budget.note(host, "answered")                   # fn returned: the response was read
     return out
 
 
@@ -306,7 +327,7 @@ def helm(argv: list[str], what: str, bound_s: float, budget: Budget | None = Non
             why = cause(p.stderr or f"exit {p.returncode}")
             no = unanswered_text(why)
             if no is None:
-                if budget:
+                if budget and _ANSWER_TEXT.search(why):
                     budget.note(host, "answered")
                 raise Refused(why)
             if budget and no.startswith(UNREACHABLE):
