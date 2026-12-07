@@ -44,9 +44,19 @@ class FakeClockBudget(noanswer.Budget):
     """A Budget whose clock only moves when it sleeps: a wait costs no wall time, and a retry loop that never ends under
     a broken build ends the test by exhausting the bound, never by spinning on the wall clock."""
 
+    instances: list = []
+
     def __init__(self, clock=None, sleep=None, path=None):
         t = [0.0]
         super().__init__(clock=lambda: t[0], sleep=lambda s: t.__setitem__(0, t[0] + s), path=path)
+        self.t = t
+        FakeClockBudget.instances.append(self)
+        self.probe_result, self.probed = "answered", []
+        self.prober = self._probe
+
+    def _probe(self, host):
+        self.probed.append(host)
+        return self.probe_result
 
 
 def _fake_clock_budget():
@@ -80,13 +90,89 @@ def test_one_host_unreachable_while_another_answers_points_at_the_pin_and_is_not
     assert ctl["error"] is None and ctl["host"] == "ghcr.io"
 
 
+def _probes(seen):
+    return [r for r in seen["requests"] if r.full_url.endswith("/v2/")]
+
+
+def test_a_dead_pin_with_the_network_up_is_condemned_promptly_by_a_probe_with_no_credentials(monkeypatch, tmp_path, capsys):
+    """(b) and (c): ghcr.io answered before, the pinned host fails twice, no answer between: one known-up host is asked,
+    answers, and the pin is condemned at once, on the fake clock far inside the step's bound, by a request that carries
+    no Authorization header (and no body: an unauthenticated GET of the registry API base)."""
+    _small_bounds(monkeypatch)
+    seen = _network(monkeypatch, lambda req, n: _is_dead_host_call(req))
+    rc = ghcr_pull.main(_pin_policies_on_a_dead_host(tmp_path))
+    err = capsys.readouterr().err
+    pf = json.loads((tmp_path / "pf.json").read_text())
+    assert rc == ghcr_pull.EXIT_PIN_UNREACHABLE, err[-2000:]
+    probes = _probes(seen)
+    assert len(probes) == 1, [r.full_url for r in probes]                          # one probe, for the one decision
+    assert probes[0].get_method() == "GET" and probes[0].data is None
+    assert {k.lower() for k, _ in probes[0].header_items()} <= {"host", "user-agent"}, probes[0].header_items()   # no credentials
+    assert FakeClockBudget.instances[0].t[0] < pf["bound_s"] / 4, (FakeClockBudget.instances[0].t[0], pf["bound_s"])
+
+
+def test_an_outage_that_began_after_the_last_answer_never_condemns_the_pinned_host(monkeypatch, tmp_path, capsys):
+    """(a) The #1771 shape: ghcr.io answered, THEN the local network went down (every request fails, the probe too),
+    the pinned host fails again and again: nobody answered between, the probe is unreachable, so the network is down:
+    not condemned. After the recovery the pinned host answers and the run passes."""
+    _small_bounds(monkeypatch)
+    start = {"n": None}
+
+    def fails(req, n):
+        if start["n"] is None and _is_dead_host_call(req):
+            start["n"] = n                                   # the outage begins at the pinned host's first request
+        return start["n"] is not None and n - start["n"] < 5
+    seen = _network(monkeypatch, fails)
+    rc = ghcr_pull.main(_pin_policies_on_a_dead_host(tmp_path))
+    err = capsys.readouterr().err
+    pf = json.loads((tmp_path / "pf.json").read_text())
+    assert rc == 0, err[-2000:]
+    assert seen["failed"] == 5 and len(_probes(seen)) >= 1 and _policies(pf)["error"] is None
+    assert "check the pin" not in err and _policies(pf)["attempts"] >= 3
+
+
+def test_an_outage_that_never_ends_is_this_hosts_network_exit_6(monkeypatch, tmp_path, capsys):
+    """The same outage with no recovery: every probe fails, the host is never condemned, the bound is waited out on the
+    fake clock and the step says no host answered, exit 6."""
+    _small_bounds(monkeypatch)
+    start = {"n": None}
+
+    def fails(req, n):
+        if start["n"] is None and _is_dead_host_call(req):
+            start["n"] = n
+        return start["n"] is not None
+    seen = _network(monkeypatch, fails)
+    rc = ghcr_pull.main(_pin_policies_on_a_dead_host(tmp_path))
+    err = capsys.readouterr().err
+    assert rc == ghcr_pull.EXIT_UNREACHABLE, err[-2000:]
+    assert len(_probes(seen)) == 1 and "check the pin" not in err          # the probe failed: no host is known up any more
+    assert "no host answered (" in err or "check this host's DNS and network" in err
+
+
+def test_probe_url_reads_any_http_status_as_an_answer_and_classifies_the_rest():
+    import socket
+
+    def opener(exc):
+        def open_(req, timeout=None):
+            raise exc
+        return open_
+    assert noanswer.probe_url("https://h/v2/", 1, opener(urllib.error.HTTPError("u", 401, "Unauthorized", {}, None))) == "answered"
+    assert noanswer.probe_url("https://h/v2/", 1, opener(urllib.error.HTTPError("u", 503, "x", {}, None))) == "answered"
+    assert noanswer.probe_url("https://h/v2/", 1, opener(urllib.error.URLError(socket.gaierror(socket.EAI_NONAME, "x")))) == "unreachable"
+    assert noanswer.probe_url("https://h/v2/", 1, opener(urllib.error.URLError(ConnectionRefusedError(0, "refused")))) == "unreachable"
+    assert noanswer.probe_url("https://h/v2/", 1, opener(urllib.error.URLError(TimeoutError("timed out")))) is None
+    assert noanswer.probe_url("https://h/v2/", 1, opener(ValueError("bug"))) is None           # no evidence either way
+
+
 def _network(monkeypatch, fails):
     """ghcr_pull._OPEN, failing (a resolver error) every request for which fails(req, n) holds, n counting the
     requests made so far (1 for the first); the run's Budget on a fake clock."""
-    real, seen = ghcr_pull._OPEN, {"n": 0, "failed": 0}
+    real, seen = ghcr_pull._OPEN, {"n": 0, "failed": 0, "requests": []}
+    FakeClockBudget.instances.clear()
 
     def opener(req, timeout=None):
         seen["n"] += 1
+        seen["requests"].append(req)
         if fails(req, seen["n"]):
             seen["failed"] += 1
             raise _gai()()
@@ -224,10 +310,12 @@ def test_the_evidence_is_shared_across_the_runs_steps_in_order(tmp_path):
     assert not two.pin_dead("quay.io")                         # one failure after an answer: asked again
     two.note("quay.io", "unreachable")
     three = noanswer.Budget.shared(f, sleep=lambda s: None)
+    three.prober = lambda host: "answered"                      # the probe: ghcr.io answers now
     assert three.pin_dead("quay.io") and three.answered() == ["ghcr.io"] and three.dead() == ["quay.io"]
     three.note("quay.io", "answered")
-    assert noanswer.Budget.shared(f, sleep=lambda s: None).hosts["quay.io"] == {
-        "answered": 4, "unreachable": 3, "prev_unreachable": 2, "up_since": 4}
+    last = noanswer.Budget.shared(f, sleep=lambda s: None).hosts
+    assert last["quay.io"]["answered"] == 5 and last["quay.io"]["prev_unreachable"] == 2 and last["quay.io"]["judged"] == 3
+    assert last["ghcr.io"]["answered"] == 4                    # the probe's answer, at its own sequence number
 
 
 def _raising(exc):

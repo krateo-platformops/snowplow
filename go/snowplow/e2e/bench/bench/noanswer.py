@@ -26,13 +26,16 @@ resolve". Run 26's N1B refused it on one `helm pull` of cert-manager from quay (
     token's charts and images) spend ONE bound together (`Budget.shared`, a file in the run's OUT, each
     step adding its own calls' share): what one step's answered calls did not use pays for another's
     retry.
-  - TELL A DEAD PIN FROM A DOWN NETWORK (#1773). Every call names its host; the Budget (shared across the run's
-    steps) remembers, per host, the ORDER of its last UNREACHABLE and its last ANSWER (a counter shared by all
-    hosts, never wall time). A host is condemned only when it was asked AFTER another host had answered and still
-    gave no way in: a network that was down for a moment fails every host once, and the host that fails first
-    and is asked again later, with the network up, answers. A condemned host (a pin or a name that points at a host
-    nobody can reach: this host's network is up) is not asked again, and the report says so, naming the host. Every host unreachable (none answered) is this host's DNS or network: asked again within the bound, as
-    a transient outage deserves, and reported as such. No new knob: the bound is the one the reads derive.
+  - TELL A DEAD PIN FROM A DOWN NETWORK (#1773). Every call names its host; the Budget (shared across the run's steps)
+    remembers each host's answers and unreachables in order (one counter for all hosts, never wall time). A host is
+    condemned (a pin or a name that points at a host nobody can reach: not asked again, reported as the pin) only with
+    FRESH evidence that the network is up when it fails: it has failed twice, and either another host answered between
+    the two failures, or, when none did, a host known up answers a probe right then (`probe_url`: an unauthenticated
+    GET of its registry API base, /v2/; any HTTP status, a 401 too, is an answer). A probe that is itself unreachable
+    says the network is down: no condemnation, the host is waited out within the bound, and every host unreachable
+    is reported as this host's DNS or network (a ten-minute DNS outage that began after ghcr.io last answered never
+    condemns quay.io, #1771). One failure is a hiccup and is asked again. No new knob: the bound is the one the reads
+    derive, the probe's host list is the Budget's own evidence, its timeout a registry call's.
   - SAY THE CAUSE. `cause` keeps a failure's whole text, its signed query strings and credentials
     redacted (`redact`); when it must be shortened, the END is kept: a helm / Go error ends with its
     cause ("...: context deadline exceeded", "...: 503 Service Unavailable").
@@ -50,6 +53,7 @@ import ssl
 import subprocess
 import time
 import urllib.error
+import urllib.request
 
 __all__ = ["NoAnswer", "Refused", "Budget", "UNREACHABLE", "unanswered", "unanswered_text", "redact", "cause", "attempt",
            "phase", "helm", "host_of"]
@@ -186,6 +190,10 @@ class Budget:
         #: its latest unreachable (0: never, or unreachable again since) (#1773)
         self.hosts: dict[str, dict[str, int]] = {}
         self.seq = 0
+        #: prober(host) -> "answered" | "unreachable" | None: one unauthenticated read of `host`'s registry API base,
+        #: asked when a host fails again with no other host's answer since its previous failure (pin_dead). The
+        #: default reads https://<host>/v2/; a caller whose calls go elsewhere sets its own.
+        self.prober = probe_registry
 
     @classmethod
     def shared(cls, path: str, sleep=time.sleep) -> "Budget":
@@ -194,7 +202,7 @@ class Budget:
             with open(path) as fh:
                 d = json.load(fh)
             b.deadline, b.total = float(d["deadline"]), float(d["total"])
-            b.hosts = {str(h): {k: int(v.get(k) or 0) for k in ("answered", "unreachable", "prev_unreachable", "up_since")}
+            b.hosts = {str(h): {k: int(v.get(k) or 0) for k in ("answered", "unreachable", "prev_unreachable", "up_since", "judged", "condemned")}
                        for h, v in (d.get("hosts") or {}).items()}
             b.seq = int(d.get("seq") or 0)
         except (OSError, ValueError, KeyError, TypeError):
@@ -222,7 +230,8 @@ class Budget:
         if not host:
             return
         self.seq += 1
-        h = self.hosts.setdefault(host, {"answered": 0, "unreachable": 0, "prev_unreachable": 0, "up_since": 0})
+        h = self.hosts.setdefault(host, {"answered": 0, "unreachable": 0, "prev_unreachable": 0, "up_since": 0,
+                                                       "judged": 0, "condemned": 0})
         if outcome == "unreachable":
             h["prev_unreachable"] = h["unreachable"]
             h["up_since"] = 0
@@ -239,18 +248,61 @@ class Budget:
         return sorted(h for h, v in self.hosts.items() if v["unreachable"] and not v["answered"])
 
     def pin_dead(self, host: str | None) -> bool:
-        """`host` never answered, and it was ASKED AGAIN after another host was known up (that host answered and has
-        not been unreachable since) and still gave no way in: its latest unreachable came after that host's answer,
-        and it had failed before. Asking again cannot help (the pin or the name is at fault). Not so after a single
-        failure however many hosts answered before it (a hiccup: it is asked again), and not so while no other host is
-        known up (one outage of this host's network: waited out within the bound)."""
+        """`host` never answered, failed twice, and the network was up when it failed again: some other host answered
+        between its two failures, or, if none did, a host known up answers a probe now (`prober`). Decided once per
+        failure (the first ask after it is the decision): a probe that is unreachable too means the network is down,
+        which is waited out within the bound, never a condemnation. Not so after a single failure however many hosts
+        answered before it (a hiccup: it is asked again)."""
         h = self.hosts.get(host or "")
         if not h or not h["unreachable"] or h["answered"] or not h["prev_unreachable"]:
             return False
-        return any(v["up_since"] and v["up_since"] < h["unreachable"] for g, v in self.hosts.items() if g != host)
+        if h["judged"] == h["unreachable"]:
+            return h["condemned"] == h["unreachable"]
+        latest, prev = h["unreachable"], h["prev_unreachable"]
+        between = any(prev < v["answered"] < latest for g, v in self.hosts.items() if g != host)
+        if not between:
+            for g in sorted(g for g, v in self.hosts.items() if g != host and v["up_since"]):
+                got = self.prober(g) if self.prober else None
+                if got:
+                    self.note(g, got)                  # the probe is evidence: noted at its own sequence number
+                if got == "answered":
+                    between = True
+                if got:
+                    break
+        h["judged"] = latest
+        h["condemned"] = latest if between else 0
+        self._save()
+        return between
 
     def holds(self, s: float) -> bool:
         return self.deadline is not None and self.deadline - self.clock() >= s
+
+
+def probe_registry(host: str, timeout: float | None = None, open_=None) -> str | None:
+    """One unauthenticated GET of https://<host>/v2/ (the registry API base): "answered" for ANY HTTP status (a 401 is
+    the registry answering), "unreachable" when it never got there (a name that does not resolve, a refused
+    connection, no route), None for any other no answer (a timeout says nothing). No token, no pull: the request
+    carries no credentials at all."""
+    return probe_url(f"https://{host}/v2/", timeout, open_)
+
+
+def probe_url(url: str, timeout: float | None = None, open_=None) -> str | None:
+    from bench import ghcr_pull
+    open_ = open_ or urllib.request.build_opener(_NoRedirect).open
+    timeout = ghcr_pull.HTTP_BOUND_S if timeout is None else timeout
+    try:
+        with open_(urllib.request.Request(url, method="GET"), timeout=timeout):
+            return "answered"
+    except urllib.error.HTTPError:
+        return "answered"
+    except Exception as e:                      # noqa: BLE001 - classified, never raised
+        why = unanswered(e.reason if isinstance(e, urllib.error.URLError) and isinstance(e.reason, BaseException) else e)
+        return "unreachable" if why and UNREACHABLE in why else None
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None                             # a redirect is an answer too: HTTPError, never followed
 
 
 def host_of(ref: str) -> str | None:

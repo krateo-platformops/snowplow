@@ -137,7 +137,7 @@ import urllib.request
 
 from bench.gke import DEFAULT_CLUSTER_VERSION
 from bench.noanswer import (NO_ANSWER_ERRORS, NO_ANSWER_STATUS, SSL_DROP_REASONS,  # noqa: F401
-                            SSL_DROPS, UNREACHABLE, Budget, NoAnswer, attempt, host_of, phase, unanswered)
+                            SSL_DROPS, UNREACHABLE, Budget, NoAnswer, attempt, host_of, phase, probe_url, unanswered)
 
 KEYS = ("GHCR_PULL_USERNAME", "GHCR_PULL_TOKEN")
 DEFAULT_ENV_FILE = os.path.expanduser("~/.config/snowplow-bench/ghcr-pull.env")
@@ -615,6 +615,13 @@ def _head_manifest(host: str, name: str, tag: str, user: str, token: str, budget
                                  headers={"Authorization": f"Bearer {bearer}", "Accept": MANIFEST_TYPES})
     _attempt("manifest read", HTTP_BOUND_S, lambda: _read(req, 0, HTTP_BOUND_S), budget, host)
     return None
+
+
+def _probe(host: str) -> str | None:
+    """noanswer.probe_url of `host`'s registry API base, where this module's own calls go: API for REGISTRY_HOST (the
+    suite points it at its fake registry), https://<host>/v2/ otherwise. Through _OPEN: no redirect, no credentials."""
+    base = API if host == REGISTRY_HOST else f"https://{host}"
+    return probe_url(f"{base}/v2/", HTTP_BOUND_S, _OPEN)
 
 
 def _split_repo(repo: str, chart: str) -> tuple[str, str]:
@@ -1604,6 +1611,7 @@ def main(argv: list[str] | None = None) -> int:
     # tried once, then one with NO ANSWER again while what is left holds its whole share (_phase).
     chart_s, image_s = 4 * HTTP_BOUND_S + BLOB_BOUND_S + PARSE_BOUND_S + RENDER_BOUND_S, 2 * HTTP_BOUND_S
     budget = Budget.shared(a.budget_file) if a.budget_file else Budget()
+    budget.prober = _probe        # #1773: fresh evidence that the network is up, asked when a host fails again
     before = budget.total                      # the run's earlier registry reads' share, if shared
 
     def one_chart(p):
