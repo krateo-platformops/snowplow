@@ -77,6 +77,9 @@ def invalid_phases(p):
 
 BASE = custlat.pair(copy.deepcopy(R20["a"]), copy.deepcopy(R20["b"]), replica=REPLICA)
 STEADY_MID = lambda x: (CHURN_END[x] + K1[x]) / 2          # noqa: E731
+# a short resize inside run 20's storm (0 .. 521 s after k6 starts): its settle tail (600.7 s) outlasts the storm, so
+# churn is INVALID too; steady (a sliver at 737 s, then from 2227 s) is untouched, so no k6 call is needed to judge it
+STORM_OP = lambda x: K0[x] + 20.0                          # noqa: E731
 
 
 def test_the_margin_is_the_settle_window_not_a_constant():
@@ -98,52 +101,43 @@ def test_the_unmodified_pair_has_no_invalid_cell_and_the_recorded_fail():
 
 @pytest.mark.parametrize("which", ["a", "b"])
 def test_a_resize_in_one_arms_one_phase_invalidates_exactly_that_cell(which):
-    """A resize inside STEADY, far from the others: steady's three cells are INVALID, storm and churn are judged
-    as ever (same results as the pair with no operation), and the pair's verdict is the judged cells': run 20's
-    steady p99 INCONCLUSIVE is out, so the pair is PARTIAL (not PASS: a gate phase is INVALID)."""
-    mid = STEADY_MID(which)
-    o = op(1, mid, mid + 300)
+    """A resize inside STORM: storm's three cells are INVALID, and churn's too by the settle tail; steady is judged
+    as ever (same results as the pair with no operation: run 20's steady p99 INCONCLUSIVE stays, so the verdict is
+    INCONCLUSIVE, which outranks PARTIAL). (Steady is not an INVALID cell by overlap since #1774: see
+    tests/test_1774_steady_clean_blocks.py.)"""
+    mid = STORM_OP(which)
+    o = op(1, mid, mid + 20)
     p = pair(**{f"{which}_ops": [o]})
-    assert invalid_phases(p) == ["steady"] and sum(c["result"] == "INVALID" for c in p["cells"]) == 3
-    assert not any(c["check"].startswith("customer_latency.pair[steady]") for c in p["checks"])
+    assert invalid_phases(p) == ["churn", "storm"] and sum(c["result"] == "INVALID" for c in p["cells"]) == 6
+    assert not any(c["check"].startswith(("customer_latency.pair[churn]", "customer_latency.pair[storm]"))
+                   for c in p["checks"])
     for key, c in cells(p).items():
-        if key[0] != "steady":
+        if key[0] == "steady":
             assert c["result"] == cells(BASE)[key]["result"] and c["ratio"] == cells(BASE)[key]["ratio"]
-    assert p["verdict"] == "PARTIAL" and p["invalid_reasons"] == []
+    assert p["verdict"] == "INCONCLUSIVE" and p["invalid_reasons"] == []
     g = p["cluster_operations_gate"]
-    assert sorted(g["invalid_cells"]) == ["steady"] and g["judged_cells"] == ["storm", "churn"]
-    assert o["id"] in g["invalid_cells"]["steady"][0] or "RESIZE_CLUSTER" in g["invalid_cells"]["steady"][0]
-    assert any(n.startswith("INVALID cells") and "steady" in n for n in p["notes"])
+    assert sorted(g["invalid_cells"]) == ["churn", "storm"] and g["judged_cells"] == ["steady"]
+    assert "RESIZE_CLUSTER" in g["invalid_cells"]["storm"][0]
+    assert any(n.startswith("INVALID cells") and "storm" in n for n in p["notes"])
 
 
 def test_the_other_arms_resize_invalidates_the_same_cell():
     """Either arm: A's resize and B's, in the same phase, name the one INVALID cell with both reasons."""
-    m = STEADY_MID("a")
-    p = pair([op(1, m, m + 60)], [op(2, STEADY_MID("b"), STEADY_MID("b") + 60)])
-    assert invalid_phases(p) == ["steady"]
-    assert [w.split(":")[0] for w in p["cluster_operations_gate"]["invalid_cells"]["steady"]] == ["A", "B"]
+    m = STORM_OP("a")
+    p = pair([op(1, m, m + 20)], [op(2, STORM_OP("b"), STORM_OP("b") + 20)])
+    assert invalid_phases(p) == ["churn", "storm"]
+    assert [w.split(":")[0] for w in p["cluster_operations_gate"]["invalid_cells"]["storm"]] == ["A", "B"]
 
 
 def test_an_arm_with_a_resize_over_the_whole_measure_is_invalid_and_voids_the_pair():
-    """(d) every one of the arm's gate phases overlapped: the arm is INVALID by environment, the pair INVALID."""
-    p = pair([op(1, K0["a"] - 10, K1["a"] + 10)])
-    assert p["verdict"] == "INVALID"
-    assert any(r.startswith(f"customer_latency.pair.runs_valid:") and "overlapped every gate phase" in r
-               for r in p["invalid_reasons"]), p["invalid_reasons"]
-
-
-def test_resizes_that_together_overlap_all_gate_phases_make_the_pair_invalid():
-    """Neither arm is overlapped everywhere (A: storm; B: churn and steady), but no cell is left to judge:
-    the pair is INVALID, saying so (judged_cells), whatever the other checks."""
-    a = [op(1, K0["a"] + 30, K0["a"] + 90)]                                # inside storm
-    b = [op(2, STORM_END["b"] + 60, STORM_END["b"] + 120),                # inside churn
-         op(3, STEADY_MID("b"), STEADY_MID("b") + 60)]                     # inside steady
-    p = pair(a, b)
-    assert invalid_phases(p) == ["churn", "steady", "storm"]
-    assert p["verdict"] == "INVALID"
-    assert [r for r in p["invalid_reasons"] if r.startswith("customer_latency.pair.judged_cells:")]
-    assert p["cluster_operations_gate"]["judged_cells"] == []
-    assert not [c for c in p["checks"] if c["check"].startswith("customer_latency.pair[")]   # no cell judged
+    """(d) every one of the arm's gate phases but steady overlapped (#1774: steady is the pair's to judge on its
+    clean remainder, so the ARM is voided only when storm and churn alone are all its gate phases)."""
+    ivs = {"storm": [(1000.0, 1600.0)], "churn": [(1600.0, 2200.0)]}
+    why = clusterops.gate_invalid(clusterops.gate_overlap([op(1, 900.0, 2300.0)], ivs, MARGIN))
+    assert why and "overlapped every gate phase (storm, churn)" in why
+    # with steady beside them, the arm is not voided as a whole: the pair decides (tests/test_1774_steady_clean_blocks.py)
+    ivs["steady"] = [(2200.0, 9000.0)]
+    assert clusterops.gate_invalid(clusterops.gate_overlap([op(1, 900.0, 9500.0)], ivs, MARGIN)) is None
 
 
 def test_a_settle_tail_reaching_into_the_next_phase_invalidates_it_too():
@@ -200,9 +194,9 @@ def test_operations_that_could_not_be_read_or_have_no_gate_phase_are_undecided_n
 def test_an_arm_verdict_written_before_1710_is_judged_per_phase_by_the_pair():
     """Run 34's situation: the arm's own verdict says INVALID by environment (whole run) for an operation in
     ONE phase; the pair recomputes from the arm's recorded operations and judges the rest."""
-    m = STEADY_MID("b")
-    p = pair(b_ops=[op(1, m, m + 300)], old_style=True)
-    assert p["verdict"] == "PARTIAL" and invalid_phases(p) == ["steady"]
+    m = STORM_OP("b")
+    p = pair(b_ops=[op(1, m, m + 20)], old_style=True)
+    assert p["verdict"] == "INCONCLUSIVE" and invalid_phases(p) == ["churn", "storm"]
     assert not any(clusterops.OVERLAP_CHECK in r for r in p["invalid_reasons"])
 
 
@@ -222,9 +216,13 @@ def test_the_arms_check_passes_with_overlapped_phases_and_fails_when_every_phase
     assert clusterops.overlap_check({"state": "READ", "gate": one})["result"] == "FAIL"        # its only phase
     sec = {"state": "READ", "gate": clusterops.gate_overlap([op(1, 8000.0, 8100.0)], ivs, MARGIN)}
     chk = clusterops.overlap_check(sec)
-    assert chk["result"] == "PASS" and chk["value"] == ["steady"] and chk["judged"] == ["storm", "churn"]
+    assert chk["result"] == "PASS" and chk["value"] == ["steady"] and chk["judged"] == ["storm", "churn", "steady"]
+    assert "judges steady on the rest (#1774)" in chk["note"]
     sec = {"state": "READ", "gate": clusterops.gate_overlap([op(1, 900.0, 9500.0)], ivs, MARGIN)}
-    assert clusterops.overlap_check(sec)["result"] == "FAIL"
+    assert clusterops.overlap_check(sec)["result"] == "PASS"           # steady is the pair's to judge (#1774)
+    two = {k: ivs[k] for k in ("storm", "churn")}
+    sec = {"state": "READ", "gate": clusterops.gate_overlap([op(1, 900.0, 2300.0)], two, MARGIN)}
+    assert clusterops.overlap_check(sec)["result"] == "FAIL"           # storm and churn: every phase it has
 
 
 # ─── run 34's real operations records ───────────────────────────────────────
@@ -248,7 +246,7 @@ def test_run34_attempt7_real_records():
              "report": {clusterops.SECTION: fx[x]["cluster_operations_report_only"],
                         "customer_latency": fx[x]["customer_latency"]}} for x in ("B", "C")]
     gates = custlat._gates(*arms)
-    assert sorted(custlat._invalid_phases(gates)) == ["churn", "steady"]
+    assert sorted(custlat._invalid_phases(gates)) == ["churn"]      # steady (#1774): blocks dropped, not a cell
     assert all(clusterops.gate_invalid(g) is None for g in gates.values())      # neither arm is INVALID as a whole
 
 
@@ -270,17 +268,19 @@ def _fetched(tmp, a, b):
 
 
 def test_rejudge_writes_a_new_verdict_and_never_overwrites_anything(tmp_path, capsys):
-    m = STEADY_MID("b")
-    pd = _fetched(tmp_path, arm("a", []), arm("b", [op(1, m, m + 300)], old_style=True))
+    m = STORM_OP("b")
+    b = arm("b", [op(1, m, m + 20)], old_style=True)
+    b["report"]["customer_latency"]["gate_phases"] = copy.deepcopy(R20["a"]["report"]["customer_latency"]["gate_phases"])
+    pd = _fetched(tmp_path, arm("a", []), b)
     before = {p: p.read_bytes() for p in tmp_path.rglob("*.json")}
     out = tmp_path / "pair" / "rejudged-1710-A-B.json"
     rc = rejudge_pair.main([str(pd), "--a-dir", str(tmp_path / "a"), "--b-dir", str(tmp_path / "b"), "--out", str(out)])
     v = json.loads(out.read_text())
     assert v["verdict"] == "PARTIAL" and rc == 6 and v["rejudged"]["original_verdict"] == "INVALID"
-    assert v["cluster_operations_gate"]["invalid_cells"].keys() == {"steady"}
+    assert v["cluster_operations_gate"]["invalid_cells"].keys() == {"churn", "storm"}
     assert {p: p.read_bytes() for p in before} == before                      # every original byte-identical
     err = capsys.readouterr().err
-    assert "INVALID cells: steady" in err and "pair verdict: PARTIAL" in err
+    assert "INVALID cells: churn, storm" in err and "pair verdict: PARTIAL" in err
     # never over a file that exists, a paired-verdict of the pair dir, or an arm's verdict
     for target in (out, pd / "paired-verdict-A-B.json", pd / "paired-verdict-new.json", tmp_path / "a" / "verdict.json"):
         assert rejudge_pair.main([str(pd), "--a-dir", str(tmp_path / "a"), "--b-dir", str(tmp_path / "b"),
@@ -310,22 +310,24 @@ def test_every_gate_phase_valid_in_both_arms_and_every_cell_passing_is_a_pass():
 
 
 def test_a_pair_with_an_invalid_gate_phase_and_passing_cells_is_partial_with_each_phase_listed():
-    """Storm and churn PASS, steady is INVALID (a resize in steady, in one arm): PARTIAL, never PASS."""
-    p = _equal_pair(b_ops=[op(1, STEADY_MID("b"), STEADY_MID("b") + 300)])
+    """Steady PASSes, storm and churn are INVALID (a resize in storm, in one arm): PARTIAL, never PASS."""
+    p = _equal_pair(b_ops=[op(1, STORM_OP("b"), STORM_OP("b") + 20)])
     assert p["verdict"] == "PARTIAL"
     assert p["cluster_operations_gate"]["phase_results"] == {
-        "storm": {"validity": "VALID", "result": "PASS"}, "churn": {"validity": "VALID", "result": "PASS"},
-        "steady": {"validity": "INVALID", "result": "INVALID"}}
+        "storm": {"validity": "INVALID", "result": "INVALID"}, "steady": {"validity": "VALID", "result": "PASS"},
+        "churn": {"validity": "INVALID", "result": "INVALID"}}
 
 
 def test_a_failing_cell_beside_an_invalid_phase_is_still_a_fail():
     """Per-phase results are as ever: a FAIL decides the pair whatever phase is INVALID."""
-    a, b = arm("a", []), arm("b", [op(1, STEADY_MID("b"), STEADY_MID("b") + 300)])
+    a, b = arm("a", []), arm("b", [op(1, STORM_OP("b"), STORM_OP("b") + 20)])
     b["report"]["customer_latency"]["gate_phases"] = copy.deepcopy(a["report"]["customer_latency"]["gate_phases"])
-    b["report"]["customer_latency"]["gate_phases"]["storm"]["p95_ms"] *= 50
-    p = custlat.pair(a, b, replica=REPLICA)
+    b["report"]["customer_latency"]["gate_phases"]["steady"]["p95_ms"] *= 50
+    rep = copy.deepcopy(REPLICA)
+    rep["phases"]["steady"] = {m: 1.01 for m in custlat.METRICS}       # a between-run term, so steady has a FAIL bar
+    p = custlat.pair(a, b, replica=rep)
     assert p["verdict"] == "FAIL"
-    assert p["cluster_operations_gate"]["phase_results"]["storm"] == {"validity": "VALID", "result": "FAIL"}
+    assert p["cluster_operations_gate"]["phase_results"]["steady"] == {"validity": "VALID", "result": "FAIL"}
 
 
 def test_a_gate_phase_whose_bounds_are_not_recorded_leaves_the_arm_undecided():
@@ -374,8 +376,8 @@ def test_the_launch_names_partial(tmp_path):
 def test_a_stats_run_whose_pair_is_partial_exits_6_and_says_partial(tmp_path):
     """The statistics step of the launcher over a real PARTIAL pair (custlat's exit 6): STATS_VRC 6, the
     paired-verdict file says PARTIAL, and the log names the PARTIAL outcome beside its exit."""
-    m = STEADY_MID("b")
-    a, b = arm("a", []), arm("b", [op(1, m, m + 300)])
+    m = STORM_OP("b")
+    a, b = arm("a", []), arm("b", [op(1, m, m + 20)])
     b["report"]["customer_latency"]["gate_phases"] = copy.deepcopy(a["report"]["customer_latency"]["gate_phases"])
     for x, v in (("A", a), ("B", b)):
         (tmp_path / x).mkdir()
