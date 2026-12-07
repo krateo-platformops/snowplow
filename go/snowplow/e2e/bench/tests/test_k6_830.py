@@ -1955,7 +1955,8 @@ def test_kind_proof_outputs_pass_every_k6_browser_and_viewer_check(tmp_path):
     val = [c for c in v["validity"] if c["check"].startswith(("k6.", "browser.", "viewer."))]
     # recorded before the sampler read cpu.pressure and /proc/stat: its starvation is UNMEASURED,
     # never "not starved" (and the page-load bars it would judge read INCONCLUSIVE)
-    assert len(val) == 17 and all(c["result"] == "PASS" for c in val if c["check"] != "browser.cpu_starvation"), val
+    # 17 + #1775 browser.loads_read
+    assert len(val) == 18 and all(c["result"] == "PASS" for c in val if c["check"] != "browser.cpu_starvation"), val
     assert _check(v["validity"], "browser.cpu_starvation")["result"] == "UNMEASURED"
     # the fake portal's missing snowplow pod records make it INVALID; and #1508: a browser.js from before it
     # recorded no session end, and the proof kept no driver log: whether a session ended early is undecided
