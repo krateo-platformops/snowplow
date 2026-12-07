@@ -1684,11 +1684,11 @@ def main(argv: list[str] | None = None) -> int:
     def one_image(item):
         i, c = item
         err = resolve_image(i, user, token, budget)
-        return {"image": i, "host": split_image(i)[0], "charts": c, "error": err,
+        return {"image": i, "host": host_of(split_image(i)[0]), "charts": c, "error": err,
                 "no_answer": bool(err) and err.no_answer}
 
     imgs, img_tries = _phase(budget, sorted(images.items()), image_s, one_image, lambda r: r["no_answer"],
-                             lambda item: split_image(item[0])[0])
+                             lambda item: host_of(split_image(item[0])[0]))
     img_res = [{**r, "attempts": n} for r, n in zip(imgs, img_tries)]
     for r in res + img_res:
         if r["no_answer"]:

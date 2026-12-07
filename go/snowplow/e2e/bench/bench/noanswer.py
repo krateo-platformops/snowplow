@@ -29,9 +29,11 @@ resolve". Run 26's N1B refused it on one `helm pull` of cert-manager from quay (
   - TELL A DEAD PIN FROM A DOWN NETWORK (#1773). Every call names its host; the Budget (shared across the run's steps)
     remembers each host's answers and unreachables in order (one counter for all hosts, never wall time). A host is
     condemned (a pin or a name that points at a host nobody can reach: not asked again, reported as the pin) only with
-    FRESH evidence that the network is up when it fails: it has failed twice, and either another host answered between
-    the two failures, or, when none did, a host known up answers a probe right then (`probe_url`: an unauthenticated
-    GET of its registry API base, /v2/; any HTTP status, a 401 too, is an answer). A probe that is itself unreachable
+    FRESH evidence that the network is up when it fails: it has failed twice, and a host known up answers a probe right
+    then, at every judged failure (`probe_url`: an unauthenticated GET of its registry API base, /v2/; any HTTP
+    status, a 401 too, is an answer). An answer from between the two failures is not fresh: a local outage may have
+    begun since. Only a plain `hostname[:port]` is ever noted or probed (`valid_host`): a string that could carry
+    credentials (user:pw@host) is dropped at the door, and the pull path reports such a pin as it always has. A probe that is itself unreachable
     says the network is down: no condemnation, the host is waited out within the bound, and every host unreachable
     is reported as this host's DNS or network (a ten-minute DNS outage that began after ghcr.io last answered never
     condemns quay.io, #1771). One failure is a hiccup and is asked again. No new knob: the bound is the one the reads
@@ -227,7 +229,7 @@ class Budget:
         """`host` ANSWERED ("answered": an HTTP response arrived, a refusal too) or was "unreachable" (a call that never
         reached it), at the next sequence number. Any other no answer (a timeout) says nothing about reachability and
         is not noted."""
-        if not host:
+        if not valid_host(host):
             return
         self.seq += 1
         h = self.hosts.setdefault(host, {"answered": 0, "unreachable": 0, "prev_unreachable": 0, "up_since": 0,
@@ -248,31 +250,28 @@ class Budget:
         return sorted(h for h, v in self.hosts.items() if v["unreachable"] and not v["answered"])
 
     def pin_dead(self, host: str | None) -> bool:
-        """`host` never answered, failed twice, and the network was up when it failed again: some other host answered
-        between its two failures, or, if none did, a host known up answers a probe now (`prober`). Decided once per
-        failure (the first ask after it is the decision): a probe that is unreachable too means the network is down,
-        which is waited out within the bound, never a condemnation. Not so after a single failure however many hosts
-        answered before it (a hiccup: it is asked again)."""
+        """`host` never answered, failed twice, and the network is up as it fails again: a host known up answers a probe
+        now (`prober`), at every judged failure, never an answer from earlier. Decided once per failure (the first ask
+        after it is the decision): a probe that is unreachable too means the network is down, which is waited out
+        within the bound, never a condemnation. Not so after a single failure however many hosts answered before it
+        (a hiccup: it is asked again)."""
         h = self.hosts.get(host or "")
         if not h or not h["unreachable"] or h["answered"] or not h["prev_unreachable"]:
             return False
         if h["judged"] == h["unreachable"]:
             return h["condemned"] == h["unreachable"]
-        latest, prev = h["unreachable"], h["prev_unreachable"]
-        between = any(prev < v["answered"] < latest for g, v in self.hosts.items() if g != host)
-        if not between:
-            for g in sorted(g for g, v in self.hosts.items() if g != host and v["up_since"]):
-                got = self.prober(g) if self.prober else None
-                if got:
-                    self.note(g, got)                  # the probe is evidence: noted at its own sequence number
-                if got == "answered":
-                    between = True
-                if got:
-                    break
+        latest = h["unreachable"]
+        condemned = False
+        for g in sorted(g for g, v in self.hosts.items() if g != host and v["up_since"]):
+            got = self.prober(g) if self.prober else None
+            if got:
+                self.note(g, got)                      # the probe is evidence: noted at its own sequence number
+                condemned = got == "answered"
+                break
         h["judged"] = latest
-        h["condemned"] = latest if between else 0
+        h["condemned"] = latest if condemned else 0
         self._save()
-        return between
+        return condemned
 
     def holds(self, s: float) -> bool:
         return self.deadline is not None and self.deadline - self.clock() >= s
@@ -305,10 +304,21 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None                             # a redirect is an answer too: HTTPError, never followed
 
 
+_HOST = re.compile(r"[A-Za-z0-9.-]+(:[0-9]+)?")
+
+
+def valid_host(host: str | None) -> bool:
+    """A plain `hostname[:port]`: no userinfo (user:pw@host would make urllib send Basic credentials with a probe), no
+    path, no brackets."""
+    return bool(host) and _HOST.fullmatch(host) is not None
+
+
 def host_of(ref: str) -> str | None:
-    """The registry host a reference names: oci://host/..., https://host/..., or host/... ."""
+    """The registry host a reference names (oci://host/..., https://host/..., host/...), None when it is not a plain
+    hostname[:port] (`valid_host`): such a reference is pulled and reported as it always was, never noted or probed."""
     r = (ref or "").split("://", 1)[-1]
-    return r.partition("/")[0] or None
+    h = r.partition("/")[0]
+    return h if valid_host(h) else None
 
 
 def attempt(what: str, bound_s: float, fn, budget: Budget | None, host: str | None = None):

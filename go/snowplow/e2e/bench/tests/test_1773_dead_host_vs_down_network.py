@@ -285,6 +285,69 @@ def test_a_hiccup_after_another_host_answered_is_asked_again_and_answers_exit_0(
     assert seen["failed"] == 1 and _policies(pf)["attempts"] == 2 and _policies(pf)["error"] is None
 
 
+def test_an_answer_from_between_the_two_failures_is_not_fresh_a_probe_is_always_asked():
+    """quay.io fails, ghcr.io answers, then a local outage begins, quay.io fails again: ghcr.io's answer lies between the
+    failures, but it is stale (the outage is after it). The probe, at the time of the second failure, is unreachable:
+    the network is down, nothing is condemned."""
+    b = FakeClockBudget()
+    b.extend(100)
+    b.probe_result = "unreachable"
+    b.note("quay.io", "unreachable")
+    b.note("ghcr.io", "answered")
+    b.note("quay.io", "unreachable")
+    assert not b.pin_dead("quay.io")
+    assert b.probed == ["ghcr.io"]                          # asked, not inferred
+    assert b.hosts["ghcr.io"]["up_since"] == 0              # and the unreachable probe took ghcr.io's "up" away
+
+
+def test_the_same_sequence_with_the_network_up_condemns_through_the_probes_answer():
+    b = FakeClockBudget()
+    b.extend(100)
+    b.note("quay.io", "unreachable")
+    b.note("ghcr.io", "answered")
+    b.note("quay.io", "unreachable")
+    assert b.pin_dead("quay.io") and b.probed == ["ghcr.io"]
+    assert b.pin_dead("quay.io") and b.probed == ["ghcr.io"]   # decided once per failure: no second probe
+
+
+@pytest.mark.parametrize("host", ["user:pw@quay.io", "user@quay.io", "quay.io/x", "[::1]", "quay.io:abc", "", "a b"])
+def test_a_host_that_is_not_a_plain_hostname_is_never_noted_or_probed(host):
+    b = FakeClockBudget()
+    b.extend(100)
+    b.note("ghcr.io", "answered")
+    b.note(host, "unreachable")
+    b.note(host, "unreachable")
+    assert b.hosts.keys() == {"ghcr.io"} and not b.pin_dead(host) and b.probed == []
+    assert not noanswer.valid_host(host)
+
+
+def test_host_of_gives_none_for_a_reference_that_could_carry_credentials():
+    assert noanswer.host_of("oci://user:pw@quay.io/x/y") is None
+    assert noanswer.host_of("https://user@charts.example.org/repo") is None
+    assert noanswer.valid_host("quay.io") and noanswer.valid_host("127.0.0.1:5000")
+
+
+def test_a_pin_with_credentials_in_its_host_is_reported_by_the_normal_pull_path_and_never_probed(monkeypatch, tmp_path, capsys):
+    """Where a bad host is reported: ghcr_pull's own resolve error for that chart, as it always was (the reference in the
+    `ref: why` line, here a failing exchange), and its record carries no host. Nothing is probed or noted for it."""
+    _small_bounds(monkeypatch)
+    seen = _network(monkeypatch, lambda req, n: "service=user:pw@" in req.full_url or "user%3Apw%40" in req.full_url)
+    argv = _installer(tmp_path)
+    f = tmp_path / "installer" / "files" / "component-pins.yaml"
+    pins = yaml.safe_load(f.read_text())
+    for c in pins["components"]:
+        if c["name"] == "agentgateway-policies":
+            c["repo"] = "oci://user:pw@dead.example/krateo-agentiko/charts"
+    f.write_text(yaml.safe_dump(pins))
+    ghcr_pull.main(argv)
+    capsys.readouterr()
+    pf = json.loads((tmp_path / "pf.json").read_text())
+    pol = _policies(pf)
+    assert pol["host"] is None                              # nothing the credentials could leak through
+    assert not _probes(seen)
+    assert all("@" not in h for h in FakeClockBudget.instances[0].hosts)
+
+
 def test_an_answer_from_before_the_network_went_down_does_not_condemn_a_host():
     """ghcr.io answered an hour ago, then this host's network dropped: ghcr.io is unreachable again, so its old answer
     says nothing of quay.io failing now."""
