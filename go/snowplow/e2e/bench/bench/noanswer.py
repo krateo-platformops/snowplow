@@ -219,15 +219,17 @@ class Budget:
         """This object's state from the file (an atomic rename: always a whole document), if there is one."""
         if not self.path:
             return
-        try:
-            with open(self.path) as fh:
-                d = json.load(fh)
-            deadline, total = float(d["deadline"]), float(d["total"])
-            hosts = {str(h): {k: int(v.get(k) or 0) for k in self.FIELDS} for h, v in (d.get("hosts") or {}).items()}
-            seq = int(d.get("seq") or 0)
-        except (OSError, ValueError, KeyError, TypeError):
-            return
-        self.deadline, self.total, self.hosts, self.seq = deadline, total, hosts, seq
+        with self._lock:          # it replaces this object's state: never under another thread's change in flight
+            try:
+                with open(self.path) as fh:
+                    d = json.load(fh)
+                deadline, total = float(d["deadline"]), float(d["total"])
+                hosts = {str(h): {k: int(v.get(k) or 0) for k in self.FIELDS}
+                         for h, v in (d.get("hosts") or {}).items()}
+                seq = int(d.get("seq") or 0)
+            except (OSError, ValueError, KeyError, TypeError):
+                return
+            self.deadline, self.total, self.hosts, self.seq = deadline, total, hosts, seq
 
     def _txn(self, change) -> None:
         """`change()` applied to the file's CURRENT state and written back, as one critical section."""
@@ -250,7 +252,12 @@ class Budget:
         fd, tmp = tempfile.mkstemp(prefix=os.path.basename(self.path) + ".", suffix=".part",
                                    dir=os.path.dirname(self.path) or ".")
         try:
-            with os.fdopen(fd, "w") as fh:
+            try:
+                fh = os.fdopen(fd, "w")
+            except BaseException:
+                os.close(fd)                   # fdopen did not take the descriptor over
+                raise
+            with fh:
                 json.dump({"kind": "registry_read_bound", "deadline": self.deadline, "total": self.total,
                            "hosts": self.hosts, "seq": self.seq}, fh)
             os.replace(tmp, self.path)
@@ -285,13 +292,15 @@ class Budget:
         self._txn(change)
 
     def answered(self) -> list[str]:
-        self._refresh()
-        return sorted(h for h, v in self.hosts.items() if v["answered"])
+        with self._lock:                       # one consistent snapshot: the refresh and the read under one hold
+            self._refresh()
+            return sorted(h for h, v in self.hosts.items() if v["answered"])
 
     def dead(self) -> list[str]:
         """Hosts whose every try so far gave unreachable: never an answer."""
-        self._refresh()
-        return sorted(h for h, v in self.hosts.items() if v["unreachable"] and not v["answered"])
+        with self._lock:
+            self._refresh()
+            return sorted(h for h, v in self.hosts.items() if v["unreachable"] and not v["answered"])
 
     def pin_dead(self, host: str | None) -> bool:
         """`host` never answered, failed twice, and the network is up as it fails again: a host known up answers a probe
@@ -299,16 +308,18 @@ class Budget:
         after it is the decision): a probe that is unreachable too means the network is down, which is waited out
         within the bound, never a condemnation. Not so after a single failure however many hosts answered before it
         (a hiccup: it is asked again)."""
-        with self._judging:                    # the probe is a network call: never under the file lock
-            self._refresh()
-            h = self.hosts.get(host or "")
-            if not h or not h["unreachable"] or h["answered"] or not h["prev_unreachable"]:
-                return False
-            if h["judged"] == h["unreachable"]:
-                return h["condemned"] == h["unreachable"]
-            latest = h["unreachable"]
+        with self._judging:                    # the probe is a network call: never under the file or state lock
+            with self._lock:                   # one consistent snapshot of the evidence
+                self._refresh()
+                h = self.hosts.get(host or "")
+                if not h or not h["unreachable"] or h["answered"] or not h["prev_unreachable"]:
+                    return False
+                if h["judged"] == h["unreachable"]:
+                    return h["condemned"] == h["unreachable"]
+                latest = h["unreachable"]
+                known_up = sorted(g for g, v in self.hosts.items() if g != host and v["up_since"])
             condemned = False
-            for g in sorted(g for g, v in self.hosts.items() if g != host and v["up_since"]):
+            for g in known_up:
                 got = self.prober(g) if self.prober else None
                 if got:
                     self.note(g, got)          # the probe is evidence: noted at its own sequence number

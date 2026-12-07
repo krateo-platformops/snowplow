@@ -539,35 +539,55 @@ for i in range(int(sys.argv[3])):
 """
 
 
-def test_threads_and_processes_noting_one_shared_file_lose_no_note_and_never_race(tmp_path):
-    """The run's file is written by the threads of a step (crd_schema pulls charts in parallel) and by its processes. CI's
-    bench job at e1331c5b died with FileNotFoundError on a fixed `.part` name two writers shared, and a plain
-    read-modify-write would lose updates: 4 threads of one Budget and 4 processes, each noting its own hosts, against
-    one file: no exception, no stray temporary file, and the file holds EVERY note (the sequence counter included)."""
+def test_threads_readers_and_processes_on_one_shared_file_lose_no_note_and_never_race(tmp_path):
+    """The run's file is written by the threads of a step (crd_schema pulls charts in parallel, helm() reads the evidence
+    while others note) and by its processes. CI's bench job at e1331c5b died with FileNotFoundError on a fixed `.part`
+    name two writers shared; a plain read-modify-write loses updates; and a reader that refreshes the state outside the
+    lock swaps it out from under a writer in flight. 4 threads x 300 notes of one Budget, 2 threads looping
+    answered()/dead()/pin_dead(), and 4 processes x 60 notes, against one file: no exception, no stray temporary file,
+    the file holds EVERY note, and every note got its own sequence number."""
     import threading
     f = str(tmp_path / ".registry-read-bound.json")
     main = noanswer.Budget.shared(f, sleep=lambda s: None)
     main.extend(100)
-    K = 60
-    procs = [subprocess.Popen([sys.executable, "-c", WRITER, f, str(k), str(K)], cwd=BENCH_DIR,
+    main.prober = lambda host: "answered"
+    T, P = 300, 60
+    procs = [subprocess.Popen([sys.executable, "-c", WRITER, f, str(k), str(P)], cwd=BENCH_DIR,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for k in range(4)]
     errors: list = []
+    stop = threading.Event()
 
-    def work(k):
+    def write(k):
         try:
-            for i in range(K):
+            for i in range(T):
                 main.note(f"thread{k}-{i}.example", "answered" if i % 3 else "unreachable")
         except BaseException as e:      # noqa: BLE001
             errors.append(e)
-    ts = [threading.Thread(target=work, args=(k,)) for k in range(4)]
-    for t in ts:
+
+    def read():
+        try:
+            while not stop.is_set():
+                main.answered()
+                main.dead()
+                main.pin_dead("thread0-0.example")
+        except BaseException as e:      # noqa: BLE001
+            errors.append(e)
+    writers = [threading.Thread(target=write, args=(k,)) for k in range(4)]
+    readers = [threading.Thread(target=read) for _ in range(2)]
+    for t in writers + readers:
         t.start()
-    for t in ts:
+    for t in writers:
         t.join()
-    outs = [(p.wait(timeout=120), p.stderr.read()) for p in procs]
-    assert errors == [] and [rc for rc, _ in outs] == [0] * 4, outs
+    stop.set()
+    for t in readers:
+        t.join()
+    outs = [(p.wait(timeout=300), p.stderr.read()) for p in procs]
+    assert errors == [] and [rc for rc, _ in outs] == [0] * 4, (errors, outs)
     d = json.loads(open(f).read())
-    want = {f"{kind}{k}-{i}.example" for kind in ("thread", "proc") for k in range(4) for i in range(K)}
+    want = {f"{kind}{k}-{i}.example" for kind, n in (("thread", T), ("proc", P)) for k in range(4) for i in range(n)}
     assert set(d["hosts"]) == want, len(set(d["hosts"]) ^ want)
-    assert d["seq"] == 8 * K
+    total = 4 * T + 4 * P
+    assert d["seq"] == total
+    seqs = [v["answered"] or v["unreachable"] for v in d["hosts"].values()]       # each host was noted once
+    assert len(set(seqs)) == total, "a sequence number was handed out twice"
     assert sorted(x for x in os.listdir(tmp_path) if x != ".registry-read-bound.json.lock") == [".registry-read-bound.json"]
