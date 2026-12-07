@@ -164,11 +164,18 @@ def test_resizes_that_overlap_storm_and_churn_leave_steady_judged_and_the_pair_n
     ivs = {"storm": [(1000.0, 1600.0)], "churn": [(1600.0, 2200.0)]}
     why = clusterops.gate_invalid(clusterops.gate_overlap([op(1, 1100.0, 1700.0)], ivs, MARGIN))
     assert why and why.startswith(clusterops.BY_ENV) and "overlapped every gate phase (storm, churn)" in why
-    # and one over storm alone does not
+    # storm as the arm's ONLY gate phase, overlapped: the arm is INVALID too (nothing else to judge)
     assert clusterops.gate_invalid(clusterops.gate_overlap([op(1, 1100.0, 1200.0)], {"storm": ivs["storm"]},
-                                                           MARGIN)) is not None        # its only phase
+                                                           MARGIN)) is not None
+    # with steady beside them: an operation over storm and (by its tail) churn whose end + margin stays out of
+    # steady leaves steady clean, and the arm is not voided
     ivs2 = {**ivs, "steady": [(2200.0, 9000.0)]}
-    assert clusterops.gate_invalid(clusterops.gate_overlap([op(1, 1100.0, 1700.0)], ivs2, MARGIN)) is None
+    clean = clusterops.gate_overlap([op(1, 1100.0, 1500.0)], ivs2, MARGIN)
+    assert [r["overlap"] for r in clean["phases"]] == ["OVERLAPPED", "OVERLAPPED", "NONE"]
+    assert 1500.0 + MARGIN < 2200.0 and clusterops.gate_invalid(clean) is None
+    # and one whose margin reaches steady too is still not an arm invalidity (steady is the pair's to judge, #1774)
+    reach = clusterops.gate_overlap([op(1, 1100.0, 1700.0)], ivs2, MARGIN)
+    assert reach["phases"][2]["overlap"] == "OVERLAPPED" and clusterops.gate_invalid(reach) is None
 
 
 def test_a_settle_tail_reaching_into_the_next_phase_invalidates_it_too():
