@@ -83,7 +83,7 @@ def unanswered(e: BaseException) -> str | None:
         return f"the TLS connection ended ({type(e).__name__}{': ' + reason if reason else ''})"
     if isinstance(e, socket.gaierror):          # EAI_NONAME ("nodename nor servname provided", errno 8) too
         return f"{UNREACHABLE}: name resolution failed ({e.strerror or e.errno})"
-    if isinstance(e, OSError) and e.errno in UNREACHABLE_ERRNOS:
+    if isinstance(e, ConnectionRefusedError) or (isinstance(e, OSError) and e.errno in UNREACHABLE_ERRNOS):
         return f"{UNREACHABLE}: {e.strerror or type(e).__name__}"
     return None
 

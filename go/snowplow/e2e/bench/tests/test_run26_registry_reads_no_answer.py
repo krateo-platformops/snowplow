@@ -95,7 +95,9 @@ def test_a_long_error_is_shortened_from_its_start_never_its_cause():
     ("unexpected status code 503: Service Unavailable", True), ("response status code 429: Too Many Requests", True),
     ("http2: server sent GOAWAY and closed the connection", True),
     ("401 Unauthorized", False), ("403 Forbidden", False), ("manifest unknown", False),
-    ("dial tcp 1.2.3.4:443: connect: connection refused", False), ("dial tcp: lookup nope.invalid: no such host", False),
+    # #1771, an INTENDED behaviour change (was False, False): a host that never reached the registry says nothing about
+    # the token or the pin, so it is no answer (asked again within the bound), named "unreachable from this host"
+    ("dial tcp 1.2.3.4:443: connect: connection refused", True), ("dial tcp: lookup nope.invalid: no such host", True),
     ("x509: certificate signed by unknown authority", False),
     # #1354 review M1: no answer, not refusals
     ("read tcp 10.0.0.2:5432->52.1.2.3:443: read: connection timed out", True),

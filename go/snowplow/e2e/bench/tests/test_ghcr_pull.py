@@ -1673,9 +1673,25 @@ def _gai(code=None):
     return lambda: urllib.error.URLError(socket.gaierror(code, "nodename nor servname provided, or not known"))
 
 
+def test_unreachable_is_classified_by_the_symbolic_errno_on_every_platform():
+    """Errno numbers differ by OS (ECONNREFUSED is 61 on macOS, 111 on Linux): the classifier names them
+    symbolically, so both numberings, and each sibling, give the same answer."""
+    import errno
+    import socket
+    from bench import noanswer
+    for n in (61, 111, errno.ECONNREFUSED):
+        assert noanswer.unanswered(ConnectionRefusedError(n, "Connection refused")).startswith(noanswer.UNREACHABLE)
+    for code in (errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN):
+        assert noanswer.unanswered(OSError(code, os.strerror(code))).startswith(noanswer.UNREACHABLE)
+    for code in (socket.EAI_NONAME, socket.EAI_AGAIN):
+        assert noanswer.unanswered(socket.gaierror(code, "x")).startswith(noanswer.UNREACHABLE)
+    assert noanswer.unanswered(OSError(errno.EACCES, "denied")) is None             # not every OSError is unreachable
+
+
 def _refused():
     import urllib.error
-    return urllib.error.URLError(ConnectionRefusedError(61, "Connection refused"))
+    import errno
+    return urllib.error.URLError(ConnectionRefusedError(errno.ECONNREFUSED, os.strerror(errno.ECONNREFUSED)))
 
 
 @pytest.mark.parametrize("exc,why", [
