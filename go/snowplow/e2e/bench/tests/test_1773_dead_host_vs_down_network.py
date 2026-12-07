@@ -207,6 +207,7 @@ def test_an_answer_from_before_the_network_went_down_does_not_condemn_a_host():
     b.note("ghcr.io", "answered")
     b.note("ghcr.io", "unreachable")
     b.note("quay.io", "unreachable")
+    b.note("quay.io", "unreachable")                        # asked again, still down: ghcr.io's answer is stale
     assert not b.pin_dead("quay.io")
     b.note("ghcr.io", "answered")                           # the network is back; quay.io is asked again and still fails
     b.note("quay.io", "unreachable")
