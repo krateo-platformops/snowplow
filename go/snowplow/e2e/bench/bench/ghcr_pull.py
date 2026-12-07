@@ -617,6 +617,11 @@ def _head_manifest(host: str, name: str, tag: str, user: str, token: str, budget
     return None
 
 
+def _host(r: dict) -> str | None:
+    """The registry host of a preflight record: its chart reference (oci://host/...) or its image (host/...)."""
+    return host_of(r.get("chart") or r["image"])
+
+
 def _probe(host: str) -> str | None:
     """noanswer.probe_url of `host`'s registry API base, where this module's own calls go: API for REGISTRY_HOST (the
     suite points it at its fake registry), https://<host>/v2/ otherwise. Through _OPEN: no redirect, no credentials."""
@@ -1665,7 +1670,7 @@ def main(argv: list[str] | None = None) -> int:
                     err = (f"{ref}:{p['version']}: the run overrides its image (tag {want}), yet no "
                            f"{REGISTRY_HOST} image it renders carries that tag (rendered: "
                            f"{', '.join(ci['rendered'] or []) or 'none'})")
-        return ({"chart": ref, "host": host_of(p["repo"]), "version": p["version"], "render": render,
+        return ({"chart": ref, "version": p["version"], "render": render,
                  "private_image_component": p["name"] in private,
                  **({"image_override": overrides[p["name"]]} if p["name"] in overrides else {}),
                  "paths": ci["paths"] if ci else None,
@@ -1684,16 +1689,15 @@ def main(argv: list[str] | None = None) -> int:
     def one_image(item):
         i, c = item
         err = resolve_image(i, user, token, budget)
-        return {"image": i, "host": host_of(split_image(i)[0]), "charts": c, "error": err,
-                "no_answer": bool(err) and err.no_answer}
+        return {"image": i, "charts": c, "error": err, "no_answer": bool(err) and err.no_answer}
 
     imgs, img_tries = _phase(budget, sorted(images.items()), image_s, one_image, lambda r: r["no_answer"],
                              lambda item: host_of(split_image(item[0])[0]))
     img_res = [{**r, "attempts": n} for r, n in zip(imgs, img_tries)]
     for r in res + img_res:
         if r["no_answer"]:
-            if budget.pin_dead(r["host"]):         # #1773: not asked again, the bound was not spent
-                r["error"] = (f"{r['error']}; {r['attempts']} attempt(s), not asked again: {r['host']} is unreachable "
+            if budget.pin_dead(_host(r)):          # #1773: not asked again, the bound was not spent
+                r["error"] = (f"{r['error']}; {r['attempts']} attempt(s), not asked again: {_host(r)} is unreachable "
                               f"while {', '.join(budget.answered())} answered: whether the token resolves it is unknown")
             else:
                 r["error"] = (f"{r['error']}; {r['attempts']} attempt(s), the step's {budget.total:g} s bound spent: "
@@ -1738,9 +1742,9 @@ def main(argv: list[str] | None = None) -> int:
     if refused or unrendered:
         return EXIT_REFUSED if refused else EXIT_UNRENDERED
     unreach = [r for r in res + img_res if r["error"] and r["no_answer"]]
-    if unreach and all(UNREACHABLE in r["error"] for r in unreach) and all(budget.pin_dead(r["host"]) for r in unreach):
+    if unreach and all(UNREACHABLE in r["error"] for r in unreach) and all(budget.pin_dead(_host(r)) for r in unreach):
         # #1773: another host answered, so this host's network is up: the pin (or the name) at these hosts is at fault
-        dead = sorted({r["host"] for r in unreach})
+        dead = sorted({_host(r) for r in unreach})
         print(f"refusing: {', '.join(dead)} is unreachable while {', '.join(budget.answered())} answered, so this "
               f"host's DNS and network are up: check the pin (its registry host), not this host and not the token; "
               f"{len(unanswered)} of this install's charts and images could not be asked: "

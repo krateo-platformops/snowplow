@@ -82,12 +82,12 @@ def test_one_host_unreachable_while_another_answers_points_at_the_pin_and_is_not
     assert "check the pin (its registry host), not this host and not the token" in err
     assert "check this host's DNS and network" not in err and "does not resolve" not in err
     pol = _policies(pf)
-    assert pol["host"] == DEAD and pol["no_answer"]
+    assert ghcr_pull._host(pol) == DEAD and pol["no_answer"]
     assert pol["attempts"] == 2 and seen["n"] == 2, (pol["attempts"], seen)   # asked a second time, never a third
     assert f"not asked again: {DEAD} is unreachable while ghcr.io answered" in pol["error"]
     assert "bound spent" not in pol["error"]
     ctl = next(c for c in pf["charts"] if c["chart"].endswith("/agentgateway-controller"))
-    assert ctl["error"] is None and ctl["host"] == "ghcr.io"
+    assert ctl["error"] is None and ghcr_pull._host(ctl) == "ghcr.io"
 
 
 def _probes(seen):
@@ -343,7 +343,7 @@ def test_a_pin_with_credentials_in_its_host_is_reported_by_the_normal_pull_path_
     capsys.readouterr()
     pf = json.loads((tmp_path / "pf.json").read_text())
     pol = _policies(pf)
-    assert pol["host"] is None                              # nothing the credentials could leak through
+    assert ghcr_pull._host(pol) is None and "host" not in pol                            # nothing the credentials could leak through
     assert not _probes(seen)
     assert all("@" not in h for h in FakeClockBudget.instances[0].hosts)
 
@@ -528,3 +528,46 @@ def test_only_the_registrys_own_status_text_makes_a_failed_helm_pull_an_answer(s
     with pytest.raises(noanswer.Refused):
         noanswer.helm(["helm", "pull", "oci://quay.io/x/y"], "helm pull", 30, b, run, host="quay.io")
     assert b.answered() == (["quay.io"] if answer else [])
+
+
+WRITER = """
+import sys
+from bench import noanswer
+b = noanswer.Budget.shared(sys.argv[1])
+for i in range(int(sys.argv[3])):
+    b.note(f"proc{sys.argv[2]}-{i}.example", "answered" if i % 3 else "unreachable")
+"""
+
+
+def test_threads_and_processes_noting_one_shared_file_lose_no_note_and_never_race(tmp_path):
+    """The run's file is written by the threads of a step (crd_schema pulls charts in parallel) and by its processes. CI's
+    bench job at e1331c5b died with FileNotFoundError on a fixed `.part` name two writers shared, and a plain
+    read-modify-write would lose updates: 4 threads of one Budget and 4 processes, each noting its own hosts, against
+    one file: no exception, no stray temporary file, and the file holds EVERY note (the sequence counter included)."""
+    import threading
+    f = str(tmp_path / ".registry-read-bound.json")
+    main = noanswer.Budget.shared(f, sleep=lambda s: None)
+    main.extend(100)
+    K = 60
+    procs = [subprocess.Popen([sys.executable, "-c", WRITER, f, str(k), str(K)], cwd=BENCH_DIR,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for k in range(4)]
+    errors: list = []
+
+    def work(k):
+        try:
+            for i in range(K):
+                main.note(f"thread{k}-{i}.example", "answered" if i % 3 else "unreachable")
+        except BaseException as e:      # noqa: BLE001
+            errors.append(e)
+    ts = [threading.Thread(target=work, args=(k,)) for k in range(4)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    outs = [(p.wait(timeout=120), p.stderr.read()) for p in procs]
+    assert errors == [] and [rc for rc, _ in outs] == [0] * 4, outs
+    d = json.loads(open(f).read())
+    want = {f"{kind}{k}-{i}.example" for kind in ("thread", "proc") for k in range(4) for i in range(K)}
+    assert set(d["hosts"]) == want, len(set(d["hosts"]) ^ want)
+    assert d["seq"] == 8 * K
+    assert sorted(x for x in os.listdir(tmp_path) if x != ".registry-read-bound.json.lock") == [".registry-read-bound.json"]

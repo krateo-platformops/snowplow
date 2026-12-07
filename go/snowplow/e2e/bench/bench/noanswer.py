@@ -46,6 +46,7 @@ resolve". Run 26's N1B refused it on one `helm pull` of cert-manager from quay (
 from __future__ import annotations
 
 import errno
+import fcntl
 import http.client
 import json
 import os
@@ -53,6 +54,8 @@ import re
 import socket
 import ssl
 import subprocess
+import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -181,49 +184,87 @@ def cause(stderr: str) -> str:
 class Budget:
     """The reads' bound, as a deadline (see the module doc). `extend` adds a share once its calls are
     known; `holds(s)` says whether what is left holds `s` more seconds. `shared(path)`: the one bound
-    of a run's pre-cluster registry reads, kept in `path` across their processes (wall clock)."""
+    of a run's pre-cluster registry reads, kept in `path` across their processes (wall clock).
+
+    The file is shared by the threads of a step (crd_schema pulls charts in parallel) and by its processes: every
+    change is ONE critical section under an exclusive flock on a sidecar lock file (`path`.lock), held across the
+    read of the file, the change, the write and the rename, so concurrent notes never lose an update; each write goes
+    through its own temporary file (mkstemp in the same directory), never a name two writers share."""
+
+    FIELDS = ("answered", "unreachable", "prev_unreachable", "up_since", "judged", "condemned")
 
     def __init__(self, clock=time.monotonic, sleep=time.sleep, path: str | None = None):
         self.clock, self.sleep, self.path = clock, sleep, path
         self.deadline: float | None = None
         self.total = 0.0
-        #: host -> {"answered": n, "unreachable": n, "up_since": n}: the sequence number (`seq`, one counter for every
-        #: host) of its latest answer, of its latest and of its previous unreachable, and of its first answer after
-        #: its latest unreachable (0: never, or unreachable again since) (#1773)
+        #: host -> {"answered": n, "unreachable": n, "prev_unreachable": n, "up_since": n, ...}: the sequence number
+        #: (`seq`, one counter for every host) of its latest answer, of its latest and of its previous unreachable,
+        #: and of its first answer after its latest unreachable (0: never, or unreachable again since) (#1773)
         self.hosts: dict[str, dict[str, int]] = {}
         self.seq = 0
+        self._lock = threading.RLock()        # the threads of this process (the file lock does not order them)
+        self._judging = threading.Lock()      # one judgement (one probe) at a time
         #: prober(host) -> "answered" | "unreachable" | None: one unauthenticated read of `host`'s registry API base,
-        #: asked when a host fails again with no other host's answer since its previous failure (pin_dead). The
-        #: default reads https://<host>/v2/; a caller whose calls go elsewhere sets its own.
+        #: asked when a host fails again (pin_dead). The default reads https://<host>/v2/; a caller whose calls go
+        #: elsewhere sets its own.
         self.prober = probe_registry
 
     @classmethod
     def shared(cls, path: str, sleep=time.sleep) -> "Budget":
         b = cls(clock=time.time, sleep=sleep, path=path)
-        try:
-            with open(path) as fh:
-                d = json.load(fh)
-            b.deadline, b.total = float(d["deadline"]), float(d["total"])
-            b.hosts = {str(h): {k: int(v.get(k) or 0) for k in ("answered", "unreachable", "prev_unreachable", "up_since", "judged", "condemned")}
-                       for h, v in (d.get("hosts") or {}).items()}
-            b.seq = int(d.get("seq") or 0)
-        except (OSError, ValueError, KeyError, TypeError):
-            pass                                   # the first step of the run: a new bound
+        b._refresh()                           # the first step of the run finds no file: a new bound
         return b
 
-    def extend(self, s: float) -> None:
-        now = self.clock()
-        self.deadline = max(now, self.deadline if self.deadline is not None else now) + s
-        self.total += s
-        self._save()
+    def _refresh(self) -> None:
+        """This object's state from the file (an atomic rename: always a whole document), if there is one."""
+        if not self.path:
+            return
+        try:
+            with open(self.path) as fh:
+                d = json.load(fh)
+            deadline, total = float(d["deadline"]), float(d["total"])
+            hosts = {str(h): {k: int(v.get(k) or 0) for k in self.FIELDS} for h, v in (d.get("hosts") or {}).items()}
+            seq = int(d.get("seq") or 0)
+        except (OSError, ValueError, KeyError, TypeError):
+            return
+        self.deadline, self.total, self.hosts, self.seq = deadline, total, hosts, seq
+
+    def _txn(self, change) -> None:
+        """`change()` applied to the file's CURRENT state and written back, as one critical section."""
+        with self._lock:
+            if not self.path:
+                change()
+                return
+            lock = os.open(self.path + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                self._refresh()
+                change()
+                self._save()
+            finally:
+                os.close(lock)                 # releases the flock
 
     def _save(self) -> None:
-        if self.path and self.deadline is not None:
-            tmp = f"{self.path}.part"
-            with open(tmp, "w") as fh:
+        if not self.path or self.deadline is None:
+            return
+        fd, tmp = tempfile.mkstemp(prefix=os.path.basename(self.path) + ".", suffix=".part",
+                                   dir=os.path.dirname(self.path) or ".")
+        try:
+            with os.fdopen(fd, "w") as fh:
                 json.dump({"kind": "registry_read_bound", "deadline": self.deadline, "total": self.total,
                            "hosts": self.hosts, "seq": self.seq}, fh)
             os.replace(tmp, self.path)
+        except BaseException:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            raise
+
+    def extend(self, s: float) -> None:
+        def change():
+            now = self.clock()
+            self.deadline = max(now, self.deadline if self.deadline is not None else now) + s
+            self.total += s
+        self._txn(change)
 
     def note(self, host: str | None, outcome: str) -> None:
         """`host` ANSWERED ("answered": an HTTP response arrived, a refusal too) or was "unreachable" (a call that never
@@ -231,22 +272,25 @@ class Budget:
         is not noted."""
         if not valid_host(host):
             return
-        self.seq += 1
-        h = self.hosts.setdefault(host, {"answered": 0, "unreachable": 0, "prev_unreachable": 0, "up_since": 0,
-                                                       "judged": 0, "condemned": 0})
-        if outcome == "unreachable":
-            h["prev_unreachable"] = h["unreachable"]
-            h["up_since"] = 0
-        h[outcome] = self.seq
-        if outcome == "answered" and not h["up_since"]:
-            h["up_since"] = self.seq
-        self._save()
+
+        def change():
+            self.seq += 1
+            h = self.hosts.setdefault(host, dict.fromkeys(self.FIELDS, 0))
+            if outcome == "unreachable":
+                h["prev_unreachable"] = h["unreachable"]
+                h["up_since"] = 0
+            h[outcome] = self.seq
+            if outcome == "answered" and not h["up_since"]:
+                h["up_since"] = self.seq
+        self._txn(change)
 
     def answered(self) -> list[str]:
+        self._refresh()
         return sorted(h for h, v in self.hosts.items() if v["answered"])
 
     def dead(self) -> list[str]:
         """Hosts whose every try so far gave unreachable: never an answer."""
+        self._refresh()
         return sorted(h for h, v in self.hosts.items() if v["unreachable"] and not v["answered"])
 
     def pin_dead(self, host: str | None) -> bool:
@@ -255,23 +299,28 @@ class Budget:
         after it is the decision): a probe that is unreachable too means the network is down, which is waited out
         within the bound, never a condemnation. Not so after a single failure however many hosts answered before it
         (a hiccup: it is asked again)."""
-        h = self.hosts.get(host or "")
-        if not h or not h["unreachable"] or h["answered"] or not h["prev_unreachable"]:
-            return False
-        if h["judged"] == h["unreachable"]:
-            return h["condemned"] == h["unreachable"]
-        latest = h["unreachable"]
-        condemned = False
-        for g in sorted(g for g, v in self.hosts.items() if g != host and v["up_since"]):
-            got = self.prober(g) if self.prober else None
-            if got:
-                self.note(g, got)                      # the probe is evidence: noted at its own sequence number
-                condemned = got == "answered"
-                break
-        h["judged"] = latest
-        h["condemned"] = latest if condemned else 0
-        self._save()
-        return condemned
+        with self._judging:                    # the probe is a network call: never under the file lock
+            self._refresh()
+            h = self.hosts.get(host or "")
+            if not h or not h["unreachable"] or h["answered"] or not h["prev_unreachable"]:
+                return False
+            if h["judged"] == h["unreachable"]:
+                return h["condemned"] == h["unreachable"]
+            latest = h["unreachable"]
+            condemned = False
+            for g in sorted(g for g, v in self.hosts.items() if g != host and v["up_since"]):
+                got = self.prober(g) if self.prober else None
+                if got:
+                    self.note(g, got)          # the probe is evidence: noted at its own sequence number
+                    condemned = got == "answered"
+                    break
+
+            def change():
+                cur = self.hosts[host]
+                cur["judged"] = latest
+                cur["condemned"] = latest if condemned else 0
+            self._txn(change)
+            return condemned
 
     def holds(self, s: float) -> bool:
         return self.deadline is not None and self.deadline - self.clock() >= s
