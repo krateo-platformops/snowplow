@@ -271,3 +271,22 @@ def test_a_login_failure_is_still_one_line(monkeypatch, capsys):
     rc = load606._cmd_preflight(_Args())
     lines = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]
     assert rc == 2 and len(lines) == 1 and json.loads(lines[0])["refused"][0]["path"] == "/basic/login"
+
+
+def test_a_widget_with_a_null_or_scalar_status_is_refused_and_the_refusal_names_the_ref():
+    """snowplow writes a widget's status only as an object (resolve.go SetNestedField "status", ..): null or a scalar is off-contract."""
+    for bad in (None, "text", 3, []):
+        r = ref_walk(P("forms", "f1"), W("Form", {}) | {"status": bad})
+        assert r.kinds["refused"] == 1 and r.errors == 1
+        assert "forms/f1" in r.refusals[0]["why"] and "not an object" in r.refusals[0]["why"]
+
+
+def test_the_exception_message_in_the_result_line_is_cut_to_a_fixed_length_after_redaction(monkeypatch, capsys):
+    def boom(*a, **k):
+        raise RuntimeError("X" * 5000 + " tail-of-a-body")
+
+    rc, lines, _ = _run_cmd(monkeypatch, capsys, walk=boom)
+    body = json.loads(lines[0])["refused"][0]["body"]
+    cap = load606.PREFLIGHT_EXC_MSG_MAX
+    assert rc == 2 and len(lines) == 1 and "tail-of-a-body" not in body
+    assert "X" * cap in body and "X" * (cap + 1) not in body

@@ -795,8 +795,17 @@ def classify_answer(doc, path: str | None = None) -> Answer:
         return Answer(REFUSED, why=f"the ref names a {expected} but the answer is a {got} ({kind!r} of {api!r})")
     status = doc.get("status")
     if got == WIDGET and not isinstance(status, dict):
-        return Answer(REFUSED, why=f"the widget {kind!r} answers a status that is a JSON {_json_type(status)}, "
-                                   f"not an object")
+        # snowplow's widget resolver writes status only as an object: status.widgetData and status.resourcesRefs,
+        # or status.error on failure: every write is maps.SetNestedField(.., "status", <key>), at
+        # go/snowplow/internal/resolvers/widgets/resolve.go@fef54c4a:211/245/278/334 (error), :249 (widgetData),
+        # :316 (resourcesRefs). Pinned to that commit: a bare line number goes stale.
+        # A null or scalar status is off-contract, so it is refused, never read as "no refs"
+        who = ""
+        if path is not None:
+            r = ref_identity(path)
+            who = f" (ref {r['apiVersion']}/{r['resource']}/{r['name']})"
+        return Answer(REFUSED, why=f"the widget {kind!r}{who} answers a status that is a JSON "
+                                   f"{_json_type(status)}, not an object")
     return Answer(got, status)
 
 
@@ -5662,17 +5671,18 @@ def expvar_families_read(client: HttpClient, token: str, expected: list[str], *,
     return out
 
 
+#: the longest exception message the preflight's fallback result line carries
+PREFLIGHT_EXC_MSG_MAX = 200
+
+
 def _cmd_preflight(a) -> int:
     """The preflight command. It ALWAYS writes exactly one result line (the Job's record, kept as preflight.jsonl):
     an exception nothing below models (run 35e: an AttributeError in the walk) is the result too, ok False with the
     exception's type, its message (through the bench's one identity redaction) and the raising frame's file:line,
     never a document or a body, and the exit is nonzero. Without it the Job died with a traceback and the run
     reported only "failed without a result"."""
-    lines: list[str] = []
-
     def emit(rec: dict) -> None:
-        lines.append(json.dumps(rec, default=str))
-        print(lines[-1], flush=True)
+        print(json.dumps(rec, default=str), flush=True)
 
     try:
         return _cmd_preflight_run(a, emit)
@@ -5681,11 +5691,13 @@ def _cmd_preflight(a) -> int:
         from bench import identity      # in the Job: /opt/load606/bench/identity.py (load606_job)
         frames = traceback.extract_tb(e.__traceback__)
         where = f"{os.path.basename(frames[-1].filename)}:{frames[-1].lineno}" if frames else "unknown"
-        if not lines:
-            emit(_redact_strings({"kind": "preflight", "ok": False, "unexpected_exception": True,
-                                  "refused": [{"path": "(preflight)", "status": None,
-                                               "body": f"the preflight raised {type(e).__name__}: {e} (at {where})"}]},
-                                 identity.redact_identity))
+        # the message is redacted, THEN cut to a fixed length: an exception quoting a response fragment can
+        # never carry a body into the record
+        msg = identity.redact_identity(str(e))[:PREFLIGHT_EXC_MSG_MAX]
+        emit(_redact_strings({"kind": "preflight", "ok": False, "unexpected_exception": True,
+                              "refused": [{"path": "(preflight)", "status": None,
+                                           "body": f"the preflight raised {type(e).__name__}: {msg} (at {where})"}]},
+                             identity.redact_identity))
         print(f"preflight FAILED: {type(e).__name__} at {where}", file=sys.stderr, flush=True)
         return 2
 
