@@ -157,6 +157,13 @@ MANIFEST_MAX = 4 * 1024 * 1024
 #: has the render's bound: both are an in-process YAML parse of at most RENDER_MARGIN x a measured
 #: real size (below).
 HTTP_BOUND_S, BLOB_BOUND_S, RENDER_BOUND_S = 30.0, 60.0, 120.0
+#: TEST SEAM (#1771), not a knob: a test that drives run606.sh end to end through an unreachable registry cannot
+#: wait out hours of real bound, so it sets BENCH_TEST_REGISTRY_BOUNDS="<http>,<blob>,<render>" (seconds). Nothing
+#: in the bench sets it (tests/test_ghcr_pull.py proves run606.sh and the kit never do, and that unset the bounds
+#: above are the ones in force); a real run reads the constants.
+_TEST_BOUNDS = os.environ.get("BENCH_TEST_REGISTRY_BOUNDS")
+if _TEST_BOUNDS:
+    HTTP_BOUND_S, BLOB_BOUND_S, RENDER_BOUND_S = (float(x) for x in _TEST_BOUNDS.split(","))
 PARSE_BOUND_S = RENDER_BOUND_S
 #: Size caps (#1041 review F3, round 2).
 #: - A chart's files: helm's OWN loader limits (helm v3 pkg/chart/loader: MaxDecompressedChartSize

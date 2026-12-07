@@ -94,13 +94,19 @@ def _leaks():
             "bearer": fake_bearer(FAKE_GHCR_TOKEN)}
 
 
+#: the seam's small bounds (http, blob, render seconds) for the cases that cannot reach the registry
+SMALL_BOUNDS = "0.5,0.5,2"
+
+
 @pytest.mark.parametrize("case,why", [
     ("bad_token", "HTTP 401"),
     ("missing_chart", "agentgateway-controller:9.9.9: HTTP 404"),
     ("scope401", "krateo-agentiko/charts/agentgateway-controller:0.2.0: HTTP 401"),   # #1007 F3: under-scoped
     ("scope403", "krateo-agentiko/charts/agentgateway-controller:0.2.0: HTTP 403"),
-    # ("network", ...) moved (#1771): a refused connection is no answer, asked again within the bound; the
-    # unit tests at small bounds (test_a_resolver_error_is_asked_again_within_the_bound_...) cover it
+    # #1771: a registry this host cannot reach is no answer, asked again within the bound (the test seam
+    # BENCH_TEST_REGISTRY_BOUNDS makes that bound small: nothing else sets it): neither the token's fault nor a pin's
+    ("network", "registry unreachable from this host: Connection refused"),
+    ("noname", "registry unreachable from this host: name resolution failed"),
     ("http", "is not https: the token is never sent in clear text"),                 # F6
     ("redirect", "redirect to https://elsewhere.invalid/token refused"),
     ("core_feature", "krateo-agentiko/charts/incident-agent:9.9.9: HTTP 404"),        # F5: an always-on feature
@@ -141,6 +147,8 @@ def test_a_token_that_does_not_resolve_the_charts_is_refused_before_up(harness, 
         "missing_chart": lambda: {"FAKE_AGW_VERSION": "9.9.9"},
         "scope401": lambda: {"GHCR_PULL_ENV_FILE": token_file("scope401")},
         "scope403": lambda: {"GHCR_PULL_ENV_FILE": token_file("scope403")},
+        "network": lambda: {"GHCR_API_URL": "https://127.0.0.1:1", "BENCH_TEST_REGISTRY_BOUNDS": SMALL_BOUNDS},
+        "noname": lambda: {"GHCR_API_URL": "https://registry.invalid", "BENCH_TEST_REGISTRY_BOUNDS": SMALL_BOUNDS},
         "http": lambda: {"GHCR_API_URL": env["GHCR_API_URL"].replace("https://", "http://")},
         "redirect": lambda: {"GHCR_PULL_ENV_FILE": token_file("redirect")},
         "core_feature": lambda: {"FAKE_CORE_FEATURES": "showback"},   # off in the run's values (#1572)
@@ -162,7 +170,15 @@ def test_a_token_that_does_not_resolve_the_charts_is_refused_before_up(harness, 
     # token (or a registry API) that reads no chart at all is refused there, by the same cause (until then the
     # schema step's CRD charts were the first read, run 26g); so is an installer chart that does not render.
     # Any other case reaches the registry step
-    if case in ("bad_token", "http", "redirect"):
+    if case in ("network", "noname"):
+        # the source stage reads the portal's charts first: it is where an unreachable registry surfaces, retried
+        # within the (seam-shortened) bound, then said as unreachable, never as the token's or a pin's fault
+        assert p.returncode != 0, out[-2000:]
+        assert ("source FAILED: the registry was unreachable from this host while reading the portal's charts" in out
+                and why in out), out[-2000:]
+        assert "does not resolve" not in out and "HTTP 401" not in out and "HTTP 403" not in out
+        assert "=== step schema ===" not in out and "=== step up ===" not in out
+    elif case in ("bad_token", "http", "redirect"):
         assert p.returncode != 0 and "source FAILED: portal readers: the pinned chart could not be fetched" in out \
             and why in out, out[-2000:]
         assert "=== step schema ===" not in out and "=== step up ===" not in out
@@ -1753,3 +1769,43 @@ def test_run606_says_unreachable_for_the_preflights_exit_6(tmp_path):
     out = _s_registry(tmp_path, 6, ["refusing: the registry unreachable from this host ..."])
     assert "RECORD: registry FAILED: the registry was unreachable from this host" in out
     assert "not the token's fault" in out and "does not resolve" not in out and out.endswith("rc=1\n")
+
+
+def test_the_bounds_seam_is_unset_in_every_real_run_and_the_real_bounds_hold_then():
+    """BENCH_TEST_REGISTRY_BOUNDS is a test seam, not a knob: no script of the bench or the kit sets it, and without
+    it a fresh interpreter has the real bounds."""
+    import sys
+    for f in [*BENCH_DIR.glob("*.sh"), *BENCH_DIR.glob("bench/*.py"), *(BENCH_DIR / "k6").glob("*")]:
+        if f.is_file() and f.name != "ghcr_pull.py":
+            assert "BENCH_TEST_REGISTRY_BOUNDS" not in f.read_text(errors="replace"), f
+    env = {k: v for k, v in os.environ.items() if k != "BENCH_TEST_REGISTRY_BOUNDS"}
+    out = subprocess.run([sys.executable, "-c", "from bench import ghcr_pull as g; print(g.HTTP_BOUND_S, g.BLOB_BOUND_S, "
+                          "g.RENDER_BOUND_S, g.PARSE_BOUND_S)"], cwd=BENCH_DIR, env=env, capture_output=True, text=True)
+    assert out.stdout.split() == ["30.0", "60.0", "120.0", "120.0"], out.stderr
+    env["BENCH_TEST_REGISTRY_BOUNDS"] = "0.5,0.5,2"
+    out = subprocess.run([sys.executable, "-c", "from bench import ghcr_pull as g; print(g.HTTP_BOUND_S, g.BLOB_BOUND_S, "
+                          "g.RENDER_BOUND_S, g.PARSE_BOUND_S)"], cwd=BENCH_DIR, env=env, capture_output=True, text=True)
+    assert out.stdout.split() == ["0.5", "0.5", "2.0", "2.0"], out.stderr          # the seam is what the e2e cases set
+
+
+def test_one_chart_unreachable_and_another_a_401_is_refused_as_the_tokens_answer_exit_3(monkeypatch, tmp_path, capsys):
+    """Mixed, through ghcr_pull.main (the call run606.sh's registry step makes): the 401 is an answer and refuses at
+    once as exit 3, with the unreachable chart reported as no answer beside it (more NO ANSWER), never hiding it."""
+    import urllib.error
+    _small_bounds(monkeypatch)
+    real, seen = ghcr_pull._OPEN, {"gai": 0, "401": 0}
+
+    def opener(req, timeout=None):
+        if _is_chart_manifest_get(req):
+            seen["gai"] += 1
+            raise _gai()()
+        if req.get_method() == "GET" and "/manifests/" in req.full_url and "agentgateway-controller" in req.full_url:
+            seen["401"] += 1
+            raise urllib.error.HTTPError("u", 401, "Unauthorized", {}, None)
+        return real(req, timeout=timeout)
+    monkeypatch.setattr(ghcr_pull, "_OPEN", opener)
+    rc = ghcr_pull.main(_installer(tmp_path))
+    err = capsys.readouterr().err
+    assert rc == ghcr_pull.EXIT_REFUSED == 3 and seen["401"] == 1 and seen["gai"] >= 2
+    assert "the ghcr pull token does not resolve every chart and image this install pulls: " in err and "HTTP 401" in err
+    assert "(and NO ANSWER for 1 more: " in err and "registry unreachable from this host" in err
