@@ -298,7 +298,13 @@ def test_hold_falsifier_fails_closed_when_listing_fails(monkeypatch):
 def _widget(*paths, **extra):
     items = [{"path": p, "verb": "GET", "allowed": True} for p in paths]
     items += extra.get("more", [])
-    return {"status": {"resourcesRefs": {"items": items}}}
+    return {"apiVersion": "widgets.templates.krateo.io/v1beta1", "kind": "Flex",
+            "status": {"resourcesRefs": {"items": items}}}
+
+
+def _p(name):
+    return ("/call?apiVersion=widgets.templates.krateo.io%2Fv1beta1&resource=flexes"
+            f"&name={name}&namespace=krateo-system")
 
 
 def test_extract_refs_follows_only_allowed_get_call_refs():
@@ -308,8 +314,7 @@ def test_extract_refs_follows_only_allowed_get_call_refs():
         {"path": "/call?d", "verb": "GET", "allowed": True, "rendered": {"x": 1}},
         {"path": "https://elsewhere", "verb": "GET", "allowed": True}])
     assert load606.extract_refs(doc) == ["/call?a"]
-    assert load606.extract_refs({"status": {}}) == []
-    assert load606.extract_refs([1, 2]) == []
+    assert load606.extract_refs(_widget()) == []
 
 
 class _FakeClient:
@@ -327,15 +332,15 @@ class _FakeClient:
 
 def test_walk_page_walks_levels_dedupes_and_counts_errors():
     import concurrent.futures as cf
-    tree = {"/call?root": _widget("/call?a", "/call?b"),
-            "/call?a": _widget("/call?leaf", "/call?b"),
-            "/call?b": _widget("/call?leaf"),
-            "/call?leaf": {}}
-    c = _FakeClient(tree, status={"/call?b": 500})
+    tree = {_p("root"): _widget(_p("a"), _p("b")),
+            _p("a"): _widget(_p("leaf"), _p("b")),
+            _p("b"): _widget(_p("leaf")),
+            _p("leaf"): _widget()}
+    c = _FakeClient(tree, status={_p("b"): 500})
     with cf.ThreadPoolExecutor(4) as pool:
         wall, calls, errors, nbytes, slowest, samples = load606.walk_page(
-            c, "t", "/call?root", pool=pool)
-    assert sorted(c.calls) == sorted(["/call?root", "/call?a", "/call?b", "/call?leaf"])
+            c, "t", _p("root"), pool=pool)
+    assert sorted(c.calls) == sorted([_p("root"), _p("a"), _p("b"), _p("leaf")])
     assert calls == 4 and errors == 1 and samples and "500" in samples[0]
 
 

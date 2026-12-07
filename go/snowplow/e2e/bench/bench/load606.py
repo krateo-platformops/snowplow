@@ -694,16 +694,118 @@ def login(authn_url: str, user: str, password: str, timeout: float = 30) -> str:
 # ─── SPA walk ───────────────────────────────────────────────────────────────
 
 
+#: the API groups of the two answer kinds the SPA walk can meet behind a /call ref (the frontend's contract:
+#: ui/src/components/WidgetRenderer/WidgetRenderer.tsx reads a widget's status.resourcesRefs / status.widgetData;
+#: ui/src/widgets/Form/useFieldOptions.ts reads a RESTAction's status as a LIST)
+WIDGET_GROUP = "widgets.templates.krateo.io"
+RESTACTION_GROUP = "templates.krateo.io"
+WIDGET, RESTACTION, LISTING, REFUSED = "widget", "restaction", "list", "refused"
+
+
+def _json_type(v) -> str:
+    return ("null" if v is None else "boolean" if isinstance(v, bool) else
+            "number" if isinstance(v, (int, float)) else "string" if isinstance(v, str) else
+            "array" if isinstance(v, list) else "object")
+
+
+def _group(api_version) -> str:
+    return api_version.partition("/")[0] if isinstance(api_version, str) and "/" in api_version else ""
+
+
+def ref_identity(path: str) -> dict:
+    """What a /call ref path names: {apiVersion, resource, name}. Never a namespace, user or query extra."""
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(path or "").query)
+
+    def one(k):
+        return (q.get(k) or [""])[0]
+    return {"apiVersion": one("apiVersion"), "resource": one("resource"), "name": one("name")}
+
+
+def _expected_kind(path: str) -> tuple[str | None, str]:
+    """(the kind the REF says the answer is, why not when it names none this walker models)."""
+    if path.startswith("/list"):
+        return LISTING, ""
+    if not path.startswith("/call"):
+        return None, f"the ref {path.split('?', 1)[0]!r} is neither a /call nor a /list read"
+    ident = ref_identity(path)
+    group = _group(ident["apiVersion"])
+    if group == WIDGET_GROUP:
+        return WIDGET, ""
+    if group == RESTACTION_GROUP and ident["resource"] == "restactions":
+        return RESTACTION, ""
+    return None, (f"the ref names {ident['apiVersion'] or '(no apiVersion)'} / {ident['resource'] or '(no resource)'}"
+                  f" / {ident['name'] or '(no name)'}, a kind this walk does not model")
+
+
+@dataclass(frozen=True)
+class Answer:
+    """One /call (or /list) answer, classified from BOTH sides: the kind its ref names and the kind it says it is.
+    `status` is what the kind allows to be read: a widget's status OBJECT, a RESTAction's status (any JSON value),
+    the body of a /list read, None for a refused answer. `why` says why the answer is REFUSED (an unmodelled kind,
+    or a disagreement)."""
+    kind: str
+    status: object = None
+    why: str = ""
+
+    @property
+    def widget_status(self) -> dict:
+        """The one place a widget's status is read: its object for a widget, {} for every other kind (a RESTAction
+        has no children and no widgetData; a REFUSED answer is recorded by the walk, never read)."""
+        return self.status if self.kind == WIDGET else {}
+
+
+def classify_answer(doc, path: str | None = None) -> Answer:
+    """The kind of one answer. With `path` (the ref it was fetched by) the ref's expectation must agree with the
+    answer's own apiVersion / kind; without it only the answer is judged (a site that holds a doc and no ref).
+      widget      apiVersion group widgets.templates.krateo.io, a kind, status an OBJECT
+      restaction  templates.krateo.io RESTAction: its status is the filter's output, ANY JSON value
+                  (a form-options RESTAction answers a list; null when the filter yields nothing); no children
+      list        a /list read (not a widget, not a RESTAction): any JSON, no children
+    Anything else is REFUSED with the ref's resource/apiVersion/name and the answer's kind."""
+    expected = None
+    if path is not None:
+        expected, why = _expected_kind(path)
+        if expected is None:
+            return Answer(REFUSED, why=why)
+        if expected == LISTING:
+            return Answer(LISTING, doc)
+    if not isinstance(doc, dict):
+        return Answer(REFUSED, why=f"the answer is a JSON {_json_type(doc)}, not an object")
+    api, kind = doc.get("apiVersion"), doc.get("kind")
+    group = _group(api)
+    if group == WIDGET_GROUP and isinstance(kind, str) and kind:
+        got = WIDGET
+    elif group == RESTACTION_GROUP and kind == "RESTAction":
+        got = RESTACTION
+    else:
+        return Answer(REFUSED, why=f"the answer is {kind!r} of {api!r}, a kind this walk does not model")
+    if expected is not None and expected != got:
+        return Answer(REFUSED, why=f"the ref names a {expected} but the answer is a {got} ({kind!r} of {api!r})")
+    status = doc.get("status")
+    if got == WIDGET and not isinstance(status, dict):
+        # snowplow's widget resolver writes status only as an object: status.widgetData and status.resourcesRefs,
+        # or status.error on failure: every write is maps.SetNestedField(.., "status", <key>), at
+        # go/snowplow/internal/resolvers/widgets/resolve.go@fef54c4a:211/245/278/334 (error), :249 (widgetData),
+        # :316 (resourcesRefs). Pinned to that commit: a bare line number goes stale.
+        # A null or scalar status is off-contract, so it is refused, never read as "no refs"
+        who = ""
+        if path is not None:
+            r = ref_identity(path)
+            who = f" (ref {r['apiVersion']}/{r['resource']}/{r['name']})"
+        return Answer(REFUSED, why=f"the widget {kind!r}{who} answers a status that is a JSON "
+                                   f"{_json_type(status)}, not an object")
+    return Answer(got, status)
+
+
 def extract_refs(doc) -> list[str]:
     """Paths the SPA would fetch next from one resolved widget.
 
     GET + allowed refs under status.resourcesRefs.items whose path is a
     snowplow /call. A ref already embedded server-side (`rendered`, #72
     inline children) is NOT fetched — the browser does not fetch it either.
+    A RESTAction answer (or a refused one) has no widget status, hence no refs.
     """
-    if not isinstance(doc, dict):
-        return []
-    items = (((doc.get("status") or {}).get("resourcesRefs") or {})
+    items = ((classify_answer(doc).widget_status.get("resourcesRefs") or {})
              .get("items") or [])
     out = []
     for it in items:
@@ -736,9 +838,7 @@ class NavResult:
 
 def _allowed_ref_paths(doc) -> dict[str, str]:
     """id -> /call path for every GET + allowed, not-yet-rendered ref."""
-    if not isinstance(doc, dict):
-        return {}
-    items = (((doc.get("status") or {}).get("resourcesRefs") or {})
+    items = ((classify_answer(doc).widget_status.get("resourcesRefs") or {})
              .get("items") or [])
     out = {}
     for it in items:
@@ -796,10 +896,11 @@ def _collect_ref_ids(node, out: list) -> None:
 
 def eager_refs(doc) -> list[str]:
     """The /call paths the SPA fetches when it RENDERS this widget."""
-    if not isinstance(doc, dict):
+    ans = classify_answer(doc)
+    if ans.kind != WIDGET:
         return []
     kind = doc.get("kind")
-    wd = (doc.get("status") or {}).get("widgetData") or {}
+    wd = ans.widget_status.get("widgetData") or {}
     paths = _allowed_ref_paths(doc)
     if kind == "Menu":
         return []
@@ -843,7 +944,7 @@ def menu_routes(menu_doc, frontend_ns: str) -> list[dict]:
     navModel.ts isNavEntryAllowed). Templated paths ({param}) cannot be
     navigated without a value and are returned with templated=True.
     """
-    wd = ((menu_doc or {}).get("status") or {}).get("widgetData") or {}
+    wd = classify_answer(menu_doc).widget_status.get("widgetData") or {}
     paths = _allowed_ref_paths(menu_doc)
     out = []
     items = sorted((i for i in (wd.get("items") or []) if isinstance(i, dict)),
@@ -880,6 +981,12 @@ class WalkResult:
     # The widgets a viewer would arm: [{"path", "key", "coords"}] for every
     # 200 response that carried the refresh headers (#764).
     armed: list = field(default_factory=list)
+    # The answers by kind (classify_answer): {"widget": n, "restaction": n, "list": n}, the refusals ({"path",
+    # "ref", "why"}: the ref's resource/apiVersion/name, never an identity) and every RESTAction met
+    # ({"resource", "apiVersion", "name"}, once each).
+    kinds: dict = field(default_factory=dict)
+    refusals: list = field(default_factory=list)
+    restactions: list = field(default_factory=list)
 
 
 def walk(client: HttpClient, token: str, roots: list[str], *,
@@ -901,6 +1008,9 @@ def walk(client: HttpClient, token: str, roots: list[str], *,
     statuses: dict[str, int] = {}
     docs: dict[str, dict] = {}
     armed: list[dict] = []
+    kinds: dict[str, int] = {}
+    refusals: list[dict] = []
+    restactions: dict[str, dict] = {}
     t0 = time.perf_counter()
     depth = 0
     while level and depth <= max_depth and calls < max_calls:
@@ -935,14 +1045,37 @@ def walk(client: HttpClient, token: str, roots: list[str], *,
                     continue
                 if keep_docs:
                     docs[path] = doc
-                for ref in children(doc):
+                ans = classify_answer(doc, path)
+                kinds[ans.kind] = kinds.get(ans.kind, 0) + 1
+                if ans.kind == REFUSED:
+                    # an answer of a kind this walk does not model is NOT "a leaf": the ref is named and counted as
+                    # an error, and the preflight refuses the run on it
+                    ident = ref_identity(path)
+                    refusals.append({"path": path.split("?", 1)[0], "ref": ident, "why": ans.why})
+                    errors += 1
+                    if len(samples) < 5:
+                        samples.append(f"refused {ident['resource']}/{ident['apiVersion']}/{ident['name']}: {ans.why}")
+                    continue
+                if ans.kind == RESTACTION:
+                    restactions.setdefault(path, ref_identity(path))
+                for ref in (children(doc) if ans.kind == WIDGET else ()):
                     if ref not in seen:
                         seen.add(ref)
                         nxt.append(ref)
         level = nxt
         depth += 1
     return WalkResult(round((time.perf_counter() - t0) * 1000, 1), calls, errors,
-                      nbytes, round(slowest, 1), samples, statuses, docs, depth, armed)
+                      nbytes, round(slowest, 1), samples, statuses, docs, depth, armed,
+                      kinds, refusals, sorted(restactions.values(), key=lambda r: (r["resource"], r["name"])))
+
+
+def walk_closure(client: HttpClient, token: str, root: str, *,
+                 pool: concurrent.futures.Executor, per_user_parallel: int = 6,
+                 max_depth: int = 8, max_calls: int = 2000) -> WalkResult:
+    """The FULL CLOSURE walk's WalkResult (kinds, refusals and the RESTActions met included)."""
+    return walk(client, token, [root], pool=pool, children=extract_refs,
+                per_user_parallel=per_user_parallel, max_depth=max_depth,
+                max_calls=max_calls)
 
 
 def walk_page(client: HttpClient, token: str, root: str, *,
@@ -952,9 +1085,8 @@ def walk_page(client: HttpClient, token: str, root: str, *,
     (it fetches everything the sidebar menu can reach — 590 calls / 8.4 MB on
     run 6). Kept only for the separately-labelled `full_walk` report metric.
     Returns (wall_ms, calls, errors, bytes, slowest, error_samples)."""
-    r = walk(client, token, [root], pool=pool, children=extract_refs,
-             per_user_parallel=per_user_parallel, max_depth=max_depth,
-             max_calls=max_calls)
+    r = walk_closure(client, token, root, pool=pool, per_user_parallel=per_user_parallel,
+                     max_depth=max_depth, max_calls=max_calls)
     return r.wall_ms, r.calls, r.errors, r.bytes, r.slowest_ms, r.samples
 
 
@@ -1013,7 +1145,7 @@ def menu_evidence(client: HttpClient, token: str, shell: WalkResult, routes: lis
     if hit is None:
         return {"found": False}
     path, doc = hit
-    st = doc.get("status") or {}
+    st = classify_answer(doc).widget_status
     wd = st.get("widgetData") or {}
     ref = (doc.get("spec") or {}).get("apiRef") or {}
     out = {"found": True, "path": path, "items": len(wd.get("items") or []),
@@ -5414,6 +5546,7 @@ def _preflight(client: HttpClient, token: str, portal: "Portal", *,
                                             per_user_parallel=per_user_parallel)
         out["first_load_shell"] = {"calls": shell.calls, "errors": shell.errors,
                                    "wall_ms": shell.wall_ms, "statuses": shell.statuses}
+        walks = [shell] + ([content] if content is not None else [])
         out["menu"] = menu_evidence(client, token, shell, routes)
         if not routes:
             out["refused"].append({"path": "(sidebar menu)", "status": None,
@@ -5427,6 +5560,7 @@ def _preflight(client: HttpClient, token: str, portal: "Portal", *,
                             per_user_parallel=per_user_parallel)
                 row.update({"tree_calls": tree.calls, "tree_depth": tree.depth,
                             "tree_bytes": tree.bytes, "tree_errors": tree.errors})
+                walks.append(tree)
             out["routes"].append(row)
             if c == "config":
                 out["refused"].append({**row, "body": (rr.body or b"")[:400].decode("utf-8", "replace")})
@@ -5445,10 +5579,23 @@ def _preflight(client: HttpClient, token: str, portal: "Portal", *,
                     f"{again['removed']}): the platform is still converging")})
         out["composite_routes"] = composite_routes(out["routes"])
         if full_walk:
-            wall, calls, errs, nbytes, slowest, samples = walk_page(
-                client, token, portal.init, pool=pool, max_depth=12, max_calls=5000)
-            out["full_walk_report_only"] = {"calls": calls, "errors": errs,
-                                            "bytes": nbytes, "wall_ms": round(wall, 1)}
+            full = walk_closure(client, token, portal.init, pool=pool, max_depth=12, max_calls=5000)
+            walks.append(full)
+            out["full_walk_report_only"] = {"calls": full.calls, "errors": full.errors,
+                                            "bytes": full.bytes, "wall_ms": round(full.wall_ms, 1),
+                                            # what the closure walk met, by answer kind, and every RESTAction by
+                                            # resource/apiVersion/name (never an identity)
+                                            "answer_kinds": dict(sorted(full.kinds.items())),
+                                            "restactions": full.restactions}
+        # an answer of a kind the walk does not model refuses the run, once per ref, whichever walk met it
+        seen_refused: set = set()
+        for w in walks:
+            for r in w.refusals:
+                if r["path"] + json.dumps(r["ref"], sort_keys=True) in seen_refused:
+                    continue
+                seen_refused.add(r["path"] + json.dumps(r["ref"], sort_keys=True))
+                out["refused"].append({"path": r["path"], "status": 200, "answer_kind_refusal": True,
+                                       "ref": r["ref"], "body": f"an answer this walk cannot classify: {r['why']}"})
     out["ok"] = not out["refused"]
     return out
 
@@ -5505,15 +5652,46 @@ def expvar_families_read(client: HttpClient, token: str, expected: list[str], *,
     return out
 
 
+#: the longest exception message the preflight's fallback result line carries
+PREFLIGHT_EXC_MSG_MAX = 200
+
+
 def _cmd_preflight(a) -> int:
+    """The preflight command. It ALWAYS writes exactly one result line (the Job's record, kept as preflight.jsonl):
+    an exception nothing below models (run 35e: an AttributeError in the walk) is the result too, ok False with the
+    exception's type, its message (through the bench's one identity redaction) and the raising frame's file:line,
+    never a document or a body, and the exit is nonzero. Without it the Job died with a traceback and the run
+    reported only "failed without a result"."""
+    def emit(rec: dict) -> None:
+        print(json.dumps(rec, default=str), flush=True)
+
+    try:
+        return _cmd_preflight_run(a, emit)
+    except Exception as e:  # noqa: BLE001 - the one boundary: every exception becomes the result line
+        import traceback
+        from bench import identity      # in the Job: /opt/load606/bench/identity.py (load606_job)
+        frames = traceback.extract_tb(e.__traceback__)
+        where = f"{os.path.basename(frames[-1].filename)}:{frames[-1].lineno}" if frames else "unknown"
+        # the message is redacted, THEN cut to a fixed length: an exception quoting a response fragment can
+        # never carry a body into the record
+        msg = identity.redact_identity(str(e))[:PREFLIGHT_EXC_MSG_MAX]
+        emit(_redact_strings({"kind": "preflight", "ok": False, "unexpected_exception": True,
+                              "refused": [{"path": "(preflight)", "status": None,
+                                           "body": f"the preflight raised {type(e).__name__}: {msg} (at {where})"}]},
+                             identity.redact_identity))
+        print(f"preflight FAILED: {type(e).__name__} at {where}", file=sys.stderr, flush=True)
+        return 2
+
+
+def _cmd_preflight_run(a, emit) -> int:
     client = HttpClient(a.snowplow_url)
     t0 = time.perf_counter()
     try:
         tok = login(a.authn_url, a.user, a.password)
     except Exception as e:  # noqa: BLE001
-        print(json.dumps({"kind": "preflight", "ok": False,
-                          "refused": [{"path": "/basic/login", "status": None,
-                                       "body": f"{type(e).__name__}: {e}"}]}), flush=True)
+        emit({"kind": "preflight", "ok": False,
+              "refused": [{"path": "/basic/login", "status": None,
+                           "body": f"{type(e).__name__}: {e}"}]})
         return 2
     login_ms = (time.perf_counter() - t0) * 1000
     res = preflight(client, tok, _portal_from_args(a), full_walk=a.full_walk)
@@ -5537,7 +5715,7 @@ def _cmd_preflight(a) -> int:
             res["refused"].append({"path": "(expvar families)", "status": None, "body": why})
         if problems:
             res["ok"] = False
-    print(json.dumps(res, default=str), flush=True)
+    emit(res)
     if not res["ok"]:
         print("preflight REFUSED: " + "; ".join(
             f"{x['path']} -> {x['status']}" for x in res["refused"]), file=sys.stderr, flush=True)
