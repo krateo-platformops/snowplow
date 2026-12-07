@@ -214,7 +214,9 @@ INIT = ("/call?resource=layouts&apiVersion=widgets.templates.krateo.io/v1beta1"
 
 
 def W(kind, refs: dict, wd: dict | None = None):
-    return {"kind": kind, "status": {"widgetData": wd or {}, "resourcesRefs": {"items": [
+    # a real snowplow widget answer always carries apiVersion and kind (the widgets group)
+    return {"apiVersion": "widgets.templates.krateo.io/v1beta1", "kind": kind,
+            "status": {"widgetData": wd or {}, "resourcesRefs": {"items": [
         {"id": i, "path": p, "verb": "GET", "allowed": True} for i, p in refs.items()]}}}
 
 
@@ -344,17 +346,20 @@ def test_the_preflight_job_redacts_with_the_shipped_identity_module(tmp_path):
     (mount / "probe.py").write_text(
         "import json, load606\n"
         f"ERR = {FORBIDDEN!r}\n"
+        f"MENU = {P('menus', 'sidebar-nav')!r}\n"
+        f"INIT = {INIT!r}\n"
         "class C:\n"
         "    def get(self, path, token):\n"
         "        if 'app-shell' in path:\n"
-        "            doc = {'kind': 'Layout', 'status': {'widgetData': {'sider': {'resourceRefId': 'm'}},\n"
-        "                   'resourcesRefs': {'items': [{'id': 'm', 'path': '/call?menu', 'verb': 'GET', 'allowed': True}]}}}\n"
-        "        elif path == '/call?menu':\n"
-        "            doc = {'kind': 'Menu', 'status': {'error': ERR, 'widgetData': {'items': []}}}\n"
+        "            doc = {'apiVersion': 'widgets.templates.krateo.io/v1beta1', 'kind': 'Layout', 'status': {'widgetData': {'sider': {'resourceRefId': 'm'}},\n"
+        "                   'resourcesRefs': {'items': [{'id': 'm', 'path': MENU, 'verb': 'GET', 'allowed': True}]}}}\n"
+        "        elif path == MENU:\n"
+        "            doc = {'apiVersion': 'widgets.templates.krateo.io/v1beta1', 'kind': 'Menu', 'status': {'error': ERR, 'widgetData': {'items': []}}}\n"
         "        else:\n"
-        "            doc = {}\n"
+        "            doc = {'apiVersion': 'widgets.templates.krateo.io/v1beta1', 'kind': 'Flex',\n"
+        "                   'status': {'widgetData': {}}}\n"
         "        return load606.Response(200, json.dumps(doc).encode(), 1.0)\n"
-        "print(json.dumps(load606.preflight(C(), 't', load606.Portal(init='/call?app-shell'))))\n")
+        "print(json.dumps(load606.preflight(C(), 't', load606.Portal(init=INIT))))\n")
     p = subprocess.run([sys.executable, "-E", "-s", str(mount / "probe.py")], cwd=tmp_path,
                        capture_output=True, text=True, timeout=60)
     assert p.returncode == 0, p.stderr

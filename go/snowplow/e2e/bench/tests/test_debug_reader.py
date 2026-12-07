@@ -132,6 +132,7 @@ DEBUG_READERS = {
         "mem_sample": "(helper: reached through memwatch)",
         "cpu_profiler": "(helper: reached through memwatch)",
         "_cmd_preflight": "test_the_preflight_reads_the_expvar_families_as_the_debug_reader",
+        "_cmd_preflight_run": "test_the_preflight_reads_the_expvar_families_as_the_debug_reader",
         "expvar_families_read": "(helper: reached through _cmd_preflight)",
     },
     "bench/full_widen.py": {
