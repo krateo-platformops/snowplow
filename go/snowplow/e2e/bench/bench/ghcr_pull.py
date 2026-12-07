@@ -100,7 +100,8 @@ had its first attempt, its reference again while what is left of the bound
 holds the reference's whole share; the step never runs past its bound). Only
 when the bound has no room left is it refused, as NO ANSWER, naming the call
 (the token exchange, the manifest read, the chart blob read, the chart files
-read, helm template), its attempts and the bound: exit 4 (EXIT_NO_ANSWER),
+read, helm template), its attempts and the bound: exit 4 (EXIT_NO_ANSWER; exit 6, EXIT_UNREACHABLE, when
+every such call never reached the registry: a name that does not resolve, a refused connection),
 apart from the registry's own answers (a 401 / 403 / 404, a manifest that does
 not parse: exit 3, EXIT_REFUSED, as before).
 
@@ -134,7 +135,7 @@ import urllib.request
 
 from bench.gke import DEFAULT_CLUSTER_VERSION
 from bench.noanswer import (NO_ANSWER_ERRORS, NO_ANSWER_STATUS, SSL_DROP_REASONS,  # noqa: F401
-                            SSL_DROPS, TEMPORARY_EAI, Budget, NoAnswer, attempt, phase, unanswered)
+                            SSL_DROPS, UNREACHABLE, Budget, NoAnswer, attempt, phase, unanswered)
 
 KEYS = ("GHCR_PULL_USERNAME", "GHCR_PULL_TOKEN")
 DEFAULT_ENV_FILE = os.path.expanduser("~/.config/snowplow-bench/ghcr-pull.env")
@@ -181,27 +182,21 @@ PARSE_BOUND_S = RENDER_BOUND_S
 #:   (2026-11-01, the review's shape `kN: {a: 1, b: [x, y]}`): the review's two 5 MiB values.yaml
 #:   are refused in 0.01 s, +1.7 MiB; just under the cap (2,260,389 B) parses in 2.9 s, +203 MiB
 #:   with libyaml, 10.3 s, +273 MiB without: inside PARSE_BOUND_S either way.
-#: Measured 2026-10-31 by this preflight's own `measured` record over the charts run 20 pulls, on the
-#: real installer 0.3.468 with the bench's values (largest blob / largest file / inflated / render,
-#: bytes): agentgateway-controller 0.2.0 298,188 / 1,041,093 / 2,753,178 / 2,665,855;
-#: agentgateway-policies 0.2.18 152,818 / 141,400 / 593,530 / 99,113; the pinned alert-provider
-#: 0.2.53 9,429 / 10,094 / 31,001 / 15,495; github-provider-kog 0.6.0 88,778 / 15,708 / 386,177 /
-#: 361,843; krateo-marketplace-catalog 0.1.2 42,296 / 284,927 / 363,923 / 390,039; and the installer
-#: 0.3.468 itself 363,138 / 833,982 / 1,622,254 / 32,104. Parsed in-process (Chart.yaml +
-#: values.yaml, all of a chart's, bytes; 2026-11-01): agentgateway-policies 0.2.18 141,293;
-#: agentgateway-controller 0.2.0 17,621; alert-provider 0.2.53 7,451; github-provider-kog 0.6.0 1,644;
-#: krateo-marketplace-catalog 0.1.2 681. Tar members (2026-11-01): github-provider-kog 0.6.0 125;
-#: agentgateway-policies 0.2.18 41; agentgateway-controller 0.2.0 30; alert-provider 0.2.53 8;
-#: krateo-marketplace-catalog 0.1.2 6. Deepest (maps and lists, the top one counted: NEST_MAX below;
-#: a chart's own files / its render, 2026-11-12, the same versions from a local helm cache rendered
-#: with installer 0.3.468's componentValues): agentgateway-controller 0.2.0 4 / 40 (its CRDs'
-#: schemas); agentgateway-policies 0.2.18 6 / 10; alert-provider 0.2.53 4 / 10; github-provider-kog
-#: 0.6.0 2 / 10; installer 0.3.468 6 / 7; krateo-marketplace-catalog 0.1.2 1 / 3.
-#: tests/fixtures/ghcr_measured_0_3_468.json holds that record, and a test pins REAL_LARGEST to it. Every run records its own under
+#: Re-measured 2026-12-07 (#1771) by this preflight's own `measured` record over the 24 charts the run35e
+#: install pulls (installer 0.3.754 with the bench's values, both arms of the no-quota rehearsal at bench
+#: 3fbf787e; the same chart rendered with each arm's own values: the larger). The largest of each, and the
+#: chart that holds it: blob 360,173 (agentgateway-controller 0.3.3), largest file 1,214,185 (the same),
+#: inflated 3,089,984 (the same), render 2,984,466 (the same), parsed in-process (Chart.yaml + values.yaml,
+#: all of a chart's) 160,801 (agentgateway-policies 0.4.0), tar members 269 (kagent 0.1.27), deepest
+#: (maps and lists, the top one counted: NEST_MAX below; a chart's own files / its render) 7 (cert-manager
+#: 0.10.0) / 40 (agentgateway-controller 0.3.3's render, its CRDs' schemas). The previous record (installer
+#: 0.3.468, six charts, 2026-10-31 / 11-01 / 11-12) was exceeded by github-provider-kog 0.16.2 (members 134),
+#: kagent 0.1.27 (members 269, parsed 149,729), agentgateway-controller 0.3.3 and agentgateway-policies 0.4.0.
+#: tests/fixtures/ghcr_measured_0_3_754.json holds that record, and a test pins REAL_LARGEST to it. Every run records its own under
 #: `measured`, and the preflight says so when one exceeds REAL_LARGEST (a stale input, #1041 R31).
 HELM_MAX_CHART, HELM_MAX_FILE = 100 * 1024 * 1024, 5 * 1024 * 1024
-REAL_LARGEST = {"blob": 363_138, "file": 1_041_093, "inflated": 2_753_178, "render": 2_665_855,
-                "parsed": 141_293, "members": 125, "deepest": 40}
+REAL_LARGEST = {"blob": 360_173, "file": 1_214_185, "inflated": 3_089_984, "render": 2_984_466,
+                "parsed": 160_801, "members": 269, "deepest": 40}
 RENDER_MARGIN = 16
 CHART_INFLATED_MAX = HELM_MAX_CHART
 CHART_FILE_MAX = HELM_MAX_FILE
@@ -239,6 +234,9 @@ MEASURED_INPUT = {"blob": "blob", "largest_file": "file", "inflated": "inflated"
 #: component the install runs that does not render with the run's values is one too (#1588 follow-up:
 #: until then recorded as "OK (render failed: ...)", while on the cluster it fails the install)
 EXIT_REFUSED, EXIT_NO_ANSWER, EXIT_UNRENDERED = 3, 4, 5
+#: every call with no answer was one that never reached the registry (#1771: a name that does not resolve, a
+#: refused connection, no route): this host's network, not the token and not the pin
+EXIT_UNREACHABLE = 6
 #: the registry API. GHCR_API_URL may point it elsewhere (the suite's fake
 #: registry), over https only: the token is never sent in clear text.
 API = os.environ.get("GHCR_API_URL", "https://ghcr.io")
@@ -1708,6 +1706,12 @@ def main(argv: list[str] | None = None) -> int:
               + ("" if refused else more), file=sys.stderr)
     if refused or unrendered:
         return EXIT_REFUSED if refused else EXIT_UNRENDERED
+    if unanswered and all(UNREACHABLE in e for e in unanswered):
+        print(f"refusing: the {UNREACHABLE} (no answer within the step's {bound:g} s bound) for "
+              f"{len(unanswered)} of this install's charts and images, so nothing is known about whether the ghcr "
+              f"pull token resolves them: check this host's DNS and network, not the token: "
+              + "; ".join(unanswered), file=sys.stderr)
+        return EXIT_UNREACHABLE
     if unanswered:
         print(f"refusing: NO ANSWER from the registry within the step's {bound:g} s bound for "
               f"{len(unanswered)} of this install's charts and images, so whether the ghcr pull token resolves "

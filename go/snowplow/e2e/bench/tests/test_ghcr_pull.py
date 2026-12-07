@@ -99,7 +99,8 @@ def _leaks():
     ("missing_chart", "agentgateway-controller:9.9.9: HTTP 404"),
     ("scope401", "krateo-agentiko/charts/agentgateway-controller:0.2.0: HTTP 401"),   # #1007 F3: under-scoped
     ("scope403", "krateo-agentiko/charts/agentgateway-controller:0.2.0: HTTP 403"),
-    ("network", "Connection refused"),
+    # ("network", ...) moved (#1771): a refused connection is no answer, asked again within the bound; the
+    # unit tests at small bounds (test_a_resolver_error_is_asked_again_within_the_bound_...) cover it
     ("http", "is not https: the token is never sent in clear text"),                 # F6
     ("redirect", "redirect to https://elsewhere.invalid/token refused"),
     ("core_feature", "krateo-agentiko/charts/incident-agent:9.9.9: HTTP 404"),        # F5: an always-on feature
@@ -140,7 +141,6 @@ def test_a_token_that_does_not_resolve_the_charts_is_refused_before_up(harness, 
         "missing_chart": lambda: {"FAKE_AGW_VERSION": "9.9.9"},
         "scope401": lambda: {"GHCR_PULL_ENV_FILE": token_file("scope401")},
         "scope403": lambda: {"GHCR_PULL_ENV_FILE": token_file("scope403")},
-        "network": lambda: {"GHCR_API_URL": "https://127.0.0.1:1"},
         "http": lambda: {"GHCR_API_URL": env["GHCR_API_URL"].replace("https://", "http://")},
         "redirect": lambda: {"GHCR_PULL_ENV_FILE": token_file("redirect")},
         "core_feature": lambda: {"FAKE_CORE_FEATURES": "showback"},   # off in the run's values (#1572)
@@ -162,7 +162,7 @@ def test_a_token_that_does_not_resolve_the_charts_is_refused_before_up(harness, 
     # token (or a registry API) that reads no chart at all is refused there, by the same cause (until then the
     # schema step's CRD charts were the first read, run 26g); so is an installer chart that does not render.
     # Any other case reaches the registry step
-    if case in ("bad_token", "network", "http", "redirect"):
+    if case in ("bad_token", "http", "redirect"):
         assert p.returncode != 0 and "source FAILED: portal readers: the pinned chart could not be fetched" in out \
             and why in out, out[-2000:]
         assert "=== step schema ===" not in out and "=== step up ===" not in out
@@ -211,7 +211,7 @@ def test_the_install_carries_057s_registry_auth_and_the_token_reaches_only_the_s
     assert all(set(c["measured"]) == {"blob", "largest_file", "inflated", "parsed", "members", "render", "deepest",
                                       "render_deepest"}
                for c in pf["charts"])
-    assert pf["caps"]["chart_members_max"] == 16 * ghcr_pull.REAL_LARGEST["members"] == 2000
+    assert pf["caps"]["chart_members_max"] == 16 * ghcr_pull.REAL_LARGEST["members"] == 4304
     assert pf["caps"]["chart_parsed_max"] == 16 * ghcr_pull.REAL_LARGEST["parsed"]
     assert pf["stale_inputs"] == []                    # the fakes are far inside every real measurement
     # the images: read from the pinned chart's own values (an empty tag = its appVersion), each
@@ -916,13 +916,13 @@ def test_the_reviews_yaml_heavy_chart_is_refused_before_any_parse(monkeypatch):
     real = ghcr_pull._yaml_loader
     monkeypatch.setattr(ghcr_pull, "_yaml_loader", lambda: parsed.append(1) or real())
     t0 = time.monotonic()
-    with pytest.raises(ghcr_pull._Refused, match=r"more than its 2260688 byte parse cap \(16 x the largest real total\)"):
+    with pytest.raises(ghcr_pull._Refused, match=r"more than its 2572816 byte parse cap \(16 x the largest real total\)"):
         ghcr_pull.read_chart_files(data)
     assert time.monotonic() - t0 < 5 and not parsed
-    assert ghcr_pull.CHART_PARSED_MAX == 16 * 141_293
+    assert ghcr_pull.CHART_PARSED_MAX == 16 * 160_801
     # just under the cap, the same shape is read whole
     under = ghcr_pull.read_chart_files(_yaml_heavy_chart((ghcr_pull.CHART_PARSED_MAX - 400) // 2))
-    assert under[4] <= ghcr_pull.CHART_PARSED_MAX and len(under[1]["c/charts/s0"]) == 43_894
+    assert under[4] <= ghcr_pull.CHART_PARSED_MAX and len(under[1]["c/charts/s0"]) == 49_896
 
 
 def test_a_chart_over_its_parse_cap_is_refused_through_chart_images(monkeypatch):
@@ -979,9 +979,9 @@ def test_a_helm_that_exits_before_reading_its_values_is_a_render_failure(tmp_pat
 def test_the_caps_input_is_the_largest_real_measurement():
     """Round 3, R31: REAL_LARGEST is not a hand-copied number on its own: it
     is the largest of each measurement in the committed record of the real
-    charts (tests/fixtures/ghcr_measured_0_3_468.json, the preflight's own
-    `measured` over installer 0.3.468)."""
-    rec = json.load(open(os.path.join(os.path.dirname(__file__), "fixtures", "ghcr_measured_0_3_468.json")))
+    charts (tests/fixtures/ghcr_measured_0_3_754.json, the preflight's own
+    `measured` over installer 0.3.754)."""
+    rec = json.load(open(os.path.join(os.path.dirname(__file__), "fixtures", "ghcr_measured_0_3_754.json")))
     largest = {}
     for c in rec["charts"]:
         for k, v in c["measured"].items():
@@ -1029,15 +1029,15 @@ def _empty_values_chart(n):
 def test_zero_byte_files_are_counted_by_the_member_cap():
     """Round 4, M1b: 2,000,000 empty values.yaml (parsed = 38 B) took 69 s
     and +619 MiB. Every member counts against 16 x the largest real chart's
-    member count (125, github-provider-kog 0.6.0), header by header: refused
+    member count (269, kagent 0.1.27), header by header: refused
     as soon as the cap is passed, not after the walk."""
     import time
     data = _empty_values_chart(200_000)
     t0 = time.monotonic()
-    with pytest.raises(ghcr_pull._Refused, match=r"more than its 2000 member cap \(16 x the largest real chart's\)"):
+    with pytest.raises(ghcr_pull._Refused, match=r"more than its 4304 member cap \(16 x the largest real chart's\)"):
         ghcr_pull.read_chart_files(data)
     assert time.monotonic() - t0 < 2
-    assert ghcr_pull.CHART_MEMBERS_MAX == 16 * 125
+    assert ghcr_pull.CHART_MEMBERS_MAX == 16 * 269
     # at the cap it is read: the cap is the rule, not the shape
     charts, vals, _, _, parsed, members, _ = ghcr_pull.read_chart_files(_empty_values_chart(1999))
     assert (members, parsed, len(vals)) == (2000, 38, 1999)
@@ -1516,7 +1516,7 @@ def _ssl_reason(reason):
     (lambda: _ssl_reason("UNEXPECTED_EOF_WHILE_READING"), "the TLS connection ended (SSLError: UNEXPECTED_EOF_WHILE_READING)"),
     (lambda: __import__("urllib.error").error.URLError(
         __import__("socket").gaierror(__import__("socket").EAI_AGAIN, "Temporary failure in name resolution")),
-     "name resolution failed for now (Temporary failure in name resolution)"),
+     "registry unreachable from this host: name resolution failed (Temporary failure in name resolution)"),
     (lambda: __import__("urllib.error").error.HTTPError("u", 408, "Request Timeout", {}, None),
      "HTTP 408 Request Timeout: the registry did not answer for it now"),
 ])
@@ -1531,11 +1531,8 @@ def test_a_tls_drop_a_temporary_dns_failure_and_408_are_no_answer(monkeypatch, e
 
 @pytest.mark.parametrize("exc", [
     lambda: __import__("urllib.error").error.URLError(__import__("ssl").SSLCertVerificationError(1, "verify failed")),
-    lambda: __import__("urllib.error").error.URLError(
-        __import__("socket").gaierror(__import__("socket").EAI_NONAME, "nodename nor servname provided")),
-    lambda: __import__("urllib.error").error.URLError(ConnectionRefusedError(61, "Connection refused")),
 ])
-def test_a_certificate_a_name_that_does_not_exist_and_a_refused_connection_are_answers(monkeypatch, exc):
+def test_a_certificate_that_does_not_verify_is_an_answer(monkeypatch, exc):
     _flaky(monkeypatch, _is_chart_manifest_get, times=None, exc=exc)
     r = ghcr_pull.chart_images(AGW, "agentgateway-policies", "0.2.18", FAKE_GHCR_USER, FAKE_GHCR_TOKEN, {}, HELM,
                                budget=ghcr_pull.Budget(sleep=lambda s: None))
@@ -1648,3 +1645,111 @@ def test_a_definitive_refusal_wins_over_no_answer(monkeypatch, tmp_path, capsys)
     head = next(ln for ln in err.splitlines() if ln.startswith("refusing: "))
     assert head.startswith("refusing: the ghcr pull token does not resolve every chart and image this install pulls: ")
     assert "HTTP 403 Forbidden" in head and " (and NO ANSWER for 1 more: " in head and "agw-init" in head
+
+
+# ─── #1771: a host that cannot reach the registry is not the token's fault ───────────────────────
+
+
+def _gai(code=None):
+    import socket
+    import urllib.error
+    code = socket.EAI_NONAME if code is None else code
+    return lambda: urllib.error.URLError(socket.gaierror(code, "nodename nor servname provided, or not known"))
+
+
+def _refused():
+    import urllib.error
+    return urllib.error.URLError(ConnectionRefusedError(61, "Connection refused"))
+
+
+@pytest.mark.parametrize("exc,why", [
+    (_gai(), "registry unreachable from this host: name resolution failed (nodename nor servname provided, or not known)"),
+    (_refused, "registry unreachable from this host: Connection refused"),
+])
+def test_a_resolver_error_and_a_refused_connection_are_no_answer_named_unreachable(monkeypatch, exc, why):
+    """Errno 8 (EAI_NONAME, "nodename nor servname provided") was read as the registry's answer and refused
+    as the token's fault: the rehearsal of run35e at 3fbf787e, a local DNS outage of ten minutes."""
+    _flaky(monkeypatch, _is_chart_manifest_get, times=None, exc=exc)
+    r = ghcr_pull.chart_images(AGW, "agentgateway-policies", "0.2.18", FAKE_GHCR_USER, FAKE_GHCR_TOKEN, {}, HELM,
+                               budget=ghcr_pull.Budget(sleep=lambda s: None))
+    assert r["no_answer"] and f"its images unknown: no answer from the manifest read ({why})" in r["error"], r["error"]
+
+
+@pytest.mark.serial  # asserts the step ends within its bound on the wall clock
+def test_a_resolver_error_is_asked_again_within_the_bound_then_refused_as_unreachable_exit_6(monkeypatch, tmp_path, capsys):
+    """The stated bound ("a call with no answer is asked again within it") holds for a resolver error: every
+    attempt counted at its whole bound, never past the step's bound, then exit 6 naming the host, never
+    "does not resolve" (exit 3) and never the token."""
+    import time
+    _small_bounds(monkeypatch)
+    seen = _flaky(monkeypatch, _is_chart_manifest_get, times=None, exc=_gai())
+    t0 = time.monotonic()
+    rc = ghcr_pull.main(_installer(tmp_path))
+    took = time.monotonic() - t0
+    err = capsys.readouterr().err
+    pf = json.loads((tmp_path / "pf.json").read_text())
+    assert rc == ghcr_pull.EXIT_UNREACHABLE == 6, err[-2000:]
+    assert "does not resolve" not in err and "NO ANSWER from the registry" not in err
+    assert "refusing: the registry unreachable from this host (no answer within the step's " in err
+    assert "check this host's DNS and network, not the token" in err
+    pol = next(c for c in pf["charts"] if c["chart"].endswith("/agentgateway-policies"))
+    assert pol["no_answer"] and pol["attempts"] >= 2 and pol["attempts"] == seen["n"]
+    assert pol["attempts"] <= pf["bound_s"] / ghcr_pull.HTTP_BOUND_S
+    assert took <= pf["bound_s"] + 5, (took, pf["bound_s"])
+
+
+def test_a_resolver_error_that_clears_within_the_bound_does_not_refuse_the_run(monkeypatch, tmp_path, capsys):
+    """The ten-minute DNS outage, in miniature: the manifest read cannot resolve once, then answers."""
+    _small_bounds(monkeypatch)
+    seen = _flaky(monkeypatch, _is_chart_manifest_get, times=1, exc=_gai())
+    assert ghcr_pull.main(_installer(tmp_path)) == 0, capsys.readouterr().err[-2000:]
+    assert seen["n"] == 1
+
+
+def test_a_401_and_a_resolver_error_are_refused_differently(monkeypatch, tmp_path, capsys):
+    """401 is the token's answer: exit 3, "does not resolve", at its first attempt. A resolver error is neither."""
+    import urllib.error
+    _small_bounds(monkeypatch)
+    seen = _flaky(monkeypatch, _is_chart_manifest_get, times=None,
+                  exc=lambda: urllib.error.HTTPError("u", 401, "Unauthorized", {}, None))
+    rc = ghcr_pull.main(_installer(tmp_path))
+    err = capsys.readouterr().err
+    assert rc == ghcr_pull.EXIT_REFUSED == 3 and seen["n"] == 1
+    assert "the ghcr pull token does not resolve every chart" in err and "HTTP 401 Unauthorized" in err
+    assert "unreachable" not in err
+
+
+def test_the_mutant_that_reads_a_resolver_error_as_an_answer_is_caught(monkeypatch):
+    """With the old classification (a name that does not exist is an answer) the resolver-error arm is refused
+    as an answer at its first attempt."""
+    import socket
+    from bench import noanswer
+    real = noanswer.unanswered
+    monkeypatch.setattr(ghcr_pull, "_unanswered",
+                        lambda e: None if isinstance(e, socket.gaierror) else real(e))
+    _flaky(monkeypatch, _is_chart_manifest_get, times=None, exc=_gai())
+    r = ghcr_pull.chart_images(AGW, "agentgateway-policies", "0.2.18", FAKE_GHCR_USER, FAKE_GHCR_TOKEN, {}, HELM,
+                               budget=ghcr_pull.Budget(sleep=lambda s: None))
+    assert not r["no_answer"] and "its images unreadable: " in r["error"]       # the wrong reading, what the arms above refuse
+
+
+@pytest.mark.parametrize("text,unreachable", [
+    ('Get "https://ghcr.io/v2/": dial tcp: lookup ghcr.io: no such host', True),
+    ('dial tcp 140.82.121.34:443: connect: connection refused', True),
+    ('dial tcp: lookup ghcr.io on [::1]:53: read udp: nodename nor servname provided', True),
+    ('dial tcp 1.2.3.4:443: connect: network is unreachable', True),
+    ('failed to authorize: 401 Unauthorized', False),
+])
+def test_helm_and_go_errors_that_never_reached_the_registry_say_unreachable(text, unreachable):
+    from bench import noanswer
+    got = noanswer.unanswered_text(text)
+    if unreachable:
+        assert got and got.startswith(noanswer.UNREACHABLE + ": ")
+    else:
+        assert got is None
+
+
+def test_run606_says_unreachable_for_the_preflights_exit_6(tmp_path):
+    out = _s_registry(tmp_path, 6, ["refusing: the registry unreachable from this host ..."])
+    assert "RECORD: registry FAILED: the registry was unreachable from this host" in out
+    assert "not the token's fault" in out and "does not resolve" not in out and out.endswith("rc=1\n")
