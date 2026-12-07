@@ -124,7 +124,7 @@ def oci_preflight(chart_ref: str, version: str, workdir: str,
 
     def read(argv, what, failed):
         try:
-            return noanswer.helm(argv, what, bound, budget, run)
+            return noanswer.helm(argv, what, bound, budget, run, host=noanswer.host_of(chart_ref))
         except noanswer.Refused as e:
             res["failures"].append(f"{failed}: {e}")
         except noanswer.NoAnswer as e:

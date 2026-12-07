@@ -174,7 +174,8 @@ def preflight(workdir: str, run=subprocess.run, budget=None) -> dict:
         budget.extend(bound)
     try:
         noanswer.helm(["helm", "pull", CHART_REF, "--version", CHART_VERSION, "-d", workdir],
-                      f"helm pull of {CHART_REF} --version {CHART_VERSION}", bound, budget, run)
+                      f"helm pull of {CHART_REF} --version {CHART_VERSION}", bound, budget, run,
+                      host=noanswer.host_of(CHART_REF))
     except noanswer.Refused as e:
         res["failures"].append(f"helm pull {CHART_REF} --version {CHART_VERSION} failed: {e}")
         return res
