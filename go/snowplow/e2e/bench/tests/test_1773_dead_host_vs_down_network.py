@@ -137,6 +137,13 @@ def test_the_evidence_is_shared_across_the_runs_steps(tmp_path):
     assert json.loads(open(f).read())["hosts"]["quay.io"] == {"answered": False, "unreachable": True}
 
 
+def _fake_clock_budget():
+    """A Budget whose clock only moves when it sleeps: a retry loop that never ends under a mutant ends the test
+    by exhausting the bound, never by spinning on the wall clock."""
+    t = [0.0]
+    return noanswer.Budget(clock=lambda: t[0], sleep=lambda s: t.__setitem__(0, t[0] + s))
+
+
 UNREACH = "Error: failed to perform \"Fetch\": Get \"https://quay.io/v2/\": dial tcp: lookup quay.io: no such host"
 
 
@@ -148,7 +155,7 @@ def _helm_run(calls):
 
 
 def test_helm_pull_of_a_dead_host_is_not_asked_again_once_another_host_answered():
-    b = noanswer.Budget(sleep=lambda s: None)
+    b = _fake_clock_budget()
     b.extend(10_000)
     b.note("ghcr.io", "answered")
     calls: list = []
@@ -160,7 +167,7 @@ def test_helm_pull_of_a_dead_host_is_not_asked_again_once_another_host_answered(
 
 
 def test_helm_pull_with_no_host_answering_is_asked_again_within_the_bound():
-    b = noanswer.Budget(sleep=lambda s: None)
+    b = _fake_clock_budget()
     b.extend(100)
     calls: list = []
     with pytest.raises(noanswer.NoAnswer) as e:
