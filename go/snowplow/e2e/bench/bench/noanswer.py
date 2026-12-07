@@ -7,11 +7,16 @@ resolve". Run 26's N1B refused it on one `helm pull` of cert-manager from quay (
 300 characters inside the signed URL, so the cause itself was lost. The other arms passed both.
 
   - CLASSIFY. A call that ends with NO ANSWER (its whole bound passed; the connection timed out, was
-    reset, aborted or dropped; a TLS connection that ended; a name resolution that failed for now;
-    HTTP 408 / 429 / 5xx: the registry cannot answer now) is not evidence about what it asked for.
+    reset, aborted or dropped; a TLS connection that ended; HTTP 408 / 429 / 5xx: the registry cannot
+    answer now) is not evidence about what it asked for. So is UNREACHABLE (#1771): no HTTP answer at
+    all because this host cannot reach the registry, a name that does not resolve (EAI_NONAME "nodename
+    nor servname provided" as much as EAI_AGAIN), a refused connection, no route. It is said as
+    "registry unreachable from this host" (UNREACHABLE), never as the token's or the pin's fault, and
+    it is asked again within the bound like any call with no answer (the run35e rehearsal lost 21
+    charts to a local DNS outage of ten minutes, inside the bound).
     `unanswered` reads a Python exception; `unanswered_text` reads a helm / Go error's text. Any other
-    failure is the registry's ANSWER (401, 403, 404, manifest unknown, a refused connection, a name
-    that does not exist, a certificate that does not verify): refused at once, as before.
+    failure is the registry's ANSWER (401, 403, 404, manifest unknown, a certificate that does not
+    verify): refused at once, as before.
   - RETRY within the bound the reads already derive (every call at its own whole bound), never a new
     knob: `Budget` turns it into a deadline. A read with no answer is asked again while what is left
     holds another whole attempt; a call with no answer counts its whole bound (the rest of it is waited
@@ -28,6 +33,7 @@ resolve". Run 26's N1B refused it on one `helm pull` of cert-manager from quay (
 
 from __future__ import annotations
 
+import errno
 import http.client
 import json
 import os
@@ -37,7 +43,7 @@ import ssl
 import subprocess
 import time
 
-__all__ = ["NoAnswer", "Refused", "Budget", "unanswered", "unanswered_text", "redact", "cause", "attempt",
+__all__ = ["NoAnswer", "Refused", "Budget", "UNREACHABLE", "unanswered", "unanswered_text", "redact", "cause", "attempt",
            "phase", "helm"]
 
 
@@ -50,14 +56,17 @@ class Refused(Exception):
 
 
 #: what ends a call with no answer: a timeout; a connection reset, aborted or dropped mid-answer; a TLS
-#: connection that ended (every call is https: a dropped connection usually surfaces as an SSL EOF); a
-#: name resolution that failed for now (EAI_AGAIN, getaddrinfo's own "temporary failure"). Never a
-#: certificate that does not verify, a refused connection or a name that does not exist: answers.
+#: connection that ended (every call is https: a dropped connection usually surfaces as an SSL EOF); and
+#: UNREACHABLE (#1771): no HTTP answer at all, this host cannot reach the registry (a name that does not
+#: resolve, whatever the resolver's errno; a refused connection; no route). Never a certificate that does
+#: not verify: an answer.
 NO_ANSWER_ERRORS = (TimeoutError, ConnectionResetError, ConnectionAbortedError, BrokenPipeError,
                     http.client.IncompleteRead)
 SSL_DROPS = (ssl.SSLEOFError, ssl.SSLZeroReturnError, ssl.SSLSyscallError)
 SSL_DROP_REASONS = frozenset({"UNEXPECTED_EOF_WHILE_READING"})
-TEMPORARY_EAI = frozenset({socket.EAI_AGAIN})
+#: the one phrase for a call that never reached the registry: not the token's or the pin's fault
+UNREACHABLE = "registry unreachable from this host"
+UNREACHABLE_ERRNOS = frozenset({errno.ECONNREFUSED, errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN})
 #: HTTP statuses that say the registry cannot answer NOW (request timeout, too many requests) besides
 #: every 5xx (its own failure): no answer about the reference
 NO_ANSWER_STATUS = frozenset({408, 429})
@@ -72,8 +81,10 @@ def unanswered(e: BaseException) -> str | None:
     if isinstance(e, SSL_DROPS) or (isinstance(e, ssl.SSLError) and getattr(e, "reason", None) in SSL_DROP_REASONS):
         reason = getattr(e, "reason", None)
         return f"the TLS connection ended ({type(e).__name__}{': ' + reason if reason else ''})"
-    if isinstance(e, socket.gaierror) and e.errno in TEMPORARY_EAI:
-        return f"name resolution failed for now ({e.strerror or 'EAI_AGAIN'})"
+    if isinstance(e, socket.gaierror):          # EAI_NONAME ("nodename nor servname provided", errno 8) too
+        return f"{UNREACHABLE}: name resolution failed ({e.strerror or e.errno})"
+    if isinstance(e, ConnectionRefusedError) or (isinstance(e, OSError) and e.errno in UNREACHABLE_ERRNOS):
+        return f"{UNREACHABLE}: {e.strerror or type(e).__name__}"
     return None
 
 
@@ -87,13 +98,26 @@ _NO_ANSWER_TEXT = [
         r"stream error: stream ID \d+; INTERNAL_ERROR",         # an HTTP/2 RST_STREAM from the CDN
         r"http2: client connection lost",
         r"server sent GOAWAY", r"server closed idle connection",
-        r"temporary failure in name resolution", r"server misbehaving",
+        r"server misbehaving",
         r"status code:? (?:408|429|5\d\d)\b", r"\b(?:408|429|5\d\d) (?:Request Timeout|Too Many Requests|"
         r"Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout|Network Authentication Required)")]
 
 
+#: what Go's resolver and dialer say when the host never reached the registry (helm pull over OCI)
+_UNREACHABLE_TEXT = [
+    re.compile(p, re.I) for p in (
+        r"no such host", r"temporary failure in name resolution", r"nodename nor servname provided",
+        r"name or service not known", r"connection refused", r"network is unreachable", r"no route to host")]
+
+
 def unanswered_text(text: str) -> str | None:
-    """The no-answer phrase in a helm / Go error's text, or None when the text is an answer."""
+    """The no-answer phrase in a helm / Go error's text, or None when the text is an answer. A host that
+    never reached the registry says UNREACHABLE first."""
+    for line in (text or "").splitlines() or [""]:
+        for rx in _UNREACHABLE_TEXT:
+            m = rx.search(line)
+            if m:
+                return f"{UNREACHABLE}: {m.group(0).strip(' :')}"
     for rx in _NO_ANSWER_TEXT:
         for line in (text or "").splitlines() or [""]:
             m = rx.search(line)

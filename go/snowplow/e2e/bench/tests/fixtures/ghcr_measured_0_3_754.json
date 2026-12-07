@@ -1,0 +1,341 @@
+{
+ "what": "the real charts the run35e install pulls (the union of both arms, the larger where an arm's own values render it differently) (installer 0.3.754, the bench's values, both arms of the no-quota rehearsal at bench 3fbf787e, 2026-12-07), measured by bench.ghcr_pull preflight's own `measured` record (blob, largest_file, inflated, parsed, members, deepest, render, render_deepest); REAL_LARGEST is the largest of each. Re-measured for #1771: the previous record (installer 0.3.468, 6 charts) was exceeded by github-provider-kog 0.16.2 members, kagent 0.1.27 members and parsed, agentgateway-controller 0.3.3 inflated / file / render, agentgateway-policies 0.4.0 parsed",
+ "charts": [
+  {
+   "chart": "oci://ghcr.io/krateo-agentiko/charts/agentgateway-controller",
+   "version": "0.3.3",
+   "measured": {
+    "blob": 360173,
+    "largest_file": 1214185,
+    "inflated": 3089984,
+    "parsed": 21510,
+    "members": 29,
+    "deepest": 5,
+    "render": 2984466,
+    "render_deepest": 40
+   }
+  },
+  {
+   "chart": "oci://ghcr.io/krateo-agentiko/charts/agentgateway-policies",
+   "version": "0.4.0",
+   "measured": {
+    "blob": 177975,
+    "largest_file": 159433,
+    "inflated": 678941,
+    "parsed": 160801,
+    "members": 44,
+    "deepest": 7,
+    "render": 109686,
+    "render_deepest": 10
+   }
+  },
+  {
+   "chart": "oci://ghcr.io/krateo-agentiko/charts/agentiko",
+   "version": "0.8.14",
+   "measured": {
+    "blob": 70648,
+    "largest_file": 65507,
+    "inflated": 212258,
+    "parsed": 25241,
+    "members": 16,
+    "deepest": 4,
+    "render": 71898,
+    "render_deepest": 7
+   }
+  },
+  {
+   "chart": "oci://ghcr.io/krateo-agentiko/charts/agentiko-mcp-server",
+   "version": "0.3.1",
+   "measured": {
+    "blob": 10090,
+    "largest_file": 9935,
+    "inflated": 38690,
+    "parsed": 7953,
+    "members": 10,
+    "deepest": 4,
+    "render": 3503,
+    "render_deepest": 9
+   }
+  },
+  {
+   "chart": "oci://ghcr.io/krateo-agentiko/charts/authn-agent",
+   "version": "0.24.3",
+   "measured": {
+    "blob": 9196,
+    "largest_file": 6265,
+    "inflated": 25207,
+    "parsed": 6724,
+    "members": 11,
+    "deepest": 3,
+    "render": 10281,
+    "render_deepest": 7
+   }
+  },
+  {
+   "chart": "oci://ghcr.io/krateo-agentiko/charts/clickhouse-mcp-server",
+   "version": "0.1.17",
+   "measured": {
+    "blob": 9743,
+    "largest_file": 10533,
+    "inflated": 31371,
+    "parsed": 11232,
+    "members": 8,
+    "deepest": 3,
+    "render": 6481,
+    "render_deepest": 10
+   }
+  },
+  {
+   "chart": "oci://ghcr.io/krateo-agentiko/charts/clickstack-agent",
+   "version": "3.1.15",
+   "measured": {
+    "blob": 11277,
+    "largest_file": 9444,
+    "inflated": 32301,
+    "parsed": 6329,
+    "members": 12,
+    "deepest": 3,
+    "render": 13736,
+    "render_deepest": 7
+   }
+  },
+  {
+   "chart": "oci://ghcr.io/krateo-agentiko/charts/config-refs-mcp-server",
+   "version": "0.3.0",
+   "measured": {
+    "blob": 5264,
+    "largest_file": 5405,
+    "inflated": 17573,
+    "parsed": 3854,
+    "members": 8,
+    "deepest": 3,
+    "render": 5418,
+    "render_deepest": 9
+   }
+  },
+  {
+   "chart": "oci://ghcr.io/krateo-agentiko/charts/core-provider-agent",
+   "version": "0.62.4",
+   "measured": {
+    "blob": 29625,
+    "largest_file": 36805,
+    "inflated": 92784,
+    "parsed": 16649,
+    "members": 13,
+    "deepest": 5,
+    "render": 53508,
+    "render_deepest": 9
+   }
+  },
+  {
+   "chart": "oci://ghcr.io/krateo-agentiko/charts/frontend-agent",
+   "version": "1.5.9",
+   "measured": {
+    "blob": 18883,
+    "largest_file": 29510,
+    "inflated": 53547,
+    "parsed": 7300,
+    "members": 11,
+    "deepest": 3,
+    "render": 34524,
+    "render_deepest": 7
+   }
+  },
+  {
+   "chart": "oci://ghcr.io/krateo-agentiko/charts/incident-agent",
+   "version": "0.3.14",
+   "measured": {
+    "blob": 45757,
+    "largest_file": 37688,
+    "inflated": 137403,
+    "parsed": 16489,
+    "members": 15,
+    "deepest": 4,
+    "render": 21415,
+    "render_deepest": 7
+   }
+  },
+  {
+   "chart": "oci://ghcr.io/krateo-agentiko/charts/installer-agent",
+   "version": "0.3.13",
+   "measured": {
+    "blob": 26186,
+    "largest_file": 38046,
+    "inflated": 74505,
+    "parsed": 7965,
+    "members": 13,
+    "deepest": 3,
+    "render": 54719,
+    "render_deepest": 7
+   }
+  },
+  {
+   "chart": "oci://ghcr.io/krateo-agentiko/charts/kagent",
+   "version": "0.1.27",
+   "measured": {
+    "blob": 182562,
+    "largest_file": 84056,
+    "inflated": 887944,
+    "parsed": 149729,
+    "members": 269,
+    "deepest": 7,
+    "render": 36602,
+    "render_deepest": 10
+   }
+  },
+  {
+   "chart": "oci://ghcr.io/krateo-agentiko/charts/kagent-crds",
+   "version": "0.1.6",
+   "measured": {
+    "blob": 270181,
+    "largest_file": 963589,
+    "inflated": 2320026,
+    "parsed": 2862,
+    "members": 25,
+    "deepest": 3,
+    "render": 2261932,
+    "render_deepest": 31
+   }
+  },
+  {
+   "chart": "oci://ghcr.io/krateo-agentiko/charts/model-configs",
+   "version": "0.1.2",
+   "measured": {
+    "blob": 12765,
+    "largest_file": 11830,
+    "inflated": 40536,
+    "parsed": 12610,
+    "members": 6,
+    "deepest": 3,
+    "render": 2304,
+    "render_deepest": 3
+   }
+  },
+  {
+   "chart": "oci://ghcr.io/krateo-agentiko/charts/repo-mcp-server",
+   "version": "0.1.9",
+   "measured": {
+    "blob": 6855,
+    "largest_file": 6140,
+    "inflated": 20909,
+    "parsed": 5035,
+    "members": 7,
+    "deepest": 3,
+    "render": 5492,
+    "render_deepest": 9
+   }
+  },
+  {
+   "chart": "oci://ghcr.io/krateo-agentiko/charts/snowplow-agent",
+   "version": "1.2.6",
+   "measured": {
+    "blob": 15155,
+    "largest_file": 16206,
+    "inflated": 40863,
+    "parsed": 7278,
+    "members": 11,
+    "deepest": 3,
+    "render": 21269,
+    "render_deepest": 7
+   }
+  },
+  {
+   "chart": "oci://ghcr.io/krateo-blueprints/charts/cert-manager",
+   "version": "0.10.0",
+   "measured": {
+    "blob": 154629,
+    "largest_file": 325618,
+    "inflated": 1362587,
+    "parsed": 68653,
+    "members": 58,
+    "deepest": 7,
+    "render": 1043655,
+    "render_deepest": 38
+   }
+  },
+  {
+   "chart": "oci://ghcr.io/krateo-blueprints/charts/cert-manager-issuers",
+   "version": "0.18.0",
+   "measured": {
+    "blob": 4339,
+    "largest_file": 5444,
+    "inflated": 13718,
+    "parsed": 3587,
+    "members": 4,
+    "deepest": 4,
+    "render": 934,
+    "render_deepest": 3
+   }
+  },
+  {
+   "chart": "oci://ghcr.io/krateo-blueprints/charts/github-provider-kog",
+   "version": "0.16.2",
+   "measured": {
+    "blob": 126258,
+    "largest_file": 35718,
+    "inflated": 557473,
+    "parsed": 2968,
+    "members": 134,
+    "deepest": 2,
+    "render": 528338,
+    "render_deepest": 10
+   }
+  },
+  {
+   "chart": "oci://ghcr.io/krateo-blueprints/charts/internal-ca-bundle",
+   "version": "0.16.0",
+   "measured": {
+    "blob": 2079,
+    "largest_file": 1900,
+    "inflated": 5383,
+    "parsed": 2185,
+    "members": 4,
+    "deepest": 3,
+    "render": 439,
+    "render_deepest": 7
+   }
+  },
+  {
+   "chart": "oci://ghcr.io/krateo-blueprints/charts/krateo-marketplace-catalog",
+   "version": "0.1.2",
+   "measured": {
+    "blob": 42296,
+    "largest_file": 284927,
+    "inflated": 363923,
+    "parsed": 681,
+    "members": 6,
+    "deepest": 1,
+    "render": 390039,
+    "render_deepest": 3
+   }
+  },
+  {
+   "chart": "oci://ghcr.io/krateo-blueprints/charts/trust-manager",
+   "version": "0.17.0",
+   "measured": {
+    "blob": 25322,
+    "largest_file": 34477,
+    "inflated": 124815,
+    "parsed": 17654,
+    "members": 25,
+    "deepest": 6,
+    "render": 37402,
+    "render_deepest": 21
+   }
+  },
+  {
+   "chart": "oci://ghcr.io/krateo-platformops/charts/alert-provider",
+   "version": "0.2.91",
+   "measured": {
+    "blob": 11624,
+    "largest_file": 13216,
+    "inflated": 40192,
+    "parsed": 7995,
+    "members": 10,
+    "deepest": 3,
+    "render": 16460,
+    "render_deepest": 10
+   }
+  }
+ ]
+}

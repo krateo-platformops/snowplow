@@ -936,7 +936,11 @@ portal_readers() {
   (( rc == 0 )) && return 0
   why="$(sed -n 's/^refusing: //p' "$KERR" | head -1)"
   : > "$KERR"     # the refusal is the failure's own line, said once
-  if (( rc == 4 )); then
+  if (( rc == 4 )) && [[ "$why" == *"registry unreachable from this host"* ]]; then
+    # #1771: no HTTP answer at all because this host cannot reach the registry (a name that cannot be looked up, a refused connection):
+    # not the token's fault and not a pin's
+    record_failure "source FAILED: the registry was unreachable from this host while reading the portal's charts (${why}): check this host's DNS and network; whether the bench's base group may read the portal is unknown"
+  elif (( rc == 4 )); then
     record_failure "source FAILED: the registry gave NO ANSWER for the portal's charts within the registry reads' bound (${why:-no reason given}): whether the bench's base group may read the portal is unknown"
   else
     record_failure "source FAILED: portal readers: ${why:-bench.portal_readers exited ${rc} ($OUT/portal-readers.json)}"
@@ -1306,6 +1310,7 @@ s_registry() {
   case "$rc" in
     0) ;;
     5) record_failure "registry FAILED: a component this install runs cannot be rendered with the values the run installs with, so the install would fail on the cluster (above: the component and helm's error)"; return 1 ;;
+    6) record_failure "registry FAILED: the registry was unreachable from this host (a name that cannot be looked up, a refused connection: above, per chart and image): not the token's fault and not a pin's, check this host's DNS and network"; return 1 ;;
     4) record_failure "registry FAILED: the registry gave NO ANSWER for some of this install's private charts and images within the step's bound (above: which call, how often): whether the ghcr pull token resolves them is unknown"; return 1 ;;
     *) record_failure "registry FAILED: the ghcr pull token does not resolve this install's private charts and images"; return 1 ;;
   esac
