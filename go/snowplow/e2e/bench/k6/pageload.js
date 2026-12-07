@@ -66,7 +66,7 @@ export const OBSERVER = `(() => {
   // a new load starts: what the last one saw of live updates and answers is not this one's
   const restart = (now, from) => {
     b.navT0 = now; b.saw = false; b.goneAt = 0; b.lastAnswer = null;
-    b.liveFrames = 0; b.liveRefetches = 0; b.liveFirst = 0; b.liveEv = []; b.loadKeys = {};
+    b.liveFrames = 0; b.liveRefetches = 0; b.liveFirst = 0; b.liveEv = []; b.streamOpens = []; b.loadKeys = {};
     b.hops = []; b.markFrom = from === undefined ? now : from;
   };
   // #1717: one history hop, as the page's own router made it: its kind and the path ALONE, on the load's clock
@@ -145,7 +145,9 @@ export const OBSERVER = `(() => {
         const type = (r.headers && r.headers.get && r.headers.get('content-type')) || '';
         if (r.ok && type.toLowerCase().indexOf('text/event-stream') === 0) {
           sse[s]++
-          // #1775: when the /refreshes stream (re)opened, on the load clock; never a key (a reconnect re-fetches the armed widgets)
+          // #1775: when the /refreshes stream (re)opened, on the load clock, at its response headers; never a key (a
+          // reconnect re-fetches the armed widgets). Only this fetch-based stream path is recorded, not an older SPA's
+          // EventSource. Reset per load (restart), at most 64 within one load.
           if (s === 'refreshes' && b.streamOpens.length < 64) b.streamOpens.push(performance.now())
           // the refresh frames' keys: what a live update is, to tell its re-fetches from the load's own requests
           if (s === 'refreshes' && r.clone) {
@@ -623,7 +625,7 @@ function loadOf (b, here, testids) {
                     liveRefetches: b.liveRefetches || 0, liveFrames: b.liveFrames || 0,
                     liveFirst: b.liveFirst || 0, readMs: readNow - b.navT0,
                     // #1775: provenance of a late request: when refresh frames and /refreshes stream (re)opens reached the page
-                    // (ms from the click, at most 32 each): offsets only, no key, no name
+                    // (ms from the click, at most 32 each): offsets only, no key, no name; a stream open is its response headers
                     liveFrameMs: at(b.liveEv || []), streamOpenMs: at((b.streamOpens || []).map((x) => ({ at: x }))) }
   return { ms: end - b.navT0, saw: b.saw, ended, final: finalOf, path: here, states, t0: performance.timeOrigin + b.navT0,
            read: performance.timeOrigin + readNow }
@@ -639,13 +641,18 @@ function loadOf (b, here, testids) {
 // that reads the load (and its navigation record) in the same turn that judged it settled, so `read` is the settle
 // instant and nothing can begin between the two. A call that begins after it is during=between, the load's end is
 // the end the settle judged, and a request that begins before it is pending (the settle waits) or answered (its end
-// is the load's). Returns the expression for waitForFunction: false while not settled, true once the load is on
-// window.__benchLoad. Self-contained sources, like settledNow.
+// is the load's). Returns the expression for waitForFunction: false while not settled, true once the page settled:
+// the load is then on window.__benchLoad, or, when reading it threw, window.__benchLoad is null and
+// window.__benchLoadError says why (the caller fails loudly: an instrument error is not "did not settle", and the
+// settle is not retried). Self-contained sources, like settledNow.
 export function settleReadSource (arg) {
   return `(${settledNow.toString()})(window.__bench, window.location.pathname, performance.now(), ${arg}) ` +
-    `&& ((window.__benchLoad = (${loadOf.toString()})(window.__bench, window.location.pathname, ` +
-    `Array.from(document.querySelectorAll('[data-testid^="widget-"]')).map((e) => e.getAttribute('data-testid')))), ` +
-    `(window.__benchLoad.nav = (${navOf.toString()})(window.__bench, window.__bench.markFrom, performance.now())), true)`
+    `&& (() => { window.__benchLoadError = null; try { ` +
+    `window.__benchLoad = (${loadOf.toString()})(window.__bench, window.location.pathname, ` +
+    `Array.from(document.querySelectorAll('[data-testid^="widget-"]')).map((e) => e.getAttribute('data-testid'))); ` +
+    `window.__benchLoad.nav = (${navOf.toString()})(window.__bench, window.__bench.markFrom, performance.now()) ` +
+    `} catch (e) { window.__benchLoad = null; window.__benchLoadError = String(e && e.message ? e.message : e).slice(0, 200) } ` +
+    `return true })()`
 }
 
 // The metric points one load writes. A page that did not settle within its

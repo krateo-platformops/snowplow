@@ -146,7 +146,10 @@ async function settled (page, path, deadline, secrets) {
   }
   const ms = Date.now() - from
   if (ms > bound) console.warn(`page settled (${path || 'sign-in'}) after ${ms} ms, past its bound of ${bound} ms`)
-  return { load: await page.evaluate(() => window.__benchLoad), bound, ms, cause: null }
+  const read = await page.evaluate(() => ({ load: window.__benchLoad, error: window.__benchLoadError }))
+  // #1775: the page settled but reading the load threw in the page: an instrument error, loud, never "did not settle"
+  if (read.error || !read.load) throw new Error(`the load's read failed in the page (${path || 'sign-in'}): ${read.error || 'no record'}`)
+  return { load: read.load, bound, ms, cause: null }
 }
 
 // `res`: settled()'s answer. `actionAt`: the driver's clock (epoch ms) just before the action, the start of a
@@ -459,7 +462,7 @@ async function runClass (s, user, k, last, deadline, prevToken, secrets) {
         await page.evaluate((p) => {
           const b = window.__bench
           b.navT0 = performance.now(); b.saw = false; b.goneAt = 0; b.lastAnswer = null
-          b.liveFrames = 0; b.liveRefetches = 0; b.liveFirst = 0; b.liveEv = []; b.loadKeys = {}; b.armClick = false
+          b.liveFrames = 0; b.liveRefetches = 0; b.liveFirst = 0; b.liveEv = []; b.streamOpens = []; b.loadKeys = {}; b.armClick = false
           b.hops = []; b.markFrom = b.navT0
           window.history.pushState({}, '', p)
           window.dispatchEvent(new PopStateEvent('popstate'))

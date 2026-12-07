@@ -378,7 +378,7 @@ def test_a_load_a_live_update_reached_says_so(tmp_path):
              {"op": "fetch", "at": 5310, "url": "/call?live"}, {"op": "answer", "at": 5400, "url": "/call?live", "key": "K"}]
     load, _ = run(tmp_path, steps, 6400)
     assert load["final"] == {"skeletonMs": None, "requestMs": 210, "mutationMs": None, "liveRefetches": 1, "liveFrames": 2,
-                             "liveFirst": 0, "readMs": 1400}
+                             "liveFirst": 0, "readMs": 1400, "liveFrameMs": [300, 301], "streamOpenMs": []}
     ops = _record_ops(tmp_path, load, {"route": "/x", "visit": "warm"})
     assert ops[0][2]["live_update"] == "yes" and ops[0][2]["ended_by"] == "request"
     quiet, _ = run(tmp_path, _warm(), 6300)

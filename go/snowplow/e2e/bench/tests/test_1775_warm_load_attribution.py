@@ -34,16 +34,24 @@ let now = 0
 const win = { __bench: { navT0: 5000, saw: false, goneAt: 0, reqEnd: 5000 + sc.request_ms, lastMut: 5000 + sc.mutation_ms,
   count: 0, open: [], liveRefetches: 0, liveFrames: 0, liveFirst: 0, hops: [], marks: [], marksRejected: 0, marksObserved: false,
   markFrom: 5000 }, location: { pathname: '/search' }, performance: { timeOrigin: 1000000, now: () => now } }
-const doc = { querySelectorAll: () => [] }
+const doc = { querySelectorAll: () => { if (sc.throws) throw new Error('boom in the page'); return [] } }
 const ctx = vm.createContext({ window: win, document: doc, performance: win.performance, Array })
 const expr = pl.settleReadSource(JSON.stringify({ path: '/search', quiet: pl.QUIET_MS }))
 const polls = []
 for (const t of sc.polls) { now = 5000 + t; polls.push(vm.runInContext(expr, ctx)) }
 const r = win.__benchLoad
+// what the OLD second read would have said: the load read again after a late DOM change (the run35e arm C shape)
+let lateMs = null
+if (sc.late_mutation_ms !== undefined && r) {
+  win.__bench.lastMut = 5000 + sc.late_mutation_ms
+  now = 5000 + sc.late_read_at
+  Object.defineProperty(globalThis, 'performance', { value: win.performance, configurable: true })
+  lateMs = pl.loadOf(win.__bench, '/search', []).ms
+}
 const calls = sc.calls.map(([f, e], i) => ({ resource: 'r', name: 'n' + i, namespace: '', ms: e, status: 200, protocol: 'h2',
   start: 1000000 + 5000 + f, fetch: 0, connectStart: 0, connectEnd: 0, requestStart: 1, responseStart: 2, responseEnd: e }))
 const ops = r ? pl.callOps(calls, { route: '/search', visit: 'warm', during: 'load' }, r.t0, '5:547', r.read) : []
-process.stdout.write(JSON.stringify({ polls, read_ms: r ? r.final.readMs : null, ms: r ? r.ms : null,
+process.stdout.write(JSON.stringify({ polls, error: win.__benchLoadError, late_ms: lateMs, read_ms: r ? r.final.readMs : null, ms: r ? r.ms : null,
   ops: ops.map(([, v, tags, timing]) => ({ v, during: tags.during, timing: JSON.parse(timing) })) }))
 """
 
@@ -116,10 +124,10 @@ def test_a_call_that_began_before_the_settle_is_still_the_loads_and_still_caught
 @needs_node
 def test_mutant_the_settle_without_the_read_in_the_same_turn_fails(tmp_path):
     """the expression that only judges the settle leaves no load read at the settle instant: red"""
-    a = "`&& ((window.__benchLoad = (${loadOf.toString()})"
-    m = "`|| false && ((window.__benchLoad = (${loadOf.toString()})"
+    a = "window.__benchLoad = (${loadOf.toString()})"
+    m = "window.__benchLoadX = (${loadOf.toString()})"
     out = _drive(tmp_path, B, [500.0, 1100.0], mutate=(a, m))
-    assert out["read_ms"] is None and out["ops"] == []            # the assertions of the settle test above fail
+    assert out["read_ms"] is None and out["ops"] == [] and out["error"]       # no read at the settle instant: the settle test fails
 
 
 def test_browser_js_settles_and_reads_in_one_page_turn():
@@ -178,3 +186,43 @@ process.stdout.write(JSON.stringify({ fin: JSON.parse(fin), t: JSON.parse(t) }))
     got = json.loads(p.stdout)
     assert got["fin"]["live_frame_ms"] == [300] and got["fin"]["stream_open_ms"] == [500]
     assert got["t"]["keyed"] is True and got["t"]["armed"] is False
+
+
+# ─── review of #1778: a throw is loud, C's end is shown not to move, the stream opens are per load ───
+
+@needs_node
+def test_a_throw_while_reading_the_load_is_an_instrument_error_not_a_settle_timeout(tmp_path):
+    """loadOf/navOf throwing inside the settle expression: the page still reads as settled, the load is null and the
+    error is on the page, so browser.js can fail loudly; it is not left to waitForFunction to time out as "did not settle"."""
+    out = _drive(tmp_path, dict(B, throws=True), [500.0, 1100.0])
+    assert out["polls"] == [False, True] and out["read_ms"] is None
+    assert "boom in the page" in out["error"]
+    src = (BENCH_DIR / "k6" / "browser.js").read_text()
+    i = src.index("const read = await page.evaluate")
+    assert "throw new Error(`the load's read failed in the page" in src[i:i + 600]
+    j = src.index("try {\n    // #1775")
+    assert "page did not settle" in src[j:i] and "read failed" not in src[j:i]      # the settle's catch is the settle's only
+
+
+@needs_node
+def test_a_late_dom_change_and_call_after_the_settle_do_not_move_the_loads_end(tmp_path):
+    """Arm C's shape. The settle fires at the first 50 ms poll at or after end + QUIET_MS = 90.9 + 1000. The run35e rows do
+    not store that instant (read_ms 1177.0 is the OLD, later read), so both ends of the assumption are driven: the earliest
+    (1090.9) and the latest (1140.9, one poll later). Then the late call's DOM change lands at 1173.9: the load read at
+    the settle is 90.9 ms and the late call is between; read again afterwards (the old second read) it would say 1173.9."""
+    for settle in (1090.9, 1140.9):
+        case = dict(C, late_mutation_ms=1173.9, late_read_at=1177.0)
+        out = _drive(tmp_path, case, [500.0, settle])
+        assert out["polls"] == [False, True]
+        assert abs(out["ms"] - 90.9) < 1e-6 and abs(out["read_ms"] - settle) < 1e-6, (settle, out)
+        assert abs(out["late_ms"] - 1173.9) < 1e-6                                   # the defect the old read had
+        assert [o["during"] for o in out["ops"]] == ["load", "load", "load", "between"]
+
+
+@needs_node
+def test_the_stream_opens_are_per_load_so_a_late_load_in_a_long_session_still_gets_its_opens(tmp_path):
+    """70 /refreshes opens in earlier loads fill the old per-document cap of 64; the next load's open must still be recorded"""
+    many = [s for i in range(70) for s in _stream_open(at=100 + i * 2)]
+    steps = [*many, {"op": "click", "at": 5000}, *_stream_open(url="http://10.0.0.9/content/refreshes", at=5400)]
+    o, _ = run_full(tmp_path, steps, 6500)
+    assert o["load"]["final"]["streamOpenMs"] == [401]            # the one open after the click, not the 70 before it

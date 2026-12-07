@@ -111,8 +111,8 @@ def test_mutating_the_header_read_fails_the_per_call_assertions(tmp_path):
                    ("return v === 'fresh' || v === 'stale' || v === 'cold' ? v : 'none'", "return v || 'none'"),
                    ("return v === 'fresh' || v === 'stale' || v === 'cold' ? v : 'none'", "return v || 'fresh'"),
                    ("return v === 'fresh' || v === 'stale' || v === 'cold' ? v : 'none'", "return 'none'"),
-                   ("serve: serveOutcomeOf(r.headers) }", "serve: 'none' }"),
-                   ("{ live: k.live, serve_outcome: k.serve }", "{ live: k.live, serve_outcome: 'none' }"),
+                   ("serve: serveOutcomeOf(r.headers),", "serve: 'none',"),
+                   ("{ live: k.live, serve_outcome: k.serve,", "{ live: k.live, serve_outcome: 'none',"),
                    ("m.serve_outcome = SERVE_OUTCOMES.includes(c.serve_outcome) ? c.serve_outcome : 'none'",
                     "m.serve_outcome = 'none'")):
         out = _recorded(tmp_path, mutate=mutant)

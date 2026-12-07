@@ -159,7 +159,9 @@ def test_a_page_that_cannot_observe_marks_says_so_and_a_page_with_none_says_none
 
 def test_browser_js_ships_navof_with_the_load_read_and_clears_hops_at_every_clock_start():
     src = (BENCH_DIR / "k6" / "browser.js").read_text()
-    assert "${navOf.toString()}" in src and "loadNavOf(res.load)" in src and "md.load_nav = nav" in src
+    # #1775: the read ships with the settle (pageload.settleReadSource), in one page turn
+    assert "${navOf.toString()}" in (BENCH_DIR / "k6" / "pageload.js").read_text() and "settleReadSource(arg)" in src
+    assert "loadNavOf(res.load)" in src and "md.load_nav = nav" in src
     assert "delete md.load_nav" in src
     assert src.count("b.hops = []; b.markFrom = b.navT0") == 2     # markStart, and the history fallback
     assert "load_nav" in (BENCH_DIR / "bench" / "instr1717.py").read_text()   # the evaluator reads it back
