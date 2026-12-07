@@ -385,7 +385,7 @@ def test_a_load_a_live_update_reached_says_so(tmp_path):
     assert _record_ops(tmp_path, quiet, {"route": "/x", "visit": "warm"})[0][2]["live_update"] == "no"
     fin = json.loads(_node_json(tmp_path, "pl.loadFinalOf(JSON.parse(process.argv[2]))", json.dumps(load)))
     assert fin == {"skeleton_ms": None, "request_ms": 210, "mutation_ms": None, "live_refetches": 1, "live_frames": 2,
-                   "live_first": 0, "read_ms": 1400}
+                   "live_first": 0, "read_ms": 1400, "live_frame_ms": [300, 301], "stream_open_ms": []}
 
 
 @needs_node

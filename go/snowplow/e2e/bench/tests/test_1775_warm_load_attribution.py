@@ -226,3 +226,94 @@ def test_the_stream_opens_are_per_load_so_a_late_load_in_a_long_session_still_ge
     steps = [*many, {"op": "click", "at": 5000}, *_stream_open(url="http://10.0.0.9/content/refreshes", at=5400)]
     o, _ = run_full(tmp_path, steps, 6500)
     assert o["load"]["final"]["streamOpenMs"] == [401]            # the one open after the click, not the 70 before it
+
+
+# ─── review decision: a null load with no error is that load's `load_read_failed`; a thrown error aborts ───────────────
+
+_SETTLED = r"""
+import { readFileSync } from 'node:fs'
+import * as pl from './pageload.mjs'
+const src = readFileSync('./browser.src', 'utf8')
+const i = src.indexOf('async function settled')
+const body = src.slice(i, src.indexOf('\n}\n', i) + 3)
+const CFG = { pageTimeoutMs: 60000, quietMs: 1000 }
+const sc = JSON.parse(process.argv[2])
+const make = new Function('CFG', 'settleReadSource', 'watchCause', 'QUIET_MS', 'console', body + '; return settled')
+const settled = make(CFG, pl.settleReadSource, pl.watchCause, pl.QUIET_MS, { warn () {} })
+const out = []
+for (const reads of sc.reads) {
+  const page = { waitForFunction: async () => true, evaluate: async () => reads }
+  try {
+    const r = await settled(page, '/search', Date.now() + 1000, [])
+    out.push({ ok: true, load: r.load, cause: r.cause, readFailed: !!r.readFailed,
+               ops: r.readFailed ? pl.readFailedOps({ session: 's1', route: '/search', visit: 'warm' }, 1796648617879)
+                                 : pl.recordOps(r.load, { session: 's1', route: '/search', visit: 'warm' }, 60000, 1796648617879) })
+  } catch (e) { out.push({ ok: false, error: String(e.message) }) }
+}
+process.stdout.write(JSON.stringify(out))
+"""
+
+_GOOD_LOAD = {"ms": 90.9, "saw": False, "ended": "request", "path": "/search", "states": {}, "t0": 1796648617879,
+              "final": {"liveRefetches": 0, "liveFrames": 0, "liveFirst": 0, "readMs": 1100}}
+
+
+def _settled(tmp_path, reads, mutate=None):
+    src = (BENCH_DIR / "k6" / "browser.js").read_text()
+    if mutate:
+        a, b = mutate
+        assert src.count(a) == 1, a
+        src = src.replace(a, b)
+    (tmp_path / "browser.src").write_text(src)
+    (tmp_path / "pageload.mjs").write_text((BENCH_DIR / "k6" / "pageload.js").read_text())
+    (tmp_path / "d.mjs").write_text(_SETTLED)
+    p = subprocess.run([NODE, str(tmp_path / "d.mjs"), json.dumps({"reads": reads})],
+                       capture_output=True, text=True, timeout=60, cwd=tmp_path)
+    assert p.returncode == 0, p.stderr
+    return json.loads(p.stdout)
+
+
+def _stream_of(outs):
+    """what k6 would have recorded for each outcome, as the evaluator reads it"""
+    pts = {"browser_page_load_ms": [], "browser_load_read_failed": [], "browser_page_loads": []}
+    md = {"browser_page_load_ms": [], "browser_load_read_failed": [], "browser_page_loads": []}
+    for n, o in enumerate(outs):
+        for name, v, tags in o["ops"]:
+            if name in pts:
+                pts[name].append((v, tags))
+                md[name].append({"load_id": f"5:{n}"})
+    return {"points": pts, "metadata": md, "times": {}}
+
+
+@needs_node
+def test_a_null_load_with_no_error_is_that_loads_read_failure_and_the_session_continues(tmp_path):
+    outs = _settled(tmp_path, [{"load": None, "error": None}, {"load": _GOOD_LOAD, "error": None}])
+    assert outs[0]["ok"] and outs[0]["load"] is None and outs[0]["cause"] == "load_read_failed" and outs[0]["readFailed"]
+    names = [o[0] for o in outs[0]["ops"]]
+    assert names == ["browser_load_read_failed", "browser_page_loads"]            # in the count, no time, not a timeout
+    assert outs[0]["ops"][0][2]["cause"] == "load_read_failed" and outs[0]["ops"][1][2]["load_read_failed"] == "yes"
+    assert outs[1]["ok"] and outs[1]["load"]["ms"] == 90.9                         # the next load is recorded
+    c = k6eval.load_read_check(_stream_of(outs))
+    assert c["result"] == "FAIL" and c["value"]["load_read_failed"] == 1 and "5:0" in c["why"], c
+    assert k6eval.load_read_check(_stream_of(outs[1:]))["result"] == "PASS"
+
+
+@needs_node
+def test_a_thrown_error_in_the_read_still_aborts(tmp_path):
+    outs = _settled(tmp_path, [{"load": None, "error": "boom in the page"}])
+    assert outs[0]["ok"] is False and "the load's read failed in the page" in outs[0]["error"]
+    assert "boom in the page" in outs[0]["error"]
+
+
+@needs_node
+def test_mutant_aborting_on_a_null_load_is_caught_by_the_read_failure_test(tmp_path):
+    a = "return { load: null, bound, ms, cause: 'load_read_failed', readFailed: true }"
+    outs = _settled(tmp_path, [{"load": None, "error": None}, {"load": _GOOD_LOAD, "error": None}],
+                    mutate=(a, "throw new Error('abort on a null load')"))
+    assert outs[0]["ok"] is False                       # the session would have stopped: the test above fails on it
+
+
+def test_the_read_failure_check_is_one_of_the_browser_checks_and_passes_on_a_healthy_stream(tmp_path):
+    from tests.test_k6_830 import _browser_points, _browser_summary, _write_out
+    _write_out(tmp_path, "browser", _browser_points(), _browser_summary(63), 0)
+    got = [c for c in k6eval.browser_checks(k6eval.read_k6_out(str(tmp_path), "browser"), 5) if c["check"] == "browser.loads_read"]
+    assert len(got) == 1 and got[0]["result"] == "PASS" and got[0]["value"] == {"load_read_failed": 0}

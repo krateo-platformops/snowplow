@@ -31,7 +31,7 @@ import http from 'k6/http'
 import { Counter, Trend } from 'k6/metrics'
 import {
   LOGIN, OBSERVER, QUIET_MS, callOps, freshClassTags, loadFinalOf, loadNavOf, loadStart, recordOps,
-  requestLedger, sessionEndTags, settleReadSource, signinBoundMs, switchDue, watchCause,
+  readFailedOps, requestLedger, sessionEndTags, settleReadSource, signinBoundMs, switchDue, watchCause,
 } from './pageload.js'
 
 const CFG = JSON.parse(open(__ENV.BROWSER_CONFIG || '/opt/k6/browser-config.json'))
@@ -58,6 +58,7 @@ const METRICS = {
   browser_page_loads: new Counter('browser_page_loads'),
   browser_widget_states: new Counter('browser_widget_states'),
   browser_page_timeouts: new Counter('browser_page_timeouts'),
+  browser_load_read_failed: new Counter('browser_load_read_failed'),
 }
 const SIGNIN = new Trend('browser_signin_ms', true)
 const LOGINS = new Counter('browser_logins')
@@ -98,6 +99,7 @@ export const options = {
     browser_logins: ['count>=0'],
     browser_sse_opened: ['count>=0'],
     browser_page_timeouts: ['count>=0'],
+    browser_load_read_failed: ['count>=0'],
     browser_widget_states: ['count>=0'],
     bench_frame: ['count>=0'],
     browser_request_failed_start_unseen: ['count>=0'],
@@ -148,7 +150,13 @@ async function settled (page, path, deadline, secrets) {
   if (ms > bound) console.warn(`page settled (${path || 'sign-in'}) after ${ms} ms, past its bound of ${bound} ms`)
   const read = await page.evaluate(() => ({ load: window.__benchLoad, error: window.__benchLoadError }))
   // #1775: the page settled but reading the load threw in the page: an instrument error, loud, never "did not settle"
-  if (read.error || !read.load) throw new Error(`the load's read failed in the page (${path || 'sign-in'}): ${read.error || 'no record'}`)
+  // a thrown error in loadOf/navOf is a code defect: abort. A null record with no error (the window was reset after the settle,
+  // e.g. a document navigation) is THAT load's instrument failure: recorded as load_read_failed, the session continues
+  if (read.error) throw new Error(`the load's read failed in the page (${path || 'sign-in'}): ${read.error}`)
+  if (!read.load) {
+    console.warn(`the load's record was gone after the settle (${path || 'sign-in'}): load_read_failed`)
+    return { load: null, bound, ms, cause: 'load_read_failed', readFailed: true }
+  }
   return { load: read.load, bound, ms, cause: null }
 }
 
@@ -165,7 +173,8 @@ function record (res, tags, actionAt, loadId) {
   if (nav !== null) md.load_nav = nav
   try {
     const watch = { ms: res.ms, cause: res.cause }
-    for (const [metric, value, t] of recordOps(res.load, tags, res.bound, actionAt, watch)) METRICS[metric].add(value, t)
+    const ops = res.readFailed ? readFailedOps(tags, actionAt) : recordOps(res.load, tags, res.bound, actionAt, watch)
+    for (const [metric, value, t] of ops) METRICS[metric].add(value, t)
   } finally {
     delete md.load_id
     delete md.load_final
@@ -501,7 +510,7 @@ export function teardown () { FRAME.add(1, { frame: 'end' }) }
 export function handleSummary (data) {
   const keep = {}
   for (const [name, m] of Object.entries(data.metrics)) {
-    if (/^(browser_page_load_ms|browser_first_load_skeleton_ms|browser_page_loads|browser_widget_states|browser_page_timeouts|browser_logins|browser_signin_ms|browser_sse_opened|browser_call_ms|browser_request_incomplete_ms|browser_request_failed_start_unseen|browser_fresh_class|browser_session_end|bench_frame)(\{|$)/.test(name)) keep[name] = m.values
+    if (/^(browser_page_load_ms|browser_first_load_skeleton_ms|browser_page_loads|browser_widget_states|browser_page_timeouts|browser_load_read_failed|browser_logins|browser_signin_ms|browser_sse_opened|browser_call_ms|browser_request_incomplete_ms|browser_request_failed_start_unseen|browser_fresh_class|browser_session_end|bench_frame)(\{|$)/.test(name)) keep[name] = m.values
   }
   return { [__ENV.SUMMARY_FILE || '/out/browser-summary.json']: JSON.stringify({
     kind: 'browser_summary', sessions: CFG.sessions.map((x) => x.name),

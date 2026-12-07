@@ -705,6 +705,17 @@ export function recordOps (r, tags, timeoutMs, actionAt, watch) {
   return ops
 }
 
+// #1775 (review of #1778): the page settled but its load could not be read (a null record with no error: the window was
+// reset after the settle, e.g. a document navigation). Not a settle timeout and not a code defect: that load's own
+// instrument failure, cause `load_read_failed`, recorded as one browser_load_read_failed point (its load_id rides as
+// metadata) and as a browser_page_loads point tagged load_read_failed=yes, so the load stays in the count and the
+// evaluator (k6eval.load_read_check) FAILS on it; the session continues. No page_load_ms point: there is no time.
+export function readFailedOps (tags, actionAt) {
+  const at = Number.isFinite(actionAt) ? { t0: String(Math.round(actionAt)) } : {}
+  return [['browser_load_read_failed', 1, Object.assign({}, tags, at, { cause: 'load_read_failed' })],
+    ['browser_page_loads', 1, Object.assign({}, tags, at, { load_read_failed: 'yes' })]]
+}
+
 // A settled load's own ends and the live updates that reached it, as the JSON string browser.js sets on the load's
 // page-load point as metadata `load_final` (never tags: per-load numbers). Null for a load that never settled.
 export function loadFinalOf (r) {

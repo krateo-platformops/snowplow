@@ -72,7 +72,7 @@ _KEEP = ("page_load_ms", "page_loads", "page_errors", "first_load_failed",
          "browser_page_load_ms", "browser_page_loads", "browser_widget_states",
          # the first loads' time the OLD way (their skeleton's end), for comparison with run 31 and earlier
          "browser_first_load_skeleton_ms",
-         "browser_page_timeouts", "browser_logins", "browser_signin_ms", "browser_sse_opened",
+         "browser_page_timeouts", "browser_load_read_failed", "browser_logins", "browser_signin_ms", "browser_sse_opened",
          "dropped_iterations", "clicks", "arrivals",
          # the browser's completed requests: the pair's customer witness reads them
          "browser_http_req_duration", "browser_http_req_failed",
@@ -101,7 +101,7 @@ _TIMED = ("page_load_ms", "browser_page_load_ms", "http_req_duration", "http_req
 # Timing rides as browser_call_ms' call_timing metadata (never a tag), a page
 # load's id as its own points' load_id, and the VU as every browser sample's
 # `vu` (bench/calltiming.py joins Chrome's request samples to a load by it)
-_WITH_METADATA = ("browser_call_ms", "browser_page_load_ms", "browser_http_req_duration")
+_WITH_METADATA = ("browser_call_ms", "browser_page_load_ms", "browser_http_req_duration", "browser_load_read_failed")
 _NO_METADATA: dict = {}          # shared, never written: most points carry none
 _RFC3339 = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)$")
 
@@ -1057,6 +1057,26 @@ def warm_final_check(o: dict | None) -> dict | None:
             "result": "PASS" if ok else "FAIL", **({} if ok else {"why": "; ".join(why)})}
 
 
+def load_read_check(o: dict | None) -> dict | None:
+    """browser.loads_read (#1775): a load whose page settled but whose record could not be read (the window was reset after
+    the settle) is recorded as `load_read_failed` (pageload.readFailedOps): FAIL on any, naming the loads. The load stays
+    in the count (browser_page_loads carries it), so nothing goes missing and nothing is read as "did not settle". A code
+    error in the read aborts the session instead. None for no stream."""
+    if o is None:
+        return None
+    pts = (o.get("points") or {}).get("browser_load_read_failed") or []
+    meta = list((o.get("metadata") or {}).get("browser_load_read_failed") or [])
+    meta += [{}] * (len(pts) - len(meta))
+    ids = sorted({str((md or {}).get("load_id")) for md in meta if md})
+    n = int(sum(v for v, _ in pts if isinstance(v, (int, float))))
+    ok = n == 0
+    return {"check": "browser.loads_read", "value": {"load_read_failed": n},
+            "bar": "== 0 loads whose record could not be read after the page settled",
+            "result": "PASS" if ok else "FAIL",
+            **({} if ok else {"why": f"{n} load(s) settled but their record was gone when read (load_read_failed; load ids "
+                                     f"{ids[:5]}): the page's window was reset after the settle"})}
+
+
 def browser_checks(o: dict | None, sessions: int | None, th: dict | None = None) -> list[dict]:
     th = dict(K6_THRESHOLDS, **(th or {}))
     out = [_stream_check(o, "browser", "browser_page_loads")]
@@ -1090,6 +1110,9 @@ def browser_checks(o: dict | None, sessions: int | None, th: dict | None = None)
     wf = warm_final_check(o)
     if wf is not None:
         out.append(wf)
+    lr = load_read_check(o)
+    if lr is not None:
+        out.append(lr)
     return out
 
 
