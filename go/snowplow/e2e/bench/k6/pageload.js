@@ -49,7 +49,7 @@ export const OBSERVER = `(() => {
   const b = window.__bench = { count: 0, goneAt: 0, navT0: 0, saw: false,
                                armLogin: false, submitAt: 0, signinMs: null, armClick: false,
                                reqEnd: 0, lastMut: 0, open: [], lastAnswer: null, liveEv: [],
-                               liveFrames: 0, liveRefetches: 0, liveFirst: 0, callClass: [],
+                               liveFrames: 0, liveRefetches: 0, liveFirst: 0, streamOpens: [], callClass: [],
                                armedAt: {}, loadKeys: {}, hops: [], marks: [], marksRejected: 0, marksObserved: false,
                                markFrom: 0 };
   const sel = '[data-widget-renderer]';
@@ -145,6 +145,8 @@ export const OBSERVER = `(() => {
         const type = (r.headers && r.headers.get && r.headers.get('content-type')) || '';
         if (r.ok && type.toLowerCase().indexOf('text/event-stream') === 0) {
           sse[s]++
+          // #1775: when the /refreshes stream (re)opened, on the load clock; never a key (a reconnect re-fetches the armed widgets)
+          if (s === 'refreshes' && b.streamOpens.length < 64) b.streamOpens.push(performance.now())
           // the refresh frames' keys: what a live update is, to tell its re-fetches from the load's own requests
           if (s === 'refreshes' && r.clone) {
             let buf = '';
@@ -171,13 +173,15 @@ export const OBSERVER = `(() => {
         // at the answer's headers: is it a live update's re-fetch? (its Resource Timing entry is flagged the same)
         const key = (r.headers && r.headers.get && r.headers.get('X-Snowplow-Refresh-Key')) || '';
         tok.live = tok.t >= b.navT0 && isLiveRefetch(key, tok.t, b.liveEv, b.navT0, b.armedAt);
+        tok.keyed = !!key
+        tok.armed = !!key && b.armedAt[key] !== undefined      // #1775: before this answer arms it
         // a live-read request that is the load's FIRST for its key may be the load's own request that followed an
         // armed key's frame (the one residual of the key rule): counted, so the report can bound it
         if (tok.live && key && !b.loadKeys[key]) b.liveFirst++;
         if (tok.t >= b.navT0 && key) b.loadKeys[key] = true;
         // from now on this key is armed (the portal arms a widget for refreshes from an answer carrying its key)
         if (key && b.armedAt[key] === undefined) b.armedAt[key] = performance.now();
-        try { b.callClass.push({ url: new URL(url, window.location.href).href, t: tok.t, live: tok.live, serve: serveOutcomeOf(r.headers) }); } catch (e) { /* no URL */ }
+        try { b.callClass.push({ url: new URL(url, window.location.href).href, t: tok.t, live: tok.live, serve: serveOutcomeOf(r.headers), keyed: tok.keyed, armed: tok.armed }); } catch (e) { /* no URL */ }
         if (r.clone) drain(r.clone(), () => {}).then(done); else done();
       }, done);
     }
@@ -204,7 +208,7 @@ export const OBSERVER = `(() => {
     b.callClass.forEach((c, i) => {
       if (c.url === name && (best < 0 || Math.abs(c.t - startTime) < Math.abs(b.callClass[best].t - startTime))) best = i;
     });
-    return best < 0 ? { live: false, serve: 'none' } : b.callClass.splice(best, 1)[0];
+    return best < 0 ? { live: false, serve: 'none', keyed: false, armed: false } : b.callClass.splice(best, 1)[0];
   };
   // #919: every /call the page fetches, from its own Resource Timing entry
   // (callOf); browser.js drains window.__benchCalls into browser_call_ms
@@ -232,7 +236,7 @@ export const OBSERVER = `(() => {
           if (c) {
             const k = takeClass(e.name, e.startTime);
             calls.push(Object.assign(c, timingOf(e, window.performance && window.performance.timeOrigin),
-              { live: k.live, serve_outcome: k.serve }));
+              { live: k.live, serve_outcome: k.serve, keyed: k.keyed, armed: k.armed }));
           }
         }
       }).observe({ type: 'resource', buffered: true });
@@ -426,6 +430,8 @@ export function callTiming (c, loadT0, loadId, readAt) {
   const m = { fetch: c.fetch, connect_start: c.connectStart, connect_end: c.connectEnd,
               request_start: c.requestStart, response_start: c.responseStart, response_end: c.responseEnd }
   m.serve_outcome = SERVE_OUTCOMES.includes(c.serve_outcome) ? c.serve_outcome : 'none'   // the cache outcome the answer carried
+  m.keyed = c.keyed === true           // #1775: the answer carried a refresh key (a boolean, never the key)
+  m.armed = c.armed === true           // and an earlier answer in this document had armed that key
   if (c.live) m.live = true            // the re-fetch of a live update (isLiveRefetch): not the load's own
   if (Number.isFinite(loadT0) && typeof c.start === 'number' && loadId && !startedAfter(c, readAt)) {
     m.from_load_ms = Math.round((c.start - loadT0) * 10) / 10
@@ -612,11 +618,34 @@ function loadOf (b, here, testids) {
   // the instant this record is read, on the clock of t0 and of a call's start (epoch ms), and ms from the click
   // (Run 32: the calls the page made after it are not this load's)
   const readNow = performance.now()
+  const at = (ev) => ev.filter((e) => e.at >= b.navT0).slice(0, 32).map((e) => Math.round((e.at - b.navT0) * 10) / 10)
   const finalOf = { skeletonMs: b.saw ? skel - b.navT0 : null, requestMs: off(b.reqEnd || 0), mutationMs: off(b.lastMut || 0),
                     liveRefetches: b.liveRefetches || 0, liveFrames: b.liveFrames || 0,
-                    liveFirst: b.liveFirst || 0, readMs: readNow - b.navT0 }
+                    liveFirst: b.liveFirst || 0, readMs: readNow - b.navT0,
+                    // #1775: provenance of a late request: when refresh frames and /refreshes stream (re)opens reached the page
+                    // (ms from the click, at most 32 each): offsets only, no key, no name
+                    liveFrameMs: at(b.liveEv || []), streamOpenMs: at((b.streamOpens || []).map((x) => ({ at: x }))) }
   return { ms: end - b.navT0, saw: b.saw, ended, final: finalOf, path: here, states, t0: performance.timeOrigin + b.navT0,
            read: performance.timeOrigin + readNow }
+}
+
+// Run 35e rerun (loads 5:547 and 2:898): the settle and the read were two page round trips. The first
+// (waitForFunction on settledNow) saw the page settled at poll instant T; the second (loadOf) read it some ms later,
+// at `read`. A /call the page began in between (about 1.1 to 1.2 s after the click, after the 1000 ms quiet window had
+// already passed) was not pending at T, so the settle never waited for it, but it began before `read`: it stayed
+// during=load with the load's id (callOps compares a start with the read instant), and in the other load its DOM
+// change moved loadOf's end. One load then read a time of 89.9 ms against a last "own" request ended at 1244.3 ms,
+// the other 1173.9 ms against 1177.7 ms. The read is now the settle: ONE expression, run synchronously in the page,
+// that reads the load (and its navigation record) in the same turn that judged it settled, so `read` is the settle
+// instant and nothing can begin between the two. A call that begins after it is during=between, the load's end is
+// the end the settle judged, and a request that begins before it is pending (the settle waits) or answered (its end
+// is the load's). Returns the expression for waitForFunction: false while not settled, true once the load is on
+// window.__benchLoad. Self-contained sources, like settledNow.
+export function settleReadSource (arg) {
+  return `(${settledNow.toString()})(window.__bench, window.location.pathname, performance.now(), ${arg}) ` +
+    `&& ((window.__benchLoad = (${loadOf.toString()})(window.__bench, window.location.pathname, ` +
+    `Array.from(document.querySelectorAll('[data-testid^="widget-"]')).map((e) => e.getAttribute('data-testid')))), ` +
+    `(window.__benchLoad.nav = (${navOf.toString()})(window.__bench, window.__bench.markFrom, performance.now())), true)`
 }
 
 // The metric points one load writes. A page that did not settle within its
@@ -676,7 +705,8 @@ export function loadFinalOf (r) {
   return JSON.stringify({ skeleton_ms: r.final.skeletonMs, request_ms: r.final.requestMs,
                           mutation_ms: r.final.mutationMs, live_refetches: r.final.liveRefetches,
                           live_frames: r.final.liveFrames, live_first: r.final.liveFirst || 0,
-                          read_ms: r.final.readMs })
+                          read_ms: r.final.readMs, live_frame_ms: r.final.liveFrameMs || [],
+                          stream_open_ms: r.final.streamOpenMs || [] })
 }
 
 // #1717: a settled load's navigation record (navOf: its history hops and krateo:* marks), as the JSON string browser.js

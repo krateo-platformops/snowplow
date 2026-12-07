@@ -30,8 +30,8 @@ import exec from 'k6/execution'
 import http from 'k6/http'
 import { Counter, Trend } from 'k6/metrics'
 import {
-  LOGIN, OBSERVER, QUIET_MS, callOps, freshClassTags, loadFinalOf, loadNavOf, loadOf, loadStart, navOf, recordOps,
-  requestLedger, sessionEndTags, settledNow, signinBoundMs, switchDue, watchCause,
+  LOGIN, OBSERVER, QUIET_MS, callOps, freshClassTags, loadFinalOf, loadNavOf, loadStart, recordOps,
+  requestLedger, sessionEndTags, settleReadSource, signinBoundMs, switchDue, watchCause,
 } from './pageload.js'
 
 const CFG = JSON.parse(open(__ENV.BROWSER_CONFIG || '/opt/k6/browser-config.json'))
@@ -41,7 +41,7 @@ const CFG = JSON.parse(open(__ENV.BROWSER_CONFIG || '/opt/k6/browser-config.json
 // loginTries / loginRetryMs; tests set 1 to reproduce run 11).
 const GOTO_TRIES = CFG.loginTries || 6
 const GOTO_WAIT_MS = CFG.loginRetryMs || 5000
-// a settled page's record, read back from the page (settled)
+// the bound on the sign-in's read of a settled page's record (signinBoundMs)
 const LOAD_READ_MS = 10000
 // Run 26d's sign-in gate: frontend 1.8.40 renamed the login form, every session's sign-in threw,
 // and the run measured on with 0 browser sessions. Each session adds 0 to browser_first_signins
@@ -137,9 +137,8 @@ async function settled (page, path, deadline, secrets) {
   const from = Date.now()
   const watch = Math.max(bound, deadline - from)
   try {
-    await page.waitForFunction(
-      `(${settledNow.toString()})(window.__bench, window.location.pathname, performance.now(), ${arg})`,
-      { polling: 50, timeout: watch })
+    // #1775: the settle and the load's read are ONE page turn (pageload.settleReadSource): `read` is the settle instant
+    await page.waitForFunction(settleReadSource(arg), { polling: 50, timeout: watch })
   } catch (e) {
     const ms = Date.now() - from
     console.warn(`page did not settle (${path || 'sign-in'}) within ${ms} ms (its bound ${bound} ms): ${e}`)
@@ -147,15 +146,6 @@ async function settled (page, path, deadline, secrets) {
   }
   const ms = Date.now() - from
   if (ms > bound) console.warn(`page settled (${path || 'sign-in'}) after ${ms} ms, past its bound of ${bound} ms`)
-  // page.evaluate takes only a function: run loadOf's source as an
-  // expression (waitForFunction), keep its value on window, read it back
-  // #1717: the load's own navigation record (its history hops and krateo:* marks, path-only and name-only) rides on
-  // the same read: navOf, shipped like loadOf, run on the page's own observer state at the instant of the read
-  await page.waitForFunction(
-    `(window.__benchLoad = (${loadOf.toString()})(window.__bench, window.location.pathname, ` +
-    `Array.from(document.querySelectorAll('[data-testid^="widget-"]')).map((e) => e.getAttribute('data-testid'))), ` +
-    `window.__benchLoad.nav = (${navOf.toString()})(window.__bench, window.__bench.markFrom, performance.now()), true)`,
-    { polling: 'raf', timeout: LOAD_READ_MS })
   return { load: await page.evaluate(() => window.__benchLoad), bound, ms, cause: null }
 }
 
