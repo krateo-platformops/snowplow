@@ -140,6 +140,37 @@ def test_an_arm_with_a_resize_over_the_whole_measure_is_invalid_and_voids_the_pa
     assert clusterops.gate_invalid(clusterops.gate_overlap([op(1, 900.0, 9500.0)], ivs, MARGIN)) is None
 
 
+def test_resizes_that_overlap_storm_and_churn_leave_steady_judged_and_the_pair_not_invalid():
+    """The #1710 test of this name (resizes together overlapping ALL gate phases: pair INVALID, nothing left to judge)
+    as it reads since #1774: steady is no longer an INVALID cell by overlap, so resizes over storm and churn (both in
+    storm, their settle tails reaching into churn; steady clean in both arms) leave steady the one judged cell. Storm and churn are INVALID,
+    judged_cells is steady alone, nothing is dropped from steady, and the verdict is the judged cell's: run 20's
+    steady p99 INCONCLUSIVE (no steady replica) outranks PARTIAL. The ARM rule (d) for storm+churn is unchanged:
+    an arm whose every gate phase is storm and churn, both overlapped, is INVALID by environment."""
+    # (a churn resize would put run 20's sliver of steady between two churn steps, at ~737 s, inside its settle
+    # tail: that block is dropped and the pair then needs k6 calls, which test_1774 supplies; here steady is clean)
+    a = [op(1, K0["a"] + 30, K0["a"] + 90)]                                # inside storm; tail ends before 737 s
+    b = [op(2, K0["b"] + 40, K0["b"] + 70)]                                # inside storm too
+    p = pair(a, b)
+    assert invalid_phases(p) == ["churn", "storm"] and sum(c["result"] == "INVALID" for c in p["cells"]) == 6
+    g = p["cluster_operations_gate"]
+    assert sorted(g["invalid_cells"]) == ["churn", "storm"] and g["judged_cells"] == ["steady"]
+    assert g["phase_results"]["steady"]["validity"] == "VALID"
+    assert p["verdict"] == "INCONCLUSIVE" and p["invalid_reasons"] == []
+    assert [c["check"] for c in p["checks"] if c["result"] != "PASS"] == ["customer_latency.pair[steady].p99_ms"]
+    assert not [c for c in p["checks"] if c["check"].startswith(("customer_latency.pair[storm]",
+                                                                 "customer_latency.pair[churn]"))]
+    # the arm rule: with only storm and churn as gate phases, one operation over both voids the arm
+    ivs = {"storm": [(1000.0, 1600.0)], "churn": [(1600.0, 2200.0)]}
+    why = clusterops.gate_invalid(clusterops.gate_overlap([op(1, 1100.0, 1700.0)], ivs, MARGIN))
+    assert why and why.startswith(clusterops.BY_ENV) and "overlapped every gate phase (storm, churn)" in why
+    # and one over storm alone does not
+    assert clusterops.gate_invalid(clusterops.gate_overlap([op(1, 1100.0, 1200.0)], {"storm": ivs["storm"]},
+                                                           MARGIN)) is not None        # its only phase
+    ivs2 = {**ivs, "steady": [(2200.0, 9000.0)]}
+    assert clusterops.gate_invalid(clusterops.gate_overlap([op(1, 1100.0, 1700.0)], ivs2, MARGIN)) is None
+
+
 def test_a_settle_tail_reaching_into_the_next_phase_invalidates_it_too():
     """An operation that ends before churn starts (run 20's storm is shorter than the margin, so it also holds
     storm) still holds churn INVALID: its window is [start, end + the settle margin]. Its own end `gap` before
