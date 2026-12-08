@@ -154,24 +154,28 @@ VIEW_NAMESPACES = 50                 # ... and namespaces (run606's USERS / NAME
 
 def view_sample(users: int = VIEW_POPULATION, namespaces: int = VIEW_NAMESPACES, n: int = VIEW_CLASSES) -> list[dict]:
     """The identity classes the smoke reads each list kind as, chosen the same way every time from the real
-    population (rbac_model): the largest class, the smallest class, and the platform admins' class (ties go to the
-    lowest user index). Each is read as its lowest-numbered user. Returns [{user, class, groups}], `class` a short
-    hash of the group set (no group or user name is recorded in the verdict beyond the user's index)."""
+    population (rbac_model): the largest class, the smallest class that is not the admins', and the platform
+    admins' class (ties go to the lowest user index). Each is read as its lowest-numbered user. Returns
+    [{user, class, groups}], `class` a short hash of the group set (no group or user name is recorded in the
+    verdict beyond the user's index). Exactly `n` DISTINCT classes or it raises: a population in which two of the
+    three coincide is refused loudly, never filled in silently."""
     m = rbac_model.bench_model(users, namespaces)
     members: dict[tuple, list[int]] = {}
     for i in range(1, users + 1):
         members.setdefault(tuple(sorted(rbac_model.user_groups(i, m))), []).append(i)
     first = {k: v[0] for k, v in members.items()}
     order = sorted(members, key=lambda k: first[k])
-    picks = [max(order, key=lambda k: (len(members[k]), -first[k])),
-             min(order, key=lambda k: (len(members[k]), first[k])),
-             next((k for k in order if rbac_model.ADMIN_GROUP in k), order[0])]
-    out, seen = [], set()
-    for k in picks + order:
-        if k not in seen and len(out) < n:
-            seen.add(k)
-            out.append({"user": first[k], "class": hashlib.sha1("|".join(k).encode()).hexdigest()[:8], "groups": list(k)})
-    return out
+    plain = [k for k in order if rbac_model.ADMIN_GROUP not in k]
+    admin = [k for k in order if rbac_model.ADMIN_GROUP in k]
+    if not plain or not admin:
+        raise ValueError("the sample needs both admin and non-admin classes in the population")
+    picks = [max(plain, key=lambda k: (len(members[k]), -first[k])),
+             min(plain, key=lambda k: (len(members[k]), first[k])), admin[0]]
+    if len(set(picks)) != n:
+        raise ValueError(f"the sample's largest, smallest and admin classes are not {n} distinct classes "
+                         f"({len(set(picks))}): refusing to sample fewer")
+    return [{"user": first[k], "class": hashlib.sha1("|".join(k).encode()).hexdigest()[:8], "groups": list(k)}
+            for k in picks]
 
 
 def expected_view(groups, kind: str, expected_items: dict) -> int:
@@ -201,6 +205,9 @@ def smoke_plan(shards: int, users: int = SMOKE_USERS, scale: float = 1.0) -> dic
     q["views"] = [{"user": v["user"], "class": v["class"],
                    "expected": {k: expected_view(v["groups"], k, q["expected_items"]) for k in LIST_SIZES}}
                   for v in view_sample()]
+    # the exact set the smoke's output must hold: every (class, list kind) pair once, nothing else
+    q["views_sampled"] = {"classes": len(q["views"]),
+                          "pairs": sorted([v["class"], k] for v in q["views"] for k in LIST_SIZES)}
     return q
 
 
@@ -658,16 +665,28 @@ def smoke_view_checks(recs: list[dict], plan_rec: dict, fixtures: dict | None) -
                 {ns: {"found": (fixtures or {}).get(ns, 0), "planned": n} for ns, n in want.items()} if fixtures is not None
                 else "no read-back", "every fixture namespace holds exactly the ConfigMaps the plan seeded (read back)")]
     views = [r for r in recs if r.get("kind") == "rf_view"]
-    exp = [(v["user"], k, n) for v in plan_rec.get("views") or [] for k, n in v["expected"].items()]
-    got = {(r["user"], r["list_kind"]): r for r in views}
-    bad = [{"user_index": u, "list_kind": k, "expected": n, "found": (got.get((u, k)) or {}).get("items"),
-            "status": (got.get((u, k)) or {}).get("status")}
-           for u, k, n in exp if (got.get((u, k)) or {}).get("status") != 200 or (got.get((u, k)) or {}).get("items") != n]
-    chk.append(_chk("list_views_correct", bool(exp) and not bad,
-                    {"classes": [{"user_index": v["user"], "class": v["class"]} for v in plan_rec.get("views") or []],
-                     "reads": len(exp), "wrong_or_missing": bad},
-                    "each sampled identity class's filtered view of list100 / list1000 / list5000 answers 200 with its "
-                    "expected item count (every class holds the base group: all of them)"))
+    pv = plan_rec.get("views") or []
+    sampled = plan_rec.get("views_sampled") or {}
+    exp = {(v["class"], k): (v["user"], n) for v in pv for k, n in v["expected"].items()}
+    planned_pairs = sorted([list(p) for p in exp])
+    seen: dict = {}
+    for r in views:
+        seen.setdefault((r.get("class"), r.get("list_kind")), []).append(r)
+    bad = [{"class": c, "list_kind": k, "expected": n, "reads": len(seen.get((c, k), [])),
+            "found": [r.get("items") for r in seen.get((c, k), [])], "status": [r.get("status") for r in seen.get((c, k), [])]}
+           for (c, k), (u, n) in exp.items()
+           if len(seen.get((c, k), [])) != 1
+           or any(r.get("status") != 200 or r.get("items") != n or r.get("user") != u for r in seen[(c, k)])]
+    extras = sorted([c, k] for (c, k) in seen if (c, k) not in exp)
+    plan_ok = (len({v["class"] for v in pv}) == len(pv) == sampled.get("classes") == VIEW_CLASSES
+               and sampled.get("pairs") == planned_pairs and len(planned_pairs) == VIEW_CLASSES * len(LIST_SIZES))
+    chk.append(_chk("list_views_correct", plan_ok and not bad and not extras and len(views) == len(planned_pairs),
+                    {"classes_planned": len(pv), "classes_required": VIEW_CLASSES, "sample_ok": plan_ok,
+                     "classes": [{"user_index": v["user"], "class": v["class"]} for v in pv],
+                     "reads": len(views), "reads_planned": len(planned_pairs), "wrong_or_missing": bad, "extras": extras},
+                    f"the plan samples exactly {VIEW_CLASSES} distinct classes; the output holds every planned (class, list "
+                    "kind) pair exactly once and nothing else; each answered 200 with the class's expected item count "
+                    "(every class holds the base group: all of them)"))
     return chk
 
 

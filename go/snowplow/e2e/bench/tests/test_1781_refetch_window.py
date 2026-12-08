@@ -748,7 +748,7 @@ def _smoke_recs(*, keys=("a",), mutate=None, tops_n=None, **knobs):
     sp = rw.smoke_plan(12)
     recs[0] = {**recs[0], "plan": {**recs[0]["plan"], "smoke": True, "arm_order": [0, 1], "kinds": ["shared"],
                                    "shares": [0.1], "users": 20, "views": sp["views"],
-                                   "fixture_counts": sp["fixture_counts"]}}
+                                   "views_sampled": sp["views_sampled"], "fixture_counts": sp["fixture_counts"]}}
     recs += _view_recs(sp)
     tops = [t for t in tops if t["t"] < 1000.0 + 30 + 40 + 5 + 30 + 40 + 5 + 1]
     if mutate:
@@ -781,6 +781,16 @@ def test_the_smoke_plan_records_the_fixtures_and_the_sampled_views():
     # deterministic: the same classes every time, three distinct ones, recorded by user index and class hash
     assert p["views"] == rw.smoke_plan(12)["views"] and len({v["class"] for v in p["views"]}) == 3
     assert len(rw.view_sample()) == 3 and all("groups" in v for v in rw.view_sample())
+    # the plan records the sampled class count and the exact (class, list kind) pairs the output must hold
+    assert p["views_sampled"]["classes"] == 3 and len(p["views_sampled"]["pairs"]) == 9
+    assert p["views_sampled"]["pairs"] == sorted([v["class"], k] for v in p["views"] for k in rw.LIST_SIZES)
+    # largest, smallest (non-admin) and admins' class are three DIFFERENT classes, or the plan is refused loudly
+    ids = [v["class"] for v in rw.view_sample()]
+    assert len(set(ids)) == 3
+    with pytest.raises(ValueError):
+        rw.view_sample(users=10, namespaces=1)          # one team: every user the same plain class: not 3 classes
+    with pytest.raises(ValueError):
+        rw.view_sample(users=5, namespaces=50)          # 5 users, all admins: no non-admin class
     assert all("groups" not in v for v in p["views"])                       # the plan names no group
     # the expected count comes from the class's groups: base group = every object, no base group = none
     assert rw.expected_view(["devs", "bench-team-01"], "list100", {"list100": 100}) == 100
@@ -810,6 +820,40 @@ def _wrong_view_count(recs, tops):
             r = {**r, "items": r["items"] - 1, "hit": True}
         done.append(r)
     return done, tops
+
+
+def _plan_one_class(recs, tops):
+    """MUTANT: view_sample returned 1 class; the plan and the output are consistent with each other, and short."""
+    p = recs[0]["plan"]
+    one = p["views"][:1]
+    sampled = {"classes": 1, "pairs": sorted([one[0]["class"], k] for k in one[0]["expected"])}
+    keep = {one[0]["class"]}
+    recs = [dict(recs[0], plan=dict(p, views=one, views_sampled=sampled))] + [
+        r for r in recs[1:] if r.get("kind") != "rf_view" or r["class"] in keep]
+    return recs, tops
+
+
+def _driver_two_classes(recs, tops):
+    """MUTANT: the plan names 3 classes, the driver read 2 of them."""
+    gone = recs[0]["plan"]["views"][2]["class"]
+    return [r for r in recs if not (r.get("kind") == "rf_view" and r["class"] == gone)], tops
+
+
+def _duplicate_pair(recs, tops):
+    """MUTANT: the count is right (9 reads) but one pair was read twice and another never."""
+    vs = [r for r in recs if r.get("kind") == "rf_view"]
+    out = [dict(vs[0]) if r is vs[1] else r for r in recs]
+    return out, tops
+
+
+def _extra_pair(recs, tops):
+    extra = dict(next(r for r in recs if r.get("kind") == "rf_view"), list_kind="list999")
+    return recs + [extra], tops
+
+
+def _wrong_user(recs, tops):
+    cut = next(r for r in recs if r.get("kind") == "rf_view")
+    return [dict(r, user=r["user"] + 1) if r is cut else r for r in recs], tops
 
 
 def _missing_view(recs, tops):
@@ -855,6 +899,11 @@ def _no_cpu_kind(recs, tops):
     ("more than one key for the shared kind", dict(keys=("a", "b")), "key_kind_as_declared"),
     ("an arm is missing", dict(mutate=_drop_arm), "arms_present"),
     ("one class sees the wrong count of one list kind", dict(mutate=_wrong_view_count), "list_views_correct"),
+    ("the plan samples only one class", dict(mutate=_plan_one_class), "list_views_correct"),
+    ("the driver reads 2 of the 3 classes", dict(mutate=_driver_two_classes), "list_views_correct"),
+    ("a (class, kind) pair duplicated in place of another", dict(mutate=_duplicate_pair), "list_views_correct"),
+    ("an extra, unplanned read", dict(mutate=_extra_pair), "list_views_correct"),
+    ("a read as the wrong user", dict(mutate=_wrong_user), "list_views_correct"),
     ("a list view was never read", dict(mutate=_missing_view), "list_views_correct"),
     ("a list view answered 403", dict(mutate=_forbidden_view), "list_views_correct"),
     ("a shard did not report", dict(mutate=_shard_missing), "every_shard_present_and_on_time"),
