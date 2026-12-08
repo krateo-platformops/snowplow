@@ -458,7 +458,7 @@ def attempt(what: str, bound_s: float, fn, budget: Budget | None, host: str | No
         if UNREACHABLE in str(e):
             budget.note(host, "unreachable")
         budget.sleep(max(0.0, t0 + bound_s - budget.clock()))
-        raise type(e)(f"no answer from the {what} ({e})") from None
+        raise type(e)(f"no answer from the {redact_ref(what)} ({e})") from None
     except urllib.error.HTTPError:
         budget.note(host, "answered")               # a refusal (401, 404...) is a response: the host is up
         raise
@@ -501,6 +501,7 @@ def helm(argv: list[str], what: str, bound_s: float, budget: Budget | None = Non
     holds another; then NoAnswer naming `what`, the cause, the attempts and the bound. The caller's
     share of the budget includes this call's `bound_s`. `host`: the registry it reads (#1773): noted in the
     budget; a host unreachable while another answered is not asked again."""
+    what = redact_ref(what)                 # #1782: no caller can leak the call's name (it carries the reference it reads)
     clock = budget.clock if budget else time.monotonic
     n = 0
     while True:

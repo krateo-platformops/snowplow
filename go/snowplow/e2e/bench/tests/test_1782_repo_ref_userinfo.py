@@ -428,6 +428,24 @@ def test_t25_noanswer_helm_error_text_carries_no_userinfo():
     assert "registry.example/charts/x" in str(e.value) and not _leaks(str(e.value)), str(e.value)
 
 
+def test_t27_noanswer_helm_names_the_call_without_userinfo():
+    """`what` is redacted INSIDE helm: a caller that passes the raw reference cannot leak it."""
+    what = f"helm pull of oci://{USER}:{SECRET}@registry.example/charts/x --version 1"
+    with pytest.raises(noanswer.NoAnswer) as e:
+        noanswer.helm(["helm", "pull"], what, 1.0, None, lambda argv, **k: _P(1, "", "Error: dial tcp: lookup h: no such host"))
+    assert "registry.example/charts/x" in str(e.value) and not _leaks(str(e.value)), str(e.value)
+
+
+def test_t28_noanswer_attempt_names_the_call_without_userinfo():
+    what = f"manifest read of oci://{USER}:{SECRET}@registry.example/charts/x"
+
+    def fn():
+        raise noanswer.NoAnswer("boom")
+    with pytest.raises(noanswer.NoAnswer) as e:
+        noanswer.attempt(what, 1.0, fn, _FastBudget(), None)
+    assert "registry.example/charts/x" in str(e.value) and not _leaks(str(e.value)), str(e.value)
+
+
 # ─── t26: `_host(record)` is now the plain host of a credentialed pin: the pin_dead / error-text path may apply ─────
 
 def test_t26_a_credentialed_pin_on_a_host_another_entry_found_unreachable_says_so_without_the_credential(
@@ -508,6 +526,8 @@ MUTANTS = [
     ("installer_src.source_json", IS, "json.dump({\"repo\": redact_ref(repo)", "t23_"),
     ("installer_registry_auth.repo", IRA, "if redact_ref(r[\"repo\"]) != r[\"repo\"]:", "t24_registry_auth_refuses"),
     ("installer_registry_auth.message", IRA, "({redact_ref(r['repo'])})", "t24_registry_auth_refuses"),
+    ("noanswer.helm_what", NA, "what = redact_ref(what)", "t27_"),
+    ("noanswer.attempt_what", NA, "{redact_ref(what)} ({e})", "t28_"),
     ("noanswer.helm_why", NA, "why = redact_ref(cause(p.stderr", "t25_"),
 ]
 
