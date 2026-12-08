@@ -501,6 +501,7 @@ def helm(argv: list[str], what: str, bound_s: float, budget: Budget | None = Non
     holds another; then NoAnswer naming `what`, the cause, the attempts and the bound. The caller's
     share of the budget includes this call's `bound_s`. `host`: the registry it reads (#1773): noted in the
     budget; a host unreachable while another answered is not asked again."""
+    host_txt = redact_ref(host) if host else host      # #1782: the host as said in a message; `host` itself keys the budget
     what = redact_ref(what)                 # #1782: no caller can leak the call's name (it carries the reference it reads)
     clock = budget.clock if budget else time.monotonic
     n = 0
@@ -528,9 +529,9 @@ def helm(argv: list[str], what: str, bound_s: float, budget: Budget | None = Non
             raise NoAnswer(f"no answer from the {what} ({why})")
         budget.sleep(max(0.0, t0 + bound_s - clock()))
         if budget.pin_dead(host):
-            raise NoAnswer(f"NO ANSWER from the {what} ({why}): {host} is unreachable while "
+            raise NoAnswer(f"NO ANSWER from the {what} ({why}): {host_txt} is unreachable while "
                            f"{', '.join(budget.answered())} answered in this run, so this host's network is up: not "
-                           f"asked again, check the pin's host {host}, not this host's DNS")
+                           f"asked again, check the pin's host {host_txt}, not this host's DNS")
         if not budget.holds(bound_s):
             raise NoAnswer(f"NO ANSWER from the {what} ({why}) in {n} attempt(s) of its {bound_s:g} s bound, the "
                            f"registry reads' {budget.total:g} s bound spent: whether it resolves is unknown")

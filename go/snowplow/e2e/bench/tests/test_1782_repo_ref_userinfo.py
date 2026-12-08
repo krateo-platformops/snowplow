@@ -311,7 +311,7 @@ def test_t15_crd_schema_says_a_helm_pull_failure_without_userinfo(tmp_path):
     """The Refused that reaches crd_schema is noanswer.helm's, whose cause is redacted AT THE SOURCE (t25); nothing else
     can raise it there, so crd_schema holds no redaction of its own."""
     from bench import crd_schema
-    ref = f"https://{USER}:{SECRET}@registry.example/charts/x"
+    ref = f"oci://{USER}:{SECRET}@registry.example/charts/x"          # an oci:// userinfo: the older redact() keeps it
     res = crd_schema.pull(_crd_src(ref), str(tmp_path),
                           run=lambda argv, **k: _P(1, "", f"Error: unauthorized: {ref}"))
     assert "registry.example/charts/x" in res["error"] and not _leaks(res["error"]), res
@@ -320,7 +320,7 @@ def test_t15_crd_schema_says_a_helm_pull_failure_without_userinfo(tmp_path):
 def test_t16_crd_schema_says_a_helm_pull_no_answer_without_userinfo(tmp_path):
     """The NoAnswer that reaches crd_schema is noanswer.helm's, whose `what` and cause are redacted at the source (t27)."""
     from bench import crd_schema
-    ref = f"https://{USER}:{SECRET}@registry.example/charts/x"
+    ref = f"oci://{USER}:{SECRET}@registry.example/charts/x"
     res = crd_schema.pull(_crd_src(ref), str(tmp_path),
                           run=lambda argv, **k: _P(1, "", f"Error: lookup {ref}: no such host"))
     assert res.get("no_answer") and "registry.example/charts/x" in res["error"] and not _leaks(res["error"]), res
@@ -447,6 +447,18 @@ def test_t28_noanswer_attempt_names_the_call_without_userinfo():
     assert "registry.example/charts/x" in str(e.value) and not _leaks(str(e.value)), str(e.value)
 
 
+def test_t29_noanswer_helm_names_the_host_without_userinfo():
+    """`host` is redacted INSIDE helm where a message says it: a caller that passes a credentialed host cannot leak it."""
+    b = _FastBudget()
+    b.extend(100)
+    b.pin_dead = lambda h: True
+    b.answered = lambda: ["ghcr.io"]
+    with pytest.raises(noanswer.NoAnswer) as e:
+        noanswer.helm(["helm", "pull"], "helm pull", 1.0, b, lambda argv, **k: _P(1, "", "Error: no such host"),
+                      host=f"{USER}:{SECRET}@dead.example")
+    assert "dead.example is unreachable" in str(e.value) and not _leaks(str(e.value)), str(e.value)
+
+
 # ─── t26: `_host(record)` is now the plain host of a credentialed pin: the pin_dead / error-text path may apply ─────
 
 def test_t26_a_credentialed_pin_on_a_host_another_entry_found_unreachable_says_so_without_the_credential(
@@ -524,6 +536,9 @@ MUTANTS = [
     ("installer_src.source_json", IS, "json.dump({\"repo\": redact_ref(repo)", "t23_"),
     ("installer_registry_auth.repo", IRA, "if redact_ref(r[\"repo\"]) != r[\"repo\"]:", "t24_registry_auth_refuses"),
     ("installer_registry_auth.message", IRA, "({redact_ref(r['repo'])})", "t24_registry_auth_refuses"),
+    ("noanswer.helm_host", NA, "host_txt = redact_ref(host) if host else host", "t29_"),
+    ("noanswer.helm_why_via_crd_refused", NA, "why = redact_ref(cause(p.stderr", "t15_"),
+    ("noanswer.helm_why_via_crd_no_answer", NA, "why = redact_ref(cause(p.stderr", "t16_"),
     ("noanswer.helm_what", NA, "what = redact_ref(what)", "t27_"),
     ("noanswer.attempt_what", NA, "{redact_ref(what)} ({e})", "t28_"),
     ("noanswer.helm_why", NA, "why = redact_ref(cause(p.stderr", "t25_"),
