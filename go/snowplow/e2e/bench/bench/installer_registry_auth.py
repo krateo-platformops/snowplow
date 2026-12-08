@@ -72,7 +72,13 @@ def _registry_auth(ra, what: str) -> dict:
     for i, r in enumerate(regs):
         if not isinstance(r, dict) or not isinstance(r.get("repo"), str):
             raise Refused(f"{what}: registryAuth.registries[{i}] has no repo")
-        e = {"repo": redact_ref(r["repo"])}      # #1782: the record, its drift lines and its values block never carry userinfo
+        if redact_ref(r["repo"]) != r["repo"]:
+            # #1782: credentials in a repo URL are never copied (the record, its drift lines and its values block are
+            # printed and written) and never installed without: refused, naming only the redacted reference
+            raise Refused(f"{what}: registryAuth.registries[{i}].repo carries credentials in its URL "
+                          f"({redact_ref(r['repo'])}); the bench will not copy or install it. Use the registry auth "
+                          f"secret (passwordRef) instead")
+        e = {"repo": r["repo"]}
         if "insecureSkipVerifyTLS" in r:
             e["insecureSkipVerifyTLS"] = bool(r["insecureSkipVerifyTLS"])
         if "passwordRef" in r:

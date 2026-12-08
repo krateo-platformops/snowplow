@@ -397,15 +397,25 @@ def _installer_cr(repo):
                                                  "registries": [{"repo": repo}]}}}]}
 
 
-def test_t24_registry_auth_record_drift_and_values_block_carry_no_userinfo():
+def test_t24_registry_auth_refuses_a_repo_with_credentials_and_writes_nothing():
+    """Installing the repo without its credential would change what the bench installs against the live cluster, and a raw
+    copy is a leak: the step REFUSES, naming the redacted reference, for every spelling of the '@'."""
     from bench import installer_registry_auth as ira
-    repo = f"oci://{USER}:{SECRET}@registry.example/charts"
+    for repo in REPOS + MALFORMED + ENCODED:
+        with pytest.raises(ira.Refused) as e:
+            ira.record(_installer_cr(repo), "2026-12-09")
+        msg = str(e.value)
+        assert "registries[0].repo carries credentials in its URL" in msg and "passwordRef" in msg and not _leaks(msg), msg
+        with pytest.raises(ira.Refused) as e:
+            ira.drift({"registry_auth": {}}, _installer_cr(repo))
+        assert not _leaks(str(e.value))
+
+
+def test_t24_registry_auth_still_records_a_plain_repo_unchanged():
+    from bench import installer_registry_auth as ira
+    repo = "oci://registry.example:5000/charts@sha256:" + "a" * 64
     rec = ira.record(_installer_cr(repo), "2026-12-09")
-    block = ira.values_block(rec)
-    drift = ira.drift(rec, _installer_cr(f"oci://{USER}:{SECRET}@registry.example/other"))
-    for text in (json.dumps(rec), block, "\n".join(drift)):
-        assert "registry.example" in text and not _leaks(text), text
-    ira.validate(rec)                                                                  # the record still validates
+    assert rec["registry_auth"]["registries"] == [{"repo": repo}] and repo in ira.values_block(rec)
 
 
 # ─── t25: noanswer.helm's own error text ─────────────────────────────────────
@@ -496,7 +506,8 @@ MUTANTS = [
     ("installer_src.refused", IS, "res[\"failures\"].append(redact_ref(f\"{failed}: {e}\"))", "t21_"),
     ("installer_src.no_answer", IS, "res[\"failures\"].append(redact_ref(str(e)))", "t22_"),
     ("installer_src.source_json", IS, "json.dump({\"repo\": redact_ref(repo)", "t23_"),
-    ("installer_registry_auth.repo", IRA, "e = {\"repo\": redact_ref(r[\"repo\"])}", "t24_"),
+    ("installer_registry_auth.repo", IRA, "if redact_ref(r[\"repo\"]) != r[\"repo\"]:", "t24_registry_auth_refuses"),
+    ("installer_registry_auth.message", IRA, "({redact_ref(r['repo'])})", "t24_registry_auth_refuses"),
     ("noanswer.helm_why", NA, "why = redact_ref(cause(p.stderr", "t25_"),
 ]
 
