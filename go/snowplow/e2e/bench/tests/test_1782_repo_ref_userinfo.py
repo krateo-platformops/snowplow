@@ -10,9 +10,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import socket
+import subprocess
 import sys
-import types
 import urllib.error
 
 import pytest
@@ -136,9 +137,17 @@ def test_the_registry_classification_is_unchanged_by_the_redaction(monkeypatch, 
     assert rc == ghcr_pull.EXIT_UNREACHABLE, err[-1500:]
     assert noanswer.UNREACHABLE in err
     _answers(monkeypatch, "401")
-    rc = ghcr_pull.main(_pin_repos(tmp_path, REPOS[0]))
+    (tmp_path / "second").mkdir()
+    rc = ghcr_pull.main(_pin_repos(tmp_path / "second", REPOS[0]))
     err = capsys.readouterr().err
     assert rc == ghcr_pull.EXIT_REFUSED and "401" in err and "oci://registry.example/charts/x" in err, err[-1500:]
+
+
+def test_chart_images_error_has_no_userinfo(monkeypatch):
+    monkeypatch.setattr(ghcr_pull, "_OPEN", lambda req, timeout=None: (_ for _ in ()).throw(
+        urllib.error.HTTPError(req.full_url, 404, "no", {}, None)))
+    out = ghcr_pull.chart_images(REPOS[0], "x", "1.0.0", "usr", "tok", {}, "helm")
+    assert out["error"] and not _leaks(out["error"]), out["error"]
 
 
 # ─── the other bench modules that print or record a pin's repository ─────────
@@ -180,68 +189,45 @@ def test_portal_readers_fetch_error_says_a_ref_without_userinfo(monkeypatch):
     assert not _leaks(str(e.value)), str(e.value)
 
 
-# ─── mutants: bypass the redaction at ONE site, the test must see it ─────────
+# ─── mutants: bypass the redaction at ONE site in a COPY of the bench tree; this file's tests must go red ─────────
 
-def _mutant(monkeypatch, tmp_path, marker, replacement):
-    """ghcr_pull's source with `marker` (one call site of redact_ref) replaced, loaded as the module under test."""
-    path = ghcr_pull.__file__
-    src = open(path, encoding="utf-8").read()
-    assert src.count(marker) == 1, (marker, src.count(marker))
-    mod = types.ModuleType("bench.ghcr_pull")
-    mod.__file__ = path
-    mod.__package__ = "bench"
-    sys.modules["bench.ghcr_pull_mutant"] = mod
-    exec(compile(src.replace(marker, replacement), path, "exec"), mod.__dict__)   # noqa: S102 - the repo's own source
-    return mod
-
-
-def _run_mutant(monkeypatch, tmp_path, capsys, mod, repo):
-    monkeypatch.setattr(mod, "HTTP_BOUND_S", 0.5)
-    monkeypatch.setattr(mod, "BLOB_BOUND_S", 0.5)
-    monkeypatch.setattr(mod, "_OPEN", lambda req, timeout=None: (_ for _ in ()).throw(
-        urllib.error.URLError(socket.gaierror(socket.EAI_NONAME, "nodename nor servname provided, or not known"))))
-    monkeypatch.setattr(mod, "Budget", _FastBudget)
-    mod.main(_pin_repos(tmp_path, repo))
-    err = capsys.readouterr().err
-    rec = (tmp_path / "pf.json").read_text()
-    return err, rec
+def _mutant_is_caught(tmp_path, relfile, marker, replacement, select):
+    """Copy the bench tree, replace `marker` (one call site of redact_ref) in `relfile`, run the tests `select`
+    selects in the copy. True when they FAIL (the mutant is seen)."""
+    bench = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    copy = tmp_path / "tree"
+    shutil.copytree(bench, copy, ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache", "*.pyc"))
+    f = copy / relfile
+    src = f.read_text(encoding="utf-8")
+    assert src.count(marker) == 1, (relfile, marker, src.count(marker))
+    f.write_text(src.replace(marker, replacement), encoding="utf-8")
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider", "-x",
+                        "tests/test_1782_repo_ref_userinfo.py", "-k", select],
+                       cwd=copy, capture_output=True, text=True, timeout=300)
+    return r.returncode != 0 and " failed" in r.stdout, r.stdout[-600:]
 
 
-# site: the chart reference recorded in `charts[].chart` and echoed on every `[ghcr] <chart> ...` stderr line
-def test_mutant_record_field_chart_ref_unredacted_is_caught(monkeypatch, tmp_path, capsys):
-    mod = _mutant(monkeypatch, tmp_path, "ref = redact_ref(f\"{p['repo']}/{p['chart']}\")",
-                  "ref = f\"{p['repo']}/{p['chart']}\"")
-    err, rec = _run_mutant(monkeypatch, tmp_path, capsys, mod, REPOS[0])
-    assert _leaks(rec) and _leaks(err)                  # the record field and the stderr echo of it both leak
+MUTANTS = [
+    # record field class: the chart reference recorded in charts[].chart, echoed on every `[ghcr] <chart> ...` stderr line
+    ("record", "bench/ghcr_pull.py", "ref = redact_ref(f\"{p['repo']}/{p['chart']}\")",
+     "ref = f\"{p['repo']}/{p['chart']}\"", "carries_a_pins_userinfo"),
+    # stderr class: the text of every registry failure (`ref: why`): the `refusing:` lines and the record's `error`
+    ("stderr", "bench/ghcr_pull.py", "w = Why(redact_ref(text))", "w = Why(text)", "carries_a_pins_userinfo"),
+    # stderr class: the "not an OCI repo" message of a chart-repo reference (https://u:pw@...)
+    ("stderr-not-oci", "bench/ghcr_pull.py", "{redact_ref(repo)} is not an OCI repo", "{repo} is not an OCI repo",
+     "carries_a_pins_userinfo"),
+    ("chart_images", "bench/ghcr_pull.py", "ref = redact_ref(f\"oci://{host}/{name}:{version}\")",
+     "ref = f\"oci://{host}/{name}:{version}\"", "chart_images_error"),
+    ("spec_required", "bench/spec_required.py", "{redact_ref(repo)!r} is not an OCI", "{repo!r} is not an OCI",
+     "spec_required_and_chart_render"),
+    ("crd_schema", "bench/crd_schema.py", "error=redact_ref(f\"helm pull failed: {e}\")",
+     "error=f\"helm pull failed: {e}\"", "crd_schema_pull"),
+    ("portal_readers", "bench/portal_readers.py", "{redact_ref(ref)}: pulled version", "{ref}: pulled version",
+     "portal_readers_fetch"),
+]
 
 
-# site: the text of a registry failure (`ref: why`), the stderr `refusing:` line and the record's `error`
-def test_mutant_stderr_error_text_unredacted_is_caught(monkeypatch, tmp_path, capsys):
-    mod = _mutant(monkeypatch, tmp_path, "w = Why(redact_ref(text))", "w = Why(text)")
-    err, rec = _run_mutant(monkeypatch, tmp_path, capsys, mod, REPOS[0])
-    assert _leaks(err), err[-800:]
-
-
-# site: the "not an OCI repo" message for a chart repo reference (https://u:pw@...)
-def test_mutant_not_an_oci_repo_message_unredacted_is_caught(monkeypatch, tmp_path, capsys):
-    mod = _mutant(monkeypatch, tmp_path, "{redact_ref(repo)} is not an OCI repo", "{repo} is not an OCI repo")
-    err, rec = _run_mutant(monkeypatch, tmp_path, capsys, mod, REPOS[1])
-    assert _leaks(err) and _leaks(rec)
-
-
-# site: chart_images' own reference (its "images unknown / unreadable" error)
-def test_mutant_chart_images_error_unredacted_is_caught(monkeypatch, tmp_path):
-    mod = _mutant(monkeypatch, tmp_path, "ref = redact_ref(f\"oci://{host}/{name}:{version}\")",
-                  "ref = f\"oci://{host}/{name}:{version}\"")
-    mod._OPEN = lambda req, timeout=None: (_ for _ in ()).throw(
-        urllib.error.HTTPError(req.full_url, 404, "no", {}, None))
-    out = mod.chart_images(REPOS[0], "x", "1.0.0", "usr", "tok", {}, "helm")
-    assert _leaks(out["error"] or ""), out["error"]
-
-
-def test_the_unmutated_chart_images_error_has_no_userinfo(monkeypatch):
-    monkeypatch.setattr(ghcr_pull, "_OPEN", lambda req, timeout=None: (_ for _ in ()).throw(
-        urllib.error.HTTPError(req.full_url, 404, "no", {}, None)))
-    out = ghcr_pull.chart_images(REPOS[0], "x", "1.0.0", "usr", "tok", {}, "helm")
-    assert out["error"] and not _leaks(out["error"])
-    assert os.path.basename(ghcr_pull.__file__) == "ghcr_pull.py"
+@pytest.mark.parametrize("name,relfile,marker,replacement,select", MUTANTS, ids=[m[0] for m in MUTANTS])
+def test_mutant_unredacted_at_one_site_is_caught(tmp_path, name, relfile, marker, replacement, select):
+    caught, out = _mutant_is_caught(tmp_path, relfile, marker, replacement, select)
+    assert caught, out
