@@ -198,7 +198,7 @@ def test_a_throw_while_reading_the_load_is_an_instrument_error_not_a_settle_time
     assert out["polls"] == [False, True] and out["read_ms"] is None
     assert "boom in the page" in out["error"]
     src = (BENCH_DIR / "k6" / "browser.js").read_text()
-    i = src.index("const read = await page.evaluate")
+    i = src.index("const [load, error] = await page.evaluate")
     assert "throw new Error(`the load's read failed in the page" in src[i:i + 600]
     j = src.index("try {\n    // #1775")
     assert "page did not settle" in src[j:i] and "read failed" not in src[j:i]      # the settle's catch is the settle's only
@@ -242,7 +242,7 @@ const make = new Function('CFG', 'settleReadSource', 'watchCause', 'QUIET_MS', '
 const settled = make(CFG, pl.settleReadSource, pl.watchCause, pl.QUIET_MS, { warn () {} })
 const out = []
 for (const reads of sc.reads) {
-  const page = { waitForFunction: async () => true, evaluate: async () => reads }
+  const page = { waitForFunction: async () => true, evaluate: async () => [reads.load, reads.error] }
   try {
     const r = await settled(page, '/search', Date.now() + 1000, [])
     out.push({ ok: true, load: r.load, cause: r.cause, readFailed: !!r.readFailed,
@@ -317,3 +317,36 @@ def test_the_read_failure_check_is_one_of_the_browser_checks_and_passes_on_a_hea
     _write_out(tmp_path, "browser", _browser_points(), _browser_summary(63), 0)
     got = [c for c in k6eval.browser_checks(k6eval.read_k6_out(str(tmp_path), "browser"), 5) if c["check"] == "browser.loads_read"]
     assert len(got) == 1 and got[0]["result"] == "PASS" and got[0]["value"] == {"load_read_failed": 0}
+
+
+# ─── CI bench step 12 (Docker k6/Chrome): what the page is asked to evaluate must be complete JS k6 can run ──────────────
+
+def _parses(tmp_path, source):
+    (tmp_path / "e.mjs").write_text("import vm from 'node:vm'\ntry { new vm.Script(process.argv[2]); process.stdout.write('ok') }"
+                                    " catch (e) { process.stdout.write(String(e.message)) }\n")
+    p = subprocess.run([NODE, str(tmp_path / "e.mjs"), source], capture_output=True, text=True, timeout=60, cwd=tmp_path)
+    assert p.returncode == 0, p.stderr
+    return p.stdout
+
+
+@needs_node
+def test_the_settle_and_read_expression_is_one_complete_javascript_expression(tmp_path):
+    """the exact string browser.js hands to waitForFunction, parsed whole; a truncated copy is caught"""
+    (tmp_path / "pageload.mjs").write_text((BENCH_DIR / "k6" / "pageload.js").read_text())
+    (tmp_path / "d.mjs").write_text("import * as pl from './pageload.mjs'\n"
+                                    "process.stdout.write(pl.settleReadSource(JSON.stringify({ path: '/search', quiet: 1000 })))\n")
+    p = subprocess.run([NODE, str(tmp_path / "d.mjs")], capture_output=True, text=True, timeout=60, cwd=tmp_path)
+    assert p.returncode == 0, p.stderr
+    expr = p.stdout
+    assert _parses(tmp_path, expr) == "ok"
+    assert _parses(tmp_path, expr[:-12]) != "ok"                 # the mutant: cut short, as the page reported ("Unexpected end of input")
+    assert _parses(tmp_path, expr[:-1]) != "ok"
+
+
+def test_no_page_evaluate_in_browser_js_returns_a_parenthesised_object_literal():
+    """k6's browser answers "SyntaxError: Unexpected end of input" to `page.evaluate(() => ({ ... }))` (found by CI bench step 12,
+    reproduced in the pinned k6 browser image); return an array or a value instead"""
+    import re
+    src = (BENCH_DIR / "k6" / "browser.js").read_text()
+    assert not re.search(r"(evaluate|waitForFunction)\(\s*(\([^)]*\)|\w+)\s*=>\s*\(\s*\{", src)
+    assert re.search(r"(evaluate|waitForFunction)\(\s*(\([^)]*\)|\w+)\s*=>\s*\(\s*\{", "page.evaluate(() => ({ a: 1 }))")   # the guard sees it

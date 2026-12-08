@@ -148,16 +148,18 @@ async function settled (page, path, deadline, secrets) {
   }
   const ms = Date.now() - from
   if (ms > bound) console.warn(`page settled (${path || 'sign-in'}) after ${ms} ms, past its bound of ${bound} ms`)
-  const read = await page.evaluate(() => ({ load: window.__benchLoad, error: window.__benchLoadError }))
+  // an ARRAY, not `() => ({ ... })`: k6's browser cannot evaluate an arrow whose body is a parenthesised object literal
+  // (the page answers "SyntaxError: Unexpected end of input"; #1775 CI bench step 12)
+  const [load, error] = await page.evaluate(() => [window.__benchLoad, window.__benchLoadError])
   // #1775: the page settled but reading the load threw in the page: an instrument error, loud, never "did not settle"
   // a thrown error in loadOf/navOf is a code defect: abort. A null record with no error (the window was reset after the settle,
   // e.g. a document navigation) is THAT load's instrument failure: recorded as load_read_failed, the session continues
-  if (read.error) throw new Error(`the load's read failed in the page (${path || 'sign-in'}): ${read.error}`)
-  if (!read.load) {
+  if (error) throw new Error(`the load's read failed in the page (${path || 'sign-in'}): ${error}`)
+  if (!load) {
     console.warn(`the load's record was gone after the settle (${path || 'sign-in'}): load_read_failed`)
     return { load: null, bound, ms, cause: 'load_read_failed', readFailed: true }
   }
-  return { load: read.load, bound, ms, cause: null }
+  return { load, bound, ms, cause: null }
 }
 
 // `res`: settled()'s answer. `actionAt`: the driver's clock (epoch ms) just before the action, the start of a
