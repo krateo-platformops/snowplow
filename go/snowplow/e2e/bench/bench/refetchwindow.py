@@ -1,0 +1,589 @@
+"""#1781: what it costs snowplow when the portal re-fetches a live widget every 1000 ms instead of every 5000 ms.
+
+The portal re-fetches a widget whose key keeps changing at most once per window (REFRESH_THROTTLE_MS, today
+5000 ms; the candidate is 1000 ms). This module is the operator side of the workload: the PLAN (cells, arms,
+the parameters a run records), the FIXTURES the workload seeds (its own namespaces, seeded only by the
+refetch step), and the JUDGE that turns the driver's stream (bench/load606.py `refetch`) and kubectl top into
+a verdict. The driver is `load606.run_refetch`.
+
+THE MODEL (frontend owner, ui/src/hooks/refreshSse.ts at 1.8.189; relayed, not verified here): the window is per
+widget; a frame on key K reaches every widget armed on K; no window open = enqueue the GET and open a window,
+window open = mark pending; a window that ends with a pending frame enqueues one trailing GET and opens a new
+window, so a continuously-changing key gives one GET per window per widget; MAX_INFLIGHT_REFETCH = 6 per TAB
+across all widgets, one FIFO queue per tab that dedups and never skips; the window timer starts at ENQUEUE.
+Reconnect revalidation is out of scope: the arms hold their streams open, and a stream that drops inside a
+measured span makes that arm INVALID.
+
+A CELL is one key kind x one share of a tab's widgets on continuously-changing keys. Kinds: `shared` (an
+identity-independent key: a pure L1 hit) and `list100` / `list1000` / `list5000` (a list of N items, served
+through each identity class's RBAC-filtered view). A cell runs four ARMS in the order A B B A (window 5000,
+1000, 1000, 5000).
+
+VALIDITY is the load having been APPLIED, never the result. An arm is valid when its object writes ran at the
+target rate with none failed, snowplow's own /refreshes stream delivered at least 1/window frames per changing
+widget per second (frames arriving proves the load was offered), no stream dropped, snowplow did not restart,
+the load generator kept its schedule, and every answer was the right body class. The RESULT is never invalid:
+the achieved refetch rate, the queue depth and the queue wait are reported per cell, because a refetch rate
+below 1/window is exactly what "1000 ms stops being free" looks like (the per-tab cap queues).
+
+THE RESULT. Per cell and per series (widget GET latency, frame-to-answer wait, snowplow CPU, snowplow heap):
+B / A against A's own noise, by the paired customer-latency gate's method (bench/custlat.py: half-sample sd of
+A over 10 s blocks, the one-sided normal quantile at FAMILY_ALPHA / number of judged cells, A1 against A2 as
+the between-run term). No new rule: custlat._cell is called as it is. A cell whose B is past the bar on any
+series has departed; the first such cell, in the order of the plan (share ascending, then key kind), is where
+1000 ms stops being free.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import re
+import statistics
+import sys
+from statistics import NormalDist
+
+from bench import custlat, rbac_model
+from bench.load606 import THRESHOLDS, call_path
+
+SCHEMA = "refetch_window/1"
+WINDOWS_MS = (5000, 1000)            # A, B
+ARM_ORDER = (0, 1, 1, 0)             # indexes of WINDOWS_MS: A B B A
+CAP = 6                              # MAX_INFLIGHT_REFETCH per tab (frontend owner, 1.8.189, relayed)
+SHARES = (0.1, 0.4)                  # of a tab's widgets on continuously-changing keys (lead ruling)
+WIDGETS_PER_TAB = 10
+KINDS = ("shared", "list100", "list1000", "list5000")
+LIST_SIZES = {"list100": 100, "list1000": 1000, "list5000": 5000}
+RA_NS = "bench-rf"
+SHARED_NS = "bench-rf-shared"
+LIST_NS = {k: f"bench-rf-{n}" for k, n in LIST_SIZES.items()}
+CHANGING_MAX = 4                     # the largest share (0.4) x WIDGETS_PER_TAB
+QUIET = WIDGETS_PER_TAB - 1          # the most quiet widgets a tab holds (share 0.1 = one changing)
+WRITE_RATE_PER_TARGET = 2.0          # object writes/s on each changing key's object: above 1/s, so a 1000 ms
+                                     # window always has a trailing frame pending
+SPAN_S = 300.0
+WARM_S = 90.0
+LABEL = "app: scaletest-refetch"
+MARKER_ANNOTATION = "snowplow-bench/refetch-marker"
+WRITER_SA = ("refetch606", "bench-loadgen")
+WIDEN_BAR = 0.05                     # achieved write rate within 5 % of target
+# Wall-time allowances (assumptions, stated in the PR; the first paid run replaces them with measured ones):
+LOGIN_S = 120.0                      # one cell's 1000-user login burst
+LOAD_S = 90.0                        # an arm's first load of every tab + opening the streams
+CLOSE_S = 30.0                       # an arm's close of every stream
+FIXTURE_CHUNK = 1000                 # ConfigMaps per applied file
+
+
+def plan(*, span_s: float = SPAN_S, warm_s: float = WARM_S, cap: int = CAP,
+         write_rate: float = WRITE_RATE_PER_TARGET, shares=SHARES, windows_ms=WINDOWS_MS) -> dict:
+    """The run's plan, as the driver takes it and the verdict records it: every parameter the run used."""
+    ras = {"shared": [f"rf-shared-{i}" for i in range(1, CHANGING_MAX + 1)]}
+    ras.update({k: [f"rf-{k}-{i}" for i in range(1, CHANGING_MAX + 1)] for k in LIST_SIZES})
+    targets = {"shared": [[SHARED_NS, f"live-{i}"] for i in range(1, CHANGING_MAX + 1)]}
+    targets.update({k: [[LIST_NS[k], "item-0000"]] for k in LIST_SIZES})
+    return {"schema": SCHEMA, "kinds": list(KINDS), "shares": list(shares), "widgets_per_tab": WIDGETS_PER_TAB,
+            "windows_ms": list(windows_ms), "arm_order": list(ARM_ORDER), "cap": cap,
+            "span_s": span_s, "warm_s": warm_s, "write_rate_per_target": write_rate,
+            "ra_namespace": RA_NS, "ras": ras, "quiet": [f"rf-quiet-{i}" for i in range(1, QUIET + 1)],
+            "targets": targets, "expected_items": {"shared": 1, **LIST_SIZES},
+            "model_source": "frontend owner, ui/src/hooks/refreshSse.ts at 1.8.189 (relayed, not verified)"}
+
+
+def wall_time_s(p: dict) -> dict:
+    """The whole step's wall time at the plan's parameters (login and load allowances are assumptions)."""
+    cells = len(p["kinds"]) * len(p["shares"])
+    arm = LOAD_S + p["warm_s"] + p["span_s"] + CLOSE_S
+    cell = LOGIN_S + len(p["arm_order"]) * arm
+    return {"cells": cells, "arms_per_cell": len(p["arm_order"]), "arm_s": arm, "cell_s": cell,
+            "total_s": cells * cell, "total_h": round(cells * cell / 3600, 2),
+            "allowances_s": {"login_per_cell": LOGIN_S, "first_load_per_arm": LOAD_S, "close_per_arm": CLOSE_S}}
+
+
+# ─── fixtures: seeded only by the refetch step, in namespaces of their own ──────────────────────────────────
+
+def _filter_one(stage: str = "cm") -> str:
+    return (f'[{{name: .{stage}.metadata.name, v: (.{stage}.metadata.annotations["{MARKER_ANNOTATION}"] // "")}}]')
+
+
+def _filter_list(stage: str = "cm") -> str:
+    return (f'[.{stage}.items[] | {{name: .metadata.name, v: (.metadata.annotations["{MARKER_ANNOTATION}"] // "")}}]')
+
+
+def _ra(name: str, path: str, jq: str) -> str:
+    return f"""\
+apiVersion: templates.krateo.io/v1
+kind: RESTAction
+metadata:
+  name: {name}
+  namespace: {RA_NS}
+  labels:
+    {LABEL}
+spec:
+  api:
+  - name: cm
+    path: "{path}"
+    filter: '{jq}'
+"""
+
+
+def restactions_yaml() -> str:
+    docs = []
+    for i in range(1, CHANGING_MAX + 1):
+        docs.append(_ra(f"rf-shared-{i}", f"/api/v1/namespaces/{SHARED_NS}/configmaps/live-{i}", _filter_one()))
+        for k in LIST_SIZES:
+            docs.append(_ra(f"rf-{k}-{i}", f"/api/v1/namespaces/{LIST_NS[k]}/configmaps", _filter_list()))
+    for i in range(1, QUIET + 1):
+        docs.append(_ra(f"rf-quiet-{i}", f"/api/v1/namespaces/{SHARED_NS}/configmaps/quiet-{i}", _filter_one()))
+    return "---\n".join(docs)
+
+
+def namespaces_rbac_yaml() -> str:
+    """The workload's namespaces, a Role + RoleBinding in each that lets the portal's base group (every user)
+    read ConfigMaps (or, in RA_NS, the RESTActions), and the writer's Role: it may get and patch ConfigMaps
+    in those namespaces only."""
+    nss = [SHARED_NS, *LIST_NS.values()]
+    docs = []
+    for ns in [RA_NS, *nss]:
+        docs.append(f"apiVersion: v1\nkind: Namespace\nmetadata:\n  name: {ns}\n  labels:\n    {LABEL}\n")
+    for ns in nss:
+        docs.append(f"""\
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: bench-rf-reader
+  namespace: {ns}
+  labels:
+    {LABEL}
+rules:
+- apiGroups: [""]
+  resources: ["configmaps"]
+  verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: bench-rf-reader
+  namespace: {ns}
+  labels:
+    {LABEL}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: bench-rf-reader
+subjects:
+- apiGroup: rbac.authorization.k8s.io
+  kind: Group
+  name: {rbac_model.BASE_GROUP}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: bench-rf-writer
+  namespace: {ns}
+  labels:
+    {LABEL}
+rules:
+- apiGroups: [""]
+  resources: ["configmaps"]
+  verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: bench-rf-writer
+  namespace: {ns}
+  labels:
+    {LABEL}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: bench-rf-writer
+subjects:
+- kind: ServiceAccount
+  name: {WRITER_SA[0]}
+  namespace: {WRITER_SA[1]}
+""")
+    docs.append(f"""\
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: bench-rf-reader
+  namespace: {RA_NS}
+  labels:
+    {LABEL}
+rules:
+- apiGroups: ["templates.krateo.io"]
+  resources: ["restactions"]
+  verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: bench-rf-reader
+  namespace: {RA_NS}
+  labels:
+    {LABEL}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: bench-rf-reader
+subjects:
+- apiGroup: rbac.authorization.k8s.io
+  kind: Group
+  name: {rbac_model.BASE_GROUP}
+""")
+    return "---\n".join(docs)
+
+
+def configmap_objects(scale: float = 1.0) -> list[tuple[str, str]]:
+    """(namespace, name) of every ConfigMap the workload seeds. `scale` shrinks the list sizes for a
+    rehearsal (the plan's expected item counts shrink with it: see plan_scaled)."""
+    out = [(SHARED_NS, f"live-{i}") for i in range(1, CHANGING_MAX + 1)]
+    out += [(SHARED_NS, f"quiet-{i}") for i in range(1, QUIET + 1)]
+    for k, n in LIST_SIZES.items():
+        out += [(LIST_NS[k], f"item-{j:04d}") for j in range(max(1, int(n * scale)))]
+    return out
+
+
+def configmaps_yaml(objs: list[tuple[str, str]]) -> str:
+    return "---\n".join(
+        f"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {n}\n  namespace: {ns}\n  labels:\n    {LABEL}\ndata:\n  k: \"{n}\"\n"
+        for ns, n in objs)
+
+
+def plan_scaled(p: dict, scale: float) -> dict:
+    """A rehearsal's plan: list sizes x scale (the seeding and the expected counts agree)."""
+    q = json.loads(json.dumps(p))
+    q["expected_items"] = {k: (v if k == "shared" else max(1, int(v * scale))) for k, v in p["expected_items"].items()}
+    q["scale"] = scale
+    return q
+
+
+def seed_files(out_dir: str, scale: float = 1.0) -> list[str]:
+    """Write the seeding as files, in the order they are applied: namespaces + RBAC, RESTActions, then
+    the ConfigMaps in chunks. Returns their paths (the shell applies each in turn)."""
+    import os
+    os.makedirs(out_dir, exist_ok=True)
+    files = []
+    for name, text in (("00-namespaces-rbac.yaml", namespaces_rbac_yaml()), ("01-restactions.yaml", restactions_yaml())):
+        path = os.path.join(out_dir, name)
+        open(path, "w").write(text)
+        files.append(path)
+    objs = configmap_objects(scale)
+    for i in range(0, len(objs), FIXTURE_CHUNK):
+        path = os.path.join(out_dir, f"cm-{i // FIXTURE_CHUNK:03d}.yaml")
+        open(path, "w").write(configmaps_yaml(objs[i:i + FIXTURE_CHUNK]))
+        files.append(path)
+    return files
+
+
+# ─── the judge ───────────────────────────────────────────────────────────────────────────────────────────────
+
+SERIES = ("get_ms", "done_ms", "cpu_m", "heap_mb")
+METRICS = {"get_ms": ("p50_ms", "p99_ms"), "done_ms": ("p50_ms", "p99_ms"), "cpu_m": ("p50_ms",),
+           "heap_mb": ("p50_ms",)}                      # custlat names the percentile; cpu/heap are medians
+BLOCK_S_BY_SERIES = {"get_ms": None, "done_ms": None, "cpu_m": 60.0, "heap_mb": None}   # kubectl top: ~15 s apart
+TOP_MIN_SAMPLES = 4
+MIN_REFETCH_SAMPLES = 1000        # a p99 over fewer answers than this says nothing (the 5000 ms arm of a 10 % cell has ~60k)
+MEM_MIN_SAMPLES = 4
+
+
+def _chk(name: str, ok: bool, value, bar: str) -> dict:
+    return {"check": name, "ok": bool(ok), "value": value, "bar": bar}
+
+
+def _top_series(tops: list[dict]) -> list[tuple[float, float]]:
+    """(t, snowplow millicores summed over its pods) per kubectl top sample that answered."""
+    out = []
+    for t in tops:
+        if t.get("t") is None or t.get("failed"):
+            continue
+        ms = [int(m.group(2)) for m in custlat._TOP_CPU.finditer(t.get("raw") or "")]
+        if ms:
+            out.append((float(t["t"]), float(sum(ms))))
+    return out
+
+
+def arm_report(end: dict, recs: list[dict], top: list[tuple[float, float]], restarts_ok: bool | None) -> dict:
+    """One arm: the validity checks and the result figures, from the driver's own records."""
+    arm, t0, t1 = end["arm"], end["t0"], end["t1"]
+    span = max(1e-9, end["span_s_measured"])
+    window_s = end["window_ms"] / 1000.0
+    st = [r for r in recs if r.get("arm") == arm and r.get("kind") == "push_refetch"
+          and r.get("t_done") is not None and t0 <= r["t_done"] <= t1]
+    ok_rf = [r for r in st if r.get("status") == 200]
+    mem = [r for r in recs if r.get("arm") == arm and r.get("kind") == "mem" and r.get("span")
+           and r.get("heap_inuse_mb") is not None and t0 <= r["t"] <= t1]
+    cpu = [(t, v) for t, v in top if t0 <= t <= t1]
+    ch = end.get("churn") or {}
+    target = ch.get("target_rate") or 0
+    load = end.get("load") or {}
+    keys = None
+    for r in recs:
+        if r.get("arm") == arm and r.get("kind") == "rf_load":
+            keys = r.get("distinct_keys_changing")
+    shared = end["cell"].startswith("shared@")
+    checks = [
+        _chk("writes_at_target", target > 0 and abs((ch.get("achieved_rate") or 0) - target) <= WIDEN_BAR * target
+             and ch.get("failed") == 0, {"achieved": ch.get("achieved_rate"), "target": target, "failed": ch.get("failed")},
+             f"achieved within {int(WIDEN_BAR * 100)} % of target, 0 failed"),
+        _chk("frames_offered", end["frames_per_changing_widget_s"] >= 1.0 / window_s,
+             end["frames_per_changing_widget_s"], f">= {round(1.0 / window_s, 4)} frames/s per changing widget (1/window)"),
+        _chk("window_as_run", (end.get("hub_config") or {}).get("window_ms") == end["window_ms"]
+             and (end.get("hub_config") or {}).get("max_inflight_per_tab") == end["cap"], end.get("hub_config"),
+             "the hub ran this arm's window and cap (the label is not the evidence)"),
+        _chk("no_stream_drop", end.get("stream_drops_in_span") == 0, end.get("stream_drops_in_span"), "== 0"),
+        _chk("no_snowplow_restart", restarts_ok is True, restarts_ok, "pod restarts unchanged over the step"),
+        _chk("loadgen_on_schedule", end["tick_lag_p95_ms"] <= THRESHOLDS["max_sched_lag_p95_ms"],
+             end["tick_lag_p95_ms"], f"<= {THRESHOLDS['max_sched_lag_p95_ms']} ms (the bench's own driver bar)"),
+        _chk("right_body_class", load.get("errors") == 0 and load.get("no_key") == 0
+             and load.get("body_mismatch") == 0 and (load.get("body_checked") or 0) > 0, load,
+             "every first load 200 with a key; every changing widget's body the expected item count"),
+        _chk("key_kind_as_declared", bool(keys) and (all(v == 1 for v in keys.values()) if shared
+                                                      else all(v >= 1 for v in keys.values())),
+             keys, "shared: one key across all users; lists: one per identity class"),
+        _chk("measured_something", len(ok_rf) >= MIN_REFETCH_SAMPLES and len(mem) >= MEM_MIN_SAMPLES and len(cpu) >= TOP_MIN_SAMPLES,
+             {"refetches": len(ok_rf), "mem_samples": len(mem), "top_samples": len(cpu)},
+             f"refetches >= {MIN_REFETCH_SAMPLES}, >= {MEM_MIN_SAMPLES} heap and >= {TOP_MIN_SAMPLES} CPU samples in the span"),
+    ]
+    refetches = end["hub"]["refetches"]
+    width = max(1, end["tabs"] * end["changing_per_tab"])
+    return {
+        "arm": arm, "pos": end["pos"], "window_ms": end["window_ms"], "valid": all(c["ok"] for c in checks),
+        "checks": checks,
+        "result": {                    # reported, never judged invalid: a shortfall IS the finding
+            "refetch_per_changing_widget_s": round(refetches / (width * span), 4),
+            "refetch_target_per_widget_s": round(1.0 / window_s, 4),
+            "errors_in_span": len(st) - len(ok_rf),
+            "queue_wait_ms": {"p50": _r(custlat._pct([r["start_lag_ms"] for r in ok_rf], 50)),
+                              "p99": _r(custlat._pct([r["start_lag_ms"] for r in ok_rf], 99))},
+            "get_ms": {"p50": _r(custlat._pct([r["wall_ms"] for r in ok_rf], 50)),
+                       "p99": _r(custlat._pct([r["wall_ms"] for r in ok_rf], 99))},
+            "frame_to_answer_ms": {"p50": _r(custlat._pct([r["done_ms"] for r in ok_rf], 50)),
+                                   "p99": _r(custlat._pct([r["done_ms"] for r in ok_rf], 99))},
+            "queue_depth_max": end.get("queue_max_depth"), "queued_max_sampled": end.get("queued_max_sampled"),
+            "queue_deduped": end["hub"].get("queue_deduped"),
+            "cpu_seconds": _r(statistics.fmean(v for _, v in cpu) / 1000.0 * span) if cpu else None,
+            "heap_inuse_mb_median": _r(statistics.median(r["heap_inuse_mb"] for r in mem)) if mem else None,
+            "sys_mb_end_not_judged": end.get("sys_mb_end"),
+            "driver_cpu_cores": end.get("driver_cpu_cores"),
+        },
+        "_series": {"get_ms": [(r["t_done"], r["wall_ms"]) for r in ok_rf],
+                    "done_ms": [(r["t_done"], r["done_ms"]) for r in ok_rf],
+                    "cpu_m": cpu, "heap_mb": [(r["t"], r["heap_inuse_mb"]) for r in mem]},
+        "_t0": t0, "_span": span}
+
+
+def _r(x):
+    return None if x is None else round(x, 2)
+
+
+def _stack(arms: list[dict], series: str) -> list[tuple[float, float]]:
+    """Arms of one window laid end to end on a synthetic clock (each arm's own time kept inside its slot), so
+    custlat's blocks pair adjacent blocks of the SAME arm sequence: both halves keep the time profile."""
+    out, off = [], 0.0
+    for a in arms:
+        out += [(off + (t - a["_t0"]), v) for t, v in a["_series"][series]]
+        off += a["_span"]
+    return out
+
+
+def _stat_block(cs: list[tuple[float, float]], metrics: tuple[str, ...], block_s: float | None) -> dict:
+    wins: list = []
+    b = custlat.blocks(cs, wins, block_s=block_s).get(custlat.STEADY) or []
+    if not b:
+        return {}
+    return {"n": sum(len(v) for v, _ in b), "seconds": round(sum(s for _, s in b), 1), "blocks": len(b),
+            **{m: (round(x, 3) if (x := custlat._stat(b, m)) is not None else None) for m in metrics},
+            "half_sd": {m: (round(s, 4) if (s := custlat.half_sd(b, m)) is not None else None) for m in metrics}}
+
+
+def cell_verdict(cell: str, arms: list[dict], z: float | None, *, n_judged: int,
+                 windows: tuple = WINDOWS_MS) -> dict:
+    """B / A for one cell over every series, by custlat._cell. `arms` in A B B A order."""
+    by = {}
+    for a in arms:
+        by.setdefault(a["window_ms"], []).append(a)
+    wa, wb = windows                      # A, B: the plan's own windows (a rehearsal runs shorter ones)
+    A, B = by.get(wa, []), by.get(wb, [])
+    out = {"cell": cell, "valid": all(a["valid"] for a in arms) and len(A) == 2 and len(B) == 2,
+           "invalid_reasons": [f"{a['arm']}: {c['check']} {c['value']} (bar {c['bar']})"
+                               for a in arms for c in a["checks"] if not c["ok"]],
+           "arms": [{k: v for k, v in a.items() if not k.startswith("_") and k != "checks"} | {
+               "failed_checks": [c["check"] for c in a["checks"] if not c["ok"]]} for a in arms]}
+    if not out["valid"]:
+        out["status"] = "INVALID"
+        return out
+    zz = z if z is not None else NormalDist().inv_cdf(1 - custlat.FAMILY_ALPHA / max(1, n_judged))
+    rows, replicas = [], {"phases": {}}
+    stats = {}
+    for s in SERIES:
+        sa = _stat_block(_stack(A, s), METRICS[s], BLOCK_S_BY_SERIES[s])
+        sb = _stat_block(_stack(B, s), METRICS[s], BLOCK_S_BY_SERIES[s])
+        a1 = _stat_block(_stack(A[:1], s), METRICS[s], BLOCK_S_BY_SERIES[s])
+        a2 = _stat_block(_stack(A[1:], s), METRICS[s], BLOCK_S_BY_SERIES[s])
+        b1 = _stat_block(_stack(B[:1], s), METRICS[s], BLOCK_S_BY_SERIES[s])
+        b2 = _stat_block(_stack(B[1:], s), METRICS[s], BLOCK_S_BY_SERIES[s])
+        stats[s] = {"A": sa, "B": sb}
+        for m in METRICS[s]:
+            x, y = a1.get(m), a2.get(m)
+            if x and y:      # the between-run term: how far two runs of the SAME arm were apart
+                replicas["phases"].setdefault(f"{cell}:{s}", {})[m] = round(math.exp(abs(math.log(x / y))), 4)
+            u, v = b1.get(m), b2.get(m)
+            rows.append({"series": s, "metric": m, "b1_over_b2": round(u / v, 4) if u and v else None})
+    cells = []
+    for s in SERIES:
+        for m in METRICS[s]:
+            c = custlat._cell(f"{cell}:{s}", m, stats[s]["A"], stats[s]["B"], zz, replicas, judged=True)
+            cells.append({"series": s, "metric": m, **(c or {"result": "UNMEASURED"})})
+    b_rep = {(r["series"], r["metric"]): r["b1_over_b2"] for r in rows}
+    for c in cells:
+        c["b1_over_b2"] = b_rep.get((c["series"], c["metric"]))
+        c.pop("excluded", None)
+    out["cells"] = cells
+    out["departed"] = [f"{c['series']} {c['metric']}: B/A {c.get('ratio')} past {c.get('bar')}"
+                       for c in cells if c.get("result") not in ("PASS",)]
+    out["status"] = "DEPARTS" if out["departed"] else "FREE"
+    out["arm_results"] = {a["arm"]: a["result"] for a in arms}
+    return out
+
+
+def evaluate(recs: list[dict], tops: list[dict], *, restarts_before: int | None, restarts_after: int | None) -> dict:
+    """The verdict from the driver's records and the run's kubectl-top samples."""
+    plan_rec = next((r["plan"] for r in recs if r.get("kind") == "rf_plan"), None)
+    ends = [r for r in recs if r.get("kind") == "rf_arm_end"]
+    top = _top_series(tops)
+    restarts_ok = (None if restarts_before is None or restarts_after is None else restarts_before == restarts_after)
+    order = ([f"{k}@{s:g}" for s in sorted(plan_rec["shares"]) for k in plan_rec["kinds"]] if plan_rec
+             else sorted({e["cell"] for e in ends}))
+    by_cell: dict[str, list] = {}
+    for e in sorted(ends, key=lambda e: (e["cell"], e["pos"])):
+        by_cell.setdefault(e["cell"], []).append(arm_report(e, recs, top, restarts_ok))
+    n_series = sum(len(METRICS[s]) for s in SERIES)
+    n_judged = max(1, len(order) * n_series)
+    z = NormalDist().inv_cdf(1 - custlat.FAMILY_ALPHA / n_judged)
+    windows = tuple(plan_rec["windows_ms"]) if plan_rec else WINDOWS_MS
+    cells = [cell_verdict(c, by_cell[c], z, n_judged=n_judged, windows=windows) for c in order if c in by_cell]
+    missing = [c for c in order if c not in by_cell]
+    knee = next((c["cell"] for c in cells if c["status"] == "DEPARTS"), None)
+    return {"schema": SCHEMA, "plan": plan_rec, "z": round(z, 4), "judged_comparisons": n_judged,
+            "method": {"block_s": custlat.BLOCK_S, "block_s_cpu": BLOCK_S_BY_SERIES["cpu_m"],
+                       "half_samples": custlat.HALF_SAMPLES, "family_alpha": custlat.FAMILY_ALPHA,
+                       "between_run_term": "A1 against A2 (custlat replica role)"},
+            "cells": cells, "cells_missing": missing,
+            "invalid_cells": [c["cell"] for c in cells if c["status"] == "INVALID"],
+            "first_departure": knee,
+            "summary": ("no cell departed from the 5000 ms arm beyond the noise bars" if cells and knee is None
+                        and not missing and not any(c["status"] == "INVALID" for c in cells)
+                        else f"1000 ms departs first at {knee}" if knee else "undecided: see invalid / missing cells")}
+
+
+def _read_jsonl(path: str) -> list[dict]:
+    out = []
+    with open(path) as fh:
+        for ln in fh:
+            try:
+                out.append(json.loads(ln))
+            except ValueError:
+                pass
+    return out
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(prog="refetchwindow")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    pl = sub.add_parser("plan", help="print the plan JSON (and its wall time on stderr)")
+    pl.add_argument("--span-s", type=float, default=SPAN_S)
+    pl.add_argument("--warm-s", type=float, default=WARM_S)
+    pl.add_argument("--cap", type=int, default=CAP)
+    pl.add_argument("--write-rate", type=float, default=WRITE_RATE_PER_TARGET)
+    pl.add_argument("--scale", type=float, default=1.0, help="rehearsal: list sizes x scale")
+    pl.add_argument("--out", required=True)
+    sd = sub.add_parser("seed-files", help="write the fixtures as files; print their paths in apply order")
+    sd.add_argument("--out-dir", required=True)
+    sd.add_argument("--scale", type=float, default=1.0)
+    ev = sub.add_parser("evaluate")
+    ev.add_argument("--stream", required=True)
+    ev.add_argument("--top", required=True)
+    ev.add_argument("--pod-before", default=None, help="load606 pod-record's line before the step")
+    ev.add_argument("--pod-after", default=None, help="load606 pod-record's line after the step")
+    ev.add_argument("--out", required=True)
+    rj = sub.add_parser("render-job", help="the Job manifest (plan ConfigMap, writer ServiceAccount, Job)")
+    rj.add_argument("--plan", required=True)
+    rj.add_argument("--users", type=int, default=1000)
+    rj.add_argument("--snowplow-url", required=True)
+    rj.add_argument("--authn-url", required=True)
+    rj.add_argument("--password", required=True)
+    rj.add_argument("--debug-user", default=rbac_model.DEBUG_READER)
+    rj.add_argument("--linger-s", type=float, default=3600.0)
+    rj.add_argument("--cells", nargs="*", default=None, help="a rehearsal: run these cell ids only")
+    rj.add_argument("--out", required=True)
+    ts = sub.add_parser("top-sample", help="kubectl top of snowplow every N s into a jsonl, until the stop file exists")
+    ts.add_argument("--out", required=True)
+    ts.add_argument("--stop-file", required=True)
+    ts.add_argument("--every-s", type=float, default=15.0)
+    ts.add_argument("kubectl", nargs="+", help="the kubectl command to run (after --): ... top pod -l <selector> --no-headers")
+    a = p.parse_args(argv)
+    if a.cmd == "plan":
+        pn = plan(span_s=a.span_s, warm_s=a.warm_s, cap=a.cap, write_rate=a.write_rate)
+        if a.scale != 1.0:
+            pn = plan_scaled(pn, a.scale)
+        pn["wall_time"] = wall_time_s(pn)
+        json.dump(pn, open(a.out, "w"), indent=1)
+        print(json.dumps(pn["wall_time"]), file=sys.stderr)
+        return 0
+    if a.cmd == "seed-files":
+        print("\n".join(seed_files(a.out_dir, a.scale)))
+        return 0
+    if a.cmd == "render-job":
+        from bench import load606_job
+        text = load606_job.render_refetch(users=a.users, snowplow_url=a.snowplow_url, authn_url=a.authn_url,
+                                          password=a.password, debug_user=a.debug_user,
+                                          plan_json=open(a.plan).read(), linger_s=a.linger_s,
+                                          cells=a.cells or ())
+        open(a.out, "w").write(text)
+        return 0
+    if a.cmd == "top-sample":
+        return top_sample(a.out, a.stop_file, a.every_s, a.kubectl)
+    v = evaluate(_read_jsonl(a.stream), _read_jsonl(a.top) if a.top != "-" else [],
+                 restarts_before=_restarts(a.pod_before), restarts_after=_restarts(a.pod_after))
+    json.dump(v, open(a.out, "w"), indent=1)
+    print(v["summary"])
+    return 0
+
+
+def _restarts(path: str | None) -> int | None:
+    """The restart count of a pod record (load606 pod-record); None when it is unreadable or names none."""
+    if not path:
+        return None
+    try:
+        with open(path) as fh:
+            r = json.loads(fh.readline())
+    except (OSError, ValueError):
+        return None
+    return r.get("restarts") if isinstance(r.get("restarts"), int) else None
+
+
+def top_sample(out: str, stop_file: str, every_s: float, cmd: list[str]) -> int:
+    """`kubectl top` (cmd) every `every_s` s until `stop_file` exists; one line per sample: {t, raw} or
+    {t, failed, error}. A sample that fails is recorded as failed, never skipped. Each call is bounded."""
+    import os
+    import subprocess
+    import time
+    with open(out, "a", buffering=1) as fh:
+        while not os.path.exists(stop_file):
+            t = time.time()
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=max(5.0, every_s))
+                rec = ({"t": t, "raw": r.stdout} if r.returncode == 0 and r.stdout.strip()
+                       else {"t": t, "failed": True, "error": f"rc {r.returncode}"})
+            except (subprocess.TimeoutExpired, OSError) as e:
+                rec = {"t": t, "failed": True, "error": type(e).__name__}
+            fh.write(json.dumps(rec) + "\n")
+            time.sleep(max(0.0, every_s - (time.time() - t)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

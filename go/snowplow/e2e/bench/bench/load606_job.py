@@ -477,6 +477,104 @@ spec:
 """
 
 
+REFETCH_OUT = "/out/refetch.jsonl"
+REFETCH_JOB = "refetch606"
+
+
+def render_refetch(*, users: int, snowplow_url: str, authn_url: str, password: str, debug_user: str,
+                   plan_json: str, linger_s: float = 3600.0, cpu: str = "3", memory: str = "4Gi",
+                   cells: list[str] | tuple = (), src: str | None = None) -> str:
+    """#1781: the refetch-window workload as one in-cluster Job on the loadgen pool: the plan (a ConfigMap), the
+    writer's ServiceAccount (its Roles live in the workload's own fixtures, bench/refetchwindow.py, in the
+    workload's namespaces only), and a Job that runs `load606.py refetch` into /out/refetch.jsonl. As load606's
+    wrapper: the exit code is appended, /out/done is written (the pod turns Ready) and the pod stays up for
+    `kubectl cp` until linger_s."""
+    from bench import refetchwindow as rw
+    sa, sa_ns = rw.WRITER_SA
+    cells_arg = (" --cells " + " ".join(json.dumps(c) for c in cells)) if cells else ""
+    script = f"""set -eu
+rc=0
+python3 -u /opt/load606/load606.py refetch \\
+  --snowplow-url {json.dumps(snowplow_url)} --authn-url {json.dumps(authn_url)} \\
+  --password {json.dumps(password)} --user-start 1 --user-end {users} --debug-user {json.dumps(debug_user)} \\
+  --plan /opt/refetch/plan.json{cells_arg} --out {REFETCH_OUT} || rc=$?
+printf '{{"kind": "refetch_exit", "rc": %d, "t": %d}}\\n' "$rc" "$(date +%s)" >> {REFETCH_OUT}
+echo "refetch exited rc=$rc; results in {REFETCH_OUT}; holding {linger_s:g}s for collect"
+echo "$rc" > /out/done
+sleep {linger_s:g}
+exit "$rc"
+"""
+    return render_base(src) + f"""---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: refetch-plan
+  namespace: {sa_ns}
+data:
+  plan.json: |
+{_indent(plan_json.strip(), 4)}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {sa}
+  namespace: {sa_ns}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {REFETCH_JOB}
+  namespace: {sa_ns}
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app: {REFETCH_JOB}
+    spec:
+      serviceAccountName: {sa}
+      restartPolicy: Never
+      nodeSelector:
+        bench.krateo.io/pool: loadgen
+      tolerations:
+      - key: dedicated
+        operator: Equal
+        value: loadgen
+        effect: NoSchedule
+      containers:
+      - name: refetch
+        image: {IMAGE}
+        command: ["/bin/sh", "-c"]
+        args:
+        - |
+{_indent(script, 10)}
+        resources:
+          requests:
+            cpu: "{cpu}"
+            memory: {memory}
+        readinessProbe:
+          exec:
+            command: ["test", "-f", "/out/done"]
+          periodSeconds: 10
+        volumeMounts:
+        - name: src
+          mountPath: /opt/load606
+        - name: plan
+          mountPath: /opt/refetch
+        - name: out
+          mountPath: /out
+      volumes:
+      - name: src
+        configMap:
+          name: load606
+      - name: plan
+        configMap:
+          name: refetch-plan
+      - name: out
+        emptyDir: {{}}
+"""
+
+
 def preflight_routes(path: str) -> list[dict]:
     """The run's route table: the preflight's routes (menu order), with the
     content endpoint each one fetches; only routes it found servable."""

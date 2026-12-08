@@ -515,7 +515,11 @@ class ViewerHub:
         self.queue: dict[str, list] = {}
         self.stats = {"streams_opened": 0, "frames": 0, "frames_unmatched": 0,
                       "refetches": 0, "deferred": 0, "rearmed_key_changed": 0,
-                      "nav_key_rotations": 0, "disarmed_no_headers": 0}
+                      "nav_key_rotations": 0, "disarmed_no_headers": 0,
+                      "queue_deduped": 0, "queue_max_depth": 0}
+        # #1781: frames received per widget path (a frame on a key counts once for each widget armed on
+        # it), so the refetch-window workload can state how many frames its changing widgets were OFFERED
+        self.frames_by_path: dict[str, int] = {}
         # Keys seen to rotate away (#817 re-gate): a key string names one
         # cell for one identity class, so a tab still armed on one gets no
         # frame for that widget again — a dead tab, whoever saw the rotation.
@@ -612,6 +616,8 @@ class ViewerHub:
             paths = list((self.paths.get(user) or {}).get(key, []))
             if not paths:
                 self.stats["frames_unmatched"] += 1
+            for p in paths:
+                self.frames_by_path[p] = self.frames_by_path.get(p, 0) + 1
         for p in paths:
             self._schedule(user, key, p, t_event)
 
@@ -625,21 +631,35 @@ class ViewerHub:
                 return
             self.window[(user, path)] = {"until": now + self.throttle_s, "pending": None}
             if self.inflight.get(user, 0) >= self.max_inflight:
-                self.queue.setdefault(user, []).append((key, path, t_event))
+                q = self.queue.setdefault(user, [])
+                # the portal's queue dedups: a widget already queued is not added twice (it never skips).
+                # The earlier entry stays, so the wait it records runs from the first frame it waited for
+                # (frontend owner, 1.8.189, relayed)
+                if any(e[1] == path for e in q):
+                    self.stats["queue_deduped"] += 1
+                    return
+                q.append((key, path, t_event, len(q) + 1))
+                self.stats["queue_max_depth"] = max(self.stats["queue_max_depth"], len(q))
                 return
             self.inflight[user] = self.inflight.get(user, 0) + 1
         self.pool.submit(self._refetch, user, key, path, t_event)
 
-    def _refetch(self, user, key, path, t_event):
+    def _refetch(self, user, key, path, t_event, depth=0):
         try:
             t_start = self.clock()
             r = self.client.get(path, self.tokens.get(user))
             # key is a cache-key hash: a prefix is enough to correlate, and no
             # body or identity is recorded.
+            t_done = self.clock()
             self.sink({"kind": "push_refetch", "user": user, "key": key[:16], "path": path[:200],
                        "t_event": t_event,
                        "start_lag_ms": round(max(0.0, t_start - t_event) * 1000, 1),
-                       "wall_ms": round(r.ms, 1), "status": r.status})
+                       "wall_ms": round(r.ms, 1), "status": r.status,
+                       # #1781: what the visitor waited: the frame's arrival to the answer (queue wait + GET),
+                       # and how many were queued ahead of this one in its tab when it was enqueued
+                       "t_done": t_done,
+                       "done_ms": round(max(0.0, t_done - t_event) * 1000, 1),
+                       "queue_depth": depth})
             with self.lock:
                 self.stats["refetches"] += 1
             if r.status == 200 and (r.refresh or (None,))[0] != key:
@@ -654,6 +674,15 @@ class ViewerHub:
                     self.inflight[user] += 1
             if nxt is not None:
                 self.pool.submit(self._refetch, user, *nxt)
+
+    def queued(self) -> int:
+        """Widgets waiting for a slot, over every tab, now."""
+        with self.lock:
+            return sum(len(q) for q in self.queue.values())
+
+    def config(self) -> dict:
+        """The window and cap this hub runs with (what a run records, never the module defaults)."""
+        return {"window_ms": round(self.throttle_s * 1000), "max_inflight_per_tab": self.max_inflight}
 
     def flush_trailing(self) -> None:
         """Fire the trailing catch-up of every window that has expired."""
@@ -6334,6 +6363,269 @@ def write_failure(e: BaseException, stage: str | None = None) -> WriteResult:
     return WriteResult(False, None, f"{where}{type(e).__name__}: {e}")
 
 
+# ─── #1781: the portal's live-refetch window, priced ────────────────────────
+#
+# Question: what does it cost snowplow when the portal re-fetches a continuously-changing widget every
+# 1000 ms instead of every 5000 ms (REFRESH_THROTTLE_MS)? The portal's rules are the ViewerHub's (the
+# window per widget, one trailing refetch per window, a per-tab cap with a FIFO queue); this driver runs
+# them for N tabs at once, over the real /refreshes stream, with frames made ONLY by real object writes
+# at a fixed rate (snowplow's own refresher publishes them; nothing here ever writes a frame).
+#
+# One CELL = one key kind x one share of a tab's widgets on continuously-changing keys. A cell runs four
+# ARMS in the order A B B A (window 5000, 1000, 1000, 5000): both windows sit at the same mean time, so a
+# linear drift (cache growth, heap) cancels, A1 against A2 gives the between-run term and B1 against B2 is
+# reported too. Every arm opens its tabs afresh, warms up, then measures one span. The offline judge is
+# bench/refetchwindow.py; this file only drives and records, and records every parameter it ran with.
+
+RF_TICK_S = 0.05             # the span loop's cadence (trailing refetches fire from it)
+RF_LOAD_WORKERS = 64
+RF_REFETCH_WORKERS = 128
+RF_MEM_EVERY_S = 5.0
+RF_FRAME_PROBE_KINDS = ("shared", "list100", "list1000", "list5000")
+
+
+def refetch_cells(plan: dict) -> list[dict]:
+    """The cells in run order: shares ascending, then key kinds in the plan's order. `changing` is how
+    many of a tab's widgets sit on continuously-changing keys."""
+    n = int(plan["widgets_per_tab"])
+    return [{"id": f"{kind}@{share:g}", "kind": kind, "share": share, "changing": max(1, round(share * n))}
+            for share in sorted(plan["shares"]) for kind in plan["kinds"]]
+
+
+def refetch_tab_paths(plan: dict, cell: dict) -> tuple[list[str], list[str]]:
+    """(changing paths, quiet paths) of one tab in `cell`: the cell's kind's first `changing` widgets,
+    then quiet widgets (a key nobody writes) up to widgets_per_tab."""
+    ns = plan["ra_namespace"]
+
+    def p(name):
+        return call_path("templates.krateo.io", "v1", "restactions", name, ns)
+    ch = [p(x) for x in plan["ras"][cell["kind"]][:cell["changing"]]]
+    quiet = [p(x) for x in plan["quiet"][:int(plan["widgets_per_tab"]) - len(ch)]]
+    return ch, quiet
+
+
+def refetch_targets(plan: dict, cell: dict) -> list[tuple[str, str]]:
+    """The objects whose writes change this cell's keys: one object per changing widget for the shared
+    kind, one object for a list kind (every list widget of that size lists it)."""
+    t = [tuple(x) for x in plan["targets"][cell["kind"]]]
+    return t[:cell["changing"]] if cell["kind"] == "shared" else t[:1]
+
+
+def body_items(body: bytes) -> int | None:
+    """How many items a RESTAction answer carries: its status when that is a list, 1 for an object, None
+    when the body is not a decodable answer."""
+    try:
+        doc = json.loads(body)
+    except ValueError:
+        return None
+    st = doc.get("status") if isinstance(doc, dict) else None
+    return len(st) if isinstance(st, list) else (1 if isinstance(st, dict) else None)
+
+
+def run_refetch_arm(plan: dict, cell: dict, pos: int, window_ms: int, *, client, tokens: dict[str, str],
+                    debug_token: str | None, mutate, sink, stream_factory=RefreshStream,
+                    clock=time.time, sleep=time.sleep, warm_s: float | None = None,
+                    span_s: float | None = None) -> dict:
+    """One arm of one cell: open every tab on this cell's widgets, warm up under the cell's writes, measure
+    one span. Returns the arm's record (also written to the sink as `rf_arm_end`)."""
+    cap = int(plan["cap"])
+    warm_s = plan["warm_s"] if warm_s is None else warm_s
+    span_s = plan["span_s"] if span_s is None else span_s
+    arm = f"{cell['id']}/{pos}/w{window_ms}"
+
+    drops = {"n": 0, "on": False}      # a stream that errored or ended inside the span = a reconnect
+
+    def tagged(rec):
+        if drops["on"] and rec.get("kind") == "viewer" and rec.get("state") in ("error", "eof"):
+            drops["n"] += 1
+        sink({**rec, "arm": arm})
+    changing, quiet = refetch_tab_paths(plan, cell)
+    targets = refetch_targets(plan, cell)
+    wpt = float(plan["write_rate_per_target"])
+    users = sorted(tokens)
+    tagged({"kind": "rf_arm_start", "t": clock(), "cell": cell["id"], "cell_kind": cell["kind"],
+            "share": cell["share"], "changing_per_tab": len(changing), "widgets_per_tab": len(changing) + len(quiet),
+            "pos": pos, "window_ms": window_ms, "cap": cap, "tabs": len(users), "warm_s": warm_s,
+            "span_s": span_s, "write_rate_per_target": wpt, "targets": len(targets),
+            "write_rate_target": round(wpt * len(targets), 3)})
+    load_pool = concurrent.futures.ThreadPoolExecutor(RF_LOAD_WORKERS)
+    pool = concurrent.futures.ThreadPoolExecutor(RF_REFETCH_WORKERS)
+    hub = ViewerHub(client, pool, tagged, stream_factory=stream_factory, throttle_s=window_ms / 1000.0,
+                    max_inflight=cap, clock=clock)
+    paths = changing + quiet
+    # --- the tabs' first load: every widget once, to learn its key and class (what the SPA arms with) ---
+    keys: dict[str, set] = {p: set() for p in paths}
+    load = {"gets": 0, "errors": 0, "no_key": 0, "body_mismatch": 0, "body_checked": 0}
+    seen_key: set = set()
+    lock = threading.Lock()
+
+    def first_load(user):
+        entries = []
+        for path in paths:
+            r = client.get(path, tokens[user])
+            with lock:
+                load["gets"] += 1
+                if r.status != 200:
+                    load["errors"] += 1
+                    continue
+                if not r.refresh:
+                    load["no_key"] += 1
+                    continue
+                keys[path].add(r.refresh[0])
+                check = (path, r.refresh[0]) not in seen_key
+                seen_key.add((path, r.refresh[0]))
+            if check and path in changing:        # one body per (widget, key): the right body class
+                want = plan["expected_items"].get(cell["kind"])
+                got = body_items(r.body)
+                with lock:
+                    load["body_checked"] += 1
+                    if got is None or (want is not None and got != want):
+                        load["body_mismatch"] += 1
+            coords = refresh_coords(path, r.refresh[1])
+            if coords is not None:
+                entries.append({"path": path, "key": r.refresh[0], "coords": coords})
+        hub.view(user, tokens[user], entries)
+
+    list(load_pool.map(first_load, users))
+    load_pool.shutdown(wait=True)
+    tagged({"kind": "rf_load", "t": clock(), **load,
+            "distinct_keys_changing": {p.split("name=")[1].split("&")[0]: len(keys[p]) for p in changing}})
+    # --- warm-up under the cell's writes, then the measured span ---
+    churn = ChurnDriver(targets, wpt * len(targets), lambda t, m: mutate(t[0], t[1], m),
+                        on_failure=lambda f: tagged({"kind": "churn_write_failed", **f})).start()
+    ticks: list[float] = []
+
+    def run_for(secs, lag_sink=None):
+        end = clock() + secs
+        nxt = clock() + RF_TICK_S
+        while True:
+            now = clock()
+            if now >= end:
+                return
+            hub.flush_trailing()
+            if lag_sink is not None:
+                lag_sink.append(max(0.0, clock() - nxt) * 1000)
+            nxt += RF_TICK_S
+            sleep(max(0.0, nxt - clock()))
+    run_for(warm_s)
+    frames0, stats0 = dict(hub.frames_by_path), dict(hub.stats)
+    cpu0, t0 = time.process_time(), clock()
+    drops["on"] = True
+    stop_mem = threading.Event()
+    mem_n = {"n": 0}
+
+    def mem_loop():
+        while not stop_mem.is_set():
+            rec = mem_sample(client, debug_token) if debug_token else {"kind": "mem", "t": clock()}
+            tagged({**rec, "span": True})
+            mem_n["n"] += 1
+            stop_mem.wait(RF_MEM_EVERY_S)
+    mt = threading.Thread(target=mem_loop, daemon=True)
+    mt.start()
+    queued_max = [0]
+
+    def span_tick():
+        queued_max[0] = max(queued_max[0], hub.queued())
+    end_t = t0 + span_s
+    nxt_q = t0
+    while clock() < end_t:
+        run_for(min(1.0, max(0.0, end_t - clock())), ticks)
+        if clock() >= nxt_q:
+            span_tick()
+            nxt_q = clock() + 1.0
+    t1 = clock()
+    drops["on"] = False
+    cpu1 = time.process_time()
+    stop_mem.set()
+    mt.join(timeout=60)
+    end_sample = mem_sample(client, debug_token) if debug_token else {}
+    frames1, stats1 = dict(hub.frames_by_path), dict(hub.stats)
+    churn_end = churn.stop()
+    hub_end = hub.close_all()
+    pool.shutdown(wait=True, cancel_futures=True)
+    ch_frames = sum(frames1.get(p, 0) - frames0.get(p, 0) for p in changing)
+    rec = {"kind": "rf_arm_end", "arm": arm, "cell": cell["id"], "pos": pos, "window_ms": window_ms, "cap": cap,
+           "t0": round(t0, 3), "t1": round(t1, 3), "span_s_measured": round(t1 - t0, 3),
+           "tabs": len(users), "changing_per_tab": len(changing),
+           "changing_frames": ch_frames,
+           "frames_per_changing_widget_s": round(ch_frames / max(1e-9, len(users) * len(changing) * (t1 - t0)), 4),
+           "churn": churn_end, "load": load, "hub_config": hub.config(),
+           "stream_drops_in_span": drops["n"],
+           "hub": {k: stats1[k] - stats0.get(k, 0) for k in ("frames", "frames_unmatched", "refetches", "deferred",
+                                                            "queue_deduped")},
+           "queue_max_depth": hub_end.get("queue_max_depth"), "queued_max_sampled": queued_max[0],
+           "tabs_dead_at_close": hub_end.get("tabs_dead_at_close"),
+           "tick_lag_p95_ms": round(pct(ticks, 95) or 0.0, 1), "tick_lag_max_ms": round(max(ticks or [0.0]), 1),
+           "driver_cpu_cores": round((cpu1 - cpu0) / max(1e-9, t1 - t0), 3),
+           "mem_samples": mem_n["n"], "sys_mb_end": end_sample.get("sys_mb"),
+           "heap_inuse_mb_end": end_sample.get("heap_inuse_mb")}
+    tagged(rec)
+    return rec
+
+
+def run_refetch(plan: dict, *, client, login_all, debug_token, mutate, sink, stream_factory=RefreshStream,
+                clock=time.time, sleep=time.sleep, only: set | None = None, warm_s=None, span_s=None) -> int:
+    """Every cell in order, four arms each (plan["arm_order"] indexes plan["windows_ms"]). `login_all()`
+    returns {user: bearer}; it runs again at each cell's start, so a token never outlives a cell."""
+    sink({"kind": "rf_plan", "t": clock(), "plan": plan})
+    for cell in refetch_cells(plan):
+        if only and cell["id"] not in only:
+            continue
+        tokens = login_all()
+        sink({"kind": "rf_cell_start", "t": clock(), "cell": cell["id"], "tabs": len(tokens)})
+        for pos, wi in enumerate(plan["arm_order"]):
+            run_refetch_arm(plan, cell, pos, int(plan["windows_ms"][wi]), client=client, tokens=tokens,
+                            debug_token=debug_token, mutate=mutate, sink=sink, stream_factory=stream_factory,
+                            clock=clock, sleep=sleep, warm_s=warm_s, span_s=span_s)
+        sink({"kind": "rf_cell_end", "t": clock(), "cell": cell["id"]})
+    sink({"kind": "rf_end", "t": clock()})
+    return 0
+
+
+def incluster_annotate_configmap(ns: str, name: str, value: str, *, sa_dir: str = _SA_DIR,
+                                 api: str = "https://kubernetes.default.svc", timeout: float = 30) -> WriteResult:
+    """Merge-patch one ConfigMap's change marker through the Kubernetes API with the pod's ServiceAccount
+    (the refetch606 Job): a real object write, which snowplow's informer sees and its refresher re-resolves."""
+    try:
+        with open(os.path.join(sa_dir, "token")) as fh:
+            tok = fh.read().strip()
+        ctx = (ssl.create_default_context(cafile=os.path.join(sa_dir, "ca.crt"))
+               if api.startswith("https") else None)
+        body = json.dumps({"metadata": {"annotations": {RF_ANNOTATION: value}}}).encode()
+        req = urllib.request.Request(f"{api}/api/v1/namespaces/{ns}/configmaps/{name}", data=body, method="PATCH",
+                                     headers={"Authorization": "Bearer " + tok,
+                                              "Content-Type": "application/merge-patch+json"})
+        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
+            return WriteResult(200 <= r.status < 300, r.status)
+    except Exception as e:  # noqa: BLE001 — a failed write is recorded, not raised
+        return write_failure(e)
+
+
+RF_ANNOTATION = "snowplow-bench/refetch-marker"
+
+
+def _cmd_refetch(a) -> int:
+    with open(a.plan) as fh:
+        plan = json.load(fh)
+    client = HttpClient(a.snowplow_url)
+    users = [f"{a.user_prefix}{i:04d}" for i in range(a.user_start, a.user_end + 1)]
+
+    def login_all():
+        toks, _curve, failed = adaptive_login(users, lambda u: login(a.authn_url, u, a.password))
+        if failed:
+            raise RuntimeError(f"only {len(toks)}/{len(users)} users logged in; refusing a partial population")
+        return toks
+    debug_token = login(a.authn_url, a.debug_user, a.password) if a.debug_user else None
+    threading.stack_size(VIEWER_STACK_BYTES)
+    sink = _jsonl_sink(a.out)
+
+    def mutate(ns, name, marker):
+        return incluster_annotate_configmap(ns, name, marker, sa_dir=a.sa_dir, api=a.kube_api)
+    return run_refetch(plan, client=client, login_all=login_all, debug_token=debug_token, mutate=mutate,
+                       sink=sink, only=set(a.cells) if a.cells else None, warm_s=a.warm_s, span_s=a.span_s)
+
+
+
 def _cmd_fresh(a) -> int:
     """Freshness probe at one or more churn rates (labels list_dep@<rate>).
 
@@ -7638,6 +7930,23 @@ def main(argv: list[str] | None = None) -> int:
     vf.add_argument("--refetch-workers", type=int, default=64)
     vf.add_argument("--poll-s", type=float, default=0.2)
     vf.set_defaults(func=_cmd_view_feed)
+    rf = sub.add_parser("refetch", help="#1781: price the portal's live-refetch window (5000 vs 1000 ms)")
+    rf.add_argument("--snowplow-url", required=True)
+    rf.add_argument("--authn-url", required=True)
+    rf.add_argument("--password", required=True)
+    rf.add_argument("--user-prefix", default="scaleuser-")
+    rf.add_argument("--user-start", type=int, default=1)
+    rf.add_argument("--user-end", type=int, default=1000)
+    rf.add_argument("--debug-user", default=None,
+                    help="the identity the memory samples read /debug/vars as (bench/rbac_model.py DEBUG_READER)")
+    rf.add_argument("--plan", required=True, help="bench.refetchwindow plan JSON: the arms, cells, cap and fixtures")
+    rf.add_argument("--cells", nargs="*", default=None, help="run only these cell ids (a rehearsal)")
+    rf.add_argument("--warm-s", type=float, default=None, help="override the plan's warm-up (a rehearsal)")
+    rf.add_argument("--span-s", type=float, default=None, help="override the plan's span (a rehearsal)")
+    rf.add_argument("--kube-api", default="https://kubernetes.default.svc")
+    rf.add_argument("--sa-dir", default=_SA_DIR)
+    rf.add_argument("--out", required=True)
+    rf.set_defaults(func=_cmd_refetch)
     pr = sub.add_parser("pod-record", help="kubectl get pods -o json on stdin -> snowplow_pod record")
     pr.add_argument("--phase", required=True, choices=["before", "after"])
     pr.set_defaults(func=_cmd_pod_record)

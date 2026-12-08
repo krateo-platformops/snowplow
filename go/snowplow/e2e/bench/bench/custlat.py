@@ -174,6 +174,9 @@ REQUIRED = ("storm", CHURN)               # a pair without them judges nothing t
 SHOWN = ("burst",)                        # shown, never judged (plus each churn step)
 LOWER_IS_WORSE = ("req_s",)
 BLOCK_S = 10.0
+# the percentile each latency metric names; p50 is read by the #1781 refetch-window gate (bench/refetchwindow.py)
+# only: METRICS, the pair gate's metrics, is unchanged
+PERCENTILES = {"p50_ms": 50, "p95_ms": 95, "p99_ms": 99}
 HALF_SAMPLES = 400
 HALF_SEED = 606
 
@@ -282,12 +285,13 @@ def _excluded_at(ex: list[tuple[float, float]], starts: list[float], t: float) -
 
 
 def blocks(cs: list[tuple[float, float]], wins,
-           excl=()) -> dict[str, list[tuple[list[float], float]]]:
+           excl=(), block_s: float | None = None) -> dict[str, list[tuple[list[float], float]]]:
     """Per phase, in time order: one (call ms list, seconds in the phase) per
     BLOCK_S block of k6's span (from its first call to its last) that the
     phase holds any of. `excl`: time removed (not jointly Ready) — its calls
     (by completion time, as a call's phase) and its seconds; the block grid
     stays k6's whole span, so nothing excluded = the blocks as before."""
+    block_s = BLOCK_S if block_s is None else block_s     # #1781: a slower series (kubectl top) takes longer blocks
     out: dict[str, list] = {p: [] for p in _names(wins)}
     if not cs:
         return out
@@ -295,16 +299,16 @@ def blocks(cs: list[tuple[float, float]], wins,
     starts = [a for a, _ in ex]
     t0 = min(t for t, _ in cs)
     t1 = max(t for t, _ in cs)
-    nb = int((t1 - t0) // BLOCK_S) + 1
+    nb = int((t1 - t0) // block_s) + 1
     vals: dict[tuple[str, int], list[float]] = {}
     for t, v in cs:
         if ex and _excluded_at(ex, starts, t):
             continue
-        vals.setdefault((_phase(t, wins), int((t - t0) // BLOCK_S)), []).append(v)
+        vals.setdefault((_phase(t, wins), int((t - t0) // block_s)), []).append(v)
     for k in range(nb):
-        a = t0 + k * BLOCK_S
+        a = t0 + k * block_s
         secs = dict.fromkeys(_names(wins), 0.0)
-        for x, y in _minus(a, min(a + BLOCK_S, t1), ex):
+        for x, y in _minus(a, min(a + block_s, t1), ex):
             for p, s in _seconds(x, y, wins).items():
                 secs[p] += s
         for p, bl in out.items():
@@ -317,7 +321,7 @@ def _stat(bl: list[tuple[list[float], float]], metric: str) -> float | None:
     if metric == "req_s":
         secs = sum(s for _, s in bl)
         return sum(len(v) for v, _ in bl) / secs if secs > 0 else None
-    return _pct([x for v, _ in bl for x in v], {"p95_ms": 95, "p99_ms": 99}[metric])
+    return _pct([x for v, _ in bl for x in v], PERCENTILES[metric])
 
 
 def _half_pct(sb: list[list[float]], lens: list[int], every: list[float], p: float):
@@ -366,7 +370,7 @@ def half_sd(bl: list[tuple[list[float], float]], metric: str,
     else:
         sb = [sorted(v) for v, _ in bl]
         stat = _half_pct(sb, [len(v) for v in sb], sorted(x for v in sb for x in v),
-                         {"p95_ms": 95, "p99_ms": 99}[metric])
+                         PERCENTILES[metric])
     logs = []
     for _ in range(n):
         a, b = [], []
