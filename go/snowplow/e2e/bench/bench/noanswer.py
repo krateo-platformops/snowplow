@@ -57,7 +57,9 @@ import subprocess
 import tempfile
 import threading
 import time
+import unicodedata
 import urllib.error
+import urllib.parse
 import urllib.request
 
 __all__ = ["NoAnswer", "Refused", "Budget", "UNREACHABLE", "unanswered", "unanswered_text", "redact", "cause", "attempt",
@@ -385,11 +387,31 @@ _SCHEME_AUTH = re.compile(r"((?:[A-Za-z][A-Za-z0-9+.-]*://)?)([^/?#\s]*)")
 #: an '@' that is an OCI digest (`name@sha256:<hex>`), not userinfo
 _DIGEST_AT = re.compile(r"@[a-z0-9]+:[0-9a-fA-F]{16,}")
 WITHHELD = "<reference withheld: userinfo-like text>"
+_DECODE_ROUNDS = 8
+
+
+def _normalized(t: str) -> str | None:
+    """`t` as a URL parser could come to read it: NFKC (a full-width '\uff20' is '@'), then percent-decoded until
+    stable. None when it is still changing after _DECODE_ROUNDS rounds (nesting nobody writes honestly)."""
+    n = unicodedata.normalize("NFKC", t)
+    for _ in range(_DECODE_ROUNDS):
+        m = unicodedata.normalize("NFKC", urllib.parse.unquote(n, errors="replace"))
+        if m == n:
+            return n
+        n = m
+    return None
 
 
 def _redact_token(tok: str) -> str:
     lead = tok[:len(tok) - len(tok.lstrip("'\"(<"))]            # a quote or bracket the word is wrapped in is kept
     t = tok[len(lead):]
+    norm = _normalized(t)
+    if norm is None:
+        return WITHHELD
+    if norm != t:
+        # the word reads differently once normalized: if that reading carries an '@' that is no digest, an encoded or
+        # look-alike '@' may hide userinfo and no literal cut maps back safely: withhold the whole word
+        return WITHHELD if "@" in _DIGEST_AT.sub("", norm) else tok
     if "@" not in t:
         return tok
     m = _SCHEME_AUTH.match(t)
@@ -407,12 +429,19 @@ def _redact_token(tok: str) -> str:
 
 
 def redact_ref(text: str) -> str:
-    """A repository / chart / image reference (or a message that carries some) with every URL's userinfo removed, the ONE
-    renderer the bench's print and record sites call (#1782): `oci://u:pw@host/x` -> `oci://host/x`, `u:pw@host/x` ->
-    `host/x`. Applied word by word, so a whole error line is safe. A word whose '@' is not an OCI digest and whose
-    authority is no plain host[:port] (a malformed reference: no host, a '/' inside the password, a bracket) is replaced by
-    WITHHELD, never echoed in part. Behaviour-free for every reference without userinfo."""
-    return "".join(w if w.isspace() or not w else _redact_token(w) for w in re.split(r"(\s+)", text or ""))
+    """A repository / chart / image reference, or a message that carries some, with URL userinfo removed: the ONE renderer
+    every print and record site of the bench calls (#1782).
+
+    Applied word by word (whitespace-delimited; a leading quote or bracket is kept). GUARANTEED: no word of the result
+    holds an '@' that is not an OCI digest (`@algo:hex`), whether read as written OR after NFKC normalization and repeated
+    percent-decoding (`%40`, `%2540`, a full-width '\uff20' are '@'). A word that has such an '@':
+      - as literal userinfo of a `scheme://` or schemeless authority that leaves a plain host[:port] is cut at the last
+        '@' of the authority: `oci://u:pw@h:5000/x` -> `oci://h:5000/x`, `u:pw@h/x` -> `h/x`;
+      - in any other shape (nothing left as a host, a '/' inside the password, an encoded or look-alike '@', a decode
+        that never settles) is replaced WHOLE by WITHHELD, never echoed in part.
+    A word with no such '@' is returned unchanged. NOT guaranteed: a credential that is not userinfo (a `?token=` query,
+    a bare secret in a path); noanswer.redact handles query strings of http(s) URLs in error text."""
+    return "".join(w if not w or w.isspace() else _redact_token(w) for w in re.split(r"(\s+)", text or ""))
 
 
 def attempt(what: str, bound_s: float, fn, budget: Budget | None, host: str | None = None):
@@ -486,7 +515,7 @@ def helm(argv: list[str], what: str, bound_s: float, budget: Budget | None = Non
                 if budget:
                     budget.note(host, "answered")
                 return p
-            why = cause(p.stderr or f"exit {p.returncode}")
+            why = redact_ref(cause(p.stderr or f"exit {p.returncode}"))    # #1782: helm echoes the reference it read
             no = unanswered_text(why)
             if no is None:
                 if budget and _ANSWER_TEXT.search(why):

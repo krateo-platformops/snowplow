@@ -33,6 +33,8 @@ import json
 import os
 import re
 
+from bench.noanswer import redact_ref
+
 RECORD_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "installer_registry_auth_057.json")
 RECORD_KIND = "installer_registry_auth_057"
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -70,7 +72,7 @@ def _registry_auth(ra, what: str) -> dict:
     for i, r in enumerate(regs):
         if not isinstance(r, dict) or not isinstance(r.get("repo"), str):
             raise Refused(f"{what}: registryAuth.registries[{i}] has no repo")
-        e = {"repo": r["repo"]}
+        e = {"repo": redact_ref(r["repo"])}      # #1782: the record, its drift lines and its values block never carry userinfo
         if "insecureSkipVerifyTLS" in r:
             e["insecureSkipVerifyTLS"] = bool(r["insecureSkipVerifyTLS"])
         if "passwordRef" in r:

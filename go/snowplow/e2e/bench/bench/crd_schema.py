@@ -174,7 +174,7 @@ def pull(src: dict, workdir: str, run=subprocess.run, budget=None, creds: tuple[
     if src.get("repo"):
         argv += ["--repo", src["repo"]]
     try:
-        noanswer.helm(argv, redact_ref(f"helm pull of {src['ref']} --version {src['version']}"), noanswer.helm_read_bound(),
+        noanswer.helm(argv, f"helm pull of {src['ref']} --version {src['version']}", noanswer.helm_read_bound(),
                       budget, run, host=noanswer.host_of(src.get("repo") or src["ref"]))
     except noanswer.Refused as e:
         return dict(src, error=redact_ref(f"helm pull failed: {e}"))
@@ -409,7 +409,7 @@ def _generated_by(docs: list[tuple[str, dict]]) -> dict:
             kind = "".join(p[:1].upper() + p[1:] for p in name.split("-"))
             out[("composition.krateo.io", "v" + ver.replace(".", "-"), kind)] = (
                 f"core-provider generates it in-cluster from the CompositionDefinition's chart "
-                f"({name} {ver} from {ch.get('url')}); validating it offline would mean re-implementing "
+                f"({name} {ver} from {redact_ref(str(ch.get('url')))}); validating it offline would mean re-implementing "
                 f"core-provider's generator, an approximation")
     return out
 

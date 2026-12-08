@@ -639,7 +639,7 @@ def resolve(repo: str, chart: str, version: str, user: str, token: str, budget: 
     """None when oci://<repo>/<chart>:<version> resolves with these credentials
     (the registry's token exchange, then the manifest), else why not (a Why)."""
     if not repo.startswith("oci://"):
-        return _why(f"{redact_ref(repo)} is not an OCI repo", False)
+        return _why(f"{repo} is not an OCI repo", False)
     host, name = _split_repo(repo, chart)
     return _ref_error(f"oci://{host}/{name}:{version}",
                       lambda: _head_manifest(host, name, version, user, token, budget))
@@ -1628,7 +1628,7 @@ def main(argv: list[str] | None = None) -> int:
             ci = chart_images(p["repo"], p["chart"], p["version"], user, token, p["values"], a.helm,
                               name=p["name"], paths=paths.get(p["name"]), budget=budget)
             err, no_answer = ci["error"], ci["no_answer"]
-            render = (None if ci["error"] else ("failed: " + ci["render_error"]) if ci["render_error"]
+            render = (None if ci["error"] else ("failed: " + redact_ref(ci["render_error"])) if ci["render_error"]
                       else f"ok ({len(ci['rendered'])} images)")
             if not err and ci["render_error"]:
                 # #1588 follow-up: EVERY component the install runs must render with the values the run
@@ -1677,7 +1677,8 @@ def main(argv: list[str] | None = None) -> int:
                  "paths": ci["paths"] if ci else None,
                  "pull_secrets": ci["pull_secrets"] if ci else None, "measured": ci["measured"] if ci else None,
                  "unrendered": bool(ci and not ci["error"] and ci["render_error"]),
-                 "error": err, "no_answer": bool(err) and no_answer}, ci)
+                 "error": redact_ref(err) if err else err,      # #1782: whatever a message carries (rendered images, helm's text)
+                 "no_answer": bool(err) and no_answer}, ci)
 
     charts, chart_tries = _phase(budget, pins, chart_s, one_chart, lambda r: r[0]["no_answer"],
                                  lambda p: host_of(p["repo"]))
