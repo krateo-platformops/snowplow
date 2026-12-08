@@ -308,20 +308,21 @@ def test_t13_crd_schema_says_a_ghcr_chart_it_cannot_pull_without_userinfo(tmp_pa
 
 
 def test_t15_crd_schema_says_a_helm_pull_failure_without_userinfo(tmp_path):
+    """The Refused that reaches crd_schema is noanswer.helm's, whose cause is redacted AT THE SOURCE (t25); nothing else
+    can raise it there, so crd_schema holds no redaction of its own."""
     from bench import crd_schema
-
-    def run(argv, **k):
-        raise noanswer.Refused(f"helm pull of {argv[2]} failed")
-    res = crd_schema.pull(_crd_src(f"https://{USER}:{SECRET}@registry.example/charts/x"), str(tmp_path), run=run)
+    ref = f"https://{USER}:{SECRET}@registry.example/charts/x"
+    res = crd_schema.pull(_crd_src(ref), str(tmp_path),
+                          run=lambda argv, **k: _P(1, "", f"Error: unauthorized: {ref}"))
     assert "registry.example/charts/x" in res["error"] and not _leaks(res["error"]), res
 
 
 def test_t16_crd_schema_says_a_helm_pull_no_answer_without_userinfo(tmp_path):
+    """The NoAnswer that reaches crd_schema is noanswer.helm's, whose `what` and cause are redacted at the source (t27)."""
     from bench import crd_schema
-
-    def run(argv, **k):
-        raise noanswer.NoAnswer(f"no answer from the helm pull of {argv[2]}")
-    res = crd_schema.pull(_crd_src(f"https://{USER}:{SECRET}@registry.example/charts/x"), str(tmp_path), run=run)
+    ref = f"https://{USER}:{SECRET}@registry.example/charts/x"
+    res = crd_schema.pull(_crd_src(ref), str(tmp_path),
+                          run=lambda argv, **k: _P(1, "", f"Error: lookup {ref}: no such host"))
     assert res.get("no_answer") and "registry.example/charts/x" in res["error"] and not _leaks(res["error"]), res
 
 
@@ -516,13 +517,10 @@ MUTANTS = [
     ("chart_render.check", CR, "raise Refused(redact_ref(f\"{c['name']}: its chart", "t11_"),
     ("chart_render.main_fetch", CR, "raise Refused(redact_ref(f\"oci://{host}/{repository}: not on", "t12_"),
     ("crd_schema.no_credential", CS, "error=redact_ref(f\"{src['ref']} is on", "t13_"),
-    ("crd_schema.helm_failed", CS, "error=redact_ref(f\"helm pull failed: {e}\")", "t15_"),
-    ("crd_schema.helm_no_answer", CS, "error=redact_ref(str(e)), no_answer=True", "t16_"),
     ("crd_schema.cd_url", CS, "{redact_ref(str(ch.get('url')))}", "t17_"),
     ("portal_readers.fetch", PR, "{redact_ref(ref)}: pulled version", "t18_"),
     ("installer_src.record_chart", IS, "\"chart\": redact_ref(chart_ref)", "t19_"),
     ("installer_src.refused", IS, "res[\"failures\"].append(redact_ref(f\"{failed}: {e}\"))", "t21_"),
-    ("installer_src.no_answer", IS, "res[\"failures\"].append(redact_ref(str(e)))", "t22_"),
     ("installer_src.source_json", IS, "json.dump({\"repo\": redact_ref(repo)", "t23_"),
     ("installer_registry_auth.repo", IRA, "if redact_ref(r[\"repo\"]) != r[\"repo\"]:", "t24_registry_auth_refuses"),
     ("installer_registry_auth.message", IRA, "({redact_ref(r['repo'])})", "t24_registry_auth_refuses"),

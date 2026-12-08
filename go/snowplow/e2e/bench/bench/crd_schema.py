@@ -177,9 +177,9 @@ def pull(src: dict, workdir: str, run=subprocess.run, budget=None, creds: tuple[
         noanswer.helm(argv, f"helm pull of {src['ref']} --version {src['version']}", noanswer.helm_read_bound(),
                       budget, run, host=noanswer.host_of(src.get("repo") or src["ref"]))
     except noanswer.Refused as e:
-        return dict(src, error=redact_ref(f"helm pull failed: {e}"))
+        return dict(src, error=f"helm pull failed: {e}")      # a Refused of noanswer.helm: its cause is redacted there (#1782)
     except noanswer.NoAnswer as e:
-        return dict(src, error=redact_ref(str(e)), no_answer=True)
+        return dict(src, error=str(e), no_answer=True)      # a NoAnswer of noanswer.helm: `what` and cause redacted there (#1782)
     sub = [d for d in os.listdir(dest) if os.path.isdir(os.path.join(dest, d))]
     if len(sub) != 1:
         return dict(src, error=f"unexpected pull layout: {sub}")

@@ -131,7 +131,7 @@ def oci_preflight(chart_ref: str, version: str, workdir: str,
             res["failures"].append(redact_ref(f"{failed}: {e}"))
         except noanswer.NoAnswer as e:
             res["no_answer"] = True
-            res["failures"].append(redact_ref(str(e)))
+            res["failures"].append(str(e))      # noanswer.helm redacts its `what` and its cause itself (#1782)
         return None
     show = read(["helm", "show", "chart", chart_ref, "--version", version],
                 f"helm show chart {chart_ref} --version {version}",
