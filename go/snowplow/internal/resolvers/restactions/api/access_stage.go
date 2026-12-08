@@ -38,6 +38,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -58,8 +59,8 @@ var accessUserCanFn = rbac.UserCanE
 
 // renderAccessField renders one access field over the element. A field with no
 // template returns as written.
-func renderAccessField(field, value string, ds any) (string, error) {
-	out, err := evalJQE(value, ds)
+func renderAccessField(ctx context.Context, field, value string, ds any) (string, error) {
+	out, err := evalJQE(ctx, value, ds)
 	if err != nil {
 		return "", fmt.Errorf("access.%s: %w", field, err)
 	}
@@ -71,7 +72,7 @@ type accessQuestion struct {
 	verb, group, resource, namespace, name string
 }
 
-func renderAccessQuestion(spec *templates.AccessSpec, ds any) (q accessQuestion, err error) {
+func renderAccessQuestion(ctx context.Context, spec *templates.AccessSpec, ds any) (q accessQuestion, err error) {
 	for _, f := range []struct {
 		field, in string
 		out       *string
@@ -82,7 +83,7 @@ func renderAccessQuestion(spec *templates.AccessSpec, ds any) (q accessQuestion,
 		{"namespace", spec.Namespace, &q.namespace},
 		{"name", spec.Name, &q.name},
 	} {
-		if *f.out, err = renderAccessField(f.field, f.in, ds); err != nil {
+		if *f.out, err = renderAccessField(ctx, f.field, f.in, ds); err != nil {
 			return accessQuestion{}, err
 		}
 	}
@@ -121,7 +122,7 @@ func (r *resolveRun) runAccessStage(id string, apiCall *templates.API) (stop boo
 		return false
 	}
 	for _, ds := range elems {
-		q, err := renderAccessQuestion(apiCall.Access, ds)
+		q, err := renderAccessQuestion(r.ctx, apiCall.Access, ds)
 		if err != nil {
 			r.failAccessStage(id, apiCall, err)
 			return false
