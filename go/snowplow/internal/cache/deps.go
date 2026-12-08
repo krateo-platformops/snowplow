@@ -2708,6 +2708,7 @@ func (d *DepTracker) RemoveL1Key(l1Key string) {
 		return
 	}
 	narrowAuditForget(l1Key) // #603 PR-2 — the key's audit pair leaves with it
+	servableRemarks.forget(l1Key) // #1787 - a key that left the store is no longer owed a refresh
 	dsI, ok := d.reverse.LoadAndDelete(l1Key)
 	if !ok {
 		return
@@ -2846,6 +2847,7 @@ func resetDepsForTest() {
 // cross-package test cannot leak the DELETE-eviction worker goroutine
 // or stale bridge counters into the next case.
 func ResetDepsForTest() {
+	servableRemarks.reset() // #1787
 	quiesceStaleServeForTest() // #710 PR-2b — D2 debts read Deps()
 	// Order is load-bearing (1.12.6 item 7 gate + #206, -race at -count=3):
 	//  1. stop + JOIN the resolved_cache.summary goroutine FIRST. It is a

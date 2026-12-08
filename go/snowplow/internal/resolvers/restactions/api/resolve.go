@@ -1452,6 +1452,9 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 				// exist: a definite answer, with its canonical body.
 				r.recordDefiniteNotFound(dictMu, itemErrs, id, i, call, definiteNF)
 			} else {
+				if isAuthorizedNotFound(ierr) {
+					noteNotServableNotFound(r.ctx, call) // #1787
+				}
 				var itemErr error
 				if !call.ContinueOnError {
 					itemErr = fmt.Errorf("api %s item %d failed: %w", id, i, ierr)
@@ -1829,6 +1832,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		// below.
 		ownDenied, isOwnDenied := classifyOwnDialForbidden(gctx, apiCall, call, res)
 		ownNotFound, isOwnNotFound := classifyOwnDialNotFound(gctx, apiCall, call, res)
+		noteNotServableOwnDial(gctx, apiCall, call, res, isOwnNotFound) // #1787
 		var failLevel slog.Level
 		switch {
 		case isOwnDenied:

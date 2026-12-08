@@ -174,9 +174,12 @@ var cacheAllow443 = map[string]cacheClass443{
 	// classified above, so an inert resolve may run them: it changes nothing an
 	// inert ctx must not change, and the Put they inform refuses under Inert
 	// anyway.
-	"UAFTouchedSinkFromContext":         telemetry443,
-	"UAFTouchedSink.Count":              telemetry443,
-	"RecordApiserverFallthrough":        telemetry443,
+	"UAFTouchedSinkFromContext":  telemetry443,
+	"UAFTouchedSink.Count":       telemetry443,
+	"RecordApiserverFallthrough": telemetry443,
+	// #1787 — records (gvr, L1 key) for the servable-transition refresh; its own
+	// body returns first on cache.Inert, so an inert resolve records nothing.
+	"RecordNotServableDecline":          gatedInCache443,
 	"RecordClusterListCellColdFallback": telemetry443,
 	"RecordClusterListCellWarm":         telemetry443,
 	// #563 — RecordRefDenied replaces RecordPrewarmRefDenied at the single

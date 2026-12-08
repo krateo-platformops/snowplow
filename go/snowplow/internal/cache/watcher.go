@@ -1190,6 +1190,7 @@ func (rw *ResourceWatcher) addResourceTypeMetadataOnlyLocked(ctx context.Context
 	go func(hasSynced func() bool) {
 		defer rw.goroutineWG.Done()
 		waitInformerSync(hasSynced, ch, stop)
+		rw.noteServableEntry(gvr) // #1787 - sync completion may be the last servability conjunct
 	}(gi.Informer().HasSynced)
 }
 
@@ -1762,6 +1763,7 @@ func (rw *ResourceWatcher) addResourceTypeLocked(ctx context.Context, gvr schema
 		go func(hasSynced func() bool) {
 			defer rw.goroutineWG.Done()
 			waitInformerSync(hasSynced, ch, stop)
+			rw.noteServableEntry(gvr) // #1787 - sync completion may be the last servability conjunct
 		}(gi.Informer().HasSynced)
 
 		// 0.30.6 falsifier (plan §"Code-path falsifier"). If eager
