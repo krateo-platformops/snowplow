@@ -551,6 +551,9 @@ func (rw *ResourceWatcher) applyConfirmLocked(
 	if rv != "" {
 		rw.lastSyncRV[gvr] = rv
 	}
+	// #1787 - confirmation and watch recovery are two of the servability
+	// conjuncts: if this pass completed them, the GVR may be servable now.
+	rw.noteServableEntryLocked(gvr)
 }
 
 // watchHealed is THE recovery rule for a broken watch: the reflector has
