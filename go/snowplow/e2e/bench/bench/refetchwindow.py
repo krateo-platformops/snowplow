@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import math
 import re
 import statistics
@@ -75,8 +76,44 @@ CLOSE_S = 30.0                       # an arm's close of every stream
 FIXTURE_CHUNK = 1000                 # ConfigMaps per applied file
 
 
-def plan(*, span_s: float = SPAN_S, warm_s: float = WARM_S, cap: int = CAP,
-         write_rate: float = WRITE_RATE_PER_TARGET, shares=SHARES, windows_ms=WINDOWS_MS) -> dict:
+# What one driver process can carry (bench_get.py, the CPU of one driver GET of a list5000 answer, 185 KB of JSON,
+# measured against an in-process server on a laptop: 1.44-1.50 ms; the figure includes that server's own side, so
+# it is an upper bound). A Python process runs on one core (the GIL), and its stream reader threads and its
+# schedule need part of it, so a process is budgeted half a core.
+GET_CPU_MS = 1.5
+PROC_CORE_BUDGET = 0.5
+NODE_HEADROOM = 1.5                  # the loadgen node's CPU must be this many times the work, plus SYSTEM_CPUS
+SYSTEM_CPUS = 1
+LIST5000_BODY_BYTES = 185_074        # 5000 items of {name, v} as the fixture's RESTAction filters them
+
+
+def load_requirements(users: int, shares=SHARES, windows_ms=WINDOWS_MS) -> dict:
+    """What the WORST cell asks of the load generator, from the plan alone: every changing widget of every tab
+    refetches once per window, so requests/s = changing widgets per tab x tabs / the shortest window. The
+    worst cell is list5000 x 40 % x 1000 ms: 4 x 1000 / 1 s = 4000 GET/s of ~185 KB each (740 MB/s decoded). One
+    driver process carries ~PROC_CORE_BUDGET / GET_CPU_MS = ~330 of them, so the Job is sharded: `shards`
+    processes, and the node they run on needs `node_cpus` allocatable CPUs."""
+    window_s = min(windows_ms) / 1000.0
+    changing = max(max(1, round(sh * WIDGETS_PER_TAB)) for sh in shares)
+    rps = changing * users / window_s
+    cores = rps * GET_CPU_MS / 1000.0
+    shards = min(users, max(1, math.ceil(cores / PROC_CORE_BUDGET)))
+    return {"worst_cell": f"list5000@{max(shares):g} at {int(min(windows_ms))} ms", "requests_per_s": round(rps),
+            "bytes_per_s_decoded": round(rps * LIST5000_BODY_BYTES), "cpu_cores_of_work": round(cores, 2),
+            "per_process_cpu_budget": PROC_CORE_BUDGET, "shards": shards, "requests_per_s_per_shard": round(rps / shards),
+            "node_cpus": math.ceil(cores * NODE_HEADROOM) + SYSTEM_CPUS,
+            "basis": {"get_cpu_ms": GET_CPU_MS, "body_bytes": LIST5000_BODY_BYTES, "headroom": NODE_HEADROOM}}
+
+
+def machine_cpus(machine_type: str) -> int | None:
+    """vCPUs of a GCE machine type named like n2-standard-16 (the trailing number); None when it names none."""
+    m = re.search(r"-(\d+)$", machine_type or "")
+    return int(m.group(1)) if m else None
+
+
+def plan(*, span_s: float = SPAN_S, warm_s: float = WARM_S, cap: int = CAP, users: int = 1000,
+         write_rate: float = WRITE_RATE_PER_TARGET, shares=SHARES, windows_ms=WINDOWS_MS,
+         shards: int | None = None) -> dict:
     """The run's plan, as the driver takes it and the verdict records it: every parameter the run used."""
     ras = {"shared": [f"rf-shared-{i}" for i in range(1, CHANGING_MAX + 1)]}
     ras.update({k: [f"rf-{k}-{i}" for i in range(1, CHANGING_MAX + 1)] for k in LIST_SIZES})
@@ -85,6 +122,9 @@ def plan(*, span_s: float = SPAN_S, warm_s: float = WARM_S, cap: int = CAP,
     return {"schema": SCHEMA, "kinds": list(KINDS), "shares": list(shares), "widgets_per_tab": WIDGETS_PER_TAB,
             "windows_ms": list(windows_ms), "arm_order": list(ARM_ORDER), "cap": cap,
             "span_s": span_s, "warm_s": warm_s, "write_rate_per_target": write_rate,
+            "users": users, "shards": shards or load_requirements(users, shares, windows_ms)["shards"],
+            # the absolute slot of an arm: first load, writes + warm-up, span, close (every shard keeps it)
+            "load_s": LOAD_S, "close_s": CLOSE_S, "login_s": LOGIN_S,
             "ra_namespace": RA_NS, "ras": ras, "quiet": [f"rf-quiet-{i}" for i in range(1, QUIET + 1)],
             "targets": targets, "expected_items": {"shared": 1, **LIST_SIZES},
             "model_source": "frontend owner, ui/src/hooks/refreshSse.ts at 1.8.189 (relayed, not verified)"}
@@ -285,7 +325,11 @@ METRICS = {"get_ms": ("p50_ms", "p99_ms"), "done_ms": ("p50_ms", "p99_ms"), "cpu
            "heap_mb": ("p50_ms",)}                      # custlat names the percentile; cpu/heap are medians
 BLOCK_S_BY_SERIES = {"get_ms": None, "done_ms": None, "cpu_m": 60.0, "heap_mb": None}   # kubectl top: ~15 s apart
 TOP_MIN_SAMPLES = 4
-MIN_REFETCH_SAMPLES = 1000        # a p99 over fewer answers than this says nothing (the 5000 ms arm of a 10 % cell has ~60k)
+_TEST_FLOOR = os.environ.get("BENCH_TEST_REFETCH_MIN_SAMPLES")
+MIN_REFETCH_SAMPLES = int(_TEST_FLOOR) if _TEST_FLOOR else 1000   # a p99 over fewer answers than this says nothing
+if _TEST_FLOOR:   # a reduced-scale rehearsal's seam: loud, recorded in the verdict, set by nothing in the kit
+    print(f"[refetchwindow] WARNING: BENCH_TEST_REFETCH_MIN_SAMPLES is set ({_TEST_FLOOR}): the minimum-answer floor is "
+          "the TEST SEAM's, not the real run's 1000", file=sys.stderr)
 MEM_MIN_SAMPLES = 4
 
 
@@ -294,9 +338,13 @@ def _chk(name: str, ok: bool, value, bar: str) -> dict:
 
 
 def _top_series(tops: list[dict]) -> list[tuple[float, float]]:
-    """(t, snowplow millicores summed over its pods) per kubectl top sample that answered."""
+    """(t, snowplow millicores summed over its pods) per sample of the observer's `top` segment that answered:
+    the SAME in-cluster source the measure step's CPU comes from (observe606 -> bench.sampler -> top.jsonl,
+    read by custlat.cpu_per_phase), never a kubectl run on the operator machine."""
     out = []
     for t in tops:
+        if t.get("kind") != "top":        # the observer's `top` segment, as custlat.cpu_per_phase reads it
+            continue
         if t.get("t") is None or t.get("failed"):
             continue
         ms = [int(m.group(2)) for m in custlat._TOP_CPU.finditer(t.get("raw") or "")]
@@ -305,7 +353,43 @@ def _top_series(tops: list[dict]) -> list[tuple[float, float]]:
     return out
 
 
-def arm_report(end: dict, recs: list[dict], top: list[tuple[float, float]], restarts_ok: bool | None) -> dict:
+def merge_shards(recs: list[dict]) -> tuple[list[dict], dict]:
+    """One `rf_arm_end` per arm from every shard's: tabs, frames, refetches and first-load counters add up, the
+    worst of the schedule figures wins, the writer shard's record is the base (it alone writes and samples),
+    and `shards_seen` / `late_s` say whether every shard was there and on time. Also the distinct keys each
+    changing widget had across ALL shards: {arm: {widget: set(hash)}}."""
+    by: dict[str, list[dict]] = {}
+    for r in recs:
+        if r.get("kind") == "rf_arm_end":
+            by.setdefault(r["arm"], []).append(r)
+    keys: dict[str, dict[str, set]] = {}
+    for r in recs:
+        if r.get("kind") == "rf_load":
+            for w, ks in (r.get("distinct_keys_changing") or {}).items():
+                keys.setdefault(r["arm"], {}).setdefault(w, set()).update(ks if isinstance(ks, list) else [])
+    out = []
+    for arm, es in by.items():
+        base = dict(next((e for e in es if e.get("writer", True)), es[0]))
+        n_ch = base["changing_per_tab"]
+        base["tabs"] = sum(e["tabs"] for e in es)
+        base["changing_frames"] = sum(e["changing_frames"] for e in es)
+        base["frames_per_changing_widget_s"] = round(
+            base["changing_frames"] / max(1e-9, base["tabs"] * n_ch * base["span_s_measured"]), 4)
+        base["load"] = {k: sum((e.get("load") or {}).get(k, 0) for e in es)
+                        for k in ("gets", "errors", "no_key", "body_mismatch", "body_checked")}
+        base["hub"] = {k: sum((e.get("hub") or {}).get(k, 0) for e in es) for k in base["hub"]}
+        base["stream_drops_in_span"] = sum(e.get("stream_drops_in_span") or 0 for e in es)
+        for k in ("queue_max_depth", "queued_max_sampled", "tick_lag_p95_ms", "tick_lag_max_ms", "driver_cpu_cores"):
+            base[k] = max((e.get(k) or 0) for e in es)
+        base["late_s"] = max((e.get("late_s") or 0) for e in es)
+        base["shards_seen"] = len({e.get("shard", 0) for e in es})
+        base["shards_expected"] = es[0].get("shards", 1)
+        out.append(base)
+    return out, keys
+
+
+def arm_report(end: dict, recs: list[dict], top: list[tuple[float, float]], restarts_ok: bool | None,
+               keys: dict | None = None, users: int | None = None) -> dict:
     """One arm: the validity checks and the result figures, from the driver's own records."""
     arm, t0, t1 = end["arm"], end["t0"], end["t1"]
     span = max(1e-9, end["span_s_measured"])
@@ -319,10 +403,7 @@ def arm_report(end: dict, recs: list[dict], top: list[tuple[float, float]], rest
     ch = end.get("churn") or {}
     target = ch.get("target_rate") or 0
     load = end.get("load") or {}
-    keys = None
-    for r in recs:
-        if r.get("arm") == arm and r.get("kind") == "rf_load":
-            keys = r.get("distinct_keys_changing")
+    keys = {w: len(ks) for w, ks in ((keys or {}).get(arm) or {}).items()}
     shared = end["cell"].startswith("shared@")
     checks = [
         _chk("writes_at_target", target > 0 and abs((ch.get("achieved_rate") or 0) - target) <= WIDEN_BAR * target
@@ -333,6 +414,12 @@ def arm_report(end: dict, recs: list[dict], top: list[tuple[float, float]], rest
         _chk("window_as_run", (end.get("hub_config") or {}).get("window_ms") == end["window_ms"]
              and (end.get("hub_config") or {}).get("max_inflight_per_tab") == end["cap"], end.get("hub_config"),
              "the hub ran this arm's window and cap (the label is not the evidence)"),
+        _chk("every_shard_present_and_on_time", end.get("shards_seen", 1) == end.get("shards_expected", 1)
+             and (end.get("late_s") or 0) <= 0, {"seen": end.get("shards_seen", 1), "expected": end.get("shards_expected", 1),
+                                                 "late_s": end.get("late_s")},
+             "every shard reported, and each had every tab armed before the writes began"),
+        _chk("every_tab_present", users is None or end["tabs"] == users, {"tabs": end["tabs"], "users": users},
+             "== the plan's users"),
         _chk("no_stream_drop", end.get("stream_drops_in_span") == 0, end.get("stream_drops_in_span"), "== 0"),
         _chk("no_snowplow_restart", restarts_ok is True, restarts_ok, "pod restarts unchanged over the step"),
         _chk("loadgen_on_schedule", end["tick_lag_p95_ms"] <= THRESHOLDS["max_sched_lag_p95_ms"],
@@ -452,14 +539,15 @@ def cell_verdict(cell: str, arms: list[dict], z: float | None, *, n_judged: int,
 def evaluate(recs: list[dict], tops: list[dict], *, restarts_before: int | None, restarts_after: int | None) -> dict:
     """The verdict from the driver's records and the run's kubectl-top samples."""
     plan_rec = next((r["plan"] for r in recs if r.get("kind") == "rf_plan"), None)
-    ends = [r for r in recs if r.get("kind") == "rf_arm_end"]
+    ends, keys = merge_shards(recs)
     top = _top_series(tops)
     restarts_ok = (None if restarts_before is None or restarts_after is None else restarts_before == restarts_after)
     order = ([f"{k}@{s:g}" for s in sorted(plan_rec["shares"]) for k in plan_rec["kinds"]] if plan_rec
              else sorted({e["cell"] for e in ends}))
     by_cell: dict[str, list] = {}
     for e in sorted(ends, key=lambda e: (e["cell"], e["pos"])):
-        by_cell.setdefault(e["cell"], []).append(arm_report(e, recs, top, restarts_ok))
+        by_cell.setdefault(e["cell"], []).append(arm_report(e, recs, top, restarts_ok, keys,
+                                                           (plan_rec or {}).get("users")))
     n_series = sum(len(METRICS[s]) for s in SERIES)
     n_judged = max(1, len(order) * n_series)
     z = NormalDist().inv_cdf(1 - custlat.FAMILY_ALPHA / n_judged)
@@ -467,7 +555,7 @@ def evaluate(recs: list[dict], tops: list[dict], *, restarts_before: int | None,
     cells = [cell_verdict(c, by_cell[c], z, n_judged=n_judged, windows=windows) for c in order if c in by_cell]
     missing = [c for c in order if c not in by_cell]
     knee = next((c["cell"] for c in cells if c["status"] == "DEPARTS"), None)
-    return {"schema": SCHEMA, "plan": plan_rec, "z": round(z, 4), "judged_comparisons": n_judged,
+    return {"schema": SCHEMA, "test_seam_min_refetch_samples": _TEST_FLOOR or None, "plan": plan_rec, "z": round(z, 4), "judged_comparisons": n_judged,
             "method": {"block_s": custlat.BLOCK_S, "block_s_cpu": BLOCK_S_BY_SERIES["cpu_m"],
                        "half_samples": custlat.HALF_SAMPLES, "family_alpha": custlat.FAMILY_ALPHA,
                        "between_run_term": "A1 against A2 (custlat replica role)"},
@@ -498,20 +586,22 @@ def main(argv=None) -> int:
     pl.add_argument("--warm-s", type=float, default=WARM_S)
     pl.add_argument("--cap", type=int, default=CAP)
     pl.add_argument("--write-rate", type=float, default=WRITE_RATE_PER_TARGET)
+    pl.add_argument("--users", type=int, default=1000)
+    pl.add_argument("--shards", type=int, default=None, help="default: what the worst cell needs (load_requirements)")
     pl.add_argument("--scale", type=float, default=1.0, help="rehearsal: list sizes x scale")
     pl.add_argument("--out", required=True)
     sd = sub.add_parser("seed-files", help="write the fixtures as files; print their paths in apply order")
     sd.add_argument("--out-dir", required=True)
     sd.add_argument("--scale", type=float, default=1.0)
     ev = sub.add_parser("evaluate")
-    ev.add_argument("--stream", required=True)
+    ev.add_argument("--stream", required=True, nargs="+", help="every shard's refetch-<i>.jsonl")
     ev.add_argument("--top", required=True)
     ev.add_argument("--pod-before", default=None, help="load606 pod-record's line before the step")
     ev.add_argument("--pod-after", default=None, help="load606 pod-record's line after the step")
     ev.add_argument("--out", required=True)
     rj = sub.add_parser("render-job", help="the Job manifest (plan ConfigMap, writer ServiceAccount, Job)")
     rj.add_argument("--plan", required=True)
-    rj.add_argument("--users", type=int, default=1000)
+    rj.add_argument("--t-start", type=float, required=True, help="the epoch every shard's schedule counts from")
     rj.add_argument("--snowplow-url", required=True)
     rj.add_argument("--authn-url", required=True)
     rj.add_argument("--password", required=True)
@@ -519,14 +609,13 @@ def main(argv=None) -> int:
     rj.add_argument("--linger-s", type=float, default=3600.0)
     rj.add_argument("--cells", nargs="*", default=None, help="a rehearsal: run these cell ids only")
     rj.add_argument("--out", required=True)
-    ts = sub.add_parser("top-sample", help="kubectl top of snowplow every N s into a jsonl, until the stop file exists")
-    ts.add_argument("--out", required=True)
-    ts.add_argument("--stop-file", required=True)
-    ts.add_argument("--every-s", type=float, default=15.0)
-    ts.add_argument("kubectl", nargs="+", help="the kubectl command to run (after --): ... top pod -l <selector> --no-headers")
+    ls = sub.add_parser("load-requirements", help="the worst cell's demand on the load generator, from the plan")
+    ls.add_argument("--users", type=int, default=1000)
+    ls.add_argument("--machine-type", default=None, help="exit 1 unless its vCPUs cover node_cpus")
     a = p.parse_args(argv)
     if a.cmd == "plan":
-        pn = plan(span_s=a.span_s, warm_s=a.warm_s, cap=a.cap, write_rate=a.write_rate)
+        pn = plan(span_s=a.span_s, warm_s=a.warm_s, cap=a.cap, write_rate=a.write_rate, users=a.users,
+                  shards=a.shards)
         if a.scale != 1.0:
             pn = plan_scaled(pn, a.scale)
         pn["wall_time"] = wall_time_s(pn)
@@ -538,15 +627,24 @@ def main(argv=None) -> int:
         return 0
     if a.cmd == "render-job":
         from bench import load606_job
-        text = load606_job.render_refetch(users=a.users, snowplow_url=a.snowplow_url, authn_url=a.authn_url,
+        pl = json.load(open(a.plan))
+        text = load606_job.render_refetch(users=pl["users"], shards=pl["shards"], t_start=a.t_start,
+                                          snowplow_url=a.snowplow_url, authn_url=a.authn_url,
                                           password=a.password, debug_user=a.debug_user,
                                           plan_json=open(a.plan).read(), linger_s=a.linger_s,
                                           cells=a.cells or ())
         open(a.out, "w").write(text)
         return 0
-    if a.cmd == "top-sample":
-        return top_sample(a.out, a.stop_file, a.every_s, a.kubectl)
-    v = evaluate(_read_jsonl(a.stream), _read_jsonl(a.top) if a.top != "-" else [],
+    if a.cmd == "load-requirements":
+        r = load_requirements(a.users)
+        print(json.dumps(r))
+        have = machine_cpus(a.machine_type) if a.machine_type else None
+        if a.machine_type and (have is None or have < r["node_cpus"]):
+            print(f"the load generator ({a.machine_type}: {have} vCPUs) cannot carry the worst cell: it needs "
+                  f"{r['node_cpus']} allocatable CPUs ({r['shards']} processes, {r['requests_per_s']} GET/s)", file=sys.stderr)
+            return 1
+        return 0
+    v = evaluate([x for f in a.stream for x in _read_jsonl(f)], _read_jsonl(a.top) if a.top != "-" else [],
                  restarts_before=_restarts(a.pod_before), restarts_after=_restarts(a.pod_after))
     json.dump(v, open(a.out, "w"), indent=1)
     print(v["summary"])
@@ -564,25 +662,6 @@ def _restarts(path: str | None) -> int | None:
         return None
     return r.get("restarts") if isinstance(r.get("restarts"), int) else None
 
-
-def top_sample(out: str, stop_file: str, every_s: float, cmd: list[str]) -> int:
-    """`kubectl top` (cmd) every `every_s` s until `stop_file` exists; one line per sample: {t, raw} or
-    {t, failed, error}. A sample that fails is recorded as failed, never skipped. Each call is bounded."""
-    import os
-    import subprocess
-    import time
-    with open(out, "a", buffering=1) as fh:
-        while not os.path.exists(stop_file):
-            t = time.time()
-            try:
-                r = subprocess.run(cmd, capture_output=True, text=True, timeout=max(5.0, every_s))
-                rec = ({"t": t, "raw": r.stdout} if r.returncode == 0 and r.stdout.strip()
-                       else {"t": t, "failed": True, "error": f"rc {r.returncode}"})
-            except (subprocess.TimeoutExpired, OSError) as e:
-                rec = {"t": t, "failed": True, "error": type(e).__name__}
-            fh.write(json.dumps(rec) + "\n")
-            time.sleep(max(0.0, every_s - (time.time() - t)))
-    return 0
 
 
 if __name__ == "__main__":

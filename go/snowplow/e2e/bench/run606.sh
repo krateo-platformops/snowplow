@@ -430,8 +430,9 @@ RF_SCALE="${REFETCH_SCALE:-1}"                 # 1 = lists of 100 / 1000 / 5000;
 RF_SPAN_S="${REFETCH_SPAN_S:-300}"
 RF_WARM_S="${REFETCH_WARM_S:-90}"
 RF_CELLS="${REFETCH_CELLS:-}"                  # a rehearsal runs these cells only (ids, space separated)
-RF_APPLIES=4                                   # the namespaces + RBAC, the RESTActions, the Job, and the cleanup delete
-RF_READS=8
+RF_APPLIES=2                                   # the observer and the Job (the fixtures are the seed term)
+RF_SHARDS=1
+RF_READS=0                                     # 9 + one copy per shard (below, once the shards are known)
 RF_S=0
 RF_WALL_S=0
 RF_SEED_S="$DATA_TIMEOUT_S"
@@ -439,7 +440,17 @@ RF_DELETE_S="$DATA_TIMEOUT_S"
 if [[ -n "$REFETCH_GO" ]]; then
   RF_WALL_S="$(python3 -c 'import sys; from bench import refetchwindow as r; print(int(r.wall_time_s(r.plan(span_s=float(sys.argv[1]), warm_s=float(sys.argv[2])))["total_s"]))' "$RF_SPAN_S" "$RF_WARM_S")" \
     || { echo "refusing: the refetch stage's wall time could not be derived" >&2; exit 2; }
-  RF_S=$(( RF_APPLIES * COLLECT_TIMEOUT_S + PREFLIGHT_TIMEOUT_S + RF_SEED_S + RF_WALL_S + RF_READS * COLLECT_TIMEOUT_S + RF_DELETE_S ))
+  RF_SHARDS="$(python3 -c 'import sys; from bench import refetchwindow as r; print(r.load_requirements(int(sys.argv[1]))["shards"])' "$USERS")" \
+    || { echo "refusing: the refetch stage's shard count could not be derived" >&2; exit 2; }
+  RF_READS=$(( 9 + RF_SHARDS ))
+  # two ready terms: the observer pod's start and the Job's pods' start (t_start is that far ahead)
+  RF_S=$(( RF_APPLIES * COLLECT_TIMEOUT_S + 2 * PREFLIGHT_TIMEOUT_S + RF_SEED_S + RF_WALL_S + RF_READS * COLLECT_TIMEOUT_S + RF_DELETE_S ))
+  # the worst cell (list5000 x 40 % x 1000 ms: 4000 GET/s) must fit the load generator, or the paid run goes
+  # INVALID at its end: refused here, before anything is created (bench/refetchwindow.py load_requirements)
+  if ! RF_LOAD_MSG="$(python3 -m bench.refetchwindow load-requirements --users "$USERS" --machine-type "$LOADGEN_MACHINE_TYPE" 2>&1 >/dev/null)"; then
+    echo "refusing: ${RF_LOAD_MSG} (set LOADGEN_MACHINE_TYPE to a larger type, or unset BENCH_1781_GO)" >&2
+    exit 2
+  fi
 fi
 # #1297: the in-cluster Jobs' own waits (bench/incluster.py): the observer's pod start (env), the
 # data606 pod's start, its result's last poll and its bounded calls (INC_FINISH_CALLS: the loadgen room's 2
@@ -481,7 +492,7 @@ TTL_SLACK_S=$(( TTL_S - TTL_MARGIN_S - RUN_BUDGET_S ))
 FW_LINE=""
 (( FW_S == 0 )) || FW_LINE=" + full widen ${FW_S} (applies ${FW_APPLIES}x${COLLECT_TIMEOUT_S} + ready ${PREFLIGHT_TIMEOUT_S} + objects ${FW_CREATE_S} + job ${FW_JOB_S} (preflight ${PREFLIGHT_TIMEOUT_S} + register ${FW_BOUND_S} + widen wait ${FW_WIDEN_WAIT_S} + settle ${FW_BOUND_S}) + reads ${FW_READS}x${COLLECT_TIMEOUT_S} + deletes ${FW_DELETES}x${COLLECT_TIMEOUT_S} + CRD delete ${FW_DELETE_S})"
 RF_LINE=""
-(( RF_S == 0 )) || RF_LINE=" + refetch window ${RF_S} (applies ${RF_APPLIES}x${COLLECT_TIMEOUT_S} + ready ${PREFLIGHT_TIMEOUT_S} + seed ${RF_SEED_S} + workload ${RF_WALL_S} + reads ${RF_READS}x${COLLECT_TIMEOUT_S} + delete ${RF_DELETE_S})"
+(( RF_S == 0 )) || RF_LINE=" + refetch window ${RF_S} (applies ${RF_APPLIES}x${COLLECT_TIMEOUT_S} + ready 2x${PREFLIGHT_TIMEOUT_S} + seed ${RF_SEED_S} + workload ${RF_WALL_S} + reads ${RF_READS}x${COLLECT_TIMEOUT_S} + delete ${RF_DELETE_S})"
 AGREE_LINE=" + go runtime ${GO_RUNTIME_S}"
 budget_line="up ${UP_BUDGET_S} + psi ${PSI_JOBS}x${PREFLIGHT_TIMEOUT_S} + cert-manager ${CERT_MANAGER_TIMEOUT_S} + install ${INSTALL_TIMEOUT_S} + platform ${PLATFORM_TIMEOUT_S} + deploy ${DEPLOY_WAIT_S} + origin gate ${ORIGIN_GATE_S} (gateway ${ENDPOINT_WAIT_S} + 2x${ORIGIN_RESYNC_BUDGET_S} resync + ${PLATFORM_POLL_S:-60}) + preflight ${PREFLIGHT_TIMEOUT_S} + classes ${CLASS_COUNT}x${PREFLIGHT_TIMEOUT_S} + data ${DATA_TIMEOUT_S} + settle ${SETTLE_STEP_S} (warm-up start ${PREFLIGHT_TIMEOUT_S} + deadline ${SETTLE_DEADLINE_S} + poll ${SETTLE_POLL_S} + reads ${SETTLE_LIST_S}+70 + stop ${COLLECT_TIMEOUT_S}) + in-cluster ${INC_S} (observer start ${PREFLIGHT_TIMEOUT_S} + data606 start ${PREFLIGHT_TIMEOUT_S} + its last poll ${INC_POLL_S} + finish ${INC_FINISH_CALLS}x${COLLECT_TIMEOUT_S} + cleanup ${COLLECT_CAP_S}) + reboot ${ROLLOUT_TIMEOUT_S} + digest ${DIGEST_SETTLE_S}${AGREE_LINE} + measure ${MEASURE_WAIT_S} (fresh ${FRESH_EST_S}, driver ${DRIVER_EST_S}) + collect ${COLLECT_CAP_S} + evaluate ${EVALUATE_EST_S}${FW_LINE}${RF_LINE} + diag ${DIAG_CAP_S} + definitions 2x${DEFS_CAP_S} + evidence ${EVIDENCE_CAP_S} + down ${DOWN_BUDGET_S} = ${RUN_BUDGET_S} s"
 if (( RUN_BUDGET_S > TTL_S - TTL_MARGIN_S )); then
@@ -3623,21 +3634,40 @@ s_full_widen() {
 
 # #1781: the refetch-window stage. After the evaluate step (the verdict is final), outside every measured window,
 # before teardown. It seeds ITS OWN namespaces (bench-rf*; nothing the data step seeds), runs ONE Job (load606.py
-# refetch: every cell, four arms each, A B B A), samples snowplow's CPU with kubectl top beside it, and judges the
+# refetch: every cell, four arms each, A B B A), samples snowplow's CPU through the in-cluster observer beside it, and judges the
 # stream with bench/refetchwindow.py (the paired customer-latency gate's own statistics). The result is recorded
 # whatever it is ($OUT/refetch-window.json); only tooling fails the step, after its cleanup. Every wait is bounded
 # and each bound is a term of RF_S (the budget above).
 RF_DIR="$OUT/refetch"
 RF_POD=""
 rf_local_cleanup() {
-  local pid
-  if [[ -f "$RF_DIR/.top.pid" ]]; then
-    pid="$(cat "$RF_DIR/.top.pid")"
-    rm -f "$RF_DIR/.top.pid"
-    kill -TERM "$pid" 2>/dev/null || true       # the sampler this stage started, by its recorded PID
-    wait "$pid" 2>/dev/null || true
-  fi
-  rm -f "$RF_DIR/job.yaml"                       # it carries the bench password
+  rm -f "$RF_DIR/job.yaml" "$RF_DIR/observe-job.yaml"       # they carry the bench password
+}
+# the stage's CPU source is the SAME in-cluster one the measure step's is: the observer Job (observe606:
+# bench.sampler runs `kubectl top` inside the cluster, on the loadgen node; top.jsonl, read by custlat.cpu_per_phase
+# and by bench/refetchwindow.py). It was collected and deleted at the collect step, so the stage starts its own
+# and collects it into its own directory: the measure's top.jsonl is never touched.
+rf_observer_start() {
+  local mf="$RF_DIR/observe-job.yaml"
+  "${INC[@]}" render-observe --context "$KCTX" --every-s "$TOP_POLL_S" --retry-s "$LOG_STREAM_RETRY_S" \
+      --selector "$SNOWPLOW_POD_SELECTOR" --user-prefix "$BENCH_USER_PREFIX" --password "$PW" \
+      --linger-s "$(( RF_WALL_S + PREFLIGHT_TIMEOUT_S + COLLECT_TIMEOUT_S * RF_READS ))" > "$mf" || return 1
+  : > "$OUT/.observer-started"
+  kapply "$mf" || return 1
+  incluster_started observe606 "$mf" "$PREFLIGHT_TIMEOUT_S" || return 1
+  observer_signal top
+}
+rf_observer_collect() {
+  local pod
+  pod="$(incluster_pod observe606)"
+  [[ -n "$pod" ]] || { log "refetch: no observe606 pod to copy the stage's CPU samples from"; return 1; }
+  observer_exec touch /out/stop >/dev/null 2>"$KERR" || log "refetch: could not ask the observer to end its samples ($(kerr_line))"
+  mkdir -p "$RF_DIR/observe606"
+  collect_copy "the refetch stage's CPU samples" "$pod" observe /out "$RF_DIR/observe606" dir || return 1
+  [[ -f "$RF_DIR/observe606/top.jsonl" ]] && mv "$RF_DIR/observe606/top.jsonl" "$RF_DIR/top.jsonl"
+  observer_exec touch /out/collected >/dev/null 2>&1 || true
+  incluster_delete observe606 || true
+  [[ -s "$RF_DIR/top.jsonl" ]]
 }
 rf_cleanup() {
   local t0
@@ -3661,13 +3691,13 @@ rf_read() {
   bounded "$COLLECT_TIMEOUT_S" "${K[@]}" --request-timeout="${COLLECT_TIMEOUT_S}s" "$@" > "$out" 2>"$KERR"
 }
 s_refetch() {
-  local KAPPLY_REQUEST_TIMEOUT_S="$COLLECT_TIMEOUT_S" f files=() deadline pid cells=()
+  local KAPPLY_REQUEST_TIMEOUT_S="$COLLECT_TIMEOUT_S" f files=() deadline cells=() t_start pod i shards
   if [[ "$DRY" == "1" ]]; then
-    log "DRY: refetch window (#1781): after the evaluate step, outside every measured window: python3 -m bench.refetchwindow plan (span ${RF_SPAN_S}s, warm ${RF_WARM_S}s, list scale ${RF_SCALE}) -> $RF_DIR/plan.json; seed-files -> kapply each (namespaces + RBAC, RESTActions, the ConfigMaps; bound ${RF_SEED_S}s); snowplow's pod before; kubectl top every ${TOP_POLL_S}s into $RF_DIR/top.jsonl; render-job -> kapply the refetch606 Job; its /out/done until the workload's ${RF_WALL_S}s; copy /out; snowplow's pod after; python3 -m bench.refetchwindow evaluate -> $OUT/refetch-window.json; delete the Job and the namespaces labelled app=scaletest-refetch (bound ${RF_DELETE_S}s)"
+    log "DRY: refetch window (#1781): after the evaluate step, outside every measured window: python3 -m bench.refetchwindow plan (span ${RF_SPAN_S}s, warm ${RF_WARM_S}s, list scale ${RF_SCALE}) -> $RF_DIR/plan.json; seed-files -> kapply each (namespaces + RBAC, RESTActions, the ConfigMaps; bound ${RF_SEED_S}s); snowplow's pod before; the observer Job (render-observe, the measure step's own in-cluster CPU source) samples kubectl top every ${TOP_POLL_S}s -> $RF_DIR/top.jsonl; render-job -> kapply the sharded refetch606 Job (one pod per shard, one absolute schedule); every pod's /out/done until the workload's ${RF_WALL_S}s; copy each pod's /out; the observer's; snowplow's pod after; python3 -m bench.refetchwindow evaluate -> $OUT/refetch-window.json; delete the Job and the namespaces labelled app=scaletest-refetch (bound ${RF_DELETE_S}s)"
     return 0
   fi
   mkdir -p "$RF_DIR"
-  python3 -m bench.refetchwindow plan --span-s "$RF_SPAN_S" --warm-s "$RF_WARM_S" --scale "$RF_SCALE" \
+  python3 -m bench.refetchwindow plan --span-s "$RF_SPAN_S" --warm-s "$RF_WARM_S" --scale "$RF_SCALE" --users "$USERS" \
       --out "$RF_DIR/plan.json" 2>"$RF_DIR/plan.txt" || { rf_fail "the plan"; return 1; }
   log "refetch window: plan $(cat "$RF_DIR/plan.txt")"
   python3 -m bench.refetchwindow seed-files --out-dir "$RF_DIR/seed" --scale "$RF_SCALE" > "$RF_DIR/seed.list" 2>"$KERR" \
@@ -3681,40 +3711,39 @@ s_refetch() {
   rf_read "$RF_DIR/pods-before.json" -n krateo-system get pods -l "$SNOWPLOW_POD_SELECTOR" -o json \
     || { rf_fail "reading snowplow's pods before the stage"; return 1; }
   python3 -m bench.load606 pod-record --phase before < "$RF_DIR/pods-before.json" > "$RF_DIR/pod-before.jsonl"
-  rm -f "$RF_DIR/pods-before.json" "$RF_DIR/top.stop"
-  # snowplow's CPU: kubectl top every TOP_POLL_S beside the Job; this stage's own sampler, by its recorded PID
-  python3 -m bench.refetchwindow top-sample --out "$RF_DIR/top.jsonl" --stop-file "$RF_DIR/top.stop" --every-s "$TOP_POLL_S" \
-      -- "${K[@]}" -n krateo-system top pod -l "$SNOWPLOW_POD_SELECTOR" --no-headers 2>>"$RF_DIR/top.err" &
-  echo "$!" > "$RF_DIR/.top.pid"
-  # shellcheck disable=SC2206
+  rm -f "$RF_DIR/pods-before.json"
+  rf_observer_start || { rf_fail "starting the observer (the stage's CPU source)"; return 1; }
   if [[ -n "$RF_CELLS" ]]; then cells=(--cells $RF_CELLS); fi
-  (umask 077; python3 -m bench.refetchwindow render-job --plan "$RF_DIR/plan.json" --users "$USERS" \
+  # every shard's schedule counts from t_start: after the pods have started (the stage's ready term)
+  t_start=$(( $(date +%s) + PREFLIGHT_TIMEOUT_S ))
+  (umask 077; python3 -m bench.refetchwindow render-job --plan "$RF_DIR/plan.json" --t-start "$t_start" \
       --snowplow-url "$SNOWPLOW_URL" --authn-url "$AUTHN_URL" --password "$PW" \
       --linger-s "$(( COLLECT_TIMEOUT_S * RF_READS + 600 ))" ${cells[@]+"${cells[@]}"} --out "$RF_DIR/job.yaml") 2>"$KERR" \
     || { rf_fail "rendering the Job"; return 1; }
+  shards="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["shards"])' "$RF_DIR/plan.json")"
   bounded "$COLLECT_TIMEOUT_S" kapply "$RF_DIR/job.yaml" || { rf_fail "the refetch606 Job"; return 1; }
   rm -f "$RF_DIR/job.yaml"
-  deadline=$(( $(date +%s) + PREFLIGHT_TIMEOUT_S + RF_WALL_S ))
-  while :; do
-    (( $(date +%s) < deadline )) || { rf_fail "the Job did not finish within its ${RF_WALL_S}s"; return 1; }
-    RF_POD="$(bounded 30 "${K[@]}" --request-timeout=30s -n bench-loadgen get pods -l job-name=refetch606 \
-        -o 'jsonpath={.items[0].metadata.name}' 2>/dev/null || true)"
-    if [[ -n "$RF_POD" ]] && bounded 60 "${K[@]}" --request-timeout=60s -n bench-loadgen exec "$RF_POD" -- \
-         test -f /out/done >/dev/null 2>&1; then
-      break
-    fi
-    sleep 30 || true
+  deadline=$(( t_start + RF_WALL_S ))        # t_start already holds the pods' ready term
+  # every shard's pod turns Ready when its /out/done exists (its results are final)
+  bounded "$(( deadline - $(date +%s) ))" "${K[@]}" --request-timeout="$(( deadline - $(date +%s) ))s" -n bench-loadgen \
+      wait pod -l job-name=refetch606 --for=condition=Ready --timeout="$(( deadline - $(date +%s) ))s" >/dev/null 2>"$KERR" \
+    || { rf_fail "the Job's ${shards} shard(s) did not all finish within ${RF_WALL_S}s ($(kerr_line))"; return 1; }
+  rf_observer_collect || { rf_fail "collecting the observer's CPU samples"; return 1; }
+  mkdir -p "$RF_DIR/out"
+  i=0
+  for pod in $(bounded "$COLLECT_TIMEOUT_S" "${K[@]}" --request-timeout="${COLLECT_TIMEOUT_S}s" -n bench-loadgen get pods \
+        -l job-name=refetch606 -o 'jsonpath={.items[*].metadata.name}' 2>/dev/null); do
+    bounded "$COLLECT_TIMEOUT_S" "${K[@]}" --request-timeout="${COLLECT_TIMEOUT_S}s" -n bench-loadgen \
+        cp "${pod}:/out/refetch.jsonl" "$RF_DIR/out/refetch-${i}.jsonl" >/dev/null 2>&1 \
+      || { rf_fail "copying a shard's stream from ${pod}"; return 1; }
+    i=$(( i + 1 ))
   done
-  : > "$RF_DIR/top.stop"
-  rf_local_cleanup
-  bounded "$COLLECT_TIMEOUT_S" "${K[@]}" --request-timeout="${COLLECT_TIMEOUT_S}s" -n bench-loadgen \
-      cp "${RF_POD}:/out" "$RF_DIR/out" >/dev/null 2>&1 \
-    || { rf_fail "copying the Job's stream from ${RF_POD:-no pod}"; return 1; }
+  (( i == shards )) || { rf_fail "${i} of ${shards} shard streams copied"; return 1; }
   rf_read "$RF_DIR/pods-after.json" -n krateo-system get pods -l "$SNOWPLOW_POD_SELECTOR" -o json \
     || { rf_fail "reading snowplow's pods after the stage"; return 1; }
   python3 -m bench.load606 pod-record --phase after < "$RF_DIR/pods-after.json" > "$RF_DIR/pod-after.jsonl"
   rm -f "$RF_DIR/pods-after.json"
-  python3 -m bench.refetchwindow evaluate --stream "$RF_DIR/out/refetch.jsonl" --top "$RF_DIR/top.jsonl" \
+  python3 -m bench.refetchwindow evaluate --stream "$RF_DIR"/out/refetch-*.jsonl --top "$RF_DIR/top.jsonl" \
       --pod-before "$RF_DIR/pod-before.jsonl" --pod-after "$RF_DIR/pod-after.jsonl" \
       --out "$OUT/refetch-window.json" 2>"$RF_DIR/report.txt" > "$RF_DIR/summary.txt" \
     || { rf_fail "evaluating the stage's stream: $(tail -3 "$RF_DIR/report.txt")"; return 1; }

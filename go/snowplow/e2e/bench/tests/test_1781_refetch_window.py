@@ -19,6 +19,7 @@ import http.server
 import json
 import math
 import random
+import re
 import threading
 import time
 import urllib.parse
@@ -253,7 +254,7 @@ def synth(cell="list1000@0.4", *, b_extra_ms=0.0, b_queue_ms=0.0, b_rate=1.0, sp
     knobs. `b_rate` < 1 is a refetch-rate shortfall (a saturated cap)."""
     rnd = random.Random(seed)
     recs, tops = [{"kind": "rf_plan", "plan": {"shares": [0.4], "kinds": ["list1000"], "widgets_per_tab": 10,
-                                            "windows_ms": [5000, 1000]}}], []
+                                            "windows_ms": [5000, 1000], "users": tabs}}], []
     t = 1000.0
     for pos, w in enumerate(rw.ARM_ORDER):
         win = rw.WINDOWS_MS[w]
@@ -271,14 +272,15 @@ def synth(cell="list1000@0.4", *, b_extra_ms=0.0, b_queue_ms=0.0, b_rate=1.0, sp
         for k in range(int(span / 2)):
             recs.append({"kind": "mem", "arm": arm, "span": True, "t": t0 + 2 * k + 1,
                          "heap_inuse_mb": 400.0 + rnd.random()})
-            tops.append({"t": t0 + 2 * k + 1, "raw": f"snowplow-x {int(300 * (cpu_b if isb else 1.0) + rnd.randint(0, 5))}m 900Mi"})
+            tops.append({"kind": "top", "t": t0 + 2 * k + 1, "raw": f"snowplow-x {int(300 * (cpu_b if isb else 1.0) + rnd.randint(0, 5))}m 900Mi"})
         target = 8.0
         recs.append({"kind": "rf_load", "arm": arm, "errors": 0, "no_key": 0, "body_mismatch": 0 if body_ok else 3,
-                     "body_checked": 40, "distinct_keys_changing": {"rf-list1000-1": 5}})
+                     "body_checked": 40, "distinct_keys_changing": {"rf-list1000-1": list("abcde")}})
         recs.append({
             "kind": "rf_arm_end", "arm": arm, "cell": cell, "pos": pos, "window_ms": win, "cap": 6, "t0": t0, "t1": t1,
             "span_s_measured": span, "tabs": tabs, "changing_per_tab": changing,
             "frames_per_changing_widget_s": (1.0 / (win / 1000.0)) * (1.0 if frames_ok else 0.2),
+            "changing_frames": int((1.0 / (win / 1000.0)) * (1.0 if frames_ok else 0.2) * tabs * changing * span),
             "churn": {"target_rate": target, "achieved_rate": target if writes_ok else 0.0, "failed": 0, "issued": 100},
             "load": {"errors": 0, "no_key": 0, "body_mismatch": 0 if body_ok else 3, "body_checked": 40},
             "stream_drops_in_span": drops if isb else 0,
@@ -450,50 +452,185 @@ def _fake_snowplow(plan, patched):
     return srv
 
 
-@pytest.mark.serial
-def test_the_whole_driver_against_a_fake_snowplow(tmp_path, monkeypatch, small_blocks):
+def _run_driver(tmp_path, monkeypatch, shards, cells=("shared@0.2",)):
+    """The driver against the fake snowplow: `shards` processes (threads here), each its own users, one absolute
+    schedule. Returns (records, t_start, writes the fake API server counted, the plan)."""
     monkeypatch.setattr(load606, "RF_MEM_EVERY_S", 0.25)
-    monkeypatch.setattr(rw, "MIN_REFETCH_SAMPLES", 5)
-    p = rw.plan_scaled(rw.plan(span_s=3.0, warm_s=0.6, cap=2, write_rate=6.0, windows_ms=(900, 300)), 0.01)
+    users = 4
+    p = rw.plan_scaled(rw.plan(span_s=3.0, warm_s=0.6, cap=2, write_rate=6.0, windows_ms=(900, 300), users=users,
+                               shards=shards), 0.01)
     p["shares"], p["kinds"] = [0.2], ["shared", "list100"]
+    p.update(load_s=2.0, close_s=0.2, login_s=0.2)
     patched: dict = {}
     srv = _fake_snowplow(p, patched)
     port = srv.server_address[1]
     sa = tmp_path / "sa"
-    sa.mkdir()
+    sa.mkdir(exist_ok=True)
     (sa / "token").write_text("sa-token")
-    recs = []
-    lock = threading.Lock()
+    recs, lock = [], threading.Lock()
 
     def sink(r):
         with lock:
             recs.append(r)
-    tokens = {f"u{i}": f"tok-u{i}" for i in range(4)}
-    t_start = time.time()
+    t_start = time.time() + 1.0
+    errs = []
+
+    def shard_run(i):
+        names = [u for u in range(users) if u % shards == i]
+        tokens = {f"u{u}": f"tok-u{u}" for u in names}
+        try:
+            load606.run_refetch(
+                p, client=load606.HttpClient(f"http://127.0.0.1:{port}"), login_all=lambda: tokens,
+                debug_token="dbg", sink=sink, only=set(cells), t_start=t_start, shard=i, shards=shards,
+                mutate=lambda ns, name, m: load606.incluster_annotate_configmap(
+                    ns, name, m, sa_dir=str(sa), api=f"http://127.0.0.1:{port}"))
+        except Exception as e:  # noqa: BLE001
+            errs.append(repr(e))
     try:
-        rc = load606.run_refetch(
-            p, client=load606.HttpClient(f"http://127.0.0.1:{port}"), login_all=lambda: tokens,
-            debug_token="dbg", sink=sink, only={"shared@0.2"},
-            mutate=lambda ns, name, m: load606.incluster_annotate_configmap(
-                ns, name, m, sa_dir=str(sa), api=f"http://127.0.0.1:{port}"))
+        ts = [threading.Thread(target=shard_run, args=(i,)) for i in range(shards)]
+        [t.start() for t in ts]
+        [t.join() for t in ts]
     finally:
         srv.shutdown()
-    assert rc == 0
+    assert not errs, errs
+    return recs, t_start, patched, p
+
+
+def _tops(t_start, kind="top"):
+    return [{"kind": kind, "t": t_start + 0.25 * i, "raw": "snowplow-x 250m 900Mi"} for i in range(int(60 / 0.25))]
+
+
+@pytest.mark.serial
+@pytest.mark.parametrize("shards", [1, 2])
+def test_the_whole_driver_against_a_fake_snowplow(tmp_path, monkeypatch, small_blocks, shards):
+    monkeypatch.setattr(rw, "MIN_REFETCH_SAMPLES", 5)
+    recs, t_start, patched, p = _run_driver(tmp_path, monkeypatch, shards)
     ends = [r for r in recs if r.get("kind") == "rf_arm_end"]
-    assert [e["window_ms"] for e in ends] == [900, 300, 300, 900]
+    assert sorted({e["window_ms"] for e in ends}) == [300, 900] and len(ends) == 4 * shards
     for e in ends:
-        # the writes were real: the fake API server counted every one, and the arm's own count agrees
-        assert e["churn"]["failed"] == 0 and e["churn"]["issued"] > 5
         assert e["hub_config"] == {"window_ms": e["window_ms"], "max_inflight_per_tab": 2}
-        assert e["frames_per_changing_widget_s"] > 0 and e["stream_drops_in_span"] == 0
-    assert sum(patched.values()) >= sum(e["churn"]["issued"] for e in ends) - 4
+        assert e["stream_drops_in_span"] == 0 and e["late_s"] <= 0
+        # only shard 0 writes: the write rate is the plan's whatever the shard count
+        assert (e["churn"] is not None) == (e["shard"] == 0)
+        if e["churn"]:
+            assert e["churn"]["failed"] == 0 and e["churn"]["issued"] > 5
+    # the arms are the same instants in every shard (one absolute schedule)
+    for arm in {e["arm"] for e in ends}:
+        t0s = [e["t0"] for e in ends if e["arm"] == arm]
+        assert max(t0s) - min(t0s) < 0.5, (arm, t0s)
+    writer_ends = [e for e in ends if e["shard"] == 0]
+    assert sum(patched.values()) >= sum(e["churn"]["issued"] for e in writer_ends) - 4
     # a 300 ms window re-fetches more per widget than a 900 ms one (the model, end to end)
-    rate = {w: [e["hub"]["refetches"] for e in ends if e["window_ms"] == w] for w in (900, 300)}
+    merged, _ = rw.merge_shards(recs)
+    rate = {w: [e["hub"]["refetches"] for e in merged if e["window_ms"] == w] for w in (900, 300)}
     assert min(rate[300]) > max(rate[900])
-    tops = [{"t": t_start + 0.25 * i, "raw": "snowplow-x 250m 900Mi"} for i in range(int(40 / 0.25))]
-    v = rw.evaluate(recs, tops, restarts_before=0, restarts_after=0)
+    assert all(e["tabs"] == 4 for e in merged)
+    v = rw.evaluate(recs, _tops(t_start), restarts_before=0, restarts_after=0)
     cell = v["cells"][0]
     assert cell["cell"] == "shared@0.2" and cell["status"] != "INVALID", cell["invalid_reasons"]
+
+
+@pytest.mark.serial
+def test_a_shard_that_is_missing_or_late_makes_the_arm_invalid(tmp_path, monkeypatch, small_blocks):
+    monkeypatch.setattr(rw, "MIN_REFETCH_SAMPLES", 5)
+    recs, t_start, _, _ = _run_driver(tmp_path, monkeypatch, 2)
+    tops = _tops(t_start)
+    # MUTANT 1: shard 1's records are lost (its pod's stream was not copied)
+    lost = [r for r in recs if r.get("shard") != 1 or r.get("kind") not in ("rf_arm_end",)]
+    c = rw.evaluate(lost, tops, restarts_before=0, restarts_after=0)["cells"][0]
+    assert c["status"] == "INVALID" and any("every_shard_present_and_on_time" in x for x in c["invalid_reasons"])
+    # MUTANT 2: shard 1 armed its tabs after the writes began
+    late = [dict(r, late_s=2.0) if r.get("kind") == "rf_arm_end" and r.get("shard") == 1 else r for r in recs]
+    c = rw.evaluate(late, tops, restarts_before=0, restarts_after=0)["cells"][0]
+    assert c["status"] == "INVALID" and any("every_shard_present_and_on_time" in x for x in c["invalid_reasons"])
+    # MUTANT 3: a whole shard of tabs is absent from the arm (tabs != the plan's users)
+    short = [dict(r, tabs=1) if r.get("kind") == "rf_arm_end" and r.get("shard") == 1 else r for r in recs]
+    c = rw.evaluate(short, tops, restarts_before=0, restarts_after=0)["cells"][0]
+    assert c["status"] == "INVALID" and any("every_tab_present" in x for x in c["invalid_reasons"])
+
+
+# ─── 3b. CPU comes from the measure step's own in-cluster source ───────────────────────────────────────────────
+
+
+def _stage_body():
+    src = open(__file__.replace("tests/test_1781_refetch_window.py", "run606.sh")).read()
+    return src[src.index("rf_observer_start() {"):src.index('log "run budget: ${budget_line}')] \
+        if "rf_observer_start() {" in src else ""
+
+
+def cpu_source_violations(stage: str) -> list[str]:
+    """The stage's CPU must come from the observer Job (render-observe: bench.sampler runs `kubectl top` INSIDE the
+    cluster, the source custlat.cpu_per_phase reads for the measure step), never from a kubectl on the operator
+    machine."""
+    bad = []
+    if "render-observe" not in stage or "observer_signal top" not in stage:
+        bad.append("the stage does not start the observer's top segment")
+    if "rf_observer_collect" not in stage or "top.jsonl" not in stage:
+        bad.append("the stage does not collect the observer's top.jsonl")
+    for line in stage.splitlines():
+        code = line.split("#", 1)[0]
+        if re.search(r'"\$\{K\[@\]\}"[^|;]* top ', code) or "top-sample" in code or " top pod" in code and "--no-headers" in code \
+                and "observer" not in code:
+            bad.append(f"an operator-side kubectl top: {line.strip()[:80]}")
+    return bad
+
+
+def test_the_refetch_stages_cpu_comes_from_the_observer():
+    body = _stage_body()
+    assert body and cpu_source_violations(body) == []
+
+
+def test_an_operator_side_kubectl_top_is_caught():
+    body = _stage_body()
+    mutant = body.replace("  rf_observer_start ||", '  python3 -m bench.refetchwindow top-sample --out x -- "${K[@]}" -n krateo-system top pod --no-headers &\n  true ||', 1)
+    assert mutant != body and cpu_source_violations(mutant)
+    mutant2 = body.replace("observer_signal top", "true", 1)
+    assert cpu_source_violations(mutant2)
+
+
+def test_only_the_observers_top_records_are_cpu_samples():
+    """top_boot samples (the boot's, another segment) and failed samples are never an arm's CPU."""
+    rows = [{"kind": "top", "t": 1.0, "raw": "snowplow-a 300m 1Gi"}, {"kind": "top_boot", "t": 2.0, "raw": "snowplow-a 9000m 1Gi"},
+            {"kind": "top", "t": 3.0, "failed": True}, {"t": 4.0, "raw": "snowplow-a 8000m 1Gi"}]
+    assert rw._top_series(rows) == [(1.0, 300.0)]
+
+
+# ─── 3c. the load generator holds the worst cell ───────────────────────────────────────────────────────────────
+
+
+def test_the_worst_cell_is_sized_and_sharded_from_the_plan():
+    r = rw.load_requirements(1000)
+    assert r["requests_per_s"] == 4000 and r["worst_cell"].startswith("list5000@0.4 at 1000 ms")
+    assert r["bytes_per_s_decoded"] == 4000 * rw.LIST5000_BODY_BYTES
+    assert r["shards"] == 12 and r["requests_per_s_per_shard"] <= rw.PROC_CORE_BUDGET * 1000 / rw.GET_CPU_MS + 1
+    assert rw.plan()["shards"] == 12 and rw.plan(users=1000)["users"] == 1000
+    # the same sizing at the rehearsal's scale
+    assert rw.load_requirements(20)["shards"] == 1
+
+
+def test_a_loadgen_node_that_cannot_hold_it_is_refused_before_anything_is_created(tmp_path):
+    import os
+    import subprocess
+    from tests import test_1004_full_widen as t
+    e = dict(os.environ, **t.fake_registry(tmp_path))
+    e.update(HOME=str(tmp_path), OUT=str(tmp_path / "out"), RUN_NAME=t.RUN_NAME, INSTALLER_VERSION="0.3.422",
+             SNOWPLOW_TAG="1.12.46", THINK_S="0", BENCH_606_DRY_RUN="1", EXPECTED_IMAGE_DIGEST=t.FAKE_DIGEST,
+             PYTHONPATH=str(t.BENCH_DIR), BENCH_1781_GO="x", LOADGEN_MACHINE_TYPE="n2-standard-8")
+    p = subprocess.run(["bash", str(t.BENCH_DIR / "run606.sh")], env=e, capture_output=True, text=True, timeout=300)
+    assert p.returncode == 2 and "cannot carry the worst cell" in p.stderr, p.stderr[-800:]
+    assert rw.machine_cpus("n2-standard-16") == 16 and rw.machine_cpus("n2-standard-8") == 8
+
+
+def test_a_shard_count_that_cannot_carry_the_worst_cell_is_caught(monkeypatch):
+    def carries(plan):
+        r = rw.load_requirements(plan["users"])
+        return plan["shards"] * rw.PROC_CORE_BUDGET * 1000 / rw.GET_CPU_MS >= r["requests_per_s"]
+    assert carries(rw.plan())
+    assert not carries(rw.plan(shards=1))                       # MUTANT: left unsharded
+    monkeypatch.setattr(rw, "GET_CPU_MS", 0.1)                  # MUTANT: a per-GET cost 15x too small sizes 1 shard
+    assert rw.load_requirements(1000)["shards"] == 1
+    monkeypatch.undo()
+    assert rw.load_requirements(1000)["shards"] == 12
 
 
 # ─── 4. the fixtures ────────────────────────────────────────────────────────────────────────────────────────────
@@ -550,7 +687,7 @@ def _dry(tmp_path, **env):
 def test_the_dry_pass_places_the_refetch_stage_after_run_complete_and_budgets_every_term(tmp_path):
     from tests.test_1004_full_widen import _budget
     off = _dry(tmp_path / "off")
-    on = _dry(tmp_path / "on", BENCH_1781_GO="anything-in-a-dry-pass")
+    on = _dry(tmp_path / "on", BENCH_1781_GO="anything-in-a-dry-pass", LOADGEN_MACHINE_TYPE="n2-standard-16")
     assert off.returncode == 0 and on.returncode == 0, (off.stderr + on.stderr)[-3000:]
     log_off = (tmp_path / "off" / "out" / "run.log").read_text()
     log_on = (tmp_path / "on" / "out" / "run.log").read_text()
@@ -560,6 +697,28 @@ def test_the_dry_pass_places_the_refetch_stage_after_run_complete_and_budgets_ev
     b_off, _ = _budget(off.stderr)
     b_on, line = _budget(on.stderr)
     wall = rw.wall_time_s(rw.plan())["total_s"]
-    # 4 bounded applies x COLLECT 300 + ready 300 + seed 2400 (DATA) + the workload + 8 reads x 300 + delete 2400
-    assert b_on - b_off == 4 * 300 + 300 + 2400 + wall + 8 * 300 + 2400
+    # 2 applies x COLLECT 300 + 2 ready terms x 300 (the observer's pod, the Job's pods) + seed 2400 (DATA) + the
+    # workload + (9 reads + one copy per shard) x 300 + delete 2400
+    shards = rw.load_requirements(1000)["shards"]
+    assert b_on - b_off == 2 * 300 + 2 * 300 + 2400 + wall + (9 + shards) * 300 + 2400
     assert "refetch window" in line and "refetch window" not in _budget(off.stderr)[1]
+
+
+# ─── the test-only floor seam ─────────────────────────────────────────────────────────────────────────────────
+
+def test_the_minimum_answer_floor_seam_is_loud_recorded_and_unset_in_real_runs():
+    import os
+    import subprocess
+    import sys
+    bench = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    code = "from bench import refetchwindow as r; print(r.MIN_REFETCH_SAMPLES)"
+    env = {k: v for k, v in os.environ.items() if k != "BENCH_TEST_REFETCH_MIN_SAMPLES"}
+    q = subprocess.run([sys.executable, "-c", code], cwd=bench, env=env, capture_output=True, text=True)
+    assert q.stdout.strip() == "1000" and "WARNING" not in q.stderr
+    q = subprocess.run([sys.executable, "-c", code], cwd=bench, env=dict(env, BENCH_TEST_REFETCH_MIN_SAMPLES="7"),
+                       capture_output=True, text=True)
+    assert q.stdout.strip() == "7" and "BENCH_TEST_REFETCH_MIN_SAMPLES is set (7)" in q.stderr
+    for f in ("run606.sh", "bench/load606.py", "bench/load606_job.py"):       # nothing in the kit sets it
+        assert "BENCH_TEST_REFETCH_MIN_SAMPLES" not in open(os.path.join(bench, f)).read()
+    recs, tops = synth()
+    assert "test_seam_min_refetch_samples" in rw.evaluate(recs, tops, restarts_before=0, restarts_after=0)

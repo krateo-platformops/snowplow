@@ -482,8 +482,8 @@ REFETCH_JOB = "refetch606"
 
 
 def render_refetch(*, users: int, snowplow_url: str, authn_url: str, password: str, debug_user: str,
-                   plan_json: str, linger_s: float = 3600.0, cpu: str = "3", memory: str = "4Gi",
-                   cells: list[str] | tuple = (), src: str | None = None) -> str:
+                   plan_json: str, t_start: float, shards: int = 1, linger_s: float = 3600.0, cpu: str = "1",
+                   memory: str = "1Gi", cells: list[str] | tuple = (), src: str | None = None) -> str:
     """#1781: the refetch-window workload as one in-cluster Job on the loadgen pool: the plan (a ConfigMap), the
     writer's ServiceAccount (its Roles live in the workload's own fixtures, bench/refetchwindow.py, in the
     workload's namespaces only), and a Job that runs `load606.py refetch` into /out/refetch.jsonl. As load606's
@@ -491,12 +491,22 @@ def render_refetch(*, users: int, snowplow_url: str, authn_url: str, password: s
     `kubectl cp` until linger_s."""
     from bench import refetchwindow as rw
     sa, sa_ns = rw.WRITER_SA
+    ranges = shard_ranges(users, shards)
+    case = "\n".join(f"  {i}) S={a}; E={b};;" for i, (a, b) in enumerate(ranges))
     cells_arg = (" --cells " + " ".join(json.dumps(c) for c in cells)) if cells else ""
+    # SHARDED: one pod per shard (Indexed Job, load606's pattern), every pod on the same absolute schedule from
+    # t_start; shard 0 alone writes the objects and samples /debug/vars (as the debug reader)
     script = f"""set -eu
+case "$JOB_COMPLETION_INDEX" in
+{case}
+  *) echo "bad index" >&2; exit 2;;
+esac
+DEBUG=""; [ "$JOB_COMPLETION_INDEX" = "0" ] && DEBUG={json.dumps(debug_user)}
 rc=0
 python3 -u /opt/load606/load606.py refetch \\
   --snowplow-url {json.dumps(snowplow_url)} --authn-url {json.dumps(authn_url)} \\
-  --password {json.dumps(password)} --user-start 1 --user-end {users} --debug-user {json.dumps(debug_user)} \\
+  --password {json.dumps(password)} --user-start "$S" --user-end "$E" --debug-user "$DEBUG" \\
+  --shard "$JOB_COMPLETION_INDEX" --shards {shards} --t-start {t_start:.3f} \\
   --plan /opt/refetch/plan.json{cells_arg} --out {REFETCH_OUT} || rc=$?
 printf '{{"kind": "refetch_exit", "rc": %d, "t": %d}}\\n' "$rc" "$(date +%s)" >> {REFETCH_OUT}
 echo "refetch exited rc=$rc; results in {REFETCH_OUT}; holding {linger_s:g}s for collect"
@@ -526,6 +536,9 @@ metadata:
   name: {REFETCH_JOB}
   namespace: {sa_ns}
 spec:
+  completionMode: Indexed
+  completions: {shards}
+  parallelism: {shards}
   backoffLimit: 0
   template:
     metadata:

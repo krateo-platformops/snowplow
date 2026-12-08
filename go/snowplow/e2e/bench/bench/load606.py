@@ -37,6 +37,7 @@ import base64
 import calendar
 import concurrent.futures
 import gzip
+import hashlib
 import http.client
 import itertools
 import json
@@ -6425,10 +6426,22 @@ def body_items(body: bytes) -> int | None:
 def run_refetch_arm(plan: dict, cell: dict, pos: int, window_ms: int, *, client, tokens: dict[str, str],
                     debug_token: str | None, mutate, sink, stream_factory=RefreshStream,
                     clock=time.time, sleep=time.sleep, warm_s: float | None = None,
-                    span_s: float | None = None) -> dict:
+                    span_s: float | None = None, slot_start: float | None = None, writer: bool = True,
+                    shard: int = 0, shards: int = 1) -> dict:
     """One arm of one cell: open every tab on this cell's widgets, warm up under the cell's writes, measure
-    one span. Returns the arm's record (also written to the sink as `rf_arm_end`)."""
+    one span. Returns the arm's record (also written to the sink as `rf_arm_end`).
+
+    SHARDED (the load is too much for one process: bench/refetchwindow.py load_requirements): every shard runs
+    this on its own users against the SAME absolute schedule. The arm's slot starts at `slot_start`; the tabs'
+    first load has `plan["load_s"]` to finish; the writes start at slot_start + load_s and the span at
+    slot_start + load_s + warm_s, the same instants in every shard. Only the `writer` shard writes, so the
+    write rate is the plan's whatever the shard count. A shard whose first load ends after the writes began
+    records how late (`late_s`): the judge calls that arm INVALID (its tabs were not armed for the warm-up)."""
     cap = int(plan["cap"])
+    load_s = float(plan.get("load_s", 0.0))
+    if slot_start is not None:
+        sleep(max(0.0, slot_start - clock()))
+    t_slot = clock() if slot_start is None else slot_start
     warm_s = plan["warm_s"] if warm_s is None else warm_s
     span_s = plan["span_s"] if span_s is None else span_s
     arm = f"{cell['id']}/{pos}/w{window_ms}"
@@ -6454,7 +6467,7 @@ def run_refetch_arm(plan: dict, cell: dict, pos: int, window_ms: int, *, client,
                     max_inflight=cap, clock=clock)
     paths = changing + quiet
     # --- the tabs' first load: every widget once, to learn its key and class (what the SPA arms with) ---
-    keys: dict[str, set] = {p: set() for p in paths}
+    keys: dict[str, set] = {p: set() for p in paths}      # distinct keys per widget (a short hash of each)
     load = {"gets": 0, "errors": 0, "no_key": 0, "body_mismatch": 0, "body_checked": 0}
     seen_key: set = set()
     lock = threading.Lock()
@@ -6471,7 +6484,7 @@ def run_refetch_arm(plan: dict, cell: dict, pos: int, window_ms: int, *, client,
                 if not r.refresh:
                     load["no_key"] += 1
                     continue
-                keys[path].add(r.refresh[0])
+                keys[path].add(hashlib.sha1(r.refresh[0].encode()).hexdigest()[:8])
                 check = (path, r.refresh[0]) not in seen_key
                 seen_key.add((path, r.refresh[0]))
             if check and path in changing:        # one body per (widget, key): the right body class
@@ -6489,10 +6502,15 @@ def run_refetch_arm(plan: dict, cell: dict, pos: int, window_ms: int, *, client,
     list(load_pool.map(first_load, users))
     load_pool.shutdown(wait=True)
     tagged({"kind": "rf_load", "t": clock(), **load,
-            "distinct_keys_changing": {p.split("name=")[1].split("&")[0]: len(keys[p]) for p in changing}})
+            "distinct_keys_changing": {p.split("name=")[1].split("&")[0]: sorted(keys[p]) for p in changing},
+            "shard": shard})
+    t_writes = t_slot + load_s
+    late_s = clock() - t_writes                     # > 0: this shard's tabs were not all armed when the writes began
+    sleep(max(0.0, t_writes - clock()))
     # --- warm-up under the cell's writes, then the measured span ---
-    churn = ChurnDriver(targets, wpt * len(targets), lambda t, m: mutate(t[0], t[1], m),
-                        on_failure=lambda f: tagged({"kind": "churn_write_failed", **f})).start()
+    churn = (ChurnDriver(targets, wpt * len(targets), lambda t, m: mutate(t[0], t[1], m),
+                         on_failure=lambda f: tagged({"kind": "churn_write_failed", **f})).start()
+             if writer else None)
     ticks: list[float] = []
 
     def run_for(secs, lag_sink=None):
@@ -6507,7 +6525,7 @@ def run_refetch_arm(plan: dict, cell: dict, pos: int, window_ms: int, *, client,
                 lag_sink.append(max(0.0, clock() - nxt) * 1000)
             nxt += RF_TICK_S
             sleep(max(0.0, nxt - clock()))
-    run_for(warm_s)
+    run_for(max(0.0, t_writes + warm_s - clock()))
     frames0, stats0 = dict(hub.frames_by_path), dict(hub.stats)
     cpu0, t0 = time.process_time(), clock()
     drops["on"] = True
@@ -6526,7 +6544,7 @@ def run_refetch_arm(plan: dict, cell: dict, pos: int, window_ms: int, *, client,
 
     def span_tick():
         queued_max[0] = max(queued_max[0], hub.queued())
-    end_t = t0 + span_s
+    end_t = max(t0, t_writes + warm_s) + span_s
     nxt_q = t0
     while clock() < end_t:
         run_for(min(1.0, max(0.0, end_t - clock())), ticks)
@@ -6540,7 +6558,7 @@ def run_refetch_arm(plan: dict, cell: dict, pos: int, window_ms: int, *, client,
     mt.join(timeout=60)
     end_sample = mem_sample(client, debug_token) if debug_token else {}
     frames1, stats1 = dict(hub.frames_by_path), dict(hub.stats)
-    churn_end = churn.stop()
+    churn_end = churn.stop() if churn else None
     hub_end = hub.close_all()
     pool.shutdown(wait=True, cancel_futures=True)
     ch_frames = sum(frames1.get(p, 0) - frames0.get(p, 0) for p in changing)
@@ -6550,6 +6568,7 @@ def run_refetch_arm(plan: dict, cell: dict, pos: int, window_ms: int, *, client,
            "changing_frames": ch_frames,
            "frames_per_changing_widget_s": round(ch_frames / max(1e-9, len(users) * len(changing) * (t1 - t0)), 4),
            "churn": churn_end, "load": load, "hub_config": hub.config(),
+           "shard": shard, "shards": shards, "writer": writer, "late_s": round(late_s, 3),
            "stream_drops_in_span": drops["n"],
            "hub": {k: stats1[k] - stats0.get(k, 0) for k in ("frames", "frames_unmatched", "refetches", "deferred",
                                                             "queue_deduped")},
@@ -6564,20 +6583,36 @@ def run_refetch_arm(plan: dict, cell: dict, pos: int, window_ms: int, *, client,
 
 
 def run_refetch(plan: dict, *, client, login_all, debug_token, mutate, sink, stream_factory=RefreshStream,
-                clock=time.time, sleep=time.sleep, only: set | None = None, warm_s=None, span_s=None) -> int:
+                clock=time.time, sleep=time.sleep, only: set | None = None, warm_s=None, span_s=None,
+                t_start: float | None = None, shard: int = 0, shards: int = 1) -> int:
     """Every cell in order, four arms each (plan["arm_order"] indexes plan["windows_ms"]). `login_all()`
-    returns {user: bearer}; it runs again at each cell's start, so a token never outlives a cell."""
-    sink({"kind": "rf_plan", "t": clock(), "plan": plan})
+    returns {user: bearer}; it runs again at each cell's start, so a token never outlives a cell.
+
+    With `t_start` (an epoch every shard shares) the whole schedule is absolute: a cell's login window, then
+    its arms' slots, back to back, so every shard measures the same instants. Shard 0 writes and samples
+    memory; the others only read. Without it (one process) each arm starts when the last ended."""
+    wsp = plan["warm_s"] if warm_s is None else warm_s
+    ssp = plan["span_s"] if span_s is None else span_s
+    arm_slot = float(plan.get("load_s", 0.0)) + wsp + ssp + float(plan.get("close_s", 0.0))
+    cell_slot = float(plan.get("login_s", 0.0)) + len(plan["arm_order"]) * arm_slot
+    sink({"kind": "rf_plan", "t": clock(), "plan": plan, "shard": shard, "shards": shards, "t_start": t_start})
+    ran = 0
     for cell in refetch_cells(plan):
         if only and cell["id"] not in only:
             continue
+        cell_t = None if t_start is None else t_start + ran * cell_slot
+        if cell_t is not None:
+            sleep(max(0.0, cell_t - clock()))
         tokens = login_all()
-        sink({"kind": "rf_cell_start", "t": clock(), "cell": cell["id"], "tabs": len(tokens)})
+        sink({"kind": "rf_cell_start", "t": clock(), "cell": cell["id"], "tabs": len(tokens), "shard": shard})
         for pos, wi in enumerate(plan["arm_order"]):
+            slot = None if cell_t is None else cell_t + float(plan.get("login_s", 0.0)) + pos * arm_slot
             run_refetch_arm(plan, cell, pos, int(plan["windows_ms"][wi]), client=client, tokens=tokens,
-                            debug_token=debug_token, mutate=mutate, sink=sink, stream_factory=stream_factory,
-                            clock=clock, sleep=sleep, warm_s=warm_s, span_s=span_s)
-        sink({"kind": "rf_cell_end", "t": clock(), "cell": cell["id"]})
+                            debug_token=debug_token if shard == 0 else None, mutate=mutate, sink=sink,
+                            stream_factory=stream_factory, clock=clock, sleep=sleep, warm_s=warm_s, span_s=span_s,
+                            slot_start=slot, writer=(shard == 0), shard=shard, shards=shards)
+        sink({"kind": "rf_cell_end", "t": clock(), "cell": cell["id"], "shard": shard})
+        ran += 1
     sink({"kind": "rf_end", "t": clock()})
     return 0
 
@@ -6622,7 +6657,8 @@ def _cmd_refetch(a) -> int:
     def mutate(ns, name, marker):
         return incluster_annotate_configmap(ns, name, marker, sa_dir=a.sa_dir, api=a.kube_api)
     return run_refetch(plan, client=client, login_all=login_all, debug_token=debug_token, mutate=mutate,
-                       sink=sink, only=set(a.cells) if a.cells else None, warm_s=a.warm_s, span_s=a.span_s)
+                       sink=sink, only=set(a.cells) if a.cells else None, warm_s=a.warm_s, span_s=a.span_s,
+                       t_start=a.t_start, shard=a.shard, shards=a.shards)
 
 
 
@@ -7943,6 +7979,10 @@ def main(argv: list[str] | None = None) -> int:
     rf.add_argument("--cells", nargs="*", default=None, help="run only these cell ids (a rehearsal)")
     rf.add_argument("--warm-s", type=float, default=None, help="override the plan's warm-up (a rehearsal)")
     rf.add_argument("--span-s", type=float, default=None, help="override the plan's span (a rehearsal)")
+    rf.add_argument("--shard", type=int, default=0, help="this process's shard (the Job's completion index)")
+    rf.add_argument("--shards", type=int, default=1)
+    rf.add_argument("--t-start", type=float, default=None,
+                    help="the epoch every shard's schedule counts from (sharded runs: arms are absolute slots)")
     rf.add_argument("--kube-api", default="https://kubernetes.default.svc")
     rf.add_argument("--sa-dir", default=_SA_DIR)
     rf.add_argument("--out", required=True)
