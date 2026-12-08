@@ -68,6 +68,8 @@ import tarfile
 
 import yaml
 
+from bench.noanswer import redact_ref
+
 __all__ = ["crd_sources", "read_crds", "index_crds", "validate", "check", "main"]
 
 CRD_PIN_KIND_SUFFIX = "Crds"   # the installer's declaration of a CRD component (component-pins.yaml `kind`)
@@ -138,8 +140,8 @@ def _pull_ghcr(src: dict, dest: str, creds: tuple[str, str] | None, budget) -> d
     packaged chart). No answer is asked again while `budget` holds another whole fetch."""
     from bench import ghcr_pull
     if creds is None:
-        return dict(src, error=f"{src['ref']} is on {ghcr_pull.REGISTRY_HOST} and no ghcr pull credential was "
-                               f"given (--ghcr-env-file): not pulled")
+        return dict(src, error=redact_ref(f"{src['ref']} is on {ghcr_pull.REGISTRY_HOST} and no ghcr pull credential "
+                                          f"was given (--ghcr-env-file): not pulled"))
     while True:
         got = ghcr_pull.pull_chart(src["ref"], src["version"], *creds, budget=budget)
         if not isinstance(got, str):
@@ -172,12 +174,12 @@ def pull(src: dict, workdir: str, run=subprocess.run, budget=None, creds: tuple[
     if src.get("repo"):
         argv += ["--repo", src["repo"]]
     try:
-        noanswer.helm(argv, f"helm pull of {src['ref']} --version {src['version']}", noanswer.helm_read_bound(),
+        noanswer.helm(argv, redact_ref(f"helm pull of {src['ref']} --version {src['version']}"), noanswer.helm_read_bound(),
                       budget, run, host=noanswer.host_of(src.get("repo") or src["ref"]))
     except noanswer.Refused as e:
-        return dict(src, error=f"helm pull failed: {e}")
+        return dict(src, error=redact_ref(f"helm pull failed: {e}"))
     except noanswer.NoAnswer as e:
-        return dict(src, error=str(e), no_answer=True)
+        return dict(src, error=redact_ref(str(e)), no_answer=True)
     sub = [d for d in os.listdir(dest) if os.path.isdir(os.path.join(dest, d))]
     if len(sub) != 1:
         return dict(src, error=f"unexpected pull layout: {sub}")

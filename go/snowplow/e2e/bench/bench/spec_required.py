@@ -31,6 +31,8 @@ import os
 import sys
 import tarfile
 
+from bench.noanswer import redact_ref
+
 SCHEMA_FILE = "values.schema.json"
 SCHEMA_MAX = 5 * 1024 * 1024         # helm's own file limit
 WORKERS = 8
@@ -102,7 +104,7 @@ def chart_ref(pin: dict, oci_repo: str) -> tuple[str, str, str]:
     """(registry host, repository path, version) of a pin's chart: its own repo, else the installer's ociRepo."""
     repo = (pin.get("repo") or oci_repo or "").rstrip("/")
     if not repo.startswith("oci://"):
-        raise Refused(f"{pin['name']}: its chart repo {repo!r} is not an OCI repository")
+        raise Refused(f"{pin['name']}: its chart repo {redact_ref(repo)!r} is not an OCI repository")
     host, _, base = repo[len("oci://"):].partition("/")
     chart = pin.get("chart") or pin["name"]
     return host, f"{base}/{chart}", str(pin["version"])
@@ -130,8 +132,8 @@ def check(components: list[dict], pins: list[dict], oci_repo: str, fetch, worker
         except Refused:
             raise
         except Exception as e:  # noqa: BLE001  (a registry that did not answer, a corrupt archive: refused, never skipped)
-            raise Refused(f"{c['name']}: its chart oci://{host}/{repository}:{version} could not be read ({type(e).__name__}: "
-                          f"{str(e)[:160]})") from None
+            raise Refused(redact_ref(f"{c['name']}: its chart oci://{host}/{repository}:{version} could not be read "
+                                     f"({type(e).__name__}: {str(e)[:160]})")) from None
         return c, p, repository, version, schema
 
     errors, checked, no_schema = [], [], []
@@ -187,7 +189,8 @@ def main(argv: list[str] | None = None) -> int:
 
         def fetch(host, repository, version):
             if host != ghcr_pull.REGISTRY_HOST:
-                raise Refused(f"oci://{host}/{repository}: not on {ghcr_pull.REGISTRY_HOST}, which the pull token authenticates")
+                raise Refused(redact_ref(f"oci://{host}/{repository}: not on {ghcr_pull.REGISTRY_HOST}, which the pull token "
+                                     f"authenticates"))
             return ghcr_pull.fetch_chart(host, repository, version, user, token)[0]
         rec = check(render["components"], pins, oci, cached(fetch, a.cache_dir) if a.cache_dir else fetch)
     except (Refused, OSError, ValueError, KeyError, ImportError) as e:

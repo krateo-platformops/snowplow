@@ -53,6 +53,7 @@ import tempfile
 import time
 
 from bench import errtail, schema_defaults, spec_required
+from bench.noanswer import redact_ref
 
 HELM_BOUND_S = 120
 WORKERS = 8
@@ -147,8 +148,8 @@ def check(components: list[dict], pins: list[dict], oci_repo: str, fetch, helm: 
         except Refused:
             raise
         except Exception as e:  # noqa: BLE001
-            raise Refused(f"{c['name']}: its chart oci://{host}/{repository}:{version} could not be read ({type(e).__name__}: "
-                          f"{str(e)[:160]})") from None
+            raise Refused(redact_ref(f"{c['name']}: its chart oci://{host}/{repository}:{version} could not be read "
+                                     f"({type(e).__name__}: {str(e)[:160]})")) from None
         t0 = time.monotonic()
         schema = spec_required.schema_of(archive)
         vals = values_of(c, schema)
@@ -211,7 +212,8 @@ def main(argv: list[str] | None = None) -> int:
 
         def fetch_live(host, repository, version):
             if host != ghcr_pull.REGISTRY_HOST:
-                raise Refused(f"oci://{host}/{repository}: not on {ghcr_pull.REGISTRY_HOST}, which the pull token authenticates")
+                raise Refused(redact_ref(f"oci://{host}/{repository}: not on {ghcr_pull.REGISTRY_HOST}, which the pull token "
+                                     f"authenticates"))
             return ghcr_pull.fetch_chart(host, repository, version, user, token)[0]
         kept: dict[str, str] = {}
         rec = check(render["components"], pins, oci, spec_required.cached(fetch_live, a.cache_dir), a.helm,

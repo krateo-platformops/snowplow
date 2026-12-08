@@ -61,7 +61,7 @@ import urllib.error
 import urllib.request
 
 __all__ = ["NoAnswer", "Refused", "Budget", "UNREACHABLE", "unanswered", "unanswered_text", "redact", "cause", "attempt",
-           "phase", "helm", "host_of"]
+           "phase", "helm", "host_of", "redact_ref"]
 
 
 class NoAnswer(Exception):
@@ -379,6 +379,40 @@ def host_of(ref: str) -> str | None:
     r = (ref or "").split("://", 1)[-1]
     h = r.partition("/")[0]
     return h if valid_host(h) else None
+
+#: `scheme://` (RFC 3986 scheme) then an authority: everything up to the first '/', '?', '#' or whitespace
+_SCHEME_AUTH = re.compile(r"((?:[A-Za-z][A-Za-z0-9+.-]*://)?)([^/?#\s]*)")
+#: an '@' that is an OCI digest (`name@sha256:<hex>`), not userinfo
+_DIGEST_AT = re.compile(r"@[a-z0-9]+:[0-9a-fA-F]{16,}")
+WITHHELD = "<reference withheld: userinfo-like text>"
+
+
+def _redact_token(tok: str) -> str:
+    lead = tok[:len(tok) - len(tok.lstrip("'\"(<"))]            # a quote or bracket the word is wrapped in is kept
+    t = tok[len(lead):]
+    if "@" not in t:
+        return tok
+    m = _SCHEME_AUTH.match(t)
+    scheme, auth, rest = m.group(1), m.group(2), t[m.end():]
+    if "@" in auth:
+        cut = auth.rindex("@")
+        if scheme or not _DIGEST_AT.fullmatch(auth[cut:]):    # `name@sha256:<hex>` with no host is a digest, not userinfo
+            # userinfo is cut at the LAST '@' of the authority; what is left must be a plain host[:port]
+            if not valid_host(auth[cut + 1:]):
+                return WITHHELD
+            t = scheme + auth[cut + 1:] + rest
+    if "@" in _DIGEST_AT.sub("", t):
+        return WITHHELD                                       # an '@' that is no digest and no cut userinfo: unparsable
+    return lead + t
+
+
+def redact_ref(text: str) -> str:
+    """A repository / chart / image reference (or a message that carries some) with every URL's userinfo removed, the ONE
+    renderer the bench's print and record sites call (#1782): `oci://u:pw@host/x` -> `oci://host/x`, `u:pw@host/x` ->
+    `host/x`. Applied word by word, so a whole error line is safe. A word whose '@' is not an OCI digest and whose
+    authority is no plain host[:port] (a malformed reference: no host, a '/' inside the password, a bracket) is replaced by
+    WITHHELD, never echoed in part. Behaviour-free for every reference without userinfo."""
+    return "".join(w if w.isspace() or not w else _redact_token(w) for w in re.split(r"(\s+)", text or ""))
 
 
 def attempt(what: str, bound_s: float, fn, budget: Budget | None, host: str | None = None):

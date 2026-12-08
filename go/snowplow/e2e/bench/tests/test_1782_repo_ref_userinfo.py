@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import sys
 import types
@@ -36,7 +37,8 @@ MALFORMED = [
 
 
 def _leaks(text: str) -> list[str]:
-    return [w for w in (SECRET, f"{USER}:") if w in text]
+    return [w for w in (SECRET, f"{USER}:")
+            if (w in text if w == SECRET else re.search(rf"(?<![A-Za-z0-9]){w}", text))]
 
 
 # ─── the one function ────────────────────────────────────────────────────────
@@ -215,7 +217,7 @@ def test_mutant_record_field_chart_ref_unredacted_is_caught(monkeypatch, tmp_pat
 
 # site: the text of a registry failure (`ref: why`), the stderr `refusing:` line and the record's `error`
 def test_mutant_stderr_error_text_unredacted_is_caught(monkeypatch, tmp_path, capsys):
-    mod = _mutant(monkeypatch, tmp_path, "return _why(redact_ref(text), no_answer)", "return _why(text, no_answer)")
+    mod = _mutant(monkeypatch, tmp_path, "w = Why(redact_ref(text))", "w = Why(text)")
     err, rec = _run_mutant(monkeypatch, tmp_path, capsys, mod, REPOS[0])
     assert _leaks(err), err[-800:]
 
