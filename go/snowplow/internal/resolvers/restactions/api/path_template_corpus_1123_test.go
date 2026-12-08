@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"sort"
@@ -173,7 +174,7 @@ func corpusRenderBefore(key, path string) (string, any, bool) {
 		inputs = []any{o}
 	}
 	for _, in := range inputs {
-		if p, err := evalJQE(path, in); err == nil {
+		if p, err := evalJQE(context.Background(), path, in); err == nil {
 			return p, in, true
 		}
 	}
@@ -197,7 +198,7 @@ func TestIssue1123_CorpusRendersIdenticallyOrIsListed(t *testing.T) {
 		if strings.Contains(st.path, "${") {
 			templated++
 		}
-		opt, valid, sr := createRequestOption(&templates.API{Name: st.stage, Path: st.path}, in, true)
+		opt, valid, sr := createRequestOption(context.Background(), &templates.API{Name: st.stage, Path: st.path}, in, true)
 		if strings.HasPrefix(st.source, deployedSource) {
 			if _, ok := corpusChanges1123["deployed:"+key]; ok {
 				key = "deployed:" + key
@@ -227,7 +228,7 @@ func TestIssue1123_CorpusRendersIdenticallyOrIsListed(t *testing.T) {
 		if ch.declaredInput != nil {
 			din = ch.declaredInput
 		}
-		dopt, dvalid, dsr := createRequestOption(&templates.API{Name: st.stage, Path: ch.declared}, din, true)
+		dopt, dvalid, dsr := createRequestOption(context.Background(), &templates.API{Name: st.stage, Path: ch.declared}, din, true)
 		if !dvalid || dopt.Path != before {
 			t.Errorf("%s %s: declared form %s\n renders %q (valid=%v %s)\n before  %q", st.source, key, ch.declared, dopt.Path, dvalid, dsr.detail, before)
 		}

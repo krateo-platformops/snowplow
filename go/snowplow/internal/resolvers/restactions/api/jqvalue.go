@@ -94,7 +94,7 @@ func EvalValue(ctx context.Context, query string, data any, ml gojq.ModuleLoader
 // contract: Code is immutable after Compile; the mutable state lives in the
 // per-Run iterator). ModuleLoader option is appended only when non-nil,
 // byte-identical to the pre-split inline path.
-func CompileJQ(query string, ml gojq.ModuleLoader) (*gojq.Code, error) {
+func CompileJQ(query string, ml gojq.ModuleLoader) (*jqsupport.Program, error) {
 	jqCompileCount.Add(1) // #121 1b C3 falsifier seam (see jqCompileCount).
 	// Parse — the same call jqutil makes at jqutil.go:23.
 	q, perr := gojq.Parse(query)
@@ -120,11 +120,27 @@ func CompileJQ(query string, ml gojq.ModuleLoader) (*gojq.Code, error) {
 // Behaviour is byte-identical to the inline body EvalValue used before the
 // split: the same aliasing caveat (§4 / AC-A.6) applies — the returned value
 // can alias sub-trees of `data`; callers must treat it read-only.
-func EvalValueCompiled(ctx context.Context, code *gojq.Code, data any) (value any, ok bool, err error) {
+func EvalValueCompiled(ctx context.Context, code *jqsupport.Program, data any) (value any, ok bool, err error) {
+	return evalValueIter(code.RunWithContext(ctx, data))
+}
+
+// EvalValueDetached is EvalValue on context.Background(), the one context the
+// gojq fork does not poll before every opcode (execute.go:24, run 23). resolve
+// is the resolve's own context: a clock read of the query is reported to it
+// (#1699).
+func EvalValueDetached(resolve context.Context, query string, data any, ml gojq.ModuleLoader) (value any, ok bool, err error) {
+	code, cerr := CompileJQ(query, ml)
+	if cerr != nil {
+		return nil, false, cerr
+	}
+	return evalValueIter(code.RunDetached(resolve, data))
+}
+
+// evalValueIter drains a run into the five-outcome contract.
+func evalValueIter(iter gojq.Iter) (value any, ok bool, err error) {
 	// Run + drain the iterator. jqutil.go:40-52 stops on the first
 	// error-typed yielded value and returns it as err; EvalValue does the
 	// same, then additionally distinguishes zero / single / multi yield.
-	iter := code.RunWithContext(ctx, data)
 	var first any
 	count := 0
 	for {

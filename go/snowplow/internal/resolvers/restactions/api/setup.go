@@ -84,7 +84,7 @@ func createRequestOptionsChecked(ctx context.Context, log *slog.Logger, in *temp
 // stage and for a benign nil-upstream iteration (IsBenignNilIteration).
 func createRequestOptionsWithSkips(ctx context.Context, log *slog.Logger, in *templates.API, dict map[string]any, apiserver bool) (all []httpcall.RequestOptions, skips []skippedOption, iterErr error) {
 	elems, iterErr := stagePlanElements(ctx, log, in, dict)
-	all, skips = renderRequestOptions(log, in, elems, apiserver)
+	all, skips = renderRequestOptions(ctx, log, in, elems, apiserver)
 	return all, skips, iterErr
 }
 
@@ -150,7 +150,7 @@ func stagePlanElements(ctx context.Context, log *slog.Logger, in *templates.API,
 // refused ones in skips (each counted and logged once by
 // recordMalformedDialSkip). apiserver is as createRequestOptionsWithSkips
 // documents. all is never nil.
-func renderRequestOptions(log *slog.Logger, in *templates.API, elems []any, apiserver bool) (all []httpcall.RequestOptions, skips []skippedOption) {
+func renderRequestOptions(ctx context.Context, log *slog.Logger, in *templates.API, elems []any, apiserver bool) (all []httpcall.RequestOptions, skips []skippedOption) {
 	all = make([]httpcall.RequestOptions, 0, len(elems))
 	if len(elems) == 0 {
 		return all, nil
@@ -158,7 +158,7 @@ func renderRequestOptions(log *slog.Logger, in *templates.API, elems []any, apis
 	// #1123 — the path is compiled once per stage and rendered per call.
 	pt := pathtemplate.Compile(in.Path)
 	for _, ds := range elems {
-		el, ok, sr := createRequestOptionWith(in, pt, ds, apiserver)
+		el, ok, sr := createRequestOptionWith(ctx, in, pt, ds, apiserver)
 		if !ok {
 			recordMalformedDialSkip(log, in.Name, el.Path, sr)
 			skips = append(skips, skippedOption{path: el.Path, reason: sr})
@@ -214,14 +214,14 @@ func recordMalformedDialSkip(log *slog.Logger, name, path string, sr skipReason)
 // name/namespace that is DNS-1123-invalid — e.g. a trailing '-').
 // valid=true for well-formed paths AND for out-of-scope paths (external URLs,
 // LIST paths).
-func createRequestOption(in *templates.API, ds any, apiserver bool) (out httpcall.RequestOptions, valid bool, sr skipReason) {
-	return createRequestOptionWith(in, pathtemplate.Compile(in.Path), ds, apiserver)
+func createRequestOption(ctx context.Context, in *templates.API, ds any, apiserver bool) (out httpcall.RequestOptions, valid bool, sr skipReason) {
+	return createRequestOptionWith(ctx, in, pathtemplate.Compile(in.Path), ds, apiserver)
 }
 
 // createRequestOptionWith is createRequestOption with the stage path already
 // compiled (pt = pathtemplate.Compile(in.Path)), so an iterator stage compiles
 // it once rather than once per element.
-func createRequestOptionWith(in *templates.API, pt *pathtemplate.Template, ds any, apiserver bool) (out httpcall.RequestOptions, valid bool, sr skipReason) {
+func createRequestOptionWith(ctx context.Context, in *templates.API, pt *pathtemplate.Template, ds any, apiserver bool) (out httpcall.RequestOptions, valid bool, sr skipReason) {
 	out.ContinueOnError = ptr.Deref(in.ContinueOnError, false)
 	out.ErrorKey = ptr.Deref(in.ErrorKey, "error")
 
@@ -231,7 +231,7 @@ func createRequestOptionWith(in *templates.API, pt *pathtemplate.Template, ds an
 	// not URIs and keep the plain render below.
 	// Not cancellable, as on context.TODO() before; Background is the context
 	// the gojq fork does not poll per opcode (execute.go:24) — run 23.
-	path, pathErr := pt.Render(context.Background(), ds)
+	path, pathErr := pt.RenderDetached(ctx, ds)
 	out.Path = path
 	out.Verb = ptr.To(ptr.Deref(in.Verb, http.MethodGet))
 
@@ -245,14 +245,14 @@ func createRequestOptionWith(in *templates.API, pt *pathtemplate.Template, ds an
 	var headerFilter string // the header whose error is headerErr
 	if in.Payload != nil {
 		var pv string
-		pv, payloadErr = evalJQE(*in.Payload, ds)
+		pv, payloadErr = evalJQE(ctx, *in.Payload, ds)
 		out.Payload = ptr.To(pv)
 	}
 
 	if in.Headers != nil {
 		out.Headers = make([]string, 0, len(in.Headers))
 		for _, h := range in.Headers {
-			hv, herr := evalJQE(h, ds)
+			hv, herr := evalJQE(ctx, h, ds)
 			if herr != nil && headerErr == nil {
 				headerErr, headerFilter = herr, h // first erroring header wins the skip reason
 			}
@@ -569,7 +569,7 @@ func verbInPath(p string) bool {
 // through it; the PATH renders through pathtemplate.Render (#1123), which
 // surfaces errors the same way. A non-template string (MaybeQuery !ok) returns unchanged with a
 // nil error.
-func evalJQE(q string, ds any) (string, error) {
+func evalJQE(ctx context.Context, q string, ds any) (string, error) {
 	q, ok := jqutil.MaybeQuery(q)
 	if !ok {
 		return q, nil
@@ -577,7 +577,7 @@ func evalJQE(q string, ds any) (string, error) {
 
 	// Not cancellable, as on context.TODO() before; Background is the context
 	// the gojq fork does not poll per opcode (execute.go:24) — run 23.
-	out, err := jqsupport.Eval(context.Background(),
+	out, err := jqsupport.EvalDetached(ctx,
 		jqsupport.EvalOptions{
 			Query:        q,
 			Unquote:      true,
@@ -592,22 +592,4 @@ func evalJQE(q string, ds any) (string, error) {
 		return "", jqsupport.SanitizeError(err)
 	}
 	return out, nil
-}
-
-// evalJQ is the pre-#293 jq render that SWALLOWS an Eval error into the returned
-// string (err.Error()). As of #302 (payload/header → evalJQE) and #341
-// (cluster_list GVR-probe + endpointRef.name → evalJQE) it has ZERO PRODUCTION
-// callers — every prod render now uses evalJQE and SURFACES the error. It is
-// retained TEST-ONLY as three fixtures: the #293 swallow-contract oracle
-// (TestFalsifier293_EvalJQErrorContract), the #341 byte-parity oracle
-// (TestFalsifier341_EndpointRefName_JQError_Surfaced), and the empty-interp
-// render helper (setup_empty_interp_guard_test). DO NOT add a production caller:
-// routing a new render through this reintroduces the exact swallow #302/#341
-// removed — use evalJQE and surface the error.
-func evalJQ(q string, ds any) string {
-	out, err := evalJQE(q, ds)
-	if err != nil {
-		return err.Error()
-	}
-	return out
 }

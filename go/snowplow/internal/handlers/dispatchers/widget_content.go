@@ -332,7 +332,18 @@ func populateWidgetContentL1(
 		// keep-warm walk re-resolves resident shells): no writer can ever replace
 		// it. A transient decline keeps it.
 		evictOnPermanentDecline(ctx, c, verdict, key)
+		cache.NotePutDecline(ctx, verdict, cache.ExternalTouchedSinkFromContext(ctx)) // #1699
 		switch verdict.Reason() {
+		case cache.PutReasonReadsClock:
+			log.Debug("widget_content.populate.skip_reads_clock",
+				slog.String("subsystem", "cache"),
+				slog.String("gvr", gvr.String()),
+				slog.String("ns", in.GetNamespace()),
+				slog.String("name", in.GetName()),
+				slog.Int("perPage", perPage),
+				slog.Int("page", page),
+				slog.String("reason", "a filter reads the clock — never stored, a value derived from now goes stale by itself (#1699)"),
+			)
 		case cache.PutReasonDeclaredWrite:
 			log.Debug("widget_content.populate.skip_declared_write",
 				slog.String("subsystem", "cache"),

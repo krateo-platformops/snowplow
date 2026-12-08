@@ -2354,7 +2354,30 @@ func registerSecurityInstruments(m metric.Meter) error {
 	// LOG_LEVEL=warn, so this is the signal that leaves the pod. ---
 	evictUnstorable, err := m.Int64ObservableCounter(
 		"snowplow_l1_evict_unstorable_total",
-		metric.WithDescription("L1 cells evicted because a later resolve of their key was declined PERMANENTLY, so no writer could ever replace the old body (#1255), by reason {declared_write, external_touched, stage_error, sensitive_resource, uaf, access, other}. Each is one edit that made a cached RESTAction/widget unstorable; the next request resolves live instead of serving the pre-change body until its TTL."))
+		metric.WithDescription("L1 cells evicted because a later resolve of their key was declined PERMANENTLY, so no writer could ever replace the old body (#1255), by reason {declared_write, external_touched, stage_error, reads_clock, sensitive_resource, uaf, access, other}. Each is one edit that made a cached RESTAction/widget unstorable; the next request resolves live instead of serving the pre-change body until its TTL."))
+	if err != nil {
+		return err
+	}
+
+	// --- #1699: Put declines by verdict reason, and what the cells that read the
+	// clock cost to resolve. The closed reason set (cache.PutDeclineReasons) is
+	// emitted in full, zeros included. Hand-wired: there is no expvar->OTLP bridge;
+	// the expvar twin is snowplow_put_declines. ---
+	putDeclined, err := m.Int64ObservableCounter(
+		"snowplow_l1_put_declined_total",
+		metric.WithDescription("L1 Puts the Put-gate verdict declined, by reason {declared_write, stage_error, external_touched, reads_clock, unobserved}. reads_clock: a filter of the resolve calls jq now (found on the program's AST), so the cell is resolved on every read and never stored (#1699)."))
+	if err != nil {
+		return err
+	}
+	readsClockResolves, err := m.Int64ObservableCounter(
+		"snowplow_l1_reads_clock_resolve_total",
+		metric.WithDescription("Resolves declined with reason reads_clock whose latency was recorded (#1699). Mean latency = snowplow_l1_reads_clock_resolve_nanoseconds_total / this."))
+	if err != nil {
+		return err
+	}
+	readsClockNs, err := m.Int64ObservableCounter(
+		"snowplow_l1_reads_clock_resolve_nanoseconds_total",
+		metric.WithDescription("Summed resolve latency, in nanoseconds, of the resolves declined with reason reads_clock (#1699)."))
 	if err != nil {
 		return err
 	}
@@ -2477,6 +2500,12 @@ func registerSecurityInstruments(m metric.Meter) error {
 		for _, c := range cache.ResolvedCacheRemintByClass() {
 			o.ObserveInt64(remint, int64(c.Count), metric.WithAttributes(attribute.String("class", c.Class)))
 		}
+		declines := cache.PutDeclineStats()
+		for _, r := range cache.PutDeclineReasons {
+			o.ObserveInt64(putDeclined, declines[string(r)+"_total"], metric.WithAttributes(attribute.String("reason", string(r))))
+		}
+		o.ObserveInt64(readsClockResolves, declines["reads_clock_resolve_count"])
+		o.ObserveInt64(readsClockNs, declines["reads_clock_resolve_ns_sum"])
 		for _, c := range cache.EvictUnstorableByReason() {
 			o.ObserveInt64(evictUnstorable, int64(c.Count), metric.WithAttributes(attribute.String("reason", c.Reason)))
 		}
@@ -2520,7 +2549,7 @@ func registerSecurityInstruments(m metric.Meter) error {
 			}
 		}
 		return nil
-	}, driftDeclined, repick, remint, evictUnstorable, knownStaleServed, knownStaleRerun, bsHits, bsMisses, bsRefused, bsEntries,
+	}, driftDeclined, repick, remint, evictUnstorable, putDeclined, readsClockResolves, readsClockNs, knownStaleServed, knownStaleRerun, bsHits, bsMisses, bsRefused, bsEntries,
 		lRegistered, lSeeded, lUnseeded, lNavOnly, lFromSecrets, lUnparseable, lClientconfig,
 		lCapacity, lBound)
 	return err

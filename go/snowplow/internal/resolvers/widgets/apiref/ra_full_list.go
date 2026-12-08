@@ -567,7 +567,7 @@ func raFullListServe(
 		// #684 — GenuineExternal (#681 C2): the requester's own-credential
 		// apiserver 403 is not an external touch. Read through the shared
 		// Put-gate verdict, which also declines a declared write (#903 F1).
-		if raFullListPermanentDecline(ctx, raFullListVerdict(gate)) {
+		if raFullListPermanentDecline(ctx, raFullListVerdict(gate), gate.External) {
 			if raFullListEvictable(ctx, c, gvr, namespace, name, extras, raKey) { // #1255
 				c.EvictOnPermanentDecline(fullCtx, raFullListVerdict(gate), raKey)
 			}
@@ -596,7 +596,7 @@ func raFullListServe(
 			cache.RecordRAFullListServe(cache.RAFullListServeFallback)
 			return servedFromFull(sliced)
 		}
-		if raFullListDeclines(ctx, v) || !raKeyClassCurrent(ctx, gvr, namespace, name, extras, raKey) {
+		if raFullListDeclines(ctx, v, gate.External) || !raKeyClassCurrent(ctx, gvr, namespace, name, extras, raKey) {
 			cache.RecordRAFullListServe(cache.RAFullListServeFallback)
 			return servedFromFull(sliced)
 		}
@@ -663,7 +663,7 @@ func raFullListServe(
 	// and external data has no informer edge to invalidate a cell (the exact
 	// defect the proposal kills). Read through the shared Put-gate verdict
 	// (#684: the resolve ran under the gate sinks; GenuineExternal per #681 C2).
-	if raFullListPermanentDecline(ctx, raFullListVerdict(gate)) {
+	if raFullListPermanentDecline(ctx, raFullListVerdict(gate), gate.External) {
 		if raFullListEvictable(ctx, c, gvr, namespace, name, extras, raKey) { // #1255
 			c.EvictOnPermanentDecline(fullCtx, raFullListVerdict(gate), raKey)
 		}
@@ -680,7 +680,7 @@ func raFullListServe(
 	// The same decline for what only the unpaginated resolve touched (a
 	// genuine external endpoint reached on a later page). It has run once, so
 	// S_ra is served and nothing runs again.
-	if raFullListPermanentDecline(ctx, raFullListVerdict(gate)) {
+	if raFullListPermanentDecline(ctx, raFullListVerdict(gate), gate.External) {
 		if raFullListEvictable(ctx, c, gvr, namespace, name, extras, raKey) { // #1255
 			c.EvictOnPermanentDecline(fullCtx, raFullListVerdict(gate), raKey)
 		}
@@ -796,7 +796,7 @@ func raFullListServe(
 		cache.RecordRAFullListServe(cache.RAFullListServeFallback)
 		return servedFromFull(sGo)
 	}
-	if raFullListDeclines(ctx, v) || !raKeyClassCurrent(ctx, gvr, namespace, name, extras, raKey) {
+	if raFullListDeclines(ctx, v, gate.External) || !raKeyClassCurrent(ctx, gvr, namespace, name, extras, raKey) {
 		cache.RecordRAFullListServe(cache.RAFullListServeFallback)
 		return servedFromFull(sGo)
 	}
@@ -841,13 +841,14 @@ func raFullListVerdict(g cache.PutGateSinks) cache.PutVerdict {
 // (any reason; the write would refuse it anyway). A stage error that is not a
 // per-identity forbidden (#681 DenialOnly false) is counted; the reason only
 // selects the counter.
-func raFullListDeclines(ctx context.Context, v cache.PutVerdict) bool {
+func raFullListDeclines(ctx context.Context, v cache.PutVerdict, ext *cache.ExternalTouchedSink) bool {
 	if v.Store() {
 		return false
 	}
 	if v.Reason() == cache.PutReasonStageError && !cache.Inert(ctx) { // #443 — dry-run traffic is not a decline
 		raFullListStageErrorDeclined.Add(1)
 	}
+	cache.NotePutDecline(ctx, v, ext) // #1699: declines by reason + reads_clock latency
 	return true
 }
 
@@ -865,13 +866,16 @@ func noteRAFullListDenialOnlyPut(v cache.PutVerdict) {
 // this RESTAction can ever be stored, so no sliceability verdict is recorded
 // either. A transient decline is raFullListDeclines', at the Put. The
 // external-skip counter counts external touches only.
-func raFullListPermanentDecline(ctx context.Context, v cache.PutVerdict) bool {
+func raFullListPermanentDecline(ctx context.Context, v cache.PutVerdict, ext *cache.ExternalTouchedSink) bool {
 	if !v.Permanent() {
 		return false
 	}
-	if v.Reason() != cache.PutReasonDeclaredWrite && !cache.Inert(ctx) { // #443 — an inert (dry-run) resolve leaves no trace
+	// The external-skip counter counts external touches: neither a declared write
+	// nor a clock read (#1699) is one.
+	if v.Reason() != cache.PutReasonDeclaredWrite && v.Reason() != cache.PutReasonReadsClock && !cache.Inert(ctx) { // #443 — an inert (dry-run) resolve leaves no trace
 		cache.BumpExternalSkippedPut()
 	}
+	cache.NotePutDecline(ctx, v, ext) // #1699
 	return true
 }
 

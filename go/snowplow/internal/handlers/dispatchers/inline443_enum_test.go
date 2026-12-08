@@ -66,6 +66,7 @@ const (
 var cacheAllow443 = map[string]cacheClass443{
 	// --- side-effecting, gated inside the cache package ---------------------
 	"DepTracker.Record":     gatedInCache443,
+	"NotePutDecline":        gatedInCache443, // #1699: counts a Put decline; checks Inert itself (an inert resolve leaves no trace)
 	"DepTracker.RecordList": gatedInCache443,
 	// #603 PR-2 SHADOW: RecordListNarrowable checks Inert itself; the commit and
 	// the widen run inside the cache package, from the key's terminal accepted Put.

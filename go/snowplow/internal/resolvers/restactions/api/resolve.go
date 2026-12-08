@@ -661,7 +661,7 @@ func (r *resolveRun) evalEndpointRef(ref *templates.Reference) (*templates.Refer
 	// MakeDNS1123Compatible, so the name still sanitizes to a downstream Secret
 	// miss (the §1.2 honest-error posture) — the only change is the error is now
 	// observable instead of invisible.
-	rendered, jqErr := evalJQE(ref.Name, r.dict)
+	rendered, jqErr := evalJQE(r.ctx, ref.Name, r.dict)
 	if jqErr != nil {
 		bumpNondialJQError(nondialEndpointRefName)
 		r.log.Debug("endpoint_ref.name.jq_error",
@@ -796,7 +796,7 @@ func (r *resolveRun) collapseOrFanoutPlan(provCtx context.Context, id string, ap
 	// this cluster's apiserver (the provenance runStage marked on provCtx); a
 	// write item any guard refuses is a stage failure with its reason, never a
 	// silent success (undialled_write.go).
-	tmp, skips := renderRequestOptions(r.log, apiCall, elems, targetsOwnCluster(provCtx))
+	tmp, skips := renderRequestOptions(r.ctx, r.log, apiCall, elems, targetsOwnCluster(provCtx))
 	r.failRefusedItems(id, apiCall, &ep, skips)
 	if len(tmp) == 0 {
 		r.emptyPlan(id, apiCall)

@@ -61,6 +61,14 @@ const (
 	// PutReasonExternal — a genuine external touch (#681 C2): no dep edge can
 	// invalidate the result.
 	PutReasonExternal PutReason = "external_touched"
+	// PutReasonReadsClock (#1699) — a filter of the resolve calls the clock
+	// (jq `now`, on the program's AST, conservative: an untaken branch counts).
+	// Its body holds a value that goes stale by itself, which no dep edge or
+	// deadline covers (a relative-age string, a name or payload built from `now`),
+	// so it is resolved on every read and never stored. Permanent: no resolve of
+	// these inputs is ever storable, so the background neither re-resolves nor
+	// marks it, and a prior cell of the key is evicted.
+	PutReasonReadsClock PutReason = "reads_clock"
 	// PutReasonUnobserved — at least one Put-gate sink was not installed on the
 	// resolve, so what it recorded is unknown (#912 delta-3 item 3): the
 	// verdict admits nothing. Neither transient nor permanent: no retry of the
@@ -134,11 +142,15 @@ func (v PutVerdict) StorableUnderExternalTTL() bool {
 // identity-free classes). Precedence, first match wins:
 //
 //  1. a declared write                     → permanent, declared_write
-//  2. a stage error that is not denial-only → stage_error; permanent when the
+//  2. a filter that reads the clock        → permanent, reads_clock (#1699). It WINS
+//     over the external-TTL opt-in: the reason is reads_clock, so WithExternalTTL
+//     (external-only) and StorableUnderExternalTTL leave it a decline, and
+//     EvictOnPermanentDecline evicts an external-TTL cell it proves unstorable.
+//  3. a stage error that is not denial-only → stage_error; permanent when the
 //     resolve also touched a genuine external endpoint (no re-resolve can ever
 //     be stored, #903 B2), else transient
-//  3. a genuine external touch             → permanent, external_touched
-//  4. otherwise                            → store (DenialOnly when stage errors
+//  4. a genuine external touch             → permanent, external_touched
+//  5. otherwise                            → store (DenialOnly when stage errors
 //     were recorded and every one was a per-identity forbidden)
 //
 // A store is an ASSERTION that the resolve recorded nothing forbidding it, so
@@ -154,6 +166,13 @@ func PutGateVerdict(g PutGateSinks, class string) PutVerdict {
 	switch {
 	case g.External.DeclaredWrite():
 		return PutVerdict{decision: PutDeclinePermanent, reason: PutReasonDeclaredWrite}
+	case g.External.ReadsClock():
+		// Ahead of the stage-error and external rules: a clock-reading body is never
+		// storable whatever else the resolve recorded, and the widget's external-TTL
+		// opt-in (WithExternalTTL) turns only an external-ONLY decline into a store,
+		// so it must not see an external reason here (a body that embeds `now` would
+		// be stored for the TTL).
+		return PutVerdict{decision: PutDeclinePermanent, reason: PutReasonReadsClock}
 	case g.Stage.Count() > 0 && !DenialOnly(g.Stage, g.Forbidden, g.External, class):
 		d := PutDeclineTransient
 		if external > 0 {

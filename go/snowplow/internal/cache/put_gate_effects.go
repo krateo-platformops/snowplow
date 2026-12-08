@@ -42,6 +42,8 @@ type PutGateEffects struct {
 	// ExternalThirdParty is how many of External carried nothing of the requester.
 	ExternalThirdParty int64
 	DeclaredWrite      bool
+	// ReadsClock (#1699): a filter of the producing resolve calls `now`.
+	ReadsClock bool
 	UAF                int64
 	// Access (#1730): access-stage touches (a caller-specific RBAC verdict in the
 	// body). A memo hit replays them so an identity-free Put still declines.
@@ -117,6 +119,7 @@ func (c *PutGateCapture) Effects() PutGateEffects {
 		External:           c.external.Count(),
 		ExternalThirdParty: c.external.thirdParty.Load(),
 		DeclaredWrite:      c.external.DeclaredWrite(),
+		ReadsClock:         c.external.ReadsClock(),
 		UAF:                c.uaf.Count(),
 		Access:             c.access.Count(),
 		StartedIncomplete:  c.external.StartedIncomplete(),
@@ -144,6 +147,9 @@ func (e PutGateEffects) Replay(ctx context.Context) {
 	for cur := ExternalTouchedSinkFromContext(ctx); cur != nil; cur = cur.parent {
 		if e.DeclaredWrite {
 			cur.declaredWrite.Store(true)
+		}
+		if e.ReadsClock {
+			cur.readsClock.Store(true)
 		}
 		if e.StartedIncomplete {
 			cur.startedIncomplete.Store(true)

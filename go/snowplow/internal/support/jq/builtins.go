@@ -60,13 +60,20 @@ func typeName(v any) string {
 
 // CompileQuery is the single gojq.Compile call: the shared Builtins plus the
 // module loader (when non-nil) plus any extra options.
-func CompileQuery(q *gojq.Query, ml gojq.ModuleLoader, extra ...gojq.CompilerOption) (*gojq.Code, error) {
+//
+// #1699: the program it returns knows whether its AST calls `now` (clock.go), and
+// every run of it reports that to the resolve that ran it.
+func CompileQuery(q *gojq.Query, ml gojq.ModuleLoader, extra ...gojq.CompilerOption) (*Program, error) {
 	opts := Builtins()
 	if ml != nil {
 		opts = append(opts, gojq.WithModuleLoader(ml))
 	}
 	opts = append(opts, extra...)
-	return gojq.Compile(q, opts...)
+	code, err := gojq.Compile(q, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return &Program{code: code, readsClock: QueryReadsClock(q, ml)}, nil
 }
 
 // EvalOptions are jqutil.EvalOptions: same fields, same meaning.
@@ -76,6 +83,17 @@ type EvalOptions = jqutil.EvalOptions
 // compile and run, the same errors, the same text (each output encoded by
 // jqutil's own encoder and concatenated, then optionally unquoted).
 func Eval(ctx context.Context, opts EvalOptions) (string, error) {
+	return evalWith(ctx, opts, func(p *Program) gojq.Iter { return p.RunWithContext(ctx, opts.Data) })
+}
+
+// EvalDetached is Eval on context.Background(), the one context the gojq fork
+// does not poll before every opcode (execute.go:24, run 23). resolve is the
+// resolve's own context: a clock read of the query is reported to it (#1699).
+func EvalDetached(resolve context.Context, opts EvalOptions) (string, error) {
+	return evalWith(context.Background(), opts, func(p *Program) gojq.Iter { return p.RunDetached(resolve, opts.Data) })
+}
+
+func evalWith(ctx context.Context, opts EvalOptions, run func(*Program) gojq.Iter) (string, error) {
 	q, err := gojq.Parse(opts.Query)
 	if err != nil {
 		return "", fmt.Errorf("invalid jq query %q: %w", opts.Query, err)
@@ -85,7 +103,7 @@ func Eval(ctx context.Context, opts EvalOptions) (string, error) {
 		return "", fmt.Errorf("unable to compile jq query %q: %w", opts.Query, err)
 	}
 	var res string
-	iter := code.RunWithContext(ctx, opts.Data)
+	iter := run(code)
 	for {
 		v, ok := iter.Next()
 		if !ok {

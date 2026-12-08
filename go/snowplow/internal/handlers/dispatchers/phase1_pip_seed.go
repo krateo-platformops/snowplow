@@ -2142,7 +2142,16 @@ func declineSeedPutOnError(ctx context.Context, class, target, key string, verdi
 	// Declined, whatever the reason (#912 re-review: the reason only selects the
 	// counter and the log line; the seed's write takes the verdict too and would
 	// refuse it anyway).
+	cache.NotePutDecline(ctx, verdict, extTouchedSink) // #1699
 	switch verdict.Reason() {
+	case cache.PutReasonReadsClock:
+		slog.Default().Info("phase1.seed.skip.reads_clock",
+			slog.String("subsystem", "cache"),
+			slog.String("class", class),
+			slog.String("target", target),
+			slog.String("effect", "a filter reads the clock: never stored, a value derived from now goes stale by "+
+				"itself (#1699); marked so later passes skip it"),
+		)
 	case cache.PutReasonDeclaredWrite:
 		pipSeedSkippedDeclaredWriteTotal.Add(1)
 		slog.Default().Info("phase1.seed.skip.declared_write",
