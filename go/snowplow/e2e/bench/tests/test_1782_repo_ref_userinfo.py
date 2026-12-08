@@ -213,9 +213,8 @@ MUTANTS = [
      "ref = f\"{p['repo']}/{p['chart']}\"", "carries_a_pins_userinfo"),
     # stderr class: the text of every registry failure (`ref: why`): the `refusing:` lines and the record's `error`
     ("stderr", "bench/ghcr_pull.py", "w = Why(redact_ref(text))", "w = Why(text)", "carries_a_pins_userinfo"),
-    # stderr class: the "not an OCI repo" message of a chart-repo reference (https://u:pw@...)
-    ("stderr-not-oci", "bench/ghcr_pull.py", "{redact_ref(repo)} is not an OCI repo", "{repo} is not an OCI repo",
-     "carries_a_pins_userinfo"),
+    # (resolve's own "not an OCI repo" redact_ref is a second line of defence behind _why's: a mutant there alone is
+    # equivalent, so it is not listed; the reference text itself is asserted by the https cases above)
     ("chart_images", "bench/ghcr_pull.py", "ref = redact_ref(f\"oci://{host}/{name}:{version}\")",
      "ref = f\"oci://{host}/{name}:{version}\"", "chart_images_error"),
     ("spec_required", "bench/spec_required.py", "{redact_ref(repo)!r} is not an OCI", "{repo!r} is not an OCI",
