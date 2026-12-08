@@ -31,10 +31,9 @@ const (
 	// decline, not a deliberate live case.
 	DeclineAccessIdentityFree
 	DeclineUndeclaredExtras
-	// DeclineReadsClock is RESERVED: nothing declines on the clock today (a
-	// time-window resolve is stored). #1704 adds PutReasonReadsClock as a real
-	// Put-gate decline; map it here 1:1 when it merges. The census test
-	// (TestDeclineReason1725_EveryPutReasonIsMapped) fails if it is not.
+	// DeclineReadsClock: a filter of the resolve reads the clock, so the Put
+	// gate declines (PutReasonReadsClock, #1704). Mapped 1:1; the census test
+	// (TestDeclineReason1725_EveryPutReasonIsMapped) keeps it so.
 	DeclineReadsClock
 	// DeclineRefresherOrSeed — a non-customer writer (the refresher, a seed, a
 	// walk) declined and no base reason is attributable.
@@ -87,6 +86,7 @@ var putReasonDecline = map[PutReason]DeclineReason{
 	PutReasonDeclaredWrite: DeclineDeclaredWrite,
 	PutReasonStageError:    DeclineStageError,
 	PutReasonExternal:      DeclineExternal,
+	PutReasonReadsClock:    DeclineReadsClock, // #1704 (#1699)
 	PutReasonUnobserved:    DeclineUnobserved,
 }
 
