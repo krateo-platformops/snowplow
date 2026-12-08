@@ -131,6 +131,9 @@ DEBUG_READERS = {
         "memwatch": "(helper: reached through _cmd_memwatch)",
         "mem_sample": "(helper: reached through memwatch)",
         "cpu_profiler": "(helper: reached through memwatch)",
+        "_cmd_refetch": "test_the_refetch_driver_reads_debug_as_the_debug_reader_on_shard_zero_only",
+        "run_refetch": "(helper: reached through _cmd_refetch)",
+        "run_refetch_arm": "(helper: reached through _cmd_refetch)",
         "_cmd_preflight": "test_the_preflight_reads_the_expvar_families_as_the_debug_reader",
         "_cmd_preflight_run": "test_the_preflight_reads_the_expvar_families_as_the_debug_reader",
         "expvar_families_read": "(helper: reached through _cmd_preflight)",
@@ -355,6 +358,28 @@ def test_the_drive_samples_debug_vars_as_the_debug_reader(monkeypatch, tmp_path)
     a.debug_user = None
     rc, why = load606._drive(a, lambda r: None, [])
     assert rc == 2 and why == "the /debug/vars sampler (--vars-interval > 0) needs the debug reader (--debug-user)"
+
+
+def test_the_refetch_driver_reads_debug_as_the_debug_reader_on_shard_zero_only(monkeypatch, tmp_path):
+    """#1781: the refetch driver's /debug/vars token is the debug reader's, never a measured user's; a shard that is
+    given no --debug-user (every shard but 0) has no debug token at all."""
+    plan = tmp_path / "plan.json"
+    plan.write_text("{}")
+    got = {}
+    monkeypatch.setattr(load606, "login", lambda url, user, pw, timeout=30: f"tok:{user}")
+    monkeypatch.setattr(load606, "adaptive_login", lambda users, fn: ({u: fn(u) for u in users}, [], []))
+    monkeypatch.setattr(load606, "_jsonl_sink", lambda path: (lambda r: None))
+    monkeypatch.setattr(load606, "run_refetch", lambda plan, **k: got.update(k) or 0)
+    a = types.SimpleNamespace(plan=str(plan), snowplow_url="http://s", authn_url="http://a", password="pw",
+                              user_prefix="scaleuser-", user_start=1, user_end=2, debug_user=READER, out="o",
+                              sa_dir="d", kube_api="k", cells=None, warm_s=None, span_s=None, t_start=None,
+                              shard=0, shards=2)
+    assert load606._cmd_refetch(a) == 0
+    assert got["debug_token"] == f"tok:{READER}"
+    assert set(got["login_all"]()) == {"scaleuser-0001", "scaleuser-0002"} and f"tok:{READER}" not in got["login_all"]().values()
+    a.debug_user, a.shard = "", 1
+    load606._cmd_refetch(a)
+    assert got["debug_token"] is None
 
 
 # ─── the real run: run606.sh against the fakes (the fake answers /debug as 1.12.71 does) ─
