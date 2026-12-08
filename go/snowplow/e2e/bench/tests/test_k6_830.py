@@ -1464,7 +1464,8 @@ def test_pageload_load_time_and_widget_states(tmp_path):
     assert read == pytest.approx(t0 + read_ms, abs=1.0)    # (navT0 here is a fixture value, so read_ms may be < 0)
     assert out["loads"][0] == {"ms": 403, "saw": True, "ended": "skeleton", "path": "/err",
                                "final": {"skeletonMs": 403, "requestMs": None, "mutationMs": None,
-                                         "liveRefetches": 0, "liveFrames": 0, "liveFirst": 0},
+                                         "liveRefetches": 0, "liveFrames": 0, "liveFirst": 0,
+                                         "liveFrameMs": [], "streamOpenMs": []},
                                "states": {"error": 1, "timeout": 0, "forbidden": 2, "notfound": 0}}
     # a load that asked for nothing and changed nothing after its click ends at the click
     assert out["loads"][1]["ms"] == 0 and out["loads"][1]["saw"] is False and out["loads"][1]["ended"] == "start"
@@ -1954,7 +1955,8 @@ def test_kind_proof_outputs_pass_every_k6_browser_and_viewer_check(tmp_path):
     val = [c for c in v["validity"] if c["check"].startswith(("k6.", "browser.", "viewer."))]
     # recorded before the sampler read cpu.pressure and /proc/stat: its starvation is UNMEASURED,
     # never "not starved" (and the page-load bars it would judge read INCONCLUSIVE)
-    assert len(val) == 17 and all(c["result"] == "PASS" for c in val if c["check"] != "browser.cpu_starvation"), val
+    # 17 + #1775 browser.loads_read
+    assert len(val) == 18 and all(c["result"] == "PASS" for c in val if c["check"] != "browser.cpu_starvation"), val
     assert _check(v["validity"], "browser.cpu_starvation")["result"] == "UNMEASURED"
     # the fake portal's missing snowplow pod records make it INVALID; and #1508: a browser.js from before it
     # recorded no session end, and the proof kept no driver log: whether a session ended early is undecided

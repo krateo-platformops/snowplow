@@ -30,8 +30,8 @@ import exec from 'k6/execution'
 import http from 'k6/http'
 import { Counter, Trend } from 'k6/metrics'
 import {
-  LOGIN, OBSERVER, QUIET_MS, callOps, freshClassTags, loadFinalOf, loadNavOf, loadOf, loadStart, navOf, recordOps,
-  requestLedger, sessionEndTags, settledNow, signinBoundMs, switchDue, watchCause,
+  LOGIN, OBSERVER, QUIET_MS, callOps, freshClassTags, loadFinalOf, loadNavOf, loadStart, recordOps,
+  readFailedOps, requestLedger, sessionEndTags, settleReadSource, signinBoundMs, switchDue, watchCause,
 } from './pageload.js'
 
 const CFG = JSON.parse(open(__ENV.BROWSER_CONFIG || '/opt/k6/browser-config.json'))
@@ -41,7 +41,7 @@ const CFG = JSON.parse(open(__ENV.BROWSER_CONFIG || '/opt/k6/browser-config.json
 // loginTries / loginRetryMs; tests set 1 to reproduce run 11).
 const GOTO_TRIES = CFG.loginTries || 6
 const GOTO_WAIT_MS = CFG.loginRetryMs || 5000
-// a settled page's record, read back from the page (settled)
+// the bound on the sign-in's read of a settled page's record (signinBoundMs)
 const LOAD_READ_MS = 10000
 // Run 26d's sign-in gate: frontend 1.8.40 renamed the login form, every session's sign-in threw,
 // and the run measured on with 0 browser sessions. Each session adds 0 to browser_first_signins
@@ -58,6 +58,7 @@ const METRICS = {
   browser_page_loads: new Counter('browser_page_loads'),
   browser_widget_states: new Counter('browser_widget_states'),
   browser_page_timeouts: new Counter('browser_page_timeouts'),
+  browser_load_read_failed: new Counter('browser_load_read_failed'),
 }
 const SIGNIN = new Trend('browser_signin_ms', true)
 const LOGINS = new Counter('browser_logins')
@@ -98,6 +99,7 @@ export const options = {
     browser_logins: ['count>=0'],
     browser_sse_opened: ['count>=0'],
     browser_page_timeouts: ['count>=0'],
+    browser_load_read_failed: ['count>=0'],
     browser_widget_states: ['count>=0'],
     bench_frame: ['count>=0'],
     browser_request_failed_start_unseen: ['count>=0'],
@@ -137,9 +139,8 @@ async function settled (page, path, deadline, secrets) {
   const from = Date.now()
   const watch = Math.max(bound, deadline - from)
   try {
-    await page.waitForFunction(
-      `(${settledNow.toString()})(window.__bench, window.location.pathname, performance.now(), ${arg})`,
-      { polling: 50, timeout: watch })
+    // #1775: the settle and the load's read are ONE page turn (pageload.settleReadSource): `read` is the settle instant
+    await page.waitForFunction(settleReadSource(arg), { polling: 50, timeout: watch })
   } catch (e) {
     const ms = Date.now() - from
     console.warn(`page did not settle (${path || 'sign-in'}) within ${ms} ms (its bound ${bound} ms): ${e}`)
@@ -147,16 +148,18 @@ async function settled (page, path, deadline, secrets) {
   }
   const ms = Date.now() - from
   if (ms > bound) console.warn(`page settled (${path || 'sign-in'}) after ${ms} ms, past its bound of ${bound} ms`)
-  // page.evaluate takes only a function: run loadOf's source as an
-  // expression (waitForFunction), keep its value on window, read it back
-  // #1717: the load's own navigation record (its history hops and krateo:* marks, path-only and name-only) rides on
-  // the same read: navOf, shipped like loadOf, run on the page's own observer state at the instant of the read
-  await page.waitForFunction(
-    `(window.__benchLoad = (${loadOf.toString()})(window.__bench, window.location.pathname, ` +
-    `Array.from(document.querySelectorAll('[data-testid^="widget-"]')).map((e) => e.getAttribute('data-testid'))), ` +
-    `window.__benchLoad.nav = (${navOf.toString()})(window.__bench, window.__bench.markFrom, performance.now()), true)`,
-    { polling: 'raf', timeout: LOAD_READ_MS })
-  return { load: await page.evaluate(() => window.__benchLoad), bound, ms, cause: null }
+  // an ARRAY, not `() => ({ ... })`: k6's browser cannot evaluate an arrow whose body is a parenthesised object literal
+  // (the page answers "SyntaxError: Unexpected end of input"; #1775 CI bench step 12)
+  const [load, error] = await page.evaluate(() => [window.__benchLoad, window.__benchLoadError])
+  // #1775: the page settled but reading the load threw in the page: an instrument error, loud, never "did not settle"
+  // a thrown error in loadOf/navOf is a code defect: abort. A null record with no error (the window was reset after the settle,
+  // e.g. a document navigation) is THAT load's instrument failure: recorded as load_read_failed, the session continues
+  if (error) throw new Error(`the load's read failed in the page (${path || 'sign-in'}): ${error}`)
+  if (!load) {
+    console.warn(`the load's record was gone after the settle (${path || 'sign-in'}): load_read_failed`)
+    return { load: null, bound, ms, cause: 'load_read_failed', readFailed: true }
+  }
+  return { load, bound, ms, cause: null }
 }
 
 // `res`: settled()'s answer. `actionAt`: the driver's clock (epoch ms) just before the action, the start of a
@@ -172,7 +175,8 @@ function record (res, tags, actionAt, loadId) {
   if (nav !== null) md.load_nav = nav
   try {
     const watch = { ms: res.ms, cause: res.cause }
-    for (const [metric, value, t] of recordOps(res.load, tags, res.bound, actionAt, watch)) METRICS[metric].add(value, t)
+    const ops = res.readFailed ? readFailedOps(tags, actionAt) : recordOps(res.load, tags, res.bound, actionAt, watch)
+    for (const [metric, value, t] of ops) METRICS[metric].add(value, t)
   } finally {
     delete md.load_id
     delete md.load_final
@@ -469,7 +473,7 @@ async function runClass (s, user, k, last, deadline, prevToken, secrets) {
         await page.evaluate((p) => {
           const b = window.__bench
           b.navT0 = performance.now(); b.saw = false; b.goneAt = 0; b.lastAnswer = null
-          b.liveFrames = 0; b.liveRefetches = 0; b.liveFirst = 0; b.liveEv = []; b.loadKeys = {}; b.armClick = false
+          b.liveFrames = 0; b.liveRefetches = 0; b.liveFirst = 0; b.liveEv = []; b.streamOpens = []; b.loadKeys = {}; b.armClick = false
           b.hops = []; b.markFrom = b.navT0
           window.history.pushState({}, '', p)
           window.dispatchEvent(new PopStateEvent('popstate'))
@@ -508,7 +512,7 @@ export function teardown () { FRAME.add(1, { frame: 'end' }) }
 export function handleSummary (data) {
   const keep = {}
   for (const [name, m] of Object.entries(data.metrics)) {
-    if (/^(browser_page_load_ms|browser_first_load_skeleton_ms|browser_page_loads|browser_widget_states|browser_page_timeouts|browser_logins|browser_signin_ms|browser_sse_opened|browser_call_ms|browser_request_incomplete_ms|browser_request_failed_start_unseen|browser_fresh_class|browser_session_end|bench_frame)(\{|$)/.test(name)) keep[name] = m.values
+    if (/^(browser_page_load_ms|browser_first_load_skeleton_ms|browser_page_loads|browser_widget_states|browser_page_timeouts|browser_load_read_failed|browser_logins|browser_signin_ms|browser_sse_opened|browser_call_ms|browser_request_incomplete_ms|browser_request_failed_start_unseen|browser_fresh_class|browser_session_end|bench_frame)(\{|$)/.test(name)) keep[name] = m.values
   }
   return { [__ENV.SUMMARY_FILE || '/out/browser-summary.json']: JSON.stringify({
     kind: 'browser_summary', sessions: CFG.sessions.map((x) => x.name),
