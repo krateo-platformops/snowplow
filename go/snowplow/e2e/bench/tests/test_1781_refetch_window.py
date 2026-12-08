@@ -700,10 +700,12 @@ def test_the_dry_pass_places_the_refetch_stage_after_run_complete_and_budgets_ev
     # 2 applies x COLLECT 300 + 2 ready terms x 300 (the observer's pod, the Job's pods) + seed 2400 (DATA) + the
     # workload + (9 reads + one copy per shard) x 300 + delete 2400
     shards = rw.load_requirements(1000)["shards"]
-    smoke = 3 * 300 + 2 * 300 + 2 * 300 + rw.wall_time_s(rw.smoke_plan(shards))["total_s"] + (9 + shards) * 300 + 300
+    smoke = 300 + 2 * 300 + 2 * 300 + rw.wall_time_s(rw.smoke_plan(shards))["total_s"] + (9 + shards) * 300 + 300
     assert b_on - b_off == smoke + 2 * 300 + 2 * 300 + 2400 + wall + (9 + shards) * 300 + 2400
-    assert "(smoke " in line and "FIRST the live SMOKE" in log_on and "exit 70" in log_on
-    assert log_on.index("FIRST the live SMOKE") < log_on.index("THEN the measured stage")
+    assert "(smoke " in line and "exit 70" in log_on
+    # all the fixtures are seeded first, then the smoke, then the measured stage
+    assert log_on.index("FIRST seed ALL the fixtures") < log_on.index("THEN the live SMOKE") < log_on.index("THEN the measured stage")
+    assert "list_views_correct" in log_on and "fixtures_seeded" in log_on
     assert "refetch window" in line and "refetch window" not in _budget(off.stderr)[1]
 
 
@@ -730,20 +732,33 @@ def test_the_minimum_answer_floor_seam_is_loud_recorded_and_unset_in_real_runs()
 # ─── 5. the live SMOKE stage (Diego's ruling): first on the real cluster, before any measured cell ────────────────
 
 
+def _good_fixtures():
+    return dict(rw.fixture_counts())
+
+
+def _view_recs(p):
+    return [{"kind": "rf_view", "user": v["user"], "class": v["class"], "list_kind": k, "status": 200,
+             "items": n, "expected": n} for v in p["views"] for k, n in v["expected"].items()]
+
+
 def _smoke_recs(*, keys=("a",), mutate=None, tops_n=None, **knobs):
     """The smoke's records: the synthetic cell cut to the smoke plan's two arms (A then B), 20 tabs, 1 changing widget."""
     recs, tops = synth(cell="shared@0.1", tabs=20, changing=1, span=40.0, keys=list(keys), **knobs)
     recs = [r for r in recs if r.get("kind") == "rf_plan" or "/0/" in r.get("arm", "") or "/1/" in r.get("arm", "")]
+    sp = rw.smoke_plan(12)
     recs[0] = {**recs[0], "plan": {**recs[0]["plan"], "smoke": True, "arm_order": [0, 1], "kinds": ["shared"],
-                                   "shares": [0.1], "users": 20}}
+                                   "shares": [0.1], "users": 20, "views": sp["views"],
+                                   "fixture_counts": sp["fixture_counts"]}}
+    recs += _view_recs(sp)
     tops = [t for t in tops if t["t"] < 1000.0 + 30 + 40 + 5 + 30 + 40 + 5 + 1]
     if mutate:
         recs, tops = mutate(recs, tops)
     return recs, tops
 
 
-def _smoke(recs, tops, before=0, after=0):
-    return rw.evaluate_smoke(recs, tops, restarts_before=before, restarts_after=after)
+def _smoke(recs, tops, before=0, after=0, fixtures="good"):
+    return rw.evaluate_smoke(recs, tops, restarts_before=before, restarts_after=after,
+                             fixtures=_good_fixtures() if fixtures == "good" else fixtures)
 
 
 def test_the_smoke_plan_is_the_small_cell_with_the_real_shard_count():
@@ -759,12 +774,20 @@ def test_the_smoke_plan_is_the_small_cell_with_the_real_shard_count():
         rw.smoke_plan(21)
 
 
-def test_the_smoke_seeds_only_its_smallest_fixture(tmp_path):
-    files = rw.seed_files(str(tmp_path / "s"), kinds=())
-    assert len(files) == rw.SMOKE_SEED_FILES
-    text = "".join(open(f).read() for f in files)
-    assert "live-1" in text and "quiet-1" in text and "item-0000" not in text
-    assert len(rw.configmap_objects(1.0, kinds=())) == rw.CHANGING_MAX + rw.QUIET
+def test_the_smoke_plan_records_the_fixtures_and_the_sampled_views():
+    p = rw.smoke_plan(12)
+    assert p["fixture_counts"] == {rw.SHARED_NS: rw.CHANGING_MAX + rw.QUIET, **{rw.LIST_NS[k]: n for k, n in rw.LIST_SIZES.items()}}
+    assert [v["expected"] for v in p["views"]] == [{"list100": 100, "list1000": 1000, "list5000": 5000}] * 3
+    # deterministic: the same classes every time, three distinct ones, recorded by user index and class hash
+    assert p["views"] == rw.smoke_plan(12)["views"] and len({v["class"] for v in p["views"]}) == 3
+    assert len(rw.view_sample()) == 3 and all("groups" in v for v in rw.view_sample())
+    assert all("groups" not in v for v in p["views"])                       # the plan names no group
+    # the expected count comes from the class's groups: base group = every object, no base group = none
+    assert rw.expected_view(["devs", "bench-team-01"], "list100", {"list100": 100}) == 100
+    assert rw.expected_view(["bench-team-01"], "list100", {"list100": 100}) == 0
+    # a scaled rehearsal's plan agrees with its seeding
+    q = rw.smoke_plan(12, scale=0.01)
+    assert q["fixture_counts"][rw.LIST_NS["list5000"]] == 50 and q["views"][0]["expected"]["list5000"] == 50
 
 
 def test_a_clean_smoke_passes_without_the_1000_answer_floor_and_names_its_mode():
@@ -778,6 +801,25 @@ def test_a_clean_smoke_passes_without_the_1000_answer_floor_and_names_its_mode()
                for a in v["arms"])
     assert rw.MIN_REFETCH_SAMPLES == 1000 and rw._TEST_FLOOR is None                # the BENCH_TEST_* seam is not involved
     assert "no knee" in v["not_judged"] and "cells" not in v
+
+
+def _wrong_view_count(recs, tops):
+    done = []
+    for r in recs:
+        if r.get("kind") == "rf_view" and r["list_kind"] == "list1000" and not any(d.get("hit") for d in done):
+            r = {**r, "items": r["items"] - 1, "hit": True}
+        done.append(r)
+    return done, tops
+
+
+def _missing_view(recs, tops):
+    cut = next(r for r in recs if r.get("kind") == "rf_view")
+    return [r for r in recs if r is not cut], tops
+
+
+def _forbidden_view(recs, tops):
+    cut = next(r for r in recs if r.get("kind") == "rf_view")
+    return [dict(r, status=403, items=None) if r is cut else r for r in recs], tops
 
 
 def _drop_arm(recs, tops):
@@ -812,6 +854,9 @@ def _no_cpu_kind(recs, tops):
     ("the hub ran another window", dict(hub_window=777), "window_as_run"),
     ("more than one key for the shared kind", dict(keys=("a", "b")), "key_kind_as_declared"),
     ("an arm is missing", dict(mutate=_drop_arm), "arms_present"),
+    ("one class sees the wrong count of one list kind", dict(mutate=_wrong_view_count), "list_views_correct"),
+    ("a list view was never read", dict(mutate=_missing_view), "list_views_correct"),
+    ("a list view answered 403", dict(mutate=_forbidden_view), "list_views_correct"),
     ("a shard did not report", dict(mutate=_shard_missing), "every_shard_present_and_on_time"),
     ("a shard armed late", dict(mutate=_shard_late), "every_shard_present_and_on_time"),
     ("a shard's tabs are missing", dict(mutate=_tabs_short), "every_tab_present"),
@@ -822,6 +867,45 @@ def test_each_smoke_check_failing_fails_the_smoke(name, kw, expect):
     recs, tops = _smoke_recs(**kw)
     v = _smoke(recs, tops)
     assert v["refetch_smoke"] == "FAIL" and any(expect in c for c in v["failed_checks"]), (name, v["failed_checks"])
+
+
+def test_a_missing_seeded_object_or_namespace_fails_the_smoke():
+    recs, tops = _smoke_recs()
+    fx = _good_fixtures()
+    fx[rw.LIST_NS["list1000"]] -= 1                         # MUTANT: one object of list1000 was not seeded
+    v = _smoke(recs, tops, fixtures=fx)
+    assert v["refetch_smoke"] == "FAIL" and any("fixtures_seeded" in c for c in v["failed_checks"])
+    fx = _good_fixtures()
+    del fx[rw.LIST_NS["list5000"]]                          # MUTANT: a whole namespace is missing
+    assert any("fixtures_seeded" in c for c in _smoke(recs, tops, fixtures=fx)["failed_checks"])
+    # MUTANT: no read-back at all is a failure, never a pass
+    assert any("fixtures_seeded" in c for c in _smoke(recs, tops, fixtures=None)["failed_checks"])
+    # an extra object (a stale one) is wrong too: the count is exact
+    fx = _good_fixtures()
+    fx[rw.SHARED_NS] += 1
+    assert any("fixtures_seeded" in c for c in _smoke(recs, tops, fixtures=fx)["failed_checks"])
+
+
+def test_the_refetch_driver_reads_every_list_kind_as_each_sampled_class():
+    p = rw.smoke_plan(12, scale=0.01)
+    seen, got = [], []
+
+    class C:
+        def get(self, path, token):
+            seen.append((path, token))
+            n = {"rf-list100-1": 1, "rf-list1000-1": 10, "rf-list5000-1": 50}[path.split("name=")[1].split("&")[0]]
+            return load606.Response(200, json.dumps({"status": [{} for _ in range(n)]}).encode(), 1.0)
+    n = load606.run_refetch_views(p, client=C(), view_login=lambda i: f"tok{i}", sink=got.append)
+    assert n == 9 and len(seen) == 9 and {t for _, t in seen} == {f"tok{v['user']}" for v in p["views"]}
+    assert all(r["items"] == r["expected"] for r in got) and {r["list_kind"] for r in got} == {"list100", "list1000", "list5000"}
+    # only shard 0 reads, and only a plan that carries views
+    recs, rec = [], []
+    load606.run_refetch(dict(p, kinds=[], views=p["views"]), client=C(), login_all=lambda: {}, debug_token=None,
+                        mutate=None, sink=recs.append, shard=1, shards=2, view_login=lambda i: "t")
+    assert not [r for r in recs if r.get("kind") == "rf_view"]
+    load606.run_refetch(dict(p, kinds=[], views=p["views"]), client=C(), login_all=lambda: {}, debug_token=None,
+                        mutate=None, sink=rec.append, shard=0, shards=2, view_login=lambda i: "t")
+    assert len([r for r in rec if r.get("kind") == "rf_view"]) == 9
 
 
 def test_a_snowplow_restart_fails_the_smoke():
@@ -856,8 +940,10 @@ def test_the_smoke_cli_exits_and_prints_by_the_verdict(tmp_path, capsys):
         tp.write_text("".join(j.dumps(t) + "\n" for t in tops))
         pod = tmp_path / "pod.jsonl"
         pod.write_text('{"restarts": 0}\n')
+        fxf = tmp_path / "fixtures.txt"
+        fxf.write_text("".join(f"{ns}\n" * n for ns, n in _good_fixtures().items()))
         got = rw.main(["evaluate-smoke", "--stream", str(sp), "--top", str(tp), "--out", str(out),
-                       "--pod-before", str(pod), "--pod-after", str(pod)])
+                       "--pod-before", str(pod), "--pod-after", str(pod), "--fixtures", str(fxf)])
         assert got == rc and capsys.readouterr().out.startswith(line)
         assert j.loads(out.read_text())["refetch_smoke"] == ("PASS" if rc == 0 else "FAIL")   # evidence written either way
 
@@ -879,6 +965,13 @@ def smoke_order_violations(stage: str) -> list[str]:
         bad.append("the smoke is not planned, judged and gated before the measured phase begins")
     if "RF_PHASE=smoke" not in body or body.find("RF_PHASE=smoke") > i_smoke:
         bad.append("the smoke's phase is not set before it runs")
+    i_seed, i_run, i_back = body.find("rf_seed "), body.find('rf_run "$RF_DIR/smoke"'), body.find("get configmaps -A")
+    if body.count("rf_seed ") != 1 or not 0 <= i_seed < i_back < i_run < i_judge:
+        bad.append("the fixtures are not seeded once and read back before the smoke runs")
+    if "--no-lists" in body:
+        bad.append("the smoke seeds a partial fixture")
+    if "--fixtures" not in body[i_judge:i_judge + 600]:
+        bad.append("the smoke's judge is not given the read-back")
     if i_measured >= 0:
         tail = body[i_measured:]
         for what in ("--scale", "plan.json", "evaluate --stream"):
@@ -912,6 +1005,13 @@ def test_the_smoke_ordering_mutants_are_caught():
     # MUTANT 3: the measured judge reads the smoke's streams
     m3 = stage.replace('evaluate --stream "$RF_DIR"/out/refetch-*.jsonl', 'evaluate --stream "$RF_DIR"/smoke/out/refetch-*.jsonl "$RF_DIR"/out/refetch-*.jsonl', 1)
     assert smoke_order_violations(m3)
+    # MUTANT 5: seeding moved to the measured phase (the smoke would run on whatever was there)
+    m5 = stage.replace('  rf_seed "$RF_SEED_S" --scale "$RF_SCALE" || return 1\n', "", 1).replace(
+        "  RF_PHASE=measured\n", '  RF_PHASE=measured\n  rf_seed "$RF_SEED_S" --scale "$RF_SCALE" || return 1\n', 1)
+    assert smoke_order_violations(m5)
+    # MUTANT 6: the judge is not given the read-back
+    m6 = stage.replace('--fixtures "$RF_DIR/smoke/fixtures.txt" ', "", 1)
+    assert smoke_order_violations(m6)
     # MUTANT 4: the smoke is judged by the measured judge
     m4 = stage.replace("refetchwindow evaluate-smoke", "refetchwindow evaluate", 1)
     assert smoke_order_violations(m4)

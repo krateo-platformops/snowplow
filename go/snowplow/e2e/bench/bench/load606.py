@@ -6582,9 +6582,26 @@ def run_refetch_arm(plan: dict, cell: dict, pos: int, window_ms: int, *, client,
     return rec
 
 
+def run_refetch_views(plan: dict, *, client, view_login, sink, clock=time.time) -> int:
+    """The smoke's correctness reads (plan["views"]): each sampled identity class reads one widget of every list kind,
+    once, and the item count of the answer is recorded next to the count the class must see. No load: shard 0 does it
+    before the schedule starts. Returns the number of reads."""
+    n = 0
+    for v in plan.get("views") or []:
+        token = view_login(int(v["user"]))
+        for kind in [k for k in plan["ras"] if k != "shared"]:
+            path = call_path("templates.krateo.io", "v1", "restactions", plan["ras"][kind][0], plan["ra_namespace"])
+            r = client.get(path, token)
+            sink({"kind": "rf_view", "t": clock(), "user": int(v["user"]), "class": v["class"], "list_kind": kind,
+                  "status": r.status, "items": body_items(r.body) if r.status == 200 else None,
+                  "expected": v["expected"][kind]})
+            n += 1
+    return n
+
+
 def run_refetch(plan: dict, *, client, login_all, debug_token, mutate, sink, stream_factory=RefreshStream,
                 clock=time.time, sleep=time.sleep, only: set | None = None, warm_s=None, span_s=None,
-                t_start: float | None = None, shard: int = 0, shards: int = 1) -> int:
+                t_start: float | None = None, shard: int = 0, shards: int = 1, view_login=None) -> int:
     """Every cell in order, four arms each (plan["arm_order"] indexes plan["windows_ms"]). `login_all()`
     returns {user: bearer}; it runs again at each cell's start, so a token never outlives a cell.
 
@@ -6597,6 +6614,8 @@ def run_refetch(plan: dict, *, client, login_all, debug_token, mutate, sink, str
     cell_slot = float(plan.get("login_s", 0.0)) + len(plan["arm_order"]) * arm_slot
     sink({"kind": "rf_plan", "t": clock(), "plan": plan, "shard": shard, "shards": shards, "t_start": t_start})
     ran = 0
+    if shard == 0 and view_login is not None and plan.get("views"):
+        run_refetch_views(plan, client=client, view_login=view_login, sink=sink, clock=clock)
     for cell in refetch_cells(plan):
         if only and cell["id"] not in only:
             continue
@@ -6658,7 +6677,8 @@ def _cmd_refetch(a) -> int:
         return incluster_annotate_configmap(ns, name, marker, sa_dir=a.sa_dir, api=a.kube_api)
     return run_refetch(plan, client=client, login_all=login_all, debug_token=debug_token, mutate=mutate,
                        sink=sink, only=set(a.cells) if a.cells else None, warm_s=a.warm_s, span_s=a.span_s,
-                       t_start=a.t_start, shard=a.shard, shards=a.shards)
+                       t_start=a.t_start, shard=a.shard, shards=a.shards,
+                       view_login=lambda i: login(a.authn_url, f"{a.user_prefix}{i:04d}", a.password))
 
 
 

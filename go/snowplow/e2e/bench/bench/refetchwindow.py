@@ -37,6 +37,7 @@ series has departed; the first such cell, in the order of the plan (share ascend
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import math
@@ -141,19 +142,65 @@ SMOKE_SPAN_S = 60.0
 SMOKE_LOGIN_S = 60.0
 SMOKE_LOAD_S = 45.0
 SMOKE_CLOSE_S = 15.0
-SMOKE_KINDS = ("shared",)            # the smallest fixture: 13 ConfigMaps
-SMOKE_SEED_FILES = 3                 # namespaces + RBAC, RESTActions, the shared ConfigMaps (one chunk)
+SMOKE_KINDS = ("shared",)            # the load cell's key kind (its list views are read separately, below)
 SMOKE_ARM_ORDER = (0, 1)             # 5000 then 1000: both windows, once each
 SMOKE_EXIT_CODE = 70                 # run606.sh's exit when the smoke fails: distinct from every other failure
 
 
-def smoke_plan(shards: int, users: int = SMOKE_USERS) -> dict:
-    """The smoke's plan: the real shard count (so the sharded Job is exercised live), the smallest cell."""
+VIEW_CLASSES = 3                     # identity classes whose list views the smoke reads back (deterministic, recorded)
+VIEW_POPULATION = 1000               # the population the classes are drawn from: the real run's users ...
+VIEW_NAMESPACES = 50                 # ... and namespaces (run606's USERS / NAMESPACES defaults)
+
+
+def view_sample(users: int = VIEW_POPULATION, namespaces: int = VIEW_NAMESPACES, n: int = VIEW_CLASSES) -> list[dict]:
+    """The identity classes the smoke reads each list kind as, chosen the same way every time from the real
+    population (rbac_model): the largest class, the smallest class, and the platform admins' class (ties go to the
+    lowest user index). Each is read as its lowest-numbered user. Returns [{user, class, groups}], `class` a short
+    hash of the group set (no group or user name is recorded in the verdict beyond the user's index)."""
+    m = rbac_model.bench_model(users, namespaces)
+    members: dict[tuple, list[int]] = {}
+    for i in range(1, users + 1):
+        members.setdefault(tuple(sorted(rbac_model.user_groups(i, m))), []).append(i)
+    first = {k: v[0] for k, v in members.items()}
+    order = sorted(members, key=lambda k: first[k])
+    picks = [max(order, key=lambda k: (len(members[k]), -first[k])),
+             min(order, key=lambda k: (len(members[k]), first[k])),
+             next((k for k in order if rbac_model.ADMIN_GROUP in k), order[0])]
+    out, seen = [], set()
+    for k in picks + order:
+        if k not in seen and len(out) < n:
+            seen.add(k)
+            out.append({"user": first[k], "class": hashlib.sha1("|".join(k).encode()).hexdigest()[:8], "groups": list(k)})
+    return out
+
+
+def expected_view(groups, kind: str, expected_items: dict) -> int:
+    """How many ConfigMaps a class's filtered list view must carry: the fixture namespaces are readable by the
+    portal's base group only, so a class holding it sees every object, and one that does not sees none."""
+    return int(expected_items[kind]) if rbac_model.BASE_GROUP in groups else 0
+
+
+def fixture_counts(scale: float = 1.0) -> dict:
+    """ConfigMaps each fixture namespace must hold once seeded."""
+    out: dict = {}
+    for ns, _ in configmap_objects(scale):
+        out[ns] = out.get(ns, 0) + 1
+    return out
+
+
+def smoke_plan(shards: int, users: int = SMOKE_USERS, scale: float = 1.0) -> dict:
+    """The smoke's plan: the real shard count (so the sharded Job is exercised live), the smallest cell for the
+    load, and the correctness reads for every list kind (`views`) and every fixture namespace (`fixture_counts`)."""
     if not 1 <= shards <= users:
         raise ValueError("the smoke needs 1 <= shards <= users")
     q = plan(span_s=SMOKE_SPAN_S, warm_s=SMOKE_WARM_S, users=users, shards=shards, shares=(0.1,))
+    if scale != 1.0:
+        q = plan_scaled(q, scale)
     q.update(smoke=True, kinds=list(SMOKE_KINDS), arm_order=list(SMOKE_ARM_ORDER), load_s=SMOKE_LOAD_S,
-             close_s=SMOKE_CLOSE_S, login_s=SMOKE_LOGIN_S)
+             close_s=SMOKE_CLOSE_S, login_s=SMOKE_LOGIN_S, fixture_counts=fixture_counts(scale))
+    q["views"] = [{"user": v["user"], "class": v["class"],
+                   "expected": {k: expected_view(v["groups"], k, q["expected_items"]) for k in LIST_SIZES}}
+                  for v in view_sample()]
     return q
 
 
@@ -304,14 +351,13 @@ subjects:
     return "---\n".join(docs)
 
 
-def configmap_objects(scale: float = 1.0, kinds=None) -> list[tuple[str, str]]:
+def configmap_objects(scale: float = 1.0) -> list[tuple[str, str]]:
     """(namespace, name) of every ConfigMap the workload seeds. `scale` shrinks the list sizes for a
     rehearsal (the plan's expected item counts shrink with it: see plan_scaled)."""
     out = [(SHARED_NS, f"live-{i}") for i in range(1, CHANGING_MAX + 1)]
     out += [(SHARED_NS, f"quiet-{i}") for i in range(1, QUIET + 1)]
     for k, n in LIST_SIZES.items():
-        if kinds is None or k in kinds:
-            out += [(LIST_NS[k], f"item-{j:04d}") for j in range(max(1, int(n * scale)))]
+        out += [(LIST_NS[k], f"item-{j:04d}") for j in range(max(1, int(n * scale)))]
     return out
 
 
@@ -329,7 +375,7 @@ def plan_scaled(p: dict, scale: float) -> dict:
     return q
 
 
-def seed_files(out_dir: str, scale: float = 1.0, kinds=None) -> list[str]:
+def seed_files(out_dir: str, scale: float = 1.0) -> list[str]:
     """Write the seeding as files, in the order they are applied: namespaces + RBAC, RESTActions, then
     the ConfigMaps in chunks. Returns their paths (the shell applies each in turn)."""
     import os
@@ -339,7 +385,7 @@ def seed_files(out_dir: str, scale: float = 1.0, kinds=None) -> list[str]:
         path = os.path.join(out_dir, name)
         open(path, "w").write(text)
         files.append(path)
-    objs = configmap_objects(scale, kinds)
+    objs = configmap_objects(scale)
     for i in range(0, len(objs), FIXTURE_CHUNK):
         path = os.path.join(out_dir, f"cm-{i // FIXTURE_CHUNK:03d}.yaml")
         open(path, "w").write(configmaps_yaml(objs[i:i + FIXTURE_CHUNK]))
@@ -604,8 +650,29 @@ def evaluate(recs: list[dict], tops: list[dict], *, restarts_before: int | None,
                         else f"1000 ms departs first at {knee}" if knee else "undecided: see invalid / missing cells")}
 
 
+def smoke_view_checks(recs: list[dict], plan_rec: dict, fixtures: dict | None) -> list[dict]:
+    """The smoke's correctness reads: every fixture namespace holds what the plan seeded (read back from the API
+    server), and each sampled identity class's filtered list view of every list kind carries its expected count."""
+    want = plan_rec.get("fixture_counts") or {}
+    chk = [_chk("fixtures_seeded", fixtures is not None and bool(want) and all(fixtures.get(ns, 0) == n for ns, n in want.items()),
+                {ns: {"found": (fixtures or {}).get(ns, 0), "planned": n} for ns, n in want.items()} if fixtures is not None
+                else "no read-back", "every fixture namespace holds exactly the ConfigMaps the plan seeded (read back)")]
+    views = [r for r in recs if r.get("kind") == "rf_view"]
+    exp = [(v["user"], k, n) for v in plan_rec.get("views") or [] for k, n in v["expected"].items()]
+    got = {(r["user"], r["list_kind"]): r for r in views}
+    bad = [{"user_index": u, "list_kind": k, "expected": n, "found": (got.get((u, k)) or {}).get("items"),
+            "status": (got.get((u, k)) or {}).get("status")}
+           for u, k, n in exp if (got.get((u, k)) or {}).get("status") != 200 or (got.get((u, k)) or {}).get("items") != n]
+    chk.append(_chk("list_views_correct", bool(exp) and not bad,
+                    {"classes": [{"user_index": v["user"], "class": v["class"]} for v in plan_rec.get("views") or []],
+                     "reads": len(exp), "wrong_or_missing": bad},
+                    "each sampled identity class's filtered view of list100 / list1000 / list5000 answers 200 with its "
+                    "expected item count (every class holds the base group: all of them)"))
+    return chk
+
+
 def evaluate_smoke(recs: list[dict], tops: list[dict], *, restarts_before: int | None,
-                   restarts_after: int | None) -> dict:
+                   restarts_after: int | None, fixtures: dict | None = None) -> dict:
     """The smoke's verdict (SMOKE MODE, named and recorded): every validity check of an arm, with the floor of a
     mechanics check, on each of the plan's arms. PASS only if every arm is complete and valid. No statistics, no
     cells, nothing that can enter a knee."""
@@ -620,6 +687,7 @@ def evaluate_smoke(recs: list[dict], tops: list[dict], *, restarts_before: int |
     want = len(plan_rec["arm_order"])
     checks = [_chk("arms_present", len(arms) == want, {"arms": len(arms), "expected": want},
                    "every arm of the smoke plan produced a record (A then B)")]
+    checks += smoke_view_checks(recs, plan_rec, fixtures)
     for a in arms:
         checks += [dict(c, check=f"{a['arm']}: {c['check']}") for c in a["checks"]]
     failed = [c["check"] for c in checks if not c["ok"]]
@@ -657,14 +725,13 @@ def main(argv=None) -> int:
     sd.add_argument("--scale", type=float, default=1.0)
     pl_smoke = sub.choices["plan"]
     pl_smoke.add_argument("--smoke", action="store_true", help="the smoke stage's plan (uses --shards as the real count)")
-    sd_kinds = sub.choices["seed-files"]
-    sd_kinds.add_argument("--kinds", nargs="+", default=None, help="seed only these list kinds (the smoke: none)")
-    sd_kinds.add_argument("--no-lists", action="store_true", help="seed no list ConfigMaps (the smoke's smallest fixture)")
     evs = sub.add_parser("evaluate-smoke", help="the smoke stage's verdict (smoke mode): exit 0 PASS, 1 FAIL")
     evs.add_argument("--stream", required=True, nargs="+")
     evs.add_argument("--top", required=True)
     evs.add_argument("--pod-before", default=None)
     evs.add_argument("--pod-after", default=None)
+    evs.add_argument("--fixtures", default=None,
+                     help="the read-back of the seeded ConfigMaps: one namespace per line (kubectl ... -o jsonpath)")
     evs.add_argument("--out", required=True)
     ev = sub.add_parser("evaluate")
     ev.add_argument("--stream", required=True, nargs="+", help="every shard's refetch-<i>.jsonl")
@@ -687,14 +754,19 @@ def main(argv=None) -> int:
     ls.add_argument("--machine-type", default=None, help="exit 1 unless its vCPUs cover node_cpus")
     a = p.parse_args(argv)
     if a.cmd == "plan" and a.smoke:
-        pn = smoke_plan(a.shards or load_requirements(1000)["shards"], SMOKE_USERS)
+        pn = smoke_plan(a.shards or load_requirements(1000)["shards"], SMOKE_USERS, a.scale)
         pn["wall_time"] = wall_time_s(pn)
         json.dump(pn, open(a.out, "w"), indent=1)
         print(json.dumps(pn["wall_time"]), file=sys.stderr)
         return 0
     if a.cmd == "evaluate-smoke":
+        fx = None
+        if a.fixtures:
+            fx = {}
+            for ln in open(a.fixtures).read().split():
+                fx[ln] = fx.get(ln, 0) + 1
         v = evaluate_smoke([x for f in a.stream for x in _read_jsonl(f)], _read_jsonl(a.top) if a.top != "-" else [],
-                           restarts_before=_restarts(a.pod_before), restarts_after=_restarts(a.pod_after))
+                           restarts_before=_restarts(a.pod_before), restarts_after=_restarts(a.pod_after), fixtures=fx)
         json.dump(v, open(a.out, "w"), indent=1)
         if v["failed_checks"]:
             print(f"refetch smoke FAILED: {v['failed_checks'][0]}")
@@ -711,7 +783,7 @@ def main(argv=None) -> int:
         print(json.dumps(pn["wall_time"]), file=sys.stderr)
         return 0
     if a.cmd == "seed-files":
-        print("\n".join(seed_files(a.out_dir, a.scale, kinds=() if a.no_lists else a.kinds)))
+        print("\n".join(seed_files(a.out_dir, a.scale)))
         return 0
     if a.cmd == "render-job":
         from bench import load606_job

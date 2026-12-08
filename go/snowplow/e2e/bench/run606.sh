@@ -448,9 +448,10 @@ if [[ -n "$REFETCH_GO" ]]; then
   # two ready terms: the observer pod's start and the Job's pods' start (t_start is that far ahead)
   RF_SMOKE_WALL_S="$(python3 -c 'import sys; from bench import refetchwindow as r; print(int(r.wall_time_s(r.smoke_plan(int(sys.argv[1])))["total_s"]))' "$RF_SHARDS")" \
     || { echo "refusing: the refetch smoke's wall time could not be derived" >&2; exit 2; }
-  # the smoke: its fixtures (3 applies, each bound by COLLECT), the observer + Job applies and ready terms, its
-  # workload, its reads and copies, and the Job's delete before the measured cells (one bounded call)
-  RF_SMOKE_S=$(( 3 * COLLECT_TIMEOUT_S + RF_APPLIES * COLLECT_TIMEOUT_S + 2 * PREFLIGHT_TIMEOUT_S + RF_SMOKE_WALL_S + RF_READS * COLLECT_TIMEOUT_S + COLLECT_TIMEOUT_S ))
+  # the smoke: the read-back of the seeded objects (one bounded read; the seeding itself is the seed term, done
+  # once before the smoke), the observer + Job applies and ready terms, its workload (its list-view reads run in the
+  # Job's ready term), its reads and copies, and the Job's delete before the measured cells (one bounded call)
+  RF_SMOKE_S=$(( COLLECT_TIMEOUT_S + RF_APPLIES * COLLECT_TIMEOUT_S + 2 * PREFLIGHT_TIMEOUT_S + RF_SMOKE_WALL_S + RF_READS * COLLECT_TIMEOUT_S + COLLECT_TIMEOUT_S ))
   RF_S=$(( RF_SMOKE_S + RF_APPLIES * COLLECT_TIMEOUT_S + 2 * PREFLIGHT_TIMEOUT_S + RF_SEED_S + RF_WALL_S + RF_READS * COLLECT_TIMEOUT_S + RF_DELETE_S ))
   # the worst cell (list5000 x 40 % x 1000 ms: 4000 GET/s) must fit the load generator, or the paid run goes
   # INVALID at its end: refused here, before anything is created (bench/refetchwindow.py load_requirements)
@@ -3791,19 +3792,23 @@ rf_run() {
 s_refetch() {
   local KAPPLY_REQUEST_TIMEOUT_S="$COLLECT_TIMEOUT_S" cells=() msg
   if [[ "$DRY" == "1" ]]; then
-    log "DRY: refetch window (#1781): after the evaluate step, outside every measured window. FIRST the live SMOKE (smoke plan: 20 users, the real ${RF_SHARDS} shards, the identity-independent key, one changing widget, both windows, ~${RF_SMOKE_WALL_S}s; seeds only its smallest fixture): python3 -m bench.refetchwindow plan --smoke + seed-files --no-lists + the observer + the sharded Job + evaluate-smoke -> $OUT/refetch-smoke.json; a failure stops the step with 'refetch smoke FAILED: <check>' and exit ${RF_SMOKE_RC}, before any measured cell; a pass records refetch_smoke: PASS and goes on. THEN the measured stage: python3 -m bench.refetchwindow plan (span ${RF_SPAN_S}s, warm ${RF_WARM_S}s, list scale ${RF_SCALE}) -> $RF_DIR/plan.json; seed-files -> kapply each (namespaces + RBAC, RESTActions, the ConfigMaps; bound ${RF_SEED_S}s); snowplow's pod before; the observer Job (render-observe, the measure step's own in-cluster CPU source) samples kubectl top every ${TOP_POLL_S}s -> $RF_DIR/top.jsonl; render-job -> kapply the sharded refetch606 Job (one pod per shard, one absolute schedule); every pod's /out/done until the workload's ${RF_WALL_S}s; copy each pod's /out; the observer's; snowplow's pod after; python3 -m bench.refetchwindow evaluate -> $OUT/refetch-window.json; delete the Job and the namespaces labelled app=scaletest-refetch (bound ${RF_DELETE_S}s)"
+    log "DRY: refetch window (#1781): after the evaluate step, outside every measured window. FIRST seed ALL the fixtures once (shared + list100/1000/5000: seed-files -> kapply each: namespaces + RBAC, RESTActions, the ConfigMaps; bound ${RF_SEED_S}s) and read them back. THEN the live SMOKE (smoke plan: 20 users, the real ${RF_SHARDS} shards, the identity-independent key, one changing widget, both windows, ~${RF_SMOKE_WALL_S}s; plus each list kind read as 3 sampled identity classes): python3 -m bench.refetchwindow plan --smoke + the observer + the sharded Job + evaluate-smoke (fixtures_seeded, list_views_correct) -> $OUT/refetch-smoke.json; a failure stops the step with 'refetch smoke FAILED: <check>' and exit ${RF_SMOKE_RC}, before any measured cell; a pass records refetch_smoke: PASS and goes on. THEN the measured stage: python3 -m bench.refetchwindow plan (span ${RF_SPAN_S}s, warm ${RF_WARM_S}s, list scale ${RF_SCALE}) -> $RF_DIR/plan.json (the fixtures are already seeded); snowplow's pod before; the observer Job (render-observe, the measure step's own in-cluster CPU source) samples kubectl top every ${TOP_POLL_S}s -> $RF_DIR/top.jsonl; render-job -> kapply the sharded refetch606 Job (one pod per shard, one absolute schedule); every pod's /out/done until the workload's ${RF_WALL_S}s; copy each pod's /out; the observer's; snowplow's pod after; python3 -m bench.refetchwindow evaluate -> $OUT/refetch-window.json; delete the Job and the namespaces labelled app=scaletest-refetch (bound ${RF_DELETE_S}s)"
     return 0
   fi
   mkdir -p "$RF_DIR/smoke"
   # ---- the smoke: a mechanics check on the real cluster before any measured cell ----
   RF_PHASE=smoke
-  python3 -m bench.refetchwindow plan --smoke --shards "$RF_SHARDS" --out "$RF_DIR/smoke/plan.json" 2>"$RF_DIR/smoke/plan.txt" \
-    || { rf_fail "the plan"; return 1; }
-  rf_seed "$COLLECT_TIMEOUT_S" --no-lists || return 1
+  python3 -m bench.refetchwindow plan --smoke --shards "$RF_SHARDS" --scale "$RF_SCALE" --out "$RF_DIR/smoke/plan.json" \
+      2>"$RF_DIR/smoke/plan.txt" || { rf_fail "the plan"; return 1; }
+  # ALL the fixtures are seeded here, once, before the smoke (the measured cells need them anyway), then read back:
+  # one namespace name per seeded ConfigMap; the smoke's judge counts them against the plan
+  rf_seed "$RF_SEED_S" --scale "$RF_SCALE" || return 1
+  rf_read "$RF_DIR/smoke/fixtures.txt" get configmaps -A -l app=scaletest-refetch \
+      -o 'jsonpath={range .items[*]}{.metadata.namespace}{"\n"}{end}' || { rf_fail "reading the seeded fixtures back"; return 1; }
   rf_run "$RF_DIR/smoke" "$RF_DIR/smoke/plan.json" "$RF_SMOKE_WALL_S" || return 1
   if python3 -m bench.refetchwindow evaluate-smoke --stream "$RF_DIR"/smoke/out/refetch-*.jsonl --top "$RF_DIR/smoke/top.jsonl" \
        --pod-before "$RF_DIR/smoke/pod-before.jsonl" --pod-after "$RF_DIR/smoke/pod-after.jsonl" \
-       --out "$OUT/refetch-smoke.json" > "$RF_DIR/smoke/summary.txt" 2>"$RF_DIR/smoke/report.txt"; then
+       --fixtures "$RF_DIR/smoke/fixtures.txt" --out "$OUT/refetch-smoke.json" > "$RF_DIR/smoke/summary.txt" 2>"$RF_DIR/smoke/report.txt"; then
     log "$(cat "$RF_DIR/smoke/summary.txt")"
   else
     msg="$(head -1 "$RF_DIR/smoke/summary.txt")"
@@ -3816,7 +3821,6 @@ s_refetch() {
   python3 -m bench.refetchwindow plan --span-s "$RF_SPAN_S" --warm-s "$RF_WARM_S" --scale "$RF_SCALE" --users "$USERS" \
       --out "$RF_DIR/plan.json" 2>"$RF_DIR/plan.txt" || { rf_fail "the plan"; return 1; }
   log "refetch window: plan $(cat "$RF_DIR/plan.txt")"
-  rf_seed "$RF_SEED_S" --scale "$RF_SCALE" || return 1
   if [[ -n "$RF_CELLS" ]]; then cells=($RF_CELLS); fi
   rf_run "$RF_DIR" "$RF_DIR/plan.json" "$RF_WALL_S" ${cells[@]+"${cells[@]}"} || return 1
   python3 -m bench.refetchwindow evaluate --stream "$RF_DIR"/out/refetch-*.jsonl --top "$RF_DIR/top.jsonl" \
