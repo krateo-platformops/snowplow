@@ -130,14 +130,42 @@ def plan(*, span_s: float = SPAN_S, warm_s: float = WARM_S, cap: int = CAP, user
             "model_source": "frontend owner, ui/src/hooks/refreshSse.ts at 1.8.189 (relayed, not verified)"}
 
 
+# The SMOKE stage (Diego's ruling): the refetch step's first action on the real cluster, before any measured cell.
+# One small cell on the identity-independent key: a few users, one changing widget, both windows (A then B), a short
+# span. A mechanics check (login, real writes, frames, the observer's CPU, every shard on schedule, body class,
+# the seeded fixture), not a measurement: it is judged by evaluate_smoke, never by the knee statistics and never
+# against the 1000-answer floor.
+SMOKE_USERS = 20
+SMOKE_WARM_S = 20.0
+SMOKE_SPAN_S = 60.0
+SMOKE_LOGIN_S = 60.0
+SMOKE_LOAD_S = 45.0
+SMOKE_CLOSE_S = 15.0
+SMOKE_KINDS = ("shared",)            # the smallest fixture: 13 ConfigMaps
+SMOKE_SEED_FILES = 3                 # namespaces + RBAC, RESTActions, the shared ConfigMaps (one chunk)
+SMOKE_ARM_ORDER = (0, 1)             # 5000 then 1000: both windows, once each
+SMOKE_EXIT_CODE = 70                 # run606.sh's exit when the smoke fails: distinct from every other failure
+
+
+def smoke_plan(shards: int, users: int = SMOKE_USERS) -> dict:
+    """The smoke's plan: the real shard count (so the sharded Job is exercised live), the smallest cell."""
+    if not 1 <= shards <= users:
+        raise ValueError("the smoke needs 1 <= shards <= users")
+    q = plan(span_s=SMOKE_SPAN_S, warm_s=SMOKE_WARM_S, users=users, shards=shards, shares=(0.1,))
+    q.update(smoke=True, kinds=list(SMOKE_KINDS), arm_order=list(SMOKE_ARM_ORDER), load_s=SMOKE_LOAD_S,
+             close_s=SMOKE_CLOSE_S, login_s=SMOKE_LOGIN_S)
+    return q
+
+
 def wall_time_s(p: dict) -> dict:
     """The whole step's wall time at the plan's parameters (login and load allowances are assumptions)."""
     cells = len(p["kinds"]) * len(p["shares"])
-    arm = LOAD_S + p["warm_s"] + p["span_s"] + CLOSE_S
-    cell = LOGIN_S + len(p["arm_order"]) * arm
+    arm = p.get("load_s", LOAD_S) + p["warm_s"] + p["span_s"] + p.get("close_s", CLOSE_S)
+    cell = p.get("login_s", LOGIN_S) + len(p["arm_order"]) * arm
     return {"cells": cells, "arms_per_cell": len(p["arm_order"]), "arm_s": arm, "cell_s": cell,
             "total_s": cells * cell, "total_h": round(cells * cell / 3600, 2),
-            "allowances_s": {"login_per_cell": LOGIN_S, "first_load_per_arm": LOAD_S, "close_per_arm": CLOSE_S}}
+            "allowances_s": {"login_per_cell": p.get("login_s", LOGIN_S), "first_load_per_arm": p.get("load_s", LOAD_S),
+                             "close_per_arm": p.get("close_s", CLOSE_S)}}
 
 
 # ─── fixtures: seeded only by the refetch step, in namespaces of their own ──────────────────────────────────
@@ -276,13 +304,14 @@ subjects:
     return "---\n".join(docs)
 
 
-def configmap_objects(scale: float = 1.0) -> list[tuple[str, str]]:
+def configmap_objects(scale: float = 1.0, kinds=None) -> list[tuple[str, str]]:
     """(namespace, name) of every ConfigMap the workload seeds. `scale` shrinks the list sizes for a
     rehearsal (the plan's expected item counts shrink with it: see plan_scaled)."""
     out = [(SHARED_NS, f"live-{i}") for i in range(1, CHANGING_MAX + 1)]
     out += [(SHARED_NS, f"quiet-{i}") for i in range(1, QUIET + 1)]
     for k, n in LIST_SIZES.items():
-        out += [(LIST_NS[k], f"item-{j:04d}") for j in range(max(1, int(n * scale)))]
+        if kinds is None or k in kinds:
+            out += [(LIST_NS[k], f"item-{j:04d}") for j in range(max(1, int(n * scale)))]
     return out
 
 
@@ -300,7 +329,7 @@ def plan_scaled(p: dict, scale: float) -> dict:
     return q
 
 
-def seed_files(out_dir: str, scale: float = 1.0) -> list[str]:
+def seed_files(out_dir: str, scale: float = 1.0, kinds=None) -> list[str]:
     """Write the seeding as files, in the order they are applied: namespaces + RBAC, RESTActions, then
     the ConfigMaps in chunks. Returns their paths (the shell applies each in turn)."""
     import os
@@ -310,7 +339,7 @@ def seed_files(out_dir: str, scale: float = 1.0) -> list[str]:
         path = os.path.join(out_dir, name)
         open(path, "w").write(text)
         files.append(path)
-    objs = configmap_objects(scale)
+    objs = configmap_objects(scale, kinds)
     for i in range(0, len(objs), FIXTURE_CHUNK):
         path = os.path.join(out_dir, f"cm-{i // FIXTURE_CHUNK:03d}.yaml")
         open(path, "w").write(configmaps_yaml(objs[i:i + FIXTURE_CHUNK]))
@@ -389,7 +418,7 @@ def merge_shards(recs: list[dict]) -> tuple[list[dict], dict]:
 
 
 def arm_report(end: dict, recs: list[dict], top: list[tuple[float, float]], restarts_ok: bool | None,
-               keys: dict | None = None, users: int | None = None) -> dict:
+               keys: dict | None = None, users: int | None = None, smoke: bool = False) -> dict:
     """One arm: the validity checks and the result figures, from the driver's own records."""
     arm, t0, t1 = end["arm"], end["t0"], end["t1"]
     span = max(1e-9, end["span_s_measured"])
@@ -430,9 +459,14 @@ def arm_report(end: dict, recs: list[dict], top: list[tuple[float, float]], rest
         _chk("key_kind_as_declared", bool(keys) and (all(v == 1 for v in keys.values()) if shared
                                                       else all(v >= 1 for v in keys.values())),
              keys, "shared: one key across all users; lists: one per identity class"),
-        _chk("measured_something", len(ok_rf) >= MIN_REFETCH_SAMPLES and len(mem) >= MEM_MIN_SAMPLES and len(cpu) >= TOP_MIN_SAMPLES,
-             {"refetches": len(ok_rf), "mem_samples": len(mem), "top_samples": len(cpu)},
-             f"refetches >= {MIN_REFETCH_SAMPLES}, >= {MEM_MIN_SAMPLES} heap and >= {TOP_MIN_SAMPLES} CPU samples in the span"),
+        (_chk("smoke_mechanics_ran", len(ok_rf) >= 1 and len(mem) >= 1 and len(cpu) >= 1,
+              {"refetches": len(ok_rf), "mem_samples": len(mem), "observer_cpu_samples": len(cpu)},
+              "SMOKE MODE: >= 1 answered refetch, >= 1 heap sample and >= 1 sample from the stage's observer in the span "
+              "(the 1000-answer floor does not apply to a mechanics check)")
+         if smoke else
+         _chk("measured_something", len(ok_rf) >= MIN_REFETCH_SAMPLES and len(mem) >= MEM_MIN_SAMPLES and len(cpu) >= TOP_MIN_SAMPLES,
+              {"refetches": len(ok_rf), "mem_samples": len(mem), "top_samples": len(cpu)},
+              f"refetches >= {MIN_REFETCH_SAMPLES}, >= {MEM_MIN_SAMPLES} heap and >= {TOP_MIN_SAMPLES} CPU samples in the span")),
     ]
     refetches = end["hub"]["refetches"]
     width = max(1, end["tabs"] * end["changing_per_tab"])
@@ -539,6 +573,9 @@ def cell_verdict(cell: str, arms: list[dict], z: float | None, *, n_judged: int,
 def evaluate(recs: list[dict], tops: list[dict], *, restarts_before: int | None, restarts_after: int | None) -> dict:
     """The verdict from the driver's records and the run's kubectl-top samples."""
     plan_rec = next((r["plan"] for r in recs if r.get("kind") == "rf_plan"), None)
+    if (plan_rec or {}).get("smoke"):
+        raise ValueError("these are the SMOKE stage's records: they are judged by evaluate_smoke, never as a measurement "
+                         "and never into the knee statistics")
     ends, keys = merge_shards(recs)
     top = _top_series(tops)
     restarts_ok = (None if restarts_before is None or restarts_after is None else restarts_before == restarts_after)
@@ -567,6 +604,31 @@ def evaluate(recs: list[dict], tops: list[dict], *, restarts_before: int | None,
                         else f"1000 ms departs first at {knee}" if knee else "undecided: see invalid / missing cells")}
 
 
+def evaluate_smoke(recs: list[dict], tops: list[dict], *, restarts_before: int | None,
+                   restarts_after: int | None) -> dict:
+    """The smoke's verdict (SMOKE MODE, named and recorded): every validity check of an arm, with the floor of a
+    mechanics check, on each of the plan's arms. PASS only if every arm is complete and valid. No statistics, no
+    cells, nothing that can enter a knee."""
+    plan_rec = next((r["plan"] for r in recs if r.get("kind") == "rf_plan"), None)
+    if not (plan_rec or {}).get("smoke"):
+        raise ValueError("evaluate_smoke judges the smoke stage's records only (its plan names smoke)")
+    ends, keys = merge_shards(recs)
+    top = _top_series(tops)
+    restarts_ok = (None if restarts_before is None or restarts_after is None else restarts_before == restarts_after)
+    arms = sorted((arm_report(e, recs, top, restarts_ok, keys, plan_rec.get("users"), smoke=True) for e in ends),
+                  key=lambda a: a["pos"])
+    want = len(plan_rec["arm_order"])
+    checks = [_chk("arms_present", len(arms) == want, {"arms": len(arms), "expected": want},
+                   "every arm of the smoke plan produced a record (A then B)")]
+    for a in arms:
+        checks += [dict(c, check=f"{a['arm']}: {c['check']}") for c in a["checks"]]
+    failed = [c["check"] for c in checks if not c["ok"]]
+    return {"schema": SCHEMA, "mode": "smoke", "refetch_smoke": "FAIL" if failed else "PASS", "failed_checks": failed,
+            "checks": checks, "plan": plan_rec,
+            "arms": [{k: v for k, v in a.items() if not k.startswith("_")} for a in arms],
+            "not_judged": "no knee statistics, no 1000-answer floor: a mechanics check"}
+
+
 def _read_jsonl(path: str) -> list[dict]:
     out = []
     with open(path) as fh:
@@ -593,6 +655,17 @@ def main(argv=None) -> int:
     sd = sub.add_parser("seed-files", help="write the fixtures as files; print their paths in apply order")
     sd.add_argument("--out-dir", required=True)
     sd.add_argument("--scale", type=float, default=1.0)
+    pl_smoke = sub.choices["plan"]
+    pl_smoke.add_argument("--smoke", action="store_true", help="the smoke stage's plan (uses --shards as the real count)")
+    sd_kinds = sub.choices["seed-files"]
+    sd_kinds.add_argument("--kinds", nargs="+", default=None, help="seed only these list kinds (the smoke: none)")
+    sd_kinds.add_argument("--no-lists", action="store_true", help="seed no list ConfigMaps (the smoke's smallest fixture)")
+    evs = sub.add_parser("evaluate-smoke", help="the smoke stage's verdict (smoke mode): exit 0 PASS, 1 FAIL")
+    evs.add_argument("--stream", required=True, nargs="+")
+    evs.add_argument("--top", required=True)
+    evs.add_argument("--pod-before", default=None)
+    evs.add_argument("--pod-after", default=None)
+    evs.add_argument("--out", required=True)
     ev = sub.add_parser("evaluate")
     ev.add_argument("--stream", required=True, nargs="+", help="every shard's refetch-<i>.jsonl")
     ev.add_argument("--top", required=True)
@@ -613,6 +686,21 @@ def main(argv=None) -> int:
     ls.add_argument("--users", type=int, default=1000)
     ls.add_argument("--machine-type", default=None, help="exit 1 unless its vCPUs cover node_cpus")
     a = p.parse_args(argv)
+    if a.cmd == "plan" and a.smoke:
+        pn = smoke_plan(a.shards or load_requirements(1000)["shards"], SMOKE_USERS)
+        pn["wall_time"] = wall_time_s(pn)
+        json.dump(pn, open(a.out, "w"), indent=1)
+        print(json.dumps(pn["wall_time"]), file=sys.stderr)
+        return 0
+    if a.cmd == "evaluate-smoke":
+        v = evaluate_smoke([x for f in a.stream for x in _read_jsonl(f)], _read_jsonl(a.top) if a.top != "-" else [],
+                           restarts_before=_restarts(a.pod_before), restarts_after=_restarts(a.pod_after))
+        json.dump(v, open(a.out, "w"), indent=1)
+        if v["failed_checks"]:
+            print(f"refetch smoke FAILED: {v['failed_checks'][0]}")
+            return 1
+        print("refetch_smoke: PASS " + json.dumps({a["arm"]: a["result"] for a in v["arms"]}))
+        return 0
     if a.cmd == "plan":
         pn = plan(span_s=a.span_s, warm_s=a.warm_s, cap=a.cap, write_rate=a.write_rate, users=a.users,
                   shards=a.shards)
@@ -623,7 +711,7 @@ def main(argv=None) -> int:
         print(json.dumps(pn["wall_time"]), file=sys.stderr)
         return 0
     if a.cmd == "seed-files":
-        print("\n".join(seed_files(a.out_dir, a.scale)))
+        print("\n".join(seed_files(a.out_dir, a.scale, kinds=() if a.no_lists else a.kinds)))
         return 0
     if a.cmd == "render-job":
         from bench import load606_job

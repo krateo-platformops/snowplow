@@ -249,7 +249,7 @@ def small_blocks(monkeypatch):
 
 
 def synth(cell="list1000@0.4", *, b_extra_ms=0.0, b_queue_ms=0.0, b_rate=1.0, span=40.0, seed=7, writes_ok=True,
-          frames_ok=True, drops=0, body_ok=True, hub_window=None, cpu_b=1.0, tabs=50, changing=4):
+          frames_ok=True, drops=0, body_ok=True, hub_window=None, cpu_b=1.0, tabs=50, changing=4, keys=None):
     """The records of one cell's four arms (A B B A): latency noise lognormal around 20 ms; B differs by the
     knobs. `b_rate` < 1 is a refetch-rate shortfall (a saturated cap)."""
     rnd = random.Random(seed)
@@ -275,7 +275,7 @@ def synth(cell="list1000@0.4", *, b_extra_ms=0.0, b_queue_ms=0.0, b_rate=1.0, sp
             tops.append({"kind": "top", "t": t0 + 2 * k + 1, "raw": f"snowplow-x {int(300 * (cpu_b if isb else 1.0) + rnd.randint(0, 5))}m 900Mi"})
         target = 8.0
         recs.append({"kind": "rf_load", "arm": arm, "errors": 0, "no_key": 0, "body_mismatch": 0 if body_ok else 3,
-                     "body_checked": 40, "distinct_keys_changing": {"rf-list1000-1": list("abcde")}})
+                     "body_checked": 40, "distinct_keys_changing": {"rf-list1000-1": keys or list("abcde")}})
         recs.append({
             "kind": "rf_arm_end", "arm": arm, "cell": cell, "pos": pos, "window_ms": win, "cap": 6, "t0": t0, "t1": t1,
             "span_s_measured": span, "tabs": tabs, "changing_per_tab": changing,
@@ -700,7 +700,10 @@ def test_the_dry_pass_places_the_refetch_stage_after_run_complete_and_budgets_ev
     # 2 applies x COLLECT 300 + 2 ready terms x 300 (the observer's pod, the Job's pods) + seed 2400 (DATA) + the
     # workload + (9 reads + one copy per shard) x 300 + delete 2400
     shards = rw.load_requirements(1000)["shards"]
-    assert b_on - b_off == 2 * 300 + 2 * 300 + 2400 + wall + (9 + shards) * 300 + 2400
+    smoke = 3 * 300 + 2 * 300 + 2 * 300 + rw.wall_time_s(rw.smoke_plan(shards))["total_s"] + (9 + shards) * 300 + 300
+    assert b_on - b_off == smoke + 2 * 300 + 2 * 300 + 2400 + wall + (9 + shards) * 300 + 2400
+    assert "(smoke " in line and "FIRST the live SMOKE" in log_on and "exit 70" in log_on
+    assert log_on.index("FIRST the live SMOKE") < log_on.index("THEN the measured stage")
     assert "refetch window" in line and "refetch window" not in _budget(off.stderr)[1]
 
 
@@ -722,3 +725,207 @@ def test_the_minimum_answer_floor_seam_is_loud_recorded_and_unset_in_real_runs()
         assert "BENCH_TEST_REFETCH_MIN_SAMPLES" not in open(os.path.join(bench, f)).read()
     recs, tops = synth()
     assert "test_seam_min_refetch_samples" in rw.evaluate(recs, tops, restarts_before=0, restarts_after=0)
+
+
+# ─── 5. the live SMOKE stage (Diego's ruling): first on the real cluster, before any measured cell ────────────────
+
+
+def _smoke_recs(*, keys=("a",), mutate=None, tops_n=None, **knobs):
+    """The smoke's records: the synthetic cell cut to the smoke plan's two arms (A then B), 20 tabs, 1 changing widget."""
+    recs, tops = synth(cell="shared@0.1", tabs=20, changing=1, span=40.0, keys=list(keys), **knobs)
+    recs = [r for r in recs if r.get("kind") == "rf_plan" or "/0/" in r.get("arm", "") or "/1/" in r.get("arm", "")]
+    recs[0] = {**recs[0], "plan": {**recs[0]["plan"], "smoke": True, "arm_order": [0, 1], "kinds": ["shared"],
+                                   "shares": [0.1], "users": 20}}
+    tops = [t for t in tops if t["t"] < 1000.0 + 30 + 40 + 5 + 30 + 40 + 5 + 1]
+    if mutate:
+        recs, tops = mutate(recs, tops)
+    return recs, tops
+
+
+def _smoke(recs, tops, before=0, after=0):
+    return rw.evaluate_smoke(recs, tops, restarts_before=before, restarts_after=after)
+
+
+def test_the_smoke_plan_is_the_small_cell_with_the_real_shard_count():
+    p = rw.smoke_plan(12)
+    assert p["smoke"] is True and p["users"] == 20 and p["shards"] == 12
+    assert p["kinds"] == ["shared"] and p["shares"] == [0.1] and p["windows_ms"] == [5000, 1000]
+    assert [p["windows_ms"][i] for i in p["arm_order"]] == [5000, 1000]          # both windows, once each
+    cell = load606.refetch_cells(p)
+    assert len(cell) == 1 and cell[0]["changing"] == 1
+    assert rw.wall_time_s(p)["total_s"] <= 6 * 60                                  # short: the whole step is minutes
+    assert rw.smoke_plan(12)["shards"] == rw.load_requirements(1000)["shards"]      # the Job is sharded live
+    with pytest.raises(ValueError):
+        rw.smoke_plan(21)
+
+
+def test_the_smoke_seeds_only_its_smallest_fixture(tmp_path):
+    files = rw.seed_files(str(tmp_path / "s"), kinds=())
+    assert len(files) == rw.SMOKE_SEED_FILES
+    text = "".join(open(f).read() for f in files)
+    assert "live-1" in text and "quiet-1" in text and "item-0000" not in text
+    assert len(rw.configmap_objects(1.0, kinds=())) == rw.CHANGING_MAX + rw.QUIET
+
+
+def test_a_clean_smoke_passes_without_the_1000_answer_floor_and_names_its_mode():
+    recs, tops = _smoke_recs()
+    v = _smoke(recs, tops)
+    assert v["mode"] == "smoke" and v["refetch_smoke"] == "PASS" and v["failed_checks"] == [], v["failed_checks"]
+    n = [a["result"] for a in v["arms"]]
+    assert all(r["errors_in_span"] == 0 for r in n)
+    # far fewer than 1000 answers per arm: the measured judge would call this INVALID, the smoke's mechanics check does not
+    assert all(len([x for x in recs if x.get("arm") == a["arm"] and x.get("kind") == "push_refetch"]) < rw.MIN_REFETCH_SAMPLES
+               for a in v["arms"])
+    assert rw.MIN_REFETCH_SAMPLES == 1000 and rw._TEST_FLOOR is None                # the BENCH_TEST_* seam is not involved
+    assert "no knee" in v["not_judged"] and "cells" not in v
+
+
+def _drop_arm(recs, tops):
+    return [r for r in recs if "/1/" not in r.get("arm", "")], tops
+
+
+def _shard_missing(recs, tops):
+    return [dict(r, shards=2) if r.get("kind") == "rf_arm_end" else r for r in recs], tops
+
+
+def _shard_late(recs, tops):
+    return [dict(r, late_s=3.0) if r.get("kind") == "rf_arm_end" else r for r in recs], tops
+
+
+def _tabs_short(recs, tops):
+    return [dict(r, tabs=7) if r.get("kind") == "rf_arm_end" else r for r in recs], tops
+
+
+def _no_observer(recs, tops):
+    return recs, []
+
+
+def _no_cpu_kind(recs, tops):
+    return recs, [{k: v for k, v in t.items() if k != "kind"} for t in tops]
+
+
+@pytest.mark.parametrize("name,kw,expect", [
+    ("no real writes", dict(writes_ok=False), "writes_at_target"),
+    ("no frames", dict(frames_ok=False), "frames_offered"),
+    ("a stream dropped", dict(drops=1), "no_stream_drop"),
+    ("wrong body class", dict(body_ok=False), "right_body_class"),
+    ("the hub ran another window", dict(hub_window=777), "window_as_run"),
+    ("more than one key for the shared kind", dict(keys=("a", "b")), "key_kind_as_declared"),
+    ("an arm is missing", dict(mutate=_drop_arm), "arms_present"),
+    ("a shard did not report", dict(mutate=_shard_missing), "every_shard_present_and_on_time"),
+    ("a shard armed late", dict(mutate=_shard_late), "every_shard_present_and_on_time"),
+    ("a shard's tabs are missing", dict(mutate=_tabs_short), "every_tab_present"),
+    ("the observer's CPU is absent", dict(mutate=_no_observer), "smoke_mechanics_ran"),
+    ("CPU samples that are not the observer's top segment", dict(mutate=_no_cpu_kind), "smoke_mechanics_ran"),
+])
+def test_each_smoke_check_failing_fails_the_smoke(name, kw, expect):
+    recs, tops = _smoke_recs(**kw)
+    v = _smoke(recs, tops)
+    assert v["refetch_smoke"] == "FAIL" and any(expect in c for c in v["failed_checks"]), (name, v["failed_checks"])
+
+
+def test_a_snowplow_restart_fails_the_smoke():
+    recs, tops = _smoke_recs()
+    v = _smoke(recs, tops, before=0, after=1)
+    assert v["refetch_smoke"] == "FAIL" and any("no_snowplow_restart" in c for c in v["failed_checks"])
+
+
+def test_smoke_records_never_enter_the_measured_judge_and_the_reverse():
+    recs, tops = _smoke_recs()
+    with pytest.raises(ValueError, match="SMOKE"):
+        rw.evaluate(recs, tops, restarts_before=0, restarts_after=0)
+    # MUTANT: smoke arms mixed into a measured stream: the plan record of the smoke is still there, and is refused
+    measured, mtops = synth()
+    with pytest.raises(ValueError, match="SMOKE"):
+        rw.evaluate(recs[:1] + measured, mtops, restarts_before=0, restarts_after=0)
+    # and a measured stream is not a smoke
+    with pytest.raises(ValueError, match="smoke"):
+        rw.evaluate_smoke(measured, mtops, restarts_before=0, restarts_after=0)
+    # the measured cell, judged alone, carries none of the smoke's arms
+    v = rw.evaluate(measured, mtops, restarts_before=0, restarts_after=0)
+    assert all("shared@0.1" not in a["arm"] for c in v["cells"] for a in c["arms"])
+
+
+def test_the_smoke_cli_exits_and_prints_by_the_verdict(tmp_path, capsys):
+    import json as j
+    for name, kw, rc, line in (("ok", {}, 0, "refetch_smoke: PASS"),
+                               ("bad", dict(writes_ok=False), 1, "refetch smoke FAILED: ")):
+        recs, tops = _smoke_recs(**kw)
+        sp, tp, out = tmp_path / f"{name}.jsonl", tmp_path / f"{name}-top.jsonl", tmp_path / f"{name}.json"
+        sp.write_text("".join(j.dumps(r) + "\n" for r in recs))
+        tp.write_text("".join(j.dumps(t) + "\n" for t in tops))
+        pod = tmp_path / "pod.jsonl"
+        pod.write_text('{"restarts": 0}\n')
+        got = rw.main(["evaluate-smoke", "--stream", str(sp), "--top", str(tp), "--out", str(out),
+                       "--pod-before", str(pod), "--pod-after", str(pod)])
+        assert got == rc and capsys.readouterr().out.startswith(line)
+        assert j.loads(out.read_text())["refetch_smoke"] == ("PASS" if rc == 0 else "FAIL")   # evidence written either way
+
+
+def _rf_stage():
+    src = open(__file__.replace("tests/test_1781_refetch_window.py", "run606.sh")).read()
+    return src, src[src.index("s_refetch() {"):src.index("# #1297: the orchestrator's own load.")]
+
+
+def smoke_order_violations(stage: str) -> list[str]:
+    """The smoke comes first and gates the measured cells: nothing measured is planned, seeded or run before its
+    verdict, a failed verdict leaves through rf_fail (which exits), and the measured judge reads no smoke stream."""
+    bad = []
+    body = stage[stage.index('  mkdir -p "$RF_DIR/smoke"'):]
+    i_smoke, i_judge = body.find("plan --smoke"), body.find("refetchwindow evaluate-smoke")
+    i_gate = body.find("rf_fail", i_judge)
+    i_measured = body.find("RF_PHASE=measured")
+    if not 0 <= i_smoke < i_judge < i_gate < i_measured:
+        bad.append("the smoke is not planned, judged and gated before the measured phase begins")
+    if "RF_PHASE=smoke" not in body or body.find("RF_PHASE=smoke") > i_smoke:
+        bad.append("the smoke's phase is not set before it runs")
+    if i_measured >= 0:
+        tail = body[i_measured:]
+        for what in ("--scale", "plan.json", "evaluate --stream"):
+            if what not in tail:
+                bad.append(f"the measured phase lost its {what}")
+        if "smoke" in tail.split("evaluate --stream", 1)[-1].split("\n", 1)[0]:
+            bad.append("the measured judge reads a smoke stream")
+        if "evaluate-smoke" in tail:
+            bad.append("the smoke is judged after the measured cells")
+    ev = [ln for ln in body.splitlines() if ln.strip().startswith("python3 -m bench.refetchwindow evaluate --stream")]
+    if len(ev) != 1 or "smoke" in ev[0]:
+        bad.append("the measured judge must read the measured streams only")
+    return bad
+
+
+def test_the_stage_runs_the_smoke_first_and_it_gates_the_measured_cells():
+    src, stage = _rf_stage()
+    assert smoke_order_violations(stage) == []
+    assert 'RF_SMOKE_RC=70' in src and "exit \"$RF_SMOKE_RC\"" in src and rw.SMOKE_EXIT_CODE == 70
+    assert "refetch smoke FAILED: $*" in src
+
+
+def test_the_smoke_ordering_mutants_are_caught():
+    _, stage = _rf_stage()
+    # MUTANT 1: the measured phase starts before the smoke's verdict
+    m1 = stage.replace("  RF_PHASE=measured\n", "", 1).replace('  mkdir -p "$RF_DIR/smoke"', '  RF_PHASE=measured\n  mkdir -p "$RF_DIR/smoke"', 1)
+    assert smoke_order_violations(m1)
+    # MUTANT 2: a failed verdict no longer leaves through rf_fail
+    m2 = stage.replace('    rf_fail "${msg#refetch smoke FAILED: }"', "    true", 1)
+    assert smoke_order_violations(m2)
+    # MUTANT 3: the measured judge reads the smoke's streams
+    m3 = stage.replace('evaluate --stream "$RF_DIR"/out/refetch-*.jsonl', 'evaluate --stream "$RF_DIR"/smoke/out/refetch-*.jsonl "$RF_DIR"/out/refetch-*.jsonl', 1)
+    assert smoke_order_violations(m3)
+    # MUTANT 4: the smoke is judged by the measured judge
+    m4 = stage.replace("refetchwindow evaluate-smoke", "refetchwindow evaluate", 1)
+    assert smoke_order_violations(m4)
+
+
+def test_a_failure_in_the_smoke_exits_70_and_in_the_measured_phase_returns(tmp_path):
+    """rf_fail run for real, with its collaborators stubbed: in the smoke it logs the smoke line, cleans up and
+    EXITS 70 (the EXIT trap's teardown then runs); in the measured phase it only returns 1."""
+    import subprocess
+    src, _ = _rf_stage()
+    fn = src[src.index("RF_PHASE=measured\n# a failure inside the SMOKE"):src.index("rf_read() {")]
+    pre = ('record_failure() { echo "RECORDED: $1"; }\nrf_cleanup() { echo CLEANED; }\nRF_SMOKE_RC=70\n' + fn)
+    smoke = subprocess.run(["bash", "-c", pre + 'RF_PHASE=smoke; rf_fail "a check"; echo AFTER'], capture_output=True, text=True)
+    assert smoke.returncode == 70 and "RECORDED: refetch smoke FAILED: a check" in smoke.stdout
+    assert "CLEANED" in smoke.stdout and "AFTER" not in smoke.stdout
+    meas = subprocess.run(["bash", "-c", pre + 'RF_PHASE=measured; rf_fail "x"; echo "RC=$?"'], capture_output=True, text=True)
+    assert meas.returncode == 0 and "RECORDED: refetch window FAILED: x" in meas.stdout and "RC=1" in meas.stdout
