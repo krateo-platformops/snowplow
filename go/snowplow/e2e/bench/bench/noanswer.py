@@ -26,6 +26,18 @@ resolve". Run 26's N1B refused it on one `helm pull` of cert-manager from quay (
     token's charts and images) spend ONE bound together (`Budget.shared`, a file in the run's OUT, each
     step adding its own calls' share): what one step's answered calls did not use pays for another's
     retry.
+  - TELL A DEAD PIN FROM A DOWN NETWORK (#1773). Every call names its host; the Budget (shared across the run's steps)
+    remembers each host's answers and unreachables in order (one counter for all hosts, never wall time). A host is
+    condemned (a pin or a name that points at a host nobody can reach: not asked again, reported as the pin) only with
+    FRESH evidence that the network is up when it fails: it has failed twice, and a host known up answers a probe right
+    then, at every judged failure (`probe_url`: an unauthenticated GET of its registry API base, /v2/; any HTTP
+    status, a 401 too, is an answer). An answer from between the two failures is not fresh: a local outage may have
+    begun since. Only a plain `hostname[:port]` is ever noted or probed (`valid_host`): a string that could carry
+    credentials (user:pw@host) is dropped at the door, and the pull path reports such a pin as it always has. A probe that is itself unreachable
+    says the network is down: no condemnation, the host is waited out within the bound, and every host unreachable
+    is reported as this host's DNS or network (a ten-minute DNS outage that began after ghcr.io last answered never
+    condemns quay.io, #1771). One failure is a hiccup and is asked again. No new knob: the bound is the one the reads
+    derive, the probe's host list is the Budget's own evidence, its timeout a registry call's.
   - SAY THE CAUSE. `cause` keeps a failure's whole text, its signed query strings and credentials
     redacted (`redact`); when it must be shortened, the END is kept: a helm / Go error ends with its
     cause ("...: context deadline exceeded", "...: 503 Service Unavailable").
@@ -34,6 +46,7 @@ resolve". Run 26's N1B refused it on one `helm pull` of cert-manager from quay (
 from __future__ import annotations
 
 import errno
+import fcntl
 import http.client
 import json
 import os
@@ -41,10 +54,14 @@ import re
 import socket
 import ssl
 import subprocess
+import tempfile
+import threading
 import time
+import urllib.error
+import urllib.request
 
 __all__ = ["NoAnswer", "Refused", "Budget", "UNREACHABLE", "unanswered", "unanswered_text", "redact", "cause", "attempt",
-           "phase", "helm"]
+           "phase", "helm", "host_of"]
 
 
 class NoAnswer(Exception):
@@ -110,6 +127,15 @@ _UNREACHABLE_TEXT = [
         r"name or service not known", r"connection refused", r"network is unreachable", r"no route to host")]
 
 
+#: what helm prints of a registry's own HTTP answer, as opposed to a local failure ("permission denied", "executable
+#: file not found in $PATH"). Strings as helm v3.19.0 (oras-go) prints them, observed against a local HTTP server:
+#:   `... GET "http://h/v2/x/y/manifests/1": response status code 401: Unauthorized` (403: Forbidden alike; an older
+#:   oras-go says "unexpected status code 403: Forbidden", tests/test_run26_registry_reads_no_answer.py), a token
+#:   exchange's `failed to authorize: ... 401 Unauthorized`, and a missing reference `h/x/y:1.0.0: not found`.
+_ANSWER_TEXT = re.compile(r"(?:response|unexpected) status code (?:401|403|404)\b|\b(?:401 Unauthorized|403 Forbidden|404 Not Found)\b"
+                          r"|/\S+:[^\s:]+: not found\s*$", re.I | re.M)
+
+
 def unanswered_text(text: str) -> str | None:
     """The no-answer phrase in a helm / Go error's text, or None when the text is an answer. A host that
     never reached the registry says UNREACHABLE first."""
@@ -158,62 +184,237 @@ def cause(stderr: str) -> str:
 class Budget:
     """The reads' bound, as a deadline (see the module doc). `extend` adds a share once its calls are
     known; `holds(s)` says whether what is left holds `s` more seconds. `shared(path)`: the one bound
-    of a run's pre-cluster registry reads, kept in `path` across their processes (wall clock)."""
+    of a run's pre-cluster registry reads, kept in `path` across their processes (wall clock).
+
+    The file is shared by the threads of a step (crd_schema pulls charts in parallel) and by its processes: every
+    change is ONE critical section under an exclusive flock on a sidecar lock file (`path`.lock), held across the
+    read of the file, the change, the write and the rename, so concurrent notes never lose an update; each write goes
+    through its own temporary file (mkstemp in the same directory), never a name two writers share."""
+
+    FIELDS = ("answered", "unreachable", "prev_unreachable", "up_since", "judged", "condemned")
 
     def __init__(self, clock=time.monotonic, sleep=time.sleep, path: str | None = None):
         self.clock, self.sleep, self.path = clock, sleep, path
         self.deadline: float | None = None
         self.total = 0.0
+        #: host -> {"answered": n, "unreachable": n, "prev_unreachable": n, "up_since": n, ...}: the sequence number
+        #: (`seq`, one counter for every host) of its latest answer, of its latest and of its previous unreachable,
+        #: and of its first answer after its latest unreachable (0: never, or unreachable again since) (#1773)
+        self.hosts: dict[str, dict[str, int]] = {}
+        self.seq = 0
+        self._lock = threading.RLock()        # the threads of this process (the file lock does not order them)
+        self._judging = threading.Lock()      # one judgement (one probe) at a time
+        #: prober(host) -> "answered" | "unreachable" | None: one unauthenticated read of `host`'s registry API base,
+        #: asked when a host fails again (pin_dead). The default reads https://<host>/v2/; a caller whose calls go
+        #: elsewhere sets its own.
+        self.prober = probe_registry
 
     @classmethod
     def shared(cls, path: str, sleep=time.sleep) -> "Budget":
         b = cls(clock=time.time, sleep=sleep, path=path)
-        try:
-            with open(path) as fh:
-                d = json.load(fh)
-            b.deadline, b.total = float(d["deadline"]), float(d["total"])
-        except (OSError, ValueError, KeyError, TypeError):
-            pass                                   # the first step of the run: a new bound
+        b._refresh()                           # the first step of the run finds no file: a new bound
         return b
 
-    def extend(self, s: float) -> None:
-        now = self.clock()
-        self.deadline = max(now, self.deadline if self.deadline is not None else now) + s
-        self.total += s
-        if self.path:
-            tmp = f"{self.path}.part"
-            with open(tmp, "w") as fh:
-                json.dump({"kind": "registry_read_bound", "deadline": self.deadline, "total": self.total}, fh)
+    def _refresh(self) -> None:
+        """This object's state from the file (an atomic rename: always a whole document), if there is one."""
+        if not self.path:
+            return
+        with self._lock:          # it replaces this object's state: never under another thread's change in flight
+            try:
+                with open(self.path) as fh:
+                    d = json.load(fh)
+                deadline, total = float(d["deadline"]), float(d["total"])
+                hosts = {str(h): {k: int(v.get(k) or 0) for k in self.FIELDS}
+                         for h, v in (d.get("hosts") or {}).items()}
+                seq = int(d.get("seq") or 0)
+            except (OSError, ValueError, KeyError, TypeError):
+                return
+            self.deadline, self.total, self.hosts, self.seq = deadline, total, hosts, seq
+
+    def _txn(self, change) -> None:
+        """`change()` applied to the file's CURRENT state and written back, as one critical section."""
+        with self._lock:
+            if not self.path:
+                change()
+                return
+            lock = os.open(self.path + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                self._refresh()
+                change()
+                self._save()
+            finally:
+                os.close(lock)                 # releases the flock
+
+    def _save(self) -> None:
+        if not self.path or self.deadline is None:
+            return
+        fd, tmp = tempfile.mkstemp(prefix=os.path.basename(self.path) + ".", suffix=".part",
+                                   dir=os.path.dirname(self.path) or ".")
+        try:
+            try:
+                fh = os.fdopen(fd, "w")
+            except BaseException:
+                os.close(fd)                   # fdopen did not take the descriptor over
+                raise
+            with fh:
+                json.dump({"kind": "registry_read_bound", "deadline": self.deadline, "total": self.total,
+                           "hosts": self.hosts, "seq": self.seq}, fh)
             os.replace(tmp, self.path)
+        except BaseException:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            raise
+
+    def extend(self, s: float) -> None:
+        def change():
+            now = self.clock()
+            self.deadline = max(now, self.deadline if self.deadline is not None else now) + s
+            self.total += s
+        self._txn(change)
+
+    def note(self, host: str | None, outcome: str) -> None:
+        """`host` ANSWERED ("answered": an HTTP response arrived, a refusal too) or was "unreachable" (a call that never
+        reached it), at the next sequence number. Any other no answer (a timeout) says nothing about reachability and
+        is not noted."""
+        if not valid_host(host):
+            return
+
+        def change():
+            self.seq += 1
+            h = self.hosts.setdefault(host, dict.fromkeys(self.FIELDS, 0))
+            if outcome == "unreachable":
+                h["prev_unreachable"] = h["unreachable"]
+                h["up_since"] = 0
+            h[outcome] = self.seq
+            if outcome == "answered" and not h["up_since"]:
+                h["up_since"] = self.seq
+        self._txn(change)
+
+    def answered(self) -> list[str]:
+        with self._lock:                       # one consistent snapshot: the refresh and the read under one hold
+            self._refresh()
+            return sorted(h for h, v in self.hosts.items() if v["answered"])
+
+    def dead(self) -> list[str]:
+        """Hosts whose every try so far gave unreachable: never an answer."""
+        with self._lock:
+            self._refresh()
+            return sorted(h for h, v in self.hosts.items() if v["unreachable"] and not v["answered"])
+
+    def pin_dead(self, host: str | None) -> bool:
+        """`host` never answered, failed twice, and the network is up as it fails again: a host known up answers a probe
+        now (`prober`), at every judged failure, never an answer from earlier. Decided once per failure (the first ask
+        after it is the decision): a probe that is unreachable too means the network is down, which is waited out
+        within the bound, never a condemnation. Not so after a single failure however many hosts answered before it
+        (a hiccup: it is asked again)."""
+        with self._judging:                    # the probe is a network call: never under the file or state lock
+            with self._lock:                   # one consistent snapshot of the evidence
+                self._refresh()
+                h = self.hosts.get(host or "")
+                if not h or not h["unreachable"] or h["answered"] or not h["prev_unreachable"]:
+                    return False
+                if h["judged"] == h["unreachable"]:
+                    return h["condemned"] == h["unreachable"]
+                latest = h["unreachable"]
+                known_up = sorted(g for g, v in self.hosts.items() if g != host and v["up_since"])
+            condemned = False
+            for g in known_up:
+                got = self.prober(g) if self.prober else None
+                if got:
+                    self.note(g, got)          # the probe is evidence: noted at its own sequence number
+                    condemned = got == "answered"
+                    break
+
+            def change():
+                cur = self.hosts[host]
+                cur["judged"] = latest
+                cur["condemned"] = latest if condemned else 0
+            self._txn(change)
+            return condemned
 
     def holds(self, s: float) -> bool:
         return self.deadline is not None and self.deadline - self.clock() >= s
 
 
-def attempt(what: str, bound_s: float, fn, budget: Budget | None):
+def probe_registry(host: str, timeout: float | None = None, open_=None) -> str | None:
+    """One unauthenticated GET of https://<host>/v2/ (the registry API base): "answered" for ANY HTTP status (a 401 is
+    the registry answering), "unreachable" when it never got there (a name that does not resolve, a refused
+    connection, no route), None for any other no answer (a timeout says nothing). No token, no pull: the request
+    carries no credentials at all."""
+    return probe_url(f"https://{host}/v2/", timeout, open_)
+
+
+def probe_url(url: str, timeout: float | None = None, open_=None) -> str | None:
+    from bench import ghcr_pull
+    open_ = open_ or urllib.request.build_opener(_NoRedirect).open
+    timeout = ghcr_pull.HTTP_BOUND_S if timeout is None else timeout
+    try:
+        with open_(urllib.request.Request(url, method="GET"), timeout=timeout):
+            return "answered"
+    except urllib.error.HTTPError:
+        return "answered"
+    except Exception as e:                      # noqa: BLE001 - classified, never raised
+        why = unanswered(e.reason if isinstance(e, urllib.error.URLError) and isinstance(e.reason, BaseException) else e)
+        return "unreachable" if why and UNREACHABLE in why else None
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None                             # a redirect is an answer too: HTTPError, never followed
+
+
+_HOST = re.compile(r"[A-Za-z0-9.-]+(:[0-9]+)?")
+
+
+def valid_host(host: str | None) -> bool:
+    """A plain `hostname[:port]`: no userinfo (user:pw@host would make urllib send Basic credentials with a probe), no
+    path, no brackets."""
+    return bool(host) and _HOST.fullmatch(host) is not None
+
+
+def host_of(ref: str) -> str | None:
+    """The registry host a reference names (oci://host/..., https://host/..., host/...), None when it is not a plain
+    hostname[:port] (`valid_host`): such a reference is pulled and reported as it always was, never noted or probed."""
+    r = (ref or "").split("://", 1)[-1]
+    h = r.partition("/")[0]
+    return h if valid_host(h) else None
+
+
+def attempt(what: str, bound_s: float, fn, budget: Budget | None, host: str | None = None):
     """fn(): one call, `what`, bounded by `bound_s`. Within a budget, no answer names the call and
     counts as the call's whole bound (the rest of it is waited out after a fast reset). Without one,
-    fn's own NoAnswer is raised as it is. The NoAnswer raised is of fn's own class."""
+    fn's own NoAnswer is raised as it is. The NoAnswer raised is of fn's own class. `host`: whom the call
+    asks; what it learns (answered, or unreachable) is noted in the budget (#1773)."""
     if budget is None:
         return fn()
     t0 = budget.clock()
     try:
-        return fn()
+        out = fn()
     except NoAnswer as e:
+        if UNREACHABLE in str(e):
+            budget.note(host, "unreachable")
         budget.sleep(max(0.0, t0 + bound_s - budget.clock()))
         raise type(e)(f"no answer from the {what} ({e})") from None
+    except urllib.error.HTTPError:
+        budget.note(host, "answered")               # a refusal (401, 404...) is a response: the host is up
+        raise
+    budget.note(host, "answered")                   # fn returned: the response was read
+    return out
 
 
-def phase(budget: Budget, items: list, share: float, one, no_answer) -> tuple[list, list[int]]:
+def phase(budget: Budget, items: list, share: float, one, no_answer, host_of=None) -> tuple[list, list[int]]:
     """`one(item)` for every item within the bound, extended by `share` per item: each once, then each
     whose result is NO ANSWER (`no_answer(result)`) again, the least-tried first, while what is left
     holds one more whole share. Returns the results (in `items`' order) and each one's attempts. An
-    answer (a refusal) is never asked again."""
+    answer (a refusal) is never asked again, and neither is one whose host is unreachable while another host
+    answered (`host_of(item)`, Budget.pin_dead: #1773, waiting cannot help)."""
     budget.extend(len(items) * share)
     out = [one(x) for x in items]
     tries = [1] * len(items)
     while True:
-        open_ = [k for k in range(len(items)) if no_answer(out[k])]
+        open_ = [k for k in range(len(items)) if no_answer(out[k])
+                 and not (host_of and budget.pin_dead(host_of(items[k])))]
         if not open_ or not budget.holds(share):
             return out, tries
         k = min(open_, key=lambda k: (tries[k], k))
@@ -229,12 +430,14 @@ def helm_read_bound() -> float:
     return 2 * ghcr_pull.HTTP_BOUND_S + ghcr_pull.BLOB_BOUND_S
 
 
-def helm(argv: list[str], what: str, bound_s: float, budget: Budget | None = None, run=subprocess.run):
+def helm(argv: list[str], what: str, bound_s: float, budget: Budget | None = None, run=subprocess.run,
+         host: str | None = None):
     """`argv`, a helm read of a registry (pull, show), bounded by `bound_s`: its CompletedProcess once
     it succeeds. A definitive failure raises Refused(its cause); no answer (the bound passed, or the
     error's text is no answer) is asked again, the attempt counted at its whole bound, while `budget`
     holds another; then NoAnswer naming `what`, the cause, the attempts and the bound. The caller's
-    share of the budget includes this call's `bound_s`."""
+    share of the budget includes this call's `bound_s`. `host`: the registry it reads (#1773): noted in the
+    budget; a host unreachable while another answered is not asked again."""
     clock = budget.clock if budget else time.monotonic
     n = 0
     while True:
@@ -246,13 +449,24 @@ def helm(argv: list[str], what: str, bound_s: float, budget: Budget | None = Non
             why = f"no whole answer within its {bound_s:g} s bound"
         else:
             if p.returncode == 0:
+                if budget:
+                    budget.note(host, "answered")
                 return p
             why = cause(p.stderr or f"exit {p.returncode}")
-            if unanswered_text(why) is None:
+            no = unanswered_text(why)
+            if no is None:
+                if budget and _ANSWER_TEXT.search(why):
+                    budget.note(host, "answered")
                 raise Refused(why)
+            if budget and no.startswith(UNREACHABLE):
+                budget.note(host, "unreachable")
         if budget is None:
             raise NoAnswer(f"no answer from the {what} ({why})")
         budget.sleep(max(0.0, t0 + bound_s - clock()))
+        if budget.pin_dead(host):
+            raise NoAnswer(f"NO ANSWER from the {what} ({why}): {host} is unreachable while "
+                           f"{', '.join(budget.answered())} answered in this run, so this host's network is up: not "
+                           f"asked again, check the pin's host {host}, not this host's DNS")
         if not budget.holds(bound_s):
             raise NoAnswer(f"NO ANSWER from the {what} ({why}) in {n} attempt(s) of its {bound_s:g} s bound, the "
                            f"registry reads' {budget.total:g} s bound spent: whether it resolves is unknown")

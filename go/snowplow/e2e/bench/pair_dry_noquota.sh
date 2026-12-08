@@ -8,6 +8,9 @@
 #
 # #1771: a dry pass that refuses BEFORE any gcloud call (a registry step that failed first) leaves no gcloud-calls
 # file and no arm console: that is 0 calls and says so, never an "No such file or directory" from this script.
+# #1773: the `| tr -d ' '` on the gcloud-call count is deliberate (the kit's older copy has no such strip): BSD/macOS
+# `wc -l` pads its number with leading spaces, so without it the line reads "...shim):        1" there; GNU wc does not
+# pad, so on Linux it changes nothing. The kit copy is replaced from here between runs.
 # This copy is the one under test (tests/test_pair_dry_noquota.py); the operator's kit copy is
 # kits/pair_dry_noquota.sh (hash-listed in kits/MANIFEST.sha256) and is replaced from here between runs.
 set -uo pipefail

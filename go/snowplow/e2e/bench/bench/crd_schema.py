@@ -173,7 +173,7 @@ def pull(src: dict, workdir: str, run=subprocess.run, budget=None, creds: tuple[
         argv += ["--repo", src["repo"]]
     try:
         noanswer.helm(argv, f"helm pull of {src['ref']} --version {src['version']}", noanswer.helm_read_bound(),
-                      budget, run)
+                      budget, run, host=noanswer.host_of(src.get("repo") or src["ref"]))
     except noanswer.Refused as e:
         return dict(src, error=f"helm pull failed: {e}")
     except noanswer.NoAnswer as e:

@@ -52,7 +52,12 @@ The owner's ruling of 2026-11-16 (#1422: "warm up until settled, then measure") 
     pair, bench.custlat, judges the rest, whichever arm the operation was in), the others are judged as ever. The
     arm IS INVALID by environment when the effect cannot be bounded or nothing is left to judge: (a) the
     operations could not be read; (b) a gate phase's bounds are not recorded; (c) an operation had not ended at the read and started before the last gate phase ended (its end,
-    and so its tail, is unknown); (d) every gate phase is overlapped. The whole measure and the boot are marked
+    and so its tail, is unknown); (d) every gate phase is overlapped (steady aside, below).
+    STEADY (#1774, the owner's ruling of 2026-12-07): the long steady phase is not an INVALID cell by overlap. Each
+    arm drops the 10-s latency blocks overlapping its OWN operation windows [start, end + settle margin] (bench.custlat
+    steady_drops) and steady is judged on the blocks left, with the same statistics and bars; it is INVALID only
+    when an arm's clean remainder is too short for that bar (same block statistics, no minimum of its own, no knob).
+    Every dropped window is listed in the pair verdict. Storm, burst and churn keep the rule above. The whole measure and the boot are marked
     in the report as before, but overlapping them alone invalidates nothing. A run with NO gate phase (no
     customers, no storm, no churn step: it has no cell to protect, and no pair) is judged as before #1710: any
     operation overlapping any measured phase, or one that cannot be decided, makes it INVALID.
@@ -302,6 +307,7 @@ def op_text(op: dict) -> str:
 #: the phases the pair gate judges (bench.custlat.JUDGED; a test pins them equal): an operation overlapping one
 #: makes that phase an INVALID cell, never the whole run
 GATE_PHASES = ("storm", "churn", "steady")
+STEADY_PHASE = "steady"     # #1774: judged on the blocks no operation of the arm touched, not voided by an overlap
 
 
 def settle_margin(evidence_path: str | None = None) -> tuple[float | None, str]:
@@ -429,8 +435,10 @@ def gate_invalid(gate: dict | None) -> str | None:
     if gate.get("unbounded"):
         return BY_ENV + (f"operation(s) {', '.join(gate['unbounded'])} had not ended at the read: their effect "
                          f"(end and settle tail) cannot be bounded")
-    hit = [r for r in rows if r["overlap"] == OVERLAPPED]
-    if len(hit) == len(rows):
+    # steady (#1774) is never overlapped as a whole: the pair drops the blocks of the arm's own operations and judges
+    # the rest, so only a remainder too short for the bar voids it (the pair's `judged_cells`, which needs the calls)
+    hit = [r for r in rows if r["overlap"] == OVERLAPPED and r["phase"] != STEADY_PHASE]
+    if rows and len(hit) == len(rows):
         ops = {o["id"]: o for r in hit for o in r["by"]}
         return BY_ENV + (f"GKE's {'; '.join(op_text(o) for o in ops.values())} (with its settle tail of "
                          f"{gate['settle_margin_s']:g} s) overlapped every gate phase "
@@ -968,9 +976,14 @@ def overlap_check(section: dict) -> dict:
         return dict(base, value=[r["phase"] for r in g.get("phases") or [] if r["overlap"] == OVERLAPPED] or None,
                     result="FAIL", why=why)
     hit = [r["phase"] for r in g["phases"] if r["overlap"] == OVERLAPPED]
-    return dict(base, value=hit, judged=[r["phase"] for r in g["phases"] if r["overlap"] != OVERLAPPED],
-                result="PASS", **({"note": f"gate phase(s) {', '.join(hit)} overlapped: INVALID cells in the pair, "
-                                           f"the other gate phases are judged"} if hit else {}))
+    cells = [p for p in hit if p != STEADY_PHASE]
+    return dict(base, value=hit, judged=[r["phase"] for r in g["phases"] if r["phase"] not in cells],
+                result="PASS", **({"note": (f"gate phase(s) {', '.join(cells)} overlapped: INVALID cells in the pair, "
+                                            f"the other gate phases are judged" if cells else "")
+                                   + ("; " if cells and STEADY_PHASE in hit else "")
+                                   + (f"steady overlapped: the pair drops the blocks of this arm's own operations and "
+                                      f"judges steady on the rest (#1774)" if STEADY_PHASE in hit else "")}
+                                  if hit else {}))
 
 
 # ─── CLI (run606's collect) ─────────────────────────────────────────────────
