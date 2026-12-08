@@ -2707,7 +2707,7 @@ func (d *DepTracker) RemoveL1Key(l1Key string) {
 	if d == nil || l1Key == "" {
 		return
 	}
-	narrowAuditForget(l1Key) // #603 PR-2 — the key's audit pair leaves with it
+	narrowAuditForget(l1Key)      // #603 PR-2 — the key's audit pair leaves with it
 	servableRemarks.forget(l1Key) // #1787 - a key that left the store is no longer owed a refresh
 	dsI, ok := d.reverse.LoadAndDelete(l1Key)
 	if !ok {
@@ -2829,6 +2829,7 @@ func MovedRemarkTotals() (total, boot uint64) {
 // NOT call this. Also clears the O15 test-mode toggle so a test that
 // forgot to reset it cannot leak panic-on-empty-key into the next test.
 func resetDepsForTest() {
+	servableRemarks.reset() // #1787
 	// A tracked resolve memo's entries are judged against this tracker's
 	// buckets: they cannot outlive it (dropTrackedResolveMemoEntriesForTest).
 	dropTrackedResolveMemoEntriesForTest()
@@ -2847,7 +2848,7 @@ func resetDepsForTest() {
 // cross-package test cannot leak the DELETE-eviction worker goroutine
 // or stale bridge counters into the next case.
 func ResetDepsForTest() {
-	servableRemarks.reset() // #1787
+	servableRemarks.reset()    // #1787
 	quiesceStaleServeForTest() // #710 PR-2b — D2 debts read Deps()
 	// Order is load-bearing (1.12.6 item 7 gate + #206, -race at -count=3):
 	//  1. stop + JOIN the resolved_cache.summary goroutine FIRST. It is a
