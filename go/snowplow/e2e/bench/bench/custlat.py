@@ -126,7 +126,11 @@ Restarts and Ready time (run 15: both arms OOMKilled twice; team lead
     from them, the INVALID cells listed. PASS needs EVERY gate phase valid in both arms: with a phase INVALID
     and the rest PASSing the verdict is PARTIAL (closed value; exit 6: 5 is the launcher's "evidence not safe"), `cluster_operations_gate.phase_results`
     saying VALID/INVALID and the result per phase; a FAIL or INCONCLUSIVE cell still decides as ever. No judged cell left, or an arm whose effect cannot be bounded (its
-    operations unread, one not ended at the read, every one of ITS gate phases overlapped), is an INVALID pair;
+    operations unread, one not ended at the read, every one of ITS gate phases overlapped), is an INVALID pair.
+    STEADY is the exception (#1774): each arm drops the 10-s latency blocks overlapping its OWN operation windows
+    (widened by the same settle margin) and steady is judged on the blocks left, the same statistics and bars;
+    INVALID only when an arm's clean remainder is too short for the bar. Every dropped window (operation id,
+    start, end + margin, blocks dropped) is listed in `cluster_operations_gate.steady_dropped_windows` and the notes;
   - a control-plane outage is its whole window from run606's polls, [t0,
     t1]: the send time of the last poll answered before to the return of the
     first answered after — the drop began somewhere in it, so all of it is
@@ -1168,11 +1172,91 @@ def _invalid_phases(gates: dict) -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
     for x, g in gates.items():
         for r in (g or {}).get("phases") or []:
-            if r["overlap"] == clusterops.OVERLAPPED:
+            # steady is not an INVALID cell by overlap (#1774): each arm drops the blocks its own operations touched
+            # (steady_drops) and the cell is judged on the rest; it is INVALID only when that remainder is too short
+            if r["overlap"] == clusterops.OVERLAPPED and r["phase"] != STEADY:
                 out.setdefault(r["phase"], []).append(
                     f"{x.upper()}: " + "; ".join(clusterops.op_text(o) for o in r["by"])
                     + (f" (settle tail only: {', '.join(r['tail_only'])})" if r["tail_only"] else ""))
     return out
+
+
+def steady_drops(r: dict | None, gate: dict | None) -> dict:
+    """#1774 (owner ruling 2026-12-07, refining #1710): the long steady phase is judged on the BLOCK_S latency blocks
+    that none of the arm's OWN control-plane operations touched. One arm's record: `r` its customer_latency report
+    (windows, k6 span), `gate` its cluster-operations gate section (clusterops.gate_of_verdict). Each operation
+    that overlaps steady (with its settle tail) is a window [start, end + settle margin]; every block of k6's grid
+    that holds steady time and overlaps the window is dropped from steady (its steady time, so its calls and its
+    seconds leave the cell, as an excluded stretch does), and nothing else: the other phases are never touched,
+    and an arm with no such operation drops nothing. Per window: operation id, type, start, end + margin and the
+    number of blocks it dropped (a block two windows touch counts under each; `blocks_dropped` counts it once).
+    `intervals`: the steady time dropped, in the arm's own time."""
+    out: dict = {"windows": [], "blocks_total": 0, "blocks_dropped": 0, "intervals": [], "settle_margin_s": None}
+    row = next((x for x in (gate or {}).get("phases") or [] if x["phase"] == STEADY), None)
+    span = (r or {}).get("k6_span")
+    if not row or not span:
+        return out
+    margin = float(gate["settle_margin_s"])
+    out["settle_margin_s"] = margin
+    wins = pooled(_wins(r))
+    t0, t1 = float(span[0]), float(span[1])
+    held = []                                  # (block index, its start): the blocks holding steady time
+    for k in range(int((t1 - t0) // BLOCK_S) + 1):
+        a = t0 + k * BLOCK_S
+        if _seconds(a, max(min(a + BLOCK_S, t1), a + 1e-9), wins)[STEADY] > 0:
+            held.append((k, a))
+    out["blocks_total"] = len(held)
+    gone: set[int] = set()
+    ivs: list[tuple[float, float]] = []
+    for o in row["by"]:
+        end = o.get("end_t")
+        w0, w1 = float(o["start_t"]), (math.inf if end is None else float(end) + margin)
+        hit = [(k, a) for k, a in held if a < w1 and a + BLOCK_S > w0]
+        if not hit:
+            continue
+        gone |= {k for k, _ in hit}
+        mine = _union(iv for _, a in hit for iv in _region(STEADY, wins, a, a + BLOCK_S))
+        ivs += mine
+        out["windows"].append({"operation": o["id"], "type": o.get("type"), "start_t": w0,
+                               "window_end_t": None if end is None else w1, "blocks": len(hit),
+                               "intervals": [list(iv) for iv in mine]})
+    out["blocks_dropped"] = len(gone)
+    out["intervals"] = _union(ivs)
+    return out
+
+
+def _stamp(t: float | None) -> str:
+    from bench import clusterops
+    return "not ended" if t is None else clusterops.stamp(t)
+
+
+def _drop_text(x: str, d: dict) -> str:
+    """One arm's dropped steady windows, as a verdict line."""
+    if not d["windows"]:
+        return f"{x.upper()}: no steady block dropped"
+    return (f"{x.upper()}: {d['blocks_dropped']} of {d['blocks_total']} steady blocks dropped ("
+            + "; ".join(f"{w['operation']} {w['type']} {_stamp(w['start_t'])}..{_stamp(w['window_end_t'])} "
+                        f"(end + {d['settle_margin_s']:g} s settle margin): {w['blocks']} block(s)"
+                        for w in d["windows"]) + ")")
+
+
+def _steady_short(drops: dict, ka: dict | None, kb: dict | None) -> list[str]:
+    """Why the steady cell cannot be computed on what the arms' own drops left (empty: it can). The bar is the
+    block statistics' own (phase_stats): a calls-bearing remainder whose half-sample spread (half_sd: two block
+    pairs, 4 blocks) can be computed, in EACH arm; no minimum of its own, no knob. Only where a drop happened: a
+    cell nothing was dropped from is judged, or not, as before."""
+    if not (drops["a"]["windows"] or drops["b"]["windows"]):
+        return []
+    why = []
+    for x, k in (("a", ka), ("b", kb)):
+        st = (k or {}).get(STEADY) or {}
+        left = (f"{x.upper()} kept {st.get('blocks', 0)} of {drops[x]['blocks_total']} steady blocks "
+                f"({st.get('seconds', 0)} s)")
+        if not st.get("n"):
+            why.append(f"{left}: no k6 call left")
+        elif (st.get("blocks") or 0) < 4 or any((st.get("half_sd") or {}).get(m) is None for m in METRICS):
+            why.append(f"{left}: too few blocks for the half-sample spread (needs two block pairs)")
+    return why
 
 
 def _wins(r: dict) -> list[tuple[str, float, float]]:
@@ -1564,24 +1648,30 @@ def pair(va: dict, vb: dict, *, replica: dict | None = None,
         rates = {x: {"requests": r["k6_errors"]["requests"], "failed": r["k6_errors"]["failed"],
                      "rate": r["k6_errors"]["rate"]} if r.get("k6_errors") else None
                  for x, r in (("a", ra), ("b", rb))}
-        if ex["a"] or ex["b"]:
+        # #1774: each arm's own steady blocks its control-plane operations touched (steady_drops), dropped from
+        # steady only, on top of the jointly-Ready exclusion; the rates, the outage view and the A-healthy
+        # sensitivity stay on the jointly-Ready time
+        drops = {x: steady_drops(r, gates[x]) for x, r in (("a", ra), ("b", rb))}
+        ux = {x: _union(list(ex[x]) + drops[x]["intervals"]) for x in ("a", "b")}
+        if ux["a"] or ux["b"]:
             got = {x: rw for x in ("a", "b") if (rw := get_raw(x)) is not None}
             if len(got) == 2:
                 wa, wb = _wins(ra), _wins(rb)
-                ka = phase_stats(got["a"]["calls"], pooled(wa), ex["a"])
-                kb = phase_stats(got["b"]["calls"], pooled(wb), ex["b"])
-                kpa = phase_stats(got["a"]["calls"], wa, ex["a"])
-                kpb = phase_stats(got["b"]["calls"], wb, ex["b"])
-                rates = {x: _rate(got[x]["requests"], ex[x]) for x in ("a", "b")}
-                # shown only: what B's customers saw while A was down (cut from both runs)
-                out["b_inside_a_outage"] = _b_inside_a_outage(ex, got["b"], rates["b"])
+                ka = phase_stats(got["a"]["calls"], pooled(wa), ux["a"])
+                kb = phase_stats(got["b"]["calls"], pooled(wb), ux["b"])
+                kpa = phase_stats(got["a"]["calls"], wa, ux["a"])
+                kpb = phase_stats(got["b"]["calls"], wb, ux["b"])
+                if ex["a"] or ex["b"]:
+                    rates = {x: _rate(got[x]["requests"], ex[x]) for x in ("a", "b")}
+                    # shown only: what B's customers saw while A was down (cut from both runs)
+                    out["b_inside_a_outage"] = _b_inside_a_outage(ex, got["b"], rates["b"])
                 # A-healthy sensitivity (shown only): every phase A restarted in
                 # dropped whole from both runs, so a reader sees how much A's
                 # pre-crash minutes (Ready, so kept) move the ratio
                 sick = [n for n in _names(wa) if any(_secs_in(it["a"], n, wa) > 0 for it in ex["items"]
                                                      if it["run"] == "A" and it["kind"] == "restart")]
                 if sick:
-                    hx = {x: _union(list(ex[x]) + [iv for n in sick
+                    hx = {x: _union(list(ux[x]) + [iv for n in sick
                                                    for iv in _region(n, _wins(r), *r["k6_span"])])
                           for x, r in (("a", ra), ("b", rb))}
                     hs = {"pooled": (phase_stats(got["a"]["calls"], pooled(wa), hx["a"]),
@@ -1622,6 +1712,20 @@ def pair(va: dict, vb: dict, *, replica: dict | None = None,
                              no_replica=[f"{p}.{m}" for p, m in cells if _replica(replica, p, m) is None])
         wa, wb = pooled(_wins(ra)), pooled(_wins(rb))
         bad = {p: w for p, w in _invalid_phases(gates).items() if p in judged}
+        # #1774: steady is INVALID only when what the arms' own drops left is too short for the bar
+        short = _steady_short(drops, ka, kb) if ka is not None and STEADY in judged else []
+        if short:
+            bad[STEADY] = ["after each arm dropped the steady blocks its own operations touched, the clean "
+                           "remainder is too short to compute the bar: " + "; ".join(short) + " ["
+                           + " | ".join(_drop_text(x, drops[x]) for x in ("a", "b")) + "]"]
+        # steady's excluded time: the jointly-Ready exclusion and each arm's own dropped blocks (one item per window)
+        exs = {"items": list(ex["items"]) + [
+                   {"what": f"{x.upper()} steady blocks of {w['operation']}",
+                    "why": f"the {w['blocks']} steady block(s) overlapping {w['type']} [start, end + "
+                           f"{drops[x]['settle_margin_s']:g} s settle margin] (#1774)",
+                    "a": w["intervals"] if x == "a" else [], "b": w["intervals"] if x == "b" else []}
+                   for x in ("a", "b") for w in drops[x]["windows"]],
+               "a": ux["a"], "b": ux["b"]}
         for p in judged:
             if not (gb.get(p) or {}).get("n"):
                 validity.append(_validity(f"measured[{p}]", False, 0, "> 0 k6 calls in B",
@@ -1637,7 +1741,7 @@ def pair(va: dict, vb: dict, *, replica: dict | None = None,
                     out["cells"].append({"phase": p, "metric": m, "judged": True, "result": "INVALID",
                                          "why": why, "line": f"INVALID {why}"})
                 continue
-            e = _excluded(p, ex, wa, wb)
+            e = _excluded(p, exs if p == STEADY else ex, wa, wb)
             for m in METRICS:
                 c = _cell(p, m, ka.get(p), kb.get(p), z, replica, judged=True,
                           full_s=ga[p].get("seconds"), full_sd=(ga[p].get("half_sd") or {}).get(m),
@@ -1661,22 +1765,34 @@ def pair(va: dict, vb: dict, *, replica: dict | None = None,
                     "excluded": e,
                     "result": c["result"],
                     **({} if c["result"] == "PASS" else {"why": c["why"]})})
-        if bad and ka is not None:
+        dropped = bool(drops["a"]["windows"] or drops["b"]["windows"])
+        if (bad or dropped) and ka is not None:
             left = [p for p in judged if p not in bad]
-            validity.append(_validity(
-                "judged_cells", bool(left), {"judged": left, "invalid": sorted(bad)},
-                "at least one gate phase left to judge after the phases GKE's control-plane operations overlapped",
-                f"every gate phase ({', '.join(sorted(bad))}) is an INVALID cell: nothing is left to judge"))
+            if bad:
+                validity.append(_validity(
+                    "judged_cells", bool(left), {"judged": left, "invalid": sorted(bad)},
+                    "at least one gate phase left to judge after the phases GKE's control-plane operations overlapped",
+                    f"every gate phase ({', '.join(sorted(bad))}) is an INVALID cell: nothing is left to judge"))
             out["cluster_operations_gate"] = {
                 "rule": "clusterops THE RULE (#1710): a gate cell is INVALID when either arm's operation window "
-                        "[start, end + settle margin] overlaps the phase; the other cells are judged",
+                        "[start, end + settle margin] overlaps the phase; the other cells are judged. Steady "
+                        "(#1774) is the exception: each arm drops the 10-s latency blocks overlapping its OWN "
+                        "operation windows [start, end + settle margin] and steady is judged on the blocks "
+                        "left; it is INVALID only when an arm's clean remainder is too short to compute the bar",
                 "settle_margin_s": next((g.get("settle_margin_s") for g in gates.values() if g), None),
                 "invalid_cells": {p: bad[p] for p in sorted(bad)}, "judged_cells": left,
+                "steady_dropped_windows": {
+                    x: {k: drops[x][k] for k in ("windows", "blocks_total", "blocks_dropped", "settle_margin_s")}
+                    for x in ("a", "b")},
                 "a": gates["a"], "b": gates["b"]}
-            notes.append("INVALID cells (GKE's control plane was operated on in a gate phase, "
-                         + f"settle margin {out['cluster_operations_gate']['settle_margin_s']:g} s): "
-                         + "; ".join(f"{p} [{' | '.join(w)}]" for p, w in sorted(bad.items()))
-                         + f"; judged: {', '.join(left) or 'none'}")
+            if bad:
+                notes.append("INVALID cells (GKE's control plane was operated on in a gate phase, "
+                             + f"settle margin {out['cluster_operations_gate']['settle_margin_s']:g} s): "
+                             + "; ".join(f"{p} [{' | '.join(w)}]" for p, w in sorted(bad.items()))
+                             + f"; judged: {', '.join(left) or 'none'}")
+            if dropped:
+                notes.append("steady dropped windows (#1774; each arm's own operations, blocks of "
+                             f"{BLOCK_S:g} s): " + " | ".join(_drop_text(x, drops[x]) for x in ("a", "b")))
         # shown, never judged: burst, and each churn step on its own
         if ka is not None:
             sw = [(p, ga, gb, ka, kb, wa, wb) for p in SHOWN] + [
@@ -1727,7 +1843,7 @@ def pair(va: dict, vb: dict, *, replica: dict | None = None,
                       # #1710 (Diego's ruling on run 34): PASS needs EVERY gate phase valid in both arms; a gate
                       # phase GKE's operations made INVALID leaves the rest judged but the pair PARTIAL
                       PARTIAL if bad else "PASS")
-    if bad:
+    if "cluster_operations_gate" in out:
         out["cluster_operations_gate"]["phase_results"] = {
             p: ({"validity": "INVALID", "result": "INVALID"} if p in bad else
                 {"validity": "VALID", "result": _worst([c["result"] for c in out["checks"]
