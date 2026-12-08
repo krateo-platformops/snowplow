@@ -136,7 +136,11 @@ def test_run606_applies_everything_through_one_server_side_apply():
                      'bounded "$COLLECT_TIMEOUT_S" kapply "$FW_DIR/crd.yaml" || { fw_fail "creating the CRD ${FW_CRD}"; return 1; }',
                      'bounded "$COLLECT_TIMEOUT_S" kapply "$FW_DIR/probe.yaml" >/dev/null 2>"$KERR" || { fw_fail "the stage\'s read and identity"; return 1; }',
                      'bounded "$COLLECT_TIMEOUT_S" kapply "$FW_DIR/job.yaml" || { fw_fail "the fullwiden606 Job"; return 1; }',
-                     'bounded "$COLLECT_TIMEOUT_S" kapply "$FW_DIR/crd-widened.yaml" || { fw_fail "widening the CRD"; return 1; }']
+                     'bounded "$COLLECT_TIMEOUT_S" kapply "$FW_DIR/crd-widened.yaml" || { fw_fail "widening the CRD"; return 1; }',
+                     # #1781's refetch stage (after evaluate, own go): the observer it starts for its CPU, and its Job
+                     # (the fixtures go through fw_one's kapply "$f" above); each is kapply, server-side like the rest
+                     'kapply "$mf" || return 1',
+                     'bounded "$COLLECT_TIMEOUT_S" kapply "$RF_DIR/job.yaml" || { rf_fail "the refetch606 Job"; return 1; }']
     assert '[[ "$job" == preflight606 ]] || kapply "${out%.jsonl}-job.yaml"' in src
     assert "--server-side" in _kapply()
 

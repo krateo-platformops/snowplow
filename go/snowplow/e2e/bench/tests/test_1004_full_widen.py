@@ -773,7 +773,8 @@ def test_the_stage_reads_and_deletes_are_counted_where_they_run():
     FW_APPLIES bounded single applies outside the Job's window, one delete term
     per cleanup line."""
     src = (BENCH_DIR / "run606.sh").read_text()
-    body = src[src.index("s_full_widen() {"):src.index('log "run budget: ${budget_line}')]
+    # the full-widen stage's own text: it ends where #1781's refetch stage (with its own counts) begins
+    body = src[src.index("s_full_widen() {"):src.index("# #1781: the refetch-window stage. After")]
     reads = body.count("fw_read ") + body.count(" cp \"${FW_POD}") + body.count(" logs deploy/snowplow") \
         + body.count('get "$FW_CRD" -A')
     assert reads == 9 and "FW_READS=9" in src
