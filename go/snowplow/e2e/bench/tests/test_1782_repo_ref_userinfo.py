@@ -17,6 +17,7 @@ import socket
 import subprocess
 import sys
 import urllib.error
+import uuid
 
 import pytest
 import yaml
@@ -502,9 +503,17 @@ def _mutant_is_caught(tmp_path, relfile, marker, select):
     src = f.read_text(encoding="utf-8")
     assert src.count(marker) == 1, (relfile, marker, src.count(marker))
     f.write_text(src.replace(marker, marker.replace("redact_ref(", "str(", 1)), encoding="utf-8")
+    # The copy is a pytest session of its OWN. tests/procreap.py ends a session by SIGKILLing every process that carries
+    # its session tag (BENCH_TEST_SESSION): a copy that inherited the outer run's tag would kill the outer run's xdist
+    # workers and controller when it finished (CI run 48168613336: "[gw0] node down"). So the copy gets a tag of its
+    # own and none of the outer run's pytest/xdist variables (the owner tag is re-added by procreap's Popen, which is
+    # right: the outer test still reaps what the copy leaves).
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("BENCH_TEST_SESSION", "BENCH_TEST_OWNER") and not k.startswith(("PYTEST_", "XDIST_"))}
+    env["BENCH_TEST_SESSION"] = f"mutant-{uuid.uuid4().hex[:16]}"
     r = subprocess.run([sys.executable, "-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider", "-x",
                         "tests/test_1782_repo_ref_userinfo.py", "-k", select],
-                       cwd=copy, capture_output=True, text=True, timeout=600)
+                       cwd=copy, env=env, capture_output=True, text=True, timeout=600)
     ok = r.returncode == 1 and "FAILED tests/test_1782" in r.stdout and "SyntaxError" not in r.stdout
     return ok, r.stdout[-600:]
 
