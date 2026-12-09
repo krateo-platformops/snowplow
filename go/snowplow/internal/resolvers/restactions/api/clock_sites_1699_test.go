@@ -97,6 +97,18 @@ func TestClockSite_endpointRef_name(t *testing.T) {
 	wantClockMark1699(t, sink, "the endpointRef name eval (resolve.go evalEndpointRef)")
 }
 
+func TestClockSite_access_field(t *testing.T) {
+	ctx, sink := clockCtx1699(t)
+	out, err := renderAccessField(ctx, "name", `${ "cm-" + (now|tostring) }`, map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out == "" {
+		t.Fatal("PRECONDITION: the access field rendered empty, the program did not run")
+	}
+	wantClockMark1699(t, sink, "an access field render (access_stage.go renderAccessField)")
+}
+
 func TestClockSite_stage_filter(t *testing.T) {
 	ctx, sink := clockCtx1699(t)
 	out := map[string]any{}

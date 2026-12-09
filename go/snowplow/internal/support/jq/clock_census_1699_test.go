@@ -57,6 +57,7 @@ var clockSites = map[string][]string{
 	"resolvers/restactions/api/setup.go:createRequestOptionWith→evalJQE":                    {"stage_payload", "stage_headers"},
 	"resolvers/restactions/api/setup.go:evalJQE→EvalDetached":                               {"stage_payload", "stage_headers", "endpointRef_name"},
 	"resolvers/restactions/api/resolve.go:evalEndpointRef→evalJQE":                          {"endpointRef_name"},
+	"resolvers/restactions/api/access_stage.go:renderAccessField→evalJQE":                   {"access_field"},
 	"resolvers/restactions/api/cluster_list.go:deriveClusterListTarget→IterateValues":       {"cluster_list_iterator"},
 	"resolvers/restactions/api/cluster_list.go:clusterListElementTargetWith→RenderDetached": {"cluster_list_path"},
 	"resolvers/restactions/api/refilter.go:uafResourceSet→EvalValue":                        {"uaf_resourcesFrom"},

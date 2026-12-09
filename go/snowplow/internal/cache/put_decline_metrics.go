@@ -38,7 +38,7 @@ var PutDeclineReasons = []PutReason{
 }
 
 var (
-	putDeclinesByReason [5]atomic.Uint64 // PutDeclineReasons order
+	putDeclinesByReason = make([]atomic.Uint64, len(PutDeclineReasons)) // PutDeclineReasons order
 
 	readsClockResolveCount atomic.Uint64
 	readsClockResolveNs    atomic.Uint64

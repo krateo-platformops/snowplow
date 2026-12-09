@@ -190,7 +190,9 @@ var EvictUnstorableReasons = []string{
 
 // evictUnstorableByReason counts unstorable evictions per EvictUnstorableReasons
 // index (process-lifetime, monotonic).
-var evictUnstorableByReason [7]atomic.Uint64
+// Sized from the reasons list so the two cannot drift (#1255 merge with #1699
+// grew the list to 8 while this was a literal [7]).
+var evictUnstorableByReason = make([]atomic.Uint64, len(EvictUnstorableReasons))
 
 func noteEvictUnstorable(reason string) {
 	last := len(EvictUnstorableReasons) - 1
