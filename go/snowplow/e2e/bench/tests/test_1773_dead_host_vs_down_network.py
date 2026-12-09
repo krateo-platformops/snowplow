@@ -343,7 +343,9 @@ def test_a_pin_with_credentials_in_its_host_is_reported_by_the_normal_pull_path_
     capsys.readouterr()
     pf = json.loads((tmp_path / "pf.json").read_text())
     pol = _policies(pf)
-    assert ghcr_pull._host(pol) is None and "host" not in pol                            # nothing the credentials could leak through
+    # #1782: the record's chart reference is rendered WITHOUT its userinfo, so its host is the plain one; it is still never
+    # noted or probed (below): the registry classification is the pull path's, as before
+    assert ghcr_pull._host(pol) == "dead.example" and "host" not in pol and "pw" not in json.dumps(pf)
     assert not _probes(seen)
     assert all("@" not in h for h in FakeClockBudget.instances[0].hosts)
 

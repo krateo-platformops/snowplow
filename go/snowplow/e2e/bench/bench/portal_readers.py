@@ -54,6 +54,8 @@ import secrets
 import sys
 import tarfile
 
+from bench.noanswer import redact_ref
+
 KIND = "portal_readers"
 #: the values key of a chart that grants named groups read of what it ships (the portal chart's shell,
 #: each page chart's page): the key the bench declares for the portal, and the one a page chart's own
@@ -237,7 +239,7 @@ def fetch(pin: dict, creds: tuple[str, str], budget) -> bytes:
             raise NoAnswer(f"no answer from the registry for {got}")
     data, meta = got
     if str((meta or {}).get("version")) != pin["version"]:
-        raise Refused(f"{ref}: pulled version {str((meta or {}).get('version'))!r} != pinned {pin['version']!r}")
+        raise Refused(f"{redact_ref(ref)}: pulled version {str((meta or {}).get('version'))!r} != pinned {pin['version']!r}")
     return data
 
 

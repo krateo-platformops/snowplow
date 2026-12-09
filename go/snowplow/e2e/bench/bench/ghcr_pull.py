@@ -137,7 +137,8 @@ import urllib.request
 
 from bench.gke import DEFAULT_CLUSTER_VERSION
 from bench.noanswer import (NO_ANSWER_ERRORS, NO_ANSWER_STATUS, SSL_DROP_REASONS,  # noqa: F401
-                            SSL_DROPS, UNREACHABLE, Budget, NoAnswer, attempt, host_of, phase, probe_url, unanswered)
+                            SSL_DROPS, UNREACHABLE, Budget, NoAnswer, attempt, host_of, phase, probe_url, redact_ref,
+                            unanswered)
 
 KEYS = ("GHCR_PULL_USERNAME", "GHCR_PULL_TOKEN")
 DEFAULT_ENV_FILE = os.path.expanduser("~/.config/snowplow-bench/ghcr-pull.env")
@@ -591,7 +592,7 @@ class Why(str):
 
 
 def _why(text: str, no_answer: bool) -> Why:
-    w = Why(text)
+    w = Why(redact_ref(text))                 # #1782: no error text, whatever raised it, carries a reference's userinfo
     w.no_answer = no_answer
     return w
 
@@ -1340,7 +1341,7 @@ def chart_images(repo: str, chart: str, version: str, user: str, token: str, val
     import yaml
     release = name or chart
     host, name = _split_repo(repo, chart)
-    ref = f"oci://{host}/{name}:{version}"
+    ref = redact_ref(f"oci://{host}/{name}:{version}")
     out = {"images": [], "rendered": None, "render_error": None, "error": None, "paths": None, "measured": None,
            "pull_secrets": [], "no_answer": False, "render_no_answer": False}
 
@@ -1620,14 +1621,14 @@ def main(argv: list[str] | None = None) -> int:
     before = budget.total                      # the run's earlier registry reads' share, if shared
 
     def one_chart(p):
-        ref = f"{p['repo']}/{p['chart']}"
+        ref = redact_ref(f"{p['repo']}/{p['chart']}")
         err = resolve(p["repo"], p["chart"], p["version"], user, token, budget)
         render, ci, no_answer = None, None, bool(err) and err.no_answer
         if not err:
             ci = chart_images(p["repo"], p["chart"], p["version"], user, token, p["values"], a.helm,
                               name=p["name"], paths=paths.get(p["name"]), budget=budget)
             err, no_answer = ci["error"], ci["no_answer"]
-            render = (None if ci["error"] else ("failed: " + ci["render_error"]) if ci["render_error"]
+            render = (None if ci["error"] else ("failed: " + redact_ref(ci["render_error"])) if ci["render_error"]
                       else f"ok ({len(ci['rendered'])} images)")
             if not err and ci["render_error"]:
                 # #1588 follow-up: EVERY component the install runs must render with the values the run
@@ -1676,7 +1677,8 @@ def main(argv: list[str] | None = None) -> int:
                  "paths": ci["paths"] if ci else None,
                  "pull_secrets": ci["pull_secrets"] if ci else None, "measured": ci["measured"] if ci else None,
                  "unrendered": bool(ci and not ci["error"] and ci["render_error"]),
-                 "error": err, "no_answer": bool(err) and no_answer}, ci)
+                 "error": redact_ref(err) if err else err,      # #1782: whatever a message carries (rendered images, helm's text)
+                 "no_answer": bool(err) and no_answer}, ci)
 
     charts, chart_tries = _phase(budget, pins, chart_s, one_chart, lambda r: r[0]["no_answer"],
                                  lambda p: host_of(p["repo"]))
@@ -1689,7 +1691,7 @@ def main(argv: list[str] | None = None) -> int:
     def one_image(item):
         i, c = item
         err = resolve_image(i, user, token, budget)
-        return {"image": i, "charts": c, "error": err, "no_answer": bool(err) and err.no_answer}
+        return {"image": redact_ref(i), "charts": c, "error": err, "no_answer": bool(err) and err.no_answer}
 
     imgs, img_tries = _phase(budget, sorted(images.items()), image_s, one_image, lambda r: r["no_answer"],
                              lambda item: host_of(split_image(item[0])[0]))
@@ -1712,7 +1714,7 @@ def main(argv: list[str] | None = None) -> int:
                    "private_image_components": sorted(private),
                    "pull_secrets_created": sorted(pull_exists), "pull_secrets_why": pull_how,
                    "charts": res, "images": img_res,
-                   "images_elsewhere": [{"image": i, "charts": c} for i, c in sorted(other.items())]}, fh, indent=1)
+                   "images_elsewhere": [{"image": redact_ref(i), "charts": c} for i, c in sorted(other.items())]}, fh, indent=1)
     print(f"[ghcr] the step's bound: {bound:g} s ({how}); a call with no answer is asked again within it",
           file=sys.stderr)
     print(f"[ghcr] the installer's private-image components (inst.privateImageComponents, rendered): "
@@ -1724,7 +1726,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[ghcr] image {r['image']} ({', '.join(r['charts'])}): {'OK' if not r['error'] else r['error']}",
               file=sys.stderr)
     if other:
-        print(f"[ghcr] {len(other)} image(s) on other registries (not this token's): " + ", ".join(sorted(other)),
+        print(f"[ghcr] {len(other)} image(s) on other registries (not this token's): " + ", ".join(redact_ref(i) for i in sorted(other)),
               file=sys.stderr)
     for line in stale_notes(stale):
         print(line, file=sys.stderr)

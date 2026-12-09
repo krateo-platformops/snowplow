@@ -37,6 +37,8 @@ import sys
 
 import yaml
 
+from bench.noanswer import redact_ref
+
 __all__ = ["PR483_REQUIREMENTS", "check_pins", "preflight", "prepare", "main"]
 
 INSTALLER_REPO = "https://github.com/krateo-platformops/installer.git"
@@ -115,7 +117,7 @@ def oci_preflight(chart_ref: str, version: str, workdir: str,
     Read-only (ghcr only); runs before any cluster exists.
     """
     from bench import noanswer
-    res: dict = {"chart": chart_ref, "version": version, "ok": False, "failures": []}
+    res: dict = {"chart": redact_ref(chart_ref), "version": version, "ok": False, "failures": []}
     # run 26: both reads through bench/noanswer.py (no answer asked again within the run's one bound
     # of its pre-cluster registry reads, `budget`, extended here by both reads' share)
     bound = noanswer.helm_read_bound()
@@ -126,10 +128,10 @@ def oci_preflight(chart_ref: str, version: str, workdir: str,
         try:
             return noanswer.helm(argv, what, bound, budget, run, host=noanswer.host_of(chart_ref))
         except noanswer.Refused as e:
-            res["failures"].append(f"{failed}: {e}")
+            res["failures"].append(redact_ref(f"{failed}: {e}"))
         except noanswer.NoAnswer as e:
             res["no_answer"] = True
-            res["failures"].append(str(e))
+            res["failures"].append(str(e))      # noanswer.helm redacts its `what` and its cause itself (#1782)
         return None
     show = read(["helm", "show", "chart", chart_ref, "--version", version],
                 f"helm show chart {chart_ref} --version {version}",
@@ -172,7 +174,7 @@ def prepare(ref: str, dest: str, version: str, repo: str = INSTALLER_REPO,
     head = run(["git", "-C", dest, "rev-parse", "HEAD"], check=True,
                capture_output=True, text=True)
     with open(os.path.join(dest, "SOURCE.json"), "w") as fh:
-        json.dump({"repo": repo, "ref": ref, "commit": (head.stdout or "").strip(),
+        json.dump({"repo": redact_ref(repo), "ref": ref, "commit": (head.stdout or "").strip(),
                    "version": version}, fh)
     return chart
 

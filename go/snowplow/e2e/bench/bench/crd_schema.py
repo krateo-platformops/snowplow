@@ -68,6 +68,8 @@ import tarfile
 
 import yaml
 
+from bench.noanswer import redact_ref
+
 __all__ = ["crd_sources", "read_crds", "index_crds", "validate", "check", "main"]
 
 CRD_PIN_KIND_SUFFIX = "Crds"   # the installer's declaration of a CRD component (component-pins.yaml `kind`)
@@ -138,8 +140,8 @@ def _pull_ghcr(src: dict, dest: str, creds: tuple[str, str] | None, budget) -> d
     packaged chart). No answer is asked again while `budget` holds another whole fetch."""
     from bench import ghcr_pull
     if creds is None:
-        return dict(src, error=f"{src['ref']} is on {ghcr_pull.REGISTRY_HOST} and no ghcr pull credential was "
-                               f"given (--ghcr-env-file): not pulled")
+        return dict(src, error=redact_ref(f"{src['ref']} is on {ghcr_pull.REGISTRY_HOST} and no ghcr pull credential "
+                                          f"was given (--ghcr-env-file): not pulled"))
     while True:
         got = ghcr_pull.pull_chart(src["ref"], src["version"], *creds, budget=budget)
         if not isinstance(got, str):
@@ -175,9 +177,9 @@ def pull(src: dict, workdir: str, run=subprocess.run, budget=None, creds: tuple[
         noanswer.helm(argv, f"helm pull of {src['ref']} --version {src['version']}", noanswer.helm_read_bound(),
                       budget, run, host=noanswer.host_of(src.get("repo") or src["ref"]))
     except noanswer.Refused as e:
-        return dict(src, error=f"helm pull failed: {e}")
+        return dict(src, error=f"helm pull failed: {e}")      # a Refused of noanswer.helm: its cause is redacted there (#1782)
     except noanswer.NoAnswer as e:
-        return dict(src, error=str(e), no_answer=True)
+        return dict(src, error=str(e), no_answer=True)      # a NoAnswer of noanswer.helm: `what` and cause redacted there (#1782)
     sub = [d for d in os.listdir(dest) if os.path.isdir(os.path.join(dest, d))]
     if len(sub) != 1:
         return dict(src, error=f"unexpected pull layout: {sub}")
@@ -407,7 +409,7 @@ def _generated_by(docs: list[tuple[str, dict]]) -> dict:
             kind = "".join(p[:1].upper() + p[1:] for p in name.split("-"))
             out[("composition.krateo.io", "v" + ver.replace(".", "-"), kind)] = (
                 f"core-provider generates it in-cluster from the CompositionDefinition's chart "
-                f"({name} {ver} from {ch.get('url')}); validating it offline would mean re-implementing "
+                f"({name} {ver} from {redact_ref(str(ch.get('url')))}); validating it offline would mean re-implementing "
                 f"core-provider's generator, an approximation")
     return out
 
