@@ -670,6 +670,17 @@ type ResolvedKeyInputs struct {
 	// — ComputeKey does not hash it, so adding it does NOT shift the key space
 	// (no resolvedKeyVersion bump) and a cell keeps the SAME key.
 	AtRiskClass AtRiskClass
+
+	// RequestExtras — #1793. The REQUEST part of Extras: the request's extras
+	// filtered to the widget's declared spec.keyExtras, with no inline
+	// (apiRef.extras / resourcesRefsTemplateExtras) values and no injected
+	// identity. Extras is the whole key material; this is what the widget's
+	// resolve input was built from, so the refresher resolves with exactly it and
+	// a refresh renders the body a dispatcher request renders.
+	//
+	// EXCLUDED FROM COMPUTEKEY. Bookkeeping like AtRiskClass: it is a subset of
+	// Extras (already folded), so no key moves and no resolvedKeyVersion bump.
+	RequestExtras map[string]any
 }
 
 // resolvedKeyVersion is folded into every key hash so a key-schema

@@ -136,16 +136,16 @@ func Resolve(ctx context.Context, opts ResolveOptions) (*Widget, error) {
 	// hidden dependency between the two accessors, pinned by
 	// TestA3_DisplayNameInKeyExtras_SurvivesAndPartitions.
 	//
-	// Non-identity extras are untouched: an undeclared `foo` still reaches the
-	// resolve input (the deliberate KEY-ONLY split, dispatchers
-	// f6_resolve_input_reach_test.go L12) and is still quarantined at the Put by
-	// requestExtrasFullyDeclared.
+	// Every undeclared request extra is dropped, identity or not (#1793): the
+	// key already drops it, so the resolve must not see it either.
 	//
 	// KEY-INERT. This cannot move any cache key: the dispatcher folds request
 	// extras through filterDeclaredKeyExtras, which keeps ONLY
 	// spec.keyExtras-declared names, and every key stripped here is by
 	// construction outside that set.
-	opts.Extras = resolveInputExtras(ctx, opts.In.Object, opts.Extras)
+	var strippedExtras int
+	opts.Extras, strippedExtras = resolveInputExtrasN(ctx, opts.In.Object, opts.Extras)
+	noteRequestExtrasStripped(opts.In.Object, strippedExtras)
 
 	// Ship 0.30.193 Checkpoint 1 — widget-resolve phase wall-clocks.
 	// Captured per-phase so seedOneWidget's deferred log can attribute
@@ -410,11 +410,18 @@ func resolveApiRef(ctx context.Context, opts ResolveOptions) (map[string]any, er
 
 // resolveInputExtras is the request extras as Resolve hands them on: the
 // identity keys the widget has not declared stripped (A-3,
-// sanitizeUndeclaredViewerContextExtras), then its declared identity injected,
+// StripRequestExtras), then its declared identity injected,
 // injection winning on collision (A2, DeclaredIdentity). Resolve calls it once;
 // ApiRefExtras derives from it, so the two cannot drift.
 func resolveInputExtras(ctx context.Context, obj map[string]any, requestExtras map[string]any) map[string]any {
-	extras := sanitizeUndeclaredViewerContextExtras(obj, requestExtras)
+	extras, _ := resolveInputExtrasN(ctx, obj, requestExtras)
+	return extras
+}
+
+// resolveInputExtrasN is resolveInputExtras plus the number of request extras
+// stripped (Resolve counts them).
+func resolveInputExtrasN(ctx context.Context, obj map[string]any, requestExtras map[string]any) (map[string]any, int) {
+	extras, n := StripRequestExtras(obj, requestExtras)
 	if inj := DeclaredIdentity(ctx, obj); len(inj) > 0 {
 		merged := make(map[string]any, len(extras)+len(inj))
 		for k, v := range extras {
@@ -425,7 +432,7 @@ func resolveInputExtras(ctx context.Context, obj map[string]any, requestExtras m
 		}
 		extras = merged
 	}
-	return extras
+	return extras, n
 }
 
 // ApiRefExtras returns the extras a Resolve of the widget obj, given
@@ -609,72 +616,76 @@ func injectSlice(ds map[string]any, perPage, page int) {
 	}
 }
 
-// sanitizeUndeclaredViewerContextExtras returns the request extras with
-// viewer-context keys the widget has NOT declared removed. See the A-3 block
-// in Resolve for the full rationale.
+// FilterDeclaredKeyExtras is the ONE derivation of the request-extras part of a
+// widget's cache key: the request extras whose name the widget declares in
+// spec.keyExtras. Nothing else a request carries enters the key. Absent or empty
+// declaration, or no request extras, gives a fresh empty map. The result never
+// aliases requestExtras.
 //
-// viewerContextKeys is the closed set the frontend can put on the wire as a fact
-// about the viewer: caller identity (buildExtrasParam sends username +
-// displayName when SNOWPLOW_IDENTITY_INJECTION is off; groups is the other
-// identityContext enum value) and the viewer's IANA time zone (tz, always
-// client-asserted: the server cannot inject or verify it). It is a fixed,
-// mechanism-level vocabulary, not a widget-name/route table
-// (feedback_no_special_cases). The identity keys are the axis DeclaredIdentity
-// honours; tz is NOT on that axis (it is not in the JWT, and never an
-// identityContext value), so its only protections are this strip when undeclared
-// and key partitioning when declared in keyExtras. Whether a client-supplied
-// VALUE is acceptable is decided once, in internal/viewercontext, at the request
-// edge (util.ParseExtras); this set only decides strip-vs-keep by declaration.
-// It is pinned to that package's vocabulary by TestA3_ViewerContextVocabularyIsInSync.
-//
-// Returns the input map UNCHANGED (no copy) when nothing needs stripping — the
-// overwhelmingly common path, so the viewer-context-free and fully-declared
-// corpora pay one map walk and no allocation.
-var viewerContextKeys = map[string]struct{}{
-	"username":    {},
-	"groups":      {},
-	"displayName": {},
-	"tz":          {},
+// The dispatcher's key derivation (effectiveKeyExtras via filterDeclaredKeyExtras)
+// and Resolve's input (StripRequestExtras) both call it, so the extras a widget
+// resolves with and the extras its key folds are the same set by construction
+// (#1793).
+func FilterDeclaredKeyExtras(cr map[string]any, requestExtras map[string]any) map[string]any {
+	declared := GetKeyExtras(cr)
+	if len(declared) == 0 || len(requestExtras) == 0 {
+		return map[string]any{}
+	}
+	out := make(map[string]any, len(declared))
+	for _, k := range declared {
+		if v, ok := requestExtras[k]; ok {
+			out[k] = v
+		}
+	}
+	return out
 }
 
-func sanitizeUndeclaredViewerContextExtras(cr map[string]any, requestExtras map[string]any) map[string]any {
+// StripRequestExtras returns the request extras with every one the cache key
+// does not fold in removed, and how many were removed (#1793, generalising the
+// A-3 identity-only strip).
+//
+// THE INVARIANT. The request extras a widget resolves with are exactly the
+// request extras its cache key folds in (FilterDeclaredKeyExtras). The key drops
+// an undeclared extra; before this strip the resolve still read it, so one cell
+// could hold a body shaped by an input its key did not describe, and a request
+// without that input was served it. With the strip an undeclared extra cannot
+// shape the body on any path (request, refresher, seed, nested resolve, inline
+// child), so the key always describes the input and no Put needs declining.
+//
+// Only REQUEST extras are filtered. The widget's own inline extras
+// (spec.apiRef.extras, spec.resourcesRefsTemplateExtras) are spec-level, already
+// in the key, and never pass through here.
+//
+// Viewer-context keys (username, groups, displayName, tz) follow the same rule
+// as every other key: seen only when declared in keyExtras. A declared
+// spec.identityContext key is injected server-side from the JWT
+// (DeclaredIdentity) after this strip and the client value is discarded. These
+// are not the #1116 reserved dict keys.
+//
+// Returns the input map UNCHANGED (no copy) when nothing is stripped, the common
+// path: a fully declared or extras-free request pays one map walk.
+func StripRequestExtras(cr map[string]any, requestExtras map[string]any) (kept map[string]any, stripped int) {
 	if len(requestExtras) == 0 {
-		return requestExtras
+		return requestExtras, 0
 	}
-	// authoritative reports whether the widget has declared this key on either
-	// axis, i.e. whether its value is server-controlled (identityContext) or
-	// self-quarantining (keyExtras).
-	authoritative := func(k string) bool {
-		for _, d := range GetIdentityContext(cr) {
-			if d == k {
-				return true
-			}
-		}
-		for _, d := range GetKeyExtras(cr) {
+	declared := GetKeyExtras(cr)
+	isDeclared := func(k string) bool {
+		for _, d := range declared {
 			if d == k {
 				return true
 			}
 		}
 		return false
 	}
-	strip := false
 	for k := range requestExtras {
-		if _, isViewerContext := viewerContextKeys[k]; isViewerContext && !authoritative(k) {
-			strip = true
-			break
+		if !isDeclared(k) {
+			stripped++
 		}
 	}
-	if !strip {
-		return requestExtras
+	if stripped == 0 {
+		return requestExtras, 0
 	}
-	out := make(map[string]any, len(requestExtras))
-	for k, v := range requestExtras {
-		if _, isViewerContext := viewerContextKeys[k]; isViewerContext && !authoritative(k) {
-			continue
-		}
-		out[k] = v
-	}
-	return out
+	return FilterDeclaredKeyExtras(cr, requestExtras), stripped
 }
 
 // mergeExtras folds the per-request extras into the resolved data source

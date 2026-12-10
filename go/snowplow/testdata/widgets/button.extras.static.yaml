@@ -12,6 +12,8 @@ metadata:
   namespace: demo-system
   name: button-extras-static
 spec:
+  # #1793: a request extra the widget reads must be declared, or it is dropped.
+  keyExtras: [tenant, region, names]
   widgetData:
     actions: {}
     clickActionId: nop

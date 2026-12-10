@@ -355,16 +355,13 @@ here is load-bearing:
    which declared a write (the `/call` gets an error rather than a second write);
    - `serveFromCacheEligible(inputs)` — never write the shared empty-`BindingUID` row from the
      dispatch path;
-   - the **F6 undeclared-extras quarantine** — request extras must all be declared in the
-     widget's `spec.keyExtras` or belong to the **viewer-context vocabulary** (`username`,
-     `groups`, `displayName`, `tz`), else the Put is skipped
-     (`filterDeclaredKeyExtras` / `snowplow_widget_skipped_undeclared_extras_put_total`). A
-     viewer-context key is exempt because `widgets.Resolve` strips it from the resolve input
-     when the widget does not declare it (`sanitizeUndeclaredViewerContextExtras`), so the
-     body cannot depend on it and the key does not move. The one exception is an
-     inline-embedding parent, whose children receive the raw request extras: an undeclared
-     `tz` still declines its Put (the identity keys are covered there by the per-user inline
-     marker).
+   - (retired, #1793) the F6 undeclared-extras quarantine. `widgets.Resolve` now drops every
+     request extra the widget does not declare in `spec.keyExtras` before it resolves
+     (`widgets.StripRequestExtras`, the same `FilterDeclaredKeyExtras` the key uses), so the
+     request extras a widget resolves with equal the request-extras part of its key and the
+     Put is never declined for them. The drop is counted by
+     `snowplow_widget_request_extras_stripped_total{kind}`. Inline children receive the parent's
+     already-stripped extras.
    Finally `Deps().Record(cacheKey, gvr, ns, name)` records the self-edge after
    `ensureWatcherInformerForGVR` guarantees the GVR's informer is wired, and
    `cache.PublishRefresh(key)` signals any `/refreshes` SSE subscriber of the committed entry.

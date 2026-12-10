@@ -164,9 +164,7 @@ type a548WidgetBranch struct {
 	annotations map[string]string
 	// query is appended to /call (the undeclared-extras shape).
 	query string
-	// spec, when set, is the widget CR's spec (nil: the bare h1 widget). The
-	// undeclared-extras case needs an extras-reading surface: since #777 b′ a
-	// widget with none is exempt from the F6 quarantine.
+	// spec, when set, is the widget CR's spec (nil: the bare h1 widget).
 	spec map[string]any
 	// extras is the SAME map the query encodes, so the arm derives the key the
 	// handler will derive.
@@ -257,15 +255,6 @@ func TestIssue548_Widgets_NoDeclineBranchArms(t *testing.T) {
 			witness: cache.ExternalSkippedPut,
 		},
 		{
-			name:    "undeclared_request_extras",
-			why:     "!requestExtrasFullyDeclared — F6 self-quarantine of a cohort-cell polluter",
-			user:    h1User,
-			query:   `extras={"foo":"bar"}`,
-			extras:  map[string]any{"foo": "bar"},
-			spec:    map[string]any{"widgetDataTemplate": []any{map[string]any{"forPath": "foo", "expression": "${ .foo }"}}},
-			witness: func() uint64 { return widgetSkippedUndeclaredExtrasPutTotal.Load() },
-		},
-		{
 			name: "empty_binding_uid",
 			why:  "the no-branch fall-through: serveFromCacheEligible false (#95 \"\"-BindingUID), key still non-empty",
 			user: a548Unbound,
@@ -289,9 +278,9 @@ func TestIssue548_Widgets_NoDeclineBranchArms(t *testing.T) {
 	// identity-bound. An arm that cannot decline has no no-arm case to drive.
 	// A NEW arm added later without a case here is still the #533/#540/#546
 	// shape, which is what this count exists to catch.
-	if len(branches) != 8 {
-		t.Fatalf("#548: the widgets Put-gate chain has 8 REACHABLE decline arms (widgets.go: inert, sensitive, "+
-			"identity-class drift, stage error, external-TTL Put, external skip, undeclared extras, genuine Put — "+
+	if len(branches) != 7 {
+		t.Fatalf("#548: the widgets Put-gate chain has 7 REACHABLE decline arms (widgets.go: inert, sensitive, "+
+			"identity-class drift, stage error, external-TTL Put, external skip, genuine Put — "+
 			"plus the no-branch fall-through; the UAF arm is unreachable for this identity-bound class since #561) "+
 			"and this table must drive all of them minus drift, which needs the grant-mid-resolve watcher and lives "+
 			"in TestIssue548_Widgets_IdentityClassDrift_DoesNotArm; got %d cases", len(branches))

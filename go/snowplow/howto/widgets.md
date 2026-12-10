@@ -210,19 +210,15 @@ any apiRef-result key, or the pagination `slice` triple, wins on a key collision
 
 **Caching:** for the widget L1 keys, only the request-`extras` keys declared in
 `spec.keyExtras` (plus the CR-fixed inline extras and any declared identity)
-are folded into the cache key — an undeclared request extra does not create a
-new cache cell, and a request carrying undeclared non-identity extras is served
-correctly but its result is *not* written to the shared cache
-(`effectiveKeyExtras` / `requestExtrasFullyDeclared`,
-`internal/handlers/dispatchers/helpers.go`). A widget whose output genuinely
-varies on an extras key **must declare it in `spec.keyExtras`**, or a shared
-cached body may be served across requests with different extras. A
-client-supplied identity extra (`username`, `groups`, `displayName`) is
-stripped inside `widgets.Resolve` unless the widget declares it in
-`spec.identityContext` or `spec.keyExtras`, so identity-dependent output
-**must declare `spec.identityContext`**. See
-[`extras.md`](extras.md) and the [caching](../docs/architecture/caching.md)
-deep-dive.
+are folded into the cache key, and **the widget resolves with exactly those keys**:
+an undeclared request extra is dropped before the resolve (`widgets.StripRequestExtras`,
+counted by `snowplow_widget_request_extras_stripped_total`). It never reaches
+`widgetDataTemplate`, `apiRef`, `resourcesRefsTemplate`, a nested `resolve: true` or an
+inline child, so a cached body is always a function of its key. A widget that reads a
+request extra **must declare it in `spec.keyExtras`**; `spec.apiRef.extras` is the
+widget's own and is never dropped. A declared request extra wins over an inline value
+on a shared key. See [`extras.md`](extras.md) and the
+[caching](../docs/architecture/caching.md) deep-dive.
 
 ---
 

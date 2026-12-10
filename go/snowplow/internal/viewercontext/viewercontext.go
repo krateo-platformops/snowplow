@@ -4,7 +4,7 @@
 // key, whether the value is acceptable at all.
 //
 // A widget that does not declare a viewer-context key has it stripped before
-// resolution (widgets.sanitizeUndeclaredViewerContextExtras), so its body cannot
+// resolution (widgets.StripRequestExtras), so its body cannot
 // depend on it and the key does not move; a widget that declares it in
 // spec.keyExtras receives it and it partitions the key. This package adds the
 // third rule: a value that fails its key's validator is treated exactly as if

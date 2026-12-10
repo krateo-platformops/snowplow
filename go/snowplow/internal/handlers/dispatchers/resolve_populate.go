@@ -1166,7 +1166,10 @@ func resolveWidgetForRefresh(ctx context.Context, got objects.Result, inputs cac
 		AuthnNS: authnNS,
 		PerPage: inputs.PerPage,
 		Page:    inputs.Page,
-		Extras:  inputs.Extras,
+		// #1793: the request part only. inputs.Extras is the whole KEY material
+		// (inline maps, injected identity, inline-parent marker); the widget's
+		// resolve takes request extras and injects identity itself.
+		Extras: inputs.RequestExtras,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("resolve widget: %w", err)
