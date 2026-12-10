@@ -187,7 +187,7 @@ func TestKeyFreeze1725_ResolvedKeyInputsFieldsAndGoldenKey(t *testing.T) {
 }
 
 const (
-	keyFreezeFieldsDigest1725 = "72df510b87b8e4c255754361dbc48a25642c87f6a5d7e58d17275850d34318a4"
+	keyFreezeFieldsDigest1725 = "c89abab279b6541a60865276fdbe5a93d834fe253af96f58e7ed3f7ed0be1d6b" // #1793: + RequestExtras (bookkeeping, not hashed; the golden key below is unchanged)
 	keyFreezeGoldenKey1725    = "c84c05015a3fbbdf107b3bc1a47ad9c9ad678531dd850679e89add7b9134055c"
 )
 
