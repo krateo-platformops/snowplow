@@ -70,6 +70,12 @@ func loadCorpus(t testing.TB) (*corpusFile, []namedChain) {
 	if err != nil {
 		t.Fatalf("read corpus: %v", err)
 	}
+	return parseCorpus(t, b)
+}
+
+// parseCorpus is loadCorpus over the given corpus document.
+func parseCorpus(t testing.TB, b []byte) (*corpusFile, []namedChain) {
+	t.Helper()
 	var c corpusFile
 	if err := json.Unmarshal(b, &c); err != nil {
 		t.Fatalf("parse corpus: %v", err)

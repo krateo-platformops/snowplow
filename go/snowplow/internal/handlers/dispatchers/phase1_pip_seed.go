@@ -81,6 +81,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
@@ -188,10 +189,13 @@ type navWidgetEntry struct {
 	// /call?extras= the reader makes. nil for a widget reached with none.
 	Extras map[string]any
 
-	// Parent (#1792) is the coordinate (navWidgetCoordKey) of the walked widget
-	// whose descent harvested this extras-bearing entry; "" for an entry no
-	// parent's walk may prune (none, or found by a deep page's partial walk).
-	Parent string
+	// Owners (#1792) are the seed-entry keys (navWidgetHarvestKey: coordinate,
+	// pagination, walk extras) of the walked widgets whose descent listed this
+	// extras-bearing entry. A complete walk of an owner that no longer lists it
+	// drops that owner; an entry with no owner left is removed
+	// (pruneExtrasChildren). nil for an entry that carries no extras, which no
+	// walk ever prunes.
+	Owners map[string]struct{}
 
 	// #42 FIX-E — FIRST-NAV WALK ORDER. A monotonic sequence number
 	// assigned at harvest time. The Phase-1 walk visits nav roots in
@@ -238,6 +242,11 @@ type navWidgetEntry struct {
 // contentPrewarmHarvester.
 type navWidgetHarvester struct {
 	mu      sync.Mutex
+	// owned is set once any extras-bearing entry has an owner (#1792): until
+	// then pruneExtrasChildren has nothing to do and does not take mu.
+	owned atomic.Bool
+	// pruneScans counts the prune passes that took mu (read by a test).
+	pruneScans atomic.Uint64
 	entries map[string]navWidgetEntry
 	// #42 FIX-E — monotonic harvest-order counter. Incremented under mu on
 	// each FIRST harvest of a distinct widget so NavOrder captures the walk's
@@ -454,9 +463,10 @@ func (h *navWidgetHarvester) BeginRoot() {
 // one Put (idempotent — the resolver output is per-cohort identical for
 // a given pagination).
 //
-// parent (#1792) names the walked widget whose descent harvested an
-// extras-bearing entry; the first harvest keeps it.
-func (h *navWidgetHarvester) harvestNavWidget(w *unstructured.Unstructured, gvr schema.GroupVersionResource, pg prewarmPagination, extras map[string]any, parent string) {
+// owner (#1792) is the entry key of the walked widget whose descent reached an
+// extras-bearing entry; every owner that reaches it is recorded, the first
+// harvest or not. An entry without extras has no owner.
+func (h *navWidgetHarvester) harvestNavWidget(w *unstructured.Unstructured, gvr schema.GroupVersionResource, pg prewarmPagination, extras map[string]any, owner string) {
 	if h == nil || w == nil {
 		return
 	}
@@ -475,7 +485,10 @@ func (h *navWidgetHarvester) harvestNavWidget(w *unstructured.Unstructured, gvr 
 		h.passReached = map[string]struct{}{}
 	}
 	h.passReached[navWidgetCoordKey(gvr, w.GetNamespace(), w.GetName())] = struct{}{}
-	if _, seen := h.entries[key]; seen {
+	if e, seen := h.entries[key]; seen {
+		if owner != "" && len(extras) > 0 {
+			h.addOwnerLocked(key, e, owner)
+		}
 		// First-write-wins for the entry's STAMPS (NavOrder, RootIndex, the
 		// pagination tuple): the walk's visited-set already prevents
 		// re-traversal within a pass, and a second sighting across roots is the
@@ -495,38 +508,84 @@ func (h *navWidgetHarvester) harvestNavWidget(w *unstructured.Unstructured, gvr 
 	if rootIdx < 0 {
 		rootIdx = 0
 	}
-	h.entries[key] = navWidgetEntry{
+	e := navWidgetEntry{
 		GVR:        gvr,
 		Namespace:  w.GetNamespace(),
 		Name:       w.GetName(),
 		Pagination: pg,
 		Extras:     extras,
-		Parent:     parent,
 		NavOrder:   seq,
 		RootIndex:  rootIdx,
 	}
+	if owner != "" && len(extras) > 0 {
+		h.addOwnerLocked(key, e, owner)
+		return
+	}
+	h.entries[key] = e
 }
 
-// pruneExtrasChildren is the removal path of an extras-bearing seed entry
-// (#1792): the entries the walk of `parent` harvested earlier and that
-// `listed` — the harvest keys of every extras-bearing child that walk just
-// reached — no longer holds. An extras value that disappears from the data
-// (a currency removed from a list) leaves a cell no ref asks for; this is the
-// positive evidence that removes it. The caller calls it only after a complete
-// descent of the parent; a failed or partial walk removes nothing.
-func (h *navWidgetHarvester) pruneExtrasChildren(parent string, listed map[string]struct{}) {
-	if h == nil || parent == "" {
+// addOwnerLocked records owner as an owner of the entry e stored under key.
+// Called with h.mu held.
+func (h *navWidgetHarvester) addOwnerLocked(key string, e navWidgetEntry, owner string) {
+	if e.Owners == nil {
+		e.Owners = map[string]struct{}{}
+	}
+	e.Owners[owner] = struct{}{}
+	h.entries[key] = e
+	h.owned.Store(true)
+}
+
+// addOwner records owner as an owner of the extras-bearing entry stored under
+// key, when there is one: a walk that reaches a child another walk already
+// claimed still lists it.
+func (h *navWidgetHarvester) addOwner(key, owner string) {
+	if h == nil || owner == "" {
 		return
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for k, e := range h.entries {
-		if e.Parent != parent || len(e.Extras) == 0 {
-			continue
+	if e, ok := h.entries[key]; ok && len(e.Extras) > 0 {
+		h.addOwnerLocked(key, e, owner)
+	}
+}
+
+// pruneExtrasChildren is the removal path of an extras-bearing seed entry
+// (#1792). `owner` is the entry key of a walked widget whose descent just
+// completed without degradation, and `listed` the harvest keys of every
+// extras-bearing child that descent reached. An entry that has `owner` among its
+// owners and is not in `listed` is no longer listed by it: the owner is dropped,
+// and an entry left with no owner is removed. Removal cascades: a removed entry
+// is no longer an owner of the entries it owned. A child listed by two owners
+// stays while either lists it.
+//
+// A pass that has recorded no extras-bearing entry returns before taking the
+// lock: a walk with no extras does no pruning work.
+func (h *navWidgetHarvester) pruneExtrasChildren(owner string, listed map[string]struct{}) {
+	if h == nil || owner == "" || !h.owned.Load() {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.pruneScans.Add(1)
+	drop := func(o string, only func(key string) bool) []string {
+		var removed []string
+		for k, e := range h.entries {
+			if _, ok := e.Owners[o]; !ok || !only(k) {
+				continue
+			}
+			delete(e.Owners, o)
+			if len(e.Owners) == 0 {
+				delete(h.entries, k)
+				removed = append(removed, k)
+			}
 		}
-		if _, ok := listed[k]; !ok {
-			delete(h.entries, k)
-		}
+		return removed
+	}
+	removed := drop(owner, func(k string) bool { _, ok := listed[k]; return !ok })
+	for len(removed) > 0 {
+		k := removed[len(removed)-1]
+		removed = removed[:len(removed)-1]
+		removed = append(removed, drop(k, func(string) bool { return true })...)
 	}
 }
 
@@ -607,6 +666,7 @@ func (h *navWidgetHarvester) snapshot() []navWidgetEntry {
 	out := make([]navWidgetEntry, 0, len(h.entries))
 	for _, e := range h.entries {
 		e.owner = h
+		e.Owners = nil // internal bookkeeping, not part of a snapshot
 		out = append(out, e)
 	}
 	return out

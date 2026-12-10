@@ -549,9 +549,21 @@ func iterateApiRefPages(
 		// that already appeared (e.g. a widget shared across pages of
 		// a paginated apiRef RA — rare but possible) is not re-walked.
 		children := extractResourcesRefsItems(res.Object)
+		// #1792 — this page's walk owns the extras-bearing entries it lists
+		// (owner: the page's own entry key), as the page-1 walk does, and prunes
+		// the ones it no longer lists after a complete, non-degraded read.
+		owner := navWidgetHarvestKey(gvr, ns, name, pageN.PerPage, pageN.Page, extras)
+		listed := map[string]struct{}{}
+		complete := true
+		if s := cache.StageErrorSinkFromContext(resolveCtx); s != nil && s.Count() > 0 {
+			complete = false
+		}
 		for _, child := range children {
 			if err := ctx.Err(); err != nil {
 				return
+			}
+			if child.Failed {
+				complete = false
 			}
 			if !walkShouldRecurse(child) {
 				continue
@@ -580,22 +592,26 @@ func iterateApiRefPages(
 
 			childGot := objects.Get(ctx, childRef)
 			if childGot.Err != nil || childGot.Unstructured == nil {
+				if len(merged) > 0 {
+					complete = false
+				}
 				continue
 			}
 			var childExtras map[string]any
 			if len(merged) > 0 {
-				childExtras = childWalkExtras(childGot.Unstructured.Object, merged)
-				if !w.claimVisit(walkVisitKey(childRef, childExtras)) {
+				var ok bool
+				if childExtras, ok = w.claimExtrasChild(childGot, childRef, prewarmPaginationFor(ctx, child.Path), merged, owner, listed); !ok {
 					continue
 				}
 				bumpPrewarmUnitsPlanned(1)
 			}
 
 			// #966 — the SAME child entry as the page-1 children loop
-			// (descendChildren): walkChild owns the child's pagination. The
-			// child's seed entry has no parent to prune it: a deep page's walk
-			// is not the whole of its parent's children.
-			_ = w.walkChild(ctx, child, childGot, depth, childExtras, "")
+			// (descendChildren): walkChild owns the child's pagination.
+			_ = w.walkChild(ctx, child, childGot, depth, childExtras, owner)
+		}
+		if complete && ctx.Err() == nil {
+			w.navWidgetHarvester.pruneExtrasChildren(owner, listed)
 		}
 
 		// Decide whether to continue. The resolver's
