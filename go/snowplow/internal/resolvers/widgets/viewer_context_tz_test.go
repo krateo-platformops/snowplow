@@ -6,17 +6,17 @@ import (
 )
 
 // tz is a viewer-context key: stripped from the resolve input unless the widget
-// declares it in keyExtras; unrelated keys are untouched.
+// declares it in keyExtras; every other undeclared key is dropped too (#1793).
 func TestViewerContext_TZ_StripUnlessDeclaredInKeyExtras(t *testing.T) {
 	in := func() map[string]any { return map[string]any{"tz": "Europe/Rome", "foo": "bar"} }
 
 	got := stripKept(a3CR(nil, nil), in())
-	if !reflect.DeepEqual(got, map[string]any{"foo": "bar"}) {
-		t.Fatalf("undeclared tz must be stripped (body cannot depend on it) and foo left alone; got %#v", got)
+	if len(got) != 0 {
+		t.Fatalf("undeclared tz must be stripped (body cannot depend on it) and so must every other undeclared key (#1793); got %#v", got)
 	}
 
 	got = stripKept(a3CR(nil, []string{"tz"}), in())
-	if !reflect.DeepEqual(got, in()) {
+	if !reflect.DeepEqual(got, map[string]any{"tz": "Europe/Rome"}) {
 		t.Fatalf("a tz declared in keyExtras must reach the resolve input; got %#v", got)
 	}
 
