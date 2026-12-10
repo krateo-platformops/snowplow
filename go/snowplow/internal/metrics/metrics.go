@@ -2446,7 +2446,12 @@ func registerSecurityInstruments(m metric.Meter) error {
 		return err
 	}
 	lUnparseable, err := gauge("snowplow_learned_classes_secrets_unparseable",
-		"clientconfig Secrets no class could be read from (#262).")
+		"clientconfig Secrets no class could be read from (#262): format drift. A Secret authn stripped is counted in snowplow_learned_classes_secrets_stripped instead.")
+	if err != nil {
+		return err
+	}
+	lStripped, err := gauge("snowplow_learned_classes_secrets_stripped",
+		"clientconfig Secrets authn stripped of their expired credential (#1801): an expected state, not format drift. Their classes are not learned.")
 	if err != nil {
 		return err
 	}
@@ -2503,6 +2508,7 @@ func registerSecurityInstruments(m metric.Meter) error {
 		o.ObserveInt64(lNavOnly, int64(cache.LearnedNavOnly()))
 		o.ObserveInt64(lFromSecrets, int64(fromSecrets))
 		o.ObserveInt64(lUnparseable, int64(unparseable))
+		o.ObserveInt64(lStripped, int64(cache.LearnedStrippedSecrets()))
 		o.ObserveInt64(lClientconfig, int64(cache.LearnedClientconfigSecrets()))
 		if capacity := cache.LearnedAdmissionCapacity(); capacity != nil {
 			for _, stat := range learnedCapacityStats {
@@ -2521,7 +2527,7 @@ func registerSecurityInstruments(m metric.Meter) error {
 		}
 		return nil
 	}, driftDeclined, repick, remint, evictUnstorable, knownStaleServed, knownStaleRerun, bsHits, bsMisses, bsRefused, bsEntries,
-		lRegistered, lSeeded, lUnseeded, lNavOnly, lFromSecrets, lUnparseable, lClientconfig,
+		lRegistered, lSeeded, lUnseeded, lNavOnly, lFromSecrets, lUnparseable, lStripped, lClientconfig,
 		lCapacity, lBound)
 	return err
 }

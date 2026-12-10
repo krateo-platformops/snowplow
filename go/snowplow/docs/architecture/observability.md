@@ -778,7 +778,7 @@ Rules the mirror follows:
 | `snowplow_binding_set_memo_hits` / `_misses` / `_refused` | counter (sum) | subject binding-set digest memo (#424). The memo shard swaps on every RBAC snapshot publish | hit ratio `hits/(hits+misses)` high once warm. `refused` = 0 (cap 4096 per shard) |
 | `snowplow_binding_set_memo_entries` | gauge | live entries in the current memo shard | ≈ active identities |
 | `snowplow_learned_classes_registered` / `_seeded` / `_unseeded_capacity` / `_nav_only` | gauge | learned identity classes (#262): in the registry, admitted with ≥1 distinct target, left out by the capacity bound, seeded nav-only at boot then dropped | `seeded` ≈ 0 on group-only RBAC clusters (a group-only member is not a distinct target) |
-| `snowplow_learned_classes_from_secrets` / `_secrets_unparseable`, `snowplow_learned_clientconfig_secrets` | gauge | classes backed by a `*-clientconfig` Secret, Secrets no class could be read from, and every `*-clientconfig` Secret seen | **ALARM: `from_secrets == 0` while `clientconfig_secrets > 0`** (authn's certificate format moved) |
+| `snowplow_learned_classes_from_secrets` / `_secrets_unparseable` / `_secrets_stripped`, `snowplow_learned_clientconfig_secrets` | gauge | classes backed by a `*-clientconfig` Secret, Secrets no class could be read from (format drift), Secrets authn stripped of their expired credential (#1801: annotation `authn.krateo.io/credential-stripped-at` and no certificate; never counted unparseable), and every `*-clientconfig` Secret seen | **ALARM: `from_secrets == 0` while `clientconfig_secrets - secrets_stripped > 0`** (authn's certificate format moved); `secrets_stripped` alone is expected, not an alarm |
 | `snowplow_learned_classes_capacity{stat}` | gauge | the measured inputs of the last learned-class bound decision (booleans as 0/1) | informational |
 | `snowplow_learned_classes_capacity_bound{bound}` | gauge | 1 on the bound that limited the last decision, 0 on the others; no series before the first decision | informational |
 
@@ -1329,6 +1329,7 @@ WITH
    'gauge:snowplow_learned_classes_seeded',
    'gauge:snowplow_learned_classes_from_secrets',
    'gauge:snowplow_learned_classes_secrets_unparseable',
+   'gauge:snowplow_learned_classes_secrets_stripped',
    'gauge:snowplow_learned_clientconfig_secrets'] AS expected
 SELECT r.pod,
        arrayFilter(x -> NOT has(s.present, x), expected) AS missing,
@@ -1433,21 +1434,24 @@ WITH
     GROUP BY pod
     HAVING min(TimeUnix) >= {since}
   )
-SELECT pod, from_secrets, clientconfig_secrets, unparseable
+SELECT pod, from_secrets, clientconfig_secrets, unparseable, stripped
 FROM (
   SELECT ResourceAttributes['k8s.pod.name'] AS pod,
          argMaxIf(Value, TimeUnix, MetricName = 'snowplow_learned_classes_from_secrets') AS from_secrets,
          argMaxIf(Value, TimeUnix, MetricName = 'snowplow_learned_clientconfig_secrets') AS clientconfig_secrets,
-         argMaxIf(Value, TimeUnix, MetricName = 'snowplow_learned_classes_secrets_unparseable') AS unparseable
+         argMaxIf(Value, TimeUnix, MetricName = 'snowplow_learned_classes_secrets_unparseable') AS unparseable,
+         argMaxIf(Value, TimeUnix, MetricName = 'snowplow_learned_classes_secrets_stripped') AS stripped
   FROM otel_metrics_gauge
   WHERE ServiceName = 'snowplow'
     AND (ResourceAttributes['k8s.pod.name'], ResourceAttributes['service.version']) IN (SELECT pod, version FROM roster)
     AND TimeUnix >= {since}
     AND MetricName IN ('snowplow_learned_classes_from_secrets', 'snowplow_learned_clientconfig_secrets',
-                       'snowplow_learned_classes_secrets_unparseable')
+                       'snowplow_learned_classes_secrets_unparseable', 'snowplow_learned_classes_secrets_stripped')
   GROUP BY pod
 )
-WHERE from_secrets = 0 AND clientconfig_secrets > 0
+-- #1801: a Secret authn stripped of its expired credential holds no
+-- certificate by design; only the others can show a format move.
+WHERE from_secrets = 0 AND clientconfig_secrets - stripped > 0
 ```
 
 **3. `unguarded_put == 0`.** A non-zero value is #375 drift (a resolve entry
