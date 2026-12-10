@@ -552,7 +552,7 @@ func iterateApiRefPages(
 		// #1792 — this page's walk owns the extras-bearing entries it lists
 		// (owner: the page's own entry key), as the page-1 walk does, and prunes
 		// the ones it no longer lists after a complete, non-degraded read.
-		owner := navWidgetHarvestKey(gvr, ns, name, pageN.PerPage, pageN.Page, extras)
+		owner := pageOwnerKey(navWidgetHarvestKey(gvr, ns, name, pg.PerPage, pg.Page, extras), pg.Page, pageN.Page)
 		listed := map[string]struct{}{}
 		complete := true
 		if s := cache.StageErrorSinkFromContext(resolveCtx); s != nil && s.Count() > 0 {

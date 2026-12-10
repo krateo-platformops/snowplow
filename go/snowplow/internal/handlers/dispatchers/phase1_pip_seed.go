@@ -80,6 +80,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -526,13 +528,69 @@ func (h *navWidgetHarvester) harvestNavWidget(w *unstructured.Unstructured, gvr 
 
 // addOwnerLocked records owner as an owner of the entry e stored under key.
 // Called with h.mu held.
+//
+// The invariant of the owner sets: every owner key on every entry resolves to a
+// live seed entry (ownerBaseKey). An owner whose entry is not live is not
+// recorded; the entry it would have owned is kept, unowned, as an entry no walk
+// prunes.
 func (h *navWidgetHarvester) addOwnerLocked(key string, e navWidgetEntry, owner string) {
-	if e.Owners == nil {
-		e.Owners = map[string]struct{}{}
+	if _, live := h.entries[ownerBaseKey(owner)]; live {
+		if e.Owners == nil {
+			e.Owners = map[string]struct{}{}
+		}
+		e.Owners[owner] = struct{}{}
+		h.owned.Store(true)
 	}
-	e.Owners[owner] = struct{}{}
 	h.entries[key] = e
-	h.owned.Store(true)
+}
+
+// pageOwnerSuffix marks the owner key of a deep page of a seed entry.
+const pageOwnerSuffix = "@page="
+
+// pageOwnerKey is the owner key of page `page` of the walked widget whose
+// first-page seed entry is `base` (firstPage is that entry's page). The first
+// page is owned by the entry itself; a later page by a key derived from it, so
+// the entry's removal takes every page's key with it, and a walk of one page
+// prunes only the children that page listed.
+func pageOwnerKey(base string, firstPage, page int) string {
+	if page == firstPage {
+		return base
+	}
+	return base + pageOwnerSuffix + strconv.Itoa(page)
+}
+
+// ownerBaseKey is the seed-entry key an owner key derives from: the key itself,
+// or the entry a pageOwnerKey was derived from. An entry key ends in a digit (no
+// extras) or in the closing brace of the extras JSON, never in the suffix.
+func ownerBaseKey(owner string) string {
+	if i := strings.LastIndex(owner, pageOwnerSuffix); i >= 0 {
+		return owner[:i]
+	}
+	return owner
+}
+
+// removedEntriesLocked is the cascade of an entry's removal (a prune, or
+// forgetCoordinate): every owner key derived from a removed entry, on every
+// page, leaves every entry's owner set, and an entry left with no owner is
+// removed in turn. Called with h.mu held.
+func (h *navWidgetHarvester) removedEntriesLocked(removed []string) {
+	for len(removed) > 0 {
+		k := removed[len(removed)-1]
+		removed = removed[:len(removed)-1]
+		for ek, e := range h.entries {
+			had := false
+			for o := range e.Owners {
+				if ownerBaseKey(o) == k {
+					delete(e.Owners, o)
+					had = true
+				}
+			}
+			if had && len(e.Owners) == 0 {
+				delete(h.entries, ek)
+				removed = append(removed, ek)
+			}
+		}
+	}
 }
 
 // addOwner records owner as an owner of the extras-bearing entry stored under
@@ -567,26 +625,21 @@ func (h *navWidgetHarvester) pruneExtrasChildren(owner string, listed map[string
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.pruneScans.Add(1)
-	drop := func(o string, only func(key string) bool) []string {
-		var removed []string
-		for k, e := range h.entries {
-			if _, ok := e.Owners[o]; !ok || !only(k) {
-				continue
-			}
-			delete(e.Owners, o)
-			if len(e.Owners) == 0 {
-				delete(h.entries, k)
-				removed = append(removed, k)
-			}
+	var removed []string
+	for k, e := range h.entries {
+		if _, ok := e.Owners[owner]; !ok {
+			continue
 		}
-		return removed
+		if _, ok := listed[k]; ok {
+			continue
+		}
+		delete(e.Owners, owner)
+		if len(e.Owners) == 0 {
+			delete(h.entries, k)
+			removed = append(removed, k)
+		}
 	}
-	removed := drop(owner, func(k string) bool { _, ok := listed[k]; return !ok })
-	for len(removed) > 0 {
-		k := removed[len(removed)-1]
-		removed = removed[:len(removed)-1]
-		removed = append(removed, drop(k, func(string) bool { return true })...)
-	}
+	h.removedEntriesLocked(removed)
 }
 
 // navWidgetHarvestKey is the canonical dedup key for harvested
@@ -630,12 +683,18 @@ func (h *navWidgetHarvester) forgetCoordinate(gvr schema.GroupVersionResource, n
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	dropped := 0
+	var removed []string
 	for k, e := range h.entries {
 		if e.GVR != gvr || e.Namespace != ns || e.Name != name {
 			continue
 		}
 		delete(h.entries, k)
+		removed = append(removed, k)
 		dropped++
+	}
+	// #1792 — what the dropped entries owned goes with them, as after a prune.
+	if h.owned.Load() {
+		h.removedEntriesLocked(removed)
 	}
 	// 1.12.7 observability — count the EFFECT, at the removal. One widget can
 	// hold several entries (one per pagination tuple), so this may move by more

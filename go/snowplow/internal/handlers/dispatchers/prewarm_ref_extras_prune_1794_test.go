@@ -153,6 +153,8 @@ func TestReview1794_N3_DeepPagesOwnAndPruneTheirChildren(t *testing.T) {
 
 	// drain runs the real iterateApiRefPages (pages 2 and 3), each page listing
 	// the currencies pages[page].
+	// The drain job's first page is a live seed entry, as the walk made it.
+	f.env.deps.navHarv.harvestNavWidget(f.cr(t, e1792Root), h643WidgetGVR, newPrewarmPagination(5, 1), nil, "")
 	r1794DrainEnv(t) // once: it takes the package pagination lock
 	phase1MaxApiRefPagesForTest = 3
 	drain := func(pages map[int][]string) {
