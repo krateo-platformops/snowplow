@@ -88,7 +88,46 @@ func (m *propModel) liveKeys() []string {
 	return keys
 }
 
-// check asserts the three invariants.
+// extrasEntry is a random live extras-bearing entry.
+func (m *propModel) extrasEntry(rng *rand.Rand) (navWidgetEntry, bool) {
+	m.h.mu.Lock()
+	defer m.h.mu.Unlock()
+	var keys []string
+	for k, e := range m.h.entries {
+		if len(e.Extras) > 0 {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) == 0 {
+		return navWidgetEntry{}, false
+	}
+	sort.Strings(keys)
+	return m.h.entries[keys[rng.Intn(len(keys))]], true
+}
+
+// reachesRoot reports whether the entry under key reaches an entry without
+// extras through its owners (visited guards the cycles).
+func reachesRoot(h *navWidgetHarvester, key string, visited map[string]bool) bool {
+	e, ok := h.entries[key]
+	if !ok {
+		return false
+	}
+	if len(e.Extras) == 0 {
+		return true
+	}
+	if visited[key] {
+		return false
+	}
+	visited[key] = true
+	for o := range e.Owners {
+		if reachesRoot(h, o.base, visited) {
+			return true
+		}
+	}
+	return false
+}
+
+// check asserts the four invariants.
 func (m *propModel) check() error {
 	if err := ownersResolve(m.h); err != nil { // (a) every owner resolves to a live entry
 		return fmt.Errorf("(a) %v", err)
@@ -98,6 +137,11 @@ func (m *propModel) check() error {
 	for k, e := range m.h.entries { // (b) no extras entry without an owner
 		if len(e.Extras) > 0 && len(e.Owners) == 0 {
 			return fmt.Errorf("(b) the extras entry %q has no owner", k)
+		}
+	}
+	for k, e := range m.h.entries { // (d) every extras entry reaches a root through owners
+		if len(e.Extras) > 0 && !reachesRoot(m.h, k, map[string]bool{}) {
+			return fmt.Errorf("(d) the extras entry %q reaches no root through its owners", k)
 		}
 	}
 	for o, listed := range m.lists { // (c) a live owner's latest complete walk still lists it
@@ -139,8 +183,14 @@ func TestReview1794_F4_OwnershipInvariantsHoldUnderAnySequence(t *testing.T) {
 				for i := 0; i < rng.Intn(4); i++ {
 					n := names[rng.Intn(len(names))]
 					ex := map[string]any{"k": propValue(rng)}
-					harvestOwned(m.h, o1794Widget(n), o1794GVR, unpaginatedPrewarm, ex, o)
-					listed[o1794Key(n, -1, -1, ex)] = struct{}{}
+					pg := unpaginatedPrewarm
+					if rng.Intn(3) == 0 { // a back edge or a self edge: list an entry that is already there
+						if e, ok := m.extrasEntry(rng); ok {
+							n, ex, pg = e.Name, e.Extras, e.Pagination
+						}
+					}
+					harvestOwned(m.h, o1794Widget(n), o1794GVR, pg, ex, o)
+					listed[navWidgetHarvestKey(o1794GVR, "ns", n, pg.PerPage, pg.Page, ex)] = struct{}{}
 				}
 				log = append(log, fmt.Sprintf("walk owner=%q page=%d lists=%d", o.base, o.page, len(listed)))
 				if _, live := m.h.entries[o.base]; live {

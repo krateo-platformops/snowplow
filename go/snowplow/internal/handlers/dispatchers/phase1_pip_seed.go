@@ -192,10 +192,14 @@ type navWidgetEntry struct {
 	// Owners (#1792) are the walks (walkOwner: the harvest key of the walked entry,
 	// and the page walked) of the widgets whose descent listed this
 	// extras-bearing entry. A complete walk of an owner that no longer lists it
-	// drops that owner; an entry with no owner left is removed
-	// (pruneExtrasChildren). nil for an entry that carries no extras, which no
-	// walk ever prunes.
+	// drops that owner; an entry no longer reachable from a root through owner
+	// edges is removed (sweepUnreachableLocked). nil for an entry that carries no
+	// extras, which no walk ever prunes.
 	Owners map[walkOwner]struct{}
+
+	// Rooted marks an extras-bearing entry harvested with no owner: a root of the
+	// reachability sweep. An entry without extras is a root by its nature.
+	Rooted bool
 
 	// #42 FIX-E — FIRST-NAV WALK ORDER. A monotonic sequence number
 	// assigned at harvest time. The Phase-1 walk visits nav roots in
@@ -526,6 +530,7 @@ func (h *navWidgetHarvester) harvestNavWidget(w *unstructured.Unstructured, gvr 
 		h.addOwnerLocked(key, e, owner)
 		return
 	}
+	e.Rooted = true
 	h.entries[key] = e
 }
 
@@ -565,25 +570,48 @@ func (h *navWidgetHarvester) addOwnerLocked(key string, e navWidgetEntry, owner 
 	h.entries[key] = e
 }
 
-// removedEntriesLocked is the cascade of an entry's removal (a prune, or
-// forgetCoordinate): every owner whose base is a removed entry, on every page,
-// leaves every entry's owner set, and an entry left with no owner is removed in
-// turn. Called with h.mu held.
-func (h *navWidgetHarvester) removedEntriesLocked(removed []string) {
-	for len(removed) > 0 {
-		k := removed[len(removed)-1]
-		removed = removed[:len(removed)-1]
-		for ek, e := range h.entries {
-			had := false
-			for o := range e.Owners {
-				if o.base == k {
-					delete(e.Owners, o)
-					had = true
-				}
+// sweepUnreachableLocked is the removal of every extras entry no root reaches.
+// The owner edges are a graph: an owner's base entry points at each entry that
+// lists it as an owner. A root is an entry without extras, or an extras entry
+// harvested with no owner. The sweep marks from the roots along the edges and
+// removes every unmarked extras entry, so a removal (a prune, or
+// forgetCoordinate) takes the whole subtree below it, on every page, and a
+// cycle (A lists B and B lists A, or A lists itself) that no root reaches goes
+// with it, which a count of owners cannot collect. Owners whose base is gone
+// leave the entries that remain. Each entry is visited at most once. Called with
+// h.mu held, after every prune and every forgetCoordinate that has extras.
+func (h *navWidgetHarvester) sweepUnreachableLocked() {
+	children := make(map[string][]string)
+	marked := make(map[string]struct{}, len(h.entries))
+	queue := make([]string, 0, len(h.entries))
+	for k, e := range h.entries {
+		if len(e.Extras) == 0 || e.Rooted {
+			marked[k] = struct{}{}
+			queue = append(queue, k)
+		}
+		for o := range e.Owners {
+			children[o.base] = append(children[o.base], k)
+		}
+	}
+	for len(queue) > 0 {
+		k := queue[len(queue)-1]
+		queue = queue[:len(queue)-1]
+		for _, c := range children[k] {
+			if _, ok := marked[c]; !ok {
+				marked[c] = struct{}{}
+				queue = append(queue, c)
 			}
-			if had && len(e.Owners) == 0 {
-				delete(h.entries, ek)
-				removed = append(removed, ek)
+		}
+	}
+	for k := range h.entries {
+		if _, ok := marked[k]; !ok {
+			delete(h.entries, k)
+		}
+	}
+	for _, e := range h.entries {
+		for o := range e.Owners {
+			if _, live := h.entries[o.base]; !live {
+				delete(e.Owners, o)
 			}
 		}
 	}
@@ -608,9 +636,8 @@ func (h *navWidgetHarvester) addOwner(key string, owner walkOwner) {
 // completed without degradation, and `listed` the harvest keys of every
 // extras-bearing child that descent reached. An entry that has `owner` among its
 // owners and is not in `listed` is no longer listed by it: the owner is dropped,
-// and an entry left with no owner is removed. Removal cascades: a removed entry
-// is no longer an owner of the entries it owned. A child listed by two owners
-// stays while either lists it.
+// and the sweep removes what no root reaches any more (sweepUnreachableLocked).
+// A child listed by two owners stays while either lists it.
 //
 // A pass that has recorded no extras-bearing entry returns before taking the
 // lock: a walk with no extras does no pruning work.
@@ -621,7 +648,6 @@ func (h *navWidgetHarvester) pruneExtrasChildren(owner walkOwner, listed map[str
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.pruneScans.Add(1)
-	var removed []string
 	for k, e := range h.entries {
 		if _, ok := e.Owners[owner]; !ok {
 			continue
@@ -630,12 +656,8 @@ func (h *navWidgetHarvester) pruneExtrasChildren(owner walkOwner, listed map[str
 			continue
 		}
 		delete(e.Owners, owner)
-		if len(e.Owners) == 0 {
-			delete(h.entries, k)
-			removed = append(removed, k)
-		}
 	}
-	h.removedEntriesLocked(removed)
+	h.sweepUnreachableLocked()
 }
 
 // navWidgetHarvestKey is the canonical dedup key for harvested
@@ -679,18 +701,16 @@ func (h *navWidgetHarvester) forgetCoordinate(gvr schema.GroupVersionResource, n
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	dropped := 0
-	var removed []string
 	for k, e := range h.entries {
 		if e.GVR != gvr || e.Namespace != ns || e.Name != name {
 			continue
 		}
 		delete(h.entries, k)
-		removed = append(removed, k)
 		dropped++
 	}
 	// #1792 — what the dropped entries owned goes with them, as after a prune.
 	if h.owned.Load() {
-		h.removedEntriesLocked(removed)
+		h.sweepUnreachableLocked()
 	}
 	// 1.12.7 observability — count the EFFECT, at the removal. One widget can
 	// hold several entries (one per pagination tuple), so this may move by more
