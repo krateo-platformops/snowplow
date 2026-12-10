@@ -82,6 +82,9 @@ type WalkChildRef struct {
 	Path    string
 	Verb    string
 	Allowed bool
+	// Extras are the ref's own extras (#1792): the child is walked with them,
+	// so a replay must hand them back.
+	Extras map[string]any
 }
 
 // SecretVersion is one endpointRef Secret's name and resourceVersion.

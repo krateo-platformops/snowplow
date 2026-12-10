@@ -218,14 +218,14 @@ func TestIssue1233_ContentPrewarmStoresNothingOnAPartialSnapshot(t *testing.T) {
 			if err := unstructured.SetNestedField(res.Object, "content", "status", "widgetData", "label"); err != nil {
 				t.Fatalf("setup: %v", err)
 			}
-			key, _ := widgetContentL1Key(h1WidgetGVR, h1NS, h1WName, -1, -1)
+			key, _ := widgetContentL1Key(h1WidgetGVR, h1NS, h1WName, -1, -1, nil)
 			if key == "" {
 				t.Fatal("PRE: the widgetContent layer must be live")
 			}
 			label := cache.RefDenialOriginPrewarmPath + "/" + cache.CacheEntryClassWidgetContent
 			before := declined1233(label)
 			ctx := cache.WithPrewarmPath(withWidgetContentPutSinks(context.Background()))
-			populateWidgetContentL1(ctx, h1WidgetGVR, in, -1, -1, res, 0)
+			populateWidgetContentL1(ctx, h1WidgetGVR, in, -1, -1, nil, res, 0)
 			_, stored := cache.ResolvedCache().Get(key)
 			got := declined1233(label) - before
 			if !partial {

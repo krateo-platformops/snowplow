@@ -249,7 +249,7 @@ func walk1477(t *testing.T, w *unstructured.Unstructured) (resolved bool) {
 		return map[string]any{}, nil
 	}))
 	t.Cleanup(widgets.SetValidateObjectStatusForTest(func(context.Context, *rest.Config, map[string]any) error { return nil }))
-	if err := newPhase1Walker(nil, h1NS).walk(context.Background(), w, h1WidgetGVR, 1, unpaginatedPrewarm); err != nil {
+	if err := newPhase1Walker(nil, h1NS).walk(context.Background(), w, h1WidgetGVR, 1, unpaginatedPrewarm, nil, walkOwner{}); err != nil {
 		t.Fatalf("walk: %v", err)
 	}
 	return resolved

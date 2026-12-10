@@ -76,6 +76,9 @@ type DataTemplate struct {
 type ResourcesRef struct {
 	Iterator string            `json:"iterator,omitempty"`
 	Template map[string]string `json:"template"`
+	// Extras are the template's extras templates (#1792), one jq template per
+	// key; the other template fields are all strings.
+	Extras map[string]string `json:"extras,omitempty"`
 }
 
 type Widget struct {
@@ -209,6 +212,14 @@ func add(c *Corpus, m map[string]any) {
 			for k, v := range obj(rm, "template") {
 				if s, ok := v.(string); ok {
 					rr.Template[k] = s
+				}
+			}
+			if ex := obj(obj(rm, "template"), "extras"); len(ex) > 0 {
+				rr.Extras = map[string]string{}
+				for k, v := range ex {
+					if s, ok := v.(string); ok {
+						rr.Extras[k] = s
+					}
 				}
 			}
 			w.ResourcesRefs = append(w.ResourcesRefs, rr)

@@ -315,6 +315,9 @@ func iterateApiRefPages(
 	page1Res *unstructured.Unstructured,
 	depth int,
 	pg prewarmPagination,
+	// extras (#1792) are the request extras the first page was resolved with;
+	// every page is resolved, keyed and walked with them.
+	extras map[string]any,
 	authnNS string,
 ) {
 	if in == nil || page1Res == nil || w == nil {
@@ -426,11 +429,28 @@ func iterateApiRefPages(
 			return
 		}
 
+		// #1792 — the widget is read live: when it no longer declares each
+		// extra the job was collected with, there is no cell per value to
+		// warm, and resolving with them would store the page under a key that
+		// leaves them out. Stop, as the seed does (#859).
+		if !requestExtrasFullyDeclared(got.Unstructured.Object, extras) {
+			log.InfoContext(ctx, "phase1.walk.apiref_pagination.extras_undeclared",
+				slog.String("subsystem", "cache"),
+				slog.String("gvr", gvr.String()),
+				slog.String("ns", ns),
+				slog.String("name", name),
+				slog.Int("page", page),
+				slog.Any("extras_keys", extrasKeyNames(extras)),
+			)
+			return
+		}
+
 		// Install the widgetContent L1 key on the resolveCtx (Ship G
 		// AC-G.5 — see walk() for the rationale). #966: the install key,
 		// the resolve below and the populate Put all take pageN, this
 		// page's one pagination.
-		wcKey, _ := widgetContentL1Key(gvr, ns, name, pageN.PerPage, pageN.Page)
+		keyExtras := walkKeyExtras(ctx, got.Unstructured.Object, extras)
+		wcKey, _ := widgetContentL1Key(gvr, ns, name, pageN.PerPage, pageN.Page, keyExtras)
 		// #323 — capture the content cell's generation BEFORE the page resolve
 		// below (paginationResolvePageFn), so populateWidgetContentL1's post-readyz
 		// PutIfGen refuses (rather than resurrecting) if a DELETE lands during this
@@ -471,6 +491,7 @@ func iterateApiRefPages(
 			PerPage: pageN.PerPage,
 			Page:    pageN.Page,
 			Cursor:  cursor,
+			Extras:  extras,
 		})
 		if err != nil {
 			log.WarnContext(resolveCtx, "phase1.walk.apiref_pagination.resolve_failed",
@@ -517,7 +538,7 @@ func iterateApiRefPages(
 		// ctx, so the Cache-A gate inside populateWidgetContentL1 sees this
 		// resolve's sink (parity with walk()).
 		if storePage {
-			populateWidgetContentL1(resolveCtx, gvr, got.Unstructured, pageN.PerPage, pageN.Page, res, wcGen0)
+			populateWidgetContentL1(resolveCtx, gvr, got.Unstructured, pageN.PerPage, pageN.Page, keyExtras, res, wcGen0)
 		} else {
 			bumpPrewarmApiRefCursorPagesUnstored()
 		}
@@ -528,9 +549,21 @@ func iterateApiRefPages(
 		// that already appeared (e.g. a widget shared across pages of
 		// a paginated apiRef RA — rare but possible) is not re-walked.
 		children := extractResourcesRefsItems(res.Object)
+		// #1792 — this page's walk owns the extras-bearing entries it lists
+		// (owner: the page's own entry key), as the page-1 walk does, and prunes
+		// the ones it no longer lists after a complete, non-degraded read.
+		owner := walkOwner{base: navWidgetHarvestKey(gvr, ns, name, pg.PerPage, pg.Page, extras), page: pageN.Page}
+		listed := map[string]struct{}{}
+		complete := true
+		if s := cache.StageErrorSinkFromContext(resolveCtx); s != nil && s.Count() > 0 {
+			complete = false
+		}
 		for _, child := range children {
 			if err := ctx.Err(); err != nil {
 				return
+			}
+			if child.Failed {
+				complete = false
 			}
 			if !walkShouldRecurse(child) {
 				continue
@@ -539,26 +572,46 @@ func iterateApiRefPages(
 			if !ok {
 				continue
 			}
-			key := navWidgetEndpointKey(childRef)
-			if _, seen := w.visited[key]; seen {
-				continue
-			}
-			w.visited[key] = struct{}{}
-
+			// #1792 — the same visit rule as the page-1 children loop
+			// (descendChildren): inherited extras, then the ref's own over
+			// them; a child reached with some is claimed by the subset it
+			// declares, after its fetch.
+			merged := mergeRefExtras(extras, child.Extras)
 			// #156: each NEW child the deeper page reveals is a planned seed
 			// unit (the walk descends it via w.walk below, which seeds the
-			// child's own widgetContent cell). Counted once per unique child
-			// (post visited-set dedup) so units_planned tracks the real
-			// reachable widget-CR count, not re-walks.
-			bumpPrewarmUnitsPlanned(1)
+			// child's own widgetContent cell). Counted once per unique visit
+			// (post visited-set dedup, the extras-keyed one included) so
+			// units_planned tracks the real reachable widget-CR count, not
+			// re-walks.
+			if len(merged) == 0 {
+				if !w.claimVisit(walkVisitKey(childRef, nil)) {
+					continue
+				}
+				bumpPrewarmUnitsPlanned(1)
+			}
 
 			childGot := objects.Get(ctx, childRef)
 			if childGot.Err != nil || childGot.Unstructured == nil {
+				if len(merged) > 0 {
+					complete = false
+				}
 				continue
 			}
+			var childExtras map[string]any
+			if len(merged) > 0 {
+				var ok bool
+				if childExtras, ok = w.claimExtrasChild(childGot, childRef, prewarmPaginationFor(ctx, child.Path), merged, owner, listed); !ok {
+					continue
+				}
+				bumpPrewarmUnitsPlanned(1)
+			}
+
 			// #966 — the SAME child entry as the page-1 children loop
 			// (descendChildren): walkChild owns the child's pagination.
-			_ = w.walkChild(ctx, child, childGot, depth)
+			_ = w.walkChild(ctx, child, childGot, depth, childExtras, owner)
+		}
+		if complete && ctx.Err() == nil {
+			w.navWidgetHarvester.pruneExtrasChildren(owner, listed)
 		}
 
 		// Decide whether to continue. The resolver's

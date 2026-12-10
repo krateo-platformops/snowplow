@@ -359,7 +359,7 @@ func (e *r378Env) fill(t *testing.T) {
 		if err != nil {
 			t.Fatalf("FILL: %v", err)
 		}
-		populateWidgetContentL1(withWidgetContentPutSinks(context.Background()), h1WidgetGVR, obj, -1, -1, e.widgetBody(obj), 0)
+		populateWidgetContentL1(withWidgetContentPutSinks(context.Background()), h1WidgetGVR, obj, -1, -1, nil, e.widgetBody(obj), 0)
 	}
 	// Locate every cell by its stored inputs.
 	byClass := map[string]map[string]bool{}

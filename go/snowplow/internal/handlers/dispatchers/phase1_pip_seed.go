@@ -81,6 +81,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
@@ -182,6 +183,20 @@ type navWidgetEntry struct {
 	// unpaginated key.
 	Pagination prewarmPagination
 
+	// Extras (#1792) are the request extras the walk reached the widget with:
+	// its ref's own extras, when it declares them. The seed resolves AND keys
+	// the cell with them (effectiveKeyExtras), as the dispatcher does for the
+	// /call?extras= the reader makes. nil for a widget reached with none.
+	Extras map[string]any
+
+	// Owners (#1792) are the walks (walkOwner: the harvest key of the walked entry,
+	// and the page walked) of the widgets whose descent listed this
+	// extras-bearing entry. A complete walk of an owner that no longer lists it
+	// drops that owner; an entry no longer reachable from a root through owner
+	// edges is removed (sweepUnreachableLocked). nil for an entry that carries no
+	// extras, which no walk ever prunes.
+	Owners map[walkOwner]struct{}
+
 	// #42 FIX-E — FIRST-NAV WALK ORDER. A monotonic sequence number
 	// assigned at harvest time. The Phase-1 walk visits nav roots in
 	// config.json order (default-route/dashboard subtree first —
@@ -227,6 +242,20 @@ type navWidgetEntry struct {
 // contentPrewarmHarvester.
 type navWidgetHarvester struct {
 	mu      sync.Mutex
+	// owned is set once any extras-bearing entry has an owner (#1792): until
+	// then pruneExtrasChildren has nothing to do and does not take mu.
+	owned atomic.Bool
+
+	// children (#1792) is the reverse index of the owner edges: the harvest key of
+	// a walked entry -> the keys of the extras entries that have it as an owner
+	// (on any page). Maintained with every change of an Owners set, under mu, so a
+	// prune visits its own children and a sweep walks the edges without scanning.
+	children map[string]map[string]struct{}
+	// pruneScans counts the prune passes that took mu (read by a test).
+	pruneScans atomic.Uint64
+
+	// sweeps counts the reachability sweeps (read by a test): a steady pass has none.
+	sweeps atomic.Uint64
 	entries map[string]navWidgetEntry
 	// #42 FIX-E — monotonic harvest-order counter. Incremented under mu on
 	// each FIRST harvest of a distinct widget so NavOrder captures the walk's
@@ -442,11 +471,15 @@ func (h *navWidgetHarvester) BeginRoot() {
 // different roots reaching the same widget via the same pagination yield
 // one Put (idempotent — the resolver output is per-cohort identical for
 // a given pagination).
-func (h *navWidgetHarvester) harvestNavWidget(w *unstructured.Unstructured, gvr schema.GroupVersionResource, pg prewarmPagination) {
+//
+// owner (#1792) is the entry key of the walked widget whose descent reached an
+// extras-bearing entry; every owner that reaches it is recorded, the first
+// harvest or not. An entry without extras has no owner.
+func (h *navWidgetHarvester) harvestNavWidget(w *unstructured.Unstructured, gvr schema.GroupVersionResource, pg prewarmPagination, extras map[string]any, owner walkOwner) {
 	if h == nil || w == nil {
 		return
 	}
-	key := navWidgetHarvestKey(gvr, w.GetNamespace(), w.GetName(), pg.PerPage, pg.Page)
+	key := navWidgetHarvestKey(gvr, w.GetNamespace(), w.GetName(), pg.PerPage, pg.Page, extras)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	// ── 1.12.7 / #220 — RECORD THE REACH, ABOVE THE DEDUPE RETURN BELOW.
@@ -461,7 +494,16 @@ func (h *navWidgetHarvester) harvestNavWidget(w *unstructured.Unstructured, gvr 
 		h.passReached = map[string]struct{}{}
 	}
 	h.passReached[navWidgetCoordKey(gvr, w.GetNamespace(), w.GetName())] = struct{}{}
-	if _, seen := h.entries[key]; seen {
+	owned := !owner.none() && len(extras) > 0
+	if len(extras) > 0 && (owner.none() || !h.ownerLiveLocked(owner)) {
+		// No live owner lists this child: it has no place in the seed set. The
+		// roots of the seed set are the entries without extras.
+		return
+	}
+	if e, seen := h.entries[key]; seen {
+		if owned {
+			h.addOwnerLocked(key, e, owner)
+		}
 		// First-write-wins for the entry's STAMPS (NavOrder, RootIndex, the
 		// pagination tuple): the walk's visited-set already prevents
 		// re-traversal within a pass, and a second sighting across roots is the
@@ -481,13 +523,197 @@ func (h *navWidgetHarvester) harvestNavWidget(w *unstructured.Unstructured, gvr 
 	if rootIdx < 0 {
 		rootIdx = 0
 	}
-	h.entries[key] = navWidgetEntry{
+	e := navWidgetEntry{
 		GVR:        gvr,
 		Namespace:  w.GetNamespace(),
 		Name:       w.GetName(),
 		Pagination: pg,
+		Extras:     extras,
 		NavOrder:   seq,
 		RootIndex:  rootIdx,
+	}
+	if owned {
+		h.addOwnerLocked(key, e, owner)
+		return
+	}
+	h.entries[key] = e
+}
+
+// walkOwner is the identity of one walk of a seed entry: the entry's harvest key
+// and the page of it that was walked. Compared field by field, never encoded in
+// a string: an extras value may hold any characters. The zero value is "no
+// owner" (a root, or a walk with no extras).
+type walkOwner struct {
+	base string
+	page int
+}
+
+// none reports whether o is the absence of an owner.
+func (o walkOwner) none() bool { return o.base == "" }
+
+// ownerLiveLocked reports whether the entry an owner names is live. Called with
+// h.mu held.
+//
+// The invariants of the owner sets: every owner on every entry names a live seed
+// entry, and an extras entry reached through an owner exists only while it has
+// one. A child reachable only from a dead owner (a drain job collected before a
+// later walk pruned its parent variant, or a parent forgotten mid-walk) is not
+// created and not kept.
+func (h *navWidgetHarvester) ownerLiveLocked(owner walkOwner) bool {
+	_, live := h.entries[owner.base]
+	return live
+}
+
+// addOwnerLocked records owner on the entry e stored under key. Called with h.mu
+// held, and only for a live owner.
+func (h *navWidgetHarvester) addOwnerLocked(key string, e navWidgetEntry, owner walkOwner) {
+	if e.Owners == nil {
+		e.Owners = map[walkOwner]struct{}{}
+	}
+	e.Owners[owner] = struct{}{}
+	if h.children == nil {
+		h.children = map[string]map[string]struct{}{}
+	}
+	kids := h.children[owner.base]
+	if kids == nil {
+		kids = map[string]struct{}{}
+		h.children[owner.base] = kids
+	}
+	kids[key] = struct{}{}
+	h.owned.Store(true)
+	h.entries[key] = e
+}
+
+// dropEntryLocked removes the entry under key and keeps the index and the owner
+// sets whole: the entry leaves the child sets of its owners' bases, and the
+// owners it was the base of leave the entries they owned. Called with h.mu held.
+func (h *navWidgetHarvester) dropEntryLocked(key string) {
+	e, ok := h.entries[key]
+	if !ok {
+		return
+	}
+	for o := range e.Owners {
+		if kids := h.children[o.base]; kids != nil {
+			delete(kids, key)
+			if len(kids) == 0 {
+				delete(h.children, o.base)
+			}
+		}
+	}
+	for c := range h.children[key] {
+		ce, live := h.entries[c]
+		if !live {
+			continue
+		}
+		for o := range ce.Owners {
+			if o.base == key {
+				delete(ce.Owners, o)
+			}
+		}
+	}
+	delete(h.children, key)
+	delete(h.entries, key)
+}
+
+// sweepUnreachableLocked is the removal of every extras entry no root reaches.
+// The owner edges are a graph (h.children): an owner's base entry points at each
+// entry that lists it as an owner. The roots are the entries without extras. The
+// sweep marks from the roots along the edges and removes every unmarked entry, so
+// a removal (a prune, or forgetCoordinate) takes the whole subtree below it, on
+// every page, and a cycle (A lists B and B lists A, or A lists itself) that no
+// root reaches goes with it, which a count of owners cannot collect. It runs only
+// after a removal: dropping an owner edge or an entry is the only thing that can
+// leave an entry unreachable. Called with h.mu held.
+func (h *navWidgetHarvester) sweepUnreachableLocked() {
+	h.sweeps.Add(1)
+	marked := make(map[string]struct{}, len(h.entries))
+	queue := make([]string, 0, len(h.entries))
+	for k, e := range h.entries {
+		if len(e.Extras) == 0 {
+			marked[k] = struct{}{}
+			queue = append(queue, k)
+		}
+	}
+	for len(queue) > 0 {
+		k := queue[len(queue)-1]
+		queue = queue[:len(queue)-1]
+		for c := range h.children[k] {
+			if _, ok := marked[c]; !ok {
+				marked[c] = struct{}{}
+				queue = append(queue, c)
+			}
+		}
+	}
+	var dead []string
+	for k := range h.entries {
+		if _, ok := marked[k]; !ok {
+			dead = append(dead, k)
+		}
+	}
+	for _, k := range dead {
+		h.dropEntryLocked(k)
+	}
+}
+
+// addOwner records owner as an owner of the extras-bearing entry stored under
+// key, when there is one: a walk that reaches a child another walk already
+// claimed still lists it.
+func (h *navWidgetHarvester) addOwner(key string, owner walkOwner) {
+	if h == nil || owner.none() {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if e, ok := h.entries[key]; ok && len(e.Extras) > 0 && h.ownerLiveLocked(owner) {
+		h.addOwnerLocked(key, e, owner)
+	}
+}
+
+// pruneExtrasChildren is the removal path of an extras-bearing seed entry
+// (#1792). `owner` is the entry key of a walked widget whose descent just
+// completed without degradation, and `listed` the harvest keys of every
+// extras-bearing child that descent reached. An entry that has `owner` among its
+// owners and is not in `listed` is no longer listed by it: the owner is dropped,
+// and the sweep removes what no root reaches any more (sweepUnreachableLocked).
+// A child listed by two owners stays while either lists it.
+//
+// A pass that has recorded no extras-bearing entry returns before taking the
+// lock: a walk with no extras does no pruning work.
+func (h *navWidgetHarvester) pruneExtrasChildren(owner walkOwner, listed map[string]struct{}) {
+	if h == nil || owner.none() || !h.owned.Load() {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.pruneScans.Add(1)
+	kids := h.children[owner.base]
+	dropped := false
+	for k := range kids {
+		e := h.entries[k]
+		if _, ok := e.Owners[owner]; !ok {
+			continue
+		}
+		if _, ok := listed[k]; ok {
+			continue
+		}
+		delete(e.Owners, owner)
+		dropped = true
+		still := false // another page of the same entry may still own it
+		for o := range e.Owners {
+			if o.base == owner.base {
+				still = true
+				break
+			}
+		}
+		if !still {
+			delete(kids, k)
+		}
+	}
+	if len(kids) == 0 {
+		delete(h.children, owner.base)
+	}
+	if dropped {
+		h.sweepUnreachableLocked()
 	}
 }
 
@@ -495,12 +721,20 @@ func (h *navWidgetHarvester) harvestNavWidget(w *unstructured.Unstructured, gvr 
 // navigation widgets. The tuple matches the dispatcher's serve-time
 // key shape for widgets (dispatchCacheLookupKey at helpers.go:174 takes
 // the same fields).
-func navWidgetHarvestKey(gvr schema.GroupVersionResource, ns, name string, perPage, page int) string {
-	return gvr.String() + "|" + ns + "|" + name + "|" + fmt.Sprintf("%d|%d", perPage, page)
+//
+// #1792: a widget reached with its ref's extras is one entry per distinct
+// extras (each is a cell the seed warms); one reached with none keeps the key
+// it always had.
+func navWidgetHarvestKey(gvr schema.GroupVersionResource, ns, name string, perPage, page int, extras map[string]any) string {
+	k := gvr.String() + "|" + ns + "|" + name + "|" + fmt.Sprintf("%d|%d", perPage, page)
+	if fp := extrasFingerprint(extras); fp != "" {
+		k += "|" + fp
+	}
+	return k
 }
 
 // forgetCoordinate drops every harvested entry for (gvr, ns, name), whatever
-// pagination tuple it was harvested under. 1.12.7 F6b — the ONLY removal path
+// pagination tuple it was harvested under. 1.12.7 F6b — the only removal path for a coordinate (pruneExtrasChildren, #1792, removes an extras-bearing entry the parent no longer lists)
 // on this harvester, and it runs exclusively on an authoritative GONE verdict
 // derived by the dep tracker from a servable informer's indexer
 // (cache.RegisterGoneForgetHook). Returns the number of entries dropped, so
@@ -528,8 +762,12 @@ func (h *navWidgetHarvester) forgetCoordinate(gvr schema.GroupVersionResource, n
 		if e.GVR != gvr || e.Namespace != ns || e.Name != name {
 			continue
 		}
-		delete(h.entries, k)
+		h.dropEntryLocked(k)
 		dropped++
+	}
+	// #1792 — what the dropped entries owned goes with them, as after a prune.
+	if dropped > 0 && h.owned.Load() {
+		h.sweepUnreachableLocked()
 	}
 	// 1.12.7 observability — count the EFFECT, at the removal. One widget can
 	// hold several entries (one per pagination tuple), so this may move by more
@@ -560,6 +798,7 @@ func (h *navWidgetHarvester) snapshot() []navWidgetEntry {
 	out := make([]navWidgetEntry, 0, len(h.entries))
 	for _, e := range h.entries {
 		e.owner = h
+		e.Owners = nil // internal bookkeeping, not part of a snapshot
 		out = append(out, e)
 	}
 	return out
@@ -1399,7 +1638,14 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	// dispatcher key it must match. A2 wires declaredIdentityForKey; the seed ctx
 	// carries the cohort identity (WithUserInfo) so a declared widget's seed key
 	// will fold the same identity a live request folds.
-	seedKeyExtras := effectiveKeyExtras(ctx, w.Object, nil)
+	//
+	// #1792: an entry reached through a ref that carries extras folds them, as
+	// the dispatcher folds the request's. The widget is read live (#859): if it
+	// no longer declares each extra there is no cell per value to warm.
+	if !requestExtrasFullyDeclared(w.Object, e.Extras) {
+		return nil
+	}
+	seedKeyExtras := effectiveKeyExtras(ctx, w.Object, e.Extras)
 
 	// #966 — ONE pagination for this unit: the key below folds pg and the
 	// widgets.Resolve further down resolves with pg. It is the walk's
@@ -1460,7 +1706,7 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	// carried) renders a Secret no customer's request selects, so no customer
 	// key can match the cell. Skipped before the admission, like the per-mode
 	// skip above, so it never consumes the #46 bound.
-	if widgetNeedsRequestExtras(ctx, w) {
+	if widgetNeedsRequestExtras(ctx, w, e.Extras) {
 		logBackgroundResolveSkip(bgSkipSiteWidgetSeed, "widget", w.GetNamespace()+"/"+w.GetName())
 		return nil
 	}
@@ -1635,6 +1881,7 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 		// #966 — the pagination `key` above folds.
 		PerPage: pg.PerPage,
 		Page:    pg.Page,
+		Extras:  e.Extras,
 	})
 	if err != nil {
 		return fmt.Errorf("resolve widget %s/%s: %w", w.GetNamespace(), w.GetName(), err)
@@ -1764,7 +2011,7 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 		)
 		return nil
 	}
-	seedRAFullListForWidget(resCtx, in, authnNS, w.GetNamespace(), w.GetName(), pg)
+	seedRAFullListForWidget(resCtx, in, authnNS, w.GetNamespace(), w.GetName(), pg, e.Extras)
 	return nil
 }
 
@@ -1835,7 +2082,13 @@ func peekLiveWidgetOK(e navWidgetEntry) (*unstructured.Unstructured, bool) {
 // is a harmless extra read (only reached when ResolvedCacheEnabled, see the
 // guard below). The whole block is gated under cache.ResolvedCacheEnabled()
 // so a cache-off process never runs the extra resolve.
-func seedRAFullListForWidget(ctx context.Context, w *unstructured.Unstructured, authnNS, ns, name string, pg prewarmPagination) {
+//
+// requestExtras (#1792) are the extras the entry is seeded with (the ref's
+// merged extras). The full-list is resolved with the apiRef-effective extras a
+// customer request carrying them would use (widgets.ApiRefExtras), so the cell
+// warmed is the one that request reads and an endpointRef they do not select is
+// not rendered (#113/#1477).
+func seedRAFullListForWidget(ctx context.Context, w *unstructured.Unstructured, authnNS, ns, name string, pg prewarmPagination, requestExtras map[string]any) {
 	if !cache.ResolvedCacheEnabled() {
 		return
 	}
@@ -1859,6 +2112,10 @@ func seedRAFullListForWidget(ctx context.Context, w *unstructured.Unstructured, 
 	// Computed BEFORE the pre-check so FIX-G's per-key raKey folds the SAME
 	// extras the RAFullList cell keys on (raKey parity).
 	apiRefInline := widgets.GetApiRefExtras(w.Object)
+	if len(requestExtras) > 0 {
+		// #1792 - what a request carrying them threads into the apiRef.
+		apiRefInline = widgets.ApiRefExtras(ctx, w.Object, requestExtras)
+	}
 
 	// #42 FIX-B (shape-level) + FIX-G (per-key) — SKIP the whole prewarm resolve
 	// when this apiRef→RESTAction is already known NOT sliceable, so the

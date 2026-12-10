@@ -117,6 +117,19 @@ func createResourceRef(ctx context.Context, in *templatesv1.ResourceRefTemplate,
 			return templatesv1.ResourceRef{}, fmt.Errorf("resourcesRefsTemplate %s: %w", f.name, err)
 		}
 	}
+	// #1792 — the ref's own extras: each value is a template evaluated per
+	// item like the fields above. The KEYS are literal (the author names them),
+	// so the error names the key, never a value.
+	if len(in.Template.Extras) > 0 {
+		out.Extras = make(map[string]string, len(in.Template.Extras))
+		for k, q := range in.Template.Extras {
+			v, err := evalJQE(ctx, q, ds)
+			if err != nil {
+				return templatesv1.ResourceRef{}, fmt.Errorf("resourcesRefsTemplate extras[%s]: %w", k, err)
+			}
+			out.Extras[k] = v
+		}
+	}
 	return out, nil
 }
 

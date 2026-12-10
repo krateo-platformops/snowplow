@@ -153,7 +153,7 @@ func walkMarkDeclinedExternal(resCtx context.Context, key string, in *unstructur
 	if !errored {
 		m.WalkChildren = make([]cache.WalkChildRef, 0, len(children))
 		for _, c := range children {
-			m.WalkChildren = append(m.WalkChildren, cache.WalkChildRef{ID: c.ID, Path: c.Path, Verb: c.Verb, Allowed: c.Allowed})
+			m.WalkChildren = append(m.WalkChildren, cache.WalkChildRef{ID: c.ID, Path: c.Path, Verb: c.Verb, Allowed: c.Allowed, Extras: c.Extras})
 		}
 	}
 	set.MarkWith(key, m)
@@ -196,7 +196,7 @@ func walkDeclinedExternalReplay(ctx context.Context, key string, in *unstructure
 	if !m.WalkErrored {
 		r.children = make([]navChildRef, 0, len(m.WalkChildren))
 		for _, c := range m.WalkChildren {
-			r.children = append(r.children, navChildRef{ID: c.ID, Path: c.Path, Verb: c.Verb, Allowed: c.Allowed})
+			r.children = append(r.children, navChildRef{ID: c.ID, Path: c.Path, Verb: c.Verb, Allowed: c.Allowed, Extras: c.Extras})
 		}
 		r.children = walkReplayChildrenFn(r.children)
 	}
