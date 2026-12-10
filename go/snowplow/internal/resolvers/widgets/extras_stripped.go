@@ -43,6 +43,14 @@ func RequestExtrasStrippedSnapshot() map[string]uint64 {
 	return out
 }
 
+// AddRequestExtrasStrippedForTest moves the counter so the OTLP wiring can be
+// asserted from the metrics package. Production MUST NOT use it.
+func AddRequestExtrasStrippedForTest(kind string, n uint64) {
+	extrasStrippedMu.Lock()
+	extrasStrippedCounts[kind] += n
+	extrasStrippedMu.Unlock()
+}
+
 // ResetRequestExtrasStrippedForTest zeroes the counter.
 func ResetRequestExtrasStrippedForTest() {
 	extrasStrippedMu.Lock()

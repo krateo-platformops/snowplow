@@ -142,7 +142,7 @@ a deterministic `fmt.Sprintf("%v", …)` so the key still varies with content.
   parent's already-stripped extras). A request carrying an undeclared extra is served
   the body of a request without it, and its result is cached like any other. **A widget
   that reads a request extra must declare that key in `spec.keyExtras`**; the
-  `snowplow_widget_request_extras_stripped_total{gvr}` counter shows which widget kinds
+  `snowplow_widget_request_extras_stripped_total{kind}` counter shows which widget kinds
   receive extras they do not declare. Only *request* extras are filtered:
   `spec.apiRef.extras` and `spec.resourcesRefsTemplateExtras` are the widget's own,
   already in the key, and are never dropped; a declared request extra still wins over

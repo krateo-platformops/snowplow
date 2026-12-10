@@ -360,7 +360,7 @@ here is load-bearing:
      (`widgets.StripRequestExtras`, the same `FilterDeclaredKeyExtras` the key uses), so the
      request extras a widget resolves with equal the request-extras part of its key and the
      Put is never declined for them. The drop is counted by
-     `snowplow_widget_request_extras_stripped_total{gvr}`. Inline children receive the parent's
+     `snowplow_widget_request_extras_stripped_total{kind}`. Inline children receive the parent's
      already-stripped extras.
    Finally `Deps().Record(cacheKey, gvr, ns, name)` records the self-edge after
    `ensureWatcherInformerForGVR` guarantees the GVR's informer is wired, and

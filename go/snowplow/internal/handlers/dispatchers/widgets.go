@@ -290,6 +290,12 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		got.GVR.Group, got.GVR.Version, got.GVR.Resource,
 		got.Unstructured.GetNamespace(), got.Unstructured.GetName(),
 		perPage, page, keyExtras)
+	if cacheInputs != nil {
+		// #1793: the refresher resolves with the request part only (see
+		// ResolvedKeyInputs.RequestExtras); inline values and identity are not
+		// request extras.
+		cacheInputs.RequestExtras = widgets.FilterDeclaredKeyExtras(got.Unstructured.Object, extras)
+	}
 	// Ship 0.30.188 — diagnostic slog: emit the dispatcher-side cache
 	// key + its components so it can be diff'd against the PIP seed Put
 	// log line at phase1_pip_seed.go and the per-user-fallback Put line

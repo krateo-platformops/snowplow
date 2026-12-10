@@ -1398,7 +1398,7 @@ func registerInformerServeMissInstruments(m metric.Meter) error {
 
 // registerRequestExtrasStrippedInstrument hand-wires #1793's counter onto OTLP
 // (no expvar->OTLP bridge): resolves that dropped request extras the widget's
-// cache key does not fold in, by widget group/version/Kind (attribute "gvr").
+// cache key does not fold in, by widget apiVersion/Kind (attribute "kind").
 // Never a key name (client-chosen), a value or an identity.
 func registerRequestExtrasStrippedInstrument(m metric.Meter) error {
 	c, err := m.Int64ObservableCounter("snowplow_widget_request_extras_stripped_total",
@@ -1408,7 +1408,7 @@ func registerRequestExtrasStrippedInstrument(m metric.Meter) error {
 	}
 	_, err = m.RegisterCallback(func(_ context.Context, o metric.Observer) error {
 		for k, n := range widgets.RequestExtrasStrippedSnapshot() {
-			o.ObserveInt64(c, int64(n), metric.WithAttributes(attribute.String("gvr", k)))
+			o.ObserveInt64(c, int64(n), metric.WithAttributes(attribute.String("kind", k)))
 		}
 		return nil
 	}, c)
