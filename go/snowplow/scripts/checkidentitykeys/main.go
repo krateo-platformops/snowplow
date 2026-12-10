@@ -146,6 +146,8 @@ var storeRegistry = map[string]string{
 	"cache.BootSeededSet.m":                           "no-content",
 	"cache.SeedDeclinedExternalSet.m":                 "no-content",
 	"dispatchers.passDoneSet.m":                       "class-keyed (#643 PR-C resume record per full dispatchCacheLookupKey; the value holds the pointer of the entry this pass Put under that SAME key, compared by identity only and never served)",
+	"dispatchers.widgetSelfExtrasReadMemo":            "no-content (#1793 the request-extras keys a widget's own templates read, per widget at one resourceVersion: a function of the widget spec alone; never a body, never an identity)",
+	"apiref.extrasReadMemo":                           "no-content (#1793 the request-extras keys a RESTAction's templates read, per RESTAction at one resourceVersion: a function of the spec alone; the object is read per request under the requester's own ctx BEFORE the memo is consulted, so a denied read never reaches it)",
 	"cache.bindingsByGVRIndex.byGVR":                  "no-content (identity-free binding index)",
 	"cache.bindingsByGVRIndex.wildcard":               "no-content (identity-free binding index)",
 	"cache.bindingsByGVRIndex.membersByRole":          "no-content (identity-free binding index)",

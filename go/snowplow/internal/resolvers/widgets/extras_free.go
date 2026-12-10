@@ -71,3 +71,15 @@ func WidgetReadsNoRequestExtras(cr map[string]any) bool {
 	}
 	return true
 }
+
+// HasApiRef reports whether the widget declares spec.apiRef at all (presence,
+// not parse: a present but unreadable apiRef still hands the extras to a
+// RESTAction nobody can name). #1793.
+func HasApiRef(cr map[string]any) bool {
+	spec, ok, err := maps.NestedMapNoCopy(cr, "spec")
+	if err != nil || !ok {
+		return false
+	}
+	_, has := spec[apiRefKey]
+	return has
+}

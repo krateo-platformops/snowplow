@@ -195,6 +195,23 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	// so keyExtras never aliases the shared CR.
 	keyExtras := effectiveKeyExtras(req.Context(), got.Unstructured.Object, extras)
 
+	// #1793 — the READ side of the F6 quarantine. A request carrying an extra the
+	// widget does not declare derives the same key as one without it; if the
+	// widget's resolve can READ that extra, the cell stored without it is a body
+	// that ignored it. Such a request is a MISS on both lookups below and its
+	// body is not stored (the Put branch below). A widget that cannot read the
+	// extra keeps its hits. The keys above are unchanged.
+	var readUndeclared bool
+	if !demand && !cache.Disabled() {
+		gvrLabel := got.GVR.String()
+		read, unprovable := undeclaredReadExtras(req.Context(), gvrLabel,
+			got.Unstructured.GetNamespace(), got.Unstructured.GetName(), got.Unstructured.Object, extras)
+		if readUndeclared = len(read)+len(unprovable) > 0; readUndeclared {
+			noteUndeclaredExtraReadMiss(req.Context(), gvrLabel,
+				got.Unstructured.GetNamespace(), got.Unstructured.GetName(), read, unprovable)
+		}
+	}
+
 	// Ship G (0.30.16x) — identity-free widget content L1 lookup runs
 	// FIRST. Same gating semantics as the per-user lookup below
 	// (strictly after EvaluateRBAC at :62-72). The content key is
@@ -227,7 +244,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	// each cohort's own identity → no shared cell, no leak.
 	//
 	// #547 — a demand revalidation resolves; it never reads a cell.
-	if !demand && !isRBACSensitiveApiRefWidget(got.Unstructured.Object) {
+	if !demand && !readUndeclared && !isRBACSensitiveApiRefWidget(got.Unstructured.Object) {
 		contentKey, contentHandle, _ := dispatchWidgetContentKey(req.Context(),
 			got.GVR.Group, got.GVR.Version, got.GVR.Resource,
 			got.Unstructured.GetNamespace(), got.Unstructured.GetName(),
@@ -306,7 +323,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	// a cell resolved under someone else's narrowing). Sibling of FIX-C's
 	// populate-side skip; uniform predicate (serveFromCacheEligible, helpers.go).
 	lookupMiss := cache.LookupResult{Miss: cache.LookupAbsent}
-	if !demand && cacheHandle != nil && serveFromCacheEligible(cacheInputs) {
+	if !demand && !readUndeclared && cacheHandle != nil && serveFromCacheEligible(cacheInputs) {
 		var entry *cache.ResolvedEntry
 		if entry, lookupMiss = l1Get(req.Context(), cacheHandle, cacheKey); lookupMiss.Miss == cache.LookupHit {
 			emitResolvedCacheLookup(log, "widgets", got.GVR.String(), cacheKey, true, entry.SeededAtBoot, len(entry.RawJSON))
@@ -341,6 +358,18 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 			return
 		}
 		emitResolvedCacheLookup(log, "widgets", got.GVR.String(), cacheKey, false, false, 0)
+		pcs.l1Hit = "miss"
+	} else if readUndeclared && cacheHandle != nil && serveFromCacheEligible(cacheInputs) {
+		// #1793 — the lookup is skipped, but the cold serve still names why the key
+		// is absent (the ledger). A read that touches nothing and counts nothing:
+		// the cell, if resident, is not served and is not a customer hit.
+		if p, ok := cacheHandle.(interface {
+			LookupNoTouch(key string) cache.LookupResult
+		}); ok {
+			if r := p.LookupNoTouch(cacheKey); r.Miss != cache.LookupHit {
+				lookupMiss = r
+			}
+		}
 		pcs.l1Hit = "miss"
 	}
 	serve.servedLive(coldCauseOfLookup(req.Context(), cacheHandle, cacheInputs, lookupMiss))
@@ -640,6 +669,17 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 				slog.String("effect", "body served; not persisted"),
 			)
 		}
+	} else if readUndeclared {
+		// #1793 — this request carries an extra the widget reads and does not
+		// declare: its body is shaped by it, so no cell of the keys above (which
+		// drop it) may hold it, whatever the later branches would store. Placed
+		// before the external-TTL Put, which writes under the same key. The same
+		// ledger + counter as the F6 quarantine below; the WARN named the key.
+		bumpWidgetSkippedUndeclaredExtrasPut()
+		if cacheHandle != nil && cacheKey != "" && serveFromCacheEligible(cacheInputs) {
+			noteDeclined(ctx, cacheHandle, cacheKey, cache.DeclineUndeclaredExtras)
+		}
+		serve.declinedBy(cache.DeclineUndeclaredExtras)
 	} else if verdict.ExternalTTL() && cacheHandle != nil && cacheKey != "" && serveFromCacheEligible(cacheInputs) {
 		// External-widget bounded-TTL cache (Option A, 2026-07-10) — the
 		// widget's resolve touched a genuine external endpoint AND the widget

@@ -1598,6 +1598,15 @@ func (c *ResolvedCacheStore) GetNoTouch(key string) (*ResolvedEntry, bool) {
 	return entry, res.Miss == LookupHit
 }
 
+// LookupNoTouch is GetNoTouch for a caller that wants WHY a key is absent, and
+// will not serve the cell whatever it finds (#1793: a request the lookup rule
+// turned into a miss still names its cold cause from the absence ledger). It
+// touches nothing and counts nothing; a resident cell reports LookupHit.
+func (c *ResolvedCacheStore) LookupNoTouch(key string) LookupResult {
+	_, res := c.getCore(key, false)
+	return res
+}
+
 // getCore is the shared body of Get (touch=true) and GetNoTouch (touch=false). The
 // lookup and the lazy TTL/maxAge evicts (including their evict counters) are
 // IDENTICAL on both paths; touch gates the three hit-side customer-warmth effects

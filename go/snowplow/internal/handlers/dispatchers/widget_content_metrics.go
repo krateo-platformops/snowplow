@@ -117,6 +117,7 @@ func registerWidgetContentMetrics() {
 		expvar.Publish("snowplow_widget_skipped_undeclared_extras_put_total", expvar.Func(func() any {
 			return widgetSkippedUndeclaredExtrasPutTotal.Load()
 		}))
+		registerUndeclaredExtraReadMetrics()
 		expvar.Publish("snowplow_widget_undeclared_extras_exempt_total", expvar.Func(func() any {
 			return WidgetUndeclaredExtrasExemptTotal()
 		}))

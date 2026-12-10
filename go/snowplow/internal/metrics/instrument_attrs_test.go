@@ -203,6 +203,10 @@ var closedAttributeKeys = map[string]struct{}{
 	// object/type causes, source is {watch, store_swap, reconcile} (#870
 	// replaced relist_bridge with store_swap).
 	"cause": {}, "source": {},
+	// #1793 — extra_key on snowplow_widget_undeclared_extra_read_miss_total: the
+	// key NAME a widget's own spec templates read (bounded by the specs), or the
+	// constant "_unanalysable"; never a request value or a client-chosen name.
+	"extra_key": {},
 	// #408 moved-remark carrier — a 2-value enum {boot, guarded}.
 	"carrier": {},
 	// #448 drift-decline site {restactions, widgets, seed, refresher} and the

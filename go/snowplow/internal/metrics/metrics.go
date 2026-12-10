@@ -1343,6 +1343,9 @@ func registerInstruments(m metric.Meter, build string) error {
 	if err := registerUndeclaredExtrasExemptInstrument(m); err != nil {
 		return err
 	}
+	if err := registerUndeclaredExtraReadMissInstrument(m); err != nil {
+		return err
+	}
 	if err := registerInformerServeMissInstruments(m); err != nil {
 		return err
 	}
@@ -1408,6 +1411,28 @@ func registerUndeclaredExtrasExemptInstrument(m metric.Meter) error {
 		o.ObserveInt64(exempt, int64(dispatchers.WidgetUndeclaredExtrasExemptTotal()))
 		return nil
 	}, exempt)
+	return err
+}
+
+// registerUndeclaredExtraReadMissInstrument hand-wires #1793's lookup-miss
+// counter onto OTLP (no expvar->OTLP bridge): it reads the typed snapshot its
+// expvar closure reads. Attributes: gvr (a widget GVR) and extra_key, the key
+// NAME a widget's own templates read, or the constant "_unanalysable" when the
+// analysis could not bound them. Never a request value, never an identity, never
+// a client-chosen name. Registered only when the cache is on (CFG-1).
+func registerUndeclaredExtraReadMissInstrument(m metric.Meter) error {
+	c, err := m.Int64ObservableCounter("snowplow_widget_undeclared_extra_read_miss_total",
+		metric.WithDescription("Widget lookups answered as a miss, and not stored, because the request carried an extra the widget's templates read and its spec.keyExtras does not declare (#1793). Add the key to keyExtras to cache it per value."))
+	if err != nil {
+		return err
+	}
+	_, err = m.RegisterCallback(func(_ context.Context, o metric.Observer) error {
+		for k, n := range dispatchers.UndeclaredExtraReadMissSnapshot() {
+			o.ObserveInt64(c, int64(n), metric.WithAttributes(
+				attribute.String("gvr", k[0]), attribute.String("extra_key", k[1])))
+		}
+		return nil
+	}, c)
 	return err
 }
 
