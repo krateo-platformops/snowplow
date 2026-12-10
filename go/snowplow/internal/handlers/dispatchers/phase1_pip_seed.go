@@ -80,8 +80,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -191,13 +189,13 @@ type navWidgetEntry struct {
 	// /call?extras= the reader makes. nil for a widget reached with none.
 	Extras map[string]any
 
-	// Owners (#1792) are the seed-entry keys (navWidgetHarvestKey: coordinate,
-	// pagination, walk extras) of the walked widgets whose descent listed this
+	// Owners (#1792) are the walks (walkOwner: the harvest key of the walked entry,
+	// and the page walked) of the widgets whose descent listed this
 	// extras-bearing entry. A complete walk of an owner that no longer lists it
 	// drops that owner; an entry with no owner left is removed
 	// (pruneExtrasChildren). nil for an entry that carries no extras, which no
 	// walk ever prunes.
-	Owners map[string]struct{}
+	Owners map[walkOwner]struct{}
 
 	// #42 FIX-E — FIRST-NAV WALK ORDER. A monotonic sequence number
 	// assigned at harvest time. The Phase-1 walk visits nav roots in
@@ -468,7 +466,7 @@ func (h *navWidgetHarvester) BeginRoot() {
 // owner (#1792) is the entry key of the walked widget whose descent reached an
 // extras-bearing entry; every owner that reaches it is recorded, the first
 // harvest or not. An entry without extras has no owner.
-func (h *navWidgetHarvester) harvestNavWidget(w *unstructured.Unstructured, gvr schema.GroupVersionResource, pg prewarmPagination, extras map[string]any, owner string) {
+func (h *navWidgetHarvester) harvestNavWidget(w *unstructured.Unstructured, gvr schema.GroupVersionResource, pg prewarmPagination, extras map[string]any, owner walkOwner) {
 	if h == nil || w == nil {
 		return
 	}
@@ -487,8 +485,13 @@ func (h *navWidgetHarvester) harvestNavWidget(w *unstructured.Unstructured, gvr 
 		h.passReached = map[string]struct{}{}
 	}
 	h.passReached[navWidgetCoordKey(gvr, w.GetNamespace(), w.GetName())] = struct{}{}
+	owned := !owner.none() && len(extras) > 0
+	if owned && !h.ownerLiveLocked(owner) {
+		// No live owner lists this child: it has no place in the seed set.
+		return
+	}
 	if e, seen := h.entries[key]; seen {
-		if owner != "" && len(extras) > 0 {
+		if owned {
 			h.addOwnerLocked(key, e, owner)
 		}
 		// First-write-wins for the entry's STAMPS (NavOrder, RootIndex, the
@@ -519,60 +522,53 @@ func (h *navWidgetHarvester) harvestNavWidget(w *unstructured.Unstructured, gvr 
 		NavOrder:   seq,
 		RootIndex:  rootIdx,
 	}
-	if owner != "" && len(extras) > 0 {
+	if owned {
 		h.addOwnerLocked(key, e, owner)
 		return
 	}
 	h.entries[key] = e
 }
 
-// addOwnerLocked records owner as an owner of the entry e stored under key.
-// Called with h.mu held.
+// walkOwner is the identity of one walk of a seed entry: the entry's harvest key
+// and the page of it that was walked. Compared field by field, never encoded in
+// a string: an extras value may hold any characters. The zero value is "no
+// owner" (a root, or a walk with no extras).
+type walkOwner struct {
+	base string
+	page int
+}
+
+// none reports whether o is the absence of an owner.
+func (o walkOwner) none() bool { return o.base == "" }
+
+// ownerLiveLocked reports whether the entry an owner names is live. Called with
+// h.mu held.
 //
-// The invariant of the owner sets: every owner key on every entry resolves to a
-// live seed entry (ownerBaseKey). An owner whose entry is not live is not
-// recorded; the entry it would have owned is kept, unowned, as an entry no walk
-// prunes.
-func (h *navWidgetHarvester) addOwnerLocked(key string, e navWidgetEntry, owner string) {
-	if _, live := h.entries[ownerBaseKey(owner)]; live {
-		if e.Owners == nil {
-			e.Owners = map[string]struct{}{}
-		}
-		e.Owners[owner] = struct{}{}
-		h.owned.Store(true)
+// The invariants of the owner sets: every owner on every entry names a live seed
+// entry, and an extras entry reached through an owner exists only while it has
+// one. A child reachable only from a dead owner (a drain job collected before a
+// later walk pruned its parent variant, or a parent forgotten mid-walk) is not
+// created and not kept.
+func (h *navWidgetHarvester) ownerLiveLocked(owner walkOwner) bool {
+	_, live := h.entries[owner.base]
+	return live
+}
+
+// addOwnerLocked records owner on the entry e stored under key. Called with h.mu
+// held, and only for a live owner.
+func (h *navWidgetHarvester) addOwnerLocked(key string, e navWidgetEntry, owner walkOwner) {
+	if e.Owners == nil {
+		e.Owners = map[walkOwner]struct{}{}
 	}
+	e.Owners[owner] = struct{}{}
+	h.owned.Store(true)
 	h.entries[key] = e
 }
 
-// pageOwnerSuffix marks the owner key of a deep page of a seed entry.
-const pageOwnerSuffix = "@page="
-
-// pageOwnerKey is the owner key of page `page` of the walked widget whose
-// first-page seed entry is `base` (firstPage is that entry's page). The first
-// page is owned by the entry itself; a later page by a key derived from it, so
-// the entry's removal takes every page's key with it, and a walk of one page
-// prunes only the children that page listed.
-func pageOwnerKey(base string, firstPage, page int) string {
-	if page == firstPage {
-		return base
-	}
-	return base + pageOwnerSuffix + strconv.Itoa(page)
-}
-
-// ownerBaseKey is the seed-entry key an owner key derives from: the key itself,
-// or the entry a pageOwnerKey was derived from. An entry key ends in a digit (no
-// extras) or in the closing brace of the extras JSON, never in the suffix.
-func ownerBaseKey(owner string) string {
-	if i := strings.LastIndex(owner, pageOwnerSuffix); i >= 0 {
-		return owner[:i]
-	}
-	return owner
-}
-
 // removedEntriesLocked is the cascade of an entry's removal (a prune, or
-// forgetCoordinate): every owner key derived from a removed entry, on every
-// page, leaves every entry's owner set, and an entry left with no owner is
-// removed in turn. Called with h.mu held.
+// forgetCoordinate): every owner whose base is a removed entry, on every page,
+// leaves every entry's owner set, and an entry left with no owner is removed in
+// turn. Called with h.mu held.
 func (h *navWidgetHarvester) removedEntriesLocked(removed []string) {
 	for len(removed) > 0 {
 		k := removed[len(removed)-1]
@@ -580,7 +576,7 @@ func (h *navWidgetHarvester) removedEntriesLocked(removed []string) {
 		for ek, e := range h.entries {
 			had := false
 			for o := range e.Owners {
-				if ownerBaseKey(o) == k {
+				if o.base == k {
 					delete(e.Owners, o)
 					had = true
 				}
@@ -596,13 +592,13 @@ func (h *navWidgetHarvester) removedEntriesLocked(removed []string) {
 // addOwner records owner as an owner of the extras-bearing entry stored under
 // key, when there is one: a walk that reaches a child another walk already
 // claimed still lists it.
-func (h *navWidgetHarvester) addOwner(key, owner string) {
-	if h == nil || owner == "" {
+func (h *navWidgetHarvester) addOwner(key string, owner walkOwner) {
+	if h == nil || owner.none() {
 		return
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if e, ok := h.entries[key]; ok && len(e.Extras) > 0 {
+	if e, ok := h.entries[key]; ok && len(e.Extras) > 0 && h.ownerLiveLocked(owner) {
 		h.addOwnerLocked(key, e, owner)
 	}
 }
@@ -618,8 +614,8 @@ func (h *navWidgetHarvester) addOwner(key, owner string) {
 //
 // A pass that has recorded no extras-bearing entry returns before taking the
 // lock: a walk with no extras does no pruning work.
-func (h *navWidgetHarvester) pruneExtrasChildren(owner string, listed map[string]struct{}) {
-	if h == nil || owner == "" || !h.owned.Load() {
+func (h *navWidgetHarvester) pruneExtrasChildren(owner walkOwner, listed map[string]struct{}) {
+	if h == nil || owner.none() || !h.owned.Load() {
 		return
 	}
 	h.mu.Lock()

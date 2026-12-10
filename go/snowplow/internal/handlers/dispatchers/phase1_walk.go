@@ -1400,7 +1400,7 @@ func resolveNavigationRoot(ctx context.Context, root *unstructured.Unstructured,
 // with no page/perPage, so prewarmPaginationFor("") is the unpaginated
 // (-1,-1), and the walk both resolves the root and keys its cell with it.
 func (w *phase1Walker) walkRoot(ctx context.Context, root *unstructured.Unstructured, gvr schema.GroupVersionResource) error {
-	return w.walk(ctx, root, gvr, 0, prewarmPaginationFor(ctx, ""), nil, "")
+	return w.walk(ctx, root, gvr, 0, prewarmPaginationFor(ctx, ""), nil, walkOwner{})
 }
 
 // walkChild is the ONE entry of a walk into a child widget reached through a
@@ -1414,7 +1414,7 @@ func (w *phase1Walker) walkRoot(ctx context.Context, root *unstructured.Unstruct
 // inherited and own extras, narrowed to the keys it declares (childWalkExtras).
 // parent names the walked widget the harvested seed entry belongs to
 // ("" for none: an entry no walk of a parent prunes).
-func (w *phase1Walker) walkChild(ctx context.Context, child navChildRef, got objects.Result, depth int, extras map[string]any, parent string) error {
+func (w *phase1Walker) walkChild(ctx context.Context, child navChildRef, got objects.Result, depth int, extras map[string]any, parent walkOwner) error {
 	return w.walk(ctx, got.Unstructured, got.GVR, depth+1, prewarmPaginationFor(ctx, child.Path), extras, parent)
 }
 
@@ -1512,7 +1512,7 @@ type phase1Walker struct {
 // recursive site (got.GVR from objects.Get at the child fetch). It feeds
 // populateWidgetContentL1's identity-free cache key so the F2 walker's
 // Put MATCHES the serve-time dispatcher's key composition.
-func (w *phase1Walker) walk(ctx context.Context, in *unstructured.Unstructured, gvr schema.GroupVersionResource, depth int, pg prewarmPagination, extras map[string]any, parent string) error {
+func (w *phase1Walker) walk(ctx context.Context, in *unstructured.Unstructured, gvr schema.GroupVersionResource, depth int, pg prewarmPagination, extras map[string]any, parent walkOwner) error {
 	log := slog.Default()
 	if in == nil {
 		return nil
@@ -1761,7 +1761,7 @@ func (w *phase1Walker) descendChildren(ctx context.Context, gvr schema.GroupVers
 	// positive evidence of what the node lists now: an entry it harvested
 	// earlier that is no longer listed is removed (pruneExtrasChildren). A
 	// walk that failed to fetch a child, or stopped early, removes nothing.
-	owner := navWidgetHarvestKey(gvr, in.GetNamespace(), in.GetName(), pg.PerPage, pg.Page, inherited)
+	owner := walkOwner{base: navWidgetHarvestKey(gvr, in.GetNamespace(), in.GetName(), pg.PerPage, pg.Page, inherited), page: pg.Page}
 	listed := map[string]struct{}{}
 	complete := mayPrune
 
@@ -1928,7 +1928,7 @@ func (w *phase1Walker) descendChildren(ctx context.Context, gvr schema.GroupVers
 // (child, that subset). The extras-bearing seed entry it names is recorded in
 // listed. A child another walk already claimed is still listed by this one: it
 // is recorded as owned by it. ok is false when the child is not walked again.
-func (w *phase1Walker) claimExtrasChild(got objects.Result, ref templatesv1.ObjectReference, pg prewarmPagination, merged map[string]any, owner string, listed map[string]struct{}) (extras map[string]any, ok bool) {
+func (w *phase1Walker) claimExtrasChild(got objects.Result, ref templatesv1.ObjectReference, pg prewarmPagination, merged map[string]any, owner walkOwner, listed map[string]struct{}) (extras map[string]any, ok bool) {
 	extras = childWalkExtras(got.Unstructured.Object, merged)
 	var hk string
 	if len(extras) > 0 {

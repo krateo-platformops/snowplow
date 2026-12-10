@@ -32,7 +32,7 @@ func TestS859_ACoveragePassIsAnObservation(t *testing.T) {
 	deleteLive(h1WidgetGVR, h1NS, "cov-gone") // an authoritative absence
 	// "cov-unknown": in no store, no informer: the read answers Unknown.
 	for _, w := range []*unstructured.Unstructured{present, gone, unknown} {
-		r.nav.harvestNavWidget(w, h1WidgetGVR, unpaginatedPrewarm, nil, "")
+		r.nav.harvestNavWidget(w, h1WidgetGVR, unpaginatedPrewarm, nil, walkOwner{})
 	}
 	t.Cleanup(func() { deleteLive(h1WidgetGVR, h1NS, "cov-present") })
 
@@ -97,8 +97,8 @@ func TestS859_AReSightingKeepsTheHarvestStamps(t *testing.T) {
 	first := s859Widget("1", s859RA_A, nil)
 	other := s859Widget("1", s859RA_A, nil)
 	other.SetName("other-widget")
-	h.harvestNavWidget(first, h1WidgetGVR, unpaginatedPrewarm, nil, "")
-	h.harvestNavWidget(other, h1WidgetGVR, unpaginatedPrewarm, nil, "")
+	h.harvestNavWidget(first, h1WidgetGVR, unpaginatedPrewarm, nil, walkOwner{})
+	h.harvestNavWidget(other, h1WidgetGVR, unpaginatedPrewarm, nil, walkOwner{})
 
 	stampsOf := func() (navWidgetEntry, int) {
 		var got navWidgetEntry
@@ -118,7 +118,7 @@ func TestS859_AReSightingKeepsTheHarvestStamps(t *testing.T) {
 
 	h.BeginRoot() // the walk moved on: curRoot and navSeq both differ now
 	edited := s859Widget("2", s859RA_B, map[string]any{"variant": "edited"})
-	h.harvestNavWidget(edited, h1WidgetGVR, unpaginatedPrewarm, nil, "")
+	h.harvestNavWidget(edited, h1WidgetGVR, unpaginatedPrewarm, nil, walkOwner{})
 
 	after, n := stampsOf()
 	if n != 1 {
