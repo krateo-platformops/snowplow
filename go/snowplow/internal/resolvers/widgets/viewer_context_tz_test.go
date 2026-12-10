@@ -10,17 +10,17 @@ import (
 func TestViewerContext_TZ_StripUnlessDeclaredInKeyExtras(t *testing.T) {
 	in := func() map[string]any { return map[string]any{"tz": "Europe/Rome", "foo": "bar"} }
 
-	got := sanitizeUndeclaredViewerContextExtras(a3CR(nil, nil), in())
+	got := stripKept(a3CR(nil, nil), in())
 	if !reflect.DeepEqual(got, map[string]any{"foo": "bar"}) {
 		t.Fatalf("undeclared tz must be stripped (body cannot depend on it) and foo left alone; got %#v", got)
 	}
 
-	got = sanitizeUndeclaredViewerContextExtras(a3CR(nil, []string{"tz"}), in())
+	got = stripKept(a3CR(nil, []string{"tz"}), in())
 	if !reflect.DeepEqual(got, in()) {
 		t.Fatalf("a tz declared in keyExtras must reach the resolve input; got %#v", got)
 	}
 
-	got = sanitizeUndeclaredViewerContextExtras(a3CR(nil, []string{"range"}), in())
+	got = stripKept(a3CR(nil, []string{"range"}), in())
 	if _, ok := got["tz"]; ok {
 		t.Fatalf("declaring some OTHER key must not keep tz; got %#v", got)
 	}
@@ -34,7 +34,7 @@ func TestViewerContext_TZ_IsNotAnIdentityContextValue(t *testing.T) {
 	if got := GetIdentityContext(cr); !reflect.DeepEqual(got, []string{"username"}) {
 		t.Fatalf("GetIdentityContext must drop tz (not injectable); got %v", got)
 	}
-	got := sanitizeUndeclaredViewerContextExtras(cr, map[string]any{"tz": "UTC"})
+	got := stripKept(cr, map[string]any{"tz": "UTC"})
 	if len(got) != 0 {
 		t.Fatalf("an identityContext entry named tz must not keep a client-supplied tz; got %#v", got)
 	}

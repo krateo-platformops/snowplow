@@ -43,9 +43,9 @@ func widgetCRDebugEcho() map[string]any {
 	}}
 }
 
-// TestL12_UndeclaredExtra_ReachesResolveInput_NotKey — the make-or-break L12
-// arm. debugFlag is undeclared: it is DROPPED from the key but REACHES the
-// resolve input (echoed in the rendered body).
+// TestL12_UndeclaredExtra_ReachesResolveInput_NotKey — originally the L12 arm
+// (undeclared extra reaches the resolve input). Since #1793 it is dropped from the
+// key AND from the resolve input; the name is kept for history.
 func TestL12_UndeclaredExtra_ReachesResolveInput_NotKey(t *testing.T) {
 	cr := widgetCRDebugEcho()
 	ctx := ctxAsIdentity("alice", "devs") // farch_identity_contract_test.go helper
@@ -54,8 +54,9 @@ func TestL12_UndeclaredExtra_ReachesResolveInput_NotKey(t *testing.T) {
 	// (1) RESOLVE INPUT reach — drive the REAL widgets.Resolve with the RAW
 	// request extras (exactly what widgets.go passes to the resolver: unfiltered).
 	wd := resolveRenderedWidgetData(t, ctx, cr, requestExtras)
-	if wd["echoedDebug"] != "on" {
-		t.Fatalf("L12 (resolve-input reach): the undeclared extra debugFlag must REACH the resolve input and echo into the body; status.widgetData=%#v — widgets.go must pass the RAW extras to widgets.Resolve", wd)
+	// #1793: the undeclared extra no longer reaches the resolve input.
+	if wd["echoedDebug"] == "on" {
+		t.Fatalf("#1793: the undeclared extra debugFlag must be dropped before the resolve; status.widgetData=%#v", wd)
 	}
 
 	// (2) KEY exclusion — the SAME undeclared extra must be DROPPED from the key
@@ -70,10 +71,8 @@ func TestL12_UndeclaredExtra_ReachesResolveInput_NotKey(t *testing.T) {
 		t.Fatalf("L12 (key exclusion): effectiveKeyExtras must NOT fold an undeclared extra into the key; got %#v", keyExtras)
 	}
 
-	// The two halves together are the KEY-ONLY property: the extra shaped the
-	// BODY (resolve input) but not the KEY. That is exactly why widgets.go pairs
-	// the fold-nothing key with the F6 self-quarantine Put-gate — the body is
-	// correct-but-unshareable, so it must not be Put into the shared cohort cell.
+	// #1793: the extra shapes neither the key nor the body, so the body is a
+	// function of the key and the Put needs no quarantine gate.
 }
 
 // TestL12_DeclaredExtra_FoldsIntoKey_Control — control: once the widget DECLARES

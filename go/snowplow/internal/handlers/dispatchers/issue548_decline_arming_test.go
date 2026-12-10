@@ -257,15 +257,6 @@ func TestIssue548_Widgets_NoDeclineBranchArms(t *testing.T) {
 			witness: cache.ExternalSkippedPut,
 		},
 		{
-			name:    "undeclared_request_extras",
-			why:     "!requestExtrasFullyDeclared — F6 self-quarantine of a cohort-cell polluter",
-			user:    h1User,
-			query:   `extras={"foo":"bar"}`,
-			extras:  map[string]any{"foo": "bar"},
-			spec:    map[string]any{"widgetDataTemplate": []any{map[string]any{"forPath": "foo", "expression": "${ .foo }"}}},
-			witness: func() uint64 { return widgetSkippedUndeclaredExtrasPutTotal.Load() },
-		},
-		{
 			name: "empty_binding_uid",
 			why:  "the no-branch fall-through: serveFromCacheEligible false (#95 \"\"-BindingUID), key still non-empty",
 			user: a548Unbound,

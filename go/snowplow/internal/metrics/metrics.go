@@ -71,6 +71,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/rbac"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/crds/schema"
 	restactionsapi "github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
+	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets"
 	"github.com/krateo-platformops/snowplow/internal/viewercontext"
 
 	"go.opentelemetry.io/otel"
@@ -1340,7 +1341,7 @@ func registerInstruments(m metric.Meter, build string) error {
 	if err := registerListNarrowInstruments(m); err != nil {
 		return err
 	}
-	if err := registerUndeclaredExtrasExemptInstrument(m); err != nil {
+	if err := registerRequestExtrasStrippedInstrument(m); err != nil {
 		return err
 	}
 	if err := registerInformerServeMissInstruments(m); err != nil {
@@ -1394,20 +1395,23 @@ func registerInformerServeMissInstruments(m metric.Meter) error {
 	return err
 }
 
-// registerUndeclaredExtrasExemptInstrument hand-wires #777 b′'s exemption
-// counter onto OTLP (no expvar->OTLP bridge): it reads the typed accessor its
-// expvar closure reads. No attributes. Registered only when the cache is on
-// (CFG-1: the expvar key is published from a Disabled()-gated init).
-func registerUndeclaredExtrasExemptInstrument(m metric.Meter) error {
-	exempt, err := m.Int64ObservableCounter("snowplow_widget_undeclared_extras_exempt_total",
-		metric.WithDescription("Widget requests that carried undeclared, non-identity extras and were cached anyway because the widget has no extras-reading spec surface (no apiRef, widgetDataTemplate or resourcesRefsTemplate; #777 b′). Without the exemption each would have been an F6 undeclared-extras decline."))
+
+// registerRequestExtrasStrippedInstrument hand-wires #1793's counter onto OTLP
+// (no expvar->OTLP bridge): resolves that dropped request extras the widget's
+// cache key does not fold in, by widget group/version/Kind (attribute "gvr").
+// Never a key name (client-chosen), a value or an identity.
+func registerRequestExtrasStrippedInstrument(m metric.Meter) error {
+	c, err := m.Int64ObservableCounter("snowplow_widget_request_extras_stripped_total",
+		metric.WithDescription("Widget resolves that removed request extras the widget does not declare in spec.keyExtras before resolving (#1793). The widget never sees them; declare a key in keyExtras to receive it."))
 	if err != nil {
 		return err
 	}
 	_, err = m.RegisterCallback(func(_ context.Context, o metric.Observer) error {
-		o.ObserveInt64(exempt, int64(dispatchers.WidgetUndeclaredExtrasExemptTotal()))
+		for k, n := range widgets.RequestExtrasStrippedSnapshot() {
+			o.ObserveInt64(c, int64(n), metric.WithAttributes(attribute.String("gvr", k)))
+		}
 		return nil
-	}, exempt)
+	}, c)
 	return err
 }
 

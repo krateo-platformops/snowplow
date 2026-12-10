@@ -29,7 +29,6 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/krateo-platformops/snowplow/internal/cache"
 )
@@ -258,34 +257,6 @@ func TestIssue1725_Decline_OwnThenLedger(t *testing.T) {
 	}
 }
 
-// F6: the undeclared-extras quarantine is a decline like the others. Its cold
-// serve names undeclared_extras, and the NEXT cold serve of the key reads
-// declined (not never_stored) from the ledger. Mutant m1 (drop the F6
-// noteDeclined) turns the second read back into never_stored.
-func TestIssue1725_F6_UndeclaredExtrasIsRecordedInTheLedger(t *testing.T) {
-	tg := s1265Targets[1]
-	tg.cr = func() *unstructured.Unstructured {
-		return h1WidgetUnstructured(map[string]any{
-			"widgetDataTemplate": []any{map[string]any{"forPath": "foo", "expression": "${ .foo }"}},
-		})
-	}
-	e := s1265Setup(t, tg)
-	ctx := ctx1725(jwtutil.UserInfo{Username: h1User, Groups: []string{"devs"}, Principal: jwtutil.PrincipalHuman})
-	withExtras := func(r *http.Request) {
-		q := r.URL.Query()
-		q.Set("extras", `{"foo":"bar"}`)
-		r.URL.RawQuery = q.Encode()
-	}
-	cause, reason := serveDecline1725(t, e, ctx, withExtras)
-	if cause != coldCauseNeverStored || reason != "undeclared_extras" {
-		t.Fatalf("first visit: cause %q reason %q, want never_stored and undeclared_extras", cause, reason)
-	}
-	cause, reason = serveDecline1725(t, e, ctx, withExtras)
-	if cause != coldCauseDeclined || reason != "undeclared_extras" {
-		t.Fatalf("second visit: cause %q reason %q, want declined and undeclared_extras (the F6 decline must be in the ledger)", cause, reason)
-	}
-}
-
 // A decline by a non-customer writer is read by the next customer cold serve:
 // the ledger record names it even though the customer's own resolve declined
 // nothing.
@@ -447,28 +418,6 @@ func TestIssue1725_Census_EveryNoteDeclinedNamesAReason(t *testing.T) {
 	}
 	if calls < 4 {
 		t.Fatalf("the census found %d noteDeclined calls, want at least 4 (evict helpers x2, class drift x2, F6): the scan is blind", calls)
-	}
-}
-
-// The F6 omission #1725 fixed: the undeclared-extras branch bumps its counter,
-// so it must record its decline in the same block.
-func TestIssue1725_Census_F6BranchRecordsItsDecline(t *testing.T) {
-	_, f := parseDispatchers1725(t, "widgets.go")
-	found := false
-	ast.Inspect(f, func(n ast.Node) bool {
-		c, ok := n.(*ast.CallExpr)
-		if !ok || callName1725(c) != "bumpWidgetSkippedUndeclaredExtrasPut" {
-			return true
-		}
-		found = true
-		b := enclosing1725(f, c.Pos())
-		if b == nil || !blockHasCall1725(b, "noteDeclined") || !blockHasCall1725(b, "serve.declinedBy") {
-			t.Errorf("the undeclared-extras branch does not record its decline (noteDeclined + serve.declinedBy)")
-		}
-		return true
-	})
-	if !found {
-		t.Fatalf("the census did not find the undeclared-extras branch: the scan is blind")
 	}
 }
 

@@ -1,5 +1,5 @@
 // identity_extras_sanitize_test.go — A-3 (1.12.3) unit arms for
-// sanitizeUndeclaredViewerContextExtras, the strip/keep decision that keeps
+// StripRequestExtras, the strip/keep decision that keeps
 // client-supplied identity out of the resolve input.
 //
 // The end-to-end arms (served body + persisted shared cell) live in
@@ -56,18 +56,18 @@ func TestA3_SanitizeMatrix(t *testing.T) {
 			want: map[string]any{},
 		},
 		{
-			name:    "non-identity extras are never touched",
+			name:    "undeclared non-identity extras are dropped too (#1793)",
 			cr:      a3CR(nil, nil),
 			in:      map[string]any{"foo": "bar", "name": "n"},
-			want:    map[string]any{"foo": "bar", "name": "n"},
-			whyKeep: "the deliberate KEY-ONLY split: an undeclared non-identity extra still reaches the resolve input and is quarantined at the Put instead",
+			want:    map[string]any{},
+			whyKeep: "the key drops an undeclared extra, so the resolve must not see it either",
 		},
 		{
-			name:    "identityContext-declared key survives (injection overwrites it)",
+			name:    "identityContext-declared key is not a request extra: the JWT value is injected instead",
 			cr:      a3CR([]string{"username"}, nil),
 			in:      map[string]any{"username": "evil", "displayName": "E"},
-			want:    map[string]any{"username": "evil"},
-			whyKeep: "DeclaredIdentity overwrites username with the JWT value a few lines later; displayName can never be declared in identityContext (enum filter) so it goes",
+			want:    map[string]any{},
+			whyKeep: "DeclaredIdentity injects username from the JWT after the strip; displayName can never be declared in identityContext (enum filter) so it goes",
 		},
 		{
 			name:    "keyExtras-declared identity key survives (self-quarantines)",
@@ -93,9 +93,9 @@ func TestA3_SanitizeMatrix(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := sanitizeUndeclaredViewerContextExtras(tc.cr, tc.in)
+			got := stripKept(tc.cr, tc.in)
 			if !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("sanitizeUndeclaredViewerContextExtras() = %#v, want %#v. %s", got, tc.want, tc.whyKeep)
+				t.Fatalf("stripKept() = %#v, want %#v. %s", got, tc.want, tc.whyKeep)
 			}
 		})
 	}
@@ -107,9 +107,9 @@ func TestA3_SanitizeMatrix(t *testing.T) {
 func TestA3_SanitizeDoesNotMutateInput(t *testing.T) {
 	in := map[string]any{"username": "evil", "foo": "bar"}
 	before := map[string]any{"username": "evil", "foo": "bar"}
-	_ = sanitizeUndeclaredViewerContextExtras(a3CR(nil, nil), in)
+	_ = stripKept(a3CR(nil, nil), in)
 	if !reflect.DeepEqual(in, before) {
-		t.Fatalf("sanitizeUndeclaredViewerContextExtras MUTATED its input: %#v (was %#v). The caller's map is also the key material — mutating it here moves the cache key", in, before)
+		t.Fatalf("StripRequestExtras MUTATED its input: %#v (was %#v). The caller's map is also the key material — mutating it here moves the cache key", in, before)
 	}
 }
 
@@ -117,7 +117,7 @@ func TestA3_SanitizeDoesNotMutateInput(t *testing.T) {
 // path. The identity-free and fully-declared corpora are ~99% of traffic.
 func TestA3_SanitizeReturnsSameMapWhenNothingToStrip(t *testing.T) {
 	in := map[string]any{"name": "n", "namespace": "ns"}
-	got := sanitizeUndeclaredViewerContextExtras(a3CR(nil, []string{"name", "namespace"}), in)
+	got := stripKept(a3CR(nil, []string{"name", "namespace"}), in)
 	if !sameMapHeader(got, in) {
 		t.Fatal("expected the SAME map back (no copy) when nothing needs stripping — the common path must not allocate")
 	}
