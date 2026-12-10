@@ -9,21 +9,31 @@
 // entry with them, and dedupe on them. Walked with nil extras, every per-item
 // cell would be a cold first navigation.
 //
+// The extras a child is reached with are INNER OVER OUTER: the extras its
+// parent was walked with, with the ref's own laid over them (the same rule as
+// an inline child, mergeRefExtras, and the frontend's nested context), then
+// narrowed to the keys the child declares in spec.keyExtras — the only keys
+// that can change its cell. A child that declares none of them is reached as
+// any child without extras: once, with none.
+//
 // The cache key is not touched here: the cell comes from the child's existing
-// effectiveKeyExtras, fed the item's extras the way the dispatcher feeds it
-// the request's.
+// effectiveKeyExtras, fed those extras the way the dispatcher feeds it the
+// request's.
 
 package dispatchers
 
 import (
 	"context"
 	"encoding/json"
+	"sort"
 
 	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
+	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets"
 )
 
 // extrasFingerprint is a canonical string of extras: encoding/json writes map
-// keys sorted, so equal maps give equal strings. "" for none.
+// keys sorted, so equal maps give equal strings. "" for none. It carries
+// VALUES: it is a map key, never a log attribute (extrasKeyNames is).
 func extrasFingerprint(extras map[string]any) string {
 	if len(extras) == 0 {
 		return ""
@@ -35,6 +45,20 @@ func extrasFingerprint(extras map[string]any) string {
 		return "!unencodable"
 	}
 	return string(b)
+}
+
+// extrasKeyNames is what a log line says about extras: the sorted key names,
+// never a value (the values come from the data a widget resolved).
+func extrasKeyNames(extras map[string]any) []string {
+	if len(extras) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(extras))
+	for k := range extras {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // walkVisitKey is the walk's dedupe key for a child reached with extras: the
@@ -49,21 +73,27 @@ func walkVisitKey(ref templatesv1.ObjectReference, extras map[string]any) string
 }
 
 // childWalkExtras is the extras the walk resolves the fetched child with: the
-// item's extras when the child declares every one of them (so each value is
-// its own cell), else nil. A child that does not declare a key has no cell per
-// value — the dispatcher declines its Put (requestExtrasFullyDeclared) — so
-// the walk reaches it as it reaches any child without extras, and does not
-// warm a cell under a key the extras never entered.
-func childWalkExtras(cr map[string]any, item map[string]any) map[string]any {
-	if len(item) == 0 || !requestExtrasFullyDeclared(cr, item) {
+// subset of the merged extras (inherited, then the ref's own over them) whose
+// keys the child declares in spec.keyExtras. nil when it declares none of them.
+func childWalkExtras(cr map[string]any, merged map[string]any) map[string]any {
+	if len(merged) == 0 {
 		return nil
 	}
-	return item
+	var out map[string]any
+	for _, k := range widgets.GetKeyExtras(cr) {
+		if v, ok := merged[k]; ok {
+			if out == nil {
+				out = map[string]any{}
+			}
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // walkKeyExtras is the extras a walked or seeded cell's key folds: the child's
-// effectiveKeyExtras for the item's extras. nil for none, which is the key the
-// walk has always used (it resolves with no request extras).
+// effectiveKeyExtras for the extras it is walked with. nil for none, which is
+// the key the walk has always used (it resolves with no request extras).
 func walkKeyExtras(ctx context.Context, cr map[string]any, extras map[string]any) map[string]any {
 	if len(extras) == 0 {
 		return nil

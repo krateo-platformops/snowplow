@@ -188,6 +188,11 @@ type navWidgetEntry struct {
 	// /call?extras= the reader makes. nil for a widget reached with none.
 	Extras map[string]any
 
+	// Parent (#1792) is the coordinate (navWidgetCoordKey) of the walked widget
+	// whose descent harvested this extras-bearing entry; "" for an entry no
+	// parent's walk may prune (none, or found by a deep page's partial walk).
+	Parent string
+
 	// #42 FIX-E — FIRST-NAV WALK ORDER. A monotonic sequence number
 	// assigned at harvest time. The Phase-1 walk visits nav roots in
 	// config.json order (default-route/dashboard subtree first —
@@ -448,7 +453,10 @@ func (h *navWidgetHarvester) BeginRoot() {
 // different roots reaching the same widget via the same pagination yield
 // one Put (idempotent — the resolver output is per-cohort identical for
 // a given pagination).
-func (h *navWidgetHarvester) harvestNavWidget(w *unstructured.Unstructured, gvr schema.GroupVersionResource, pg prewarmPagination, extras map[string]any) {
+//
+// parent (#1792) names the walked widget whose descent harvested an
+// extras-bearing entry; the first harvest keeps it.
+func (h *navWidgetHarvester) harvestNavWidget(w *unstructured.Unstructured, gvr schema.GroupVersionResource, pg prewarmPagination, extras map[string]any, parent string) {
 	if h == nil || w == nil {
 		return
 	}
@@ -493,8 +501,32 @@ func (h *navWidgetHarvester) harvestNavWidget(w *unstructured.Unstructured, gvr 
 		Name:       w.GetName(),
 		Pagination: pg,
 		Extras:     extras,
+		Parent:     parent,
 		NavOrder:   seq,
 		RootIndex:  rootIdx,
+	}
+}
+
+// pruneExtrasChildren is the removal path of an extras-bearing seed entry
+// (#1792): the entries the walk of `parent` harvested earlier and that
+// `listed` — the harvest keys of every extras-bearing child that walk just
+// reached — no longer holds. An extras value that disappears from the data
+// (a currency removed from a list) leaves a cell no ref asks for; this is the
+// positive evidence that removes it. The caller calls it only after a complete
+// descent of the parent; a failed or partial walk removes nothing.
+func (h *navWidgetHarvester) pruneExtrasChildren(parent string, listed map[string]struct{}) {
+	if h == nil || parent == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for k, e := range h.entries {
+		if e.Parent != parent || len(e.Extras) == 0 {
+			continue
+		}
+		if _, ok := listed[k]; !ok {
+			delete(h.entries, k)
+		}
 	}
 }
 
@@ -515,7 +547,7 @@ func navWidgetHarvestKey(gvr schema.GroupVersionResource, ns, name string, perPa
 }
 
 // forgetCoordinate drops every harvested entry for (gvr, ns, name), whatever
-// pagination tuple it was harvested under. 1.12.7 F6b — the ONLY removal path
+// pagination tuple it was harvested under. 1.12.7 F6b — the only removal path for a coordinate (pruneExtrasChildren, #1792, removes an extras-bearing entry the parent no longer lists)
 // on this harvester, and it runs exclusively on an authoritative GONE verdict
 // derived by the dep tracker from a servable informer's indexer
 // (cache.RegisterGoneForgetHook). Returns the number of entries dropped, so
@@ -1787,7 +1819,7 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 		)
 		return nil
 	}
-	seedRAFullListForWidget(resCtx, in, authnNS, w.GetNamespace(), w.GetName(), pg)
+	seedRAFullListForWidget(resCtx, in, authnNS, w.GetNamespace(), w.GetName(), pg, e.Extras)
 	return nil
 }
 
@@ -1858,7 +1890,13 @@ func peekLiveWidgetOK(e navWidgetEntry) (*unstructured.Unstructured, bool) {
 // is a harmless extra read (only reached when ResolvedCacheEnabled, see the
 // guard below). The whole block is gated under cache.ResolvedCacheEnabled()
 // so a cache-off process never runs the extra resolve.
-func seedRAFullListForWidget(ctx context.Context, w *unstructured.Unstructured, authnNS, ns, name string, pg prewarmPagination) {
+//
+// requestExtras (#1792) are the extras the entry is seeded with (the ref's
+// merged extras). The full-list is resolved with the apiRef-effective extras a
+// customer request carrying them would use (widgets.ApiRefExtras), so the cell
+// warmed is the one that request reads and an endpointRef they do not select is
+// not rendered (#113/#1477).
+func seedRAFullListForWidget(ctx context.Context, w *unstructured.Unstructured, authnNS, ns, name string, pg prewarmPagination, requestExtras map[string]any) {
 	if !cache.ResolvedCacheEnabled() {
 		return
 	}
@@ -1882,6 +1920,10 @@ func seedRAFullListForWidget(ctx context.Context, w *unstructured.Unstructured, 
 	// Computed BEFORE the pre-check so FIX-G's per-key raKey folds the SAME
 	// extras the RAFullList cell keys on (raKey parity).
 	apiRefInline := widgets.GetApiRefExtras(w.Object)
+	if len(requestExtras) > 0 {
+		// #1792 - what a request carrying them threads into the apiRef.
+		apiRefInline = widgets.ApiRefExtras(ctx, w.Object, requestExtras)
+	}
 
 	// #42 FIX-B (shape-level) + FIX-G (per-key) — SKIP the whole prewarm resolve
 	// when this apiRef→RESTAction is already known NOT sliceable, so the

@@ -57,6 +57,36 @@ The child widget must list each key in `spec.keyExtras`. Then each value is its
 own cell and each is warmed at boot. A child that does not declare a key gets no
 cell per value: its response is not cached under that value.
 
+## 3a. Every widget CRD must declare `extras`
+
+The apiserver prunes any field a CRD schema does not declare, so the field has to
+be in the schema of every widget kind, in both places a ref is written:
+
+- `spec.resourcesRefs.items[]`
+- `spec.resourcesRefsTemplate[].template`
+
+with this shape:
+
+```yaml
+extras:
+  type: object
+  additionalProperties:
+    type: string
+```
+
+Without it, an `extras` written on an item is dropped when the widget is stored,
+and snowplow never sees it: the child is read without the extras and every item
+shows the same cell. The widget CRD generator must emit it for every kind.
+
+Snowplow also keeps the set of cells it warms in step with the data. When a parent
+is walked in full and no longer lists a value (a currency removed from a list),
+the cell for that value stops being warmed. A walk that failed or stopped early
+removes nothing.
+
+Extras a parent was read with reach its children: a child gets its parent's
+extras with its own item's extras laid over them (the item wins on a shared key),
+the same rule the frontend applies to a nested context.
+
 ## 4. When the item is refused
 
 An item whose `extras` name `slice` or a viewer-context key (`username`,

@@ -122,8 +122,17 @@ func TestExtras1792_NarrowWidgetListsExactlyWhatCreateResourceRefEvaluates(t *te
 		case f.Type == reflect.TypeOf(map[string]string(nil)):
 			rv.Field(i).Set(reflect.ValueOf(map[string]string{"k": guardMarker(name + ".k")}))
 			filled = append(filled, name+".k")
+		case name == "slice" && f.Type == reflect.TypeOf((*templatesv1.Slice)(nil)):
+			// Pagination data, never a template.
+		case name == "inline" && f.Type.Kind() == reflect.Bool:
+			// A flag, never a template.
+		default:
+			// A field type this guard does not classify: it may be a template
+			// createResourceRef evaluates and NarrowWidget must list. Classify it
+			// here (and in NarrowWidget, corpusgen and the corpus test) before
+			// anything else.
+			t.Fatalf("ResourceRef field %q has type %s, which this guard does not classify as a template or a non-template", name, f.Type)
 		}
-		// Slice (a struct pointer) and Inline (a bool) are not templates.
 	}
 	if len(filled) < 6 {
 		t.Fatalf("PRECONDITION: the reflection found too few evaluable fields: %v", filled)

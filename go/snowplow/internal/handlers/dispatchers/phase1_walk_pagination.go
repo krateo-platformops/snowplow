@@ -429,6 +429,22 @@ func iterateApiRefPages(
 			return
 		}
 
+		// #1792 — the widget is read live: when it no longer declares each
+		// extra the job was collected with, there is no cell per value to
+		// warm, and resolving with them would store the page under a key that
+		// leaves them out. Stop, as the seed does (#859).
+		if !requestExtrasFullyDeclared(got.Unstructured.Object, extras) {
+			log.InfoContext(ctx, "phase1.walk.apiref_pagination.extras_undeclared",
+				slog.String("subsystem", "cache"),
+				slog.String("gvr", gvr.String()),
+				slog.String("ns", ns),
+				slog.String("name", name),
+				slog.Int("page", page),
+				slog.Any("extras_keys", extrasKeyNames(extras)),
+			)
+			return
+		}
+
 		// Install the widgetContent L1 key on the resolveCtx (Ship G
 		// AC-G.5 — see walk() for the rationale). #966: the install key,
 		// the resolve below and the populate Put all take pageN, this
@@ -544,34 +560,42 @@ func iterateApiRefPages(
 			if !ok {
 				continue
 			}
-			key := walkVisitKey(childRef, child.Extras)
-			if _, seen := w.visited[key]; seen {
-				continue
-			}
-			w.visited[key] = struct{}{}
-
+			// #1792 — the same visit rule as the page-1 children loop
+			// (descendChildren): inherited extras, then the ref's own over
+			// them; a child reached with some is claimed by the subset it
+			// declares, after its fetch.
+			merged := mergeRefExtras(extras, child.Extras)
 			// #156: each NEW child the deeper page reveals is a planned seed
 			// unit (the walk descends it via w.walk below, which seeds the
-			// child's own widgetContent cell). Counted once per unique child
-			// (post visited-set dedup) so units_planned tracks the real
-			// reachable widget-CR count, not re-walks.
-			bumpPrewarmUnitsPlanned(1)
+			// child's own widgetContent cell). Counted once per unique visit
+			// (post visited-set dedup, the extras-keyed one included) so
+			// units_planned tracks the real reachable widget-CR count, not
+			// re-walks.
+			if len(merged) == 0 {
+				if !w.claimVisit(walkVisitKey(childRef, nil)) {
+					continue
+				}
+				bumpPrewarmUnitsPlanned(1)
+			}
 
 			childGot := objects.Get(ctx, childRef)
 			if childGot.Err != nil || childGot.Unstructured == nil {
 				continue
 			}
-			// #966 — the SAME child entry as the page-1 children loop
-			// (descendChildren): walkChild owns the child's pagination.
-			childExtras := childWalkExtras(childGot.Unstructured.Object, child.Extras)
-			if len(child.Extras) > 0 && childExtras == nil {
-				plain := walkVisitKey(childRef, nil)
-				if _, seen := w.visited[plain]; seen {
+			var childExtras map[string]any
+			if len(merged) > 0 {
+				childExtras = childWalkExtras(childGot.Unstructured.Object, merged)
+				if !w.claimVisit(walkVisitKey(childRef, childExtras)) {
 					continue
 				}
-				w.visited[plain] = struct{}{}
+				bumpPrewarmUnitsPlanned(1)
 			}
-			_ = w.walkChild(ctx, child, childGot, depth, childExtras)
+
+			// #966 — the SAME child entry as the page-1 children loop
+			// (descendChildren): walkChild owns the child's pagination. The
+			// child's seed entry has no parent to prune it: a deep page's walk
+			// is not the whole of its parent's children.
+			_ = w.walkChild(ctx, child, childGot, depth, childExtras, "")
 		}
 
 		// Decide whether to continue. The resolver's

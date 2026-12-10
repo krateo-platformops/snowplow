@@ -97,9 +97,8 @@ type e1792Fixture struct{ env *h643Env }
 
 func e1792Setup(t *testing.T) *e1792Fixture {
 	t.Helper()
-	b2StubSeeds(t) // the walk arms observe the walk's own cells; W3 calls seedOneWidget directly
 	cur := func(c string) map[string]any { return map[string]any{"currency": c} }
-	tree := &b2Tree{objs: []*unstructured.Unstructured{
+	return e1792SetupObjs(t, []*unstructured.Unstructured{
 		e1792Panel(e1792Root, nil,
 			e1792Ref("tile-eur", e1792Tile, cur("EUR")),
 			e1792Ref("tile-usd", e1792Tile, cur("USD")),
@@ -113,8 +112,15 @@ func e1792Setup(t *testing.T) *e1792Fixture {
 		e1792Panel(e1792Undeclared, nil),
 		e1792Panel(e1792Plain, nil),
 		e1792EchoRA(),
-	}}
-	env := b2Setup(t, 1, e1792Root, tree)
+	})
+}
+
+// e1792SetupObjs builds the harness over objs (rooted at e1792Root) and runs the
+// real root walk once.
+func e1792SetupObjs(t *testing.T, objs []*unstructured.Unstructured) *e1792Fixture {
+	t.Helper()
+	b2StubSeeds(t) // the walk arms observe the walk own cells; W3 calls seedOneWidget directly
+	env := b2Setup(t, 1, e1792Root, &b2Tree{objs: objs})
 	prevW := widgetsResolveFn
 	widgetsResolveFn = widgets.Resolve
 	t.Cleanup(func() { widgetsResolveFn = prevW })

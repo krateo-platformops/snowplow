@@ -58,7 +58,7 @@ func TestPhase1Walk_MaxDepthTruncation(t *testing.T) {
 	// Signature (#966): walk(ctx, in, gvr, depth, pg) — one pagination for
 	// the resolve and the key; which one the depth-gate test passes is
 	// irrelevant since the gate fires before any resolve or cell write.
-	if err := w.walk(context.Background(), widget, schema.GroupVersionResource{}, phase1MaxWalkDepth+1, unpaginatedPrewarm, nil); err != nil {
+	if err := w.walk(context.Background(), widget, schema.GroupVersionResource{}, phase1MaxWalkDepth+1, unpaginatedPrewarm, nil, ""); err != nil {
 		t.Fatalf("walk past the depth cap must return nil (truncate), got err: %v", err)
 	}
 
@@ -68,7 +68,7 @@ func TestPhase1Walk_MaxDepthTruncation(t *testing.T) {
 	}
 
 	// A deep nil widget must also be safe (defensive).
-	if err := w.walk(context.Background(), nil, schema.GroupVersionResource{}, phase1MaxWalkDepth+5, unpaginatedPrewarm, nil); err != nil {
+	if err := w.walk(context.Background(), nil, schema.GroupVersionResource{}, phase1MaxWalkDepth+5, unpaginatedPrewarm, nil, ""); err != nil {
 		t.Errorf("walk(nil widget, deep) must return nil, got: %v", err)
 	}
 
