@@ -427,6 +427,12 @@ func userConfig(keys jwtutil.KeySource, authnNS string, public *PublicIdentity, 
 			// the token's groups as issued; it has no step-up branch and no
 			// fallback to the person's session Secret. A token without `act`
 			// is chosen exactly as before.
+			//
+			// #1801 — a session or step-up Secret the requester owns but
+			// that holds no credential material (authn stripped an expired
+			// credential) is credsecret.NoCredential, never Held: both
+			// readers pass it over, and the answer is the NotFound 401
+			// below, before anything is sent with no credential.
 			cred := credsecret.Select(userInfo)
 
 			ep, served, ferr := api.FromInformerOwnSecret(req.Context(), authnNS, cred)

@@ -141,7 +141,9 @@ func newB903Env(t *testing.T) *b903Env {
 	secrets := map[string]map[string][]byte{
 		b903RefEP: {"server-url": []byte(e.up.srv.URL)},
 		b903ExtEP: {"server-url": []byte(e.ext.srv.URL), "token": []byte("ext-token-903")},
-		kubeutil.MakeDNS1123Compatible(b903User) + "-clientconfig": {"server-url": []byte(e.up.srv.URL)},
+		// #1801 — the caller's own credential holds one: an owned Secret
+		// with none is a missing credential.
+		kubeutil.MakeDNS1123Compatible(b903User) + "-clientconfig": {"server-url": []byte(e.up.srv.URL), "token": []byte("own-token-903")},
 	}
 	e.apiserver = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		prefix := "/api/v1/namespaces/" + b903AuthnNS + "/secrets/"

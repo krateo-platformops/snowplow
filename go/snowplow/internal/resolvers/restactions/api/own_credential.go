@@ -60,9 +60,11 @@ import (
 //   - (endpoint, true,  nil) — a Held Secret, content extracted;
 //   - (zero,     false, nil) — nothing servable: cache off, informer not
 //     servable, another namespace, or no name holds a Secret Held for the
-//     token (absent, someone else's, or a delegated credential that is
-//     expired or a mismatch in the snapshot, which may lag a newer exchange).
-//     The caller asks the apiserver (FromAPIServerOwnSecret), which decides;
+//     token (absent, someone else's, the token's own but holding no
+//     credential material — credsecret.NoCredential, #1801 — or a delegated
+//     credential that is expired or a mismatch in the snapshot, which may lag
+//     a newer exchange). The caller asks the apiserver
+//     (FromAPIServerOwnSecret), which decides;
 //   - (zero,     false, err) — the first Held Secret is malformed (no
 //     server-url): upstream's verbatim error.
 func FromInformerOwnSecret(ctx context.Context, namespace string, cred credsecret.Credential) (endpoints.Endpoint, bool, error) {
@@ -97,8 +99,10 @@ func ownSecretSnapshot(namespace string) *cache.SecretsSnapshot {
 
 // FromAPIServerOwnSecret is the apiserver half: cred.Names in order, one GET
 // each over rc (credhttp.GetSecret), until one returns a Secret Held for the
-// token (cred.Check). A NotFound, or a Secret the token does not own, moves to
-// the next name; any other error is returned at once, unwrapped (a 403 or a
+// token (cred.Check). A NotFound, a Secret the token does not own, or one it
+// owns that holds no credential material (credsecret.NoCredential, #1801: an
+// endpoint with no credential would dial as the anonymous user) moves to the
+// next name; any other error is returned at once, unwrapped (a 403 or a
 // 500 is not a miss, and a spent page budget is the caller's to answer). When
 // no name holds a Held Secret:
 //   - #1560 — if a name held the token's delegated credential but its
@@ -107,8 +111,8 @@ func ownSecretSnapshot(namespace string) *cache.SecretsSnapshot {
 //     again);
 //   - otherwise it is a NotFound for the first, preferred name: the
 //     apiserver's own when that name was absent, else the same NotFound built
-//     here, so a Secret that exists but is someone else's is reported exactly
-//     as a missing one and never named.
+//     here, so a Secret that exists but is someone else's, or holds no
+//     credential, is reported exactly as a missing one and never named.
 func FromAPIServerOwnSecret(ctx context.Context, rc *rest.Config, namespace string, cred credsecret.Credential) (endpoints.Endpoint, error) {
 	var firstMissing error
 	var refused *credsecret.RefusedError

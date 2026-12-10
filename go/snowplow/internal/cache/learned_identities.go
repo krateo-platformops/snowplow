@@ -55,7 +55,8 @@ import (
 // internal/helpers/kube/config/storage/storage.go: ClientCertLabel). The NAME
 // selects a login artifact (credsecret.IsSessionName, authn's
 // ClientConfigSecretName); a clientconfig Secret without a readable
-// certificate is counted unparseable.
+// certificate is counted unparseable, unless it is one authn stripped
+// (strippedSecret, #1801), which is counted stripped.
 const clientCertificateDataKey = "client-certificate-data"
 
 // LearnedIdentity is one learned class, as the seed engine consumes it.
@@ -105,8 +106,9 @@ func (c *learnedClass) liveOnlyExpired(now time.Time) bool {
 
 type secretState struct {
 	rv          string
-	classKey    string // "" when unparseable or a ServiceAccount
+	classKey    string // "" when unparseable, stripped or a ServiceAccount
 	unparseable bool
+	stripped    bool // #1801: authn stripped its expired credential
 }
 
 var learned struct {
@@ -123,6 +125,7 @@ var learned struct {
 	everUsers map[string]struct{}
 
 	unparseable atomic.Int64 // clientconfig Secrets whose certificate did not parse
+	stripped    atomic.Int64 // #1801: clientconfig Secrets authn stripped of their credential
 }
 
 // learnedAdmission is the seed engine's last capacity decision (set by the
@@ -302,7 +305,8 @@ func parseClientconfigCertificate(sec *corev1.Secret) (username string, groups [
 // filters on the certificate key: a clientconfig authn writes in some other
 // format (no client-certificate-data) must count as UNPARSEABLE, not be skipped,
 // or the format-drift alarm (from_secrets == 0 while clientconfig Secrets
-// exist) reads 0/0 — a zero that looks like health.
+// that are not stripped exist: clientconfig_secrets - secrets_stripped > 0)
+// reads 0/0 — a zero that looks like health.
 //
 // #994 — ONLY the session Secret `<user>-clientconfig` is a login artifact. A
 // step-up Secret `<user>-clientconfig-stepup` (authn#49) is excluded ON
@@ -315,6 +319,21 @@ func parseClientconfigCertificate(sec *corev1.Secret) (username string, groups [
 // which expires with its JWT — no later than its credential.
 func isClientconfigSecret(sec *corev1.Secret) bool {
 	return sec != nil && credsecret.IsSessionName(sec.Name)
+}
+
+// strippedSecret reports a session Secret whose expired credential authn
+// stripped (authn#196, #1801): it carries credsecret.StrippedAtAnnotation and
+// no certificate. It is an expected state, not authn's format moving, so the
+// scan counts it as stripped and never as unparseable. A Secret with no
+// certificate and no marker is still format drift (unparseable); one with the
+// marker and a certificate is judged by its certificate. A certificate value
+// that is only white space is no certificate (credsecret.Blank, the rule the
+// readers apply).
+func strippedSecret(sec *corev1.Secret) bool {
+	if _, marked := sec.GetAnnotations()[credsecret.StrippedAtAnnotation]; !marked {
+		return false
+	}
+	return credsecret.Blank(sec.Data[clientCertificateDataKey])
 }
 
 // detachSecretLocked removes the Secret source from its class, dropping the
@@ -348,7 +367,7 @@ func syncLearnedFromSecrets(items []*corev1.Secret) {
 	ensureLearnedLocked()
 	seen := make(map[string]struct{}, len(items))
 	added := false
-	unparseable := int64(0)
+	unparseable, stripped := int64(0), int64(0)
 	for _, sec := range items {
 		if !isClientconfigSecret(sec) {
 			continue
@@ -358,6 +377,9 @@ func syncLearnedFromSecrets(items []*corev1.Secret) {
 		if had && prev.rv == sec.ResourceVersion && sec.ResourceVersion != "" {
 			if prev.unparseable {
 				unparseable++
+			}
+			if prev.stripped {
+				stripped++
 			}
 			continue
 		}
@@ -384,10 +406,20 @@ func syncLearnedFromSecrets(items []*corev1.Secret) {
 			continue
 		}
 		if !ok || isSA {
-			if !ok {
+			// #1801 — a Secret authn stripped has no certificate to learn a
+			// class from, and its class stays detached (no prewarm for an
+			// expired person), but it is counted apart: an expected strip
+			// must not read as format drift.
+			st := secretState{rv: sec.ResourceVersion}
+			switch {
+			case !ok && strippedSecret(sec):
+				st.stripped = true
+				stripped++
+			case !ok:
+				st.unparseable = true
 				unparseable++
 			}
-			learned.secrets[sec.Name] = secretState{rv: sec.ResourceVersion, unparseable: !ok}
+			learned.secrets[sec.Name] = st
 			continue
 		}
 		key := LearnedClassKey(user, groups)
@@ -419,6 +451,7 @@ func syncLearnedFromSecrets(items []*corev1.Secret) {
 		delete(learned.secrets, name)
 	}
 	learned.unparseable.Store(unparseable)
+	learned.stripped.Store(stripped)
 	var hooks []func()
 	if added {
 		hooks = append(hooks, learned.hooks...)
@@ -500,6 +533,11 @@ func LearnedClassCounts() (registered, fromSecrets, unparseable int) {
 	return registered, fromSecrets, int(learned.unparseable.Load())
 }
 
+// LearnedStrippedSecrets returns how many `*-clientconfig` Secrets the last
+// scan found stripped of their credential by authn (#1801): counted apart from
+// the unparseable ones, which signal format drift.
+func LearnedStrippedSecrets() int { return int(learned.stripped.Load()) }
+
 // SetLearnedNavOnly records how many classes the last boot pass seeded
 // pre-latch (nav widgets) but its RA-phase admission then dropped.
 func SetLearnedNavOnly(n int) { learnedAdmission.navOnly.Store(int64(n)) }
@@ -508,7 +546,8 @@ func SetLearnedNavOnly(n int) { learnedAdmission.navOnly.Store(int64(n)) }
 func LearnedNavOnly() int { return int(learnedAdmission.navOnly.Load()) }
 
 // LearnedClientconfigSecrets returns how many `*-clientconfig` Secrets the
-// registry sees — the denominator of the format-drift alarm.
+// registry sees. Less LearnedStrippedSecrets, it is the denominator of the
+// format-drift alarm (#1801).
 func LearnedClientconfigSecrets() int {
 	learned.mu.RLock()
 	defer learned.mu.RUnlock()
@@ -532,9 +571,13 @@ func LearnedAdmissionStats() (seeded, unseededCapacity int) {
 //	snowplow_learned_classes_nav_only            — classes the last boot pass seeded pre-latch whose RA-phase
 //	                                               admission then dropped them (nav cells only; they age out)
 //	snowplow_learned_classes_from_secrets        — classes backed by a clientconfig Secret;
-//	                                               0 while clientconfig Secrets exist is an ALARM
-//	                                               (authn's certificate format moved)
+//	                                               0 while clientconfig Secrets that are not stripped
+//	                                               exist (clientconfig_secrets - secrets_stripped > 0)
+//	                                               is an ALARM (authn's certificate format moved)
 //	snowplow_learned_classes_secrets_unparseable — clientconfig Secrets no class could be read from
+//	                                               (format drift; a stripped Secret is not counted here)
+//	snowplow_learned_classes_secrets_stripped    — clientconfig Secrets authn stripped of their expired
+//	                                               credential (#1801, credsecret.StrippedAtAnnotation)
 //	snowplow_learned_clientconfig_secrets        — every `*-clientconfig` Secret seen (the alarm's denominator)
 //	snowplow_learned_classes_capacity            — the measured inputs of the last bound
 func init() {
@@ -574,6 +617,9 @@ func publishLearnedClassesExpvar() {
 	expvar.Publish("snowplow_learned_classes_secrets_unparseable", expvar.Func(func() any {
 		return learned.unparseable.Load()
 	}))
+	expvar.Publish("snowplow_learned_classes_secrets_stripped", expvar.Func(func() any {
+		return learned.stripped.Load()
+	}))
 	expvar.Publish("snowplow_learned_clientconfig_secrets", expvar.Func(func() any {
 		return LearnedClientconfigSecrets()
 	}))
@@ -600,6 +646,7 @@ func ResetLearnedIdentitiesForTest() {
 	learned.everUsers = nil
 	learned.hooks = nil
 	learned.unparseable.Store(0)
+	learned.stripped.Store(0)
 	learned.mu.Unlock()
 	SetLearnedAdmissionStats(0, 0, nil)
 	SetLearnedNavOnly(0)
