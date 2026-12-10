@@ -1415,8 +1415,10 @@ ORDER BY pod, MetricName
 ```
 
 **2. The clientconfig alarm.** `from_secrets == 0` while
-`clientconfig_secrets > 0` means authn's certificate format moved and no class
-is learned from Secrets. Expect **zero rows**.
+`clientconfig_secrets - stripped > 0` means authn's certificate format moved and
+no class is learned from Secrets. `stripped` (#1801) counts the Secrets authn
+stripped of an expired credential: they hold no certificate by design, so they
+are left out of the denominator. Expect **zero rows**.
 
 ```sql
 WITH

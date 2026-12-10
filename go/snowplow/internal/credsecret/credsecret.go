@@ -50,6 +50,7 @@
 package credsecret
 
 import (
+	"bytes"
 	"slices"
 	"strings"
 	"time"
@@ -280,13 +281,13 @@ func (c Credential) Check(sec *corev1.Secret, now time.Time) Outcome {
 // The data keys of an endpoint Secret that carry credential material, as
 // plumbing's endpoints.FromSecret reads them into an endpoints.Endpoint
 // (TestHoldsCredential_KeysAreTheOnesPlumbingReads pins them against
-// plumbing). A CA, a server URL, a proxy URL and the debug/insecure flags are
+// plumbing). A CA, a server URL, a proxy URL, a basic-auth username (plumbing's
+// HasBasicAuth keys off the password alone) and the debug/insecure flags are
 // not credential material.
 const (
 	dataClientCertificate = "client-certificate-data"
 	dataClientKey         = "client-key-data"
 	dataToken             = "token"
-	dataUsername          = "username"
 	dataPassword          = "password"
 	dataAwsAccessKey      = "aws-access-key"
 	dataAwsSecretKey      = "aws-secret-key"
@@ -294,29 +295,32 @@ const (
 	dataAwsService        = "aws-service"
 )
 
+// Blank reports whether a credential value is empty once surrounding white
+// space is ignored. A value that is only white space is no credential: the
+// apiserver reads `Authorization: Bearer   ` as no credential at all, so a
+// request sent with it is anonymous (#1801). It never allocates.
+func Blank(v []byte) bool {
+	return len(bytes.TrimSpace(v)) == 0
+}
+
 // HoldsCredential reports whether sec carries credential material a client
-// built from it would authenticate with, judged by plumbing's own predicates
-// on the Endpoint those keys fill: a client certificate AND key
-// (HasCertAuth), a bearer token (HasTokenAuth), a basic-auth password
-// (HasBasicAuth) or a complete set of AWS keys (HasAwsAuth). A Secret without
-// any of them dials as nobody (#1801).
+// built from it would authenticate with. It is plumbing's own predicates on
+// the Endpoint those keys fill — a client certificate AND key (HasCertAuth), a
+// bearer token (HasTokenAuth), a basic-auth password (HasBasicAuth) or a
+// complete set of AWS keys (HasAwsAuth) — decided from the bytes directly so it
+// never allocates (Check runs on every authenticated request), with one
+// tightening: a value that is only white space counts as empty (Blank). A
+// Secret without any of them dials as nobody (#1801).
 func HoldsCredential(sec *corev1.Secret) bool {
 	if sec == nil {
 		return false
 	}
 	d := sec.Data
-	ep := endpoints.Endpoint{
-		ClientCertificateData: string(d[dataClientCertificate]),
-		ClientKeyData:         string(d[dataClientKey]),
-		Token:                 string(d[dataToken]),
-		Username:              string(d[dataUsername]),
-		Password:              string(d[dataPassword]),
-		AwsAccessKey:          string(d[dataAwsAccessKey]),
-		AwsSecretKey:          string(d[dataAwsSecretKey]),
-		AwsRegion:             string(d[dataAwsRegion]),
-		AwsService:            string(d[dataAwsService]),
-	}
-	return ep.HasCertAuth() || ep.HasTokenAuth() || ep.HasBasicAuth() || ep.HasAwsAuth()
+	held := func(key string) bool { return !Blank(d[key]) }
+	return (held(dataClientCertificate) && held(dataClientKey)) ||
+		held(dataToken) ||
+		held(dataPassword) ||
+		(held(dataAwsAccessKey) && held(dataAwsSecretKey) && held(dataAwsRegion) && held(dataAwsService))
 }
 
 // StrippedAtAnnotation is the annotation authn sets on a session Secret whose

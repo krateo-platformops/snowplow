@@ -70,6 +70,15 @@ func TestIssue1801_Check_OwnedWithoutCredentialIsNoCredential(t *testing.T) {
 		{"a token", map[string]string{"token": "t"}, Held},
 		{"a basic-auth password", map[string]string{"username": "u", "password": "p"}, Held},
 		{"complete AWS keys", map[string]string{"aws-access-key": "a", "aws-secret-key": "s", "aws-region": "r", "aws-service": "x"}, Held},
+		// A value that is only white space is no credential: the apiserver
+		// reads `Bearer   ` as none, so the request would go out anonymous.
+		{"a white-space token", map[string]string{"token": " \t\n "}, NoCredential},
+		{"a white-space password", map[string]string{"username": "u", "password": "  "}, NoCredential},
+		{"a white-space AWS access key", map[string]string{"aws-access-key": " ", "aws-secret-key": "s", "aws-region": "r", "aws-service": "x"}, NoCredential},
+		{"a white-space AWS secret key", map[string]string{"aws-access-key": "a", "aws-secret-key": "\t", "aws-region": "r", "aws-service": "x"}, NoCredential},
+		{"a white-space AWS region", map[string]string{"aws-access-key": "a", "aws-secret-key": "s", "aws-region": "  ", "aws-service": "x"}, NoCredential},
+		{"a white-space AWS service", map[string]string{"aws-access-key": "a", "aws-secret-key": "s", "aws-region": "r", "aws-service": "\n"}, NoCredential},
+		{"a token padded with white space", map[string]string{"token": " t\n"}, Held},
 	}
 	for _, kind := range []struct {
 		name   string
@@ -105,9 +114,54 @@ func TestIssue1801_Check_CertificatePairIsACredential(t *testing.T) {
 	if got := cred.Check(sec, time.Now()); got != Held {
 		t.Fatalf("certificate and key: Check = %s, want held", got)
 	}
+	key := sec.Data[dataClientKey]
+	// A key that is only white space is no key (Blank).
+	sec.Data[dataClientKey] = []byte(" \r\n\t")
+	if got := cred.Check(sec, time.Now()); got != NoCredential {
+		t.Fatalf("certificate with a white-space key: Check = %s, want no-credential", got)
+	}
 	delete(sec.Data, dataClientKey)
 	if got := cred.Check(sec, time.Now()); got != NoCredential {
 		t.Fatalf("certificate without a key: Check = %s, want no-credential", got)
+	}
+	// A certificate that is only white space: OwnsSecret already refuses it
+	// (it cannot be read), and HoldsCredential says no credential too.
+	sec.Data[dataClientKey], sec.Data[dataClientCertificate] = key, []byte(" \n")
+	if got := cred.Check(sec, time.Now()); got == Held || HoldsCredential(sec) {
+		t.Fatalf("a white-space certificate beside a key: Check = %s, HoldsCredential = %v; want refused, false", got, HoldsCredential(sec))
+	}
+}
+
+// Every credential field: a value that is only white space counts as empty,
+// alone and in the pair or set it completes; padding around a real value does
+// not. This is the one place HoldsCredential is stricter than plumbing's
+// predicates, which count any non-empty string.
+func TestIssue1801_HoldsCredential_WhiteSpaceIsEmpty(t *testing.T) {
+	const ws = " \t\r\n "
+	for _, c := range []struct {
+		name string
+		data map[string]string
+		want bool
+	}{
+		{"token", map[string]string{dataToken: ws}, false},
+		{"password", map[string]string{"username": "u", dataPassword: ws}, false},
+		{"certificate", map[string]string{dataClientCertificate: ws, dataClientKey: "a2V5"}, false},
+		{"key", map[string]string{dataClientCertificate: "Y2VydA==", dataClientKey: ws}, false},
+		{"AWS access key", map[string]string{dataAwsAccessKey: ws, dataAwsSecretKey: "s", dataAwsRegion: "r", dataAwsService: "x"}, false},
+		{"AWS secret key", map[string]string{dataAwsAccessKey: "a", dataAwsSecretKey: ws, dataAwsRegion: "r", dataAwsService: "x"}, false},
+		{"AWS region", map[string]string{dataAwsAccessKey: "a", dataAwsSecretKey: "s", dataAwsRegion: ws, dataAwsService: "x"}, false},
+		{"AWS service", map[string]string{dataAwsAccessKey: "a", dataAwsSecretKey: "s", dataAwsRegion: "r", dataAwsService: ws}, false},
+		{"padded token", map[string]string{dataToken: " t "}, true},
+		{"padded certificate and key", map[string]string{dataClientCertificate: "\nY2VydA==\n", dataClientKey: " a2V5"}, true},
+		{"padded password", map[string]string{dataPassword: "p\n"}, true},
+		{"padded AWS keys", map[string]string{dataAwsAccessKey: " a", dataAwsSecretKey: "s ", dataAwsRegion: "\tr", dataAwsService: "x\n"}, true},
+	} {
+		if got := HoldsCredential(nc1801Secret("nc1801-ws", nc1801With(c.data))); got != c.want {
+			t.Errorf("%s: HoldsCredential = %v, want %v", c.name, got, c.want)
+		}
+	}
+	if !Blank(nil) || !Blank([]byte(" \n")) || Blank([]byte(" x ")) {
+		t.Error("Blank: nil and white space are blank, a padded value is not")
 	}
 }
 
@@ -122,9 +176,9 @@ func TestHoldsCredential_KeysAreTheOnesPlumbingReads(t *testing.T) {
 		{dataClientCertificate: "Y2VydA==", dataClientKey: "a2V5"},
 		{dataClientCertificate: "Y2VydA=="},
 		{dataClientKey: "a2V5"},
-		{dataUsername: "u", dataPassword: "p"},
+		{"username": "u", dataPassword: "p"},
 		{dataPassword: "p"},
-		{dataUsername: "u"},
+		{"username": "u"},
 		{dataAwsAccessKey: "a", dataAwsSecretKey: "s", dataAwsRegion: "r", dataAwsService: "x"},
 		{dataAwsAccessKey: "a", dataAwsSecretKey: "s", dataAwsRegion: "r"},
 	}
@@ -148,5 +202,40 @@ func TestHoldsCredential_KeysAreTheOnesPlumbingReads(t *testing.T) {
 	}
 	if HoldsCredential(nil) {
 		t.Error("HoldsCredential(nil) = true")
+	}
+}
+
+// HoldsCredential decides from the bytes and never allocates: Check runs it on
+// every authenticated request (the middleware's informer read). Check itself
+// adds no allocation to endpoints.OwnsSecret's: for an owned token Secret
+// (ownership from the annotation alone) a whole Check is allocation-free; for
+// an owned certificate-and-key Secret OwnsSecret parses the certificate
+// (plumbing's cost, unchanged by #1801), and Check allocates exactly that.
+func TestIssue1801_HoldsCredentialNeverAllocates(t *testing.T) {
+	cred := Select(jwtutil.UserInfo{Username: nc1801User})
+	now := time.Now()
+	token := nc1801Secret(cred.Names[0], nc1801With(map[string]string{dataToken: "tok"}))
+	pair := nc1801Secret(cred.Names[0], nc1801With(nil))
+	pair.Data[dataClientCertificate], pair.Data[dataClientKey] = delegatedcred.Certificate(t, nc1801User, nil, now.Add(-time.Minute), now.Add(time.Hour))
+	stripped := nc1801Secret(cred.Names[0], nc1801With(nil))
+	for _, c := range []struct {
+		name string
+		sec  *corev1.Secret
+		want Outcome
+	}{{"token", token, Held}, {"certificate and key", pair, Held}, {"stripped", stripped, NoCredential}} {
+		if got := cred.Check(c.sec, now); got != c.want {
+			t.Fatalf("PRE %s: Check = %s, want %s", c.name, got, c.want)
+		}
+		if n := testing.AllocsPerRun(200, func() { _ = HoldsCredential(c.sec) }); n != 0 {
+			t.Errorf("%s: HoldsCredential allocates %v times per call, want 0", c.name, n)
+		}
+		owns := testing.AllocsPerRun(200, func() { _ = endpoints.OwnsSecret(c.sec, nc1801User) })
+		check := testing.AllocsPerRun(200, func() { _ = cred.Check(c.sec, now) })
+		if check != owns {
+			t.Errorf("%s: Check allocates %v times per call, OwnsSecret alone %v: the credential test must add none", c.name, check, owns)
+		}
+	}
+	if n := testing.AllocsPerRun(200, func() { _ = cred.Check(token, now) }); n != 0 {
+		t.Errorf("an owned token Secret: Check allocates %v times per call, want 0", n)
 	}
 }

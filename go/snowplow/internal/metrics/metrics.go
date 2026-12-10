@@ -2441,7 +2441,7 @@ func registerSecurityInstruments(m metric.Meter) error {
 		return err
 	}
 	lFromSecrets, err := gauge("snowplow_learned_classes_from_secrets",
-		"Learned classes backed by a clientconfig Secret (#262). ALARM: 0 while snowplow_learned_clientconfig_secrets > 0 (authn's certificate format moved).")
+		"Learned classes backed by a clientconfig Secret (#262). ALARM: 0 while snowplow_learned_clientconfig_secrets - snowplow_learned_classes_secrets_stripped > 0 (authn's certificate format moved; a stripped Secret holds no certificate by design, #1801).")
 	if err != nil {
 		return err
 	}

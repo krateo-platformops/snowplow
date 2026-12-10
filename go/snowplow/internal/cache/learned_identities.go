@@ -305,7 +305,8 @@ func parseClientconfigCertificate(sec *corev1.Secret) (username string, groups [
 // filters on the certificate key: a clientconfig authn writes in some other
 // format (no client-certificate-data) must count as UNPARSEABLE, not be skipped,
 // or the format-drift alarm (from_secrets == 0 while clientconfig Secrets
-// exist) reads 0/0 — a zero that looks like health.
+// that are not stripped exist: clientconfig_secrets - secrets_stripped > 0)
+// reads 0/0 — a zero that looks like health.
 //
 // #994 — ONLY the session Secret `<user>-clientconfig` is a login artifact. A
 // step-up Secret `<user>-clientconfig-stepup` (authn#49) is excluded ON
@@ -325,12 +326,14 @@ func isClientconfigSecret(sec *corev1.Secret) bool {
 // no certificate. It is an expected state, not authn's format moving, so the
 // scan counts it as stripped and never as unparseable. A Secret with no
 // certificate and no marker is still format drift (unparseable); one with the
-// marker and a certificate is judged by its certificate.
+// marker and a certificate is judged by its certificate. A certificate value
+// that is only white space is no certificate (credsecret.Blank, the rule the
+// readers apply).
 func strippedSecret(sec *corev1.Secret) bool {
 	if _, marked := sec.GetAnnotations()[credsecret.StrippedAtAnnotation]; !marked {
 		return false
 	}
-	return len(sec.Data[clientCertificateDataKey]) == 0
+	return credsecret.Blank(sec.Data[clientCertificateDataKey])
 }
 
 // detachSecretLocked removes the Secret source from its class, dropping the
@@ -543,7 +546,8 @@ func SetLearnedNavOnly(n int) { learnedAdmission.navOnly.Store(int64(n)) }
 func LearnedNavOnly() int { return int(learnedAdmission.navOnly.Load()) }
 
 // LearnedClientconfigSecrets returns how many `*-clientconfig` Secrets the
-// registry sees — the denominator of the format-drift alarm.
+// registry sees. Less LearnedStrippedSecrets, it is the denominator of the
+// format-drift alarm (#1801).
 func LearnedClientconfigSecrets() int {
 	learned.mu.RLock()
 	defer learned.mu.RUnlock()
@@ -567,8 +571,9 @@ func LearnedAdmissionStats() (seeded, unseededCapacity int) {
 //	snowplow_learned_classes_nav_only            — classes the last boot pass seeded pre-latch whose RA-phase
 //	                                               admission then dropped them (nav cells only; they age out)
 //	snowplow_learned_classes_from_secrets        — classes backed by a clientconfig Secret;
-//	                                               0 while clientconfig Secrets exist is an ALARM
-//	                                               (authn's certificate format moved)
+//	                                               0 while clientconfig Secrets that are not stripped
+//	                                               exist (clientconfig_secrets - secrets_stripped > 0)
+//	                                               is an ALARM (authn's certificate format moved)
 //	snowplow_learned_classes_secrets_unparseable — clientconfig Secrets no class could be read from
 //	                                               (format drift; a stripped Secret is not counted here)
 //	snowplow_learned_classes_secrets_stripped    — clientconfig Secrets authn stripped of their expired

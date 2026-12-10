@@ -120,3 +120,19 @@ func TestLearned1801_StrippedStepUpSecretIsNotScanned(t *testing.T) {
 		t.Fatalf("a step-up Secret was scanned: %d/%d/%d stripped=%d seen=%d", r, s, u, LearnedStrippedSecrets(), LearnedClientconfigSecrets())
 	}
 }
+
+// A certificate value that is only white space is no certificate
+// (credsecret.Blank, the readers' rule): with the marker the Secret is
+// stripped, without it, format drift.
+func TestLearned1801_WhiteSpaceCertificateIsNoCertificate(t *testing.T) {
+	liHooked(t)
+	marked := li1801Stripped(credsecret.SessionNames("li1801-gil")[0], "1")
+	marked.Data[clientCertificateDataKey] = []byte(" \n\t ")
+	unmarked := li1801Stripped(credsecret.SessionNames("li1801-hal")[0], "1")
+	unmarked.Annotations = nil
+	unmarked.Data[clientCertificateDataKey] = []byte("  ")
+	SyncLearnedFromSecretsForTest([]*corev1.Secret{marked, unmarked})
+	if _, _, u := LearnedClassCounts(); u != 1 || LearnedStrippedSecrets() != 1 {
+		t.Fatalf("unparseable=%d stripped=%d, want 1 and 1 (the marked white-space certificate is stripped)", u, LearnedStrippedSecrets())
+	}
+}
