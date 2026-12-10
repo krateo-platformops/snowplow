@@ -76,7 +76,7 @@ func TestExtras1792_ReservedKeysAreAFailureEntry(t *testing.T) {
 
 			bad := f1564Good()
 			bad.ID = "bad"
-			bad.Extras = map[string]string{"ok": "v-1792-sentinel", key: "v-1792-secret"}
+			bad.Extras = map[string]string{"ok": "v-1792-sentinel", key: "v-1792-value"}
 			out, err := Resolve(ctx, []templatesv1.ResourceRef{f1564Good(), bad})
 			if err != nil {
 				t.Fatal(err)
@@ -89,7 +89,7 @@ func TestExtras1792_ReservedKeysAreAFailureEntry(t *testing.T) {
 			if !strings.Contains(e.Error.Message, key) {
 				t.Fatalf("the message must name the refused key %q: %q", key, e.Error.Message)
 			}
-			for _, leak := range []string{"v-1792-secret", "v-1792-sentinel"} {
+			for _, leak := range []string{"v-1792-value", "v-1792-sentinel"} {
 				if strings.Contains(e.Error.Message, leak) {
 					t.Fatalf("the message must never carry a value: %q", e.Error.Message)
 				}
