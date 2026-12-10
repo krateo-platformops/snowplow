@@ -139,6 +139,33 @@ func (m *propModel) check() error {
 			return fmt.Errorf("(b) the extras entry %q has no owner", k)
 		}
 	}
+	// (e) the reverse index equals the index rebuilt from the owner sets, with no
+	// empty sets.
+	want := map[string]map[string]struct{}{}
+	for k, e := range m.h.entries {
+		for o := range e.Owners {
+			if want[o.base] == nil {
+				want[o.base] = map[string]struct{}{}
+			}
+			want[o.base][k] = struct{}{}
+		}
+	}
+	if len(want) != len(m.h.children) {
+		return fmt.Errorf("(e) the index has %d owner bases, the owner sets give %d", len(m.h.children), len(want))
+	}
+	for base, kids := range m.h.children {
+		if len(kids) == 0 {
+			return fmt.Errorf("(e) the index holds an empty child set for %q", base)
+		}
+		if len(kids) != len(want[base]) {
+			return fmt.Errorf("(e) the child set of %q has %d entries, the owner sets give %d", base, len(kids), len(want[base]))
+		}
+		for c := range kids {
+			if _, ok := want[base][c]; !ok {
+				return fmt.Errorf("(e) the index lists %q under %q, which does not own it", c, base)
+			}
+		}
+	}
 	for k, e := range m.h.entries { // (d) every extras entry reaches a root through owners
 		if len(e.Extras) > 0 && !reachesRoot(m.h, k, map[string]bool{}) {
 			return fmt.Errorf("(d) the extras entry %q reaches no root through its owners", k)
