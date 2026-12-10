@@ -38,6 +38,8 @@ metadata:
   namespace: demo-system
   name: button-extras-apiref
 spec:
+  # #1793: a request extra the widget reads must be declared, or it is dropped.
+  keyExtras: [nsName]
   widgetData:
     actions: {}
     clickActionId: nop

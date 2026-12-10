@@ -175,6 +175,7 @@ func inlineApiRefWidget() *unstructured.Unstructured {
 		"kind":       "Button",
 		"metadata":   map[string]any{"name": "button-extras-inline-apiref", "namespace": namespace},
 		"spec": map[string]any{
+			"keyExtras": []any{"nsName"}, // #1793: the request override applies only when declared
 			"widgetData": map[string]any{
 				"actions": map[string]any{}, "clickActionId": "nop",
 				"label": "base-label", "icon": "fa-clock", "type": "text",

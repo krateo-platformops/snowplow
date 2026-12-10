@@ -11,6 +11,8 @@ package widgets
 import (
 	"expvar"
 	"sync"
+
+	"github.com/krateo-platformops/snowplow/internal/cache"
 )
 
 var (
@@ -49,6 +51,10 @@ func ResetRequestExtrasStrippedForTest() {
 }
 
 func init() {
+	// CFG-1: published only when the cache is on, like every cache-path expvar.
+	if cache.Disabled() {
+		return
+	}
 	extrasStrippedOnce.Do(func() {
 		expvar.Publish("snowplow_widget_request_extras_stripped_total", expvar.Func(func() any {
 			return RequestExtrasStrippedSnapshot()
