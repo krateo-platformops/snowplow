@@ -1395,7 +1395,6 @@ func registerInformerServeMissInstruments(m metric.Meter) error {
 	return err
 }
 
-
 // registerRequestExtrasStrippedInstrument hand-wires #1793's counter onto OTLP
 // (no expvar->OTLP bridge): resolves that dropped request extras the widget's
 // cache key does not fold in, by widget apiVersion/Kind (attribute "kind").
