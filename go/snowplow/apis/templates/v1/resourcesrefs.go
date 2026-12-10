@@ -31,6 +31,16 @@ type ResourceRef struct {
 	// Additive + opt-in: a ref without Inline is byte-identical to today. A
 	// non-GET / not-allowed inline ref is NOT embedded.
 	Inline bool `json:"inline,omitempty"`
+	// Extras are this reference's own extras (#1792): key to value, handed to
+	// the child as its request extras. On a resourcesRefsTemplate template each
+	// value is a jq template evaluated per iterator item, exactly like name and
+	// namespace; on a plain resourcesRefs item the values are literal. On a key
+	// the parent's request also carries, the ref's value wins. The child must
+	// declare each key in its spec.keyExtras to get a cell per value. The keys
+	// `slice` and the viewer-context keys are refused (a failure entry).
+	// map[string]string, not map[string]any: this type is deep-copy-generated
+	// (see ResourceRefResult).
+	Extras map[string]string `json:"extras,omitempty"`
 }
 
 // ResourceRefResult defines the action result after evaluating a template.
@@ -55,6 +65,10 @@ type ResourceRefResult struct {
 	Path string `json:"path,omitempty"`
 	// Verb is the HTTP request verb.
 	Verb string `json:"verb,omitempty"`
+	// Extras are the ref's evaluated extras (#1792), the values the child is
+	// resolved with. They are NOT folded into Path: the reader builds the
+	// `?extras=` of its /call from them.
+	Extras map[string]any `json:"extras,omitempty"`
 	// Payload the payload for the action result
 	Payload *ResourceRefPayload `json:"payload,omitempty"`
 	// Allowed is this resource reference allowed (or not) for the user

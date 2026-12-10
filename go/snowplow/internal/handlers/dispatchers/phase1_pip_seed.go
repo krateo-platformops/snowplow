@@ -182,6 +182,12 @@ type navWidgetEntry struct {
 	// unpaginated key.
 	Pagination prewarmPagination
 
+	// Extras (#1792) are the request extras the walk reached the widget with:
+	// its ref's own extras, when it declares them. The seed resolves AND keys
+	// the cell with them (effectiveKeyExtras), as the dispatcher does for the
+	// /call?extras= the reader makes. nil for a widget reached with none.
+	Extras map[string]any
+
 	// #42 FIX-E — FIRST-NAV WALK ORDER. A monotonic sequence number
 	// assigned at harvest time. The Phase-1 walk visits nav roots in
 	// config.json order (default-route/dashboard subtree first —
@@ -442,11 +448,11 @@ func (h *navWidgetHarvester) BeginRoot() {
 // different roots reaching the same widget via the same pagination yield
 // one Put (idempotent — the resolver output is per-cohort identical for
 // a given pagination).
-func (h *navWidgetHarvester) harvestNavWidget(w *unstructured.Unstructured, gvr schema.GroupVersionResource, pg prewarmPagination) {
+func (h *navWidgetHarvester) harvestNavWidget(w *unstructured.Unstructured, gvr schema.GroupVersionResource, pg prewarmPagination, extras map[string]any) {
 	if h == nil || w == nil {
 		return
 	}
-	key := navWidgetHarvestKey(gvr, w.GetNamespace(), w.GetName(), pg.PerPage, pg.Page)
+	key := navWidgetHarvestKey(gvr, w.GetNamespace(), w.GetName(), pg.PerPage, pg.Page, extras)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	// ── 1.12.7 / #220 — RECORD THE REACH, ABOVE THE DEDUPE RETURN BELOW.
@@ -486,6 +492,7 @@ func (h *navWidgetHarvester) harvestNavWidget(w *unstructured.Unstructured, gvr 
 		Namespace:  w.GetNamespace(),
 		Name:       w.GetName(),
 		Pagination: pg,
+		Extras:     extras,
 		NavOrder:   seq,
 		RootIndex:  rootIdx,
 	}
@@ -495,8 +502,16 @@ func (h *navWidgetHarvester) harvestNavWidget(w *unstructured.Unstructured, gvr 
 // navigation widgets. The tuple matches the dispatcher's serve-time
 // key shape for widgets (dispatchCacheLookupKey at helpers.go:174 takes
 // the same fields).
-func navWidgetHarvestKey(gvr schema.GroupVersionResource, ns, name string, perPage, page int) string {
-	return gvr.String() + "|" + ns + "|" + name + "|" + fmt.Sprintf("%d|%d", perPage, page)
+//
+// #1792: a widget reached with its ref's extras is one entry per distinct
+// extras (each is a cell the seed warms); one reached with none keeps the key
+// it always had.
+func navWidgetHarvestKey(gvr schema.GroupVersionResource, ns, name string, perPage, page int, extras map[string]any) string {
+	k := gvr.String() + "|" + ns + "|" + name + "|" + fmt.Sprintf("%d|%d", perPage, page)
+	if fp := extrasFingerprint(extras); fp != "" {
+		k += "|" + fp
+	}
+	return k
 }
 
 // forgetCoordinate drops every harvested entry for (gvr, ns, name), whatever
@@ -1399,7 +1414,14 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	// dispatcher key it must match. A2 wires declaredIdentityForKey; the seed ctx
 	// carries the cohort identity (WithUserInfo) so a declared widget's seed key
 	// will fold the same identity a live request folds.
-	seedKeyExtras := effectiveKeyExtras(ctx, w.Object, nil)
+	//
+	// #1792: an entry reached through a ref that carries extras folds them, as
+	// the dispatcher folds the request's. The widget is read live (#859): if it
+	// no longer declares each extra there is no cell per value to warm.
+	if !requestExtrasFullyDeclared(w.Object, e.Extras) {
+		return nil
+	}
+	seedKeyExtras := effectiveKeyExtras(ctx, w.Object, e.Extras)
 
 	// #966 — ONE pagination for this unit: the key below folds pg and the
 	// widgets.Resolve further down resolves with pg. It is the walk's
@@ -1460,7 +1482,7 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	// carried) renders a Secret no customer's request selects, so no customer
 	// key can match the cell. Skipped before the admission, like the per-mode
 	// skip above, so it never consumes the #46 bound.
-	if widgetNeedsRequestExtras(ctx, w) {
+	if widgetNeedsRequestExtras(ctx, w, e.Extras) {
 		logBackgroundResolveSkip(bgSkipSiteWidgetSeed, "widget", w.GetNamespace()+"/"+w.GetName())
 		return nil
 	}
@@ -1635,6 +1657,7 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 		// #966 — the pagination `key` above folds.
 		PerPage: pg.PerPage,
 		Page:    pg.Page,
+		Extras:  e.Extras,
 	})
 	if err != nil {
 		return fmt.Errorf("resolve widget %s/%s: %w", w.GetNamespace(), w.GetName(), err)

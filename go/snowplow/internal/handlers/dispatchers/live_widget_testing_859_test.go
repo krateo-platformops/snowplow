@@ -87,11 +87,11 @@ func harvestEntry(h *navWidgetHarvester, e navWidgetEntry) {
 	w := &unstructured.Unstructured{}
 	w.SetNamespace(e.Namespace)
 	w.SetName(e.Name)
-	h.harvestNavWidget(w, e.GVR, e.Pagination)
+	h.harvestNavWidget(w, e.GVR, e.Pagination, nil)
 }
 
 // harvestLive is harvestNavWidget with the widget live in the fake informer.
 func harvestLive(h *navWidgetHarvester, w *unstructured.Unstructured, gvr schema.GroupVersionResource, pg prewarmPagination) {
 	putLive(gvr, w)
-	h.harvestNavWidget(w, gvr, pg)
+	h.harvestNavWidget(w, gvr, pg, nil)
 }

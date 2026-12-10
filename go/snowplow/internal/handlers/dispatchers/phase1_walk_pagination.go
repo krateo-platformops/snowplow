@@ -315,6 +315,9 @@ func iterateApiRefPages(
 	page1Res *unstructured.Unstructured,
 	depth int,
 	pg prewarmPagination,
+	// extras (#1792) are the request extras the first page was resolved with;
+	// every page is resolved, keyed and walked with them.
+	extras map[string]any,
 	authnNS string,
 ) {
 	if in == nil || page1Res == nil || w == nil {
@@ -430,7 +433,8 @@ func iterateApiRefPages(
 		// AC-G.5 — see walk() for the rationale). #966: the install key,
 		// the resolve below and the populate Put all take pageN, this
 		// page's one pagination.
-		wcKey, _ := widgetContentL1Key(gvr, ns, name, pageN.PerPage, pageN.Page)
+		keyExtras := walkKeyExtras(ctx, got.Unstructured.Object, extras)
+		wcKey, _ := widgetContentL1Key(gvr, ns, name, pageN.PerPage, pageN.Page, keyExtras)
 		// #323 — capture the content cell's generation BEFORE the page resolve
 		// below (paginationResolvePageFn), so populateWidgetContentL1's post-readyz
 		// PutIfGen refuses (rather than resurrecting) if a DELETE lands during this
@@ -471,6 +475,7 @@ func iterateApiRefPages(
 			PerPage: pageN.PerPage,
 			Page:    pageN.Page,
 			Cursor:  cursor,
+			Extras:  extras,
 		})
 		if err != nil {
 			log.WarnContext(resolveCtx, "phase1.walk.apiref_pagination.resolve_failed",
@@ -517,7 +522,7 @@ func iterateApiRefPages(
 		// ctx, so the Cache-A gate inside populateWidgetContentL1 sees this
 		// resolve's sink (parity with walk()).
 		if storePage {
-			populateWidgetContentL1(resolveCtx, gvr, got.Unstructured, pageN.PerPage, pageN.Page, res, wcGen0)
+			populateWidgetContentL1(resolveCtx, gvr, got.Unstructured, pageN.PerPage, pageN.Page, keyExtras, res, wcGen0)
 		} else {
 			bumpPrewarmApiRefCursorPagesUnstored()
 		}
@@ -539,7 +544,7 @@ func iterateApiRefPages(
 			if !ok {
 				continue
 			}
-			key := navWidgetEndpointKey(childRef)
+			key := walkVisitKey(childRef, child.Extras)
 			if _, seen := w.visited[key]; seen {
 				continue
 			}
@@ -558,7 +563,15 @@ func iterateApiRefPages(
 			}
 			// #966 — the SAME child entry as the page-1 children loop
 			// (descendChildren): walkChild owns the child's pagination.
-			_ = w.walkChild(ctx, child, childGot, depth)
+			childExtras := childWalkExtras(childGot.Unstructured.Object, child.Extras)
+			if len(child.Extras) > 0 && childExtras == nil {
+				plain := walkVisitKey(childRef, nil)
+				if _, seen := w.visited[plain]; seen {
+					continue
+				}
+				w.visited[plain] = struct{}{}
+			}
+			_ = w.walkChild(ctx, child, childGot, depth, childExtras)
 		}
 
 		// Decide whether to continue. The resolver's

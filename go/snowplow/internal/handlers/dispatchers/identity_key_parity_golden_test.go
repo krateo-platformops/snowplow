@@ -150,7 +150,7 @@ func TestIdentityKeyParityGolden_MintSites(t *testing.T) {
 		k, _, _ = dispatchWidgetContentKey(ctx,
 			"widgets.templates.krateo.io", "v1beta1", "panels", "krateo-system", "golden-panel", 10, 1, extras)
 		got[u.name+"/widgetContent"] = k
-		k, _ = widgetContentL1Key(h1WidgetGVR, "krateo-system", "golden-panel", 10, 1)
+		k, _ = widgetContentL1Key(h1WidgetGVR, "krateo-system", "golden-panel", 10, 1, nil)
 		got[u.name+"/wcL1"] = k
 		_, k, ok := apiref.RAFullListKey(ctx, goldenRAGVR, "krateo-system", "golden-ra", extras)
 		if !ok {

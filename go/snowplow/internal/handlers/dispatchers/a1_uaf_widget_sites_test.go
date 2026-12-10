@@ -53,7 +53,7 @@ func TestR1_WidgetContentPopulate_DeclinesOnRefilter_ControlPopulates(t *testing
 		t.Fatalf("setup: %v", err)
 	}
 
-	key, _ := widgetContentL1Key(h1WidgetGVR, h1NS, h1WName, -1, -1)
+	key, _ := widgetContentL1Key(h1WidgetGVR, h1NS, h1WName, -1, -1, nil)
 	if key == "" {
 		t.Fatalf("PRECONDITION: the widgetContent layer must be live (key derivation returned \"\") — otherwise this " +
 			"arm passes vacuously because nothing would be Put either way")
@@ -66,7 +66,7 @@ func TestR1_WidgetContentPopulate_DeclinesOnRefilter_ControlPopulates(t *testing
 	// --- REFILTERED: a sink with a touch on ctx → decline. ------------------
 	ctx := withWidgetContentPutSinks(context.Background())
 	cache.UAFTouchedSinkFromContext(ctx).Bump()
-	populateWidgetContentL1(ctx, h1WidgetGVR, in, -1, -1, res, 0)
+	populateWidgetContentL1(ctx, h1WidgetGVR, in, -1, -1, nil, res, 0)
 	if entry, ok := c.Get(key); ok {
 		t.Fatalf("R-1 RED (widgetContent carrier): a userAccessFilter-narrowed envelope was seeded into the "+
 			"IDENTITY-FREE shared content cell at %q (%q). That cell has no identity fold whatsoever and its serve-time "+
@@ -79,7 +79,7 @@ func TestR1_WidgetContentPopulate_DeclinesOnRefilter_ControlPopulates(t *testing
 
 	// --- CONTROL: no refilter observed → the layer still works. -------------
 	ctlCtx := withWidgetContentPutSinks(context.Background())
-	populateWidgetContentL1(ctlCtx, h1WidgetGVR, in, -1, -1, res, 0)
+	populateWidgetContentL1(ctlCtx, h1WidgetGVR, in, -1, -1, nil, res, 0)
 	if _, ok := c.Get(key); !ok {
 		t.Fatalf("R-1 CONTROL BROKE: a widget whose resolve ran NO refilter was not seeded into the content cell at "+
 			"%q — the gate is over-broad and has disabled the identity-free content layer wholesale, which would make "+

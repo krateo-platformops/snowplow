@@ -118,11 +118,11 @@ func TestIssue1321_B1w_TheWalkerShellRePutThatChangesAnArmedShellAnnouncesIt(t *
 
 	gvr := someWidgetContentGVR()
 	in := newUnstructuredWidget("b1w-ns", "b1w")
-	key, _ := widgetContentL1Key(gvr, "b1w-ns", "b1w", 5, 1)
+	key, _ := widgetContentL1Key(gvr, "b1w-ns", "b1w", 5, 1, nil)
 	c := cache.ResolvedCache()
 	walk := func(path string) {
 		t.Helper()
-		populateWidgetContentL1(withWidgetContentPutSinks(context.Background()), gvr, in, 5, 1, b1wShell(t, path), c.CaptureGen(key))
+		populateWidgetContentL1(withWidgetContentPutSinks(context.Background()), gvr, in, 5, 1, nil, b1wShell(t, path), c.CaptureGen(key))
 	}
 	walk("/call?resource=a&apiVersion=v1")
 	if _, ok := c.GetNoTouch(key); !ok {

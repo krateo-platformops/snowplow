@@ -96,7 +96,7 @@ func TestS398_Carrier_WidgetContentShellNotSeeded(t *testing.T) {
 	ctx := withWidgetContentPutSinks(context.Background())
 	cache.SensitiveTouchedSinkFromContext(ctx).Bump()
 	before := sensitiveSkipped398()
-	populateWidgetContentL1(ctx, h1WidgetGVR, in, -1, -1, res, 0)
+	populateWidgetContentL1(ctx, h1WidgetGVR, in, -1, -1, nil, res, 0)
 
 	c := cache.ResolvedCache()
 	for _, k := range c.KeysForTest() {
@@ -109,7 +109,7 @@ func TestS398_Carrier_WidgetContentShellNotSeeded(t *testing.T) {
 	}
 
 	// CONTROL: the same populate WITHOUT a sensitive read seeds the shell.
-	populateWidgetContentL1(withWidgetContentPutSinks(context.Background()), h1WidgetGVR, in, -1, -1, res, 0)
+	populateWidgetContentL1(withWidgetContentPutSinks(context.Background()), h1WidgetGVR, in, -1, -1, nil, res, 0)
 	if len(c.KeysForTest()) == 0 {
 		t.Fatalf("CONTROL: a non-sensitive populate must seed the shell (the arm would be vacuous otherwise)")
 	}

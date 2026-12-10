@@ -89,6 +89,7 @@ func TestPhase1WalkContent_S323_PostReadyz_ResolveRacingDelete_RefusedNotResurre
 		fakePage1Driven(),          // page1Res — apiRef+template + wants continue
 		1,                          // depth
 		newPrewarmPagination(5, 1), // #966: the first page's one pagination
+		nil, // extras
 		"krateo-system",
 	)
 

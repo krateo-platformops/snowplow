@@ -124,6 +124,11 @@ type apiRefPaginationJob struct {
 	// page with Pagination itself.
 	Pagination prewarmPagination
 
+	// Extras (#1792) are the request extras the first page was resolved with
+	// (the ref's own, when the widget declares them); each next page is
+	// resolved, keyed and walked with them. nil for a walk with no extras.
+	Extras map[string]any
+
 	// AuthnNS is the authn namespace — threaded to widgets.Resolve.
 	AuthnNS string
 }
@@ -136,7 +141,12 @@ func (j apiRefPaginationJob) jobKey() string {
 	if j.In == nil {
 		return ""
 	}
-	return j.GVR.String() + "|" + j.In.GetNamespace() + "|" + j.In.GetName()
+	k := j.GVR.String() + "|" + j.In.GetNamespace() + "|" + j.In.GetName()
+	// #1792 — one job per (widget, extras): each value pages its own cells.
+	if fp := extrasFingerprint(j.Extras); fp != "" {
+		k += "|" + fp
+	}
+	return k
 }
 
 // apiRefPaginationCollector is the mutex-guarded set of pagination jobs
@@ -449,6 +459,7 @@ func drainOneApiRefPaginationJob(ctx context.Context, j apiRefPaginationJob, saR
 		j.Page1Res,
 		j.Depth,
 		j.Pagination,
+		j.Extras,
 		j.AuthnNS,
 	)
 }
@@ -586,6 +597,7 @@ func recollectPendingApiRefPaginationJobs(ctx context.Context, c *apiRefPaginati
 			AuthnNS: cand.AuthnNS,
 			PerPage: cand.Pagination.PerPage,
 			Page:    cand.Pagination.Page,
+			Extras:  cand.Extras,
 		})
 		if err != nil || res == nil {
 			log.WarnContext(ctx, "phase1.pagination_recollect.resolve_failed",
