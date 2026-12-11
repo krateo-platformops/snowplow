@@ -86,6 +86,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1409,8 +1410,78 @@ func (w *phase1Walker) walkRoot(ctx context.Context, root *unstructured.Unstruct
 // choose different paginations (#966 review F2). got is the child CR the
 // caller fetched; the child's pagination comes from child.Path — the URL the
 // browser requests for it — and the walk resolves AND keys with it.
+//
+// #1809 — the child is dispatched by its KIND, exactly as `/call` dispatches
+// it (dispatchers.All routes restactions.templates.krateo.io to the RESTAction
+// handler and every widget kind to the widget handler). A RESTAction is not a
+// widget: widgets.Resolve validates status.widgetData against the child's CRD,
+// and the RESTAction CRD has no widgetData, so walking one as a widget failed
+// on every pass and its cell was never warmed. A RESTAction child is handed to
+// the RESTAction seed instead (reachRESTActionChild); a widget child walks as
+// before.
 func (w *phase1Walker) walkChild(ctx context.Context, child navChildRef, got objects.Result, depth int) error {
+	if isRESTActionGVR(got.GVR) {
+		w.reachRESTActionChild(ctx, child)
+		return nil
+	}
 	return w.walk(ctx, got.Unstructured, got.GVR, depth+1, prewarmPaginationFor(ctx, child.Path))
+}
+
+// isRESTActionGVR reports whether gvr is served by the RESTAction `/call`
+// handler. It compares group+resource, as the handler registry does
+// (dispatchers.All keys on "<resource>.<group>", version-free).
+func isRESTActionGVR(gvr schema.GroupVersionResource) bool {
+	return gvr.GroupResource() == restActionGVR.GroupResource()
+}
+
+// reachRESTActionChild records a RESTAction the walk reached through a
+// widget's resourcesRefs as a unit of the RESTAction seed (#1809). Nothing is
+// resolved here: the walk resolves under the ServiceAccount, and a RESTAction's
+// `/call` cell is identity-bound (its key folds the requester's bindings, and a
+// userAccessFilter narrows its rows per requester). The seed resolves it per
+// target identity with seedOneRestaction, which derives the key the live
+// `/call` derives (dispatchCacheLookupKey over the coordinates the child's
+// `/call` URL names) — the same machinery that seeds every apiRef RESTAction.
+//
+// The seed keys a RESTAction with no pagination and no request extras. A child
+// whose `/call` URL carries either addresses a different cell, which the seed
+// would not warm: it is not recorded, and the line says why. RESTAction refs
+// carry neither today (resourcesrefs.buildPath emits page/perPage only for a
+// declared slice, and never extras).
+func (w *phase1Walker) reachRESTActionChild(ctx context.Context, child navChildRef) {
+	ref, ok := objects.ParseCallPathToObjectRef(child.Path)
+	if !ok || ref.Name == "" {
+		return
+	}
+	reason := ""
+	switch {
+	case prewarmPaginationFor(ctx, child.Path) != unpaginatedPrewarm:
+		reason = "paginated"
+	case callPathCarriesExtras(child.Path):
+		reason = "request_extras"
+	}
+	if reason != "" {
+		slog.Default().InfoContext(ctx, "phase1.walk.restaction_child_not_seeded",
+			slog.String("subsystem", "cache"),
+			slog.String("restaction", ref.Namespace+"/"+ref.Name),
+			slog.String("reason", reason),
+			slog.String("effect", "the RESTAction seed keys a RESTAction unpaginated and with no request extras; "+
+				"this child's /call addresses another cell, which stays cold until its first request"),
+		)
+		return
+	}
+	w.navWidgetHarvester.harvestRestActionChild(ref)
+}
+
+// callPathCarriesExtras reports whether a `/call` URL carries an `extras`
+// query parameter — an input the dispatcher folds into the key
+// (util.ParseExtras).
+func callPathCarriesExtras(callPath string) bool {
+	u, err := url.Parse(callPath)
+	if err != nil {
+		return false
+	}
+	return u.Query().Get("extras") != ""
 }
 
 // Ship 0.30.127: the per-(parent,GVR) sample cap — phase1PerGVRSampleLimit,

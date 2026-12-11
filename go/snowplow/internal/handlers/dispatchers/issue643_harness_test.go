@@ -264,9 +264,11 @@ func h643Widget(name, raName string) *unstructured.Unstructured {
 
 // h643ServeDiscovery answers the discovery + CRD requests the real
 // widgets.Resolve makes (KindForGVR for a child ref, GVRFor + the CRD GET for
-// the status validation) for the panels GVR. Reports whether it answered.
+// the status validation) for the panels GVR, and the RESTAction GVR's
+// discovery + CRD (#1809). Reports whether it answered.
 func h643ServeDiscovery(w http.ResponseWriter, path string) bool {
 	g, v := h643WidgetGVR.Group, h643WidgetGVR.Version
+	rg, rv := h643RAGVR.Group, h643RAGVR.Version
 	writeJSON := func(obj any) bool {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(obj)
@@ -287,6 +289,41 @@ func h643ServeDiscovery(w http.ResponseWriter, path string) bool {
 				{Name: g, Versions: []metav1.GroupVersionForDiscovery{gvd(g, v)}, PreferredVersion: gvd(g, v)},
 				{Name: "apiextensions.k8s.io", Versions: []metav1.GroupVersionForDiscovery{gvd("apiextensions.k8s.io", "v1")},
 					PreferredVersion: gvd("apiextensions.k8s.io", "v1")},
+				// #1809 — the RESTAction group, so a widget's resourcesRefs item
+				// that points at a RESTAction resolves its kind as on a cluster.
+				{Name: rg, Versions: []metav1.GroupVersionForDiscovery{gvd(rg, rv)}, PreferredVersion: gvd(rg, rv)},
+			},
+		})
+	case "/apis/" + rg + "/" + rv:
+		return writeJSON(&metav1.APIResourceList{
+			TypeMeta: metav1.TypeMeta{Kind: "APIResourceList", APIVersion: "v1"}, GroupVersion: rg + "/" + rv,
+			APIResources: []metav1.APIResource{{Name: h643RAGVR.Resource, SingularName: "restaction", Namespaced: true,
+				Kind: "RESTAction", Verbs: metav1.Verbs{"get", "list", "watch"}}},
+		})
+	case "/apis/apiextensions.k8s.io/v1/customresourcedefinitions/" + h643RAGVR.Resource + "." + rg:
+		// The RESTAction CRD as a cluster serves it: its spec has api/filter and
+		// NO widgetData — the schema a widget-status validation cannot compile.
+		return writeJSON(map[string]any{
+			"apiVersion": "apiextensions.k8s.io/v1",
+			"kind":       "CustomResourceDefinition",
+			"metadata":   map[string]any{"name": h643RAGVR.Resource + "." + rg},
+			"spec": map[string]any{
+				"group": rg,
+				"names": map[string]any{"kind": "RESTAction", "plural": h643RAGVR.Resource, "singular": "restaction"},
+				"scope": "Namespaced",
+				"versions": []any{map[string]any{
+					"name": rv, "served": true, "storage": true,
+					"schema": map[string]any{"openAPIV3Schema": map[string]any{
+						"type": "object",
+						"properties": map[string]any{"spec": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"api":    map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+								"filter": map[string]any{"type": "string"},
+							},
+						}},
+					}},
+				}},
 			},
 		})
 	case "/apis/" + g + "/" + v:

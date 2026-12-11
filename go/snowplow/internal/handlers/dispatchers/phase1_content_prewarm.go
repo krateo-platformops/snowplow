@@ -162,7 +162,8 @@ func apiRefObjectReference(w *unstructured.Unstructured) (templatesv1.ObjectRefe
 // liveRestActionRefs is the set of data-source RESTActions the engine's seed
 // paths seed (boot resume, keep-warm, reseed engine, learned/cohort seed,
 // #258 rbac-shift, #262 class-seed): the spec.apiRef of every harvested
-// widget as the live informer holds it NOW (#859), deduplicated by
+// widget as the live informer holds it NOW (#859), plus every RESTAction the
+// walk reached as a resourcesRefs child (#1809), deduplicated by
 // (namespace, name), in no particular order.
 //
 // It replaces the harvester's add-only union as the seed's source. An apiRef an
@@ -209,6 +210,21 @@ func liveRestActionRefsWalk(navHarv *navWidgetHarvester, read func(navWidgetEntr
 		if !ok {
 			continue
 		}
+		k := ref.Namespace + "/" + ref.Name
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		out = append(out, ref)
+	}
+	// #1809 — the RESTActions the walk reached as resourcesRefs children. A
+	// child's `/call` is served by the RESTAction handler under the requester's
+	// identity, so it is seeded as a RESTAction unit (seedOneRestaction, per
+	// target identity), exactly like an apiRef. Deduplicated with the apiRefs
+	// above: one RESTAction named both ways is one unit. The seed reads the
+	// RESTAction itself (seedOneRestaction, restActionTargetGVR); a gone one is
+	// forgotten by the dep tracker's verdict (forgetCoordinate).
+	for _, ref := range navHarv.restActionChildren() {
 		k := ref.Namespace + "/" + ref.Name
 		if _, dup := seen[k]; dup {
 			continue

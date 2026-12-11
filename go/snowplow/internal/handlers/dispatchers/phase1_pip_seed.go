@@ -311,6 +311,15 @@ type navWidgetHarvester struct {
 	prevReached   map[string]struct{}
 	forgottenPass map[string]struct{}
 	forgottenPrev map[string]struct{}
+
+	// raChildren (#1809) — the RESTActions the walk reached as a widget's
+	// resourcesRefs CHILD (a GET ref whose target is a RESTAction), keyed by
+	// namespace/name. They are units of the RESTAction seed, never of the
+	// widget seed: `entries` (what snapshot() returns) holds widgets only, so
+	// every widget consumer of the harvester is unchanged. liveRestActionRefs
+	// unions them with the live widgets' apiRefs. Same lifecycle as `entries`:
+	// add-only, removed only on a GONE verdict (forgetCoordinate).
+	raChildren map[string]templatesv1.ObjectReference
 }
 
 // newNavWidgetHarvester returns an empty harvester.
@@ -323,7 +332,43 @@ func newNavWidgetHarvester() *navWidgetHarvester {
 		prevReached:   map[string]struct{}{},
 		forgottenPass: map[string]struct{}{},
 		forgottenPrev: map[string]struct{}{},
+		raChildren:    map[string]templatesv1.ObjectReference{},
 	}
+}
+
+// harvestRestActionChild records a RESTAction reached through a widget's
+// resourcesRefs (#1809), as the ObjectReference its `/call` URL names — the
+// coordinates (apiVersion, resource, namespace, name) the dispatcher keys the
+// live `/call` with. Nil-safe; deduplicated by namespace/name, first write wins.
+func (h *navWidgetHarvester) harvestRestActionChild(ref templatesv1.ObjectReference) {
+	if h == nil || ref.Name == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.raChildren == nil {
+		h.raChildren = map[string]templatesv1.ObjectReference{}
+	}
+	k := ref.Namespace + "/" + ref.Name
+	if _, seen := h.raChildren[k]; seen {
+		return
+	}
+	h.raChildren[k] = ref
+}
+
+// restActionChildren returns a copy of the RESTActions harvested as resourcesRefs
+// children (#1809), in no particular order.
+func (h *navWidgetHarvester) restActionChildren() []templatesv1.ObjectReference {
+	if h == nil {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make([]templatesv1.ObjectReference, 0, len(h.raChildren))
+	for _, r := range h.raChildren {
+		out = append(out, r)
+	}
+	return out
 }
 
 // navWidgetCoordKey is the DISTINCT-WIDGET key: the harvested coordinate
@@ -524,18 +569,32 @@ func (h *navWidgetHarvester) forgetCoordinate(gvr schema.GroupVersionResource, n
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	dropped := 0
+	// #1809 — a RESTAction harvested as a resourcesRefs child. Matched on
+	// group+resource (the verdict carries the informer's version). Not a widget,
+	// so it is not part of the #220 coverage sets below; it is counted with the
+	// entries this harvester dropped.
+	if isRESTActionGVR(gvr) {
+		k := ns + "/" + name
+		if _, ok := h.raChildren[k]; ok {
+			delete(h.raChildren, k)
+			harvestForgottenNavTotal.Add(1)
+			dropped++
+		}
+	}
+	navDropped := 0
 	for k, e := range h.entries {
 		if e.GVR != gvr || e.Namespace != ns || e.Name != name {
 			continue
 		}
 		delete(h.entries, k)
-		dropped++
+		navDropped++
 	}
+	dropped += navDropped
 	// 1.12.7 observability — count the EFFECT, at the removal. One widget can
 	// hold several entries (one per pagination tuple), so this may move by more
 	// than one per gone coordinate; that is the number of replays stopped.
-	if dropped > 0 {
-		harvestForgottenNavTotal.Add(uint64(dropped))
+	if navDropped > 0 {
+		harvestForgottenNavTotal.Add(uint64(navDropped))
 		// 1.12.7 / #220 — and record the coordinate as an EXPLAINED
 		// disappearance for the coverage alarm. A widget that legitimately
 		// stopped existing must not read as a reachability collapse: the next
