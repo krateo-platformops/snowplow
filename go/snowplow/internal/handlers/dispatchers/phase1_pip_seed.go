@@ -80,6 +80,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -316,10 +318,25 @@ type navWidgetHarvester struct {
 	// resourcesRefs CHILD (a GET ref whose target is a RESTAction), keyed by
 	// namespace/name. They are units of the RESTAction seed, never of the
 	// widget seed: `entries` (what snapshot() returns) holds widgets only, so
-	// every widget consumer of the harvester is unchanged. liveRestActionRefs
-	// unions them with the live widgets' apiRefs. Same lifecycle as `entries`:
-	// add-only, removed only on a GONE verdict (forgetCoordinate).
-	raChildren map[string]templatesv1.ObjectReference
+	// every widget consumer of the harvester is unchanged. Each one carries the
+	// widgets whose resourcesRefs reached it (its parents): liveRestActionRefs
+	// seeds it only while one of them, read live, still names it (#859's rule
+	// for apiRefs), so a child an edit removed from every parent stops being a
+	// seed unit without waiting for a re-walk. The record itself is removed only
+	// on the RESTAction's GONE verdict (forgetCoordinate).
+	raChildren map[string]*raChildSighting
+}
+
+// raChildSighting is one RESTAction the walk reached as a resourcesRefs child
+// (#1809).
+type raChildSighting struct {
+	// ref is the RESTAction's coordinates as the dispatcher keys its `/call`:
+	// the GVR objects.Get resolved and the fetched object's namespace and name.
+	ref templatesv1.ObjectReference
+	// parents maps each widget whose resolved resourcesRefs reached ref
+	// (navWidgetCoordKey) to that widget's metadata.generation at the sighting:
+	// the spec the sighting was resolved from.
+	parents map[string]int64
 }
 
 // newNavWidgetHarvester returns an empty harvester.
@@ -332,43 +349,94 @@ func newNavWidgetHarvester() *navWidgetHarvester {
 		prevReached:   map[string]struct{}{},
 		forgottenPass: map[string]struct{}{},
 		forgottenPrev: map[string]struct{}{},
-		raChildren:    map[string]templatesv1.ObjectReference{},
+		raChildren:    map[string]*raChildSighting{},
 	}
 }
 
-// harvestRestActionChild records a RESTAction reached through a widget's
-// resourcesRefs (#1809), as the ObjectReference its `/call` URL names — the
+// harvestRestActionChild records that the widget parent (of parentGVR) reached
+// the RESTAction ref through its resolved resourcesRefs (#1809). ref holds the
 // coordinates (apiVersion, resource, namespace, name) the dispatcher keys the
-// live `/call` with. Nil-safe; deduplicated by namespace/name, first write wins.
-func (h *navWidgetHarvester) harvestRestActionChild(ref templatesv1.ObjectReference) {
-	if h == nil || ref.Name == "" {
+// live `/call` with. Nil-safe. Deduplicated by namespace/name: the coordinates
+// are first write wins, and every parent is recorded with its generation (a
+// later sighting by the same parent refreshes it).
+func (h *navWidgetHarvester) harvestRestActionChild(ref templatesv1.ObjectReference, parentGVR schema.GroupVersionResource, parent *unstructured.Unstructured) {
+	if h == nil || ref.Name == "" || parent == nil {
 		return
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.raChildren == nil {
-		h.raChildren = map[string]templatesv1.ObjectReference{}
+		h.raChildren = map[string]*raChildSighting{}
 	}
 	k := ref.Namespace + "/" + ref.Name
-	if _, seen := h.raChildren[k]; seen {
-		return
+	s, ok := h.raChildren[k]
+	if !ok {
+		s = &raChildSighting{ref: ref, parents: map[string]int64{}}
+		h.raChildren[k] = s
 	}
-	h.raChildren[k] = ref
+	s.parents[navWidgetCoordKey(parentGVR, parent.GetNamespace(), parent.GetName())] = parent.GetGeneration()
 }
 
 // restActionChildren returns a copy of the RESTActions harvested as resourcesRefs
-// children (#1809), in no particular order.
-func (h *navWidgetHarvester) restActionChildren() []templatesv1.ObjectReference {
+// children (#1809), each with its parents, in no particular order.
+func (h *navWidgetHarvester) restActionChildren() []raChildSighting {
 	if h == nil {
 		return nil
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	out := make([]templatesv1.ObjectReference, 0, len(h.raChildren))
-	for _, r := range h.raChildren {
-		out = append(out, r)
+	out := make([]raChildSighting, 0, len(h.raChildren))
+	for _, s := range h.raChildren {
+		parents := make(map[string]int64, len(s.parents))
+		for p, g := range s.parents {
+			parents[p] = g
+		}
+		out = append(out, raChildSighting{ref: s.ref, parents: parents})
 	}
 	return out
+}
+
+// liveParentStillNamesRestAction reports whether the live widget w, which
+// reached the RESTAction ref through its resourcesRefs when its generation was
+// sightedGen, still names ref (#1809).
+//
+//   - w still has the sighted generation: its spec is the one the walk
+//     resolved, so the same resolve emits ref again. This covers a ref a
+//     resourcesRefsTemplate emitted, whose output follows the widget's data
+//     the way an apiRef RESTAction's rows do.
+//   - w was edited since: it still names ref if a static
+//     spec.resourcesRefs.items entry does, with a verb that emits a GET.
+//     A ref a template emitted cannot be decided without resolving w; the
+//     next walk that resolves it sights it again. Until then it is not
+//     seeded, and its first /call resolves cold, as before #1809.
+func liveParentStillNamesRestAction(w *unstructured.Unstructured, sightedGen int64, ref templatesv1.ObjectReference) bool {
+	if w == nil {
+		return false
+	}
+	if w.GetGeneration() == sightedGen {
+		return true
+	}
+	items, err := widgets.GetResourcesRefs(w.Object)
+	if err != nil {
+		return false
+	}
+	for _, it := range items {
+		if it.Name != ref.Name || it.Namespace != ref.Namespace {
+			continue
+		}
+		gv, err := schema.ParseGroupVersion(it.APIVersion)
+		if err != nil || !isRESTActionGVR(gv.WithResource(it.Resource)) {
+			continue
+		}
+		// resourcesrefs.mapVerbs: a mutating verb emits only that verb; any
+		// other value (GET, empty, unknown) emits a GET among the rest.
+		switch strings.ToUpper(it.Verb) {
+		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // navWidgetCoordKey is the DISTINCT-WIDGET key: the harvested coordinate

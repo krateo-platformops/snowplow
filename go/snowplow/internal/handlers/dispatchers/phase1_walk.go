@@ -27,8 +27,8 @@
 //      item whose `verb == "GET"` is itself a `/call?...` widget endpoint
 //      — the walker fetches that child widget CR and recurses into it.
 //      Recursion proceeds Root -> Route -> Page -> Row/Column ->
-//      DataGrid/Table leaf. A visited-set keyed on the child widget
-//      endpoint dedupes shared subtrees and prevents cycles.
+//      DataGrid/Table leaf. A visited-set keyed on the child endpoint and
+//      the cell its URL addresses dedupes shared subtrees and prevents cycles.
 //
 //      WHY verb == "GET" ONLY (load-bearing — correctness AND safety):
 //      a non-GET resourcesRefs item is a mutation/action endpoint
@@ -87,6 +87,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1407,7 +1408,8 @@ func (w *phase1Walker) walkRoot(ctx context.Context, root *unstructured.Unstruct
 // walkChild is the ONE entry of a walk into a child widget reached through a
 // resourcesRefs item, shared by the page-1 children loop (descendChildren) and
 // the deep-page drain's children loop (iterateApiRefPages), so the two cannot
-// choose different paginations (#966 review F2). got is the child CR the
+// choose different paginations (#966 review F2). parent (of parentGVR) is the
+// widget whose resolved resourcesRefs emitted child; got is the child CR the
 // caller fetched; the child's pagination comes from child.Path — the URL the
 // browser requests for it — and the walk resolves AND keys with it.
 //
@@ -1419,9 +1421,9 @@ func (w *phase1Walker) walkRoot(ctx context.Context, root *unstructured.Unstruct
 // on every pass and its cell was never warmed. A RESTAction child is handed to
 // the RESTAction seed instead (reachRESTActionChild); a widget child walks as
 // before.
-func (w *phase1Walker) walkChild(ctx context.Context, child navChildRef, got objects.Result, depth int) error {
+func (w *phase1Walker) walkChild(ctx context.Context, parentGVR schema.GroupVersionResource, parent *unstructured.Unstructured, child navChildRef, got objects.Result, depth int) error {
 	if isRESTActionGVR(got.GVR) {
-		w.reachRESTActionChild(ctx, child)
+		w.reachRESTActionChild(ctx, parentGVR, parent, child, got)
 		return nil
 	}
 	return w.walk(ctx, got.Unstructured, got.GVR, depth+1, prewarmPaginationFor(ctx, child.Path))
@@ -1434,24 +1436,42 @@ func isRESTActionGVR(gvr schema.GroupVersionResource) bool {
 	return gvr.GroupResource() == restActionGVR.GroupResource()
 }
 
-// reachRESTActionChild records a RESTAction the walk reached through a
-// widget's resourcesRefs as a unit of the RESTAction seed (#1809). Nothing is
-// resolved here: the walk resolves under the ServiceAccount, and a RESTAction's
-// `/call` cell is identity-bound (its key folds the requester's bindings, and a
+// isRESTActionRef reports whether ref addresses a RESTAction, deciding on the
+// GVR objects.Get resolves the ref to (its apiVersion's group and version,
+// its resource), so it agrees with isRESTActionGVR(got.GVR) of the fetch.
+func isRESTActionRef(ref templatesv1.ObjectReference) bool {
+	gv, err := schema.ParseGroupVersion(ref.APIVersion)
+	return err == nil && isRESTActionGVR(gv.WithResource(ref.Resource))
+}
+
+// reachRESTActionChild records a RESTAction the walk reached through parent's
+// resourcesRefs as a unit of the RESTAction seed (#1809). Nothing is resolved
+// here: the walk resolves under the ServiceAccount, and a RESTAction's `/call`
+// cell is identity-bound (its key folds the requester's bindings, and a
 // userAccessFilter narrows its rows per requester). The seed resolves it per
 // target identity with seedOneRestaction, which derives the key the live
-// `/call` derives (dispatchCacheLookupKey over the coordinates the child's
-// `/call` URL names) — the same machinery that seeds every apiRef RESTAction.
+// `/call` derives — the same machinery that seeds every apiRef RESTAction.
+//
+// The recorded coordinates come from the fetch, exactly as the live `/call`
+// keys them (dispatchCacheLookupKey over got.GVR and the fetched object's
+// namespace and name), never from the spelling of child.Path.
 //
 // The seed keys a RESTAction with no pagination and no request extras. A child
 // whose `/call` URL carries either addresses a different cell, which the seed
 // would not warm: it is not recorded, and the line says why. RESTAction refs
 // carry neither today (resourcesrefs.buildPath emits page/perPage only for a
 // declared slice, and never extras).
-func (w *phase1Walker) reachRESTActionChild(ctx context.Context, child navChildRef) {
-	ref, ok := objects.ParseCallPathToObjectRef(child.Path)
-	if !ok || ref.Name == "" {
+func (w *phase1Walker) reachRESTActionChild(ctx context.Context, parentGVR schema.GroupVersionResource, parent *unstructured.Unstructured, child navChildRef, got objects.Result) {
+	if got.Unstructured == nil || got.Unstructured.GetName() == "" {
 		return
+	}
+	ref := templatesv1.ObjectReference{
+		Reference: templatesv1.Reference{
+			Name:      got.Unstructured.GetName(),
+			Namespace: got.Unstructured.GetNamespace(),
+		},
+		APIVersion: got.GVR.GroupVersion().String(),
+		Resource:   got.GVR.Resource,
 	}
 	reason := ""
 	switch {
@@ -1470,18 +1490,44 @@ func (w *phase1Walker) reachRESTActionChild(ctx context.Context, child navChildR
 		)
 		return
 	}
-	w.navWidgetHarvester.harvestRestActionChild(ref)
+	w.navWidgetHarvester.harvestRestActionChild(ref, parentGVR, parent)
 }
 
 // callPathCarriesExtras reports whether a `/call` URL carries an `extras`
 // query parameter — an input the dispatcher folds into the key
 // (util.ParseExtras).
 func callPathCarriesExtras(callPath string) bool {
+	return callPathExtras(callPath) != ""
+}
+
+// callPathExtras is the raw `extras` query parameter of a `/call` URL, "" when
+// it carries none or does not parse.
+func callPathExtras(callPath string) string {
 	u, err := url.Parse(callPath)
 	if err != nil {
-		return false
+		return ""
 	}
-	return u.Query().Get("extras") != ""
+	return u.Query().Get("extras")
+}
+
+// walkVisitedKey is the walk's visited-set key for a child reached through
+// callPath: the object it names (navWidgetEndpointKey) AND the cell that URL
+// addresses on it — its pagination, normalized as the request's
+// (paginationFromQuery, which prewarmPaginationFor applies too), and its
+// request extras. Two refs to one object that address different cells are
+// different units: a paginated ref reached first must not mask a plain ref to
+// the same object, whose cell the walk (or, for a RESTAction, the seed) warms
+// (#1809). A malformed page/perPage is reported where the walk derives the
+// child's pagination (walkChild), not again here.
+func walkVisitedKey(ctx context.Context, ref templatesv1.ObjectReference, callPath string) string {
+	perPage, page := unpaginatedPrewarm.PerPage, unpaginatedPrewarm.Page
+	extras := ""
+	if u, err := url.Parse(callPath); err == nil && callPath != "" {
+		q := u.Query()
+		perPage, page = paginationFromQuery(ctx, slog.New(slog.DiscardHandler), q)
+		extras = q.Get("extras")
+	}
+	return navWidgetEndpointKey(ref) + "|" + strconv.Itoa(perPage) + "|" + strconv.Itoa(page) + "|" + extras
 }
 
 // Ship 0.30.127: the per-(parent,GVR) sample cap — phase1PerGVRSampleLimit,
@@ -1512,9 +1558,10 @@ type phase1Walker struct {
 	// SA ctx carries (withPhase1SAContext attaches it to ctx; here we
 	// thread it explicitly for clarity).
 	rc *rest.Config
-	// visited dedupes by the child widget endpoint (resource+apiVersion+
-	// namespace+name) so a shared subtree is resolved once and a cyclic
-	// reference cannot loop forever. With the per-GVR sample cap removed
+	// visited dedupes by the child endpoint (resource+apiVersion+namespace+
+	// name) and the cell its `/call` URL addresses (pagination, extras —
+	// walkVisitedKey, #1809) so a shared subtree is resolved once per cell and
+	// a cyclic reference cannot loop forever. With the per-GVR sample cap removed
 	// (Ship 0.30.127) the visited-set + phase1MaxWalkDepth are the walk's
 	// only recursion bounds.
 	visited map[string]struct{}
@@ -1859,7 +1906,7 @@ func (w *phase1Walker) descendChildren(ctx context.Context, gvr schema.GroupVers
 		if refHasUnresolvedTemplateToken(ref) {
 			continue
 		}
-		key := navWidgetEndpointKey(ref)
+		key := walkVisitedKey(ctx, ref, child.Path)
 		if _, seen := w.visited[key]; seen {
 			// Already walked (cycle-safety + shared-subtree dedup). The
 			// visited-set + phase1MaxWalkDepth are the ONLY recursion
@@ -1917,7 +1964,7 @@ func (w *phase1Walker) descendChildren(ctx context.Context, gvr schema.GroupVers
 		// from objects.Get's return shape (internal/objects/get.go:22-26)
 		// so populateWidgetContentL1 down the recursion has the GVR the
 		// serve-time dispatcher will compose its key under.
-		_ = w.walkChild(ctx, child, got, depth)
+		_ = w.walkChild(ctx, gvr, in, child, got, depth)
 	}
 	return nil
 }

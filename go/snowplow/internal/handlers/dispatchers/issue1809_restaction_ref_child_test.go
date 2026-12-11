@@ -36,6 +36,7 @@ import (
 	"github.com/krateo-platformops/plumbing/jwtutil"
 	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	"github.com/krateo-platformops/snowplow/internal/objects"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions"
 	restactionsapi "github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -82,11 +83,14 @@ func r1809OptsRA() *unstructured.Unstructured {
 // the engine's boot pass at the root.
 func r1809Setup(t *testing.T) *h643Env {
 	t.Helper()
+	return r1809SetupRefs(t, r1809Ref(h643RAGVR, r1809Opts), r1809Ref(h643WidgetGVR, r1809Child))
+}
+
+// r1809SetupRefs is r1809Setup with the root's resourcesRefs items given.
+func r1809SetupRefs(t *testing.T, items ...any) *h643Env {
+	t.Helper()
 	root := b2Panel(r1809Root, r1809Root+"-ra", nil, "")
-	root.Object["spec"].(map[string]any)["resourcesRefs"] = map[string]any{"items": []any{
-		r1809Ref(h643RAGVR, r1809Opts),
-		r1809Ref(h643WidgetGVR, r1809Child),
-	}}
+	root.Object["spec"].(map[string]any)["resourcesRefs"] = map[string]any{"items": items}
 	tree := &b2Tree{objs: []*unstructured.Unstructured{
 		b2IntRA(r1809Root + "-ra"), root,
 		b2IntRA(r1809Child + "-ra"), b2Panel(r1809Child, r1809Child+"-ra", nil, ""),
@@ -314,26 +318,76 @@ func TestIssue1809_WidgetRefChild_Unchanged(t *testing.T) {
 	}
 }
 
+// r1809Parent is the root widget as the walk fetched it: generation gen, its
+// static resourcesRefs naming items.
+func r1809Parent(gen int64, items ...any) *unstructured.Unstructured {
+	p := b2Panel(r1809Root, r1809Root+"-ra", nil, "")
+	p.SetGeneration(gen)
+	p.Object["spec"].(map[string]any)["resourcesRefs"] = map[string]any{"items": items}
+	return p
+}
+
+// r1809Fetched is the RESTAction child as objects.Get returns it.
+func r1809Fetched() objects.Result {
+	return objects.Result{GVR: h643RAGVR, Unstructured: r1809OptsRA()}
+}
+
+// r1809Reach records the RESTAction child reached through parent's resourcesRefs
+// at path on a fresh harvester, as walkChild does after the fetch.
+func r1809Reach(t *testing.T, parent *unstructured.Unstructured, path string, got objects.Result) *navWidgetHarvester {
+	t.Helper()
+	h := newNavWidgetHarvester()
+	w := newPhase1Walker(nil, h643AuthnNS, withNavWidgetHarvester(h))
+	if err := w.walkChild(context.Background(), h643WidgetGVR, parent, navChildRef{Path: path, Verb: "GET"}, got, 0); err != nil {
+		t.Fatalf("walkChild: %v", err)
+	}
+	return h
+}
+
+// r1809Seeded reports whether the RESTAction child is among the seed's refs.
+func r1809Seeded(refs []templatesv1.ObjectReference) bool {
+	for _, r := range refs {
+		if r.Namespace == h643NS && r.Name == r1809Opts {
+			return true
+		}
+	}
+	return false
+}
+
+// r1809ForgetLive removes coordinate from the process-wide fake informer.
+func r1809ForgetLive(gvr schema.GroupVersionResource, ns, name string) {
+	fakeInformer.mu.Lock()
+	k := navWidgetCoordKey(gvr, ns, name)
+	delete(fakeInformer.m, k)
+	delete(fakeInformer.absent, k)
+	fakeInformer.mu.Unlock()
+}
+
 // TestIssue1809_RESTActionChild_NotSeededWhenItsCallAddressesAnotherCell — the
 // RESTAction seed keys a RESTAction unpaginated with no request extras, so a
 // child whose /call carries either is not recorded (it would warm a cell the
 // request never reads).
 func TestIssue1809_RESTActionChild_NotSeededWhenItsCallAddressesAnotherCell(t *testing.T) {
+	parent := r1809Parent(1, r1809Ref(h643RAGVR, r1809Opts))
 	for name, path := range map[string]string{
 		"plain":     r1809OptsCall(),
 		"paginated": r1809OptsCall() + "&page=1&perPage=5",
 		"extras":    r1809OptsCall() + "&extras=" + url.QueryEscape(`{"k":"v"}`),
 	} {
-		h := newNavWidgetHarvester()
-		w := newPhase1Walker(nil, h643AuthnNS, withNavWidgetHarvester(h))
-		w.reachRESTActionChild(context.Background(), navChildRef{Path: path, Verb: "GET"})
+		h := r1809Reach(t, parent, path, r1809Fetched())
 		got := h.restActionChildren()
 		if want := name == "plain"; (len(got) == 1) != want {
 			t.Fatalf("%s: recorded %v; want recorded=%v", name, got, want)
 		}
-		if name == "plain" && (got[0].Name != r1809Opts || got[0].Namespace != h643NS ||
-			got[0].Resource != h643RAGVR.Resource || got[0].APIVersion != h643RAGVR.Group+"/"+h643RAGVR.Version) {
-			t.Fatalf("recorded %+v; want the coordinates the /call URL names", got[0])
+		if name == "plain" {
+			ref := got[0].ref
+			if ref.Name != r1809Opts || ref.Namespace != h643NS ||
+				ref.Resource != h643RAGVR.Resource || ref.APIVersion != h643RAGVR.Group+"/"+h643RAGVR.Version {
+				t.Fatalf("recorded %+v; want the fetched RESTAction's coordinates", ref)
+			}
+			if gen, ok := got[0].parents[navWidgetCoordKey(h643WidgetGVR, h643NS, r1809Root)]; !ok || gen != 1 {
+				t.Fatalf("the parent sighting is %v; want the root at generation 1", got[0].parents)
+			}
 		}
 		if len(h.snapshot()) != 0 {
 			t.Fatalf("%s: a RESTAction child must never be a widget seed unit", name)
@@ -341,20 +395,200 @@ func TestIssue1809_RESTActionChild_NotSeededWhenItsCallAddressesAnotherCell(t *t
 	}
 }
 
+// TestIssue1809_RESTActionChild_NonCanonicalCallURL_SeedsTheLiveKey — review
+// fix 1: the child's coordinates come from the fetch (got.GVR, the fetched
+// object's namespace and name), the source the live `/call` keys with, never
+// from the spelling of its URL. For each spelling, the live key is derived by
+// the REAL handler fetch (fetchObject) of that URL for a customer, and the seed
+// key exactly as seedOneRestaction derives it from the recorded reference.
+func TestIssue1809_RESTActionChild_NonCanonicalCallURL_SeedsTheLiveKey(t *testing.T) {
+	env := r1809Setup(t)
+	mctx := r1809MemberCtx(env)
+	parent := r1809Parent(1, r1809Ref(h643RAGVR, r1809Opts))
+	gv := h643RAGVR.Group + "%2F" + h643RAGVR.Version
+	for name, path := range map[string]string{
+		"canonical": r1809OptsCall(),
+		"host-qualified, trailing slash, reordered, escaped apiVersion": "http://snowplow.example/call/?name=" + r1809Opts +
+			"&namespace=" + h643NS + "&apiVersion=" + gv + "&resource=" + h643RAGVR.Resource,
+		"unescaped apiVersion, resource last": "/call?apiVersion=" + h643RAGVR.Group + "/" + h643RAGVR.Version +
+			"&namespace=" + h643NS + "&name=" + r1809Opts + "&resource=" + h643RAGVR.Resource,
+	} {
+		live := fetchObject(httptest.NewRequest("GET", path, nil).WithContext(mctx))
+		if live.Err != nil || live.Unstructured == nil {
+			t.Fatalf("%s: the live fetch failed: %+v", name, live.Err)
+		}
+		liveKey, _, liveIn := dispatchCacheLookupKey(mctx, "restactions",
+			live.GVR.Group, live.GVR.Version, live.GVR.Resource,
+			live.Unstructured.GetNamespace(), live.Unstructured.GetName(), -1, -1, nil)
+		if liveKey == "" || liveIn == nil || liveIn.BindingUID == "" {
+			t.Fatalf("%s: precondition: the member must derive a cacheable live key", name)
+		}
+
+		h := r1809Reach(t, parent, path, live)
+		got := h.restActionChildren()
+		if len(got) != 1 {
+			t.Fatalf("%s: recorded %d RESTAction children, want 1", name, len(got))
+		}
+		ref := got[0].ref
+		refGV, err := schema.ParseGroupVersion(ref.APIVersion)
+		if err != nil {
+			t.Fatalf("%s: recorded apiVersion %q does not parse: %v", name, ref.APIVersion, err)
+		}
+		seedKey, _, _ := dispatchCacheLookupKey(mctx, "restactions",
+			refGV.Group, refGV.Version, ref.Resource, ref.Namespace, ref.Name, -1, -1, nil)
+		if seedKey != liveKey {
+			t.Fatalf("%s: the seeded key differs from the live /call key\nseed: %s\nlive: %s\nref:  %+v", name, seedKey, liveKey, ref)
+		}
+	}
+}
+
+// TestIssue1809_RESTActionChild_LeavesTheSeedWhenNoLiveParentNamesIt — review
+// fix 2: a harvested RESTAction child is re-checked against the live widgets
+// that reached it, as #859 re-reads an apiRef. One an edit dropped from every
+// resourcesRefs (or whose parents are gone) is no longer a seed unit.
+func TestIssue1809_RESTActionChild_LeavesTheSeedWhenNoLiveParentNamesIt(t *testing.T) {
+	named := r1809Seeded
+	sighted := r1809Parent(1, r1809Ref(h643RAGVR, r1809Opts))
+	h := r1809Reach(t, sighted, r1809OptsCall(), r1809Fetched())
+	h.harvestNavWidget(sighted, h643WidgetGVR, unpaginatedPrewarm)
+
+	deleteVerb := r1809Ref(h643RAGVR, r1809Opts)
+	deleteVerb["verb"] = "DELETE"
+	for _, c := range []struct {
+		name string
+		live *unstructured.Unstructured // nil: the parent is gone
+		want bool
+	}{
+		{"unchanged parent", sighted, true},
+		// The sighted spec is what emitted it (a template-emitted ref included).
+		{"unchanged generation, no static ref", r1809Parent(1), true},
+		{"edited, still names it statically", r1809Parent(2, r1809Ref(h643WidgetGVR, r1809Child), r1809Ref(h643RAGVR, r1809Opts)), true},
+		{"edited, ref dropped", r1809Parent(3, r1809Ref(h643WidgetGVR, r1809Child)), false},
+		{"edited, only a mutating ref names it", r1809Parent(4, deleteVerb), false},
+		{"edited, a same-named widget ref", r1809Parent(5, r1809Ref(h643WidgetGVR, r1809Opts)), false},
+		{"parent gone", nil, false},
+	} {
+		read := func(navWidgetEntry) (*unstructured.Unstructured, bool) { return c.live, c.live != nil }
+		if got := named(liveRestActionRefsWalk(h, read, nil)); got != c.want {
+			t.Fatalf("%s: seeded=%v, want %v", c.name, got, c.want)
+		}
+	}
+
+	// End to end on the engine: after the boot walk the child is a harvested
+	// RESTAction unit; an edit that drops it from the root's resourcesRefs takes
+	// it out of the harvested domain (the rbac-shift reseed and the learned plan)
+	// with no re-walk. The proactive seed may still reach it, as a non-harvested
+	// unit, exactly like any RBAC-reachable RESTAction.
+	env := r1809Setup(t)
+	env.pass(prewarmScope{kind: scopeKindBoot})
+	harvestedRA := func() bool {
+		for _, u := range enumerateResident(context.Background(), env.deps, true) {
+			if !u.isWidget && u.ra.Namespace == h643NS && u.ra.Name == r1809Opts && u.harvested {
+				return true
+			}
+		}
+		return false
+	}
+	if !harvestedRA() {
+		t.Fatal("precondition: after the boot walk the RESTAction child must be a harvested unit")
+	}
+	t.Cleanup(func() { r1809ForgetLive(h643WidgetGVR, h643NS, r1809Root) })
+	edited := r1809Parent(7, r1809Ref(h643WidgetGVR, r1809Child))
+	putLive(h643WidgetGVR, edited)
+	if harvestedRA() {
+		t.Fatal("#1809 review fix 2: the edit dropped the RESTAction from the root's resourcesRefs, but it is still a harvested seed unit")
+	}
+	putLive(h643WidgetGVR, r1809Parent(8, r1809Ref(h643RAGVR, r1809Opts)))
+	if !harvestedRA() {
+		t.Fatal("an edit that names the RESTAction again must bring it back")
+	}
+}
+
+// TestIssue1809_WalkVisitedKey_FoldsTheAddressedCell — review fix 3, unit: the
+// visited key tells apart the cells a `/call` URL can address on one object and
+// agrees across spellings of one cell.
+func TestIssue1809_WalkVisitedKey_FoldsTheAddressedCell(t *testing.T) {
+	ctx := context.Background()
+	key := func(path string) string {
+		ref, ok := objects.ParseCallPathToObjectRef(path)
+		if !ok {
+			t.Fatalf("not a /call path: %s", path)
+		}
+		return walkVisitedKey(ctx, ref, path)
+	}
+	plain := key(r1809OptsCall())
+	if pg := key(r1809OptsCall() + "&page=1&perPage=5"); pg == plain {
+		t.Fatal("a paginated ref and a plain ref to one object share a visited key")
+	}
+	if ex := key(r1809OptsCall() + "&extras=" + url.QueryEscape(`{"k":"v"}`)); ex == plain {
+		t.Fatal("a ref with request extras and a plain ref to one object share a visited key")
+	}
+	if a, b := key(r1809OptsCall()+"&perPage=5"), key(r1809OptsCall()+"&page=1&perPage=5"); a != b {
+		t.Fatalf("two spellings of one window differ:\n%s\n%s", a, b)
+	}
+	if other := key("http://snowplow.example/call/?name=" + r1809Opts + "&namespace=" + h643NS +
+		"&apiVersion=" + h643RAGVR.Group + "%2F" + h643RAGVR.Version + "&resource=" + h643RAGVR.Resource); other != plain {
+		t.Fatalf("two spellings of one plain URL differ:\n%s\n%s", other, plain)
+	}
+	// review fix 4 — the drain's planned-unit count decides on the same GVR.
+	if ref, _ := objects.ParseCallPathToObjectRef(r1809OptsCall()); !isRESTActionRef(ref) {
+		t.Fatal("isRESTActionRef: the RESTAction child is not recognised")
+	}
+	if isRESTActionRef(templatesv1.ObjectReference{APIVersion: h643WidgetGVR.Group + "/" + h643WidgetGVR.Version, Resource: h643WidgetGVR.Resource}) {
+		t.Fatal("isRESTActionRef: a widget ref is taken for a RESTAction")
+	}
+}
+
+// TestIssue1809_PaginatedRefFirst_DoesNotMaskAPlainRef — review fix 3, end to
+// end: the root names the RESTAction twice, a paginated ref first. The
+// paginated one is not seeded (it addresses another cell), and the plain one
+// is still harvested. On the previous head the visited key held only the
+// object, so the paginated ref masked the plain one and the child was never a
+// seed unit.
+func TestIssue1809_PaginatedRefFirst_DoesNotMaskAPlainRef(t *testing.T) {
+	paginated := r1809Ref(h643RAGVR, r1809Opts)
+	paginated["id"] = "ref-paginated"
+	paginated["slice"] = map[string]any{"page": int64(1), "perPage": int64(5)}
+	env := r1809SetupRefs(t, paginated, r1809Ref(h643RAGVR, r1809Opts), r1809Ref(h643WidgetGVR, r1809Child))
+	logs := captureDefaultSlogForTest(t, -8)
+
+	env.pass(prewarmScope{kind: scopeKindBoot})
+
+	if got := b2WalkObs(r1809Root); got != 1 {
+		t.Fatalf("precondition: the boot walk did not resolve the root (observations=%d)", got)
+	}
+	if l := r1809Lines(logs, "phase1.walk.restaction_child_not_seeded", r1809Opts); len(l) != 1 || !strings.Contains(l[0], `"reason":"paginated"`) {
+		t.Fatalf("precondition: the paginated ref must be reached first and not seeded; lines:\n%s", strings.Join(l, "\n"))
+	}
+	harvested := false
+	for _, s := range env.deps.navHarv.restActionChildren() {
+		if s.ref.Namespace == h643NS && s.ref.Name == r1809Opts {
+			harvested = true
+		}
+	}
+	if !harvested {
+		t.Fatal("#1809 review fix 3: the paginated ref masked the plain ref; the RESTAction child was not harvested")
+	}
+}
+
 // TestIssue1809_RESTActionChild_ForgottenOnGone — a GONE verdict for the
 // RESTAction drops it from the seed set, through the harvester's one removal
 // path; a verdict for a widget of the same name does not.
 func TestIssue1809_RESTActionChild_ForgottenOnGone(t *testing.T) {
-	h := newNavWidgetHarvester()
-	w := newPhase1Walker(nil, h643AuthnNS, withNavWidgetHarvester(h))
-	w.reachRESTActionChild(context.Background(), navChildRef{Path: r1809OptsCall(), Verb: "GET"})
+	parent := r1809Parent(1, r1809Ref(h643RAGVR, r1809Opts))
+	h := r1809Reach(t, parent, r1809OptsCall(), r1809Fetched())
+	h.harvestNavWidget(parent, h643WidgetGVR, unpaginatedPrewarm)
+	read := func(navWidgetEntry) (*unstructured.Unstructured, bool) { return parent, true }
+	if refs := liveRestActionRefsWalk(h, read, nil); !r1809Seeded(refs) {
+		t.Fatalf("precondition: the RESTAction child must be seeded while its parent names it: %v", refs)
+	}
 	if got := h.forgetCoordinate(h643WidgetGVR, h643NS, r1809Opts); got != 0 || len(h.restActionChildren()) != 1 {
 		t.Fatalf("a widget verdict dropped the RESTAction child (dropped=%d)", got)
 	}
 	if got := h.forgetCoordinate(h643RAGVR, h643NS, r1809Opts); got != 1 || len(h.restActionChildren()) != 0 {
 		t.Fatalf("the RESTAction's GONE verdict did not drop it (dropped=%d, left=%v)", got, h.restActionChildren())
 	}
-	if refs := liveRestActionRefsWalk(h, peekLiveWidgetOK, nil); len(refs) != 0 {
+	if refs := liveRestActionRefsWalk(h, read, nil); r1809Seeded(refs) {
 		t.Fatalf("a forgotten RESTAction child is still seeded: %v", refs)
 	}
 }

@@ -163,7 +163,7 @@ func apiRefObjectReference(w *unstructured.Unstructured) (templatesv1.ObjectRefe
 // paths seed (boot resume, keep-warm, reseed engine, learned/cohort seed,
 // #258 rbac-shift, #262 class-seed): the spec.apiRef of every harvested
 // widget as the live informer holds it NOW (#859), plus every RESTAction the
-// walk reached as a resourcesRefs child (#1809), deduplicated by
+// walk reached as a resourcesRefs child that a live parent still names (#1809), deduplicated by
 // (namespace, name), in no particular order.
 //
 // It replaces the harvester's add-only union as the seed's source. An apiRef an
@@ -198,6 +198,9 @@ func liveRestActionRefs(ctx context.Context, navHarv *navWidgetHarvester) []temp
 func liveRestActionRefsWalk(navHarv *navWidgetHarvester, read func(navWidgetEntry) (*unstructured.Unstructured, bool), step func() bool) []templatesv1.ObjectReference {
 	seen := map[string]struct{}{}
 	var out []templatesv1.ObjectReference
+	// The live widgets this pass read, by coordinate: the parents a
+	// resourcesRefs RESTAction child is re-checked against below (#1809).
+	live := map[string]*unstructured.Unstructured{}
 	for _, e := range navHarv.snapshot() {
 		if step != nil && !step() {
 			return out
@@ -206,6 +209,7 @@ func liveRestActionRefsWalk(navHarv *navWidgetHarvester, read func(navWidgetEntr
 		if !ok {
 			continue
 		}
+		live[navWidgetCoordKey(e.GVR, e.Namespace, e.Name)] = w
 		ref, ok := apiRefObjectReference(w)
 		if !ok {
 			continue
@@ -220,19 +224,36 @@ func liveRestActionRefsWalk(navHarv *navWidgetHarvester, read func(navWidgetEntr
 	// #1809 — the RESTActions the walk reached as resourcesRefs children. A
 	// child's `/call` is served by the RESTAction handler under the requester's
 	// identity, so it is seeded as a RESTAction unit (seedOneRestaction, per
-	// target identity), exactly like an apiRef. Deduplicated with the apiRefs
-	// above: one RESTAction named both ways is one unit. The seed reads the
-	// RESTAction itself (seedOneRestaction, restActionTargetGVR); a gone one is
+	// target identity), exactly like an apiRef. It is seeded only while a parent
+	// that reached it, read live in the loop above, still names it
+	// (liveParentStillNamesRestAction): the same live re-read #859 gives an
+	// apiRef, so a child an edit removed from every resourcesRefs, or whose
+	// parents are all gone, leaves the seed. Deduplicated with the apiRefs
+	// above: one RESTAction named both ways is one unit. A gone RESTAction is
 	// forgotten by the dep tracker's verdict (forgetCoordinate).
-	for _, ref := range navHarv.restActionChildren() {
-		k := ref.Namespace + "/" + ref.Name
+	for _, s := range navHarv.restActionChildren() {
+		if !raChildStillNamed(s, live) {
+			continue
+		}
+		k := s.ref.Namespace + "/" + s.ref.Name
 		if _, dup := seen[k]; dup {
 			continue
 		}
 		seen[k] = struct{}{}
-		out = append(out, ref)
+		out = append(out, s.ref)
 	}
 	return out
+}
+
+// raChildStillNamed reports whether some parent of the sighting s is among the
+// live widgets and still names s.ref (liveParentStillNamesRestAction).
+func raChildStillNamed(s raChildSighting, live map[string]*unstructured.Unstructured) bool {
+	for p, gen := range s.parents {
+		if w, ok := live[p]; ok && liveParentStillNamesRestAction(w, gen, s.ref) {
+			return true
+		}
+	}
+	return false
 }
 
 // forgetCoordinate drops the harvested apiRef for (gvr, ns, name). 1.12.7 F6b
