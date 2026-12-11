@@ -32,7 +32,7 @@ concurrency:
 
 jobs:
   build:
-    uses: krateo-platformops/.github/.github/workflows/component-image-build.yaml@f948f9046df140da56e4668dbb14411f08ceeab4 # 3.1.0
+    uses: krateo-platformops/.github/.github/workflows/component-image-build.yaml@2be040f314ed41a61699a6af4b7cc3d401d8845a # 3.10.2
     permissions:
       contents: read
       packages: write
