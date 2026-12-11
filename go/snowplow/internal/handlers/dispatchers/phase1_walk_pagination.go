@@ -539,18 +539,24 @@ func iterateApiRefPages(
 			if !ok {
 				continue
 			}
-			key := navWidgetEndpointKey(childRef)
+			key := walkVisitedKey(ctx, childRef, child.Path)
 			if _, seen := w.visited[key]; seen {
 				continue
 			}
 			w.visited[key] = struct{}{}
 
-			// #156: each NEW child the deeper page reveals is a planned seed
-			// unit (the walk descends it via w.walk below, which seeds the
+			// #156: each NEW widget child the deeper page reveals is a planned
+			// seed unit (the walk descends it via w.walk below, which seeds the
 			// child's own widgetContent cell). Counted once per unique child
 			// (post visited-set dedup) so units_planned tracks the real
-			// reachable widget-CR count, not re-walks.
-			bumpPrewarmUnitsPlanned(1)
+			// reachable widget-CR count, not re-walks. A RESTAction child is
+			// not one: walkChild hands it to the RESTAction seed, which never
+			// reports to this counter (#1809). isRESTActionRef decides on the
+			// GVR the fetch below resolves the ref to, so it agrees with
+			// walkChild's dispatch on got.GVR.
+			if !isRESTActionRef(childRef) {
+				bumpPrewarmUnitsPlanned(1)
+			}
 
 			childGot := objects.Get(ctx, childRef)
 			if childGot.Err != nil || childGot.Unstructured == nil {
@@ -558,7 +564,7 @@ func iterateApiRefPages(
 			}
 			// #966 — the SAME child entry as the page-1 children loop
 			// (descendChildren): walkChild owns the child's pagination.
-			_ = w.walkChild(ctx, child, childGot, depth)
+			_ = w.walkChild(ctx, gvr, in, child, childGot, depth)
 		}
 
 		// Decide whether to continue. The resolver's
