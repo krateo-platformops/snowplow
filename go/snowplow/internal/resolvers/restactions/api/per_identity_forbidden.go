@@ -38,6 +38,7 @@ import (
 	"github.com/krateo-platformops/plumbing/http/response"
 	templates "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	"github.com/krateo-platformops/snowplow/internal/statusdetails"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
@@ -52,23 +53,58 @@ func canonicalForbiddenMessage(gvr schema.GroupVersionResource, namespace, name,
 	return newRegateForbiddenVerb(gvr, namespace, name, verb).Error()
 }
 
-// canonicalForbiddenBody is the identity-free value recorded under errorKey.
-func canonicalForbiddenBody(msg string) any {
-	return canonicalStatusBody(http.StatusForbidden, msg)
+// canonicalAnswer is a per-identity definite answer (#681 forbidden, #1080
+// NotFound) as snowplow rebuilds it from the request's own coordinates: the
+// canonical, identity-free text, and (#1811) the object it is about, from the
+// typed Status snowplow built for it (statusdetails.ObjectOf: name, group,
+// kind; nil for identity coordinates). Nothing in it is the apiserver's.
+type canonicalAnswer struct {
+	msg     string
+	details *response.StatusDetails
+}
+
+// canonicalAnswerOf is the answer for a deny or NotFound snowplow constructed
+// itself from the coordinates (newRegateForbiddenVerb, apierrors.NewNotFound):
+// never an upstream's error.
+func canonicalAnswerOf(own error) canonicalAnswer {
+	return canonicalAnswer{msg: own.Error(), details: statusdetails.ObjectOf(own)}
+}
+
+// canonicalForbiddenAnswer is the canonical deny of verb on (gvr, namespace,
+// name): canonicalForbiddenMessage's text, the object it names.
+func canonicalForbiddenAnswer(gvr schema.GroupVersionResource, namespace, name, verb string) canonicalAnswer {
+	return canonicalAnswerOf(newRegateForbiddenVerb(gvr, namespace, name, verb))
+}
+
+// canonicalNotFoundAnswer is the canonical NotFound of the named object: the
+// apiserver's own phrasing, the object it names.
+func canonicalNotFoundAnswer(gvr schema.GroupVersionResource, name string) canonicalAnswer {
+	return canonicalAnswerOf(apierrors.NewNotFound(gvr.GroupResource(), name))
+}
+
+// canonicalForbiddenBody is the identity-free value recorded under errorKey for
+// a per-identity deny: F1 (snowplow's re-gate deny) and F2 (the apiserver's own
+// 403, rebuilt by classifyOwnDialForbidden) are built by the same constructor
+// from the same coordinates, so they stay one body, details included (#1811).
+func canonicalForbiddenBody(a canonicalAnswer) any {
+	return canonicalStatusBody(http.StatusForbidden, a)
 }
 
 // canonicalNotFoundBody is the identity-free value a definite NotFound (#1080)
 // records under errorKey: the apiserver's 404 Status shape with the message
-// rebuilt from the coordinates.
-func canonicalNotFoundBody(msg string) any {
-	return canonicalStatusBody(http.StatusNotFound, msg)
+// and (#1811) the details rebuilt from the coordinates.
+func canonicalNotFoundBody(a canonicalAnswer) any {
+	return canonicalStatusBody(http.StatusNotFound, a)
 }
 
-// canonicalStatusBody is plumbing's Status map for code carrying msg.
-func canonicalStatusBody(code int, msg string) any {
-	m, err := response.AsMap(response.New(code, errors.New(msg)))
+// canonicalStatusBody is plumbing's Status map for code carrying a's text and
+// a's object (#1811; no details when a names none, so the body is as before).
+func canonicalStatusBody(code int, a canonicalAnswer) any {
+	st := response.New(code, errors.New(a.msg))
+	st.Details = a.details
+	m, err := response.AsMap(st)
 	if err != nil || len(m) == 0 {
-		return msg
+		return a.msg
 	}
 	return m
 }
@@ -84,22 +120,25 @@ func readVerbFor(name string) string {
 // classifyOwnDialForbidden reports whether an external-fall-through failure is
 // an F2 per-identity forbidden: the apiserver's typed 403 Forbidden on the
 // requester's OWN dial of an apiserver resource path, for a read. On ok it
-// returns the canonical message.
-func classifyOwnDialForbidden(gctx context.Context, apiCall *templates.API, call httpcall.RequestOptions, res *response.Status) (string, bool) {
+// returns the canonical answer, rebuilt from the request's coordinates exactly
+// as snowplow's own deny of the same read (canonicalForbiddenAnswer): the
+// canonical message and (#1811) the object the request named, never anything
+// from the apiserver's body.
+func classifyOwnDialForbidden(gctx context.Context, apiCall *templates.API, call httpcall.RequestOptions, res *response.Status) (canonicalAnswer, bool) {
 	if res == nil || res.Code != http.StatusForbidden || res.Reason != response.StatusReasonForbidden {
-		return "", false
+		return canonicalAnswer{}, false
 	}
 	if apiCall == nil || apiCall.EndpointRef != nil || cache.ServiceAccountDialFromContext(gctx) {
-		return "", false
+		return canonicalAnswer{}, false
 	}
 	if verb := call.Verb; verb != nil && *verb != http.MethodGet {
-		return "", false
+		return canonicalAnswer{}, false
 	}
 	gvr, ns, name, ok := cache.ParseAPIServerPathToDep(call.Path)
 	if !ok {
-		return "", false
+		return canonicalAnswer{}, false
 	}
-	return canonicalForbiddenMessage(gvr, ns, name, readVerbFor(name)), true
+	return canonicalForbiddenAnswer(gvr, ns, name, readVerbFor(name)), true
 }
 
 // definiteNotFoundMessage holds the conditions N1 and N2 share on the call
@@ -108,22 +147,23 @@ func classifyOwnDialForbidden(gctx context.Context, apiCall *templates.API, call
 // subresource), and the watcher is authoritative for the GVR and does not hold
 // the object (cache.WatchedAbsent), so its creation dirty-marks the cell
 // through the exact-object edge. On ok it returns the canonical, identity-free
-// NotFound message built from the coordinates — the apiserver's own phrasing,
-// the one stage_failure.go reports.
-func definiteNotFoundMessage(call httpcall.RequestOptions) (string, bool) {
+// NotFound built from the coordinates (canonicalNotFoundAnswer): the
+// apiserver's own phrasing, the one stage_failure.go reports, and (#1811) the
+// object it names.
+func definiteNotFoundMessage(call httpcall.RequestOptions) (canonicalAnswer, bool) {
 	if !call.ContinueOnError || !isPlainGet(call.Verb) || hasSubresourceSuffix(call.Path) {
-		return "", false
+		return canonicalAnswer{}, false
 	}
 	gvr, ns, name, ok := cache.ParseAPIServerPathToDep(call.Path)
 	if !ok || name == "" {
-		return "", false
+		return canonicalAnswer{}, false
 	}
 	noteDefiniteNotFoundCheck(DefiniteNotFoundBeforeWatchCheck)
 	if !cache.WatchedAbsent(gvr, ns, name) {
-		return "", false
+		return canonicalAnswer{}, false
 	}
 	noteDefiniteNotFoundCheck(DefiniteNotFoundAfterWatchCheck)
-	return apierrors.NewNotFound(gvr.GroupResource(), name).Error(), true
+	return canonicalNotFoundAnswer(gvr, name), true
 }
 
 // The two #1080 check windows SetDefiniteNotFoundCheckHookForTest opens: right
@@ -161,12 +201,12 @@ func SetDefiniteNotFoundCheckHookForTest(fn func(stage string)) (restore func())
 // requester's OWN dial (the F2 provenance conditions: no endpointRef, not an SA
 // dial) of a named object, under definiteNotFoundMessage. The apiserver
 // authorized this identity's `get` before it looked the object up.
-func classifyOwnDialNotFound(gctx context.Context, apiCall *templates.API, call httpcall.RequestOptions, res *response.Status) (string, bool) {
+func classifyOwnDialNotFound(gctx context.Context, apiCall *templates.API, call httpcall.RequestOptions, res *response.Status) (canonicalAnswer, bool) {
 	if res == nil || res.Code != http.StatusNotFound || res.Reason != response.StatusReasonNotFound {
-		return "", false
+		return canonicalAnswer{}, false
 	}
 	if apiCall == nil || apiCall.EndpointRef != nil || cache.ServiceAccountDialFromContext(gctx) {
-		return "", false
+		return canonicalAnswer{}, false
 	}
 	return definiteNotFoundMessage(call)
 }
@@ -175,9 +215,9 @@ func classifyOwnDialNotFound(gctx context.Context, apiCall *templates.API, call 
 // definite NotFound: the SA dial's NotFound after the per-identity pre-dial
 // authorization allowed this identity's `get` (authorizedNotFoundError), under
 // definiteNotFoundMessage.
-func classifyAuthorizedNotFound(call httpcall.RequestOptions, err error) (string, bool) {
+func classifyAuthorizedNotFound(call httpcall.RequestOptions, err error) (canonicalAnswer, bool) {
 	if !isAuthorizedNotFound(err) {
-		return "", false
+		return canonicalAnswer{}, false
 	}
 	return definiteNotFoundMessage(call)
 }

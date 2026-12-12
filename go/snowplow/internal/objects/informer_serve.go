@@ -59,6 +59,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/absence"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	resolveapi "github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
+	"github.com/krateo-platformops/snowplow/internal/statusdetails"
 	"github.com/krateo-platformops/snowplow/internal/workclass"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -390,7 +391,9 @@ func answerAbsence(ctx context.Context, gvr schema.GroupVersionResource, namespa
 		return Result{}, false
 	}
 	res.GVR = gvr
-	res.Err = response.New(http.StatusNotFound, d.NotFoundError())
+	// #1811 — with the object the request addressed, as objects.Get's dialled
+	// 404 has it.
+	res.Err = statusdetails.WithObjectAt(response.New(http.StatusNotFound, d.NotFoundError()), gvr.GroupResource(), name)
 	return res, true
 }
 

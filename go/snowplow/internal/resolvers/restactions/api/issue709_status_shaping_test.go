@@ -89,7 +89,7 @@ func TestIssue709_StageFailure_TakesTheRecordedStatus(t *testing.T) {
 	// #681: a forbidden reports the canonical identity-free text.
 	canon := canonicalForbiddenMessage(schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}, "b", "c", "get")
 	raw := apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, "c", errors.New(`User "alice" cannot get`))
-	f = first(canonicalForbiddenBody(canon), fmt.Errorf("w: %w", raw), get("/api/v1/namespaces/b/configmaps/c"))
+	f = first(canonicalForbiddenBody(canonicalForbiddenAnswer(schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}, "b", "c", "get")), fmt.Errorf("w: %w", raw), get("/api/v1/namespaces/b/configmaps/c"))
 	if f.Code != 403 || f.Message != canon {
 		t.Fatalf("forbidden must report the canonical body: %+v", f)
 	}

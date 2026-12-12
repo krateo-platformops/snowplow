@@ -41,7 +41,7 @@ func TestIssue1319_N1_DefiniteNotFoundReadsItsOwnCode(t *testing.T) {
 	mu := &sync.Mutex{}
 	errs := newStageSlots(2)
 	call := httpcall.RequestOptions{ContinueOnError: true}
-	r.recordDefiniteNotFound(mu, errs, "definite", 0, call, "configmaps \"q\" not found")
+	r.recordDefiniteNotFound(mu, errs, "definite", 0, call, canonicalAnswer{msg: "configmaps \"q\" not found"})
 	n1319Plain404(r, mu, errs, "plain", 1)
 	if got := r.outcomes.reasonOf("definite"); got != StageReasonNotFoundForRequester {
 		t.Fatalf("N1 RED: the definite per-identity NotFound reads %q, want %q", got, StageReasonNotFoundForRequester)
@@ -66,11 +66,11 @@ func TestIssue1319_N2_APlain404OutranksTheDefiniteAnswerInOneStage(t *testing.T)
 		errs := newStageSlots(2)
 		call := httpcall.RequestOptions{ContinueOnError: true}
 		if order == "definite first" {
-			r.recordDefiniteNotFound(mu, errs, "s", 0, call, "not found")
+			r.recordDefiniteNotFound(mu, errs, "s", 0, call, canonicalAnswer{msg: "not found"})
 			n1319Plain404(r, mu, errs, "s", 1)
 		} else {
 			n1319Plain404(r, mu, errs, "s", 1)
-			r.recordDefiniteNotFound(mu, errs, "s", 0, call, "not found")
+			r.recordDefiniteNotFound(mu, errs, "s", 0, call, canonicalAnswer{msg: "not found"})
 		}
 		if got := r.outcomes.reasonOf("s"); got != StageReasonNotFound {
 			t.Fatalf("N2 RED (%s): the stage reads %q, want the plain %q", order, got, StageReasonNotFound)

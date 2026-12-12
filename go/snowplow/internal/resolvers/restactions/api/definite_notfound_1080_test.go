@@ -90,7 +90,7 @@ func watcher1080(t *testing.T) {
 }
 
 func canonicalGhost1080() any {
-	return canonicalNotFoundBody(apierrors.NewNotFound(schema.GroupResource{Resource: "configmaps"}, "ghost").Error())
+	return canonicalNotFoundBody(canonicalAnswerOf(apierrors.NewNotFound(schema.GroupResource{Resource: "configmaps"}, "ghost")))
 }
 
 // resolveBranchC1080 resolves stages under u677 with the SA credential on the
@@ -225,8 +225,8 @@ func TestIssue1080_NU_ClassifyOwnDialNotFound_Conditions(t *testing.T) {
 	ctx := context.Background()
 
 	msg, ok := classifyOwnDialNotFound(ctx, plain, get, notFound)
-	if !ok || !strings.Contains(msg, `configmaps "ghost" not found`) {
-		t.Fatalf("precondition: the own-dial 404 of a watched-absent named object must classify (ok=%v msg=%q)", ok, msg)
+	if !ok || !strings.Contains(msg.msg, `configmaps "ghost" not found`) {
+		t.Fatalf("precondition: the own-dial 404 of a watched-absent named object must classify (ok=%v msg=%q)", ok, msg.msg)
 	}
 	cases := []struct {
 		name string

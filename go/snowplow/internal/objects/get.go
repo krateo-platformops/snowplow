@@ -291,8 +291,10 @@ func informerOnlyMiss(ctx context.Context, ref templatesv1.ObjectReference) (res
 		slog.String("gvr", res.GVR.String()),
 		slog.String("ns", ref.Namespace),
 		slog.String("name", ref.Name))
-	res.Err = response.New(http.StatusNotFound,
-		apierrors.NewNotFound(res.GVR.GroupResource(), ref.Name))
+	// #1811 — the object the request addressed, as the dialled 404 below
+	// names it.
+	res.Err = statusdetails.WithObjectAt(response.New(http.StatusNotFound,
+		apierrors.NewNotFound(res.GVR.GroupResource(), ref.Name)), res.GVR.GroupResource(), ref.Name)
 	return res
 }
 
@@ -333,10 +335,12 @@ func rbacSnapshotUnpublished() bool {
 
 // regateForbidden is the 403 a ServiceAccount read re-gated and denied for the
 // ctx identity returns, decided before the dial or after the fetch: one body.
+// #1811: its details name the object the request addressed (group, resource,
+// name), as the dialled 403 does.
 func regateForbidden(gvr schema.GroupVersionResource, namespace, name string) *response.Status {
-	return response.New(http.StatusForbidden,
+	return statusdetails.WithObjectAt(response.New(http.StatusForbidden,
 		apierrors.NewForbidden(gvr.GroupResource(), name,
-			fmt.Errorf("user not authorized to get %s/%s", namespace, name)))
+			fmt.Errorf("user not authorized to get %s/%s", namespace, name))), gvr.GroupResource(), name)
 }
 
 // regateDenyAttr is the err group of the 403 the re-gate decided: status,
@@ -464,18 +468,23 @@ func getFromAPIServer(ctx context.Context, ref templatesv1.ObjectReference) (res
 			// user unquoted: status, reason, digest, service accounts only.
 			slog.String("gvr", res.GVR.String()), redact.UpstreamErr(err))
 
+		// #1811 — a 403 or 404 names the object the REQUEST addressed
+		// (res.GVR's group and resource, ref.Name): err is the apiserver's (or
+		// an aggregated API's, or a conversion webhook's) decoded body, and its
+		// details (name, group, kind, uid, causes) are never copied (#1681).
+		// Any other failure (the 500 below) names no object.
 		res.Err = response.New(http.StatusInternalServerError, err)
 		if st, ok := credhttp.BudgetStatus(err); ok {
 			res.Err = st // #1115 — 504 Timeout
 		} else if apierrors.IsForbidden(err) {
-			res.Err = response.New(http.StatusForbidden, err)
+			res.Err = statusdetails.WithObjectAt(response.New(http.StatusForbidden, err), res.GVR.GroupResource(), ref.Name)
 			res.PerIdentityDenied = dialsAsCtxIdentity(ctx, rc) && forbidsRequested(err, res.GVR, ref.Name)
 		} else if dynamic.IsNotServed(err) {
 			// #1414 — 424, before the object's 404.
 			res.TypeNotInstalled = typeNotInstalled(res.GVR)
 			res.Err = res.TypeNotInstalled.Status()
 		} else if apierrors.IsNotFound(err) {
-			res.Err = response.New(http.StatusNotFound, err)
+			res.Err = statusdetails.WithObjectAt(response.New(http.StatusNotFound, err), res.GVR.GroupResource(), ref.Name)
 		}
 
 		return

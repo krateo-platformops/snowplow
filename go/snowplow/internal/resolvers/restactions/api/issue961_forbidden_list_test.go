@@ -368,7 +368,7 @@ func itemNames961(t *testing.T, value string) []string {
 }
 
 func forbiddenBody961(gvr schema.GroupVersionResource, ns string) string {
-	b, _ := json.Marshal(canonicalForbiddenBody(canonicalForbiddenMessage(gvr, ns, "", "list")))
+	b, _ := json.Marshal(canonicalForbiddenBody(canonicalForbiddenAnswer(gvr, ns, "", "list")))
 	return string(b)
 }
 
