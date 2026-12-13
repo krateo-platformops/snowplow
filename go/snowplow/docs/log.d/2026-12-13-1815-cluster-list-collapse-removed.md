@@ -19,8 +19,13 @@ shape checks, async populate, `cluster_list.prewarm.*`). `/readyz` and
 `-1`. The `cluster_list_gvr_probe` key is removed from `snowplow_nondial_jq_error_total`.
 
 Before the full resolves, the content pass now warms each distinct literal stage call (a GET
-of a fixed path on this cluster) once, through the content layer, without dialling the
-apiserver. New log line `content.prewarm.literal_stages` (counts: `restactions`, `stages`,
-`calls`, `warmed`, `not_servable`, `error`, `elapsed_ms`). New field `literal_stages_ms` in
-`/readyz` and `snowplow_phase1_readiness_exit`: the time that warm took, part of
-`content_prewarm_ms`.
+of a fixed path on this cluster) once, through the content layer. The warm never sends the
+stage's call to the apiserver. It may start the type's informer (its LIST and WATCH, plus one
+discovery confirm for a LIST), as a customer's first read of the type would; no Secret informer
+is ever started. A call whose type's informer has not synced yet (the warm itself started it)
+is warmed once more after the full resolves, once the type has synced, within the phase-1
+budget. New log line `content.prewarm.literal_stages` (counts: `restactions`, `stages`,
+`calls`, `warmed`, `not_servable`, `not_synced`, `error`, `retried`, `retried_warmed`; times:
+`elapsed_ms`, `retry_ms`). New field `literal_stages_ms` in `/readyz` and
+`snowplow_phase1_readiness_exit`: the time that warm took (both rounds, the sync wait
+included), part of `content_prewarm_ms`.

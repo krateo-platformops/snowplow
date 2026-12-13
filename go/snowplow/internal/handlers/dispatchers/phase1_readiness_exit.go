@@ -231,7 +231,7 @@ type phase1ExitRecord struct {
 	WalkMs               int64 `json:"walk_ms"`
 	SyncWaitMs           int64 `json:"sync_wait_ms"`
 	ContentPrewarmMs     int64 `json:"content_prewarm_ms"`
-	LiteralStagesMs      int64 `json:"literal_stages_ms"` // #1815: the literal-stage warm, first part of content_prewarm_ms
+	LiteralStagesMs      int64 `json:"literal_stages_ms"` // #1815: the literal-stage warm (both rounds), part of content_prewarm_ms
 	ClusterListPrewarmMs int64 `json:"cluster_list_prewarm_ms"`
 	SeedMs               int64 `json:"seed_ms"`
 }
@@ -395,7 +395,7 @@ func (p *bootNavProgress) snapshot() navProgressSnapshot {
 // phase1StepTimings carries the per-step wall-clock of phase1WarmupWith so the
 // exit line says WHERE the boot time went (walk / sync barrier / content /
 // literal stages / cluster_list / seed). -1 = the step did not run.
-// literalStages (#1815) is the first part of content.
+// literalStages (#1815) is part of content: the literal warm, both rounds.
 type phase1StepTimings struct {
 	walk, syncWait, content, literalStages, clusterList, seed time.Duration
 }

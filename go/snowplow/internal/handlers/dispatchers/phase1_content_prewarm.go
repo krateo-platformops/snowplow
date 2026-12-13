@@ -403,9 +403,10 @@ func runContentPrewarmPass(ctx context.Context, h *contentPrewarmHarvester,
 	// (phase1_literal_stage_warm.go): a stage whose call needs no request input
 	// and no other stage's output is warmed even when its RESTAction's full
 	// resolve below is skipped (request extras), fails, or is cut by the
-	// budget. Each distinct call once, never a dial; the full resolves then hit
-	// those cells.
-	warmLiteralStages(ctx, rctx, fetched)
+	// budget. Each distinct call once; the warm never sends a stage's call to
+	// the apiserver. The full resolves then hit those cells. Its second round
+	// (the calls whose type had not synced) runs after the full resolves.
+	literal := warmLiteralStages(ctx, rctx, fetched)
 
 	for _, f := range fetched {
 		ref := f.ref
@@ -461,6 +462,13 @@ func runContentPrewarmPass(ctx context.Context, h *contentPrewarmHarvester,
 		}
 		warmed++
 	}
+
+	// #1815 S-A — the literal warm's second round: wait for each type the first
+	// round found unsynced (bounded by ctx, the phase-1 budget) and warm its
+	// dropped calls once more, so a literal LIST of a type nothing else
+	// registered is resident before Ready.
+	retryNotSyncedLiteralCalls(ctx, rctx, literal)
+	logLiteralStages(ctx, literal)
 
 	log.Info("content.prewarm.completed",
 		slog.String("subsystem", "cache"),

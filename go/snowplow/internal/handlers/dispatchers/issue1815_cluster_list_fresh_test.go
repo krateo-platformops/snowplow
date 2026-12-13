@@ -90,6 +90,10 @@ var i1815GVR = schema.GroupVersionResource{Group: "gizmos.krateo.io", Version: "
 
 var i1815RAGVR = schema.GroupVersionResource{Group: "templates.krateo.io", Version: "v1", Resource: "restactions"}
 
+// i1815FooGVR is a type nothing in the harness registers: its informer starts
+// only when something first reads it (the S-A arms, third review).
+var i1815FooGVR = schema.GroupVersionResource{Group: "x.example", Version: "v1", Resource: "foos"}
+
 const (
 	i1815Broad  = "i1815-broad"
 	i1815Narrow = "i1815-narrow"
@@ -163,7 +167,10 @@ func newI1815Harness(t *testing.T) *i1815Harness {
 		&rbacv1.ClusterRole{
 			TypeMeta:   metav1.TypeMeta{APIVersion: rbacGroup + "/v1", Kind: "ClusterRole"},
 			ObjectMeta: metav1.ObjectMeta{Name: "i1815-lister", ResourceVersion: "1"},
-			Rules:      []rbacv1.PolicyRule{{APIGroups: []string{i1815GVR.Group}, Resources: []string{i1815GVR.Resource}, Verbs: []string{"get", "list", "watch"}}},
+			Rules: []rbacv1.PolicyRule{
+				{APIGroups: []string{i1815GVR.Group}, Resources: []string{i1815GVR.Resource}, Verbs: []string{"get", "list", "watch"}},
+				{APIGroups: []string{i1815FooGVR.Group}, Resources: []string{i1815FooGVR.Resource}, Verbs: []string{"get", "list", "watch"}},
+			},
 		},
 		&rbacv1.ClusterRoleBinding{
 			TypeMeta:   metav1.TypeMeta{APIVersion: rbacGroup + "/v1", Kind: "ClusterRoleBinding"},
@@ -201,6 +208,12 @@ func newI1815Harness(t *testing.T) *i1815Harness {
 		"apiVersion": i1815RAGVR.Group + "/" + i1815RAGVR.Version, "kind": "RESTAction",
 		"metadata": map[string]any{"namespace": "default", "name": "i1815-inner", "resourceVersion": "5"},
 		"spec":     map[string]any{"api": []any{map[string]any{"name": "z", "path": "/apis/gizmos.krateo.io/v1/namespaces/team-z/widgets"}}},
+	}})
+	// A Foo, of a type nothing registers until it is first read.
+	listKinds[i1815FooGVR] = "FooList"
+	seed = append(seed, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": i1815FooGVR.Group + "/" + i1815FooGVR.Version, "kind": "Foo",
+		"metadata": map[string]any{"namespace": "team-a", "name": "foo-a", "resourceVersion": "7"},
 	}})
 	h.dyn = dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, listKinds, seed...)
 	rw, err := cache.NewResourceWatcher(context.Background(), h.dyn)

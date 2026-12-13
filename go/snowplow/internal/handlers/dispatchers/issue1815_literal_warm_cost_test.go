@@ -1,7 +1,7 @@
 // issue1815_literal_warm_cost_test.go — #1815 second review: the literal-stage
 // warm (phase1_literal_stage_warm.go) costs one content fill per DISTINCT
-// literal call, never dials, never runs a nested resolve, and stays a small
-// share of the content pass.
+// literal call, never sends a stage's call to the apiserver, and never runs a
+// nested resolve.
 //
 //	(w1) N RESTActions share one literal stage → the content layer is asked
 //	     for that call once (one fill, no re-reads).
@@ -9,8 +9,9 @@
 //	     0 apiserver dials during the warm.
 //	(w3) a literal resolve:true stage → its raw object's cell is warmed and no
 //	     nested resolve runs.
-//	(w4) cost: 1,000 harvested RESTActions sharing five literal calls → the
-//	     literal pass is a small share of the content pass (numbers logged).
+//	(w4) cost: 1,000 harvested RESTActions sharing five literal calls → five
+//	     content-layer calls, five warmed, five fills (the time share is
+//	     logged as a report).
 //	(w5) the literal predicate's refusals, as a table.
 //
 // The RESTActions of w1–w3 also need a request extra, so the content pass
@@ -28,6 +29,7 @@ import (
 	templates "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	restactionsapi "github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 // i1815NeedsExtrasStage is a stage whose endpointRef reads the request extra
@@ -129,9 +131,12 @@ func TestIssue1815_W3_AResolveTrueLiteralStageWarmsTheRawCellOnly(t *testing.T) 
 
 // (w4) — cost. 1,000 harvested RESTActions, each holding the same five literal
 // LIST stages (five namespaces) and resolved whole by the content pass. The
-// literal pass warms five calls; the full resolves then hit those cells. Its
-// elapsed time (literal_stages_ms) must be a small share of the content pass.
-func TestIssue1815_W4_TheLiteralPassIsASmallShareOfTheContentPass(t *testing.T) {
+// gate is COUNTS (N-4, third review): the literal warm asks the content layer
+// for exactly the 5 distinct calls, all 5 are warmed, and the whole pass fills
+// exactly 5 cells (the full resolves hit them). The literal pass's share of the
+// content pass's time (literal_stages_ms) is logged as a report, not gated: a
+// wall-clock share moves with machine load.
+func TestIssue1815_W4_TheLiteralPassWarmsEachDistinctCallOnce(t *testing.T) {
 	h := newI1815Harness(t)
 	nss := []string{"team-a", "team-b", "team-c", "team-d", "team-e"}
 	const n = 1000
@@ -144,18 +149,36 @@ func TestIssue1815_W4_TheLiteralPassIsASmallShareOfTheContentPass(t *testing.T) 
 		}
 		ras = append(ras, i1815NamedRA(fmt.Sprintf("i1815-big-%04d", i), stages...))
 	}
+	var calls, warmed atomic.Int64
+	orig := warmContentCallFn
+	t.Cleanup(func() { warmContentCallFn = orig })
+	warmContentCallFn = func(ctx context.Context, path string, headers []string) (restactionsapi.ContentWarmOutcome, schema.GroupVersionResource, error) {
+		out, gvr, err := orig(ctx, path, headers)
+		calls.Add(1)
+		if out == restactionsapi.ContentWarmed {
+			warmed.Add(1)
+		}
+		return out, gvr, err
+	}
+	store := cache.ResolvedCache()
+	before := store.Stats()
 	var literal time.Duration = -1
 	start := time.Now()
 	h.i1815ContentPassBootAll(withLiteralStagesTiming(context.Background(), &literal), t, ras...)
 	total := time.Since(start)
+	after := store.Stats()
+	fills := after.StoreTotal - before.StoreTotal
+	t.Logf("(w4) %d RESTActions x %d literal stages: content-layer calls %d, warmed %d, fills %d, store hits %d (#1823); literal pass %s of a %s content pass (%.1f%%, report only)",
+		n, len(nss), calls.Load(), warmed.Load(), fills, after.HitTotal-before.HitTotal, literal, total, 100*float64(literal)/float64(total))
+	if c, w := calls.Load(), warmed.Load(); c != int64(len(nss)) || w != int64(len(nss)) {
+		t.Fatalf("(w4) the literal warm asked the content layer for %d calls and warmed %d, want %d and %d (one per distinct call)",
+			c, w, len(nss), len(nss))
+	}
+	if fills != uint64(len(nss)) {
+		t.Fatalf("(w4) the content pass filled %d cells, want %d (one per distinct call; the full resolves hit them)", fills, len(nss))
+	}
 	if literal < 0 {
 		t.Fatalf("(w4) the literal pass recorded no elapsed time (literal_stages_ms would read -1)")
-	}
-	share := float64(literal) / float64(total)
-	t.Logf("(w4) %d RESTActions x %d literal stages (%d distinct calls): literal pass %s, content pass %s, share %.1f%%",
-		n, len(nss), len(nss), literal, total, 100*share)
-	if share > 0.10 {
-		t.Fatalf("(w4) the literal pass took %s of a %s content pass (%.1f%%), want ≤ 10%%", literal, total, 100*share)
 	}
 }
 
