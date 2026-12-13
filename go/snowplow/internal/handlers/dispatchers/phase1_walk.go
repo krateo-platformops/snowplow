@@ -878,11 +878,12 @@ func phase1WarmupWith(ctx context.Context, rw *cache.ResourceWatcher, lister roo
 
 	// #1815 — the Step 7.5 cluster_list cell pre-warm is removed with the
 	// cluster-list collapse it fed. It warmed one PLAIN cluster-wide cell per
-	// GVR of a literal LIST stage: read by no iterated stage once the collapse
-	// is gone, and for a direct cluster-scope stage a duplicate of what the
-	// content pass above and the seed below already fill — through the content
-	// fill, which anchors an incremental list cell. Its step timing
-	// (cluster_list_prewarm_ms) stays published and reads -1, "not run".
+	// GVR of a literal LIST stage, which no insert refreshed. The content pass
+	// above now warms every literal stage of every harvested RESTAction first,
+	// through the content fill (an incremental list cell for a LIST), whether
+	// or not the RESTAction's full resolve can run
+	// (phase1_literal_stage_warm.go). Its step timing (cluster_list_prewarm_ms)
+	// stays published and reads -1, "not run".
 
 	// Step 7.6 — Ship PIP (0.30.173): the per-identity prewarm seed. Seeds
 	// the per-user resolved-output L1 (top-level restactions + widgets cache

@@ -391,7 +391,24 @@ func runContentPrewarmPass(ctx context.Context, h *contentPrewarmHarvester,
 		slog.Int("max_bytes", maxBytes),
 	)
 
+	// #1815 S1 — every RESTAction is read once, here: the literal-stage warm
+	// below and the full resolves after it share the read.
+	fetched := make([]fetchedRESTAction, 0, len(refs))
 	for _, ref := range refs {
+		cr, err := fetchPrewarmRESTAction(rctx, ref)
+		fetched = append(fetched, fetchedRESTAction{ref: ref, cr: cr, err: err})
+	}
+
+	// #1815 S1 — the literal stages of EVERY harvested RESTAction first
+	// (phase1_literal_stage_warm.go): a stage whose call needs no request input
+	// and no other stage's output is warmed even when its RESTAction's full
+	// resolve below is skipped (request extras), fails, or is cut by the
+	// budget. Cheap: one fill per distinct cell, and the full resolves then hit
+	// those cells.
+	warmLiteralStages(ctx, rctx, fetched, authnNS)
+
+	for _, f := range fetched {
+		ref := f.ref
 		if ctx.Err() != nil {
 			// Phase-1 budget exhausted — stop the pass; whatever is left
 			// is lazy-warmed on first request.
@@ -402,7 +419,11 @@ func runContentPrewarmPass(ctx context.Context, h *contentPrewarmHarvester,
 			)
 			break
 		}
-		envelopeBytes, err := prewarmOneRESTAction(rctx, ref, authnNS)
+		var envelopeBytes int
+		err := f.err
+		if err == nil {
+			envelopeBytes, err = prewarmFetchedRESTAction(rctx, ref, f.cr, authnNS)
+		}
 		if errors.Is(err, errContentPrewarmNeedsRequestExtras) {
 			skipped++
 			continue
@@ -481,39 +502,61 @@ var errContentPrewarmNeedsRequestExtras = errors.New("content prewarm: the RESTA
 // errContentPrewarmNeedsRequestExtras, which the pass counts as skipped, not
 // failed.
 func prewarmOneRESTAction(rctx context.Context, ref templatesv1.ObjectReference, authnNS string) (int, error) {
+	cr, err := fetchPrewarmRESTAction(rctx, ref)
+	if err != nil {
+		return 0, err
+	}
+	return prewarmFetchedRESTAction(rctx, ref, cr, authnNS)
+}
+
+// fetchedRESTAction is one harvested RESTAction as the content pass read it:
+// cr when the read succeeded, else err.
+type fetchedRESTAction struct {
+	ref templatesv1.ObjectReference
+	cr  *templatesv1.RESTAction
+	err error
+}
+
+// fetchPrewarmRESTAction reads ref's RESTAction for the content pass.
+func fetchPrewarmRESTAction(rctx context.Context, ref templatesv1.ObjectReference) (*templatesv1.RESTAction, error) {
 	got := backgroundRESTActionGetFn(rctx, ref)
 	if got.Err != nil {
 		// #630 — keep the apiserver status typed; the text is unchanged.
-		return 0, fmt.Errorf("fetch RESTAction %s/%s: %w", ref.Namespace, ref.Name, statusErrFromResult(got))
+		return nil, fmt.Errorf("fetch RESTAction %s/%s: %w", ref.Namespace, ref.Name, statusErrFromResult(got))
 	}
 	if got.Unstructured == nil {
-		return 0, fmt.Errorf("fetch RESTAction %s/%s: nil object", ref.Namespace, ref.Name)
+		return nil, fmt.Errorf("fetch RESTAction %s/%s: nil object", ref.Namespace, ref.Name)
 	}
 
 	scheme := runtime.NewScheme()
 	if err := apis.AddToScheme(scheme); err != nil {
-		return 0, fmt.Errorf("add apis to scheme: %w", err)
+		return nil, fmt.Errorf("add apis to scheme: %w", err)
 	}
 	var cr templatesv1.RESTAction
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(
 		got.Unstructured.Object, &cr); err != nil {
-		return 0, fmt.Errorf("unstructured -> RESTAction %s/%s: %w", ref.Namespace, ref.Name, err)
+		return nil, fmt.Errorf("unstructured -> RESTAction %s/%s: %w", ref.Namespace, ref.Name, err)
 	}
+	return &cr, nil
+}
 
+// prewarmFetchedRESTAction is prewarmOneRESTAction after the read: the #1477
+// skip, then the resolve.
+func prewarmFetchedRESTAction(rctx context.Context, ref templatesv1.ObjectReference, cr *templatesv1.RESTAction, authnNS string) (int, error) {
 	// #1477 — the #113 rule: this resolve carries NO extras (the harvest keeps
 	// the RESTAction ref, not the widgets' inline extras, and the resolve below
 	// passes none), so a templated endpointRef that reads a request extra
 	// renders a Secret no customer's request selects: the stage misses its
 	// endpoint and warms nothing a customer's resolve could hit. Not resolved.
-	if restactionNeedsRequestExtras(&cr, nil) {
+	if restactionNeedsRequestExtras(cr, nil) {
 		logBackgroundResolveSkip(bgSkipSiteContentPrewarm, "restaction", ref.Namespace+"/"+ref.Name)
 		return 0, errContentPrewarmNeedsRequestExtras
 	}
 
 	// #250 — resolve under the BARE rctx: do NOT thread a restactions-class
 	// WithL1KeyContext here. The content prewarm resolves purely to WARM the
-	// per-K8s-call content L1: apistageContentServe (apistage.go) and the
-	// cluster-list collapse (cluster_list.go) Put each call's cell under its
+	// per-K8s-call content L1: apistageContentServe (apistage.go) Puts each
+	// call's cell under its
 	// OWN identity-free contentKey AND record that cell's dep edge under the
 	// SAME contentKey — so every entry this pass warms is invalidatable via
 	// its own edge, independent of any ambient key. prewarmOneRESTAction
@@ -535,7 +578,7 @@ func prewarmOneRESTAction(rctx context.Context, ref templatesv1.ObjectReference,
 	// keepwarm cycle). No L1 key is set, so no phantom restactions edge is recorded.
 	rctx = cache.WithDepGenSink(rctx)
 	res, err := restactionsResolveFn(rctx, restactions.ResolveOptions{
-		In: &cr,
+		In: cr,
 		// Ship 0.30.230 fix-at-root: SArc threaded from ctx — the
 		// content prewarm runs under withContentPrewarmSAContext which
 		// installs the SA rc via cache.WithInternalRESTConfig upstream.
