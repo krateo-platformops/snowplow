@@ -16,7 +16,7 @@ import (
 // The E6 behavioural chokepoint (#674, reviewer-603's gate on #676). Every
 // Kubernetes LIST envelope reaches a stage through jsonHandlerCore. In this
 // package's test binary stageEnvelopeCheck is installed for EVERY test, so
-// each dispatch test (informer, content hit, cluster-list collapse, branch C
+// each dispatch test (informer, content hit, branch C
 // informer and live, the integration resolves) checks the envelope it
 // served. A violation fails the whole run in TestMain (e6ChokepointExit),
 // even when it happened under a recover() or in a goroutine.

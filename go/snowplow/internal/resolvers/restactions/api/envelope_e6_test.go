@@ -22,8 +22,8 @@ import (
 
 // E6 (#603 design §1, #674): every Kubernetes LIST envelope served to a
 // RESTAction stage carries EXACTLY {apiVersion, kind, items} — no list-level
-// metadata — whatever built it: an informer, the content cache, the
-// cluster-list collapse, or branch C (informer-served or live). The
+// metadata — whatever built it: an informer, the content cache, or branch C
+// (informer-served or live). The
 // jqinterest analysis relies on it (internal/cache/jqinterest/interest.go
 // toItemReads), and so does its emulator (emulate_test.go builds its
 // envelope with listenvelope.New). Three guards:

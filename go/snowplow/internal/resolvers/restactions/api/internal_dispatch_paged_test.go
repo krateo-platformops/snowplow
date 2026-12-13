@@ -482,7 +482,7 @@ func TestInternalRESTConfigDispatch_PagedList_ContextCancelDuringWalk(t *testing
 
 // withSlogLogger attaches a *slog.Logger to the request context using
 // xcontext.BuildContext(...WithLogger), the same construction the
-// resolver and dispatchers use (cluster_list.go:549, dispatchers/
+// resolver and dispatchers use (dispatchers/
 // background_logger_level_test.go:48). xcontext.Logger(ctx) — which
 // dispatchViaInternalRESTConfig invokes for the falsifier event — then
 // resolves to this logger.

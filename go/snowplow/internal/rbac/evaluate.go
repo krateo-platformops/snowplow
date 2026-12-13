@@ -211,10 +211,10 @@ type EvaluateOptions struct {
 // Returns (true, uid, nil) on permit, (false, "", nil) on deny,
 // (false, "", err) on internal evaluator error.
 //
-// PER-ITEM CALLERS: 6 sites use the ALLOWED return only and ignore the
+// PER-ITEM CALLERS: the sites that use the ALLOWED return only and ignore the
 // matchedBindingUID via `_` (helpers.go:checkDispatchRBAC, refilter.go
 // evalSingle, informer_dispatch_rbac.go list-filter + get-filter,
-// cluster_list.go gate, informer_serve.go get-filter). The signature
+// informer_serve.go get-filter). The signature
 // change is the SINGLE source of truth: cache-key callers consume
 // matchedBindingUID; per-item callers consume allowed. No split API.
 //

@@ -43,7 +43,7 @@ var resolvedEntryMetadataInPlace = map[string]string{
 	"itemsAPIVersion": "EnsureItems: derived",
 	"itemsKind":       "EnsureItems: derived",
 	// Set on a NEW entry (built by a composite literal a few lines above) before
-	// its first Put — apistage.go content fill and cluster_list.go populate:
+	// its first Put — the apistage.go content fill:
 	"TTLOverride":     "the R1 Layer-2 catalog-unservable TTL, stamped on the new entry before its PutIfGen",
 	"Items":           "the parsed LIST view of the new entry's own RawJSON, attached before its PutIfGen (derived)",
 	"ItemsAPIVersion": "derived with Items, before the Put",

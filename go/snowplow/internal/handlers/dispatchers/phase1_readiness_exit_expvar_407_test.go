@@ -171,7 +171,8 @@ func TestIssue407_E1_LatchExit_ExpvarHoldsEveryField(t *testing.T) {
 		"nav_units_total": 4, "nav_units_seeded": 4, "nav_units_remaining": 0, "cohorts": 2,
 		"nav_units_expected_deny": 1, "nav_units_operational_failure": 0, "nav_units_aborted": 0,
 		"nav_boot_passes": 1,
-		// contentWarm / clusterListPrewarm are nil in this fixture: not run.
+		// contentWarm is nil in this fixture and the cluster_list prewarm is
+		// gone (#1815): neither runs.
 		"content_prewarm_ms": -1, "cluster_list_prewarm_ms": -1,
 	} {
 		if got := expInt(t, m, k); got != want {

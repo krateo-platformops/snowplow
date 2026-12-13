@@ -27,7 +27,7 @@
 //	C  apistageContentServe (identity-free content cell, gate at serve)
 //	D  the REAL api.Resolve stage loop (selector + unselected stages on one GVR,
 //	   both orders, and the unselected cell filled FIRST in-process)
-//	E  the cluster-list collapse (#602) through the real Resolve
+//	E  (removed with the cluster-list collapse it pinned, #1815)
 //	F  fall-through reaches the apiserver with the query INTACT (Resolve +
 //	   a recording httptest apiserver)
 //
@@ -464,8 +464,6 @@ func TestIssue618_Resolve_SelectorAndUnselectedStagesOnOneGVR(t *testing.T) {
 		}
 	})
 }
-
-// --- E: cluster-list collapse (#602) -------------------------------------
 
 // --- F: the fall-through reaches the apiserver with the query INTACT ------
 

@@ -69,7 +69,7 @@ const skeletonSentinel = "\x00tpl\x00"
 // ParseAPIServerListDepSkeleton reconstructs the STATIC apiserver LIST-dep
 // coordinate from a (JQ-templated) stage path — the #279 C3 empty-fan fix.
 //
-// WHY (TRACED to resolve.go collapseOrFanoutPlan): when an iterator stage fans
+// WHY (TRACED to resolve.go fanoutPlan): when an iterator stage fans
 // over ZERO items, createRequestOptions returns no request options, so the
 // per-call edge-3 recorder (resolve.go's `for i := range tmp` loop, which parses
 // each RESOLVED call.Path via ParseAPIServerPathToDep) never runs and the fanned

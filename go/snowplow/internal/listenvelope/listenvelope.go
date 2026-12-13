@@ -2,8 +2,8 @@
 // RESTAction stage receives for a Kubernetes collection LIST: exactly
 // {apiVersion, kind, items}, with apiVersion/kind synthesized from the GVR and
 // no list-level metadata (no resourceVersion, no continue). It holds on EVERY
-// path. The informer, the content cache, the cluster-list collapse and
-// branch C (internal-driver dispatch, informer-served or live) build with it.
+// path. The informer, the content cache and branch C (internal-driver
+// dispatch, informer-served or live) build with it.
 // The httpcall.Do apiserver fall-through is normalised to it at
 // jsonHandlerCore (restactions/api normaliseListEnvelope, #676 C2(a)). A
 // list-level .metadata read is therefore never possible on any path.

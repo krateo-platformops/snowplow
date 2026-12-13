@@ -2253,9 +2253,8 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 	itemErrs := newStageSlots(len(tmp))
 
 	// Ship 0.30.192 — record iterator fan-out cost. tmp slice
-	// length is the call count (1 after cluster-list collapse,
-	// N per-NS after the iterator path); iterStart anchors the
-	// wall-clock that g.Wait() closes below.
+	// length is the call count (one per iterator item); iterStart
+	// anchors the wall-clock that g.Wait() closes below.
 	stageTiming.IteratorCalls = len(tmp)
 	iterStart := time.Now()
 
@@ -2823,8 +2822,7 @@ func lazyRegisterInnerCallPaths(ctx context.Context, log *slog.Logger, opts []ht
 // called at the end of Resolve. Ship 2a (0.30.209) removed it: with the
 // shallow envelope it wrote the shared entry.Items in place (a data
 // race), and managedFields is now stripped once at the item-
-// materialisation sites (stripManagedFields in apistage.go /
-// cluster_list.go). The function is intentionally deleted rather than
+// materialisation sites (stripManagedFields in apistage.go). The function is intentionally deleted rather than
 // parked — feedback_no_park_broken_behind_flag.
 
 // k8sListGVR reports whether path is a Kubernetes collection LIST (an

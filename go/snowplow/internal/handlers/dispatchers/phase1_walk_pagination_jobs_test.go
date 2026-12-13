@@ -150,7 +150,7 @@ func TestPaginationCollector_NilSafe(t *testing.T) {
 // TestDrain_DoesNotRunBeforePhase1Done — the LOAD-BEARING scheduling
 // falsifier. Before MarkPhase1Done flips, the paginationDrain function
 // MUST NOT have been called. Models the production phase1WarmupWith
-// invocation order: contentPrewarm/clusterListPrewarm → MarkPhase1Done
+// invocation order: contentPrewarm → MarkPhase1Done
 // → paginationDrain.
 //
 // This test does not need to invoke phase1WarmupWith — its assertion

@@ -685,7 +685,7 @@ func WithDepGenSink(ctx context.Context) context.Context {
 }
 
 // WithContentDepGenSink installs a CHILD dep-gen sink for an identity-free CONTENT cell
-// (apistage content / cluster_list collapse cell) whose fetch + gen-guarded Put run NESTED
+// (an apistage content cell) whose fetch + gen-guarded Put run NESTED
 // inside an outer resolve (#375 A, TL ruling). Call it at the content cell's own resolve
 // entry — BEFORE its data read. It:
 //   - captures the cell's OWN startSeq (the (c) capture point for the cell);

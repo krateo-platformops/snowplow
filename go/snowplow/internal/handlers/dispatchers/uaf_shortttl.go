@@ -152,12 +152,12 @@
 //                            load-bearing.
 //
 // OUT OF SCOPE BY DESIGN:
-//   - apistage.go / cluster_list.go — CacheEntryClassApistage, keyed by
+//   - apistage.go — CacheEntryClassApistage, keyed by
 //     contentKeyInputs(gvr, ns, name): IDENTITY-FREE shared substrate, the raw
 //     pre-refilter apiserver envelope. Its staleness is DATA-plane (an informer
 //     dirty-mark on the watched GVR invalidates it), NOT RBAC-refilter-output
-//     staleness. It carries NO BindingUID and NO per-user refilter output. Both
-//     already self-stamp the CATALOG_UNSERVABLE data-plane override.
+//     staleness. It carries NO BindingUID and NO per-user refilter output. It
+//     already self-stamps the CATALOG_UNSERVABLE data-plane override.
 //   - (partial_result_ttl.go — the bounded-partial writer this map used to list
 //     was RETIRED in 1.12.6 C9; the stage-error branch is a bare decline again.)
 //
@@ -253,15 +253,15 @@
 // the bypass it rested on was not the gate #561 was touching.
 //
 // OUT OF SCOPE BY DESIGN (the PM's open apistage question, resolved by tracing):
-//   - apistage.go:607 / cluster_list.go:417 — CacheEntryClassApistage, keyed by
+//   - apistage.go (the content fill) — CacheEntryClassApistage, keyed by
 //     contentKeyInputs(gvr, ns, name): IDENTITY-FREE shared substrate, the raw
 //     pre-refilter apiserver envelope. Its staleness is DATA-plane (an informer
 //     dirty-mark on the watched GVR invalidates it), NOT RBAC-refilter-output
 //     staleness. It carries NO BindingUID and NO per-user refilter output, so an
 //     out-of-band RBAC change does not make IT stale — the identity-bound
 //     restactions cell (which holds the refilter output and IS capped above) is
-//     the one that goes stale. Both already self-stamp the CATALOG_UNSERVABLE
-//     data-plane override for their own degradation. Capping the substrate would
+//     the one that goes stale. It already self-stamps the CATALOG_UNSERVABLE
+//     data-plane override for its own degradation. Capping the substrate would
 //     be wrong-cell and would churn a shared hot cell for zero RBAC-freshness
 //     gain. (Traced + agreed with arch/PM; no disagreement to flag.)
 //   - (partial_result_ttl.go — the bounded-partial writer this map used to list
