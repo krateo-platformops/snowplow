@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -17,23 +18,75 @@ import (
 var u1817GVR = schema.GroupVersionResource{Group: "kagent.dev", Version: "v1alpha2", Resource: "agents"}
 
 // u1817Groups is a ServerGroups double: the rbac group always, the agents
-// group while served; fail makes ServerGroups error.
+// group at the agents version while served (at v1 while otherVersion); fail
+// makes ServerGroups error. block makes ServerGroups hang until release;
+// inFlight / maxInFlight count the calls running at once.
 type u1817Groups struct {
-	served, fail atomic.Bool
-	calls        atomic.Int64
+	served, fail, otherVersion atomic.Bool
+	calls                      atomic.Int64
+	inFlight, maxInFlight      atomic.Int64
+	gateMu                     sync.Mutex
+	gate                       chan struct{}
+}
+
+func (d *u1817Groups) block() {
+	d.gateMu.Lock()
+	d.gate = make(chan struct{})
+	d.gateMu.Unlock()
+}
+
+func (d *u1817Groups) release() {
+	d.gateMu.Lock()
+	if d.gate != nil {
+		close(d.gate)
+		d.gate = nil
+	}
+	d.gateMu.Unlock()
+}
+
+func u1817Group(name string, versions ...string) metav1.APIGroup {
+	g := metav1.APIGroup{Name: name}
+	for _, v := range versions {
+		g.Versions = append(g.Versions, metav1.GroupVersionForDiscovery{GroupVersion: name + "/" + v, Version: v})
+	}
+	return g
 }
 
 func (d *u1817Groups) ServerGroups() (*metav1.APIGroupList, error) {
 	d.calls.Add(1)
+	n := d.inFlight.Add(1)
+	defer d.inFlight.Add(-1)
+	for {
+		m := d.maxInFlight.Load()
+		if n <= m || d.maxInFlight.CompareAndSwap(m, n) {
+			break
+		}
+	}
+	d.gateMu.Lock()
+	g := d.gate
+	d.gateMu.Unlock()
+	if g != nil {
+		<-g
+	}
 	if d.fail.Load() {
 		return nil, errors.New("discovery unavailable")
 	}
-	l := &metav1.APIGroupList{Groups: []metav1.APIGroup{{Name: "rbac.authorization.k8s.io"}}}
+	l := &metav1.APIGroupList{Groups: []metav1.APIGroup{u1817Group("rbac.authorization.k8s.io", "v1")}}
+	var vs []string
 	if d.served.Load() {
-		l.Groups = append(l.Groups, metav1.APIGroup{Name: u1817GVR.Group})
+		vs = append(vs, u1817GVR.Version)
+	}
+	if d.otherVersion.Load() {
+		vs = append(vs, "v1")
+	}
+	if len(vs) > 0 {
+		l.Groups = append(l.Groups, u1817Group(u1817GVR.Group, vs...))
 	}
 	return l, nil
 }
+
+// u1817Prime reads discovery once, synchronously (the #119 read).
+func u1817Prime(d *u1817Groups) { servedGroupsSnapshot(d) }
 
 func (d *u1817Groups) ServerResourcesForGroupVersion(string) (*metav1.APIResourceList, error) {
 	return &metav1.APIResourceList{}, nil
@@ -95,6 +148,7 @@ func TestIssue1817_AnswerUnservedGroup_ThreeState(t *testing.T) {
 	if AnswerUnservedGroup(context.Background(), schema.GroupVersionResource{Version: "v1", Resource: "pods"}) {
 		t.Fatal("the core group was answered not served")
 	}
+	u1817Prime(d)
 	if !AnswerUnservedGroup(context.Background(), u1817GVR) {
 		t.Fatal("a group a successful ServerGroups lacks was not answered")
 	}
@@ -115,6 +169,7 @@ func TestIssue1817_AnswerUnservedGroup_ThreeState(t *testing.T) {
 	d.fail.Store(false)
 	d.served.Store(true)
 	rw.SetDiscoveryClient(d)
+	u1817Prime(d)
 	if AnswerUnservedGroup(context.Background(), u1817GVR) {
 		t.Fatal("a served group was answered not served")
 	}
@@ -127,28 +182,166 @@ func TestIssue1817_AnswerUnservedGroup_ThreeState(t *testing.T) {
 	}
 }
 
-// #443: an inert (dry-run) resolve gets the answer but registers nothing; a
-// normal resolve of the same GVR registers it.
-func TestIssue1817_AnswerUnservedGroup_InertRegistersNothing(t *testing.T) {
+// #443 / review N1: an inert (dry-run) resolve reads no discovery, refreshes
+// nothing, registers nothing and delivers no dirty-mark.
+func TestIssue1817_Inert_NoDiscoveryNoEntryNoMarks(t *testing.T) {
 	rw := u1817Watcher(t)
-	rw.SetDiscoveryClient(&u1817Groups{})
-	registered := func() int {
-		servedGroupsMu.Lock()
-		defer servedGroupsMu.Unlock()
-		return len(unservedAnswered[u1817GVR.Group])
+	d := &u1817Groups{}
+	rw.SetDiscoveryClient(d)
+	marks := u1817CaptureMarks(t)
+	bg := context.Background()
+	inert := WithInert(bg)
+
+	// No discovery list yet: an inert resolve does not read one.
+	_ = AnswerUnservedGroup(inert, u1817GVR)
+	time.Sleep(50 * time.Millisecond) // an asynchronous read would land here
+	if n := d.calls.Load(); n != 0 {
+		t.Fatalf("RED: an inert resolve read discovery %d times; want 0", n)
+	}
+	if n := UnservedAnswersRegisteredForTest(); n != 0 {
+		t.Fatalf("an inert resolve left %d entries; want 0", n)
 	}
 
-	if !AnswerUnservedGroup(WithInert(context.Background()), u1817GVR) {
-		t.Fatal("an inert resolve was not answered")
+	// A normal resolve's answer is held; the group then appears and the list
+	// ages out. An inert resolve must neither re-read it nor deliver the mark.
+	Deps().RecordList(bg, "k-list", u1817GVR, "")
+	u1817Prime(d)
+	if !AnswerUnservedGroup(bg, u1817GVR) {
+		t.Fatal("PRE: a normal resolve was not answered")
 	}
-	if n := registered(); n != 0 {
-		t.Fatalf("an inert resolve registered %d answers; want 0", n)
+	if n := UnservedAnswersRegisteredForTest(); n != 1 {
+		t.Fatalf("PRE: the normal resolve's answer: %d entries, want 1", n)
 	}
+	d.served.Store(true)
+	InvalidateServedGroupsMemo()
+	c0 := d.calls.Load()
+	_ = AnswerUnservedGroup(inert, u1817GVR)
+	time.Sleep(50 * time.Millisecond)
+	if n := d.calls.Load() - c0; n != 0 {
+		t.Fatalf("RED: an inert resolve re-read discovery %d times; want 0", n)
+	}
+	if n := marks.count("k-list"); n != 0 {
+		t.Fatalf("RED: an inert resolve delivered %d dirty-marks; want 0", n)
+	}
+	if n := UnservedAnswersRegisteredForTest(); n != 1 {
+		t.Fatalf("RED: an inert resolve drained the entry (%d left, want 1)", n)
+	}
+}
+
+// Review S1: a failed re-read after an earlier good list is not absence. The
+// #119 registration check keeps reading the earlier list (its own rule); the
+// answer does not.
+func TestIssue1817_FailedReRead_EarlierGoodListIsNotAbsence(t *testing.T) {
+	rw := u1817Watcher(t)
+	d := &u1817Groups{}
+	rw.SetDiscoveryClient(d)
+	u1817Prime(d)
 	if !AnswerUnservedGroup(context.Background(), u1817GVR) {
-		t.Fatal("a normal resolve was not answered")
+		t.Fatal("PRE: a fresh good list that lacks the group must answer")
 	}
-	if n := registered(); n != 1 {
-		t.Fatalf("a normal resolve registered %d answers; want 1", n)
+	d.fail.Store(true)
+	InvalidateServedGroupsMemo() // the list ages out; its re-read fails
+	if AnswerUnservedGroup(context.Background(), u1817GVR) {
+		t.Fatal("RED: a list that is no longer fresh, whose re-read failed, answered the read: staleness became absence")
+	}
+	if !groupAuthoritativelyAbsent(d, u1817GVR.Group) {
+		t.Fatal("the #119 registration check stopped reading the earlier good list")
+	}
+}
+
+// Review B1: discovery that hangs (and then fails) under concurrent dispatch.
+// The dispatch-path decisions never wait on it; the #119 checks share ONE
+// read; only one read is ever in flight.
+func TestIssue1817_SlowDiscovery_DecisionsNotSerialised_OneReadInFlight(t *testing.T) {
+	rw := u1817Watcher(t)
+	d := &u1817Groups{}
+	rw.SetDiscoveryClient(d)
+	u1817Prime(d)
+	InvalidateServedGroupsMemo() // the good list ages out
+	d.block()
+	t.Cleanup(d.release)
+	c0 := d.calls.Load()
+	bg := context.Background()
+
+	var decisions, checks sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		decisions.Add(1)
+		go func() { defer decisions.Done(); _ = AnswerUnservedGroup(bg, u1817GVR) }()
+	}
+	for i := 0; i < 8; i++ {
+		checks.Add(1)
+		go func() { defer checks.Done(); _ = groupAuthoritativelyAbsent(d, u1817GVR.Group) }()
+	}
+	decided := make(chan struct{})
+	go func() { decisions.Wait(); close(decided) }()
+	serialised := false
+	select {
+	case <-decided:
+	case <-time.After(2 * time.Second):
+		serialised = true
+	}
+	time.Sleep(50 * time.Millisecond) // let every check reach the read
+	maxIn := d.maxInFlight.Load()
+
+	d.fail.Store(true) // the hanging read fails: a brownout
+	d.release()
+	done := make(chan struct{})
+	go func() { decisions.Wait(); checks.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the callers never returned after the read failed")
+	}
+	reads := d.calls.Load() - c0
+
+	if serialised {
+		t.Fatal("RED: dispatch decisions waited on the hanging discovery read (serialised behind it)")
+	}
+	if maxIn != 1 {
+		t.Fatalf("RED: %d discovery reads in flight at once; want 1", maxIn)
+	}
+	if reads != 1 {
+		t.Fatalf("RED: %d discovery reads for one episode of 24 callers; want 1 shared read", reads)
+	}
+}
+
+// Review S1 (versions): a group served only at another version does not serve
+// the path's version: the same final 404.
+func TestIssue1817_GroupServedAtAnotherVersion_IsAnswered(t *testing.T) {
+	rw := u1817Watcher(t)
+	d := &u1817Groups{}
+	d.otherVersion.Store(true)
+	rw.SetDiscoveryClient(d)
+	u1817Prime(d)
+	if !AnswerUnservedGroup(context.Background(), u1817GVR) {
+		t.Fatal("RED: a version the group does not serve was not answered")
+	}
+	if AnswerUnservedGroup(context.Background(), schema.GroupVersionResource{Group: u1817GVR.Group, Version: "v1", Resource: "tools"}) {
+		t.Fatal("a version the group serves was answered not served")
+	}
+}
+
+// Review S3 (in-flight race): the stage's edge is recorded before its
+// dispatch; the group appears after the answer was decided but before its
+// Put lands. The Put is refused or re-marked, never held silently.
+func TestIssue1817_GroupAppearsBeforeTheAnswersPut_IsRemarked(t *testing.T) {
+	rw := u1817Watcher(t)
+	d := &u1817Groups{}
+	rw.SetDiscoveryClient(d)
+	CompleteRBACSnapshotForTest(t)
+	c, rl, _ := setup375(t)
+	const K = "k1817-race"
+	ctx := WithL1KeyContext(context.Background(), K)
+	gen0 := c.CaptureGen(K)
+	Deps().RecordList(ctx, K, u1817GVR, "")
+	u1817Prime(d)
+	if !AnswerUnservedGroup(ctx, u1817GVR) {
+		t.Fatal("PRE: the group must be answered not served")
+	}
+	d.served.Store(true)
+	rw.RefreshDiscovery(context.Background())
+	if c.putIfGen(ctx, K, body375(`{"agents":0}`), gen0) && rl.count(K) != 1 {
+		t.Fatalf("RED: the answer's Put landed after the group appeared and was not re-marked (%d remarks)", rl.count(K))
 	}
 }
 

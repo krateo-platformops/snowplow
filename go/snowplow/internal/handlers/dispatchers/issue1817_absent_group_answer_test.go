@@ -21,6 +21,19 @@ package dispatchers
 //	    every read dialled, as before.
 //	C1  the customer path authorizes first: an allowed requester gets the 404
 //	    with no dial; a denied one is sent to the apiserver, which answers.
+//
+// Review round 1 (#1819 at d3a8cb7c):
+//
+//	B2  the seed of a cohort the apiserver would deny stores the deny, never
+//	    the 404, and the cohort's read is the 403.
+//	S1b a failed re-read of discovery after an earlier good list is not
+//	    absence: the read is dialled and nothing is stored.
+//	C2  a denied requester leaves no "not served" entry behind.
+//	C3  the requester is authorized on the apiserver's own request
+//	    attributes: a subresource as resource/subresource, ?watch=true as watch.
+//	C4  a stage whose endpointRef names another endpoint is sent there.
+//	S4  a group served at another version: the path's version is not served,
+//	    which is the same final 404, re-resolved when the version appears.
 
 import (
 	"context"
@@ -45,6 +58,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/rbac"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets"
+	"github.com/krateo-platformops/snowplow/internal/support/audit"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -65,6 +79,7 @@ const (
 	// serves handles (genericapiserver's NotFound handler), verbatim.
 	u1817NotServed = `{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure",` +
 		`"message":"the server could not find the requested resource","reason":"NotFound","details":{},"code":404}`
+	u1817NotServedMsg = "the server could not find the requested resource"
 )
 
 var u1817Agents = schema.GroupVersionResource{Group: "kagent.dev", Version: "v1alpha2", Resource: "agents"}
@@ -72,23 +87,28 @@ var u1817Agents = schema.GroupVersionResource{Group: "kagent.dev", Version: "v1a
 var u1817AgentsPath = "/apis/" + u1817Agents.Group + "/" + u1817Agents.Version + "/" + u1817Agents.Resource
 
 // The cohorts: a, b, c may read the RESTAction, the panels and the agents; d
-// may read the RESTAction and the panels only.
+// and e may read the RESTAction and the panels only.
 var (
 	u1817A = ident681{user: "u1817-a", groups: []string{"g1817-a"}}
 	u1817B = ident681{user: "u1817-b", groups: []string{"g1817-b"}}
 	u1817C = ident681{user: "u1817-c", groups: []string{"g1817-c"}}
 	u1817D = ident681{user: "u1817-d", groups: []string{"g1817-d"}}
+	u1817E = ident681{user: "u1817-e", groups: []string{"g1817-e"}}
 )
+
+var u1817Users = []ident681{u1817A, u1817B, u1817C, u1817D, u1817E}
 
 // u1817Disco is the discovery double: ServerGroups and
 // ServerResourcesForGroupVersion over the GVRs the arm registers, plus the
-// agents group while served is true. fail makes every call error (S3).
+// agents group while served is true (and at v1 while otherVersion is true).
+// fail makes every call error (S3).
 type u1817Disco struct {
-	served atomic.Bool
-	fail   atomic.Bool
-	calls  atomic.Int64
-	mu     sync.Mutex
-	byGV   map[string][]metav1.APIResource
+	served       atomic.Bool
+	otherVersion atomic.Bool
+	fail         atomic.Bool
+	calls        atomic.Int64
+	mu           sync.Mutex
+	byGV         map[string][]metav1.APIResource
 }
 
 func (d *u1817Disco) ServerGroups() (*metav1.APIGroupList, error) {
@@ -105,6 +125,9 @@ func (d *u1817Disco) ServerGroups() (*metav1.APIGroupList, error) {
 	}
 	if d.served.Load() {
 		byGroup[u1817Agents.Group] = append(byGroup[u1817Agents.Group], u1817Agents.Version)
+	}
+	if d.otherVersion.Load() {
+		byGroup[u1817Agents.Group] = append(byGroup[u1817Agents.Group], "v1")
 	}
 	out := &metav1.APIGroupList{}
 	for g, vs := range byGroup {
@@ -155,14 +178,16 @@ func u1817SplitGV(gv string) (string, string) {
 }
 
 type u1817Env struct {
-	rw     *cache.ResourceWatcher
-	disco  *u1817Disco
-	srv    *httptest.Server
-	served atomic.Bool  // the apiserver serves the agents resource
-	dials  atomic.Int64 // dials of the agents path, any credential
-	ra     *unstructured.Unstructured
-	saEP   endpoints.Endpoint
-	saRC   *rest.Config
+	rw      *cache.ResourceWatcher
+	disco   *u1817Disco
+	srv     *httptest.Server
+	served  atomic.Bool  // the apiserver serves the agents resource
+	dials   atomic.Int64 // dials of any path in the agents group, any credential
+	ra      *unstructured.Unstructured
+	saEP    endpoints.Endpoint
+	saRC    *rest.Config
+	secrets map[string]*corev1.Secret
+	cohorts []ident681 // the seed's cohorts (seams)
 }
 
 func u1817Setup(t *testing.T) *u1817Env {
@@ -202,6 +227,7 @@ func u1817Setup(t *testing.T) *u1817Env {
 		crb("c1817-b", "r1817-reader", "g1817-b"),
 		crb("c1817-c", "r1817-reader", "g1817-c"),
 		crb("c1817-d", "r1817-ui", "g1817-d"),
+		crb("c1817-e", "r1817-ui", "g1817-e"),
 		&unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": u1817Agents.GroupVersion().String(), "kind": "Agent",
 			"metadata": map[string]any{"namespace": "agents", "name": "helper"}}},
@@ -253,17 +279,20 @@ func u1817Setup(t *testing.T) *u1817Env {
 	// The apiserver: the snowplow SA token reads everything; a user token is
 	// authorized against the published RBAC first, as the apiserver does
 	// before it routes the request — a deny is a 403 even for a path nothing
-	// serves. A path no API serves answers the genericapiserver 404 verbatim.
+	// serves. The request attributes are the apiserver's own
+	// (RequestInfoFactory, through audit.KubernetesObject): a subresource is
+	// authorized as resource/subresource, ?watch=true as watch. A path no API
+	// serves answers the genericapiserver 404 verbatim.
 	saTok := s425SAToken()
 	users := map[string]ident681{}
-	for _, i := range []ident681{u1817A, u1817B, u1817C, u1817D} {
+	for _, i := range u1817Users {
 		users[i.token()] = i
 	}
 	e.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		isAgents := r.URL.Path == u1817AgentsPath
-		if isAgents {
+		if strings.HasPrefix(r.URL.Path, "/apis/"+u1817Agents.Group+"/") {
 			e.dials.Add(1)
 		}
 		if tok != saTok {
@@ -272,22 +301,22 @@ func u1817Setup(t *testing.T) *u1817Env {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-			gvr, ns, name, pok := cache.ParseAPIServerPathToDep(r.URL.Path)
-			verb := "get"
-			if name == "" {
-				verb = "list"
-			}
+			info, iok := audit.KubernetesObject(r.Method, r.URL.RequestURI())
 			allowed := false
-			if pok {
+			if iok {
+				res := info.Resource
+				if info.Subresource != "" {
+					res += "/" + info.Subresource
+				}
 				allowed, _, _ = rbac.EvaluateRBAC(context.Background(), rbac.EvaluateOptions{
-					Username: id.user, Groups: append([]string{"system:authenticated"}, id.groups...), Verb: verb,
-					Group: gvr.Group, Resource: gvr.Resource, Namespace: ns, Name: name})
+					Username: id.user, Groups: append([]string{"system:authenticated"}, id.groups...), Verb: info.Verb,
+					Group: info.APIGroup, Resource: res, Namespace: info.Namespace, Name: info.Name})
 			}
 			if !allowed {
 				w.WriteHeader(http.StatusForbidden)
 				_, _ = fmt.Fprintf(w, `{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure",`+
 					`"message":"%s is forbidden","reason":"Forbidden","details":{"group":%q,"kind":%q},"code":403}`,
-					gvr.Resource, gvr.Group, gvr.Resource)
+					info.Resource, info.APIGroup, info.Resource)
 				return
 			}
 		}
@@ -307,15 +336,15 @@ func u1817Setup(t *testing.T) *u1817Env {
 	prevTM := env.TestMode()
 	env.SetTestMode(true)
 	t.Cleanup(func() { env.SetTestMode(prevTM) })
-	secrets := map[string]*corev1.Secret{}
-	for _, i := range []ident681{u1817A, u1817B, u1817C, u1817D} {
+	e.secrets = map[string]*corev1.Secret{}
+	for _, i := range u1817Users {
 		n := kubeutil.MakeDNS1123Compatible(i.user) + "-clientconfig"
-		secrets[n] = &corev1.Secret{ObjectMeta: authnMeta(u1817AuthnNS, n, i.user),
+		e.secrets[n] = &corev1.Secret{ObjectMeta: authnMeta(u1817AuthnNS, n, i.user),
 			Data: map[string][]byte{"server-url": []byte(e.srv.URL), "token": []byte(i.token())}}
 	}
 	cache.ResetSecretsInformerForTest()
 	cache.ResetSecretsSnapshotForTest()
-	cache.PublishSecretsSnapshotForTest(&cache.SecretsSnapshot{ByName: secrets})
+	cache.PublishSecretsSnapshotForTest(&cache.SecretsSnapshot{ByName: e.secrets})
 	cache.ForceSecretsCacheReadyForTest(u1817AuthnNS)
 	t.Cleanup(func() {
 		cache.ResetSecretsSnapshotForTest()
@@ -329,12 +358,51 @@ func u1817Setup(t *testing.T) *u1817Env {
 		"kind":       "RESTAction",
 		"metadata":   map[string]any{"name": u1817RA, "namespace": h1NS},
 		"spec": map[string]any{
-			"api": []any{map[string]any{"name": "agents", "path": u1817AgentsPath,
-				"continueOnError": true, "errorKey": "agentsErr"}},
+			"api":    []any{u1817Stage(u1817AgentsPath)},
 			"filter": `{agents: ((.agents.items // []) | length), agentsErr: .agentsErr}`,
 		},
 	}}
+
+	// Discovery is read once at boot, as StartDiscoveryRefresher does.
+	e.rw.RefreshDiscovery(context.Background())
 	return e
+}
+
+// u1817Stage is the RESTAction's one stage, reading path.
+func u1817Stage(path string) map[string]any {
+	return map[string]any{"name": "agents", "path": path, "continueOnError": true, "errorKey": "agentsErr"}
+}
+
+// setStage replaces the RESTAction's stage.
+func (e *u1817Env) setStage(st map[string]any) {
+	e.ra.Object["spec"].(map[string]any)["api"] = []any{st}
+}
+
+// addSecret publishes one more Secret in the authn namespace.
+func (e *u1817Env) addSecret(name, serverURL, token string) {
+	e.secrets[name] = &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: u1817AuthnNS},
+		Data: map[string][]byte{"server-url": []byte(serverURL), "token": []byte(token)}}
+	cache.PublishSecretsSnapshotForTest(&cache.SecretsSnapshot{ByName: e.secrets})
+}
+
+// call is the customer path: the RESTAction handler's /call as id. It returns
+// the body and the dials of the agents group it made.
+func (e *u1817Env) call(t *testing.T, id ident681) (string, int64) {
+	t.Helper()
+	restore := setFetchObjectForTest(func(*http.Request) objects.Result {
+		return objects.Result{GVR: h1RAGVR, Unstructured: e.ra.DeepCopy()}
+	})
+	defer restore()
+	d0 := e.dials.Load()
+	h := &restActionHandler{authnNS: u1817AuthnNS, saRC: &rest.Config{Host: e.srv.URL}}
+	rec := httptest.NewRecorder()
+	ctx := xcontext.BuildContext(context.Background(),
+		xcontext.WithUserInfo(jwtutil.UserInfo{Username: id.user, Groups: id.groups}))
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/call", nil).WithContext(ctx))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/call for %s: status %d body=%s", id.user, rec.Code, rec.Body.String())
+	}
+	return rec.Body.String(), e.dials.Load() - d0
 }
 
 // typedRA is the RESTAction as the resolver takes it.
@@ -348,11 +416,16 @@ func (e *u1817Env) typedRA(t *testing.T) *templatesv1.RESTAction {
 }
 
 // seams installs the seed's resolver edges: the RESTAction fetch, its target
-// GVR, the per-binding targets (cohorts a, b, c on every GVR) and a widget
-// resolve that resolves the widget's apiRef RESTAction through the real stage
-// path (restactions.Resolve) and fails as the apiRef resolve fails.
-func (e *u1817Env) seams(t *testing.T) {
+// GVR, the per-binding targets (cohorts a, b, c on every GVR, or the cohorts
+// given) and a widget resolve that resolves the widget's apiRef RESTAction
+// through the real stage path (restactions.Resolve) and fails as the apiRef
+// resolve fails.
+func (e *u1817Env) seams(t *testing.T, cohorts ...ident681) {
 	t.Helper()
+	if len(cohorts) == 0 {
+		cohorts = []ident681{u1817A, u1817B, u1817C}
+	}
+	e.cohorts = cohorts
 	origW, origGet, origTGVR, origEnum := widgetsResolveFn, seedObjectsGetFn, restActionTargetGVRFn, enumeratePrewarmTargetsForGVRFn
 	t.Cleanup(func() {
 		widgetsResolveFn, seedObjectsGetFn, restActionTargetGVRFn, enumeratePrewarmTargetsForGVRFn = origW, origGet, origTGVR, origEnum
@@ -365,7 +438,7 @@ func (e *u1817Env) seams(t *testing.T) {
 	}
 	enumeratePrewarmTargetsForGVRFn = func(gvr schema.GroupVersionResource, verb string) []cache.PrewarmTarget {
 		var out []cache.PrewarmTarget
-		for _, id := range []ident681{u1817A, u1817B, u1817C} {
+		for _, id := range e.cohorts {
 			out = append(out, cache.PrewarmTarget{BindingUID: "uid-c1817-" + id.user[len(id.user)-1:],
 				Subject: cache.SubjectIdentity{Groups: id.groups}, GVR: gvr, Verb: verb, CollapsedBindings: 1})
 		}
@@ -457,11 +530,12 @@ func TestIssue1817_S1_ColdSeed_AbsentGroupIsAFinalAnswer(t *testing.T) {
 	if got := pipSeedOperationalFailTotal.Load() - fail0; got != 0 {
 		t.Fatalf("%d operational seed failures: the absent stage was not an answer the RESTAction's jq could read", got)
 	}
-	// One discovery state (the group is absent throughout): at most one dial.
+	// One discovery state (the group is absent throughout), read at boot
+	// before the first pass: no dial at all.
 	t.Logf("absent-resource dials over 3 passes: %d; seed Puts per pass: %v", e.dials.Load(), puts)
-	if d := e.dials.Load(); d > 1 {
+	if d := e.dials.Load(); d != 0 {
 		t.Fatalf("RED: the absent resource was dialled %d times over 3 passes × 3 cohorts × (2 widgets + 1 RESTAction); "+
-			"want at most 1 for the one discovery state", d)
+			"want 0: discovery was read at boot and answers every read", d)
 	}
 	if puts[0] == 0 {
 		t.Fatal("RED: the first pass stored nothing: the absent-group answer was declined as a stage error")
@@ -545,24 +619,7 @@ func TestIssue1817_S3_DiscoveryUncertain_StillDials(t *testing.T) {
 // no dial; denied → the apiserver dial, which answers 403.
 func TestIssue1817_C1_CustomerPath_AuthorizeFirst(t *testing.T) {
 	e := u1817Setup(t)
-	call := func(id ident681) (string, int64) {
-		restore := setFetchObjectForTest(func(*http.Request) objects.Result {
-			return objects.Result{GVR: h1RAGVR, Unstructured: e.ra.DeepCopy()}
-		})
-		defer restore()
-		d0 := e.dials.Load()
-		h := &restActionHandler{authnNS: u1817AuthnNS, saRC: &rest.Config{Host: e.srv.URL}}
-		rec := httptest.NewRecorder()
-		ctx := xcontext.BuildContext(context.Background(),
-			xcontext.WithUserInfo(jwtutil.UserInfo{Username: id.user, Groups: id.groups}))
-		h.ServeHTTP(rec, httptest.NewRequest("GET", "/call", nil).WithContext(ctx))
-		if rec.Code != http.StatusOK {
-			t.Fatalf("/call for %s: status %d body=%s", id.user, rec.Code, rec.Body.String())
-		}
-		return rec.Body.String(), e.dials.Load() - d0
-	}
-
-	body, d := call(u1817A)
+	body, d := e.call(t, u1817A)
 	if d != 0 {
 		t.Fatalf("RED: the allowed requester's read of an unserved resource was dialled %d times; want the 404 with no dial", d)
 	}
@@ -570,11 +627,180 @@ func TestIssue1817_C1_CustomerPath_AuthorizeFirst(t *testing.T) {
 		t.Fatalf("allowed requester: %s, want the apiserver's 404 under errorKey and agents 0", body)
 	}
 
-	body, d = call(u1817D)
+	body, d = e.call(t, u1817D)
 	if d != 1 {
 		t.Fatalf("the denied requester's read was dialled %d times; want 1 (the apiserver answers a deny)", d)
 	}
 	if !strings.Contains(body, "Forbidden") {
 		t.Fatalf("denied requester: %s, want the apiserver's 403", body)
+	}
+}
+
+// u1817PrimeAbsent waits until a good discovery list that lacks the group has
+// been read (the decision reads discovery itself when it has none).
+func u1817PrimeAbsent(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for !cache.AnswerUnservedGroup(context.Background(), u1817Agents) {
+		if time.Now().After(deadline) {
+			t.Fatal("PRE: discovery never answered the group not served")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// B2 — the seed of a cohort with no grant on the agents group. The apiserver
+// authorizes the request before it routes it, so that cohort's read is a 403,
+// never the 404: the seed must store the deny (or nothing), and the cohort's
+// read must be the 403. The allowed cohort still gets the 404 with no dial.
+func TestIssue1817_B2_SeedOfADeniedCohort_StoresTheDenyNeverThe404(t *testing.T) {
+	e := u1817Setup(t)
+	e.seams(t, u1817A, u1817E)
+	ctx, cancel := context.WithTimeout(context.Background(), pipGlobalTimeout)
+	defer cancel()
+	_ = armFirstNavLatchForSeed(ctx)
+	e.pass(t, seedModeBoot)
+
+	if body, ok := e.raCell(t, u1817E); ok && strings.Contains(body, u1817NotServedMsg) {
+		t.Fatalf("RED: the seed stored the apiserver's 404 for a cohort the apiserver answers 403: %s", body)
+	}
+	body, _ := e.call(t, u1817E)
+	if strings.Contains(body, u1817NotServedMsg) || !strings.Contains(body, "Forbidden") {
+		t.Fatalf("RED: the denied cohort's read: %s; want the 403, never the 404", body)
+	}
+	if body, ok := e.raCell(t, u1817A); !ok || !strings.Contains(body, `"agents":0`) {
+		t.Fatalf("the allowed cohort's cell: %q (stored %v); want the 404's answer, agents 0", body, ok)
+	}
+	if d := e.dials.Load(); d != 0 {
+		t.Fatalf("%d dials of the agents group; want 0 (an allowed answer and a deny need no dial)", d)
+	}
+}
+
+// S1b — a re-read of discovery that fails after an earlier good list: the list
+// is not fresh, so it is not absence. The read is dialled and nothing is
+// stored.
+func TestIssue1817_S1b_FailedReReadAfterAnEarlierGoodList_Dials(t *testing.T) {
+	e := u1817Setup(t)
+	e.seams(t)
+	u1817PrimeAbsent(t)
+	cache.InvalidateServedGroupsMemo() // the good list ages out
+	e.disco.fail.Store(true)           // and its re-read fails
+	ctx, cancel := context.WithTimeout(context.Background(), pipGlobalTimeout)
+	defer cancel()
+	_ = armFirstNavLatchForSeed(ctx)
+	e.pass(t, seedModeBoot)
+	if e.dials.Load() == 0 {
+		t.Fatal("RED: an aged discovery list whose re-read failed answered the read: staleness became absence")
+	}
+	for _, id := range []ident681{u1817A, u1817B, u1817C} {
+		if body, ok := e.raCell(t, id); ok {
+			t.Fatalf("RED: a 404 for %s was stored with no fresh discovery list: %s", id.user, body)
+		}
+	}
+}
+
+// C2 — a denied requester's read is dialled, and leaves no "not served" entry
+// behind: an entry exists only for an answer that was recorded.
+func TestIssue1817_C2_DeniedRequester_LeavesNoEntry(t *testing.T) {
+	e := u1817Setup(t)
+	if _, d := e.call(t, u1817D); d != 1 {
+		t.Fatalf("the denied requester's read was dialled %d times; want 1", d)
+	}
+	if n := cache.UnservedAnswersRegisteredForTest(); n != 0 {
+		t.Fatalf("RED: a denied requester left %d \"not served\" entries; want 0 (no answer was recorded)", n)
+	}
+}
+
+// C3 — the requester is authorized on the request the apiserver sees. u1817-a
+// may get and list agents, but not get agents/status and not watch agents:
+// the apiserver answers both 403, so both are dialled.
+func TestIssue1817_C3_RequesterAuthorizedOnTheApiserversAttributes(t *testing.T) {
+	for _, c := range []struct{ name, path string }{
+		{"subresource", "/apis/" + u1817Agents.Group + "/" + u1817Agents.Version + "/namespaces/agents/agents/helper/status"},
+		{"watch", u1817AgentsPath + "?watch=true"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := u1817Setup(t)
+			e.setStage(u1817Stage(c.path))
+			body, d := e.call(t, u1817A)
+			if d != 1 {
+				t.Fatalf("RED: %s was dialled %d times; want 1 — the apiserver denies it, so only its dial answers", c.path, d)
+			}
+			if !strings.Contains(body, "Forbidden") {
+				t.Fatalf("%s: %s; want the apiserver's 403", c.path, body)
+			}
+		})
+	}
+}
+
+// C4 — a stage whose endpointRef names another endpoint is not a read of this
+// cluster: this cluster's discovery says nothing about it. It is sent to its
+// own endpoint, which serves the resource.
+func TestIssue1817_C4_EndpointRefStage_IsSentToItsEndpoint(t *testing.T) {
+	e := u1817Setup(t)
+	var remoteDials atomic.Int64
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		remoteDials.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"apiVersion":"%s","kind":"AgentList","metadata":{},"items":[`+
+			`{"apiVersion":"%s","kind":"Agent","metadata":{"namespace":"agents","name":"remote"}}]}`,
+			u1817Agents.GroupVersion(), u1817Agents.GroupVersion())
+	}))
+	t.Cleanup(remote.Close)
+	e.addSecret("remote1817-endpoint", remote.URL, "remote-token")
+	st := u1817Stage(u1817AgentsPath)
+	st["endpointRef"] = map[string]any{"name": "remote1817-endpoint", "namespace": u1817AuthnNS}
+	e.setStage(st)
+
+	body, d := e.call(t, u1817A)
+	if n := remoteDials.Load(); n != 1 {
+		t.Fatalf("RED: the endpointRef stage reached its endpoint %d times; want 1 (body %s)", n, body)
+	}
+	if !strings.Contains(body, `"agents":1`) {
+		t.Fatalf("the endpointRef stage: %s; want its endpoint's list (agents 1)", body)
+	}
+	if d != 0 {
+		t.Fatalf("the endpointRef stage dialled this cluster %d times", d)
+	}
+}
+
+// S4 — the group is served, but only at another version: the apiserver serves
+// nothing at the path's version and answers the same final 404. It is
+// answered with no dial, and re-resolved when the path's version appears.
+func TestIssue1817_S4_GroupServedAtAnotherVersion(t *testing.T) {
+	e := u1817Setup(t)
+	e.seams(t)
+	cache.ResetServedGroupsMemoForTest()
+	e.disco.otherVersion.Store(true)
+	e.rw.RefreshDiscovery(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), pipGlobalTimeout)
+	defer cancel()
+	_ = armFirstNavLatchForSeed(ctx)
+	e.pass(t, seedModeBoot)
+	if d := e.dials.Load(); d != 0 {
+		t.Fatalf("RED: a path whose version the apiserver does not serve was dialled %d times; want 0", d)
+	}
+	keys := map[string]ident681{}
+	for _, id := range []ident681{u1817A, u1817B, u1817C} {
+		body, ok := e.raCell(t, id)
+		if !ok || !strings.Contains(body, `"agents":0`) {
+			t.Fatalf("cell for %s: %q (stored %v); want agents 0", id.user, body, ok)
+		}
+		keys[e.raKey(t, id)] = id
+	}
+	marks := n1080CaptureMarks(t)
+	e.served.Store(true)
+	e.disco.served.Store(true)
+	e.rw.RefreshDiscovery(context.Background())
+	for k, id := range keys {
+		if !marks.has(k) {
+			t.Fatalf("the cell for %s was not dirty-marked when the path's version became served", id.user)
+		}
+	}
+	e.pass(t, seedModeGVRDiscovered)
+	for _, id := range []ident681{u1817A, u1817B, u1817C} {
+		if body, _ := e.raCell(t, id); !strings.Contains(body, `"agents":1`) {
+			t.Fatalf("after the version appeared, the cell for %s is %s; want agents 1", id.user, body)
+		}
 	}
 }
