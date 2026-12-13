@@ -43,6 +43,12 @@ package dispatchers
 //	    an identity-free cell, which never stores a stage error: it registers
 //	    no entry.
 
+//
+// Review round 3 (#1819 at 03459289):
+//
+//	SF-A a CRD the bridge has seen, before the apiserver lists its group: a
+//	     stage on a version its spec serves is dialled and nothing is stored.
+
 import (
 	"context"
 	"encoding/json"
@@ -134,7 +140,8 @@ func (d *u1817Disco) GroupsAndMaybeResources() (*metav1.APIGroupList, map[schema
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	return l, nil, failed, nil
+	// Aggregated discovery: a resource map (empty here: no caller reads it).
+	return l, map[schema.GroupVersion]*metav1.APIResourceList{}, failed, nil
 }
 
 func (d *u1817Disco) read() (*metav1.APIGroupList, map[schema.GroupVersion]error, error) {
@@ -896,5 +903,55 @@ func TestIssue1817_N3_IdentityFreeAnswer_RegistersNoEntry(t *testing.T) {
 	e.pass(t, seedModeBoot)
 	if n := cache.UnservedAnswersRegisteredForTest(); n != 1 {
 		t.Fatalf("the cohort seed's stored answer: %d entries, want 1", n)
+	}
+}
+
+// SF-A (round 3) — the CRD bridge delivers a CRD ADD for the agents before
+// the apiserver lists the group: the discovery list still lacks it. A stage on
+// a version the CRD's spec serves is not answered from that list: it is
+// dialled (the apiserver answers it, 404 here) and nothing is stored, so no
+// cell holds a 404 the apiserver is about to stop giving.
+func TestIssue1817_SFA_CRDAddBeforeDiscoveryListsIt_DialsAndStoresNothing(t *testing.T) {
+	e := u1817Setup(t)
+	e.seams(t)
+	crd := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition",
+		"metadata": map[string]any{"name": u1817Agents.Resource + "." + u1817Agents.Group},
+		"spec": map[string]any{
+			"group": u1817Agents.Group, "scope": "Namespaced",
+			"names":    map[string]any{"plural": u1817Agents.Resource, "singular": "agent", "kind": "Agent", "listKind": "AgentList"},
+			"versions": []any{map[string]any{"name": u1817Agents.Version, "served": true, "storage": true}},
+		},
+	}}
+	t.Cleanup(cache.DeliverCRDAddForTest(crd))
+	u1817PrimeAbsentList(t)
+	ctx, cancel := context.WithTimeout(context.Background(), pipGlobalTimeout)
+	defer cancel()
+	_ = armFirstNavLatchForSeed(ctx)
+	e.pass(t, seedModeBoot)
+	if e.dials.Load() == 0 {
+		t.Fatal("RED: a version a known CRD serves was answered not served from a list that does not list its group yet")
+	}
+	for _, id := range []ident681{u1817A, u1817B, u1817C} {
+		if body, ok := e.raCell(t, id); ok {
+			t.Fatalf("RED: a cell was stored for %s for a CRD the apiserver is about to serve: %s", id.user, body)
+		}
+	}
+}
+
+// u1817PrimeAbsentList waits until a fresh discovery list that lacks the
+// agents group has been published (whatever the decision makes of it).
+func u1817PrimeAbsentList(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		cache.AnswerUnservedGroup(context.Background(), schema.GroupVersionResource{Group: "absent1817.example", Version: "v1", Resource: "things"})
+		if cache.AnswerUnservedGroup(context.Background(), schema.GroupVersionResource{Group: "absent1817.example", Version: "v1", Resource: "things"}) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("PRE: discovery never published a fresh list")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

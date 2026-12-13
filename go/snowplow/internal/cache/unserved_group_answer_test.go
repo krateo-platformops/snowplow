@@ -26,11 +26,15 @@ var u1817GVR = schema.GroupVersionResource{Group: "kagent.dev", Version: "v1alph
 // group's versions and records it in failedGVs, and ServerGroups
 // (discovery_client.go) drops failedGVs — so the group is listed at v1 only,
 // and only GroupsAndMaybeResources reports the agents version as failed.
+// legacy models unaggregated discovery (#1819 review round 3 SF-B): client-go
+// v0.36.5 returns no failed versions and a nil resource map
+// (discovery_client.go downloadLegacy/downloadAPIs, and :225-231 keeps
+// resources only when both /api and /apis were aggregated).
 // block makes a read hang until release; inFlight / maxInFlight count the
 // reads running at once.
 type u1817Groups struct {
 	served, fail, otherVersion atomic.Bool
-	stale                      atomic.Bool
+	stale, legacy              atomic.Bool
 	calls                      atomic.Int64
 	inFlight, maxInFlight      atomic.Int64
 	gateMu                     sync.Mutex
@@ -70,7 +74,10 @@ func (d *u1817Groups) GroupsAndMaybeResources() (*metav1.APIGroupList, map[schem
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	return l, nil, failed, nil
+	if d.legacy.Load() {
+		return l, nil, map[schema.GroupVersion]error{}, nil
+	}
+	return l, map[schema.GroupVersion]*metav1.APIResourceList{}, failed, nil
 }
 
 func (d *u1817Groups) read() (*metav1.APIGroupList, map[schema.GroupVersion]error, error) {
@@ -421,7 +428,11 @@ func TestIssue1817_GroupAppearsBeforeTheAnswersPut_IsRemarked(t *testing.T) {
 	NoteUnservedAnswer(ctx, u1817GVR)
 	d.served.Store(true)
 	rw.RefreshDiscovery(context.Background())
-	if c.putIfGen(ctx, K, body375(`{"agents":0}`), gen0) && rl.count(K) != 1 {
+	u1817WaitIdle(t)
+	if !c.putIfGen(ctx, K, body375(`{"agents":0}`), gen0) {
+		t.Fatal("PRE: the answer's Put was refused, so the arm cannot see whether it is re-marked")
+	}
+	if rl.count(K) != 1 {
 		t.Fatalf("RED: the answer's Put landed after the group appeared and was not re-marked (%d remarks)", rl.count(K))
 	}
 }
@@ -693,5 +704,54 @@ func TestIssue1817_FailingReads_NextReadAfterTTLOrInvalidation(t *testing.T) {
 	u1817WaitIdle(t)
 	if n := d.calls.Load(); n != 3 {
 		t.Fatalf("an invalidation then two decisions: %d reads in all; want 3 (one for the new generation)", n)
+	}
+}
+
+// #1819 review round 3 SF-B: unaggregated (legacy) discovery reports no failed
+// versions whatever the apiserver's backends are doing, so its list decides no
+// absence answer, even from a client that has GroupsAndMaybeResources.
+func TestIssue1817_LegacyDiscovery_IsUndecided(t *testing.T) {
+	rw := u1817Watcher(t)
+	d := &u1817Groups{}
+	d.legacy.Store(true)
+	rw.SetDiscoveryClient(d)
+	u1817Prime(d)
+	if AnswerUnservedGroup(context.Background(), u1817GVR) {
+		t.Fatal("RED: a legacy (unaggregated) discovery list, which cannot report a failed version, answered the read")
+	}
+	if !groupAuthoritativelyAbsent(d, u1817GVR.Group) {
+		t.Fatal("the #119 registration check stopped reading a legacy list")
+	}
+}
+
+// #1819 review round 3 SF-A: the CRD bridge sees a CRD ADD before the
+// apiserver lists its group. The list read after the event still lacks the
+// group, and is fresh. A version the CRD's spec serves is not absent: the read
+// is dialled. A version the spec does not serve is still answered.
+func TestIssue1817_CRDAddBeforeDiscoveryListsIt_IsUndecided(t *testing.T) {
+	rw := u1817Watcher(t)
+	d := &u1817Groups{}
+	rw.SetDiscoveryClient(d)
+	setup218(t)
+	u1817Prime(d)
+	if !AnswerUnservedGroup(context.Background(), u1817GVR) {
+		t.Fatal("PRE: the group must be answered not served before the CRD exists")
+	}
+	crd := crd218("agents.kagent.dev", u1817GVR.Group, []map[string]any{crdVer218(u1817GVR.Version, true, true, "foo")}, nil)
+	crd.Object["spec"].(map[string]any)["names"] = map[string]any{"plural": u1817GVR.Resource, "singular": "agent", "kind": "Agent", "listKind": "AgentList"}
+	n := 0
+	drive218(t, &n, crd, crdLifecycleAdd)
+	// The bridge invalidated the list; the next decision re-reads it, and the
+	// apiserver does not list the group yet.
+	_ = AnswerUnservedGroup(context.Background(), u1817GVR)
+	u1817WaitIdle(t)
+	if v := servedView.Load(); !v.fresh() || v.serves(u1817GVR.Group, u1817GVR.Version) {
+		t.Fatal("PRE: a fresh list read after the CRD event that still lacks the group")
+	}
+	if AnswerUnservedGroup(context.Background(), u1817GVR) {
+		t.Fatal("RED: a version the CRD the bridge just saw serves was answered not served from a list read before the apiserver listed it")
+	}
+	if !AnswerUnservedGroup(context.Background(), schema.GroupVersionResource{Group: u1817GVR.Group, Version: "v9", Resource: u1817GVR.Resource}) {
+		t.Fatal("a version the CRD's spec does not serve was not answered")
 	}
 }
