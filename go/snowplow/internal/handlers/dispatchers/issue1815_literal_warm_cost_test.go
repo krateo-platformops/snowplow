@@ -99,6 +99,16 @@ func TestIssue1815_W3_AResolveTrueLiteralStageWarmsTheRawCellOnly(t *testing.T) 
 		return []byte(`{}`), nil
 	})
 	t.Cleanup(func() { restactionsapi.RegisterNestedCallResolver(nil) })
+	// The RESTAction informer is synced before the pass, as the harness's
+	// widgets informer is: this arm measures a servable call. (An unsynced
+	// GVR is not servable; the warm drops its call, counted not_servable.)
+	if _, syncCh := cache.Global().EnsureResourceType(i1815RAGVR); syncCh != nil {
+		select {
+		case <-syncCh:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("(w3) restactions informer did not sync")
+		}
+	}
 	inner := &templates.API{
 		Name: "inner", Verb: ptr.To("GET"), Path: "/apis/templates.krateo.io/v1/namespaces/default/restactions/i1815-inner",
 		Resolve: ptr.To(true),
