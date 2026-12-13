@@ -19,16 +19,21 @@ package cache
 // cannot report failed versions (ServerGroups only), a group with a failed
 // version (#1819 review SF1: aggregated discovery leaves a Stale version — its
 // backend down, the apiserver answers 503 — out of the group's versions; see
-// servedGroupsFailuresLister) — the read is dialled as before.
+// servedGroupsFailuresLister), a list the server sent in the legacy
+// (unaggregated) format, which reports no failed version (round 3 SF-B), and
+// a version a CRD the bridge has seen serves (round 3 SF-A: the CRD's ADD can
+// run before the apiserver lists its group, and the list read then says
+// "absent" for a group about to be served; the CRD's spec is the existing
+// signal, crdDiscovery.servedVersions) — the read is dialled as before.
 //
 // THIS DECISION NEVER WAITS. It reads the published list and returns. When
 // that list is not fresh it starts the one discovery read and answers "dial";
 // it starts one only if no read is in flight and none started within
 // servedGroupsMemoTTL under the current generation (#1819 review SF2), so a
-// failing discovery is not re-read once per decision. It waits for nothing
-// else either; what a dispatch waited for before #1817 (the #119
-// registration's discovery wait, a cluster-scope GET's scope lookup) is
-// unchanged.
+// failing discovery is not re-read once per decision. What a dispatch waited
+// for before #1817 (the #119 registration's discovery wait, which still reads
+// on every call that finds the list stale; a cluster-scope GET's scope
+// lookup) is unchanged.
 //
 // THE RE-RESOLVE. The resolver records an answer it actually used
 // (NoteUnservedAnswer, after the requester's authorization); the stage's
@@ -37,20 +42,23 @@ package cache
 // serves out of the registry and dirty-marks every cell with an edge on them
 // (DepTracker.OnResourceTypeServed) — whatever made it appear: a CRD the
 // bridge saw, an APIService, anything else. The marks run on the discovery
-// read's own goroutine, never on a resolver's. Discovery is read:
+// read's own goroutine, never on a resolver's, and nothing else waits for
+// them (#1819 review round 3 SF-D). Discovery is read:
 //
 //   - by any decision or #119 check that finds the list not fresh;
 //   - by the CRD lifecycle bridge, which invalidates the list before it runs
 //     discovery and then observes it (InvalidateServedGroupsMemo,
-//     ObserveServedGroups);
+//     ObserveServedGroups) — without waiting: the serial CRD worker goes on;
 //   - by the discovery refresher (RefreshDiscovery), at boot and then on its
 //     existing cadence while any answer is held — so a group that appears with
 //     no CRD event and no reader still reaches the cells that hold its 404.
+//     It does not wait either: its confirm pass runs while the read does.
 //
 // An answer noted after the read that serves its group was published (the
 // decision used an older list) is marked at once, on a goroutine of its own,
-// and not held. Its Put is then re-marked by the #375 guard (the type bump
-// moves the GVR's floor), or its stored cell is marked.
+// and not held; concurrent late notes of one resource share that goroutine
+// (unservedLateMarks). Its Put is then re-marked by the #375 guard (the type
+// bump moves the GVR's floor), or its stored cell is marked.
 //
 // THE REGISTRY holds one entry per resource (GVR) whose not-served answer a
 // cell may hold, and only while one may (#1819 review N3, N6):
@@ -72,6 +80,7 @@ package cache
 import (
 	"context"
 	"log/slog"
+	"sync/atomic"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -85,13 +94,21 @@ import (
 var (
 	unservedAnswered = map[schema.GroupVersionResource]uint64{}
 	unservedNoteSeq  uint64
+	// unservedLateMarks holds the resources a late note is marking now
+	// (NoteUnservedAnswer). A later late note of the same resource joins that
+	// mark instead of repeating its two forward-index scans: its resolve
+	// began before the decision that read the older list, which was before
+	// the serving list was published, which was before the mark's goroutine
+	// started — so the mark's type bump lands after that resolve began, and
+	// the #375 guard re-marks its Put. Guarded by unservedMu.
+	unservedLateMarks = map[schema.GroupVersionResource]struct{}{}
 )
 
 // AnswerUnservedGroup reports whether a read of gvr is answered by the
 // apiserver's "not served" 404 without a dial: the cache is on, gvr's group is
 // not the core group, and a fresh, successful discovery list that reports its
 // failed versions does not serve gvr's group/version and has no failed version
-// in gvr's group. It registers nothing (NoteUnservedAnswer does, once the
+// in gvr's group, and no CRD the bridge has seen serves gvr. It registers nothing (NoteUnservedAnswer does, once the
 // answer is used) and never waits: a list that is not fresh starts the one
 // discovery read (spaced by servedGroupsMemoTTL) and answers false.
 //
@@ -106,7 +123,7 @@ func AnswerUnservedGroup(ctx context.Context, gvr schema.GroupVersionResource) b
 		return false
 	}
 	if v := servedView.Load(); v.fresh() {
-		return v.absent(gvr.Group, gvr.Version)
+		return v.absent(gvr.Group, gvr.Version) && !crdDiscoverySingleton().specServes(gvr)
 	}
 	if !Inert(ctx) {
 		kickServedGroupsRead(lister)
@@ -119,7 +136,8 @@ func AnswerUnservedGroup(ctx context.Context, gvr schema.GroupVersionResource) b
 // inert resolve (it stores no cell to re-resolve) and for a resolve whose cell
 // (the L1 key on ctx) holds no edge on gvr. When the published list already
 // serves gvr, the answer is marked at once (on a goroutine of its own) and
-// not held. One registry write under unservedMu; no scan of the registry.
+// not held (concurrent late notes of one resource share one mark). One
+// registry write under unservedMu; no scan of the registry.
 func NoteUnservedAnswer(ctx context.Context, gvr schema.GroupVersionResource) {
 	if Inert(ctx) || gvr.Group == "" {
 		return
@@ -132,9 +150,15 @@ func NoteUnservedAnswer(ctx context.Context, gvr schema.GroupVersionResource) {
 	}
 	unservedMu.Lock()
 	if v := servedView.Load(); v != nil && v.serves(gvr.Group, gvr.Version) {
-		unservedMu.Unlock()
 		// The read that serves it was published before this note.
-		go markGroupsServed([]schema.GroupVersionResource{gvr})
+		_, marking := unservedLateMarks[gvr]
+		if !marking {
+			unservedLateMarks[gvr] = struct{}{}
+		}
+		unservedMu.Unlock()
+		if !marking {
+			go markLateNote(gvr)
+		}
 		return
 	}
 	unservedNoteSeq++
@@ -152,22 +176,29 @@ func InvalidateServedGroupsMemo() {
 	servedGen.Add(1)
 }
 
-// ObserveServedGroups re-reads discovery now when an absence answer is held
-// (or no list was ever read), waits for the read, and for the dirty-marks of
-// the answers it found served, or for ctx to end. A no-op, with no discovery
-// call, otherwise. Called by the CRD lifecycle bridge.
-func ObserveServedGroups(ctx context.Context) {
+// ObserveServedGroups re-reads discovery when an absence answer is held (or
+// no list was ever read): the read delivers the dirty-marks of the answers it
+// finds served. A no-op, with no discovery call, otherwise. It never waits
+// (#1819 review round 3 SF-D). Called by the CRD lifecycle bridge.
+func ObserveServedGroups() {
 	lister, ok := globalServedGroupsLister()
 	if !ok {
 		return
 	}
-	observeServedGroups(ctx, lister)
+	observeServedGroups(lister)
 }
 
 // observeServedGroups is ObserveServedGroups with the lister given; the
-// discovery refresher calls it with its own client and ctx (#1819 review N4).
-// It first drops the entries no cell needs (pruneUnservedAnswers).
-func observeServedGroups(ctx context.Context, lister serverGroupsLister) {
+// discovery refresher calls it with its own client. It first drops the
+// entries no cell needs (pruneUnservedAnswers), then requests a read under
+// the current generation (requestServedGroupsRead: join, queue one more, or
+// start) and returns.
+//
+// Not waiting loses nothing: the read publishes the list and delivers its
+// marks on its own goroutine whoever started it, a caller that needs the list
+// itself (#119) waits on its own, and a read in flight under an older
+// generation is followed by one under the current one.
+func observeServedGroups(lister serverGroupsLister) {
 	pruneUnservedAnswers()
 	unservedMu.Lock()
 	held := len(unservedAnswered) > 0
@@ -175,7 +206,7 @@ func observeServedGroups(ctx context.Context, lister serverGroupsLister) {
 	if !held && servedView.Load() != nil {
 		return
 	}
-	awaitServedGroupsRead(ctx, lister, servedGen.Load(), true)
+	requestServedGroupsRead(lister)
 }
 
 // pruneUnservedAnswers drops every entry whose resource no cell holds an edge
@@ -193,12 +224,28 @@ func pruneUnservedAnswers() {
 	}
 	unservedMu.Unlock()
 	held := Deps().gvrsWithEdges(seen)
+	if h := pruneEdgeLookupHook.Load(); h != nil {
+		(*h)()
+	}
 	unservedMu.Lock()
 	for gvr, seq := range seen {
 		if _, ok := held[gvr]; !ok && unservedAnswered[gvr] == seq {
 			delete(unservedAnswered, gvr)
 		}
 	}
+	unservedMu.Unlock()
+}
+
+// pruneEdgeLookupHook is a test seam (nil in production): it runs between the
+// prune's edge lookup and its delete phase.
+var pruneEdgeLookupHook atomic.Pointer[func()]
+
+// markLateNote marks one late-noted resource, then lets the next late note of
+// it start its own mark.
+func markLateNote(gvr schema.GroupVersionResource) {
+	markGroupsServed([]schema.GroupVersionResource{gvr})
+	unservedMu.Lock()
+	delete(unservedLateMarks, gvr)
 	unservedMu.Unlock()
 }
 

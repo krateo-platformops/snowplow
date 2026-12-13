@@ -127,15 +127,18 @@ func (o u1817GroupsOnly) ServerResourcesForGroupVersion(gv string) (*metav1.APIR
 	return o.d.ServerResourcesForGroupVersion(gv)
 }
 
-// u1817WaitIdle waits until no discovery read is in flight: the read a
-// decision started asynchronously has finished.
+// u1817WaitIdle waits until every discovery read started has finished and
+// delivered its dirty-marks (#1819 review round 3 nit 4: on finished, not on
+// the in-flight slot, which a read leaves before its marks run).
 func u1817WaitIdle(t *testing.T) {
 	t.Helper()
-	u1817Eventually(t, func() bool {
-		servedReadMu.Lock()
-		defer servedReadMu.Unlock()
-		return servedReadInFlight == nil
-	}, "a discovery read never finished")
+	done := make(chan struct{})
+	go func() { waitServedGroupsReadsDone(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a discovery read never finished")
+	}
 }
 
 // u1817Cell is a ctx for the cell key, with the key's LIST edge on gvr
@@ -449,10 +452,12 @@ func TestIssue1817_GroupServed_MarksListAndExactEdges_NoCRDEvent(t *testing.T) {
 	// Boot: the observation reads the list once; with no answer held, the
 	// next one makes no discovery call.
 	rw.RefreshDiscovery(context.Background())
+	u1817WaitIdle(t) // the observation starts its read and does not wait (SF-D)
 	if n := d.calls.Load(); n != 1 {
 		t.Fatalf("the boot observation read ServerGroups %d times; want 1", n)
 	}
 	rw.RefreshDiscovery(context.Background())
+	u1817WaitIdle(t)
 	if n := d.calls.Load(); n != 1 {
 		t.Fatalf("the observation read ServerGroups again (%d calls) with no absence answer held", n)
 	}
@@ -467,12 +472,14 @@ func TestIssue1817_GroupServed_MarksListAndExactEdges_NoCRDEvent(t *testing.T) {
 
 	// Still absent: an observation marks nothing.
 	rw.RefreshDiscovery(ctx)
+	u1817WaitIdle(t)
 	if marks.count("k-list")+marks.count("k-get") != 0 {
 		t.Fatal("cells were marked while the group is still absent")
 	}
 
 	d.served.Store(true) // an APIService appears: no CRD, no CRD event
 	rw.RefreshDiscovery(ctx)
+	u1817WaitIdle(t)
 	if marks.count("k-list") != 1 || marks.count("k-get") != 1 {
 		t.Fatalf("marks list=%d get=%d, want 1/1: the answer outlives the group's appearance",
 			marks.count("k-list"), marks.count("k-get"))
@@ -484,6 +491,7 @@ func TestIssue1817_GroupServed_MarksListAndExactEdges_NoCRDEvent(t *testing.T) {
 	// The registry is drained: the next observation is a no-op.
 	c0 := d.calls.Load()
 	rw.RefreshDiscovery(ctx)
+	u1817WaitIdle(t)
 	if d.calls.Load() != c0 {
 		t.Fatal("the observation kept reading ServerGroups after the answer was re-resolved")
 	}
@@ -601,7 +609,8 @@ func TestIssue1817_FailingReads_AtMostOnePerTTL_UnderSteadyDispatch(t *testing.T
 }
 
 // #1819 review N4: the refresher's observation returns when its ctx is
-// cancelled, even while the discovery read it waits on hangs.
+// cancelled, even while the discovery read hangs. (Round 3 SF-D: it no longer
+// waits for the read at all; TestIssue1817_Refresh_DoesNotWaitForTheObservationRead.)
 func TestIssue1817_Observation_HonoursTheRefreshersCtx(t *testing.T) {
 	rw := u1817Watcher(t)
 	d := &u1817Groups{}
@@ -666,11 +675,13 @@ func TestIssue1817_EntryDroppedWhenNoCellHoldsAnEdge(t *testing.T) {
 	}
 	Deps().RemoveL1Key("k-gone") // the cell is evicted: its edges go with it
 	rw.RefreshDiscovery(context.Background())
+	u1817WaitIdle(t)
 	if n := UnservedAnswersRegisteredForTest(); n != 0 {
 		t.Fatalf("RED: %d entries held for a resource no cell depends on; want 0", n)
 	}
 	c0 := d.calls.Load()
 	rw.RefreshDiscovery(context.Background())
+	u1817WaitIdle(t)
 	if n := d.calls.Load() - c0; n != 0 {
 		t.Fatalf("RED: the observation re-read discovery %d times for an entry no cell needs", n)
 	}
@@ -690,7 +701,7 @@ func TestIssue1817_FailingReads_NextReadAfterTTLOrInvalidation(t *testing.T) {
 		t.Fatalf("PRE: %d reads, want 1", n)
 	}
 	servedReadMu.Lock()
-	servedAttempt.at = servedAttempt.at.Add(-servedGroupsMemoTTL)
+	servedLastRead.startedAt = servedLastRead.startedAt.Add(-servedGroupsMemoTTL)
 	servedReadMu.Unlock()
 	_ = AnswerUnservedGroup(context.Background(), u1817GVR)
 	u1817WaitIdle(t)
@@ -849,5 +860,57 @@ func TestIssue1817_LateNotes_ShareOneMark(t *testing.T) {
 	mu.Unlock()
 	if a != 1 || b != 1 {
 		t.Fatalf("RED: two concurrent late notes of one resource marked its cells %d/%d times; want 1/1 (one shared mark)", a, b)
+	}
+}
+
+// #1819 review round 3 SF-C: the prune's note-sequence guard. An answer noted
+// again between the prune's edge lookup and its delete phase (a new cell
+// recorded its edge after the lookup) is kept.
+func TestIssue1817_Prune_KeepsAnEntryNotedDuringTheEdgeLookup(t *testing.T) {
+	rw := u1817Watcher(t)
+	d := &u1817Groups{}
+	rw.SetDiscoveryClient(d)
+	u1817Held(t, d, "k-prune-a")
+	Deps().RemoveL1Key("k-prune-a") // the first cell is gone: no edge left
+	hook := func() { NoteUnservedAnswer(u1817Cell("k-prune-b", u1817GVR), u1817GVR) }
+	pruneEdgeLookupHook.Store(&hook)
+	t.Cleanup(func() { pruneEdgeLookupHook.Store(nil) })
+	pruneUnservedAnswers()
+	if n := UnservedAnswersRegisteredForTest(); n != 1 {
+		t.Fatalf("an answer noted during the prune's edge lookup was dropped (%d entries, want 1): its new cell is never re-resolved", n)
+	}
+}
+
+// #1819 review N1, with a seam: a read publishes its list before it leaves
+// the in-flight slot, so a caller that finds no read in flight finds the list.
+// The hook runs between the two steps.
+func TestIssue1817_Read_PublishesBeforeLeavingTheSlot(t *testing.T) {
+	rw := u1817Watcher(t)
+	d := &u1817Groups{}
+	rw.SetDiscoveryClient(d)
+	var mu sync.Mutex
+	var violated, ran bool
+	hook := func() {
+		servedReadMu.Lock()
+		free := servedReadInFlight == nil
+		servedReadMu.Unlock()
+		mu.Lock()
+		ran = true
+		if free || servedView.Load() == nil {
+			violated = true // between the two steps: the slot must be held, the list published
+		}
+		mu.Unlock()
+	}
+	servedReadPublishedHook.Store(&hook)
+	t.Cleanup(func() { servedReadPublishedHook.Store(nil) })
+	u1817Prime(d)
+	u1817WaitIdle(t)
+	mu.Lock()
+	defer mu.Unlock()
+	if !ran {
+		t.Fatal("PRE: the hook did not run")
+	}
+	if violated {
+		t.Fatal("the read left the in-flight slot before it published its list: a caller in between finds neither")
 	}
 }

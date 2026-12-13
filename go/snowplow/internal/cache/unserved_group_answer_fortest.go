@@ -22,3 +22,28 @@ func DeliverCRDAddForTest(u *unstructured.Unstructured) (forget func()) {
 	triggerCRDDiscovery(u, crdLifecycleAdd)
 	return func() { crdDiscoverySingleton().forgetServedVersions(u) }
 }
+
+// WaitServedGroupsReadsForTest waits until every discovery read started has
+// finished and delivered its dirty-marks: the observation starts its read and
+// does not wait for it. Tests only.
+func WaitServedGroupsReadsForTest() { waitServedGroupsReadsDone() }
+
+// waitServedGroupsReadsDone waits for the last read started, and for any read
+// it started after it (a rerun), to deliver its marks.
+func waitServedGroupsReadsDone() {
+	for {
+		servedReadMu.Lock()
+		r := servedLastRead
+		servedReadMu.Unlock()
+		if r == nil {
+			return
+		}
+		<-r.finished
+		servedReadMu.Lock()
+		done := servedLastRead == r && servedReadInFlight == nil
+		servedReadMu.Unlock()
+		if done {
+			return
+		}
+	}
+}

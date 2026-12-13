@@ -347,9 +347,11 @@ func (rw *ResourceWatcher) RefreshDiscovery(ctx context.Context) {
 	// some group/version, re-read it and dirty-mark the answers it now serves.
 	// This is what reaches a group that appears with no CRD event (an
 	// APIService) and no reader. A no-op, with no discovery call, once a list
-	// was read and no answer is held.
+	// was read and no answer is held. #1819 review round 3 SF-D: it starts the
+	// read and does not wait for it — the read delivers its own marks — so the
+	// confirm pass below never queues behind a slow discovery.
 	if lister, ok := disco.(serverGroupsLister); ok && lister != nil {
-		observeServedGroups(ctx, lister)
+		observeServedGroups(lister)
 	}
 
 	if len(gvrs) == 0 {
@@ -1363,6 +1365,14 @@ type serverGroupsLister interface {
 // apiserver answers a read of v1beta2 503, not the not-served 404. Only this
 // read tells the two apart, so only a list read through it decides an absence
 // answer (servedGroupsView.decides).
+//
+// #1819 review round 3 SF-B — and only when the SERVER answered in the
+// aggregated format. client-go v0.36.5 (module cache) discovery_client.go:
+// downloadLegacy (:245-302) and downloadAPIs (:308-351) return an empty
+// failedGVs and a nil resource map for unaggregated (legacy) discovery, and
+// GroupsAndMaybeResources keeps the resource map only when both /api and
+// /apis came back aggregated (:225-231). So a nil resource map means the read
+// could not report a failed version, whatever the client's type.
 type servedGroupsFailuresLister interface {
 	GroupsAndMaybeResources() (*metav1.APIGroupList, map[schema.GroupVersion]*metav1.APIResourceList, map[schema.GroupVersion]error, error)
 }
@@ -1401,23 +1411,21 @@ var (
 
 	servedReadMu       sync.Mutex
 	servedReadInFlight *servedGroupsRead
-	// servedAttempt is when the last read STARTED, and under which
-	// generation, successful or not (guarded by servedReadMu). #1819 review
-	// SF2: the dispatch path starts a read only when none started within
-	// servedGroupsMemoTTL under the current generation, so a failing discovery
-	// is re-read at most once per TTL by dispatch, not once per decision.
-	servedAttempt servedGroupsAttempt
+	// servedLastRead is the last read started, successful or not (guarded by
+	// servedReadMu). #1819 review SF2: the dispatch path starts a read only
+	// when none started within servedGroupsMemoTTL under the current
+	// generation, so a failing discovery is re-read at most once per TTL by
+	// the #1817 decision, not once per decision.
+	servedLastRead *servedGroupsRead
+	// servedReadRerun asks for one more read as soon as the one in flight
+	// ends: an observation found it started under an older generation
+	// (requestServedGroupsRead). Guarded by servedReadMu.
+	servedReadRerun bool
 
 	// unservedMu guards the #1817 answer registry, and orders a published
 	// read against a noted answer (unserved_group_answer.go).
 	unservedMu sync.Mutex
 )
-
-// servedGroupsAttempt is the start of the last discovery read.
-type servedGroupsAttempt struct {
-	at  time.Time
-	gen uint64
-}
 
 // servedGroupsView is one successful discovery read: the served groups, each
 // with the versions it lists, the groups with a version the read could not
@@ -1430,9 +1438,9 @@ type servedGroupsView struct {
 	// failed holds every group with a version the read reports failed (a
 	// Stale aggregated version, a version whose discovery document failed).
 	failed map[string]struct{}
-	// decides: the read reported its failed versions (servedGroupsFailuresLister).
-	// A list without them cannot tell a Stale version from an absent one, and
-	// decides no absence answer.
+	// decides: the read reported its failed versions — aggregated discovery
+	// read through servedGroupsFailuresLister. A list without them cannot
+	// tell a Stale version from an absent one, and decides no absence answer.
 	decides   bool
 	startedAt time.Time
 	gen       uint64
@@ -1505,12 +1513,13 @@ func (v *servedGroupsView) absent(group, version string) bool {
 	return !v.serves(group, version)
 }
 
-// servedGroupsRead is the one discovery read in flight.
+// servedGroupsRead is one discovery read.
 type servedGroupsRead struct {
-	gen       uint64        // servedGen when the read started
-	startedAt time.Time     // when the read started
-	published chan struct{} // closed once its outcome is published
-	finished  chan struct{} // closed once its dirty-marks are delivered
+	gen       uint64             // servedGen when the read started
+	startedAt time.Time          // when the read started
+	lister    serverGroupsLister // the client it reads (a rerun reads it again)
+	published chan struct{}      // closed once its outcome is published
+	finished  chan struct{}      // closed once its dirty-marks are delivered
 }
 
 // startServedGroupsRead returns the read in flight, or starts one. The read
@@ -1525,19 +1534,37 @@ func startServedGroupsRead(lister serverGroupsLister) *servedGroupsRead {
 	return startServedGroupsReadLocked(lister)
 }
 
-// kickServedGroupsRead is the dispatch path's read: it starts one only when
+// kickServedGroupsRead is the #1817 decision's read: it starts one only when
 // none is in flight and none started within servedGroupsMemoTTL under the
 // current generation (#1819 review SF2). A failed read leaves no fresh list,
 // so without the spacing every decision after it would start the next read.
 // An invalidation (a new generation) allows one read at once: the list may
-// be wrong. It never waits.
+// be wrong. It never waits. (#119's servedGroupsSnapshot is not spaced: it
+// starts a read on every call that finds the list stale, as before #1817.)
 func kickServedGroupsRead(lister serverGroupsLister) {
 	servedReadMu.Lock()
 	defer servedReadMu.Unlock()
 	if servedReadInFlight != nil {
 		return
 	}
-	if a := servedAttempt; !a.at.IsZero() && a.gen == servedGen.Load() && time.Since(a.at) < servedGroupsMemoTTL {
+	if r := servedLastRead; r != nil && r.gen == servedGen.Load() && time.Since(r.startedAt) < servedGroupsMemoTTL {
+		return
+	}
+	startServedGroupsReadLocked(lister)
+}
+
+// requestServedGroupsRead is the observation's read (#1819 review round 3
+// SF-D): it joins the read in flight when that read started under the current
+// generation, asks for one more read right after it when it started under an
+// older one, or starts one — and never waits. The read delivers its own
+// dirty-marks on its own goroutine, so a caller has nothing to wait for.
+func requestServedGroupsRead(lister serverGroupsLister) {
+	servedReadMu.Lock()
+	defer servedReadMu.Unlock()
+	if r := servedReadInFlight; r != nil {
+		if r.gen < servedGen.Load() {
+			servedReadRerun = true
+		}
 		return
 	}
 	startServedGroupsReadLocked(lister)
@@ -1546,25 +1573,32 @@ func kickServedGroupsRead(lister serverGroupsLister) {
 // startServedGroupsReadLocked starts a read. Caller holds servedReadMu, and
 // no read is in flight.
 func startServedGroupsReadLocked(lister serverGroupsLister) *servedGroupsRead {
-	r := &servedGroupsRead{gen: servedGen.Load(), startedAt: time.Now(),
+	r := &servedGroupsRead{gen: servedGen.Load(), startedAt: time.Now(), lister: lister,
 		published: make(chan struct{}), finished: make(chan struct{})}
 	servedReadInFlight = r
-	servedAttempt = servedGroupsAttempt{at: r.startedAt, gen: r.gen}
+	servedLastRead = r
 	go runServedGroupsRead(lister, r)
 	return r
 }
 
 // readServedGroups is one discovery read: through GroupsAndMaybeResources when
-// the client has it (decides: its failed versions are known), else through
-// ServerGroups (a list that decides no absence answer).
+// the client has it, else through ServerGroups. decides holds only for an
+// aggregated answer, the one that reports failed versions (a non-nil resource
+// map; servedGroupsFailuresLister).
 func readServedGroups(lister serverGroupsLister) (groups *metav1.APIGroupList, failed map[schema.GroupVersion]error, decides bool, err error) {
 	if fl, ok := lister.(servedGroupsFailuresLister); ok {
-		groups, _, failed, err = fl.GroupsAndMaybeResources()
-		return groups, failed, true, err
+		var resources map[schema.GroupVersion]*metav1.APIResourceList
+		groups, resources, failed, err = fl.GroupsAndMaybeResources()
+		return groups, failed, err == nil && resources != nil, err
 	}
 	groups, err = lister.ServerGroups()
 	return groups, nil, false, err
 }
+
+// servedReadPublishedHook is a test seam (nil in production): it runs after a
+// read's outcome is published and before the read leaves the in-flight slot
+// (#1819 review N1's ordering).
+var servedReadPublishedHook atomic.Pointer[func()]
 
 func runServedGroupsRead(lister serverGroupsLister, r *servedGroupsRead) {
 	groups, failed, decides, err := readServedGroups(lister)
@@ -1584,8 +1618,15 @@ func runServedGroupsRead(lister serverGroupsLister, r *servedGroupsRead) {
 	//
 	// #1819 review N1: the outcome is published BEFORE the read leaves the
 	// in-flight slot, so a caller that finds no read in flight finds its list.
+	if h := servedReadPublishedHook.Load(); h != nil {
+		(*h)()
+	}
 	servedReadMu.Lock()
 	servedReadInFlight = nil
+	if servedReadRerun {
+		servedReadRerun = false
+		startServedGroupsReadLocked(r.lister)
+	}
 	servedReadMu.Unlock()
 	close(r.published)
 	markGroupsServed(appeared) // #1817: on this goroutine, never a resolver's
@@ -1593,45 +1634,33 @@ func runServedGroupsRead(lister serverGroupsLister, r *servedGroupsRead) {
 }
 
 // awaitServedGroupsRead waits for a read that started under generation gen or
-// later — the one in flight, or a new one — to publish its outcome (and, with
-// marks, to deliver its dirty-marks), or for ctx to end (#1819 review N4: the
-// refresher's ctx). It reports whether the read was waited for.
-func awaitServedGroupsRead(ctx context.Context, lister serverGroupsLister, gen uint64, marks bool) bool {
+// later — the one in flight, or a new one — to publish its outcome. Only the
+// #119 registration check waits (servedGroupsSnapshot).
+func awaitServedGroupsRead(lister serverGroupsLister, gen uint64) {
 	for {
 		r := startServedGroupsRead(lister)
-		done := r.published
-		if marks {
-			done = r.finished
-		}
-		select {
-		case <-done:
-		case <-ctx.Done():
-			return false
-		}
+		<-r.published
 		if r.gen >= gen {
-			return true
+			return
 		}
 	}
 }
 
 // ResetServedGroupsMemoForTest clears the served-group memo so each test reads
 // its freshly-installed discovery double. TEST-ONLY. Mirrors the exported
-// Reset*ForTest convention (ResetNavigationDiscoveredGroupsForTest et al.). A
-// read still in flight is waited for first.
+// Reset*ForTest convention (ResetNavigationDiscoveredGroupsForTest et al.).
+// Every read started is waited for first, marks included.
 func ResetServedGroupsMemoForTest() {
+	waitServedGroupsReadsDone()
 	servedReadMu.Lock()
-	r := servedReadInFlight
-	servedReadMu.Unlock()
-	if r != nil {
-		<-r.finished
-	}
-	servedReadMu.Lock()
-	servedAttempt = servedGroupsAttempt{}
+	servedLastRead = nil
+	servedReadRerun = false
 	servedReadMu.Unlock()
 	unservedMu.Lock()
 	servedView.Store(nil)
 	servedGen.Store(0)
 	unservedAnswered = map[schema.GroupVersionResource]uint64{}
+	unservedLateMarks = map[schema.GroupVersionResource]struct{}{}
 	unservedMu.Unlock()
 }
 
@@ -1681,7 +1710,7 @@ func servedGroupsSnapshot(lister serverGroupsLister) (map[string]struct{}, bool)
 	if v := servedView.Load(); v.fresh() {
 		return v.set, true
 	}
-	awaitServedGroupsRead(context.Background(), lister, servedGen.Load(), false)
+	awaitServedGroupsRead(lister, servedGen.Load())
 	if v := servedView.Load(); v != nil {
 		return v.set, true
 	}

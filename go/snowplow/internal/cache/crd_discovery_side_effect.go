@@ -167,8 +167,9 @@ type crdDiscovery struct {
 	staleVersionPruned atomic.Uint64
 	// #807 (unserved_version_block.go) — servedVersions maps crdServedKey →
 	// map[string]struct{} (the CRD's served version names, from its latest
-	// ADD/UPDATE). Written and read only on the worker; sync.Map for the same
-	// reasons as schemaFingerprints.
+	// ADD/UPDATE). Written only on the worker; read on the worker and by the
+	// #1817 decision (specServes, any goroutine) — a sync.Map, and every
+	// stored set is immutable.
 	servedVersions               sync.Map
 	listRefusedChecks            atomic.Uint64 // 404 refusals the worker checked
 	listRefusedDropped           atomic.Uint64 // 404 refusals not queued (queue full; the reflector reports again)
@@ -592,8 +593,10 @@ func triggerCRDDiscovery(obj interface{}, kind crdLifecycleKind) {
 		// RESTMapper against the new served-GVR shape. Soft no-op when unwired.
 		invalidateSADiscovery()
 		// #1817 — a stage answered "not served" for this group re-resolves now
-		// that the group is served (whatever read the set above, or this).
-		ObserveServedGroups(ctx)
+		// that the group is served (whatever read the set above, or this). It
+		// starts the read and returns: the read delivers the marks, and this
+		// serial worker does not wait on discovery (#1819 review round 3 SF-D).
+		ObserveServedGroups()
 	}
 	if schemaChanged {
 		// #323/#318-R2 — reset the compiled-CRD-schema validation memo so the

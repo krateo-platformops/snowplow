@@ -86,6 +86,19 @@ func (c *crdDiscovery) recordServedVersions(u *unstructured.Unstructured) {
 	Global().unblockServedVersions(served)
 }
 
+// specServes reports whether a CRD the bridge has seen (its latest ADD/UPDATE)
+// serves gvr: its group and plural, with gvr's version among its served
+// versions (#1817, #1819 review round 3 SF-A). Safe on any goroutine.
+func (c *crdDiscovery) specServes(gvr schema.GroupVersionResource) bool {
+	v, ok := c.servedVersions.Load(crdServedKey{group: gvr.Group, resource: gvr.Resource})
+	if !ok {
+		return false
+	}
+	set, _ := v.(map[string]struct{})
+	_, served := set[gvr.Version]
+	return served
+}
+
 // forgetServedVersions drops the CRD's served-set record on DELETE. A refusal
 // for a kind whose CRD is gone then declines: tearing down a deleted CRD's
 // versions is triggerCRDDelete's job, and it does not block them.

@@ -411,6 +411,7 @@ func u1817Setup(t *testing.T) *u1817Env {
 
 	// Discovery is read once at boot, as StartDiscoveryRefresher does.
 	e.rw.RefreshDiscovery(context.Background())
+	cache.WaitServedGroupsReadsForTest() // the observation starts its read and does not wait
 	return e
 }
 
@@ -622,6 +623,7 @@ func TestIssue1817_S2_GroupAppearsWithoutCRDEvent_ReResolves(t *testing.T) {
 	e.served.Store(true)
 	e.disco.served.Store(true)
 	e.rw.RefreshDiscovery(context.Background())
+	cache.WaitServedGroupsReadsForTest() // the observation starts its read and does not wait
 
 	for k, id := range keys {
 		if !marks.has(k) {
@@ -650,6 +652,7 @@ func TestIssue1817_S3_DiscoveryUncertain_StillDials(t *testing.T) {
 	e.disco.fail.Store(true)
 	cache.ResetServedGroupsMemoForTest()
 	e.rw.RefreshDiscovery(context.Background())
+	cache.WaitServedGroupsReadsForTest() // the observation starts its read and does not wait
 	ctx, cancel := context.WithTimeout(context.Background(), pipGlobalTimeout)
 	defer cancel()
 	_ = armFirstNavLatchForSeed(ctx)
@@ -822,6 +825,7 @@ func TestIssue1817_S4_GroupServedAtAnotherVersion(t *testing.T) {
 	cache.ResetServedGroupsMemoForTest()
 	e.disco.otherVersion.Store(true)
 	e.rw.RefreshDiscovery(context.Background())
+	cache.WaitServedGroupsReadsForTest() // the observation starts its read and does not wait
 	ctx, cancel := context.WithTimeout(context.Background(), pipGlobalTimeout)
 	defer cancel()
 	_ = armFirstNavLatchForSeed(ctx)
@@ -841,6 +845,7 @@ func TestIssue1817_S4_GroupServedAtAnotherVersion(t *testing.T) {
 	e.served.Store(true)
 	e.disco.served.Store(true)
 	e.rw.RefreshDiscovery(context.Background())
+	cache.WaitServedGroupsReadsForTest() // the observation starts its read and does not wait
 	for k, id := range keys {
 		if !marks.has(k) {
 			t.Fatalf("the cell for %s was not dirty-marked when the path's version became served", id.user)
@@ -865,6 +870,7 @@ func TestIssue1817_SF1_StaleVersion_DialsAndStoresNothing(t *testing.T) {
 	e.disco.stale.Store(true)
 	e.unavailable.Store(true)
 	e.rw.RefreshDiscovery(context.Background())
+	cache.WaitServedGroupsReadsForTest() // the observation starts its read and does not wait
 	ctx, cancel := context.WithTimeout(context.Background(), pipGlobalTimeout)
 	defer cancel()
 	_ = armFirstNavLatchForSeed(ctx)

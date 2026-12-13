@@ -2312,10 +2312,14 @@ func (d *DepTracker) isSelfRepresentation(store *ResolvedCacheStore, l1Key strin
 //
 // It deliberately ignores EXACT-object GET-dep buckets. Since #1080 an
 // exact edge CAN hold a cached NotFound (a watched named object's 404
-// under continueOnError), but never one taken while the type was absent:
-// the definite-NotFound rule needs the GVR's informer servable
-// (cache.WatchedAbsent), and a GVR without its CRD has no servable
-// informer. A NotFound cached BEFORE the type went away is invalidated by
+// under continueOnError). #1080's rule never takes one while the type is
+// absent — it needs the GVR's informer servable (cache.WatchedAbsent), and
+// a GVR without its CRD has no servable informer — but #1817 does: a named
+// GET of a resource whose group/version discovery does not serve is
+// answered the apiserver's not-served 404, stored on exact edges too. Those
+// cells are not this function's: the #1817 registry holds their resource,
+// and the discovery read that finds it served dirty-marks LIST and exact
+// edges alike (OnResourceTypeServed). A NotFound cached BEFORE the type went away is invalidated by
 // OnResourceTypeRemoved, which marks exact buckets too: its re-resolve
 // cannot re-establish the 404 while the type is gone, so the cell ends
 // KNOWN-STALE (#547) and the next read revalidates it under the requester.
