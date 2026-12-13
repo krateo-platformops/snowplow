@@ -58,6 +58,7 @@ import (
 	"net/http/httptest"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -69,6 +70,7 @@ import (
 	templates "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	restapi "github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
+	"github.com/krateo-platformops/snowplow/internal/workclass"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -94,6 +96,9 @@ type i1815Harness struct {
 	srv   *httptest.Server
 	dials atomic.Int64
 	ep    endpoints.Endpoint
+
+	dialMu  sync.Mutex
+	dialLog []string // "METHOD path?query work-class=…", for the failure message
 }
 
 func i1815Widget(ns, name, rv string) *unstructured.Unstructured {
@@ -134,6 +139,9 @@ func newI1815Harness(t *testing.T) *i1815Harness {
 	h := &i1815Harness{}
 	h.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.dials.Add(1)
+		h.dialMu.Lock()
+		h.dialLog = append(h.dialLog, r.Method+" "+r.URL.RequestURI()+" work-class="+r.Header.Get(workclass.Header))
+		h.dialMu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprint(w, `{"apiVersion":"gizmos.krateo.io/v1","kind":"WidgetList","metadata":{"resourceVersion":"1"},"items":[]}`)
 	}))
@@ -368,7 +376,10 @@ func (h *i1815Harness) update(t *testing.T, ns, name, rv string) {
 func (h *i1815Harness) noDials(t *testing.T) {
 	t.Helper()
 	if n := h.dials.Load(); n != 0 {
-		t.Fatalf("#1815: %d apiserver dials — with the GVR servable every list must be served from the informer-backed content cells", n)
+		h.dialMu.Lock()
+		dials := append([]string(nil), h.dialLog...)
+		h.dialMu.Unlock()
+		t.Fatalf("#1815: %d apiserver dials — with the GVR servable every list must be served from the informer-backed content cells: %v", n, dials)
 	}
 }
 
@@ -386,7 +397,32 @@ func (h *i1815Harness) warm(t *testing.T) {
 	ctx := xcontext.BuildContext(context.Background(), xcontext.WithUserInfo(jwtutil.UserInfo{Username: "system:serviceaccount:" + i1815SANS + ":" + i1815SAName}))
 	ctx = cache.WithInternalEndpoint(ctx, &h.ep)
 	i1815BootWarm(t, ctx, i1815RA(i1815DirectStage()), h.ep)
+	h.bootDialsAreDiscoveryOnly(t)
 	h.startRefresher(t)
+}
+
+// bootDialsAreDiscoveryOnly checks what the boot warm sent to the apiserver,
+// then zeroes the count, so each arm's noDials judges the customer serves.
+//
+// The boot writer resolves the RESTAction on a background driver carrying the
+// ServiceAccount's REST config, so the resolver's lazy register
+// (lazyRegisterInnerCallPaths → cache.DiscoverGroupResources) makes its
+// discovery hop for the stage's group — production behaviour for every
+// own-cluster stage on a background driver (#1017 R5). That hop reads the
+// group list (GET /api, GET /apis) through a process-wide memoised discovery
+// client, so only the first boot warm of a test binary sends it. It is not a
+// LIST and reads no object: allowed. Any other boot dial fails the arm.
+func (h *i1815Harness) bootDialsAreDiscoveryOnly(t *testing.T) {
+	t.Helper()
+	h.dialMu.Lock()
+	defer h.dialMu.Unlock()
+	for _, d := range h.dialLog {
+		if !strings.HasPrefix(d, "GET /api?") && !strings.HasPrefix(d, "GET /apis?") {
+			t.Fatalf("#1815: the boot warm dialled the apiserver for more than discovery: %v", h.dialLog)
+		}
+	}
+	h.dialLog = nil
+	h.dials.Store(0)
 }
 
 // (a) + (c) + (e) — ADD in another namespace, through the direct cluster-scope
