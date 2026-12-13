@@ -244,7 +244,10 @@ var resolveEntryClass720 = map[string]string{
 	// engine's boot re-walk (engineBootRewalkCtx) ---
 	"phase1_walk.go:phase1Walker.walk": "bg:boot_walk,engine_boot",
 	// --- content prewarm ---
-	"phase1_content_prewarm.go:prewarmOneRESTAction": "bg:content_prewarm",
+	"phase1_content_prewarm.go:prewarmFetchedRESTAction": "bg:content_prewarm",
+	// #1815 S1 — the literal-stage warm resolves under the same content-pass
+	// ctx (withContentPrewarmSAContext), before the full resolves.
+	"phase1_literal_stage_warm.go:warmLiteralStages": "bg:content_prewarm",
 	// --- post-Ready apiRef pagination drain + its re-collection ---
 	"phase1_walk_pagination.go:iterateApiRefPages":                        "bg:pagination_drain",
 	"phase1_walk_pagination_jobs.go:recollectPendingApiRefPaginationJobs": "bg:pagination_drain",
