@@ -329,6 +329,27 @@ func (h *i1815Harness) create(t *testing.T, ns, name, rv string) {
 	}
 }
 
+// held waits until the process watcher's informer holds ns/name at rv, so a
+// boot warm that follows reads it (a bound, never a sleep).
+func (h *i1815Harness) held(t *testing.T, ns, name, rv string) {
+	t.Helper()
+	deadline := time.Now().Add(i1815Bound)
+	for {
+		if rw := cache.Global(); rw != nil {
+			items, _ := rw.ListObjectsServable(context.Background(), i1815GVR, ns)
+			for _, it := range items {
+				if it.GetName() == name && it.GetResourceVersion() == rv {
+					return
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("setup: the informer never held %s/%s@%s within %s", ns, name, rv, i1815Bound)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func (h *i1815Harness) update(t *testing.T, ns, name, rv string) {
 	t.Helper()
 	if _, err := h.dyn.Resource(i1815GVR).Namespace(ns).Update(context.Background(), i1815Widget(ns, name, rv), metav1.UpdateOptions{}); err != nil {
@@ -403,7 +424,7 @@ func TestIssue1815_A_C_E_DirectStageServesAnAddInAnotherNamespace(t *testing.T) 
 func TestIssue1815_B_E_DirectStageServesAnUpdate(t *testing.T) {
 	h := newI1815Harness(t)
 	h.create(t, "team-b", "widget-b", "20")
-	time.Sleep(200 * time.Millisecond) // the informer holds it before the boot warm
+	h.held(t, "team-b", "widget-b", "20")
 	h.warm(t)
 	if got := h.resolve(t, i1815Broad, i1815DirectStage()); !i1815Has(got, "team-b/widget-b@20") {
 		t.Fatalf("precondition: first answer %v lacks team-b/widget-b@20", got)
@@ -434,7 +455,7 @@ func TestIssue1815_A_B_IteratedStageServesAddAndUpdate(t *testing.T) {
 func TestIssue1815_D_IteratedStageReturnsOnlyItsItemsNamespace(t *testing.T) {
 	h := newI1815Harness(t)
 	h.create(t, "team-b", "widget-b", "20")
-	time.Sleep(200 * time.Millisecond)
+	h.held(t, "team-b", "widget-b", "20")
 	h.warm(t)
 	got := h.resolve(t, i1815Broad, i1815IterStage("team-a"))
 	if !i1815Has(got, "team-a/widget-a@10") {
@@ -455,7 +476,7 @@ func TestIssue1815_D_IteratedStageReturnsOnlyItsItemsNamespace(t *testing.T) {
 func TestIssue1815_F_PerCallerNarrowingOnSharedCells(t *testing.T) {
 	h := newI1815Harness(t)
 	h.create(t, "team-b", "widget-b", "20")
-	time.Sleep(200 * time.Millisecond)
+	h.held(t, "team-b", "widget-b", "20")
 	h.warm(t)
 	stage := i1815IterStage("team-a", "team-b")
 	broad := h.resolve(t, i1815Broad, stage)
@@ -469,6 +490,40 @@ func TestIssue1815_F_PerCallerNarrowingOnSharedCells(t *testing.T) {
 	for _, o := range narrow {
 		if strings.HasPrefix(o, "team-b/") {
 			t.Fatalf("(f) LEAK: the narrow user (list in team-a only) was served %v", narrow)
+		}
+	}
+	h.noDials(t)
+}
+
+// (g) — what makes option B safe for load (#1815): with the GVR servable, an
+// iterated stage's per-item LISTs are served from INCREMENTAL per-namespace
+// content cells (cache.ListCell, kept current by informer deltas) and dial the
+// apiserver zero times, however many resolves run.
+func TestIssue1815_G_PerItemServedFromIncrementalPerNamespaceCells(t *testing.T) {
+	h := newI1815Harness(t)
+	h.create(t, "team-b", "widget-b", "20")
+	h.held(t, "team-b", "widget-b", "20")
+	h.warm(t)
+	stage := i1815IterStage("team-a", "team-b")
+	for i := 0; i < 5; i++ {
+		got := h.resolve(t, i1815Broad, stage)
+		if !i1815Has(got, "team-a/widget-a@10") || !i1815Has(got, "team-b/widget-b@20") {
+			t.Fatalf("(g) resolve %d served %v", i, got)
+		}
+	}
+	store := cache.ResolvedCache()
+	for _, ns := range []string{"team-a", "team-b"} {
+		key := cache.ComputeKey(cache.ResolvedKeyInputs{
+			CacheEntryClass: cache.CacheEntryClassApistage,
+			Group:           i1815GVR.Group, Version: i1815GVR.Version, Resource: i1815GVR.Resource,
+			Namespace: ns,
+		})
+		e, ok := store.GetNoTouch(key)
+		if !ok || e == nil {
+			t.Fatalf("RED #1815 (g): no per-namespace content cell for %s — the per-item LIST was not served from its own cell", ns)
+		}
+		if e.ListCell() == nil {
+			t.Fatalf("(g) the per-namespace cell for %s is a plain entry, not an incremental list cell", ns)
 		}
 	}
 	h.noDials(t)
