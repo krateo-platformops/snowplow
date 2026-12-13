@@ -403,9 +403,9 @@ func runContentPrewarmPass(ctx context.Context, h *contentPrewarmHarvester,
 	// (phase1_literal_stage_warm.go): a stage whose call needs no request input
 	// and no other stage's output is warmed even when its RESTAction's full
 	// resolve below is skipped (request extras), fails, or is cut by the
-	// budget. Cheap: one fill per distinct cell, and the full resolves then hit
+	// budget. Each distinct call once, never a dial; the full resolves then hit
 	// those cells.
-	warmLiteralStages(ctx, rctx, fetched, authnNS)
+	warmLiteralStages(ctx, rctx, fetched)
 
 	for _, f := range fetched {
 		ref := f.ref
