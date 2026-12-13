@@ -105,3 +105,102 @@ func TestIssue1815_ClusterListRetryOnIdlePoolRuns(t *testing.T) {
 			"(handler calls %d, want 2) — the delayed re-add woke no worker", calls.Load())
 	}
 }
+
+// TestIssue1815_N1_OneWakeForAViewedAndAClusterListKeyRunsBoth — the viewed
+// tier and the cluster_list tier wake an idle worker through the SAME normal-
+// queue key (viewedWakeKey), and the queue holds one copy of it: a viewed wake
+// and a cluster_list wake added before a worker takes the key arrive as ONE.
+// The worker that takes it must chain a wake on the keys waiting in BOTH
+// tiers; a chain that tests each tier for more than one key sees 1 and 1 and
+// wakes nobody, so the second key waits for unrelated work.
+//
+// White-box, deterministic: p=3. The reserved worker holds the viewed slot it
+// took for v0 (blocked); the two unviewed workers are blocked in the normal
+// Get. v1 (viewed) and c1 (cluster_list) are marked through the production
+// hook with the wakes held off (no worker reads as blocked for the marks), then
+// ONE wake key is added — the merged wake. v1 and c1 each block until the other
+// has started: both must start, on two workers.
+func TestIssue1815_N1_OneWakeForAViewedAndAClusterListKeyRunsBoth(t *testing.T) {
+	CompleteRBACSnapshotForTest(t)
+	terminalEnv(t)
+	cleanup := withCleanRefresher(t, 3, 0)
+	t.Cleanup(cleanup)
+	_, keys := terminalFixtureNoReset(t, 3)
+	v0, v1, c1 := keys[0], keys[1], keys[2]
+	RegisterClusterListKey(c1)
+	viewed765Arm(t, v0, v1)
+
+	release := make(chan struct{})
+	var startedV1, startedC1 atomic.Bool
+	v0Started := make(chan struct{})
+	both := make(chan struct{})
+	var bothOnce atomic.Bool
+	RegisterRefreshFunc("widgets", func(_ context.Context, k string, _ ResolvedKeyInputs) error {
+		switch k {
+		case v0:
+			close(v0Started)
+		case v1:
+			startedV1.Store(true)
+		case c1:
+			startedC1.Store(true)
+		}
+		if startedV1.Load() && startedC1.Load() && bothOnce.CompareAndSwap(false, true) {
+			close(both)
+		}
+		if k == v0 {
+			<-release
+			return nil
+		}
+		select {
+		case <-both:
+		case <-release:
+		}
+		return nil
+	})
+	t.Cleanup(func() { close(release) })
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	StartRefresher(ctx)
+	r := refresherSingleton()
+	state := func() (blocked, reserve, viewedActive int) {
+		r.priorityGetMu.Lock()
+		defer r.priorityGetMu.Unlock()
+		return r.normalGetBlocked, r.reserveWaiting, r.viewedActive
+	}
+	waitFor(t, 5*time.Second, "two workers blocked in the normal Get, the reserved one parked", func() bool {
+		b, rw, _ := state()
+		return b == 2 && rw == 1
+	})
+
+	terminalMark([]string{v0})
+	select {
+	case <-v0Started:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("PRECONDITION: v0 never started")
+	}
+	waitFor(t, 5*time.Second, "v0 holds the viewed slot; two workers blocked in the normal Get", func() bool {
+		b, rw, va := state()
+		return b == 2 && rw == 0 && va == 1
+	})
+
+	// The marks, with their wakes held off.
+	r.priorityGetMu.Lock()
+	saved := r.normalGetBlocked
+	r.normalGetBlocked = 0
+	r.priorityGetMu.Unlock()
+	terminalMark([]string{v1, c1})
+	r.priorityGetMu.Lock()
+	r.normalGetBlocked = saved
+	r.priorityGetMu.Unlock()
+	if vl, cl, nl := r.viewedQueue.Len(), r.clusterListQueue.Len(), r.queue.Len(); vl != 1 || cl != 1 || nl != 0 {
+		t.Fatalf("PRECONDITION: viewed %d, cluster_list %d, normal %d queued; want 1, 1, 0", vl, cl, nl)
+	}
+
+	r.queue.Add(viewedWakeKey) // the merged wake
+	select {
+	case <-both:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("RED #1815 N1: one wake for a viewed key and a cluster_list key started v1=%v c1=%v within 2s — "+
+			"the worker that took the wake chained none: each tier held one key", startedV1.Load(), startedC1.Load())
+	}
+}

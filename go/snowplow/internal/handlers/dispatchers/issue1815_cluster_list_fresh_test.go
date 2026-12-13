@@ -29,9 +29,10 @@
 //	(a) ADD in another namespace → the next resolves return it (iterated
 //	    stage and direct cluster-scope stage).
 //	(b) UPDATE of an existing object → its new resourceVersion is served.
-//	(c) the event dirty-marks the cluster-wide cell (an edge under it, a
-//	    refresher enqueue) and the cell is actually re-populated (its serve
-//	    identity moves), not only the final output.
+//	(c) the event dirty-marks the cluster-wide cell ITSELF (an edge under
+//	    it; the refresher's dirty hook sees that key, resident, so it is
+//	    enqueued) and the cell's serve identity moves, not only the final
+//	    output.
 //	(d) an iterated namespaced stage returns only its item's namespace.
 //	(e) a direct cluster-scope LIST stage shows the same freshness as (a)
 //	    and (b), whichever writer filled the cluster-wide cell first:
@@ -45,6 +46,11 @@
 //	         (TestIssue1815_E2_…). GREEN on main too, and must stay green.
 //	(f) per-caller RBAC narrowing still applies on the shared identity-free
 //	    cells: the narrow user never sees team-b.
+//	(h) DELETE of an object: the next resolves no longer return it (direct
+//	    and iterated stage).
+//
+// Every arm that boots (warm) first checks the boot-written cluster-wide cell
+// is an incremental list cell (#1815 2b), before any customer request.
 //
 // Every arm also asserts ZERO apiserver dials: with the GVR servable the per-
 // item path is served from the informer-backed content cells.
@@ -85,10 +91,11 @@ var i1815GVR = schema.GroupVersionResource{Group: "gizmos.krateo.io", Version: "
 const (
 	i1815Broad  = "i1815-broad"
 	i1815Narrow = "i1815-narrow"
-	// i1815Bound is the customer-seen staleness bound the arms allow. The
-	// goal is ≤ 1 s; 3 s leaves room for a loaded CI runner, and the defect
-	// is unbounded (minutes), so the bound separates the two.
-	i1815Bound = 3 * time.Second
+	// i1815Bound is the customer-seen staleness bound the arms allow: the
+	// freshness target, 1 s. An incremental list cell drains the informer's
+	// pending events at read time, so a change is served by the next read
+	// once the informer holds it; the defect is unbounded (minutes).
+	i1815Bound = 1 * time.Second
 )
 
 type i1815Harness struct {
@@ -373,6 +380,30 @@ func (h *i1815Harness) update(t *testing.T, ns, name, rv string) {
 	}
 }
 
+func (h *i1815Harness) delete(t *testing.T, ns, name string) {
+	t.Helper()
+	if err := h.dyn.Resource(i1815GVR).Namespace(ns).Delete(context.Background(), name, metav1.DeleteOptions{}); err != nil {
+		t.Fatalf("delete %s/%s: %v", ns, name, err)
+	}
+}
+
+// awaitGone polls the customer resolve until gone is no longer served, or
+// fails at the bound with the last answer.
+func (h *i1815Harness) awaitGone(t *testing.T, arm, user string, stage *templates.API, gone string) {
+	t.Helper()
+	deadline := time.Now().Add(i1815Bound)
+	var last []string
+	for time.Now().Before(deadline) {
+		last = h.resolve(t, user, stage)
+		if !i1815Has(last, gone) {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("RED #1815 %s: %s still served %s %s after its delete — last answer %v",
+		arm, stage.Name, gone, i1815Bound, last)
+}
+
 func (h *i1815Harness) noDials(t *testing.T) {
 	t.Helper()
 	if n := h.dials.Load(); n != 0 {
@@ -390,6 +421,20 @@ func i1815ClusterCellKey() string {
 	})
 }
 
+// i1815AssertClusterCellIncremental is #1815 2b's check (and S1's): the cluster-wide cell is
+// resident and is an incremental list cell, before any customer request.
+func i1815AssertClusterCellIncremental(t *testing.T, arm string) {
+	t.Helper()
+	e, ok := cache.ResolvedCache().GetNoTouch(i1815ClusterCellKey())
+	if !ok || e == nil {
+		t.Fatalf("RED #1815 %s: after the boot warm the cluster-wide cell of the literal LIST stage is not resident — "+
+			"the first customer pays a full informer fill", arm)
+	}
+	if e.ListCell() == nil {
+		t.Fatalf("#1815 %s: after the boot warm the cluster-wide cell is a plain entry, not an incremental list cell", arm)
+	}
+}
+
 // warm boots the harness: the boot warm of the cluster-wide cell, then the
 // refresher pool, idle.
 func (h *i1815Harness) warm(t *testing.T) {
@@ -397,6 +442,7 @@ func (h *i1815Harness) warm(t *testing.T) {
 	ctx := xcontext.BuildContext(context.Background(), xcontext.WithUserInfo(jwtutil.UserInfo{Username: "system:serviceaccount:" + i1815SANS + ":" + i1815SAName}))
 	ctx = cache.WithInternalEndpoint(ctx, &h.ep)
 	i1815BootWarm(t, ctx, i1815RA(i1815DirectStage()), h.ep)
+	i1815AssertClusterCellIncremental(t, "(2b) boot warm")
 	h.bootDialsAreDiscoveryOnly(t)
 	h.startRefresher(t)
 }
@@ -448,13 +494,24 @@ func TestIssue1815_A_C_E_DirectStageServesAnAddInAnotherNamespace(t *testing.T) 
 	if !hasEdge {
 		t.Fatalf("(c) the cluster-wide cell holds no (gvr, \"\", \"*\") edge: %v", cache.Deps().EdgesUnder(key))
 	}
-	enq0 := cache.RefresherStatsByStat()["enqueue"]
+	// (c) the refresher's dirty hook, for THIS key: called once per dirty mark
+	// with the key and its residency (a resident key is enqueued).
+	var markedResident atomic.Bool
+	t.Cleanup(cache.SetRefreshHookResidencyCheckedHookForTest(func(l1Key string, resident bool) {
+		if l1Key == key && resident {
+			markedResident.Store(true)
+		}
+	}))
 
 	h.create(t, "team-b", "widget-b", "20")
 	h.awaitServed(t, "(a)/(e) ADD", i1815Broad, i1815DirectStage(), "team-b/widget-b@20")
 
-	if enq := cache.RefresherStatsByStat()["enqueue"]; enq <= enq0 {
-		t.Fatalf("(c) the ADD never dirty-marked the cluster-wide cell (refresher enqueue %d → %d)", enq0, enq)
+	deadline := time.Now().Add(i1815Bound)
+	for !markedResident.Load() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !markedResident.Load() {
+		t.Fatalf("(c) the ADD never dirty-marked the cluster-wide cell itself (no resident dirty mark of its key within %s)", i1815Bound)
 	}
 	seq1, bseq1, live := store.CellServeIdentity(key)
 	if !live || (seq1 == seq0 && bseq1 == bseq0) {
@@ -605,5 +662,27 @@ func TestIssue1815_E2_DirectStageThatFillsFirstStaysFresh_Control(t *testing.T) 
 	h.awaitServed(t, "(e2) ADD, direct fill first", i1815Broad, i1815DirectStage(), "team-b/widget-b@20")
 	h.update(t, "team-b", "widget-b", "21")
 	h.awaitServed(t, "(e2) UPDATE, direct fill first", i1815Broad, i1815DirectStage(), "team-b/widget-b@21")
+	h.noDials(t)
+}
+
+// (h) — DELETE of an object in another namespace after the boot warm: the
+// direct cluster-scope stage and the iterated stage stop returning it.
+func TestIssue1815_H_DeleteIsServed(t *testing.T) {
+	h := newI1815Harness(t)
+	h.create(t, "team-b", "widget-b", "20")
+	h.held(t, "team-b", "widget-b", "20")
+	h.warm(t)
+	iter := i1815IterStage("team-a", "team-b")
+	for _, stage := range []*templates.API{i1815DirectStage(), iter} {
+		if got := h.resolve(t, i1815Broad, stage); !i1815Has(got, "team-b/widget-b@20") || !i1815Has(got, "team-a/widget-a@10") {
+			t.Fatalf("precondition: %s first answer %v", stage.Name, got)
+		}
+	}
+	h.delete(t, "team-b", "widget-b")
+	h.awaitGone(t, "(h) DELETE", i1815Broad, i1815DirectStage(), "team-b/widget-b@20")
+	h.awaitGone(t, "(h) DELETE", i1815Broad, iter, "team-b/widget-b@20")
+	if got := h.resolve(t, i1815Broad, i1815DirectStage()); !i1815Has(got, "team-a/widget-a@10") {
+		t.Fatalf("(h) the delete took team-a/widget-a with it: %v", got)
+	}
 	h.noDials(t)
 }
