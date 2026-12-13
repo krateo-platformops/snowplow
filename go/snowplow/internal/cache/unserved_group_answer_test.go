@@ -1101,3 +1101,106 @@ func TestIssue1817_CRDWorker_DoesNotPrune(t *testing.T) {
 		t.Fatal("RED: the CRD worker ran the registry's prune (held here) and processed nothing")
 	}
 }
+
+// #1819 review round 5 SF-a: the apiserver serves a CRD once its NamesAccepted
+// OR its Established condition is True (crdServing, the CR handler's own
+// test). With several apiservers Established follows NamesAccepted after 5 s,
+// and the handler serves in between. Each condition alone, on a CRD ADD: the
+// answer held from before the CRD is marked, and a decision on a fresh list
+// that does not list the group yet dials (no 404 is answered, so none is
+// stored).
+func TestIssue1817_CRDServingOnEitherCondition_MarksAndDials(t *testing.T) {
+	for _, cond := range []string{"NamesAccepted", "Established"} {
+		t.Run(cond+"Only", func(t *testing.T) {
+			rw := u1817Watcher(t)
+			d := &u1817Groups{}
+			rw.SetDiscoveryClient(d)
+			setup218(t)
+			marks := u1817CaptureMarks(t)
+			key := "k-r5-" + cond
+			u1817Held(t, d, key)
+			n := 0
+			drive218(t, &n, u1817CRD(cond), crdLifecycleAdd)
+			u1817WaitIdle(t)
+			if got := marks.count(key); got != 1 {
+				t.Fatalf("RED: a CRD with only %s True (the apiserver serves it) marked the held answer %d times; want 1", cond, got)
+			}
+			if n := UnservedAnswersRegisteredForTest(); n != 0 {
+				t.Fatalf("RED: the answer is still held (%d entries) after the apiserver started serving the CRD (%s only)", n, cond)
+			}
+			_ = AnswerUnservedGroup(context.Background(), u1817GVR)
+			u1817WaitIdle(t)
+			if v := servedView.Load(); !v.fresh() || v.serves(u1817GVR.Group, u1817GVR.Version) {
+				t.Fatal("PRE: a fresh list read after the CRD event that still lacks the group")
+			}
+			if AnswerUnservedGroup(context.Background(), u1817GVR) {
+				t.Fatalf("RED: a version the apiserver serves through a CRD with only %s True was answered not served", cond)
+			}
+		})
+	}
+}
+
+// #1819 review round 5 SF-b: a CRD's DELETE clears its serving record. An
+// Established CRD makes its version undecided (it dials); once the CRD is
+// deleted, a fresh list that does not list the group answers the read again.
+// Without the clear, a deleted group would be dialled on every seed pass.
+func TestIssue1817_CRDDeleted_ServingRecordCleared_IsAnswered(t *testing.T) {
+	rw := u1817Watcher(t)
+	d := &u1817Groups{}
+	rw.SetDiscoveryClient(d)
+	setup218(t)
+	crd := u1817CRD("NamesAccepted", "Established")
+	n := 0
+	drive218(t, &n, crd, crdLifecycleAdd)
+	_ = AnswerUnservedGroup(context.Background(), u1817GVR)
+	u1817WaitIdle(t)
+	if v := servedView.Load(); !v.fresh() || v.serves(u1817GVR.Group, u1817GVR.Version) {
+		t.Fatal("PRE: a fresh list read after the CRD ADD that lacks the group")
+	}
+	if AnswerUnservedGroup(context.Background(), u1817GVR) {
+		t.Fatal("PRE: a version an Established CRD serves must dial")
+	}
+	drive218(t, &n, crd, crdLifecycleDelete)
+	_ = AnswerUnservedGroup(context.Background(), u1817GVR)
+	u1817WaitIdle(t)
+	if v := servedView.Load(); !v.fresh() || v.serves(u1817GVR.Group, u1817GVR.Version) {
+		t.Fatal("PRE: a fresh list read after the CRD DELETE that lacks the group")
+	}
+	if !AnswerUnservedGroup(context.Background(), u1817GVR) {
+		t.Fatal("RED: the CRD was deleted and its version is still undecided: the deleted group is dialled on every pass")
+	}
+}
+
+// #1819 review round 5 N-a: a CRD present at boot arrives in the CRD
+// informer's initial list, which never reaches the lifecycle bridge. The
+// apiserver serves it (NamesAccepted True) but discovery does not list it yet
+// (not Established). Its serving versions are still recorded: a decision on a
+// fresh list that lacks the group dials, an answer held from before the
+// initial list is marked, and none of the bridge's ADD work runs.
+func TestIssue1817_InitialListCRD_Serving_Dials(t *testing.T) {
+	rw := u1817Watcher(t)
+	d := &u1817Groups{}
+	rw.SetDiscoveryClient(d)
+	setup218(t)
+	marks := u1817CaptureMarks(t)
+	u1817Held(t, d, "k-r5-boot")
+	if !AnswerUnservedGroup(context.Background(), u1817GVR) {
+		t.Fatal("PRE: the group must be answered not served before the CRD informer's initial list")
+	}
+	rw.depEventHandler(crdGVR).OnAdd(u1817CRD("NamesAccepted"), true)
+	u1817WaitIdle(t)
+	if v := servedView.Load(); !v.fresh() || v.serves(u1817GVR.Group, u1817GVR.Version) {
+		t.Fatal("PRE: the list that lacks the group is still fresh")
+	}
+	if AnswerUnservedGroup(context.Background(), u1817GVR) {
+		t.Fatal("RED: a CRD present at boot that the apiserver serves (NamesAccepted) was answered not served: " +
+			"its 404 is stored until its next UPDATE or discovery read")
+	}
+	if got := marks.count("k-r5-boot"); got != 1 {
+		t.Fatalf("RED: the answer held from before the initial list was marked %d times; want 1", got)
+	}
+	if s := CRDDiscoveryStatsSnapshot(); s.EventsEnqueued != 0 || s.DiscoveryInvoked != 0 {
+		t.Fatalf("an initial-list CRD ran the bridge's ADD work (enqueued %d, discovery %d); want only the serving record",
+			s.EventsEnqueued, s.DiscoveryInvoked)
+	}
+}

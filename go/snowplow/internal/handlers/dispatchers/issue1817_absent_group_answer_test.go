@@ -446,6 +446,12 @@ func (e *u1817Env) addSecret(name, serverURL, token string) {
 // the body and the dials of the agents group it made.
 func (e *u1817Env) call(t *testing.T, id ident681) (string, int64) {
 	t.Helper()
+	return e.callWith(t, id, func(ctx context.Context) context.Context { return ctx })
+}
+
+// callWith is call with the request's ctx passed through wrap.
+func (e *u1817Env) callWith(t *testing.T, id ident681, wrap func(context.Context) context.Context) (string, int64) {
+	t.Helper()
 	restore := setFetchObjectForTest(func(*http.Request) objects.Result {
 		return objects.Result{GVR: h1RAGVR, Unstructured: e.ra.DeepCopy()}
 	})
@@ -455,7 +461,7 @@ func (e *u1817Env) call(t *testing.T, id ident681) (string, int64) {
 	rec := httptest.NewRecorder()
 	ctx := xcontext.BuildContext(context.Background(),
 		xcontext.WithUserInfo(jwtutil.UserInfo{Username: id.user, Groups: id.groups}))
-	h.ServeHTTP(rec, httptest.NewRequest("GET", "/call", nil).WithContext(ctx))
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/call", nil).WithContext(wrap(ctx)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("/call for %s: status %d body=%s", id.user, rec.Code, rec.Body.String())
 	}
@@ -1075,4 +1081,31 @@ func TestIssue1817_N1r4_CRDNeverServed_SeedPassesDoNotDial(t *testing.T) {
 			t.Fatalf("the cell for %s: %q (stored %v); want the absent stage's answer", id.user, body, ok)
 		}
 	}
+}
+
+// N-b (round 5) — the requester path registers an answer only for a ctx that
+// is not identity-free (rbac.ServesUnnarrowed, branch C's N3 predicate). A
+// content resolve carrying an allowed user is identity-free: its read is
+// answered the 404 with no dial, and nothing is registered (its cell never
+// stores a stage error). The same requester without it registers its answer.
+func TestIssue1817_Nb_IdentityFreeRequester_RegistersNoEntry(t *testing.T) {
+	t.Run("control", func(t *testing.T) {
+		e := u1817Setup(t)
+		if _, d := e.call(t, u1817A); d != 0 {
+			t.Fatalf("PRE: the allowed requester's read was dialled %d times; want the 404 with no dial", d)
+		}
+		if n := cache.UnservedAnswersRegisteredForTest(); n != 1 {
+			t.Fatalf("PRE: the allowed requester's answer registered %d entries; want 1", n)
+		}
+	})
+	t.Run("identity-free", func(t *testing.T) {
+		e := u1817Setup(t)
+		body, d := e.callWith(t, u1817A, cache.WithApistageContentResolve)
+		if d != 0 || !strings.Contains(body, u1817NotServedMsg) {
+			t.Fatalf("PRE: the identity-free requester read: %d dials, body %s; want the 404 with no dial", d, body)
+		}
+		if n := cache.UnservedAnswersRegisteredForTest(); n != 0 {
+			t.Fatalf("RED: an identity-free requester answer registered %d entries; want 0 (its cell never stores it)", n)
+		}
+	})
 }
