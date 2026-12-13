@@ -1083,29 +1083,89 @@ func TestIssue1817_N1r4_CRDNeverServed_SeedPassesDoNotDial(t *testing.T) {
 	}
 }
 
-// N-b (round 5) — the requester path registers an answer only for a ctx that
-// is not identity-free (rbac.ServesUnnarrowed, branch C's N3 predicate). A
-// content resolve carrying an allowed user is identity-free: its read is
-// answered the 404 with no dial, and nothing is registered (its cell never
-// stores a stage error). The same requester without it registers its answer.
-func TestIssue1817_Nb_IdentityFreeRequester_RegistersNoEntry(t *testing.T) {
-	t.Run("control", func(t *testing.T) {
-		e := u1817Setup(t)
-		if _, d := e.call(t, u1817A); d != 0 {
-			t.Fatalf("PRE: the allowed requester's read was dialled %d times; want the 404 with no dial", d)
-		}
-		if n := cache.UnservedAnswersRegisteredForTest(); n != 1 {
-			t.Fatalf("PRE: the allowed requester's answer registered %d entries; want 1", n)
-		}
-	})
-	t.Run("identity-free", func(t *testing.T) {
-		e := u1817Setup(t)
-		body, d := e.callWith(t, u1817A, cache.WithApistageContentResolve)
-		if d != 0 || !strings.Contains(body, u1817NotServedMsg) {
-			t.Fatalf("PRE: the identity-free requester read: %d dials, body %s; want the 404 with no dial", d, body)
-		}
-		if n := cache.UnservedAnswersRegisteredForTest(); n != 0 {
-			t.Fatalf("RED: an identity-free requester answer registered %d entries; want 0 (its cell never stores it)", n)
-		}
-	})
+// u1817GroupAppears makes the apiserver serve the agents group with no CRD
+// event, and runs the discovery observation to completion (S2's signal).
+func (e *u1817Env) u1817GroupAppears() {
+	e.served.Store(true)
+	e.disco.served.Store(true)
+	e.rw.RefreshDiscovery(context.Background())
+	cache.WaitServedGroupsReadsForTest()
+}
+
+// SF-1/SF-2 (round 6) — registration follows the CELL, not the dispatch
+// identity. A /call whose ctx carries the content-resolve marker makes the
+// dispatch predicate identity-free (rbac.ServesUnnarrowed), but the /call cell
+// is a "restactions" cell: identity-bound, so the Put-gate admits the 404
+// (DenialOnly) and stores it. That stored cell must be registered, and
+// re-resolved when the group appears. (In production the marker does not reach
+// this path; the arm pins the rule, whatever the dispatch ctx says.) Round 5
+// registered nothing here and stored the cell: a 404 nothing re-resolves.
+func TestIssue1817_SF1r6_IdentityFreeDispatch_StoredCellIsRegistered(t *testing.T) {
+	e := u1817Setup(t)
+	body, d := e.callWith(t, u1817A, cache.WithApistageContentResolve)
+	if d != 0 || !strings.Contains(body, u1817NotServedMsg) {
+		t.Fatalf("PRE: the read: %d dials, body %s; want the 404 with no dial", d, body)
+	}
+	if _, ok := e.raCell(t, u1817A); !ok {
+		t.Fatal("PRE: the /call cell (identity-bound) was not stored")
+	}
+	if n := cache.UnservedAnswersRegisteredForTest(); n != 1 {
+		t.Fatalf("RED: the stored /call cell holding the 404 registered %d entries; want 1 (else nothing re-resolves it)", n)
+	}
+	marks := n1080CaptureMarks(t)
+	e.u1817GroupAppears()
+	if k := e.raKey(t, u1817A); !marks.has(k) {
+		t.Fatal("RED: the group appeared and the stored /call cell was not dirty-marked: it keeps its 404")
+	}
+}
+
+// SF-2 (round 6) — an SA-identity resolve (the Phase-1 ServiceAccount ctx:
+// branch C serves it un-narrowed) on an L1 key. The cell's class alone decides:
+//   - an identity-bound cell ("restactions"): the Put-gate admits the 404, the
+//     gated write stores it and registers it, and the group's appearance
+//     dirty-marks it;
+//   - an identity-free cell (widgetContent): the Put-gate declines it, nothing is
+//     stored and nothing is registered.
+func TestIssue1817_SF2r6_SAIdentityResolve_RegisteredIffTheCellIsStored(t *testing.T) {
+	for _, c := range []struct {
+		class  string
+		stored bool
+	}{{"restactions", true}, {cache.CacheEntryClassWidgetContent, false}} {
+		t.Run(c.class, func(t *testing.T) {
+			e := u1817Setup(t)
+			e.seams(t)
+			key := "k1817-r6-" + c.class
+			ctx := cache.WithL1KeyContext(withPhase1SAContext(context.Background(), e.saEP, e.saRC), key)
+			ctx, g := cache.WithChildPutGateSinks(ctx)
+			if _, err := restactions.Resolve(ctx, restactions.ResolveOptions{In: e.typedRA(t), SArc: e.saRC, AuthnNS: u1817AuthnNS}); err != nil {
+				t.Fatalf("the ServiceAccount resolve: %v", err)
+			}
+			if d := e.dials.Load(); d != 0 {
+				t.Fatalf("PRE: the ServiceAccount read was dialled %d times; want the 404 with no dial", d)
+			}
+			if n := cache.UnservedAnswersRegisteredForTest(); n != 0 {
+				t.Fatalf("an answer was registered (%d) before any cell was stored", n)
+			}
+			v := cache.PutGateVerdict(g, c.class)
+			stored := cache.ResolvedCache().PutResolved(v, key, &cache.ResolvedEntry{RawJSON: []byte(`{"agents":0}`)})
+			if stored != c.stored {
+				t.Fatalf("PRE: the %s cell stored=%v (verdict %+v); want %v", c.class, stored, v, c.stored)
+			}
+			want := 0
+			if c.stored {
+				want = 1
+			}
+			if n := cache.UnservedAnswersRegisteredForTest(); n != want {
+				t.Fatalf("RED: a %s cell (stored=%v) holding the 404 registered %d entries; want %d", c.class, stored, n, want)
+			}
+			if !c.stored {
+				return
+			}
+			marks := n1080CaptureMarks(t)
+			e.u1817GroupAppears()
+			if !marks.has(key) {
+				t.Fatal("RED: the group appeared and the stored SA-identity cell was not dirty-marked: it keeps its 404")
+			}
+		})
+	}
 }
