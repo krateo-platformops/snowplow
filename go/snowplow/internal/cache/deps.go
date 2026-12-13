@@ -2938,10 +2938,14 @@ func ResetDepsForTest() {
 	//     Deps() under the next test's reset);
 	//  3. stop + join the dep-event worker: it reads Deps() on its own
 	//     goroutine (1.12.6 C1 — every event, not only DELETEs);
-	//  4. only then write the tracker fields.
+	//  4. join the #1817 mark goroutines (goMark: a late note's, a CRD
+	//     event's): each reads Deps() on its own goroutine, and a test can
+	//     end before one has run (#1819 CI race, round 4);
+	//  5. only then write the tracker fields.
 	stopResolvedCacheSummaryForTest()
 	stopBoundDepWatcherForTest()
 	resetDepWatchForTest()
+	waitUnservedMarksDone()
 	resetDepsForTest()
 }
 

@@ -302,12 +302,14 @@ func markAnswersNowServed(gvrs []schema.GroupVersionResource) {
 }
 
 // unservedMarksInFlight counts the mark goroutines started by goMark and not
-// finished, so a test reset can wait for them (waitServedGroupsReadsDone)
-// before it resets the dependency tracker they mark.
+// finished, so a test reset can wait for them (waitUnservedMarksDone, from
+// ResetDepsForTest and waitServedGroupsReadsDone) before it resets the
+// dependency tracker they mark. Production only counts: nothing waits on it.
 var unservedMarksInFlight atomic.Int64
 
 // goMark runs a dirty-mark on a goroutine of its own, counted in
-// unservedMarksInFlight.
+// unservedMarksInFlight. The count drops when the mark returns, panic
+// included.
 func goMark(mark func()) {
 	unservedMarksInFlight.Add(1)
 	go func() {

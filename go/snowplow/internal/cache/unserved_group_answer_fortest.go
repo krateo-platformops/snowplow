@@ -42,11 +42,7 @@ func WaitServedGroupsReadsForTest() { waitServedGroupsReadsDone() }
 // it started after it (a rerun), to deliver its marks, then for every mark
 // started on a goroutine of its own (a late note's, a CRD event's) to finish.
 func waitServedGroupsReadsDone() {
-	defer func() {
-		for unservedMarksInFlight.Load() != 0 {
-			time.Sleep(time.Millisecond)
-		}
-	}()
+	defer waitUnservedMarksDone()
 	for {
 		servedReadMu.Lock()
 		r := servedLastRead
@@ -61,5 +57,16 @@ func waitServedGroupsReadsDone() {
 		if done {
 			return
 		}
+	}
+}
+
+// waitUnservedMarksDone waits for every mark started on a goroutine of its own
+// (goMark: a late note's, a CRD event's) to finish. A mark only walks the
+// dependency tracker and enqueues, so this never waits on discovery.
+// ResetDepsForTest calls it before it replaces the tracker those marks read.
+// Tests only: production never waits for a mark.
+func waitUnservedMarksDone() {
+	for unservedMarksInFlight.Load() != 0 {
+		time.Sleep(time.Millisecond)
 	}
 }
