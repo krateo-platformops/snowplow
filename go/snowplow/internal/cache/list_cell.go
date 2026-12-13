@@ -316,6 +316,20 @@ func deliveredMismatch(gvr schema.GroupVersionResource, k listObjKey, idx rawID)
 // cells an event reaches are the same as with the copy: a cell registered
 // before the walk takes the set's lock is visited, one registered after is
 // not, as one registered after the copy was not.
+//
+// The walk adds one transitive wait: a store eviction/replacement calls
+// closeListCellOf under the STORE's lock → unanchor → deregisterListCell takes
+// the set's lock, which waits for this walk, which may wait on a cell's lock
+// held by build(). No cycle: build() under the cell's lock runs apply, which
+// takes only the watcher's READ lock (rawByKey, the informer's indexer) and
+// runs the cell's own pure functions (decode, query match, marshal:
+// listCellFuncs); it never takes the store's lock or a set's lock. No holder
+// of the watcher's write lock takes the store's lock or a set's lock either:
+// the type-event unanchor (unanchorListCellsForGVR, via bumpResourceTypeGen)
+// runs after ensureResourceType / removeResourceTypeWithReason have released
+// it. So the store lock waits at most for one build of one cell of that GVR —
+// the same build an event already waited for before the walk held the set's
+// lock.
 func noteListCellsPending(gvr schema.GroupVersionResource, namespace, name string) {
 	v, ok := listCellsByGVR.Load(gvr)
 	if !ok {
