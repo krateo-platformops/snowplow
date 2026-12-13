@@ -173,9 +173,13 @@ type crdDiscovery struct {
 	// #1817 (#1819 review round 4) — servingVersions maps crdServedKey → the
 	// versions the apiserver serves through the CRD now (served in its spec,
 	// and its status says NamesAccepted or Established: crdServing). Written
-	// only on the worker; read by the #1817 decision and by NoteUnservedAnswer
-	// (apiserverServes, any goroutine). Every stored set is immutable.
+	// by the worker and, for the CRD informer's initial list, by that
+	// informer's delivery goroutine (round 5 N-a), each write under
+	// servingMu (round 6 N-1); read lock-free by the #1817 decision and by the
+	// registration (apiserverServes, any goroutine). Every stored set is
+	// immutable.
 	servingVersions              sync.Map
+	servingMu                    sync.Mutex
 	listRefusedChecks            atomic.Uint64 // 404 refusals the worker checked
 	listRefusedDropped           atomic.Uint64 // 404 refusals not queued (queue full; the reflector reports again)
 	listRefusedCRDUnknown        atomic.Uint64 // checked refusals with no CRD record — declined

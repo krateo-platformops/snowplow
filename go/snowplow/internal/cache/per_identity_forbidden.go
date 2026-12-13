@@ -98,6 +98,12 @@ type PerIdentityForbiddenSink struct {
 	// parent is the enclosing resolve's sink when this is a CHILD sink
 	// (WithChildPutGateSinks, #684); every bump is forwarded to it.
 	parent *PerIdentityForbiddenSink
+	// unserved (#1817, #1819 review round 6 SF-2) holds the resources this
+	// resolve answered with the apiserver's "not served" 404 without a dial
+	// (NoteUnservedAnswer). The Put-gate verdict carries them, and a stored
+	// denial-only Put registers them for its key (registerStoredUnserved).
+	unservedMu sync.Mutex
+	unserved   map[schema.GroupVersionResource]struct{}
 }
 
 // BumpStage records one per-identity definite stage error (F1, F2, N1, N2).
@@ -129,6 +135,36 @@ func (s *PerIdentityForbiddenSink) External() int64 {
 		return 0
 	}
 	return s.external.Load()
+}
+
+// noteUnserved records gvr as answered "not served" by this resolve, here and
+// in every enclosing sink (the enclosing cell holds the answer too).
+func (s *PerIdentityForbiddenSink) noteUnserved(gvr schema.GroupVersionResource) {
+	for cur := s; cur != nil; cur = cur.parent {
+		cur.unservedMu.Lock()
+		if cur.unserved == nil {
+			cur.unserved = map[schema.GroupVersionResource]struct{}{}
+		}
+		cur.unserved[gvr] = struct{}{}
+		cur.unservedMu.Unlock()
+	}
+}
+
+// unservedGVRs returns the resources noteUnserved recorded (nil when none).
+func (s *PerIdentityForbiddenSink) unservedGVRs() []schema.GroupVersionResource {
+	if s == nil {
+		return nil
+	}
+	s.unservedMu.Lock()
+	defer s.unservedMu.Unlock()
+	if len(s.unserved) == 0 {
+		return nil
+	}
+	out := make([]schema.GroupVersionResource, 0, len(s.unserved))
+	for gvr := range s.unserved {
+		out = append(out, gvr)
+	}
+	return out
 }
 
 // WithPerIdentityForbiddenSink installs a fresh sink on ctx. Installed wherever

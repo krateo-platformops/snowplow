@@ -40,9 +40,12 @@ package cache
 // on every call that finds the list stale; a cluster-scope GET's scope
 // lookup) is unchanged.
 //
-// THE RE-RESOLVE. The resolver records an answer it actually used
-// (NoteUnservedAnswer, after the requester's authorization); the stage's
-// dependency edge on the GVR was recorded before its dispatch. Two signals
+// THE RE-RESOLVE. The resolver notes an answer it actually used
+// (NoteUnservedAnswer, after the requester's authorization) in the resolve's
+// definite-answer sink, and the verdict-gated write that stores a cell
+// holding it registers it for that cell's key (registerStoredUnserved,
+// #1819 review round 6 SF-2); the stage's dependency edge on the GVR was
+// recorded before its dispatch. Two signals
 // take answers out of the registry and dirty-mark every cell with an edge on
 // them (DepTracker.OnResourceTypeServed):
 //
@@ -72,22 +75,23 @@ package cache
 //     no CRD event and no reader still reaches the cells that hold its 404.
 //     It does not wait either: its confirm pass runs while the read does.
 //
-// An answer noted after the read that serves its group was published, or
+// An answer registered after the read that serves its group was published, or
 // after the CRD event that made the apiserver serve it (the decision came
 // before either), is marked at once, on a goroutine of its own, and not held;
-// concurrent late notes of one resource share that goroutine
-// (unservedLateMarks). Its Put is then re-marked by the #375 guard (the type
-// bump moves the GVR's floor), or its stored cell is marked.
+// concurrent late registrations of one resource share that goroutine
+// (unservedLateMarks). The registration runs after the cell is stored, so
+// the mark reaches the stored cell.
 //
 // THE REGISTRY holds one entry per resource (GVR) whose not-served answer a
 // cell may hold, and only while one may (#1819 review N3, N6):
 //
-//   - an answer is registered only for a resolve whose cell holds an edge on
-//     the resource (a dirty-mark reaches a cell through that edge, so without
-//     one there is nothing to re-resolve);
-//   - an identity-free answer (the snowplow ServiceAccount's own read) is not
-//     registered: it feeds an identity-free cell, which never stores a stage
-//     error (the resolver's side, unserved_answer.go);
+//   - an answer is registered only when a cell holding it is stored, and only
+//     for a stored cell that holds an edge on the resource (a dirty-mark
+//     reaches a cell through that edge, so without one there is nothing to
+//     re-resolve). The Put-gate admits an answer only into an identity-bound
+//     cell (DenialOnly), so an identity-free cell never registers one, and an
+//     identity-bound cell always does, whatever identity the dial ran as
+//     (#1819 review round 6 SF-2; it replaces the dispatch-ctx test of N3);
 //   - an entry leaves when its group/version is served, or when no cell holds
 //     an edge on its resource any more (the cell was evicted or re-resolved
 //     without it): the refresher's observation drops it (pruneUnservedAnswers)
@@ -115,9 +119,10 @@ import (
 var (
 	unservedAnswered = map[schema.GroupVersionResource]uint64{}
 	unservedNoteSeq  uint64
-	// unservedLateMarks holds the resources a late note is marking now
-	// (NoteUnservedAnswer). A later late note of the same resource joins that
-	// mark instead of repeating its two forward-index scans: its resolve
+	// unservedLateMarks holds the resources a late registration is marking
+	// now (registerUnservedAnswer). A later late registration of the same
+	// resource joins that mark instead of repeating its two forward-index
+	// scans: its resolve
 	// began before the decision that read the older list, which was before
 	// the serving list was published, which was before the mark's goroutine
 	// started — so the mark's type bump lands after that resolve began, and
@@ -130,8 +135,8 @@ var (
 // not the core group, and a fresh, successful discovery list that reports its
 // failed versions does not serve gvr's group/version and has no failed version
 // in gvr's group, and the apiserver does not serve gvr through a CRD the
-// bridge has seen. It registers nothing (NoteUnservedAnswer does, once the
-// answer is used) and never waits: a list that is not fresh starts the one
+// bridge has seen. It registers nothing (the write that stores a cell holding
+// the answer does: registerStoredUnserved) and never waits: a list that is not fresh starts the one
 // discovery read (spaced by servedGroupsMemoTTL) and answers false.
 //
 // #443 / review N1: an inert (dry-run) resolve only reads the published list:
@@ -153,30 +158,58 @@ func AnswerUnservedGroup(ctx context.Context, gvr schema.GroupVersionResource) b
 	return false
 }
 
-// NoteUnservedAnswer registers gvr as answered "not served" by the resolve on
-// ctx, so the group/version's appearance dirty-marks its cell. A no-op for an
-// inert resolve (it stores no cell to re-resolve) and for a resolve whose cell
-// (the L1 key on ctx) holds no edge on gvr. When the published list already
-// serves gvr, or the apiserver already serves it through a CRD (the CRD
-// event's marks ran before this note), the answer is marked at once (on a
-// goroutine of its own) and not held (concurrent late notes of one resource share one mark). One
-// registry write under unservedMu; no scan of the registry.
+// NoteUnservedAnswer records that the resolve on ctx answered gvr "not
+// served" without a dial: in the resolve's per-identity definite-answer sink,
+// beside the bump that lets the Put-gate admit the cell (DenialOnly). It
+// registers nothing itself (#1819 review round 6 SF-2): the gated write that
+// stores a cell registers the answers its verdict carries
+// (registerStoredUnserved). A no-op for an inert resolve (it stores no cell).
 func NoteUnservedAnswer(ctx context.Context, gvr schema.GroupVersionResource) {
 	if Inert(ctx) || gvr.Group == "" {
+		return
+	}
+	PerIdentityForbiddenSinkFromContext(ctx).noteUnserved(gvr)
+}
+
+// registerStoredUnserved registers, for the cell key just stored, every "not
+// served" answer its verdict carries. Only a denial-only store carries any,
+// and the Put-gate admits one only into an identity-bound cell: so an answer
+// is registered exactly when a cell that can be re-resolved holds it, whatever
+// identity the dispatch ran as (#1819 review round 6 SF-2). Called by the
+// verdict-gated writes (put_gated.go, ra_full_list_store.go) after they stored.
+func registerStoredUnserved(v PutVerdict, key string) {
+	if v.unserved == nil {
+		return
+	}
+	for _, gvr := range v.unserved.gvrs {
+		registerUnservedAnswer(key, gvr)
+	}
+}
+
+// registerUnservedAnswer registers gvr as answered "not served" in the cell
+// key, so the group/version's appearance dirty-marks it. A no-op with the
+// cache off or passthrough, and for a key that holds no edge on gvr. When the
+// published list already serves gvr, or the apiserver already serves it
+// through a CRD (the read's or the CRD event's marks ran before this cell was
+// stored), the cell is marked at once (on a goroutine of its own) and nothing
+// is held (concurrent late registrations of one resource share one mark). One
+// registry write under unservedMu; no scan of the registry.
+func registerUnservedAnswer(key string, gvr schema.GroupVersionResource) {
+	if gvr.Group == "" {
 		return
 	}
 	if _, ok := globalServedGroupsLister(); !ok {
 		return
 	}
-	if !Deps().keyHoldsEdgeOn(L1KeyFromContext(ctx), gvr) {
+	if !Deps().keyHoldsEdgeOn(key, gvr) {
 		return
 	}
 	unservedMu.Lock()
 	if v := servedView.Load(); (v != nil && v.serves(gvr.Group, gvr.Version)) || crdDiscoverySingleton().apiserverServes(gvr) {
-		// The read that serves it was published before this note, or the CRD
-		// event's record was stored before it (that event's markAnswersNowServed
-		// takes unservedMu after the store, so it either took this entry or
-		// this note sees the record).
+		// The read that serves it was published before this registration, or
+		// the CRD event's record was stored before it (that event's
+		// markAnswersNowServed takes unservedMu after the store, so it either
+		// took this entry or this registration sees the record).
 		_, marking := unservedLateMarks[gvr]
 		if !marking {
 			unservedLateMarks[gvr] = struct{}{}

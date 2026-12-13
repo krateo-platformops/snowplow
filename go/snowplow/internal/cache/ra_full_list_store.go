@@ -123,6 +123,9 @@ func (c *ResolvedCacheStore) PutRAFullList(v PutVerdict, key string, inputs Reso
 	if stored && in.HasUAF {
 		BumpRAFullListUAFCached()
 	}
+	if stored {
+		registerStoredUnserved(v, key) // #1817
+	}
 	return encoded, pin
 }
 
@@ -212,7 +215,7 @@ func (c *ResolvedCacheStore) putRAFullListIfGen(ctx context.Context, v PutVerdic
 	if put.Stored() && in.HasUAF {
 		BumpRAFullListUAFCached()
 	}
-	return put
+	return registerIfStored(v, key, put) // #1817
 }
 
 // #323 — PutRAFullListPinned (an explicit-pin RAFullList re-Put) was REMOVED

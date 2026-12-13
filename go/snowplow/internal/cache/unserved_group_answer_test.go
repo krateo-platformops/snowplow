@@ -157,6 +157,30 @@ func u1817Cell(key string, gvr schema.GroupVersionResource) context.Context {
 	return ctx
 }
 
+// u1817Note is a resolve that answered gvr "not served" on ctx's cell
+// (NoteUnservedAnswer, with the definite-answer bumps recordUnservedAnswer
+// makes), followed by the verdict-gated write that stores an identity-bound
+// cell for ctx's L1 key: the Put registers the answers its verdict carries
+// (#1819 review round 6 SF-2). An inert ctx notes nothing, so nothing is
+// registered.
+func u1817Note(ctx context.Context, gvr schema.GroupVersionResource) {
+	u1817NoteClass(ctx, gvr, "restactions")
+}
+
+// u1817NoteClass is u1817Note for a cell of class; it reports whether the
+// Put-gate admitted the cell.
+func u1817NoteClass(ctx context.Context, gvr schema.GroupVersionResource, class string) bool {
+	rctx, g := WithChildPutGateSinks(ctx)
+	g.Stage.Bump("agents", "")
+	g.Forbidden.BumpStage()
+	NoteUnservedAnswer(rctx, gvr)
+	v := PutGateVerdict(g, class)
+	if v.Store() {
+		registerStoredUnserved(v, L1KeyFromContext(ctx))
+	}
+	return v.Store()
+}
+
 // u1817Prime reads discovery once, synchronously (the #119 read).
 func u1817Prime(d *u1817Groups) { servedGroupsSnapshot(d) }
 
@@ -291,11 +315,11 @@ func TestIssue1817_Inert_NoDiscoveryNoEntryNoMarks(t *testing.T) {
 	if !AnswerUnservedGroup(bg, u1817GVR) {
 		t.Fatal("PRE: a normal resolve was not answered")
 	}
-	NoteUnservedAnswer(WithInert(cell), u1817GVR)
+	u1817Note(WithInert(cell), u1817GVR)
 	if n := UnservedAnswersRegisteredForTest(); n != 0 {
 		t.Fatalf("an inert resolve's recorded answer left %d entries; want 0", n)
 	}
-	NoteUnservedAnswer(cell, u1817GVR)
+	u1817Note(cell, u1817GVR)
 	if n := UnservedAnswersRegisteredForTest(); n != 1 {
 		t.Fatalf("PRE: the normal resolve's answer: %d entries, want 1", n)
 	}
@@ -436,7 +460,7 @@ func TestIssue1817_GroupAppearsBeforeTheAnswersPut_IsRemarked(t *testing.T) {
 	if !AnswerUnservedGroup(ctx, u1817GVR) {
 		t.Fatal("PRE: the group must be answered not served")
 	}
-	NoteUnservedAnswer(ctx, u1817GVR)
+	u1817Note(ctx, u1817GVR)
 	d.served.Store(true)
 	rw.RefreshDiscovery(context.Background())
 	u1817WaitIdle(t)
@@ -476,7 +500,7 @@ func TestIssue1817_GroupServed_MarksListAndExactEdges_NoCRDEvent(t *testing.T) {
 	if !AnswerUnservedGroup(context.Background(), u1817GVR) {
 		t.Fatal("PRE: the group must be answered not served")
 	}
-	NoteUnservedAnswer(ctx, u1817GVR)
+	u1817Note(ctx, u1817GVR)
 
 	// Still absent: an observation marks nothing.
 	rw.RefreshDiscovery(ctx)
@@ -518,7 +542,7 @@ func TestIssue1817_GroupServed_MemoRefreshByAnyReaderMarks(t *testing.T) {
 	if !AnswerUnservedGroup(context.Background(), u1817GVR) {
 		t.Fatal("PRE: the group must be answered not served")
 	}
-	NoteUnservedAnswer(cell, u1817GVR)
+	u1817Note(cell, u1817GVR)
 	d.served.Store(true)
 	InvalidateServedGroupsMemo()
 	if AnswerUnservedGroup(context.Background(), schema.GroupVersionResource{Group: u1817GVR.Group, Version: "v1", Resource: "tools"}) {
@@ -544,7 +568,7 @@ func TestIssue1817_AnswerNotedAfterTheGroupAppeared_IsMarked(t *testing.T) {
 	d.served.Store(true)
 	InvalidateServedGroupsMemo()
 	u1817Prime(d) // a read publishes the served list; nothing is held yet
-	NoteUnservedAnswer(cell, u1817GVR)
+	u1817Note(cell, u1817GVR)
 	u1817Eventually(t, func() bool { return marks.count("k-late") == 1 && UnservedAnswersRegisteredForTest() == 0 },
 		"an answer noted after its group appeared was never marked")
 }
@@ -626,13 +650,13 @@ func TestIssue1817_AnswerWithoutACellEdge_IsNotRegistered(t *testing.T) {
 	if !AnswerUnservedGroup(context.Background(), u1817GVR) {
 		t.Fatal("PRE: the group must be answered not served")
 	}
-	NoteUnservedAnswer(context.Background(), u1817GVR) // no cell at all
+	u1817Note(context.Background(), u1817GVR) // no cell at all
 	other := u1817Cell("k-other", schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles"})
-	NoteUnservedAnswer(other, u1817GVR) // a cell with no edge on the resource
+	u1817Note(other, u1817GVR) // a cell with no edge on the resource
 	if n := UnservedAnswersRegisteredForTest(); n != 0 {
 		t.Fatalf("RED: %d entries for answers no cell can be re-resolved by; want 0", n)
 	}
-	NoteUnservedAnswer(u1817Cell("k-held", u1817GVR), u1817GVR)
+	u1817Note(u1817Cell("k-held", u1817GVR), u1817GVR)
 	if n := UnservedAnswersRegisteredForTest(); n != 1 {
 		t.Fatalf("a cell holding the edge: %d entries, want 1", n)
 	}
@@ -650,7 +674,7 @@ func TestIssue1817_EntryDroppedWhenNoCellHoldsAnEdge(t *testing.T) {
 	if !AnswerUnservedGroup(context.Background(), u1817GVR) {
 		t.Fatal("PRE: the group must be answered not served")
 	}
-	NoteUnservedAnswer(cell, u1817GVR)
+	u1817Note(cell, u1817GVR)
 	if n := UnservedAnswersRegisteredForTest(); n != 1 {
 		t.Fatalf("PRE: %d entries, want 1", n)
 	}
@@ -759,7 +783,7 @@ func u1817Held(t *testing.T, d *u1817Groups, key string) {
 	if !AnswerUnservedGroup(context.Background(), u1817GVR) {
 		t.Fatal("PRE: the group must be answered not served")
 	}
-	NoteUnservedAnswer(cell, u1817GVR)
+	u1817Note(cell, u1817GVR)
 	if n := UnservedAnswersRegisteredForTest(); n != 1 {
 		t.Fatalf("PRE: %d entries, want 1", n)
 	}
@@ -833,9 +857,9 @@ func TestIssue1817_LateNotes_ShareOneMark(t *testing.T) {
 		defer mu.Unlock()
 		return counts["k-late-1"] + counts["k-late-2"]
 	}
-	NoteUnservedAnswer(c1, u1817GVR)
+	u1817Note(c1, u1817GVR)
 	u1817Eventually(t, func() bool { return total() >= 1 }, "the late note's mark never started")
-	NoteUnservedAnswer(c2, u1817GVR) // while the first mark runs
+	u1817Note(c2, u1817GVR) // while the first mark runs
 	time.Sleep(50 * time.Millisecond)
 	close(gate)
 	u1817Eventually(t, func() bool { return total() >= 2 }, "the late note's mark never finished")
@@ -857,7 +881,7 @@ func TestIssue1817_Prune_KeepsAnEntryNotedDuringTheEdgeLookup(t *testing.T) {
 	rw.SetDiscoveryClient(d)
 	u1817Held(t, d, "k-prune-a")
 	Deps().RemoveL1Key("k-prune-a") // the first cell is gone: no edge left
-	hook := func() { NoteUnservedAnswer(u1817Cell("k-prune-b", u1817GVR), u1817GVR) }
+	hook := func() { u1817Note(u1817Cell("k-prune-b", u1817GVR), u1817GVR) }
 	pruneEdgeLookupHook.Store(&hook)
 	t.Cleanup(func() { pruneEdgeLookupHook.Store(nil) })
 	pruneUnservedAnswers()
@@ -982,7 +1006,7 @@ func TestIssue1817_CRDBecomesServed_AnswersNotedAroundIt_AreMarked(t *testing.T)
 	n := 0
 	drive218(t, &n, u1817CRD(), crdLifecycleAdd) // nothing held
 	u1817WaitIdle(t)
-	NoteUnservedAnswer(before, u1817GVR)
+	u1817Note(before, u1817GVR)
 	if UnservedAnswersRegisteredForTest() != 1 {
 		t.Fatal("PRE: the answer noted while the CRD is not served yet is held")
 	}
@@ -996,7 +1020,7 @@ func TestIssue1817_CRDBecomesServed_AnswersNotedAroundIt_AreMarked(t *testing.T)
 	}
 	u1817WaitIdle(t) // the UPDATE's mark has run: it reached every cell with an edge, "after" included
 	m0 := marks.count("k-r4-after")
-	NoteUnservedAnswer(after, u1817GVR)
+	u1817Note(after, u1817GVR)
 	u1817WaitIdle(t)
 	if got := marks.count("k-r4-after") - m0; got != 1 {
 		t.Fatalf("RED: an answer noted after the CRD became served was marked %d times by its own note; want 1 (the late-note path)", got)
@@ -1202,5 +1226,81 @@ func TestIssue1817_InitialListCRD_Serving_Dials(t *testing.T) {
 	if s := CRDDiscoveryStatsSnapshot(); s.EventsEnqueued != 0 || s.DiscoveryInvoked != 0 {
 		t.Fatalf("an initial-list CRD ran the bridge's ADD work (enqueued %d, discovery %d); want only the serving record",
 			s.EventsEnqueued, s.DiscoveryInvoked)
+	}
+}
+
+// #1819 review round 6 SF-2: registration follows the cell's class, the
+// Put-gate's own fact. The same resolve's answer is registered when an
+// identity-bound cell stores it, and not when the cell's class is
+// identity-free (the Put-gate declines that cell, so nothing holds the 404).
+func TestIssue1817_Registration_FollowsTheCellsClass(t *testing.T) {
+	rw := u1817Watcher(t)
+	d := &u1817Groups{}
+	rw.SetDiscoveryClient(d)
+	u1817Prime(d)
+	if !AnswerUnservedGroup(context.Background(), u1817GVR) {
+		t.Fatal("PRE: the group must be answered not served")
+	}
+	for _, class := range IdentityFreeClasses() {
+		if u1817NoteClass(u1817Cell("k-r6-free-"+class, u1817GVR), u1817GVR, class) {
+			t.Fatalf("PRE: the Put-gate admitted a stage error into the identity-free class %s", class)
+		}
+		if n := UnservedAnswersRegisteredForTest(); n != 0 {
+			t.Fatalf("RED: an identity-free %s cell (not stored) registered %d entries; want 0", class, n)
+		}
+	}
+	for _, class := range []string{"restactions", "widgets", CacheEntryClassRAFullList} {
+		if !u1817NoteClass(u1817Cell("k-r6-bound-"+class, u1817GVR), u1817GVR, class) {
+			t.Fatalf("PRE: the Put-gate declined a denial-only %s cell", class)
+		}
+		if n := UnservedAnswersRegisteredForTest(); n != 1 {
+			t.Fatalf("RED: a stored identity-bound %s cell holding the 404: %d entries; want 1", class, n)
+		}
+	}
+}
+
+// #1819 review round 6 N-1: the serving record has two writers (the bridge
+// worker and the CRD informer's delivery goroutine). Its read-compute-write is
+// one step, so concurrent records of the same newly served CRD report the
+// version as started exactly once.
+func TestIssue1817_ServingRecord_StartedReportedOnce(t *testing.T) {
+	for round := 0; round < 200; round++ {
+		c := &crdDiscovery{}
+		crd := u1817CRD("NamesAccepted")
+		var started atomic.Int64
+		var wg sync.WaitGroup
+		gate := make(chan struct{})
+		for w := 0; w < 8; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-gate
+				started.Add(int64(len(c.recordServingVersions(crd))))
+			}()
+		}
+		close(gate)
+		wg.Wait()
+		if n := started.Load(); n != 1 {
+			t.Fatalf("RED (round %d): the version was reported started %d times by 8 concurrent records; want 1", round, n)
+		}
+	}
+}
+
+// #1819 review round 6 N-2: a malformed CRD in the initial list (here a value
+// no JSON copy can take, which panics the deep copy of its versions) does not
+// panic the CRD informer's listener goroutine: the record is skipped and the
+// panic counted.
+func TestIssue1817_InitialListCRD_Malformed_DoesNotPanic(t *testing.T) {
+	rw := u1817Watcher(t)
+	setup218(t)
+	crd := u1817CRD("NamesAccepted")
+	crd.Object["spec"].(map[string]any)["versions"] = []any{make(chan int)}
+	p0 := CRDDiscoveryStatsSnapshot().PanicsRecovered
+	rw.depEventHandler(crdGVR).OnAdd(crd, true)
+	if got := CRDDiscoveryStatsSnapshot().PanicsRecovered - p0; got != 1 {
+		t.Fatalf("the malformed initial-list CRD: %d panics recovered; want 1", got)
+	}
+	if crdDiscoverySingleton().apiserverServes(u1817GVR) {
+		t.Fatal("a malformed CRD was recorded as serving")
 	}
 }

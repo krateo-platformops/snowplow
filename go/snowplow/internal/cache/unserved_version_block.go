@@ -49,6 +49,7 @@ package cache
 
 import (
 	"log/slog"
+	"runtime/debug"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -131,9 +132,13 @@ func crdServing(u *unstructured.Unstructured) bool {
 // recordServingVersions records which of the CRD's versions the apiserver
 // serves now (its served versions while crdServing; none otherwise) and
 // returns the ones it did not serve at the previous record (#1819 review
-// round 4 SF-1). Runs on the CRD-lifecycle worker for every ADD and UPDATE,
-// before any fingerprint gate: the condition flip is a status UPDATE, which
-// neither fingerprint sees. Each stored set is immutable.
+// round 4 SF-1). It runs on the CRD-lifecycle worker for every ADD and
+// UPDATE, before any fingerprint gate (the condition flip is a status UPDATE,
+// which neither fingerprint sees), and on the CRD informer's delivery
+// goroutine for its initial list (round 5 N-a). The read of the previous
+// record and the write of the new one are one step under servingMu (round 6
+// N-1), so two writers never compute the started versions from the same
+// stale record. Each stored set is immutable.
 func (c *crdDiscovery) recordServingVersions(u *unstructured.Unstructured) []schema.GroupVersionResource {
 	group, _, _ := unstructured.NestedString(u.Object, "spec", "group")
 	plural, _, _ := unstructured.NestedString(u.Object, "spec", "names", "plural")
@@ -145,6 +150,8 @@ func (c *crdDiscovery) recordServingVersions(u *unstructured.Unstructured) []sch
 	if crdServing(u) {
 		served = crdServedGVRs(u)
 	}
+	c.servingMu.Lock()
+	defer c.servingMu.Unlock()
 	var prev map[string]struct{}
 	if v, ok := c.servingVersions.Load(key); ok {
 		prev, _ = v.(map[string]struct{})
@@ -189,7 +196,24 @@ func (c *crdDiscovery) noteServingVersions(u *unstructured.Unstructured) {
 // from an earlier informer may land after them; it then writes the record as
 // it did before this hook, and the CRD's next event corrects it. Its cost is
 // one decode per CRD, once per informer start.
+//
+// A malformed CRD must not take the listener goroutine down: a panic is
+// recovered and logged, as triggerCRDDiscovery does on the worker (round 6
+// N-2).
 func (c *crdDiscovery) recordInitialListServing(obj any) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			c.panicsRecovered.Add(1)
+			// log-ctx-waiver: informer-event: a CRD informer event handler (initial list)
+			slog.Error("cache.crd_discovery.initial_list.panic_recovered",
+				slog.String("subsystem", "cache"),
+				slog.Any("panic", rec),
+				slog.String("stack", string(debug.Stack())),
+				slog.String("hint", "recording an initial-list CRD's serving versions panicked — "+
+					"continuing (the listener stays alive). Inspect the stack trace to identify the malformed CRD shape."),
+			)
+		}
+	}()
 	u, ok := decodeBytesObject(obj)
 	if !ok || u == nil {
 		return
@@ -208,7 +232,9 @@ func (c *crdDiscovery) forgetServedVersions(u *unstructured.Unstructured) {
 		return
 	}
 	c.servedVersions.Delete(crdServedKey{group: group, resource: plural})
+	c.servingMu.Lock()
 	c.servingVersions.Delete(crdServedKey{group: group, resource: plural})
+	c.servingMu.Unlock()
 }
 
 // submitListRefused hands a 404'd GVR to the CRD-lifecycle worker. Called from

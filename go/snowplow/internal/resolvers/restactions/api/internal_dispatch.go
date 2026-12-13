@@ -480,7 +480,7 @@ func dispatchViaInternalRESTConfig(ctx context.Context, call httpcall.RequestOpt
 		if cache.AnswerUnservedGroup(ctx, gvr) {
 			switch v, verb := internalUnservedVerdict(ctx, call.Path, gvr, namespace, name, serveUnnarrowed); v {
 			case unservedAllowed:
-				return nil, false, errUnservedResource(gvr, serveUnnarrowed)
+				return nil, false, errUnservedResource(gvr)
 			case unservedDenied:
 				// #1819 review N5: no RC1 guard here. A deny is an evaluated
 				// verdict; with no RBAC snapshot published the evaluator errs,
@@ -650,7 +650,7 @@ func dispatchViaInternalRESTConfig(ctx context.Context, call httpcall.RequestOpt
 	if cache.AnswerUnservedGroup(ctx, gvr) {
 		switch v, verb := internalUnservedVerdict(ctx, call.Path, gvr, namespace, "", serveUnnarrowed); v {
 		case unservedAllowed:
-			return nil, false, errUnservedResource(gvr, serveUnnarrowed)
+			return nil, false, errUnservedResource(gvr)
 		case unservedDenied:
 			// #1819 review N5: no RC1 guard (an unpublished snapshot is an
 			// evaluator error: undecided, never a deny).

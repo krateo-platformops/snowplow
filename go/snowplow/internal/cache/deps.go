@@ -2358,9 +2358,9 @@ func (d *DepTracker) OnResourceTypeAvailable(gvr schema.GroupVersionResource) in
 //   - a goroutine of its own started by a CRD event (markAnswersNowServed,
 //     via goMark), for the answers held for the versions the apiserver
 //     started serving through the CRD (#1819 review round 4 SF-1);
-//   - a goroutine of its own started by a late note (NoteUnservedAnswer →
-//     markLateNote, via goMark), for an answer noted after the read or the
-//     CRD event that serves it.
+//   - a goroutine of its own started by a late registration
+//     (registerUnservedAnswer → markLateNote, via goMark), for a cell stored
+//     with the answer after the read or the CRD event that serves it.
 //
 // Returns the number of dependent L1 keys dirty-marked.
 func (d *DepTracker) OnResourceTypeServed(gvr schema.GroupVersionResource) int {
