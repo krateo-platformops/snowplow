@@ -463,9 +463,10 @@ func runContentPrewarmPass(ctx context.Context, h *contentPrewarmHarvester,
 		warmed++
 	}
 
-	// #1815 S-A — the literal warm's second round: wait for each type the first
-	// round found unsynced (bounded by ctx, the phase-1 budget) and warm its
-	// dropped calls once more, so a literal LIST of a type nothing else
+	// #1815 S-A — the literal warm's second round: wait for the types the
+	// first round registered and found unsynced, together, bounded like one
+	// Step 7 sync pass (never the phase-1 budget), and warm once more each
+	// dropped call whose type synced, so a literal call of a type nothing else
 	// registered is resident before Ready.
 	retryNotSyncedLiteralCalls(ctx, rctx, literal)
 	logLiteralStages(ctx, literal)

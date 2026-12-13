@@ -393,8 +393,8 @@ func (rw *ResourceWatcher) WaitAllInformersSynced(ctx context.Context) error {
 	// long a single WaitForCacheSync pass can block on a slow/stuck informer
 	// (a child ctx, NOT the outer 900s budget). Quiescence is the
 	// set-stability window after which we accept "good enough".
-	passGrace := time.Duration(env.Int("PHASE1_SYNC_PASS_GRACE_SECONDS", 45)) * time.Second
-	quiescence := time.Duration(env.Int("PHASE1_SYNC_QUIESCENCE_SECONDS", 10)) * time.Second
+	passGrace := phase1SyncPassGrace()
+	quiescence := phase1SyncQuiescence()
 
 	// Set-stability tracking across passes (touched only in this goroutine).
 	lastCount := -1
@@ -521,6 +521,81 @@ func (rw *ResourceWatcher) WaitAllInformersSynced(ctx context.Context) error {
 			slog.String("reason", "set still growing or not yet quiescent — re-snapshotting"),
 		)
 	}
+}
+
+// phase1SyncPassGrace is the bound of ONE Phase-1 sync pass
+// (PHASE1_SYNC_PASS_GRACE_SECONDS, default 45): the longest one pass of the
+// Step 7 barrier, or of WaitInformersSynced, waits on informers that do not
+// sync.
+func phase1SyncPassGrace() time.Duration {
+	return time.Duration(env.Int("PHASE1_SYNC_PASS_GRACE_SECONDS", 45)) * time.Second
+}
+
+// phase1SyncQuiescence is the Step 7 barrier's "good enough" window
+// (PHASE1_SYNC_QUIESCENCE_SECONDS, default 10): once the waited set has been
+// stable this long, a pass that ends with informers still unsynced ends the
+// wait.
+func phase1SyncQuiescence() time.Duration {
+	return time.Duration(env.Int("PHASE1_SYNC_QUIESCENCE_SECONDS", 10)) * time.Second
+}
+
+// WaitInformersSynced waits for the informers of gvrs to sync, ALL TOGETHER,
+// under the Step 7 barrier's own policy (WaitAllInformersSynced): passes
+// bounded by phase1SyncPassGrace (a child of ctx), the #1532 exit predicate
+// (HasSynced, or a LIST the apiserver refused terminally, which no retry
+// heals), and the quiescence rule. The waited set is fixed, so it is stable
+// from the start: the wait ends after the first pass that ends with the set
+// synced, or ends at least phase1SyncQuiescence after the start (one pass at
+// the defaults). It returns the gvrs whose informer has synced when it
+// returns. A gvr with no registered informer is not waited on and is not in
+// the result.
+//
+// Unlike WaitAllInformersSynced it waits only on gvrs, not on every
+// registered informer, so an unrelated type the barrier already gave up on
+// cannot cost another pass. A type whose LIST keeps failing transiently (a
+// 5xx, a 429, a timeout) costs at most that bound, never the outer budget.
+// #1815: the literal warm's second round.
+func (rw *ResourceWatcher) WaitInformersSynced(ctx context.Context, gvrs []schema.GroupVersionResource) map[schema.GroupVersionResource]bool {
+	out := map[schema.GroupVersionResource]bool{}
+	if rw == nil || rw.mode == modePassthrough || len(gvrs) == 0 {
+		return out
+	}
+	type waited struct {
+		gvr schema.GroupVersionResource
+		inf clientcache.SharedIndexInformer
+	}
+	var ws []waited
+	syncs := make([]clientcache.InformerSynced, 0, len(gvrs))
+	rw.mu.RLock()
+	for _, gvr := range gvrs {
+		gi, ok := rw.informers[gvr]
+		if !ok {
+			continue
+		}
+		gvr, inf := gvr, gi.Informer()
+		ws = append(ws, waited{gvr: gvr, inf: inf})
+		syncs = append(syncs, func() bool { return inf.HasSynced() || rw.listRefusedNow(gvr) }) // #1532
+	}
+	rw.mu.RUnlock()
+	if len(ws) == 0 {
+		return out
+	}
+	passGrace, quiescence := phase1SyncPassGrace(), phase1SyncQuiescence()
+	start := time.Now()
+	for {
+		passCtx, cancel := context.WithTimeout(ctx, passGrace)
+		synced := clientcache.WaitForCacheSync(passCtx.Done(), syncs...)
+		cancel()
+		if synced || ctx.Err() != nil || time.Since(start) >= quiescence {
+			break
+		}
+	}
+	for _, w := range ws {
+		if w.inf.HasSynced() {
+			out[w.gvr] = true
+		}
+	}
+	return out
 }
 
 // RegisteredGVRs returns a snapshot of every GVR with a registered

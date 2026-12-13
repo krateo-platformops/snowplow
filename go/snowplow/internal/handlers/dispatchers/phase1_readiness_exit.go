@@ -231,7 +231,8 @@ type phase1ExitRecord struct {
 	WalkMs               int64 `json:"walk_ms"`
 	SyncWaitMs           int64 `json:"sync_wait_ms"`
 	ContentPrewarmMs     int64 `json:"content_prewarm_ms"`
-	LiteralStagesMs      int64 `json:"literal_stages_ms"` // #1815: the literal-stage warm (both rounds), part of content_prewarm_ms
+	LiteralStagesMs      int64 `json:"literal_stages_ms"`       // #1815: the literal-stage warm's first round, part of content_prewarm_ms
+	LiteralStagesRetryMs int64 `json:"literal_stages_retry_ms"` // #1815: its second round (sync wait + retries), part of content_prewarm_ms
 	ClusterListPrewarmMs int64 `json:"cluster_list_prewarm_ms"`
 	SeedMs               int64 `json:"seed_ms"`
 }
@@ -248,7 +249,7 @@ func phase1ReadinessExitExpvar() any {
 // Phase1ExitTimings are the ready /readyz body's #407 timing fields, copied
 // from the readiness-exit record. -1 = the step did not run.
 type Phase1ExitTimings struct {
-	ElapsedMs, WalkMs, SyncWaitMs, ContentPrewarmMs, LiteralStagesMs, ClusterListPrewarmMs, SeedMs int64
+	ElapsedMs, WalkMs, SyncWaitMs, ContentPrewarmMs, LiteralStagesMs, LiteralStagesRetryMs, ClusterListPrewarmMs, SeedMs int64
 }
 
 // Phase1ReadinessExitTimings returns the recorded exit's timings; ok is false
@@ -260,7 +261,7 @@ func Phase1ReadinessExitTimings() (t Phase1ExitTimings, ok bool) {
 	}
 	return Phase1ExitTimings{
 		ElapsedMs: r.ElapsedMs, WalkMs: r.WalkMs, SyncWaitMs: r.SyncWaitMs,
-		ContentPrewarmMs: r.ContentPrewarmMs, LiteralStagesMs: r.LiteralStagesMs,
+		ContentPrewarmMs: r.ContentPrewarmMs, LiteralStagesMs: r.LiteralStagesMs, LiteralStagesRetryMs: r.LiteralStagesRetryMs,
 		ClusterListPrewarmMs: r.ClusterListPrewarmMs, SeedMs: r.SeedMs,
 	}, true
 }
@@ -395,9 +396,10 @@ func (p *bootNavProgress) snapshot() navProgressSnapshot {
 // phase1StepTimings carries the per-step wall-clock of phase1WarmupWith so the
 // exit line says WHERE the boot time went (walk / sync barrier / content /
 // literal stages / cluster_list / seed). -1 = the step did not run.
-// literalStages (#1815) is part of content: the literal warm, both rounds.
+// literalStages and literalStagesRetry (#1815) are parts of content: the
+// literal warm's first round, and its second round (sync wait + retries).
 type phase1StepTimings struct {
-	walk, syncWait, content, literalStages, clusterList, seed time.Duration
+	walk, syncWait, content, literalStages, literalStagesRetry, clusterList, seed time.Duration
 }
 
 // stepMs is a step duration in ms, -1 when the step did not run (d < 0). The
@@ -411,7 +413,7 @@ func stepMs(d time.Duration) int64 {
 }
 
 func noPhase1StepTimings() phase1StepTimings {
-	return phase1StepTimings{walk: -1, syncWait: -1, content: -1, literalStages: -1, clusterList: -1, seed: -1}
+	return phase1StepTimings{walk: -1, syncWait: -1, content: -1, literalStages: -1, literalStagesRetry: -1, clusterList: -1, seed: -1}
 }
 
 // classifyPhase1SeedExit derives the outcome + cause of the Step 7.6 seed
@@ -559,6 +561,7 @@ func recordPhase1ReadinessExitWith(classify func() (outcome, cause string), elap
 			SyncWaitMs:                 stepMs(steps.syncWait),
 			ContentPrewarmMs:           stepMs(steps.content),
 			LiteralStagesMs:            stepMs(steps.literalStages),
+			LiteralStagesRetryMs:       stepMs(steps.literalStagesRetry),
 			ClusterListPrewarmMs:       stepMs(steps.clusterList),
 			SeedMs:                     stepMs(steps.seed),
 		}
@@ -604,6 +607,7 @@ func recordPhase1ReadinessExitWith(classify func() (outcome, cause string), elap
 			slog.Int64("sync_wait_ms", rec.SyncWaitMs),
 			slog.Int64("content_prewarm_ms", rec.ContentPrewarmMs),
 			slog.Int64("literal_stages_ms", rec.LiteralStagesMs),
+			slog.Int64("literal_stages_retry_ms", rec.LiteralStagesRetryMs),
 			slog.Int64("cluster_list_prewarm_ms", rec.ClusterListPrewarmMs),
 			slog.Int64("seed_ms", rec.SeedMs),
 			slog.String("effect", effect),
@@ -655,9 +659,9 @@ func SetPhase1StageForTest(stage string) { setPhase1Stage(stage) }
 // RecordPhase1ReadinessExitForTest drives the REAL recorder with explicit
 // per-step timings so a cross-package test (/readyz) reads genuine values.
 // TEST-ONLY.
-func RecordPhase1ReadinessExitForTest(outcome string, elapsed, walk, syncWait, content, literalStages, clusterList, seed time.Duration) {
+func RecordPhase1ReadinessExitForTest(outcome string, elapsed, walk, syncWait, content, literalStages, literalStagesRetry, clusterList, seed time.Duration) {
 	recordPhase1ReadinessExit(outcome, "", elapsed, phase1StepTimings{
-		walk: walk, syncWait: syncWait, content: content, literalStages: literalStages, clusterList: clusterList, seed: seed,
+		walk: walk, syncWait: syncWait, content: content, literalStages: literalStages, literalStagesRetry: literalStagesRetry, clusterList: clusterList, seed: seed,
 	})
 }
 

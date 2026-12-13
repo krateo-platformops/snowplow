@@ -94,6 +94,9 @@ var i1815RAGVR = schema.GroupVersionResource{Group: "templates.krateo.io", Versi
 // only when something first reads it (the S-A arms, third review).
 var i1815FooGVR = schema.GroupVersionResource{Group: "x.example", Version: "v1", Resource: "foos"}
 
+// i1815BarGVR is a second type nothing registers, in the same group/version.
+var i1815BarGVR = schema.GroupVersionResource{Group: "x.example", Version: "v1", Resource: "bars"}
+
 const (
 	i1815Broad  = "i1815-broad"
 	i1815Narrow = "i1815-narrow"
@@ -169,7 +172,7 @@ func newI1815Harness(t *testing.T) *i1815Harness {
 			ObjectMeta: metav1.ObjectMeta{Name: "i1815-lister", ResourceVersion: "1"},
 			Rules: []rbacv1.PolicyRule{
 				{APIGroups: []string{i1815GVR.Group}, Resources: []string{i1815GVR.Resource}, Verbs: []string{"get", "list", "watch"}},
-				{APIGroups: []string{i1815FooGVR.Group}, Resources: []string{i1815FooGVR.Resource}, Verbs: []string{"get", "list", "watch"}},
+				{APIGroups: []string{i1815FooGVR.Group}, Resources: []string{i1815FooGVR.Resource, i1815BarGVR.Resource}, Verbs: []string{"get", "list", "watch"}},
 			},
 		},
 		&rbacv1.ClusterRoleBinding{
@@ -214,6 +217,11 @@ func newI1815Harness(t *testing.T) *i1815Harness {
 	seed = append(seed, &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": i1815FooGVR.Group + "/" + i1815FooGVR.Version, "kind": "Foo",
 		"metadata": map[string]any{"namespace": "team-a", "name": "foo-a", "resourceVersion": "7"},
+	}})
+	listKinds[i1815BarGVR] = "BarList"
+	seed = append(seed, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": i1815BarGVR.Group + "/" + i1815BarGVR.Version, "kind": "Bar",
+		"metadata": map[string]any{"namespace": "team-a", "name": "bar-a", "resourceVersion": "8"},
 	}})
 	h.dyn = dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, listKinds, seed...)
 	rw, err := cache.NewResourceWatcher(context.Background(), h.dyn)

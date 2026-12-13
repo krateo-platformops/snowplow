@@ -52,7 +52,7 @@ var phase1ExitExpvarKeys = []string{
 	// nav_units_aborted it says WHAT a deadline cut lost; without it the claim
 	// "the cut lost only units that can never publish" is unfalsifiable.
 	"nav_units_external",
-	"walk_ms", "sync_wait_ms", "content_prewarm_ms", "literal_stages_ms", "cluster_list_prewarm_ms", "seed_ms",
+	"walk_ms", "sync_wait_ms", "content_prewarm_ms", "literal_stages_ms", "literal_stages_retry_ms", "cluster_list_prewarm_ms", "seed_ms",
 }
 
 // readExitExpvar reads snowplow_phase1_readiness_exit through the REAL
@@ -173,7 +173,7 @@ func TestIssue407_E1_LatchExit_ExpvarHoldsEveryField(t *testing.T) {
 		"nav_boot_passes": 1,
 		// contentWarm is nil in this fixture and the cluster_list prewarm is
 		// gone (#1815): neither runs.
-		"content_prewarm_ms": -1, "literal_stages_ms": -1, "cluster_list_prewarm_ms": -1,
+		"content_prewarm_ms": -1, "literal_stages_ms": -1, "literal_stages_retry_ms": -1, "cluster_list_prewarm_ms": -1,
 	} {
 		if got := expInt(t, m, k); got != want {
 			t.Errorf("E1: %s = %d, want %d", k, got, want)
@@ -269,9 +269,9 @@ func TestIssue407_E2_DeadlineExit_ExpvarHoldsEveryField(t *testing.T) {
 		t.Errorf("E2: seed_ms = %d, want > 0 (the seed ran until the deadline)", got)
 	}
 	// content / cluster_list prewarm are nil in this fixture: not run → -1.
-	if expInt(t, m, "content_prewarm_ms") != -1 || expInt(t, m, "literal_stages_ms") != -1 || expInt(t, m, "cluster_list_prewarm_ms") != -1 {
-		t.Errorf("E2: not-run steps must read -1; got content=%d literal_stages=%d cluster_list=%d",
-			expInt(t, m, "content_prewarm_ms"), expInt(t, m, "literal_stages_ms"), expInt(t, m, "cluster_list_prewarm_ms"))
+	if expInt(t, m, "content_prewarm_ms") != -1 || expInt(t, m, "literal_stages_ms") != -1 || expInt(t, m, "literal_stages_retry_ms") != -1 || expInt(t, m, "cluster_list_prewarm_ms") != -1 {
+		t.Errorf("E2: not-run steps must read -1; got content=%d literal_stages=%d literal_stages_retry=%d cluster_list=%d",
+			expInt(t, m, "content_prewarm_ms"), expInt(t, m, "literal_stages_ms"), expInt(t, m, "literal_stages_retry_ms"), expInt(t, m, "cluster_list_prewarm_ms"))
 	}
 
 	// The late latch fire must not move the published record.
@@ -297,12 +297,12 @@ func TestIssue407_E3_ExplicitTimings_ExactValues(t *testing.T) {
 	_ = captureExitLogs(t)
 	recordPhase1ReadinessExit(phase1ExitDeadline, "pip_global_timeout", 9500*time.Millisecond, phase1StepTimings{
 		walk: 1100 * time.Millisecond, syncWait: 2200 * time.Millisecond, content: 3300 * time.Millisecond,
-		literalStages: 170 * time.Millisecond, clusterList: 440 * time.Millisecond, seed: 2460 * time.Millisecond,
+		literalStages: 170 * time.Millisecond, literalStagesRetry: 55 * time.Millisecond, clusterList: 440 * time.Millisecond, seed: 2460 * time.Millisecond,
 	})
 	m := readExitExpvar(t)
 	for k, want := range map[string]int64{
 		"elapsed_ms": 9500, "walk_ms": 1100, "sync_wait_ms": 2200, "content_prewarm_ms": 3300,
-		"literal_stages_ms": 170, "cluster_list_prewarm_ms": 440, "seed_ms": 2460,
+		"literal_stages_ms": 170, "literal_stages_retry_ms": 55, "cluster_list_prewarm_ms": 440, "seed_ms": 2460,
 	} {
 		if got := expInt(t, m, k); got != want {
 			t.Errorf("E3: %s = %d, want %d", k, got, want)
@@ -312,7 +312,7 @@ func TestIssue407_E3_ExplicitTimings_ExactValues(t *testing.T) {
 		t.Errorf("E3: outcome/cause = %v/%v", m["outcome"], m["deadline_cause"])
 	}
 	tm, ok := Phase1ReadinessExitTimings()
-	if !ok || tm != (Phase1ExitTimings{ElapsedMs: 9500, WalkMs: 1100, SyncWaitMs: 2200, ContentPrewarmMs: 3300, LiteralStagesMs: 170, ClusterListPrewarmMs: 440, SeedMs: 2460}) {
+	if !ok || tm != (Phase1ExitTimings{ElapsedMs: 9500, WalkMs: 1100, SyncWaitMs: 2200, ContentPrewarmMs: 3300, LiteralStagesMs: 170, LiteralStagesRetryMs: 55, ClusterListPrewarmMs: 440, SeedMs: 2460}) {
 		t.Errorf("E3: Phase1ReadinessExitTimings = %+v ok=%v", tm, ok)
 	}
 }
@@ -395,7 +395,7 @@ func TestIssue407_E5_BootAborted_AbortCauseSet_DeadlineCauseEmpty(t *testing.T) 
 			if m["deadline_cause"] != "" {
 				t.Errorf("#407 RED: deadline_cause = %v on a boot abort, want empty (the abort cause leaked)", m["deadline_cause"])
 			}
-			for _, k := range []string{"walk_ms", "sync_wait_ms", "content_prewarm_ms", "literal_stages_ms", "cluster_list_prewarm_ms", "seed_ms"} {
+			for _, k := range []string{"walk_ms", "sync_wait_ms", "content_prewarm_ms", "literal_stages_ms", "literal_stages_retry_ms", "cluster_list_prewarm_ms", "seed_ms"} {
 				if got := expInt(t, m, k); got != -1 {
 					t.Errorf("%s = %d on a pre-walk abort, want -1 (step not run)", k, got)
 				}

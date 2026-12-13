@@ -164,7 +164,7 @@ func TestIssue1815_W4_TheLiteralPassWarmsEachDistinctCallOnce(t *testing.T) {
 	before := store.Stats()
 	var literal time.Duration = -1
 	start := time.Now()
-	h.i1815ContentPassBootAll(withLiteralStagesTiming(context.Background(), &literal), t, ras...)
+	h.i1815ContentPassBootAll(withLiteralStagesTiming(context.Background(), &literal, nil), t, ras...)
 	total := time.Since(start)
 	after := store.Stats()
 	fills := after.StoreTotal - before.StoreTotal

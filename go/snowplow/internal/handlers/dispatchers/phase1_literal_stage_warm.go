@@ -43,8 +43,9 @@
 // The Step 7 barrier waited only for the informers registered before it, so
 // nothing would wait for this one. The first round runs before the full
 // resolves and keeps those calls; after the full resolves, the second round
-// waits for each such type to sync, bounded by the phase-1 budget, and warms
-// each kept call once more. The cell is then resident before Ready.
+// waits for those types together, bounded like one Step 7 sync pass, and
+// warms once more each kept call whose type synced. The cell is then
+// resident before Ready (retryNotSyncedLiteralCalls).
 //
 // Nothing here knows a GVR, a page or a widget: the rule is a property of the
 // stage.
@@ -53,7 +54,6 @@ package dispatchers
 import (
 	"context"
 	"log/slog"
-	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -120,21 +120,28 @@ func literalCallsOf(cr *templatesv1.RESTAction) []literalCall {
 }
 
 // notSyncedCall is a literal call dropped because its type's informer had not
-// synced (the first round registered it), with the type it waits on.
+// synced, with that type. preRegistered: the type had an informer before the
+// first round (the Step 7 barrier already waited on it); otherwise the first
+// round registered it.
 type notSyncedCall struct {
-	call literalCall
-	gvr  schema.GroupVersionResource
+	call          literalCall
+	gvr           schema.GroupVersionResource
+	preRegistered bool
 }
 
 // literalStagesResult is what one literal-stage warm did. Stages counts the
 // literal stages of every RESTAction; calls the distinct calls among them;
 // each call's first round ends warmed, not servable, not synced (dropped; no
-// call sent to the apiserver) or in error. Retried counts the not-synced calls
-// warmed again after their type synced, retriedWarmed those the retry warmed.
+// call sent to the apiserver) or in error. The second round: waitedTypes is
+// how many types it waited on, unsyncedTypes how many not-synced types were
+// still unsynced after it; retried counts the calls warmed again (their type
+// had synced), retriedWarmed those the retry warmed, dropped the not-synced
+// calls left cold (their type had not synced, or ctx ended).
 type literalStagesResult struct {
 	restactions, stages, calls                 int
 	warmed, notServable, notSynced, errorCalls int
-	retried, retriedWarmed                     int
+	waitedTypes, unsyncedTypes                 int
+	retried, retriedWarmed, dropped            int
 	elapsed, retryElapsed                      time.Duration
 	pending                                    []notSyncedCall
 }
@@ -153,6 +160,12 @@ func warmLiteralStages(ctx, rctx context.Context, fetched []fetchedRESTAction) *
 	res := &literalStagesResult{}
 	seen := map[string]struct{}{}
 	wctx := cache.WithDepGenSink(rctx) // #375 — a real dep-gen sink, as the full resolves install
+	// The types with an informer before this round: the Step 7 barrier
+	// already waited on them, so the second round does not wait on them again.
+	registered := map[schema.GroupVersionResource]bool{}
+	for _, gvr := range cache.Global().RegisteredGVRs() {
+		registered[gvr] = true
+	}
 	for _, f := range fetched {
 		if ctx.Err() != nil {
 			break
@@ -180,7 +193,7 @@ func warmLiteralStages(ctx, rctx context.Context, fetched []fetchedRESTAction) *
 				res.notServable++
 			case restactionsapi.ContentNotSynced:
 				res.notSynced++
-				res.pending = append(res.pending, notSyncedCall{call: c, gvr: gvr})
+				res.pending = append(res.pending, notSyncedCall{call: c, gvr: gvr, preRegistered: registered[gvr]})
 			default:
 				res.errorCalls++
 			}
@@ -191,40 +204,65 @@ func warmLiteralStages(ctx, rctx context.Context, fetched []fetchedRESTAction) *
 }
 
 // retryNotSyncedLiteralCalls is the literal warm's SECOND ROUND (#1815 S-A),
-// run after the full resolves. A call dropped in the first round because its
-// type's informer had not synced — a type nothing else registered, whose
-// informer the first round itself started, so the Step 7 sync barrier never
-// waited for it — would leave its cell cold at Ready. Here the pass waits for
-// each such type to sync (WaitForGVRSync: false at once for a type that is not
-// registered, early on a terminal LIST refusal), bounded by ctx, the phase-1
-// budget, as the Step 7 barrier is; then it warms each dropped call once more.
-// The full resolves ran first, so their time is not spent behind this wait.
-// When ctx ends first, the pass ends as it always did: what is left is filled
-// by its first customer read.
+// run after the full resolves, so their time is never spent behind it. A call
+// dropped in the first round because its type's informer had not synced would
+// leave its cell cold at Ready. Typically the first round itself registered
+// the type (nothing else had), so the Step 7 barrier never waited for it.
+//
+//   - The types the first round registered are waited on ALL TOGETHER under
+//     the Step 7 barrier's own policy (cache.WaitInformersSynced: its
+//     per-pass grace, its quiescence rule, its #1532 exit on a refused
+//     LIST). A type whose LIST keeps failing costs one sync pass at most,
+//     never the phase-1 budget, so the seed after the pass keeps its budget.
+//   - The types registered before the first round are not waited on again:
+//     the barrier already did, and gave up on those still unsynced.
+//   - The types that synced are confirmed in one discovery batch
+//     (ConfirmResourceTypes): servability needs the type confirmed, and the
+//     registration's own confirm runs asynchronously, so it may land after
+//     the type synced. A discovery read, not the stage's call.
+//   - Every call whose type has synced is warmed once more, whatever happened
+//     to the other types. The others are dropped, still without being sent
+//     to the apiserver: their first customer read fills them.
+//
+// When ctx ends first, the pass ends as it always did.
 func retryNotSyncedLiteralCalls(ctx, rctx context.Context, res *literalStagesResult) {
 	if res == nil || len(res.pending) == 0 {
 		return
 	}
 	start := time.Now()
 	defer func() { res.retryElapsed = time.Since(start) }()
-	// One wait per distinct type. A wait that ends unsynced (budget out, LIST
-	// refused, type not registered) does not stop the retry: the retried call
-	// is then dropped again, still without being sent to the apiserver.
-	waited := map[schema.GroupVersionResource]struct{}{}
+	rw := cache.Global()
+	var toWait []schema.GroupVersionResource
+	seen := map[schema.GroupVersionResource]struct{}{}
 	for _, p := range res.pending {
-		if _, done := waited[p.gvr]; done {
+		if _, dup := seen[p.gvr]; dup || p.preRegistered {
 			continue
 		}
-		if ctx.Err() != nil {
-			return
-		}
-		waited[p.gvr] = struct{}{}
-		cache.Global().WaitForGVRSync(ctx, p.gvr, phase1Remaining(ctx))
+		seen[p.gvr] = struct{}{}
+		toWait = append(toWait, p.gvr)
 	}
+	res.waitedTypes = len(toWait)
+	synced := rw.WaitInformersSynced(ctx, toWait)
+	var confirm []schema.GroupVersionResource
+	unsynced := map[schema.GroupVersionResource]struct{}{}
+	for _, p := range res.pending {
+		if p.preRegistered && !synced[p.gvr] && rw.IsSynced(p.gvr) {
+			synced[p.gvr] = true
+		}
+		if !synced[p.gvr] {
+			unsynced[p.gvr] = struct{}{}
+		}
+	}
+	for gvr := range synced {
+		confirm = append(confirm, gvr)
+	}
+	res.unsyncedTypes = len(unsynced)
+	rw.ConfirmResourceTypes(ctx, confirm)
 	wctx := cache.WithDepGenSink(rctx)
 	for _, p := range res.pending {
-		if ctx.Err() != nil {
-			return
+		if !synced[p.gvr] || ctx.Err() != nil {
+			res.dropped++
+			continue
 		}
 		res.retried++
 		if out, _, _ := warmContentCallFn(wctx, p.call.path, p.call.headers); out == restactionsapi.ContentWarmed {
@@ -233,24 +271,22 @@ func retryNotSyncedLiteralCalls(ctx, rctx context.Context, res *literalStagesRes
 	}
 }
 
-// phase1Remaining is ctx's remaining time: the bound of a wait that must end
-// with the phase-1 budget. A ctx without a deadline is bounded by its
-// cancellation alone, as the Step 7 barrier is.
-func phase1Remaining(ctx context.Context) time.Duration {
-	if dl, ok := ctx.Deadline(); ok {
-		return time.Until(dl)
-	}
-	return time.Duration(math.MaxInt64)
-}
-
-// logLiteralStages records the literal warm's time (literal_stages_ms: both
-// rounds) and emits its one log line, after the second round.
+// logLiteralStages records the literal warm's times (literal_stages_ms: the
+// first round; literal_stages_retry_ms: the second round, its sync wait
+// included) and emits its one log line, after the second round. The line is
+// a WARN when the second round left cells cold (a type still unsynced, or a
+// retried call not warmed): production logs at WARN, and that is the case an
+// operator needs to see. Counts only.
 func logLiteralStages(ctx context.Context, res *literalStagesResult) {
 	if res == nil {
 		return
 	}
-	recordLiteralStagesTiming(ctx, res.elapsed+res.retryElapsed)
-	slog.Default().Info("content.prewarm.literal_stages",
+	recordLiteralStagesTiming(ctx, res.elapsed, res.retryElapsed)
+	level := slog.LevelInfo
+	if res.unsyncedTypes > 0 || res.retriedWarmed < res.retried {
+		level = slog.LevelWarn
+	}
+	slog.Default().Log(ctx, level, "content.prewarm.literal_stages",
 		slog.String("subsystem", "cache"),
 		slog.Int("restactions", res.restactions),
 		slog.Int("stages", res.stages),
@@ -259,8 +295,11 @@ func logLiteralStages(ctx context.Context, res *literalStagesResult) {
 		slog.Int("not_servable", res.notServable),
 		slog.Int("not_synced", res.notSynced),
 		slog.Int("error", res.errorCalls),
+		slog.Int("waited_types", res.waitedTypes),
+		slog.Int("unsynced_types", res.unsyncedTypes),
 		slog.Int("retried", res.retried),
 		slog.Int("retried_warmed", res.retriedWarmed),
+		slog.Int("dropped", res.dropped),
 		slog.Int64("elapsed_ms", res.elapsed.Milliseconds()),
 		slog.Int64("retry_ms", res.retryElapsed.Milliseconds()),
 	)
@@ -268,14 +307,27 @@ func logLiteralStages(ctx context.Context, res *literalStagesResult) {
 
 type literalStagesTimingKey struct{}
 
-// withLiteralStagesTiming makes the literal-stage warm under ctx record its
-// elapsed time into *d (phase1WarmupWith's step timings).
-func withLiteralStagesTiming(ctx context.Context, d *time.Duration) context.Context {
-	return context.WithValue(ctx, literalStagesTimingKey{}, d)
+// literalStagesTiming is where the literal warm records its two rounds' times
+// (phase1WarmupWith's step timings).
+type literalStagesTiming struct {
+	first, retry *time.Duration
 }
 
-func recordLiteralStagesTiming(ctx context.Context, elapsed time.Duration) {
-	if d, ok := ctx.Value(literalStagesTimingKey{}).(*time.Duration); ok && d != nil {
-		*d = elapsed
+// withLiteralStagesTiming makes the literal-stage warm under ctx record its
+// first round's time into *first and its second round's into *retry.
+func withLiteralStagesTiming(ctx context.Context, first, retry *time.Duration) context.Context {
+	return context.WithValue(ctx, literalStagesTimingKey{}, literalStagesTiming{first: first, retry: retry})
+}
+
+func recordLiteralStagesTiming(ctx context.Context, first, retry time.Duration) {
+	tm, ok := ctx.Value(literalStagesTimingKey{}).(literalStagesTiming)
+	if !ok {
+		return
+	}
+	if tm.first != nil {
+		*tm.first = first
+	}
+	if tm.retry != nil {
+		*tm.retry = retry
 	}
 }

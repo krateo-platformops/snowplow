@@ -21,11 +21,15 @@ package dispatchers
 
 import (
 	"context"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/krateo-platformops/plumbing/ptr"
 	templates "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	restactionsapi "github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 // i1815FooStage is a literal cluster-scope LIST of the type nothing registers.
@@ -102,7 +106,37 @@ func TestIssue1815_U2_LiteralListOfAnUnregisteredTypeAfterAFailingStageIsWarmBef
 	}
 	foos := i1815FooStage()
 	foos.DependsOn = &templates.Dependency{Name: "gate"}
+	// N-1 (fourth review): the warm's later call of the foos path must find
+	// the cell still absent, so the full resolve (which stops at the failing
+	// stage) did not fill it and this arm cannot pass without the retry.
+	var fooWarms, residentAtRetry atomic.Int64
+	orig := warmContentCallFn
+	t.Cleanup(func() { warmContentCallFn = orig })
+	warmContentCallFn = func(ctx context.Context, path string, headers []string) (restactionsapi.ContentWarmOutcome, schema.GroupVersionResource, error) {
+		if path == foos.Path {
+			if fooWarms.Add(1) > 1 {
+				if _, ok := cache.ResolvedCache().GetNoTouch(i1815FooCellKey()); ok {
+					residentAtRetry.Add(1)
+				}
+			}
+		}
+		return orig(ctx, path, headers)
+	}
 	h.i1815ContentPassBootAll(context.Background(), t, i1815NamedRA("i1815-foos-gated", gate, foos))
+	if fooWarms.Load() < 2 {
+		t.Fatalf("RED #1815 S-A (u2): the warm called the foos path %d time(s); the not-synced call was never retried", fooWarms.Load())
+	}
+	if residentAtRetry.Load() != 0 {
+		t.Fatalf("(u2) precondition: the foos cell was already resident when the warm retried it — the full resolve reached the stage, so this arm would not test the retry")
+	}
+	h.dialMu.Lock()
+	for _, d := range h.dialLog {
+		if strings.Contains(d, "/apis/x.example/") {
+			h.dialMu.Unlock()
+			t.Fatalf("(u2) precondition: the full resolve dialled the foos stage (%s) — it must stop at the failing stage", d)
+		}
+	}
+	h.dialMu.Unlock()
 	// The failing stage's endpoint read may reach the apiserver: not judged.
 	h.dialMu.Lock()
 	h.dialLog = nil

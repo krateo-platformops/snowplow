@@ -38,7 +38,7 @@ type readyzInfo struct {
 	Outcome string `json:"outcome,omitempty"`
 	// #407 (ready only): the readiness-exit record's timings — elapsed_ms
 	// (Phase1Warmup start to flip) and the per-step walk / sync_wait /
-	// content_prewarm (of which literal_stages, #1815) / cluster_list_prewarm /
+	// content_prewarm (of which literal_stages and literal_stages_retry, #1815) / cluster_list_prewarm /
 	// seed wall-clock in ms (-1 = the step did not run). The same values as snowplow_phase1_readiness_exit.
 	// Omitted when no exit was recorded.
 	ElapsedMs            *int64 `json:"elapsed_ms,omitempty"`
@@ -46,6 +46,7 @@ type readyzInfo struct {
 	SyncWaitMs           *int64 `json:"sync_wait_ms,omitempty"`
 	ContentPrewarmMs     *int64 `json:"content_prewarm_ms,omitempty"`
 	LiteralStagesMs      *int64 `json:"literal_stages_ms,omitempty"`
+	LiteralStagesRetryMs *int64 `json:"literal_stages_retry_ms,omitempty"`
 	ClusterListPrewarmMs *int64 `json:"cluster_list_prewarm_ms,omitempty"`
 	SeedMs               *int64 `json:"seed_ms,omitempty"`
 }
@@ -110,7 +111,7 @@ func ReadyCheck() http.HandlerFunc {
 			if tm, ok := dispatchers.Phase1ReadinessExitTimings(); ok {
 				body.ElapsedMs, body.WalkMs, body.SyncWaitMs = &tm.ElapsedMs, &tm.WalkMs, &tm.SyncWaitMs
 				body.ContentPrewarmMs, body.ClusterListPrewarmMs, body.SeedMs = &tm.ContentPrewarmMs, &tm.ClusterListPrewarmMs, &tm.SeedMs
-				body.LiteralStagesMs = &tm.LiteralStagesMs
+				body.LiteralStagesMs, body.LiteralStagesRetryMs = &tm.LiteralStagesMs, &tm.LiteralStagesRetryMs
 			}
 		} else {
 			body.Reason = dispatchers.Phase1WarmingReason()
