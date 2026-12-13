@@ -35,6 +35,7 @@ package cache
 // group is served. It holds no identity.
 
 import (
+	"context"
 	"log/slog"
 	"time"
 
@@ -53,7 +54,14 @@ var unservedAnswered = map[string]map[schema.GroupVersionResource]struct{}{}
 // not the core group, and a successful ServerGroups does not list it. On true,
 // gvr is registered so the group's appearance dirty-marks the answer. Never
 // dials the resource; reads ServerGroups at most once per memo window.
-func AnswerUnservedGroup(gvr schema.GroupVersionResource) bool {
+//
+// #443: an inert (dry-run) resolve gets the same answer, since it is a read of a
+// cluster fact, but registers nothing: it stores no cell, so there is no answer
+// to re-resolve, and it leaves no registry entry behind. The marks a memo
+// refresh delivers here are still fired under the flag. They belong to answers
+// other resolves stored, and the refresh has already taken them out of the
+// registry, so withholding them would lose them.
+func AnswerUnservedGroup(ctx context.Context, gvr schema.GroupVersionResource) bool {
 	if gvr.Group == "" || Disabled() {
 		return false
 	}
@@ -67,13 +75,15 @@ func AnswerUnservedGroup(gvr schema.GroupVersionResource) bool {
 	if ok {
 		if _, served := set[gvr.Group]; !served {
 			absent = true
-			byGVR := unservedAnswered[gvr.Group]
-			if byGVR == nil {
-				byGVR = map[schema.GroupVersionResource]struct{}{}
-				unservedAnswered[gvr.Group] = byGVR
-			}
-			byGVR[gvr] = struct{}{}
 		}
+	}
+	if absent && !Inert(ctx) {
+		byGVR := unservedAnswered[gvr.Group]
+		if byGVR == nil {
+			byGVR = map[schema.GroupVersionResource]struct{}{}
+			unservedAnswered[gvr.Group] = byGVR
+		}
+		byGVR[gvr] = struct{}{}
 	}
 	servedGroupsMu.Unlock()
 	markGroupsServed(appeared)

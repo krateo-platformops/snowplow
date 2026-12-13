@@ -476,7 +476,7 @@ func dispatchViaInternalRESTConfig(ctx context.Context, call httpcall.RequestOpt
 		// #1817 — a resource whose group the apiserver does not serve: its 404
 		// is the answer, without the dial (after the pre-dial authorization
 		// above, whose deny keeps branch C's 403). unserved_answer.go.
-		if cache.AnswerUnservedGroup(gvr) {
+		if cache.AnswerUnservedGroup(ctx, gvr) {
 			return nil, false, errUnservedResource()
 		}
 		// #1054 — one apiserver GET: its attempts (client-go retries a 429),
@@ -635,7 +635,7 @@ func dispatchViaInternalRESTConfig(ctx context.Context, call httpcall.RequestOpt
 	// the ServiceAccount's 404 is the answer, without the dial. A LIST here is
 	// never authorized per identity (its narrowing is per item), so the answer
 	// is the one the ServiceAccount dial would carry. unserved_answer.go.
-	if cache.AnswerUnservedGroup(gvr) {
+	if cache.AnswerUnservedGroup(ctx, gvr) {
 		return nil, false, errUnservedResource()
 	}
 	if rw, haveRW := cache.ServeWatcherFromContext(ctx); haveRW {

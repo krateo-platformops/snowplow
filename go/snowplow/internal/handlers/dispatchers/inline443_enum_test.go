@@ -100,6 +100,10 @@ var cacheAllow443 = map[string]cacheClass443{
 	// #765 — the stamp-gated refresher read: GetNoTouch (no warmth), and the
 	// served-cell note only for an accepted cell, under its own cache.Inert check.
 	"ServeCellIf": gatedInCache443,
+	// #1817 — a read of the served-group set; the answer's registration (which
+	// lets the group's appearance dirty-mark the stored 404) is skipped under
+	// cache.Inert, since an inert resolve stores no cell to re-resolve.
+	"AnswerUnservedGroup": gatedInCache443,
 	// --- #854 incremental list cell -------------------------------------------
 	// Snapshot catches the cell up with the informer (drains its pending keys
 	// into a new generation): identity-free state that mirrors cluster facts,

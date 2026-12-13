@@ -92,22 +92,22 @@ func TestIssue1817_AnswerUnservedGroup_ThreeState(t *testing.T) {
 	d := &u1817Groups{}
 	rw.SetDiscoveryClient(d)
 
-	if AnswerUnservedGroup(schema.GroupVersionResource{Version: "v1", Resource: "pods"}) {
+	if AnswerUnservedGroup(context.Background(), schema.GroupVersionResource{Version: "v1", Resource: "pods"}) {
 		t.Fatal("the core group was answered not served")
 	}
-	if !AnswerUnservedGroup(u1817GVR) {
+	if !AnswerUnservedGroup(context.Background(), u1817GVR) {
 		t.Fatal("a group a successful ServerGroups lacks was not answered")
 	}
 
 	ResetServedGroupsMemoForTest()
 	d.fail.Store(true)
-	if AnswerUnservedGroup(u1817GVR) {
+	if AnswerUnservedGroup(context.Background(), u1817GVR) {
 		t.Fatal("a failed ServerGroups (no prior snapshot) was read as absence")
 	}
 
 	ResetServedGroupsMemoForTest()
 	rw.SetDiscoveryClient(u1817ResourcesOnly{})
-	if AnswerUnservedGroup(u1817GVR) {
+	if AnswerUnservedGroup(context.Background(), u1817GVR) {
 		t.Fatal("a discovery client without ServerGroups was read as absence")
 	}
 
@@ -115,15 +115,40 @@ func TestIssue1817_AnswerUnservedGroup_ThreeState(t *testing.T) {
 	d.fail.Store(false)
 	d.served.Store(true)
 	rw.SetDiscoveryClient(d)
-	if AnswerUnservedGroup(u1817GVR) {
+	if AnswerUnservedGroup(context.Background(), u1817GVR) {
 		t.Fatal("a served group was answered not served")
 	}
 
 	t.Setenv("CACHE_ENABLED", "false")
 	ResetServedGroupsMemoForTest()
 	d.served.Store(false)
-	if AnswerUnservedGroup(u1817GVR) {
+	if AnswerUnservedGroup(context.Background(), u1817GVR) {
 		t.Fatal("cache off: answered without the cache")
+	}
+}
+
+// #443: an inert (dry-run) resolve gets the answer but registers nothing; a
+// normal resolve of the same GVR registers it.
+func TestIssue1817_AnswerUnservedGroup_InertRegistersNothing(t *testing.T) {
+	rw := u1817Watcher(t)
+	rw.SetDiscoveryClient(&u1817Groups{})
+	registered := func() int {
+		servedGroupsMu.Lock()
+		defer servedGroupsMu.Unlock()
+		return len(unservedAnswered[u1817GVR.Group])
+	}
+
+	if !AnswerUnservedGroup(WithInert(context.Background()), u1817GVR) {
+		t.Fatal("an inert resolve was not answered")
+	}
+	if n := registered(); n != 0 {
+		t.Fatalf("an inert resolve registered %d answers; want 0", n)
+	}
+	if !AnswerUnservedGroup(context.Background(), u1817GVR) {
+		t.Fatal("a normal resolve was not answered")
+	}
+	if n := registered(); n != 1 {
+		t.Fatalf("a normal resolve registered %d answers; want 1", n)
 	}
 }
 
@@ -146,7 +171,7 @@ func TestIssue1817_GroupServed_MarksListAndExactEdges_NoCRDEvent(t *testing.T) {
 	Deps().RecordList(ctx, "k-list", u1817GVR, "")
 	Deps().Record(ctx, "k-get", u1817GVR, "agents", "helper")
 	Deps().Record(ctx, "k-other", schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles"}, "x", "y")
-	if !AnswerUnservedGroup(u1817GVR) {
+	if !AnswerUnservedGroup(context.Background(), u1817GVR) {
 		t.Fatal("PRE: the group must be answered not served")
 	}
 
@@ -182,12 +207,12 @@ func TestIssue1817_GroupServed_MemoRefreshByAnyReaderMarks(t *testing.T) {
 	rw.SetDiscoveryClient(d)
 	marks := u1817CaptureMarks(t)
 	Deps().RecordList(context.Background(), "k-list", u1817GVR, "")
-	if !AnswerUnservedGroup(u1817GVR) {
+	if !AnswerUnservedGroup(context.Background(), u1817GVR) {
 		t.Fatal("PRE: the group must be answered not served")
 	}
 	d.served.Store(true)
 	InvalidateServedGroupsMemo()
-	if AnswerUnservedGroup(schema.GroupVersionResource{Group: u1817GVR.Group, Version: "v1", Resource: "tools"}) {
+	if AnswerUnservedGroup(context.Background(), schema.GroupVersionResource{Group: u1817GVR.Group, Version: "v1", Resource: "tools"}) {
 		t.Fatal("a served group was answered not served after the memo was invalidated")
 	}
 	if marks.count("k-list") != 1 {

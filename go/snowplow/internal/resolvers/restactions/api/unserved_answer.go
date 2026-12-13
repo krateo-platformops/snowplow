@@ -83,7 +83,7 @@ func (r *resolveRun) answerUnservedForRequester(ctx context.Context, dictMu *syn
 		return false
 	}
 	gvr, namespace, name, ok := cache.ParseAPIServerPathToDep(call.Path)
-	if !ok || !cache.AnswerUnservedGroup(gvr) {
+	if !ok || !cache.AnswerUnservedGroup(ctx, gvr) {
 		return false
 	}
 	user, err := xcontext.UserInfo(ctx)
