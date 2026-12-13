@@ -1229,33 +1229,173 @@ func TestIssue1817_InitialListCRD_Serving_Dials(t *testing.T) {
 	}
 }
 
-// #1819 review round 6 SF-2: registration follows the cell's class, the
-// Put-gate's own fact. The same resolve's answer is registered when an
-// identity-bound cell stores it, and not when the cell's class is
-// identity-free (the Put-gate declines that cell, so nothing holds the 404).
+// u1817Verdict is the Put-gate verdict of a resolve on ctx that answered gvr
+// "not served" (NoteUnservedAnswer, with the definite-answer bumps
+// recordUnservedAnswer makes), for a cell of class.
+func u1817Verdict(ctx context.Context, gvr schema.GroupVersionResource, class string) PutVerdict {
+	rctx, g := WithChildPutGateSinks(ctx)
+	g.Stage.Bump("agents", "")
+	g.Forbidden.BumpStage()
+	NoteUnservedAnswer(rctx, gvr)
+	return PutGateVerdict(g, class)
+}
+
+// #1819 review round 6 SF-2 (round 7 N-1: each class on its own registry, and
+// the identity-free rows test the registration, not only the Put-gate). The
+// same resolve's answer is registered when an identity-bound cell stores it.
+// For an identity-free class the verdict carries no answer at all, so even a
+// write that ignored its decline would register nothing.
 func TestIssue1817_Registration_FollowsTheCellsClass(t *testing.T) {
+	for _, class := range append(IdentityFreeClasses(), "restactions", "widgets", CacheEntryClassRAFullList) {
+		t.Run(class, func(t *testing.T) {
+			rw := u1817Watcher(t)
+			d := &u1817Groups{}
+			rw.SetDiscoveryClient(d)
+			u1817Prime(d)
+			if !AnswerUnservedGroup(context.Background(), u1817GVR) {
+				t.Fatal("PRE: the group must be answered not served")
+			}
+			key := "k-r7-" + class
+			v := u1817Verdict(u1817Cell(key, u1817GVR), u1817GVR, class)
+			if IsIdentityFreeClass(class) {
+				if v.Store() {
+					t.Fatalf("PRE: the Put-gate admitted a stage error into the identity-free class %s", class)
+				}
+				registerStoredUnserved(v, key) // as a write that ignored the decline would
+				if n := UnservedAnswersRegisteredForTest(); n != 0 {
+					t.Fatalf("RED: an identity-free %s cell's verdict registered %d entries; want 0", class, n)
+				}
+				return
+			}
+			if !v.Store() || !v.DenialOnly() {
+				t.Fatalf("PRE: the Put-gate did not admit a denial-only %s cell (%+v)", class, v)
+			}
+			if !newResolvedCache(100, 1<<30, time.Hour).PutResolved(v, key, &ResolvedEntry{RawJSON: []byte(`{"agents":0}`)}) {
+				t.Fatalf("PRE: the %s cell was not stored", class)
+			}
+			if n := UnservedAnswersRegisteredForTest(); n != 1 {
+				t.Fatalf("RED: a stored identity-bound %s cell holding the 404: %d entries; want 1", class, n)
+			}
+		})
+	}
+}
+
+// #1819 review round 7 S-1: every verdict-gated write that can store a cell
+// registers the answers its verdict carries. One row per writer; a row fails
+// alone when its writer does not register.
+func TestIssue1817_EveryGatedWriter_RegistersTheStoredAnswer(t *testing.T) {
+	entry := func() *ResolvedEntry { return &ResolvedEntry{RawJSON: []byte(`{"agents":0}`)} }
+	full := func() map[string]any { return map[string]any{"agents": 0} }
+	raIn := ResolvedKeyInputs{CacheEntryClass: CacheEntryClassRAFullList, Group: "templates.krateo.io", Version: "v1", Resource: "restactions", Namespace: "ns", Name: "ra"}
+	// live seeds a resident cell for the replace writers (they never insert).
+	live := func(c *ResolvedCacheStore, key string) {
+		if !c.PutResolved(PutVerdict{decision: PutStore}, key, entry()) {
+			t.Fatal("PRE: the resident cell was not stored")
+		}
+	}
+	type writer func(ctx context.Context, c *ResolvedCacheStore, v PutVerdict, key string) bool
+	rows := []struct {
+		name  string
+		class string
+		write writer
+	}{
+		{"PutResolved", "restactions", func(_ context.Context, c *ResolvedCacheStore, v PutVerdict, key string) bool {
+			return c.PutResolved(v, key, entry())
+		}},
+		{"PutResolvedIfGen", "restactions", func(ctx context.Context, c *ResolvedCacheStore, v PutVerdict, key string) bool {
+			return c.PutResolvedIfGen(ctx, v, key, entry(), c.CaptureGen(key))
+		}},
+		{"PutResolvedIfGenOutcome", "restactions", func(ctx context.Context, c *ResolvedCacheStore, v PutVerdict, key string) bool {
+			return c.PutResolvedIfGenOutcome(ctx, v, key, entry(), c.CaptureGen(key)).Stored()
+		}},
+		{"PutResolvedThenRemark", "restactions", func(ctx context.Context, c *ResolvedCacheStore, v PutVerdict, key string) bool {
+			return c.PutResolvedThenRemark(ctx, v, key, entry()).Stored()
+		}},
+		{"PutResolvedEndingKnownStale", "widgets", func(ctx context.Context, c *ResolvedCacheStore, v PutVerdict, key string) bool {
+			return c.PutResolvedEndingKnownStale(ctx, v, key, entry()).Stored()
+		}},
+		{"ReplaceResolvedIfGen", "restactions", func(ctx context.Context, c *ResolvedCacheStore, v PutVerdict, key string) bool {
+			live(c, key)
+			return c.ReplaceResolvedIfGen(ctx, v, key, entry(), c.CaptureGen(key))
+		}},
+		{"ReplaceResolvedIfGenRefresh", "restactions", func(ctx context.Context, c *ResolvedCacheStore, v PutVerdict, key string) bool {
+			live(c, key)
+			return c.ReplaceResolvedIfGenRefresh(ctx, v, key, entry(), c.CaptureGen(key)).Stored()
+		}},
+		{"PutRAFullList", CacheEntryClassRAFullList, func(_ context.Context, c *ResolvedCacheStore, v PutVerdict, key string) bool {
+			_, _ = c.PutRAFullList(v, key, raIn, full())
+			_, ok := c.GetNoTouch(key)
+			return ok
+		}},
+		{"PutRAFullListIfGen", CacheEntryClassRAFullList, func(ctx context.Context, c *ResolvedCacheStore, v PutVerdict, key string) bool {
+			return c.PutRAFullListIfGen(ctx, v, key, raIn, full(), c.CaptureGen(key))
+		}},
+		{"PutRAFullListIfGenOutcome", CacheEntryClassRAFullList, func(ctx context.Context, c *ResolvedCacheStore, v PutVerdict, key string) bool {
+			return c.PutRAFullListIfGenOutcome(ctx, v, key, raIn, full(), "", c.CaptureGen(key)).Stored()
+		}},
+	}
+	for _, r := range rows {
+		t.Run(r.name, func(t *testing.T) {
+			rw := u1817Watcher(t)
+			d := &u1817Groups{}
+			rw.SetDiscoveryClient(d)
+			u1817Prime(d)
+			key := "k-r7-writer-" + r.name
+			cell := u1817Cell(key, u1817GVR)
+			v := u1817Verdict(cell, u1817GVR, r.class)
+			if !v.Store() || !v.DenialOnly() {
+				t.Fatalf("PRE: a denial-only verdict (%+v)", v)
+			}
+			if !r.write(cell, newResolvedCache(100, 1<<30, time.Hour), v, key) {
+				t.Fatalf("PRE: %s did not store the cell", r.name)
+			}
+			if n := UnservedAnswersRegisteredForTest(); n != 1 {
+				t.Fatalf("RED: %s stored a cell holding the 404 and registered %d entries; want 1", r.name, n)
+			}
+		})
+	}
+}
+
+// #1819 review round 7 B-1: a seed-memo hit stores a cell whose resolve never
+// ran. The producer resolved under the memo's capture (its own Put refused:
+// nothing of it is stored); a sibling hits the memo, replays the producer's
+// effects onto its own sinks and stores its cell. That cell holds the 404, so
+// it is registered for the sibling's key and marked when the group appears.
+func TestIssue1817_MemoHit_StoredCellIsRegistered(t *testing.T) {
 	rw := u1817Watcher(t)
 	d := &u1817Groups{}
 	rw.SetDiscoveryClient(d)
+	marks := u1817CaptureMarks(t)
 	u1817Prime(d)
 	if !AnswerUnservedGroup(context.Background(), u1817GVR) {
 		t.Fatal("PRE: the group must be answered not served")
 	}
-	for _, class := range IdentityFreeClasses() {
-		if u1817NoteClass(u1817Cell("k-r6-free-"+class, u1817GVR), u1817GVR, class) {
-			t.Fatalf("PRE: the Put-gate admitted a stage error into the identity-free class %s", class)
-		}
-		if n := UnservedAnswersRegisteredForTest(); n != 0 {
-			t.Fatalf("RED: an identity-free %s cell (not stored) registered %d entries; want 0", class, n)
-		}
+	// The producer: its resolve, under the capture; its own Put is refused.
+	pctx, cap := WithPutGateEffectsCapture(u1817Cell("k-r7-producer", u1817GVR))
+	StageErrorSinkFromContext(pctx).Bump("agents", "")
+	PerIdentityForbiddenSinkFromContext(pctx).BumpStage()
+	NoteUnservedAnswer(pctx, u1817GVR)
+	effects := cap.Effects()
+	// The sibling: a memo hit on its own cell.
+	hit := u1817Cell("k-r7-hitter", u1817GVR)
+	hctx, g := WithChildPutGateSinks(hit)
+	effects.Replay(hctx)
+	v := PutGateVerdict(g, "restactions")
+	if !v.Store() || !v.DenialOnly() {
+		t.Fatalf("PRE: the hitter's replayed verdict is not a denial-only store (%+v)", v)
 	}
-	for _, class := range []string{"restactions", "widgets", CacheEntryClassRAFullList} {
-		if !u1817NoteClass(u1817Cell("k-r6-bound-"+class, u1817GVR), u1817GVR, class) {
-			t.Fatalf("PRE: the Put-gate declined a denial-only %s cell", class)
-		}
-		if n := UnservedAnswersRegisteredForTest(); n != 1 {
-			t.Fatalf("RED: a stored identity-bound %s cell holding the 404: %d entries; want 1", class, n)
-		}
+	if !newResolvedCache(100, 1<<30, time.Hour).PutResolved(v, "k-r7-hitter", &ResolvedEntry{RawJSON: []byte(`{"agents":0}`)}) {
+		t.Fatal("PRE: the hitter's cell was not stored")
+	}
+	if n := UnservedAnswersRegisteredForTest(); n != 1 {
+		t.Fatalf("RED: a memo hit stored the 404 and registered %d entries; want 1 (else the sibling keeps it until its TTL)", n)
+	}
+	d.served.Store(true)
+	InvalidateServedGroupsMemo()
+	_ = AnswerUnservedGroup(context.Background(), u1817GVR)
+	u1817WaitIdle(t)
+	if marks.count("k-r7-hitter") != 1 {
+		t.Fatalf("RED: the group appeared and the memo-served cell was marked %d times; want 1", marks.count("k-r7-hitter"))
 	}
 }
 
