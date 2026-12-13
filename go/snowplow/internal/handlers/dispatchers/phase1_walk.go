@@ -872,7 +872,7 @@ func phase1WarmupWith(ctx context.Context, rw *cache.ResourceWatcher, lister roo
 	if contentWarm != nil {
 		setPhase1Stage(phase1StageContentPrewarm)
 		contentStart := time.Now()
-		contentWarm(ctx)
+		contentWarm(withLiteralStagesTiming(ctx, &steps.literalStages))
 		steps.content = time.Since(contentStart)
 	}
 
