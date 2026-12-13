@@ -540,9 +540,7 @@ func triggerCRDDiscovery(obj interface{}, kind crdLifecycleKind) {
 	// Ahead of the fingerprint gates and of the SA-rc gate: the apiserver
 	// starts serving a CRD on a status UPDATE (NamesAccepted, Established),
 	// which neither fingerprint sees and which no discovery read follows.
-	if started := c.recordServingVersions(u); len(started) > 0 {
-		markAnswersNowServed(started)
-	}
+	c.noteServingVersions(u)
 
 	saRC := ProcessSARestConfig()
 	if saRC == nil {

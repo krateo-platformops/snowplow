@@ -104,11 +104,14 @@ func (c *crdDiscovery) apiserverServes(gvr schema.GroupVersionResource) bool {
 // crdServing reports whether the apiserver serves the CRD's resources: its
 // NamesAccepted or its Established condition is True. That is the
 // apiextensions-apiserver's own test before it hands a request to the CRD
-// (k8s.io/apiextensions-apiserver v0.36.5, pkg/apiserver/
-// customresource_handler.go:288-296; anything else goes to the delegate,
-// which answers the not-served 404). Discovery lists the CRD only once it is
-// Established (customresource_discovery_controller.go:104-107), and does so
-// from its own work queue, so the list may lag the condition.
+// (k8s.io/apiextensions-apiserver v0.36.5, the go.mod pin: pkg/apiserver/
+// customresource_handler.go:292-293; anything else goes to the delegate,
+// which answers the not-served 404; the same test, at the same lines, in
+// v0.35.1 and v0.37.2). With several apiservers, Established follows
+// NamesAccepted only after 5 s, and the handler serves in between. Discovery
+// lists the CRD only once it is Established
+// (customresource_discovery_controller.go:105, the same in those versions),
+// and does so from its own work queue, so the list may lag the condition.
 func crdServing(u *unstructured.Unstructured) bool {
 	conds, _, _ := unstructured.NestedSlice(u.Object, "status", "conditions")
 	for _, c := range conds {
@@ -160,6 +163,38 @@ func (c *crdDiscovery) recordServingVersions(u *unstructured.Unstructured) []sch
 	}
 	c.servingVersions.Store(key, set)
 	return started
+}
+
+// noteServingVersions records the versions the apiserver serves through the
+// CRD (recordServingVersions) and dirty-marks every answer held for one it
+// started serving (markAnswersNowServed, on a goroutine of its own).
+func (c *crdDiscovery) noteServingVersions(u *unstructured.Unstructured) {
+	if started := c.recordServingVersions(u); len(started) > 0 {
+		markAnswersNowServed(started)
+	}
+}
+
+// recordInitialListServing records the serving versions of a CRD the CRD
+// informer delivers in its initial list (#1819 review round 5 N-a). The
+// lifecycle bridge sees only live events (an initial-list ADD is dropped
+// before it, deps_watch.go), so without this the serving record starts
+// empty at boot: a CRD the apiserver serves but discovery does not list yet
+// (NamesAccepted, not yet Established) would be answered "not served" until
+// its next UPDATE or discovery read. Only the serving record is written here,
+// none of the bridge's ADD work: no discovery, no invalidation, no #807
+// served-set. It runs on the CRD informer's own delivery goroutine; the record
+// is a sync.Map of immutable sets, safe beside the bridge's writes. One
+// informer delivers its whole initial list before its first live event, so
+// the bridge's writes for it come after these. A bridge event still queued
+// from an earlier informer may land after them; it then writes the record as
+// it did before this hook, and the CRD's next event corrects it. Its cost is
+// one decode per CRD, once per informer start.
+func (c *crdDiscovery) recordInitialListServing(obj any) {
+	u, ok := decodeBytesObject(obj)
+	if !ok || u == nil {
+		return
+	}
+	c.noteServingVersions(u)
 }
 
 // forgetServedVersions drops the CRD's served-set record, and its #1817

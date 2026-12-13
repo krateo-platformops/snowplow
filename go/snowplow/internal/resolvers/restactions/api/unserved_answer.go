@@ -39,7 +39,8 @@ package api
 // refresher's identity-free class, an identity-free populate) feeds an
 // identity-free cell, and #681's DenialOnly never admits a stage error into an
 // identity-free class: that cell never holds the answer, so there is nothing
-// to re-resolve. The read is still answered with no dial.
+// to re-resolve. The read is still answered with no dial. The requester path
+// applies the same predicate (#1819 review round 5 N-b).
 //
 // Discovery uncertainty is never absence: AnswerUnservedGroup holds only on a
 // fresh, successful discovery list that reports its failed versions, does not
@@ -185,7 +186,15 @@ func (r *resolveRun) answerUnservedForRequester(ctx context.Context, dictMu *syn
 	if v, _ := authorizeUnservedRead(ctx, call.Path, gvr, namespace, name); v != unservedAllowed {
 		return false // denied or undecided: the apiserver answers
 	}
-	r.recordUnservedAnswer(ctx, gvr, true, dictMu, itemErrs, id, i, call, "unserved-requester")
+	// #1819 review round 5 N-b: registered only for a ctx that is not
+	// identity-free, on branch C's own predicate (rbac.ServesUnnarrowed, N3).
+	// A ctx with no user never gets here (it is undecided above), but the
+	// predicate is also true for a content resolve and for the snowplow
+	// ServiceAccount's own identity, both of which carry a user the
+	// in-process evaluator may allow. Such a read feeds an identity-free
+	// cell, which never stores a stage error (#681 DenialOnly), so there is
+	// nothing to re-resolve.
+	r.recordUnservedAnswer(ctx, gvr, !rbac.ServesUnnarrowed(ctx), dictMu, itemErrs, id, i, call, "unserved-requester")
 	return true
 }
 

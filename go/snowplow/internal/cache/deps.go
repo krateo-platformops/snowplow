@@ -2342,18 +2342,25 @@ func (d *DepTracker) OnResourceTypeAvailable(gvr schema.GroupVersionResource) in
 	return d.dirtyMarkResourceType("CRD_ADD", gvr, matched)
 }
 
-// OnResourceTypeServed (#1817) is invoked when the served-group set serves a
-// group/version for which a stage was answered the apiserver's "not served" 404 without
-// a dial (unserved_group_answer.go). Every cell with an edge on gvr — LIST
+// OnResourceTypeServed (#1817) is invoked when a group/version is served for
+// which a stage was answered the apiserver's "not served" 404 without a dial
+// (unserved_group_answer.go). Every cell with an edge on gvr — LIST
 // wildcard AND exact GET buckets, since the answer was taken for both shapes
 // while the type was absent — is dirty-marked, so its next resolve dials the
 // now-served resource. Unlike OnResourceTypeAvailable it does not need the GVR
 // registered: the appearance is observed in discovery's group set, whatever
-// made the group appear (a CRD, an APIService). Dirty-mark only — NEVER evicts.
-// It runs on the discovery read's own goroutine (runServedGroupsRead), or, for
-// an answer noted after the read that serves it, on a goroutine of its own
-// (NoteUnservedAnswer) — never on a resolver's: the two forward-index scans
-// stay off the resolver hot path.
+// made the group appear (a CRD, an APIService), or in a CRD's status.
+// Dirty-mark only — NEVER evicts. It runs on one of three goroutines, never
+// on a resolver's, so the two forward-index scans stay off the resolver hot
+// path:
+//   - the discovery read's own (runServedGroupsRead), for the answers a read
+//     finds served;
+//   - a goroutine of its own started by a CRD event (markAnswersNowServed,
+//     via goMark), for the answers held for the versions the apiserver
+//     started serving through the CRD (#1819 review round 4 SF-1);
+//   - a goroutine of its own started by a late note (NoteUnservedAnswer →
+//     markLateNote, via goMark), for an answer noted after the read or the
+//     CRD event that serves it.
 //
 // Returns the number of dependent L1 keys dirty-marked.
 func (d *DepTracker) OnResourceTypeServed(gvr schema.GroupVersionResource) int {

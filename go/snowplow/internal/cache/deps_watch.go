@@ -662,6 +662,12 @@ func (rw *ResourceWatcher) depEventHandler(gvr schema.GroupVersionResource) depE
 					"and is not affected; the registration is the defect.")
 			}
 			if isInInitialList {
+				// #1819 review round 5 N-a — a CRD in the initial list never
+				// reaches the lifecycle bridge (live events only), but which of
+				// its versions the apiserver serves is still recorded.
+				if crdSideEffect {
+					crdDiscoverySingleton().recordInitialListServing(obj)
+				}
 				w.counters.addDroppedPreSync.Add(1)
 				if present && closed {
 					w.counters.addInitialListPastSync.Add(1)
