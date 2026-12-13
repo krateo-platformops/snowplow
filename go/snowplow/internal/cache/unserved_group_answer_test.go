@@ -755,3 +755,99 @@ func TestIssue1817_CRDAddBeforeDiscoveryListsIt_IsUndecided(t *testing.T) {
 		t.Fatal("a version the CRD's spec does not serve was not answered")
 	}
 }
+
+// u1817Held registers an answer for a cell holding an edge on the agents
+// resource, on a fresh list that lacks the group.
+func u1817Held(t *testing.T, d *u1817Groups, key string) {
+	t.Helper()
+	cell := u1817Cell(key, u1817GVR)
+	u1817Prime(d)
+	if !AnswerUnservedGroup(context.Background(), u1817GVR) {
+		t.Fatal("PRE: the group must be answered not served")
+	}
+	NoteUnservedAnswer(cell, u1817GVR)
+	if n := UnservedAnswersRegisteredForTest(); n != 1 {
+		t.Fatalf("PRE: %d entries, want 1", n)
+	}
+}
+
+// #1819 review round 3 SF-D (a): while an answer is held, the discovery
+// refresh does not wait for its observation read, which delivers its own
+// marks: the confirm pass never queues behind a slow discovery.
+func TestIssue1817_Refresh_DoesNotWaitForTheObservationRead(t *testing.T) {
+	rw := u1817Watcher(t)
+	d := &u1817Groups{}
+	rw.SetDiscoveryClient(d)
+	u1817Held(t, d, "k-sfd-a")
+	d.block()
+	t.Cleanup(d.release)
+	done := make(chan struct{})
+	go func() { rw.RefreshDiscovery(context.Background()); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("RED: the discovery refresh waited on its observation read (discovery hangs)")
+	}
+}
+
+// #1819 review round 3 SF-D (b): while an answer is held, a spec-changing CRD
+// event does not make the serial CRD worker wait for a discovery read.
+func TestIssue1817_CRDWorker_DoesNotWaitForTheObservationRead(t *testing.T) {
+	rw := u1817Watcher(t)
+	d := &u1817Groups{}
+	rw.SetDiscoveryClient(d)
+	setup218(t)
+	u1817Held(t, d, "k-sfd-b")
+	d.block()
+	t.Cleanup(d.release)
+	crd := crd218("widgets.g1817.io", "g1817.io", []map[string]any{crdVer218("v1", true, true, "foo")}, nil)
+	crdDiscoverySingleton().submitCRDLifecycleEvent(crd, crdLifecycleAdd)
+	if !WaitCRDDiscoveryProcessedForTest(1, 2000) {
+		t.Fatal("RED: the CRD worker waited on the observation read (discovery hangs) and processed nothing")
+	}
+}
+
+// #1819 review round 3 nit 3: concurrent late notes of one resource share one
+// dirty-mark (its two forward-index scans run once).
+func TestIssue1817_LateNotes_ShareOneMark(t *testing.T) {
+	rw := u1817Watcher(t)
+	d := &u1817Groups{}
+	rw.SetDiscoveryClient(d)
+	c1 := u1817Cell("k-late-1", u1817GVR)
+	c2 := u1817Cell("k-late-2", u1817GVR)
+	u1817Prime(d)
+	if !AnswerUnservedGroup(context.Background(), u1817GVR) {
+		t.Fatal("PRE: the group must be answered not served")
+	}
+	d.served.Store(true)
+	InvalidateServedGroupsMemo()
+	u1817Prime(d) // the served list is published; nothing is held
+	var mu sync.Mutex
+	counts := map[string]int{}
+	gate := make(chan struct{})
+	Deps().SetRefreshHook(func(k string, _ schema.GroupVersionResource) {
+		mu.Lock()
+		counts[k]++
+		mu.Unlock()
+		<-gate
+	})
+	t.Cleanup(func() { Deps().SetRefreshHook(nil) })
+	total := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return counts["k-late-1"] + counts["k-late-2"]
+	}
+	NoteUnservedAnswer(c1, u1817GVR)
+	u1817Eventually(t, func() bool { return total() >= 1 }, "the late note's mark never started")
+	NoteUnservedAnswer(c2, u1817GVR) // while the first mark runs
+	time.Sleep(50 * time.Millisecond)
+	close(gate)
+	u1817Eventually(t, func() bool { return total() >= 2 }, "the late note's mark never finished")
+	time.Sleep(100 * time.Millisecond) // a second mark, if one was started, lands here
+	mu.Lock()
+	a, b := counts["k-late-1"], counts["k-late-2"]
+	mu.Unlock()
+	if a != 1 || b != 1 {
+		t.Fatalf("RED: two concurrent late notes of one resource marked its cells %d/%d times; want 1/1 (one shared mark)", a, b)
+	}
+}
