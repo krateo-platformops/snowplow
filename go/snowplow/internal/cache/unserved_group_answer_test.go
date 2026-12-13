@@ -1249,6 +1249,7 @@ func TestIssue1817_Registration_FollowsTheCellsClass(t *testing.T) {
 	for _, class := range append(IdentityFreeClasses(), "restactions", "widgets", CacheEntryClassRAFullList) {
 		t.Run(class, func(t *testing.T) {
 			rw := u1817Watcher(t)
+			setSnapshot1233(t, &RBACSnapshot{Synced: true}) // the store admits writes only on a complete snapshot (#1233)
 			d := &u1817Groups{}
 			rw.SetDiscoveryClient(d)
 			u1817Prime(d)
@@ -1337,6 +1338,7 @@ func TestIssue1817_EveryGatedWriter_RegistersTheStoredAnswer(t *testing.T) {
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
 			rw := u1817Watcher(t)
+			setSnapshot1233(t, &RBACSnapshot{Synced: true}) // the store admits writes only on a complete snapshot (#1233)
 			d := &u1817Groups{}
 			rw.SetDiscoveryClient(d)
 			u1817Prime(d)
@@ -1363,6 +1365,7 @@ func TestIssue1817_EveryGatedWriter_RegistersTheStoredAnswer(t *testing.T) {
 // it is registered for the sibling's key and marked when the group appears.
 func TestIssue1817_MemoHit_StoredCellIsRegistered(t *testing.T) {
 	rw := u1817Watcher(t)
+	setSnapshot1233(t, &RBACSnapshot{Synced: true}) // the store admits writes only on a complete snapshot (#1233)
 	d := &u1817Groups{}
 	rw.SetDiscoveryClient(d)
 	marks := u1817CaptureMarks(t)
