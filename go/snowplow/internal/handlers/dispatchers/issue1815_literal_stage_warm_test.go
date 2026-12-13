@@ -32,31 +32,42 @@ import (
 // i1815ContentPassBoot runs the production content pass over ra alone.
 func (h *i1815Harness) i1815ContentPassBoot(t *testing.T, ra *templates.RESTAction) {
 	t.Helper()
-	obj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(ra)
-	if err != nil {
-		t.Fatalf("RESTAction to unstructured: %v", err)
+	h.i1815ContentPassBootAll(context.Background(), t, ra)
+}
+
+// i1815ContentPassBootAll runs the production content pass over every ra
+// (harvested, read through backgroundRESTActionGetFn) under ctx.
+func (h *i1815Harness) i1815ContentPassBootAll(ctx context.Context, t *testing.T, ras ...*templates.RESTAction) {
+	t.Helper()
+	byKey := map[string]*unstructured.Unstructured{}
+	hv := newContentPrewarmHarvester()
+	for _, ra := range ras {
+		obj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(ra)
+		if err != nil {
+			t.Fatalf("RESTAction to unstructured: %v", err)
+		}
+		u := &unstructured.Unstructured{Object: obj}
+		u.SetAPIVersion(restActionGVR.Group + "/" + restActionGVR.Version)
+		u.SetKind("RESTAction")
+		byKey[ra.Namespace+"/"+ra.Name] = u
+		hv.refs[ra.Namespace+"/"+ra.Name] = templates.ObjectReference{
+			Reference:  templates.Reference{Name: ra.Name, Namespace: ra.Namespace},
+			APIVersion: restActionGVR.Group + "/" + restActionGVR.Version,
+			Resource:   restActionGVR.Resource,
+		}
 	}
-	u := &unstructured.Unstructured{Object: obj}
-	u.SetAPIVersion(restActionGVR.Group + "/" + restActionGVR.Version)
-	u.SetKind("RESTAction")
 	orig := backgroundRESTActionGetFn
 	t.Cleanup(func() { backgroundRESTActionGetFn = orig })
 	backgroundRESTActionGetFn = func(_ context.Context, ref templates.ObjectReference) objects.Result {
-		if ref.Name != ra.Name || ref.Namespace != ra.Namespace {
+		u, ok := byKey[ref.Namespace+"/"+ref.Name]
+		if !ok {
 			return objects.Result{}
 		}
 		return objects.Result{GVR: restActionGVR, Unstructured: u}
 	}
-	hv := newContentPrewarmHarvester()
-	ref := templates.ObjectReference{
-		Reference:  templates.Reference{Name: ra.Name, Namespace: ra.Namespace},
-		APIVersion: restActionGVR.Group + "/" + restActionGVR.Version,
-		Resource:   restActionGVR.Resource,
-	}
-	hv.refs[ref.Namespace+"/"+ref.Name] = ref
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	runContentPrewarmPass(ctx, hv, h.ep, &rest.Config{Host: h.srv.URL}, ra.Namespace)
+	runContentPrewarmPass(ctx, hv, h.ep, &rest.Config{Host: h.srv.URL}, "default")
 }
 
 // i1815ThenFresh is the customer half of both arms.

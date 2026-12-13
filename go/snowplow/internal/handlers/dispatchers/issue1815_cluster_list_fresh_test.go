@@ -88,6 +88,8 @@ import (
 
 var i1815GVR = schema.GroupVersionResource{Group: "gizmos.krateo.io", Version: "v1", Resource: "widgets"}
 
+var i1815RAGVR = schema.GroupVersionResource{Group: "templates.krateo.io", Version: "v1", Resource: "restactions"}
+
 const (
 	i1815Broad  = "i1815-broad"
 	i1815Narrow = "i1815-narrow"
@@ -192,6 +194,14 @@ func newI1815Harness(t *testing.T) *i1815Harness {
 		{Group: rbacGroup, Version: "v1", Resource: "clusterroles"}:        "ClusterRoleList",
 		{Group: rbacGroup, Version: "v1", Resource: "clusterrolebindings"}: "ClusterRoleBindingList",
 	}
+	// A RESTAction object a resolve:true stage can name (the literal-warm
+	// arms); its own informer is registered only if something lists it.
+	listKinds[i1815RAGVR] = "RESTActionList"
+	seed = append(seed, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": i1815RAGVR.Group + "/" + i1815RAGVR.Version, "kind": "RESTAction",
+		"metadata": map[string]any{"namespace": "default", "name": "i1815-inner", "resourceVersion": "5"},
+		"spec":     map[string]any{"api": []any{map[string]any{"name": "z", "path": "/apis/gizmos.krateo.io/v1/namespaces/team-z/widgets"}}},
+	}})
 	h.dyn = dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, listKinds, seed...)
 	rw, err := cache.NewResourceWatcher(context.Background(), h.dyn)
 	if err != nil {
