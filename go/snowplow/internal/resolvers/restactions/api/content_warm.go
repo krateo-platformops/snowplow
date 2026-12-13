@@ -8,7 +8,6 @@ import (
 	httpcall "github.com/krateo-platformops/plumbing/http/request"
 	"github.com/krateo-platformops/plumbing/ptr"
 	"github.com/krateo-platformops/snowplow/internal/cache"
-	"github.com/krateo-platformops/snowplow/internal/credhttp"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
@@ -76,7 +75,8 @@ func (o ContentWarmOutcome) String() string {
 //
 // ctx must be a background-driver ctx without a requester (the content pass's
 // withContentPrewarmSAContext: WithApistagePrewarm makes the fill skip the
-// per-requester gate and only populate the cell).
+// per-requester gate and only populate the cell; WithFallthroughScope marks it
+// as a resolve's, so the fill's fall-through reason is readable).
 func WarmContentCall(ctx context.Context, path string, headers []string) (ContentWarmOutcome, schema.GroupVersionResource, error) {
 	gvr, _, _, _ := cache.ParseAPIServerPathToDep(path)
 	if !resolverUseInformer() || !cache.ApistageL1Enabled() {
@@ -92,9 +92,11 @@ func WarmContentCall(ctx context.Context, path string, headers []string) (Conten
 		Headers: headers,
 	}}
 	// The content fill stamps why it fell through (cache.FallthroughReasonOf)
-	// on the ctx it returns, and only on a resolve-marked ctx. A fresh mark per
-	// call: this call's reason, never a reason an earlier call left on ctx.
-	_, _, ok, fallCtx, err := apistageContentServe(credhttp.MarkResolve(ctx), store, call, false)
+	// on the ctx it RETURNS, never on ctx itself, so the reason read below is
+	// this call's. It stamps it only on a resolve-marked ctx: the content
+	// pass's is (cache.WithFallthroughScope, the marker's one writer, #988).
+	// On an unmarked ctx a not-synced fall-through reads as not servable.
+	_, _, ok, fallCtx, err := apistageContentServe(ctx, store, call, false)
 	switch {
 	case err != nil:
 		return ContentWarmError, gvr, err
