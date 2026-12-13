@@ -149,7 +149,6 @@ var cacheAllow443 = map[string]cacheClass443{
 	// memo (seeds and the refresher), never on a live/inline ctx.
 	"WithPutGateEffectsCapture": unreachableInert443, "PutGateCapture.Effects": unreachableInert443,
 	"PutGateEffects.Replay":               unreachableInert443,
-	"RegisterClusterListKey":              unreachableInert443, // after a PutIfGen that refuses under the flag
 	"ResourceWatcher.ConfirmResourceType": unreachableInert443, // only when EnsureResourceTypeFor reported added=true (never under the flag)
 	// via the package-level discoverGroupResourcesFn seam, invoked only inside
 	// lazyRegisterInnerCallPaths (returns at its head under the flag, (c)).
@@ -193,7 +192,6 @@ var cacheAllow443 = map[string]cacheClass443{
 	"RecordResolverPluralsHit":                  telemetry443,
 	"RecordResolverPluralsMiss":                 telemetry443,
 	"PIPStageTimingSink.AccumulateContentServe": telemetry443,
-	"PIPStageTimingSink.AccumulateDefensive":    telemetry443,
 	"PIPStageTimingSink.BeginStage":             telemetry443,
 	"PIPStageTimingSink.EndStage":               telemetry443,
 	// --- read-only / request-scoped -------------------------------------------
@@ -358,8 +356,8 @@ var cacheAllow443 = map[string]cacheClass443{
 	// edit gives it a real side effect this classification must change with it.
 	"ResolvedEntry.EnsureItems":                     readOnly443,
 	"ResourceWatcher.ListServableEnvelopeJSONWhere": readOnly443 /* #618: ListServableEnvelopeJSON + a pure read-only predicate */, "ResourceWatcher.ServabilitySnapshotFor": readOnly443,
-	"ResourceWatcher.Snapshot": readOnly443, "ResourceWatcher.WaitForGVRSync": readOnly443,
-	"SecretsCacheNamespace": readOnly443, "SecretsCacheServable": readOnly443, "SecretsSnapshotLoad": readOnly443,
+	"ResourceWatcher.WaitForGVRSync": readOnly443,
+	"SecretsCacheNamespace":          readOnly443, "SecretsCacheServable": readOnly443, "SecretsSnapshotLoad": readOnly443,
 	"SeedResolveMemo.Key": readOnly443, "SeedResolveMemo.LoadLayeredWithStates": readOnly443, "DepTracker.EdgeNarrowStates": readOnly443, "DepTracker.EdgeNarrowStatesCtx": readOnly443,
 	"SeedResolveMemoFromContext": readOnly443, "ServeWatcherFromContext": readOnly443,
 	"ServiceAccountDialFromContext": readOnly443, "SliceShapeHash": readOnly443,
@@ -373,8 +371,7 @@ var cacheAllow443 = map[string]cacheClass443{
 	// #1080: the dep worker's objAbsent probe of the process watcher — an
 	// indexer read under the watcher's read lock; it never registers a GVR.
 	"WatchedAbsent":         readOnly443,
-	"WithContentDepGenSink": readOnly443, "WithInternalEndpoint": readOnly443,
-	"WithInternalRESTConfig": readOnly443, "WithL1KeyContextFromEpoch": readOnly443,
+	"WithContentDepGenSink": readOnly443, "WithL1KeyContextFromEpoch": readOnly443,
 	"WithNestedCallDepth": readOnly443, "WithNestedResolveAncestor": readOnly443, "WithServiceAccountDialValue": readOnly443,
 	// #398 (#440): a pure GVR classifier and the request-scoped sensitive-touched sink.
 	"IsSensitiveResource": readOnly443, "SensitiveTouchedSink.Bump": readOnly443,
