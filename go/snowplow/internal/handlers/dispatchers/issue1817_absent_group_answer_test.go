@@ -600,7 +600,10 @@ func TestIssue1817_S2_GroupAppearsWithoutCRDEvent_ReResolves(t *testing.T) {
 func TestIssue1817_S3_DiscoveryUncertain_StillDials(t *testing.T) {
 	e := u1817Setup(t)
 	e.seams(t)
+	// No discovery list was ever read: the boot read fails too.
 	e.disco.fail.Store(true)
+	cache.ResetServedGroupsMemoForTest()
+	e.rw.RefreshDiscovery(context.Background())
 	ctx, cancel := context.WithTimeout(context.Background(), pipGlobalTimeout)
 	defer cancel()
 	_ = armFirstNavLatchForSeed(ctx)

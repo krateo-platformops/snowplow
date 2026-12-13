@@ -2339,13 +2339,15 @@ func (d *DepTracker) OnResourceTypeAvailable(gvr schema.GroupVersionResource) in
 }
 
 // OnResourceTypeServed (#1817) is invoked when the served-group set serves a
-// group for which a stage was answered the apiserver's "not served" 404 without
+// group/version for which a stage was answered the apiserver's "not served" 404 without
 // a dial (unserved_group_answer.go). Every cell with an edge on gvr — LIST
 // wildcard AND exact GET buckets, since the answer was taken for both shapes
 // while the type was absent — is dirty-marked, so its next resolve dials the
 // now-served resource. Unlike OnResourceTypeAvailable it does not need the GVR
 // registered: the appearance is observed in discovery's group set, whatever
 // made the group appear (a CRD, an APIService). Dirty-mark only — NEVER evicts.
+// It runs on the discovery read's own goroutine (runServedGroupsRead), never on
+// a resolver's: the two forward-index scans stay off the resolver hot path.
 //
 // Returns the number of dependent L1 keys dirty-marked.
 func (d *DepTracker) OnResourceTypeServed(gvr schema.GroupVersionResource) int {

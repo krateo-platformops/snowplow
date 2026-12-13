@@ -31,6 +31,7 @@ import (
 	"log/slog"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/krateo-platformops/snowplow/internal/redact"
@@ -341,11 +342,12 @@ func (rw *ResourceWatcher) RefreshDiscovery(ctx context.Context) {
 	}
 	rw.mu.RUnlock()
 
-	// #1817 — the discovery observation of the served-group set: while a stage
-	// holds the apiserver's "not served" 404 for some group, re-read the set and
-	// dirty-mark the answers whose group is served now. This is what reaches a
-	// group that appears with no CRD event (an APIService) and no reader. A
-	// no-op, with no discovery call, while no answer is registered.
+	// #1817 — the discovery observation of the served-group set: read it once
+	// at boot, then, while a stage holds the apiserver's "not served" 404 for
+	// some group/version, re-read it and dirty-mark the answers it now serves.
+	// This is what reaches a group that appears with no CRD event (an
+	// APIService) and no reader. A no-op, with no discovery call, once a list
+	// was read and no answer is held.
 	if lister, ok := disco.(serverGroupsLister); ok && lister != nil {
 		observeServedGroups(lister)
 	}
@@ -1353,30 +1355,166 @@ type serverGroupsLister interface {
 // the heal window.
 const servedGroupsMemoTTL = discoveryRefreshInterval
 
-// servedGroupsMemo caches the set of group names ServerGroups() reported, with
-// a short TTL. The pre-check reads the RAW disco (never the memcache-cached
-// client — that client's event-driven global Invalidate can leave it
-// stale-ABSENT on an un-served→served transition, which for a SKIP decision is
-// a PERMANENT false-skip = data dropped forever; the confirm path tolerates
-// staleness because it only falls through to apiserver, but a skip does not).
-// This in-process memo bounds the raw round-trip cost to ~one ServerGroups per
-// TTL window across all registration misses, WITHOUT the cached client's unsafe
-// staleness semantics.
+// servedGroupsMemo caches the groups ServerGroups() reported (each with the
+// versions it serves), read with a short TTL. The pre-check reads the RAW disco
+// (never the memcache-cached client — that client's event-driven global
+// Invalidate can leave it stale-ABSENT on an un-served→served transition, which
+// for a SKIP decision is a PERMANENT false-skip = data dropped forever; the
+// confirm path tolerates staleness because it only falls through to apiserver,
+// but a skip does not). This in-process memo bounds the raw round-trip cost to
+// ~one ServerGroups per TTL window across all registration misses, WITHOUT the
+// cached client's unsafe staleness semantics.
+//
+// #1817 review B1 — NO LOCK IS HELD ACROSS THE READ. ServerGroups downloads
+// /api and /apis (a 32 s timeout each). The last successful read is published
+// as an immutable view through an atomic pointer, so a reader never waits for
+// another reader; at most ONE read is in flight (servedGroupsRead), every
+// caller that needs a new list joins it, and a failed read is shared by all of
+// them rather than repeated by each in turn. A dispatch-path decision
+// (AnswerUnservedGroup) never waits for the read at all.
 var (
-	servedGroupsMu        sync.Mutex
-	servedGroupsSet       map[string]struct{}
-	servedGroupsFetchedAt time.Time
+	// servedView is the last successful read; nil before the first.
+	servedView atomic.Pointer[servedGroupsView]
+	// servedGen moves on every invalidation (InvalidateServedGroupsMemo): a
+	// view read under an older generation is not fresh.
+	servedGen atomic.Uint64
+
+	servedReadMu       sync.Mutex
+	servedReadInFlight *servedGroupsRead
+
+	// unservedMu guards the #1817 answer registry, and orders a published
+	// read against a noted answer (unserved_group_answer.go).
+	unservedMu sync.Mutex
 )
+
+// servedGroupsView is one successful ServerGroups read: the served groups,
+// each with the versions it lists, when the read started, and the
+// invalidation generation it started under. Immutable once published.
+type servedGroupsView struct {
+	set       map[string]struct{}            // the served group names (#119)
+	versions  map[string]map[string]struct{} // group → the versions it lists
+	startedAt time.Time
+	gen       uint64
+}
+
+func newServedGroupsView(groups *metav1.APIGroupList, startedAt time.Time, gen uint64) *servedGroupsView {
+	v := &servedGroupsView{
+		set:       make(map[string]struct{}, len(groups.Groups)),
+		versions:  make(map[string]map[string]struct{}, len(groups.Groups)),
+		startedAt: startedAt,
+		gen:       gen,
+	}
+	for _, g := range groups.Groups {
+		v.set[g.Name] = struct{}{}
+		vs := v.versions[g.Name]
+		if vs == nil {
+			vs = map[string]struct{}{}
+			v.versions[g.Name] = vs
+		}
+		for _, gv := range g.Versions {
+			vs[gv.Version] = struct{}{}
+		}
+	}
+	return v
+}
+
+// fresh reports whether v was read within servedGroupsMemoTTL and not
+// invalidated since. A nil view is not fresh.
+func (v *servedGroupsView) fresh() bool {
+	return v != nil && v.gen == servedGen.Load() && time.Since(v.startedAt) < servedGroupsMemoTTL
+}
+
+// serves reports whether v serves group at version. A group listed without
+// any version is taken as served (the list does not decide it).
+func (v *servedGroupsView) serves(group, version string) bool {
+	vs, ok := v.versions[group]
+	if !ok {
+		return false
+	}
+	if len(vs) == 0 {
+		return true
+	}
+	_, ok = vs[version]
+	return ok
+}
+
+// servedGroupsRead is the one ServerGroups read in flight.
+type servedGroupsRead struct {
+	gen       uint64        // servedGen when the read started
+	published chan struct{} // closed once its outcome is published
+	finished  chan struct{} // closed once its dirty-marks are delivered
+}
+
+// startServedGroupsRead returns the read in flight, or starts one. The read
+// runs on its own goroutine, which ends when ServerGroups returns (the
+// discovery client's own timeout bounds it).
+func startServedGroupsRead(lister serverGroupsLister) *servedGroupsRead {
+	servedReadMu.Lock()
+	defer servedReadMu.Unlock()
+	if r := servedReadInFlight; r != nil {
+		return r
+	}
+	r := &servedGroupsRead{gen: servedGen.Load(), published: make(chan struct{}), finished: make(chan struct{})}
+	servedReadInFlight = r
+	go runServedGroupsRead(lister, r)
+	return r
+}
+
+func runServedGroupsRead(lister serverGroupsLister, r *servedGroupsRead) {
+	startedAt := time.Now()
+	groups, err := lister.ServerGroups()
+	// The read is over: the next caller that needs a list starts the next one.
+	servedReadMu.Lock()
+	servedReadInFlight = nil
+	servedReadMu.Unlock()
+	var appeared []schema.GroupVersionResource
+	if err == nil && groups != nil {
+		v := newServedGroupsView(groups, startedAt, r.gen)
+		unservedMu.Lock()
+		servedView.Store(v)
+		appeared = takeServedAnswersLocked(v)
+		unservedMu.Unlock()
+	}
+	// A failed read publishes nothing: the earlier list is kept, and is not
+	// fresh once it ages out.
+	close(r.published)
+	markGroupsServed(appeared) // #1817: on this goroutine, never a resolver's
+	close(r.finished)
+}
+
+// awaitServedGroupsRead waits for a read that started under generation gen or
+// later — the one in flight, or a new one — to publish its outcome (and, with
+// marks, to deliver its dirty-marks).
+func awaitServedGroupsRead(lister serverGroupsLister, gen uint64, marks bool) {
+	for {
+		r := startServedGroupsRead(lister)
+		if marks {
+			<-r.finished
+		} else {
+			<-r.published
+		}
+		if r.gen >= gen {
+			return
+		}
+	}
+}
 
 // ResetServedGroupsMemoForTest clears the served-group memo so each test reads
 // its freshly-installed discovery double. TEST-ONLY. Mirrors the exported
-// Reset*ForTest convention (ResetNavigationDiscoveredGroupsForTest et al.).
+// Reset*ForTest convention (ResetNavigationDiscoveredGroupsForTest et al.). A
+// read still in flight is waited for first.
 func ResetServedGroupsMemoForTest() {
-	servedGroupsMu.Lock()
-	servedGroupsSet = nil
-	servedGroupsFetchedAt = time.Time{}
-	unservedAnswered = map[string]map[schema.GroupVersionResource]struct{}{}
-	servedGroupsMu.Unlock()
+	servedReadMu.Lock()
+	r := servedReadInFlight
+	servedReadMu.Unlock()
+	if r != nil {
+		<-r.finished
+	}
+	unservedMu.Lock()
+	servedView.Store(nil)
+	servedGen.Store(0)
+	unservedAnswered = map[schema.GroupVersionResource]struct{}{}
+	unservedMu.Unlock()
 }
 
 // groupAuthoritativelyAbsent is the #119 pre-check's THREE-STATE predicate. It
@@ -1411,51 +1549,25 @@ func groupAuthoritativelyAbsent(disco ResourceTypeDiscovery, group string) bool 
 	return !present // absent from a SUCCESSFUL served set → authoritative absent
 }
 
-// servedGroupsSnapshot returns the memoised served-group name set, refreshing it
-// from lister.ServerGroups() when the memo is empty or older than
-// servedGroupsMemoTTL. Returns (set, true) on success; (nil, false) when the
-// (refresh) ServerGroups() call errors or returns nil AND no prior good snapshot
-// exists — the fail-safe-open signal. A refresh error with a prior good snapshot
-// keeps serving the prior snapshot (bounded staleness beats a false-skip storm).
+// servedGroupsSnapshot returns the memoised served-group name set, reading it
+// from lister.ServerGroups() when the memo is empty, older than
+// servedGroupsMemoTTL, or invalidated. Returns (set, true) on success; (nil,
+// false) when the read fails AND no prior good list exists — the
+// fail-safe-open signal. A failed read with a prior good list keeps serving the
+// prior list (bounded staleness beats a false-skip storm).
 //
-// #1817: a refresh that finds a group served for which a stage was answered
-// "not served" (unserved_group_answer.go) dirty-marks those answers, after the
-// lock is released.
+// #1817 review B1: the read is the one shared read in flight (no lock is held
+// across it); this #119 check waits for it, the dispatch-path decision does
+// not.
 func servedGroupsSnapshot(lister serverGroupsLister) (map[string]struct{}, bool) {
-	servedGroupsMu.Lock()
-	set, ok, appeared := servedGroupsSnapshotLocked(lister, false)
-	servedGroupsMu.Unlock()
-	markGroupsServed(appeared)
-	return set, ok
-}
-
-// servedGroupsSnapshotLocked is servedGroupsSnapshot's body under
-// servedGroupsMu. force re-reads ServerGroups whatever the memo's age (the
-// discovery refresh's observation, #1817). appeared is every GVR answered "not
-// served" whose group the refreshed set now serves; the caller marks them once
-// the lock is released.
-func servedGroupsSnapshotLocked(lister serverGroupsLister, force bool) (map[string]struct{}, bool, []schema.GroupVersionResource) {
-	if !force && servedGroupsSet != nil && time.Since(servedGroupsFetchedAt) < servedGroupsMemoTTL {
-		return servedGroupsSet, true, nil
+	if v := servedView.Load(); v.fresh() {
+		return v.set, true
 	}
-
-	groups, err := lister.ServerGroups()
-	if err != nil || groups == nil {
-		if servedGroupsSet != nil {
-			// Transient refresh failure — keep the prior good snapshot rather
-			// than fail-open every GVR (which would DEFEAT the pre-check for
-			// the whole window). Bounded staleness, never a false-skip.
-			return servedGroupsSet, true, nil
-		}
-		return nil, false, nil // no signal at all — fail-safe open
+	awaitServedGroupsRead(lister, servedGen.Load(), false)
+	if v := servedView.Load(); v != nil {
+		return v.set, true
 	}
-	set := make(map[string]struct{}, len(groups.Groups))
-	for _, g := range groups.Groups {
-		set[g.Name] = struct{}{}
-	}
-	servedGroupsSet = set
-	servedGroupsFetchedAt = time.Now()
-	return set, true, takeServedAnswersLocked(set)
+	return nil, false
 }
 
 // StartDiscoveryRefresher launches the conjunct-4 discovery-refresh

@@ -209,6 +209,11 @@ func TestIssue1817_Inert_NoDiscoveryNoEntryNoMarks(t *testing.T) {
 	if !AnswerUnservedGroup(bg, u1817GVR) {
 		t.Fatal("PRE: a normal resolve was not answered")
 	}
+	NoteUnservedAnswer(inert, u1817GVR)
+	if n := UnservedAnswersRegisteredForTest(); n != 0 {
+		t.Fatalf("an inert resolve's recorded answer left %d entries; want 0", n)
+	}
+	NoteUnservedAnswer(bg, u1817GVR)
 	if n := UnservedAnswersRegisteredForTest(); n != 1 {
 		t.Fatalf("PRE: the normal resolve's answer: %d entries, want 1", n)
 	}
@@ -338,6 +343,7 @@ func TestIssue1817_GroupAppearsBeforeTheAnswersPut_IsRemarked(t *testing.T) {
 	if !AnswerUnservedGroup(ctx, u1817GVR) {
 		t.Fatal("PRE: the group must be answered not served")
 	}
+	NoteUnservedAnswer(ctx, u1817GVR)
 	d.served.Store(true)
 	rw.RefreshDiscovery(context.Background())
 	if c.putIfGen(ctx, K, body375(`{"agents":0}`), gen0) && rl.count(K) != 1 {
@@ -354,10 +360,15 @@ func TestIssue1817_GroupServed_MarksListAndExactEdges_NoCRDEvent(t *testing.T) {
 	rw.SetDiscoveryClient(d)
 	marks := u1817CaptureMarks(t)
 
-	// No answer registered: the observation makes no discovery call.
+	// Boot: the observation reads the list once; with no answer held, the
+	// next one makes no discovery call.
 	rw.RefreshDiscovery(context.Background())
-	if n := d.calls.Load(); n != 0 {
-		t.Fatalf("the observation read ServerGroups %d times with no absence answer registered", n)
+	if n := d.calls.Load(); n != 1 {
+		t.Fatalf("the boot observation read ServerGroups %d times; want 1", n)
+	}
+	rw.RefreshDiscovery(context.Background())
+	if n := d.calls.Load(); n != 1 {
+		t.Fatalf("the observation read ServerGroups again (%d calls) with no absence answer held", n)
 	}
 
 	ctx := context.Background()
@@ -367,6 +378,7 @@ func TestIssue1817_GroupServed_MarksListAndExactEdges_NoCRDEvent(t *testing.T) {
 	if !AnswerUnservedGroup(context.Background(), u1817GVR) {
 		t.Fatal("PRE: the group must be answered not served")
 	}
+	NoteUnservedAnswer(ctx, u1817GVR)
 
 	// Still absent: an observation marks nothing.
 	rw.RefreshDiscovery(ctx)
@@ -392,23 +404,57 @@ func TestIssue1817_GroupServed_MarksListAndExactEdges_NoCRDEvent(t *testing.T) {
 	}
 }
 
-// Any reader that refreshes the memo (here: a CRD-bridge invalidation followed
-// by the next decision) delivers the transition too.
+// Any reader that finds the list stale (here: after a CRD-bridge
+// invalidation) starts a read, and that read delivers the transition, on its
+// own goroutine.
 func TestIssue1817_GroupServed_MemoRefreshByAnyReaderMarks(t *testing.T) {
 	rw := u1817Watcher(t)
 	d := &u1817Groups{}
 	rw.SetDiscoveryClient(d)
 	marks := u1817CaptureMarks(t)
 	Deps().RecordList(context.Background(), "k-list", u1817GVR, "")
+	u1817Prime(d)
 	if !AnswerUnservedGroup(context.Background(), u1817GVR) {
+		t.Fatal("PRE: the group must be answered not served")
+	}
+	NoteUnservedAnswer(context.Background(), u1817GVR)
+	d.served.Store(true)
+	InvalidateServedGroupsMemo()
+	if AnswerUnservedGroup(context.Background(), schema.GroupVersionResource{Group: u1817GVR.Group, Version: "v1", Resource: "tools"}) {
+		t.Fatal("a stale list answered a read")
+	}
+	u1817Eventually(t, func() bool { return marks.count("k-list") == 1 },
+		"the read the stale decision started did not mark the answer")
+}
+
+// An answer noted after the read that serves its group was published (the
+// decision used the older list): one more read takes it and marks it.
+func TestIssue1817_AnswerNotedAfterTheGroupAppeared_IsMarked(t *testing.T) {
+	rw := u1817Watcher(t)
+	d := &u1817Groups{}
+	rw.SetDiscoveryClient(d)
+	marks := u1817CaptureMarks(t)
+	bg := context.Background()
+	Deps().RecordList(bg, "k-late", u1817GVR, "")
+	u1817Prime(d)
+	if !AnswerUnservedGroup(bg, u1817GVR) {
 		t.Fatal("PRE: the group must be answered not served")
 	}
 	d.served.Store(true)
 	InvalidateServedGroupsMemo()
-	if AnswerUnservedGroup(context.Background(), schema.GroupVersionResource{Group: u1817GVR.Group, Version: "v1", Resource: "tools"}) {
-		t.Fatal("a served group was answered not served after the memo was invalidated")
-	}
-	if marks.count("k-list") != 1 {
-		t.Fatalf("the memo refresh marked the answer %d times, want 1", marks.count("k-list"))
+	u1817Prime(d) // a read publishes the served list; nothing is held yet
+	NoteUnservedAnswer(bg, u1817GVR)
+	u1817Eventually(t, func() bool { return marks.count("k-late") == 1 && UnservedAnswersRegisteredForTest() == 0 },
+		"an answer noted after its group appeared was never marked")
+}
+
+func u1817Eventually(t *testing.T, ok func() bool, msg string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatal(msg)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

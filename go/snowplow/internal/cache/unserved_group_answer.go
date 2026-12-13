@@ -1,66 +1,78 @@
 package cache
 
-// unserved_group_answer.go — #1817: a read of a resource in an API group the
-// apiserver does not serve is answered, not dialled, and the answer is
-// re-resolved when the group appears.
+// unserved_group_answer.go — #1817: a read of a resource at an API
+// group/version the apiserver does not serve is answered, not dialled, and the
+// answer is re-resolved when the group/version appears.
 //
 // THE ANSWER. The apiserver answers a path no API it serves handles with a 404
 // ("the server could not find the requested resource"). That is a fact about
-// the cluster, not a transient failure: every dial of it until the group is
-// served gets the same answer. AnswerUnservedGroup is the decision the stage
-// resolver reads before it dials. It holds only when a SUCCESSFUL ServerGroups
-// lacks the group — the #119 three-state rule (groupAuthoritativelyAbsent):
-// the core group, a discovery client without ServerGroups, a failed or empty
-// ServerGroups all answer false, and the read is dialled as before.
-// Uncertainty is never absence.
+// the cluster, not a transient failure: every dial of it until the
+// group/version is served gets the same answer. AnswerUnservedGroup is the
+// decision the stage resolver reads before it dials. It holds only on a FRESH,
+// SUCCESSFUL ServerGroups list (read within servedGroupsMemoTTL, and not
+// invalidated since) that does not serve the path's group, or serves the group
+// only at other versions. Anything else is uncertainty, and uncertainty is
+// never absence: the core group, a discovery client without ServerGroups, no
+// list yet, a list that aged out (even when its re-read failed: #119 keeps
+// reading it, this answer does not), a group listed without versions — the
+// read is dialled as before.
 //
-// THE RE-RESOLVE. A stage that took the answer recorded its dependency edge on
-// the GVR before it asked (the resolver records every stage's edge before any
-// dispatch), and AnswerUnservedGroup registers the GVR here. Whenever the
-// served-group set is re-read and serves a registered group — whatever made it
-// appear: a CRD the bridge saw, an APIService, anything else — the GVR leaves
-// the registry and every cell with an edge on it is dirty-marked
-// (DepTracker.OnResourceTypeServed), so its next resolve dials the now-served
-// resource. The set is re-read by:
+// NEVER WAITS. The decision reads the published list and returns. When that
+// list is not fresh it starts the one discovery read (joining the read in
+// flight, if any) and answers "dial". So a dispatch never waits on discovery,
+// and a discovery brownout never queues dispatches behind it (review B1).
 //
-//   - any reader past the memo's age (servedGroupsMemoTTL, #119's own refresh);
-//   - the CRD lifecycle bridge, which invalidates the memo before it runs
-//     discovery and then observes the set (InvalidateServedGroupsMemo,
+// THE RE-RESOLVE. The resolver records an answer it actually used
+// (NoteUnservedAnswer, after the requester's authorization); the stage's
+// dependency edge on the GVR was recorded before its dispatch. Every
+// successful discovery read takes the answers whose group/version it now
+// serves out of the registry and dirty-marks every cell with an edge on them
+// (DepTracker.OnResourceTypeServed) — whatever made it appear: a CRD the
+// bridge saw, an APIService, anything else. The marks run on the discovery
+// read's own goroutine, never on a resolver's (review N2). Discovery is read:
+//
+//   - by any decision or #119 check that finds the list not fresh;
+//   - by the CRD lifecycle bridge, which invalidates the list before it runs
+//     discovery and then observes it (InvalidateServedGroupsMemo,
 //     ObserveServedGroups);
-//   - the discovery refresher (RefreshDiscovery), which observes the set on its
-//     existing cadence while any answer is registered — so a group that appears
-//     with no CRD event and no reader still reaches the cells that hold its 404.
+//   - by the discovery refresher (RefreshDiscovery), at boot and then on its
+//     existing cadence while any answer is held — so a group that appears with
+//     no CRD event and no reader still reaches the cells that hold its 404.
 //
-// The registry is bounded by the GVRs stage paths name; an entry leaves when its
-// group is served. It holds no identity.
+// An answer noted after the read that serves its group already drained the
+// registry (the decision used an older list) starts one more read, which
+// takes it at once. Its Put is then re-marked by the #375 guard (the type
+// bump moves the GVR's floor), or its stored cell is marked.
+//
+// THE REGISTRY holds one entry per resource (GVR) whose not-served answer a
+// resolve recorded for an allowed read; a deny or an undecided authorization
+// records nothing. An entry leaves when its group/version is served. It holds
+// no identity. It is not bounded by the RESTAction definitions: a templated
+// path can name any group, so the entries are bounded by the distinct
+// unserved GVRs that authorized reads named since they last appeared.
 
 import (
 	"context"
 	"log/slog"
-	"time"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-// unservedAnswered is the registry: group → the GVRs answered "not served" in
-// it. Guarded by servedGroupsMu, the lock the served-group set itself is read
-// and refreshed under, so a registration and a refresh are ordered: a refresh
-// either precedes the decision (which then reads the group served and answers
-// nothing) or follows the registration (and marks it).
-var unservedAnswered = map[string]map[schema.GroupVersionResource]struct{}{}
+// unservedAnswered is the registry. Guarded by unservedMu, under which a
+// successful discovery read is also published and drained, so a noted answer
+// and a read are ordered: the read either drains it, or was published first
+// and the note sees the group served.
+var unservedAnswered = map[schema.GroupVersionResource]struct{}{}
 
 // AnswerUnservedGroup reports whether a read of gvr is answered by the
 // apiserver's "not served" 404 without a dial: the cache is on, gvr's group is
-// not the core group, and a successful ServerGroups does not list it. On true,
-// gvr is registered so the group's appearance dirty-marks the answer. Never
-// dials the resource; reads ServerGroups at most once per memo window.
+// not the core group, and a fresh, successful ServerGroups list does not serve
+// gvr's group/version. It registers nothing (NoteUnservedAnswer does, once the
+// answer is used) and never waits: a list that is not fresh starts the one
+// discovery read and answers false.
 //
-// #443: an inert (dry-run) resolve gets the same answer, since it is a read of a
-// cluster fact, but registers nothing: it stores no cell, so there is no answer
-// to re-resolve, and it leaves no registry entry behind. The marks a memo
-// refresh delivers here are still fired under the flag. They belong to answers
-// other resolves stored, and the refresh has already taken them out of the
-// registry, so withholding them would lose them.
+// #443 / review N1: an inert (dry-run) resolve only reads the published list:
+// it starts no discovery read, so it refreshes, drains and marks nothing.
 func AnswerUnservedGroup(ctx context.Context, gvr schema.GroupVersionResource) bool {
 	if gvr.Group == "" || Disabled() {
 		return false
@@ -69,42 +81,52 @@ func AnswerUnservedGroup(ctx context.Context, gvr schema.GroupVersionResource) b
 	if !ok {
 		return false
 	}
-	servedGroupsMu.Lock()
-	set, ok, appeared := servedGroupsSnapshotLocked(lister, false)
-	absent := false
-	if ok {
-		if _, served := set[gvr.Group]; !served {
-			absent = true
-		}
+	if v := servedView.Load(); v.fresh() {
+		return !v.serves(gvr.Group, gvr.Version)
 	}
-	if absent && !Inert(ctx) {
-		byGVR := unservedAnswered[gvr.Group]
-		if byGVR == nil {
-			byGVR = map[schema.GroupVersionResource]struct{}{}
-			unservedAnswered[gvr.Group] = byGVR
-		}
-		byGVR[gvr] = struct{}{}
+	if !Inert(ctx) {
+		startServedGroupsRead(lister)
 	}
-	servedGroupsMu.Unlock()
-	markGroupsServed(appeared)
-	return absent
+	return false
 }
 
-// InvalidateServedGroupsMemo ages the served-group memo out (the set is kept,
-// so a failing re-read still answers from it): the next reader re-reads
-// ServerGroups. The CRD lifecycle bridge calls it before discovery, so neither
-// the #119 registration gate nor an absence answer reads a set older than the
-// CRD event.
+// NoteUnservedAnswer registers gvr as answered "not served" by a resolve that
+// recorded the answer, so the group/version's appearance dirty-marks it. A
+// no-op for an inert resolve (it stores no cell to re-resolve).
+func NoteUnservedAnswer(ctx context.Context, gvr schema.GroupVersionResource) {
+	if Inert(ctx) || gvr.Group == "" {
+		return
+	}
+	lister, ok := globalServedGroupsLister()
+	if !ok {
+		return
+	}
+	unservedMu.Lock()
+	unservedAnswered[gvr] = struct{}{}
+	v := servedView.Load()
+	appearedSince := v != nil && v.serves(gvr.Group, gvr.Version)
+	unservedMu.Unlock()
+	if appearedSince {
+		// The read that serves it was published before this note: one more
+		// read takes the entry and marks it (on its own goroutine).
+		startServedGroupsRead(lister)
+	}
+}
+
+// InvalidateServedGroupsMemo makes the published list not fresh (it is kept,
+// so #119 still reads it when its re-read fails): the next decision answers
+// "dial" and starts a read, the next #119 check waits for a read started after
+// this call. The CRD lifecycle bridge calls it before discovery, so neither the
+// #119 registration gate nor an absence answer reads a list older than the CRD
+// event.
 func InvalidateServedGroupsMemo() {
-	servedGroupsMu.Lock()
-	servedGroupsFetchedAt = time.Time{}
-	servedGroupsMu.Unlock()
+	servedGen.Add(1)
 }
 
 // ObserveServedGroups re-reads ServerGroups now when an absence answer is
-// registered, and dirty-marks the answers whose group is served. A no-op (no
-// discovery call) when none is registered. Called by the discovery refresher
-// and the CRD lifecycle bridge.
+// held (or no list was ever read), waits for the read, and for the dirty-marks
+// of the answers it found served. A no-op, with no discovery call, otherwise.
+// Called by the CRD lifecycle bridge.
 func ObserveServedGroups() {
 	lister, ok := globalServedGroupsLister()
 	if !ok {
@@ -113,35 +135,34 @@ func ObserveServedGroups() {
 	observeServedGroups(lister)
 }
 
+// observeServedGroups is ObserveServedGroups with the lister given; the
+// discovery refresher calls it with its own client.
 func observeServedGroups(lister serverGroupsLister) {
-	servedGroupsMu.Lock()
-	if len(unservedAnswered) == 0 {
-		servedGroupsMu.Unlock()
+	unservedMu.Lock()
+	held := len(unservedAnswered) > 0
+	unservedMu.Unlock()
+	if !held && servedView.Load() != nil {
 		return
 	}
-	_, _, appeared := servedGroupsSnapshotLocked(lister, true)
-	servedGroupsMu.Unlock()
-	markGroupsServed(appeared)
+	awaitServedGroupsRead(lister, servedGen.Load(), true)
 }
 
 // takeServedAnswersLocked removes from the registry, and returns, every GVR
-// whose group set serves. Caller holds servedGroupsMu.
-func takeServedAnswersLocked(set map[string]struct{}) []schema.GroupVersionResource {
+// whose group/version v serves. Caller holds unservedMu.
+func takeServedAnswersLocked(v *servedGroupsView) []schema.GroupVersionResource {
 	var out []schema.GroupVersionResource
-	for group, byGVR := range unservedAnswered {
-		if _, served := set[group]; !served {
-			continue
-		}
-		for gvr := range byGVR {
+	for gvr := range unservedAnswered {
+		if v.serves(gvr.Group, gvr.Version) {
 			out = append(out, gvr)
+			delete(unservedAnswered, gvr)
 		}
-		delete(unservedAnswered, group)
 	}
 	return out
 }
 
-// markGroupsServed dirty-marks every cell with an edge on each GVR. Runs with
-// no lock held: the mark fan-out takes the dep tracker's own locks.
+// markGroupsServed dirty-marks every cell with an edge on each GVR. Runs on the
+// discovery read's goroutine with no lock held: the mark fan-out takes the dep
+// tracker's own locks.
 func markGroupsServed(gvrs []schema.GroupVersionResource) {
 	for _, gvr := range gvrs {
 		marked := Deps().OnResourceTypeServed(gvr)
@@ -149,8 +170,8 @@ func markGroupsServed(gvrs []schema.GroupVersionResource) {
 			slog.String("subsystem", "cache"),
 			slog.String("gvr", gvr.String()),
 			slog.Int("l1_keys_dirty_marked", marked),
-			slog.String("effect", "#1817: the group is served now; every cell that held the apiserver's "+
-				"not-served 404 for this resource is dirty-marked and re-resolves"),
+			slog.String("effect", "#1817: the resource is served now; every cell that held the apiserver's "+
+				"not-served 404 for it is dirty-marked and re-resolves"),
 		)
 	}
 }

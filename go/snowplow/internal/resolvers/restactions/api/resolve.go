@@ -1388,10 +1388,11 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 	// StatusFailure: write call.ErrorKey under dictMu, then
 	// honour ContinueOnError.
 	if raw, served, ierr := dispatchViaInternalRESTConfig(gctx, call); served || ierr != nil {
-		if isUnservedResource(ierr) {
-			// #1817 — the apiserver does not serve the resource's group: its 404,
-			// recorded as a definite answer, with no dial (unserved_answer.go).
-			r.recordUnservedAnswer(dictMu, itemErrs, id, i, call, "unserved-resource")
+		if gvr, ok := unservedResourceOf(ierr); ok {
+			// #1817 — the apiserver does not serve the resource's group/version:
+			// its 404, recorded as a definite answer, with no dial
+			// (unserved_answer.go).
+			r.recordUnservedAnswer(gctx, gvr, dictMu, itemErrs, id, i, call, "unserved-resource")
 			return nil
 		}
 		dispatch := "internal-rest-config"

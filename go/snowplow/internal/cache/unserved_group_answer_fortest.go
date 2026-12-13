@@ -8,11 +8,7 @@ package cache
 // UnservedAnswersRegisteredForTest returns how many resources the registry
 // holds as answered "not served". Tests only.
 func UnservedAnswersRegisteredForTest() int {
-	servedGroupsMu.Lock()
-	defer servedGroupsMu.Unlock()
-	n := 0
-	for _, byGVR := range unservedAnswered {
-		n += len(byGVR)
-	}
-	return n
+	unservedMu.Lock()
+	defer unservedMu.Unlock()
+	return len(unservedAnswered)
 }
