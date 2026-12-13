@@ -983,13 +983,27 @@ func (r *refresher) processNext(ctx context.Context) bool {
 			r.leftNormalGet(true)
 			r.normalStamps.take(key) // #1070: the wake key is no refresh; drop its stamp
 			r.queue.Done(key)
-			if r.viewedQueue != nil && r.viewedQueue.Len() > 1 {
-				r.wakeViewed()
+			// #1815 — the cluster_list tier wakes through the same key, and the
+			// queue holds one copy of it: a viewed wake and a cluster_list wake
+			// added before a worker takes the key arrive as ONE wake. So the
+			// chain counts the keys waiting in BOTH tiers: this worker takes one,
+			// another is woken for the rest. The viewed wake keeps its slot gate
+			// (#799 B3); a cluster_list key needs no viewed slot, and a worker
+			// leaving the normal Get always has the unviewed slot to take it.
+			var viewedLen, clusterListLen int
+			if r.viewedQueue != nil {
+				viewedLen = r.viewedQueue.Len()
 			}
-			// #1815 — the same for the cluster_list tier: this worker takes one
-			// of its keys; another blocked worker is woken for the rest.
-			if r.clusterListQueue != nil && r.clusterListQueue.Len() > 1 {
-				r.wakeClusterList()
+			if r.clusterListQueue != nil {
+				clusterListLen = r.clusterListQueue.Len()
+			}
+			if viewedLen+clusterListLen > 1 {
+				if viewedLen > 0 {
+					r.wakeViewed()
+				}
+				if clusterListLen > 0 {
+					r.wakeClusterList()
+				}
 			}
 			return true
 		}
