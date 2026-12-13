@@ -6,12 +6,14 @@ package cache
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/discovery"
 )
@@ -31,11 +33,13 @@ var u1817GVR = schema.GroupVersionResource{Group: "kagent.dev", Version: "v1alph
 // (discovery_client.go downloadLegacy/downloadAPIs, and :225-231 keeps
 // resources only when both /api and /apis were aggregated).
 // block makes a read hang until release; inFlight / maxInFlight count the
-// reads running at once.
+// reads running at once. servedFrom > 0 serves the agents version from the
+// read numbered servedFrom on (counted by calls), so a read and the one after
+// it can disagree.
 type u1817Groups struct {
 	served, fail, otherVersion atomic.Bool
 	stale, legacy              atomic.Bool
-	calls                      atomic.Int64
+	calls, servedFrom          atomic.Int64
 	inFlight, maxInFlight      atomic.Int64
 	gateMu                     sync.Mutex
 	gate                       chan struct{}
@@ -81,7 +85,11 @@ func (d *u1817Groups) GroupsAndMaybeResources() (*metav1.APIGroupList, map[schem
 }
 
 func (d *u1817Groups) read() (*metav1.APIGroupList, map[schema.GroupVersion]error, error) {
-	d.calls.Add(1)
+	call := d.calls.Add(1)
+	servedNow := d.served.Load()
+	if from := d.servedFrom.Load(); from > 0 && call >= from {
+		servedNow = true
+	}
 	n := d.inFlight.Add(1)
 	defer d.inFlight.Add(-1)
 	for {
@@ -105,7 +113,7 @@ func (d *u1817Groups) read() (*metav1.APIGroupList, map[schema.GroupVersion]erro
 	switch {
 	case d.stale.Load():
 		failed[u1817GVR.GroupVersion()] = discovery.StaleGroupVersionError{}
-	case d.served.Load():
+	case servedNow:
 		vs = append(vs, u1817GVR.Version)
 	}
 	if d.otherVersion.Load() || d.stale.Load() {
@@ -737,8 +745,11 @@ func TestIssue1817_LegacyDiscovery_IsUndecided(t *testing.T) {
 
 // #1819 review round 3 SF-A: the CRD bridge sees a CRD ADD before the
 // apiserver lists its group. The list read after the event still lacks the
-// group, and is fresh. A version the CRD's spec serves is not absent: the read
-// is dialled. A version the spec does not serve is still answered.
+// group, and is fresh. A version the apiserver serves through the CRD (its
+// spec serves it, and the CRD is Established) is not absent: the read is
+// dialled. A version the spec does not serve is still answered. (Round 4: the
+// CRD carries its Established condition; one that is not serving yet is
+// TestIssue1817_CRDNotServing_IsAnswered.)
 func TestIssue1817_CRDAddBeforeDiscoveryListsIt_IsUndecided(t *testing.T) {
 	rw := u1817Watcher(t)
 	d := &u1817Groups{}
@@ -748,8 +759,7 @@ func TestIssue1817_CRDAddBeforeDiscoveryListsIt_IsUndecided(t *testing.T) {
 	if !AnswerUnservedGroup(context.Background(), u1817GVR) {
 		t.Fatal("PRE: the group must be answered not served before the CRD exists")
 	}
-	crd := crd218("agents.kagent.dev", u1817GVR.Group, []map[string]any{crdVer218(u1817GVR.Version, true, true, "foo")}, nil)
-	crd.Object["spec"].(map[string]any)["names"] = map[string]any{"plural": u1817GVR.Resource, "singular": "agent", "kind": "Agent", "listKind": "AgentList"}
+	crd := u1817CRD("NamesAccepted", "Established")
 	n := 0
 	drive218(t, &n, crd, crdLifecycleAdd)
 	// The bridge invalidated the list; the next decision re-reads it, and the
@@ -912,5 +922,196 @@ func TestIssue1817_Read_PublishesBeforeLeavingTheSlot(t *testing.T) {
 	}
 	if violated {
 		t.Fatal("the read left the in-flight slot before it published its list: a caller in between finds neither")
+	}
+}
+
+// u1817CRD is the agents CRD, serving u1817GVR's version in its spec, with the
+// status conditions named set True (none: a CRD the apiserver has not
+// accepted yet). "NamesAccepted=False" sets that condition False.
+func u1817CRD(conds ...string) *unstructured.Unstructured {
+	crd := crd218(u1817GVR.Resource+"."+u1817GVR.Group, u1817GVR.Group, []map[string]any{crdVer218(u1817GVR.Version, true, true, "foo")}, nil)
+	crd.Object["spec"].(map[string]any)["names"] = map[string]any{"plural": u1817GVR.Resource, "singular": "agent", "kind": "Agent", "listKind": "AgentList"}
+	if len(conds) > 0 {
+		var cs []any
+		for _, c := range conds {
+			status := "True"
+			if i := strings.Index(c, "="); i >= 0 {
+				c, status = c[:i], c[i+1:]
+			}
+			cs = append(cs, map[string]any{"type": c, "status": status})
+		}
+		crd.Object["status"] = map[string]any{"conditions": cs}
+	}
+	return crd
+}
+
+// #1819 review round 4 SF-1: a "not served" answer held from before the CRD
+// existed. The CRD's ADD arrives before the apiserver serves it (no status
+// yet), and its discovery read still lacks the group. The apiserver starts
+// serving it when the CRD's status says so (NamesAccepted, then Established),
+// which is a status UPDATE: no spec fingerprint changes, so no discovery read
+// follows. That UPDATE alone must dirty-mark the held answer within 1 s. No
+// discovery refresh runs in this arm (RefreshDiscovery is never called).
+func TestIssue1817_CRDBecomesServed_MarksHeldAnswers_NoRefresh(t *testing.T) {
+	rw := u1817Watcher(t)
+	d := &u1817Groups{}
+	rw.SetDiscoveryClient(d)
+	setup218(t)
+	marks := u1817CaptureMarks(t)
+	u1817Held(t, d, "k-r4-held")
+	n := 0
+	drive218(t, &n, u1817CRD(), crdLifecycleAdd)
+	u1817WaitIdle(t)
+	if marks.count("k-r4-held") != 0 {
+		t.Fatal("PRE: the CRD ADD marked the answer while the apiserver does not serve the CRD yet")
+	}
+	calls := d.calls.Load()
+	drive218(t, &n, u1817CRD("NamesAccepted", "Established"), crdLifecycleUpdate)
+	deadline := time.Now().Add(time.Second)
+	for marks.count("k-r4-held") == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if marks.count("k-r4-held") != 1 {
+		t.Fatalf("RED: the CRD became served (Established) and the cell holding its 404 was not marked within 1s (marks %d): "+
+			"it keeps the 404 until a discovery refresh", marks.count("k-r4-held"))
+	}
+	if UnservedAnswersRegisteredForTest() != 0 {
+		t.Fatal("the marked answer is still held")
+	}
+	if AnswerUnservedGroup(context.Background(), u1817GVR) {
+		t.Fatal("the re-resolve was answered not served from the list that predates the CRD being served")
+	}
+	t.Logf("discovery reads after the status UPDATE: %d", d.calls.Load()-calls)
+}
+
+// #1819 review round 4 SF-1, the held-nothing variant. Two decisions were
+// taken on the list from before the CRD. The CRD ADD comes while nothing is
+// held, so its observation returns at once. One answer is noted between the
+// ADD and the status UPDATE that makes the CRD served; the other after it.
+// Both cells are marked within 1 s, with no discovery refresh.
+func TestIssue1817_CRDBecomesServed_AnswersNotedAroundIt_AreMarked(t *testing.T) {
+	rw := u1817Watcher(t)
+	d := &u1817Groups{}
+	rw.SetDiscoveryClient(d)
+	setup218(t)
+	marks := u1817CaptureMarks(t)
+	before := u1817Cell("k-r4-before", u1817GVR)
+	after := u1817Cell("k-r4-after", u1817GVR)
+	u1817Prime(d)
+	if !AnswerUnservedGroup(context.Background(), u1817GVR) || !AnswerUnservedGroup(context.Background(), u1817GVR) {
+		t.Fatal("PRE: the group must be answered not served")
+	}
+	n := 0
+	drive218(t, &n, u1817CRD(), crdLifecycleAdd) // nothing held
+	u1817WaitIdle(t)
+	NoteUnservedAnswer(before, u1817GVR)
+	if UnservedAnswersRegisteredForTest() != 1 {
+		t.Fatal("PRE: the answer noted while the CRD is not served yet is held")
+	}
+	drive218(t, &n, u1817CRD("NamesAccepted", "Established"), crdLifecycleUpdate)
+	NoteUnservedAnswer(after, u1817GVR)
+	deadline := time.Now().Add(time.Second)
+	for (marks.count("k-r4-before") == 0 || marks.count("k-r4-after") == 0) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if marks.count("k-r4-before") != 1 || marks.count("k-r4-after") != 1 {
+		t.Fatalf("RED: answers noted around the CRD becoming served were not all marked within 1s (before=%d after=%d)",
+			marks.count("k-r4-before"), marks.count("k-r4-after"))
+	}
+}
+
+// #1819 review round 4 N-1: a CRD the apiserver never serves (its names are
+// not accepted, so it never becomes Established) leaves the answer to the
+// discovery list: the apiserver answers 404 too, and a read of it is not
+// dialled again and again.
+func TestIssue1817_CRDNotServing_IsAnswered(t *testing.T) {
+	rw := u1817Watcher(t)
+	d := &u1817Groups{}
+	rw.SetDiscoveryClient(d)
+	setup218(t)
+	n := 0
+	drive218(t, &n, u1817CRD("NamesAccepted=False"), crdLifecycleAdd)
+	_ = AnswerUnservedGroup(context.Background(), u1817GVR)
+	u1817WaitIdle(t)
+	if v := servedView.Load(); !v.fresh() {
+		t.Fatal("PRE: a fresh list read after the CRD event")
+	}
+	if !AnswerUnservedGroup(context.Background(), u1817GVR) {
+		t.Fatal("RED: a CRD the apiserver does not serve (NamesAccepted=False, not Established) made its version undecided: " +
+			"every seed pass dials it")
+	}
+}
+
+// #1819 review round 4 SF-2: a read in flight under generation G, then an
+// invalidation, then an observation: the read that follows, under G+1, runs,
+// publishes and marks. Here the G read finds the group absent and the next
+// read finds it served.
+func TestIssue1817_Rerun_AfterInvalidation_PublishesAndMarks(t *testing.T) {
+	rw := u1817Watcher(t)
+	d := &u1817Groups{}
+	rw.SetDiscoveryClient(d)
+	marks := u1817CaptureMarks(t)
+	u1817Held(t, d, "k-rerun")
+	d.servedFrom.Store(d.calls.Load() + 2) // the read after the next one serves the group
+	d.block()
+	t.Cleanup(d.release)
+	ObserveServedGroups() // the G read starts and hangs
+	u1817Eventually(t, func() bool { return d.inFlight.Load() == 1 }, "PRE: the observation started no read")
+	InvalidateServedGroupsMemo()
+	ObserveServedGroups() // a read is in flight under an older generation
+	d.release()
+	u1817Eventually(t, func() bool { return marks.count("k-rerun") == 1 && UnservedAnswersRegisteredForTest() == 0 },
+		"the read under the new generation did not run, publish and mark: the answer outlives an invalidation that "+
+			"came while an older read was in flight")
+	if v := servedView.Load(); v == nil || !v.serves(u1817GVR.Group, u1817GVR.Version) || !v.fresh() {
+		t.Fatal("the new generation's list was not published")
+	}
+}
+
+// #1819 review round 4 N-5: the read that follows reads the client of the
+// observation that asked for it, not the older read's.
+func TestIssue1817_Rerun_ReadsTheCurrentClient(t *testing.T) {
+	rw := u1817Watcher(t)
+	old := &u1817Groups{}
+	rw.SetDiscoveryClient(old)
+	marks := u1817CaptureMarks(t)
+	u1817Held(t, old, "k-rerun-client")
+	cur := &u1817Groups{}
+	cur.served.Store(true)
+	old.block()
+	t.Cleanup(old.release)
+	observeServedGroups(old)
+	u1817Eventually(t, func() bool { return old.inFlight.Load() == 1 }, "PRE: the observation started no read")
+	InvalidateServedGroupsMemo()
+	observeServedGroups(cur)
+	old.release()
+	u1817Eventually(t, func() bool { return marks.count("k-rerun-client") == 1 },
+		"RED: the read that followed re-read the older client, not the one the current observation gave")
+	if cur.calls.Load() != 1 {
+		t.Fatalf("the current client was read %d times; want 1", cur.calls.Load())
+	}
+}
+
+// #1819 review round 4 N-4: a spec-changing CRD event does not run the
+// registry's prune (one pass over the dependency index) on the serial CRD
+// worker. The prune is held here; the worker must still process the event.
+func TestIssue1817_CRDWorker_DoesNotPrune(t *testing.T) {
+	rw := u1817Watcher(t)
+	d := &u1817Groups{}
+	rw.SetDiscoveryClient(d)
+	setup218(t)
+	u1817Held(t, d, "k-r4-prune")
+	gate := make(chan struct{})
+	var once sync.Once
+	open := func() { once.Do(func() { close(gate) }) }
+	hook := func() { <-gate }
+	pruneEdgeLookupHook.Store(&hook)
+	t.Cleanup(func() { open(); pruneEdgeLookupHook.Store(nil) })
+	crd := crd218("widgets.g1817.io", "g1817.io", []map[string]any{crdVer218("v1", true, true, "foo")}, nil)
+	crdDiscoverySingleton().submitCRDLifecycleEvent(crd, crdLifecycleAdd)
+	ok := WaitCRDDiscoveryProcessedForTest(1, 2000)
+	open()
+	if !ok {
+		t.Fatal("RED: the CRD worker ran the registry's prune (held here) and processed nothing")
 	}
 }

@@ -23,6 +23,12 @@ func DeliverCRDAddForTest(u *unstructured.Unstructured) (forget func()) {
 	return func() { crdDiscoverySingleton().forgetServedVersions(u) }
 }
 
+// DeliverCRDUpdateForTest applies a CRD UPDATE on the caller's goroutine, as
+// the CRD-lifecycle worker does. Tests only.
+func DeliverCRDUpdateForTest(u *unstructured.Unstructured) {
+	triggerCRDDiscovery(u, crdLifecycleUpdate)
+}
+
 // WaitServedGroupsReadsForTest waits until every discovery read started has
 // finished and delivered its dirty-marks: the observation starts its read and
 // does not wait for it. Tests only.

@@ -48,6 +48,16 @@ package dispatchers
 //
 //	SF-A a CRD the bridge has seen, before the apiserver lists its group: a
 //	     stage on a version its spec serves is dialled and nothing is stored.
+//
+// Review round 4 (#1819 at 1f55179a):
+//
+//	SF-1 404s stored before the CRD existed: the CRD's ADD (not served yet)
+//	     and then the status UPDATE that makes the apiserver serve it. That
+//	     UPDATE alone marks the stored cells within 1 s (no discovery
+//	     refresh), and their re-resolve serves the resource.
+//	N-1  a CRD the apiserver never serves (names not accepted, never
+//	     Established): seed passes answer the 404 from the list, with no
+//	     dial.
 
 import (
 	"context"
@@ -914,22 +924,14 @@ func TestIssue1817_N3_IdentityFreeAnswer_RegistersNoEntry(t *testing.T) {
 
 // SF-A (round 3) — the CRD bridge delivers a CRD ADD for the agents before
 // the apiserver lists the group: the discovery list still lacks it. A stage on
-// a version the CRD's spec serves is not answered from that list: it is
-// dialled (the apiserver answers it, 404 here) and nothing is stored, so no
-// cell holds a 404 the apiserver is about to stop giving.
+// a version the apiserver serves through the CRD (round 4: the CRD is
+// Established) is not answered from that list: it is dialled (the apiserver
+// answers it, 404 here) and nothing is stored, so no cell holds a 404 the
+// apiserver is about to stop giving.
 func TestIssue1817_SFA_CRDAddBeforeDiscoveryListsIt_DialsAndStoresNothing(t *testing.T) {
 	e := u1817Setup(t)
 	e.seams(t)
-	crd := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition",
-		"metadata": map[string]any{"name": u1817Agents.Resource + "." + u1817Agents.Group},
-		"spec": map[string]any{
-			"group": u1817Agents.Group, "scope": "Namespaced",
-			"names":    map[string]any{"plural": u1817Agents.Resource, "singular": "agent", "kind": "Agent", "listKind": "AgentList"},
-			"versions": []any{map[string]any{"name": u1817Agents.Version, "served": true, "storage": true}},
-		},
-	}}
-	t.Cleanup(cache.DeliverCRDAddForTest(crd))
+	t.Cleanup(cache.DeliverCRDAddForTest(u1817CRD("NamesAccepted", "Established")))
 	u1817PrimeAbsentList(t)
 	ctx, cancel := context.WithTimeout(context.Background(), pipGlobalTimeout)
 	defer cancel()
@@ -959,5 +961,118 @@ func u1817PrimeAbsentList(t *testing.T) {
 			t.Fatal("PRE: discovery never published a fresh list")
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// u1817CRD is the agents CRD, serving the agents version in its spec, with
+// the status conditions named set True ("X=False" sets X False; none: a CRD
+// the apiserver has not accepted yet).
+func u1817CRD(conds ...string) *unstructured.Unstructured {
+	crd := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition",
+		"metadata": map[string]any{"name": u1817Agents.Resource + "." + u1817Agents.Group},
+		"spec": map[string]any{
+			"group": u1817Agents.Group, "scope": "Namespaced",
+			"names":    map[string]any{"plural": u1817Agents.Resource, "singular": "agent", "kind": "Agent", "listKind": "AgentList"},
+			"versions": []any{map[string]any{"name": u1817Agents.Version, "served": true, "storage": true}},
+		},
+	}}
+	if len(conds) > 0 {
+		var cs []any
+		for _, c := range conds {
+			status := "True"
+			if i := strings.Index(c, "="); i >= 0 {
+				c, status = c[:i], c[i+1:]
+			}
+			cs = append(cs, map[string]any{"type": c, "status": status})
+		}
+		crd.Object["status"] = map[string]any{"conditions": cs}
+	}
+	return crd
+}
+
+// SF-1 (round 4) — the main #1817 case: a feature's CRD installed after its
+// stage's 404 was stored. The CRD's ADD carries no status (the apiserver does
+// not serve it yet); the status UPDATE that follows (NamesAccepted,
+// Established) is when the apiserver starts serving it, and discovery may
+// list the group later still (here: not at all). No discovery refresh runs
+// (the refresher is never started here; its tick is 30 s). The UPDATE alone
+// must mark every stored cell within 1 s, and their re-resolve serves the
+// resource.
+func TestIssue1817_SF1r4_CRDBecomesServed_StoredAnswersReResolve(t *testing.T) {
+	e := u1817Setup(t)
+	e.seams(t)
+	ctx, cancel := context.WithTimeout(context.Background(), pipGlobalTimeout)
+	defer cancel()
+	_ = armFirstNavLatchForSeed(ctx)
+	e.pass(t, seedModeBoot)
+	keys := map[string]ident681{}
+	for _, id := range []ident681{u1817A, u1817B, u1817C} {
+		body, ok := e.raCell(t, id)
+		if !ok || !strings.Contains(body, `"agents":0`) {
+			t.Fatalf("PRE: the cell for %s must hold the absent stage's answer (got %q, stored %v)", id.user, body, ok)
+		}
+		keys[e.raKey(t, id)] = id
+	}
+	marks := n1080CaptureMarks(t)
+	forget := cache.DeliverCRDAddForTest(u1817CRD())
+	t.Cleanup(forget)
+	for k, id := range keys {
+		if marks.has(k) {
+			t.Fatalf("PRE: the CRD ADD (not served yet) marked the cell for %s", id.user)
+		}
+	}
+	e.served.Store(true) // the apiserver serves the CRD; discovery does not list it yet
+	start := time.Now()
+	cache.DeliverCRDUpdateForTest(u1817CRD("NamesAccepted", "Established"))
+	for {
+		all := true
+		for k := range keys {
+			all = all && marks.has(k)
+		}
+		if all {
+			break
+		}
+		if time.Since(start) > time.Second {
+			for k, id := range keys {
+				if !marks.has(k) {
+					t.Fatalf("RED: the CRD became served and the cell for %s was not marked within 1s: it keeps its 404 "+
+						"until a discovery refresh", id.user)
+				}
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Logf("cells marked %s after the status UPDATE", time.Since(start))
+	e.pass(t, seedModeGVRDiscovered)
+	for _, id := range []ident681{u1817A, u1817B, u1817C} {
+		body, _ := e.raCell(t, id)
+		if !strings.Contains(body, `"agents":1`) {
+			t.Fatalf("after the CRD became served, the cell for %s is %s; want agents 1", id.user, body)
+		}
+	}
+}
+
+// N-1 (round 4) — a CRD the apiserver never serves (its names are not
+// accepted, so it never becomes Established): the apiserver answers 404, the
+// list says absent, and seed passes answer it with no dial.
+func TestIssue1817_N1r4_CRDNeverServed_SeedPassesDoNotDial(t *testing.T) {
+	e := u1817Setup(t)
+	e.seams(t)
+	t.Cleanup(cache.DeliverCRDAddForTest(u1817CRD("NamesAccepted=False")))
+	u1817PrimeAbsentList(t)
+	ctx, cancel := context.WithTimeout(context.Background(), pipGlobalTimeout)
+	defer cancel()
+	_ = armFirstNavLatchForSeed(ctx)
+	for i := 0; i < 3; i++ {
+		e.pass(t, seedModeBoot)
+	}
+	if d := e.dials.Load(); d != 0 {
+		t.Fatalf("RED: a CRD the apiserver never serves was dialled %d times over 3 seed passes; want 0 (the list answers it)", d)
+	}
+	for _, id := range []ident681{u1817A, u1817B, u1817C} {
+		if body, ok := e.raCell(t, id); !ok || !strings.Contains(body, `"agents":0`) {
+			t.Fatalf("the cell for %s: %q (stored %v); want the absent stage's answer", id.user, body, ok)
+		}
 	}
 }
