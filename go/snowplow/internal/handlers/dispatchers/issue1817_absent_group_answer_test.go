@@ -34,6 +34,14 @@ package dispatchers
 //	C4  a stage whose endpointRef names another endpoint is sent there.
 //	S4  a group served at another version: the path's version is not served,
 //	    which is the same final 404, re-resolved when the version appears.
+//
+// Review round 2 (#1819 at 20e6bfb1):
+//
+//	SF1 a version aggregated discovery reports Stale (its backend is down)
+//	    is not absence: the read is dialled (503) and nothing is stored.
+//	N3  an identity-free answer (the snowplow ServiceAccount's own read) feeds
+//	    an identity-free cell, which never stores a stage error: it registers
+//	    no entry.
 
 import (
 	"context"
@@ -67,6 +75,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/discovery"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/rest"
 )
@@ -101,10 +110,14 @@ var u1817Users = []ident681{u1817A, u1817B, u1817C, u1817D, u1817E}
 // u1817Disco is the discovery double: ServerGroups and
 // ServerResourcesForGroupVersion over the GVRs the arm registers, plus the
 // agents group while served is true (and at v1 while otherVersion is true).
-// fail makes every call error (S3).
+// fail makes every call error (S3). stale models aggregated discovery with
+// the agents version's backend down (#1819 review SF1): as client-go v0.36.5
+// does, the Stale version is left out of the group's versions (the group is
+// listed at v1 only) and reported only in GroupsAndMaybeResources' failed set.
 type u1817Disco struct {
 	served       atomic.Bool
 	otherVersion atomic.Bool
+	stale        atomic.Bool
 	fail         atomic.Bool
 	calls        atomic.Int64
 	mu           sync.Mutex
@@ -112,9 +125,22 @@ type u1817Disco struct {
 }
 
 func (d *u1817Disco) ServerGroups() (*metav1.APIGroupList, error) {
+	l, _, err := d.read()
+	return l, err
+}
+
+func (d *u1817Disco) GroupsAndMaybeResources() (*metav1.APIGroupList, map[schema.GroupVersion]*metav1.APIResourceList, map[schema.GroupVersion]error, error) {
+	l, failed, err := d.read()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return l, nil, failed, nil
+}
+
+func (d *u1817Disco) read() (*metav1.APIGroupList, map[schema.GroupVersion]error, error) {
 	d.calls.Add(1)
 	if d.fail.Load() {
-		return nil, fmt.Errorf("discovery unavailable")
+		return nil, nil, fmt.Errorf("discovery unavailable")
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -123,10 +149,14 @@ func (d *u1817Disco) ServerGroups() (*metav1.APIGroupList, error) {
 		g, v := u1817SplitGV(gv)
 		byGroup[g] = append(byGroup[g], v)
 	}
-	if d.served.Load() {
+	failed := map[schema.GroupVersion]error{}
+	switch {
+	case d.stale.Load():
+		failed[u1817Agents.GroupVersion()] = discovery.StaleGroupVersionError{}
+	case d.served.Load():
 		byGroup[u1817Agents.Group] = append(byGroup[u1817Agents.Group], u1817Agents.Version)
 	}
-	if d.otherVersion.Load() {
+	if d.otherVersion.Load() || d.stale.Load() {
 		byGroup[u1817Agents.Group] = append(byGroup[u1817Agents.Group], "v1")
 	}
 	out := &metav1.APIGroupList{}
@@ -138,7 +168,7 @@ func (d *u1817Disco) ServerGroups() (*metav1.APIGroupList, error) {
 		grp.PreferredVersion = grp.Versions[0]
 		out.Groups = append(out.Groups, grp)
 	}
-	return out, nil
+	return out, failed, nil
 }
 
 func (d *u1817Disco) ServerResourcesForGroupVersion(gv string) (*metav1.APIResourceList, error) {
@@ -188,6 +218,9 @@ type u1817Env struct {
 	saRC    *rest.Config
 	secrets map[string]*corev1.Secret
 	cohorts []ident681 // the seed's cohorts (seams)
+	// unavailable: the agents version's backend is down — the apiserver
+	// answers an authorized read of it 503 (#1819 review SF1)
+	unavailable atomic.Bool
 }
 
 func u1817Setup(t *testing.T) *u1817Env {
@@ -319,6 +352,12 @@ func u1817Setup(t *testing.T) *u1817Env {
 					info.Resource, info.APIGroup, info.Resource)
 				return
 			}
+		}
+		if strings.HasPrefix(r.URL.Path, "/apis/"+u1817Agents.Group+"/"+u1817Agents.Version+"/") && e.unavailable.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = fmt.Fprint(w, `{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure",`+
+				`"message":"the server is currently unable to handle the request","reason":"ServiceUnavailable","details":{},"code":503}`)
+			return
 		}
 		if isAgents && e.served.Load() {
 			_, _ = fmt.Fprintf(w, `{"apiVersion":"%s","kind":"AgentList","metadata":{"resourceVersion":"7"},"items":[`+
@@ -805,5 +844,57 @@ func TestIssue1817_S4_GroupServedAtAnotherVersion(t *testing.T) {
 		if body, _ := e.raCell(t, id); !strings.Contains(body, `"agents":1`) {
 			t.Fatalf("after the version appeared, the cell for %s is %s; want agents 1", id.user, body)
 		}
+	}
+}
+
+// SF1 (round 2) — aggregated discovery reports the agents version Stale: its
+// backend is down and the apiserver answers 503, not the not-served 404. The
+// group is listed at another version only, which round 1 read as "this
+// version is not served". The read must be dialled, and nothing stored.
+func TestIssue1817_SF1_StaleVersion_DialsAndStoresNothing(t *testing.T) {
+	e := u1817Setup(t)
+	e.seams(t)
+	cache.ResetServedGroupsMemoForTest()
+	e.disco.stale.Store(true)
+	e.unavailable.Store(true)
+	e.rw.RefreshDiscovery(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), pipGlobalTimeout)
+	defer cancel()
+	_ = armFirstNavLatchForSeed(ctx)
+	e.pass(t, seedModeBoot)
+	if e.dials.Load() == 0 {
+		t.Fatal("RED: a version discovery reports Stale was answered not served with no dial (the apiserver answers it 503)")
+	}
+	for _, id := range []ident681{u1817A, u1817B, u1817C} {
+		if body, ok := e.raCell(t, id); ok {
+			t.Fatalf("RED: a cell was stored for %s while the version's backend is down: %s", id.user, body)
+		}
+	}
+}
+
+// N3 (round 2) — the snowplow ServiceAccount's own read (an identity-free
+// populate: the Phase-1 walk, the content prewarm, the refresher's
+// identity-free class) is answered the 404 with no dial, but its cell is an
+// identity-free class, which never stores a stage error (#681 DenialOnly):
+// no entry is registered for it. The cohort seed's answer still is.
+func TestIssue1817_N3_IdentityFreeAnswer_RegistersNoEntry(t *testing.T) {
+	e := u1817Setup(t)
+	e.seams(t)
+	ctx := cache.WithL1KeyContext(withPhase1SAContext(context.Background(), e.saEP, e.saRC), "k1817-sa-walk")
+	if _, err := restactions.Resolve(ctx, restactions.ResolveOptions{In: e.typedRA(t), SArc: e.saRC, AuthnNS: u1817AuthnNS}); err != nil {
+		t.Fatalf("the ServiceAccount resolve: %v", err)
+	}
+	if d := e.dials.Load(); d != 0 {
+		t.Fatalf("PRE: the ServiceAccount read was dialled %d times; want the 404 with no dial", d)
+	}
+	if n := cache.UnservedAnswersRegisteredForTest(); n != 0 {
+		t.Fatalf("RED: the ServiceAccount's identity-free answer registered %d entries; want 0 (its cell never stores it)", n)
+	}
+	sctx, cancel := context.WithTimeout(context.Background(), pipGlobalTimeout)
+	defer cancel()
+	_ = armFirstNavLatchForSeed(sctx)
+	e.pass(t, seedModeBoot)
+	if n := cache.UnservedAnswersRegisteredForTest(); n != 1 {
+		t.Fatalf("the cohort seed's stored answer: %d entries, want 1", n)
 	}
 }

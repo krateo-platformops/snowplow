@@ -13,16 +13,24 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/discovery"
 )
 
 var u1817GVR = schema.GroupVersionResource{Group: "kagent.dev", Version: "v1alpha2", Resource: "agents"}
 
-// u1817Groups is a ServerGroups double: the rbac group always, the agents
-// group at the agents version while served (at v1 while otherVersion); fail
-// makes ServerGroups error. block makes ServerGroups hang until release;
-// inFlight / maxInFlight count the calls running at once.
+// u1817Groups is a discovery double: the rbac group always, the agents group
+// at the agents version while served (at v1 while otherVersion); fail makes
+// the read error. stale models aggregated discovery with the agents version's
+// backend down (#1819 review SF1): client-go v0.36.5 convertAPIGroup
+// (discovery/aggregated_discovery.go) leaves a Stale version out of the
+// group's versions and records it in failedGVs, and ServerGroups
+// (discovery_client.go) drops failedGVs — so the group is listed at v1 only,
+// and only GroupsAndMaybeResources reports the agents version as failed.
+// block makes a read hang until release; inFlight / maxInFlight count the
+// reads running at once.
 type u1817Groups struct {
 	served, fail, otherVersion atomic.Bool
+	stale                      atomic.Bool
 	calls                      atomic.Int64
 	inFlight, maxInFlight      atomic.Int64
 	gateMu                     sync.Mutex
@@ -53,6 +61,19 @@ func u1817Group(name string, versions ...string) metav1.APIGroup {
 }
 
 func (d *u1817Groups) ServerGroups() (*metav1.APIGroupList, error) {
+	l, _, err := d.read()
+	return l, err
+}
+
+func (d *u1817Groups) GroupsAndMaybeResources() (*metav1.APIGroupList, map[schema.GroupVersion]*metav1.APIResourceList, map[schema.GroupVersion]error, error) {
+	l, failed, err := d.read()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return l, nil, failed, nil
+}
+
+func (d *u1817Groups) read() (*metav1.APIGroupList, map[schema.GroupVersion]error, error) {
 	d.calls.Add(1)
 	n := d.inFlight.Add(1)
 	defer d.inFlight.Add(-1)
@@ -69,20 +90,53 @@ func (d *u1817Groups) ServerGroups() (*metav1.APIGroupList, error) {
 		<-g
 	}
 	if d.fail.Load() {
-		return nil, errors.New("discovery unavailable")
+		return nil, nil, errors.New("discovery unavailable")
 	}
 	l := &metav1.APIGroupList{Groups: []metav1.APIGroup{u1817Group("rbac.authorization.k8s.io", "v1")}}
+	failed := map[schema.GroupVersion]error{}
 	var vs []string
-	if d.served.Load() {
+	switch {
+	case d.stale.Load():
+		failed[u1817GVR.GroupVersion()] = discovery.StaleGroupVersionError{}
+	case d.served.Load():
 		vs = append(vs, u1817GVR.Version)
 	}
-	if d.otherVersion.Load() {
+	if d.otherVersion.Load() || d.stale.Load() {
 		vs = append(vs, "v1")
 	}
 	if len(vs) > 0 {
 		l.Groups = append(l.Groups, u1817Group(u1817GVR.Group, vs...))
 	}
-	return l, nil
+	return l, failed, nil
+}
+
+// u1817GroupsOnly is a discovery client with ServerGroups but no
+// GroupsAndMaybeResources: its list cannot say which versions failed.
+type u1817GroupsOnly struct{ d *u1817Groups }
+
+func (o u1817GroupsOnly) ServerGroups() (*metav1.APIGroupList, error) { return o.d.ServerGroups() }
+
+func (o u1817GroupsOnly) ServerResourcesForGroupVersion(gv string) (*metav1.APIResourceList, error) {
+	return o.d.ServerResourcesForGroupVersion(gv)
+}
+
+// u1817WaitIdle waits until no discovery read is in flight: the read a
+// decision started asynchronously has finished.
+func u1817WaitIdle(t *testing.T) {
+	t.Helper()
+	u1817Eventually(t, func() bool {
+		servedReadMu.Lock()
+		defer servedReadMu.Unlock()
+		return servedReadInFlight == nil
+	}, "a discovery read never finished")
+}
+
+// u1817Cell is a ctx for the cell key, with the key's LIST edge on gvr
+// recorded (as a stage records its edge before its dispatch).
+func u1817Cell(key string, gvr schema.GroupVersionResource) context.Context {
+	ctx := WithL1KeyContext(context.Background(), key)
+	Deps().RecordList(ctx, key, gvr, "")
+	return ctx
 }
 
 // u1817Prime reads discovery once, synchronously (the #119 read).
@@ -155,8 +209,18 @@ func TestIssue1817_AnswerUnservedGroup_ThreeState(t *testing.T) {
 
 	ResetServedGroupsMemoForTest()
 	d.fail.Store(true)
+	c0 := d.calls.Load()
 	if AnswerUnservedGroup(context.Background(), u1817GVR) {
 		t.Fatal("a failed ServerGroups (no prior snapshot) was read as absence")
+	}
+	// #1819 review N2: the read that decision started runs asynchronously;
+	// once it has failed, the next decision must still not answer.
+	u1817WaitIdle(t)
+	if d.calls.Load() == c0 {
+		t.Fatal("PRE: the decision started no discovery read")
+	}
+	if AnswerUnservedGroup(context.Background(), u1817GVR) {
+		t.Fatal("a failed ServerGroups (no prior snapshot), once finished, was read as absence")
 	}
 
 	ResetServedGroupsMemoForTest()
@@ -204,16 +268,16 @@ func TestIssue1817_Inert_NoDiscoveryNoEntryNoMarks(t *testing.T) {
 
 	// A normal resolve's answer is held; the group then appears and the list
 	// ages out. An inert resolve must neither re-read it nor deliver the mark.
-	Deps().RecordList(bg, "k-list", u1817GVR, "")
+	cell := u1817Cell("k-list", u1817GVR)
 	u1817Prime(d)
 	if !AnswerUnservedGroup(bg, u1817GVR) {
 		t.Fatal("PRE: a normal resolve was not answered")
 	}
-	NoteUnservedAnswer(inert, u1817GVR)
+	NoteUnservedAnswer(WithInert(cell), u1817GVR)
 	if n := UnservedAnswersRegisteredForTest(); n != 0 {
 		t.Fatalf("an inert resolve's recorded answer left %d entries; want 0", n)
 	}
-	NoteUnservedAnswer(bg, u1817GVR)
+	NoteUnservedAnswer(cell, u1817GVR)
 	if n := UnservedAnswersRegisteredForTest(); n != 1 {
 		t.Fatalf("PRE: the normal resolve's answer: %d entries, want 1", n)
 	}
@@ -246,8 +310,19 @@ func TestIssue1817_FailedReRead_EarlierGoodListIsNotAbsence(t *testing.T) {
 	}
 	d.fail.Store(true)
 	InvalidateServedGroupsMemo() // the list ages out; its re-read fails
+	c0 := d.calls.Load()
 	if AnswerUnservedGroup(context.Background(), u1817GVR) {
-		t.Fatal("RED: a list that is no longer fresh, whose re-read failed, answered the read: staleness became absence")
+		t.Fatal("RED: a list that is no longer fresh answered the read: staleness became absence")
+	}
+	// #1819 review N2: wait for the re-read that decision started to fail,
+	// then decide again: the failed re-read must not have made the earlier
+	// list fresh.
+	u1817WaitIdle(t)
+	if d.calls.Load() == c0 {
+		t.Fatal("PRE: the decision started no re-read")
+	}
+	if AnswerUnservedGroup(context.Background(), u1817GVR) {
+		t.Fatal("RED: after its re-read failed, the earlier list answered the read: staleness became absence")
 	}
 	if !groupAuthoritativelyAbsent(d, u1817GVR.Group) {
 		t.Fatal("the #119 registration check stopped reading the earlier good list")
@@ -371,8 +446,7 @@ func TestIssue1817_GroupServed_MarksListAndExactEdges_NoCRDEvent(t *testing.T) {
 		t.Fatalf("the observation read ServerGroups again (%d calls) with no absence answer held", n)
 	}
 
-	ctx := context.Background()
-	Deps().RecordList(ctx, "k-list", u1817GVR, "")
+	ctx := u1817Cell("k-list", u1817GVR)
 	Deps().Record(ctx, "k-get", u1817GVR, "agents", "helper")
 	Deps().Record(ctx, "k-other", schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles"}, "x", "y")
 	if !AnswerUnservedGroup(context.Background(), u1817GVR) {
@@ -412,12 +486,12 @@ func TestIssue1817_GroupServed_MemoRefreshByAnyReaderMarks(t *testing.T) {
 	d := &u1817Groups{}
 	rw.SetDiscoveryClient(d)
 	marks := u1817CaptureMarks(t)
-	Deps().RecordList(context.Background(), "k-list", u1817GVR, "")
+	cell := u1817Cell("k-list", u1817GVR)
 	u1817Prime(d)
 	if !AnswerUnservedGroup(context.Background(), u1817GVR) {
 		t.Fatal("PRE: the group must be answered not served")
 	}
-	NoteUnservedAnswer(context.Background(), u1817GVR)
+	NoteUnservedAnswer(cell, u1817GVR)
 	d.served.Store(true)
 	InvalidateServedGroupsMemo()
 	if AnswerUnservedGroup(context.Background(), schema.GroupVersionResource{Group: u1817GVR.Group, Version: "v1", Resource: "tools"}) {
@@ -435,7 +509,7 @@ func TestIssue1817_AnswerNotedAfterTheGroupAppeared_IsMarked(t *testing.T) {
 	rw.SetDiscoveryClient(d)
 	marks := u1817CaptureMarks(t)
 	bg := context.Background()
-	Deps().RecordList(bg, "k-late", u1817GVR, "")
+	cell := u1817Cell("k-late", u1817GVR)
 	u1817Prime(d)
 	if !AnswerUnservedGroup(bg, u1817GVR) {
 		t.Fatal("PRE: the group must be answered not served")
@@ -443,7 +517,7 @@ func TestIssue1817_AnswerNotedAfterTheGroupAppeared_IsMarked(t *testing.T) {
 	d.served.Store(true)
 	InvalidateServedGroupsMemo()
 	u1817Prime(d) // a read publishes the served list; nothing is held yet
-	NoteUnservedAnswer(bg, u1817GVR)
+	NoteUnservedAnswer(cell, u1817GVR)
 	u1817Eventually(t, func() bool { return marks.count("k-late") == 1 && UnservedAnswersRegisteredForTest() == 0 },
 		"an answer noted after its group appeared was never marked")
 }
@@ -456,5 +530,137 @@ func u1817Eventually(t *testing.T, ok func() bool, msg string) {
 			t.Fatal(msg)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// #1819 review SF1: aggregated discovery with a version's backend down. The
+// group is listed without that version (it is Stale), and the apiserver
+// answers a read of it 503, not 404. A group with a failed version is
+// undecided at every version: the read is dialled.
+func TestIssue1817_StaleVersion_IsUndecided(t *testing.T) {
+	rw := u1817Watcher(t)
+	d := &u1817Groups{}
+	d.stale.Store(true)
+	rw.SetDiscoveryClient(d)
+	u1817Prime(d)
+	if !AnswerUnservedGroup(context.Background(), schema.GroupVersionResource{Group: "absent.example", Version: "v1", Resource: "things"}) {
+		t.Fatal("PRE: a group absent from a fresh list must be answered")
+	}
+	if AnswerUnservedGroup(context.Background(), u1817GVR) {
+		t.Fatal("RED: a version discovery reports Stale (its backend is down: the apiserver answers 503) was answered not served")
+	}
+	if AnswerUnservedGroup(context.Background(), schema.GroupVersionResource{Group: u1817GVR.Group, Version: "v1alpha3", Resource: "agents"}) {
+		t.Fatal("RED: a group with a failed version was answered not served at another version")
+	}
+}
+
+// #1819 review SF1: a discovery client that cannot report failed versions
+// (ServerGroups only) cannot tell a Stale version from an absent one: its
+// list decides #119's group presence, never the answer.
+func TestIssue1817_ListerWithoutFailedVersions_IsUndecided(t *testing.T) {
+	rw := u1817Watcher(t)
+	d := &u1817Groups{}
+	lister := u1817GroupsOnly{d: d}
+	rw.SetDiscoveryClient(lister)
+	servedGroupsSnapshot(lister)
+	if AnswerUnservedGroup(context.Background(), u1817GVR) {
+		t.Fatal("RED: a list that cannot report failed versions answered the read")
+	}
+	if !groupAuthoritativelyAbsent(lister, u1817GVR.Group) {
+		t.Fatal("the #119 registration check stopped reading a ServerGroups-only list")
+	}
+}
+
+// #1819 review SF2: a failing discovery under steady dispatch is read at most
+// once per servedGroupsMemoTTL by the dispatch path, not once per decision.
+func TestIssue1817_FailingReads_AtMostOnePerTTL_UnderSteadyDispatch(t *testing.T) {
+	rw := u1817Watcher(t)
+	d := &u1817Groups{}
+	d.fail.Store(true)
+	rw.SetDiscoveryClient(d)
+	for i := 0; i < 20; i++ {
+		if AnswerUnservedGroup(context.Background(), u1817GVR) {
+			t.Fatal("a failing discovery answered the read")
+		}
+		u1817WaitIdle(t) // the read this decision started, if any, has failed
+	}
+	if n := d.calls.Load(); n != 1 {
+		t.Fatalf("RED: 20 decisions over a failing discovery made %d reads; want 1 per %s", n, servedGroupsMemoTTL)
+	}
+}
+
+// #1819 review N4: the refresher's observation returns when its ctx is
+// cancelled, even while the discovery read it waits on hangs.
+func TestIssue1817_Observation_HonoursTheRefreshersCtx(t *testing.T) {
+	rw := u1817Watcher(t)
+	d := &u1817Groups{}
+	rw.SetDiscoveryClient(d)
+	cell := u1817Cell("k-n4", u1817GVR)
+	u1817Prime(d)
+	if !AnswerUnservedGroup(context.Background(), u1817GVR) {
+		t.Fatal("PRE: the group must be answered not served")
+	}
+	NoteUnservedAnswer(cell, u1817GVR)
+	d.block()
+	t.Cleanup(d.release)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { rw.RefreshDiscovery(ctx); close(done) }()
+	time.Sleep(50 * time.Millisecond) // the observation is waiting on the hanging read
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("RED: the discovery refresh ignored its cancelled ctx and kept waiting on the hanging read")
+	}
+}
+
+// #1819 review N3: an answer is registered only for a cell that holds an edge
+// on its resource: without one, a dirty-mark reaches nothing.
+func TestIssue1817_AnswerWithoutACellEdge_IsNotRegistered(t *testing.T) {
+	rw := u1817Watcher(t)
+	d := &u1817Groups{}
+	rw.SetDiscoveryClient(d)
+	u1817Prime(d)
+	if !AnswerUnservedGroup(context.Background(), u1817GVR) {
+		t.Fatal("PRE: the group must be answered not served")
+	}
+	NoteUnservedAnswer(context.Background(), u1817GVR) // no cell at all
+	other := u1817Cell("k-other", schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles"})
+	NoteUnservedAnswer(other, u1817GVR) // a cell with no edge on the resource
+	if n := UnservedAnswersRegisteredForTest(); n != 0 {
+		t.Fatalf("RED: %d entries for answers no cell can be re-resolved by; want 0", n)
+	}
+	NoteUnservedAnswer(u1817Cell("k-held", u1817GVR), u1817GVR)
+	if n := UnservedAnswersRegisteredForTest(); n != 1 {
+		t.Fatalf("a cell holding the edge: %d entries, want 1", n)
+	}
+}
+
+// #1819 review N6: an entry is dropped once no cell holds an edge on its
+// resource (the cell left the cache), and the observation stops re-reading
+// discovery for it.
+func TestIssue1817_EntryDroppedWhenNoCellHoldsAnEdge(t *testing.T) {
+	rw := u1817Watcher(t)
+	d := &u1817Groups{}
+	rw.SetDiscoveryClient(d)
+	cell := u1817Cell("k-gone", u1817GVR)
+	u1817Prime(d)
+	if !AnswerUnservedGroup(context.Background(), u1817GVR) {
+		t.Fatal("PRE: the group must be answered not served")
+	}
+	NoteUnservedAnswer(cell, u1817GVR)
+	if n := UnservedAnswersRegisteredForTest(); n != 1 {
+		t.Fatalf("PRE: %d entries, want 1", n)
+	}
+	Deps().RemoveL1Key("k-gone") // the cell is evicted: its edges go with it
+	rw.RefreshDiscovery(context.Background())
+	if n := UnservedAnswersRegisteredForTest(); n != 0 {
+		t.Fatalf("RED: %d entries held for a resource no cell depends on; want 0", n)
+	}
+	c0 := d.calls.Load()
+	rw.RefreshDiscovery(context.Background())
+	if n := d.calls.Load() - c0; n != 0 {
+		t.Fatalf("RED: the observation re-read discovery %d times for an entry no cell needs", n)
 	}
 }
