@@ -33,10 +33,17 @@ package api
 //     allow through a webhook authorizer snowplow cannot see.
 //
 // Only a recorded answer is registered for the re-resolve
-// (cache.NoteUnservedAnswer, in recordUnservedAnswer).
+// (cache.NoteUnservedAnswer, in recordUnservedAnswer), and not an identity-free
+// one (#1819 review N3): branch C's answer to the snowplow ServiceAccount's own
+// read (rbac.ServesUnnarrowed: the Phase-1 walk, the content prewarm, the
+// refresher's identity-free class, an identity-free populate) feeds an
+// identity-free cell, and #681's DenialOnly never admits a stage error into an
+// identity-free class: that cell never holds the answer, so there is nothing
+// to re-resolve. The read is still answered with no dial.
 //
 // Discovery uncertainty is never absence: AnswerUnservedGroup holds only on a
-// fresh, successful ServerGroups list that does not serve the group/version.
+// fresh, successful discovery list that reports its failed versions, does not
+// serve the group/version, and has no failed version in the group.
 
 import (
 	"context"
@@ -63,18 +70,21 @@ const unservedMessage = "the server could not find the requested resource"
 
 // unservedResourceError is branch C's answer for a resource the apiserver
 // does not serve: the apiserver's own 404 Status, not dialled. gvr is the
-// resource answered, for the registration.
+// resource answered, for the registration; identityFree marks the snowplow
+// ServiceAccount's own read, which is not registered.
 type unservedResourceError struct {
-	status *apierrors.StatusError
-	gvr    schema.GroupVersionResource
+	status       *apierrors.StatusError
+	gvr          schema.GroupVersionResource
+	identityFree bool
 }
 
 func (e *unservedResourceError) Error() string { return e.status.Error() }
 func (e *unservedResourceError) Unwrap() error { return e.status }
 
-// errUnservedResource builds the answer for gvr.
-func errUnservedResource(gvr schema.GroupVersionResource) error {
-	return &unservedResourceError{gvr: gvr, status: &apierrors.StatusError{ErrStatus: metav1.Status{
+// errUnservedResource builds the answer for gvr; identityFree is branch C's
+// serveUnnarrowed.
+func errUnservedResource(gvr schema.GroupVersionResource, identityFree bool) error {
+	return &unservedResourceError{gvr: gvr, identityFree: identityFree, status: &apierrors.StatusError{ErrStatus: metav1.Status{
 		Status:  metav1.StatusFailure,
 		Message: unservedMessage,
 		Reason:  metav1.StatusReasonNotFound,
@@ -83,14 +93,14 @@ func errUnservedResource(gvr schema.GroupVersionResource) error {
 	}}}
 }
 
-// unservedResourceOf reports whether err is branch C's not-served answer, and
-// the resource it answered.
-func unservedResourceOf(err error) (schema.GroupVersionResource, bool) {
+// unservedResourceOf reports whether err is branch C's not-served answer, the
+// resource it answered, and whether the answer is identity-free.
+func unservedResourceOf(err error) (gvr schema.GroupVersionResource, identityFree, ok bool) {
 	var e *unservedResourceError
 	if errors.As(err, &e) {
-		return e.gvr, true
+		return e.gvr, e.identityFree, true
 	}
-	return schema.GroupVersionResource{}, false
+	return schema.GroupVersionResource{}, false, false
 }
 
 // unservedVerdict is the in-process authorization of a read of an unserved
@@ -175,7 +185,7 @@ func (r *resolveRun) answerUnservedForRequester(ctx context.Context, dictMu *syn
 	if v, _ := authorizeUnservedRead(ctx, call.Path, gvr, namespace, name); v != unservedAllowed {
 		return false // denied or undecided: the apiserver answers
 	}
-	r.recordUnservedAnswer(ctx, gvr, dictMu, itemErrs, id, i, call, "unserved-requester")
+	r.recordUnservedAnswer(ctx, gvr, true, dictMu, itemErrs, id, i, call, "unserved-requester")
 	return true
 }
 
@@ -185,10 +195,11 @@ func (r *resolveRun) answerUnservedForRequester(ctx context.Context, dictMu *syn
 // errorKey, the item error a stage without continueOnError carries, the
 // NotFound stage outcome, and a bump of the definite-answer sink at the same
 // site as the stage-error bump — so the Put-gate admits the cell (DenialOnly)
-// and the answer is held until the group/version is served. It then registers
-// the answer for that re-resolve (cache.NoteUnservedAnswer). Not external:
-// nothing was dialled.
-func (r *resolveRun) recordUnservedAnswer(ctx context.Context, gvr schema.GroupVersionResource, dictMu *sync.Mutex, itemErrs *stageSlots, id string, i int, call httpcall.RequestOptions, dispatch string) {
+// and the answer is held until the group/version is served. With register it
+// then registers the answer for that re-resolve (cache.NoteUnservedAnswer);
+// an identity-free answer is not registered (its cell never stores it). Not
+// external: nothing was dialled.
+func (r *resolveRun) recordUnservedAnswer(ctx context.Context, gvr schema.GroupVersionResource, register bool, dictMu *sync.Mutex, itemErrs *stageSlots, id string, i int, call httpcall.RequestOptions, dispatch string) {
 	r.log.Log(r.ctx, slog.LevelDebug, "api call response failure", slog.String("name", id),
 		slog.String("restaction_namespace", r.opts.RESTActionNamespace),
 		slog.String("restaction_name", r.opts.RESTActionName),
@@ -202,5 +213,7 @@ func (r *resolveRun) recordUnservedAnswer(ctx context.Context, gvr schema.GroupV
 	r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, canonicalNotFoundBody(unservedMessage),
 		statusSample(http.StatusNotFound, string(metav1.StatusReasonNotFound), unservedMessage), itemErr)
 	notePerIdentityForbidden(r.ctx, false)
-	cache.NoteUnservedAnswer(ctx, gvr)
+	if register {
+		cache.NoteUnservedAnswer(ctx, gvr)
+	}
 }

@@ -664,3 +664,34 @@ func TestIssue1817_EntryDroppedWhenNoCellHoldsAnEdge(t *testing.T) {
 		t.Fatalf("RED: the observation re-read discovery %d times for an entry no cell needs", n)
 	}
 }
+
+// #1819 review SF2 (the spacing's other side): once servedGroupsMemoTTL has
+// passed since the last read started, the next decision reads again; an
+// invalidation allows one read at once.
+func TestIssue1817_FailingReads_NextReadAfterTTLOrInvalidation(t *testing.T) {
+	rw := u1817Watcher(t)
+	d := &u1817Groups{}
+	d.fail.Store(true)
+	rw.SetDiscoveryClient(d)
+	_ = AnswerUnservedGroup(context.Background(), u1817GVR)
+	u1817WaitIdle(t)
+	if n := d.calls.Load(); n != 1 {
+		t.Fatalf("PRE: %d reads, want 1", n)
+	}
+	servedReadMu.Lock()
+	servedAttempt.at = servedAttempt.at.Add(-servedGroupsMemoTTL)
+	servedReadMu.Unlock()
+	_ = AnswerUnservedGroup(context.Background(), u1817GVR)
+	u1817WaitIdle(t)
+	if n := d.calls.Load(); n != 2 {
+		t.Fatalf("a decision %s after the last read started made %d reads in all; want 2", servedGroupsMemoTTL, n)
+	}
+	InvalidateServedGroupsMemo()
+	_ = AnswerUnservedGroup(context.Background(), u1817GVR)
+	u1817WaitIdle(t)
+	_ = AnswerUnservedGroup(context.Background(), u1817GVR)
+	u1817WaitIdle(t)
+	if n := d.calls.Load(); n != 3 {
+		t.Fatalf("an invalidation then two decisions: %d reads in all; want 3 (one for the new generation)", n)
+	}
+}

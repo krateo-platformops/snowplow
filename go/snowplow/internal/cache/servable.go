@@ -349,7 +349,7 @@ func (rw *ResourceWatcher) RefreshDiscovery(ctx context.Context) {
 	// APIService) and no reader. A no-op, with no discovery call, once a list
 	// was read and no answer is held.
 	if lister, ok := disco.(serverGroupsLister); ok && lister != nil {
-		observeServedGroups(lister)
+		observeServedGroups(ctx, lister)
 	}
 
 	if len(gvrs) == 0 {
@@ -1348,11 +1348,31 @@ type serverGroupsLister interface {
 	ServerGroups() (*metav1.APIGroupList, error)
 }
 
+// servedGroupsFailuresLister is the discovery read that also reports the
+// group/versions it could not read (client-go's AggregatedDiscoveryInterface
+// method; *discovery.DiscoveryClient implements it, and its ServerGroups is
+// this call with the failed set dropped).
+//
+// #1819 review SF1 — client-go v0.36.5, read in the module cache:
+// discovery/aggregated_discovery.go convertAPIGroup leaves a version whose
+// Freshness is Stale (its aggregated backend is down) OUT of the group's
+// versions and records it in failedGVs (StaleGroupVersionError);
+// discovery/discovery_client.go ServerGroups (:391-397) is
+// `groups, _, _, err := d.GroupsAndMaybeResources()`, so it drops that set.
+// A group whose v1beta2 backend is down is listed at v1beta1 only, and the
+// apiserver answers a read of v1beta2 503, not the not-served 404. Only this
+// read tells the two apart, so only a list read through it decides an absence
+// answer (servedGroupsView.decides).
+type servedGroupsFailuresLister interface {
+	GroupsAndMaybeResources() (*metav1.APIGroupList, map[schema.GroupVersion]*metav1.APIResourceList, map[schema.GroupVersion]error, error)
+}
+
 // servedGroupsMemoTTL bounds the freshness of the cached served-group set the
 // pre-check consults. A newly-installed group is skipped for at most this
 // window before the memo re-reads and admits it (then the dispatch re-touch
 // registers it). Mirrors the confirm-ticker cadence so the skip window matches
-// the heal window.
+// the heal window. It also spaces the dispatch path's discovery reads (#1819
+// review SF2: servedGroupsAttempt).
 const servedGroupsMemoTTL = discoveryRefreshInterval
 
 // servedGroupsMemo caches the groups ServerGroups() reported (each with the
@@ -1381,26 +1401,49 @@ var (
 
 	servedReadMu       sync.Mutex
 	servedReadInFlight *servedGroupsRead
+	// servedAttempt is when the last read STARTED, and under which
+	// generation, successful or not (guarded by servedReadMu). #1819 review
+	// SF2: the dispatch path starts a read only when none started within
+	// servedGroupsMemoTTL under the current generation, so a failing discovery
+	// is re-read at most once per TTL by dispatch, not once per decision.
+	servedAttempt servedGroupsAttempt
 
 	// unservedMu guards the #1817 answer registry, and orders a published
 	// read against a noted answer (unserved_group_answer.go).
 	unservedMu sync.Mutex
 )
 
-// servedGroupsView is one successful ServerGroups read: the served groups,
-// each with the versions it lists, when the read started, and the
-// invalidation generation it started under. Immutable once published.
+// servedGroupsAttempt is the start of the last discovery read.
+type servedGroupsAttempt struct {
+	at  time.Time
+	gen uint64
+}
+
+// servedGroupsView is one successful discovery read: the served groups, each
+// with the versions it lists, the groups with a version the read could not
+// read, whether the read could report such versions at all, when the read
+// started, and the invalidation generation it started under. Immutable once
+// published.
 type servedGroupsView struct {
-	set       map[string]struct{}            // the served group names (#119)
-	versions  map[string]map[string]struct{} // group → the versions it lists
+	set      map[string]struct{}            // the served group names (#119)
+	versions map[string]map[string]struct{} // group → the versions it lists
+	// failed holds every group with a version the read reports failed (a
+	// Stale aggregated version, a version whose discovery document failed).
+	failed map[string]struct{}
+	// decides: the read reported its failed versions (servedGroupsFailuresLister).
+	// A list without them cannot tell a Stale version from an absent one, and
+	// decides no absence answer.
+	decides   bool
 	startedAt time.Time
 	gen       uint64
 }
 
-func newServedGroupsView(groups *metav1.APIGroupList, startedAt time.Time, gen uint64) *servedGroupsView {
+func newServedGroupsView(groups *metav1.APIGroupList, failed map[schema.GroupVersion]error, decides bool, startedAt time.Time, gen uint64) *servedGroupsView {
 	v := &servedGroupsView{
 		set:       make(map[string]struct{}, len(groups.Groups)),
 		versions:  make(map[string]map[string]struct{}, len(groups.Groups)),
+		failed:    make(map[string]struct{}, len(failed)),
+		decides:   decides,
 		startedAt: startedAt,
 		gen:       gen,
 	}
@@ -1415,6 +1458,9 @@ func newServedGroupsView(groups *metav1.APIGroupList, startedAt time.Time, gen u
 			vs[gv.Version] = struct{}{}
 		}
 	}
+	for gv := range failed {
+		v.failed[gv.Group] = struct{}{}
+	}
 	return v
 }
 
@@ -1422,6 +1468,12 @@ func newServedGroupsView(groups *metav1.APIGroupList, startedAt time.Time, gen u
 // invalidated since. A nil view is not fresh.
 func (v *servedGroupsView) fresh() bool {
 	return v != nil && v.gen == servedGen.Load() && time.Since(v.startedAt) < servedGroupsMemoTTL
+}
+
+// newerThan reports whether v may replace cur: cur is nil, or v started under
+// a later generation, or under the same one, later.
+func (v *servedGroupsView) newerThan(cur *servedGroupsView) bool {
+	return cur == nil || v.gen > cur.gen || (v.gen == cur.gen && v.startedAt.After(cur.startedAt))
 }
 
 // serves reports whether v serves group at version. A group listed without
@@ -1438,15 +1490,31 @@ func (v *servedGroupsView) serves(group, version string) bool {
 	return ok
 }
 
-// servedGroupsRead is the one ServerGroups read in flight.
+// absent reports whether v decides that group is not served at version: v
+// reports its failed versions, none of them is in group, and group is not
+// listed at version. A group with any failed version is undecided at every
+// version (#1819 review SF1): which of its versions the failure hides is not
+// known.
+func (v *servedGroupsView) absent(group, version string) bool {
+	if !v.decides {
+		return false
+	}
+	if _, failed := v.failed[group]; failed {
+		return false
+	}
+	return !v.serves(group, version)
+}
+
+// servedGroupsRead is the one discovery read in flight.
 type servedGroupsRead struct {
 	gen       uint64        // servedGen when the read started
+	startedAt time.Time     // when the read started
 	published chan struct{} // closed once its outcome is published
 	finished  chan struct{} // closed once its dirty-marks are delivered
 }
 
 // startServedGroupsRead returns the read in flight, or starts one. The read
-// runs on its own goroutine, which ends when ServerGroups returns (the
+// runs on its own goroutine, which ends when the discovery call returns (the
 // discovery client's own timeout bounds it).
 func startServedGroupsRead(lister serverGroupsLister) *servedGroupsRead {
 	servedReadMu.Lock()
@@ -1454,29 +1522,71 @@ func startServedGroupsRead(lister serverGroupsLister) *servedGroupsRead {
 	if r := servedReadInFlight; r != nil {
 		return r
 	}
-	r := &servedGroupsRead{gen: servedGen.Load(), published: make(chan struct{}), finished: make(chan struct{})}
+	return startServedGroupsReadLocked(lister)
+}
+
+// kickServedGroupsRead is the dispatch path's read: it starts one only when
+// none is in flight and none started within servedGroupsMemoTTL under the
+// current generation (#1819 review SF2). A failed read leaves no fresh list,
+// so without the spacing every decision after it would start the next read.
+// An invalidation (a new generation) allows one read at once: the list may
+// be wrong. It never waits.
+func kickServedGroupsRead(lister serverGroupsLister) {
+	servedReadMu.Lock()
+	defer servedReadMu.Unlock()
+	if servedReadInFlight != nil {
+		return
+	}
+	if a := servedAttempt; !a.at.IsZero() && a.gen == servedGen.Load() && time.Since(a.at) < servedGroupsMemoTTL {
+		return
+	}
+	startServedGroupsReadLocked(lister)
+}
+
+// startServedGroupsReadLocked starts a read. Caller holds servedReadMu, and
+// no read is in flight.
+func startServedGroupsReadLocked(lister serverGroupsLister) *servedGroupsRead {
+	r := &servedGroupsRead{gen: servedGen.Load(), startedAt: time.Now(),
+		published: make(chan struct{}), finished: make(chan struct{})}
 	servedReadInFlight = r
+	servedAttempt = servedGroupsAttempt{at: r.startedAt, gen: r.gen}
 	go runServedGroupsRead(lister, r)
 	return r
 }
 
+// readServedGroups is one discovery read: through GroupsAndMaybeResources when
+// the client has it (decides: its failed versions are known), else through
+// ServerGroups (a list that decides no absence answer).
+func readServedGroups(lister serverGroupsLister) (groups *metav1.APIGroupList, failed map[schema.GroupVersion]error, decides bool, err error) {
+	if fl, ok := lister.(servedGroupsFailuresLister); ok {
+		groups, _, failed, err = fl.GroupsAndMaybeResources()
+		return groups, failed, true, err
+	}
+	groups, err = lister.ServerGroups()
+	return groups, nil, false, err
+}
+
 func runServedGroupsRead(lister serverGroupsLister, r *servedGroupsRead) {
-	startedAt := time.Now()
-	groups, err := lister.ServerGroups()
-	// The read is over: the next caller that needs a list starts the next one.
-	servedReadMu.Lock()
-	servedReadInFlight = nil
-	servedReadMu.Unlock()
+	groups, failed, decides, err := readServedGroups(lister)
 	var appeared []schema.GroupVersionResource
 	if err == nil && groups != nil {
-		v := newServedGroupsView(groups, startedAt, r.gen)
+		v := newServedGroupsView(groups, failed, decides, r.startedAt, r.gen)
 		unservedMu.Lock()
-		servedView.Store(v)
-		appeared = takeServedAnswersLocked(v)
+		// #1819 review N1: only a newer list replaces the published one.
+		if v.newerThan(servedView.Load()) {
+			servedView.Store(v)
+			appeared = takeServedAnswersLocked(v)
+		}
 		unservedMu.Unlock()
 	}
 	// A failed read publishes nothing: the earlier list is kept, and is not
 	// fresh once it ages out.
+	//
+	// #1819 review N1: the outcome is published BEFORE the read leaves the
+	// in-flight slot, so a caller that finds no read in flight finds its list.
+	servedReadMu.Lock()
+	servedReadInFlight = nil
+	servedReadMu.Unlock()
 	close(r.published)
 	markGroupsServed(appeared) // #1817: on this goroutine, never a resolver's
 	close(r.finished)
@@ -1484,17 +1594,22 @@ func runServedGroupsRead(lister serverGroupsLister, r *servedGroupsRead) {
 
 // awaitServedGroupsRead waits for a read that started under generation gen or
 // later — the one in flight, or a new one — to publish its outcome (and, with
-// marks, to deliver its dirty-marks).
-func awaitServedGroupsRead(lister serverGroupsLister, gen uint64, marks bool) {
+// marks, to deliver its dirty-marks), or for ctx to end (#1819 review N4: the
+// refresher's ctx). It reports whether the read was waited for.
+func awaitServedGroupsRead(ctx context.Context, lister serverGroupsLister, gen uint64, marks bool) bool {
 	for {
 		r := startServedGroupsRead(lister)
+		done := r.published
 		if marks {
-			<-r.finished
-		} else {
-			<-r.published
+			done = r.finished
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return false
 		}
 		if r.gen >= gen {
-			return
+			return true
 		}
 	}
 }
@@ -1510,10 +1625,13 @@ func ResetServedGroupsMemoForTest() {
 	if r != nil {
 		<-r.finished
 	}
+	servedReadMu.Lock()
+	servedAttempt = servedGroupsAttempt{}
+	servedReadMu.Unlock()
 	unservedMu.Lock()
 	servedView.Store(nil)
 	servedGen.Store(0)
-	unservedAnswered = map[schema.GroupVersionResource]struct{}{}
+	unservedAnswered = map[schema.GroupVersionResource]uint64{}
 	unservedMu.Unlock()
 }
 
@@ -1563,7 +1681,7 @@ func servedGroupsSnapshot(lister serverGroupsLister) (map[string]struct{}, bool)
 	if v := servedView.Load(); v.fresh() {
 		return v.set, true
 	}
-	awaitServedGroupsRead(lister, servedGen.Load(), false)
+	awaitServedGroupsRead(context.Background(), lister, servedGen.Load(), false)
 	if v := servedView.Load(); v != nil {
 		return v.set, true
 	}

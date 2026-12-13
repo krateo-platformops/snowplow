@@ -593,7 +593,7 @@ func triggerCRDDiscovery(obj interface{}, kind crdLifecycleKind) {
 		invalidateSADiscovery()
 		// #1817 — a stage answered "not served" for this group re-resolves now
 		// that the group is served (whatever read the set above, or this).
-		ObserveServedGroups()
+		ObserveServedGroups(ctx)
 	}
 	if schemaChanged {
 		// #323/#318-R2 — reset the compiled-CRD-schema validation memo so the

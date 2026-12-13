@@ -480,11 +480,11 @@ func dispatchViaInternalRESTConfig(ctx context.Context, call httpcall.RequestOpt
 		if cache.AnswerUnservedGroup(ctx, gvr) {
 			switch v, verb := internalUnservedVerdict(ctx, call.Path, gvr, namespace, name, serveUnnarrowed); v {
 			case unservedAllowed:
-				return nil, false, errUnservedResource(gvr)
+				return nil, false, errUnservedResource(gvr, serveUnnarrowed)
 			case unservedDenied:
-				if internalDispatchRBACSnapshotUnpublished() {
-					return nil, false, nil // RC1 guard (as the pre-dial deny above)
-				}
+				// #1819 review N5: no RC1 guard here. A deny is an evaluated
+				// verdict; with no RBAC snapshot published the evaluator errs,
+				// and an error is undecided (the dial below), never a deny.
 				return nil, false, newRegateForbiddenVerb(gvr, namespace, name, verb)
 			}
 		}
@@ -650,11 +650,10 @@ func dispatchViaInternalRESTConfig(ctx context.Context, call httpcall.RequestOpt
 	if cache.AnswerUnservedGroup(ctx, gvr) {
 		switch v, verb := internalUnservedVerdict(ctx, call.Path, gvr, namespace, "", serveUnnarrowed); v {
 		case unservedAllowed:
-			return nil, false, errUnservedResource(gvr)
+			return nil, false, errUnservedResource(gvr, serveUnnarrowed)
 		case unservedDenied:
-			if internalDispatchRBACSnapshotUnpublished() {
-				return nil, false, nil // RC1 guard (as the LIST deny below)
-			}
+			// #1819 review N5: no RC1 guard (an unpublished snapshot is an
+			// evaluator error: undecided, never a deny).
 			return nil, false, newRegateForbiddenVerb(gvr, namespace, "", verb)
 		}
 	}

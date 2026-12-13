@@ -2346,8 +2346,10 @@ func (d *DepTracker) OnResourceTypeAvailable(gvr schema.GroupVersionResource) in
 // now-served resource. Unlike OnResourceTypeAvailable it does not need the GVR
 // registered: the appearance is observed in discovery's group set, whatever
 // made the group appear (a CRD, an APIService). Dirty-mark only — NEVER evicts.
-// It runs on the discovery read's own goroutine (runServedGroupsRead), never on
-// a resolver's: the two forward-index scans stay off the resolver hot path.
+// It runs on the discovery read's own goroutine (runServedGroupsRead), or, for
+// an answer noted after the read that serves it, on a goroutine of its own
+// (NoteUnservedAnswer) — never on a resolver's: the two forward-index scans
+// stay off the resolver hot path.
 //
 // Returns the number of dependent L1 keys dirty-marked.
 func (d *DepTracker) OnResourceTypeServed(gvr schema.GroupVersionResource) int {
@@ -2357,6 +2359,53 @@ func (d *DepTracker) OnResourceTypeServed(gvr schema.GroupVersionResource) int {
 	d.bumpResourceTypeGen(gvr, false) // #375 R1/R2: BEFORE the fan-out
 	matched := d.collectTypeMatches(gvr, false /* listOnly */)
 	return d.dirtyMarkResourceType("GROUP_SERVED", gvr, matched)
+}
+
+// keyHoldsEdgeOn (#1817, #1819 review N3) reports whether l1Key holds an edge
+// on gvr, at any coordinate (a LIST wildcard or a named object). One walk of
+// the key's own edge set; no forward-index scan.
+func (d *DepTracker) keyHoldsEdgeOn(l1Key string, gvr schema.GroupVersionResource) bool {
+	if d == nil || l1Key == "" {
+		return false
+	}
+	dsI, ok := d.reverse.Load(l1Key)
+	if !ok {
+		return false
+	}
+	held := false
+	dsI.(*depSet).deps.Range(func(k, _ any) bool {
+		if k.(DepKey).GVR == gvr {
+			held = true
+			return false
+		}
+		return true
+	})
+	return held
+}
+
+// gvrsWithEdges (#1817, #1819 review N6) returns which of gvrs some key holds
+// an edge on: one pass over the forward index, stopping once every one is
+// found. Run off the resolver path (the discovery refresher).
+func (d *DepTracker) gvrsWithEdges(gvrs map[schema.GroupVersionResource]uint64) map[schema.GroupVersionResource]struct{} {
+	out := map[schema.GroupVersionResource]struct{}{}
+	if d == nil || len(gvrs) == 0 {
+		return out
+	}
+	d.forward.Range(func(k, v any) bool {
+		dk := k.(DepKey)
+		if _, want := gvrs[dk.GVR]; !want {
+			return true
+		}
+		if _, found := out[dk.GVR]; found {
+			return true
+		}
+		v.(*keySet).keys.Range(func(_, _ any) bool {
+			out[dk.GVR] = struct{}{}
+			return false
+		})
+		return len(out) < len(gvrs)
+	})
+	return out
 }
 
 // OnResourceTypeRemoved is invoked by the CRD-DELETE event bridge
