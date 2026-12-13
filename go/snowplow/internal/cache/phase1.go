@@ -417,12 +417,14 @@ func (rw *ResourceWatcher) WaitAllInformersSynced(ctx context.Context) error {
 		countBefore := len(rw.informers)
 		syncs := make([]clientcache.InformerSynced, 0, countBefore)
 		gvrs := make([]schema.GroupVersionResource, 0, countBefore)
+		waited := make(map[schema.GroupVersionResource]struct{}, countBefore)
 		for gvr, gi := range rw.informers {
-			inf := gi.Informer()
-			syncs = append(syncs, func() bool { return inf.HasSynced() || rw.listRefusedNow(gvr) }) // #1532
+			syncs = append(syncs, rw.syncedOrRefused(gvr, gi.Informer()))
 			gvrs = append(gvrs, gvr)
+			waited[gvr] = struct{}{}
 		}
 		rw.mu.RUnlock()
+		rw.syncBarrierWaited.Store(&waited) // #1815: the set this pass waits on
 
 		if len(syncs) == 0 {
 			// Nothing registered — vacuously synced.
@@ -539,26 +541,56 @@ func phase1SyncQuiescence() time.Duration {
 	return time.Duration(env.Int("PHASE1_SYNC_QUIESCENCE_SECONDS", 10)) * time.Second
 }
 
+// syncedOrRefused is the Phase-1 sync waits' exit predicate for one informer
+// (#1532): it has synced, or the apiserver refused its LIST terminally
+// (NotFound / Forbidden), which no reflector retry heals. Shared by the Step 7
+// barrier and WaitInformersSynced so the two cannot drift.
+func (rw *ResourceWatcher) syncedOrRefused(gvr schema.GroupVersionResource, inf clientcache.SharedIndexInformer) clientcache.InformerSynced {
+	return func() bool { return inf.HasSynced() || rw.listRefusedNow(gvr) }
+}
+
+// SyncBarrierWaitedOn reports whether the Step 7 barrier's last pass waited
+// on gvr's informer (false before the barrier ran). A type it waited on, and
+// gave up on if it is still unsynced, needs no second wait.
+func (rw *ResourceWatcher) SyncBarrierWaitedOn(gvr schema.GroupVersionResource) bool {
+	if rw == nil {
+		return false
+	}
+	m := rw.syncBarrierWaited.Load()
+	if m == nil {
+		return false
+	}
+	_, ok := (*m)[gvr]
+	return ok
+}
+
 // WaitInformersSynced waits for the informers of gvrs to sync, ALL TOGETHER,
 // under the Step 7 barrier's own policy (WaitAllInformersSynced): passes
 // bounded by phase1SyncPassGrace (a child of ctx), the #1532 exit predicate
-// (HasSynced, or a LIST the apiserver refused terminally, which no retry
-// heals), and the quiescence rule. The waited set is fixed, so it is stable
-// from the start: the wait ends after the first pass that ends with the set
-// synced, or ends at least phase1SyncQuiescence after the start (one pass at
-// the defaults). It returns the gvrs whose informer has synced when it
-// returns. A gvr with no registered informer is not waited on and is not in
-// the result.
+// (syncedOrRefused), and the quiescence rule. The waited set is fixed, so it
+// is stable from the start: the wait ends after the first pass in which every
+// waited informer synced (or was refused), or after the first pass that ends
+// at or past phase1SyncQuiescence from the start. Its bound is therefore at
+// most quiescence + grace (one pass, the grace, at the defaults, where the
+// grace exceeds the quiescence).
+//
+// It returns the gvrs whose informer has synced when it returns, and the end
+// of its first pass's bound (start + grace): what a follow-up step of the same
+// pass may still spend (ConfirmUnconfirmedTypesBy). A gvr with no registered
+// informer is not waited on and is not in the result.
 //
 // Unlike WaitAllInformersSynced it waits only on gvrs, not on every
 // registered informer, so an unrelated type the barrier already gave up on
 // cannot cost another pass. A type whose LIST keeps failing transiently (a
 // 5xx, a 429, a timeout) costs at most that bound, never the outer budget.
 // #1815: the literal warm's second round.
-func (rw *ResourceWatcher) WaitInformersSynced(ctx context.Context, gvrs []schema.GroupVersionResource) map[schema.GroupVersionResource]bool {
+func (rw *ResourceWatcher) WaitInformersSynced(ctx context.Context, gvrs []schema.GroupVersionResource) (map[schema.GroupVersionResource]bool, time.Time) {
 	out := map[schema.GroupVersionResource]bool{}
+	passGrace, quiescence := phase1SyncPassGrace(), phase1SyncQuiescence()
+	start := time.Now()
+	passEnd := start.Add(passGrace)
 	if rw == nil || rw.mode == modePassthrough || len(gvrs) == 0 {
-		return out
+		return out, passEnd
 	}
 	type waited struct {
 		gvr schema.GroupVersionResource
@@ -572,16 +604,14 @@ func (rw *ResourceWatcher) WaitInformersSynced(ctx context.Context, gvrs []schem
 		if !ok {
 			continue
 		}
-		gvr, inf := gvr, gi.Informer()
+		inf := gi.Informer()
 		ws = append(ws, waited{gvr: gvr, inf: inf})
-		syncs = append(syncs, func() bool { return inf.HasSynced() || rw.listRefusedNow(gvr) }) // #1532
+		syncs = append(syncs, rw.syncedOrRefused(gvr, inf))
 	}
 	rw.mu.RUnlock()
 	if len(ws) == 0 {
-		return out
+		return out, passEnd
 	}
-	passGrace, quiescence := phase1SyncPassGrace(), phase1SyncQuiescence()
-	start := time.Now()
 	for {
 		passCtx, cancel := context.WithTimeout(ctx, passGrace)
 		synced := clientcache.WaitForCacheSync(passCtx.Done(), syncs...)
@@ -595,7 +625,60 @@ func (rw *ResourceWatcher) WaitInformersSynced(ctx context.Context, gvrs []schem
 			out[w.gvr] = true
 		}
 	}
-	return out
+	return out, passEnd
+}
+
+// ConfirmUnconfirmedTypesBy confirms (conjunct 4) those of gvrs that are
+// registered and not confirmed yet, in one discovery batch
+// (ConfirmResourceTypes), and waits for it until by at most. It skips a type
+// already confirmed, as the registration's confirm-prime does. The discovery
+// reads run on a watcher-owned goroutine: one that outlives the wait still
+// lands its confirms (as the 30 s discovery tick would), and the caller goes
+// on with what is servable. It reports whether the batch finished in time (or
+// had nothing to do). #1815: the literal warm's second round.
+func (rw *ResourceWatcher) ConfirmUnconfirmedTypesBy(ctx context.Context, gvrs []schema.GroupVersionResource, by time.Time) bool {
+	if rw == nil || rw.mode == modePassthrough || len(gvrs) == 0 {
+		return true
+	}
+	rw.mu.Lock()
+	if rw.disco == nil || rw.stopRequestedLocked() {
+		rw.mu.Unlock()
+		return true
+	}
+	var need []schema.GroupVersionResource
+	for _, gvr := range gvrs {
+		if _, registered := rw.informers[gvr]; !registered {
+			continue
+		}
+		if _, ok := rw.confirmed[gvr]; ok {
+			continue
+		}
+		need = append(need, gvr)
+	}
+	if len(need) == 0 {
+		rw.mu.Unlock()
+		return true
+	}
+	rw.goroutineWG.Add(1)
+	rw.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		defer rw.goroutineWG.Done()
+		defer close(done)
+		rw.ConfirmResourceTypes(ctx, need)
+	}()
+	timer := time.NewTimer(time.Until(by))
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	case <-ctx.Done():
+		return false
+	case <-rw.stopCh:
+		return false
+	}
 }
 
 // RegisteredGVRs returns a snapshot of every GVR with a registered

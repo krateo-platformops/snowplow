@@ -97,6 +97,9 @@ var i1815FooGVR = schema.GroupVersionResource{Group: "x.example", Version: "v1",
 // i1815BarGVR is a second type nothing registers, in the same group/version.
 var i1815BarGVR = schema.GroupVersionResource{Group: "x.example", Version: "v1", Resource: "bars"}
 
+// i1815ZedGVR is a third type nothing registers, in another group.
+var i1815ZedGVR = schema.GroupVersionResource{Group: "y.example", Version: "v1", Resource: "zeds"}
+
 const (
 	i1815Broad  = "i1815-broad"
 	i1815Narrow = "i1815-narrow"
@@ -217,6 +220,11 @@ func newI1815Harness(t *testing.T) *i1815Harness {
 	seed = append(seed, &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": i1815FooGVR.Group + "/" + i1815FooGVR.Version, "kind": "Foo",
 		"metadata": map[string]any{"namespace": "team-a", "name": "foo-a", "resourceVersion": "7"},
+	}})
+	listKinds[i1815ZedGVR] = "ZedList"
+	seed = append(seed, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": i1815ZedGVR.Group + "/" + i1815ZedGVR.Version, "kind": "Zed",
+		"metadata": map[string]any{"namespace": "team-a", "name": "zed-a", "resourceVersion": "9"},
 	}})
 	listKinds[i1815BarGVR] = "BarList"
 	seed = append(seed, &unstructured.Unstructured{Object: map[string]any{

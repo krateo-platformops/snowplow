@@ -232,7 +232,7 @@ type phase1ExitRecord struct {
 	SyncWaitMs           int64 `json:"sync_wait_ms"`
 	ContentPrewarmMs     int64 `json:"content_prewarm_ms"`
 	LiteralStagesMs      int64 `json:"literal_stages_ms"`       // #1815: the literal-stage warm's first round, part of content_prewarm_ms
-	LiteralStagesRetryMs int64 `json:"literal_stages_retry_ms"` // #1815: its second round (sync wait + retries), part of content_prewarm_ms
+	LiteralStagesRetryMs int64 `json:"literal_stages_retry_ms"` // #1815: its second round (sync wait + discovery confirm + retries), part of content_prewarm_ms
 	ClusterListPrewarmMs int64 `json:"cluster_list_prewarm_ms"`
 	SeedMs               int64 `json:"seed_ms"`
 }
@@ -397,7 +397,8 @@ func (p *bootNavProgress) snapshot() navProgressSnapshot {
 // exit line says WHERE the boot time went (walk / sync barrier / content /
 // literal stages / cluster_list / seed). -1 = the step did not run.
 // literalStages and literalStagesRetry (#1815) are parts of content: the
-// literal warm's first round, and its second round (sync wait + retries).
+// literal warm's first round, and its second round (sync wait + discovery
+// confirm + retries).
 type phase1StepTimings struct {
 	walk, syncWait, content, literalStages, literalStagesRetry, clusterList, seed time.Duration
 }

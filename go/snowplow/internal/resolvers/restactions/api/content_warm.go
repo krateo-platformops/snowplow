@@ -28,9 +28,10 @@ const (
 	// ContentWarmError: the content fill failed (e.g. not admitted before its
 	// deadline). Nothing is stored.
 	ContentWarmError
-	// ContentNotSynced: the call's type is informer-served but its informer
-	// has not synced yet — typically this very call registered it (the first
-	// read of a type nothing else had registered). Nothing is stored and the
+	// ContentNotSynced: the call's type is informer-served and has an
+	// informer that has not synced yet — typically this very call registered
+	// it (the first read of a type nothing else had registered). A type whose
+	// registration was refused has no informer and is ContentNotServable. Nothing is stored and the
 	// call is not sent to the apiserver. WarmContentCall returns the type's
 	// GVR with it, so the caller can wait for that informer to sync
 	// (cache.ResourceWatcher.WaitForGVRSync) and warm the call again (#1815).
@@ -103,6 +104,14 @@ func WarmContentCall(ctx context.Context, path string, headers []string) (Conten
 	case ok:
 		return ContentWarmed, gvr, nil
 	case fallCtx != nil && cache.FallthroughReasonOf(fallCtx) == cache.ReasonInformerNotSynced:
+		// The dispatch reports not-synced both for an informer still syncing
+		// and for a type whose registration was REFUSED (a version the CRD
+		// retired, #807; a group or resource discovery says cannot be
+		// watched, the A2 gate): its read registered nothing. Only the first
+		// can sync, so only it is not-synced. A refused type is not servable.
+		if !cache.Global().ServabilitySnapshotFor(gvr).Registered {
+			return ContentNotServable, gvr, nil
+		}
 		return ContentNotSynced, gvr, nil
 	}
 	return ContentNotServable, gvr, nil
