@@ -655,9 +655,9 @@ func SetPhase1StageForTest(stage string) { setPhase1Stage(stage) }
 // RecordPhase1ReadinessExitForTest drives the REAL recorder with explicit
 // per-step timings so a cross-package test (/readyz) reads genuine values.
 // TEST-ONLY.
-func RecordPhase1ReadinessExitForTest(outcome string, elapsed, walk, syncWait, content, clusterList, seed time.Duration) {
+func RecordPhase1ReadinessExitForTest(outcome string, elapsed, walk, syncWait, content, literalStages, clusterList, seed time.Duration) {
 	recordPhase1ReadinessExit(outcome, "", elapsed, phase1StepTimings{
-		walk: walk, syncWait: syncWait, content: content, literalStages: -1, clusterList: clusterList, seed: seed,
+		walk: walk, syncWait: syncWait, content: content, literalStages: literalStages, clusterList: clusterList, seed: seed,
 	})
 }
 

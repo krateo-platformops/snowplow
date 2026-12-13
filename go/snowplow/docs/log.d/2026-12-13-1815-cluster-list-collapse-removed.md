@@ -17,3 +17,10 @@ Removed log lines: `cluster_list.*` (dispatch, cell warm and cold fallback, gate
 shape checks, async populate, `cluster_list.prewarm.*`). `/readyz` and
 `snowplow_phase1_readiness_exit` still publish `cluster_list_prewarm_ms`, which is now always
 `-1`. The `cluster_list_gvr_probe` key is removed from `snowplow_nondial_jq_error_total`.
+
+Before the full resolves, the content pass now warms each distinct literal stage call (a GET
+of a fixed path on this cluster) once, through the content layer, without dialling the
+apiserver. New log line `content.prewarm.literal_stages` (counts: `restactions`, `stages`,
+`calls`, `warmed`, `not_servable`, `error`, `elapsed_ms`). New field `literal_stages_ms` in
+`/readyz` and `snowplow_phase1_readiness_exit`: the time that warm took, part of
+`content_prewarm_ms`.
