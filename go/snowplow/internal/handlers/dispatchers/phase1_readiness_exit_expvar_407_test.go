@@ -155,7 +155,7 @@ func TestIssue407_E1_LatchExit_ExpvarHoldsEveryField(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := phase1WarmupWith(ctx, rw, exitNoRoots, exitNoResolve, nil, nil, seed, nil); err != nil {
+	if err := phase1WarmupWith(ctx, rw, exitNoRoots, exitNoResolve, nil, seed, nil); err != nil {
 		t.Fatalf("phase1WarmupWith: %v", err)
 	}
 	ex := logs.exits()
@@ -230,7 +230,7 @@ func TestIssue407_E2_DeadlineExit_ExpvarHoldsEveryField(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 	defer cancel()
-	_ = phase1WarmupWith(ctx, rw, exitNoRoots, exitNoResolve, nil, nil, seed, nil)
+	_ = phase1WarmupWith(ctx, rw, exitNoRoots, exitNoResolve, nil, seed, nil)
 	released := false
 	releaseOnce := func() {
 		if !released {
@@ -330,7 +330,7 @@ func TestIssue407_E4_SetExactlyOnce(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := phase1WarmupWith(ctx, rw, exitNoRoots, exitNoResolve, nil, nil, seed, nil); err != nil {
+	if err := phase1WarmupWith(ctx, rw, exitNoRoots, exitNoResolve, nil, seed, nil); err != nil {
 		t.Fatalf("phase1WarmupWith: %v", err)
 	}
 	firstMap := readExitExpvar(t)

@@ -104,7 +104,7 @@ func TestPhase1CompletesWithTheRootFromINITAgainstTheFakeWithAuthnUnavailable(t 
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
 	start := time.Now()
-	werr := phase1WarmupWith(ctx, nil, lister, resolve, nil, nil, nil, nil)
+	werr := phase1WarmupWith(ctx, nil, lister, resolve, nil, nil, nil)
 	elapsed := time.Since(start)
 	t.Logf("boot: Phase 1 completed in %v of its %v budget with %d root(s), err=%v", elapsed, budget, len(roots), werr)
 	if len(roots) != 1 || roots[0].Root == nil || roots[0].Root.GetName() != root {

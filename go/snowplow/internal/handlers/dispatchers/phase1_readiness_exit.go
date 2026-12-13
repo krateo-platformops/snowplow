@@ -115,14 +115,13 @@ const (
 // Phase-1 stage reasons surfaced on the /readyz warming body (`reason`). A
 // closed, code-defined set; set by phase1WarmupWith as it advances.
 const (
-	phase1StageNotStarted         = "phase1_not_started"
-	phase1StageNoSAEndpoint       = "phase1_aborted_no_sa_endpoint"
-	phase1StageRootsWalk          = "roots_walk"
-	phase1StageInformerSync       = "informer_sync"
-	phase1StageContentPrewarm     = "content_prewarm"
-	phase1StageClusterListPrewarm = "cluster_list_prewarm"
-	phase1StageBootSeed           = "boot_seed_in_progress"
-	phase1StageReadinessReleased  = "readiness_released"
+	phase1StageNotStarted        = "phase1_not_started"
+	phase1StageNoSAEndpoint      = "phase1_aborted_no_sa_endpoint"
+	phase1StageRootsWalk         = "roots_walk"
+	phase1StageInformerSync      = "informer_sync"
+	phase1StageContentPrewarm    = "content_prewarm"
+	phase1StageBootSeed          = "boot_seed_in_progress"
+	phase1StageReadinessReleased = "readiness_released"
 )
 
 // phase1ProcessStart anchors `elapsed_s` / `since_process_start_ms`. Package
@@ -228,12 +227,12 @@ type phase1ExitRecord struct {
 	// WHAT a deadline cut actually lost: aborted <= external means the cut fell
 	// only on cells that can never publish; aborted > external means it reached
 	// the internal population.
-	NavUnitsExternal           int    `json:"nav_units_external"`
-	WalkMs                     int64  `json:"walk_ms"`
-	SyncWaitMs                 int64  `json:"sync_wait_ms"`
-	ContentPrewarmMs           int64  `json:"content_prewarm_ms"`
-	ClusterListPrewarmMs       int64  `json:"cluster_list_prewarm_ms"`
-	SeedMs                     int64  `json:"seed_ms"`
+	NavUnitsExternal     int   `json:"nav_units_external"`
+	WalkMs               int64 `json:"walk_ms"`
+	SyncWaitMs           int64 `json:"sync_wait_ms"`
+	ContentPrewarmMs     int64 `json:"content_prewarm_ms"`
+	ClusterListPrewarmMs int64 `json:"cluster_list_prewarm_ms"`
+	SeedMs               int64 `json:"seed_ms"`
 }
 
 // phase1ReadinessExitExpvar is the snowplow_phase1_readiness_exit value: the

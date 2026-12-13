@@ -1,5 +1,10 @@
 // issue351_homogeneity_e2e_test.go — #351 CONTENT + informer-coverage arms.
 //
+// #1815 — the cluster-list collapse is removed: every iterator item is its own
+// call, so these arms now pin the per-item fan-out's own guarantee (every kind
+// served, every GVR informed). The warm phase below described the collapse
+// they were written against; it is kept as history.
+//
 // The derive-level arms (issue351_homogeneity_test.go) prove the gate flips
 // correctly. These prove the END-TO-END consequence the ruling requires
 // (validate_content_not_just_status): a heterogeneous ns-scoped iterator served
@@ -162,28 +167,6 @@ func gizmoCtx() context.Context {
 	return cache.WithInternalEndpoint(ctx, &endpoints.Endpoint{ServerURL: "http://test.invalid"})
 }
 
-// warmCollapseIfDerivable mirrors the async populate goroutine: it derives the
-// collapse GVR for the heterogeneous stage and, IF derivation succeeds, fills the
-// cluster-scope cell so the next Resolve takes the warm collapse fast-path. Post-
-// fix deriveTargetGVRForClusterList declines (heterogeneous), so this is a no-op
-// and Resolve falls back per-element — which is exactly the behaviour under test.
-func warmCollapseIfDerivable(t *testing.T, ctx context.Context) (warmed bool) {
-	t.Helper()
-	stage := heteroGizmoStage()
-	log := clusterListLogger(t)
-	gvr, ok := deriveTargetGVRForClusterList(ctx, log, stage, map[string]any{})
-	if !ok {
-		return false // post-fix: declined → nothing to warm
-	}
-	store := cache.ResolvedCache()
-	ck := cache.ComputeKey(contentKeyInputs(gvr, "", ""))
-	cc := buildClusterListCall(stage, endpoints.Endpoint{}, gvr)
-	if !populateClusterListCellSync(ctx, log, stage, gvr, ck, cc, store) {
-		t.Fatalf("precondition: could not warm the collapse cell for %s", gvr)
-	}
-	return true
-}
-
 func gizmoResolve(t *testing.T, ctx context.Context) map[string]any {
 	t.Helper()
 	return Resolve(ctx, ResolveOptions{
@@ -223,7 +206,6 @@ func collectKinds(v any) map[string]bool {
 func TestIssue351_A_Content_HeterogeneousIteratorServesEveryKind(t *testing.T) {
 	newGizmoWatcher(t, true /*gadgets live so the fallback can serve it*/)
 	ctx := gizmoCtx()
-	warmCollapseIfDerivable(t, ctx) // pre-fix: warms a widgets-only cell
 	dict := gizmoResolve(t, ctx)
 
 	kinds := collectKinds(dict["gizmos"])
@@ -240,7 +222,6 @@ func TestIssue351_A_Content_HeterogeneousIteratorServesEveryKind(t *testing.T) {
 func TestIssue351_C_Informer_ResolveRegistersEveryGVR(t *testing.T) {
 	rw := newGizmoWatcher(t, false /*only widgets pre-registered*/)
 	ctx := gizmoCtx()
-	warmCollapseIfDerivable(t, ctx) // pre-fix: warms the widgets-only collapse cell
 	_ = gizmoResolve(t, ctx)
 
 	// After the heterogeneous resolve the gadgets informer MUST exist:

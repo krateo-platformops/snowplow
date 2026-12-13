@@ -422,7 +422,6 @@ func refresherSingleton() *refresher {
 			normalStamps:      normalStamps,
 			clusterListStamps: clStamps,
 			viewedStamps:      vStamps,
-			clusterListQueue:  newRefresherTierQueue("refresher_cluster_list", clRL, work, clStamps, nil),
 			inFlightKeys:      map[string]bool{},
 			handlers:          map[string]RefreshFunc{},
 			resolveLatency:    newP2Quantile(0.95),
@@ -432,6 +431,16 @@ func refresherSingleton() *refresher {
 		// #1069 — the normal tier's shutdown also releases a parked reserved worker.
 		r.queue = newRefresherTierQueue("refresher_normal", rl, work, normalStamps, func(q workqueue.TypedInterface[string]) workqueue.TypedInterface[string] {
 			return &shutdownNotifyingQueue{TypedInterface: q, onShutDown: r.wakeReservedOnShutdown}
+		})
+		// #1815 — the cluster_list tier wakes an idle worker on EVERY insert,
+		// exactly as the viewed tier does: a direct Add, the floor deferral's
+		// release, and the delaying queue's retry re-add all go through the
+		// waking wrapper. Before #1815 it was built with no wake: a worker
+		// probes this tier only before it blocks in the normal tier's Get, so on
+		// an idle pool a cluster_list key waited for unrelated normal-tier work
+		// (minutes on a quiet cluster; never, on one with none).
+		r.clusterListQueue = newRefresherTierQueue("refresher_cluster_list", clRL, work, clStamps, func(q workqueue.TypedInterface[string]) workqueue.TypedInterface[string] {
+			return &wakingQueue{TypedInterface: q, wake: r.wakeClusterList}
 		})
 		r.viewedQueue = newViewedQueue(vRL, r.wakeViewed, work, vStamps)
 		r.viewedDeferral = newFloorDeferral(r, tierViewed)
@@ -976,6 +985,11 @@ func (r *refresher) processNext(ctx context.Context) bool {
 			r.queue.Done(key)
 			if r.viewedQueue != nil && r.viewedQueue.Len() > 1 {
 				r.wakeViewed()
+			}
+			// #1815 — the same for the cluster_list tier: this worker takes one
+			// of its keys; another blocked worker is woken for the rest.
+			if r.clusterListQueue != nil && r.clusterListQueue.Len() > 1 {
+				r.wakeClusterList()
 			}
 			return true
 		}

@@ -123,31 +123,6 @@ func TestIssue1123_BlueprintDetailPlan(t *testing.T) {
 	}
 }
 
-// The cluster-list probe renders through the same function as the dial: an
-// injected element is not a collapsible list, a clean one probes the GVR the
-// dial would read.
-func TestIssue1123_ClusterListProbeRendersLikeTheDial(t *testing.T) {
-	tmpl := `${ "/apis/composition.krateo.io/v1-2-0/namespaces/" + .ns + "/fireworksapps" }`
-	if _, _, ok := clusterListElementTarget(tmpl, map[string]any{"ns": "a/../../../apis/apps/v1"}); ok {
-		t.Fatal("an injected element probed as a list")
-	}
-	// Rendered as written, this element names ANOTHER resource that passes the
-	// dial guard (/namespaces/demo/secrets, the '#' cutting the template's own
-	// resource off): only the one render keeps the probe off it.
-	if gvr, _, ok := clusterListElementTarget(tmpl, map[string]any{"ns": "demo/secrets#"}); ok {
-		t.Fatalf("an element that renames the resource probed as a list of %v", gvr)
-	}
-	if _, _, ok := clusterListElementTarget(tmpl, map[string]any{"ns": "a?labelSelector=x"}); ok {
-		t.Fatal("an escaped element probed as a list")
-	}
-	gvr, _, ok := clusterListElementTarget(tmpl, map[string]any{"ns": "demo"})
-	opts, _ := plan1123(t, tmpl, map[string]any{"ns": "demo"})
-	want, _, _, _ := cache.ParseAPIServerPathToDep(opts[0].Path)
-	if !ok || gvr != want {
-		t.Fatalf("probe %v ok=%v, dial parses to %v", gvr, ok, want)
-	}
-}
-
 // Checked path == sent path. For every input, the path snowplow plans (and
 // that every parser reads: the #288 guard, the cache key, RBAC) is byte for
 // byte the request URI the server receives; for an apiserver path, the

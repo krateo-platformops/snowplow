@@ -70,7 +70,6 @@ import (
 // The func DEFINITIONS live in internal/cache/phase1.go and are NOT call sites (they
 // are subtracted below), so cache/phase1.go is deliberately absent.
 var saProducerAllowlist = map[string]int{
-	"resolvers/restactions/api/cluster_list.go":      2,
 	"handlers/dispatchers/phase1_walk.go":            2,
 	"handlers/dispatchers/phase1_pip_seed.go":        2,
 	"handlers/dispatchers/phase1_content_prewarm.go": 2,

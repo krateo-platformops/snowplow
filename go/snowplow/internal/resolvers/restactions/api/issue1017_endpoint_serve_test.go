@@ -3,7 +3,7 @@ package api
 // issue1017_endpoint_serve_test.go — #1017: a stage whose named endpointRef
 // points at ANOTHER cluster, with an apiserver-shaped namespaced path, must be
 // answered by that cluster. Snowplow's own cells (content cell, informer
-// dispatch, cluster-list collapse, internal/in-process resolve) hold THIS
+// dispatch, internal/in-process resolve) hold THIS
 // cluster's objects; serving such a stage from them answers with the wrong
 // cluster's data.
 //
@@ -16,8 +16,8 @@ package api
 // ARMS (all RED on main 85658423 except E, F, R*; E and F document facts)
 //   A / A2  a GET stage to the remote, cell warm / cold: content cell and
 //           informer dispatch.
-//   B   a GET iterator to the remote on a warm cluster-list cell: no collapse;
-//       the remote receives the per-item call.
+//   B   a GET iterator to the remote: the remote receives the per-item call
+//       (#1815: there is no collapse any more; the arm keeps the property).
 //   C   a resolve:true GET to the remote: no in-process resolve.
 //   D   a GET to the remote on a background driver (cache on): answered by
 //       the remote, nothing reaches this cluster (incl. the discovery hop).
@@ -32,8 +32,9 @@ package api
 //   H   a remote stage on a background driver runs no lazy-register
 //       discovery hop on this cluster.
 //   R..R5  an own-cluster stage (no endpointRef) keeps every optimisation:
-//       informer/cell, internal dispatch, in-process resolve, collapse, and
-//       the lazy register.
+//       informer/cell, internal dispatch, in-process resolve, the per-item
+//       cell serve of an iterator (R4; the collapse until #1815), and the lazy
+//       register.
 
 import (
 	"context"
@@ -44,7 +45,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/krateo-platformops/plumbing/endpoints"
 	"github.com/krateo-platformops/plumbing/env"
 	"github.com/krateo-platformops/plumbing/kubeutil"
 	"github.com/krateo-platformops/plumbing/ptr"
@@ -210,21 +210,15 @@ func TestIssue1017_A2_ARemoteGetIsAnsweredByTheRemoteWithNoWarmCell(t *testing.T
 
 func TestIssue1017_B_ARemoteIteratorIsNotCollapsedIntoThisCluster(t *testing.T) {
 	ctx, local, remote := setup1017(t)
-	withClusterListCollapseEnabledForTest(t)
-	ResetClusterListAsyncStateForTest()
-	t.Cleanup(ResetClusterListAsyncStateForTest)
-	read := &templates.API{Name: "s", Path: `${ "/apis/widgets.krateo.io/v1/namespaces/" + .ns + "/widgets" }`,
-		Verb: ptr.To(http.MethodGet), DependsOn: &templates.Dependency{Iterator: ptr.To(`[{"ns":"team-a"}]`)}}
-	contentKey := cache.ComputeKey(contentKeyInputs(f1WidgetsGVR, "", ""))
-	call := buildClusterListCall(read, endpoints.Endpoint{}, f1WidgetsGVR)
-	if !populateClusterListCellSync(ctx, clusterListLogger(t), read, f1WidgetsGVR, contentKey, call, cache.ResolvedCache()) {
-		t.Fatal("setup: the cluster-list cell could not be populated")
-	}
-	stage := remoteStage1017("remoteIter", read.Path)
+	// Warm THIS cluster's team-a cell first: an own-cluster read of the same
+	// path, so a remote stage answered from snowplow's cells would show it.
+	resolve1017(t, ctx, local.srv.URL, &templates.API{Name: "own", Path: path1017,
+		ContinueOnError: ptr.To(true), ErrorKey: ptr.To("ownErr")})
+	stage := remoteStage1017("remoteIter", `${ "/apis/widgets.krateo.io/v1/namespaces/" + .ns + "/widgets" }`)
 	stage.DependsOn = &templates.Dependency{Iterator: ptr.To(`[{"ns":"team-a"}]`)}
 	r0 := remote.n()
 	got := resolve1017(t, ctx, local.srv.URL, stage)
-	wantRemote1017(t, "B (cluster-list collapse)", got, remote, r0)
+	wantRemote1017(t, "B (remote iterator)", got, remote, r0)
 	// Not collapsed at all: the remote receives the stage's own per-item
 	// call, never a cluster-scope LIST the stage did not ask for.
 	remote.mu.Lock()
@@ -499,25 +493,24 @@ func TestIssue1017_R3_AnOwnClusterResolveTrueIsStillResolvedInProcess(t *testing
 	}
 }
 
-// TestIssue1017_R4_AnOwnClusterIteratorStillCollapses: a GET iterator with no
-// endpointRef still takes the cluster-list collapse on a warm cell.
-func TestIssue1017_R4_AnOwnClusterIteratorStillCollapses(t *testing.T) {
-	ctx, local, _ := setup1017(t)
-	withClusterListCollapseEnabledForTest(t)
-	ResetClusterListAsyncStateForTest()
-	t.Cleanup(ResetClusterListAsyncStateForTest)
+// TestIssue1017_R4_AnOwnClusterIteratorIsServedPerItemFromTheCells: a GET
+// iterator with no endpointRef is answered item by item from this cluster's
+// per-namespace cells, sending nothing to any apiserver (#1815: the per-item
+// path that replaced the cluster-list collapse).
+func TestIssue1017_R4_AnOwnClusterIteratorIsServedPerItemFromTheCells(t *testing.T) {
+	ctx, local, remote := setup1017(t)
 	read := &templates.API{Name: "own", Path: `${ "/apis/widgets.krateo.io/v1/namespaces/" + .ns + "/widgets" }`,
 		Verb: ptr.To(http.MethodGet), DependsOn: &templates.Dependency{Iterator: ptr.To(`[{"ns":"team-a"}]`)},
 		ContinueOnError: ptr.To(true), ErrorKey: ptr.To("ownErr")}
-	contentKey := cache.ComputeKey(contentKeyInputs(f1WidgetsGVR, "", ""))
-	call := buildClusterListCall(read, endpoints.Endpoint{}, f1WidgetsGVR)
-	if !populateClusterListCellSync(ctx, clusterListLogger(t), read, f1WidgetsGVR, contentKey, call, cache.ResolvedCache()) {
-		t.Fatal("setup: the cluster-list cell could not be populated")
+	r0, l0 := remote.n(), local.n()
+	for i := 0; i < 2; i++ {
+		if got := resolve1017(t, ctx, local.srv.URL, read); !strings.Contains(got, "widget-team-a") {
+			t.Fatalf("#1017 R4 RED: call %d of an own-cluster GET iterator was not answered from this cluster: %s", i, got)
+		}
 	}
-	warm0, _ := cache.ClusterListCellCounters()
-	resolve1017(t, ctx, local.srv.URL, read)
-	if warm, _ := cache.ClusterListCellCounters(); warm != warm0+1 {
-		t.Fatalf("#1017 R4 RED: an own-cluster GET iterator did not collapse on a warm cell (cell-warm %d → %d)", warm0, warm)
+	if remote.n() != r0 || local.n() != l0 {
+		t.Fatalf("#1017 R4 RED: an own-cluster GET iterator reached an apiserver (remote %d, local %d); its per-namespace cell must answer it",
+			remote.n()-r0, local.n()-l0)
 	}
 }
 

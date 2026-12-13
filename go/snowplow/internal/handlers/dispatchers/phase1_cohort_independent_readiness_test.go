@@ -113,7 +113,7 @@ func TestPhase1_NotReady_WhileSyncSeedInFlight(t *testing.T) {
 	defer cancel()
 	warmupReturned := make(chan struct{})
 	go func() {
-		_ = phase1WarmupWith(ctx, rw, lister, resolver, nil, nil, pipSeed, nil)
+		_ = phase1WarmupWith(ctx, rw, lister, resolver, nil, pipSeed, nil)
 		close(warmupReturned)
 	}()
 
@@ -198,7 +198,7 @@ func TestPhase1_Ready_WhenSeedNeverCompletes_Backstop(t *testing.T) {
 	start := time.Now()
 	// phase1WarmupWith blocks until the backstop fires; it must RETURN (not hang)
 	// and flip Ready.
-	_ = phase1WarmupWith(ctx, rw, lister, resolver, nil, nil, pipSeed, nil)
+	_ = phase1WarmupWith(ctx, rw, lister, resolver, nil, pipSeed, nil)
 	elapsed := time.Since(start)
 
 	// The seed observed its ctx cancel (the backstop fired).

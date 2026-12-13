@@ -177,7 +177,7 @@ func (r *covRig) bootPass(t *testing.T, perRoot ...[]string) string {
 	defer cancel()
 	// A pass with a failing root returns that error by contract — not a test
 	// failure, it is arm D's whole subject.
-	_ = phase1WarmupWith(ctx, r.rw, lister, resolver, nil, nil, nil, nil)
+	_ = phase1WarmupWith(ctx, r.rw, lister, resolver, nil, nil, nil)
 	return buf.String()
 }
 

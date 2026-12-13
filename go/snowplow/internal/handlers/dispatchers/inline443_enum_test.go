@@ -174,11 +174,9 @@ var cacheAllow443 = map[string]cacheClass443{
 	// classified above, so an inert resolve may run them: it changes nothing an
 	// inert ctx must not change, and the Put they inform refuses under Inert
 	// anyway.
-	"UAFTouchedSinkFromContext":         telemetry443,
-	"UAFTouchedSink.Count":              telemetry443,
-	"RecordApiserverFallthrough":        telemetry443,
-	"RecordClusterListCellColdFallback": telemetry443,
-	"RecordClusterListCellWarm":         telemetry443,
+	"UAFTouchedSinkFromContext":  telemetry443,
+	"UAFTouchedSink.Count":       telemetry443,
+	"RecordApiserverFallthrough": telemetry443,
 	// #563 — RecordRefDenied replaces RecordPrewarmRefDenied at the single
 	// resourceRef-denial call site: one counter keyed by the resolve's driver
 	// (refresher / cohort-seed / prewarm-engine-boot / prewarm-path /
@@ -416,7 +414,6 @@ var callerAllow443 = map[string][]string{
 // goAllow443: every `go` statement on the resolve path, by "<file>:<func>",
 // and whether its enclosing function must carry a cache.Inert check.
 var goAllow443 = map[string]bool{
-	"cluster_list.go:populateClusterListCellAsync":      true,  // (d): returns before the detached populate under the flag
 	"nested_resolve_bound.go:waitForReleaseOrCtx":       false, // cond.Broadcast on ctx.Done: no cache access
 	"apistage_fill_admission.go:waitLocked":             false, // #710 PR-2a: cond.Broadcast on ctx.Done: no cache access
 	"apistage_stale_debt.go:serveStaleWithDebt":         true,  // #710 PR-2b: starts a debt's refill only past its cache.Inert check
@@ -513,9 +510,6 @@ func TestS443_InertEnumerationGuard(t *testing.T) {
 				continue
 			}
 			if strings.HasSuffix(p.PkgPath, "/handlers/dispatchers") && base != "nested_call.go" {
-				continue
-			}
-			if base == "cluster_list_prewarm.go" { // prewarm-only, never on a resolve path
 				continue
 			}
 			for _, d := range f.Decls {

@@ -57,6 +57,12 @@ type PIPStageTiming struct {
 	// + apistage-content serve.
 	ElapsedMs int64 `json:"elapsed_ms"`
 
+	// #1815 — the cluster-list collapse is removed, so nothing sets
+	// ClusterListAttempted / ClusterListUsed / ClusterListDenyGate or the
+	// Defensive* breakdown below: they read false / 0. They stay in the
+	// record's JSON shape until the follow-up that removes the rest of the
+	// collapse's telemetry and the refresher's cluster_list tier.
+	//
 	// ClusterListAttempted is true when attemptClusterListCollapse was
 	// reached for the stage. Since Ship S.1 removed the per-RA opt-in
 	// (formerly ClusterListWhenAllowed), the resolver evaluates the gate
