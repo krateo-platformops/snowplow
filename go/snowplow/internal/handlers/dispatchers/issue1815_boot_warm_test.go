@@ -27,3 +27,15 @@ func i1815BootWarm(t *testing.T, _ context.Context, ra *templates.RESTAction, ep
 		RESTActionNamespace: ra.Namespace, RESTActionName: ra.Name,
 	})
 }
+
+// i1815CollapseWarm runs the order arm (e1) needs: an iterated stage over the
+// GVR resolves before the direct cluster-scope stage. On main this resolve
+// took the cluster-list collapse, whose cold path wrote the PLAIN cluster-wide
+// cell in the background (the main version of this helper waited for that
+// populate and asserted the cell resident). #1815 removed the collapse: the
+// iterated stage now writes only its own per-namespace cell, and the direct
+// stage fills the cluster-wide cell itself.
+func i1815CollapseWarm(t *testing.T, h *i1815Harness) {
+	t.Helper()
+	h.resolve(t, i1815Broad, i1815IterStage("team-a"))
+}

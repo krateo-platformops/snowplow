@@ -16,8 +16,8 @@
 //     resourceVersions; the fake lists and watches them like the apiserver);
 //   - the published RBAC snapshot: a broad user with cluster-wide `list` on
 //     the GVR (ClusterRoleBinding), a narrow user with `list` in team-a only;
-//   - the boot warm of the cluster-wide cell (i1815BootWarm — the one file
-//     that names a writer);
+//   - the writers of the cluster-wide cell (i1815BootWarm, i1815CollapseWarm —
+//     the one file that names a writer);
 //   - the REAL refresher (StartRefresher, production parallelism and rate
 //     floor) running the production refresh closure (resolveAndPopulateL1),
 //     started BEFORE any event so its pool is idle when the mark arrives;
@@ -33,8 +33,16 @@
 //	    refresher enqueue) and the cell is actually re-populated (its serve
 //	    identity moves), not only the final output.
 //	(d) an iterated namespaced stage returns only its item's namespace.
-//	(e) a direct cluster-scope LIST stage after a boot-written cell shows the
-//	    same freshness as (a) and (b).
+//	(e) a direct cluster-scope LIST stage shows the same freshness as (a)
+//	    and (b), whichever writer filled the cluster-wide cell first:
+//	    (e1) a COLLAPSE-written cell: an iterated stage resolves first
+//	         (TestIssue1815_E1_…; the writer is i1815CollapseWarm);
+//	    (e3) a PREWARM-written cell: the RESTAction with a LITERAL
+//	         cluster-scope LIST is present at boot and the boot prewarm writes
+//	         the cell (TestIssue1815_A_C_E_… for an ADD, TestIssue1815_B_E_…
+//	         for an UPDATE; the writer is i1815BootWarm);
+//	    (e2) CONTROL: the direct stage fills the cell itself first
+//	         (TestIssue1815_E2_…). GREEN on main too, and must stay green.
 //	(f) per-caller RBAC narrowing still applies on the shared identity-free
 //	    cells: the narrow user never sees team-b.
 //
@@ -526,5 +534,40 @@ func TestIssue1815_G_PerItemServedFromIncrementalPerNamespaceCells(t *testing.T)
 			t.Fatalf("(g) the per-namespace cell for %s is a plain entry, not an incremental list cell", ns)
 		}
 	}
+	h.noDials(t)
+}
+
+// (e1) — a direct cluster-scope LIST stage after a COLLAPSE-written
+// cluster-wide cell: an iterated stage over the same GVR resolves first (on
+// main its collapse writes the cell), then the direct stage reads it; an ADD
+// in another namespace must reach the next resolves.
+func TestIssue1815_E1_DirectStageAfterACollapseWrittenCell(t *testing.T) {
+	h := newI1815Harness(t)
+	h.startRefresher(t)
+	i1815CollapseWarm(t, h)
+	if got := h.resolve(t, i1815Broad, i1815DirectStage()); !i1815Has(got, "team-a/widget-a@10") {
+		t.Fatalf("precondition: first answer %v lacks team-a/widget-a@10", got)
+	}
+	h.create(t, "team-b", "widget-b", "20")
+	h.awaitServed(t, "(e1) ADD after a collapse-written cell", i1815Broad, i1815DirectStage(), "team-b/widget-b@20")
+	h.update(t, "team-b", "widget-b", "21")
+	h.awaitServed(t, "(e1) UPDATE after a collapse-written cell", i1815Broad, i1815DirectStage(), "team-b/widget-b@21")
+	h.noDials(t)
+}
+
+// (e2) — CONTROL: the direct cluster-scope LIST stage fills the cluster-wide
+// cell itself (no boot warm, no iterated stage before it). The content fill
+// anchors an incremental list cell, so this is GREEN on main as well — the
+// outside measurement on 1.12.90 saw exactly this — and must stay green.
+func TestIssue1815_E2_DirectStageThatFillsFirstStaysFresh_Control(t *testing.T) {
+	h := newI1815Harness(t)
+	h.startRefresher(t)
+	if got := h.resolve(t, i1815Broad, i1815DirectStage()); !i1815Has(got, "team-a/widget-a@10") {
+		t.Fatalf("precondition: first answer %v lacks team-a/widget-a@10", got)
+	}
+	h.create(t, "team-b", "widget-b", "20")
+	h.awaitServed(t, "(e2) ADD, direct fill first", i1815Broad, i1815DirectStage(), "team-b/widget-b@20")
+	h.update(t, "team-b", "widget-b", "21")
+	h.awaitServed(t, "(e2) UPDATE, direct fill first", i1815Broad, i1815DirectStage(), "team-b/widget-b@21")
 	h.noDials(t)
 }
