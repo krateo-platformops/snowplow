@@ -616,33 +616,6 @@ func TestIssue1817_FailingReads_AtMostOnePerTTL_UnderSteadyDispatch(t *testing.T
 	}
 }
 
-// #1819 review N4: the refresher's observation returns when its ctx is
-// cancelled, even while the discovery read hangs. (Round 3 SF-D: it no longer
-// waits for the read at all; TestIssue1817_Refresh_DoesNotWaitForTheObservationRead.)
-func TestIssue1817_Observation_HonoursTheRefreshersCtx(t *testing.T) {
-	rw := u1817Watcher(t)
-	d := &u1817Groups{}
-	rw.SetDiscoveryClient(d)
-	cell := u1817Cell("k-n4", u1817GVR)
-	u1817Prime(d)
-	if !AnswerUnservedGroup(context.Background(), u1817GVR) {
-		t.Fatal("PRE: the group must be answered not served")
-	}
-	NoteUnservedAnswer(cell, u1817GVR)
-	d.block()
-	t.Cleanup(d.release)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { rw.RefreshDiscovery(ctx); close(done) }()
-	time.Sleep(50 * time.Millisecond) // the observation is waiting on the hanging read
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("RED: the discovery refresh ignored its cancelled ctx and kept waiting on the hanging read")
-	}
-}
-
 // #1819 review N3: an answer is registered only for a cell that holds an edge
 // on its resource: without one, a dirty-mark reaches nothing.
 func TestIssue1817_AnswerWithoutACellEdge_IsNotRegistered(t *testing.T) {
@@ -794,7 +767,9 @@ func u1817Held(t *testing.T, d *u1817Groups, key string) {
 
 // #1819 review round 3 SF-D (a): while an answer is held, the discovery
 // refresh does not wait for its observation read, which delivers its own
-// marks: the confirm pass never queues behind a slow discovery.
+// marks: the confirm pass never queues behind a slow discovery. (It replaces
+// round 2's N4 arm, which checked that the refresh honoured its ctx while it
+// waited; round 4 N-2: with no wait, that arm could not fail.)
 func TestIssue1817_Refresh_DoesNotWaitForTheObservationRead(t *testing.T) {
 	rw := u1817Watcher(t)
 	d := &u1817Groups{}

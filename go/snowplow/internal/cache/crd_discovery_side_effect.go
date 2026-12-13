@@ -167,10 +167,15 @@ type crdDiscovery struct {
 	staleVersionPruned atomic.Uint64
 	// #807 (unserved_version_block.go) — servedVersions maps crdServedKey →
 	// map[string]struct{} (the CRD's served version names, from its latest
-	// ADD/UPDATE). Written only on the worker; read on the worker and by the
-	// #1817 decision (specServes, any goroutine) — a sync.Map, and every
-	// stored set is immutable.
-	servedVersions               sync.Map
+	// ADD/UPDATE). Written only on the worker and read on it — a sync.Map,
+	// and every stored set is immutable.
+	servedVersions sync.Map
+	// #1817 (#1819 review round 4) — servingVersions maps crdServedKey → the
+	// versions the apiserver serves through the CRD now (served in its spec,
+	// and its status says NamesAccepted or Established: crdServing). Written
+	// only on the worker; read by the #1817 decision and by NoteUnservedAnswer
+	// (apiserverServes, any goroutine). Every stored set is immutable.
+	servingVersions              sync.Map
 	listRefusedChecks            atomic.Uint64 // 404 refusals the worker checked
 	listRefusedDropped           atomic.Uint64 // 404 refusals not queued (queue full; the reflector reports again)
 	listRefusedCRDUnknown        atomic.Uint64 // checked refusals with no CRD record — declined
@@ -530,6 +535,15 @@ func triggerCRDDiscovery(obj interface{}, kind crdLifecycleKind) {
 	// a no-op.
 	c.recordServedVersions(u)
 
+	// #1817 (#1819 review round 4 SF-1) — the versions the apiserver started
+	// serving with this event: every answer held for them is dirty-marked now.
+	// Ahead of the fingerprint gates and of the SA-rc gate: the apiserver
+	// starts serving a CRD on a status UPDATE (NamesAccepted, Established),
+	// which neither fingerprint sees and which no discovery read follows.
+	if started := c.recordServingVersions(u); len(started) > 0 {
+		markAnswersNowServed(started)
+	}
+
 	saRC := ProcessSARestConfig()
 	if saRC == nil {
 		c.discoverySkippedNG.Add(1)
@@ -592,10 +606,11 @@ func triggerCRDDiscovery(obj interface{}, kind crdLifecycleKind) {
 		// discovery (F-4 ordering), so the next ValidateObjectStatus rebuilds the
 		// RESTMapper against the new served-GVR shape. Soft no-op when unwired.
 		invalidateSADiscovery()
-		// #1817 — a stage answered "not served" for this group re-resolves now
-		// that the group is served (whatever read the set above, or this). It
-		// starts the read and returns: the read delivers the marks, and this
-		// serial worker does not wait on discovery (#1819 review round 3 SF-D).
+		// #1817 — a stage answered "not served" for this group re-resolves once
+		// discovery lists it (whatever read the set above, or this). It starts
+		// the read and returns: the read delivers the marks, and this serial
+		// worker neither waits on discovery (#1819 review round 3 SF-D) nor runs
+		// the registry's prune (round 4 N-4; the refresher's tick prunes).
 		ObserveServedGroups()
 	}
 	if schemaChanged {

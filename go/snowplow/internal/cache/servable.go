@@ -1382,7 +1382,7 @@ type servedGroupsFailuresLister interface {
 // window before the memo re-reads and admits it (then the dispatch re-touch
 // registers it). Mirrors the confirm-ticker cadence so the skip window matches
 // the heal window. It also spaces the dispatch path's discovery reads (#1819
-// review SF2: servedGroupsAttempt).
+// review SF2: servedLastRead).
 const servedGroupsMemoTTL = discoveryRefreshInterval
 
 // servedGroupsMemo caches the groups ServerGroups() reported (each with the
@@ -1417,10 +1417,12 @@ var (
 	// generation, so a failing discovery is re-read at most once per TTL by
 	// the #1817 decision, not once per decision.
 	servedLastRead *servedGroupsRead
-	// servedReadRerun asks for one more read as soon as the one in flight
-	// ends: an observation found it started under an older generation
-	// (requestServedGroupsRead). Guarded by servedReadMu.
-	servedReadRerun bool
+	// servedReadRerun, when set, asks for one more read as soon as the one in
+	// flight ends: an observation found it started under an older generation
+	// (requestServedGroupsRead). It holds the client of the latest such
+	// observation, which the read reads (#1819 review round 4 N-5: not the
+	// older read's). Guarded by servedReadMu.
+	servedReadRerun serverGroupsLister
 
 	// unservedMu guards the #1817 answer registry, and orders a published
 	// read against a noted answer (unserved_group_answer.go).
@@ -1515,11 +1517,10 @@ func (v *servedGroupsView) absent(group, version string) bool {
 
 // servedGroupsRead is one discovery read.
 type servedGroupsRead struct {
-	gen       uint64             // servedGen when the read started
-	startedAt time.Time          // when the read started
-	lister    serverGroupsLister // the client it reads (a rerun reads it again)
-	published chan struct{}      // closed once its outcome is published
-	finished  chan struct{}      // closed once its dirty-marks are delivered
+	gen       uint64        // servedGen when the read started
+	startedAt time.Time     // when the read started
+	published chan struct{} // closed once its outcome is published
+	finished  chan struct{} // closed once its dirty-marks are delivered
 }
 
 // startServedGroupsRead returns the read in flight, or starts one. The read
@@ -1563,7 +1564,7 @@ func requestServedGroupsRead(lister serverGroupsLister) {
 	defer servedReadMu.Unlock()
 	if r := servedReadInFlight; r != nil {
 		if r.gen < servedGen.Load() {
-			servedReadRerun = true
+			servedReadRerun = lister
 		}
 		return
 	}
@@ -1573,7 +1574,7 @@ func requestServedGroupsRead(lister serverGroupsLister) {
 // startServedGroupsReadLocked starts a read. Caller holds servedReadMu, and
 // no read is in flight.
 func startServedGroupsReadLocked(lister serverGroupsLister) *servedGroupsRead {
-	r := &servedGroupsRead{gen: servedGen.Load(), startedAt: time.Now(), lister: lister,
+	r := &servedGroupsRead{gen: servedGen.Load(), startedAt: time.Now(),
 		published: make(chan struct{}), finished: make(chan struct{})}
 	servedReadInFlight = r
 	servedLastRead = r
@@ -1623,9 +1624,9 @@ func runServedGroupsRead(lister serverGroupsLister, r *servedGroupsRead) {
 	}
 	servedReadMu.Lock()
 	servedReadInFlight = nil
-	if servedReadRerun {
-		servedReadRerun = false
-		startServedGroupsReadLocked(r.lister)
+	if next := servedReadRerun; next != nil {
+		servedReadRerun = nil
+		startServedGroupsReadLocked(next)
 	}
 	servedReadMu.Unlock()
 	close(r.published)
@@ -1654,7 +1655,7 @@ func ResetServedGroupsMemoForTest() {
 	waitServedGroupsReadsDone()
 	servedReadMu.Lock()
 	servedLastRead = nil
-	servedReadRerun = false
+	servedReadRerun = nil
 	servedReadMu.Unlock()
 	unservedMu.Lock()
 	servedView.Store(nil)

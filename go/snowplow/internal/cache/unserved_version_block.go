@@ -86,11 +86,13 @@ func (c *crdDiscovery) recordServedVersions(u *unstructured.Unstructured) {
 	Global().unblockServedVersions(served)
 }
 
-// specServes reports whether a CRD the bridge has seen (its latest ADD/UPDATE)
-// serves gvr: its group and plural, with gvr's version among its served
-// versions (#1817, #1819 review round 3 SF-A). Safe on any goroutine.
-func (c *crdDiscovery) specServes(gvr schema.GroupVersionResource) bool {
-	v, ok := c.servedVersions.Load(crdServedKey{group: gvr.Group, resource: gvr.Resource})
+// apiserverServes reports whether the apiserver serves gvr through a CRD the
+// bridge has seen (its latest ADD/UPDATE): the CRD's group and plural, gvr's
+// version among its served versions, and its status says the apiserver serves
+// it (crdServing). Read by the #1817 decision (#1819 review round 3 SF-A,
+// round 4 SF-1 and N-1). Safe on any goroutine.
+func (c *crdDiscovery) apiserverServes(gvr schema.GroupVersionResource) bool {
+	v, ok := c.servingVersions.Load(crdServedKey{group: gvr.Group, resource: gvr.Resource})
 	if !ok {
 		return false
 	}
@@ -99,7 +101,69 @@ func (c *crdDiscovery) specServes(gvr schema.GroupVersionResource) bool {
 	return served
 }
 
-// forgetServedVersions drops the CRD's served-set record on DELETE. A refusal
+// crdServing reports whether the apiserver serves the CRD's resources: its
+// NamesAccepted or its Established condition is True. That is the
+// apiextensions-apiserver's own test before it hands a request to the CRD
+// (k8s.io/apiextensions-apiserver v0.36.5, pkg/apiserver/
+// customresource_handler.go:288-296; anything else goes to the delegate,
+// which answers the not-served 404). Discovery lists the CRD only once it is
+// Established (customresource_discovery_controller.go:104-107), and does so
+// from its own work queue, so the list may lag the condition.
+func crdServing(u *unstructured.Unstructured) bool {
+	conds, _, _ := unstructured.NestedSlice(u.Object, "status", "conditions")
+	for _, c := range conds {
+		m, ok := c.(map[string]any)
+		if !ok {
+			continue
+		}
+		t, _ := m["type"].(string)
+		st, _ := m["status"].(string)
+		if st == "True" && (t == "NamesAccepted" || t == "Established") {
+			return true
+		}
+	}
+	return false
+}
+
+// recordServingVersions records which of the CRD's versions the apiserver
+// serves now (its served versions while crdServing; none otherwise) and
+// returns the ones it did not serve at the previous record (#1819 review
+// round 4 SF-1). Runs on the CRD-lifecycle worker for every ADD and UPDATE,
+// before any fingerprint gate: the condition flip is a status UPDATE, which
+// neither fingerprint sees. Each stored set is immutable.
+func (c *crdDiscovery) recordServingVersions(u *unstructured.Unstructured) []schema.GroupVersionResource {
+	group, _, _ := unstructured.NestedString(u.Object, "spec", "group")
+	plural, _, _ := unstructured.NestedString(u.Object, "spec", "names", "plural")
+	if group == "" || plural == "" {
+		return nil
+	}
+	key := crdServedKey{group: group, resource: plural}
+	var served []schema.GroupVersionResource
+	if crdServing(u) {
+		served = crdServedGVRs(u)
+	}
+	var prev map[string]struct{}
+	if v, ok := c.servingVersions.Load(key); ok {
+		prev, _ = v.(map[string]struct{})
+	}
+	if len(served) == 0 {
+		c.servingVersions.Delete(key)
+		return nil
+	}
+	set := make(map[string]struct{}, len(served))
+	var started []schema.GroupVersionResource
+	for _, g := range served {
+		set[g.Version] = struct{}{}
+		if _, was := prev[g.Version]; !was {
+			started = append(started, g)
+		}
+	}
+	c.servingVersions.Store(key, set)
+	return started
+}
+
+// forgetServedVersions drops the CRD's served-set record, and its #1817
+// serving record, on DELETE. A refusal
 // for a kind whose CRD is gone then declines: tearing down a deleted CRD's
 // versions is triggerCRDDelete's job, and it does not block them.
 func (c *crdDiscovery) forgetServedVersions(u *unstructured.Unstructured) {
@@ -109,6 +173,7 @@ func (c *crdDiscovery) forgetServedVersions(u *unstructured.Unstructured) {
 		return
 	}
 	c.servedVersions.Delete(crdServedKey{group: group, resource: plural})
+	c.servingVersions.Delete(crdServedKey{group: group, resource: plural})
 }
 
 // submitListRefused hands a 404'd GVR to the CRD-lifecycle worker. Called from
