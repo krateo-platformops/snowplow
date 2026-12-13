@@ -1388,6 +1388,12 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 	// StatusFailure: write call.ErrorKey under dictMu, then
 	// honour ContinueOnError.
 	if raw, served, ierr := dispatchViaInternalRESTConfig(gctx, call); served || ierr != nil {
+		if isUnservedResource(ierr) {
+			// #1817 — the apiserver does not serve the resource's group: its 404,
+			// recorded as a definite answer, with no dial (unserved_answer.go).
+			r.recordUnservedAnswer(dictMu, itemErrs, id, i, call, "unserved-resource")
+			return nil
+		}
 		dispatch := "internal-rest-config"
 		if ierr != nil {
 			// #1481 — a client-go transport error quotes the request's URL,
@@ -1478,6 +1484,14 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			slog.Int("depth", depth),
 			slog.String("dispatch", dispatch),
 		)
+		return nil
+	}
+
+	// #1817 — the requester's own dial of a resource whose group the apiserver
+	// does not serve: authorized first, an allowed read is answered the 404
+	// with no dial; a deny or an undecided verdict is dialled
+	// (unserved_answer.go).
+	if r.answerUnservedForRequester(gctx, dictMu, itemErrs, id, i, call) {
 		return nil
 	}
 

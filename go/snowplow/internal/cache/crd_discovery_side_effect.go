@@ -575,6 +575,11 @@ func triggerCRDDiscovery(obj interface{}, kind crdLifecycleKind) {
 		// re-read before the registration walk, so a CREATE/UPDATE never
 		// registers against a stale cached read (S4/F-4 stuck-zero class).
 		ctx := context.Background()
+		// #1817 — the served-group memo is part of the discovery state this
+		// event changes: age it out so the registration gate below (#119) and
+		// every absence answer re-read ServerGroups instead of a set older than
+		// the CRD.
+		InvalidateServedGroupsMemo()
 		if _, derr := DiscoverGroupResourcesFresh(ctx, saRC, group); derr != nil {
 			slog.WarnContext(ctx, "cache.crd_discovery.discover_group_failed",
 				slog.String("subsystem", "cache"),
@@ -586,6 +591,9 @@ func triggerCRDDiscovery(obj interface{}, kind crdLifecycleKind) {
 		// discovery (F-4 ordering), so the next ValidateObjectStatus rebuilds the
 		// RESTMapper against the new served-GVR shape. Soft no-op when unwired.
 		invalidateSADiscovery()
+		// #1817 — a stage answered "not served" for this group re-resolves now
+		// that the group is served (whatever read the set above, or this).
+		ObserveServedGroups()
 	}
 	if schemaChanged {
 		// #323/#318-R2 — reset the compiled-CRD-schema validation memo so the
@@ -981,6 +989,10 @@ func triggerCRDDelete(obj interface{}) {
 		Deps().OnResourceTypeRemoved(gvr) // dirty-mark dependent L1
 		torn++
 	}
+
+	// #1817 — the group may no longer be served: the next absence answer and
+	// registration gate re-read ServerGroups rather than a set from before.
+	InvalidateServedGroupsMemo()
 
 	c.deletesProcessed.Add(1)
 	slog.Info("cache.crd_discovery.delete.processed",

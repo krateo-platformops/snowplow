@@ -341,6 +341,15 @@ func (rw *ResourceWatcher) RefreshDiscovery(ctx context.Context) {
 	}
 	rw.mu.RUnlock()
 
+	// #1817 — the discovery observation of the served-group set: while a stage
+	// holds the apiserver's "not served" 404 for some group, re-read the set and
+	// dirty-mark the answers whose group is served now. This is what reaches a
+	// group that appears with no CRD event (an APIService) and no reader. A
+	// no-op, with no discovery call, while no answer is registered.
+	if lister, ok := disco.(serverGroupsLister); ok && lister != nil {
+		observeServedGroups(lister)
+	}
+
 	if len(gvrs) == 0 {
 		return
 	}
@@ -1366,6 +1375,7 @@ func ResetServedGroupsMemoForTest() {
 	servedGroupsMu.Lock()
 	servedGroupsSet = nil
 	servedGroupsFetchedAt = time.Time{}
+	unservedAnswered = map[string]map[schema.GroupVersionResource]struct{}{}
 	servedGroupsMu.Unlock()
 }
 
@@ -1407,12 +1417,26 @@ func groupAuthoritativelyAbsent(disco ResourceTypeDiscovery, group string) bool 
 // (refresh) ServerGroups() call errors or returns nil AND no prior good snapshot
 // exists — the fail-safe-open signal. A refresh error with a prior good snapshot
 // keeps serving the prior snapshot (bounded staleness beats a false-skip storm).
+//
+// #1817: a refresh that finds a group served for which a stage was answered
+// "not served" (unserved_group_answer.go) dirty-marks those answers, after the
+// lock is released.
 func servedGroupsSnapshot(lister serverGroupsLister) (map[string]struct{}, bool) {
 	servedGroupsMu.Lock()
-	defer servedGroupsMu.Unlock()
+	set, ok, appeared := servedGroupsSnapshotLocked(lister, false)
+	servedGroupsMu.Unlock()
+	markGroupsServed(appeared)
+	return set, ok
+}
 
-	if servedGroupsSet != nil && time.Since(servedGroupsFetchedAt) < servedGroupsMemoTTL {
-		return servedGroupsSet, true
+// servedGroupsSnapshotLocked is servedGroupsSnapshot's body under
+// servedGroupsMu. force re-reads ServerGroups whatever the memo's age (the
+// discovery refresh's observation, #1817). appeared is every GVR answered "not
+// served" whose group the refreshed set now serves; the caller marks them once
+// the lock is released.
+func servedGroupsSnapshotLocked(lister serverGroupsLister, force bool) (map[string]struct{}, bool, []schema.GroupVersionResource) {
+	if !force && servedGroupsSet != nil && time.Since(servedGroupsFetchedAt) < servedGroupsMemoTTL {
+		return servedGroupsSet, true, nil
 	}
 
 	groups, err := lister.ServerGroups()
@@ -1421,9 +1445,9 @@ func servedGroupsSnapshot(lister serverGroupsLister) (map[string]struct{}, bool)
 			// Transient refresh failure — keep the prior good snapshot rather
 			// than fail-open every GVR (which would DEFEAT the pre-check for
 			// the whole window). Bounded staleness, never a false-skip.
-			return servedGroupsSet, true
+			return servedGroupsSet, true, nil
 		}
-		return nil, false // no signal at all — fail-safe open
+		return nil, false, nil // no signal at all — fail-safe open
 	}
 	set := make(map[string]struct{}, len(groups.Groups))
 	for _, g := range groups.Groups {
@@ -1431,7 +1455,7 @@ func servedGroupsSnapshot(lister serverGroupsLister) (map[string]struct{}, bool)
 	}
 	servedGroupsSet = set
 	servedGroupsFetchedAt = time.Now()
-	return set, true
+	return set, true, takeServedAnswersLocked(set)
 }
 
 // StartDiscoveryRefresher launches the conjunct-4 discovery-refresh

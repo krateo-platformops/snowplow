@@ -473,6 +473,12 @@ func dispatchViaInternalRESTConfig(ctx context.Context, call httpcall.RequestOpt
 				recordPreDial(preDialScopeFallback)
 			}
 		}
+		// #1817 — a resource whose group the apiserver does not serve: its 404
+		// is the answer, without the dial (after the pre-dial authorization
+		// above, whose deny keeps branch C's 403). unserved_answer.go.
+		if cache.AnswerUnservedGroup(gvr) {
+			return nil, false, errUnservedResource()
+		}
 		// #1054 — one apiserver GET: its attempts (client-go retries a 429),
 		// statuses and retry sleeps ride dctx to slowcall.Transport.
 		dctx, dial := slowcall.StartDial(ctx, slowcall.BranchInternalRESTConfig, "get", gvr.String())
@@ -625,6 +631,13 @@ func dispatchViaInternalRESTConfig(ctx context.Context, call httpcall.RequestOpt
 	// exact subset reaches here (gate 4a refused the rest). Bypassing this
 	// branch would put selector stages back on live paged LISTs for the boot
 	// walk and every SA-path refresh, which is what #121 1a removed.
+	// #1817 — a LIST of a resource whose group the apiserver does not serve:
+	// the ServiceAccount's 404 is the answer, without the dial. A LIST here is
+	// never authorized per identity (its narrowing is per item), so the answer
+	// is the one the ServiceAccount dial would carry. unserved_answer.go.
+	if cache.AnswerUnservedGroup(gvr) {
+		return nil, false, errUnservedResource()
+	}
 	if rw, haveRW := cache.ServeWatcherFromContext(ctx); haveRW {
 		var keep func(*unstructured.Unstructured) bool
 		if !query.empty() {

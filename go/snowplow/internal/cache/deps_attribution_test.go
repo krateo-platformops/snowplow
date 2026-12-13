@@ -138,6 +138,9 @@ func TestIssue239_A_TypePathAttribution(t *testing.T) {
 		// widen and a store repair swap the store in and mark only what
 		// changed, through ordinary object events.
 		{"crd_delete", dmCauseCRDDelete, func(d *DepTracker) { d.OnResourceTypeRemoved(gvr) }},
+		// #1817: the served-group set serves a group a stage was answered
+		// "not served" for — both shapes were answered while the type was absent.
+		{"group_served", dmCauseGroupServed, func(d *DepTracker) { d.OnResourceTypeServed(gvr) }},
 	} {
 		t.Run(tc.name+" marks both list and exact", func(t *testing.T) {
 			d := newTypeDeps(t)

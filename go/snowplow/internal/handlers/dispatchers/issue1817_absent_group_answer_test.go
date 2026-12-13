@@ -331,7 +331,7 @@ func u1817Setup(t *testing.T) *u1817Env {
 		"spec": map[string]any{
 			"api": []any{map[string]any{"name": "agents", "path": u1817AgentsPath,
 				"continueOnError": true, "errorKey": "agentsErr"}},
-			"filter": `{agents: ((.agents.items // []) | length)}`,
+			"filter": `{agents: ((.agents.items // []) | length), agentsErr: .agentsErr}`,
 		},
 	}}
 	return e
@@ -458,6 +458,7 @@ func TestIssue1817_S1_ColdSeed_AbsentGroupIsAFinalAnswer(t *testing.T) {
 		t.Fatalf("%d operational seed failures: the absent stage was not an answer the RESTAction's jq could read", got)
 	}
 	// One discovery state (the group is absent throughout): at most one dial.
+	t.Logf("absent-resource dials over 3 passes: %d; seed Puts per pass: %v", e.dials.Load(), puts)
 	if d := e.dials.Load(); d > 1 {
 		t.Fatalf("RED: the absent resource was dialled %d times over 3 passes × 3 cohorts × (2 widgets + 1 RESTAction); "+
 			"want at most 1 for the one discovery state", d)

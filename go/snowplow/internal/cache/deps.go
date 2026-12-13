@@ -2338,6 +2338,25 @@ func (d *DepTracker) OnResourceTypeAvailable(gvr schema.GroupVersionResource) in
 	return d.dirtyMarkResourceType("CRD_ADD", gvr, matched)
 }
 
+// OnResourceTypeServed (#1817) is invoked when the served-group set serves a
+// group for which a stage was answered the apiserver's "not served" 404 without
+// a dial (unserved_group_answer.go). Every cell with an edge on gvr — LIST
+// wildcard AND exact GET buckets, since the answer was taken for both shapes
+// while the type was absent — is dirty-marked, so its next resolve dials the
+// now-served resource. Unlike OnResourceTypeAvailable it does not need the GVR
+// registered: the appearance is observed in discovery's group set, whatever
+// made the group appear (a CRD, an APIService). Dirty-mark only — NEVER evicts.
+//
+// Returns the number of dependent L1 keys dirty-marked.
+func (d *DepTracker) OnResourceTypeServed(gvr schema.GroupVersionResource) int {
+	if d == nil {
+		return 0
+	}
+	d.bumpResourceTypeGen(gvr, false) // #375 R1/R2: BEFORE the fan-out
+	matched := d.collectTypeMatches(gvr, false /* listOnly */)
+	return d.dirtyMarkResourceType("GROUP_SERVED", gvr, matched)
+}
+
 // OnResourceTypeRemoved is invoked by the CRD-DELETE event bridge
 // (triggerCRDDelete, crd_discovery_side_effect.go) when a CRD is removed
 // at runtime — the original CRD-watch was deleted at v6 (0.30.223); the
