@@ -97,6 +97,14 @@ type PutVerdict struct {
 // served" (#1817).
 type unservedAnswers struct{ gvrs []schema.GroupVersionResource }
 
+// newUnservedAnswers wraps gvrs as an immutable set; nil when there are none.
+func newUnservedAnswers(gvrs []schema.GroupVersionResource) *unservedAnswers {
+	if len(gvrs) == 0 {
+		return nil
+	}
+	return &unservedAnswers{gvrs: gvrs}
+}
+
 // Store reports whether the verdict allows the Put.
 func (v PutVerdict) Store() bool { return v.decision == PutStore }
 
@@ -125,6 +133,13 @@ func (v PutVerdict) ExternalTTL() bool { return v.externalTTL }
 // Only a touch that carried nothing of the requester qualifies (#1221). The store
 // is shared by everyone who derives the key, and a partial RBAC snapshot can give
 // two identities one key, so a body that depends on who asked must stay declined.
+//
+// The store it returns carries no "not served" answers (#1817, #1819 review
+// round 7 N-2), and none is lost: PutGateVerdict gives the external reason
+// only when the resolve recorded no stage error (a stage error beside an
+// external touch is the stage-error decline, since an external touch makes
+// DenialOnly false), and every not-served answer bumps the stage-error sink.
+// So the verdict it converts never carried one.
 func (v PutVerdict) WithExternalTTL(optedIn bool) PutVerdict {
 	if optedIn && v.reason == PutReasonExternal && v.decision == PutDeclinePermanent && v.thirdPartyOnly {
 		return PutVerdict{decision: PutStore, reason: PutReasonExternal, externalTTL: true}
@@ -184,9 +199,7 @@ func PutGateVerdict(g PutGateSinks, class string) PutVerdict {
 	}
 	v := PutVerdict{decision: PutStore, denialOnly: g.Stage.Count() > 0}
 	if v.denialOnly {
-		if gvrs := g.Forbidden.unservedGVRs(); len(gvrs) > 0 {
-			v.unserved = &unservedAnswers{gvrs: gvrs}
-		}
+		v.unserved = newUnservedAnswers(g.Forbidden.unservedGVRs())
 	}
 	return v
 }

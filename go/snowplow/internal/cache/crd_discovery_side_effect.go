@@ -131,7 +131,7 @@ type crdDiscovery struct {
 	discoverySkippedNG atomic.Uint64 // ADD+UPDATE calls skipped (no group / decode-fail / no SA rc)
 	deletesProcessed   atomic.Uint64 // Ship L — DELETE calls that completed teardown (>=1 GVR torn down)
 	deleteSkippedNG    atomic.Uint64 // Ship L — DELETE calls skipped (decode-fail / no plural / no served versions)
-	panicsRecovered    atomic.Uint64 // recover-wrapper panic catches across all lifecycle handlers
+	panicsRecovered    atomic.Uint64 // recover-wrapper panic catches across all lifecycle handlers and the initial-list serving record (recordInitialListServing)
 
 	// CRD schema-widen relist (followup-crd-schema-widen-informer-relist).
 	// schemaFingerprints maps CRD object name → the last-seen fingerprint of
