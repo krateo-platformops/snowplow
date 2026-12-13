@@ -183,7 +183,7 @@ func NoteUnservedAnswer(ctx context.Context, gvr schema.GroupVersionResource) {
 		}
 		unservedMu.Unlock()
 		if !marking {
-			go markLateNote(gvr)
+			goMark(func() { markLateNote(gvr) })
 		}
 		return
 	}
@@ -297,8 +297,23 @@ func markAnswersNowServed(gvrs []schema.GroupVersionResource) {
 	}
 	unservedMu.Unlock()
 	if len(taken) > 0 {
-		go markGroupsServed(taken)
+		goMark(func() { markGroupsServed(taken) })
 	}
+}
+
+// unservedMarksInFlight counts the mark goroutines started by goMark and not
+// finished, so a test reset can wait for them (waitServedGroupsReadsDone)
+// before it resets the dependency tracker they mark.
+var unservedMarksInFlight atomic.Int64
+
+// goMark runs a dirty-mark on a goroutine of its own, counted in
+// unservedMarksInFlight.
+func goMark(mark func()) {
+	unservedMarksInFlight.Add(1)
+	go func() {
+		defer unservedMarksInFlight.Add(-1)
+		mark()
+	}()
 }
 
 // takeServedAnswersLocked removes from the registry, and returns, every GVR

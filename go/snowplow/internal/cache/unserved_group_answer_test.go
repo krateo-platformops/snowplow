@@ -962,8 +962,11 @@ func TestIssue1817_CRDBecomesServed_MarksHeldAnswers_NoRefresh(t *testing.T) {
 // #1819 review round 4 SF-1, the held-nothing variant. Two decisions were
 // taken on the list from before the CRD. The CRD ADD comes while nothing is
 // held, so its observation returns at once. One answer is noted between the
-// ADD and the status UPDATE that makes the CRD served; the other after it.
-// Both cells are marked within 1 s, with no discovery refresh.
+// ADD and the status UPDATE that makes the CRD served: the UPDATE marks it
+// within 1 s, with no discovery refresh. The other is noted after the
+// UPDATE's mark has run (its resolve decided before the event; its Put may
+// land after that mark): the note itself marks it again, on the late-note
+// path, and holds nothing.
 func TestIssue1817_CRDBecomesServed_AnswersNotedAroundIt_AreMarked(t *testing.T) {
 	rw := u1817Watcher(t)
 	d := &u1817Groups{}
@@ -984,14 +987,22 @@ func TestIssue1817_CRDBecomesServed_AnswersNotedAroundIt_AreMarked(t *testing.T)
 		t.Fatal("PRE: the answer noted while the CRD is not served yet is held")
 	}
 	drive218(t, &n, u1817CRD("NamesAccepted", "Established"), crdLifecycleUpdate)
-	NoteUnservedAnswer(after, u1817GVR)
 	deadline := time.Now().Add(time.Second)
-	for (marks.count("k-r4-before") == 0 || marks.count("k-r4-after") == 0) && time.Now().Before(deadline) {
+	for marks.count("k-r4-before") == 0 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if marks.count("k-r4-before") != 1 || marks.count("k-r4-after") != 1 {
-		t.Fatalf("RED: answers noted around the CRD becoming served were not all marked within 1s (before=%d after=%d)",
-			marks.count("k-r4-before"), marks.count("k-r4-after"))
+	if marks.count("k-r4-before") != 1 {
+		t.Fatalf("RED: the answer noted before the CRD became served was not marked within 1s (marks %d)", marks.count("k-r4-before"))
+	}
+	u1817WaitIdle(t) // the UPDATE's mark has run: it reached every cell with an edge, "after" included
+	m0 := marks.count("k-r4-after")
+	NoteUnservedAnswer(after, u1817GVR)
+	u1817WaitIdle(t)
+	if got := marks.count("k-r4-after") - m0; got != 1 {
+		t.Fatalf("RED: an answer noted after the CRD became served was marked %d times by its own note; want 1 (the late-note path)", got)
+	}
+	if n := UnservedAnswersRegisteredForTest(); n != 0 {
+		t.Fatalf("an answer noted after the CRD became served is held (%d entries); want 0", n)
 	}
 }
 

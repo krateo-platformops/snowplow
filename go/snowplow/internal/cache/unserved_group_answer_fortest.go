@@ -5,7 +5,11 @@
 
 package cache
 
-import "k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+import (
+	"time"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+)
 
 // UnservedAnswersRegisteredForTest returns how many resources the registry
 // holds as answered "not served". Tests only.
@@ -35,8 +39,14 @@ func DeliverCRDUpdateForTest(u *unstructured.Unstructured) {
 func WaitServedGroupsReadsForTest() { waitServedGroupsReadsDone() }
 
 // waitServedGroupsReadsDone waits for the last read started, and for any read
-// it started after it (a rerun), to deliver its marks.
+// it started after it (a rerun), to deliver its marks, then for every mark
+// started on a goroutine of its own (a late note's, a CRD event's) to finish.
 func waitServedGroupsReadsDone() {
+	defer func() {
+		for unservedMarksInFlight.Load() != 0 {
+			time.Sleep(time.Millisecond)
+		}
+	}()
 	for {
 		servedReadMu.Lock()
 		r := servedLastRead
