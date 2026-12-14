@@ -17,6 +17,12 @@
 //
 // Test fixtures write through the gated methods with a verdict of a resolve that
 // recorded nothing.
+//
+// #1817 (#1819 review round 6 SF-2): every verdict-gated write that stores a
+// cell registers, for its key, the "not served" answers its verdict carries
+// (registerStoredUnserved; only a denial-only store carries any). Registration
+// therefore follows storage: an answer is registered exactly when an
+// identity-bound cell holds it.
 
 package cache
 
@@ -28,7 +34,11 @@ func (c *ResolvedCacheStore) PutResolved(v PutVerdict, key string, entry *Resolv
 	if !v.Store() {
 		return false
 	}
-	return c.put(key, entry)
+	stored := c.put(key, entry)
+	if stored {
+		registerStoredUnserved(v, key)
+	}
+	return stored
 }
 
 // PutResolvedIfGen is putIfGen, gated by v. It reports only whether it wrote,
@@ -39,7 +49,11 @@ func (c *ResolvedCacheStore) PutResolvedIfGen(ctx context.Context, v PutVerdict,
 	if !v.Store() {
 		return false
 	}
-	return c.putIfGen(ctx, key, entry, capturedGen)
+	stored := c.putIfGen(ctx, key, entry, capturedGen)
+	if stored {
+		registerStoredUnserved(v, key)
+	}
+	return stored
 }
 
 // PutResolvedIfGenOutcome is putIfGenOutcome, gated by v: PutResolvedIfGen
@@ -51,7 +65,7 @@ func (c *ResolvedCacheStore) PutResolvedIfGenOutcome(ctx context.Context, v PutV
 	if !v.Store() {
 		return PutRefused
 	}
-	return c.putIfGenOutcome(ctx, key, entry, capturedGen)
+	return registerIfStored(v, key, c.putIfGenOutcome(ctx, key, entry, capturedGen))
 }
 
 // PutResolvedThenRemark is putThenRemark, gated by v. #1321 — it reports the
@@ -61,7 +75,7 @@ func (c *ResolvedCacheStore) PutResolvedThenRemark(ctx context.Context, v PutVer
 	if !v.Store() {
 		return PutRefused
 	}
-	return c.putThenRemark(ctx, key, entry)
+	return registerIfStored(v, key, c.putThenRemark(ctx, key, entry))
 }
 
 // PutResolvedEndingKnownStale is putEndingKnownStale, gated by v. #1321 — it
@@ -71,7 +85,7 @@ func (c *ResolvedCacheStore) PutResolvedEndingKnownStale(ctx context.Context, v 
 	if !v.Store() {
 		return PutRefused
 	}
-	return c.putEndingKnownStale(ctx, key, entry)
+	return registerIfStored(v, key, c.putEndingKnownStale(ctx, key, entry))
 }
 
 // ReplaceResolvedIfGen is replaceIfGen (replace a live entry, never insert),
@@ -80,7 +94,11 @@ func (c *ResolvedCacheStore) ReplaceResolvedIfGen(ctx context.Context, v PutVerd
 	if !v.Store() {
 		return false
 	}
-	return c.replaceIfGen(ctx, key, entry, capturedGen)
+	stored := c.replaceIfGen(ctx, key, entry, capturedGen)
+	if stored {
+		registerStoredUnserved(v, key)
+	}
+	return stored
 }
 
 // ReplaceResolvedIfGenRefresh is replaceIfGenRefresh, gated by v. #1321 — it
@@ -89,7 +107,7 @@ func (c *ResolvedCacheStore) ReplaceResolvedIfGenRefresh(ctx context.Context, v 
 	if !v.Store() {
 		return PutRefused
 	}
-	return c.replaceIfGenRefresh(ctx, key, entry, capturedGen)
+	return registerIfStored(v, key, c.replaceIfGenRefresh(ctx, key, entry, capturedGen))
 }
 
 // PutContentIfGen is putIfGen for a GET-only CONTENT cell. It refuses (stores
@@ -117,4 +135,13 @@ func (c *ResolvedCacheStore) PutContentIfGen(ctx context.Context, key string, en
 // the key was.
 func isContentCellKey(key string, in ResolvedKeyInputs) bool {
 	return in.CacheEntryClass == CacheEntryClassApistage && ComputeKey(in) == key
+}
+
+// registerIfStored registers v's "not served" answers for key when o stored
+// the cell, and returns o.
+func registerIfStored(v PutVerdict, key string, o PutOutcome) PutOutcome {
+	if o.Stored() {
+		registerStoredUnserved(v, key)
+	}
+	return o
 }

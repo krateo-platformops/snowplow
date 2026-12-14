@@ -49,6 +49,7 @@ package cache
 
 import (
 	"log/slog"
+	"runtime/debug"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -86,7 +87,142 @@ func (c *crdDiscovery) recordServedVersions(u *unstructured.Unstructured) {
 	Global().unblockServedVersions(served)
 }
 
-// forgetServedVersions drops the CRD's served-set record on DELETE. A refusal
+// apiserverServes reports whether the apiserver serves gvr through a CRD the
+// bridge has seen (its latest ADD/UPDATE): the CRD's group and plural, gvr's
+// version among its served versions, and its status says the apiserver serves
+// it (crdServing). Read by the #1817 decision (#1819 review round 3 SF-A,
+// round 4 SF-1 and N-1). Safe on any goroutine.
+func (c *crdDiscovery) apiserverServes(gvr schema.GroupVersionResource) bool {
+	v, ok := c.servingVersions.Load(crdServedKey{group: gvr.Group, resource: gvr.Resource})
+	if !ok {
+		return false
+	}
+	set, _ := v.(map[string]struct{})
+	_, served := set[gvr.Version]
+	return served
+}
+
+// crdServing reports whether the apiserver serves the CRD's resources: its
+// NamesAccepted or its Established condition is True. That is the
+// apiextensions-apiserver's own test before it hands a request to the CRD
+// (k8s.io/apiextensions-apiserver v0.36.5, the go.mod pin: pkg/apiserver/
+// customresource_handler.go:292-293; anything else goes to the delegate,
+// which answers the not-served 404; the same test, at the same lines, in
+// v0.35.1 and v0.37.2). With several apiservers, Established follows
+// NamesAccepted only after 5 s, and the handler serves in between. Discovery
+// lists the CRD only once it is Established
+// (customresource_discovery_controller.go:105, the same in those versions),
+// and does so from its own work queue, so the list may lag the condition.
+func crdServing(u *unstructured.Unstructured) bool {
+	conds, _, _ := unstructured.NestedSlice(u.Object, "status", "conditions")
+	for _, c := range conds {
+		m, ok := c.(map[string]any)
+		if !ok {
+			continue
+		}
+		t, _ := m["type"].(string)
+		st, _ := m["status"].(string)
+		if st == "True" && (t == "NamesAccepted" || t == "Established") {
+			return true
+		}
+	}
+	return false
+}
+
+// recordServingVersions records which of the CRD's versions the apiserver
+// serves now (its served versions while crdServing; none otherwise) and
+// returns the ones it did not serve at the previous record (#1819 review
+// round 4 SF-1). It runs on the CRD-lifecycle worker for every ADD and
+// UPDATE, before any fingerprint gate (the condition flip is a status UPDATE,
+// which neither fingerprint sees), and on the CRD informer's delivery
+// goroutine for its initial list (round 5 N-a). The read of the previous
+// record and the write of the new one are one step under servingMu (round 6
+// N-1), so two writers never compute the started versions from the same
+// stale record. Each stored set is immutable.
+func (c *crdDiscovery) recordServingVersions(u *unstructured.Unstructured) []schema.GroupVersionResource {
+	group, _, _ := unstructured.NestedString(u.Object, "spec", "group")
+	plural, _, _ := unstructured.NestedString(u.Object, "spec", "names", "plural")
+	if group == "" || plural == "" {
+		return nil
+	}
+	key := crdServedKey{group: group, resource: plural}
+	var served []schema.GroupVersionResource
+	if crdServing(u) {
+		served = crdServedGVRs(u)
+	}
+	c.servingMu.Lock()
+	defer c.servingMu.Unlock()
+	var prev map[string]struct{}
+	if v, ok := c.servingVersions.Load(key); ok {
+		prev, _ = v.(map[string]struct{})
+	}
+	if len(served) == 0 {
+		c.servingVersions.Delete(key)
+		return nil
+	}
+	set := make(map[string]struct{}, len(served))
+	var started []schema.GroupVersionResource
+	for _, g := range served {
+		set[g.Version] = struct{}{}
+		if _, was := prev[g.Version]; !was {
+			started = append(started, g)
+		}
+	}
+	c.servingVersions.Store(key, set)
+	return started
+}
+
+// noteServingVersions records the versions the apiserver serves through the
+// CRD (recordServingVersions) and dirty-marks every answer held for one it
+// started serving (markAnswersNowServed, on a goroutine of its own).
+func (c *crdDiscovery) noteServingVersions(u *unstructured.Unstructured) {
+	if started := c.recordServingVersions(u); len(started) > 0 {
+		markAnswersNowServed(started)
+	}
+}
+
+// recordInitialListServing records the serving versions of a CRD the CRD
+// informer delivers in its initial list (#1819 review round 5 N-a). The
+// lifecycle bridge sees only live events (an initial-list ADD is dropped
+// before it, deps_watch.go), so without this the serving record starts
+// empty at boot: a CRD the apiserver serves but discovery does not list yet
+// (NamesAccepted, not yet Established) would be answered "not served" until
+// its next UPDATE or discovery read. Only the serving record is written here,
+// none of the bridge's ADD work: no discovery, no invalidation, no #807
+// served-set. It runs on the CRD informer's own delivery goroutine; the record
+// is a sync.Map of immutable sets, safe beside the bridge's writes. One
+// informer delivers its whole initial list before its first live event, so
+// the bridge's writes for it come after these. A bridge event still queued
+// from an earlier informer may land after them; it then writes the record as
+// it did before this hook, and the CRD's next event corrects it. Its cost is
+// one decode per CRD, once per informer start.
+//
+// A malformed CRD must not take the listener goroutine down: a panic is
+// recovered and logged, as triggerCRDDiscovery does on the worker (round 6
+// N-2).
+func (c *crdDiscovery) recordInitialListServing(obj any) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			c.panicsRecovered.Add(1)
+			// log-ctx-waiver: informer-event: a CRD informer event handler (initial list)
+			slog.Error("cache.crd_discovery.initial_list.panic_recovered",
+				slog.String("subsystem", "cache"),
+				slog.Any("panic", rec),
+				slog.String("stack", string(debug.Stack())),
+				slog.String("hint", "recording an initial-list CRD's serving versions panicked — "+
+					"continuing (the listener stays alive). Inspect the stack trace to identify the malformed CRD shape."),
+			)
+		}
+	}()
+	u, ok := decodeBytesObject(obj)
+	if !ok || u == nil {
+		return
+	}
+	c.noteServingVersions(u)
+}
+
+// forgetServedVersions drops the CRD's served-set record, and its #1817
+// serving record, on DELETE. A refusal
 // for a kind whose CRD is gone then declines: tearing down a deleted CRD's
 // versions is triggerCRDDelete's job, and it does not block them.
 func (c *crdDiscovery) forgetServedVersions(u *unstructured.Unstructured) {
@@ -96,6 +232,9 @@ func (c *crdDiscovery) forgetServedVersions(u *unstructured.Unstructured) {
 		return
 	}
 	c.servedVersions.Delete(crdServedKey{group: group, resource: plural})
+	c.servingMu.Lock()
+	c.servingVersions.Delete(crdServedKey{group: group, resource: plural})
+	c.servingMu.Unlock()
 }
 
 // submitListRefused hands a 404'd GVR to the CRD-lifecycle worker. Called from

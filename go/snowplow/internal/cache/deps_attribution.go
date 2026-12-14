@@ -49,6 +49,9 @@ const (
 	dmCauseDegraded  = "degraded"
 	dmCauseCRDAdd    = "crd_add"
 	dmCauseCRDDelete = "crd_delete"
+	// dmCauseGroupServed — #1817: the served-group set serves a group a stage
+	// was answered "not served" for (DepTracker.OnResourceTypeServed).
+	dmCauseGroupServed = "group_served"
 
 	dmClassSelf     = "self"
 	dmClassListDep  = "list_dep"
@@ -186,6 +189,8 @@ func dmValidBuckets() []dmBucket {
 	out = append(out,
 		dmBucket{dmPathType, dmCauseCRDDelete, dmClassListDep},
 		dmBucket{dmPathType, dmCauseCRDDelete, dmClassExactDep},
+		dmBucket{dmPathType, dmCauseGroupServed, dmClassListDep},
+		dmBucket{dmPathType, dmCauseGroupServed, dmClassExactDep},
 	)
 	return out
 }
@@ -224,6 +229,8 @@ func dirtyMarkCauseForEventType(eventType string) string {
 		return dmCauseCRDAdd
 	case "CRD_DELETE":
 		return dmCauseCRDDelete
+	case "GROUP_SERVED":
+		return dmCauseGroupServed
 	default:
 		return eventType
 	}

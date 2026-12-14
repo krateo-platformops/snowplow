@@ -131,7 +131,7 @@ type crdDiscovery struct {
 	discoverySkippedNG atomic.Uint64 // ADD+UPDATE calls skipped (no group / decode-fail / no SA rc)
 	deletesProcessed   atomic.Uint64 // Ship L — DELETE calls that completed teardown (>=1 GVR torn down)
 	deleteSkippedNG    atomic.Uint64 // Ship L — DELETE calls skipped (decode-fail / no plural / no served versions)
-	panicsRecovered    atomic.Uint64 // recover-wrapper panic catches across all lifecycle handlers
+	panicsRecovered    atomic.Uint64 // recover-wrapper panic catches across all lifecycle handlers and the initial-list serving record (recordInitialListServing)
 
 	// CRD schema-widen relist (followup-crd-schema-widen-informer-relist).
 	// schemaFingerprints maps CRD object name → the last-seen fingerprint of
@@ -167,9 +167,19 @@ type crdDiscovery struct {
 	staleVersionPruned atomic.Uint64
 	// #807 (unserved_version_block.go) — servedVersions maps crdServedKey →
 	// map[string]struct{} (the CRD's served version names, from its latest
-	// ADD/UPDATE). Written and read only on the worker; sync.Map for the same
-	// reasons as schemaFingerprints.
-	servedVersions               sync.Map
+	// ADD/UPDATE). Written only on the worker and read on it — a sync.Map,
+	// and every stored set is immutable.
+	servedVersions sync.Map
+	// #1817 (#1819 review round 4) — servingVersions maps crdServedKey → the
+	// versions the apiserver serves through the CRD now (served in its spec,
+	// and its status says NamesAccepted or Established: crdServing). Written
+	// by the worker and, for the CRD informer's initial list, by that
+	// informer's delivery goroutine (round 5 N-a), each write under
+	// servingMu (round 6 N-1); read lock-free by the #1817 decision and by the
+	// registration (apiserverServes, any goroutine). Every stored set is
+	// immutable.
+	servingVersions              sync.Map
+	servingMu                    sync.Mutex
 	listRefusedChecks            atomic.Uint64 // 404 refusals the worker checked
 	listRefusedDropped           atomic.Uint64 // 404 refusals not queued (queue full; the reflector reports again)
 	listRefusedCRDUnknown        atomic.Uint64 // checked refusals with no CRD record — declined
@@ -529,6 +539,13 @@ func triggerCRDDiscovery(obj interface{}, kind crdLifecycleKind) {
 	// a no-op.
 	c.recordServedVersions(u)
 
+	// #1817 (#1819 review round 4 SF-1) — the versions the apiserver started
+	// serving with this event: every answer held for them is dirty-marked now.
+	// Ahead of the fingerprint gates and of the SA-rc gate: the apiserver
+	// starts serving a CRD on a status UPDATE (NamesAccepted, Established),
+	// which neither fingerprint sees and which no discovery read follows.
+	c.noteServingVersions(u)
+
 	saRC := ProcessSARestConfig()
 	if saRC == nil {
 		c.discoverySkippedNG.Add(1)
@@ -575,6 +592,11 @@ func triggerCRDDiscovery(obj interface{}, kind crdLifecycleKind) {
 		// re-read before the registration walk, so a CREATE/UPDATE never
 		// registers against a stale cached read (S4/F-4 stuck-zero class).
 		ctx := context.Background()
+		// #1817 — the served-group memo is part of the discovery state this
+		// event changes: age it out so the registration gate below (#119) and
+		// every absence answer re-read ServerGroups instead of a set older than
+		// the CRD.
+		InvalidateServedGroupsMemo()
 		if _, derr := DiscoverGroupResourcesFresh(ctx, saRC, group); derr != nil {
 			slog.WarnContext(ctx, "cache.crd_discovery.discover_group_failed",
 				slog.String("subsystem", "cache"),
@@ -586,6 +608,12 @@ func triggerCRDDiscovery(obj interface{}, kind crdLifecycleKind) {
 		// discovery (F-4 ordering), so the next ValidateObjectStatus rebuilds the
 		// RESTMapper against the new served-GVR shape. Soft no-op when unwired.
 		invalidateSADiscovery()
+		// #1817 — a stage answered "not served" for this group re-resolves once
+		// discovery lists it (whatever read the set above, or this). It starts
+		// the read and returns: the read delivers the marks, and this serial
+		// worker neither waits on discovery (#1819 review round 3 SF-D) nor runs
+		// the registry's prune (round 4 N-4; the refresher's tick prunes).
+		ObserveServedGroups()
 	}
 	if schemaChanged {
 		// #323/#318-R2 — reset the compiled-CRD-schema validation memo so the
@@ -981,6 +1009,10 @@ func triggerCRDDelete(obj interface{}) {
 		Deps().OnResourceTypeRemoved(gvr) // dirty-mark dependent L1
 		torn++
 	}
+
+	// #1817 — the group may no longer be served: the next absence answer and
+	// registration gate re-read ServerGroups rather than a set from before.
+	InvalidateServedGroupsMemo()
 
 	c.deletesProcessed.Add(1)
 	slog.Info("cache.crd_discovery.delete.processed",

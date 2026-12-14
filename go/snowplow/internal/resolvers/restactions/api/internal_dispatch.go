@@ -473,6 +473,21 @@ func dispatchViaInternalRESTConfig(ctx context.Context, call httpcall.RequestOpt
 				recordPreDial(preDialScopeFallback)
 			}
 		}
+		// #1817 — a resource whose group/version the apiserver does not serve:
+		// the read is answered without the dial, as the apiserver would answer
+		// this identity from the request's own attributes (no scope lookup):
+		// allowed → its 404; denied → the re-gate 403. unserved_answer.go.
+		if cache.AnswerUnservedGroup(ctx, gvr) {
+			switch v, verb := internalUnservedVerdict(ctx, call.Path, gvr, namespace, name, serveUnnarrowed); v {
+			case unservedAllowed:
+				return nil, false, errUnservedResource(gvr)
+			case unservedDenied:
+				// #1819 review N5: no RC1 guard here. A deny is an evaluated
+				// verdict; with no RBAC snapshot published the evaluator errs,
+				// and an error is undecided (the dial below), never a deny.
+				return nil, false, newRegateForbiddenVerb(gvr, namespace, name, verb)
+			}
+		}
 		// #1054 — one apiserver GET: its attempts (client-go retries a 429),
 		// statuses and retry sleeps ride dctx to slowcall.Transport.
 		dctx, dial := slowcall.StartDial(ctx, slowcall.BranchInternalRESTConfig, "get", gvr.String())
@@ -625,6 +640,23 @@ func dispatchViaInternalRESTConfig(ctx context.Context, call httpcall.RequestOpt
 	// exact subset reaches here (gate 4a refused the rest). Bypassing this
 	// branch would put selector stages back on live paged LISTs for the boot
 	// walk and every SA-path refresh, which is what #121 1a removed.
+	// #1817 — a LIST of a resource whose group/version the apiserver does not
+	// serve: answered without the dial. An identity-free read is the
+	// ServiceAccount's own 404. Any other identity is authorized as the
+	// apiserver authorizes it, from the request's attributes alone (list or
+	// watch in the URL's namespace): allowed → the 404; denied → the re-gate
+	// 403 #961 gives the same caller for a served LIST, never a stored 404.
+	// unserved_answer.go.
+	if cache.AnswerUnservedGroup(ctx, gvr) {
+		switch v, verb := internalUnservedVerdict(ctx, call.Path, gvr, namespace, "", serveUnnarrowed); v {
+		case unservedAllowed:
+			return nil, false, errUnservedResource(gvr)
+		case unservedDenied:
+			// #1819 review N5: no RC1 guard (an unpublished snapshot is an
+			// evaluator error: undecided, never a deny).
+			return nil, false, newRegateForbiddenVerb(gvr, namespace, "", verb)
+		}
+	}
 	if rw, haveRW := cache.ServeWatcherFromContext(ctx); haveRW {
 		var keep func(*unstructured.Unstructured) bool
 		if !query.empty() {

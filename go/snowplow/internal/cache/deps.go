@@ -2312,10 +2312,14 @@ func (d *DepTracker) isSelfRepresentation(store *ResolvedCacheStore, l1Key strin
 //
 // It deliberately ignores EXACT-object GET-dep buckets. Since #1080 an
 // exact edge CAN hold a cached NotFound (a watched named object's 404
-// under continueOnError), but never one taken while the type was absent:
-// the definite-NotFound rule needs the GVR's informer servable
-// (cache.WatchedAbsent), and a GVR without its CRD has no servable
-// informer. A NotFound cached BEFORE the type went away is invalidated by
+// under continueOnError). #1080's rule never takes one while the type is
+// absent — it needs the GVR's informer servable (cache.WatchedAbsent), and
+// a GVR without its CRD has no servable informer — but #1817 does: a named
+// GET of a resource whose group/version discovery does not serve is
+// answered the apiserver's not-served 404, stored on exact edges too. Those
+// cells are not this function's: the #1817 registry holds their resource,
+// and the discovery read that finds it served dirty-marks LIST and exact
+// edges alike (OnResourceTypeServed). A NotFound cached BEFORE the type went away is invalidated by
 // OnResourceTypeRemoved, which marks exact buckets too: its re-resolve
 // cannot re-establish the 404 while the type is gone, so the cell ends
 // KNOWN-STALE (#547) and the next read revalidates it under the requester.
@@ -2336,6 +2340,83 @@ func (d *DepTracker) OnResourceTypeAvailable(gvr schema.GroupVersionResource) in
 	d.bumpResourceTypeGen(gvr, true) // #375 R1/R2: handler-only, BEFORE the fan-out
 	matched := d.collectTypeMatches(gvr, true /* listOnly */)
 	return d.dirtyMarkResourceType("CRD_ADD", gvr, matched)
+}
+
+// OnResourceTypeServed (#1817) is invoked when a group/version is served for
+// which a stage was answered the apiserver's "not served" 404 without a dial
+// (unserved_group_answer.go). Every cell with an edge on gvr — LIST
+// wildcard AND exact GET buckets, since the answer was taken for both shapes
+// while the type was absent — is dirty-marked, so its next resolve dials the
+// now-served resource. Unlike OnResourceTypeAvailable it does not need the GVR
+// registered: the appearance is observed in discovery's group set, whatever
+// made the group appear (a CRD, an APIService), or in a CRD's status.
+// Dirty-mark only — NEVER evicts. It runs on one of three goroutines, never
+// on a resolver's, so the two forward-index scans stay off the resolver hot
+// path:
+//   - the discovery read's own (runServedGroupsRead), for the answers a read
+//     finds served;
+//   - a goroutine of its own started by a CRD event (markAnswersNowServed,
+//     via goMark), for the answers held for the versions the apiserver
+//     started serving through the CRD (#1819 review round 4 SF-1);
+//   - a goroutine of its own started by a late registration
+//     (registerUnservedAnswer → markLateNote, via goMark), for a cell stored
+//     with the answer after the read or the CRD event that serves it.
+//
+// Returns the number of dependent L1 keys dirty-marked.
+func (d *DepTracker) OnResourceTypeServed(gvr schema.GroupVersionResource) int {
+	if d == nil {
+		return 0
+	}
+	d.bumpResourceTypeGen(gvr, false) // #375 R1/R2: BEFORE the fan-out
+	matched := d.collectTypeMatches(gvr, false /* listOnly */)
+	return d.dirtyMarkResourceType("GROUP_SERVED", gvr, matched)
+}
+
+// keyHoldsEdgeOn (#1817, #1819 review N3) reports whether l1Key holds an edge
+// on gvr, at any coordinate (a LIST wildcard or a named object). One walk of
+// the key's own edge set; no forward-index scan.
+func (d *DepTracker) keyHoldsEdgeOn(l1Key string, gvr schema.GroupVersionResource) bool {
+	if d == nil || l1Key == "" {
+		return false
+	}
+	dsI, ok := d.reverse.Load(l1Key)
+	if !ok {
+		return false
+	}
+	held := false
+	dsI.(*depSet).deps.Range(func(k, _ any) bool {
+		if k.(DepKey).GVR == gvr {
+			held = true
+			return false
+		}
+		return true
+	})
+	return held
+}
+
+// gvrsWithEdges (#1817, #1819 review N6) returns which of gvrs some key holds
+// an edge on: one pass over the forward index, stopping once every one is
+// found. Run off the resolver path (the discovery refresher).
+func (d *DepTracker) gvrsWithEdges(gvrs map[schema.GroupVersionResource]uint64) map[schema.GroupVersionResource]struct{} {
+	out := map[schema.GroupVersionResource]struct{}{}
+	if d == nil || len(gvrs) == 0 {
+		return out
+	}
+	d.forward.Range(func(k, v any) bool {
+		dk := k.(DepKey)
+		if _, want := gvrs[dk.GVR]; !want {
+			return true
+		}
+		if _, found := out[dk.GVR]; found {
+			return true
+		}
+		v.(*keySet).keys.Range(func(_, _ any) bool {
+			out[dk.GVR] = struct{}{}
+			return false
+		})
+		return len(out) < len(gvrs)
+	})
+	return out
 }
 
 // OnResourceTypeRemoved is invoked by the CRD-DELETE event bridge
@@ -2864,10 +2945,14 @@ func ResetDepsForTest() {
 	//     Deps() under the next test's reset);
 	//  3. stop + join the dep-event worker: it reads Deps() on its own
 	//     goroutine (1.12.6 C1 — every event, not only DELETEs);
-	//  4. only then write the tracker fields.
+	//  4. join the #1817 mark goroutines (goMark: a late note's, a CRD
+	//     event's): each reads Deps() on its own goroutine, and a test can
+	//     end before one has run (#1819 CI race, round 4);
+	//  5. only then write the tracker fields.
 	stopResolvedCacheSummaryForTest()
 	stopBoundDepWatcherForTest()
 	resetDepWatchForTest()
+	waitUnservedMarksDone()
 	resetDepsForTest()
 }
 

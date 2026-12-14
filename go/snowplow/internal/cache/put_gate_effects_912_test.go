@@ -18,7 +18,11 @@ package cache
 
 import (
 	"context"
+	"sort"
+	"strings"
 	"testing"
+
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 type e912Sinks struct {
@@ -98,17 +102,46 @@ func TestIssue912_E3_MemoCarriesTheEffects(t *testing.T) {
 	prodCtx, _ := e912Fresh()
 	capCtx, capture := WithPutGateEffectsCapture(prodCtx)
 	e912Produce(capCtx)
+	// #1817 (#1819 round 8 N1): a "not served" answer rides the effects too.
+	NoteUnservedAnswer(capCtx, schema.GroupVersionResource{Group: "e912.example", Version: "v1", Resource: "things"})
 	m.StoreLayeredWithStates("k", "", []byte(`{"x":1}`), nil, nil, DepGenEpochNow(), nil, capture.Effects())
 	_, _, _, _, _, effects, ok := m.LoadLayeredWithStates("k", "")
 	if !ok {
 		t.Fatal("PRE: the memo entry was not served")
 	}
-	if effects != capture.Effects() {
-		t.Fatalf("E3 RED: the memo served effects %+v, the producer recorded %+v", effects, capture.Effects())
+	if !e912EffectsEqual(effects, capture.Effects()) {
+		t.Fatalf("E3 RED: the memo served effects %+v (unserved %v), the producer recorded %+v (unserved %v)",
+			effects, e912Unserved(effects), capture.Effects(), e912Unserved(capture.Effects()))
+	}
+	if len(e912Unserved(effects)) != 1 {
+		t.Fatalf("E3 RED: the memo served %d not-served answers; want 1", len(e912Unserved(effects)))
 	}
 	hitCtx, hit := e912Fresh()
 	PutGateEffects{}.Replay(hitCtx)
 	if hit.stage.Count()+hit.forb.Stage()+hit.ext.Count()+hit.uaf.Count() != 0 || hit.ext.DeclaredWrite() {
 		t.Fatal("E3: the zero PutGateEffects replayed an effect")
 	}
+}
+
+// e912Unserved returns the effects' not-served answers, sorted.
+func e912Unserved(e PutGateEffects) []string {
+	var out []string
+	if e.Unserved != nil {
+		for _, g := range e.Unserved.gvrs {
+			out = append(out, g.String())
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// e912EffectsEqual compares two effects field by field: == on Unserved is
+// pointer identity (each Effects call allocates its set), so the sets are
+// compared by content and every other field by ==.
+func e912EffectsEqual(a, b PutGateEffects) bool {
+	if strings.Join(e912Unserved(a), ",") != strings.Join(e912Unserved(b), ",") {
+		return false
+	}
+	a.Unserved, b.Unserved = nil, nil
+	return a == b
 }

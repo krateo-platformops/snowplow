@@ -66,6 +66,17 @@ type PutGateEffects struct {
 	// (api.ReplayFailures), so a memo-served cell keeps its failures noted and
 	// its next real resolve logs an unchanged one at DEBUG.
 	Failures string
+	// Unserved (#1817, #1819 review round 7 B-1) is the set of resources the
+	// producing resolve answered with the apiserver's "not served" 404 without
+	// a dial (NoteUnservedAnswer), nil when none. Replay notes each one on the
+	// hitter's sink, so the hitter's denial-only verdict carries them and the
+	// write that stores the hitter's cell registers them for its key, exactly
+	// as for the resolve it replaces. A pointer to an immutable set keeps the
+	// value comparable, but == on this field is pointer identity: each Effects
+	// call allocates its own set, so two snapshots of one capture compare
+	// unequal. Only Replay's zero test relies on == (nil is "none"); compare
+	// the sets themselves anywhere else (round 8 N1).
+	Unserved *unservedAnswers
 }
 
 // PutGateCapture holds the child sinks a producing resolve runs under.
@@ -120,6 +131,7 @@ func (c *PutGateCapture) Effects() PutGateEffects {
 		UAF:                c.uaf.Count(),
 		Access:             c.access.Count(),
 		StartedIncomplete:  c.external.StartedIncomplete(),
+		Unserved:           newUnservedAnswers(c.forbidden.unservedGVRs()),
 	}
 }
 
@@ -140,6 +152,14 @@ func (e PutGateEffects) Replay(ctx context.Context) {
 	for cur := PerIdentityForbiddenSinkFromContext(ctx); cur != nil; cur = cur.parent {
 		cur.stage.Add(e.ForbiddenStage)
 		cur.external.Add(e.ForbiddenExternal)
+	}
+	// An inert (dry-run) resolve notes no answer, as NoteUnservedAnswer
+	// (round 8 N2): it stores no cell to register one for.
+	if e.Unserved != nil && !Inert(ctx) {
+		s := PerIdentityForbiddenSinkFromContext(ctx) // noteUnserved reaches its ancestors itself
+		for _, gvr := range e.Unserved.gvrs {
+			s.noteUnserved(gvr)
+		}
 	}
 	for cur := ExternalTouchedSinkFromContext(ctx); cur != nil; cur = cur.parent {
 		if e.DeclaredWrite {

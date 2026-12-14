@@ -158,7 +158,7 @@ var storeRegistry = map[string]string{
 	"cache.refreshBroadcaster.subs":                   "no-content (signal-only SSE)",
 	"cache.refreshBroadcaster.keySubs":                "no-content (signal-only SSE; keys derived under each connection's identity)",
 	"cache.refreshBroadcaster.windows":                "no-content (per-key coalesce timers; signal-only, #484)",
-	"cache.servedGroupsSet":                           "no-content (discovery groups)",
+	"cache.servedGroupsView.set":                      "no-content (discovery groups; #1817 the published ServerGroups view)",
 	"cache.ResourceWatcher.eagerSet":                  "no-content",
 	"cache.pluralsStore":                              "free+regated (discovery, identity-free)",
 	"cache.pluralsKindReverseStore":                   "free+regated (discovery, identity-free)",

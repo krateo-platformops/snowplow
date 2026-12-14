@@ -56,6 +56,9 @@ var constructors1708 = map[string]string{
 	"internal/resolvers/crds/schema/schema.go:":     "400",
 	"internal/resolvers/widgets/resolve.go:Resolve": "400 for a schema-validation failure",
 	"internal/handlers/plurals.go:":                 "404",
+	// #1817: the apiserver's own 404 for a path no API it serves handles,
+	// recorded without the dial; never a refusal.
+	"internal/resolvers/restactions/api/unserved_answer.go:errUnservedResource": "404 (the apiserver's not-served answer)",
 }
 
 func TestDenyBy1708_EveryStatusConstructorCarriesItsDecider(t *testing.T) {
