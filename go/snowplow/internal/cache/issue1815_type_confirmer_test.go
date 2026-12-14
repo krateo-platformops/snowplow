@@ -77,7 +77,8 @@ func (d *tcDiscovery) readsOf(gv schema.GroupVersion) int {
 // confirmer's.
 func newTCWatcher(t *testing.T, d *tcDiscovery) *cache.ResourceWatcher {
 	t.Helper()
-	kinds := map[schema.GroupVersionResource]string{}
+	t.Setenv("CACHE_ENABLED", "true") // the informer mode (else passthrough: nothing registers)
+	kinds := rbacListKinds() // the watcher's own RBAC informers list these
 	var objs []runtime.Object
 	for i, gvr := range []schema.GroupVersionResource{tcA, tcB, tcC, tcD} {
 		kinds[gvr] = fmt.Sprintf("T%dList", i)
@@ -86,7 +87,7 @@ func newTCWatcher(t *testing.T, d *tcDiscovery) *cache.ResourceWatcher {
 			"metadata": map[string]any{"namespace": "ns", "name": "o", "resourceVersion": "1"},
 		}})
 	}
-	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), kinds, objs...)
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(newTestScheme(), kinds, objs...)
 	rw, err := cache.NewResourceWatcher(context.Background(), dyn)
 	if err != nil {
 		t.Fatalf("NewResourceWatcher: %v", err)
@@ -102,8 +103,10 @@ func newTCWatcher(t *testing.T, d *tcDiscovery) *cache.ResourceWatcher {
 	}
 	rw.SetDiscoveryClient(d)
 	for _, gvr := range []schema.GroupVersionResource{tcA, tcB, tcC, tcD} {
-		if rw.ServabilitySnapshotFor(gvr).TypeConfirmed {
-			t.Fatalf("setup: %s is confirmed before the confirmer ran", gvr)
+		snap := rw.ServabilitySnapshotFor(gvr)
+		if !snap.Registered || !snap.HasSynced || snap.TypeConfirmed {
+			t.Fatalf("setup: %s registered=%v synced=%v confirmed=%v, want registered, synced, not confirmed",
+				gvr, snap.Registered, snap.HasSynced, snap.TypeConfirmed)
 		}
 	}
 	return rw
