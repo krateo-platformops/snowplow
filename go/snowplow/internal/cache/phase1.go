@@ -682,6 +682,9 @@ type TypeConfirmer struct {
 	mu   sync.Mutex
 	seen map[schema.GroupVersionResource]struct{}
 	wg   sync.WaitGroup
+	// inflight counts the confirms started and not yet applied, read
+	// synchronously by WaitUntil (wg alone can only be waited on).
+	inflight atomic.Int64
 }
 
 // NewTypeConfirmer returns a confirmer for rw (nil-safe: a nil or
@@ -717,9 +720,11 @@ func (c *TypeConfirmer) Confirm(gvr schema.GroupVersionResource) {
 	rw.goroutineWG.Add(1)
 	rw.mu.Unlock()
 	c.wg.Add(1)
+	c.inflight.Add(1)
 	go func() {
 		defer rw.goroutineWG.Done()
 		defer c.wg.Done()
+		defer c.inflight.Add(-1)
 		select {
 		case <-rw.stopCh:
 			return // the watcher is stopping: no discovery read
@@ -736,13 +741,11 @@ func (c *TypeConfirmer) WaitUntil(ctx context.Context, by time.Time) bool {
 	if c == nil || c.rw == nil {
 		return true
 	}
+	if c.inflight.Load() == 0 {
+		return true
+	}
 	done := make(chan struct{})
 	go func() { c.wg.Wait(); close(done) }() // ends with the last confirm goroutine
-	select {
-	case <-done:
-		return true
-	default:
-	}
 	timer := time.NewTimer(time.Until(by))
 	defer timer.Stop()
 	select {
@@ -752,7 +755,7 @@ func (c *TypeConfirmer) WaitUntil(ctx context.Context, by time.Time) bool {
 	case <-ctx.Done():
 	case <-c.rw.stopCh:
 	}
-	return false
+	return c.inflight.Load() == 0
 }
 
 // RegisteredGVRs returns a snapshot of every GVR with a registered
