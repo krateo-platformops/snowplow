@@ -1283,7 +1283,10 @@ func TestIssue1817_Registration_FollowsTheCellsClass(t *testing.T) {
 
 // #1819 review round 7 S-1: every verdict-gated write that can store a cell
 // registers the answers its verdict carries. One row per writer; a row fails
-// alone when its writer does not register.
+// alone when its writer does not register. Round 8 N3: and only when it
+// stored. Each row also runs a refused write (the store admits no write on an
+// incomplete RBAC snapshot, #1233; a replace writer never inserts, so it is
+// refused on an absent key) and requires nothing registered.
 func TestIssue1817_EveryGatedWriter_RegistersTheStoredAnswer(t *testing.T) {
 	entry := func() *ResolvedEntry { return &ResolvedEntry{RawJSON: []byte(`{"agents":0}`)} }
 	full := func() map[string]any { return map[string]any{"agents": 0} }
@@ -1316,11 +1319,9 @@ func TestIssue1817_EveryGatedWriter_RegistersTheStoredAnswer(t *testing.T) {
 			return c.PutResolvedEndingKnownStale(ctx, v, key, entry()).Stored()
 		}},
 		{"ReplaceResolvedIfGen", "restactions", func(ctx context.Context, c *ResolvedCacheStore, v PutVerdict, key string) bool {
-			live(c, key)
 			return c.ReplaceResolvedIfGen(ctx, v, key, entry(), c.CaptureGen(key))
 		}},
 		{"ReplaceResolvedIfGenRefresh", "restactions", func(ctx context.Context, c *ResolvedCacheStore, v PutVerdict, key string) bool {
-			live(c, key)
 			return c.ReplaceResolvedIfGenRefresh(ctx, v, key, entry(), c.CaptureGen(key)).Stored()
 		}},
 		{"PutRAFullList", CacheEntryClassRAFullList, func(_ context.Context, c *ResolvedCacheStore, v PutVerdict, key string) bool {
@@ -1336,25 +1337,43 @@ func TestIssue1817_EveryGatedWriter_RegistersTheStoredAnswer(t *testing.T) {
 		}},
 	}
 	for _, r := range rows {
-		t.Run(r.name, func(t *testing.T) {
-			rw := u1817Watcher(t)
-			setSnapshot1233(t, &RBACSnapshot{Synced: true}) // the store admits writes only on a complete snapshot (#1233)
-			d := &u1817Groups{}
-			rw.SetDiscoveryClient(d)
-			u1817Prime(d)
-			key := "k-r7-writer-" + r.name
-			cell := u1817Cell(key, u1817GVR)
-			v := u1817Verdict(cell, u1817GVR, r.class)
-			if !v.Store() || !v.DenialOnly() {
-				t.Fatalf("PRE: a denial-only verdict (%+v)", v)
+		replace := strings.HasPrefix(r.name, "Replace")
+		for _, stored := range []bool{true, false} {
+			name := r.name + "/stored"
+			if !stored {
+				name = r.name + "/refused"
 			}
-			if !r.write(cell, newResolvedCache(100, 1<<30, time.Hour), v, key) {
-				t.Fatalf("PRE: %s did not store the cell", r.name)
-			}
-			if n := UnservedAnswersRegisteredForTest(); n != 1 {
-				t.Fatalf("RED: %s stored a cell holding the 404 and registered %d entries; want 1", r.name, n)
-			}
-		})
+			t.Run(name, func(t *testing.T) {
+				rw := u1817Watcher(t)
+				setSnapshot1233(t, &RBACSnapshot{Synced: true}) // the store admits writes only on a complete snapshot (#1233)
+				d := &u1817Groups{}
+				rw.SetDiscoveryClient(d)
+				u1817Prime(d)
+				key := "k-r7-writer-" + r.name
+				cell := u1817Cell(key, u1817GVR)
+				v := u1817Verdict(cell, u1817GVR, r.class)
+				if !v.Store() || !v.DenialOnly() {
+					t.Fatalf("PRE: a denial-only verdict (%+v)", v)
+				}
+				c := newResolvedCache(100, 1<<30, time.Hour)
+				switch {
+				case stored && replace:
+					live(c, key)
+				case !stored && !replace:
+					setSnapshot1233(t, &RBACSnapshot{}) // incomplete: the store admits no write
+				}
+				if got := r.write(cell, c, v, key); got != stored {
+					t.Fatalf("PRE: %s stored=%v; want %v", r.name, got, stored)
+				}
+				want := 0
+				if stored {
+					want = 1
+				}
+				if n := UnservedAnswersRegisteredForTest(); n != want {
+					t.Fatalf("RED: %s (stored=%v) with a cell holding the 404: %d entries; want %d", r.name, stored, n, want)
+				}
+			})
+		}
 	}
 }
 
@@ -1374,11 +1393,11 @@ func TestIssue1817_MemoHit_StoredCellIsRegistered(t *testing.T) {
 		t.Fatal("PRE: the group must be answered not served")
 	}
 	// The producer: its resolve, under the capture; its own Put is refused.
-	pctx, cap := WithPutGateEffectsCapture(u1817Cell("k-r7-producer", u1817GVR))
+	pctx, capture := WithPutGateEffectsCapture(u1817Cell("k-r7-producer", u1817GVR))
 	StageErrorSinkFromContext(pctx).Bump("agents", "")
 	PerIdentityForbiddenSinkFromContext(pctx).BumpStage()
 	NoteUnservedAnswer(pctx, u1817GVR)
-	effects := cap.Effects()
+	effects := capture.Effects()
 	// The sibling: a memo hit on its own cell.
 	hit := u1817Cell("k-r7-hitter", u1817GVR)
 	hctx, g := WithChildPutGateSinks(hit)
@@ -1387,7 +1406,18 @@ func TestIssue1817_MemoHit_StoredCellIsRegistered(t *testing.T) {
 	if !v.Store() || !v.DenialOnly() {
 		t.Fatalf("PRE: the hitter's replayed verdict is not a denial-only store (%+v)", v)
 	}
-	if !newResolvedCache(100, 1<<30, time.Hour).PutResolved(v, "k-r7-hitter", &ResolvedEntry{RawJSON: []byte(`{"agents":0}`)}) {
+	// Round 8 N3: a hit whose write is refused (an incomplete snapshot: the
+	// store admits no write, #1233) registers nothing.
+	store := newResolvedCache(100, 1<<30, time.Hour)
+	setSnapshot1233(t, &RBACSnapshot{})
+	if store.PutResolved(v, "k-r7-hitter", &ResolvedEntry{RawJSON: []byte(`{"agents":0}`)}) {
+		t.Fatal("PRE: the store admitted a write on an incomplete snapshot")
+	}
+	if n := UnservedAnswersRegisteredForTest(); n != 0 {
+		t.Fatalf("RED: a memo hit whose write was refused registered %d entries; want 0", n)
+	}
+	setSnapshot1233(t, &RBACSnapshot{Synced: true})
+	if !store.PutResolved(v, "k-r7-hitter", &ResolvedEntry{RawJSON: []byte(`{"agents":0}`)}) {
 		t.Fatal("PRE: the hitter's cell was not stored")
 	}
 	if n := UnservedAnswersRegisteredForTest(); n != 1 {
@@ -1445,5 +1475,26 @@ func TestIssue1817_InitialListCRD_Malformed_DoesNotPanic(t *testing.T) {
 	}
 	if crdDiscoverySingleton().apiserverServes(u1817GVR) {
 		t.Fatal("a malformed CRD was recorded as serving")
+	}
+}
+
+// #1819 review round 8 N2: an inert (dry-run) memo hit notes no "not served"
+// answer, as an inert resolve's NoteUnservedAnswer notes none.
+func TestIssue1817_Replay_InertNotesNothing(t *testing.T) {
+	pctx, capture := WithPutGateEffectsCapture(context.Background())
+	NoteUnservedAnswer(pctx, u1817GVR)
+	e := capture.Effects()
+	if e.Unserved == nil {
+		t.Fatal("PRE: the producer's effects carry no answer")
+	}
+	ictx, g := WithChildPutGateSinks(WithInert(context.Background()))
+	e.Replay(ictx)
+	if got := g.Forbidden.unservedGVRs(); len(got) != 0 {
+		t.Fatalf("RED: an inert replay noted %v", got)
+	}
+	hctx, h := WithChildPutGateSinks(context.Background())
+	e.Replay(hctx)
+	if got := h.Forbidden.unservedGVRs(); len(got) != 1 {
+		t.Fatalf("PRE: a normal replay noted %v; want the one answer", got)
 	}
 }

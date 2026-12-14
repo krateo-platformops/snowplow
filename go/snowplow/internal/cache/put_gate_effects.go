@@ -72,7 +72,10 @@ type PutGateEffects struct {
 	// hitter's sink, so the hitter's denial-only verdict carries them and the
 	// write that stores the hitter's cell registers them for its key, exactly
 	// as for the resolve it replaces. A pointer to an immutable set keeps the
-	// value comparable (Replay's zero test).
+	// value comparable, but == on this field is pointer identity: each Effects
+	// call allocates its own set, so two snapshots of one capture compare
+	// unequal. Only Replay's zero test relies on == (nil is "none"); compare
+	// the sets themselves anywhere else (round 8 N1).
 	Unserved *unservedAnswers
 }
 
@@ -150,7 +153,9 @@ func (e PutGateEffects) Replay(ctx context.Context) {
 		cur.stage.Add(e.ForbiddenStage)
 		cur.external.Add(e.ForbiddenExternal)
 	}
-	if e.Unserved != nil {
+	// An inert (dry-run) resolve notes no answer, as NoteUnservedAnswer
+	// (round 8 N2): it stores no cell to register one for.
+	if e.Unserved != nil && !Inert(ctx) {
 		s := PerIdentityForbiddenSinkFromContext(ctx) // noteUnserved reaches its ancestors itself
 		for _, gvr := range e.Unserved.gvrs {
 			s.noteUnserved(gvr)
