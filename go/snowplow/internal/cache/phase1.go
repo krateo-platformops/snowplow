@@ -70,6 +70,7 @@ package cache
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -564,19 +565,26 @@ func (rw *ResourceWatcher) SyncBarrierWaitedOn(gvr schema.GroupVersionResource) 
 	return ok
 }
 
+// phase1SyncPoll is how often WaitInformersSynced re-reads its informers:
+// client-go WaitForCacheSync's own poll period, which the Step 7 barrier uses.
+const phase1SyncPoll = 100 * time.Millisecond
+
 // WaitInformersSynced waits for the informers of gvrs to sync, ALL TOGETHER,
 // under the Step 7 barrier's own policy (WaitAllInformersSynced): passes
 // bounded by phase1SyncPassGrace (a child of ctx), the #1532 exit predicate
-// (syncedOrRefused), and the quiescence rule. The waited set is fixed, so it
-// is stable from the start: the wait ends after the first pass in which every
-// waited informer synced (or was refused), or after the first pass that ends
-// at or past phase1SyncQuiescence from the start. Its bound is therefore at
-// most quiescence + grace (one pass, the grace, at the defaults, where the
-// grace exceeds the quiescence).
+// (syncedOrRefused), the barrier's poll period, and the quiescence rule. The
+// waited set is fixed, so it is stable from the start: the wait ends after
+// the first pass in which every waited informer synced (or was refused), or
+// after the first pass that ends at or past phase1SyncQuiescence from the
+// start. Its bound is therefore at most quiescence + grace (one pass, the
+// grace, at the defaults, where the grace exceeds the quiescence).
+//
+// onSynced (may be nil) is called once per waited gvr, as soon as its
+// informer is seen synced (the first poll included), so a caller can start
+// work on a synced type without waiting for the slowest one.
 //
 // It returns the gvrs whose informer has synced when it returns, and the end
-// of its first pass's bound (start + grace): what a follow-up step of the same
-// pass may still spend (ConfirmUnconfirmedTypesBy). A gvr with no registered
+// of its first pass's bound (start + grace). A gvr with no registered
 // informer is not waited on and is not in the result.
 //
 // Unlike WaitAllInformersSynced it waits only on gvrs, not on every
@@ -584,7 +592,7 @@ func (rw *ResourceWatcher) SyncBarrierWaitedOn(gvr schema.GroupVersionResource) 
 // cannot cost another pass. A type whose LIST keeps failing transiently (a
 // 5xx, a 429, a timeout) costs at most that bound, never the outer budget.
 // #1815: the literal warm's second round.
-func (rw *ResourceWatcher) WaitInformersSynced(ctx context.Context, gvrs []schema.GroupVersionResource) (map[schema.GroupVersionResource]bool, time.Time) {
+func (rw *ResourceWatcher) WaitInformersSynced(ctx context.Context, gvrs []schema.GroupVersionResource, onSynced func(schema.GroupVersionResource)) (map[schema.GroupVersionResource]bool, time.Time) {
 	out := map[schema.GroupVersionResource]bool{}
 	passGrace, quiescence := phase1SyncPassGrace(), phase1SyncQuiescence()
 	start := time.Now()
@@ -593,11 +601,12 @@ func (rw *ResourceWatcher) WaitInformersSynced(ctx context.Context, gvrs []schem
 		return out, passEnd
 	}
 	type waited struct {
-		gvr schema.GroupVersionResource
-		inf clientcache.SharedIndexInformer
+		gvr      schema.GroupVersionResource
+		inf      clientcache.SharedIndexInformer
+		done     clientcache.InformerSynced
+		reported bool
 	}
-	var ws []waited
-	syncs := make([]clientcache.InformerSynced, 0, len(gvrs))
+	var ws []*waited
 	rw.mu.RLock()
 	for _, gvr := range gvrs {
 		gi, ok := rw.informers[gvr]
@@ -605,16 +614,44 @@ func (rw *ResourceWatcher) WaitInformersSynced(ctx context.Context, gvrs []schem
 			continue
 		}
 		inf := gi.Informer()
-		ws = append(ws, waited{gvr: gvr, inf: inf})
-		syncs = append(syncs, rw.syncedOrRefused(gvr, inf))
+		ws = append(ws, &waited{gvr: gvr, inf: inf, done: rw.syncedOrRefused(gvr, inf)})
 	}
 	rw.mu.RUnlock()
 	if len(ws) == 0 {
 		return out, passEnd
 	}
+	// poll reads every waited informer (not only up to the first unsynced
+	// one, as WaitForCacheSync does), reports the newly synced ones, and
+	// tells whether every one has synced or been refused.
+	poll := func() bool {
+		all := true
+		for _, w := range ws {
+			if !w.reported && w.inf.HasSynced() {
+				w.reported = true
+				if onSynced != nil {
+					onSynced(w.gvr)
+				}
+			}
+			if !w.done() {
+				all = false
+			}
+		}
+		return all
+	}
 	for {
 		passCtx, cancel := context.WithTimeout(ctx, passGrace)
-		synced := clientcache.WaitForCacheSync(passCtx.Done(), syncs...)
+		synced := poll()
+		ticker := time.NewTicker(phase1SyncPoll)
+		for !synced {
+			select {
+			case <-passCtx.Done():
+			case <-ticker.C:
+				synced = poll()
+				continue
+			}
+			break
+		}
+		ticker.Stop()
 		cancel()
 		if synced || ctx.Err() != nil || time.Since(start) >= quiescence {
 			break
@@ -628,57 +665,94 @@ func (rw *ResourceWatcher) WaitInformersSynced(ctx context.Context, gvrs []schem
 	return out, passEnd
 }
 
-// ConfirmUnconfirmedTypesBy confirms (conjunct 4) those of gvrs that are
-// registered and not confirmed yet, in one discovery batch
-// (ConfirmResourceTypes), and waits for it until by at most. It skips a type
-// already confirmed, as the registration's confirm-prime does. The discovery
-// reads run on a watcher-owned goroutine: one that outlives the wait still
-// lands its confirms (as the 30 s discovery tick would), and the caller goes
-// on with what is servable. It reports whether the batch finished in time (or
-// had nothing to do). #1815: the literal warm's second round.
-func (rw *ResourceWatcher) ConfirmUnconfirmedTypesBy(ctx context.Context, gvrs []schema.GroupVersionResource, by time.Time) bool {
-	if rw == nil || rw.mode == modePassthrough || len(gvrs) == 0 {
-		return true
+// TypeConfirmer confirms (conjunct 4) types as they are handed to it: each
+// type that is registered and not confirmed yet, once, through the same
+// confirm the discovery tick runs (ConfirmResourceTypes). Each hand-off runs
+// on its own watcher-owned goroutine (one discovery read per type, at most
+// once per confirmer), so a group/version whose discovery read hangs never
+// holds up another type's confirm. Each
+// confirm is applied as soon as its own read returns, under a ctx that the
+// caller's cancellation does not reach (as the registration's confirm-prime
+// runs under context.Background()): a read that finishes after the caller
+// stopped waiting still lands. The discovery client's own request timeout
+// bounds each read. #1815: the literal warm's second round.
+type TypeConfirmer struct {
+	rw   *ResourceWatcher
+	ctx  context.Context
+	mu   sync.Mutex
+	seen map[schema.GroupVersionResource]struct{}
+	wg   sync.WaitGroup
+}
+
+// NewTypeConfirmer returns a confirmer for rw (nil-safe: a nil or
+// passthrough watcher confirms nothing).
+func (rw *ResourceWatcher) NewTypeConfirmer(ctx context.Context) *TypeConfirmer {
+	if ctx == nil {
+		ctx = context.Background()
 	}
+	return &TypeConfirmer{rw: rw, ctx: context.WithoutCancel(ctx), seen: map[schema.GroupVersionResource]struct{}{}}
+}
+
+// Confirm starts the confirm of gvr if it is registered, not confirmed and
+// not handed over before; it returns at once.
+func (c *TypeConfirmer) Confirm(gvr schema.GroupVersionResource) {
+	if c == nil || c.rw == nil || c.rw.mode == modePassthrough {
+		return
+	}
+	rw := c.rw
+	c.mu.Lock()
+	if _, dup := c.seen[gvr]; dup {
+		c.mu.Unlock()
+		return
+	}
+	c.seen[gvr] = struct{}{}
+	c.mu.Unlock()
 	rw.mu.Lock()
-	if rw.disco == nil || rw.stopRequestedLocked() {
+	_, registered := rw.informers[gvr]
+	_, confirmed := rw.confirmed[gvr]
+	if rw.disco == nil || !registered || confirmed || rw.stopRequestedLocked() {
 		rw.mu.Unlock()
-		return true
-	}
-	var need []schema.GroupVersionResource
-	for _, gvr := range gvrs {
-		if _, registered := rw.informers[gvr]; !registered {
-			continue
-		}
-		if _, ok := rw.confirmed[gvr]; ok {
-			continue
-		}
-		need = append(need, gvr)
-	}
-	if len(need) == 0 {
-		rw.mu.Unlock()
-		return true
+		return
 	}
 	rw.goroutineWG.Add(1)
 	rw.mu.Unlock()
-	done := make(chan struct{})
+	c.wg.Add(1)
 	go func() {
 		defer rw.goroutineWG.Done()
-		defer close(done)
-		rw.ConfirmResourceTypes(ctx, need)
+		defer c.wg.Done()
+		select {
+		case <-rw.stopCh:
+			return // the watcher is stopping: no discovery read
+		default:
+		}
+		rw.ConfirmResourceTypes(c.ctx, []schema.GroupVersionResource{gvr})
 	}()
+}
+
+// WaitUntil waits until every confirm started so far has been applied, or
+// until by, ctx's end or the watcher's stop. It reports whether they had all
+// been applied. A by in the past still reports confirms that already landed.
+func (c *TypeConfirmer) WaitUntil(ctx context.Context, by time.Time) bool {
+	if c == nil || c.rw == nil {
+		return true
+	}
+	done := make(chan struct{})
+	go func() { c.wg.Wait(); close(done) }() // ends with the last confirm goroutine
+	select {
+	case <-done:
+		return true
+	default:
+	}
 	timer := time.NewTimer(time.Until(by))
 	defer timer.Stop()
 	select {
 	case <-done:
 		return true
 	case <-timer.C:
-		return false
 	case <-ctx.Done():
-		return false
-	case <-rw.stopCh:
-		return false
+	case <-c.rw.stopCh:
 	}
+	return false
 }
 
 // RegisteredGVRs returns a snapshot of every GVR with a registered

@@ -25,15 +25,18 @@ discovery confirm for a LIST), as a customer's first read of the type would; no 
 is ever started. A call whose type's informer has not synced yet (typically the warm itself
 started it) is warmed once more after the full resolves: the pass waits for those types
 together, bounded like one sync pass of the Step 7 barrier (`PHASE1_SYNC_PASS_GRACE_SECONDS`,
-`PHASE1_SYNC_QUIESCENCE_SECONDS`), confirms the ones not yet confirmed in one discovery batch
-(bounded by what is left of that pass), and retries every call whose type is then servable.
+`PHASE1_SYNC_QUIESCENCE_SECONDS`), confirms each type not yet confirmed as soon as it has
+synced (one discovery read per type, concurrently), waits for those confirms only for what is
+left of that pass, and retries every call whose type is then servable.
 Types the Step 7 barrier already waited on are not waited on again. A call whose type's
 informer could not be registered at all (a retired CRD version, a type discovery says cannot
 be watched) is counted `not_servable`. New log line
 `content.prewarm.literal_stages` (counts: `restactions`, `stages`, `calls`, `warmed`,
 `not_servable`, `not_synced`, `error`, `waited_types`, `unsynced_types`, `retried`,
-`retried_warmed`, `dropped`; `confirm_late`: the discovery confirm ran past the pass; times:
-`elapsed_ms`, `retry_ms`). It is Info, or Warn exactly when the second round left cells cold
+`retried_warmed`, `dropped`; `confirm_late`: a discovery confirm was still running when the
+round stopped waiting; times: `confirm_budget_ms`, how long it waited for the confirms after the
+sync wait, 0 when a type used the whole pass, so `confirm_late` with 0 means no time was left,
+not a slow discovery; `elapsed_ms`, `retry_ms`). It is Info, or Warn exactly when the second round left cells cold
 (`dropped` > 0 or `retried_warmed` < `retried`). New fields
 in `/readyz` and `snowplow_phase1_readiness_exit`: `literal_stages_ms` (the first round) and
 `literal_stages_retry_ms` (the second round: its sync wait, discovery confirm and retries),

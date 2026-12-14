@@ -11,14 +11,17 @@ package dispatchers
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/krateo-platformops/plumbing/ptr"
 	templates "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	restactionsapi "github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -63,19 +66,54 @@ func (c *i1815LiteralLines) only(t *testing.T) (slog.Level, map[string]int64) {
 	}
 	attrs := map[string]int64{}
 	c.recs[0].Attrs(func(a slog.Attr) bool {
-		if a.Value.Kind() == slog.KindInt64 {
+		switch a.Value.Kind() {
+		case slog.KindInt64:
 			attrs[a.Key] = a.Value.Int64()
+		case slog.KindBool:
+			if a.Value.Bool() {
+				attrs[a.Key] = 1
+			} else {
+				attrs[a.Key] = 0
+			}
 		}
 		return true
 	})
 	return c.recs[0].Level, attrs
 }
 
-// i1815HangingDiscovery serves y.example/v1 at once and hangs on x.example/v1
-// until release is closed.
-type i1815HangingDiscovery struct{ release chan struct{} }
+// i1815Discovery is a discovery double. A group/version in hang never
+// answers until release is closed. A group/version in firstHangs has its
+// FIRST read never answer until release (the registration's asynchronous
+// confirm-prime is that first read when the registration gate is off), and
+// every later read answered at once. Any other known group/version answers
+// at once.
+type i1815Discovery struct {
+	release    chan struct{}
+	hang       map[string]bool
+	firstHangs map[string]bool
+	mu         sync.Mutex
+	reads      map[string]int
+}
 
-func (d i1815HangingDiscovery) ServerResourcesForGroupVersion(gv string) (*metav1.APIResourceList, error) {
+func newI1815Discovery(release chan struct{}, hang, firstHangs []string) *i1815Discovery {
+	d := &i1815Discovery{release: release, hang: map[string]bool{}, firstHangs: map[string]bool{}, reads: map[string]int{}}
+	for _, gv := range hang {
+		d.hang[gv] = true
+	}
+	for _, gv := range firstHangs {
+		d.firstHangs[gv] = true
+	}
+	return d
+}
+
+func (d *i1815Discovery) ServerResourcesForGroupVersion(gv string) (*metav1.APIResourceList, error) {
+	d.mu.Lock()
+	d.reads[gv]++
+	n := d.reads[gv]
+	d.mu.Unlock()
+	if d.hang[gv] || (d.firstHangs[gv] && n == 1) {
+		<-d.release
+	}
 	verbs := metav1.Verbs{"get", "list", "watch"}
 	switch gv {
 	case i1815ZedGVR.Group + "/" + i1815ZedGVR.Version:
@@ -83,13 +121,18 @@ func (d i1815HangingDiscovery) ServerResourcesForGroupVersion(gv string) (*metav
 			{Name: i1815ZedGVR.Resource, Namespaced: true, Kind: "Zed", Verbs: verbs},
 		}}, nil
 	case i1815FooGVR.Group + "/" + i1815FooGVR.Version:
-		<-d.release
 		return &metav1.APIResourceList{GroupVersion: gv, APIResources: []metav1.APIResource{
 			{Name: i1815FooGVR.Resource, Namespaced: true, Kind: "Foo", Verbs: verbs},
+			{Name: i1815BarGVR.Resource, Namespaced: true, Kind: "Bar", Verbs: verbs},
 		}}, nil
 	}
 	return nil, apierrors.NewNotFound(schema.GroupResource{Resource: gv}, "")
 }
+
+const (
+	i1815XGV = "x.example/v1"
+	i1815YGV = "y.example/v1"
+)
 
 func i1815ByNameKey(gvr schema.GroupVersionResource, ns, name string) string {
 	return cache.ComputeKey(cache.ResolvedKeyInputs{
@@ -99,12 +142,14 @@ func i1815ByNameKey(gvr schema.GroupVersionResource, ns, name string) string {
 	})
 }
 
-// (r3) — S-a. Discovery hangs on x.example/v1 and answers y.example/v1. The
-// RESTAction (needs extras) GETs foos/foo-a and zeds/zed-a by name; neither
-// type is registered. The registration gate's own discovery read is switched
-// off through its existing setting, so round 1 does not reach the hanging
-// read; the batch confirm of round 2 does. Round 2 must still end within its
-// pass, and zeds (confirmed) must still be retried and warmed.
+// (r3) — S-a + N-3. Discovery hangs on x.example/v1. On y.example/v1 its
+// first read (the registration's confirm-prime) never answers and later reads
+// answer at once, so only round 2's confirm can confirm zeds. The RESTAction
+// (needs extras) GETs foos/foo-a and zeds/zed-a by name; neither type is
+// registered. The registration gate's own discovery read is switched off
+// through its existing setting, so round 1 does not reach a hanging read
+// (#1824). Round 2 must still end within its pass, and zeds must be confirmed
+// by round 2 although x.example/v1 hangs, then retried and warmed.
 func TestIssue1815_R3_AHangingDiscoveryDoesNotExtendTheSecondRound(t *testing.T) {
 	const grace = 2 * time.Second
 	t.Setenv("PHASE1_SYNC_PASS_GRACE_SECONDS", "2")
@@ -114,7 +159,7 @@ func TestIssue1815_R3_AHangingDiscoveryDoesNotExtendTheSecondRound(t *testing.T)
 	release := make(chan struct{})
 	var once sync.Once
 	t.Cleanup(func() { once.Do(func() { close(release) }) }) // before the harness's own cleanups
-	cache.Global().SetDiscoveryClient(i1815HangingDiscovery{release: release})
+	cache.Global().SetDiscoveryClient(newI1815Discovery(release, []string{i1815XGV}, []string{i1815YGV}))
 	foo := &templates.API{Name: "foo", Verb: ptr.To("GET"), Path: "/apis/x.example/v1/namespaces/team-a/foos/foo-a"}
 	zed := &templates.API{Name: "zed", Verb: ptr.To("GET"), Path: "/apis/y.example/v1/namespaces/team-a/zeds/zed-a"}
 	ra := i1815NamedRA("i1815-hang", foo, zed, i1815NeedsExtrasStage())
@@ -139,8 +184,9 @@ func TestIssue1815_R3_AHangingDiscoveryDoesNotExtendTheSecondRound(t *testing.T)
 		t.Fatalf("RED #1815 S-a (r3): the content pass took %s, want within one pass (%s) + 3s", took, grace)
 	}
 	if _, ok := cache.ResolvedCache().GetNoTouch(i1815ByNameKey(i1815ZedGVR, "team-a", "zed-a")); !ok {
-		t.Fatalf("RED #1815 S-a (r3): the zeds GET (its type synced and confirmed) was not warmed — another type's hanging " +
-			"discovery must not stop its retry")
+		t.Fatalf("RED #1815 S-a/N-3 (r3): the zeds GET (its type synced; only round 2 can confirm it) was not warmed — "+
+			"another group/version's hanging discovery read must not hold up its confirm or its retry (servable=%v)",
+			cache.Global().IsServable(i1815ZedGVR))
 	}
 }
 
@@ -168,9 +214,10 @@ func TestIssue1815_R4_ALiteralCallOfARefusedTypeIsNotServableAndNoWarn(t *testin
 	}
 }
 
-// (r5) — S-c. The Step 7 barrier runs, then bars is registered (its LIST
-// answers after 1 s), then the warm reads it: bars is not in the set the
-// barrier waited on, so the second round waits on it and warms it.
+// (r5) — S-c. The Step 7 barrier runs, then bars is registered with a LIST
+// held until the warm's first round has read bars (event-ordered, no timing),
+// then released: bars is not in the set the barrier waited on, so the second
+// round waits on it and warms it.
 func TestIssue1815_R5_ATypeRegisteredAfterTheBarrierIsWaitedOn(t *testing.T) {
 	h := newI1815Harness(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -178,18 +225,71 @@ func TestIssue1815_R5_ATypeRegisteredAfterTheBarrierIsWaitedOn(t *testing.T) {
 	if err := cache.Global().WaitAllInformersSynced(ctx); err != nil {
 		t.Fatalf("setup: the Step 7 barrier: %v", err)
 	}
+	listHeld := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(listHeld) }) }
+	t.Cleanup(release)
 	h.dyn.PrependReactor("list", i1815BarGVR.Resource, func(clienttesting.Action) (bool, runtime.Object, error) {
-		time.Sleep(time.Second)
+		<-listHeld
 		return false, nil, nil // then the fake's own LIST answers
 	})
 	cache.Global().EnsureResourceType(i1815BarGVR)
-	if cache.Global().IsSynced(i1815BarGVR) {
-		t.Fatalf("setup: bars synced before the warm; the arm needs it still syncing")
+	orig := warmContentCallFn
+	t.Cleanup(func() { warmContentCallFn = orig })
+	var firstRead atomic.Int64
+	warmContentCallFn = func(ctx context.Context, path string, headers []string) (restactionsapi.ContentWarmOutcome, schema.GroupVersionResource, error) {
+		out, gvr, err := orig(ctx, path, headers)
+		if path == i1815BarStage().Path && firstRead.Add(1) == 1 {
+			if out != restactionsapi.ContentNotSynced {
+				t.Errorf("setup: the warm's first read of bars was %s, want not_synced (its LIST is held)", out)
+			}
+			release() // bars syncs from here on: only a wait in round 2 sees it
+		}
+		return out, gvr, err
 	}
 	h.i1815ContentPassBootAll(ctx, t, i1815NamedRA("i1815-late", i1815BarStage(), i1815NeedsExtrasStage()))
 	e, ok := cache.ResolvedCache().GetNoTouch(i1815BarCellKey())
 	if !ok || e == nil || e.ListCell() == nil {
 		t.Fatalf("RED #1815 S-c (r5): a type registered after the Step 7 barrier's last pass, still syncing when the warm "+
 			"read it, was not waited on: its literal LIST is not resident as an incremental cell (resident %v)", ok)
+	}
+}
+
+// (r6) — SF-1. The foos LIST fails for the whole pass; zeds (read by name)
+// syncs at once but its registration's confirm never answers (the first
+// y.example/v1 read hangs). The wait uses the whole pass, so the confirms get
+// no time after it: confirm_budget_ms is 0. zeds was confirmed during the
+// wait, as soon as it synced, so it is warmed and confirm_late is false.
+func TestIssue1815_R6_AStuckTypeLeavesNoConfirmBudgetAndTheLogSaysSo(t *testing.T) {
+	t.Setenv("PHASE1_SYNC_PASS_GRACE_SECONDS", "2")
+	t.Setenv("PHASE1_SYNC_QUIESCENCE_SECONDS", "1")
+	t.Setenv("SKIP_UNSERVED_GROUP_INFORMERS", "false")
+	lines := captureI1815LiteralLines(t)
+	h := newI1815Harness(t)
+	release := make(chan struct{})
+	var once sync.Once
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
+	cache.Global().SetDiscoveryClient(newI1815Discovery(release, nil, []string{i1815YGV}))
+	h.dyn.PrependReactor("list", i1815FooGVR.Resource, func(clienttesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewInternalError(fmt.Errorf("aggregated API unavailable"))
+	})
+	zed := &templates.API{Name: "zed", Verb: ptr.To("GET"), Path: "/apis/y.example/v1/namespaces/team-a/zeds/zed-a"}
+	h.i1815ContentPassBoot(t, i1815NamedRA("i1815-budget", i1815FooStage(), zed, i1815NeedsExtrasStage()))
+	level, a := lines.only(t)
+	t.Logf("(r6) level %s, counts %v", level, a)
+	budget, has := a["confirm_budget_ms"]
+	if !has {
+		t.Fatalf("RED #1815 SF-1 (r6): the line has no confirm_budget_ms — a confirm_late cannot be told apart from " +
+			"\"no time was left\"")
+	}
+	if budget != 0 {
+		t.Fatalf("(r6) confirm_budget_ms = %d, want 0: foos used the whole pass", budget)
+	}
+	if _, ok := cache.ResolvedCache().GetNoTouch(i1815ByNameKey(i1815ZedGVR, "team-a", "zed-a")); !ok {
+		t.Fatalf("RED #1815 SF-1 (r6): zeds synced at once but was not warmed — its confirm must not wait for a type "+
+			"that uses the whole pass (servable=%v)", cache.Global().IsServable(i1815ZedGVR))
+	}
+	if a["confirm_late"] != 0 || a["dropped"] != 1 || level != slog.LevelWarn {
+		t.Fatalf("(r6) want confirm_late=0, dropped=1 (foos), WARN; got %v at %s", a, level)
 	}
 }
