@@ -801,6 +801,14 @@ func (c *TypeConfirmer) WaitUntil(ctx context.Context, by time.Time) bool {
 	case <-timer.C:
 	case <-ctx.Done():
 	case <-c.rw.stopCh:
+		// The waiting types leave at once on Stop, without applying: wait
+		// for them to leave (still bounded by by), not for their reads.
+		select {
+		case <-done:
+			return true
+		case <-timer.C:
+		case <-ctx.Done():
+		}
 	}
 	return c.inflight.Load() == 0
 }
