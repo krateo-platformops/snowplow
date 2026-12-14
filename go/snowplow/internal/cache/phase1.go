@@ -80,6 +80,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	clientcache "k8s.io/client-go/tools/cache"
 
+	"github.com/krateo-platformops/snowplow/internal/pagebudget"
 	"github.com/krateo-platformops/snowplow/internal/redact"
 )
 
@@ -670,12 +671,12 @@ func (rw *ResourceWatcher) WaitInformersSynced(ctx context.Context, gvrs []schem
 // confirm the discovery tick runs (ConfirmResourceTypes). Each hand-off runs
 // on its own watcher-owned goroutine (one discovery read per type, at most
 // once per confirmer), so a group/version whose discovery read hangs never
-// holds up another type's confirm. Each
-// confirm is applied as soon as its own read returns, under a ctx that the
-// caller's cancellation does not reach (as the registration's confirm-prime
-// runs under context.Background()): a read that finishes after the caller
-// stopped waiting still lands. The discovery client's own request timeout
-// bounds each read. #1815: the literal warm's second round.
+// holds up another type's confirm. Each confirm is applied as soon as its own
+// read returns, under a ctx the caller's cancellation does not reach
+// (pagebudget.Detach, #1115; the registration's confirm-prime likewise runs
+// under context.Background()): a read that finishes after the caller stopped
+// waiting still lands. The discovery client's own request timeout bounds each
+// read. #1815: the literal warm's second round.
 type TypeConfirmer struct {
 	rw   *ResourceWatcher
 	ctx  context.Context
@@ -693,7 +694,7 @@ func (rw *ResourceWatcher) NewTypeConfirmer(ctx context.Context) *TypeConfirmer 
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return &TypeConfirmer{rw: rw, ctx: context.WithoutCancel(ctx), seen: map[schema.GroupVersionResource]struct{}{}}
+	return &TypeConfirmer{rw: rw, ctx: pagebudget.Detach(ctx), seen: map[schema.GroupVersionResource]struct{}{}}
 }
 
 // Confirm starts the confirm of gvr if it is registered, not confirmed and
