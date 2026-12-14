@@ -6,7 +6,7 @@
 // one round-trip per gv — but then cached the ANSWER per group/version and
 // handed it to every sibling GVR:
 //
-//	s, known, reason := resourceTypeServed(disco, gvr)  // the FIRST gvr only
+//	s, known, reason := resourceTypeServed(disco, gvr)  // the FIRST gvr only (removed in #1815)
 //	served[gv] = gvServedResult{...}
 //	...
 //	r := served[groupVersionString(gvr)]                // every SIBLING

@@ -672,35 +672,58 @@ func (rw *ResourceWatcher) WaitInformersSynced(ctx context.Context, gvrs []schem
 // type that is registered and not confirmed yet, once, through the confirm
 // steps every confirm path shares (lookupGroupVersions, applyConfirms).
 //
-// At most ONE discovery read per group/version (ConfirmResourceTypes' cost
-// bound): the first type handed over for a group/version starts its read; a
-// type handed over during or after it is answered from that same result
-// (whether discovery lists a type does not depend on when it synced). Each
-// group/version's read runs on its own watcher-owned goroutine, so one whose
-// read hangs holds up only its own types. Each type is applied as soon as
-// its group/version's read returns, under a ctx the caller's cancellation does
-// not reach (pagebudget.Detach, #1115; the registration's confirm-prime
-// likewise runs under context.Background()): a read that finishes after the
-// caller stopped waiting still lands. The discovery client's own request
+// READS, one group/version at a time (single-flight): a type handed over
+// while its group/version's read runs joins that read; a read is never
+// started for a group/version while another one runs.
+//
+//   - A completed read that says the type IS served (and known) confirms it,
+//     whenever the type was handed over: once listed, a type stays listed.
+//   - Any other answer (absent, unknown, an error) is trusted only from a
+//     read that STARTED after the type was handed over. Listing is not
+//     settled when a type syncs: a CRD created after startup registers
+//     before discovery publishes it, so an older read can omit a type that a
+//     fresh one lists. Such a type waits for (or starts) a fresh read of its
+//     group/version. At most two reads per type, then it is settled.
+//
+// It ONLY CONFIRMS: an answer that the type is not served is applied by no
+// one here. Retractions stay with the paths that own them (the 30 s
+// discovery tick, the registration's confirm, the CRD teardown), so an older
+// read's "absent" can never undo a confirm another path made meanwhile.
+//
+// A group/version whose read hangs holds up only its own types. Each type is
+// applied as soon as a read answers it, under a ctx the caller's cancellation
+// does not reach (pagebudget.Detach, #1115; the registration's confirm-prime
+// likewise runs under context.Background()): an answer that lands after the
+// caller stopped waiting still applies. The discovery client's own request
 // timeout bounds each read. #1815: the literal warm's second round.
 type TypeConfirmer struct {
-	rw    *ResourceWatcher
-	ctx   context.Context
-	mu    sync.Mutex
-	seen  map[schema.GroupVersionResource]struct{}
-	reads map[string]*gvRead
-	wg    sync.WaitGroup
-	// inflight counts the types handed over and not yet applied, read
+	rw   *ResourceWatcher
+	ctx  context.Context
+	mu   sync.Mutex
+	seen map[schema.GroupVersionResource]struct{}
+	gvs  map[string]*gvReads
+	seq  uint64 // hand-overs so far; a read records it when it starts
+	wg   sync.WaitGroup
+	// inflight counts the types handed over and not yet settled, read
 	// synchronously by WaitUntil (wg alone can only be waited on).
 	inflight atomic.Int64
 }
 
-// gvRead is one group/version's discovery read: lookup is set before done is
-// closed; ok is false when the read was abandoned (the watcher stopped).
+// gvReads is one group/version's read state, guarded by TypeConfirmer.mu.
+type gvReads struct {
+	running *gvRead // the read in flight, nil when none
+	last    *gvRead // the last completed read, nil before the first
+}
+
+// gvRead is one discovery read of a group/version. startSeq is the number of
+// hand-overs when it started, so it started after the hand-over of every type
+// whose seq is <= startSeq. lookup and ok are set before done is closed; ok
+// is false when the read was not made (ctx ended): then it answers nothing.
 type gvRead struct {
-	done   chan struct{}
-	lookup gvServedLookup
-	ok     bool
+	startSeq uint64
+	done     chan struct{}
+	lookup   gvServedLookup
+	ok       bool
 }
 
 // NewTypeConfirmer returns a confirmer for rw (nil-safe: a nil or
@@ -711,7 +734,7 @@ func (rw *ResourceWatcher) NewTypeConfirmer(ctx context.Context) *TypeConfirmer 
 	}
 	return &TypeConfirmer{
 		rw: rw, ctx: pagebudget.Detach(ctx),
-		seen: map[schema.GroupVersionResource]struct{}{}, reads: map[string]*gvRead{},
+		seen: map[schema.GroupVersionResource]struct{}{}, gvs: map[string]*gvReads{},
 	}
 }
 
@@ -739,44 +762,80 @@ func (c *TypeConfirmer) Confirm(gvr schema.GroupVersionResource) {
 		rw.mu.RUnlock()
 		return
 	}
-	gv := groupVersionString(gvr)
-	read, started := c.reads[gv]
-	if !started {
-		read = &gvRead{done: make(chan struct{})}
-		c.reads[gv] = read
-		rw.goroutineWG.Add(1)
-	}
 	rw.goroutineWG.Add(1)
 	rw.mu.RUnlock()
-	if !started {
-		go func() { // the group/version's one read
-			defer rw.goroutineWG.Done()
-			defer close(read.done)
-			select {
-			case <-rw.stopCh:
-				return // the watcher is stopping: no discovery read
-			default:
-			}
-			lookups, _ := lookupGroupVersions(c.ctx, disco, []schema.GroupVersionResource{gvr})
-			read.lookup, read.ok = lookups[gv], true
-		}()
-	}
+	c.seq++
+	mySeq := c.seq
 	c.wg.Add(1)
 	c.inflight.Add(1)
-	go func() { // apply this type once its group/version's read returned
+	go func() {
 		defer rw.goroutineWG.Done()
 		defer c.wg.Done()
 		defer c.inflight.Add(-1)
+		c.settle(gvr, mySeq, disco)
+	}()
+}
+
+// settle runs on the type's own goroutine (counted in rw.goroutineWG) until a
+// read answers gvr: a served answer from any completed read, or any answer
+// from a read that started after the hand-over (mySeq). It applies only a
+// served answer.
+func (c *TypeConfirmer) settle(gvr schema.GroupVersionResource, mySeq uint64, disco ResourceTypeDiscovery) {
+	rw := c.rw
+	gv := groupVersionString(gvr)
+	for {
+		c.mu.Lock()
+		st := c.gvs[gv]
+		if st == nil {
+			st = &gvReads{}
+			c.gvs[gv] = st
+		}
+		if last := st.last; last != nil && last.ok {
+			r := last.lookup.resultFor(gvr.Resource)
+			if r.served && r.known {
+				c.mu.Unlock()
+				rw.applyConfirms(c.ctx, []schema.GroupVersionResource{gvr}, map[string]gvServedLookup{gv: last.lookup}, true, confirmRetractWalkConfirm)
+				return
+			}
+		}
+		if last := st.last; last != nil && last.startSeq >= mySeq {
+			c.mu.Unlock()
+			return // a read that started after the hand-over says not served (or could not say): settled, nothing applied
+		}
+		read := st.running
+		if read == nil {
+			select {
+			case <-rw.stopCh:
+				c.mu.Unlock()
+				return
+			default:
+			}
+			read = &gvRead{startSeq: c.seq, done: make(chan struct{})}
+			st.running = read
+			rw.goroutineWG.Add(1) // this goroutine is counted, so the WaitGroup is not at zero
+			go c.read(disco, gv, gvr, st, read)
+		}
+		c.mu.Unlock()
 		select {
 		case <-read.done:
 		case <-rw.stopCh:
 			return
 		}
-		if !read.ok {
-			return
-		}
-		rw.applyConfirms(c.ctx, []schema.GroupVersionResource{gvr}, map[string]gvServedLookup{gv: read.lookup}, true, confirmRetractWalkConfirm)
-	}()
+	}
+}
+
+// read makes one discovery read of gv and publishes it as st's last read.
+func (c *TypeConfirmer) read(disco ResourceTypeDiscovery, gv string, gvr schema.GroupVersionResource, st *gvReads, read *gvRead) {
+	defer c.rw.goroutineWG.Done()
+	lookups, ok := lookupGroupVersions(c.ctx, disco, []schema.GroupVersionResource{gvr})
+	c.mu.Lock()
+	if ok {
+		read.lookup, read.ok = lookups[gv], true
+	}
+	st.running = nil
+	st.last = read
+	c.mu.Unlock()
+	close(read.done)
 }
 
 // WaitUntil waits until every type handed over so far has been applied, or

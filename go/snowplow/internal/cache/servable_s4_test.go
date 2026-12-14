@@ -75,7 +75,7 @@ var s4TestGVR = servableTestGVR
 // post-startup.
 //
 // 1.12.6: guarded by a mutex. The map is read by the watcher's async confirm
-// prime (primeConfirmAsyncLocked → ConfirmResourceType → resourceTypeServed)
+// prime (primeConfirmAsyncLocked → ConfirmResourceType → lookupGroupVersions)
 // on its own goroutine while tests toggle it from the test goroutine; the
 // unguarded version was a latent fixture data race that -race surfaced once
 // the C1 dep-event worker shifted scheduling (same class as the fixture

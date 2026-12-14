@@ -11,6 +11,16 @@
 //	(c4) the stop path: a confirmer of a stopped watcher reads nothing, and
 //	     WaitUntil reports true once Stop has begun (the waiting types leave
 //	     without applying).
+//
+// Eighth review (a read's "not served" is trusted only from a read that
+// started after the type was handed over; the confirmer never retracts):
+//
+//	(c5) betas is published only after the first read of its group/version
+//	     (which listed alphas) → betas gets its own read and is confirmed.
+//	(c6) betas is confirmed by another path while an older read, which omits
+//	     it, is in flight → that read never retracts it.
+//	(c7) the group/version's first read errors → a type handed over later
+//	     gets its own read and is confirmed.
 package cache_test
 
 import (
@@ -39,22 +49,44 @@ var (
 )
 
 // tcDiscovery counts reads per group/version. A group/version in gate waits
-// for its channel before answering. Every known resource is listed.
+// for its channel before every answer; one in firstGate before its FIRST
+// answer only. A group/version's first read lists only firstLists[gv] when
+// set, or fails with firstErr[gv] when set; every other read lists every
+// known resource.
 type tcDiscovery struct {
-	mu    sync.Mutex
-	reads map[string]int
-	gate  map[string]chan struct{}
+	mu         sync.Mutex
+	reads      map[string]int
+	gate       map[string]chan struct{}
+	firstGate  map[string]chan struct{}
+	firstLists map[string][]string
+	firstErr   map[string]error
 }
 
 func (d *tcDiscovery) ServerResourcesForGroupVersion(gv string) (*metav1.APIResourceList, error) {
 	d.mu.Lock()
 	d.reads[gv]++
+	n := d.reads[gv]
 	g := d.gate[gv]
+	if n == 1 && d.firstGate[gv] != nil {
+		g = d.firstGate[gv]
+	}
+	only, onlySet := d.firstLists[gv]
+	ferr := d.firstErr[gv]
 	d.mu.Unlock()
 	if g != nil {
 		<-g
 	}
 	verbs := metav1.Verbs{"get", "list", "watch"}
+	if n == 1 && ferr != nil {
+		return nil, ferr
+	}
+	if n == 1 && onlySet {
+		list := &metav1.APIResourceList{GroupVersion: gv}
+		for _, name := range only {
+			list.APIResources = append(list.APIResources, metav1.APIResource{Name: name, Verbs: verbs})
+		}
+		return list, nil
+	}
 	switch gv {
 	case tcGV1.String():
 		return &metav1.APIResourceList{GroupVersion: gv, APIResources: []metav1.APIResource{
@@ -78,7 +110,7 @@ func (d *tcDiscovery) readsOf(gv schema.GroupVersion) int {
 func newTCWatcher(t *testing.T, d *tcDiscovery) *cache.ResourceWatcher {
 	t.Helper()
 	t.Setenv("CACHE_ENABLED", "true") // the informer mode (else passthrough: nothing registers)
-	kinds := rbacListKinds() // the watcher's own RBAC informers list these
+	kinds := rbacListKinds()          // the watcher's own RBAC informers list these
 	var objs []runtime.Object
 	for i, gvr := range []schema.GroupVersionResource{tcA, tcB, tcC, tcD} {
 		kinds[gvr] = fmt.Sprintf("T%dList", i)
@@ -119,7 +151,8 @@ func tcConfirmed(rw *cache.ResourceWatcher, gvr schema.GroupVersionResource) boo
 // (c1) one read per group/version, whatever the hand-over times.
 func TestIssue1815_TypeConfirmer_C1_OneReadPerGroupVersion(t *testing.T) {
 	gate := make(chan struct{})
-	d := &tcDiscovery{reads: map[string]int{}, gate: map[string]chan struct{}{tcGV1.String(): gate}}
+	d := newTCDiscovery()
+	d.gate[tcGV1.String()] = gate
 	rw := newTCWatcher(t, d)
 	t.Cleanup(rw.Stop)
 	c := rw.NewTypeConfirmer(context.Background())
@@ -150,7 +183,8 @@ func TestIssue1815_TypeConfirmer_C1_OneReadPerGroupVersion(t *testing.T) {
 // (c2) a hanging group/version holds up only its own types.
 func TestIssue1815_TypeConfirmer_C2_AHangingGroupVersionHoldsUpOnlyItsOwnTypes(t *testing.T) {
 	hang := make(chan struct{})
-	d := &tcDiscovery{reads: map[string]int{}, gate: map[string]chan struct{}{tcGV1.String(): hang}}
+	d := newTCDiscovery()
+	d.gate[tcGV1.String()] = hang
 	rw := newTCWatcher(t, d)
 	t.Cleanup(rw.Stop)
 	t.Cleanup(func() { close(hang) }) // before Stop (LIFO): Stop waits for the read
@@ -170,7 +204,7 @@ func TestIssue1815_TypeConfirmer_C2_AHangingGroupVersionHoldsUpOnlyItsOwnTypes(t
 
 // (c3) a type handed over twice is read and applied once.
 func TestIssue1815_TypeConfirmer_C3_Dedup(t *testing.T) {
-	d := &tcDiscovery{reads: map[string]int{}, gate: map[string]chan struct{}{}}
+	d := newTCDiscovery()
 	rw := newTCWatcher(t, d)
 	t.Cleanup(rw.Stop)
 	c := rw.NewTypeConfirmer(context.Background())
@@ -191,7 +225,7 @@ func TestIssue1815_TypeConfirmer_C3_Dedup(t *testing.T) {
 // (c4) the stop path.
 func TestIssue1815_TypeConfirmer_C4_StopPath(t *testing.T) {
 	// A confirmer of a stopped watcher reads nothing.
-	d := &tcDiscovery{reads: map[string]int{}, gate: map[string]chan struct{}{}}
+	d := newTCDiscovery()
 	rw := newTCWatcher(t, d)
 	rw.Stop()
 	c := rw.NewTypeConfirmer(context.Background())
@@ -206,7 +240,8 @@ func TestIssue1815_TypeConfirmer_C4_StopPath(t *testing.T) {
 	// Stop while a type waits on a held read: the waiting type leaves without
 	// applying, and WaitUntil reports true.
 	hold := make(chan struct{})
-	d2 := &tcDiscovery{reads: map[string]int{}, gate: map[string]chan struct{}{tcGV1.String(): hold}}
+	d2 := newTCDiscovery()
+	d2.gate[tcGV1.String()] = hold
 	rw2 := newTCWatcher(t, d2)
 	c2 := rw2.NewTypeConfirmer(context.Background())
 	c2.Confirm(tcA)
@@ -223,5 +258,90 @@ func TestIssue1815_TypeConfirmer_C4_StopPath(t *testing.T) {
 	}
 	if tcConfirmed(rw2, tcA) {
 		t.Fatalf("(c4) %s was confirmed by a confirm that should have left at Stop", tcA)
+	}
+}
+
+func newTCDiscovery() *tcDiscovery {
+	return &tcDiscovery{reads: map[string]int{}, gate: map[string]chan struct{}{}, firstGate: map[string]chan struct{}{},
+		firstLists: map[string][]string{}, firstErr: map[string]error{}}
+}
+
+// (c5) a type published only after its group/version's first read.
+func TestIssue1815_TypeConfirmer_C5_ATypePublishedAfterTheFirstReadIsConfirmed(t *testing.T) {
+	d := newTCDiscovery()
+	d.firstLists[tcGV1.String()] = []string{tcA.Resource} // betas not published yet
+	rw := newTCWatcher(t, d)
+	t.Cleanup(rw.Stop)
+	c := rw.NewTypeConfirmer(context.Background())
+	c.Confirm(tcA)
+	if !c.WaitUntil(context.Background(), time.Now().Add(5*time.Second)) || !tcConfirmed(rw, tcA) {
+		t.Fatalf("(c5) setup: alphas was not confirmed by the first read")
+	}
+	c.Confirm(tcB) // handed over after the read that omitted it
+	if !c.WaitUntil(context.Background(), time.Now().Add(5*time.Second)) {
+		t.Fatalf("(c5) the confirm of betas did not settle")
+	}
+	if !tcConfirmed(rw, tcB) {
+		t.Fatalf("RED #1815 (c5): betas, published after the first read of %s, is not confirmed — it was answered from "+
+			"the older read (which omitted it) instead of a read of its own (%d reads)", tcGV1, d.readsOf(tcGV1))
+	}
+	if n := d.readsOf(tcGV1); n != 2 {
+		t.Fatalf("(c5) %d reads of %s, want 2 (the first, then betas' own)", n, tcGV1)
+	}
+}
+
+// (c6) an older read's "absent" never retracts a confirm made meanwhile.
+func TestIssue1815_TypeConfirmer_C6_AStaleAbsentNeverRetractsANewerConfirm(t *testing.T) {
+	d := newTCDiscovery()
+	hold := make(chan struct{})
+	d.firstGate[tcGV1.String()] = hold
+	d.firstLists[tcGV1.String()] = []string{tcA.Resource} // the held first read omits betas
+	rw := newTCWatcher(t, d)
+	t.Cleanup(rw.Stop)
+	c := rw.NewTypeConfirmer(context.Background())
+	c.Confirm(tcA) // starts the first read, held
+	deadline := time.Now().Add(5 * time.Second)
+	for d.readsOf(tcGV1) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	c.Confirm(tcB)                                    // joins the held read
+	rw.ConfirmResourceType(context.Background(), tcB) // another path: read #2 lists betas
+	if !tcConfirmed(rw, tcB) {
+		t.Fatalf("(c6) setup: betas was not confirmed by the other path")
+	}
+	close(hold) // the stale first read (betas absent) lands now
+	if !c.WaitUntil(context.Background(), time.Now().Add(5*time.Second)) {
+		t.Fatalf("(c6) the confirms did not settle")
+	}
+	if !tcConfirmed(rw, tcB) {
+		t.Fatalf("RED #1815 (c6): betas, confirmed by another path while an older read was in flight, was retracted by " +
+			"that read's stale \"absent\"")
+	}
+	if !tcConfirmed(rw, tcA) {
+		t.Fatalf("(c6) alphas is not confirmed")
+	}
+}
+
+// (c7) the first read errors; a later type gets its own read.
+func TestIssue1815_TypeConfirmer_C7_AFirstReadErrorDoesNotSettleLaterTypes(t *testing.T) {
+	d := newTCDiscovery()
+	d.firstErr[tcGV1.String()] = apierrors.NewInternalError(fmt.Errorf("discovery unavailable"))
+	rw := newTCWatcher(t, d)
+	t.Cleanup(rw.Stop)
+	c := rw.NewTypeConfirmer(context.Background())
+	c.Confirm(tcA)
+	if !c.WaitUntil(context.Background(), time.Now().Add(5*time.Second)) {
+		t.Fatalf("(c7) the confirm of alphas did not settle")
+	}
+	if tcConfirmed(rw, tcA) {
+		t.Fatalf("(c7) setup: alphas was confirmed by a read that failed")
+	}
+	c.Confirm(tcB)
+	if !c.WaitUntil(context.Background(), time.Now().Add(5*time.Second)) {
+		t.Fatalf("(c7) the confirm of betas did not settle")
+	}
+	if !tcConfirmed(rw, tcB) {
+		t.Fatalf("RED #1815 (c7): betas is not confirmed — it was answered from the group/version's failed first read "+
+			"instead of a read of its own (%d reads)", d.readsOf(tcGV1))
 	}
 }
