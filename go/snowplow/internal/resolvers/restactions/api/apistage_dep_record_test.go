@@ -14,8 +14,7 @@
 // THE FIX (Ship 0.30.212, Sites 1+2): the MISS-branch Put is followed
 // by the symmetric dep-record (RecordList for name=="" / Record for
 // name!=""); the HIT branch also re-records (idempotent — required to
-// converge after rollout for entries Put under earlier binary or via
-// cluster_list collapse). Mirrors the dispatcher L1 dep-record at
+// converge after rollout for entries Put under an earlier binary). Mirrors the dispatcher L1 dep-record at
 // resolve.go:546-562 and the widgetContent recordWidgetDeps at
 // widget_content.go:267 (AC-G.5 pattern).
 //
@@ -199,8 +198,8 @@ func TestApistageContentServe_MissRecordsDepEdges(t *testing.T) {
 
 // TestApistageContentServe_HitReRecordsDepEdges proves the HIT-branch
 // re-record (Ship 0.30.212 Site 2). Pre-populate the apistage store
-// with a content entry directly (simulating either pre-fix-binary
-// state OR the cluster_list collapse path's Put) and confirm that the
+// with a content entry directly (simulating a Put by another writer that
+// recorded no edge, e.g. an earlier binary) and confirm that the
 // first HIT through apistageContentServe re-records the dep edge —
 // without this the cache stays frozen on entries that were stored
 // under an older binary.
@@ -282,8 +281,8 @@ func TestApistageContentServe_HitReRecordsDepEdges(t *testing.T) {
 	matched := cache.Deps().CollectMatchesForTest(f1WidgetsGVR, "", "post-hit-newobj")
 	if _, present := matched[expectedKey]; !present {
 		t.Fatalf("Ship 0.30.212 Site 2 FAIL: HIT branch did NOT re-record the dep edge "+
-			"for the content cell. Entries stored under an earlier binary OR via the "+
-			"cluster_list collapse path will stay frozen on informer events.\n"+
+			"for the content cell. Entries stored by a writer that recorded no edge "+
+			"will stay frozen on informer events.\n"+
 			"  contentKey = %q\n  matched    = %v",
 			expectedKey, matched)
 	}

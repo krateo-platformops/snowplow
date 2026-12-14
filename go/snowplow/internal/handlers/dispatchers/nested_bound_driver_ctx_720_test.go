@@ -244,7 +244,7 @@ var resolveEntryClass720 = map[string]string{
 	// engine's boot re-walk (engineBootRewalkCtx) ---
 	"phase1_walk.go:phase1Walker.walk": "bg:boot_walk,engine_boot",
 	// --- content prewarm ---
-	"phase1_content_prewarm.go:prewarmOneRESTAction": "bg:content_prewarm",
+	"phase1_content_prewarm.go:prewarmFetchedRESTAction": "bg:content_prewarm",
 	// --- post-Ready apiRef pagination drain + its re-collection ---
 	"phase1_walk_pagination.go:iterateApiRefPages":                        "bg:pagination_drain",
 	"phase1_walk_pagination_jobs.go:recollectPendingApiRefPaginationJobs": "bg:pagination_drain",

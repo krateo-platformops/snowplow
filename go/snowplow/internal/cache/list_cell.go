@@ -276,7 +276,8 @@ func deregisterListCell(c *ListCell) {
 	s.mu.Unlock()
 }
 
-// cellsOf copies the GVR set's cells (the per-cell work runs outside s.mu).
+// cellsOf copies the GVR set's cells, for a walk whose per-cell work takes the
+// set's lock itself (unanchor → deregisterListCell). Type-level events only.
 func (s *listCellSet) cellsOf() []*ListCell {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -304,16 +305,41 @@ func deliveredMismatch(gvr schema.GroupVersionResource, k listObjKey, idx rawID)
 
 // noteListCellsPending records (gvr, namespace, name) as changed in every live
 // cell of the GVR whose partition holds it. Called FIRST in
-// onObjectEventMasked, before the event's seq bump (MC1). Cheap: one sync.Map
-// load and, per cell of the GVR, one map insert under the cell's lock.
+// onObjectEventMasked, before the event's seq bump (MC1). One sync.Map load,
+// then a walk of the GVR's cells under the set's lock — no copy (#1815 S2: a
+// copy allocated a slice of every cell of the GVR on every event) — with one
+// map insert under the lock of each cell whose partition holds the object.
+//
+// Lock order s.mu → c.mu. Safe: no holder of a cell's lock takes a set's lock
+// (the cell's lock guards only its pending and generation; register,
+// deregister and unanchor take the set's lock with no cell lock held). The
+// cells an event reaches are the same as with the copy: a cell registered
+// before the walk takes the set's lock is visited, one registered after is
+// not, as one registered after the copy was not.
+//
+// The walk adds one transitive wait: a store eviction/replacement calls
+// closeListCellOf under the STORE's lock → unanchor → deregisterListCell takes
+// the set's lock, which waits for this walk, which may wait on a cell's lock
+// held by build(). No cycle: build() under the cell's lock runs apply, which
+// takes only the watcher's READ lock (rawByKey, the informer's indexer) and
+// runs the cell's own pure functions (decode, query match, marshal:
+// listCellFuncs); it never takes the store's lock or a set's lock. No holder
+// of the watcher's write lock takes the store's lock or a set's lock either:
+// the type-event unanchor (unanchorListCellsForGVR, via bumpResourceTypeGen)
+// runs after ensureResourceType / removeResourceTypeWithReason have released
+// it. So the store lock waits at most for one build of one cell of that GVR —
+// the same build an event already waited for before the walk held the set's
+// lock.
 func noteListCellsPending(gvr schema.GroupVersionResource, namespace, name string) {
 	v, ok := listCellsByGVR.Load(gvr)
 	if !ok {
 		return
 	}
-	cells := v.(*listCellSet).cellsOf()
+	s := v.(*listCellSet)
 	k := listObjKey{ns: namespace, name: name}
-	for _, c := range cells {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for c := range s.cells {
 		if c.namespace != "" && c.namespace != namespace {
 			continue
 		}

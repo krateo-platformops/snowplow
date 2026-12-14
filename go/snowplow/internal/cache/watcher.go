@@ -289,6 +289,14 @@ type ResourceWatcher struct {
 	// re-registered and 404 forever. Guarded by rw.mu; nil until first use.
 	unservedVersions map[schema.GroupVersionResource]struct{}
 
+	// syncBarrierWaited is the informer set the Step 7 barrier
+	// (WaitAllInformersSynced) waited on in its LAST pass: the types a later
+	// boot step need not wait on again (#1815, the literal warm's second
+	// round). Written per pass, read by SyncBarrierWaitedOn; it changes no
+	// barrier behaviour. An atomic pointer, so the barrier's snapshot keeps
+	// its read lock; nil until the barrier runs.
+	syncBarrierWaited atomic.Pointer[map[schema.GroupVersionResource]struct{}]
+
 	// #870 — build-and-swap state (store_swap.go, store_instance.go). Guarded
 	// by rw.mu like every map above, and listed in perGVRFields, the ONE list
 	// a teardown purges and an install writes.

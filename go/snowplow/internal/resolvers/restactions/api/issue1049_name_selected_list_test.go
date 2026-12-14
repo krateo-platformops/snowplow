@@ -25,8 +25,6 @@ import (
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/endpoints"
 	"github.com/krateo-platformops/plumbing/jwtutil"
-	"github.com/krateo-platformops/plumbing/ptr"
-	templates "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/rbac"
 
@@ -51,9 +49,7 @@ func newI1049Watcher(t *testing.T) {
 	t.Setenv("RESOLVED_CACHE_ENABLED", "true")
 	cache.ResetResolvedCacheForTest()
 	cache.ResetDepsForTest()
-	ResetClusterListAsyncStateForTest()
 	t.Cleanup(func() {
-		ResetClusterListAsyncStateForTest()
 		cache.ResetResolvedCacheForTest()
 		cache.ResetDepsForTest()
 	})
@@ -301,37 +297,6 @@ func TestIssue1049_InternalDispatch_NameSelectedListCarriesTheName(t *testing.T)
 		if raw, served, err := dispatchViaInternalRESTConfig(ctx, buildCall(http.MethodGet, path+q)); served || raw != nil || !isRegateDenied(err) {
 			t.Fatalf("branch C %q: want the apiserver's 403; served=%v err=%v", q, served, err)
 		}
-	}
-}
-
-// TestIssue1049_ClusterListCollapse_NameScopedClusterGrant: the collapse's own
-// RBAC gate (gate 5) checks the collapsed call with its query, so a requester
-// whose cluster grant is `list resourceNames: [x]` takes the collapse for a
-// `metadata.name=x` iterator, exactly as its serve gate allows that call.
-func TestIssue1049_ClusterListCollapse_NameScopedClusterGrant(t *testing.T) {
-	withClusterListCollapseEnabledForTest(t)
-	newI1049Watcher(t)
-	cache.ResetClusterListCellCountersForTest()
-	stage := &templates.API{
-		Name: "sel",
-		Path: `${ "/apis/widgets.krateo.io/v1/namespaces/" + . + "/widgets?fieldSelector=metadata.name%3Dx" }`,
-		Verb: ptr.To(http.MethodGet),
-		DependsOn: &templates.Dependency{
-			Iterator: ptr.To(`["team-a","team-b"]`),
-		},
-	}
-	for round := 0; round < 2; round++ {
-		warm0, _ := cache.ClusterListCellCounters()
-		got := namesIn(q618Resolve(t, i1049Ctx(i1049ClusterUser), stage)["sel"])
-		if !eqNames(got, []string{"x"}) {
-			t.Fatalf("round %d: iterator got %v, want [x]", round, got)
-		}
-		warm1, _ := cache.ClusterListCellCounters()
-		if round == 1 && warm1 == warm0 {
-			t.Fatalf("RED #1049 round 1: the warm collapse was not taken — gate 5 checked the collapsed " +
-				"call without the Name its metadata.name selector carries")
-		}
-		q618WaitAsyncPopulate(t)
 	}
 }
 

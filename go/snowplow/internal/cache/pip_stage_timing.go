@@ -9,7 +9,8 @@
 //
 //   C3: per-call apistageContentServe hit/miss/elapsed
 //   C4: populateCohortGateMemo permitAll/input/kept/elapsed
-//   Defensive: dispatch + parse + put + envelope bytes (cluster_list.go)
+//   Defensive: dispatch + parse + put + envelope bytes of a cluster-scope
+//              prefetch (no writer since #1815; the fields read 0)
 //
 // CONCURRENCY: one PIPStageTimingSink is created per seedOneRestaction /
 // seedOneWidget invocation and attached to that goroutine's context.
@@ -53,45 +54,24 @@ type PIPStageTiming struct {
 
 	// ElapsedMs is the wall-clock from stage-start to stage-end (the
 	// outer for-loop iteration in resolve.go's stage loop). Includes
-	// endpoint resolution + cluster-list gate check + iterator dispatch
-	// + apistage-content serve.
+	// endpoint resolution + iterator dispatch + apistage-content serve.
 	ElapsedMs int64 `json:"elapsed_ms"`
 
-	// ClusterListAttempted is true when attemptClusterListCollapse was
-	// reached for the stage. Since Ship S.1 removed the per-RA opt-in
-	// (formerly ClusterListWhenAllowed), the resolver evaluates the gate
-	// for EVERY iterator stage, so this is true whenever the stage had an
-	// iterator the resolver could attempt to collapse.
+	// ClusterListAttempted, ClusterListUsed and ClusterListDenyGate are
+	// DORMANT (#1815): the resolver no longer replaces an iterator stage's
+	// per-item calls with one cluster-scope call, so nothing sets them and
+	// they read false / false / 0. They stay in the record's JSON shape
+	// until #1822 removes them with the refresher's dormant cluster_list
+	// tier.
 	ClusterListAttempted bool `json:"cl_attempt"`
 
-	// ClusterListUsed reports the outcome of the gate: true means the
-	// helper returned useClusterList=true and tmp was collapsed to a
-	// single cluster-scope call. False means a deny — see
-	// ClusterListDenyGate.
 	ClusterListUsed bool `json:"cl_used"`
 
-	// ClusterListDenyGate is the gate number (1-9) that triggered the
-	// false return from attemptClusterListCollapse — see cluster_list.go.
-	// 0 means no deny (gate passed, ClusterListUsed=true) OR the helper
-	// was not attempted. Values:
-	//   1 — collapse INERT (Ship S.1-re sequencing gate; S.2 flips clusterListCollapseEnabled)
-	//   2 — cache-off / snapshot pre-readiness / apistage substrate absent
-	//   3 — no iterator on the stage
-	//   4 — GVR derivation failed (iterator path not namespace-scoped)
-	//   5 — RBAC permission deny
-	//   6 — dispatch returned non-servable (rare — pre-sync informer)
-	//   7 — shape check failed (cluster-list multi-element check)
-	//   8 — the cell is cold: per-item fallback, async populate scheduled
-	//   9 — the stage's verb is not a plain GET: a collapse would replace its
-	//       calls with a GET they are not (#1011)
-	//   10 — the stage's endpoint is not snowplow's own cluster (#1017);
-	//       checked before 9 (own cluster first, then the verb)
 	ClusterListDenyGate int `json:"cl_deny_gate"`
 
 	// IteratorCalls is the number of inner-call elements the bounded
-	// errgroup dispatched for this stage. For a cluster-list-collapsed
-	// stage this is 1. For a per-NS iterator path with no collapse, this
-	// is the number of namespaces matched by the iterator query.
+	// errgroup dispatched for this stage: for a per-namespace iterator
+	// stage, the number of namespaces matched by the iterator query.
 	IteratorCalls int `json:"iter_calls"`
 
 	// IteratorElapsedMs is the wall-clock from g.SetLimit() to
@@ -118,9 +98,8 @@ type PIPStageTiming struct {
 	// ApistageMemoPermitAll — Ship 0.30.193 Checkpoint 4. The last-seen
 	// CohortNSACL verdict for this stage's content (true = cluster-wide
 	// list grant; false = namespace-scoped). When a stage produces N
-	// content entries (iterator path with no collapse) this captures the
-	// verdict of the most-recent populate; for the cluster-list collapse
-	// path there is one entry so the value is unambiguous.
+	// content entries (an iterator stage) this captures the verdict of the
+	// most-recent populate.
 	ApistageMemoPermitAll bool `json:"memo_permit_all"`
 
 	// ApistageMemoInputCount — Ship 0.30.193 Checkpoint 4. The
@@ -142,32 +121,18 @@ type PIPStageTiming struct {
 	// RBAC fast-path on >10K items).
 	ApistageMemoPopulateElapsedMs int64 `json:"memo_populate_elapsed_ms"`
 
-	// DefensiveDispatchElapsedMs — Ship 0.30.193 Defensive prefetch
-	// breakdown. The dispatchViaInformer call inside
-	// attemptClusterListCollapse (cluster_list.go:213) that produces the
-	// raw cluster-scope envelope. Cluster-list collapse path only;
-	// non-collapse stages leave this 0.
+	// DefensiveDispatchElapsedMs, DefensiveParseElapsedMs,
+	// DefensivePutElapsedMs and DefensiveEnvelopeBytes — Ship 0.30.193: the
+	// dispatch, parse, Put and envelope size of a cluster-scope prefetch.
+	// DORMANT (#1815): their one writer went with the cluster-scope
+	// replacement of iterator stages, so they read 0. Removed with the other
+	// dormant fields in #1822.
 	DefensiveDispatchElapsedMs int64 `json:"defensive_dispatch_elapsed_ms"`
 
-	// DefensiveParseElapsedMs — Ship 0.30.193 Defensive prefetch
-	// breakdown. The parseListEnvelope call inside
-	// attemptClusterListCollapse (cluster_list.go:268) — the SECOND
-	// unmarshal whose cost was never measured. If this dominates, the
-	// fix is to dedup the double-unmarshal between validateClusterListShape
-	// and parseListEnvelope.
 	DefensiveParseElapsedMs int64 `json:"defensive_parse_elapsed_ms"`
 
-	// DefensivePutElapsedMs — Ship 0.30.193 Defensive prefetch
-	// breakdown. The apistageStore.Put call inside
-	// attemptClusterListCollapse (cluster_list.go:273) — the LRU insert
-	// of the validated envelope.
 	DefensivePutElapsedMs int64 `json:"defensive_put_elapsed_ms"`
 
-	// DefensiveEnvelopeBytes — Ship 0.30.193 Defensive prefetch
-	// breakdown. The byte length of the dispatched cluster-scope
-	// envelope (cluster_list.go:213's rawEnvelope). At 29,907 compositions
-	// this is expected to be ~100 MB; a smaller value means the
-	// dispatch returned a subset (informer not fully synced).
 	DefensiveEnvelopeBytes int64 `json:"defensive_envelope_bytes"`
 }
 
@@ -272,8 +237,7 @@ func (s *PIPStageTimingSink) AccumulateContentServe(hit bool, elapsedMs int64) {
 
 // AccumulateMemoPopulate records ONE populateCohortGateMemo outcome
 // into the in-flight stage. permitAll / inputCount / keptCount are
-// overwritten (the LAST populate's values win — at the cluster-list
-// collapse path there is exactly one populate per stage). elapsedMs
+// overwritten (the LAST populate's values win). elapsedMs
 // is accumulated (multi-populate stages sum). Nil-safe.
 func (s *PIPStageTimingSink) AccumulateMemoPopulate(permitAll bool, inputCount, keptCount int, elapsedMs int64) {
 	if s == nil {
@@ -290,8 +254,8 @@ func (s *PIPStageTimingSink) AccumulateMemoPopulate(permitAll bool, inputCount, 
 	s.current.ApistageMemoPopulateElapsedMs += elapsedMs
 }
 
-// AccumulateDefensive records the defensive-prefetch sub-stage timings
-// from attemptClusterListCollapse into the in-flight stage. envBytes
+// AccumulateDefensive records the defensive-prefetch sub-stage timings into
+// the in-flight stage. No production caller since #1815 (#1822). envBytes
 // is overwritten (one defensive prefetch per stage); dispatch / parse
 // / put elapsed are accumulated (back-compat for any future
 // multi-defensive flow). Nil-safe.

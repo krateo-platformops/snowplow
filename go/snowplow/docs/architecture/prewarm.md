@@ -41,7 +41,7 @@ the current tree (docs-standard, 2026-08-06); anchors are file + function names.
  │             • lazyRegister + DiscoverGroupResources register informers        │
  │ Step 6  settleRegisteredSet  ── let the discovered informer set stop growing  │
  │ Step 7  WaitAllInformersSynced  ── the SYNC BARRIER (cache/phase1.go)         │
- │ Step 7.5 content pre-warm + cluster_list pre-warm   (behind 503 readiness)    │
+ │ Step 7.5 literal stages, then content pre-warm      (behind 503 readiness)    │
  │ Step 7.6 ENGINE BOOT SEED — SYNCHRONOUS, before readiness:                    │
  │           StartPrewarmEngine → scopeKindBoot → rePrewarmBoot                  │
  │             ① RE-WALK both roots, FRESH visited map, AFTER the sync barrier   │

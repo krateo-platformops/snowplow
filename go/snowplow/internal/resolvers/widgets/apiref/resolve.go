@@ -542,7 +542,7 @@ func Resolve(ctx context.Context, opts ResolveOptions) (map[string]any, error) {
 
 // identityForMemo reads the RBAC-determining identity (username + groups) off
 // ctx — the SAME xcontext.UserInfo the RESTAction resolver reads to RBAC-filter
-// the list (refilter.go / cluster_list.go / ra_full_list.go). On the seed path
+// the list (refilter.go / ra_full_list.go). On the seed path
 // withCohortSeedContext installs it via xcontext.WithUserInfo(cohort.Username,
 // cohort.Groups). A UserInfo-err (no identity on ctx) yields ("", nil) — a
 // distinct, non-colliding identity segment; the memo simply never cross-serves

@@ -173,6 +173,13 @@ func (rw *ResourceWatcher) retireUnservedVersion(gvr schema.GroupVersionResource
 	return registered
 }
 
+// RetireUnservedVersionForTest retires gvr as #807 does when its CRD stops
+// serving it: blocked from registering, its informer (if any) torn down.
+// TEST-ONLY (cross-package arms).
+func (rw *ResourceWatcher) RetireUnservedVersionForTest(gvr schema.GroupVersionResource) {
+	rw.retireUnservedVersion(gvr, confirmRetractRefusedVersionPruned)
+}
+
 // unblockServedVersions lifts the block on every GVR the CRD serves again.
 func (rw *ResourceWatcher) unblockServedVersions(served []schema.GroupVersionResource) {
 	if rw == nil || len(served) == 0 {

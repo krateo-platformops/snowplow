@@ -173,14 +173,12 @@ type refresher struct {
 	// idempotent dedup, unbounded so a dirty-mark is NEVER dropped.
 	clusterListQueue workqueue.TypedRateLimitingInterface[string]
 
-	// clusterListKeys is the set of L1 keys known to belong to the
-	// cluster_list cell tier. Populated by EnqueueClusterListRefresh on
-	// every cluster_list cell registration (PIP boot pre-warm Step 7.5,
-	// async populate on cold-miss, or the dep-tracker dirty-mark hook
-	// when the dirtied key matches a known cluster_list cell). The
+	// clusterListKeys is the set of L1 keys registered to the cluster_list
+	// cell tier (RegisterClusterListKey / EnqueueClusterListRefresh). The
 	// dep-tracker SetRefreshHook callback consults this set to decide
 	// whether a dirty-marked key should go to clusterListQueue
-	// (high-priority tier) or the normal queue.
+	// (high-priority tier) or the normal queue. #1815: no production code
+	// registers a key any more — the tier is dormant, removed in #1822.
 	//
 	// Concurrency: sync.Map — read-mostly. Cluster_list cell cardinality
 	// is bounded (~10-15 GVRs at 50K prod scale) so contention is trivial.
@@ -422,7 +420,6 @@ func refresherSingleton() *refresher {
 			normalStamps:      normalStamps,
 			clusterListStamps: clStamps,
 			viewedStamps:      vStamps,
-			clusterListQueue:  newRefresherTierQueue("refresher_cluster_list", clRL, work, clStamps, nil),
 			inFlightKeys:      map[string]bool{},
 			handlers:          map[string]RefreshFunc{},
 			resolveLatency:    newP2Quantile(0.95),
@@ -432,6 +429,16 @@ func refresherSingleton() *refresher {
 		// #1069 — the normal tier's shutdown also releases a parked reserved worker.
 		r.queue = newRefresherTierQueue("refresher_normal", rl, work, normalStamps, func(q workqueue.TypedInterface[string]) workqueue.TypedInterface[string] {
 			return &shutdownNotifyingQueue{TypedInterface: q, onShutDown: r.wakeReservedOnShutdown}
+		})
+		// #1815 — the cluster_list tier wakes an idle worker on EVERY insert,
+		// exactly as the viewed tier does: a direct Add, the floor deferral's
+		// release, and the delaying queue's retry re-add all go through the
+		// waking wrapper. Before #1815 it was built with no wake: a worker
+		// probes this tier only before it blocks in the normal tier's Get, so on
+		// an idle pool a cluster_list key waited for unrelated normal-tier work
+		// (minutes on a quiet cluster; never, on one with none).
+		r.clusterListQueue = newRefresherTierQueue("refresher_cluster_list", clRL, work, clStamps, func(q workqueue.TypedInterface[string]) workqueue.TypedInterface[string] {
+			return &wakingQueue{TypedInterface: q, wake: r.wakeClusterList}
 		})
 		r.viewedQueue = newViewedQueue(vRL, r.wakeViewed, work, vStamps)
 		r.viewedDeferral = newFloorDeferral(r, tierViewed)
@@ -742,11 +749,8 @@ func (r *refresher) onDirtyMark(l1Key string, triggerGVR schema.GroupVersionReso
 	r.markDirty(l1Key, windowNow())
 	// Path 3.2 / 0.30.218 — two-tier dispatch. If the key is a
 	// registered cluster_list cell, route it to the
-	// HIGH-PRIORITY tier; otherwise the normal tier. The
-	// clusterListKeys set is populated by PIP boot pre-warm
-	// (phase1_clusterlist_prewarm.go) AND by
-	// EnqueueClusterListRefresh from cluster_list.go's
-	// cold-miss async-populate path.
+	// HIGH-PRIORITY tier; otherwise the normal tier (#1815: nothing
+	// registers one in production; the tier is dormant, #1822).
 	//
 	// #765 — a key open on a page (an armed /refreshes subscription) goes to the
 	// VIEWED tier, drained first. Checked AFTER markDirty: an arm racing this mark
@@ -846,11 +850,9 @@ func ClusterListKeyCountForTest() int {
 }
 
 // EnqueueClusterListRefresh schedules an L1 re-resolve via the
-// HIGH-PRIORITY cluster_list tier. Used by cluster_list.go's cold-miss
-// async-populate path: a customer /call hits an unpopulated cluster_list
-// cell, falls back to the per-NS iterator path for THAT request, and
-// triggers an async populate via this method so the NEXT customer of
-// the same cell hits warm. Path 3.2 / 0.30.218.
+// HIGH-PRIORITY cluster_list tier. Path 3.2 / 0.30.218. No production
+// caller since #1815 removed the cold-miss populate that used it; the tier
+// is dormant and goes in #1822.
 //
 // Also registers l1Key in the cluster_list tier (so future
 // dep-tracker dirty-marks of the same key route here too). Idempotent
@@ -974,8 +976,27 @@ func (r *refresher) processNext(ctx context.Context) bool {
 			r.leftNormalGet(true)
 			r.normalStamps.take(key) // #1070: the wake key is no refresh; drop its stamp
 			r.queue.Done(key)
-			if r.viewedQueue != nil && r.viewedQueue.Len() > 1 {
-				r.wakeViewed()
+			// #1815 — the cluster_list tier wakes through the same key, and the
+			// queue holds one copy of it: a viewed wake and a cluster_list wake
+			// added before a worker takes the key arrive as ONE wake. So the
+			// chain counts the keys waiting in BOTH tiers: this worker takes one,
+			// another is woken for the rest. The viewed wake keeps its slot gate
+			// (#799 B3); a cluster_list key needs no viewed slot, and a worker
+			// leaving the normal Get always has the unviewed slot to take it.
+			var viewedLen, clusterListLen int
+			if r.viewedQueue != nil {
+				viewedLen = r.viewedQueue.Len()
+			}
+			if r.clusterListQueue != nil {
+				clusterListLen = r.clusterListQueue.Len()
+			}
+			if viewedLen+clusterListLen > 1 {
+				if viewedLen > 0 {
+					r.wakeViewed()
+				}
+				if clusterListLen > 0 {
+					r.wakeClusterList()
+				}
 			}
 			return true
 		}

@@ -39,8 +39,8 @@
 //      separate typed factory scoped to AUTHN_NAMESPACE and is not routed here.
 //   2. the resolver informer pivot — a dedicated gate before Gate 6 falls the
 //      call through to the apiserver with ReasonInformerSensitive. Because the
-//      identity-free content layers (apistage content, cluster-list collapse,
-//      the refresher's RefreshContentEntry) store ONLY envelopes the informer
+//      identity-free content layers (apistage content, the refresher's
+//      RefreshContentEntry) store ONLY envelopes the informer
 //      served, no Secret envelope ever reaches them.
 //   3. resolved-output cells — a resolve that dispatched a sensitive read bumps
 //      the SensitiveTouchedSink and every resolved-output Put site declines, so

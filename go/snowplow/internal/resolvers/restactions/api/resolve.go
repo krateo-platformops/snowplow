@@ -746,7 +746,7 @@ func (r *resolveRun) recordStageFailure(id string, apiCall *templates.API, msg s
 
 // emptyPlan is C-3 (a normal "continue" condition): a stage whose plan has no
 // request to send — an iterator that evaluated to zero items (planStage), or
-// one whose every item a guard refused (collapseOrFanoutPlan, after
+// one whose every item a guard refused (fanoutPlan, after
 // failRefusedItems recorded each refusal). Benign and per-resolve — DEBUG, not
 // the WARN that dominates the healthy-cluster firehose. The stage's dict[id]
 // stays unset.
@@ -782,16 +782,20 @@ func (r *resolveRun) emptyPlan(id string, apiCall *templates.API) {
 	r.log.Debug("empty request options for http call", slog.Any("name", id))
 }
 
-// collapseOrFanoutPlan builds the per-stage RequestOptions slice (the call
-// plan) from the elements planStage planned, once the stage's endpoint is
-// resolved. It replaces the inline P5f+P5g+P5h block verbatim: the request
+// fanoutPlan builds the per-stage RequestOptions slice (the call plan) from the
+// elements planStage planned, once the stage's endpoint is resolved: the request
 // options are rendered (renderRequestOptions; none valid → emptyPlan + an empty
-// return, which the orchestrator treats as C-3), then the Ship D.5
-// cluster-list collapse (rebinding tmp + setting the st timing fields), then
-// the 0.30.92 lazy informer register. st is the per-stage timing struct (a
-// loop-local value, passed by pointer) — its ClusterList* fields are written
-// here exactly as before. Returns tmp (possibly empty for C-3).
-func (r *resolveRun) collapseOrFanoutPlan(provCtx context.Context, id string, apiCall *templates.API, ep endpoints.Endpoint, elems []any, st *cache.PIPStageTiming) []httpcall.RequestOptions {
+// return, which the orchestrator treats as C-3), then the 0.30.92 lazy informer
+// register. Returns tmp (possibly empty for C-3).
+//
+// #1815 — ONE call per iterator item, always. The Ship D.5 cluster-list
+// collapse (attemptClusterListCollapse) that replaced a namespaced iterator's
+// per-item LISTs with ONE cluster-scope LIST is removed: it answered each item
+// with every namespace the caller may list, in one envelope instead of one per
+// item, and from a plain cell no insert of its refresher tier woke. Each item's
+// namespaced LIST is a content call of its own (apistageContentServe), served
+// from that namespace's incremental list cell when the GVR is servable.
+func (r *resolveRun) fanoutPlan(provCtx context.Context, id string, apiCall *templates.API, ep endpoints.Endpoint, elems []any) []httpcall.RequestOptions {
 	// #1112 D2 — the #288 shape guard judges the path only when the stage dials
 	// this cluster's apiserver (the provenance runStage marked on provCtx); a
 	// write item any guard refuses is a stage failure with its reason, never a
@@ -801,44 +805,6 @@ func (r *resolveRun) collapseOrFanoutPlan(provCtx context.Context, id string, ap
 	if len(tmp) == 0 {
 		r.emptyPlan(id, apiCall)
 		return tmp
-	}
-
-	// Ship D.5 (0.30.152) — cluster-list-when-allowed iterator
-	// collapse. When the RA opts in AND the requester holds
-	// cluster-scope `list` on the target GVR AND
-	// cache + Ship B snapshot are ready, attemptClusterListCollapse
-	// pre-dispatches a SINGLE cluster-scope LIST, validates its
-	// shape (AC-D5.14), Puts the envelope under the identity-free
-	// apistage key, and returns a 1-element tmp slice. The existing
-	// worker loop then runs apistageContentServe which Get-hits the
-	// cache + applies the per-user gateContentEnvelope narrowing —
-	// no double-dispatch, no special-case in the worker.
-	//
-	// Default-off + RBAC-deny + shape-fail all yield
-	// useClusterList=false; tmp keeps its iterator fan-out and the
-	// path is byte-identical to pre-D.5 (AC-D5.6).
-	//
-	// Ship 0.30.192 — capture cluster_list outcome + deny gate for
-	// per-stage timing instrumentation. The third return value is
-	// the deny-gate number (0 = no deny, 2-7 = which gate); see
-	// cache/pip_stage_timing.go PIPStageTiming.ClusterListDenyGate
-	// for the value table.
-	//
-	// Ship S.1 — the per-RA opt-in field (ClusterListWhenAllowed) was
-	// removed. attemptClusterListCollapse is now reached for every
-	// iterator stage (its own gates 2-5 decide servability), so
-	// ClusterListAttempted is true whenever the resolver evaluates the
-	// gate. The old `ptr.Deref(apiCall.ClusterListWhenAllowed, false)`
-	// gate-attempt signal is gone with the field.
-	st.ClusterListAttempted = true
-	if newTmp, useClusterList, denyGate := attemptClusterListCollapse(
-		provCtx, r.log, apiCall, r.dict, ep, r.apistageStore, r.apistageEnabled); useClusterList {
-		tmp = newTmp
-		st.ClusterListUsed = true
-		st.ClusterListDenyGate = denyGate // 0 on success
-	} else {
-		st.ClusterListUsed = false
-		st.ClusterListDenyGate = denyGate
 	}
 
 	// 0.30.92 widening: lazy-register the informer for every
@@ -2223,11 +2189,10 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 		slog.Bool("uaf", uafActive))
 
 	// Build the per-stage call plan from the planned elements: request
-	// options + Ship D.5 cluster-list collapse + 0.30.92 lazy informer
-	// register (the stageTiming.ClusterList* fields are written inside). An
+	// options (one per item, #1815) + 0.30.92 lazy informer register. An
 	// empty tmp (every item refused) is C-3 (emptyPlan ran inside) — the
 	// orchestrator owns the recordStageTiming()+continue.
-	tmp := r.collapseOrFanoutPlan(provCtx, id, apiCall, ep, elems, &stageTiming)
+	tmp := r.fanoutPlan(provCtx, id, apiCall, ep, elems)
 	st.planned(apiCall.DependsOn != nil && ptr.Deref(apiCall.DependsOn.Iterator, "") != "",
 		isSA || apiCall.EndpointRef == nil, len(tmp))
 	if len(tmp) == 0 {
@@ -2288,9 +2253,8 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 	itemErrs := newStageSlots(len(tmp))
 
 	// Ship 0.30.192 — record iterator fan-out cost. tmp slice
-	// length is the call count (1 after cluster-list collapse,
-	// N per-NS after the iterator path); iterStart anchors the
-	// wall-clock that g.Wait() closes below.
+	// length is the call count (one per iterator item); iterStart
+	// anchors the wall-clock that g.Wait() closes below.
 	stageTiming.IteratorCalls = len(tmp)
 	iterStart := time.Now()
 
@@ -2643,9 +2607,9 @@ func resolveStages(ctx context.Context, opts ResolveOptions) (map[string]any, *S
 	}
 
 	// Ship 2a (0.30.209) — the per-serve removeManagedFields(dict) walk is
-	// GONE. managedFields is now stripped ONCE at the four item-
-	// materialisation sites (parseListEnvelope, validateClusterListShape,
-	// gateGetEnvelope, gateListEnvelope→parseListEnvelope), where the item
+	// GONE. managedFields is now stripped ONCE at the item-
+	// materialisation sites (parseListEnvelope, gateGetEnvelope,
+	// gateListEnvelope→parseListEnvelope), where the item
 	// map is still private. With the Ship 2a SHALLOW envelope, this walk
 	// delete(v, "managedFields") wrote the SHARED entry.Items maps in place,
 	// racing concurrent serves reads (the -race in
@@ -2858,8 +2822,7 @@ func lazyRegisterInnerCallPaths(ctx context.Context, log *slog.Logger, opts []ht
 // called at the end of Resolve. Ship 2a (0.30.209) removed it: with the
 // shallow envelope it wrote the shared entry.Items in place (a data
 // race), and managedFields is now stripped once at the item-
-// materialisation sites (stripManagedFields in apistage.go /
-// cluster_list.go). The function is intentionally deleted rather than
+// materialisation sites (stripManagedFields in apistage.go). The function is intentionally deleted rather than
 // parked — feedback_no_park_broken_behind_flag.
 
 // k8sListGVR reports whether path is a Kubernetes collection LIST (an

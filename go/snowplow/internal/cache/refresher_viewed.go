@@ -125,7 +125,9 @@ func ViewedRefreshFromContext(ctx context.Context) bool {
 }
 
 // viewedWakeKey is the reserved normal-queue item that wakes an idle worker for
-// the viewed tier. A real L1 key is a hex hash; this cannot collide with one.
+// a priority tier: the viewed tier (wakeViewed) and, since #1815, the
+// cluster_list tier (wakeClusterList). The woken worker re-probes both. A real
+// L1 key is a hex hash; this cannot collide with one.
 const viewedWakeKey = "\x00refresher:viewed-wake"
 
 // refreshTier is the queue a dequeue came from.
@@ -426,6 +428,27 @@ func (r *refresher) endViewed() {
 	r.viewedActive--
 	r.priorityGetMu.Unlock()
 	r.viewedDeferral.backlogFell() // #1570: a floored viewed key may be due now
+}
+
+// wakeClusterList announces cluster_list work (#1815). A worker probes the
+// cluster_list tier in nextDequeue only BEFORE it blocks in the normal tier's
+// Get, so a worker already blocked there must be handed the wake key: it then
+// leaves the Get, releases its unviewed slot and re-probes (processNext), and
+// the cluster_list tier is probed before the normal Get. With no worker
+// blocked, every unviewed worker is in a job and re-probes on its return, so no
+// wake is needed.
+//
+// CORRECT BY CONSTRUCTION: the key is added BEFORE this reads normalGetBlocked
+// under priorityGetMu, and a worker's probe and its normalGetBlocked++ are one
+// section of the same lock: either that section saw the key, or this read sees
+// the worker blocked.
+func (r *refresher) wakeClusterList() {
+	r.priorityGetMu.Lock()
+	blocked := r.normalGetBlocked > 0
+	r.priorityGetMu.Unlock()
+	if blocked {
+		r.queue.Add(viewedWakeKey)
+	}
 }
 
 // leftNormalGet ends a worker's normal-tier Get (#1069); release also gives back

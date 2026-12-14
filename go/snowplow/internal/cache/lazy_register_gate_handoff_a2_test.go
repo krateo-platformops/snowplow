@@ -31,7 +31,7 @@
 //
 // ATTRIBUTION, not inference: each arm asserts memo state via
 // ResourceVerbsMemoHasGVForTest, because only the GATE writes that memo — the
-// confirm path (resourceTypeServed) never does. Arm A proves the gate fetched
+// confirm path (lookupGroupVersions) never does. Arm A proves the gate fetched
 // (empty → populated); Arm B proves the gate could not have (already
 // populated), so its single round-trip is necessarily the prime's. Without
 // that, a +1 in Arm B would be equally consistent with the gate re-fetching.

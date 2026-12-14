@@ -1,6 +1,6 @@
 // fc3_iterator_empty_records_listedge_test.go — #279 C3 ROOT-FIX falsifiers.
 //
-// DEFECT (TRACED, resolve.go collapseOrFanoutPlan): an iterator stage that fans
+// DEFECT (TRACED, resolve.go fanoutPlan): an iterator stage that fans
 // over ZERO items returns before the per-call edge-3 loop (`for i := range tmp`),
 // so the fanned GVR's (gvr, ns, "*") LIST dep edge is never recorded under the
 // widget L1 key. The warm cell is then invalidated by nothing on a later CR ADD
@@ -131,7 +131,7 @@ func TestFC3_IteratorEmpty_RecordsFannedListEdge(t *testing.T) {
 	}
 	if !fc3EdgesHaveFannedGVR(emptyKey) {
 		t.Fatalf("#279 RED (expected on the UNFIXED tree): an iterator stage fanning over an EMPTY prior "+
-			"list short-circuited in collapseOrFanoutPlan BEFORE the edge-3 loop, so the fanned GVR %s "+
+			"list short-circuited in fanoutPlan BEFORE the edge-3 loop, so the fanned GVR %s "+
 			"recorded NO (gvr,ns,\"*\") LIST edge under %q → a later CR ADD dirty-marks nothing "+
 			"(stale-negative, #279). The fix records the static-skeleton LIST edge. EdgesUnder=%v",
 			fanned.String(), emptyKey, cache.Deps().EdgesUnder(emptyKey))

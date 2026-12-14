@@ -139,7 +139,7 @@ func (d *skip119Disco) ServerResourcesForGroupVersion(gv string) (*metav1.APIRes
 	}
 	d.mu.Unlock()
 
-	// The confirm path (resourceTypeServed) reads this: a resource name present
+	// The confirm path (lookupGroupVersions) reads this: a resource name present
 	// here flips conjunct-4 typeConfirmed → servable. Absent (or empty) → the
 	// GVR stays unconfirmed → not servable (the pre-heal post-startup-CRD state).
 	list := &metav1.APIResourceList{GroupVersion: gv}

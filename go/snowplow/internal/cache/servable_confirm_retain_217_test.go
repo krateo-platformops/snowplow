@@ -1,6 +1,6 @@
 // servable_confirm_retain_217_test.go — #217 three-state servable confirmation.
 //
-// DEFECT (TRACED): resourceTypeServed (servable.go:821) returns FALSE on a
+// DEFECT (TRACED, pre-#217): the confirm's discovery answer returned FALSE on a
 // discovery ERROR, conflating "discovery UNKNOWN" with "resource ABSENT".
 // applyConfirmLocked (servable.go:308, else ~:322) then RETRACTS a granted
 // confirmation on typeServed==false → conjunct-4 (watcher.go:2371) fails →
@@ -9,7 +9,8 @@
 // degradation).
 //
 // FIX: make conjunct-4 THREE-STATE (mirror groupAuthoritativelyAbsent's
-// fail-open, servable.go:946-995): resourceTypeServed → (served, known);
+// fail-open): the confirm's discovery answer (groupVersionServed → resultFor,
+// since #1815 reached through lookupGroupVersions) → (served, known);
 // applyConfirmLocked RETRACTS only on a known-ABSENT successful discovery and
 // RETAINS (leaves rw.confirmed intact) on UNKNOWN — counting the DETECTOR
 // servable_confirm_retained_unknown_total{reason}. Fail-open, NOT fail-STUCK: a

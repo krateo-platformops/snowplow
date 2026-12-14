@@ -70,6 +70,7 @@ package cache
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -79,6 +80,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	clientcache "k8s.io/client-go/tools/cache"
 
+	"github.com/krateo-platformops/snowplow/internal/pagebudget"
 	"github.com/krateo-platformops/snowplow/internal/redact"
 )
 
@@ -393,8 +395,8 @@ func (rw *ResourceWatcher) WaitAllInformersSynced(ctx context.Context) error {
 	// long a single WaitForCacheSync pass can block on a slow/stuck informer
 	// (a child ctx, NOT the outer 900s budget). Quiescence is the
 	// set-stability window after which we accept "good enough".
-	passGrace := time.Duration(env.Int("PHASE1_SYNC_PASS_GRACE_SECONDS", 45)) * time.Second
-	quiescence := time.Duration(env.Int("PHASE1_SYNC_QUIESCENCE_SECONDS", 10)) * time.Second
+	passGrace := phase1SyncPassGrace()
+	quiescence := phase1SyncQuiescence()
 
 	// Set-stability tracking across passes (touched only in this goroutine).
 	lastCount := -1
@@ -417,12 +419,14 @@ func (rw *ResourceWatcher) WaitAllInformersSynced(ctx context.Context) error {
 		countBefore := len(rw.informers)
 		syncs := make([]clientcache.InformerSynced, 0, countBefore)
 		gvrs := make([]schema.GroupVersionResource, 0, countBefore)
+		waited := make(map[schema.GroupVersionResource]struct{}, countBefore)
 		for gvr, gi := range rw.informers {
-			inf := gi.Informer()
-			syncs = append(syncs, func() bool { return inf.HasSynced() || rw.listRefusedNow(gvr) }) // #1532
+			syncs = append(syncs, rw.syncedOrRefused(gvr, gi.Informer()))
 			gvrs = append(gvrs, gvr)
+			waited[gvr] = struct{}{}
 		}
 		rw.mu.RUnlock()
+		rw.syncBarrierWaited.Store(&waited) // #1815: the set this pass waits on
 
 		if len(syncs) == 0 {
 			// Nothing registered — vacuously synced.
@@ -521,6 +525,364 @@ func (rw *ResourceWatcher) WaitAllInformersSynced(ctx context.Context) error {
 			slog.String("reason", "set still growing or not yet quiescent — re-snapshotting"),
 		)
 	}
+}
+
+// phase1SyncPassGrace is the bound of ONE Phase-1 sync pass
+// (PHASE1_SYNC_PASS_GRACE_SECONDS, default 45): the longest one pass of the
+// Step 7 barrier, or of WaitInformersSynced, waits on informers that do not
+// sync.
+func phase1SyncPassGrace() time.Duration {
+	return time.Duration(env.Int("PHASE1_SYNC_PASS_GRACE_SECONDS", 45)) * time.Second
+}
+
+// phase1SyncQuiescence is the Step 7 barrier's "good enough" window
+// (PHASE1_SYNC_QUIESCENCE_SECONDS, default 10): once the waited set has been
+// stable this long, a pass that ends with informers still unsynced ends the
+// wait.
+func phase1SyncQuiescence() time.Duration {
+	return time.Duration(env.Int("PHASE1_SYNC_QUIESCENCE_SECONDS", 10)) * time.Second
+}
+
+// syncedOrRefused is the Phase-1 sync waits' exit predicate for one informer
+// (#1532): it has synced, or the apiserver refused its LIST terminally
+// (NotFound / Forbidden), which no reflector retry heals. Shared by the Step 7
+// barrier and WaitInformersSynced so the two cannot drift.
+func (rw *ResourceWatcher) syncedOrRefused(gvr schema.GroupVersionResource, inf clientcache.SharedIndexInformer) clientcache.InformerSynced {
+	return func() bool { return inf.HasSynced() || rw.listRefusedNow(gvr) }
+}
+
+// SyncBarrierWaitedOn reports whether the Step 7 barrier's last pass waited
+// on gvr's informer (false before the barrier ran). A type it waited on, and
+// gave up on if it is still unsynced, needs no second wait.
+func (rw *ResourceWatcher) SyncBarrierWaitedOn(gvr schema.GroupVersionResource) bool {
+	if rw == nil {
+		return false
+	}
+	m := rw.syncBarrierWaited.Load()
+	if m == nil {
+		return false
+	}
+	_, ok := (*m)[gvr]
+	return ok
+}
+
+// phase1SyncPoll is how often WaitInformersSynced re-reads its informers:
+// client-go WaitForCacheSync's own poll period, which the Step 7 barrier uses.
+const phase1SyncPoll = 100 * time.Millisecond
+
+// WaitInformersSynced waits for the informers of gvrs to sync, ALL TOGETHER,
+// under the Step 7 barrier's own policy (WaitAllInformersSynced): passes
+// bounded by phase1SyncPassGrace (a child of ctx), the #1532 exit predicate
+// (syncedOrRefused), the barrier's poll period, and the quiescence rule. The
+// waited set is fixed, so it is stable from the start: the wait ends after
+// the first pass in which every waited informer synced (or was refused), or
+// after the first pass that ends at or past phase1SyncQuiescence from the
+// start. Its bound is therefore at most quiescence + grace (one pass, the
+// grace, at the defaults, where the grace exceeds the quiescence).
+//
+// onSynced (may be nil) is called once per waited gvr, as soon as its
+// informer is seen synced (the first poll included, and a last poll after the
+// wait ends), so a caller can start work on a synced type without waiting for
+// the slowest one. It runs on the waiting goroutine and must not block.
+//
+// It returns the gvrs whose informer has synced when it returns, and the end
+// of its first pass's bound (start + grace). A gvr with no registered
+// informer is not waited on and is not in the result.
+//
+// Unlike WaitAllInformersSynced it waits only on gvrs, not on every
+// registered informer, so an unrelated type the barrier already gave up on
+// cannot cost another pass. A type whose LIST keeps failing transiently (a
+// 5xx, a 429, a timeout) costs at most that bound, never the outer budget.
+// #1815: the literal warm's second round.
+func (rw *ResourceWatcher) WaitInformersSynced(ctx context.Context, gvrs []schema.GroupVersionResource, onSynced func(schema.GroupVersionResource)) (map[schema.GroupVersionResource]bool, time.Time) {
+	out := map[schema.GroupVersionResource]bool{}
+	passGrace, quiescence := phase1SyncPassGrace(), phase1SyncQuiescence()
+	start := time.Now()
+	passEnd := start.Add(passGrace)
+	if rw == nil || rw.mode == modePassthrough || len(gvrs) == 0 {
+		return out, passEnd
+	}
+	type waited struct {
+		gvr      schema.GroupVersionResource
+		inf      clientcache.SharedIndexInformer
+		done     clientcache.InformerSynced
+		reported bool
+	}
+	var ws []*waited
+	rw.mu.RLock()
+	for _, gvr := range gvrs {
+		gi, ok := rw.informers[gvr]
+		if !ok {
+			continue
+		}
+		inf := gi.Informer()
+		ws = append(ws, &waited{gvr: gvr, inf: inf, done: rw.syncedOrRefused(gvr, inf)})
+	}
+	rw.mu.RUnlock()
+	if len(ws) == 0 {
+		return out, passEnd
+	}
+	// poll reads every waited informer (not only up to the first unsynced
+	// one, as WaitForCacheSync does), reports the newly synced ones, and
+	// tells whether every one has synced or been refused.
+	poll := func() bool {
+		all := true
+		for _, w := range ws {
+			if !w.reported && w.inf.HasSynced() {
+				w.reported = true
+				if onSynced != nil {
+					onSynced(w.gvr)
+				}
+			}
+			if !w.done() {
+				all = false
+			}
+		}
+		return all
+	}
+	for {
+		passCtx, cancel := context.WithTimeout(ctx, passGrace)
+		synced := poll()
+		ticker := time.NewTicker(phase1SyncPoll)
+		for !synced {
+			select {
+			case <-passCtx.Done():
+			case <-ticker.C:
+				synced = poll()
+				continue
+			}
+			break
+		}
+		ticker.Stop()
+		cancel()
+		if synced || ctx.Err() != nil || time.Since(start) >= quiescence {
+			break
+		}
+	}
+	poll() // a type that synced since the last tick is reported too
+	for _, w := range ws {
+		if w.reported {
+			out[w.gvr] = true
+		}
+	}
+	return out, passEnd
+}
+
+// TypeConfirmer confirms (conjunct 4) types as they are handed to it: each
+// type that is registered and not confirmed yet, once, through the confirm
+// steps every confirm path shares (lookupGroupVersions, applyConfirms).
+//
+// READS, one group/version at a time (single-flight): a type handed over
+// while its group/version's read runs joins that read; a read is never
+// started for a group/version while another one runs.
+//
+//   - A completed read that says the type IS served (and known) confirms it,
+//     whenever the type was handed over: once listed, a type stays listed.
+//   - Any other answer (absent, unknown, an error) is trusted only from a
+//     read that STARTED after the type was handed over. Listing is not
+//     settled when a type syncs: a CRD created after startup registers
+//     before discovery publishes it, so an older read can omit a type that a
+//     fresh one lists. Such a type waits for (or starts) a fresh read of its
+//     group/version. At most two reads per type, then it is settled.
+//
+// It ONLY CONFIRMS: an answer that the type is not served is applied by no
+// one here. Retractions stay with the paths that own them (the 30 s
+// discovery tick, the registration's confirm, the CRD teardown), so an older
+// read's "absent" can never undo a confirm another path made meanwhile.
+//
+// A group/version whose read hangs holds up only its own types. A type that
+// joined a read started before its hand-over, which then hangs, can linger
+// for up to two read timeouts (that read, then its own) after the round that
+// handed it over: WaitUntil still stops at its deadline, and every goroutine
+// is counted in the watcher's goroutineWG and ends when its read returns or
+// the watcher stops. Each type is applied as soon as a read answers it, under a ctx the caller's cancellation
+// does not reach (pagebudget.Detach, #1115; the registration's confirm-prime
+// likewise runs under context.Background()): an answer that lands after the
+// caller stopped waiting still applies. The discovery client's own request
+// timeout bounds each read. #1815: the literal warm's second round.
+type TypeConfirmer struct {
+	rw   *ResourceWatcher
+	ctx  context.Context
+	mu   sync.Mutex
+	seen map[schema.GroupVersionResource]struct{}
+	gvs  map[string]*gvReads
+	seq  uint64 // hand-overs so far; a read records it when it starts
+	wg   sync.WaitGroup
+	// inflight counts the types handed over and not yet settled, read
+	// synchronously by WaitUntil (wg alone can only be waited on).
+	inflight atomic.Int64
+}
+
+// gvReads is one group/version's read state, guarded by TypeConfirmer.mu.
+type gvReads struct {
+	running *gvRead // the read in flight, nil when none
+	last    *gvRead // the last completed read, nil before the first
+}
+
+// gvRead is one discovery read of a group/version. startSeq is the number of
+// hand-overs when it started, so it started after the hand-over of every type
+// whose seq is <= startSeq. lookup and ok are set before done is closed; ok
+// is false when the read was not made (ctx ended): then it answers nothing.
+type gvRead struct {
+	startSeq uint64
+	done     chan struct{}
+	lookup   gvServedLookup
+	ok       bool
+}
+
+// NewTypeConfirmer returns a confirmer for rw (nil-safe: a nil or
+// passthrough watcher confirms nothing).
+func (rw *ResourceWatcher) NewTypeConfirmer(ctx context.Context) *TypeConfirmer {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return &TypeConfirmer{
+		rw: rw, ctx: pagebudget.Detach(ctx),
+		seen: map[schema.GroupVersionResource]struct{}{}, gvs: map[string]*gvReads{},
+	}
+}
+
+// Confirm starts the confirm of gvr if it is registered, not confirmed and
+// not handed over before; it returns at once (it never blocks on discovery,
+// so it may be called from a wait's onSynced).
+func (c *TypeConfirmer) Confirm(gvr schema.GroupVersionResource) {
+	if c == nil || c.rw == nil || c.rw.mode == modePassthrough {
+		return
+	}
+	rw := c.rw
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, dup := c.seen[gvr]; dup {
+		return
+	}
+	c.seen[gvr] = struct{}{}
+	// The read lock is enough: Stop closes stopCh under the write lock, so a
+	// goroutine counted here is counted before Stop's Wait.
+	rw.mu.RLock()
+	disco := rw.disco
+	_, registered := rw.informers[gvr]
+	_, confirmed := rw.confirmed[gvr]
+	if disco == nil || !registered || confirmed || rw.stopRequestedLocked() {
+		rw.mu.RUnlock()
+		return
+	}
+	rw.goroutineWG.Add(1)
+	rw.mu.RUnlock()
+	c.seq++
+	mySeq := c.seq
+	c.wg.Add(1)
+	c.inflight.Add(1)
+	go func() {
+		defer rw.goroutineWG.Done()
+		defer c.wg.Done()
+		defer c.inflight.Add(-1)
+		c.settle(gvr, mySeq, disco)
+	}()
+}
+
+// settle runs on the type's own goroutine (counted in rw.goroutineWG) until a
+// read answers gvr: a served answer from any completed read, or any answer
+// from a read that started after the hand-over (mySeq). It applies only a
+// served answer.
+func (c *TypeConfirmer) settle(gvr schema.GroupVersionResource, mySeq uint64, disco ResourceTypeDiscovery) {
+	rw := c.rw
+	gv := groupVersionString(gvr)
+	for {
+		c.mu.Lock()
+		st := c.gvs[gv]
+		if st == nil {
+			st = &gvReads{}
+			c.gvs[gv] = st
+		}
+		if last := st.last; last != nil && last.ok {
+			r := last.lookup.resultFor(gvr.Resource)
+			if r.served && r.known {
+				c.mu.Unlock()
+				rw.applyConfirms(c.ctx, []schema.GroupVersionResource{gvr}, map[string]gvServedLookup{gv: last.lookup}, true, confirmRetractWalkConfirm)
+				return
+			}
+		}
+		if last := st.last; last != nil && last.startSeq >= mySeq {
+			c.mu.Unlock()
+			// A read that started after the hand-over says not served, or
+			// could not say: settled, nothing applied. An UNKNOWN answer is
+			// still counted as a retain-on-unknown decision (#217), as the
+			// shared apply step counts it.
+			if last.ok {
+				if r := last.lookup.resultFor(gvr.Resource); !r.known {
+					recordConfirmRetainedUnknown(r.reason)
+				}
+			}
+			return
+		}
+		read := st.running
+		if read == nil {
+			select {
+			case <-rw.stopCh:
+				c.mu.Unlock()
+				return
+			default:
+			}
+			read = &gvRead{startSeq: c.seq, done: make(chan struct{})}
+			st.running = read
+			rw.goroutineWG.Add(1) // this goroutine is counted, so the WaitGroup is not at zero
+			go c.read(disco, gv, gvr, st, read)
+		}
+		c.mu.Unlock()
+		select {
+		case <-read.done:
+		case <-rw.stopCh:
+			return
+		}
+	}
+}
+
+// read makes one discovery read of gv and publishes it as st's last read.
+func (c *TypeConfirmer) read(disco ResourceTypeDiscovery, gv string, gvr schema.GroupVersionResource, st *gvReads, read *gvRead) {
+	defer c.rw.goroutineWG.Done()
+	lookups, ok := lookupGroupVersions(c.ctx, disco, []schema.GroupVersionResource{gvr})
+	c.mu.Lock()
+	if ok {
+		read.lookup, read.ok = lookups[gv], true
+	}
+	st.running = nil
+	st.last = read
+	c.mu.Unlock()
+	close(read.done)
+}
+
+// WaitUntil waits until every type handed over so far has been applied, or
+// until by, ctx's end or the watcher's stop. It reports whether they had all
+// been applied. A by in the past still reports types already applied. After
+// the watcher's Stop it reports true: the stopped goroutines leave without
+// applying, and nothing is left in flight.
+func (c *TypeConfirmer) WaitUntil(ctx context.Context, by time.Time) bool {
+	if c == nil || c.rw == nil {
+		return true
+	}
+	if c.inflight.Load() == 0 {
+		return true
+	}
+	done := make(chan struct{})
+	go func() { c.wg.Wait(); close(done) }() // ends with the last apply goroutine
+	timer := time.NewTimer(time.Until(by))
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+	case <-ctx.Done():
+	case <-c.rw.stopCh:
+		// The waiting types leave at once on Stop, without applying: wait
+		// for them to leave (still bounded by by), not for their reads.
+		select {
+		case <-done:
+			return true
+		case <-timer.C:
+		case <-ctx.Done():
+		}
+	}
+	return c.inflight.Load() == 0
 }
 
 // RegisteredGVRs returns a snapshot of every GVR with a registered

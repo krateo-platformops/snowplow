@@ -4,8 +4,8 @@ package dispatchers
 // waits for the complete RBAC snapshot before it starts, so its writes are not
 // refused across the gap and lost (nothing redoes them). One arm per wait: the
 // phase-1 walk (step 7.1), a widget seed unit (seedOneWidget, also reached by the
-// GVR-discovered hook outside phase 1), the content prewarm pass and the
-// cluster-list prewarm. (seedOneRestaction's is
+// GVR-discovered hook outside phase 1) and the content prewarm pass (#1815
+// removed the cluster-list prewarm and its arm). (seedOneRestaction's is
 // TestIssue1233_ASeedWaitsForTheCompleteSnapshotAndLosesNoCell.)
 //
 // Each arm opens the gap over a synced environment (gap1233): until release, the
@@ -153,7 +153,7 @@ func TestIssue1233_TheWalkCallsItsWritersOnlyAfterTheCompleteSnapshot(t *testing
 		defer close(done)
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		walkErr = phase1WarmupWith(ctx, env, lister, resolver, contentWarm, nil, nil, nil)
+		walkErr = phase1WarmupWith(ctx, env, lister, resolver, contentWarm, nil, nil)
 	}()
 
 	notYet1233(t, done, "the phase-1 walk")
@@ -256,46 +256,6 @@ func TestIssue1233_TheContentPrewarmWaitsForTheCompleteSnapshotAndLosesNoCell(t 
 	}
 	if got := cache.PutDeclinedRBACIncompleteTotal() - declined0; got != 0 {
 		t.Fatalf("no write of the pass may be refused, %d were", got)
-	}
-}
-
-// The cluster-list prewarm waits for the complete snapshot, then populates the
-// cluster-wide list cell its harvested RESTAction reads.
-func TestIssue1233_TheClusterListPrewarmWaitsForTheCompleteSnapshotAndLosesNoCell(t *testing.T) {
-	listPath := "/apis/" + h643ThingsGVR.Group + "/" + h643ThingsGVR.Version + "/" + h643ThingsGVR.Resource
-	env := setup1233Prewarm(t, h643Opts{cohorts: 1, things: 2, extra: []h643Extra{{
-		widget: "cl-w", ra: "cl-ra",
-		api: []any{h643OwnStage("all", listPath)},
-	}}})
-	for _, w := range env.widgets {
-		env.deps.harvester.harvestApiRef(liveObj(w))
-	}
-	if len(env.deps.harvester.snapshot()) == 0 {
-		t.Fatal("PRECONDITION: the prewarm needs a harvested RESTAction")
-	}
-	prewarm := makeClusterListPrewarmFn(env.deps.harvester, env.deps.saEP, env.deps.saRC, env.deps.authnNS)
-	release := gap1233(t, env.rw, h643Kinds1233)
-
-	declined0 := cache.PutDeclinedRBACIncompleteTotal()
-	resident0 := resident1233()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		prewarm(context.Background())
-	}()
-
-	notYet1233(t, done, "the cluster-list prewarm")
-	if resident1233() != resident0 || cache.PutDeclinedRBACIncompleteTotal() != declined0 {
-		t.Fatalf("#1233 RED: the cluster-list prewarm started on the incomplete snapshot (resident %d -> %d, refusals=%d)",
-			resident0, resident1233(), cache.PutDeclinedRBACIncompleteTotal()-declined0)
-	}
-	release()
-	ran1233(t, done, "the cluster-list prewarm")
-	if resident1233() <= resident0 {
-		t.Fatalf("#1233 RED: the cluster-list prewarm stored nothing after the snapshot completed (resident %d -> %d)", resident0, resident1233())
-	}
-	if got := cache.PutDeclinedRBACIncompleteTotal() - declined0; got != 0 {
-		t.Fatalf("no write of the prewarm may be refused, %d were", got)
 	}
 }
 

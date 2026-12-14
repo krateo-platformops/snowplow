@@ -95,7 +95,7 @@ func TestIssue407_Readyz_ReadyBodyCarriesStepTimings(t *testing.T) {
 		cache.ResetPhase1DoneForTest()
 		dispatchers.ResetPhase1ReadinessExitForTest()
 	})
-	timingKeys := []string{"elapsed_ms", "walk_ms", "sync_wait_ms", "content_prewarm_ms", "cluster_list_prewarm_ms", "seed_ms"}
+	timingKeys := []string{"elapsed_ms", "walk_ms", "sync_wait_ms", "content_prewarm_ms", "literal_stages_ms", "literal_stages_retry_ms", "cluster_list_prewarm_ms", "seed_ms"}
 
 	code, body := readyzRaw(t)
 	if code != http.StatusServiceUnavailable {
@@ -109,7 +109,7 @@ func TestIssue407_Readyz_ReadyBodyCarriesStepTimings(t *testing.T) {
 
 	dispatchers.RecordPhase1ReadinessExitForTest("latch",
 		9500*time.Millisecond, 1100*time.Millisecond, 2200*time.Millisecond,
-		3300*time.Millisecond, 440*time.Millisecond, 2460*time.Millisecond)
+		3300*time.Millisecond, 170*time.Millisecond, 55*time.Millisecond, 440*time.Millisecond, 2460*time.Millisecond)
 	cache.MarkPhase1Done()
 	code, body = readyzRaw(t)
 	if code != http.StatusOK || body["status"] != "ready" || body["phase1Done"] != true || body["outcome"] != "latch" {
@@ -117,7 +117,7 @@ func TestIssue407_Readyz_ReadyBodyCarriesStepTimings(t *testing.T) {
 	}
 	for k, want := range map[string]float64{
 		"elapsed_ms": 9500, "walk_ms": 1100, "sync_wait_ms": 2200,
-		"content_prewarm_ms": 3300, "cluster_list_prewarm_ms": 440, "seed_ms": 2460,
+		"content_prewarm_ms": 3300, "literal_stages_ms": 170, "literal_stages_retry_ms": 55, "cluster_list_prewarm_ms": 440, "seed_ms": 2460,
 	} {
 		if got, ok := body[k].(float64); !ok || got != want {
 			t.Errorf("#407 RED: ready body %s = %v, want %v; body=%v", k, body[k], want, body)
@@ -133,7 +133,7 @@ func TestIssue407_Readyz_ReadyBodyCarriesStepTimings(t *testing.T) {
 	dispatchers.ResetPhase1ReadinessExitForTest()
 	dispatchers.RecordPhase1ReadinessExitForTest("latch",
 		9500*time.Millisecond, 1100*time.Millisecond, 2200*time.Millisecond,
-		time.Duration(-1), 440*time.Millisecond, 2460*time.Millisecond)
+		time.Duration(-1), time.Duration(-1), time.Duration(-1), 440*time.Millisecond, 2460*time.Millisecond)
 	cache.MarkPhase1Done()
 	code, body = readyzRaw(t)
 	if code != http.StatusOK {
@@ -141,6 +141,12 @@ func TestIssue407_Readyz_ReadyBodyCarriesStepTimings(t *testing.T) {
 	}
 	if got, ok := body["content_prewarm_ms"].(float64); !ok || got != -1 {
 		t.Errorf("not-run step: ready body content_prewarm_ms = %v, want -1; body=%v", body["content_prewarm_ms"], body)
+	}
+	if got, ok := body["literal_stages_ms"].(float64); !ok || got != -1 {
+		t.Errorf("not-run step: ready body literal_stages_ms = %v, want -1; body=%v", body["literal_stages_ms"], body)
+	}
+	if got, ok := body["literal_stages_retry_ms"].(float64); !ok || got != -1 {
+		t.Errorf("not-run step: ready body literal_stages_retry_ms = %v, want -1; body=%v", body["literal_stages_retry_ms"], body)
 	}
 	if got, ok := body["walk_ms"].(float64); !ok || got != 1100 {
 		t.Errorf("-1 arm: walk_ms = %v, want 1100", body["walk_ms"])

@@ -1,25 +1,16 @@
 // issue351_homogeneity_e2e_test.go — #351 CONTENT + informer-coverage arms.
 //
-// The derive-level arms (issue351_homogeneity_test.go) prove the gate flips
-// correctly. These prove the END-TO-END consequence the ruling requires
-// (validate_content_not_just_status): a heterogeneous ns-scoped iterator served
-// from a WARM collapse cell drops every kind but element-0's, and the collapse
-// registers an informer for element-0's GVR only.
+// A heterogeneous namespaced iterator — one path template whose resource
+// segment comes from the item (.plural), so its items hit DIFFERENT GVRs — must
+// be served every kind its items list, and must register an informer for every
+// GVR it reads. #351 found both broken by a read optimisation that answered the
+// whole iterator from element 0's GVR; #1815 removed that optimisation, and
+// every item is now its own call. These arms pin the property end to end
+// (validate_content_not_just_status):
 //
-// WHY THE WARM PHASE: a customer's FIRST /call on a cold cluster-list cell
-// returns deny-gate 8 and spawns an async populate — it does NOT collapse, it
-// falls back per-element (Path 3.2). So to exercise the collapse SERVE (where the
-// drop manifests) the cell must already be warm. warmCollapseIfDerivable mirrors
-// the async populate: it derives the GVR and populates the cell — which only
-// succeeds PRE-FIX (post-fix deriveTargetGVRForClusterList declines the
-// heterogeneous iterator, so there is nothing to warm and Resolve falls back,
-// serving every kind). This is what makes the arms able to FAIL:
-//
-//   A_content: warm + resolve → result must contain BOTH the widget AND the
-//     gadget kind. RED pre-fix (warm cell is widgets-only → gadgets dropped).
-//   C_informer: with ONLY widgets pre-registered, after warm + resolve the
-//     gadgets informer must exist. RED pre-fix (the collapse's 1-element tmp
-//     registers widgets only → a gadgets DELETE would never dirty-mark).
+//   A_content: resolve → the result holds BOTH the widget AND the gadget kind.
+//   C_informer: with ONLY widgets pre-registered, after the resolve the
+//     gadgets informer exists (else a gadgets DELETE would never dirty-mark).
 
 package api
 
@@ -143,7 +134,7 @@ func newGizmoWatcher(t *testing.T, registerGadgets bool) *cache.ResourceWatcher 
 }
 
 // heteroGizmoStage is a single iterator stage over (plural) in team-a, with an
-// ns-scoped LIST path — the collapse-eligible heterogeneous shape.
+// ns-scoped LIST path — the heterogeneous shape.
 func heteroGizmoStage() *templates.API {
 	return &templates.API{
 		Name: "gizmos",
@@ -162,28 +153,6 @@ func gizmoCtx() context.Context {
 	return cache.WithInternalEndpoint(ctx, &endpoints.Endpoint{ServerURL: "http://test.invalid"})
 }
 
-// warmCollapseIfDerivable mirrors the async populate goroutine: it derives the
-// collapse GVR for the heterogeneous stage and, IF derivation succeeds, fills the
-// cluster-scope cell so the next Resolve takes the warm collapse fast-path. Post-
-// fix deriveTargetGVRForClusterList declines (heterogeneous), so this is a no-op
-// and Resolve falls back per-element — which is exactly the behaviour under test.
-func warmCollapseIfDerivable(t *testing.T, ctx context.Context) (warmed bool) {
-	t.Helper()
-	stage := heteroGizmoStage()
-	log := clusterListLogger(t)
-	gvr, ok := deriveTargetGVRForClusterList(ctx, log, stage, map[string]any{})
-	if !ok {
-		return false // post-fix: declined → nothing to warm
-	}
-	store := cache.ResolvedCache()
-	ck := cache.ComputeKey(contentKeyInputs(gvr, "", ""))
-	cc := buildClusterListCall(stage, endpoints.Endpoint{}, gvr)
-	if !populateClusterListCellSync(ctx, log, stage, gvr, ck, cc, store) {
-		t.Fatalf("precondition: could not warm the collapse cell for %s", gvr)
-	}
-	return true
-}
-
 func gizmoResolve(t *testing.T, ctx context.Context) map[string]any {
 	t.Helper()
 	return Resolve(ctx, ResolveOptions{
@@ -196,7 +165,7 @@ func gizmoResolve(t *testing.T, ctx context.Context) map[string]any {
 
 // collectKinds recursively walks any decoded-JSON value and returns the set of
 // every object "kind" string it contains — robust to whatever merge shape the
-// iterator aggregation / collapse envelope produces (per-item Widget/Gadget and
+// iterator aggregation produces (per-item Widget/Gadget and
 // the WidgetList/GadgetList envelope kinds alike).
 func collectKinds(v any) map[string]bool {
 	out := map[string]bool{}
@@ -223,7 +192,6 @@ func collectKinds(v any) map[string]bool {
 func TestIssue351_A_Content_HeterogeneousIteratorServesEveryKind(t *testing.T) {
 	newGizmoWatcher(t, true /*gadgets live so the fallback can serve it*/)
 	ctx := gizmoCtx()
-	warmCollapseIfDerivable(t, ctx) // pre-fix: warms a widgets-only cell
 	dict := gizmoResolve(t, ctx)
 
 	kinds := collectKinds(dict["gizmos"])
@@ -232,27 +200,25 @@ func TestIssue351_A_Content_HeterogeneousIteratorServesEveryKind(t *testing.T) {
 	}
 	if !kinds["Gadget"] && !kinds["GadgetList"] {
 		t.Fatalf("RED #351 CONTENT: the heterogeneous iterator's result is MISSING the gadget kind — only "+
-			"element-0's kind (widgets) was served. Pre-fix the collapse derives widgets from element 0, warms a "+
-			"widgets-only cluster-scope cell, and serves it — silently dropping gadgets. got kinds %v", f351Keys(kinds))
+			"element-0's kind (widgets) was served: the iterator was answered from element 0's GVR, "+
+			"silently dropping gadgets. got kinds %v", f351Keys(kinds))
 	}
 }
 
 func TestIssue351_C_Informer_ResolveRegistersEveryGVR(t *testing.T) {
 	rw := newGizmoWatcher(t, false /*only widgets pre-registered*/)
 	ctx := gizmoCtx()
-	warmCollapseIfDerivable(t, ctx) // pre-fix: warms the widgets-only collapse cell
 	_ = gizmoResolve(t, ctx)
 
 	// After the heterogeneous resolve the gadgets informer MUST exist:
 	// EnsureResourceType returns added=false for an already-registered GVR.
-	// Pre-fix the warm collapse serves a 1-element tmp (widgets cluster call) so
-	// lazyRegisterInnerCallPaths registered widgets only → gadgets added=true →
-	// a gadgets DELETE would never dirty-mark. Post-fix the per-element fan-out
-	// registers both.
+	// The per-element fan-out registers both (lazyRegisterInnerCallPaths over
+	// every item's call); a resolve answered from element 0's GVR registered
+	// widgets only → gadgets added=true → a gadgets DELETE never dirty-marked.
 	addedG, _ := rw.EnsureResourceType(gizmoGadgetsGVR)
 	if addedG {
 		t.Fatalf("RED #351 INFORMER COVERAGE: after the heterogeneous resolve the gadgets GVR still had NO " +
-			"informer (EnsureResourceType added=true) — the collapse registered only element-0's GVR (widgets), " +
+			"informer (EnsureResourceType added=true) — only element-0's GVR (widgets) was registered, " +
 			"so a gadgets DELETE would never dirty-mark the cell. The per-element fan-out must register every GVR.")
 	}
 }

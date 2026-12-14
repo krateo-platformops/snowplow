@@ -46,12 +46,8 @@ import (
 var failureLogGuardAllowed = map[string]string{
 	"resolvers/restactions/api/apistage_stale_debt.go|apistage.stale_replace_overdue":                                          "the stale-debt ledger's overdue alarm: a background ledger condition, not a failure of the resolve that logs it",
 	"resolvers/restactions/api/apistage_stale_debt.go|apistage.stale_debt_overdue":                                             "the stale-debt ledger's overdue alarm: a background ledger condition, not a failure of the resolve that logs it",
-	"resolvers/restactions/api/cluster_list.go|cluster_list.shape_check.slow":                                                  "a latency observation (*.slow), not a failure",
 	"resolvers/restactions/api/resolve.go|cache.lazy_register.slow":                                                            "a latency observation (*.slow), not a failure",
-	"resolvers/restactions/api/cluster_list.go|cluster_list.cell.async_populate_panic":                                         "a recovered panic: a defect, loud every time",
 	"resolvers/restactions/api/external_fetch_flight.go|external read: the shared request panicked after its last waiter left": "a recovered panic: a defect, loud every time",
-	"resolvers/restactions/api/cluster_list_prewarm.go|cluster_list.prewarm.skipped":                                           "a prewarm pass's operation, not a cell's resolve",
-	"resolvers/restactions/api/cluster_list_prewarm.go|cluster_list.prewarm.timeout":                                           "a prewarm pass's operation, not a cell's resolve",
 	"resolvers/restactions/api/endpoints_tls_233.go|endpoints_tls.unparseable_ca_delegated":                                    "the endpoint's TLS-CA configuration line, logged where the transport is built, not a cell's failure",
 	"resolvers/widgets/resourcesrefs/failed.go|resource ref failed; it is a failure entry in status.resourcesRefs":             "origin-gated (#563): WARN only on the serve origin, Debug for every background driver",
 	"resolvers/crds/schema/schema_fill.go|schema: SA discovery singleton unavailable; falling back to per-call client":         "the ServiceAccount discovery client's construction falling back: a transport line, not a cell's failure (the read itself still runs, and fails through the cell's own lines)",
