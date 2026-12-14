@@ -21,6 +21,14 @@
 //	     it, is in flight → that read never retracts it.
 //	(c7) the group/version's first read errors → a type handed over later
 //	     gets its own read and is confirmed.
+//
+// Ninth review:
+//
+//	(c8) the confirmer never retracts: a FRESH read of betas' group/version
+//	     (started after betas was handed over) is held and omits betas;
+//	     meanwhile another path confirms betas. When the read lands betas
+//	     stays confirmed, with no retraction counted and no servability-epoch
+//	     bump.
 package cache_test
 
 import (
@@ -344,4 +352,51 @@ func TestIssue1815_TypeConfirmer_C7_AFirstReadErrorDoesNotSettleLaterTypes(t *te
 		t.Fatalf("RED #1815 (c7): betas is not confirmed — it was answered from the group/version's failed first read "+
 			"instead of a read of its own (%d reads)", d.readsOf(tcGV1))
 	}
+}
+
+// (c8) a fresh read's "absent" is not applied by the confirmer.
+func TestIssue1815_TypeConfirmer_C8_TheConfirmerNeverRetracts(t *testing.T) {
+	d := newTCDiscovery()
+	hold := make(chan struct{})
+	d.firstGate[tcGV1.String()] = hold
+	d.firstLists[tcGV1.String()] = []string{tcA.Resource} // the held read omits betas
+	rw := newTCWatcher(t, d)
+	t.Cleanup(rw.Stop)
+	c := rw.NewTypeConfirmer(context.Background())
+	c.Confirm(tcB) // betas' own read (started after its hand-over), held
+	deadline := time.Now().Add(5 * time.Second)
+	for d.readsOf(tcGV1) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	rw.ConfirmResourceType(context.Background(), tcB) // another path: read #2 lists betas
+	if !tcConfirmed(rw, tcB) {
+		t.Fatalf("(c8) setup: betas was not confirmed by the other path")
+	}
+	epoch0 := rw.ServabilityEpoch(tcB)
+	retracted0 := sumCounts(cache.ConfirmRetractedByReasonSnapshot())
+	close(hold) // betas' own read lands: betas absent
+	if !c.WaitUntil(context.Background(), time.Now().Add(5*time.Second)) {
+		t.Fatalf("(c8) the confirm of betas did not settle")
+	}
+	if !tcConfirmed(rw, tcB) {
+		t.Fatalf("RED #1815 (c8): betas, confirmed by another path, was retracted by the confirmer's own read — the " +
+			"confirmer must apply only \"served\"")
+	}
+	if e := rw.ServabilityEpoch(tcB); e != epoch0 {
+		t.Fatalf("RED #1815 (c8): betas' servability epoch moved %d → %d: the confirmer retracted it", epoch0, e)
+	}
+	if r := sumCounts(cache.ConfirmRetractedByReasonSnapshot()); r != retracted0 {
+		t.Fatalf("RED #1815 (c8): %d confirm retraction(s) counted while the confirmer settled betas, want 0", r-retracted0)
+	}
+	if n := d.readsOf(tcGV1); n != 2 {
+		t.Fatalf("(c8) %d reads of %s, want 2 (betas' own, then the other path's)", n, tcGV1)
+	}
+}
+
+func sumCounts(m map[string]uint64) uint64 {
+	var n uint64
+	for _, v := range m {
+		n += v
+	}
+	return n
 }

@@ -690,8 +690,12 @@ func (rw *ResourceWatcher) WaitInformersSynced(ctx context.Context, gvrs []schem
 // discovery tick, the registration's confirm, the CRD teardown), so an older
 // read's "absent" can never undo a confirm another path made meanwhile.
 //
-// A group/version whose read hangs holds up only its own types. Each type is
-// applied as soon as a read answers it, under a ctx the caller's cancellation
+// A group/version whose read hangs holds up only its own types. A type that
+// joined a read started before its hand-over, which then hangs, can linger
+// for up to two read timeouts (that read, then its own) after the round that
+// handed it over: WaitUntil still stops at its deadline, and every goroutine
+// is counted in the watcher's goroutineWG and ends when its read returns or
+// the watcher stops. Each type is applied as soon as a read answers it, under a ctx the caller's cancellation
 // does not reach (pagebudget.Detach, #1115; the registration's confirm-prime
 // likewise runs under context.Background()): an answer that lands after the
 // caller stopped waiting still applies. The discovery client's own request
@@ -800,7 +804,16 @@ func (c *TypeConfirmer) settle(gvr schema.GroupVersionResource, mySeq uint64, di
 		}
 		if last := st.last; last != nil && last.startSeq >= mySeq {
 			c.mu.Unlock()
-			return // a read that started after the hand-over says not served (or could not say): settled, nothing applied
+			// A read that started after the hand-over says not served, or
+			// could not say: settled, nothing applied. An UNKNOWN answer is
+			// still counted as a retain-on-unknown decision (#217), as the
+			// shared apply step counts it.
+			if last.ok {
+				if r := last.lookup.resultFor(gvr.Resource); !r.known {
+					recordConfirmRetainedUnknown(r.reason)
+				}
+			}
+			return
 		}
 		read := st.running
 		if read == nil {
