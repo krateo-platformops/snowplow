@@ -129,6 +129,13 @@ func (d *i1815Discovery) ServerResourcesForGroupVersion(gv string) (*metav1.APIR
 	return nil, apierrors.NewNotFound(schema.GroupResource{Resource: gv}, "")
 }
 
+// readsOf is how many discovery reads gv has had.
+func (d *i1815Discovery) readsOf(gv string) int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.reads[gv]
+}
+
 const (
 	i1815XGV = "x.example/v1"
 	i1815YGV = "y.example/v1"
@@ -155,11 +162,13 @@ func TestIssue1815_R3_AHangingDiscoveryDoesNotExtendTheSecondRound(t *testing.T)
 	t.Setenv("PHASE1_SYNC_PASS_GRACE_SECONDS", "2")
 	t.Setenv("PHASE1_SYNC_QUIESCENCE_SECONDS", "1")
 	t.Setenv("SKIP_UNSERVED_GROUP_INFORMERS", "false")
+	lines := captureI1815LiteralLines(t)
 	h := newI1815Harness(t)
 	release := make(chan struct{})
 	var once sync.Once
 	t.Cleanup(func() { once.Do(func() { close(release) }) }) // before the harness's own cleanups
-	cache.Global().SetDiscoveryClient(newI1815Discovery(release, []string{i1815XGV}, []string{i1815YGV}))
+	disco := newI1815Discovery(release, []string{i1815XGV}, []string{i1815YGV})
+	cache.Global().SetDiscoveryClient(disco)
 	foo := &templates.API{Name: "foo", Verb: ptr.To("GET"), Path: "/apis/x.example/v1/namespaces/team-a/foos/foo-a"}
 	zed := &templates.API{Name: "zed", Verb: ptr.To("GET"), Path: "/apis/y.example/v1/namespaces/team-a/zeds/zed-a"}
 	ra := i1815NamedRA("i1815-hang", foo, zed, i1815NeedsExtrasStage())
@@ -187,6 +196,16 @@ func TestIssue1815_R3_AHangingDiscoveryDoesNotExtendTheSecondRound(t *testing.T)
 		t.Fatalf("RED #1815 S-a/N-3 (r3): the zeds GET (its type synced; only round 2 can confirm it) was not warmed — "+
 			"another group/version's hanging discovery read must not hold up its confirm or its retry (servable=%v)",
 			cache.Global().IsServable(i1815ZedGVR))
+	}
+	// The double's first y.example/v1 read is the registration's prime (it
+	// hangs); round 2's is a later one. Fewer than 2 means the arm's premise
+	// did not hold, not that the code is wrong.
+	if n := disco.readsOf(i1815YGV); n < 2 {
+		t.Fatalf("(r3) premise: %d y.example/v1 discovery read(s), want >= 2 (the prime, then round 2)", n)
+	}
+	level, a := lines.only(t)
+	if a["confirm_late"] != 1 || level != slog.LevelWarn {
+		t.Fatalf("(r3) want confirm_late=1 (the foos read hangs) at WARN; got %v at %s", a, level)
 	}
 }
 
@@ -217,8 +236,9 @@ func TestIssue1815_R4_ALiteralCallOfARefusedTypeIsNotServableAndNoWarn(t *testin
 // (r5) — S-c. The Step 7 barrier runs, then bars is registered with a LIST
 // held until the warm's first round has read bars (event-ordered, no timing),
 // then released: bars is not in the set the barrier waited on, so the second
-// round waits on it and warms it.
+// round waits on it (waited_types=1, unsynced_types=0) and warms it.
 func TestIssue1815_R5_ATypeRegisteredAfterTheBarrierIsWaitedOn(t *testing.T) {
+	lines := captureI1815LiteralLines(t)
 	h := newI1815Harness(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -253,6 +273,15 @@ func TestIssue1815_R5_ATypeRegisteredAfterTheBarrierIsWaitedOn(t *testing.T) {
 		t.Fatalf("RED #1815 S-c (r5): a type registered after the Step 7 barrier's last pass, still syncing when the warm "+
 			"read it, was not waited on: its literal LIST is not resident as an incremental cell (resident %v)", ok)
 	}
+	// SF-1 (seventh review): the cell alone does not prove the wait — the held
+	// LIST is released in round 1, so bars may sync before round 2. The line
+	// says what round 2 did, with no timing: it waited on bars, and bars was
+	// synced when it stopped.
+	_, a := lines.only(t)
+	if a["waited_types"] != 1 || a["unsynced_types"] != 0 {
+		t.Fatalf("RED #1815 S-c (r5): round 2 waited on %d type(s) with %d left unsynced, want 1 and 0 — bars, registered "+
+			"after the barrier, must be waited on (%v)", a["waited_types"], a["unsynced_types"], a)
+	}
 }
 
 // (r6) — SF-1. The foos LIST fails for the whole pass; zeds (read by name)
@@ -269,7 +298,8 @@ func TestIssue1815_R6_AStuckTypeLeavesNoConfirmBudgetAndTheLogSaysSo(t *testing.
 	release := make(chan struct{})
 	var once sync.Once
 	t.Cleanup(func() { once.Do(func() { close(release) }) })
-	cache.Global().SetDiscoveryClient(newI1815Discovery(release, nil, []string{i1815YGV}))
+	disco := newI1815Discovery(release, nil, []string{i1815YGV})
+	cache.Global().SetDiscoveryClient(disco)
 	h.dyn.PrependReactor("list", i1815FooGVR.Resource, func(clienttesting.Action) (bool, runtime.Object, error) {
 		return true, nil, apierrors.NewInternalError(fmt.Errorf("aggregated API unavailable"))
 	})
@@ -291,5 +321,8 @@ func TestIssue1815_R6_AStuckTypeLeavesNoConfirmBudgetAndTheLogSaysSo(t *testing.
 	}
 	if a["confirm_late"] != 0 || a["dropped"] != 1 || level != slog.LevelWarn {
 		t.Fatalf("(r6) want confirm_late=0, dropped=1 (foos), WARN; got %v at %s", a, level)
+	}
+	if n := disco.readsOf(i1815YGV); n < 2 {
+		t.Fatalf("(r6) premise: %d y.example/v1 discovery read(s), want >= 2 (the prime, then round 2)", n)
 	}
 }

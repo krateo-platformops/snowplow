@@ -26,7 +26,7 @@ is ever started. A call whose type's informer has not synced yet (typically the 
 started it) is warmed once more after the full resolves: the pass waits for those types
 together, bounded like one sync pass of the Step 7 barrier (`PHASE1_SYNC_PASS_GRACE_SECONDS`,
 `PHASE1_SYNC_QUIESCENCE_SECONDS`), confirms each type not yet confirmed as soon as it has
-synced (one discovery read per type, concurrently), waits for those confirms only for what is
+synced (at most one discovery read per group/version, each group/version on its own), waits for those confirms only for what is
 left of that pass, and retries every call whose type is then servable.
 Types the Step 7 barrier already waited on are not waited on again. A call whose type's
 informer could not be registered at all (a retired CRD version, a type discovery says cannot

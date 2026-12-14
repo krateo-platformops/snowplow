@@ -334,10 +334,8 @@ func (rw *ResourceWatcher) RefreshDiscovery(ctx context.Context) {
 	rw.mu.RLock()
 	disco := rw.disco
 	gvrs := make([]schema.GroupVersionResource, 0, len(rw.informers))
-	gis := make([]informers.GenericInformer, 0, len(rw.informers))
-	for gvr, gi := range rw.informers {
+	for gvr := range rw.informers {
 		gvrs = append(gvrs, gvr)
-		gis = append(gis, gi)
 	}
 	rw.mu.RUnlock()
 
@@ -345,59 +343,95 @@ func (rw *ResourceWatcher) RefreshDiscovery(ctx context.Context) {
 		return
 	}
 
-	// Resolve resource-type existence per group/version. Multiple GVRs
-	// can share a group/version (e.g. several CompositionDefinition
-	// versions) — dedupe so we issue one discovery call per gv.
-	//
-	// #483 — the dedupe is on the CALL, never on the ANSWER. One successful
-	// discovery call returns the group/version's WHOLE resource list, so every
-	// sibling is answered from it BY NAME (resultFor) instead of inheriting
-	// whichever sibling Go's map iteration happened to reach first. Error and
-	// nil-list answers are group/version-WIDE by construction and stay shared —
-	// see gvServedLookup for why that asymmetry is load-bearing. Map presence is
-	// the dedupe set, so no parallel `queried` map is needed.
-	type gvKey = string
-	lookups := map[gvKey]gvServedLookup{}
-	if disco != nil {
-		for _, gvr := range gvrs {
-			if ctx.Err() != nil {
-				return
-			}
-			gv := groupVersionString(gvr)
-			if _, done := lookups[gv]; done {
-				continue
-			}
-			lookups[gv] = groupVersionServed(disco, gv)
+	// Resolve resource-type existence per group/version (the LOOKUP step,
+	// lookupGroupVersions: one discovery read per distinct group/version, no
+	// lock held), then write confirmed + clear watchBroken on an advanced RV
+	// (the APPLY step, applyConfirms). #483: the dedupe is on the CALL, never
+	// on the ANSWER — see lookupGroupVersions.
+	lookups, ok := lookupGroupVersions(ctx, disco, gvrs)
+	if !ok {
+		return
+	}
+	rw.applyConfirms(ctx, gvrs, lookups, disco != nil, confirmRetractDiscoveryRefresh)
+}
+
+// lookupGroupVersions is the confirm's LOOKUP step, shared by every confirm
+// path (the 30 s RefreshDiscovery tick, the registration's confirm-prime and
+// the scoped ConfirmResourceType, ConfirmResourceTypes, TypeConfirmer): ONE
+// discovery read per distinct group/version of gvrs, run with no lock held.
+// Multiple GVRs can share a group/version (e.g. several CompositionDefinition
+// versions); they cost one read.
+//
+// #483 — the dedupe is on the CALL, never on the ANSWER. One successful
+// discovery call returns the group/version's WHOLE resource list, so every
+// sibling is answered from it BY NAME (resultFor) instead of inheriting
+// whichever sibling was reached first. Error and nil-list answers are
+// group/version-WIDE by construction and stay shared — see gvServedLookup for
+// why that asymmetry is load-bearing.
+//
+// With no discovery client it reads nothing and returns an empty map (the
+// zero lookup then yields the zero result, which applyConfirmLocked ignores
+// under haveDisco==false). ok=false when ctx ended before every read was
+// made: the caller applies nothing, as every confirm path always did.
+func lookupGroupVersions(ctx context.Context, disco ResourceTypeDiscovery, gvrs []schema.GroupVersionResource) (map[string]gvServedLookup, bool) {
+	lookups := map[string]gvServedLookup{}
+	if disco == nil {
+		return lookups, true
+	}
+	for _, gvr := range gvrs {
+		if ctx != nil && ctx.Err() != nil {
+			return nil, false
 		}
+		gv := groupVersionString(gvr)
+		if _, done := lookups[gv]; done {
+			continue
+		}
+		lookups[gv] = groupVersionServed(disco, gv)
 	}
+	return lookups, true
+}
 
-	// #1146 — each informer's position is read here, with no lock held:
-	// LastSyncResourceVersion takes the informer's startedLock, which is never
-	// waited on under rw.mu.
-	rvs := make([]string, len(gis))
-	for i, gi := range gis {
-		rvs[i] = gi.Informer().LastSyncResourceVersion()
+// lookupFromVerbs is a LOOKUP answered from a resource-verb list already
+// fetched for the group/version (the A2 registration gate's live fetch, handed
+// to the confirm-prime): no round-trip. Presence in the by-name map IS
+// resourceTypeServed's predicate (see confirmResourceTypeWithVerbs), and the
+// list is authoritative, so the answer is always KNOWN.
+func lookupFromVerbs(gvr schema.GroupVersionResource, verbs map[string]metav1.Verbs) map[string]gvServedLookup {
+	byName := make(map[string]struct{}, len(verbs))
+	for name := range verbs {
+		byName[name] = struct{}{}
 	}
+	return map[string]gvServedLookup{groupVersionString(gvr): {byName: byName, listOK: true}}
+}
 
-	// Write confirmed + clear watchBroken on advanced RV, under the lock.
+// applyConfirms is the confirm's APPLY step, shared by every confirm path:
+// each informer's position is read with no lock held (#1146), then, under
+// rw.mu.Lock(), every gvr that is STILL registered (N2: the informer is
+// re-read under the write lock, so a GVR torn down meanwhile is skipped and a
+// position read from an informer since replaced does not count for its
+// successor) is confirmed from lookups (applyConfirmLocked). reason names the
+// calling path in a retraction count.
+func (rw *ResourceWatcher) applyConfirms(ctx context.Context, gvrs []schema.GroupVersionResource, lookups map[string]gvServedLookup, haveDisco bool, reason string) {
+	type readPosition struct {
+		gi informers.GenericInformer
+		rv string
+	}
+	reads := make(map[schema.GroupVersionResource]readPosition, len(gvrs))
+	for _, gvr := range gvrs {
+		gi, rv := rw.informerPositionOf(gvr)
+		reads[gvr] = readPosition{gi, rv}
+	}
 	rw.mu.Lock()
 	defer rw.mu.Unlock()
 	rw.ensureConfirmMapsLocked()
-	for i, gvr := range gvrs {
-		// disco == nil ⇒ lookups is empty ⇒ the zero lookup yields the zero
-		// result ({false,false,""}), exactly as the pre-#483 zero-value map read
-		// did; applyConfirmLocked ignores it under haveDisco==false either way.
-		r := lookups[groupVersionString(gvr)].resultFor(gvr.Resource)
-		// N2 (#1146 review) — re-read the informer under the write lock, as
-		// the scoped passes do: a GVR torn down since the snapshot is skipped
-		// (its confirmation and baseline must not be written back), and a
-		// position read from an informer since replaced does not count for
-		// its successor.
+	for _, gvr := range gvrs {
 		cur, stillRegistered := rw.informers[gvr]
 		if !stillRegistered {
 			continue
 		}
-		rw.applyConfirmLocked(ctx, gvr, cur, positionIfCurrent(cur, gis[i], rvs[i]), disco != nil, r.served, r.known, r.reason, confirmRetractDiscoveryRefresh)
+		r := lookups[groupVersionString(gvr)].resultFor(gvr.Resource)
+		read := reads[gvr]
+		rw.applyConfirmLocked(ctx, gvr, cur, positionIfCurrent(cur, read.gi, read.rv), haveDisco, r.served, r.known, r.reason, reason)
 	}
 }
 
@@ -637,47 +671,19 @@ func (rw *ResourceWatcher) confirmResourceTypeWithVerbs(ctx context.Context, gvr
 		return
 	}
 
-	var res gvServedResult
+	// LOOKUP: from the A2 gate's hand-off (no round-trip), else one read.
+	// APPLY: the shared step (the informer re-read under the write lock, N2:
+	// on a delete+recreate interleave the confirm binds to the CURRENT
+	// informer, and a GVR torn down meanwhile is not resurrected).
+	lookups := map[string]gvServedLookup{}
 	if disco != nil {
 		if verbs != nil {
-			// Hand-off from the A2 gate's live fetch — no round-trip. Presence
-			// in the by-name map IS resourceTypeServed's predicate; see the
-			// EQUIVALENCE note on this function. The A2 gate's fetch is an
-			// AUTHORITATIVE list, so this answer is always KNOWN (never
-			// fail-open): #217's UNKNOWN state only arises from a discovery
-			// round-trip that errored, which this branch does not make.
-			_, present := verbs[gvr.Resource]
-			res = gvServedResult{served: present, known: true}
+			lookups = lookupFromVerbs(gvr, verbs)
 		} else {
-			s, known, reason := resourceTypeServed(disco, gvr)
-			res = gvServedResult{served: s, known: known, reason: reason}
+			lookups, _ = lookupGroupVersions(nil, disco, []schema.GroupVersionResource{gvr})
 		}
 	}
-
-	// #1146 — the informer's position, read with no lock held; it counts
-	// below only if that informer is still the registered one.
-	readGI, readRV := rw.informerPositionOf(gvr)
-
-	rw.mu.Lock()
-	defer rw.mu.Unlock()
-	// Re-check registration under the write lock: a concurrent
-	// RemoveResourceType (CRD-DELETE teardown) could have unregistered gvr
-	// between the RUnlock and here. Confirming a torn-down GVR would
-	// resurrect a stale rw.confirmed entry the teardown meant to drop.
-	//
-	// N2 (architect): re-READ gi from rw.informers under the write lock
-	// rather than trusting the gi captured under the earlier RLock. On a
-	// delete+recreate interleave (RemoveResourceType then EnsureResourceType
-	// of a fresh informer) the captured gi is stale; reading its
-	// LastSyncResourceVersion in applyConfirmLocked would write rw.lastSyncRV
-	// off the OLD reflector. The re-read binds the conjunct-3 recovery to the
-	// CURRENT informer.
-	curGI, stillRegistered := rw.informers[gvr]
-	if !stillRegistered {
-		return
-	}
-	rw.ensureConfirmMapsLocked()
-	rw.applyConfirmLocked(ctx, gvr, curGI, positionIfCurrent(curGI, readGI, readRV), disco != nil, res.served, res.known, res.reason, confirmRetractScopedConfirm)
+	rw.applyConfirms(ctx, []schema.GroupVersionResource{gvr}, lookups, disco != nil, confirmRetractScopedConfirm)
 }
 
 // ConfirmResourceTypes runs the scoped conjunct-3/4 confirmation pass over a
@@ -723,58 +729,14 @@ func (rw *ResourceWatcher) ConfirmResourceTypes(ctx context.Context, gvrs []sche
 		return
 	}
 
-	// Resolve resource-type existence per group/version, deduped — identical
-	// to RefreshDiscovery's dedup loop, run OFF the lock. One discovery call
-	// per distinct gv across the whole set (the cost bound), not per GVR.
-	//
-	// #483 — like RefreshDiscovery, the dedupe covers the CALL and not the
-	// ANSWER: each sibling is answered by name out of the shared successful
-	// list. This loop is the second copy of the defect, and the walk-confirm
-	// path reaches it with exactly the multi-version sets (several
-	// CompositionDefinition versions sharing a group/version) the sharing bug
-	// mis-answers, so it needs the same fix and its own arm.
-	lookups := map[string]gvServedLookup{}
-	if disco != nil {
-		for _, gvr := range gvrs {
-			if ctx != nil && ctx.Err() != nil {
-				return
-			}
-			gv := groupVersionString(gvr)
-			if _, done := lookups[gv]; done {
-				continue
-			}
-			lookups[gv] = groupVersionServed(disco, gv)
-		}
+	// The shared LOOKUP (one discovery read per distinct group/version across
+	// the whole set — the cost bound — run OFF the lock; #483: each sibling is
+	// answered by name out of the shared successful list) and APPLY steps.
+	lookups, ok := lookupGroupVersions(ctx, disco, gvrs)
+	if !ok {
+		return
 	}
-
-	// #1146 — each informer's position, read with no lock held; a reading
-	// counts below only if its informer is still the registered one.
-	type readPosition struct {
-		gi informers.GenericInformer
-		rv string
-	}
-	reads := make(map[schema.GroupVersionResource]readPosition, len(gvrs))
-	for _, gvr := range gvrs {
-		gi, rv := rw.informerPositionOf(gvr)
-		reads[gvr] = readPosition{gi, rv}
-	}
-
-	rw.mu.Lock()
-	defer rw.mu.Unlock()
-	rw.ensureConfirmMapsLocked()
-	for _, gvr := range gvrs {
-		// Re-read the informer under the write lock (N2): only confirm a GVR
-		// that is CURRENTLY registered. A GVR unregistered between the walk's
-		// EnsureResourceType and here (CRD-DELETE teardown) is skipped, so we
-		// never resurrect a stale rw.confirmed entry.
-		curGI, stillRegistered := rw.informers[gvr]
-		if !stillRegistered {
-			continue
-		}
-		r := lookups[groupVersionString(gvr)].resultFor(gvr.Resource)
-		read := reads[gvr]
-		rw.applyConfirmLocked(ctx, gvr, curGI, positionIfCurrent(curGI, read.gi, read.rv), disco != nil, r.served, r.known, r.reason, confirmRetractWalkConfirm)
-	}
+	rw.applyConfirms(ctx, gvrs, lookups, disco != nil, confirmRetractWalkConfirm)
 }
 
 // informerPositionOf returns gvr's registered informer and its

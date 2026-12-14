@@ -222,10 +222,10 @@ func warmLiteralStages(ctx, rctx context.Context, fetched []fetchedRESTAction) *
 //     during the wait (cache.TypeConfirmer): servability needs the type
 //     confirmed, and the registration's own confirm runs asynchronously, so
 //     it may land after the type synced. A discovery read, not the stage's
-//     call; one per type, concurrently, so a hanging group/version holds up
-//     no other type's confirm. After the wait the round waits for the confirms only for
-//     what is left of the wait's first pass (confirm_budget_ms): a hanging
-//     discovery cannot extend the round.
+//     call: at most one per group/version, each group/version on its own, so
+//     a hanging one holds up only its own types. After the wait, the round
+//     waits for the confirms only for what is left of the wait's first pass
+//     (confirm_budget_ms): a hanging discovery cannot extend the round.
 //   - Every call whose type is servable now is warmed once more, whatever
 //     happened to the other types. The others are dropped, still without
 //     being sent to the apiserver: their first customer read fills them.

@@ -581,8 +581,9 @@ const phase1SyncPoll = 100 * time.Millisecond
 // grace, at the defaults, where the grace exceeds the quiescence).
 //
 // onSynced (may be nil) is called once per waited gvr, as soon as its
-// informer is seen synced (the first poll included), so a caller can start
-// work on a synced type without waiting for the slowest one.
+// informer is seen synced (the first poll included, and a last poll after the
+// wait ends), so a caller can start work on a synced type without waiting for
+// the slowest one. It runs on the waiting goroutine and must not block.
 //
 // It returns the gvrs whose informer has synced when it returns, and the end
 // of its first pass's bound (start + grace). A gvr with no registered
@@ -658,8 +659,9 @@ func (rw *ResourceWatcher) WaitInformersSynced(ctx context.Context, gvrs []schem
 			break
 		}
 	}
+	poll() // a type that synced since the last tick is reported too
 	for _, w := range ws {
-		if w.inf.HasSynced() {
+		if w.reported {
 			out[w.gvr] = true
 		}
 	}
@@ -667,25 +669,38 @@ func (rw *ResourceWatcher) WaitInformersSynced(ctx context.Context, gvrs []schem
 }
 
 // TypeConfirmer confirms (conjunct 4) types as they are handed to it: each
-// type that is registered and not confirmed yet, once, through the same
-// confirm the discovery tick runs (ConfirmResourceTypes). Each hand-off runs
-// on its own watcher-owned goroutine (one discovery read per type, at most
-// once per confirmer), so a group/version whose discovery read hangs never
-// holds up another type's confirm. Each confirm is applied as soon as its own
-// read returns, under a ctx the caller's cancellation does not reach
-// (pagebudget.Detach, #1115; the registration's confirm-prime likewise runs
-// under context.Background()): a read that finishes after the caller stopped
-// waiting still lands. The discovery client's own request timeout bounds each
-// read. #1815: the literal warm's second round.
+// type that is registered and not confirmed yet, once, through the confirm
+// steps every confirm path shares (lookupGroupVersions, applyConfirms).
+//
+// At most ONE discovery read per group/version (ConfirmResourceTypes' cost
+// bound): the first type handed over for a group/version starts its read; a
+// type handed over during or after it is answered from that same result
+// (whether discovery lists a type does not depend on when it synced). Each
+// group/version's read runs on its own watcher-owned goroutine, so one whose
+// read hangs holds up only its own types. Each type is applied as soon as
+// its group/version's read returns, under a ctx the caller's cancellation does
+// not reach (pagebudget.Detach, #1115; the registration's confirm-prime
+// likewise runs under context.Background()): a read that finishes after the
+// caller stopped waiting still lands. The discovery client's own request
+// timeout bounds each read. #1815: the literal warm's second round.
 type TypeConfirmer struct {
-	rw   *ResourceWatcher
-	ctx  context.Context
-	mu   sync.Mutex
-	seen map[schema.GroupVersionResource]struct{}
-	wg   sync.WaitGroup
-	// inflight counts the confirms started and not yet applied, read
+	rw    *ResourceWatcher
+	ctx   context.Context
+	mu    sync.Mutex
+	seen  map[schema.GroupVersionResource]struct{}
+	reads map[string]*gvRead
+	wg    sync.WaitGroup
+	// inflight counts the types handed over and not yet applied, read
 	// synchronously by WaitUntil (wg alone can only be waited on).
 	inflight atomic.Int64
+}
+
+// gvRead is one group/version's discovery read: lookup is set before done is
+// closed; ok is false when the read was abandoned (the watcher stopped).
+type gvRead struct {
+	done   chan struct{}
+	lookup gvServedLookup
+	ok     bool
 }
 
 // NewTypeConfirmer returns a confirmer for rw (nil-safe: a nil or
@@ -694,50 +709,81 @@ func (rw *ResourceWatcher) NewTypeConfirmer(ctx context.Context) *TypeConfirmer 
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return &TypeConfirmer{rw: rw, ctx: pagebudget.Detach(ctx), seen: map[schema.GroupVersionResource]struct{}{}}
+	return &TypeConfirmer{
+		rw: rw, ctx: pagebudget.Detach(ctx),
+		seen: map[schema.GroupVersionResource]struct{}{}, reads: map[string]*gvRead{},
+	}
 }
 
 // Confirm starts the confirm of gvr if it is registered, not confirmed and
-// not handed over before; it returns at once.
+// not handed over before; it returns at once (it never blocks on discovery,
+// so it may be called from a wait's onSynced).
 func (c *TypeConfirmer) Confirm(gvr schema.GroupVersionResource) {
 	if c == nil || c.rw == nil || c.rw.mode == modePassthrough {
 		return
 	}
 	rw := c.rw
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	if _, dup := c.seen[gvr]; dup {
-		c.mu.Unlock()
 		return
 	}
 	c.seen[gvr] = struct{}{}
-	c.mu.Unlock()
-	rw.mu.Lock()
+	// The read lock is enough: Stop closes stopCh under the write lock, so a
+	// goroutine counted here is counted before Stop's Wait.
+	rw.mu.RLock()
+	disco := rw.disco
 	_, registered := rw.informers[gvr]
 	_, confirmed := rw.confirmed[gvr]
-	if rw.disco == nil || !registered || confirmed || rw.stopRequestedLocked() {
-		rw.mu.Unlock()
+	if disco == nil || !registered || confirmed || rw.stopRequestedLocked() {
+		rw.mu.RUnlock()
 		return
 	}
+	gv := groupVersionString(gvr)
+	read, started := c.reads[gv]
+	if !started {
+		read = &gvRead{done: make(chan struct{})}
+		c.reads[gv] = read
+		rw.goroutineWG.Add(1)
+	}
 	rw.goroutineWG.Add(1)
-	rw.mu.Unlock()
+	rw.mu.RUnlock()
+	if !started {
+		go func() { // the group/version's one read
+			defer rw.goroutineWG.Done()
+			defer close(read.done)
+			select {
+			case <-rw.stopCh:
+				return // the watcher is stopping: no discovery read
+			default:
+			}
+			lookups, _ := lookupGroupVersions(c.ctx, disco, []schema.GroupVersionResource{gvr})
+			read.lookup, read.ok = lookups[gv], true
+		}()
+	}
 	c.wg.Add(1)
 	c.inflight.Add(1)
-	go func() {
+	go func() { // apply this type once its group/version's read returned
 		defer rw.goroutineWG.Done()
 		defer c.wg.Done()
 		defer c.inflight.Add(-1)
 		select {
+		case <-read.done:
 		case <-rw.stopCh:
-			return // the watcher is stopping: no discovery read
-		default:
+			return
 		}
-		rw.ConfirmResourceTypes(c.ctx, []schema.GroupVersionResource{gvr})
+		if !read.ok {
+			return
+		}
+		rw.applyConfirms(c.ctx, []schema.GroupVersionResource{gvr}, map[string]gvServedLookup{gv: read.lookup}, true, confirmRetractWalkConfirm)
 	}()
 }
 
-// WaitUntil waits until every confirm started so far has been applied, or
+// WaitUntil waits until every type handed over so far has been applied, or
 // until by, ctx's end or the watcher's stop. It reports whether they had all
-// been applied. A by in the past still reports confirms that already landed.
+// been applied. A by in the past still reports types already applied. After
+// the watcher's Stop it reports true: the stopped goroutines leave without
+// applying, and nothing is left in flight.
 func (c *TypeConfirmer) WaitUntil(ctx context.Context, by time.Time) bool {
 	if c == nil || c.rw == nil {
 		return true
@@ -746,7 +792,7 @@ func (c *TypeConfirmer) WaitUntil(ctx context.Context, by time.Time) bool {
 		return true
 	}
 	done := make(chan struct{})
-	go func() { c.wg.Wait(); close(done) }() // ends with the last confirm goroutine
+	go func() { c.wg.Wait(); close(done) }() // ends with the last apply goroutine
 	timer := time.NewTimer(time.Until(by))
 	defer timer.Stop()
 	select {
