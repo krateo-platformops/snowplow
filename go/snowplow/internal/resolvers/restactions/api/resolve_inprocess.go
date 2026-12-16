@@ -7,11 +7,11 @@
 // /apis/templates.krateo.io/v1/namespaces/{ns}/restactions/{name}), the
 // step is internal + cacheable: it takes the informer pivot / internal-rest-
 // config branch and yields the RAW CR envelope bytes. With `resolve: true`
-// (the default) snowplow then runs that fetched CR through the resolver
-// IN-PROCESS — restactions.Resolve / widgets.Resolve via the shared
+// (opt-in; omitted means false) snowplow then runs that fetched CR through
+// the resolver IN-PROCESS — restactions.Resolve / widgets.Resolve via the shared
 // ResolveNestedCall seam — and substitutes the resolved envelope for the
 // stage output, "as if /call'd", with NO outbound /call HTTP round-trip.
-// `resolve: false` returns the raw CR unchanged (pre-proposal behaviour).
+// `resolve: false` (or omitted) returns the raw CR unchanged.
 //
 // WHY THE SEAM (import-cycle constraint, unchanged from the loopback era):
 // the api package cannot import restactions/widgets/dispatchers (cycle), so
@@ -63,7 +63,7 @@ import (
 // exactly as an HTTP dispatch error, so a denied resolve surfaces a
 // 403-class error, NOT empty content.
 //
-// The decision is uniform: resolve:true (default) + a single-CR apiserver GET
+// The decision is uniform: an explicit resolve:true + a single-CR apiserver GET
 // of a RESTAction or a widget (templates.RouteKey). Everything else is the
 // no-substitution no-op.
 func (r *resolveRun) maybeResolveInProcess(

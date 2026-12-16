@@ -55,9 +55,9 @@ const (
 	w1795Panel     = "detail-panel"
 	w1795ConfigMap = "plain-config"
 	w1795User      = "viewer-1795"
-	// w1795ApiRefValue is what the stood-in apiRef returns; only a RESOLVED
+	// w1795ResolvedTitle is what the stood-in apiRef returns; only a RESOLVED
 	// panel carries it (in status.widgetData.title). The raw CR never does.
-	w1795ApiRefValue = "from-apiref-1795"
+	w1795ResolvedTitle = "from-apiref-1795"
 )
 
 func w1795PanelCR() *unstructured.Unstructured {
@@ -100,7 +100,7 @@ func w1795Setup(t *testing.T) *atomic.Int64 {
 	var apiRefCalls atomic.Int64
 	t.Cleanup(widgets.SetResolveApiRefForTest(func(context.Context, widgets.ResolveOptions) (map[string]any, error) {
 		apiRefCalls.Add(1)
-		return map[string]any{"sourceTitle": w1795ApiRefValue}, nil
+		return map[string]any{"sourceTitle": w1795ResolvedTitle}, nil
 	}))
 	t.Cleanup(widgets.SetValidateObjectStatusForTest(func(context.Context, *rest.Config, map[string]any) error { return nil }))
 
@@ -207,9 +207,9 @@ func TestIssue1795_NestedResolve_RealWidgetKindIsResolved(t *testing.T) {
 	}
 	got := w1795Decode(t, b)
 	title, _, _ := unstructured.NestedString(got, "status", "widgetData", "title")
-	if calls.Load() == 0 || title != w1795ApiRefValue {
+	if calls.Load() == 0 || title != w1795ResolvedTitle {
 		t.Fatalf("#1795 RED: the nested resolve of a %s did not run the widget resolver (apiRef calls=%d, status.widgetData.title=%q, want %q) — it returned the raw CR: %s",
-			w1795PanelGVR, calls.Load(), title, w1795ApiRefValue, b)
+			w1795PanelGVR, calls.Load(), title, w1795ResolvedTitle, b)
 	}
 }
 
@@ -229,7 +229,7 @@ func TestIssue1795_InlineWidgetChild_RenderedEqualsItsOwnCallBody(t *testing.T) 
 		t.Fatalf("setup: the panel's own /call = %d, body %s", rec.Code, rec.Body.String())
 	}
 	own := w1795Decode(t, rec.Body.Bytes())
-	if title, _, _ := unstructured.NestedString(own, "status", "widgetData", "title"); title != w1795ApiRefValue {
+	if title, _, _ := unstructured.NestedString(own, "status", "widgetData", "title"); title != w1795ResolvedTitle {
 		t.Fatalf("setup: the panel's own /call is not resolved (title %q): %s", title, rec.Body.String())
 	}
 
