@@ -41,18 +41,6 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/cache"
 )
 
-// inProcessResolveRestActionsResource / inProcessResolveWidgetsResource are
-// the CRD plural resource names that select the in-process resolve. Matched
-// on the GVR.Resource parsed from the stage's apiserver path — data-driven
-// off the CRD plural, NOT a path/name special-case (feedback_no_special_cases).
-// Kept in sync with the dispatchers seam's nestedResolve*Resource constants
-// (the seam re-checks the fetched GVR; this is the resolver-side fast gate
-// that avoids a wasteful re-fetch+resolve for non-RA/widget paths).
-const (
-	inProcessResolveRestActionsResource = "restactions"
-	inProcessResolveWidgetsResource     = "widgets"
-)
-
 // maybeResolveInProcess decides whether the just-fetched apiserver-path stage
 // result (`raw`) should be REPLACED by the in-process resolve of the
 // referenced RESTAction/Widget, and returns the bytes to feed downstream.
@@ -75,9 +63,9 @@ const (
 // exactly as an HTTP dispatch error, so a denied resolve surfaces a
 // 403-class error, NOT empty content.
 //
-// The decision is uniform: resolve:true (default) + cache on + a single-CR
-// apiserver GET whose GVR.Resource is restactions|widgets. Everything else is
-// the no-substitution no-op.
+// The decision is uniform: resolve:true (default) + a single-CR apiserver GET
+// of a RESTAction or a widget (templates.RouteKey). Everything else is the
+// no-substitution no-op.
 func (r *resolveRun) maybeResolveInProcess(
 	gctx context.Context,
 	call httpcall.RequestOptions,
@@ -125,14 +113,17 @@ func (r *resolveRun) maybeResolveInProcess(
 	// Gate 4 — the path must be a SINGLE-CR apiserver GET (name != "") of a
 	// RESTAction or Widget. ParseAPIServerPathToDep rejects templated /
 	// external / malformed paths (parseOK=false) and yields name=="" for a
-	// LIST (nothing single-object to resolve). The GVR.Resource check is the
+	// LIST (nothing single-object to resolve). The route check is the
 	// resolver-side fast gate; the seam re-confirms via objects.Get's GVR.
+	// Both select by templates.RouteKey, the decision the /call dispatcher
+	// makes, so every widget kind (panels, buttons, ...: each its own plural
+	// in the widgets group) qualifies (#1795).
 	gvr, ns, name, parseOK := cache.ParseAPIServerPathToDep(call.Path)
 	if !parseOK || name == "" {
 		return nil, false, nil
 	}
-	if gvr.Resource != inProcessResolveRestActionsResource &&
-		gvr.Resource != inProcessResolveWidgetsResource {
+	if route := templates.RouteKey(gvr); route != templates.RouteRESTActions &&
+		route != templates.RouteWidgets {
 		return nil, false, nil
 	}
 
