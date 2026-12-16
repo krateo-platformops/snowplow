@@ -55,3 +55,10 @@ a7a4058025967c897260d02c7ffefe14f6a77ef1:go/snowplow/internal/sandbox/fakeapiser
 # 14f2e51f on the same branch (#1794), so no later commit adds it. Exactly this one finding; no
 # path or rule allowlist.
 fd394283f644c88de531e5b621725335758c8121:go/snowplow/internal/resolvers/widgets/resourcesrefs/extras_1792_test.go:generic-api-key:92
+
+# Test constant (#1795 / #1830): the nested-resolve widget arm names the title its stood-in apiRef
+# returns; commit 091d8b19 gave it an identifier ending in ApiRefValue and the generic-api-key rule
+# flagged it on the name. Not a credential; renamed to w1795ResolvedTitle in the next commit on
+# the same branch (#1830), so no later commit adds it. Exactly this one finding; no path or rule
+# allowlist.
+091d8b1991e98ff436505b0ab73a1f5e15a22ad8:go/snowplow/internal/handlers/dispatchers/nested_call_widget_kind_1795_test.go:generic-api-key:60
