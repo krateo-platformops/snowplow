@@ -129,6 +129,7 @@ func buildSpan(in *span, allowed map[string]valueCheck, snowplowRoutes RouteSet,
 		attrs = append(attrs, &commonpb.KeyValue{Key: kv.Key, Value: v})
 	}
 	attrs, dropped = boundWidgetAttrs(attrs, dropped, widgets)
+	attrs, dropped = boundIntAttrs(attrs, dropped)
 	return &tracepb.Span{
 		TraceId:           traceID,
 		SpanId:            spanID,
@@ -161,6 +162,38 @@ func envelope(spans []*tracepb.Span) *collectortracepb.ExportTraceServiceRequest
 			}},
 		}},
 	}
+}
+
+// boundIntAttrs applies intUpperBounds to the attributes that passed their
+// own checks: a bounded key is kept only when its bound key was kept too and
+// its value is at most the bound's. Every attribute left out is counted in
+// dropped. A span carrying no bounded key is returned as it is.
+func boundIntAttrs(attrs []*commonpb.KeyValue, dropped int) ([]*commonpb.KeyValue, int) {
+	kept := map[string]int64{}
+	bounded := false
+	for _, a := range attrs {
+		if iv, ok := a.Value.GetValue().(*commonpb.AnyValue_IntValue); ok {
+			kept[a.Key] = iv.IntValue
+		}
+		if _, ok := intUpperBounds[a.Key]; ok {
+			bounded = true
+		}
+	}
+	if !bounded {
+		return attrs, dropped
+	}
+	out := attrs[:0:0]
+	for _, a := range attrs {
+		if boundKey, ok := intUpperBounds[a.Key]; ok {
+			bound, have := kept[boundKey]
+			if !have || kept[a.Key] > bound {
+				dropped++
+				continue
+			}
+		}
+		out = append(out, a)
+	}
+	return out, dropped
 }
 
 // boundWidgetAttrs makes krateo.widget.resource, .namespace and .name

@@ -11,11 +11,17 @@
 // http.route is a second guard on an already allowlisted value, never the only
 // one.
 //
-// Seven span names are forwarded, each with its own attribute set
+// Eight span names are forwarded, each with its own attribute set
 // (spanAllowlist): krateo.widget.fetch (which also carries krateo.widget.resource,
 // .namespace and .name, each a DNS-1123 name) and the four page-level spans carry the
 // http.* keys (and the three interaction spans krateo.interaction.abandoned,
-// #1060); krateo.agentiko.claim.unbacked carries ONLY
+// #1060); krateo.page.ready (#1833) carries ONLY http.route (routeTemplate),
+// krateo.navigation.type (hard or in-app, navigationType), krateo.page.widgets
+// and krateo.page.widgets_errored (each an intValue >= 0, nonNegativeInt; the
+// errored count is kept only when it is at most the widget count forwarded on
+// the same span, intUpperBounds), krateo.page.incomplete and
+// krateo.interaction.abandoned (each bool true, boolTrue);
+// krateo.agentiko.claim.unbacked carries ONLY
 // krateo.agentiko.claim.family and krateo.agentiko.claim.outcome, each a
 // lower-case token (^[a-z][a-z0-9_]{0,31}$, claimToken), and no http.*,
 // session, conversation or identity key; krateo.agentiko.a2a (#1398) carries
@@ -52,7 +58,15 @@ const ScopeName = "snowplow/rum-ingest"
 
 // Span names forwarded (#1015). SpanWidgetFetch is in routes.go.
 const (
-	SpanPageLoad        = "krateo.page.load"
+	SpanPageLoad = "krateo.page.load"
+	// SpanPageReady is the portal's page-speed span (frontend contract,
+	// 2026-12-17, #1833): one per navigation, hard load or in-app, from the
+	// start of the navigation until every widget on the route has resolved.
+	// It carries only AttrRoute (a template), AttrNavigationType,
+	// AttrPageWidgets, AttrPageWidgetsErrored, AttrPageIncomplete and
+	// AttrInteractionAbandoned. SpanPageLoad is a separate measure and is
+	// unchanged.
+	SpanPageReady       = "krateo.page.ready"
 	SpanCompositionOpen = "krateo.composition.open"
 	SpanFormSubmit      = "krateo.form.submit"
 	SpanPagePublish     = "krateo.page.publish"
@@ -102,6 +116,17 @@ const (
 	AttrWidgetResource  = "krateo.widget.resource"
 	AttrWidgetNamespace = "krateo.widget.namespace"
 	AttrWidgetName      = "krateo.widget.name"
+	// AttrNavigationType, AttrPageWidgets, AttrPageWidgetsErrored and
+	// AttrPageIncomplete describe one krateo.page.ready navigation (frontend
+	// contract, 2026-12-17, #1833): how it started (hard or in-app,
+	// navigationTypes), how many widgets the route had and how many of them
+	// resolved with an error (each an intValue >= 0, the errored count at
+	// most the widget count), and whether the page was left before every
+	// widget resolved (bool true only; absent means complete).
+	AttrNavigationType     = "krateo.navigation.type"
+	AttrPageWidgets        = "krateo.page.widgets"
+	AttrPageWidgetsErrored = "krateo.page.widgets_errored"
+	AttrPageIncomplete     = "krateo.page.incomplete"
 )
 
 // valueCheck returns the value to forward for one attribute, rebuilt from the
@@ -125,8 +150,18 @@ type valueCheck func(v anyValue, routes RouteSet) (*commonpb.AnyValue, bool)
 //     it is the portal router's pattern, which snowplow cannot know, so it
 //     passes the template check (routeTemplate).
 //   - krateo.interaction.abandoned is allowed only on the three interaction
-//     spans, and only as bool true (frontend contract, 2026-11-01). On
-//     krateo.widget.fetch (a child span) and krateo.page.load it is dropped.
+//     spans and krateo.page.ready, and only as bool true (frontend contracts,
+//     2026-11-01 and 2026-12-17). On krateo.widget.fetch (a child span) and
+//     krateo.page.load it is dropped.
+//   - krateo.page.ready carries http.route as a template (routeTemplate: the
+//     portal router's pattern, as on the other page-level spans),
+//     krateo.navigation.type from a closed set (navigationType),
+//     krateo.page.widgets and krateo.page.widgets_errored as intValues >= 0
+//     (nonNegativeInt), and krateo.page.incomplete and
+//     krateo.interaction.abandoned as bool true (boolTrue). No other key, no
+//     identity (#1833). The ingest adds no rule between incomplete and
+//     abandoned (the frontend never sends both). widgets_errored has one more,
+//     cross-attribute, check: intUpperBounds.
 //   - krateo.agentiko.claim.family and krateo.agentiko.claim.outcome are
 //     allowed only on krateo.agentiko.claim.unbacked, and only as a string
 //     token (claimToken); that span carries no other attribute (frontend
@@ -149,6 +184,11 @@ var spanAllowlist = map[string]map[string]valueCheck{
 	},
 	SpanPageLoad: {
 		AttrRoute: routeTemplate, AttrMethod: methodToken, AttrStatus: statusCode,
+	},
+	SpanPageReady: {
+		AttrRoute: routeTemplate, AttrNavigationType: navigationType,
+		AttrPageWidgets: nonNegativeInt, AttrPageWidgetsErrored: nonNegativeInt,
+		AttrPageIncomplete: boolTrue, AttrInteractionAbandoned: boolTrue,
 	},
 	SpanCompositionOpen: {
 		AttrRoute: routeTemplate, AttrMethod: methodToken, AttrStatus: statusCode,
@@ -218,6 +258,46 @@ func a2aMethod(v anyValue, _ RouteSet) (*commonpb.AnyValue, bool) {
 		return strValue(*s), true
 	}
 	return nil, false
+}
+
+// navigationTypes is the closed set of krateo.navigation.type values the
+// portal sends on krateo.page.ready (frontend contract, #1833).
+var navigationTypes = map[string]bool{"hard": true, "in-app": true}
+
+// navigationType: exactly a string (no other member of the value, as
+// claimToken) that is one of navigationTypes. Anything else is dropped, never
+// coerced.
+func navigationType(v anyValue, _ RouteSet) (*commonpb.AnyValue, bool) {
+	if s := v.StringValue; s != nil && v.members == 1 && navigationTypes[*s] {
+		return strValue(*s), true
+	}
+	return nil, false
+}
+
+// nonNegativeInt: exactly an intValue (no other member of the value, as
+// boolTrue) that is 0 or more. A count sent as a string or a double is not an
+// intValue: it is dropped, never coerced.
+func nonNegativeInt(v anyValue, _ RouteSet) (*commonpb.AnyValue, bool) {
+	if n := v.IntValue; n != nil && v.members == 1 && *n >= 0 {
+		return &commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{IntValue: int64(*n)}}, true
+	}
+	return nil, false
+}
+
+// intUpperBounds holds the allowlist's cross-attribute rules: an int
+// attribute (the key) that is kept only when another int attribute of the
+// same span (the value) is forwarded too, and only when it is at most that
+// attribute's value. A valueCheck sees one value; this is applied by
+// boundIntAttrs in buildSpan, after every key passed its own check, so the
+// bound is always an attribute that is itself forwarded. A key listed here is
+// in only one span's set, so no other span is affected.
+//
+//   - krateo.page.widgets_errored <= krateo.page.widgets (#1833): more errored
+//     widgets than widgets is not a count the contract allows. Without a
+//     forwarded krateo.page.widgets (absent, or failing its own check) the
+//     bound cannot be verified, so the errored count is dropped too.
+var intUpperBounds = map[string]string{
+	AttrPageWidgetsErrored: AttrPageWidgets,
 }
 
 // statusCode: an integer from 100 to 599.
