@@ -91,6 +91,9 @@ var (
 // @Failure 401 {object} response.Status
 // @Failure 422 {object} rbacResponse
 // @Failure 500 {object} response.Status
+// @Description Needs a token, and never serves the public identity: the enumeration runs as snowplow's ServiceAccount, not as the caller.
+// @Tags rbac
+// @Security Bearer
 // @Router /rbac [get]
 func RBAC() http.Handler {
 	return http.HandlerFunc(func(wri http.ResponseWriter, req *http.Request) {

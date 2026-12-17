@@ -78,6 +78,11 @@ type debugHarvestCoordinate struct {
 // @ID debug-harvest
 // @Produce  json
 // @Success 200 {object} debugHarvestBody
+// @Tags debug
+// @Security Bearer
+// @Failure 401 {object} response.Status "no valid token (Authorization header or session cookie)"
+// @Failure 403 {object} response.Status "the caller holds no RBAC grant for this path (nonResourceURLs /debug/*, the request's verb)"
+// @Failure 503 {object} response.Status "the authorization cannot be decided yet (RBAC snapshot not built, review unavailable) or authn's keys cannot be fetched"
 // @Router /debug/harvest [get]
 func DebugHarvest() http.HandlerFunc {
 	return func(wri http.ResponseWriter, req *http.Request) {
