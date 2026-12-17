@@ -1,6 +1,6 @@
 // uaf_shortttl.go — the userAccessFilter (UAF) cache posture: the #561 class
 // rule (current), the 1.12.3 A-1 blanket Put-decline it replaces, and the
-// #118 (d) short-TTL cap that #561 makes load-bearing again.
+// #118 (d) short-TTL cap, which #1651 removed (the file name is historical).
 //
 // ============================== #561 ====================================
 // CURRENT POSTURE (read this first). A userAccessFilter narrows a body PER
@@ -28,16 +28,16 @@
 //       reaches this gate: it stores the SA-maximal UN-narrowed set and re-gates
 //       at serve — apistage.go's #58 note.)
 //
-// WHAT THE CAP IS FOR, now that these cells exist again. An identity-bound UAF
-// cell holds ONE requester's correctly-narrowed rows, so it cannot leak — but it
-// CAN go stale: the key folds the requester's bindings, not the per-object
-// verdicts a userAccessFilter re-evaluates, so an out-of-band RBAC change makes
-// that requester's own view wrong with nothing to evict it. That is exactly the
-// exposure #118 (d) below caps, and #561 makes it load-bearing again. Every Put
-// site that can write a narrowed body therefore stamps inputs.HasUAF — from the
-// DECLARATION where the RESTAction CR is in hand, and from the OBSERVED sink
-// where it is not (a widget's declaration sits frames below; a nested RA→RA
-// chain has none at the top) — and passes it to uafTTLOverrideForEntry.
+// WHAT KEEPS THESE CELLS FRESH (#1651). An identity-bound UAF cell holds ONE
+// requester's correctly-narrowed rows, so it cannot leak. It could go stale
+// only through an RBAC change the key does not see, and each such change now
+// rotates the key or dirties the cell (see the #1651 section below), so the
+// cell lives the standard store lifetime and is kept warm like any other
+// identity-bound cell. Every Put site that can write a narrowed body stamps
+// inputs.HasUAF — from the DECLARATION where the RESTAction CR is in hand, and
+// from the OBSERVED sink where it is not (a widget's declaration sits frames
+// below; a nested RA→RA chain has none at the top). HasUAF selects no TTL; it
+// drives the identity-free decline and the cached-UAF acceptance counter.
 //
 // ================== 1.12.3 — A-1, THE SUPERSEDED POSTURE ================
 // WHAT THIS USED TO SAY, kept because the reasoning is the reason #561 was
@@ -95,9 +95,8 @@
 // raFullList now takes the identical treatment as every other identity-bound
 // carrier: the cell is cached, the serve path stamps HasUAF (declared limb from
 // the RA in hand, observed limb from the UAFTouchedSink delta across the
-// unpaginated resolve), and both store Puts derive the cap from
-// cache.UAFTTLOverrideForEntry — which is now THE single derivation, since the
-// cache package cannot import this one.
+// unpaginated resolve), and both store Puts write it under the
+// standard store lifetime (the #118 (d) cap derivation is gone, #1651).
 //
 // SCOPE: exactly the RAs whose output is per-requester narrowed
 // (RESTAction.HasUserAccessFilterStage — the ONE predicate, on the API type,
@@ -106,7 +105,7 @@
 //
 // R-d-4 SITE MAP — the complete `ResolvedEntry{` Put enumeration and WHY each
 // site is or is not in scope (reasoned, not missed). Since #561 every
-// identity-bound site STAMPS HasUAF and sets TTLOverride; the identity-free
+// identity-bound site STAMPS HasUAF (and, since #1651, sets no TTLOverride); the identity-free
 // widgetContent site still DECLINES.
 //
 // IN SCOPE — the restactions sites:
@@ -169,150 +168,41 @@
 // claim against the code before trusting it, and prefer a stamp that is correct
 // either way to a waiver that rests on a gate.
 //
-// ====================== #118 (d) — the TTL cap ==========================
-// #118 (d) interim short-TTL for userAccessFilter-bearing resolved cells.
+// ====================== #1651 — the #118 (d) TTL cap is gone ============
+// #118 (d) stamped a 300 s TTLOverride (UAF_RESOLVED_TTL_SECONDS) on every
+// UAF-bearing cell as an INTERIM stopgap for "an out-of-band RBAC change makes
+// that requester's own view wrong with nothing to evict it", and excluded
+// TTLOverride cells from proactive keep-warm. Owner ruling 2026-11-29 (#1651):
+// the stopgap is no longer load-bearing, because each way a UAF cell can go
+// stale is covered by a mechanism that does not depend on a clock:
 //
-// THE DEFECT (docs/118-uaf-rbac-stale-read-design-2026-07-22.md): the resolved-
-// cache key folds a single dispatch-authorizing BindingUID, but a
-// userAccessFilter stage re-evaluates RBAC PER OBJECT, PER that object's own
-// namespace — a dependency the key never sees. An out-of-band RBAC grant/revoke
-// bumps RBACGen + rebuilds the snapshot but evicts ZERO resolved cells, so a
-// user's own now-stale UAF view (access granted-in-N not yet visible, or
-// revoked-in-N still visible) is served until the cell leaves cache. On a hot,
-// data-plane-refreshed cell the CreatedAt slides forward every refresh → the
-// standard TTL never elapses → effectively-indefinite staleness.
+//   - binding grant or revoke  — the per-subject RBAC sub-generation bumps for
+//     every matched subject (rbac_subgen.go, #118 (c), #1443); it is folded into
+//     the key, so the key rotates and the old cell is never looked up again.
+//   - Role / ClusterRole rule change — onRoleUpdated → onRoleRulesChanged
+//     (bindings_by_gvr_delta.go) bumps the sub-generation of every subject bound
+//     to that role, and bumps when in doubt.
+//   - listed-object data change — the edge-3 recorder plus recordWidgetDeps mark
+//     the cell dirty, on refresh too (#1642).
+//   - a role edit before the bindings index is ready — onRoleUpdated returns early
+//     then, but the #682 note makes the ready transition rotate every identity's
+//     key once (rbac_subgen_epoch.go). A UAF cell can be Put in that window (the
+//     store admits writes from the complete RBAC snapshot, before the index is
+//     marked ready) and it does not outlive such an edit.
 //
-// THIS IS THE INTERIM (d), NOT THE FIX. It does NOT fix the key — a within-TTL
-// RBAC change is still served stale. It CAPS the exposure window at a short
-// TTLOverride on UAF-bearing cells. The durable fix is #118 (c): a per-user RBAC
-// sub-generation folded into the cache key.
-//
-// C-118-6 (THE CRUX): the override must be stamped at BOTH Put sites — the
-// customer dispatch Put (restactions.go) AND the refresher re-Put
-// (resolve_populate.go, which builds a fresh entry with zero CreatedAt and thus
-// slides the absolute TTL forward on every data-plane refresh). Stamping only
-// the first Put lets a hot churning UAF cell re-Put without the override and
-// OUTLIVE the cap. The customer path detects UAF from the resolved RESTAction CR
-// and records it on cacheInputs.HasUAF; the refresher reads the carried
-// inputs.HasUAF (it has no CR). Both sites call uafTTLOverrideForEntry, so the
-// override derivation is single-source and cannot drift between them.
-//
-// TOGGLE (project_caching_is_provisional): UAF_RESOLVED_TTL_SECONDS default 0 =
-// DISABLED → uafTTLOverrideForEntry returns 0 → TTLOverride stays 0 → every UAF
-// cell uses the standard TTL, byte-identical to today. Cleanly removable.
-//
-// R-d-4 SITE MAP — the complete `ResolvedEntry{` Put enumeration and WHY each
-// site is or is not in scope (reasoned, not missed). The in-scope sites are the
-// identity-bound restactions cells that carry the per-user REFILTER OUTPUT.
-// SINCE 1.12.3 each of these sites does TWO things for a UAF-bearing entry:
-// FIRST consult declineUAFPut (skip the Put entirely — the A-1 mitigation), and
-// only otherwise stamp uafTTLOverrideForEntry (the (d) cap, which now governs
-// only the non-declined populations and is retained for 1.13.0/v7).
-//
-// IN SCOPE — all three restactions ResolvedEntry Put sites:
-//   - restactions.go       — customer dispatch Put.
-//   - resolve_populate.go  — refresher re-Put (CreatedAt-slides on every
-//                            data-plane refresh; the C-118-6 crux site). It has
-//                            no RESTAction CR, so it consults the CARRIED
-//                            inputs.HasUAF — defensive symmetry: a UAF cell can
-//                            no longer be created, so the refresher should never
-//                            see one, but if it ever did it must not re-Put it.
-//   - phase1_pip_seed.go seedOneRestaction — boot-seed Put (seeds UAF cells
-//                            under a cohort representative identity; added after
-//                            the arch gate on 3783e65 caught the "counted 2,
-//                            there were 3" miss). Since 1.12.3 the seed
-//                            short-circuits BEFORE the resolve for a UAF RA (the
-//                            resolve output could never be Put, so paying for it
-//                            is pure waste); the tail keeps a defensive decline
-//                            so driving the seam directly cannot write one.
-//
-// THE FOURTH SITE (1.12.3, mis-waived twice, now IN SCOPE): the raFullList cell
-// (ra_full_list_store.go PutRAFullList / PutRAFullListIfGen, written from
-// apiref's raFullListServe).
-//
-// ITS WAIVER HISTORY IS THE CAUTIONARY TALE OF THIS FILE, so both wrong versions
-// are kept:
-//
-//  1. Pre-1.12.3 it claimed UAF refilter output "lands in the per-page
-//     restactions cell, never here". FALSE — raFullListServe caches the apiRef'd
-//     RA's OWN full resolve output, UAF stage included.
-//  2. 1.12.3 replaced that with "a UAF-bearing RA can no longer REACH this Put:
-//     raFullListServe bypasses the whole layer for it, so every cell written here
-//     is non-UAF". True when written, and FALSE the moment #592 removed the
-//     bypass — a waiver load-bearing on a gate someone else would later remove.
-//
-// Both were WITHDRAWN, not re-worded. The Puts are in scope: they stamp the cap
-// from UAFTTLOverrideForEntry like every other identity-bound site. What makes
-// the cell safe is its KEY (identity-bound, folding the #423 binding-set digest
-// and the #435 sub-gen), not any gate in front of it — which is the only form of
-// this argument that cannot go stale when a gate moves.
-//
-// THE LESSON, twin of the R-1 one below: before scoping away a gate, grep the
-// waivers that CITE it. #561 found two (widgets.go, seedOneWidget) and withdrew
-// them; #592 found these two, which #561's grep had no reason to reach because
-// the bypass it rested on was not the gate #561 was touching.
-//
-// OUT OF SCOPE BY DESIGN (the PM's open apistage question, resolved by tracing):
-//   - apistage.go:607 / cluster_list.go:417 — CacheEntryClassApistage, keyed by
-//     contentKeyInputs(gvr, ns, name): IDENTITY-FREE shared substrate, the raw
-//     pre-refilter apiserver envelope. Its staleness is DATA-plane (an informer
-//     dirty-mark on the watched GVR invalidates it), NOT RBAC-refilter-output
-//     staleness. It carries NO BindingUID and NO per-user refilter output, so an
-//     out-of-band RBAC change does not make IT stale — the identity-bound
-//     restactions cell (which holds the refilter output and IS capped above) is
-//     the one that goes stale. Both already self-stamp the CATALOG_UNSERVABLE
-//     data-plane override for their own degradation. Capping the substrate would
-//     be wrong-cell and would churn a shared hot cell for zero RBAC-freshness
-//     gain. (Traced + agreed with arch/PM; no disagreement to flag.)
-//   - (partial_result_ttl.go — the bounded-partial writer this map used to list
-//     was RETIRED in 1.12.6 C9; the stage-error branch is a bare decline again.)
-//   - RETRACTED — THIS PARAGRAPH WAS THE R-1 BLOCKER. It previously read: "UAF is
-//     a restactions-STAGE contract ... the UAF refilter output only ever lands in
-//     a restactions-class cell, never a widget-class one", and on that basis put
-//     seedOneWidget, widgets.go and widget_content.go OUT of scope. It is FALSE,
-//     by the identical mechanism that invalidated the raFullList waiver above.
-//
-//     What actually happens: widgets.Resolve → resolveApiRef → apiref.Resolve →
-//     restactions.Resolve, and the apiRef'd RA's UAF-REFILTERED ROWS ARE FOLDED
-//     INTO THE WIDGET'S OWN status.widgetData (widgets/resolve.go:154). That body
-//     is Put under the widgets-class per-BINDING key at widgets.go (both the
-//     external-TTL and the genuine-Put branches) and by seedOneWidget, and the
-//     widgets hit path serves entry.RawJSON verbatim. It is not merely A hole —
-//     live measurement makes it THE hole: 66 widgets apiRef a UAF RA, and that
-//     cell served 298,064 hits against 365 misses over 5d7h, against the
-//     restactions cell's near-zero traffic. The declaration-only gate shipped
-//     first closed the cold path and left the hot one open.
-//
-//     Worse, isRBACSensitiveApiRefWidget (widget_content.go) DELIBERATELY routes
-//     apiRef+template widgets INTO that per-cohort cell, in the belief that it is
-//     "RBAC-correct by construction". That belief is what A-1 disproves: the cell
-//     is per-BINDING, and per-binding is not per-user once a userAccessFilter is
-//     in play.
-//
-//     NOW IN SCOPE, gated on the OBSERVED refilter (cache.UAFTouchedSink) rather
-//     than on any declaration, because the declaring CR sits several resolver
-//     frames below the object each of these Put sites holds:
-//       - widgets.go            — customer dispatch, gate at the HEAD of the Put
-//                                 chain (ahead of the partial and external-TTL
-//                                 branches, which also write).
-//       - phase1_pip_seed.go seedOneWidget — boot seed; no pre-resolve skip is
-//                                 possible here (the apiRef chain is nested and
-//                                 template-expanded, so it is not statically
-//                                 enumerable), so it resolves and then declines.
-//       - widget_content.go populateWidgetContentL1 — the identity-FREE shared
-//                                 envelope, third sibling of its stage-error and
-//                                 external-touched gates.
-//     THE LESSON, recorded so the next reader does not repeat it: a leak with N
-//     carriers needs an acceptance arm PER CARRIER. The restactions-only arm went
-//     green over an open hot carrier. Any comment of the form "UAF output only
-//     ever lands in class X" is a stale-waiver smell — check it against
-//     widgets/resolve.go before trusting it.
+// So the UAF cells take the normal store lifetime and the same proactive
+// keep-warm as every other identity-bound cell. The sites still stamp HasUAF
+// (above) and carry a `scope-waiver:TTLOverride:` annotation saying so, which
+// keeps scripts/check_resolved_entry_put_sites.sh's every-site-decides rule
+// intact. The other TTLOverride users keep their own bound AND their keep-warm
+// exclusion, decided from their own reasons: the catalog-unservable backstop
+// (apistage/cluster_list) and the external-widget TTL (external_ttl.go) use the
+// bound AS their freshness mechanism, and a keep-warm refresh would reset
+// CreatedAt and defeat it.
 
 package dispatchers
 
 import (
-	"time"
-
 	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 )
@@ -445,9 +335,8 @@ func uafDeclineReason(inputs *cache.ResolvedKeyInputs, sink *cache.UAFTouchedSin
 //
 // ONE RULE, THREE SITES. The customer dispatch Put (restactions.go), the
 // refresher re-Put (resolve_populate.go) and the boot seed (phase1_pip_seed.go)
-// all route their decision through THIS function, exactly as they all route
-// their TTL override through uafTTLOverrideForEntry. So the sites cannot
-// diverge on what "UAF-bearing" means.
+// all route their decision through THIS function, so the sites cannot diverge
+// on what "UAF-bearing" means.
 //
 // THE COUNTER IS BUMPED HERE, not at the call sites: bumping inside the gate
 // makes "the counter ticked" and "a Put was skipped" the same event, so
@@ -478,7 +367,7 @@ func declineUAFPut(inputs *cache.ResolvedKeyInputs, sink *cache.UAFTouchedSink) 
 // whole point of routing them through one class-driven rule:
 // WIDGETS is identity-BOUND and never declines. The cell is keyed per
 // requester-binding-set, so a narrowed body in it is that requester's own; the
-// Put sites stamp HasUAF instead and cap the cell's warm life.
+// Put sites stamp HasUAF instead.
 //
 // WIDGETCONTENT is identity-FREE and still declines on every refilter. One cell
 // serves every requester and its serve-time gate re-derives only
@@ -511,16 +400,4 @@ func declineWidgetUAFPut(inputs *cache.ResolvedKeyInputs, sink *cache.UAFTouched
 // list) — so it is spelled out here once rather than in each caller.
 func isWidgetClass(class string) bool {
 	return class == "widgets" || class == cache.CacheEntryClassWidgetContent
-}
-
-// uafTTLOverrideForEntry is the package-local alias for cache.UAFTTLOverrideForEntry,
-// which is THE derivation. #592 gave the rule a third caller — the raFullList
-// store Puts, in package cache, which cannot import dispatchers — so the body
-// moved there and this became a delegate rather than being duplicated (#64
-// anti-shadow-drift, the same reason restactionHasUAFStage above is an alias
-// rather than a second copy of the predicate). Kept as a name so the ~dozen call
-// sites in this package read unchanged and so a reader of a Put site does not
-// have to cross a package boundary to see what caps it.
-func uafTTLOverrideForEntry(inputs *cache.ResolvedKeyInputs) time.Duration {
-	return cache.UAFTTLOverrideForEntry(inputs)
 }
