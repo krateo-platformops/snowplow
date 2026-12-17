@@ -344,6 +344,10 @@ func TestF4_262_BoundHolds_EngineBindsFirst(t *testing.T) {
 	// same work. The sleep below only AGES the cells past the store's age-skip
 	// threshold (the store's clock is real here); a longer sleep can only age them
 	// more, so it cannot change which resolves the pass runs.
+	// #1724: a tracked cell has no TTL, max entry age or keep-warm age skip; this arm covers the UNTRACKED path
+	for _, k := range cache.ResolvedCache().KeysForTest() {
+		cache.MarkKeyUntrackedForTest(k)
+	}
 	time.Sleep(keepwarmAgeSkipThreshold() + 50*time.Millisecond)
 	start := clk.now()
 	l262Boot(t, env, seedModeKeepwarm)

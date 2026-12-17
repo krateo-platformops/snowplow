@@ -132,10 +132,13 @@ for that class; see Decision).
 - **Out-of-band RBAC changes rotate keys — for the dispatch-keyed classes.** The `RBACSubGen`
   fold means a live grant/revoke is reflected on the affected subjects' next
   `restactions`/`widgets` `/call` without a global flush; `raFullList` cells rotate only on a
-  `BindingUID` change. As an interim bound
-  for the residual refilter dependency, cells whose RESTAction declares a `userAccessFilter`
-  stage also carry a short TTL override (`UAF_RESOLVED_TTL_SECONDS`, #118 (d); `HasUAF` is
-  entry bookkeeping, not key material).
+  `BindingUID` change. Cells whose RESTAction declares a `userAccessFilter` stage take the
+  standard store lifetime and the normal keep-warm (#1651 removed the interim #118 (d) short
+  TTL): a binding change rotates the key through the per-subject sub-generation, a Role or
+  ClusterRole rule change rotates it through `onRoleRulesChanged` (it bumps when in doubt), a
+  listed-object change dirties the cell, and a role edit before the bindings index is ready is
+  covered by the boot-window rotation at ready (#682). `HasUAF` is entry bookkeeping, not key
+  material; it selects no TTL.
 - **The deliberate exceptions are serve-time-gated.** `widgetContent` and `apistage` are
   identity-free in the key and re-narrowed per request at serve time — see ADR 0003. The general
   rule stands: *an entry may be identity-free in the key only if it is re-narrowed per-user at

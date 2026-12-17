@@ -436,6 +436,7 @@ func TestIssue507_TheColdCellStaysReclaimableAfterTheSweep(t *testing.T) {
 		t.Fatalf("SETUP: the sweep INSERTED instead of replacing (BornAt %v → %v) — the body lapsed during the "+
 			"run, so this is an environment failure, not the #507 defect", born, got.BornAt)
 	}
+	cache.MarkKeyUntrackedForTest(f.key) // #1724: the sweep's re-resolve recorded an edge; this arm covers the UNTRACKED re-mint gate
 	t.Logf("after the sweep re-Put (PutIfGen, keepwarm): seeded_now=%v  (no customer has EVER read this cell)", got.SeededAtBoot)
 
 	// pass2 — the same refresh on the same cell. It must still be refused.

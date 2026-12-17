@@ -203,7 +203,6 @@ func TestIssue1265_Cause_ExpiryCarriesAgeAndTTLClassOnSpanAndHistogram(t *testin
 			minAge   time.Duration
 		}{
 			{"store", "60", 0, false, 2 * time.Minute, "store", 2 * time.Minute},
-			{"uaf_override", "3600", 5 * time.Minute, true, 10 * time.Minute, "uaf_override", 10 * time.Minute},
 			{"other_override", "3600", 5 * time.Minute, false, 10 * time.Minute, "other_override", 10 * time.Minute},
 		} {
 			t.Run(h+"/"+tc.name, func(t *testing.T) {
@@ -320,8 +319,8 @@ func TestIssue1265_Cause_AgeHistogramIsBounded(t *testing.T) {
 	SetColdAgeAtExpiryRecorder(func(cause, class string, ageMS int64) { seen = append(seen, cause+"|"+class) })
 	t.Cleanup(func() { SetColdAgeAtExpiryRecorder(nil) })
 	observeColdAgeAtExpiry("bogus", "store", 1)
-	observeColdAgeAtExpiry(coldCauseExpiredTTL, "uaf_override", 1)
-	if len(seen) != 1 || seen[0] != "expired_ttl|uaf_override" {
+	observeColdAgeAtExpiry(coldCauseExpiredTTL, "other_override", 1)
+	if len(seen) != 1 || seen[0] != "expired_ttl|other_override" {
 		t.Fatalf("recorder saw %v, want exactly one closed-label sample", seen)
 	}
 }

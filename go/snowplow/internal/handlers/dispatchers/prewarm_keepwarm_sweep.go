@@ -1,6 +1,13 @@
 // prewarm_keepwarm_sweep.go — #102 c1: the TTL-cadenced quiet-page keep-warm
 // sweep ticker (docs/g-ttl-quiet-page-keepwarm-design-2026-07-04.md §3 option c1).
 //
+// #1724 UPDATE. A TRACKED cell (cache.EntryTracked) no longer expires on a
+// timer, so the sweep no longer re-resolves a live one at any age
+// (seedSkipDecision); it still re-seeds ABSENT cells (evicted under memory
+// pressure, never seeded) and re-resolves UNTRACKED cells before their TTL. The
+// cadence stays TTL×3/4 because RESOLVED_CACHE_TTL_SECONDS is still the bound
+// of the untracked cells, which is what the sweep must beat.
+//
 // THE GAP IT CLOSES (§1). A resolved-cache cell whose underlying DATA goes quiet
 // for > RESOLVED_CACHE_TTL_SECONDS dies at TTL by design — CreatedAt slides ONLY
 // on Put (a read never refreshes it), the refresher is event-driven and skips
