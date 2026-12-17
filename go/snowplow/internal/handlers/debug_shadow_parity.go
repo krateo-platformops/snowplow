@@ -52,6 +52,11 @@ type shadowParityBody struct {
 // @ID debug-shadow-parity-get
 // @Produce json
 // @Success 200 {object} shadowParityBody
+// @Tags debug
+// @Security Bearer
+// @Failure 401 {object} response.Status "no valid token (Authorization header or session cookie)"
+// @Failure 403 {object} response.Status "the caller holds no RBAC grant for this path (nonResourceURLs /debug/*, the request's verb)"
+// @Failure 503 {object} response.Status "the authorization cannot be decided yet (RBAC snapshot not built, review unavailable) or authn's keys cannot be fetched"
 // @Router /debug/shadow-parity [get]
 func DebugShadowParityGet() http.HandlerFunc {
 	return func(wri http.ResponseWriter, _ *http.Request) {
@@ -89,6 +94,11 @@ func DebugShadowParityGet() http.HandlerFunc {
 // @Param enabled query string true "true|false (strconv.ParseBool)"
 // @Success 200 {object} shadowParityBody
 // @Failure 400 {string} string "missing or unparseable enabled"
+// @Tags debug
+// @Security Bearer
+// @Failure 401 {object} response.Status "no valid token (Authorization header or session cookie)"
+// @Failure 403 {object} response.Status "the caller holds no RBAC grant for this path (nonResourceURLs /debug/*, the request's verb)"
+// @Failure 503 {object} response.Status "the authorization cannot be decided yet (RBAC snapshot not built, review unavailable) or authn's keys cannot be fetched"
 // @Router /debug/shadow-parity [post]
 func DebugShadowParitySet() http.HandlerFunc {
 	return func(wri http.ResponseWriter, req *http.Request) {

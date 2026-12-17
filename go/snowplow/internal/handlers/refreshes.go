@@ -127,6 +127,23 @@ type subRequest struct {
 // migration replaced that key with a fetched-and-cached JWKS key source, and
 // threading an unused one through here would only invite the reader to think
 // this handler verifies something. It does not.)
+//
+// @Summary Live-refresh stream (Server-Sent Events)
+// @Description One multiplexed stream per browser tab. The client arms the widgets it shows by sending their coordinates (the class read from the /call answer's X-Snowplow-Refresh-Class, group, version, resource, namespace, name, page, perPage, extras, and optionally held, the X-Snowplow-Refresh-Digest it holds). snowplow derives each key under the caller's own identity, so a client cannot arm another user's key. GET carries the array base64-encoded in `sub`; POST carries the same array as the JSON body (no URL length limit).
+// @Description The stream sends `event: refresh` with `data: <key>` when the data behind an armed key changes (the key is the /call answer's X-Snowplow-Refresh-Key; the client then calls /call again), `: keepalive` comments as heartbeats, and `event: resync` before it ends a stream that fell behind. It carries no data and makes no Kubernetes API call. With live refresh off, it is a stream of heartbeats only. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-live-refresh-sse.md.
+// @Tags refreshes
+// @ID refreshes
+// @Security Bearer
+// @Accept json
+// @Param  sub   query  string        false  "GET: the coordinate array, JSON then base64 (standard or URL-safe), at most 16 KiB decoded"
+// @Param  body  body   []subRequest  false  "POST: the coordinate array, at most 16 KiB and 512 entries"
+// @Produce text/event-stream
+// @Success 200 {string} string "The event stream"
+// @Failure 400 {string} string "missing, malformed or oversized subscription, or no key the caller may arm"
+// @Failure 401 {object} response.Status "no valid token (Authorization header or session cookie)"
+// @Failure 503 {object} response.Status "authn's keys cannot be fetched"
+// @Router /refreshes [get]
+// @Router /refreshes [post]
 func Refreshes() http.HandlerFunc {
 	return func(wri http.ResponseWriter, req *http.Request) {
 		log := xcontext.Logger(req.Context())

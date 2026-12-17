@@ -162,6 +162,8 @@ type exportHandler struct {
 // @Failure 422 {object} response.Status "pdf only: the full list reaches the 50,000-row export bound"
 // @Failure 500 {object} response.Status
 // @Accept   json
+// @Tags export
+// @Security Bearer
 // @Router /export [get]
 // @Router /export [post]
 func (r *exportHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {

@@ -29,6 +29,8 @@ import (
 // @Failure 401 {object} response.Status
 // @Failure 404 {object} response.Status
 // @Failure 500 {object} response.Status
+// @Tags list
+// @Security Bearer
 // @Router /list [get]
 func List() http.HandlerFunc {
 	return func(wri http.ResponseWriter, req *http.Request) {

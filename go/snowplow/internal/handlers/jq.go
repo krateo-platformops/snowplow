@@ -31,6 +31,7 @@ const (
 // @Failure 401 {object} response.Status
 // @Failure 404 {object} response.Status
 // @Failure 500 {object} response.Status
+// @Security    Bearer
 // @Router      /jq [post]
 func JQ() http.HandlerFunc {
 	return func(wri http.ResponseWriter, req *http.Request) {

@@ -1,5 +1,710 @@
 basePath: /
 definitions:
+  api.Resource:
+    properties:
+      group:
+        type: string
+      name:
+        type: string
+      namespace:
+        type: string
+      namespaceUnknown:
+        description: |-
+          NamespaceUnknown says the stage reads a NAMESPACED resource whose
+          namespace is not yet determined — the template interpolates it, and at
+          /rbac time there is no composition instance to interpolate from. That is
+          the NORMAL case for the endpoint's own caller (core-provider asks before
+          the first /call), not an anomaly (#504).
+
+          WHY A FIELD RATHER THAN AN EMPTY Namespace. `Namespace` is omitempty and
+          dedupeSortResources keys on it, so an unknown namespace rendered as "" is
+          byte-identical to a GENUINELY cluster-scoped row and the two MERGE —
+          after which nothing downstream can tell "namespaced, scope unknown" from
+          "cluster-scoped". That distinction is load-bearing for the consumer:
+          core-provider's live generator (GenerateClusterScoped) ignores per-row
+          namespace today and grants cluster-wide either way, but its documented
+          Phase 3 move to Generate maps Namespace=="" to a ClusterRole — so without
+          this flag the widening would arrive silently, inherited rather than
+          decided.
+
+          omitempty: a row with a known namespace, and every cluster-scoped row,
+          omits it — so existing responses stay byte-identical.
+        type: boolean
+      nonReadVerb:
+        description: |-
+          NonReadVerb flags a row whose Verb is not a read verb (get/list/watch —
+          uafVerbIsRead, refilter.go). Only a userAccessFilter stage can produce
+          one: its verb is threaded verbatim into rbac.EvaluateRBAC, so a UAF
+          authored (or written straight to etcd) with a write verb would otherwise
+          suggest a Role granting that write verb (#179). The verb is still emitted
+          verbatim — bounding it would corrupt the read-set for the legit
+          `verb: create` portal pickers (refilter.go warn-only rationale) — but the
+          flag lets the caller (core-provider) refuse to mint a write-granting Role.
+          omitempty: read rows omit it, so every existing response stays
+          byte-identical (design §4).
+        type: boolean
+      resource:
+        type: string
+      verb:
+        type: string
+      version:
+        type: string
+    type: object
+  api.Unresolved:
+    properties:
+      message:
+        type: string
+      reason:
+        enum:
+        - stageDataInResourcesFrom
+        - resourceNotServed
+        - discoveryFailed
+        - noRequestPath
+        - unrenderedTemplate
+        - pathNotAsServed
+        - pathValueRefused
+        - jqPathError
+        - jqPayloadError
+        - jqHeaderError
+        - templatedResource
+        - noStaticResource
+        - notEnumerablePath
+        - unknownDependency
+        - cyclicDependency
+        type: string
+      stage:
+        type: string
+    type: object
+  cache.ReconcileEntry:
+    properties:
+      class:
+        type: string
+      gvr:
+        type: string
+      keyHash:
+        type: string
+      name:
+        type: string
+      namespace:
+        type: string
+    type: object
+  cache.ResolvedEntryMeta:
+    properties:
+      ageSeconds:
+        type: integer
+      bindingUID:
+        description: |-
+          1.12.5 / #187. BindingUID is the opaque cohort discriminator already
+          folded into the key — a UID string, not a name, not a body. It answers
+          "how many identity-scoped copies of this widget are resident", which
+          #187 needed (the same widget was held under admin,
+          system:gke-common-webhooks and system:kubestore-collector).
+        type: string
+      bodySha256:
+        description: |-
+          BodySHA256 is the hex SHA-256 of the encoded body. Populated ONLY for a
+          single-key lookup (/debug/apistage?key_hash=...), never for the full
+          walk — hashing every body under the store mutex would stall serving at
+          100K entries.
+
+          A HASH, DELIBERATELY, NOT THE BODY. L1 cells are per-identity: the key
+          folds BindingUID, so one widget is held once per cohort. Dumping a body
+          to whoever holds the debug JWT would be a cross-identity read of rows
+          that requester's own RBAC would have filtered — the /call path enforces
+          that boundary and the debug path must not bypass it. The hash still
+          answers the question that matters after an invalidation bug: "is this
+          the SAME body as before, or was it re-resolved?"
+        type: string
+      cacheEntryClass:
+        type: string
+      extrasHash:
+        description: |-
+          ExtrasHash is the hex SHA-256 of the SAME canonicaliseExtras bytes
+          ComputeKey folds (HashExtras and ComputeKey share that function, so
+          extras-equal ⟺ hash-equal and there is no second derivation to drift).
+          "e0" is the fixed empty-extras sentinel.
+
+          A HASH, NOT THE EXTRAS — same argument BodySHA256 already carries.
+          Extras can hold per-identity values; the hash answers "did the extras
+          fold differ between these two keys" without exposing what differed.
+          This is strictly sharper than the extras_len the dispatch diag log
+          carries, which is blind to a same-cardinality VALUE change — precisely
+          the case #247's Extras exclusion turns on.
+
+          Computed ONCE per Put and carried on the store-internal lruItem, NOT
+          recomputed per walk. Hashing every entry's extras under c.mu would
+          repeat the mistake BodySHA256 exists to avoid (see below): at
+          max_entries the walk would stall every /call for the hold. The Put-side
+          cost is one hash at the observed 50 Puts/s, taken OFF the lock.
+        type: string
+      group:
+        type: string
+      incremental:
+        description: |-
+          Incremental (#882 F1) — an anchored incremental LIST content cell
+          (list_cell.go). No TTL or max entry age applies to it: it leaves through
+          its own unanchor signals or byte / entry-count pressure (LRU), and its from-scratch check is
+          the comparator pass, not the #378 rebuild. AgeSeconds, LifetimeSeconds and
+          TTLRemainingSeconds still report the clocks; nothing acts on them.
+        type: boolean
+      itemsCount:
+        description: |-
+          ItemsCount is the LENGTH of the pre-parsed LIST envelope (0 when not a
+          parsed-list apistage entry). A count only — never the items themselves.
+        type: integer
+      keyHash:
+        description: |-
+          KeyHash is the opaque ComputeKey string (a hash) — not reversible to
+          inputs, safe to expose.
+        type: string
+      keyedExtras:
+        type: boolean
+      keyedPage:
+        description: |-
+          KeyedPage / KeyedExtras (#354 P3 B3) — whether the key folds a page
+          (Page>0 || PerPage>0) or request extras. Bools only, never the values.
+        type: boolean
+      lastReadSeconds:
+        description: |-
+          LastReadSeconds is now − the last Get-HIT on this cell (#315/#316), in
+          seconds. -1 means NEVER read since it was Put (a boot-seed or a
+          cold-filled cell no request has hit yet). It is the read-recency signal
+          the two read-independent passes use to tell a WARM (served) cell from a
+          COLD (resident-but-unserved) one — a distinction neither AgeSeconds
+          (body) nor LifetimeSeconds (key) can make. WARM = (LastReadSeconds in
+          [0, TTL)) OR SeededAtBoot.
+        type: integer
+      lifetimeSeconds:
+        description: |-
+          LifetimeSeconds is now − BornAt: the age of the KEY, measured from the
+          first Put under it, which a refresh re-Put does not reset. AgeSeconds
+          above measures the current BODY (from CreatedAt) and is reset by every
+          refresh, so a cell the refresher keeps re-Putting reports a small
+          ageSeconds forever however long it has actually been resident.
+
+          WHY IT IS WORTH A FIELD. maxEntryAge (RESOLVED_CACHE_MAX_ENTRY_AGE) is
+          the bound on this value, and it is enforced ON READ — the check lives in
+          Get, so the entry is evicted by the request that hits it. An entry that
+          is never read therefore sits past the bound indefinitely without
+          breaching anything, and until now an operator could see that an entry
+          was past its TTL but had no way to see whether it was past the age the
+          bound would enforce on its next read. That is exactly the question
+          "is this cell about to go cold under a customer?" — and it was
+          unanswerable from this surface.
+
+          0 when BornAt is unset (an entry Put before the field existed).
+        type: integer
+      name:
+        type: string
+      namespace:
+        type: string
+      page:
+        type: integer
+      path:
+        description: |-
+          Path is a derived apiserver-style path from the GVR coordinates
+          (group/version/resource[/namespaces/ns][/name]) — built from the key
+          inputs, NOT from any resolved body.
+        type: string
+      perPage:
+        description: |-
+          PerPage and Page are the pagination components of the key. They are
+          here so "these two keys differ by pagination" is directly READABLE
+          rather than reachable only by elimination — pagination (portal#235 /
+          frontend#309) is the hypothesis #247 §2.3 excluded, and an excluded
+          hypothesis should be re-checkable from the capture that excluded it.
+
+          -1/-1 is the "unpaginated" tuple the seed path passes; 0/0 is the
+          page-independent raFullList fold. Neither is a missing value, so
+          these are NOT omitempty — a zero here is data.
+
+          AND THEREFORE THEY CARRY THEIR OWN TWO-REGIME ZERO. Because they are
+          not omitempty, an entry with NO Inputs record also serialises
+          perPage:0, page:0 — indistinguishable, on the number alone, from the
+          genuine page-independent raFullList fold just described. Same
+          discriminator as for RBACSubGen and ExtrasHash, and it is on the same
+          row: CacheEntryClass == "" means there was no Inputs record to read, so
+          the zero was never measured. A reader that takes 0/0 at face value
+          without checking the class is counting absences as raFullList cells.
+        type: integer
+      pinned:
+        type: boolean
+      queryHash:
+        description: |-
+          QueryHash (#618) is the hex SHA-256 prefix of the canonical query a
+          selector content cell is keyed by — present so two cells on the same
+          coordinates are told apart. The query itself is NOT emitted: a selector
+          value is template-authored and may embed a subject name.
+        type: string
+      rawJSONBytes:
+        description: |-
+          RawJSONBytes is the LENGTH of the encoded body (for size diagnostics) —
+          never the body.
+        type: integer
+      rbacSubGen:
+        description: |-
+          RBACSubGen is the per-subject RBAC sub-generation folded into this
+          cell's key (#247 instrument). Together with PerPage/Page/ExtrasHash
+          below, ResolvedEntryMeta now carries EVERY ComputeKey input except the
+          class-constant resolvedKeyVersion — so two resident keys for one
+          (object, identity) diff to a NAMED component rather than to "something
+          else". That is the whole point: #247 attributes 40.7% of L1 to this one
+          field, and the surface the 40.7% was measured on could not show it.
+
+          READ IT WITH CacheEntryClass, NEVER ALONE. RBACSubGen is written at
+          exactly TWO construction sites — dispatchers/helpers.go dispatchCacheLookupKey
+          (the `widgets`/`restactions` path) and, since #435, apiref.seedFullListRAKey
+          (the `raFullList` path). Every other site leaves it zero:
+          dispatchWidgetContentKey (dispatchers/helpers.go:193),
+          widgetContentL1Key (dispatchers/widget_content.go:87), contentKeyInputs
+          (restactions/api/apistage.go:66). So a 0 means EITHER "this subject's RBAC has
+          never moved" OR "this cell's class never stamps" — two regimes, one
+          number. CacheEntryClass is what separates them, it is on the same row,
+          and a reader that drops it turns this field into the seventh
+          two-regimes-one-number of the #237/#247 investigation.
+
+          NOT omitempty, for that same reason. A zero sub-gen is one of the two
+          READINGS above, not the absence of one — omitting it would make the
+          reader recover a measured value from a missing key, which is the error
+          the ExtrasHash ""/"e0" split below also exists to avoid. Under the
+          hypothesis this instrument tests, the BASELINE cell carries 0 and its
+          duplicates carry >0, so the zero rows are half of every comparison.
+          Omitting them would also defeat field-coverage counting — the §2.1
+          method that excluded Stage — because an omitted zero cannot be told
+          apart from a build that lacks the field at all.
+
+          THE ASYMMETRY WITH ExtrasHash IS DELIBERATE, NOT AN OVERSIGHT.
+          ExtrasHash IS omitempty because its "" genuinely means "no key-inputs
+          record on this cell" — the same condition that blanks BindingUID,
+          CacheEntryClass and Path — so there omission is the honest encoding of
+          an absence. Here there is no absent value to encode: every resident
+          cell folded SOME sub-gen, and 0 is a real one.
+        type: integer
+      resource:
+        type: string
+      seededAtBoot:
+        description: |-
+          SeededAtBoot mirrors entry.SeededAtBoot: a cell the Phase-1 boot seed /
+          keep-warm sweep put into the working set. Such a cell is WARM even before
+          any real traffic reads it (LastReadSeconds == -1) — the prewarm-follows-
+          frontend contract — so the passes must not treat a never-read seed as cold.
+        type: boolean
+      stage:
+        description: |-
+          Stage is the apistage per-stage discriminator (itself a hash of the
+          stage id + filter + dependsOn-output) — opaque, not content.
+        type: string
+      subjectBindingSet:
+        description: |-
+          SubjectBindingSet is the #423 binding-set digest folded into the key — a
+          SHA-256 over sorted binding ids, never a name or a body. Two rows with the
+          same coordinates and different digests are two RBAC-distinct identity
+          classes, which is exactly the separation #423 adds.
+        type: string
+      ttlOverrideSeconds:
+        description: |-
+          TTLOverrideSeconds is the per-entry override when one is stamped (UAF
+          cells), 0 otherwise. It can only ever SHORTEN the effective TTL.
+        type: integer
+      ttlRemainingSeconds:
+        type: integer
+      version:
+        type: string
+    type: object
+  cache.ServableGVRStatus:
+    properties:
+      confirmed:
+        description: conjunct 4
+        type: boolean
+      divergentSinceBoot:
+        type: integer
+      gvr:
+        type: string
+      hasSynced:
+        description: conjunct 2
+        type: boolean
+      indexerCount:
+        description: |-
+          1.12.5 / #187 — FRESHNESS. The four conjuncts above say whether an
+          informer is ALLOWED to serve; none of them says whether what it holds
+          is current. During #187 the question that could not be answered from a
+          live pod was "does this indexer still hold the deleted object?", and
+          there was no field for it anywhere.
+
+          IndexerCount is how many objects the informer's store holds right now —
+          compare it against `kubectl get <resource> -A | wc -l` and a divergence
+          IS the staleness, no inference needed.
+
+          LastSyncResourceVersion is the RV the most recent discovery refresh
+          observed. It was tracked internally (to clear watchBroken on a
+          successful relist) and never published.
+
+          LastEventAgeSeconds is the time since the bridge last delivered ANY
+          LIVE event for this GVR. The stamp sits AFTER the ADD gate, which drops
+          every initial-LIST ADD on client-go's isInInitialList however late the
+          handler receives it (#688; the old syncCh-only gate let a late replay
+          stamp it), so the initial LIST replay never stamps it.
+
+          -1 (#249) is NOT a dead-watch signal on its own: it reads identically for
+          a healthy GVR with nothing to deliver and one whose watch died before
+          delivering. Disambiguate by reading IndexerCount ALONGSIDE it —
+            idx == 0 && age < 0 → nothing to deliver (healthy empty collection);
+            idx  > 0 && age < 0 → LISTed at boot, nothing since (benign by
+                                   construction, e.g. static config CRs);
+            age > 0             → an event WAS genuinely delivered that long ago.
+          A positive value proves an event was delivered, NOT that none was missed
+          (a dead-watch kill needs this field JOINED with independent evidence —
+          the affected L1 cells' refresh ages, say; the field alone is not a kill).
+          A genuinely dead / never-synced watch is caught by WatchBroken / HasSynced,
+          not by this field. Interpretation only — no serve-path / JQ dependency.
+        type: integer
+      lastEventAgeSeconds:
+        type: number
+      lastSyncResourceVersion:
+        type: string
+      lastVerifiedAgeSeconds:
+        description: |-
+          #237 B — VERIFICATION. The three fields above say what the store holds
+          and when it last heard anything; none of them says whether what it holds
+          has ever been checked against the apiserver. That was the gap #237 spent
+          two sessions in: divergent:0 was read as "the store is fine" when it
+          meant "nothing compared the store to anything".
+
+          LastVerifiedAgeSeconds is the time since this GVR's full object set was
+          last compared against an authoritative set; -1 means NEVER — which is a
+          different answer from 0 and must not be rendered as one.
+
+          LastVerifiedObjects is how many objects that comparison covered. Read it
+          against IndexerCount: the deadline chooses WHEN a GVR is verified, never
+          WHAT, so a comparison covering fewer objects than the store holds means
+          sampling has crept in and the coverage guarantee is gone.
+
+          DivergentSinceBoot is the running total of all four divergence classes
+          for this GVR. It is NEVER reset by a repair — "has this GVR ever been
+          wrong" is the question an operator asks after the fact, and a counter
+          cleared by the fix cannot answer it.
+
+          VerificationDecorated says whether the snapshot-time comparison covers
+          this GVR at all. False means only the deadline pass does, so its
+          divergence counters move at deadline cadence rather than at every
+          snapshot — and a zero for it is a much weaker statement.
+
+          RepairSuppressed means the circuit breaker has latched for this GVR
+          after a relist failed to clear its divergence: detection continues, but
+          staleness here is now unbounded.
+        type: number
+      lastVerifiedObjects:
+        type: integer
+      repairSuppressed:
+        type: boolean
+      servable:
+        description: all four conjuncts
+        type: boolean
+      verificationDecorated:
+        type: boolean
+      watchBroken:
+        description: conjunct 3 (true ⇒ not servable)
+        type: boolean
+    type: object
+  handlers.debugApistageBody:
+    properties:
+      cacheEnabled:
+        description: |-
+          CacheEnabled mirrors the resolved-output cache state. When the
+          resolved cache is off there are no entries to report (Entries is
+          empty) — the endpoint still returns 200 so it is usable as a
+          diagnostic regardless of the flag.
+        type: boolean
+      count:
+        description: Count is len(Entries) — convenience for a quick "how many entries".
+        type: integer
+      entries:
+        description: |-
+          Entries is the per-entry METADATA snapshot (sorted by key hash for
+          stable output across requests).
+        items:
+          $ref: '#/definitions/cache.ResolvedEntryMeta'
+        type: array
+    type: object
+  handlers.debugHarvestBody:
+    properties:
+      apiRefs:
+        description: ApiRefs counts distinct RESTAction references (deduped by ns/name).
+        type: integer
+      available:
+        description: |-
+          Available is false when no harvester has been published — prewarm is
+          off, or boot has not reached the engine yet. Distinct from "the
+          harvesters are empty", which is a healthy post-forget state; conflating
+          the two would let a misconfigured pod read as a successful forget.
+        type: boolean
+      heldByApiRefHarvester:
+        type: boolean
+      heldByNavHarvester:
+        description: |-
+          HeldByNavHarvester / HeldByApiRefHarvester answer the single question
+          this endpoint exists for. Only meaningful when Queried is set.
+        type: boolean
+      navEntries:
+        description: |-
+          NavEntries counts harvested ENTRIES, not distinct widgets: a widget is
+          held once per pagination tuple it was reached under and the seed writes
+          a cell per entry.
+        type: integer
+      queried:
+        allOf:
+        - $ref: '#/definitions/handlers.debugHarvestCoordinate'
+        description: |-
+          Queried echoes the coordinate when one was asked about, so a captured
+          response is self-describing.
+    type: object
+  handlers.debugHarvestCoordinate:
+    properties:
+      group:
+        type: string
+      name:
+        type: string
+      namespace:
+        type: string
+      resource:
+        type: string
+      version:
+        type: string
+    type: object
+  handlers.debugReconcileBody:
+    properties:
+      batches:
+        description: |-
+          Batches / SnapshotHoldMicros / MaxBatchHoldMicros / Truncated: the
+          chunked walk's measured store-mutex holds (PM condition 3).
+        type: integer
+      cacheEnabled:
+        description: |-
+          CacheEnabled is false when the resolved cache is off or no watcher is
+          installed; the audit then has nothing to walk and every count is 0.
+        type: boolean
+      divergent:
+        type: integer
+      dryRun:
+        description: |-
+          DryRun echoes cache.ReconcileReport.DryRun (#238): true when this body was
+          produced by ?dryRun=1 (the divergent set was REPORTED, not evicted).
+          Always present (no omitempty) so a saved reconcile.json states its mode in
+          BOTH modes and can be trusted afterwards as a pre-repair observation.
+        type: boolean
+      entries:
+        description: |-
+          Entries is the divergent set, METADATA ONLY (key hash / class / gvr /
+          namespace / name) — never a body, never a body hash.
+        items:
+          $ref: '#/definitions/cache.ReconcileEntry'
+        type: array
+      maxBatchHoldMicros:
+        type: integer
+      probed:
+        type: integer
+      sampled:
+        description: |-
+          Sampled / Probed / Divergent / Unknown / SkippedNoEdge mirror
+          cache.ReconcileReport.
+        type: integer
+      skippedNoEdge:
+        description: |-
+          SkippedNoEdge: ABSENT entries with no self dep edge (dropped_cap) —
+          not evictable by the worker, counted apart from divergence.
+        type: integer
+      snapshotHoldMicros:
+        type: integer
+      truncated:
+        type: boolean
+      unknown:
+        type: integer
+    type: object
+  handlers.debugRefreshesBody:
+    properties:
+      coalesced:
+        description: Coalesced counts emits suppressed by the per-key coalesce window.
+        type: integer
+      delivered:
+        description: |-
+          Delivered counts individual (key -> subscriber) sends that succeeded.
+          This is THE signal for verifying live-refresh delivery: >0 for an armed
+          key under churn means the #61 zero-delivery defect is cured.
+        type: integer
+      dropped:
+        description: |-
+          Dropped counts (key -> subscriber) sends dropped because the consumer's
+          buffer was full (degrades to the frontend 5s throttle, never stale).
+        type: integer
+      published:
+        description: Published counts PublishRefresh calls that fanned out (post-coalesce).
+        type: integer
+      sseEnabled:
+        description: |-
+          SSEEnabled mirrors the live-refresh SSE layer toggle. When false the
+          broadcaster hub is nil and the counters never move; the endpoint still
+          returns 200 so it is usable as a diagnostic regardless of the flag.
+        type: boolean
+      subscribers:
+        description: Subscribers is the current number of live /refreshes connections.
+        type: integer
+    type: object
+  handlers.debugServableBody:
+    properties:
+      cacheEnabled:
+        description: |-
+          CacheEnabled mirrors the cache subsystem state. When false there is
+          no informer registry to report (GVRs is empty) — the endpoint still
+          returns 200 so it is usable as a diagnostic regardless of the flag.
+        type: boolean
+      count:
+        description: Count is len(GVRs) — convenience for a quick "how many informers".
+        type: integer
+      gvrs:
+        description: |-
+          GVRs is the per-GVR servability snapshot (sorted by GVR string for
+          stable output across requests).
+        items:
+          $ref: '#/definitions/cache.ServableGVRStatus'
+        type: array
+    type: object
+  handlers.debugStoreBody:
+    properties:
+      bodySHA256:
+        description: |-
+          BodySHA256 is the sha256 of the STORED bytes, hex-encoded.
+
+          COMPARABLE ONLY BETWEEN TWO SNOWPLOW READS. It is NOT comparable with
+          `kubectl get -o json | sha256sum`: SetTransform(StripBulkyFieldsForResourceType)
+          (watcher.go) has already stripped managedFields and the
+          last-applied-configuration annotation before the object reached the
+          store. An operator who compares it against kubectl gets a divergence
+          that is not one — and the whole point of this route is that it is used
+          under time pressure. Use it to compare the same object across two reads,
+          or two cohorts' view of it; use ResourceVersion against the apiserver.
+        type: string
+      cacheEnabled:
+        description: |-
+          CacheEnabled mirrors the cache subsystem state. When false there is no
+          informer store to read (registered=false); the endpoint still returns
+          200 so it is usable as a diagnostic regardless of the flag.
+        type: boolean
+      confirmed:
+        type: boolean
+      creationTimestamp:
+        type: string
+      found:
+        description: |-
+          Found is whether the indexer holds the key. A registered GVR with
+          Found=false is the phantom-DELETE answer; Found=true with an old
+          ResourceVersion is the lost-UPDATE answer. Distinguishing those two is
+          the whole deliverable.
+        type: boolean
+      generation:
+        type: integer
+      gvr:
+        type: string
+      gvrLastEventAgeSeconds:
+        type: number
+      gvrLastSyncResourceVersion:
+        description: |-
+          GVR-level clocks (see the file header on why these are not per-object).
+          GVRLastEventAgeSeconds is -1 when the bridge has never delivered an
+          event for this GVR — "never", not "just now".
+        type: string
+      hasSynced:
+        description: |-
+          The four servability conjuncts, REPORTED AND NOT GATING (property 1).
+          Identical derivation to /debug/servable's row so the two surfaces can
+          never disagree: HasSynced/WatchBroken/Confirmed come from the same maps
+          and Servable from servableLocked itself.
+
+          Confirmed is raw membership in rw.confirmed, exactly as
+          ServableSnapshot reports it. When no discovery client is wired
+          (rw.disco == nil, the degraded/test configuration) conjunct 4 is
+          satisfied without the map, so Confirmed can read false while Servable
+          reads true. That is the pre-existing /debug/servable semantics and this
+          route mirrors it rather than inventing a second reading.
+        type: boolean
+      indexerCount:
+        type: integer
+      name:
+        type: string
+      namespace:
+        type: string
+      registered:
+        description: |-
+          Registered is membership in rw.informers. False means snowplow has no
+          informer for this GVR at all, which is a different answer from "the
+          object is gone" and must not be confused with it.
+        type: boolean
+      representation:
+        description: |-
+          Representation is the stored Go shape: "bytesObject" (the default H1
+          GC-lean form), "unstructured", "partialObjectMetadata", or the concrete
+          type name for a typed-RBAC object. It answers "which storage path did
+          this GVR take", which is otherwise only inferable from a log line.
+        type: string
+      resourceVersion:
+        description: The stored object's own metadata. Empty when Found is false.
+        type: string
+      servable:
+        type: boolean
+      uid:
+        type: string
+      watchBroken:
+        type: boolean
+    type: object
+  handlers.depsEdgeCoord:
+    properties:
+      group:
+        type: string
+      name:
+        type: string
+      namespace:
+        type: string
+      resource:
+        type: string
+      version:
+        type: string
+    type: object
+  handlers.depsKeyView:
+    properties:
+      ageSeconds:
+        type: integer
+      bodySha256:
+        type: string
+      bornAgeSeconds:
+        type: integer
+      cacheEntryClass:
+        type: string
+      declinedExternalMarked:
+        type: boolean
+      edgeCount:
+        type: integer
+      edges:
+        items:
+          $ref: '#/definitions/handlers.depsEdgeCoord'
+        type: array
+      externalTTL:
+        type: boolean
+      hasBackingEdge:
+        type: boolean
+      keyHash:
+        type: string
+      pinned:
+        type: boolean
+      putSeq:
+        description: |-
+          #643 — Put identity of the resident cell, and whether the key is held in
+          the engine-wide declined-external set. Metadata only.
+        type: integer
+      resident:
+        description: Present iff a resident L1 cell exists under keyHash.
+        type: boolean
+      ttlOverrideSeconds:
+        type: integer
+    type: object
   handlers.jqin:
     properties:
       data: {}
@@ -17,6 +722,90 @@ definitions:
       singular:
         type: string
     type: object
+  handlers.rbacResponse:
+    properties:
+      readSet:
+        items:
+          $ref: '#/definitions/api.Resource'
+        type: array
+      restaction:
+        $ref: '#/definitions/handlers.restActionRef'
+      unresolved:
+        items:
+          $ref: '#/definitions/api.Unresolved'
+        type: array
+    type: object
+  handlers.readyzInfo:
+    properties:
+      cluster_list_prewarm_ms:
+        type: integer
+      content_prewarm_ms:
+        type: integer
+      elapsed_ms:
+        description: |-
+          #407 (ready only): the readiness-exit record's timings — elapsed_ms
+          (Phase1Warmup start to flip) and the per-step walk / sync_wait /
+          content_prewarm / cluster_list_prewarm / seed wall-clock in ms (-1 = the
+          step did not run). The same values as snowplow_phase1_readiness_exit.
+          Omitted when no exit was recorded.
+        type: integer
+      elapsed_s:
+        description: ElapsedS (#397, warming only) is the whole seconds since process
+          start.
+        type: integer
+      outcome:
+        description: |-
+          Outcome (#397, ready only) is how readiness was released: "latch",
+          "deadline", "boot_error", "boot_aborted", "seed_panic", "seed_returned" or
+          "none-configured" — the prewarm.phase1.readiness_exit outcome. Omitted
+          when no exit was recorded.
+        type: string
+      phase1Done:
+        description: |-
+          Phase1Done mirrors cache.IsPhase1Done() — the Tag B startup
+          informer-warmup signal.
+        type: boolean
+      rbacRebuildPanics:
+        description: |-
+          RBACRebuildPanics (#1231, with ReasonRBACInitialPublishPending only) is
+          how many RBAC snapshot rebuilds have panicked (#691): the usual reason a
+          publish stays pending once every informer has synced.
+        type: integer
+      rbacSnapshotComplete:
+        description: |-
+          RBACSnapshotComplete (#1231) is cache.RBACReadiness: the RBAC snapshot the
+          evaluator reads is complete. Ready needs it as well as Phase1Done.
+        type: boolean
+      reason:
+        description: |-
+          Reason (#397, warming only) is the phase-1 stage the pod is in, from a
+          closed code-defined set (e.g. "informer_sync", "boot_seed_in_progress"),
+          or, once Phase 1 is done, ReasonRBACSnapshotIncomplete (#1231).
+        type: string
+      seed_ms:
+        type: integer
+      status:
+        description: Status is "ready" on 200, "warming" on 503.
+        type: string
+      sync_wait_ms:
+        type: integer
+      unsyncedRBACInformers:
+        description: |-
+          UnsyncedRBACInformers (#1231, warming only) names the RBAC informers that
+          have not finished their initial LIST, by resource.
+        items:
+          type: string
+        type: array
+      walk_ms:
+        type: integer
+    type: object
+  handlers.restActionRef:
+    properties:
+      name:
+        type: string
+      namespace:
+        type: string
+    type: object
   handlers.serviceInfo:
     properties:
       build:
@@ -26,6 +815,41 @@ definitions:
       namespace:
         type: string
     type: object
+  handlers.shadowParityBody:
+    properties:
+      enabled:
+        type: boolean
+    type: object
+  handlers.subRequest:
+    properties:
+      class:
+        type: string
+      extras:
+        additionalProperties: {}
+        type: object
+      group:
+        type: string
+      held:
+        description: |-
+          Held (#1324, optional) is the X-Snowplow-Refresh-Digest the tab's /call
+          for this widget answered with: what the tab HOLDS. On subscribe a key
+          whose current served digest differs (or whose cell is gone) gets one
+          catch-up frame. Absent or "" means no catch-up (today's behaviour). It
+          is never part of the key derivation.
+        type: string
+      name:
+        type: string
+      namespace:
+        type: string
+      page:
+        type: integer
+      perPage:
+        type: integer
+      resource:
+        type: string
+      version:
+        type: string
+    type: object
   response.Status:
     properties:
       apiVersion:
@@ -33,6 +857,15 @@ definitions:
       code:
         description: Suggested HTTP return code for this status, 0 if not set.
         type: integer
+      details:
+        allOf:
+        - $ref: '#/definitions/response.StatusDetails'
+        description: |-
+          Extended data associated with the reason. Each reason may define its
+          own extended details. It is optional: nil unless a caller sets it, and
+          a nil Details is omitted from the body, so a Status without Details
+          encodes exactly as it did before the field existed. New never sets it.
+          It sits between reason and code, where metav1.Status has it.
       kind:
         type: string
       message:
@@ -50,6 +883,62 @@ definitions:
         description: |-
           Status of the operation.
           One of: "Success" or "Failure".
+        type: string
+    type: object
+  response.StatusCause:
+    properties:
+      field:
+        description: |-
+          The field of the resource that has caused this error, as named by its
+          JSON serialization. May include dot and postfix notation for nested
+          attributes.
+        type: string
+      message:
+        description: |-
+          A human-readable description of the cause of the error. This field may
+          be presented as-is to a reader.
+        type: string
+      reason:
+        description: |-
+          A machine-readable description of the cause of the error. If this value
+          is empty there is no information available. Its JSON name is "reason",
+          as in metav1.StatusCause.
+        type: string
+    type: object
+  response.StatusDetails:
+    properties:
+      causes:
+        description: |-
+          The Causes array includes more details associated with the StatusReason
+          failure. Not all StatusReasons may provide detailed causes.
+        items:
+          $ref: '#/definitions/response.StatusCause'
+        type: array
+      group:
+        description: |-
+          The group attribute of the resource associated with the status
+          StatusReason.
+        type: string
+      kind:
+        description: |-
+          The kind attribute of the resource associated with the status
+          StatusReason. On some operations may differ from the requested resource
+          Kind.
+        type: string
+      name:
+        description: |-
+          The name attribute of the resource associated with the status
+          StatusReason (when there is a single name which can be described).
+        type: string
+      retryAfterSeconds:
+        description: |-
+          If specified, the time in seconds before the operation should be
+          retried.
+        type: integer
+      uid:
+        description: |-
+          UID of the resource (when there is a single resource which can be
+          described).
         type: string
     type: object
   response.StatusReason:
@@ -92,7 +981,9 @@ definitions:
     - StatusReasonServiceUnavailable
 info:
   contact: {}
-  description: This the total new Krateo backend.
+  description: |-
+    snowplow resolves Krateo RESTAction and Widget custom resources into the JSON the Krateo frontend renders (/call), and serves the routes around that: live refresh (/refreshes), export, the RESTAction read set (/rbac), the browser trace ingest, the probes and the /debug diagnostics.
+    An operation that lists the Bearer security scheme needs a token, as `Authorization: Bearer <JWT>` (see the scheme). The token is issued by Krateo authn; how a user obtains one (identity providers, OIDC and OAuth flows, token lifetime) is authn's documentation: https://github.com/krateo-platformops/authn
   title: SnowPlow API
   version: 0.1.0
 paths:
@@ -122,10 +1013,6 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/response.Status'
-        "401":
-          description: Unauthorized
-          schema:
-            $ref: '#/definitions/response.Status'
         "404":
           description: Not Found
           schema:
@@ -135,53 +1022,66 @@ paths:
           schema:
             $ref: '#/definitions/response.Status'
       summary: Names Endpoint
+      tags:
+      - api-info
   /call:
     delete:
-      description: Handle Resources
-      operationId: call
+      consumes:
+      - application/json
+      description: |-
+        Sends the request body to the Kubernetes API as a create (POST), replace (PUT), patch (PATCH) or delete (DELETE) of the object addressed by the query, with the caller's credentials. Nothing is resolved: a RESTAction or Widget is written as the object it is. The answer is the apiserver's, status code included (a 403 stays a 403).
+        `dryRun` is refused here (400): a dry run goes to /call/dry-run. A misspelled dryRun or fieldValidation key is a 400 naming the right one. The `X-Krateo-Provenance` header is read into the write's audit record (https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-call-provenance.md).
+      operationId: callWrite
       parameters:
-      - description: Resource API Group and Version
+      - description: API group and version of the object, e.g. v1 or templates.krateo.io/v1
         in: query
         name: apiVersion
         required: true
         type: string
-      - description: Resource Plural
+      - description: Resource plural, e.g. configmaps
         in: query
         name: resource
         required: true
         type: string
-      - description: Resource name
+      - description: 'Object name: required, except on a POST of a cluster-scoped
+          object (the apiserver takes metadata.name from the body)'
         in: query
         name: name
-        required: true
         type: string
-      - description: Resource namespace
+      - description: 'Object namespace: required for a namespaced resource; omit it
+          for a cluster-scoped one'
         in: query
         name: namespace
-        required: true
         type: string
-      - description: Pagination desired page
+      - description: A subresource of the named object, e.g. status or scale (PUT,
+          PATCH, DELETE only)
         in: query
-        name: page
+        name: subresource
         type: string
-      - description: Pagination desired per page items
+      - description: Forwarded to the apiserver (POST, PUT, PATCH only); echoed in
+          X-Snowplow-Field-Validation
+        enum:
+        - Ignore
+        - Strict
         in: query
-        name: perPage
+        name: fieldValidation
         type: string
-      - description: JSON encoded map of extra params
-        in: query
-        name: extras
-        type: string
-      - description: Object
+      - description: The object (POST, PUT) or the patch (PATCH), as Content-Type
+          says (default application/json)
         in: body
         name: data
         schema:
-          type: string
+          type: object
       produces:
       - application/json
       responses:
         "200":
-          description: OK
+          description: The object the apiserver returned (snowplow answers 200 for
+            any apiserver success)
+          headers:
+            X-Snowplow-Field-Validation:
+              description: The fieldValidation value the apiserver call carried
+              type: string
           schema:
             additionalProperties: true
             type: object
@@ -193,61 +1093,110 @@ paths:
           description: Unauthorized
           schema:
             $ref: '#/definitions/response.Status'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/response.Status'
         "404":
           description: Not Found
+          schema:
+            $ref: '#/definitions/response.Status'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/response.Status'
+        "422":
+          description: Unprocessable Entity
           schema:
             $ref: '#/definitions/response.Status'
         "500":
           description: Internal Server Error
           schema:
             $ref: '#/definitions/response.Status'
-      summary: Call Endpoint
+      security:
+      - Bearer: []
+      summary: Write an object as the caller
+      tags:
+      - call
     get:
-      description: Handle Resources
-      operationId: call
+      description: |-
+        Reads the object addressed by apiVersion, resource, namespace and name, as the caller. Two forms are resolved instead of read; every other apiVersion and resource is a plain read through the Kubernetes API, answered with the apiserver's object.
+        **RESTAction form**: apiVersion=templates.krateo.io/v1, resource=restactions. snowplow runs the RESTAction's spec.api stages, in their dependency order, with the caller's credentials, and answers the RESTAction object with `status` set to the resolved output (spec.filter applied). Schema: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/crds/templates.krateo.io_restactions.yaml. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/howto/restactions.md. The stages that did not succeed are listed in the X-Snowplow-Stage-Outcomes header ([] when every stage did); the HTTP status alone does not say it.
+        **Widget form**: apiVersion=widgets.templates.krateo.io/<version>, resource=<the widget kind's plural>, e.g. widgets.templates.krateo.io/v1beta1 and buttons. snowplow resolves the widget's apiRef, widgetDataTemplate and resourcesRefs, and answers the Widget object with `status` = {widgetData, resourcesRefs: {items, slice}, error, traceId}, validated against the widget's own CRD schema. The Widget CRDs ship with the Krateo frontend: https://github.com/krateo-platformops/frontend/tree/main/helm/frontend-crds/templates. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/howto/widgets.md.
+        Both forms: `extras` seeds the resolve (a JSON object, URL-encoded; too large for a URL, use POST /call/read); `page` and `perPage` paginate it. A Widget with an apiRef carries the same X-Snowplow-Stage-Outcomes header for its RESTAction's stages. raw=true skips the resolver and returns the stored object (X-Snowplow-Raw: true). The answer may carry X-Snowplow-Refresh-Key and X-Snowplow-Refresh-Class, which arm live refresh (/refreshes), and X-Snowplow-Serve-Outcome (fresh, stale or cold).
+      operationId: callRead
       parameters:
-      - description: Resource API Group and Version
+      - description: 'API group and version: templates.krateo.io/v1 (RESTAction form),
+          widgets.templates.krateo.io/<version> (Widget form) or any other'
         in: query
         name: apiVersion
         required: true
         type: string
-      - description: Resource Plural
+      - description: 'Resource plural: restactions (RESTAction form), the widget kind''s
+          plural (Widget form) or any other'
         in: query
         name: resource
         required: true
         type: string
-      - description: Resource name
+      - description: Object name
         in: query
         name: name
         required: true
         type: string
-      - description: Resource namespace
+      - description: 'Object namespace: required for a namespaced resource; omit it
+          for a cluster-scoped one'
         in: query
         name: namespace
-        required: true
         type: string
-      - description: Pagination desired page
-        in: query
-        name: page
-        type: string
-      - description: Pagination desired per page items
-        in: query
-        name: perPage
-        type: string
-      - description: JSON encoded map of extra params
+      - description: 'RESTAction and Widget forms: a URL-encoded JSON object of extra
+          inputs the resolve reads'
         in: query
         name: extras
         type: string
-      - description: Object
-        in: body
-        name: data
-        schema:
-          type: string
+      - description: 'RESTAction and Widget forms: the page to resolve (with perPage)'
+        in: query
+        name: page
+        type: integer
+      - description: 'RESTAction and Widget forms: items per page (with page)'
+        in: query
+        name: perPage
+        type: integer
+      - description: 'RESTAction and Widget forms: return the stored object without
+          resolving it'
+        enum:
+        - "true"
+        in: query
+        name: raw
+        type: string
+      - description: A subresource of the named object, e.g. status; read straight
+          from the apiserver, never resolved
+        in: query
+        name: subresource
+        type: string
       produces:
       - application/json
       responses:
         "200":
-          description: OK
+          description: 'RESTAction form: the RESTAction with its resolved status.
+            Widget form: the Widget with its resolved status. Otherwise: the apiserver''s
+            object'
+          headers:
+            X-Snowplow-Raw:
+              description: true when raw=true returned the stored object
+              type: string
+            X-Snowplow-Refresh-Class:
+              description: The live-refresh class of the resolved answer (see /refreshes)
+              type: string
+            X-Snowplow-Refresh-Key:
+              description: The live-refresh key of the resolved answer (see /refreshes)
+              type: string
+            X-Snowplow-Serve-Outcome:
+              description: fresh, stale or cold
+              type: string
+            X-Snowplow-Stage-Outcomes:
+              description: 'RESTAction form, and a Widget with an apiRef: a JSON array
+                of the stages that did not succeed ([] when all did), or {\"truncated\":true,\"failed\":N}'
+              type: string
           schema:
             additionalProperties: true
             type: object
@@ -259,6 +1208,10 @@ paths:
           description: Unauthorized
           schema:
             $ref: '#/definitions/response.Status'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/response.Status'
         "404":
           description: Not Found
           schema:
@@ -267,53 +1220,68 @@ paths:
           description: Internal Server Error
           schema:
             $ref: '#/definitions/response.Status'
-      summary: Call Endpoint
+      security:
+      - Bearer: []
+      summary: Read an object, or resolve a RESTAction or a Widget
+      tags:
+      - call
     patch:
-      description: Handle Resources
-      operationId: call
+      consumes:
+      - application/json
+      description: |-
+        Sends the request body to the Kubernetes API as a create (POST), replace (PUT), patch (PATCH) or delete (DELETE) of the object addressed by the query, with the caller's credentials. Nothing is resolved: a RESTAction or Widget is written as the object it is. The answer is the apiserver's, status code included (a 403 stays a 403).
+        `dryRun` is refused here (400): a dry run goes to /call/dry-run. A misspelled dryRun or fieldValidation key is a 400 naming the right one. The `X-Krateo-Provenance` header is read into the write's audit record (https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-call-provenance.md).
+      operationId: callWrite
       parameters:
-      - description: Resource API Group and Version
+      - description: API group and version of the object, e.g. v1 or templates.krateo.io/v1
         in: query
         name: apiVersion
         required: true
         type: string
-      - description: Resource Plural
+      - description: Resource plural, e.g. configmaps
         in: query
         name: resource
         required: true
         type: string
-      - description: Resource name
+      - description: 'Object name: required, except on a POST of a cluster-scoped
+          object (the apiserver takes metadata.name from the body)'
         in: query
         name: name
-        required: true
         type: string
-      - description: Resource namespace
+      - description: 'Object namespace: required for a namespaced resource; omit it
+          for a cluster-scoped one'
         in: query
         name: namespace
-        required: true
         type: string
-      - description: Pagination desired page
+      - description: A subresource of the named object, e.g. status or scale (PUT,
+          PATCH, DELETE only)
         in: query
-        name: page
+        name: subresource
         type: string
-      - description: Pagination desired per page items
+      - description: Forwarded to the apiserver (POST, PUT, PATCH only); echoed in
+          X-Snowplow-Field-Validation
+        enum:
+        - Ignore
+        - Strict
         in: query
-        name: perPage
+        name: fieldValidation
         type: string
-      - description: JSON encoded map of extra params
-        in: query
-        name: extras
-        type: string
-      - description: Object
+      - description: The object (POST, PUT) or the patch (PATCH), as Content-Type
+          says (default application/json)
         in: body
         name: data
         schema:
-          type: string
+          type: object
       produces:
       - application/json
       responses:
         "200":
-          description: OK
+          description: The object the apiserver returned (snowplow answers 200 for
+            any apiserver success)
+          headers:
+            X-Snowplow-Field-Validation:
+              description: The fieldValidation value the apiserver call carried
+              type: string
           schema:
             additionalProperties: true
             type: object
@@ -325,187 +1293,1171 @@ paths:
           description: Unauthorized
           schema:
             $ref: '#/definitions/response.Status'
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/response.Status'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/response.Status'
-      summary: Call Endpoint
-    post:
-      description: Handle Resources
-      operationId: call
-      parameters:
-      - description: Resource API Group and Version
-        in: query
-        name: apiVersion
-        required: true
-        type: string
-      - description: Resource Plural
-        in: query
-        name: resource
-        required: true
-        type: string
-      - description: Resource name
-        in: query
-        name: name
-        required: true
-        type: string
-      - description: Resource namespace
-        in: query
-        name: namespace
-        required: true
-        type: string
-      - description: Pagination desired page
-        in: query
-        name: page
-        type: string
-      - description: Pagination desired per page items
-        in: query
-        name: perPage
-        type: string
-      - description: JSON encoded map of extra params
-        in: query
-        name: extras
-        type: string
-      - description: Object
-        in: body
-        name: data
-        schema:
-          type: string
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            additionalProperties: true
-            type: object
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/response.Status'
-        "401":
-          description: Unauthorized
+        "403":
+          description: Forbidden
           schema:
             $ref: '#/definitions/response.Status'
         "404":
           description: Not Found
           schema:
             $ref: '#/definitions/response.Status'
-        "500":
-          description: Internal Server Error
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/response.Status'
-      summary: Call Endpoint
-    put:
-      description: Handle Resources
-      operationId: call
-      parameters:
-      - description: Resource API Group and Version
-        in: query
-        name: apiVersion
-        required: true
-        type: string
-      - description: Resource Plural
-        in: query
-        name: resource
-        required: true
-        type: string
-      - description: Resource name
-        in: query
-        name: name
-        required: true
-        type: string
-      - description: Resource namespace
-        in: query
-        name: namespace
-        required: true
-        type: string
-      - description: Pagination desired page
-        in: query
-        name: page
-        type: string
-      - description: Pagination desired per page items
-        in: query
-        name: perPage
-        type: string
-      - description: JSON encoded map of extra params
-        in: query
-        name: extras
-        type: string
-      - description: Object
-        in: body
-        name: data
-        schema:
-          type: string
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            additionalProperties: true
-            type: object
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/response.Status'
-        "401":
-          description: Unauthorized
-          schema:
-            $ref: '#/definitions/response.Status'
-        "404":
-          description: Not Found
+        "422":
+          description: Unprocessable Entity
           schema:
             $ref: '#/definitions/response.Status'
         "500":
           description: Internal Server Error
           schema:
             $ref: '#/definitions/response.Status'
-      summary: Call Endpoint
-  /convert:
+      security:
+      - Bearer: []
+      summary: Write an object as the caller
+      tags:
+      - call
     post:
       consumes:
       - application/json
-      - ' application/x-yaml'
-      - ' text/yaml'
-      description: This endpoint converts YAML to JSON or JSON to YAML based on the
-        "Content-Type" header.
-      operationId: convert
+      description: |-
+        Sends the request body to the Kubernetes API as a create (POST), replace (PUT), patch (PATCH) or delete (DELETE) of the object addressed by the query, with the caller's credentials. Nothing is resolved: a RESTAction or Widget is written as the object it is. The answer is the apiserver's, status code included (a 403 stays a 403).
+        `dryRun` is refused here (400): a dry run goes to /call/dry-run. A misspelled dryRun or fieldValidation key is a 400 naming the right one. The `X-Krateo-Provenance` header is read into the write's audit record (https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-call-provenance.md).
+      operationId: callWrite
       parameters:
-      - description: Input data in YAML or JSON format
+      - description: API group and version of the object, e.g. v1 or templates.krateo.io/v1
+        in: query
+        name: apiVersion
+        required: true
+        type: string
+      - description: Resource plural, e.g. configmaps
+        in: query
+        name: resource
+        required: true
+        type: string
+      - description: 'Object name: required, except on a POST of a cluster-scoped
+          object (the apiserver takes metadata.name from the body)'
+        in: query
+        name: name
+        type: string
+      - description: 'Object namespace: required for a namespaced resource; omit it
+          for a cluster-scoped one'
+        in: query
+        name: namespace
+        type: string
+      - description: A subresource of the named object, e.g. status or scale (PUT,
+          PATCH, DELETE only)
+        in: query
+        name: subresource
+        type: string
+      - description: Forwarded to the apiserver (POST, PUT, PATCH only); echoed in
+          X-Snowplow-Field-Validation
+        enum:
+        - Ignore
+        - Strict
+        in: query
+        name: fieldValidation
+        type: string
+      - description: The object (POST, PUT) or the patch (PATCH), as Content-Type
+          says (default application/json)
+        in: body
+        name: data
+        schema:
+          type: object
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: The object the apiserver returned (snowplow answers 200 for
+            any apiserver success)
+          headers:
+            X-Snowplow-Field-Validation:
+              description: The fieldValidation value the apiserver call carried
+              type: string
+          schema:
+            additionalProperties: true
+            type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/response.Status'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/response.Status'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/response.Status'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/response.Status'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/response.Status'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/response.Status'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/response.Status'
+      security:
+      - Bearer: []
+      summary: Write an object as the caller
+      tags:
+      - call
+    put:
+      consumes:
+      - application/json
+      description: |-
+        Sends the request body to the Kubernetes API as a create (POST), replace (PUT), patch (PATCH) or delete (DELETE) of the object addressed by the query, with the caller's credentials. Nothing is resolved: a RESTAction or Widget is written as the object it is. The answer is the apiserver's, status code included (a 403 stays a 403).
+        `dryRun` is refused here (400): a dry run goes to /call/dry-run. A misspelled dryRun or fieldValidation key is a 400 naming the right one. The `X-Krateo-Provenance` header is read into the write's audit record (https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-call-provenance.md).
+      operationId: callWrite
+      parameters:
+      - description: API group and version of the object, e.g. v1 or templates.krateo.io/v1
+        in: query
+        name: apiVersion
+        required: true
+        type: string
+      - description: Resource plural, e.g. configmaps
+        in: query
+        name: resource
+        required: true
+        type: string
+      - description: 'Object name: required, except on a POST of a cluster-scoped
+          object (the apiserver takes metadata.name from the body)'
+        in: query
+        name: name
+        type: string
+      - description: 'Object namespace: required for a namespaced resource; omit it
+          for a cluster-scoped one'
+        in: query
+        name: namespace
+        type: string
+      - description: A subresource of the named object, e.g. status or scale (PUT,
+          PATCH, DELETE only)
+        in: query
+        name: subresource
+        type: string
+      - description: Forwarded to the apiserver (POST, PUT, PATCH only); echoed in
+          X-Snowplow-Field-Validation
+        enum:
+        - Ignore
+        - Strict
+        in: query
+        name: fieldValidation
+        type: string
+      - description: The object (POST, PUT) or the patch (PATCH), as Content-Type
+          says (default application/json)
+        in: body
+        name: data
+        schema:
+          type: object
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: The object the apiserver returned (snowplow answers 200 for
+            any apiserver success)
+          headers:
+            X-Snowplow-Field-Validation:
+              description: The fieldValidation value the apiserver call carried
+              type: string
+          schema:
+            additionalProperties: true
+            type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/response.Status'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/response.Status'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/response.Status'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/response.Status'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/response.Status'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/response.Status'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/response.Status'
+      security:
+      - Bearer: []
+      summary: Write an object as the caller
+      tags:
+      - call
+  /call/dry-run:
+    patch:
+      consumes:
+      - application/json
+      description: 'The POST, PUT and PATCH of /call with dryRun=All sent to the apiserver:
+        it validates and admits the request and persists nothing. Query parameters,
+        body and answer are the matching /call write''s; the answer is the object
+        as it would be. A missing X-Snowplow-Dry-Run echo means the write was not
+        a dry run. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-call-dryrun-raw.md.'
+      operationId: callDryRun
+      parameters:
+      - description: API group and version of the object
+        in: query
+        name: apiVersion
+        required: true
+        type: string
+      - description: Resource plural
+        in: query
+        name: resource
+        required: true
+        type: string
+      - description: 'Object name: required, except on a POST of a cluster-scoped
+          object'
+        in: query
+        name: name
+        type: string
+      - description: 'Object namespace: required for a namespaced resource; omit it
+          for a cluster-scoped one'
+        in: query
+        name: namespace
+        type: string
+      - description: A subresource of the named object (PUT, PATCH only)
+        in: query
+        name: subresource
+        type: string
+      - description: Forwarded to the apiserver; echoed in X-Snowplow-Field-Validation
+        enum:
+        - Ignore
+        - Strict
+        in: query
+        name: fieldValidation
+        type: string
+      - description: The object (POST, PUT) or the patch (PATCH)
         in: body
         name: data
         required: true
         schema:
-          type: string
+          type: object
       produces:
       - application/json
-      - ' application/x-yaml'
       responses:
         "200":
-          description: Converted output in the requested format
+          description: The object as the apiserver would store it
+          headers:
+            X-Snowplow-Dry-Run:
+              description: All
+              type: string
+            X-Snowplow-Field-Validation:
+              description: The fieldValidation value the apiserver call carried
+              type: string
           schema:
-            type: string
+            additionalProperties: true
+            type: object
         "400":
-          description: Bad request, invalid input
+          description: Bad Request
           schema:
             $ref: '#/definitions/response.Status'
-        "406":
-          description: Unsupported 'Accept' header
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/response.Status'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/response.Status'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/response.Status'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/response.Status'
+        "422":
+          description: Unprocessable Entity
           schema:
             $ref: '#/definitions/response.Status'
         "500":
-          description: Internal server error
+          description: Internal Server Error
           schema:
             $ref: '#/definitions/response.Status'
-      summary: Convert YAML to JSON or JSON to YAML
+      security:
+      - Bearer: []
+      summary: Dry-run a write as the caller
+      tags:
+      - call
+    post:
+      consumes:
+      - application/json
+      description: 'The POST, PUT and PATCH of /call with dryRun=All sent to the apiserver:
+        it validates and admits the request and persists nothing. Query parameters,
+        body and answer are the matching /call write''s; the answer is the object
+        as it would be. A missing X-Snowplow-Dry-Run echo means the write was not
+        a dry run. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-call-dryrun-raw.md.'
+      operationId: callDryRun
+      parameters:
+      - description: API group and version of the object
+        in: query
+        name: apiVersion
+        required: true
+        type: string
+      - description: Resource plural
+        in: query
+        name: resource
+        required: true
+        type: string
+      - description: 'Object name: required, except on a POST of a cluster-scoped
+          object'
+        in: query
+        name: name
+        type: string
+      - description: 'Object namespace: required for a namespaced resource; omit it
+          for a cluster-scoped one'
+        in: query
+        name: namespace
+        type: string
+      - description: A subresource of the named object (PUT, PATCH only)
+        in: query
+        name: subresource
+        type: string
+      - description: Forwarded to the apiserver; echoed in X-Snowplow-Field-Validation
+        enum:
+        - Ignore
+        - Strict
+        in: query
+        name: fieldValidation
+        type: string
+      - description: The object (POST, PUT) or the patch (PATCH)
+        in: body
+        name: data
+        required: true
+        schema:
+          type: object
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: The object as the apiserver would store it
+          headers:
+            X-Snowplow-Dry-Run:
+              description: All
+              type: string
+            X-Snowplow-Field-Validation:
+              description: The fieldValidation value the apiserver call carried
+              type: string
+          schema:
+            additionalProperties: true
+            type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/response.Status'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/response.Status'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/response.Status'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/response.Status'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/response.Status'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/response.Status'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/response.Status'
+      security:
+      - Bearer: []
+      summary: Dry-run a write as the caller
+      tags:
+      - call
+    put:
+      consumes:
+      - application/json
+      description: 'The POST, PUT and PATCH of /call with dryRun=All sent to the apiserver:
+        it validates and admits the request and persists nothing. Query parameters,
+        body and answer are the matching /call write''s; the answer is the object
+        as it would be. A missing X-Snowplow-Dry-Run echo means the write was not
+        a dry run. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-call-dryrun-raw.md.'
+      operationId: callDryRun
+      parameters:
+      - description: API group and version of the object
+        in: query
+        name: apiVersion
+        required: true
+        type: string
+      - description: Resource plural
+        in: query
+        name: resource
+        required: true
+        type: string
+      - description: 'Object name: required, except on a POST of a cluster-scoped
+          object'
+        in: query
+        name: name
+        type: string
+      - description: 'Object namespace: required for a namespaced resource; omit it
+          for a cluster-scoped one'
+        in: query
+        name: namespace
+        type: string
+      - description: A subresource of the named object (PUT, PATCH only)
+        in: query
+        name: subresource
+        type: string
+      - description: Forwarded to the apiserver; echoed in X-Snowplow-Field-Validation
+        enum:
+        - Ignore
+        - Strict
+        in: query
+        name: fieldValidation
+        type: string
+      - description: The object (POST, PUT) or the patch (PATCH)
+        in: body
+        name: data
+        required: true
+        schema:
+          type: object
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: The object as the apiserver would store it
+          headers:
+            X-Snowplow-Dry-Run:
+              description: All
+              type: string
+            X-Snowplow-Field-Validation:
+              description: The fieldValidation value the apiserver call carried
+              type: string
+          schema:
+            additionalProperties: true
+            type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/response.Status'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/response.Status'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/response.Status'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/response.Status'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/response.Status'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/response.Status'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/response.Status'
+      security:
+      - Bearer: []
+      summary: Dry-run a write as the caller
+      tags:
+      - call
+  /call/read:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        GET /call with its `extras` in the request body instead of the URL, for extras too large for a URL (a gateway answers 431 to a long query). Every other parameter stays in the query, and the two forms (RESTAction, Widget) and their answers are GET /call's. It is a read: a resource that is neither form is read with GET, and the body is never sent as an object.
+        With body {"extras":{...},"object":{<RESTAction>}} on the RESTAction form (capability call.read.inline), snowplow resolves the RESTAction in the body instead of the stored one, as the caller, sends none of its write stages, persists nothing, and echoes X-Snowplow-Dry-Run: All and X-Snowplow-Resolve-Source: request-body. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-call-dryrun-raw.md.
+      operationId: callReadBody
+      parameters:
+      - description: API group and version, as GET /call
+        in: query
+        name: apiVersion
+        required: true
+        type: string
+      - description: Resource plural, as GET /call
+        in: query
+        name: resource
+        required: true
+        type: string
+      - description: Object name
+        in: query
+        name: name
+        required: true
+        type: string
+      - description: 'Object namespace: required for a namespaced resource; omit it
+          for a cluster-scoped one'
+        in: query
+        name: namespace
+        type: string
+      - description: The page to resolve (with perPage)
+        in: query
+        name: page
+        type: integer
+      - description: Items per page (with page)
+        in: query
+        name: perPage
+        type: integer
+      - description: Return the stored object without resolving it (the body is then
+          ignored)
+        enum:
+        - "true"
+        in: query
+        name: raw
+        type: string
+      - description: '{\'
+        in: body
+        name: body
+        schema:
+          type: object
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: As GET /call
+          headers:
+            X-Snowplow-Dry-Run:
+              description: All on an inline resolve
+              type: string
+            X-Snowplow-Resolve-Source:
+              description: request-body on an inline resolve
+              type: string
+            X-Snowplow-Stage-Outcomes:
+              description: 'RESTAction form, and a Widget with an apiRef: a JSON array
+                of the stages that did not succeed ([] when all did), or {\"truncated\":true,\"failed\":N}'
+              type: string
+          schema:
+            additionalProperties: true
+            type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/response.Status'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/response.Status'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/response.Status'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/response.Status'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/response.Status'
+      security:
+      - Bearer: []
+      summary: Read or resolve, with the extras in the body
+      tags:
+      - call
+  /capabilities:
+    get:
+      description: 'The behaviours this snowplow supports, as tokens a client gates
+        on by presence, never on a version (call.dryRun, call.fieldValidation, call.raw,
+        call.read.inline, call.provenance). A 404 means none of them. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-call-dryrun-raw.md.'
+      operationId: capabilities
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: '{\"capabilities\":[...]}, sorted'
+          schema:
+            additionalProperties:
+              items:
+                type: string
+              type: array
+            type: object
+      summary: Capability tokens
+      tags:
+      - capabilities
+  /debug/apistage:
+    get:
+      description: Read-only metadata-only snapshot of resolved-output cache entries
+        (class/path/gvr/age/ttl/items_count). Never returns resolved bodies.
+      operationId: debug-apistage
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/handlers.debugApistageBody'
+        "401":
+          description: no valid token (Authorization header or session cookie)
+          schema:
+            $ref: '#/definitions/response.Status'
+        "403":
+          description: the caller holds no RBAC grant for this path (nonResourceURLs
+            /debug/*, the request's verb)
+          schema:
+            $ref: '#/definitions/response.Status'
+        "503":
+          description: the authorization cannot be decided yet (RBAC snapshot not
+            built, review unavailable) or authn's keys cannot be fetched
+          schema:
+            $ref: '#/definitions/response.Status'
+      security:
+      - Bearer: []
+      summary: Resolved-cache entry metadata diagnostic
+      tags:
+      - debug
+  /debug/deps:
+    get:
+      description: Read-only. ?key=<keyHash> returns the cell's dependency edges (cluster
+        coordinates) + metadata-only freshness; ?filter=missing-backing-edges / stale-risk
+        surface the serve-seam staleness class. Never a resolved body, never a pre-hash
+        key input.
+      operationId: debug-deps
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/handlers.depsKeyView'
+        "401":
+          description: no valid token (Authorization header or session cookie)
+          schema:
+            $ref: '#/definitions/response.Status'
+        "403":
+          description: the caller holds no RBAC grant for this path (nonResourceURLs
+            /debug/*, the request's verb)
+          schema:
+            $ref: '#/definitions/response.Status'
+        "503":
+          description: the authorization cannot be decided yet (RBAC snapshot not
+            built, review unavailable) or authn's keys cannot be fetched
+          schema:
+            $ref: '#/definitions/response.Status'
+      security:
+      - Bearer: []
+      summary: Edge-3 dependency-graph diagnostic (metadata only)
+      tags:
+      - debug
+  /debug/harvest:
+    get:
+      description: Read-only counts of what the Phase-1 harvesters hold, plus a per-coordinate
+        "is it still held?" lookup. Metadata only; never returns harvested objects.
+      operationId: debug-harvest
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/handlers.debugHarvestBody'
+        "401":
+          description: no valid token (Authorization header or session cookie)
+          schema:
+            $ref: '#/definitions/response.Status'
+        "403":
+          description: the caller holds no RBAC grant for this path (nonResourceURLs
+            /debug/*, the request's verb)
+          schema:
+            $ref: '#/definitions/response.Status'
+        "503":
+          description: the authorization cannot be decided yet (RBAC snapshot not
+            built, review unavailable) or authn's keys cannot be fetched
+          schema:
+            $ref: '#/definitions/response.Status'
+      security:
+      - Bearer: []
+      summary: Phase-1 harvester diagnostic
+      tags:
+      - debug
+  /debug/reconcile:
+    get:
+      description: 'Walks every resident resolved-output cache entry, probes its own
+        object against the informer indexer and evicts (via the dep-event worker)
+        those whose object is absent. Returns the divergent set as metadata only.
+        Never returns resolved bodies. With dryRun=1 the divergent set is reported
+        WITHOUT eviction (observe-before-repair, #238); the response echoes the mode
+        in the dryRun field.'
+      operationId: debug-reconcile
+      parameters:
+      - description: report the divergent set without evicting it (observe-before-repair)
+        in: query
+        name: dryRun
+        type: boolean
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/handlers.debugReconcileBody'
+        "400":
+          description: unparseable dryRun
+          schema:
+            type: string
+        "401":
+          description: no valid token (Authorization header or session cookie)
+          schema:
+            $ref: '#/definitions/response.Status'
+        "403":
+          description: the caller holds no RBAC grant for this path (nonResourceURLs
+            /debug/*, the request's verb)
+          schema:
+            $ref: '#/definitions/response.Status'
+        "503":
+          description: the authorization cannot be decided yet (RBAC snapshot not
+            built, review unavailable) or authn's keys cannot be fetched
+          schema:
+            $ref: '#/definitions/response.Status'
+      security:
+      - Bearer: []
+      summary: Full resolved-cache reconcile audit
+      tags:
+      - debug
+  /debug/refreshes:
+    get:
+      description: Read-only AGGREGATE refresh-broadcaster counters (published/delivered/dropped/coalesced
+        + subscriber count). No per-key/identity enumeration.
+      operationId: debug-refreshes
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/handlers.debugRefreshesBody'
+        "401":
+          description: no valid token (Authorization header or session cookie)
+          schema:
+            $ref: '#/definitions/response.Status'
+        "403":
+          description: the caller holds no RBAC grant for this path (nonResourceURLs
+            /debug/*, the request's verb)
+          schema:
+            $ref: '#/definitions/response.Status'
+        "503":
+          description: the authorization cannot be decided yet (RBAC snapshot not
+            built, review unavailable) or authn's keys cannot be fetched
+          schema:
+            $ref: '#/definitions/response.Status'
+      security:
+      - Bearer: []
+      summary: Refresh-broadcaster diagnostic
+      tags:
+      - debug
+  /debug/servable:
+    get:
+      description: Read-only per-GVR servability snapshot (HasSynced/watchBroken/confirmed/servable).
+      operationId: debug-servable
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/handlers.debugServableBody'
+        "401":
+          description: no valid token (Authorization header or session cookie)
+          schema:
+            $ref: '#/definitions/response.Status'
+        "403":
+          description: the caller holds no RBAC grant for this path (nonResourceURLs
+            /debug/*, the request's verb)
+          schema:
+            $ref: '#/definitions/response.Status'
+        "503":
+          description: the authorization cannot be decided yet (RBAC snapshot not
+            built, review unavailable) or authn's keys cannot be fetched
+          schema:
+            $ref: '#/definitions/response.Status'
+      security:
+      - Bearer: []
+      summary: Servability diagnostic
+      tags:
+      - debug
+  /debug/shadow-parity:
+    get:
+      description: Read-only report of the process-local, default-off shadow-parity
+        observability toggle. Pure atomic read; mutates nothing; works cache-on and
+        cache-off. The toggle is per-pod, so a measurement that flips it must pin
+        to one pod.
+      operationId: debug-shadow-parity-get
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/handlers.shadowParityBody'
+        "401":
+          description: no valid token (Authorization header or session cookie)
+          schema:
+            $ref: '#/definitions/response.Status'
+        "403":
+          description: the caller holds no RBAC grant for this path (nonResourceURLs
+            /debug/*, the request's verb)
+          schema:
+            $ref: '#/definitions/response.Status'
+        "503":
+          description: the authorization cannot be decided yet (RBAC snapshot not
+            built, review unavailable) or authn's keys cannot be fetched
+          schema:
+            $ref: '#/definitions/response.Status'
+      security:
+      - Bearer: []
+      summary: Read the v7 shadow-parity toggle
+      tags:
+      - debug
+    post:
+      description: Turn the process-local, default-off shadow-parity observability
+        toggle on or off. `enabled` is parsed with strconv.ParseBool; absent or unparseable
+        is a 400. Returns the committed live state read back after the write, not
+        an echo. Per-pod; changes no served verdict/byte/key.
+      operationId: debug-shadow-parity-set
+      parameters:
+      - description: true|false (strconv.ParseBool)
+        in: query
+        name: enabled
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/handlers.shadowParityBody'
+        "400":
+          description: missing or unparseable enabled
+          schema:
+            type: string
+        "401":
+          description: no valid token (Authorization header or session cookie)
+          schema:
+            $ref: '#/definitions/response.Status'
+        "403":
+          description: the caller holds no RBAC grant for this path (nonResourceURLs
+            /debug/*, the request's verb)
+          schema:
+            $ref: '#/definitions/response.Status'
+        "503":
+          description: the authorization cannot be decided yet (RBAC snapshot not
+            built, review unavailable) or authn's keys cannot be fetched
+          schema:
+            $ref: '#/definitions/response.Status'
+      security:
+      - Bearer: []
+      summary: Flip the v7 shadow-parity toggle
+      tags:
+      - debug
+  /debug/store:
+    get:
+      description: 'Read-only metadata-only view of what the informer store holds
+        for one (gvr, namespace, name): resourceVersion, uid, generation, a sha256
+        of the stored bytes, and the GVR''s servability conjuncts and event clocks.
+        Never returns an object body, and never reads the apiserver. bodySHA256 is
+        comparable only between two snowplow reads (the informer transform has already
+        stripped managedFields), not against kubectl.'
+      operationId: debug-store
+      parameters:
+      - description: group/version/resource (2 segments for the core group, e.g. v1/configmaps)
+        in: query
+        name: gvr
+        required: true
+        type: string
+      - description: object name
+        in: query
+        name: name
+        required: true
+        type: string
+      - description: object namespace; omit for a cluster-scoped object
+        in: query
+        name: namespace
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/handlers.debugStoreBody'
+        "400":
+          description: missing or malformed gvr/name
+          schema:
+            type: string
+        "401":
+          description: no valid token (Authorization header or session cookie)
+          schema:
+            $ref: '#/definitions/response.Status'
+        "403":
+          description: the caller holds no RBAC grant for this path (nonResourceURLs
+            /debug/*, the request's verb)
+          schema:
+            $ref: '#/definitions/response.Status'
+        "503":
+          description: the authorization cannot be decided yet (RBAC snapshot not
+            built, review unavailable) or authn's keys cannot be fetched
+          schema:
+            $ref: '#/definitions/response.Status'
+      security:
+      - Bearer: []
+      summary: Per-object informer-store state
+      tags:
+      - debug
+  /export:
+    get:
+      consumes:
+      - application/json
+      description: Export any /call-resolvable list as CSV, JSON or PDF. POST carries
+        the extras in the body, as POST /call/read; an export never sends a RESTAction
+        write stage.
+      operationId: export
+      parameters:
+      - description: Resource API Group and Version
+        in: query
+        name: apiVersion
+        required: true
+        type: string
+      - description: Resource Plural
+        in: query
+        name: resource
+        required: true
+        type: string
+      - description: Resource name
+        in: query
+        name: name
+        required: true
+        type: string
+      - description: Resource namespace
+        in: query
+        name: namespace
+        required: true
+        type: string
+      - description: 'Export format: csv (default), json or pdf'
+        in: query
+        name: format
+        type: string
+      - description: JQ expression selecting the rows in the resolved envelope
+        in: query
+        name: path
+        type: string
+      - description: Comma separated list of column dot-paths
+        in: query
+        name: fields
+        type: string
+      - collectionFormat: multi
+        description: Column label, one per field in fields order (repeat the parameter);
+          may repeat. The CSV and PDF header row; json becomes {columns:[{field,label}],rows:[{<field>:value}]}
+        in: query
+        items:
+          type: string
+        name: header
+        type: array
+      - description: 'PDF report title (default: the resource name); ignored by csv
+          and json'
+        in: query
+        name: title
+        type: string
+      - description: Attachment file name
+        in: query
+        name: filename
+        type: string
+      - description: 'GET only: the extras as URL-encoded JSON (POST takes them in
+          the body)'
+        in: query
+        name: extras
+        type: string
+      - description: 'POST only: the POST /call/read envelope {\'
+        in: body
+        name: body
+        schema:
+          type: object
+      - description: Explicit /call page to export; omit (with perPage) to export
+          the FULL list via internal pagination (capped, see X-Export-Truncated)
+        in: query
+        name: page
+        type: integer
+      - description: Explicit /call page size; omit (with page) to export the FULL
+          list via internal pagination
+        in: query
+        name: perPage
+        type: integer
+      produces:
+      - text/csv
+      - application/json
+      - application/pdf
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: string
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/response.Status'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/response.Status'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/response.Status'
+        "422":
+          description: 'pdf only: the full list reaches the 50,000-row export bound'
+          schema:
+            $ref: '#/definitions/response.Status'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/response.Status'
+      security:
+      - Bearer: []
+      summary: Export Endpoint
+      tags:
+      - export
+    post:
+      consumes:
+      - application/json
+      description: Export any /call-resolvable list as CSV, JSON or PDF. POST carries
+        the extras in the body, as POST /call/read; an export never sends a RESTAction
+        write stage.
+      operationId: export
+      parameters:
+      - description: Resource API Group and Version
+        in: query
+        name: apiVersion
+        required: true
+        type: string
+      - description: Resource Plural
+        in: query
+        name: resource
+        required: true
+        type: string
+      - description: Resource name
+        in: query
+        name: name
+        required: true
+        type: string
+      - description: Resource namespace
+        in: query
+        name: namespace
+        required: true
+        type: string
+      - description: 'Export format: csv (default), json or pdf'
+        in: query
+        name: format
+        type: string
+      - description: JQ expression selecting the rows in the resolved envelope
+        in: query
+        name: path
+        type: string
+      - description: Comma separated list of column dot-paths
+        in: query
+        name: fields
+        type: string
+      - collectionFormat: multi
+        description: Column label, one per field in fields order (repeat the parameter);
+          may repeat. The CSV and PDF header row; json becomes {columns:[{field,label}],rows:[{<field>:value}]}
+        in: query
+        items:
+          type: string
+        name: header
+        type: array
+      - description: 'PDF report title (default: the resource name); ignored by csv
+          and json'
+        in: query
+        name: title
+        type: string
+      - description: Attachment file name
+        in: query
+        name: filename
+        type: string
+      - description: 'GET only: the extras as URL-encoded JSON (POST takes them in
+          the body)'
+        in: query
+        name: extras
+        type: string
+      - description: 'POST only: the POST /call/read envelope {\'
+        in: body
+        name: body
+        schema:
+          type: object
+      - description: Explicit /call page to export; omit (with perPage) to export
+          the FULL list via internal pagination (capped, see X-Export-Truncated)
+        in: query
+        name: page
+        type: integer
+      - description: Explicit /call page size; omit (with page) to export the FULL
+          list via internal pagination
+        in: query
+        name: perPage
+        type: integer
+      produces:
+      - text/csv
+      - application/json
+      - application/pdf
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: string
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/response.Status'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/response.Status'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/response.Status'
+        "422":
+          description: 'pdf only: the full list reaches the 50,000-row export bound'
+          schema:
+            $ref: '#/definitions/response.Status'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/response.Status'
+      security:
+      - Bearer: []
+      summary: Export Endpoint
+      tags:
+      - export
   /health:
     get:
-      description: Health HealthCheck
+      description: Liveness-only — returns 200 as long as the HTTP server is up.
       operationId: health
       produces:
       - application/json
@@ -515,6 +2467,8 @@ paths:
           schema:
             $ref: '#/definitions/handlers.serviceInfo'
       summary: Liveness Endpoint
+      tags:
+      - probes
   /jq:
     post:
       consumes:
@@ -551,6 +2505,8 @@ paths:
           description: Internal Server Error
           schema:
             $ref: '#/definitions/response.Status'
+      security:
+      - Bearer: []
       summary: Evaluate a JQ query against JSON input
       tags:
       - jq
@@ -592,5 +2548,244 @@ paths:
           description: Internal Server Error
           schema:
             $ref: '#/definitions/response.Status'
+      security:
+      - Bearer: []
       summary: List resources by category in a specified namespace.
+      tags:
+      - list
+  /rbac:
+    get:
+      description: |-
+        Enumerates the (group, version, resource, namespace, verb) read-set a RESTAction would perform, without dispatching.
+        200: every stage was enumerated; body {restaction, readSet}.
+        422: at least one stage was not; same body plus "unresolved": [{stage, reason, message}], and readSet holds the rows of the stages that were enumerated. It is incomplete: do not grant from it as if whole.
+        reason is a stable token, never parsed from message (canonical list with meanings: api/rbac/unresolved-reasons.json, pinned by snowplow tag): stageDataInResourcesFrom, resourceNotServed, discoveryFailed, noRequestPath, unrenderedTemplate, pathNotAsServed, pathValueRefused, jqPathError, jqPayloadError, jqHeaderError, templatedResource, noStaticResource, notEnumerablePath, unknownDependency, cyclicDependency.
+        Needs a token, and never serves the public identity: the enumeration runs as snowplow's ServiceAccount, not as the caller.
+      operationId: rbac
+      parameters:
+      - description: RESTAction name
+        in: query
+        name: apiRefName
+        required: true
+        type: string
+      - description: RESTAction namespace
+        in: query
+        name: apiRefNamespace
+        required: true
+        type: string
+      - description: JSON encoded map of extras seeding the enumeration
+        in: query
+        name: extras
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/handlers.rbacResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/response.Status'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/response.Status'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/handlers.rbacResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/response.Status'
+      security:
+      - Bearer: []
+      summary: RESTAction read-set
+      tags:
+      - rbac
+  /readyz:
+    get:
+      description: Returns 200 once the Tag B startup informer-warmup (Phase 1) has
+        completed; 503 while warming.
+      operationId: readyz
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/handlers.readyzInfo'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/handlers.readyzInfo'
+      summary: Readiness Endpoint
+      tags:
+      - probes
+  /refreshes:
+    get:
+      consumes:
+      - application/json
+      description: |-
+        One multiplexed stream per browser tab. The client arms the widgets it shows by sending their coordinates (the class read from the /call answer's X-Snowplow-Refresh-Class, group, version, resource, namespace, name, page, perPage, extras, and optionally held, the X-Snowplow-Refresh-Digest it holds). snowplow derives each key under the caller's own identity, so a client cannot arm another user's key. GET carries the array base64-encoded in `sub`; POST carries the same array as the JSON body (no URL length limit).
+        The stream sends `event: refresh` with `data: <key>` when the data behind an armed key changes (the key is the /call answer's X-Snowplow-Refresh-Key; the client then calls /call again), `: keepalive` comments as heartbeats, and `event: resync` before it ends a stream that fell behind. It carries no data and makes no Kubernetes API call. With live refresh off, it is a stream of heartbeats only. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-live-refresh-sse.md.
+      operationId: refreshes
+      parameters:
+      - description: 'GET: the coordinate array, JSON then base64 (standard or URL-safe),
+          at most 16 KiB decoded'
+        in: query
+        name: sub
+        type: string
+      - description: 'POST: the coordinate array, at most 16 KiB and 512 entries'
+        in: body
+        name: body
+        schema:
+          items:
+            $ref: '#/definitions/handlers.subRequest'
+          type: array
+      produces:
+      - text/event-stream
+      responses:
+        "200":
+          description: The event stream
+          schema:
+            type: string
+        "400":
+          description: missing, malformed or oversized subscription, or no key the
+            caller may arm
+          schema:
+            type: string
+        "401":
+          description: no valid token (Authorization header or session cookie)
+          schema:
+            $ref: '#/definitions/response.Status'
+        "503":
+          description: authn's keys cannot be fetched
+          schema:
+            $ref: '#/definitions/response.Status'
+      security:
+      - Bearer: []
+      summary: Live-refresh stream (Server-Sent Events)
+      tags:
+      - refreshes
+    post:
+      consumes:
+      - application/json
+      description: |-
+        One multiplexed stream per browser tab. The client arms the widgets it shows by sending their coordinates (the class read from the /call answer's X-Snowplow-Refresh-Class, group, version, resource, namespace, name, page, perPage, extras, and optionally held, the X-Snowplow-Refresh-Digest it holds). snowplow derives each key under the caller's own identity, so a client cannot arm another user's key. GET carries the array base64-encoded in `sub`; POST carries the same array as the JSON body (no URL length limit).
+        The stream sends `event: refresh` with `data: <key>` when the data behind an armed key changes (the key is the /call answer's X-Snowplow-Refresh-Key; the client then calls /call again), `: keepalive` comments as heartbeats, and `event: resync` before it ends a stream that fell behind. It carries no data and makes no Kubernetes API call. With live refresh off, it is a stream of heartbeats only. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-live-refresh-sse.md.
+      operationId: refreshes
+      parameters:
+      - description: 'GET: the coordinate array, JSON then base64 (standard or URL-safe),
+          at most 16 KiB decoded'
+        in: query
+        name: sub
+        type: string
+      - description: 'POST: the coordinate array, at most 16 KiB and 512 entries'
+        in: body
+        name: body
+        schema:
+          items:
+            $ref: '#/definitions/handlers.subRequest'
+          type: array
+      produces:
+      - text/event-stream
+      responses:
+        "200":
+          description: The event stream
+          schema:
+            type: string
+        "400":
+          description: missing, malformed or oversized subscription, or no key the
+            caller may arm
+          schema:
+            type: string
+        "401":
+          description: no valid token (Authorization header or session cookie)
+          schema:
+            $ref: '#/definitions/response.Status'
+        "503":
+          description: authn's keys cannot be fetched
+          schema:
+            $ref: '#/definitions/response.Status'
+      security:
+      - Bearer: []
+      summary: Live-refresh stream (Server-Sent Events)
+      tags:
+      - refreshes
+  /telemetry/v1/traces:
+    post:
+      consumes:
+      - application/json
+      description: 'The portal''s browser spans, as the user who is signed in. snowplow
+        keeps only the allowlisted span names and attributes, rebuilds the payload
+        and forwards it to its own OpenTelemetry collector. On only when snowplow''s
+        tracing is on and a collector endpoint is set; otherwise every request is
+        404. Limits (body 512 KiB, 512 spans, 1 request/s per user with bursts of
+        10, one in flight per user) and the allowlist: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/howto/rum-ingest.md.'
+      operationId: telemetryTraces
+      parameters:
+      - description: An OTLP/JSON ExportTraceServiceRequest (protobuf is 415)
+        in: body
+        name: body
+        required: true
+        schema:
+          type: object
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 'An OTLP/JSON ExportTraceServiceResponse: {} or {\"partialSuccess\":{\"rejectedSpans\":n}}'
+          schema:
+            additionalProperties: true
+            type: object
+        "400":
+          description: not OTLP/JSON, or a key repeated within an object
+          schema:
+            type: string
+        "401":
+          description: 'no valid token: a Status body, as on /call'
+          schema:
+            additionalProperties: true
+            type: object
+        "404":
+          description: the ingest is off on this install
+          schema:
+            type: string
+        "413":
+          description: over a size or count cap
+          schema:
+            type: string
+        "415":
+          description: not application/json
+          schema:
+            type: string
+        "429":
+          description: over a rate limit; Retry-After says when to retry
+          schema:
+            type: string
+        "503":
+          description: 'authn''s keys cannot be fetched: a Status body'
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - Bearer: []
+      summary: Browser trace ingest (OTLP/JSON)
+      tags:
+      - telemetry
+securityDefinitions:
+  Bearer:
+    description: |-
+      The value is `Bearer <JWT>`. snowplow accepts a JWT signed by Krateo authn with RS256; it verifies the signature with the keys authn publishes at its JWKS endpoint, and checks the expiry.
+      The token's username and groups are the identity snowplow acts as. On the routes that read or write Kubernetes objects for the caller (/call, /call/read, /call/dry-run, /export, /list, /jq, /rbac) snowplow also reads that user's authn client configuration; a user authn has none for is answered 401.
+      When the install sets a token audience (TOKEN_AUDIENCE), a token whose `aud` names only other audiences is refused 401; a token with no `aud` is accepted.
+      A request refused for its credential is 401 before anything is dispatched: a Status body whose details.causes[0].reason names why (TokenMissing, TokenInvalid, TokenExpired, ...) and a `WWW-Authenticate: Bearer` challenge (https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-credential-401-causes.md). A verification key snowplow cannot fetch from authn is 503.
+      On /refreshes and the /debug routes the same JWT may come in the session cookie instead (REFRESH_SESSION_COOKIE, default krateo-session), for a browser EventSource that cannot set headers.
+      With the public identity on (PUBLIC_IDENTITY_ENABLED), a request with no Authorization header at all to /call, /call/read, /call/dry-run, /export, /list or /jq is served as the install's public identity instead of 401; /rbac never is.
+    in: header
+    name: Authorization
+    type: apiKey
 swagger: "2.0"

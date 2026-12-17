@@ -22,17 +22,10 @@ var _ http.Handler = (*convertHandler)(nil)
 
 type convertHandler struct{}
 
-// @Summary Convert YAML to JSON or JSON to YAML
-// @Description This endpoint converts YAML to JSON or JSON to YAML based on the "Content-Type" header.
-// @ID convert
-// @Accept application/json, application/x-yaml, text/yaml
-// @Produce application/json, application/x-yaml
-// @Param data body string true "Input data in YAML or JSON format"
-// @Success 200 {string} string "Converted output in the requested format"
-// @Failure 400 {object} response.Status "Bad request, invalid input"
-// @Failure 406 {object} response.Status "Unsupported 'Accept' header"
-// @Failure 500 {object} response.Status "Internal server error"
-// @Router /convert [post]
+// ServeHTTP converts YAML to JSON or JSON to YAML, by the Content-Type
+// header. The handler is not mounted (POST /convert is commented out of the
+// route table), so it carries no OpenAPI annotation: the spec lists only the
+// routes snowplow serves (#1831).
 func (r *convertHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	if req.Method != http.MethodPost {
 		response.MethodNotAllowed(wri, errors.New("only POST method is allowed"))

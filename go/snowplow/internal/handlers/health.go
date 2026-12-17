@@ -31,6 +31,7 @@ var aliveBody = []byte(`{"status":"alive"}`)
 // @ID health
 // @Produce  json
 // @Success 200 {object} serviceInfo
+// @Tags probes
 // @Router /health [get]
 func HealthCheck(_ string, _ string, _ func() (string, error)) http.HandlerFunc {
 	return func(wri http.ResponseWriter, _ *http.Request) {
