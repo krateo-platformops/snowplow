@@ -370,6 +370,13 @@ lazy resolve-on-navigation at `/call`.
   seed's memory use is bounded by the shared adaptive admission ceiling, not by
   capacity knobs.
 
+## First-login lane (#1646)
+
+A new identity class registered from a clientconfig Secret after readiness has
+its landing set (the first nav root's shell plus its first route) built at
+sign-in by a bounded lane outside the engine worker, and a /call for a key
+already being built joins that build. See `docs/first-login-lane-1646.md`.
+
 ## Known failure modes
 
 - **Pre-sync single-pass dynamic-children miss (the boot-race).** The Step-4
