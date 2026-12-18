@@ -22,6 +22,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -43,9 +44,12 @@ PARTIAL = "CLOUDSDK_COMPUTE_ALLOW_PARTIAL_ERROR"
 API = f"https://www.googleapis.com/compute/v1/projects/{PROJECT}"
 R, Z = "europe-west4", "europe-west4-a"
 
-OURS = "snowplow-bench-run24n1"
-TWIN = "snowplow-bench-run24n1b"      # a live name that starts with ours
-TAG = "gke-snowplow-bench-run24n1-c2967676-c03bb5d8-node"
+# the project's real bench clusters of 2026-11-12, named as run606_pair.sh names them: <run>-<the bench commit's
+# sha8> (c2967676 is this repository's merge of #1349); GKE's node tag adds ONE hash of its own (c03bb5d8)
+OURS = "snowplow-bench-run24n1-c2967676"
+TWIN = "snowplow-bench-run24n1b-c2967676"     # a live cluster whose name shares ours up to "run24n1"
+SHALESS = "snowplow-bench-run24n1"            # our run's name without its sha8
+TAG = "gke-snowplow-bench-run24n1-c2967676-c03bb5d8-node"           # the fixture's, read from the project
 TWIN_TAG = "gke-snowplow-bench-run24n1b-c2967676-d0278485-node"
 CUID, TWIN_CUID = "4cbfae1c54819e83", "591f79338590b13e"
 LB_FW = "aeecd17d1dd5947939b8fef6b9a72471"      # named by our own k8s-fw rule (the fixture's)
@@ -82,9 +86,11 @@ def world() -> dict:
     # GCE answers a description as a string; the fixture keeps its kubernetes.io keys as an object
     fws = [_fw(r["name"], r["targetTags"], r.get("description")) for r in LIVE]
     fws += [
-        _fw("gke-krateo-057-1a2b3c4d-5e6f7a8b-all", ["gke-krateo-057-1a2b3c4d-5e6f7a8b-node"]),
-        _fw("k8s-fw-" + OTHER_LB, ["gke-krateo-demo-11111111-22222222-node"],
+        _fw("gke-krateo-057-1a2b3c4d-all", ["gke-krateo-057-1a2b3c4d-node"]),
+        _fw("k8s-fw-" + OTHER_LB, ["gke-krateo-demo-11111111-node"],
             {"kubernetes.io/service-name": "krateo-system/frontend"}),
+        # a gone cluster whose name extends ours (a retry of the run): its rules are its own
+        _fw(f"gke-{OURS}-retry-1a2b3c4d-all", [f"gke-{OURS}-retry-1a2b3c4d-node"]),
         _fw("allow-debug", [TAG]),                              # someone's own rule on our nodes: not GKE's
         _fw("k8s-fw-mixed", [TAG, "some-other-tag"]),           # targets something else as well
         _fw(f"k8s-fw-{LB_REC}", ["gke-snowplow-bench-run24n1-trunc-node"]),   # recorded name, untagged shape
@@ -162,8 +168,8 @@ FAKE = textwrap.dedent("""\
         print(json.dumps(load("clusters")))
         if os.environ.get("FAKE_RACE"):        # a cluster made right after this list, and its firewall rule
             json.dump(load("clusters") + [{"name": "snowplow-bench-racer"}], open(os.path.join(st, "clusters.json"), "w"))
-            json.dump(load("firewall-rules") + [{"name": "gke-snowplow-bench-racer-11111111-22222222-all",
-                                                 "targetTags": ["gke-snowplow-bench-racer-11111111-22222222-node"]}],
+            json.dump(load("firewall-rules") + [{"name": "gke-snowplow-bench-racer-11111111-all",
+                                                 "targetTags": ["gke-snowplow-bench-racer-11111111-node"]}],
                       open(os.path.join(st, "firewall-rules.json"), "w"))
         sys.exit(0)
     if a[:1] == ["compute"] and a[2:3] == ["list"]:
@@ -454,14 +460,14 @@ def expired_world():
     teardown is still running), 057."""
     w = world()
     w["disks"].append(_zonal("pvc-young", labels=bench_labels("snowplow-bench-young", FUTURE)))
-    w["firewall-rules"].append(_fw("gke-snowplow-bench-young-11111111-22222222-all",
-                                   ["gke-snowplow-bench-young-11111111-22222222-node"]))
+    w["firewall-rules"].append(_fw("gke-snowplow-bench-young-11111111-all",
+                                   ["gke-snowplow-bench-young-11111111-node"]))
     # a LIVE cluster past its TTL (its CronJob has not fired yet): listed, so never a gone run's
-    w["firewall-rules"].append(_fw("gke-snowplow-bench-overdue-11111111-22222222-all",
-                                   ["gke-snowplow-bench-overdue-11111111-22222222-node"]))
+    w["firewall-rules"].append(_fw("gke-snowplow-bench-overdue-11111111-all",
+                                   ["gke-snowplow-bench-overdue-11111111-node"]))
     w["disks"].append(_zonal("pvc-overdue", labels=bench_labels("snowplow-bench-overdue", PAST)))
     # a gone cluster that is not the bench's: its name is never a candidate
-    w["firewall-rules"].append(_fw("gke-krateo-old-11111111-22222222-all", ["gke-krateo-old-11111111-22222222-node"]))
+    w["firewall-rules"].append(_fw("gke-krateo-old-11111111-all", ["gke-krateo-old-11111111-node"]))
     return w
 
 
@@ -488,7 +494,7 @@ EXPIRED_EXPECTED["firewall-rules"].discard(f"k8s-fw-{LB_REC}")
 EXPIRED_EXPECTED["disks"] |= {"pvc-same-name-earlier"}
 # the project's other bench clusters of 2026-11-12 are gone too (not listed), but only firewall rules of theirs are
 # left: nothing carries their TTL, so it is not proven past and --expired leaves them (`--run` takes them by name)
-GONE_RUNS = sorted({t[len("gke-"):-len("-c2967676-c03bb5d8-node")] for r in LIVE for t in r["targetTags"]
+GONE_RUNS = sorted({t[len("gke-"):-len("-c03bb5d8-node")] for r in LIVE for t in r["targetTags"]
                     if t.startswith("gke-") and t != TWIN_TAG})
 
 
@@ -501,14 +507,14 @@ def expired_violations(gce, rc, rec) -> list[str]:
     if left != want:
         bad.append(f"kubeconfigs left {sorted(left)}, not {sorted(want)}")
     if "pvc-young" not in names(gce, "disks") or \
-            "gke-snowplow-bench-young-11111111-22222222-all" not in names(gce, "firewall-rules"):
+            "gke-snowplow-bench-young-11111111-all" not in names(gce, "firewall-rules"):
         bad.append("a run whose TTL is in the future was swept")
     if "pvc-overdue" not in names(gce, "disks"):
         bad.append("a LIVE cluster's leftovers were swept (it is past its TTL, but listed)")
     if not {r["name"] for r in LIVE if r["targetTags"][0].startswith("gke-") and TAG not in r["targetTags"]} \
             <= names(gce, "firewall-rules"):
         bad.append("a run whose TTL is not proven past was swept")
-    if "gke-krateo-old-11111111-22222222-all" not in names(gce, "firewall-rules"):
+    if "gke-krateo-old-11111111-all" not in names(gce, "firewall-rules"):
         bad.append("a non-bench cluster's rule was swept")
     named = json.dumps([rec.get(k) for k in ("live", "not_expired", "ttl_unknown", "runs")])
     if "krateo-old" in named:
@@ -520,7 +526,7 @@ def test_expired_sweeps_only_runs_whose_cluster_is_gone_and_past_its_ttl(gce):
     rc, rec, log = run_expired(gce)
     assert expired_violations(gce, rc, rec) == [], rec["problems"]
     assert rec["runs"] == [OURS] and len(GONE_RUNS) == 8
-    assert rec["ttl_unknown"] == [n for n in GONE_RUNS if n != OURS]
+    assert rec["ttl_unknown"] == sorted([n for n in GONE_RUNS if n != OURS] + [f"{OURS}-retry"])
     assert rec["live"] == {"snowplow-bench-overdue": ["snowplow-bench-overdue"]}
     assert rec["not_expired"] == [TWIN, "snowplow-bench-young"]
     # a kubeconfig whose cluster is gone from this project and whose name has no unproven leftover: removed
@@ -539,7 +545,7 @@ def test_expired_lists_the_leftovers_before_the_clusters(gce, monkeypatch):
     monkeypatch.setenv("FAKE_RACE", "1")
     (gce / "calls.jsonl").unlink()
     rc, rec, _ = run_expired(gce)
-    assert "gke-snowplow-bench-racer-11111111-22222222-all" in names(gce, "firewall-rules")
+    assert "gke-snowplow-bench-racer-11111111-all" in names(gce, "firewall-rules")
     assert "snowplow-bench-racer" not in rec["runs"]
 
 
@@ -672,32 +678,69 @@ def test_run606_dry_pass_prints_both_sweeps_and_calls_nothing_for_them(harness):
 
 # ─── F1-F6 of the #1837 review ─────────────────────────────────────────────
 
-@pytest.mark.parametrize("n, ok", [(36, True), (37, False), (38, False), (40, False)])
-def test_a_bench_name_is_at_most_36_so_its_node_tag_is_never_shortened(n, ok):
-    name = (gke.BENCH_NAME_PREFIX + "x" * 40)[:n]
-    assert len(f"gke-{name}-1a2b3c4d-5e6f7a8b-node") <= 63 or not ok
-    if ok:
-        gke._check_name(name)
-    else:
-        with pytest.raises(gke.NotDeletable, match="at most 36"):
-            gke._check_name(name)
+def test_the_node_tag_carries_one_hash_after_the_clusters_own_sha8_suffixed_name():
+    """N1: from the bench's own records, never assumed. bench/gke_operations_evidence.json holds GKE's operations on
+    real bench clusters, each named <run>-<sha8> (run606_pair.sh); the project's firewall rules of 2026-11-12 tag
+    their nodes gke-<that name>-<8 hex>-node, and the sha8 there is this repository's commit."""
+    ev = json.loads((BENCH_DIR / "bench" / "gke_operations_evidence.json").read_text())["clusters"]
+    real = [c if isinstance(c, str) else (c.get("cluster") or c.get("name")) for c in ev]
+    assert real and all(re.fullmatch(r"snowplow-bench-[a-z0-9]+-[0-9a-f]{8}", n) for n in real), real
+    sha = subprocess.run(["git", "-C", str(BENCH_DIR), "cat-file", "-t", "c2967676"], capture_output=True, text=True)
+    assert sha.stdout.strip() == "commit"
+    tags = {t for r in LIVE for t in r["targetTags"] if t.startswith("gke-")}
+    assert len(tags) == 9 and all(sweep._ANY_NODE_TAG.fullmatch(t) for t in tags)
+    assert {sweep._ANY_NODE_TAG.fullmatch(t).group(1) for t in tags} >= {OURS, TWIN}
+    assert sweep.node_tag_pattern(OURS).fullmatch(TAG)
+    assert not sweep.node_tag_pattern(SHALESS).fullmatch(TAG)        # two groups follow the sha-less name
+    assert not sweep.node_tag_pattern(OURS).fullmatch(TWIN_TAG)
+
+
+def test_a_40_character_bench_name_is_allowed_and_its_node_tag_fits_63():
+    name = (gke.BENCH_NAME_PREFIX + "x" * 40)[:40]
+    gke._check_name(name)
+    assert len(f"gke-{name}-1a2b3c4d-node") == 58
+
+
+def test_run_with_the_real_name_takes_every_gke_named_leftover(gce):
+    """N1 (1): the fixture's k8s-fw-*, k8s-<uid>-node-http-hc, gke-<name>-<hash>-all/-vms of the real cluster."""
+    rc, rec, _ = run_ours()
+    assert rc == 0 and not (OURS_RULES & names(gce, "firewall-rules")) and len(OURS_RULES) == 5
+    assert rec["identities"][0]["node_tags"] == [TAG] and rec["identities"][0]["cluster_uids"] == [CUID]
+
+
+def test_run_with_the_sha_less_name_never_takes_a_live_suffixed_clusters_leftovers(gce):
+    """N1 (2): --run snowplow-bench-run24n1 while snowplow-bench-run24n1-c2967676 is LIVE: refused, nothing called
+    past the cluster list; and with that cluster gone, its leftovers are still not the sha-less name's."""
+    seed(gce, world(), LIVE_CLUSTERS + [{"name": OURS}])
+    rc, rec, _ = run_ours(name=SHALESS, record=None)
+    assert rc == sweep.EXIT_CLUSTER_PRESENT and deletes(gce) == []
+    assert OURS in rec["outcome"]
+    seed(gce, world(), [c for c in LIVE_CLUSTERS if c["name"] != TWIN])
+    (gce / "calls.jsonl").unlink()
+    rc, rec, _ = run_ours(name=SHALESS, record=None)
+    assert deletes(gce) == [] and rec["found"] == []
+
+
+def test_expired_takes_a_real_named_runs_leftovers(gce):
+    """N1 (3): the real cluster, gone and past its TTL, is an expired run by its full <run>-<sha8> name."""
+    rc, rec, _ = run_expired(gce)
+    assert rc == 0 and rec["runs"] == [OURS] and not (OURS_RULES & names(gce, "firewall-rules"))
 
 
 def test_a_live_long_named_cluster_whose_node_tag_gke_shortened_is_never_swept(gce):
     assert _shortened(gce, sweep) == []
 
 
-@pytest.mark.parametrize("listed, candidate", [(TWIN, OURS), (OURS, TWIN)])
+@pytest.mark.parametrize("listed, candidate", [(OURS, SHALESS), (SHALESS, OURS)])
 def test_a_name_related_to_a_listed_clusters_is_never_swept(gce, listed, candidate):
     """A candidate that is a prefix of a listed cluster's name, or starts with one, is left whatever its TTL."""
     w = world()
-    for d in w["disks"]:
-        if d["name"] == "pvc-twin":
-            d["labels"] = bench_labels(TWIN, PAST)
+    w["disks"].append(_zonal("pvc-shaless", labels=bench_labels(SHALESS, PAST)))
     seed(gce, w, [{"name": listed}])
     rc, rec = sweep.sweep_expired(project=PROJECT, yes=True, log=lambda m: None, sleep=SLEPT.append)
     assert candidate not in rec["runs"] and rec["live"][candidate] == [listed]
-    assert not [d for d in deletes(gce) if any(candidate in x for x in d)]
+    gone = {d for kind in ("disks", "firewall-rules") for d in {r["name"] for r in w[kind]} - names(gce, kind)}
+    assert not gone & ({"pvc-shaless"} if candidate == SHALESS else {"pvc-ours", *OURS_RULES}), gone
 
 
 @pytest.mark.parametrize("argv", [["--run", "", "--yes"], ["--run", "", "--print-only"]])
@@ -813,8 +856,8 @@ def _expired(gce, mod):
 def _forbidden(gce, mod):
     """A forbidden cluster that is not listed (gone), with leftovers carrying its node tag."""
     w = world()
-    w["firewall-rules"].append(_fw("gke-krateo-installer-test-1a2b3c4d-5e6f7a8b-all",
-                                   ["gke-krateo-installer-test-1a2b3c4d-5e6f7a8b-node"]))
+    w["firewall-rules"].append(_fw("gke-krateo-installer-test-1a2b3c4d-all",
+                                   ["gke-krateo-installer-test-1a2b3c4d-node"]))
     seed(gce, w, LIVE_CLUSTERS)
     try:
         # the kubeconfig's path given: gke.default_spec's own name check is not what is under test
@@ -830,10 +873,10 @@ def _shortened(gce, mod):
     the shortened name is never taken for a gone run, even with a leftover naming it past its TTL."""
     live = "snowplow-bench-run36-pair-a-0123456789"
     short = live[:36]
-    tag = f"gke-{short}-1a2b3c4d-5e6f7a8b-node"
+    tag = f"gke-{short}-1a2b3c4d-node"
     lb = "a" + "2" * 31
     w = {k: [] for k in sweep.KINDS}
-    w["firewall-rules"] = [_fw(f"gke-{short}-1a2b3c4d-5e6f7a8b-all", [tag]), _fw(f"k8s-fw-{lb}", [tag])]
+    w["firewall-rules"] = [_fw(f"gke-{short}-1a2b3c4d-all", [tag]), _fw(f"k8s-fw-{lb}", [tag])]
     w["forwarding-rules"] = [_regional(lb)]
     w["disks"] = [_zonal("pvc-short", labels=bench_labels(short, PAST))]
     seed(gce, w, [{"name": live}])
@@ -901,9 +944,22 @@ def _slow(gce, mod):
     return bad + ([] if SLEPT and all(x == sweep.ROUND_WAIT_S for x in SLEPT) else [f"waits {SLEPT}"])
 
 
+def _shaless(gce, mod):
+    """N1 (2): the sha-less name while the suffixed cluster lives, with a leftover GKE labelled for the sha-less
+    name (an earlier cluster of it): nothing is swept while a related cluster is listed."""
+    w = world()
+    w["disks"].append(_zonal("pvc-shaless", labels=bench_labels(SHALESS)))
+    seed(gce, w, LIVE_CLUSTERS + [{"name": OURS}])
+    rc, rec, _ = run_ours(mod, name=SHALESS, record=None)
+    return [] if deletes(gce) == [] else [f"swept beside a live related cluster: {deletes(gce)}"]
+
+
 MUTANTS = {
     "node tag matched as a prefix": (
-        'rf"gke-{re.escape(name)}-[0-9a-f]{{8}}-[0-9a-f]{{8}}-node"', 'rf"gke-{re.escape(name)}.*-node"', _in_run),
+        'rf"gke-{re.escape(name)}-[0-9a-f]{{8}}-node"', 'rf"gke-{re.escape(name)}.*-node"', _in_run),
+    "the node tag read as two hashes (N1)": (
+        'rf"gke-{re.escape(name)}-[0-9a-f]{{8}}-node"', 'rf"gke-{re.escape(name)}-[0-9a-f]{{8}}-[0-9a-f]{{8}}-node"',
+        _in_run),
     "a rule that also targets something else": (
         "all(pat.fullmatch(t) for t in tags)", "any(pat.fullmatch(t) for t in tags)", _in_run),
     "a rule GKE did not name": (
@@ -919,7 +975,10 @@ MUTANTS = {
         'for d in [] if self.id_recorded else listed.get("disks") or []:', 'for d in listed.get("disks") or []:',
         _in_run),
     "an item in use": ('if kind in IN_USE_KINDS and item.get("users"):', "if False:", _in_use),
-    "the cluster still listed": ("if present is None or name in present:", "if present is None:", _listed),
+    "the cluster still listed": ("if present is None or live:", "if present is None:", _listed),
+    "a live cluster whose name extends the run's (N1)": (
+        "live = related(name, present) if present is not None else []",
+        "live = [name] if present is not None and name in present else []", _shaless),
     "a failed list read as empty": ("got = gke._json(out) if rc == 0 else None", "got = gke._json(out) if rc == 0 else []",
                                     _failed_list),
     "a delete trusted, not verified": (

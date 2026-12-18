@@ -15,11 +15,13 @@ cloud call at all (run606's dry pass). run606.sh runs `--run` after gke-down on 
 
 WHAT IS THIS RUN'S (nothing else is ever deleted). One unfiltered, project-wide list of each kind in
 KINDS; each item is selected by an identifier GKE itself wrote for THIS cluster, never by a prefix
-another cluster's name could share (snowplow-bench-run24n1 vs snowplow-bench-run24n1b, the project's
-own firewall rules of 2026-11-12, tests/fixtures/firewalls_bench_20261112.json):
+another cluster's name could share (snowplow-bench-run24n1-c2967676 vs snowplow-bench-run24n1b-c2967676 and
+the sha-less snowplow-bench-run24n1, the project's own firewall rules of 2026-11-12,
+tests/fixtures/firewalls_bench_20261112.json). Nothing is swept while a listed cluster's name starts with
+the run's, or begins it (related()):
 
   - firewall-rules: every target tag is this cluster's node tag, exactly
-    gke-<name>-<8 hex>-<8 hex>-node (node_tag_pattern), and the rule's name is one GKE gives
+    gke-<name>-<8 hex>-node (node_tag_pattern), and the rule's name is one GKE gives
     (k8s-fw-<lb>, k8s-fw-<lb>-deny, k8s-<lb>-http-hc, k8s-<cluster uid>-node-http-hc, k8s2-..., or
     gke-<name>-<hashes>-<suffix> under that same tag); or k8s-fw-<lb>[-deny] / k8s-<lb>-http-hc for a
     load-balancer name recorded from this cluster's Services;
@@ -53,7 +55,7 @@ is said on stderr (SWEEP FAILED) and the exit is non-zero.
 (a firewall rule's node tag; a disk's or a node's GKE name label that passes assert_deletable)
   - whose cluster is NOT in the cluster list read AFTER those lists (a cluster made in between was
     already listed, so its new resources are never taken for a dead run's), nor any cluster whose name
-    is a prefix of it or starts with it (a node tag a longer name made GKE shorten);
+    is a prefix of it or starts with it (related(): never a name only a hash apart from a live one's);
   - whose TTL is PROVEN past: at least one of its leftovers carries GKE's copy of the cluster's
     ttl-expires, and every one that does is past (a run of the same pair whose teardown is still
     running, or one known only from a firewall rule, is left; `--run` sweeps it by name).
@@ -92,7 +94,7 @@ LB_NAME = re.compile(r"a[0-9a-f]{31}")
 _FW_LB = re.compile(r"k8s-fw-(a[0-9a-f]{31})(?:-deny)?")
 _HC_FW_LB = re.compile(r"k8s-(a[0-9a-f]{31})-http-hc")
 _HC_FW_NODES = re.compile(r"k8s-([0-9a-f]{16})-node-http-hc")
-_ANY_NODE_TAG = re.compile(r"gke-(.+)-[0-9a-f]{8}-[0-9a-f]{8}-node")
+_ANY_NODE_TAG = re.compile(r"gke-(.+)-[0-9a-f]{8}-node")
 CLUSTER_UID_KEY = "kubernetes.io/cluster-id"
 
 #: every gcloud call of one sweep together, a HARD bound: a call is never started past it, and each runs at most
@@ -115,10 +117,14 @@ SWEEP_FAILED = "SWEEP FAILED"
 
 
 def node_tag_pattern(name: str) -> re.Pattern:
-    """The network tag GKE gives this cluster's nodes, exactly: gke-<name>-<8 hex>-<8 hex>-node (the
-    project's rules, 2026-11-12: gke-snowplow-bench-run24n1-c2967676-c03bb5d8-node). Matched whole: the
-    nodes of snowplow-bench-run24n1b carry gke-snowplow-bench-run24n1b-..., which it does not match."""
-    return re.compile(rf"gke-{re.escape(name)}-[0-9a-f]{{8}}-[0-9a-f]{{8}}-node")
+    """The network tag GKE gives this cluster's nodes, exactly: gke-<name>-<8 hex>-node, ONE hash after the
+    cluster's own name. The bench's names end in the bench commit's sha8 (run606_pair.sh RUN_NAME_<X>,
+    snowplow-bench-run24n1-c2967676: bench/gke_operations_evidence.json records such names from GKE), so the
+    project's rules of 2026-11-12 (tests/fixtures/firewalls_bench_20261112.json) tag cluster
+    snowplow-bench-run24n1-c2967676's nodes gke-snowplow-bench-run24n1-c2967676-c03bb5d8-node; c2967676 is this
+    repository's commit (merge of #1349), c03bb5d8 GKE's. Matched whole: the sha-less snowplow-bench-run24n1
+    does not match that tag (two groups follow it), nor does snowplow-bench-run24n1b's."""
+    return re.compile(rf"gke-{re.escape(name)}-[0-9a-f]{{8}}-node")
 
 
 def kubeconfig_path(name: str, kube_dir: str | None = None) -> str:
@@ -516,9 +522,12 @@ def sweep_run(name: str, *, project: str, yes: bool, record_in: dict | None = No
     present, why = cluster_names(project, calls)
     base = {"mode": "run", "cluster": name, "project": project, "yes": yes,
             "teardown_record": bool(rec_in)}
-    if present is None or name in present:
+    live = related(name, present) if present is not None else []
+    if present is None or live:
         why = (f"the project's clusters could not be listed ({why})" if present is None
-               else f"a cluster named {name} still exists")
+               else f"a cluster named {name} still exists" if name in live
+               else f"listed cluster(s) {', '.join(live)} start with {name} or begin it: refusing a name a live "
+                    f"cluster's could be mistaken for")
         # the kubeconfig goes whatever happens: its last use (gke-down's release) is over
         kubeconfigs, kproblems = _remove_kubeconfigs(kube, yes=yes, log=log)
         return (EXIT_LEFT if present is None else EXIT_CLUSTER_PRESENT), \
@@ -568,8 +577,9 @@ def expired_names(listed: dict) -> dict[str, list[int]]:
 
 
 def related(name: str, present: Iterable[str]) -> list[str]:
-    """The listed clusters `name` may stand for: itself, one whose name starts with it (GKE shortened that
-    one's node tag to it), or one whose name it starts with."""
+    """The listed clusters `name` could be mistaken for: itself, one whose name starts with it (the run's
+    sha-suffixed cluster, for its sha-less name), or one whose name it starts with. Both --run and --expired
+    leave a name with any such cluster listed: a defence in depth beside the exact node-tag match."""
     return sorted(p for p in present if p.startswith(name) or name.startswith(p))
 
 
