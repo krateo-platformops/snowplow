@@ -267,6 +267,7 @@ func TestIssue618_EveryServeSiteClassifiesTheQuery(t *testing.T) {
 		"validInterpolatedPath":              "#293 malformed-dial guard: path-shape check, serves nothing",
 		"collapsedPath":                      "#288/#1112 collapse refusal (every dial): path-shape check, serves nothing",
 		"extractClusterListGVRFromStagePath": "GVR shape half of extractClusterListTargetFromStage, which classifies",
+		"noteNotServableNotFound":            "#1787: a GET-by-name's (gvr) for the servable-transition record of a declined refresh; a LIST is never recorded, nothing is served or keyed",
 		"classifyOwnDialForbidden":           "#681: classifies an apiserver 403 and builds its identity-free error text from (gvr, ns, name); serves and keys nothing",
 		"definiteNotFoundMessage":            "#1080: classifies a named GET's NotFound (a LIST never qualifies) and builds its identity-free error text from (gvr, name); serves and keys nothing",
 		"stageMessage":                       "#709 (+#729 redirect variant): formats a failed stage's error text from (code, gvr, ns, name) only — never a key, never a served data body; TestIssue709_CanonicalStageMessage_CarriesNoQuery pins that no query reaches it",

@@ -606,6 +606,12 @@ func (rw *ResourceWatcher) installBuild(c *storeInstance) {
 		// copy has not recovered from) is one.
 		bumpServabilityEpoch(gvr)
 	}
+	if !wasServable && servable {
+		// #1787 — the install healed the watch (the new copy's own state replaces
+		// the old copy's watchBroken): an entry to servable, with no confirm pass
+		// or sync completion to observe it.
+		rw.noteServableEntryLocked(gvr)
+	}
 	c.reuse.Store(nil)
 	acc := b.account
 	if live.account != nil && !live.passedSt3 {
