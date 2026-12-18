@@ -52,7 +52,7 @@ def test_term_during_partial_collect_still_deletes_the_cluster(harness):
     assert "signal during teardown" in err
     assert "=== teardown " in err
     gcl = [c["argv"][:3] for c in _calls(state) if c["tool"] == "gcloud"]
-    assert gcl[-3:] == TEARDOWN_TAIL
+    assert gcl[-len(TEARDOWN_TAIL):] == TEARDOWN_TAIL
 
 
 def test_process_group_ctrl_c_during_partial_collect_still_deletes_the_cluster(harness):
@@ -75,7 +75,7 @@ def test_process_group_ctrl_c_during_partial_collect_still_deletes_the_cluster(h
     _, rest = p.communicate(timeout=60)
     err = "".join(lines) + rest
     gcl = [c["argv"][:3] for c in _calls(state) if c["tool"] == "gcloud"]
-    assert gcl[-3:] == TEARDOWN_TAIL, (gcl[-3:], err[-1500:])
+    assert gcl[-len(TEARDOWN_TAIL):] == TEARDOWN_TAIL, (gcl[-len(TEARDOWN_TAIL):], err[-1500:])
     assert "=== teardown " in err and "TEARDOWN FAILED" not in err
 
 
@@ -102,7 +102,7 @@ def _signal_at(env, plan, timeout=90):
 
 def _deleted(state, err):
     gcl = [c["argv"][:3] for c in _calls(state) if c["tool"] == "gcloud"]
-    assert gcl[-3:] == TEARDOWN_TAIL, (gcl[-3:], err[-1500:])
+    assert gcl[-len(TEARDOWN_TAIL):] == TEARDOWN_TAIL, (gcl[-len(TEARDOWN_TAIL):], err[-1500:])
     assert (state / "deleted").exists()                         # the delete COMPLETED
     i_ok = err.index("deleted (gke-down OK)")
     assert "TEARDOWN FAILED" not in err
@@ -180,7 +180,7 @@ def test_a_hung_gke_up_is_bounded_and_torn_down(harness):
     assert p.returncode != 0 and time.time() - t0 < 30
     assert "=== step install ===" not in p.stderr
     gcl = [c["argv"][:3] for c in _calls(state) if c["tool"] == "gcloud"]
-    assert gcl[-3:] == TEARDOWN_TAIL
+    assert gcl[-len(TEARDOWN_TAIL):] == TEARDOWN_TAIL
 
 
 @pytest.mark.serial  # #1166/#1174: asserts `time.time() - t0 < 35` on the wall clock
@@ -197,7 +197,7 @@ def test_partial_collect_has_one_wall_clock_cap(harness):
     assert time.time() - t0 < hang_s / 2
     assert "partial collect: stopped after 2s (cap 2s reached)" in p.stderr
     gcl = [c["argv"][:3] for c in _calls(state) if c["tool"] == "gcloud"]
-    assert gcl[-3:] == TEARDOWN_TAIL
+    assert gcl[-len(TEARDOWN_TAIL):] == TEARDOWN_TAIL
 
 
 #: the hung read's hang: far past its 1 s bound, so a read cut by the bound and one that ran its hang out never look

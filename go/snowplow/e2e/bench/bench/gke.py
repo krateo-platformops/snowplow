@@ -55,6 +55,24 @@ This module owns that lifecycle and nothing else:
     (GKE starts them itself and they ignore maintenance policies): those are
     recorded per arm and marked on the phases they overlapped
     (bench/clusterops.py).
+  - The end-of-run sweep (bench/sweep.py, owner 2026-12-17): after gke-down,
+    on every exit path, run606.sh runs `python3 -m bench.sweep --run <name>`,
+    which deletes what is left of THIS cluster and nothing else: its
+    k8s-fw-* / k8s-*-node-http-hc / gke-<name>-* firewall rules (every target
+    tag this cluster's exact node tag), its load balancers' forwarding rules,
+    target pools, backend services, health checks and addresses (the
+    load-balancer names recorded from its Services, `teardown`'s record, or
+    named by its own firewall rules), its nodes and its PVC disks (GKE's
+    labels naming it and passing `assert_deletable`, or its id, recorded as
+    `cluster_id_b32`). Every list is project-wide and fails closed
+    (COMPUTE_LIST_ENV); everything is listed again after the deletes, and
+    what is still there, or could not be listed, is in the teardown record
+    ("sweep") and makes the run exit non-zero. It never runs while a cluster
+    of the name is listed. Then the run's kubeconfig (KUBECONFIG_DIR) is
+    removed. `--expired`, at the start of run606's `up`, sweeps every bench
+    run whose cluster is gone and past its TTL (the TTL CronJob deleted it
+    when the operator's machine died: its PVC disks stay), and its
+    kubeconfig.
 
 Every command is built as an argv list and only EXECUTED by `execute()`,
 which honours dry-run. The unit tests drive the builders and never shell out.
@@ -124,6 +142,9 @@ DEFAULT_ZONE = "europe-west4-a"
 # patch because GKE retires patches on its own schedule.
 DEFAULT_CLUSTER_VERSION = "1.36"
 DEFAULT_TTL_HOURS = 8
+# Where each run's DEDICATED kubeconfig is written (<dir>/<cluster>.kubeconfig; run606.sh's KCFG): the
+# run's teardown removes it, and bench.sweep removes an expired run's
+KUBECONFIG_DIR = "~/.kube/snowplow-bench"
 
 
 # ─── The bench clusters' node service account (Diego, 2026-11-13) ───────────
@@ -337,7 +358,7 @@ def default_spec(name: str | None = None, *, now: float | None = None,
     _check_name(name)
     check_zone(zone)
     owner = owner or os.environ.get("USER", "unknown")
-    kdir = kubeconfig_dir or os.path.expanduser("~/.kube/snowplow-bench")
+    kdir = kubeconfig_dir or os.path.expanduser(KUBECONFIG_DIR)
     pools = (
         NodePool("snowplow", "n2-standard-8", 1,
                  taint=("dedicated", "snowplow", "NoSchedule"),
@@ -1389,6 +1410,8 @@ def teardown(spec: ClusterSpec, *, dry_run: bool,
         return []
     location, describe = find_cluster(spec, log=log, legacy_zonal=legacy_zonal)
     assert_deletable(describe)
+    # the end-of-run sweep (bench.sweep) reads it here: a PVC disk late enough to carry only GKE's id label
+    rec["cluster_id_b32"] = cluster_id_b32(describe)
     delete_argv = delete_command(spec.name, project=spec.project, location=location)
     budget = DEFAULT_DOWN_BUDGET_S if budget_s is None else budget_s
     start = clock()

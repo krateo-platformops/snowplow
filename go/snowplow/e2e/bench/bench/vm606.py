@@ -494,6 +494,14 @@ CALL_ROLES: dict[tuple[str, ...], tuple[str, ...]] = {
     ("compute", "*", "list"): ("roles/compute.viewer",),
     ("compute", "disks", "delete"): ("roles/compute.storageAdmin",),
     ("compute", "addresses", "delete"): ("roles/compute.publicIpAdmin",),
+    # owner 2026-12-17: the end-of-run sweep (bench/sweep.py) deletes what is left of THIS run's cluster in GCE
+    ("compute", "forwarding-rules", "delete"): ("roles/compute.loadBalancerAdmin",),
+    ("compute", "target-pools", "delete"): ("roles/compute.loadBalancerAdmin",),
+    ("compute", "backend-services", "delete"): ("roles/compute.loadBalancerAdmin",),
+    ("compute", "health-checks", "delete"): ("roles/compute.loadBalancerAdmin",),
+    ("compute", "http-health-checks", "delete"): ("roles/compute.loadBalancerAdmin",),
+    ("compute", "firewall-rules", "delete"): ("roles/compute.securityAdmin",),
+    ("compute", "instances", "delete"): ("roles/compute.instanceAdmin.v1",),
     ("auth", "print-access-token"): (),          # gcloud's own credential: the VM's metadata token
     # #1390: bench/durable.py copies each arm's run directory to the evidence bucket and reads it back
     ("storage", "cp"): ("roles/storage.objectCreator", "roles/storage.objectViewer"),
@@ -539,6 +547,18 @@ WHY = {
     "roles/compute.publicIpAdmin": (
         "compute.addresses.delete for the #1026 address backstop: the narrowest predefined role holding it "
         "(networkAdmin is far broader)."),
+    "roles/compute.loadBalancerAdmin": (
+        "compute.forwardingRules / targetPools / backendServices / healthChecks / httpHealthChecks .delete for the "
+        "end-of-run sweep (bench/sweep.py): the load balancers GKE made for THIS run's Services, left behind when "
+        "the cluster went; the narrowest predefined role holding them (networkAdmin is far broader)."),
+    "roles/compute.securityAdmin": (
+        "compute.firewalls.delete for the end-of-run sweep (bench/sweep.py): the k8s-fw-* / k8s-*-node-http-hc / "
+        "gke-<cluster>-* rules targeting ONLY this run's cluster's node tag; the narrowest predefined role holding "
+        "it. It also lets the SA create and change firewall rules and SSL policies, project-wide."),
+    "roles/compute.instanceAdmin.v1": (
+        "compute.instances.delete for the end-of-run sweep (bench/sweep.py): a node VM GKE labelled for THIS run's "
+        "cluster and left behind; the narrowest predefined role holding it. It controls every instance of the "
+        "project, the orchestrator VM included."),
     "roles/cloudquotas.viewer": (
         "cloudquotas.quotas.get: the #985 read of ClustersPerRegion over REST."),
     "roles/serviceusage.serviceUsageConsumer": (
@@ -555,8 +575,8 @@ WHY = {
         "--service-account (run 26h: never the Compute Engine default SA), and GKE requires actAs on it."),
 }
 NOT_NEEDED = (
-    "firewall roles for the SA: no gcloud firewall call in the bench code (GKE's own service agent writes the "
-    "k8s-fw-* rules); the VM's two SSH rules are the operator's (up / down)",
+    "firewall writes beyond the sweep's deletes: GKE's own service agent writes the k8s-fw-* rules; the VM's two "
+    "SSH rules are the operator's (up / down)",
     "storage roles on the project, or objectUser / objectAdmin: the SA creates and reads objects of the evidence "
     "bucket only (BUCKET_ROLES); fetch copies over IAP SSH",
     "compute.instances.* writes for the VM itself: its TTL delete is GCE's (--termination-time, "

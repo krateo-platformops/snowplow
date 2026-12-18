@@ -36,7 +36,7 @@ from pathlib import Path
 
 import pytest
 
-from bench import gke, installer_component_values, installer_features
+from bench import gke, installer_component_values, installer_features, sweep
 from bench.load606 import SCALEUSER_PASSWORD
 from tests import _planted, fake_gke_api, fake_gke_ops, fake_region
 from tests import installer_archives as ia
@@ -51,8 +51,12 @@ KCTX = f"gke_{PROJECT}_{REGION}_{RUN_NAME}"
 AMBIENT_CTX = "kind-krateo-4388"
 # #895: a successful teardown ends with the cluster delete, the poll that sees
 # it gone, and the exact disk backstop for it
+# owner 2026-12-17: then the end-of-run sweep (bench/sweep.py): the cluster list (nothing is swept while
+# the cluster is listed), then one project-wide list of every kind it sweeps; with nothing of the run
+# left, no delete
+SWEEP_TAIL = [["container", "clusters", "list"]] + [["compute", k, "list"] for k in sweep.KINDS]
 TEARDOWN_TAIL = [["container", "clusters", "delete"], ["container", "clusters", "describe"],
-                 ["compute", "disks", "list"]]
+                 ["compute", "disks", "list"]] + SWEEP_TAIL
 # The digest the fake snowplow pod runs and the run expects (a test value).
 FAKE_DIGEST = "sha256:" + "ab" * 32
 OTHER_DIGEST = "sha256:" + "cd" * 32
@@ -115,6 +119,21 @@ FAKE_GCLOUD = _COMMON + fake_region.LOADER + fake_gke_ops.LOADER + textwrap.dede
         if a[2] == "list":
             print(os.environ.get("FAKE_ADDRESSES", "[]") if a[1] == "addresses" else "[]")
         sys.exit(0)
+    # owner 2026-12-17: bench/sweep.py's project-wide lists (no --filter) of the kinds nothing else here lists;
+    # FAKE_SWEEP_LIST_FAIL=<kind,...>: that list fails as real gcloud does with the partial-error property
+    # false (rc 1, an ERROR); FAKE_SWEEP_LIST_FAIL_AFTER_DELETE: the same, once the cluster is deleted (the
+    # teardown's sweep, not up's); FAKE_SWEEP_<KIND>: what it answers (default: none)
+    if a[:1] == ["compute"] and a[2:3] == ["list"] and a[1] in ("target-pools", "backend-services", "health-checks",
+                                                                "http-health-checks", "firewall-rules"):
+        if a[1] in (os.environ.get("FAKE_SWEEP_LIST_FAIL") or "").split(",") or (
+                a[1] in (os.environ.get("FAKE_SWEEP_LIST_FAIL_AFTER_DELETE") or "").split(",")
+                and os.path.exists(os.path.join(STATE, "deleted"))):
+            sys.stdout.write("[]\\n")
+            sys.stderr.write("ERROR: (gcloud.compute." + a[1] + ".list) Some requests did not succeed:\\n")
+            sys.exit(1)
+        print(os.environ.get("FAKE_SWEEP_" + a[1].upper().replace("-", "_"), "[]")); sys.exit(0)
+    if a[:3] == ["compute", "disks", "list"] and "--filter" not in a:   # the sweep's (unfiltered, project-wide)
+        print(os.environ.get("FAKE_SWEEP_DISKS", "[]")); sys.exit(0)
     if a[:3] == ["compute", "disks", "list"]:                  # #895: the disk backstop
         if os.environ.get("FAKE_DISKS_FAIL") == "1":
             sys.exit(1)
@@ -2222,9 +2241,10 @@ def test_real_sequence_under_wrong_ambient_context(harness):
     # teardown went through the label-checked path and deleted THIS cluster,
     # waited for it to be gone, then ran the exact disk backstop for it (#895)
     gcl = [c["argv"] for c in calls if c["tool"] == "gcloud"]
+    assert [g[:3] for g in gcl[-len(TEARDOWN_TAIL):]] == TEARDOWN_TAIL
+    gcl = gcl[:-len(SWEEP_TAIL)]                                  # gke-down's own calls end here
     assert ["container", "clusters", "describe", RUN_NAME] == gcl[-4][:4]
     assert gcl[-3][:4] == ["container", "clusters", "delete", RUN_NAME]
-    assert [g[:3] for g in gcl[-3:]] == TEARDOWN_TAIL
     # #954: by the cluster's id (the describe's id, base32), never by its name label
     from bench import gke as _gke
     cid = _gke.cluster_id_b32({"id": "d8cac43bc0ac45d28fe8bdd1ccbe101a68fc42887613486d883c5066a9fc7796"})
