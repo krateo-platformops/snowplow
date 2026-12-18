@@ -15,7 +15,7 @@ import subprocess
 
 import pytest
 
-from bench import evidence, vm606
+from bench import evidence, sweep, vm606
 from tests import fake_vm606
 from tests.test_vm606 import (BENCH_DIR, BOOT, CHART_CHECKS, ENV, RUN, ZONE, _pin, _record, _run, _state, _venv,
                               _vm, _vm_ready, _wait_for, fake, harness)  # noqa: F401  (fixtures)
@@ -135,7 +135,8 @@ def test_launch_one_arm_dry_passes_its_launcher_reads_its_ttl_and_starts_it(fake
     rc, out, err = _run(capsys, *_args(tmp_path, repo, sha, pin, pin_sha))
     assert rc == 0, err + out
     assert "vm606: dry pass OK" in out
-    assert "the run's TTL 9 h + its no statistics stage (one arm, no pair) + the 3600 s margin fit" in out
+    assert ("the run's TTL 9 h + its no statistics stage (one arm, no pair) + its sweeps "
+            f"{int(sweep.SWEEPS_PER_RUN * sweep.DEFAULT_BUDGET_S)} s + the 3600 s margin fit") in out
     assert "launched on" in out
     st = _state()
     assert st["shape"] == vm606.SINGLE and st["launch_dir"] == SINGLE and "pair" not in st

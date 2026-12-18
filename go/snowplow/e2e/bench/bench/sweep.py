@@ -50,11 +50,17 @@ REMAINING. The outcome is "clean" only from lists that all answered and selected
 is said on stderr (SWEEP FAILED) and the exit is non-zero.
 
 --expired: the runs whose leftovers are swept are the snowplow-bench-* names found on the leftovers
-(a firewall rule's node tag; a disk's or a node's GKE name label that passes assert_deletable) or on a
-kubeconfig in ~/.kube/snowplow-bench, whose cluster is NOT in the cluster list read AFTER those lists
-(a cluster made in between was already listed, so its new resources are never taken for a dead run's),
-and none of whose labelled leftovers carries a ttl-expires still in the future (a run of the same pair
-whose teardown is still running is left to its own sweep).
+(a firewall rule's node tag; a disk's or a node's GKE name label that passes assert_deletable)
+  - whose cluster is NOT in the cluster list read AFTER those lists (a cluster made in between was
+    already listed, so its new resources are never taken for a dead run's), nor any cluster whose name
+    is a prefix of it or starts with it (a node tag a longer name made GKE shorten);
+  - whose TTL is PROVEN past: at least one of its leftovers carries GKE's copy of the cluster's
+    ttl-expires, and every one that does is past (a run of the same pair whose teardown is still
+    running, or one known only from a firewall rule, is left; `--run` sweeps it by name).
+A kubeconfig in ~/.kube/snowplow-bench is removed when its every context names the swept project and
+that name, and no cluster of the name (or prefix-related to it) is listed there, unless the name has
+leftovers whose TTL is not proven past. Two sweeps at once (the two arms of a pair, each at `up`) never
+fail each other: a delete or a kubeconfig the other got to first is gone, which is what was asked.
 
 Exit codes: 0 clean (or a dry listing whose lists all answered), 2 refused (the name), 3 a cluster of
 that name still exists (nothing swept), 4 something of the run is left or could not be listed.
@@ -89,9 +95,16 @@ _HC_FW_NODES = re.compile(r"k8s-([0-9a-f]{16})-node-http-hc")
 _ANY_NODE_TAG = re.compile(r"gke-(.+)-[0-9a-f]{8}-[0-9a-f]{8}-node")
 CLUSTER_UID_KEY = "kubernetes.io/cluster-id"
 
+#: every gcloud call of one sweep together, a HARD bound: a call is never started past it, and each runs at most
+#: what is left of it (run606.sh's SWEEP_BUDGET_S defaults to it; bench.vm606 counts it in the VM's lifetime)
 DEFAULT_BUDGET_S = 600.0
-#: delete rounds after the first listing: a disk attached to a node frees once the node is deleted
-MAX_ROUNDS = 3
+#: delete rounds after the first listing: a disk attached to a node frees once the node is deleted, and a
+#: delete GCE is still carrying out (another sweep's, or this one's) shows as the item still listed
+MAX_ROUNDS = 4
+#: the wait before listing again after a round of deletes (bounded by what is left of the budget)
+ROUND_WAIT_S = 15.0
+#: the sweeps one run makes, each bounded by its budget: --expired at the start of up, --run after gke-down
+SWEEPS_PER_RUN = 2
 
 EXIT_CLEAN = 0
 EXIT_REFUSED = 2
@@ -316,21 +329,37 @@ def select(listed: dict, idents: list[Identity]) -> list[Found]:
 # ─── reading and deleting ───────────────────────────────────────────────────
 
 class _Calls:
-    """Every gcloud call of one sweep, each bounded by what is left of its budget (gke._gcloud_bounded)."""
+    """Every gcloud call of one sweep, under ONE hard deadline: a call is not started once it has passed
+    (it answers gke.GCLOUD_TIMED_OUT, a failed call, never an empty answer), and each runs at most what is
+    left of it."""
 
-    def __init__(self, budget_s: float, clock: Callable[[], float], log: Callable[[str], None]):
-        self.clock, self.log = clock, log
+    def __init__(self, budget_s: float, clock: Callable[[], float], log: Callable[[str], None],
+                 sleep: Callable[[float], None] = time.sleep):
+        self.clock, self.log, self.sleep = clock, log, sleep
         self.deadline = clock() + budget_s
 
-    def __call__(self, argv: list[str], **_kw) -> tuple[int, str]:
-        return gke._gcloud_bounded(argv, deadline=self.deadline, clock=self.clock, log=lambda _m: None)
+    def left(self) -> float:
+        return self.deadline - self.clock()
 
     def run_for_list_clusters(self, argv, *, dry_run=False, log=None, stderr_out=None):
-        limit = max(gke.GCLOUD_CALL_MIN_S, self.deadline - self.clock())
+        left = self.left()
+        if left <= 0:
+            return gke.GCLOUD_TIMED_OUT, ""
         try:
-            return gke.execute(argv, dry_run=dry_run, log=lambda _m: None, stderr_out=stderr_out, timeout=limit)
+            return gke.execute(argv, dry_run=dry_run, log=lambda _m: None, stderr_out=stderr_out, timeout=left)
         except gke.subprocess.TimeoutExpired:
             return gke.GCLOUD_TIMED_OUT, ""
+
+    def __call__(self, argv: list[str], **_kw) -> tuple[int, str]:
+        return self.run_for_list_clusters(argv)
+
+    def wait(self, seconds: float) -> bool:
+        """Sleep `seconds`, or what is left of the budget; False when nothing is left."""
+        left = self.left()
+        if left <= 0:
+            return False
+        self.sleep(min(seconds, left))
+        return True
 
 
 def read_list(kind: str, project: str, call) -> tuple[list | None, str]:
@@ -387,6 +416,8 @@ def _remove_kubeconfigs(paths: list[str], *, yes: bool, log: Callable[[str], Non
         if existed and yes:
             try:
                 os.remove(p)
+            except FileNotFoundError:
+                pass                    # another sweep (the pair's other arm) removed it first: it is gone
             except OSError as e:
                 problems.append(f"the kubeconfig {p} could not be removed ({e.strerror})")
             removed = not os.path.lexists(p)
@@ -426,6 +457,11 @@ def _run(idents_for: Callable[[dict, dict], tuple[list[Identity], list[str], lis
             break
         rec["deleted_calls"] += delete_found(todo, project, calls, log)
         rec["rounds"] = rnd + 1
+        # a delete GCE is still carrying out lists the item for a while: wait, then list again
+        if not calls.wait(ROUND_WAIT_S):
+            listed, failed = list_all(project, calls)       # past the budget: every list answers "unknown"
+            found = select(listed, idents)
+            break
     first = first or []
     gone = {(f.kind, f.name, f.loc) for f in first} - {(f.kind, f.name, f.loc) for f in found} if yes else set()
     rec.update({
@@ -459,7 +495,7 @@ def _run(idents_for: Callable[[dict, dict], tuple[list[Identity], list[str], lis
 
 def sweep_run(name: str, *, project: str, yes: bool, record_in: dict | None = None, kubeconfig: str | None = None,
               budget_s: float = DEFAULT_BUDGET_S, clock: Callable[[], float] = time.monotonic,
-              log: Callable[[str], None] = print) -> tuple[int, dict]:
+              sleep: Callable[[float], None] = time.sleep, log: Callable[[str], None] = print) -> tuple[int, dict]:
     """Sweep what is left of the bench cluster `name` (exit code, record). `record_in`: gke-down's
     teardown record (its lb_services' load-balancer names, its cluster_id_b32), when there is one."""
     try:
@@ -476,7 +512,7 @@ def sweep_run(name: str, *, project: str, yes: bool, record_in: dict | None = No
         ident.cluster_ids.add(rec_in["cluster_id_b32"])
         ident.id_recorded = True
     kube = [kubeconfig or kubeconfig_path(name)]
-    calls = _Calls(budget_s, clock, log)
+    calls = _Calls(budget_s, clock, log, sleep)
     present, why = cluster_names(project, calls)
     base = {"mode": "run", "cluster": name, "project": project, "yes": yes,
             "teardown_record": bool(rec_in)}
@@ -503,10 +539,9 @@ def _ttl(labels: dict | None) -> int | None:
         return None
 
 
-def expired_names(listed: dict, kube_names: Iterable[str]) -> dict[str, list[int]]:
+def expired_names(listed: dict) -> dict[str, list[int]]:
     """Every snowplow-bench-* name found on the leftovers (a firewall rule's node tag; a node's or a
-    disk's GKE name label passing assert_deletable) or on a kubeconfig, with the ttl-expires of each
-    labelled leftover of it."""
+    disk's GKE name label passing assert_deletable), with the ttl-expires of each labelled leftover of it."""
     names: dict[str, list[int]] = {}
 
     def add(n: str, ttl: int | None = None):
@@ -529,18 +564,36 @@ def expired_names(listed: dict, kube_names: Iterable[str]) -> dict[str, list[int
             n = lab.get(gke.GKE_DISK_CLUSTER_NAME)
             if isinstance(n, str) and labels_name_this_cluster(lab, n):
                 add(n, _ttl(lab))
-    for n in kube_names:
-        add(n)
     return names
+
+
+def related(name: str, present: Iterable[str]) -> list[str]:
+    """The listed clusters `name` may stand for: itself, one whose name starts with it (GKE shortened that
+    one's node tag to it), or one whose name it starts with."""
+    return sorted(p for p in present if p.startswith(name) or name.startswith(p))
+
+
+def kubeconfig_names_project(path: str, name: str, project: str) -> bool:
+    """Every context of the kubeconfig at `path` is gke_<project>_<location>_<name> (get-credentials' form):
+    only its context names are read."""
+    import yaml
+    try:
+        with open(path) as fh:
+            doc = yaml.safe_load(fh)
+    except (OSError, yaml.YAMLError):
+        return False
+    ctxs = [str((c or {}).get("name") or "") for c in (doc or {}).get("contexts") or []] if isinstance(doc, dict) else []
+    pat = re.compile(rf"gke_{re.escape(project)}_[a-z0-9-]+_{re.escape(name)}")
+    return bool(ctxs) and all(pat.fullmatch(c) for c in ctxs)
 
 
 def sweep_expired(*, project: str, yes: bool, kube_dir: str | None = None, now: float | None = None,
                   budget_s: float = DEFAULT_BUDGET_S, clock: Callable[[], float] = time.monotonic,
-                  log: Callable[[str], None] = print) -> tuple[int, dict]:
+                  sleep: Callable[[float], None] = time.sleep, log: Callable[[str], None] = print) -> tuple[int, dict]:
     """Sweep the leftovers of every bench run whose cluster is gone and past its TTL (module doc)."""
     now = time.time() if now is None else now
     kdir = kube_dir or os.path.expanduser(gke.KUBECONFIG_DIR)
-    calls = _Calls(budget_s, clock, log)
+    calls = _Calls(budget_s, clock, log, sleep)
     state: dict = {}
 
     def idents_for(listed, failed):
@@ -548,21 +601,32 @@ def sweep_expired(*, project: str, yes: bool, kube_dir: str | None = None, now: 
             files = sorted(os.listdir(kdir))
         except FileNotFoundError:
             files = []
-        kube_names = [f[:-len(".kubeconfig")] for f in files if f.endswith(".kubeconfig")]
-        cands = expired_names(listed, kube_names)
+        cands = expired_names(listed)
         # AFTER the lists: a cluster created meanwhile is in this list, so its resources are never a dead run's
         present, why = cluster_names(project, calls)
         if present is None:
             state["refused"] = f"the project's clusters could not be listed ({why}): no run is known to be gone"
             return [], [state["refused"] + "; nothing was deleted"], []
-        state["live"] = sorted(n for n in cands if n in present)
-        state["not_expired"] = sorted(n for n in cands if n not in present and any(t >= now for t in cands[n]))
-        runs = sorted(n for n in cands if n not in present and n not in state["not_expired"])
+        state["live"] = {n: related(n, present) for n in sorted(cands) if related(n, present)}
+        gone = [n for n in sorted(cands) if n not in state["live"]]
+        state["not_expired"] = [n for n in gone if any(t >= now for t in cands[n])]
+        state["ttl_unknown"] = [n for n in gone if not cands[n]]
+        runs = [n for n in gone if n not in state["not_expired"] and n not in state["ttl_unknown"]]
         state["runs"] = runs
         if not runs:
             log("sweep: no expired bench run's leftovers listed")
-        return ([Identity(n) for n in runs], [],
-                [os.path.join(kdir, f"{n}.kubeconfig") for n in runs if f"{n}.kubeconfig" in files])
+        keep = set(state["live"]) | set(state["not_expired"]) | set(state["ttl_unknown"])
+        kube = []
+        for f in files:
+            n = f[:-len(".kubeconfig")] if f.endswith(".kubeconfig") else None
+            try:
+                gke._check_name(n or "")
+            except gke.NotDeletable:
+                continue
+            path = os.path.join(kdir, f)
+            if n not in keep and not related(n, present) and kubeconfig_names_project(path, n, project):
+                kube.append(path)
+        return [Identity(n) for n in runs], [], kube
 
     rec = _run(idents_for, project=project, yes=yes, calls=calls, log=log)
     rec = dict({"mode": "expired", "project": project, "yes": yes, "kubeconfig_dir": kdir}, **state, **rec)
@@ -624,18 +688,22 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--print-only", action="store_true", help="make no cloud call: print what would be called")
     a = p.parse_args(argv)
     err = lambda m: sys.stderr.write(m + "\n")  # noqa: E731
-    if a.run:
+    if a.run is not None:
         try:
             gke._check_name(a.run)          # the refusal guard, before anything is read or printed
         except gke.NotDeletable as e:
             err(f"{SWEEP_FAILED} for {a.run}: refused: {e}")
             return EXIT_REFUSED
+    run_mode = a.run is not None
+    if not run_mode and not a.expired:
+        err(f"{SWEEP_FAILED}: neither --run NAME nor --expired")      # argparse requires one: never a fallthrough
+        return EXIT_REFUSED
     if a.print_only:
-        kube = (a.kubeconfig or kubeconfig_path(a.run)) if a.run else None
-        rec = print_only(mode="run" if a.run else "expired", name=a.run, project=a.project, kubeconfig=kube)
-        _write(a.record, rec, key="sweep" if a.run else None)
+        kube = (a.kubeconfig or kubeconfig_path(a.run)) if run_mode else None
+        rec = print_only(mode="run" if run_mode else "expired", name=a.run, project=a.project, kubeconfig=kube)
+        _write(a.record, rec, key="sweep" if run_mode else None)
         return EXIT_CLEAN
-    if a.run:
+    if run_mode:
         rec_in = None
         if a.record:
             try:

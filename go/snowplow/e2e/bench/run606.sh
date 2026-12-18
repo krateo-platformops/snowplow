@@ -355,8 +355,9 @@ DEFS_CAP_S="${DEFS_CAP_S:-300}"
 EVIDENCE_CAP_S="${EVIDENCE_CAP_S:-900}"
 DOWN_BUDGET_S="${DOWN_BUDGET_S:-900}"         # gke-down
 # bench.sweep, after gke-down (the cluster is gone: nothing left bills by the hour, so it is not in
-# RUN_BUDGET_S nor the TTL) and at the start of up (before any cluster): every gcloud call of one sweep
-SWEEP_BUDGET_S="${SWEEP_BUDGET_S:-600}"
+# RUN_BUDGET_S nor the TTL) and at the start of up (before any cluster): a HARD bound on every gcloud call
+# of one sweep together; its default is bench/sweep.py's, which bench.vm606 counts in the VM's lifetime
+SWEEP_BUDGET_S="${SWEEP_BUDGET_S:-$(python3 -c 'from bench import sweep; print(int(sweep.DEFAULT_BUDGET_S))')}"
 # evaluate runs after collect while the cluster is still up: run 15 measured
 # it at 809 s (A) and 828 s (B) ("=== step evaluate ===" -> "verdict exit=" in
 # snowplow-bench-run15{a,b}-983b17d8/run.log); the larger is its budget term
@@ -1122,6 +1123,10 @@ s_up() {
     while IFS= read -r sw_ln; do
       if [[ -n "$sw_ln" ]]; then log "$sw_ln"; fi
     done < "$OUT/expired-sweep.log"
+    # every SWEEP FAILED line (one per leftover or unknown list) in run.log, not only record_failure's last one
+    while IFS= read -r sw_ln; do
+      if [[ -n "$sw_ln" ]]; then log "$sw_ln"; fi
+    done < "$KERR"
   fi
   if (( sw_rc != 0 )); then
     record_failure "up FAILED: the leftovers of expired bench runs were not all swept (bench.sweep --expired exited ${sw_rc}; $OUT/expired-sweep.json); nothing was created"

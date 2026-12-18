@@ -10,7 +10,7 @@ import json
 
 import pytest
 
-from bench import evidence, statstime
+from bench import evidence, statstime, sweep
 from tests.test_vm606 import (_env_file, _launch_args, _pin, _repo, _run, _state, _vm_ready, fake)  # noqa: F401
 
 REC = {"kind": "statistics_step", "step": "replica N1:N1B", "command": "replica", "exit": 0, "seconds": 176.0,
@@ -63,7 +63,9 @@ def test_a_slower_recorded_step_refuses_a_vm_too_short_for_it(fake, capsys, tmp_
     past.parent.mkdir(parents=True)
     past.write_text(json.dumps(dict(REC, seconds=7200.0)) + "\n")
     rc, out, err = _launch(fake, capsys, tmp_path)
-    assert rc == 2 and "the run's TTL is 13 h, its statistics budget" in err and "--ttl-hours >= 16" in err, err
+    # and the run's two end-of-run sweeps (bench/sweep.py), each under its hard budget
+    need_h = -(-(13 * 3600 + 7200 + int(sweep.SWEEPS_PER_RUN * sweep.DEFAULT_BUDGET_S) + 3600) // 3600)
+    assert rc == 2 and "the run's TTL is 13 h, its statistics budget" in err and f"--ttl-hours >= {need_h}" in err, err
     assert "launched on" not in out
 
 

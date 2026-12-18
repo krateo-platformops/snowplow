@@ -292,7 +292,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from bench import durable, evidence, gcevm, gcp_apis, ghcr_pull, gke, installer_src, installer_values
+from bench import durable, evidence, gcevm, gcp_apis, ghcr_pull, gke, installer_src, installer_values, sweep
 from bench.gcevm import (COMPUTE_API, FIREWALL_FIELDS, IAP_CODES, IAP_RANGE, IAP_TUNNEL_CODE,  # noqa: F401
                          NETWORK, SSH_STAGES, TCP_22, Refused, firewall_create_argv, firewall_view, gcloud, iap_code,
                          ssh, ssh_stage)
@@ -2540,13 +2540,17 @@ def cmd_launch(a) -> int:
     stats_s, stats_how = statistics_budget(_marker(out, "VM606_RUN_K6_SECONDS"), env.get("PAIRS", ""), shape)
     inst = _trusted(run, st, _present(name, project, zone))
     left = _time_left_s(inst, time.time())
-    need = int(ttl) * 3600 + stats_s + LAUNCH_MARGIN_S
+    # the end-of-run sweeps (bench/sweep.py): --expired at the start of up and --run after gke-down, each under its
+    # hard budget; the second runs once the cluster is gone, so the run's TTL does not hold it
+    sweeps_s = int(sweep.SWEEPS_PER_RUN * sweep.DEFAULT_BUDGET_S)
+    need = int(ttl) * 3600 + stats_s + sweeps_s + LAUNCH_MARGIN_S
     if left is None or left < need:
         raise Refused(f"{name} is deleted in {'an unknown time' if left is None else f'{left / 3600:.1f} h'}; the run's "
-                      f"TTL is {ttl} h, its {stats_how}, and the launch needs {need / 3600:.1f} h with the "
-                      f"{LAUNCH_MARGIN_S} s margin: `down` it and `up` with --ttl-hours >= {-(-int(need) // 3600)}")
-    _say(f"the run's TTL {ttl} h + its {stats_how} + the {LAUNCH_MARGIN_S} s margin fit the VM's "
-         f"{left / 3600:.1f} h left")
+                      f"TTL is {ttl} h, its {stats_how}, its sweeps {sweeps_s} s, and the launch needs "
+                      f"{need / 3600:.1f} h with the {LAUNCH_MARGIN_S} s margin: `down` it and `up` with --ttl-hours "
+                      f">= {-(-int(need) // 3600)}")
+    _say(f"the run's TTL {ttl} h + its {stats_how} + its sweeps {sweeps_s} s + the {LAUNCH_MARGIN_S} s margin fit "
+         f"the VM's {left / 3600:.1f} h left")
     rc, out, err = ssh(name, project, zone, go, timeout=a.started_timeout_s + 300)
     for ln in _remote_lines(out):
         if ln.startswith("vm606:") or ln.startswith("detached:"):

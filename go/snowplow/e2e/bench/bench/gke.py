@@ -115,6 +115,8 @@ __all__ = [
 # ─── Identity of a bench cluster ────────────────────────────────────────────
 
 BENCH_NAME_PREFIX = "snowplow-bench-"
+# 63 (a GCE network tag) - len("gke-") - len("-<8 hex>-<8 hex>-node"): the longest name whose node tag is unshortened
+MAX_BENCH_NAME = 63 - len("gke-") - len("-12345678-12345678-node")
 
 # Labels every bench cluster carries. `assert_deletable` requires ALL of them,
 # so teardown and the reaper can only ever select clusters this module made.
@@ -317,9 +319,15 @@ def _check_name(name: str) -> None:
         raise NotDeletable(
             f"cluster {name!r} does not start with {BENCH_NAME_PREFIX!r}; "
             f"the bench only creates/deletes its own clusters")
-    # GKE: lowercase, digits, hyphens; starts with a letter; <= 40 chars.
+    # GKE: lowercase, digits, hyphens; starts with a letter; <= 40 chars. The bench: <= MAX_BENCH_NAME, so the
+    # node tag GKE derives from the name, gke-<name>-<8 hex>-<8 hex>-node, fits a 63-character network tag whole
+    # and names this cluster alone (bench.sweep selects by it; a longer name's tag would be shortened to a
+    # prefix that another cluster's name can share)
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,38}[a-z0-9]", name):
         raise NotDeletable(f"cluster name {name!r} is not a valid GKE name")
+    if len(name) > MAX_BENCH_NAME:
+        raise NotDeletable(f"cluster name {name!r} is {len(name)} characters: a bench cluster's name is at most "
+                           f"{MAX_BENCH_NAME}, so its node tag gke-<name>-<8 hex>-<8 hex>-node fits 63 unshortened")
 
 
 # The load generator's node. n2-standard-8 for the Python driver of runs

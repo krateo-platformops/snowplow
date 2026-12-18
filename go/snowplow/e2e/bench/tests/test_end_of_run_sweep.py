@@ -144,8 +144,10 @@ RECORD = {"cluster": OURS, "cluster_id_b32": B32,
 FAKE = textwrap.dedent("""\
     #!/usr/bin/env python3
     # a fake gcloud: GCE's lists and deletes over $FAKE_STATE/<kind>.json, GKE's cluster list
-    import json, os, sys
+    import fcntl, json, os, sys
     st = os.environ["FAKE_STATE"]
+    _lock = open(os.path.join(st, ".lock"), "w")
+    fcntl.flock(_lock, fcntl.LOCK_EX)          # one call at a time: two sweeps at once read and write the same state
     a = sys.argv[1:]
     with open(os.path.join(st, "calls.jsonl"), "a") as fh:
         fh.write(json.dumps({"argv": a, "partial_error": os.environ.get("%(partial)s")}) + "\\n")
@@ -172,7 +174,19 @@ FAKE = textwrap.dedent("""\
             if (os.environ.get("%(partial)s") or "").lower() == "false":
                 sys.stderr.write("ERROR: (gcloud.compute." + a[1] + ".list) Some requests did not succeed:\\n"); sys.exit(1)
             sys.stderr.write("WARNING: Some requests did not succeed.\\n"); sys.exit(0)
-        print(json.dumps(load(a[1]))); sys.exit(0)
+        # FAKE_DELETE_SLOW=<kind>:<n>: a deleted item is still listed by the next n lists (GCE carrying the delete out)
+        slow = json.load(open(os.path.join(st, "slow.json"))) if os.path.exists(os.path.join(st, "slow.json")) else {}
+        rows, out = load(a[1]), []
+        for r in rows:
+            k = a[1] + "/" + r["name"]
+            if k in slow and slow[k] <= 0:
+                continue
+            if k in slow:
+                slow[k] -= 1
+            out.append(r)
+        json.dump(slow, open(os.path.join(st, "slow.json"), "w"))
+        json.dump([r for r in rows if r in out], open(os.path.join(st, a[1] + ".json"), "w"))
+        print(json.dumps(out)); sys.exit(0)
     if a[:1] == ["compute"] and a[2:3] == ["delete"]:
         if a[1] in (os.environ.get("FAKE_DELETE_NOOP") or "").split(","):
             sys.exit(0)                          # answers OK and leaves it
@@ -188,7 +202,23 @@ FAKE = textwrap.dedent("""\
                 return str(item.get("region", "")).rsplit("/", 1)[-1] == flag("--region")
             return not item.get("zone") and not item.get("region")
         rows = load(a[1])
-        json.dump([r for r in rows if not (r["name"] in names and at(r))], open(os.path.join(st, a[1] + ".json"), "w"))
+        hit = [r for r in rows if r["name"] in names and at(r)]
+        slow_kind, _, n = (os.environ.get("FAKE_DELETE_SLOW") or "::").partition(":")
+        if a[1] == slow_kind:
+            p = os.path.join(st, "slow.json")
+            slow = json.load(open(p)) if os.path.exists(p) else {}
+            busy = [r["name"] for r in hit if a[1] + "/" + r["name"] in slow]
+            for r in hit:
+                slow.setdefault(a[1] + "/" + r["name"], int(n))
+            json.dump(slow, open(p, "w"))
+            if busy:                             # GCE: a delete of a resource already being deleted is refused
+                sys.stderr.write("ERROR: (gcloud.compute." + a[1] + ".delete) The resource is not ready\\n"); sys.exit(1)
+            sys.exit(0)
+        if len(hit) < len(names):                # another sweep deleted some first: GCE answers 404 for those
+            json.dump([r for r in rows if r not in hit], open(os.path.join(st, a[1] + ".json"), "w"))
+            sys.stderr.write("ERROR: (gcloud.compute." + a[1] + ".delete) Could not fetch resource: not found\\n")
+            sys.exit(1)
+        json.dump([r for r in rows if r not in hit], open(os.path.join(st, a[1] + ".json"), "w"))
         sys.exit(0)
     sys.stderr.write("fake gcloud: unexpected call\\n"); sys.exit(2)
     """) % {"partial": PARTIAL}
@@ -206,7 +236,7 @@ def gce(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_STATE", str(st))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv(PARTIAL, raising=False)
-    for k in ("FAKE_FAIL_KINDS", "FAKE_DELETE_NOOP", "FAKE_CLUSTERS_FAIL", "FAKE_RACE"):
+    for k in ("FAKE_FAIL_KINDS", "FAKE_DELETE_NOOP", "FAKE_CLUSTERS_FAIL", "FAKE_RACE", "FAKE_DELETE_SLOW"):
         monkeypatch.delenv(k, raising=False)
     seed(st, world(), LIVE_CLUSTERS)
     kdir = tmp_path / "home" / ".kube" / "snowplow-bench"
@@ -234,16 +264,22 @@ def deletes(st: Path) -> list[list[str]]:
     return [c["argv"] for c in calls(st) if c["argv"][:1] == ["compute"] and c["argv"][2:3] == ["delete"]]
 
 
-def kubeconfig(name: str) -> Path:
+def kubeconfig(name: str, project: str = PROJECT) -> Path:
+    """The run's kubeconfig as get-credentials writes it: one context, gke_<project>_<region>_<name>."""
     p = Path(os.environ["HOME"]) / ".kube" / "snowplow-bench" / f"{name}.kubeconfig"
-    p.write_text("apiVersion: v1\nkind: Config\n")
+    ctx = f"gke_{project}_{R}_{name}"
+    p.write_text(f"apiVersion: v1\nkind: Config\ncurrent-context: {ctx}\ncontexts:\n- name: {ctx}\n"
+                 f"  context: {{cluster: {ctx}, user: {ctx}}}\n")
     return p
+
+
+SLEPT: list[float] = []
 
 
 def run_ours(mod=sweep, *, record=RECORD, yes=True, name=OURS, kubeconfig=None):
     log: list[str] = []
     rc, rec = mod.sweep_run(name, project=PROJECT, yes=yes, record_in=copy.deepcopy(record), log=log.append,
-                            kubeconfig=kubeconfig)
+                            kubeconfig=kubeconfig, sleep=SLEPT.append)
     return rc, rec, log
 
 
@@ -403,7 +439,7 @@ def test_a_name_the_guard_refuses_makes_no_call(gce, name, capsys):
 
 def test_057_and_the_demo_are_never_touched_by_any_sweep(gce):
     run_ours()
-    sweep.sweep_expired(project=PROJECT, yes=True, log=lambda m: None)
+    sweep.sweep_expired(project=PROJECT, yes=True, log=lambda m: None, sleep=SLEPT.append)
     for kind in sweep.KINDS:
         for r in world()[kind]:
             blob = json.dumps(r)
@@ -420,16 +456,28 @@ def expired_world():
     w["disks"].append(_zonal("pvc-young", labels=bench_labels("snowplow-bench-young", FUTURE)))
     w["firewall-rules"].append(_fw("gke-snowplow-bench-young-11111111-22222222-all",
                                    ["gke-snowplow-bench-young-11111111-22222222-node"]))
+    # a LIVE cluster past its TTL (its CronJob has not fired yet): listed, so never a gone run's
+    w["firewall-rules"].append(_fw("gke-snowplow-bench-overdue-11111111-22222222-all",
+                                   ["gke-snowplow-bench-overdue-11111111-22222222-node"]))
+    w["disks"].append(_zonal("pvc-overdue", labels=bench_labels("snowplow-bench-overdue", PAST)))
+    # a gone cluster that is not the bench's: its name is never a candidate
+    w["firewall-rules"].append(_fw("gke-krateo-old-11111111-22222222-all", ["gke-krateo-old-11111111-22222222-node"]))
     return w
 
 
+# the twin is gone too here (its disk's TTL in the future): a listed cluster whose name is a prefix of, or starts
+# with, a candidate's makes that candidate "live" (test_a_name_related_to_a_listed_clusters_is_never_swept)
+EXPIRED_LIVE = [c for c in LIVE_CLUSTERS if c["name"] != TWIN] + [{"name": "snowplow-bench-overdue"}]
+
+
 def run_expired(gce, mod=sweep, **kw):
-    seed(gce, expired_world(), LIVE_CLUSTERS)
+    seed(gce, expired_world(), EXPIRED_LIVE)
     for n in (OURS, TWIN, "snowplow-bench-young", "snowplow-bench-gone-long-ago"):
         kubeconfig(n)
-    (Path(os.environ["HOME"]) / ".kube" / "snowplow-bench" / "krateo-057.kubeconfig").write_text("x")
+    kubeconfig("snowplow-bench-elsewhere", project="some-other-project-1")    # a live cluster of another project
+    kubeconfig("krateo-057")
     log: list[str] = []
-    rc, rec = mod.sweep_expired(project=PROJECT, yes=True, log=log.append, **kw)
+    rc, rec = mod.sweep_expired(project=PROJECT, yes=True, log=log.append, sleep=SLEPT.append, **kw)
     return rc, rec, log
 
 
@@ -438,33 +486,46 @@ for _k in ("forwarding-rules", "backend-services", "health-checks", "addresses")
     EXPIRED_EXPECTED[_k].discard(LB_REC)
 EXPIRED_EXPECTED["firewall-rules"].discard(f"k8s-fw-{LB_REC}")
 EXPIRED_EXPECTED["disks"] |= {"pvc-same-name-earlier"}
-# the project's other bench clusters of 2026-11-12 are gone too (not listed): their rules are expired leftovers,
-# the twin's (listed) and the vm606 orchestrators' (no GKE node tag) are not
+# the project's other bench clusters of 2026-11-12 are gone too (not listed), but only firewall rules of theirs are
+# left: nothing carries their TTL, so it is not proven past and --expired leaves them (`--run` takes them by name)
 GONE_RUNS = sorted({t[len("gke-"):-len("-c2967676-c03bb5d8-node")] for r in LIVE for t in r["targetTags"]
                     if t.startswith("gke-") and t != TWIN_TAG})
-EXPIRED_EXPECTED["firewall-rules"] |= {r["name"] for r in LIVE if r["targetTags"][0].startswith("gke-")
-                                      and r["targetTags"] != [TWIN_TAG]}
 
 
 def expired_violations(gce, rc, rec) -> list[str]:
     bad = violations(gce, rc, rec, expected=EXPIRED_EXPECTED)
     kd = Path(os.environ["HOME"]) / ".kube" / "snowplow-bench"
     left = {p.name for p in kd.iterdir()}
-    want = {f"{TWIN}.kubeconfig", "snowplow-bench-young.kubeconfig", "krateo-057.kubeconfig"}
+    want = {f"{TWIN}.kubeconfig", "snowplow-bench-young.kubeconfig", "krateo-057.kubeconfig",
+            "snowplow-bench-elsewhere.kubeconfig"}
     if left != want:
         bad.append(f"kubeconfigs left {sorted(left)}, not {sorted(want)}")
     if "pvc-young" not in names(gce, "disks") or \
             "gke-snowplow-bench-young-11111111-22222222-all" not in names(gce, "firewall-rules"):
         bad.append("a run whose TTL is in the future was swept")
+    if "pvc-overdue" not in names(gce, "disks"):
+        bad.append("a LIVE cluster's leftovers were swept (it is past its TTL, but listed)")
+    if not {r["name"] for r in LIVE if r["targetTags"][0].startswith("gke-") and TAG not in r["targetTags"]} \
+            <= names(gce, "firewall-rules"):
+        bad.append("a run whose TTL is not proven past was swept")
+    if "gke-krateo-old-11111111-22222222-all" not in names(gce, "firewall-rules"):
+        bad.append("a non-bench cluster's rule was swept")
+    named = json.dumps([rec.get(k) for k in ("live", "not_expired", "ttl_unknown", "runs")])
+    if "krateo-old" in named:
+        bad.append("a non-bench name was taken for a bench run")
     return bad
 
 
 def test_expired_sweeps_only_runs_whose_cluster_is_gone_and_past_its_ttl(gce):
     rc, rec, log = run_expired(gce)
     assert expired_violations(gce, rc, rec) == [], rec["problems"]
-    assert rec["runs"] == sorted(GONE_RUNS + ["snowplow-bench-gone-long-ago"])
-    assert OURS in rec["runs"] and len(GONE_RUNS) == 8
-    assert rec["live"] == [TWIN] and rec["not_expired"] == ["snowplow-bench-young"]
+    assert rec["runs"] == [OURS] and len(GONE_RUNS) == 8
+    assert rec["ttl_unknown"] == [n for n in GONE_RUNS if n != OURS]
+    assert rec["live"] == {"snowplow-bench-overdue": ["snowplow-bench-overdue"]}
+    assert rec["not_expired"] == [TWIN, "snowplow-bench-young"]
+    # a kubeconfig whose cluster is gone from this project and whose name has no unproven leftover: removed
+    assert {k["path"].rsplit("/", 1)[-1] for k in rec["kubeconfigs"]} == {f"{OURS}.kubeconfig",
+                                                                          "snowplow-bench-gone-long-ago.kubeconfig"}
 
 
 def test_expired_lists_the_leftovers_before_the_clusters(gce, monkeypatch):
@@ -592,6 +653,7 @@ def test_run606_stops_up_before_any_cluster_when_the_expired_sweep_cannot_list(h
     log = (tmp / "out" / "run.log").read_text()
     assert p.returncode != 0
     assert "up FAILED: the leftovers of expired bench runs were not all swept" in log
+    assert "SWEEP FAILED for expired bench runs: firewall-rules: gcloud compute firewall-rules list failed" in log
     gcl = [c["argv"][:3] for c in _harness_calls(state) if c["tool"] == "gcloud"]
     assert ["container", "clusters", "create"] not in gcl and ["container", "clusters", "delete"] not in gcl
 
@@ -606,6 +668,81 @@ def test_run606_dry_pass_prints_both_sweeps_and_calls_nothing_for_them(harness):
     assert f"DRY-RUN: rm {_kcfg(tmp)}" in out
     gcl = [c["argv"][:3] for c in _harness_calls(state) if c["tool"] == "gcloud"]
     assert not [g for g in gcl if g in SWEEP_TAIL], gcl
+
+
+# ─── F1-F6 of the #1837 review ─────────────────────────────────────────────
+
+@pytest.mark.parametrize("n, ok", [(36, True), (37, False), (38, False), (40, False)])
+def test_a_bench_name_is_at_most_36_so_its_node_tag_is_never_shortened(n, ok):
+    name = (gke.BENCH_NAME_PREFIX + "x" * 40)[:n]
+    assert len(f"gke-{name}-1a2b3c4d-5e6f7a8b-node") <= 63 or not ok
+    if ok:
+        gke._check_name(name)
+    else:
+        with pytest.raises(gke.NotDeletable, match="at most 36"):
+            gke._check_name(name)
+
+
+def test_a_live_long_named_cluster_whose_node_tag_gke_shortened_is_never_swept(gce):
+    assert _shortened(gce, sweep) == []
+
+
+@pytest.mark.parametrize("listed, candidate", [(TWIN, OURS), (OURS, TWIN)])
+def test_a_name_related_to_a_listed_clusters_is_never_swept(gce, listed, candidate):
+    """A candidate that is a prefix of a listed cluster's name, or starts with one, is left whatever its TTL."""
+    w = world()
+    for d in w["disks"]:
+        if d["name"] == "pvc-twin":
+            d["labels"] = bench_labels(TWIN, PAST)
+    seed(gce, w, [{"name": listed}])
+    rc, rec = sweep.sweep_expired(project=PROJECT, yes=True, log=lambda m: None, sleep=SLEPT.append)
+    assert candidate not in rec["runs"] and rec["live"][candidate] == [listed]
+    assert not [d for d in deletes(gce) if any(candidate in x for x in d)]
+
+
+@pytest.mark.parametrize("argv", [["--run", "", "--yes"], ["--run", "", "--print-only"]])
+def test_an_empty_run_name_is_refused_and_never_an_expired_sweep(gce, tmp_path, argv):
+    rec_path = tmp_path / "teardown.json"
+    rec_path.write_text(json.dumps({"outcome": "deleted"}))
+    assert sweep.main([*argv, "--record", str(rec_path)]) == sweep.EXIT_REFUSED
+    assert json.loads(rec_path.read_text()) == {"outcome": "deleted"} and calls(gce) == []
+
+
+def test_a_kubeconfig_the_other_arm_removed_first_is_gone_not_a_failure(gce):
+    assert _kube_race(gce, sweep) == []
+
+
+def test_a_delete_gce_is_still_carrying_out_is_waited_for(gce):
+    assert _slow(gce, sweep) == []
+
+
+def test_two_arms_sweeping_expired_runs_at_once_never_fail_each_other(gce):
+    """run606_pair.sh starts both arms' `up` together: each runs --expired over the same leftovers."""
+    seed(gce, expired_world(), EXPIRED_LIVE)
+    kubeconfig(OURS)
+    kubeconfig("snowplow-bench-gone-long-ago")
+    env = dict(os.environ, PYTHONPATH=str(BENCH_DIR))
+    procs = [subprocess.Popen([sys.executable, "-m", "bench.sweep", "--expired", "--project", PROJECT, "--yes",
+                               "--budget-s", "120"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True) for _ in range(2)]
+    outs = [p.communicate(timeout=300) for p in procs]
+    assert [p.returncode for p in procs] == [0, 0], outs
+    for kind in sweep.KINDS:
+        assert not EXPIRED_EXPECTED.get(kind, set()) & names(gce, kind), kind
+    assert not (Path(os.environ["HOME"]) / ".kube" / "snowplow-bench" / f"{OURS}.kubeconfig").exists()
+
+
+def test_a_uid_is_learned_only_when_the_rules_description_agrees(gce):
+    assert _uid(gce, sweep) == []
+
+
+def test_a_spent_budget_starts_no_call(gce):
+    assert _budget(gce, sweep) == []
+
+
+def test_a_kubeconfig_of_another_project_is_never_removed(gce):
+    rc, rec, _ = run_expired(gce)
+    assert (Path(os.environ["HOME"]) / ".kube" / "snowplow-bench" / "snowplow-bench-elsewhere.kubeconfig").exists()
 
 
 # ─── 7. mutants: one per guard ─────────────────────────────────────────────
@@ -688,6 +825,82 @@ def _forbidden(gce, mod):
     return [] if rc == sweep.EXIT_REFUSED and not deletes(gce) else ["a forbidden cluster's leftovers were swept"]
 
 
+def _shortened(gce, mod):
+    """F1: a LIVE 38-character cluster (made before the 36-character cap) whose node tag GKE shortened to 36:
+    the shortened name is never taken for a gone run, even with a leftover naming it past its TTL."""
+    live = "snowplow-bench-run36-pair-a-0123456789"
+    short = live[:36]
+    tag = f"gke-{short}-1a2b3c4d-5e6f7a8b-node"
+    lb = "a" + "2" * 31
+    w = {k: [] for k in sweep.KINDS}
+    w["firewall-rules"] = [_fw(f"gke-{short}-1a2b3c4d-5e6f7a8b-all", [tag]), _fw(f"k8s-fw-{lb}", [tag])]
+    w["forwarding-rules"] = [_regional(lb)]
+    w["disks"] = [_zonal("pvc-short", labels=bench_labels(short, PAST))]
+    seed(gce, w, [{"name": live}])
+    rc, rec = mod.sweep_expired(project=PROJECT, yes=True, log=lambda m: None, sleep=SLEPT.append)
+    bad = [] if deletes(gce) == [] and rc == 0 else [f"the live long-named cluster's leftovers were swept: {deletes(gce)}"]
+    return bad + ([] if rec.get("live") == {short: [live]} else [f"not said live: {rec.get('live')}"])
+
+
+def _uid(gce, mod):
+    """F5: a health-check rule on our nodes whose description names another cluster uid than its name: that
+    uid is not learned, so the nodes' check of that name is not taken."""
+    w = world()
+    w["firewall-rules"].append(_fw("k8s-aaaaaaaaaaaaaaaa-node-http-hc", [TAG],
+                                   {"kubernetes.io/cluster-id": "bbbbbbbbbbbbbbbb"}))
+    w["http-health-checks"].append({"name": "k8s-aaaaaaaaaaaaaaaa-node"})
+    seed(gce, w, LIVE_CLUSTERS)
+    rc, rec, _ = run_ours(mod)
+    return [] if "k8s-aaaaaaaaaaaaaaaa-node" in names(gce, "http-health-checks") else \
+        ["a health check whose uid this cluster's rule does not vouch for was deleted"]
+
+
+def _kube_race(gce, mod):
+    """F3: the pair's other arm removes the stale kubeconfig between this sweep's look and its remove."""
+    kc = kubeconfig("snowplow-bench-gone-long-ago")
+    seed(gce, {k: [] for k in sweep.KINDS}, [])
+    real = os.remove
+
+    def raced(path):
+        real(path)
+        raise FileNotFoundError(2, "No such file or directory", path)
+    os.remove = raced
+    try:
+        rc, rec = mod.sweep_expired(project=PROJECT, yes=True, log=lambda m: None, sleep=SLEPT.append)
+    finally:
+        os.remove = real
+    return [] if rc == 0 and not kc.exists() else [f"a kubeconfig the other arm removed failed the sweep: {rec['problems']}"]
+
+
+def _budget(gce, mod):
+    """F6: a spent budget starts no call at all."""
+    started = []
+    real = gke.execute
+
+    def spy(argv, **kw):
+        started.append(argv)
+        return real(argv, **kw)
+    gke.execute = spy
+    try:
+        rc, rec = mod.sweep_run(OURS, project=PROJECT, yes=True, record_in=RECORD, budget_s=0, log=lambda m: None,
+                                sleep=SLEPT.append)
+    finally:
+        gke.execute = real
+    return [] if started == [] and rc == sweep.EXIT_LEFT else [f"{len(started)} call(s) started past the budget"]
+
+
+def _slow(gce, mod):
+    """F3: deletes GCE carries out for a while (the item still listed): the sweep waits between rounds."""
+    os.environ["FAKE_DELETE_SLOW"] = "firewall-rules:2"
+    SLEPT.clear()
+    try:
+        rc, rec, _ = run_ours(mod)
+    finally:
+        del os.environ["FAKE_DELETE_SLOW"]
+    bad = [] if rc == 0 else [f"rc {rc}: {rec['problems']}"]
+    return bad + ([] if SLEPT and all(x == sweep.ROUND_WAIT_S for x in SLEPT) else [f"waits {SLEPT}"])
+
+
 MUTANTS = {
     "node tag matched as a prefix": (
         'rf"gke-{re.escape(name)}-[0-9a-f]{{8}}-[0-9a-f]{{8}}-node"', 'rf"gke-{re.escape(name)}.*-node"', _in_run),
@@ -713,11 +926,28 @@ MUTANTS = {
         'problems += [f"still there after the sweep: {f.line()}" for f in found]', "problems += []", _noop_delete),
     "the kubeconfig kept": ("if existed and yes:", "if False:", _kube),
     "expired: a live cluster's run": (
-        'runs = sorted(n for n in cands if n not in present and n not in state["not_expired"])',
-        'runs = sorted(n for n in cands if n not in state["not_expired"])', _expired),
+        "return sorted(p for p in present if p.startswith(name) or name.startswith(p))", "return []", _expired),
+    "expired: a live cluster whose node tag GKE shortened": (
+        "return sorted(p for p in present if p.startswith(name) or name.startswith(p))",
+        "return sorted(p for p in present if p == name)", _shortened),
     "expired: a TTL still in the future": (
-        'runs = sorted(n for n in cands if n not in present and n not in state["not_expired"])',
-        "runs = sorted(n for n in cands if n not in present)", _expired),
+        'state["not_expired"] = [n for n in gone if any(t >= now for t in cands[n])]', 'state["not_expired"] = []',
+        _expired),
+    "expired: a TTL not proven past": (
+        'state["ttl_unknown"] = [n for n in gone if not cands[n]]', 'state["ttl_unknown"] = []', _expired),
+    "expired: a kubeconfig of another project": (
+        "kubeconfig_names_project(path, n, project)", "True", _expired),
+    "expired: the name guard on a leftover's name": (
+        "    def add(n: str, ttl: int | None = None):\n        try:\n            gke._check_name(n)",
+        "    def add(n: str, ttl: int | None = None):\n        try:\n            pass", _expired),
+    "the uid a health-check rule's description vouches for": (
+        "if m and _desc(fw).get(CLUSTER_UID_KEY, m.group(1)) == m.group(1):", "if m:", _uid),
+    "a kubeconfig the other arm removed first": (
+        "            except FileNotFoundError:\n                pass", "            except ZeroDivisionError:\n                pass",
+        _kube_race),
+    "the hard budget": ('        if left <= 0:\n            return gke.GCLOUD_TIMED_OUT, ""',
+                        '        if False:\n            return gke.GCLOUD_TIMED_OUT, ""', _budget),
+    "a wait between rounds": ("if not calls.wait(ROUND_WAIT_S):", "if not calls.wait(0):", _slow),
     "the name guard (gke._check_name)": ("gke._check_name(self.name)  ", "(self.name)  ", _forbidden),
 }
 
