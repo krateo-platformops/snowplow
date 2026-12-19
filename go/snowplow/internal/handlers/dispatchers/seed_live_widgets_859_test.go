@@ -204,6 +204,11 @@ func TestS859_EditedWidgetIsResolvedWithTheNewSpec_ByEachNonWalkingPath(t *testi
 		env, rec := s859Env(t)
 		s859Edit("2", s859RA_B)
 		var rs cache.RotatedSubjectSet
+		// The registry dedups by code pointer and is process-global: without a
+		// reset, a repeat run (-count>1) skips this registration and the stale
+		// closure writes the FIRST run's rs, leaving this one empty.
+		cache.ResetRBACShiftHooksForTest()
+		t.Cleanup(cache.ResetRBACShiftHooksForTest)
 		cache.RegisterRBACShiftHook(func(r cache.RotatedSubjectSet) { rs = r })
 		cache.NotifyRBACShiftForTest([]cache.RotatedSubject{{Kind: "Group", Name: l262Group}})
 		if err := rePrewarmRBACShift(context.Background(), env.deps, rs); err != nil {

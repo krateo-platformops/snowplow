@@ -60,6 +60,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	// header). First, so the inline-object 400 below counts as refused.
 	serve, serveEnd := beginCustomerServe(wri, req, serveHandlerWidgets)
 	defer serveEnd()
+	wri = serve.observeStatus(wri) // #1759: wri itself unless a read-set observer is registered
 
 	// #443 part 2 — an inline object is a RESTAction only. BodyExtrasDecode
 	// already refuses one addressed at the widgets group; this is the
@@ -114,6 +115,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		return
 	}
 	pcs.gvr = got.GVR.String()
+	serve.readTarget(got.GVR, got.Unstructured.GetNamespace(), got.Unstructured.GetName()) // #1759
 
 	log := xcontext.Logger(req.Context()).
 		With(
@@ -256,6 +258,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 					cache.NoteStaleHit(req.Context(), contentKey, entry, staleSubjectOf)
 					serve.servedCell(contentKey, entry)
 					writeResolvedJSON(wri, gated)
+					serve.servedObjects(nil, contentKey) // #1735: nil observer in production
 					// #547 (owner ruling) — a KNOWN-STALE shared shell is SERVED
 					// instantly (counted in the Get funnel) and revalidated in the
 					// background by the refresher under its identity-free (SA)
@@ -303,6 +306,12 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	// a cell resolved under someone else's narrowing). Sibling of FIX-C's
 	// populate-side skip; uniform predicate (serveFromCacheEligible, helpers.go).
 	lookupMiss := cache.LookupResult{Miss: cache.LookupAbsent}
+	// #1646 — a build of THIS key already in flight (the first-login lane, a
+	// seed, another request) is waited for, then the lookup below finds its
+	// cell. The wait reads nothing from the build; see build_flight.go.
+	joinable := joinableRequest(req, demand, cacheHandle, cacheInputs, cacheKey)
+	joined := awaitInFlightBuild(req.Context(), joinable, cacheKey)
+	defer joined.endPromoted() // a claim this call took over ends with the call, hit or not
 	if !demand && cacheHandle != nil && serveFromCacheEligible(cacheInputs) {
 		var entry *cache.ResolvedEntry
 		if entry, lookupMiss = l1Get(req.Context(), cacheHandle, cacheKey); lookupMiss.Miss == cache.LookupHit {
@@ -327,6 +336,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 			noteStaleWrite(cacheKey, entry.StaleDerived, !entry.ExternalTTL)
 			serve.servedCell(cacheKey, entry)
 			writeResolvedJSON(wri, entry.RawJSON)
+			serve.servedObjects(nil, cacheKey) // #1735: nil observer in production
 			// #547 — served (zero cold navigation); if the cell is KNOWN-STALE,
 			// revalidate it on demand under this requester, detached.
 			revalidateKnownStale(r, req, cacheKey)
@@ -341,6 +351,13 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	}
 	serve.servedLive(coldCauseOfLookup(req.Context(), cacheHandle, cacheInputs, lookupMiss))
 	serve.noteLedgerDecline(lookupMiss) // #1725
+	// #1646 — this request builds the cell: later requests for the same key
+	// wait for it. The flight ends where this request knows whether the cell
+	// was stored: on a resolve error, or when the Put-gate chain below has
+	// decided (accepted, declined or refused). The defer is the safety net for
+	// every other exit.
+	endBuild := leadBuild(joinable, joined, cacheKey)
+	defer endBuild()
 
 	// #189 — capture the widget key's generation BEFORE the resolve below, so the
 	// tail PutIfGen (main per-user-fallback branch) refuses rather than
@@ -377,6 +394,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		// #710 PR-2b — armable response: its resolve may be served a known-stale
 		// content cell at once (D2); see restactions.go.
 		ctx, staleSink = cache.WithStaleServeSink(ctx, cacheKey, "widgets", staleSubjectOf(ctx))
+		serve.readResolve(ctx) // #1759: the resolve's dep-gen sink is what the call read
 	}
 	// #83 Option A — seed THIS top-level widget as an ancestor of the
 	// nested-resolve descent BEFORE resolving (symmetric with restactions.go).
@@ -461,6 +479,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if err != nil {
+		endBuild() // #1646: no cell will be stored; wake the joiners now
 		// #1116 — the request's extras name a key the widget's apiRef
 		// RESTAction writes itself: the same 400 a RESTAction /call answers,
 		// naming the keys. Rendered before the ERROR line below: the refusal
@@ -833,6 +852,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		}
 	}
 
+	endBuild() // #1646: the Put-gate chain has decided; joiners re-read L1 now
 	log.Info("Widget successfully resolved",
 		slog.String("duration", util.ETA(start)),
 		slog.String("l1", "miss"),
@@ -862,4 +882,5 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	stampRefreshDigest(wri, func() string { return cache.AnswerDigest(encoded, stageOutcomes) }) // #1324, #1319: the stored and written answer
 	noteStaleWrite(cacheKey, staleSink.StaleDerived(), refreshArmable)
 	writeResolvedJSON(wri, encoded)
+	serve.servedObjects(ctx, cacheKey) // #1735: nil observer in production
 }

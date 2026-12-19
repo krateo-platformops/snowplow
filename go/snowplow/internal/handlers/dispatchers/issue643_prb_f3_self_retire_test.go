@@ -235,12 +235,15 @@ func h643F3dRun(t *testing.T, how h643F3dHow, mutate func(), onRefresh func(cell
 		mutate()
 	}
 
+	// The epoch is stamped BEFORE the deletes: the dep-event worker bumps it
+	// asynchronously, so a stamp read after them can already include both delete
+	// events and stamp+2 would then never be reached.
+	stamp := cache.DepGenEpochNow()
 	for i := 0; i < 2; i++ {
 		if err := env.dyn.Resource(h643ThingsGVR).Namespace(h643NS).Delete(context.Background(), "thing-"+itoaLine(i), metav1.DeleteOptions{}); err != nil {
 			t.Fatalf("delete thing-%d: %v", i, err)
 		}
 	}
-	stamp := cache.DepGenEpochNow()
 	h643WaitFor(t, "the informer to serve the emptied list and its dep events", func() bool {
 		return len(env.rw.ListObjects(h643ThingsGVR, h643NS)) == 0 && cache.DepGenEpochNow() >= stamp+2
 	})

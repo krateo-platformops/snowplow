@@ -100,6 +100,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	// #1265 P0 — one serve outcome per top-level customer call (counter + header).
 	serve, serveEnd := beginCustomerServe(wri, req, serveHandlerRestactions)
 	defer serveEnd()
+	wri = serve.observeStatus(wri) // #1759: wri itself unless a read-set observer is registered
 
 	// Ship 1 — customer-priority signal. Mark this /call as in-flight so
 	// the prewarm engine yields its background re-seed work for the
@@ -169,6 +170,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		return
 	}
 	pcs.gvr = got.GVR.String()
+	serve.readTarget(got.GVR, got.Unstructured.GetNamespace(), got.Unstructured.GetName()) // #1759
 
 	// Revision 2 binding (0.30.4): in cache=on mode every RestAction
 	// dispatch is gated by EvaluateRBAC against the CR being dispatched.
@@ -266,6 +268,11 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	// a direct resolve under THIS request's identity; never serve the shared ""
 	// cell to a different ""-deriving identity. See serveFromCacheEligible.
 	lookupMiss := cache.LookupResult{Miss: cache.LookupAbsent}
+	// #1646 — a build of THIS key already in flight is waited for, then the
+	// lookup below finds its cell (see build_flight.go).
+	joinable := joinableRequest(req, demand, cacheHandle, cacheInputs, cacheKey)
+	joined := awaitInFlightBuild(req.Context(), joinable, cacheKey)
+	defer joined.endPromoted() // a claim this call took over ends with the call, hit or not
 	if !demand && cacheHandle != nil && serveFromCacheEligible(cacheInputs) {
 		var entry *cache.ResolvedEntry
 		if entry, lookupMiss = l1Get(req.Context(), cacheHandle, cacheKey); lookupMiss.Miss == cache.LookupHit {
@@ -320,6 +327,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 			noteStaleWrite(cacheKey, entry.StaleDerived, true)
 			serve.servedCell(cacheKey, entry)
 			writeResolvedJSON(wri, entry.RawJSON)
+			serve.servedObjects(nil, cacheKey) // #1735: nil observer in production
 			// #547 — served (zero cold navigation); if the cell is KNOWN-STALE,
 			// revalidate it on demand under this requester, detached.
 			revalidateKnownStale(r, req, cacheKey)
@@ -336,6 +344,13 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	}
 	serve.servedLive(coldCauseOfLookup(req.Context(), cacheHandle, cacheInputs, lookupMiss))
 	serve.noteLedgerDecline(lookupMiss) // #1725
+	// #1646 — this request builds the cell: later requests for the same key
+	// wait for it. The flight ends where this request knows whether the cell
+	// was stored: on a resolve error, or when the Put-gate chain below has
+	// decided (accepted, declined or refused). The defer is the safety net for
+	// every other exit.
+	endBuild := leadBuild(joinable, joined, cacheKey)
+	defer endBuild()
 
 	// #189 — capture the cache key's generation BEFORE the resolve below. If the
 	// RESTAction CR is DELETE-evicted during the (live-apiserver) resolve, the
@@ -395,6 +410,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		// replace"); the sink carries the fact to the Put below (StaleDerived) and
 		// the content layer's debt pushes this key once the fresh value lands.
 		ctx, staleSink = cache.WithStaleServeSink(ctx, cacheKey, "restactions", staleSubjectOf(ctx))
+		serve.readResolve(ctx) // #1759: the resolve's dep-gen sink is what the call read
 	}
 	// #83 Option A — seed THIS top-level RESTAction as an ancestor of the
 	// nested-resolve descent BEFORE resolving. The #79 cycle-stop
@@ -508,6 +524,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		return
 	}
 	if err != nil {
+		endBuild() // #1646: no cell will be stored; wake the joiners now
 		// #1116 — extras that name a key the resolver writes: a 400 naming
 		// the keys. Nothing was read or dialled, so there is no stale-derived
 		// pass to withdraw.
@@ -811,6 +828,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		}
 	}
 
+	endBuild() // #1646: the Put-gate chain has decided; joiners re-read L1 now
 	log.Info("RESTAction successfully resolved",
 		slog.String("name", cr.Name),
 		slog.String("namespace", cr.Namespace),
@@ -838,4 +856,5 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	stampRefreshDigest(wri, func() string { return cache.AnswerDigest(encoded, storableStageOutcomes(outcomes)) }) // #1324, #1319: the stored and written answer
 	noteStaleWrite(cacheKey, staleSink.StaleDerived(), refreshArmable)
 	writeResolvedJSON(wri, encoded)
+	serve.servedObjects(ctx, cacheKey) // #1735: nil observer in production
 }
