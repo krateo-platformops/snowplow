@@ -2792,6 +2792,9 @@ tracing_preinstall() {
 # instances describe, projected to the platform fields) — one record appended to
 # $OUT/cluster-shape-nodes.jsonl, which evaluate reads with the cluster's shape (INFO, never
 # judged). Run 23's load-generator nodes ran 11 % apart on one machine type, and nothing said why.
+# Spot nodes (owner, 2026-12-19): each node's uid, boot ID and Ready are in the same readings, and ARE
+# judged (evaluate --nodes, bench/nodes.py restart_check): the collect reading runs before teardown, and a
+# node preempted or restarted since the up reading makes the arm INVALID by environment.
 node_platforms() {
   local phase="$1" line
   if [[ "$DRY" == "1" ]]; then
@@ -3399,8 +3402,10 @@ s_evaluate() {
   # unreadable record reads "operations could not be read", never "none"
   # #1422 (2026-11-16): an operation overlapping the measure makes the arm INVALID by environment, and so does a
   # settle record that is missing or says the control plane had not settled
+  # Spot nodes (owner, 2026-12-19): a node preempted, rebooted or replaced between the up and the collect readings of
+  # the nodes (node_platforms: uid, boot ID, Ready) makes the arm INVALID by environment, and so does a missing reading
   local opargs=(--cluster-operations "$OUT/cluster-operations.json" --settle "$OUT/settle.json"
-                --snowplow-env "$OUT/snowplow-env.json")
+                --snowplow-env "$OUT/snowplow-env.json" --nodes "$OUT/cluster-shape-nodes.jsonl")
   # run 26: the frontend override and its digest, judged like snowplow's (none without FRONTEND_TAG)
   local feargs=()
   if [[ -n "$FRONTEND_TAG" ]]; then

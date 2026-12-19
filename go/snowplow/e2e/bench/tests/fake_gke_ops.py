@@ -49,6 +49,12 @@ Knobs (environment):
   FAKE_EXCLUSION_SCOPE       the scope the cluster holds, whatever was asked (e.g. NO_MINOR_UPGRADES)
   FAKE_EXCLUSION_END_SHIFT_S the cluster's exclusion ends this many seconds off what was asked
   FAKE_EXCLUSION_NO_SCOPE    the cluster's exclusion carries no maintenanceExclusionOptions
+  FAKE_POOL_NOT_SPOT         a pool name: GKE made it standard although its create asked --spot
+
+`clusters describe`'s nodePools (owner, 2026-12-19: every bench pool is Spot): each pool the fake's
+creates made, its config as the GKE API's NodeConfig names it (machineType; `spot: true` only for a pool
+created with --spot: the API's JSON leaves a false bool out). `node_pools()` answers them, `spot_pools()`
+the names of the Spot ones; the record is <state>/pools-<cluster>.json, written by ops_note.
 
 A fake gcloud is its own process, so it loads this file by path: LOADER is the source to put in front
 of its body; it defines ops_note(state, kind, argv), answer_operations(state, argv),
@@ -116,6 +122,16 @@ def ops_note(state: str, kind: str, a: list[str]) -> None:
     now = time.time() - float(os.environ.get("FAKE_OPS_AGO_S") or 0)
     ops = _load(path, [])
     ops.append(operation(kind, cluster, start=now, end=now + 0.5, pool=pool, region=region))
+    if kind in ("CREATE_CLUSTER", "CREATE_NODE_POOL"):
+        pools_path = Path(state) / f"pools-{cluster}.json"
+        made = _load(pools_path, [])
+        name = pool or "default-pool"
+        spot = "--spot" in a and os.environ.get("FAKE_POOL_NOT_SPOT") != name
+        made.append({"name": name, "config": {"machineType": _opt(a, "--machine-type"), **({"spot": True} if spot
+                                                                                            else {})},
+                     "initialNodeCount": int(_opt(a, "--num-nodes") or 0),
+                     "locations": (_opt(a, "--node-locations") or "").split(",")})
+        pools_path.write_text(json.dumps(made))
     if kind == "CREATE_CLUSTER" and os.environ.get("FAKE_GKE_RESIZES"):
         # GKE resizes the new cluster's control plane by itself, and has not finished (run 26i, N1)
         ops.append(operation("RESIZE_CLUSTER", cluster, start=now + 1, region=region))
@@ -223,6 +239,16 @@ def create_time(state: str, name: str) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(t))
 
 
+def node_pools(state: str, name: str) -> list[dict]:
+    """The cluster's nodePools as `clusters describe` answers them: what its creates made (module doc)."""
+    return _load(Path(state) / f"pools-{name}.json", [])
+
+
+def spot_pools(state: str, name: str) -> set[str]:
+    """The names of the cluster's pools GKE made Spot (config.spot true)."""
+    return {p["name"] for p in node_pools(state, name) if (p.get("config") or {}).get("spot") is True}
+
+
 def maintenance_policy(state: str, name: str) -> dict:
     """Cluster.maintenancePolicy as `clusters describe` answers it."""
     held = _load(Path(state) / f"maintenance-{name}.json", {})
@@ -239,4 +265,6 @@ LOADER = (
     "answer_exclusion_update = _fom.answer_exclusion_update\n"
     "maintenance_policy = _fom.maintenance_policy\n"
     "create_time = _fom.create_time\n"
+    "node_pools = _fom.node_pools\n"
+    "spot_pools = _fom.spot_pools\n"
 )

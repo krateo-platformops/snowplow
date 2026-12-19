@@ -7756,7 +7756,9 @@ def _cmd_evaluate(a) -> int:
     # phases it overlaps are INVALID cells of the pair: bench/clusterops.py THE RULE). INVALID wins over FAIL (#1495)
     from bench import clusterops
     env_checks = ([clusterops.overlap_check(ops)] if a.cluster_operations is not None else []) + (
-        [clusterops.settle_check(a.settle)] if a.settle is not None else [])
+        [clusterops.settle_check(a.settle)] if a.settle is not None else []) + (
+        # Spot nodes (owner, 2026-12-19): a node preempted or restarted between gke-up and collect voids the run
+        [nodes.restart_check_file(a.nodes)] if a.nodes is not None else [])
     for chk in env_checks:
         result.setdefault("validity", []).append(chk)
         if chk["result"] == "FAIL":
@@ -8053,6 +8055,10 @@ def main(argv: list[str] | None = None) -> int:
                         "measured phase are marked with the GKE operations that overlapped them; one that overlapped "
                         "makes the run INVALID by environment (the owner's ruling, 2026-11-16), and so does a "
                         "missing or unreadable record (undecided), never 'none'")
+    e.add_argument("--nodes", default=None,
+                   help="run606's cluster-shape-nodes.jsonl (bench/nodes.py): a node of the up reading that is gone, "
+                        "new, recreated, rebooted or not Ready at the collect reading (a Spot preemption, a repair) "
+                        "makes the run INVALID by environment, and so does a missing or untaken reading (undecided)")
     e.add_argument("--settle", default=None,
                    help="#1422: run606's settle.json (bench/clusterops.py settle): a missing record, or one that "
                         "does not say SETTLED, makes the run INVALID by environment")

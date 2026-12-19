@@ -173,7 +173,10 @@ FAKE_GCLOUD = _COMMON + fake_region.LOADER + fake_gke_ops.LOADER + textwrap.dede
                           # #1383 gap 7: the versions GKE gave it (FAKE_GKE_VERSION: another patch)
                           "currentMasterVersion": os.environ.get("FAKE_GKE_VERSION") or GKE_VERSION,
                           "currentNodeVersion": os.environ.get("FAKE_GKE_VERSION") or GKE_VERSION,
-                          "nodePools": [{"name": n, "config": {"machineType": m}, "initialNodeCount": c,
+                          # config.spot: true for a pool its create asked --spot (tests/fake_gke_ops.py spot_pools)
+                          "nodePools": [{"name": n, "config": {"machineType": m, **({"spot": True} if n in
+                                                                                    spot_pools(STATE, a[3]) else {})},
+                                         "initialNodeCount": c,
                                          "locations": ["europe-west4-a"],
                                          "version": os.environ.get("FAKE_GKE_VERSION") or GKE_VERSION}
                                         for n, m, c in (("default-pool", "n2-standard-8", 3),
@@ -1467,7 +1470,27 @@ FAKE_KUBECTL = _COMMON + _CANON + fake_gke_api.LOADER + textwrap.dedent("""\
                            "message": "Error syncing load balancer: googleapi: Error 403: QUOTA_EXCEEDED - "
                                       "Quota 'IN_USE_ADDRESSES' exceeded.  Limit: 14.0 globally."})
             items(ev)
-        if what in ("pvc", "nodes"):
+        if what == "nodes":
+            # the cluster's five nodes as `kubectl get nodes -o json` lists them (bench/nodes.py: pool, zone and
+            # type labels; the Node's uid, status.nodeInfo.bootID and Ready). FAKE_NODE_REBOOTED=<node>: that
+            # node restarted after the first listing (a Spot preemption: its VM stopped, then started again),
+            # so every later listing has its new boot ID
+            nreads = os.path.join(STATE, "node-listings")
+            k = len(open(nreads).read()) if os.path.exists(nreads) else 0
+            open(nreads, "a").write("x")
+            def node(name, pool, bench_pool, mtype):
+                boot = f"boot-{name}-{1 if k and os.environ.get('FAKE_NODE_REBOOTED') == name else 0}"
+                return {"metadata": {"name": name, "uid": "uid-" + name,
+                                     "labels": {"cloud.google.com/gke-nodepool": pool,
+                                                "bench.krateo.io/pool": bench_pool,
+                                                "topology.kubernetes.io/zone": "europe-west4-a",
+                                                "node.kubernetes.io/instance-type": mtype}},
+                        "status": {"nodeInfo": {"bootID": boot},
+                                   "conditions": [{"type": "Ready", "status": "True"}]}}
+            items([node(f"pool-{i}", "default-pool", "platform", "n2-standard-8") for i in range(3)]
+                  + [node("n1", "snowplow", "snowplow", "n2-standard-8"),
+                     node("loadgen-0", "loadgen", "loadgen", "n2-standard-16")])
+        if what == "pvc":
             items([])
     if a[:1] == ["logs"] and ("oasgen-provider-0" in a or "installer-core-provider-0" in a):
         # a controller's log: long, with the line after a failure, and one naming a user
