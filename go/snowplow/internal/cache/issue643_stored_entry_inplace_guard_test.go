@@ -38,6 +38,7 @@ var resolvedEntryMetadataInPlace = map[string]string{
 	"Pinned":          "putCoreLocked demotes a pin request on the incoming entry",
 	"contentVersion":  "#406 raLayerCommitLocked versions the incoming RAFullList entry",
 	"hitters":         "NoteHitter: the representative pool, metadata",
+	"provisional":     "#1787 PutVerdict.stamp marks the incoming entry from the verdict at the head of every verdict-gated write, before its Put (metadata: whether the cell is served; never a body or deps change)",
 	"SeedOrigin":      "#841 putCoreLocked's replace keeps the key's seed origin on the incoming entry (metadata: counters only)",
 	"items":           "EnsureItems: lazily-derived parse of RawJSON, published once",
 	"itemsAPIVersion": "EnsureItems: derived",

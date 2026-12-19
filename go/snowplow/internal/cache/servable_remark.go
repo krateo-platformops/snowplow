@@ -157,7 +157,10 @@ func (s *servableRemarkSet) reset() {
 	s.recorded.Store(0)
 	s.enqueued.Store(0)
 	s.dropped.Store(0)
-	resetProvisionalForTest()
+	// The provisional-cell counters are published in the same expvar map and
+	// are meaningful only beside the records, so they are zeroed with them.
+	provisionalStoredTotal.Store(0)
+	provisionalReadThroughTotal.Store(0)
 }
 
 // RecordNotServableDecline records that the resolve running under ctx declined

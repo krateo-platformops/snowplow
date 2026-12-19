@@ -231,8 +231,3 @@ func afterProvisionalPut(entry *ResolvedEntry, stored bool) {
 func ProvisionalStatsForTest() (stored, readThrough uint64) {
 	return provisionalStoredTotal.Load(), provisionalReadThroughTotal.Load()
 }
-
-func resetProvisionalForTest() {
-	provisionalStoredTotal.Store(0)
-	provisionalReadThroughTotal.Store(0)
-}
