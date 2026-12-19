@@ -4,7 +4,7 @@ package cache
 // cache level: the Put-gate verdict, the store, and the write-site census.
 //
 //	V   the verdict: a resolve whose ONLY obstacle is provisional reads (a read
-//	    of a type that is not servable yet, by the requester's own dial or the
+//	    of a type that has not synced yet, by the requester's own dial or the
 //	    service account's, whatever it answered) is the store of a provisional
 //	    cell, for every writer; with anything else beside them it is the
 //	    decline it always was; a class whose cells are read as input holds no

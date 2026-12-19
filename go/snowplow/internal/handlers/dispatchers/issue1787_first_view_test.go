@@ -45,7 +45,7 @@ package dispatchers
 //	FV-N  the rule is narrow: a first view with a provisional read AND a dial
 //	      that failed for another reason stores nothing and arms nothing, as
 //	      before.
-//	FV-O  a SERVED cell whose refresh reads a type that is not servable (the
+//	FV-O  a SERVED cell whose refresh reads a type that has not synced (the
 //	      refresher's own dial answers NotFound, or the object): the result is
 //	      never an ordinary cell. The served cell is replaced by a provisional
 //	      one, its subscribers are told, every read is live, and the
@@ -59,8 +59,9 @@ package dispatchers
 //	      one makes it an ordinary cell holding both objects.
 //	FV-T  a cold type whose informer is torn down releases its cells: the
 //	      record is not left waiting for a transition that will not come.
-//	FV-F  a DISCOVERY FLAP of a type that is servable (its informer synced,
-//	      its watch healthy): issue1787_discovery_flap_test.go.
+//	FV-F  OUTSIDE THE RULE: a discovery flap of a type that is servable (its
+//	FV-U  informer synced, its watch healthy), and a first view during one:
+//	      both as on main. issue1787_discovery_flap_test.go.
 //	FV-W  the widget twin, on the #1319 widget harness.
 //	FV-L  no lost wake-up: a provisional cell stored when its type has ALREADY
 //	      become servable (the transition passed between the pivot's decision
@@ -658,7 +659,7 @@ func TestIssue1787_FVC_TheArmCatchUpNeverReportsATabBehindAProvisionalCell(t *te
 	}
 }
 
-// FV-D — a SEED that meets a type that is not servable yet. The seed's own
+// FV-D — a SEED that meets a type that has not synced yet. The seed's own
 // read is answered by the apiserver and leaves nothing else on the sinks, so
 // before the rule the cell was stored as an ordinary one and served. Now the
 // seed is deferred: a provisional cell (the read stays live for a viewer),
@@ -692,7 +693,7 @@ func TestIssue1787_FVD_ASeedOfAColdTypeIsADeferredSeed(t *testing.T) {
 				t.Fatalf("PRE: the seed must have dialled the cold type and stored the cell (resident %v, dials %d)", ok, seedDials)
 			}
 			if !cell.Provisional() {
-				t.Fatalf("%s RED: the seed stored its own answer of a type that is not servable as an ORDINARY cell, served with nothing to invalidate it: %s", arm, s425Trunc(cell.RawJSON))
+				t.Fatalf("%s RED: the seed stored its own answer of a type that has not synced as an ORDINARY cell, served with nothing to invalidate it: %s", arm, s425Trunc(cell.RawJSON))
 			}
 			fv1787WantProvisional(t, arm, k.gvr, e.key, nil)
 
@@ -816,7 +817,7 @@ func TestIssue1787_FVO_ARefreshThatReadsAColdTypeNeverProducesAServedCell(t *tes
 		}
 		cell, _ := cache.ResolvedCache().GetNoTouch(e.key)
 		if !cell.Provisional() {
-			t.Fatalf("%s RED: the refresher stored its own answer of a type that is not servable as an ORDINARY cell, served with nothing to invalidate it: %s", arm, s425Trunc(cell.RawJSON))
+			t.Fatalf("%s RED: the refresher stored its own answer of a type that has not synced as an ORDINARY cell, served with nothing to invalidate it: %s", arm, s425Trunc(cell.RawJSON))
 		}
 		if !bytes.Contains(cell.RawJSON, []byte(stored)) {
 			t.Fatalf("PRE: the refresh must hold the dial's answer (%s): %s", stored, s425Trunc(cell.RawJSON))

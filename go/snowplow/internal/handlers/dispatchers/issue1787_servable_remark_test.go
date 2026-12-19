@@ -1,7 +1,7 @@
 package dispatchers
 
 // issue1787_servable_remark_test.go — #1787: a resident, SERVED cell whose
-// refresh reads a type that is not servable.
+// refresh reads a type that has not synced.
 //
 // The harness is #677's (REAL refresher pool -> resolveAndPopulateL1 ->
 // restactions.Resolve -> branch C against an httptest apiserver, REAL
@@ -90,7 +90,7 @@ func i1787RequireProvisional(t *testing.T, e *i677Env) {
 		t.Fatal("the cell left the store")
 	}
 	if !got.Provisional() {
-		t.Fatalf("RED: a refresh that read a type that is not servable left an ORDINARY (served) cell: %s", s425Trunc(got.RawJSON))
+		t.Fatalf("RED: a refresh that read a type that has not synced left an ORDINARY (served) cell: %s", s425Trunc(got.RawJSON))
 	}
 	if string(got.RawJSON) == `{"prior":true}` {
 		t.Fatal("PRE: the provisional cell must hold the refresh's answer, not the prior body")

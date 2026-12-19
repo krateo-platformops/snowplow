@@ -396,7 +396,7 @@ func s425Seed(t *testing.T, cohort seedTarget, cr *unstructured.Unstructured, sa
 		t.Fatalf("seedOneRestaction: %v", err)
 	}
 	// What the seed STORED, served or not (#1787: a seed that read a type
-	// that is not servable stores a provisional cell, which no reader is
+	// that has not synced stores a provisional cell, which no reader is
 	// served; its body is still what the store holds).
 	if e, ok := cache.ResolvedCache().GetNoTouch(s425Key(t, seedCtx)); ok {
 		return seedCtx, e.RawJSON
@@ -539,7 +539,7 @@ func TestSeed425_SnowplowSAIdentity_StillServesUnnarrowed(t *testing.T) {
 	// arm read the cell as a customer would, and passed only because the
 	// seed's answer of an unwatched type was stored and served.)
 	if !s425Provisional(t, seedCtx) {
-		t.Fatalf("#1787 RED: the seed's own answer of a type that is not servable is stored as a served cell")
+		t.Fatalf("#1787 RED: the seed's own answer of a type that has not synced is stored as a served cell")
 	}
 }
 
@@ -570,7 +570,7 @@ func TestSeed425_AllowedRepresentative_GetsObject_ListNarrowed(t *testing.T) {
 		t.Fatalf("UNDER-SERVE: the seed declined the Put for an allowed representative (cold first navigation)")
 	}
 	if !s425Provisional(t, seedCtx) {
-		t.Fatalf("#1787 RED: the seed's own answer of a type that is not servable is stored as a served cell")
+		t.Fatalf("#1787 RED: the seed's own answer of a type that has not synced is stored as a served cell")
 	}
 	if !s425Has(cell, s425SentinelY) {
 		t.Fatalf("UNDER-SERVE: the allowed representative's seeded cell lacks the object it may read; cell=%s", s425Trunc(cell))
@@ -581,7 +581,7 @@ func TestSeed425_AllowedRepresentative_GetsObject_ListNarrowed(t *testing.T) {
 	before := carolDials.Load()
 	body := s425ServeCarol(t, cr, userSrv.URL)
 	if carolDials.Load() == before {
-		t.Fatalf("#1787 RED: carol was served the seed's stored answer of a type that is not servable (zero apiserver calls)")
+		t.Fatalf("#1787 RED: carol was served the seed's stored answer of a type that has not synced (zero apiserver calls)")
 	}
 	if !s425Has(body, s425SentinelY) || s425Has(body, s425SentinelW) {
 		t.Fatalf("carol must get the allowed object and not ns %s's; body=%s", s425NSDenied, s425Trunc(body))

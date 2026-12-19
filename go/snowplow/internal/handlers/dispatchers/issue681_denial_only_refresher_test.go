@@ -337,7 +337,7 @@ func i681DenialPuts(site string) uint64 {
 // (#1787: the arm's RESTAction is the denied stage alone. Until then it also
 // had a stage the representative may read, whose configmaps informer this
 // harness never syncs: the refresher's own apiserver answer of a type that is
-// not servable was stored in the served cell, which nothing could then
+// not synced was stored in the served cell, which nothing could then
 // invalidate. That shape is R1c.)
 func TestIssue681_R1_DenialOnlyRefresh_IsPut_WindowClosesFresh(t *testing.T) {
 	e := i677Setup(t, i677RAObject(i677Stage("catalog", i677Denied)))
@@ -363,7 +363,7 @@ func TestIssue681_R1_DenialOnlyRefresh_IsPut_WindowClosesFresh(t *testing.T) {
 }
 
 // R1c (#1787) — the same refresh with a second stage the representative MAY
-// read, of a type whose informer is not servable (this harness never syncs
+// read, of a type whose informer is not synced (this harness never syncs
 // configmaps): the ServiceAccount dial answers it. The denial is definite, the
 // other read is not something the store can keep current, so the result is
 // never a served cell: a provisional one, the denied object still never
@@ -382,7 +382,7 @@ func TestIssue681_R1c_DenialBesideAReadOfAColdType_IsNeverAServedCell(t *testing
 		t.Fatalf("R1c RED: the refresh left no new cell (resident %v)", ok)
 	}
 	if !got.Provisional() {
-		t.Fatalf("R1c RED: the refresher's own answer of a type that is not servable is stored as an ORDINARY (served) cell: %s", got.RawJSON)
+		t.Fatalf("R1c RED: the refresher's own answer of a type that has not synced is stored as an ORDINARY (served) cell: %s", got.RawJSON)
 	}
 	if strings.Contains(string(got.RawJSON), i677Rep) {
 		t.Fatalf("R1c: the stored body names the representative: %s", got.RawJSON)
@@ -405,7 +405,7 @@ func TestIssue681_R1c_DenialBesideAReadOfAColdType_IsNeverAServedCell(t *testing
 // the index is now always fed by its events, as in production.)
 //
 // (#1787: the denied stage alone, as R1. With the second stage of a type that
-// is not servable the first refresh stores a provisional cell, which no
+// is not synced the first refresh stores a provisional cell, which no
 // dependency mark refreshes; the arm's subject is the served denial-only cell.)
 func TestIssue681_R2_GrantRotates_RefreshDropsThePreGrantCell(t *testing.T) {
 	e := i677Setup(t, i677RAObject(i677Stage("catalog", i677Denied)))

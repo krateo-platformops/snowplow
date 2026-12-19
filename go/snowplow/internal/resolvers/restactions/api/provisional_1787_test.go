@@ -1,7 +1,7 @@
 package api
 
 // provisional_1787_test.go — #1787 resolver arms: a read the informer pivot
-// declines ONLY because the type's informer is registered and not servable yet
+// declines ONLY because the type's informer is registered and not synced yet
 // is a PROVISIONAL read. Its dial is recorded exactly as before (same body,
 // same counts on the stage-error, definite and external sinks) and counted
 // apart, so that the Put gate stores the resolve as a provisional cell and
@@ -281,13 +281,13 @@ func TestIssue1787_P2g_BranchC_ExistingObjectOfAColdType_IsProvisional(t *testin
 	wantProvisional1787(t, "P2g", s, 0, 0, 0, 0, 0, 0)
 	v := verdict1787(s)
 	if v.Store() && !v.Provisional() {
-		t.Fatalf("P2g RED: the background's answer of a type that is not servable yet is stored as an ORDINARY cell: %+v", v)
+		t.Fatalf("P2g RED: the background's answer of a type that has not synced yet is stored as an ORDINARY cell: %+v", v)
 	}
 	if !v.Provisional() {
 		t.Fatalf("P2g RED: the resolve must be stored as a provisional cell, got %+v", v)
 	}
 	if v := fullListVerdict1787(s); v.Store() || v.Permanent() || v.Reason() != cache.PutReasonAwaitsServable {
-		t.Fatalf("P2g RED: a full list of a type that is not servable yet must be a transient awaits_servable decline, got %+v", v)
+		t.Fatalf("P2g RED: a full list of a type that has not synced yet must be a transient awaits_servable decline, got %+v", v)
 	}
 }
 
