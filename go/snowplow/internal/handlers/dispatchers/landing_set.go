@@ -413,6 +413,30 @@ var laneResolveMenuFn = func(ctx context.Context, deps rePrewarmDeps, id cache.L
 	return res.Object, nil
 }
 
+// laneMenuObjectFn is how the lane reads a nav widget (#1718): it BUILDS the
+// Menu's unit through the same primitive every landing unit uses (so the Nav is
+// a claimed key like any other, one builder, and a /call for it joins or takes
+// it over) and reads the resolved widget back from the cell that build stored.
+// Only when no cell was stored (a declined Put, a failed build) does it resolve
+// the Menu directly (laneResolveMenuFn), as before. A seam.
+var laneMenuObjectFn = laneMenuFromCell
+
+func laneMenuFromCell(ctx context.Context, deps rePrewarmDeps, id cache.LearnedIdentity, u navWidgetEntry) (map[string]any, error) {
+	t, ok := laneTargetFor(id, u.GVR)
+	if !ok {
+		return nil, errHomeNotAuthorised
+	}
+	req := reseedRequest{identity: t, isWidget: true, widget: u}
+	if err := laneBuildUnit(ctx, deps, req); err == nil {
+		// A nil with no cell is a promoted claim: the customer that took the key
+		// over is still building it, so wait for that flight, not resolve twice.
+		if obj, found := laneReadCell(ctx, deps, req, true); found {
+			return obj, nil
+		}
+	}
+	return laneResolveMenuFn(ctx, deps, id, u)
+}
+
 // landingSetFor is the class's landing set: the shell plus its home page's
 // subtree, in nav order. home reports whether a home page was found.
 func landingSetFor(ctx context.Context, deps rePrewarmDeps, id cache.LearnedIdentity) (units []navWidgetEntry, home, unknown bool) {
@@ -423,7 +447,7 @@ func landingSetFor(ctx context.Context, deps rePrewarmDeps, id cache.LearnedIden
 	}
 	units = append(units, shell...)
 	for _, m := range menus {
-		obj, err := laneResolveMenuFn(ctx, deps, id, m)
+		obj, err := laneMenuObjectFn(ctx, deps, id, m)
 		if err != nil {
 			continue
 		}

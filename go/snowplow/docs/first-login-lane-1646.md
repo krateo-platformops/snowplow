@@ -136,6 +136,35 @@ page's subtree and not the other pages. The frontend#839 shape (`headerContext`,
 `items[].home`) has no portal render yet: it is the same render plus those two
 fields.
 
+## Claims (#1718)
+
+A lane job registers every landing key as a CLAIM in the same single-flight registry
+(`build_flight.go`) before it builds anything: the shell's keys first (the Nav is among them,
+built as an ordinary claimed unit and read back from its cell), then the home page's keys once
+the Nav is known. A claim is unstarted until the unit is past the RBAC-snapshot wait and the
+seed admission gate and begins to resolve.
+
+- A /call for an UNSTARTED claim takes it over (promotion): it builds the key itself and ends the
+  claim; the lane's unit finds it promoted and skips. A /call for a STARTED claim waits for it to
+  end and reads the cell. Nobody resolves a claimed key twice, and nobody waits behind an
+  unrelated unit.
+- Waiting is bounded only by the claim's own end. It never waits on a parked lane: every park of
+  a unit (RBAC snapshot, admission gate, an earlier unit) happens while its claim is unstarted,
+  so a /call promotes it instead. The seed skip decision is asked once more past the gate, so a
+  unit that parked while a customer built its key does not rebuild it.
+- Every exit of a job ends every claim it still holds (`defer releaseAll`); a started claim ends
+  with its resolve (deferred); a promoted claim ends with the request that took it, hit or not.
+- The claimed key is minted by `seedWidgetKey`, the derivation the unit's own build uses (walk
+  pagination, inline extras, class identity), so it is the key the unit's Put and the customer's
+  /call use.
+- Counters: `snowplow_first_login_lane` (tagged family, /debug/vars and OTLP `stat` label) and the
+  `snowplow_first_login_lane_*` scalars; see `docs/architecture/observability.md`.
+
+Known limits: claims are registered when a worker takes the job, not at enqueue (a class queued
+behind a full lane has none yet); the home page's keys exist only once the Nav is known, so a /call
+for a home-page widget before that finds no claim; the claim step waits for a complete RBAC
+snapshot (as every unit does before it mints a key).
+
 ## Known risk
 
 The landing set is only as complete as the declared tree: a portal whose Layout

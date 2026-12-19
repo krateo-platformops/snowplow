@@ -42,8 +42,27 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/cache"
 )
 
+// A flight is in one of four states. A flight a resolve registered is
+// flightBuilding from the start. A CLAIM (the first-login lane's landing keys,
+// #1718) starts flightClaimed: registered, nobody resolving yet. A claim is
+// then started by its owner (flightBuilding), promoted by a customer /call that
+// builds it itself (flightPromoted), or released unbuilt (flightReleased).
+// Only flightBuilding and flightPromoted are builds in flight; an unstarted
+// claim never makes anyone wait (see joinBuild).
+const (
+	flightBuilding int32 = iota
+	flightClaimed
+	flightPromoted
+	flightReleased
+)
+
 type buildFlight struct {
-	done chan struct{}
+	done    chan struct{}
+	key     string
+	claim   bool         // registered as a claim (#1718), whatever its state now
+	state   atomic.Int32 // flight*
+	counted atomic.Bool  // counted in buildInflight (a build in flight)
+	once    sync.Once
 }
 
 // buildRegistry is a sync.Map of L1 key -> *buildFlight. Every /call asks it
@@ -57,26 +76,108 @@ type buildRegistry struct {
 
 var builds = &buildRegistry{}
 
+// markBuilding counts the flight as a build in flight (once).
+func (f *buildFlight) markBuilding() {
+	if f.counted.CompareAndSwap(false, true) {
+		buildInflight.Add(1)
+	}
+}
+
+// complete ends the flight: it leaves the registry and wakes every waiter.
+// Idempotent. It is the ONLY place a flight ends, so a waiter's wake is
+// guaranteed by whoever owns the flight finishing it, whatever the path.
+func (f *buildFlight) complete() {
+	f.once.Do(func() {
+		builds.m.CompareAndDelete(f.key, f)
+		if f.counted.Load() {
+			buildInflight.Add(-1)
+		}
+		close(f.done)
+	})
+}
+
+// start moves an unstarted claim to building. false when the claim is no
+// longer unstarted (a customer promoted it, or it was released).
+func (f *buildFlight) start() bool {
+	if f.state.CompareAndSwap(flightClaimed, flightBuilding) {
+		f.markBuilding()
+		return true
+	}
+	return false
+}
+
+// promote hands an unstarted claim to the customer /call that arrived for it:
+// the caller builds it and ends it. false when it is no longer unstarted.
+func (f *buildFlight) promote() bool {
+	if f.state.CompareAndSwap(flightClaimed, flightPromoted) {
+		f.markBuilding()
+		return true
+	}
+	return false
+}
+
+// release ends a claim nobody built. It releases only an UNSTARTED claim; a
+// started or promoted one is ended by the builder that owns it. Reports whether
+// this call released it.
+func (f *buildFlight) release() bool {
+	if f.state.CompareAndSwap(flightClaimed, flightReleased) {
+		f.complete()
+		return true
+	}
+	return false
+}
+
+// claimBuild registers key as CLAIMED: it will be built by the caller, not yet.
+// nil when key is empty or a flight for it already exists (the caller then
+// joins or builds it as before). The claim must be ended: started and built, or
+// released.
+func claimBuild(key string) *buildFlight {
+	if key == "" {
+		return nil
+	}
+	f := &buildFlight{done: make(chan struct{}), key: key, claim: true}
+	f.state.Store(flightClaimed)
+	if _, busy := builds.m.LoadOrStore(key, f); busy {
+		return nil
+	}
+	return f
+}
+
+// beginBuildState registers key as being built, or takes over an unstarted
+// claim of it. leader is false (and end a no-op) when a build for key is
+// already in flight; promoted reports that the flight in the way is a claim a
+// customer /call took over, whose cell that customer is building.
+func beginBuildState(key string) (end func(), leader, promoted bool) {
+	if key == "" {
+		return func() {}, false, false
+	}
+	f := &buildFlight{done: make(chan struct{}), key: key}
+	if act, busy := builds.m.LoadOrStore(key, f); busy {
+		g := act.(*buildFlight)
+		if g.start() {
+			return g.complete, true, false
+		}
+		return func() {}, false, g.state.Load() == flightPromoted
+	}
+	f.markBuilding()
+	return f.complete, true, false
+}
+
 // beginBuild registers key as being built. leader is false (and end a no-op)
 // when a build for key is already in flight: the caller is then not the
 // builder of record. end is idempotent; call it with defer.
 func beginBuild(key string) (end func(), leader bool) {
-	if key == "" {
-		return func() {}, false
-	}
-	f := &buildFlight{done: make(chan struct{})}
-	if _, busy := builds.m.LoadOrStore(key, f); busy {
-		return func() {}, false
-	}
-	buildInflight.Add(1)
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			builds.m.CompareAndDelete(key, f)
-			buildInflight.Add(-1)
-			close(f.done)
-		})
-	}, true
+	end, leader, _ = beginBuildState(key)
+	return end, leader
+}
+
+// beginSeedBuild is the seeds' step past the admission: register the build (or
+// start the claim the seed owns). skip is true when a customer /call promoted
+// the key's claim while this seed was parked: that customer builds it, so the
+// seed must not.
+func beginSeedBuild(key string) (end func(), skip bool) {
+	end, _, promoted := beginBuildState(key)
+	return end, promoted
 }
 
 // buildInFlight reports whether a build for key is in flight (tests, and the
@@ -86,18 +187,47 @@ func buildInFlight(key string) bool {
 	return ok
 }
 
-// joinBuild waits for the in-flight build of key, if any. waited reports
-// whether a build was in flight; err is the caller's ctx error when it left
-// first. The caller then runs its own lookup either way.
-func joinBuild(ctx context.Context, key string) (waited bool, err error) {
+// joinResult is what a /call (or a seed) learned from the registry.
+type joinResult struct {
+	waited   bool         // a build was in flight and has ended
+	claim    bool         // the flight waited on or taken over was a claim
+	promoted *buildFlight // non-nil: the caller took over an unstarted claim and must end it
+	err      error        // the caller's ctx error when it left first
+}
+
+// endPromoted ends a claim this caller promoted (nil-safe, idempotent). Call it
+// with defer right after the join: it is the safety net for every exit of a
+// request that took a claim over, hit included, so a promoted claim can never
+// outlive its request.
+func (r joinResult) endPromoted() {
+	if r.promoted != nil {
+		r.promoted.complete()
+	}
+}
+
+// joinBuild waits for the in-flight build of key, if any. An UNSTARTED claim is
+// not a build in flight: with mayPromote (a customer /call) the caller takes it
+// over and returns at once with promoted set; without it (a seed, which starts
+// the claim itself past its admission) there is nothing to wait for. The wait is
+// bounded by the flight's own end (build done, or the claim released) and by the
+// caller's ctx; no other limit.
+func joinBuild(ctx context.Context, key string, mayPromote bool) joinResult {
 	if key == "" {
-		return false, nil
+		return joinResult{}
 	}
 	v, busy := builds.m.Load(key)
 	if !busy {
-		return false, nil
+		return joinResult{}
 	}
 	f := v.(*buildFlight)
+	if f.state.Load() == flightClaimed {
+		if !mayPromote {
+			return joinResult{}
+		}
+		if f.promote() {
+			return joinResult{claim: true, promoted: f}
+		}
+	}
 	start := time.Now()
 	buildJoinWaiting.Add(1)
 	defer buildJoinWaiting.Add(-1)
@@ -105,12 +235,12 @@ func joinBuild(ctx context.Context, key string) (waited bool, err error) {
 	case <-f.done:
 		buildJoinTotal.Add(1)
 		buildJoinWait.observe(time.Since(start))
-		return true, nil
+		return joinResult{waited: true, claim: f.claim}
 	case <-ctx.Done():
 		buildJoinTotal.Add(1)
 		buildJoinCancelled.Add(1)
 		buildJoinWait.observe(time.Since(start))
-		return true, ctx.Err()
+		return joinResult{waited: true, claim: f.claim, err: ctx.Err()}
 	}
 }
 
@@ -244,25 +374,39 @@ func joinableRequest(req *http.Request, demand bool, handle cacheHandle, inputs 
 		!isNestedLoopbackRequest(req)
 }
 
-// awaitInFlightBuild is the join step a /call runs BEFORE its L1 lookup. It
-// returns whether a build was waited for. A cancelled caller returns at once;
-// its lookup and resolve then fail on its own ctx like any cancelled request.
-func awaitInFlightBuild(ctx context.Context, joinable bool, key string) (waited bool) {
+// awaitInFlightBuild is the join step a /call runs BEFORE its L1 lookup. A build
+// in flight is waited for; an unstarted claim of its key is taken over (the
+// caller then builds it: see leadBuild) instead of waited for. A cancelled
+// caller returns at once; its lookup and resolve then fail on its own ctx like
+// any cancelled request. The caller MUST defer the result's endPromoted().
+func awaitInFlightBuild(ctx context.Context, joinable bool, key string) joinResult {
 	if !joinable {
-		return false
+		return joinResult{}
 	}
-	waited, _ = joinBuild(ctx, key)
-	return waited
+	r := joinBuild(ctx, key, true)
+	switch {
+	case r.promoted != nil:
+		cache.NoteFirstLoginLane(cache.LaneCallPromoted)
+	case r.waited && r.claim:
+		cache.NoteFirstLoginLane(cache.LaneCallJoinedClaim)
+	default:
+		cache.NoteFirstLoginLane(cache.LaneCallNoClaim)
+	}
+	return r
 }
 
 // leadBuild is the step a /call runs once its lookup missed and it is about to
 // resolve: it registers the key (when joinable) and returns the end func to
-// defer. A joiner that waited and still missed counts as fell-through here.
-func leadBuild(joinable, waited bool, key string) (end func()) {
+// defer. A joiner that waited and still missed counts as fell-through here. A
+// call that took a claim over leads that claim.
+func leadBuild(joinable bool, joined joinResult, key string) (end func()) {
 	if !joinable {
 		return func() {}
 	}
-	if waited {
+	if joined.promoted != nil {
+		return joined.promoted.complete
+	}
+	if joined.waited {
 		joinBuildFellThrough()
 	}
 	end, _ = beginBuild(key)
@@ -280,8 +424,8 @@ func leadBuild(joinable, waited bool, key string) (end func()) {
 // failed or was cancelled) is resolved by this seed too. A cancelled seed
 // returns skip=false and fails on its own ctx at the admission.
 func seedAwaitInFlightBuild(ctx context.Context, mode seedScopeMode, handle cacheHandle, key, class, target string) (skip bool) {
-	waited, err := joinBuild(ctx, key)
-	if !waited || err != nil || handle == nil {
+	jr := joinBuild(ctx, key, false)
+	if !jr.waited || jr.err != nil || handle == nil {
 		return false
 	}
 	if seedSkipDecision(ctx, mode, handle, key, class, target) {

@@ -1181,9 +1181,20 @@ func seedOneRestaction(ctx context.Context, ref templatesv1.ObjectReference, aut
 		return seedErr // ctx cancelled while blocked on the bound
 	}
 	defer seedRelease()
+	// #1718 — the skip decision is asked again past the gate: a unit can park
+	// here behind other units, and the world moves meanwhile (a customer /call
+	// took the key over and built it, or another class stored the shared cell).
+	// The mode's own rule, asked once more; a unit that did not park is
+	// unaffected.
+	if seedSkipDecision(ctx, mode, handle, key, "restactions", ref.Namespace+"/"+ref.Name) {
+		return nil
+	}
 	// #1646 — registered only now, past the admission: an in-flight build is
 	// one that is resolving, never one parked on the gate.
-	endBuild, _ := beginBuild(key)
+	endBuild, skipBuild := beginSeedBuild(key)
+	if skipBuild {
+		return nil // #1718: a customer /call took this key over while the seed was parked
+	}
 	defer endBuild()
 
 	scheme := k8sruntime.NewScheme()
@@ -1479,6 +1490,24 @@ func seedRestactionResolveAndPutProd(
 	return nil
 }
 
+// seedWidgetKey is the L1 key of one widget unit under the identity on ctx: the
+// ONE derivation the seed's own build (seedOneWidget) and the first-login lane's
+// up-front claim (#1718) share, so a claimed key is the key the unit's Put (and
+// the customer's /call) uses. It folds the unit's walk pagination (#966) and the
+// widget CR's own inline extras (the seed carries no request extras), exactly as
+// the dispatcher's serve-time key does for that URL. pg is passed in so the caller
+// resolves with the SAME value it keys with (#966). w is the widget as the live
+// informer holds it now (#859: an entry is a coordinate, never a held copy); the
+// caller reads it once and keys and resolves from that one object.
+func seedWidgetKey(ctx context.Context, e navWidgetEntry, w *unstructured.Unstructured, pg prewarmPagination) (key string, handle cacheHandle, inputs *cache.ResolvedKeyInputs, extras map[string]any) {
+	extras = effectiveKeyExtras(ctx, w.Object, nil)
+	key, handle, inputs = dispatchCacheLookupKey(ctx, "widgets",
+		e.GVR.Group, e.GVR.Version, e.GVR.Resource,
+		w.GetNamespace(), w.GetName(),
+		pg.PerPage, pg.Page, extras)
+	return key, handle, inputs, extras
+}
+
 // seedOneWidget resolves ONE navigation widget under the cohort ctx
 // and Puts the resolved JSON into the per-user widgets L1 under the
 // dispatcher's canonical key. STRUCTURALLY MATCHES widgets.go:148-231:
@@ -1537,17 +1566,10 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	// dispatcher key it must match. A2 wires declaredIdentityForKey; the seed ctx
 	// carries the cohort identity (WithUserInfo) so a declared widget's seed key
 	// will fold the same identity a live request folds.
-	seedKeyExtras := effectiveKeyExtras(ctx, w.Object, nil)
-
-	// #966 — ONE pagination for this unit: the key below folds pg and the
-	// widgets.Resolve further down resolves with pg. It is the walk's
-	// pagination for the /call Path that reached the widget, so the cell
-	// matches the dispatcher's serve-time paginationInfo for that URL.
+	// The key derivation is seedWidgetKey (the first-login lane claims the same
+	// key up front, #1718, so there is ONE derivation).
 	pg := e.Pagination
-	key, handle, inputs := dispatchCacheLookupKey(ctx, "widgets",
-		e.GVR.Group, e.GVR.Version, e.GVR.Resource,
-		w.GetNamespace(), w.GetName(),
-		pg.PerPage, pg.Page, seedKeyExtras)
+	key, handle, inputs, seedKeyExtras := seedWidgetKey(ctx, e, w, pg)
 	// Ship 0.30.188 — diagnostic slog: emit the widget seed Put cache
 	// key + components so it can be diff'd against the dispatcher_get
 	// and per_user_fallback_put log lines at widgets.go.
@@ -1647,7 +1669,15 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 		return seedErr // ctx cancelled while blocked on the bound
 	}
 	defer seedRelease()
-	endBuild, _ := beginBuild(key)
+	// #1718 — the skip decision is asked again past the gate (see
+	// seedOneRestaction).
+	if seedSkipDecision(ctx, mode, handle, key, "widgets", e.Namespace+"/"+e.Name) {
+		return nil
+	}
+	endBuild, skipBuild := beginSeedBuild(key)
+	if skipBuild {
+		return nil // #1718: a customer /call took this key over while the seed was parked
+	}
 	defer endBuild()
 
 	// DeepCopy the widget CR — widgets.Resolve mutates its In object

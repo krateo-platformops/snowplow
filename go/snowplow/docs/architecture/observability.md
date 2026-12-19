@@ -986,6 +986,30 @@ circuit breaker has latched, and **a GVR whose informer is factory-built rather 
 is detected, refused out loud, and never repaired. Neither is a bound and neither may be described
 as one.
 
+#### `snowplow_first_login_lane` (#1718)
+
+The first-login lane claims its landing keys before it builds them (see
+`internal/handlers/dispatchers/first_login_lane_claims.go`); a /call for a claimed key joins the
+lane's build or takes the key over, and never resolves it a second time. The counters are a tagged
+family (`snowplow_first_login_lane`, OTLP `snowplow_first_login_lane{stat=...}`). The lane's own
+scalar counters stay beside it as `snowplow_first_login_lane_*` expvars (`enqueued_total`,
+`started_total`, `completed_total`, `handed_back_total`, `rejected_total` = over the memory bound,
+`no_units_total` = no declared shell, `units_total`, `secret_to_first_unit_seconds`,
+`secret_to_complete_seconds`). No identity, class, key or resource name is a label.
+
+| stat | meaning | healthy range |
+|---|---|---|
+| `rejected_not_ready_total` | first logins refused because the pod was booting | small, boot only |
+| `rejected_duplicate_total` | first logins of a class already queued or running | small |
+| `landing_empty_total` | lane jobs that found no unit the class may build (handed back) | 0 |
+| `units_claimed_total` | landing keys registered as claimed before building | tracks the landing-set size per class |
+| `units_built_total` | claimed units built by the lane | most of the claims |
+| `units_promoted_total` | claimed units a customer /call took over before the lane started them | grows when customers beat the lane |
+| `units_released_unbuilt_total` | claimed units released without a build (a skip rule, a failure, an ended lane) | small; every release wakes no one that cannot resolve for itself |
+| `call_joined_claim_total` | /calls that waited on a claimed key the lane was building | |
+| `call_promoted_total` | /calls that took an unstarted claim over and built it | equals `units_promoted_total` |
+| `call_no_claim_total` | single-flight /calls that found no claim on their key | every other /call |
+
 #### `snowplow_store_swap` and `snowplow_store_swap_known_stale` (#870)
 
 A store repair (reason `divergence`) and a CRD schema change (reason `schema`) build the
