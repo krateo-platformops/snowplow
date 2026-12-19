@@ -53,16 +53,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// nestedResolveRestActionsResource / nestedResolveWidgetsResource are the
-// plural resource names that select the resolve arm. They are matched on the
-// fetched object's GVR.Resource (objects.Get fills the canonical GVR), so the
-// branch is data-driven off the apiserver-discovered GVR — NOT a path/name
-// literal (feedback_no_special_cases). Any other resource → raw no-op.
-const (
-	nestedResolveRestActionsResource = "restactions"
-	nestedResolveWidgetsResource     = "widgets"
-)
-
 // nestedResolveNodeKey builds the cycle identity of a resolve target —
 // canonically "<resource>/<namespace>/<name>". It is the SINGLE derivation of
 // the ancestor-set node string, shared by BOTH the cycle-stop check in
@@ -89,11 +79,13 @@ func nestedResolveNodeKey(resource, namespace, name string) string {
 //  2. objects.Get the referenced CR under ctx's identity;
 //  3. checkDispatchRBAC — the load-bearing RBAC gate (cache=on); a denied
 //     identity gets a 403-class error, NOT empty content;
-//  4. branch on the fetched GVR.Resource:
-//       restactions → restactions.Resolve(typed RESTAction);
-//       widgets     → widgets.Resolve(the Unstructured widget);
-//       else        → return the RAW fetched object (no-op resolve) so a
-//                     resolve:true on a non-RA/widget path is harmless;
+//  4. branch on v1.RouteKey(fetched GVR), the key the /call dispatcher
+//     routes by, so the arm is the resolver that object's own /call uses:
+//       v1.RouteRESTActions → restactions.Resolve(typed RESTAction);
+//       v1.RouteWidgets     → widgets.Resolve(the Unstructured widget), for
+//                             every widget kind (panels, buttons, ...);
+//       else                → return the RAW fetched object (no-op resolve) so
+//                             a resolve:true on a non-RA/widget path is harmless;
 //     under a ctx whose nested-call depth is incremented by 1 (so an inner
 //     RA-resolves-RA chain is bounded);
 //  5. return encodeResolvedJSON(res) — the FULL resolved envelope,
@@ -199,8 +191,13 @@ func ResolveNestedCall(
 	innerCtx := cache.WithNestedResolveAncestor(
 		cache.WithNestedCallDepth(ctx, depth+1), node)
 
-	switch got.GVR.Resource {
-	case nestedResolveRestActionsResource:
+	// #1795 — select the arm by v1.RouteKey, the same decision the /call
+	// dispatcher makes. Widget kinds are served under their own plurals
+	// (panels, buttons, ...) in the widgets group; no widget kind has the
+	// resource "widgets", so a match on GVR.Resource sent every real widget to
+	// the raw arm below.
+	switch v1.RouteKey(got.GVR) {
+	case v1.RouteRESTActions:
 		// RESTAction arm — decode to a typed RESTAction and resolve.
 		scheme := runtime.NewScheme()
 		if err := apis.AddToScheme(scheme); err != nil {
@@ -246,7 +243,7 @@ func ResolveNestedCall(
 		}
 		return encoded, nil
 
-	case nestedResolveWidgetsResource:
+	case v1.RouteWidgets:
 		// Widget arm (added by the 2026-06-22 ship — serves the direct-path
 		// resolve:true form; the legacy loopback never routed widgets here).
 		// widgets.Resolve takes the Unstructured widget directly (no typed

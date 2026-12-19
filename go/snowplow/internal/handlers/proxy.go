@@ -8,6 +8,7 @@ import (
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/redact"
 )
 
@@ -90,13 +91,7 @@ func dispatcherForMethod(handlers map[string]http.Handler, dispatchMethod string
 			}
 			gvr := gv.WithResource(res)
 
-			key := gv.Group
-			// Hack caused by new Widgets handlers
-			if res == "restactions" {
-				key = "restactions." + gv.Group
-			}
-
-			h, ok := handlers[key]
+			h, ok := handlers[templatesv1.RouteKey(gvr)]
 			if !ok {
 				log.WarnContext(req.Context(), "handler not found", slog.String("gvr", gvr.String()))
 				next.ServeHTTP(wri, req)
