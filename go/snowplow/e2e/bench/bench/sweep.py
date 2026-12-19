@@ -17,8 +17,8 @@ WHAT IS THIS RUN'S (nothing else is ever deleted). One unfiltered, project-wide 
 KINDS; each item is selected by an identifier GKE itself wrote for THIS cluster, never by a prefix
 another cluster's name could share (snowplow-bench-run24n1-c2967676 vs snowplow-bench-run24n1b-c2967676 and
 the sha-less snowplow-bench-run24n1, the project's own firewall rules of 2026-11-12,
-tests/fixtures/firewalls_bench_20261112.json). Nothing is swept while a listed cluster's name starts with
-the run's, or begins it (related()):
+tests/fixtures/firewalls_bench_20261112.json). Nothing is swept while a listed bench cluster's name starts
+with the run's, or begins it (related(); a cluster not named snowplow-bench-* never counts):
 
   - firewall-rules: every target tag is this cluster's node tag, exactly
     gke-<name>-<8 hex>-node (node_tag_pattern), and the rule's name is one GKE gives
@@ -579,8 +579,11 @@ def expired_names(listed: dict) -> dict[str, list[int]]:
 def related(name: str, present: Iterable[str]) -> list[str]:
     """The listed clusters `name` could be mistaken for: itself, one whose name starts with it (the run's
     sha-suffixed cluster, for its sha-less name), or one whose name it starts with. Both --run and --expired
-    leave a name with any such cluster listed: a defence in depth beside the exact node-tag match."""
-    return sorted(p for p in present if p.startswith(name) or name.startswith(p))
+    leave a name with any such cluster listed: a defence in depth beside the exact node-tag match. Only bench
+    clusters count: a bench name begins with gke.BENCH_NAME_PREFIX, so a cluster of another name (`snowplow`,
+    krateo-057) can only be a prefix of it, and nothing the sweep selects is its (every match is exact)."""
+    bench = (p for p in present if p.startswith(gke.BENCH_NAME_PREFIX))
+    return sorted(p for p in bench if p.startswith(name) or name.startswith(p))
 
 
 def kubeconfig_names_project(path: str, name: str, project: str) -> bool:

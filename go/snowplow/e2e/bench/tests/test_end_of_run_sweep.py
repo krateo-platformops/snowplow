@@ -748,6 +748,21 @@ def test_a_name_related_to_a_listed_clusters_is_never_swept(gce, listed, candida
     assert not gone & ({"pvc-shaless"} if candidate == SHALESS else {"pvc-ours", *OURS_RULES}), gone
 
 
+@pytest.mark.parametrize("other", ["snowplow", "snowplow-bench"])
+def test_a_listed_cluster_not_named_snowplow_bench_never_stops_a_sweep(gce, other):
+    """L1: a project cluster whose name begins every bench name, but is not a bench cluster's (snowplow-bench-*),
+    is nothing a bench name could be mistaken for: --run and --expired both sweep as without it."""
+    seed(gce, world(), LIVE_CLUSTERS + [{"name": other}])
+    rc, rec, _ = run_ours()
+    assert violations(gce, rc, rec) == [], rec["problems"]
+    (gce / "calls.jsonl").unlink()
+    seed(gce, expired_world(), EXPIRED_LIVE + [{"name": other}])
+    rc, rec = sweep.sweep_expired(project=PROJECT, yes=True, log=lambda m: None, sleep=SLEPT.append)
+    assert rc == sweep.EXIT_CLEAN and rec["runs"] == [OURS], rec["problems"]
+    assert rec["live"] == {"snowplow-bench-overdue": ["snowplow-bench-overdue"]}
+    assert not (OURS_RULES & names(gce, "firewall-rules"))
+
+
 @pytest.mark.parametrize("argv", [["--run", "", "--yes"], ["--run", "", "--print-only"]])
 def test_an_empty_run_name_is_refused_and_never_an_expired_sweep(gce, tmp_path, argv):
     rec_path = tmp_path / "teardown.json"
@@ -990,10 +1005,10 @@ MUTANTS = {
         'problems += [f"still there after the sweep: {f.line()}" for f in found]', "problems += []", _noop_delete),
     "the kubeconfig kept": ("if existed and yes:", "if False:", _kube),
     "expired: a live cluster's run": (
-        "return sorted(p for p in present if p.startswith(name) or name.startswith(p))", "return []", _expired),
+        "return sorted(p for p in bench if p.startswith(name) or name.startswith(p))", "return []", _expired),
     "expired: a live cluster whose node tag GKE shortened": (
-        "return sorted(p for p in present if p.startswith(name) or name.startswith(p))",
-        "return sorted(p for p in present if p == name)", _shortened),
+        "return sorted(p for p in bench if p.startswith(name) or name.startswith(p))",
+        "return sorted(p for p in bench if p == name)", _shortened),
     "expired: a TTL still in the future": (
         'state["not_expired"] = [n for n in gone if any(t >= now for t in cands[n])]', 'state["not_expired"] = []',
         _expired),

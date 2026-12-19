@@ -863,6 +863,8 @@ def test_a_refused_dry_pass_starts_nothing(pairbed):
 @pytest.mark.parametrize("over, why", [
     ({"RUN_NAME_B": None}, "RUN_NAME_B is required"),
     ({"RUN_NAME_B": NA}, "RUN_NAME_A and RUN_NAME_B are the same"),
+    ({"RUN_NAME_B": NA + "-retry"}, "one begins the other"),
+    ({"RUN_NAME_A": NB + "x"}, "one begins the other"),
     ({"EXPECTED_IMAGE_DIGEST_B": DIG_A}, "the two digests are the same image"),
     ({"RUN_NAME": NA}, "RUN_NAME is per run"),
     ({"DRIVE_S": "3600"}, "DRIVE_S is derived by K6_SPAN=churn"),
