@@ -397,7 +397,9 @@ def test_no_run_waits_for_another_before_its_load():
 
 # ─── the launcher: the same keys on every run, and what a pair may compare ──
 
-SPEC = {"N1": ("snowplow-bench-gc1", DIG), "N1B": ("snowplow-bench-gc1b", DIG), "N2": ("snowplow-bench-gc2", DIG)}
+# <run>-<sha8>, as a launch names its arms (a replica's name never begins with its partner's: run606_pair.sh)
+SPEC = {"N1": ("snowplow-bench-gc1-c2967676", DIG), "N1B": ("snowplow-bench-gc1b-c2967676", DIG),
+        "N2": ("snowplow-bench-gc2-c2967676", DIG)}
 GC = {"SNOWPLOW_ENV_N1": "GOGC=50", "SNOWPLOW_ENV_N1B": "GOGC=50", "SNOWPLOW_ENV_N2": "GOGC=100"}
 
 
@@ -412,8 +414,8 @@ def _gc_launch(pairbed, **over):  # noqa: F811
 def test_one_image_under_two_declared_envs_is_a_pair(pairbed):  # noqa: F811
     p, _ = _gc_launch(pairbed)
     assert p.returncode == 0, p.stderr[-2000:]
-    assert "N1=snowplow-bench-gc1 (tag-n1, snowplow env GOGC=50)" in p.stderr
-    assert "N2=snowplow-bench-gc2 (tag-n2, snowplow env GOGC=100)" in p.stderr
+    assert "N1=snowplow-bench-gc1-c2967676 (tag-n1, snowplow env GOGC=50)" in p.stderr
+    assert "N2=snowplow-bench-gc2-c2967676 (tag-n2, snowplow env GOGC=100)" in p.stderr
 
 
 @pytest.mark.parametrize("over, refusal", [

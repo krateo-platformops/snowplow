@@ -192,7 +192,10 @@ def test_a_pair_says_its_replica_source_and_an_unmeasured_one_leaves_steady_unju
 
 # ─── 1b. the launcher: RUNS="N1 N2 N2B" PAIRS="N1:N2 N2:N2B" REPLICA_PAIR="N2:N2B" ──
 
-NAMES = {"N1": "snowplow-bench-r24n1", "N2": "snowplow-bench-r24n2", "N2B": "snowplow-bench-r24n2b"}
+# named as a launch names its arms, <run>-<the bench commit's sha8>: without it the replica's name would begin
+# with its partner's, which run606_pair.sh refuses (each arm's end-of-run sweep would refuse the other's cluster)
+NAMES = {"N1": "snowplow-bench-r24n1-c2967676", "N2": "snowplow-bench-r24n2-c2967676",
+         "N2B": "snowplow-bench-r24n2b-c2967676"}
 SPEC = {"N1": (NAMES["N1"], DIG_N1), "N2": (NAMES["N2"], DIG_N2), "N2B": (NAMES["N2B"], DIG_N2)}
 _COPY_OUT = '[[ -d "$FAKE/$RUN_NAME.out" ]] && cp -R "$FAKE/$RUN_NAME.out/." "$OUT/"\n'
 
