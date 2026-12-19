@@ -1693,15 +1693,14 @@ func (c *ResolvedCacheStore) getCore(key string, touch bool) (*ResolvedEntry, Lo
 		return nil, LookupResult{Miss: LookupPastMaxAge, AgeAtExpiry: rec.age, TTLClass: rec.class}
 	}
 	// #1787 — a PROVISIONAL cell (provisional.go) is never served: a customer
-	// Get reads it as the miss it was before the cell existed (the decline the
-	// provisional store replaced), and the request resolves live under its own
-	// identity. An internal read (GetNoTouch: the refresher's dequeue, the arm
+	// Get reads it as a miss (declined, awaits_servable), and the request
+	// resolves live under its own identity. An internal read (GetNoTouch: the refresher's dequeue, the arm
 	// catch-up's digest) still finds the cell.
 	if touch && item.entry.provisional != nil {
 		item.lastRead = now // a viewer asked for this key: the cell is warm (#315)
 		c.missTotal.Add(1)
 		provisionalReadThroughTotal.Add(1)
-		return nil, LookupResult{Miss: LookupDeclined, Decline: DeclineReasonOfPut(item.entry.provisional.declined)}
+		return nil, LookupResult{Miss: LookupDeclined, Decline: DeclineAwaitsServable}
 	}
 	// Customer-warmth effects — ONLY on the touch (customer Get) path (#376). A HIT
 	// here means a customer served this cell, so it is warm as of `now`: move to

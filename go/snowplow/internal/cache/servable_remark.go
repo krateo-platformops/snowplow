@@ -11,9 +11,11 @@
 // cell when the informer becomes servable, and the open page gets no `refresh`
 // frame.
 //
-// THE FIX, PRECISE. Exactly the keys declined for this reason are recorded,
-// (GVR -> keys), at the decline site (RecordNotServableDecline, called by the
-// api resolver where it classifies a named GET's 404 as not definite). When the
+// THE FIX, PRECISE. Exactly the keys whose resolve read a type the informer
+// pivot was waiting for are recorded, (GVR -> keys), where the pivot falls
+// through and before the dial (RecordAwaitedRead, called by the api resolver):
+// such a resolve is never stored as an ordinary cell, whatever the dial
+// answers (put_verdict.go). When the
 // GVR transitions to servable (noteServableEntry: informer sync completion;
 // applyConfirmLocked: type confirmation and watch recovery — whichever
 // conjunct lands last), every recorded key is handed to the refresher's own
@@ -22,13 +24,14 @@
 // The re-resolve's Put publishes the refresh frame through the existing
 // Put -> publishRefresh path. No new queue, no new publish path.
 //
-// BOUNDED BY REALITY. The set holds only keys that were declined for this
-// reason and were RESIDENT when declined, and the keys of the PROVISIONAL cells
-// a first view stores (provisional.go: the first view has no cell to refresh,
-// so it stores one that is never served, and the store records it here as it
-// writes it). An entry leaves when its GVR becomes servable (enqueued, or
-// dropped if the key is no longer resident) or when its key leaves the store
-// (RemoveL1Key, the one strip funnel). No timer, no TTL, no size knob.
+// BOUNDED BY REALITY. The set holds only keys that were RESIDENT when their
+// resolve read an awaited type: a cell whose refresh was then declined (it
+// stays, known-stale), and the PROVISIONAL cells of provisional.go (the store
+// records those as it writes them). An entry leaves when its GVR becomes
+// servable (enqueued, or dropped if the key is no longer resident), when its
+// GVR's informer is torn down (enqueued likewise: nothing awaits an informer
+// that is gone), or when its key leaves the store (RemoveL1Key, the one strip
+// funnel). No timer, no TTL, no size knob.
 //
 // DOUBLE FIRING. The transition is observed at up to three points (sync, type
 // confirmation, watch recovery) because any one of the four servability
@@ -98,6 +101,16 @@ func (s *servableRemarkSet) add(gvr schema.GroupVersionResource, key string) {
 	s.recorded.Add(1)
 }
 
+// hasKey reports whether key is recorded for at least one GVR.
+func (s *servableRemarkSet) hasKey(key string) bool {
+	if !s.any() {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.byKey[key]) > 0
+}
+
 // drain removes and returns every key recorded for gvr.
 func (s *servableRemarkSet) drain(gvr schema.GroupVersionResource) []string {
 	if !s.any() {
@@ -161,31 +174,54 @@ func (s *servableRemarkSet) reset() {
 	// are meaningful only beside the records, so they are zeroed with them.
 	provisionalStoredTotal.Store(0)
 	provisionalReadThroughTotal.Store(0)
+	refreshSkippedUnservedTotal.Store(0)
 }
 
-// RecordNotServableDecline records that the resolve running under ctx declined
-// (a stage error) because gvr's informer is not servable, so a named GET's 404
-// was not a definite answer. The key is ctx's L1 key; it is recorded only when
-// that cell is resident (a refresh of it was declined, #547). A no-op for an
-// inert resolve, an empty key, a GVR that is servable now, a passthrough or
-// absent watcher, and a key with no resident cell (the first view: its
-// provisional cell is recorded by the store when it is written, provisional.go).
-func RecordNotServableDecline(ctx context.Context, gvr schema.GroupVersionResource) {
+// RecordAwaitedRead records that the resolve running under ctx read gvr while
+// the informer pivot was waiting for gvr's informer to be servable
+// (AwaitsServable). The caller is the api resolver, right where the pivot fell
+// through and BEFORE the dial: whatever the dial then answers, and whether or
+// not the type turns servable while it is in flight, the resolve cannot be
+// stored as an ordinary cell (PutReasonAwaitsServable and the rules above it),
+// so a resident cell of its key is owed a refresh at the transition. A type
+// that is already servable when the record lands is fired at once (the look
+// after the insert), so no transition can pass between the decision and the
+// record.
+//
+// The key is ctx's L1 key; it is recorded only when that cell is resident, and
+// the residency check and the insert share the store lock, so a key cannot be
+// recorded after its removal dropped its records (RemoveL1Key runs under that
+// lock). A no-op for an inert resolve, an empty key, a passthrough or absent
+// watcher, and a key with no resident cell (the first view: its provisional
+// cell is recorded by the store when it is written, provisional.go).
+func RecordAwaitedRead(ctx context.Context, gvr schema.GroupVersionResource) {
 	key := L1KeyFromContext(ctx)
 	if key == "" || Inert(ctx) {
 		return
 	}
 	rw := Global()
-	if rw == nil || rw.mode == modePassthrough || rw.IsServable(gvr) {
+	if rw == nil || rw.mode == modePassthrough {
 		return
 	}
-	if c := ResolvedCache(); c == nil || !c.Has(key) {
+	if !ResolvedCache().recordServableRemarkIfResident(gvr, key) {
 		return
+	}
+	rw.noteServableEntry(gvr)
+}
+
+// recordServableRemarkIfResident records (gvr, key) on the servable-transition
+// set if key has a resident cell, under the store lock (see RecordAwaitedRead).
+func (c *ResolvedCacheStore) recordServableRemarkIfResident(gvr schema.GroupVersionResource, key string) bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.index[key]; !ok {
+		return false
 	}
 	servableRemarks.add(gvr, key)
-	// The GVR may have become servable between the check above and the insert:
-	// look again, so the record cannot outlive a transition that already passed.
-	rw.noteServableEntry(gvr)
+	return true
 }
 
 // noteServableEntry fires gvr's recorded keys if gvr is servable now. Callers
@@ -206,6 +242,23 @@ func (rw *ResourceWatcher) noteServableEntryLocked(gvr schema.GroupVersionResour
 		return
 	}
 	if _, ok := rw.servableLocked(gvr); !ok || rw.stopRequestedLocked() {
+		return
+	}
+	rw.goroutineWG.Add(1)
+	go func() {
+		defer rw.goroutineWG.Done()
+		fireServableRemarks(gvr)
+	}()
+}
+
+// releaseServableRemarksLocked hands gvr's recorded keys to the refresher when
+// gvr's informer is torn down (a deleted CRD, a schema relist): the transition
+// they await will not come from that informer, and a cell that still awaits a
+// type gets no other refresh (unservedAwaiting). Their re-resolve reads the
+// type as it is now: gone (its own verdict), or registered again and awaited
+// again. rw.mu held; the enqueue runs off the lock, as noteServableEntryLocked.
+func (rw *ResourceWatcher) releaseServableRemarksLocked(gvr schema.GroupVersionResource) {
+	if !servableRemarks.hasGVR(gvr) || rw.stopRequestedLocked() {
 		return
 	}
 	rw.goroutineWG.Add(1)
@@ -272,6 +325,9 @@ func registerServableRemarkExpvar() {
 				// the customer reads that found one and resolved live.
 				"provisional_stored_total":       provisionalStoredTotal.Load(),
 				"provisional_read_through_total": provisionalReadThroughTotal.Load(),
+				// Refresh work not done for a cell that is never served
+				// and still awaits a type (unservedAwaiting).
+				"refresh_skipped_unserved_total": refreshSkippedUnservedTotal.Load(),
 			}
 		}))
 	})

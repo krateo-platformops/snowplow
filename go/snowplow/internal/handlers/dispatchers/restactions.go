@@ -661,15 +661,15 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 			slog.Int64("uaf_touches", uafTouchedSink.Count()),
 			slog.String("effect", "body served (200) narrowed for THIS requester; not persisted — a co-bound user would key onto the same cell and be served these rows (1.12.3 A-1; 1.13.0 folds the UAF scope into the key)"),
 		)
-	} else if verdict := cache.PutGateVerdict(cache.PutGateSinks{Stage: stageErrSink, Forbidden: forbiddenSink, External: extTouchedSink}, "restactions").ForViewer(); !verdict.Store() {
+	} else if verdict := cache.PutGateVerdict(cache.PutGateSinks{Stage: stageErrSink, Forbidden: forbiddenSink, External: extTouchedSink}, "restactions"); !verdict.Store() {
 		// The shared Put-gate verdict (cache.PutGateVerdict): a declared write
 		// (#903 F1), a stage error that is not per-identity forbidden (#681), a
 		// genuine external touch. Each reason keeps its own log and counter.
-		// #1787 — this handler answers a viewer, so a decline whose only obstacle
-		// is PROVISIONAL reads (the requester's own dial of a type whose informer
-		// is not servable yet, whatever it answered) is the store of a
-		// provisional cell instead (ForViewer, cache/provisional.go): it falls to
-		// the Put below, is never served, and arms this response.
+		// #1787 — a resolve whose only obstacle is PROVISIONAL reads (a read of
+		// a type whose informer is not servable yet, whatever the dial
+		// answered) is not a decline: the verdict stores it as a provisional
+		// cell (cache/provisional.go), by the Put below. That cell is never
+		// served, and it arms this response.
 		// #1255 — a PERMANENT decline also evicts an older cell of this key (a
 		// #547 demand revalidation re-enters here over a resident known-stale
 		// one): no writer can ever replace it. A transient one keeps it.

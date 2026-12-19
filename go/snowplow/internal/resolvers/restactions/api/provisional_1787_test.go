@@ -4,23 +4,25 @@ package api
 // declines ONLY because the type's informer is registered and not servable yet
 // is a PROVISIONAL read. Its dial is recorded exactly as before (same body,
 // same counts on the stage-error, definite and external sinks) and counted
-// apart, so that only a viewer's handler stores a cell for it
-// (cache/provisional.go). Driven through the REAL api.Resolve, under a resolve
+// apart, so that the Put gate stores the resolve as a provisional cell and
+// never as an ordinary one (cache/provisional.go). Driven through the REAL api.Resolve, under a resolve
 // scope as every origin sets one, against a REAL ResourceWatcher whose
 // configmaps LIST is held (a reactor on the dynamic fake).
 //
 //	P1   the requester's OWN dial (branch E, the /call shape) answers a named
-//	     object's NotFound: a provisional stage error and external touch; every
-//	     writer's verdict is the permanent stage-error decline it was, and
-//	     ForViewer stores a provisional cell awaiting configmaps.
-//	P1g  it answers an existing object: a provisional external touch; every
-//	     writer's verdict is the permanent external decline it was.
+//	     object's NotFound: a provisional stage error and external touch; the
+//	     verdict stores a provisional cell (a full list declines as it did).
+//	P1g  it answers an existing object: a provisional external touch.
 //	P1q  it answers a list: the same.
 //	P1s  without a resolve scope the pivot's reason is not carried: nothing is
 //	     provisional (the verdicts of main).
 //	P2   branch C (SA dial, background identity) after the pre-dial
 //	     authorization allowed the read answers NotFound: provisional, not
 //	     external.
+//	P2g  branch C answers an existing object. The dial records nothing else (no
+//	     stage error, no external touch), which is why it used to be stored as
+//	     an ordinary cell: a provisional read, stored as a provisional cell (a
+//	     full list: declined, awaits_servable).
 //	P2b  a stage that does not declare continueOnError: not provisional.
 //	P3   the same read once the type is servable is the DEFINITE answer of #1080.
 //	P4   the pivot's decision stands: a type that turns servable while the dial
@@ -165,6 +167,10 @@ func verdict1787(s sinks681) cache.PutVerdict {
 	return cache.PutGateVerdict(cache.PutGateSinks{Stage: s.stage, Forbidden: s.forb, External: s.ext}, "restactions")
 }
 
+func fullListVerdict1787(s sinks681) cache.PutVerdict {
+	return cache.PutGateVerdict(cache.PutGateSinks{Stage: s.stage, Forbidden: s.forb, External: s.ext}, cache.CacheEntryClassRAFullList)
+}
+
 const (
 	other1787 = "/api/v1/namespaces/team-a/configmaps/other"
 	list1787  = "/api/v1/namespaces/team-a/configmaps"
@@ -201,12 +207,11 @@ func TestIssue1787_P1_OwnDial404OfAColdType_IsProvisional_RecordedAsBefore(t *te
 	if !strings.Contains(got, `"reason":"NotFound"`) || got == jsonOf(t, canonicalGhost1080()) {
 		t.Fatalf("P1 RED: the provisional answer's body is not the apiserver's own: %s", got)
 	}
-	v := verdict1787(s)
-	if v.Store() || !v.Permanent() || v.Reason() != cache.PutReasonStageError {
-		t.Fatalf("P1 RED: every writer's verdict must stay the permanent stage-error decline, got %+v", v)
+	if v := verdict1787(s); !v.Provisional() || v.DenialOnly() {
+		t.Fatalf("P1 RED: the resolve must be stored as a provisional cell, got %+v", v)
 	}
-	if fv := v.ForViewer(); !fv.Store() || !fv.Provisional() || fv.DenialOnly() {
-		t.Fatalf("P1 RED: a viewer's handler must store a provisional cell, got %+v", fv)
+	if v := fullListVerdict1787(s); v.Store() || !v.Permanent() || v.Reason() != cache.PutReasonStageError {
+		t.Fatalf("P1 RED: the full list must stay the permanent stage-error decline, got %+v", v)
 	}
 }
 
@@ -226,12 +231,11 @@ func TestIssue1787_P1g_P1q_OwnDialReadOfAColdType_IsProvisional_RecordedAsBefore
 			if cache.GenuineExternal(s.ext, s.forb) != 1 {
 				t.Fatalf("%s RED: a provisional read changed GenuineExternal", name)
 			}
-			v := verdict1787(s)
-			if v.Store() || !v.Permanent() || v.Reason() != cache.PutReasonExternal {
-				t.Fatalf("%s RED: every writer's verdict must stay the permanent external decline, got %+v", name, v)
+			if v := verdict1787(s); !v.Provisional() {
+				t.Fatalf("%s RED: the resolve must be stored as a provisional cell, got %+v", name, v)
 			}
-			if fv := v.ForViewer(); !fv.Store() || !fv.Provisional() {
-				t.Fatalf("%s RED: a viewer's handler must store a provisional cell, got %+v", name, fv)
+			if v := fullListVerdict1787(s); v.Store() || !v.Permanent() || v.Reason() != cache.PutReasonExternal {
+				t.Fatalf("%s RED: the full list must stay the permanent external decline, got %+v", name, v)
 			}
 		})
 	}
@@ -242,8 +246,8 @@ func TestIssue1787_P1s_WithoutAResolveScopeNothingIsProvisional(t *testing.T) {
 	srv, _ := userAPI681(t)
 	_, s := resolveOwnDial1787(t, srv.URL, "", stage681("ghost", ghost1080), stage681("read", other1787))
 	wantProvisional1787(t, "P1s", s, 1, 0, 0, 2, 0, 0)
-	if v := verdict1787(s); v.ForViewer() != v || v.Store() {
-		t.Fatalf("P1s RED: an unscoped resolve was stored: %+v", v.ForViewer())
+	if v := verdict1787(s); v.Store() || v.Reason() != cache.PutReasonStageError {
+		t.Fatalf("P1s RED: an unscoped resolve was stored: %+v", v)
 	}
 }
 
@@ -254,12 +258,36 @@ func TestIssue1787_P2_BranchC_AuthorizedNotFoundOfAColdType_IsProvisional(t *tes
 		t.Fatalf("PRE: branch C must dial the SA client once (dials=%d)", f.dials.Load())
 	}
 	wantProvisional1787(t, "P2", s, 1, 0, 0, 0, 1, 0)
-	v := verdict1787(s)
-	if v.Store() || v.Permanent() || v.Reason() != cache.PutReasonStageError {
-		t.Fatalf("P2 RED: a background writer's verdict must stay the transient stage-error decline, got %+v", v)
+	if v := verdict1787(s); !v.Provisional() {
+		t.Fatalf("P2 RED: the resolve must be stored as a provisional cell, got %+v", v)
 	}
-	if fv := v.ForViewer(); !fv.Provisional() {
-		t.Fatalf("P2 RED: ForViewer = %+v, want a provisional store", fv)
+	if v := fullListVerdict1787(s); v.Store() || v.Permanent() || v.Reason() != cache.PutReasonStageError {
+		t.Fatalf("P2 RED: the full list must stay the transient stage-error decline, got %+v", v)
+	}
+}
+
+// P2g — the background's read of an object that EXISTS, of a type that is not
+// servable yet. Nothing else is recorded for it, so before the rule the Put
+// gate stored it as an ordinary cell, served with nothing to invalidate it.
+func TestIssue1787_P2g_BranchC_ExistingObjectOfAColdType_IsProvisional(t *testing.T) {
+	coldWatcher1787(t)
+	dict, s, f := resolveBranchC1787(t, stage681("read", other1787))
+	if f.dials.Load() != 1 || cache.Global().IsServable(cmGVR677) {
+		t.Fatalf("PRE: branch C must dial the SA client once for a cold type (dials=%d)", f.dials.Load())
+	}
+	if dict["read"] == nil || dict["readErr"] != nil {
+		t.Fatalf("PRE: the dial must have answered the object: %v", dict)
+	}
+	wantProvisional1787(t, "P2g", s, 0, 0, 0, 0, 0, 0)
+	v := verdict1787(s)
+	if v.Store() && !v.Provisional() {
+		t.Fatalf("P2g RED: the background's answer of a type that is not servable yet is stored as an ORDINARY cell: %+v", v)
+	}
+	if !v.Provisional() {
+		t.Fatalf("P2g RED: the resolve must be stored as a provisional cell, got %+v", v)
+	}
+	if v := fullListVerdict1787(s); v.Store() || v.Permanent() || v.Reason() != cache.PutReasonAwaitsServable {
+		t.Fatalf("P2g RED: a full list of a type that is not servable yet must be a transient awaits_servable decline, got %+v", v)
 	}
 }
 
@@ -268,8 +296,8 @@ func TestIssue1787_P2b_NoContinueOnError_IsNotProvisional(t *testing.T) {
 	strict := &templates.API{Name: "ghost", Path: ghost1080, Verb: ptr.To(http.MethodGet), ErrorKey: ptr.To("ghostErr")}
 	_, s, _ := resolveBranchC1787(t, strict)
 	wantProvisional1787(t, "P2b", s, 1, 0, 0, 0, 0, 0)
-	if fv := verdict1787(s).ForViewer(); fv.Store() {
-		t.Fatalf("P2b RED: a stage that does not declare continueOnError was stored: %+v", fv)
+	if v := verdict1787(s); v.Store() {
+		t.Fatalf("P2b RED: a stage that does not declare continueOnError was stored: %+v", v)
 	}
 }
 
@@ -321,14 +349,14 @@ func TestIssue1787_P4_ThePivotsDecisionStandsWhenTheTypeTurnsServableDuringTheDi
 			}
 			if c.definite {
 				wantProvisional1787(t, "P4 "+c.name, s, 1, 1, 1, 1, 0, 0)
-				if v := verdict1787(s); !v.Store() || !v.DenialOnly() || v.ForViewer().Provisional() {
+				if v := verdict1787(s); !v.Store() || !v.DenialOnly() || v.Provisional() {
 					t.Fatalf("P4 RED: a NotFound the watcher vouches for must store as the definite cell, got %+v", v)
 				}
 				return
 			}
 			wantProvisional1787(t, "P4 "+c.name, s, 0, 0, 0, 1, 0, 1)
-			if fv := verdict1787(s).ForViewer(); !fv.Provisional() {
-				t.Fatalf("P4 RED: the read chosen while the type was cold is not provisional once it turned servable during the dial: %+v", fv)
+			if v := verdict1787(s); !v.Provisional() {
+				t.Fatalf("P4 RED: the read chosen while the type was cold is not provisional once it turned servable during the dial: %+v", v)
 			}
 		})
 	}
@@ -342,8 +370,8 @@ func TestIssue1787_P5_AReadThePivotDeclinesForAnotherReasonIsNotProvisional(t *t
 		t.Fatalf("PRE: the read must be dialled (dials=%d)", dials.Load())
 	}
 	wantProvisional1787(t, "P5", s, 0, 0, 0, 1, 0, 0)
-	if v := verdict1787(s); v.ForViewer() != v || v.Store() || v.Reason() != cache.PutReasonExternal {
-		t.Fatalf("P5 RED: a read the informer would not answer once servable was stored: %+v", v.ForViewer())
+	if v := verdict1787(s); v.Store() || v.Reason() != cache.PutReasonExternal {
+		t.Fatalf("P5 RED: a read the informer would not answer once servable was stored: %+v", v)
 	}
 }
 

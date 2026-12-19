@@ -593,16 +593,16 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 			slog.String("uaf_reason", uafDeclineObserved),
 			slog.String("effect", "envelope served (200) narrowed for THIS requester; not persisted — the widgets cell is keyed per BINDING, so a co-bound user would be served these rows verbatim (1.12.3 A-1/R-1; 1.13.0 folds the UAF scope into the key)"),
 		)
-	} else if verdict := cache.PutGateVerdict(cache.PutGateSinks{Stage: stageErrSink, Forbidden: forbiddenSink, External: extTouchedSink}, "widgets").WithExternalTTL(extTTL > 0).ForViewer(); !verdict.Store() {
+	} else if verdict := cache.PutGateVerdict(cache.PutGateSinks{Stage: stageErrSink, Forbidden: forbiddenSink, External: extTouchedSink}, "widgets").WithExternalTTL(extTTL > 0); !verdict.Store() {
 		// The shared Put-gate verdict (cache.PutGateVerdict), twin of
 		// restactions.go, with the widget's opt-in external-TTL cache applied
 		// (WithExternalTTL: it turns an external-ONLY decline into a store, and
 		// never a declared write (#915), a stage error, or a touch that carried
 		// anything of the requester (#1221)). Every decline ends
 		// here; the reason only picks the log line and the counter.
-		// #1787 — and the first-view rule, as in restactions.go (ForViewer): a
-		// decline whose only obstacle is PROVISIONAL reads is the store of a
-		// provisional cell, by the genuine Put below.
+		// #1787 — as in restactions.go: a resolve whose only obstacle is
+		// PROVISIONAL reads is stored as a provisional cell, by the genuine Put
+		// below.
 		// #1255 — a PERMANENT decline also evicts an older cell of this key (see
 		// restactions.go); a transient one keeps it.
 		evictOnPermanentDecline(ctx, dispatchEvicter(ctx, cacheHandle, cacheKey, cacheInputs), verdict, cacheKey)

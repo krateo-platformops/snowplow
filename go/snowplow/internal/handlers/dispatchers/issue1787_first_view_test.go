@@ -34,44 +34,51 @@ package dispatchers
 //	      arm, so nothing re-resolved the cell: the read itself must not be
 //	      answered from the stored answer). A live answer that differs from
 //	      the last one pushes no frame while the type is cold; the first
-//	      ordinary cell does.
+//	      ordinary cell does. And the /refreshes arm catch-up never reports a
+//	      tab behind a provisional cell (two holders of one key with different
+//	      live answers, a re-open of the stream: no key).
+//	FV-K  the same with the REFRESHER RUNNING, its own endpoint answering the
+//	      cold type, for a type that never becomes servable: after N
+//	      dependency marks the cell is still provisional, the refresher dialled
+//	      nothing (refresh work is for served cells), nothing was announced,
+//	      and every read still dials and shows the apiserver's latest answer.
 //	FV-N  the rule is narrow: a first view with a provisional read AND a dial
 //	      that failed for another reason stores nothing and arms nothing, as
 //	      before.
-//	FV-R  a resident cell whose refresh was declined for the cold type (the
-//	      record of servable_remark.go) and a viewer who re-reads during the
-//	      cold window: the viewer's own answer used to be a permanent decline
-//	      that evicted the cell and dropped the record. The cell stays, the
-//	      record stays, the transition pushes the frame.
+//	FV-O  a SERVED cell whose refresh reads a type that is not servable (the
+//	      refresher's own dial answers NotFound, or the object): the result is
+//	      never an ordinary cell. The served cell is replaced by a provisional
+//	      one, its subscribers are told, every read is live, and the
+//	      transition makes it an ordinary cell again, with a frame.
+//	FV-D  a SEED that meets a cold type is a deferred seed: it stores a
+//	      provisional cell (never an ordinary one), a later pass does not
+//	      re-dial it, and the transition fills it with no viewer involved, so
+//	      the first view is a hit.
 //	FV-2  two cold types that become servable at different times: the cell
-//	      awaits both, and is refreshed at each transition (two absent named
-//	      objects: provisional until the last one; two existing objects: an
-//	      ordinary cell at the first, refreshed again at the second).
+//	      awaits both, the first transition re-resolves nothing, and the last
+//	      one makes it an ordinary cell holding both objects.
+//	FV-T  a cold type whose informer is torn down releases its cells: the
+//	      record is not left waiting for a transition that will not come.
 //	FV-W  the widget twin, on the #1319 widget harness.
 //	FV-L  no lost wake-up: a provisional cell stored when its type has ALREADY
 //	      become servable (the transition passed between the pivot's decision
-//	      and the write) is handed to the refresher at once.
-//	FV-S  only the two handlers that answer a viewer apply the first-view rule
-//	      (a source census: the refresher, the seeds and the full-list writer
-//	      never store a provisional cell).
+//	      and the write) is handed to the refresher at once; and the record of
+//	      an awaited read is the pivot's, made whatever the type did while the
+//	      dial was in flight.
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"sort"
 	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/krateo-platformops/plumbing/endpoints"
+	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/objects"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -309,6 +316,29 @@ func (e *fv1787Env) becomeServable(t *testing.T) {
 	i1126WaitFor(t, 20*time.Second, "the cold type becomes servable", func() bool {
 		return cache.Global().IsServable(e.kind.gvr)
 	})
+}
+
+// seeder returns one seed pass over the env's RESTAction for A's cohort, in the
+// given mode: the production primitive (seedOneRestaction), its endpoint the
+// harness apiserver under A's credential.
+func (e *fv1787Env) seeder(t *testing.T) func(mode seedScopeMode) {
+	t.Helper()
+	prev := seedObjectsGetFn
+	seedObjectsGetFn = func(context.Context, templatesv1.ObjectReference) objects.Result {
+		return objects.Result{GVR: h1RAGVR, Unstructured: e.ra.DeepCopy()}
+	}
+	t.Cleanup(func() { seedObjectsGetFn = prev })
+	tok := c681A.token()
+	seedCtx := withCohortSeedContext(context.Background(), seedTarget{Groups: []string{c681All}},
+		endpoints.Endpoint{ServerURL: e.user.URL, Token: tok}, &rest.Config{Host: e.user.URL, BearerToken: tok})
+	ref := templatesv1.ObjectReference{Reference: templatesv1.Reference{Name: c681RA, Namespace: h1NS},
+		APIVersion: h1RAGVR.Group + "/" + h1RAGVR.Version, Resource: h1RAGVR.Resource}
+	return func(mode seedScopeMode) {
+		t.Helper()
+		if err := seedOneRestaction(seedCtx, ref, c681AuthnNS, mode); err != nil {
+			t.Fatalf("a seed pass (mode %v) failed: %v", mode, err)
+		}
+	}
 }
 
 func fv1787WantFrame(t *testing.T, arm string, frames <-chan string, key string) {
@@ -578,6 +608,133 @@ func TestIssue1787_FVC_AProvisionalCellIsNeverServed(t *testing.T) {
 	}
 }
 
+// FV-C (the stream's re-open) — the /refreshes arm catch-up compares what a
+// tab holds with what /call would serve it now. A provisional cell is served
+// to nobody: each holder of the key holds the live answer of its own /call,
+// and two of them can differ (a list envelope carries the apiserver's moving
+// resourceVersion). Compared against the cell, at least one of them would be
+// told it is behind at every re-open of the stream, refetch live, and be told
+// again. So no tab is behind a provisional cell; the tab is behind once an
+// ordinary cell holds something else.
+func TestIssue1787_FVC_TheArmCatchUpNeverReportsATabBehindAProvisionalCell(t *testing.T) {
+	k := fv1787Kinds[1]
+	e := fv1787Setup(t, k, fv1787Opts{paths: []string{k.listPath}, refresher: true})
+	e.createObject(t) // in the tracker only: the dials do not see it
+	e.ownDialAnswers(t)
+	first := e.firstView(t, fv1787OwnDial)
+	d1 := first.Header().Get(RefreshDigestHeader)
+	held := func(ds ...string) map[string]HeldDigests {
+		return map[string]HeldDigests{e.key: {Class: "restactions", Digests: ds}}
+	}
+	fv1787OwnDialAnswers(t, e.c681Env, k, "2") // the envelope's resourceVersion moved
+	second, dials := e.serve(t, c681C)         // a second holder of the same key
+	d2 := second.Header().Get(RefreshDigestHeader)
+	if dials != 1 || d1 == "" || d2 == "" || d1 == d2 {
+		t.Fatalf("PRE: two holders of the key must hold different live answers (dials %d, digests %q %q)", dials, d1, d2)
+	}
+	fv1787WantProvisional(t, "FV-C re-open", k.gvr, e.key, second.Body.Bytes())
+	for name, h := range map[string]map[string]HeldDigests{
+		"the first holder": held(d1), "the second holder": held(d2), "one tab holding both": held(d1, d2),
+	} {
+		if b := BehindKeys(c681A.ctx(), h); len(b) != 0 {
+			t.Errorf("FV-C RED: on a re-open of the stream %s is told it is behind a cell that is served to nobody: %v", name, b)
+		}
+	}
+	// Control: once an ordinary cell replaced it, a tab holding a live answer
+	// that differs from it IS behind.
+	e.becomeServable(t)
+	i1126WaitFor(t, 20*time.Second, "the transition makes the cell ordinary", func() bool {
+		cell, ok := cache.ResolvedCache().GetNoTouch(e.key)
+		return ok && !cell.Provisional()
+	})
+	if b := BehindKeys(c681A.ctx(), held(d1)); len(b) != 1 || b[0] != e.key {
+		t.Fatalf("control: a tab holding the cold answer must be behind the ordinary cell, got %v", b)
+	}
+}
+
+// FV-D — a SEED that meets a type that is not servable yet. The seed's own
+// read is answered by the apiserver and leaves nothing else on the sinks, so
+// before the rule the cell was stored as an ordinary one and served. Now the
+// seed is deferred: a provisional cell (the read stays live for a viewer),
+// which a later pass does not resolve again, and which the transition fills
+// with no viewer involved.
+func TestIssue1787_FVD_ASeedOfAColdTypeIsADeferredSeed(t *testing.T) {
+	shapes := []struct {
+		name string
+		path func(fv1787Kind) string
+	}{
+		{"object", func(k fv1787Kind) string { return k.path }},
+		{"list", func(k fv1787Kind) string { return k.listPath }},
+	}
+	for _, sh := range shapes {
+		t.Run(sh.name, func(t *testing.T) {
+			k := fv1787Kinds[1]
+			arm := "FV-D " + sh.name
+			e := fv1787Setup(t, k, fv1787Opts{paths: []string{sh.path(k)}, refresher: true, token: c681A.token()})
+			// The object is at the apiserver before anything reads the type: the
+			// seed's dial answers it (as the harness apiserver has it), and it
+			// is in the informer's first LIST.
+			e.createObject(t)
+			e.ownDialAnswers(t) // rv 1
+			seed := e.seeder(t)
+
+			d0 := e.dials.Load()
+			seed(seedModeBoot)
+			seedDials := e.dials.Load() - d0
+			cell, ok := cache.ResolvedCache().GetNoTouch(e.key)
+			if !ok || seedDials == 0 || cache.Global().IsServable(k.gvr) {
+				t.Fatalf("PRE: the seed must have dialled the cold type and stored the cell (resident %v, dials %d)", ok, seedDials)
+			}
+			if !cell.Provisional() {
+				t.Fatalf("%s RED: the seed stored its own answer of a type that is not servable as an ORDINARY cell, served with nothing to invalidate it: %s", arm, s425Trunc(cell.RawJSON))
+			}
+			fv1787WantProvisional(t, arm, k.gvr, e.key, nil)
+
+			// A viewer is answered live, with what the apiserver answers now.
+			fv1787OwnDialAnswers(t, e.c681Env, k, "9")
+			rec, dials := e.serve(t, c681A)
+			if dials != 1 || !bytes.Contains(rec.Body.Bytes(), []byte(`"resourceVersion":"9"`)) {
+				t.Fatalf("%s RED: a viewer was answered from the seed's stored answer (dials %d): %s", arm, dials, s425Trunc(rec.Body.Bytes()))
+			}
+			e.wantRefreshKey(t, arm, rec)
+
+			// Every later pass, of every kind, meets the unit again: none resolves it.
+			skipped0, d1 := cache.RefreshSkippedUnservedForTest(), e.dials.Load()
+			modes := []seedScopeMode{seedModeBoot, seedModeKeepwarm, seedModeGVRDiscovered, seedModeRBACShift}
+			for _, mode := range modes {
+				seed(mode)
+			}
+			if got := e.dials.Load() - d1; got != 0 {
+				t.Fatalf("%s RED: later seed passes dialled %d times for a cell that still awaits its type and answers nobody", arm, got)
+			}
+			if got := cache.RefreshSkippedUnservedForTest() - skipped0; got != uint64(len(modes)) {
+				t.Fatalf("%s RED: %d of %d later passes were skipped as work for a cell nobody is served from", arm, got, len(modes))
+			}
+
+			// The transition fills it, with no viewer involved: the first view
+			// after it is a hit. The object is ALREADY THERE at the informer's
+			// first LIST, as it has been at the apiserver all along, and nothing
+			// about it changes afterwards: the informer delivers it in its
+			// initial list, which records no dependency event (deps_watch.go).
+			// So the transition's own re-resolve is the only thing that can
+			// replace the seed's answer with the informer's.
+			frames, unsub := cache.SubscribeRefresh(map[string]struct{}{e.key: {}})
+			defer unsub()
+			w0 := cache.DepWatchStatsSnapshot()
+			e.becomeServable(t)
+			fv1787WantFrame(t, arm+" (the transition)", frames, e.key)
+			e.wantCellShowsObject(t, arm)
+			fv1787WantOrdinary(t, arm, k.gvr, e.key)
+			e.wantServedFromTheCell(t, arm)
+			w1 := cache.DepWatchStatsSnapshot()
+			if w1.AddPropagated != w0.AddPropagated || w1.AddDroppedPreSync == w0.AddDroppedPreSync {
+				t.Fatalf("%s: the object must have reached the informer in its initial list only (live ADDs %d, initial-list ADDs %d): the arm proves nothing about the transition",
+					arm, w1.AddPropagated-w0.AddPropagated, w1.AddDroppedPreSync-w0.AddDroppedPreSync)
+			}
+		})
+	}
+}
+
 // FV-N — the rule is narrow. A provisional read beside a dial that failed for
 // another reason (the apiserver answered 500 for the second object) is the
 // decline it always was: nothing stored, nothing armed, every read live.
@@ -610,186 +767,204 @@ func TestIssue1787_FVN_AnotherFailureBesideAProvisionalReadStoresNothing(t *test
 	})
 }
 
-// FV-R — a resident cell, its refresh declined for the cold type (the record
-// the transition hook needs), then a viewer re-reads while the type is still
-// cold. The read is a hit of the known-stale cell and its #547 revalidation
-// runs the viewer's own cold path: an own dial of the cold type. That answer
-// was a PERMANENT decline, which evicted the cell and the record with it; so
-// the transition found nothing to refresh, and the tab armed on the hit was
-// never told. It is the store of a provisional cell: the record stays.
-func TestIssue1787_FVR_AViewerReReadDuringTheColdWindowKeepsTheRecord(t *testing.T) {
+// FV-O — a SERVED cell, and a refresh of it that reads a type that is not
+// servable: the refresher's own dial answers (a NotFound that is not definite,
+// or the object as the apiserver has it). Before the rule the first was a
+// declined refresh (the served cell stayed, known-stale) and the second was
+// stored as an ORDINARY cell, served with nothing to invalidate it. Now neither
+// produces a served cell: the result is a provisional cell.
+func TestIssue1787_FVO_ARefreshThatReadsAColdTypeNeverProducesAServedCell(t *testing.T) {
 	fv1787EachShape(t, func(t *testing.T, k fv1787Kind, existing bool) {
-		{
-			arm := "FV-R absent"
-			if existing {
-				arm = "FV-R existing"
-			}
-			// The refresher's own endpoint answers (A's credential): its read of
-			// the cold type is the 404 that is not definite.
-			e := fv1787Setup(t, k, fv1787Opts{paths: []string{k.path}, refresher: true, token: c681A.token()})
-			e.createObject(t)
-			_, _, in := dispatchCacheLookupKey(c681A.ctx(), "restactions",
-				h1RAGVR.Group, h1RAGVR.Version, h1RAGVR.Resource, h1NS, c681RA, -1, -1, nil)
-			const prior = `{"prior":true}`
-			if !cache.ResolvedCache().PutResolved(fixtureStoreVerdict, e.key, &cache.ResolvedEntry{RawJSON: []byte(prior), Inputs: in}) {
-				t.Fatal("PRE: the resident cell was not stored")
-			}
-			cache.DirtyMarkForTest(e.key)
-			i1126WaitFor(t, 20*time.Second, "the declined refresh leaves the cell known-stale", func() bool {
-				_, _, stale := cache.KnownStale(e.key)
-				return stale
-			})
-			if cache.Global().IsServable(k.gvr) || !cache.ServableRemarkHeldForTest(k.gvr, e.key) {
-				t.Fatal("PRE: the declined key must be recorded against the cold type")
-			}
-			if cell, ok := cache.ResolvedCache().GetNoTouch(e.key); !ok || string(cell.RawJSON) != prior {
-				t.Fatal("PRE: the declined refresh must leave the prior body")
-			}
-			if existing {
-				e.ownDialAnswers(t) // the viewer's own dial sees the object
-			}
-			frames, unsub := cache.SubscribeRefresh(map[string]struct{}{e.key: {}})
-			defer unsub()
-
-			// The viewer re-reads: a hit of the known-stale cell, armed.
-			hit, dials := e.serve(t, c681A)
-			if dials != 0 || !bytes.Contains(hit.Body.Bytes(), []byte(`"prior"`)) || hit.Header().Get(refreshKeyHeader) != e.key {
-				t.Fatalf("PRE: the re-read must be an armed hit of the resident cell (dials %d): %s", dials, s425Trunc(hit.Body.Bytes()))
-			}
-			// Its revalidation (the viewer's own cold path, detached) settles: it
-			// replaces the cell, or evicts it.
-			i1126WaitFor(t, 20*time.Second, "the viewer's revalidation replaces or evicts the resident cell", func() bool {
-				cell, ok := cache.ResolvedCache().GetNoTouch(e.key)
-				return !ok || string(cell.RawJSON) != prior
-			})
-			cell, resident := cache.ResolvedCache().GetNoTouch(e.key)
-			held := cache.ServableRemarkHeldForTest(k.gvr, e.key)
-			if !resident {
-				t.Fatalf("%s RED: the viewer's own answer evicted the resident cell (record held: %v): the transition has nothing to refresh", arm, held)
-			}
-			if !held {
-				t.Fatalf("%s RED: the viewer's re-read dropped the record the transition hook needs", arm)
-			}
-			if !cell.Provisional() {
-				t.Fatalf("%s RED: the viewer's own answer of a cold type was stored as an ordinary cell: %s", arm, s425Trunc(cell.RawJSON))
-			}
-			// The provisional answer replaced a cell that WAS served: its
-			// subscribers hold the old bytes, so this one is announced.
-			fv1787WantFrame(t, arm+" (the served cell was replaced)", frames, e.key)
-
-			e.becomeServable(t)
-			fv1787WantFrame(t, arm+" (the transition)", frames, e.key)
-			e.wantCellShowsObject(t, arm)
-			fv1787WantOrdinary(t, arm, k.gvr, e.key)
-			e.wantServedFromTheCell(t, arm)
+		// stored: what the refresher's dial leaves in the cell (its NotFound is
+		// the stage's error row); want: what a viewer's own dial answers.
+		arm, stored, want := "FV-O absent", `"saErr"`, fv1787NotFound
+		if existing {
+			arm, stored, want = "FV-O existing", fv1787OwnDial, fv1787OwnDial
 		}
+		// The refresher's own endpoint answers (A's credential).
+		e := fv1787Setup(t, k, fv1787Opts{paths: []string{k.path}, refresher: true, token: c681A.token()})
+		e.createObject(t) // in the tracker only: the dials do not see it
+		if existing {
+			e.ownDialAnswers(t)
+		}
+		_, _, in := dispatchCacheLookupKey(c681A.ctx(), "restactions",
+			h1RAGVR.Group, h1RAGVR.Version, h1RAGVR.Resource, h1NS, c681RA, -1, -1, nil)
+		const prior = `{"prior":true}`
+		if !cache.ResolvedCache().PutResolved(fixtureStoreVerdict, e.key, &cache.ResolvedEntry{RawJSON: []byte(prior), Inputs: in}) {
+			t.Fatal("PRE: the served cell was not stored")
+		}
+		frames, unsub := cache.SubscribeRefresh(map[string]struct{}{e.key: {}})
+		defer unsub()
+		if hit, dials := e.serve(t, c681A); dials != 0 || !bytes.Contains(hit.Body.Bytes(), []byte(`"prior"`)) {
+			t.Fatalf("PRE: the cell must be served before its refresh (dials %d)", dials)
+		}
+
+		d0 := e.dials.Load()
+		cache.DirtyMarkForTest(e.key) // any dependency change of the cell
+		i1126WaitFor(t, 20*time.Second, arm+": the refresh replaces the served cell", func() bool {
+			cell, ok := cache.ResolvedCache().GetNoTouch(e.key)
+			return ok && string(cell.RawJSON) != prior
+		})
+		if e.dials.Load()-d0 != 1 || cache.Global().IsServable(k.gvr) {
+			t.Fatalf("PRE: the refresh must have dialled the cold type once (dials %d)", e.dials.Load()-d0)
+		}
+		cell, _ := cache.ResolvedCache().GetNoTouch(e.key)
+		if !cell.Provisional() {
+			t.Fatalf("%s RED: the refresher stored its own answer of a type that is not servable as an ORDINARY cell, served with nothing to invalidate it: %s", arm, s425Trunc(cell.RawJSON))
+		}
+		if !bytes.Contains(cell.RawJSON, []byte(stored)) {
+			t.Fatalf("PRE: the refresh must hold the dial's answer (%s): %s", stored, s425Trunc(cell.RawJSON))
+		}
+		fv1787WantProvisional(t, arm, k.gvr, e.key, nil)
+		// The provisional answer replaced a cell that WAS served: its
+		// subscribers hold the old bytes, so this one is announced.
+		fv1787WantFrame(t, arm+" (the served cell was replaced)", frames, e.key)
+		// Every read is live now, and shows what the apiserver answers now.
+		if existing {
+			fv1787OwnDialAnswers(t, e.c681Env, k, "9")
+		}
+		live, dials := e.serve(t, c681A)
+		if dials != 1 || !bytes.Contains(live.Body.Bytes(), []byte(want)) || (existing && !bytes.Contains(live.Body.Bytes(), []byte(`"resourceVersion":"9"`))) {
+			t.Fatalf("%s RED: the read while the type is cold is not live (dials %d): %s", arm, dials, s425Trunc(live.Body.Bytes()))
+		}
+		fv1787WantNoFrame(t, arm+" (a live read while the type is cold)", frames)
+
+		e.becomeServable(t)
+		fv1787WantFrame(t, arm+" (the transition)", frames, e.key)
+		e.wantCellShowsObject(t, arm)
+		fv1787WantOrdinary(t, arm, k.gvr, e.key)
+		e.wantServedFromTheCell(t, arm)
 	})
+}
+
+// FV-K — the never-servable type, with the refresher running and its own
+// endpoint answering. Dependency marks re-resolve nothing: the cell stays
+// provisional and every read stays live.
+func TestIssue1787_FVK_WithTheRefresherRunningAColdCellStaysProvisionalAndEveryReadDials(t *testing.T) {
+	shapes := []struct {
+		name string
+		path func(fv1787Kind) string
+	}{
+		{"object", func(k fv1787Kind) string { return k.path }},
+		{"list", func(k fv1787Kind) string { return k.listPath }},
+	}
+	for _, sh := range shapes {
+		t.Run(sh.name, func(t *testing.T) {
+			fv1787EachKind(t, func(t *testing.T, k fv1787Kind) {
+				arm := "FV-K " + sh.name
+				e := fv1787Setup(t, k, fv1787Opts{paths: []string{sh.path(k)}, refresher: true, token: c681A.token()})
+				e.ownDialAnswers(t) // rv 1
+				first := e.firstView(t, fv1787OwnDial)
+				fv1787WantProvisional(t, arm, k.gvr, e.key, first.Body.Bytes())
+				frames, unsub := cache.SubscribeRefresh(map[string]struct{}{e.key: {}})
+				defer unsub()
+
+				const marks = 5
+				seed := e.seeder(t)
+				skipped0, enq0, d0 := cache.RefreshSkippedUnservedForTest(), cache.RefresherStatsByStat()["enqueue"], e.dials.Load()
+				for i := 0; i < marks; i++ {
+					cache.DirtyMarkForTest(e.key) // any dependency change of the cell
+					seed(seedModeKeepwarm)        // and a background pass that meets the unit
+					// The object changes at the apiserver; no informer says so.
+					fv1787OwnDialAnswers(t, e.c681Env, k, strconv.Itoa(i+2))
+					rec, dials := e.serve(t, c681A)
+					if dials != 1 || !bytes.Contains(rec.Body.Bytes(), []byte(`"resourceVersion":"`+strconv.Itoa(i+2)+`"`)) {
+						t.Fatalf("%s RED: after %d marks the read was not live (dials %d): a stored answer was served: %s", arm, i+1, dials, s425Trunc(rec.Body.Bytes()))
+					}
+					fv1787WantProvisional(t, arm+" after a mark", k.gvr, e.key, rec.Body.Bytes())
+				}
+				// Let any refresh a mark might have queued run.
+				time.Sleep(500 * time.Millisecond)
+				if cache.Global().IsServable(k.gvr) {
+					t.Fatal("PRE: the type must still be cold")
+				}
+				if got := cache.RefreshSkippedUnservedForTest() - skipped0; got != 2*marks {
+					t.Fatalf("%s RED: %d of the %d marks and seed passes were skipped as refresh work for a cell nobody is served from", arm, got, 2*marks)
+				}
+				if enq := cache.RefresherStatsByStat()["enqueue"] - enq0; enq != 0 {
+					t.Fatalf("%s RED: %d refreshes of a provisional cell were queued while its type is cold", arm, enq)
+				}
+				// The viewer's reads dialled once each; snowplow's own work dialled nothing.
+				if got := e.dials.Load() - d0; got != marks {
+					t.Fatalf("%s RED: %d dials for %d live reads: the refresher or a seed pass re-dialled a cell that answers nobody", arm, got, marks)
+				}
+				fv1787WantProvisional(t, arm+" at the end", k.gvr, e.key, nil)
+				fv1787WantNoFrame(t, arm, frames)
+			})
+		})
+	}
 }
 
 // FV-2 — two cold types that become servable at different times. The first
 // view reads pub/late1 of batch/v1 jobs and of the CRD-served gizmos; jobs
-// becomes servable first.
+// becomes servable first. The cell awaits both: the first transition
+// re-resolves nothing (the cell would still be provisional, and answers
+// nobody), the last one makes it an ordinary cell.
 func TestIssue1787_FV2_TwoColdTypesBecomeServableAtDifferentTimes(t *testing.T) {
 	jobs, gizmos := fv1787Kinds[1], fv1787Kinds[2]
 	if jobs.gvr != c1787Jobs || gizmos.gvr != c1080Gizmos {
 		t.Fatal("PRE: the kinds table moved")
 	}
-	setup := func(t *testing.T) (e *fv1787Env, releaseGizmos func()) {
-		// The refresher's own endpoint answers (A's credential), so its read of
-		// the type that is still cold is the apiserver's answer, not a refusal.
-		e = fv1787Setup(t, jobs, fv1787Opts{paths: []string{jobs.path, gizmos.path}, refresher: true, token: c681A.token()})
-		releaseGizmos = fv1787HoldColdType(t, e.c681Env, gizmos.gvr)
-		e.createObject(t)
-		fv1787Create(t, e.c681Env, gizmos)
-		return e, releaseGizmos
-	}
-	refreshes := func() int64 { return cache.RefresherStatsByStat()["completed"] }
-	gizmosServable := func(t *testing.T, release func()) {
-		t.Helper()
-		release()
-		i1126WaitFor(t, 20*time.Second, "gizmos becomes servable", func() bool { return cache.Global().IsServable(gizmos.gvr) })
-	}
-	markers := func(key, marker string) int {
-		cell, ok := cache.ResolvedCache().GetNoTouch(key)
-		if !ok {
-			return -1
+	for _, existing := range []bool{false, true} {
+		name, want := "absent", fv1787NotFound
+		if existing {
+			name, want = "existing", fv1787OwnDial
 		}
-		return bytes.Count(cell.RawJSON, []byte(marker))
-	}
+		t.Run(name, func(t *testing.T) {
+			// The refresher's own endpoint answers (A's credential): a re-resolve
+			// at the first transition would get the apiserver's answer for the
+			// type that is still cold, not a refusal.
+			e := fv1787Setup(t, jobs, fv1787Opts{paths: []string{jobs.path, gizmos.path}, refresher: true, token: c681A.token()})
+			releaseGizmos := fv1787HoldColdType(t, e.c681Env, gizmos.gvr)
+			e.createObject(t)
+			fv1787Create(t, e.c681Env, gizmos)
+			if existing {
+				e.ownDialAnswers(t)
+				fv1787OwnDialAnswers(t, e.c681Env, gizmos, "1")
+			}
+			rec := e.firstView(t, want)
+			e.wantRefreshKey(t, "FV-2", rec)
+			fv1787WantProvisional(t, "FV-2 jobs", jobs.gvr, e.key, rec.Body.Bytes())
+			fv1787WantProvisional(t, "FV-2 gizmos", gizmos.gvr, e.key, rec.Body.Bytes())
+			frames, unsub := cache.SubscribeRefresh(map[string]struct{}{e.key: {}})
+			defer unsub()
 
-	// Two named objects that do not exist yet for the requester's dials. At the
-	// first transition the re-resolve still reads a cold type, whose NotFound
-	// is not definite: it is declined, the cell stays provisional (never
-	// served), and the second transition refreshes it.
-	t.Run("absent", func(t *testing.T) {
-		e, releaseGizmos := setup(t)
-		rec := e.firstView(t, fv1787NotFound)
-		e.wantRefreshKey(t, "FV-2", rec)
-		fv1787WantProvisional(t, "FV-2 jobs", jobs.gvr, e.key, rec.Body.Bytes())
-		fv1787WantProvisional(t, "FV-2 gizmos", gizmos.gvr, e.key, rec.Body.Bytes())
-		frames, unsub := cache.SubscribeRefresh(map[string]struct{}{e.key: {}})
-		defer unsub()
+			skipped0, d0 := cache.RefreshSkippedUnservedForTest(), e.dials.Load()
+			e.becomeServable(t) // jobs
+			i1126WaitFor(t, 10*time.Second, "FV-2 RED: the jobs record outlived the jobs transition", func() bool {
+				return !cache.ServableRemarkHeldForTest(jobs.gvr, e.key)
+			})
+			i1126WaitFor(t, 10*time.Second, "FV-2 RED: the first transition's remark was not dropped as work for a cell that still awaits a type", func() bool {
+				return cache.RefreshSkippedUnservedForTest() > skipped0
+			})
+			time.Sleep(300 * time.Millisecond) // a refresh it might have queued would run now
+			if got := e.dials.Load() - d0; got != 0 {
+				t.Fatalf("FV-2 RED: the first transition re-dialled the type that is still cold (%d dials)", got)
+			}
+			fv1787WantProvisional(t, "FV-2 after the first transition", gizmos.gvr, e.key, nil)
+			fv1787WantNoFrame(t, "FV-2 (the first transition)", frames)
+			// Still never served: a read resolves live (jobs from its informer, one
+			// dial for the type that is still cold).
+			mid, dials := e.serve(t, c681A)
+			if dials != 1 || bytes.Count(mid.Body.Bytes(), []byte(fv1787Marker)) != 1 {
+				t.Fatalf("FV-2 RED: the read between the transitions is not live (dials %d): %s", dials, s425Trunc(mid.Body.Bytes()))
+			}
+			fv1787WantProvisional(t, "FV-2 after the live read", gizmos.gvr, e.key, mid.Body.Bytes())
+			if cache.ServableRemarkHeldForTest(jobs.gvr, e.key) {
+				t.Fatal("FV-2 RED: a read answered by the jobs informer recorded the cell against jobs again")
+			}
 
-		r0 := refreshes()
-		e.becomeServable(t) // jobs
-		i1126WaitFor(t, 20*time.Second, "FV-2 RED: the first transition did not re-resolve the cell", func() bool { return refreshes() > r0 })
-		if cache.ServableRemarkHeldForTest(jobs.gvr, e.key) {
-			t.Fatal("FV-2 RED: the jobs record outlived the jobs transition")
-		}
-		fv1787WantProvisional(t, "FV-2 after the first transition", gizmos.gvr, e.key, nil)
-		fv1787WantNoFrame(t, "FV-2 (a declined re-resolve)", frames)
-		// Still never served: a read resolves live (jobs from its informer, one
-		// dial for the type that is still cold).
-		mid, dials := e.serve(t, c681A)
-		if dials != 1 || bytes.Count(mid.Body.Bytes(), []byte(fv1787Marker)) != 1 {
-			t.Fatalf("FV-2 RED: the read between the transitions is not live (dials %d): %s", dials, s425Trunc(mid.Body.Bytes()))
-		}
-		fv1787WantProvisional(t, "FV-2 after the live read", gizmos.gvr, e.key, mid.Body.Bytes())
-
-		gizmosServable(t, releaseGizmos)
-		fv1787WantFrame(t, "FV-2 (the second transition)", frames, e.key)
-		i1126WaitFor(t, 10*time.Second, "FV-2 RED: the cell does not show both objects", func() bool { return markers(e.key, fv1787Marker) == 2 })
-		fv1787WantOrdinary(t, "FV-2", gizmos.gvr, e.key)
-		e.wantServedFromTheCell(t, "FV-2")
-	})
-
-	// Two objects that exist (and changed before either informer synced). At
-	// the first transition the refresher reads the still-cold type with its own
-	// credential and stores the result as an ordinary cell, as it always did;
-	// that answer is the object BEFORE its change. The second type's record
-	// must survive that write: its transition is the only thing that will ever
-	// correct the cell.
-	t.Run("existing", func(t *testing.T) {
-		e, releaseGizmos := setup(t)
-		e.ownDialAnswers(t)
-		fv1787OwnDialAnswers(t, e.c681Env, gizmos, "1")
-		rec := e.firstView(t, fv1787OwnDial)
-		e.wantRefreshKey(t, "FV-2", rec)
-		fv1787WantProvisional(t, "FV-2 jobs", jobs.gvr, e.key, rec.Body.Bytes())
-		fv1787WantProvisional(t, "FV-2 gizmos", gizmos.gvr, e.key, rec.Body.Bytes())
-		frames, unsub := cache.SubscribeRefresh(map[string]struct{}{e.key: {}})
-		defer unsub()
-
-		e.becomeServable(t) // jobs
-		fv1787WantFrame(t, "FV-2 (the first transition)", frames, e.key)
-		i1126WaitFor(t, 10*time.Second, "FV-2: the cell holds the jobs object from its informer", func() bool {
-			return markers(e.key, fv1787Marker) == 1 && markers(e.key, fv1787OwnDial) == 1
+			releaseGizmos()
+			i1126WaitFor(t, 20*time.Second, "gizmos becomes servable", func() bool { return cache.Global().IsServable(gizmos.gvr) })
+			fv1787WantFrame(t, "FV-2 (the last transition)", frames, e.key)
+			i1126WaitFor(t, 10*time.Second, "FV-2 RED: the cell does not show both objects as their informers hold them", func() bool {
+				cell, ok := cache.ResolvedCache().GetNoTouch(e.key)
+				return ok && bytes.Count(cell.RawJSON, []byte(fv1787Marker)) == 2 && !bytes.Contains(cell.RawJSON, []byte(fv1787OwnDial))
+			})
+			fv1787WantOrdinary(t, "FV-2", gizmos.gvr, e.key)
+			e.wantServedFromTheCell(t, "FV-2")
 		})
-		if cell, _ := cache.ResolvedCache().GetNoTouch(e.key); cell.Provisional() {
-			t.Fatal("PRE: the refresher's write at the first transition is an ordinary cell")
-		}
-		if !cache.ServableRemarkHeldForTest(gizmos.gvr, e.key) {
-			t.Fatal("FV-2 RED: the write at the first transition dropped the record of the type that is still cold: nothing will ever replace the gizmo as it was before it changed")
-		}
-
-		gizmosServable(t, releaseGizmos)
-		fv1787WantFrame(t, "FV-2 (the second transition)", frames, e.key)
-		i1126WaitFor(t, 10*time.Second, "FV-2 RED: the cell does not show both objects as their informers hold them", func() bool {
-			return markers(e.key, fv1787Marker) == 2 && markers(e.key, fv1787OwnDial) == 0
-		})
-		fv1787WantOrdinary(t, "FV-2", gizmos.gvr, e.key)
-		e.wantServedFromTheCell(t, "FV-2")
-	})
+	}
 }
 
 // FV-W — the widget twin: a widget whose RESTAction GETs pub/late1 of a cold
@@ -878,6 +1053,9 @@ func TestIssue1787_FVL_AProvisionalCellStoredAfterTheTransitionIsEnqueuedAtOnce(
 			g.External.Bump()
 			g.Forbidden.BumpProvisional(c681CMs, false, true)
 		},
+		"object, the background's dial": func(g cache.PutGateSinks) {
+			g.Forbidden.BumpProvisional(c681CMs, false, false)
+		},
 	}
 	for name, bump := range shapes {
 		t.Run(name, func(t *testing.T) {
@@ -887,10 +1065,7 @@ func TestIssue1787_FVL_AProvisionalCellStoredAfterTheTransitionIsEnqueuedAtOnce(
 			marks := n1080CaptureMarks(t)
 			_, g := cache.WithChildPutGateSinks(context.Background())
 			bump(g)
-			if plain := cache.PutGateVerdict(g, "restactions"); plain.Store() {
-				t.Fatalf("PRE: without the viewer's rule the verdict must decline: %+v", plain)
-			}
-			v := cache.PutGateVerdict(g, "restactions").ForViewer()
+			v := cache.PutGateVerdict(g, "restactions")
 			if !v.Provisional() {
 				t.Fatalf("PRE: not a provisional verdict: %+v", v)
 			}
@@ -909,49 +1084,65 @@ func TestIssue1787_FVL_AProvisionalCellStoredAfterTheTransitionIsEnqueuedAtOnce(
 	}
 }
 
-// FV-S — the first-view rule is applied by the two handlers that answer a
-// viewer, and by nothing else: no background writer (refresher, seeds, prewarm,
-// the full-list cell) can store a provisional cell.
-func TestIssue1787_FVS_OnlyTheViewerHandlersApplyTheFirstViewRule(t *testing.T) {
-	root := filepath.Join("..", "..", "..") // go/snowplow
-	var got []string
-	scanned := 0
-	for _, dir := range []string{"internal", "cmd", "apis"} {
-		base := filepath.Join(root, dir)
-		if _, err := os.Stat(base); err != nil {
-			continue
-		}
-		err := filepath.WalkDir(base, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-				return err
-			}
-			b, rerr := os.ReadFile(path)
-			if rerr != nil {
-				return rerr
-			}
-			scanned++
-			for _, line := range strings.Split(string(b), "\n") {
-				code := line
-				if i := strings.Index(code, "//"); i >= 0 {
-					code = code[:i]
-				}
-				if strings.Contains(code, ".ForViewer(") {
-					rel, _ := filepath.Rel(root, path)
-					got = append(got, filepath.ToSlash(rel))
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
+// FV-L (the record) — the record of an awaited read is the pivot's, made where
+// the pivot fell through and before the dial. A type that turned servable
+// while the dial was in flight is still recorded, and fired at once; so a
+// resident cell whose resolve then ends without a store (a declined refresh)
+// is not left with a transition that already passed. Only a resident key is
+// recorded, and an inert resolve records nothing.
+func TestIssue1787_FVL_TheRecordOfAnAwaitedReadIsMadeBeforeTheDial(t *testing.T) {
+	c681Setup(t) // configmaps is servable: the transition passed while the dial was in flight
+	cache.RegisterServableRemarkExpvarForTest()
+	cache.Deps().SetStore(cache.ResolvedCache())
+	marks := n1080CaptureMarks(t)
+	in := cache.ResolvedKeyInputs{CacheEntryClass: "restactions", Name: "lr1787"}
+	key := cache.ComputeKey(in)
+	ctx := cache.WithL1KeyContext(context.Background(), key)
+
+	cache.RecordAwaitedRead(ctx, c681CMs)
+	if rec, _, _, held := cache.ServableRemarkStatsForTest(); rec != 0 || held != 0 {
+		t.Fatalf("FV-L RED: a key with no resident cell was recorded (recorded %d, held %d)", rec, held)
 	}
-	if scanned < 200 {
-		t.Fatalf("the census scanned only %d files: its scope is wrong (the arm cannot fail)", scanned)
+	if !cache.ResolvedCache().PutResolved(fixtureStoreVerdict, key, &cache.ResolvedEntry{RawJSON: []byte(`{"served":true}`), Inputs: &in}) {
+		t.Fatal("PRE: the resident cell was not stored")
 	}
-	sort.Strings(got)
-	want := []string{"internal/handlers/dispatchers/restactions.go", "internal/handlers/dispatchers/widgets.go"}
-	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("FV-S RED: the first-view rule (PutVerdict.ForViewer) is applied in %v, want exactly %v", got, want)
+	cache.RecordAwaitedRead(cache.WithInert(ctx), c681CMs)
+	if rec, _, _, _ := cache.ServableRemarkStatsForTest(); rec != 0 || marks.has(key) {
+		t.Fatalf("FV-L RED: an inert resolve recorded an awaited read (recorded %d)", rec)
+	}
+	cache.RecordAwaitedRead(ctx, c681CMs)
+	i1126WaitFor(t, 10*time.Second, "FV-L RED: an awaited read whose type turned servable during the dial was not recorded: the transition is lost", func() bool {
+		return marks.has(key)
+	})
+	if rec, enq, _, held := cache.ServableRemarkStatsForTest(); rec != 1 || enq != 1 || held != 0 {
+		t.Fatalf("recorded/enqueued/held = %d/%d/%d, want 1/1/0", rec, enq, held)
+	}
+}
+
+// FV-T — a cold type whose informer is torn down (its CRD is deleted, or
+// relisted for a schema change) releases the cells recorded against it: the
+// transition they await will not come from that informer, and a cell that
+// still awaits a type gets no other refresh.
+func TestIssue1787_FVT_AnInformerTornDownReleasesItsCells(t *testing.T) {
+	k := fv1787Kinds[2] // the CRD-served kind
+	e := fv1787Setup(t, k, fv1787Opts{paths: []string{k.path}})
+	first := e.firstView(t, fv1787NotFound)
+	fv1787WantProvisional(t, "FV-T", k.gvr, e.key, first.Body.Bytes())
+	marks := n1080CaptureMarks(t)
+	skipped0 := cache.RefreshSkippedUnservedForTest()
+
+	cache.Global().RemoveResourceType(k.gvr)
+	i1126WaitFor(t, 10*time.Second, "FV-T RED: the torn-down type's cell was not handed to the refresher", func() bool {
+		return marks.has(e.key)
+	})
+	time.Sleep(200 * time.Millisecond) // a second hand-over would land now
+	marks.mu.Lock()
+	n := marks.keys[e.key]
+	marks.mu.Unlock()
+	if _, _, _, held := cache.ServableRemarkStatsForTest(); n != 1 || held != 0 || cache.ServableRemarkHeldForTest(k.gvr, e.key) {
+		t.Fatalf("FV-T RED: the release handed the cell over %d times and left %d records, want one refresh and no record", n, held)
+	}
+	if got := cache.RefreshSkippedUnservedForTest() - skipped0; got != 0 {
+		t.Fatalf("FV-T RED: the release was dropped as work for a cell that still awaits a type (%d)", got)
 	}
 }

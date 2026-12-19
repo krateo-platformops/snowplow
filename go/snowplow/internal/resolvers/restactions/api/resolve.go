@@ -1314,6 +1314,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			// snowplow_resolve_collection_lists. gctx is this item's
 			// own (dispatchOneCall's local), never a peer's.
 			awaited = pivotAwaits(gctx, fallCtx, call)
+			noteAwaitedRead(r.ctx, awaited)
 			gctx = fallCtx
 		} else if raw, served, fallCtx, denied := dispatchViaInformer(gctx, call); denied != nil {
 			// #961 — the requester may not make this LIST: the same answer,
@@ -1345,6 +1346,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			return nil
 		} else {
 			awaited = pivotAwaits(gctx, fallCtx, call)
+			noteAwaitedRead(r.ctx, awaited)
 			gctx = fallCtx // #988 — the pivot's fall-through reason (see above)
 		}
 	}
@@ -1458,9 +1460,6 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 				// exist: a definite answer, with its canonical body.
 				r.recordDefiniteNotFound(dictMu, itemErrs, id, i, call, definiteNF)
 			} else {
-				if isAuthorizedNotFound(ierr) {
-					noteNotServableNotFound(r.ctx, call) // #1787
-				}
 				var itemErr error
 				if !call.ContinueOnError {
 					itemErr = fmt.Errorf("api %s item %d failed: %w", id, i, ierr)
@@ -1483,6 +1482,15 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			// (no truncation — #313 C-A); the returned dispatch label
 			// captures whether the in-process resolve fired.
 			dispatch = feedRawOrResolved(raw, "internal-rest-config")
+			if awaited.ok {
+				// #1787 — the service-account dial answered a read the informer
+				// is not servable for yet: a PROVISIONAL read. This dial leaves
+				// no external touch and no stage error, so nothing else would
+				// keep the answer out of the store as an ordinary, served
+				// cell; counted, the Put gate stores the resolve as a
+				// provisional cell instead (cache/put_verdict.go).
+				noteProvisionalRead(r.ctx, awaited, false, false)
+			}
 		}
 		// Ship #6 — see depthForLog (support.go).
 		depth := depthForLog(r.ctx, r.log, dictMu, dict)
@@ -1824,8 +1832,8 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		} else if awaited.ok && requesterOwnDial(gctx, apiCall) {
 			// #1787 — the requester's own dial answered a read the informer is
 			// not servable for yet: a PROVISIONAL read. The external touch above
-			// stands; this dial is counted apart, so that a handler answering a
-			// viewer can keep a provisional cell for it (cache/provisional.go).
+			// stands; this dial is counted apart, so that the Put gate stores
+			// the resolve as a provisional cell (cache/provisional.go).
 			noteProvisionalRead(r.ctx, awaited, false, true)
 		}
 	}
@@ -1850,7 +1858,6 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		// below.
 		ownDenied, isOwnDenied := classifyOwnDialForbidden(gctx, apiCall, call, res)
 		ownNotFound, isOwnNotFound := classifyOwnDialNotFound(gctx, apiCall, call, res)
-		noteNotServableOwnDial(gctx, apiCall, call, res, isOwnNotFound) // #1787
 		var failLevel slog.Level
 		switch {
 		case isOwnDenied:

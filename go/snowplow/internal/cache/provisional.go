@@ -18,66 +18,82 @@
 // created or changed. The resident-cell hook (servable_remark.go) had no cell
 // to refresh and no subscriber to push to.
 //
-// THE FIX. Such a read is PROVISIONAL: a read of a type whose informer is
-// registered and NOT SERVABLE YET (AwaitsServable). The api
-// resolver records it exactly as before (the same body, the same stage
-// outcome, the same external touch) and only COUNTS it apart
-// (PerIdentityForbiddenSink.BumpProvisional). The Put gate still declines the
-// resolve for every writer, exactly as before, but it remembers when
-// provisional reads are the ONLY obstacle (provisionalOnly), and the two
-// handlers that answer a viewer (the /call RESTAction and widget handlers) turn
-// that decline into the store of a provisional cell (PutVerdict.ForViewer):
+// THE SAME GAP, IN THE BACKGROUND. The refresher, the seeds and the prewarm
+// passes read through the service-account dial, which leaves no external touch:
+// its answer for a type that is not servable yet WAS stored, as an ordinary
+// cell, served to every reader of the key, with the same nothing to invalidate
+// it (and, for a type that never becomes servable, nothing ever).
+//
+// THE RULE. A read of a type whose informer is registered and NOT SERVABLE YET
+// (AwaitsServable, decided by the informer pivot before the dial) is a
+// PROVISIONAL read, and a resolve that made one NEVER PRODUCES A SERVED CELL,
+// whoever resolved it and whatever the dial answered: it produces a cell that
+// becomes servable at the transition. The api resolver records the read exactly
+// as before (the same body, the same stage outcome, the same external touch)
+// and COUNTS it apart (PerIdentityForbiddenSink.BumpProvisional). The Put gate
+// (PutGateVerdict), when provisional reads are the only thing between the
+// resolve and a store (provisionalOnly), stores it as a PROVISIONAL cell, for
+// every writer: the two /call handlers, the refresher, the seeds, the shell
+// walker. The one difference between writers is not in the cache: a viewer's
+// handler also answers its own request with the live result.
 //
 //   - NEVER SERVED. A customer read of a provisional cell is a miss
-//     (getCore): the request resolves live under its own identity, as it did
-//     when nothing was stored. So no identity is ever answered from a stored
-//     answer that nothing can invalidate, before or after the informer is
-//     servable, and a type that never becomes servable costs what it cost
-//     before (one apiserver call per read).
-//   - ARMED. The cell is resident, so the response stamps the refresh key
-//     (#548) and the browser subscribes. The cell holds the bytes of the last
-//     live answer of its key, which the /refreshes arm catch-up (#1324)
-//     compares the tab's digest against.
-//   - REFRESHED AT THE TRANSITION. The store records (GVR -> key) on the
-//     servable-transition set as it stores the cell, under its own lock. When
-//     the GVR becomes servable the #1787 hook hands the key to the refresher,
-//     which re-resolves it under the cell's own identity: the informer answers
-//     now, so the write is an ordinary cell holding its dependency edges, and a
-//     changed answer is published to the armed subscriber. That forced
-//     re-resolve is also what sees an object created or changed before the
-//     sync, whose initial-replay ADD records no dependency event.
+//     (getCore): the request resolves live under its own identity. So no
+//     identity is answered from a stored answer that nothing can invalidate.
+//   - ARMED. The cell is resident, so a /call response stamps the refresh key
+//     (#548) and the browser subscribes.
+//   - REFRESHED AT THE TRANSITION, AND ONLY THEN. The store records
+//     (GVR -> key) on the servable-transition set as it stores the cell, under
+//     its own lock. When the GVR becomes servable the #1787 hook hands the key
+//     to the refresher, which re-resolves it under the cell's own identity: the
+//     informer answers now, so the write is an ordinary cell holding its
+//     dependency edges, announced to the armed subscribers. That re-resolve is
+//     also what sees an object created or changed before the sync (the initial
+//     replay records no dependency event), and every other dependency as it is
+//     then. Until then nothing re-resolves the cell (unservedAwaiting): refresh
+//     work is for served cells, and a refresh of this one would answer nobody.
+//     A seed that meets a cold type is therefore a DEFERRED seed: the cell it
+//     stores is filled at the transition, with no viewer involved.
 //
 // FRAMES. A provisional cell was never served, so no subscriber holds "its"
 // bytes: each holds the live answer of its own /call. The publish gate's
 // compare against a provisional prior is therefore void
 // (provisionalPriorOutcome, put_outcome.go). The ordinary cell that replaces it
 // is announced to every armed subscriber, whatever its bytes: one frame per
-// awaited type per viewer, answered by a hit. A provisional answer that
-// replaces a provisional one (the next live read of the key) announces nothing,
-// whatever its bytes: a live answer may differ from read to read (a list
-// envelope carries the apiserver's moving resourceVersion), and announcing it
-// would keep every subscriber refetching for as long as the type is cold.
+// viewer, answered by a hit. A provisional answer that replaces a provisional
+// one (the next live read of the key) announces nothing, whatever its bytes: a
+// live answer may differ from read to read (a list envelope carries the
+// apiserver's moving resourceVersion), and announcing it would keep every
+// subscriber refetching for as long as the type is cold. For the same reason
+// the /refreshes arm catch-up never compares a tab against a provisional cell
+// (dispatchers.BehindKeys).
 //
-// SEVERAL TYPES. A cell awaits every not-yet-servable type its resolve read,
-// and each record leaves only at ITS type's transition (or with the cell). A
-// re-resolve at the first transition that still reads another cold type either
-// is declined (the cell stays provisional) or is stored by the refresher as it
-// always stored such a resolve; in both cases the other type's record is still
-// there, and its transition re-resolves the cell again.
+// SEVERAL TYPES. A cell awaits every not-yet-servable type its resolve read.
+// Each record leaves at ITS type's transition (or with the cell, or when the
+// type's informer is torn down); the cell is re-resolved when the last one
+// has left.
+//
+// A SERVED CELL WHOSE TYPE STOPS BEING SERVABLE (a broken watch, a type no
+// longer confirmed). The cell stays served until something re-resolves it (a
+// dependency mark, the keep-warm). That resolve reads the type by a dial, so
+// its result is a provisional cell: it replaces the served one, the
+// subscribers are told (they held the served bytes), and from then on every
+// read of the key is live until the type is servable again.
 //
 // A TYPE THAT NEVER BECOMES SERVABLE (its LIST is refused, its type is never
 // confirmed) keeps its cells provisional: every read of them is live and
-// answers what the apiserver answers, as before.
+// answers what the apiserver answers, and no background work re-dials them
+// while they are resident. A provisional cell is bounded like every cell of
+// its class (entry TTL, maximum entry age, the LRU); after it expires a seed
+// pass that meets the unit again resolves it once and stores a new one.
 //
-// WHY ONLY A VIEWER'S HANDLER. A provisional cell is not content: it is the
-// anchor of a subscription for someone who was answered live. A background
-// resolve (the refresher, a seed, a prewarm pass) answers no viewer, and the
-// full-list cell is read as INPUT by other resolves: for all of them the Put
-// gate's verdict is unchanged. A refresh of a provisional cell that is declined
-// is declined like any refresh (#547) and the cell stays, still never served.
+// THE CELLS READ AS INPUT hold no provisional cell (holdsProvisional): for the
+// full list a resolve that awaits a type is a transient decline
+// (PutReasonAwaitsServable), a resident one goes known-stale and is read
+// through (#547), and the transition re-resolves it (RecordAwaitedRead).
 //
 // NO NEW KEY DIMENSION, no timer, no TTL, no knob, no resource or page
-// knowledge: the cell is keyed and bounded like every per-identity cell, and
+// knowledge: the cell is keyed and bounded like every cell of its class, and
 // the only thing that tells it apart is this mark, which the store sets from
 // the Put verdict and nothing else can set.
 package cache
@@ -105,9 +121,23 @@ import (
 // afterProvisionalPut). So a not-synced fall-through asks the watcher only
 // whether the informer exists: a GVR whose registration was refused (an
 // unserved group, an unwatchable resource) has none, and its reads are not
-// awaited. The not-servable reason is also what a servable informer's failed
-// marshal falls through with (informer_dispatch.go), so under it the watcher
-// must still say not servable.
+// awaited.
+//
+// THE SECOND LOOK under the not-servable reason. The pivot uses that one
+// reason for two different facts: the informer is not servable, and a SERVABLE
+// informer whose answer could not be built (a failed marshal, a list envelope
+// over the size ceiling: informer_dispatch.go). The second is not awaited: no
+// transition is ahead, and treating it as awaited would loop (a provisional
+// cell, recorded, fired at once because the type is servable, re-resolved, the
+// same rejection, provisional again). So under that reason the watcher must
+// still say not servable. The look runs on the pivot's goroutine with no I/O
+// between the pivot's decision and it; a type that turns servable in that gap
+// is read as the second fact, the read is not counted, and the resolve is
+// stored or declined as it was before #1787. That is safe for the store: the
+// dial runs after the informer synced, so whatever changes after its answer
+// reaches the cell as a dependency event. Telling the two facts apart
+// without the look needs a fall-through reason of its own, which is a change
+// of the pivot's closed reason vocabulary: not made here.
 //
 // A ctx that is not a resolve's carries no reason (WithFallthroughScope) and
 // answers false, as do a nil or passthrough watcher. No side effect: it never
@@ -134,22 +164,31 @@ func AwaitsServable(ctx context.Context, gvr schema.GroupVersionResource) bool {
 }
 
 // provisionalAnswer is the mark of a provisional verdict and of the cell it
-// stores: the GVRs whose servability the answer awaits, and the decline the
-// store replaced (what a customer read of the cell is told it missed for).
-// Immutable once built.
+// stores: the GVRs whose servability the answer awaits. Immutable once built.
 type provisionalAnswer struct {
-	gvrs     []schema.GroupVersionResource
-	declined PutReason
+	gvrs []schema.GroupVersionResource
 }
 
 // provisionalOnly returns the awaited GVRs when the ONLY thing between this
-// resolve and a store is its provisional reads: with those set aside, every
-// stage error is a per-identity definite answer, no external endpoint was
-// touched and the class is identity-bound (DenialOnly's own conditions). nil
-// otherwise. declined is the reason of the decline it is attached to.
-func provisionalOnly(g PutGateSinks, class string, declined PutReason) *provisionalAnswer {
+// resolve and a store is its provisional reads: with those set aside, what is
+// left is a resolve the class stores. nil otherwise (and with no provisional
+// read at all).
+//
+//   - an identity-bound class: every remaining stage error is a per-identity
+//     definite answer and no other external endpoint was touched (DenialOnly's
+//     own conditions);
+//   - an identity-free class: no stage error at all, provisional ones
+//     included (a named object's NotFound becomes a per-identity definite
+//     answer at the transition, which a shared cell never holds), and no other
+//     external endpoint touched;
+//   - never a degraded resolve, and never a class that holds no provisional
+//     cell (holdsProvisional).
+func provisionalOnly(g PutGateSinks, class string) *provisionalAnswer {
 	stage, external, gvrs := g.Forbidden.provisionalCounts()
-	if len(gvrs) == 0 || g.Stage.Degraded() || IsIdentityFreeClass(class) {
+	if len(gvrs) == 0 || g.Stage.Degraded() || !holdsProvisional(class) {
+		return nil
+	}
+	if IsIdentityFreeClass(class) && g.Stage.Count() > 0 {
 		return nil
 	}
 	if g.Stage.Count() != g.Forbidden.Stage()+stage {
@@ -158,23 +197,25 @@ func provisionalOnly(g PutGateSinks, class string, declined PutReason) *provisio
 	if g.External.Count()-g.Forbidden.External()-external > 0 {
 		return nil
 	}
-	return &provisionalAnswer{gvrs: gvrs, declined: declined}
+	return &provisionalAnswer{gvrs: gvrs}
 }
 
-// Provisional reports whether the verdict stores a PROVISIONAL cell (#1787):
-// only ForViewer produces one.
+// holdsProvisional reports whether class may hold a provisional cell. A
+// provisional cell is safe because its one reader, the customer read, misses it
+// (getCore). A cell read as INPUT by other resolves, also by background ones
+// that read without a customer's touch, holds none: the full list apiref
+// slices pages out of, and the apistage content cell (which no Put-gate verdict
+// writes today). A resolve of such a cell that awaits a type is not stored
+// (PutReasonAwaitsServable); a resident one is then known-stale, which its
+// readers already read through (#547), and it is rebuilt by the re-resolve at
+// the transition (its own, RecordAwaitedRead; and the one of the widget cell
+// sliced from it, which is provisional).
+func holdsProvisional(class string) bool {
+	return class != CacheEntryClassRAFullList && class != CacheEntryClassApistage
+}
+
+// Provisional reports whether the verdict stores a PROVISIONAL cell (#1787).
 func (v PutVerdict) Provisional() bool { return v.decision == PutStore && v.provisional != nil }
-
-// ForViewer applies the first-view rule (#1787) of the handlers that answer a
-// viewer: a decline whose only obstacle is provisional reads becomes the store
-// of a provisional cell. Every other verdict — a store, a declared write, a
-// touch of any other endpoint, any other stage error — is returned unchanged.
-func (v PutVerdict) ForViewer() PutVerdict {
-	if v.decision == PutStore || v.provisional == nil {
-		return v
-	}
-	return PutVerdict{decision: PutStore, provisional: v.provisional}
-}
 
 // stamp marks entry, ahead of a gated write v allowed, as provisional or not
 // FROM THE VERDICT: the one writer of that mark, so no Put site can store a
@@ -194,14 +235,49 @@ func (e *ResolvedEntry) Provisional() bool { return e != nil && e.provisional !=
 var (
 	provisionalStoredTotal      atomic.Uint64
 	provisionalReadThroughTotal atomic.Uint64
+	// refreshSkippedUnservedTotal: refresh work not done because its cell is
+	// never served and still awaits a type (unservedAwaiting).
+	refreshSkippedUnservedTotal atomic.Uint64
 )
+
+// unservedAwaiting reports whether key's cell is one no reader is served from
+// that still has its refresh trigger ahead of it: a provisional cell recorded
+// against at least one type that has not turned servable. REFRESH WORK IS FOR
+// SERVED CELLS: re-resolving such a cell before that transition answers nobody
+// (every reader of it resolves live) and can only store another provisional
+// cell, announced to nobody. So a dependency mark, a keep-warm or re-mint
+// enqueue and a seed pass leave it alone; the transition of the last type it
+// awaits re-resolves it, and that resolve reads every dependency as it is
+// then. A provisional cell with no record left (its transition's re-resolve
+// did not store an ordinary cell) is not held back: any refresh may retry it.
+func (c *ResolvedCacheStore) unservedAwaiting(key string) bool {
+	if c == nil || !servableRemarks.hasKey(key) {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	el, ok := c.index[key]
+	return ok && el.Value.(*lruItem).entry.provisional != nil
+}
+
+// UnservedAwaiting is unservedAwaiting on the process store, for the writers
+// outside this package that decide whether to re-resolve a resident cell (the
+// seed passes).
+func UnservedAwaiting(key string) bool { return ResolvedCache().unservedAwaiting(key) }
+
+// NoteRefreshSkippedUnserved counts one piece of refresh work not done because
+// its cell is unservedAwaiting.
+func NoteRefreshSkippedUnserved() { refreshSkippedUnservedTotal.Add(1) }
+
+// RefreshSkippedUnservedForTest reports that count.
+func RefreshSkippedUnservedForTest() uint64 { return refreshSkippedUnservedTotal.Load() }
 
 // noteProvisionalPutLocked records a provisional cell, as it is written under
 // key, against every GVR it awaits. c.mu held, called by putCoreLocked: the
 // store lock is what ties the record to the cell (RemoveL1Key drops it when the
 // key leaves). An ordinary cell replacing a provisional one leaves the records
-// alone: each leaves at its own GVR's transition, which re-resolves the cell
-// (a refresher write that still read a cold type is owed exactly that).
+// alone: each leaves at its own GVR's transition, whose re-resolve of an
+// ordinary cell is an ordinary refresh.
 func (c *ResolvedCacheStore) noteProvisionalPutLocked(key string, entry *ResolvedEntry) {
 	if entry.provisional == nil {
 		return

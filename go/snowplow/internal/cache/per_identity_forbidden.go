@@ -100,10 +100,11 @@ type PerIdentityForbiddenSink struct {
 	// SERVABLE YET (AwaitsServable). provExternal counts those the requester's
 	// own dial made (each bumped the ExternalTouchedSink once); provStage counts
 	// those that ended as a stage error (a named object's NotFound that holds
-	// every N1 / N2 condition but the watcher's authority). Counted apart from
-	// the definite ones, so DenialOnly and GenuineExternal read exactly what
-	// they read before; only the first-view rule (PutVerdict.ForViewer) reads
-	// these.
+	// every N1 / N2 condition but the watcher's authority); a read that is
+	// neither (the service-account dial answering an object or a list) is in
+	// provGVRs alone. Counted apart from the definite ones, so DenialOnly and
+	// GenuineExternal read exactly what they read before; only the Put gate's
+	// provisional rules (PutGateVerdict, provisionalOnly) read these.
 	provMu       sync.Mutex
 	provStage    int64
 	provExternal int64
@@ -132,7 +133,9 @@ func (s *PerIdentityForbiddenSink) BumpExternal() {
 // informer pivot declined only because gvr's informer is registered and not
 // servable yet. stageError: the read ended as a stage error that is provisional
 // (the named object's NotFound). external: the read was the requester's own
-// dial, which bumped the ExternalTouchedSink once. Called at most once per dial.
+// dial, which bumped the ExternalTouchedSink once. Neither: a dial that left
+// nothing else on the sinks (the service account's, answering an object or a
+// list). Called at most once per dial.
 func (s *PerIdentityForbiddenSink) BumpProvisional(gvr schema.GroupVersionResource, stageError, external bool) {
 	for cur := s; cur != nil; cur = cur.parent {
 		cur.provMu.Lock()
@@ -166,6 +169,13 @@ func (s *PerIdentityForbiddenSink) provisionalCounts() (stage, external int64, g
 		gvrs = append(gvrs, g)
 	}
 	return s.provStage, s.provExternal, gvrs
+}
+
+// readProvisionally reports whether the resolve made at least one provisional
+// read.
+func (s *PerIdentityForbiddenSink) readProvisionally() bool {
+	_, _, gvrs := s.provisionalCounts()
+	return len(gvrs) > 0
 }
 
 // Provisional returns the provisional stage-error count and the provisional

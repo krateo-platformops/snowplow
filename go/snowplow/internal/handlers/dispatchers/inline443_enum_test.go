@@ -179,7 +179,7 @@ var cacheAllow443 = map[string]cacheClass443{
 	"RecordApiserverFallthrough": telemetry443,
 	// #1787 — records (gvr, L1 key) for the servable-transition refresh; its own
 	// body returns first on cache.Inert, so an inert resolve records nothing.
-	"RecordNotServableDecline":          gatedInCache443,
+	"RecordAwaitedRead":                 gatedInCache443,
 	"RecordClusterListCellColdFallback": telemetry443,
 	"RecordClusterListCellWarm":         telemetry443,
 	// #563 — RecordRefDenied replaces RecordPrewarmRefDenied at the single

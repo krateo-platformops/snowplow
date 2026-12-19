@@ -5,8 +5,11 @@ package api
 // informer is registered and not servable yet, and the read is dialled. That
 // dial stands in for the informer: once the informer is servable it answers
 // this very read. The resolver records the dial exactly as before and only
-// COUNTS it apart on the per-identity sink, so that the handler answering a
-// viewer can keep a provisional cell for the resolve.
+// COUNTS it apart on the per-identity sink, so that the Put gate never stores
+// the resolve as an ordinary cell, whoever resolves it and whatever the dial
+// answers: it is stored as a provisional cell, made ordinary by the re-resolve
+// at the type's transition. It also records, where the pivot falls through and
+// before the dial, that the resolve's key read the type (noteAwaitedRead).
 
 import (
 	"context"
@@ -70,6 +73,18 @@ func requesterOwnDial(gctx context.Context, apiCall *templates.API) bool {
 // typedNotFound reports whether res is the apiserver's typed 404 NotFound.
 func typedNotFound(res *response.Status) bool {
 	return res != nil && res.Code == http.StatusNotFound && res.Reason == response.StatusReasonNotFound
+}
+
+// noteAwaitedRead records, for a read the pivot awaits (a.ok), that the
+// resolve's key read a.gvr before that type was servable
+// (cache.RecordAwaitedRead: a resident cell of the key is refreshed when the
+// type becomes servable). Called where the pivot falls through, before the
+// dial: the decision does not depend on what the dial answers or on when the
+// type turns servable.
+func noteAwaitedRead(ctx context.Context, a awaitedRead) {
+	if a.ok {
+		cache.RecordAwaitedRead(ctx, a.gvr)
+	}
 }
 
 // noteProvisionalRead counts one provisional read on the resolve's

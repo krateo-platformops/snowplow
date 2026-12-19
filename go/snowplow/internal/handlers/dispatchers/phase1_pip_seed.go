@@ -774,6 +774,31 @@ func seedSkipDecision(ctx context.Context, mode seedScopeMode, handle cacheHandl
 		)
 		return true
 	}
+	// #1787 — BEFORE the per-mode switch, for EVERY mode: a resident
+	// PROVISIONAL cell (cache/provisional.go) is not a warm cell, and it is
+	// never served. While it still awaits a type, re-resolving it warms
+	// nothing and only re-dials the apiserver for an answer that would be
+	// stored as another provisional cell: the type's transition re-resolves it,
+	// and that resolve records every dependency edge (the gvr-discovered
+	// pass's reason to re-resolve). Refresh work is for served cells. With no
+	// type left to await (its transition's re-resolve did not store an ordinary
+	// cell) nothing is ahead to refresh it, so the pass resolves it like an
+	// absent cell, whatever its age.
+	if entry, live := handle.GetNoTouch(key); live && entry != nil && entry.Provisional() {
+		if !cache.UnservedAwaiting(key) {
+			return false
+		}
+		cache.NoteRefreshSkippedUnserved()
+		slog.Default().Debug("phase1.seed.skip.awaits_servable",
+			slog.String("subsystem", "cache"),
+			slog.String("mode", mode.String()),
+			slog.String("class", class),
+			slog.String("target", target),
+			slog.String("effect", "this (unit,cohort) key holds a provisional cell that awaits a type whose informer "+
+				"is not servable yet; it is re-resolved when the type becomes servable (#1787)"),
+		)
+		return true
+	}
 	switch mode {
 	case seedModeBoot:
 		// #376 — GetNoTouch: this seedModeBoot liveness read (after the Lever-A

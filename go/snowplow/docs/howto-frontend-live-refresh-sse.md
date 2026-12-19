@@ -102,8 +102,11 @@ object is not there yet) and it now carries the two headers too. Nothing
 changes for the client: arm as usual. One event arrives when the type is
 loaded (refetch: the answer then comes from snowplow's cache and reflects
 anything that changed meanwhile), and later ones on each change, as for any
-armed key. A page whose stages read several such types gets events as they
-are loaded, the last one when all of them are.
+armed key. A page whose stages read several such types gets that event when
+the last of them is loaded. Until it arrives no event is sent for the key
+(every request for it is answered from the apiserver, so a reload always shows
+the current state); a type that never loads (snowplow may not list it) sends
+none.
 
 Two more response headers are in the same CORS `ExposedHeaders` list, for a
 browser-side reader (the bench's Chrome driver); the SPA ignores both.

@@ -3,11 +3,16 @@ package cache
 // provisional_1787_test.go — #1787, the first view (provisional.go), at the
 // cache level: the Put-gate verdict, the store, and the write-site census.
 //
-//	V   the verdict: a resolve whose ONLY obstacle is provisional reads (the
-//	    requester's own dial of a type that is not servable yet, whatever it
-//	    answered; a named object's NotFound) is the decline it always was for
-//	    every writer, and the store of a provisional cell only through
-//	    ForViewer. Every other input is unchanged by ForViewer.
+//	V   the verdict: a resolve whose ONLY obstacle is provisional reads (a read
+//	    of a type that is not servable yet, by the requester's own dial or the
+//	    service account's, whatever it answered) is the store of a provisional
+//	    cell, for every writer; with anything else beside them it is the
+//	    decline it always was; a class whose cells are read as input holds no
+//	    provisional cell and declines. Over every combination a resolve can
+//	    record, a provisional read is never stored as an ordinary cell.
+//	R   refresh work is for served cells: a provisional cell that still awaits
+//	    a type is not a refresh target (a dirty mark, a dequeue), and is one
+//	    again once its last record left.
 //	K   a child sink forwards its provisional reads to the enclosing resolve.
 //	A   AwaitsServable follows the pivot's fall-through reason and the watcher
 //	    (provisional_awaits_1787_test.go, against a real watcher).
@@ -39,10 +44,11 @@ var (
 // the totals: own404 is the requester's own dial answering a named object's
 // NotFound (a stage error and an external touch), sa404 the same on an SA dial
 // (a stage error), own200 the requester's own dial answering an object or a
-// list (an external touch).
+// list (an external touch), sa200 the same on an SA dial (nothing else: the
+// read that was stored before the awaits_servable rule).
 type in1787 struct {
 	stage, forbStage, forbExt, ext int64
-	own404, sa404, own200          int
+	own404, sa404, own200, sa200   int
 	write, degraded                bool
 	class                          string
 }
@@ -62,6 +68,9 @@ func sinks1787(c in1787) PutGateSinks {
 	for i := 0; i < c.own200; i++ {
 		g.Forbidden.BumpProvisional(gvr1787b, false, true)
 	}
+	for i := 0; i < c.sa200; i++ {
+		g.Forbidden.BumpProvisional(gvr1787b, false, false)
+	}
 	if c.write {
 		g.External.MarkDeclaredWrite()
 	}
@@ -71,74 +80,141 @@ func sinks1787(c in1787) PutGateSinks {
 	return g
 }
 
-func TestIssue1787_V_OnlyAViewersHandlerStoresAProvisionalCell(t *testing.T) {
+func TestIssue1787_V_AProvisionalOnlyResolveIsStoredAsAProvisionalCell(t *testing.T) {
 	const (
 		declT = PutDeclineTransient
 		declP = PutDeclinePermanent
 		ra    = "restactions"
+		wc    = CacheEntryClassWidgetContent
+		fl    = CacheEntryClassRAFullList
 	)
-	cases := []struct {
-		name string
-		in   in1787
-		// The verdict every writer gets, and whether ForViewer turns it into the
-		// store of a provisional cell.
-		decision    PutDecision
-		reason      PutReason
-		provisional bool
-	}{
-		{"a named 404, SA dial", in1787{stage: 1, sa404: 1, class: ra}, declT, PutReasonStageError, true},
-		{"a named 404, the requester's own dial", in1787{stage: 1, ext: 1, own404: 1, class: ra}, declP, PutReasonStageError, true},
-		{"an object or a list, the requester's own dial", in1787{ext: 1, own200: 1, class: ra}, declP, PutReasonExternal, true},
-		{"a widget", in1787{ext: 1, own200: 1, class: "widgets"}, declP, PutReasonExternal, true},
-		{"beside definite denials", in1787{stage: 2, forbStage: 2, forbExt: 1, ext: 2, own200: 1, class: ra}, declP, PutReasonStageError, true},
-		{"several reads of two types", in1787{stage: 2, ext: 4, own404: 1, sa404: 1, own200: 3, class: ra}, declP, PutReasonStageError, true},
-
-		{"a named 404 beside any other stage error", in1787{stage: 2, sa404: 1, class: ra}, declT, PutReasonStageError, false},
-		{"an own-dial read beside any other stage error", in1787{stage: 1, ext: 1, own200: 1, class: ra}, declP, PutReasonStageError, false},
-		{"a named 404 beside a genuine external touch", in1787{stage: 1, ext: 1, sa404: 1, class: ra}, declP, PutReasonStageError, false},
-		{"an own-dial read beside a genuine external touch", in1787{ext: 2, own200: 1, class: ra}, declP, PutReasonExternal, false},
-		{"an own-dial 404 beside a genuine external touch", in1787{stage: 1, ext: 2, own404: 1, class: ra}, declP, PutReasonStageError, false},
-		{"on a degraded resolve", in1787{sa404: 1, degraded: true, class: ra}, declT, PutReasonStageError, false},
-		{"in an identity-free class", in1787{ext: 1, own200: 1, class: CacheEntryClassWidgetContent}, declP, PutReasonExternal, false},
-		{"beside a declared write", in1787{ext: 1, own200: 1, write: true, class: ra}, declP, PutReasonDeclaredWrite, false},
-		{"a plain stage error", in1787{stage: 1, class: ra}, declT, PutReasonStageError, false},
-		{"a genuine external touch", in1787{ext: 1, class: ra}, declP, PutReasonExternal, false},
-	}
-	for _, c := range cases {
-		v := PutGateVerdict(sinks1787(c.in), c.in.class)
-		if v.Store() || v.decision != c.decision || v.Reason() != c.reason || v.Provisional() || v.DenialOnly() {
-			t.Errorf("%s: every writer's verdict is %+v, want the %v/%s decline it always was", c.name, v, c.decision, c.reason)
-		}
-		fv := v.ForViewer()
-		switch {
-		case c.provisional && (!fv.Store() || !fv.Provisional() || fv.DenialOnly() || fv.ExternalTTL() || fv.provisional.declined != c.reason):
-			t.Errorf("V RED (%s): ForViewer = %+v, want the store of a provisional cell that remembers the %s decline", c.name, fv, c.reason)
-		case !c.provisional && fv != v:
-			t.Errorf("V RED (%s): ForViewer changed a verdict whose obstacle is not provisional reads alone: %+v -> %+v", c.name, v, fv)
-		}
-		// The widget's external-TTL opt-in never stores a read that carried the
-		// requester, provisional or not; the first-view rule applies after it.
-		if c.provisional {
-			if tv := v.WithExternalTTL(true); tv != v || !tv.ForViewer().Provisional() {
-				t.Errorf("V RED (%s): the external-TTL opt-in changed a provisional decline: %+v", c.name, tv)
-			}
-		}
-	}
-	// A store is never made provisional, and stays a store.
-	for _, in := range []in1787{{class: ra}, {stage: 1, forbStage: 1, class: ra}} {
+	// The resolves whose only obstacle is provisional reads: every writer's
+	// verdict is the store of a provisional cell.
+	for name, in := range map[string]in1787{
+		"a named 404, SA dial":                             {stage: 1, sa404: 1, class: ra},
+		"a named 404, the requester's own dial":            {stage: 1, ext: 1, own404: 1, class: ra},
+		"an object or a list, the requester's own dial":    {ext: 1, own200: 1, class: ra},
+		"an object or a list, SA dial":                     {sa200: 1, class: ra},
+		"a widget, own dial":                               {ext: 1, own200: 1, class: "widgets"},
+		"a widget, SA dial":                                {sa200: 1, class: "widgets"},
+		"beside definite denials":                          {stage: 2, forbStage: 2, forbExt: 1, ext: 2, own200: 1, class: ra},
+		"an SA read beside definite denials":               {stage: 1, forbStage: 1, sa200: 2, class: ra},
+		"several reads of two types":                       {stage: 2, ext: 4, own404: 1, sa404: 1, own200: 3, sa200: 1, class: ra},
+		"an identity-free shell, SA dial":                  {sa200: 1, class: wc},
+		"an identity-free shell, the requester's own dial": {ext: 1, own200: 1, class: wc},
+	} {
 		v := PutGateVerdict(sinks1787(in), in.class)
-		if fv := v.ForViewer(); !v.Store() || fv != v || fv.Provisional() {
-			t.Errorf("V RED: ForViewer changed a store: %+v -> %+v", v, fv)
+		if !v.Store() || !v.Provisional() || v.DenialOnly() || v.ExternalTTL() || v.Reason() != PutReasonNone {
+			t.Errorf("V RED (%s): the verdict is %+v, want the store of a provisional cell", name, v)
+		}
+		// The widget's external-TTL opt-in leaves it alone.
+		if tv := v.WithExternalTTL(true); tv != v {
+			t.Errorf("V RED (%s): the external-TTL opt-in changed a provisional store: %+v", name, tv)
+		}
+	}
+	// Anything else beside the provisional reads: the decline it always was.
+	// And a class that holds no provisional cell (a cell read as input)
+	// declines the one read nothing else forbids, an SA dial's answer.
+	for _, c := range []struct {
+		name     string
+		in       in1787
+		decision PutDecision
+		reason   PutReason
+	}{
+		{"a named 404 beside any other stage error", in1787{stage: 2, sa404: 1, class: ra}, declT, PutReasonStageError},
+		{"an own-dial read beside any other stage error", in1787{stage: 1, ext: 1, own200: 1, class: ra}, declP, PutReasonStageError},
+		{"an SA read beside any other stage error", in1787{stage: 1, sa200: 1, class: ra}, declT, PutReasonStageError},
+		{"a named 404 beside a genuine external touch", in1787{stage: 1, ext: 1, sa404: 1, class: ra}, declP, PutReasonStageError},
+		{"an own-dial read beside a genuine external touch", in1787{ext: 2, own200: 1, class: ra}, declP, PutReasonExternal},
+		{"an SA read beside a genuine external touch", in1787{ext: 1, sa200: 1, class: ra}, declP, PutReasonExternal},
+		{"an own-dial 404 beside a genuine external touch", in1787{stage: 1, ext: 2, own404: 1, class: ra}, declP, PutReasonStageError},
+		{"a named 404 on a degraded resolve", in1787{sa404: 1, degraded: true, class: ra}, declT, PutReasonStageError},
+		{"an SA read on a degraded resolve", in1787{sa200: 1, degraded: true, class: ra}, declT, PutReasonStageError},
+		{"a named 404 in an identity-free class", in1787{stage: 1, sa404: 1, class: wc}, declT, PutReasonStageError},
+		{"a denial beside an SA read in an identity-free class", in1787{stage: 1, forbStage: 1, sa200: 1, class: wc}, declT, PutReasonStageError},
+		{"an own-dial read beside a declared write", in1787{ext: 1, own200: 1, write: true, class: ra}, declP, PutReasonDeclaredWrite},
+		{"an SA read beside a declared write", in1787{sa200: 1, write: true, class: ra}, declP, PutReasonDeclaredWrite},
+		{"a full list, SA dial", in1787{sa200: 1, class: fl}, declT, PutReasonAwaitsServable},
+		{"a full list, SA dial, beside definite denials", in1787{stage: 1, forbStage: 1, sa200: 1, class: fl}, declT, PutReasonAwaitsServable},
+		{"a full list, a named 404", in1787{stage: 1, sa404: 1, class: fl}, declT, PutReasonStageError},
+		{"a full list, the requester's own dial", in1787{ext: 1, own200: 1, class: fl}, declP, PutReasonExternal},
+		{"an apistage content cell, SA dial", in1787{sa200: 1, class: CacheEntryClassApistage}, declT, PutReasonAwaitsServable},
+		{"a plain stage error", in1787{stage: 1, class: ra}, declT, PutReasonStageError},
+		{"a genuine external touch", in1787{ext: 1, class: ra}, declP, PutReasonExternal},
+	} {
+		v := PutGateVerdict(sinks1787(c.in), c.in.class)
+		if v.Store() || v.decision != c.decision || v.Reason() != c.reason || v.Provisional() || v.DenialOnly() || v.provisional != nil {
+			t.Errorf("V RED (%s): the verdict is %+v, want the %v/%s decline", c.name, v, c.decision, c.reason)
+		}
+	}
+	// No provisional read: the stores of main.
+	for _, in := range []in1787{{class: ra}, {stage: 1, forbStage: 1, class: ra}, {class: fl}, {class: wc}} {
+		if v := PutGateVerdict(sinks1787(in), in.class); !v.Store() || v.Provisional() || v.DenialOnly() != (in.stage > 0) {
+			t.Errorf("V RED: a resolve with no provisional read is %+v, want an ordinary store", v)
 		}
 	}
 	// Missing sinks stay unobserved.
-	if fv := PutGateVerdict(PutGateSinks{}, ra).ForViewer(); fv.Store() || fv.Reason() != PutReasonUnobserved {
-		t.Errorf("V RED: ForViewer admitted an unobserved resolve: %+v", fv)
+	if v := PutGateVerdict(PutGateSinks{}, ra); v.Store() || v.Reason() != PutReasonUnobserved {
+		t.Errorf("V RED: an unobserved resolve was admitted: %+v", v)
 	}
 	// The GVRs awaited travel with the verdict.
-	fv := PutGateVerdict(sinks1787(in1787{stage: 1, ext: 2, own404: 1, own200: 1, class: ra}), ra).ForViewer()
-	if !fv.Provisional() || len(fv.provisional.gvrs) != 2 {
-		t.Fatalf("V RED: the provisional verdict awaits %v, want both GVRs", fv.provisional)
+	v := PutGateVerdict(sinks1787(in1787{stage: 1, ext: 2, own404: 1, own200: 1, class: ra}), ra)
+	if !v.Provisional() || len(v.provisional.gvrs) != 2 {
+		t.Fatalf("V RED: the provisional verdict awaits %v, want both GVRs", v.provisional)
+	}
+}
+
+// The invariant behind the rule, over every combination of what a resolve can
+// record: a resolve that made a provisional read is NEVER stored as an ordinary
+// cell, by any class; and a provisional cell is only ever stored for a class
+// that holds one, from a resolve that is not degraded and declares no write.
+func TestIssue1787_V_AProvisionalReadIsNeverStoredAsAnOrdinaryCell(t *testing.T) {
+	bits := []int{0, 1}
+	n, provisional, declined := 0, 0, 0
+	for _, class := range []string{"restactions", "widgets", CacheEntryClassWidgetContent, CacheEntryClassRAFullList, CacheEntryClassApistage} {
+		for _, other := range []int64{0, 1} { // a stage error that is neither definite nor provisional
+			for _, forb := range []int64{0, 1} { // a definite per-identity denial (a stage error, own dial)
+				for _, genuine := range []int64{0, 1} { // a genuine external touch
+					for _, own404 := range bits {
+						for _, sa404 := range bits {
+							for _, own200 := range bits {
+								for _, sa200 := range bits {
+									for _, flags := range []int{0, 1, 2, 3} {
+										in := in1787{
+											stage:     other + forb + int64(own404+sa404),
+											forbStage: forb, forbExt: forb,
+											ext:    forb + genuine + int64(own404+own200),
+											own404: own404, sa404: sa404, own200: own200, sa200: sa200,
+											write: flags&1 != 0, degraded: flags&2 != 0, class: class,
+										}
+										n++
+										v := PutGateVerdict(sinks1787(in), class)
+										read := own404+sa404+own200+sa200 > 0
+										if read && v.Store() && !v.Provisional() {
+											t.Fatalf("V RED: %+v is stored as an ORDINARY cell although it made a provisional read: %+v", in, v)
+										}
+										if !read && v.provisional != nil {
+											t.Fatalf("V RED: %+v made no provisional read and is marked: %+v", in, v)
+										}
+										if v.Provisional() {
+											provisional++
+											if !holdsProvisional(class) || in.write || in.degraded || other+genuine > 0 {
+												t.Fatalf("V RED: %+v is stored as a provisional cell: %+v", in, v)
+											}
+										} else if read {
+											declined++
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if n != 5*2*2*2*16*4 || provisional == 0 || declined == 0 {
+		t.Fatalf("the grid ran %d combinations (%d provisional, %d declined): it proves nothing", n, provisional, declined)
 	}
 }
 
@@ -154,9 +230,8 @@ func TestIssue1787_K_AChildSinkForwardsItsProvisionalReads(t *testing.T) {
 		if stage, external := g.Forbidden.Provisional(); stage != 1 || external != 2 {
 			t.Errorf("K RED: the %s sink counts %d/%d provisional stage errors / own dials, want 1/2", name, stage, external)
 		}
-		v := PutGateVerdict(g, "widgets")
-		if v.Store() || !v.ForViewer().Provisional() {
-			t.Errorf("K RED: the %s verdict is %+v, want a decline only ForViewer stores", name, v)
+		if v := PutGateVerdict(g, "widgets"); !v.Provisional() {
+			t.Errorf("K RED: the %s verdict is %+v, want the store of a provisional cell", name, v)
 		}
 	}
 }
@@ -168,7 +243,7 @@ func provisionalVerdict1787(t *testing.T, gvrs ...schema.GroupVersionResource) P
 		g.External.Bump()
 		g.Forbidden.BumpProvisional(gvr, false, true)
 	}
-	v := PutGateVerdict(g, "restactions").ForViewer()
+	v := PutGateVerdict(g, "restactions")
 	if !v.Provisional() {
 		t.Fatalf("setup: not a provisional verdict: %+v", v)
 	}
@@ -206,8 +281,8 @@ func TestIssue1787_S_AProvisionalCellIsResidentRecordedAndNeverServed(t *testing
 	// A customer read is a miss, with the reason a declined resolve leaves.
 	hit0, miss0 := c.hitTotal.Load(), c.missTotal.Load()
 	e, res := c.GetReportingMiss(key)
-	if e != nil || res.Miss != LookupDeclined || res.Decline != DeclineExternal {
-		t.Fatalf("S RED: a customer read of a provisional cell returned entry=%v result=%+v, want the miss of the decline the store replaced", e != nil, res)
+	if e != nil || res.Miss != LookupDeclined || res.Decline != DeclineAwaitsServable {
+		t.Fatalf("S RED: a customer read of a provisional cell returned entry=%v result=%+v, want a declined miss (awaits_servable)", e != nil, res)
 	}
 	if e, ok := c.Get(key); ok || e != nil {
 		t.Fatal("S RED: Get served a provisional cell")
@@ -228,8 +303,7 @@ func TestIssue1787_S_AProvisionalCellIsResidentRecordedAndNeverServed(t *testing
 	}
 
 	// The refresher's replace with an ordinary answer: the cell is served. The
-	// records stay: each leaves at its own type's transition, which re-resolves
-	// the cell (the replace may itself have read a type that is still cold).
+	// records stay: each leaves at its own type's transition.
 	if !c.ReplaceResolvedIfGenRefresh(ctx, fixtureStoreVerdict, key, entry1787(`{"object":true}`), c.CaptureGen(key)).Stored() {
 		t.Fatal("S RED: the ordinary answer did not replace the provisional cell")
 	}
@@ -325,6 +399,103 @@ func TestIssue1787_S_ACellThatLeavesTheStoreLeavesTheRecord(t *testing.T) {
 	c.DeleteForTest(key)
 	if ServableRemarkHeldForTest(gvr1787a, key) {
 		t.Fatal("S RED: an evicted provisional cell is still recorded")
+	}
+}
+
+// R — refresh work is for served cells. A provisional cell that still awaits a
+// type is not a refresh target; it is one again when its last record has left
+// (the transition's own enqueue comes after the drain), and an ordinary cell
+// always is, record or not.
+func TestIssue1787_R_ACellThatIsNeverServedAndStillAwaitsATypeIsNoRefreshTarget(t *testing.T) {
+	c := store1787(t)
+	const key = "k1787-r"
+	if c.unservedAwaiting(key) {
+		t.Fatal("R RED: an absent key awaits")
+	}
+	if !c.PutResolved(provisionalVerdict1787(t, gvr1787a, gvr1787b), key, entry1787(`{"a":1}`)) {
+		t.Fatal("setup: the provisional store")
+	}
+	if !c.unservedAwaiting(key) {
+		t.Fatal("R RED: a provisional cell recorded against two cold types is a refresh target")
+	}
+	// The first type's transition drains its record: the cell still awaits the
+	// second one.
+	if got := servableRemarks.drain(gvr1787a); len(got) != 1 || !c.unservedAwaiting(key) {
+		t.Fatalf("R RED: after the first of two transitions the cell must still await (drained %v)", got)
+	}
+	// The last one: nothing is ahead to refresh it, so refresh work may.
+	if got := servableRemarks.drain(gvr1787b); len(got) != 1 || c.unservedAwaiting(key) {
+		t.Fatalf("R RED: with its last record gone the provisional cell is still held back (drained %v)", got)
+	}
+	// An ordinary cell with a record (a declined refresh of a served cell) is a
+	// refresh target.
+	const served = "k1787-r-served"
+	if !c.PutResolved(fixtureStoreVerdict, served, entry1787(`{"b":1}`)) || !c.recordServableRemarkIfResident(gvr1787a, served) {
+		t.Fatal("setup: the served cell and its record")
+	}
+	if c.unservedAwaiting(served) {
+		t.Fatal("R RED: a served cell with a record is not a refresh target")
+	}
+	// The record is made only for a resident key, under the store lock.
+	if c.recordServableRemarkIfResident(gvr1787a, "k1787-r-absent") || ServableRemarkHeldForTest(gvr1787a, "k1787-r-absent") {
+		t.Fatal("R RED: a key with no resident cell was recorded")
+	}
+}
+
+// R (the refresher) — the same rule in the refresher itself. A dirty mark on a
+// provisional cell that awaits a type is dropped at admission: nothing queued,
+// no trigger left behind. A refresh queued by another road (the store's
+// proactive refresh, a mark taken before the cell became provisional) is
+// skipped at the dequeue. Neither resolves. With the record gone, the
+// transition's mark refreshes the cell.
+func TestIssue1787_R_TheRefresherDoesNotResolveACellThatStillAwaitsAType(t *testing.T) {
+	CompleteRBACSnapshotForTest(t)
+	c, _, reResolves := start383(t)
+	servableRemarks.reset()
+	t.Cleanup(servableRemarks.reset)
+	k, in := key383("r1787")
+	if !c.PutResolved(provisionalVerdict1787(t, gvr1787a), k, &ResolvedEntry{RawJSON: []byte(`"p"`), Inputs: &in}) {
+		t.Fatal("setup: the provisional store")
+	}
+	r := refresherSingleton()
+	skipped0, enq0 := refreshSkippedUnservedTotal.Load(), r.enqueueTotal.Load()
+
+	// Admission: a remark carrying two moved GVRs (the first goes through the
+	// trigger-merge hook, the last through the dirty-mark hook).
+	Deps().enqueueRemark(k, []schema.GroupVersionResource{gvr1787b, g383Dep})
+	if d := refreshSkippedUnservedTotal.Load() - skipped0; d != 1 {
+		t.Fatalf("R RED: a dirty mark on a provisional cell that awaits a type was not dropped (skipped %d)", d)
+	}
+	if d := r.enqueueTotal.Load() - enq0; d != 0 {
+		t.Fatalf("R RED: the dropped mark was queued %d time(s)", d)
+	}
+	if v, ok := r.triggerGVRByKey.Load(k); ok {
+		t.Fatalf("R RED: the dropped mark left orphan triggers %+v (consumed only by a dequeue that does not come)", v)
+	}
+
+	// The dequeue: an enqueue that did not pass the admission.
+	enqueueRefreshForTest(k)
+	waitFor(t, 5*time.Second, "R RED: a queued refresh of a provisional cell that awaits a type was not skipped at the dequeue", func() bool {
+		return refreshSkippedUnservedTotal.Load()-skipped0 == 2
+	})
+	time.Sleep(50 * time.Millisecond)
+	if n := reResolves.Load(); n != 0 {
+		t.Fatalf("R RED: the refresher resolved a cell nobody is served from %d time(s)", n)
+	}
+	if e, ok := c.GetNoTouch(k); !ok || !e.Provisional() {
+		t.Fatal("R RED: the skipped refresh changed the cell")
+	}
+
+	// The transition drained the record: its mark is a refresh.
+	if got := servableRemarks.drain(gvr1787a); len(got) != 1 {
+		t.Fatalf("setup: drained %v", got)
+	}
+	Deps().enqueueRemark(k, []schema.GroupVersionResource{gvr1787a})
+	waitFor(t, 5*time.Second, "R RED: with its record gone the cell is still not refreshed", func() bool {
+		return reResolves.Load() == 1
+	})
+	if d := refreshSkippedUnservedTotal.Load() - skipped0; d != 2 {
+		t.Fatalf("R RED: the transition's own mark was counted as skipped (%d)", d)
 	}
 }
 

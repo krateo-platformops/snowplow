@@ -1963,6 +1963,8 @@ func (rw *ResourceWatcher) removeResourceTypeWithReason(gvr schema.GroupVersionR
 	teardownStep(gvr, "stop_closed")
 	// Purge every per-GVR map entry so no state outlives the informer.
 	rw.deletePerGVRStateLocked(gvr)
+	// #1787 — nothing awaits an informer that is gone.
+	rw.releaseServableRemarksLocked(gvr)
 
 	slog.Info("cache.resource_type.removed",
 		slog.String("subsystem", "cache"),
