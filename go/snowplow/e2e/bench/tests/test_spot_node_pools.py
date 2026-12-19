@@ -666,3 +666,35 @@ def test_each_guard_has_a_mutant_that_the_checks_catch(up, guard):
     real = {"gke": gke, "nodes": nodes}[module]
     assert CHECKS[check](up, real) == [], guard            # the real code passes the check
     assert CHECKS[check](up, mutant(module, old, new)) != [], guard      # the mutant fails it
+
+
+# ─── B1: a re-evaluation keeps the node check ───────────────────────────────
+
+def test_reevaluate_derives_the_node_check_and_passes_it_in_run606s_place(tmp_path):
+    from bench import reevaluate
+    cases = {
+        "identity": ("".join(json.dumps(r) + "\n" for r in (_reading("up", 1.0), _reading("collect", 2.0))), None, True),
+        "old readings": (json.dumps({"kind": "node_platforms", "phase": "up", "state": "read", "nodes": []}) + "\n",
+                         None, False),
+        "lost readings, the log says": (None, f"[10:00:00] {reevaluate.NODE_BASELINE_LOG}\n", True),
+        "an older bench": (None, "[10:00:00] === step settle ===\n", False),
+        "nothing": (None, None, None),
+    }
+    for case, (jl, log, want) in cases.items():
+        d = tmp_path / case.replace(" ", "_").replace(",", "")
+        d.mkdir()
+        if jl is not None:
+            (d / "cluster-shape-nodes.jsonl").write_text(jl)
+        if log is not None:
+            (d / "run.log").write_text(log)
+        assert reevaluate.derive(str(d))["nodes"][0] is want, case
+    src = (BENCH_DIR / "run606.sh").read_text()
+    assert f'log "{reevaluate.NODE_BASELINE_LOG}"' in src            # the marker the log fallback reads
+    d = str(tmp_path / "identity")
+    base = {"run8": (False, ""), "expect_digest": ("sha256:" + "ab" * 32, ""), "driver": ("tester", ""),
+            "settle": (True, ""), "frontend": ("none", "")}
+    on = reevaluate.argv_for(d, dict(base, nodes=(True, "")))
+    i = on.index("--nodes")
+    assert on[i + 1] == d + "/cluster-shape-nodes.jsonl"
+    assert on[i - 2] == "--snowplow-env" and on[i + 2] == "--apf"     # run606's order
+    assert "--nodes" not in reevaluate.argv_for(d, dict(base, nodes=(False, "")))

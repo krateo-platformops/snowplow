@@ -365,7 +365,9 @@ def test_reevaluate_derives_a_k6_run_dirs_settings(tmp_path):
     s = reevaluate.settings(str(_k6_run_dir(tmp_path)), {})
     assert {k: v for k, (v, _) in s.items()} == {"driver": "k6", "expect_digest": "sha256:" + "ab" * 32,
                                                  "frontend": "none", "run8": True, "browser_sessions": 4,
-                                                 "viewers": True, "settle": True}
+                                                 "viewers": True, "settle": True,
+                                                 # its run.log never names the node restart check: a bench before it
+                                                 "nodes": False}
     (tmp_path / "f").mkdir()
     s = reevaluate.settings(str(_k6_run_dir(tmp_path / "f", frontend_digest=True, frontend_tag="1.8.44")), {})
     assert s["frontend"][0] == ("1.8.44", "sha256:" + "1a" * 32)

@@ -2811,6 +2811,8 @@ node_platforms() {
                --out "$OUT/cluster-shape-nodes.jsonl" --timeout-s "$COLLECT_TIMEOUT_S" ${expect[@]+"${expect[@]}"} \
                -- "${K[@]}" 2>"$KERR")"; then
     log "$line"
+    # bench/reevaluate.py NODE_BASELINE_LOG: a re-evaluation of this run dir judges its nodes even if the readings are lost
+    [[ "$phase" == "up" ]] && log "the node restart check's baseline (environment.node_restarts) is this up reading"
   elif [[ "$phase" == "up" ]]; then
     [[ -n "$line" ]] && log "$line"
     record_failure "up FAILED: the nodes read after gke-up are not the cluster the run asked for, all Ready (the baseline of the node check)"
