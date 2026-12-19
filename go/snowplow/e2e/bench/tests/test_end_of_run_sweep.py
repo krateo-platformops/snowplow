@@ -685,8 +685,13 @@ def test_the_node_tag_carries_one_hash_after_the_clusters_own_sha8_suffixed_name
     ev = json.loads((BENCH_DIR / "bench" / "gke_operations_evidence.json").read_text())["clusters"]
     real = [c if isinstance(c, str) else (c.get("cluster") or c.get("name")) for c in ev]
     assert real and all(re.fullmatch(r"snowplow-bench-[a-z0-9]+-[0-9a-f]{8}", n) for n in real), real
-    sha = subprocess.run(["git", "-C", str(BENCH_DIR), "cat-file", "-t", "c2967676"], capture_output=True, text=True)
-    assert sha.stdout.strip() == "commit"
+    # CI's checkout is shallow (actions/checkout, no fetch-depth): the old commit is not in it, so only a full
+    # clone can confirm the sha8 is this repository's; the one-hash format below is read from the fixtures alone
+    shallow = subprocess.run(["git", "-C", str(BENCH_DIR), "rev-parse", "--is-shallow-repository"],
+                             capture_output=True, text=True)
+    if shallow.stdout.strip() != "true":
+        sha = subprocess.run(["git", "-C", str(BENCH_DIR), "cat-file", "-t", "c2967676"], capture_output=True, text=True)
+        assert sha.stdout.strip() == "commit"
     tags = {t for r in LIVE for t in r["targetTags"] if t.startswith("gke-")}
     assert len(tags) == 9 and all(sweep._ANY_NODE_TAG.fullmatch(t) for t in tags)
     assert {sweep._ANY_NODE_TAG.fullmatch(t).group(1) for t in tags} >= {OURS, TWIN}
