@@ -475,6 +475,15 @@ type ResolvedEntry struct {
 	// TTL-evicts / re-resolves as a plain entry. Set before Put; not
 	// mutated after.
 	ExternalTTL bool
+
+	// provisional — #1787 (provisional.go): non-nil marks a PROVISIONAL cell, the
+	// anchor a first view leaves when its answer awaits the servability of the
+	// GVRs listed. Such a cell is NEVER served (a customer Get reads it as a
+	// miss); it is resident so that the response can arm its refresh key and the
+	// servable transition has a cell to refresh. Stamped by the verdict-gated
+	// writes from the Put verdict (PutVerdict.stamp), the only writer; in-memory
+	// only, never wire-encoded, never part of ResolvedEntryMeta.
+	provisional *provisionalAnswer
 }
 
 // ResolvedKeyInputs is the canonical key-input bundle. The exact set
@@ -1683,6 +1692,17 @@ func (c *ResolvedCacheStore) getCore(key string, touch bool) (*ResolvedEntry, Lo
 		}
 		return nil, LookupResult{Miss: LookupPastMaxAge, AgeAtExpiry: rec.age, TTLClass: rec.class}
 	}
+	// #1787 — a PROVISIONAL cell (provisional.go) is never served: a customer
+	// Get reads it as the miss it was before the cell existed (the decline the
+	// provisional store replaced), and the request resolves live under its own
+	// identity. An internal read (GetNoTouch: the refresher's dequeue, the arm
+	// catch-up's digest) still finds the cell.
+	if touch && item.entry.provisional != nil {
+		item.lastRead = now // a viewer asked for this key: the cell is warm (#315)
+		c.missTotal.Add(1)
+		provisionalReadThroughTotal.Add(1)
+		return nil, LookupResult{Miss: LookupDeclined, Decline: DeclineReasonOfPut(item.entry.provisional.declined)}
+	}
 	// Customer-warmth effects — ONLY on the touch (customer Get) path (#376). A HIT
 	// here means a customer served this cell, so it is warm as of `now`: move to
 	// front, stamp read-recency, count the hit. GetNoTouch skips all three so an
@@ -2093,6 +2113,12 @@ func (c *ResolvedCacheStore) replaceIfGenRefresh(ctx context.Context, key string
 	// Put as changed, as #406 voids its compare. #1321 — the same verdict decides
 	// the frame (the return value).
 	identical := same != nil && el.Value.(*lruItem).entry == same
+	if prior := el.Value.(*lruItem).entry; prior.provisional != nil {
+		// #1787 — the prior is a provisional cell: the compare is void
+		// (provisionalPriorOutcome). entry is the refresher's, stamped by the
+		// gated write before this call.
+		identical = provisionalPriorOutcome(entry) == PutIdentical
+	}
 	now := c.now()
 	freshMint := c.inRemintWindowLocked(el.Value.(*lruItem), now)
 	if freshMint {
@@ -2432,6 +2458,8 @@ func (c *ResolvedCacheStore) putCoreLocked(key string, entry *ResolvedEntry, byt
 	// declined-external mark (not for an ExternalTTL entry). Every Put variant
 	// reaches this chokepoint, so no Put site can forget it.
 	unmarkDeclinedExternalOnPut(key, entry)
+	// #1787 — the servable-transition set follows the write (provisional.go).
+	c.noteProvisionalPutLocked(key, entry)
 
 	apistage := isApistageEntry(entry)
 	widgetContent := isWidgetContentEntry(entry)

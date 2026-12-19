@@ -1190,6 +1190,10 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 	// #1017 — only for a stage that targets this cluster (targetsOwnCluster):
 	// the cells and informers hold THIS cluster's objects, and a named
 	// endpointRef may name another one.
+	// #1787 — awaited: the pivot below declined this read ONLY because its
+	// type's informer is registered and not servable yet (provisional.go). Read
+	// from the pivot's own fall-through, before any dial.
+	var awaited awaitedRead
 	if resolverUseInformer() && targetsOwnCluster(gctx) {
 		if r.apistageEnabled {
 			// #443 part 2 — a caller-supplied UAF stage is dispatched as the
@@ -1309,6 +1313,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			// apiserver LIST below is labelled with it on
 			// snowplow_resolve_collection_lists. gctx is this item's
 			// own (dispatchOneCall's local), never a peer's.
+			awaited = pivotAwaits(gctx, fallCtx, call)
 			gctx = fallCtx
 		} else if raw, served, fallCtx, denied := dispatchViaInformer(gctx, call); denied != nil {
 			// #961 — the requester may not make this LIST: the same answer,
@@ -1339,6 +1344,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			)
 			return nil
 		} else {
+			awaited = pivotAwaits(gctx, fallCtx, call)
 			gctx = fallCtx // #988 — the pivot's fall-through reason (see above)
 		}
 	}
@@ -1460,6 +1466,12 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 					itemErr = fmt.Errorf("api %s item %d failed: %w", id, i, ierr)
 				}
 				r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, itemErrorValue(ierr), errSample(ierr), itemErr)
+				if isAuthorizedNotFound(ierr) && awaited.provisionalNotFound(call) {
+					// #1787 — the stage error just recorded is PROVISIONAL: an
+					// authorized GET of a named object whose type's informer is
+					// not servable yet. Recorded as it always was; counted apart.
+					noteProvisionalRead(r.ctx, awaited, true, false)
+				}
 			}
 			dispatch = "internal-rest-config-error"
 		} else {
@@ -1809,6 +1821,12 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 	if res.Status != response.StatusFailure {
 		if err := feedBytes(jsonBytes); err != nil {
 			res = response.New(http.StatusInternalServerError, err)
+		} else if awaited.ok && requesterOwnDial(gctx, apiCall) {
+			// #1787 — the requester's own dial answered a read the informer is
+			// not servable for yet: a PROVISIONAL read. The external touch above
+			// stands; this dial is counted apart, so that a handler answering a
+			// viewer can keep a provisional cell for it (cache/provisional.go).
+			noteProvisionalRead(r.ctx, awaited, false, true)
 		}
 	}
 
@@ -1931,6 +1949,12 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		r.recordItemErrorAs(reason, dictMu, itemErrs, id, i, call.ErrorKey, accumVal, bump, itemErr)
 		if isOwnDenied || isOwnNotFound {
 			notePerIdentityForbidden(r.ctx, true)
+		} else if typedNotFound(res) && requesterOwnDial(gctx, apiCall) && awaited.provisionalNotFound(call) {
+			// #1787 — the stage error just recorded is PROVISIONAL: the
+			// requester's own 404 of a named object whose type's informer is
+			// not servable yet. Recorded as it always was; counted apart (the
+			// stage error, and the external touch of this dial).
+			noteProvisionalRead(r.ctx, awaited, true, true)
 		}
 		// Fall through to the success-log line (preserves
 		// pre-0.30.95 behaviour where the

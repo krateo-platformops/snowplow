@@ -17,6 +17,10 @@
 //
 // Test fixtures write through the gated methods with a verdict of a resolve that
 // recorded nothing.
+//
+// #1787 — each verdict-gated write also stamps, from the verdict, whether the
+// cell is PROVISIONAL (PutVerdict.stamp, provisional.go): the mark has no other
+// writer, so a provisional answer cannot be stored as an ordinary cell.
 
 package cache
 
@@ -28,7 +32,10 @@ func (c *ResolvedCacheStore) PutResolved(v PutVerdict, key string, entry *Resolv
 	if !v.Store() {
 		return false
 	}
-	return c.put(key, entry)
+	v.stamp(entry)
+	stored := c.put(key, entry)
+	afterProvisionalPut(entry, stored)
+	return stored
 }
 
 // PutResolvedIfGen is putIfGen, gated by v. It reports only whether it wrote,
@@ -39,7 +46,10 @@ func (c *ResolvedCacheStore) PutResolvedIfGen(ctx context.Context, v PutVerdict,
 	if !v.Store() {
 		return false
 	}
-	return c.putIfGen(ctx, key, entry, capturedGen)
+	v.stamp(entry)
+	stored := c.putIfGen(ctx, key, entry, capturedGen)
+	afterProvisionalPut(entry, stored)
+	return stored
 }
 
 // PutResolvedIfGenOutcome is putIfGenOutcome, gated by v: PutResolvedIfGen
@@ -51,7 +61,10 @@ func (c *ResolvedCacheStore) PutResolvedIfGenOutcome(ctx context.Context, v PutV
 	if !v.Store() {
 		return PutRefused
 	}
-	return c.putIfGenOutcome(ctx, key, entry, capturedGen)
+	v.stamp(entry)
+	put := c.putIfGenOutcome(ctx, key, entry, capturedGen)
+	afterProvisionalPut(entry, put.Stored())
+	return put
 }
 
 // PutResolvedThenRemark is putThenRemark, gated by v. #1321 — it reports the
@@ -61,7 +74,10 @@ func (c *ResolvedCacheStore) PutResolvedThenRemark(ctx context.Context, v PutVer
 	if !v.Store() {
 		return PutRefused
 	}
-	return c.putThenRemark(ctx, key, entry)
+	v.stamp(entry)
+	put := c.putThenRemark(ctx, key, entry)
+	afterProvisionalPut(entry, put.Stored())
+	return put
 }
 
 // PutResolvedEndingKnownStale is putEndingKnownStale, gated by v. #1321 — it
@@ -71,7 +87,10 @@ func (c *ResolvedCacheStore) PutResolvedEndingKnownStale(ctx context.Context, v 
 	if !v.Store() {
 		return PutRefused
 	}
-	return c.putEndingKnownStale(ctx, key, entry)
+	v.stamp(entry)
+	put := c.putEndingKnownStale(ctx, key, entry)
+	afterProvisionalPut(entry, put.Stored())
+	return put
 }
 
 // ReplaceResolvedIfGen is replaceIfGen (replace a live entry, never insert),
@@ -80,7 +99,10 @@ func (c *ResolvedCacheStore) ReplaceResolvedIfGen(ctx context.Context, v PutVerd
 	if !v.Store() {
 		return false
 	}
-	return c.replaceIfGen(ctx, key, entry, capturedGen)
+	v.stamp(entry)
+	stored := c.replaceIfGen(ctx, key, entry, capturedGen)
+	afterProvisionalPut(entry, stored)
+	return stored
 }
 
 // ReplaceResolvedIfGenRefresh is replaceIfGenRefresh, gated by v. #1321 — it
@@ -89,7 +111,10 @@ func (c *ResolvedCacheStore) ReplaceResolvedIfGenRefresh(ctx context.Context, v 
 	if !v.Store() {
 		return PutRefused
 	}
-	return c.replaceIfGenRefresh(ctx, key, entry, capturedGen)
+	v.stamp(entry)
+	put := c.replaceIfGenRefresh(ctx, key, entry, capturedGen)
+	afterProvisionalPut(entry, put.Stored())
+	return put
 }
 
 // PutContentIfGen is putIfGen for a GET-only CONTENT cell. It refuses (stores

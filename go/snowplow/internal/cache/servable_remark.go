@@ -23,8 +23,10 @@
 // Put -> publishRefresh path. No new queue, no new publish path.
 //
 // BOUNDED BY REALITY. The set holds only keys that were declined for this
-// reason and were RESIDENT when declined (a first-load decline has no cell to
-// refresh: #1788). An entry leaves when its GVR becomes servable (enqueued, or
+// reason and were RESIDENT when declined, and the keys of the PROVISIONAL cells
+// a first view stores (provisional.go: the first view has no cell to refresh,
+// so it stores one that is never served, and the store records it here as it
+// writes it). An entry leaves when its GVR becomes servable (enqueued, or
 // dropped if the key is no longer resident) or when its key leaves the store
 // (RemoveL1Key, the one strip funnel). No timer, no TTL, no size knob.
 //
@@ -155,6 +157,7 @@ func (s *servableRemarkSet) reset() {
 	s.recorded.Store(0)
 	s.enqueued.Store(0)
 	s.dropped.Store(0)
+	resetProvisionalForTest()
 }
 
 // RecordNotServableDecline records that the resolve running under ctx declined
@@ -162,7 +165,8 @@ func (s *servableRemarkSet) reset() {
 // was not a definite answer. The key is ctx's L1 key; it is recorded only when
 // that cell is resident (a refresh of it was declined, #547). A no-op for an
 // inert resolve, an empty key, a GVR that is servable now, a passthrough or
-// absent watcher, and a key with no resident cell (first load, #1788).
+// absent watcher, and a key with no resident cell (the first view: its
+// provisional cell is recorded by the store when it is written, provisional.go).
 func RecordNotServableDecline(ctx context.Context, gvr schema.GroupVersionResource) {
 	key := L1KeyFromContext(ctx)
 	if key == "" || Inert(ctx) {
@@ -261,6 +265,10 @@ func registerServableRemarkExpvar() {
 				"enqueued_total": s.enqueued.Load(),
 				"dropped_total":  s.dropped.Load(),
 				"held":           uint64(max(s.n.Load(), 0)),
+				// The first view (provisional.go): provisional cells stored, and
+				// the customer reads that found one and resolved live.
+				"provisional_stored_total":       provisionalStoredTotal.Load(),
+				"provisional_read_through_total": provisionalReadThroughTotal.Load(),
 			}
 		}))
 	})

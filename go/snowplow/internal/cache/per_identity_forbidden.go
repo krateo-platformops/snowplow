@@ -95,6 +95,19 @@ var ctxKeyPerIdentityForbiddenSink = ctxKeyPerIdentityForbiddenSinkType{}
 type PerIdentityForbiddenSink struct {
 	stage    atomic.Int64
 	external atomic.Int64
+	// #1787 — the PROVISIONAL reads (provisional.go): a read the informer pivot
+	// declined to serve only because the type's informer is registered and NOT
+	// SERVABLE YET (AwaitsServable). provExternal counts those the requester's
+	// own dial made (each bumped the ExternalTouchedSink once); provStage counts
+	// those that ended as a stage error (a named object's NotFound that holds
+	// every N1 / N2 condition but the watcher's authority). Counted apart from
+	// the definite ones, so DenialOnly and GenuineExternal read exactly what
+	// they read before; only the first-view rule (PutVerdict.ForViewer) reads
+	// these.
+	provMu       sync.Mutex
+	provStage    int64
+	provExternal int64
+	provGVRs     map[schema.GroupVersionResource]struct{}
 	// parent is the enclosing resolve's sink when this is a CHILD sink
 	// (WithChildPutGateSinks, #684); every bump is forwarded to it.
 	parent *PerIdentityForbiddenSink
@@ -113,6 +126,53 @@ func (s *PerIdentityForbiddenSink) BumpExternal() {
 	for cur := s; cur != nil; cur = cur.parent {
 		cur.external.Add(1)
 	}
+}
+
+// BumpProvisional records one provisional read of gvr (#1787): a read the
+// informer pivot declined only because gvr's informer is registered and not
+// servable yet. stageError: the read ended as a stage error that is provisional
+// (the named object's NotFound). external: the read was the requester's own
+// dial, which bumped the ExternalTouchedSink once. Called at most once per dial.
+func (s *PerIdentityForbiddenSink) BumpProvisional(gvr schema.GroupVersionResource, stageError, external bool) {
+	for cur := s; cur != nil; cur = cur.parent {
+		cur.provMu.Lock()
+		if stageError {
+			cur.provStage++
+		}
+		if external {
+			cur.provExternal++
+		}
+		if cur.provGVRs == nil {
+			cur.provGVRs = map[schema.GroupVersionResource]struct{}{}
+		}
+		cur.provGVRs[gvr] = struct{}{}
+		cur.provMu.Unlock()
+	}
+}
+
+// provisionalCounts returns the provisional stage-error count, the count of
+// provisional own dials, and the GVRs awaited (empty: no provisional read).
+func (s *PerIdentityForbiddenSink) provisionalCounts() (stage, external int64, gvrs []schema.GroupVersionResource) {
+	if s == nil {
+		return 0, 0, nil
+	}
+	s.provMu.Lock()
+	defer s.provMu.Unlock()
+	if len(s.provGVRs) == 0 {
+		return 0, 0, nil
+	}
+	gvrs = make([]schema.GroupVersionResource, 0, len(s.provGVRs))
+	for g := range s.provGVRs {
+		gvrs = append(gvrs, g)
+	}
+	return s.provStage, s.provExternal, gvrs
+}
+
+// Provisional returns the provisional stage-error count and the provisional
+// own-dial count (#1787).
+func (s *PerIdentityForbiddenSink) Provisional() (stage, external int64) {
+	stage, external, _ = s.provisionalCounts()
+	return stage, external
 }
 
 // Stage returns the per-identity forbidden stage-error count.

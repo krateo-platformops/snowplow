@@ -661,10 +661,15 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 			slog.Int64("uaf_touches", uafTouchedSink.Count()),
 			slog.String("effect", "body served (200) narrowed for THIS requester; not persisted — a co-bound user would key onto the same cell and be served these rows (1.12.3 A-1; 1.13.0 folds the UAF scope into the key)"),
 		)
-	} else if verdict := cache.PutGateVerdict(cache.PutGateSinks{Stage: stageErrSink, Forbidden: forbiddenSink, External: extTouchedSink}, "restactions"); !verdict.Store() {
+	} else if verdict := cache.PutGateVerdict(cache.PutGateSinks{Stage: stageErrSink, Forbidden: forbiddenSink, External: extTouchedSink}, "restactions").ForViewer(); !verdict.Store() {
 		// The shared Put-gate verdict (cache.PutGateVerdict): a declared write
 		// (#903 F1), a stage error that is not per-identity forbidden (#681), a
 		// genuine external touch. Each reason keeps its own log and counter.
+		// #1787 — this handler answers a viewer, so a decline whose only obstacle
+		// is PROVISIONAL reads (the requester's own dial of a type whose informer
+		// is not servable yet, whatever it answered) is the store of a
+		// provisional cell instead (ForViewer, cache/provisional.go): it falls to
+		// the Put below, is never served, and arms this response.
 		// #1255 — a PERMANENT decline also evicts an older cell of this key (a
 		// #547 demand revalidation re-enters here over a resident known-stale
 		// one): no writer can ever replace it. A transient one keeps it.
@@ -777,6 +782,14 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 			// nothing to announce.
 			if putStored && verdict.DenialOnly() {
 				cache.RecordDenialOnlyPut(cache.DenialOnlyPutSiteCallRA) // #681
+			}
+			if putStored && verdict.Provisional() {
+				// #1787 — DEBUG: designed, and it repeats on every read until the
+				// type is servable (snowplow_servable_remark carries the rate).
+				log.Debug("RESTAction answer awaits an informer that is not servable yet; stored as a provisional cell",
+					slog.String("key_hash", cacheKey),
+					slog.String("effect", "body served (200) and armed; the cell is never served, and is refreshed when the type becomes servable (#1787)"),
+				)
 			}
 			if putStored {
 				// 0.30.8: record the self-dep so a DELETE on this RestAction

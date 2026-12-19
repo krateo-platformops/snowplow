@@ -375,6 +375,13 @@ var cacheAllow443 = map[string]cacheClass443{
 	// Same classification as StageErrorSink.Bump.
 	"PerIdentityForbiddenSink.BumpStage": readOnly443, "PerIdentityForbiddenSink.BumpExternal": readOnly443,
 	"PerIdentityForbiddenSinkFromContext": readOnly443,
+	// #1787: the provisional sibling of BumpStage / BumpExternal — the same
+	// per-resolve counters on the same ctx-carried sink.
+	"PerIdentityForbiddenSink.BumpProvisional": readOnly443,
+	// #1787: the fall-through reason the pivot stamped on ctx, plus whether the
+	// GVR's informer is registered and servable — two reads under the watcher's
+	// read lock; it never registers a GVR.
+	"AwaitsServable": readOnly443,
 	// #1080: the dep worker's objAbsent probe of the process watcher — an
 	// indexer read under the watcher's read lock; it never registers a GVR.
 	"WatchedAbsent":         readOnly443,

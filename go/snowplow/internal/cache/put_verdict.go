@@ -69,7 +69,7 @@ const (
 )
 
 // PutVerdict is the combined Put-gate decision for one resolve. Only
-// PutGateVerdict (and WithExternalTTL on its result) produce one.
+// PutGateVerdict (and WithExternalTTL or ForViewer on its result) produce one.
 type PutVerdict struct {
 	decision    PutDecision
 	reason      PutReason
@@ -79,6 +79,11 @@ type PutVerdict struct {
 	// requester (ExternalTouchedSink.OnlyThirdParty), the only one the external-TTL
 	// opt-in may turn into a store.
 	thirdPartyOnly bool
+	// provisional — #1787 (provisional.go). On a stage-error or external
+	// decline: provisional reads are its ONLY obstacle (the one decline
+	// ForViewer may turn into a store). On a store: the cell is provisional,
+	// and these are the GVRs it awaits.
+	provisional *provisionalAnswer
 }
 
 // Store reports whether the verdict allows the Put.
@@ -141,6 +146,12 @@ func (v PutVerdict) StorableUnderExternalTTL() bool {
 //  4. otherwise                            → store (DenialOnly when stage errors
 //     were recorded and every one was a per-identity forbidden)
 //
+// #1787 — a PROVISIONAL read (one the informer pivot declined only because the
+// type's informer is not servable yet) is, as it always was, an external touch
+// under rule 3 when the requester's own dial made it, and a stage error under
+// rule 2 when it answered a named object's NotFound. The verdict only remembers
+// when such reads are the sole obstacle, for ForViewer (provisional.go).
+//
 // A store is an ASSERTION that the resolve recorded nothing forbidding it, so
 // it needs every sink: a missing one (PutGateSinks{}, a field left out, or a
 // ctx that did not install it) reads as "unobserved", never as "nothing
@@ -162,9 +173,14 @@ func PutGateVerdict(g PutGateSinks, class string) PutVerdict {
 		// #1255 F1 — the third-party fact travels with the stage error too: an
 		// external-TTL cell's opt-in stores a clean retry of a third-party touch, so
 		// this decline does not prove THAT cell unstorable (StorableUnderExternalTTL).
-		return PutVerdict{decision: d, reason: PutReasonStageError, thirdPartyOnly: external > 0 && g.External.OnlyThirdParty()}
+		// #1787 — and so does the fact that provisional reads are its only
+		// obstacle: the decline stands for every writer; a handler answering a
+		// viewer stores a provisional cell instead (ForViewer).
+		return PutVerdict{decision: d, reason: PutReasonStageError, thirdPartyOnly: external > 0 && g.External.OnlyThirdParty(),
+			provisional: provisionalOnly(g, class, PutReasonStageError)}
 	case external > 0:
-		return PutVerdict{decision: PutDeclinePermanent, reason: PutReasonExternal, thirdPartyOnly: g.External.OnlyThirdParty()}
+		return PutVerdict{decision: PutDeclinePermanent, reason: PutReasonExternal, thirdPartyOnly: g.External.OnlyThirdParty(),
+			provisional: provisionalOnly(g, class, PutReasonExternal)} // #1787, as above
 	}
 	return PutVerdict{decision: PutStore, denialOnly: g.Stage.Count() > 0}
 }
