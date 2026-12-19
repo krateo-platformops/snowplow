@@ -129,13 +129,30 @@ def _run_json(runner: Runner, argv: list[str], deadline: float, what: str) -> tu
     return (doc, None) if isinstance(doc, dict) else (None, f"{what}'s answer is not a JSON object")
 
 
-def read_live(phase: str, kubectl: list[str], project: str, timeout_s: float, runner: Runner | None = None) -> dict:
-    """The reading: one kubectl list, one gcloud describe per node, all under ONE bound."""
+# the node list is tried again after a failure that left time in the bound (a refused connection, a 5xx): a
+# reading that could not be taken makes the run's node check undecided, so INVALID (restart_check)
+LIST_ATTEMPTS = 3
+LIST_PAUSE_S = 5.0
+
+
+def read_live(phase: str, kubectl: list[str], project: str, timeout_s: float, runner: Runner | None = None,
+              sleep=time.sleep) -> dict:
+    """The reading: one kubectl list (up to LIST_ATTEMPTS while the bound lasts), one gcloud describe per node, all
+    under ONE bound."""
     runner = runner or Runner()
     deadline = time.monotonic() + timeout_s
-    left = max(1, math.ceil(deadline - time.monotonic()))
-    nodes, why = _run_json(runner, kubectl + [f"--request-timeout={left}s", "get", "nodes", "-o", "json"],
-                           deadline, "kubectl get nodes")
+    nodes, why = None, "kubectl get nodes was not sent"
+    for attempt in range(LIST_ATTEMPTS):
+        if attempt:
+            if deadline - time.monotonic() < LIST_PAUSE_S + 1:
+                break
+            sleep(LIST_PAUSE_S)
+        left = max(1, math.ceil(deadline - time.monotonic()))
+        nodes, why = _run_json(runner, kubectl + [f"--request-timeout={left}s", "get", "nodes", "-o", "json"],
+                               deadline, "kubectl get nodes")
+        if nodes is not None:
+            break
+        why = f"{why} (attempt {attempt + 1} of {LIST_ATTEMPTS})"
     describes = {}
     for r in node_rows(nodes):
         if not (r["node"] and r["zone"]):

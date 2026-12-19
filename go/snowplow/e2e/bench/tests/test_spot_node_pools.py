@@ -373,6 +373,32 @@ def test_the_identity_comes_from_kubectls_node_list():
                           None)["provisioning_model"] == "SPOT"
 
 
+class _Flaky:
+    """A Runner whose kubectl list fails `fails` times (rc 1), then answers the cluster's nodes."""
+
+    def __init__(self, fails: int):
+        self.fails, self.calls = fails, []
+
+    def run(self, argv, timeout):
+        self.calls.append(argv)
+        if "nodes" in argv:
+            if self.fails:
+                self.fails -= 1
+                return 1, b"", b"Unable to connect to the server: EOF", False
+            return 0, json.dumps({"items": [_node(n, p) for n, p in CLUSTER]}).encode(), b"", False
+        return 1, b"", b"NOT_FOUND", False
+
+
+def test_a_failed_node_list_is_tried_again_within_the_bound():
+    r = _Flaky(2)
+    rec = nodes.read_live("collect", ["kubectl"], "p", 60, runner=r, sleep=lambda _s: None)
+    assert rec["state"] == "read" and len(rec["nodes"]) == 5 and sum("nodes" in c for c in r.calls) == 3
+    r = _Flaky(3)
+    rec = nodes.read_live("collect", ["kubectl"], "p", 60, runner=r, sleep=lambda _s: None)
+    assert rec["state"] == nodes.UNKNOWN and "(attempt 3 of 3)" in rec["why"], rec
+    assert nodes.restart_check([_reading("up", 1.0), rec])["why"].startswith("INVALID by environment (undecided): ")
+
+
 def _evaluate(tmp_path, recs) -> dict:
     tmp_path.mkdir(parents=True, exist_ok=True)
     d = tmp_path / "run"
