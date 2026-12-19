@@ -39,9 +39,6 @@ type TTLClass uint8
 const (
 	// TTLClassStore — the store-wide TTL (RESOLVED_CACHE_TTL_SECONDS, 3600 s).
 	TTLClassStore TTLClass = iota
-	// TTLClassUAFOverride — the short per-entry cap a userAccessFilter-narrowed
-	// cell carries (UAF_RESOLVED_TTL_SECONDS, 300 s).
-	TTLClassUAFOverride
 	// TTLClassOtherOverride — any other per-entry TTLOverride that is shorter
 	// than the store TTL (the catalog-unservable backstop, an external-TTL
 	// widget).
@@ -50,8 +47,6 @@ const (
 
 func (t TTLClass) String() string {
 	switch t {
-	case TTLClassUAFOverride:
-		return "uaf_override"
 	case TTLClassOtherOverride:
 		return "other_override"
 	}
@@ -59,16 +54,13 @@ func (t TTLClass) String() string {
 }
 
 // TTLClasses is the closed class set, in emit order.
-var TTLClasses = []TTLClass{TTLClassStore, TTLClassUAFOverride, TTLClassOtherOverride}
+var TTLClasses = []TTLClass{TTLClassStore, TTLClassOtherOverride}
 
 // ttlClassOfLocked classifies the TTL that governs entry: an override only when
 // it is the shorter bound (effectiveTTLLocked). Callers hold c.mu.
 func (c *ResolvedCacheStore) ttlClassOfLocked(entry *ResolvedEntry) TTLClass {
 	if entry == nil || entry.TTLOverride <= 0 || (c.ttl > 0 && entry.TTLOverride >= c.ttl) {
 		return TTLClassStore
-	}
-	if entry.Inputs != nil && entry.Inputs.HasUAF {
-		return TTLClassUAFOverride
 	}
 	return TTLClassOtherOverride
 }

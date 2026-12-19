@@ -38,7 +38,7 @@ func registerCustomerServeInstruments(m metric.Meter) error {
 	// by the recorder below (dispatchers cannot import this package). Closed attributes
 	// only: no key, no identity.
 	ageAtExpiry, err := m.Int64Histogram("snowplow_customer_serves_cold_age_at_expiry_ms",
-		metric.WithDescription("Age (ms) of the cell behind an expired_ttl / evicted_maxage cold serve when the store found it expired, by cause and ttl_class {store: the store TTL; uaf_override: the UAF_RESOLVED_TTL_SECONDS cap; other_override: any other shorter per-entry TTL}. #1265."),
+		metric.WithDescription("Age (ms) of the cell behind an expired_ttl / evicted_maxage cold serve when the store found it expired, by cause and ttl_class {store: the store TTL; other_override: a shorter per-entry TTL (catalog-unservable backstop, external-TTL widget)}. #1265."),
 		metric.WithUnit("ms"),
 		metric.WithExplicitBucketBoundaries(dispatchers.ColdAgeAtExpiryBoundsMS...))
 	if err != nil {
