@@ -949,7 +949,13 @@ func seedSkipDecision(ctx context.Context, mode seedScopeMode, handle cacheHandl
 		// re-resolved, never left to race the expiry edge.
 		// #930 — the age on the STORE clock, the one that stamped CreatedAt.
 		age := handle.Now().Sub(entry.CreatedAt)
-		if age < keepwarmAgeSkipThreshold() {
+		// #1724 — a TRACKED cell (cache.EntryTracked) has no TTL to outlive, and
+		// change tracking keeps its body fresh, so a live one is skipped at any
+		// age: the sweep re-resolves only an ABSENT cell (evicted, never seeded)
+		// and an UNTRACKED cell, which still must be re-Put before its TTL. The
+		// skip is counted with the age skips (the cohort accounting reads one
+		// counter).
+		if age < keepwarmAgeSkipThreshold() || cache.EntryTracked(key, entry) {
 			keepwarmAgeSkipTotal.Add(1)
 			slog.Default().Debug("phase1.seed.keepwarm_age_skip",
 				slog.String("subsystem", "cache"),

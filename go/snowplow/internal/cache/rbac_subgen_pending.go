@@ -241,6 +241,11 @@ func bumpTakenSubGens(t takenSubGenBumps) {
 	// publish point. Carries only the rotated subjects; every rotation takes the
 	// same reseed path (see rbac_shift_hook.go).
 	notifyRBACShift(drained)
+
+	// #1724 — drop the cells this rotation orphaned (rbac_orphan_drop.go): no
+	// timer removes a tracked cell any more, so the event that made its key
+	// unreachable does. Off this goroutine (it only schedules).
+	scheduleOrphanDrop(drained)
 }
 
 // ResetPendingSubGenBumpsForTest clears the accumulator. TEST-ONLY — production

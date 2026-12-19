@@ -716,7 +716,7 @@ func TestIssue1265_ClosedLabelSets(t *testing.T) {
 	if len(cold) != len(serveHandlerNames)*len(coldCauses) {
 		t.Fatalf("cold cells = %d, want handlers × causes", len(cold))
 	}
-	want := []string{"never_stored", "declined", "evicted", "stale_input_resolve", "expired_ttl", "evicted_maxage", "ineligible_key", "dry_run", "cache_off"}
+	want := []string{"never_stored", "declined", "evicted", "evicted_memory", "stale_input_resolve", "expired_ttl", "evicted_maxage", "ineligible_key", "dry_run", "cache_off"}
 	if len(coldCauses) != len(want) {
 		t.Fatalf("causes = %v, want %v", coldCauses, want)
 	}
