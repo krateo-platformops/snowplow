@@ -13,7 +13,12 @@ stays on standard provisioning.
   4. PREEMPTION VOIDS THE RUN: a node preempted (or restarted, recreated, replaced, not Ready) between
      the up and the collect readings of the nodes makes the arm INVALID by environment
      (environment.node_restarts), and so does a reading that is missing or was not taken;
-  5. MUTANTS: one per guard, each turns a check here red.
+  5. THE PAIR: an arm whose node check FAILed voids the pair even when the candidate restarted (that restart may be
+     the node's): INVALID over FAIL, with a precedence note; without a node_restarts FAIL a candidate restart
+     FAILs the pair as before;
+  6. THE UP READING is the node check's baseline: it must list exactly the asked nodes per pool, all Ready, or
+     run606's up step fails (a failed reading too), before any paid hour is measured;
+  7. MUTANTS: one per guard, each turns a check here red.
 
 No cloud call: the fake gcloud / kubectl of tests/test_gke_pvc_disks.py and tests/test_run606_real_sequence.py
 play GKE (tests/fake_gke_ops.py: a pool is Spot exactly when its create asked --spot) and the cluster's nodes.
@@ -32,7 +37,7 @@ from pathlib import Path
 
 import pytest
 
-from bench import gke, load606, nodes, vm606
+from bench import custlat, gke, load606, nodes, vm606
 from tests import fake_region
 from tests.test_1171_run_quotas import granted_region
 from tests.test_gke_pvc_disks import NAME, _calls, fakes, quota_line  # noqa: F401  (fixture)
@@ -122,8 +127,15 @@ def _verify_spot_with(g, rc, out):
                                                  (rc, out))[1])
 
 
+def _timeout_run(argv, **kw):
+    raise subprocess.TimeoutExpired(argv, kw.get("timeout"))
+
+
 def _unread_check(g=gke) -> list[str]:
     bad = []
+    ok, why = g.verify_spot(_spec(), dry=False, timeout=5, run=_timeout_run)
+    if ok or "did not answer within 5 s: whether the pools are Spot is unknown" not in why:
+        bad.append(f"a describe that timed out: {ok} {why}")
     for rc, out in ((1, ""), (0, "not json"), (0, "[]")):
         ok, why = _verify_spot_with(g, rc, out)
         if ok or "whether the pools are Spot is unknown" not in why:
@@ -317,6 +329,11 @@ def _restart_check(g=nodes) -> list[str]:
     chk = g.restart_check([up, _reading("collect", 2.0)])
     if chk["result"] != "PASS" or chk["value"] != 5:
         bad.append(f"unchanged nodes: {chk}")
+    # the FIRST up reading is the baseline: a later up reading (a re-read) never replaces it
+    chk = g.restart_check([up, _reading("up", 1.5, **{"loadgen-0": "boot"}),
+                           _reading("collect", 2.0, **{"loadgen-0": "boot"})])
+    if chk["result"] != "FAIL" or "loadgen-0 (loadgen) rebooted" not in str(chk.get("why")):
+        bad.append(f"a later up reading taken as the baseline: {chk}")
     for case, (changes, said) in CASES.items():
         chk = g.restart_check([up, _reading("collect", 2.0, **changes)])
         if chk["result"] != "FAIL" or not chk["why"].startswith("INVALID by environment: a node was preempted (Spot)") \
@@ -351,6 +368,82 @@ def test_a_node_preempted_restarted_or_replaced_is_invalid_by_environment():
 
 def test_a_reading_missing_or_untaken_is_undecided_never_pass():
     assert _undecided_check() == []
+
+
+def _file_check(g=nodes, tmp=None) -> list[str]:
+    """restart_check_file: a file that is missing, a directory, or holds a corrupt line never PASSes."""
+    import tempfile
+    d = Path(tmp or tempfile.mkdtemp())
+    good = "".join(json.dumps(r) + "\n" for r in (_reading("up", 1.0), _reading("collect", 2.0)))
+    (d / "corrupt.jsonl").write_text(good + "{not json\n")
+    (d / "half.jsonl").write_text(good[:len(good) // 2])
+    (d / "ok.jsonl").write_text(good)
+    bad = []
+    for path in (d / "missing.jsonl", d, d / "corrupt.jsonl", d / "half.jsonl", None):
+        try:
+            chk = g.restart_check_file(None if path is None else str(path))
+        except Exception as e:  # noqa: BLE001
+            bad.append(f"{path}: {type(e).__name__}: {e}")
+            continue
+        if chk["result"] != "FAIL" or not str(chk.get("why")).startswith("INVALID by environment (undecided): "):
+            bad.append(f"{path}: {chk}")
+    if g.restart_check_file(str(d / "ok.jsonl"))["result"] != "PASS":
+        bad.append("a whole file of unchanged nodes did not PASS")
+    return bad
+
+
+def test_an_unreadable_or_corrupt_node_file_is_undecided_never_pass(tmp_path):
+    assert _file_check(tmp=tmp_path) == []
+
+
+# ─── 6. the up reading: the asked nodes, all Ready ──────────────────────────
+
+def _up_check(g=nodes) -> list[str]:
+    asked = {"default-pool": 3, "snowplow": 1, "loadgen": 1}
+    bad = []
+    if g.up_problems(_reading("up", 1.0), asked) != []:
+        bad.append(f"the asked cluster: {g.up_problems(_reading('up', 1.0), asked)}")
+    for case, rec, said in (
+            ("a node missing", _reading("up", 1.0, **{"pool-2": "gone"}), "node pool default-pool: 2 node(s) listed, 3 asked"),
+            ("a node more", _reading("up", 1.0, **{"pool-9": "new"}), "node pool default-pool: 4 node(s) listed, 3 asked"),
+            ("not Ready", _reading("up", 1.0, **{"loadgen-0": "notready"}), "loadgen-0 (loadgen) is not Ready"),
+            ("not read", nodes.reading("up", None, {}, nodes_why="kubectl get nodes exit 1", t=1.0),
+             "the nodes were not read (kubectl get nodes exit 1)")):
+        got = g.up_problems(rec, asked)
+        if said not in got:
+            bad.append(f"{case}: {got}")
+    extra = g.up_problems(_reading("up", 1.0), {"default-pool": 3, "snowplow": 1})
+    if "node pool loadgen: 1 node(s) listed, a pool not asked for" not in extra:
+        bad.append(f"a pool not asked for: {extra}")
+    return bad
+
+
+def test_the_up_reading_must_be_the_asked_nodes_all_ready():
+    assert _up_check() == []
+    assert nodes.asked_pools(NAME, gke.DEFAULT_PROJECT, gke.DEFAULT_ZONE) == {"default-pool": 3, "snowplow": 1,
+                                                                               "loadgen": 1}
+
+
+def test_run606_fails_up_on_an_up_reading_that_is_not_the_asked_cluster():
+    src = (BENCH_DIR / "run606.sh").read_text()
+    assert '[[ "$phase" == "up" ]] && expect=(--expect-cluster "$RUN_NAME" --zone "$ZONE")' in src
+    assert 'record_failure "up FAILED: the nodes read after gke-up are not the cluster the run asked for' in src
+    # M5: the outer bound exceeds the reading's own, so the reading writes its record before any kill
+    assert 'bounded "$(( COLLECT_TIMEOUT_S + 30 ))" python3 -m bench.nodes read' in src
+    assert '--timeout-s "$COLLECT_TIMEOUT_S" ${expect[@]+"${expect[@]}"}' in src
+
+
+@pytest.mark.parametrize("knob", ["FAKE_NODE_NOT_READY", "FAKE_NODES_FAIL"])
+def test_run606_up_stops_when_the_up_reading_is_not_whole(harness, knob):  # noqa: F811
+    env, state, _, tmp = harness
+    env = dict(env, **{knob: "n1" if knob == "FAKE_NODE_NOT_READY" else "1"})
+    p = subprocess.run(["bash", str(BENCH_DIR / "run606.sh")], env=env, capture_output=True, text=True, timeout=600)
+    log = (tmp / "out" / "run.log").read_text()
+    assert p.returncode != 0
+    assert "up FAILED: the nodes read after gke-up are not the cluster the run asked for, all Ready" in log, log[-3000:]
+    assert ("n1 (snowplow) is not Ready" if knob == "FAKE_NODE_NOT_READY" else "the nodes were not read") in log
+    assert "=== step psi ===" not in log                      # the run stops at up: nothing is installed or measured
+    assert "cluster " + "snowplow-bench-1014-1300 deleted (gke-down OK)" in log   # and the cluster is torn down
 
 
 def test_the_up_reading_and_the_last_collect_reading_are_compared_in_time_order():
@@ -455,7 +548,46 @@ def test_run606_unpreempted_run_passes_the_node_check(harness):  # noqa: F811
     assert chk["result"] == "PASS" and chk["value"] == 5
 
 
-# ─── 5. MUTANTS ─────────────────────────────────────────────────────────────
+# ─── 5. the pair ────────────────────────────────────────────────────────────
+
+def _pair_arms(tmp_path, *, node_fail: str | None, other_fail: bool = False) -> dict:
+    """A pair whose candidate (B) restarted mid-run (snowplow pod REPLACED), and `node_fail` ("A", "B" or None)
+    the arm whose own node check FAILed (a Spot preemption)."""
+    from tests.test_pair_ready_time import DIG_B as PB, P14 as P, SHIFT, _down, _pair, _shift, _verdict
+    _verdict(tmp_path / "a", P, DIG_A)
+    _verdict(tmp_path / "b", _shift(_down(P, 900, 1100), SHIFT), PB)
+    for x in ("a", "b"):
+        v = json.loads((tmp_path / x / "verdict.json").read_text())
+        if node_fail and x == node_fail.lower():
+            v["verdict"] = "INVALID"
+            v["validity"].append({"check": nodes.RESTART_CHECK, "result": "FAIL",
+                                  "why": "INVALID by environment: a node was preempted (Spot) or restarted during "
+                                         "the run, so the pods on it restarted cold and the load it carried was "
+                                         "lost: n1 (snowplow) rebooted (boot ID b0 -> b1)"})
+        if other_fail and x == "b":
+            v["validity"].append({"check": "k6.stream_complete", "result": "FAIL", "why": "no end frame"})
+        (tmp_path / x / "verdict.json").write_text(json.dumps(v))
+    return _pair(tmp_path / "a", tmp_path / "b")
+
+
+@pytest.mark.parametrize("arm", ["A", "B"])
+def test_a_reclaimed_node_voids_the_pair_over_a_candidate_restart(tmp_path, arm):
+    p = _pair_arms(tmp_path, node_fail=arm)
+    assert p["verdict"] == "INVALID", (p["verdict"], p.get("notes"))
+    assert p["candidate_restarts"]["result"] == "FAIL"                     # the FAIL's own reasons are kept
+    assert any(r.startswith("customer_latency.pair.candidate_restarts") for r in p["fail_reasons"])
+    assert any(n.startswith(f"PRECEDENCE: INVALID (a node of {arm}'s cluster was preempted or restarted") and
+               "n1 (snowplow) rebooted" in n for n in p["notes"]), p["notes"]
+    assert any(nodes.RESTART_CHECK in r for r in p["invalid_reasons"]), p["invalid_reasons"]
+
+
+def test_without_a_node_restart_fail_a_candidate_restart_still_fails_the_pair(tmp_path):
+    assert _pair_arms(tmp_path / "x", node_fail=None)["verdict"] == "FAIL"
+    p = _pair_arms(tmp_path / "y", node_fail=None, other_fail=True)        # another INVALID reason: FAIL stands
+    assert p["verdict"] == "FAIL" and not any(n.startswith("PRECEDENCE: INVALID (a node") for n in p["notes"])
+
+
+# ─── 7. MUTANTS ─────────────────────────────────────────────────────────────
 
 SOURCES = {m: (BENCH_DIR / "bench" / f"{m}.py").read_text() for m in ("gke", "nodes")}
 
@@ -497,6 +629,21 @@ MUTANTS = {
                                               "undecided"),
     "a node without its identity read as unchanged": ("nodes", "    if no_id0 or no_id1:", "    if False:",
                                                       "undecided"),
+    "a describe that timed out read as Spot": (
+        "gke", '        return False, f"the describe after create did not answer within',
+        '        return True, f"the describe after create did not answer within', "unread"),
+    "the last up reading taken as the baseline": (
+        "nodes", '    up = next((r for r in rs if r.get("phase") == "up"), None)',
+        '    up = next((r for r in reversed(rs) if r.get("phase") == "up"), None)', "restart"),
+    "an unreadable node file read as PASS": (
+        "nodes", "    except (OSError, ValueError):\n        recs = []\n    return restart_check(",
+        '    except (OSError, ValueError):\n        return {"check": RESTART_CHECK, "result": "PASS"}\n'
+        "    return restart_check(", "file"),
+    "the up reading's node counts not checked": (
+        "nodes", "           if got.get(p, 0) != k]", "           if False]", "up_asked"),
+    "the up reading's Ready not checked": (
+        "nodes", '    out += [f"{_node_said(n)} is not Ready" for n in rec.get("nodes") or [] if n.get("ready") is not True]',
+        "    out += []", "up_asked"),
 }
 
 CHECKS = {
@@ -508,6 +655,8 @@ CHECKS = {
     "ungranted": lambda up, g: _ungranted_check(g),
     "restart": lambda up, g: _restart_check(g),
     "undecided": lambda up, g: _undecided_check(g),
+    "file": lambda up, g: _file_check(g),
+    "up_asked": lambda up, g: _up_check(g),
 }
 
 

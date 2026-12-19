@@ -2801,9 +2801,20 @@ node_platforms() {
     log "DRY: python3 -m bench.nodes read --phase $phase --project $PROJECT --out $OUT/cluster-shape-nodes.jsonl -- ${K[*]} (kubectl get nodes; gcloud compute instances describe per node)"
     return 0
   fi
-  if line="$(bounded "$COLLECT_TIMEOUT_S" python3 -m bench.nodes read --phase "$phase" --project "$PROJECT" \
-               --out "$OUT/cluster-shape-nodes.jsonl" --timeout-s "$COLLECT_TIMEOUT_S" -- "${K[@]}" 2>"$KERR")"; then
+  # Spot node pools (2026-12-19): the up reading is the baseline of the node check, so it must be the cluster gke-up
+  # asked for (every pool's nodes, all Ready): one that is not, or that could not be taken, fails the step now,
+  # not as an INVALID verdict hours of paid time later. The outer bound exceeds the reading's own (its kubectl and
+  # describes all under --timeout-s), so the reading ends and writes its record before the bound would kill it.
+  local expect=()
+  [[ "$phase" == "up" ]] && expect=(--expect-cluster "$RUN_NAME" --zone "$ZONE")
+  if line="$(bounded "$(( COLLECT_TIMEOUT_S + 30 ))" python3 -m bench.nodes read --phase "$phase" --project "$PROJECT" \
+               --out "$OUT/cluster-shape-nodes.jsonl" --timeout-s "$COLLECT_TIMEOUT_S" ${expect[@]+"${expect[@]}"} \
+               -- "${K[@]}" 2>"$KERR")"; then
     log "$line"
+  elif [[ "$phase" == "up" ]]; then
+    [[ -n "$line" ]] && log "$line"
+    record_failure "up FAILED: the nodes read after gke-up are not the cluster the run asked for, all Ready (the baseline of the node check)"
+    return 1
   else
     log "could not record the node CPU platforms ($phase): $(kerr_line); the verdict will say they are UNKNOWN"
   fi

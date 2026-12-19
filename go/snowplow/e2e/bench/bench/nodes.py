@@ -59,6 +59,8 @@ TYPE_LABEL = "node.kubernetes.io/instance-type"
 DESCRIBE_FIELDS = "json(name,zone,machineType,cpuPlatform,minCpuPlatform,scheduling.provisioningModel)"
 PHASES = ("up", "collect")
 RESTART_CHECK = "environment.node_restarts"
+IDENTITY = ["uid", "boot_id", "ready"]
+EXIT_NOT_AS_ASKED = 3        # read --expect-cluster: the reading is not the asked nodes, all Ready
 BY_ENV = "INVALID by environment: "                  # bench/clusterops.py's words, the same verdict
 UNDECIDED = "INVALID by environment (undecided): "
 
@@ -102,7 +104,9 @@ def platform(describe: dict | None, why: str | None) -> dict:
 def reading(phase: str, nodes: dict | None, describes: dict[str, tuple[dict | None, str | None]],
             *, nodes_why: str | None = None, t: float | None = None) -> dict:
     """One record: `describes` maps a node name to (its describe, or None, and why)."""
-    rec = {"kind": KIND, "phase": phase, "t": time.time() if t is None else t}
+    # identity: this bench records each node's uid, boot ID and Ready, and its evaluate judges them (restart_check);
+    # bench/reevaluate.py decides from it that a run dir is judged so
+    rec = {"kind": KIND, "phase": phase, "t": time.time() if t is None else t, "identity": IDENTITY}
     if nodes is None:
         return {**rec, "state": UNKNOWN, "why": nodes_why or "the nodes were not read", "nodes": []}
     rows = []
@@ -256,6 +260,30 @@ def restart_check(recs: list[dict], path: str | None = None) -> dict:
     return dict(base, value=len(first), result="PASS")
 
 
+def up_problems(rec: dict, expect: dict[str, int]) -> list[str]:
+    """What is wrong with the `up` reading against the cluster gke-up asked for (`expect`: node pool -> nodes): the
+    reading not taken, a pool with another number of nodes, a pool not asked for, a node not Ready. [] = the nodes are
+    exactly the asked ones, all Ready: the baseline every later reading is compared with (restart_check) is whole."""
+    if rec.get("state") != "read":
+        return [f"the nodes were not read ({rec.get('why')})"]
+    got: dict[str, int] = {}
+    for n in rec.get("nodes") or []:
+        got[str(n.get("pool"))] = got.get(str(n.get("pool")), 0) + 1
+    out = [f"node pool {p}: {got.get(p, 0)} node(s) listed, {k} asked" for p, k in sorted(expect.items())
+           if got.get(p, 0) != k]
+    out += [f"node pool {p}: {k} node(s) listed, a pool not asked for" for p, k in sorted(got.items()) if p not in expect]
+    out += [f"{_node_said(n)} is not Ready" for n in rec.get("nodes") or [] if n.get("ready") is not True]
+    return out
+
+
+def asked_pools(name: str, project: str, zone: str) -> dict[str, int]:
+    """node pool -> nodes, as gke-up creates the cluster `name` (bench/gke.py default_spec: count x node locations)."""
+    from bench import gke
+    spec = gke.default_spec(name, project=project, zone=zone)
+    locs = len(gke.node_locations(spec))
+    return {p.name: p.count * locs for p in (spec.platform_pool, *spec.extra_pools)}
+
+
 def restart_check_file(path: str | None) -> dict:
     """restart_check over a records file (run606's cluster-shape-nodes.jsonl); one that cannot be read holds no
     reading."""
@@ -281,6 +309,10 @@ def main(argv: list[str] | None = None) -> int:
     rd.add_argument("--project", required=True)
     rd.add_argument("--out", required=True, help="appended: one node_platforms record per reading")
     rd.add_argument("--timeout-s", type=float, default=300.0, help="the reading's ONE bound: every read together")
+    rd.add_argument("--expect-cluster", default=None,
+                    help="the run's cluster: the reading must list exactly the nodes gke-up asked for per pool, all "
+                         "Ready, or the command exits 3 (run606's up reading: the baseline of the node check)")
+    rd.add_argument("--zone", default=None, help="with --expect-cluster: the cluster's node zone")
     rp = sub.add_parser("report", help="evaluate's report-only section of a records file, as JSON")
     rp.add_argument("file")
     a = ap.parse_args(argv)
@@ -299,6 +331,11 @@ def main(argv: list[str] | None = None) -> int:
     with open(a.out, "a") as fh:
         fh.write(json.dumps(rec, sort_keys=True) + "\n")
     print(reading_line(rec))
+    if a.expect_cluster:
+        bad = up_problems(rec, asked_pools(a.expect_cluster, a.project, a.zone))
+        if bad:
+            print(f"the nodes are not the ones the run asked for, all Ready: {'; '.join(bad)}", file=sys.stderr)
+            return EXIT_NOT_AS_ASKED
     return 0
 
 

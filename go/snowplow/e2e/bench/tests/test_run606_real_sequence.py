@@ -111,6 +111,11 @@ FAKE_GCLOUD = _COMMON + fake_region.LOADER + fake_gke_ops.LOADER + textwrap.dede
         print(json.dumps(region_quotas(a[3]))); sys.exit(0)     # (tests/fake_region.py; FAKE_USAGE_<METRIC>)
     if a[:3] == ["compute", "project-info", "describe"]:       # #1171: the project's global quotas
         answer_read("project-info", project_quotas())
+    if a[:3] == ["compute", "instances", "describe"]:          # bench/nodes.py: one node's GCE instance, projected
+        print(json.dumps({"name": a[3], "zone": "europe-west4-a", "cpuPlatform": "Intel Cascade Lake",
+                          "minCpuPlatform": "Automatic", "scheduling": {"provisioningModel": "SPOT"},
+                          "machineType": "zones/europe-west4-a/machineTypes/n2-standard-8"}))
+        sys.exit(0)
     if a[:2] in (["compute", "instances"], ["compute", "forwarding-rules"], ["compute", "addresses"]) \\
             and a[2] == "list" and "--filter" not in a:          # #1173: what holds the region's addresses
         answer_read(a[1], region_list(a[1]))
@@ -148,13 +153,15 @@ FAKE_GCLOUD = _COMMON + fake_region.LOADER + fake_gke_ops.LOADER + textwrap.dede
         # FAKE_REGIONAL_NOTFOUND=1: the region answers NotFound (gcloud's real
         # text, the account a placeholder); a same-named zonal bench cluster
         # answers in the zone (#900 review: run606's teardown must not go there)
-        # #1422: the cluster was there while gke-up read its maintenance exclusion back (the first describe
-        # after the update); it is gone from then on
+        # #1422: the cluster was there through gke-up, from its create (the Spot read-back after create, 2026-12-19)
+        # to the read-back of its maintenance exclusion (the first describe after the update); it is gone from then on
         vanished = os.path.join(STATE, "vanished")
-        still_there = os.path.exists(os.path.join(STATE, "maintenance-" + a[3] + ".json")) \
-            and not os.path.exists(vanished)
+        excluded = os.path.exists(os.path.join(STATE, "maintenance-" + a[3] + ".json"))
+        created = os.path.exists(os.path.join(STATE, "pools-" + a[3] + ".json"))     # its creates ran (fake_gke_ops)
+        still_there = created and not os.path.exists(vanished)
         if os.environ.get("FAKE_REGIONAL_NOTFOUND") == "1" and still_there:
-            open(vanished, "w").write("1")
+            if excluded:
+                open(vanished, "w").write("1")
         elif os.environ.get("FAKE_REGIONAL_NOTFOUND") == "1" and "--region" in a:
             sys.stderr.write("ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not "
                              f"found: projects/{opt('--project')}/locations/{opt('--region')}/clusters/{a[3]}. "
@@ -1474,7 +1481,12 @@ FAKE_KUBECTL = _COMMON + _CANON + fake_gke_api.LOADER + textwrap.dedent("""\
             # the cluster's five nodes as `kubectl get nodes -o json` lists them (bench/nodes.py: pool, zone and
             # type labels; the Node's uid, status.nodeInfo.bootID and Ready). FAKE_NODE_REBOOTED=<node>: that
             # node restarted after the first listing (a Spot preemption: its VM stopped, then started again),
-            # so every later listing has its new boot ID
+            # so every later listing has its new boot ID; FAKE_NODE_NOT_READY=<node>: that node is not Ready;
+            # FAKE_NODES_FAIL=1: the list fails as the API server refusing it would
+            if os.environ.get("FAKE_NODES_FAIL") == "1":
+                sys.stderr.write("Error from server (InternalError): an error on the server has prevented the "
+                                 "request from succeeding (get nodes)\\n")
+                sys.exit(1)
             nreads = os.path.join(STATE, "node-listings")
             k = len(open(nreads).read()) if os.path.exists(nreads) else 0
             open(nreads, "a").write("x")
@@ -1486,7 +1498,8 @@ FAKE_KUBECTL = _COMMON + _CANON + fake_gke_api.LOADER + textwrap.dedent("""\
                                                 "topology.kubernetes.io/zone": "europe-west4-a",
                                                 "node.kubernetes.io/instance-type": mtype}},
                         "status": {"nodeInfo": {"bootID": boot},
-                                   "conditions": [{"type": "Ready", "status": "True"}]}}
+                                   "conditions": [{"type": "Ready", "status": "False" if os.environ.get(
+                                       "FAKE_NODE_NOT_READY") == name else "True"}]}}
             items([node(f"pool-{i}", "default-pool", "platform", "n2-standard-8") for i in range(3)]
                   + [node("n1", "snowplow", "snowplow", "n2-standard-8"),
                      node("loadgen-0", "loadgen", "loadgen", "n2-standard-16")])

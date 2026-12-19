@@ -292,7 +292,8 @@ def test_a_run_directory_is_evaluated_again_its_evidence_as_it_is(harness, tmp_p
     assert p.returncode == 0, (out / "run.log").read_text()[-3000:]
     from tests.test_run606_real_sequence import FAKE_DIGEST
     copy = _check_reevaluation(out, tmp_path, expect={"driver": "load606", "expect_digest": FAKE_DIGEST,
-                                                      "frontend": "none", "run8": True, "settle": True})
+                                                      "frontend": "none", "run8": True, "settle": True,
+                                                      "nodes": True})
     # never over the run's own verdict
     assert _reevaluate(copy, copy / "verdict.json").returncode == 2
     # what the evidence cannot decide is refused, named, unless stated; a statement it contradicts too
@@ -321,7 +322,7 @@ def test_a_k6_run_with_a_frontend_override_three_sessions_no_viewers_no_run8_is_
     assert "run8" not in v["report"]
     copy = _check_reevaluation(out, tmp_path, expect={
         "driver": "k6", "expect_digest": FAKE_DIGEST, "frontend": [FTAG, FD], "run8": False,
-        "browser_sessions": 3, "viewers": False, "settle": True})
+        "browser_sessions": 3, "viewers": False, "settle": True, "nodes": True})
     # a statement the evidence contradicts is refused, naming the setting
     r = _reevaluate(copy, tmp_path / "v5.json", "--browser-sessions", "5", "--viewers", "on", "--no-frontend",
                     "--run8", "on")
