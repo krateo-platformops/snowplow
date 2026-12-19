@@ -16,6 +16,12 @@
 #   3. `python -m bench.gke gke-reap --yes` (first step of every run; also by hand;
 #      each delete verified by its describe's NotFound);
 #   4. the ttl-expires label, which 2 and 3 read.
+# What each cluster leaves in GCE (owner, 2026-12-17): after gke-down, on every exit path, the
+# end-of-run sweep (bench/sweep.py --run) deletes what is left of THIS cluster (its load balancers'
+# firewall rules, forwarding rules, target pools, backend services, health checks and addresses, its
+# nodes, its PVC disks), verifies by listing again, and the run's kubeconfig goes; a leftover or a
+# list that did not answer is SWEEP FAILED and a non-zero exit. The start of `up` sweeps the
+# leftovers of every expired bench run (bench/sweep.py --expired: a cluster its TTL CronJob deleted).
 #
 # What GKE does to the cluster during the run (#1422): gke-up adds a maintenance
 # exclusion over the cluster's TTL window (scope no_upgrades), reads it back and
@@ -348,6 +354,10 @@ DEFS_CAP_S="${DEFS_CAP_S:-300}"
 # modest 100 MB/s that is 90 GB. A cap hit is EVIDENCE NOT SAFE, never a held teardown.
 EVIDENCE_CAP_S="${EVIDENCE_CAP_S:-900}"
 DOWN_BUDGET_S="${DOWN_BUDGET_S:-900}"         # gke-down
+# bench.sweep, after gke-down (the cluster is gone: nothing left bills by the hour, so it is not in
+# RUN_BUDGET_S nor the TTL) and at the start of up (before any cluster): a HARD bound on every gcloud call
+# of one sweep together; its default is bench/sweep.py's, which bench.vm606 counts in the VM's lifetime
+SWEEP_BUDGET_S="${SWEEP_BUDGET_S:-$(python3 -c 'from bench import sweep; print(int(sweep.DEFAULT_BUDGET_S))')}"
 # evaluate runs after collect while the cluster is still up: run 15 measured
 # it at 809 s (A) and 828 s (B) ("=== step evaluate ===" -> "verdict exit=" in
 # snowplow-bench-run15{a,b}-983b17d8/run.log); the larger is its budget term
@@ -867,6 +877,34 @@ print("teardown record: LoadBalancer Services %s (release: %s); leaked_addresses
       # printed ONLY after gke-down succeeded
       if [[ "$DRY" == "1" ]]; then log "DRY: gke-down only printed; nothing was deleted"; else log "cluster ${RUN_NAME} deleted (gke-down OK)"; fi
     fi
+    # The end-of-run sweep (bench/sweep.py, owner 2026-12-17), on EVERY exit path, after gke-down:
+    # what is left of THIS cluster in GCE (its load balancers' firewall rules, forwarding rules,
+    # target pools, backend services, health checks and addresses; its nodes; its PVC disks), each
+    # selected by an identifier GKE wrote for this cluster (never a name prefix), deleted, then
+    # listed again. Every list fails closed: one that does not answer is "unknown", never "none
+    # left". It refuses while a cluster of this name is listed (gke-down did not confirm it gone).
+    # Its result goes in the teardown record ($OUT/teardown.json, "sweep"). Then the run's
+    # kubeconfig goes: gke-down's release was its last use. Shielded like gke-down.
+    sweep_rc=0
+    sweep_mode="--yes"; [[ "$DRY" == "1" ]] && sweep_mode="--print-only"
+    ( trap "" INT TERM HUP; exec python3 -m bench.sweep --run "$RUN_NAME" --project "$PROJECT" --record "$OUT/teardown.json" --kubeconfig "$KCFG" --budget-s "$SWEEP_BUDGET_S" "$sweep_mode" ) > "$OUT/sweep.log" 2>&1 || sweep_rc=$?
+    while IFS= read -r ln; do
+      if [[ -n "$ln" ]]; then log "$ln"; fi
+    done < "$OUT/sweep.log"
+    if [[ "$sweep_rc" != "0" ]]; then
+      log "SWEEP FAILED for ${RUN_NAME} (exit ${sweep_rc}): something of this run is left in GCE, or could not be listed or swept (above, and $OUT/teardown.json \"sweep\"); list it with: python3 -m bench.sweep --run ${RUN_NAME} --project ${PROJECT}"
+      rc=$(( rc == 0 ? 1 : rc ))
+    fi
+    if [[ "$DRY" != "1" && -e "$KCFG" ]]; then
+      # the sweep removes it; a sweep that died before it did is said, and the file still goes
+      rm -f "$KCFG"
+      if [[ -e "$KCFG" ]]; then
+        log "KUBECONFIG NOT REMOVED: ${KCFG} is still there after the teardown"
+        rc=$(( rc == 0 ? 1 : rc ))
+      else
+        log "the sweep left the kubeconfig ${KCFG}: removed by the teardown"
+      fi
+    fi
     # #1297: the host's load through gke-down too, then its file is final for the last publish
     stop_host_load
     # #1194: what only the teardown wrote: teardown.json and the end of run.log
@@ -1068,6 +1106,32 @@ k8s_authz() {
   log "kubernetes authorization: this orchestrator may create ClusterRoleBindings (can-i: yes)"
 }
 s_up() {
+  # First, before anything is created: the leftovers of every bench run whose cluster is gone and past
+  # its TTL (bench/sweep.py --expired; the TTL CronJob deletes a cluster whose operator's machine died,
+  # and its PVC disks, load balancers' leftovers and kubeconfig stay). Only snowplow-bench-* names,
+  # each leftover selected by what GKE wrote for its cluster; a list that does not answer, or a
+  # leftover still there after the sweep, stops the run here ($OUT/expired-sweep.json says which).
+  local sw_rc=0 sw_ln
+  local sw=(python3 -m bench.sweep --expired --project "$PROJECT" --record "$OUT/expired-sweep.json"
+            --budget-s "$SWEEP_BUDGET_S" --yes)
+  rm -f "$OUT/expired-sweep.json"
+  if [[ "$DRY" == "1" ]]; then
+    log "DRY: ${sw[*]}"
+  else
+    log "RUN: ${sw[*]}"
+    "${sw[@]}" > "$OUT/expired-sweep.log" 2>"$KERR" || sw_rc=$?
+    while IFS= read -r sw_ln; do
+      if [[ -n "$sw_ln" ]]; then log "$sw_ln"; fi
+    done < "$OUT/expired-sweep.log"
+    # every SWEEP FAILED line (one per leftover or unknown list) in run.log, not only record_failure's last one
+    while IFS= read -r sw_ln; do
+      if [[ -n "$sw_ln" ]]; then log "$sw_ln"; fi
+    done < "$KERR"
+  fi
+  if (( sw_rc != 0 )); then
+    record_failure "up FAILED: the leftovers of expired bench runs were not all swept (bench.sweep --expired exited ${sw_rc}; $OUT/expired-sweep.json); nothing was created"
+    return 1
+  fi
   log "control plane: regional (${REGION}); every node in ${ZONE}; context ${KCTX}"
   # #1026: each LoadBalancer Service the install creates needs a regional static
   # address (STATIC_ADDRESSES; run 19 attempt 3 waited 45 min for one). How many,

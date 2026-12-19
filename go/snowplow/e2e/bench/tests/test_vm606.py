@@ -39,6 +39,8 @@ BOOT = {"kubectl": "v1.36.2", "helm": "v3.19.0", "gcloud": "561.0.0", "gke-gclou
         "python3": "Python 3.13.5", "bash": "GNU bash, version 5.2.37", "git": "git version 2.47.3"}
 SENTINEL = "GHCR_PULL_USERNAME=sentinel-user\nGHCR_PULL_TOKEN=opaque-SENTINEL-never-printed\n"
 ROLES = ["roles/container.admin", "roles/compute.viewer", "roles/compute.storageAdmin", "roles/compute.publicIpAdmin",
+         # owner 2026-12-17: the end-of-run sweep's deletes (bench/sweep.py)
+         "roles/compute.loadBalancerAdmin", "roles/compute.securityAdmin", "roles/compute.instanceAdmin.v1",
          "roles/cloudquotas.viewer", "roles/serviceusage.serviceUsageConsumer",
          "roles/storage.objectCreator", "roles/storage.objectViewer", "roles/iam.serviceAccountUser"]
 # #1390: the storage roles are granted on the evidence bucket only; the rest but the node SA's on the project
@@ -241,7 +243,7 @@ def test_up_dry_prints_grants_rules_and_the_vm_and_creates_nothing(fake, capsys)
                  "--instance-termination-action DELETE", "--termination-time 20"):
         assert part in create, part
     assert "--no-address" not in create            # an ephemeral external IP: no Cloud NAT in the project
-    assert out.count("DRY-RUN: gcloud projects add-iam-policy-binding") == 6
+    assert out.count("DRY-RUN: gcloud projects add-iam-policy-binding") == len(PROJECT_ROLES)
     assert out.count("DRY-RUN: gcloud iam service-accounts add-iam-policy-binding") == 1
     assert out.count("DRY-RUN: gcloud compute firewall-rules create") == 2
     assert "nothing was created" in out
@@ -862,7 +864,7 @@ def test_down_deletes_the_vm_disk_rules_and_only_its_own_grants_and_verifies(fak
     assert fake_vm606.policy(fake, f"project-{PROJECT}")["bindings"] == [OTHER, UNCONDITIONAL,
                                                                           *fake_vm606.NODE_SA_BINDINGS]
     assert fake_vm606.policy(fake, f"sa-{NODE_SA}")["bindings"] == []
-    assert f"{VM} gone and verified: disk(s) ['{VM}']" in out and "2 firewall rule(s), 9 conditional grant(s)" in out
+    assert f"{VM} gone and verified: disk(s) ['{VM}']" in out and f"2 firewall rule(s), {len(ROLES)} conditional grant(s)" in out
     lists = [c for c in fake_vm606.calls(fake) if c["argv"][2:3] == ["list"]]
     assert lists and all(c["partial_error"] == "false" for c in lists)
 
@@ -890,7 +892,7 @@ def test_down_dry_deletes_nothing(fake, capsys, monkeypatch):
     _upped(fake, capsys, monkeypatch)
     rc, out, _err = _run(capsys, "down", "--run", RUN)
     assert rc == 0 and "DRY-RUN: gcloud compute instances delete" in out and "nothing was deleted" in out
-    assert out.count("DRY-RUN: gcloud projects remove-iam-policy-binding") == 6
+    assert out.count("DRY-RUN: gcloud projects remove-iam-policy-binding") == len(PROJECT_ROLES)
     assert (fake / "instances" / f"{VM}.json").exists() and len(list((fake / "firewalls").glob("*.json"))) == 2
 
 
@@ -925,7 +927,7 @@ def test_down_removes_a_binding_with_its_title_but_not_its_form_and_reports_it(f
     assert rc == 0, err
     assert ("WARNING: drifted since up, removed all the same: binding roles/owner on operations-dev-krateo-io under "
             f"snowplow-bench-{RUN}: expression \"true\", not the expiry form vm606 writes") in out
-    assert "10 conditional grant(s)" in out and "1 field(s) had drifted since up" in out
+    assert f"{len(ROLES) + 1} conditional grant(s)" in out and "1 field(s) had drifted since up" in out
     assert not [b for b in fake_vm606.policy(fake, f"project-{PROJECT}")["bindings"]
                 if (b.get("condition") or {}).get("title") == f"snowplow-bench-{RUN}"]
     assert any("roles/owner" in d for d in _state()["down_drift"])
@@ -1039,7 +1041,7 @@ def test_two_launches_at_once_down_of_one_never_touches_the_other(fake, capsys, 
                        if (b.get("condition") or {}).get("title") == "snowplow-bench-run24"],
               "sa": [b for b in fake_vm606.policy(fake, f"sa-{NODE_SA}")["bindings"]
                      if b["condition"]["title"] == "snowplow-bench-run24"]}
-    assert len(before["rules"]) == 2 and len(before["proj"]) == 6 and len(before["sa"]) == 1
+    assert len(before["rules"]) == 2 and len(before["proj"]) == len(PROJECT_ROLES) and len(before["sa"]) == 1
     rc, out, err = _run(capsys, "down", "--run", RUN, "--yes")          # its zone: up's record, europe-west1-b
     assert rc == 0, err
     assert not (fake / "instances" / f"{VM}.json").exists()
@@ -1138,10 +1140,10 @@ def test_prefix_colliding_runs_down_of_run2_never_touches_run25(fake, capsys, mo
                  for b in fake_vm606.policy(fake, k)["bindings"]
                  if b.get("condition", {}).get("title") == "snowplow-bench-run25"])
     before = run25_view()
-    assert len(before[1]) == 2 and len(before[2]) == 9
+    assert len(before[1]) == 2 and len(before[2]) == len(ROLES)
     rc, out, err = _run(capsys, "down", "--run", "run2", "--yes")
     assert rc == 0, err
-    assert "2 firewall rule(s), 9 conditional grant(s) of run run2" in out
+    assert f"2 firewall rule(s), {len(ROLES)} conditional grant(s) of run run2" in out
     assert run25_view() == before
     assert other in fake_vm606.policy(fake, f"project-{PROJECT}")["bindings"]          # another member's: kept
     assert not (fake / "instances" / "snowplow-bench-orch-run2.json").exists()
@@ -1291,7 +1293,7 @@ def test_down_reads_the_instance_back_after_its_delete(fake, capsys, monkeypatch
     assert rc == 2 and f"{VM} still answers in {ZONE} after its delete" in err
     assert (fake / "instances" / f"{VM}.json").exists() and len(list((fake / "firewalls").glob(f"{VM}-*.json"))) == 2
     assert len([b for k in (f"project-{PROJECT}", f"sa-{NODE_SA}") for b in fake_vm606.policy(fake, k)["bindings"]
-                if (b.get("condition") or {}).get("title") == f"snowplow-bench-{RUN}"]) == 7
+                if (b.get("condition") or {}).get("title") == f"snowplow-bench-{RUN}"]) == len(PROJECT_ROLES) + 1
     assert not [v for v in _verbs(fake) if "firewall-rules delete" in v or "remove-iam" in v]
 
 
@@ -1485,7 +1487,7 @@ def test_up_resumes_a_run_that_stopped_in_its_bootstrap_wait(fake, capsys, monke
     before = _snapshot(fake)
     rc, out, err = _run(capsys, "up", "--env-file", _up_env(), "--run", RUN, "--yes", "--poll-s", "0", *extra)
     assert rc == 0, err
-    assert "its 2 SSH rules and its 9 conditional bindings read back as up made them; resuming" in out
+    assert f"its 2 SSH rules and its {len(ROLES)} conditional bindings read back as up made them; resuming" in out
     assert f"{VM} bootstrapped" in out and _state()["bootstrap"] == BOOT
     assert _no_writes_since(fake, n) == [] and _snapshot(fake) == before        # nothing made again
     zones = {c["argv"][c["argv"].index("--zone") + 1] for c in fake_vm606.calls(fake)[n:] if "--zone" in c["argv"]}

@@ -292,7 +292,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from bench import durable, evidence, gcevm, gcp_apis, ghcr_pull, gke, installer_src, installer_values
+from bench import durable, evidence, gcevm, gcp_apis, ghcr_pull, gke, installer_src, installer_values, sweep
 from bench.gcevm import (COMPUTE_API, FIREWALL_FIELDS, IAP_CODES, IAP_RANGE, IAP_TUNNEL_CODE,  # noqa: F401
                          NETWORK, SSH_STAGES, TCP_22, Refused, firewall_create_argv, firewall_view, gcloud, iap_code,
                          ssh, ssh_stage)
@@ -494,6 +494,14 @@ CALL_ROLES: dict[tuple[str, ...], tuple[str, ...]] = {
     ("compute", "*", "list"): ("roles/compute.viewer",),
     ("compute", "disks", "delete"): ("roles/compute.storageAdmin",),
     ("compute", "addresses", "delete"): ("roles/compute.publicIpAdmin",),
+    # owner 2026-12-17: the end-of-run sweep (bench/sweep.py) deletes what is left of THIS run's cluster in GCE
+    ("compute", "forwarding-rules", "delete"): ("roles/compute.loadBalancerAdmin",),
+    ("compute", "target-pools", "delete"): ("roles/compute.loadBalancerAdmin",),
+    ("compute", "backend-services", "delete"): ("roles/compute.loadBalancerAdmin",),
+    ("compute", "health-checks", "delete"): ("roles/compute.loadBalancerAdmin",),
+    ("compute", "http-health-checks", "delete"): ("roles/compute.loadBalancerAdmin",),
+    ("compute", "firewall-rules", "delete"): ("roles/compute.securityAdmin",),
+    ("compute", "instances", "delete"): ("roles/compute.instanceAdmin.v1",),
     ("auth", "print-access-token"): (),          # gcloud's own credential: the VM's metadata token
     # #1390: bench/durable.py copies each arm's run directory to the evidence bucket and reads it back
     ("storage", "cp"): ("roles/storage.objectCreator", "roles/storage.objectViewer"),
@@ -539,6 +547,18 @@ WHY = {
     "roles/compute.publicIpAdmin": (
         "compute.addresses.delete for the #1026 address backstop: the narrowest predefined role holding it "
         "(networkAdmin is far broader)."),
+    "roles/compute.loadBalancerAdmin": (
+        "compute.forwardingRules / targetPools / backendServices / healthChecks / httpHealthChecks .delete for the "
+        "end-of-run sweep (bench/sweep.py): the load balancers GKE made for THIS run's Services, left behind when "
+        "the cluster went; the narrowest predefined role holding them (networkAdmin is far broader)."),
+    "roles/compute.securityAdmin": (
+        "compute.firewalls.delete for the end-of-run sweep (bench/sweep.py): the k8s-fw-* / k8s-*-node-http-hc / "
+        "gke-<cluster>-* rules targeting ONLY this run's cluster's node tag; the narrowest predefined role holding "
+        "it. It also lets the SA create and change firewall rules and SSL policies, project-wide."),
+    "roles/compute.instanceAdmin.v1": (
+        "compute.instances.delete for the end-of-run sweep (bench/sweep.py): a node VM GKE labelled for THIS run's "
+        "cluster and left behind; the narrowest predefined role holding it. It controls every instance of the "
+        "project, the orchestrator VM included."),
     "roles/cloudquotas.viewer": (
         "cloudquotas.quotas.get: the #985 read of ClustersPerRegion over REST."),
     "roles/serviceusage.serviceUsageConsumer": (
@@ -555,8 +575,8 @@ WHY = {
         "--service-account (run 26h: never the Compute Engine default SA), and GKE requires actAs on it."),
 }
 NOT_NEEDED = (
-    "firewall roles for the SA: no gcloud firewall call in the bench code (GKE's own service agent writes the "
-    "k8s-fw-* rules); the VM's two SSH rules are the operator's (up / down)",
+    "firewall writes beyond the sweep's deletes: GKE's own service agent writes the k8s-fw-* rules; the VM's two "
+    "SSH rules are the operator's (up / down)",
     "storage roles on the project, or objectUser / objectAdmin: the SA creates and reads objects of the evidence "
     "bucket only (BUCKET_ROLES); fetch copies over IAP SSH",
     "compute.instances.* writes for the VM itself: its TTL delete is GCE's (--termination-time, "
@@ -2520,13 +2540,17 @@ def cmd_launch(a) -> int:
     stats_s, stats_how = statistics_budget(_marker(out, "VM606_RUN_K6_SECONDS"), env.get("PAIRS", ""), shape)
     inst = _trusted(run, st, _present(name, project, zone))
     left = _time_left_s(inst, time.time())
-    need = int(ttl) * 3600 + stats_s + LAUNCH_MARGIN_S
+    # the end-of-run sweeps (bench/sweep.py): --expired at the start of up and --run after gke-down, each under its
+    # hard budget; the second runs once the cluster is gone, so the run's TTL does not hold it
+    sweeps_s = int(sweep.SWEEPS_PER_RUN * sweep.DEFAULT_BUDGET_S)
+    need = int(ttl) * 3600 + stats_s + sweeps_s + LAUNCH_MARGIN_S
     if left is None or left < need:
         raise Refused(f"{name} is deleted in {'an unknown time' if left is None else f'{left / 3600:.1f} h'}; the run's "
-                      f"TTL is {ttl} h, its {stats_how}, and the launch needs {need / 3600:.1f} h with the "
-                      f"{LAUNCH_MARGIN_S} s margin: `down` it and `up` with --ttl-hours >= {-(-int(need) // 3600)}")
-    _say(f"the run's TTL {ttl} h + its {stats_how} + the {LAUNCH_MARGIN_S} s margin fit the VM's "
-         f"{left / 3600:.1f} h left")
+                      f"TTL is {ttl} h, its {stats_how}, its sweeps {sweeps_s} s, and the launch needs "
+                      f"{need / 3600:.1f} h with the {LAUNCH_MARGIN_S} s margin: `down` it and `up` with --ttl-hours "
+                      f">= {-(-int(need) // 3600)}")
+    _say(f"the run's TTL {ttl} h + its {stats_how} + its sweeps {sweeps_s} s + the {LAUNCH_MARGIN_S} s margin fit "
+         f"the VM's {left / 3600:.1f} h left")
     rc, out, err = ssh(name, project, zone, go, timeout=a.started_timeout_s + 300)
     for ln in _remote_lines(out):
         if ln.startswith("vm606:") or ln.startswith("detached:"):

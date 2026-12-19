@@ -197,6 +197,10 @@ for x in "${LABELS[@]}"; do
     [[ "$x" < "$y" ]] || continue
     nx="RUN_NAME_$x" ny="RUN_NAME_$y"
     [[ "${!nx}" != "${!ny}" ]] || refuse "RUN_NAME_$x and RUN_NAME_$y are the same: every cluster needs its own name"
+    # the end-of-run sweep leaves a name while a listed cluster's name begins it or starts with it (bench/sweep.py
+    # related()): two such arms would each fail the other's sweep
+    [[ "${!nx}" != "${!ny}"* && "${!ny}" != "${!nx}"* ]] \
+      || refuse "RUN_NAME_$x (${!nx}) and RUN_NAME_$y (${!ny}): one begins the other, so each arm's end-of-run sweep would refuse while the other's cluster is listed"
   done
 done
 REPLICA_PAIR="${REPLICA_PAIR:-}"
