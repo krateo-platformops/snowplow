@@ -1191,7 +1191,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 	// the cells and informers hold THIS cluster's objects, and a named
 	// endpointRef may name another one.
 	// #1787 — awaited: the pivot below declined this read ONLY because its
-	// type's informer is registered and not servable yet (provisional.go). Read
+	// type's informer is registered and not synced yet (provisional.go). Read
 	// from the pivot's own fall-through, before any dial.
 	var awaited awaitedRead
 	if resolverUseInformer() && targetsOwnCluster(gctx) {
@@ -1468,7 +1468,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 				if isAuthorizedNotFound(ierr) && awaited.provisionalNotFound(call) {
 					// #1787 — the stage error just recorded is PROVISIONAL: an
 					// authorized GET of a named object whose type's informer is
-					// not servable yet. Recorded as it always was; counted apart.
+					// not synced yet. Recorded as it always was; counted apart.
 					noteProvisionalRead(r.ctx, awaited, true, false)
 				}
 			}
@@ -1484,7 +1484,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			dispatch = feedRawOrResolved(raw, "internal-rest-config")
 			if awaited.ok {
 				// #1787 — the service-account dial answered a read the informer
-				// is not servable for yet: a PROVISIONAL read. This dial leaves
+				// is not synced for yet: a PROVISIONAL read. This dial leaves
 				// no external touch and no stage error, so nothing else would
 				// keep the answer out of the store as an ordinary, served
 				// cell; counted, the Put gate stores the resolve as a
@@ -1831,7 +1831,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			res = response.New(http.StatusInternalServerError, err)
 		} else if awaited.ok && requesterOwnDial(gctx, apiCall) {
 			// #1787 — the requester's own dial answered a read the informer is
-			// not servable for yet: a PROVISIONAL read. The external touch above
+			// not synced for yet: a PROVISIONAL read. The external touch above
 			// stands; this dial is counted apart, so that the Put gate stores
 			// the resolve as a provisional cell (cache/provisional.go).
 			noteProvisionalRead(r.ctx, awaited, false, true)
@@ -1959,7 +1959,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		} else if typedNotFound(res) && requesterOwnDial(gctx, apiCall) && awaited.provisionalNotFound(call) {
 			// #1787 — the stage error just recorded is PROVISIONAL: the
 			// requester's own 404 of a named object whose type's informer is
-			// not servable yet. Recorded as it always was; counted apart (the
+			// not synced yet. Recorded as it always was; counted apart (the
 			// stage error, and the external touch of this dial).
 			noteProvisionalRead(r.ctx, awaited, true, true)
 		}

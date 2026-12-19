@@ -1,5 +1,5 @@
 // servable_remark.go — #1787: a GVR becoming servable refreshes the resident
-// cells whose resolve read it while it was not servable.
+// cells whose resolve read it before its informer delivered its first LIST.
 //
 // THE DEFECT. A RESTAction api step that GETs a named object of a type whose
 // informer has not synced yet (the first read since the pod started: the

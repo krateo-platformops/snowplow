@@ -818,7 +818,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 			}
 			if verdict.Provisional() {
 				// #1787 — DEBUG, as in restactions.go.
-				log.Debug("Widget answer awaits an informer that is not servable yet; stored as a provisional cell",
+				log.Debug("Widget answer awaits an informer that is not synced yet; stored as a provisional cell",
 					slog.String("key_hash", cacheKey),
 					slog.String("effect", "envelope served (200) and armed; the cell is never served, and is refreshed when the type becomes servable (#1787)"),
 				)

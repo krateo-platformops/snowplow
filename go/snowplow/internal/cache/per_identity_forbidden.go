@@ -131,7 +131,7 @@ func (s *PerIdentityForbiddenSink) BumpExternal() {
 
 // BumpProvisional records one provisional read of gvr (#1787): a read the
 // informer pivot declined only because gvr's informer is registered and not
-// servable yet. stageError: the read ended as a stage error that is provisional
+// synced yet. stageError: the read ended as a stage error that is provisional
 // (the named object's NotFound). external: the read was the requester's own
 // dial, which bumped the ExternalTouchedSink once. Neither: a dial that left
 // nothing else on the sinks (the service account's, answering an object or a

@@ -6,11 +6,11 @@ package cache_test
 // informer pivot's fall-through reason (on the resolve's ctx) plus the REAL
 // watcher. Under the not-synced reason a registered informer is awaited whether
 // or not it has turned servable since: the pivot decided before the dial, and
-// the informer's first LIST and that dial run side by side. Under the
-// not-servable reason, which a servable informer's failed marshal shares, it is
-// awaited only while the watcher still says not servable. A type with no
-// informer, a read the pivot declined for any other reason, a ctx that is not a
-// resolve's and a process with no watcher are never awaited.
+// the informer's first LIST and that dial run side by side. The not-servable
+// reason (an informer that has synced; a servable informer's failed marshal)
+// is never awaited: the events of a synced informer reach the cells. A type
+// with no informer, a read the pivot declined for any other reason, a ctx that
+// is not a resolve's and a process with no watcher are never awaited.
 
 import (
 	"context"
@@ -51,13 +51,19 @@ func TestIssue1787_A_AwaitsServableFollowsThePivotsReasonAndTheWatcher(t *testin
 		t.Fatal("PRE: the resolve's ctx must carry the reason")
 	}
 
+	if !cache.AwaitsServable(with(cache.ReasonInformerNotSynced), cold) {
+		t.Error("A RED: a registered informer that has not delivered its first LIST is not awaited")
+	}
 	for _, r := range []cache.FallthroughReason{cache.ReasonInformerNotSynced, cache.ReasonInformerNotServable} {
-		if !cache.AwaitsServable(with(r), cold) {
-			t.Errorf("A RED: a registered, not servable informer is not awaited under %s", r)
-		}
 		if cache.AwaitsServable(with(r), none) {
 			t.Errorf("A RED: a type with no informer is awaited under %s: nothing will ever say it is servable", r)
 		}
+	}
+	// The pivot's other servability reason is an informer that HAS synced (its
+	// type not confirmed, its watch broken): its events reach the cells, so
+	// what is stored for it can be invalidated and it is not awaited (FV-F).
+	if cache.AwaitsServable(with(cache.ReasonInformerNotServable), cold) {
+		t.Error("A RED: a not-servable fall-through is awaited: only an informer that has not delivered its first LIST is")
 	}
 	for _, r := range []cache.FallthroughReason{cache.ReasonInformerListQuery, cache.ReasonInformerRepresentation,
 		cache.ReasonInformerSubresource, cache.ReasonInformerWriteVerb, cache.ReasonInformerSensitive,
@@ -84,9 +90,6 @@ func TestIssue1787_A_AwaitsServableFollowsThePivotsReasonAndTheWatcher(t *testin
 	}
 	if !cache.AwaitsServable(with(cache.ReasonInformerNotSynced), cold) {
 		t.Error("A RED: the pivot's not-synced decision was withdrawn because the type turned servable while the dial was in flight")
-	}
-	if cache.AwaitsServable(with(cache.ReasonInformerNotServable), cold) {
-		t.Error("A RED: a not-servable fall-through of a SERVABLE informer (a failed marshal) is awaited")
 	}
 
 	cache.SetGlobal(nil)

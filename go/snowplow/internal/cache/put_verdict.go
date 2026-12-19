@@ -67,7 +67,7 @@ const (
 	// same wiring can observe more, and nothing proves the result unstorable.
 	PutReasonUnobserved PutReason = "unobserved"
 	// PutReasonAwaitsServable — #1787: nothing else forbids the store, but the
-	// resolve read a type whose informer is registered and not servable yet (a
+	// resolve read a type whose informer is registered and not synced yet (a
 	// PROVISIONAL read, provisional.go), and the cell's class holds no
 	// provisional cell (a cell read as input by other resolves: the full
 	// list). Transient: the same resolve is storable once the type is servable.
@@ -155,7 +155,7 @@ func (v PutVerdict) StorableUnderExternalTTL() bool {
 //     were recorded and every one was a per-identity forbidden)
 //
 // #1787 — a PROVISIONAL read is one the informer pivot declined only because
-// the type's informer is registered and not servable yet. Whoever dialled it
+// the type's informer is registered and not synced yet. Whoever dialled it
 // and whatever the dial answered, the answer stands in for an informer that is
 // not there to deliver the changes, so a resolve that made one is NEVER stored
 // as an ordinary cell, by any writer: rule 2 stores it as a provisional cell

@@ -38,7 +38,7 @@ const (
 	DeclineReadsClock
 	// DeclineAwaitsServable — #1787: the key holds a PROVISIONAL cell
 	// (provisional.go), which is never served: the last resolve of the key read
-	// a type whose informer is not servable yet. It is what a customer read
+	// a type whose informer is not synced yet. It is what a customer read
 	// that found such a cell is told it missed for, and the Put-gate decline of
 	// the one class that holds no provisional cell (PutReasonAwaitsServable).
 	DeclineAwaitsServable

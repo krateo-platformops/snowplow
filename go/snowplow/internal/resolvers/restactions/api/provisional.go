@@ -2,7 +2,7 @@ package api
 
 // provisional.go — #1787: the stage resolver's side of the PROVISIONAL read
 // (cache/provisional.go). The informer pivot declines a read whose type's
-// informer is registered and not servable yet, and the read is dialled. That
+// informer is registered and not synced yet, and the read is dialled. That
 // dial stands in for the informer: once the informer is servable it answers
 // this very read. The resolver records the dial exactly as before and only
 // COUNTS it apart on the per-identity sink, so that the Put gate never stores
@@ -24,7 +24,7 @@ import (
 
 // awaitedRead is the informer pivot's account of a read it did not serve: ok
 // when it declined ONLY because the type's informer is registered and not
-// servable yet (cache.AwaitsServable). Every other pivot gate then held (a
+// synced yet (cache.AwaitsServable). Every other pivot gate then held (a
 // plain GET of a parseable apiserver path of this cluster, no subresource, the
 // default representation, a query the informer reproduces). The zero value is
 // a read that is not awaited.

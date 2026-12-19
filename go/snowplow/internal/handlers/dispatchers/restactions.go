@@ -666,7 +666,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		// (#903 F1), a stage error that is not per-identity forbidden (#681), a
 		// genuine external touch. Each reason keeps its own log and counter.
 		// #1787 — a resolve whose only obstacle is PROVISIONAL reads (a read of
-		// a type whose informer is not servable yet, whatever the dial
+		// a type whose informer is not synced yet, whatever the dial
 		// answered) is not a decline: the verdict stores it as a provisional
 		// cell (cache/provisional.go), by the Put below. That cell is never
 		// served, and it arms this response.
@@ -786,7 +786,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 			if putStored && verdict.Provisional() {
 				// #1787 — DEBUG: designed, and it repeats on every read until the
 				// type is servable (snowplow_servable_remark carries the rate).
-				log.Debug("RESTAction answer awaits an informer that is not servable yet; stored as a provisional cell",
+				log.Debug("RESTAction answer awaits an informer that is not synced yet; stored as a provisional cell",
 					slog.String("key_hash", cacheKey),
 					slog.String("effect", "body served (200) and armed; the cell is never served, and is refreshed when the type becomes servable (#1787)"),
 				)

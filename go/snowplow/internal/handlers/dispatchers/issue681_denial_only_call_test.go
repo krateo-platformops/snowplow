@@ -95,7 +95,10 @@ type c681Env struct {
 	rw    *cache.ResourceWatcher
 	user  *httptest.Server
 	dials atomic.Int64
-	ra    *unstructured.Unstructured
+	// pathDials counts the authenticated requests per URL path (#1787 FV-F:
+	// the dials of one object, apart from any discovery lookup).
+	pathDials sync.Map // path -> *atomic.Int64
+	ra        *unstructured.Unstructured
 	// served: path -> JSON body the requester's apiserver answers 200 with,
 	// ahead of c681Objects (#1787: an existing object, a list).
 	served sync.Map
@@ -249,6 +252,8 @@ func c681SetupTypes(t *testing.T, configmaps bool) *c681Env {
 			return
 		}
 		e.dials.Add(1)
+		n, _ := e.pathDials.LoadOrStore(r.URL.Path, new(atomic.Int64))
+		n.(*atomic.Int64).Add(1)
 		gvr, ns, name, pok := cache.ParseAPIServerPathToDep(r.URL.Path)
 		allowed := false
 		if pok {

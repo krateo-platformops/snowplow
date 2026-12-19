@@ -20,15 +20,31 @@
 //
 // THE SAME GAP, IN THE BACKGROUND. The refresher, the seeds and the prewarm
 // passes read through the service-account dial, which leaves no external touch:
-// its answer for a type that is not servable yet WAS stored, as an ordinary
-// cell, served to every reader of the key, with the same nothing to invalidate
-// it (and, for a type that never becomes servable, nothing ever).
+// its answer for a type whose informer had not delivered its first LIST WAS
+// stored, as an ordinary cell, served to every reader of the key, with the same
+// nothing to invalidate it (and, for a type whose LIST never succeeds, nothing
+// ever).
 //
-// THE RULE. A read of a type whose informer is registered and NOT SERVABLE YET
-// (AwaitsServable, decided by the informer pivot before the dial) is a
-// PROVISIONAL read, and a resolve that made one NEVER PRODUCES A SERVED CELL,
-// whoever resolved it and whatever the dial answered: it produces a cell that
-// becomes servable at the transition. The api resolver records the read exactly
+// THE PROPERTY THE RULE IS ABOUT: NO WATCH EVENT OF THE TYPE CAN REACH THE
+// CELL YET. That is so exactly while the type's informer has not delivered its
+// first LIST: the objects of that LIST arrive as ADDs the dependency watcher
+// drops (deps_watch.go, the pre-sync gate), so an answer stored before it is
+// never corrected by it. It is NOT so for a type whose informer has synced and
+// is not servable for another reason (its type no longer confirmed by
+// discovery, its watch broken): its events still reach the cells (the
+// dependency watcher retries, then dirty-marks so the refresher asks the
+// apiserver, and a recovered watch replays through the relist bridge), so what
+// is stored for it CAN be invalidated, and it is stored and served exactly as
+// before #1787. Measured (arm FV-F, a discovery flap): treating such a type as
+// awaited served viewers the object from before a change and flipped the cell
+// between served and unserved at every refresh, where the unchanged behaviour
+// serves the apiserver's latest answer.
+//
+// THE RULE. A read of a type whose informer is registered and HAS NOT
+// DELIVERED ITS FIRST LIST (AwaitsServable, decided by the informer pivot
+// before the dial) is a PROVISIONAL read, and a resolve that made one NEVER
+// PRODUCES A SERVED CELL, whoever resolved it and whatever the dial answered:
+// it produces a cell that becomes servable at the transition. The api resolver records the read exactly
 // as before (the same body, the same stage outcome, the same external touch)
 // and COUNTS it apart (PerIdentityForbiddenSink.BumpProvisional). The Put gate
 // (PutGateVerdict), when provisional reads are the only thing between the
@@ -52,6 +68,8 @@
 //     replay records no dependency event), and every other dependency as it is
 //     then. Until then nothing re-resolves the cell (unservedAwaiting): refresh
 //     work is for served cells, and a refresh of this one would answer nobody.
+//     The transition is "servable", not "synced": only a servable informer
+//     answers the read, and a re-resolve before that would be one more dial.
 //     A seed that meets a cold type is therefore a DEFERRED seed: the cell it
 //     stores is filled at the transition, with no viewer involved.
 //
@@ -68,20 +86,22 @@
 // the /refreshes arm catch-up never compares a tab against a provisional cell
 // (dispatchers.BehindKeys).
 //
-// SEVERAL TYPES. A cell awaits every not-yet-servable type its resolve read.
+// SEVERAL TYPES. A cell awaits every not-yet-synced type its resolve read.
 // Each record leaves at ITS type's transition (or with the cell, or when the
 // type's informer is torn down); the cell is re-resolved when the last one
 // has left.
 //
 // A SERVED CELL WHOSE TYPE STOPS BEING SERVABLE (a broken watch, a type no
-// longer confirmed). The cell stays served until something re-resolves it (a
-// dependency mark, the keep-warm). That resolve reads the type by a dial, so
-// its result is a provisional cell: it replaces the served one, the
-// subscribers are told (they held the served bytes), and from then on every
-// read of the key is live until the type is servable again.
+// longer confirmed) is outside the rule: its informer has synced, and it
+// behaves as before #1787. A served cell whose refresh reads a type whose
+// informer is NEW (torn down and registered again, not synced yet) is inside
+// it: the refresh's result is a provisional cell, it replaces the served one,
+// the subscribers are told (they held the served bytes), and every read of the
+// key is live until the type is servable.
 //
-// A TYPE THAT NEVER BECOMES SERVABLE (its LIST is refused, its type is never
-// confirmed) keeps its cells provisional: every read of them is live and
+// A TYPE THAT NEVER BECOMES SERVABLE (its LIST is refused; or it syncs and its
+// type is never confirmed) keeps the cells stored before its first LIST
+// provisional: every read of them is live and
 // answers what the apiserver answers, and no background work re-dials them
 // while they are resident. A provisional cell is bounded like every cell of
 // its class (entry TTL, maximum entry age, the LRU); after it expires a seed
@@ -106,45 +126,33 @@ import (
 )
 
 // AwaitsServable reports whether the read of gvr that the informer pivot just
-// declined to serve was declined ONLY because gvr's informer, which is
-// registered, is not servable yet. ctx is the one the pivot returned: it
-// carries the pivot's fall-through reason (RecordApiserverFallthrough), the
-// pivot's own account of why it did not serve. Under the two reasons read here
-// every other gate held (a plain GET of a parseable apiserver path of this
-// cluster, no subresource, the default representation, a query the informer
-// reproduces), so the informer answers this very read once it is servable.
+// declined to serve was declined because gvr's informer, which is registered,
+// HAD NOT DELIVERED ITS FIRST LIST when the read arrived. ctx is the one the
+// pivot returned: it carries the pivot's fall-through reason
+// (RecordApiserverFallthrough), the pivot's own account of why it did not
+// serve. Under the not-synced reason every other gate held (a plain GET of a
+// parseable apiserver path of this cluster, no subresource, the default
+// representation, a query the informer reproduces), so the informer answers
+// this very read once it is servable.
 //
 // The decision is the pivot's, taken BEFORE the dial that follows: the
 // informer's first LIST and that dial run side by side, and a type that turns
 // servable while the dial is in flight was still awaited when the dial was
 // chosen (the provisional store then hands the cell to the refresher at once,
-// afterProvisionalPut). So a not-synced fall-through asks the watcher only
-// whether the informer exists: a GVR whose registration was refused (an
-// unserved group, an unwatchable resource) has none, and its reads are not
-// awaited.
+// afterProvisionalPut). So the watcher is asked only whether the informer
+// exists: a GVR whose registration was refused (an unserved group, an
+// unwatchable resource) has none, and its reads are not awaited.
 //
-// THE SECOND LOOK under the not-servable reason. The pivot uses that one
-// reason for two different facts: the informer is not servable, and a SERVABLE
-// informer whose answer could not be built (a failed marshal, a list envelope
-// over the size ceiling: informer_dispatch.go). The second is not awaited: no
-// transition is ahead, and treating it as awaited would loop (a provisional
-// cell, recorded, fired at once because the type is servable, re-resolved, the
-// same rejection, provisional again). So under that reason the watcher must
-// still say not servable. The look runs on the pivot's goroutine with no I/O
-// between the pivot's decision and it; a type that turns servable in that gap
-// is read as the second fact, the read is not counted, and the resolve is
-// stored or declined as it was before #1787. That is safe for the store: the
-// dial runs after the informer synced, so whatever changes after its answer
-// reaches the cell as a dependency event. Telling the two facts apart
-// without the look needs a fall-through reason of its own, which is a change
-// of the pivot's closed reason vocabulary: not made here.
+// The pivot's OTHER servability reason (not servable: an informer that has
+// synced and whose type is not confirmed or whose watch is broken; and a
+// servable informer whose answer could not be built) is NOT awaited: the
+// events of a synced informer reach the cell, see the header.
 //
 // A ctx that is not a resolve's carries no reason (WithFallthroughScope) and
 // answers false, as do a nil or passthrough watcher. No side effect: it never
 // registers a GVR.
 func AwaitsServable(ctx context.Context, gvr schema.GroupVersionResource) bool {
-	reason := FallthroughReasonOf(ctx)
-	if reason != ReasonInformerNotSynced && reason != ReasonInformerNotServable {
+	if FallthroughReasonOf(ctx) != ReasonInformerNotSynced {
 		return false
 	}
 	rw := Global()
@@ -153,14 +161,8 @@ func AwaitsServable(ctx context.Context, gvr schema.GroupVersionResource) bool {
 	}
 	rw.mu.RLock()
 	defer rw.mu.RUnlock()
-	if _, registered := rw.informers[gvr]; !registered {
-		return false
-	}
-	if reason == ReasonInformerNotServable {
-		_, servable := rw.servableLocked(gvr)
-		return !servable
-	}
-	return true
+	_, registered := rw.informers[gvr]
+	return registered
 }
 
 // provisionalAnswer is the mark of a provisional verdict and of the cell it

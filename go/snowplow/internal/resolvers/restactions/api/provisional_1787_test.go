@@ -399,9 +399,11 @@ func TestIssue1787_PU_Conditions(t *testing.T) {
 		"a reason the pivot did not stamp": pivotAwaits(notSynced, notSynced, call(ghost1080, true)),
 		"another reason":                   pivotAwaits(resolve, cache.WithFallthroughReason(resolve, cache.ReasonInformerListQuery), call(ghost1080, true)),
 		"get-miss":                         pivotAwaits(resolve, cache.WithFallthroughReason(resolve, cache.ReasonGetMissLetApiserver404), call(ghost1080, true)),
-		"unscoped":                         pivotAwaits(context.Background(), cache.WithFallthroughReason(context.Background(), cache.ReasonInformerNotSynced), call(ghost1080, true)),
-		"unregistered gvr":                 pivotAwaits(resolve, notSynced, call("/apis/core.krateo.io/v1alpha1/kubernetestargets/ghost", true)),
-		"unparseable":                      pivotAwaits(resolve, notSynced, call("/charts/index.yaml", true)),
+		// The pivot's other servability reason: an informer that HAS synced.
+		"not servable":     pivotAwaits(resolve, cache.WithFallthroughReason(resolve, cache.ReasonInformerNotServable), call(ghost1080, true)),
+		"unscoped":         pivotAwaits(context.Background(), cache.WithFallthroughReason(context.Background(), cache.ReasonInformerNotSynced), call(ghost1080, true)),
+		"unregistered gvr": pivotAwaits(resolve, notSynced, call("/apis/core.krateo.io/v1alpha1/kubernetestargets/ghost", true)),
+		"unparseable":      pivotAwaits(resolve, notSynced, call("/charts/index.yaml", true)),
 	} {
 		if a != (awaitedRead{}) {
 			t.Errorf("PU RED (%s): awaited %+v, want nothing", name, a)
@@ -453,6 +455,6 @@ func TestIssue1787_PU_Conditions(t *testing.T) {
 		t.Error("PU RED: the not-synced decision was withdrawn once the type turned servable")
 	}
 	if a := pivotAwaits(resolve, cache.WithFallthroughReason(resolve, cache.ReasonInformerNotServable), call(ghost1080, true)); a.ok {
-		t.Error("PU RED: a not-servable fall-through of a servable informer (a failed marshal) is awaited")
+		t.Error("PU RED: a not-servable fall-through (a synced informer) is awaited")
 	}
 }

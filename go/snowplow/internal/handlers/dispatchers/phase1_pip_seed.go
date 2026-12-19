@@ -795,7 +795,7 @@ func seedSkipDecision(ctx context.Context, mode seedScopeMode, handle cacheHandl
 			slog.String("class", class),
 			slog.String("target", target),
 			slog.String("effect", "this (unit,cohort) key holds a provisional cell that awaits a type whose informer "+
-				"is not servable yet; it is re-resolved when the type becomes servable (#1787)"),
+				"is not synced yet; it is re-resolved when the type becomes servable (#1787)"),
 		)
 		return true
 	}
