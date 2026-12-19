@@ -48,3 +48,10 @@ a7a4058025967c897260d02c7ffefe14f6a77ef1:go/snowplow/internal/sandbox/fakeapiser
 # finding; no path or rule allowlist. If #1727 is amended or rebased the commit id changes and the
 # new fingerprint from the job log must be added the same way.
 8115ae807dc0d2be705f18d535e7721f0876c162:go/snowplow/internal/cache/decline_reason_1725_test.go:generic-api-key:190
+
+# Test sentinel string (#1792 / #1794): the extras arm that proves a failing extras value never
+# reaches the failure entry asserts a literal sentinel value is absent; commit fd394283 named it
+# "v-1792-secret" and the entropy rule flagged it. Not a credential; renamed to "v-1792-value" in
+# 14f2e51f on the same branch (#1794), so no later commit adds it. Exactly this one finding; no
+# path or rule allowlist.
+fd394283f644c88de531e5b621725335758c8121:go/snowplow/internal/resolvers/widgets/resourcesrefs/extras_1792_test.go:generic-api-key:92
