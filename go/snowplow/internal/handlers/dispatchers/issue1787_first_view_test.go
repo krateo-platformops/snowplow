@@ -59,6 +59,8 @@ package dispatchers
 //	      one makes it an ordinary cell holding both objects.
 //	FV-T  a cold type whose informer is torn down releases its cells: the
 //	      record is not left waiting for a transition that will not come.
+//	FV-F  a DISCOVERY FLAP of a type that is servable (its informer synced,
+//	      its watch healthy): issue1787_discovery_flap_test.go.
 //	FV-W  the widget twin, on the #1319 widget harness.
 //	FV-L  no lost wake-up: a provisional cell stored when its type has ALREADY
 //	      become servable (the transition passed between the pivot's decision
@@ -74,6 +76,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -151,6 +154,8 @@ type fv1787Env struct {
 	key     string
 	nPaths  int
 	release func() // lets the cold type's informer LIST through
+	// refreshes counts the refresher's re-resolves (nil with no refresher).
+	refreshes *atomic.Int64
 }
 
 // fv1787Opts: the paths the RESTAction's continueOnError steps GET; whether
@@ -196,9 +201,10 @@ func fv1787Setup(t *testing.T, k fv1787Kind, o fv1787Opts) *fv1787Env {
 	t.Cleanup(restore)
 	cache.Deps().SetStore(cache.ResolvedCache())
 	if o.refresher {
-		_, stop := i1126Loop(t, "restactions", &endpoints.Endpoint{ServerURL: e.user.URL, Token: o.token},
+		n, stop := i1126Loop(t, "restactions", &endpoints.Endpoint{ServerURL: e.user.URL, Token: o.token},
 			&rest.Config{Host: e.user.URL, BearerToken: o.token})
 		t.Cleanup(stop)
+		e.refreshes = n
 	}
 	e.release = fv1787HoldColdType(t, e.c681Env, k.gvr)
 	e.key = e.c681Env.key(t, c681A)
