@@ -1,11 +1,12 @@
 // servable_remark.go — #1787: a GVR becoming servable refreshes the resident
-// cells whose refresh was declined because that GVR was not servable.
+// cells whose resolve read it while it was not servable.
 //
 // THE DEFECT. A RESTAction api step that GETs a named object of a type whose
 // informer has not synced yet (the first read since the pod started: the
 // informer starts on demand) gets a 404 that is not definite — WatchedAbsent is
-// false while the type is unservable — so the resolve is a stage error and the
-// refresh of the resident cell is declined (#547: the cell stays known-stale).
+// false while the type is unservable — so the resolve is a stage error and,
+// before #1787, the refresh of the resident cell was declined (#547: the cell
+// stayed known-stale; provisional.go has what is stored now).
 // An object created before the informer syncs produces no dependency event
 // (the initial replay is gated, deps_watch.go), so nothing ever re-marks the
 // cell when the informer becomes servable, and the open page gets no `refresh`

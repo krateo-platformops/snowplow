@@ -13,8 +13,8 @@ import (
 )
 
 // R (the refresher) — the same rule in the refresher itself. A dirty mark on a
-// provisional cell that awaits a type is dropped at admission: nothing queued,
-// no trigger left behind. A refresh queued by another road (the store's
+// provisional cell that awaits a type is dropped at admission, before any of
+// its trigger GVRs is merged: nothing queued, no trigger left behind. A refresh queued by another road (the store's
 // proactive refresh, a mark taken before the cell became provisional) is
 // skipped at the dequeue. Neither resolves. With the record gone, the
 // transition's mark refreshes the cell.
@@ -30,8 +30,8 @@ func TestIssue1787_R_TheRefresherDoesNotResolveACellThatStillAwaitsAType(t *test
 	r := refresherSingleton()
 	skipped0, enq0 := refreshSkippedUnservedTotal.Load(), r.enqueueTotal.Load()
 
-	// Admission: a remark carrying two moved GVRs (the first goes through the
-	// trigger-merge hook, the last through the dirty-mark hook).
+	// Admission: a remark carrying two moved GVRs, as one call of the
+	// refresher's dirty-mark hook (#383).
 	Deps().enqueueRemark(k, []schema.GroupVersionResource{gvr1787b, g383Dep})
 	if d := refreshSkippedUnservedTotal.Load() - skipped0; d != 1 {
 		t.Fatalf("R RED: a dirty mark on a provisional cell that awaits a type was not dropped (skipped %d)", d)

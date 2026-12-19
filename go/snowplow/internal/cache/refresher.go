@@ -644,7 +644,7 @@ func StartRefresher(ctx context.Context) {
 		// them. The merge hook stays installed (residency-gated through the same
 		// decision helper) only for a caller that still merges trigger by trigger.
 		Deps().SetRefreshTriggerMergeHook(func(l1Key string, triggerGVR schema.GroupVersionResource) {
-			if r.residentDecision(l1Key) && !ResolvedCache().unservedAwaiting(l1Key) {
+			if r.residentDecision(l1Key) {
 				r.mergeTriggerGVR(l1Key, triggerGVR)
 			}
 		})
