@@ -1190,6 +1190,10 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 	// #1017 — only for a stage that targets this cluster (targetsOwnCluster):
 	// the cells and informers hold THIS cluster's objects, and a named
 	// endpointRef may name another one.
+	// #1787 — awaited: the pivot below declined this read ONLY because its
+	// type's informer is registered and not synced yet (provisional.go). Read
+	// from the pivot's own fall-through, before any dial.
+	var awaited awaitedRead
 	if resolverUseInformer() && targetsOwnCluster(gctx) {
 		if r.apistageEnabled {
 			// #443 part 2 — a caller-supplied UAF stage is dispatched as the
@@ -1309,6 +1313,8 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			// apiserver LIST below is labelled with it on
 			// snowplow_resolve_collection_lists. gctx is this item's
 			// own (dispatchOneCall's local), never a peer's.
+			awaited = pivotAwaits(gctx, fallCtx, call)
+			noteAwaitedRead(r.ctx, awaited)
 			gctx = fallCtx
 		} else if raw, served, fallCtx, denied := dispatchViaInformer(gctx, call); denied != nil {
 			// #961 — the requester may not make this LIST: the same answer,
@@ -1339,6 +1345,8 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			)
 			return nil
 		} else {
+			awaited = pivotAwaits(gctx, fallCtx, call)
+			noteAwaitedRead(r.ctx, awaited)
 			gctx = fallCtx // #988 — the pivot's fall-through reason (see above)
 		}
 	}
@@ -1457,6 +1465,12 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 					itemErr = fmt.Errorf("api %s item %d failed: %w", id, i, ierr)
 				}
 				r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, itemErrorValue(ierr), errSample(ierr), itemErr)
+				if isAuthorizedNotFound(ierr) && awaited.provisionalNotFound(call) {
+					// #1787 — the stage error just recorded is PROVISIONAL: an
+					// authorized GET of a named object whose type's informer is
+					// not synced yet. Recorded as it always was; counted apart.
+					noteProvisionalRead(r.ctx, awaited, true, false)
+				}
 			}
 			dispatch = "internal-rest-config-error"
 		} else {
@@ -1468,6 +1482,15 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			// (no truncation — #313 C-A); the returned dispatch label
 			// captures whether the in-process resolve fired.
 			dispatch = feedRawOrResolved(raw, "internal-rest-config")
+			if awaited.ok {
+				// #1787 — the service-account dial answered a read the informer
+				// is not synced for yet: a PROVISIONAL read. This dial leaves
+				// no external touch and no stage error, so nothing else would
+				// keep the answer out of the store as an ordinary, served
+				// cell; counted, the Put gate stores the resolve as a
+				// provisional cell instead (cache/put_verdict.go).
+				noteProvisionalRead(r.ctx, awaited, false, false)
+			}
 		}
 		// Ship #6 — see depthForLog (support.go).
 		depth := depthForLog(r.ctx, r.log, dictMu, dict)
@@ -1806,6 +1829,12 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 	if res.Status != response.StatusFailure {
 		if err := feedBytes(jsonBytes); err != nil {
 			res = response.New(http.StatusInternalServerError, err)
+		} else if awaited.ok && requesterOwnDial(gctx, apiCall) {
+			// #1787 — the requester's own dial answered a read the informer is
+			// not synced for yet: a PROVISIONAL read. The external touch above
+			// stands; this dial is counted apart, so that the Put gate stores
+			// the resolve as a provisional cell (cache/provisional.go).
+			noteProvisionalRead(r.ctx, awaited, false, true)
 		}
 	}
 
@@ -1927,6 +1956,12 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		r.recordItemErrorAs(reason, dictMu, itemErrs, id, i, call.ErrorKey, accumVal, bump, itemErr)
 		if isOwnDenied || isOwnNotFound {
 			notePerIdentityForbidden(r.ctx, true)
+		} else if typedNotFound(res) && requesterOwnDial(gctx, apiCall) && awaited.provisionalNotFound(call) {
+			// #1787 — the stage error just recorded is PROVISIONAL: the
+			// requester's own 404 of a named object whose type's informer is
+			// not synced yet. Recorded as it always was; counted apart (the
+			// stage error, and the external touch of this dial).
+			noteProvisionalRead(r.ctx, awaited, true, true)
 		}
 		// Fall through to the success-log line (preserves
 		// pre-0.30.95 behaviour where the

@@ -66,6 +66,12 @@ const (
 	// verdict admits nothing. Neither transient nor permanent: no retry of the
 	// same wiring can observe more, and nothing proves the result unstorable.
 	PutReasonUnobserved PutReason = "unobserved"
+	// PutReasonAwaitsServable — #1787: nothing else forbids the store, but the
+	// resolve read a type whose informer is registered and not synced yet (a
+	// PROVISIONAL read, provisional.go), and the cell's class holds no
+	// provisional cell (a cell read as input by other resolves: the full
+	// list). Transient: the same resolve is storable once the type is servable.
+	PutReasonAwaitsServable PutReason = "awaits_servable"
 )
 
 // PutVerdict is the combined Put-gate decision for one resolve. Only
@@ -79,6 +85,9 @@ type PutVerdict struct {
 	// requester (ExternalTouchedSink.OnlyThirdParty), the only one the external-TTL
 	// opt-in may turn into a store.
 	thirdPartyOnly bool
+	// provisional — #1787 (provisional.go). Non-nil only on a store: the cell
+	// is PROVISIONAL (never served), and these are the GVRs it awaits.
+	provisional *provisionalAnswer
 }
 
 // Store reports whether the verdict allows the Put.
@@ -134,12 +143,28 @@ func (v PutVerdict) StorableUnderExternalTTL() bool {
 // identity-free classes). Precedence, first match wins:
 //
 //  1. a declared write                     → permanent, declared_write
-//  2. a stage error that is not denial-only → stage_error; permanent when the
+//  2. provisional reads are the only thing between the resolve and a store
+//     (#1787, provisionalOnly)             → store, as a PROVISIONAL cell
+//  3. a stage error that is not denial-only → stage_error; permanent when the
 //     resolve also touched a genuine external endpoint (no re-resolve can ever
 //     be stored, #903 B2), else transient
-//  3. a genuine external touch             → permanent, external_touched
-//  4. otherwise                            → store (DenialOnly when stage errors
+//  4. a genuine external touch             → permanent, external_touched
+//  5. a provisional read, in a class that holds no provisional cell
+//     (holdsProvisional)                   → transient, awaits_servable
+//  6. otherwise                            → store (DenialOnly when stage errors
 //     were recorded and every one was a per-identity forbidden)
+//
+// #1787 — a PROVISIONAL read is one the informer pivot declined only because
+// the type's informer is registered and not synced yet. Whoever dialled it
+// and whatever the dial answered, the answer stands in for an informer that is
+// not there to deliver the changes, so a resolve that made one is NEVER stored
+// as an ordinary cell, by any writer: rule 2 stores it as a provisional cell
+// (never served, made ordinary by the re-resolve at the type's transition);
+// when something else also forbids the store, rules 3 and 4 decline it as they
+// always did; and rule 5 declines what is left, the read that recorded neither
+// a stage error nor an external touch (a service-account dial answering an
+// object or a list) in a class that holds no provisional cell
+// (TestIssue1787_V_AProvisionalReadIsNeverStoredAsAnOrdinaryCell).
 //
 // A store is an ASSERTION that the resolve recorded nothing forbidding it, so
 // it needs every sink: a missing one (PutGateSinks{}, a field left out, or a
@@ -150,10 +175,14 @@ func PutGateVerdict(g PutGateSinks, class string) PutVerdict {
 	if g.Stage == nil || g.Forbidden == nil || g.External == nil {
 		return PutVerdict{reason: PutReasonUnobserved}
 	}
+	if g.External.DeclaredWrite() {
+		return PutVerdict{decision: PutDeclinePermanent, reason: PutReasonDeclaredWrite}
+	}
+	if p := provisionalOnly(g, class); p != nil {
+		return PutVerdict{decision: PutStore, provisional: p}
+	}
 	external := GenuineExternal(g.External, g.Forbidden)
 	switch {
-	case g.External.DeclaredWrite():
-		return PutVerdict{decision: PutDeclinePermanent, reason: PutReasonDeclaredWrite}
 	case g.Stage.Count() > 0 && !DenialOnly(g.Stage, g.Forbidden, g.External, class):
 		d := PutDeclineTransient
 		if external > 0 {
@@ -165,6 +194,9 @@ func PutGateVerdict(g PutGateSinks, class string) PutVerdict {
 		return PutVerdict{decision: d, reason: PutReasonStageError, thirdPartyOnly: external > 0 && g.External.OnlyThirdParty()}
 	case external > 0:
 		return PutVerdict{decision: PutDeclinePermanent, reason: PutReasonExternal, thirdPartyOnly: g.External.OnlyThirdParty()}
+	}
+	if g.Forbidden.readProvisionally() {
+		return PutVerdict{decision: PutDeclineTransient, reason: PutReasonAwaitsServable}
 	}
 	return PutVerdict{decision: PutStore, denialOnly: g.Stage.Count() > 0}
 }

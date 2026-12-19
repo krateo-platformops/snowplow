@@ -181,10 +181,16 @@ func (c *ResolvedCacheStore) replacedForOutcomeLocked(outcome bool, key string) 
 // so they are not compared twice. RawLen first: bodies of different length
 // differ without reading either one, and RawLen never builds an incremental
 // list cell's envelope (#854).
+//
+// #1787 — a PROVISIONAL prior was never served (provisional.go): no subscriber
+// holds its bytes, each holds the live answer its own /call got. So the compare
+// against it is void in both directions (provisionalPriorOutcome).
 func writeOutcome(outcome bool, replaced, samePrior, entry *ResolvedEntry) PutOutcome {
 	switch {
 	case !outcome, replaced == nil:
 		return PutChanged
+	case replaced.provisional != nil:
+		return provisionalPriorOutcome(entry)
 	case replaced.StageOutcomes != entry.StageOutcomes:
 		return PutChanged // #1319: the same body with other stage outcomes is another answer
 	case samePrior != nil:
@@ -193,6 +199,23 @@ func writeOutcome(outcome bool, replaced, samePrior, entry *ResolvedEntry) PutOu
 		return PutChanged
 	}
 	return putOutcomeOf(bytes.Equal(replaced.Raw(), entry.Raw()))
+}
+
+// provisionalPriorOutcome is the outcome of a write that replaced a PROVISIONAL
+// cell (#1787), whatever the bytes of either:
+//
+//   - an ORDINARY cell is the first content the key holds: PutChanged. Every
+//     armed subscriber is told once, because what each holds is its own live
+//     answer and nothing says it is this one.
+//   - another PROVISIONAL answer announces nothing: PutIdentical. The cell is
+//     still not content, the reader that wrote it holds its own answer, and
+//     every other subscriber is told when the type becomes servable (the case
+//     above). Announcing it would also make each subscriber refetch, resolve
+//     live and write again: with an answer that differs from read to read (a
+//     list envelope carries the apiserver's moving resourceVersion) the frames
+//     would never stop.
+func provisionalPriorOutcome(entry *ResolvedEntry) PutOutcome {
+	return putOutcomeOf(entry.provisional != nil)
 }
 
 // refreshWithheldIdenticalTotal counts accepted Puts at a publish site whose

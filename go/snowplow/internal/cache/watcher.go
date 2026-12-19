@@ -1190,6 +1190,7 @@ func (rw *ResourceWatcher) addResourceTypeMetadataOnlyLocked(ctx context.Context
 	go func(hasSynced func() bool) {
 		defer rw.goroutineWG.Done()
 		waitInformerSync(hasSynced, ch, stop)
+		rw.noteServableEntry(gvr) // #1787 - sync completion may be the last servability conjunct
 	}(gi.Informer().HasSynced)
 }
 
@@ -1762,6 +1763,7 @@ func (rw *ResourceWatcher) addResourceTypeLocked(ctx context.Context, gvr schema
 		go func(hasSynced func() bool) {
 			defer rw.goroutineWG.Done()
 			waitInformerSync(hasSynced, ch, stop)
+			rw.noteServableEntry(gvr) // #1787 - sync completion may be the last servability conjunct
 		}(gi.Informer().HasSynced)
 
 		// 0.30.6 falsifier (plan §"Code-path falsifier"). If eager
@@ -1961,6 +1963,8 @@ func (rw *ResourceWatcher) removeResourceTypeWithReason(gvr schema.GroupVersionR
 	teardownStep(gvr, "stop_closed")
 	// Purge every per-GVR map entry so no state outlives the informer.
 	rw.deletePerGVRStateLocked(gvr)
+	// #1787 — nothing awaits an informer that is gone.
+	rw.releaseServableRemarksLocked(gvr)
 
 	slog.Info("cache.resource_type.removed",
 		slog.String("subsystem", "cache"),

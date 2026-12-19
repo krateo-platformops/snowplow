@@ -33,6 +33,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -94,7 +95,13 @@ type c681Env struct {
 	rw    *cache.ResourceWatcher
 	user  *httptest.Server
 	dials atomic.Int64
-	ra    *unstructured.Unstructured
+	// pathDials counts the authenticated requests per URL path (#1787 FV-F:
+	// the dials of one object, apart from any discovery lookup).
+	pathDials sync.Map // path -> *atomic.Int64
+	ra        *unstructured.Unstructured
+	// served: path -> JSON body the requester's apiserver answers 200 with,
+	// ahead of c681Objects (#1787: an existing object, a list).
+	served sync.Map
 }
 
 const c681RBAC = "rbac.authorization.k8s.io"
@@ -123,8 +130,11 @@ func c681Seed() []runtime.Object {
 		// all681 may read configmaps in pub; readers681 in x. (#1080 C8: and
 		// the CRD-backed c1080Gizmos in pub — a rule, not a binding, so no
 		// binding set and no key moves.)
+		// (#1787: and batch/v1 jobs in pub, a built-in kind of a named group —
+		// a rule again.)
 		&rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Namespace: "pub", Name: "cm"}, Rules: []rbacv1.PolicyRule{getCM,
-			{APIGroups: []string{c1080Gizmos.Group}, Resources: []string{c1080Gizmos.Resource}, Verbs: []string{"get", "list"}}}},
+			{APIGroups: []string{c1080Gizmos.Group}, Resources: []string{c1080Gizmos.Resource}, Verbs: []string{"get", "list"}},
+			{APIGroups: []string{c1787Jobs.Group}, Resources: []string{c1787Jobs.Resource}, Verbs: []string{"get", "list"}}}},
 		rb("pub", "all-cm", "cm", c681Group(c681All)),
 		&rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Namespace: "x", Name: "cm"}, Rules: []rbacv1.PolicyRule{getCM}},
 		rb("x", "readers-cm", "cm", c681Group(c681Readers)),
@@ -156,6 +166,14 @@ func c681Objects(path string) (map[string]any, bool) {
 
 func c681Setup(t *testing.T) *c681Env {
 	t.Helper()
+	return c681SetupTypes(t, true)
+}
+
+// c681SetupTypes is c681Setup; with configmaps false the configmaps informer
+// is NOT registered (#1787: a core type no code registers at boot, cold until
+// its first read).
+func c681SetupTypes(t *testing.T, configmaps bool) *c681Env {
+	t.Helper()
 	s425Env(t)
 	e := &c681Env{}
 	cache.ResetResolvedCacheForTest()
@@ -174,6 +192,7 @@ func c681Setup(t *testing.T) *c681Env {
 		c681CRBGVR: "ClusterRoleBindingList", c681CRGVR: "ClusterRoleList",
 		c681RBGVR: "RoleBindingList", c681RGVR: "RoleList", c681CMs: "ConfigMapList",
 		c1080Gizmos: "GizmoList", // #1080 C8 — a CRD-backed (removable) GVR
+		c1787Jobs:   "JobList",   // #1787 — a built-in kind of a named group
 	}
 	objs := append(c681Seed(), c681CMObj("pub", "p", "PUBDATA-681"), c681CMObj("x", "y", c681SecretY))
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, listKinds, objs...)
@@ -192,15 +211,17 @@ func c681Setup(t *testing.T) *c681Env {
 	if err := rw.WaitForCacheSync(sctx, 5*time.Second); err != nil {
 		t.Fatalf("WaitForCacheSync: %v", err)
 	}
-	if _, ch := rw.EnsureResourceType(c681CMs); ch != nil {
-		select {
-		case <-ch:
-		case <-time.After(5 * time.Second):
-			t.Fatal("configmaps informer did not sync")
+	if configmaps {
+		if _, ch := rw.EnsureResourceType(c681CMs); ch != nil {
+			select {
+			case <-ch:
+			case <-time.After(5 * time.Second):
+				t.Fatal("configmaps informer did not sync")
+			}
 		}
-	}
-	if !rw.IsServable(c681CMs) {
-		t.Fatal("PRE: configmaps must be servable")
+		if !rw.IsServable(c681CMs) {
+			t.Fatal("PRE: configmaps must be servable")
+		}
 	}
 	cache.RebuildRBACSnapshotForTest(rw)
 	// The prewarm engine builds the delta index once; the #257 role-edit
@@ -231,6 +252,8 @@ func c681Setup(t *testing.T) *c681Env {
 			return
 		}
 		e.dials.Add(1)
+		n, _ := e.pathDials.LoadOrStore(r.URL.Path, new(atomic.Int64))
+		n.(*atomic.Int64).Add(1)
 		gvr, ns, name, pok := cache.ParseAPIServerPathToDep(r.URL.Path)
 		allowed := false
 		if pok {
@@ -251,6 +274,10 @@ func c681Setup(t *testing.T) *c681Env {
 			// A transient apiserver failure (#1080: never a definite answer).
 			w.WriteHeader(http.StatusInternalServerError)
 			_, _ = fmt.Fprint(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"InternalError","code":500}`)
+			return
+		}
+		if b, ok := e.served.Load(r.URL.Path); ok {
+			_, _ = fmt.Fprint(w, b.(string))
 			return
 		}
 		body, found := c681Objects(r.URL.Path)

@@ -94,6 +94,20 @@ Both headers are additive and only present when the response was cache-keyed
 there is nothing to arm). They are in the CORS `ExposedHeaders` list so a
 cross-origin fetch can read them.
 
+**A first view of a resource type snowplow has not loaded yet (#1787).** When
+a stage reads a resource type for the first time since the pod started,
+snowplow answers from the apiserver while it loads the type. The answer is the
+same as before (the object, the list, or the stage's `NotFound` row when the
+object is not there yet) and it now carries the two headers too. Nothing
+changes for the client: arm as usual. One event arrives when the type is
+loaded (refetch: the answer then comes from snowplow's cache and reflects
+anything that changed meanwhile), and later ones on each change, as for any
+armed key. A page whose stages read several such types gets that event when
+the last of them is loaded. Until it arrives no event is sent for the key
+(every request for it is answered from the apiserver, so a reload always shows
+the current state); a type that never loads (snowplow may not list it) sends
+none.
+
 Two more response headers are in the same CORS `ExposedHeaders` list, for a
 browser-side reader (the bench's Chrome driver); the SPA ignores both.
 `X-Snowplow-Serve-Outcome` is `fresh`, `stale` or `cold` on every counted

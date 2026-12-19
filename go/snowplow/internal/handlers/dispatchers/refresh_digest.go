@@ -74,6 +74,15 @@ type HeldDigests struct {
 // holds for it (#1324). Each such key gets one catch-up frame; every other
 // key gets none. A key with no held digest is never in held (no catch-up:
 // today's behaviour). Reads only (GetNoTouch: no warmth, no hit accounting).
+//
+// #1787 — a PROVISIONAL cell (cache/provisional.go) was never served: it has
+// no served digest, and its bytes are only the last live answer some reader
+// got. A tab is not compared against it and is never behind it, exactly as a
+// provisional write over a provisional cell announces nothing: two holders of
+// one key with different live answers (a list whose resourceVersion moved)
+// would otherwise each be sent a frame, and refetch live, at every re-open of
+// the stream for as long as the type stays cold. The tab is told when the
+// first ordinary cell replaces the provisional one (always announced).
 func BehindKeys(ctx context.Context, held map[string]HeldDigests) []string {
 	if len(held) == 0 {
 		return nil
@@ -94,6 +103,9 @@ func behindKeys(v servedViewer, held map[string]HeldDigests) []string {
 		if store != nil {
 			//serve-probe: #1324 arm catch-up — digests what /call would serve now, serves no body
 			if e, ok := store.GetNoTouch(key); ok && e != nil {
+				if e.Provisional() {
+					continue // #1787: nothing served, nothing to be behind
+				}
 				cur = servedDigestNow(v, h.Class, e)
 			}
 		}

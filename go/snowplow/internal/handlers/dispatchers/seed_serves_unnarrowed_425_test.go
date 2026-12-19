@@ -395,10 +395,20 @@ func s425Seed(t *testing.T, cohort seedTarget, cr *unstructured.Unstructured, sa
 	if err := seedOneRestaction(seedCtx, ref, s425AuthnNS, seedModeBoot); err != nil {
 		t.Fatalf("seedOneRestaction: %v", err)
 	}
-	if e, ok := cache.ResolvedCache().Get(s425Key(t, seedCtx)); ok {
+	// What the seed STORED, served or not (#1787: a seed that read a type
+	// that has not synced stores a provisional cell, which no reader is
+	// served; its body is still what the store holds).
+	if e, ok := cache.ResolvedCache().GetNoTouch(s425Key(t, seedCtx)); ok {
 		return seedCtx, e.RawJSON
 	}
 	return seedCtx, nil
+}
+
+// s425Provisional reports whether the seeded cell is one no reader is served.
+func s425Provisional(t *testing.T, seedCtx context.Context) bool {
+	t.Helper()
+	e, ok := cache.ResolvedCache().GetNoTouch(s425Key(t, seedCtx))
+	return ok && e.Provisional()
 }
 
 func s425CarolCtx() context.Context {
@@ -518,19 +528,30 @@ func TestSeed425_SnowplowSAIdentity_StillServesUnnarrowed(t *testing.T) {
 	if err != nil || ok {
 		t.Fatalf("PRE: the fixture must NOT grant the SA `get configmaps` (else narrowing is a no-op); ok=%v err=%v", ok, err)
 	}
-	_, cell := s425Seed(t, seedTarget{Username: s425SnowplowSA}, s425RA(s425PathGetY(), s425PathListZ()), saSrv.URL)
+	seedCtx, cell := s425Seed(t, seedTarget{Username: s425SnowplowSA}, s425RA(s425PathGetY(), s425PathListZ()), saSrv.URL)
 	t.Logf("SA cohort seed: saDials=%d cellStored=%v", saDials.Load(), cell != nil)
 	if !s425Has(cell, s425SentinelY) || !s425Has(cell, s425SentinelW) {
 		t.Fatalf("REGRESSION: the snowplow-SA identity under a ServeWatcher no longer serves un-narrowed "+
 			"(GET y and LIST z must both be in the seeded cell); cell=%s", s425Trunc(cell))
+	}
+	// #1787 — both steps were answered by the apiserver for a type that is not
+	// servable: what the seed stored is never a served cell. (Until then this
+	// arm read the cell as a customer would, and passed only because the
+	// seed's answer of an unwatched type was stored and served.)
+	if !s425Provisional(t, seedCtx) {
+		t.Fatalf("#1787 RED: the seed's own answer of a type that has not synced is stored as a served cell")
 	}
 }
 
 // TestSeed425_AllowedRepresentative_GetsObject_ListNarrowed — the representative
 // IS allowed configmaps in ns x and NOT in ns z. Every step goes through branch C
 // (unservable informer). The seeded cell must hold the allowed object (no
-// over-narrowing), must NOT hold ns z's object (the LIST stays narrowed), and
-// carol must be served that cell from L1 with zero apiserver calls.
+// over-narrowing) and must NOT hold ns z's object (the LIST stays narrowed).
+//
+// #1787 — until then the arm ended with "carol is served that cell from L1 with
+// zero apiserver calls": the seed's apiserver answer of a type snowplow is not
+// watching, served with nothing to invalidate it, which is the gap. The seeded
+// cell is now provisional, and carol is answered live under her own credential.
 func TestSeed425_AllowedRepresentative_GetsObject_ListNarrowed(t *testing.T) {
 	s425Env(t)
 	s425BuildWatcher(t, s425Opts{servable: false, portalAllowed: true})
@@ -541,12 +562,15 @@ func TestSeed425_AllowedRepresentative_GetsObject_ListNarrowed(t *testing.T) {
 		t.Fatalf("PRE: portal must be allowed configmaps in ns %s and denied in ns %s", s425NSAllowed, s425NSDenied)
 	}
 	cr := s425RA(s425PathGetY(), s425PathListZ())
-	_, cell := s425Seed(t, seedTarget{Groups: []string{s425Group}}, cr, saSrv.URL)
+	seedCtx, cell := s425Seed(t, seedTarget{Groups: []string{s425Group}}, cr, saSrv.URL)
 	if saDials.Load() < 2 {
 		t.Fatalf("PRE (non-vacuity): both steps must be fetched through the SA credential (branch C); saDials=%d", saDials.Load())
 	}
 	if cell == nil {
 		t.Fatalf("UNDER-SERVE: the seed declined the Put for an allowed representative (cold first navigation)")
+	}
+	if !s425Provisional(t, seedCtx) {
+		t.Fatalf("#1787 RED: the seed's own answer of a type that has not synced is stored as a served cell")
 	}
 	if !s425Has(cell, s425SentinelY) {
 		t.Fatalf("UNDER-SERVE: the allowed representative's seeded cell lacks the object it may read; cell=%s", s425Trunc(cell))
@@ -556,8 +580,8 @@ func TestSeed425_AllowedRepresentative_GetsObject_ListNarrowed(t *testing.T) {
 	}
 	before := carolDials.Load()
 	body := s425ServeCarol(t, cr, userSrv.URL)
-	if carolDials.Load() != before {
-		t.Fatalf("carol must be an L1 hit on the seeded cell (zero apiserver calls); dials=%d", carolDials.Load()-before)
+	if carolDials.Load() == before {
+		t.Fatalf("#1787 RED: carol was served the seed's stored answer of a type that has not synced (zero apiserver calls)")
 	}
 	if !s425Has(body, s425SentinelY) || s425Has(body, s425SentinelW) {
 		t.Fatalf("carol must get the allowed object and not ns %s's; body=%s", s425NSDenied, s425Trunc(body))

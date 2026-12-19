@@ -600,6 +600,9 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		// never a declared write (#915), a stage error, or a touch that carried
 		// anything of the requester (#1221)). Every decline ends
 		// here; the reason only picks the log line and the counter.
+		// #1787 — as in restactions.go: a resolve whose only obstacle is
+		// PROVISIONAL reads is stored as a provisional cell, by the genuine Put
+		// below.
 		// #1255 — a PERMANENT decline also evicts an older cell of this key (see
 		// restactions.go); a transient one keeps it.
 		evictOnPermanentDecline(ctx, dispatchEvicter(ctx, cacheHandle, cacheKey, cacheInputs), verdict, cacheKey)
@@ -812,6 +815,13 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		}, cacheGen0); put.Stored() {
 			if verdict.DenialOnly() {
 				cache.RecordDenialOnlyPut(cache.DenialOnlyPutSiteCallWidget) // #681
+			}
+			if verdict.Provisional() {
+				// #1787 — DEBUG, as in restactions.go.
+				log.Debug("Widget answer awaits an informer that is not synced yet; stored as a provisional cell",
+					slog.String("key_hash", cacheKey),
+					slog.String("effect", "envelope served (200) and armed; the cell is never served, and is refreshed when the type becomes servable (#1787)"),
+				)
 			}
 			// 0.30.8: record dep edges. Widget self-dep, apiRef→RestAction
 			// dep, and render-eligible resourcesRefs deps (action-only

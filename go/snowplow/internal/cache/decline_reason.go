@@ -36,6 +36,12 @@ const (
 	// Put-gate decline; map it here 1:1 when it merges. The census test
 	// (TestDeclineReason1725_EveryPutReasonIsMapped) fails if it is not.
 	DeclineReadsClock
+	// DeclineAwaitsServable — #1787: the key holds a PROVISIONAL cell
+	// (provisional.go), which is never served: the last resolve of the key read
+	// a type whose informer is not synced yet. It is what a customer read
+	// that found such a cell is told it missed for, and the Put-gate decline of
+	// the one class that holds no provisional cell (PutReasonAwaitsServable).
+	DeclineAwaitsServable
 	// DeclineRefresherOrSeed — a non-customer writer (the refresher, a seed, a
 	// walk) declined and no base reason is attributable.
 	DeclineRefresherOrSeed
@@ -55,6 +61,7 @@ var declineReasonNames = [numDeclineReasons]string{
 	DeclineAccessIdentityFree: "access_identity_free",
 	DeclineUndeclaredExtras:   "undeclared_extras",
 	DeclineReadsClock:         "reads_clock",
+	DeclineAwaitsServable:     "awaits_servable",
 	DeclineRefresherOrSeed:    "refresher_or_seed",
 	DeclineUnobserved:         "unobserved",
 	DeclineOther:              "other",
@@ -72,7 +79,7 @@ func (d DeclineReason) String() string {
 var DeclineReasons = []DeclineReason{
 	DeclineDeclaredWrite, DeclineExternal, DeclineStageError, DeclineSensitive,
 	DeclineClassDrift, DeclineUAFIdentityFree, DeclineAccessIdentityFree, DeclineUndeclaredExtras,
-	DeclineReadsClock, DeclineRefresherOrSeed, DeclineUnobserved, DeclineOther,
+	DeclineReadsClock, DeclineAwaitsServable, DeclineRefresherOrSeed, DeclineUnobserved, DeclineOther,
 }
 
 // LiveListReasons are the reasons whose requests the report names on the "live"
@@ -84,10 +91,11 @@ var LiveListReasons = []DeclineReason{DeclineDeclaredWrite, DeclineSensitive, De
 // without an entry here fails the census test, so a new Put-gate reason cannot
 // be added without deciding its decline reason.
 var putReasonDecline = map[PutReason]DeclineReason{
-	PutReasonDeclaredWrite: DeclineDeclaredWrite,
-	PutReasonStageError:    DeclineStageError,
-	PutReasonExternal:      DeclineExternal,
-	PutReasonUnobserved:    DeclineUnobserved,
+	PutReasonDeclaredWrite:  DeclineDeclaredWrite,
+	PutReasonStageError:     DeclineStageError,
+	PutReasonExternal:       DeclineExternal,
+	PutReasonUnobserved:     DeclineUnobserved,
+	PutReasonAwaitsServable: DeclineAwaitsServable,
 }
 
 // DeclineReasonOfPut maps a verdict's reason. An unmapped one reads other.

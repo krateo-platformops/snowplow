@@ -57,7 +57,9 @@ func raFullListPinBytesThreshold() int64 {
 // own sinks, #684): nothing is stored unless it allows the Put (#912
 // re-review — the write itself refuses a declined resolve).
 func (c *ResolvedCacheStore) PutRAFullList(v PutVerdict, key string, inputs ResolvedKeyInputs, full map[string]any) ([]byte, bool) {
-	if c == nil || !v.Store() {
+	// #1787 — a full list is read as input by other resolves: it is never a
+	// provisional cell (provisional.go), whatever verdict a caller hands in.
+	if c == nil || !v.Store() || v.Provisional() {
 		return nil, false
 	}
 	encoded, err := json.Marshal(full)
@@ -174,7 +176,7 @@ func (c *ResolvedCacheStore) PutRAFullListIfGenOutcome(ctx context.Context, v Pu
 // PutRAFullListIfGenOutcome share (each checks cache.Inert first, #443 (a));
 // outcome as for putIfGenWrite.
 func (c *ResolvedCacheStore) putRAFullListIfGen(ctx context.Context, v PutVerdict, key string, inputs ResolvedKeyInputs, full map[string]any, stageOutcomes string, capturedGen uint64, outcome bool) PutOutcome {
-	if c == nil || !v.Store() {
+	if c == nil || !v.Store() || v.Provisional() { // #1787: never a provisional cell, as PutRAFullList
 		return PutRefused
 	}
 	encoded, err := json.Marshal(full)

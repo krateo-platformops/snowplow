@@ -132,6 +132,8 @@ var storeRegistry = map[string]string{
 	"cache.seedMemoValue.Body":                        "class-keyed (the encoded value of SeedResolveMemo, R4)",
 	"cache.SeedResolveMemo.deps":                      "no-content (#883 per-GVR index of the memo's own class-keyed keys by captured dep; never a body)",
 	"cache.memoDepIndex.byDep":                        "no-content (#883 dep -> memo keys holding it; never a body)",
+	"cache.servableRemarkSet.byGVR":                   "no-content (#1787 GVR -> the L1 keys whose refresh was declined for it; keys only, never a body, never an identity)",
+	"cache.servableRemarkSet.byKey":                   "no-content (#1787 the reverse index of byGVR, to drop a key that left the store; keys only)",
 	"cache.memoDepIndex.floorJudged":                  "no-content (#883 set of deps with no tracker bucket; never a body)",
 	"cache.resolveMemoMoveSubscribers":                "no-content (#883 set of memo pointers the dep tracker re-judges; never read for content)",
 	"cache.bucketGoneSet":                             "no-content (#883 dep coordinates whose tracker bucket was pruned, pending a memo drain)",

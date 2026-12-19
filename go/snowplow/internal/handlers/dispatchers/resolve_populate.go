@@ -589,6 +589,19 @@ func resolveAndPopulateL1(ctx context.Context, inputs cache.ResolvedKeyInputs, s
 				)
 			}
 			cache.BumpRefresherSkippedStageError()
+		case cache.PutReasonAwaitsServable:
+			// #1787 — the re-resolve read a type whose informer is not synced
+			// yet, and this cell's class holds no provisional cell (a full list,
+			// read as input by other resolves). Not stored: the prior cell is
+			// KNOWN-STALE (#547), which its readers read through, and the key,
+			// recorded against the type where the pivot fell through, is
+			// re-resolved when the type becomes servable.
+			log.Debug("resolveAndPopulateL1: the re-resolve read a type whose informer is not synced yet; declining to overwrite entry",
+				slog.String("subsystem", "cache"),
+				slog.String("key_hash", key),
+				slog.String("handler", inputs.CacheEntryClass),
+				slog.String("effect", "prior entry kept (known-stale, read through); re-resolved when the type becomes servable (#1787)"),
+			)
 		default:
 			// Any other decline: today only cache.PutReasonUnobserved, a verdict
 			// over Put-gate sinks that were not all installed on the resolve. It

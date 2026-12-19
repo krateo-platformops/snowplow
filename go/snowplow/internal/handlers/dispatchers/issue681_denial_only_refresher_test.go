@@ -334,14 +334,19 @@ func i681DenialPuts(site string) uint64 {
 	return 0
 }
 
+// (#1787: the arm's RESTAction is the denied stage alone. Until then it also
+// had a stage the representative may read, whose configmaps informer this
+// harness never syncs: the refresher's own apiserver answer of a type that is
+// not synced was stored in the served cell, which nothing could then
+// invalidate. That shape is R1c.)
 func TestIssue681_R1_DenialOnlyRefresh_IsPut_WindowClosesFresh(t *testing.T) {
-	e := i677Setup(t, i677DefaultRA())
+	e := i677Setup(t, i677RAObject(i677Stage("catalog", i677Denied)))
 	e.cycle(t)
 	if d := e.pathDials(i677Denied); d != 0 {
 		t.Fatalf("R1: the denied ConfigMap was SA-dialled %d time(s)", d)
 	}
-	if d := e.pathDials(i677Allowed); d != 1 {
-		t.Fatalf("R1 precondition: the allowed stage dialled %d, want 1", d)
+	if got, ok := e.store.GetNoTouch(e.key); !ok || got.Provisional() {
+		t.Fatalf("R1 RED: the denial-only refresh is not a served cell (resident %v)", ok)
 	}
 	if e.body(t) == `{"prior":true}` {
 		t.Fatal("R1 RED: a refresh whose only stage error was a per-identity re-gate deny was declined — the cell never refreshes")
@@ -357,6 +362,36 @@ func TestIssue681_R1_DenialOnlyRefresh_IsPut_WindowClosesFresh(t *testing.T) {
 	}
 }
 
+// R1c (#1787) — the same refresh with a second stage the representative MAY
+// read, of a type whose informer is not synced (this harness never syncs
+// configmaps): the ServiceAccount dial answers it. The denial is definite, the
+// other read is not something the store can keep current, so the result is
+// never a served cell: a provisional one, the denied object still never
+// dialled, the body still not naming the representative.
+func TestIssue681_R1c_DenialBesideAReadOfAColdType_IsNeverAServedCell(t *testing.T) {
+	e := i677Setup(t, i677DefaultRA())
+	e.cycle(t)
+	if d := e.pathDials(i677Denied); d != 0 {
+		t.Fatalf("R1c: the denied ConfigMap was SA-dialled %d time(s)", d)
+	}
+	if d := e.pathDials(i677Allowed); d != 1 {
+		t.Fatalf("R1c precondition: the allowed stage dialled %d, want 1", d)
+	}
+	got, ok := e.store.GetNoTouch(e.key)
+	if !ok || string(got.RawJSON) == `{"prior":true}` {
+		t.Fatalf("R1c RED: the refresh left no new cell (resident %v)", ok)
+	}
+	if !got.Provisional() {
+		t.Fatalf("R1c RED: the refresher's own answer of a type that has not synced is stored as an ORDINARY (served) cell: %s", got.RawJSON)
+	}
+	if strings.Contains(string(got.RawJSON), i677Rep) {
+		t.Fatalf("R1c: the stored body names the representative: %s", got.RawJSON)
+	}
+	if _, _, stale := cache.KnownStale(e.key); stale {
+		t.Fatal("R1c: the stored refresh left the window KNOWN-STALE")
+	}
+}
+
 // R2 — a grant by a Role rules edit ROTATES the representative's key (the
 // role's rules edit bumps the sub-generation of the subjects bound to it), so
 // the cell stored under the pre-grant class is no longer anybody's: the next
@@ -368,8 +403,12 @@ func TestIssue681_R1_DenialOnlyRefresh_IsPut_WindowClosesFresh(t *testing.T) {
 // production does not have: no rules edit bumped any subject, the key stayed,
 // and the arm asserted a fuller re-Put under the same key. With a live watcher
 // the index is now always fed by its events, as in production.)
+//
+// (#1787: the denied stage alone, as R1. With the second stage of a type that
+// is not synced the first refresh stores a provisional cell, which no
+// dependency mark refreshes; the arm's subject is the served denial-only cell.)
 func TestIssue681_R2_GrantRotates_RefreshDropsThePreGrantCell(t *testing.T) {
-	e := i677Setup(t, i677DefaultRA())
+	e := i677Setup(t, i677RAObject(i677Stage("catalog", i677Denied)))
 	e.cycle(t)
 	denied := e.body(t)
 	if denied == `{"prior":true}` || !strings.Contains(denied, "forbidden") && !strings.Contains(denied, "Forbidden") {

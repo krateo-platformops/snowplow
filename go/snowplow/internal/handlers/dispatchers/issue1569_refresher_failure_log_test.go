@@ -73,9 +73,13 @@ func i1569Capture(t *testing.T) *i1569Log {
 // R1 — the internal-dispatch (branch C) site: three refreshes of one resident
 // denial-only cell. The first logs its deny at WARN, the two unchanged repeats
 // at DEBUG, and the cell stays resident throughout.
+//
+// (#1787: the RESTAction is the denied stage alone. With the harness's second
+// stage, a read of a type whose informer never syncs, the first refresh stores
+// a provisional cell and the repeats this arm counts are not run at all.)
 func TestIssue1569_RefresherRepeatsOfAResidentDenialOnlyCell_AreDebug_InternalDispatch(t *testing.T) {
 	logs := i1569Capture(t)
-	e := i677Setup(t, i677DefaultRA())
+	e := i677Setup(t, i677RAObject(i677Stage("catalog", i677Denied)))
 	// The same real pool and handler, its resolve logging through the process
 	// logger (the refresher's ctx is the pool's; the resolver logs through the
 	// logger on it).
@@ -85,8 +89,8 @@ func TestIssue1569_RefresherRepeatsOfAResidentDenialOnlyCell_AreDebug_InternalDi
 	var got [][]string
 	for i := 0; i < 3; i++ {
 		e.cycle(t)
-		if _, ok := e.store.GetNoTouch(e.key); !ok {
-			t.Fatalf("refresh %d: the denial-only cell is not resident (the arm needs a stored cell)", i+1)
+		if got, ok := e.store.GetNoTouch(e.key); !ok || got.Provisional() {
+			t.Fatalf("refresh %d: the denial-only cell is not a resident served cell (the arm needs one; resident %v)", i+1, ok)
 		}
 		got = append(got, logs.failures("catalog"))
 	}

@@ -722,6 +722,18 @@ func (r *refresher) onDirtyMark(l1Key string, triggerGVR schema.GroupVersionReso
 		SubmitSliceabilityInvalidate(l1Key)
 		return
 	}
+	// #1787 — refresh work is for SERVED cells. A resident cell that no reader
+	// is served from and that still awaits a type (a provisional cell before its
+	// transition, provisional.go unservedAwaiting) is dropped like a
+	// non-resident key: its re-resolve now would answer nobody and store another
+	// provisional cell. The transition's own remark reaches here after its
+	// record was drained, so it is not dropped, and its re-resolve reads every
+	// dependency as it is then (this mark's change included).
+	if ResolvedCache().unservedAwaiting(l1Key) {
+		refreshSkippedUnservedTotal.Add(1)
+		SubmitSliceabilityInvalidate(l1Key)
+		return
+	}
 	// R1 Layer 1 — record the GVR whose dirty-mark enqueued this key
 	// BEFORE the queue.Add, so processNext can stamp it on the
 	// re-resolve ctx (dep-edge-equality force-miss). Last-write-wins
@@ -1145,6 +1157,20 @@ func (r *refresher) processNext(ctx context.Context) bool {
 		// real Put, an eviction or its TTL (the accepted residual).
 		if t0, open := r.beginWindow(key); open {
 			r.windowUnfresh(key, t0, unfreshDeclined, knownStaleSuppressed)
+		}
+		return true
+	}
+	// #1787 — the same rule at the dequeue, for every enqueue that is not a
+	// dirty mark (the proactive TTL / max-age refresh of the store's sweep, a
+	// mark taken while the cell was still an ordinary one): no resolve of a
+	// cell that is never served and still awaits a type. Nothing of it is
+	// stale for any reader, so an open window ends as an evicted one does.
+	if ok && entry.Provisional() && servableRemarks.hasKey(key) {
+		q.Forget(key)
+		refreshSkippedUnservedTotal.Add(1)
+		r.triggerGVRByKey.LoadAndDelete(key)
+		if t0, open := r.beginWindow(key); open {
+			r.windowUnfresh(key, t0, unfreshEvicted, knownStaleNone)
 		}
 		return true
 	}
