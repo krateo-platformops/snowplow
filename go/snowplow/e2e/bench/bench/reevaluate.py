@@ -20,6 +20,12 @@ evaluate is DERIVED from the run's own evidence, never from a default:
                     (RUN8_REPORT)
   settle            the run's own run.log: it names the settle step (#1511 on), and then --settle is passed,
                     whether settle.json is there or not (a missing one reads INVALID, undecided)
+  nodes             the run's own cluster-shape-nodes.jsonl: a reading of a bench that records each node's
+                    identity (Spot node pools, 2026-12-19: every record carries `identity`) means the run's
+                    evaluate judged environment.node_restarts, and then --nodes is passed (a preempted node
+                    voids the run again); readings lost, its run.log naming the up reading as the node check's
+                    baseline (NODE_BASELINE_LOG): passed too; readings without identity, or a readable run.log
+                    that never names it: a bench before; neither readable: not decided
 
 A setting the evidence cannot decide is REFUSED, named, unless the operator states it (--driver,
 --expect-digest, --frontend-tag + --expect-frontend-digest or --no-frontend, --browser-sessions, --viewers,
@@ -43,6 +49,10 @@ EVALUATE_GLOBS = ("nav-*.jsonl", "fresh-*.jsonl", "preflight.jsonl", "pod-*.json
                   "cluster-shape*.jsonl", "api-outages*.jsonl", "platform-definitions.jsonl", "command-failures.jsonl",
                   "cert-manager*.jsonl", "host-load.jsonl", "incluster-placement.jsonl", "observer-pod.jsonl",
                   "netns*.jsonl", "frontend-digest*.jsonl", "collect-copies*.jsonl")
+
+
+#: run606's node_platforms logs it once the up reading stands as the node check's baseline (Spot node pools)
+NODE_BASELINE_LOG = "the node restart check's baseline (environment.node_restarts) is this up reading"
 
 
 class Refused(ValueError):
@@ -165,6 +175,40 @@ def derive(d: str) -> dict:
                                                            "no settle step (a bench before #1511)"))
     except OSError:
         out["settle"] = (None, "no readable run.log of the run: whether it had a settle step is not known")
+    # Spot node pools (2026-12-19): decided by what the run's bench RECORDED (bench/nodes.py writes `identity` in every
+    # reading), never by whether a reading is complete: a preempted run must read INVALID again, never PASS
+    recs = []
+    try:
+        with open(os.path.join(d, "cluster-shape-nodes.jsonl")) as fh:
+            for ln in fh:
+                try:
+                    r = json.loads(ln)
+                except ValueError:
+                    continue
+                if isinstance(r, dict) and r.get("kind") == "node_platforms":
+                    recs.append(r)
+    except OSError:
+        pass
+    try:
+        with open(os.path.join(d, "run.log"), errors="replace") as fh:
+            said = NODE_BASELINE_LOG in fh.read()
+    except OSError:
+        said = None
+    if any("identity" in r for r in recs):
+        out["nodes"] = (True, "cluster-shape-nodes.jsonl: its node readings record each node's identity (a bench "
+                              "that judges environment.node_restarts)")
+    elif said:
+        # the readings are lost, the run's own log says its up reading was the node check's baseline
+        out["nodes"] = (True, f"the run's own run.log: \"{NODE_BASELINE_LOG}\" (its node readings are not in the dir)")
+    elif recs:
+        out["nodes"] = (False, "cluster-shape-nodes.jsonl: node readings without the nodes' identity (a bench "
+                               "before the node restart check)")
+    elif said is False:
+        out["nodes"] = (False, "no node reading, and the run's own run.log never names the node restart check (a "
+                               "bench before it)")
+    else:
+        out["nodes"] = (None, "no node reading in cluster-shape-nodes.jsonl and no readable run.log: whether the run "
+                              "judged its nodes' restarts is not known")
     return out
 
 
@@ -173,7 +217,7 @@ def settings(d: str, stated: dict) -> dict:
     setting the evidence cannot decide and the operator did not state, and every stated one it contradicts."""
     der = derive(d)
     out, why = {}, []
-    names = ["driver", "expect_digest", "frontend", "run8", "settle"] + (
+    names = ["driver", "expect_digest", "frontend", "run8", "settle", "nodes"] + (
         ["browser_sessions", "viewers"] if (stated.get("driver") or der["driver"][0]) == "k6" else [])
     for k in names:
         dv, src = der.get(k, (None, "not derived"))
@@ -213,6 +257,8 @@ def argv_for(d: str, s: dict) -> list[str]:
     argv += ["--tracing", os.path.join(d, "tracing.json"), "--cluster-operations",
              os.path.join(d, "cluster-operations.json"), *(["--settle", settle] if s["settle"][0] else []),
              "--snowplow-env", os.path.join(d, "snowplow-env.json"),
+             # a run whose bench judged its nodes' restarts is judged so again (derive: its node readings, else its run.log)
+             *(["--nodes", os.path.join(d, "cluster-shape-nodes.jsonl")] if (s.get("nodes") or (False,))[0] else []),
              "--apf", os.path.join(d, "apf.jsonl.gz")]
     if s["frontend"][0] != "none":
         tag, dig = s["frontend"][0]
@@ -233,6 +279,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--viewers", choices=["on", "off"], default=None)
     ap.add_argument("--run8", choices=["on", "off"], default=None)
     ap.add_argument("--settle", choices=["on", "off"], default=None, help="the run had the settle step (#1511)")
+    ap.add_argument("--nodes", choices=["on", "off"], default=None,
+                    help="the run's evaluate judged its nodes' restarts (Spot node pools, 2026-12-19)")
     a = ap.parse_args(argv)
     d = os.path.abspath(a.run_dir)
     if os.path.abspath(a.out) == os.path.join(d, "verdict.json"):
@@ -261,7 +309,8 @@ def main(argv: list[str] | None = None) -> int:
                   "browser_sessions": a.browser_sessions,
                   "viewers": None if a.viewers is None else a.viewers == "on",
                   "run8": None if a.run8 is None else a.run8 == "on",
-                  "settle": None if a.settle is None else a.settle == "on"}
+                  "settle": None if a.settle is None else a.settle == "on",
+                  "nodes": None if a.nodes is None else a.nodes == "on"}
         try:
             s = settings(d, stated)
         except Refused as e:

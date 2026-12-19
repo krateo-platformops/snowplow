@@ -59,6 +59,8 @@ CONSUMES = {
     "--disk-type": "DISKS_TOTAL_GB (pd-standard) or SSD_TOTAL_GB (pd-balanced, pd-ssd)",
     "--disk-size": "the boot disk GB of each node",
     "--cluster-version": "the LoadBalancer kind: from 1.37 a regional backend service and GCE_VM_IP NEGs per Service",
+    # owner 2026-12-19: Spot VMs' vCPUs count in PREEMPTIBLE_CPUS where the region grants it, else in <FAMILY>_CPUS
+    "--spot": "the pool's vCPUs: PREEMPTIBLE_CPUS (granted in the region) or <FAMILY>_CPUS",
 }
 CONSUMES_NOTHING = {"--project", "--region", "--cluster", "--release-channel", "--labels", "--scopes",
                     "--enable-ip-alias", "--logging", "--monitoring", "--enable-autorepair", "--node-taints",
@@ -90,6 +92,8 @@ def _footprint_from_argv(cmds: list[list[str]], lb_services: int) -> gke.Footpri
         fp.nodes += n
         fp.node_external_ips += 0 if "--enable-private-nodes" in a else n
         fp.vcpus[family] = fp.vcpus.get(family, 0) + n * vcpus
+        if "--spot" in a:
+            fp.spot_vcpus[family] = fp.spot_vcpus.get(family, 0) + n * vcpus
         dt = _opt(a, "--disk-type")
         fp.boot_disk_gb[dt] = fp.boot_disk_gb.get(dt, 0) + n * int(_opt(a, "--disk-size"))
         fp.node_groups += len(locs)
@@ -147,12 +151,22 @@ def test_every_gcloud_create_in_the_bench_is_one_the_footprint_reads():
                     ("container", "clusters", "get-credentials")}
 
 
-def _needs(fp) -> dict[str, int]:
-    return {m: n for row in gke.RUN_QUOTAS for m, n, _ in row.needs(fp)}
+def _needs(fp, quotas=None) -> dict[str, int]:
+    return {m: n for row in gke.RUN_QUOTAS for m, n, _ in gke.row_needs(row, fp, quotas)}
+
+
+def granted_region(limit: float = 96.0, usage: float = 0.0) -> dict:
+    """The 2026-10-25 listing with PREEMPTIBLE_CPUS granted (limit > 0): Spot vCPUs count there."""
+    region = fake_region.quotas({})
+    q = next(q for q in region["quotas"] if q["metric"] == gke.PREEMPTIBLE_CPUS)
+    q["limit"], q["usage"] = float(limit), float(usage)
+    return region
 
 
 def test_the_table_reads_every_part_of_the_footprint_and_each_row_reads_one():
     fp = gke.footprint(gke.default_spec(NAME, cluster_version="1.37"), lb_services=2)   # 2 > 1 cluster: HEALTH_CHECKS reads clusters
+    # the region grants PREEMPTIBLE_CPUS: a Spot vCPU moves between quotas, so spot_vcpus is read too
+    region = granted_region()
     base = _needs(fp)
     read_by_some_row = set()
     rows_reading = {row.quota: False for row in gke.RUN_QUOTAS}
@@ -161,14 +175,16 @@ def test_the_table_reads_every_part_of_the_footprint_and_each_row_reads_one():
         bumped = dataclasses.replace(fp, **{f.name: {k: x + 1 for k, x in v.items()} if isinstance(v, dict)
                                             else v + 1})
         for row in gke.RUN_QUOTAS:
-            if [n for _, n, _ in row.needs(bumped)] != [n for _, n, _ in row.needs(fp)]:
+            if [n for _, n, _ in gke.row_needs(row, bumped, region)] != [n for _, n, _ in gke.row_needs(row, fp, region)]:
                 read_by_some_row.add(f.name)
                 rows_reading[row.quota] = True
     assert read_by_some_row == {f.name for f in dataclasses.fields(gke.Footprint)}
     assert all(rows_reading.values()), rows_reading
     # every regional row names a quota the region really lists (the 10-25 reading)
-    region_metrics = {m for row in gke.RUN_QUOTAS if row.source == "region" for m, _, _ in row.needs(fp)}
+    region_metrics = {m for row in gke.RUN_QUOTAS if row.source == "region" for m, _, _ in gke.row_needs(row, fp)}
     assert region_metrics <= LISTED, region_metrics - LISTED
+    assert {m for row in gke.RUN_QUOTAS if row.source == "region"
+            for m, _, _ in gke.row_needs(row, fp, region)} - region_metrics == {gke.PREEMPTIBLE_CPUS} <= LISTED
     assert set(base) == region_metrics | {gke.CLUSTER_QUOTA_ID, "CPUS_ALL_REGIONS", "FIREWALLS",
                                                          "TARGET_POOLS", "HEALTH_CHECKS"}
 

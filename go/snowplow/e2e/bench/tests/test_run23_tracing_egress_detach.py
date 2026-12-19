@@ -335,16 +335,19 @@ def test_the_real_sequence_records_both_readings_into_the_verdict(harness):  # n
     assert "INFO tracing before the measure: tracing ON" in log
     assert "INFO tracing spans exported: not known" in log
     # run 24 / #1276: the pre-install reading came before the install, and the GO* env, the node
-    # CPU platforms (the fake cluster lists no node: UNKNOWN, said) and the k6 user buckets are in
+    # CPU platforms (the fake cluster's five nodes, each instance described) and the k6 user buckets are in
     # the verdict and the run log
     assert doc["preinstall"]["state"] == "read" and doc["preinstall"]["snowplow_pods"] == []
     assert "tracing (pre-install: " in log
     assert v["report"]["go_runtime_report_only"]["state"] == "read" and "INFO Go runtime env before the measure: " in log
     shape = [json.loads(ln) for ln in (tmp / "out" / "cluster-shape-nodes.jsonl").read_text().splitlines()]
     assert [r["phase"] for r in shape] == ["up", "collect"]
-    assert v["report"]["nodes_report_only"]["lines"][0] == \
-        "INFO node CPU platforms (up): UNKNOWN (kubectl listed no node)"
-    assert "node CPU platforms (up): UNKNOWN (kubectl listed no node)" in log
+    said = ("node CPU platforms (up): default-pool: pool-0 Intel Cascade Lake (n2-standard-8, europe-west4-a), pool-1 "
+            "Intel Cascade Lake (n2-standard-8, europe-west4-a), pool-2 Intel Cascade Lake (n2-standard-8, "
+            "europe-west4-a); loadgen: loadgen-0 Intel Cascade Lake (n2-standard-16, europe-west4-a); snowplow: n1 "
+            "Intel Cascade Lake (n2-standard-8, europe-west4-a)")
+    assert v["report"]["nodes_report_only"]["lines"][0] == "INFO " + said
+    assert said in log
     assert "user_buckets_report_only" in v["report"]
     # the fake snowplow publishes no egress counters: ABSENT, never 0
     eg = v["report"]["egress_connections_report_only"]

@@ -2792,15 +2792,31 @@ tracing_preinstall() {
 # instances describe, projected to the platform fields) — one record appended to
 # $OUT/cluster-shape-nodes.jsonl, which evaluate reads with the cluster's shape (INFO, never
 # judged). Run 23's load-generator nodes ran 11 % apart on one machine type, and nothing said why.
+# Spot nodes (owner, 2026-12-19): each node's uid, boot ID and Ready are in the same readings, and ARE
+# judged (evaluate --nodes, bench/nodes.py restart_check): the collect reading runs before teardown, and a
+# node preempted or restarted since the up reading makes the arm INVALID by environment.
 node_platforms() {
   local phase="$1" line
   if [[ "$DRY" == "1" ]]; then
     log "DRY: python3 -m bench.nodes read --phase $phase --project $PROJECT --out $OUT/cluster-shape-nodes.jsonl -- ${K[*]} (kubectl get nodes; gcloud compute instances describe per node)"
     return 0
   fi
-  if line="$(bounded "$COLLECT_TIMEOUT_S" python3 -m bench.nodes read --phase "$phase" --project "$PROJECT" \
-               --out "$OUT/cluster-shape-nodes.jsonl" --timeout-s "$COLLECT_TIMEOUT_S" -- "${K[@]}" 2>"$KERR")"; then
+  # Spot node pools (2026-12-19): the up reading is the baseline of the node check, so it must be the cluster gke-up
+  # asked for (every pool's nodes, all Ready): one that is not, or that could not be taken, fails the step now,
+  # not as an INVALID verdict hours of paid time later. The outer bound exceeds the reading's own (its kubectl and
+  # describes all under --timeout-s), so the reading ends and writes its record before the bound would kill it.
+  local expect=()
+  [[ "$phase" == "up" ]] && expect=(--expect-cluster "$RUN_NAME" --zone "$ZONE")
+  if line="$(bounded "$(( COLLECT_TIMEOUT_S + 30 ))" python3 -m bench.nodes read --phase "$phase" --project "$PROJECT" \
+               --out "$OUT/cluster-shape-nodes.jsonl" --timeout-s "$COLLECT_TIMEOUT_S" ${expect[@]+"${expect[@]}"} \
+               -- "${K[@]}" 2>"$KERR")"; then
     log "$line"
+    # bench/reevaluate.py NODE_BASELINE_LOG: a re-evaluation of this run dir judges its nodes even if the readings are lost
+    [[ "$phase" == "up" ]] && log "the node restart check's baseline (environment.node_restarts) is this up reading"
+  elif [[ "$phase" == "up" ]]; then
+    [[ -n "$line" ]] && log "$line"
+    record_failure "up FAILED: the nodes read after gke-up are not the cluster the run asked for, all Ready (the baseline of the node check)"
+    return 1
   else
     log "could not record the node CPU platforms ($phase): $(kerr_line); the verdict will say they are UNKNOWN"
   fi
@@ -3399,8 +3415,10 @@ s_evaluate() {
   # unreadable record reads "operations could not be read", never "none"
   # #1422 (2026-11-16): an operation overlapping the measure makes the arm INVALID by environment, and so does a
   # settle record that is missing or says the control plane had not settled
+  # Spot nodes (owner, 2026-12-19): a node preempted, rebooted or replaced between the up and the collect readings of
+  # the nodes (node_platforms: uid, boot ID, Ready) makes the arm INVALID by environment, and so does a missing reading
   local opargs=(--cluster-operations "$OUT/cluster-operations.json" --settle "$OUT/settle.json"
-                --snowplow-env "$OUT/snowplow-env.json")
+                --snowplow-env "$OUT/snowplow-env.json" --nodes "$OUT/cluster-shape-nodes.jsonl")
   # run 26: the frontend override and its digest, judged like snowplow's (none without FRONTEND_TAG)
   local feargs=()
   if [[ -n "$FRONTEND_TAG" ]]; then

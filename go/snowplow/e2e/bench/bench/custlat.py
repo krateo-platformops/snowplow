@@ -200,6 +200,8 @@ READY_STATUS = 200
 RESTART_CHECK = "snowplow.restarts_during_measure"
 ERROR_RATE_CHECK = "k6.error_rate"
 OPS_CHECK = "environment.cluster_operations"      # clusterops.OVERLAP_CHECK, judged per gate phase by the pair
+# bench/nodes.py RESTART_CHECK: a node of the arm preempted (Spot) or restarted during the run
+NODE_RESTART_CHECK = "environment.node_restarts"
 INCONCLUSIVE = "INCONCLUSIVE"
 PARTIAL = "PARTIAL"     # #1710: every judged cell passes, but a gate phase is INVALID by environment
 
@@ -1141,6 +1143,16 @@ def _voiding(v: dict, rd: dict | None, *, restarted: bool | None = None) -> list
                     or c.get("check") == OPS_CHECK)]
 
 
+def _node_reclaimed(v: dict | None) -> list[str]:
+    """The arm's own environment.node_restarts FAIL(s), as reasons: a node of its cluster was preempted (Spot) or
+    restarted during the run (bench/nodes.py restart_check)."""
+    try:
+        return [f"{NODE_RESTART_CHECK}: {c.get('why')}" for c in (v or {}).get("validity") or []
+                if isinstance(c, dict) and c.get("check") == NODE_RESTART_CHECK and c.get("result") == "FAIL"]
+    except (AttributeError, TypeError):
+        return []
+
+
 def _worst(results: list[str]) -> str:
     return next((r for r in ("FAIL", INCONCLUSIVE) if r in results), "PASS" if results else "NONE")
 
@@ -1843,6 +1855,19 @@ def pair(va: dict, vb: dict, *, replica: dict | None = None,
                       # #1710 (Diego's ruling on run 34): PASS needs EVERY gate phase valid in both arms; a gate
                       # phase GKE's operations made INVALID leaves the rest judged but the pair PARTIAL
                       PARTIAL if bad else "PASS")
+    # Spot node pools (owner, 2026-12-19): a reclaimed node VOIDS the run. PRECEDENCE: INVALID over a FAIL when either
+    # arm's own node check FAILed: a candidate restart there may be the node's, not the image's (its pod was REPLACED
+    # with the node), and the baseline's cold node skews every comparison. Without a node_restarts FAIL, a candidate
+    # restart FAILs the pair as before. The FAIL's own reasons are kept (fail_reasons).
+    reclaimed = {x: _node_reclaimed(v) for x, v in (("A", va), ("B", vb))}
+    if out["verdict"] == "FAIL" and any(reclaimed.values()):
+        notes.append("PRECEDENCE: INVALID (a node of "
+                     + " and ".join(f"{x}'s cluster" for x, r in reclaimed.items() if r)
+                     + " was preempted or restarted during the run: " + "; ".join(
+                         f"{x}: {r}" for x, rs in reclaimed.items() for r in rs)
+                     + ") over FAIL: a reclaimed node voids the run, so the pair's FAIL does not stand as the "
+                       "image's; the FAIL's own reasons are kept (fail_reasons)")
+        out["verdict"] = "INVALID"
     if "cluster_operations_gate" in out:
         out["cluster_operations_gate"]["phase_results"] = {
             p: ({"validity": "INVALID", "result": "INVALID"} if p in bad else

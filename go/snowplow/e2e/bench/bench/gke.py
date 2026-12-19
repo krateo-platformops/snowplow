@@ -47,6 +47,14 @@ This module owns that lifecycle and nothing else:
     region's VMs, forwarding rules and addresses (read-only lists); gke-up
     (and run606_pair.sh for both runs) refuses a run that does not fit,
     naming the quota and both numbers.
+  - Spot node pools (owner, 2026-12-19, from run35e): every node pool is
+    created --spot with the same shape (NodePool.spot); gke-up reads each
+    pool's config.spot back after create and refuses one that is not as asked
+    (spot_check, EXIT_NOT_SPOT); the CPU quota a Spot vCPU counts in is
+    PREEMPTIBLE_CPUS where the region grants it, else its family's
+    (_cpus_need); a node preempted or restarted during the run makes it
+    INVALID by environment (bench/nodes.py restart_check). The coordinator VM
+    (bench/vm606.py) stays standard.
   - Maintenance exclusion (#1422): gke-up adds ONE exclusion to the cluster,
     scope no_upgrades, over the cluster's TTL window (`exclusion_command`),
     reads it back (`exclusion_check`) and refuses a cluster that does not hold
@@ -245,6 +253,14 @@ class NodePool:
     # the boot disk: pd-standard counts against the region's DISKS_TOTAL_GB
     # (SSD_TOTAL_GB has the PVC disks to hold; #1171 RUN_QUOTAS)
     disk_type: str = "pd-standard"
+    # Spot VMs (owner, 2026-12-19: every bench node pool, same shape, from run35e on), a
+    # pool's --spot. GKE reports it back as nodePools[].config.spot, which gke-up reads
+    # (spot_check) and refuses a pool that came up otherwise. A Spot node can be reclaimed at
+    # any time (docs.cloud.google.com/compute/docs/instances/spot): the node it restarts
+    # comes back cold, so a run whose node restarted is INVALID (bench/nodes.py
+    # restart_check). Its vCPUs count in PREEMPTIBLE_CPUS where the region grants that
+    # quota, else in the family's own (_cpus_need).
+    spot: bool = True
 
 
 @dataclasses.dataclass(frozen=True)
@@ -398,7 +414,7 @@ def cluster_shape(spec: ClusterSpec, source: str = DRY_SHAPE_SOURCE) -> dict:
     return {"kind": "cluster_shape", "source": source,
             "control_plane": "regional", "region": spec.region,
             "node_locations": [spec.zone], "cluster": spec.name,
-            "node_pools": [{"name": p.name, "machine_type": p.machine_type, "nodes": p.count}
+            "node_pools": [{"name": p.name, "machine_type": p.machine_type, "nodes": p.count, "spot": p.spot}
                            for p in (spec.platform_pool, *spec.extra_pools)]}
 
 
@@ -422,10 +438,37 @@ def observed_shape(describe: dict) -> dict:
             "node_version": describe.get("currentNodeVersion"),
             "node_pools": [{"name": p.get("name"),
                             "machine_type": (p.get("config") or {}).get("machineType"),
+                            "spot": pool_is_spot(p),
                             "locations": list(p.get("locations") or []),
                             "nodes_per_location": p.get("initialNodeCount"),
                             "version": p.get("version")}
                            for p in describe.get("nodePools") or []]}
+
+
+def pool_is_spot(pool: dict) -> bool:
+    """Is a pool of `clusters describe` (a NodePool of the GKE API) made of Spot VMs: its
+    `config.spot`. The API's JSON leaves a false bool out, so an absent field is False."""
+    return (pool.get("config") or {}).get("spot") is True
+
+
+def spot_check(describe: dict, spec: ClusterSpec) -> tuple[bool, str, list[dict]]:
+    """gke-up's read-back of the provisioning model (owner, 2026-12-19: every bench node pool is
+    Spot): every pool the spec asks for is in the describe, and every pool the describe lists
+    is Spot exactly when its spec pool asks for it (a pool the spec does not name must not be
+    there at all). (ok, the line saying so, each pool's {name, spot}). The describe is the one
+    after create, read like machineType is (observed_shape)."""
+    want = {p.name: p.spot for p in (spec.platform_pool, *spec.extra_pools)}
+    got = [{"name": p.get("name"), "spot": pool_is_spot(p)} for p in describe.get("nodePools") or []
+           if isinstance(p, dict)]
+    have = {g["name"]: g["spot"] for g in got}
+    bad = [f"{n}: not in the cluster" for n in want if n not in have]
+    bad += [f"{n}: not a pool the run asked for" for n in have if n not in want]
+    bad += [f"{n}: {'Spot' if have[n] else 'standard (config.spot is not true)'}, asked "
+            f"{'Spot' if want[n] else 'standard'}" for n in want if n in have and have[n] != want[n]]
+    said = ", ".join(f"{g['name']} {'Spot' if g['spot'] else 'standard'}" for g in got) or "no pool"
+    if bad:
+        return False, f"node pools as GKE reports them ({said}): " + "; ".join(bad), got
+    return True, f"node pools as GKE reports them: {said}", got
 
 
 def shape_versions(shape: dict | None) -> dict | None:
@@ -466,6 +509,9 @@ def _pool_flags(pool: NodePool) -> list[str]:
         flags += ["--node-taints", f"{k}={v}:{eff}"]
     if pool.labels:
         flags += ["--node-labels", ",".join(f"{k}={v}" for k, v in pool.labels)]
+    if pool.spot:
+        # `clusters create --spot` makes the default pool Spot, `node-pools create --spot` its own pool
+        flags.append("--spot")
     return flags
 
 
@@ -2355,6 +2401,8 @@ class Footprint:
     nodes: int = 0
     node_external_ips: int = 0                   # public nodes: one ephemeral external IP each
     vcpus: dict[str, int] = dataclasses.field(default_factory=dict)          # machine family -> vCPUs
+    # machine family -> the vCPUs of `vcpus` that are Spot VMs (owner, 2026-12-19): _cpus_need says which quota
+    spot_vcpus: dict[str, int] = dataclasses.field(default_factory=dict)
     boot_disk_gb: dict[str, int] = dataclasses.field(default_factory=dict)   # disk type -> GB
     node_groups: int = 0                         # node pools x node locations: one MIG, group, template each
     lb_services: int = 0                         # bench/lb_need.py: a forwarding rule + its IP each
@@ -2445,6 +2493,8 @@ def footprint(spec: ClusterSpec, *, lb_services: int, pvc_gb: int = BENCH_PVC_FO
         fp.nodes += n
         fp.node_external_ips += n
         fp.vcpus[family] = fp.vcpus.get(family, 0) + n * vcpus
+        if pool.spot:
+            fp.spot_vcpus[family] = fp.spot_vcpus.get(family, 0) + n * vcpus
         fp.boot_disk_gb[pool.disk_type] = fp.boot_disk_gb.get(pool.disk_type, 0) + n * pool.disk_gb
         fp.node_groups += len(locs)
     return fp
@@ -2467,8 +2517,51 @@ def _disks_need(fp: Footprint) -> list[tuple[str, int, str]]:
     return [("DISKS_TOTAL_GB", n, f"the run needs {n} GB of node boot disk ({fp.nodes} nodes)")]
 
 
-def _cpus_need(fp: Footprint) -> list[tuple[str, int, str]]:
-    return [(f"{fam.upper()}_CPUS", v, f"the run needs {v} vCPUs ({fam} nodes)") for fam, v in sorted(fp.vcpus.items())]
+# Spot VMs' vCPUs (owner, 2026-12-19: every bench node pool is Spot). GCE's words, read 2026-12-19:
+#   docs.cloud.google.com/compute/docs/instances/spot, "Quotas": "If you use Spot VMs with these resources and have
+#   not requested preemptible quota, Spot VMs consume your standard quota for these resources." "After Compute Engine
+#   grants you preemptible quota in a region, all Spot VMs (and any preemptible VMs) in that region count against
+#   that quota." "In regions where you don't have preemptible quota, you can use standard quota to launch Spot VMs."
+#   "Once you request preemptible quota in a region, you are limited to using that quota for Spot VMs in that region"
+#   (it can't consume standard quota in its place);
+#   docs.cloud.google.com/compute/resource-usage, "Preemptible quotas": "You can request preemptible quotas for
+#   Preemptible CPUs, Preemptible GPUs, and Preemptible Local SSDs (GB)", which "apply to the CPUs, GPUs, and Local
+#   SSDs of ... Spot VMs"; PREEMPTIBLE_CPUS is one "shared pool", not a quota per machine family.
+# So a Spot node's vCPUs count in PREEMPTIBLE_CPUS when the region GRANTS it, and in its family's own quota
+# (N2_CPUS) when it does not, never in both. Granted = `regions describe` lists PREEMPTIBLE_CPUS with a limit above
+# 0: the bench region's reading (2026-10-25, tests/fixtures/region_europe_west4_quotas_20261025.json) lists it at
+# limit 0, usage 0, beside COMMITTED_CPUS at 0, i.e. never granted. A Spot boot disk is a persistent disk, not a
+# Local SSD: it stays in DISKS_TOTAL_GB / SSD_TOTAL_GB (the preemptible quotas cover CPUs, GPUs and Local SSDs only).
+PREEMPTIBLE_CPUS = "PREEMPTIBLE_CPUS"
+
+
+def preemptible_cpus_granted(quotas: dict | None) -> bool:
+    """Does the region's quota listing (regions describe) grant PREEMPTIBLE_CPUS: listed, limit > 0."""
+    q = next((x for x in (quotas or {}).get("quotas") or [] if x.get("metric") == PREEMPTIBLE_CPUS), None)
+    return q is not None and float(q.get("limit") or 0) > 0
+
+
+def _cpus_need(fp: Footprint, quotas: dict | None = None) -> list[tuple[str, int, str]]:
+    """The vCPUs per quota: each family's in <FAMILY>_CPUS, except its Spot nodes' when the region `quotas` grant
+    PREEMPTIBLE_CPUS (module comment above): those count there, all families together. `quotas` None (the
+    footprint alone, gke-footprint's lines): as a region that does not grant it."""
+    granted = preemptible_cpus_granted(quotas)
+    out = []
+    for fam, v in sorted(fp.vcpus.items()):
+        spot = fp.spot_vcpus.get(fam, 0)
+        if granted:
+            std = v - spot
+            out.append((f"{fam.upper()}_CPUS", std, f"the run needs {std} vCPUs ({fam} standard nodes; its {spot} "
+                                                    f"Spot vCPUs count in {PREEMPTIBLE_CPUS}, which the region grants)"))
+        else:
+            out.append((f"{fam.upper()}_CPUS", v, f"the run needs {v} vCPUs ({fam} nodes"
+                                                  + (f", {spot} of them Spot: the region grants no {PREEMPTIBLE_CPUS}, "
+                                                     f"so Spot VMs count in the standard quota)" if spot else ")")))
+    if granted:
+        n = sum(fp.spot_vcpus.values())
+        fams = ", ".join(f"{v} {f}" for f, v in sorted(fp.spot_vcpus.items()) if v) or "none"
+        out.append((PREEMPTIBLE_CPUS, n, f"the run needs {n} vCPUs of Spot nodes ({fams})"))
+    return out
 
 
 def _all_regions_cpus_need(fp: Footprint) -> list[tuple[str, int, str]]:
@@ -2646,6 +2739,15 @@ class RunQuota:
     held_by: Callable[[dict[str, list[dict]], float], str] | None = None
     # the docs give the quota to some projects only: a project that does not list it has no such limit
     some_projects_only: bool = False
+    # `needs` takes the source's quota listing too (needs(fp, quotas)): which quota a need counts in depends on
+    # what the region grants (the CPU row: Spot vCPUs and PREEMPTIBLE_CPUS)
+    reads_quotas: bool = False
+
+
+def row_needs(row: RunQuota, fp: Footprint, quotas: dict | None = None) -> list[tuple[str, int, str]]:
+    """A row's [(metric, need, what)] for `fp`, against the source's quota listing `quotas` when the row reads one
+    (None: the footprint alone)."""
+    return row.needs(fp, quotas) if row.reads_quotas else row.needs(fp)
 
 
 RUN_QUOTAS: tuple[RunQuota, ...] = (
@@ -2657,7 +2759,8 @@ RUN_QUOTAS: tuple[RunQuota, ...] = (
     RunQuota("DISKS_TOTAL_GB", "region", " GB", _disks_need),
     # a family with its own regional quota counts there, not in CPUS (2026-10-25: CPUS 24
     # used while N2_CPUS 96); a family whose quota the region does not list is unknown
-    RunQuota("<FAMILY>_CPUS", "region", "", _cpus_need),
+    # Spot vCPUs: PREEMPTIBLE_CPUS where the region grants it (_cpus_need)
+    RunQuota("<FAMILY>_CPUS", "region", "", _cpus_need, reads_quotas=True),
     # "some new accounts and projects also have a global CPUs (All Regions) quota ... measured
     # as a sum of all your vCPUs in all regions" (compute/resource-usage, read 2026-11-05)
     RunQuota("CPUS_ALL_REGIONS", "project", "", _all_regions_cpus_need, some_projects_only=True),
@@ -2742,7 +2845,7 @@ def region_fit(quotas: dict[str, dict], fp: Footprint, listed: dict[str, list[di
         if row.source not in ("region", "project"):
             continue
         src = quotas[row.source]
-        for metric, need, what in row.needs(fp):
+        for metric, need, what in row_needs(row, fp, src):
             if row.some_projects_only and not any(q.get("metric") == metric for q in src.get("quotas") or []):
                 fits.append(f"{metric}: {src.get('name')} has no such quota (GCE gives it to some projects only); "
                             f"{what}")
@@ -3087,6 +3190,32 @@ def _spec_from_args(a) -> ClusterSpec:
                                                      DEFAULT_LOADGEN_MACHINE))
 
 
+# gke-up's exit when a node pool did not come up with the provisioning model it asked for (spot_check)
+EXIT_NOT_SPOT = 8
+
+
+def verify_spot(spec: ClusterSpec, *, dry: bool, timeout: float, run=None) -> tuple[bool, str]:
+    """spot_check on the describe after create. A describe that fails or answers no JSON object
+    is a read that did not happen: refused, never "Spot"."""
+    if dry:
+        execute(describe_command(spec), dry_run=True)
+        return True, ("DRY-RUN: (every node pool must answer config.spot = " + ", ".join(
+            f"{p.name} {str(p.spot).lower()}" for p in (spec.platform_pool, *spec.extra_pools)) + ")")
+    run = run or execute
+    err: list[str] = []
+    try:
+        rc, out = run(describe_command(spec), dry_run=False, log=lambda _m: None, stderr_out=err, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return False, f"the describe after create did not answer within {timeout:g} s: whether the pools are Spot is unknown"
+    got = _json(out) if rc == 0 else None
+    if not isinstance(got, dict):
+        return False, ("the describe after create " + (f"failed (rc={rc}, {error_summary(err[-1] if err else '')})"
+                                                      if rc else "answered no JSON object")
+                       + ": whether the pools are Spot is unknown")
+    ok, why, _ = spot_check(got, spec)
+    return ok, why
+
+
 def cmd_gke_up(a) -> int:
     """Create the cluster + pools, write the dedicated kubeconfig, apply the
     self-destruct CronJob. Without --yes it is a dry run (prints argv only)."""
@@ -3152,6 +3281,14 @@ def cmd_gke_up(a) -> int:
                 except Exception as e:  # noqa: BLE001
                     sys.stderr.write(f"teardown after failed create: {e}\n")
             return rc
+    # owner, 2026-12-19: every pool is Spot, READ BACK from GKE (config.spot) before the run goes on
+    ok, why = verify_spot(spec, dry=dry, timeout=max(create_deadline - time.monotonic(), 1))
+    if not ok:
+        sys.stderr.write(f"node pools NOT as asked: {why}; the run does not go on (a standard pool bills the full "
+                         f"price, a Spot pool asked standard can be reclaimed); the run's teardown deletes "
+                         f"{spec.name} (by hand: python3 -m bench.gke gke-down --name {spec.name} --yes)\n")
+        return EXIT_NOT_SPOT
+    print(why)
     rc, _ = execute(["kubectl", f"--kubeconfig={spec.kubeconfig}",
                      f"--context={kube_context(spec)}", "apply", "-f", "-"],
                     dry_run=dry, input_data=self_destruct_manifest(spec))
@@ -3325,7 +3462,7 @@ def cmd_gke_footprint(a) -> int:
         print(why, file=sys.stderr)
         return 2
     for row in RUN_QUOTAS:
-        for metric, _need, what in row.needs(fp):
+        for metric, _need, what in row_needs(row, fp):
             print(f"footprint: {metric}: {what}", file=sys.stderr)
     with open(a.out, "w") as fh:
         json.dump(fp.to_json(), fh, indent=1)

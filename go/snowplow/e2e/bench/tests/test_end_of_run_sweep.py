@@ -59,7 +59,9 @@ OTHER_LB = "a" + "1" * 31
 ID_OURS = "d8cac43bc0ac45d28fe8bdd1ccbe101a68fc42887613486d883c5066a9fc7796"
 ID_PREV = "1a37d77f990840b4b94ce7bd6c3ab9faae8ec5029701420687056e120bff8fed"   # an earlier cluster of the same name
 B32, PREV_B32 = gke.cluster_id_b32({"id": ID_OURS}), gke.cluster_id_b32({"id": ID_PREV})
-PAST, FUTURE = str(int(time.time()) - 3600), str(int(time.time()) + 3600)
+# a margin no suite outlasts, either way: this is read at import, and the CI suite runs for over an hour, so a one-hour
+# FUTURE was in the past by the time this test ran (0e4f260b's bench job swept the "young" run)
+PAST, FUTURE = str(int(time.time()) - 30 * 86400), str(int(time.time()) + 30 * 86400)
 
 
 def bench_labels(name, ttl=PAST):
