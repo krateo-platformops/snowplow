@@ -40,6 +40,8 @@ const (
 type span1833 struct {
 	name  string
 	attrs []map[string]any
+	// parent, when not nil, is sent as the span's parentSpanId; nil sends no parentSpanId member (a root span).
+	parent any
 }
 
 func str1833(k, v string) map[string]any {
@@ -71,13 +73,13 @@ func everyAttr1833(navType string, widgets, errored int64) []map[string]any {
 	}
 }
 
-// post1833 posts spans as user through Ingest.ServeHTTP, requires 200 and every span forwarded, and returns the
-// forwarded spans and the attributes_dropped delta.
-func post1833(t *testing.T, user string, spans ...span1833) ([]*tracepb.Span, uint64) {
+// serve1833 posts spans as user through Ingest.ServeHTTP and requires 200. It returns the forwarder (never started)
+// and the counters before and after the request.
+func serve1833(t *testing.T, user string, spans ...span1833) (*Forwarder, Snapshot, Snapshot) {
 	t.Helper()
 	var js []map[string]any
 	for i, s := range spans {
-		js = append(js, map[string]any{
+		sp := map[string]any{
 			"traceId":           "0af7651916cd43dd8448eb211c80319c",
 			"spanId":            fmt.Sprintf("%016x", i+1),
 			"name":              s.name,
@@ -85,7 +87,11 @@ func post1833(t *testing.T, user string, spans ...span1833) ([]*tracepb.Span, ui
 			"startTimeUnixNano": "1765958400000000000",
 			"endTimeUnixNano":   "1765958401250000000",
 			"attributes":        s.attrs,
-		})
+		}
+		if s.parent != nil {
+			sp["parentSpanId"] = s.parent
+		}
+		js = append(js, sp)
 	}
 	body, err := json.Marshal(map[string]any{"resourceSpans": []map[string]any{{
 		"resource":   map[string]any{"attributes": []map[string]any{str1833("service.name", ServiceName)}},
@@ -94,7 +100,7 @@ func post1833(t *testing.T, user string, spans ...span1833) ([]*tracepb.Span, ui
 	if err != nil {
 		t.Fatal(err)
 	}
-	fwd := mustForwarder(t, "http://127.0.0.1:1/v1/traces") // never started: the queued batch is read below
+	fwd := mustForwarder(t, "http://127.0.0.1:1/v1/traces") // never started: the queued batch is read by the caller
 	in := NewIngest(fwd, nil)
 	req := httptest.NewRequest(http.MethodPost, Path, strings.NewReader(string(body)))
 	req.Header.Set("Content-Type", "application/json")
@@ -106,10 +112,18 @@ func post1833(t *testing.T, user string, spans ...span1833) ([]*tracepb.Span, ui
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d (%s), want 200", rec.Code, rec.Body)
 	}
-	if d := Read().Spans["accepted"] - before.Spans["accepted"]; d != uint64(len(spans)) {
+	return fwd, before, Read()
+}
+
+// post1833 posts spans as user through Ingest.ServeHTTP, requires 200 and every span forwarded, and returns the
+// forwarded spans and the attributes_dropped delta.
+func post1833(t *testing.T, user string, spans ...span1833) ([]*tracepb.Span, uint64) {
+	t.Helper()
+	fwd, before, after := serve1833(t, user, spans...)
+	if d := after.Spans["accepted"] - before.Spans["accepted"]; d != uint64(len(spans)) {
 		t.Fatalf("spans accepted delta %d, want %d: every span is forwarded", d, len(spans))
 	}
-	dropped := Read().Attributes - before.Attributes
+	dropped := after.Attributes - before.Attributes
 	var b batch
 	select {
 	case b = <-fwd.queue:
@@ -349,5 +363,125 @@ func TestS1833_PageLoadUnchanged(t *testing.T) {
 	}
 	if got := keys1833(out[0]); got != loadKeys {
 		t.Errorf("krateo.page.load forwards [%s], want [%s]", got, loadKeys)
+	}
+}
+
+// The four keys krateo.page.ready adds (krateo.navigation.type, krateo.page.widgets, krateo.page.widgets_errored,
+// krateo.page.incomplete) are valid on krateo.page.ready only. On the three interaction spans and on
+// krateo.widget.fetch each is dropped and counted, the span is still forwarded, and the span's own keys are kept
+// as before. (krateo.page.load is covered by TestS1833_PageLoadUnchanged.)
+//
+// MUTATION (RED, shown in the PR): krateo.page.widgets and krateo.navigation.type added to the
+// krateo.composition.open row of spanAllowlist (the review's surviving mutant).
+func TestS1833_PageReadyKeysDroppedOnEveryOtherSpan(t *testing.T) {
+	readyKeys := []map[string]any{
+		str1833("krateo.navigation.type", "in-app"),
+		int1833("krateo.page.widgets", 4),
+		int1833("krateo.page.widgets_errored", 1),
+		bool1833("krateo.page.incomplete", true),
+	}
+	interaction := func(name string) span1833 {
+		return span1833{name: name, attrs: append([]map[string]any{
+			str1833("http.route", route1833),
+			str1833("http.request.method", "POST"),
+			int1833("http.response.status_code", 201),
+		}, readyKeys...)}
+	}
+	const httpKeys = "http.route,http.request.method,http.response.status_code"
+	spans := []span1833{
+		interaction("krateo.composition.open"),
+		interaction("krateo.form.submit"),
+		interaction("krateo.page.publish"),
+		// krateo.widget.fetch's http.route must be one of snowplow's registered routes, which this ingest (no
+		// RouteSet) has none of; the span is sent with the four keys only.
+		{name: "krateo.widget.fetch", attrs: readyKeys},
+	}
+	want := []string{httpKeys, httpKeys, httpKeys, ""}
+	out, dropped := post1833(t, "page-ready-keys-elsewhere", spans...)
+	if dropped != 16 {
+		t.Errorf("attributes_dropped delta %d, want 16 (the four krateo.page.ready keys on each of 4 spans)", dropped)
+	}
+	for i, s := range out {
+		if got := keys1833(s); got != want[i] {
+			t.Errorf("%s forwards [%s], want [%s]", spans[i].name, got, want[i])
+		}
+	}
+}
+
+// krateo.page.ready is a root span (the frontend sends it as its own trace, no parentSpanId, on hard loads and on
+// in-app navigation). The ingest neither requires nor refuses a parent: buildSpan checks only the hex form of a
+// parentSpanId that is present, for every span name alike. So a root page.ready (no parentSpanId member, or an
+// empty one) is forwarded with no parent, and a child one is forwarded with its parent as sent. The spans carry
+// the contract's shapes: complete, incomplete alone, abandoned alone.
+//
+// MUTATIONS (RED, shown in the PR): buildSpan refusing a span with no parentSpanId; buildSpan dropping the parent.
+func TestS1833_PageReadyRootOrChildIsForwarded(t *testing.T) {
+	const parentHex = "b7ad6b7169203331"
+	attrs := func(nav string, widgets, errored int64, mark ...map[string]any) []map[string]any {
+		return append([]map[string]any{
+			str1833("http.route", route1833),
+			str1833("krateo.navigation.type", nav),
+			int1833("krateo.page.widgets", widgets),
+			int1833("krateo.page.widgets_errored", errored),
+		}, mark...)
+	}
+	cases := []struct {
+		name       string
+		span       span1833
+		wantKeys   string
+		wantParent string
+	}{
+		{"root, hard, complete, no parentSpanId member",
+			span1833{name: pageReady1833, attrs: attrs("hard", 9, 0)},
+			"http.route,krateo.navigation.type,krateo.page.widgets,krateo.page.widgets_errored", ""},
+		{"root, in-app, incomplete, empty parentSpanId",
+			span1833{name: pageReady1833, attrs: attrs("in-app", 6, 1, bool1833("krateo.page.incomplete", true)), parent: ""},
+			"http.route,krateo.navigation.type,krateo.page.widgets,krateo.page.widgets_errored,krateo.page.incomplete", ""},
+		{"root, in-app, abandoned",
+			span1833{name: pageReady1833, attrs: attrs("in-app", 3, 0, bool1833("krateo.interaction.abandoned", true))},
+			"http.route,krateo.navigation.type,krateo.page.widgets,krateo.page.widgets_errored,krateo.interaction.abandoned", ""},
+		{"child, hard",
+			span1833{name: pageReady1833, attrs: attrs("hard", 2, 2), parent: parentHex},
+			"http.route,krateo.navigation.type,krateo.page.widgets,krateo.page.widgets_errored", parentHex},
+	}
+	var spans []span1833
+	for _, c := range cases {
+		spans = append(spans, c.span)
+	}
+	out, dropped := post1833(t, "page-ready-root-or-child", spans...)
+	if dropped != 0 {
+		t.Errorf("attributes_dropped delta %d, want 0", dropped)
+	}
+	for i, s := range out {
+		c := cases[i]
+		if got := keys1833(s); got != c.wantKeys {
+			t.Errorf("%s: forwards [%s], want [%s]", c.name, got, c.wantKeys)
+		}
+		if got := fmt.Sprintf("%x", s.GetParentSpanId()); got != c.wantParent {
+			t.Errorf("%s: forwarded parentSpanId %q, want %q", c.name, got, c.wantParent)
+		}
+	}
+	for i, key := range map[int]string{1: "krateo.page.incomplete", 2: "krateo.interaction.abandoned"} {
+		if bv, ok := attr1833(out[i], key).GetValue().(*commonpb.AnyValue_BoolValue); !ok || !bv.BoolValue {
+			t.Errorf("%s: %s forwarded as %v, want bool true", cases[i].name, key, attr1833(out[i], key))
+		}
+	}
+
+	// Control: the parent check is the id's form only, the same for every span name. A malformed parentSpanId
+	// drops the whole span (dropped_invalid) on krateo.page.ready as on krateo.page.load, and nothing is accepted.
+	fwd, before, after := serve1833(t, "page-ready-bad-parent",
+		span1833{name: pageReady1833, attrs: attrs("hard", 1, 0), parent: "not-a-hex-span-id"},
+		span1833{name: "krateo.page.load", attrs: []map[string]any{str1833("http.route", route1833)}, parent: "00"},
+	)
+	if d := after.Spans["dropped_invalid"] - before.Spans["dropped_invalid"]; d != 2 {
+		t.Errorf("spans dropped_invalid delta %d, want 2 (a malformed parentSpanId, on either span name)", d)
+	}
+	if d := after.Spans["accepted"] - before.Spans["accepted"]; d != 0 {
+		t.Errorf("spans accepted delta %d, want 0", d)
+	}
+	select {
+	case <-fwd.queue:
+		t.Error("a batch was queued for spans that are all invalid")
+	default:
 	}
 }
