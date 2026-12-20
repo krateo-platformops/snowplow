@@ -1,5 +1,9 @@
 // first_login_lane_claims.go — #1718: the lane's claims on its landing keys.
 //
+// (Since #1849 a job builds its units concurrently, up to the lane's width:
+// first_login_lane_units.go. A unit waiting for a slot holds an unstarted claim,
+// as a unit queued behind an earlier one did, so the rules below are unchanged.)
+//
 // THE GAP (bench run 34). A lane job built its landing units one by one, and a
 // build was visible to single-flight only once it was resolving. A customer
 // /call that arrived (about 0.5 s after the Secret) while the lane was still
@@ -191,8 +195,19 @@ func laneClaimsFrom(ctx context.Context) *laneClaims {
 }
 
 // laneBuildUnit builds one landing unit and settles its claim, if the job holds
-// one (the Nav's build and the units loop both go through it).
+// one (the Nav's build and the job's units both go through it). Inside a lane
+// job (#1849) the unit is built once per job, under one of the lane's unit
+// slots: an asker that finds it already dispatched waits for that build.
 func laneBuildUnit(ctx context.Context, deps rePrewarmDeps, req reseedRequest) error {
+	if s := laneUnitSetFrom(ctx); s != nil && req.isWidget {
+		return s.do(ctx, req)
+	}
+	return laneBuildUnitNow(ctx, deps, req)
+}
+
+// laneBuildUnitNow is the build itself: the unit's seed primitive, then its
+// claim settled.
+func laneBuildUnitNow(ctx context.Context, deps rePrewarmDeps, req reseedRequest) error {
 	err := laneBuildFn(ctx, deps, req)
 	if c := laneClaimsFrom(ctx); c != nil && req.isWidget {
 		c.settle(req.widget, err)

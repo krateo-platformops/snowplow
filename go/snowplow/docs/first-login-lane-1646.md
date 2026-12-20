@@ -81,7 +81,12 @@ Secret precedes the first /call by about 0.5 s.
    Admission is the memory side of the learned-class bound (`learnedMemoryInputs`):
    units already in the lane plus the job's reservation (the shell plus the largest page below a nav widget, known before the class's own home page is) must fit the L1 byte and entry
    headroom and the adaptive admission ceiling. Width is min(GOMAXPROCS, ceiling /
-   per-unit estimate), floor 1. Every unit passes `enterSeedUnit`. Each unit is
+   per-unit estimate), floor 1: since #1849 it bounds the lane's units in flight,
+   lane-wide, whichever classes they belong to (and the classes worked on at
+   once). A job builds its class's units concurrently in those slots
+   (`first_login_lane_units.go`): the shell's first, the nav-declaring widgets at
+   their head, then the home page's as soon as the Nav is known; the Nav is built
+   once per job. Every unit passes `enterSeedUnit`. Each unit is
    built with the engine's own reseed primitive in `seedModeRBACShift` (liveness
    skip, terminal-Put guard). No new env knob.
 5. **No customer yield.** The lane does not park on in-flight customer calls: it

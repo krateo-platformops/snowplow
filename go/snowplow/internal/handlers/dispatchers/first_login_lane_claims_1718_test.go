@@ -222,34 +222,32 @@ func TestL1718_ACallAtEachLaneStage_IsServedOnce_NeverColdWhileAClaimExists_Neve
 		name   string
 		target string
 		// how the stage is reached
-		holdSeam   bool   // park the lane before the Nav
+		holdSeam   bool   // park the lane before it starts the Nav
 		holdName   string // gate this unit's resolver
+		oneAtATime bool   // #1849: the lane at width one, so a unit behind the held one has not started
 		wantServed string // "promoted" | "joined" | "hit"
 	}
 	stages := []stage{
 		{name: "before_nav", target: "nav", holdSeam: true, wantServed: "promoted"},
 		{name: "during_nav", target: "nav", holdName: "nav", wantServed: "joined"},
-		{name: "during_earlier_unit", target: "chip", holdName: "ishell", wantServed: "promoted"},
-		{name: "during_earlier_unit_home_page", target: "pb2", holdName: "ishell", wantServed: "promoted"},
+		{name: "during_earlier_unit", target: "chip", holdName: "ishell", oneAtATime: true, wantServed: "promoted"},
+		{name: "during_earlier_unit_home_page", target: "pb2", holdName: "ishell", oneAtATime: true, wantServed: "promoted"},
 		{name: "during_own_unit", target: "chip", holdName: "chip", wantServed: "joined"},
 		{name: "after", target: "chip", wantServed: "hit"},
 	}
 	for _, st := range stages {
 		t.Run(st.name, func(t *testing.T) {
 			env, g := l1718Setup(t)
+			if st.oneAtATime {
+				l1849OneUnitAtATime(env)
+			}
 			seam := make(chan struct{})
 			seamIn := make(chan struct{}, 1)
 			if st.holdSeam {
-				prev := laneMenuObjectFn
-				laneMenuObjectFn = func(ctx context.Context, d rePrewarmDeps, id cache.LearnedIdentity, u navWidgetEntry) (map[string]any, error) {
-					seamIn <- struct{}{}
-					select {
-					case <-seam:
-					case <-ctx.Done():
-						return nil, ctx.Err()
-					}
-					return prev(ctx, d, id, u)
-				}
+				// #1849: the lane dispatches the Nav itself, beside the landing-set
+				// derivation, so "before the Nav" is the Nav's own build parked
+				// before it starts (its claim unstarted).
+				l1849ParkUnitBuild(t, "nav", seamIn, seam)
 			}
 			var gate chan struct{}
 			if st.holdName != "" {
@@ -343,11 +341,8 @@ func TestL1718_ALaneKilledAtEachStep_ReleasesItsWaitersAndItsClaims(t *testing.T
 			env, g := l1718Setup(t)
 			seamIn := make(chan struct{}, 1)
 			if st.seam {
-				laneMenuObjectFn = func(ctx context.Context, _ rePrewarmDeps, _ cache.LearnedIdentity, _ navWidgetEntry) (map[string]any, error) {
-					seamIn <- struct{}{}
-					<-ctx.Done()
-					return nil, ctx.Err()
-				}
+				// #1849: the Nav's own build parked before it starts, until the kill.
+				l1849ParkUnitBuild(t, "nav", seamIn, nil)
 			}
 			var gate chan struct{}
 			if st.hold != "" {
@@ -439,6 +434,7 @@ func TestL1718_AFailedUnitAndAPanickingUnit_ReleaseEveryClaim(t *testing.T) {
 
 func TestL1718_DemandPromotion_BuildsTheKeyOnce(t *testing.T) {
 	env, g := l1718Setup(t)
+	l1849OneUnitAtATime(env)
 	hold := g.hold("ishell") // the lane sits in an earlier unit
 	chipGate := g.hold("chip")
 	target := l1718Unit(t, env, "chip")
@@ -526,6 +522,7 @@ func TestL1718_KeyParity_APaginatedLandingWidget(t *testing.T) {
 
 func TestL1718_TheCountersMoveAsSpecified(t *testing.T) {
 	env, g := l1718Setup(t)
+	l1849OneUnitAtATime(env)
 	// rejected: not ready, and duplicate
 	ready := env.lane.ready
 	env.lane.ready = func() bool { return false }
@@ -575,6 +572,7 @@ func TestL1718_TheCountersMoveAsSpecified(t *testing.T) {
 
 func TestL1718_APromotedClaimEndsWithItsRequest_EvenOnAHit_NoLaterWaiterHangs(t *testing.T) {
 	env, g := l1718Setup(t)
+	l1849OneUnitAtATime(env)
 	env.lane.ready = func() bool { return false } // the hook leaves the class to this test
 	l1646Login(t, env, "newbie")
 	id, _ := learnedIdentityFor(t, env)

@@ -24,7 +24,10 @@
 //     (learnedMemoryInputs): units already in the lane plus the job's units must
 //     fit the L1 byte and entry headroom and the adaptive admission ceiling;
 //   - how many RUN at once (laneWidth): the seed gate's own capacity,
-//     ceiling / per-unit estimate, never above GOMAXPROCS;
+//     ceiling / per-unit estimate, never above GOMAXPROCS. It bounds the lane's
+//     units in flight, whichever classes they belong to (#1849: a class's units
+//     are built concurrently, first_login_lane_units.go), and the classes
+//     worked on at once;
 //   - every unit passes enterSeedUnit, the adaptive memory gate.
 //
 // A job the lane cannot take, finish or complete is handed back whole: the
@@ -101,7 +104,8 @@ var (
 	laneReadyFn = cache.IsPhase1Done
 	// laneAdmissionInputsFn is the memory side of the learned-class bound.
 	laneAdmissionInputsFn = learnedMemoryInputs
-	// laneWidthFn is how many classes the lane builds at once.
+	// laneWidthFn is how many units the lane builds at once (and how many
+	// classes it works on at once).
 	laneWidthFn = laneWidth
 	// laneBuildFn builds one unit under its class identity: the engine's own
 	// reseed primitive (liveness skip, #394 terminal-Put guard, refusal policy).
@@ -126,7 +130,7 @@ var (
 	laneClock    = time.Now
 )
 
-// laneWidth is how many classes build at once: what the seed gate itself can
+// laneWidth is how many units build at once, lane-wide: what the seed gate itself can
 // admit (ceiling / per-unit estimate), never more than the CPUs, never fewer
 // than one. GOMEMLIMIT unset: the CPUs.
 func laneWidth() int {
@@ -171,6 +175,11 @@ type firstLoginLane struct {
 	inLane   map[string]struct{} // class keys queued or running
 	reserved int                 // landing units of every queued or running job
 	workers  int
+
+	// #1849 — the lane's unit slots: units holding one (at most the width), and
+	// a channel closed when one frees (nil when nobody waits).
+	unitsInFlight int
+	unitFreed     chan struct{}
 }
 
 func newFirstLoginLane(ctx context.Context, deps rePrewarmDeps) *firstLoginLane {
@@ -282,13 +291,24 @@ func (l *firstLoginLane) run(job *laneJob) {
 	claims := newLaneClaims(job.enqueued)
 	defer claims.releaseAll()
 	ctx = withLaneClaims(ctx, claims)
-	if shell, _, _, _ := shellOf(l.deps.navHarv.snapshot(), l.deps.navHarv.roots()); len(shell) > 0 {
+	// #1849 — the job's units are built concurrently in the lane's unit slots
+	// (first_login_lane_units.go). Every exit cuts what is still running and
+	// waits for it, before the claims are released (defers run last-in first).
+	ctx, cancel := context.WithCancel(ctx)
+	all := newLaneUnitSet(l, l.deps)
+	defer func() { cancel(); all.drain() }()
+	ctx = withLaneUnitSet(ctx, all)
+	shell, menus, _, _ := shellOf(l.deps.navHarv.snapshot(), l.deps.navHarv.roots())
+	if len(shell) > 0 {
 		if err := claims.claim(ctx, l.deps, job.id, shell); err != nil {
 			laneHandedBack.Add(1)
 			laneHandBackFn(job.key)
 			return
 		}
 	}
+	// The shell's units start now, the Nav first, while the landing set is
+	// derived: the derivation's own build of the Nav joins the Nav's run.
+	shellStarted := all.startAsync(ctx, laneRequestsFn(job.id, navFirst(shell, menus)))
 
 	// The class's landing set: the declared shell plus ITS home page, resolved
 	// under its own identity (landing_set.go).
@@ -308,15 +328,17 @@ func (l *firstLoginLane) run(job *laneJob) {
 	if err := claims.claim(ctx, l.deps, job.id, units); err != nil {
 		failed = true
 	}
-	for _, req := range reqs {
-		if ctx.Err() != nil {
-			failed = true
-			break
-		}
-		if err := laneBuildUnit(ctx, l.deps, req); err != nil {
+	// #1849 — the home page's units start once the shell's have all started,
+	// concurrently, in the slots the lane's width allows; then the job waits for
+	// every unit (a unit's panic is re-raised here, past every unit's end).
+	<-shellStarted
+	runs := all.start(ctx, reqs)
+	all.wait()
+	for i, req := range reqs {
+		if err := runs[i].err; err != nil {
 			failed = true
 			if ctx.Err() != nil {
-				break
+				continue
 			}
 			slog.WarnContext(ctx, "prewarm.first_login_lane.unit_error",
 				slog.String("subsystem", "cache"),
@@ -385,6 +407,7 @@ func registerFirstLoginLaneMetrics(l *firstLoginLane) {
 		pub("nav_boundary_unknown_total", func() any { return laneNavUnknown.Load() })
 		pub("units_total", func() any { return laneUnits.Load() })
 		pub("running", func() any { return laneRunning.Load() })
+		pub("units_in_flight", func() any { return laneUnitsInFlight.Load() })
 		pub("queue_depth", func() any {
 			l.mu.Lock()
 			defer l.mu.Unlock()
