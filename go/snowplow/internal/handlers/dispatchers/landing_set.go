@@ -434,6 +434,16 @@ func laneMenuFromCell(ctx context.Context, deps rePrewarmDeps, id cache.LearnedI
 			return obj, nil
 		}
 	}
+	// #1849 — inside a lane job the fallback resolve holds a lane slot, like
+	// every resolve the lane starts.
+	if s := laneUnitSetFrom(ctx); s != nil {
+		var obj map[string]any
+		err := s.inSlot(func() (e error) {
+			obj, e = laneResolveMenuFn(ctx, deps, id, u)
+			return e
+		})
+		return obj, err
+	}
 	return laneResolveMenuFn(ctx, deps, id, u)
 }
 

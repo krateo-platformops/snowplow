@@ -324,6 +324,9 @@ func TestL1646_AnUnknownNavBoundary_BuildsWhatIsKnown_CountsIt_AndHandsTheClassB
 
 func TestL1646_ACallDuringTheLanesBuildJoinsIt_ExactlyOneResolve(t *testing.T) {
 	env := l1646Setup(t, "newbie")
+	// #1849: every resolve below is held, so the arm's first unit must not wait
+	// for a slot behind the held Nav: the width admits the whole landing set.
+	env.lane.widthF = func() int { return len(env.landing) }
 	gate := make(chan struct{})
 	// #1849: the lane builds the class's units concurrently, so every landing
 	// unit may be resolving here at once; each one enters once.

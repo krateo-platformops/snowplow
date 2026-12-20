@@ -177,9 +177,9 @@ type firstLoginLane struct {
 	workers  int
 
 	// #1849 — the lane's unit slots: units holding one (at most the width), and
-	// a channel closed when one frees (nil when nobody waits).
+	// the callers waiting for one, oldest first.
 	unitsInFlight int
-	unitFreed     chan struct{}
+	unitWaiters   []*laneSlotWaiter
 }
 
 func newFirstLoginLane(ctx context.Context, deps rePrewarmDeps) *firstLoginLane {
@@ -295,7 +295,7 @@ func (l *firstLoginLane) run(job *laneJob) {
 	// (first_login_lane_units.go). Every exit cuts what is still running and
 	// waits for it, before the claims are released (defers run last-in first).
 	ctx, cancel := context.WithCancel(ctx)
-	all := newLaneUnitSet(l, l.deps)
+	all := newLaneUnitSet(ctx, l, l.deps)
 	defer func() { cancel(); all.drain() }()
 	ctx = withLaneUnitSet(ctx, all)
 	shell, menus, _, _ := shellOf(l.deps.navHarv.snapshot(), l.deps.navHarv.roots())

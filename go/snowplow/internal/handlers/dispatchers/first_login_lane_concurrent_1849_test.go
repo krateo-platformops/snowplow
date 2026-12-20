@@ -7,16 +7,24 @@ package dispatchers
 //	U1  every landing unit of one class is in flight at once (width >= units):
 //	    the shell's beside the Nav, the home page's once the Nav is known
 //	U2  the width bounds the units in flight, and is reached (1 and 3)
-//	U3  the slots are the lane's, shared by every job, and a waiter leaves on ctx
+//	U3  the width is lane-wide across jobs; slots are first come, first served;
+//	    a waiter leaves on ctx
 //	U4  under concurrency a /call joins a started unit and takes over a unit
 //	    still waiting for a slot: one builder per key, every claim settled once
 //	U5  a lane cut with several units in flight releases every claim, slot and
 //	    waiter
 //	U6  a unit's panic, among units still in flight, is re-raised on the job
-//	    only after every unit ended; no claim, flight or slot is left
+//	    only after every unit ended, and no further unit is dispatched; no
+//	    claim, flight or slot is left
+//	U7  a newer class's Nav waits behind at most one unit per older job (no
+//	    starvation by older classes' landing sets)
+//	U8  every resolve the lane starts holds a slot: the Nav's fallback direct
+//	    resolve included, the resolves in flight never exceed the width
+//	U9  the Nav is the first unit built, every time (registered before the
+//	    derivation can ask for it)
 //
 // U1, U2 (width 3), U4, U5 and U6 fail on a lane that builds a class's units one
-// after another.
+// after another; U7 on wake-all slots; U8 on an unslotted fallback resolve.
 
 import (
 	"context"
@@ -24,6 +32,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/krateo-platformops/snowplow/internal/cache"
+	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets"
 )
 
 // l1849OneUnitAtATime pins the lane's width at one: a unit behind a held one
@@ -174,48 +185,84 @@ func TestL1849_U2_TheWidthBoundsTheUnitsInFlight_AndIsReached(t *testing.T) {
 
 // ── U3 ───────────────────────────────────────────────────────────────────────
 
-func TestL1849_U3_TheSlotsAreTheLanes_SharedByEveryJob_AWaiterLeavesOnItsCtx(t *testing.T) {
-	l := &firstLoginLane{widthF: func() int { return 2 }}
-	a, b := newLaneUnitSet(l, rePrewarmDeps{}), newLaneUnitSet(l, rePrewarmDeps{})
-	if a.lane != b.lane {
-		t.Fatal("PRECONDITION: two jobs of one lane")
+func TestL1849_U3_TheSlotsAreLaneWide_AcrossJobs_FirstComeFirstServed_AWaiterLeavesOnItsCtx(t *testing.T) {
+	const width = 2
+	l := &firstLoginLane{widthF: func() int { return width }}
+	var inflight, peak atomic.Int64
+	release := make(chan struct{}, 8) // one token ends one build
+	var mu sync.Mutex
+	var started []string
+	has := func(n string) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, x := range started {
+			if x == n {
+				return true
+			}
+		}
+		return false
+	}
+	prev := laneBuildFn
+	laneBuildFn = func(ctx context.Context, _ rePrewarmDeps, req reseedRequest) error {
+		mu.Lock()
+		started = append(started, req.widget.Name)
+		mu.Unlock()
+		cur := inflight.Add(1)
+		for p := peak.Load(); cur > p && !peak.CompareAndSwap(p, cur); p = peak.Load() {
+		}
+		defer inflight.Add(-1)
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return nil
+	}
+	t.Cleanup(func() { laneBuildFn = prev })
+	units := func(job string, n int) []reseedRequest {
+		var out []reseedRequest
+		for i := 0; i < n; i++ {
+			out = append(out, reseedRequest{isWidget: true, widget: navWidgetEntry{Name: job + itoaLine(i)}})
+		}
+		return out
 	}
 	ctx := context.Background()
-	if err := a.lane.acquireUnit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := b.lane.acquireUnit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	// a third unit, from either job, waits: the width is lane-wide
-	got := make(chan error, 1)
-	go func() { got <- a.lane.acquireUnit(ctx) }()
+	a, b := newLaneUnitSet(ctx, l, rePrewarmDeps{}), newLaneUnitSet(ctx, l, rePrewarmDeps{})
+	aStarted := a.startAsync(ctx, units("a", 3)) // a0, a1 take both slots; a2 waits
+	l1646WaitFor(t, "job a to fill the width", func() bool { return inflight.Load() == width })
+	l1646WaitFor(t, "job a's third unit to queue", func() bool { l.mu.Lock(); defer l.mu.Unlock(); return len(l.unitWaiters) == 1 })
+	bStarted := b.startAsync(ctx, units("b", 3)) // b0 queues behind a2
+	l1646WaitFor(t, "job b's first unit to queue", func() bool { l.mu.Lock(); defer l.mu.Unlock(); return len(l.unitWaiters) == 2 })
+	// a waiter whose ctx ends leaves the queue without a slot, and holds no place
 	cctx, cancel := context.WithCancel(ctx)
 	left := make(chan error, 1)
-	go func() { left <- b.lane.acquireUnit(cctx) }()
-	select {
-	case err := <-got:
-		t.Fatalf("a third unit got a slot beside two (err=%v)", err)
-	case err := <-left:
-		t.Fatalf("a third unit got a slot beside two (err=%v)", err)
-	case <-time.After(50 * time.Millisecond):
-	}
+	go func() { left <- l.acquireUnit(cctx) }()
+	l1646WaitFor(t, "the third waiter to queue", func() bool { l.mu.Lock(); defer l.mu.Unlock(); return len(l.unitWaiters) == 3 })
 	cancel()
 	if err := <-left; err == nil {
 		t.Fatal("a waiter whose ctx ended must leave without a slot")
 	}
-	l.releaseUnit()
-	if err := <-got; err != nil {
-		t.Fatal(err)
+	// first come, first served: one build ends, its slot goes to a2 (queued
+	// first), not to b0; the width stays full, so b0 has not started
+	release <- struct{}{}
+	l1646WaitFor(t, "a2 to get the freed slot", func() bool { return has("a2") })
+	if has("b0") {
+		t.Fatal("b0 started beside a2: the freed slot did not go to the oldest waiter alone")
+	}
+	for i := 0; i < 5; i++ {
+		release <- struct{}{}
+	}
+	<-aStarted
+	<-bStarted
+	a.wait()
+	b.wait()
+	if p := peak.Load(); p != width {
+		t.Fatalf("peak units in flight across two jobs=%d, want the lane's width %d", p, width)
 	}
 	l.mu.Lock()
-	n := l.unitsInFlight
-	l.mu.Unlock()
-	if n != 2 {
-		t.Fatalf("slots held=%d, want 2", n)
+	defer l.mu.Unlock()
+	if l.unitsInFlight != 0 || len(l.unitWaiters) != 0 {
+		t.Fatalf("slots held=%d waiters=%d after both jobs ended", l.unitsInFlight, len(l.unitWaiters))
 	}
-	l.releaseUnit()
-	l.releaseUnit()
 }
 
 // ── U4 ───────────────────────────────────────────────────────────────────────
@@ -345,5 +392,223 @@ func TestL1849_U6_APanickingUnit_IsReRaisedOnTheJob_AfterEveryUnitEnded(t *testi
 	l1718NoLandingFlights(t, env)
 	if got := l1849LaneSlots(env); got != 0 {
 		t.Fatalf("slots left held: %d", got)
+	}
+}
+
+func TestL1849_U6b_AfterAUnitPanics_NoFurtherUnitIsDispatched(t *testing.T) {
+	env, g := l1718Setup(t)
+	env.lane.widthF = func() int { return 2 }
+	env.lane.ready = func() bool { return false } // the hook leaves the class to this test
+	l1646Login(t, env, "newbie")
+	id, _ := learnedIdentityFor(t, env)
+	ishell := g.hold("ishell") // holds one slot while the other cycles: nav, sider, ctx, chip
+	var mu sync.Mutex
+	builds := map[string]int{}
+	prev := laneBuildFn
+	laneBuildFn = func(ctx context.Context, d rePrewarmDeps, req reseedRequest) error {
+		mu.Lock()
+		builds[req.widget.Name]++
+		mu.Unlock()
+		if req.widget.Name == "chip" {
+			panic("unit panicked")
+		}
+		return prev(ctx, d, req)
+	}
+	t.Cleanup(func() { laneBuildFn = prev })
+	done := make(chan any, 1)
+	go func() {
+		defer func() { done <- recover() }()
+		env.lane.run(&laneJob{id: id, key: id.Key(), enqueued: time.Now()})
+	}()
+	l1646WaitFor(t, "chip to panic", func() bool { mu.Lock(); defer mu.Unlock(); return builds["chip"] == 1 })
+	close(ishell)
+	select {
+	case v := <-done:
+		if v != "unit panicked" {
+			t.Fatalf("the job re-raised %v, want the unit's panic", v)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the job never ended")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, n := range []string{"switcher", "pb", "pb1", "pb2"} {
+		if builds[n] != 0 {
+			t.Fatalf("%s was dispatched after a unit panicked: builds=%v", n, builds)
+		}
+	}
+	l1718NoLandingFlights(t, env)
+	if got := l1849LaneSlots(env); got != 0 {
+		t.Fatalf("slots left held: %d", got)
+	}
+}
+
+// ── U7 ───────────────────────────────────────────────────────────────────────
+
+// Built on the #1854 review's probe: K older jobs keep every slot busy with long
+// landing sets (jittered unit times); a newer job then dispatches its Nav. The
+// Nav waits behind at most the units already queued (one per older job's
+// dispatcher), so the number of older units that START between the newer job's
+// dispatch and its Nav's build is bounded by the jobs, not by their landing
+// sets. Counted in builds, not time: the bound holds on any machine load.
+func TestL1849_U7_ANewerClassesNav_WaitsBehindAtMostOneUnitPerOlderJob(t *testing.T) {
+	const (
+		width  = 4
+		older  = 3
+		units  = 200
+		trials = 15
+		d      = 4 * time.Millisecond
+	)
+	var startedSeq atomic.Int64
+	navAt := make(chan int64, 1)
+	prev := laneBuildFn
+	t.Cleanup(func() { laneBuildFn = prev })
+	laneBuildFn = func(ctx context.Context, _ rePrewarmDeps, req reseedRequest) error {
+		n := startedSeq.Add(1)
+		if req.widget.Name == "new-nav" {
+			navAt <- n
+			return nil
+		}
+		jitter := d/2 + time.Duration(int(n*7919)%1000)*d/1000
+		select {
+		case <-time.After(jitter):
+		case <-ctx.Done():
+		}
+		return nil
+	}
+	worst := int64(0)
+	for tr := 0; tr < trials; tr++ {
+		l := &firstLoginLane{widthF: func() int { return width }}
+		ctx, cancel := context.WithCancel(context.Background())
+		var jobs []*laneUnitSet
+		for k := 0; k < older; k++ {
+			s := newLaneUnitSet(ctx, l, rePrewarmDeps{})
+			var reqs []reseedRequest
+			for i := 0; i < units; i++ {
+				reqs = append(reqs, reseedRequest{isWidget: true, widget: navWidgetEntry{Name: "old" + itoaLine(k) + "-" + itoaLine(i)}})
+			}
+			s.startAsync(ctx, reqs)
+			jobs = append(jobs, s)
+		}
+		// steady state: every slot busy, each older dispatcher queued with one unit
+		l1646WaitFor(t, "the older jobs to fill the lane", func() bool {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			return l.unitsInFlight == width && len(l.unitWaiters) == older
+		})
+		newer := newLaneUnitSet(ctx, l, rePrewarmDeps{})
+		before := startedSeq.Load()
+		newer.startAsync(ctx, []reseedRequest{{isWidget: true, widget: navWidgetEntry{Name: "new-nav"}}})
+		var at int64
+		select {
+		case at = <-navAt:
+		case <-time.After(15 * time.Second):
+			t.Fatal("the newer job's Nav never started")
+		}
+		if ahead := at - before - 1; ahead > worst {
+			worst = ahead
+		}
+		cancel()
+		newer.drain()
+		for _, s := range jobs {
+			s.drain()
+		}
+	}
+	// First come, first served: ahead of the newer Nav are the older
+	// dispatchers' queued units (one per older job), and at most the width's
+	// units granted before it queued whose build had not yet begun.
+	bound := int64(older + width)
+	if worst > bound {
+		t.Fatalf("a newer class's Nav waited behind %d older units (bound %d = one per older job + the width): the slots are not first come, first served", worst, bound)
+	}
+	t.Logf("worst older units started ahead of the newer Nav: %d (bound %d)", worst, bound)
+}
+
+// ── U8 ───────────────────────────────────────────────────────────────────────
+
+func TestL1849_U8_EveryResolveTheLaneStartsHoldsASlot_TheFallbackNavResolveIncluded(t *testing.T) {
+	env, g := l1718Setup(t)
+	const width = 2
+	env.lane.widthF = func() int { return width }
+	var inflight, peak atomic.Int64
+	t.Cleanup(setWidgetsResolveForTest(func(ctx context.Context, o widgets.ResolveOptions) (*widgets.Widget, error) {
+		cur := inflight.Add(1)
+		for p := peak.Load(); cur > p && !peak.CompareAndSwap(p, cur); p = peak.Load() {
+		}
+		defer inflight.Add(-1)
+		return g.stub(ctx, o)
+	}))
+	// The fallback is a real resolve here (the harness stubs it with a canned Menu).
+	prevMenu := laneResolveMenuFn
+	laneResolveMenuFn = func(ctx context.Context, _ rePrewarmDeps, _ cache.LearnedIdentity, u navWidgetEntry) (map[string]any, error) {
+		// resolve only once ishell and sider are resolving: an unslotted fallback
+		// then overlaps both
+		for env.resolvesOf("ishell") == 0 || env.resolvesOf("sider") == 0 {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			time.Sleep(time.Millisecond)
+		}
+		res, err := widgetsResolveFn(ctx, widgets.ResolveOptions{In: liveObj(u)})
+		if err != nil {
+			return nil, err
+		}
+		return res.Object, nil
+	}
+	t.Cleanup(func() { laneResolveMenuFn = prevMenu })
+	// The Nav's unit build fails once, so the derivation falls back to a direct
+	// resolve of the Nav, while ishell and sider hold both slots.
+	g.mu.Lock()
+	g.failOne["nav"] = true
+	g.mu.Unlock()
+	ishell, sider := g.hold("ishell"), g.hold("sider")
+	l1646Login(t, env, "newbie")
+	l1646WaitFor(t, "ishell and sider to hold both slots", func() bool {
+		return env.resolvesOf("ishell") == 1 && env.resolvesOf("sider") == 1
+	})
+	// Either the fallback resolved beside them (no slot), or it queued for one.
+	l1646WaitFor(t, "the fallback resolve to run or to queue for a slot", func() bool {
+		env.lane.mu.Lock()
+		waiters := len(env.lane.unitWaiters)
+		env.lane.mu.Unlock()
+		return env.resolvesOf("nav") == 2 || waiters >= 2
+	})
+	close(ishell)
+	close(sider)
+	l1646WaitFor(t, "the lane to end", func() bool { return laneHandedBack.Load()+laneCompleted.Load() == 1 })
+	if got := env.resolvesOf("nav"); got != 2 {
+		t.Fatalf("PRECONDITION: the Nav resolved %d times, want its failed build and the fallback", got)
+	}
+	if p := peak.Load(); p > width {
+		t.Fatalf("%d resolves ran at once, the lane's width is %d: a resolve the lane started held no slot", p, width)
+	}
+	l1849LaneIdle(t, env)
+}
+
+// ── U9 ───────────────────────────────────────────────────────────────────────
+
+func TestL1849_U9_TheNavIsTheFirstUnitBuilt_EveryTime(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		t.Run("iteration_"+itoaLine(i), func(t *testing.T) {
+			env, _ := l1718Setup(t)
+			l1849OneUnitAtATime(env)
+			var mu sync.Mutex
+			var order []string
+			prev := laneBuildFn
+			laneBuildFn = func(ctx context.Context, d rePrewarmDeps, req reseedRequest) error {
+				mu.Lock()
+				order = append(order, req.widget.Name)
+				mu.Unlock()
+				return prev(ctx, d, req)
+			}
+			t.Cleanup(func() { laneBuildFn = prev })
+			l1646Login(t, env, "newbie")
+			l1646WaitFor(t, "the lane to complete", func() bool { return laneCompleted.Load() == 1 })
+			mu.Lock()
+			defer mu.Unlock()
+			if order[0] != "nav" {
+				t.Fatalf("the first unit built was %q, want the Nav: %v", order[0], order)
+			}
+		})
 	}
 }

@@ -86,7 +86,10 @@ Secret precedes the first /call by about 0.5 s.
    once). A job builds its class's units concurrently in those slots
    (`first_login_lane_units.go`): the shell's first, the nav-declaring widgets at
    their head, then the home page's as soon as the Nav is known; the Nav is built
-   once per job. Every unit passes `enterSeedUnit`. Each unit is
+   once per job and always dispatched first. Slots are first come, first served
+   (a freed slot goes to the oldest waiter), and every resolve the lane starts
+   holds one, the Nav's fallback direct resolve included. Every unit passes
+   `enterSeedUnit`. Each unit is
    built with the engine's own reseed primitive in `seedModeRBACShift` (liveness
    skip, terminal-Put guard). No new env knob.
 5. **No customer yield.** The lane does not park on in-flight customer calls: it
