@@ -93,7 +93,7 @@ func installRankObsSeams(t *testing.T, ev *[]rankObsEvent,
 	t.Cleanup(func() { seedOneWidgetFn = prevW })
 
 	prevR := seedOneRestactionFn
-	seedOneRestactionFn = func(ctx context.Context, ref templatesv1.ObjectReference, _ string, _ seedScopeMode) error {
+	seedOneRestactionFn = func(ctx context.Context, ref templatesv1.ObjectReference, _ prewarmPagination, _ string, _ seedScopeMode) error {
 		*ev = append(*ev, rankObsEvent{class: "restaction", unit: ref.Namespace + "/" + ref.Name, identity: eIdentityLabel(ctx)})
 		return nil
 	}

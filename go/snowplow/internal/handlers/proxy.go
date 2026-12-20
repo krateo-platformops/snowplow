@@ -8,6 +8,7 @@ import (
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"github.com/krateo-platformops/snowplow/internal/handlers/dispatchers"
 	"github.com/krateo-platformops/snowplow/internal/redact"
 )
 
@@ -90,11 +91,9 @@ func dispatcherForMethod(handlers map[string]http.Handler, dispatchMethod string
 			}
 			gvr := gv.WithResource(res)
 
-			key := gv.Group
-			// Hack caused by new Widgets handlers
-			if res == "restactions" {
-				key = "restactions." + gv.Group
-			}
+			// #1850 — the routing is dispatchers.HandlerKey, the one the prewarm
+			// walk also classifies a declared child with.
+			key := dispatchers.HandlerKey(gv, res)
 
 			h, ok := handlers[key]
 			if !ok {

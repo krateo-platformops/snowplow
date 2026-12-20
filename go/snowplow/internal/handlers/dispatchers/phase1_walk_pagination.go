@@ -549,6 +549,11 @@ func iterateApiRefPages(
 				continue
 			}
 			w.visited[key] = struct{}{}
+			// #1850 — a RESTAction child is a leaf of the declared tree, not
+			// walked (the same helper as descendChildren).
+			if w.takeRESTActionChild(ctx, child, childRef) {
+				continue
+			}
 
 			// #156: each NEW child the deeper page reveals is a planned seed
 			// unit (the walk descends it via w.walk below, which seeds the

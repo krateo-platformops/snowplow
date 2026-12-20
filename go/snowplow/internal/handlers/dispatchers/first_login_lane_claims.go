@@ -89,6 +89,12 @@ func (c *laneClaims) claim(ctx context.Context, deps rePrewarmDeps, id cache.Lea
 		if have {
 			continue
 		}
+		if u.RESTAction {
+			// #1850 — a claim is a widget key (seedWidgetKey). A RESTAction child
+			// is built by the RESTAction seed, which joins or leads its own
+			// key's flight (seedAwaitInFlightBuild, beginSeedBuild).
+			continue
+		}
 		t, ok := laneTargetFor(id, u.GVR)
 		if !ok {
 			continue

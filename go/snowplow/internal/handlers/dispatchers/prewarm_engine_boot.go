@@ -638,7 +638,7 @@ var seedOneWidgetFn = seedOneWidget
 // stands in for the per-target seed primitive. Production ALWAYS uses the
 // real functions.
 var restActionTargetGVRFn = restActionTargetGVR
-var seedOneRestactionFn = seedOneRestaction
+var seedOneRestactionFn = seedOneRestactionAt
 
 // #42 FIX-E: the seedClass / seedClassOrderFn class-ORDER seam (whole-widgets-
 // class-then-whole-restactions-class dispatch) was REMOVED here. FIX-E replaced
@@ -1229,7 +1229,7 @@ func seedScopeYielding(ctx context.Context,
 		}
 		engineYieldCheckpoint(ctx)
 		do := func(cohortCtx context.Context) error {
-			return seedOneRestactionFn(cohortCtx, ref, authnNS, mode)
+			return seedOneRestactionFn(cohortCtx, ref, unpaginatedPrewarm, authnNS, mode)
 		}
 		err := seedOneTarget(c, false, do)
 		if errors.Is(err, errSeedTerminalPutRefused) && ctx.Err() == nil {
