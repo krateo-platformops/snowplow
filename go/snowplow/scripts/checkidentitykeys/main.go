@@ -145,6 +145,7 @@ var storeRegistry = map[string]string{
 	"cache.raLayerIndex.byWidget":                     "no-content (content versions)",
 	"cache.BootSeededSet.m":                           "no-content",
 	"dispatchers.buildRegistry.m":                     "no-content (#1646 L1 key -> its in-flight build's done channel: a joiner only waits, then reads L1 under the key it minted itself; no body, no result, never an identity)",
+	"dispatchers.laneUnitSet.runs":                    "no-content (#1849 one lane job's landing units by widget coordinate -> the unit's run: a done channel and the build's error, never a body; lives for one job of one class)",
 	"cache.SeedDeclinedExternalSet.m":                 "no-content",
 	"dispatchers.passDoneSet.m":                       "class-keyed (#643 PR-C resume record per full dispatchCacheLookupKey; the value holds the pointer of the entry this pass Put under that SAME key, compared by identity only and never served)",
 	"cache.bindingsByGVRIndex.byGVR":                  "no-content (identity-free binding index)",
