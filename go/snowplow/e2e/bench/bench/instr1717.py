@@ -11,6 +11,9 @@ check `families_check`).
                     (load606.TRACKED_FAMILIES, mem_sample `families`), never a crash and never 0
     families_check  the one validity check: a family the arm DECLARED expected (EXPECTED_EXPVAR_FAMILIES, refused
                     at the preflight when absent) that no sample ever carried
+  3b lane_claims_report
+                    snowplow #1849: the lane's claim counters (snowplow #1718's one tagged map), per phase: how often a
+                    customer /call took over a landing unit the lane had not started
   5 viewed_burst_report
                     the viewed-tier enqueue bursts (run 34: 1,885-5,448 per 15 s): the biggest sampling intervals
                     with every concurrent counter snowplow exposes, and the list of attributions it does not
@@ -265,6 +268,45 @@ def _derived(name: str, c: dict) -> dict:
         tot, ft = c.get("snowplow_build_join_total"), c.get("snowplow_build_join_fell_through_total")
         d["fell_through_share_of_joins"] = round(ft / tot, 4) if tot and ft is not None else None
     return d
+
+
+def _lane_claims(m: dict) -> dict | None:
+    """The lane's claim counters of one mem sample (load606.LANE_CLAIMS_STATS of the one tagged map), or None when
+    the sample did not carry the map."""
+    from bench import load606
+    v = (m.get("extra") or {}).get(load606.LANE_CLAIMS_KEY) if m.get("kind") == "mem" else None
+    if not isinstance(v, dict):
+        return None
+    return {s: v[s] for s in load606.LANE_CLAIMS_STATS if _num(v.get(s)) is not None}
+
+
+def _share(n, d):
+    return round(n / d, 4) if d and n is not None else None
+
+
+def lane_claims_report(mem: list[dict], fresh: list[dict] | None = None) -> dict:
+    """INFO only (snowplow #1849): the first-login lane's claim counters (snowplow #1718), per phase, from mem606's
+    samples: landing units claimed, built by the lane, taken over by a customer /call before the lane started them
+    (promoted: the lane lost the race), released unbuilt; and the customer /calls that joined a claim the lane was
+    building, took one over, or found none. `derived` reads the whole measure: the promoted share of the claimed
+    units, and the promoted share of the /calls that found a claim. "absent" when no sample carried the map (a SUT
+    without #1718, or a capture without the key): absent, not 0. Never a check."""
+    from bench import load606
+    r = load606._phase_counter_report(mem, fresh, load606.LANE_CLAIMS_KEY, _lane_claims)
+    out: dict = {"result": "INFO", "key": load606.LANE_CLAIMS_KEY, "stats": list(load606.LANE_CLAIMS_STATS)}
+    if r["status"] != "present":
+        return {**out, "status": "absent", "mem_samples": r["mem_samples"], "why": r["note"]}
+    c = r["by_phase"].get("all", {}).get("counters", {})
+    joined, promoted = c.get("call_joined_claim_total"), c.get("call_promoted_total")
+    claim_calls = None if joined is None and promoted is None else (joined or 0) + (promoted or 0)
+    return {**out, "status": "present", "samples": r["samples"], "restarts": r["restarts"],
+            "by_phase": {ph: {"seconds": v["seconds"], **dict(sorted(v["counters"].items()))}
+                         for ph, v in r["by_phase"].items()},
+            "derived": {
+                "units_promoted_share_of_claimed": _share(c.get("units_promoted_total"), c.get("units_claimed_total")),
+                "units_built_share_of_claimed": _share(c.get("units_built_total"), c.get("units_claimed_total")),
+                "calls_promoted_share_of_claim_calls": _share(promoted, claim_calls),
+            }}
 
 
 def families_check(preflights: list[dict] | None, mem: list[dict]) -> dict | None:

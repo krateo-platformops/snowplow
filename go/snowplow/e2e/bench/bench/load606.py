@@ -3079,6 +3079,14 @@ TRACKED_FAMILIES = {
     "build_join": "snowplow_build_join_",
     "learned_classes_unseeded_capacity": "snowplow_learned_classes_unseeded_capacity",
 }
+#: snowplow #1849: the lane's CLAIM counters (snowplow #1718 / PR #1728) are ONE tagged map,
+#: `snowplow_first_login_lane` (cache/first_login_lane_stats.go FirstLoginLaneStats), which the family prefix
+#: above (with its trailing `_`) never captured. Report only (instr1717.lane_claims_report): how often a customer
+#: /call takes over a landing unit the lane had not started (the lane losing the race), never a verdict.
+LANE_CLAIMS_KEY = "snowplow_first_login_lane"
+LANE_CLAIMS_STATS = ("units_claimed_total", "units_built_total", "units_promoted_total",
+                     "units_released_unbuilt_total", "call_joined_claim_total", "call_promoted_total",
+                     "call_no_claim_total")
 
 
 def families_present(doc: dict) -> dict[str, bool]:
@@ -3133,6 +3141,7 @@ RUN8_VARS_PREFIXES = (
     "snowplow_crd_discovery",             # schema relists / build requests, on both mechanisms
     # #1717: the first-login lane, the build-join and the unseeded-capacity gauge (TRACKED_FAMILIES, one source)
     *TRACKED_FAMILIES.values(),
+    LANE_CLAIMS_KEY,                      # snowplow #1849: the lane's claim counters (one tagged map; report only)
     SLOW_REQUEST_PREFIX,                  # #1054: the slow-call record, phase histogram and snapshots
     REFRESH_CYCLE_PREFIX,                 # #1099: refresh-cycle Puts, wait and duration per tier
     STALE_TO_PUSH_PREFIX,                 # #1082: stale serve -> frame written, per layer
@@ -4839,6 +4848,8 @@ def evaluate(navs: list[dict], fresh: list[dict], vars_series: list[dict],
     # #1717: the first-login lane, build-join and unseeded-capacity families, and the viewed-tier enqueue bursts
     report["expvar_families_report_only"] = _report_only(instr1717.families_report, mem or [], phase_src)
     report["viewed_burst_report_only"] = _report_only(instr1717.viewed_burst_report, mem or [], phase_src)
+    # snowplow #1849: how often the lane loses the race for a landing unit (report only, never a verdict gate)
+    report["first_login_lane_claims_report_only"] = _report_only(instr1717.lane_claims_report, mem or [], phase_src)
     # #1054: the slow-call record per run (report only; UNMEASURED on a build without it)
     from bench import slowcall
     report["slow_requests"] = slowcall.report(mem or [], SLOW_REQUEST_PREFIX)
