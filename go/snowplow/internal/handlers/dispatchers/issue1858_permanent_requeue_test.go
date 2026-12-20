@@ -590,9 +590,10 @@ func TestIssue1858_B4_KeyRotationEveryBootPass_Converges(t *testing.T) {
 // Item 3 (arm B3 and the trigger kinds): a deterministic failer under a
 // gvr-discovered trigger, then two more gvr-discovered triggers and a keep-warm
 // tick. The first trigger's series converges (the trigger's pass + the
-// bootMaxNoProgressPasses re-walks); every later trigger's pass attempts the
-// unit once and enqueues NO re-walk on any engine, and converged_with_skips is
-// logged once. RED on main: the gvr-discovered pass took the legacy tail, so
+// bootMaxNoProgressPasses re-walks); every later gvr-discovered pass attempts
+// the unit once and enqueues NO re-walk on any engine, the keep-warm tick
+// (which visits no cohort in this harness) enqueues nothing, and
+// converged_with_skips is logged once. RED on main: the gvr-discovered pass took the legacy tail, so
 // every trigger enqueued a boot re-walk (on the singleton) and each new series
 // re-ran the retries.
 func TestIssue1858_B3_LaterTriggersDoNotRestartTheSeries(t *testing.T) {

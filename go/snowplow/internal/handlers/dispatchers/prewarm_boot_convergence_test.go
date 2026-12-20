@@ -501,25 +501,6 @@ func failOn(passes ...int) map[int]struct{} {
 
 func kindsOf(kinds ...prewarmScopeKind) string { return fmt.Sprint(kinds) }
 
-// A keep-warm tick after the series converged attempts the unchanged failer
-// once and enqueues NO re-walk; converged_with_skips is not logged again.
-// Mutant killed: installing the series on the boot scope only (a keep-warm pass
-// then starts a fresh series of its own and re-enqueues the boot re-walk).
-func TestC1858_KeepwarmTrigger_ObeysTheSameBound(t *testing.T) {
-	targets := []bootConvTarget{
-		{name: "healthy-w", outcome: outcomeHealthy},
-		{name: "det-failer-w", outcome: outcomeDeterministicFail},
-	}
-	obs := runConvergence(t, targets, []prewarmScopeKind{scopeKindBoot, scopeKindKeepwarm, scopeKindKeepwarm}, 30)
-	want := kindsOf(scopeKindBoot, scopeKindBoot, scopeKindBoot, scopeKindKeepwarm, scopeKindKeepwarm)
-	if got := fmt.Sprint(obs.kinds); got != want {
-		t.Fatalf("pass sequence: want %s, got %s\nlogs:\n%s", want, got, obs.logText)
-	}
-	if obs.convergedLines != 1 {
-		t.Fatalf("converged_with_skips must be logged once per series; got %d", obs.convergedLines)
-	}
-}
-
 // Two units that take turns failing (a on odd passes, b on even) never give a
 // clean pass. Each unit's first failure and first answer is progress ONCE per
 // series, so the re-walks stop: 5 passes. Mutant killed: counting every answer
@@ -569,5 +550,58 @@ func TestC1858_CleanFullWalk_EndsTheSeries(t *testing.T) {
 		scopeKindGVRDiscovered, scopeKindBoot, scopeKindBoot)
 	if got := fmt.Sprint(obs.kinds); got != want || obs.convergedLines != 2 {
 		t.Fatalf("pass sequence: want %s with 2 converged_with_skips; got %s with %d\nlogs:\n%s", want, got, obs.convergedLines, obs.logText)
+	}
+}
+
+// A keep-warm pass never ends the series, clean or not: keep-warm visits only
+// some cohorts, so "no failure" there says nothing about the units it did not
+// visit. Driven on evaluatePass directly, because in both harnesses a keep-warm
+// pass visits no unit (no identity is ranked). Mutants killed: ending the series
+// on ANY clean pass (the recurrence would restart with its full retries), and
+// installing the series on the boot scope only (B3 and the epoch arm).
+func TestC1858_KeepwarmPass_DoesNotEndTheSeries(t *testing.T) {
+	set := func(us ...string) map[string]struct{} {
+		m := map[string]struct{}{}
+		for _, u := range us {
+			m[u] = struct{}{}
+		}
+		return m
+	}
+	type step struct {
+		failed, answered map[string]struct{}
+		full             bool
+		wantRe           bool
+		wantGivenUp      int
+	}
+	cases := map[string][]step{
+		// The keep-warm pass ANSWERS the failer: healed once (one more re-walk on
+		// the recurrence), not a new series (which would give two).
+		"keep-warm answers the failer": {
+			{set("f"), set(), true, true, 0},
+			{set("f"), set(), true, true, 0},
+			{set("f"), set(), true, false, 1},
+			{set(), set("f", "h"), false, false, 0},
+			{set("f"), set("h"), true, true, 0},
+			{set("f"), set("h"), true, false, 1},
+		},
+		// The keep-warm pass visits nothing: the converged series goes on, so the
+		// recurrence gets no re-walk and no second converged_with_skips.
+		"keep-warm visits nothing": {
+			{set("f"), set(), true, true, 0},
+			{set("f"), set(), true, true, 0},
+			{set("f"), set(), true, false, 1},
+			{set(), set(), false, false, 0},
+			{set("f"), set("h"), true, false, 0},
+		},
+	}
+	for name, steps := range cases {
+		st := newBootConvergenceState(nil)
+		for i, s := range steps {
+			re, gu, _ := st.evaluatePass(s.failed, s.answered, s.full)
+			if re != s.wantRe || len(gu) != s.wantGivenUp {
+				t.Fatalf("%s, pass %d: reEnqueue=%v givenUp=%v; want reEnqueue=%v and %d given up",
+					name, i+1, re, gu, s.wantRe, s.wantGivenUp)
+			}
+		}
 	}
 }
