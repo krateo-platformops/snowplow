@@ -49,6 +49,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/objects"
 	"github.com/krateo-platformops/snowplow/internal/redact"
+	restactionsapi "github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
@@ -680,6 +681,12 @@ func seedScopeYielding(ctx context.Context,
 
 	log := slog.Default()
 
+	// #1858 — this pass classifies its units by the not-served answer
+	// (classifySeedErr), so a stage's failure line under it may ask discovery
+	// for it too (once per read, shared with the classifier). A resolve
+	// outside a seed asks nothing (api/not_served.go).
+	ctx = restactionsapi.WithNotServedConsumer(ctx)
+
 	// #130 F4 — install ONE per-seed-pass RA-resolve memo on ctx for the whole
 	// pass. Every per-cohort cohortCtx (withCohortSeedContext → BuildContext)
 	// inherits it, so the ~71 statistics/tag widgets that share a heavy
@@ -787,7 +794,7 @@ func seedScopeYielding(ctx context.Context,
 	failedSet := map[string]struct{}{}
 	answeredSet := map[string]struct{}{}
 	classifyEngineSeedErr := func(kind, label string, err error) seedFailClass {
-		class := classifySeedErr(err)
+		class := classifySeedErr(ctx, err)
 		switch class {
 		case seedFailNone:
 			return class
@@ -1653,7 +1660,7 @@ func seedScopeYielding(ctx context.Context,
 	var preOrder []string
 	learnedNavUnits := 0
 	if trackNav {
-		onLearnedNavUnit = func() { bootNavProgressState.unitProcessed(lastWidgetSeedErr) }
+		onLearnedNavUnit = func() { bootNavProgressState.unitProcessed(ctx, lastWidgetSeedErr) }
 	}
 	// topLearned: the most-populated class with nav units, the merge's learned
 	// candidate before the admission is decided.
@@ -1694,7 +1701,7 @@ func seedScopeYielding(ctx context.Context,
 				return ctx.Err()
 			}
 			if trackNav {
-				bootNavProgressState.unitProcessed(lastWidgetSeedErr)
+				bootNavProgressState.unitProcessed(ctx, lastWidgetSeedErr)
 			}
 			navWidgetRemaining--
 			bi++

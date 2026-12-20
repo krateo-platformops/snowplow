@@ -49,6 +49,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/statusdetails"
 
 	"github.com/krateo-platformops/plumbing/http/response"
+	restactionsapi "github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -90,8 +91,12 @@ const (
 //   - *dynamic.NotServedError: discovery's verdict on a read (the dynamic
 //     client's mapper miss, #1414; a RESTAction stage's NotFound, #1858
 //     api/not_served.go);
-//   - *cache.KindNotServedError: discovery's verdict on a kind lookup (#1564).
-func isNotServedAnswer(err error) bool {
+//   - *cache.KindNotServedError: discovery's verdict on a kind lookup (#1564);
+//   - a RESTAction resolve whose every failure was a branch-C NotFound, for
+//     which discovery, asked HERE (lazily, under ctx, once per read), says
+//     not served (#1858, api/not_served.go). Only a consumer of the class
+//     pays the discovery read; the dispatch path never does.
+func isNotServedAnswer(ctx context.Context, err error) bool {
 	var tni *statusdetails.TypeNotInstalledError
 	if errors.As(err, &tni) {
 		return true
@@ -100,7 +105,10 @@ func isNotServedAnswer(err error) bool {
 		return true
 	}
 	var kns *cache.KindNotServedError
-	return errors.As(err, &kns)
+	if errors.As(err, &kns) {
+		return true
+	}
+	return restactionsapi.NotServedAnswer(ctx, err)
 }
 
 // classifySeedErr decides the verdict for a seed error, in the order the
@@ -109,7 +117,7 @@ func isNotServedAnswer(err error) bool {
 // wrapped a downstream apierror must classify as operational (we want it
 // retried), and the apierrors predicates thread through %w via errors.As
 // so a ctx error that ALSO embeds a StatusError would otherwise misroute.
-func classifySeedErr(err error) seedFailClass {
+func classifySeedErr(ctx context.Context, err error) seedFailClass {
 	// 1. nil → none.
 	if err == nil {
 		return seedFailNone
@@ -124,7 +132,7 @@ func classifySeedErr(err error) seedFailClass {
 	// 2b. #1858 — the read's TYPE is not served: a permanent answer. After the
 	//     ctx check (a cut read decided nothing), before the status predicates
 	//     (the error also carries the apiserver's 404 / snowplow's 424).
-	if isNotServedAnswer(err) {
+	if isNotServedAnswer(ctx, err) {
 		return seedFailNotServed
 	}
 

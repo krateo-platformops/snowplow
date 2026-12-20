@@ -30,7 +30,6 @@ package dispatchers
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -55,7 +54,6 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/krateo-platformops/snowplow/internal/cache"
-	"github.com/krateo-platformops/snowplow/internal/dynamic"
 	"github.com/krateo-platformops/snowplow/internal/objects"
 	restactionsapi "github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 )
@@ -73,6 +71,10 @@ const (
 	t1858JQFailRA = "t1858-jq-failer"
 	// A healthy RESTAction beside them.
 	t1858HealthyRA = "t1858-healthy"
+	// Review F6: the unserved LIST first, then a GET the apiserver answers 503
+	// (retryable). Neither declares continueOnError.
+	t1858MixedRA         = "t1858-unserved-plus-503"
+	t1858UnavailablePath = "/api/v1/namespaces/x/configmaps/t1858-unavailable"
 	// The body a real apiserver returns for a path of an unserved group.
 	t1858NotFoundBody = `{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure",` +
 		`"message":"the server could not find the requested resource","reason":"NotFound","details":{},"code":404}`
@@ -99,6 +101,11 @@ func newT1858Server(t *testing.T) *t1858Server {
 		}
 		if r.URL.Path == t1858UnservedPath {
 			s.unservedLst.Add(1)
+		}
+		if r.URL.Path == t1858UnavailablePath {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","reason":"ServiceUnavailable","code":503}`))
+			return
 		}
 		if body, ok := s425Objects(r.URL.Path); ok {
 			b, _ := json.Marshal(body)
@@ -179,6 +186,9 @@ func t1858World(t *testing.T) (*t1858Server, endpoints.Endpoint, *rest.Config) {
 	crs := map[string]*unstructured.Unstructured{
 		t1858UnservedRA: t1858RA(t1858UnservedRA, `{names: (.agents.items | map(.metadata.name))}`,
 			map[string]any{"name": "agents", "path": t1858UnservedPath}),
+		t1858MixedRA: t1858RA(t1858MixedRA, `{names: (.agents.items | map(.metadata.name)), cm: .unavailable}`,
+			map[string]any{"name": "agents", "path": t1858UnservedPath},
+			map[string]any{"name": "unavailable", "path": t1858UnavailablePath}),
 		t1858MissingObjRA: t1858RA(t1858MissingObjRA, `{names: (.cm.items | map(.metadata.name))}`,
 			map[string]any{"name": "cm", "path": t1858MissingObjPath}),
 		t1858JQFailRA: t1858RA(t1858JQFailRA, `{x: (.cms.items | error("t1858 deterministic filter error"))}`,
@@ -344,8 +354,8 @@ func t1858SeedOnce(t *testing.T, ra string) error {
 	return seedOneRestaction(ctx, t1858Ref(ra), s425AuthnNS, seedModeBoot)
 }
 
-// A read of an UNSERVED type is a permanent answer: the seed error carries
-// discovery's typed verdict and is not an operational failure. RED on main
+// A read of an UNSERVED type is a permanent answer: discovery, asked by the
+// seed's classifier, says not served, and it is not an operational failure. RED on main
 // (the 404 fell to the operational default; no typed verdict on the chain).
 func TestIssue1858_UnservedTypeSeed_IsNotOperational(t *testing.T) {
 	err := t1858SeedOnce(t, t1858UnservedRA)
@@ -355,11 +365,10 @@ func TestIssue1858_UnservedTypeSeed_IsNotOperational(t *testing.T) {
 	if !apierrors.IsNotFound(err) {
 		t.Fatalf("the apiserver's 404 must still be on the chain (status mapping unchanged); got %v", err)
 	}
-	var nse *dynamic.NotServedError
-	if !errors.As(err, &nse) {
-		t.Fatalf("the seed error must carry discovery's typed not-served verdict (*dynamic.NotServedError); chain: %v", err)
+	if !restactionsapi.NotServedAnswer(context.Background(), err) {
+		t.Fatalf("discovery must answer not served for the seed error's read; chain: %v", err)
 	}
-	if got := classifySeedErr(err); got == seedFailOperational {
+	if got := classifySeedErr(context.Background(), err); got == seedFailOperational {
 		t.Fatalf("an unserved type is a permanent answer, not an operational failure; classifySeedErr = operational")
 	}
 }
@@ -374,12 +383,28 @@ func TestIssue1858_MissingObjectOfServedType_StaysOperational(t *testing.T) {
 	if !apierrors.IsNotFound(err) {
 		t.Fatalf("PRE: the failure must be the apiserver's 404; got %v", err)
 	}
-	var nse *dynamic.NotServedError
-	if errors.As(err, &nse) {
-		t.Fatalf("a missing object of a served type must NOT carry a not-served verdict; chain: %v", err)
+	if restactionsapi.NotServedAnswer(context.Background(), err) {
+		t.Fatalf("a missing object of a served type must NOT be a not-served answer; chain: %v", err)
 	}
-	if got := classifySeedErr(err); got != seedFailOperational {
+	if got := classifySeedErr(context.Background(), err); got != seedFailOperational {
 		t.Fatalf("a missing object may appear later: it must stay operational (retried); classifySeedErr = %d", got)
+	}
+}
+
+// Review F6: a unit is not-served only when EVERY failure of its resolve is a
+// read of an unserved type. Here the unserved LIST fails first and a GET fails
+// with a retryable 503 after it: the unit stays operational (re-queued). RED on
+// 3f2ed407 (the first failing stage decided the unit: not-served).
+func TestIssue1858_NotServedPlus503_StaysOperational(t *testing.T) {
+	err := t1858SeedOnce(t, t1858MixedRA)
+	if err == nil {
+		t.Fatalf("PRE: the mixed RESTAction's resolve must fail")
+	}
+	if !apierrors.IsNotFound(err) {
+		t.Fatalf("PRE: the reported (first) failure must be the unserved LIST's 404; got %v", err)
+	}
+	if got := classifySeedErr(context.Background(), err); got != seedFailOperational {
+		t.Fatalf("a unit with a retryable failure beside a not-served read must stay operational; classifySeedErr = %d (%v)", got, err)
 	}
 }
 

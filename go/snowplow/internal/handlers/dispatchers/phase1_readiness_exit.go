@@ -351,11 +351,11 @@ func (p *bootNavProgress) addUnits(n int) {
 // unitProcessed counts one processed nav unit; err is the unit's seed error (nil
 // on success). Classification reuses classifySeedErr (the same verdict the
 // expected_deny / operational_failure log lines carry).
-func (p *bootNavProgress) unitProcessed(err error) {
+func (p *bootNavProgress) unitProcessed(ctx context.Context, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.processed++
-	switch classifySeedErr(err) {
+	switch classifySeedErr(ctx, err) {
 	case seedFailNone, seedFailNotServed: // #1858: a not-served unit is answered
 	case seedFailRBACDeny:
 		p.expectedDeny++

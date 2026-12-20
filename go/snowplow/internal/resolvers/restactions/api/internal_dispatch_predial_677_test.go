@@ -72,9 +72,9 @@ func newFakeAPI677(t *testing.T) (*fakeAPI677, *rest.Config) {
 		w.Header().Set("Content-Type", "application/json")
 		seg := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 		// The group/version discovery document a real apiserver serves for the
-		// CRD this fake answers objects of (#1858: a 404 for a missing object is
-		// told from an unserved type by discovery). Not an object read, so not
-		// counted in dials.
+		// CRD this fake answers objects of (#1858: a consumer of the not-served
+		// answer tells a missing object from an unserved type by discovery).
+		// Not an object read, so not counted in dials.
 		if len(seg) == 3 && seg[0] == "apis" && seg[1] == "core.krateo.io" && seg[2] == "v1alpha1" {
 			_, _ = io.WriteString(w, `{"kind":"APIResourceList","apiVersion":"v1","groupVersion":"core.krateo.io/v1alpha1","resources":[{"name":"kubernetestargets","singularName":"kubernetestarget","namespaced":false,"kind":"KubernetesTarget","verbs":["get","list","watch"]}]}`)
 			return

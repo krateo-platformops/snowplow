@@ -39,7 +39,7 @@ func TestClassifySeedErr_NotServed_1858(t *testing.T) {
 			fmt.Errorf("%w %w", context.DeadlineExceeded, &dynamic.NotServedError{GVR: gvr}), seedFailOperational},
 	}
 	for _, c := range cases {
-		if got := classifySeedErr(c.err); got != c.want {
+		if got := classifySeedErr(context.Background(), c.err); got != c.want {
 			t.Errorf("%s: classifySeedErr = %d, want %d", c.name, got, c.want)
 		}
 	}

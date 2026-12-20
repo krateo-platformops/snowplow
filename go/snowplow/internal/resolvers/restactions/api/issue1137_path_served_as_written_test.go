@@ -130,9 +130,9 @@ func (l *i37Log) count() int { l.mu.Lock(); defer l.mu.Unlock(); return len(l.se
 // i37ServeDiscovery answers a GET of a group/version's discovery document
 // ("/api/v1", "/apis/<group>/<version>") as the apiserver does: the resources
 // of that group/version in the fixture, or 404 when it has none. It is not
-// logged: since #1858 branch C reads it after a NotFound to tell a missing
-// object from an unserved type, and the dial this harness measures is the
-// object read. It reports whether it answered.
+// logged: a consumer of the #1858 not-served answer may read it after a
+// NotFound to tell a missing object from an unserved type, and the dial this
+// harness measures is the object read. It reports whether it answered.
 func i37ServeDiscovery(w http.ResponseWriter, r *http.Request) bool {
 	seg := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	var gv schema.GroupVersion

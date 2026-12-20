@@ -68,6 +68,9 @@ func (r *resolveRun) refuseUAFOnNonReadVerb(id string, apiCall *templates.API) b
 	r.taintNarrow() // #603 PR-2 — a failed stage narrows nothing
 	r.stageErrSink.Bump(id, msg)
 	r.outcomes.fail(id, StageReasonUAFOnNonReadVerb)
+	if !ptr.Deref(apiCall.ContinueOnError, false) {
+		r.noteFailureForNotServed(nil) // #1858 F6: a refusal is not a candidate
+	}
 	if !ptr.Deref(apiCall.ContinueOnError, false) && r.failure == nil {
 		r.failure = &StageFailure{Stage: id, Code: http.StatusInternalServerError,
 			Reason: string(response.New(http.StatusInternalServerError, nil).Reason), Message: msg}

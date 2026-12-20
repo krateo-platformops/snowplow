@@ -605,3 +605,23 @@ func TestC1858_KeepwarmPass_DoesNotEndTheSeries(t *testing.T) {
 		}
 	}
 }
+
+// Review F2: the pass-mode mapping at the tail (prewarm_engine_boot.go,
+// evaluatePass(..., mode != seedModeKeepwarm)) through the REAL engine. A
+// deterministic failer converges; a keep-warm tick that visits no failing unit
+// follows; then a gvr-discovered pass fails the unit again. The keep-warm tick
+// must not end the series, so the gvr pass queues NO boot re-walk and no second
+// converged_with_skips. Mutant killed (M12b): passing fullWalk=true for every
+// mode (the keep-warm tick ends the series; the gvr pass starts a new one and
+// re-walks twice more).
+func TestC1858_EngineKeepwarmTick_DoesNotEndTheSeries(t *testing.T) {
+	targets := []bootConvTarget{
+		{name: "healthy-w", outcome: outcomeHealthy},
+		{name: "det-failer-w", outcome: outcomeDeterministicFail},
+	}
+	obs := runConvergence(t, targets, []prewarmScopeKind{scopeKindBoot, scopeKindKeepwarm, scopeKindGVRDiscovered}, 30)
+	want := kindsOf(scopeKindBoot, scopeKindBoot, scopeKindBoot, scopeKindKeepwarm, scopeKindGVRDiscovered)
+	if got := fmt.Sprint(obs.kinds); got != want || obs.convergedLines != 1 {
+		t.Fatalf("pass sequence: want %s with 1 converged_with_skips; got %s with %d\nlogs:\n%s", want, got, obs.convergedLines, obs.logText)
+	}
+}
