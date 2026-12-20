@@ -33,7 +33,7 @@ new OTLPTraceExporter({
 |---|---|---|
 | body | 512 KiB, with or without `Content-Length` | `413` |
 | spans per request | 512 | `413` |
-| attributes per span | 64 sent (at most 6 are forwarded, on `krateo.widget.fetch`; see the allowlist; the rest are dropped) | `413` |
+| attributes per span | 64 sent (at most 6 are forwarded, on `krateo.widget.fetch` and `krateo.page.ready`; see the allowlist; the rest are dropped) | `413` |
 | resource attributes | 64 | `413` |
 | resource spans / scope spans per request | 16 / 64 | `413` |
 | a key repeated within any JSON object | refused | `400` |
@@ -55,7 +55,7 @@ new OTLPTraceExporter({
 Everything not listed here is dropped. Nothing is forwarded as sent: the payload is rebuilt from the fields below.
 
 - **Resource:** `service.name` must be exactly `krateo-frontend`. Any other value drops the whole resource's spans. No other resource attribute is forwarded: the forwarded resource carries `service.name=krateo-frontend` only. Scope is set by snowplow to `snowplow/rum-ingest`.
-- **Span names:** `krateo.page.load`, `krateo.composition.open`, `krateo.form.submit`, `krateo.page.publish`, `krateo.widget.fetch`, `krateo.agentiko.claim.unbacked`, `krateo.agentiko.a2a`. A name matches exactly (case, whitespace and suffixes included). Any other name is dropped.
+- **Span names:** `krateo.page.load`, `krateo.composition.open`, `krateo.form.submit`, `krateo.page.publish`, `krateo.widget.fetch` ("the first five" below), `krateo.page.ready`, `krateo.agentiko.claim.unbacked`, `krateo.agentiko.a2a`. A name matches exactly (case, whitespace and suffixes included). Any other name is dropped.
 - **Span fields kept:**
   - `traceId`, `spanId`, `parentSpanId`, as hex, the OTLP/JSON encoding;
   - `kind`;
@@ -67,10 +67,14 @@ Everything not listed here is dropped. Nothing is forwarded as sent: the payload
 
 | key | on spans | allowed values |
 |---|---|---|
-| `http.route` | the first five and `krateo.agentiko.a2a` (not `krateo.agentiko.claim.unbacked`) | on `krateo.widget.fetch`: exactly one of snowplow's registered routes. On the page-level spans and `krateo.agentiko.a2a`: a route **template** (`/compositions/{namespace}/{name}`) that starts with `/`, uses only `A-Z a-z 0-9 / _ . : { } -`, is at most 256 characters, and has no segment of 24 characters or more and no JWT-shaped segment; a query string, fragment or `%`-escape fails the character check. See the contract below. |
+| `http.route` | the first five, `krateo.page.ready` and `krateo.agentiko.a2a` (not `krateo.agentiko.claim.unbacked`) | on `krateo.widget.fetch`: exactly one of snowplow's registered routes. On the page-level spans, `krateo.page.ready` and `krateo.agentiko.a2a`: a route **template** (`/compositions/{namespace}/{name}`) that starts with `/`, uses only `A-Z a-z 0-9 / _ . : { } -`, is at most 256 characters, and has no segment of 24 characters or more and no JWT-shaped segment; a query string, fragment or `%`-escape fails the character check. See the contract below. |
 | `http.request.method` | the first five and `krateo.agentiko.a2a` | on the first five: `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS` (upper case). On `krateo.agentiko.a2a`: exactly `POST` (`stringValue`). |
 | `http.response.status_code` | the first five and `krateo.agentiko.a2a` | an integer from 100 to 599 (`intValue`) |
-| `krateo.interaction.abandoned` | `krateo.composition.open`, `krateo.form.submit`, `krateo.page.publish` only | exactly `true` (`boolValue`). See below. |
+| `krateo.interaction.abandoned` | `krateo.composition.open`, `krateo.form.submit`, `krateo.page.publish`, `krateo.page.ready` only | exactly `true` (`boolValue`). See below. |
+| `krateo.navigation.type` | `krateo.page.ready` only | exactly `hard` or `in-app` (`stringValue`). See below. |
+| `krateo.page.widgets` | `krateo.page.ready` only | an integer from 0 to 10000 (`intValue`), forwarded only together with `krateo.page.widgets_errored`. See below. |
+| `krateo.page.widgets_errored` | `krateo.page.ready` only | an integer from 0 to 10000 (`intValue`), at most `krateo.page.widgets` on the same span, forwarded only together with it. See below. |
+| `krateo.page.incomplete` | `krateo.page.ready` only | exactly `true` (`boolValue`). See below. |
 | `krateo.agentiko.claim.family` | `krateo.agentiko.claim.unbacked` only | a string (`stringValue`) matching `^[a-z][a-z0-9_]{0,31}$`. See below. |
 | `krateo.agentiko.claim.outcome` | `krateo.agentiko.claim.unbacked` only | a string (`stringValue`) matching `^[a-z][a-z0-9_]{0,31}$`. See below. |
 | `krateo.a2a.method` | `krateo.agentiko.a2a` only | exactly one of `message/stream`, `message/send`, `tasks/get`, `tasks/resubscribe` (`stringValue`). See below. |
@@ -93,22 +97,47 @@ Every other attribute is dropped and counted, as is an allowlisted key on a span
 
 ### `krateo.interaction.abandoned`: the frontend contract
 
-Agreed with the frontend owner on 2026-11-01. The frontend sets it on an interaction the user left before it finished.
+Agreed with the frontend owner on 2026-11-01, and for `krateo.page.ready` on 2026-12-17 (#1833). The frontend sets it on an interaction the user left before it finished, and on a `krateo.page.ready` navigation the user left before the page was ready.
 
 - **Meaning:** the interaction is **excluded from the latency SLI, but not dropped.** It still counts for throughput and for the error rate.
 - **Why an attribute, not a status:** encoding it as span status `ERROR` would move it into the error-rate SLI. Leave the status as it is and send the attribute.
 - **Value:** the bool `true`, sent as `{"boolValue": true}`. It is never sent as `false`: absent means not abandoned.
-- **Spans:** only `krateo.composition.open`, `krateo.form.submit` and `krateo.page.publish`. It is not valid on `krateo.widget.fetch` (a child span: its parent interaction carries the mark) or on `krateo.page.load`.
+- **Spans:** only `krateo.composition.open`, `krateo.form.submit`, `krateo.page.publish` and (since #1833) `krateo.page.ready`. It is not valid on `krateo.widget.fetch` (a child span: its parent interaction carries the mark) or on `krateo.page.load`.
 
 What snowplow does with it:
 
 | sent | result |
 |---|---|
-| `{"boolValue": true}` on one of the three interaction spans | forwarded as the bool `true` |
+| `{"boolValue": true}` on one of the three interaction spans or `krateo.page.ready` | forwarded as the bool `true` |
 | absent | nothing added; the span is forwarded as before |
 | `{"boolValue": false}`, `{"stringValue": "true"}`, an `intValue`, a `doubleValue`, an `arrayValue`, or a `true` with any other member beside it (`stringValue`, `intValue`, `doubleValue`, `arrayValue`, `kvlistValue`, `bytesValue`: an OTLP `AnyValue` holds exactly one) | dropped and counted in `snowplow_rum_ingest_attributes_dropped_total`; the span is still forwarded |
 | on `krateo.widget.fetch` or `krateo.page.load` | dropped and counted; the span is still forwarded |
 | `{"boolValue": "true"}` (a JSON string where OTLP/JSON requires a bool) | the body is not OTLP/JSON: the request is refused `400` |
+
+### `krateo.page.ready`: the frontend contract
+
+Agreed with the frontend on 2026-12-17 (#1833). The portal emits one per navigation, for both hard loads and in-app navigation. It runs from the start of the navigation until every widget on the route has resolved. The page-speed SLI uses this span only; `krateo.page.load` is a separate measure and is unchanged.
+
+- **Attributes:** `http.route`, `krateo.navigation.type`, `krateo.page.widgets`, `krateo.page.widgets_errored`, `krateo.page.incomplete` and `krateo.interaction.abandoned`, and **nothing else**. No `http.request.method` or `http.response.status_code`, and no identity: snowplow drops and counts any other key on this span.
+- **Values:**
+  - `http.route`: the pattern the portal router matched, with the same template check as the other page-level spans (see the `http.route` contract below).
+  - `krateo.navigation.type`: exactly `hard` or `in-app` (`stringValue`).
+  - `krateo.page.widgets`: every widget read on screen for this navigation, **the header and the navigation included** (the page chrome), not only the widgets of the route's own page; an `intValue` from 0 to 10000 (the ceiling is the frontend contract of 2026-12-20, a contract value like the status code's 100-599, not a setting).
+  - `krateo.page.widgets_errored`: how many of those reads resolved with an error, an `intValue` from 0 to 10000 and at most `krateo.page.widgets` on the same span.
+  - **The two counts are a pair, all or nothing** (frontend contract, 2026-12-20; the frontend always sends both). They are forwarded only when both pass their own checks and `krateo.page.widgets_errored` is at most `krateo.page.widgets`. Otherwise neither is forwarded, each one sent is counted as dropped, and the span is still forwarded. This holds whatever the order of the two keys. A repeated key keeps its first value that passes the check (the repeats are dropped and counted), and the pair is judged on that value.
+  - `krateo.page.incomplete`: exactly `true` (`boolValue`). The frontend sets it when its 12000 ms timeout fired while the user was **still on the page**, before every read resolved. Absent means complete. Leaving the page before it was ready is not `incomplete`: that is `krateo.interaction.abandoned`.
+  - `krateo.interaction.abandoned`: exactly `true` (`boolValue`), as on the interaction spans. The frontend sets it when the user left the page before it was ready.
+- **Span fields:** as every other span. The frontend sends it as a root span (its own trace, no `parentSpanId`) on hard loads and on in-app navigation. snowplow neither requires nor refuses a parent: an absent `parentSpanId` is forwarded as absent, a well-formed one as sent, and only a malformed id drops the span, as on every span.
+- The two marks are exclusive: the frontend never sends `incomplete` and `abandoned` together. snowplow forwards whatever passes the checks and adds no rule between them.
+
+What snowplow does with each attribute:
+
+| sent | result |
+|---|---|
+| the values above | forwarded as sent, each in its OTLP type |
+| a navigation type other than `hard` or `in-app` (`soft`, `HARD`, `in_app`, empty, not a string); `{"boolValue": false}` or a non-bool for either mark | that attribute is dropped and counted in `snowplow_rum_ingest_attributes_dropped_total`; the span is still forwarded |
+| a count that is negative, above 10000, sent as a `stringValue` or a `doubleValue`, or with any other member beside its `intValue`; `krateo.page.widgets_errored` above `krateo.page.widgets`; one count sent without the other | **both** counts are left out, each one sent is counted in `snowplow_rum_ingest_attributes_dropped_total`; the span is still forwarded |
+| any other key on this span (`http.request.method`, `http.response.status_code`, `enduser.id`, …); `krateo.navigation.type`, `krateo.page.widgets`, `krateo.page.widgets_errored` or `krateo.page.incomplete` on any other span | dropped and counted; the span is still forwarded |
 
 ### `krateo.agentiko.claim.unbacked`: the frontend contract
 
@@ -157,7 +186,7 @@ Diego's ruling (2026-10-30, #1020 F3): **exact where possible, trust the rest.**
 | span | what `http.route` must be | what snowplow checks |
 |---|---|---|
 | `krateo.widget.fetch` | the **snowplow route** the widget called: `/call`, `/call/read`, `/export`, … with no query string | **Exact:** the route must be one of snowplow's own registered routes, looked up on snowplow's live routing table (never a hand-written list). Anything else is dropped and counted in `snowplow_rum_ingest_widget_routes_unregistered_total` |
-| `krateo.page.load`, `krateo.composition.open`, `krateo.form.submit`, `krateo.page.publish` | the **pattern your router matched**, e.g. `/compositions/:namespace/:name` or `/compositions/{namespace}/{name}` | **Trusted as sent,** with today's checks: no query string, fragment, escape or space; no segment of 24+ characters; no JWT-shaped segment |
+| `krateo.page.load`, `krateo.page.ready`, `krateo.composition.open`, `krateo.form.submit`, `krateo.page.publish` | the **pattern your router matched**, e.g. `/compositions/:namespace/:name` or `/compositions/{namespace}/{name}` | **Trusted as sent,** with today's checks: no query string, fragment, escape or space; no segment of 24+ characters; no JWT-shaped segment |
 
 **Never send `location.pathname`.** Send the router's matched pattern.
 - **Why:** a concrete path such as `/compositions/team-a/prod-db` carries names.
