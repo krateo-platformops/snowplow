@@ -41,6 +41,17 @@ Secret precedes the first /call by about 0.5 s.
      a `path`), which the walk already produces and records on the harvested entry
      (`navWidgetEntry.DeclaresNav`): the portal's nav stores `items: []` and fills
      it by `widgetDataTemplate`, so the stored spec cannot say it.
+   - **RESTAction children (#1850).** A declared child is classified by the
+     handler that serves its /call path (`dispatchers.HandlerKey`, the routing the
+     /call dispatcher applies). A child the RESTAction handler serves (a form's
+     option source, for example) is not a widget: the walk records it as a known
+     leaf of the declared tree (`navWidgetEntry.RESTAction`, read through
+     `declaredSnapshot`; never in the widget harvest the seed loops drain) and
+     does not resolve it, and the lane builds it through the RESTAction seed under
+     the class's identity, at the pagination its path carries: the cell the
+     RESTAction handler serves the browser's call from. Before #1850 the walk
+     resolved it as a widget, which failed on every walk, so every page listing
+     one had an unknown boundary and the lane handed every class back.
    - **Home page.** The nav widget is resolved under the class's identity and
      `landingOf` (one function, the frontend's rule verbatim from the
      `items[].home` schema description) picks the item: candidates are items with

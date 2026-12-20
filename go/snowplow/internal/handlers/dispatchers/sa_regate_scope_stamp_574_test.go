@@ -57,7 +57,7 @@ func installScopeStamp574Recorder(t *testing.T, seen *scopeStamp574Seen) {
 		seen.rec(ctx)
 		return nil
 	}
-	seedOneRestactionFn = func(ctx context.Context, _ templatesv1.ObjectReference, _ string, _ seedScopeMode) error {
+	seedOneRestactionFn = func(ctx context.Context, _ templatesv1.ObjectReference, _ prewarmPagination, _ string, _ seedScopeMode) error {
 		seen.rec(ctx)
 		return nil
 	}

@@ -61,6 +61,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/workclass"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -87,14 +88,32 @@ func laneTargetFor(id cache.LearnedIdentity, gvr schema.GroupVersionResource) (s
 
 // laneRequests is the class's own seed request for each landing unit, in the
 // order given. A unit the class is not authorised for has none and is skipped.
+// A RESTAction child of the declared tree (#1850) is built through the
+// RESTAction seed, at the pagination its /call path carries: the cell the
+// RESTAction handler serves the browser's call for it from.
 func laneRequests(id cache.LearnedIdentity, units []navWidgetEntry) []reseedRequest {
 	var reqs []reseedRequest
 	for _, u := range units {
-		if t, ok := laneTargetFor(id, u.GVR); ok {
-			reqs = append(reqs, reseedRequest{identity: t, isWidget: true, widget: u})
+		t, ok := laneTargetFor(id, u.GVR)
+		if !ok {
+			continue
 		}
+		if u.RESTAction {
+			reqs = append(reqs, reseedRequest{identity: t, ra: restActionChildRef(u), raPagination: u.Pagination})
+			continue
+		}
+		reqs = append(reqs, reseedRequest{identity: t, isWidget: true, widget: u})
 	}
 	return reqs
+}
+
+// restActionChildRef is the RESTAction seed's reference for a RESTAction child.
+func restActionChildRef(u navWidgetEntry) templatesv1.ObjectReference {
+	return templatesv1.ObjectReference{
+		Reference:  templatesv1.Reference{Name: u.Name, Namespace: u.Namespace},
+		APIVersion: u.GVR.GroupVersion().String(),
+		Resource:   u.GVR.Resource,
+	}
 }
 
 // Seams: production values are the real ones; tests install deterministic ones.
@@ -220,7 +239,7 @@ func (l *firstLoginLane) onFirstLogin(id cache.LearnedIdentity) {
 	key := id.Key()
 	// What admission reserves: the shell plus the largest page below any nav
 	// widget (the class's own home page is known only once its nav is resolved).
-	reserve := landingUpperBound(l.deps.navHarv.snapshot(), l.deps.navHarv.roots())
+	reserve := landingUpperBound(l.deps.navHarv.declaredSnapshot(), l.deps.navHarv.roots())
 	if reserve == 0 {
 		laneNoUnits.Add(1)
 		return // no declared shell harvested: the engine path
@@ -298,7 +317,8 @@ func (l *firstLoginLane) run(job *laneJob) {
 	all := newLaneUnitSet(ctx, l, l.deps)
 	defer func() { cancel(); all.drain() }()
 	ctx = withLaneUnitSet(ctx, all)
-	shell, menus, _, _ := shellOf(l.deps.navHarv.snapshot(), l.deps.navHarv.roots())
+	// #1850: the declared tree, its RESTAction children included
+	shell, menus, _, _ := shellOf(l.deps.navHarv.declaredSnapshot(), l.deps.navHarv.roots())
 	if len(shell) > 0 {
 		if err := claims.claim(ctx, l.deps, job.id, shell); err != nil {
 			laneHandedBack.Add(1)
