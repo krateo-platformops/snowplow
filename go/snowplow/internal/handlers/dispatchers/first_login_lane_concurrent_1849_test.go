@@ -588,6 +588,32 @@ func TestL1849_U8_EveryResolveTheLaneStartsHoldsASlot_TheFallbackNavResolveInclu
 // ── U9 ───────────────────────────────────────────────────────────────────────
 
 func TestL1849_U9_TheNavIsTheFirstUnitBuilt_EveryTime(t *testing.T) {
+	// The contract the order rests on: once the shell's dispatch is started,
+	// its units are registered, so the derivation's ask for the Nav JOINS the
+	// dispatcher's run (and waits behind it), never owns a second one that could
+	// queue for a slot after the dispatcher's next unit.
+	t.Run("registered_before_the_dispatch_returns", func(t *testing.T) {
+		for i := 0; i < 50; i++ {
+			l := &firstLoginLane{widthF: func() int { return 1 }}
+			ctx, cancel := context.WithCancel(context.Background())
+			if err := l.acquireUnit(ctx); err != nil { // the only slot is taken: the dispatcher waits
+				t.Fatal(err)
+			}
+			s := newLaneUnitSet(ctx, l, rePrewarmDeps{})
+			nav := reseedRequest{isWidget: true, widget: navWidgetEntry{Name: "nav"}}
+			s.startAsync(ctx, []reseedRequest{nav, {isWidget: true, widget: navWidgetEntry{Name: "ishell"}}})
+			r, owner := s.register(nav)
+			if owner {
+				s.unbuilt(r, context.Canceled) // end the run the test now owns
+			}
+			cancel()
+			l.releaseUnit()
+			s.drain()
+			if owner {
+				t.Fatalf("iteration %d: the Nav was not registered when the shell's dispatch returned: the derivation would build it on its own", i)
+			}
+		}
+	})
 	for i := 0; i < 20; i++ {
 		t.Run("iteration_"+itoaLine(i), func(t *testing.T) {
 			env, _ := l1718Setup(t)
