@@ -55,7 +55,7 @@ new OTLPTraceExporter({
 Everything not listed here is dropped. Nothing is forwarded as sent: the payload is rebuilt from the fields below.
 
 - **Resource:** `service.name` must be exactly `krateo-frontend`. Any other value drops the whole resource's spans. No other resource attribute is forwarded: the forwarded resource carries `service.name=krateo-frontend` only. Scope is set by snowplow to `snowplow/rum-ingest`.
-- **Span names:** `krateo.page.load`, `krateo.page.ready`, `krateo.composition.open`, `krateo.form.submit`, `krateo.page.publish`, `krateo.widget.fetch`, `krateo.agentiko.claim.unbacked`, `krateo.agentiko.a2a`. A name matches exactly (case, whitespace and suffixes included). Any other name is dropped.
+- **Span names:** `krateo.page.load`, `krateo.composition.open`, `krateo.form.submit`, `krateo.page.publish`, `krateo.widget.fetch` ("the first five" below), `krateo.page.ready`, `krateo.agentiko.claim.unbacked`, `krateo.agentiko.a2a`. A name matches exactly (case, whitespace and suffixes included). Any other name is dropped.
 - **Span fields kept:**
   - `traceId`, `spanId`, `parentSpanId`, as hex, the OTLP/JSON encoding;
   - `kind`;
@@ -97,7 +97,7 @@ Every other attribute is dropped and counted, as is an allowlisted key on a span
 
 ### `krateo.interaction.abandoned`: the frontend contract
 
-Agreed with the frontend owner on 2026-11-01. The frontend sets it on an interaction the user left before it finished.
+Agreed with the frontend owner on 2026-11-01, and for `krateo.page.ready` on 2026-12-17 (#1833). The frontend sets it on an interaction the user left before it finished, and on a `krateo.page.ready` navigation the user left before the page was ready.
 
 - **Meaning:** the interaction is **excluded from the latency SLI, but not dropped.** It still counts for throughput and for the error rate.
 - **Why an attribute, not a status:** encoding it as span status `ERROR` would move it into the error-rate SLI. Leave the status as it is and send the attribute.
@@ -122,11 +122,12 @@ Agreed with the frontend on 2026-12-17 (#1833). The portal emits one per navigat
 - **Values:**
   - `http.route`: the pattern the portal router matched, with the same template check as the other page-level spans (see the `http.route` contract below).
   - `krateo.navigation.type`: exactly `hard` or `in-app` (`stringValue`).
-  - `krateo.page.widgets`: the number of widgets on the route, an `intValue` of 0 or more.
-  - `krateo.page.widgets_errored`: how many of them resolved with an error, an `intValue` of 0 or more and at most `krateo.page.widgets` **as forwarded on the same span**. When `krateo.page.widgets` is absent or fails its own check, the errored count cannot be bounded, so it is dropped too.
-  - `krateo.page.incomplete`: exactly `true` (`boolValue`). Absent means complete.
-  - `krateo.interaction.abandoned`: exactly `true` (`boolValue`), as on the interaction spans.
-- The frontend never sends `incomplete` and `abandoned` together. snowplow forwards whatever passes the checks and adds no rule between them.
+  - `krateo.page.widgets`: every widget read on screen for this navigation, **the header and the navigation included** (the page chrome), not only the widgets of the route's own page; an `intValue` of 0 or more.
+  - `krateo.page.widgets_errored`: how many of those reads resolved with an error, an `intValue` of 0 or more and at most `krateo.page.widgets` **as forwarded on the same span**. When `krateo.page.widgets` is absent or fails its own check, the errored count cannot be bounded, so it is dropped too.
+  - `krateo.page.incomplete`: exactly `true` (`boolValue`). The frontend sets it when its 12000 ms timeout fired while the user was **still on the page**, before every read resolved. Absent means complete. Leaving the page before it was ready is not `incomplete`: that is `krateo.interaction.abandoned`.
+  - `krateo.interaction.abandoned`: exactly `true` (`boolValue`), as on the interaction spans. The frontend sets it when the user left the page before it was ready.
+- **Span fields:** as every other span. The frontend sends it as a root span (its own trace, no `parentSpanId`) on hard loads and on in-app navigation. snowplow neither requires nor refuses a parent: an absent `parentSpanId` is forwarded as absent, a well-formed one as sent, and only a malformed id drops the span, as on every span.
+- The two marks are exclusive: the frontend never sends `incomplete` and `abandoned` together. snowplow forwards whatever passes the checks and adds no rule between them.
 
 What snowplow does with each attribute:
 

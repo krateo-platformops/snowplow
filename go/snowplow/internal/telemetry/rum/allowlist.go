@@ -15,7 +15,8 @@
 // (spanAllowlist): krateo.widget.fetch (which also carries krateo.widget.resource,
 // .namespace and .name, each a DNS-1123 name) and the four page-level spans carry the
 // http.* keys (and the three interaction spans krateo.interaction.abandoned,
-// #1060); krateo.page.ready (#1833) carries ONLY http.route (routeTemplate),
+// #1060, as krateo.page.ready does); krateo.page.ready (#1833) carries ONLY
+// http.route (routeTemplate),
 // krateo.navigation.type (hard or in-app, navigationType), krateo.page.widgets
 // and krateo.page.widgets_errored (each an intValue >= 0, nonNegativeInt; the
 // errored count is kept only when it is at most the widget count forwarded on
@@ -93,9 +94,12 @@ const (
 	AttrMethod = "http.request.method"
 	AttrStatus = "http.response.status_code"
 	// AttrInteractionAbandoned marks an interaction the user left before it
-	// finished (frontend contract, 2026-11-01): it is excluded from the
-	// latency SLI but NOT dropped, so it still counts for throughput and
-	// error rate. That is why it is a bool attribute and never a span status
+	// finished (frontend contract, 2026-11-01), and a krateo.page.ready
+	// navigation the user left before the page was ready (frontend contract,
+	// 2026-12-17, #1833; never together with AttrPageIncomplete). It is
+	// allowed on the three interaction spans and krateo.page.ready only. A
+	// marked span is excluded from the latency SLI but NOT dropped, so it
+	// still counts for throughput and error rate. That is why it is a bool attribute and never a span status
 	// (ERROR would move it into the error-rate SLI). The frontend only ever
 	// sends true; absent means not abandoned.
 	AttrInteractionAbandoned = "krateo.interaction.abandoned"
@@ -119,10 +123,15 @@ const (
 	// AttrNavigationType, AttrPageWidgets, AttrPageWidgetsErrored and
 	// AttrPageIncomplete describe one krateo.page.ready navigation (frontend
 	// contract, 2026-12-17, #1833): how it started (hard or in-app,
-	// navigationTypes), how many widgets the route had and how many of them
-	// resolved with an error (each an intValue >= 0, the errored count at
-	// most the widget count), and whether the page was left before every
-	// widget resolved (bool true only; absent means complete).
+	// navigationTypes); how many widget reads were on screen, the header and
+	// the navigation (page chrome) included and not only the route's own
+	// widgets, and how many of those resolved with an error (each an
+	// intValue >= 0, the errored count at most the widget count); and
+	// whether the frontend's 12000 ms timeout fired while the user was STILL
+	// on the page, before every read resolved (bool true only; absent means
+	// complete). Leaving the page before it was ready is not incomplete: it
+	// is AttrInteractionAbandoned, and the frontend never sends the two
+	// together.
 	AttrNavigationType     = "krateo.navigation.type"
 	AttrPageWidgets        = "krateo.page.widgets"
 	AttrPageWidgetsErrored = "krateo.page.widgets_errored"
@@ -142,7 +151,8 @@ type valueCheck func(v anyValue, routes RouteSet) (*commonpb.AnyValue, bool)
 //
 //   - The http.* keys are allowed on krateo.widget.fetch and the four
 //     page-level spans (and, with the checks below, on krateo.agentiko.a2a),
-//     never on krateo.agentiko.claim.unbacked. http.route
+//     never on krateo.agentiko.claim.unbacked; krateo.page.ready carries
+//     http.route only. http.route
 //     has two checks (Diego, 2026-10-30, #1020 F3: "exact where possible,
 //     trust the rest"):
 //     on krateo.widget.fetch it names a snowplow route, so it must be EXACTLY
@@ -156,7 +166,8 @@ type valueCheck func(v anyValue, routes RouteSet) (*commonpb.AnyValue, bool)
 //   - krateo.page.ready carries http.route as a template (routeTemplate: the
 //     portal router's pattern, as on the other page-level spans),
 //     krateo.navigation.type from a closed set (navigationType),
-//     krateo.page.widgets and krateo.page.widgets_errored as intValues >= 0
+//     krateo.page.widgets (every widget read on screen, header and
+//     navigation included) and krateo.page.widgets_errored as intValues >= 0
 //     (nonNegativeInt), and krateo.page.incomplete and
 //     krateo.interaction.abandoned as bool true (boolTrue). No other key, no
 //     identity (#1833). The ingest adds no rule between incomplete and
