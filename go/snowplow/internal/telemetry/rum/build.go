@@ -129,7 +129,7 @@ func buildSpan(in *span, allowed map[string]valueCheck, snowplowRoutes RouteSet,
 		attrs = append(attrs, &commonpb.KeyValue{Key: kv.Key, Value: v})
 	}
 	attrs, dropped = boundWidgetAttrs(attrs, dropped, widgets)
-	attrs, dropped = boundIntAttrs(attrs, dropped)
+	attrs, dropped = boundCountPairs(attrs, dropped)
 	return &tracepb.Span{
 		TraceId:           traceID,
 		SpanId:            spanID,
@@ -164,32 +164,35 @@ func envelope(spans []*tracepb.Span) *collectortracepb.ExportTraceServiceRequest
 	}
 }
 
-// boundIntAttrs applies intUpperBounds to the attributes that passed their
-// own checks: a bounded key is kept only when its bound key was kept too and
-// its value is at most the bound's. Every attribute left out is counted in
-// dropped. A span carrying no bounded key is returned as it is.
-func boundIntAttrs(attrs []*commonpb.KeyValue, dropped int) ([]*commonpb.KeyValue, int) {
+// boundCountPairs applies countPairs to the attributes that passed their own
+// checks: a pair is kept only when both its keys were kept and part <= whole;
+// otherwise every attribute of the pair the span still carries is left out
+// and counted in dropped. buildSpan has already kept only the first valid
+// value of a repeated key, so each key appears at most once here. A span
+// carrying no key of a pair is returned as it is.
+func boundCountPairs(attrs []*commonpb.KeyValue, dropped int) ([]*commonpb.KeyValue, int) {
 	kept := map[string]int64{}
-	bounded := false
 	for _, a := range attrs {
 		if iv, ok := a.Value.GetValue().(*commonpb.AnyValue_IntValue); ok {
 			kept[a.Key] = iv.IntValue
 		}
-		if _, ok := intUpperBounds[a.Key]; ok {
-			bounded = true
+	}
+	drop := map[string]bool{}
+	for part, whole := range countPairs {
+		p, haveP := kept[part]
+		w, haveW := kept[whole]
+		if (haveP || haveW) && !(haveP && haveW && p <= w) {
+			drop[part], drop[whole] = true, true
 		}
 	}
-	if !bounded {
+	if len(drop) == 0 {
 		return attrs, dropped
 	}
 	out := attrs[:0:0]
 	for _, a := range attrs {
-		if boundKey, ok := intUpperBounds[a.Key]; ok {
-			bound, have := kept[boundKey]
-			if !have || kept[a.Key] > bound {
-				dropped++
-				continue
-			}
+		if drop[a.Key] {
+			dropped++
+			continue
 		}
 		out = append(out, a)
 	}

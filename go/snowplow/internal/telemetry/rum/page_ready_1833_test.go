@@ -1,11 +1,12 @@
 package rum
 
 // page_ready_1833_test.go — #1833: the browser RUM ingest forwards krateo.page.ready, the portal's page-speed span
-// (frontend contract, frozen 2026-12-17): one per navigation, carrying only http.route (a template),
-// krateo.navigation.type (hard or in-app), krateo.page.widgets and krateo.page.widgets_errored (intValues >= 0, the
-// errored count at most the widget count on the same span), krateo.page.incomplete and krateo.interaction.abandoned
-// (bool true only). Any other key, or any value that fails its check, is dropped and counted in attributes_dropped;
-// the span is still forwarded. krateo.page.load is unchanged.
+// (frontend contract, frozen 2026-12-17; the count ceiling and the all-or-nothing pair added 2026-12-20): one per
+// navigation, carrying only http.route (a template), krateo.navigation.type (hard or in-app), krateo.page.widgets and
+// krateo.page.widgets_errored (intValues from 0 to 10000, forwarded together or not at all, and only when errored is
+// at most widgets), krateo.page.incomplete and krateo.interaction.abandoned (bool true only). Any other key, or any
+// value that fails its check, is dropped and counted in attributes_dropped; the span is still forwarded.
+// krateo.page.load is unchanged.
 //
 // Each arm posts through the real Ingest.ServeHTTP (decode, filter, the attributes_dropped counter, the protobuf
 // envelope) with a forwarder whose worker is never started, then reads the batch the handler queued: what the
@@ -168,11 +169,12 @@ const allKeys1833 = "http.route,krateo.navigation.type,krateo.page.widgets,krate
 
 // A krateo.page.ready span carrying every allowed attribute is forwarded with all of them, each as its OTLP type:
 // http.route and krateo.navigation.type strings, the two counts ints, the two marks bool true. Both navigation
-// types pass, as do the bounds of the counts (0 widgets, errored equal to widgets). incomplete and abandoned are
+// types pass, as do the bounds of the counts (0 widgets, errored equal to widgets, the ceiling 10000). incomplete and abandoned are
 // forwarded together: the ingest adds no rule between them. Nothing is dropped.
 //
 // MUTATIONS (RED, shown in the PR): the krateo.page.ready row removed from spanAllowlist (the span is dropped by
-// name); "in-app" missing from navigationTypes; the bound compared with < instead of <=; nonNegativeInt refusing 0.
+// name); "in-app" missing from navigationTypes; the pair bound compared with < instead of <=; widgetCount refusing
+// 0; widgetCount's ceiling one lower (< MaxPageWidgets).
 func TestS1833_PageReadyForwardsEveryAttribute(t *testing.T) {
 	cases := []struct {
 		nav              string
@@ -180,8 +182,9 @@ func TestS1833_PageReadyForwardsEveryAttribute(t *testing.T) {
 	}{
 		{"hard", 12, 3},
 		{"in-app", 7, 0},
-		{"hard", 0, 0},   // a route with no widget
-		{"in-app", 5, 5}, // every widget errored: errored == widgets is allowed
+		{"hard", 0, 0},         // a route with no widget
+		{"in-app", 5, 5},       // every widget errored: errored == widgets is allowed
+		{"hard", 10000, 10000}, // the contract's ceiling (2026-12-20) is forwarded
 	}
 	var spans []span1833
 	for _, c := range cases {
@@ -218,19 +221,34 @@ func TestS1833_PageReadyForwardsEveryAttribute(t *testing.T) {
 }
 
 // Each attribute that fails its check is dropped and counted, and the span is still forwarded with the attributes
-// that pass: a navigation type outside the set, a negative count, a count sent as a string or a double (or with any
-// other member beside its intValue), errored above widgets, errored with no forwarded widgets to bound it, a false
-// (or non-bool) mark, a page-level key the contract does not list on this span, an unknown key, an identity key and
-// a concrete path with a query string.
+// that pass: a navigation type outside the set, a negative count or one above 10000, a count sent as a string or a
+// double (or with any other member beside its intValue), a false (or non-bool) mark, a page-level key the contract
+// does not list on this span, an unknown key, an identity key and a concrete path with a query string. The two
+// counts are a pair, forwarded all or nothing (frontend contract, 2026-12-20): when either fails its own check, when
+// errored is above widgets, or when one is sent without the other, neither is forwarded, and each one sent is
+// counted.
 //
-// MUTATIONS (RED, shown in the PR): boundIntAttrs not called from buildSpan (errored > widgets forwarded);
-// boundIntAttrs keeping an errored count whose bound is absent; nonNegativeInt accepting a negative; nonNegativeInt
-// without the one-member check; navigationType accepting any string; http.request.method listed on the span.
+// MUTATIONS (RED, shown in the PR): boundCountPairs not called from buildSpan; boundCountPairs dropping only the
+// errored count (widgets kept, the rule before 2026-12-20); widgetCount without the ceiling; widgetCount accepting
+// a negative; widgetCount without the one-member check; navigationType accepting any string; http.request.method
+// listed on the span.
 func TestS1833_PageReadyBadValuesDroppedAndCounted(t *testing.T) {
+	pair := []map[string]any{int1833("krateo.page.widgets", 4), int1833("krateo.page.widgets_errored", 1)}
 	base := func(extra ...map[string]any) []map[string]any {
-		return append([]map[string]any{str1833("http.route", route1833), int1833("krateo.page.widgets", 4)}, extra...)
+		return append(append([]map[string]any{str1833("http.route", route1833)}, pair...), extra...)
 	}
-	const baseKeys = "http.route,krateo.page.widgets"
+	const baseKeys = "http.route,krateo.page.widgets,krateo.page.widgets_errored"
+	counts := func(widgets, errored map[string]any) []map[string]any {
+		attrs := []map[string]any{str1833("http.route", route1833)}
+		for _, a := range []map[string]any{widgets, errored} {
+			if a != nil {
+				attrs = append(attrs, a)
+			}
+		}
+		return attrs
+	}
+	w := func(v int64) map[string]any { return int1833("krateo.page.widgets", v) }
+	e := func(v int64) map[string]any { return int1833("krateo.page.widgets_errored", v) }
 	cases := []struct {
 		name     string
 		attrs    []map[string]any
@@ -245,28 +263,28 @@ func TestS1833_PageReadyBadValuesDroppedAndCounted(t *testing.T) {
 		{"navigation type beside an int", base(raw1833("krateo.navigation.type",
 			map[string]any{"stringValue": "hard", "intValue": "1"})), baseKeys, 1},
 
-		{"widgets negative", []map[string]any{str1833("http.route", route1833), int1833("krateo.page.widgets", -1)},
-			"http.route", 1},
-		{"widgets as string", []map[string]any{str1833("http.route", route1833), str1833("krateo.page.widgets", "4")},
-			"http.route", 1},
-		{"widgets as double", []map[string]any{str1833("http.route", route1833),
-			raw1833("krateo.page.widgets", map[string]any{"doubleValue": 4.0})}, "http.route", 1},
-		{"widgets beside a double", []map[string]any{str1833("http.route", route1833),
-			raw1833("krateo.page.widgets", map[string]any{"intValue": "4", "doubleValue": 4.0})}, "http.route", 1},
-		{"widgets as bool", []map[string]any{str1833("http.route", route1833), bool1833("krateo.page.widgets", true)},
-			"http.route", 1},
+		// A widgets value that fails its own check: it is dropped, and the errored count goes with it.
+		{"widgets negative", counts(w(-1), e(0)), "http.route", 2},
+		{"widgets above the ceiling", counts(w(10001), e(0)), "http.route", 2},
+		{"widgets as string", counts(str1833("krateo.page.widgets", "4"), e(1)), "http.route", 2},
+		{"widgets as double", counts(raw1833("krateo.page.widgets", map[string]any{"doubleValue": 4.0}), e(1)),
+			"http.route", 2},
+		{"widgets beside a double", counts(raw1833("krateo.page.widgets",
+			map[string]any{"intValue": "4", "doubleValue": 4.0}), e(1)), "http.route", 2},
+		{"widgets as bool", counts(bool1833("krateo.page.widgets", true), e(1)), "http.route", 2},
 
-		{"errored negative", base(int1833("krateo.page.widgets_errored", -1)), baseKeys, 1},
-		{"errored as string", base(str1833("krateo.page.widgets_errored", "1")), baseKeys, 1},
-		{"errored as double", base(raw1833("krateo.page.widgets_errored", map[string]any{"doubleValue": 1.0})),
-			baseKeys, 1},
-		{"errored above widgets", base(int1833("krateo.page.widgets_errored", 5)), baseKeys, 1},
-		{"errored with no widgets", []map[string]any{str1833("http.route", route1833),
-			int1833("krateo.page.widgets_errored", 0)}, "http.route", 1},
-		{"errored with widgets failing its check", []map[string]any{str1833("http.route", route1833),
-			int1833("krateo.page.widgets", -3), int1833("krateo.page.widgets_errored", 0)}, "http.route", 2},
-		{"errored with widgets sent as a string", []map[string]any{str1833("http.route", route1833),
-			str1833("krateo.page.widgets", "9"), int1833("krateo.page.widgets_errored", 1)}, "http.route", 2},
+		// An errored value that fails its own check: it is dropped, and the widgets count goes with it.
+		{"errored negative", counts(w(4), e(-1)), "http.route", 2},
+		{"errored above the ceiling", counts(w(10000), e(10001)), "http.route", 2},
+		{"errored as string", counts(w(4), str1833("krateo.page.widgets_errored", "1")), "http.route", 2},
+		{"errored as double", counts(w(4), raw1833("krateo.page.widgets_errored", map[string]any{"doubleValue": 1.0})),
+			"http.route", 2},
+
+		// The pair rule: errored above widgets, or one count without the other, drops what was sent.
+		{"errored above widgets", counts(w(4), e(5)), "http.route", 2},
+		{"errored above widgets, errored first", counts(e(5), w(4)), "http.route", 2},
+		{"errored with no widgets", counts(nil, e(0)), "http.route", 1},
+		{"widgets with no errored", counts(w(4), nil), "http.route", 1},
 
 		{"incomplete false", base(bool1833("krateo.page.incomplete", false)), baseKeys, 1},
 		{`incomplete "true"`, base(str1833("krateo.page.incomplete", "true")), baseKeys, 1},
@@ -280,8 +298,8 @@ func TestS1833_PageReadyBadValuesDroppedAndCounted(t *testing.T) {
 		{"unknown key", base(int1833("krateo.page.widgets_total", 4)), baseKeys, 1},
 		{"identity key", base(str1833("enduser.id", "zq1833-person")), baseKeys, 1},
 		{"key case variant", base(str1833("Krateo.Navigation.Type", "hard")), baseKeys, 1},
-		{"route with a query string", []map[string]any{str1833("http.route", "/compositions?ns=team-a"),
-			int1833("krateo.page.widgets", 4)}, "krateo.page.widgets", 1},
+		{"route with a query string", append([]map[string]any{str1833("http.route", "/compositions?ns=team-a")},
+			pair...), "krateo.page.widgets,krateo.page.widgets_errored", 1},
 	}
 	var spans []span1833
 	var want uint64
@@ -300,28 +318,61 @@ func TestS1833_PageReadyBadValuesDroppedAndCounted(t *testing.T) {
 	}
 }
 
-// The errored bound is per span: a valid errored count on one span is not bounded by another span's widgets, and a
-// repeated widgets key bounds errored by the value forwarded (the first), never by a later repeat.
-func TestS1833_ErroredBoundIsTheForwardedWidgetsOfTheSameSpan(t *testing.T) {
-	out, dropped := post1833(t, "page-ready-bound-scope",
-		span1833{name: pageReady1833, attrs: []map[string]any{int1833("krateo.page.widgets", 100)}},
-		span1833{name: pageReady1833, attrs: []map[string]any{
-			int1833("krateo.page.widgets", 2), int1833("krateo.page.widgets_errored", 3),
-		}},
-		span1833{name: pageReady1833, attrs: []map[string]any{
-			int1833("krateo.page.widgets", 2), int1833("krateo.page.widgets", 9), int1833("krateo.page.widgets_errored", 3),
-		}},
-	)
-	if dropped != 3 {
-		t.Errorf("attributes_dropped delta %d, want 3 (errored on spans 2 and 3, the repeated widgets on span 3)", dropped)
+// The pair rule is per span and does not depend on the order of the attributes or on repeated keys:
+//   - a valid pair on one span is not judged by another span's counts;
+//   - errored above widgets drops both, whichever comes first;
+//   - a repeated key: buildSpan keeps the first value that passes its check and drops (and counts) the others,
+//     before the pair rule runs, so the pair is judged on those first valid values, deterministically.
+//
+// MUTATION (RED, shown in the PR): boundCountPairs dropping only the errored count.
+func TestS1833_CountPairIsPerSpanAndAllOrNothing(t *testing.T) {
+	w := func(v int64) map[string]any { return int1833("krateo.page.widgets", v) }
+	e := func(v int64) map[string]any { return int1833("krateo.page.widgets_errored", v) }
+	const both = "krateo.page.widgets,krateo.page.widgets_errored"
+	cases := []struct {
+		name             string
+		attrs            []map[string]any
+		wantKeys         string
+		widgets, errored int64 // the forwarded values, when wantKeys carries them
+		dropped          uint64
+	}{
+		{"valid pair", []map[string]any{w(100), e(0)}, both, 100, 0, 0},
+		{"errored above widgets", []map[string]any{w(2), e(3)}, "", 0, 0, 2},
+		{"valid pair, errored first", []map[string]any{e(1), w(2)}, "krateo.page.widgets_errored,krateo.page.widgets", 2, 1, 0},
+		{"errored above widgets, errored first", []map[string]any{e(3), w(2)}, "", 0, 0, 2},
+		// widgets 2 is kept, the repeat 9 dropped; then errored 3 > 2 drops the pair.
+		{"repeated widgets, the first bounds", []map[string]any{w(2), w(9), e(3)}, "", 0, 0, 3},
+		// the first widgets fails its check; the second (5) is the first valid value and bounds errored 3.
+		{"repeated widgets, the first valid bounds", []map[string]any{
+			str1833("krateo.page.widgets", "9"), w(5), e(3)}, both, 5, 3, 1},
+		// errored 1 is kept, the repeat 9 dropped; the pair (2, 1) is forwarded.
+		{"repeated errored, the first counts", []map[string]any{w(2), e(1), e(9)}, both, 2, 1, 1},
 	}
-	for i, want := range []string{"krateo.page.widgets", "krateo.page.widgets", "krateo.page.widgets"} {
-		if got := keys1833(out[i]); got != want {
-			t.Errorf("span %d forwards [%s], want [%s]", i, got, want)
+	var spans []span1833
+	var want uint64
+	for _, c := range cases {
+		spans = append(spans, span1833{name: pageReady1833, attrs: c.attrs})
+		want += c.dropped
+	}
+	out, dropped := post1833(t, "page-ready-pair-scope", spans...)
+	if dropped != want {
+		t.Errorf("attributes_dropped delta %d, want %d", dropped, want)
+	}
+	for i, s := range out {
+		c := cases[i]
+		if got := keys1833(s); got != c.wantKeys {
+			t.Errorf("%s: forwards [%s], want [%s]", c.name, got, c.wantKeys)
+			continue
 		}
-	}
-	if v := attr1833(out[2], "krateo.page.widgets").GetIntValue(); v != 2 {
-		t.Errorf("span 3 forwards krateo.page.widgets=%d, want the first value 2", v)
+		if c.wantKeys == "" {
+			continue
+		}
+		if v := attr1833(s, "krateo.page.widgets").GetIntValue(); v != c.widgets {
+			t.Errorf("%s: krateo.page.widgets=%d, want %d", c.name, v, c.widgets)
+		}
+		if v := attr1833(s, "krateo.page.widgets_errored").GetIntValue(); v != c.errored {
+			t.Errorf("%s: krateo.page.widgets_errored=%d, want %d", c.name, v, c.errored)
+		}
 	}
 }
 

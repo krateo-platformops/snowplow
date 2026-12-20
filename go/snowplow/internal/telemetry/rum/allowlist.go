@@ -18,9 +18,9 @@
 // #1060, as krateo.page.ready does); krateo.page.ready (#1833) carries ONLY
 // http.route (routeTemplate),
 // krateo.navigation.type (hard or in-app, navigationType), krateo.page.widgets
-// and krateo.page.widgets_errored (each an intValue >= 0, nonNegativeInt; the
-// errored count is kept only when it is at most the widget count forwarded on
-// the same span, intUpperBounds), krateo.page.incomplete and
+// and krateo.page.widgets_errored (each an intValue from 0 to
+// MaxPageWidgets, widgetCount; the two are forwarded together or not at all,
+// and only when errored is at most widgets, countPairs), krateo.page.incomplete and
 // krateo.interaction.abandoned (each bool true, boolTrue);
 // krateo.agentiko.claim.unbacked carries ONLY
 // krateo.agentiko.claim.family and krateo.agentiko.claim.outcome, each a
@@ -126,7 +126,8 @@ const (
 	// navigationTypes); how many widget reads were on screen, the header and
 	// the navigation (page chrome) included and not only the route's own
 	// widgets, and how many of those resolved with an error (each an
-	// intValue >= 0, the errored count at most the widget count); and
+	// intValue from 0 to MaxPageWidgets, the errored count at most the
+	// widget count, the two forwarded together or not at all); and
 	// whether the frontend's 12000 ms timeout fired while the user was STILL
 	// on the page, before every read resolved (bool true only; absent means
 	// complete). Leaving the page before it was ready is not incomplete: it
@@ -168,11 +169,11 @@ type valueCheck func(v anyValue, routes RouteSet) (*commonpb.AnyValue, bool)
 //     krateo.navigation.type from a closed set (navigationType),
 //     krateo.page.widgets (every widget read on screen, header and
 //     navigation included) and krateo.page.widgets_errored as intValues >= 0
-//     (nonNegativeInt), and krateo.page.incomplete and
+//     from 0 to MaxPageWidgets (widgetCount), and krateo.page.incomplete and
 //     krateo.interaction.abandoned as bool true (boolTrue). No other key, no
 //     identity (#1833). The ingest adds no rule between incomplete and
-//     abandoned (the frontend never sends both). widgets_errored has one more,
-//     cross-attribute, check: intUpperBounds.
+//     abandoned (the frontend never sends both). The two counts have one
+//     more, cross-attribute, rule: countPairs (both or neither).
 //   - krateo.agentiko.claim.family and krateo.agentiko.claim.outcome are
 //     allowed only on krateo.agentiko.claim.unbacked, and only as a string
 //     token (claimToken); that span carries no other attribute (frontend
@@ -198,7 +199,7 @@ var spanAllowlist = map[string]map[string]valueCheck{
 	},
 	SpanPageReady: {
 		AttrRoute: routeTemplate, AttrNavigationType: navigationType,
-		AttrPageWidgets: nonNegativeInt, AttrPageWidgetsErrored: nonNegativeInt,
+		AttrPageWidgets: widgetCount, AttrPageWidgetsErrored: widgetCount,
 		AttrPageIncomplete: boolTrue, AttrInteractionAbandoned: boolTrue,
 	},
 	SpanCompositionOpen: {
@@ -285,29 +286,38 @@ func navigationType(v anyValue, _ RouteSet) (*commonpb.AnyValue, bool) {
 	return nil, false
 }
 
-// nonNegativeInt: exactly an intValue (no other member of the value, as
-// boolTrue) that is 0 or more. A count sent as a string or a double is not an
-// intValue: it is dropped, never coerced.
-func nonNegativeInt(v anyValue, _ RouteSet) (*commonpb.AnyValue, bool) {
-	if n := v.IntValue; n != nil && v.members == 1 && *n >= 0 {
+// MaxPageWidgets is the ceiling of krateo.page.widgets, and so of
+// krateo.page.widgets_errored, set by the frontend contract of 2026-12-20
+// (#1833 review finding 4): no page shows more than 10000 widget reads. It is
+// a contract value, like the status code's 100-599, not a setting.
+const MaxPageWidgets = 10000
+
+// widgetCount: exactly an intValue (no other member of the value, as
+// boolTrue) from 0 to MaxPageWidgets. A count sent as a string or a double is
+// not an intValue: it is dropped, never coerced.
+func widgetCount(v anyValue, _ RouteSet) (*commonpb.AnyValue, bool) {
+	if n := v.IntValue; n != nil && v.members == 1 && *n >= 0 && *n <= MaxPageWidgets {
 		return &commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{IntValue: int64(*n)}}, true
 	}
 	return nil, false
 }
 
-// intUpperBounds holds the allowlist's cross-attribute rules: an int
-// attribute (the key) that is kept only when another int attribute of the
-// same span (the value) is forwarded too, and only when it is at most that
-// attribute's value. A valueCheck sees one value; this is applied by
-// boundIntAttrs in buildSpan, after every key passed its own check, so the
-// bound is always an attribute that is itself forwarded. A key listed here is
-// in only one span's set, so no other span is affected.
+// countPairs holds the allowlist's cross-attribute rules: a pair of int
+// attributes of one span, part (the key) and whole (the value), that is
+// forwarded all or nothing. Both are kept only when both passed their own
+// checks and part is at most whole; otherwise neither is forwarded, and each
+// one the span carried is counted in attributes_dropped. A valueCheck sees
+// one value; this is applied by boundCountPairs in buildSpan, after every key
+// passed its own check, so the outcome does not depend on the order of the
+// attributes. A key listed here is in only one span's set, so no other span
+// is affected.
 //
-//   - krateo.page.widgets_errored <= krateo.page.widgets (#1833): more errored
-//     widgets than widgets is not a count the contract allows. Without a
-//     forwarded krateo.page.widgets (absent, or failing its own check) the
-//     bound cannot be verified, so the errored count is dropped too.
-var intUpperBounds = map[string]string{
+//   - krateo.page.widgets_errored <= krateo.page.widgets (#1833; frontend
+//     contract, the pair all or nothing, 2026-12-20): the frontend always
+//     sends both. More errored reads than reads, a count above
+//     MaxPageWidgets, a count that fails its own check, or one count without
+//     the other drops both; the span is still forwarded.
+var countPairs = map[string]string{
 	AttrPageWidgetsErrored: AttrPageWidgets,
 }
 

@@ -72,8 +72,8 @@ Everything not listed here is dropped. Nothing is forwarded as sent: the payload
 | `http.response.status_code` | the first five and `krateo.agentiko.a2a` | an integer from 100 to 599 (`intValue`) |
 | `krateo.interaction.abandoned` | `krateo.composition.open`, `krateo.form.submit`, `krateo.page.publish`, `krateo.page.ready` only | exactly `true` (`boolValue`). See below. |
 | `krateo.navigation.type` | `krateo.page.ready` only | exactly `hard` or `in-app` (`stringValue`). See below. |
-| `krateo.page.widgets` | `krateo.page.ready` only | an integer 0 or more (`intValue`). See below. |
-| `krateo.page.widgets_errored` | `krateo.page.ready` only | an integer 0 or more (`intValue`), at most `krateo.page.widgets` on the same span. See below. |
+| `krateo.page.widgets` | `krateo.page.ready` only | an integer from 0 to 10000 (`intValue`), forwarded only together with `krateo.page.widgets_errored`. See below. |
+| `krateo.page.widgets_errored` | `krateo.page.ready` only | an integer from 0 to 10000 (`intValue`), at most `krateo.page.widgets` on the same span, forwarded only together with it. See below. |
 | `krateo.page.incomplete` | `krateo.page.ready` only | exactly `true` (`boolValue`). See below. |
 | `krateo.agentiko.claim.family` | `krateo.agentiko.claim.unbacked` only | a string (`stringValue`) matching `^[a-z][a-z0-9_]{0,31}$`. See below. |
 | `krateo.agentiko.claim.outcome` | `krateo.agentiko.claim.unbacked` only | a string (`stringValue`) matching `^[a-z][a-z0-9_]{0,31}$`. See below. |
@@ -122,8 +122,9 @@ Agreed with the frontend on 2026-12-17 (#1833). The portal emits one per navigat
 - **Values:**
   - `http.route`: the pattern the portal router matched, with the same template check as the other page-level spans (see the `http.route` contract below).
   - `krateo.navigation.type`: exactly `hard` or `in-app` (`stringValue`).
-  - `krateo.page.widgets`: every widget read on screen for this navigation, **the header and the navigation included** (the page chrome), not only the widgets of the route's own page; an `intValue` of 0 or more.
-  - `krateo.page.widgets_errored`: how many of those reads resolved with an error, an `intValue` of 0 or more and at most `krateo.page.widgets` **as forwarded on the same span**. When `krateo.page.widgets` is absent or fails its own check, the errored count cannot be bounded, so it is dropped too.
+  - `krateo.page.widgets`: every widget read on screen for this navigation, **the header and the navigation included** (the page chrome), not only the widgets of the route's own page; an `intValue` from 0 to 10000 (the ceiling is the frontend contract of 2026-12-20, a contract value like the status code's 100-599, not a setting).
+  - `krateo.page.widgets_errored`: how many of those reads resolved with an error, an `intValue` from 0 to 10000 and at most `krateo.page.widgets` on the same span.
+  - **The two counts are a pair, all or nothing** (frontend contract, 2026-12-20; the frontend always sends both). They are forwarded only when both pass their own checks and `krateo.page.widgets_errored` is at most `krateo.page.widgets`. Otherwise neither is forwarded, each one sent is counted as dropped, and the span is still forwarded. This holds whatever the order of the two keys. A repeated key keeps its first value that passes the check (the repeats are dropped and counted), and the pair is judged on that value.
   - `krateo.page.incomplete`: exactly `true` (`boolValue`). The frontend sets it when its 12000 ms timeout fired while the user was **still on the page**, before every read resolved. Absent means complete. Leaving the page before it was ready is not `incomplete`: that is `krateo.interaction.abandoned`.
   - `krateo.interaction.abandoned`: exactly `true` (`boolValue`), as on the interaction spans. The frontend sets it when the user left the page before it was ready.
 - **Span fields:** as every other span. The frontend sends it as a root span (its own trace, no `parentSpanId`) on hard loads and on in-app navigation. snowplow neither requires nor refuses a parent: an absent `parentSpanId` is forwarded as absent, a well-formed one as sent, and only a malformed id drops the span, as on every span.
@@ -134,7 +135,8 @@ What snowplow does with each attribute:
 | sent | result |
 |---|---|
 | the values above | forwarded as sent, each in its OTLP type |
-| a navigation type other than `hard` or `in-app` (`soft`, `HARD`, `in_app`, empty, not a string); a negative count; a count sent as a `stringValue` or a `doubleValue`, or with any other member beside its `intValue`; `krateo.page.widgets_errored` above `krateo.page.widgets`, or with no forwarded `krateo.page.widgets`; `{"boolValue": false}` or a non-bool for either mark | that attribute is dropped and counted in `snowplow_rum_ingest_attributes_dropped_total`; the span is still forwarded |
+| a navigation type other than `hard` or `in-app` (`soft`, `HARD`, `in_app`, empty, not a string); `{"boolValue": false}` or a non-bool for either mark | that attribute is dropped and counted in `snowplow_rum_ingest_attributes_dropped_total`; the span is still forwarded |
+| a count that is negative, above 10000, sent as a `stringValue` or a `doubleValue`, or with any other member beside its `intValue`; `krateo.page.widgets_errored` above `krateo.page.widgets`; one count sent without the other | **both** counts are left out, each one sent is counted in `snowplow_rum_ingest_attributes_dropped_total`; the span is still forwarded |
 | any other key on this span (`http.request.method`, `http.response.status_code`, `enduser.id`, …); `krateo.navigation.type`, `krateo.page.widgets`, `krateo.page.widgets_errored` or `krateo.page.incomplete` on any other span | dropped and counted; the span is still forwarded |
 
 ### `krateo.agentiko.claim.unbacked`: the frontend contract
