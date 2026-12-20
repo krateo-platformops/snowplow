@@ -1,10 +1,11 @@
 package api
 
 // not_served_1858_test.go — #1858 item 1a: notServedOf adds discovery's typed
-// not-served verdict to a stage read's NotFound ONLY when discovery is
-// authoritative that the type is not served, and leaves every other error (a
-// missing object of a served type, an unreadable discovery, a non-404)
-// exactly as it was. StageFailure.Err carries the verdict to the resolve's
+// not-served verdict (cache.KindForGVR, #1564) to a stage read's NotFound ONLY
+// when discovery is authoritative that the type is not served, and leaves
+// every other error (a missing object of a served type, an unreadable
+// discovery, a non-404) exactly as it was. A built-in type, or one discovery
+// already listed, costs no request. StageFailure.Err carries the verdict to the resolve's
 // caller (the seed's classifier).
 
 import (
@@ -15,6 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/dynamic"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -78,6 +80,8 @@ func TestNotServedOf_1858(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			cache.ResetPluralsStoreForTest()
+			t.Cleanup(cache.ResetPluralsStoreForTest)
 			rc, reads := discoveryFake(t, gvPath, c.status, c.body)
 			got := notServedOf(context.Background(), rc, gvr1858, c.readErr)
 			var nse *dynamic.NotServedError
@@ -101,6 +105,32 @@ func TestNotServedOf_1858(t *testing.T) {
 				t.Fatalf("discovery document reads = %d, want %d", n, c.wantReads)
 			}
 		})
+	}
+}
+
+// Served answers cost no discovery request: a built-in type (a missing
+// ConfigMap) is answered from KindForGVR's built-in table, and a type
+// discovery already listed in this process from its cache. Mutant killed:
+// asking discovery on every NotFound (reads would be 1, then 2).
+func TestNotServedOf_ServedAnswersFromMemory_1858(t *testing.T) {
+	cache.ResetPluralsStoreForTest()
+	t.Cleanup(cache.ResetPluralsStoreForTest)
+	rc, reads := discoveryFake(t, "/api/v1", http.StatusOK, `{"kind":"APIResourceList","groupVersion":"v1","resources":[]}`)
+	cm := schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
+	missing := apierrors.NewNotFound(cm.GroupResource(), "gone")
+	if got := notServedOf(context.Background(), rc, cm, missing); got != missing || reads.Load() != 0 {
+		t.Fatalf("a built-in type's NotFound: want it unchanged with no discovery read; got %v, %d reads", got, reads.Load())
+	}
+
+	rc, reads = discoveryFake(t, "/apis/agents.example.io/v1alpha2", http.StatusOK,
+		`{"kind":"APIResourceList","groupVersion":"agents.example.io/v1alpha2","resources":[{"name":"agents","namespaced":true,"kind":"Agent","verbs":["list"]}]}`)
+	for i := 0; i < 2; i++ {
+		if got := notServedOf(context.Background(), rc, gvr1858, readNotFound1858()); dynamic.IsNotServed(got) {
+			t.Fatalf("read %d: a listed type is served; got a not-served verdict", i+1)
+		}
+	}
+	if n := reads.Load(); n != 1 {
+		t.Fatalf("a type discovery listed once is answered from memory after: want 1 discovery read in total, got %d", n)
 	}
 }
 

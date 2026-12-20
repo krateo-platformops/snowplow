@@ -10,17 +10,19 @@
 // the answer until the type is installed (#1843, #1858).
 //
 // THE SIGNAL. On a NotFound from branch C (the internal rest config, the dial
-// every background driver uses) the type's own discovery document is read: the
-// group/version's APIResourceList, through the same CA-bearing config. It is
-// AUTHORITATIVE only in two shapes, exactly those cache.groupVersionServed and
-// dynamic.servedResource treat as authoritative:
-//   - the document is a 404 / 410: the group/version is not served;
+// every background driver uses) the type is looked up in discovery through
+// cache.KindForGVR, the existing #1564 typed answer, with the same CA-bearing
+// config. A built-in type, or one discovery already listed in this process,
+// is answered from memory with no request. Otherwise it makes one
+// discovery read of the group/version's APIResourceList. KindForGVR is
+// AUTHORITATIVE ("not served", *cache.KindNotServedError) only when
+//   - the group/version's document is a 404, or
 //   - the document is read and does not list the resource.
-// Either way the error gains a *dynamic.NotServedError (the existing typed
-// "the apiserver does not serve this resource" answer). Anything else — the
-// document lists the resource (the OBJECT is missing: it may appear later), or
-// discovery could not be read — leaves the error exactly as it was. Never
-// inferred from the 404's body, message or details.
+// Then the error gains a *dynamic.NotServedError (the existing typed "the
+// apiserver does not serve this resource" answer). Anything else — the type is
+// served (the OBJECT is missing: it may appear later), or discovery could not
+// be read — leaves the error exactly as it was. Never inferred from the 404's
+// body, message or details.
 //
 // WHAT IT DOES NOT CHANGE. The wrapped error renders the same text and unwraps
 // to the same apiserver StatusError, so every status mapping, errorKey value,
@@ -33,6 +35,9 @@ package api
 
 import (
 	"context"
+	"errors"
+
+	"github.com/krateo-platformops/snowplow/internal/cache"
 
 	"github.com/krateo-platformops/snowplow/internal/dynamic"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -66,23 +71,15 @@ func withNotServed(err error, ns *dynamic.NotServedError) error {
 // notServedOf returns readErr unchanged unless it is an apiserver NotFound for
 // a read of gvr AND discovery authoritatively says gvr is not served; then the
 // same error carrying a *dynamic.NotServedError. See the file header for the
-// two authoritative shapes. One discovery read, only on a NotFound.
+// two authoritative shapes. Only a NotFound asks; a built-in type or one
+// discovery already listed in this process is answered with no request.
 func notServedOf(ctx context.Context, rc *rest.Config, gvr schema.GroupVersionResource, readErr error) error {
 	if !apierrors.IsNotFound(readErr) || rc == nil || gvr.Version == "" || gvr.Resource == "" {
 		return readErr
 	}
-	cli, err := discoveryClientFor(rc)
-	if err != nil {
-		return readErr // no discovery: an unknown is never "not served"
-	}
-	list, err := serverResourcesForGroupVersion(ctx, cli, gvr.GroupVersion().String())
-	switch {
-	case apierrors.IsNotFound(err) || apierrors.IsGone(err):
-		// The group/version's document is absent: not served.
-	case err != nil || list == nil:
-		return readErr // discovery could not answer: unknown
-	case pluralServed(list, gvr.Resource):
-		return readErr // the type is served: the OBJECT is missing
+	var kns *cache.KindNotServedError
+	if _, err := cache.KindForGVR(ctx, gvr, rc); !errors.As(err, &kns) {
+		return readErr // served (the OBJECT is missing), or discovery could not answer
 	}
 	return withNotServed(readErr, &dynamic.NotServedError{GVR: gvr})
 }
