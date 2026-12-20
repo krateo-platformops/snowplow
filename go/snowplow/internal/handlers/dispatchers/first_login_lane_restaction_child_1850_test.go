@@ -23,7 +23,9 @@ package dispatchers
 //	   completes with no unit_error and no hand-back, and each RESTAction cell
 //	   is stored under the class identity with the key the browser's /call
 //	   derives (the handler's own pagination and extras derivation), one cell
-//	   per child, paginated child included.
+//	   per child, paginated child included. The paginated child's body is the
+//	   window its key folds (its filter returns .slice): #966's failure class,
+//	   a paginated key holding another window's body, fails here.
 //	R2 a widget child whose resolve genuinely fails still has an unknown
 //	   boundary: the page is unknown and the class is handed back.
 //	R3 the classification is the dispatcher's routing (HandlerKey over All()).
@@ -37,9 +39,11 @@ package dispatchers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -68,11 +72,32 @@ const (
 )
 
 func s1850RAObj(name string) *unstructured.Unstructured {
+	return s1850RAObjSpec(name, map[string]any{"api": []any{}, "filter": `"` + name + `"`})
+}
+
+// s1850PagedRAObj is a RESTAction whose body depends on the pagination it is
+// resolved at: one api stage (an informer-served LIST the class may read), so
+// the resolve reaches the dict that carries .slice, and a filter that returns
+// .slice. Resolved at the pagination its key folds, the body is that slice;
+// resolved unpaginated, it is null (#966: a paginated key holding another
+// window's body).
+func s1850PagedRAObj(name string) *unstructured.Unstructured {
+	return s1850RAObjSpec(name, map[string]any{
+		"api": []any{map[string]any{
+			"name": "list-ras",
+			"path": "/apis/" + h1RAGVR.Group + "/" + h1RAGVR.Version + "/namespaces/" + h1NS + "/" + h1RAGVR.Resource,
+			"verb": "GET",
+		}},
+		"filter": ".slice",
+	})
+}
+
+func s1850RAObjSpec(name string, spec map[string]any) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": h1RAGVR.Group + "/" + h1RAGVR.Version,
 		"kind":       "RESTAction",
 		"metadata":   map[string]any{"name": name, "namespace": h1NS},
-		"spec":       map[string]any{"api": []any{}, "filter": `"` + name + `"`},
+		"spec":       spec,
 	}}
 }
 
@@ -97,7 +122,7 @@ type s1850Env struct {
 func s1850Setup(t *testing.T, children []navChildRef, extra ...runtime.Object) *s1850Env {
 	t.Helper()
 	logs := captureDefaultSlogForTest(t, slog.LevelDebug)
-	objs := append([]runtime.Object{s1850RAObj(s1850RA), s1850RAObj(s1850RAPaged)}, extra...)
+	objs := append([]runtime.Object{s1850RAObj(s1850RA), s1850PagedRAObj(s1850RAPaged)}, extra...)
 	env := &l1646Env{l262Env: l262Setup(t, l262Opts{extraUsers: []string{s1850NewcomerA}, extraObjs: objs})}
 	env.rw.EnsureResourceType(h1RAGVR)
 	env.rw.EnsureResourceType(h1WidgetGVR)
@@ -114,6 +139,11 @@ func s1850Setup(t *testing.T, children []navChildRef, extra ...runtime.Object) *
 
 	env.nav = l1646Declared(l1646Id)
 	env.deps.navHarv = env.nav
+	// The engine's service-account endpoint, as production wires it: the
+	// RESTAction resolve needs a rest.Config to start its api stages. The
+	// address is unreachable; the stage is served from the informer.
+	env.deps.saEP = endpoints.Endpoint{ServerURL: "http://127.0.0.1:1"}
+	env.deps.saRC = &rest.Config{Host: "http://127.0.0.1:1"}
 	l1646StubMenu(t, func(cache.LearnedIdentity) (map[string]any, error) { return l1646StdMenu(), nil })
 
 	resetBuildFlightForTest()
@@ -286,8 +316,25 @@ func TestR1_1850_ARESTActionChild_IsAKnownLeaf_BuiltThroughTheRESTActionSeed_Wit
 		{s1850RAPaged, s1850RAPath(s1850RAPaged, "&page=1&perPage=5")},
 	} {
 		want, h := s1850BrowserKey(t, s1850NewcomerA, c.path)
-		if _, ok := h.GetNoTouch(want); !ok {
+		cell, ok := h.GetNoTouch(want)
+		if !ok {
 			t.Fatalf("no cell for %s under the key the browser's /call derives", c.name)
+		}
+		// #966: the paginated cell holds the body of the window its key folds.
+		// The RESTAction's filter returns .slice, so a resolve at any other
+		// pagination (unpaginated: null) stores another window's body under
+		// this key.
+		if c.name == s1850RAPaged {
+			var body struct {
+				Status map[string]any `json:"status"`
+			}
+			if err := json.Unmarshal(cell.RawJSON, &body); err != nil {
+				t.Fatalf("paginated cell body: %v", err)
+			}
+			wantSlice := map[string]any{"page": float64(1), "perPage": float64(5), "offset": float64(0)}
+			if !reflect.DeepEqual(body.Status, wantSlice) {
+				t.Fatalf("the paginated cell holds the body of another window: status=%v, want %v (the slice its key folds)", body.Status, wantSlice)
+			}
 		}
 		var held []string
 		for _, k := range store.KeysForTest() {
