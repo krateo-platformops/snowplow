@@ -730,6 +730,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/response.Status"
                         }
                     },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
                     "404": {
                         "description": "Not Found",
                         "schema": {

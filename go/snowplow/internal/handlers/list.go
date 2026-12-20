@@ -27,6 +27,7 @@ import (
 // @Success 200 {object} map[string]any
 // @Failure 400 {object} response.Status
 // @Failure 401 {object} response.Status
+// @Failure 403 {object} response.Status
 // @Failure 404 {object} response.Status
 // @Failure 500 {object} response.Status
 // @Router /list [get]
@@ -93,12 +94,21 @@ func List() http.HandlerFunc {
 			// aggregated APIService must not break /list for every category:
 			// Discover hands back the healthy groups' resources next to a
 			// *PartialDiscoveryError, so serve those and report the
-			// degradation. Anything else (a transport/auth failure, or a group
-			// failure that left NOTHING healthy) is still a 500 — that is the
-			// whole point of discriminating.
+			// degradation. Anything else (a transport failure, an apiserver
+			// 5xx, or a group failure that left NOTHING healthy) is still a
+			// 500 — that is the whole point of discriminating. An apiserver
+			// 4xx is its answer to the caller, relayed with its own code below.
 			pd, partial := dynamic.AsPartialDiscovery(err)
 			if !partial {
 				log.ErrorContext(lctx, "discovery failed", redact.UpstreamErr(err))
+				// The apiserver refused the caller's discovery read (a 4xx:
+				// the public identity is not granted discovery by default,
+				// or a credential it did not accept): the caller gets that
+				// code with the status text only, never a 500
+				// (credhttp/upstream_refusal.go).
+				if credhttp.WriteRefusal(wri, err) {
+					return
+				}
 				response.InternalError(wri, err)
 				return
 			}
