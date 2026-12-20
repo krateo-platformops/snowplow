@@ -63,6 +63,7 @@ package dispatchers
 import (
 	"context"
 	"errors"
+	"strconv"
 	"sync"
 	"sync/atomic"
 )
@@ -165,7 +166,7 @@ type laneUnitSet struct {
 	dispatch     context.Context
 	stopDispatch context.CancelFunc
 	mu           sync.Mutex
-	runs         map[string]*laneUnitRun // unitClaimKey -> run
+	runs         map[string]*laneUnitRun // laneUnitKey -> run
 	order        []*laneUnitRun          // registration order (the first panic re-raised is the first registered)
 	wg           sync.WaitGroup          // every run, and the shell's dispatcher
 }
@@ -176,22 +177,29 @@ func newLaneUnitSet(ctx context.Context, l *firstLoginLane, deps rePrewarmDeps) 
 	return &laneUnitSet{lane: l, deps: deps, dispatch: dctx, stopDispatch: stop, runs: map[string]*laneUnitRun{}}
 }
 
+// laneUnitKey is a unit's coordinate within one job: a widget's harvest key, or
+// a RESTAction child's reference at its pagination (#1850). Requests with the
+// same coordinate are the same unit.
+func laneUnitKey(req reseedRequest) string {
+	if req.isWidget {
+		return "widget|" + unitClaimKey(req.widget)
+	}
+	return "restaction|" + req.ra.APIVersion + "|" + req.ra.Resource + "|" + req.ra.Namespace + "|" + req.ra.Name +
+		"|" + strconv.Itoa(req.raPagination.PerPage) + "|" + strconv.Itoa(req.raPagination.Page)
+}
+
 // register returns the unit's run and whether the caller owns it (must build
-// it, or end it unbuilt). A widget unit has one run per job; any other request
-// (the lane makes none) gets its own.
+// it, or end it unbuilt): one run per unit per job, a widget or a RESTAction
+// child alike, so a unit both the shell and the home page list is built once.
 func (s *laneUnitSet) register(req reseedRequest) (*laneUnitRun, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	k := unitClaimKey(req.widget)
-	if req.isWidget {
-		if r, ok := s.runs[k]; ok {
-			return r, false
-		}
+	k := laneUnitKey(req)
+	if r, ok := s.runs[k]; ok {
+		return r, false
 	}
 	r := &laneUnitRun{done: make(chan struct{})}
-	if req.isWidget {
-		s.runs[k] = r
-	}
+	s.runs[k] = r
 	s.order = append(s.order, r)
 	s.wg.Add(1)
 	return r, true

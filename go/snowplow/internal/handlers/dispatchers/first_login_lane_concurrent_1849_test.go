@@ -22,6 +22,7 @@ package dispatchers
 //	    resolve included, the resolves in flight never exceed the width
 //	U9  the Nav is the first unit built, every time (registered before the
 //	    derivation can ask for it)
+//	U10 a RESTAction child (#1850) listed twice in one job is built once
 //
 // U1, U2 (width 3), U4, U5 and U6 fail on a lane that builds a class's units one
 // after another; U7 on wake-all slots; U8 on an unslotted fallback resolve.
@@ -636,5 +637,45 @@ func TestL1849_U9_TheNavIsTheFirstUnitBuilt_EveryTime(t *testing.T) {
 				t.Fatalf("the first unit built was %q, want the Nav: %v", order[0], order)
 			}
 		})
+	}
+}
+
+// ── U10 ──────────────────────────────────────────────────────────────────────
+
+// A RESTAction child (#1850) is a unit like a widget: listed twice in one job
+// (the shell's dispatch and the landing set's) it is built once; at another
+// pagination it is another unit.
+func TestL1849_U10_ARESTActionChildListedTwiceInAJob_IsBuiltOnce(t *testing.T) {
+	l := &firstLoginLane{widthF: func() int { return 2 }}
+	var mu sync.Mutex
+	builds := map[string]int{}
+	prev := laneBuildFn
+	laneBuildFn = func(_ context.Context, _ rePrewarmDeps, req reseedRequest) error {
+		mu.Lock()
+		builds[laneUnitKey(req)]++
+		mu.Unlock()
+		return nil
+	}
+	t.Cleanup(func() { laneBuildFn = prev })
+	ra := func(name string, pg prewarmPagination) reseedRequest {
+		r := reseedRequest{raPagination: pg}
+		r.ra.Name, r.ra.Namespace, r.ra.APIVersion, r.ra.Resource = name, "ns", "templates.krateo.io/v1", "restactions"
+		return r
+	}
+	ctx := context.Background()
+	s := newLaneUnitSet(ctx, l, rePrewarmDeps{})
+	first := s.startAsync(ctx, []reseedRequest{ra("opts", prewarmPagination{}), ra("opts", prewarmPagination{PerPage: 5, Page: 1})})
+	<-first
+	s.start(ctx, []reseedRequest{ra("opts", prewarmPagination{}), ra("opts", prewarmPagination{PerPage: 5, Page: 1}), ra("other", prewarmPagination{})})
+	s.wait()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(builds) != 3 {
+		t.Fatalf("units built=%d (%v), want 3: opts, opts at page 1, other", len(builds), builds)
+	}
+	for k, n := range builds {
+		if n != 1 {
+			t.Fatalf("unit %s built %d times in one job, want once", k, n)
+		}
 	}
 }
