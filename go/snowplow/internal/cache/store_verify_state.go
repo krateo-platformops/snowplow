@@ -431,11 +431,17 @@ func verificationRowFor(gvr schema.GroupVersionResource) (verificationRow, bool)
 // been compared against an authoritative set within this long.
 //
 // DERIVED, NOT DECLARED (feedback_self_adapt_no_magic_env_knobs). The anchor is
-// ResolvedCacheTTL() — the interval after which any non-rank-1 L1 cell
-// re-resolves from the store anyway. A store error that persists longer than
-// one TTL is, by construction, an error a user can be served TWICE; verifying
-// at exactly one TTL therefore makes "a user can be served a stale object
-// twice" the detection deadline. There is no separate knob and there must not
+// ResolvedCacheTTL(). #1724 changed what that number means: a TRACKED cell no
+// longer re-resolves on a timer, so the TTL is the bound of the UNTRACKED cells
+// only (tracked.go), and this deadline is no longer "the interval after which
+// any cell re-resolves anyway". It is kept on the same derivation on purpose:
+// the verification walker is what heals a stale informer store, which no
+// re-resolve ever did (a re-resolve reads the same stale store), and the TTL is
+// still the one configured interval an operator already sizes for "how long may
+// a wrong store go unnoticed". Verifying at exactly that interval keeps the
+// detection deadline equal to the longest a cell can still be served from a
+// stale store before the walker finds it. There is no separate knob and there
+// must not become one. There is no separate knob and there must not
 // become one.
 //
 // The rate this implies is NOT bounded by this value alone — see
