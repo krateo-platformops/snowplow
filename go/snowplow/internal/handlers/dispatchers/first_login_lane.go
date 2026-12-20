@@ -63,23 +63,31 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-// laneTargetFor is the class's own seed target for a GVR: the learned target,
-// or the representative holding the class's signature (the rule
-// rePrewarmLearnedClasses and newlyMatchedBaseReqs use). ok=false when the class
-// is not authorised for the GVR.
+// laneTargetFor is the class's seed target for a GVR: the class ITSELF, its own
+// user name and groups (#1851). ok=false when the class may not be a seed target
+// for the GVR, by the check the learned enumeration applies to emit a class of
+// its own (enumeratePrewarmTargetsWithLearned): an identity the apiserver
+// treats as authenticated (#1334), named by a binding in the GVR's bucket.
+//
+// The lane builds what the class's own first /call reads, so it builds it under
+// that call's identity. It used to look the class up in the seed target list,
+// which holds ONE learned class per identity-class signature (the most recently
+// seen): a new class whose group set another user already held got no target,
+// its nav read returned errHomeNotAuthorised (home_unresolved), nothing was
+// built and the class was handed back. A cell keyed only by the signature is
+// already live when a twin class built it, so the unit's liveness skip makes it
+// a cheap skip and the class completes; a cell whose key folds the user name is
+// the class's own, and is built.
 func laneTargetFor(id cache.LearnedIdentity, gvr schema.GroupVersionResource) (seedTarget, bool) {
-	key := id.Key()
-	sig := learnedClassSignature(id.Username, id.Groups)
-	for _, t := range reseedIdentityTargetsAll(gvr) {
-		if t.Learned {
-			if learnedKey(t) == key {
-				return t, true
-			}
-		} else if learnedClassSignature(t.Username, t.Groups) == sig {
-			return t, true
-		}
+	if !cache.Authenticated(id.Username, id.Groups) || !cache.IdentityAuthorisedForGVR(gvr, id.Username, id.Groups) {
+		return seedTarget{}, false
 	}
-	return seedTarget{}, false
+	return seedTarget{
+		Username:          id.Username,
+		Groups:            append([]string(nil), id.Groups...),
+		CollapsedBindings: 1,
+		Learned:           true,
+	}, true
 }
 
 // laneRequests is the class's own seed request for each landing unit, in the
