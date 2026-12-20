@@ -156,7 +156,7 @@ func TestL1849_U2_TheWidthBoundsTheUnitsInFlight_AndIsReached(t *testing.T) {
 			}
 			t.Cleanup(func() { laneBuildFn = prev })
 			l1646Login(t, env, "newbie")
-			l1646WaitFor(t, "the width to be filled", func() bool { return inflight.Load() == int64(width) })
+			l1646WaitFor(t, "the width to be filled", func() bool { return inflight.Load() >= int64(width) })
 			close(release)
 			l1646WaitFor(t, "the lane to complete", func() bool { return laneCompleted.Load() == 1 })
 			if p := peak.Load(); p != int64(width) {
