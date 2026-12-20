@@ -356,7 +356,7 @@ func (p *bootNavProgress) unitProcessed(err error) {
 	defer p.mu.Unlock()
 	p.processed++
 	switch classifySeedErr(err) {
-	case seedFailNone:
+	case seedFailNone, seedFailNotServed: // #1858: a not-served unit is answered
 	case seedFailRBACDeny:
 		p.expectedDeny++
 	default:

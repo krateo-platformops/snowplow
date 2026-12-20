@@ -1414,6 +1414,11 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 				failLevel = expectedDenyLevel(r.ctx, stageFailureTarget(id, call.Path))
 			case isDefiniteNF:
 				failLevel = slog.LevelDebug
+			case dynamic.IsNotServed(ierr):
+				// #1858 — discovery says the read's type is not served
+				// (not_served.go): an answer about the cluster, not a fault,
+				// so INFO (below the production floor), not ERROR.
+				failLevel = FailureLogLevel(r.ctx, slog.LevelInfo, stageFailureTarget(id, call.Path), FailureClassOf(ierr))
 			default:
 				failLevel = FailureLogLevel(r.ctx, slog.LevelError, stageFailureTarget(id, call.Path), FailureClassOf(ierr))
 			}

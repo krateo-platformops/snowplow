@@ -42,7 +42,11 @@ package dispatchers
 import (
 	"context"
 	"errors"
+
+	"github.com/krateo-platformops/snowplow/internal/cache"
+	"github.com/krateo-platformops/snowplow/internal/dynamic"
 	"github.com/krateo-platformops/snowplow/internal/objects"
+	"github.com/krateo-platformops/snowplow/internal/statusdetails"
 
 	"github.com/krateo-platformops/plumbing/http/response"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -68,7 +72,36 @@ const (
 	// error, 5xx, server-timeout, snapshot-not-ready, panic, OR any
 	// unclassified error (fail-loud default). Logged Warn; re-enqueued.
 	seedFailOperational
+
+	// seedFailNotServed — #1858: a PERMANENT answer, not a failure. The seed
+	// read a resource type the apiserver does not serve, decided by snowplow's
+	// own typed signal (isNotServedAnswer). Nothing a retry can change until
+	// the type is installed, so it never enters the failed set and is never
+	// re-queued; it is logged once per unit per discovery epoch, at INFO.
+	seedFailNotServed
 )
+
+// isNotServedAnswer reports whether err says the seed's read was of a
+// resource type the apiserver does not serve, by TYPE only — never a status
+// code, reason or message (a plain 404 is a missing OBJECT, which may appear
+// later, and keeps the operational retry path). The family:
+//   - *statusdetails.TypeNotInstalledError: objects.Get's own decision (#1414,
+//     #1429), from a `resolve: true` stage or a widget's direct read;
+//   - *dynamic.NotServedError: discovery's verdict on a read (the dynamic
+//     client's mapper miss, #1414; a RESTAction stage's NotFound, #1858
+//     api/not_served.go);
+//   - *cache.KindNotServedError: discovery's verdict on a kind lookup (#1564).
+func isNotServedAnswer(err error) bool {
+	var tni *statusdetails.TypeNotInstalledError
+	if errors.As(err, &tni) {
+		return true
+	}
+	if dynamic.IsNotServed(err) {
+		return true
+	}
+	var kns *cache.KindNotServedError
+	return errors.As(err, &kns)
+}
 
 // classifySeedErr decides the verdict for a seed error, in the order the
 // design (§1.3) specifies. The ordering matters: ctx cancellation is
@@ -86,6 +119,13 @@ func classifySeedErr(err error) seedFailClass {
 	//    returns wrap ctx.Err() with %w, so errors.Is threads through.
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return seedFailOperational
+	}
+
+	// 2b. #1858 — the read's TYPE is not served: a permanent answer. After the
+	//     ctx check (a cut read decided nothing), before the status predicates
+	//     (the error also carries the apiserver's 404 / snowplow's 424).
+	if isNotServedAnswer(err) {
+		return seedFailNotServed
 	}
 
 	// 3. 403 / 401 → RBAC deny (expected). Covers the widget path's

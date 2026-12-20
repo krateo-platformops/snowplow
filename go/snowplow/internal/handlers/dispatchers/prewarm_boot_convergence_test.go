@@ -1,34 +1,32 @@
-// prewarm_boot_convergence_test.go — #105 falsifiers for the per-boot-scope-
-// lifetime re-walk re-enqueue bound (docs/105-marketplace-rewalk-boot-budget-
-// trace-2026-07-24.md §7, PM conditions C-105-1/2/3/5).
+// prewarm_boot_convergence_test.go — #105 falsifiers for the re-walk re-enqueue
+// bound (docs/105-marketplace-rewalk-boot-budget-trace-2026-07-24.md §7, PM
+// conditions C-105-1/2/3/5), and the #1858 arms: one rule for every pass kind,
+// progress measured on the failing set only.
 //
 // THE BOUNDARY DRIVEN FOR REAL (feedback_falsifier_must_drive_real_boundary_not_
 // install_crossed_state): every arm drives the REAL seedScopeYielding
 // re-invocation ≥N times through a REAL local engine worker's processScope →
 // AddRateLimited requeue → re-Get → re-invoke loop. The engine-lived
-// bootConvergenceState is installed by the REAL processScope, accumulates the
-// cross-pass set-delta across the REAL resume passes, and the REAL
+// bootConvergenceState is installed by the REAL processScope on every scope
+// kind, accumulates the series across the REAL passes and triggers, and the REAL
 // finalizeBootReEnqueue tail decides re-enqueue. Nothing crossed-over is
 // hand-installed: the state persists because the REAL scope requeues, exactly
 // as in production. The ONLY things stubbed are the per-target seed OUTCOMES
 // via the seedOneWidgetFn / seedOneRestactionFn seams (the design's named
 // injection points §7) + prewarmScopeTimeoutFn (never a real deadline).
 //
-// SEEDED-SET MODELING (§5.0). A stub seed OUTCOME must model what the real
-// primitive does at its success site: on a genuine Put OR a fresh-skip it
-// cache.BootSeededSetFromContext(ctx).Mark(key)s the (target,cohort) key (the
-// two success sites in phase1_pip_seed.go). A stub that returns nil WITHOUT
-// marking would model a target that never warms — not the healthy-cohort shape.
-// So the healthy stub Marks a STABLE per-(widget,cohort) key every pass (growth
-// on first encounter, no growth after — the set-delta crux); the failer stub
-// returns a deterministic non-apierror/non-ctx error every pass (recorded into
-// the pass failedSet by the REAL classifyEngineSeedErr).
+// OUTCOME MODELING (#1858). Progress is measured on the FAILING set only: a
+// unit failing for the first time in the series, or a failing unit answered for
+// the first time in the series. A stub that returns nil is an ANSWERED unit
+// (success / fresh-skip at the real primitive); the failer stub returns a
+// deterministic non-apierror/non-ctx error every pass (recorded into the pass
+// failedSet by the REAL classifyEngineSeedErr). Cache keys are not read at all,
+// so a healthy target's per-pass Put or a key rotation can never read as
+// progress (the #1858 B4 defect: the pre-#1858 seeded-SET growth did).
 //
 // DISCRIMINATION (feedback_falsifier_shape_must_discriminate): every arm carries
-// ≥1 healthy always-succeeds target ALONGSIDE the failer, and Arm A's double-RED
-// pins that a COUNT-based "seededThisPass>0 → progress" impl does NOT converge
-// (the healthy target's per-pass Put/re-Put keeps a count > 0 forever) while the
-// SET-DELTA impl does. A total-failure toy is inadmissible.
+// ≥1 healthy always-answered target ALONGSIDE the failer. A total-failure toy is
+// inadmissible.
 //
 // Hermetic, -race, seams only. Serializes on engineLatchTestMu (shared counters
 // + the process singleton is untouched here — every arm uses a LOCAL
@@ -47,7 +45,6 @@ import (
 	"testing"
 	"time"
 
-	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/endpoints"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -59,8 +56,8 @@ import (
 // newServiceUnavailableErr is a 503 — operational (IsServiceUnavailable),
 // NOT a ctx error, so it reaches the REAL classifyEngineSeedErr (and the pass
 // failedSet) rather than aborting the pass at the ctx.Err() guard. This is the
-// transient shape whose LATER success shrinks the failedSet + grows the
-// seededSet (a set-delta progress → the no-progress counter resets, Arm B).
+// transient shape whose LATER success answers a failing unit (progress → the
+// no-progress counter resets, Arm B).
 func newServiceUnavailableErr(name string) error {
 	return fmt.Errorf("resolve widget krateo-system/%s: %w", name,
 		&apierrors.StatusError{ErrStatus: metav1.Status{Code: 503, Reason: metav1.StatusReasonServiceUnavailable}})
@@ -68,28 +65,12 @@ func newServiceUnavailableErr(name string) error {
 
 // ── shared #105 harness ──────────────────────────────────────────────────
 
-// stableSeededKey models the (widget, cohort) cell key a real primitive would
-// Mark into the seeded-set — stable across passes for the same (widget,cohort)
-// so a re-Put/fresh-skip on a later pass re-Marks an ALREADY-member key (no set
-// growth), while a genuinely-new cohort/widget grows the set. Derived from the
-// widget name + the cohort username (read off the cohort ctx, exactly as the
-// real seed identity flows through withCohortSeedContext → WithUserInfo).
-func stableSeededKey(ctx context.Context, widgetName string) string {
-	user := "anon"
-	if ui, err := xcontext.UserInfo(ctx); err == nil && ui.Username != "" {
-		user = ui.Username
-	}
-	return "boot105|" + widgetName + "|" + user
-}
-
 // bootConvOutcome is the per-target seed behavior a #105 arm injects.
 type bootConvOutcome int
 
 const (
-	// outcomeHealthy: SUCCEEDS every pass. Models the real primitive's success
-	// site — Marks the stable (widget,cohort) key into the seeded-set (Put on
-	// first encounter → set grows; re-Put/fresh-skip on later passes → same key,
-	// no growth). Returns nil.
+	// outcomeHealthy: ANSWERED every pass (the real primitive's Put or
+	// fresh-skip). Returns nil.
 	outcomeHealthy bootConvOutcome = iota
 	// outcomeDeterministicFail: FAILS every pass with a synthetic non-apierror,
 	// non-ctx error (a "resolve filter: expected a string"-shaped errors.New —
@@ -101,9 +82,12 @@ const (
 	// ctx-error aborts the pass BEFORE the classifier (seedWidgetTarget checks
 	// ctx.Err()). So the transient shape here uses an IsServiceUnavailable 503
 	// (operational, NOT a ctx error) so it reaches the classifier + failedSet on
-	// the early passes, then SUCCEEDS from transientClearsAtPass onward (failedSet
-	// shrinks + seededSet grows → set-delta progress → counter resets).
+	// the early passes, then SUCCEEDS from transientClearsAtPass onward (a failing
+	// unit answered → progress → counter resets).
 	outcomeTransientThenSucceed
+	// outcomeFailsOnPasses: FAILS (deterministic error) exactly on the 1-based
+	// passes in failOn, ANSWERED on every other pass (#1858 flip-flop arm).
+	outcomeFailsOnPasses
 )
 
 // bootConvTarget is one injected widget target: its name + outcome + (for the
@@ -112,6 +96,7 @@ type bootConvTarget struct {
 	name                  string
 	outcome               bootConvOutcome
 	transientClearsAtPass int // 1-based; only for outcomeTransientThenSucceed
+	failOn                map[int]struct{}
 }
 
 // detFailErr is a deterministic non-apierror, non-ctx seed error — the #105
@@ -121,13 +106,13 @@ func detFailErr(name string) error {
 }
 
 // runBootConvergence drives the REAL engine worker over N boot passes with the
-// given targets, returning per-pass observations. It:
+// given targets, returning per-pass observations (runConvergence with one boot
+// trigger). It:
 //   - builds a LOCAL engine (real processScope installs the real
-//     bootConvergenceState + BootSeededSet on the boot scope ctx),
+//     engine-lived bootConvergenceState on every scope ctx),
 //   - sets prewarmScopeTimeoutFn to never-deadline,
-//   - swaps seedOneWidgetFn to the outcome-modeling stub (Marks the seeded-set
-//     for healthy/cleared-transient; returns the deterministic/transient error
-//     otherwise),
+//   - swaps seedOneWidgetFn to the outcome-modeling stub (nil for an answered
+//     unit; the deterministic/transient error otherwise),
 //   - sets scopeHandler = a closure that calls the REAL seedScopeYielding with
 //     the injected widget entries + the seam enumerator returning ONE cohort,
 //   - runs the worker loop: enqueue boot → process → (re-enqueue?) → re-process,
@@ -142,9 +127,21 @@ type bootConvObs struct {
 	passesField     float64
 	logText         string
 	handlerCalls    int
+	kinds           []prewarmScopeKind
+	convergedLines  int
 }
 
-func runBootConvergence(t *testing.T, targets []bootConvTarget, maxIters int, healthyRePutEveryPass bool) bootConvObs {
+func runBootConvergence(t *testing.T, targets []bootConvTarget, maxIters int, _ bool) bootConvObs {
+	t.Helper()
+	return runConvergence(t, targets, []prewarmScopeKind{scopeKindBoot}, maxIters)
+}
+
+// runConvergence drives the REAL engine worker (a LOCAL engine) through the
+// given external triggers in order, each fired only once the queue drained
+// (the passes it caused ran to their end). Every pass kind runs the REAL
+// seedScopeYielding in its own mode; processScope installs the REAL engine-lived
+// series on every kind. maxIters caps the TOTAL passes (a non-converging RED).
+func runConvergence(t *testing.T, targets []bootConvTarget, triggers []prewarmScopeKind, maxIters int) bootConvObs {
 	t.Helper()
 	engineLatchTestMu.Lock()
 	defer engineLatchTestMu.Unlock()
@@ -154,17 +151,9 @@ func runBootConvergence(t *testing.T, targets []bootConvTarget, maxIters int, he
 	// every boot-driving arm — the seedScopeYielding flat-seed loop fires the
 	// latch (currentFirstNavLatch()), so a latch left FIRED by a sibling test (or
 	// a concurrent-package run) would let our passes no-op the fire and could
-	// perturb an assertion via bleed. Every sibling first-nav-latch test does
-	// this (prewarm_f4_boot_resume_test.go, prewarm_first_nav_latch_segment_test.go);
-	// centralizing it here covers ALL #105 boot-driving arms uniformly. Pure test
-	// isolation — no behavior change to the arms.
+	// perturb an assertion via bleed.
 	resetFirstNavLatchForTest()
 
-	// Cache ON — REQUIRED for the set-delta discriminator. WithBootSeededSet
-	// (and every ctx-carried seed sink) no-ops under cache.Disabled(), so with
-	// the cache off the seeded-set would never install and its GROWTH signal
-	// would never be exercised — the whole point of the set-delta over a count.
-	// t.Setenv restores the prior value on cleanup.
 	t.Setenv("CACHE_ENABLED", "true")
 
 	buf := captureDefaultSlogForTest(t, slog.LevelInfo)
@@ -173,9 +162,8 @@ func runBootConvergence(t *testing.T, targets []bootConvTarget, maxIters int, he
 	prewarmScopeTimeoutFn = func(prewarmScope) time.Duration { return time.Hour }
 	t.Cleanup(func() { prewarmScopeTimeoutFn = prevTO })
 
-	// The seam enumerator returns ONE cohort (a single representative identity) —
-	// enough for the set-delta shape (a stable cohort whose healthy cells stay
-	// members). makeTargets(1) gives Username "user-0".
+	// The seam enumerator returns ONE cohort (a single representative identity).
+	// makeTargets(1) gives Username "user-0".
 	prevEnum := enumeratePrewarmTargetsForGVRFn
 	enumeratePrewarmTargetsForGVRFn = func(schema.GroupVersionResource, string) []cache.PrewarmTarget {
 		return makeTargets(1)
@@ -188,10 +176,9 @@ func runBootConvergence(t *testing.T, targets []bootConvTarget, maxIters int, he
 
 	prevSeed := seedOneWidgetFn
 	seedOneWidgetFn = func(ctx context.Context, e navWidgetEntry, _ string, _ seedScopeMode) error {
-		name := e.Name
 		var tgt *bootConvTarget
 		for i := range targets {
-			if targets[i].name == name {
+			if targets[i].name == e.Name {
 				tgt = &targets[i]
 				break
 			}
@@ -200,32 +187,24 @@ func runBootConvergence(t *testing.T, targets []bootConvTarget, maxIters int, he
 			return nil
 		}
 		switch tgt.outcome {
-		case outcomeHealthy:
-			// Model the success site: Mark the stable (widget,cohort) key. On
-			// pass 1 this is a genuine Put (set grows); on later passes it models
-			// a fresh-skip (healthyRePutEveryPass=false) OR a TTL re-Put
-			// (healthyRePutEveryPass=true) — either way the SAME key is Marked, so
-			// the seeded SET does not grow after pass 1. (The count-based RED
-			// companion keys on "did a Put happen this pass," which re-Put keeps
-			// true forever.)
-			cache.BootSeededSetFromContext(ctx).Mark(stableSeededKey(ctx, name))
-			return nil
 		case outcomeDeterministicFail:
-			return detFailErr(name)
+			return detFailErr(e.Name)
 		case outcomeTransientThenSucceed:
 			if pass >= tgt.transientClearsAtPass {
-				cache.BootSeededSetFromContext(ctx).Mark(stableSeededKey(ctx, name))
 				return nil
 			}
 			// 503 — operational (reaches the classifier + failedSet), NOT a ctx
 			// error (which would abort the pass before classification).
-			return newServiceUnavailableErr(name)
+			return newServiceUnavailableErr(e.Name)
+		case outcomeFailsOnPasses:
+			if _, ok := tgt.failOn[pass]; ok {
+				return detFailErr(e.Name)
+			}
 		}
 		return nil
 	}
 	t.Cleanup(func() { seedOneWidgetFn = prevSeed })
 
-	// Build the widget entries (one per target).
 	widgets := make([]navWidgetEntry, 0, len(targets))
 	for _, tg := range targets {
 		widgets = append(widgets, makeWidgetEntry("krateo-system", tg.name))
@@ -233,41 +212,48 @@ func runBootConvergence(t *testing.T, targets []bootConvTarget, maxIters int, he
 
 	e := newTestEngine()
 	e.yieldPoll = 2 * time.Millisecond
-	handlerCalls := 0
+	var kinds []prewarmScopeKind
 	e.scopeHandler = func(ctx context.Context, s prewarmScope) error {
-		if s.kind != scopeKindBoot {
+		mode := seedModeBoot
+		switch s.kind {
+		case scopeKindBoot:
+		case scopeKindGVRDiscovered:
+			mode = seedModeGVRDiscovered
+		case scopeKindKeepwarm:
+			mode = seedModeKeepwarm
+		default:
 			return nil
 		}
 		pass++
-		handlerCalls++
-		// REAL seedScopeYielding — the boundary under test. No restactions; the
-		// widget loop carries the same shared classifier + finalize tail.
+		kinds = append(kinds, s.kind)
+		// REAL seedScopeYielding — the boundary under test.
 		return seedScopeYielding(ctx,
 			nil /* restactionRefs */, widgets,
-			endpoints.Endpoint{}, nil /* saRC */, "test-authn-ns", seedModeBoot)
+			endpoints.Endpoint{}, nil /* saRC */, "test-authn-ns", mode)
 	}
 
-	// DETERMINISTIC synchronous drive (no goroutine, no settle heuristic — the
-	// #105 tail re-enqueue is an IMMEDIATE plain Add, so a converged pass leaves
-	// the queue EMPTY and the loop ends; a still-looping RED re-Adds every pass
-	// and hits the maxIters cap). This drives the REAL processScope (which
-	// installs the engine-lived bootConvergenceState + BootSeededSet on the boot
-	// scope ctx and REUSES it across the re-Adds — the cross-pass state under
-	// test) exactly as runWorker would, minus the goroutine timing.
+	// DETERMINISTIC synchronous drive through the REAL processScope (which
+	// installs the engine-lived series on every scope kind and REUSES it across
+	// passes and triggers) exactly as runWorker would, minus the goroutine timing.
 	ctx := context.Background()
-	e.enqueueScope(prewarmScope{kind: scopeKindBoot})
-	for iter := 0; iter < maxIters && e.queue.Len() > 0; iter++ {
-		s, shutdown := e.queue.Get()
-		if shutdown {
-			break
+	iters := 0
+	for _, trig := range triggers {
+		e.enqueueScope(prewarmScope{kind: trig})
+		for ; iters < maxIters && e.queue.Len() > 0; iters++ {
+			s, shutdown := e.queue.Get()
+			if shutdown {
+				break
+			}
+			e.processScope(ctx, s) // Done + Forget/re-Add handled inside
 		}
-		e.processScope(ctx, s) // Done + Forget/re-Add handled inside
 	}
 
 	logText := buf.String()
 	obs := bootConvObs{
 		rewalkCompletes: strings.Count(logText, "prewarm.engine.boot.rewalk_complete"),
-		handlerCalls:    handlerCalls,
+		handlerCalls:    len(kinds),
+		kinds:           kinds,
+		convergedLines:  strings.Count(logText, "prewarm.engine.boot.converged_with_skips"),
 		logText:         logText,
 	}
 	if rec := findLogRecord(t, logText, "prewarm.engine.boot.converged_with_skips"); rec != nil {
@@ -304,33 +290,26 @@ func write105Artifact(t *testing.T, name, body string) {
 
 // ── Arm A — the shape-of-the-real-bug arm (double-RED) ───────────────────
 //
-// A healthy always-succeeds target (fresh-skipped/re-Marked on passes ≥2)
-// ALONGSIDE a deterministic non-apierror/non-ctx failer. With the SET-DELTA
-// fix: the boot re-walk is BOUNDED — after bootMaxNoProgressPasses consecutive
-// no-set-progress passes it STOPS and converged_with_skips fires with ONLY the
-// failer given up. Double-RED:
-//
-//	(a) current unbounded: TestArmA_CountBasedModel_NeverConverges below models
-//	    the pre-fix / count-based impl and shows it does NOT converge.
-//	(b) the healthy target is the discriminator (feedback_falsifier_shape_must_
-//	    discriminate): its seeded-set membership is stable from pass 2 (no
-//	    growth), so ONLY a set-delta reads "no progress"; a count would see its
-//	    per-pass activity as progress-forever.
+// A healthy always-answered target ALONGSIDE a deterministic non-apierror/
+// non-ctx failer. The boot re-walk is BOUNDED: the failer's first pass is
+// progress (its retries start), then bootMaxNoProgressPasses consecutive
+// no-progress passes trip the bound and converged_with_skips fires with ONLY the
+// failer given up. The healthy target's per-pass answer is never progress (the
+// #1858 key-rotation arm, issue1858_requeue_test.go, drives that with real
+// binding ADDs).
 func TestArmA_SetDelta_BoundsRewalk_ConvergesWithOnlyFailerGivenUp(t *testing.T) {
 	targets := []bootConvTarget{
 		{name: "healthy-w", outcome: outcomeHealthy},
 		{name: "det-failer-w", outcome: outcomeDeterministicFail},
 	}
-	// healthyRePutEveryPass=true models the harsher §5.0 shape (TTL re-Put keeps
-	// a COUNT > 0 forever) — the set-delta must STILL converge (same key re-Marked
-	// = no growth). maxIters is a generous safety cap for a non-converging RED.
+	// maxIters is a generous safety cap for a non-converging RED.
 	obs := runBootConvergence(t, targets, 20, true /*healthyRePutEveryPass*/)
 
 	if !obs.converged {
-		t.Fatalf("Arm A: SET-DELTA fix must CONVERGE (fire converged_with_skips) — the boot re-walk is bounded; it did not. handlerCalls=%d logs:\n%s", obs.handlerCalls, obs.logText)
+		t.Fatalf("Arm A: the bound must CONVERGE (fire converged_with_skips) — the boot re-walk is bounded; it did not. handlerCalls=%d logs:\n%s", obs.handlerCalls, obs.logText)
 	}
-	// Bound: passes ≤ bootMaxNoProgressPasses+1 (pass 1 grows the set → progress;
-	// then bootMaxNoProgressPasses no-progress passes trip the bound).
+	// Bound: passes ≤ bootMaxNoProgressPasses+1 (pass 1: the failer's first
+	// failure → progress; then bootMaxNoProgressPasses no-progress passes).
 	if obs.handlerCalls > bootMaxNoProgressPasses+1 {
 		t.Fatalf("Arm A: re-walk not bounded — handlerCalls=%d, want ≤ %d (bootMaxNoProgressPasses+1)", obs.handlerCalls, bootMaxNoProgressPasses+1)
 	}
@@ -342,87 +321,18 @@ func TestArmA_SetDelta_BoundsRewalk_ConvergesWithOnlyFailerGivenUp(t *testing.T)
 		t.Fatalf("Arm A: converged_with_skips passes field = %v; want %d", obs.passesField, bootMaxNoProgressPasses)
 	}
 	write105Artifact(t, "armA_setdelta_bounds_rewalk.txt",
-		fmt.Sprintf("SET-DELTA: converged=%v handlerCalls=%d (≤%d) givenUp=%v passes=%v\nhealthy target NOT given up; only the deterministic failer.\n",
+		fmt.Sprintf("bound: converged=%v handlerCalls=%d (≤%d) givenUp=%v passes=%v\nhealthy target NOT given up; only the deterministic failer.\n",
 			obs.converged, obs.handlerCalls, bootMaxNoProgressPasses+1, obs.givenUp, obs.passesField))
-}
-
-// TestArmA_CountBasedModel_NeverConverges is the double-RED companion: it models
-// a COUNT-based ("seededThisPass>0 → progress") impl over the SAME modeled pass
-// sequence and proves it does NOT converge within the bound (the healthy
-// target's per-pass Put/re-Put keeps seededThisPass>0 forever → the count-based
-// reading resets the no-progress counter every pass → the bound never trips).
-// This is why the count-based formula (my earlier WRONG formula, design §5.0)
-// is inadmissible and the set-delta is required. Pure model — it does not touch
-// prod code; it demonstrates the discriminator the prod set-delta passes and a
-// count fails.
-func TestArmA_CountBasedModel_NeverConverges(t *testing.T) {
-	const passes = 10
-	// SET-DELTA (prod shape): seeded SET is {healthy-key} from pass 1 (stable),
-	// failed SET is {failer} every pass (stable). grew=false, shrank=false from
-	// pass 2 → no progress → trips at bootMaxNoProgressPasses.
-	setDeltaTrips := -1
-	{
-		seeded := map[string]struct{}{}
-		priorSeeded := 0
-		var priorFailed map[string]struct{} = map[string]struct{}{}
-		noProg := 0
-		for p := 1; p <= passes && setDeltaTrips < 0; p++ {
-			seeded["healthy-key"] = struct{}{} // Put pass1 / re-Put+fresh-skip later — same key
-			failed := map[string]struct{}{"failer": {}}
-			grew := len(seeded) > priorSeeded
-			shrank := len(failed) < len(priorFailed) && subsetOf(failed, priorFailed)
-			if grew || shrank {
-				noProg = 0
-			} else {
-				noProg++
-			}
-			priorSeeded = len(seeded)
-			priorFailed = failed
-			if noProg >= bootMaxNoProgressPasses {
-				setDeltaTrips = p
-			}
-		}
-	}
-	// COUNT-based (the WRONG impl): "seededThisPass>0 → progress." The healthy
-	// target Puts/re-Puts every pass → seededThisPass==1 every pass → progress
-	// every pass → noProg never accumulates → NEVER trips.
-	countTrips := -1
-	{
-		noProg := 0
-		for p := 1; p <= passes && countTrips < 0; p++ {
-			seededThisPass := 1 // healthy target Put/re-Put every pass
-			if seededThisPass > 0 {
-				noProg = 0
-			} else {
-				noProg++
-			}
-			if noProg >= bootMaxNoProgressPasses {
-				countTrips = p
-			}
-		}
-	}
-	if setDeltaTrips < 0 {
-		t.Fatalf("Arm A double-RED: the SET-DELTA model must converge within %d passes; it did not", passes)
-	}
-	if countTrips != -1 {
-		t.Fatalf("Arm A double-RED: the COUNT-based model must NOT converge (RED) — but it tripped at pass %d. "+
-			"A count-based impl was supposed to false-negative the fresh-skip/TTL-re-Put shape.", countTrips)
-	}
-	write105Artifact(t, "armA_double_red_count_vs_setdelta.txt",
-		fmt.Sprintf("SET-DELTA converges at pass %d; COUNT-based never converges (%d = never within %d passes). "+
-			"The healthy target's per-pass Put/re-Put keeps a count>0 forever → count resets no-progress → RED.\n",
-			setDeltaTrips, countTrips, passes))
 }
 
 // ── Arm B — transient still retries (the fix doesn't kill legitimate retry) ─
 //
 // A healthy always-succeeds target PLUS a transient (503) target that FAILS on
-// passes 1..2 then SUCCEEDS from pass 3. Its move failedSet→seededSet is a
-// set-delta (failedSet shrinks AND seededSet grows) → the no-progress counter
-// RESETS → converged_with_skips does NOT fire; the boot converges by genuinely
-// seeding the transient. Discriminator: a degenerate "give up after N
-// unconditionally" would kill this arm; only "give up after N *consecutive-no-
-// set-progress*" passes it.
+// passes 1..2 then SUCCEEDS from pass 3: a failing unit answered → progress,
+// and that pass is a clean full walk → the series ends; converged_with_skips
+// does NOT fire. Discriminator: a degenerate "give up after N unconditionally"
+// would kill this arm; only "give up after N *consecutive-no-progress*" passes
+// it.
 func TestArmB_TransientEventuallySeeds_NoConvergedWithSkips(t *testing.T) {
 	targets := []bootConvTarget{
 		{name: "healthy-w", outcome: outcomeHealthy},
@@ -431,7 +341,7 @@ func TestArmB_TransientEventuallySeeds_NoConvergedWithSkips(t *testing.T) {
 	obs := runBootConvergence(t, targets, 20, false /*fresh-skip healthy after pass1*/)
 
 	if obs.converged {
-		t.Fatalf("Arm B: converged_with_skips must NOT fire — the transient eventually seeds (set-delta progress resets the counter). givenUp=%v handlerCalls=%d logs:\n%s", obs.givenUp, obs.handlerCalls, obs.logText)
+		t.Fatalf("Arm B: converged_with_skips must NOT fire — the transient eventually seeds (progress on the failing set resets the counter). givenUp=%v handlerCalls=%d logs:\n%s", obs.givenUp, obs.handlerCalls, obs.logText)
 	}
 	// The boot must have run enough passes for the transient to clear (≥3) then
 	// complete cleanly (a clean pass with empty failedSet → no re-enqueue → stop).
@@ -439,7 +349,7 @@ func TestArmB_TransientEventuallySeeds_NoConvergedWithSkips(t *testing.T) {
 		t.Fatalf("Arm B: expected ≥3 passes (transient clears at pass 3); got %d", obs.handlerCalls)
 	}
 	write105Artifact(t, "armB_transient_retries.txt",
-		fmt.Sprintf("transient cleared; converged_with_skips did NOT fire; handlerCalls=%d (≥3). The set-delta reset the no-progress counter when the transient moved failed→seeded.\n", obs.handlerCalls))
+		fmt.Sprintf("transient cleared; converged_with_skips did NOT fire; handlerCalls=%d (≥3). The failing set's progress kept the re-walk going until the transient was answered.\n", obs.handlerCalls))
 }
 
 // ── Arm C — mixed (all three classes) ────────────────────────────────────
@@ -469,25 +379,16 @@ func TestArmC_Mixed_ExactlyDeterministicGivenUp(t *testing.T) {
 			"The transient's pass-2 clear kept the counter from tripping prematurely.\n", obs.givenUp, obs.handlerCalls))
 }
 
-// ── C-105-1 (RED) — slow-convergence safety: a new target reached on a later
-// pass RESETS the counter, converged_with_skips does NOT fire. Models the 50K
-// shape where a pass reaches a NEW cohort/target only every so often (the #123
-// admin-cohort the loop was starving): as long as the seeded SET keeps GROWING,
-// the boot keeps re-walking and never gives up. Here: a healthy target plus a
-// "late-arriving" healthy target that first seeds on pass 4 (growing the set on
-// pass 4 → progress → counter reset). No deterministic failer → the boot
-// eventually completes cleanly with converged_with_skips NEVER firing. RED
-// against a bound that trips on a raw pass count.
+// ── C-105-1 (RED) — slow-convergence safety: a failing unit answered on the
+// grace-edge pass is progress, converged_with_skips does NOT fire. #1858: the
+// progress is the FAILING set's (a failing unit now answered); a merely new or
+// re-keyed healthy cell is not progress any more. RED against a bound that
+// trips on a raw pass count.
 func TestC1051_NewTargetOnLaterPass_ResetsCounter_NoConverged(t *testing.T) {
-	// Model "a new target reached on a later pass" via a target that first seeds
-	// on pass bootMaxNoProgressPasses+1 — the EXACT pass the raw no-progress
-	// counter would otherwise trip. Between pass 1 (healthy grows the set) and
-	// that pass, no new target seeds, so the counter climbs toward the bound;
-	// then the late arrival GROWS the seeded set on that pass → set-delta reads
-	// progress → counter RESETS → NO converge. A raw-pass-count bound would have
-	// given the late target up; the set-delta must not (50K slow-convergence
-	// safety, the #123 admin-cohort the loop was starving). After the reset there
-	// are no more failers → the next pass is a clean completion.
+	// The late target fails until pass bootMaxNoProgressPasses+1 — the EXACT pass
+	// the raw no-progress counter would otherwise trip — and is answered there:
+	// progress, and a clean full walk that ends the series. A raw-pass-count
+	// bound would have given it up.
 	clearAt := bootMaxNoProgressPasses + 1 // the grace-edge pass
 	targets := []bootConvTarget{
 		{name: "healthy-w", outcome: outcomeHealthy},
@@ -502,15 +403,15 @@ func TestC1051_NewTargetOnLaterPass_ResetsCounter_NoConverged(t *testing.T) {
 		t.Fatalf("C-105-1: expected ≥%d passes (new target arrives at the grace-edge pass); got %d", clearAt, obs.handlerCalls)
 	}
 	write105Artifact(t, "c1051_new_target_resets.txt",
-		fmt.Sprintf("late-arriving target (pass %d, the grace edge) grew the seeded set → reset the no-progress counter; "+
+		fmt.Sprintf("late target (pass %d, the grace edge) answered → progress on the failing set; "+
 			"converged_with_skips did NOT fire; handlerCalls=%d. Proves the bound is set-PROGRESS, not a raw pass count.\n", clearAt, obs.handlerCalls))
 }
 
 // ── C-105-2 (RED) — config-vars redrive after give-up RE-ARMS with fresh empty
 // sets. After a boot converges-with-skips (deterministic failer given up), a
 // config-vars redrive (new topology) must clear the engine-lived convergence
-// state so the next boot re-attempts the failer with an empty seeded/failed set
-// and a zeroed no-progress counter. Drives the REAL clearBootConvergenceState
+// state so the next boot re-attempts the failer with an empty series and a
+// zeroed no-progress counter. Drives the REAL clearBootConvergenceState
 // teardown on the singleton path used by enqueueBootReDrive; here we assert the
 // engine-level teardown wired to config-vars redrive drops the state.
 func TestC1052_ConfigVarsRedrive_ReArmsFreshState(t *testing.T) {
@@ -520,13 +421,16 @@ func TestC1052_ConfigVarsRedrive_ReArmsFreshState(t *testing.T) {
 	e := newTestEngine()
 	key := prewarmScope{kind: scopeKindBoot}.key()
 
-	// Simulate a converged boot: create the state, populate a prior* + a
-	// no-progress run (as a resume would).
+	// Simulate a converged series: the failer failed, the bound was reached.
 	st := e.bootConvergenceStateForKey(key)
-	st.seeded.Mark("boot105|det-failer-w|user-0")
-	st.consecutiveNoProgressPasses = bootMaxNoProgressPasses
-	st.priorFailedSet = map[string]struct{}{"widget/krateo-system/det-failer-w": {}}
-	st.priorSeededCount = 1
+	failer := map[string]struct{}{"widget/krateo-system/det-failer-w": {}}
+	none := map[string]struct{}{}
+	for i := 0; i <= bootMaxNoProgressPasses; i++ {
+		st.evaluatePass(failer, none, true)
+	}
+	if reEnq, _, _ := st.evaluatePass(failer, none, true); reEnq {
+		t.Fatalf("C-105-2 setup: a converged series must not re-enqueue an unchanged failure")
+	}
 
 	// A config-vars redrive clears the state (the enqueueBootReDrive teardown
 	// point — here exercised directly on this engine to keep the arm local).
@@ -538,18 +442,15 @@ func TestC1052_ConfigVarsRedrive_ReArmsFreshState(t *testing.T) {
 	if st2 == st {
 		t.Fatalf("C-105-2: config-vars redrive must TEAR DOWN the state (delete, not reuse) so a new instance is created; got the same pointer")
 	}
-	if st2.consecutiveNoProgressPasses != 0 || st2.priorSeededCount != 0 || len(st2.priorFailedSet) != 0 || st2.seeded.Len() != 0 {
-		t.Fatalf("C-105-2: re-armed state must be EMPTY (fresh attempt): noProg=%d priorSeeded=%d priorFailed=%d seeded=%d",
-			st2.consecutiveNoProgressPasses, st2.priorSeededCount, len(st2.priorFailedSet), st2.seeded.Len())
+	if st2.consecutiveNoProgressPasses != 0 || len(st2.failedEver) != 0 || len(st2.healed) != 0 {
+		t.Fatalf("C-105-2: re-armed state must be EMPTY (fresh attempt): noProg=%d failedEver=%d healed=%d",
+			st2.consecutiveNoProgressPasses, len(st2.failedEver), len(st2.healed))
 	}
-	// And the given-up failer is NOT carried forward — a fresh evaluate with the
-	// failer failing again on the fresh state does NOT immediately converge
-	// (grew on the first fresh pass since the seeded set was empty).
-	freshFailed := map[string]struct{}{"widget/krateo-system/det-failer-w": {}}
-	st2.seeded.Mark("boot105|healthy-w|user-0") // a healthy target seeds → grows the fresh set
-	reEnq, givenUp, _ := st2.evaluateBootProgress(freshFailed)
+	// And the given-up failer is NOT carried forward: failing again on the fresh
+	// state is a first failure in the new series → re-enqueue, no give-up.
+	reEnq, givenUp, _ := st2.evaluatePass(failer, map[string]struct{}{"widget/krateo-system/healthy-w": {}}, true)
 	if !reEnq || len(givenUp) != 0 {
-		t.Fatalf("C-105-2: the FIRST pass after re-arm must re-enqueue (fresh attempt, seeded set grew) and NOT give up; reEnq=%v givenUp=%v", reEnq, givenUp)
+		t.Fatalf("C-105-2: the FIRST pass after re-arm must re-enqueue (fresh attempt) and NOT give up; reEnq=%v givenUp=%v", reEnq, givenUp)
 	}
 	write105Artifact(t, "c1052_configvars_rearm.txt",
 		"config-vars redrive tore down the converged state; the re-armed state is empty and re-attempts the previously-given-up target (no carry-forward).\n")
@@ -586,4 +487,87 @@ func TestC1053_ConvergedPass_NilReturn_ForgetNotRequeue(t *testing.T) {
 	}
 	write105Artifact(t, "c1053_terminal_nil_return.txt",
 		"converged terminal pass returned nil → Forget, no scope_incomplete/scope_requeued (C-105-5: never diverts to the error-requeue door).\n")
+}
+
+// ── #1858 — one rule for every pass kind, progress on the failing set ───────
+
+func failOn(passes ...int) map[int]struct{} {
+	m := make(map[int]struct{}, len(passes))
+	for _, p := range passes {
+		m[p] = struct{}{}
+	}
+	return m
+}
+
+func kindsOf(kinds ...prewarmScopeKind) string { return fmt.Sprint(kinds) }
+
+// A keep-warm tick after the series converged attempts the unchanged failer
+// once and enqueues NO re-walk; converged_with_skips is not logged again.
+// Mutant killed: installing the series on the boot scope only (a keep-warm pass
+// then starts a fresh series of its own and re-enqueues the boot re-walk).
+func TestC1858_KeepwarmTrigger_ObeysTheSameBound(t *testing.T) {
+	targets := []bootConvTarget{
+		{name: "healthy-w", outcome: outcomeHealthy},
+		{name: "det-failer-w", outcome: outcomeDeterministicFail},
+	}
+	obs := runConvergence(t, targets, []prewarmScopeKind{scopeKindBoot, scopeKindKeepwarm, scopeKindKeepwarm}, 30)
+	want := kindsOf(scopeKindBoot, scopeKindBoot, scopeKindBoot, scopeKindKeepwarm, scopeKindKeepwarm)
+	if got := fmt.Sprint(obs.kinds); got != want {
+		t.Fatalf("pass sequence: want %s, got %s\nlogs:\n%s", want, got, obs.logText)
+	}
+	if obs.convergedLines != 1 {
+		t.Fatalf("converged_with_skips must be logged once per series; got %d", obs.convergedLines)
+	}
+}
+
+// Two units that take turns failing (a on odd passes, b on even) never give a
+// clean pass. Each unit's first failure and first answer is progress ONCE per
+// series, so the re-walks stop: 5 passes. Mutant killed: counting every answer
+// of a failing unit as progress (no `healed` memory) re-walks forever (cap).
+func TestC1858_FlipFlopUnits_Bounded(t *testing.T) {
+	targets := []bootConvTarget{
+		{name: "healthy-w", outcome: outcomeHealthy},
+		{name: "a-w", outcome: outcomeFailsOnPasses, failOn: failOn(1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29)},
+		{name: "b-w", outcome: outcomeFailsOnPasses, failOn: failOn(2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30)},
+	}
+	obs := runBootConvergence(t, targets, 30, false)
+	if obs.handlerCalls != 5 || obs.convergedLines != 1 {
+		t.Fatalf("flip-flopping units must converge in 5 passes with 1 converged_with_skips; got %d passes, %d converged\nlogs:\n%s",
+			obs.handlerCalls, obs.convergedLines, obs.logText)
+	}
+}
+
+// After the series converged on one failer, a unit that fails for the FIRST time
+// (a later trigger) gets the same retries as the first did: its trigger pass +
+// bootMaxNoProgressPasses re-walks, and its own converged_with_skips. Mutant
+// killed: not counting a first failure as progress (the new failer would get no
+// re-walk at all).
+func TestC1858_NewFailureAfterConvergence_GetsItsRetries(t *testing.T) {
+	targets := []bootConvTarget{
+		{name: "healthy-w", outcome: outcomeHealthy},
+		{name: "det-failer-w", outcome: outcomeDeterministicFail},
+		{name: "late-failer-w", outcome: outcomeFailsOnPasses, failOn: failOn(4, 5, 6, 7, 8, 9, 10)},
+	}
+	obs := runConvergence(t, targets, []prewarmScopeKind{scopeKindBoot, scopeKindGVRDiscovered}, 30)
+	want := kindsOf(scopeKindBoot, scopeKindBoot, scopeKindBoot, scopeKindGVRDiscovered, scopeKindBoot, scopeKindBoot)
+	if got := fmt.Sprint(obs.kinds); got != want || obs.convergedLines != 2 {
+		t.Fatalf("pass sequence: want %s with 2 converged_with_skips; got %s with %d\nlogs:\n%s", want, got, obs.convergedLines, obs.logText)
+	}
+}
+
+// A clean FULL walk (a gvr-discovered pass on which the failer is answered)
+// ends the series: when the unit fails again on the next trigger it is a new
+// series with its full retries. Mutant killed: never ending the series on a
+// clean full walk (the recurrence would get one re-walk fewer: 6 passes).
+func TestC1858_CleanFullWalk_EndsTheSeries(t *testing.T) {
+	targets := []bootConvTarget{
+		{name: "healthy-w", outcome: outcomeHealthy},
+		{name: "flaky-w", outcome: outcomeFailsOnPasses, failOn: failOn(1, 2, 3, 5, 6, 7, 8, 9, 10)},
+	}
+	obs := runConvergence(t, targets, []prewarmScopeKind{scopeKindBoot, scopeKindGVRDiscovered, scopeKindGVRDiscovered}, 30)
+	want := kindsOf(scopeKindBoot, scopeKindBoot, scopeKindBoot, scopeKindGVRDiscovered,
+		scopeKindGVRDiscovered, scopeKindBoot, scopeKindBoot)
+	if got := fmt.Sprint(obs.kinds); got != want || obs.convergedLines != 2 {
+		t.Fatalf("pass sequence: want %s with 2 converged_with_skips; got %s with %d\nlogs:\n%s", want, got, obs.convergedLines, obs.logText)
+	}
 }

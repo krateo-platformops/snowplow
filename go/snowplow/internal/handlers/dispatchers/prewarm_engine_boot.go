@@ -767,25 +767,49 @@ func seedScopeYielding(ctx context.Context,
 	// #158 (design §1.4 + §1.5 engine path) — classify per-target seed
 	// failures instead of swallowing them. RBAC-deny → Info + rbac_deny
 	// counter (NO re-enqueue). Operational → Warn + operational counter.
+	// #1858 — not-served (a permanent answer) → its own counter, an INFO line
+	// once per unit per discovery epoch, NO re-enqueue.
 	//
-	// #105 (design §5) — the RE-ENQUEUE DECISION MOVED OUT of this classifier
-	// to the END of the pass (finalizeBootReEnqueue). Instead of the old
-	// immediate `enqueueScope` on the first operational failure, an operational
-	// failure now RECORDS the failing target into this pass's failedSet
-	// (kind+"/"+label — the SAME identity the Warn logs, dedup'd across the
-	// per-cohort fan-out of one target). The tail then uses the set-delta
-	// (seededSet grew OR failedSet shrank) to bound the re-walk across passes:
-	// an UNBOUNDED per-pass re-enqueue of a DETERMINISTIC failure (a jq-eval
-	// error that fails identically every pass) starved the admin-cohort seed
-	// budget forever (the #105 marketplace-detail amplifier). Recording (not
-	// re-enqueueing) here is what lets the tail see "same failing set, no new
-	// seeded target → no progress → stop after bootMaxNoProgressPasses." The
-	// back-compat grand total pipBindingSetSeedFailuresTotal is bumped for
-	// parity (= rbac_deny + operational).
+	// #105/#1858 — the RE-ENQUEUE DECISION is the pass tail's
+	// (finalizeBootReEnqueue), never this classifier's. An operational failure
+	// RECORDS its unit into this pass's failedSet (kind+"/"+label — the SAME
+	// identity the Warn logs, dedup'd across the per-cohort fan-out of one
+	// unit); every other outcome of an attempted unit (success, fresh-skip, RBAC
+	// deny, not-served) records it into answeredSet. The tail measures progress
+	// on those two sets only (prewarm_boot_convergence.go). The back-compat grand
+	// total pipBindingSetSeedFailuresTotal stays = rbac_deny + operational.
+	convState := bootConvergenceStateFromContext(ctx)
+	if convState == nil {
+		// A pass no engine owns (a direct call) is the first pass of its own
+		// series: the same rule, with no history.
+		convState = newBootConvergenceState(prewarmEngineSingleton())
+	}
 	failedSet := map[string]struct{}{}
-	classifyEngineSeedErr := func(kind, label string, err error) {
-		pipBindingSetSeedFailuresTotal.Add(1)
-		if classifySeedErr(err) == seedFailRBACDeny {
+	answeredSet := map[string]struct{}{}
+	classifyEngineSeedErr := func(kind, label string, err error) seedFailClass {
+		class := classifySeedErr(err)
+		switch class {
+		case seedFailNone:
+			return class
+		case seedFailNotServed:
+			// #1858 — an answer about the cluster, not a failure: not in the
+			// failures total, never in the failed set. One INFO line per unit
+			// per discovery epoch (the type's later arrival bumps the epoch and
+			// starts a gvr-discovered pass, which seeds the unit again).
+			pipSeedNotServedTotal.Add(1)
+			if convState.engine.firstNotServedThisEpoch(kind + "/" + label) {
+				slog.InfoContext(ctx, "prewarm.engine.seed.not_served",
+					slog.String("subsystem", "cache"),
+					slog.String("kind", kind),
+					slog.String(kind, label),
+					slog.String("err", redact.Err(err)),
+					slog.String("effect", "the unit reads a resource type the apiserver does not serve "+
+						"(discovery); a permanent answer, not re-queued, logged once per discovery epoch"),
+				)
+			}
+			return class
+		case seedFailRBACDeny:
+			pipBindingSetSeedFailuresTotal.Add(1)
 			pipSeedRBACDenyTotal.Add(1)
 			slog.Info("prewarm.engine.seed.expected_deny",
 				slog.String("subsystem", "cache"),
@@ -793,13 +817,14 @@ func seedScopeYielding(ctx context.Context,
 				slog.String(kind, label),
 				slog.String("err", redact.Err(err)),
 			)
-			return
+			return class
 		}
-		// Operational (incl. fail-loud default). Record the failing target into
+		// Operational (incl. fail-loud default). Record the failing unit into
 		// this pass's failedSet (kind+"/"+label — NOT cohort-scoped: a
 		// deterministic failure fails for every cohort, and the human-readable
-		// given_up_targets list wants one dedup'd entry per target, not N). The
+		// given_up_targets list wants one dedup'd entry per unit, not N). The
 		// tail owns the re-enqueue (finalizeBootReEnqueue).
+		pipBindingSetSeedFailuresTotal.Add(1)
 		pipSeedOperationalFailTotal.Add(1)
 		failedSet[kind+"/"+label] = struct{}{}
 		slog.WarnContext(ctx, "prewarm.engine.seed.operational_failure",
@@ -807,68 +832,59 @@ func seedScopeYielding(ctx context.Context,
 			slog.String("kind", kind),
 			slog.String(kind, label),
 			slog.String("err", redact.Err(err)),
-			slog.String("effect", "operational seed failure (NOT an RBAC deny); recorded into the boot "+
+			slog.String("effect", "operational seed failure (NOT an RBAC deny); recorded into the pass "+
 				"failed-set — a coalesced boot re-walk is enqueued at the pass tail (dedup on key()==\"boot\") "+
-				"UNLESS the #105 set-delta bound has tripped (deterministic failer, no forward progress)"),
+				"only while the failing set keeps making progress (#105/#1858 bound)"),
 		)
+		return class
+	}
+	// noteSeedOutcome records one attempted (unit, cohort) seed's outcome: the
+	// classifier for an error, and answeredSet for anything but an operational
+	// failure.
+	noteSeedOutcome := func(kind, label string, err error) {
+		if classifyEngineSeedErr(kind, label, err) != seedFailOperational {
+			answeredSet[kind+"/"+label] = struct{}{}
+		}
 	}
 
-	// finalizeBootReEnqueue is the #105 pass-tail re-enqueue decision. Called at
-	// each CLEAN (nil-return) completion of the boot / gvr-discovered / keepwarm
-	// seed loop — NEVER on a ctx-cut abort (that returns ctx.Err() → the F.4
-	// AddRateLimited resume, untouched — and the classifier never fires on a
-	// ctx-error target either, so failedSet holds only genuine operational
-	// failures). It coalesces N operational failures in one pass to AT MOST ONE
-	// boot enqueue (dedup on key()=="boot"), exactly as the old per-pass
-	// reEnqueued latch did — but the re-enqueue is now GATED by the cross-pass
-	// convergence bound when a boot-convergence state is installed:
+	// finalizeBootReEnqueue is the pass-tail re-enqueue decision (#105, one
+	// rule for every pass kind since #1858). Called at each CLEAN (nil-return)
+	// completion of the boot / gvr-discovered / keepwarm seed loop — NEVER on a
+	// ctx-cut abort (that returns ctx.Err() → the F.4 AddRateLimited resume,
+	// untouched — and the classifier never fires on a ctx-error target either, so
+	// failedSet holds only genuine operational failures). It coalesces N
+	// operational failures in one pass to AT MOST ONE boot enqueue (dedup on
+	// key()=="boot"), and only while the engine-lived series is making progress
+	// on its failing set (bootConvergenceState.evaluatePass). When the bound is
+	// reached it emits prewarm.engine.boot.converged_with_skips once; the
+	// terminal pass already ran to completion and the caller returns nil →
+	// Forget (C-105-5).
 	//
-	//   - state != nil (BOOT scope): evaluateBootProgress applies the set-delta
-	//     bound. Re-enqueue while consecutiveNoProgressPasses < bootMaxNoProgressPasses;
-	//     once the bound trips, DO NOT re-enqueue and emit
-	//     prewarm.engine.boot.converged_with_skips (the terminal pass already ran
-	//     to completion; the caller returns nil → boot.complete→Forget, C-105-5).
-	//   - state == nil (gvr-discovered / keepwarm / cache-off / the pure-unit
-	//     seed tests): LEGACY behavior — re-enqueue a boot scope iff ≥1
-	//     operational failure this pass. Byte-identical to the pre-#105
-	//     per-pass latch for every non-boot path.
-	//
-	// The re-enqueue targets the engine that OWNS this scope: in production the
-	// process singleton (state.engine == prewarmEngineSingleton() when installed
-	// by processScope; the singleton directly off the boot path); under a
-	// falsifier's real local worker, that test engine (so N real re-invocations
-	// can be driven and the bound observed to STOP).
+	// The re-enqueue targets the engine that OWNS this pass (convState.engine):
+	// the process singleton in production; under a falsifier's real local
+	// worker, that test engine.
 	finalizeBootReEnqueue := func(ctx context.Context) {
-		st := bootConvergenceStateFromContext(ctx)
-		if st == nil {
-			// Legacy: re-enqueue once iff any operational failure this pass. Same
-			// storm-bound as before (queue dedups on key()=="boot").
-			if len(failedSet) > 0 {
-				prewarmEngineSingleton().enqueueScope(prewarmScope{kind: scopeKindBoot})
-			}
-			return
-		}
-		reEnqueue, givenUp, passes := st.evaluateBootProgress(failedSet)
-		st.reEnqueuedLastPass = reEnqueue // processScope reads this to gate teardown
+		reEnqueue, givenUp, passes := convState.evaluatePass(failedSet, answeredSet, mode != seedModeKeepwarm)
 		if reEnqueue {
-			st.engine.enqueueScope(prewarmScope{kind: scopeKindBoot})
+			convState.engine.enqueueScope(prewarmScope{kind: scopeKindBoot})
 			return
 		}
 		if len(givenUp) > 0 {
-			// The set-delta bound tripped: boot converges WITH these items given
-			// up. WARN so the operator still sees the deterministic failer (the
-			// per-target operational_failure Warn also fired every pass) — this
-			// stops the re-walk AMPLIFICATION, not the visibility (design §5 reco).
+			// The bound was reached on this pass: the re-walks converge WITH
+			// these units given up. WARN so the operator still sees the
+			// deterministic failer — this stops the re-walk AMPLIFICATION, not
+			// the visibility.
 			log.WarnContext(ctx, "prewarm.engine.boot.converged_with_skips",
 				slog.String("subsystem", "cache"),
 				slog.Any("given_up_targets", givenUp),
 				slog.Int("passes", passes),
-				slog.String("effect", "#105 bound: after bootMaxNoProgressPasses consecutive re-walks with no "+
-					"forward set-progress (seeded-set did not grow AND failed-set did not shrink), the boot scope "+
-					"stops re-enqueueing itself. These targets are given up (a deterministic seed failure — e.g. a "+
-					"portal-RA jq error — that would fail identically forever); the terminal pass runs to "+
-					"boot.complete so the admin-cohort seed the loop was resetting finally lands. Given-up cells "+
-					"stay cold and fall back to per-user resolve at /call."),
+				slog.String("kind", passKind),
+				slog.String("effect", "#105/#1858 bound: after bootMaxNoProgressPasses consecutive passes with no "+
+					"progress on the failing set (no unit failed for the first time, no failing unit answered), "+
+					"the pass tail stops re-enqueueing the boot re-walk, for every pass kind, until a clean full "+
+					"walk ends the series. These units are given up (a deterministic seed failure — e.g. a "+
+					"portal-RA jq error — that would fail identically forever); they stay cold and fall back to "+
+					"per-user resolve at /call, and later trigger passes still attempt them once."),
 			)
 		}
 	}
@@ -1214,9 +1230,7 @@ func seedScopeYielding(ctx context.Context,
 			emitSeedAbort("widgets", ctx.Err())
 			return true
 		}
-		if err != nil {
-			classifyEngineSeedErr("widget", e.Namespace+"/"+e.Name, err)
-		}
+		noteSeedOutcome("widget", e.Namespace+"/"+e.Name, err)
 		targetsProcessed++
 		passStats.unitDone() // #643 PR-A — resolved or skipped, the unit is done
 		cohortAttempted++
@@ -1242,9 +1256,7 @@ func seedScopeYielding(ctx context.Context,
 			emitSeedAbort("restactions", ctx.Err())
 			return true
 		}
-		if err != nil {
-			classifyEngineSeedErr("restaction", ref.Namespace+"/"+ref.Name, err)
-		}
+		noteSeedOutcome("restaction", ref.Namespace+"/"+ref.Name, err)
 		targetsProcessed++
 		passStats.unitDone() // #643 PR-A — resolved or skipped, the unit is done
 		cohortAttempted++
@@ -1478,9 +1490,7 @@ func seedScopeYielding(ctx context.Context,
 				return ctx.Err()
 			}
 		}
-		// #105: keepwarm carries no boot-convergence state → LEGACY re-enqueue
-		// (re-enqueue a boot scope iff ≥1 operational failure this sweep). Byte-
-		// identical to the pre-#105 per-pass reEnqueued latch for keepwarm.
+		// #105/#1858: the same pass-tail rule as boot and gvr-discovered.
 		finalizeBootReEnqueue(ctx)
 		return nil
 	}
@@ -1786,9 +1796,8 @@ func seedScopeYielding(ctx context.Context,
 		}
 	}
 	cache.SetLearnedNavOnly(navOnly)
-	// #105: the pass reached its CLEAN tail (no ctx-cut abort). Decide the
-	// re-enqueue via the set-delta bound (boot scope) or the legacy per-pass
-	// latch (gvr-discovered / cache-off / pure-unit tests). NIL return through
+	// #105/#1858: the pass reached its CLEAN tail (no ctx-cut abort). Decide the
+	// re-enqueue by the one failing-set progress rule. NIL return through
 	// the existing boot.complete→Forget path either way (C-105-5) — never an
 	// early-error-return that would divert to the scope_incomplete/AddRateLimited
 	// door and re-open the loop.
