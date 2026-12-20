@@ -114,8 +114,8 @@ func TestClassifySeedErr(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := classifySeedErr(tc.err); got != tc.want {
-				t.Fatalf("classifySeedErr(%v) = %v; want %v", tc.err, got, tc.want)
+			if got := classifySeedErr(context.Background(), tc.err); got != tc.want {
+				t.Fatalf("classifySeedErr(context.Background(), %v) = %v; want %v", tc.err, got, tc.want)
 			}
 		})
 	}

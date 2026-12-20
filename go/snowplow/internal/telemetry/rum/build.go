@@ -129,6 +129,7 @@ func buildSpan(in *span, allowed map[string]valueCheck, snowplowRoutes RouteSet,
 		attrs = append(attrs, &commonpb.KeyValue{Key: kv.Key, Value: v})
 	}
 	attrs, dropped = boundWidgetAttrs(attrs, dropped, widgets)
+	attrs, dropped = boundCountPairs(attrs, dropped)
 	return &tracepb.Span{
 		TraceId:           traceID,
 		SpanId:            spanID,
@@ -161,6 +162,41 @@ func envelope(spans []*tracepb.Span) *collectortracepb.ExportTraceServiceRequest
 			}},
 		}},
 	}
+}
+
+// boundCountPairs applies countPairs to the attributes that passed their own
+// checks: a pair is kept only when both its keys were kept and part <= whole;
+// otherwise every attribute of the pair the span still carries is left out
+// and counted in dropped. buildSpan has already kept only the first valid
+// value of a repeated key, so each key appears at most once here. A span
+// carrying no key of a pair is returned as it is.
+func boundCountPairs(attrs []*commonpb.KeyValue, dropped int) ([]*commonpb.KeyValue, int) {
+	kept := map[string]int64{}
+	for _, a := range attrs {
+		if iv, ok := a.Value.GetValue().(*commonpb.AnyValue_IntValue); ok {
+			kept[a.Key] = iv.IntValue
+		}
+	}
+	drop := map[string]bool{}
+	for part, whole := range countPairs {
+		p, haveP := kept[part]
+		w, haveW := kept[whole]
+		if (haveP || haveW) && !(haveP && haveW && p <= w) {
+			drop[part], drop[whole] = true, true
+		}
+	}
+	if len(drop) == 0 {
+		return attrs, dropped
+	}
+	out := attrs[:0:0]
+	for _, a := range attrs {
+		if drop[a.Key] {
+			dropped++
+			continue
+		}
+		out = append(out, a)
+	}
+	return out, dropped
 }
 
 // boundWidgetAttrs makes krateo.widget.resource, .namespace and .name
