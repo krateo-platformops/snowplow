@@ -188,6 +188,34 @@ func TestL1849_U2_TheWidthBoundsTheUnitsInFlight_AndIsReached(t *testing.T) {
 // ── U3 ───────────────────────────────────────────────────────────────────────
 
 func TestL1849_U3_TheSlotsAreLaneWide_AcrossJobs_FirstComeFirstServed_AWaiterLeavesOnItsCtx(t *testing.T) {
+	// The hand-off itself: a freed slot goes to the waiting caller INSIDE the
+	// release, so when releaseUnit returns the slot is already the waiter's
+	// (the slots in flight are back at the width, nobody is queued) and no
+	// caller arriving next can take it. A wake-all release leaves the slot free
+	// until the woken waiter runs, which any caller can take first.
+	t.Run("a_freed_slot_is_handed_over_inside_the_release", func(t *testing.T) {
+		for i := 0; i < 50; i++ {
+			l := &firstLoginLane{widthF: func() int { return 1 }}
+			ctx := context.Background()
+			if err := l.acquireUnit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			got := make(chan error, 1)
+			go func() { got <- l.acquireUnit(ctx) }()
+			l1646WaitFor(t, "the waiter to queue", func() bool { l.mu.Lock(); defer l.mu.Unlock(); return len(l.unitWaiters) == 1 })
+			l.releaseUnit()
+			l.mu.Lock()
+			inFlight, waiting := l.unitsInFlight, len(l.unitWaiters)
+			l.mu.Unlock()
+			if err := <-got; err != nil {
+				t.Fatal(err)
+			}
+			l.releaseUnit()
+			if inFlight != 1 || waiting != 0 {
+				t.Fatalf("iteration %d: right after the release, slots held=%d and waiters=%d, want 1 and 0: the freed slot was not handed to the waiter", i, inFlight, waiting)
+			}
+		}
+	})
 	const width = 2
 	l := &firstLoginLane{widthF: func() int { return width }}
 	var inflight, peak atomic.Int64
