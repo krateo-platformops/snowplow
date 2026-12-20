@@ -16,8 +16,8 @@ package dispatchers
 //	U6  a unit's panic, among units still in flight, is re-raised on the job
 //	    only after every unit ended, and no further unit is dispatched; no
 //	    claim, flight or slot is left
-//	U7  a newer class's Nav waits behind at most one unit per older job (no
-//	    starvation by older classes' landing sets)
+//	U7  a newer class's Nav is granted after exactly the older waiters queued
+//	    ahead of it, one slot freed at a time (no starvation, no barging)
 //	U8  every resolve the lane starts holds a slot: the Nav's fallback direct
 //	    resolve included, the resolves in flight never exceed the width
 //	U9  the Nav is the first unit built, every time (registered before the
@@ -29,7 +29,6 @@ package dispatchers
 
 import (
 	"context"
-	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -477,26 +476,22 @@ func TestL1849_U6b_AfterAUnitPanics_NoFurtherUnitIsDispatched(t *testing.T) {
 
 // Built on the #1854 review's probe: K older jobs keep every slot busy with long
 // landing sets (jittered unit times); a newer job then dispatches its Nav, and
-// the arm counts the older units that START while the newer Nav is QUEUED.
+// the arm checks the ORDER in which the slots freed afterwards are granted:
+// first come, first served gives them to the K older waiters queued ahead of
+// the Nav, one each, and then to the Nav. Exactly K older units start while the
+// Nav is queued: no more (an older unit barged ahead of it) and no fewer (the
+// Nav was served before a waiter queued ahead of it).
 //
-// Both ends of the count are read under the lane's lock, from the queue itself,
-// so neither is a timing: it starts once the newer Nav's waiter is in the
-// queue, and it ends when that waiter is granted (a start read while the Nav is
-// still waiting was granted before it). The Nav's own build start is not the
-// end: under load its goroutine can run long after its grant, while units
-// granted AFTER it start (a first version counted to it and to a baseline read
-// before the dispatch, and failed ~2% of runs under -race).
-//
-// To know which waiter is the Nav's, the arm holds every build in flight at its
-// end (none returns, so no slot is released) while the Nav queues: the queue is
-// then the K older waiters plus one new waiter, the Nav's. The builds are let go
-// at once; from there the lane runs as before.
-//
-// Bound: older + width = 7, exact for FIFO in general (the older waiters queued
-// ahead, one per older job, plus the units granted before the Nav queued that
-// had not started yet). With every slot holder already started when the Nav
-// queues, FIFO gives at most `older` here.
-func TestL1849_U7_ANewerClassesNav_WaitsBehindAtMostOneUnitPerOlderJob(t *testing.T) {
+// The count is structural, read under the lane's lock at points where nothing
+// moves: every build in flight is held at its end, so no slot is released
+// unless the arm lets one build go. With the builds held, the queue is the K
+// older waiters; the Nav then queues, its waiter is the one new entry, and the
+// started-units counter is read. The arm then lets ONE held build go at a time:
+// each frees one slot while K+1 or more callers wait, and the arm waits until
+// that slot is taken again and its unit has started and is held (or the Nav was
+// granted) before letting the next one go. A wake-all release, a random grant or
+// a barging caller each give some slot to the wrong waiter.
+func TestL1849_U7_ANewerClassesNav_IsGrantedAfterExactlyTheOlderWaitersQueuedAheadOfIt(t *testing.T) {
 	const (
 		width  = 4
 		older  = 3
@@ -507,7 +502,8 @@ func TestL1849_U7_ANewerClassesNav_WaitsBehindAtMostOneUnitPerOlderJob(t *testin
 	type hold struct {
 		on     atomic.Bool
 		parked atomic.Int64
-		let    chan struct{}
+		one    chan struct{} // lets one held build go
+		all    chan struct{} // lets every held build go
 	}
 	var cur atomic.Pointer[hold]
 	var startedSeq atomic.Int64
@@ -527,15 +523,19 @@ func TestL1849_U7_ANewerClassesNav_WaitsBehindAtMostOneUnitPerOlderJob(t *testin
 		if h := cur.Load(); h.on.Load() {
 			h.parked.Add(1)
 			select {
-			case <-h.let:
+			case <-h.one:
+			case <-h.all:
 			case <-ctx.Done():
 			}
+			h.parked.Add(-1)
 		}
 		return nil
 	}
-	worst := int64(0)
+	settled := func(l *firstLoginLane, h *hold) bool { // every slot held by a started, held build
+		return h.parked.Load() == width && l.unitsInFlight == width
+	}
 	for tr := 0; tr < trials; tr++ {
-		h := &hold{let: make(chan struct{})}
+		h := &hold{one: make(chan struct{}), all: make(chan struct{})}
 		cur.Store(h)
 		l := &firstLoginLane{widthF: func() int { return width }}
 		ctx, cancel := context.WithCancel(context.Background())
@@ -560,7 +560,7 @@ func TestL1849_U7_ANewerClassesNav_WaitsBehindAtMostOneUnitPerOlderJob(t *testin
 		l1646WaitFor(t, "every slot holder to be held, the older waiters queued", func() bool {
 			l.mu.Lock()
 			defer l.mu.Unlock()
-			if h.parked.Load() != width || l.unitsInFlight != width || len(l.unitWaiters) != older {
+			if !settled(l, h) || len(l.unitWaiters) != older {
 				return false
 			}
 			ahead = map[*laneSlotWaiter]bool{}
@@ -584,40 +584,37 @@ func TestL1849_U7_ANewerClassesNav_WaitsBehindAtMostOneUnitPerOlderJob(t *testin
 			}
 			return false
 		})
+		// Free one slot at a time until the Nav is granted. Each held build let
+		// go releases exactly one slot, so each step starts exactly one unit:
+		// an older one (counted), or the Nav (the end).
+		startedAhead := int64(0)
+		for steps, granted := int64(1), false; !granted; steps++ {
+			h.one <- struct{}{}
+			l1646WaitFor(t, "the freed slot to be taken (an older unit started, or the Nav granted)", func() bool {
+				l.mu.Lock()
+				defer l.mu.Unlock()
+				if nav.granted {
+					granted = true
+					return true
+				}
+				if startedSeq.Load()-before == steps {
+					startedAhead = steps
+					return true
+				}
+				return false
+			})
+		}
 		h.on.Store(false)
-		close(h.let)
-		// Count the older units started while the Nav is still waiting.
-		last := before
-		deadline := time.Now().Add(15 * time.Second) // a hang guard, not a measurement
-		for {
-			l.mu.Lock()
-			granted := nav.granted
-			if !granted {
-				last = startedSeq.Load()
-			}
-			l.mu.Unlock()
-			if granted {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("the newer Nav was never granted a slot")
-			}
-			runtime.Gosched()
-		}
-		if n := last - before; n > worst {
-			worst = n
-		}
+		close(h.all)
 		cancel()
 		newer.drain()
 		for _, s := range jobs {
 			s.drain()
 		}
+		if startedAhead != older {
+			t.Fatalf("trial %d: %d older units started while the newer Nav was queued, want exactly %d (the older waiters queued ahead of it): the slots are not granted first come, first served", tr, startedAhead, older)
+		}
 	}
-	bound := int64(older + width)
-	if worst > bound {
-		t.Fatalf("%d older units started while a newer class's Nav was queued (bound %d = one per older job + the width): the slots are not first come, first served", worst, bound)
-	}
-	t.Logf("worst older units started while the newer Nav was queued: %d (bound %d)", worst, bound)
 }
 
 // ── U8 ───────────────────────────────────────────────────────────────────────
