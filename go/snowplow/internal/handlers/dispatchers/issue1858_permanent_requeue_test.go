@@ -75,6 +75,12 @@ const (
 	// (retryable). Neither declares continueOnError.
 	t1858MixedRA         = "t1858-unserved-plus-503"
 	t1858UnavailablePath = "/api/v1/namespaces/x/configmaps/t1858-unavailable"
+	// Review R2-1: the unserved LIST, then a stage that fails another way: a
+	// truncation (its endpointRef Secret does not exist), a userAccessFilter
+	// on a POST (refused, #1281), a write a background resolve does not send.
+	t1858TruncRA      = "t1858-unserved-plus-truncation"
+	t1858UAFRefusedRA = "t1858-unserved-plus-uaf-post"
+	t1858WriteRA      = "t1858-unserved-plus-write"
 	// The body a real apiserver returns for a path of an unserved group.
 	t1858NotFoundBody = `{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure",` +
 		`"message":"the server could not find the requested resource","reason":"NotFound","details":{},"code":404}`
@@ -189,6 +195,18 @@ func t1858World(t *testing.T) (*t1858Server, endpoints.Endpoint, *rest.Config) {
 		t1858MixedRA: t1858RA(t1858MixedRA, `{names: (.agents.items | map(.metadata.name)), cm: .unavailable}`,
 			map[string]any{"name": "agents", "path": t1858UnservedPath},
 			map[string]any{"name": "unavailable", "path": t1858UnavailablePath}),
+		t1858TruncRA: t1858RA(t1858TruncRA, `{names: (.agents.items | map(.metadata.name))}`,
+			map[string]any{"name": "agents", "path": t1858UnservedPath},
+			map[string]any{"name": "ext", "path": "/api/v1/namespaces/x/configmaps",
+				"endpointRef": map[string]any{"name": "t1858-no-such-endpoint", "namespace": "krateo-system"}}),
+		t1858UAFRefusedRA: t1858RA(t1858UAFRefusedRA, `{names: (.agents.items | map(.metadata.name))}`,
+			map[string]any{"name": "agents", "path": t1858UnservedPath},
+			map[string]any{"name": "uafpost", "path": "/api/v1/namespaces/x/configmaps", "verb": "POST",
+				"userAccessFilter": map[string]any{"verb": "list", "resource": "configmaps"}}),
+		t1858WriteRA: t1858RA(t1858WriteRA, `{names: (.agents.items | map(.metadata.name))}`,
+			map[string]any{"name": "agents", "path": t1858UnservedPath},
+			map[string]any{"name": "write", "path": "/api/v1/namespaces/x/configmaps", "verb": "POST",
+				"payload": `{"kind":"ConfigMap","apiVersion":"v1","metadata":{"name":"t1858-w"}}`}),
 		t1858MissingObjRA: t1858RA(t1858MissingObjRA, `{names: (.cm.items | map(.metadata.name))}`,
 			map[string]any{"name": "cm", "path": t1858MissingObjPath}),
 		t1858JQFailRA: t1858RA(t1858JQFailRA, `{x: (.cms.items | error("t1858 deterministic filter error"))}`,
@@ -405,6 +423,37 @@ func TestIssue1858_NotServedPlus503_StaysOperational(t *testing.T) {
 	}
 	if got := classifySeedErr(context.Background(), err); got != seedFailOperational {
 		t.Fatalf("a unit with a retryable failure beside a not-served read must stay operational; classifySeedErr = %d (%v)", got, err)
+	}
+}
+
+// Review R2-1: the failures that are not item errors decide too. After the
+// unserved LIST (a not-served candidate, reported as the resolve's failure),
+// a later stage fails: a truncating exit (its endpointRef cannot be resolved:
+// operational, maybe transient), a refusal of a userAccessFilter on a POST, a
+// write a background resolve does not send. Each keeps the unit operational
+// (re-queued). The first two each fail when their own record is dropped (the
+// truncation record in resolve.go; uaf_non_read.go). The write is refused
+// through its item error (recordItemErrorAs), so it does not reach the
+// unsent-write catch-all (undialled_write.go); that record and the
+// access-stage exit (taken only on a caller cancellation) have no arm.
+func TestIssue1858_NotServedPlusNonItemFailure_StaysOperational(t *testing.T) {
+	for _, c := range []struct{ ra, record string }{
+		{t1858TruncRA, "the truncation record (resolve.go, runStageTraced exit)"},
+		{t1858UAFRefusedRA, "the userAccessFilter refusal record (uaf_non_read.go)"},
+		{t1858WriteRA, "the write's item-error record (recordItemErrorAs)"},
+	} {
+		t.Run(c.ra, func(t *testing.T) {
+			err := t1858SeedOnce(t, c.ra)
+			if err == nil {
+				t.Fatalf("PRE: the resolve must fail")
+			}
+			if !apierrors.IsNotFound(err) {
+				t.Fatalf("PRE: the reported (first) failure must be the unserved LIST's 404; got %v", err)
+			}
+			if got := classifySeedErr(context.Background(), err); got != seedFailOperational {
+				t.Fatalf("a later non-item failure must keep the unit operational (%s); classifySeedErr = %d (%v)", c.record, got, err)
+			}
+		})
 	}
 }
 
