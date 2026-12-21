@@ -146,11 +146,16 @@ func TestS394_SeedTerminalPutSitesAreGenGuarded(t *testing.T) {
 	}
 
 	// The restaction tail reads its guard off ctx, so the PRIMITIVE that drives
-	// it must capture at entry; seedOneWidget captures inline.
-	if !s394FuncCalls(t, "phase1_pip_seed.go", "seedOneRestaction", "seedTerminalGuardFor") ||
-		!s394FuncCalls(t, "phase1_pip_seed.go", "seedOneRestaction", "withSeedTerminalGuard") {
-		t.Errorf("#394: seedOneRestaction must capture the guard at seed entry (seedTerminalGuardFor) and carry it " +
+	// it must capture at entry; seedOneWidget captures inline. #1850: the
+	// primitive is seedOneRestactionAt (seedOneRestaction is its unpaginated
+	// call).
+	if !s394FuncCalls(t, "phase1_pip_seed.go", "seedOneRestactionAt", "seedTerminalGuardFor") ||
+		!s394FuncCalls(t, "phase1_pip_seed.go", "seedOneRestactionAt", "withSeedTerminalGuard") {
+		t.Errorf("#394: seedOneRestactionAt must capture the guard at seed entry (seedTerminalGuardFor) and carry it " +
 			"to the tail on resCtx (withSeedTerminalGuard)")
+	}
+	if !s394FuncCalls(t, "phase1_pip_seed.go", "seedOneRestaction", "seedOneRestactionAt") {
+		t.Errorf("#394: seedOneRestaction must be the unpaginated call of seedOneRestactionAt")
 	}
 	if !s394FuncCalls(t, "phase1_pip_seed.go", "seedOneWidget", "seedTerminalGuardFor") {
 		t.Errorf("#394: seedOneWidget must capture the guard at seed entry (seedTerminalGuardFor)")

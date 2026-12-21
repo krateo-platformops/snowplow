@@ -231,6 +231,17 @@ type navWidgetEntry struct {
 	// reads is the resolved shape. Filled in by snapshot() from the harvester's
 	// per-coordinate record (noteNavDeclared).
 	DeclaresNav bool
+
+	// RESTAction (#1850) marks a declared child whose /call path the RESTAction
+	// handler serves (HandlerKey), not the widgets handler: a page lists it in
+	// its resourcesRefs (a form's option source, for example) and the browser
+	// calls it as a RESTAction. It is not a widget: the walk does not resolve it
+	// as one, it declares no children and no nav items (a known LEAF of the
+	// declared tree), and it is built through the RESTAction seed under the
+	// class's identity, at the pagination its path carries. Such entries come
+	// only from declaredSnapshot(), never from snapshot(): every widget seed loop
+	// reads snapshot().
+	RESTAction bool
 }
 
 // navWidgetHarvester accumulates the deduplicated navigation widget
@@ -268,6 +279,11 @@ type navWidgetHarvester struct {
 	// declared nav items (noteNavDeclared). Folded into every entry of the
 	// coordinate by snapshot().
 	navDeclared map[string]bool
+	// restActions (#1850) — the RESTAction children the walk reached
+	// (harvestRESTActionChild), by entry key. Kept apart from `entries`, which
+	// every widget seed loop drains: a RESTAction is not a widget. Read by
+	// declaredSnapshot() for the first-login lane's declared tree.
+	restActions map[string]navWidgetEntry
 
 	// ── 1.12.7 / #220 — PER-PASS COVERAGE OBSERVATION. Four sets, written
 	// under the mu above (no new lock), read ONLY by recordWalkCoverage
@@ -598,6 +614,59 @@ func (h *navWidgetHarvester) harvestNavWidget(w *unstructured.Unstructured, gvr 
 	}
 }
 
+// harvestRESTActionChild records a declared child whose /call path the
+// RESTAction handler serves (#1850), with the pagination that path carries
+// (the pagination the RESTAction handler derives for it). First write wins, as
+// for a widget; the entry takes the next nav-order stamp, so it sits in the
+// declared tree where the walk met it. Nil-safe.
+func (h *navWidgetHarvester) harvestRESTActionChild(gvr schema.GroupVersionResource, ns, name string, pg prewarmPagination) {
+	if h == nil || name == "" {
+		return
+	}
+	key := navWidgetHarvestKey(gvr, ns, name, pg.PerPage, pg.Page)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, seen := h.restActions[key]; seen {
+		return
+	}
+	if h.restActions == nil {
+		h.restActions = map[string]navWidgetEntry{}
+	}
+	seq := h.navSeq
+	h.navSeq++
+	rootIdx := h.curRoot
+	if rootIdx < 0 {
+		rootIdx = 0
+	}
+	h.restActions[key] = navWidgetEntry{
+		GVR:        gvr,
+		Namespace:  ns,
+		Name:       name,
+		Pagination: pg,
+		NavOrder:   seq,
+		RootIndex:  rootIdx,
+		RESTAction: true,
+		// A RESTAction declares no children and no nav items: a known leaf.
+		NavKnown: true,
+	}
+}
+
+// declaredSnapshot is the declared tree the first-login lane reads (#1850): the
+// harvested widgets (snapshot) plus the RESTAction children the walk reached.
+func (h *navWidgetHarvester) declaredSnapshot() []navWidgetEntry {
+	out := h.snapshot()
+	if h == nil {
+		return out
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, e := range h.restActions {
+		e.owner = h
+		out = append(out, e)
+	}
+	return out
+}
+
 // navWidgetHarvestKey is the canonical dedup key for harvested
 // navigation widgets. The tuple matches the dispatcher's serve-time
 // key shape for widgets (dispatchCacheLookupKey at helpers.go:174 takes
@@ -641,6 +710,14 @@ func (h *navWidgetHarvester) forgetCoordinate(gvr schema.GroupVersionResource, n
 			continue
 		}
 		delete(h.entries, k)
+		dropped++
+	}
+	// #1850 — a gone RESTAction child leaves the declared tree the same way.
+	for k, e := range h.restActions {
+		if e.GVR != gvr || e.Namespace != ns || e.Name != name {
+			continue
+		}
+		delete(h.restActions, k)
 		dropped++
 	}
 	// 1.12.7 observability — count the EFFECT, at the removal. One widget can
@@ -915,14 +992,6 @@ func seedSkipDecision(ctx context.Context, mode seedScopeMode, handle cacheHandl
 			return false
 		}
 		pipSeedFreshSkipTotal.Add(1)
-		// #105 seeded-set: a fresh-skip means "this (target,cohort) cell IS warm this
-		// boot" (a live cell under the production key). It belongs in the seeded SET
-		// even though it did no Put this pass — the union "Put ∪ fresh-skip" = "warm
-		// targets reached this boot" is the set whose GROWTH is the forward-progress
-		// signal (design §5.0/§As-built). Marking here is what makes a stable
-		// re-walk (every healthy cohort fresh-skipped) read as "no growth" without
-		// false-negativing on the TTL re-Put oscillation a count would suffer.
-		cache.BootSeededSetFromContext(ctx).Mark(key)
 		slog.Default().Debug("phase1.seed.fresh_skip",
 			slog.String("subsystem", "cache"),
 			slog.String("class", class),
@@ -1058,7 +1127,20 @@ var seedObjectsGetFn = objects.Get
 // (seedRestactionResolveAndPutProd); only the _test.go falsifier reassigns it.
 var seedRestactionResolveAndPutFn = seedRestactionResolveAndPutProd
 
+// seedOneRestaction seeds a RESTAction's unpaginated cell: the cell of every
+// RESTAction unit the engine enumerates (a widget's apiRef, a proactive ref).
 func seedOneRestaction(ctx context.Context, ref templatesv1.ObjectReference, authnNS string, mode seedScopeMode) error {
+	return seedOneRestactionAt(ctx, ref, unpaginatedPrewarm, authnNS, mode)
+}
+
+// seedOneRestactionAt seeds the RESTAction's cell at pagination pg (#1850): a
+// RESTAction a page declares as a child is called by the browser at the
+// pagination its /call path carries, and the RESTAction handler keys and
+// resolves the call with it. pg is normalized as the handler normalizes a
+// /call's query (normalizePagination), so the zero value is the unpaginated
+// cell.
+func seedOneRestactionAt(ctx context.Context, ref templatesv1.ObjectReference, pg prewarmPagination, authnNS string, mode seedScopeMode) error {
+	pg = newPrewarmPagination(pg.PerPage, pg.Page)
 	// #1233 — the key is minted and the resolve runs only on a complete RBAC
 	// snapshot: the store admits no write of a resolve that began before it, so a
 	// unit run earlier would be refused and leave its cell cold.
@@ -1099,7 +1181,7 @@ func seedOneRestaction(ctx context.Context, ref templatesv1.ObjectReference, aut
 	key, handle, inputs := dispatchCacheLookupKey(ctx, "restactions",
 		refGV.Group, refGV.Version, ref.Resource,
 		ref.Namespace, ref.Name,
-		-1, -1, nil)
+		pg.PerPage, pg.Page, nil)
 	// Ship 0.30.188 — diagnostic slog: emit the seed-side cache key +
 	// its components so it can be diff'd against the dispatcher_get and
 	// per_user_fallback_put log lines at widgets.go / restactions.go.
@@ -1107,7 +1189,7 @@ func seedOneRestaction(ctx context.Context, ref templatesv1.ObjectReference, aut
 		key, inputs, "restactions",
 		refGV.Group, refGV.Version, ref.Resource,
 		ref.Namespace, ref.Name,
-		-1, -1, nil)
+		pg.PerPage, pg.Page, nil)
 	if handle == nil || key == "" {
 		// L1 disabled OR no identity on ctx — defensive skip. PIP's
 		// cohort ctx ALWAYS installs WithUserInfo, so an empty key here
@@ -1367,6 +1449,12 @@ func seedRestactionResolveAndPutProd(
 	// #904 — the seed's stage outcomes, kept on the entry so an L1 hit of the
 	// seeded cell answers with the header a cold resolve would have.
 	resCtx, stageOutcomes := restactionsapi.WithStageOutcomes(resCtx)
+	// #1850 — resolved at the pagination the key folds (seedOneRestactionAt),
+	// as the RESTAction handler resolves the call it keys.
+	perPage, page := -1, -1
+	if inputs != nil {
+		perPage, page = normalizePagination(inputs.PerPage, inputs.Page)
+	}
 	res, err := restactions.Resolve(resCtx, restactions.ResolveOptions{
 		In: cr,
 		// Ship 0.30.230 fix-at-root: SArc is the SA *rest.Config carried
@@ -1375,8 +1463,8 @@ func seedRestactionResolveAndPutProd(
 		// the `<user>-clientconfig` Secret fetch.
 		SArc:    rcFromCtx(resCtx),
 		AuthnNS: authnNS,
-		PerPage: -1,
-		Page:    -1,
+		PerPage: perPage,
+		Page:    page,
 	})
 	if err != nil {
 		return fmt.Errorf("resolve RESTAction %s/%s: %w", ref.Namespace, ref.Name, err)
@@ -1460,13 +1548,6 @@ func seedRestactionResolveAndPutProd(
 	// #643 PR-C — an accepted terminal Put: a gvr-discovered resume may skip
 	// this unit while the cell stays exactly this Put (no-op off that scope).
 	markPassDone(resCtx, key, entry)
-	// #105 seeded-set: a genuine Put is the primary "warm target reached this
-	// boot" event — record it (same site as the resolves counter, §As-built).
-	// Keyed on the full per-cohort `key`, so a genuinely-new cohort reaching this
-	// target GROWS the seeded SET (forward progress); a TTL re-Put of an
-	// already-member key is a no-op Mark (no growth) so it correctly reads as "no
-	// net progress." nil-set-safe off the boot path.
-	cache.BootSeededSetFromContext(ctx).Mark(key)
 
 	// Record the self-dep + ensure the informer for the RESTAction GVR
 	// is wired (AC-PIP.5 — without this the refresher never wakes for
@@ -1869,9 +1950,6 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	pipBindingSetSeedResolvesTotal.Add(1)
 	// #643 PR-C — see seedRestactionResolveAndPutProd.
 	markPassDone(resCtx, key, entry)
-	// #105 seeded-set — mirror of seedOneRestaction: record this genuine widget
-	// Put into the boot-convergence seeded SET (keyed on the full per-cohort key).
-	cache.BootSeededSetFromContext(ctx).Mark(key)
 
 	// Record widget deps — self + apiRef + render-eligible
 	// resourcesRefs. Matches widgets.go:230. recordWidgetDeps ensures

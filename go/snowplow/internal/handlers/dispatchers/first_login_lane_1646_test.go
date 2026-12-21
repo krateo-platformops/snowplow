@@ -324,10 +324,15 @@ func TestL1646_AnUnknownNavBoundary_BuildsWhatIsKnown_CountsIt_AndHandsTheClassB
 
 func TestL1646_ACallDuringTheLanesBuildJoinsIt_ExactlyOneResolve(t *testing.T) {
 	env := l1646Setup(t, "newbie")
+	// #1849: every resolve below is held, so the arm's first unit must not wait
+	// for a slot behind the held Nav: the width admits the whole landing set.
+	env.lane.widthF = func() int { return len(env.landing) }
 	gate := make(chan struct{})
-	entered := make(chan struct{}, 8)
-	restore := setWidgetsResolveForTest(func(ctx context.Context, _ widgets.ResolveOptions) (*widgets.Widget, error) {
-		env.resolve.Add(1)
+	// #1849: the lane builds the class's units concurrently, so every landing
+	// unit may be resolving here at once; each one enters once.
+	entered := make(chan struct{}, 4*len(env.landing))
+	restore := setWidgetsResolveForTest(func(ctx context.Context, o widgets.ResolveOptions) (*widgets.Widget, error) {
+		env.countResolve(o.In.GetName())
 		entered <- struct{}{}
 		<-gate
 		return h1WidgetUnstructured(map[string]any{}), nil
@@ -337,7 +342,8 @@ func TestL1646_ACallDuringTheLanesBuildJoinsIt_ExactlyOneResolve(t *testing.T) {
 	ctx := l262CustomerCtx("newbie", []string{l262Group})
 	first := env.landing[0]
 	l1646Login(t, env, "newbie")
-	<-entered // the lane is resolving the first landing unit
+	<-entered // the lane is resolving
+	l1646WaitFor(t, "the lane to resolve the first landing unit", func() bool { return env.resolvesOf(first.Name) == 1 })
 
 	key, _ := l1646Key(t, ctx, first)
 	if !buildInFlight(key) {
@@ -346,7 +352,7 @@ func TestL1646_ACallDuringTheLanesBuildJoinsIt_ExactlyOneResolve(t *testing.T) {
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() { done <- l1646Serve(env, ctx, first) }()
 	l1646WaitFor(t, "the /call to join the build", func() bool { return buildJoinWaiting.Load() == 1 })
-	if got := env.resolve.Load(); got != 1 {
+	if got := env.resolvesOf(first.Name); got != 1 {
 		t.Fatalf("the joiner must not resolve while the build is in flight: resolves=%d", got)
 	}
 	close(gate) // the lane finishes; the /call wakes and hits
@@ -519,9 +525,10 @@ func TestL1646_ACutLaneHandsTheClassBack(t *testing.T) {
 	laneHandBackFn = func(key string) { prevHB(key); handed <- struct{}{} }
 	t.Cleanup(func() { laneHandBackFn = prevHB })
 	started := make(chan struct{})
+	var startedOnce sync.Once // #1849: several units are in flight at once
 	prevBuild := laneBuildFn
 	laneBuildFn = func(ctx context.Context, _ rePrewarmDeps, _ reseedRequest) error {
-		close(started)
+		startedOnce.Do(func() { close(started) })
 		<-ctx.Done() // the process is shutting down mid-build
 		return ctx.Err()
 	}

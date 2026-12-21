@@ -37,6 +37,11 @@ type reseedRequest struct {
 	isWidget bool
 	widget   navWidgetEntry              // valid when isWidget
 	ra       templatesv1.ObjectReference // valid when !isWidget
+	// raPagination (#1850) is the RESTAction cell's pagination (valid when
+	// !isWidget): what the RESTAction handler derives from the /call path of a
+	// RESTAction a page declares. Normalized like a /call's query, so the zero
+	// value is the unpaginated cell, the cell of every other RESTAction unit.
+	raPagination prewarmPagination
 }
 
 // reseedCohortCtx builds the per-target reseed context: a timeout-bounded cohort
@@ -56,7 +61,7 @@ func reseedUnderCurrentIdentity(cohortCtx context.Context, deps rePrewarmDeps, r
 	if req.isWidget {
 		return seedOneWidgetFn(cohortCtx, req.widget, deps.authnNS, mode)
 	}
-	return seedOneRestactionFn(cohortCtx, req.ra, deps.authnNS, mode)
+	return seedOneRestactionFn(cohortCtx, req.ra, req.raPagination, deps.authnNS, mode)
 }
 
 // reseedOnce runs one target under a fresh per-target cohort ctx.

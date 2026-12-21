@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -52,16 +53,22 @@ func l1728GateSeams(t *testing.T) (hold func() (release func())) {
 	}
 }
 
-// l1728ParkLaneAtTheNav makes the lane's Nav unit (and only it: the shell units
-// before it pass) park on the real gate with its claim unstarted. The returned
-// channel yields the gate's release once the lane is parked.
+// l1728ParkLaneAtTheNav makes the lane's Nav unit park on the real gate with its
+// claim unstarted. The returned channel yields the gate's release once the
+// lane's landing-set derivation asks for the Nav.
+//
+// #1849: the gate is taken BEFORE the lane starts. The lane dispatches the Nav
+// first, on its own goroutine, beside the derivation; under these seams the
+// width is one (the ceiling admits one unit), so the Nav is the one unit in
+// flight and it parks on the gate, whichever goroutine reaches it first.
 func l1728ParkLaneAtTheNav(t *testing.T) <-chan func() {
 	t.Helper()
-	hold := l1728GateSeams(t)
+	release := l1728GateSeams(t)()
 	out := make(chan func(), 1)
+	var once sync.Once
 	prev := laneMenuObjectFn
 	laneMenuObjectFn = func(ctx context.Context, d rePrewarmDeps, id cache.LearnedIdentity, u navWidgetEntry) (map[string]any, error) {
-		out <- hold()
+		once.Do(func() { out <- release })
 		return prev(ctx, d, id, u)
 	}
 	t.Cleanup(func() { laneMenuObjectFn = prev })
@@ -257,6 +264,7 @@ func TestL1728_F2_ARestactionUnitParkedOnTheGate_SkipsWhenAnotherPathStoredItsCe
 // claim is left.
 func TestL1728_F3_ThePromotersCtxCancelledMidBuild_WakesEveryJoiner_EachResolvesForItself(t *testing.T) {
 	env, g := l1718Setup(t)
+	l1849OneUnitAtATime(env)
 	lead := g.hold("ishell") // park the lane on an earlier unit: chip's claim stays unstarted
 	chipGate := g.hold("chip")
 	chip := l1718Unit(t, env, "chip")

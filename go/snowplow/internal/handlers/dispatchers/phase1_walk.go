@@ -1814,6 +1814,11 @@ func (w *phase1Walker) descendChildren(ctx context.Context, gvr schema.GroupVers
 			continue
 		}
 		w.visited[key] = struct{}{}
+		// #1850 — a child the RESTAction handler serves is not a widget: it is
+		// recorded as a RESTAction leaf of the declared tree, never resolved here.
+		if w.takeRESTActionChild(ctx, child, ref) {
+			continue
+		}
 
 		// Fetch the child widget CR under the SA-credentialed ctx. The
 		// resolver mutates the object in place, so a fresh fetch per
@@ -2045,6 +2050,31 @@ func extractResourcesRefsItems(obj map[string]any) []navChildRef {
 // key the visited-set is keyed on.
 func navWidgetEndpointKey(ref templatesv1.ObjectReference) string {
 	return ref.APIVersion + "|" + ref.Resource + "|" + ref.Namespace + "|" + ref.Name
+}
+
+// takeRESTActionChild (#1850) classifies a declared child by the handler that
+// serves its /call path: HandlerKey, the routing the /call dispatcher applies
+// (handlers.Dispatcher), not a second classifier. A child the RESTAction handler
+// serves is a RESTAction, not a widget. Resolving it as a widget failed on every
+// walk (phase1.walk.child_resolve_failed) and left its nav boundary unknown, so
+// every page that lists it (a form's option source, for example) was an
+// unknown subtree for the first-login lane. It is recorded instead as a
+// RESTAction child of the declared tree, with the pagination its path carries
+// (the pagination the RESTAction handler derives for that path): a known leaf,
+// built through the RESTAction seed under the class's identity, as the
+// browser's call for it is served. It reports whether it took the child; every
+// other child is walked as before. Both descent loops call it, after the
+// visited check.
+func (w *phase1Walker) takeRESTActionChild(ctx context.Context, child navChildRef, ref templatesv1.ObjectReference) bool {
+	// The dispatcher routes on the parsed group version as it is, a parse error
+	// included (a zero GroupVersion): so does this.
+	gv, _ := schema.ParseGroupVersion(ref.APIVersion)
+	if HandlerKey(gv, ref.Resource) != restActionsHandlerKey {
+		return false
+	}
+	w.navWidgetHarvester.harvestRESTActionChild(gv.WithResource(ref.Resource), ref.Namespace, ref.Name,
+		prewarmPaginationFor(ctx, child.Path))
+	return true
 }
 
 // declareChild is the step BOTH descent loops (descendChildren and the deep-page
