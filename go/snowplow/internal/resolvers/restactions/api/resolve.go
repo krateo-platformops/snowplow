@@ -425,12 +425,11 @@ func (r *resolveRun) recordItemErrorAs(reason string, mu *sync.Mutex, itemErrs *
 // bump of the per-identity forbidden sink at the same site, for the same item,
 // as the stage-error bump. external is false: nothing was dialed.
 func (r *resolveRun) recordRBACDeny(dictMu *sync.Mutex, itemErrs *stageSlots, id string, i int, call httpcall.RequestOptions, deny error) {
-	msg := deny.Error()
 	var itemErr error
 	if !call.ContinueOnError {
 		itemErr = fmt.Errorf("api %s item %d failed: %w", id, i, deny)
 	}
-	r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, canonicalForbiddenBody(msg), errSample(deny), itemErr)
+	r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, canonicalForbiddenBody(canonicalAnswerOf(deny)), errSample(deny), itemErr)
 	notePerIdentityForbidden(r.ctx, false)
 }
 
@@ -439,8 +438,9 @@ func (r *resolveRun) recordRBACDeny(dictMu *sync.Mutex, itemErrs *stageSlots, id
 // error a stage without continueOnError would carry (never, by the classifier),
 // and a bump of the per-identity definite-answer sink at the same site, for the
 // same item, as the stage-error bump. Not external: branch C's SA dial is not an
-// external touch.
-func (r *resolveRun) recordDefiniteNotFound(dictMu *sync.Mutex, itemErrs *stageSlots, id string, i int, call httpcall.RequestOptions, msg string) {
+// external touch. notFound is definiteNotFoundMessage's canonical answer.
+func (r *resolveRun) recordDefiniteNotFound(dictMu *sync.Mutex, itemErrs *stageSlots, id string, i int, call httpcall.RequestOptions, notFound canonicalAnswer) {
+	msg := notFound.msg
 	var itemErr error
 	if !call.ContinueOnError {
 		itemErr = fmt.Errorf("api %s item %d failed: %s", id, i, msg)
@@ -448,7 +448,7 @@ func (r *resolveRun) recordDefiniteNotFound(dictMu *sync.Mutex, itemErrs *stageS
 	// #1319 — its own closed code (NotFoundForRequester, a denial for the
 	// client), not the NotFound a plain 404 reads: the errorKey body is the
 	// same canonical 404 Status.
-	r.recordItemErrorAs(StageReasonNotFoundForRequester, dictMu, itemErrs, id, i, call.ErrorKey, canonicalNotFoundBody(msg), ownSample(msg), itemErr)
+	r.recordItemErrorAs(StageReasonNotFoundForRequester, dictMu, itemErrs, id, i, call.ErrorKey, canonicalNotFoundBody(notFound), ownSample(msg), itemErr)
 	notePerIdentityForbidden(r.ctx, false)
 }
 
@@ -1403,7 +1403,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			// still counted where it is recorded below (predial_total{denied},
 			// the stage-error and per-identity sinks).
 			regateDenied := isRegateDenied(ierr)
-			var definiteNF string
+			var definiteNF canonicalAnswer
 			var isDefiniteNF bool
 			if !regateDenied {
 				definiteNF, isDefiniteNF = classifyAuthorizedNotFound(call, ierr)
@@ -1827,8 +1827,12 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		// failure unchanged since the cell's previous round DEBUG
 		// (failure_log.go). Every occurrence is still recorded and counted
 		// below.
-		ownDenied, isOwnDenied := classifyOwnDialForbidden(gctx, apiCall, call, res)
-		ownNotFound, isOwnNotFound := classifyOwnDialNotFound(gctx, apiCall, call, res)
+		// #1811 — each answer is rebuilt from the request's coordinates: its
+		// body (with the object it names) is recorded below, and everywhere
+		// else only its canonical text is read.
+		ownDeniedAns, isOwnDenied := classifyOwnDialForbidden(gctx, apiCall, call, res)
+		ownNotFoundAns, isOwnNotFound := classifyOwnDialNotFound(gctx, apiCall, call, res)
+		ownDenied, ownNotFound := ownDeniedAns.msg, ownNotFoundAns.msg
 		var failLevel slog.Level
 		switch {
 		case isOwnDenied:
@@ -1892,10 +1896,10 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		}
 		// F2 / N1 (classified above): the identity-free canonical bodies.
 		if isOwnDenied {
-			accumVal, bumpMsg, bump = canonicalForbiddenBody(ownDenied), ownDenied, ownSample(ownDenied)
+			accumVal, bumpMsg, bump = canonicalForbiddenBody(ownDeniedAns), ownDenied, ownSample(ownDenied)
 		}
 		if isOwnNotFound {
-			accumVal, bumpMsg, bump = canonicalNotFoundBody(ownNotFound), ownNotFound, ownSample(ownNotFound)
+			accumVal, bumpMsg, bump = canonicalNotFoundBody(ownNotFoundAns), ownNotFound, ownSample(ownNotFound)
 		}
 		var itemErr error
 		if !call.ContinueOnError {

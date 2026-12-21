@@ -522,6 +522,12 @@ func TestPrewarmPagination966_SiteCheck(t *testing.T) {
 					if !ok {
 						return true
 					}
+					if id.Name == "seedWidgetKey" && len(x.Args) == 4 {
+						// #1718 — the seed's one key derivation takes the pagination VALUE;
+						// its fields are the key's perPage and page.
+						keys = append(keys, [3]string{id.Name, expr(x.Args[3]) + ".PerPage", expr(x.Args[3]) + ".Page"})
+						return true
+					}
 					i, ok := s966KeyCalls[id.Name]
 					if !ok || len(x.Args) <= i+1 {
 						return true

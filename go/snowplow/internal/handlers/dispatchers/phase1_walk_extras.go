@@ -91,6 +91,16 @@ func childWalkExtras(cr map[string]any, merged map[string]any) map[string]any {
 	return out
 }
 
+// declaresEachExtra reports whether the widget cr declares every one of extras in
+// spec.keyExtras: whether a resolve with them would drop none
+// (widgets.StripRequestExtras, the rule Resolve and the key share, #1793). A seed
+// unit or a drain job was collected with extras its widget declared then; when the
+// live widget no longer declares each of them there is no cell per value to warm.
+func declaresEachExtra(cr map[string]any, extras map[string]any) bool {
+	_, dropped := widgets.StripRequestExtras(cr, extras)
+	return dropped == 0
+}
+
 // walkKeyExtras is the extras a walked or seeded cell's key folds: the child's
 // effectiveKeyExtras for the extras it is walked with. nil for none, which is
 // the key the walk has always used (it resolves with no request extras).

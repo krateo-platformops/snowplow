@@ -433,7 +433,7 @@ func iterateApiRefPages(
 		// extra the job was collected with, there is no cell per value to
 		// warm, and resolving with them would store the page under a key that
 		// leaves them out. Stop, as the seed does (#859).
-		if !requestExtrasFullyDeclared(got.Unstructured.Object, extras) {
+		if !declaresEachExtra(got.Unstructured.Object, extras) {
 			log.InfoContext(ctx, "phase1.walk.apiref_pagination.extras_undeclared",
 				slog.String("subsystem", "cache"),
 				slog.String("gvr", gvr.String()),
@@ -570,6 +570,11 @@ func iterateApiRefPages(
 			}
 			childRef, ok := objects.ParseCallPathToObjectRef(child.Path)
 			if !ok {
+				continue
+			}
+			// #74 Class 5 skip and #1646 declared edge: the same helper as
+			// descendChildren.
+			if !w.declareChild(gvr, in, childRef) {
 				continue
 			}
 			// #1792 — the same visit rule as the page-1 children loop

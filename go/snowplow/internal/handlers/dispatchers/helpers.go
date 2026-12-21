@@ -25,7 +25,6 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets"
 	"github.com/krateo-platformops/snowplow/internal/slowcall"
-	"github.com/krateo-platformops/snowplow/internal/viewercontext"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 )
@@ -452,142 +451,9 @@ func unionForKey(apiRefInline, rrtInline, request map[string]any) map[string]any
 // all-empty result (backward-compat). Mechanism-uniform (feedback_no_special_cases):
 // no widget-name / route / GVR table — every widget folds exactly what it declares.
 func filterDeclaredKeyExtras(cr map[string]any, requestExtras map[string]any) map[string]any {
-	declared := widgets.GetKeyExtras(cr)
-	if len(declared) == 0 || len(requestExtras) == 0 {
-		return map[string]any{}
-	}
-	out := make(map[string]any, len(declared))
-	for _, k := range declared {
-		if v, ok := requestExtras[k]; ok {
-			out[k] = v
-		}
-	}
-	return out
-}
-
-// requestExtrasFullyDeclared is the F6 self-quarantine predicate (arch-ruled
-// 2026-07-13, docs/f6-chrome-route-key-design-2026-07-12.md §4). It reports
-// whether EVERY per-request extra key the client supplied is DECLARED in the
-// widget's spec.keyExtras — i.e. filterDeclaredKeyExtras dropped NOTHING.
-//
-// WHY IT EXISTS (the leak F6 would otherwise open). Dropping undeclared request
-// extras from the KEY removes the pre-F6 self-quarantine: two users A,B in the
-// SAME BindingUID cohort, an UNDECLARED widget whose OWN widgetDataTemplate reads
-// extras.foo. A sends ?extras={"foo":"evil"}; F6 drops foo → A's effective key
-// extras == {} == B's → IDENTICAL per-cohort ComputeKey. But A's RAW extras still
-// reach widgets.Resolve, so A's rendered body embeds foo=evil. Pre-F6 the foo
-// fold partitioned A's cell away from B's; post-F6 A's evil body would be Put into
-// the SHARED cohort cell (widgets.go genuine-Put) and B would hit it. The guard
-// makes the polluting request DECLINE that Put: A still gets its correct
-// per-request 200, but never writes the shared cell, so B misses and resolves
-// clean. Clean requests (no undeclared extras) and the declared corpus pay
-// nothing — only a request carrying extras the widget did NOT declare is quarantined.
-//
-// IDENTITY-DIMENSION EXEMPTION — WHY IT IS SAFE (rewritten for A-3, 1.12.3).
-//
-// Identity keys (username / groups / displayName) are EXEMPT from this
-// quarantine. The 1.7.11 fix introduced the exemption for the right practical
-// reason and the wrong stated one, so here is the actual justification:
-//
-//	An identity key can only reach the resolve dict AT ALL if the widget
-//	DECLARES it — widgets.Resolve strips every undeclared identity key from
-//	opts.Extras before mergeExtras (sanitizeUndeclaredViewerContextExtras,
-//	internal/resolvers/widgets/resolve.go). And a DECLARED one cannot pollute a
-//	shared cell either: declared in spec.identityContext means DeclaredIdentity
-//	overwrites it with the JWT's own value server-side, so it is not
-//	client-controlled; declared in spec.keyExtras means it PARTITIONS the key, so
-//	a spoofed value self-quarantines into a cell only that value can reach.
-//
-// So the exemption is now true BY CONSTRUCTION rather than by assertion. The
-// 1.7.11 comment claimed identity keys are "never a shared-cell body-pollution
-// risk" because the cell is BindingUID-keyed; that argued about the KEY
-// dimension and was simply false about the RESOLVE-INPUT dimension, which is the
-// A-3 defect. Do not restore that reasoning — restore the sanitiser if it ever
-// goes missing.
-//
-// WHAT THE 1.7.11 FIX WAS PROTECTING, and still is. The frontend's
-// buildExtrasParam sends identity keys (username, displayName) on the wire
-// whenever SNOWPLOW_IDENTITY_INJECTION is off. Without the exemption a declared
-// widget carrying them was judged "undeclared" and DECLINED every Put, so its
-// content was never cached and every revisit MISSed — the 14/14-same-key,
-// 0/14-hit west4 failure. Tightening this predicate to demand an
-// identityContext declaration reintroduces exactly that, and unfixably, because
-// GetIdentityContext is enum-filtered to {username, groups} so displayName can
-// never be declared. TestFARCH_F6_7_RevisitHit_IdentityExtrasExempt is the
-// regression guard; do not "fix" it by changing the test.
-//
-// The quarantine still fires for a genuinely-undeclared, BODY-affecting
-// NON-identity request key (the F6-6 `foo` case) — that is the only shared-cell
-// pollution this guard exists to stop, and the only one still reachable.
-//
-// viewerContextKeys is the closed set the frontend can put on the wire as a fact
-// about the viewer: identity (audit §1: buildExtrasParam sends username +
-// displayName when not injecting; groups is the other A2 identityContext enum
-// value) and the viewer's IANA time zone, tz (client-asserted: not in the JWT,
-// never an identityContext value, so never injected). Not a widget-name/route
-// table (feedback_no_special_cases) — a fixed, mechanism-level vocabulary. It is
-// duplicated (not shared) with the twin in internal/resolvers/widgets/resolve.go,
-// and both are pinned to each other and to internal/viewercontext (which also
-// owns per-key VALUE validation, applied at the request edge) by
-// TestA3_ViewerContextVocabularyIsInSync.
-//
-// tz and the Put quarantine: an UNDECLARED tz is stripped from the resolve input
-// by widgets.Resolve, so it cannot shape the body and the Put is safe — the same
-// by-construction argument as the identity keys. A DECLARED tz partitions the
-// key (a forged value reaches only its own cell). One exception, below, in
-// requestExtrasFullyDeclared: an inline-embedding parent.
-var viewerContextKeys = map[string]struct{}{
-	"username":    {},
-	"groups":      {},
-	"displayName": {},
-	"tz":          {},
-}
-
-// Returns TRUE (fully declared → safe to Put) when the request carries no extras,
-// or when every supplied key is EITHER declared in spec.keyExtras OR is an
-// identity-dimension key. Returns FALSE (decline the Put) when at least one
-// supplied key is a genuinely-undeclared, non-identity request key. Reuses
-// widgets.GetKeyExtras — no new mechanism, no widget-name/route table.
-func requestExtrasFullyDeclared(cr map[string]any, requestExtras map[string]any) bool {
-	if len(requestExtras) == 0 {
-		return true // nothing supplied → nothing to quarantine
-	}
-	declared := widgets.GetKeyExtras(cr)
-	declaredSet := make(map[string]struct{}, len(declared))
-	for _, k := range declared {
-		declaredSet[k] = struct{}{}
-	}
-	for k := range requestExtras {
-		if _, ok := declaredSet[k]; ok {
-			continue // author-declared keyExtras key — partitions the key, safe
-		}
-		if _, ok := viewerContextKeys[k]; ok {
-			// A2/A6 identity axis, or the client-asserted tz: widgets.Resolve strips
-			// it when undeclared, so it never shapes the body — except for an
-			// inline-embedding parent, whose embedded children receive the RAW
-			// request extras (embedInlineChildren) and may declare it themselves
-			// while the parent cell is not partitioned by it. The identity keys
-			// are already covered there by the per-user inline marker
-			// (inlineParentIdentityForKey); a client-asserted key is not.
-			if !(viewercontext.ClientAsserted(k) && hasInlineGETRef(cr)) {
-				continue
-			}
-		}
-		// #777 b′ — an undeclared request extra can only shape the body through
-		// an extras-reading spec surface (apiRef, widgetDataTemplate,
-		// resourcesRefsTemplate). A widget with none of them renders the same
-		// bytes whatever extras arrive, so its body is safe in the declared-only
-		// cell: the key is unchanged (filterDeclaredKeyExtras already drops these
-		// keys). Decided here, at the first undeclared key, so the exemption
-		// counter moves only when it changed the outcome — the same population
-		// the decline counter would otherwise have counted.
-		if widgets.WidgetReadsNoRequestExtras(cr) {
-			bumpWidgetUndeclaredExtrasExempt()
-			return true
-		}
-		return false // a genuinely-undeclared body-affecting request extra → quarantine
-	}
-	return true
+	// #1793: the SAME function Resolve strips with (widgets.StripRequestExtras),
+	// so the key and the resolve input cannot name different sets.
+	return widgets.FilterDeclaredKeyExtras(cr, requestExtras)
 }
 
 // effectiveKeyExtras is the SINGLE shared derivation of the "effective key

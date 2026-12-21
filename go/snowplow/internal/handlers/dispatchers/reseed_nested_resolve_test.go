@@ -188,6 +188,9 @@ func TestRefresherReMint_TerminalResets_NestedApistageUntouched(t *testing.T) {
 	}
 	term0, _ := store.GetNoTouch(termKey)
 	api0, _ := store.GetNoTouch(apiKey)
+	// #1724: the re-mint window applies to UNTRACKED cells only (a tracked cell has no max entry age).
+	cache.MarkKeyUntrackedForTest(termKey)
+	cache.MarkKeyUntrackedForTest(apiKey)
 
 	// (2) Age BOTH cells into the lead window by real elapse.
 	time.Sleep(2300 * time.Millisecond)
