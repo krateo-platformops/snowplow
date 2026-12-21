@@ -133,26 +133,50 @@ a deterministic `fmt.Sprintf("%v", …)` so the key still varies with content.
     from the JWT), and the full request identity for an inline-embedding
     parent.
 
-  Undeclared request extras still reach the resolve's jq dict unchanged —
-  they affect the *body*, never the *key*. To keep that from polluting the
-  shared per-cohort cell, a request carrying extras the widget did **not**
-  declare is served its own correct body but the result is **not written to
-  the cache** (`requestExtrasFullyDeclared` — the self-quarantine guard). A
-  widget whose output genuinely varies on a request extra **must declare that
-  key in `spec.keyExtras`**.
+  **Undeclared request extras are dropped (#1793).** `widgets.Resolve` removes every
+  request extra the widget does not declare in `spec.keyExtras` before it resolves, at
+  the same point and with the same function (`FilterDeclaredKeyExtras`) the cache key
+  uses. The widget therefore never sees an extra the key does not describe: not in
+  `widgetDataTemplate`, not as an `apiRef` input, not in `resourcesRefsTemplate`, not in
+  a nested `resolve: true` widget and not in an inline child (which receives the
+  parent's already-stripped extras). A request carrying an undeclared extra is served
+  the body of a request without it, and its result is cached like any other. **A widget
+  that reads a request extra must declare that key in `spec.keyExtras`**; the
+  `snowplow_widget_request_extras_stripped_total{kind}` counter shows which widget kinds
+  receive extras they do not declare. Only *request* extras are filtered:
+  `spec.apiRef.extras` and `spec.resourcesRefsTemplateExtras` are the widget's own,
+  already in the key, and are never dropped; a declared request extra still wins over
+  the inline value on a shared key.
 
-  Identity keys (`username`, `groups`, `displayName`) are handled one step
-  earlier and never reach the resolve dict unless the widget declares them.
-  A client-supplied identity extra is **stripped** inside `widgets.Resolve`
-  (`sanitizeUndeclaredViewerContextExtras`), so every caller — the `/call` dispatcher,
-  the refresher, the boot seed and nested resolves — gets the same contract.
-  It survives only when the widget names that key in
-  `spec.identityContext` — where the server overwrites it with the JWT's own
-  value — or in `spec.keyExtras`, where it partitions the key. So a widget
-  whose output depends on the caller's identity **must declare it in
-  `spec.identityContext`**; reading `.username` from the request extras
-  yields nothing, because a value the client chose would otherwise shape a
-  body written into the cell its whole RBAC cohort reads.
+  **Which key goes where.** Use `spec.identityContext` for *who is asking*: the server
+  fills it from the JWT, the client cannot choose it, and it partitions the key per
+  identity. Use `spec.keyExtras` for *what the page asks about*: the client supplies it
+  and each value gets its own cache cell. Example:
+
+  ```yaml
+  # A greeting that reads the caller's own username: identityContext.
+  # (identityContext accepts only username and groups; a display name the
+  # frontend sends can only be a keyExtras entry.)
+  kind: Paragraph
+  spec:
+    identityContext: [username]
+    widgetDataTemplate:
+      - forPath: text
+        expression: ${ "Hello " + .username }
+  ---
+  # A list filtered by what the page asks for: keyExtras.
+  kind: Table
+  spec:
+    keyExtras: [projects]
+    widgetDataTemplate:
+      - forPath: title
+        expression: ${ "Projects: " + (.projects // "all") }
+  ```
+
+  If the second widget omitted `keyExtras: [projects]`, `?extras={"projects":"a"}` would
+  be dropped: every caller would get the "all" body, and the strip counter would
+  move. If the first widget omitted `identityContext`, `.username` would be empty (a
+  client-supplied `username` is dropped, never trusted).
 
   **Viewer time zone (`tz`).** The frontend sends the viewer's IANA time zone
   (e.g. `Europe/Rome`) as the extra `tz` on every read, so a RESTAction can

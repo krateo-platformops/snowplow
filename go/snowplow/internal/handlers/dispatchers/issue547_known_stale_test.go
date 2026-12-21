@@ -1089,6 +1089,7 @@ func TestIssue547_F7_KnownStaleSharedShellIsServedAndRevalidatedInTheBackground(
 	contentKey, handle, inputs := dispatchWidgetContentKey(ctx,
 		k547WidgetGVR.Group, k547WidgetGVR.Version, k547WidgetGVR.Resource, k547WNS, k547WName, -1, -1,
 		effectiveKeyExtras(ctx, h.widgetU.Object, k547Extras(k547Changed)))
+	inputs.RequestExtras = filterDeclaredKeyExtras(h.widgetU.Object, k547Extras(k547Changed))
 	if handle == nil || contentKey == "" {
 		t.Fatalf("PRECONDITION: no widgetContent key")
 	}
@@ -1524,6 +1525,7 @@ func TestIssue547_F12_PermanentSuppressionSkipsTheShellBackgroundRevalidation(t 
 	contentKey, handle, inputs := dispatchWidgetContentKey(ctx,
 		k547WidgetGVR.Group, k547WidgetGVR.Version, k547WidgetGVR.Resource, k547WNS, k547WName, -1, -1,
 		effectiveKeyExtras(ctx, h.widgetU.Object, k547Extras(k547Changed)))
+	inputs.RequestExtras = filterDeclaredKeyExtras(h.widgetU.Object, k547Extras(k547Changed))
 	if handle == nil || contentKey == "" {
 		t.Fatalf("PRECONDITION: no widgetContent key")
 	}
