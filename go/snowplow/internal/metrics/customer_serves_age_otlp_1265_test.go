@@ -24,8 +24,8 @@ func TestCustomerServesAge1265_HistogramMirrorsTheObserverWithClosedAttributes(t
 	}
 	t.Cleanup(func() { dispatchers.SetColdAgeAtExpiryRecorder(nil) })
 
-	dispatchers.RecordColdAgeAtExpiryForTest("expired_ttl", "uaf_override", 301000)
-	dispatchers.RecordColdAgeAtExpiryForTest("expired_ttl", "uaf_override", 305000)
+	dispatchers.RecordColdAgeAtExpiryForTest("expired_ttl", "other_override", 301000)
+	dispatchers.RecordColdAgeAtExpiryForTest("expired_ttl", "other_override", 305000)
 	dispatchers.RecordColdAgeAtExpiryForTest("evicted_maxage", "store", 90000000)
 	dispatchers.RecordColdAgeAtExpiryForTest("not_a_cause", "store", 5) // closed: records nothing
 
@@ -63,7 +63,7 @@ func TestCustomerServesAge1265_HistogramMirrorsTheObserverWithClosedAttributes(t
 	if !found {
 		t.Fatal("snowplow_customer_serves_cold_age_at_expiry_ms is not registered")
 	}
-	if len(got) != 2 || got["expired_ttl|uaf_override"] != 2 || got["evicted_maxage|store"] != 1 {
-		t.Fatalf("histogram counts = %v, want expired_ttl|uaf_override=2 and evicted_maxage|store=1 only", got)
+	if len(got) != 2 || got["expired_ttl|other_override"] != 2 || got["evicted_maxage|store"] != 1 {
+		t.Fatalf("histogram counts = %v, want expired_ttl|other_override=2 and evicted_maxage|store=1 only", got)
 	}
 }

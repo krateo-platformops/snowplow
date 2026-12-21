@@ -45,8 +45,8 @@ func TestCustomerServes1725_CallerClassAndDeclinedOnOTLP(t *testing.T) {
 		return
 	}
 	s0, c0, d0, attrs := collectKeyed()
-	if len(s0) != 2*4*3 || len(c0) != 2*9*3 || len(d0) != 2*3*len(cache.DeclineReasons) {
-		t.Fatalf("pre-populated series: served %d (want 24), cold %d (want 54), declined %d (want %d)", len(s0), len(c0), len(d0), 2*3*len(cache.DeclineReasons))
+	if len(s0) != 2*4*3 || len(c0) != 2*10*3 || len(d0) != 2*3*len(cache.DeclineReasons) {
+		t.Fatalf("pre-populated series: served %d (want 24), cold %d (want 60: 2 handlers x 10 causes incl. evicted_memory #1724 x 3 classes), declined %d (want %d)", len(s0), len(c0), len(d0), 2*3*len(cache.DeclineReasons))
 	}
 	for _, c := range dispatchers.CallerClasses {
 		if !attrs["caller_class"][c] {

@@ -111,13 +111,13 @@ func resolvedCacheStatsByStatOf(s ResolvedCacheStats) map[string]int64 {
 		"store_total": int64(s.StoreTotal),
 		// why entries leave — lru means the budget is the binding
 		// constraint, ttl means staleness, delete means invalidation
-		"evict_lru_total":               int64(s.EvictLRUTotal),
-		"evict_ttl_total":               int64(s.EvictTTLTotal),
-		"evict_max_age_total":           int64(s.EvictMaxAgeTotal),           // 1.12.6 C5 bounded lifetime
-		"evict_no_representative_total": int64(s.EvictNoRepresentativeTotal), // #444
-		"evict_unstorable_total":        int64(s.EvictUnstorableTotal),       // #1255
+		"evict_lru_total":                 int64(s.EvictLRUTotal),
+		"evict_ttl_total":                 int64(s.EvictTTLTotal),
+		"evict_max_age_total":             int64(s.EvictMaxAgeTotal),             // 1.12.6 C5 bounded lifetime
+		"evict_no_representative_total":   int64(s.EvictNoRepresentativeTotal),   // #444
+		"evict_unstorable_total":          int64(s.EvictUnstorableTotal),         // #1255
 		"absence_ledger_overwrites_total": int64(s.AbsenceLedgerOverwritesTotal), // #1265
-		"evict_delete_total":            int64(s.EvictDeleteTotal),
+		"evict_delete_total":              int64(s.EvictDeleteTotal),
 		// #345 — #248's resident-suppressed GAUGE (current count, up/down), not a
 		// total. Non-zero DURING the UAF-decline-freeze; distinguishes decline-
 		// frozen cells from never-yet-refreshed ones. Was computed by the #248
@@ -163,6 +163,24 @@ func resolvedCacheStatsByStatOf(s ResolvedCacheStats) map[string]int64 {
 		// #506/#538 — the DENOMINATOR (a gauge). eligible > 0 with enqueued == 0 is a
 		// defect; eligible == 0 means unmeasured, not healthy.
 		"warm_in_lead_window": int64(s.WarmInLeadWindow),
+		// #1724 change-driven expiry. tracked_resident: resident cells that no
+		// timer expires (gauge). untracked_incomplete_resident: cells that kept
+		// the TTL because an edge was dropped at DEPS_MAX_RECORDS (gauge; healthy
+		// 0). missed_mark_healed_total: refreshes enqueued for a tracked cell whose
+		// dependency moved with no dirty window open (a missed dirty-mark found
+		// from state). orphan_drop_total: cells dropped at a key-rotating RBAC
+		// event. refresh_unread_since_put_total: refresher dequeues of a cell no
+		// customer read since its last Put. Memory evictions are evict_lru_total.
+		"dep_events_degraded":           int64(s.DepEventsDegraded),
+		"tracked_resident":              int64(s.TrackedResident),
+		"untracked_incomplete_resident": int64(s.UntrackedIncompleteResident),
+		"missed_mark_healed_total":      int64(s.MissedMarkHealedTotal),
+		"orphan_drop_total":             int64(s.OrphanDropTotal),
+		// #1724 P2 — the reconcile audit's deterministic cursor over residency.
+		"reconcile_cursor_position":      int64(s.ReconcileCursorPosition),
+		"reconcile_cursor_size":          int64(s.ReconcileCursorSize),
+		"reconcile_cursor_cycles_total":  int64(s.ReconcileCursorCyclesTotal),
+		"refresh_unread_since_put_total": int64(s.RefreshUnreadSincePutTotal),
 		// #376 — resident WARM cells split by warmth SOURCE (both GAUGES). warm_seeded
 		// = boot-prewarmed cells; warm_lastread = cells kept warm by a read-within-TTL
 		// lastRead and NOT seeded. Decomposes the warm working set so GetNoTouch's

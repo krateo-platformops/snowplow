@@ -38,6 +38,7 @@ func i248PutSuppressedOld(t *testing.T, store *ResolvedCacheStore, name string, 
 		CreatedAt: born,
 	})
 	Deps().Record(context.Background(), key, gvr, ns, name)
+	markUntrackedForTest(key) // #1724: this test covers the UNTRACKED age rules
 	if suppress {
 		// The real UAF decline: permanent-suppress on the first occurrence
 		// (resolve_populate.go:391 → NoteRefreshDecline(key,"uaf",true)).
