@@ -122,7 +122,7 @@ func resolveAsUser681(t *testing.T, url string, stages ...*templates.API) (map[s
 }
 
 func canonicalCatalog681() any {
-	return canonicalForbiddenBody(canonicalForbiddenMessage(schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}, "team-b", "catalog", "get"))
+	return canonicalForbiddenBody(canonicalForbiddenAnswer(schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}, "team-b", "catalog", "get"))
 }
 
 func jsonOf(t *testing.T, v any) string {
