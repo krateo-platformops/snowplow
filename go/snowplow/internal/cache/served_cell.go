@@ -119,6 +119,13 @@ func (c *ResolvedCacheStore) itemExpiredLocked(item *lruItem, now time.Time) (pa
 	if c.maxEntryAge > 0 && !item.entry.BornAt.IsZero() && now.Sub(item.entry.BornAt) > c.maxEntryAge {
 		pastMaxAge = true
 	}
+	// #1724 — a TRACKED entry (tracked.go) is past neither bound: change
+	// tracking keeps it fresh, and it leaves through memory eviction or
+	// invalidation only. Evaluated only once a bound is past, so the common hit
+	// pays nothing. An untracked entry keeps both bounds as before.
+	if (pastTTL || pastMaxAge) && EntryTracked(item.key, item.entry) {
+		return false, false
+	}
 	return pastTTL, pastMaxAge
 }
 

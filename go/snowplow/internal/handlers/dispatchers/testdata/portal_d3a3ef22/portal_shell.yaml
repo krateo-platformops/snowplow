@@ -1,0 +1,218 @@
+# Rendered from krateo-platformops/portal @ d3a3ef222c6811c66cfbab1e52921489bc357bac (helm template rel ./helm/portal --namespace krateo-system --set platformName=demo,
+# Chart.yaml version placeholders set to 0.0.0). Read-only fixture for snowplow#1646; do not edit by hand.
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Flex
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: header-context
+  namespace: krateo-system
+spec:
+  keyExtras:
+  - projects
+  resourcesRefs:
+    items:
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: tenant-chip
+      name: tenant-chip
+      namespace: krateo-system
+      resource: tags
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: project-select
+      name: project-select
+      namespace: krateo-system
+      resource: selects
+      verb: GET
+  widgetData:
+    align: center
+    allowedResources:
+    - tags
+    - selects
+    gap: small
+    items:
+    - resourceRefId: tenant-chip
+    - resourceRefId: project-select
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Flex
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: sider-content
+  namespace: krateo-system
+spec:
+  resourcesRefs:
+    items:
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: nav
+      name: sidebar-nav
+      namespace: krateo-system
+      resource: menus
+      verb: GET
+  widgetData:
+    allowedResources:
+    - menus
+    gap: middle
+    items:
+    - resourceRefId: nav
+    vertical: true
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Image
+metadata:
+  name: brand-glyph
+  namespace: krateo-system
+spec:
+  widgetData:
+    alt: Krateo PlatformOps
+    preview: false
+    src: data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI4OS40MTkiIGhlaWdodD0iODkuNDkzIiB2aWV3Qm94PSIwIDAgODkuNDE5IDg5LjQ5MyI+CiAgPHBhdGggaWQ9IlRyYWNjaWF0b183IiBkYXRhLW5hbWU9IlRyYWNjaWF0byA3IiBkPSJNODEuOSw3My4zMjhoOC4wNjJsOS42LTcuNy0yNS44LTIwLjAwOVYyNS4xTDY1LjcsMzMuMDE2VjQ1LjYyMkw5MS41LDY1LjYzMloiIHRyYW5zZm9ybT0idHJhbnNsYXRlKC0xNy41NDUgLTYuNzAzKSIgZmlsbD0iI0RDRDhGMSIgb3BhY2l0eT0iMC41Ii8+CiAgPHBhdGggaWQ9IlRyYWNjaWF0b184IiBkYXRhLW5hbWU9IlRyYWNjaWF0byA4IiBkPSJNMzQuNzM0LDg4Ljk4NGwuOTUzLDEuMDI2LDMuMDc4LTIuNzg1TDM3LjgxMiw4Ni4yLDE0LjUsNjAuNDczbC0xLjEtMS4xNzNMMTAuNCw2Mi4wODVsMS4wMjYsMS4xNzNaIiB0cmFuc2Zvcm09InRyYW5zbGF0ZSgtMi43NzcgLTE1LjgzNikiIGZpbGw9IiNEQ0Q4RjEiLz4KICA8cGF0aCBpZD0iVHJhY2NpYXRvXzkiIGRhdGEtbmFtZT0iVHJhY2NpYXRvIDkiIGQ9Ik0wLDBWODkuNDE5SDg5LjQxOVYwWk04NS43NTUsODYuMzQxSDQzLjY4NEwzNS4zMjgsNjYuNjI1SDU2LjUxbDkuNi03Ljc2OUw0MC4zODUsMzguOTE5VjE4LjRsLTI1LjgsMjUuMzZMMzUuMzI4LDY2LjYyNWw4LjM1NiwxOS43MTZoLTE1LjlsMS40NjYtMTIuMTY3TDcuNzY5LDUwLjQyN2wtNC4xLDQuMDMxVjMuMDc4aDgyLjA5WiIgZmlsbD0iI0RDRDhGMSIvPgogIDxwYXRoIGlkPSJUcmFjY2lhdG9fODAiIGRhdGEtbmFtZT0iVHJhY2NpYXRvIDgwIiBkPSJNMS4xMzcsMEg2LjI1N0w0LjQ4MSwxNC4zODRILS42NFoiIHRyYW5zZm9ybT0idHJhbnNsYXRlKDM3Ljc0NSA2OS43NDIpIiBmaWxsPSIjRENEOEYxIiBvcGFjaXR5PSIwLjUiLz4KPC9zdmc+Cg==
+    width: 28
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Image
+metadata:
+  name: brand-logo
+  namespace: krateo-system
+spec:
+  widgetData:
+    alt: Krateo PlatformOps
+    preview: false
+    src: data:image/svg+xml;base64,PHN2ZyBpZD0ibG9nb19ob3Jpem9udGFsLmY5ZjVjMDE0Yzk4OThiZWVjNzIzIiB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI0MzUuMzciIGhlaWdodD0iODkuNDkzIiB2aWV3Qm94PSIwIDAgNDM1LjM3IDg5LjQ5MyI+CiAgPHBhdGggaWQ9IlRyYWNjaWF0b18xIiBkYXRhLW5hbWU9IlRyYWNjaWF0byAxIiBkPSJNMTM3LjgsMzguMDY3Vi4xSDE0M1YxNi4xNTJMMTU2LjIuMWg2Ljc0M0wxNDguMTM0LDE4LjEzbDE0Ljg3OSwxOS44NjNoLTYuNkwxNDQuNjksMjIuMzA4LDE0MywyNC4zNjFWMzcuOTkzaC01LjJaIiB0cmFuc2Zvcm09InRyYW5zbGF0ZSgtMzYuOCAtMC4wMjcpIiBmaWxsPSIjRENEOEYxIi8+CiAgPHBhdGggaWQ9IlRyYWNjaWF0b18yIiBkYXRhLW5hbWU9IlRyYWNjaWF0byAyIiBkPSJNMTk5LjIsMzguMDY3LDE5MS45NCwyMS43MjJIMTg0LjlWMzguMDY3aC01LjJWLjFsMTkuMjc2LjA3M2MzLjQ0NS43MzMsNS40MjQsMi43MTIsNS43OSw1LjkzN2wuMTQ3LDEuMzkzaC0uMDczdjYuODE2aC4wNzNsLS4xNDcsMS4zOTNjLS4zNjYsMy4yMjUtMi4zNDUsNS4yLTUuNzksNS45MzdsLTEuMzE5LjA3Myw3LjI1NiwxNi4zNDVabS0xLjY4Ni0yMS42MjIuODA2LS4xNDdhMi4xODYsMi4xODYsMCwwLDAsMS4yNDYtMS4xNzNsLjE0Ny0uODA2VjcuNWwtLjE0Ny0uODA2YTIuMjg5LDIuMjg5LDAsMCwwLTEuMTczLTEuMTczbC0uODgtLjA3M1Y1LjNIMTg0LjlWMTYuNDQ1WiIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoLTQ3Ljk5IC0wLjAyNykiIGZpbGw9IiNEQ0Q4RjEiLz4KICA8cGF0aCBpZD0iVHJhY2NpYXRvXzMiIGRhdGEtbmFtZT0iVHJhY2NpYXRvIDMiIGQ9Ik0yNDYuODEzLDM4LjA0aC01LjI3N1YyOC41ODVIMjI2LjhWMzguMDRoLTUuMlYyNi44MjZMMjMxLjY0MSwwaDUuMTMxbDEwLjA0MSwyNi44MjZaTTI0MCwyMy4zODEsMjM0LjEzMyw3Ljg0M2wtNS43MTcsMTUuNTM4WiIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoLTU5LjE3OSkiIGZpbGw9IiNEQ0Q4RjEiLz4KICA8cGF0aCBpZD0iVHJhY2NpYXRvXzQiIGRhdGEtbmFtZT0iVHJhY2NpYXRvIDQiIGQ9Ik0yNzMuNDQxLDM4LjA2N1Y1LjNIMjYzLjRWLjFoMjUuMjg3VjUuM0gyNzguNjQ1VjM4LjA2N1oiIHRyYW5zZm9ybT0idHJhbnNsYXRlKC03MC4zNDIgLTAuMDI3KSIgZmlsbD0iI0RDRDhGMSIvPgogIDxwYXRoIGlkPSJUcmFjY2lhdG9fNSIgZGF0YS1uYW1lPSJUcmFjY2lhdG8gNSIgZD0iTTMwNS4zLDM4LjA2N1YuMWgyNS4yODZWNS4zSDMxMC41VjE2LjQ0NWgxNC43MzJ2NS4ySDMxMC41VjMyLjc4OWgyMC4wODN2NS4yWiIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoLTgxLjUzMSAtMC4wMjcpIiBmaWxsPSIjRENEOEYxIi8+CiAgPHBhdGggaWQ9IlRyYWNjaWF0b182IiBkYXRhLW5hbWU9IlRyYWNjaWF0byA2IiBkPSJNMzU0LjY3NiwzOC4wNGwtMS40NjYtLjE0N2E2LjQzNiw2LjQzNiwwLDAsMS0zLjgxMS0xLjk3OSw4LjQyMyw4LjQyMywwLDAsMS0yLjEyNi0zLjg4NWwtLjA3My0xLjQ2Ni4wNzMtMjQuNTU0QTcuNTY0LDcuNTY0LDAsMCwxLDM0OS40LDIuMTI2LDYuNDM2LDYuNDM2LDAsMCwxLDM1My4yMS4xNDdMMzU0LjY3NiwwVi4wNzNIMzY1LjAxVjBsMS40NjYuMTQ3YTYuNDM3LDYuNDM3LDAsMCwxLDMuODEyLDEuOTc5LDcuODEzLDcuODEzLDAsMCwxLDIuMTI1LDMuODg1bC4wNzMsMS40NjYtLjA3MywyNC41NTRhNy41NjUsNy41NjUsMCwwLDEtMi4xMjUsMy44ODUsNi40MzcsNi40MzcsMCwwLDEtMy44MTIsMS45NzlsLTEuNDY2LjE0N3YtLjA3M0gzNTQuNjc2Wm0xMC4zMzUtNS4yNzcuODgtLjE0N2EyLjE1NiwyLjE1NiwwLDAsMCwxLjE3My0xLjFsLjA3My0uODhoLjA3M1Y3LjQ3NmgtLjA3M2wtLjA3My0uODA2QTIuMjg5LDIuMjg5LDAsMCwwLDM2NS44OSw1LjVsLS44OC0uMTQ3SDM1NC42NzZsLS44OC4xNDdhMi4yOSwyLjI5LDAsMCwwLTEuMTczLDEuMTczbC0uMDczLjgwNmgtLjA3M1YzMC41NjRoLjA3M2wuMDczLjg4YTEuOTI5LDEuOTI5LDAsMCwwLDEuMTczLDEuMWwuODguMTQ3SDM2NS4wMVoiIHRyYW5zZm9ybT0idHJhbnNsYXRlKC05Mi43MjEpIiBmaWxsPSIjRENEOEYxIi8+CiAgPHBhdGggaWQ9IlRyYWNjaWF0b183IiBkYXRhLW5hbWU9IlRyYWNjaWF0byA3IiBkPSJNODEuOSw3My4zMjhoOC4wNjJsOS42LTcuNy0yNS44LTIwLjAwOVYyNS4xTDY1LjcsMzMuMDE2VjQ1LjYyMkw5MS41LDY1LjYzMloiIHRyYW5zZm9ybT0idHJhbnNsYXRlKC0xNy41NDUgLTYuNzAzKSIgZmlsbD0iI0RDRDhGMSIgb3BhY2l0eT0iMC41Ii8+CiAgPHBhdGggaWQ9IlRyYWNjaWF0b184IiBkYXRhLW5hbWU9IlRyYWNjaWF0byA4IiBkPSJNMzQuNzM0LDg4Ljk4NGwuOTUzLDEuMDI2LDMuMDc4LTIuNzg1TDM3LjgxMiw4Ni4yLDE0LjUsNjAuNDczbC0xLjEtMS4xNzNMMTAuNCw2Mi4wODVsMS4wMjYsMS4xNzNaIiB0cmFuc2Zvcm09InRyYW5zbGF0ZSgtMi43NzcgLTE1LjgzNikiIGZpbGw9IiNEQ0Q4RjEiLz4KICA8cGF0aCBpZD0iVHJhY2NpYXRvXzkiIGRhdGEtbmFtZT0iVHJhY2NpYXRvIDkiIGQ9Ik0wLDBWODkuNDE5SDg5LjQxOVYwWk04NS43NTUsODYuMzQxSDQzLjY4NEwzNS4zMjgsNjYuNjI1SDU2LjUxbDkuNi03Ljc2OUw0MC4zODUsMzguOTE5VjE4LjRsLTI1LjgsMjUuMzZMMzUuMzI4LDY2LjYyNWw4LjM1NiwxOS43MTZoLTE1LjlsMS40NjYtMTIuMTY3TDcuNzY5LDUwLjQyN2wtNC4xLDQuMDMxVjMuMDc4aDgyLjA5WiIgZmlsbD0iI0RDRDhGMSIvPgogIDxwYXRoIGlkPSJUcmFjY2lhdG9fMTAiIGRhdGEtbmFtZT0iVHJhY2NpYXRvIDEwIiBkPSJNMTM4LjYsMTA4LjE0VjcwLjFsMTkuMjc2LjA3M2E3LjU2NSw3LjU2NSwwLDAsMSwzLjg4NSwyLjEyNiw2LjQzNiw2LjQzNiwwLDAsMSwxLjk3OSwzLjgxMWwuMTQ3LDEuNDY2aC0uMDczdjYuNzQzaC4wNzNsLS4xNDcsMS4zOTNhNi40MzYsNi40MzYsMCwwLDEtMS45NzksMy44MTEsNy4yODksNy4yODksMCwwLDEtMy44ODUsMi4xMjZsLTEuMzE5LjA3M1Y5MS44SDE0My44VjEwOC4xNFptMTcuODExLTIxLjYyMi44MDYtLjE0N0ExLjU5MSwxLjU5MSwwLDAsMCwxNTguMzksODUuMmwuMTQ3LS44MDZWNzcuNjQ5bC0uMTQ3LS44OGExLjg2MywxLjg2MywwLDAsMC0xLjE3My0xLjE3M2wtLjgwNi0uMDczdi0uMDczSDE0My44Vjg2LjU5MWgxMi42MDdaIiB0cmFuc2Zvcm09InRyYW5zbGF0ZSgtMzcuMDE0IC0xOC43MikiIGZpbGw9IiNEQ0Q4RjEiIG9wYWNpdHk9IjAuODEiLz4KICA8cGF0aCBpZD0iVHJhY2NpYXRvXzExIiBkYXRhLW5hbWU9IlRyYWNjaWF0byAxMSIgZD0iTTE3OS40LDEwOC4xNFY3MC4xaDUuMnYzMi43NjNoMjAuMDgzdjUuMjc3WiIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoLTQ3LjkwOSAtMTguNzIpIiBmaWxsPSIjRENEOEYxIiBvcGFjaXR5PSIwLjgxIi8+CiAgPHBhdGggaWQ9IlRyYWNjaWF0b18xMiIgZGF0YS1uYW1lPSJUcmFjY2lhdG8gMTIiIGQ9Ik0yNDUuNDg3LDEwOC4xMTNoLTUuMzUxVjk4LjY1OEgyMjUuNHY5LjQ1NWgtNS4yVjk2LjgyNkwyMzAuMzE1LDcwaDUuMTMxbDEwLjA0MSwyNi44MjZaTTIzOC42LDkzLjQ1NGwtNS44NjQtMTUuNTM4LTUuNzE3LDE1LjUzOFoiIHRyYW5zZm9ybT0idHJhbnNsYXRlKC01OC44MDUgLTE4LjY5NCkiIGZpbGw9IiNEQ0Q4RjEiIG9wYWNpdHk9IjAuODEiLz4KICA8cGF0aCBpZD0iVHJhY2NpYXRvXzEzIiBkYXRhLW5hbWU9IlRyYWNjaWF0byAxMyIgZD0iTTI3My4xNDEsMTA4LjE0Vjc1LjNIMjYzLjFWNzAuMWgyNS4zNnY1LjJIMjc4LjQxOVYxMDguMTRaIiB0cmFuc2Zvcm09InRyYW5zbGF0ZSgtNzAuMjYyIC0xOC43MikiIGZpbGw9IiNEQ0Q4RjEiIG9wYWNpdHk9IjAuODEiLz4KICA8cGF0aCBpZD0iVHJhY2NpYXRvXzE0IiBkYXRhLW5hbWU9IlRyYWNjaWF0byAxNCIgZD0iTTMwNC44LDEwOC4xNFY3MC4xaDI1LjI4N3Y1LjJIMzEwVjg2LjQ0NWgxNC43MzJ2NS4ySDMxMFYxMDguMTRaIiB0cmFuc2Zvcm09InRyYW5zbGF0ZSgtODEuMzk4IC0xOC43MikiIGZpbGw9IiNEQ0Q4RjEiIG9wYWNpdHk9IjAuODEiLz4KICA8cGF0aCBpZD0iVHJhY2NpYXRvXzE1IiBkYXRhLW5hbWU9IlRyYWNjaWF0byAxNSIgZD0iTTM1Mi4zNzYsMTA4LjExM2wtMS40NjYtLjE0N2E2LjQzNyw2LjQzNywwLDAsMS0zLjgxMS0xLjk3OSw3LjI4OCw3LjI4OCwwLDAsMS0yLjEyNS0zLjg4NWwtLjA3My0xLjQ2Ni4wNzMtMjQuNjI3YTcuNTYzLDcuNTYzLDAsMCwxLDIuMTI1LTMuODg1LDYuNDM3LDYuNDM3LDAsMCwxLDMuODExLTEuOTc5TDM1Mi4zNzYsNzB2LjA3M2gxMC40MDhWNzBsMS40NjYuMTQ3YTYuNDM3LDYuNDM3LDAsMCwxLDMuODExLDEuOTc5LDcuMjksNy4yOSwwLDAsMSwyLjEyNSwzLjg4NWwuMDczLDEuNDY2LS4wNzMsMjQuNjI3YTcuMDg1LDcuMDg1LDAsMCwxLTIuMTI1LDMuODExLDYuNDM3LDYuNDM3LDAsMCwxLTMuODExLDEuOTc5bC0xLjQ2Ni4xNDd2LS4wNzNIMzUyLjQ0OXYuMTQ3Wm0xMC40MDgtNS4zNS44OC0uMTQ3YTIuMTU2LDIuMTU2LDAsMCwwLDEuMTczLTEuMWwuMDczLS44OGguMDczVjc3LjQ3NmgtLjA3M2wtLjA3My0uNzMzYTEuODYyLDEuODYyLDAsMCwwLTEuMTczLTEuMTczbC0uODgtLjE0N0gzNTIuMzc2bC0uODguMTQ3YTIuMjg4LDIuMjg4LDAsMCwwLTEuMTczLDEuMTczbC0uMDczLjczM2gtLjA3M3YyMy4xNjFoLjA3M2wuMDczLjg4YTEuOTI4LDEuOTI4LDAsMCwwLDEuMTczLDEuMWwuODguMTQ3WiIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoLTkyLjEwNyAtMTguNjk0KSIgZmlsbD0iI0RDRDhGMSIgb3BhY2l0eT0iMC44MSIvPgogIDxwYXRoIGlkPSJUcmFjY2lhdG9fMTYiIGRhdGEtbmFtZT0iVHJhY2NpYXRvIDE2IiBkPSJNNDA3LjY3LDEwOC4xNCw0MDAuMzQsOTEuNzIySDM5My4zVjEwOC4xNGgtNS4yVjcwLjFsMTkuMjc2LjA3M2MzLjUxOC43MzMsNS40MjQsMi43MTIsNS44NjQsNS45MzdsLjE0NywxLjM5M2gtLjA3M3Y2Ljg5aC4wNzNsLS4xNDcsMS4zOTNjLS4zNjYsMy4yMjUtMi4zNDUsNS4yLTUuODY0LDUuOTM3bC0xLjMxOS4wNzMsNy4zMywxNi40MThINDA3LjY3Wm0tMS42ODYtMjEuNjIyLjgwNi0uMTQ3YTIuMDUyLDIuMDUyLDAsMCwwLDEuMTczLTEuMTczbC4xNDctLjgwNlY3Ny41bC0uMTQ3LS43MzNBMS44NjIsMS44NjIsMCwwLDAsNDA2Ljc5LDc1LjZsLS44MDYtLjA3M3YtLjA3M0gzOTMuMzc3Vjg2LjU5MVoiIHRyYW5zZm9ybT0idHJhbnNsYXRlKC0xMDMuNjQ0IC0xOC43MikiIGZpbGw9IiNEQ0Q4RjEiIG9wYWNpdHk9IjAuODEiLz4KICA8cGF0aCBpZD0iVHJhY2NpYXRvXzE3IiBkYXRhLW5hbWU9IlRyYWNjaWF0byAxNyIgZD0iTTQ1MS42MDksMTA4LjE0Vjg2LjIyNWwtNy40LDIxLjU0OS03LjQtMjEuNTQ5VjEwOC4xNGgtNS4yVjcwLjFoNS4ybDcuNCwyMS40NzUsNy40LTIxLjQ3NWg1LjM1MXYzOC4wNFoiIHRyYW5zZm9ybT0idHJhbnNsYXRlKC0xMTUuMjYgLTE4LjcyKSIgZmlsbD0iI0RDRDhGMSIgb3BhY2l0eT0iMC44MSIvPgogIDxwYXRoIGlkPSJUcmFjY2lhdG9fMTgiIGRhdGEtbmFtZT0iVHJhY2NpYXRvIDE4IiBkPSJNNDgyLjY3NiwxMDguMTEzbC0xLjQ2Ni0uMTQ3YTYuNDM3LDYuNDM3LDAsMCwxLTMuODExLTEuOTc5LDcuMjg5LDcuMjg5LDAsMCwxLTIuMTI2LTMuODg1bC0uMDczLTEuNDY2LjA3My0yNC42MjdhNy41NjUsNy41NjUsMCwwLDEsMi4xMjYtMy44ODUsNi40MzYsNi40MzYsMCwwLDEsMy44MTEtMS45NzlMNDgyLjY3Niw3MHYuMDczaDEwLjQwOFY3MGwxLjQ2Ni4xNDdhNi40MzcsNi40MzcsMCwwLDEsMy44MTEsMS45NzksNy4yODgsNy4yODgsMCwwLDEsMi4xMjUsMy44ODVsLjA3MywxLjQ2Ni0uMDczLDI0LjYyN2E3LjA4NCw3LjA4NCwwLDAsMS0yLjEyNSwzLjgxMSw2LjQzNyw2LjQzNywwLDAsMS0zLjgxMSwxLjk3OWwtMS40NjYuMTQ3di0uMDczSDQ4Mi43NDl2LjE0N1ptMTAuNDA4LTUuMzUuODc5LS4xNDdhMi4xNTYsMi4xNTYsMCwwLDAsMS4xNzMtMS4xbC4wNzMtLjg4aC4xNDdWNzcuNDc2aC0uMDczbC0uMDczLS43MzNhMS44NjMsMS44NjMsMCwwLDAtMS4xNzMtMS4xNzNsLS44OC0uMTQ3SDQ4Mi43NDlsLS44NzkuMTQ3YTIuMjg4LDIuMjg4LDAsMCwwLTEuMTczLDEuMTczbC0uMDczLjczM2gtLjA3M3YyMy4xNjFoLjA3M2wuMDczLjg4YTEuOTI4LDEuOTI4LDAsMCwwLDEuMTczLDEuMWwuODc5LjE0N1oiIHRyYW5zZm9ybT0idHJhbnNsYXRlKC0xMjYuOTA0IC0xOC42OTQpIiBmaWxsPSIjRENEOEYxIiBvcGFjaXR5PSIwLjgxIi8+CiAgPHBhdGggaWQ9IlRyYWNjaWF0b18xOSIgZGF0YS1uYW1lPSJUcmFjY2lhdG8gMTkiIGQ9Ik01MTguNSwxMDguMTRWNzAuMWwxOS4yNzYuMDczYTcuNTY2LDcuNTY2LDAsMCwxLDMuODg1LDIuMTI2LDYuNDM3LDYuNDM3LDAsMCwxLDEuOTc5LDMuODExbC4xNDYsMS40NjZoLS4wNzN2Ni43NDNoLjA3M2wtLjE0NiwxLjM5M2E2LjQzNyw2LjQzNywwLDAsMS0xLjk3OSwzLjgxMSw3LjI5LDcuMjksMCwwLDEtMy44ODUsMi4xMjZsLTEuMzE5LjA3M1Y5MS44SDUyMy42MzFWMTA4LjE0Wm0xNy44MS0yMS42MjIuODA2LS4xNDdBMS41OTEsMS41OTEsMCwwLDAsNTM4LjI5LDg1LjJsLjE0Ni0uODA2Vjc3LjY0OWwtLjE0Ni0uODhhMS44NjMsMS44NjMsMCwwLDAtMS4xNzMtMS4xNzNsLS44MDYtLjA3M3YtLjA3M0g1MjMuN1Y4Ni41OTFINTM2LjMxWiIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoLTEzOC40NjcgLTE4LjcyKSIgZmlsbD0iI0RDRDhGMSIgb3BhY2l0eT0iMC44MSIvPgogIDxwYXRoIGlkPSJUcmFjY2lhdG9fMjAiIGRhdGEtbmFtZT0iVHJhY2NpYXRvIDIwIiBkPSJNNTY2Ljg0OSwxMDguMTEzbC0xLjQ2Ni0uMTQ3Yy0zLjIyNS0uMzY2LTUuMi0yLjM0NS01LjkzNy01Ljg2NGwtLjA3My0xLjQ2NlY5OS4xaDUuMnYxLjUzOWguMDczbC4wNzMuODhhMS45MjksMS45MjksMCwwLDAsMS4xNzIsMS4xbC44OC4xNDdoMTAuNDA4bC44NzktLjE0N2EyLjE1NywyLjE1NywwLDAsMCwxLjE3My0xLjFsLjA3My0uODhoLjA3M1Y5My44OTRoLS4wNzNsLS4wNzMtLjgwNmEyLjI5LDIuMjksMCwwLDAtMS4xNzMtMS4xNzNsLS44NzktLjE0N1Y5MS43bC0xMS44NzQtLjA3M2E3LjUxMSw3LjUxMSwwLDAsMS01LjkzNy01LjkzN2wtLjA3My0xLjM5M1Y3Ny41NDlsLjA3My0xLjQ2NkE3LjU2OCw3LjU2OCwwLDAsMSw1NjEuNSw3Mi4yYTYuNDM2LDYuNDM2LDAsMCwxLDMuODExLTEuOTc5bDEuNDY2LS4xNDd2LjA3M2gxMC40MDhWNzBsMS40NjYuMTQ3YTYuNDM2LDYuNDM2LDAsMCwxLDMuODExLDEuOTc5LDcuMjksNy4yOSwwLDAsMSwyLjEyNiwzLjg4NWwuMDczLDEuNDY2Vjc4LjhoLTUuMjc3Vjc3LjQ3NmgtLjA3M2wtLjA3My0uNzMzYTEuODYzLDEuODYzLDAsMCwwLTEuMTczLTEuMTczbC0uODc5LS4xNDdINTY2Ljc3NmwtLjg4LjE0N2ExLjg2MywxLjg2MywwLDAsMC0xLjE3MywxLjE3M2wtLjA3My43MzNoLS4wNzN2Ni43NDNoLjA3M2wuMDczLjgwNkExLjg2MywxLjg2MywwLDAsMCw1NjUuOSw4Ni4ybC44OC4xNDdINTc3LjRsMS4zMi4xNDdhNi40MzYsNi40MzYsMCwwLDEsMy44MTEsMS45NzksNy4yODgsNy4yODgsMCwwLDEsMi4xMjUsMy44ODVsLjA3MywxLjQ2NnY2Ljc0M2wtLjA3MywxLjQ2NmMtLjczMywzLjUxOC0yLjcxMiw1LjQyNC01LjkzNiw1Ljg2NGwtMS40NjYuMTQ3WiIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoLTE0OS4zNjMgLTE4LjY5NCkiIGZpbGw9IiNEQ0Q4RjEiIG9wYWNpdHk9IjAuODEiLz4KICA8cGF0aCBpZD0iVHJhY2NpYXRvXzgwIiBkYXRhLW5hbWU9IlRyYWNjaWF0byA4MCIgZD0iTTEuMTM3LDBINi4yNTdMNC40ODEsMTQuMzg0SC0uNjRaIiB0cmFuc2Zvcm09InRyYW5zbGF0ZSgzNy43NDUgNjkuNzQyKSIgZmlsbD0iI0RDRDhGMSIgb3BhY2l0eT0iMC41Ii8+Cjwvc3ZnPgo=
+    width: 117
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Layout
+metadata:
+  name: app-shell
+  namespace: krateo-system
+spec:
+  resourcesRefs:
+    items:
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: sider-content
+      name: sider-content
+      namespace: krateo-system
+      resource: flexes
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: brand
+      name: brand-logo
+      namespace: krateo-system
+      resource: images
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: brand-glyph
+      name: brand-glyph
+      namespace: krateo-system
+      resource: images
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: app-theme
+      name: app-theme
+      namespace: krateo-system
+      resource: themes
+      verb: GET
+  widgetData:
+    effects:
+    - app-theme
+    hasSider: true
+    sider:
+      collapsedHeader: brand-glyph
+      header: brand
+      resourceRefId: sider-content
+      theme: light
+      width: 236
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Menu
+metadata:
+  name: sidebar-nav
+  namespace: krateo-system
+spec:
+  apiRef:
+    name: sidebar-nav
+    namespace: krateo-system
+  keyExtras: []
+  resourcesRefs:
+    items: []
+  resourcesRefsTemplate:
+  - iterator: ${ .refs }
+    template:
+      apiVersion: widgets.templates.krateo.io/v1beta1
+      id: ${ .id }
+      name: ${ .name }
+      namespace: ${ .namespace }
+      resource: flexes
+      verb: GET
+  widgetData:
+    allowedResources:
+    - flexes
+    items: []
+    mode: inline
+    theme: light
+  widgetDataTemplate:
+  - expression: ${ .items }
+    forPath: items
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Select
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: project-select
+  namespace: krateo-system
+spec:
+  apiRef:
+    name: projects
+    namespace: krateo-system
+  keyExtras:
+  - projects
+  resourcesRefs:
+    items: []
+  widgetData:
+    allowClear: true
+    label: Namespaces
+    mode: multiple
+    name: projects
+    options: []
+    panelFooter: kept from page to page
+    placeholder: All namespaces
+    queryParam: projects
+    size: small
+    summary: '{count} namespaces'
+  widgetDataTemplate:
+  - expression: ${ .options }
+    forPath: options
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Tag
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: tenant-chip
+  namespace: krateo-system
+spec:
+  keyExtras:
+  - projects
+  resourcesRefs:
+    items: []
+  widgetData:
+    label: "\u2B21 demo"
+    style:
+      background: transparent
+      borderColor: var(--border-color)
+      color: var(--gray-color)
+      fontFamily: var(--font-mono)
+      fontSize: 11px
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Theme
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: app-theme
+  namespace: krateo-system
+spec:
+  widgetData: {}

@@ -39,5 +39,6 @@ func RegisterExpvarForTest() {
 	registerReflectorPathExpvar()
 	registerStoreVerificationExpvar()
 	registerStoreSwapExpvar()
+	registerFirstLoginLaneExpvar()
 	registerRefreshCycleExpvar() // #1070
 }

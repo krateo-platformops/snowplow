@@ -80,6 +80,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sort"
 	"sync"
 	"time"
 
@@ -211,6 +212,25 @@ type navWidgetEntry struct {
 	// (b) it is emitted as a diagnostic-only `root_index` field in the
 	// widget_targets telemetry. Walk-derived, no literal.
 	RootIndex int
+
+	// Children (#1646) are the widgets this one DECLARES as children: every
+	// resourcesRefs child the walk saw below it, whether or not the walk was the
+	// first to reach that child (a widget shared by two pages has an edge from
+	// each: the declared tree is a DAG). Filled by snapshot() from the
+	// harvester's per-coordinate edge record (noteEdge).
+	Children []navChildKey
+
+	// NavKnown (#1646) says whether the walk ever RESOLVED this widget: until it
+	// has, whether the widget declares nav items is UNKNOWN, which is not "no".
+	NavKnown bool
+
+	// DeclaresNav (#1646) is the walk's finding, from the widget's RESOLVED
+	// output, that it declares nav items: status.widgetData.items[] with a
+	// `path`. A nav widget stores `items: []` and fills them at resolve time
+	// (widgetDataTemplate), so the stored spec cannot say it; what the browser
+	// reads is the resolved shape. Filled in by snapshot() from the harvester's
+	// per-coordinate record (noteNavDeclared).
+	DeclaresNav bool
 }
 
 // navWidgetHarvester accumulates the deduplicated navigation widget
@@ -238,6 +258,16 @@ type navWidgetHarvester struct {
 	// BeginRoot() sets it to 0 (the default-route/dashboard subtree). Stamped
 	// into RootIndex on first harvest; no consumer here (FIX-F builds the latch).
 	curRoot int
+	// edges (#1646) — per widget coordinate, the children it declares
+	// (noteEdge), recorded for EVERY recursed child, including one the walk had
+	// already visited. rootRefs are the nav roots the walk entered, in order
+	// (config.json: INIT first).
+	edges    map[string]map[navChildKey]struct{}
+	rootRefs []navRootRef
+	// navDeclared (#1646) — per widget coordinate: whether its last RESOLVE
+	// declared nav items (noteNavDeclared). Folded into every entry of the
+	// coordinate by snapshot().
+	navDeclared map[string]bool
 
 	// ── 1.12.7 / #220 — PER-PASS COVERAGE OBSERVATION. Four sets, written
 	// under the mu above (no new lock), read ONLY by recordWalkCoverage
@@ -431,6 +461,83 @@ func (h *navWidgetHarvester) BeginRoot() {
 	h.mu.Unlock()
 }
 
+// navRootRef is a nav root's coordinate, as the walk entered it.
+type navRootRef struct {
+	GVR       schema.GroupVersionResource
+	Namespace string
+	Name      string
+}
+
+// noteRoot records a nav root the walk enters (walkRoot), once. Nil-safe.
+func (h *navWidgetHarvester) noteRoot(gvr schema.GroupVersionResource, ns, name string) {
+	if h == nil {
+		return
+	}
+	r := navRootRef{GVR: gvr, Namespace: ns, Name: name}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, have := range h.rootRefs {
+		if have == r {
+			return
+		}
+	}
+	h.rootRefs = append(h.rootRefs, r)
+}
+
+// roots returns the nav roots the walk entered, in order. Nil-safe.
+func (h *navWidgetHarvester) roots() []navRootRef {
+	if h == nil {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]navRootRef(nil), h.rootRefs...)
+}
+
+// noteNavDeclared records, from a widget's RESOLVED output, whether it declares
+// nav items (resolvedDeclaresNavItems). Called by the walk after each resolve;
+// the latest resolve wins. Nil-safe.
+func (h *navWidgetHarvester) noteNavDeclared(gvr schema.GroupVersionResource, ns, name string, resolved map[string]any) {
+	if h == nil {
+		return
+	}
+	declares := resolvedDeclaresNavItems(resolved)
+	k := navWidgetCoordKey(gvr, ns, name)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.navDeclared == nil {
+		h.navDeclared = map[string]bool{}
+	}
+	h.navDeclared[k] = declares
+}
+
+// navChildKey names a declared child as the walk reaches it: the resource and
+// the coordinate its /call path carries.
+type navChildKey struct {
+	Resource  string
+	Namespace string
+	Name      string
+}
+
+// noteEdge records that the widget at (gvr, ns, name) declares child as a
+// child. Called for every recursed child (walk and deep-page drain), visited or
+// not. Nil-safe.
+func (h *navWidgetHarvester) noteEdge(gvr schema.GroupVersionResource, ns, name string, child navChildKey) {
+	if h == nil {
+		return
+	}
+	k := navWidgetCoordKey(gvr, ns, name)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.edges == nil {
+		h.edges = map[string]map[navChildKey]struct{}{}
+	}
+	if h.edges[k] == nil {
+		h.edges[k] = map[navChildKey]struct{}{}
+	}
+	h.edges[k][child] = struct{}{}
+}
+
 // harvestNavWidget records a navigation widget CR plus the GVR + the
 // pagination it was reached under. Nil-safe: a nil harvester / nil widget
 // is a no-op (flag-off Phase 1 passes no harvester).
@@ -524,6 +631,11 @@ func (h *navWidgetHarvester) forgetCoordinate(gvr schema.GroupVersionResource, n
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	dropped := 0
+	// #1646 — the coordinate's declared edges and nav fact go with it: a widget
+	// re-harvested after a forget must not inherit what the gone one declared.
+	ck := navWidgetCoordKey(gvr, ns, name)
+	delete(h.edges, ck)
+	delete(h.navDeclared, ck)
 	for k, e := range h.entries {
 		if e.GVR != gvr || e.Namespace != ns || e.Name != name {
 			continue
@@ -560,6 +672,22 @@ func (h *navWidgetHarvester) snapshot() []navWidgetEntry {
 	out := make([]navWidgetEntry, 0, len(h.entries))
 	for _, e := range h.entries {
 		e.owner = h
+		// #1646 — nav facts are keyed by coordinate only; the harvested copy is gone (#859).
+		k := navWidgetCoordKey(e.GVR, e.Namespace, e.Name)
+		e.DeclaresNav, e.NavKnown = h.navDeclared[k]
+		for c := range h.edges[k] {
+			e.Children = append(e.Children, c)
+		}
+		sort.Slice(e.Children, func(i, j int) bool {
+			a, b := e.Children[i], e.Children[j]
+			if a.Resource != b.Resource {
+				return a.Resource < b.Resource
+			}
+			if a.Namespace != b.Namespace {
+				return a.Namespace < b.Namespace
+			}
+			return a.Name < b.Name
+		})
 		out = append(out, e)
 	}
 	return out
@@ -821,7 +949,13 @@ func seedSkipDecision(ctx context.Context, mode seedScopeMode, handle cacheHandl
 		// re-resolved, never left to race the expiry edge.
 		// #930 — the age on the STORE clock, the one that stamped CreatedAt.
 		age := handle.Now().Sub(entry.CreatedAt)
-		if age < keepwarmAgeSkipThreshold() {
+		// #1724 — a TRACKED cell (cache.EntryTracked) has no TTL to outlive, and
+		// change tracking keeps its body fresh, so a live one is skipped at any
+		// age: the sweep re-resolves only an ABSENT cell (evicted, never seeded)
+		// and an UNTRACKED cell, which still must be re-Put before its TTL. The
+		// skip is counted with the age skips (the cohort accounting reads one
+		// counter).
+		if age < keepwarmAgeSkipThreshold() || cache.EntryTracked(key, entry) {
 			keepwarmAgeSkipTotal.Add(1)
 			slog.Default().Debug("phase1.seed.keepwarm_age_skip",
 				slog.String("subsystem", "cache"),
@@ -1042,11 +1176,32 @@ func seedOneRestaction(ctx context.Context, ref templatesv1.ObjectReference, aut
 	// identity short-circuit so the customer /call path is untouched.
 	// seedOneRestaction is the engine seed's shared primitive. Transparent when
 	// GOMEMLIMIT is unset (unlimited headroom).
+	// #1646 — a build of this exact key already in flight is waited for BEFORE
+	// the admission (a seed never holds the memory gate while it waits); if it
+	// left a live cell there is nothing to resolve.
+	if seedAwaitInFlightBuild(ctx, mode, handle, key, "restactions", ref.Namespace+"/"+ref.Name) {
+		return nil
+	}
 	seedRelease, seedErr := enterSeedUnit(ctx, "restaction/"+ref.Namespace+"/"+ref.Name)
 	if seedErr != nil {
 		return seedErr // ctx cancelled while blocked on the bound
 	}
 	defer seedRelease()
+	// #1718 — the skip decision is asked again past the gate: a unit can park
+	// here behind other units, and the world moves meanwhile (a customer /call
+	// took the key over and built it, or another class stored the shared cell).
+	// The mode's own rule, asked once more; a unit that did not park is
+	// unaffected.
+	if seedSkipDecision(ctx, mode, handle, key, "restactions", ref.Namespace+"/"+ref.Name) {
+		return nil
+	}
+	// #1646 — registered only now, past the admission: an in-flight build is
+	// one that is resolving, never one parked on the gate.
+	endBuild, skipBuild := beginSeedBuild(key)
+	if skipBuild {
+		return nil // #1718: a customer /call took this key over while the seed was parked
+	}
+	defer endBuild()
 
 	scheme := k8sruntime.NewScheme()
 	if err := apis.AddToScheme(scheme); err != nil {
@@ -1101,11 +1256,10 @@ func seedOneRestaction(ctx context.Context, ref templatesv1.ObjectReference, aut
 	// cold navigation.
 	//
 	// WHAT SURVIVES is the stamp. HasUAF records that this cell holds per-requester
-	// narrowed rows, which is what makes uafTTLOverrideForEntry cap it at the short
-	// UAF_RESOLVED_TTL_SECONDS at the tail Put instead of letting it inherit the
-	// full store TTL. The cell is no longer declined, so the cap is the only thing
-	// bounding how long one member's narrowing stays warm after an out-of-band RBAC
-	// change — see #118 (d), which this change makes load-bearing again.
+	// narrowed rows (it drives the cached-UAF acceptance counter and the
+	// identity-free decline; since #1651 it selects no TTL). The cell lives the
+	// standard store lifetime: an RBAC change rotates the key, a listed-object
+	// change dirties the cell.
 	if inputs != nil {
 		inputs.HasUAF = restactionHasUAFStage(&cr)
 	}
@@ -1249,38 +1403,24 @@ func seedRestactionResolveAndPutProd(
 		return nil
 	}
 
-	// #118 (d) interim — THE THIRD PUT SITE (arch gate on 3783e65). The boot
-	// seed Puts a UAF restactions cell under a cohort REPRESENTATIVE identity
-	// (proactive_ra_seed enumerates ALL RBAC-reachable RESTActions incl. UAF
-	// composition-list RAs), but `inputs` came from dispatchCacheLookupKey which
-	// NEVER sets HasUAF (only the customer path does). Without this stamp a
-	// boot-seeded UAF cell is governed by the LONG standard TTL AND stays
-	// un-capped across refresher re-Puts (HasUAF not carried) until a customer
-	// /call overwrites it — exactly the seeded/warm-without-a-fresh-dispatch
-	// population (d) exists to cap. Set HasUAF from the typed CR (`cr`, converted
-	// above) and stamp the short override via the SAME single-source helper the
-	// customer + refresher Puts use, so all THREE Put sites cap identically
-	// (C-118-6 extended to the seed). uafTTLOverrideForEntry returns 0 (no
-	// override) when the knob is unset or the RA has no UAF stage → byte-identical
-	// to today for a non-UAF seed cell and when disabled.
+	// HasUAF — the declaration limb, stamped from the typed CR (`cr`, converted
+	// above), because `inputs` came from dispatchCacheLookupKey which never sets
+	// it. It no longer selects a TTL (#1651: a permission-filtered cell lives the
+	// standard store lifetime); it still drives the cached-UAF acceptance counter
+	// and the identity-free decline.
 	if inputs != nil {
 		inputs.HasUAF = restactionHasUAFStage(cr)
 	}
-	// #561 — the OBSERVED limb, which is now a STAMP and no longer a decline.
-	// An RA that declares no userAccessFilter of its own but NESTS one produces a
-	// narrowed body that the declaration stamp above cannot see; only the sink
-	// installed by seedOneRestaction knows. Before #561 this site declined the Put
-	// for it. The restactions class is identity-bound, so it no longer must — but
-	// the cell still holds per-requester narrowed rows, so it must still be CAPPED,
-	// and uafTTLOverrideForEntry reads nothing but HasUAF. Without this stamp a
-	// nested-UAF seed cell would silently inherit the full store TTL, which is the
-	// same gap #561 found written into the widgets waiver.
+	// #561 — the OBSERVED limb: an RA that declares no userAccessFilter of its
+	// own but NESTS one produces a narrowed body the declaration stamp above
+	// cannot see; only the sink installed by seedOneRestaction knows.
 	if inputs != nil && cache.UAFTouchedSinkFromContext(resCtx).Count() > 0 {
 		inputs.HasUAF = true
 	}
 	// Put under the per-user key — exactly the shape restactions.go
 	// :212-216 puts under at serve time.
 	terminalGuard := seedTerminalGuardFromContext(resCtx)
+	// scope-waiver:TTLOverride: a permission-filtered cell lives the standard store lifetime (#1651): an RBAC change rotates its key and a listed-object change dirties it, so no per-entry bound is needed.
 	entry := &cache.ResolvedEntry{
 		RawJSON: encoded,
 		Inputs:  inputs,
@@ -1293,7 +1433,6 @@ func seedRestactionResolveAndPutProd(
 		// seed entry: true for a boot seed, otherwise whatever the resident cell
 		// already holds. See seedProvenanceForMode.
 		SeededAtBoot: terminalGuard.seededAtBoot,
-		TTLOverride:  uafTTLOverrideForEntry(inputs),
 		// #841 — the seed class, kept only if this Put INSERTS the cell (the store
 		// keeps a resident cell's own origin on a replace).
 		SeedOrigin: cache.SeedOriginFromContext(resCtx),
@@ -1339,6 +1478,24 @@ func seedRestactionResolveAndPutProd(
 	// cell — is re-checked and remarks the key once.
 	cache.Deps().Record(resCtx, key, got.GVR, got.Unstructured.GetNamespace(), got.Unstructured.GetName())
 	return nil
+}
+
+// seedWidgetKey is the L1 key of one widget unit under the identity on ctx: the
+// ONE derivation the seed's own build (seedOneWidget) and the first-login lane's
+// up-front claim (#1718) share, so a claimed key is the key the unit's Put (and
+// the customer's /call) uses. It folds the unit's walk pagination (#966) and the
+// widget CR's own inline extras (the seed carries no request extras), exactly as
+// the dispatcher's serve-time key does for that URL. pg is passed in so the caller
+// resolves with the SAME value it keys with (#966). w is the widget as the live
+// informer holds it now (#859: an entry is a coordinate, never a held copy); the
+// caller reads it once and keys and resolves from that one object.
+func seedWidgetKey(ctx context.Context, e navWidgetEntry, w *unstructured.Unstructured, pg prewarmPagination) (key string, handle cacheHandle, inputs *cache.ResolvedKeyInputs, extras map[string]any) {
+	extras = effectiveKeyExtras(ctx, w.Object, nil)
+	key, handle, inputs = dispatchCacheLookupKey(ctx, "widgets",
+		e.GVR.Group, e.GVR.Version, e.GVR.Resource,
+		w.GetNamespace(), w.GetName(),
+		pg.PerPage, pg.Page, extras)
+	return key, handle, inputs, extras
 }
 
 // seedOneWidget resolves ONE navigation widget under the cohort ctx
@@ -1399,17 +1556,10 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	// dispatcher key it must match. A2 wires declaredIdentityForKey; the seed ctx
 	// carries the cohort identity (WithUserInfo) so a declared widget's seed key
 	// will fold the same identity a live request folds.
-	seedKeyExtras := effectiveKeyExtras(ctx, w.Object, nil)
-
-	// #966 — ONE pagination for this unit: the key below folds pg and the
-	// widgets.Resolve further down resolves with pg. It is the walk's
-	// pagination for the /call Path that reached the widget, so the cell
-	// matches the dispatcher's serve-time paginationInfo for that URL.
+	// The key derivation is seedWidgetKey (the first-login lane claims the same
+	// key up front, #1718, so there is ONE derivation).
 	pg := e.Pagination
-	key, handle, inputs := dispatchCacheLookupKey(ctx, "widgets",
-		e.GVR.Group, e.GVR.Version, e.GVR.Resource,
-		w.GetNamespace(), w.GetName(),
-		pg.PerPage, pg.Page, seedKeyExtras)
+	key, handle, inputs, seedKeyExtras := seedWidgetKey(ctx, e, w, pg)
 	// Ship 0.30.188 — diagnostic slog: emit the widget seed Put cache
 	// key + components so it can be diff'd against the dispatcher_get
 	// and per_user_fallback_put log lines at widgets.go.
@@ -1499,11 +1649,26 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	// is the engine seed's shared primitive; this bracket covers both
 	// widgets.Resolve AND seedRAFullListForWidget (the unpaginated full-list —
 	// the seed's dominant allocation). Transparent when GOMEMLIMIT is unset.
+	// #1646 — as seedOneRestaction: wait for an in-flight build of this key
+	// before the admission, and lead it only past the admission.
+	if seedAwaitInFlightBuild(ctx, mode, handle, key, "widgets", e.Namespace+"/"+e.Name) {
+		return nil
+	}
 	seedRelease, seedErr := enterSeedUnit(ctx, "widget/"+w.GetNamespace()+"/"+w.GetName())
 	if seedErr != nil {
 		return seedErr // ctx cancelled while blocked on the bound
 	}
 	defer seedRelease()
+	// #1718 — the skip decision is asked again past the gate (see
+	// seedOneRestaction).
+	if seedSkipDecision(ctx, mode, handle, key, "widgets", e.Namespace+"/"+e.Name) {
+		return nil
+	}
+	endBuild, skipBuild := beginSeedBuild(key)
+	if skipBuild {
+		return nil // #1718: a customer /call took this key over while the seed was parked
+	}
+	defer endBuild()
 
 	// DeepCopy the widget CR — widgets.Resolve mutates its In object
 	// (sets status.widgetData etc.). The harvester already DeepCopied
@@ -1667,27 +1832,15 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	// (TestKey423_SeedRepresentativeParity), so the cell it warms is that cohort's
 	// own, not a stranger's.
 	//
-	// What remains true is that the body is narrowed per requester, so the cell
-	// must not live the full store TTL: an out-of-band RBAC change would otherwise
-	// leave a member's own view stale for hours with nothing to evict it (#118 (d),
-	// which this change makes load-bearing again). The sink is the ONLY signal that
-	// can say so here — a widget CR declares no userAccessFilter of its own; the
-	// declaration sits several resolver frames down on the apiRef'd RA — so HasUAF
-	// is stamped from it, and uafTTLOverrideForEntry at the Put below turns that
-	// into the short UAF_RESOLVED_TTL_SECONDS cap.
+	// The sink is the ONLY signal that can say the body is narrowed here — a
+	// widget CR declares no userAccessFilter of its own; the declaration sits
+	// several resolver frames down on the apiRef'd RA — so HasUAF is stamped from
+	// it. Since #1651 it selects no TTL: the cell lives the standard store
+	// lifetime.
 	if inputs != nil && uafTouchedSink.Count() > 0 {
 		inputs.HasUAF = true
 	}
-	// #561 — this site USED to carry a scope-waiver:TTLOverride annotation whose
-	// stated reason was "a refilter-touched widget can no longer REACH this Put
-	// (the UAFTouchedSink gate immediately above declines it), so every cell
-	// written here is refilter-free and needs no UAF cap". That reason is now
-	// FALSE BY DESIGN: #561 scopes the decline to identity-free classes and widgets
-	// is identity-bound, so a refilter-touched widget reaches this Put every time.
-	// The waiver is therefore withdrawn and the field is set, like the restactions
-	// seed Put above — HasUAF was stamped from the sink before the Put, so
-	// uafTTLOverrideForEntry yields the short UAF_RESOLVED_TTL_SECONDS for a
-	// narrowed cell and 0 (unchanged, full store TTL) for every other widget.
+	// scope-waiver:TTLOverride: a permission-filtered cell lives the standard store lifetime (#1651): an RBAC change rotates its key and a listed-object change dirties it, so no per-entry bound is needed.
 	entry := &cache.ResolvedEntry{
 		RawJSON: encoded,
 		Inputs:  inputs,
@@ -1697,7 +1850,6 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 		// flag, so an internal sweep write can no longer make a never-read cell test
 		// warm (warmLocked) and ride #378's re-mint past #496's gate.
 		SeededAtBoot: terminalGuard.seededAtBoot,
-		TTLOverride:  uafTTLOverrideForEntry(inputs),
 		// #841 — the seed class, kept only if this Put INSERTS the cell (the store
 		// keeps a resident cell's own origin on a replace).
 		SeedOrigin: cache.SeedOriginFromContext(resCtx),
