@@ -1148,6 +1148,13 @@ func (r *refresher) processNext(ctx context.Context) bool {
 		}
 		return true
 	}
+	// #1724 — a refresh of a cell no customer has read since its last Put is
+	// work for nobody yet. Without expiry such cells (an unread cell, a cell
+	// under a rotated key) stay resident until memory eviction, so this counts
+	// what they cost the refresher: the bench reads it against refresh totals.
+	if ok && entry != nil && c.unreadSinceLastPut(key) {
+		c.refreshUnreadSincePutTotal.Add(1)
+	}
 	if floor := r.rateFloor(entry, tier); floor > 0 && ok && entry != nil {
 		// #930 — the entry's age on the STORE clock, the one that stamped CreatedAt.
 		if elapsed := c.now().Sub(entry.CreatedAt); elapsed < floor {
