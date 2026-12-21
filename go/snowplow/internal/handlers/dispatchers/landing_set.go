@@ -403,6 +403,7 @@ var laneResolveMenuFn = func(ctx context.Context, deps rePrewarmDeps, id cache.L
 		AuthnNS: deps.authnNS,
 		PerPage: u.Pagination.PerPage,
 		Page:    u.Pagination.Page,
+		Extras:  u.Extras, // #1792: the unit's own, as its build resolves it
 	})
 	if err != nil {
 		return nil, err
