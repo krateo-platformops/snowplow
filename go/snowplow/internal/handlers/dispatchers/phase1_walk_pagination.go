@@ -449,8 +449,7 @@ func iterateApiRefPages(
 		// AC-G.5 — see walk() for the rationale). #966: the install key,
 		// the resolve below and the populate Put all take pageN, this
 		// page's one pagination.
-		keyExtras := walkKeyExtras(ctx, got.Unstructured.Object, extras)
-		wcKey, _ := widgetContentL1Key(gvr, ns, name, pageN.PerPage, pageN.Page, keyExtras)
+		wcKey, _ := walkContentL1Key(ctx, gvr, got.Unstructured, pageN.PerPage, pageN.Page, extras)
 		// #323 — capture the content cell's generation BEFORE the page resolve
 		// below (paginationResolvePageFn), so populateWidgetContentL1's post-readyz
 		// PutIfGen refuses (rather than resurrecting) if a DELETE lands during this
@@ -538,7 +537,7 @@ func iterateApiRefPages(
 		// ctx, so the Cache-A gate inside populateWidgetContentL1 sees this
 		// resolve's sink (parity with walk()).
 		if storePage {
-			populateWidgetContentL1(resolveCtx, gvr, got.Unstructured, pageN.PerPage, pageN.Page, keyExtras, res, wcGen0)
+			populateWidgetContentL1(resolveCtx, gvr, got.Unstructured, pageN.PerPage, pageN.Page, extras, res, wcGen0)
 		} else {
 			bumpPrewarmApiRefCursorPagesUnstored()
 		}

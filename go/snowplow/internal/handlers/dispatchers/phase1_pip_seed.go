@@ -1741,6 +1741,11 @@ func seedWidgetKey(ctx context.Context, e navWidgetEntry, w *unstructured.Unstru
 		e.GVR.Group, e.GVR.Version, e.GVR.Resource,
 		w.GetNamespace(), w.GetName(),
 		pg.PerPage, pg.Page, extras)
+	if inputs != nil {
+		// #1793: what a refresh of the cell resolves with, as the dispatcher sets
+		// it. For a unit with no extras it is empty.
+		inputs.RequestExtras = widgets.FilterDeclaredKeyExtras(w.Object, e.Extras)
+	}
 	return key, handle, inputs, extras
 }
 
@@ -1815,7 +1820,8 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 		w.GetNamespace(), w.GetName(),
 		pg.PerPage, pg.Page, seedKeyExtras)
 	if handle == nil || key == "" {
-		// L1 disabled or no identity — same defensive skip as
+		// L1 disabled, no identity, or (#1792) a widget that no longer
+		// declares the entry's extras — same defensive skip as
 		// seedOneRestaction.
 		return nil
 	}

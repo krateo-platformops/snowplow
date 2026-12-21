@@ -273,10 +273,11 @@ func TestPrewarm1792_W4_AChildThatDoesNotDeclareTheExtrasHasNoCellPerValue(t *te
 	}
 }
 
-// W6 (work item 6): the refresher needs no change. A cell warmed for one value
-// carries that value in its own key inputs, and the refresher re-resolves from
-// them (resolveWidgetForRefresh passes inputs.Extras): the re-resolve of each
-// cell is byte-equal to the cell, so a refresh keeps the value's body.
+// W6 (work item 6): a cell warmed for one value carries that value in its own
+// inputs, and the refresher re-resolves from their request part
+// (resolveWidgetForRefresh passes inputs.RequestExtras, #1793): the re-resolve of
+// each cell is byte-equal to the cell, so a refresh keeps the value's body. The
+// seed, drain and lane cells: prewarm_ref_extras_paths_1794_test.go.
 func TestPrewarm1792_W6_ARefreshReResolvesAKeyedCellWithItsOwnExtras(t *testing.T) {
 	f := e1792Setup(t)
 	saCtx := s966SACtx(f.env)

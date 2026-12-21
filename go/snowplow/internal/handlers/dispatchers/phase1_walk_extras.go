@@ -28,7 +28,10 @@ import (
 	"sort"
 
 	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
+	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 // extrasFingerprint is a canonical string of extras: encoding/json writes map
@@ -109,4 +112,18 @@ func walkKeyExtras(ctx context.Context, cr map[string]any, extras map[string]any
 		return nil
 	}
 	return effectiveKeyExtras(ctx, cr, extras)
+}
+
+// walkContentL1Key is the identity-free content cell of a widget the walk (or its
+// deep-page drain) resolves with extras: the key it installs on the resolve ctx
+// and the key and inputs its Put stores, one derivation. The inputs carry the
+// request part of the key on its own (RequestExtras, #1793), as the dispatcher's
+// do: it is what a refresh resolves with, so a refresh of a per-value cell renders
+// that value again.
+func walkContentL1Key(ctx context.Context, gvr schema.GroupVersionResource, in *unstructured.Unstructured, perPage, page int, extras map[string]any) (string, *cache.ResolvedKeyInputs) {
+	key, inputs := widgetContentL1Key(gvr, in.GetNamespace(), in.GetName(), perPage, page, walkKeyExtras(ctx, in.Object, extras))
+	if inputs != nil {
+		inputs.RequestExtras = widgets.FilterDeclaredKeyExtras(in.Object, extras)
+	}
+	return key, inputs
 }

@@ -1585,8 +1585,7 @@ func (w *phase1Walker) walk(ctx context.Context, in *unstructured.Unstructured, 
 	//
 	// #1792: a child reached with its ref's extras is keyed with them, as the
 	// dispatcher keys its /call?extras= (effectiveKeyExtras); nil otherwise.
-	keyExtras := walkKeyExtras(ctx, in.Object, extras)
-	wcKey, _ := widgetContentL1Key(gvr, in.GetNamespace(), in.GetName(), pg.PerPage, pg.Page, keyExtras)
+	wcKey, _ := walkContentL1Key(ctx, gvr, in, pg.PerPage, pg.Page, extras)
 	// #323 — capture the content cell's generation BEFORE widgets.Resolve below, so
 	// populateWidgetContentL1's post-readyz PutIfGen refuses (rather than
 	// resurrecting) if a DELETE lands during this keep-warm / gvr-discovered
@@ -1702,7 +1701,7 @@ func (w *phase1Walker) walk(ctx context.Context, in *unstructured.Unstructured, 
 	// stage-error sink installed above — and bumped by this widget's
 	// apiRef RESTAction resolve — reaches populateWidgetContentL1's
 	// Cache-A gate. The bare ctx carries no sink; resolveCtx does.
-	populateWidgetContentL1(resolveCtx, gvr, in, pg.PerPage, pg.Page, keyExtras, res, wcGen0)
+	populateWidgetContentL1(resolveCtx, gvr, in, pg.PerPage, pg.Page, extras, res, wcGen0)
 	// #1646 — whether this widget declares nav items is read from what the walk
 	// just RESOLVED (the browser reads the resolved shape), not from the stored
 	// spec: a portal nav stores `items: []` and fills it by widgetDataTemplate.

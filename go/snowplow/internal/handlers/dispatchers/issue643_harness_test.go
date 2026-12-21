@@ -264,7 +264,7 @@ func h643Widget(name, raName string) *unstructured.Unstructured {
 
 // h643ServeDiscovery answers the discovery + CRD requests the real
 // widgets.Resolve makes (KindForGVR for a child ref, GVRFor + the CRD GET for
-// the status validation) for the panels GVR. Reports whether it answered.
+// the status validation) for the panels GVR, and discovery for RESTActions. Reports whether it answered.
 func h643ServeDiscovery(w http.ResponseWriter, path string) bool {
 	g, v := h643WidgetGVR.Group, h643WidgetGVR.Version
 	writeJSON := func(obj any) bool {
@@ -287,6 +287,8 @@ func h643ServeDiscovery(w http.ResponseWriter, path string) bool {
 				{Name: g, Versions: []metav1.GroupVersionForDiscovery{gvd(g, v)}, PreferredVersion: gvd(g, v)},
 				{Name: "apiextensions.k8s.io", Versions: []metav1.GroupVersionForDiscovery{gvd("apiextensions.k8s.io", "v1")},
 					PreferredVersion: gvd("apiextensions.k8s.io", "v1")},
+				{Name: restActionGVR.Group, Versions: []metav1.GroupVersionForDiscovery{gvd(restActionGVR.Group, restActionGVR.Version)},
+					PreferredVersion: gvd(restActionGVR.Group, restActionGVR.Version)},
 			},
 		})
 	case "/apis/" + g + "/" + v:
@@ -294,6 +296,12 @@ func h643ServeDiscovery(w http.ResponseWriter, path string) bool {
 			TypeMeta: metav1.TypeMeta{Kind: "APIResourceList", APIVersion: "v1"}, GroupVersion: g + "/" + v,
 			APIResources: []metav1.APIResource{{Name: h643WidgetGVR.Resource, SingularName: "panel", Namespaced: true,
 				Kind: "Panel", Verbs: metav1.Verbs{"get", "list", "watch"}}},
+		})
+	case "/apis/" + restActionGVR.Group + "/" + restActionGVR.Version:
+		return writeJSON(&metav1.APIResourceList{
+			TypeMeta: metav1.TypeMeta{Kind: "APIResourceList", APIVersion: "v1"}, GroupVersion: restActionGVR.Group + "/" + restActionGVR.Version,
+			APIResources: []metav1.APIResource{{Name: restActionGVR.Resource, SingularName: "restaction", Namespaced: true,
+				Kind: "RESTAction", Verbs: metav1.Verbs{"get", "list", "watch"}}},
 		})
 	case "/apis/apiextensions.k8s.io/v1":
 		return writeJSON(&metav1.APIResourceList{
