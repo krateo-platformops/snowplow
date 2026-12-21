@@ -50,6 +50,7 @@
 package credsecret
 
 import (
+	"bytes"
 	"slices"
 	"strings"
 	"time"
@@ -217,6 +218,16 @@ const (
 	// Mismatch: the delegated credential is valid now, but its certificate's
 	// Organizations are not the token's groups.
 	Mismatch
+	// NoCredential (#1801): a session or step-up Secret the token's user owns
+	// (endpoints.OwnsSecret holds) that carries no credential material: no
+	// client certificate and key pair, no token, no basic-auth password, no
+	// AWS keys (HoldsCredential). Only a CA, a server URL, a proxy URL and
+	// metadata are left, e.g. after authn stripped an expired person's
+	// credential (authn#196). Using it would send the person's requests with
+	// no credential at all, i.e. as the anonymous user. Every reader treats
+	// it as it treats NotOwned: the credential is missing, refused before
+	// anything is sent, and answered exactly like a NotFound.
+	NoCredential
 )
 
 // String names the outcome, for logs.
@@ -230,21 +241,31 @@ func (o Outcome) String() string {
 		return "expired"
 	case Mismatch:
 		return "mismatch"
+	case NoCredential:
+		return "no-credential"
 	}
 	return "unknown"
 }
 
 // Check reports what sec holds for the token c was selected for, at now. A
-// session or step-up Secret is Held when endpoints.OwnsSecret proves it the
-// user's (#1382), and NotOwned otherwise. A delegated Secret is judged by
+// session or step-up Secret is NotOwned unless endpoints.OwnsSecret proves it
+// the user's (#1382); an owned one is Held when it carries credential material
+// (HoldsCredential) and NoCredential when it does not (#1801). plumbing's
+// OwnsSecret answers true for an annotated Secret with no certificate by
+// design: ownership and holding a credential are separate questions, and this
+// is the one place both are asked, for the auth middleware and every
+// RESTAction own-credential stage alike. A delegated Secret is judged by
 // endpoints.CheckDelegatedCredential with the token's username, actor and
-// groups as issued.
+// groups as issued; it is unchanged by #1801.
 func (c Credential) Check(sec *corev1.Secret, now time.Time) Outcome {
 	if c.Kind != KindDelegated {
-		if sec != nil && endpoints.OwnsSecret(sec, c.username) {
-			return Held
+		if sec == nil || !endpoints.OwnsSecret(sec, c.username) {
+			return NotOwned
 		}
-		return NotOwned
+		if !HoldsCredential(sec) {
+			return NoCredential
+		}
+		return Held
 	}
 	switch endpoints.CheckDelegatedCredential(sec, c.username, c.actor, c.groups, now) {
 	case endpoints.DelegatedCredentialHeld:
@@ -257,11 +278,63 @@ func (c Credential) Check(sec *corev1.Secret, now time.Time) Outcome {
 	return NotOwned
 }
 
+// The data keys of an endpoint Secret that carry credential material, as
+// plumbing's endpoints.FromSecret reads them into an endpoints.Endpoint
+// (TestHoldsCredential_KeysAreTheOnesPlumbingReads pins them against
+// plumbing). A CA, a server URL, a proxy URL, a basic-auth username (plumbing's
+// HasBasicAuth keys off the password alone) and the debug/insecure flags are
+// not credential material.
+const (
+	dataClientCertificate = "client-certificate-data"
+	dataClientKey         = "client-key-data"
+	dataToken             = "token"
+	dataPassword          = "password"
+	dataAwsAccessKey      = "aws-access-key"
+	dataAwsSecretKey      = "aws-secret-key"
+	dataAwsRegion         = "aws-region"
+	dataAwsService        = "aws-service"
+)
+
+// Blank reports whether a credential value is empty once surrounding white
+// space is ignored. A value that is only white space is no credential: the
+// apiserver reads `Authorization: Bearer   ` as no credential at all, so a
+// request sent with it is anonymous (#1801). It never allocates.
+func Blank(v []byte) bool {
+	return len(bytes.TrimSpace(v)) == 0
+}
+
+// HoldsCredential reports whether sec carries credential material a client
+// built from it would authenticate with. It is plumbing's own predicates on
+// the Endpoint those keys fill — a client certificate AND key (HasCertAuth), a
+// bearer token (HasTokenAuth), a basic-auth password (HasBasicAuth) or a
+// complete set of AWS keys (HasAwsAuth) — decided from the bytes directly so it
+// never allocates (Check runs on every authenticated request), with one
+// tightening: a value that is only white space counts as empty (Blank). A
+// Secret without any of them dials as nobody (#1801).
+func HoldsCredential(sec *corev1.Secret) bool {
+	if sec == nil {
+		return false
+	}
+	d := sec.Data
+	held := func(key string) bool { return !Blank(d[key]) }
+	return (held(dataClientCertificate) && held(dataClientKey)) ||
+		held(dataToken) ||
+		held(dataPassword) ||
+		(held(dataAwsAccessKey) && held(dataAwsSecretKey) && held(dataAwsRegion) && held(dataAwsService))
+}
+
+// StrippedAtAnnotation is the annotation authn sets on a session Secret whose
+// expired credential it stripped (authn#196): the strip time, RFC3339 UTC. The
+// next sign-in's rewrite removes it. Readers never need it to refuse such a
+// Secret (Check's NoCredential is the general rule); the learned-identity
+// scan reads it to count an expected strip apart from format drift.
+const StrippedAtAnnotation = "authn.krateo.io/credential-stripped-at"
+
 // RefusedError is a reader's answer when a Secret exists under the
 // credential's name and is the token's person's and actor's, but cannot serve
 // this token: its certificate is Expired, or a Mismatch. It names no Secret
-// and no identity. A Secret that is absent, or NotOwned, is reported as a
-// NotFound instead, exactly as a missing session Secret is.
+// and no identity. A Secret that is absent, NotOwned or NoCredential is
+// reported as a NotFound instead, exactly as a missing session Secret is.
 type RefusedError struct {
 	Outcome Outcome
 }
