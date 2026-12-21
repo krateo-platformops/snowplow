@@ -44,18 +44,24 @@ An item without extras has no `extras` key, as before.
 
 Nested extras context: the item's extras win over the extras inherited from the
 enclosing subtree on a shared key (inner over outer). This is the same
-precedence the server uses for an inline child (`rendered`), so `rendered`
-equals what the child's own `/call?extras=` returns.
+precedence the server uses for an inline child (`rendered`). The server starts
+from the extras the PARENT declares in `spec.keyExtras` (it drops the others
+before it resolves the parent, #1793), so `rendered` equals what the child's own
+`/call?extras=` returns when the inherited extras the child reads are declared by
+the parent too.
 
-Two requirements follow for the `/refreshes` coordinates: they must carry the
-same `extras` the read carried, because the refresh key is built from the
-coordinates the client sends.
+The `/refreshes` coordinates must carry the same `extras` the read carried,
+because the refresh key is built from the coordinates the client sends.
 
 ## 3. What the child must declare
 
-The child widget must list each key in `spec.keyExtras`. Then each value is its
-own cell and each is warmed at boot. A child that does not declare a key gets no
-cell per value: its response is not cached under that value.
+A child **widget** must list each key in `spec.keyExtras`. Then each value is its
+own cell and each is warmed at boot. A widget never sees a key it does not
+declare (#1793): every value then gets the same answer, from one cell.
+
+A child **RESTAction** declares nothing: it is resolved with every extra the
+request carries, and each distinct set of extras is its own cell. Those cells are
+filled by the first request, not warmed at boot (#1800).
 
 ## 3a. Every widget CRD must declare `extras`
 
@@ -83,9 +89,9 @@ is walked in full and no longer lists a value (a currency removed from a list),
 the cell for that value stops being warmed. A walk that failed or stopped early
 removes nothing.
 
-Extras a parent was read with reach its children: a child gets its parent's
-extras with its own item's extras laid over them (the item wins on a shared key),
-the same rule the frontend applies to a nested context.
+When snowplow warms a page, the extras a parent was read with, and declares, reach
+its children: a child gets them with its own item's extras laid over them (the item
+wins on a shared key), the same rule the frontend applies to a nested context.
 
 ## 4. When the item is refused
 
