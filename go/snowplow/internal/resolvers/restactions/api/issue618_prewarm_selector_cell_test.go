@@ -41,13 +41,13 @@ func TestIssue618_PrewarmSelectorCellKeyAndInputs(t *testing.T) {
 
 	// Key: the selector body must NOT sit under the unselected cluster key.
 	if e, hit := store.GetNoTouch(cache.ComputeKey(contentKeyInputsQ(gvr, "", "", ""))); hit && e != nil {
-		t.Fatalf("the UNSELECTED cluster cell holds %v — a selector body was keyed without its query", namesInEnvelopeBytes(t, e.RawJSON))
+		t.Fatalf("the UNSELECTED cluster cell holds %v — a selector body was keyed without its query", namesInEnvelopeBytes(t, e.Raw()))
 	}
 	e, hit := store.GetNoTouch(cache.ComputeKey(contentKeyInputsQ(gvr, "", "", canon)))
 	if !hit || e == nil {
 		t.Fatalf("selector cell absent under the query-carrying key")
 	}
-	if got := lit(namesInEnvelopeBytes(t, e.RawJSON)...); !eqNames(got, names(all3, "w1")) {
+	if got := lit(namesInEnvelopeBytes(t, e.Raw())...); !eqNames(got, names(all3, "w1")) {
 		t.Fatalf("selector cell holds %v, want %v", got, names(all3, "w1"))
 	}
 

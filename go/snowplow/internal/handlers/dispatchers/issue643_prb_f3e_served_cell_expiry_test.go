@@ -43,7 +43,7 @@ func TestIssue643_F3e_ExpiredServedCell_RetiresTheMark(t *testing.T) {
 	if d := env.pass(prewarmScope{kind: scopeKindBoot}); d != h643K*2 {
 		t.Fatalf("precondition: boot dialled %d, want %d", d, h643K*2)
 	}
-	cellKey, _ := h643F3dCell(t)
+	cellKey, _ := h643F3dCell(t, "")
 	// #1724: a tracked cell has no TTL, max entry age or keep-warm age skip; this arm covers the UNTRACKED path
 	cache.MarkKeyUntrackedForTest(cellKey)
 	covered := 0

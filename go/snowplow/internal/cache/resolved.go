@@ -2161,6 +2161,12 @@ func (c *ResolvedCacheStore) replaceIfGenRefresh(ctx context.Context, key string
 		c.mu.Unlock()
 		return PutRefused
 	}
+	// #1928 — a list that follows events is newer than any copy of it read before this
+	// moment. A reader stored it while this refresh was still reading the list: keep it.
+	if el.Value.(*lruItem).entry.incremental() && !entry.incremental() {
+		c.mu.Unlock()
+		return PutIdentical
+	}
 	// #1070 — identical only if the prior that compared equal is the one replaced
 	// here; any other resident entry (a write landed after the compare) counts the
 	// Put as changed, as #406 voids its compare. #1321 — the same verdict decides
