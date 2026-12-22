@@ -84,7 +84,6 @@ type n1882Env struct {
 	saRC *rest.Config
 	ra   *unstructured.Unstructured
 	rv   atomic.Int64
-	seq0 uint64 // the event count when the cluster was set up
 
 	secrets map[string]*corev1.Secret
 
@@ -117,7 +116,7 @@ func n1882Setup(t *testing.T) *n1882Env {
 	cache.SetProcessSARestConfig(nil) // no discovery walk of its own: what an arm shows must not hang on it
 	t.Cleanup(func() { cache.SetProcessSARestConfig(prevRC) })
 
-	e := &n1882Env{t: t, seq0: cache.DepGenEpochNow(), served: map[schema.GroupVersionResource]bool{}, listed: map[schema.GroupVersionResource]bool{},
+	e := &n1882Env{t: t, served: map[schema.GroupVersionResource]bool{}, listed: map[schema.GroupVersionResource]bool{},
 		refused: map[schema.GroupVersionResource]bool{}, hold: map[schema.GroupVersionResource]chan struct{}{},
 		lists: map[schema.GroupVersionResource]int{}, watches: map[schema.GroupVersionResource][]watch.Interface{},
 		watching: map[schema.GroupVersionResource]bool{}, reads: map[schema.GroupVersionResource]int{}}
@@ -629,7 +628,7 @@ func (e *n1882Env) stored(id ident681) (map[string]n1882Part, bool) {
 }
 
 // watch starts the informers of types and waits until no event of theirs can be lost, and
-// until each has raised its own "watched" event (#1787). That one comes up to 50 ms after
+// until the "watched" event of each (#1787) is over. That one comes up to 50 ms after
 // the type is servable. A page stored in between is refreshed by it, whatever else the arm
 // does meanwhile, and the arm then proves nothing about what else would have refreshed it.
 func (e *n1882Env) watch(types ...schema.GroupVersionResource) {
@@ -638,10 +637,9 @@ func (e *n1882Env) watch(types ...schema.GroupVersionResource) {
 		e.rw.EnsureResourceType(gvr)
 	}
 	for _, gvr := range types {
-		i1126WaitFor(e.t, 20*time.Second, "SETUP: "+gvr.Resource+" to be watched", func() bool {
-			return e.isWatched(gvr) && cache.ContentCoordinateMovedSince(gvr, "", "", e.seq0)
-		})
+		i1126WaitFor(e.t, 20*time.Second, "SETUP: "+gvr.Resource+" to be watched", func() bool { return e.isWatched(gvr) })
 	}
+	e.rw.WaitTypesWatchedForTest(e.t, types...)
 }
 
 func (e *n1882Env) isWatched(gvr schema.GroupVersionResource) bool {
