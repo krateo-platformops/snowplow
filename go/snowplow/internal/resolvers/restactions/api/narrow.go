@@ -298,6 +298,9 @@ func narrowChainRA(items []*templates.API, specFilter *string) *jqinterest.RESTA
 			st.DependsOn = a.DependsOn.Name
 			st.Iterator = ptr.Deref(a.DependsOn.Iterator, "")
 		}
+		if q := a.Access; q != nil {
+			st.Access = []string{q.Verb, q.Group, q.Resource, q.Namespace, q.Name}
+		}
 		if u := a.UserAccessFilter; u != nil {
 			st.UAF = &jqinterest.UAF{
 				NamespaceFrom:    u.NamespaceFrom,

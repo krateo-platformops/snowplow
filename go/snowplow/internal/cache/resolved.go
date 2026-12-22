@@ -4217,7 +4217,7 @@ func (c *ResolvedCacheStore) reapPastMaxEntryAge() int {
 		}
 		return true // FULL walk
 	})
-	Deps().sweepDroppedMarkers(c.Has) // #1724: no drop mark outlives a key that was never stored
+	Deps().sweepDroppedMarkers(c.releaseUnstored) // #1724: no drop mark outlives a key that was never stored
 	c.trackedResidentGauge.Store(uint64(trackedResident))
 	c.untrackedIncompleteGauge.Store(uint64(untrackedIncomplete))
 	c.healMissedMarks(markProbes)
