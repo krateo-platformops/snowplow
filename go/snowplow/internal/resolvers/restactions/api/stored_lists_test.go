@@ -16,6 +16,7 @@ package api
 //	Concurrent     the same with real resolves in parallel (for -race).
 //	ErrorEntry     an error recorded under a stage's own name.
 //	OneValue       a single value is stored without a copy.
+//	Constant       the filter's own constant, shared by the stage's items (#1915).
 //
 // TestStoredListWrites_Guard (stored_lists_guard_test.go) keeps the pattern out
 // of the rest of the code.
@@ -285,5 +286,32 @@ func TestStoredLists_OneValueIsNotCopied(t *testing.T) {
 		if !reflect.DeepEqual(out["s"], v) {
 			t.Errorf("first value %#v stored as %#v", v, out["s"])
 		}
+	}
+}
+
+// A stage compiles its filter once (#1915), so a value may be a part of an array
+// that belongs to the program and is handed to every other item of the stage.
+func TestStoredLists_AFiltersConstantIsNotWrittenInto(t *testing.T) {
+	const filter = `["a", "b", "c", "d"][: (.items.name | ltrimstr("v") | tonumber + 1)]`
+	code, err := stageFilterCode(ptr.To(filter))()
+	if err != nil {
+		t.Fatal(err)
+	}
+	part := func() []any {
+		v, _, err := EvalValueCompiled(context.Background(), code, map[string]any{"items": map[string]any{"name": "v0"}})
+		s, _ := v.([]any)
+		if err != nil || len(s) != 1 || cap(s) == len(s) {
+			t.Fatalf("SETUP: want one element and room behind it, got %v (cap %d), %v", v, cap(s), err)
+		}
+		return s
+	}
+	if a, b := part(), part(); &a[0] != &b[0] {
+		t.Fatal("SETUP: two items are not handed the same constant; the arm below would prove nothing")
+	}
+
+	dict, errs := resolve1915(jitterServer(t, nil).URL, filter, iterStageVals(4))
+	want := []any{"a", "a", "b", "a", "b", "c", "a", "b", "c", "d"}
+	if !reflect.DeepEqual(dict["items"], want) || errs != 0 {
+		t.Errorf("RED: the stage's value = %v (%d stage errors), want %v", dict["items"], errs, want)
 	}
 }

@@ -384,10 +384,12 @@ func jsonHandlerCore(ctx context.Context, opts jsonHandlerOptions, tmp any) erro
 //
 // THE FIRST VALUE IS NOT OURS TO GROW. The list items a stage reads are shared
 // and read-only (listEnvelopeValue), and a filter may return an array that sits
-// inside one, or a part of it. Its capacity is therefore clipped to its length
-// when it is stored: every append below, and accumulateErrorKey's, then goes to
-// new memory. The elements are not copied, so a stage with one value costs
-// nothing. TestStoredLists_* and TestStoredListWrites_Guard hold this.
+// inside one, or a part of it; so are the constants of the filter itself, which
+// every item of the stage is given (#1915, stageFilterCode). Its capacity is
+// therefore clipped to its length when it is stored: every append below, and
+// accumulateErrorKey's, then goes to new memory. The elements are not copied, so a
+// stage with one value costs nothing. TestStoredLists_* and
+// TestStoredListWrites_Guard hold this.
 func mergeStageValue(out map[string]any, key string, tmp any, flatten bool) {
 	got, ok := out[key]
 	if !ok {
