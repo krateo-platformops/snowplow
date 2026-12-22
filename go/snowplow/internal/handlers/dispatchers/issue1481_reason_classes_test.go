@@ -17,6 +17,7 @@ package dispatchers
 // Every expectation is a literal (credhttp/reason.go has the decision).
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -123,7 +124,7 @@ func TestIssue1481_W_WidgetApiRefClassAndSeedVerdict(t *testing.T) {
 			if got := apierrors.IsInternalError(err); got != c.internal {
 				t.Errorf("RED: IsInternalError=%v (reason %q), want %v", got, se.Status().Reason, c.internal)
 			}
-			if v := classifySeedErr(err); v != seedFailOperational {
+			if v := classifySeedErr(context.Background(), err); v != seedFailOperational {
 				t.Errorf("RED: the seed's verdict is %v, want operational (retried)", v)
 			}
 		})

@@ -142,7 +142,7 @@ func TestIssue714_UpstreamCannotSteerClassification(t *testing.T) {
 			if cache.IsNonRetryableRefreshError(err) {
 				t.Fatal("#714 RED: the refresher would not retry it")
 			}
-			if got := classifySeedErr(err); got != seedFailOperational {
+			if got := classifySeedErr(context.Background(), err); got != seedFailOperational {
 				t.Fatalf("#714 RED: the seed classifies it %v, want operational (re-enqueued)", got)
 			}
 			if cache.DenialOnly(stage, forb, ext, "restactions") {

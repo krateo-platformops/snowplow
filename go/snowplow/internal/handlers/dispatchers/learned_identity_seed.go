@@ -798,6 +798,15 @@ func rotatedReqsFromResident(units []residentUnit, rotated cache.RotatedSubjectS
 // registry itself, so the drained classes are not lost.
 func rePrewarmLearnedClasses(ctx context.Context, deps rePrewarmDeps) error {
 	pending := cache.DrainPendingLearnedClasses()
+	// #1646 — a class the first-login lane owns (building or built) is not
+	// seeded here: dropped BEFORE the resident enumeration, so a batch the lane
+	// covers costs this worker no walk. A lane that cannot finish a class clears
+	// the ownership and re-merges it, so it comes back through this scope.
+	for k := range pending {
+		if cache.FirstLoginLaneOwns(k) {
+			delete(pending, k)
+		}
+	}
 	if len(pending) == 0 {
 		return nil
 	}

@@ -19,7 +19,9 @@ import (
 	"k8s.io/client-go/rest"
 )
 
-// All maps each resolver route key (templatesv1.RouteKey) to its handler.
+// All maps each resolver route key (templatesv1.RouteKey) to its handler. A key
+// it does not hold has no resolve handler: the /call falls through to the raw
+// apiserver passthrough.
 func All() map[string]http.Handler {
 	return map[string]http.Handler{
 		templatesv1.RouteRESTActions: RESTAction(),

@@ -147,8 +147,7 @@ func leverBRealDeps(t *testing.T) (rePrewarmDeps, *walkCountingLister, *navWidge
 
 // leverBSeedSeams installs the seed OUTCOME seams for a real-boundary boot pass:
 // enumeratePrewarmTargetsForGVRFn → one cohort; seedOneWidgetFn → the per-target
-// behavior fn (Marks the BootSeededSet on success so #105's set-delta works,
-// exactly like the #105 harness). prewarmScopeTimeoutFn → never-deadline unless
+// behavior fn (a nil return is an answered unit, exactly like the #105 harness). prewarmScopeTimeoutFn → never-deadline unless
 // the caller overrides. Also silences the first-nav latch (nil under these
 // tests) and zeroes the customer-inflight gate. Returns a *syncBuffer (#392) of the
 // captured JSON logs.
@@ -220,9 +219,7 @@ func TestLeverB_C1_RealBoundary_ForgetRace_ReWalksNewTopology(t *testing.T) {
 		var seededMu sync.Mutex
 		seeded := map[string]struct{}{}
 		buf := leverBSeedSeams(t, func(ctx context.Context, e navWidgetEntry) error {
-			// Model the real success site: Mark the BootSeededSet (so #105's
-			// set-delta sees growth) + record the widget name we seeded.
-			cache.BootSeededSetFromContext(ctx).Mark(stableSeededKey(ctx, e.Name))
+			// Record the widget name we seeded (a nil return is an answered unit).
 			seededMu.Lock()
 			seeded[e.Name] = struct{}{}
 			seededMu.Unlock()
@@ -381,9 +378,8 @@ func TestLeverB_C2_Compose105_ReuseDoesNotPerturbSetDeltaBound(t *testing.T) {
 			// marketplace-detail class) → recorded into the pass failedSet.
 			return detFailErr("det-failer-w")
 		default:
-			// Healthy: Mark the STABLE (widget,cohort) key every pass — grows the
-			// seeded set on pass 0, no growth after (the set-delta crux).
-			cache.BootSeededSetFromContext(ctx).Mark(stableSeededKey(ctx, e.Name))
+			// Healthy: answered every pass (#1858: progress is measured on the
+			// failing set only).
 			return nil
 		}
 	})

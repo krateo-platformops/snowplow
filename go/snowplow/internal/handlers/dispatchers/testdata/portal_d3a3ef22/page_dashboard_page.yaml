@@ -1,0 +1,716 @@
+# Rendered from krateo-platformops/portal @ d3a3ef222c6811c66cfbab1e52921489bc357bac (helm template rel ./helm/dashboard-page --namespace krateo-system --set platformName=demo,
+# Chart.yaml version placeholders set to 0.0.0). Read-only fixture for snowplow#1646; do not edit by hand.
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Button
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: dashboard-ask-agentiko
+  namespace: krateo-dashboard
+spec:
+  apiRef:
+    name: dashboard-inbox
+    namespace: krateo-dashboard
+  keyExtras:
+  - projects
+  - source
+  resourcesRefs:
+    items: []
+  widgetData:
+    actions:
+      navigate:
+      - id: ask
+        path: /dashboard
+        type: navigate
+    clickActionId: ask
+    intent: agentiko
+    label: "Ask Agentiko \u2192"
+    size: middle
+  widgetDataTemplate:
+  - expression: '${ { navigate: [ { id: "ask", type: "navigate", path: (if (.askHref // "") != "" then .askHref else "/dashboard" end) } ] } }'
+    forPath: actions
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Card
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: dashboard-capacity
+  namespace: krateo-dashboard
+spec:
+  apiRef:
+    name: dashboard-inbox
+    namespace: krateo-dashboard
+  keyExtras:
+  - projects
+  - source
+  resourcesRefs:
+    items:
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: dashboard-capacity-rows
+      name: dashboard-capacity-rows
+      namespace: krateo-dashboard
+      resource: descriptions
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: dashboard-capacity-note
+      name: dashboard-capacity-note
+      namespace: krateo-dashboard
+      resource: paragraphs
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: dashboard-capacity-over-time-label
+      name: dashboard-capacity-over-time-label
+      namespace: krateo-dashboard
+      resource: paragraphs
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: dashboard-capacity-over-time
+      name: dashboard-capacity-over-time
+      namespace: krateo-dashboard
+      resource: paragraphs
+      verb: GET
+  widgetData:
+    allowedResources:
+    - descriptions
+    - paragraphs
+    extra: from the namespace's quota, now
+    items:
+    - resourceRefId: dashboard-capacity-note
+    - resourceRefId: dashboard-capacity-over-time-label
+    - resourceRefId: dashboard-capacity-over-time
+    title: Capacity in use
+    titleVariant: eyebrow
+    variant: outlined
+  widgetDataTemplate:
+  - expression: '${ (if ((.capacity.rows // []) | length) > 0 then [ { resourceRefId: "dashboard-capacity-rows" } ] else [ { resourceRefId: "dashboard-capacity-note" } ] end) + [ { resourceRefId: "dashboard-capacity-over-time-label" }, { resourceRefId: "dashboard-capacity-over-time" } ] }'
+    forPath: items
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Card
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: dashboard-health
+  namespace: krateo-dashboard
+spec:
+  apiRef:
+    name: dashboard-inbox
+    namespace: krateo-dashboard
+  keyExtras:
+  - projects
+  - source
+  resourcesRefs:
+    items:
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: dashboard-health-tiles
+      name: dashboard-health-tiles
+      namespace: krateo-dashboard
+      resource: listies
+      verb: GET
+  widgetData:
+    allowedResources:
+    - listies
+    extra: ''
+    items:
+    - resourceRefId: dashboard-health-tiles
+    title: Health of compositions
+    titleVariant: eyebrow
+    variant: outlined
+  widgetDataTemplate:
+  - expression: ${ .health.summary // "" }
+    forPath: extra
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Collapse
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: dashboard-needs-you
+  namespace: krateo-dashboard
+spec:
+  apiRef:
+    name: dashboard-inbox
+    namespace: krateo-dashboard
+  keyExtras:
+  - projects
+  - source
+  resourcesRefs:
+    items: []
+  widgetData:
+    defaultActiveKey:
+    - needs-you
+    grid:
+      gutter: 16
+      lg: 2
+      md: 2
+      sm: 1
+      xl: 2
+      xs: 1
+      xxl: 2
+    itemTemplate:
+      cardCta: '{cta}'
+      color:
+        map:
+          bad: red
+          warn: orange
+        value: '{tone}'
+      description: '{body}'
+      navigateTo: '{href}'
+      primaryText: '{title}'
+      rowVariant: card
+      secondaryText: '{tag}'
+      subPrimaryText: '{meta}'
+      subSecondaryText: '{page}'
+    items: []
+  widgetDataTemplate:
+  - expression: "${ . as $r | ([ (.sources // [])[] | select(.inView) ]) as $view | def n($k; $one; $many): ($k | tostring) + \" \" + (if $k == 1 then $one else $many end); def names($l): ($l | .[0:3] | join(\", \")) + (if ($l | length) > 3 then \" and \" + ((($l | length) - 3) | tostring) + \" more\" else \"\" end); def card($t; $tag; $tone; $meta; $body; $s; $cta): { title: $t, tag: $tag, tone: $tone, meta: $meta, body: $body, page: $s.label, cta: $cta, href: $s.href }; def cards($s): if $s.failed then card($s.label + \" could not be read\"; \"Not read\"; \"warn\"; \"\"; $s.err; $s; \"Open\") elif $s.key == \"incidents\" then ($r.incidents) as $i | (if $i.open == 0 then empty else card(n($i.open; \"open incident\"; \"open incidents\"); \"Open\"; \"bad\"; (\"from \" + n($i.alerts; \"alert\"; \"alerts\") + (if $i.oldestOpenedAt != \"\" then \" \xB7 oldest opened \" + $i.oldestOpenedAt[0:10] else \"\" end)); (if $i.open == 1 then \"It comes from \" + $i.topAlert + \".\" elif $i.alerts ==\
+      \ 1 then \"All of them come from \" + $i.topAlert + \".\" elif $i.topAlertCount > 1 then ($i.topAlertCount | tostring) + \" of them come from one alert, \" + $i.topAlert + \".\" else \"Each comes from a different alert.\" end); $s; \"Triage\") end) elif $s.key == \"alerts\" then ($r.alerts) as $a | (if $a.firing == 0 then empty else card(n($a.firing; \"alert firing\"; \"alerts firing\"); \"Firing\"; \"bad\"; names($a.firingNames); (\"Firing now, of \" + n($a.total; \"alert\"; \"alerts\") + \".\"); $s; \"Open\") end) elif $s.key == \"agents\" then ($r.agents) as $g | ((if ($g.gaps | length) > 0 then card(n($g.gaps | length; \"agent not reachable through the gateway\"; \"agents not reachable through the gateway\"); \"\"; \"bad\"; names([ $g.gaps[] | .name ]); ((if ($g.gaps | length) == 1 then \"Gateway: \" + $g.gaps[0].gap + \".\" else \"Gateway: \" + ([ $g.gaps[0:3][] | .name + \" \" + .gap ] | join(\"; \")) + \".\" end) + (if ($g.notAccepted | length) > 0 then \" Also \" + n($g.notAccepted\
+      \ | length; \"tool server\"; \"tool servers\") + \" NotAccepted.\" else \"\" end)); $s; \"Open\") elif ($g.notAccepted | length) > 0 then card(n($g.notAccepted | length; \"tool server not Accepted\"; \"tool servers not Accepted\"); \"\"; \"bad\"; names([ $g.notAccepted[] | .name ]); (\"Accepted is not True: \" + ([ $g.notAccepted[] | .reason | select(. != \"\") ] | unique | join(\", \") | if . == \"\" then \"no reason given\" else . end) + \".\"); $s; \"Open\") else empty end), (if ($g.gatewayKnown | not) and $g.gatewayInstalled and $g.total > 0 then card(\"Gateway registration not checked\"; \"\"; \"warn\"; \"\"; (\"Whether the gateway can reach your agents could not be checked: \" + $g.gatewayUnknownWhy + \".\"); $s; \"Open\") else empty end), (if $g.serversError != \"\" then card(\"Tool servers could not be read\"; \"Not read\"; \"warn\"; \"\"; $g.serversError; $s; \"Open\") else empty end)) elif $s.key == \"reviews\" then ($r.reviews) as $p | (if $p.waiting == 0 then empty else\
+      \ card(n($p.waiting; \"proposal waiting for a decision\"; \"proposals waiting for a decision\"); \"\"; \"\"; (($p.newToday | tostring) + \" new today\" + (if $p.prOpen > 0 then \" \xB7 \" + ($p.prOpen | tostring) + \" more with a change request open\" else \"\" end)); (if $p.decided == 0 then \"Nothing has been merged or rejected yet.\" else n($p.decided; \"proposal\"; \"proposals\") + \" decided so far.\" end); $s; \"Review\") end) else ($r.compositions) as $c | ($c.notReady + $c.drift) as $k | (if $k == 0 then empty else card((if $c.notReady == $k then n($k; \"composition not Ready\"; \"compositions not Ready\") elif $c.drift == $k then n($k; \"composition drifted\"; \"compositions drifted\") else n($k; \"composition needs attention\"; \"compositions need attention\") end); \"\"; (if $c.notReady > 0 then \"bad\" else \"\" end); names([ $c.problems[] | .name ]); (if ($c.problems | length) == 1 and $c.problems[0].reason != \"\" then \"Ready reason \" + $c.problems[0].reason + \".\"\
+      \ else ([ (if $c.notReady > 0 then ($c.notReady | tostring) + \" not Ready\" else empty end), (if $c.drift > 0 then ($c.drift | tostring) + \" drifted\" else empty end) ] | join(\" \xB7 \")) end); $s; \"Open\") end) end; ([ $view[] | cards(.) ] | sort_by({bad: 0, warn: 1}[.tone] // 2)) as $cards | if ($cards | length) == 0 then [] else [ { key: \"needs-you\", label: \"Needs you\", count: ($cards | length), dataSource: $cards } + (if any($cards[]; .tone == \"bad\") then { status: \"error\" } elif any($cards[]; .tone == \"warn\") then { status: \"warning\" } else {} end) ] end }"
+    forPath: items
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Collapse
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: dashboard-recent-changes
+  namespace: krateo-dashboard
+spec:
+  apiRef:
+    name: dashboard-recent-changes
+    namespace: krateo-dashboard
+  keyExtras:
+  - projects
+  - source
+  resourcesRefs:
+    items: []
+  widgetData:
+    defaultActiveKey:
+    - recent
+    itemTemplate:
+      primaryText: '{what}'
+      subPrimaryText: '{who}'
+    items: []
+  widgetDataTemplate:
+  - expression: "${ (.rows // []) as $rows | (.total // 0) as $total | if .scope == \"none\" then [ { key: \"recent\", label: \"Recent changes\", extra: \"not shared with you\", dataSource: [ { what: \"The audit trail of your namespaces is not shared with you.\", who: \"An administrator grants it per namespace (list auditrecords.audit.krateo.io).\" } ] } ] elif .failed then [ { key: \"recent\", label: \"Recent changes\", extra: \"could not be read\", status: \"warning\", dataSource: [ { what: \"The audit trail could not be read.\", who: \"The /audit page reads the same records.\" } ] } ] else [ { key: \"recent\", label: \"Recent changes\", count: $total, extra: \"last 7 days\", dataSource: (if ($rows | length) == 0 then [ { what: \"No changes in the last 7 days.\", who: \"\" } ] else [ $rows[] | { what: (.verb + \" \" + (if .resource != \"\" then .resource elif .kind != \"\" then .kind else \"\u2014\" end) + (if .name != \"\" then \"/\" + .name else \"\" end) + (if .namespace != \"\" then\
+      \ \" in \" + .namespace else \"\" end)), who: ((if .user != \"\" then .user else \"no user (controller)\" end) + \" \xB7 \" + (.at[5:16]) + \" UTC\") } ] end) } + (if $total > ($rows | length) then { footer: (\"See all \" + ($total | tostring) + \" \u2192\"), footerNavigateTo: (.auditHref // \"/audit?range=7d\") } else {} end) ] end }"
+    forPath: items
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Descriptions
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: dashboard-capacity-rows
+  namespace: krateo-dashboard
+spec:
+  apiRef:
+    name: dashboard-inbox
+    namespace: krateo-dashboard
+  keyExtras:
+  - projects
+  - source
+  resourcesRefs:
+    items: []
+  widgetData:
+    bordered: false
+    column: 1
+    items: []
+    size: small
+    variant: form
+  widgetDataTemplate:
+  - expression: '${ [ (.capacity.rows // [])[] | { label: .label, value: .value } ] }'
+    forPath: items
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Flex
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: dashboard-filter-bar
+  namespace: krateo-dashboard
+spec:
+  keyExtras:
+  - projects
+  - source
+  resourcesRefs:
+    items:
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: dashboard-source
+      name: dashboard-source
+      namespace: krateo-dashboard
+      resource: selects
+      verb: GET
+  widgetData:
+    allowedResources:
+    - selects
+    ariaLabel: Filter the inbox
+    gap: small
+    items:
+    - resourceRefId: dashboard-source
+    role: search
+    wrap: true
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Flex
+metadata:
+  annotations:
+    krateo.io/filter-keys: projects,source
+    krateo.io/nav-group: Operations
+    krateo.io/nav-icon: fa-gauge
+    krateo.io/nav-label: Dashboard
+    krateo.io/nav-order: '1'
+    krateo.io/nav-path: /dashboard
+    krateo.io/verbose: 'true'
+  name: page-dashboard
+  namespace: krateo-dashboard
+spec:
+  keyExtras:
+  - projects
+  - source
+  resourcesRefs:
+    items:
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: dashboard-page-header
+      name: dashboard-page-header
+      namespace: krateo-dashboard
+      resource: pageheaders
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: dashboard-trial
+      name: dashboard-trial
+      namespace: krateo-dashboard
+      resource: listies
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: onboarding-empty
+      name: onboarding-empty
+      namespace: krateo-dashboard
+      resource: listies
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: dashboard-inbox-body
+      name: dashboard-inbox-body
+      namespace: krateo-dashboard
+      resource: flexes
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: dashboard-recent-changes
+      name: dashboard-recent-changes
+      namespace: krateo-dashboard
+      resource: collapses
+      verb: GET
+  widgetData:
+    allowedResources:
+    - pageheaders
+    - flexes
+    - listies
+    - collapses
+    gap: middle
+    items:
+    - resourceRefId: dashboard-page-header
+    - resourceRefId: dashboard-trial
+    - resourceRefId: onboarding-empty
+    - resourceRefId: dashboard-inbox-body
+    - resourceRefId: dashboard-recent-changes
+    vertical: true
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Flex
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: dashboard-inbox-body
+  namespace: krateo-dashboard
+spec:
+  apiRef:
+    name: dashboard-inbox
+    namespace: krateo-dashboard
+  keyExtras:
+  - projects
+  - source
+  resourcesRefs:
+    items:
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: dashboard-filter-bar
+      name: dashboard-filter-bar
+      namespace: krateo-dashboard
+      resource: flexes
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: dashboard-active-filters
+      name: dashboard-active-filters
+      namespace: krateo-dashboard
+      resource: listies
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: dashboard-strip
+      name: dashboard-strip
+      namespace: krateo-dashboard
+      resource: listies
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: dashboard-health
+      name: dashboard-health
+      namespace: krateo-dashboard
+      resource: cards
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: dashboard-capacity
+      name: dashboard-capacity
+      namespace: krateo-dashboard
+      resource: cards
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: dashboard-needs-you
+      name: dashboard-needs-you
+      namespace: krateo-dashboard
+      resource: collapses
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: dashboard-quiet
+      name: dashboard-quiet
+      namespace: krateo-dashboard
+      resource: paragraphs
+      verb: GET
+  widgetData:
+    allowedResources:
+    - flexes
+    - listies
+    - cards
+    - collapses
+    - paragraphs
+    gap: middle
+    items:
+    - resourceRefId: dashboard-strip
+    vertical: true
+  widgetDataTemplate:
+  - expression: '${ . as $r | ([ (.sources // [])[] | select(.inView) ]) as $v | (if ((.facets // [])[0].show // false) then [ { resourceRefId: "dashboard-filter-bar" } ] else [] end) + (if ((.chips // []) | length) > 0 then [ { resourceRefId: "dashboard-active-filters" } ] else [] end) + (if ($v | length) > 0 then [ { resourceRefId: "dashboard-strip" } ] else [] end) + (if $r.health != null and any($v[]; .key == "compositions") then [ { resourceRefId: "dashboard-health" } ] else [] end) + (if $r.capacity != null then [ { resourceRefId: "dashboard-capacity" } ] else [] end) + (if any($v[]; .failed or .items > 0) then [ { resourceRefId: "dashboard-needs-you" } ] else [] end) + (if ($v | length) == 0 or any($v[]; (.failed | not) and ((.key == "compositions") or (.key == "alerts" and ($r.alerts.total // 0) > 0) or (.key == "agents" and ($r.agents.gatewayKnown // false) and ($r.agents.total // 0) > 0) or (.key == "incidents" and ($r.incidents.open // 0) == 0) or (.key == "reviews" and ($r.reviews.waiting
+      // 0) == 0))) then [ { resourceRefId: "dashboard-quiet" } ] else [] end) }'
+    forPath: items
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Listy
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: dashboard-health-tiles
+  namespace: krateo-dashboard
+spec:
+  apiRef:
+    name: dashboard-inbox
+    namespace: krateo-dashboard
+  keyExtras:
+  - projects
+  - source
+  resourcesRefs:
+    items: []
+  widgetData:
+    dataSource: []
+    itemTemplate:
+      color:
+        value: '{color}'
+      highlight: '{highlight}'
+      icon: '{icon}'
+      navigateTo: '{route}'
+      primaryText: '{title}'
+      rowVariant: statistic
+      secondaryText: '{value}'
+      subPrimaryText: '{caption}'
+      tileVariant: borderless
+  widgetDataTemplate:
+  - expression: ${ .health.tiles // [] }
+    forPath: dataSource
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Listy
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: dashboard-trial
+  namespace: krateo-dashboard
+spec:
+  apiRef:
+    name: tenant-trial
+    namespace: krateo-dashboard
+  keyExtras:
+  - projects
+  - source
+  resourcesRefs:
+    items: []
+  widgetData:
+    bordered: true
+    dataSource: []
+    grid:
+      column: 1
+      gutter: 16
+    hideWhenEmpty: true
+    itemTemplate:
+      color:
+        default: blue
+        value: '{color}'
+      description: '{description}'
+      icon: '{icon}'
+      iconVariant: tile
+      primaryText: '{name}'
+      rowVariant: card
+  widgetDataTemplate:
+  - expression: "${ if (.trial == null) then []\n   else\n     .trial as $t\n     | ($t.expiresAt | sub(\"T\"; \" \") | sub(\":[0-9]{2}Z$\"; \" UTC\")) as $when\n     | if $t.expired then\n         [ { name: \"Your trial has ended\", icon: \"fa-hourglass-end\", color: \"red\",\n             description: (\"It ended on \" + $when + \". Contact your platform admin to keep this environment.\") } ]\n       else\n         [ { name: (\"Trial: \"\n               + (if $t.days > 0 then ($t.days | tostring) + (if $t.days == 1 then \" day \" else \" days \" end) else \"\" end)\n               + ($t.hours | tostring) + (if $t.hours == 1 then \" hour\" else \" hours\" end)\n               + \" left\"),\n             icon: \"fa-hourglass-half\",\n             color: (if $t.secondsLeft < 172800 then \"orange\" else \"blue\" end),\n             description: (\"Ends on \" + $when + \". When it ends, this environment and its data are deleted.\") } ]\n       end\n   end }"
+    forPath: dataSource
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Listy
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: onboarding-empty
+  namespace: krateo-dashboard
+spec:
+  apiRef:
+    name: compositions-list
+    namespace: krateo-system
+  keyExtras:
+  - projects
+  - q
+  - scope
+  - source
+  resourcesRefs:
+    items: []
+  widgetData:
+    bordered: true
+    dataSource: []
+    grid:
+      column: 4
+      gutter: 16
+      lg: 4
+      md: 2
+      sm: 2
+      xs: 1
+    header: "Welcome to Krateo \u2014 what do you want to build?"
+    hideWhenEmpty: true
+    itemTemplate:
+      cardCta: Start
+      color:
+        default: cyan
+        value: '{color}'
+      description: '{description}'
+      icon: '{icon}'
+      iconVariant: tile
+      navigateTo: '{navigateTo}'
+      primaryText: '{name}'
+      rowVariant: card
+  widgetDataTemplate:
+  - expression: "${ if ((.list | type) == \"array\") and ((.list | length) == 0) then\n     [\n       { name: \"Help me choose\", icon: \"fa-wand-magic-sparkles\", color: \"orange\",\n         description: \"Not sure where to start? Ask Agentiko.\",\n         navigateTo: (\"/marketplace?ask=\" + (\"Show me around and help me choose a blueprint to deploy.\" | @uri)) },\n       { name: \"Databases\", icon: \"fa-database\", color: \"cyan\",\n         description: \"Managed databases and data stores.\",\n         navigateTo: (\"/marketplace?q=database&ask=\" + (\"I want to set up a database \u2014 which blueprint fits?\" | @uri)) },\n       { name: \"Networking\", icon: \"fa-network-wired\", color: \"cyan\",\n         description: \"Networks and load balancers.\",\n         navigateTo: (\"/marketplace?q=network&ask=\" + (\"I want to configure networking \u2014 what are my options?\" | @uri)) },\n       { name: \"Observability\", icon: \"fa-chart-line\", color: \"cyan\",\n         description:\
+      \ \"Metrics, logs and dashboards.\",\n         navigateTo: (\"/marketplace?q=observability&ask=\" + (\"I want to add observability \u2014 which blueprint should I use?\" | @uri)) }\n     ]\n   else [] end }"
+    forPath: dataSource
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Listy
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: dashboard-active-filters
+  namespace: krateo-dashboard
+spec:
+  apiRef:
+    name: dashboard-inbox
+    namespace: krateo-dashboard
+  keyExtras:
+  - projects
+  - source
+  resourcesRefs:
+    items: []
+  widgetData:
+    dataSource: []
+    hideWhenEmpty: true
+    itemTemplate:
+      navigateTo: '{href}'
+      primaryText: '{label}'
+      rowVariant: chip
+  widgetDataTemplate:
+  - expression: ${ .chips // [] }
+    forPath: dataSource
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Listy
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: dashboard-strip
+  namespace: krateo-dashboard
+spec:
+  apiRef:
+    name: dashboard-inbox
+    namespace: krateo-dashboard
+  keyExtras:
+  - projects
+  - source
+  resourcesRefs:
+    items: []
+  widgetData:
+    dataSource: []
+    hideWhenEmpty: true
+    itemTemplate:
+      color:
+        value: '{color}'
+      highlight: '{highlight}'
+      navigateTo: '{href}'
+      primaryText: '{title}'
+      rowVariant: statistic
+      secondaryText: '{value}'
+      subPrimaryText: '{caption}'
+  widgetDataTemplate:
+  - expression: '${ def tilePaint($alarm; $mark): ((.tone // "") | tostring) as $t | (.value | if type == "number" then . else (tostring | tonumber? // null) end) as $n | . + (if $t == "unread" then { color: "orange", highlight: true } elif ($mark | has($t)) then { color: $mark[$t], highlight: true } elif ($alarm | has($t)) and ($n == null or $n > 0) then { color: $alarm[$t], highlight: true } else { color: "", highlight: false } end); . as $r | ([ (.sources // [])[] | select(.inView) | { key: .key, value: . } ] | from_entries) as $v | def n($k; $one; $many): ($k | tostring) + " " + (if $k == 1 then $one else $many end); def unread($t; $s): { title: $t, value: "", caption: "could not be read", tone: "warn", href: $s.href }; [ (if $v.incidents == null then empty elif $v.incidents.failed then unread("Open incidents"; $v.incidents) else { title: "Open incidents", value: ($r.incidents.open | tostring), caption: (if $r.incidents.open > 0 then n($r.incidents.alerts; "alert"; "alerts") else ""
+      end), tone: (if $r.incidents.open > 0 then "bad" else "" end), href: $v.incidents.href } end), (if $v.alerts == null then empty elif $v.alerts.failed then unread("Alerts firing"; $v.alerts) else { title: "Alerts firing", value: ($r.alerts.firing | tostring), caption: ("of " + ($r.alerts.total | tostring)), tone: (if $r.alerts.firing > 0 then "bad" else "" end), href: $v.alerts.href } end), (if $v.compositions == null then empty elif $v.compositions.failed then unread("Compositions not Ready"; $v.compositions) else { title: "Compositions not Ready", value: ($r.compositions.notReady | tostring), caption: ("of " + ($r.compositions.total | tostring)), tone: $r.compositions.notReadyTone, href: $v.compositions.href } end), (if $v.agents == null then empty elif $v.agents.failed then unread("Agent gateway gaps"; $v.agents) elif ($r.agents.gatewayInstalled | not) then empty elif ($r.agents.gatewayKnown | not) then { title: "Agent gateway gaps", value: "", caption: "not checked", tone: "warn",
+      href: $v.agents.href } else { title: "Agent gateway gaps", value: ($r.agents.gaps | length | tostring), caption: ("of " + n($r.agents.total; "agent"; "agents")), tone: (if ($r.agents.gaps | length) > 0 then "bad" else "" end), href: $v.agents.href } end), (if $v.reviews == null then empty elif $v.reviews.failed then unread("Waiting for a decision"; $v.reviews) else { title: "Waiting for a decision", value: ($r.reviews.waiting | tostring), caption: "review proposals", tone: "", href: $v.reviews.href } end) ] | map(tilePaint({ bad: "red" }; { warn: "orange" })) }'
+    forPath: dataSource
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: PageHeader
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: dashboard-page-header
+  namespace: krateo-dashboard
+spec:
+  keyExtras:
+  - projects
+  - source
+  resourcesRefs:
+    items:
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: dashboard-ask-agentiko
+      name: dashboard-ask-agentiko
+      namespace: krateo-dashboard
+      resource: buttons
+      verb: GET
+    - apiVersion: widgets.templates.krateo.io/v1beta1
+      id: new-composition
+      name: new-composition
+      namespace: krateo-system
+      resource: buttons
+      verb: GET
+  widgetData:
+    allowedResources:
+    - buttons
+    items:
+    - resourceRefId: dashboard-ask-agentiko
+    - resourceRefId: new-composition
+    subtitle: Here's what's happening across your platform
+    title: Good {localTimeOfDay}, {displayName}
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Paragraph
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: dashboard-capacity-note
+  namespace: krateo-dashboard
+spec:
+  apiRef:
+    name: dashboard-inbox
+    namespace: krateo-dashboard
+  keyExtras:
+  - projects
+  - source
+  resourcesRefs:
+    items: []
+  widgetData:
+    text: ''
+    type: secondary
+  widgetDataTemplate:
+  - expression: '${ (.capacity // {}) as $c | if $c.state == "failed" then "The quota could not be read: " + (($c.error // "") | rtrimstr(".")) + "." elif $c.state == "none" then "No quota limits this namespace." elif $c.state == "unlimited" then "No quota limits this namespace''s pods, CPU, memory or volumes." else "" end }'
+    forPath: text
+  - expression: ${ if (.capacity.state // "") == "failed" then "warning" else "secondary" end }
+    forPath: type
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Paragraph
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: dashboard-capacity-over-time-label
+  namespace: krateo-dashboard
+spec:
+  keyExtras:
+  - projects
+  - source
+  resourcesRefs:
+    items: []
+  widgetData:
+    text: Use over time
+    variant: eyebrow
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Paragraph
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: dashboard-capacity-over-time
+  namespace: krateo-dashboard
+spec:
+  keyExtras:
+  - projects
+  - source
+  resourcesRefs:
+    items: []
+  widgetData:
+    text: Not measured on this install. The usage collector is off, so there are no figures for an hour, a day or a week.
+    type: secondary
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Paragraph
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: dashboard-quiet
+  namespace: krateo-dashboard
+spec:
+  apiRef:
+    name: dashboard-inbox
+    namespace: krateo-dashboard
+  keyExtras:
+  - projects
+  - source
+  resourcesRefs:
+    items: []
+  widgetData:
+    text: ''
+    type: secondary
+  widgetDataTemplate:
+  - expression: "${ . as $r | ([ (.sources // [])[] | select(.inView) ]) as $view | ([ $view[] | { key: .key, value: . } ] | from_entries) as $v | def ok($k): ($v[$k] != null) and ($v[$k].failed | not); def n($k; $one; $many): ($k | tostring) + \" \" + (if $k == 1 then $one else $many end); ([ (if ok(\"compositions\") and $r.compositions.total > 0 then n($r.compositions.ready; \"composition Ready\"; \"compositions Ready\") else empty end), (if ok(\"compositions\") and $r.compositions.drift > 0 then ($r.compositions.drift | tostring) + \" drifting\" else empty end), (if ok(\"compositions\") and $r.compositions.paused > 0 then n($r.compositions.paused; \"composition paused\"; \"compositions paused\") else empty end), (if ok(\"alerts\") and $r.alerts.total > 0 then n($r.alerts.ok; \"alert OK\"; \"alerts OK\") else empty end), (if ok(\"compositions\") and (($r.compositions.blueprintsReady // 0) > 0) then n($r.compositions.blueprintsReady; \"blueprint Ready\"; \"blueprints Ready\") else empty\
+      \ end), (if ok(\"agents\") and $r.agents.gatewayKnown and $r.agents.total > 0 then ($r.agents.registered | tostring) + \" of \" + n($r.agents.total; \"agent\"; \"agents\") + \" registered at the gateway\" else empty end), (if ok(\"incidents\") and $r.incidents.open == 0 then \"no open incident\" else empty end), (if ok(\"reviews\") and $r.reviews.waiting == 0 then \"no proposal waiting for a decision\" else empty end), (if ok(\"compositions\") and $r.compositions.total == 0 then \"no compositions yet\" else empty end) ]) as $fine | (if ($r.sources // []) == [] then \"None of the pages this inbox reads (Incidents, Alerts, Agents, Platform review, Compositions) is open to you.\" elif ($view | length) == 0 then \"No source in this filter is in your inbox.\" elif ($fine | length) == 0 then \"\" elif any($view[]; .failed or .items > 0) then \"The rest is fine: \" + ($fine | join(\" \xB7 \")) + \".\" else \"All quiet: \" + ($fine | join(\" \xB7 \")) + \".\" end) }"
+    forPath: text
+---
+apiVersion: widgets.templates.krateo.io/v1beta1
+kind: Select
+metadata:
+  annotations:
+    krateo.io/verbose: 'true'
+  name: dashboard-source
+  namespace: krateo-dashboard
+spec:
+  apiRef:
+    name: dashboard-inbox
+    namespace: krateo-dashboard
+  keyExtras:
+  - projects
+  - source
+  resourcesRefs:
+    items: []
+  widgetData:
+    label: Source
+    mode: multiple
+    name: source
+    options: []
+    panelFooter: Counted in items that need someone
+    placeholder: All
+    prefix: Source
+    queryParam: source
+    size: small
+  widgetDataTemplate:
+  - expression: '${ [ ((.facets // [])[] | select(.key == "source") | .values[]) | { label: .label, value: .value, count: .count } ] }'
+    forPath: options

@@ -591,6 +591,7 @@ func TestIssue378_F4b_DepMovesMidResolve_ReMintIsRemarked(t *testing.T) {
 		gen0 := c.CaptureGen(k)
 		rctx := WithL1KeyContext(ctx, k)
 		Deps().Record(rctx, k, g375A, "ns", "f4b-dep")
+		markUntrackedForTest(k) // #1724: the re-mint window applies to UNTRACKED cells only
 		if n == 1 {
 			Deps().OnUpdate(g375A, "ns", "f4b-dep") // the dep moves INSIDE the in-window re-resolve
 		}

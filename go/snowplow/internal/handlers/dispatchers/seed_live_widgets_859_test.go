@@ -122,11 +122,11 @@ func s859Env(t *testing.T) (*l262Env, *s859Recorder) {
 	t.Cleanup(func() { widgetsResolveFn = inner })
 
 	innerRA := seedOneRestactionFn
-	seedOneRestactionFn = func(ctx context.Context, ref templatesv1.ObjectReference, authnNS string, mode seedScopeMode) error {
+	seedOneRestactionFn = func(ctx context.Context, ref templatesv1.ObjectReference, pg prewarmPagination, authnNS string, mode seedScopeMode) error {
 		rec.mu.Lock()
 		rec.seed = append(rec.seed, ref.Name)
 		rec.mu.Unlock()
-		return innerRA(ctx, ref, authnNS, mode)
+		return innerRA(ctx, ref, pg, authnNS, mode)
 	}
 	t.Cleanup(func() { seedOneRestactionFn = innerRA })
 

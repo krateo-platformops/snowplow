@@ -99,7 +99,7 @@ func TestDeclineReason1725_ClosedSetCensus(t *testing.T) {
 		seen[n] = true
 	}
 	// The exact label values the bench report and the OTLP series use.
-	want := "declared_write,external,stage_error,sensitive,class_drift,uaf_identity_free,access_identity_free,undeclared_extras,reads_clock,refresher_or_seed,unobserved,other"
+	want := "declared_write,external,stage_error,sensitive,class_drift,uaf_identity_free,access_identity_free,reads_clock,refresher_or_seed,unobserved,other"
 	var got []string
 	for _, r := range DeclineReasons {
 		got = append(got, r.String())
@@ -146,10 +146,10 @@ func TestDeclineReason1725_Mappings(t *testing.T) {
 func TestDeclineReason1725_LedgerCarriesTheReason(t *testing.T) {
 	CompleteRBACSnapshotForTest(t)
 	c := newResolvedCache(10, 1<<20, time.Hour)
-	c.NoteDeclined("k", DeclineUndeclaredExtras)
+	c.NoteDeclined("k", DeclineSensitive)
 	_, res := c.GetReportingMiss("k")
-	if res.Miss != LookupDeclined || res.Decline != DeclineUndeclaredExtras {
-		t.Fatalf("lookup = %+v, want declined/undeclared_extras", res)
+	if res.Miss != LookupDeclined || res.Decline != DeclineSensitive {
+		t.Fatalf("lookup = %+v, want declined/sensitive", res)
 	}
 	// Noting the same key again updates the reason in place.
 	c.NoteDeclined("k", DeclineSensitive)
@@ -187,7 +187,7 @@ func TestKeyFreeze1725_ResolvedKeyInputsFieldsAndGoldenKey(t *testing.T) {
 }
 
 const (
-	keyFreezeFieldsDigest1725 = "72df510b87b8e4c255754361dbc48a25642c87f6a5d7e58d17275850d34318a4"
+	keyFreezeFieldsDigest1725 = "c89abab279b6541a60865276fdbe5a93d834fe253af96f58e7ed3f7ed0be1d6b" // #1793: + RequestExtras (bookkeeping, not hashed; the golden key below is unchanged)
 	keyFreezeGoldenKey1725    = "c84c05015a3fbbdf107b3bc1a47ad9c9ad678531dd850679e89add7b9134055c"
 )
 
