@@ -1,3 +1,5 @@
+//go:build unit || integration
+
 package api
 
 // issue1902_early_end_test.go — #1902: a resolve that stops before its last stage
