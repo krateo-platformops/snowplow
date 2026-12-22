@@ -16,17 +16,23 @@ package apiref
 //	    own decision, taken elsewhere. RED ON MAIN but for "stored".
 //	D3  a resolve memo that shares the page of D1 with a sibling widget shares the
 //	    dependency too. RED ON MAIN.
+//	D4  a list resolved again that reads only some fields of its objects gives the
+//	    widget the same narrowed dependency (#603, #765). Green on main, which
+//	    replayed after the write that settles it.
 //
 // Mutations: take the dependencies from the full list's key instead of the capture →
-// D1, D3 RED; replay them only after a stored write → D1, D2, D3 RED.
+// D1, D3 RED; replay them only after a stored write → D1, D2, D3 RED; replay them with
+// the states of the full list's key, which is not stored yet → D4 RED.
 
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	"github.com/krateo-platformops/snowplow/internal/cache/jqinterest"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -65,8 +71,13 @@ func newFullListPage(t *testing.T, name string) *fullListPage {
 // its write is decided.
 func (f *fullListPage) serve(widget string, during func(ctx context.Context)) map[string]any {
 	f.t.Helper()
+	return f.serveUnder(cache.WithL1KeyContext(f.base, widget), during)
+}
+
+func (f *fullListPage) serveUnder(ctx context.Context, during func(ctx context.Context)) map[string]any {
+	f.t.Helper()
 	before := cache.RAFullListServeSnapshot()
-	got, ok, err := raFullListServe(cache.WithL1KeyContext(f.base, widget), gvr(), edge3BackingNS, f.name, ra(raSliceJQ), 5, 1, nil,
+	got, ok, err := raFullListServe(ctx, gvr(), edge3BackingNS, f.name, ra(raSliceJQ), 5, 1, nil,
 		func(ctx context.Context, perPage, page int) (map[string]any, error) {
 			if perPage != 0 || page != 0 {
 				f.t.Error("PRECONDITION: the page was resolved on its own: this is not the repopulate branch")
@@ -174,5 +185,46 @@ func TestFullListPage_D3_TheMemoSharesTheDependency(t *testing.T) {
 	f.serve(widget, f.refuse)
 	if deps := cache.Deps().EndCapture(widget, capture); !edge3EdgesContainBacking(deps, edge3BackingGVR()) {
 		t.Errorf("RED: the memo shares a page of the list with every sibling widget, with the dependencies %v", deps)
+	}
+}
+
+// narrowedRun is a resolve that proves which fields of its list it reads.
+type narrowedRun []jqinterest.Read
+
+func (narrowedRun) NarrowRegistryMissing() bool { return false }
+
+func (r narrowedRun) NarrowDecide(untracked bool) []cache.NarrowDecision {
+	return []cache.NarrowDecision{{DK: backingDK765b(), Narrow: !untracked, Reads: r, Why: cache.CommitWhyStageError}}
+}
+
+func TestFullListPage_D4_ANarrowedListGivesANarrowedWidget(t *testing.T) {
+	f := newFullListPage(t, "full-list-d4")
+	const widget = "L1_full_list_d4"
+	in := analyze765b(`[.s.items[] | {name: .metadata.name}]`)
+	if in.All {
+		t.Fatalf("PRECONDITION: the list's filter reads everything: %s", in)
+	}
+	// As restactions.Resolve does: the edge is recorded as one that can be narrowed, and
+	// the resolve leaves the decision to the write of its key.
+	page := f.resolve
+	f.resolve = func(ctx context.Context, perPage, n int) (map[string]any, error) {
+		key := cache.L1KeyFromContext(ctx)
+		cache.Deps().RecordListNarrowable(ctx, key, edge3BackingGVR(), edge3BackingNS)
+		cache.NarrowScopeFromContext(ctx, key).Register(narrowedRun(in.Reads))
+		return page(context.Background(), perPage, n) // no key: it records nothing itself
+	}
+	ctx := cache.WithL1KeyContext(f.base, widget)
+	f.serveUnder(ctx, func(context.Context) {
+		if got := cache.ListInterestStateForTest(f.raKey, backingDK765b()); got != "pending" {
+			t.Errorf("PRECONDITION: the list's edge is %q before the list is stored", got)
+		}
+	})
+	want := cache.ListInterestStateForTest(f.raKey, backingDK765b())
+	if !cache.ResolvedCache().Has(f.raKey) || !strings.HasPrefix(want, "narrowed:") {
+		t.Fatalf("PRECONDITION: the full list is not stored with a narrowed edge: stored %v, edge %q", cache.ResolvedCache().Has(f.raKey), want)
+	}
+	cache.NarrowScopeFromContext(ctx, widget).Commit() // the call the widget's own write makes
+	if got := cache.ListInterestStateForTest(widget, backingDK765b()); got != want {
+		t.Errorf("RED: the widget's edge is %q, the list's %q: every change of an object refreshes the widget, also in a field the list never reads", got, want)
 	}
 }

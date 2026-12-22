@@ -581,9 +581,10 @@ func raFullListServe(
 		// list is stored: every exit below serves this slice, and whether the widget
 		// is stored is decided elsewhere, by the widget's own rules. An exit that
 		// skipped the replay left a stored widget nothing would refresh.
-		// #765 B: with the raKey edges' live states (see the hit branch).
+		// #765 B: with what this resolve decides for each edge. raKey's own edges are
+		// still pending: they are settled when the full list is stored (#603).
 		cache.Deps().ReplayEdgesWithStates(ctx, widgetL1Key, edges,
-			cache.Deps().EdgeNarrowStates(raKey, edges), cache.ReplaySiteFullList)
+			cache.Deps().EdgeNarrowStatesCtx(fullCtx, raKey, edges), cache.ReplaySiteFullList)
 		// External-no-cache (proposal 2026-06-22) — if the unpaginated
 		// re-resolve touched a genuine external endpoint, SERVE the slice but
 		// DECLINE the re-Put + the self-dep Record (external data has no informer
