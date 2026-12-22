@@ -5,21 +5,19 @@
 // (deps.go:697), the coordinates gauge over-reads by exactly the number of
 // cap-rollbacks that created a new bucket.
 //
-// Fix: on the rollback path, when WE created the bucket (!loadedBucket) and no
-// concurrent Record has committed an edge into it (ks.count==0), prune it and
-// gate coordinates.Add(-1) on the CompareAndDelete success — the count-guarded
-// pattern RemoveL1Key already uses (deps.go:1528-1534, #239).
+// Fix: the rollback gives the key's place in the bucket back; the last place given
+// back removes the bucket and counts the coordinate out, once (leaveBucket and
+// dropDeadBucket, shared with RemoveL1Key since #1916).
 //
 // PAIRED + CONVERGENCE falsifier (freshness-audit brief):
 //   A  the leak: a NEW-coordinate Record that hits the cap must leave neither a
 //      phantom bucket nor an inflated gauge. RED on main.
 //   B  no over-prune: a cap-rollback on an EXISTING bucket other keys depend on
-//      must NOT delete it — discriminates guard 2 (a bare CompareAndDelete
-//      orphans the co-dependents).
+//      must NOT delete it (a bare CompareAndDelete orphans the co-dependents).
 //   C  -race convergence: under concurrent Record+rollback, after quiescence the
 //      gauge is EXACT — coordinates == #{non-empty forward buckets}, no empties.
-//      Isolates guard 1 (!loadedBucket) and guard 3 (decrement gated on the CAS):
-//      a fix missing either drifts the gauge below the real bucket count.
+//      A coordinate counted out by anyone but the goroutine that removed its
+//      bucket drifts the gauge below the real bucket count.
 
 package cache
 
@@ -105,11 +103,10 @@ func TestIssue242_B_CapRollbackOnExistingBucketDoesNotOverPrune(t *testing.T) {
 		t.Fatalf("precondition: coordinates=%d buckets=%d, want 1/1", before.Coordinates, forwardBucketCount(d))
 	}
 
-	// L1C also depends on n1 (EXISTING bucket): recordInternal loads the bucket
-	// (loadedBucket=true), adds L1C to ks.keys, hits the cap, rolls the key back.
-	// The bucket must SURVIVE — L1A and L1B still depend on it — and coordinates
-	// must not move. A bare CompareAndDelete without the !loadedBucket/count==0
-	// guards would delete n1 here and orphan L1A/L1B.
+	// L1C also depends on n1 (EXISTING bucket): recordInternal loads the bucket,
+	// adds L1C to it, hits the cap, rolls the key back. The bucket must SURVIVE —
+	// L1A and L1B still depend on it — and coordinates must not move. A bare
+	// CompareAndDelete would delete n1 here and orphan L1A/L1B.
 	d.Record(context.Background(), "L1C", gvr, "ns", "n1")
 
 	after := d.Stats()
@@ -162,8 +159,7 @@ func TestIssue242_C_GaugeInvariantUnderConcurrentCapRollback(t *testing.T) {
 			empty, total, live)
 	}
 	// THE GAUGE INVARIANT: coordinates == live forward buckets. Over-read on main
-	// (phantom empties counted); under-read under a guard-1/guard-3-missing fix
-	// (over-decrement in the loadedBucket+count==0 race).
+	// (phantom empties counted); under-read when a removal is counted twice.
 	if st.Coordinates != int64(live) {
 		t.Fatalf("RED #242: coordinates gauge=%d but %d live forward buckets (total=%d) — the gauge is not "+
 			"exact after concurrent cap-rollback", st.Coordinates, live, total)
