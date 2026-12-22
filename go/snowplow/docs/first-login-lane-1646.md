@@ -42,7 +42,7 @@ Secret precedes the first /call by about 0.5 s.
      (`navWidgetEntry.DeclaresNav`): the portal's nav stores `items: []` and fills
      it by `widgetDataTemplate`, so the stored spec cannot say it.
    - **RESTAction children (#1850).** A declared child is classified by the
-     handler that serves its /call path (`dispatchers.HandlerKey`, the routing the
+     handler that serves its /call path (`templatesv1.RouteKey`, the routing the
      /call dispatcher applies). A child the RESTAction handler serves (a form's
      option source, for example) is not a widget: the walk records it as a known
      leaf of the declared tree (`navWidgetEntry.RESTAction`, read through
@@ -89,9 +89,13 @@ Secret precedes the first /call by about 0.5 s.
      the frontend schemas declare. One extra resolve of the nav widget per class
      is the price of resolving it under the class's own identity.
 4. **Lane** (`first_login_lane.go`). Bounded, separate from the engine worker.
-   Admission is the memory side of the learned-class bound (`learnedMemoryInputs`):
-   units already in the lane plus the job's reservation (the shell plus the largest page below a nav widget, known before the class's own home page is) must fit the L1 byte and entry
-   headroom and the adaptive admission ceiling. Width is min(GOMAXPROCS, ceiling /
+   Admission (`laneStoreRoom`): units already in the lane plus the job's reservation (the shell plus the largest page below a nav widget, known before the class's own home page is) must fit the
+   L1 store's byte and entry bounds, however full it is, and the adaptive admission
+   ceiling. A full store takes a landing page in place of its oldest cells, as it
+   takes a customer's Put (#1907). The reservation counts page cells only, not the
+   lists their builds store nor what other people write meanwhile. What the engine prepares on its own account still
+   needs free room (`learnedMemoryInputs`), so on a full store the rest of a new
+   class is built when it is asked for. Width is min(GOMAXPROCS, ceiling /
    per-unit estimate), floor 1: since #1849 it bounds the lane's units in flight,
    lane-wide, whichever classes they belong to (and the classes worked on at
    once). A job builds its class's units concurrently in those slots
@@ -135,8 +139,9 @@ Secret precedes the first /call by about 0.5 s.
 count, sum_sec); `snowplow_build_inflight`, `snowplow_build_join_{waiting,total,fell_through_total,cancelled_total}`,
 `snowplow_build_join_wait_seconds`.
 
-Reading them: `rejected_total` and `handed_back_total` rising means the lane's
-admission is binding and the engine is carrying classes again. `no_units_total`
+Reading them: `rejected_total` rising means the sign-ins under way together exceed
+the store's size or the process is short of memory (a full store alone refuses
+nobody, #1907); `handed_back_total` rising means the engine is carrying classes again. `no_units_total`
 means no landing set was harvested yet. `join_fell_through_total` is joiners whose
 lookup after the wait still missed (the build failed or its cell was declined).
 

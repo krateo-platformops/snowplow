@@ -226,6 +226,19 @@ func RecordSeedFullListPerKeyNonPermanentNegativeForTest(ctx context.Context, gv
 	return true
 }
 
+// RecordSeedFullListSliceableForTest records the sliceable verdict a clean first
+// sight of the RA records under ctx's identity, so an arm can drive the
+// known-sliceable repopulate branch with a resolve that records none (#1902).
+// Returns ok=false when ctx derives no raKey. TEST-ONLY.
+func RecordSeedFullListSliceableForTest(ctx context.Context, gvr schema.GroupVersionResource,
+	namespace, name string, ra *templatesv1.RESTAction) bool {
+	_, raKey, ok := seedFullListRAKey(ctx, gvr, namespace, name, nil)
+	if ok {
+		cache.RecordSliceabilityClassified(raKey, seedFullListShape(gvr, namespace, name, ra), true, false, cache.SliceabilityLabels{})
+	}
+	return ok
+}
+
 // SeedFullListRAKeyInputsForTest exposes the PRE-HASH ResolvedKeyInputs that the
 // SHARED seedFullListRAKey derives for the given RA-CR coordinates under ctx —
 // so the G2-B falsifier can assert PRE-HASH INPUT FIELD-EQUALITY (not just the
@@ -527,6 +540,17 @@ func raFullListServe(
 					// later raKey commit at a new version remarks the stored widget.
 					c.NoteRAFullListSlice(ctx, raKey, entry)
 					cache.RecordRAFullListServe(cache.RAFullListServeHit)
+					// NOT REPEATED on the enclosing sinks: that the stored list was
+					// narrowed by a userAccessFilter, or holds an access verdict, when
+					// only a RESTAction it NESTS declares it (apiref.Resolve bumps for
+					// the RESTAction's own declaration). Those marks only keep a body
+					// out of the identity-FREE widgetContent cell, and a widget whose
+					// body can hold its RESTAction's data never uses that cell
+					// (dispatchers.isRBACSensitiveApiRefWidget). If that routing changes,
+					// this hit must repeat them: a test pins it,
+					// TestIssue1795_ABodyWithRESTActionDataNeverUsesTheSharedCell. The
+					// other marks need nothing: a list that carried one was not stored,
+					// except per-identity denials, which the widget's cell stores too.
 					// #1319 — served without a resolve: the caller gets the
 					// outcomes the resolve that stored the full list produced.
 					api.ReplayStageOutcomes(ctx, entry.StageOutcomes)
@@ -671,6 +695,14 @@ func raFullListServe(
 		return sRA, true, nil
 	}
 
+	// #1902 — the page itself ended early or failed a stage: no verdict can come of
+	// it (below), so the full list is not resolved for one. A stage that always fails
+	// would otherwise cost both resolves on every visit.
+	if raFullListDeclines(ctx, raFullListVerdict(gate)) || ctx.Err() != nil {
+		cache.RecordRAFullListServe(cache.RAFullListServeFallback)
+		return sRA, true, nil
+	}
+
 	// 2. Resolve UNPAGINATED -> full F (deps scoped to the RAFullList key).
 	resolvedFull = true
 	full, err := resolveRA(fullCtx, 0, 0)
@@ -684,6 +716,17 @@ func raFullListServe(
 		if raFullListEvictable(ctx, c, gvr, namespace, name, extras, raKey) { // #1255
 			c.EvictOnPermanentDecline(fullCtx, raFullListVerdict(gate), raKey)
 		}
+		cache.RecordRAFullListServe(cache.RAFullListServeFallback)
+		return sRA, true, nil
+	}
+
+	// #1902 — a verdict needs two whole answers. If the request ended (its client
+	// left, its time ran out) or a stage failed, one of the two may be partial:
+	// they would differ for that reason, and "not sliceable" would be recorded for
+	// everyone who shares the key. Record nothing, so the next request decides, and
+	// serve the page. raFullListDeclines is the Put gate's own rule: a result whose
+	// only stage errors are per-identity denials is whole and decides.
+	if raFullListDeclines(ctx, raFullListVerdict(gate)) || ctx.Err() != nil {
 		cache.RecordRAFullListServe(cache.RAFullListServeFallback)
 		return sRA, true, nil
 	}
@@ -860,8 +903,9 @@ func noteRAFullListDenialOnlyPut(v cache.PutVerdict) {
 }
 
 // raFullListPermanentDecline is the full-list cell's early decline, taken as
-// soon as the resolve ran: a PERMANENT verdict (a declared write, #903 F1, or a
-// genuine external touch, alone or beside a stage error) means no resolve of
+// soon as the resolve ran: a PERMANENT verdict (a declared write, #903 F1, the
+// requester's identity in the body, #1795, or a genuine external touch, alone or
+// beside a stage error) means no resolve of
 // this RESTAction can ever be stored, so no sliceability verdict is recorded
 // either. A transient decline is raFullListDeclines', at the Put. The
 // external-skip counter counts external touches only.
@@ -869,8 +913,12 @@ func raFullListPermanentDecline(ctx context.Context, v cache.PutVerdict) bool {
 	if !v.Permanent() {
 		return false
 	}
-	if v.Reason() != cache.PutReasonDeclaredWrite && !cache.Inert(ctx) { // #443 — an inert (dry-run) resolve leaves no trace
-		cache.BumpExternalSkippedPut()
+	switch v.Reason() {
+	case cache.PutReasonDeclaredWrite, cache.PutReasonRequesterIdentity: // not external touches
+	default:
+		if !cache.Inert(ctx) { // #443 — an inert (dry-run) resolve leaves no trace
+			cache.BumpExternalSkippedPut()
+		}
 	}
 	return true
 }

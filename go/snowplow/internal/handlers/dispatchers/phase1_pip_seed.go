@@ -233,7 +233,7 @@ type navWidgetEntry struct {
 	DeclaresNav bool
 
 	// RESTAction (#1850) marks a declared child whose /call path the RESTAction
-	// handler serves (HandlerKey), not the widgets handler: a page lists it in
+	// handler serves (templatesv1.RouteKey), not the widgets handler: a page lists it in
 	// its resourcesRefs (a form's option source, for example) and the browser
 	// calls it as a RESTAction. It is not a widget: the walk does not resolve it
 	// as one, it declares no children and no nav items (a known LEAF of the
@@ -1299,12 +1299,11 @@ func seedOneRestactionAt(ctx context.Context, ref templatesv1.ObjectReference, p
 	// (a jq template that selects the dispatch endpoint from REQUEST extras, e.g.
 	// hub-spoke) cannot be meaningfully seeded: the boot seed carries NO request
 	// extras, so evalJQ(ref.Name, dict) yields an empty/error name → the endpoint
-	// resolve MISSES → the stage TRUNCATES. Crucially that miss bumps NEITHER the
-	// stageErrSink NOR the extTouchedSink (the external bump is downstream of a
-	// SUCCESSFUL endpoint resolve), so declineSeedPutOnError would NOT decline —
-	// the seed would Put a TRUNCATED/degraded body under the no-extras key, which
-	// then serves cold on the first real /call until TTL (the §4 poisoning
-	// nuance). Skip is provably NON-LOSSY: a templated-endpointRef RA dials a
+	// resolve MISSES → the stage TRUNCATES. Since #1902 a truncation is a stage
+	// error, so declineSeedPutOnError would decline it (before, it recorded nothing
+	// and the seed would have Put the truncated body, §4). The skip still saves
+	// resolving, on every pass, a unit that can never be stored. It is provably
+	// NON-LOSSY: a templated-endpointRef RA dials a
 	// spoke apiserver (external) → the spoke read-back is external-touch-declined
 	// (§3.2) → never cached anyway, so the seed was never going to warm a servable
 	// cell for it. Greppable skip line mirrors the Class-5 refHasUnresolvedTemplateToken
@@ -2204,8 +2203,9 @@ func declineSeedPutOnError(ctx context.Context, class, target, key string, verdi
 	// fetch abandoned at the boot-readiness bound bumps the stage-error sink
 	// TOO, and returning from the stage-error branch first left exactly those
 	// fetches — the bulk of the 057 ClickHouse load — unmarked and re-dialled
-	// every pass), or a declared write (#903 F1: never storable). A transient
-	// stage error never marks (it is retried).
+	// every pass), a declared write (#903 F1) or the requester's identity in the
+	// body (#1795): never storable. A transient stage error never marks (it is
+	// retried).
 	if verdict.Permanent() {
 		markDeclinedExternal(ctx, key)
 	}
@@ -2229,6 +2229,15 @@ func declineSeedPutOnError(ctx context.Context, class, target, key string, verdi
 			slog.String("target", target),
 			slog.String("effect", "the RESTAction declares a write stage: never stored, every /call runs its write "+
 				"(#903 F1); marked so later passes skip it"),
+		)
+	case cache.PutReasonRequesterIdentity:
+		pipSeedSkippedRequesterIdentityTotal.Add(1)
+		slog.Default().Info("phase1.seed.skip.requester_identity",
+			slog.String("subsystem", "cache"),
+			slog.String("class", class),
+			slog.String("target", target),
+			slog.String("effect", "a resolve:true stage reaches a widget that declares identityContext: never stored in a "+
+				"cell shared by every caller with the same permissions (#1795); marked so later passes skip it"),
 		)
 	case cache.PutReasonExternal:
 		pipSeedSkippedStageErrorTotal.Add(1)

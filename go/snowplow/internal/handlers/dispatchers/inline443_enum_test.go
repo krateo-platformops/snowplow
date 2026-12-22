@@ -148,6 +148,7 @@ var cacheAllow443 = map[string]cacheClass443{
 	// #912 N1 — the memo's Put-gate effects capture / replay: only under a
 	// memo (seeds and the refresher), never on a live/inline ctx.
 	"WithPutGateEffectsCapture": unreachableInert443, "PutGateCapture.Effects": unreachableInert443,
+	"PutGateCapture.Retryable":            unreachableInert443, // #1902: a pure read of the capture's sinks
 	"PutGateEffects.Replay":               unreachableInert443,
 	"RegisterClusterListKey":              unreachableInert443, // after a PutIfGen that refuses under the flag
 	"ResourceWatcher.ConfirmResourceType": unreachableInert443, // only when EnsureResourceTypeFor reported added=true (never under the flag)
@@ -270,7 +271,7 @@ var cacheAllow443 = map[string]cacheClass443{
 	"RestartStaleServeClock":    unreachableInert443,
 	"DepGenStartSeqFromContext": readOnly443, "DepTracker.BeginCapture": readOnly443,
 	"DepTracker.EndCapture": readOnly443, "DepTracker.EdgesUnder": readOnly443, "Deps": readOnly443,
-	"Disabled": readOnly443, "ExternalTouchedSink.Bump": readOnly443, "RequesterCredentialFor": readOnly443, "ExternalTouchedSink.BumpThirdParty": readOnly443, "ExternalTouchedSink.MarkDeclaredWrite": readOnly443, "ExternalTouchedSink.DeclaredWrite": readOnly443,
+	"Disabled": readOnly443, "ExternalTouchedSink.Bump": readOnly443, "RequesterCredentialFor": readOnly443, "ExternalTouchedSink.BumpThirdParty": readOnly443, "ExternalTouchedSink.MarkDeclaredWrite": readOnly443, "ExternalTouchedSink.MarkRequesterIdentity": readOnly443, "ExternalTouchedSink.DeclaredWrite": readOnly443,
 	"ExternalTouchedSinkFromContext": readOnly443, "ExtractAPIServerGroupFromTemplatedPath": readOnly443,
 	"FallthroughScope": readOnly443, "FullListIsEmpty": readOnly443, "Global": readOnly443,
 	// #988 — pure ctx value read / stamp of the fall-through reason the wire

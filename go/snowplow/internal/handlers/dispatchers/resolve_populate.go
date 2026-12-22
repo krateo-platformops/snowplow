@@ -503,7 +503,7 @@ func resolveAndPopulateL1(ctx context.Context, inputs cache.ResolvedKeyInputs, s
 	// Declined, whatever the reason (#912 re-review: the reason only selects
 	// the log line and the counter; the refresher's write takes the verdict too
 	// and would refuse it anyway). A permanent verdict — a declared write
-	// (#903 F1), a genuine external touch (1.12.6 C4 §6.2 row 7: no dep edge, so
+	// (#903 F1), the requester's identity in the body (#1795), a genuine external touch (1.12.6 C4 §6.2 row 7: no dep edge, so
 	// every dirty-mark re-resolve is waste), a stage error beside one (#903 B2)
 	// — suppresses the key on first occurrence; the next real Put clears it. A
 	// transient stage error leaves the cell KNOWN-STALE (#547).
@@ -527,6 +527,15 @@ func resolveAndPopulateL1(ctx context.Context, inputs cache.ResolvedKeyInputs, s
 					slog.String("key_hash", key),
 					slog.String("handler", inputs.CacheEntryClass),
 					slog.String("effect", "never stored: every /call runs its write (#903 F1); suppressed until the next real Put"),
+				)
+			}
+		case cache.PutReasonRequesterIdentity:
+			if !evicted {
+				log.Debug("resolveAndPopulateL1: the body contains the identity it was resolved for; declining to re-Put",
+					slog.String("subsystem", "cache"),
+					slog.String("key_hash", key),
+					slog.String("handler", inputs.CacheEntryClass),
+					slog.String("effect", "never stored: the cell is shared by every caller with the same permissions (#1795); suppressed until the next real Put"),
 				)
 			}
 		case cache.PutReasonExternal:

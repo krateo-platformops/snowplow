@@ -3,8 +3,8 @@
 //
 // THE DEFECT. Every L1 Put site decides from the sinks the resolve under it
 // bumped: stage errors and per-identity forbiddens (#681 DenialOnly), external
-// touches and the declared-write mark (#903 F1, #915), userAccessFilter
-// refilters (#592). A memo hit returns the producer's body with NO dispatch, so
+// touches and the declared-write (#903 F1, #915) and requester-identity (#1795)
+// marks, userAccessFilter refilters (#592). A memo hit returns the producer's body with NO dispatch, so
 // none of those bumps reach the hitter's sinks: a sibling widget sharing a
 // RESTAction that declares a write (or reads an external endpoint, or failed a
 // stage) was Put although its producer was declined — and the customer's /call
@@ -42,7 +42,11 @@ type PutGateEffects struct {
 	// ExternalThirdParty is how many of External carried nothing of the requester.
 	ExternalThirdParty int64
 	DeclaredWrite      bool
-	UAF                int64
+	// RequesterIdentity (#1795): the body holds the producer's own identity. The
+	// memo key folds the username and groups, so a hitter IS that identity, but its
+	// cell is shared all the same.
+	RequesterIdentity bool
+	UAF               int64
 	// Access (#1730): access-stage touches (a caller-specific RBAC verdict in the
 	// body). A memo hit replays them so an identity-free Put still declines.
 	Access int64
@@ -117,10 +121,29 @@ func (c *PutGateCapture) Effects() PutGateEffects {
 		External:           c.external.Count(),
 		ExternalThirdParty: c.external.thirdParty.Load(),
 		DeclaredWrite:      c.external.DeclaredWrite(),
+		RequesterIdentity:  c.external.RequesterIdentity(),
 		UAF:                c.uaf.Count(),
 		Access:             c.access.Count(),
 		StartedIncomplete:  c.external.StartedIncomplete(),
 	}
+}
+
+// Retryable reports that the capture's resolves produced a result the Put gate
+// declines only for now (PutDeclineTransient: a stage error that is not a
+// per-identity denial, with no external touch): the same resolve run again may
+// succeed. It is read where a result would be shared (#1902): sharing it would
+// hand the retry, and every sibling, the failed answer back. A permanent decline
+// (a declared write, an external touch) is not retryable and is shared: no
+// resolve of it is ever stored, and running it again only repeats its dials.
+// nil-receiver-safe.
+func (c *PutGateCapture) Retryable() bool {
+	if c == nil {
+		return false
+	}
+	// No class: whether a denial may be stored in an identity-free cell is the
+	// hitter's own Put's question, which it decides from the replayed effects.
+	v := PutGateVerdict(PutGateSinks{Stage: c.stage, Forbidden: c.forbidden, External: c.external}, "")
+	return v.decision == PutDeclineTransient
 }
 
 // Replay records e on the sinks ctx carries (and their ancestors), as if the
@@ -144,6 +167,9 @@ func (e PutGateEffects) Replay(ctx context.Context) {
 	for cur := ExternalTouchedSinkFromContext(ctx); cur != nil; cur = cur.parent {
 		if e.DeclaredWrite {
 			cur.declaredWrite.Store(true)
+		}
+		if e.RequesterIdentity {
+			cur.requesterIdentity.Store(true)
 		}
 		if e.StartedIncomplete {
 			cur.startedIncomplete.Store(true)
