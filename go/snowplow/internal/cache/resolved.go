@@ -4309,8 +4309,8 @@ var (
 // that case, with no timer on the cell: the walk only reads state.
 //
 // An open dirty window (or a known-stale stamp) means a mark did arrive and the
-// refresher owns the cell, so it is left alone; a narrowable list edge is not
-// judged (its marks are filtered on purpose). The enqueue is the same
+// refresher owns the cell, so it is left alone; a narrowable list edge is
+// judged by type events only (the marks of object events are filtered on purpose). The enqueue is the same
 // idempotent, deduplicated EnqueueRefresh the #316 pass uses, so the refresher's
 // customer yield, backoff and generation guard all apply. Runs outside c.mu.
 func (c *ResolvedCacheStore) healMissedMarks(probes []missedMarkProbe) {
