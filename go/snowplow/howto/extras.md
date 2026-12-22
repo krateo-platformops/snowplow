@@ -148,6 +148,14 @@ a deterministic `fmt.Sprintf("%v", …)` so the key still varies with content.
   already in the key, and are never dropped; a declared request extra still wins over
   the inline value on a shared key.
 
+  **A request value equal to the inline value still gets its own cell (#1871).**
+  `spec.apiRef.extras` reaches only the `apiRef` fetch and
+  `spec.resourcesRefsTemplateExtras` only the `resourcesRefsTemplate`, while a
+  declared request extra reaches `widgetDataTemplate` too. So with
+  `keyExtras: [x]` and an inline `x: a`, a request carrying `x=a` and a request
+  without `x` can render differently. The key records that the request supplied the
+  name (`cache.MarkRequestSameAsInline`), and only for this combination.
+
   **Which key goes where.** Use `spec.identityContext` for *who is asking*: the server
   fills it from the JWT, the client cannot choose it, and it partitions the key per
   identity. Use `spec.keyExtras` for *what the page asks about*: the client supplies it

@@ -738,6 +738,11 @@ type ResolvedKeyInputs struct {
 // apiref.seedFullListRAKey, the single raFullList key builder; it was 0 for that
 // class before). A v7 raFullList cell was blind to a Role-rules edit and to a
 // grant-then-revoke inside its resolve, so no v7 cell may serve as a v8 hit.
+//
+// NOT bumped for #1871 (requestSameAsInline): only the key of a widget request
+// whose declared extra equals an inline extra of the same name moves (owner
+// decision, 2026-12-22). Every other key keeps its bytes, and the old key of that
+// one combination still names a correct cell: the request without the extra.
 const resolvedKeyVersion = "v8"
 
 // ResolvedCacheStore is the L1 resolved-output cache: a bounded LRU
@@ -1504,16 +1509,7 @@ func canonicaliseExtras(m map[string]any) ([]byte, error) {
 		}
 		out = append(out, kb...)
 		out = append(out, ':')
-		v := m[k]
-		if nested, ok := v.(map[string]any); ok {
-			vb, err := canonicaliseExtras(nested)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, vb...)
-			continue
-		}
-		vb, err := json.Marshal(v)
+		vb, err := canonicaliseExtrasValue(m[k])
 		if err != nil {
 			return nil, err
 		}
@@ -1521,6 +1517,24 @@ func canonicaliseExtras(m map[string]any) ([]byte, error) {
 	}
 	out = append(out, '}')
 	return out, nil
+}
+
+// canonicaliseExtrasValue is the canonical form of one extras value: a map is
+// canonicalised recursively, a requestSameAsInline (#1871) is its value followed
+// by a raw byte JSON cannot contain, anything else is its json.Marshal.
+func canonicaliseExtrasValue(v any) ([]byte, error) {
+	switch t := v.(type) {
+	case map[string]any:
+		return canonicaliseExtras(t)
+	case requestSameAsInline:
+		vb, err := canonicaliseExtrasValue(t.value)
+		if err != nil {
+			return nil, err
+		}
+		return append(vb, sameAsInlineMark), nil
+	default:
+		return json.Marshal(v)
+	}
 }
 
 // effectiveTTLLocked returns the TTL governing this entry's expiry: the
