@@ -150,6 +150,27 @@ func TestIssue1916_TheKeyIsStrippedWhileTheCapRefusesIt(t *testing.T) {
 	}
 }
 
+// TestIssue1916_TheCapLeavesAFinishedRecordAlone — as above, and a second record of the
+// same dependency has gone in and finished since. It is not the refused one's to remove.
+func TestIssue1916_TheCapLeavesAFinishedRecordAlone(t *testing.T) {
+	ctx := context.Background()
+	d := newTestDepTracker(t, 1)
+	d.RecordList(ctx, "filler", gvr1916, "ns") // keeps the bucket alive, so all of it is about one bucket
+	passed := at1916(t, "capped", "k", func() {
+		d.RecordList(ctx, "k", gvr1916, "ns")
+		d.RemoveL1Key("k")
+		d.RecordList(ctx, "k", gvr1916, "ns") // the strip has made room for this one
+	})
+	d.RecordList(ctx, "k", gvr1916, "ns")
+	if passed.Load() != 1 {
+		t.Fatalf("HARNESS: %d records refused, want 1", passed.Load())
+	}
+	if got := reached1916(d, "ns", "a"); !got["k"] || !got["filler"] {
+		t.Errorf("RED #1916: a change reaches %v, want both", got)
+	}
+	books1916(t, d, 2)
+}
+
 // TestIssue1916_ANewBucketForgetsNoEvent — the event number of a bucket that died is
 // known to the one that follows it, from the first moment the index has it.
 func TestIssue1916_ANewBucketForgetsNoEvent(t *testing.T) {
@@ -177,6 +198,12 @@ func TestIssue1916_ANewBucketForgetsNoEvent(t *testing.T) {
 	}
 	if d.depMovedSince(dk, depEventSeq.Load()) {
 		t.Error("the new bucket reports an event nobody had")
+	}
+	// It takes the number of the kind once. From then on it follows its own coordinate.
+	before = depEventSeq.Load()
+	d.OnObjectEvent(gvr1916, "elsewhere", "b", objExists)
+	if d.depMovedSince(dk, before) {
+		t.Error("RED #1916: the new bucket follows the events of every object of its kind")
 	}
 }
 

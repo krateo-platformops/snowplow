@@ -8,6 +8,7 @@ package cache
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 )
 
@@ -51,6 +52,86 @@ func TestIssue1916_AStripInTheMiddleOfARecord(t *testing.T) {
 		t.Fatal("HARNESS: the record never got that far")
 	}
 	stored1916(t, d, store, ctx, k, gen, DepKey{GVR: gvr1916, Namespace: "ns", Name: listWildcard}, 1)
+}
+
+// TestIssue1916_AnEvictedAnswerLeavesNothingBehind — a record has picked up the answer's
+// edge set, the set is taken away and emptied, and only then does the record write into it.
+// The next eviction must still find the edge.
+func TestIssue1916_AnEvictedAnswerLeavesNothingBehind(t *testing.T) {
+	CompleteRBACSnapshotForTest(t)
+	const k = "answer"
+	for _, name := range []string{"a", listWildcard} {
+		t.Run("evicted/"+map[bool]string{true: "list", false: "object"}[name == listWildcard], func(t *testing.T) {
+			d, store, _ := setup890(t)
+			dk := DepKey{GVR: gvr1916, Namespace: "ns", Name: name}
+			record := func(ctx context.Context) { d.recordInternal(ctx, k, dk) }
+			ctx := WithL1KeyContext(context.Background(), k)
+			gen := store.CaptureGen(k)
+			passed := at1916(t, "set", k, func() { d.RemoveL1Key(k) })
+			record(ctx)
+			if passed.Load() == 0 {
+				t.Fatal("HARNESS: the record never picked up an edge set")
+			}
+			stored1916(t, d, store, ctx, k, gen, dk, 1)
+
+			checked := d.reassertCheckedTotal.Load() // the next refresh finds everything in order
+			ctx = WithL1KeyContext(context.Background(), k)
+			gen = store.CaptureGen(k)
+			record(ctx)
+			stored1916(t, d, store, ctx, k, gen, dk, 1)
+			if n := d.reassertCheckedTotal.Load() - checked; n != 0 {
+				t.Errorf("RED #1916: a later write of the answer still checks all its dependencies (%d times)", n)
+			}
+			d.RemoveL1Key(k)
+			books1916(t, d, 0)
+		})
+	}
+	t.Run("marker swept", func(t *testing.T) { // the set of a key whose only record the cap refused
+		d := newTestDepTracker(t, 1)
+		ctx := context.Background()
+		d.Record(ctx, "filler", gvr1916, "ns", "other")
+		d.Record(ctx, k, gvr1916, "ns", "a")
+		d.RemoveL1Key("filler")
+		swept := 0
+		at1916(t, "set", k, func() { swept = d.sweepDroppedMarkers(func(string) bool { return false }) })
+		d.Record(ctx, k, gvr1916, "ns", "a")
+		if swept != 1 {
+			t.Fatalf("HARNESS: %d markers swept, want 1", swept)
+		}
+		books1916(t, d, 1)
+		d.RemoveL1Key(k)
+		books1916(t, d, 0)
+	})
+}
+
+// TestIssue1916_AStripThatStillWalks — the record finds its set gone and writes into the
+// next one, and only then does the strip reach the edge and take the key out of the bucket.
+func TestIssue1916_AStripThatStillWalks(t *testing.T) {
+	CompleteRBACSnapshotForTest(t)
+	d, store, _ := setup890(t)
+	const k = "answer"
+	ctx := WithL1KeyContext(context.Background(), k)
+	gen := store.CaptureGen(k)
+	taken, goOn, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var sets, strips atomic.Int64
+	fn := func(stage, key string) {
+		switch {
+		case stage == "set" && sets.Add(1) == 1:
+			go func() { defer close(done); d.RemoveL1Key(k) }()
+			<-taken
+		case stage == "stripped" && strips.Add(1) == 1:
+			close(taken)
+			<-goOn
+		}
+	}
+	depRecordHook.Store(&fn)
+	t.Cleanup(func() { depRecordHook.Store(nil) })
+	d.Record(ctx, k, gvr1916, "ns", "a")
+	close(goOn)
+	<-done
+	stored1916(t, d, store, ctx, k, gen, DepKey{GVR: gvr1916, Namespace: "ns", Name: "a"}, 1)
+	d.RemoveL1Key(k)
+	books1916(t, d, 0)
 }
 
 func stored1916(t *testing.T, d *DepTracker, store *ResolvedCacheStore, ctx context.Context, k string, gen uint64, dk DepKey, records int64) {

@@ -790,6 +790,10 @@ type depSet struct {
 	// first edge was dropped cannot become tracked by a later edge. Dies with
 	// the set (RemoveL1Key).
 	incomplete atomic.Bool
+	// gone (#1916) — the set is out of the reverse index and its edges are being
+	// taken out of their buckets (stripEdges). Set before that walk starts, so an
+	// edge added to a set that is not gone yet is seen by the walk (addEdge).
+	gone atomic.Bool
 }
 
 // entryClassIdx returns the learned class index, or the unknown index when not
@@ -1204,13 +1208,7 @@ func (d *DepTracker) recordInternalMode(ctx context.Context, l1Key string, dk De
 		// between its forward and reverse inserts): place it ourselves, so a
 		// plain record is never lost to that window.
 		if dk.Name == listWildcard && mode == recordPlain {
-			dsI, _ := d.reverse.LoadOrStore(l1Key, &depSet{})
-			ds := dsI.(*depSet)
-			if v, loadedV := ds.deps.LoadOrStore(dk, struct{}{}); loadedV {
-				noteReRecord(v, dk, mode)
-			} else {
-				ds.count.Add(1)
-			}
+			d.addEdge(ks, l1Key, dk, mode, ownSink)
 		}
 		// #890 FU-1 — the edge already existed (a refresher re-resolve of a resident
 		// key, a seed re-Put, two fills at once): this resolve's records are all
@@ -1245,11 +1243,12 @@ func (d *DepTracker) recordInternalMode(ctx context.Context, l1Key string, dk De
 		// In the rare race where the cap moves between the load and the
 		// add, we accept the off-by-one (worst case 1 extra record).
 		fireDepRecordHook("capped", l1Key)
-		if _, in := ks.keys.LoadAndDelete(l1Key); in {
+		if ks.keys.CompareAndDelete(l1Key, struct{}{}) {
 			d.leaveBucket(dk, ks)
 		} else {
 			// A strip of l1Key took the key out first. It gave the place back and
-			// counted a record out that was never counted in.
+			// counted a record out that was never counted in. (A key found here now
+			// belongs to another record, finished since, and stays.)
 			d.totalRecords.Add(1)
 		}
 		d.recordDroppedCap.Add(1)
@@ -1279,16 +1278,7 @@ func (d *DepTracker) recordInternalMode(ctx context.Context, l1Key string, dk De
 	d.recordTotal.Add(1)
 
 	// Reverse: l1Key -> *depSet[DepKey]
-	dsI, loadedDS := d.reverse.LoadOrStore(l1Key, &depSet{})
-	ds := dsI.(*depSet)
-	if ownSink != nil {
-		ownSink.noteOwnDepSet(ds) // #890: the key's edge-set identity this resolve recorded into
-	}
-	if v, loaded := ds.deps.LoadOrStore(dk, initialEdgeValue(dk, mode)); !loaded {
-		ds.count.Add(1)
-	} else {
-		noteReRecord(v, dk, mode)
-	}
+	ds, created := d.addEdge(ks, l1Key, dk, mode, ownSink)
 	// #479 1b / #603 PR-0 — carry the key's depSet on the forward edge, so the
 	// mark loop reads the entry class off the edge it already ranges. A CAS from
 	// the placeholder only: if RemoveL1Key dropped the edge in between, nothing
@@ -1298,7 +1288,7 @@ func (d *DepTracker) recordInternalMode(ctx context.Context, l1Key string, dk De
 	if !ks.keys.CompareAndSwap(l1Key, struct{}{}, ds) && ownSink != nil {
 		ownSink.ownStripped.Store(true) // #1916: ds may be younger than that strip and not show it
 	}
-	if !loadedDS {
+	if created {
 		d.storeMu.RLock()
 		store := d.store
 		d.storeMu.RUnlock()
@@ -1314,9 +1304,9 @@ func (d *DepTracker) recordInternalMode(ctx context.Context, l1Key string, dk De
 // already, with the value its edge carries (the key's *depSet, or the placeholder);
 // otherwise this call added it, and it holds one place there.
 //
-// It ends (#1916): a retry follows only a bucket that died after this call loaded
-// it, and it takes that bucket out of the index itself, so the next turn meets
-// another one. A bucket dies only when its last place is given back, so for every
+// It ends (#1916): a retry follows only a dead bucket (dead when this call loaded
+// it, or since), and it takes that bucket out of the index itself, so the next turn
+// meets another one. A bucket dies only when its last place is given back, so for every
 // retry other goroutines took and gave back a place on this very coordinate in the
 // meantime. Nobody waits for anybody.
 func (d *DepTracker) enterBucket(dk DepKey, l1Key string) (ks *keySet, edge any, held bool) {
@@ -1352,6 +1342,55 @@ func (d *DepTracker) enterBucket(dk DepKey, l1Key string) (ks *keySet, edge any,
 	}
 }
 
+// addEdge puts dk into l1Key's edge set and returns the set; created reports that
+// this call made it. ks is dk's bucket, with the key in it.
+//
+// A strip may take the set away meanwhile and be past dk already. The key would then
+// stay in the bucket with no set that names the edge, and nothing would ever take it
+// out (#1916). So the edge goes into the key's next set as well, unless the strip saw
+// it and the key is out of the bucket. Every repeat needs another strip of this key.
+// own learns every set, so the write knows that a strip came by and checks its edges:
+// the strip may still take this one.
+func (d *DepTracker) addEdge(ks *keySet, l1Key string, dk DepKey, mode recordMode, own *depGenSink) (ds *depSet, created bool) {
+	for {
+		dsI, loaded := d.reverse.LoadOrStore(l1Key, &depSet{})
+		ds, created = dsI.(*depSet), !loaded
+		fireDepRecordHook("set", l1Key)
+		if v, had := ds.deps.LoadOrStore(dk, initialEdgeValue(dk, mode)); had {
+			noteReRecord(v, dk, mode)
+		} else {
+			ds.count.Add(1)
+		}
+		if own != nil {
+			own.noteOwnDepSet(ds) // #890: the key's edge-set identity this resolve recorded into
+		}
+		if !ds.gone.Load() {
+			return ds, created
+		}
+		if _, in := ks.keys.Load(l1Key); !in {
+			return ds, created
+		}
+	}
+}
+
+// stripEdges takes every edge of ds, a set that is out of the reverse index, out of
+// its bucket.
+func (d *DepTracker) stripEdges(l1Key string, ds *depSet) {
+	ds.gone.Store(true) // before the walk: see addEdge
+	fireDepRecordHook("stripped", l1Key)
+	ds.deps.Range(func(k, _ any) bool {
+		dk := k.(DepKey)
+		if ksI, ok := d.forward.Load(dk); ok {
+			ks := ksI.(*keySet)
+			if _, hit := ks.keys.LoadAndDelete(l1Key); hit {
+				d.leaveBucket(dk, ks)
+				d.totalRecords.Add(-1)
+			}
+		}
+		return true
+	})
+}
+
 // leaveBucket gives one place in dk's bucket back. The last one out marks the
 // bucket dead and removes it, which keeps the forward index from growing under
 // churn. A record that arrives between the two steps of the count revives the
@@ -1376,8 +1415,9 @@ func (d *DepTracker) dropDeadBucket(dk DepKey, ks *keySet) {
 // can come between two steps of a record: "published" (a new bucket is in the index,
 // without its floor), "loaded" (a bucket is loaded, the key not in it), "entered"
 // (the key is in, the record not finished) and "capped" (the cap refused the record),
-// none of them for an edge the key holds already; and in a strip: "stripped" (the key's
-// edge set is gone, its edges are still in the buckets).
+// none of them for an edge the key holds already; "set" (the key's edge set is picked
+// up, the edge not in it); and in a strip: "stripped" (the key's edge set is out of the
+// index, its edges are still in the buckets).
 var depRecordHook atomic.Pointer[func(stage, l1Key string)]
 
 func fireDepRecordHook(stage, l1Key string) {
@@ -2119,6 +2159,7 @@ func (d *DepTracker) sweepDroppedMarkers(resident func(string) bool) int {
 			return true
 		}
 		if d.reverse.CompareAndDelete(key, v) {
+			d.stripEdges(key, ds) // empty, unless a record has just picked the set up (#1916)
 			n++
 		}
 		return true
@@ -2918,22 +2959,10 @@ func (d *DepTracker) RemoveL1Key(l1Key string) {
 	if !ok {
 		return
 	}
-	fireDepRecordHook("stripped", l1Key)
 	// #883 — the resolved cache evicted or deleted l1Key (this is its only strip
 	// funnel): the resolve memo entries that served only this key go with it.
 	notifyResolveMemosL1Gone(l1Key)
-	ds := dsI.(*depSet)
-	ds.deps.Range(func(k, _ any) bool {
-		dk := k.(DepKey)
-		if ksI, ok := d.forward.Load(dk); ok {
-			ks := ksI.(*keySet)
-			if _, hit := ks.keys.LoadAndDelete(l1Key); hit {
-				d.leaveBucket(dk, ks)
-				d.totalRecords.Add(-1)
-			}
-		}
-		return true
-	})
+	d.stripEdges(l1Key, dsI.(*depSet))
 	d.removeL1Total.Add(1)
 }
 

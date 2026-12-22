@@ -87,8 +87,8 @@ func BenchmarkIssue1916(b *testing.B) {
 			d.RemoveL1Key(key)
 		}
 	})
-	b.Run("ParallelComeAndGo", func(b *testing.B) { // all processors on the same twelve
-		d, dks := bench1916(b, true)
+	parallel := func(b *testing.B, held bool) { // all processors on the same twelve
+		d, dks := bench1916(b, held)
 		b.ReportAllocs()
 		b.ResetTimer()
 		b.RunParallel(func(pb *testing.PB) {
@@ -98,5 +98,9 @@ func BenchmarkIssue1916(b *testing.B) {
 				d.RemoveL1Key(key)
 			}
 		})
-	})
+	}
+	b.Run("ParallelComeAndGo", func(b *testing.B) { parallel(b, true) })
+	// Nobody else holds the twelve, so buckets end and return under competition. The
+	// code before #1916 loses dependencies here: for information, not to compare.
+	b.Run("ParallelAlone", func(b *testing.B) { parallel(b, false) })
 }
