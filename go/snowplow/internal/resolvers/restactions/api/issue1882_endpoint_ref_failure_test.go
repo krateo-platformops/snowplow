@@ -268,6 +268,43 @@ func TestIssue1882_L6_TemplatedName_OneNote_EndedByTheNotedNameOnly(t *testing.T
 	want1882(t, "a templated name", rec, want...)
 }
 
+// L8 — a dry run (cache.Inert) of the stored RESTAction neither writes a note nor
+// ends one: it cannot hide the first real failure, nor make a repeat log again. Its
+// own failure keeps its level every time, as every line of a dry run does.
+func TestIssue1882_L8_DryRun_NeitherWritesNorEndsANote(t *testing.T) {
+	a := newAPI1882(t)
+	rec, dryRec := &rec1477{}, &rec1477{}
+	visit := func() {
+		t.Helper()
+		a.status.Store(404)
+		visit1882(t, a.srv.URL, rec, "ra-l8", nil, refStage1882("spoke", secretName1882))
+	}
+	dry := func(status int64) {
+		t.Helper()
+		a.status.Store(status)
+		before := a.reads.Load()
+		ctx := xcontext.BuildContext(ctxWithUser(user410, group410), xcontext.WithLogger(slog.New(dryRec)))
+		_, _ = ResolveWithFailure(cache.WithInert(ctx), ResolveOptions{RC: &rest.Config{Host: a.srv.URL}, AuthnNS: raNS410,
+			Items: []*templates.API{refStage1882("spoke", secretName1882)}, RESTActionNamespace: raNS410, RESTActionName: "ra-l8"})
+		if a.reads.Load() == before {
+			t.Fatal("PRECONDITION: the dry run did not look for the Secret")
+		}
+	}
+	dry(404)
+	dry(404)
+	if n := endpointRefFailures.size.Load(); n != 0 {
+		t.Fatalf("#1882 RED: a dry run wrote %d notes", n)
+	}
+	visit() // the first real failure
+	dry(200)
+	if n := endpointRefFailures.size.Load(); n != 1 {
+		t.Fatalf("#1882 RED: %d notes after a dry run that read the Secret, want the one real note", n)
+	}
+	visit() // an unchanged repeat
+	want1882(t, "real visits around dry runs", rec, slog.LevelError, slog.LevelDebug)
+	want1882(t, "the dry runs' own failures", dryRec, slog.LevelError, slog.LevelError)
+}
+
 // run1882 is a resolve of RESTAction ra at the moment one stage's endpointRef was
 // looked up.
 func run1882(ctx context.Context, ra string, prov Provenance) *resolveRun {
