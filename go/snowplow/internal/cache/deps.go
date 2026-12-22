@@ -791,7 +791,7 @@ type depSet struct {
 	// the set (RemoveL1Key).
 	incomplete atomic.Bool
 	// gone (#1916) — the set is out of the reverse index and its edges are being
-	// taken out of their buckets (stripEdges). Set before that walk starts, so an
+	// taken out of their buckets (RemoveL1Key). Set before that walk starts, so an
 	// edge added to a set that is not gone yet is seen by the walk (addEdge).
 	gone atomic.Bool
 }
@@ -1373,24 +1373,6 @@ func (d *DepTracker) addEdge(ks *keySet, l1Key string, dk DepKey, mode recordMod
 	}
 }
 
-// stripEdges takes every edge of ds, a set that is out of the reverse index, out of
-// its bucket.
-func (d *DepTracker) stripEdges(l1Key string, ds *depSet) {
-	ds.gone.Store(true) // before the walk: see addEdge
-	fireDepRecordHook("stripped", l1Key)
-	ds.deps.Range(func(k, _ any) bool {
-		dk := k.(DepKey)
-		if ksI, ok := d.forward.Load(dk); ok {
-			ks := ksI.(*keySet)
-			if _, hit := ks.keys.LoadAndDelete(l1Key); hit {
-				d.leaveBucket(dk, ks)
-				d.totalRecords.Add(-1)
-			}
-		}
-		return true
-	})
-}
-
 // leaveBucket gives one place in dk's bucket back. The last one out marks the
 // bucket dead and removes it, which keeps the forward index from growing under
 // churn. A record that arrives between the two steps of the count revives the
@@ -1416,8 +1398,8 @@ func (d *DepTracker) dropDeadBucket(dk DepKey, ks *keySet) {
 // without its floor), "loaded" (a bucket is loaded, the key not in it), "entered"
 // (the key is in, the record not finished) and "capped" (the cap refused the record),
 // none of them for an edge the key holds already; "set" (the key's edge set is picked
-// up, the edge not in it); and in a strip: "stripped" (the key's edge set is out of the
-// index, its edges are still in the buckets).
+// up, the edge not in it); and in a strip: "removed" (the key's edge set is out of the
+// index) and "stripped" (it is marked gone as well, its edges are still in the buckets).
 var depRecordHook atomic.Pointer[func(stage, l1Key string)]
 
 func fireDepRecordHook(stage, l1Key string) {
@@ -2143,28 +2125,21 @@ func (d *DepTracker) EdgesUnder(l1Key string) []DepKey {
 // permanent record (#1724). A key whose entry is resident keeps its mark until
 // RemoveL1Key; a resolve that drops an edge BEFORE its Put is covered by the sink
 // flag the entry copies (putPreamble), so sweeping its marker cannot untrack it.
-// resident reports whether a key has a cell. Returns how many it removed.
-func (d *DepTracker) sweepDroppedMarkers(resident func(string) bool) int {
+//
+// release is the store's releaseUnstored: it strips a key with no cell, under the store
+// lock. The lock is what makes this safe (#1916): a resolve may have picked the set up
+// for a new edge just now, and its write, which checks that its edges are all there,
+// must come after the whole strip or before it, never in the middle.
+func (d *DepTracker) sweepDroppedMarkers(release func(l1Key string)) {
 	if d == nil {
-		return 0
+		return
 	}
-	n := 0
 	d.reverse.Range(func(k, v any) bool {
-		ds := v.(*depSet)
-		if ds.count.Load() != 0 || !ds.incomplete.Load() {
-			return true
-		}
-		key := k.(string)
-		if resident(key) {
-			return true
-		}
-		if d.reverse.CompareAndDelete(key, v) {
-			d.stripEdges(key, ds) // empty, unless a record has just picked the set up (#1916)
-			n++
+		if ds := v.(*depSet); ds.count.Load() == 0 && ds.incomplete.Load() {
+			release(k.(string))
 		}
 		return true
 	})
-	return n
 }
 
 // keyDepsComplete reports whether l1Key has a recorded dependency set with at
@@ -2962,7 +2937,21 @@ func (d *DepTracker) RemoveL1Key(l1Key string) {
 	// #883 — the resolved cache evicted or deleted l1Key (this is its only strip
 	// funnel): the resolve memo entries that served only this key go with it.
 	notifyResolveMemosL1Gone(l1Key)
-	d.stripEdges(l1Key, dsI.(*depSet))
+	ds := dsI.(*depSet)
+	fireDepRecordHook("removed", l1Key)
+	ds.gone.Store(true) // before the walk: see addEdge
+	fireDepRecordHook("stripped", l1Key)
+	ds.deps.Range(func(k, _ any) bool {
+		dk := k.(DepKey)
+		if ksI, ok := d.forward.Load(dk); ok {
+			ks := ksI.(*keySet)
+			if _, hit := ks.keys.LoadAndDelete(l1Key); hit {
+				d.leaveBucket(dk, ks)
+				d.totalRecords.Add(-1)
+			}
+		}
+		return true
+	})
 	d.removeL1Total.Add(1)
 }
 

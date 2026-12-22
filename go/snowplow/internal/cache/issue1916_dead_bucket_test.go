@@ -4,6 +4,7 @@ package cache
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -45,5 +46,65 @@ func TestIssue1916_TwoRecordsOfOneDependency(t *testing.T) {
 	}
 	books1916(t, d, 1)
 	d.RemoveL1Key("answer")
+	books1916(t, d, 0)
+}
+
+// TestIssue1916_TheSweepAndAWriteTakeTurns — the sweep of drop marks takes a set away that
+// a resolve has just picked up, and stops before it marks it gone. The resolve goes on and
+// stores its answer. Had the sweep not held the store lock, the write would find the first
+// dependency still in its bucket, and the sweep would then take it out.
+func TestIssue1916_TheSweepAndAWriteTakeTurns(t *testing.T) {
+	CompleteRBACSnapshotForTest(t)
+	d, store, _ := setup890(t)
+	const k = "answer"
+	bg := context.Background()
+	d.maxRecords = 1
+	d.Record(bg, "filler", gvr1916, "ns", "other")
+	d.Record(bg, k, gvr1916, "ns", "earlier") // refused: an empty set with the mark
+	d.RemoveL1Key("filler")
+	d.maxRecords = 10
+
+	removed, goOn, swept := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var sets, removals atomic.Int64
+	fn := func(stage, key string) {
+		switch {
+		case key != k:
+		case stage == "set" && sets.Add(1) == 1:
+			go func() { defer close(swept); store.ReapPastMaxEntryAgeForTest() }()
+			<-removed
+		case stage == "removed" && removals.Add(1) == 1:
+			close(removed)
+			<-goOn
+		}
+	}
+	ctx := WithL1KeyContext(bg, k)
+	gen := store.CaptureGen(k)
+	depRecordHook.Store(&fn)
+	t.Cleanup(func() { depRecordHook.Store(nil) })
+	d.Record(ctx, k, gvr1916, "ns", "a") // into the set the sweep is taking away
+	d.Record(ctx, k, gvr1916, "ns", "b") // into a new one
+
+	write := func() {
+		if !store.putIfGen(ctx, k, &ResolvedEntry{RawJSON: []byte(`{}`)}, gen) {
+			t.Error("HARNESS: the answer was not stored")
+		}
+	}
+	if store.mu.TryLock() { // the sweep works without the lock: the write can come first
+		store.mu.Unlock()
+		write()
+		close(goOn)
+		<-swept
+	} else {
+		close(goOn)
+		<-swept
+		write()
+	}
+	for _, name := range []string{"a", "b"} {
+		if got := reached1916(d, "ns", name); !got[k] {
+			t.Errorf("RED #1916: a change of %q does not reach the stored answer (it reaches %v)", name, got)
+		}
+	}
+	books1916(t, d, 2)
+	d.RemoveL1Key(k)
 	books1916(t, d, 0)
 }
