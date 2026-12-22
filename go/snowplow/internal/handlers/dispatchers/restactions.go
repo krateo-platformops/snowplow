@@ -676,8 +676,9 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		)
 	} else if verdict := cache.PutGateVerdict(cache.PutGateSinks{Stage: stageErrSink, Forbidden: forbiddenSink, External: extTouchedSink}, "restactions"); !verdict.Store() {
 		// The shared Put-gate verdict (cache.PutGateVerdict): a declared write
-		// (#903 F1), a stage error that is not per-identity forbidden (#681), a
-		// genuine external touch. Each reason keeps its own log and counter.
+		// (#903 F1), the requester's identity in the body (#1795), a stage error
+		// that is not per-identity forbidden (#681), a genuine external touch. Each
+		// reason keeps its own log and counter.
 		// #1255 — a PERMANENT decline also evicts an older cell of this key (a
 		// #547 demand revalidation re-enters here over a resident known-stale
 		// one): no writer can ever replace it. A transient one keeps it.
@@ -690,6 +691,13 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 				slog.String("name", cr.Name),
 				slog.String("namespace", cr.Namespace),
 				slog.String("effect", "body served (200); not persisted — every /call runs its write (#903 F1)"),
+			)
+		case cache.PutReasonRequesterIdentity:
+			// DEBUG: designed, and it fires on every /call of such a RESTAction.
+			log.Debug("RESTAction's answer contains the caller's identity; declining to cache",
+				slog.String("name", cr.Name),
+				slog.String("namespace", cr.Namespace),
+				slog.String("effect", "body served (200); not persisted — a resolve:true stage reaches a widget that declares identityContext, and this cell is shared by every caller with the same permissions (#1795)"),
 			)
 		case cache.PutReasonStageError:
 			// #681 — a result whose ONLY stage errors are per-identity forbidden

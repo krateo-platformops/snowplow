@@ -22,6 +22,10 @@ const (
 	DeclineNone DeclineReason = iota
 	DeclineDeclaredWrite
 	DeclineExternal
+	// DeclineRequesterIdentity: the body holds the requester's own username or
+	// groups and the key does not fold them (PutReasonRequesterIdentity, #1795). By
+	// design, on every call of such a resource.
+	DeclineRequesterIdentity
 	DeclineStageError
 	DeclineSensitive
 	DeclineClassDrift
@@ -47,6 +51,7 @@ var declineReasonNames = [numDeclineReasons]string{
 	DeclineNone:               "",
 	DeclineDeclaredWrite:      "declared_write",
 	DeclineExternal:           "external",
+	DeclineRequesterIdentity:  "requester_identity",
 	DeclineStageError:         "stage_error",
 	DeclineSensitive:          "sensitive",
 	DeclineClassDrift:         "class_drift",
@@ -68,7 +73,7 @@ func (d DeclineReason) String() string {
 
 // DeclineReasons is the closed reason set, in emit order (DeclineNone excluded).
 var DeclineReasons = []DeclineReason{
-	DeclineDeclaredWrite, DeclineExternal, DeclineStageError, DeclineSensitive,
+	DeclineDeclaredWrite, DeclineExternal, DeclineRequesterIdentity, DeclineStageError, DeclineSensitive,
 	DeclineClassDrift, DeclineUAFIdentityFree, DeclineAccessIdentityFree,
 	DeclineReadsClock, DeclineRefresherOrSeed, DeclineUnobserved, DeclineOther,
 }
@@ -82,10 +87,11 @@ var LiveListReasons = []DeclineReason{DeclineDeclaredWrite, DeclineSensitive, De
 // without an entry here fails the census test, so a new Put-gate reason cannot
 // be added without deciding its decline reason.
 var putReasonDecline = map[PutReason]DeclineReason{
-	PutReasonDeclaredWrite: DeclineDeclaredWrite,
-	PutReasonStageError:    DeclineStageError,
-	PutReasonExternal:      DeclineExternal,
-	PutReasonUnobserved:    DeclineUnobserved,
+	PutReasonDeclaredWrite:     DeclineDeclaredWrite,
+	PutReasonRequesterIdentity: DeclineRequesterIdentity,
+	PutReasonStageError:        DeclineStageError,
+	PutReasonExternal:          DeclineExternal,
+	PutReasonUnobserved:        DeclineUnobserved,
 }
 
 // DeclineReasonOfPut maps a verdict's reason. An unmapped one reads other.
