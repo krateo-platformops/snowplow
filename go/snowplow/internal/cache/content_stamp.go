@@ -73,8 +73,7 @@ func RefreshTriggerAsOf(ctx context.Context) uint64 {
 //	    was indexed; or
 //	(b) the coordinate saw NO event since asOf — its bucket (or, cold, its GVR
 //	    floor: the #375 fix-ii test the Put-check and the #710 join rule use) has
-//	    not moved, and no type-level event on the GVR happened since asOf (a
-//	    listOnly type event leaves a GET cell's bucket untouched).
+//	    not moved, and no type-level event on the GVR happened since asOf.
 //
 // asOf == 0 means "unknown" (a cell no fill leader stored): never covered, the
 // pre-#765 forced re-fill. Uniform over every GVR — no resource special case.

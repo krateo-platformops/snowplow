@@ -477,17 +477,17 @@ def compute_l1_lookup_delta(before_map, after_map):
 #       snapshots (window-open + window-close) -> (delta / window_seconds).
 #       Same prior-art mechanism as the S8b/S8c Probe-A (phases.py:2444-2473).
 #   (c) addupdate_events_in_window — count of `cache_event.consumed` dirty-mark
-#       (non-delete) lines with type in {ADD, UPDATE, CRD_ADD} (deps.go:549/745,
+#       (non-delete) lines with type in {ADD, UPDATE, CRD_ADD, TYPE_WATCHED} (deps.go,
 #       onChange + dirtyMarkResourceType) inside the window, from the same
 #       streamed pod-log fetch as (a).
 
 
 # cache_event.consumed `type` values that represent an ADD/UPDATE dirty-mark
-# (NOT a delete): onChange emits ADD/UPDATE (deps.go:524/551); CRD_ADD comes
-# from dirtyMarkResourceType (deps.go:697/745). DELETE / CRD_DELETE are
+# (NOT a delete): onChange emits ADD/UPDATE; TYPE_WATCHED (CRD_ADD before
+# #1787) comes from dirtyMarkResourceType. DELETE / CRD_DELETE are
 # excluded — they are eviction/delete events, not the churn signal field (c)
 # measures.
-_CONV_ADDUPDATE_EVENT_TYPES = ("ADD", "UPDATE", "CRD_ADD")
+_CONV_ADDUPDATE_EVENT_TYPES = ("ADD", "UPDATE", "CRD_ADD", "TYPE_WATCHED")
 
 
 def _snowplow_pod_log_window(since_iso=None, *, tail=None, timeout=15):
@@ -557,7 +557,7 @@ def _parse_last_dep_dirty_mark_total(log_text):
 
 
 def _count_addupdate_events(log_text):
-    """Count `cache_event.consumed` ADD/UPDATE/CRD_ADD lines in `log_text`.
+    """Count `cache_event.consumed` ADD/UPDATE/TYPE_WATCHED lines in `log_text`.
 
     Cheap line scan: a line counts iff it carries the `cache_event.consumed`
     message AND a `type=<X>` token whose X is in _CONV_ADDUPDATE_EVENT_TYPES.
