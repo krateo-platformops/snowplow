@@ -652,7 +652,8 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 			// A bare decline, twin of restactions.go: the partial envelope is
 			// SERVED (written below) and not persisted. 1.12.6 C9 retired the D
 			// bounded-partial Put that used to sit here (PARTIAL_RESULT_TTL_SECONDS).
-			log.WarnContext(ctx, "Widget served with per-item stage error(s); declining to cache the partial result",
+			// DEBUG, not WARN, for the same reason as there (#1882).
+			log.DebugContext(ctx, "Widget served with per-item stage error(s); declining to cache the partial result",
 				slog.Int64("stage_errors", stageErrSink.Count()),
 				slog.String("effect", "partial body served (200); not persisted — transient item failures self-heal on next resolve"),
 			)

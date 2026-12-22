@@ -821,8 +821,8 @@ literal and templated names (a templated name is checked after it is
 rendered and normalised), and for every stage, including a
 `userAccessFilter` stage, which does not use its `endpointRef` at all. Snowplow refuses such a stage before it reads the
 Secret: the stage fails, the resolve stops there, and the refusal is logged
-as `endpointRef refused: it names a per-user credential Secret` (the Secret
-name appears only as a redacted label) and counted in
+as `endpointRef refused: it names a per-user credential Secret` (with the
+RESTAction and the stage, never the Secret or its namespace) and counted in
 `snowplow_endpointref_per_user_refused_total{provenance}` at `/debug/vars`.
 
 To call the Kubernetes API as the requesting user, omit `endpointRef`.
