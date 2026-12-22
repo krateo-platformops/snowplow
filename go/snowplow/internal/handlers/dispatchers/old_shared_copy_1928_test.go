@@ -184,6 +184,16 @@ func TestOldSharedCopy1928_S1_OneObjectByName(t *testing.T) {
 	}
 }
 
+// listEverywhere1928 is a RESTAction that lists the ConfigMaps of two namespaces, which
+// snowplow answers from one list across all of them.
+func listEverywhere1928() *unstructured.Unstructured {
+	ra := c681RAObj()
+	ra.Object["spec"] = map[string]any{"api": []any{map[string]any{"name": "maps",
+		"path":      `${ "/api/v1/namespaces/" + (.) + "/configmaps" }`,
+		"dependsOn": map[string]any{"name": "", "iterator": `["pub","x"]`}}}}
+	return ra
+}
+
 func TestOldSharedCopy1928_S2_AListAcrossNamespaces(t *testing.T) {
 	for _, plain := range []bool{false, true} {
 		name := "as it is stored"
@@ -194,11 +204,7 @@ func TestOldSharedCopy1928_S2_AListAcrossNamespaces(t *testing.T) {
 			if plain {
 				t.Cleanup(cache.SetListCellAnchoringForTest(false))
 			}
-			ra := c681RAObj()
-			ra.Object["spec"] = map[string]any{"api": []any{map[string]any{"name": "maps",
-				"path":      `${ "/api/v1/namespaces/" + (.) + "/configmaps" }`,
-				"dependsOn": map[string]any{"name": "", "iterator": `["pub","x"]`}}}}
-			e := setup1928(t, ra, true)
+			e := setup1928(t, listEverywhere1928(), true)
 			e.call(t, c681A) // finds no shared list, answers from one list per namespace, starts filling it
 			restactionsapi.WaitClusterListAsyncIdleForTest()
 			if _, ok := e.cell(c681A, t); !ok {
