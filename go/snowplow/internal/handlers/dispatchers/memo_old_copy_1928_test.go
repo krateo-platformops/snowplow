@@ -35,7 +35,7 @@ func TestMemoOldCopy1928_TheSecondRefreshOfAWidgetIsFresh(t *testing.T) {
 	e := w1319Setup(t, "/api/v1/namespaces/pub/configmaps/p")
 	t.Cleanup(cache.ResetRefresherForTest)
 	e.rw.EnsureResourceType(h1WidgetGVR)         // the call would start it
-	e.rw.WaitTypesWatchedForTest(t, h1WidgetGVR) // #1787: the held event below must be the ConfigMap's
+	e.rw.WaitTypesWatchedForTest(t, h1WidgetGVR) // #1787: the event held below must be the ConfigMap's
 	e.call(t, e.ctx())
 	first, ok := e.cell(t, e.ctx())
 	if !ok || !bytes.Contains(first.RawJSON, []byte(old1928)) {

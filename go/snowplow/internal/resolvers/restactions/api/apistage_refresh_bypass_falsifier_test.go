@@ -133,7 +133,6 @@ func newR1RefreshBypassWatcher(t *testing.T) *cache.ResourceWatcher {
 	if err := rw.WaitForCacheSync(ctx, 5*time.Second); err != nil {
 		t.Fatalf("WaitForCacheSync: %v", err)
 	}
-	rw.WaitTypesWatchedForTest(t, r1FsaGVR) // #1787: its event ends every copy put before it (#1928)
 	waitOwnRBACPublish(t, rw)
 	cache.SetGlobal(rw)
 	t.Cleanup(func() { cache.SetGlobal(nil) })

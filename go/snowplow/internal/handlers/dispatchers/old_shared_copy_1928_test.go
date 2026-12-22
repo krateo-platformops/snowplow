@@ -75,7 +75,6 @@ func setup1928(t *testing.T, ra *unstructured.Unstructured, everywhere bool) *en
 	}) {
 		t.Fatal("SETUP: the RESTAction never reached the informer")
 	}
-	e.rw.WaitTypesWatchedForTest(t, h1RAGVR) // #1787: its event refreshes every page
 	if everywhere {
 		before := e.key(t, c681A)
 		e.update(t, c681CRGVR, c681CR("grantable681", c681GetCM))

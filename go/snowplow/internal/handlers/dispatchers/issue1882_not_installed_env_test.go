@@ -661,9 +661,9 @@ func (e *n1882Env) stored(id ident681) (map[string]n1882Part, bool) {
 }
 
 // watch starts the informers of types and waits until no event of theirs can be lost, and
-// until the "watched" event of each (#1787) is over. That one comes up to 50 ms after
-// the type is servable. A page stored in between is refreshed by it, whatever else the arm
-// does meanwhile, and the arm then proves nothing about what else would have refreshed it.
+// until the "watched" event of each (#1787) is over. A type is servable a moment before
+// that. A page stored in between is refreshed by the event, whatever else the arm does
+// meanwhile, and the arm then proves nothing about what else would have refreshed it.
 func (e *n1882Env) watch(types ...schema.GroupVersionResource) {
 	e.t.Helper()
 	for _, gvr := range types {

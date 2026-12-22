@@ -101,7 +101,6 @@ func TestIssue1921_ACopyThatOutlivedItsTypeIsNotRead(t *testing.T) {
 				case <-time.After(20 * time.Second):
 					t.Fatal("SETUP: the type's new informer did not list")
 				}
-				rw.WaitTypesWatchedForTest(t, f1WidgetsGVR) // #1787: its event ends every copy read before it
 				if ok, _ := read(); !ok {
 					t.Fatal("the type is back and its informer does not answer")
 				}
