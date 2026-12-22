@@ -72,6 +72,16 @@ func (m *marks1787) want(t *testing.T, k string, n int, red string) {
 	}
 }
 
+// typeWatchedMarks1787 is how many dependents type events of this cause have marked.
+func typeWatchedMarks1787() (n uint64) {
+	for b, c := range Deps().dmAttr.byBucket {
+		if b.Cause == dmCauseTypeWatched {
+			n += c.Load()
+		}
+	}
+	return n
+}
+
 func TestIssue1787_E1_OncePerRegistration(t *testing.T) {
 	f := newFix1787(t)
 	var gone, unknown bool
@@ -179,6 +189,7 @@ func TestIssue1787_E3_AConfirmationPassMakesItServable(t *testing.T) {
 }
 
 func TestIssue1787_E4_AStoreSwap(t *testing.T) {
+	defer withCleanDepWatch(t)() // its object events start the worker, which reads Deps()
 	gvr := swapGVR(t)
 	f := newSwapFix(t, gvr, objs(gvr, 2))
 	m := countMarks1787(t, f.rw, gvr) // the registration's own event is over (newSwapFix)
@@ -205,6 +216,7 @@ func TestIssue1787_E4_AStoreSwap(t *testing.T) {
 }
 
 func TestIssue1787_E5_AResolveInFlightWithNoEdgeYet(t *testing.T) {
+	defer withCleanDepWatch(t)() // setup375 replaces the tracker: no earlier test's worker may still read it
 	CompleteRBACSnapshotForTest(t)
 	c, _, _ := setup375(t)
 	f := newFix1787(t)
