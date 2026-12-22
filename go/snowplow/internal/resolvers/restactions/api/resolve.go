@@ -2429,12 +2429,8 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 	}
 	if requestGone {
 		// The stage did not run every item: a truncating exit, like the
-		// hard-error one above, and a stage error for the Put gates, so the
-		// partial result of a request nobody waits for is never stored. Not a
-		// stage failure for the caller (ResolveWithFailure: a caller
-		// cancellation is not one).
-		r.taintNarrow() // #603 PR-2: an errored resolve never narrows its list edges
-		r.stageErrSink.Bump(id, "the request ended before every item was dispatched")
+		// hard-error one above. Not a stage failure for the caller
+		// (ResolveWithFailure: a caller cancellation is not one).
 		r.log.Debug("api stage stopped: the request ended before every item was dispatched",
 			slog.String("name", id), slog.Int("items", len(tmp)))
 		stageTiming.IteratorElapsedMs = time.Since(iterStart).Milliseconds()
@@ -2640,6 +2636,7 @@ func resolveStages(ctx context.Context, opts ResolveOptions) (map[string]any, *S
 		// nothing: it never enters runStage (no endpoint, no workers).
 		if a := apiMap[id]; a != nil && a.Access != nil {
 			if r.runAccessStage(id, a) {
+				r.recordStageStopped(id)
 				r.noteFailureForNotServed(nil)
 				return r.dict, r.finalFailure()
 			}
@@ -2648,7 +2645,7 @@ func resolveStages(ctx context.Context, opts ResolveOptions) (map[string]any, *S
 		if r.runStageTraced(id, apiMap) {
 			// A truncating exit: this stage failed (its own item errors, if
 			// any, already carry a more specific reason).
-			r.taintNarrow() // #603 PR-2
+			r.recordStageStopped(id)
 			// (runStageTraced recorded the stage's Error reason before ending its span.)
 			// #709 — a truncating exit is a failure of this stage whatever its
 			// continueOnError says. Reported by class only: the endpoint error
@@ -2679,6 +2676,26 @@ func resolveStages(ctx context.Context, opts ResolveOptions) (map[string]any, *S
 	//delete(dict, "slice")
 
 	return r.dict, r.finalFailure()
+}
+
+// stageStoppedMsg is the stage-error text of a truncating exit: fixed, because
+// the cause (an endpoint error can name a credential Secret) is in the log line
+// the exit already wrote.
+const stageStoppedMsg = "the resolve stopped at this stage; the stages after it did not run"
+
+// recordStageStopped records the stage error of a truncating exit (#1902), for
+// every such exit at once: the request ended before the stage or during its
+// items, its endpoint could not be read, or a response could not be handled. The
+// stages after it never ran, so what the resolve returns is not the answer: with
+// no stage error a filter that tolerates the missing stages turns it into one,
+// and it is stored with no edge on anything those stages would have read. The
+// stage error is what every Put gate declines on (cache.PutGateVerdict).
+//
+// abortedResolve does not come here: it ran no stage at all, for a reason its
+// Aborted outcome names, and storing that is the published contract (#904).
+func (r *resolveRun) recordStageStopped(id string) {
+	r.taintNarrow() // #603 PR-2: an errored resolve never narrows its list edges
+	r.stageErrSink.Bump(id, stageStoppedMsg)
 }
 
 // noteFailureForNotServed records one failure that can fail this resolve: its

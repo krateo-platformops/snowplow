@@ -263,13 +263,15 @@ func jsonHandlerCore(ctx context.Context, opts jsonHandlerOptions, tmp any) erro
 		tmp = pig[opts.key]
 		// #651 / #760 — an unresolved resource set or a missing requester
 		// keeps that fail-closed empty answer, but it is a stage failure, not
-		// "no resources".
+		// "no resources". #1902 — so is a list whose items were not all checked.
 		if opts.stageFailed != nil {
 			switch {
 			case rf.UserInfoMissing:
 				opts.stageFailed(uafUserInfoMissingMsg)
 			case rf.ResourcesUnresolved:
 				opts.stageFailed(uafResourcesUnresolvedMsg)
+			case rf.CutShort:
+				opts.stageFailed(uafCutShortMsg)
 			}
 		}
 	}
