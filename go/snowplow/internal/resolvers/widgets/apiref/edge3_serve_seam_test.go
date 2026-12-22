@@ -607,6 +607,7 @@ func edge3WaitServable(t *testing.T, g schema.GroupVersionResource, timeout time
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		if rw.IsServable(g) {
+			rw.WaitTypesWatchedForTest(t, g) // #1787: no such event in the middle of an arm
 			return true
 		}
 		time.Sleep(10 * time.Millisecond)

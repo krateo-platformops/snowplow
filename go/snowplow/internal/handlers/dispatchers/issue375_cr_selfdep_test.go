@@ -100,6 +100,7 @@ func h1BuildWatcherWithRA(t *testing.T) dynamic.Interface {
 	}
 	cache.RebuildRBACSnapshotForTest(rw)
 	prev := cache.Global()
+	rw.WaitTypesWatchedForTest(t) // #1787: no such event in the middle of an arm
 	cache.SetGlobal(rw)
 	t.Cleanup(func() {
 		rw.Stop()

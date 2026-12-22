@@ -12,4 +12,7 @@ dirty-mark cause `crd_add` is now `type_watched`.
 A type that is not servable after its first LIST (discovery did not list it yet, or the first LIST
 failed once) is confirmed at once, not up to 30 s later.
 
+A panic during the event ends the event, not the process. It is counted in `delete_worker_panics_total`
+with the other dependency events.
+
 Until the event, such an answer is still served. #1787's second part changes that.

@@ -203,6 +203,7 @@ func newF1Watcher(t *testing.T) *cache.ResourceWatcher {
 		t.Fatalf("WaitForCacheSync (RBAC informers): %v", err)
 	}
 	waitOwnRBACPublish(t, rw)
+	rw.WaitTypesWatchedForTest(t) // #1787: no such event in the middle of an arm
 	cache.SetGlobal(rw)
 	t.Cleanup(func() { cache.SetGlobal(nil) })
 	return rw

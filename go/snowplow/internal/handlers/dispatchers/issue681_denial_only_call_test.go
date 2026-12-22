@@ -210,6 +210,7 @@ func c681Setup(t *testing.T) *c681Env {
 	cache.ResetRBACSubGenForTest()
 	t.Cleanup(cache.ResetRBACSubGenForTest)
 	prev := cache.Global()
+	rw.WaitTypesWatchedForTest(t) // #1787: no such event in the middle of an arm
 	cache.SetGlobal(rw)
 	e.rw = rw
 	t.Cleanup(func() {
