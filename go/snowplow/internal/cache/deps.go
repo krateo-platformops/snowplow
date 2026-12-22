@@ -47,6 +47,7 @@ import (
 	"context"
 	"github.com/krateo-platformops/snowplow/internal/workorigin"
 	"log/slog"
+	"math"
 	"os"
 	"strconv"
 	"sync"
@@ -527,12 +528,23 @@ type DepKey struct {
 	Name      string
 }
 
-// keySet is the L1-key set stored under a forward DepKey bucket. A
-// sync.Map plus an atomic counter (so we can prune empty buckets
-// without scanning) keeps the cleanup path lock-free.
+// keySet is the L1-key set stored under a forward DepKey bucket: a sync.Map plus
+// an atomic count of its PLACES, so an empty bucket is found without a scan or a
+// lock (enterBucket, leaveBucket).
+//
+// THE LIFE OF A BUCKET (#1916). A key takes a place before it goes into keys and
+// gives it back after it left, so a key in keys means a bucket that is alive and
+// in the index. Whoever brings the count to 0 turns it into bucketDead in one
+// step; dead is for good. A record that meets a dead bucket starts again with a
+// fresh one, so no key can enter a bucket that no event looks at any more.
 type keySet struct {
-	keys  sync.Map // map[string]struct{}  (l1Key -> {})
+	keys  sync.Map // map[string]any  (l1Key -> its *depSet; struct{}{} until that is known)
 	count atomic.Int64
+	// floored (#1916) — the bucket's creator has given it the GVR's last-bump floor.
+	// Until then lastBumpSeq may lack an event the coordinate saw before the bucket
+	// existed (or in the bucket before this one), and the floor judges the coordinate
+	// (depMovedSince), as it did without a bucket.
+	floored atomic.Bool
 	// #375 (option c) — the generation of the LAST dep-event that touched this
 	// coordinate's bucket, stamped from the monotonic depEventSeq by the handler-only
 	// bumpCoordinateGen (R1: only on a real post-indexer OnObjectEvent, never on the
@@ -541,6 +553,13 @@ type keySet struct {
 	// DURING the resolve ⇒ PUT-THEN-REMARK. Atomic; read lock-free by the Put-check.
 	lastBumpSeq atomic.Uint64
 }
+
+// bucketDead is the count of a bucket that was empty once. Far enough below zero
+// that no number of records arriving at a dead bucket brings it back to life.
+const bucketDead = math.MinInt64 / 2
+
+// reserve takes a place in the bucket, or reports that the bucket is dead.
+func (ks *keySet) reserve() bool { return ks.count.Add(1) > 0 }
 
 // depEventSeq is the process-global monotonic dep-event sequence (#375 option c).
 // bumpCoordinateGen advances it once per real OnObjectEvent and stamps the value onto
@@ -899,13 +918,11 @@ type DepTracker struct {
 	// ranging the forward map: a sync.Map walk over 90K+ edges on every OTLP
 	// collection is not a cost a gauge should carry.
 	//
-	// EXACT ACROSS THE CAP ROLLBACK (#242). recordInternal LoadOrStores a
-	// forward bucket and, if the record cap is then hit, rolls back the KEY
-	// inside it; the rollback also prunes the bucket WE just created when no
-	// concurrent Record has committed into it (!loadedBucket && count==0,
-	// CompareAndDelete-gated) and undoes the matching coordinates.Add(1). So an
-	// empty keySet is never left behind and `coordinates` counts only live
-	// buckets, whatever dropped_cap is.
+	// EXACT ACROSS THE CAP ROLLBACK (#242). A Record that hits the record cap
+	// takes its key out of the bucket and gives its place back; the last place
+	// given back removes the bucket and undoes the coordinates.Add(1)
+	// (leaveBucket). So an empty keySet is never left behind and `coordinates`
+	// counts only live buckets, whatever dropped_cap is.
 	coordinates atomic.Int64
 
 	// Falsifier counters (atomic; safe to read without holding anything).
@@ -1086,8 +1103,8 @@ func (d *DepTracker) SetRefreshHook(fn func(l1Key string, triggerGVR schema.Grou
 
 // Record stores an exact-object dependency edge: l1Key depends on
 // (gvr, namespace, name). Idempotent: repeated calls with the same
-// arguments are no-ops after the first. Sub-microsecond hot-path cost
-// (two sync.Map.LoadOrStore + two atomic.Add).
+// arguments are no-ops after the first. Sub-microsecond hot-path cost: a few
+// sync.Map operations and atomics, no lock of our own on the bucket.
 //
 // When the global record cap is reached, the call is silently dropped
 // (counter `record_dropped_cap_total` increments). The first cap-hit
@@ -1180,17 +1197,8 @@ func (d *DepTracker) recordInternalMode(ctx context.Context, l1Key string, dk De
 		d.tapCapture(l1Key, dk)
 	}
 	// Forward: DepKey -> *keySet[l1Key]
-	ksI, loadedBucket := d.forward.LoadOrStore(dk, &keySet{})
-	ks := ksI.(*keySet)
-	if !loadedBucket {
-		// A coordinate nothing depended on until now (#239).
-		d.coordinates.Add(1)
-		// #375 fix (ii) — a COLD bucket inherits the GVR's last-bump floor, read AFTER the
-		// bucket is published: bumpCoordinateGen raises the floor BEFORE it Loads buckets,
-		// so either its Load sees this bucket or this read sees its floor (seq-cst atomics).
-		storeMaxSeq(&ks.lastBumpSeq, d.gvrLastBumpSeq(dk.GVR))
-	}
-	if _, loaded := ks.keys.LoadOrStore(l1Key, struct{}{}); loaded {
+	ks, held := d.enterBucket(dk, l1Key)
+	if held {
 		// #603 PR-2 — a plain re-record widens a narrowable list edge for good.
 		// The reverse value may not be in place yet (the committing Record is
 		// between its forward and reverse inserts): place it ourselves, so a
@@ -1221,12 +1229,21 @@ func (d *DepTracker) recordInternalMode(ctx context.Context, l1Key string, dk De
 		}
 		return // already recorded — idempotent no-op
 	}
+	fireDepRecordHook("entered", l1Key)
 	// At this point we are committing a NEW edge. Bound-check first.
 	if d.totalRecords.Load() >= d.maxRecords {
-		// Cap reached — roll back the LoadOrStore on the forward side.
+		// Cap reached — take the key out of the bucket again and give its place
+		// back; that removes the bucket if nobody else is in it (#242).
 		// In the rare race where the cap moves between the load and the
 		// add, we accept the off-by-one (worst case 1 extra record).
-		ks.keys.Delete(l1Key)
+		fireDepRecordHook("capped", l1Key)
+		if _, in := ks.keys.LoadAndDelete(l1Key); in {
+			d.leaveBucket(dk, ks)
+		} else {
+			// A strip of l1Key took the key out first. It gave the place back and
+			// counted a record out that was never counted in.
+			d.totalRecords.Add(1)
+		}
 		d.recordDroppedCap.Add(1)
 		// #1724 — a drop is ALWAYS remembered for the key, whether or not it has
 		// an edge yet: a key whose FIRST edge was dropped and that records a later
@@ -1241,18 +1258,6 @@ func (d *DepTracker) recordInternalMode(ctx context.Context, l1Key string, dk De
 				s.edgeDropped.Store(true) // the entry this resolve Puts carries the mark itself
 			}
 		}
-		// #242 — if WE created this bucket (!loadedBucket, so WE did the
-		// coordinates.Add(1) above) and no concurrent Record has committed an
-		// edge into it (ks.count is still 0 — the commit path at ks.count.Add(1)
-		// runs AFTER this cap check), the bucket is a phantom the coordinates
-		// gauge would over-read forever. Prune it, gating coordinates.Add(-1) on
-		// the CompareAndDelete success so a losing racer cannot double-count —
-		// the count-guarded pattern RemoveL1Key uses (#239). The residual
-		// check-then-delete race is the identical benign one accepted there.
-		if !loadedBucket && ks.count.Load() == 0 && d.forward.CompareAndDelete(dk, ks) {
-			d.coordinates.Add(-1)
-			notifyResolveMemosBucketGone(dk) // #883 F4 — the GVR floor judges dk now
-		}
 		if d.capWarned.CompareAndSwap(false, true) {
 			slog.WarnContext(ctx, "deps.record.cap_reached",
 				slog.String("subsystem", "cache"),
@@ -1262,7 +1267,6 @@ func (d *DepTracker) recordInternalMode(ctx context.Context, l1Key string, dk De
 		}
 		return
 	}
-	ks.count.Add(1)
 	d.totalRecords.Add(1)
 	d.recordTotal.Add(1)
 
@@ -1293,6 +1297,80 @@ func (d *DepTracker) recordInternalMode(ctx context.Context, l1Key string, dk De
 			d.classPeekLearned.Add(1)
 			ds.setEntryClass(class)
 		}
+	}
+}
+
+// enterBucket puts l1Key into dk's bucket. held reports that the key was in it
+// already; otherwise this call added it, and it holds one place there.
+//
+// It ends (#1916): a retry follows only a bucket that died after this call loaded
+// it, and it takes that bucket out of the index itself, so the next turn meets
+// another one. A bucket dies only when its last place is given back, so for every
+// retry other goroutines took and gave back a place on this very coordinate in the
+// meantime. Nobody waits for anybody.
+func (d *DepTracker) enterBucket(dk DepKey, l1Key string) (ks *keySet, held bool) {
+	for {
+		ksI, ok := d.forward.Load(dk)
+		if !ok {
+			ksI, ok = d.forward.LoadOrStore(dk, new(keySet))
+		}
+		ks = ksI.(*keySet)
+		if !ok {
+			// A coordinate nothing depended on until now (#239).
+			d.coordinates.Add(1)
+			fireDepRecordHook("published", l1Key)
+			// #375 fix (ii) — a COLD bucket inherits the GVR's last-bump floor, read AFTER the
+			// bucket is published: bumpCoordinateGen raises the floor BEFORE it Loads buckets,
+			// so either its Load sees this bucket or this read sees its floor (seq-cst atomics).
+			// The same holds for an event that stamped the bucket before this one.
+			storeMaxSeq(&ks.lastBumpSeq, d.gvrLastBumpSeq(dk.GVR))
+			ks.floored.Store(true)
+		}
+		if _, held = ks.keys.Load(l1Key); held {
+			return ks, true // the common case, a refresh that reads what it read before
+		}
+		fireDepRecordHook("loaded", l1Key)
+		if !ks.reserve() {
+			d.dropDeadBucket(dk, ks)
+			continue
+		}
+		if _, held = ks.keys.LoadOrStore(l1Key, struct{}{}); held {
+			d.leaveBucket(dk, ks) // another record of the same edge was faster
+		}
+		return ks, held
+	}
+}
+
+// leaveBucket gives one place in dk's bucket back. The last one out marks the
+// bucket dead and removes it, which keeps the forward index from growing under
+// churn. A record that arrives between the two steps of the count revives the
+// bucket: then it is not empty, and it stays.
+func (d *DepTracker) leaveBucket(dk DepKey, ks *keySet) {
+	if ks.count.Add(-1) == 0 && ks.count.CompareAndSwap(0, bucketDead) {
+		d.dropDeadBucket(dk, ks)
+	}
+}
+
+// dropDeadBucket takes a dead bucket out of the index: the goroutine that marked
+// it, or a record that met it first. Only the one that removed it counts the
+// coordinate out (#239).
+func (d *DepTracker) dropDeadBucket(dk DepKey, ks *keySet) {
+	if d.forward.CompareAndDelete(dk, ks) {
+		d.coordinates.Add(-1)
+		notifyResolveMemosBucketGone(dk) // #883 F4 — the GVR floor judges dk now
+	}
+}
+
+// depRecordHook is a test seam (nil in production), fired where another goroutine
+// can come between two steps of a record: "published" (a new bucket is in the index,
+// without its floor), "loaded" (a bucket is loaded, the key not in it), "entered"
+// (the key is in, the record not finished) and "capped" (the cap refused the record).
+// Not fired for an edge the key holds already.
+var depRecordHook atomic.Pointer[func(stage, l1Key string)]
+
+func fireDepRecordHook(stage, l1Key string) {
+	if fn := depRecordHook.Load(); fn != nil {
+		(*fn)(stage, l1Key)
 	}
 }
 
@@ -1708,7 +1786,8 @@ func containsGVR(gs []schema.GroupVersionResource, g schema.GroupVersionResource
 }
 
 // depMovedSince reports whether dk saw a dep event after seq: its bucket's lastBumpSeq,
-// or the GVR floor when no bucket exists (fix ii, conservative).
+// or the GVR floor when no bucket exists (fix ii, conservative) or its creator has
+// not given it that floor yet (#1916).
 // ContentCoordinateMovedSince reports whether a content cell's own coordinate
 // (gvr, namespace, name; name "" = the LIST) had a dep event after seq — the
 // same "moved" test the #375 Put-check applies, a cold coordinate checked
@@ -1723,7 +1802,9 @@ func ContentCoordinateMovedSince(gvr schema.GroupVersionResource, namespace, nam
 
 func (d *DepTracker) depMovedSince(dk DepKey, seq uint64) bool {
 	if ksI, ok := d.forward.Load(dk); ok {
-		return ksI.(*keySet).lastBumpSeq.Load() > seq
+		if ks := ksI.(*keySet); ks.floored.Load() {
+			return ks.lastBumpSeq.Load() > seq
+		}
 	}
 	return d.gvrLastBumpSeq(dk.GVR) > seq
 }
@@ -2834,23 +2915,8 @@ func (d *DepTracker) RemoveL1Key(l1Key string) {
 		if ksI, ok := d.forward.Load(dk); ok {
 			ks := ksI.(*keySet)
 			if _, hit := ks.keys.LoadAndDelete(l1Key); hit {
-				newCount := ks.count.Add(-1)
+				d.leaveBucket(dk, ks)
 				d.totalRecords.Add(-1)
-				// Prune empty bucket — keeps the forward map from
-				// growing unboundedly under churn. The check-then-
-				// delete race is benign: a concurrent Record that
-				// hits the deleted bucket simply LoadOrStores a
-				// fresh keySet.
-				if newCount == 0 {
-					// #239: decrement only when WE removed the bucket, so a
-					// concurrent losing CompareAndDelete cannot double-count
-					// the coordinate's disappearance.
-					if d.forward.CompareAndDelete(dk, ks) {
-						d.coordinates.Add(-1)
-						// #883 F4 — the GVR floor judges dk from now on.
-						notifyResolveMemosBucketGone(dk)
-					}
-				}
 			}
 		}
 		return true
