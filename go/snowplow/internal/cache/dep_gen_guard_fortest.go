@@ -94,3 +94,11 @@ func BumpCoordinateForTest(gvr schema.GroupVersionResource, namespace, name stri
 // refresher's viewed dequeue does (#799 fix 1), for the api package's content
 // coalescing arms. Production MUST NOT call it.
 func WithViewedRefreshForTest(ctx context.Context) context.Context { return withViewedRefresh(ctx) }
+
+// WithRefreshTriggerAsOfForTest marks ctx as a refresh whose triggers all came from
+// events up to seq, exactly as the refresher's dequeue does (#765), for the api package's
+// arms that need a change to arrive between the dequeue and the read (#1928).
+// Production MUST NOT call it.
+func WithRefreshTriggerAsOfForTest(ctx context.Context, seq uint64) context.Context {
+	return withRefreshTriggerAsOf(ctx, seq)
+}

@@ -8,7 +8,8 @@ package api
 // refresh (#765).
 //
 // Mutations: do not note the age of a joined read → the first test RED; of a copy that a
-// refresh reuses → the second.
+// refresh reuses → the second; of a list that follows events and a refresh reuses → the
+// third.
 
 import (
 	"context"
@@ -180,5 +181,45 @@ func TestSharedCopy1928_ARefreshThatReusesACopyIsAsOldAsTheCopy(t *testing.T) {
 	}
 	if got := refreshed.Load(); got != 1 {
 		t.Fatalf("RED: the refresh holds what was read before the change and is refreshed again %d times, want once", got)
+	}
+}
+
+// The same for a list that follows events: a refresh takes the generation that covers what
+// triggered it, although a change that arrived before the refresh began is not in it yet.
+func TestSharedCopy1928_ARefreshThatReusesAListIsAsOldAsItsGeneration(t *testing.T) {
+	const outer = "L1_outer_1928"
+	dyn := newInc854Watcher(t, 5)
+	store := cache.ResolvedCache()
+	const before = 5
+	stamp765Change(t, dyn, before) // the list's age is then a real number
+	list := inc854Anchor(t, store, fill710ListCall())
+	view, ok := list.Snapshot(0)
+	if !ok {
+		t.Fatal("PRECONDITION: the list does not follow events")
+	}
+	dequeued := view.AsOf()
+	stamp765Change(t, dyn, r1FreshManaged) // counted and arrived, for the list too
+
+	ctx := cache.WithL1KeyContext(cache.WithRefreshTriggerAsOfForTest(stamp765RefreshCtx(), dequeued), outer) // the refresh begins now
+	v, served, ok, _, _ := apistageContentServe(ctx, store, fill710ListCall(), false)
+	if !ok || !served {
+		t.Fatal("PRECONDITION: the list was not served")
+	}
+	if got := fill710ManagedOf(t, v, stamp765Item); got != before {
+		t.Fatalf("PRECONDITION: the refresh was not given the generation from before the change (managed=%d)", got)
+	}
+
+	var refreshed atomic.Int64
+	t.Cleanup(cache.SetDepGenRemarkObserverForTest(func(key, reason string) {
+		if key == outer && reason == "moved" {
+			refreshed.Add(1)
+		}
+	}))
+	cache.Deps().RecordList(ctx, outer, r1FsaGVR, r1Ns) // as the resolver does for the call
+	if !store.PutResolvedIfGen(ctx, fixtureStoreVerdict, outer, &cache.ResolvedEntry{RawJSON: []byte(`{}`)}, store.CaptureGen(outer)) {
+		t.Fatal("PRECONDITION: the refresh was not stored")
+	}
+	if got := refreshed.Load(); got != 1 {
+		t.Fatalf("RED: the refresh holds the list from before the change and is refreshed again %d times, want once", got)
 	}
 }
