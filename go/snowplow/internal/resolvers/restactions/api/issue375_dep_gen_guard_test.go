@@ -209,7 +209,10 @@ func observeRemarks375(t *testing.T) *remarks375 {
 // data (@N), then — once per GVR, while armed — a REAL object is created for that GVR
 // (N+1) and the bump completes, then the STALE bytes are returned. That is exactly a
 // churn inside [content read (:605) → Put (:658) → Record (:661)].
-func armChurnSeam(t *testing.T, dyn dynamic.Interface, armed *atomic.Bool, churns map[schema.GroupVersionResource][2]string) {
+//
+// during, when given, is the one type whose read all churns wait for: the other types
+// have been read, and their edges recorded, by then.
+func armChurnSeam(t *testing.T, dyn dynamic.Interface, armed *atomic.Bool, churns map[schema.GroupVersionResource][2]string, during ...schema.GroupVersionResource) {
 	orig := dispatchViaInformerFn
 	t.Cleanup(func() { dispatchViaInformerFn = orig })
 	var done sync.Map
@@ -217,7 +220,11 @@ func armChurnSeam(t *testing.T, dyn dynamic.Interface, armed *atomic.Bool, churn
 		raw, ok, fctx, _ := dispatchViaInformer(ctx, call)
 		if armed.Load() {
 			for g, kn := range churns {
-				if strings.HasSuffix(call.Path, "/"+g.Resource) {
+				at := g
+				if len(during) > 0 {
+					at = during[0]
+				}
+				if strings.HasSuffix(call.Path, "/"+at.Resource) {
 					if _, dup := done.LoadOrStore(g, true); !dup {
 						churn375(t, dyn, g, kn[0], "team-a", kn[1])
 					}
@@ -284,8 +291,10 @@ func TestIssue375_OuterConvergesFresh_TwoWorkerInterleave(t *testing.T) {
 }
 
 // GATING (TL, multi-GVR) — TWO GVRs move inside the initial resolve; the outer must
-// converge FRESH for BOTH. RED on the "first moved GVR only" neuter (the multi-GVR
-// residual): the second GVR's stale content cell is HIT by the outer re-resolve.
+// converge FRESH for BOTH. That the remark CARRIES both types is not proven here (a list
+// cell that saw its own event is not stale any more, whatever the remark says): the
+// "first moved GVR only" neuter turns the cache package's
+// TestIssue375_RemarkCarriesMovedGVRsAsTriggers RED.
 func TestIssue375_TwoGVRsMoved_OuterConvergesFreshForBoth(t *testing.T) {
 	runConvergenceArm375(t, []*templates.API{stage375("w", f1WidgetsGVR), stage375("g", g375Gadgets)},
 		map[schema.GroupVersionResource][2]string{
@@ -294,7 +303,18 @@ func TestIssue375_TwoGVRsMoved_OuterConvergesFreshForBoth(t *testing.T) {
 		})
 }
 
-func runConvergenceArm375(t *testing.T, stages []*templates.API, churns map[schema.GroupVersionResource][2]string) {
+// #1883 — the edge is recorded once the read is answered, so an event can also come after
+// the record and before the Put: the widgets are read and recorded, and change while the
+// gadgets are read. This event finds the outer's edge, and its mark is lost all the same,
+// because nothing is stored under the outer yet. Only the Put's own check saves it.
+func TestIssue1883_AnEventBetweenTheRecordAndThePut_OuterConvergesFresh(t *testing.T) {
+	g := stage375("g", g375Gadgets)
+	g.DependsOn = &templates.Dependency{Name: "w"} // the widgets first
+	runConvergenceArm375(t, []*templates.API{stage375("w", f1WidgetsGVR), g},
+		map[schema.GroupVersionResource][2]string{f1WidgetsGVR: {"Widget", "late-widget"}}, g375Gadgets)
+}
+
+func runConvergenceArm375(t *testing.T, stages []*templates.API, churns map[schema.GroupVersionResource][2]string, during ...schema.GroupVersionResource) {
 	dyn := newWatcher375(t)
 	t.Cleanup(cache.SetRefresherRateFloorForTest("0"))
 	t.Setenv("RESOLVED_CACHE_REFRESHER_PARALLELISM", "4")
@@ -308,7 +328,7 @@ func runConvergenceArm375(t *testing.T, stages []*templates.API, churns map[sche
 	outerKey := cache.ComputeKey(outerIn)
 
 	var armed atomic.Bool
-	armChurnSeam(t, dyn, &armed, churns)
+	armChurnSeam(t, dyn, &armed, churns, during...)
 
 	// Refresher stand-ins with the resolve_populate entry shape.
 	outerDone := make(chan struct{})
@@ -345,6 +365,10 @@ func runConvergenceArm375(t *testing.T, stages []*templates.API, churns map[sche
 	cache.StartRefresher(rctx)
 
 	seq0 := cache.DepGenEpochNow()
+	lost := func() int64 {
+		return int64(cache.EnqueueDroppedNonResidentTotal()) + cache.RefresherStatsByStat()["skipped_no_entry"]
+	}
+	lost0 := lost()
 	octx := cache.WithL1KeyContext(context.Background(), outerKey)
 	gen0 := store.CaptureGen(outerKey)
 	armed.Store(true)
@@ -353,10 +377,18 @@ func runConvergenceArm375(t *testing.T, stages []*templates.API, churns map[sche
 	// The #375 race, for real: every churned type moved inside the resolve, and the event
 	// left no pending refresh of the outer. It could not: the outer is not resident, so a
 	// mark on it is dropped (#383), and since #1883 its edge is recorded after the read, so
-	// here the event does not even find one. The outer is stale until the Put's own check.
+	// without `during` the event does not even find one. The outer is stale until the Put's
+	// own check.
 	for g := range churns {
 		if !cache.ContentCoordinateMovedSince(g, "", "", seq0) {
 			t.Fatalf("setup: %v did not move during the resolve — race not driven", g)
+		}
+	}
+	if len(during) > 0 { // the event found the outer's edge: its mark was made, and lost
+		for end := time.Now().Add(5 * time.Second); lost() == lost0; time.Sleep(2 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("setup: the outer was never marked — the event did not come after its record")
+			}
 		}
 	}
 	if _, resident := store.GetNoTouch(outerKey); resident || outerReResolves.Load() != 0 {
