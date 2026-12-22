@@ -21,8 +21,12 @@
 //     Put compares its reads with it (remarkIfDepsMovedFrom): a resolve that read the
 //     type before the event and is stored after it is refreshed like the others.
 //   - AT EVERY PLACE THAT CAN MAKE A TYPE SERVABLE: the end of the first LIST
-//     (afterFirstList), a confirmation pass (applyConfirmLocked, which all three
+//     (watchFirstList), a confirmation pass (applyConfirmLocked, which all three
 //     passes share) and the install of a store swap (installBuild).
+//   - BEFORE ANYBODY WHO WAITS FOR THE TYPE GOES ON: the event of the first LIST is over
+//     when the registration's sync channel closes, and WaitForCacheSync waits for that. A
+//     reader that asks IsServable instead can be ahead of it for a moment: client-go says
+//     that the LIST is in the store, and the event follows at once. It is refreshed.
 //   - A PANIC COSTS THIS ONE EVENT, like any other (raiseTypeWatched), and the event
 //     ends with its watcher: Stop waits for one that runs, and none starts after it.
 //
@@ -41,19 +45,16 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-// noteTypeWatchedLocked raises gvr's event if gvr is servable and has not raised one
-// since its registration, and reports whether gvr is servable. rw.mu held for writing.
-//
-// The event runs on a goroutine of its own, never under rw.mu: it walks the
-// dependency index and hands keys to the refresher. It does not run on the caller's
-// goroutine after the unlock either, because one caller is a customer's request
-// (ConfirmResourceType, informer_dispatch.go).
-func (rw *ResourceWatcher) noteTypeWatchedLocked(gvr schema.GroupVersionResource) bool {
+// noteTypeWatchedLocked reports whether gvr is servable and, if it is and no event was
+// raised since its registration, returns the event for the caller to run, once, without
+// rw.mu: it walks the dependency index and hands keys to the refresher. rw.mu held for
+// writing.
+func (rw *ResourceWatcher) noteTypeWatchedLocked(gvr schema.GroupVersionResource) (servable bool, event func()) {
 	if _, ok := rw.servableLocked(gvr); !ok {
-		return false
+		return false, nil
 	}
 	if _, raised := rw.typeWatched[gvr]; raised || rw.stopRequestedLocked() {
-		return true
+		return true, nil
 	}
 	if rw.typeWatched == nil {
 		rw.typeWatched = map[schema.GroupVersionResource]chan struct{}{}
@@ -61,9 +62,7 @@ func (rw *ResourceWatcher) noteTypeWatchedLocked(gvr schema.GroupVersionResource
 	over := make(chan struct{})
 	rw.typeWatched[gvr] = over
 	tracker := Deps() // read here, so the event stays with the tracker of its watcher
-	rw.goroutineWG.Add(1)
-	go func() {
-		defer rw.goroutineWG.Done()
+	return true, func() {
 		defer close(over)
 		workclass.ClearGoroutine() // the event is nobody's request
 		select {
@@ -71,8 +70,22 @@ func (rw *ResourceWatcher) noteTypeWatchedLocked(gvr schema.GroupVersionResource
 		default:
 			raiseTypeWatched(tracker, gvr)
 		}
-	}()
-	return true
+	}
+}
+
+// raiseTypeWatchedLocked is noteTypeWatchedLocked for a caller that holds rw.mu and may be
+// a customer's request (ConfirmResourceType, informer_dispatch.go): the event runs on a
+// goroutine of its own. It reports whether gvr is servable. rw.mu held for writing.
+func (rw *ResourceWatcher) raiseTypeWatchedLocked(gvr schema.GroupVersionResource) bool {
+	servable, event := rw.noteTypeWatchedLocked(gvr)
+	if event != nil {
+		rw.goroutineWG.Add(1)
+		go func() {
+			defer rw.goroutineWG.Done()
+			event()
+		}()
+	}
+	return servable
 }
 
 // raiseTypeWatched runs the event under its own recover, as handleDepEvent runs the
@@ -101,9 +114,10 @@ func raiseTypeWatched(d *DepTracker, gvr schema.GroupVersionResource) {
 
 // WaitTypesWatchedForTest waits until every one of types has raised its event since its
 // registration and the event is over; without types, every registered type, except one
-// that has listed and still is not servable. A fixture calls it before the test counts marks or waits for the event sequence to move:
-// the event comes up to 50 ms after the type is servable (waitInformerSync's poll), so it
-// would land in the middle of the test. Production code MUST NOT call this.
+// that has listed and still is not servable. A fixture that waits for the registration's
+// sync channel or calls WaitForCacheSync needs this only for the types it does not wait
+// for, for example when it waits for the event sequence to move (the RBAC types raise an
+// event too), or when discovery confirms the type later. Production code MUST NOT call this.
 func (rw *ResourceWatcher) WaitTypesWatchedForTest(t interface {
 	Helper()
 	Fatalf(string, ...any)
@@ -140,7 +154,9 @@ func (rw *ResourceWatcher) WaitTypesWatchedForTest(t interface {
 	}
 }
 
-// afterFirstList runs on gvr's sync goroutine once the informer has listed.
+// watchFirstList is gvr's sync goroutine. It waits until client-go has the first LIST in
+// the store (listed), raises the type's event and then closes ch, the registration's sync
+// channel: whoever waited for the type goes on after everybody was told.
 //
 // A type is normally servable by then: its registration asked discovery at once
 // (primeConfirmAsyncLocked). It is not when that question failed or came too early (a
@@ -151,12 +167,11 @@ func (rw *ResourceWatcher) WaitTypesWatchedForTest(t interface {
 //
 // A type whose registration asked nothing (no discovery client yet: the RBAC types of
 // the constructor) is left to that pass, unless its watch is marked broken.
-func (rw *ResourceWatcher) afterFirstList(gvr schema.GroupVersionResource, hasSynced func() bool, stop <-chan struct{}) {
-	if !hasSynced() {
-		return // stopped before the first LIST
-	}
-	servable, primed, broken := rw.noteFirstList(gvr)
-	if servable {
+func (rw *ResourceWatcher) watchFirstList(gvr schema.GroupVersionResource, listed <-chan struct{}, ch chan struct{}, stop <-chan struct{}) {
+	var servable, broken bool
+	var primed <-chan struct{}
+	arrived := waitInformerSync(listed, ch, stop, func() { servable, primed, broken = rw.noteFirstList(gvr) })
+	if !arrived || servable {
 		return
 	}
 	if primed != nil {
@@ -175,13 +190,22 @@ func (rw *ResourceWatcher) afterFirstList(gvr schema.GroupVersionResource, hasSy
 	rw.ConfirmResourceType(context.Background(), gvr)
 }
 
+// noteFirstList raises gvr's event if gvr is servable, and returns when it is over, also if
+// a confirmation pass raised it a moment before.
 func (rw *ResourceWatcher) noteFirstList(gvr schema.GroupVersionResource) (servable bool, primed <-chan struct{}, broken bool) {
 	rw.mu.Lock()
-	defer rw.mu.Unlock()
-	servable = rw.noteTypeWatchedLocked(gvr)
+	servable, event := rw.noteTypeWatchedLocked(gvr)
+	over := rw.typeWatched[gvr]
 	if in := rw.instances[gvr]; in != nil {
 		primed = in.primed
 	}
 	_, broken = rw.watchBroken[gvr]
+	rw.mu.Unlock()
+	if event != nil {
+		event()
+	}
+	if over != nil {
+		<-over
+	}
 	return servable, primed, broken
 }
