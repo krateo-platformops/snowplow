@@ -16,6 +16,9 @@ package cache
 //	    copy is what makes the type servable
 //	E5  no edge yet: a resolve that read the type before the event and is stored
 //	    after it is refreshed
+//	E6  a panic during the event costs this one event: the process lives, it is
+//	    counted with the others, and the next event marks as usual
+//	E7  the event ends with its watcher: Stop waits for it
 //
 // Mutations: listed in the package that ran them (#1787).
 
@@ -23,6 +26,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -174,8 +178,7 @@ func TestIssue1787_E3_AConfirmationPassMakesItServable(t *testing.T) {
 func TestIssue1787_E4_AStoreSwap(t *testing.T) {
 	gvr := swapGVR(t)
 	f := newSwapFix(t, gvr, objs(gvr, 2))
-	time.Sleep(100 * time.Millisecond) // the registration's own event has walked the index
-	m := countMarks1787(t, f.rw, gvr)
+	m := countMarks1787(t, f.rw, gvr) // the registration's own event is over (newSwapFix)
 	key := t.Name()
 	Deps().RecordList(context.Background(), key, gvr, "elsewhere") // no object event of the swap reaches it
 	t.Cleanup(func() { Deps().RemoveL1Key(key) })
@@ -218,4 +221,79 @@ func TestIssue1787_E5_AResolveInFlightWithNoEdgeYet(t *testing.T) {
 		t.Fatal("PRECONDITION: the store refused the answer")
 	}
 	m.want(t, key, 1, "the answer was read before the event and stored after it")
+}
+
+// Mutation: no recover → the test binary dies. A recover that does not count → RED.
+func TestIssue1787_E6_APanicCostsOneEvent(t *testing.T) {
+	defer withCleanDepWatch(t)()
+	f := newFix1787(t)
+	var calls atomic.Int64
+	marked := map[string]int{}
+	Deps().SetRefreshHook(func(k string, _ schema.GroupVersionResource) {
+		if calls.Add(1) == 1 {
+			panic("simulated fault inside the watched event")
+		}
+		marked[k]++ // the events of this test run one after the other
+	})
+	list, exact := t.Name()+"-list", t.Name()+"-exact"
+	Deps().RecordList(context.Background(), list, f.gvr, "ns")
+	Deps().Record(context.Background(), exact, f.gvr, "ns", "obj")
+
+	before := DepWatchStatsSnapshot().DeleteWorkerPanics
+	f.register(t)
+	f.rw.WaitTypesWatchedForTest(t, f.gvr)
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("PRECONDITION: the hook was called %d times, want once: the first call panics", n)
+	}
+	if got := DepWatchStatsSnapshot().DeleteWorkerPanics - before; got != 1 {
+		t.Errorf("RED #1787: the panic was counted %d times in delete_worker_panics_total, want once", got)
+	}
+
+	f.rw.RemoveResourceType(f.gvr)
+	f.register(t)
+	f.rw.WaitTypesWatchedForTest(t, f.gvr)
+	if marked[list] != 1 || marked[exact] != 1 {
+		t.Errorf("RED #1787: the event after the panic marked %v, want each of the two once", marked)
+	}
+	if got := DepWatchStatsSnapshot().DeleteWorkerPanics - before; got != 1 {
+		t.Errorf("RED #1787: %d panics are counted, want still one", got)
+	}
+}
+
+// Mutation: do not count the event's goroutine in goroutineWG → RED.
+func TestIssue1787_E7_TheEventEndsWithItsWatcher(t *testing.T) {
+	defer withCleanDepWatch(t)()
+	f := newFix1787(t)
+	running, goOn := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(goOn) })
+	defer release() // before the watcher is stopped, whatever happens
+	var ended atomic.Bool
+	Deps().SetRefreshHook(func(string, schema.GroupVersionResource) {
+		close(running) // one key, one call
+		<-goOn
+		ended.Store(true)
+	})
+	Deps().RecordList(context.Background(), t.Name(), f.gvr, "ns")
+	f.register(t)
+	select {
+	case <-running:
+	case <-time.After(15 * time.Second):
+		t.Fatal("PRECONDITION: no event")
+	}
+	stopped := make(chan bool, 1)
+	go func() { f.rw.Stop(); stopped <- ended.Load() }()
+	select {
+	case <-stopped:
+		t.Fatal("RED #1787: Stop returned while the event was still running")
+	case <-time.After(200 * time.Millisecond):
+	}
+	release()
+	select {
+	case after := <-stopped:
+		if !after {
+			t.Error("RED #1787: Stop returned before the event was over")
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("Stop never returned")
+	}
 }

@@ -308,7 +308,7 @@ func newSwapFix(t *testing.T, gvr schema.GroupVersionResource, objs []*unstructu
 		t.Fatal("the GVR's informer never synced")
 	}
 	f.waitFor("the GVR to be servable", func() bool { return rw.IsServable(gvr) })
-	f.waitFor("the GVR's watched event (#1787)", func() bool { return Deps().gvrLastTypeBumpSeq(gvr) > 0 })
+	rw.WaitTypesWatchedForTest(t, gvr) // #1787
 	f.waitFor("the live copy's watch", func() bool { return f.watcherCount() >= 1 })
 	f.waitFor("the initial list to reach the consumer", func() bool { return len(f.rec.all()) >= len(objs) })
 	return f

@@ -114,6 +114,7 @@ func c854AnchorObjs(t *testing.T, objs []*unstructured.Unstructured, f ListCellF
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+	rw.WaitTypesWatchedForTest(t, c854GVR) // #1787: an arm waits for the sequence to move
 	keyed, ok := rw.listRawKeyedServable(c854GVR, "c854")
 	if !ok || len(keyed) != n {
 		t.Fatalf("listing: ok=%v n=%d", ok, len(keyed))

@@ -698,6 +698,8 @@ func TestIssue187_A4_DeleteWorkerSurvivesAPanic(t *testing.T) {
 	store := newResolvedCache(100, 1<<20, time.Hour)
 	d := Deps()
 	d.SetStore(store)
+	// Before the fault is planted: the type's own watched event (#1787) calls the hook too.
+	h := syncedWatcher(t, gvr).depEventHandlers(gvr)
 
 	// Wire a refresh hook that panics for the FIRST delete only. In
 	// production the equivalent panic source is anything reachable from
@@ -717,7 +719,6 @@ func TestIssue187_A4_DeleteWorkerSurvivesAPanic(t *testing.T) {
 	store.put("L1_v2", &ResolvedEntry{RawJSON: []byte(`{}`), Inputs: widgetInputs(gvr, "ns", "victim2")})
 	d.Record(context.Background(), "L1_v2", gvr, "ns", "victim2")
 
-	h := syncedWatcher(t, gvr).depEventHandlers(gvr)
 	h.DeleteFunc(unstructuredObj(gvr, "ns", "victim1")) // panics inside the worker
 	waitQuiet()
 	h.DeleteFunc(unstructuredObj(gvr, "ns", "victim2")) // must still be processed
@@ -759,6 +760,8 @@ func TestIssue187_A4b_DeleteWorkerSurvivesAConcurrentPanicStorm(t *testing.T) {
 	store := newResolvedCache(4096, 1<<24, time.Hour)
 	d := Deps()
 	d.SetStore(store)
+	// Before the fault is planted: the type's own watched event (#1787) calls the hook too.
+	h := syncedWatcher(t, gvr).depEventHandlers(gvr)
 
 	// panics on every event whose name ends in a multiple of 3.
 	shouldPanic := func(i int) bool { return i%3 == 0 }
@@ -799,8 +802,6 @@ func TestIssue187_A4b_DeleteWorkerSurvivesAConcurrentPanicStorm(t *testing.T) {
 			panic("simulated fault inside OnDelete: " + k)
 		}
 	})
-
-	h := syncedWatcher(t, gvr).depEventHandlers(gvr)
 
 	var wg sync.WaitGroup
 	for s := 0; s < submitters; s++ {

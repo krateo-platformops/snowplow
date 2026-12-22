@@ -122,6 +122,7 @@ func c854WaitServable(t *testing.T, rw *ResourceWatcher) {
 			t.Fatal("PRECONDITION: the GVR never became servable again")
 		}
 	}
+	rw.WaitTypesWatchedForTest(t, c854GVR)
 }
 
 func TestListCell854_U7_ASubmitOnAShutDownQueueUnanchors(t *testing.T) {

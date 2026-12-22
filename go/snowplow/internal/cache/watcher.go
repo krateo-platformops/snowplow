@@ -306,10 +306,11 @@ type ResourceWatcher struct {
 	retiring  map[schema.GroupVersionResource][]*storeInstance
 	acted     map[schema.GroupVersionResource]map[string]*actedRecord
 
-	// typeWatched is the set of GVRs that raised their "now watched" event since
-	// their registration (#1787, type_watched.go). Guarded by rw.mu, listed in
-	// perGVRFields: a teardown forgets it, a swap keeps it.
-	typeWatched map[schema.GroupVersionResource]struct{}
+	// typeWatched holds the GVRs that raised their "now watched" event since their
+	// registration (#1787, type_watched.go), each with a channel that is closed when
+	// the event is over. Guarded by rw.mu, listed in perGVRFields: a teardown forgets
+	// it, a swap keeps it.
+	typeWatched map[schema.GroupVersionResource]chan struct{}
 
 	// installWatchStarting is set while a goroutine starts the CRD and APIService
 	// informers (#1882, WatchInstalls). Guarded by rw.mu.
