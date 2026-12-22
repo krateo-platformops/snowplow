@@ -180,9 +180,10 @@ Called as `/call?resource=widgets&…&extras={"names":["kube-system","default"]}
 | `status.resourcesRefs.slice` | `{perPage, page, continue}` | added only when the request is paginated |
 | `status.error` | string | set on any resolve failure |
 
-No key holds anything of the request that built the body, because the same body is
-served to later requests (#1892). To find a request in snowplow's logs, send your own
-`X-Krateo-TraceId` header: the request's log lines carry it as `traceId`.
+No key holds anything of the request that is not part of the cache key, because the
+same body is served to later requests (#1892). To find a request in snowplow's logs,
+send your own `X-Krateo-TraceId` header, which its log lines carry as `traceId`, or a
+W3C `traceparent` header, whose trace id they carry as `trace_id` when tracing is on.
 
 The final `status` is validated against the widget's own CRD schema before it is
 returned; a schema failure is a 400 `StatusError` (`Resolve`, `resolve.go`).
