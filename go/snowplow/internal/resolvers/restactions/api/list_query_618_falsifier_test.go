@@ -152,6 +152,7 @@ func newQ618Watcher(t *testing.T) *cache.ResourceWatcher {
 		t.Fatalf("WaitForCacheSync: %v", err)
 	}
 	waitOwnRBACPublish(t, rw)
+	rw.WaitTypesWatchedForTest(t, f1WidgetsGVR) // #1787: its event ends every copy read before it (#1928)
 	cache.SetGlobal(rw)
 	t.Cleanup(func() { cache.SetGlobal(nil) })
 	return rw

@@ -121,6 +121,7 @@ func w1319SetupRA(t *testing.T, ra *unstructured.Unstructured) *w1319Env {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	e.rw.WaitTypesWatchedForTest(t, h1RAGVR) // #1787: its event refreshes every page
 	e.widget = h1WidgetUnstructured(map[string]any{
 		"apiRef": map[string]any{"name": c681RA, "namespace": h1NS, "resource": h1RAGVR.Resource,
 			"apiVersion": h1RAGVR.Group + "/" + h1RAGVR.Version},
