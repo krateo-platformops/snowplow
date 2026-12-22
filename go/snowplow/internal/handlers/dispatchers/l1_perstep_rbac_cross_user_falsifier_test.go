@@ -288,6 +288,7 @@ func psBuildWatcher(t *testing.T, a psArm, extra ...runtime.Object) *dynamicfake
 			t.Fatalf("PRE: target informer %s must be servable (steady state)", a.target)
 		}
 	}
+	rw.WaitQuietForTest(t) // no first LIST, event or rebuild of the start is still under way
 	// Settle the snapshot, then zero the sub-gens: initial-sync ADD ordering
 	// (a Role arriving before vs after its binding) makes the boot-time bump
 	// count nondeterministic, and the pre-#423 key folds it. Zeroing it AFTER

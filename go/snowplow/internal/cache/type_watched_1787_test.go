@@ -23,12 +23,16 @@ package cache
 //	    when it only lists the type and its interest in the list can be narrowed; an
 //	    object event still says nothing about such a page there
 //	E9  who waits for the registration or for WaitForCacheSync goes on after the event
+//	E10 the start (WaitAllInformersSynced) goes on after the event too, but not later than
+//	    after a first LIST that never ends
 //
 // Mutations: listed in the package that ran them (#1787).
 
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -342,22 +346,21 @@ func TestIssue1787_E7_TheEventEndsWithItsWatcher(t *testing.T) {
 	}
 }
 
-// Whoever waits for a type that discovery knows, by its registration's channel or with
-// WaitForCacheSync, goes on after its event, so nothing they do or count falls into it.
-// Mutation: run the event of the first LIST on a goroutine of its own → RED.
-func TestIssue1787_E9_WhoWaitsForTheTypeGoesOnAfterTheEvent(t *testing.T) {
-	defer withCleanDepWatch(t)()
-	f := newFix1787(t)
+// eventUnderWay1787 registers a type whose event does not end before release. The caller
+// defers release after withCleanDepWatch, whose stop waits for the event.
+func eventUnderWay1787(t *testing.T) (f *fix1787, listed <-chan struct{}, release func()) {
+	t.Helper()
+	f = newFix1787(t)
 	running, goOn := make(chan struct{}), make(chan struct{})
-	release := sync.OnceFunc(func() { close(goOn) })
-	defer release()
+	release = sync.OnceFunc(func() { close(goOn) })
+	t.Cleanup(release) // if this function ends the test itself
 	Deps().SetRefreshHook(func(string, schema.GroupVersionResource) {
 		close(running) // one key, one call
 		<-goOn
 	})
 	Deps().RecordList(context.Background(), t.Name(), f.gvr, "ns")
 	letItList := f.hold(t, 1)
-	_, listed := f.rw.EnsureResourceType(f.gvr)
+	_, listed = f.rw.EnsureResourceType(f.gvr)
 	waitFor(t, 10*time.Second, "discovery to confirm the type", func() bool { return f.rw.ServabilitySnapshotFor(f.gvr).TypeConfirmed })
 	letItList()
 	select {
@@ -365,6 +368,72 @@ func TestIssue1787_E9_WhoWaitsForTheTypeGoesOnAfterTheEvent(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatal("PRECONDITION: no event")
 	}
+	return f, listed, release
+}
+
+// The pages are filled after the barrier of the start: an event that came then would have
+// them computed twice. Mutation: the barrier asks only for the first LIST → RED.
+func TestIssue1787_E10_TheStartWaitsForTheEventButNotForever(t *testing.T) {
+	barrier := func(f *fix1787) <-chan error {
+		done := make(chan error, 1)
+		go func() { done <- f.rw.WaitAllInformersSynced(context.Background()) }()
+		return done
+	}
+	t.Run("it waits", func(t *testing.T) {
+		defer withCleanDepWatch(t)()
+		f, _, release := eventUnderWay1787(t)
+		defer release()
+		done := barrier(f)
+		select {
+		case <-done:
+			t.Error("RED #1787: the start went on while the event was still running")
+		case <-time.After(time.Second):
+		}
+		release()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("the barrier: %v", err)
+			}
+		case <-time.After(20 * time.Second):
+			t.Error("the event is over and the start does not go on")
+		}
+	})
+	t.Run("not forever", func(t *testing.T) {
+		defer withCleanDepWatch(t)()
+		t.Setenv("PHASE1_SYNC_PASS_GRACE_SECONDS", "1")
+		t.Setenv("PHASE1_SYNC_QUIESCENCE_SECONDS", "1")
+		f, _, release := eventUnderWay1787(t)
+		defer release()
+		log := &lockedLog765{}
+		old := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(log, nil)))
+		t.Cleanup(func() { slog.SetDefault(old) })
+		select {
+		case err := <-barrier(f):
+			if err != nil {
+				t.Errorf("RED #1787: the start failed because of an event that does not end: %v", err)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatal("RED #1787: the start waits for an event that does not end")
+		}
+		named := false
+		for l := range strings.Lines(log.String()) {
+			named = named || strings.Contains(l, "cache.phase1.sync_wait_good_enough") && strings.Contains(l, f.gvr.String())
+		}
+		if !named {
+			t.Errorf("the start went on without the type and did not name it: %s", log.String())
+		}
+	})
+}
+
+// Whoever waits for a type that discovery knows, by its registration's channel or with
+// WaitForCacheSync, goes on after its event, so nothing they do or count falls into it.
+// Mutation: run the event of the first LIST on a goroutine of its own → RED.
+func TestIssue1787_E9_WhoWaitsForTheTypeGoesOnAfterTheEvent(t *testing.T) {
+	defer withCleanDepWatch(t)()
+	f, listed, release := eventUnderWay1787(t)
+	defer release()
 	synced := make(chan error, 1)
 	go func() { synced <- f.rw.WaitForCacheSync(context.Background(), 30*time.Second) }()
 	select {

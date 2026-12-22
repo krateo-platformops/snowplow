@@ -63,6 +63,9 @@ var (
 	i677RoleGVR = schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles"}
 )
 
+// i677Kinds are the core types the fake cluster knows.
+var i677Kinds = map[string]string{"configmaps": "ConfigMap", "services": "Service", "endpoints": "Endpoints"}
+
 type i677Env struct {
 	dials   atomic.Int64
 	byPath  map[string]*atomic.Int64
@@ -73,6 +76,8 @@ type i677Env struct {
 	key     string
 	inputs  cache.ResolvedKeyInputs
 	missing map[string]bool
+	runs    *atomic.Int64                // how often the refresher computed a page
+	onDial  atomic.Pointer[func(string)] // told the path of every request; may hold it
 }
 
 func (e *i677Env) pathDials(p string) int64 {
@@ -148,6 +153,13 @@ func i677Setup(t *testing.T, ra *unstructured.Unstructured) *i677Env {
 // (blockCM) or free to sync.
 func i677SetupCM(t *testing.T, ra *unstructured.Unstructured, blockCM bool) *i677Env {
 	t.Helper()
+	return i677SetupWith(t, ra, blockCM, func(c k8sdynamic.Interface) k8sdynamic.Interface { return c })
+}
+
+// i677SetupWith is i677SetupCM with a watcher that sees the cluster through wrap, and with
+// more objects in the cluster.
+func i677SetupWith(t *testing.T, ra *unstructured.Unstructured, blockCM bool, wrap func(k8sdynamic.Interface) k8sdynamic.Interface, more ...k8sruntime.Object) *i677Env {
+	t.Helper()
 	i187RefresherEnv(t)
 	t.Setenv("CACHE_ENABLED", "true")
 	t.Setenv("RESOLVED_CACHE_ENABLED", "true")
@@ -181,6 +193,9 @@ func i677SetupCM(t *testing.T, ra *unstructured.Unstructured, blockCM bool) *i67
 		if c, ok := e.byPath[r.URL.Path]; ok {
 			c.Add(1)
 		}
+		if h := e.onDial.Load(); h != nil {
+			(*h)(r.URL.Path)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		seg := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 		if strings.HasSuffix(r.URL.Path, "/boom") {
@@ -189,9 +204,11 @@ func i677SetupCM(t *testing.T, ra *unstructured.Unstructured, blockCM bool) *i67
 			_, _ = io.WriteString(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"InternalError","code":500,"message":"boom"}`)
 			return
 		}
-		if len(seg) == 6 && seg[0] == "api" && seg[4] == "configmaps" && !e.missing[seg[5]] {
-			_, _ = fmt.Fprintf(w, `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"namespace":%q,"name":%q},"data":{"k":"v"}}`, seg[3], seg[5])
-			return
+		if len(seg) == 6 && seg[0] == "api" && !e.missing[seg[5]] {
+			if kind := i677Kinds[seg[4]]; kind != "" {
+				_, _ = fmt.Fprintf(w, `{"apiVersion":"v1","kind":%q,"metadata":{"namespace":%q,"name":%q},"data":{"k":"v"}}`, kind, seg[3], seg[5])
+				return
+			}
 		}
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404,"message":"not found"}`)
@@ -208,9 +225,11 @@ func i677SetupCM(t *testing.T, ra *unstructured.Unstructured, blockCM bool) *i67
 		{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterroles"}:        "ClusterRoleList",
 		{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterrolebindings"}: "ClusterRoleBindingList",
 		restActionGVR: "RESTActionList",
-		i677CMGVR:     "ConfigMapList",
 	}
-	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(sch, kinds, append(i677RBAC(), ra)...)
+	for res, kind := range i677Kinds {
+		kinds[schema.GroupVersionResource{Version: "v1", Resource: res}] = kind + "List"
+	}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(sch, kinds, append(append(i677RBAC(), ra), more...)...)
 	e.dyn = dyn
 	// The configmaps informer never syncs unless an arm asks for it: a synced one
 	// that misses answers the absence itself (#1668), and the arms of this file
@@ -220,7 +239,7 @@ func i677SetupCM(t *testing.T, ra *unstructured.Unstructured, blockCM bool) *i67
 	if blockCM {
 		blockInformerListForTest(t, dyn, "configmaps")
 	}
-	rw, err := cache.NewResourceWatcher(context.Background(), dyn)
+	rw, err := cache.NewResourceWatcher(context.Background(), wrap(dyn))
 	if err != nil || rw == nil {
 		t.Fatalf("NewResourceWatcher: %v", err)
 	}
@@ -239,6 +258,7 @@ func i677SetupCM(t *testing.T, ra *unstructured.Unstructured, blockCM bool) *i67
 	if err := rw.WaitInitialRBACPublishForTest(5 * time.Second); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
+	rw.WaitQuietForTest(t) // the arms count what a page costs: nothing of the start may fall into it
 	cache.RebuildRBACSnapshotForTest(rw)
 	cache.SetGlobal(rw)
 	t.Cleanup(func() { cache.SetGlobal(nil) })
@@ -263,7 +283,8 @@ func i677SetupCM(t *testing.T, ra *unstructured.Unstructured, blockCM bool) *i67
 	e.store.PutResolved(fixtureStoreVerdict, e.key, &cache.ResolvedEntry{RawJSON: []byte(`{"prior":true}`), Inputs: &e.inputs})
 	// ONE refresher pool for the whole arm: its stop resets the refresher
 	// (including the #547 dirty windows the arms read).
-	_, stop := i1126Loop(t, "restactions", e.saEP, e.saRC)
+	runs, stop := i1126Loop(t, "restactions", e.saEP, e.saRC)
+	e.runs = runs
 	t.Cleanup(stop)
 	return e
 }
