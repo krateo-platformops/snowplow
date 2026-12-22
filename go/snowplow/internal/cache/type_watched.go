@@ -100,8 +100,8 @@ func raiseTypeWatched(d *DepTracker, gvr schema.GroupVersionResource) {
 }
 
 // WaitTypesWatchedForTest waits until every one of types has raised its event since its
-// registration and the event is over; without types, every type that is servable now. A
-// fixture calls it before the test counts marks or waits for the event sequence to move:
+// registration and the event is over; without types, every registered type, except one
+// that has listed and still is not servable. A fixture calls it before the test counts marks or waits for the event sequence to move:
 // the event comes up to 50 ms after the type is servable (waitInformerSync's poll), so it
 // would land in the middle of the test. Production code MUST NOT call this.
 func (rw *ResourceWatcher) WaitTypesWatchedForTest(t interface {
@@ -114,8 +114,8 @@ func (rw *ResourceWatcher) WaitTypesWatchedForTest(t interface {
 		defer rw.mu.RUnlock()
 		all := types
 		if len(all) == 0 {
-			for gvr := range rw.informers {
-				if _, ok := rw.servableLocked(gvr); ok {
+			for gvr, gi := range rw.informers {
+				if _, ok := rw.servableLocked(gvr); ok || !gi.Informer().HasSynced() {
 					all = append(all, gvr)
 				}
 			}
