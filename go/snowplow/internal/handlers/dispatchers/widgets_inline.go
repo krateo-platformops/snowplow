@@ -147,8 +147,8 @@ func embedInlineChildren(ctx context.Context, log *slog.Logger, res *unstructure
 // (#1793), with the ref's own extras laid over them, the ref winning on a shared
 // key. The parent cell's key folds the first and the parent's spec and data give
 // the second, so the embedded body stays a function of what the key describes.
-// `rendered` equals the child's own /call?extras= sent that same merge. The walk
-// uses it for what a child is reached with. It returns the parent
+// `rendered` equals the child's own /call?extras= sent that same merge. It
+// returns the parent
 // map itself when the ref has none (byte-identical to before), else a new map:
 // neither input is mutated.
 func mergeRefExtras(parent map[string]any, ref any) map[string]any {

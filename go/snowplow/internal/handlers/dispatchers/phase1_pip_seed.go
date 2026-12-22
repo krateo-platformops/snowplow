@@ -232,8 +232,14 @@ type navWidgetEntry struct {
 	// resourcesRefs child the walk saw below it, whether or not the walk was the
 	// first to reach that child (a widget shared by two pages has an edge from
 	// each: the declared tree is a DAG). Filled by snapshot() from the
-	// harvester's per-coordinate edge record (noteEdge).
+	// harvester's edge record (noteEdge): the ones reached without extras.
 	Children []navChildKey
+
+	// ExtrasChildren (#1792) are the entries this one declares with extras: their
+	// harvest keys, from the owner edges. key is this entry's own. Both carry
+	// extras values, so neither is ever logged. Filled by snapshot().
+	ExtrasChildren []string
+	key            string
 
 	// NavKnown (#1646) says whether the walk ever RESOLVED this widget: until it
 	// has, whether the widget declares nav items is UNKNOWN, which is not "no".
@@ -287,9 +293,10 @@ type navWidgetHarvester struct {
 	// BeginRoot() sets it to 0 (the default-route/dashboard subtree). Stamped
 	// into RootIndex on first harvest; no consumer here (FIX-F builds the latch).
 	curRoot int
-	// edges (#1646) — per widget coordinate, the children it declares
-	// (noteEdge), recorded for EVERY recursed child, including one the walk had
-	// already visited. rootRefs are the nav roots the walk entered, in order
+	// edges (#1646) — per widget coordinate (per entry for one reached with
+	// extras, #1792: navWidgetEdgeKey), the children it declares without extras
+	// (noteEdge), recorded for EVERY such recursed child, including one the walk
+	// had already visited. rootRefs are the nav roots the walk entered, in order
 	// (config.json: INIT first).
 	edges    map[string]map[navChildKey]struct{}
 	rootRefs []navRootRef
@@ -548,16 +555,30 @@ type navChildKey struct {
 	Name      string
 }
 
-// noteEdge records that the widget at (gvr, ns, name) declares child as a
-// child. Called for every recursed child (walk and deep-page drain), visited or
-// not. Nil-safe.
-func (h *navWidgetHarvester) noteEdge(gvr schema.GroupVersionResource, ns, name string, child navChildKey) {
+// navWidgetEdgeKey is what a widget's declared edges are recorded under: its
+// coordinate, or its harvest key when it is reached with extras (#1792): two
+// values of one widget may declare different children.
+func navWidgetEdgeKey(gvr schema.GroupVersionResource, ns, name string, pg prewarmPagination, extras map[string]any) string {
+	if len(extras) == 0 {
+		return navWidgetCoordKey(gvr, ns, name)
+	}
+	return navWidgetHarvestKey(gvr, ns, name, pg.PerPage, pg.Page, extras)
+}
+
+// noteEdge records that the widget at (gvr, ns, name), walked with pg and extras,
+// declares child as a child. Called for every recursed child reached without
+// extras (walk and deep-page drain), visited or not. Nil-safe. The edges of a
+// widget reached with extras live and go with its entry.
+func (h *navWidgetHarvester) noteEdge(gvr schema.GroupVersionResource, ns, name string, pg prewarmPagination, extras map[string]any, child navChildKey) {
 	if h == nil {
 		return
 	}
-	k := navWidgetCoordKey(gvr, ns, name)
+	k := navWidgetEdgeKey(gvr, ns, name, pg, extras)
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if _, live := h.entries[k]; !live && len(extras) > 0 {
+		return
+	}
 	if h.edges == nil {
 		h.edges = map[string]map[navChildKey]struct{}{}
 	}
@@ -719,6 +740,9 @@ func (h *navWidgetHarvester) dropEntryLocked(key string) {
 		}
 	}
 	delete(h.children, key)
+	if len(e.Extras) > 0 {
+		delete(h.edges, key)
+	}
 	delete(h.entries, key)
 }
 
@@ -908,13 +932,17 @@ func (h *navWidgetHarvester) snapshot() []navWidgetEntry {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	out := make([]navWidgetEntry, 0, len(h.entries))
-	for _, e := range h.entries {
+	for key, e := range h.entries {
 		e.owner = h
 		e.Owners = nil // internal bookkeeping, not part of a snapshot
+		e.key = key
+		for c := range h.children[key] {
+			e.ExtrasChildren = append(e.ExtrasChildren, c)
+		}
 		// #1646 — nav facts are keyed by coordinate only; the harvested copy is gone (#859).
 		k := navWidgetCoordKey(e.GVR, e.Namespace, e.Name)
 		e.DeclaresNav, e.NavKnown = h.navDeclared[k]
-		for c := range h.edges[k] {
+		for c := range h.edges[navWidgetEdgeKey(e.GVR, e.Namespace, e.Name, e.Pagination, e.Extras)] {
 			e.Children = append(e.Children, c)
 		}
 		sort.Slice(e.Children, func(i, j int) bool {

@@ -36,18 +36,18 @@ const (
 	n1794T = "n1794-t"
 )
 
-// root -> P{EUR}, P{USD}; P -> C (no extras of its own); P and C declare currency.
+// root -> P{EUR}, P{USD}; P passes its currency on to C; P and C declare currency.
 func n1794VariantTree(rootRefs ...map[string]any) []*unstructured.Unstructured {
 	return []*unstructured.Unstructured{
 		e1792Panel(e1792Root, nil, rootRefs...),
-		e1792Panel(n1794P, []any{"currency"}, e1792Ref("c", n1794C, nil)),
+		p1794PassOn(e1792Panel(n1794P, []any{"currency"}), "c", n1794C),
 		e1792Panel(n1794C, []any{"currency"}),
 	}
 }
 
-// N1 — each variant of P is walked separately; the seed entries of C inherited
+// N1 — each variant of P is walked separately; the seed entries of C reached
 // from both survive a re-walk (a prune owned by P's coordinate left only USD).
-func TestReview1794_N1_EveryVariantOfAParentKeepsItsInheritedChildren(t *testing.T) {
+func TestReview1794_N1_EveryVariantOfAParentKeepsItsChildren(t *testing.T) {
 	f := e1792SetupObjs(t, n1794VariantTree(
 		e1792Ref("p-eur", n1794P, r1794Cur("EUR")),
 		e1792Ref("p-usd", n1794P, r1794Cur("USD")),

@@ -341,6 +341,7 @@ func iterateApiRefPages(
 	if log == nil {
 		log = slog.Default()
 	}
+	defer w.enter(gvr, in)()
 
 	ns := in.GetNamespace()
 	name := in.GetName()
@@ -553,6 +554,7 @@ func iterateApiRefPages(
 		// the ones it no longer lists after a complete, non-degraded read.
 		owner := walkOwner{base: navWidgetHarvestKey(gvr, ns, name, pg.PerPage, pg.Page, extras), page: pageN.Page}
 		listed := map[string]struct{}{}
+		fromIdentity := widgets.RefExtrasFromIdentity(got.Unstructured.Object)
 		complete := true
 		if s := cache.StageErrorSinkFromContext(resolveCtx); s != nil && s.Count() > 0 {
 			complete = false
@@ -571,23 +573,22 @@ func iterateApiRefPages(
 			if !ok {
 				continue
 			}
-			// #74 Class 5 skip and #1646 declared edge: the same helper as
-			// descendChildren.
-			if !w.declareChild(gvr, in, childRef) {
+			// #74 Class 5 skip, as in descendChildren.
+			if refHasUnresolvedTemplateToken(childRef) {
 				continue
 			}
 			// #1792 — the same visit rule as the page-1 children loop
-			// (descendChildren): inherited extras, then the ref's own over
-			// them; a child reached with some is claimed by the subset it
-			// declares, after its fetch.
-			merged := mergeRefExtras(extras, child.Extras)
+			// (descendChildren): a child whose ref carries extras is claimed by
+			// the subset it declares, after its fetch.
+			reached := child.Extras
 			// #156: each NEW child the deeper page reveals is a planned seed
 			// unit (the walk descends it via w.walk below, which seeds the
 			// child's own widgetContent cell). Counted once per unique visit
 			// (post visited-set dedup, the extras-keyed one included) so
 			// units_planned tracks the real reachable widget-CR count, not
 			// re-walks.
-			if len(merged) == 0 {
+			if len(reached) == 0 {
+				w.declareChild(gvr, in, pg, extras, childRef) // #1646
 				if !w.claimVisit(walkVisitKey(childRef, nil)) {
 					continue
 				}
@@ -596,15 +597,16 @@ func iterateApiRefPages(
 
 			childGot := objects.Get(ctx, childRef)
 			if childGot.Err != nil || childGot.Unstructured == nil {
-				if len(merged) > 0 {
+				if len(reached) > 0 {
 					complete = false
 				}
 				continue
 			}
+			childOwner := owner
 			var childExtras map[string]any
-			if len(merged) > 0 {
-				var ok bool
-				if childExtras, ok = w.claimExtrasChild(childGot, childRef, prewarmPaginationFor(ctx, child.Path), merged, owner, listed); !ok {
+			if len(reached) > 0 {
+				if childExtras, childOwner, ok = w.claimExtrasChild(gvr, in, pg, extras, childGot, childRef,
+					prewarmPaginationFor(ctx, child.Path), reached, owner, fromIdentity, listed); !ok {
 					continue
 				}
 				bumpPrewarmUnitsPlanned(1)
@@ -612,7 +614,7 @@ func iterateApiRefPages(
 
 			// #966 — the SAME child entry as the page-1 children loop
 			// (descendChildren): walkChild owns the child's pagination.
-			_ = w.walkChild(ctx, child, childGot, depth, childExtras, owner)
+			_ = w.walkChild(ctx, child, childGot, depth, childExtras, childOwner)
 		}
 		if complete && ctx.Err() == nil {
 			w.navWidgetHarvester.pruneExtrasChildren(owner, listed)

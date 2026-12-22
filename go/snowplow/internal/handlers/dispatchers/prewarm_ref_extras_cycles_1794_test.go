@@ -34,8 +34,8 @@ func c1794DropA(t *testing.T, f *e1792Fixture) {
 func TestReview1794_C1_ATwoEntryCycleIsRemovedWhenTheRootDropsIt(t *testing.T) {
 	f := c1794Walk(t, []*unstructured.Unstructured{
 		e1792Panel(e1792Root, nil, e1792Ref("a", c1794A, r1794Cur("EUR"))),
-		e1792Panel(c1794A, []any{"currency"}, e1792Ref("b", c1794B, nil)),
-		e1792Panel(c1794B, []any{"currency"}, e1792Ref("a", c1794A, nil)),
+		p1794PassOn(e1792Panel(c1794A, []any{"currency"}), "b", c1794B),
+		p1794PassOn(e1792Panel(c1794B, []any{"currency"}), "a", c1794A),
 	}, func(*e1792Fixture) {})
 	if got := n1794Seeds(f, c1794B); got != "EUR" {
 		t.Fatalf("PRECONDITION: seed set of %s = %q, want EUR", c1794B, got)
@@ -50,7 +50,7 @@ func TestReview1794_C1_ATwoEntryCycleIsRemovedWhenTheRootDropsIt(t *testing.T) {
 func TestReview1794_C1_ControlWithoutTheBackEdge(t *testing.T) {
 	f := c1794Walk(t, []*unstructured.Unstructured{
 		e1792Panel(e1792Root, nil, e1792Ref("a", c1794A, r1794Cur("EUR"))),
-		e1792Panel(c1794A, []any{"currency"}, e1792Ref("b", c1794B, nil)),
+		p1794PassOn(e1792Panel(c1794A, []any{"currency"}), "b", c1794B),
 		e1792Panel(c1794B, []any{"currency"}),
 	}, func(*e1792Fixture) {})
 	if got := n1794Seeds(f, c1794B); got != "EUR" {
@@ -66,7 +66,7 @@ func TestReview1794_C1_ControlWithoutTheBackEdge(t *testing.T) {
 func TestReview1794_C2_ASelfReferenceIsRemovedWhenTheRootDropsIt(t *testing.T) {
 	f := c1794Walk(t, []*unstructured.Unstructured{
 		e1792Panel(e1792Root, nil, e1792Ref("a", c1794A, r1794Cur("EUR"))),
-		e1792Panel(c1794A, []any{"currency"}, e1792Ref("self", c1794A, nil)),
+		p1794PassOn(e1792Panel(c1794A, []any{"currency"}), "self", c1794A),
 	}, func(*e1792Fixture) {})
 	c1794DropA(t, f)
 	if a := n1794Seeds(f, c1794A); a != "" {

@@ -129,6 +129,10 @@ type apiRefPaginationJob struct {
 	// resolved, keyed and walked with them. nil for a walk with no extras.
 	Extras map[string]any
 
+	// Path (#1792) is the walk's path to In, In included: a child of a deeper
+	// page is below the same widgets as one of the first page.
+	Path []string
+
 	// AuthnNS is the authn namespace — threaded to widgets.Resolve.
 	AuthnNS string
 }
@@ -432,6 +436,8 @@ func drainApiRefPaginationJobs(
 // iterateApiRefPages mechanism (split out of drainApiRefPaginationJobs for the
 // #871 drain work-class bracket only).
 func drainOneApiRefPaginationJob(ctx context.Context, j apiRefPaginationJob, saRC *rest.Config) {
+	w := newPhase1Walker(saRC, j.AuthnNS)
+	w.path = j.Path
 	// Run the original 3.2.2 mechanism, unchanged. Returns no error
 	// (logs internally); a failure leaves the page-1 cell correct
 	// and proceeds to the next job.
@@ -453,7 +459,7 @@ func drainOneApiRefPaginationJob(ctx context.Context, j apiRefPaginationJob, saR
 		// widgets.Resolve at phase1_walk_pagination.go's literal
 		// receives non-nil rc downstream of opts.RC. No harvesters
 		// (drain post-MarkPhase1Done; consumers already drained).
-		newPhase1Walker(saRC, j.AuthnNS),
+		w,
 		j.In,
 		j.GVR,
 		j.Page1Res,

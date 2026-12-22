@@ -9,12 +9,11 @@
 // entry with them, and dedupe on them. Walked with nil extras, every per-item
 // cell would be a cold first navigation.
 //
-// The extras a child is reached with are INNER OVER OUTER: the extras its
-// parent was walked with, with the ref's own laid over them (the same rule as
-// an inline child, mergeRefExtras, and the frontend's nested context), then
-// narrowed to the keys the child declares in spec.keyExtras — the only keys
-// that can change its cell. A child that declares none of them is reached as
-// any child without extras: once, with none.
+// The extras a child is reached with are its REF'S OWN, narrowed to the keys the
+// child declares in spec.keyExtras — the only keys that can change its cell. The
+// extras its parent was walked with are not passed on: the reader sends an item's
+// extras with that item's read only. A child that declares none of them is reached
+// as any child without extras: once, with none.
 //
 // The cache key is not touched here: the cell comes from the child's existing
 // effectiveKeyExtras, fed those extras the way the dispatcher feeds it the
@@ -76,15 +75,15 @@ func walkVisitKey(ref templatesv1.ObjectReference, extras map[string]any) string
 }
 
 // childWalkExtras is the extras the walk resolves the fetched child with: the
-// subset of the merged extras (inherited, then the ref's own over them) whose
-// keys the child declares in spec.keyExtras. nil when it declares none of them.
-func childWalkExtras(cr map[string]any, merged map[string]any) map[string]any {
-	if len(merged) == 0 {
+// subset of its ref's extras whose keys the child declares in spec.keyExtras. nil
+// when it declares none of them.
+func childWalkExtras(cr map[string]any, refExtras map[string]any) map[string]any {
+	if len(refExtras) == 0 {
 		return nil
 	}
 	var out map[string]any
 	for _, k := range widgets.GetKeyExtras(cr) {
-		if v, ok := merged[k]; ok {
+		if v, ok := refExtras[k]; ok {
 			if out == nil {
 				out = map[string]any{}
 			}

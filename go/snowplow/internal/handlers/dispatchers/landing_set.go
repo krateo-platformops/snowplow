@@ -229,60 +229,82 @@ func navRefsOf(obj map[string]any) (navRefs, map[string]string) {
 
 // ── the declared tree ────────────────────────────────────────────────────────
 
+// landingTree's nodes are widget VARIANTS (landingNode): a widget's coordinate,
+// plus the extras it is reached with when it has some (#1792). A page that lists a
+// tile for one value has that value's tile in its subtree, not the tiles other
+// pages list. A node holds every pagination tuple of its variant: the walk visits a
+// variant once, under the pagination it is first reached with, so a second page
+// that declares another slice has no entry of its own to name.
 type landingTree struct {
-	byCoord  map[string][]navWidgetEntry // coordinate -> every entry (pagination tuples)
-	children map[string][]string         // coordinate -> declared child coordinates (every parent, a DAG), in NavOrder
+	byNode   map[string][]navWidgetEntry // node -> its entries (pagination tuples)
+	children map[string][]string         // node -> declared child nodes (every parent, a DAG), in NavOrder
 }
 
-func coordOf(e navWidgetEntry) string {
-	return navWidgetCoordKey(e.GVR, e.Namespace, e.Name)
+// landingNode is the node of an entry: its coordinate, or with extras its
+// coordinate and them.
+func landingNode(e navWidgetEntry) string {
+	n := navWidgetCoordKey(e.GVR, e.Namespace, e.Name)
+	if fp := extrasFingerprint(e.Extras); fp != "" {
+		n += "|" + fp
+	}
+	return n
 }
 
 func newLandingTree(snap []navWidgetEntry) *landingTree {
-	t := &landingTree{byCoord: map[string][]navWidgetEntry{}, children: map[string][]string{}}
+	t := &landingTree{byNode: map[string][]navWidgetEntry{}, children: map[string][]string{}}
 	es := make([]navWidgetEntry, 0, len(snap))
 	es = append(es, snap...) // #859: an entry is a coordinate, never a held copy
 	sortNavOrder(es)
-	byRef := map[navChildKey][]string{} // a declared child, by what its /call path names
+	byRef := map[navChildKey][]string{}       // a child declared without extras, by what its /call path names
+	byKey := make(map[string]string, len(es)) // a child declared with extras, by its harvest key
 	for _, e := range es {
-		c := coordOf(e)
-		if len(t.byCoord[c]) == 0 {
+		c := landingNode(e)
+		if len(t.byNode[c]) == 0 && len(e.Extras) == 0 {
 			k := navChildKey{Resource: e.GVR.Resource, Namespace: e.Namespace, Name: e.Name}
 			byRef[k] = append(byRef[k], c)
 		}
-		t.byCoord[c] = append(t.byCoord[c], e)
+		byKey[e.key] = c
+		t.byNode[c] = append(t.byNode[c], e)
 	}
 	// EVERY declared parent keeps its edge: a widget shared by two pages is a
 	// child of both, so each page's subtree is complete.
-	for c, entries := range t.byCoord {
+	for c, entries := range t.byNode {
 		seen := map[string]struct{}{}
 		var kids []string
+		add := func(child string) {
+			if _, dup := seen[child]; dup || child == c {
+				return
+			}
+			seen[child] = struct{}{}
+			kids = append(kids, child)
+		}
 		for _, e := range entries {
 			for _, ck := range e.Children {
 				for _, child := range byRef[ck] {
-					if _, dup := seen[child]; dup || child == c {
-						continue
-					}
-					seen[child] = struct{}{}
-					kids = append(kids, child)
+					add(child)
+				}
+			}
+			for _, k := range e.ExtrasChildren {
+				if child, ok := byKey[k]; ok {
+					add(child)
 				}
 			}
 		}
 		sort.SliceStable(kids, func(i, j int) bool {
-			return t.byCoord[kids[i]][0].NavOrder < t.byCoord[kids[j]][0].NavOrder
+			return t.byNode[kids[i]][0].NavOrder < t.byNode[kids[j]][0].NavOrder
 		})
 		t.children[c] = kids
 	}
 	return t
 }
 
-// subtree returns the entries of root's coordinate and of every declared
+// subtree returns the entries of the node rootNode and of every declared
 // descendant, in nav order. A widget that declares nav items is included but not
 // descended (its refs are routes' pages). A widget the walk never RESOLVED has an
 // UNKNOWN boundary: unknown is not "no", so it is included but not descended and
 // the result says so (unknown), instead of expanding into what may be a whole
 // tree of pages.
-func (t *landingTree) subtree(rootCoord string) (out []navWidgetEntry, unknown bool) {
+func (t *landingTree) subtree(rootNode string) (out []navWidgetEntry, unknown bool) {
 	seen := map[string]struct{}{}
 	var walk func(c string)
 	walk = func(c string) {
@@ -290,7 +312,7 @@ func (t *landingTree) subtree(rootCoord string) (out []navWidgetEntry, unknown b
 			return
 		}
 		seen[c] = struct{}{}
-		es := t.byCoord[c]
+		es := t.byNode[c]
 		out = append(out, es...)
 		for _, e := range es {
 			if !e.NavKnown {
@@ -305,7 +327,7 @@ func (t *landingTree) subtree(rootCoord string) (out []navWidgetEntry, unknown b
 			walk(ch)
 		}
 	}
-	walk(rootCoord)
+	walk(rootNode)
 	sortNavOrder(out)
 	return out, unknown
 }
@@ -339,15 +361,16 @@ func shellOf(snap []navWidgetEntry, roots []navRootRef) (shell, menus []navWidge
 }
 
 // pageRoot finds the harvested widget a resolved ref path names, by the
-// coordinate the /call URL carries (resource, namespace, name).
+// coordinate the /call URL carries (resource, namespace, name). The page is its
+// variant without extras: a route is opened at the ref's path alone.
 func (t *landingTree) pageRoot(path string) (string, bool) {
 	ref, ok := objects.ParseCallPathToObjectRef(path)
 	if !ok {
 		return "", false
 	}
-	for c, es := range t.byCoord {
+	for c, es := range t.byNode {
 		e := es[0]
-		if e.GVR.Resource == ref.Resource && e.Namespace == ref.Namespace && e.Name == ref.Name {
+		if len(e.Extras) == 0 && e.GVR.Resource == ref.Resource && e.Namespace == ref.Namespace && e.Name == ref.Name {
 			return c, true
 		}
 	}
@@ -364,7 +387,7 @@ func landingUpperBound(snap []navWidgetEntry, roots []navRootRef) int {
 	}
 	most := 0
 	for _, m := range menus {
-		for _, ch := range tree.children[coordOf(m)] {
+		for _, ch := range tree.children[landingNode(m)] {
 			sub, _ := tree.subtree(ch)
 			if n := len(sub); n > most {
 				most = n

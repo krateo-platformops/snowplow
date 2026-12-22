@@ -9,8 +9,8 @@ package dispatchers
 //	R3  an extras value that disappears from the parent's data is pruned from
 //	    the seed set after the next successful walk of that parent, and a
 //	    failed walk prunes nothing;
-//	R4  the extras a node was walked with reach its grandchildren (inner over
-//	    outer);
+//	R4  the extras a node was walked with reach its children only through their
+//	    refs, as the reader sends them;
 //	R5  the seed's full-list pre-resolve carries the extras its gate checked;
 //	R6  a child is walked with the subset of the extras it declares: one walk
 //	    per distinct subset, and units_planned counted after that dedupe.
@@ -245,28 +245,32 @@ func TestReview1794_R3_AnExtrasValueThatDisappearsIsPrunedAfterASuccessfulWalk(t
 	}
 }
 
-// R4 — inherited extras reach grandchildren: root -> P{currency} -> C.
-func TestReview1794_R4_InheritedExtrasReachGrandchildren(t *testing.T) {
-	const p, c = "r1794-p", "r1794-c"
+// R4 — a node's extras are its own. The reader sends an item's extras with that
+// item's read and none of them with its children's, so a child whose ref carries
+// none is reached with none; a parent passes a value on by naming it in its ref.
+func TestReview1794_R4_AParentsExtrasReachItsChildrenOnlyThroughTheirRefs(t *testing.T) {
+	const p, c, passed = "r1794-p", "r1794-c", "r1794-passed"
 	f := e1792SetupObjs(t, []*unstructured.Unstructured{
 		e1792Panel(e1792Root, nil,
 			e1792Ref("p-eur", p, r1794Cur("EUR")),
 			e1792Ref("p-usd", p, r1794Cur("USD")),
 		),
-		e1792Panel(p, []any{"currency"}, e1792Ref("c", c, nil)), // P's ref to C carries no extras of its own
+		p1794PassOn(e1792Panel(p, []any{"currency"}, e1792Ref("c", c, nil)), "passed", passed),
 		e1792Panel(c, []any{"currency"}),
+		e1792Panel(passed, []any{"currency"}),
 	})
-	for _, cur := range []string{"EUR", "USD"} {
-		cell, ok := f.contentCell(t, c, r1794Cur(cur))
-		if !ok {
-			t.Fatalf("#1794 R4 RED: no warm cell for the grandchild %s with currency=%s: the extras P was walked with did not reach it", c, cur)
-		}
-		if title := s966Title(t, cell.RawJSON); title != "cur="+cur+"|reg=none" {
-			t.Fatalf("#1794 R4 RED: the grandchild's cell for currency=%s holds %q", cur, title)
-		}
+	plain, ok := f.contentCell(t, c, nil)
+	if !ok || s966Title(t, plain.RawJSON) != "cur=none|reg=none" {
+		t.Fatalf("#1794 R4 RED: the cell the reader asks for (a child whose ref carries no extras) is not warm (warm=%v)", ok)
 	}
-	if _, ok := f.contentCell(t, c, nil); ok {
-		t.Fatal("#1794 R4: the grandchild has a cell with no extras; a value's body was stored under the plain key")
+	for _, cur := range []string{"EUR", "USD"} {
+		if _, ok := f.contentCell(t, c, r1794Cur(cur)); ok {
+			t.Fatalf("#1794 R4 RED: the child has a cell for currency=%s, which no reader asks for", cur)
+		}
+		cell, ok := f.contentCell(t, passed, r1794Cur(cur))
+		if !ok || s966Title(t, cell.RawJSON) != "cur="+cur+"|reg=none" {
+			t.Fatalf("#1794 R4 RED: the child whose ref passes the currency on has no cell for %s (warm=%v)", cur, ok)
+		}
 	}
 }
 

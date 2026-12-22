@@ -109,11 +109,8 @@ func TestE1646_DeclareChildIsTheOneHelper(t *testing.T) {
 	w := newPhase1Walker(nil, h1NS, withNavWidgetHarvester(h))
 	parent := l1646Widget("p")
 	harvestLive(h, parent.DeepCopy(), h1WidgetGVR, unpaginatedPrewarm)
-	ok, _ := objects.ParseCallPathToObjectRef(e1646Path("kid"))
-	bad, _ := objects.ParseCallPathToObjectRef(e1646Path("{x}"))
-	if !w.declareChild(h1WidgetGVR, parent, ok) || w.declareChild(h1WidgetGVR, parent, bad) {
-		t.Fatal("declareChild: true for a resolved ref, false for one with an unresolved token")
-	}
+	kid, _ := objects.ParseCallPathToObjectRef(e1646Path("kid"))
+	w.declareChild(h1WidgetGVR, parent, unpaginatedPrewarm, nil, kid)
 	if got := e1646Children(t, h, "p"); !got["kid"] || len(got) != 1 {
 		t.Fatalf("edges = %v", got)
 	}
@@ -128,7 +125,7 @@ func TestC1646_ACycleInTheDeclaredGraph_Terminates_EachUnitOnce(t *testing.T) {
 		h.noteNavDeclared(h1WidgetGVR, h1NS, n, map[string]any{}) // resolved, no nav
 	}
 	edge := func(p, c string) {
-		h.noteEdge(h1WidgetGVR, h1NS, p, navChildKey{Resource: h1WidgetGVR.Resource, Namespace: h1NS, Name: c})
+		h.noteEdge(h1WidgetGVR, h1NS, p, unpaginatedPrewarm, nil, navChildKey{Resource: h1WidgetGVR.Resource, Namespace: h1NS, Name: c})
 	}
 	edge("a", "b")
 	edge("b", "a") // the cycle a -> b -> a
@@ -145,7 +142,7 @@ func TestC1646_ACycleInTheDeclaredGraph_Terminates_EachUnitOnce(t *testing.T) {
 func TestC1646_ACycleBackToTheRootStillTerminates_InTheShell(t *testing.T) {
 	h := l1646Declared(l1646Id)
 	// a page declares the root as a child: ishell -> ... -> pa -> ishell
-	h.noteEdge(h1WidgetGVR, h1NS, "pa", navChildKey{Resource: h1WidgetGVR.Resource, Namespace: h1NS, Name: "ishell"})
+	h.noteEdge(h1WidgetGVR, h1NS, "pa", unpaginatedPrewarm, nil, navChildKey{Resource: h1WidgetGVR.Resource, Namespace: h1NS, Name: "ishell"})
 	l1646StubMenu(t, func(cache.LearnedIdentity) (map[string]any, error) { return l1646StdMenu(), nil })
 	units, home, _ := landingSetFor(context.Background(), rePrewarmDeps{navHarv: h}, cache.LearnedIdentity{Username: "u"})
 	if !home {
@@ -168,7 +165,7 @@ func TestF1646_AForgottenWidgetsEdgesAndNavFactGoWithIt(t *testing.T) {
 	h := newNavWidgetHarvester()
 	w := l1646Widget("gone")
 	harvestLive(h, w.DeepCopy(), h1WidgetGVR, unpaginatedPrewarm)
-	h.noteEdge(h1WidgetGVR, h1NS, "gone", navChildKey{Resource: h1WidgetGVR.Resource, Namespace: h1NS, Name: "kid"})
+	h.noteEdge(h1WidgetGVR, h1NS, "gone", unpaginatedPrewarm, nil, navChildKey{Resource: h1WidgetGVR.Resource, Namespace: h1NS, Name: "kid"})
 	h.noteNavDeclared(h1WidgetGVR, h1NS, "gone", l1646ResolvedMenu([]any{l1646Item("/a", "ra", nil, nil)}, nil))
 	if e := l1646Unit(t, h, "gone"); !e.NavKnown || !e.DeclaresNav || len(e.Children) != 1 {
 		t.Fatalf("PRECONDITION: known, declares nav, one edge; got %+v", e)
