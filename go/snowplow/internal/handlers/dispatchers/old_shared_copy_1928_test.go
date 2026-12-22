@@ -5,8 +5,9 @@ package dispatchers
 // content.
 //
 // Real, end to end: the watcher and its events, the rights, restActionHandler.ServeHTTP
-// and seedOneRestaction, the stored copies, and the real refresher with its real
-// handlers. The refresher is held while the first answer is built, so the order is
+// and seedOneRestaction, the stored copies, and the real refresher running
+// resolveAndPopulateL1. As in production it has snowplow's own endpoint and REST config:
+// without a REST config a RESTAction's refresh runs no stage and stores an empty answer. The refresher is held while the first answer is built, so the order is
 // always the same: a copy is read and stored, the object changes, somebody else gets
 // their first answer, the refresher runs until it has nothing left to do.
 //
@@ -32,9 +33,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/krateo-platformops/plumbing/endpoints"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	restactionsapi "github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/rest"
 )
 
 const (
@@ -80,12 +83,12 @@ func setup1928(t *testing.T, ra *unstructured.Unstructured, everywhere bool) *en
 
 	held := make(chan struct{})
 	e.run = sync.OnceFunc(func() { close(held) })
-	RegisterRefreshHandlers(nil)
+	var dials atomic.Int64
+	server, token := c681SAServer(t, &dials), s425SAToken()
 	for _, class := range []string{"restactions", cache.CacheEntryClassApistage} {
-		refresh := cache.RefreshFuncForTest(class)
-		cache.RegisterRefreshFunc(class, func(ctx context.Context, key string, in cache.ResolvedKeyInputs) error {
+		cache.RegisterRefreshFunc(class, func(ctx context.Context, _ string, in cache.ResolvedKeyInputs) error {
 			<-held
-			return refresh(ctx, key, in)
+			return resolveAndPopulateL1(ctx, in, &endpoints.Endpoint{ServerURL: server.URL, Token: token}, &rest.Config{Host: server.URL, BearerToken: token})
 		})
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -153,7 +156,8 @@ func (e *env1928) finish(t *testing.T) {
 		body, ok := e.cell(c681A, t)
 		return ok && bytes.Contains(body, []byte(new1928))
 	}) {
-		t.Fatal("CONTROL: the answer stored before the change never became fresh")
+		body, ok := e.cell(c681A, t)
+		t.Fatalf("CONTROL: the answer stored before the change never became fresh (stored %v): %s", ok, s425Trunc(body))
 	}
 	if _, err := cache.WaitRefresherQuiescentForTest(e.base, 20*time.Second); err != nil {
 		t.Fatalf("PRECONDITION: the refresher is not finished: %v", err)

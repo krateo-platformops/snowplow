@@ -19,6 +19,7 @@ package dispatchers
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -190,24 +191,32 @@ const (
 // h643F3d: boot marks iter-w (2 external dials per cohort); the list is
 // emptied; pass A and pass B run before the refresher has touched the list cell;
 // then the cell is refreshed (or evicted); pass C must Put iter-w with 0 dials.
+// covered: every mark was taken over the stored list cell, not over a read of the list.
 // Returns pass B's and pass C's dials and how many iter-w cells pass C Put.
-func h643F3d(t *testing.T, how h643F3dHow, mutate func()) (dialsB, dialsC, putC int) {
+func h643F3d(t *testing.T, how h643F3dHow, covered bool, mutate func()) (dialsB, dialsC, putC int) {
 	t.Helper()
 	// #854 — these arms pin the PLAIN list cell, whose refresh re-Puts it (a new
 	// putSeq retires the mark). The incremental cell's twin, where the refresh
 	// drains a new generation (a new body identity) and Puts nothing, is
 	// list_cell_854_f3d_test.go.
 	t.Cleanup(cache.SetListCellAnchoringForTest(false))
-	return h643F3dRun(t, how, mutate, nil)
+	return h643F3dRun(t, how, covered, mutate, nil)
 }
 
-// h643F3dRun is h643F3d's scenario. Since #1928 no pass is served the list cell from
-// before the deletes: the first one that reads it reads the list again and stores it, so
-// a mark that covers the cell retires on that new cell, not only on the refresh.
-// onRefresh, when non-nil, replaces the
+// h643F3dRun is h643F3d's scenario. onRefresh, when non-nil, replaces the
 // plain-cell refresh precondition (a new putSeq) with the caller's own checks
 // around the real apistage refresh (the #854 incremental twin).
-func h643F3dRun(t *testing.T, how h643F3dHow, mutate func(), onRefresh func(cellKey string, refresh func())) (dialsB, dialsC, putC int) {
+//
+// Two kinds of marks, because each of the two checks that retire a mark sees only one:
+//   - at boot the reads fill the list cell or join that fill; none is served by it: these
+//     marks are UNCOVERED, and the moved list itself retires them (d4);
+//   - covered = true takes every mark again while the cell is stored and current. Such a
+//     mark stands for the cell, holds while the cell is the same one, and only the check
+//     of the served cell retires it.
+//
+// Before #1928 the second kind came by itself: a pass after the deletes was still served
+// the old cell. Now it reads the emptied list, so the arm takes these marks before them.
+func h643F3dRun(t *testing.T, how h643F3dHow, covered bool, mutate func(), onRefresh func(cellKey string, refresh func())) (dialsB, dialsC, putC int) {
 	t.Helper()
 	env := h643Setup(t, h643Opts{cohorts: h643K, internal: 1, things: 2, extra: []h643Extra{h643IterExtra}})
 	h643Budget(t, nil)
@@ -234,6 +243,20 @@ func h643F3dRun(t *testing.T, how h643F3dHow, mutate func(), onRefresh func(cell
 		t.Fatalf("STOP (d4 precondition): no iter-w mark captured a dep on %s — the informer-served LIST did not land in the dep-gen sink", h643ThingsGVR)
 	}
 	cellKey, cellInputs := h643F3dCell(t)
+	if covered {
+		for _, k := range keys {
+			cache.EngineDeclinedExternalSet().Unmark(k)
+		}
+		if d := env.pass(prewarmScope{kind: scopeKindGVRDiscovered, gvr: h643ThingsGVR}); d != h643K*2 {
+			t.Fatalf("precondition: taking the marks again dialled %d, want %d", d, h643K*2)
+		}
+		for _, k := range keys {
+			m, ok := cache.EngineDeclinedExternalSet().Lookup(k)
+			if !ok || !slices.ContainsFunc(m.Served, func(sc cache.ServedCell) bool { return sc.Key == cellKey }) {
+				t.Fatalf("precondition: a mark taken while the list cell is stored does not stand for it (marked=%v)", ok)
+			}
+		}
+	}
 	if mutate != nil {
 		mutate()
 	}
@@ -251,10 +274,9 @@ func h643F3dRun(t *testing.T, how h643F3dHow, mutate func(), onRefresh func(cell
 		return len(env.rw.ListObjects(h643ThingsGVR, h643NS)) == 0 && cache.DepGenEpochNow() >= stamp+2
 	})
 
-	// Pass A: a mark whose list read MISSED the cell at boot is uncovered and
-	// retires on d4; it re-resolves, finds the cell older than the deletes, reads the
-	// emptied list and stores both (#1928). Pass B: nothing is left to dial. The marks
-	// that covered the old cell see another one and retire too.
+	// Uncovered marks retire on d4 in pass A: it finds the cell older than the deletes,
+	// reads the emptied list and stores both (#1928). Covered marks hold in both passes:
+	// their cell is still the same one, so they SKIP: no re-dial loop while it is stale.
 	env.pass(prewarmScope{kind: scopeKindGVRDiscovered, gvr: h643ThingsGVR})
 	dialsB = env.pass(prewarmScope{kind: scopeKindGVRDiscovered, gvr: h643WidgetGVR})
 
@@ -288,7 +310,7 @@ func h643F3dRun(t *testing.T, how h643F3dHow, mutate func(), onRefresh func(cell
 }
 
 func TestIssue643_F3d_StaleListCell_HeldWhileStale_PutAfterRealRefresh(t *testing.T) {
-	dialsB, dialsC, put := h643F3d(t, h643F3dRefresh, nil)
+	dialsB, dialsC, put := h643F3d(t, h643F3dRefresh, true, nil)
 	if dialsB != 0 {
 		t.Fatalf("F3d: while the list cell is still the stale one a background pass must SKIP (re-dialling would read the same stale body); pass B dialled %d", dialsB)
 	}
@@ -301,14 +323,14 @@ func TestIssue643_F3d_StaleListCell_HeldWhileStale_PutAfterRealRefresh(t *testin
 }
 
 func TestIssue643_F3d_StaleListCell_PutAfterEviction(t *testing.T) {
-	_, dialsC, put := h643F3d(t, h643F3dEvict, nil)
+	_, dialsC, put := h643F3d(t, h643F3dEvict, true, nil)
 	if dialsC != 0 || put != h643K {
 		t.Fatalf("F3d (evict): after the list cell was evicted the next pass must Put iter-w for every cohort with 0 dials; got put=%d dials=%d", put, dialsC)
 	}
 }
 
 func TestIssue643_F3d_Mutation_NoServedCellCheck_StaysCold(t *testing.T) {
-	_, _, put := h643F3d(t, h643F3dRefresh, func() {
+	_, _, put := h643F3d(t, h643F3dRefresh, true, func() {
 		prev := servedCellsChangedFn
 		t.Cleanup(func() { servedCellsChangedFn = prev })
 		servedCellsChangedFn = func([]cache.ServedCell) bool { return false }
@@ -320,7 +342,7 @@ func TestIssue643_F3d_Mutation_NoServedCellCheck_StaysCold(t *testing.T) {
 }
 
 func TestIssue643_F3d_Mutation_NoDepsCheck_StaysCold(t *testing.T) {
-	_, _, put := h643F3d(t, h643F3dRefresh, func() {
+	_, _, put := h643F3d(t, h643F3dRefresh, false, func() {
 		prev := depsMovedFn
 		t.Cleanup(func() { depsMovedFn = prev })
 		depsMovedFn = func([]cache.DepKey, uint64, []cache.ServedCell) bool { return false }
@@ -342,7 +364,7 @@ func TestIssue749_F3dSurvivesAForcedLateWatch(t *testing.T) {
 	prev := h643WatchDelayForTest
 	h643WatchDelayForTest = 2 * time.Second
 	t.Cleanup(func() { h643WatchDelayForTest = prev })
-	dialsB, dialsC, put := h643F3d(t, h643F3dRefresh, nil)
+	dialsB, dialsC, put := h643F3d(t, h643F3dRefresh, false, nil)
 	if dialsB != 0 || dialsC != 0 || put != h643K {
 		t.Fatalf("#749: under a forced late watch F3d read dialsB=%d dialsC=%d put=%d/%d, want 0/0/%d", dialsB, dialsC, put, h643K, h643K)
 	}
