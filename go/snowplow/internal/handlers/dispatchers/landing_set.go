@@ -16,6 +16,11 @@
 // items (RESOLVED status.widgetData.items[].path, navWidgetEntry.DeclaresNav) is a LEAF of the shell: its resourcesRefs are
 // the routes' pages, not shell, and the home rule below picks which one is built.
 //
+// A RESTACTION CHILD (#1850) — a resourcesRefs entry whose /call path the
+// RESTAction handler serves (a form's option source) — is a known leaf of the
+// tree (navWidgetEntry.RESTAction, from declaredSnapshot): the walk does not
+// resolve it as a widget, and the lane builds it through the RESTAction seed.
+//
 // THE HOME PAGE is where `/` opens for THIS class: the nav widget is resolved
 // under the class's identity and landingOf (the one function holding the rule)
 // picks the item; its page root (the resolved ref the item's resourceRefId names)
@@ -434,13 +439,23 @@ func laneMenuFromCell(ctx context.Context, deps rePrewarmDeps, id cache.LearnedI
 			return obj, nil
 		}
 	}
+	// #1849 — inside a lane job the fallback resolve holds a lane slot, like
+	// every resolve the lane starts.
+	if s := laneUnitSetFrom(ctx); s != nil {
+		var obj map[string]any
+		err := s.inSlot(func() (e error) {
+			obj, e = laneResolveMenuFn(ctx, deps, id, u)
+			return e
+		})
+		return obj, err
+	}
 	return laneResolveMenuFn(ctx, deps, id, u)
 }
 
 // landingSetFor is the class's landing set: the shell plus its home page's
 // subtree, in nav order. home reports whether a home page was found.
 func landingSetFor(ctx context.Context, deps rePrewarmDeps, id cache.LearnedIdentity) (units []navWidgetEntry, home, unknown bool) {
-	snap := deps.navHarv.snapshot()
+	snap := deps.navHarv.declaredSnapshot() // #1850: the RESTAction children too
 	shell, menus, tree, unknown := shellOf(snap, deps.navHarv.roots())
 	if len(shell) == 0 {
 		return nil, false, false

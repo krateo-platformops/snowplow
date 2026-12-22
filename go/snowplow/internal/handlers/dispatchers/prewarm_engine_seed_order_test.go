@@ -222,7 +222,7 @@ func TestF3bR2_NavOrderFlatSeedOrder(t *testing.T) {
 	t.Cleanup(func() { seedOneWidgetFn = prevW })
 
 	prevR := seedOneRestactionFn
-	seedOneRestactionFn = func(ctx context.Context, ref templatesv1.ObjectReference, _ string, _ seedScopeMode) error {
+	seedOneRestactionFn = func(ctx context.Context, ref templatesv1.ObjectReference, _ prewarmPagination, _ string, _ seedScopeMode) error {
 		rec.record("restaction", ref.Name, eIdentityLabel(ctx))
 		return nil
 	}

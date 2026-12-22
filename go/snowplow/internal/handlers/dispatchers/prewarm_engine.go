@@ -358,15 +358,19 @@ type prewarmEngine struct {
 	// and no longer torn down when boot completes; its marks retire themselves
 	// (cache/declined_external_engine.go). A config-vars redrive still clears it.
 
-	// #105 — the boot-convergence bookkeeping, ENGINE-LIVED per boot-scope-key
-	// (same lifecycle discipline as declinedExtSets): created on the boot scope's
-	// first processScope, REUSED across its AddRateLimited requeues so the
-	// cross-pass set-delta (seeded-set grew / failed-set shrank) accumulates
-	// across resume passes, and TORN DOWN on genuine boot completion (err==nil →
-	// Forget) + config-vars redrive so a new nav topology re-arms with fresh
-	// empty sets. Keyed by s.key() ("boot"). Guarded by bootConvMu.
+	// #105/#1858 — the re-walk series (prewarm_boot_convergence.go),
+	// ENGINE-LIVED and keyed by the boot scope's key (the scope every pass
+	// kind's tail re-enqueues). Created on first use, installed by processScope
+	// on EVERY scope kind, emptied by the series itself at a clean full walk and
+	// torn down by a config-vars redrive. Guarded by bootConvMu.
 	bootConvMu   sync.Mutex
 	bootConvSets map[string]*bootConvergenceState
+
+	// #1858 — the seed units whose not-served answer was logged, with the
+	// discovery epoch (gvrEpoch) it was logged under: one INFO line per unit
+	// per epoch. Bounded by the number of units. Guarded by notServedMu.
+	notServedMu    sync.Mutex
+	notServedNoted map[string]uint64
 
 	// rbacShift is the #258 merge-accumulator of rotated subjects pending a
 	// scoped reseed. The cache→engine RBAC-shift hook (registerEngineRBACShiftHook)
@@ -491,14 +495,26 @@ func (e *prewarmEngine) clearDeclinedExternalSet(key, reason string) {
 	set.Reset()
 }
 
-// bootConvergenceStateForKey returns the engine-lived #105 boot-convergence
-// state for scope key, creating it on first use. REUSED across the scope's
-// AddRateLimited requeues (so a resume pass's set-delta compares against the
-// cumulative prior* the earlier passes populated — the whole point of the
-// cross-pass bound). Concurrency-safe. Only the boot scope calls this (the only
-// scope whose seedScopeYielding consults a convergence state); other scope
-// kinds never install one, so the tail re-enqueue falls back to the legacy
-// per-pass latch off the boot path.
+// firstNotServedThisEpoch reports whether unit's not-served answer has not
+// been logged yet under the current discovery epoch, and notes it (#1858).
+func (e *prewarmEngine) firstNotServedThisEpoch(unit string) bool {
+	epoch := e.gvrEpoch.Load()
+	e.notServedMu.Lock()
+	defer e.notServedMu.Unlock()
+	if last, ok := e.notServedNoted[unit]; ok && last == epoch {
+		return false
+	}
+	if e.notServedNoted == nil {
+		e.notServedNoted = make(map[string]uint64)
+	}
+	e.notServedNoted[unit] = epoch
+	return true
+}
+
+// bootConvergenceStateForKey returns the engine-lived re-walk series for scope
+// key (#105/#1858), creating it on first use. REUSED by every pass of every
+// kind and across AddRateLimited requeues, so the series accumulates across
+// triggers. Concurrency-safe.
 func (e *prewarmEngine) bootConvergenceStateForKey(key string) *bootConvergenceState {
 	e.bootConvMu.Lock()
 	defer e.bootConvMu.Unlock()
@@ -513,14 +529,11 @@ func (e *prewarmEngine) bootConvergenceStateForKey(key string) *bootConvergenceS
 	return st
 }
 
-// clearBootConvergenceState TEARS DOWN (deletes) the engine-lived #105
-// convergence state for scope key so the NEXT time that key is processed it
-// starts from fresh empty sets (a new nav topology gets a genuine fresh attempt,
-// and the map cannot accumulate one entry per scope-key forever). Called on a
-// scope's GENUINE completion (err==nil → Forget) AND on a config-vars redrive.
-// (Until #643 the declined-external set shared these teardown points; it is now
-// engine-wide and only the redrive clears it.) NOT called on an AddRateLimited requeue
-// (the resume must REUSE the state). Concurrency-safe; no-op if absent.
+// clearBootConvergenceState TEARS DOWN (deletes) the engine-lived re-walk
+// series for scope key so the NEXT pass starts a fresh one (a new nav topology
+// gets a genuine fresh attempt). Called on a config-vars redrive. A series also
+// ends by itself at a clean full walk (evaluatePass). Concurrency-safe; no-op
+// if absent.
 func (e *prewarmEngine) clearBootConvergenceState(key string) {
 	e.bootConvMu.Lock()
 	defer e.bootConvMu.Unlock()
@@ -730,10 +743,11 @@ func (e *prewarmEngine) processScope(ctx context.Context, s prewarmScope) {
 	// the handler returns, to publish the pass detectors. Observation only.
 	passStats := &prewarmPassStats{}
 	scopeCtx = withPrewarmPassStats(scopeCtx, passStats)
-	// #105 — the boot-convergence state handle (nil off the boot path), captured
-	// here so the err==nil teardown branch can read reEnqueuedLastPass and clear
-	// only on a GENUINE completion (see below).
-	var bootConv *bootConvergenceState
+	// #105/#1858 — the engine-lived re-walk series, on EVERY scope kind: each
+	// pass kind's seed tail decides its boot re-enqueue by the same rule, against
+	// the same series (prewarm_boot_convergence.go). Keyed by the boot scope's
+	// key, the scope that tail re-enqueues.
+	scopeCtx = withBootConvergenceState(scopeCtx, e.bootConvergenceStateForKey(prewarmScope{kind: scopeKindBoot}.key()))
 	// #132 F4b Lever A / #643 PR-B — the engine-wide declined-external set rides EVERY scope kind
 	// (boot, gvr-discovered, keepwarm, rbac-shift, learned-class), so a
 	// background pass skips an external key an earlier pass already resolved and
@@ -762,17 +776,6 @@ func (e *prewarmEngine) processScope(ctx context.Context, s prewarmScope) {
 		)
 	}
 	if s.kind == scopeKindBoot {
-		// #105 — install the ENGINE-LIVED boot-convergence state for the boot scope
-		// onto scopeCtx. Its BootSeededSet is reachable at the two seed success
-		// sites (Mark) via cache.WithBootSeededSet; the whole state is reachable at
-		// the seedScopeYielding tail (the set-delta re-enqueue decision) via
-		// withBootConvergenceState. Created once (first processScope for this key),
-		// REUSED across the scope's AddRateLimited requeues so the cross-pass
-		// set-delta accumulates. Boot scope ONLY. Inert under Disabled()
-		// (WithBootSeededSet returns ctx unchanged).
-		bootConv = e.bootConvergenceStateForKey(s.key())
-		scopeCtx = cache.WithBootSeededSet(scopeCtx, bootConv.seeded)
-		scopeCtx = withBootConvergenceState(scopeCtx, bootConv)
 		// #135 F4b Lever B — carry the workqueue's per-item requeue count onto the
 		// boot scope ctx so rePrewarmBootScoped can distinguish pass 0
 		// (attempt==0 → WALK) from an F.4 deadline-cut resume (attempt>0 → REUSE
@@ -870,21 +873,10 @@ func (e *prewarmEngine) processScope(ctx context.Context, s prewarmScope) {
 		if s.kind == scopeKindBoot {
 			e.summarizeDeclinedExternalSet(s.key(), "boot-complete")
 		}
-		// #105 — drop the engine-lived boot-convergence state ONLY on a GENUINE
-		// completion: err==nil (this branch) AND the tail did NOT re-enqueue this
-		// pass (a clean pass with no operational failures, or the bound
-		// tripped/converged). The #105 re-enqueue is a NIL-return + plain Add (not
-		// an err!=nil AddRateLimited), so a bare err==nil clear (as the
-		// declined-external set uses) would wipe the cross-pass set-delta state on
-		// EVERY re-walk pass and the bound could never accumulate. When the tail
-		// DID re-enqueue (reEnqueuedLastPass), the boot is NOT done — keep the
-		// state so the next pass's set-delta compares against the accumulated
-		// prior*. On a fresh-boot/config-vars redrive the state is torn down via
-		// clearBootConvergenceState at those explicit teardown points. Boot scope
-		// only (bootConv nil otherwise).
-		if bootConv != nil && !bootConv.reEnqueuedLastPass {
-			e.clearBootConvergenceState(s.key())
-		}
+		// #1858 — the re-walk series is NOT torn down here: it outlives a
+		// converged boot, so the next trigger's pass does not restart the
+		// retries of an unchanged failure. It ends by itself at a clean full
+		// walk (evaluatePass) or on a config-vars redrive.
 	}
 
 	if e.scopeDone != nil {

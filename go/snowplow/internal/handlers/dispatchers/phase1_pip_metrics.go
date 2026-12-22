@@ -95,6 +95,12 @@ var (
 	pipSeedRBACDenyTotal        atomic.Uint64
 	pipSeedOperationalFailTotal atomic.Uint64
 
+	// #1858 — pipSeedNotServedTotal (snowplow_phase1_seed_not_served_total):
+	// seeds whose read was of a resource type the apiserver does not serve
+	// (classifySeedErr's seedFailNotServed). A permanent answer, NOT a failure:
+	// not part of pipBindingSetSeedFailuresTotal, never re-enqueued.
+	pipSeedNotServedTotal atomic.Uint64
+
 	// #102 GTTL-1 — pipSeedSkippedStageErrorTotal counts seed Puts the
 	// error-aware Put-gate (declineSeedPutOnError, phase1_pip_seed.go) declined
 	// because the seed re-resolve observed a swallowed stage error OR touched an
@@ -297,6 +303,10 @@ func registerPIPMetrics() {
 		}))
 		expvar.Publish("snowplow_phase1_seed_operational_fail_total", expvar.Func(func() any {
 			return pipSeedOperationalFailTotal.Load()
+		}))
+		// #1858 — seeds answered "type not served" (a permanent answer).
+		expvar.Publish("snowplow_phase1_seed_not_served_total", expvar.Func(func() any {
+			return pipSeedNotServedTotal.Load()
 		}))
 
 		// #102 GTTL-1 — seed Puts declined by the error-aware Put-gate (stage

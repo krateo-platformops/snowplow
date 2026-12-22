@@ -15,14 +15,34 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	idynamic "github.com/krateo-platformops/snowplow/internal/dynamic"
 	"github.com/krateo-platformops/snowplow/internal/redact"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 )
 
 func All() map[string]http.Handler {
 	return map[string]http.Handler{
-		"restactions.templates.krateo.io": RESTAction(),
-		"widgets.templates.krateo.io":     Widgets(),
+		restActionsHandlerKey: RESTAction(),
+		widgetsHandlerKey:     Widgets(),
 	}
+}
+
+// The keys of All(): the handler HandlerKey routes a /call to.
+const (
+	restActionsHandlerKey = "restactions.templates.krateo.io"
+	widgetsHandlerKey     = "widgets.templates.krateo.io"
+)
+
+// HandlerKey is THE routing of a /call: the key of All() whose handler serves a
+// request for (gv, resource). The /call dispatcher (handlers.Dispatcher) looks
+// the handler up with it, and the prewarm walk classifies a declared child with
+// it (#1850), so the two cannot disagree on what serves a path. A key All() does
+// not hold means no resolve handler: the request falls through to the raw
+// apiserver passthrough.
+func HandlerKey(gv schema.GroupVersion, resource string) string {
+	if resource == "restactions" {
+		return "restactions." + gv.Group
+	}
+	return gv.Group
 }
 
 // RegisterRefreshHandlers wires the L1 resolved-output cache refresher

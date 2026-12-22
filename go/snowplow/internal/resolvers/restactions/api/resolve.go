@@ -262,6 +262,14 @@ type resolveRun struct {
 	// without continueOnError. Written only by the orchestrator goroutine
 	// between stages (runStage after g.Wait), never by a worker.
 	failure *StageFailure
+	// notServed (#1858 review F6, not_served.go) holds the not-served
+	// candidates of every failure that can fail this resolve; notServedOther
+	// is set by any such failure that is not one. The StageFailure carries the
+	// candidates only when notServedOther is unset (finalFailure). Workers
+	// write them (recordItemErrorAs), hence notServedMu.
+	notServedMu    sync.Mutex
+	notServed      []*notServedCandidate
+	notServedOther bool
 	// narrow (#603 PR-2 SHADOW, narrow.go) records this resolve's list edges
 	// and how their calls were served; nil = plain recording.
 	narrow *narrowRun
@@ -413,6 +421,7 @@ func (r *resolveRun) recordItemErrorAs(reason string, mu *sync.Mutex, itemErrs *
 		// #709 — keep the status this item recorded, so a resolve whose
 		// RESTAction filter cannot produce a value reports it (stage_failure.go).
 		itemErrs.errs[i] = newStageItemFailure(id, accumVal, itemErr)
+		r.noteFailureForNotServed(itemErr)
 	}
 }
 
@@ -1414,6 +1423,13 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 				failLevel = expectedDenyLevel(r.ctx, stageFailureTarget(id, call.Path))
 			case isDefiniteNF:
 				failLevel = slog.LevelDebug
+			case stageReadNotServed(r.ctx, ierr):
+				// #1858 — the resolve's caller consumes the not-served answer
+				// and discovery says the read's type is not served
+				// (not_served.go): an answer about the cluster, not a fault,
+				// so INFO (below the production floor), not ERROR. A caller
+				// that does not consume it (a live request) asks nothing.
+				failLevel = FailureLogLevel(r.ctx, slog.LevelInfo, stageFailureTarget(id, call.Path), FailureClassOf(ierr))
 			default:
 				failLevel = FailureLogLevel(r.ctx, slog.LevelError, stageFailureTarget(id, call.Path), FailureClassOf(ierr))
 			}
@@ -2624,7 +2640,8 @@ func resolveStages(ctx context.Context, opts ResolveOptions) (map[string]any, *S
 		// nothing: it never enters runStage (no endpoint, no workers).
 		if a := apiMap[id]; a != nil && a.Access != nil {
 			if r.runAccessStage(id, a) {
-				return r.dict, r.failure
+				r.noteFailureForNotServed(nil)
+				return r.dict, r.finalFailure()
 			}
 			continue
 		}
@@ -2642,7 +2659,8 @@ func resolveStages(ctx context.Context, opts ResolveOptions) (map[string]any, *S
 				r.failure = &StageFailure{Stage: id, Code: http.StatusInternalServerError,
 					Reason: string(response.StatusReasonInternalError), Message: "the stage could not be executed"}
 			}
-			return r.dict, r.failure
+			r.noteFailureForNotServed(nil) // #1858 F6: a truncation is not a candidate
+			return r.dict, r.finalFailure()
 		}
 	}
 
@@ -2660,7 +2678,37 @@ func resolveStages(ctx context.Context, opts ResolveOptions) (map[string]any, *S
 	// per-serve O(nodes) full-tree traversal (perf win).
 	//delete(dict, "slice")
 
-	return r.dict, r.failure
+	return r.dict, r.finalFailure()
+}
+
+// noteFailureForNotServed records one failure that can fail this resolve: its
+// not-served candidates, or (none, or err nil: a failure no read answered) the
+// fact that some failure is not one (#1858 review F6).
+func (r *resolveRun) noteFailureForNotServed(err error) {
+	cands := candidatesOf(err)
+	r.notServedMu.Lock()
+	defer r.notServedMu.Unlock()
+	if len(cands) == 0 {
+		r.notServedOther = true
+		return
+	}
+	r.notServed = append(r.notServed, cands...)
+}
+
+// finalFailure is the resolve's StageFailure, carrying the not-served
+// candidates only when every failure that can fail the resolve is one.
+func (r *resolveRun) finalFailure() *StageFailure {
+	if r.failure == nil {
+		return nil
+	}
+	r.notServedMu.Lock()
+	defer r.notServedMu.Unlock()
+	if r.notServedOther {
+		r.failure.notServed = nil
+	} else {
+		r.failure.notServed = r.notServed
+	}
+	return r.failure
 }
 
 // discoverGroupResourcesFn is the package-private indirection over

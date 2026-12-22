@@ -487,7 +487,10 @@ func dispatchViaInternalRESTConfig(ctx context.Context, call httpcall.RequestOpt
 			if preDialAuthorized && apierrors.IsNotFound(getErr) {
 				return nil, false, newAuthorizedNotFound(getErr)
 			}
-			return nil, false, getErr
+			// #1858 — a NotFound carries a not-served candidate (not_served.go):
+			// free, nothing is sent; discovery is asked only by a consumer of
+			// the answer. Any other error is returned unchanged.
+			return nil, false, notServedCandidateOf(rc, gvr, getErr)
 		}
 		// Per-user RBAC re-gate on the GET-by-name (defensive authorization).
 		// obj is already the *unstructured.Unstructured client-go decoded;
@@ -693,7 +696,8 @@ func dispatchViaInternalRESTConfig(ctx context.Context, call httpcall.RequestOpt
 		page, pageErr := nri.List(dctx, opts)
 		dial.EndErr(ctx, pageErr)
 		if pageErr != nil {
-			return nil, false, pageErr
+			// #1858 — see the GET above: a LIST of a type that is not served.
+			return nil, false, notServedCandidateOf(rc, gvr, pageErr)
 		}
 		pages++
 
