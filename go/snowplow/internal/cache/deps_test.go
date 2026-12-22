@@ -719,48 +719,48 @@ func TestOnDelete_DirtyMarksViaListScope(t *testing.T) {
 
 // --- Ship D (0.30.114) — CRD-lifecycle dep-tracker hooks --------------------
 
-// TestDeps_OnResourceTypeAvailable_DirtyMarksListDeps asserts D1: when a
-// CRD newly appears, OnResourceTypeAvailable dirty-marks every LIST-scope
-// dep for that GVR (any namespace + cluster-wide) and NOTHING else — an
-// exact-object GET-dep is NOT a stale-negative LIST and must be left
-// alone.
-func TestDeps_OnResourceTypeAvailable_DirtyMarksListDeps(t *testing.T) {
+// TestDeps_OnResourceTypeWatched_DirtyMarksEveryDep: once a type is watched,
+// every dep on it is marked, LIST (any namespace + cluster-wide) and
+// exact-object alike (#1787: what an exact-object cell holds may be older than the
+// informer's first LIST too), and no dep on another type.
+func TestDeps_OnResourceTypeWatched_DirtyMarksEveryDep(t *testing.T) {
 	d := newTestDepTracker(t, 1_000)
 	gvr := gvrCompositions()
 
-	d.RecordList(context.Background(), "L1_nslist", gvr, "bench-ns-01")  // ns LIST-dep — must mark
-	d.RecordList(context.Background(), "L1_clusterlist", gvr, "")        // cluster LIST-dep — must mark
-	d.Record(context.Background(), "L1_exact", gvr, "bench-ns-01", "n1") // exact GET-dep — must NOT mark
+	d.RecordList(context.Background(), "L1_nslist", gvr, "bench-ns-01")  // ns LIST-dep
+	d.RecordList(context.Background(), "L1_clusterlist", gvr, "")        // cluster LIST-dep
+	d.Record(context.Background(), "L1_exact", gvr, "bench-ns-01", "n1") // exact GET-dep
+	d.Record(context.Background(), "L1_other", schema.GroupVersionResource{Group: gvr.Group, Version: gvr.Version, Resource: "others"}, "bench-ns-01", "n1")
 
 	var marked []string
 	var mu sync.Mutex
 	d.SetRefreshHook(func(k string, _ schema.GroupVersionResource) { mu.Lock(); marked = append(marked, k); mu.Unlock() })
 
-	got := d.OnResourceTypeAvailable(gvr)
-	if got != 2 {
-		t.Fatalf("OnResourceTypeAvailable marked %d, want 2 (ns-list + cluster-list)", got)
+	got := d.OnResourceTypeWatched(gvr)
+	if got != 3 {
+		t.Fatalf("OnResourceTypeWatched marked %d, want 3 (ns-list + cluster-list + exact)", got)
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	want := map[string]bool{"L1_nslist": true, "L1_clusterlist": true}
+	want := map[string]bool{"L1_nslist": true, "L1_clusterlist": true, "L1_exact": true}
 	for _, k := range marked {
 		if !want[k] {
-			t.Fatalf("OnResourceTypeAvailable dirty-marked unexpected key %q (got %v)", k, marked)
+			t.Fatalf("OnResourceTypeWatched dirty-marked unexpected key %q (got %v)", k, marked)
 		}
 		delete(want, k)
 	}
 	if len(want) != 0 {
-		t.Fatalf("OnResourceTypeAvailable missed LIST-deps %v (marked %v)", want, marked)
+		t.Fatalf("OnResourceTypeWatched missed deps %v (marked %v)", want, marked)
 	}
-	if d.dirtyMarkTotal.Load() != 2 {
-		t.Fatalf("dirtyMarkTotal=%d want 2", d.dirtyMarkTotal.Load())
+	if d.dirtyMarkTotal.Load() != 3 {
+		t.Fatalf("dirtyMarkTotal=%d want 3", d.dirtyMarkTotal.Load())
 	}
 }
 
-// TestDeps_OnResourceTypeAvailable_NoMatchIsNoOp asserts AC-D4: a CRD-add
-// for a GVR with no LIST-dep dirty-marks nothing, and a repeat call is
-// also a no-op (idempotent — no LIST-dep was consumed/removed).
-func TestDeps_OnResourceTypeAvailable_NoMatchIsNoOp(t *testing.T) {
+// TestDeps_OnResourceTypeWatched_NoMatchIsNoOp asserts AC-D4: a GVR with no
+// dep dirty-marks nothing, and a repeat call is also a no-op. The type's sequence
+// moves all the same (#1787): a resolve in flight may have read the type.
+func TestDeps_OnResourceTypeWatched_NoMatchIsNoOp(t *testing.T) {
 	d := newTestDepTracker(t, 1_000)
 	gvr := gvrCompositions()
 	other := schema.GroupVersionResource{Group: gvr.Group, Version: "v1", Resource: "others"}
@@ -771,17 +771,21 @@ func TestDeps_OnResourceTypeAvailable_NoMatchIsNoOp(t *testing.T) {
 	var mu sync.Mutex
 	d.SetRefreshHook(func(k string, _ schema.GroupVersionResource) { mu.Lock(); marked = append(marked, k); mu.Unlock() })
 
-	if got := d.OnResourceTypeAvailable(gvr); got != 0 {
-		t.Fatalf("OnResourceTypeAvailable marked %d, want 0 (no matching LIST-dep)", got)
+	before := d.gvrLastBumpSeq(gvr)
+	if got := d.OnResourceTypeWatched(gvr); got != 0 {
+		t.Fatalf("OnResourceTypeWatched marked %d, want 0 (no matching dep)", got)
+	}
+	if d.gvrLastBumpSeq(gvr) <= before {
+		t.Fatal("RED #1787: an event with no edge yet did not move the type's sequence")
 	}
 	// Idempotent: a second call is still a no-op.
-	if got := d.OnResourceTypeAvailable(gvr); got != 0 {
-		t.Fatalf("repeated OnResourceTypeAvailable marked %d, want 0", got)
+	if got := d.OnResourceTypeWatched(gvr); got != 0 {
+		t.Fatalf("repeated OnResourceTypeWatched marked %d, want 0", got)
 	}
 	mu.Lock()
 	defer mu.Unlock()
 	if len(marked) != 0 {
-		t.Fatalf("OnResourceTypeAvailable dirty-marked %v, want none", marked)
+		t.Fatalf("OnResourceTypeWatched dirty-marked %v, want none", marked)
 	}
 	if d.dirtyMarkTotal.Load() != 0 {
 		t.Fatalf("dirtyMarkTotal=%d want 0", d.dirtyMarkTotal.Load())
@@ -869,8 +873,8 @@ func TestDeps_OnResourceTypeRemoved_NoMatchIsNoOp(t *testing.T) {
 // — AC-D5).
 func TestDeps_OnResourceType_NilReceiverSafe(t *testing.T) {
 	var d *DepTracker
-	if got := d.OnResourceTypeAvailable(gvrCompositions()); got != 0 {
-		t.Fatalf("nil-receiver OnResourceTypeAvailable returned %d, want 0", got)
+	if got := d.OnResourceTypeWatched(gvrCompositions()); got != 0 {
+		t.Fatalf("nil-receiver OnResourceTypeWatched returned %d, want 0", got)
 	}
 	if got := d.OnResourceTypeRemoved(gvrCompositions()); got != 0 {
 		t.Fatalf("nil-receiver OnResourceTypeRemoved returned %d, want 0", got)

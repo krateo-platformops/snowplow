@@ -306,6 +306,11 @@ type ResourceWatcher struct {
 	retiring  map[schema.GroupVersionResource][]*storeInstance
 	acted     map[schema.GroupVersionResource]map[string]*actedRecord
 
+	// typeWatched is the set of GVRs that raised their "now watched" event since
+	// their registration (#1787, type_watched.go). Guarded by rw.mu, listed in
+	// perGVRFields: a teardown forgets it, a swap keeps it.
+	typeWatched map[schema.GroupVersionResource]struct{}
+
 	// restConfig is the in-cluster *rest.Config — Ship 0.30.122 R4
 	// Lever 1. The streaming ListWatch (streaming_list.go) builds a
 	// rest.RESTClient from it to issue the paged composition LIST as a
@@ -527,6 +532,7 @@ func NewResourceWatcher(ctx context.Context, dyn dynamic.Interface) (*ResourceWa
 		go func(hasSynced func() bool, ch chan struct{}) {
 			defer rw.goroutineWG.Done()
 			waitInformerSync(hasSynced, ch, rw.stopCh)
+			rw.afterFirstList(gvr, hasSynced, rw.stopCh)
 		}(gi.Informer().HasSynced, ch)
 	}
 
@@ -1190,6 +1196,7 @@ func (rw *ResourceWatcher) addResourceTypeMetadataOnlyLocked(ctx context.Context
 	go func(hasSynced func() bool) {
 		defer rw.goroutineWG.Done()
 		waitInformerSync(hasSynced, ch, stop)
+		rw.afterFirstList(gvr, hasSynced, stop)
 	}(gi.Informer().HasSynced)
 }
 
@@ -1291,9 +1298,14 @@ func (rw *ResourceWatcher) primeConfirmAsyncLocked(gvr schema.GroupVersionResour
 	if rw.stopRequestedLocked() {
 		return
 	}
+	primed := make(chan struct{})
+	if in := rw.instances[gvr]; in != nil {
+		in.primed = primed
+	}
 	rw.goroutineWG.Add(1)
 	go func() {
 		defer rw.goroutineWG.Done()
+		defer close(primed)
 		// Background context: the registering caller's request ctx may be
 		// cancelled the moment its dispatch falls through, but the prime must
 		// still land so the NEXT dispatch of this GVR serves from the informer.
@@ -1762,6 +1774,7 @@ func (rw *ResourceWatcher) addResourceTypeLocked(ctx context.Context, gvr schema
 		go func(hasSynced func() bool) {
 			defer rw.goroutineWG.Done()
 			waitInformerSync(hasSynced, ch, stop)
+			rw.afterFirstList(gvr, hasSynced, stop)
 		}(gi.Informer().HasSynced)
 
 		// 0.30.6 falsifier (plan §"Code-path falsifier"). If eager

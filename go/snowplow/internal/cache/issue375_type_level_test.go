@@ -10,24 +10,23 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-// The GVR-lifecycle dirty-mark handlers are CRD add and CRD delete (#870 deleted the
+// The GVR-lifecycle dirty-mark handlers are "now watched" and CRD delete (#870 deleted the
 // schema-relist and store-repair ones: both swap the store in and mark only M). Each fires INSIDE a resolve's [read, Put] window, and the
 // resolve's accepted Put must remark. Its type-level mark can be consumed while the
 // key is not resident (skipped_no_entry), which is exactly the #375 race. The arm
-// covers a warm LIST bucket, a warm exact bucket (skipped for CRD_ADD, which is
-// LIST-only by contract) and a COLD LIST bucket (reached via the GVR floor).
+// covers a warm LIST bucket, a warm exact bucket and a COLD bucket of each kind (no
+// edge at all when the event fires: reached via the GVR floor).
 // RED on the pre-ruling tree. NEUTER: drop the bumpResourceTypeGen calls.
 func TestIssue375_TypeLevelDirtyMarkInsideWindow_Remarks(t *testing.T) {
 	// #1233: this test writes the store under a complete snapshot.
 	CompleteRBACSnapshotForTest(t)
 	type src struct {
-		name     string
-		fire     func(d *DepTracker, g schema.GroupVersionResource) int
-		listOnly bool
+		name string
+		fire func(d *DepTracker, g schema.GroupVersionResource) int
 	}
 	for _, s := range []src{
-		{"CRD_ADD", (*DepTracker).OnResourceTypeAvailable, true},
-		{"CRD_DELETE", (*DepTracker).OnResourceTypeRemoved, false},
+		{"TYPE_WATCHED", (*DepTracker).OnResourceTypeWatched},
+		{"CRD_DELETE", (*DepTracker).OnResourceTypeRemoved},
 	} {
 		t.Run(s.name, func(t *testing.T) {
 			c, rl, _ := setup375(t)
@@ -35,16 +34,13 @@ func TestIssue375_TypeLevelDirtyMarkInsideWindow_Remarks(t *testing.T) {
 				key  string
 				name string // listWildcard = LIST
 				warm bool
-			}{{"tl-list", listWildcard, true}, {"tl-exact", "obj", true}, {"tl-cold-list", listWildcard, false}}
+			}{{"tl-list", listWildcard, true}, {"tl-exact", "obj", true}, {"tl-cold-list", listWildcard, false}, {"tl-cold-exact", "obj-cold", false}}
 			type open struct {
 				ctx  context.Context
 				gen0 uint64
 			}
 			opens := map[string]open{}
 			for _, cs := range cases {
-				if s.listOnly && cs.name != listWildcard {
-					continue
-				}
 				if cs.warm {
 					Deps().Record(context.Background(), "tl-other-"+cs.key, g375A, "ns", cs.name)
 				}

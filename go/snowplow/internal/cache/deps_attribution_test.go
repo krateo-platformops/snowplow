@@ -118,17 +118,6 @@ func TestIssue239_A_TypePathAttribution(t *testing.T) {
 		return d
 	}
 
-	t.Run("crd_add is list-only", func(t *testing.T) {
-		d := newTypeDeps(t)
-		d.OnResourceTypeAvailable(gvr)
-		if got := dmCount(d, dmPathType, dmCauseCRDAdd, dmClassListDep); got != 1 {
-			t.Errorf("(type,crd_add,list_dep)=%d, want 1", got)
-		}
-		if got := dmCount(d, dmPathType, dmCauseCRDAdd, dmClassExactDep); got != 0 {
-			t.Errorf("(type,crd_add,exact_dep)=%d, want 0 — crd_add invalidates only stale-negative LISTs", got)
-		}
-	})
-
 	for _, tc := range []struct {
 		name  string
 		cause string
@@ -137,6 +126,7 @@ func TestIssue239_A_TypePathAttribution(t *testing.T) {
 		// #870 deleted the schema_relist and store_repair causes: a schema
 		// widen and a store repair swap the store in and mark only what
 		// changed, through ordinary object events.
+		{"type_watched", dmCauseTypeWatched, func(d *DepTracker) { d.OnResourceTypeWatched(gvr) }},
 		{"crd_delete", dmCauseCRDDelete, func(d *DepTracker) { d.OnResourceTypeRemoved(gvr) }},
 	} {
 		t.Run(tc.name+" marks both list and exact", func(t *testing.T) {
@@ -253,7 +243,7 @@ func TestIssue239_C_SumInvariant(t *testing.T) {
 	d.OnObjectEvent(gvr, ns, name, objExists)          // object add_update
 	d.OnObjectEvent(gvr, ns, name, objUnknownDegraded) // object degraded
 	d.OnResourceTypeRemoved(gvr)                       // type crd_delete
-	d.OnResourceTypeAvailable(gvr)                     // type crd_add
+	d.OnResourceTypeWatched(gvr)                       // type type_watched
 	d.OnObjectEvent(gvr, ns, name, objAbsent)          // object delete (self evicted)
 
 	total := d.dirtyMarkTotal.Load()
