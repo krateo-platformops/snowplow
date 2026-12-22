@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/itchyny/gojq"
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/endpoints"
 	"github.com/krateo-platformops/plumbing/env"
@@ -562,11 +563,15 @@ func (r *resolveRun) resolveStageEndpoint(id string, apiCall *templates.API, uaf
 	resolved, isSA, err := r.mapper.resolveOne(r.ctx, ref)
 	if err != nil {
 		r.auditEndpointUnresolved(apiCall, ref, err)
-		// #1476 — an unchanged failure of the same ref in this cell's
-		// generation logs once at ERROR, then DEBUG (failure_log.go).
-		r.log.Log(r.ctx, FailureLogLevel(r.ctx, slog.LevelError, endpointRefTarget(id, ref), FailureClassOf(err)),
+		// #1882 — an unchanged failure logs once at ERROR, then DEBUG, although
+		// its answer is never stored (endpoint_ref_failure.go). The line names the
+		// RESTAction and the stage, never the Secret or its namespace.
+		r.log.Log(r.ctx, r.endpointRefFailureLevel(id, apiCall, ref, err),
 			"unable to resolve api endpoint reference",
-			slog.String("name", id), slog.Any("ref", ref), redact.UpstreamErr(err))
+			slog.String("name", id),
+			slog.String("restaction_namespace", r.opts.RESTActionNamespace),
+			slog.String("restaction_name", r.opts.RESTActionName),
+			redact.UpstreamErr(withoutRequestURL(err)))
 		// #1115 — the endpointRef Secret read is a network exchange of this
 		// request: if the page budget ended it, the stage outcome reads
 		// Timeout (the truncating exit's Error ranks below it).
@@ -575,6 +580,7 @@ func (r *resolveRun) resolveStageEndpoint(id string, apiCall *templates.API, uaf
 		}
 		return endpoints.Endpoint{}, false, false, stageReturn
 	}
+	r.endpointRefResolved(id, apiCall, ref) // #1882: its next failure is a new one
 	// A nil ref resolved to the ctx-carried SA endpoint (isSA) or the per-user
 	// clientconfig: both are held. A named ref carries its own credential
 	// (resolveOne reports isSA only for a nil ref).
@@ -616,7 +622,7 @@ func stageHoldsCredential(uafActive bool, ref *templates.Reference) bool {
 // stage ignores its endpointRef, but naming one is still refused). Same
 // truncating posture as any endpoint-resolve failure (R-2 stageReturn); nothing
 // was read or dialed. The Secret name embeds a username, so it is not logged,
-// in clear or as a label (#1192).
+// in clear or as a label (#1192), nor is its namespace (#1882).
 func (r *resolveRun) refuseStageEndpointRef(id string, apiCall *templates.API) (refused bool) {
 	ref, templated := r.evalEndpointRef(apiCall.EndpointRef)
 	r.stageRef = ref
@@ -631,7 +637,8 @@ func (r *resolveRun) refuseStageEndpointRef(id string, apiCall *templates.API) (
 			slog.String("name", id),
 			slog.String("provenance", provenanceLabel(r.opts.Provenance)),
 			slog.Bool("templated", templated),
-			slog.String("namespace", ref.Namespace))
+			slog.String("restaction_namespace", r.opts.RESTActionNamespace),
+			slog.String("restaction_name", r.opts.RESTActionName))
 		return true
 	}
 	return false
@@ -674,7 +681,8 @@ func (r *resolveRun) evalEndpointRef(ref *templates.Reference) (*templates.Refer
 	if jqErr != nil {
 		bumpNondialJQError(nondialEndpointRefName)
 		r.log.Debug("endpoint_ref.name.jq_error",
-			slog.String("ref_name", ref.Name),
+			slog.String("restaction_namespace", r.opts.RESTActionNamespace),
+			slog.String("restaction_name", r.opts.RESTActionName),
 			redact.UpstreamErr(jqErr),
 		)
 		rendered = jqErr.Error() // byte-identical to evalJQ's pre-#341 swallow value
@@ -904,6 +912,8 @@ type stageCtx struct {
 	wireVerbose bool
 	ep          endpoints.Endpoint
 	calls       []httpcall.RequestOptions
+	// filterCode is the stage's filter, compiled once for all its items (#1915).
+	filterCode func() (*gojq.Code, error)
 	// thirdPartyDial: this stage's dial carries nothing of the requester, so a
 	// touch of it may qualify for the external-TTL opt-in (#1221, runStage).
 	thirdPartyDial bool
@@ -1021,6 +1031,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		out:         dict,
 		dict:        dict,
 		filter:      apiCall.Filter,
+		filterCode:  sc.filterCode,
 		uaf:         apiCall.UserAccessFilter,
 		apiCallName: apiCall.Name,
 		// PURE request extras (NOT dict — dict has accumulated upstream stage
@@ -2336,6 +2347,7 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 		wireVerbose: wireVerbose,
 		ep:          ep,
 		calls:       tmp,
+		filterCode:  stageFilterCode(apiCall.Filter),
 		// #1221 — PROVENANCE, never endpoint shape: a held credential is the SA or
 		// the requester's own clientconfig, and #1025 keeps a named ref off every
 		// per-user credential, so not held is a named endpoint's own credential. A

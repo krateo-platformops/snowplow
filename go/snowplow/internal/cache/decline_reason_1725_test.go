@@ -99,7 +99,7 @@ func TestDeclineReason1725_ClosedSetCensus(t *testing.T) {
 		seen[n] = true
 	}
 	// The exact label values the bench report and the OTLP series use.
-	want := "declared_write,external,stage_error,sensitive,class_drift,uaf_identity_free,access_identity_free,reads_clock,refresher_or_seed,unobserved,other"
+	want := "declared_write,external,requester_identity,stage_error,sensitive,class_drift,uaf_identity_free,access_identity_free,reads_clock,refresher_or_seed,unobserved,other"
 	var got []string
 	for _, r := range DeclineReasons {
 		got = append(got, r.String())
@@ -123,14 +123,15 @@ func TestDeclineReason1725_ClosedSetCensus(t *testing.T) {
 
 func TestDeclineReason1725_Mappings(t *testing.T) {
 	for in, want := range map[string]DeclineReason{
-		string(PutReasonDeclaredWrite): DeclineDeclaredWrite,
-		string(PutReasonStageError):    DeclineStageError,
-		string(PutReasonExternal):      DeclineExternal,
-		string(PutReasonUnobserved):    DeclineUnobserved,
-		UnstorableSensitive:            DeclineSensitive,
-		UnstorableUAF:                  DeclineUAFIdentityFree,
-		UnstorableAccess:               DeclineAccessIdentityFree,
-		"something-new":                DeclineOther,
+		string(PutReasonDeclaredWrite):     DeclineDeclaredWrite,
+		string(PutReasonRequesterIdentity): DeclineRequesterIdentity,
+		string(PutReasonStageError):        DeclineStageError,
+		string(PutReasonExternal):          DeclineExternal,
+		string(PutReasonUnobserved):        DeclineUnobserved,
+		UnstorableSensitive:                DeclineSensitive,
+		UnstorableUAF:                      DeclineUAFIdentityFree,
+		UnstorableAccess:                   DeclineAccessIdentityFree,
+		"something-new":                    DeclineOther,
 	} {
 		if got := DeclineReasonOfUnstorable(in); got != want {
 			t.Errorf("DeclineReasonOfUnstorable(%q) = %s, want %s", in, got, want)

@@ -9,7 +9,6 @@ import (
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/env"
 	"github.com/krateo-platformops/plumbing/http/response"
-	"github.com/krateo-platformops/plumbing/maps"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
 	"github.com/krateo-platformops/snowplow/internal/handlers/util"
@@ -508,13 +507,9 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	traceId := xcontext.TraceId(ctx, false)
-	if traceId != "" {
-		err := maps.SetNestedField(res.Object, traceId, "status", "traceId")
-		if err != nil {
-			log.WarnContext(ctx, "unable to set traceId in status", redact.UpstreamErr(err))
-		}
-	}
+	// #1892 — nothing of this one request goes into res: the bytes encoded below
+	// are both the answer and the stored cell, which other requests are served
+	// and the next refresh is compared with.
 
 	// #72 inline-rendered-children PRODUCER (Phase 1, default-off): embed any
 	// inline+allowed+GET resourcesRefs child's resolved envelope into
@@ -622,8 +617,9 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		// The shared Put-gate verdict (cache.PutGateVerdict), twin of
 		// restactions.go, with the widget's opt-in external-TTL cache applied
 		// (WithExternalTTL: it turns an external-ONLY decline into a store, and
-		// never a declared write (#915), a stage error, or a touch that carried
-		// anything of the requester (#1221)). Every decline ends
+		// never a declared write (#915), the requester's identity in the body
+		// (#1795), a stage error, or a touch that carried anything of the
+		// requester (#1221)). Every decline ends
 		// here; the reason only picks the log line and the counter.
 		// #1255 — a PERMANENT decline also evicts an older cell of this key (see
 		// restactions.go); a transient one keeps it.
@@ -634,6 +630,11 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 			// DEBUG: designed, and it fires on every /call of such a widget.
 			log.Debug("Widget's RESTAction declares a write stage; declining to cache",
 				slog.String("effect", "envelope served (200); not persisted — every /call runs its write (#903 F1)"),
+			)
+		case cache.PutReasonRequesterIdentity:
+			// DEBUG: designed, and it fires on every /call of such a widget.
+			log.Debug("Widget's answer contains the caller's identity from a nested widget; declining to cache",
+				slog.String("effect", "envelope served (200); not persisted — a resolve:true stage of its RESTAction reaches a widget that declares identityContext, and this cell is shared by every caller with the same permissions (#1795)"),
 			)
 		case cache.PutReasonExternal:
 			// #681 C2: an own-credential apiserver 403 is not an external touch.
@@ -652,7 +653,8 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 			// A bare decline, twin of restactions.go: the partial envelope is
 			// SERVED (written below) and not persisted. 1.12.6 C9 retired the D
 			// bounded-partial Put that used to sit here (PARTIAL_RESULT_TTL_SECONDS).
-			log.WarnContext(ctx, "Widget served with per-item stage error(s); declining to cache the partial result",
+			// DEBUG, not WARN, for the same reason as there (#1882).
+			log.DebugContext(ctx, "Widget served with per-item stage error(s); declining to cache the partial result",
 				slog.Int64("stage_errors", stageErrSink.Count()),
 				slog.String("effect", "partial body served (200); not persisted — transient item failures self-heal on next resolve"),
 			)

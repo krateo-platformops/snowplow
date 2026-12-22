@@ -75,6 +75,9 @@ var fixedLevelMethods = map[string]int{ // method -> index of the message argume
 // the cell's round (failure_log.go; widgets.apiRefFailureLevel wraps it).
 var roundLevelFuncs = map[string]bool{
 	"FailureLogLevel": true, "FailureLevelOf": true, "expectedDenyLevel": true, "apiRefFailureLevel": true,
+	// #1882: a stage's endpointRef, whose answer is never stored, is followed per
+	// RESTAction and stage (endpoint_ref_failure.go), else through the round.
+	"endpointRefFailureLevel": true,
 }
 
 // levelThroughRound reports whether e, the level argument of a Log/LogAttrs

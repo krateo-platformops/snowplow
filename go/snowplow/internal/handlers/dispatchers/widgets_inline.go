@@ -78,6 +78,10 @@ func embedInlineChildren(ctx context.Context, log *slog.Logger, res *unstructure
 		return 0
 	}
 
+	// Whether the parent's key folds the requester's identity, by the predicate the
+	// key itself uses (inlineParentIdentityForKey).
+	parentFoldsIdentity := hasInlineGETRef(res.Object)
+
 	embedded := 0
 	for i := range items {
 		m, ok := items[i].(map[string]any)
@@ -106,7 +110,7 @@ func embedInlineChildren(ctx context.Context, log *slog.Logger, res *unstructure
 		// (checkDispatchRBAC) + bounds depth + preserves the parent L1 key for
 		// the §5 dep-edge. ONE LEVEL: ResolveNestedCall resolves THIS child; it
 		// does not re-enter embedInlineChildren on the child's own inline refs.
-		childBytes, cerr := ResolveNestedCall(ctx, ref, perPage, page, extras)
+		childBytes, cerr := resolveNested(ctx, ref, perPage, page, extras, parentFoldsIdentity)
 		if cerr != nil {
 			log.WarnContext(ctx, "inline child resolve failed; serving parent without this rendered child",
 				slog.String("id", asString(m["id"])),

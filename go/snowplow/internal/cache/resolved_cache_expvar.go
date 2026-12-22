@@ -112,6 +112,8 @@ func resolvedCacheStatsByStatOf(s ResolvedCacheStats) map[string]int64 {
 		// why entries leave — lru means the budget is the binding
 		// constraint, ttl means staleness, delete means invalidation
 		"evict_lru_total":                 int64(s.EvictLRUTotal),
+		"evict_subscribed_total":          int64(s.EvictSubscribedTotal), // #1887
+		"room_refused_total":              int64(s.RoomRefusedTotal),     // #1887
 		"evict_ttl_total":                 int64(s.EvictTTLTotal),
 		"evict_max_age_total":             int64(s.EvictMaxAgeTotal),             // 1.12.6 C5 bounded lifetime
 		"evict_no_representative_total":   int64(s.EvictNoRepresentativeTotal),   // #444
