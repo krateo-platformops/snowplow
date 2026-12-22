@@ -16,7 +16,12 @@
 //   - the nested resolve of a panel returns the RESOLVED widget envelope;
 //   - an inline panel child's `rendered` equals that panel's own /call body;
 //   - control: a non-widget object (a ConfigMap) still comes back raw, and the
-//     widget resolver never runs for it.
+//     widget resolver never runs for it;
+//   - a nested widget that declares spec.identityContext renders the requester's
+//     own name, so the outer RESTAction's cell, which two users of one binding set
+//     share, does not store it (control: without the declaration they share it);
+//   - an inline child sees only the parent's extras it declares itself (#1793);
+//   - the nested widget resolve gets the REST config its own /call gets.
 package dispatchers
 
 import (
@@ -34,6 +39,8 @@ import (
 	"github.com/krateo-platformops/plumbing/jwtutil"
 	templates "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	idynamic "github.com/krateo-platformops/snowplow/internal/dynamic"
+	restactionsapi "github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -85,8 +92,8 @@ func w1795ConfigMapCR() *unstructured.Unstructured {
 // w1795Setup seeds a cache=on watcher with the Panel, the ConfigMap and a
 // ClusterRole(+Binding) granting w1795User get/list on both, and stands in the
 // widget apiRef + status validation. It returns the apiRef call counter: a
-// non-zero count is proof the widget resolver ran.
-func w1795Setup(t *testing.T) *atomic.Int64 {
+// non-zero count is proof the widget resolver ran. edit changes the Panel's spec.
+func w1795Setup(t *testing.T, edit ...func(spec map[string]any)) *atomic.Int64 {
 	t.Helper()
 	t.Setenv("CACHE_ENABLED", "true")
 	t.Setenv("RESOLVED_CACHE_ENABLED", "true")
@@ -104,6 +111,10 @@ func w1795Setup(t *testing.T) *atomic.Int64 {
 	}))
 	t.Cleanup(widgets.SetValidateObjectStatusForTest(func(context.Context, *rest.Config, map[string]any) error { return nil }))
 
+	panel := w1795PanelCR()
+	for _, f := range edit {
+		f(panel.Object["spec"].(map[string]any))
+	}
 	rule := []rbacv1.PolicyRule{
 		{APIGroups: []string{w1795PanelGVR.Group}, Resources: []string{w1795PanelGVR.Resource}, Verbs: []string{"get", "list"}},
 		{APIGroups: []string{""}, Resources: []string{w1795ConfigMapGVR.Resource}, Verbs: []string{"get", "list"}},
@@ -119,7 +130,7 @@ func w1795Setup(t *testing.T) *atomic.Int64 {
 			Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: "rbac.authorization.k8s.io", Name: w1795User}},
 			RoleRef:    rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "w1795-reader"},
 		},
-		w1795PanelCR(),
+		panel,
 		w1795ConfigMapCR(),
 	}
 	scheme := k8sruntime.NewScheme()
@@ -272,5 +283,221 @@ func TestIssue1795_NestedResolve_NonWidgetObjectStaysRaw(t *testing.T) {
 	}
 	if _, has := got["status"]; has {
 		t.Fatalf("a ConfigMap came back with a status it does not have: %s", b)
+	}
+}
+
+// w1795IdentityFixture is a cluster two requesters share: the group a1Group may
+// read RESTActions and Panels, and carol and dave hold nothing else, so they
+// derive ONE key for the outer RESTAction. The RESTAction reaches the Panel
+// "whoami" through a resolve:true stage; the Panel's title is the requester's
+// username when it declares identityContext, "nobody" when it does not. It
+// returns the count of the Panel's apiRef calls (one per resolve of it).
+func w1795IdentityFixture(t *testing.T, declared bool) *atomic.Int64 {
+	t.Helper()
+	spec := map[string]any{
+		"apiRef":             map[string]any{"name": "panel-source", "namespace": h1NS},
+		"widgetData":         map[string]any{"title": "static"},
+		"widgetDataTemplate": []any{map[string]any{"forPath": "title", "expression": `${ .username // "nobody" }`}},
+	}
+	if declared {
+		spec["identityContext"] = []any{"username"}
+	}
+	a1ExtraSeed = []k8sruntime.Object{
+		&unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "templates.krateo.io/v1", "kind": "RESTAction",
+			"metadata": map[string]any{"name": "outer", "namespace": h1NS},
+			"spec": map[string]any{
+				"api": []any{map[string]any{"name": "who", "verb": "GET", "resolve": true,
+					"path": "/apis/" + h1WidgetGVR.Group + "/" + h1WidgetGVR.Version + "/namespaces/" + h1NS + "/" + h1WidgetGVR.Resource + "/whoami"}},
+				"filter": `{"title": .who.status.widgetData.title}`,
+			},
+		}},
+		&unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": h1WidgetGVR.Group + "/" + h1WidgetGVR.Version, "kind": "Panel",
+			"metadata": map[string]any{"name": "whoami", "namespace": h1NS},
+			"spec":     spec,
+		}},
+	}
+	t.Cleanup(func() { a1ExtraSeed = nil })
+	a1BuildTwoTenantWatcher(t)
+	for _, gvr := range []schema.GroupVersionResource{h1RAGVR, h1WidgetGVR} {
+		if _, ch := cache.Global().EnsureResourceType(gvr); ch != nil {
+			select {
+			case <-ch:
+			case <-time.After(5 * time.Second):
+				t.Fatalf("%s informer did not sync", gvr)
+			}
+		}
+	}
+	restactionsapi.RegisterNestedCallResolver(ResolveNestedCall)
+	var calls atomic.Int64
+	t.Cleanup(widgets.SetResolveApiRefForTest(func(context.Context, widgets.ResolveOptions) (map[string]any, error) {
+		calls.Add(1)
+		return map[string]any{}, nil
+	}))
+	t.Cleanup(widgets.SetValidateObjectStatusForTest(func(context.Context, *rest.Config, map[string]any) error { return nil }))
+	return &calls
+}
+
+// w1795MemberCtx is a request of a member of a1Group (user "" = a group-only
+// identity, as the seed's group representative is).
+func w1795MemberCtx(user string) context.Context {
+	ep := endpoints.Endpoint{ServerURL: "http://test.invalid"}
+	return cache.WithInternalEndpoint(xcontext.BuildContext(a1UserCtx(user), xcontext.WithUserConfig(ep)), &ep)
+}
+
+// SECURITY. Two users of one binding set call a RESTAction whose resolve:true
+// stage reaches a widget that renders the requester's username. Their key for the
+// RESTAction is one key, so a stored body would show the first user's name to the
+// second. The assertion is on the bytes the second user gets.
+//
+// The control is the same call through a widget that declares no identity: there
+// the second user IS served the first one's cell (one resolve for two calls),
+// which proves the two users share the cell and that the outer body is stored.
+//
+// Mutation: drop the Bump in resolveNested's widget arm: dave is served "carol".
+func TestIssue1795_NestedWidgetRenderingTheRequester_IsNotServedToAnother(t *testing.T) {
+	for _, c := range []struct {
+		name            string
+		declared        bool
+		carol, dave     string
+		wantPanelBuilds int64
+	}{
+		{"control: no declared identity, one shared cell", false, "nobody", "nobody", 1},
+		{"identityContext declared", true, "carol", "dave", 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			builds := w1795IdentityFixture(t, c.declared)
+			titleFor := func(user string) string {
+				t.Helper()
+				rec := httptest.NewRecorder()
+				req := httptest.NewRequest("GET", w1795CallPath(h1RAGVR, "outer"), nil).WithContext(w1795MemberCtx(user))
+				(&restActionHandler{authnNS: h1NS, saRC: &rest.Config{}}).ServeHTTP(rec, req)
+				if rec.Code != 200 {
+					t.Fatalf("%s: /call = %d %s", user, rec.Code, rec.Body.String())
+				}
+				title, _, _ := unstructured.NestedString(w1795Decode(t, rec.Body.Bytes()), "status", "title")
+				return title
+			}
+			if got := titleFor("carol"); got != c.carol {
+				t.Fatalf("carol: title %q, want %q", got, c.carol)
+			}
+			if got := titleFor("dave"); got != c.dave {
+				t.Fatalf("dave: title %q, want %q (the outer cell was stored with the first user's name in it)", got, c.dave)
+			}
+			if got := builds.Load(); got != c.wantPanelBuilds {
+				t.Fatalf("the panel was resolved %d times for two calls, want %d", got, c.wantPanelBuilds)
+			}
+		})
+	}
+}
+
+// Which nested resolves mark the outer cell as not storable. A RESTAction stage
+// does for a widget that DECLARES identity, whether or not this requester has a
+// username to render. An inline-embedding parent does not: its key folds the
+// username and groups itself (inlineParentIdentityForKey); that is read from the
+// parent's spec, as the key reads it.
+func TestIssue1795_NestedIdentityMarksOnlyACellThatDoesNotFoldIt(t *testing.T) {
+	marks := func(ctx context.Context, resolve func(context.Context)) int64 {
+		ctx, sink := cache.WithExternalTouchedSink(ctx)
+		resolve(ctx)
+		return sink.Count()
+	}
+	stage := func(t *testing.T) func(context.Context) {
+		return func(ctx context.Context) {
+			if _, err := ResolveNestedCall(ctx, w1795Ref(h1WidgetGVR, "whoami"), -1, -1, nil); err != nil {
+				t.Fatalf("ResolveNestedCall: %v", err)
+			}
+		}
+	}
+	inline := func(t *testing.T, declaredInSpec bool) func(context.Context) {
+		return func(ctx context.Context) {
+			parent := parentWithInlineRef(h1NS, "unused", true, true)
+			item := parent.Object["status"].(map[string]any)["resourcesRefs"].(map[string]any)["items"].([]any)[0].(map[string]any)
+			item["path"] = w1795CallPath(h1WidgetGVR, "whoami")
+			if declaredInSpec {
+				parent.Object["spec"] = map[string]any{"resourcesRefs": map[string]any{"items": []any{
+					map[string]any{"id": "child", "verb": "GET", "inline": true}}}}
+			}
+			if n := embedInlineChildren(ctx, slog.Default(), parent, -1, -1, nil); n != 1 {
+				t.Fatalf("embedded %d children, want 1", n)
+			}
+		}
+	}
+
+	t.Run("identityContext declared", func(t *testing.T) {
+		w1795IdentityFixture(t, true)
+		if n := marks(w1795MemberCtx("carol"), stage(t)); n != 1 {
+			t.Errorf("a stage's nested widget: %d marks, want 1", n)
+		}
+		if n := marks(w1795MemberCtx(""), stage(t)); n != 1 {
+			t.Errorf("the same for a requester without a username: %d marks, want 1", n)
+		}
+		if n := marks(w1795MemberCtx("carol"), inline(t, true)); n != 0 {
+			t.Errorf("an inline child of a parent keyed per user: %d marks, want 0", n)
+		}
+		if n := marks(w1795MemberCtx("carol"), inline(t, false)); n != 1 {
+			t.Errorf("an inline child of a parent whose key does not see it: %d marks, want 1", n)
+		}
+	})
+	t.Run("no identityContext", func(t *testing.T) {
+		w1795IdentityFixture(t, false)
+		if n := marks(w1795MemberCtx("carol"), stage(t)); n != 0 {
+			t.Errorf("a stage's nested widget without identity: %d marks, want 0", n)
+		}
+	})
+}
+
+// #1793 for a WIDGET inline child: it gets the parent's kept extras and sees only
+// the ones its own spec.keyExtras declares, as its own /call would.
+func TestIssue1795_InlineWidgetChild_SeesOnlyTheExtrasItDeclares(t *testing.T) {
+	w1795Setup(t, func(spec map[string]any) {
+		spec["keyExtras"] = []any{"y"}
+		spec["widgetDataTemplate"] = []any{map[string]any{"forPath": "title",
+			"expression": `${ (.x // "none") + "/" + (.y // "none") }`}}
+	})
+	parent := parentWithInlineRef(w1795NS, "unused", true, true)
+	parent.Object["status"].(map[string]any)["resourcesRefs"].(map[string]any)["items"].([]any)[0].(map[string]any)["path"] =
+		w1795CallPath(w1795PanelGVR, w1795Panel)
+	if n := embedInlineChildren(w1795Ctx(t, "parent-L1-key"), slog.Default(), parent, -1, -1,
+		map[string]any{"x": "not-declared-by-the-child", "y": "declared"}); n != 1 {
+		t.Fatalf("embedded %d children, want 1", n)
+	}
+	rendered, _ := firstItem(t, parent)["rendered"].(map[string]any)
+	if title, _, _ := unstructured.NestedString(rendered, "status", "widgetData", "title"); title != "none/declared" {
+		t.Fatalf("the child's title = %q, want %q", title, "none/declared")
+	}
+}
+
+// The nested widget resolve gets the REST config the widget's own /call gets:
+// snowplow's ServiceAccount config on a live request, the internal driver's when
+// the ctx carries one. With the cache off nothing else can supply it (no process
+// config is installed), and the CRD-status validation fails without it.
+//
+// Mutation: pass rcFromCtx alone: the live arm sees nil.
+func TestIssue1795_NestedWidgetGetsTheRESTConfigOfItsOwnCall(t *testing.T) {
+	w1795Setup(t)
+	sa, internal := &rest.Config{Host: "http://sa.invalid"}, &rest.Config{Host: "http://internal.invalid"}
+	t.Cleanup(idynamic.SetServiceAccountRESTConfigForTest(sa))
+	var got *rest.Config
+	t.Cleanup(widgets.SetValidateObjectStatusForTest(func(_ context.Context, rc *rest.Config, _ map[string]any) error {
+		got = rc
+		return nil
+	}))
+	for _, c := range []struct {
+		name string
+		ctx  context.Context
+		want *rest.Config
+	}{
+		{"live request", w1795Ctx(t, ""), sa},
+		{"internal driver", cache.WithInternalRESTConfig(w1795Ctx(t, ""), internal), internal},
+	} {
+		got = nil
+		if _, err := ResolveNestedCall(c.ctx, w1795Ref(w1795PanelGVR, w1795Panel), -1, -1, nil); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got != c.want {
+			t.Errorf("%s: the widget resolve got config %v, want %v", c.name, got, c.want)
+		}
 	}
 }
