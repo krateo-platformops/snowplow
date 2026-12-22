@@ -2158,7 +2158,9 @@ func (rw *ResourceWatcher) Start() {
 
 // WaitForCacheSync blocks until every registered informer's local
 // store is in sync with apiserver and the event that it is watched now is
-// over (#1787: the sync channel closes after it), or the timeout elapses.
+// over (#1787: the sync channel closes after it; for a type that discovery
+// does not know yet the event comes later and is not waited for), or the
+// timeout elapses.
 // Returns nil on success, error on timeout or context cancellation.
 //
 // In modePassthrough (0.30.71) there is no informer to sync — every

@@ -14,7 +14,8 @@ failed once) is confirmed at once, not up to 30 s later.
 
 The end of the first LIST is now noticed when it happens; it was looked for every 50 ms. The event is
 raised right then, and whoever waits for the type (its registration's channel, `WaitForCacheSync`)
-goes on after the event.
+goes on after the event. If discovery does not know the type yet when the LIST ends, they go on then,
+and the event comes later, with the confirmation.
 
 A panic during the event ends the event, not the process. It is counted in `delete_worker_panics_total`
 with the other dependency events.

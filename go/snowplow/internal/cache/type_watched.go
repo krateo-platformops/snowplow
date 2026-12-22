@@ -24,7 +24,9 @@
 //     (watchFirstList), a confirmation pass (applyConfirmLocked, which all three
 //     passes share) and the install of a store swap (installBuild).
 //   - BEFORE ANYBODY WHO WAITS FOR THE TYPE GOES ON: the event of the first LIST is over
-//     when the registration's sync channel closes, and WaitForCacheSync waits for that. A
+//     when the registration's sync channel closes, and WaitForCacheSync waits for that. Not
+//     so if discovery does not know the type yet by then: the channel closes at the end of
+//     the LIST, and the event comes with the confirmation, which may take long. A
 //     reader that asks IsServable instead can be ahead of it for a moment: client-go says
 //     that the LIST is in the store, and the event follows at once. It is refreshed.
 //   - A PANIC COSTS THIS ONE EVENT, like any other (raiseTypeWatched), and the event

@@ -293,9 +293,13 @@ func TestIssue1787_E7_TheEventEndsWithItsWatcher(t *testing.T) {
 			defer release() // before the watcher is stopped, whatever happens
 			defer answered()
 			if confirmed {
+				// The gate in front of the registration gets no answer, so it registers; the
+				// registration's own question gets none either. The third is asked at the end
+				// of the first LIST: the goroutine that asks it hands the event to one of its
+				// own and ends, so only that one can hold Stop.
 				f.disco.serves = func(n int) (bool, error) {
-					if n == 1 {
-						return false, errors.New("the gate in front of the registration gets no answer: it registers")
+					if n <= 2 {
+						return false, errors.New("discovery is down for the test")
 					}
 					<-answer
 					return true, nil
@@ -338,8 +342,8 @@ func TestIssue1787_E7_TheEventEndsWithItsWatcher(t *testing.T) {
 	}
 }
 
-// Whoever waits for a type, by its registration's channel or with WaitForCacheSync, goes on
-// after its event, so nothing they do or count falls into it.
+// Whoever waits for a type that discovery knows, by its registration's channel or with
+// WaitForCacheSync, goes on after its event, so nothing they do or count falls into it.
 // Mutation: run the event of the first LIST on a goroutine of its own → RED.
 func TestIssue1787_E9_WhoWaitsForTheTypeGoesOnAfterTheEvent(t *testing.T) {
 	defer withCleanDepWatch(t)()
