@@ -62,6 +62,7 @@ func edge3NewWatcher(t *testing.T, seed ...runtime.Object) *dynamicfake.FakeDyna
 	listKinds := f6RBACListKinds()
 	listKinds[gvr()] = "RESTActionList"              // templates.krateo.io/v1 restactions
 	listKinds[edge3BackingGVR()] = "CompositionList" // apps.krateo.io/v1 compositions
+	listKinds[new1787GVR] = "New1787List"            // watched by its own arm only
 
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(sch, listKinds, seed...)
 	watches := fakewatch.Install(dyn)
