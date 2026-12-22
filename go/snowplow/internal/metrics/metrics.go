@@ -71,6 +71,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/rbac"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/crds/schema"
 	restactionsapi "github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
+	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets"
 	"github.com/krateo-platformops/snowplow/internal/viewercontext"
 
 	"go.opentelemetry.io/otel"
@@ -1340,7 +1341,7 @@ func registerInstruments(m metric.Meter, build string) error {
 	if err := registerListNarrowInstruments(m); err != nil {
 		return err
 	}
-	if err := registerUndeclaredExtrasExemptInstrument(m); err != nil {
+	if err := registerRequestExtrasStrippedInstrument(m); err != nil {
 		return err
 	}
 	if err := registerInformerServeMissInstruments(m); err != nil {
@@ -1394,20 +1395,22 @@ func registerInformerServeMissInstruments(m metric.Meter) error {
 	return err
 }
 
-// registerUndeclaredExtrasExemptInstrument hand-wires #777 b′'s exemption
-// counter onto OTLP (no expvar->OTLP bridge): it reads the typed accessor its
-// expvar closure reads. No attributes. Registered only when the cache is on
-// (CFG-1: the expvar key is published from a Disabled()-gated init).
-func registerUndeclaredExtrasExemptInstrument(m metric.Meter) error {
-	exempt, err := m.Int64ObservableCounter("snowplow_widget_undeclared_extras_exempt_total",
-		metric.WithDescription("Widget requests that carried undeclared, non-identity extras and were cached anyway because the widget has no extras-reading spec surface (no apiRef, widgetDataTemplate or resourcesRefsTemplate; #777 b′). Without the exemption each would have been an F6 undeclared-extras decline."))
+// registerRequestExtrasStrippedInstrument hand-wires #1793's counter onto OTLP
+// (no expvar->OTLP bridge): resolves that dropped request extras the widget's
+// cache key does not fold in, by widget apiVersion/Kind (attribute "kind").
+// Never a key name (client-chosen), a value or an identity.
+func registerRequestExtrasStrippedInstrument(m metric.Meter) error {
+	c, err := m.Int64ObservableCounter("snowplow_widget_request_extras_stripped_total",
+		metric.WithDescription("Widget resolves that removed request extras the widget does not declare in spec.keyExtras before resolving (#1793). The widget never sees them; declare a key in keyExtras to receive it."))
 	if err != nil {
 		return err
 	}
 	_, err = m.RegisterCallback(func(_ context.Context, o metric.Observer) error {
-		o.ObserveInt64(exempt, int64(dispatchers.WidgetUndeclaredExtrasExemptTotal()))
+		for k, n := range widgets.RequestExtrasStrippedSnapshot() {
+			o.ObserveInt64(c, int64(n), metric.WithAttributes(attribute.String("kind", k)))
+		}
 		return nil
-	}, exempt)
+	}, c)
 	return err
 }
 
@@ -2354,7 +2357,7 @@ func registerSecurityInstruments(m metric.Meter) error {
 	// LOG_LEVEL=warn, so this is the signal that leaves the pod. ---
 	evictUnstorable, err := m.Int64ObservableCounter(
 		"snowplow_l1_evict_unstorable_total",
-		metric.WithDescription("L1 cells evicted because a later resolve of their key was declined PERMANENTLY, so no writer could ever replace the old body (#1255), by reason {declared_write, external_touched, stage_error, sensitive_resource, uaf, access, other}. Each is one edit that made a cached RESTAction/widget unstorable; the next request resolves live instead of serving the pre-change body until its TTL."))
+		metric.WithDescription("L1 cells evicted because a later resolve of their key was declined PERMANENTLY, so no writer could ever replace the old body (#1255), by reason {declared_write, external_touched, requester_identity, stage_error, sensitive_resource, uaf, access, other}. Each is one edit that made a cached RESTAction/widget unstorable; the next request resolves live instead of serving the pre-change body until its TTL."))
 	if err != nil {
 		return err
 	}
@@ -2441,12 +2444,17 @@ func registerSecurityInstruments(m metric.Meter) error {
 		return err
 	}
 	lFromSecrets, err := gauge("snowplow_learned_classes_from_secrets",
-		"Learned classes backed by a clientconfig Secret (#262). ALARM: 0 while snowplow_learned_clientconfig_secrets > 0 (authn's certificate format moved).")
+		"Learned classes backed by a clientconfig Secret (#262). ALARM: 0 while snowplow_learned_clientconfig_secrets - snowplow_learned_classes_secrets_stripped > 0 (authn's certificate format moved; a stripped Secret holds no certificate by design, #1801).")
 	if err != nil {
 		return err
 	}
 	lUnparseable, err := gauge("snowplow_learned_classes_secrets_unparseable",
-		"clientconfig Secrets no class could be read from (#262).")
+		"clientconfig Secrets no class could be read from (#262): format drift. A Secret authn stripped is counted in snowplow_learned_classes_secrets_stripped instead.")
+	if err != nil {
+		return err
+	}
+	lStripped, err := gauge("snowplow_learned_classes_secrets_stripped",
+		"clientconfig Secrets authn stripped of their expired credential (#1801): an expected state, not format drift. Their classes are not learned.")
 	if err != nil {
 		return err
 	}
@@ -2503,6 +2511,7 @@ func registerSecurityInstruments(m metric.Meter) error {
 		o.ObserveInt64(lNavOnly, int64(cache.LearnedNavOnly()))
 		o.ObserveInt64(lFromSecrets, int64(fromSecrets))
 		o.ObserveInt64(lUnparseable, int64(unparseable))
+		o.ObserveInt64(lStripped, int64(cache.LearnedStrippedSecrets()))
 		o.ObserveInt64(lClientconfig, int64(cache.LearnedClientconfigSecrets()))
 		if capacity := cache.LearnedAdmissionCapacity(); capacity != nil {
 			for _, stat := range learnedCapacityStats {
@@ -2521,7 +2530,7 @@ func registerSecurityInstruments(m metric.Meter) error {
 		}
 		return nil
 	}, driftDeclined, repick, remint, evictUnstorable, knownStaleServed, knownStaleRerun, bsHits, bsMisses, bsRefused, bsEntries,
-		lRegistered, lSeeded, lUnseeded, lNavOnly, lFromSecrets, lUnparseable, lClientconfig,
+		lRegistered, lSeeded, lUnseeded, lNavOnly, lFromSecrets, lUnparseable, lStripped, lClientconfig,
 		lCapacity, lBound)
 	return err
 }

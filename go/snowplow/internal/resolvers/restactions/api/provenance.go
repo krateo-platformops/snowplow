@@ -31,15 +31,15 @@ func (m *endpointReferenceMapper) resolveOneAsCaller(ctx context.Context, ref *t
 	// ClientConfigFor hand back the SA's config.
 	if _, ok := cache.InternalRESTConfigFromContext(ctx); ok {
 		return endpoints.Endpoint{}, false, fmt.Errorf(
-			"%w: a caller-supplied RESTAction resolved on a context carrying an internal rest config; refusing to read endpointRef %q", errInternalIdentityContext, ref.Name)
+			"%w: a caller-supplied RESTAction resolved on a context carrying an internal rest config; refusing to read its endpointRef", errInternalIdentityContext)
 	}
 	callerEP, err := xcontext.UserConfig(ctx)
 	if err != nil {
-		return endpoints.Endpoint{}, false, fmt.Errorf("%w: endpointRef %q: no caller endpoint: %w", errInternalIdentityContext, ref.Name, err)
+		return endpoints.Endpoint{}, false, fmt.Errorf("%w: no caller endpoint: %w", errInternalIdentityContext, err)
 	}
 	rc, err := cache.ClientConfigFor(ctx, callerEP)
 	if err != nil {
-		return endpoints.Endpoint{}, false, fmt.Errorf("caller-supplied endpointRef %q: %w", ref.Name, err)
+		return endpoints.Endpoint{}, false, fmt.Errorf("caller-supplied endpointRef: %w", err)
 	}
 	ep, err := fromSecretAsCallerFn(ctx, rc, ref.Name, ref.Namespace)
 	if err != nil {

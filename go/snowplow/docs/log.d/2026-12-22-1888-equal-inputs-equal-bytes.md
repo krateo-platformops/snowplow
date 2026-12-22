@@ -1,0 +1,5 @@
+## 2026-12-22 — a widget's equal inputs store equal bytes: fixed verb order, no trace id in the body (#1888, #1892)
+
+A `resourcesRefs` reference that names no verb listed its verbs in random order, and a customer's `/call` wrote its trace id into the body it stored while the refresher did not. Both changed a stored body although nothing had changed, and open pages got an update for nothing. The order is now fixed (get, create, update, patch, delete) and `status.traceId` is gone from widget answers; no reader of it was found in the platform. Cache keys are unchanged. Not covered: a widget with inline children still loses them at its first refresh (#1876), and a template that reads the clock (`now`) still differs at every resolve.
+
+**If you write your own widgets:** a reference without a verb now always lists reading first, and the frontend takes the first entry the person is allowed to use. So an action button must name its verb: one without a verb sometimes wrote by luck, and now reads for everyone who may read the object.

@@ -242,7 +242,8 @@ The engine worker (`prewarm_engine.go`) yields to any in-flight customer
    exclusion), and the all-nav-widget latch (F3b-r2) is what feeds the
    first-nav readiness latch above. A per-seed-pass RA-resolve memo
    (`cache/seed_resolve_memo.go`, F4) dedups repeated RA resolves within one
-   pass.
+   pass. A resolve that failed a stage for a reason a new run may not meet is not
+   shared (#1902), so each widget of that RESTAction resolves it again.
 
 Seed-unit resource use is bounded adaptively: `seed_bound.go` applies the
 shared `cache.AdmissionCeiling()` headroom gate (GOMEMLIMIT − live heap −
@@ -369,6 +370,13 @@ lazy resolve-on-navigation at `/call`.
   per-stage prewarm envs are retired; setting one is ignored (audited). The
   seed's memory use is bounded by the shared adaptive admission ceiling, not by
   capacity knobs.
+
+## First-login lane (#1646)
+
+A new identity class registered from a clientconfig Secret after readiness has
+its landing set (the first nav root's shell plus its first route) built at
+sign-in by a bounded lane outside the engine worker, and a /call for a key
+already being built joins that build. See `docs/first-login-lane-1646.md`.
 
 ## Known failure modes
 

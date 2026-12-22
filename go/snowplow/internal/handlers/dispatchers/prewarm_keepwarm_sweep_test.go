@@ -215,7 +215,7 @@ func TestKeepwarmSweep_WidgetCapablePrefix_SeedsAllCapableNotWidgetless(t *testi
 			widgetSeen[eIdentityLabel(ctx)] = true
 			return nil
 		}
-		seedOneRestactionFn = func(ctx context.Context, _ templatesv1.ObjectReference, _ string, _ seedScopeMode) error {
+		seedOneRestactionFn = func(ctx context.Context, _ templatesv1.ObjectReference, _ prewarmPagination, _ string, _ seedScopeMode) error {
 			raSeen[eIdentityLabel(ctx)] = true
 			return nil
 		}

@@ -1,134 +1,115 @@
-// prewarm_boot_convergence.go — #105: the per-boot-scope-lifetime re-walk
-// re-enqueue bound (Option (ii), docs/105-marketplace-rewalk-boot-budget-
-// trace-2026-07-24.md §5).
+// prewarm_boot_convergence.go — the re-walk re-enqueue bound: #105, made ONE
+// rule for every pass kind and measured on the FAILING set by #1858.
 //
-// THE DEFECT (§1). A DETERMINISTIC seed failure — a jq-eval error on the
-// marketplace-detail portal RA, which is non-apierror and non-ctx — falls
-// through classifySeedErr's fail-loud default to seedFailOperational and
-// (pre-#105) did an immediate enqueueScope of the WHOLE boot re-walk. That
-// re-enqueue is bounded PER PASS by the reEnqueued latch, but NOT across
-// passes: each re-walk is a fresh seedScopeYielding pass, the deterministic
-// item fails again identically, and the boot scope is enqueued again —
-// unbounded across passes. Every re-walk resets the seed budget, so the
-// admin-cohort seed the loop was supposed to make never lands (§8).
+// THE #105 DEFECT. A DETERMINISTIC seed failure (a jq-eval error on a portal
+// RA: non-apierror, non-ctx) falls through classifySeedErr's fail-loud default
+// to seedFailOperational, and the pass tail enqueued a boot re-walk for it. Each
+// re-walk failed identically and enqueued the next: unbounded across passes.
+// #105 bounded it: stop after bootMaxNoProgressPasses consecutive re-walks that
+// made no forward progress, then emit prewarm.engine.boot.converged_with_skips.
 //
-// THE FIX. Bound the re-walk at the mechanism that owns it (the boot scope):
-// stop re-enqueueing after bootMaxNoProgressPasses consecutive re-walks that
-// made NO FORWARD PROGRESS, then emit prewarm.engine.boot.converged_with_skips
-// (boot is "done, these items given up") and let the terminal pass run to
-// boot.complete via the EXISTING nil→boot.complete→Forget path (C-105-5: NEVER
-// an early-error-return, which would divert to the scope_incomplete/
-// AddRateLimited door and re-open the loop).
+// THE #1858 DEFECTS (reproduced; issue #1858 findings).
+//  1. Only the BOOT scope obeyed the bound. A keep-warm or gvr-discovered pass
+//     with ≥1 operational failure enqueued a boot scope unconditionally, and the
+//     boot's state was torn down when its series converged, so every new trigger
+//     (each served CRD version a roll adds, each keep-warm tick) started a fresh
+//     series of re-walks for the same unchanged failure.
+//  2. Progress was measured partly on the SEEDED key set ("grew"). A cohort key
+//     rotation (an RBAC binding ADD: #253, an ADD never skips) Puts the healthy
+//     cells under NEW keys, so the set grew every pass and the bound never
+//     tripped while the failing unit failed identically (arm B4: 25/25 passes).
 //
-// THE PROGRESS SIGNAL IS A SET-DELTA, NOT A COUNT (design §5.0 — load-bearing).
-// A stable boot re-walk fresh-skips already-warm cells (they did no Put), and a
-// TTL-driven re-Put re-adds an already-member target without growing the SET.
-// So "seededThisPass > 0" false-negatives the real shape (healthy cohorts
-// fresh-skip on stable re-walks; TTL re-Puts oscillate a count). The sound
-// signal is:
+// THE RULE (one, for every pass kind that reaches the seed tail: boot,
+// gvr-discovered, keep-warm). A SERIES is the run of passes since the last
+// clean full walk. Within it the engine holds two monotone sets of seed UNITS
+// (kind/namespace/name, cohort-free: the identity the failure lines name):
 //
-//	grew   := len(seededSet) > priorSeededCount
-//	shrank := len(failedSet) < len(priorFailedSet) && failedSet ⊆ priorFailedSet
-//	madeProgress := grew || shrank
+//	failedEver — every unit that failed operationally in the series;
+//	healed     — every unit of failedEver later seen ANSWERED (attempted, and
+//	             no operational failure for any cohort) in the series.
 //
-// seededSet is the cross-pass BootSeededSet (Put ∪ fresh-skip, ctx-carried,
-// recorded at the two success sites in phase1_pip_seed.go). failedSet is the
-// per-pass set of deterministically-failing targets (recorded by
-// classifyEngineSeedErr's operational branch). On !madeProgress increment
-// consecutiveNoProgressPasses, else reset to 0; snapshot prior* for the next
-// pass. Re-enqueue ONLY while consecutiveNoProgressPasses < bootMaxNoProgressPasses.
+// A pass makes PROGRESS iff the failing set gave new information:
+//   - a unit fails for the first time in the series (its retries start), or
+//   - a unit that failed earlier in the series is answered for the first time
+//     in the series (the failing set shrank / a failing unit now succeeds).
 //
-// ENGINE-LIVED PER BOOT-SCOPE-KEY (mirrors declinedExtSets, prewarm_engine.go).
-// The state is created on the boot scope's first processScope, REUSED across
-// its AddRateLimited requeues (so priorSeededCount/priorFailedSet accumulate
-// across resume passes — the whole point of the cross-pass bound), and TORN
-// DOWN on genuine boot completion / config-vars redrive (clearBootConvergence
-// State) so a new nav topology re-arms with fresh empty sets. It carries the
-// engine handle so the tail re-enqueue targets the SAME engine that owns the
-// scope (the process singleton in production; a local test engine under a
-// falsifier's real worker) rather than a hardcoded singleton.
+// Nothing else is progress: not new or rotated cache keys, not a Put count, not
+// work on unrelated units. consecutiveNoProgressPasses counts the passes since
+// the last progress; a pass with operational failures re-enqueues the boot
+// re-walk only while it is below bootMaxNoProgressPasses. The pass that reaches
+// the bound logs converged_with_skips once; later no-progress passes of the same
+// series (the next trigger's pass, for one) re-enqueue nothing and log nothing.
+//
+// BOUNDED BY CONSTRUCTION. Every progress pass grows failedEver or healed; both
+// only grow within a series and are bounded by the number of units U. So a
+// series has at most 2·U progress passes, each followed by fewer than
+// bootMaxNoProgressPasses re-enqueuing passes, whatever the failures do: a unit
+// that fails, heals and fails again (or two units that take turns) buys its
+// retries once per series, not once per flip.
+//
+// WHEN A SERIES ENDS. A FULL WALK (boot or gvr-discovered: every current unit
+// is attempted) with no operational failure ends it: the sets are emptied and a
+// later failure starts a new series with its full retries. A keep-warm pass
+// sweeps a prefix of the cohorts, so a clean keep-warm pass says nothing about
+// the units it did not visit; it records its heals but does not end the series.
+// A config-vars redrive (a new nav topology) also ends it
+// (clearBootConvergenceState). A ctx-cut pass never reaches the tail and does
+// not touch the state (its F.4 resume reuses it).
+//
+// ENGINE-LIVED, ONE SERIES PER ENGINE. The state is keyed by the boot scope's
+// key — the scope every pass kind's tail re-enqueues — and processScope installs
+// it on every scope kind. It carries the engine handle so the re-enqueue
+// targets the engine that owns the pass (the process singleton in production; a
+// local test engine under a falsifier's real worker). A pass no engine owns
+// (seedScopeYielding called directly) is the first pass of its own series.
 
 package dispatchers
 
 import (
 	"context"
 	"sort"
-
-	"github.com/krateo-platformops/snowplow/internal/cache"
+	"sync"
 )
 
 // bootMaxNoProgressPasses is the #105 re-enqueue bound: after this many
-// CONSECUTIVE boot re-walks that made no forward set-progress, the boot scope
-// stops re-enqueueing itself and converges-with-skips. A const (F4-C6 style, no
-// new env knob). 2 means: the pass that FIRST detects no-progress and the next
-// one both still re-enqueue (a slow-converging 50K boot that reaches a new
-// cohort only every other pass is NOT prematurely given up); the third
-// consecutive no-progress pass is the one that stops (C-105-1 slow-convergence
-// safety + Arm A bound ≤ bootMaxNoProgressPasses+1).
+// CONSECUTIVE passes that made no progress on the failing set, the tail stops
+// re-enqueueing the boot re-walk (converges with skips). A const, no env knob.
+// The pass on which a unit first fails is progress (its retries start), so a
+// deterministic failer costs that pass plus bootMaxNoProgressPasses re-walks:
+// the first re-walk (no progress, 1 < 2) still re-enqueues, the second (2) stops.
 const bootMaxNoProgressPasses = 2
 
 // ctxKeyBootConvergenceType is the typed context key for the engine-lived
-// boot-convergence state. Distinct unexported type — no cross-package
-// raw-string-key collision (mirrors ctxKeySeedResolveMemoType /
-// ctxKeyBootSeededSetType).
+// convergence state. Distinct unexported type — no cross-package raw-string-key
+// collision.
 type ctxKeyBootConvergenceType struct{}
 
 var ctxKeyBootConvergence = ctxKeyBootConvergenceType{}
 
-// bootConvergenceState is the engine-lived per-boot-scope-key convergence
-// bookkeeping. seeded is the cross-pass BootSeededSet (also installed on the
-// resolve ctx so the primitives Mark it); priorSeededCount / priorFailedSet are
-// the prior-pass snapshots the set-delta compares against; consecutiveNoProgressPasses
-// is the run-length of no-progress passes that the bound trips on. engine is the
-// engine that owns this scope (so the tail re-enqueue targets it, not a
-// hardcoded singleton).
-//
-// CONCURRENCY: seeded (a *cache.BootSeededSet, sync.Map) is written concurrently
-// by the fan-out cohort goroutines at the two success sites. Every OTHER field
-// (priorSeededCount/priorFailedSet/consecutiveNoProgressPasses) is touched ONLY
-// by seedScopeYielding at a pass boundary — the seed loop is serial
-// (WithPrewarmIterSerial; engineYieldCheckpoint only DEFERS) and one boot scope
-// runs on one worker at a time (the queue dedups on key()=="boot"), so there is
-// no concurrent writer to the bookkeeping. It is NOT shared across scope keys.
+// bootConvergenceState is the engine-lived re-walk series (see the file
+// header). Guarded by mu: production runs one engine worker, but the state is
+// shared by every scope kind, so it never relies on that.
 type bootConvergenceState struct {
-	seeded *cache.BootSeededSet
+	mu sync.Mutex
 
-	priorSeededCount            int
-	priorFailedSet              map[string]struct{}
+	failedEver                  map[string]struct{}
+	healed                      map[string]struct{}
 	consecutiveNoProgressPasses int
-
-	// reEnqueuedLastPass records whether the most recent pass's tail re-enqueued
-	// the boot scope. processScope reads it to decide teardown: the #105
-	// re-enqueue is a NIL-return + plain Add (not an err!=nil AddRateLimited), so
-	// a bare "err==nil → clear" (the declined-external teardown signal) would wipe
-	// the cross-pass state on EVERY re-walk pass and the set-delta could never
-	// accumulate. The convergence state is torn down only when the boot genuinely
-	// completes — i.e. err==nil AND the tail did NOT re-enqueue (a clean pass with
-	// no operational failures, or the bound tripped/converged). Written by
-	// finalizeBootReEnqueue, read by processScope; both run on the single boot
-	// worker (no concurrent access).
-	reEnqueuedLastPass bool
 
 	engine *prewarmEngine
 }
 
-// newBootConvergenceState builds a fresh state with an empty seeded-set + empty
-// prior snapshots for engine e. priorFailedSet starts nil (an empty set); the
-// first pass's failedSet ⊆ nil-set holds only when the first pass ALSO fails
-// nothing, which is correct (a first pass that fails a target has NOT shrunk vs
-// "no prior failures" — grew carries progress on the first pass instead).
+// newBootConvergenceState builds an empty series for engine e.
 func newBootConvergenceState(e *prewarmEngine) *bootConvergenceState {
 	return &bootConvergenceState{
-		seeded:         cache.NewBootSeededSet(),
-		priorFailedSet: map[string]struct{}{},
-		engine:         e,
+		failedEver: map[string]struct{}{},
+		healed:     map[string]struct{}{},
+		engine:     e,
 	}
 }
 
-// withBootConvergenceState returns a child context carrying st. Installed ONLY
-// by processScope for the boot scope; nil off the boot path so
-// bootConvergenceStateFromContext returns nil and the tail re-enqueue logic
-// falls back to the legacy per-pass behavior (seedScopeYielding guards on nil).
+// withBootConvergenceState returns a child context carrying st. Installed by
+// processScope on every scope kind.
 func withBootConvergenceState(ctx context.Context, st *bootConvergenceState) context.Context {
 	if ctx == nil || st == nil {
 		return ctx
@@ -137,8 +118,7 @@ func withBootConvergenceState(ctx context.Context, st *bootConvergenceState) con
 }
 
 // bootConvergenceStateFromContext returns the *bootConvergenceState on ctx, or
-// nil when none is present (every non-boot path, and cache-off). nil is handled
-// at the read site.
+// nil when none is present (a pass no engine owns).
 func bootConvergenceStateFromContext(ctx context.Context) *bootConvergenceState {
 	if ctx == nil {
 		return nil
@@ -147,71 +127,74 @@ func bootConvergenceStateFromContext(ctx context.Context) *bootConvergenceState 
 	return st
 }
 
-// evaluateBootProgress applies the #105 set-delta after a boot/gvr-discovered
-// seedScopeYielding pass. failedSet is THIS pass's deterministically-failing
-// target set (kind/label-keyed, from classifyEngineSeedErr). It returns
-// (reEnqueue, givenUp, passes):
+// evaluatePass applies the rule (file header) after a pass that reached its
+// clean tail. failed is the pass's set of units that failed operationally for
+// ≥1 cohort; answered the set of units attempted with no operational failure
+// for ≥1 cohort (a unit can be in both: answered for one cohort, failed for
+// another — it is then still failing). fullWalk is true for a boot or
+// gvr-discovered pass. It returns:
 //
-//   - reEnqueue: whether the caller should re-enqueue the boot scope. True while
-//     consecutiveNoProgressPasses < bootMaxNoProgressPasses; false once the
-//     bound trips (converged-with-skips) OR when there were zero operational
-//     failures this pass (nothing to retry — a clean pass just completes).
-//   - givenUp: the sorted target labels being given up (this pass's failedSet),
-//     for the converged_with_skips log; empty unless the bound just tripped.
-//   - passes: consecutiveNoProgressPasses at the moment the bound tripped.
-//
-// It MUTATES st (consecutiveNoProgressPasses + the prior* snapshots) so the next
-// pass compares against this pass. Pure set logic otherwise; the caller owns the
-// re-enqueue side effect + the log so the terminal path stays the nil→
-// boot.complete path (C-105-5).
-func (st *bootConvergenceState) evaluateBootProgress(failedSet map[string]struct{}) (reEnqueue bool, givenUp []string, passes int) {
-	// No operational failures this pass → nothing drove a re-enqueue; the pass is
-	// a clean completion. Reset the no-progress run (a pass with no failures is
-	// unambiguous progress toward "done") and snapshot. The legacy behavior for a
-	// clean pass was also "no re-enqueue" (reEnqueued stayed false), so this is
-	// byte-identical to today for the common clean boot.
-	if len(failedSet) == 0 {
+//   - reEnqueue: whether the tail re-enqueues the boot re-walk. Never for a pass
+//     with no operational failure.
+//   - givenUp: the sorted failing units, only on the pass that reaches the
+//     bound (the converged_with_skips line); nil otherwise.
+//   - passes: consecutiveNoProgressPasses after this pass.
+func (st *bootConvergenceState) evaluatePass(failed, answered map[string]struct{}, fullWalk bool) (reEnqueue bool, givenUp []string, passes int) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+
+	if len(failed) == 0 && fullWalk {
+		// A clean full walk: the series is over.
+		st.failedEver = map[string]struct{}{}
+		st.healed = map[string]struct{}{}
 		st.consecutiveNoProgressPasses = 0
-		st.priorSeededCount = st.seeded.Len()
-		st.priorFailedSet = failedSet
 		return false, nil, 0
 	}
 
-	seededNow := st.seeded.Len()
-	grew := seededNow > st.priorSeededCount
-	shrank := len(failedSet) < len(st.priorFailedSet) && subsetOf(failedSet, st.priorFailedSet)
-	madeProgress := grew || shrank
+	progress := false
+	// A unit that failed earlier in the series and is answered now, for the
+	// first time in the series.
+	for u := range st.failedEver {
+		if _, still := failed[u]; still {
+			continue
+		}
+		if _, ok := answered[u]; !ok {
+			continue // not attempted this pass: says nothing
+		}
+		if _, done := st.healed[u]; done {
+			continue // healed before in this series: a flip is not progress twice
+		}
+		st.healed[u] = struct{}{}
+		progress = true
+	}
+	// A unit failing for the first time in the series: its retries start.
+	for u := range failed {
+		if _, seen := st.failedEver[u]; seen {
+			continue
+		}
+		st.failedEver[u] = struct{}{}
+		progress = true
+	}
 
-	if madeProgress {
+	if progress {
 		st.consecutiveNoProgressPasses = 0
 	} else {
 		st.consecutiveNoProgressPasses++
 	}
-	// Snapshot for the next pass BEFORE deciding, so the decision reads the
-	// updated run-length but the next pass compares against THIS pass's sets.
-	st.priorSeededCount = seededNow
-	st.priorFailedSet = failedSet
-
-	if st.consecutiveNoProgressPasses < bootMaxNoProgressPasses {
-		// Still making (or recently made) progress, or within the grace window —
-		// re-enqueue and keep converging. Legacy behavior: an operational failure
-		// always re-enqueued; #105 keeps that UNTIL the bound.
-		return true, nil, st.consecutiveNoProgressPasses
+	n := st.consecutiveNoProgressPasses
+	switch {
+	case len(failed) == 0:
+		// A clean keep-warm pass: nothing to retry; the series goes on.
+		return false, nil, n
+	case n < bootMaxNoProgressPasses:
+		return true, nil, n
+	case n == bootMaxNoProgressPasses:
+		// The bound is reached on THIS pass: give up the failing units, once.
+		return false, sortedKeys(failed), n
+	default:
+		// Already converged: an unchanged failure re-enqueues and logs nothing.
+		return false, nil, n
 	}
-	// Bound tripped: give up the currently-failing set, do NOT re-enqueue. The
-	// terminal pass already ran to completion (the caller returns nil → the
-	// existing boot.complete→Forget path fires, C-105-5).
-	return false, sortedKeys(failedSet), st.consecutiveNoProgressPasses
-}
-
-// subsetOf reports whether every key of a is in b (a ⊆ b).
-func subsetOf(a, b map[string]struct{}) bool {
-	for k := range a {
-		if _, ok := b[k]; !ok {
-			return false
-		}
-	}
-	return true
 }
 
 // sortedKeys returns m's keys in ascending order (deterministic

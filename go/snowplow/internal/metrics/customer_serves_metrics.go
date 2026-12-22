@@ -24,13 +24,13 @@ func registerCustomerServeInstruments(m metric.Meter) error {
 		return err
 	}
 	cold, err := m.Int64ObservableCounter("snowplow_customer_serves_cold_total",
-		metric.WithDescription("The cold serves of snowplow_customer_serves_total, by handler and cause {never_stored: no cell and no record of one leaving; declined: the resolve that would have stored it was refused by a Put gate; evicted: the store removed the cell (LRU or invalidation); stale_input_resolve: the cell was absent and the live resolve was served a stale input (D2); expired_ttl / evicted_maxage: the cell was past its TTL / the max entry age; ineligible_key: no servable key (\"\" BindingUID, no identity); dry_run: an inert request; cache_off: no resolved-output store}, and caller_class (#1725, as on snowplow_customer_serves_total). #1265."))
+		metric.WithDescription("The cold serves of snowplow_customer_serves_total, by handler and cause {never_stored: no cell and no record of one leaving; declined: the resolve that would have stored it was refused by a Put gate; evicted: the store invalidated the cell (a DELETE of an input, an unrefreshable or stale-derived terminal, a rotated-key orphan drop); evicted_memory: the LRU capacity sweep removed it under memory pressure (#1724); stale_input_resolve: the cell was absent and the live resolve was served a stale input (D2); expired_ttl / evicted_maxage: the cell was past its TTL / the max entry age; ineligible_key: no servable key (\"\" BindingUID, no identity); dry_run: an inert request; cache_off: no resolved-output store}, and caller_class (#1725, as on snowplow_customer_serves_total). #1265."))
 	if err != nil {
 		return err
 	}
 	// #1725 — the cold serves whose resolve was refused a Put, by closed reason.
 	declined, err := m.Int64ObservableCounter("snowplow_customer_serves_declined_total",
-		metric.WithDescription("Cold customer serves whose resolve was refused a Put, by handler, caller_class and decline_reason {declared_write, external, stage_error, sensitive, class_drift, uaf_identity_free, access_identity_free, undeclared_extras, reads_clock (reserved until the Put gate declines on the clock), refresher_or_seed, unobserved, other}: this request's own decline, else, for a cold{declined}, the absence ledger's record of the decline that left the key empty. The live list is declared_write, sensitive and reads_clock. Closed labels only: never an identity or a resource name. #1725."))
+		metric.WithDescription("Cold customer serves whose resolve was refused a Put, by handler, caller_class and decline_reason {declared_write, external, requester_identity, stage_error, sensitive, class_drift, uaf_identity_free, access_identity_free, reads_clock (reserved until the Put gate declines on the clock), refresher_or_seed, unobserved, other}: this request's own decline, else, for a cold{declined}, the absence ledger's record of the decline that left the key empty. The live list is declared_write, sensitive and reads_clock. Closed labels only: never an identity or a resource name. #1725."))
 	if err != nil {
 		return err
 	}
@@ -38,7 +38,7 @@ func registerCustomerServeInstruments(m metric.Meter) error {
 	// by the recorder below (dispatchers cannot import this package). Closed attributes
 	// only: no key, no identity.
 	ageAtExpiry, err := m.Int64Histogram("snowplow_customer_serves_cold_age_at_expiry_ms",
-		metric.WithDescription("Age (ms) of the cell behind an expired_ttl / evicted_maxage cold serve when the store found it expired, by cause and ttl_class {store: the store TTL; uaf_override: the UAF_RESOLVED_TTL_SECONDS cap; other_override: any other shorter per-entry TTL}. #1265."),
+		metric.WithDescription("Age (ms) of the cell behind an expired_ttl / evicted_maxage cold serve when the store found it expired, by cause and ttl_class {store: the store TTL; other_override: a shorter per-entry TTL (catalog-unservable backstop, external-TTL widget)}. #1265."),
 		metric.WithUnit("ms"),
 		metric.WithExplicitBucketBoundaries(dispatchers.ColdAgeAtExpiryBoundsMS...))
 	if err != nil {

@@ -95,6 +95,12 @@ var (
 	pipSeedRBACDenyTotal        atomic.Uint64
 	pipSeedOperationalFailTotal atomic.Uint64
 
+	// #1858 — pipSeedNotServedTotal (snowplow_phase1_seed_not_served_total):
+	// seeds whose read was of a resource type the apiserver does not serve
+	// (classifySeedErr's seedFailNotServed). A permanent answer, NOT a failure:
+	// not part of pipBindingSetSeedFailuresTotal, never re-enqueued.
+	pipSeedNotServedTotal atomic.Uint64
+
 	// #102 GTTL-1 — pipSeedSkippedStageErrorTotal counts seed Puts the
 	// error-aware Put-gate (declineSeedPutOnError, phase1_pip_seed.go) declined
 	// because the seed re-resolve observed a swallowed stage error OR touched an
@@ -111,6 +117,13 @@ var (
 	// degraded resolve, and it is permanent (the cell is marked and skipped).
 	// Exposed as snowplow_phase1_seed_skipped_declared_write_total.
 	pipSeedSkippedDeclaredWriteTotal atomic.Uint64
+
+	// #1795 — pipSeedSkippedRequesterIdentityTotal counts seed Puts declined because
+	// the body holds the identity it was resolved for (a nested widget that declares
+	// spec.identityContext) and the key does not fold it. Its own series, as the
+	// declared write: by design and permanent, not a degraded resolve.
+	// Exposed as snowplow_phase1_seed_skipped_requester_identity_total.
+	pipSeedSkippedRequesterIdentityTotal atomic.Uint64
 
 	// F.4 (design §3.2) — pipSeedFreshSkipTotal counts boot-scope seed targets
 	// fast-forwarded by the boot-only fresh-skip: a live (non-expired) L1 cell
@@ -298,6 +311,10 @@ func registerPIPMetrics() {
 		expvar.Publish("snowplow_phase1_seed_operational_fail_total", expvar.Func(func() any {
 			return pipSeedOperationalFailTotal.Load()
 		}))
+		// #1858 — seeds answered "type not served" (a permanent answer).
+		expvar.Publish("snowplow_phase1_seed_not_served_total", expvar.Func(func() any {
+			return pipSeedNotServedTotal.Load()
+		}))
 
 		// #102 GTTL-1 — seed Puts declined by the error-aware Put-gate (stage
 		// error / external touch). SEED-SCOPED; distinct from the refresher's
@@ -309,6 +326,10 @@ func registerPIPMetrics() {
 		// write (#903 F1). SEED-SCOPED, its own reason.
 		expvar.Publish("snowplow_phase1_seed_skipped_declared_write_total", expvar.Func(func() any {
 			return pipSeedSkippedDeclaredWriteTotal.Load()
+		}))
+		// #1795 — seed Puts declined because the body holds the requester's identity.
+		expvar.Publish("snowplow_phase1_seed_skipped_requester_identity_total", expvar.Func(func() any {
+			return pipSeedSkippedRequesterIdentityTotal.Load()
 		}))
 
 		// F.4 (design §3.2) — boot-scope seed targets fresh-skipped (live cell

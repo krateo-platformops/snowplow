@@ -21,7 +21,8 @@ const (
 	// forwarded: a krateo.* span carries at most 6 allowlisted attributes
 	// (its row of spanAllowlist: the 3 http.* keys, plus the 3 widget keys on
 	// krateo.widget.fetch, or
-	// krateo.interaction.abandoned on an interaction span; the claim family
+	// krateo.interaction.abandoned on an interaction span; the six
+	// krateo.page.ready keys; the claim family
 	// and outcome on krateo.agentiko.claim.unbacked; the method, status,
 	// route and A2A method on krateo.agentiko.a2a), and the browser fetch
 	// instrumentation adds about ten more, all dropped. 64 leaves room for

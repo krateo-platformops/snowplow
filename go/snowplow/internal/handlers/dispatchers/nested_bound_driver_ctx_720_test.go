@@ -223,7 +223,7 @@ var resolveEntryClass720 = map[string]string{
 	"restactions.go:restActionHandler.ServeHTTP": "customer",
 	"widgets.go:widgetsHandler.ServeHTTP":        "customer",
 	// --- inside a resolve in progress (inherits its caller's ctx) ---
-	"nested_call.go:ResolveNestedCall": "nested",
+	"nested_call.go:resolveNested": "nested",
 	// --- seam definitions ---
 	"dispatch_seams.go:var widgetsResolveFn":                "seam",
 	"phase1_walk_pagination.go:var paginationResolvePageFn": "seam",
@@ -240,6 +240,9 @@ var resolveEntryClass720 = map[string]string{
 	// #728 — found by the import-path match (apiref.Resolve): the RAFullList
 	// pin, called by seedOneWidget with its seed resolve ctx.
 	"phase1_pip_seed.go:seedRAFullListForWidget": "bg:cohort_seed",
+	// #1646 — the first-login lane resolves the class's nav widget under the SAME
+	// cohort seed ctx the seeds use (reseedCohortCtx -> withCohortSeedContext).
+	"landing_set.go:var laneResolveMenuFn": "bg:cohort_seed",
 	// --- discovery walk: the phase-1 boot walk (resolveNavigationRoot) and the
 	// engine's boot re-walk (engineBootRewalkCtx) ---
 	"phase1_walk.go:phase1Walker.walk": "bg:boot_walk,engine_boot",

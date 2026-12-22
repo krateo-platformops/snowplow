@@ -24,8 +24,8 @@
 // NO STAND-IN IN THE RESOLVE OR REFRESH PATH. The cold fill is the real
 // widgetsHandler.ServeHTTP; the refresh is the real resolveAndPopulateL1 ->
 // resolveOnceProd -> resolveWidgetForRefresh, driven by the real refresher (the
-// registered RefreshFunc only counts invocations before delegating). HasUAF and
-// the TTL cap come from the production Put's UAF sink. The seams: the dispatched
+// registered RefreshFunc only counts invocations before delegating). HasUAF
+// comes from the production Put's UAF sink. The seams: the dispatched
 // CR fetch, the dispatch RBAC gate, and the CRD-status validation hop (it needs
 // discovery).
 package dispatchers
@@ -140,7 +140,6 @@ func newUAFWidgetFixture(t *testing.T) *uafwFixture {
 	t.Helper()
 	t.Setenv("CACHE_ENABLED", "true")
 	t.Setenv("RESOLVED_CACHE_ENABLED", "true")
-	t.Setenv("UAF_RESOLVED_TTL_SECONDS", "300")
 	prev := xenv.TestMode()
 	xenv.SetTestMode(true)
 	t.Cleanup(func() { xenv.SetTestMode(prev) })
@@ -279,9 +278,10 @@ func newUAFWidgetFixture(t *testing.T) *uafwFixture {
 	if f.key == "" || !ok {
 		t.Fatalf("setup: the cold fill stored no widgets cell")
 	}
-	// The UAF cap and the stamp come from the production Put, not from this test.
-	if !e.Inputs.HasUAF || e.TTLOverride <= 0 {
-		t.Fatalf("setup: the production Put must stamp HasUAF from the UAF sink and cap the cell (HasUAF=%v TTLOverride=%v)",
+	// The stamp and the lifetime come from the production Put, not from this test
+	// (#1651: no TTLOverride, so the cell is keep-warm-eligible).
+	if !e.Inputs.HasUAF || e.TTLOverride != 0 {
+		t.Fatalf("setup: the production Put must stamp HasUAF from the UAF sink and set no TTLOverride (HasUAF=%v TTLOverride=%v)",
 			e.Inputs.HasUAF, e.TTLOverride)
 	}
 

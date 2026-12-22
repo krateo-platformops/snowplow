@@ -19,6 +19,8 @@ metadata:
   namespace: demo-system
   name: button-extras-inline-apiref
 spec:
+  # #1793: the request override of nsName only applies when nsName is declared.
+  keyExtras: [nsName]
   widgetData:
     actions: {}
     clickActionId: nop

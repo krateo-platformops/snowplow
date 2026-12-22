@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/itchyny/gojq"
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/endpoints"
 	"github.com/krateo-platformops/plumbing/env"
@@ -262,6 +263,14 @@ type resolveRun struct {
 	// without continueOnError. Written only by the orchestrator goroutine
 	// between stages (runStage after g.Wait), never by a worker.
 	failure *StageFailure
+	// notServed (#1858 review F6, not_served.go) holds the not-served
+	// candidates of every failure that can fail this resolve; notServedOther
+	// is set by any such failure that is not one. The StageFailure carries the
+	// candidates only when notServedOther is unset (finalFailure). Workers
+	// write them (recordItemErrorAs), hence notServedMu.
+	notServedMu    sync.Mutex
+	notServed      []*notServedCandidate
+	notServedOther bool
 	// narrow (#603 PR-2 SHADOW, narrow.go) records this resolve's list edges
 	// and how their calls were served; nil = plain recording.
 	narrow *narrowRun
@@ -413,6 +422,7 @@ func (r *resolveRun) recordItemErrorAs(reason string, mu *sync.Mutex, itemErrs *
 		// #709 — keep the status this item recorded, so a resolve whose
 		// RESTAction filter cannot produce a value reports it (stage_failure.go).
 		itemErrs.errs[i] = newStageItemFailure(id, accumVal, itemErr)
+		r.noteFailureForNotServed(itemErr)
 	}
 }
 
@@ -425,12 +435,11 @@ func (r *resolveRun) recordItemErrorAs(reason string, mu *sync.Mutex, itemErrs *
 // bump of the per-identity forbidden sink at the same site, for the same item,
 // as the stage-error bump. external is false: nothing was dialed.
 func (r *resolveRun) recordRBACDeny(dictMu *sync.Mutex, itemErrs *stageSlots, id string, i int, call httpcall.RequestOptions, deny error) {
-	msg := deny.Error()
 	var itemErr error
 	if !call.ContinueOnError {
 		itemErr = fmt.Errorf("api %s item %d failed: %w", id, i, deny)
 	}
-	r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, canonicalForbiddenBody(msg), errSample(deny), itemErr)
+	r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, canonicalForbiddenBody(canonicalAnswerOf(deny)), errSample(deny), itemErr)
 	notePerIdentityForbidden(r.ctx, false)
 }
 
@@ -439,8 +448,9 @@ func (r *resolveRun) recordRBACDeny(dictMu *sync.Mutex, itemErrs *stageSlots, id
 // error a stage without continueOnError would carry (never, by the classifier),
 // and a bump of the per-identity definite-answer sink at the same site, for the
 // same item, as the stage-error bump. Not external: branch C's SA dial is not an
-// external touch.
-func (r *resolveRun) recordDefiniteNotFound(dictMu *sync.Mutex, itemErrs *stageSlots, id string, i int, call httpcall.RequestOptions, msg string) {
+// external touch. notFound is definiteNotFoundMessage's canonical answer.
+func (r *resolveRun) recordDefiniteNotFound(dictMu *sync.Mutex, itemErrs *stageSlots, id string, i int, call httpcall.RequestOptions, notFound canonicalAnswer) {
+	msg := notFound.msg
 	var itemErr error
 	if !call.ContinueOnError {
 		itemErr = fmt.Errorf("api %s item %d failed: %s", id, i, msg)
@@ -448,7 +458,7 @@ func (r *resolveRun) recordDefiniteNotFound(dictMu *sync.Mutex, itemErrs *stageS
 	// #1319 — its own closed code (NotFoundForRequester, a denial for the
 	// client), not the NotFound a plain 404 reads: the errorKey body is the
 	// same canonical 404 Status.
-	r.recordItemErrorAs(StageReasonNotFoundForRequester, dictMu, itemErrs, id, i, call.ErrorKey, canonicalNotFoundBody(msg), ownSample(msg), itemErr)
+	r.recordItemErrorAs(StageReasonNotFoundForRequester, dictMu, itemErrs, id, i, call.ErrorKey, canonicalNotFoundBody(notFound), ownSample(msg), itemErr)
 	notePerIdentityForbidden(r.ctx, false)
 }
 
@@ -553,11 +563,15 @@ func (r *resolveRun) resolveStageEndpoint(id string, apiCall *templates.API, uaf
 	resolved, isSA, err := r.mapper.resolveOne(r.ctx, ref)
 	if err != nil {
 		r.auditEndpointUnresolved(apiCall, ref, err)
-		// #1476 — an unchanged failure of the same ref in this cell's
-		// generation logs once at ERROR, then DEBUG (failure_log.go).
-		r.log.Log(r.ctx, FailureLogLevel(r.ctx, slog.LevelError, endpointRefTarget(id, ref), FailureClassOf(err)),
+		// #1882 — an unchanged failure logs once at ERROR, then DEBUG, although
+		// its answer is never stored (endpoint_ref_failure.go). The line names the
+		// RESTAction and the stage, never the Secret or its namespace.
+		r.log.Log(r.ctx, r.endpointRefFailureLevel(id, apiCall, ref, err),
 			"unable to resolve api endpoint reference",
-			slog.String("name", id), slog.Any("ref", ref), redact.UpstreamErr(err))
+			slog.String("name", id),
+			slog.String("restaction_namespace", r.opts.RESTActionNamespace),
+			slog.String("restaction_name", r.opts.RESTActionName),
+			redact.UpstreamErr(withoutRequestURL(err)))
 		// #1115 — the endpointRef Secret read is a network exchange of this
 		// request: if the page budget ended it, the stage outcome reads
 		// Timeout (the truncating exit's Error ranks below it).
@@ -566,6 +580,7 @@ func (r *resolveRun) resolveStageEndpoint(id string, apiCall *templates.API, uaf
 		}
 		return endpoints.Endpoint{}, false, false, stageReturn
 	}
+	r.endpointRefResolved(id, apiCall, ref) // #1882: its next failure is a new one
 	// A nil ref resolved to the ctx-carried SA endpoint (isSA) or the per-user
 	// clientconfig: both are held. A named ref carries its own credential
 	// (resolveOne reports isSA only for a nil ref).
@@ -607,7 +622,7 @@ func stageHoldsCredential(uafActive bool, ref *templates.Reference) bool {
 // stage ignores its endpointRef, but naming one is still refused). Same
 // truncating posture as any endpoint-resolve failure (R-2 stageReturn); nothing
 // was read or dialed. The Secret name embeds a username, so it is not logged,
-// in clear or as a label (#1192).
+// in clear or as a label (#1192), nor is its namespace (#1882).
 func (r *resolveRun) refuseStageEndpointRef(id string, apiCall *templates.API) (refused bool) {
 	ref, templated := r.evalEndpointRef(apiCall.EndpointRef)
 	r.stageRef = ref
@@ -622,7 +637,8 @@ func (r *resolveRun) refuseStageEndpointRef(id string, apiCall *templates.API) (
 			slog.String("name", id),
 			slog.String("provenance", provenanceLabel(r.opts.Provenance)),
 			slog.Bool("templated", templated),
-			slog.String("namespace", ref.Namespace))
+			slog.String("restaction_namespace", r.opts.RESTActionNamespace),
+			slog.String("restaction_name", r.opts.RESTActionName))
 		return true
 	}
 	return false
@@ -665,7 +681,8 @@ func (r *resolveRun) evalEndpointRef(ref *templates.Reference) (*templates.Refer
 	if jqErr != nil {
 		bumpNondialJQError(nondialEndpointRefName)
 		r.log.Debug("endpoint_ref.name.jq_error",
-			slog.String("ref_name", ref.Name),
+			slog.String("restaction_namespace", r.opts.RESTActionNamespace),
+			slog.String("restaction_name", r.opts.RESTActionName),
 			redact.UpstreamErr(jqErr),
 		)
 		rendered = jqErr.Error() // byte-identical to evalJQ's pre-#341 swallow value
@@ -895,6 +912,8 @@ type stageCtx struct {
 	wireVerbose bool
 	ep          endpoints.Endpoint
 	calls       []httpcall.RequestOptions
+	// filterCode is the stage's filter, compiled once for all its items (#1915).
+	filterCode func() (*gojq.Code, error)
 	// thirdPartyDial: this stage's dial carries nothing of the requester, so a
 	// touch of it may qualify for the external-TTL opt-in (#1221, runStage).
 	thirdPartyDial bool
@@ -1012,6 +1031,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		out:         dict,
 		dict:        dict,
 		filter:      apiCall.Filter,
+		filterCode:  sc.filterCode,
 		uaf:         apiCall.UserAccessFilter,
 		apiCallName: apiCall.Name,
 		// PURE request extras (NOT dict — dict has accumulated upstream stage
@@ -1403,7 +1423,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			// still counted where it is recorded below (predial_total{denied},
 			// the stage-error and per-identity sinks).
 			regateDenied := isRegateDenied(ierr)
-			var definiteNF string
+			var definiteNF canonicalAnswer
 			var isDefiniteNF bool
 			if !regateDenied {
 				definiteNF, isDefiniteNF = classifyAuthorizedNotFound(call, ierr)
@@ -1414,6 +1434,13 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 				failLevel = expectedDenyLevel(r.ctx, stageFailureTarget(id, call.Path))
 			case isDefiniteNF:
 				failLevel = slog.LevelDebug
+			case stageReadNotServed(r.ctx, ierr):
+				// #1858 — the resolve's caller consumes the not-served answer
+				// and discovery says the read's type is not served
+				// (not_served.go): an answer about the cluster, not a fault,
+				// so INFO (below the production floor), not ERROR. A caller
+				// that does not consume it (a live request) asks nothing.
+				failLevel = FailureLogLevel(r.ctx, slog.LevelInfo, stageFailureTarget(id, call.Path), FailureClassOf(ierr))
 			default:
 				failLevel = FailureLogLevel(r.ctx, slog.LevelError, stageFailureTarget(id, call.Path), FailureClassOf(ierr))
 			}
@@ -1827,8 +1854,12 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		// failure unchanged since the cell's previous round DEBUG
 		// (failure_log.go). Every occurrence is still recorded and counted
 		// below.
-		ownDenied, isOwnDenied := classifyOwnDialForbidden(gctx, apiCall, call, res)
-		ownNotFound, isOwnNotFound := classifyOwnDialNotFound(gctx, apiCall, call, res)
+		// #1811 — each answer is rebuilt from the request's coordinates: its
+		// body (with the object it names) is recorded below, and everywhere
+		// else only its canonical text is read.
+		ownDeniedAns, isOwnDenied := classifyOwnDialForbidden(gctx, apiCall, call, res)
+		ownNotFoundAns, isOwnNotFound := classifyOwnDialNotFound(gctx, apiCall, call, res)
+		ownDenied, ownNotFound := ownDeniedAns.msg, ownNotFoundAns.msg
 		var failLevel slog.Level
 		switch {
 		case isOwnDenied:
@@ -1892,10 +1923,10 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		}
 		// F2 / N1 (classified above): the identity-free canonical bodies.
 		if isOwnDenied {
-			accumVal, bumpMsg, bump = canonicalForbiddenBody(ownDenied), ownDenied, ownSample(ownDenied)
+			accumVal, bumpMsg, bump = canonicalForbiddenBody(ownDeniedAns), ownDenied, ownSample(ownDenied)
 		}
 		if isOwnNotFound {
-			accumVal, bumpMsg, bump = canonicalNotFoundBody(ownNotFound), ownNotFound, ownSample(ownNotFound)
+			accumVal, bumpMsg, bump = canonicalNotFoundBody(ownNotFoundAns), ownNotFound, ownSample(ownNotFound)
 		}
 		var itemErr error
 		if !call.ContinueOnError {
@@ -2316,6 +2347,7 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 		wireVerbose: wireVerbose,
 		ep:          ep,
 		calls:       tmp,
+		filterCode:  stageFilterCode(apiCall.Filter),
 		// #1221 — PROVENANCE, never endpoint shape: a held credential is the SA or
 		// the requester's own clientconfig, and #1025 keeps a named ref off every
 		// per-user credential, so not held is a named endpoint's own credential. A
@@ -2409,12 +2441,8 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 	}
 	if requestGone {
 		// The stage did not run every item: a truncating exit, like the
-		// hard-error one above, and a stage error for the Put gates, so the
-		// partial result of a request nobody waits for is never stored. Not a
-		// stage failure for the caller (ResolveWithFailure: a caller
-		// cancellation is not one).
-		r.taintNarrow() // #603 PR-2: an errored resolve never narrows its list edges
-		r.stageErrSink.Bump(id, "the request ended before every item was dispatched")
+		// hard-error one above. Not a stage failure for the caller
+		// (ResolveWithFailure: a caller cancellation is not one).
 		r.log.Debug("api stage stopped: the request ended before every item was dispatched",
 			slog.String("name", id), slog.Int("items", len(tmp)))
 		stageTiming.IteratorElapsedMs = time.Since(iterStart).Milliseconds()
@@ -2620,14 +2648,16 @@ func resolveStages(ctx context.Context, opts ResolveOptions) (map[string]any, *S
 		// nothing: it never enters runStage (no endpoint, no workers).
 		if a := apiMap[id]; a != nil && a.Access != nil {
 			if r.runAccessStage(id, a) {
-				return r.dict, r.failure
+				r.recordStageStopped(id)
+				r.noteFailureForNotServed(nil)
+				return r.dict, r.finalFailure()
 			}
 			continue
 		}
 		if r.runStageTraced(id, apiMap) {
 			// A truncating exit: this stage failed (its own item errors, if
 			// any, already carry a more specific reason).
-			r.taintNarrow() // #603 PR-2
+			r.recordStageStopped(id)
 			// (runStageTraced recorded the stage's Error reason before ending its span.)
 			// #709 — a truncating exit is a failure of this stage whatever its
 			// continueOnError says. Reported by class only: the endpoint error
@@ -2638,7 +2668,8 @@ func resolveStages(ctx context.Context, opts ResolveOptions) (map[string]any, *S
 				r.failure = &StageFailure{Stage: id, Code: http.StatusInternalServerError,
 					Reason: string(response.StatusReasonInternalError), Message: "the stage could not be executed"}
 			}
-			return r.dict, r.failure
+			r.noteFailureForNotServed(nil) // #1858 F6: a truncation is not a candidate
+			return r.dict, r.finalFailure()
 		}
 	}
 
@@ -2656,7 +2687,57 @@ func resolveStages(ctx context.Context, opts ResolveOptions) (map[string]any, *S
 	// per-serve O(nodes) full-tree traversal (perf win).
 	//delete(dict, "slice")
 
-	return r.dict, r.failure
+	return r.dict, r.finalFailure()
+}
+
+// stageStoppedMsg is the stage-error text of a truncating exit: fixed, because
+// the cause (an endpoint error can name a credential Secret) is in the log line
+// the exit already wrote.
+const stageStoppedMsg = "the resolve stopped at this stage; the stages after it did not run"
+
+// recordStageStopped records the stage error of a truncating exit (#1902), for
+// every such exit at once: the request ended before the stage or during its
+// items, its endpoint could not be read, or a response could not be handled. The
+// stages after it never ran, so what the resolve returns is not the answer: with
+// no stage error a filter that tolerates the missing stages turns it into one,
+// and it is stored with no edge on anything those stages would have read. The
+// stage error is what every Put gate declines on (cache.PutGateVerdict).
+//
+// abortedResolve does not come here: it ran no stage at all, for a reason its
+// Aborted outcome names, and storing that is the published contract (#904).
+func (r *resolveRun) recordStageStopped(id string) {
+	r.taintNarrow() // #603 PR-2: an errored resolve never narrows its list edges
+	r.stageErrSink.Bump(id, stageStoppedMsg)
+}
+
+// noteFailureForNotServed records one failure that can fail this resolve: its
+// not-served candidates, or (none, or err nil: a failure no read answered) the
+// fact that some failure is not one (#1858 review F6).
+func (r *resolveRun) noteFailureForNotServed(err error) {
+	cands := candidatesOf(err)
+	r.notServedMu.Lock()
+	defer r.notServedMu.Unlock()
+	if len(cands) == 0 {
+		r.notServedOther = true
+		return
+	}
+	r.notServed = append(r.notServed, cands...)
+}
+
+// finalFailure is the resolve's StageFailure, carrying the not-served
+// candidates only when every failure that can fail the resolve is one.
+func (r *resolveRun) finalFailure() *StageFailure {
+	if r.failure == nil {
+		return nil
+	}
+	r.notServedMu.Lock()
+	defer r.notServedMu.Unlock()
+	if r.notServedOther {
+		r.failure.notServed = nil
+	} else {
+		r.failure.notServed = r.notServed
+	}
+	return r.failure
 }
 
 // discoverGroupResourcesFn is the package-private indirection over

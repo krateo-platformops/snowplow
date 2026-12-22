@@ -127,12 +127,59 @@ func (l *i37Log) reset() { l.mu.Lock(); l.seen = nil; l.mu.Unlock() }
 
 func (l *i37Log) count() int { l.mu.Lock(); defer l.mu.Unlock(); return len(l.seen) }
 
+// i37ServeDiscovery answers a GET of a group/version's discovery document
+// ("/api/v1", "/apis/<group>/<version>") as the apiserver does: the resources
+// of that group/version in the fixture, or 404 when it has none. It is not
+// logged: a consumer of the #1858 not-served answer may read it after a
+// NotFound to tell a missing object from an unserved type, and the dial this
+// harness measures is the object read. It reports whether it answered.
+func i37ServeDiscovery(w http.ResponseWriter, r *http.Request) bool {
+	seg := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	var gv schema.GroupVersion
+	switch {
+	case r.Method != http.MethodGet:
+		return false
+	case len(seg) == 2 && seg[0] == "api" && seg[1] == "v1":
+		gv = schema.GroupVersion{Version: "v1"}
+	case len(seg) == 3 && seg[0] == "apis":
+		gv = schema.GroupVersion{Group: seg[1], Version: seg[2]}
+	default:
+		return false
+	}
+	type res struct {
+		Name       string   `json:"name"`
+		Namespaced bool     `json:"namespaced"`
+		Kind       string   `json:"kind"`
+		Verbs      []string `json:"verbs"`
+	}
+	seen := map[string]bool{}
+	list := []res{}
+	for _, o := range i24Objects() {
+		if o.gvr.GroupVersion() != gv || seen[o.gvr.Resource] {
+			continue
+		}
+		seen[o.gvr.Resource] = true
+		list = append(list, res{o.gvr.Resource, o.ns != "", o.kind, []string{"get", "list", "watch"}})
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if len(list) == 0 {
+		w.WriteHeader(http.StatusNotFound)
+		return true
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"kind": "APIResourceList", "apiVersion": "v1",
+		"groupVersion": gv.String(), "resources": list})
+	return true
+}
+
 // i37APIServer serves the i24 fixture by the apiserver's own reading of each
 // routed request: a LIST (cluster-wide or in the namespace), a GET by name, or a
 // WATCH of either, which streams one ADDED event per object.
 func i37APIServer(t *testing.T, log *i37Log) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if i37ServeDiscovery(w, r) {
+			return // a group/version's discovery document, not a dial under test
+		}
 		c := i37Read(r)
 		log.add(c)
 		verb := i37Verb(r)

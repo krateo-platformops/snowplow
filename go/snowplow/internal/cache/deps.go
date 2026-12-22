@@ -47,6 +47,7 @@ import (
 	"context"
 	"github.com/krateo-platformops/snowplow/internal/workorigin"
 	"log/slog"
+	"math"
 	"os"
 	"strconv"
 	"sync"
@@ -148,7 +149,11 @@ func WithL1KeyContextFromEpoch(ctx context.Context, l1Key string, epoch uint64, 
 
 // loudFailEmptyL1Key implements the O15 empty-l1Key contract: panic in
 // test mode (so a missing-key regression cannot ship), WARN + counter in
-// production (the TTL outer net keeps the cache correct). The counter
+// production. #1724: there is NO TTL outer net behind this for a tracked entry,
+// and the entry cannot be marked incomplete because the key it would belong to
+// is exactly what was not threaded; the counter (dropped_no_key) is the detector,
+// and a non-zero reading is a wiring defect to fix, not a state to live with.
+// The counter
 // lives on the Deps() singleton; Deps() is always non-nil.
 func loudFailEmptyL1Key(ctx context.Context, callsite string) {
 	Deps().recordDroppedNoKey.Add(1)
@@ -160,7 +165,7 @@ func loudFailEmptyL1Key(ctx context.Context, callsite string) {
 		slog.String("subsystem", "cache"),
 		slog.String("callsite", callsite),
 		slog.String("hint", "dep edge dropped — L1 key was not threaded through; "+
-			"TTL purge keeps cache correct but stale-while-revalidate is degraded for this entry"),
+			"the resolve's own dependency set is incomplete for this entry (#1724: no TTL backstop for a tracked entry; fix the wiring)"),
 	)
 }
 
@@ -523,12 +528,23 @@ type DepKey struct {
 	Name      string
 }
 
-// keySet is the L1-key set stored under a forward DepKey bucket. A
-// sync.Map plus an atomic counter (so we can prune empty buckets
-// without scanning) keeps the cleanup path lock-free.
+// keySet is the L1-key set stored under a forward DepKey bucket: a sync.Map plus
+// an atomic count of its PLACES, so an empty bucket is found without a scan or a
+// lock (enterBucket, leaveBucket).
+//
+// THE LIFE OF A BUCKET (#1916). A key takes a place before it goes into keys and
+// gives it back after it left, so a key in keys means a bucket that is alive and
+// in the index. Whoever brings the count to 0 turns it into bucketDead in one
+// step; dead is for good. A record that meets a dead bucket starts again with a
+// fresh one, so no key can enter a bucket that no event looks at any more.
 type keySet struct {
-	keys  sync.Map // map[string]struct{}  (l1Key -> {})
+	keys  sync.Map // map[string]any  (l1Key -> its *depSet; struct{}{} until that is known)
 	count atomic.Int64
+	// floored (#1916) — the bucket's creator has given it the GVR's last-bump floor.
+	// Until then lastBumpSeq may lack an event the coordinate saw before the bucket
+	// existed (or in the bucket before this one), and the floor judges the coordinate
+	// (depMovedSince), as it did without a bucket.
+	floored atomic.Bool
 	// #375 (option c) — the generation of the LAST dep-event that touched this
 	// coordinate's bucket, stamped from the monotonic depEventSeq by the handler-only
 	// bumpCoordinateGen (R1: only on a real post-indexer OnObjectEvent, never on the
@@ -537,6 +553,13 @@ type keySet struct {
 	// DURING the resolve ⇒ PUT-THEN-REMARK. Atomic; read lock-free by the Put-check.
 	lastBumpSeq atomic.Uint64
 }
+
+// bucketDead is the count of a bucket that was empty once. Far enough below zero
+// that no number of records arriving at a dead bucket brings it back to life.
+const bucketDead = math.MinInt64 / 2
+
+// reserve takes a place in the bucket, or reports that the bucket is dead.
+func (ks *keySet) reserve() bool { return ks.count.Add(1) > 0 }
 
 // depEventSeq is the process-global monotonic dep-event sequence (#375 option c).
 // bumpCoordinateGen advances it once per real OnObjectEvent and stamps the value onto
@@ -558,6 +581,14 @@ type depGenSink struct {
 	// recordInternal appends to the child AND every ancestor, so the outer resolve's
 	// Put-check still sees every dep its nested content reads recorded.
 	parent *depGenSink
+	// edgeDropped (#1724) — an edge of THIS resolve's key was dropped at
+	// DEPS_MAX_RECORDS (recordInternal's cap branch), or can never be marked: the
+	// type is a version its CRD dropped, and nobody watches it (#1921,
+	// refuseUnservedVersion). The Put this resolve makes
+	// copies it onto the entry (putPreamble), so the entry is untracked for its
+	// whole life whatever became of the tracker-side marker. Owned by the resolve:
+	// it dies with the sink.
+	edgeDropped atomic.Bool
 	// seen dedups deps (a resolve re-Records the same coordinate many times, and every
 	// Record is appended to each ancestor sink). Lazily initialised under mu.
 	seen map[DepKey]bool // value: recorded under the sink's own key (#890)
@@ -752,6 +783,19 @@ type depSet struct {
 	// Holds a dmEntryClassIndex; 0 (the zero value) = not learned (yet), and
 	// the mark is then attributed "unknown".
 	classIdx atomic.Uint32
+	// incomplete (#1724) — at least one edge of this key was DROPPED at
+	// DEPS_MAX_RECORDS (recordInternal's cap branch). The key's dependency set
+	// is then not the whole of what its body read, so nothing can promise that
+	// every input change reaches it: the entry is UNTRACKED and keeps the TTL
+	// and max-entry-age bounds (EntryTracked). A drop is always remembered, even
+	// for a key with no edge yet (the cap branch creates the set), so a key whose
+	// first edge was dropped cannot become tracked by a later edge. Dies with
+	// the set (RemoveL1Key).
+	incomplete atomic.Bool
+	// gone (#1916) — the set is out of the reverse index and its edges are being
+	// taken out of their buckets (RemoveL1Key). Set before that walk starts, so an
+	// edge added to a set that is not gone yet is seen by the walk (addEdge).
+	gone atomic.Bool
 }
 
 // entryClassIdx returns the learned class index, or the unknown index when not
@@ -880,13 +924,11 @@ type DepTracker struct {
 	// ranging the forward map: a sync.Map walk over 90K+ edges on every OTLP
 	// collection is not a cost a gauge should carry.
 	//
-	// EXACT ACROSS THE CAP ROLLBACK (#242). recordInternal LoadOrStores a
-	// forward bucket and, if the record cap is then hit, rolls back the KEY
-	// inside it; the rollback also prunes the bucket WE just created when no
-	// concurrent Record has committed into it (!loadedBucket && count==0,
-	// CompareAndDelete-gated) and undoes the matching coordinates.Add(1). So an
-	// empty keySet is never left behind and `coordinates` counts only live
-	// buckets, whatever dropped_cap is.
+	// EXACT ACROSS THE CAP ROLLBACK (#242). A Record that hits the record cap
+	// takes its key out of the bucket and gives its place back; the last place
+	// given back removes the bucket and undoes the coordinates.Add(1)
+	// (leaveBucket). So an empty keySet is never left behind and `coordinates`
+	// counts only live buckets, whatever dropped_cap is.
 	coordinates atomic.Int64
 
 	// Falsifier counters (atomic; safe to read without holding anything).
@@ -1067,8 +1109,8 @@ func (d *DepTracker) SetRefreshHook(fn func(l1Key string, triggerGVR schema.Grou
 
 // Record stores an exact-object dependency edge: l1Key depends on
 // (gvr, namespace, name). Idempotent: repeated calls with the same
-// arguments are no-ops after the first. Sub-microsecond hot-path cost
-// (two sync.Map.LoadOrStore + two atomic.Add).
+// arguments are no-ops after the first. Sub-microsecond hot-path cost: a few
+// sync.Map operations and atomics, no lock of our own on the bucket.
 //
 // When the global record cap is reached, the call is silently dropped
 // (counter `record_dropped_cap_total` increments). The first cap-hit
@@ -1161,29 +1203,14 @@ func (d *DepTracker) recordInternalMode(ctx context.Context, l1Key string, dk De
 		d.tapCapture(l1Key, dk)
 	}
 	// Forward: DepKey -> *keySet[l1Key]
-	ksI, loadedBucket := d.forward.LoadOrStore(dk, &keySet{})
-	ks := ksI.(*keySet)
-	if !loadedBucket {
-		// A coordinate nothing depended on until now (#239).
-		d.coordinates.Add(1)
-		// #375 fix (ii) — a COLD bucket inherits the GVR's last-bump floor, read AFTER the
-		// bucket is published: bumpCoordinateGen raises the floor BEFORE it Loads buckets,
-		// so either its Load sees this bucket or this read sees its floor (seq-cst atomics).
-		storeMaxSeq(&ks.lastBumpSeq, d.gvrLastBumpSeq(dk.GVR))
-	}
-	if _, loaded := ks.keys.LoadOrStore(l1Key, struct{}{}); loaded {
+	ks, edge, held := d.enterBucket(dk, l1Key)
+	if held {
 		// #603 PR-2 — a plain re-record widens a narrowable list edge for good.
 		// The reverse value may not be in place yet (the committing Record is
 		// between its forward and reverse inserts): place it ourselves, so a
 		// plain record is never lost to that window.
 		if dk.Name == listWildcard && mode == recordPlain {
-			dsI, _ := d.reverse.LoadOrStore(l1Key, &depSet{})
-			ds := dsI.(*depSet)
-			if v, loadedV := ds.deps.LoadOrStore(dk, struct{}{}); loadedV {
-				noteReRecord(v, dk, mode)
-			} else {
-				ds.count.Add(1)
-			}
+			d.addEdge(ks, l1Key, dk, mode, ownSink)
 		}
 		// #890 FU-1 — the edge already existed (a refresher re-resolve of a resident
 		// key, a seed re-Put, two fills at once): this resolve's records are all
@@ -1191,7 +1218,15 @@ func (d *DepTracker) recordInternalMode(ctx context.Context, l1Key string, dk De
 		// write would find no identity to compare and take the full check.
 		if ownSink != nil {
 			if dsI, ok := d.reverse.Load(l1Key); ok {
-				ownSink.noteOwnDepSet(dsI.(*depSet))
+				ds := dsI.(*depSet)
+				ownSink.noteOwnDepSet(ds)
+				if edge != any(ds) {
+					// #1916 — the edge belongs to another edge set than the key's current
+					// one: a strip has taken the old set and has not reached this edge yet,
+					// or another record of it is not finished. It may go, and the set we
+					// noted would not show it.
+					ownSink.ownStripped.Store(true)
+				}
 			} else {
 				// No edge set to name (another record is between its forward and
 				// reverse inserts, or a strip just removed it): this resolve cannot
@@ -1202,57 +1237,60 @@ func (d *DepTracker) recordInternalMode(ctx context.Context, l1Key string, dk De
 		}
 		return // already recorded — idempotent no-op
 	}
+	fireDepRecordHook("entered", l1Key)
 	// At this point we are committing a NEW edge. Bound-check first.
 	if d.totalRecords.Load() >= d.maxRecords {
-		// Cap reached — roll back the LoadOrStore on the forward side.
+		// Cap reached — take the key out of the bucket again and give its place
+		// back; that removes the bucket if nobody else is in it (#242).
 		// In the rare race where the cap moves between the load and the
 		// add, we accept the off-by-one (worst case 1 extra record).
-		ks.keys.Delete(l1Key)
+		fireDepRecordHook("capped", l1Key)
+		if ks.keys.CompareAndDelete(l1Key, struct{}{}) {
+			d.leaveBucket(dk, ks)
+		} else {
+			// A strip of l1Key took the key out first. It gave the place back and
+			// counted a record out that was never counted in. (A key found here now
+			// belongs to another record, finished since, and stays.)
+			d.totalRecords.Add(1)
+		}
 		d.recordDroppedCap.Add(1)
-		// #242 — if WE created this bucket (!loadedBucket, so WE did the
-		// coordinates.Add(1) above) and no concurrent Record has committed an
-		// edge into it (ks.count is still 0 — the commit path at ks.count.Add(1)
-		// runs AFTER this cap check), the bucket is a phantom the coordinates
-		// gauge would over-read forever. Prune it, gating coordinates.Add(-1) on
-		// the CompareAndDelete success so a losing racer cannot double-count —
-		// the count-guarded pattern RemoveL1Key uses (#239). The residual
-		// check-then-delete race is the identical benign one accepted there.
-		if !loadedBucket && ks.count.Load() == 0 && d.forward.CompareAndDelete(dk, ks) {
-			d.coordinates.Add(-1)
-			notifyResolveMemosBucketGone(dk) // #883 F4 — the GVR floor judges dk now
+		// #1724 — a drop is ALWAYS remembered for the key, whether or not it has
+		// an edge yet: a key whose FIRST edge was dropped and that records a later
+		// one (once a slot frees) must not read as tracked with a lost edge. The
+		// set is created here if needed and dies with the key (RemoveL1Key); for a
+		// key that is never stored the reaper walk sweeps it (sweepDroppedMarkers),
+		// and the resolve's own sink has already carried the mark to the entry.
+		dsI, _ := d.reverse.LoadOrStore(l1Key, &depSet{})
+		dsI.(*depSet).incomplete.Store(true)
+		for s := depGenSinkFromContext(ctx); s != nil; s = s.parent {
+			if s.key == l1Key {
+				s.edgeDropped.Store(true) // the entry this resolve Puts carries the mark itself
+			}
 		}
 		if d.capWarned.CompareAndSwap(false, true) {
 			slog.WarnContext(ctx, "deps.record.cap_reached",
 				slog.String("subsystem", "cache"),
 				slog.Int64("max_records", d.maxRecords),
-				slog.String("hint", "subsequent records will be dropped silently — TTL purge keeps cache correct"),
+				slog.String("hint", "subsequent records will be dropped; an entry that loses an edge is UNTRACKED and keeps the TTL and max entry age (#1724), counted on untracked_incomplete_resident"),
 			)
 		}
 		return
 	}
-	ks.count.Add(1)
 	d.totalRecords.Add(1)
 	d.recordTotal.Add(1)
 
 	// Reverse: l1Key -> *depSet[DepKey]
-	dsI, loadedDS := d.reverse.LoadOrStore(l1Key, &depSet{})
-	ds := dsI.(*depSet)
-	if ownSink != nil {
-		ownSink.noteOwnDepSet(ds) // #890: the key's edge-set identity this resolve recorded into
-	}
-	if v, loaded := ds.deps.LoadOrStore(dk, initialEdgeValue(dk, mode)); !loaded {
-		ds.count.Add(1)
-	} else {
-		noteReRecord(v, dk, mode)
-	}
+	ds, created := d.addEdge(ks, l1Key, dk, mode, ownSink)
 	// #479 1b / #603 PR-0 — carry the key's depSet on the forward edge, so the
 	// mark loop reads the entry class off the edge it already ranges. A CAS from
 	// the placeholder only: if RemoveL1Key dropped the edge in between, nothing
 	// is resurrected. A depSet created HERE learns the class from a resident
 	// entry (content cells record AFTER their Put, so no class note reached
 	// them); a busy store lock just defers that to the next store's note.
-	ks.keys.CompareAndSwap(l1Key, struct{}{}, ds)
-	if !loadedDS {
+	if !ks.keys.CompareAndSwap(l1Key, struct{}{}, ds) && ownSink != nil {
+		ownSink.ownStripped.Store(true) // #1916: ds may be younger than that strip and not show it
+	}
+	if created {
 		d.storeMu.RLock()
 		store := d.store
 		d.storeMu.RUnlock()
@@ -1261,6 +1299,114 @@ func (d *DepTracker) recordInternalMode(ctx context.Context, l1Key string, dk De
 			d.classPeekLearned.Add(1)
 			ds.setEntryClass(class)
 		}
+	}
+}
+
+// enterBucket puts l1Key into dk's bucket. held reports that the key was in it
+// already, with the value its edge carries (the key's *depSet, or the placeholder);
+// otherwise this call added it, and it holds one place there.
+//
+// It ends (#1916): a retry follows only a dead bucket (dead when this call loaded
+// it, or since), and it takes that bucket out of the index itself, so the next turn
+// meets another one. A bucket dies only when its last place is given back, so for every
+// retry other goroutines took and gave back a place on this very coordinate in the
+// meantime. Nobody waits for anybody.
+func (d *DepTracker) enterBucket(dk DepKey, l1Key string) (ks *keySet, edge any, held bool) {
+	for {
+		ksI, ok := d.forward.Load(dk)
+		if !ok {
+			ksI, ok = d.forward.LoadOrStore(dk, new(keySet))
+		}
+		ks = ksI.(*keySet)
+		if !ok {
+			// A coordinate nothing depended on until now (#239).
+			d.coordinates.Add(1)
+			fireDepRecordHook("published", l1Key)
+			// #375 fix (ii) — a COLD bucket inherits the GVR's last-bump floor, read AFTER the
+			// bucket is published: bumpCoordinateGen raises the floor BEFORE it Loads buckets,
+			// so either its Load sees this bucket or this read sees its floor (seq-cst atomics).
+			// The same holds for an event that stamped the bucket before this one.
+			storeMaxSeq(&ks.lastBumpSeq, d.gvrLastBumpSeq(dk.GVR))
+			ks.floored.Store(true)
+		}
+		if edge, held = ks.keys.Load(l1Key); held {
+			return ks, edge, true // the common case, a refresh that reads what it read before
+		}
+		fireDepRecordHook("loaded", l1Key)
+		if !ks.reserve() {
+			d.dropDeadBucket(dk, ks)
+			continue
+		}
+		if edge, held = ks.keys.LoadOrStore(l1Key, struct{}{}); held {
+			d.leaveBucket(dk, ks) // another record of the same edge was faster
+		}
+		return ks, edge, held
+	}
+}
+
+// addEdge puts dk into l1Key's edge set and returns the set; created reports that
+// this call made it. ks is dk's bucket, with the key in it.
+//
+// A strip may take the set away meanwhile and be past dk already. The key would then
+// stay in the bucket with no set that names the edge, and nothing would ever take it
+// out (#1916). So the edge goes into the key's next set as well, unless the strip saw
+// it and the key is out of the bucket. Every repeat needs another strip of this key.
+// own learns every set, so the write knows that a strip came by and checks its edges:
+// the strip may still take this one.
+func (d *DepTracker) addEdge(ks *keySet, l1Key string, dk DepKey, mode recordMode, own *depGenSink) (ds *depSet, created bool) {
+	for {
+		dsI, loaded := d.reverse.LoadOrStore(l1Key, &depSet{})
+		ds, created = dsI.(*depSet), !loaded
+		fireDepRecordHook("set", l1Key)
+		if v, had := ds.deps.LoadOrStore(dk, initialEdgeValue(dk, mode)); had {
+			noteReRecord(v, dk, mode)
+		} else {
+			ds.count.Add(1)
+		}
+		if own != nil {
+			own.noteOwnDepSet(ds) // #890: the key's edge-set identity this resolve recorded into
+		}
+		if !ds.gone.Load() {
+			return ds, created
+		}
+		if _, in := ks.keys.Load(l1Key); !in {
+			return ds, created
+		}
+	}
+}
+
+// leaveBucket gives one place in dk's bucket back. The last one out marks the
+// bucket dead and removes it, which keeps the forward index from growing under
+// churn. A record that arrives between the two steps of the count revives the
+// bucket: then it is not empty, and it stays.
+func (d *DepTracker) leaveBucket(dk DepKey, ks *keySet) {
+	if ks.count.Add(-1) == 0 && ks.count.CompareAndSwap(0, bucketDead) {
+		d.dropDeadBucket(dk, ks)
+	}
+}
+
+// dropDeadBucket takes a dead bucket out of the index: the goroutine that marked
+// it, or a record that met it first. Only the one that removed it counts the
+// coordinate out (#239).
+func (d *DepTracker) dropDeadBucket(dk DepKey, ks *keySet) {
+	if d.forward.CompareAndDelete(dk, ks) {
+		d.coordinates.Add(-1)
+		notifyResolveMemosBucketGone(dk) // #883 F4 — the GVR floor judges dk now
+	}
+}
+
+// depRecordHook is a test seam (nil in production), fired where another goroutine
+// can come between two steps of a record: "published" (a new bucket is in the index,
+// without its floor), "loaded" (a bucket is loaded, the key not in it), "entered"
+// (the key is in, the record not finished) and "capped" (the cap refused the record),
+// none of them for an edge the key holds already; "set" (the key's edge set is picked
+// up, the edge not in it); and in a strip: "removed" (the key's edge set is out of the
+// index) and "stripped" (it is marked gone as well, its edges are still in the buckets).
+var depRecordHook atomic.Pointer[func(stage, l1Key string)]
+
+func fireDepRecordHook(stage, l1Key string) {
+	if fn := depRecordHook.Load(); fn != nil {
+		(*fn)(stage, l1Key)
 	}
 }
 
@@ -1676,7 +1822,8 @@ func containsGVR(gs []schema.GroupVersionResource, g schema.GroupVersionResource
 }
 
 // depMovedSince reports whether dk saw a dep event after seq: its bucket's lastBumpSeq,
-// or the GVR floor when no bucket exists (fix ii, conservative).
+// or the GVR floor when no bucket exists (fix ii, conservative) or its creator has
+// not given it that floor yet (#1916).
 // ContentCoordinateMovedSince reports whether a content cell's own coordinate
 // (gvr, namespace, name; name "" = the LIST) had a dep event after seq — the
 // same "moved" test the #375 Put-check applies, a cold coordinate checked
@@ -1691,7 +1838,9 @@ func ContentCoordinateMovedSince(gvr schema.GroupVersionResource, namespace, nam
 
 func (d *DepTracker) depMovedSince(dk DepKey, seq uint64) bool {
 	if ksI, ok := d.forward.Load(dk); ok {
-		return ksI.(*keySet).lastBumpSeq.Load() > seq
+		if ks := ksI.(*keySet); ks.floored.Load() {
+			return ks.lastBumpSeq.Load() > seq
+		}
 	}
 	return d.gvrLastBumpSeq(dk.GVR) > seq
 }
@@ -1971,6 +2120,81 @@ func (d *DepTracker) EdgesUnder(l1Key string) []DepKey {
 		return true
 	})
 	return out
+}
+
+// sweepDroppedMarkers removes the drop marks of keys that have no resident
+// entry and no edge: a drop for a key that is never stored must not leave a
+// permanent record (#1724). A key whose entry is resident keeps its mark until
+// RemoveL1Key; a resolve that drops an edge BEFORE its Put is covered by the sink
+// flag the entry copies (putPreamble), so sweeping its marker cannot untrack it.
+//
+// release is the store's releaseUnstored: it strips a key with no cell, under the store
+// lock. The lock is what makes this safe (#1916): a resolve may have picked the set up
+// for a new edge just now, and its write, which checks that its edges are all there,
+// must come after the whole strip or before it, never in the middle.
+func (d *DepTracker) sweepDroppedMarkers(release func(l1Key string)) {
+	if d == nil {
+		return
+	}
+	d.reverse.Range(func(k, v any) bool {
+		if ds := v.(*depSet); ds.count.Load() == 0 && ds.incomplete.Load() {
+			release(k.(string))
+		}
+		return true
+	})
+}
+
+// keyDepsComplete reports whether l1Key has a recorded dependency set with at
+// least one edge and no edge dropped at the record cap (#1724). It is the
+// dependency half of EntryTracked. Lock-free (one sync.Map load).
+func (d *DepTracker) keyDepsComplete(l1Key string) bool {
+	if d == nil || l1Key == "" {
+		return false
+	}
+	dsI, ok := d.reverse.Load(l1Key)
+	if !ok {
+		return false
+	}
+	ds := dsI.(*depSet)
+	return ds.count.Load() > 0 && !ds.incomplete.Load()
+}
+
+// keyDepsIncomplete reports whether an edge of l1Key was dropped at the record
+// cap (#1724). Lock-free.
+func (d *DepTracker) keyDepsIncomplete(l1Key string) bool {
+	if d == nil || l1Key == "" {
+		return false
+	}
+	dsI, ok := d.reverse.Load(l1Key)
+	return ok && dsI.(*depSet).incomplete.Load()
+}
+
+// keyDepsMovedSince reports whether any JUDGEABLE dependency of l1Key moved on
+// the dep-event sequence after seq (#1724 P3). Every informer event stamps its
+// buckets whether or not a dirty-mark followed (bumpCoordinateGen), so this is
+// the state-derived witness of a change a mark may have missed. A narrowable
+// list edge (*edgeInterest) is skipped: its marks are filtered on purpose
+// (#603), so a bump there proves nothing about a missed mark. Lock-free.
+func (d *DepTracker) keyDepsMovedSince(l1Key string, seq uint64) bool {
+	if d == nil || l1Key == "" {
+		return false
+	}
+	dsI, ok := d.reverse.Load(l1Key)
+	if !ok {
+		return false
+	}
+	moved := false
+	dsI.(*depSet).deps.Range(func(k, v any) bool {
+		if _, narrowable := v.(*edgeInterest); narrowable {
+			return true
+		}
+		if d.depMovedSince(k.(DepKey), seq) {
+			moved = true
+			return false
+		}
+		return true
+	})
+	return moved
 }
 
 // hasEdge reports whether an ABSENT verdict for dk can reach l1Key at all:
@@ -2339,7 +2563,8 @@ func (d *DepTracker) OnResourceTypeAvailable(gvr schema.GroupVersionResource) in
 }
 
 // OnResourceTypeRemoved is invoked by the CRD-DELETE event bridge
-// (triggerCRDDelete, crd_discovery_side_effect.go) when a CRD is removed
+// (triggerCRDDelete, crd_discovery_side_effect.go) when a CRD is removed, and
+// by retireUnservedVersion when a CRD stops serving one version (#1921),
 // at runtime — the original CRD-watch was deleted at v6 (0.30.223); the
 // bridge replaced it at Ship L (0.30.246). D2 (Ship D, 0.30.114).
 //
@@ -2716,28 +2941,16 @@ func (d *DepTracker) RemoveL1Key(l1Key string) {
 	// funnel): the resolve memo entries that served only this key go with it.
 	notifyResolveMemosL1Gone(l1Key)
 	ds := dsI.(*depSet)
+	fireDepRecordHook("removed", l1Key)
+	ds.gone.Store(true) // before the walk: see addEdge
+	fireDepRecordHook("stripped", l1Key)
 	ds.deps.Range(func(k, _ any) bool {
 		dk := k.(DepKey)
 		if ksI, ok := d.forward.Load(dk); ok {
 			ks := ksI.(*keySet)
 			if _, hit := ks.keys.LoadAndDelete(l1Key); hit {
-				newCount := ks.count.Add(-1)
+				d.leaveBucket(dk, ks)
 				d.totalRecords.Add(-1)
-				// Prune empty bucket — keeps the forward map from
-				// growing unboundedly under churn. The check-then-
-				// delete race is benign: a concurrent Record that
-				// hits the deleted bucket simply LoadOrStores a
-				// fresh keySet.
-				if newCount == 0 {
-					// #239: decrement only when WE removed the bucket, so a
-					// concurrent losing CompareAndDelete cannot double-count
-					// the coordinate's disappearance.
-					if d.forward.CompareAndDelete(dk, ks) {
-						d.coordinates.Add(-1)
-						// #883 F4 — the GVR floor judges dk from now on.
-						notifyResolveMemosBucketGone(dk)
-					}
-				}
 			}
 		}
 		return true

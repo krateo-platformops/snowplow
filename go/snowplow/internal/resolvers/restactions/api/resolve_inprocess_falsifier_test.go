@@ -271,6 +271,35 @@ func TestInProcessResolve_WidgetPath_Substitutes(t *testing.T) {
 	}
 }
 
+// #1795 — the gate selects by templates.RouteKey, as the /call dispatcher
+// does: a real widget kind (its own plural in the widgets group) reaches the
+// seam, and a "widgets" plural of some other group does not. RED before
+// #1795: the gate matched the resource "widgets", so a panel path was fed raw
+// and a foreign "widgets" CR was sent to the widget resolver.
+func TestInProcessResolve_RealWidgetKindPath_Substitutes_1795(t *testing.T) {
+	t.Setenv("CACHE_ENABLED", "true") // inProcessRun skips a cache-off run
+	for _, c := range []struct {
+		path, resource string
+		want           bool
+	}{
+		{"/apis/widgets.templates.krateo.io/v1beta1/namespaces/krateo-system/panels/inner-p", "panels", true},
+		{"/apis/widgets.templates.krateo.io/v1beta1/namespaces/krateo-system/buttons/inner-b", "buttons", true},
+		{"/apis/example.test/v1/namespaces/ns-a/widgets/not-a-krateo-widget", "widgets", false},
+	} {
+		stub := &seamStub{ret: []byte(`{"kind":"Panel","status":{"widgetData":{}}}`)}
+		stub.install(t)
+		r := inProcessRun(t)
+		call := httpcall.RequestOptions{RequestInfo: httpcall.RequestInfo{Path: c.path, Verb: ptr.To(http.MethodGet)}}
+		_, did, err := r.maybeResolveInProcess(ownClusterCtx(r.ctx), call, true)
+		if err != nil || did != c.want || (stub.calls.Load() != 0) != c.want {
+			t.Fatalf("%s: did=%v seam calls=%d err=%v, want substituted=%v", c.path, did, stub.calls.Load(), err, c.want)
+		}
+		if c.want && stub.lastRef.Resource != c.resource {
+			t.Fatalf("%s: seam ref resource = %q, want %q", c.path, stub.lastRef.Resource, c.resource)
+		}
+	}
+}
+
 // --- Option (ii): cache-OFF transparent fallback (Diego ruling 2026-06-22) --
 
 // TestInProcessResolve_CacheOff_ResolvesTransparently is the LOAD-BEARING

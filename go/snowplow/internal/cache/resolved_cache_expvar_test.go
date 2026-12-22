@@ -73,6 +73,7 @@ func TestResolvedCacheStatsByStat_ReportsLiveStore(t *testing.T) {
 		"entries", "bytes", "max_entries", "max_bytes",
 		"hit_total", "miss_total", "store_total",
 		"evict_lru_total", "evict_ttl_total", "evict_delete_total",
+		"evict_subscribed_total", "room_refused_total", // #1887
 		"evict_max_age_total",           // 1.12.6 C5 bounded lifetime
 		"evict_no_representative_total", // #444 refresher eviction: no in-class representative
 		"evict_unstorable_total",        // #1255 a later resolve proved the key unstorable
@@ -111,6 +112,12 @@ func TestResolvedCacheStatsByStat_ReportsLiveStore(t *testing.T) {
 		// one of them is readable alone (served/parsed is the reads-per-generation
 		// ratio; eager is the Put-time-Items population).
 		"lazy_items_parsed_total", "lazy_items_served_total", "lazy_items_eager_total",
+		// #1724 — change-driven expiry: the tracked population, the cap-dropped
+		// untracked one, the missed-mark heal, the orphan drop, the work an unread
+		// cell costs the refresher, and the reconcile audit's cursor.
+		"dep_events_degraded", "tracked_resident", "untracked_incomplete_resident", "missed_mark_healed_total",
+		"orphan_drop_total", "refresh_unread_since_put_total",
+		"reconcile_cursor_position", "reconcile_cursor_size", "reconcile_cursor_cycles_total",
 	}
 	for _, k := range want {
 		if _, ok := stats[k]; !ok {

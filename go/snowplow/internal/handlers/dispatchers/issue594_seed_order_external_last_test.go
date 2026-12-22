@@ -213,7 +213,7 @@ func TestI594_Arm5_NavUnitsExternalIsRecorded(t *testing.T) {
 	// A cut that lands entirely inside the external tail is the ACCEPTABLE
 	// shape: aborted <= external.
 	for i := 0; i < 8; i++ {
-		bootNavProgressState.unitProcessed(nil)
+		bootNavProgressState.unitProcessed(context.Background(), nil)
 	}
 	bootNavProgressState.cut()
 	snap = bootNavProgressState.snapshot()

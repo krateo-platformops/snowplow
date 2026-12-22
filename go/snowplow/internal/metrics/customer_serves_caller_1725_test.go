@@ -45,8 +45,8 @@ func TestCustomerServes1725_CallerClassAndDeclinedOnOTLP(t *testing.T) {
 		return
 	}
 	s0, c0, d0, attrs := collectKeyed()
-	if len(s0) != 2*4*3 || len(c0) != 2*9*3 || len(d0) != 2*3*len(cache.DeclineReasons) {
-		t.Fatalf("pre-populated series: served %d (want 24), cold %d (want 54), declined %d (want %d)", len(s0), len(c0), len(d0), 2*3*len(cache.DeclineReasons))
+	if len(s0) != 2*4*3 || len(c0) != 2*10*3 || len(d0) != 2*3*len(cache.DeclineReasons) {
+		t.Fatalf("pre-populated series: served %d (want 24), cold %d (want 60: 2 handlers x 10 causes incl. evicted_memory #1724 x 3 classes), declined %d (want %d)", len(s0), len(c0), len(d0), 2*3*len(cache.DeclineReasons))
 	}
 	for _, c := range dispatchers.CallerClasses {
 		if !attrs["caller_class"][c] {
@@ -67,7 +67,7 @@ func TestCustomerServes1725_CallerClassAndDeclinedOnOTLP(t *testing.T) {
 
 	dispatchers.RecordCustomerServeCallerForTest("restactions", "cold", "never_stored", "machine", "declared_write")
 	dispatchers.RecordCustomerServeCallerForTest("restactions", "cold", "declined", "machine", "declared_write")
-	dispatchers.RecordCustomerServeCallerForTest("widgets", "cold", "declined", "browser", "undeclared_extras")
+	dispatchers.RecordCustomerServeCallerForTest("widgets", "cold", "declined", "browser", "sensitive")
 	dispatchers.RecordCustomerServeCallerForTest("widgets", "fresh", "", "browser", "")
 	dispatchers.RecordCustomerServeCallerForTest("widgets", "cold", "never_stored", "unknown", "")
 	dispatchers.RecordCustomerServeCallerForTest("widgets", "cold", "never_stored", "wizard", "") // not a class: records nothing
@@ -99,7 +99,7 @@ func TestCustomerServes1725_CallerClassAndDeclinedOnOTLP(t *testing.T) {
 		"restactions|never_stored|machine": 1, "restactions|declined|machine": 1,
 		"widgets|declined|browser": 1, "widgets|never_stored|unknown": 1})
 	check("declined", moved(d0, d1), map[string]int64{
-		"restactions|machine|declared_write": 2, "widgets|browser|undeclared_extras": 1})
+		"restactions|machine|declared_write": 2, "widgets|browser|sensitive": 1})
 
 	// The existing expvar maps keep their shape (the bench parses them) and sum
 	// every caller; the dimension is the new keys.

@@ -379,9 +379,12 @@ func (w *depWatch) runDepEventWorker(respawns int) {
 				slog.String("site", "worker_loop"),
 				slog.Int("respawns", respawns),
 				slog.String("effect", "dep-event worker loop unwound OUTSIDE the per-event recover "+
-					"more than the re-spawn cap allows — STAYING DOWN. Event-driven L1 "+
-					"invalidation is degraded to TTL until restart."),
+					"more than the re-spawn cap allows — STAYING DOWN. No dependency event reaches "+
+					"the refresher until restart, so no cell is tracked any more (dep_events_degraded=1): "+
+					"every cell keeps its TTL and max entry age, and the missed-mark heal cannot see "+
+					"events either."),
 			)
+			depEventsDegraded.Store(true)
 			return
 		}
 		// log-ctx-waiver: worker: the dep-event worker goroutine
@@ -432,8 +435,9 @@ func (w *depWatch) handleDepEvent(k depEventKey) {
 			slog.String("name", k.name),
 			slog.Any("panic", rec),
 			slog.String("site", "on_object_event"),
-			slog.String("effect", "this coordinate's L1 action was LOST (stale until TTL, or until the "+
-				"next event / reconcile enqueues it again); the worker survived and continues"),
+			slog.String("effect", "this coordinate's L1 action was LOST (the cells that depend on it stay "+
+				"stale until the next event on it, the reconcile audit (a lost DELETE) or the reaper's "+
+				"missed-mark heal (an update) re-enqueues them, within one reaper tick); the worker survived and continues"),
 		)
 	}()
 
@@ -872,7 +876,8 @@ func (rw *ResourceWatcher) addEventPostSync(gvr schema.GroupVersionResource, w *
 		// O14: nil syncCh — a registration path skipped the allocation.
 		// Fail safe: drop (never propagate, never block). One-shot WARN.
 		w.noteNilSyncCh(gvr, "AddFunc fired with a nil syncCh — treating ADD as pre-sync (drop). "+
-			"A registration path bypassed the syncCh allocation; dep dirty-marks for this GVR are degraded to TTL.")
+			"A registration path bypassed the syncCh allocation; ADD events for this GVR are dropped, so no cell is tracked while this holds (dep_events_degraded=1) and every cell keeps its TTL and max entry age.")
+		depEventsDegraded.Store(true)
 		return false
 	}
 
@@ -980,4 +985,5 @@ func resetDepWatchForTest() {
 	}
 	depWatchInstance = nil
 	depWatchOnce = sync.Once{}
+	depEventsDegraded.Store(false) // #1724
 }
