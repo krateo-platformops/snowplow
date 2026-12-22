@@ -870,9 +870,11 @@ func (rw *ResourceWatcher) ensureResourceType(ctx context.Context, gvr schema.Gr
 	//
 	// #1882 (R1) — a type whose CRD serves it is registered without the question, and
 	// one whose APIService exists without the question about its group. The group list is
-	// up to 30 s old, so right after an install it says "absent"; the read that asks
-	// goes on to the apiserver, its (empty) list is stored, and with no informer nothing
-	// would ever refresh it.
+	// up to 30 s old, so right after an install it says "absent"; a read in the
+	// background goes on to the apiserver, its (empty) list is stored, and with no
+	// informer nothing would ever refresh it. The CRD's line is for the moment in which
+	// its APIService is not seen yet, and a page that never said "not installed": only
+	// such a page has no dependency on the APIService.
 	// "Not installed" goes the old way, on purpose: a CRD's creation event comes before
 	// its conditions are set, and it is the only event that makes the CRD bridge look
 	// for its types (the later status update changes no fingerprint). A type refused at

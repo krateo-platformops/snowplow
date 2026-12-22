@@ -30,6 +30,7 @@ import (
 	"github.com/krateo-platformops/plumbing/endpoints"
 	"github.com/krateo-platformops/plumbing/jwtutil"
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 )
@@ -502,15 +503,29 @@ func TestIssue1882N_E4_TheGroupIsAlreadyThere(t *testing.T) {
 	e.becomes(n1882Alice, "the first object", func(p map[string]n1882Part) bool { return p["agents"].Items == 1 })
 }
 
-// R1 — somebody opens the page for the first time right after an install: the CRD serves
-// the type, snowplow has not seen the APIService yet, and its list of groups is older than
-// the install. The API server answers with an empty list, which is stored and depends on
-// the type alone. If that read does not start the type's informer, nothing ever will: the
-// APIService comes too late for this page, and it stays empty for good.
-func TestIssue1882N_R1_AFirstVisitBeforeTheAPIServiceIsSeen(t *testing.T) {
+// R1 — a feature is installed: its CRD, and the object that makes a stored page ask for the
+// type. The page is refreshed at a moment at which the CRD serves the type, snowplow has
+// not seen the APIService yet, and its list of groups is older than the install. In the
+// background the API server's answer is stored: an empty list, which depends on the type
+// and on nothing that installs it, because the page never said "not installed". If that
+// read does not start the type's informer, nothing ever will, and the page stays empty for
+// good. (A visitor's own request to the API server is never stored, and a page that said
+// "not installed" before still depends on the APIService.)
+func TestIssue1882N_R1_ABackgroundReadBeforeTheAPIServiceIsSeen(t *testing.T) {
 	e := n1882Setup(t)
-	e.page(n1882Stage("agents", n1882Path(n1882Agents)))
-	e.watch(n1882CRDs, n1882APIs, h1RAGVR)
+	gate := map[string]any{"name": "gate", "path": "/api/v1/namespaces/team/configmaps", "verb": "GET", "filter": "[.gate.items[]?.metadata.name]"}
+	s := n1882Stage("agents", n1882Path(n1882Agents))
+	s["dependsOn"] = map[string]any{"name": "gate", "iterator": ".gate"}
+	e.page(gate, s)
+	e.watch(n1882CRDs, n1882APIs, h1RAGVR, c681CMs)
+	if a := e.visit(n1882Alice); a.reads != 0 || a.parts["agents"].Missing {
+		t.Fatalf("SETUP: the page must not ask for the type yet (%d requests): %+v", a.reads, a.parts["agents"])
+	}
+	if _, ok := e.stored(n1882Alice); !ok {
+		t.Fatal("SETUP: the page must be stored")
+	}
+	e.refresh(n1882Alice)
+
 	seq := cache.DepGenEpochNow()
 	e.set(e.served, n1882Agents, true)
 	e.set(e.listed, n1882Agents, true)
@@ -518,16 +533,19 @@ func TestIssue1882N_R1_AFirstVisitBeforeTheAPIServiceIsSeen(t *testing.T) {
 	i1126WaitFor(t, 20*time.Second, "SETUP: the CRD to be seen", func() bool {
 		return cache.ContentCoordinateMovedSince(n1882CRDs, "", n1882Agents.Resource+"."+n1882Agents.Group, seq)
 	})
-	if a := e.visit(n1882Alice); a.reads == 0 || a.parts["agents"].Missing || a.parts["agents"].Items != 0 {
-		t.Fatalf("SETUP: the first visit must read the empty list from the API server (%d requests): %+v", a.reads, a.parts["agents"])
+	e.apply(c681CMs, &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]any{"namespace": "team", "name": "agents-page"}}})
+	i1126WaitFor(t, 20*time.Second, "SETUP: the background to ask for the type", func() bool {
+		// A request, or the informer the read started, if that one was quicker.
+		return (e.count() > 0 || e.rw.IsRegistered(n1882Agents)) && cache.RefresherWorkSnapshot().Outstanding == 0
+	})
+	if got, ok := e.stored(n1882Alice); !ok || got["agents"].Missing || got["agents"].Error != nil || got["agents"].Items != 0 {
+		t.Fatalf("SETUP: the empty list must be stored (%v): %+v", ok, got["agents"])
 	}
-	if _, ok := e.stored(n1882Alice); !ok {
-		t.Fatal("SETUP: the empty list is stored")
-	}
-	e.refresh(n1882Alice)
+
 	e.apiService(n1882Agents, "true", false)
 	e.object(n1882Agents, "later")
-	e.becomes(n1882Alice, "the first object: the page stays empty for good (R1)", func(p map[string]n1882Part) bool { return reflect.DeepEqual(p["agents"].Names, []string{"later"}) })
+	e.becomes(n1882Alice, "the first object, so it stays empty for good (R1)", func(p map[string]n1882Part) bool { return reflect.DeepEqual(p["agents"].Names, []string{"later"}) })
 	i1126WaitFor(t, 20*time.Second, "RED #1882 (R1): the installed type to be watched", func() bool { return e.isWatched(n1882Agents) })
 }
 
