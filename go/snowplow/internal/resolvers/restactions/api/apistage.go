@@ -710,6 +710,12 @@ func apistageContentServeAttempt(
 	acceptInc := func(e *cache.ResolvedEntry, need uint64) bool {
 		lc := e.ListCell()
 		if lc == nil {
+			// #1928 — a plain copy that is older than the last change of its object is
+			// not an input: an answer stored from it now would never be corrected.
+			if !cache.AcceptContentCopy(ctx, e, gvr, ns, name) {
+				fillReason = contentFillChanged
+				return false
+			}
 			return true
 		}
 		v, ok := lc.Snapshot(need)
@@ -958,6 +964,7 @@ func apistageContentServeAttempt(
 				return nil, false, false, ctx, nil
 			}
 			envelope, parsed, haveParsed = res.envelope, res.parsed, res.haveParsed
+			cache.NoteContentAsOf(ctx, gvr, ns, name, flight.startSeq) // #1928: read before this reader began
 		}
 		if res.stored {
 			// The dep edge the leader Recorded on its accepted Put, on THIS reader's

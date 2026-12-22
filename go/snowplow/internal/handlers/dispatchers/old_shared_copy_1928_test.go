@@ -14,9 +14,15 @@ package dispatchers
 //	    prewarm's.
 //	S2  the copy of a list across namespaces: as snowplow stores it, and as a plain
 //	    copy, which it still is whenever a list cannot follow events.
+//	S3  the first answer begins while the change has its number and has not reached the
+//	    object's bucket: the old copy still looks unchanged, and the answer's own
+//	    beginning is not before the change.
 //
 // Control in every case: the answer that was stored before the change ends up fresh.
-// RED on main: S1 and S2.
+// RED on main: all of them.
+//
+// Mutations: accept a plain copy without a question → S1, S2 RED; do not note the age of
+// the copy → S3 RED.
 
 import (
 	"bytes"
@@ -52,6 +58,7 @@ func setup1928(t *testing.T, ra *unstructured.Unstructured, everywhere bool) *en
 	t.Cleanup(cache.ResetRefresherForTest)
 	e.ra = ra
 	e.create(t, h1RAGVR, ra)
+	e.create(t, h1RAGVR, ra1902(inner1902, map[string]any{})) // what S3's second stage names
 	if _, ch := e.rw.EnsureResourceType(h1RAGVR); ch != nil {
 		select {
 		case <-ch:
@@ -110,9 +117,9 @@ func sharedCopy1928(ns, name string) (*cache.ResolvedEntry, bool) {
 		CacheEntryClass: cache.CacheEntryClassApistage, Version: c681CMs.Version, Resource: c681CMs.Resource, Namespace: ns, Name: name}))
 }
 
-// afterTheChange changes the object, has first build the first answer for c681B, lets
-// the refresher finish, and checks both stored answers.
-func (e *env1928) afterTheChange(t *testing.T, ns, name string, plain bool, first func()) {
+// afterTheChange changes the object, has first build the first answer for c681B (it
+// returns what a visitor got), lets the refresher finish, and checks both stored answers.
+func (e *env1928) afterTheChange(t *testing.T, ns, name string, plain bool, first func() []byte) {
 	t.Helper()
 	e.change(t)
 	shared, ok := sharedCopy1928(ns, name)
@@ -128,11 +135,19 @@ func (e *env1928) afterTheChange(t *testing.T, ns, name string, plain bool, firs
 	if _, ok := e.cell(c681B, t); ok {
 		t.Fatal("PRECONDITION: the second answer was stored before")
 	}
-	first()
+	if got := first(); got != nil && !bytes.Contains(got, []byte(new1928)) {
+		t.Errorf("RED: a visitor who came after the change was answered with the old content: %s", s425Trunc(got))
+	}
+	e.finish(t)
+}
+
+// finish lets the held refresher work until it has nothing left to do: then both stored
+// answers must hold the new content.
+func (e *env1928) finish(t *testing.T) {
+	t.Helper()
 	if _, ok := e.cell(c681B, t); !ok {
 		t.Fatal("PRECONDITION: the first answer was not stored")
 	}
-
 	e.run()
 	if !k547WaitFor(t, 20*time.Second, "the refresh", func() bool {
 		body, ok := e.cell(c681A, t)
@@ -156,13 +171,14 @@ func TestOldSharedCopy1928_S1_OneObjectByName(t *testing.T) {
 			if _, ok := e.cell(c681A, t); !ok {
 				t.Fatal("PRECONDITION: the answer before the change was not stored")
 			}
-			e.afterTheChange(t, "pub", "p", true, func() {
+			e.afterTheChange(t, "pub", "p", true, func() []byte {
 				if who == "a visitor" {
-					e.call(t, c681B)
-					return
+					body, _ := e.call(t, c681B)
+					return body
 				}
 				var dials atomic.Int64
 				e.seed(t, seedTarget{Groups: c681B.groups}, c681SAServer(t, &dials).URL)
+				return nil
 			})
 		})
 	}
@@ -192,12 +208,61 @@ func TestOldSharedCopy1928_S2_AListAcrossNamespaces(t *testing.T) {
 				t.Fatal("PRECONDITION: there is no shared list")
 			}
 			warm, _ := cache.ClusterListCellCounters()
-			e.afterTheChange(t, "", "", plain, func() {
-				e.call(t, c681B)
+			e.afterTheChange(t, "", "", plain, func() []byte {
+				body, _ := e.call(t, c681B)
 				if got, _ := cache.ClusterListCellCounters(); got != warm+1 {
 					t.Fatalf("PRECONDITION: the second answer did not use the shared list (%d uses)", got-warm)
 				}
+				return body
 			})
 		})
 	}
+}
+
+func TestOldSharedCopy1928_S3_TheChangeHasItsNumberButHasNotReachedTheObject(t *testing.T) {
+	ra := ra1902(c681RA, map[string]any{"filter": filter1902, "api": []any{cmStage1902(""), nestedStage1902("cm")}})
+	e := setup1928(t, ra, false)
+	var betweenReadAndWrite atomic.Pointer[func()] // run by the second stage, after the ConfigMap was read
+	nested1902(t, func(context.Context, int64) string {
+		if f := betweenReadAndWrite.Swap(nil); f != nil {
+			(*f)()
+		}
+		return "one"
+	})
+	e.call(t, c681A)
+	if _, ok := e.cell(c681A, t); !ok {
+		t.Fatal("PRECONDITION: the answer before the change was not stored")
+	}
+
+	numbered, goOn := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(goOn) })
+	t.Cleanup(release)
+	var first atomic.Bool
+	t.Cleanup(cache.SetDepBumpHookForTest(func(stage string) {
+		if stage == "after_add" && first.CompareAndSwap(false, true) {
+			close(numbered)
+			<-goOn
+		}
+	}))
+	marks := cache.Deps().Stats().DirtyMarkTotal
+	for try := 0; !first.Load() && try < 5; try++ { // again if the watch was not there yet
+		e.update(t, c681CMs, c681CMObj("pub", "p", new1928))
+		k547WaitFor(t, 2*time.Second, "the change", first.Load)
+	}
+	select {
+	case <-numbered:
+	case <-time.After(time.Second):
+		t.Fatal("PRECONDITION: the change never arrived")
+	}
+	event := func() { // the change reaches the object and marks what depends on it
+		release()
+		if !k547WaitFor(t, 10*time.Second, "the marks", func() bool { return cache.Deps().Stats().DirtyMarkTotal > marks }) {
+			t.Error("PRECONDITION: the change marked nothing")
+		}
+	}
+	betweenReadAndWrite.Store(&event)
+	if body, _ := e.call(t, c681B); !bytes.Contains(body, []byte(old1928)) || betweenReadAndWrite.Load() != nil {
+		t.Fatalf("PRECONDITION: this answer was not built from the old copy: %s", s425Trunc(body))
+	}
+	e.finish(t)
 }
