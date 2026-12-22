@@ -810,6 +810,14 @@ type ResolvedCacheStore struct {
 
 	curBytes int64
 
+	// #1887 — watched_cells.go. tell: the watched keys the running critical section
+	// evicted for memory (unlockAndTell). evictSubscribedTotal counts them;
+	// roomRefusedTotal counts writes not stored because their own cell was the one
+	// that had to go.
+	tell                 []string
+	evictSubscribedTotal atomic.Uint64
+	roomRefusedTotal     atomic.Uint64
+
 	// Ship 4a (0.30.198) — PINNED resident region. maxResidentBytes is the
 	// separate byte budget for entries with ResolvedEntry.Pinned==true;
 	// curResidentBytes tracks the live resident weight. Resident entries are
@@ -1833,11 +1841,13 @@ func (c *ResolvedCacheStore) putPlain(ctx context.Context, provenanceKnown, outc
 	// Plain Put is never a re-mint (no ctx, exempt carriers) → freshMint=false.
 	samePrior := c.raLayerConfirmPriorLocked(key, equalPrior) // #406
 	replaced := c.replacedForOutcomeLocked(outcome, key)      // #1321
-	c.putCoreLocked(key, entry, bytes, extrasHash, c.currentGenLocked(key), false)
+	if !c.putCoreLocked(ctx, key, entry, bytes, extrasHash, c.currentGenLocked(key), false) {
+		return c.notStored(ctx, key) // #1887
+	}
 	c.reassertOwnEdgesLocked(ctx, key) // #890
 	layerRemarks := c.raLayerCommitLocked(ctx, provenanceKnown, key, samePrior, entry)
 	ksEnd := endKnownStaleOnPut(ctx, key) // #547/#734/#884 — see PutIfGen (no sink on a plain Put: a no-op)
-	c.mu.Unlock()
+	c.unlockAndTell()
 	ksEnd.afterUnlock(key)
 	noteStalePushPut(key, entry) // #1062 — replaces the stale serves this accepted Put corrects, before any publish
 	remarkLayerConsumers(layerRemarks)
@@ -1988,7 +1998,9 @@ func (c *ResolvedCacheStore) putIfGenWrite(ctx context.Context, key string, entr
 	clearRefreshSuppression(key)
 	samePrior := c.raLayerConfirmPriorLocked(key, equalPrior) // #406
 	replaced := c.replacedForOutcomeLocked(outcome, key)      // #1321
-	c.putCoreLocked(key, entry, bytes, extrasHash, capturedGen, false)
+	if !c.putCoreLocked(ctx, key, entry, bytes, extrasHash, capturedGen, false) {
+		return c.notStored(ctx, key) // #1887
+	}
 	c.reassertOwnEdgesLocked(ctx, key) // #890
 	layerRemarks := c.raLayerCommitLocked(ctx, true, key, samePrior, entry)
 	// #547/#884 — an accepted Put ends a KNOWN-STALE state (a newer mark leaves an
@@ -1996,7 +2008,7 @@ func (c *ResolvedCacheStore) putIfGenWrite(ctx context.Context, key string, entr
 	// body, so no reader sees the new body still flagged known-stale
 	// (endKnownStaleOnPut).
 	ksEnd := endKnownStaleOnPut(ctx, key)
-	c.mu.Unlock()
+	c.unlockAndTell()
 	ksEnd.afterUnlock(key)
 	noteStalePushPut(key, entry) // #1062 — replaces the stale serves this accepted Put corrects, before any publish
 	// #547 — a demand revalidation re-runs the customer cold path, whose terminal
@@ -2047,11 +2059,13 @@ func (c *ResolvedCacheStore) replaceIfGen(ctx context.Context, key string, entry
 	}
 	clearRefreshSuppression(key)
 	samePrior := c.raLayerConfirmPriorLocked(key, equalPrior) // #406
-	c.putCoreLocked(key, entry, bytes, extrasHash, capturedGen, false)
+	if !c.putCoreLocked(ctx, key, entry, bytes, extrasHash, capturedGen, false) {
+		return c.notStored(ctx, key).Stored() // #1887
+	}
 	c.reassertOwnEdgesLocked(ctx, key) // #890
 	layerRemarks := c.raLayerCommitLocked(ctx, true, key, samePrior, entry)
 	ksEnd := endKnownStaleOnPut(ctx, key) // #547/#734/#884 — see PutIfGen
-	c.mu.Unlock()
+	c.unlockAndTell()
 	ksEnd.afterUnlock(key)
 	noteStalePushPut(key, entry) // #1062 — replaces the stale serves this accepted Put corrects, before any publish
 	// #375 (option c) — see PutIfGen: PUT-THEN-REMARK on the accepted branch, off-lock.
@@ -2161,7 +2175,9 @@ func (c *ResolvedCacheStore) replaceIfGenRefresh(ctx context.Context, key string
 	}
 	clearRefreshSuppression(key)
 	samePrior := c.raLayerConfirmPriorLocked(key, equalPrior) // #406
-	c.putCoreLocked(key, entry, bytes, extrasHash, capturedGen, freshMint)
+	if !c.putCoreLocked(ctx, key, entry, bytes, extrasHash, capturedGen, freshMint) {
+		return c.notStored(ctx, key) // #1887
+	}
 	c.reassertOwnEdgesLocked(ctx, key) // #890
 	if freshMint {
 		c.noteRemintLocked(entry)
@@ -2171,7 +2187,7 @@ func (c *ResolvedCacheStore) replaceIfGenRefresh(ctx context.Context, key string
 	// dequeue stamp is in flight: the flag ends here, the window is still settled
 	// and sampled by the dequeue). See PutIfGen.
 	ksEnd := endKnownStaleOnPut(ctx, key)
-	c.mu.Unlock()
+	c.unlockAndTell()
 	ksEnd.afterUnlock(key)
 	// #1070 — measurement only: the accepted refresh Put, timed on the
 	// dirty-window clock with the rest of the refresh cycle (refresh_cycle.go).
@@ -2497,7 +2513,10 @@ func (c *ResolvedCacheStore) putPreamble(ctx context.Context, entry *ResolvedEnt
 // ReplaceIfGen, PutThenRemark and the raFullList Puts hardcode false
 // (single-setter), so keepwarm / seed / gvr-discovered / #258 / customer re-Puts
 // keep inheriting BornAt (the C5 / #259 max-age anchor is intact by construction).
-func (c *ResolvedCacheStore) putCoreLocked(key string, entry *ResolvedEntry, bytes int64, extrasHash string, gen uint64, freshMint bool) {
+//
+// It reports whether the cell is there: on a full store it can be the one that goes
+// (#1887). ctx is the write's.
+func (c *ResolvedCacheStore) putCoreLocked(ctx context.Context, key string, entry *ResolvedEntry, bytes int64, extrasHash string, gen uint64, freshMint bool) bool {
 	// #189 — a live entry supersedes any tombstone for its key.
 	delete(c.tombstones, key)
 	// #643 retire rule (a) — a Put proves the key cacheable: drop its
@@ -2602,8 +2621,8 @@ func (c *ResolvedCacheStore) putCoreLocked(key string, entry *ResolvedEntry, byt
 		c.storeTotal.Add(1)
 		c.bumpClassStoreLocked(apistage, widgetContent, raFullList)
 		c.noteEntryClassLocked(key, entry)
-		c.evictUntilUnderCapsLocked()
-		return
+		c.evictUntilUnderCapsLocked(ctx, el, false)
+		return c.index[key] == el
 	}
 
 	item := &lruItem{key: key, entry: entry, bytes: bytes, extrasHash: extrasHash, gen: gen, putSeq: storePutSeq.Add(1)}
@@ -2634,7 +2653,8 @@ func (c *ResolvedCacheStore) putCoreLocked(key string, entry *ResolvedEntry, byt
 	c.noteEntryClassLocked(key, entry)
 	noteSeedOriginInsertLocked(entry) // #841
 
-	c.evictUntilUnderCapsLocked()
+	c.evictUntilUnderCapsLocked(ctx, el, true)
+	return c.index[key] == el
 }
 
 // tombstone remembers a removed key's (bumped) generation for a bounded window
@@ -2751,7 +2771,7 @@ func (c *ResolvedCacheStore) reaccountEntry(key string, e *ResolvedEntry) {
 	}
 	b := entryBytes(e)
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlockAndTell()
 	el, ok := c.index[key]
 	if !ok {
 		return
@@ -2766,7 +2786,7 @@ func (c *ResolvedCacheStore) reaccountEntry(key string, e *ResolvedEntry) {
 		c.curBytes += b - item.bytes
 	}
 	item.bytes = b
-	c.evictUntilUnderCapsLocked()
+	c.evictUntilUnderCapsLocked(context.Background(), el, false)
 }
 
 // Len returns the number of entries currently held. Safe to call
@@ -2794,16 +2814,19 @@ func (c *ResolvedCacheStore) Bytes() int64 {
 // atomic and may drift between fields by a single call, which is fine
 // for log aggregation.
 type ResolvedCacheStats struct {
-	Entries          int
-	Bytes            int64
-	MaxEntries       int
-	MaxBytes         int64
-	HitTotal         uint64
-	MissTotal        uint64
-	StoreTotal       uint64
-	EvictLRUTotal    uint64
-	EvictTTLTotal    uint64
-	EvictMaxAgeTotal uint64 // 1.12.6 C5: evicted past RESOLVED_CACHE_MAX_ENTRY_AGE_SECONDS (Get-lazy + #248 reaper)
+	Entries       int
+	Bytes         int64
+	MaxEntries    int
+	MaxBytes      int64
+	HitTotal      uint64
+	MissTotal     uint64
+	StoreTotal    uint64
+	EvictLRUTotal uint64
+	// #1887 — watched_cells.go; see the store fields.
+	EvictSubscribedTotal uint64
+	RoomRefusedTotal     uint64
+	EvictTTLTotal        uint64
+	EvictMaxAgeTotal     uint64 // 1.12.6 C5: evicted past RESOLVED_CACHE_MAX_ENTRY_AGE_SECONDS (Get-lazy + #248 reaper)
 	// #444: evicted by the refresher because no in-class representative was found.
 	EvictNoRepresentativeTotal uint64
 	// #1255: evicted because a later resolve proved the key can no longer be stored.
@@ -2970,6 +2993,8 @@ func (c *ResolvedCacheStore) Stats() ResolvedCacheStats {
 		MissTotal:                    c.missTotal.Load(),
 		StoreTotal:                   c.storeTotal.Load(),
 		EvictLRUTotal:                c.evictLRUTotal.Load(),
+		EvictSubscribedTotal:         c.evictSubscribedTotal.Load(),
+		RoomRefusedTotal:             c.roomRefusedTotal.Load(),
 		EvictTTLTotal:                c.evictTTLTotal.Load(),
 		EvictMaxAgeTotal:             c.evictMaxAgeTotal.Load(),
 		EvictNoRepresentativeTotal:   c.evictNoRepresentativeTotal.Load(),
@@ -3619,38 +3644,36 @@ func (s ResolvedCacheStats) HitRate() float64 {
 //
 // Ship 4a (0.30.198) — PINNED (resident) entries are SKIPPED: the
 // transient entry-count cap (maxEntries) and the transient byte cap
-// (maxBytes) apply to TRANSIENT entries only, and the sweep walks from the
-// LRU tail toward the front, skipping any pinned element, evicting the
-// first TRANSIENT element it finds. Resident bytes/count have their OWN
+// (maxBytes) apply to TRANSIENT entries only. Resident bytes/count have their OWN
 // budget (maxResidentBytes), enforced at Put time by demote-to-transient —
 // the sweep never evicts a pinned cell (the prewarm-coverage contract,
 // feedback_zero_cold_navigations_hard_requirement). If EVERY remaining
 // entry is pinned the sweep terminates (no transient victim) — bounded, no
 // spin.
-func (c *ResolvedCacheStore) evictUntilUnderCapsLocked() {
-	transientEntries := c.order.Len() - c.residentEntries
-	for transientEntries > c.maxEntries || c.curBytes > c.maxBytes {
-		// Walk from the LRU tail toward the front to find the first
-		// non-pinned victim. A pinned entry is skipped (it lives in the
-		// resident region; LRU pressure must not touch it).
-		var victim *list.Element
-		for el := c.order.Back(); el != nil; el = el.Prev() {
-			item := el.Value.(*lruItem)
-			if item.entry != nil && item.entry.Pinned {
-				continue
-			}
-			victim = el
-			break
-		}
+//
+// #1887 — a cell an open page watches is spared while there is another one, and its
+// pages are told when it does go (memoryVictimLocked, watched_cells.go). written is
+// the cell the caller wrote, and it can be the one that goes; inserted says that it
+// was not there before, so its own request learns that nothing was stored and its
+// page needs no telling. Callers release the lock with unlockAndTell.
+func (c *ResolvedCacheStore) evictUntilUnderCapsLocked(ctx context.Context, written *list.Element, inserted bool) {
+	for c.order.Len()-c.residentEntries > c.maxEntries || c.curBytes > c.maxBytes {
+		victim, watched := c.memoryVictimLocked(ctx, written)
 		if victim == nil {
 			// No transient victim left — every entry is pinned. Stop; the
 			// transient caps cannot be satisfied further without touching
 			// resident cells, which is forbidden.
 			return
 		}
+		if watched && !(inserted && victim == written) {
+			c.evictSubscribedTotal.Add(1)
+			c.tell = append(c.tell, victim.Value.(*lruItem).key)
+		}
 		c.removeElementLocked(victim, absenceEvictedMemory)
 		c.evictLRUTotal.Add(1)
-		transientEntries--
+		if victim == written {
+			written = nil
+		}
 	}
 }
 

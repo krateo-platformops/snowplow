@@ -515,11 +515,23 @@ func TestIssue1882N_E3_TheTypeIsServedAfterTheLastEvent(t *testing.T) {
 	frames := e.refresh(n1882Alice)
 	e.object(n1882Agents, "first")
 	e.crd(n1882Agents, []string{"v1alpha2"}, "NamesAccepted", "Established")
+	seq := cache.DepGenEpochNow()
 	e.apiService(n1882Agents, "true", false)
 	key := e.key(n1882Alice)
+	// The last event has been counted, and nothing it caused is left: quiet for a while,
+	// because an event is counted a moment before it marks the page.
+	var quiet time.Time
 	i1126WaitFor(t, 20*time.Second, "SETUP: the refreshes to give up", func() bool {
 		_, _, stale := cache.KnownStale(key)
-		return stale && cache.RefresherWorkSnapshot().Outstanding == 0
+		if !stale || cache.RefresherWorkSnapshot().Outstanding != 0 ||
+			!cache.ContentCoordinateMovedSince(n1882APIs, "", n1882Agents.Version+"."+n1882Agents.Group, seq) {
+			quiet = time.Time{}
+			return false
+		}
+		if quiet.IsZero() {
+			quiet = time.Now()
+		}
+		return time.Since(quiet) > 300*time.Millisecond
 	})
 	if got, _ := e.stored(n1882Alice); !got["agents"].Missing {
 		t.Fatalf("SETUP: the page keeps its last answer: %+v", got["agents"])
