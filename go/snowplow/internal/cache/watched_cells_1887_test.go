@@ -26,12 +26,13 @@ func w1887Store(t *testing.T, cells int, bytes int64) *ResolvedCacheStore {
 	return c
 }
 
-// w1887As is a request of user; w1887Engine a background build.
+// w1887As is a request of user; w1887Engine a background build for somebody who
+// watches nothing.
 func w1887As(user string) context.Context {
 	return xcontext.BuildContext(context.Background(), xcontext.WithUserInfo(jwtutil.UserInfo{Username: user}))
 }
 
-var w1887Engine = WithBackgroundResolveOrigin(w1887As("alice"), BackgroundOriginCohortSeed)
+var w1887Engine = WithBackgroundResolveOrigin(w1887As("newcomer"), BackgroundOriginCohortSeed)
 
 func w1887Entry(body string) *ResolvedEntry {
 	return &ResolvedEntry{RawJSON: []byte(body), Inputs: &ResolvedKeyInputs{CacheEntryClass: "widgets"}}
@@ -283,6 +284,23 @@ func TestWatched1887_ACellSomebodyWithLittleWatchesIsNotTaken(t *testing.T) {
 	w1887Has(t, c, false, "own-1")
 }
 
+// A page that asks again for a cell it watches counts that cell once: Bob watches two,
+// Alice three.
+func TestWatched1887_ARefetchCountsItsOwnCellOnce(t *testing.T) {
+	c := w1887Store(t, 4, 1<<30)
+	hers := w1887Keys("alice", 3)
+	for _, k := range append(hers, "bob-there") {
+		w1887Put(c, w1887As("alice"), k)
+	}
+	w1887Watch(t, "alice", hers...)
+	w1887Watch(t, "bob", "bob-there", "bob-gone")
+	if !w1887Put(c, w1887As("bob"), "bob-gone") {
+		t.Error("RED: Bob's second cell was not stored although Alice watches three")
+	}
+	w1887Has(t, c, true, "bob-there", "bob-gone")
+	w1887Has(t, c, false, hers[0])
+}
+
 // A page that loads takes its places from the others, never from itself.
 func TestWatched1887_APageLoadsWholeIntoAnAllWatchedStore(t *testing.T) {
 	const n, widgets = 40, 16
@@ -313,6 +331,9 @@ func TestWatched1887_AWriteThatMayTakeNothingIsNotStored(t *testing.T) {
 	w1887Watch(t, "alice", "w", "not-there", "not-there-either")
 	if w1887Put(c, w1887Engine, "background") {
 		t.Error("RED: the background write was stored")
+	}
+	if w1887Put(c, w1887As("alice"), "alice-more") {
+		t.Error("RED: the write of who watches the most was stored")
 	}
 	w1887Has(t, c, true, "free", "w")
 	if !w1887Put(c, w1887As("bob"), "page") {
