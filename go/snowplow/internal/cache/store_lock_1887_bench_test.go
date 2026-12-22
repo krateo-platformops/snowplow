@@ -229,6 +229,21 @@ func BenchmarkStore1887_PutFullWatchedBusyHub(b *testing.B) {
 	b1887Arriving(b, func(i int) { b1887Put(c, b1887Cells+i) })
 }
 
+// The same without anybody opening or closing a page: what the watched cells cost by
+// themselves, apart from a busy hub.
+func BenchmarkStore1887_PutFullWatchedQuietHub(b *testing.B) {
+	b1887Hub(b)
+	c, keys := b1887Fill(b, b1887Cells)
+	for p := 0; p < 1000; p++ {
+		arm := make(map[string]struct{}, b1887Page)
+		for w := 0; w < b1887Page; w++ {
+			arm[keys[(p*b1887Page+w)*7919%5000]] = struct{}{}
+		}
+		b.Cleanup(SubscribeRefreshStreamAs(StaleSubject(fmt.Sprint("p", p)), arm).Unsub)
+	}
+	b1887Arriving(b, func(i int) { b1887Put(c, b1887Cells+i) })
+}
+
 // No real hub: pages opening and closing in an endless loop.
 func BenchmarkStore1887_HitEndlessOpenings(b *testing.B) {
 	b1887Hub(b)

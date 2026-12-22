@@ -144,7 +144,8 @@ hit path race-free — readers get an immutable `[]byte`.
   are watched than the store holds cells, no watched cell goes. From there on one can: to a customer's write,
   if everybody watching it watches more cells than the writer (the written one included), and its pages are told. Without such
   a cell the write is served and not stored, and carries no refresh key. Known limits near that
-  threshold (extra builds; keys without a cell count too) are listed in the file.
+  threshold (extra builds; keys without a cell count too) are listed in the file. Below it the store
+  takes no lock of the hub (`refreshBroadcaster.watched`).
 
 ### 3.1 Key structure — `ComputeKey`
 

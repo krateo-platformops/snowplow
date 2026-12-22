@@ -209,6 +209,105 @@ func TestWatched1887_WithoutLiveRefreshTheOldestGoes(t *testing.T) {
 	w1887Has(t, c, true, "b", "d")
 }
 
+// w1887View holds what the store reads without the hub's lock against the hub.
+func w1887View(t *testing.T) {
+	t.Helper()
+	h := refreshHub()
+	if refreshHubCurrent.Load() != h {
+		t.Fatal("RED: the store reads another hub")
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	n := 0
+	h.watched.Range(func(k, _ any) bool {
+		n++
+		if len(h.keySubs[k.(string)]) == 0 {
+			t.Errorf("RED: %v reads as watched, by nobody", k)
+		}
+		return true
+	})
+	if n != len(h.keySubs) || h.watchedKeys.Load() != int64(n) {
+		t.Errorf("RED: %d keys read as watched, counted %d, the hub has %d", n, h.watchedKeys.Load(), len(h.keySubs))
+	}
+}
+
+func TestWatched1887_TheStoreReadsWhatTheHubHas(t *testing.T) {
+	w1887Store(t, 4, 1<<30)
+	w1887View(t)
+	a := w1887Watch(t, "alice", "x", "y")
+	b := w1887Watch(t, "bob", "y", "z")
+	w1887View(t)
+	if n := refreshHubCurrent.Load().watchedKeys.Load(); n != 3 {
+		t.Errorf("RED: %d watched keys, want 3", n)
+	}
+	a.Unsub()
+	w1887View(t)
+	if _, open := refreshHubCurrent.Load().watched.Load("y"); !open {
+		t.Error("RED: y reads as unwatched although Bob's page is open")
+	}
+	b.Unsub()
+	w1887View(t)
+}
+
+// The hub's lock is not needed below the threshold: a page that takes long to open, or
+// a fan-out, holds up nobody who waits for the store.
+func TestWatched1887_TheStoreDoesNotWaitForTheHub(t *testing.T) {
+	c := w1887Store(t, 5, 1<<30)
+	for _, k := range []string{"w", "a", "b", "d", "e"} {
+		w1887Put(c, w1887As("bob"), k)
+	}
+	w1887Watch(t, "alice", "w")
+	h := refreshHub()
+	h.mu.Lock()
+	refreshHubMu.Lock()
+	wrote, read := make(chan struct{}), make(chan struct{})
+	go func() { w1887Put(c, w1887Engine, "f"); close(wrote) }()
+	go func() { // somebody else, who waits for the store's lock
+		for !c.Has("f") {
+			time.Sleep(time.Millisecond)
+		}
+		close(read)
+	}()
+	select {
+	case <-read:
+	case <-time.After(5 * time.Second):
+		t.Error("RED: the store waits for the hub")
+	}
+	refreshHubMu.Unlock()
+	h.mu.Unlock()
+	<-wrote
+	<-read
+	w1887Has(t, c, true, "w", "f")
+	w1887Has(t, c, false, "a")
+}
+
+// Pages can open while a write walks, until every cell is watched: the walk still ends,
+// after one round, and the rule for that case decides.
+func TestWatched1887_TheWalkEndsWhenEveryCellComesToBeWatched(t *testing.T) {
+	c := w1887Store(t, 3, 1<<30)
+	hers := w1887Keys("alice", 3)
+	for _, k := range hers {
+		w1887Put(c, w1887As("alice"), k)
+	}
+	w1887Watch(t, "alice", hers...)
+	h := refreshHub()
+	h.watched.Store("engine", struct{}{}) // the cell being written too
+	h.watchedKeys.Add(-3)                 // as the count was when the walk began
+	done := make(chan bool)
+	go func() { done <- w1887Put(c, w1887Engine, "engine") }()
+	select {
+	case stored := <-done:
+		if stored {
+			t.Error("RED: a background write took a watched cell")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("RED: the walk does not end")
+	}
+	h.watched.Delete("engine")
+	h.watchedKeys.Add(3)
+	w1887Has(t, c, true, hers...)
+}
+
 // ── at least as many cells watched as the store holds ────────────────────────
 
 // Alice keeps every cell open. Others get in nevertheless, she is told, and her
@@ -516,6 +615,7 @@ func TestWatched1887_ConcurrentUseEndsAndKeepsTheBounds(t *testing.T) {
 				}()
 			}
 			wg.Wait()
+			w1887View(t)
 			h := refreshHub()
 			h.mu.RLock()
 			if len(h.armedBy) != 0 || len(h.keySubs) != 0 {

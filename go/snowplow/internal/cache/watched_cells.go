@@ -66,44 +66,60 @@ func transientItem(el *list.Element) bool {
 
 // memoryVictimLocked returns the cell memory pressure takes next, by the rule above,
 // and whether an open page watches it. written is the cell the running write is about
-// (nil: none), ctx its resolve's context. nil: every cell is pinned. c.mu is held; it
-// takes h.mu for reading, and calls nothing that takes it again.
+// (nil: none), ctx its resolve's context. nil: every cell is pinned. c.mu is held.
+//
+// Below the threshold it takes no lock of the hub: it asks which keys are watched, not
+// by whom (refreshBroadcaster.watched). A page that opens during the walk is seen or
+// not, as if the write had come a moment earlier; the catch-up of its subscription
+// (#1324) tells it of a cell that went just before.
 func (c *ResolvedCacheStore) memoryVictimLocked(ctx context.Context, written *list.Element) (victim *list.Element, watched bool) {
-	h := refreshHub()
-	if h == nil { // no live refresh: nobody watches anything
-		for el := c.order.Back(); el != nil; el = el.Prev() {
-			if transientItem(el) {
-				return el, false
-			}
-		}
-		return nil, false
-	}
-	h.mu.RLock()
-	defer h.mu.RUnlock()
+	h := refreshHubCurrent.Load()
 	others := c.order.Len() - c.residentEntries
 	if written != nil && transientItem(written) {
 		others--
 	}
-	crowded := len(h.keySubs) >= others // else at least one of the others is unwatched
-	own, may := 0, true
-	if crowded {
-		own, may = h.mayTakeFromLocked(ctx, written)
-	}
-	if may {
-		for el := c.order.Back(); el != nil; {
+	if h == nil || h.watchedKeys.Load() < int64(others) { // at least one of the others is unwatched
+		var turned *list.Element // the first cell moved: met again, every cell came to be watched meanwhile
+		for el := c.order.Back(); el != nil && el != turned; {
 			older := el.Prev() // before el moves
 			if transientItem(el) {
-				subs := h.keySubs[el.Value.(*lruItem).key]
-				switch {
-				case len(subs) == 0:
+				if h == nil {
 					return el, false
-				case !crowded:
-					c.order.MoveToFront(el)
-				case el != written && h.allWatchMoreLocked(subs, own):
-					return el, true
+				}
+				if _, open := h.watched.Load(el.Value.(*lruItem).key); !open {
+					return el, false
+				}
+				c.order.MoveToFront(el)
+				if turned == nil {
+					turned = el
 				}
 			}
 			el = older
+		}
+	}
+	if h == nil {
+		return nil, false
+	}
+	return c.crowdedVictimLocked(ctx, h, written)
+}
+
+// crowdedVictimLocked is memoryVictimLocked from the threshold on. c.mu is held; it
+// takes h.mu for reading, and calls nothing that takes it again.
+func (c *ResolvedCacheStore) crowdedVictimLocked(ctx context.Context, h *refreshBroadcaster, written *list.Element) (victim *list.Element, watched bool) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if own, may := h.mayTakeFromLocked(ctx, written); may {
+		for el := c.order.Back(); el != nil; el = el.Prev() {
+			if !transientItem(el) {
+				continue
+			}
+			subs := h.keySubs[el.Value.(*lruItem).key]
+			if len(subs) == 0 {
+				return el, false
+			}
+			if el != written && h.allWatchMoreLocked(subs, own) {
+				return el, true
+			}
 		}
 	}
 	if written == nil || !transientItem(written) {

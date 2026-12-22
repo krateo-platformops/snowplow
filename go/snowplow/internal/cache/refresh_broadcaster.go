@@ -72,9 +72,10 @@
 // either); the per-subscriber drain goroutines take only s.pmu and never
 // h.mu, the coalesce timers take cmu and release it before fanning out, and
 // the hub takes no store lock, so there is no inversion against the
-// d.storeMu -> c.mu eviction path (S10). KEEP IT SO: the store reads the hub under
-// its own lock when it evicts for memory (c.mu -> refreshHubMu, h.mu; #1887,
-// watched_cells.go), so anything that took c.mu under a hub lock would deadlock.
+// d.storeMu -> c.mu eviction path (S10). KEEP IT SO: where at least as many
+// keys are watched as the store holds cells, the store reads the hub under its own
+// lock when it evicts for memory (c.mu -> h.mu; #1887, watched_cells.go; below that it
+// takes no hub lock), so anything that took c.mu under a hub lock would deadlock.
 // Every customer waits for c.mu, so h.mu is held for maps and sends only. The fan-out loops hold only an
 // RLock and do NO I/O inside it; every sink send is a non-blocking
 // select/default under pmu, so no lock is ever held across a blocking send
@@ -320,7 +321,13 @@ type refreshBroadcaster struct {
 	keySubs map[string]map[uint64]*refreshSub
 	// armedBy counts, per subject, the keys armed on all its connections (#1887).
 	armedBy map[string]int
-	next    uint64
+	// watched holds the keys of keySubs and watchedKeys their number, both changed
+	// under mu with keySubs and READ WITHOUT IT: the store asks them at every eviction
+	// under its own lock, which every customer waits for, and mu is held for as long as
+	// a page with a hundred widgets takes to open (#1887, watched_cells.go).
+	watched     sync.Map
+	watchedKeys atomic.Int64
+	next        uint64
 
 	// coalesce state (#484 trailing edge): one window per ARMED key with an
 	// emit inside the last coalesce interval, guarded by cmu (a separate lock
@@ -346,7 +353,8 @@ type coalesceWindow struct {
 
 var (
 	refreshHubInstance *refreshBroadcaster
-	refreshHubMu       sync.Mutex // guards lazy construction + reset-for-test
+	refreshHubCurrent  atomic.Pointer[refreshBroadcaster] // refreshHubInstance, to be read without refreshHubMu
+	refreshHubMu       sync.Mutex                         // guards lazy construction + reset-for-test
 )
 
 // refreshHub returns the process-wide broadcaster, or nil when the
@@ -369,6 +377,7 @@ func refreshHub() *refreshBroadcaster {
 			armedBy: map[string]int{},
 			windows: map[string]*coalesceWindow{},
 		}
+		refreshHubCurrent.Store(refreshHubInstance)
 	}
 	return refreshHubInstance
 }
@@ -385,6 +394,8 @@ func (h *refreshBroadcaster) armLocked(s *refreshSub, l1Key string) {
 	if m == nil {
 		m = map[uint64]*refreshSub{}
 		h.keySubs[l1Key] = m
+		h.watched.Store(l1Key, struct{}{})
+		h.watchedKeys.Add(1)
 	}
 	m[s.id] = s
 }
@@ -401,6 +412,8 @@ func (h *refreshBroadcaster) disarmLocked(s *refreshSub, l1Key string) {
 		delete(m, s.id)
 		if len(m) == 0 {
 			delete(h.keySubs, l1Key)
+			h.watched.Delete(l1Key)
+			h.watchedKeys.Add(-1)
 			// Nobody is armed for the key any more: its coalesce window has
 			// no one to owe a trailing emit to (lock order h.mu -> cmu).
 			h.stopWindow(l1Key)
@@ -1538,6 +1551,7 @@ func resetRefreshBroadcasterForTest() {
 	refreshHubMu.Lock()
 	old := refreshHubInstance
 	refreshHubInstance = nil
+	refreshHubCurrent.Store(nil)
 	refreshHubMu.Unlock()
 	if old != nil {
 		old.mu.Lock()
