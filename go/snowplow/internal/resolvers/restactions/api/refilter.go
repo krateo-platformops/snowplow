@@ -158,6 +158,11 @@ type refilterResult struct {
 	// set was being resolved. The empty answer goes to nobody: it is neither a
 	// denial nor a stage failure, and the caller records neither.
 	ClientCanceled bool
+	// CutShort (#1902): the resolve's context ended while the items were checked.
+	// Past that point no per-item expression can be evaluated, so the items not
+	// yet checked are neither allowed nor denied: Kept is not the answer. Like
+	// ResourcesUnresolved, a stage failure the caller records.
+	CutShort bool
 }
 
 // uafUserInfoMissingMsg / uafSAEndpointUnavailableMsg are the #760 stage-error
@@ -166,6 +171,9 @@ const (
 	uafUserInfoMissingMsg       = "userAccessFilter: no requester identity on the resolve; every item dropped (fail-closed)"
 	uafSAEndpointUnavailableMsg = "userAccessFilter: the service-account endpoint could not be acquired; the stage is served empty (fail-closed)"
 )
+
+// uafCutShortMsg is the stage-error text for CutShort: a fixed class.
+const uafCutShortMsg = "userAccessFilter: the request ended before every item was checked; the rest were dropped (fail-closed)"
 
 // uafResourcesUnresolvedMsg is the stage-error text for ResourcesUnresolved: a
 // fixed class, never the expression's value (it reaches the decline log).
@@ -432,8 +440,14 @@ func refilterSlice(ctx context.Context, log *slog.Logger, username string, group
 			calls++
 			if permitted {
 				kept = append(kept, item)
-			} else {
-				dropped++
+				continue
+			}
+			dropped++
+			if ctx.Err() != nil {
+				// #1902 — the context ended: this item and every one after it
+				// would be denied for that alone (the expressions run on ctx).
+				// Stop; the caller reports it (uafCutShort).
+				return kept, dropped, calls
 			}
 		default:
 			// Unhandleable item type (int, nil, nested array, …).
@@ -444,6 +458,12 @@ func refilterSlice(ctx context.Context, log *slog.Logger, username string, group
 	}
 	return kept, dropped, calls
 }
+
+// uafCutShort reports whether a refilter's drops can come from the end of ctx
+// rather than from a denial (#1902). Read right after the refilter: under an
+// ended ctx a denial cannot be told from an expression that did not run, so an
+// item denied as the ctx ends counts as cut.
+func uafCutShort(ctx context.Context, dropped int) bool { return dropped > 0 && ctx.Err() != nil }
 
 // uafRBACMemoKey is the tuple that fully determines a single EvaluateRBAC
 // verdict WITHIN one refilterSlice invocation — the perf/uaf-refilter-
@@ -1103,6 +1123,7 @@ func applyUserAccessFilterOnPig(ctx context.Context, pig map[string]any, dict ma
 				res.Dropped++
 				pig[stageName] = map[string]any{}
 			}
+			res.CutShort = uafCutShort(ctx, res.Dropped)
 			return res
 		}
 		items, ok := itemsRaw.([]any)
@@ -1119,6 +1140,7 @@ func applyUserAccessFilterOnPig(ctx context.Context, pig map[string]any, dict ma
 		res.Kept = len(kept)
 		res.Dropped = dropped
 		res.EvaluateRBACCalls = calls
+		res.CutShort = uafCutShort(ctx, dropped)
 
 	case []any:
 		kept, dropped, calls := refilterSlice(ctx, log, user.Username, user.Groups, uaf, resources, v)
@@ -1126,6 +1148,7 @@ func applyUserAccessFilterOnPig(ctx context.Context, pig map[string]any, dict ma
 		res.Kept = len(kept)
 		res.Dropped = dropped
 		res.EvaluateRBACCalls = calls
+		res.CutShort = uafCutShort(ctx, dropped)
 
 	default:
 		log.Log(ctx, FailureLogLevel(ctx, slog.LevelWarn, "uaf.shape\x00"+stageName, fmt.Sprintf("result:%T", raw)),
