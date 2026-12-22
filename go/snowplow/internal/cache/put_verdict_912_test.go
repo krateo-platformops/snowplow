@@ -30,7 +30,7 @@ func freshSinks(st *StageErrorSink, f *PerIdentityForbiddenSink, ext *ExternalTo
 func TestIssue912_V1_PutGateVerdictPerInput(t *testing.T) {
 	type in struct {
 		stage, forbStage, forbExt, ext int64
-		write                          bool
+		write, identity                bool
 		class                          string
 	}
 	sinks := func(c in) PutGateSinks {
@@ -42,6 +42,9 @@ func TestIssue912_V1_PutGateVerdictPerInput(t *testing.T) {
 		if c.write {
 			g.External.MarkDeclaredWrite()
 		}
+		if c.identity {
+			g.External.MarkRequesterIdentity()
+		}
 		return g
 	}
 	cases := []struct {
@@ -52,6 +55,10 @@ func TestIssue912_V1_PutGateVerdictPerInput(t *testing.T) {
 		{"nothing recorded", in{class: "restactions"}, PutVerdict{decision: PutStore}},
 		{"declared write", in{write: true, class: "restactions"}, PutVerdict{decision: PutDeclinePermanent, reason: PutReasonDeclaredWrite}},
 		{"declared write beats everything", in{write: true, stage: 2, ext: 3, class: "restactions"}, PutVerdict{decision: PutDeclinePermanent, reason: PutReasonDeclaredWrite}},
+		{"the requester's identity (#1795)", in{identity: true, class: "restactions"}, PutVerdict{decision: PutDeclinePermanent, reason: PutReasonRequesterIdentity}},
+		{"a declared write beats the requester's identity", in{write: true, identity: true, class: "restactions"}, PutVerdict{decision: PutDeclinePermanent, reason: PutReasonDeclaredWrite}},
+		{"the requester's identity beats an external touch", in{identity: true, ext: 1, class: "widgets"}, PutVerdict{decision: PutDeclinePermanent, reason: PutReasonRequesterIdentity}},
+		{"the requester's identity beside a denial that alone would store", in{identity: true, stage: 1, forbStage: 1, class: "restactions"}, PutVerdict{decision: PutDeclinePermanent, reason: PutReasonRequesterIdentity}},
 		{"stage error", in{stage: 1, class: "restactions"}, PutVerdict{decision: PutDeclineTransient, reason: PutReasonStageError}},
 		{"stage error beside an external touch", in{stage: 1, ext: 1, class: "restactions"}, PutVerdict{decision: PutDeclinePermanent, reason: PutReasonStageError}},
 		{"external touch", in{ext: 1, class: "restactions"}, PutVerdict{decision: PutDeclinePermanent, reason: PutReasonExternal}},
@@ -64,10 +71,10 @@ func TestIssue912_V1_PutGateVerdictPerInput(t *testing.T) {
 			t.Errorf("%s: verdict %+v, want %+v", c.name, got, c.want)
 		}
 	}
-	// A declared write is not an external touch.
-	g := sinks(in{write: true})
+	// Neither mark is an external touch.
+	g := sinks(in{write: true, identity: true})
 	if g.External.Count() != 0 || GenuineExternal(g.External, g.Forbidden) != 0 {
-		t.Fatalf("#912 RED: MarkDeclaredWrite counted an external touch (%d)", g.External.Count())
+		t.Fatalf("#912 RED: a mark counted an external touch (%d)", g.External.Count())
 	}
 }
 
@@ -125,6 +132,13 @@ func TestIssue912_V2_GatedWritesRefuseADecliningVerdict(t *testing.T) {
 	if v := declared.WithExternalTTL(true); v.Store() {
 		t.Fatalf("#915 RED: the external-TTL opt-in stored a resolve that declares a write: %+v", v)
 	}
+	id := &ExternalTouchedSink{}
+	id.BumpThirdParty()
+	id.MarkRequesterIdentity()
+	identity := PutGateVerdict(freshSinks(nil, nil, id), "widgets")
+	if v := identity.WithExternalTTL(true); v.Store() || v.StorableUnderExternalTTL() {
+		t.Fatalf("#1795 RED: the external-TTL opt-in stored a body with the requester's identity: %+v", v)
+	}
 	stage := &StageErrorSink{}
 	stage.Bump("s", "boom")
 	stageExt := PutGateVerdict(freshSinks(stage, nil, ext), "widgets")
@@ -135,7 +149,7 @@ func TestIssue912_V2_GatedWritesRefuseADecliningVerdict(t *testing.T) {
 
 	ctx := context.Background()
 	full := map[string]any{"items": []any{}}
-	for name, v := range map[string]PutVerdict{"zero": zero, "declared write": declared, "stage error": stageExt, "external": external, "unobserved": unobserved} {
+	for name, v := range map[string]PutVerdict{"zero": zero, "declared write": declared, "requester identity": identity, "stage error": stageExt, "external": external, "unobserved": unobserved} {
 		c := newResolvedCache(10, 1<<20, time.Hour)
 		entry := func() *ResolvedEntry { return &ResolvedEntry{RawJSON: []byte(`{}`)} }
 		// k6/k7 are live entries so a REPLACE has something it could replace.

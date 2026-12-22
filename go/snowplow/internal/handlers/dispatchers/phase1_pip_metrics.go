@@ -118,6 +118,13 @@ var (
 	// Exposed as snowplow_phase1_seed_skipped_declared_write_total.
 	pipSeedSkippedDeclaredWriteTotal atomic.Uint64
 
+	// #1795 — pipSeedSkippedRequesterIdentityTotal counts seed Puts declined because
+	// the body holds the identity it was resolved for (a nested widget that declares
+	// spec.identityContext) and the key does not fold it. Its own series, as the
+	// declared write: by design and permanent, not a degraded resolve.
+	// Exposed as snowplow_phase1_seed_skipped_requester_identity_total.
+	pipSeedSkippedRequesterIdentityTotal atomic.Uint64
+
 	// F.4 (design §3.2) — pipSeedFreshSkipTotal counts boot-scope seed targets
 	// fast-forwarded by the boot-only fresh-skip: a live (non-expired) L1 cell
 	// already existed under the production key, so the resolve + Put were
@@ -319,6 +326,10 @@ func registerPIPMetrics() {
 		// write (#903 F1). SEED-SCOPED, its own reason.
 		expvar.Publish("snowplow_phase1_seed_skipped_declared_write_total", expvar.Func(func() any {
 			return pipSeedSkippedDeclaredWriteTotal.Load()
+		}))
+		// #1795 — seed Puts declined because the body holds the requester's identity.
+		expvar.Publish("snowplow_phase1_seed_skipped_requester_identity_total", expvar.Func(func() any {
+			return pipSeedSkippedRequesterIdentityTotal.Load()
 		}))
 
 		// F.4 (design §3.2) — boot-scope seed targets fresh-skipped (live cell

@@ -8,8 +8,9 @@
 //
 //	S1c — no subscriber armed ⇒ a DELETE eviction publishes nothing and the
 //	      broadcaster counters stay flat (the bench/cleanup zero-cost claim).
-//	S1d — a TTL eviction (resolved.go Get, the TTLOverride/max-age site) and
-//	      an LRU eviction (Put over cap) emit NOTHING to an armed subscriber.
+//	S1d — a TTL eviction (resolved.go Get, the TTLOverride/max-age site) emits
+//	      NOTHING to an armed subscriber, and memory pressure spares its cell
+//	      (#1887; the rest of that rule: watched_cells_1887_test.go).
 //	S12 — MEASURED per-entry cost of the hub's reverse index at N subscribers
 //	      × M keys (heap delta, not an estimate; design §6.3 takes this number).
 
@@ -116,25 +117,24 @@ func TestRefreshEviction_S1d_TTLAndLRU_Silent(t *testing.T) {
 	})
 
 	t.Run("lru", func(t *testing.T) {
-		d, store := evictionHarness(t, 1, time.Hour) // cap 1 entry: the 2nd Put evicts the 1st
+		d, store := evictionHarness(t, 1, time.Hour) // cap 1 entry: there is no room for a 2nd
 		const key = "L1_s1d_lru"
 		putSelf(store, d, key, gvr, "ns", "lru")
 		ch, unsub := SubscribeRefresh(map[string]struct{}{key: {}})
 		defer unsub()
 
 		putSelf(store, d, "L1_s1d_other", gvr, "ns", "other")
-		if _, ok := store.Get(key); ok {
-			t.Fatalf("S1d precondition: the entry was not LRU-evicted at cap 1")
+		if _, ok := store.Get(key); !ok {
+			t.Fatalf("S1d RED: a write at cap 1 evicted the cell an open page watches")
 		}
-		if st := store.Stats(); st.EvictLRUTotal < 1 {
-			t.Fatalf("S1d precondition: evict_lru_total=%d want >=1", st.EvictLRUTotal)
+		if store.Has("L1_s1d_other") {
+			t.Fatalf("S1d precondition: two cells at cap 1")
 		}
 		if got, ok := drainOne(t, ch, 150*time.Millisecond); ok {
-			t.Fatalf("S1d RED: an LRU eviction published %q to an armed subscriber — resolved.go's cap "+
-				"eviction site must stay silent", got)
+			t.Fatalf("S1d RED: %q was announced although the watched cell is there", got)
 		}
 		if _, del, _, _ := RefreshBroadcasterCounters(); del != 0 {
-			t.Fatalf("S1d RED: delivered=%d after an LRU eviction, want 0", del)
+			t.Fatalf("S1d RED: delivered=%d, want 0", del)
 		}
 	})
 

@@ -8,7 +8,7 @@ import (
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
-	"github.com/krateo-platformops/snowplow/internal/handlers/dispatchers"
+	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/redact"
 )
 
@@ -91,11 +91,7 @@ func dispatcherForMethod(handlers map[string]http.Handler, dispatchMethod string
 			}
 			gvr := gv.WithResource(res)
 
-			// #1850 — the routing is dispatchers.HandlerKey, the one the prewarm
-			// walk also classifies a declared child with.
-			key := dispatchers.HandlerKey(gv, res)
-
-			h, ok := handlers[key]
+			h, ok := handlers[templatesv1.RouteKey(gvr)]
 			if !ok {
 				log.WarnContext(req.Context(), "handler not found", slog.String("gvr", gvr.String()))
 				next.ServeHTTP(wri, req)

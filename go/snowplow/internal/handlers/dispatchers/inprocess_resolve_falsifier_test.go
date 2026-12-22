@@ -21,6 +21,7 @@ import (
 	templates "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	restactionsapi "github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 )
 
@@ -92,28 +93,36 @@ func TestInProcess_DepEdgeLandsOnOuterKey(t *testing.T) {
 	}
 }
 
-// TestInProcess_WidgetArm_SeamResolves — the seam's WIDGET arm: a widgets-GVR
-// ref routes through widgets.Resolve (not the RESTAction decode). The legacy
-// loopback was RESTAction-only; the direct-path mechanism adds this arm. Here
-// we drive ResolveNestedCall with a widgets-resource ref against a seeded
-// widget and assert it does NOT error with a RESTAction-decode failure (the
-// pre-arm behaviour) and returns a non-empty envelope.
-//
-// NOTE: a full widget resolve needs the widget informer + apiRef chain; this
-// falsifier asserts the ARM SELECTION (widgets GVR → widgets.Resolve path, no
-// RESTAction mis-decode), which is the load-bearing branch logic. The
-// resolver-side widget-path acceptance is also covered by
-// api.TestInProcessResolve_WidgetPath_Substitutes.
+// TestInProcess_WidgetArm_SeamSelectsWidgetsResolve — the seam selects its arm
+// by RouteKey, the key the /call dispatcher routes by. Every widget kind (each
+// its own plural in the widgets group) keys the widget handler, a RESTAction
+// keys the RESTAction handler, and both keys are the ones All() serves. Until
+// #1795 the arm matched the resource "widgets", which no widget kind has; the
+// behaviour through a real widget is pinned by
+// TestIssue1795_NestedResolve_RealWidgetKindIsResolved.
 func TestInProcess_WidgetArm_SeamSelectsWidgetsResolve(t *testing.T) {
-	// The seam branches on got.GVR.Resource. We assert the branch constants
-	// are the canonical CRD plurals so the arm selection cannot silently
-	// drift (a wrong literal would route a widget through the RESTAction
-	// decode → garbage, the exact bug the proposal's #4 reject guards).
-	if nestedResolveRestActionsResource != "restactions" {
-		t.Fatalf("seam RESTAction arm resource = %q, want restactions", nestedResolveRestActionsResource)
+	for _, res := range []string{"panels", "buttons", "tables", "pages"} {
+		gvr := schema.GroupVersionResource{Group: "widgets.templates.krateo.io", Version: "v1beta1", Resource: res}
+		if got := templates.RouteKey(gvr); got != templates.RouteWidgets {
+			t.Fatalf("RouteKey(%s) = %q, want %q", gvr, got, templates.RouteWidgets)
+		}
 	}
-	if nestedResolveWidgetsResource != "widgets" {
-		t.Fatalf("seam widget arm resource = %q, want widgets", nestedResolveWidgetsResource)
+	ra := schema.GroupVersionResource{Group: "templates.krateo.io", Version: "v1", Resource: "restactions"}
+	if got := templates.RouteKey(ra); got != templates.RouteRESTActions {
+		t.Fatalf("RouteKey(%s) = %q, want %q", ra, got, templates.RouteRESTActions)
+	}
+	for _, other := range []schema.GroupVersionResource{
+		{Version: "v1", Resource: "configmaps"},
+		{Group: "composition.krateo.io", Version: "v1", Resource: "githubscaffoldings"},
+	} {
+		if _, routed := All()[templates.RouteKey(other)]; routed {
+			t.Fatalf("RouteKey(%s) = %q routes to a resolve handler; want the raw arm", other, templates.RouteKey(other))
+		}
+	}
+	for _, k := range []string{templates.RouteRESTActions, templates.RouteWidgets} {
+		if _, ok := All()[k]; !ok {
+			t.Fatalf("All() has no handler for route key %q", k)
+		}
 	}
 }
 

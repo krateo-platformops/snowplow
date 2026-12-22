@@ -25,7 +25,7 @@ import (
 var widgetResolveNonCellSites = map[string]string{
 	"phase1_walk.go:walk": "hands the resolved widget to populateWidgetContentL1, which Puts the content cell " +
 		"and records its edges (checked below)",
-	"nested_call.go:ResolveNestedCall": "an inline child resolved under its PARENT's key: the parent's Put " +
+	"nested_call.go:resolveNested": "an inline child resolved under its PARENT's key: the parent's Put " +
 		"records the parent's edges, and the child's refs ride its path-decode union (#61, widgets_inline.go)",
 }
 
