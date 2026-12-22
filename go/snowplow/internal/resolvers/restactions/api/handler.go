@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"sync"
 
+	"github.com/itchyny/gojq"
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/ptr"
 	templates "github.com/krateo-platformops/snowplow/apis/templates/v1"
@@ -80,9 +82,47 @@ type jsonHandlerOptions struct {
 	// declines on, and the Error stage outcome. Set by the resolver for its
 	// own stage; nil-safe.
 	stageFailed func(msg string)
+	// filterCode, when set, is filter compiled once for all the items of the stage
+	// (#1915, stageFilterCode). nil compiles it here.
+	filterCode func() (*gojq.Code, error)
 	// collect, when set, receives the stage value the merge would have folded
 	// into out[key] (#1713: an iterator worker's slot); nil merges at once.
 	collect func(tmp any)
+}
+
+// evalFilter runs the stage filter q over pig: EvalValue's outcomes and error
+// texts, with the program compiled at most once per stage.
+func (opts jsonHandlerOptions) evalFilter(ctx context.Context, q string, pig map[string]any) (any, bool, error) {
+	if opts.filterCode == nil {
+		return EvalValue(ctx, q, pig, jqsupport.ModuleLoader())
+	}
+	code, err := opts.filterCode()
+	if err != nil {
+		return nil, false, err
+	}
+	return EvalValueCompiled(ctx, code, pig)
+}
+
+// stageFilterCode returns the stage filter's program, compiled when the first
+// item asks for it (#1915; it was compiled again for every item). A stage whose
+// items never answer compiles nothing, and a filter that does not compile gives
+// every item the same error.
+//
+// The filter is the author's text for every item: path, payload and headers are
+// rendered per item, the filter is not.
+//
+// WHY SHARING IS SAFE. A program is immutable and each run has its own state
+// (EvalValueCompiled). Its constants are shared by the items' values, which are
+// read-only already: a filter returns parts of its input, and that is the content
+// cell every user is served from. The program is dropped with the stage: caching it
+// across resolves would share its constants between requests (#1285 left that out).
+func stageFilterCode(filter *string) func() (*gojq.Code, error) {
+	if filter == nil {
+		return nil
+	}
+	return sync.OnceValues(func() (*gojq.Code, error) {
+		return CompileJQ(*filter, jqsupport.ModuleLoader())
+	})
 }
 
 // stageEnvelopeCheck is the E6 behavioural chokepoint (#603 §1, #674): every
@@ -287,7 +327,7 @@ func jsonHandlerCore(ctx context.Context, opts jsonHandlerOptions, tmp any) erro
 		// context.Background(), the one context the gojq fork does not poll
 		// before every opcode (execute.go:24) — run 23.
 		jq := slowcall.Start(ctx, slowcall.PhaseJQ)
-		v, ok, err := EvalValue(context.Background(), q, pig, jqsupport.ModuleLoader())
+		v, ok, err := opts.evalFilter(context.Background(), q, pig)
 		jq.End()
 		switch {
 		case errors.Is(err, ErrMultiYield):
