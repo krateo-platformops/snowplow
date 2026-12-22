@@ -36,6 +36,7 @@ import (
 	"github.com/krateo-platformops/plumbing/jwtutil"
 	"github.com/krateo-platformops/snowplow/internal/handlers/middleware"
 	"github.com/krateo-platformops/snowplow/internal/objects"
+	restapi "github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	"github.com/krateo-platformops/snowplow/internal/tracing"
 	"go.opentelemetry.io/otel"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -154,6 +155,8 @@ func TestIssue1184_StageFailure_LogsTheServerSpansTraceID(t *testing.T) {
 
 // A resolveRun method with no context parameter: its context is the run's.
 func TestIssue1184_EndpointResolveFailure_UsesTheRunsContext(t *testing.T) {
+	restapi.ResetEndpointRefFailuresForTest() // the line is ERROR once per RESTAction and stage (#1882)
+	t.Cleanup(restapi.ResetEndpointRefFailuresForTest)
 	ra := in443RA("ref-1184", i729Filter, map[string]any{"name": "crd", "verb": "GET", "path": i1184Path,
 		"endpointRef": map[string]any{"name": "no-such-endpoint-1184", "namespace": psAuthnNS}})
 	f := in443Setup(t, &unstructured.Unstructured{Object: ra})

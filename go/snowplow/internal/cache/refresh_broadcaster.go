@@ -72,7 +72,11 @@
 // either); the per-subscriber drain goroutines take only s.pmu and never
 // h.mu, the coalesce timers take cmu and release it before fanning out, and
 // the hub takes no store lock, so there is no inversion against the
-// d.storeMu -> c.mu eviction path (S10). The fan-out loops hold only an
+// d.storeMu -> c.mu eviction path (S10). KEEP IT SO: where at least as many
+// keys are watched as the store holds cells, the store reads the hub under its own
+// lock when it evicts for memory (c.mu -> h.mu; #1887, watched_cells.go; below that it
+// takes no hub lock), so anything that took c.mu under a hub lock would deadlock.
+// Every customer waits for c.mu, so h.mu is held for maps and sends only. The fan-out loops hold only an
 // RLock and do NO I/O inside it; every sink send is a non-blocking
 // select/default under pmu, so no lock is ever held across a blocking send
 // (PublishRefresh is also reached from the customer cold-fill,
@@ -315,7 +319,15 @@ type refreshBroadcaster struct {
 	// connection has no entry (the inner map is deleted when it empties),
 	// so len(keySubs) is the armed_keys gauge.
 	keySubs map[string]map[uint64]*refreshSub
-	next    uint64
+	// armedBy counts, per subject, the keys armed on all its connections (#1887).
+	armedBy map[string]int
+	// watched holds the keys of keySubs and watchedKeys their number, both changed
+	// under mu with keySubs and READ WITHOUT IT: the store asks them at every eviction
+	// under its own lock, which every customer waits for, and mu is held for as long as
+	// a page with a hundred widgets takes to open (#1887, watched_cells.go).
+	watched     sync.Map
+	watchedKeys atomic.Int64
+	next        uint64
 
 	// coalesce state (#484 trailing edge): one window per ARMED key with an
 	// emit inside the last coalesce interval, guarded by cmu (a separate lock
@@ -341,7 +353,8 @@ type coalesceWindow struct {
 
 var (
 	refreshHubInstance *refreshBroadcaster
-	refreshHubMu       sync.Mutex // guards lazy construction + reset-for-test
+	refreshHubCurrent  atomic.Pointer[refreshBroadcaster] // refreshHubInstance, to be read without refreshHubMu
+	refreshHubMu       sync.Mutex                         // guards lazy construction + reset-for-test
 )
 
 // refreshHub returns the process-wide broadcaster, or nil when the
@@ -361,8 +374,10 @@ func refreshHub() *refreshBroadcaster {
 		refreshHubInstance = &refreshBroadcaster{
 			subs:    map[uint64]*refreshSub{},
 			keySubs: map[string]map[uint64]*refreshSub{},
+			armedBy: map[string]int{},
 			windows: map[string]*coalesceWindow{},
 		}
+		refreshHubCurrent.Store(refreshHubInstance)
 	}
 	return refreshHubInstance
 }
@@ -374,10 +389,13 @@ func (h *refreshBroadcaster) armLocked(s *refreshSub, l1Key string) {
 		return
 	}
 	s.keys[l1Key] = struct{}{}
+	h.armedBy[s.subject]++
 	m := h.keySubs[l1Key]
 	if m == nil {
 		m = map[uint64]*refreshSub{}
 		h.keySubs[l1Key] = m
+		h.watched.Store(l1Key, struct{}{})
+		h.watchedKeys.Add(1)
 	}
 	m[s.id] = s
 }
@@ -387,10 +405,15 @@ func (h *refreshBroadcaster) disarmLocked(s *refreshSub, l1Key string) {
 		return
 	}
 	delete(s.keys, l1Key)
+	if h.armedBy[s.subject]--; h.armedBy[s.subject] == 0 {
+		delete(h.armedBy, s.subject)
+	}
 	if m := h.keySubs[l1Key]; m != nil {
 		delete(m, s.id)
 		if len(m) == 0 {
 			delete(h.keySubs, l1Key)
+			h.watched.Delete(l1Key)
+			h.watchedKeys.Add(-1)
 			// Nobody is armed for the key any more: its coalesce window has
 			// no one to owe a trailing emit to (lock order h.mu -> cmu).
 			h.stopWindow(l1Key)
@@ -702,9 +725,11 @@ func (s *refreshSub) forceResyncLocked() {
 //
 // Cost with no subscriber armed for the key: one RLock + one map read, and
 // no counter moves — a 50K-composition bench teardown with no browser
-// attached publishes nothing (S1c). TTL / LRU / max-age evictions do NOT
-// call this (design §6.2.5, S1d): they are capacity events, not object
-// deletions, and publishing them would be a periodic refetch storm.
+// attached publishes nothing (S1c). TTL / max-age evictions do NOT call this
+// (design §6.2.5, S1d): they are capacity events, not object deletions, and
+// publishing them would be a periodic refetch storm. MEMORY eviction calls it for a
+// watched cell (#1887, watched_cells.go): it spares those while there is another
+// one, and a page whose cell does go would otherwise stay stale for good.
 func PublishEviction(l1Key string) {
 	h := refreshHub()
 	if h == nil {
@@ -1526,6 +1551,7 @@ func resetRefreshBroadcasterForTest() {
 	refreshHubMu.Lock()
 	old := refreshHubInstance
 	refreshHubInstance = nil
+	refreshHubCurrent.Store(nil)
 	refreshHubMu.Unlock()
 	if old != nil {
 		old.mu.Lock()

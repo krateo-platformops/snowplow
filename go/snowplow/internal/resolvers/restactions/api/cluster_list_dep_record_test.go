@@ -105,6 +105,8 @@ func newClusterListWatcher(t *testing.T) *cache.ResourceWatcher {
 	_ = rbacv1.AddToScheme(scheme)
 	listKinds := map[schema.GroupVersionResource]string{
 		f1WidgetsGVR: "WidgetList",
+		// A resolve:true stage's single RESTAction lazy-registers this type.
+		{Group: "templates.krateo.io", Version: "v1", Resource: "restactions"}:                "RESTActionList",
 		{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles"}:                "RoleList",
 		{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "rolebindings"}:         "RoleBindingList",
 		{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterroles"}:         "ClusterRoleList",

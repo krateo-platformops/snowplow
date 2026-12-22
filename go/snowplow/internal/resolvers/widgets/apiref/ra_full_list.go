@@ -420,8 +420,7 @@ func raFullListServe(
 	// has sent it: it is not run again, and the /call answers an error instead
 	// of a page it does not have. Reached only on the known-sliceable repopulate
 	// branch (first sight never falls back after a run), when the full list
-	// stops slicing (shape drift) or a just-stored cell has no backing edge,
-	// which a declared write cannot reach: its verdict never stores.
+	// stops slicing (shape drift).
 	fallBackAfterRun := func() (map[string]any, bool, error) {
 		if gate.External.DeclaredWrite() {
 			raFullListWriteNotRerun.Add(1)
@@ -540,6 +539,17 @@ func raFullListServe(
 					// later raKey commit at a new version remarks the stored widget.
 					c.NoteRAFullListSlice(ctx, raKey, entry)
 					cache.RecordRAFullListServe(cache.RAFullListServeHit)
+					// NOT REPEATED on the enclosing sinks: that the stored list was
+					// narrowed by a userAccessFilter, or holds an access verdict, when
+					// only a RESTAction it NESTS declares it (apiref.Resolve bumps for
+					// the RESTAction's own declaration). Those marks only keep a body
+					// out of the identity-FREE widgetContent cell, and a widget whose
+					// body can hold its RESTAction's data never uses that cell
+					// (dispatchers.isRBACSensitiveApiRefWidget). If that routing changes,
+					// this hit must repeat them: a test pins it,
+					// TestIssue1795_ABodyWithRESTActionDataNeverUsesTheSharedCell. The
+					// other marks need nothing: a list that carried one was not stored,
+					// except per-identity denials, which the widget's cell stores too.
 					// #1319 — served without a resolve: the caller gets the
 					// outcomes the resolve that stored the full list produced.
 					api.ReplayStageOutcomes(ctx, entry.StageOutcomes)
@@ -561,7 +571,12 @@ func raFullListServe(
 			c.ForgetRAFullListConsumer(raKey, widgetL1Key)
 		}
 		resolvedFull = true
+		// What this resolve records under raKey, taken as it is recorded: a write that
+		// is refused strips raKey's edges, and so does another request's (#890).
+		capture := cache.Deps().BeginCapture(raKey)
+		defer cache.Deps().EndCapture(raKey, capture) // only for a panic in between: a second end is a no-op
 		full, rerr := resolveRA(fullCtx, 0, 0)
+		edges := cache.Deps().EndCapture(raKey, capture)
 		if rerr != nil {
 			return nil, false, rerr
 		}
@@ -572,9 +587,18 @@ func raFullListServe(
 			// never by running a write a second time (#942).
 			return fallBackAfterRun()
 		}
+		// #277 / edge-3: the page is a slice of what this resolve read, so its widget
+		// depends on all of it. Replayed HERE, before anything decides whether the full
+		// list is stored: every exit below serves this slice, and whether the widget
+		// is stored is decided elsewhere, by the widget's own rules. An exit that
+		// skipped the replay left a stored widget nothing would refresh.
+		// #765 B: with what this resolve decides for each edge. raKey's own edges are
+		// still pending: they are settled when the full list is stored (#603).
+		cache.Deps().ReplayEdgesWithStates(ctx, widgetL1Key, edges,
+			cache.Deps().EdgeNarrowStatesCtx(fullCtx, raKey, edges), cache.ReplaySiteFullList)
 		// External-no-cache (proposal 2026-06-22) — if the unpaginated
 		// re-resolve touched a genuine external endpoint, SERVE the slice but
-		// DECLINE the re-Put + the dep Record (external data has no informer
+		// DECLINE the re-Put + the self-dep Record (external data has no informer
 		// edge to invalidate the cell). Load-bearing surface #4 — without this
 		// the external aggregate would be cached + served stale across pages.
 		// #684 — GenuineExternal (#681 C2): the requester's own-credential
@@ -587,10 +611,9 @@ func raFullListServe(
 			cache.RecordRAFullListServe(cache.RAFullListServeFallback)
 			return servedFromFull(sliced)
 		}
-		// #323 — generation-guarded write: on accept, record the self-dep + replay
-		// the backing edges; on REFUSE (a DELETE-eviction bumped the generation
-		// during the unpaginated resolve) skip the cache-side wiring (no cell was
-		// stored — do not resurrect) and serve the fresh slice `sliced` directly.
+		// #323 — generation-guarded write: on accept, record raKey's self-dep; on
+		// REFUSE (raKey's cell was removed during the unpaginated resolve) skip it (no
+		// cell was stored — do not resurrect) and serve the fresh slice `sliced`.
 		// #375 — Put under fullCtx: its dep-gen sink (WithL1KeyContext(raKey)) holds the
 		// UNPAGINATED resolve's deps, which is what this cell's body was built from. The
 		// request ctx's sink is the WIDGET resolve's (it receives these deps by chaining).
@@ -627,18 +650,6 @@ func raFullListServe(
 			// #375 C3 — under fullCtx (the Put's sink; it chains to the widget sink, which
 			// still receives the dep), so an RA edit in [Put-check, Record) is re-checked.
 			cache.Deps().Record(fullCtx, raKey, gvr, namespace, name)
-			// #277 / edge-3: the unpaginated resolve above recorded the backing
-			// edges under raKey (fullCtx); replay them onto the widget key so this
-			// widget's cell is invalidated by a backing mutation too. Same
-			// defensive TOCTOU decline as the hit branch — an empty edge set means
-			// the cell we just Put carries no backing edge, so fall through.
-			edges := cache.Deps().EdgesUnder(raKey)
-			if len(edges) == 0 {
-				return fallBackAfterRun()
-			}
-			// #765 B: the raKey edges' live states (see the hit branch).
-			cache.Deps().ReplayEdgesWithStates(ctx, widgetL1Key, edges,
-				cache.Deps().EdgeNarrowStates(raKey, edges), cache.ReplaySiteFullList)
 		}
 		cache.RecordRAFullListServe(cache.RAFullListServeRepopulateSlice)
 		return servedFromFull(sliced)
@@ -892,8 +903,9 @@ func noteRAFullListDenialOnlyPut(v cache.PutVerdict) {
 }
 
 // raFullListPermanentDecline is the full-list cell's early decline, taken as
-// soon as the resolve ran: a PERMANENT verdict (a declared write, #903 F1, or a
-// genuine external touch, alone or beside a stage error) means no resolve of
+// soon as the resolve ran: a PERMANENT verdict (a declared write, #903 F1, the
+// requester's identity in the body, #1795, or a genuine external touch, alone or
+// beside a stage error) means no resolve of
 // this RESTAction can ever be stored, so no sliceability verdict is recorded
 // either. A transient decline is raFullListDeclines', at the Put. The
 // external-skip counter counts external touches only.
@@ -901,8 +913,12 @@ func raFullListPermanentDecline(ctx context.Context, v cache.PutVerdict) bool {
 	if !v.Permanent() {
 		return false
 	}
-	if v.Reason() != cache.PutReasonDeclaredWrite && !cache.Inert(ctx) { // #443 — an inert (dry-run) resolve leaves no trace
-		cache.BumpExternalSkippedPut()
+	switch v.Reason() {
+	case cache.PutReasonDeclaredWrite, cache.PutReasonRequesterIdentity: // not external touches
+	default:
+		if !cache.Inert(ctx) { // #443 — an inert (dry-run) resolve leaves no trace
+			cache.BumpExternalSkippedPut()
+		}
 	}
 	return true
 }
