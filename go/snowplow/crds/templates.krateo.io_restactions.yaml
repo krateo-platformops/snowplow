@@ -96,8 +96,9 @@ spec:
                         [named <name>]?". The stage dials nothing; its output, dict[name], is
                         always a list with one {verb, group, resource, namespace, name, allowed}
                         element per planned item (one element when the stage has no iterator),
-                        in iterator order. Mutually exclusive with path, endpointRef, payload and
-                        userAccessFilter (CEL rule above).
+                        in iterator order. Mutually exclusive with path, endpointRef, payload,
+                        userAccessFilter and the stage's HTTP verb (CEL rules above): the verb asked
+                        about is access.verb.
                       properties:
                         group:
                           description: Group is the API group; "" (or absent) is the
@@ -346,6 +347,9 @@ spec:
                       with path, endpointRef, payload or userAccessFilter.'
                     rule: '!has(self.access) || (!has(self.path) && !has(self.endpointRef)
                       && !has(self.payload) && !has(self.userAccessFilter))'
+                  - message: 'an access stage sends no request, so it takes no verb:
+                      remove it. The verb to ask about is access.verb.'
+                    rule: '!has(self.access) || !has(self.verb)'
                 type: array
                 x-kubernetes-list-type: atomic
               filter:

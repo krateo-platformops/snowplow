@@ -32,6 +32,7 @@ type Dependency struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.userAccessFilter) || ((has(self.userAccessFilter.resource) && size(self.userAccessFilter.resource) > 0) || (has(self.userAccessFilter.resourcesFrom) && size(self.userAccessFilter.resourcesFrom) > 0)) && self.userAccessFilter.verb != ''",message="userAccessFilter must specify a non-empty verb and exactly one of resource or resourcesFrom; a degenerate filter would collapse the SubjectAccessReview check to a wildcard."
 //
 // +kubebuilder:validation:XValidation:rule="!has(self.access) || (!has(self.path) && !has(self.endpointRef) && !has(self.payload) && !has(self.userAccessFilter))",message="access is a stage kind of its own: it cannot be combined with path, endpointRef, payload or userAccessFilter."
+// +kubebuilder:validation:XValidation:rule="!has(self.access) || !has(self.verb)",message="an access stage sends no request, so it takes no verb: remove it. The verb to ask about is access.verb."
 //
 // A-4 (1.12.3) — THERE IS DELIBERATELY NO FOURTH RULE BOUNDING
 // userAccessFilter.verb. Do not add one; it was tried and reverted.
@@ -137,8 +138,9 @@ type API struct {
 	// [named <name>]?". The stage dials nothing; its output, dict[name], is
 	// always a list with one {verb, group, resource, namespace, name, allowed}
 	// element per planned item (one element when the stage has no iterator),
-	// in iterator order. Mutually exclusive with path, endpointRef, payload and
-	// userAccessFilter (CEL rule above).
+	// in iterator order. Mutually exclusive with path, endpointRef, payload,
+	// userAccessFilter and the stage's HTTP verb (CEL rules above): the verb asked
+	// about is access.verb.
 	//
 	// +optional
 	Access *AccessSpec `json:"access,omitempty"`

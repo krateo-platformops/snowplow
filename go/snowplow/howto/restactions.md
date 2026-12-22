@@ -74,7 +74,7 @@ Defines a single HTTP request and its dependencies.
 | `dependsOn` | `object` | Declares a dependency on another API call defined in this spec. | ❌ |
 | `resolve` | `boolean` | When this stage's `path` is a **direct apiserver path to a `RESTAction` or `Widget` CR**, controls whether snowplow runs the fetched CR through the resolver in-process. **Opt-in — defaults to `false`** (the raw stored CR is returned). See [resolving a referenced RESTAction/Widget in-process](#resolving-a-referenced-restactionwidget-in-process). | ❌ |
 | `userAccessFilter` | `object` | Dispatch this read stage via snowplow's ServiceAccount and RBAC-refilter the result per item against the requesting user. Read-verb stages only. See below. | ❌ |
-| `access` | `object` | Make this stage an RBAC question about the caller (`verb`, `group`, `resource`, `namespace?`, `name?`) with no call; its output is a list of `{…, allowed}`. Exclusive with `path`/`endpointRef`/`payload`/`userAccessFilter`. See [`spec.api[].access`](#specapiaccess--ask-what-the-caller-may-do-1730). | ❌ |
+| `access` | `object` | Make this stage an RBAC question about the caller (`verb`, `group`, `resource`, `namespace?`, `name?`) with no call; its output is a list of `{…, allowed}`. Exclusive with `path`/`endpointRef`/`payload`/`userAccessFilter`/`verb`. See [`spec.api[].access`](#specapiaccess--ask-what-the-caller-may-do-1730). | ❌ |
 
 ### `spec.api[].endpointRef`
 
@@ -182,8 +182,8 @@ CEL also forbids `exportJwt: true` on such a stage. Type `UserAccessFilterSpec`
 
 A stage with `access` is a stage kind of its own: it asks "may the **caller**
 `<verb>` `<group>/<resource>` [in `<namespace>`] [named `<name>`]?" and dials
-nothing. It is mutually exclusive with `path`, `endpointRef`, `payload` and
-`userAccessFilter` (a CEL rule on the CRD). Type `AccessSpec`
+nothing. It is mutually exclusive with `path`, `endpointRef`, `payload`,
+`userAccessFilter` and the HTTP `verb` (CEL rules on the CRD). Type `AccessSpec`
 (`apis/templates/v1/core.go`).
 
 | Field | Description | Required |
@@ -235,9 +235,11 @@ and no new key input, and a page that is open is told to refetch. A widget's sha
 (identity-free) cell never stores a body that holds an access verdict.
 
 **Leave `verb` out of the stage.** The HTTP `verb` next to `path` has no meaning on
-an access stage (the verb asked about is `access.verb`), but a write verb left
-there, for example from a `verb: POST` access review, makes the whole RESTAction
-count as one that writes: it answers correctly and is never cached.
+an access stage (the verb asked about is `access.verb`), and the CRD refuses it,
+whatever its value. A RESTAction stored before that rule with a write verb left
+there, for example from a `verb: POST` access review, answers correctly but is never
+cached, because it counts as one that writes. The next edit of its `spec.api` has to
+remove the verb.
 
 One difference from `resourcesRefs[].allowed`: there an RBAC evaluation error is
 logged and reads as `allowed: false`; an access stage reports it as a stage error
