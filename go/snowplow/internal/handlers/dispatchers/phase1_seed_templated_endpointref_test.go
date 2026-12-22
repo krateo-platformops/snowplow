@@ -98,35 +98,30 @@ func TestC113_3_HasTemplatedEndpointRef_FiresOnTemplateOnly(t *testing.T) {
 	}
 }
 
-// C-113-3 §4 NUANCE (the load-bearing reason to skip, not noise) — an
-// endpoint-resolve MISS on a templated-endpointRef seed bumps NEITHER sink, so
-// declineSeedPutOnError does NOT decline; the seed would Put a truncated body.
-// This arm proves the GTTL-1 gate CANNOT catch this miss class, which is exactly
-// why the SKIP (not the decline gate) must own it. Drives the REAL
-// declineSeedPutOnError with both sinks at their post-miss state (Count()==0).
-func TestC113_3_EndpointMiss_NeitherSinkBumps_DeclineGateCannotCatch(t *testing.T) {
+// C-113-3 §4 — the GTTL-1 gate declines on what the sinks recorded and on nothing
+// else. Until #1902 an endpoint-resolve miss recorded nothing, so the gate could
+// not catch a truncated body and the seed-skip alone kept it out of the store.
+// Now the resolver records the truncation (recordStageStopped, pinned by
+// TestIssue1902_FailedEndpointRead_IsAStageError), and the gate catches it.
+// Drives the REAL declineSeedPutOnError.
+func TestC113_3_DeclineGateReadsOnlyTheSinks(t *testing.T) {
 	engineLatchTestMu.Lock()
 	defer engineLatchTestMu.Unlock()
 
 	ctx := context.Background()
-	// Model the seed's post-endpoint-miss sink state: an endpoint resolve failure
-	// (stageReturn at resolve.go) is UPSTREAM of both the item-level httpcall error
-	// bump (stageErrSink) and the external-touch bump (extTouchedSink), so BOTH
-	// sinks read Count()==0 after such a miss.
+	// Nothing recorded: both sinks read 0.
 	_, stageSink := cache.WithStageErrorSink(ctx)
 	_, extSink := cache.WithExternalTouchedSink(ctx)
 	if stageSink.Count() != 0 || extSink.Count() != 0 {
 		t.Fatalf("setup: fresh sinks must read 0/0; got %d/%d", stageSink.Count(), extSink.Count())
 	}
 
-	// The REAL GTTL-1 gate: with BOTH sinks at 0, it does NOT decline → the
-	// truncated body WOULD be Put. This is the poisoning the seed-skip prevents.
+	// The REAL GTTL-1 gate: with BOTH sinks at 0, it does NOT decline.
 	if declineSeedPutOnError(ctx, "restactions", "krateo/hub-spoke-ra", "key/hub-spoke", cache.PutGateVerdict(cache.PutGateSinks{Stage: stageSink, Forbidden: &cache.PerIdentityForbiddenSink{}, External: extSink}, "restactions"), stageSink, extSink) {
-		t.Fatal("C-113-3 §4 nuance BROKEN: declineSeedPutOnError declined with BOTH sinks at 0 — if the gate DID catch the templated-endpointRef miss, the seed-skip would be redundant; the whole point is that it does NOT, so the skip is load-bearing")
+		t.Fatal("C-113-3: declineSeedPutOnError declined with BOTH sinks at 0: it read something other than the sinks")
 	}
 
-	// Control (discriminator): the gate DOES decline once a sink is bumped — proving
-	// the gate's verdict is real, just blind to the endpoint-miss class above.
+	// Control (discriminator): the gate DOES decline once a sink is bumped.
 	stageSink.Bump("someStage", "an actual swallowed stage error")
 	if !declineSeedPutOnError(ctx, "restactions", "krateo/hub-spoke-ra", "key/hub-spoke", cache.PutGateVerdict(cache.PutGateSinks{Stage: stageSink, Forbidden: &cache.PerIdentityForbiddenSink{}, External: extSink}, "restactions"), stageSink, extSink) {
 		t.Fatal("control: a bumped stage sink MUST decline")
