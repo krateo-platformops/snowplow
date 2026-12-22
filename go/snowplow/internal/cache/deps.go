@@ -563,7 +563,9 @@ type depGenSink struct {
 	// Put-check still sees every dep its nested content reads recorded.
 	parent *depGenSink
 	// edgeDropped (#1724) — an edge of THIS resolve's key was dropped at
-	// DEPS_MAX_RECORDS (recordInternal's cap branch). The Put this resolve makes
+	// DEPS_MAX_RECORDS (recordInternal's cap branch), or can never be marked: the
+	// type is a version its CRD dropped, and nobody watches it (#1921,
+	// refuseUnservedVersion). The Put this resolve makes
 	// copies it onto the entry (putPreamble), so the entry is untracked for its
 	// whole life whatever became of the tracker-side marker. Owned by the resolve:
 	// it dies with the sink.
@@ -2452,7 +2454,8 @@ func (d *DepTracker) OnResourceTypeAvailable(gvr schema.GroupVersionResource) in
 }
 
 // OnResourceTypeRemoved is invoked by the CRD-DELETE event bridge
-// (triggerCRDDelete, crd_discovery_side_effect.go) when a CRD is removed
+// (triggerCRDDelete, crd_discovery_side_effect.go) when a CRD is removed, and
+// by retireUnservedVersion when a CRD stops serving one version (#1921),
 // at runtime — the original CRD-watch was deleted at v6 (0.30.223); the
 // bridge replaced it at Ship L (0.30.246). D2 (Ship D, 0.30.114).
 //
