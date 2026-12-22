@@ -1873,6 +1873,26 @@ The rules are in `internal/resolvers/restactions/api/failure_log.go`:
     class.
 
   With no L1 key on the context (or the cache off), every line logs at its own level.
+- **A stage's `endpointRef` Secret that cannot be read (#1882)** is followed without the cell,
+  because its answer is never stored (#1902) and a cell that is never stored has no generation.
+  `unable to resolve api endpoint reference` logs at Error once for the RESTAction and the
+  stage, then at Debug, whoever asks. It logs at Error again after the Secret was read, when
+  the failure's class changes, or when the `endpointRef` in the spec changes. One failure is
+  held per stage that fails now, and the entries of deleted RESTActions are dropped when the
+  next RESTAction starts to fail. **With a templated `endpointRef.name` there is still one
+  entry for the stage, so one wrong name in a request can hide the others:** the name never
+  resolves, and a later failure of another name with the same status logs at Debug until a
+  restart, another status code or a change of the `endpointRef` in the spec (#1923). The
+  stage's outcome and the counters still show it. The line names the
+  RESTAction (`restaction_namespace`, `restaction_name`) and the stage (`name`), never the
+  Secret or its namespace. The caller's own credential, a caller-supplied draft and a dry run
+  follow the rules above.
+- **`declining to cache the partial result` is a Debug line (#1882).** It says that an answer
+  with a failed stage was served and not stored, so it repeats on every visit. The failed stage
+  has its own line; `snowplow_customer_serves_declined_total{decline_reason="stage_error"}`
+  counts every case. Two cases now write nothing above Debug, because the stage's own line is
+  a Debug line too: an answer cut because the client left (#1902), and a named object that
+  does not exist, on a stage with `continueOnError` (#1080).
 - **Overlapping resolves of one cell** (a refresh and a `/call`, or two prewarm passes):
   - Each resolve reads the notes at its first failure, and writes them at its end in one
     compare-and-swap.
