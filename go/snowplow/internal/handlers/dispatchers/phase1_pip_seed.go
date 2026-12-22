@@ -1299,12 +1299,11 @@ func seedOneRestactionAt(ctx context.Context, ref templatesv1.ObjectReference, p
 	// (a jq template that selects the dispatch endpoint from REQUEST extras, e.g.
 	// hub-spoke) cannot be meaningfully seeded: the boot seed carries NO request
 	// extras, so evalJQ(ref.Name, dict) yields an empty/error name → the endpoint
-	// resolve MISSES → the stage TRUNCATES. Crucially that miss bumps NEITHER the
-	// stageErrSink NOR the extTouchedSink (the external bump is downstream of a
-	// SUCCESSFUL endpoint resolve), so declineSeedPutOnError would NOT decline —
-	// the seed would Put a TRUNCATED/degraded body under the no-extras key, which
-	// then serves cold on the first real /call until TTL (the §4 poisoning
-	// nuance). Skip is provably NON-LOSSY: a templated-endpointRef RA dials a
+	// resolve MISSES → the stage TRUNCATES. Since #1902 a truncation is a stage
+	// error, so declineSeedPutOnError would decline it (before, it recorded nothing
+	// and the seed would have Put the truncated body, §4). The skip still saves
+	// resolving, on every pass, a unit that can never be stored. It is provably
+	// NON-LOSSY: a templated-endpointRef RA dials a
 	// spoke apiserver (external) → the spoke read-back is external-touch-declined
 	// (§3.2) → never cached anyway, so the seed was never going to warm a servable
 	// cell for it. Greppable skip line mirrors the Class-5 refHasUnresolvedTemplateToken

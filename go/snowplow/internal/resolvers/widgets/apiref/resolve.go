@@ -232,8 +232,11 @@ func Resolve(ctx context.Context, opts ResolveOptions) (map[string]any, error) {
 	}
 
 	ra, err := convertToRESTAction(res.Unstructured.Object)
-	if res.Err != nil {
-		return map[string]any{}, err
+	if err != nil {
+		// #1889 — the object is not a RESTAction: an error, never the result of
+		// resolving the part of it that did convert.
+		return map[string]any{}, fmt.Errorf("apiref resolve %s/%s/%s: not a valid RESTAction: %w",
+			res.GVR.Group, res.GVR.Resource, opts.ApiRef.Name, err)
 	}
 
 	// 1.12.3 A-1 / R-1 (SECURITY, cross-tenant) — THE PRODUCTION BUMP FOR THE
@@ -483,6 +486,9 @@ func Resolve(ctx context.Context, opts ResolveOptions) (map[string]any, error) {
 		if memoSensitive.Count() > 0 {
 			noteSensitiveMemoStoreSkipped()
 			return // #398: never memoise a body produced from a sensitive read
+		}
+		if memoEffects.Retryable() {
+			return // #1902: a failed resolve is run again, by its retry and by each sibling
 		}
 		// #411: the RESTAction CR is the body's first dep, but objects.Get
 		// Records it under l1Key BEFORE the capture opens, so on the

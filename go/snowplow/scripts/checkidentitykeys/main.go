@@ -158,6 +158,8 @@ var storeRegistry = map[string]string{
 	"cache.RotatedSubjectSet.set":            "no-content (subjects to reseed)",
 	"cache.refreshBroadcaster.subs":          "no-content (signal-only SSE)",
 	"cache.refreshBroadcaster.keySubs":       "no-content (signal-only SSE; keys derived under each connection's identity)",
+	"cache.refreshBroadcaster.armedBy":       "no-content (#1887 how many keys each person's open streams are armed on: the key is StaleSubject, the redacted digest of the username, never the name; the value is a number. Read only to decide whose cell gives way when as many keys are watched as the store holds cells; it never decides what anybody is served, and an entry goes with the person's last armed key)",
+	"cache.refreshBroadcaster.watched":       "no-content (#1887 the L1 keys of keySubs once more, to be read without the hub's lock: each derived under its connection's identity, here only a mark that somebody has it open, not who; read only to spare that cell from memory eviction, never to serve from it)",
 	"cache.refreshBroadcaster.windows":       "no-content (per-key coalesce timers; signal-only, #484)",
 	"cache.servedGroupsSet":                  "no-content (discovery groups)",
 	"cache.ResourceWatcher.eagerSet":         "no-content",

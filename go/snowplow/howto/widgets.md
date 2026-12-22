@@ -171,8 +171,7 @@ Called as `/call?resource=widgets&…&extras={"names":["kube-system","default"]}
 
 ## The `status` the frontend consumes
 
-`Resolve` writes these `status` keys (`resolve.go`; `traceId` is stamped by the
-dispatcher):
+`Resolve` writes these `status` keys (`resolve.go`):
 
 | `status` key | Shape | Source |
 |---|---|---|
@@ -180,7 +179,11 @@ dispatcher):
 | `status.resourcesRefs.items[]` | `[]{id, path, verb, payload?, allowed, inline?, rendered?}` | `resourcesRefs` + `resourcesRefsTemplate`; type `ResourceRefResult` (`resourcesrefs.go`) |
 | `status.resourcesRefs.slice` | `{perPage, page, continue}` | added only when the request is paginated |
 | `status.error` | string | set on any resolve failure |
-| `status.traceId` | string | the request's shortid trace id, for frontend log correlation |
+
+No key holds anything of the request that is not part of the cache key, because the
+same body is served to later requests (#1892). To find a request in snowplow's logs,
+send your own `X-Krateo-TraceId` header, which its log lines carry as `traceId`, or a
+W3C `traceparent` header, whose trace id they carry as `trace_id` when tracing is on.
 
 The final `status` is validated against the widget's own CRD schema before it is
 returned; a schema failure is a 400 `StatusError` (`Resolve`, `resolve.go`).
