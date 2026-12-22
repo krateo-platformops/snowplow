@@ -562,6 +562,12 @@ refresher ends in exactly one of three states, all counted:
 | **evict** | the entry's basis is GONE: the self-object 404 (§5.1) at the drop point, and every store removal | `self_notfound_evict_total` |
 | **known-stale** (#547) | the refresh ended without an accepted re-Put: a decline (stage error, empty full, external / UAF / sensitive gate), a drop after `maxRefreshRequeues` (403, 500, timeout, parse failure, an apistage content call that is not servable), a suppressed skip | `dirty_ended_unfresh_{declined,dropped}`; served: `known_stale_served_total{reason}` |
 
+**A CRD drops a version** (#1921). Its informer goes, then every answer that depends on it is marked, as for a
+deleted CRD. A page that still names the version gets a 404 at its refresh, so it ends known-stale: visitors see
+the last content, every visit asks again, and the TTL applies again, after which they see what the apiserver
+says. Whatever a resolve stores after reading such a version is not tracked, since nobody watches it: it keeps
+the TTL until the CRD serves the version again.
+
 **Known-stale.** The cell stays resident and its dirty stamp (`dirty_window.go`) is NOT erased: it
 is converted to `{t0, stale: reason, seq}` and stays until an accepted write ends it or the cell
 leaves the store. Known-stale means "the last refresh FAILED", not "the data moved since" (#884,
