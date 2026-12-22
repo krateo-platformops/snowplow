@@ -512,9 +512,10 @@ func Resolve(ctx context.Context, opts ResolveOptions) (map[string]any, error) {
 		}
 		memoProduce.Produced(deps, memoStamp) // measurement only: what a joiner would have taken
 		effects := memoEffects.Effects()
+		effects.Ages = cache.CopyAgesFromContext(ctx, deps, memoStamp) // #1928
+		// What the hitter's own caller replays:
 		effects.StageOutcomes = api.StorableStageOutcomes(memoOutcomes) // #1319
 		effects.Failures = memoFailures.Stored()                        // #1569
-		effects.Ages = cache.CopyAgesFromContext(ctx, deps, memoStamp)  // #1928
 		memo.StoreLayeredWithStates(memoKey, l1Key, encoded, deps, states, memoStamp, cache.LayeredSourcesSince(ctx, layerMark),
 			effects)
 	}
