@@ -174,8 +174,12 @@ func resolvedCacheStatsByStatOf(s ResolvedCacheStats) map[string]int64 {
 		"dep_events_degraded":           int64(s.DepEventsDegraded),
 		"tracked_resident":              int64(s.TrackedResident),
 		"untracked_incomplete_resident": int64(s.UntrackedIncompleteResident),
-		"missed_mark_healed_total":      int64(s.MissedMarkHealedTotal),
-		"orphan_drop_total":             int64(s.OrphanDropTotal),
+		// #1883 — resident cells still holding an edge to a list they were refused
+		// or never asked for (a GAUGE, unread_lists.go): each event on that list
+		// refreshes them for nothing.
+		"unneeded_list_edge_resident": int64(s.UnneededListEdgeResident),
+		"missed_mark_healed_total":    int64(s.MissedMarkHealedTotal),
+		"orphan_drop_total":           int64(s.OrphanDropTotal),
 		// #1724 P2 — the reconcile audit's deterministic cursor over residency.
 		"reconcile_cursor_position":      int64(s.ReconcileCursorPosition),
 		"reconcile_cursor_size":          int64(s.ReconcileCursorSize),

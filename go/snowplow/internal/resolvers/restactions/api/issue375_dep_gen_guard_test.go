@@ -58,7 +58,8 @@ func obj375(gvr schema.GroupVersionResource, kind, ns, name string) *unstructure
 
 // newWatcher375 is newF1Watcher plus a second content GVR (gadgets) and it RETURNS the
 // dynamic client so arms can mutate objects for real.
-func newWatcher375(t *testing.T) dynamic.Interface {
+// extra is seeded with the rest.
+func newWatcher375(t *testing.T, extra ...runtime.Object) dynamic.Interface {
 	t.Helper()
 	t.Setenv("CACHE_ENABLED", "true")
 	t.Setenv("RESOLVED_CACHE_ENABLED", "true")
@@ -70,7 +71,7 @@ func newWatcher375(t *testing.T) dynamic.Interface {
 		cache.ResetResolvedCacheForTest()
 		cache.ResetDepsForTest()
 	})
-	var seed []runtime.Object
+	seed := append([]runtime.Object(nil), extra...)
 	for _, ns := range []string{"team-a", "team-b"} {
 		seed = append(seed, obj375(f1WidgetsGVR, "Widget", ns, "widget-"+ns))
 		seed = append(seed, obj375(g375Gadgets, "Gadget", ns, "gadget-"+ns))
@@ -96,6 +97,7 @@ func newWatcher375(t *testing.T) dynamic.Interface {
 	listKinds := map[schema.GroupVersionResource]string{
 		f1WidgetsGVR: "WidgetList",
 		g375Gadgets:  "GadgetList",
+		{Group: "templates.krateo.io", Version: "v1", Resource: "restactions"}:               "RESTActionList",
 		{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles"}:               "RoleList",
 		{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "rolebindings"}:        "RoleBindingList",
 		{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterroles"}:        "ClusterRoleList",

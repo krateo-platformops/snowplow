@@ -31,7 +31,10 @@ import "sync/atomic"
 //
 // The Put-gate already refuses a declared write, an external touch and a stage
 // error (put_verdict.go), so a stored entry that fails none of the four tests
-// above read every input through a recorded edge.
+// above read every input through a recorded edge, or through its KEY: a list the
+// identity was refused has no edge (#1883, restactions/api/read_edges.go). The
+// refusal is a function of the requester's RBAC class, which the key folds, so a
+// change of rights moves the requester to another key.
 //
 // An UNTRACKED entry keeps exactly today's bounds: the store TTL (or its own
 // override) and the max entry age.

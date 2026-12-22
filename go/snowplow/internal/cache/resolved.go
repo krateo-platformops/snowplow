@@ -274,6 +274,10 @@ type ResolvedEntry struct {
 	// DEPS_MAX_RECORDS (depGenSink.edgeDropped, copied by putPreamble). Such an
 	// entry is untracked for its whole life.
 	edgesDropped bool
+	// unreadLists (#1883) — the lists the resolve that produced this body names
+	// and does not depend on: refused to its identity, or never asked for
+	// (unread_lists.go; copied by putPreamble). Counted, never served.
+	unreadLists []DepKey
 
 	// SeedOrigin (#841, metadata only) is the seed class whose seed INSERTED
 	// this cell — SeedOriginBase / SeedOriginLearned — or "" for a cell traffic
@@ -953,6 +957,7 @@ type ResolvedCacheStore struct {
 	// read since its last Put, the work an orphan or an unread cell costs.
 	trackedResidentGauge       atomic.Uint64
 	untrackedIncompleteGauge   atomic.Uint64
+	unneededListEdgeGauge      atomic.Uint64 // #1883: resident cells holding an edge to a list they do not depend on (unread_lists.go)
 	missedMarkHealedTotal      atomic.Uint64
 	orphanDropTotal            atomic.Uint64
 	refreshUnreadSincePutTotal atomic.Uint64
@@ -2470,8 +2475,11 @@ func (c *ResolvedCacheStore) putPreamble(ctx context.Context, entry *ResolvedEnt
 	entry.resolveStart, entry.hasResolveStart = DepGenStartSeqFromContext(ctx)
 	// #1724 — a resolve that lost an edge at the record cap makes an untracked
 	// entry (tracked.go), a fact the entry itself carries.
-	if s := depGenSinkFromContext(ctx); s != nil && s.edgeDropped.Load() {
-		entry.edgesDropped = true
+	if s := depGenSinkFromContext(ctx); s != nil {
+		if s.edgeDropped.Load() {
+			entry.edgesDropped = true
+		}
+		entry.unreadLists = s.unreadOnly() // #1883
 	}
 	return entryBytes(entry), extrasHashForEntry(entry)
 }
@@ -2853,6 +2861,7 @@ type ResolvedCacheStats struct {
 	DepEventsDegraded           uint64 // #1724: 1 while no cell can be tracked (dep-event worker down / nil syncCh)
 	TrackedResident             uint64
 	UntrackedIncompleteResident uint64
+	UnneededListEdgeResident    uint64 // #1883 — see ResolvedCacheStore.unneededListEdgeGauge
 	MissedMarkHealedTotal       uint64
 	OrphanDropTotal             uint64
 	RefreshUnreadSincePutTotal  uint64
@@ -2981,6 +2990,7 @@ func (c *ResolvedCacheStore) Stats() ResolvedCacheStats {
 		DepEventsDegraded:            boolToU64(depEventsDegraded.Load()),
 		TrackedResident:              c.trackedResidentGauge.Load(),
 		UntrackedIncompleteResident:  c.untrackedIncompleteGauge.Load(),
+		UnneededListEdgeResident:     c.unneededListEdgeGauge.Load(),
 		MissedMarkHealedTotal:        c.missedMarkHealedTotal.Load(),
 		OrphanDropTotal:              c.orphanDropTotal.Load(),
 		RefreshUnreadSincePutTotal:   c.refreshUnreadSincePutTotal.Load(),
@@ -3102,6 +3112,9 @@ type ResolvedEntryMeta struct {
 	// any real traffic reads it (LastReadSeconds == -1) — the prewarm-follows-
 	// frontend contract — so the passes must not treat a never-read seed as cold.
 	SeededAtBoot bool `json:"seededAtBoot"`
+	// UnneededListEdges (#1883) is how many dependency edges the cell holds to
+	// lists its body does not depend on (unread_lists.go). A count only.
+	UnneededListEdges int `json:"unneededListEdges,omitempty"`
 	// ItemsCount is the LENGTH of the pre-parsed LIST envelope (0 when not a
 	// parsed-list apistage entry). A count only — never the items themselves.
 	ItemsCount int `json:"itemsCount"`
@@ -3439,8 +3452,10 @@ func (c *ResolvedCacheStore) metaForItemLocked(item *lruItem, now time.Time) Res
 		Pinned:          entry.Pinned,
 		LastReadSeconds: lastReadSecondsOf(item, now),
 		SeededAtBoot:    entry.SeededAtBoot,
-		ItemsCount:      entry.itemCount(),
-		RawJSONBytes:    entry.RawLen(),
+		// #1883 — sync.Map loads only, as EntryTracked below.
+		UnneededListEdges: unneededListEdges(item.key, entry),
+		ItemsCount:        entry.itemCount(),
+		RawJSONBytes:      entry.RawLen(),
 	}
 	if eff := c.effectiveTTLLocked(entry); eff > 0 {
 		rem := eff - now.Sub(entry.CreatedAt)
@@ -4013,6 +4028,7 @@ func (c *ResolvedCacheStore) reapPastMaxEntryAge() int {
 	// #1724 — tracked cells carry no age bound and no body-age refresh; the walk
 	// takes their missed-mark probe instead (healMissedMarks).
 	trackedResident, untrackedIncomplete := 0, 0
+	unneededEdges := 0 // #1883 — cells holding an edge to a list they do not depend on
 	var markProbes []missedMarkProbe
 	c.rangeMetadataBatched(reapMaxAgeBatch, func(metas []ResolvedEntryMeta, warms []bool, _ time.Duration) bool {
 		for i := range metas {
@@ -4059,6 +4075,9 @@ func (c *ResolvedCacheStore) reapPastMaxEntryAge() int {
 				if m.KeyedExtras {
 					warmKeyedExtras[b]++
 				}
+			}
+			if m.UnneededListEdges > 0 {
+				unneededEdges++
 			}
 			if m.Incremental {
 				continue // #882 F1 — no age bound applies; see the doc above
@@ -4197,6 +4216,7 @@ func (c *ResolvedCacheStore) reapPastMaxEntryAge() int {
 	Deps().sweepDroppedMarkers(c.Has) // #1724: no drop mark outlives a key that was never stored
 	c.trackedResidentGauge.Store(uint64(trackedResident))
 	c.untrackedIncompleteGauge.Store(uint64(untrackedIncomplete))
+	c.unneededListEdgeGauge.Store(uint64(unneededEdges))
 	c.healMissedMarks(markProbes)
 	c.suppressedResidentGauge.Store(uint64(suppressedResident))
 	c.warmPastMaxAgeGauge.Store(uint64(warmPastMaxAge))
