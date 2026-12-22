@@ -1072,7 +1072,7 @@ are defined in `store_swap_ledger.go`; #710's 10 s bar is exceeded by design for
 | `schema_relists_fired` | ADD/UPDATE passes that relisted ≥1 GVR on a detected structural-schema change | tracks CRD schema churn |
 | `schema_unchanged` | ADD/UPDATE where the schema fingerprint was unchanged (thrash guard; no relist) | informational |
 | `crd_discovery_noop` | **#218.** ADD/UPDATE where NEITHER the schema nor the discovery-identity fingerprint (`spec.group`/`names`/`scope`/per-version `served`,`storage`,`deprecated`,status/scale subresource) changed → no discovery memcache wipe, no SA `RESTMapper` rebuild, no schema-memo reset ran (the ~9.5min idle CRD re-list amplifier removed) | climbs ~1 per CRD per reflector re-list at steady state — that rising count IS the healthy signal the amplifier is gone, paired with a flat `discovery_invoked` |
-| `stale_version_pruned_total` | **1.12.7 F2 (#219).** per-GVR state (informer, sync channel, confirmation, watch-broken, last-sync RV, dep edges) torn down because the CRD stopped serving that version — the informer is **stopped**, not merely forgotten | non-zero is **normal** on a cluster that upgrades components: every upgrade mints a new API version and retires the previous one. Read it against `watch_broken`, which before 1.12.7 climbed monotonically (measured 4 → 40 over 24 h on krateo-057, zero decreases) because retired versions were never pruned |
+| `stale_version_pruned_total` | **1.12.7 F2 (#219).** per-GVR state (informer, sync channel, confirmation, watch-broken, last-sync RV, dep edges) torn down because the CRD stopped serving that version — the informer is **stopped**, not merely forgotten | non-zero is **normal** on a cluster that upgrades components: every upgrade mints a new API version and retires the previous one. Read it against `watch_broken`, which before 1.12.7 climbed monotonically (measured 4 → 40 over 24 h on krateo-057, zero decreases) because retired versions were never pruned. Since #1921 the answers that depend on such a version are marked for refresh as for a deleted CRD (dirty marks with cause `crd_delete`) |
 | `list_refused_checks_total` | **#807.** data-informer LIST/WATCH refusals with 404 that the CRD-lifecycle worker checked against the CRD's served set | moves while a retired version is still registered; flat once the versions are pruned and blocked |
 | `list_refused_dropped_total` | **#807.** 404 refusals not queued because the worker queue was full (the reflector reports again on its next retry) | **0** |
 | `list_refused_crd_unknown_total` | **#807.** refusals declined because no CRD event has described the group+plural (a built-in or aggregated kind, or no CRD informer) | informational; a 404 alone never prunes |
@@ -1873,6 +1873,26 @@ The rules are in `internal/resolvers/restactions/api/failure_log.go`:
     class.
 
   With no L1 key on the context (or the cache off), every line logs at its own level.
+- **A stage's `endpointRef` Secret that cannot be read (#1882)** is followed without the cell,
+  because its answer is never stored (#1902) and a cell that is never stored has no generation.
+  `unable to resolve api endpoint reference` logs at Error once for the RESTAction and the
+  stage, then at Debug, whoever asks. It logs at Error again after the Secret was read, when
+  the failure's class changes, or when the `endpointRef` in the spec changes. One failure is
+  held per stage that fails now, and the entries of deleted RESTActions are dropped when the
+  next RESTAction starts to fail. **With a templated `endpointRef.name` there is still one
+  entry for the stage, so one wrong name in a request can hide the others:** the name never
+  resolves, and a later failure of another name with the same status logs at Debug until a
+  restart, another status code or a change of the `endpointRef` in the spec (#1923). The
+  stage's outcome and the counters still show it. The line names the
+  RESTAction (`restaction_namespace`, `restaction_name`) and the stage (`name`), never the
+  Secret or its namespace. The caller's own credential, a caller-supplied draft and a dry run
+  follow the rules above.
+- **`declining to cache the partial result` is a Debug line (#1882).** It says that an answer
+  with a failed stage was served and not stored, so it repeats on every visit. The failed stage
+  has its own line; `snowplow_customer_serves_declined_total{decline_reason="stage_error"}`
+  counts every case. Two cases now write nothing above Debug, because the stage's own line is
+  a Debug line too: an answer cut because the client left (#1902), and a named object that
+  does not exist, on a stage with `continueOnError` (#1080).
 - **Overlapping resolves of one cell** (a refresh and a `/call`, or two prewarm passes):
   - Each resolve reads the notes at its first failure, and writes them at its end in one
     compare-and-swap.

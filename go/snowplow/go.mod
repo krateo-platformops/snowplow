@@ -11,7 +11,7 @@ require (
 	github.com/golang-jwt/jwt/v5 v5.3.0
 	github.com/google/go-cmp v0.7.0
 	github.com/itchyny/gojq v0.12.17
-	github.com/klauspost/compress v1.18.7
+	github.com/klauspost/compress v1.20.2
 	github.com/krateo-platformops/audit v0.17.0
 	github.com/krateo-platformops/plumbing v1.111.0
 	github.com/ledongthuc/pdf v0.0.0-20261020125853-5e46805f718e

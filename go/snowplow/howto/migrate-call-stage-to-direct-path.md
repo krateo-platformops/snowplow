@@ -126,8 +126,8 @@ In the snowplow pod logs for a request that hits the stage:
 
 - **No** `/call` outbound HTTP for the inner ref; the dispatch is in-process.
 - **No** `the server could not find the requested resource` and **no**
-  `declining to cache the partial result` for that traceId (if you see these,
-  the apiVersion is wrong — gotcha #1).
+  `declining to cache the partial result` (a Debug line since #1882) for that
+  traceId (if you see these, the apiVersion is wrong — gotcha #1).
 - With `resolve: true`, the stage output is the resolved envelope (identical to
   an HTTP `/call` of the referenced CR); the result is cacheable → 2nd
   navigation logs `l1_hit:"hit"`.
