@@ -350,11 +350,18 @@ func TestListCell854_U13c_AnotherEventsNumberDoesNotStandForAChange(t *testing.T
 	case <-time.After(10 * time.Second):
 		t.Fatal("PRECONDITION: the write never reached the worker")
 	}
-	Deps().bumpResourceTypeGen(schema.GroupVersionResource{Group: "other854.krateo.io", Version: "v1", Resource: "others"})
-	if DepGenEpochNow() == seq0 {
-		t.Fatal("PRECONDITION: the other event has no number")
+	// Two of them, so that the read has to build a generation even if the one built when the
+	// list was anchored were stamped one event too late: the read is about that stamp.
+	for range 2 {
+		Deps().bumpResourceTypeGen(schema.GroupVersionResource{Group: "other854.krateo.io", Version: "v1", Resource: "others"})
+	}
+	if got, need := c.gen.Load().asOf, DepGenEpochNow(); need < seq0+2 || got >= need {
+		t.Fatalf("PRECONDITION: the sequence is at %d after %d and two events, the list as of %d: the read would build nothing", need, seq0, got)
 	}
 	before, ok := c.Snapshot(DepGenEpochNow())
+	if now := DepGenEpochNow(); before.AsOf() > now { // the worker is held: nothing moved since
+		t.Errorf("U13c RED: a generation built at %d says that it is as of %d", now, before.AsOf())
+	}
 	if got := value(before); !ok || got != "3" {
 		t.Fatalf("U13c: before the change has its number the read is given %s (served=%v), want 3 from the generation before it", got, ok)
 	}

@@ -22,6 +22,7 @@ package cache
 //	E8  a page the panicking event did not reach is found by the reaper's check, also
 //	    when it only lists the type and its interest in the list can be narrowed; an
 //	    object event still says nothing about such a page there
+//	E9  who waits for the registration or for WaitForCacheSync goes on after the event
 //
 // Mutations: listed in the package that ran them (#1787).
 
@@ -160,7 +161,7 @@ func TestIssue1787_E2_TheRegistrationsQuestionIsStillOpen(t *testing.T) {
 	t.Cleanup(func() { Deps().RemoveL1Key(key) })
 	f.register(t)
 	waitFor(t, 10*time.Second, "the first LIST", func() bool { return f.rw.IsSynced(f.gvr) })
-	time.Sleep(200 * time.Millisecond) // the end of the first LIST is noticed by a 50 ms poll
+	time.Sleep(200 * time.Millisecond) // an event that came too early would have arrived
 	if n := m.of(key); n != 0 {
 		t.Fatalf("RED #1787: %d event(s) before the type is servable", n)
 	}
@@ -275,41 +276,112 @@ func TestIssue1787_E6_APanicCostsOneEvent(t *testing.T) {
 	}
 }
 
-// Mutation: do not count the event's goroutine in goroutineWG → RED.
+// Both ways an event is run: on the registration's own goroutine at the end of the first
+// LIST, and on one of its own when a confirmation makes the type servable.
+// Mutation: do not count that second goroutine in goroutineWG → RED.
 func TestIssue1787_E7_TheEventEndsWithItsWatcher(t *testing.T) {
+	for _, confirmed := range []bool{false, true} {
+		name := "the first LIST"
+		if confirmed {
+			name = "a confirmation"
+		}
+		t.Run(name, func(t *testing.T) {
+			defer withCleanDepWatch(t)()
+			f := newFix1787(t)
+			running, goOn, answer := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			release, answered := sync.OnceFunc(func() { close(goOn) }), sync.OnceFunc(func() { close(answer) })
+			defer release() // before the watcher is stopped, whatever happens
+			defer answered()
+			if confirmed {
+				// The gate in front of the registration gets no answer, so it registers; the
+				// registration's own question gets none either. The third is asked at the end
+				// of the first LIST: the goroutine that asks it hands the event to one of its
+				// own and ends, so only that one can hold Stop.
+				f.disco.serves = func(n int) (bool, error) {
+					if n <= 2 {
+						return false, errors.New("discovery is down for the test")
+					}
+					<-answer
+					return true, nil
+				}
+			}
+			var ended atomic.Bool
+			Deps().SetRefreshHook(func(string, schema.GroupVersionResource) {
+				close(running) // one key, one call
+				<-goOn
+				ended.Store(true)
+			})
+			Deps().RecordList(context.Background(), t.Name(), f.gvr, "ns")
+			f.register(t)
+			if confirmed {
+				waitFor(t, 10*time.Second, "the first LIST", func() bool { return f.rw.IsSynced(f.gvr) })
+				answered()
+			}
+			select {
+			case <-running:
+			case <-time.After(15 * time.Second):
+				t.Fatal("PRECONDITION: no event")
+			}
+			stopped := make(chan bool, 1)
+			go func() { f.rw.Stop(); stopped <- ended.Load() }()
+			select {
+			case <-stopped:
+				t.Fatal("RED #1787: Stop returned while the event was still running")
+			case <-time.After(200 * time.Millisecond):
+			}
+			release()
+			select {
+			case after := <-stopped:
+				if !after {
+					t.Error("RED #1787: Stop returned before the event was over")
+				}
+			case <-time.After(15 * time.Second):
+				t.Fatal("Stop never returned")
+			}
+		})
+	}
+}
+
+// Whoever waits for a type that discovery knows, by its registration's channel or with
+// WaitForCacheSync, goes on after its event, so nothing they do or count falls into it.
+// Mutation: run the event of the first LIST on a goroutine of its own → RED.
+func TestIssue1787_E9_WhoWaitsForTheTypeGoesOnAfterTheEvent(t *testing.T) {
 	defer withCleanDepWatch(t)()
 	f := newFix1787(t)
 	running, goOn := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(goOn) })
-	defer release() // before the watcher is stopped, whatever happens
-	var ended atomic.Bool
+	defer release()
 	Deps().SetRefreshHook(func(string, schema.GroupVersionResource) {
 		close(running) // one key, one call
 		<-goOn
-		ended.Store(true)
 	})
 	Deps().RecordList(context.Background(), t.Name(), f.gvr, "ns")
-	f.register(t)
+	letItList := f.hold(t, 1)
+	_, listed := f.rw.EnsureResourceType(f.gvr)
+	waitFor(t, 10*time.Second, "discovery to confirm the type", func() bool { return f.rw.ServabilitySnapshotFor(f.gvr).TypeConfirmed })
+	letItList()
 	select {
 	case <-running:
 	case <-time.After(15 * time.Second):
 		t.Fatal("PRECONDITION: no event")
 	}
-	stopped := make(chan bool, 1)
-	go func() { f.rw.Stop(); stopped <- ended.Load() }()
+	synced := make(chan error, 1)
+	go func() { synced <- f.rw.WaitForCacheSync(context.Background(), 30*time.Second) }()
 	select {
-	case <-stopped:
-		t.Fatal("RED #1787: Stop returned while the event was still running")
-	case <-time.After(200 * time.Millisecond):
+	case <-listed:
+		t.Error("RED #1787: the registration's channel is closed and the event is still running")
+	case <-synced:
+		t.Error("RED #1787: WaitForCacheSync returned while the event was still running")
+	case <-time.After(500 * time.Millisecond):
 	}
 	release()
 	select {
-	case after := <-stopped:
-		if !after {
-			t.Error("RED #1787: Stop returned before the event was over")
-		}
+	case <-listed:
 	case <-time.After(15 * time.Second):
-		t.Fatal("Stop never returned")
+		t.Fatal("the registration's channel never closed")
+	}
+	if err := <-synced; err != nil {
+		t.Errorf("WaitForCacheSync: %v", err)
 	}
 }
 

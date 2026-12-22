@@ -534,11 +534,10 @@ func NewResourceWatcher(ctx context.Context, dyn dynamic.Interface) (*ResourceWa
 			continue
 		}
 		rw.goroutineWG.Add(1)
-		go func(hasSynced func() bool, ch chan struct{}) {
+		go func(listed <-chan struct{}, ch chan struct{}) {
 			defer rw.goroutineWG.Done()
-			waitInformerSync(hasSynced, ch, rw.stopCh)
-			rw.afterFirstList(gvr, hasSynced, rw.stopCh)
-		}(gi.Informer().HasSynced, ch)
+			rw.watchFirstList(gvr, listed, ch, rw.stopCh)
+		}(gi.Informer().HasSyncedChecker().Done(), ch)
 	}
 
 	// Ship B (0.30.138) — typed-RBAC snapshot wiring assertion. By this
@@ -1214,11 +1213,10 @@ func (rw *ResourceWatcher) addResourceTypeMetadataOnlyLocked(ctx context.Context
 		workclass.ClearGoroutine() // #871: process-lifetime; never charged to the unit that started it
 		in.runInformer()
 	}()
-	go func(hasSynced func() bool) {
+	go func(listed <-chan struct{}) {
 		defer rw.goroutineWG.Done()
-		waitInformerSync(hasSynced, ch, stop)
-		rw.afterFirstList(gvr, hasSynced, stop)
-	}(gi.Informer().HasSynced)
+		rw.watchFirstList(gvr, listed, ch, stop)
+	}(gi.Informer().HasSyncedChecker().Done())
 }
 
 // primeConfirmAsyncLocked schedules a one-shot conjunct-4 (typeConfirmed)
@@ -1778,13 +1776,10 @@ func (rw *ResourceWatcher) addResourceTypeLocked(ctx context.Context, gvr schema
 		}()
 
 		// 0.30.9 Sub-scope B: spawn the sync-watcher for this GVR.
-		// The watcher polls HasSynced (cheap atomic load in
-		// client-go) and closes the sync channel as soon as the
-		// informer's initial LIST is reconciled. We use a polling
-		// loop bounded by the per-GVR stop channel so the goroutine
-		// exits on RemoveResourceType OR Stop(). WaitForCacheSync
-		// (client-go) uses the same polling primitive internally — we
-		// re-implement it here so we don't need to allocate a context.
+		// It waits for client-go's own signal that the initial LIST is
+		// in the store, raises the type's event (#1787) and closes the
+		// sync channel (watchFirstList). Bounded by the per-GVR stop
+		// channel so the goroutine exits on RemoveResourceType OR Stop().
 		//
 		// Task #85: both goroutines are tracked by rw.goroutineWG so
 		// Stop() drains them deterministically (the standalone informer
@@ -1792,11 +1787,10 @@ func (rw *ResourceWatcher) addResourceTypeLocked(ctx context.Context, gvr schema
 		// not reap it).
 		ch := in.syncCh
 		rw.goroutineWG.Add(1)
-		go func(hasSynced func() bool) {
+		go func(listed <-chan struct{}) {
 			defer rw.goroutineWG.Done()
-			waitInformerSync(hasSynced, ch, stop)
-			rw.afterFirstList(gvr, hasSynced, stop)
-		}(gi.Informer().HasSynced)
+			rw.watchFirstList(gvr, listed, ch, stop)
+		}(gi.Informer().HasSyncedChecker().Done())
 
 		// 0.30.6 falsifier (plan §"Code-path falsifier"). If eager
 		// registration has already completed AND this GVR was in
@@ -2070,22 +2064,20 @@ func (rw *ResourceWatcher) deletePerGVRStateLocked(gvr schema.GroupVersionResour
 // syncChCloseHoldForTest, when non-nil, runs in waitInformerSync just before
 // it closes a sync channel. TEST-ONLY: production leaves it nil and pays a
 // single atomic load per registration. The #688 live-ADD arm holds the close
-// so that "the store has synced but syncCh is still open" (up to one 50ms
-// poll in production) is certain instead of probable.
+// so that "the store has synced but syncCh is still open" (in production while
+// the type's event runs, #1787) is certain instead of probable.
 var syncChCloseHoldForTest atomic.Pointer[func()]
 
-// waitInformerSync polls the informer's HasSynced predicate and
-// closes ch when it returns true OR stopCh is closed. Polled at
-// 50ms — same cadence client-go uses internally (cache.WaitForCacheSync
-// polls at 100ms; we use half that so callers see the live state a
-// tick earlier on the first read). The goroutine is bounded by
-// stopCh so Stop() reliably reaps it.
+// waitInformerSync waits until listed is closed (client-go: the informer's initial LIST
+// is in the store) or stopCh is, then runs first, if the LIST arrived, and closes ch. It
+// reports whether the LIST arrived. The goroutine is bounded by stopCh so Stop() reliably
+// reaps it.
 //
 // Idempotent on ch close — we only close once. If stopCh fires before
 // the informer syncs, ch is closed anyway so callers blocked on it
 // unblock (they will see HasSynced()==false on a follow-up read and
 // fall back to the apiserver path).
-func waitInformerSync(hasSynced func() bool, ch chan struct{}, stopCh <-chan struct{}) {
+func waitInformerSync(listed <-chan struct{}, ch chan struct{}, stopCh <-chan struct{}, first func()) (arrived bool) {
 	defer func() {
 		if h := syncChCloseHoldForTest.Load(); h != nil {
 			(*h)()
@@ -2097,21 +2089,15 @@ func waitInformerSync(hasSynced func() bool, ch chan struct{}, stopCh <-chan str
 			close(ch)
 		}
 	}()
-	t := time.NewTicker(50 * time.Millisecond)
-	defer t.Stop()
-	if hasSynced() {
-		return
+	select {
+	case <-stopCh:
+		return false
+	case <-listed:
 	}
-	for {
-		select {
-		case <-stopCh:
-			return
-		case <-t.C:
-			if hasSynced() {
-				return
-			}
-		}
+	if first != nil {
+		first()
 	}
+	return true
 }
 
 // MarkEagerSet records the set of GVRs that were registered via the
@@ -2191,8 +2177,11 @@ func (rw *ResourceWatcher) Start() {
 }
 
 // WaitForCacheSync blocks until every registered informer's local
-// store is in sync with apiserver, or the timeout elapses. Returns nil
-// on success, error on timeout or context cancellation.
+// store is in sync with apiserver and the event that it is watched now is
+// over (#1787: the sync channel closes after it; for a type that discovery
+// does not know yet the event comes later and is not waited for), or the
+// timeout elapses.
+// Returns nil on success, error on timeout or context cancellation.
 //
 // In modePassthrough (0.30.71) there is no informer to sync — every
 // read goes to apiserver — so the function returns nil immediately.
@@ -2202,8 +2191,12 @@ func (rw *ResourceWatcher) WaitForCacheSync(ctx context.Context, timeout time.Du
 	}
 	rw.mu.RLock()
 	syncs := make([]clientcache.InformerSynced, 0, len(rw.informers))
-	for _, gi := range rw.informers {
+	told := make([]chan struct{}, 0, len(rw.informers))
+	for gvr, gi := range rw.informers {
 		syncs = append(syncs, gi.Informer().HasSynced)
+		if ch := rw.syncCh[gvr]; ch != nil {
+			told = append(told, ch)
+		}
 	}
 	rw.mu.RUnlock()
 
@@ -2216,6 +2209,13 @@ func (rw *ResourceWatcher) WaitForCacheSync(ctx context.Context, timeout time.Du
 
 	if !clientcache.WaitForCacheSync(cctx.Done(), syncs...) {
 		return fmt.Errorf("cache: sync timeout after %s", timeout)
+	}
+	for _, ch := range told {
+		select {
+		case <-ch:
+		case <-cctx.Done():
+			return fmt.Errorf("cache: sync timeout after %s", timeout)
+		}
 	}
 	return nil
 }

@@ -551,7 +551,7 @@ func (rw *ResourceWatcher) applyConfirmLocked(
 	if rv != "" {
 		rw.lastSyncRV[gvr] = rv
 	}
-	rw.noteTypeWatchedLocked(gvr) // #1787: this pass may have made it servable
+	rw.raiseTypeWatchedLocked(gvr) // #1787: this pass may have made it servable
 }
 
 // watchHealed is THE recovery rule for a broken watch: the reflector has
@@ -1515,7 +1515,7 @@ func (rw *ResourceWatcher) MarkWatchRecovered(gvr schema.GroupVersionResource) {
 	rw.mu.Lock()
 	delete(rw.watchBroken, gvr)
 	delete(rw.listRefused, gvr)
-	rw.noteTypeWatchedLocked(gvr)
+	rw.raiseTypeWatchedLocked(gvr)
 	rw.mu.Unlock()
 }
 
