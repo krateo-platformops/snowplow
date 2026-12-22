@@ -27,13 +27,14 @@
 // with very many open pages cannot keep the store from the others.
 //
 // KNOWN LIMITS, all at or near the threshold (run 35e: 3,270 keys watched, 100,000
-// cells). They cost builds; none leaves a page stale without its knowing, but for the
-// last sentence of the third.
+// cells). They cost builds, and the first and third name a case that leaves a page
+// stale.
 //
 //   - JUST BELOW IT, A PAGE THAT LOADS PUSHES OUT ITS OWN CELLS. A page subscribes when
 //     it is complete, so until then its cells are the unwatched ones. The catch-up of
 //     its subscription (#1324) finds them gone and they are built again, now at the
-//     expense of whoever watches more: about twice the builds.
+//     expense of whoever watches more: about twice the builds. A client that does not
+//     say what it holds (the portal does) is not told.
 //   - ONE LOST CELL CAN TRAVEL. While a page loads, its person counts as watching what
 //     they watched before. So they can take a cell from somebody with a little more, who
 //     takes one from somebody with more again. Each step is a build and a frame, and
