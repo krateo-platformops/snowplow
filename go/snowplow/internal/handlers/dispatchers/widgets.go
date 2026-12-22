@@ -617,8 +617,9 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		// The shared Put-gate verdict (cache.PutGateVerdict), twin of
 		// restactions.go, with the widget's opt-in external-TTL cache applied
 		// (WithExternalTTL: it turns an external-ONLY decline into a store, and
-		// never a declared write (#915), a stage error, or a touch that carried
-		// anything of the requester (#1221)). Every decline ends
+		// never a declared write (#915), the requester's identity in the body
+		// (#1795), a stage error, or a touch that carried anything of the
+		// requester (#1221)). Every decline ends
 		// here; the reason only picks the log line and the counter.
 		// #1255 — a PERMANENT decline also evicts an older cell of this key (see
 		// restactions.go); a transient one keeps it.
@@ -629,6 +630,11 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 			// DEBUG: designed, and it fires on every /call of such a widget.
 			log.Debug("Widget's RESTAction declares a write stage; declining to cache",
 				slog.String("effect", "envelope served (200); not persisted — every /call runs its write (#903 F1)"),
+			)
+		case cache.PutReasonRequesterIdentity:
+			// DEBUG: designed, and it fires on every /call of such a widget.
+			log.Debug("Widget's answer contains the caller's identity from a nested widget; declining to cache",
+				slog.String("effect", "envelope served (200); not persisted — a resolve:true stage of its RESTAction reaches a widget that declares identityContext, and this cell is shared by every caller with the same permissions (#1795)"),
 			)
 		case cache.PutReasonExternal:
 			// #681 C2: an own-credential apiserver 403 is not an external touch.
