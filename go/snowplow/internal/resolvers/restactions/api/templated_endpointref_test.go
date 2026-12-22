@@ -129,11 +129,13 @@ func TestC113_2_InternalSynthesisResolves_NamedPerUserRefRefused(t *testing.T) {
 	cache.ResetSecretsInformerForTest()
 	cache.ResetSecretsSnapshotForTest()
 	// Seed the VICTIM's own clientconfig so the internal nil-ref synthesis has a
-	// real cell to resolve (the legitimate path).
+	// real cell to resolve (the legitimate path). #1801 — it holds a
+	// credential: an owned Secret with none is a missing credential.
 	cache.PublishSecretsSnapshotForTest(&cache.SecretsSnapshot{
 		ByName: map[string]*corev1.Secret{
 			"victim-clientconfig": authnOwned(mkSecret(authnNS, "victim-clientconfig", map[string]string{
 				"server-url": "https://victim.example.com",
+				"token":      "victim-token",
 			}), "victim"),
 		},
 	})

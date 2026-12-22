@@ -47,7 +47,7 @@ func (r *resolveRun) answerAbsenceFromInformer(ctx context.Context, dictMu *sync
 	d := absence.Decide(ctx, gvr, namespace, name)
 	switch d.Verdict {
 	case absence.NotFound:
-		if msg, definite := definiteNotFoundMessage(call); definite {
+		if notFound, definite := definiteNotFoundMessage(call); definite {
 			// #1080 N1: the continueOnError stage's definite NotFound for this
 			// identity, with its canonical body and its own closed reason.
 			r.log.Debug("api call response failure", slog.String("name", id),
@@ -55,11 +55,13 @@ func (r *resolveRun) answerAbsenceFromInformer(ctx context.Context, dictMu *sync
 				slog.String("restaction_name", r.opts.RESTActionName),
 				redact.PathAttr("path", call.Path),
 				slog.String("dispatch", "informer-absence"))
-			r.recordDefiniteNotFound(dictMu, itemErrs, id, i, call, msg)
+			r.recordDefiniteNotFound(dictMu, itemErrs, id, i, call, notFound)
 			return true
 		}
 		// Any other 404: the apiserver's Status as the dial's failure shaping
-		// records it (branch E), without the dial.
+		// records it (branch E), without the dial. #1811: no details, as the
+		// dialled 404 has none (an upstream body's object coordinates are
+		// dropped, #1681), so the answer reads the same either way.
 		res := response.New(http.StatusNotFound, d.NotFoundError())
 		r.log.Log(ctx, FailureLogLevel(r.ctx, slog.LevelError, stageFailureTarget(id, call.Path), externalFailureClass(res, nil, http.StatusNotFound)),
 			"api call response failure", slog.String("name", id),
