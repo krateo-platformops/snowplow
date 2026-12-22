@@ -621,7 +621,7 @@ func stageHoldsCredential(uafActive bool, ref *templates.Reference) bool {
 // stage ignores its endpointRef, but naming one is still refused). Same
 // truncating posture as any endpoint-resolve failure (R-2 stageReturn); nothing
 // was read or dialed. The Secret name embeds a username, so it is not logged,
-// in clear or as a label (#1192).
+// in clear or as a label (#1192), nor is its namespace (#1882).
 func (r *resolveRun) refuseStageEndpointRef(id string, apiCall *templates.API) (refused bool) {
 	ref, templated := r.evalEndpointRef(apiCall.EndpointRef)
 	r.stageRef = ref
@@ -636,7 +636,8 @@ func (r *resolveRun) refuseStageEndpointRef(id string, apiCall *templates.API) (
 			slog.String("name", id),
 			slog.String("provenance", provenanceLabel(r.opts.Provenance)),
 			slog.Bool("templated", templated),
-			slog.String("namespace", ref.Namespace))
+			slog.String("restaction_namespace", r.opts.RESTActionNamespace),
+			slog.String("restaction_name", r.opts.RESTActionName))
 		return true
 	}
 	return false
@@ -679,7 +680,8 @@ func (r *resolveRun) evalEndpointRef(ref *templates.Reference) (*templates.Refer
 	if jqErr != nil {
 		bumpNondialJQError(nondialEndpointRefName)
 		r.log.Debug("endpoint_ref.name.jq_error",
-			slog.String("ref_name", ref.Name),
+			slog.String("restaction_namespace", r.opts.RESTActionNamespace),
+			slog.String("restaction_name", r.opts.RESTActionName),
 			redact.UpstreamErr(jqErr),
 		)
 		rendered = jqErr.Error() // byte-identical to evalJQ's pre-#341 swallow value

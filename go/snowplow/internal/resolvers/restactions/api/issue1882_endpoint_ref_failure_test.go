@@ -422,6 +422,43 @@ func TestIssue1882_N4_Concurrent_OneFirstFailure(t *testing.T) {
 	}
 }
 
+// L7 — the two other lines about a stage's endpointRef, the refusal of a per-user
+// credential (#1025) and a name whose jq fails (#341), name the RESTAction, never
+// the Secret, its namespace or the name as the spec has it.
+func TestIssue1882_L7_RefusalAndNameErrorLines_NameTheRESTActionOnly(t *testing.T) {
+	for _, tc := range []struct{ name, ref, msg, level string }{
+		{"refusal", secretName1882 + "-clientconfig", "endpointRef refused: it names a per-user credential Secret", "ERROR"},
+		{"jq error", `${ "` + secretName1882 + `" | error("boom") }`, "endpoint_ref.name.jq_error", "DEBUG"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAPI1882(t)
+			rec := &rec1477{}
+			visit1882(t, a.srv.URL, rec, "ra-l7", nil, refStage1882("spoke", tc.ref))
+			found := false
+			for _, r := range rec.recs {
+				if r.Message != tc.msg {
+					continue
+				}
+				found = true
+				var line strings.Builder
+				_ = slog.NewJSONHandler(&line, &slog.HandlerOptions{Level: slog.LevelDebug}).Handle(context.Background(), r)
+				if r.Level.String() != tc.level || !strings.Contains(line.String(), `"restaction_name":"ra-l7"`) ||
+					!strings.Contains(line.String(), `"restaction_namespace":"`+raNS410+`"`) {
+					t.Fatalf("the line must be %s and name the RESTAction: %s", tc.level, line.String())
+				}
+				for _, secret := range []string{secretName1882, secretNS1882} {
+					if strings.Contains(line.String(), secret) {
+						t.Fatalf("#1882 RED: the line carries the Secret's name or namespace: %s", line.String())
+					}
+				}
+			}
+			if !found {
+				t.Fatalf("PRECONDITION: no %q line", tc.msg)
+			}
+		})
+	}
+}
+
 // N5 — a caller-supplied draft's refusal says why, never which Secret.
 func TestIssue1882_N5_DraftRefusal_DoesNotNameTheSecret(t *testing.T) {
 	m := &endpointReferenceMapper{provenance: ProvenanceCallerSupplied}

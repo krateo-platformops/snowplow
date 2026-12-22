@@ -14,4 +14,7 @@ never a definite answer.
 
 The Error line no longer carries the Secret's name and namespace (`ref`), also not inside the text of
 a read that got no answer. It names the RESTAction (`restaction_namespace`, `restaction_name`) and the
-stage (`name`); the `endpointRef` is in the RESTAction's spec.
+stage (`name`); the `endpointRef` is in the RESTAction's spec. Two more lines now do the same: the
+refusal of a per-user credential (`endpointRef refused: …`) no longer carries the Secret's namespace,
+and the Debug line of a templated name whose jq fails (`endpoint_ref.name.jq_error`) no longer carries
+the name's template (`ref_name`).
