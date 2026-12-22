@@ -192,11 +192,18 @@ nothing. It is mutually exclusive with `path`, `endpointRef`, `payload` and
 | `resource` | Plural resource. | ✅ |
 | `group` | API group (`""` or absent = core group). | ❌ |
 | `namespace` | Absent or `""` asks at **cluster scope**. A namespaced grant (RoleBinding) does **not** satisfy a cluster-scope question; a ClusterRoleBinding does. | ❌ |
-| `name` | Absent or `""` asks about the kind as a whole; a name asks about that object, so a `resourceNames`-scoped grant answers it. | ❌ |
+| `name` | Absent or `""` asks about the kind as a whole; a name asks about that object, so a `resourceNames`-scoped grant answers it. Only for `get`, `update`, `patch` and `delete`: with any other verb the name is shown in the output but is not part of the question, and a rule limited to `resourceNames` answers `false`. | ❌ |
 
 Every field may be a jq `${ … }` template over the dict (like a `path`), rendered
 once per planned item, so a `dependsOn.iterator` can fan one stage over a list of
 verbs or namespaces.
+
+**Trap: a namespace that renders empty asks about the whole cluster.** A
+`namespace` expression that yields `""` is the same as no `namespace`: the answer
+is `true` only for a caller with a cluster-wide grant, and `false` for one who
+holds the right in single namespaces. An expression that yields `null` (a field
+that is not there) asks about a namespace called `null`. Neither is an error. The
+output's `namespace` shows which question was asked.
 
 **Output.** `dict[<stage name>]` is always a list, one element per planned item
 (one when the stage has no iterator), in iterator order:
@@ -222,14 +229,69 @@ rules list the individual verbs or kinds, with no `"*"` grant, gets `false`.
 **Identity and cache.** The answer is computed as the requesting user, with the
 same function a widget's `resourcesRefs[].allowed` uses, never as snowplow's
 ServiceAccount. A RESTAction's cached result is already keyed by the caller's
-bindings, so adding or removing a binding rotates the key: the next call answers
-afresh, with no time limit and no new key input. A widget's shared (identity-free)
-cell never stores a body that holds an access verdict.
+bindings and by the last change of the roles behind them, so any change of the
+caller's rights rotates the key: the next call answers afresh, with no time limit
+and no new key input, and a page that is open is told to refetch. A widget's shared
+(identity-free) cell never stores a body that holds an access verdict.
 
-**Limit.** Only RBAC objects are consulted. Webhook and other authorizers are not
-seen (the same limit as `resourcesRefs[].allowed`). One difference from
-`resourcesRefs[].allowed`: there an RBAC evaluation error is logged and reads as
-`allowed: false`; an access stage reports it as a stage error instead.
+**Leave `verb` out of the stage.** The HTTP `verb` next to `path` has no meaning on
+an access stage (the verb asked about is `access.verb`), but a write verb left
+there, for example from a `verb: POST` access review, makes the whole RESTAction
+count as one that writes: it answers correctly and is never cached.
+
+One difference from `resourcesRefs[].allowed`: there an RBAC evaluation error is
+logged and reads as `allowed: false`; an access stage reports it as a stage error
+instead.
+
+#### An access stage answers from Kubernetes RBAC only
+
+Only roles and bindings are consulted (the same limit as
+`resourcesRefs[].allowed`). A cluster can have other authorizers beside RBAC: a
+cloud provider's IAM, or any authorization webhook. An access review asks all of
+them, an access stage does not, so the two can differ:
+
+- **The other authorizer allows what RBAC does not.** The access review says yes,
+  the access stage says `false`: a page hides something the user could do. Give the
+  user the right through a role and a binding.
+- **The other authorizer denies what RBAC allows.** The access stage says `true`,
+  the access review says no. An access stage never grants anything: the real
+  request still goes to the Kubernetes API server and is refused there.
+
+**How to tell on your cluster.**
+
+1. Is there an authorization webhook? Run
+
+   ```sh
+   kubectl auth can-i --list --namespace default
+   ```
+
+   The warning `the list may be incomplete: webhook authorizer does not support
+   user rule resolution` means yes. GKE always prints it, also where IAM and RBAC
+   give the same answers. No warning does not prove RBAC is alone: the `ABAC` and
+   `AlwaysAllow` modes print none.
+2. Does it change the answer for this user? Ask the API server the same question as
+   the stage, naming the user and **all** their groups (`system:authenticated`
+   included: nothing is added for you):
+
+   ```sh
+   kubectl create -o yaml -f - <<'EOF'
+   apiVersion: authorization.k8s.io/v1
+   kind: SubjectAccessReview
+   spec:
+     user: jane
+     groups: [developers, "system:authenticated"]
+     resourceAttributes:
+       verb: create
+       group: core.krateo.io
+       resource: compositiondefinitions
+       namespace: krateo-system
+   EOF
+   ```
+
+   `allowed: true` with a `reason` that starts with `RBAC: allowed by` comes from
+   RBAC, and the access stage says the same. `allowed: true` with any other reason
+   while the stage says `false` comes from another authorizer. `denied: true` is
+   always another authorizer: RBAC never denies, it only does not allow.
 
 ## Passing per-request context
 
