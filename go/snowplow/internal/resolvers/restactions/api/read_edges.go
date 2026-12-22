@@ -37,9 +37,9 @@
 // recordInternalMode). Every accepted Put compares each dependency with the
 // sequence taken when the resolve BEGAN and refreshes the cell again when one
 // moved (remarkIfDepsMovedFrom). A cold fill has always relied on exactly that:
-// a mark on a key with no stored cell is dropped. An event that is never delivered
-// is another matter, and the same as before: of a type nobody watched, an object
-// created between the dial and the informer's first LIST raises none.
+// a mark on a key with no stored cell is dropped. What is never delivered as an
+// event at all (what an informer's first LIST brings, #1787) is another matter, and
+// recording after the read changes nothing about it.
 //
 // 2. A STAGE THAT SENT NO REQUEST, because its iterator yielded nothing. Its
 // output does not depend on its target, but on what the iterator was computed

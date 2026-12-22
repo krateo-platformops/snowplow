@@ -422,9 +422,12 @@ func runConvergenceArm375(t *testing.T, stages []*templates.API, churns map[sche
 			break
 		}
 	}
-	if contentInFlight.Load() == 0 || outerReResolves.Load() == 0 {
-		t.Fatalf("setup: interleave not driven (content refreshes in flight=%d, outer re-resolves=%d)",
-			contentInFlight.Load(), outerReResolves.Load())
+	if outerReResolves.Load() == 0 {
+		t.Fatalf("#375 RED: the outer was stored with what it read before the change (%s) and nothing refreshed it: "+
+			"no event found it stored, and the Put's own check did not see that %v moved", last, churns)
+	}
+	if contentInFlight.Load() == 0 {
+		t.Fatalf("setup: interleave not driven (no content refresh was in flight)")
 	}
 	if !ok {
 		t.Fatalf("#375 convergence RED: the outer converged STALE %s after its PUT-THEN-REMARK — the re-resolve "+
