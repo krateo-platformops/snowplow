@@ -899,6 +899,10 @@ type DepTracker struct {
 	// produced a type event.
 	gvrLastTypeBump sync.Map
 
+	// gvrRemovedAt — #1921: where the sequence stood when the GVR was last taken away,
+	// gvr -> uint64 (noteTypeRemoved, content_stamp.go).
+	gvrRemovedAt sync.Map
+
 	// totalRecords is the global record count — bounded by maxRecords.
 	totalRecords atomic.Int64
 	maxRecords   int64
@@ -2571,6 +2575,7 @@ func (d *DepTracker) OnResourceTypeRemoved(gvr schema.GroupVersionResource) int 
 	if d == nil {
 		return 0
 	}
+	d.noteTypeRemoved(gvr) // #1921: before the sequence moves
 	// #854 — a removed type is not a per-object delta: the incremental list cells of
 	// the GVR drop back to a full fill.
 	unanchorListCellsForGVR(gvr, "type_event")
