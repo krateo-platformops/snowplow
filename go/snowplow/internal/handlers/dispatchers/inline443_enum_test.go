@@ -210,7 +210,7 @@ var cacheAllow443 = map[string]cacheClass443{
 	// #765 — the content stamp: pure seq reads/compares.
 	"ContentStampCovers": readOnly443, "RefreshTriggerAsOf": readOnly443,
 	// #1928 — the age of a content copy, compared and noted on the resolve's own sinks.
-	"AcceptContentCopy": readOnly443, "NoteContentAsOf": readOnly443,
+	"AcceptContentCopy": readOnly443, "NoteContentAsOf": readOnly443, "CopyAgesFromContext": readOnly443,
 	"ViewedRefreshFromContext":   readOnly443, // #799 fix 1: a ctx read
 	"DemandRevalidationDeadline": readOnly443,
 	// #710 PR-2a — the content-fill admission gate reads the shared ceiling and

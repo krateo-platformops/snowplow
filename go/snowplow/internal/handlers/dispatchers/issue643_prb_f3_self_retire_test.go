@@ -188,7 +188,7 @@ const (
 )
 
 // h643F3d: boot marks iter-w (2 external dials per cohort); the list is
-// emptied; pass A and pass B run while the list cell is still the stale one;
+// emptied; pass A and pass B run before the refresher has touched the list cell;
 // then the cell is refreshed (or evicted); pass C must Put iter-w with 0 dials.
 // Returns pass B's and pass C's dials and how many iter-w cells pass C Put.
 func h643F3d(t *testing.T, how h643F3dHow, mutate func()) (dialsB, dialsC, putC int) {
@@ -201,7 +201,10 @@ func h643F3d(t *testing.T, how h643F3dHow, mutate func()) (dialsB, dialsC, putC 
 	return h643F3dRun(t, how, mutate, nil)
 }
 
-// h643F3dRun is h643F3d's scenario; onRefresh, when non-nil, replaces the
+// h643F3dRun is h643F3d's scenario. Since #1928 no pass is served the list cell from
+// before the deletes: the first one that reads it reads the list again and stores it, so
+// a mark that covers the cell retires on that new cell, not only on the refresh.
+// onRefresh, when non-nil, replaces the
 // plain-cell refresh precondition (a new putSeq) with the caller's own checks
 // around the real apistage refresh (the #854 incremental twin).
 func h643F3dRun(t *testing.T, how h643F3dHow, mutate func(), onRefresh func(cellKey string, refresh func())) (dialsB, dialsC, putC int) {
@@ -249,9 +252,9 @@ func h643F3dRun(t *testing.T, how h643F3dHow, mutate func(), onRefresh func(cell
 	})
 
 	// Pass A: a mark whose list read MISSED the cell at boot is uncovered and
-	// retires on d4; it re-resolves, reads the still-stale cell and re-marks
-	// (covered now). Pass B: every mark is covered by the unchanged stale cell —
-	// it must SKIP: no re-dial loop while the cell is stale.
+	// retires on d4; it re-resolves, finds the cell older than the deletes, reads the
+	// emptied list and stores both (#1928). Pass B: nothing is left to dial. The marks
+	// that covered the old cell see another one and retire too.
 	env.pass(prewarmScope{kind: scopeKindGVRDiscovered, gvr: h643ThingsGVR})
 	dialsB = env.pass(prewarmScope{kind: scopeKindGVRDiscovered, gvr: h643WidgetGVR})
 

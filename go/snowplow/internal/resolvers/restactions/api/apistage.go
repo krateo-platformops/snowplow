@@ -762,9 +762,18 @@ func apistageContentServeAttempt(
 					// ContentStampCovers: its asOf==0 "unknown" rule is about a
 					// fill's read start, and a generation built before any dep
 					// event is legitimately complete as of seq 0.
-					return acceptInc(e, stamp.need) && inc.AsOf() >= stamp.need
+					if !acceptInc(e, stamp.need) || inc.AsOf() < stamp.need {
+						return false
+					}
+					cache.NoteContentAsOf(ctx, gvr, ns, name, inc.AsOf()) // #1928, as below
+					return true
 				}
-				return cache.ContentStampCovers(gvr, ns, name, e.ContentAsOf, stamp.need)
+				if !cache.ContentStampCovers(gvr, ns, name, e.ContentAsOf, stamp.need) {
+					return false
+				}
+				// #1928 — this answer, too, is as old as the copy it is built from.
+				cache.NoteContentAsOf(ctx, gvr, ns, name, e.ContentAsOf)
+				return true
 			}, cache.DepKey{GVR: gvr, Namespace: ns, Name: name})
 			if !hit {
 				return nil, false

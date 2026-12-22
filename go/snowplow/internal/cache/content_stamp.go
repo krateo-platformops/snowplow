@@ -128,7 +128,10 @@ func NoteContentAsOf(ctx context.Context, gvr schema.GroupVersionResource, names
 	if name == "" {
 		name = listWildcard
 	}
-	dk := DepKey{GVR: gvr, Namespace: namespace, Name: name}
+	noteCopyAge(ctx, DepKey{GVR: gvr, Namespace: namespace, Name: name}, asOf)
+}
+
+func noteCopyAge(ctx context.Context, dk DepKey, asOf uint64) {
 	for s := depGenSinkFromContext(ctx); s != nil; s = s.parent {
 		s.mu.Lock()
 		if cur, ok := s.asOf[dk]; !ok || asOf < cur {
@@ -138,6 +141,59 @@ func NoteContentAsOf(ctx context.Context, gvr schema.GroupVersionResource, names
 			s.asOf[dk] = asOf
 		}
 		s.mu.Unlock()
+	}
+}
+
+// CopyAges is how old the copies were that a resolve was built from, for those of its
+// dependencies whose copy was read before the resolve began (NoteContentAsOf). A resolve
+// memo keeps it with the answer: the answer's own stamp says only when the resolve began.
+// Immutable; nil means none.
+type CopyAges struct {
+	deps []DepKey
+	asOf []uint64
+}
+
+// CopyAgesFromContext collects the ages noted on ctx's resolve for deps that lie before
+// stamp. deps are the answer's own; the resolve around it may have noted others.
+func CopyAgesFromContext(ctx context.Context, deps []DepKey, stamp uint64) *CopyAges {
+	s := depGenSinkFromContext(ctx)
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var a *CopyAges
+	for _, dk := range deps {
+		if asOf, ok := s.asOf[dk]; ok && asOf < stamp {
+			if a == nil {
+				a = &CopyAges{}
+			}
+			a.deps, a.asOf = append(a.deps, dk), append(a.asOf, asOf)
+		}
+	}
+	return a
+}
+
+// moved reports whether one of the dependencies has changed since its copy was read.
+func (a *CopyAges) moved() bool {
+	if a == nil {
+		return false
+	}
+	for i, dk := range a.deps {
+		if Deps().depMovedSince(dk, a.asOf[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+// replay notes the ages on the resolves of ctx, which take the answer over.
+func (a *CopyAges) replay(ctx context.Context) {
+	if a == nil {
+		return
+	}
+	for i, dk := range a.deps {
+		noteCopyAge(ctx, dk, a.asOf[i])
 	}
 }
 

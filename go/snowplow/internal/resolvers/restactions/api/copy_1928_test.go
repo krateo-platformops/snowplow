@@ -4,7 +4,11 @@ package api
 // as that read, although it began later itself. Its own write must be checked against the
 // age of the read. (The rest of #1928 is tested in handlers/dispatchers.)
 //
-// Mutation: do not note the age of a joined read → RED.
+// The same holds for a refresh that reuses a copy because it covers what triggered the
+// refresh (#765).
+//
+// Mutations: do not note the age of a joined read → the first test RED; of a copy that a
+// refresh reuses → the second.
 
 import (
 	"context"
@@ -100,5 +104,81 @@ func TestSharedCopy1928_AJoinedReadIsAsOldAsItsBeginning(t *testing.T) {
 	}
 	if got := refreshed.Load(); got != 1 {
 		t.Fatalf("RED: the second reader's answer holds what was read before the change and is refreshed %d times, want once", got)
+	}
+}
+
+func TestSharedCopy1928_ARefreshThatReusesACopyIsAsOldAsTheCopy(t *testing.T) {
+	const outer = "L1_outer_1928"
+	dyn := newFill710Watcher(t, 5)
+	store := cache.ResolvedCache()
+	fill710Reset(t)
+	resetContentFlightsForTest()
+	change := func(item int) {
+		t.Helper()
+		if _, err := dyn.Resource(r1FsaGVR).Namespace(r1Ns).Update(context.Background(), fill710FSA(item, r1FreshManaged), metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(ctx context.Context) {
+		t.Helper()
+		call := httpcall.RequestOptions{RequestInfo: httpcall.RequestInfo{
+			Path: "/apis/composition.krateo.io/v1/namespaces/" + r1Ns + "/fullstackapps/" + stamp765Item, Verb: ptr.To(http.MethodGet)}}
+		if _, served, ok, _, _ := apistageContentServe(ctx, store, call, false); !ok || !served {
+			t.Fatal("PRECONDITION: the object was not served")
+		}
+	}
+	reads := func() (n uint64) {
+		for _, v := range ContentFillStatsSnapshot().Total {
+			n += v
+		}
+		return n
+	}
+
+	start := cache.DepGenEpochNow()
+	change(2) // another object: the copy's age is then a real number
+	if !fill710WaitFor(10*time.Second, func() bool { return cache.DepGenEpochNow() > start }) {
+		t.Fatal("PRECONDITION: the first change was not counted")
+	}
+	read(r1Ctx()) // the copy
+
+	// The object changes. The change has its number; it has not reached the object yet.
+	numbered, goOn := make(chan struct{}), make(chan struct{})
+	letItGo := sync.OnceFunc(func() { close(goOn) })
+	t.Cleanup(letItGo)
+	var once atomic.Bool
+	t.Cleanup(cache.SetDepBumpHookForTest(func(stage string) {
+		if stage == "after_add" && once.CompareAndSwap(false, true) {
+			close(numbered)
+			<-goOn
+		}
+	}))
+	before := cache.DepGenEpochNow()
+	change(1)
+	stamp765WaitClosed(t, "the change never arrived", numbered)
+
+	// A refresh triggered by this type begins now.
+	ctx := cache.WithL1KeyContext(cache.WithRefreshTriggerGVR(cache.WithBackgroundResolve(r1Ctx()), r1FsaGVR), outer)
+	n := reads()
+	read(ctx)
+	if got := reads(); got != n {
+		t.Fatalf("PRECONDITION: the refresh did not reuse the copy (%d more reads)", got-n)
+	}
+	letItGo()
+	if !fill710WaitFor(10*time.Second, func() bool { return cache.ContentCoordinateMovedSince(r1FsaGVR, r1Ns, stamp765Item, before) }) {
+		t.Fatal("PRECONDITION: the change never reached the object")
+	}
+
+	var refreshed atomic.Int64
+	t.Cleanup(cache.SetDepGenRemarkObserverForTest(func(key, reason string) {
+		if key == outer && reason == "moved" {
+			refreshed.Add(1)
+		}
+	}))
+	cache.Deps().Record(ctx, outer, r1FsaGVR, r1Ns, stamp765Item) // as the resolver does for the call
+	if !store.PutResolvedIfGen(ctx, fixtureStoreVerdict, outer, &cache.ResolvedEntry{RawJSON: []byte(`{}`)}, store.CaptureGen(outer)) {
+		t.Fatal("PRECONDITION: the refresh was not stored")
+	}
+	if got := refreshed.Load(); got != 1 {
+		t.Fatalf("RED: the refresh holds what was read before the change and is refreshed again %d times, want once", got)
 	}
 }
