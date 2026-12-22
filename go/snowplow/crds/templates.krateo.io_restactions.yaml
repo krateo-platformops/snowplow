@@ -105,8 +105,10 @@ spec:
                             core group.
                           type: string
                         name:
-                          description: 'Name: absent or "" asks about the kind as
-                            a whole.'
+                          description: |-
+                            Name: absent or "" asks about the kind as a whole. It counts for get,
+                            update, patch and delete only: with any other verb it is not part of the
+                            question, and a rule limited to resourceNames answers false.
                           type: string
                         namespace:
                           description: 'Namespace: absent or "" asks at cluster scope.'

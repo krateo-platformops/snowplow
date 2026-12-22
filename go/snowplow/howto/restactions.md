@@ -239,7 +239,8 @@ an access stage (the verb asked about is `access.verb`), and the CRD refuses it,
 whatever its value. A RESTAction stored before that rule with a write verb left
 there, for example from a `verb: POST` access review, answers correctly but is never
 cached, because it counts as one that writes. The next edit of its `spec.api` has to
-remove the verb.
+remove the verb. Before Kubernetes 1.30 every update of such a RESTAction is refused
+until the verb is removed, also one that only changes a label.
 
 One difference from `resourcesRefs[].allowed`: there an RBAC evaluation error is
 logged and reads as `allowed: false`; an access stage reports it as a stage error
@@ -256,8 +257,10 @@ them, an access stage does not, so the two can differ:
   the access stage says `false`: a page hides something the user could do. Give the
   user the right through a role and a binding.
 - **The other authorizer denies what RBAC allows.** The access stage says `true`,
-  the access review says no. An access stage never grants anything: the real
-  request still goes to the Kubernetes API server and is refused there.
+  the access review says no. An access stage never grants anything, and a write the
+  caller makes still goes to the Kubernetes API server and is refused there. A read
+  that snowplow answers from its cache is checked against RBAC only, so it is
+  answered although the other authorizer would refuse it.
 
 **How to tell on your cluster.**
 
@@ -290,10 +293,17 @@ them, an access stage does not, so the two can differ:
    EOF
    ```
 
+   Creating a `SubjectAccessReview` needs its own permission (`create` on
+   `subjectaccessreviews` in `authorization.k8s.io`, cluster-wide), which ordinary
+   users do not have.
+
    `allowed: true` with a `reason` that starts with `RBAC: allowed by` comes from
-   RBAC, and the access stage says the same. `allowed: true` with any other reason
-   while the stage says `false` comes from another authorizer. `denied: true` is
-   always another authorizer: RBAC never denies, it only does not allow.
+   RBAC, and the access stage says the same, with two exceptions where it says
+   `false`: a rule limited to `resourceNames` asked about with a verb other than
+   `get`, `update`, `patch` or `delete`, and a rule on `*/<subresource>` (such as
+   `*/scale`). `allowed: true` with any other reason while the stage says `false`
+   comes from another authorizer. `denied: true` is always another authorizer: RBAC
+   never denies, it only does not allow.
 
 ## Passing per-request context
 

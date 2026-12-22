@@ -4,11 +4,15 @@ package dispatchers
 // stage (#1730: "may the caller <verb> <resource>?") through the REAL request
 // handlers, and a widget that renders one.
 //
-// Nothing is stubbed on the way: the handlers fetch the CRs from the informer,
-// run the dispatch RBAC gate, resolve, and store in the real L1. RBAC changes go
-// through a dynamic client, the real RBAC informers and the real snapshot
-// publish; no counter and no key is touched by hand. The one seam is the
-// widget's CRD-schema validation (there is no CRD here).
+// Real: the handlers fetch the CRs from the informer, run the dispatch RBAC gate,
+// resolve, and store in the real L1. RBAC changes go through a dynamic client, the
+// real RBAC informers and the real snapshot publish; no counter and no key is
+// touched by hand.
+//
+// Not real: the API server (a fake dynamic client); the caller's identity, put on
+// the request's context as the auth middleware would; the ServiceAccount's
+// endpoint; the widget's CRD-schema validation (there is no CRD here); and
+// /refreshes, whose connection the tabs of P model (a1845Tab).
 //
 // Every request's own apiserver is a server that answers 403 and counts: an
 // access stage dials nothing, so the count stays 0 in every arm.
@@ -21,8 +25,13 @@ package dispatchers
 //	   away (binding added, deleted, its subjects edited; Role and ClusterRole
 //	   rules edited; the group every signed-in user is in; a role created after
 //	   its binding, and deleted).
-//	R  a right taken away WHILE the answer is being computed: that answer is
-//	   stored nowhere, and the next call says no.
+//	R  a right taken away (binding deleted, role edited) after the answer was
+//	   computed and before the handler decides to store it: the answer is not
+//	   stored, and the next call says no. What this does NOT claim: that decision
+//	   (identityClassDrift) and the write are two steps, so a change published
+//	   between them leaves a yes in the store, under the old key. Nobody can be
+//	   served it: the change moved the key of everyone it concerns, and no later
+//	   state derives the old one again.
 //	I  two people with different rights never share the answer; two with
 //	   identical rights share one cell.
 //	N  an iterator over namespaces answers one element per namespace, in order;
@@ -577,8 +586,18 @@ func TestIssue1845_P_TheAnswerFollowsRBACByPush(t *testing.T) {
 
 // R
 func TestIssue1845_R_ARightTakenAwayDuringTheResolveIsStoredNowhere(t *testing.T) {
-	for _, s := range a1845Both {
-		t.Run(s.class, func(t *testing.T) {
+	type arm struct {
+		s          a1845Surface
+		roleEdited bool
+	}
+	// A deleted binding moves the caller's binding set; an edited role only the
+	// sub-generation. The key folds both, and the check reads both.
+	for name, a := range map[string]arm{
+		"restactions, binding deleted": {a1845OnRA, false}, "restactions, role edited": {a1845OnRA, true},
+		"widgets, binding deleted": {a1845OnWidget, false}, "widgets, role edited": {a1845OnWidget, true},
+	} {
+		s := a.s
+		t.Run(name, func(t *testing.T) {
 			e := a1845Setup(t, a1845Objects("", a1845Ask("perm", "create", h1NS, ""))...)
 			e.create(t, c681RGVR, a1845Role(h1NS, "installer", a1845May("create")))
 			e.create(t, c681RBGVR, a1845RB(h1NS, "installers", "Role", "installer", c681Group(a1845Installers)))
@@ -591,7 +610,11 @@ func TestIssue1845_R_ARightTakenAwayDuringTheResolveIsStoredNowhere(t *testing.T
 			var once sync.Once
 			revoke := func() {
 				once.Do(func() {
-					e.remove(t, c681RBGVR, h1NS, "installers")
+					if a.roleEdited {
+						e.update(t, c681RGVR, a1845Role(h1NS, "installer", a1845May("get")))
+					} else {
+						e.remove(t, c681RBGVR, h1NS, "installers")
+					}
 					for end := time.Now().Add(a1845Wait); e.armKey(t, a1845Ann, s) == before; time.Sleep(time.Millisecond) {
 						if time.Now().After(end) {
 							t.Fatal("SETUP: the revoke never reached the RBAC snapshot")

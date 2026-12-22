@@ -157,7 +157,9 @@ type API struct {
 //   - namespace: absent or "" asks at CLUSTER scope; a namespaced grant does
 //     NOT satisfy a cluster-scope question.
 //   - name: absent or "" asks about the kind as a whole; a name asks about
-//     that one object (a resourceNames-scoped grant answers it).
+//     that one object (a resourceNames-scoped grant answers it), for get,
+//     update, patch and delete only. With any other verb it is not part of the
+//     question, and a resourceNames-scoped grant answers false.
 //
 // "*" is the literal RBAC wildcard REQUEST, not "any": it is true only when
 // a rule grants "*" there. A caller holding per-kind grants but no wildcard
@@ -176,7 +178,9 @@ type AccessSpec struct {
 	// Namespace: absent or "" asks at cluster scope.
 	// +optional
 	Namespace string `json:"namespace,omitempty"`
-	// Name: absent or "" asks about the kind as a whole.
+	// Name: absent or "" asks about the kind as a whole. It counts for get,
+	// update, patch and delete only: with any other verb it is not part of the
+	// question, and a rule limited to resourceNames answers false.
 	// +optional
 	Name string `json:"name,omitempty"`
 }
