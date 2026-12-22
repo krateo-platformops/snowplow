@@ -11,6 +11,8 @@ package cache
 //	    marked broken until the next confirmation pass, up to 30 s away.
 //	S3  discovery does not list the type yet at the registration (a CRD that was
 //	    just created) and does when the first LIST arrives. RED ON MAIN, the same.
+//	S4  the first LIST is refused, again and again (a type snowplow may not list):
+//	    nothing is marked, and discovery is asked once, as on main. GREEN ON MAIN.
 //
 // No confirmation pass runs in these arms: what makes the type servable is the
 // registration and the first LIST alone.
@@ -24,6 +26,7 @@ import (
 	"time"
 
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
@@ -194,5 +197,30 @@ func TestIssue1787_S3_ATypeDiscoveryListsOnlyAfterTheRegistration(t *testing.T) 
 	f.wantServable(t, 5*time.Second, "discovery did not list the type at its registration")
 	if n := f.disco.asked(); n != 2 {
 		t.Errorf("discovery was asked %d times, want twice: at the registration and after the first LIST", n)
+	}
+}
+
+func TestIssue1787_S4_ATypeThatIsRefused(t *testing.T) {
+	f := newFix1787(t)
+	f.listErr = func(int) error {
+		return apierrors.NewForbidden(f.gvr.GroupResource(), "", errors.New("refused for the test"))
+	}
+	Deps().RecordList(context.Background(), t.Name(), f.gvr, "ns")
+	t.Cleanup(func() { Deps().RemoveL1Key(t.Name()) })
+	marks := Deps().dirtyMarkTotal.Load()
+	f.register(t)
+	waitFor(t, 30*time.Second, "the first LIST to be refused three times", func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.lists >= 3
+	})
+	if got := Deps().dirtyMarkTotal.Load() - marks; got != 0 || Deps().gvrLastTypeBumpSeq(f.gvr) != 0 {
+		t.Errorf("RED #1787: %d cells were marked for a type snowplow may not list (type event %d)", got, Deps().gvrLastTypeBumpSeq(f.gvr))
+	}
+	if n := f.disco.asked(); n != 1 {
+		t.Errorf("RED #1787: discovery was asked %d times for a refused type, want once, as on main", n)
+	}
+	if f.rw.IsServable(f.gvr) {
+		t.Error("PRECONDITION: a refused type is not servable")
 	}
 }
