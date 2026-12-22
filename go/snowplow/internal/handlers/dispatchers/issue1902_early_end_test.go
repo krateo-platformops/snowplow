@@ -20,10 +20,11 @@ package dispatchers
 // a guard: it goes RED if a cut is ever reported as a resolve error instead.
 
 import (
-	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -99,6 +100,20 @@ func setup1902(t *testing.T, stages ...any) *c681Env {
 	return e
 }
 
+// status1902 is the answer inside a RESTAction body. The body also carries the
+// spec, whose filter holds the text of missing1902, so an assertion on the answer
+// must never read the whole body.
+func status1902(t *testing.T, body []byte) string {
+	t.Helper()
+	var env struct {
+		Status json.RawMessage `json:"status"`
+	}
+	if err := json.Unmarshal(body, &env); err != nil || len(env.Status) == 0 {
+		t.Fatalf("PRE: no status in the RESTAction body (%v): %s", err, s425Trunc(body))
+	}
+	return string(env.Status)
+}
+
 // nested1902 answers every nested resolve with what at returns for the call's
 // number.
 func nested1902(t *testing.T, at func(ctx context.Context, n int64) string) *atomic.Int64 {
@@ -157,18 +172,24 @@ func TestIssue1902_P1_ACutPrewarmUnitStoresNothing(t *testing.T) {
 			}
 			body, stored := e.cell(c681A, t)
 			if c.complete {
-				if !stored || !bytes.Contains(body, []byte(data1902)) {
-					t.Fatalf("a whole answer that ended just after the limit must be stored (stored %v): %s", stored, s425Trunc(body))
+				if !stored {
+					t.Fatal("RED: a whole answer that ended just after the limit was not stored")
+				}
+				if got := status1902(t, body); got != `{"nested":"one","cm":"`+data1902+`"}` && got != `{"cm":"`+data1902+`","nested":"one"}` {
+					t.Fatalf("RED: the stored late answer is not whole: %s", got)
 				}
 				return
 			}
 			if stored {
-				t.Fatalf("#1902 RED: a prewarm unit cut between its stages was stored as if it were whole: %s", s425Trunc(body))
+				t.Fatalf("#1902 RED: a prewarm unit cut between its stages was stored as if it were whole: %s", status1902(t, body))
 			}
 			e.seed1902(t, context.Background(), cache.NewSeedDeclinedExternalSet())
 			body, stored = e.cell(c681A, t)
-			if !stored || !bytes.Contains(body, []byte(data1902)) || bytes.Contains(body, []byte(missing1902)) {
-				t.Fatalf("the next pass must store the whole answer (stored %v): %s", stored, s425Trunc(body))
+			if !stored {
+				t.Fatal("RED: the next pass, with time, stored nothing")
+			}
+			if got := status1902(t, body); !strings.Contains(got, data1902) || strings.Contains(got, missing1902) {
+				t.Fatalf("RED: the next pass must store the whole answer, got %s", got)
 			}
 		})
 	}
@@ -213,7 +234,7 @@ func TestIssue1902_D1_ACutRenewalKeepsTheOldAnswerAndStaysStale(t *testing.T) {
 	})
 	e.call(t, c681A)
 	key := e.key(t, c681A)
-	if body, ok := e.cell(c681A, t); !ok || !bytes.Contains(body, []byte(`"old"`)) {
+	if body, ok := e.cell(c681A, t); !ok || !strings.Contains(status1902(t, body), `"old"`) {
 		t.Fatalf("PRE: A's /call must store its answer (stored %v): %s", ok, s425Trunc(body))
 	}
 
@@ -249,8 +270,8 @@ func TestIssue1902_D1_ACutRenewalKeepsTheOldAnswerAndStaysStale(t *testing.T) {
 		t.Fatalf("PRE: the first renewal must reach the nested stage before its deadline (calls %d)", calls.Load())
 	}
 	body, _ := e.cell(c681A, t)
-	if s.Fresh || !bytes.Contains(body, []byte(`"old"`)) || !bytes.Contains(body, []byte(data1902)) {
-		t.Fatalf("#1902 RED: a renewal cut by its deadline replaced the answer (fresh %v): %s", s.Fresh, s425Trunc(body))
+	if got := status1902(t, body); s.Fresh || !strings.Contains(got, `"old"`) || !strings.Contains(got, data1902) {
+		t.Fatalf("#1902 RED: a renewal cut by its deadline replaced the answer (fresh %v): %s", s.Fresh, got)
 	}
 	if _, _, ok := cache.KnownStale(key); !ok {
 		t.Fatal("#1902 RED: a cut renewal ended the cell's known-stale state; nothing would renew it")
@@ -258,8 +279,8 @@ func TestIssue1902_D1_ACutRenewalKeepsTheOldAnswerAndStaysStale(t *testing.T) {
 
 	s = renew()
 	body, _ = e.cell(c681A, t)
-	if !s.Fresh || !bytes.Contains(body, []byte(`"new"`)) || !bytes.Contains(body, []byte(data1902)) {
-		t.Fatalf("the next renewal must store the whole answer (fresh %v): %s", s.Fresh, s425Trunc(body))
+	if got := status1902(t, body); !s.Fresh || !strings.Contains(got, `"new"`) || !strings.Contains(got, data1902) {
+		t.Fatalf("RED: the next renewal must store the whole answer (fresh %v): %s", s.Fresh, got)
 	}
 }
 
@@ -272,8 +293,8 @@ func TestIssue1902_C1_FailedSecretRead_AnsweredNotStored(t *testing.T) {
 	t903PublishSecrets(e, up.srv.URL, false)
 
 	body, _ := e.call(t, c681A)
-	if !bytes.Contains(body, []byte(data1902)) || !bytes.Contains(body, []byte(missing1902)) {
-		t.Fatalf("PRE: the /call must answer with what it could read: %s", s425Trunc(body))
+	if got := status1902(t, body); !strings.Contains(got, data1902) || !strings.Contains(got, missing1902) {
+		t.Fatalf("PRE: the /call must answer with what it could read, got %s", got)
 	}
 	if _, stored := e.cell(c681A, t); stored {
 		t.Fatal("#1902 RED: the endpointRef Secret could not be read, the stage was skipped, and the answer was stored as whole")
@@ -281,7 +302,7 @@ func TestIssue1902_C1_FailedSecretRead_AnsweredNotStored(t *testing.T) {
 
 	t903PublishSecrets(e, up.srv.URL, true)
 	body, _ = e.call(t, c681A)
-	if up.count(http.MethodGet) != 1 || bytes.Contains(body, []byte(missing1902)) {
-		t.Fatalf("#1902 RED: with the Secret back the next /call must run the stage (upstream GETs %d): %s", up.count(http.MethodGet), s425Trunc(body))
+	if got := status1902(t, body); up.count(http.MethodGet) != 1 || !strings.Contains(got, `"remote":true`) {
+		t.Fatalf("#1902 RED: with the Secret back the next /call must run the stage (upstream GETs %d): %s", up.count(http.MethodGet), got)
 	}
 }
