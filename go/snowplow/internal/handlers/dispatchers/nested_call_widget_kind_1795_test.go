@@ -522,26 +522,37 @@ func TestIssue1795_NestedIdentityMarksOnlyACellThatDoesNotFoldIt(t *testing.T) {
 // the fast path): it does not repeat that the list was narrowed for, or holds a
 // verdict of, one binding set. That only matters for the identity-free
 // widgetContent cell, and a widget whose body holds data of its apiRef RESTAction
-// must never use that cell. Real widgets.Resolve, real routing predicate.
+// must never use that cell. Such data gets into a body in two ways, a value of
+// widgetDataTemplate and a ref of resourcesRefsTemplate; the routing rule
+// (isRBACSensitiveApiRefWidget) has one half for each. Real widgets.Resolve, real
+// routing rule.
+//
+// Mutation: drop either half of the rule: the row of that template fails.
 func TestIssue1795_ABodyWithRESTActionDataNeverUsesTheSharedCell(t *testing.T) {
 	const data = "one-binding-sets-rows"
+	w1795Setup(t) // the RBAC snapshot a ref's `allowed` is read from
 	t.Cleanup(widgets.SetResolveApiRefForTest(func(context.Context, widgets.ResolveOptions) (map[string]any, error) {
 		return map[string]any{"rows": data, "title": data, "items": []any{map[string]any{"name": data}}}, nil
 	}))
 	t.Cleanup(widgets.SetValidateObjectStatusForTest(func(context.Context, *rest.Config, map[string]any) error { return nil }))
 	for _, c := range []struct {
 		name     string
-		template any
+		field    string // the spec field that holds template
+		template map[string]any
 		holds    bool
 	}{
-		{"apiRef and a template", []any{map[string]any{"forPath": "title", "expression": "${ .rows }"}}, true},
-		{"apiRef alone", nil, false},
+		{"apiRef and widgetDataTemplate", "widgetDataTemplate",
+			map[string]any{"forPath": "title", "expression": "${ .rows }"}, true},
+		{"apiRef and resourcesRefsTemplate", "resourcesRefsTemplate",
+			map[string]any{"iterator": "${ .items }", "template": map[string]any{
+				"id": "row", "apiVersion": "v1", "resource": "configmaps", "namespace": w1795NS, "name": "${ .name }", "verb": "GET"}}, true},
+		{"apiRef alone", "", nil, false},
 	} {
 		cr := w1795PanelCR()
 		spec := cr.Object["spec"].(map[string]any)
 		delete(spec, "widgetDataTemplate")
 		if c.template != nil {
-			spec["widgetDataTemplate"] = c.template
+			spec[c.field] = []any{c.template}
 		}
 		shared := !isRBACSensitiveApiRefWidget(cr.Object)
 		res, err := widgets.Resolve(w1795Ctx(t, ""), widgets.ResolveOptions{In: cr, RC: &rest.Config{}, PerPage: -1, Page: -1})
