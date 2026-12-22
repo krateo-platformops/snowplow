@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	"github.com/krateo-platformops/snowplow/internal/credsecret"
 	"github.com/krateo-platformops/snowplow/internal/handlers/dispatchers"
 	"github.com/krateo-platformops/snowplow/internal/rbac"
 
@@ -57,6 +58,7 @@ var security448Scalars = []string{
 	"snowplow_learned_classes_nav_only",
 	"snowplow_learned_classes_from_secrets",
 	"snowplow_learned_classes_secrets_unparseable",
+	"snowplow_learned_classes_secrets_stripped", // #1801
 	"snowplow_learned_clientconfig_secrets",
 }
 
@@ -170,7 +172,8 @@ func c7Seed448(t *testing.T) c7Want448 {
 	want["snowplow_binding_set_memo_entries"] = memoCap
 
 	// --- #262 learned classes: one cert-backed clientconfig Secret (a class
-	// from a secret), two certless ones (unparseable), three live-only classes.
+	// from a secret), two certless ones (unparseable), one authn stripped
+	// (#1801: stripped, not unparseable), three live-only classes.
 	cache.ResetLearnedIdentitiesForTest()
 	t.Cleanup(cache.ResetLearnedIdentitiesForTest)
 	cache.SyncLearnedFromSecretsForTest([]*corev1.Secret{
@@ -180,6 +183,9 @@ func c7Seed448(t *testing.T) c7Want448 {
 			Data: map[string][]byte{"bearer": []byte("opaque")}},
 		{ObjectMeta: metav1.ObjectMeta{Name: "m448-c-clientconfig", ResourceVersion: "1"},
 			Data: map[string][]byte{"bearer": []byte("opaque")}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "m448-s-clientconfig", ResourceVersion: "1",
+			Annotations: map[string]string{credsecret.StrippedAtAnnotation: "2026-01-01T00:00:00Z"}},
+			Data: map[string][]byte{"server-url": []byte("https://k8s.example")}},
 	})
 	exp := time.Now().Add(time.Hour)
 	for _, u := range []string{"m448-x", "m448-y", "m448-z"} {
@@ -216,7 +222,8 @@ func c7Seed448(t *testing.T) c7Want448 {
 	want["snowplow_learned_classes_registered"] = 4
 	want["snowplow_learned_classes_from_secrets"] = 1
 	want["snowplow_learned_classes_secrets_unparseable"] = 2
-	want["snowplow_learned_clientconfig_secrets"] = 3
+	want["snowplow_learned_classes_secrets_stripped"] = 1
+	want["snowplow_learned_clientconfig_secrets"] = 4
 	want["snowplow_learned_classes_seeded"] = 5
 	want["snowplow_learned_classes_unseeded_capacity"] = 6
 	want["snowplow_learned_classes_nav_only"] = 7

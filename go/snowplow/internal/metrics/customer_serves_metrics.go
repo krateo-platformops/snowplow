@@ -30,7 +30,7 @@ func registerCustomerServeInstruments(m metric.Meter) error {
 	}
 	// #1725 — the cold serves whose resolve was refused a Put, by closed reason.
 	declined, err := m.Int64ObservableCounter("snowplow_customer_serves_declined_total",
-		metric.WithDescription("Cold customer serves whose resolve was refused a Put, by handler, caller_class and decline_reason {declared_write, external, stage_error, sensitive, class_drift, uaf_identity_free, access_identity_free, undeclared_extras, reads_clock (reserved until the Put gate declines on the clock), refresher_or_seed, unobserved, other}: this request's own decline, else, for a cold{declined}, the absence ledger's record of the decline that left the key empty. The live list is declared_write, sensitive and reads_clock. Closed labels only: never an identity or a resource name. #1725."))
+		metric.WithDescription("Cold customer serves whose resolve was refused a Put, by handler, caller_class and decline_reason {declared_write, external, stage_error, sensitive, class_drift, uaf_identity_free, access_identity_free, reads_clock (reserved until the Put gate declines on the clock), refresher_or_seed, unobserved, other}: this request's own decline, else, for a cold{declined}, the absence ledger's record of the decline that left the key empty. The live list is declared_write, sensitive and reads_clock. Closed labels only: never an identity or a resource name. #1725."))
 	if err != nil {
 		return err
 	}

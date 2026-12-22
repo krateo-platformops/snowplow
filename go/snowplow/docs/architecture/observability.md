@@ -307,10 +307,9 @@ Defined in `internal/handlers/dispatchers/l1_lookup_metrics.go`.
 | `snowplow_widget_content_skipped_rbac_sensitive_total` / `snowplow_widget_content_skipped_empty_shell_total` (`widget_content_metrics.go`) | widgetContent fast-path skip counters (RBAC-sensitive widget; empty-shell decline) | informational — attribute content-cell misses |
 | `snowplow_internal_dispatch_informer_serve_miss_total{reason}` / `snowplow_internal_dispatch_informer_sync_wait_ms_total` (expvar + OTLP, #796) | Internal-dispatch LISTs not served from their informer, by reason (`unregistered`, `list_refused`, `sync_timeout`, `watch_broken`, `type_unconfirmed`, `not_servable`), and the total ms spent in the bounded sync-wait | `list_refused` names informers whose LIST is refused (404/403): the wait now ends at once. Rising `sync_timeout` with `wait_ms` ≈ 5 s per miss is the latency the rule does not cover |
 | `snowplow_objects_informer_absence_total{outcome}` (OTLP, #1668) | GETs of an object a synced informer does not hold: `not_found` (the in-process RBAC allows the caller: answered 404 with no apiserver round trip) and `denied_deferred` (it denies the caller: not answered, sent to the apiserver, which may allow it through a webhook authorizer) | `not_found` replaces a live apiserver GET per absent object (e.g. an optional widget CR every shell load). A high `denied_deferred` is callers reading objects their RBAC does not grant; those read the apiserver as before |
-| `snowplow_widget_skipped_undeclared_extras_put_total` | Puts quarantined by the F6 undeclared-request-extras allowlist | non-zero means a client sends extras the widget author has not declared in `spec.keyExtras` |
+| `snowplow_widget_request_extras_stripped_total{kind}` (expvar + OTLP, #1793) | Widget resolves that dropped request extras the widget does not declare in `spec.keyExtras`, by widget apiVersion/Kind (the `kind` attribute carries `apiVersion/Kind`, never a key name, value or identity) | non-zero means a client sends extras the widget author has not declared: the widget never sees them, so declare a key in `spec.keyExtras` if the widget reads it |
 | `snowplow_viewer_context_dropped_total` (expvar) | `/debug/vars` `map{key → uint64}` over the viewer-context keys that have a validator (today `{tz}`): values dropped at the request edge because they failed their key's validator (for `tz`, not an IANA zone name). Counts only, never values. Single published KEY; the inner key set grows with the vocabulary, the key name never does | **0**, or a slow trickle from odd clients. A jump means a frontend or portal bug: a browser or the SPA sends names snowplow refuses (the request is served as if it had not sent one) |
 | `snowplow_viewer_context_dropped_total{viewer_key}` (OTLP) | the same counter mirrored to ClickStack as one `{viewer_key}` series per key in `viewercontext.DroppedKeyEnum()`, observed in `metrics.go` by ranging `viewercontext.DroppedByKeySnapshot()`; alertable, where `/debug/vars` is authenticated and is not | **0**, or a slow trickle; alert on a jump. The `viewer_key` attribute is bounded **by construction**: the fixed vocabulary key names only, NEVER request-derived and NEVER the dropped value. Expvar and OTLP read the SAME atomics through the one snapshot, so they cannot diverge (guarded by `metrics_viewer_context_dropped_otlp_test.go`: `len(series) == len(enum)` + every emitted `viewer_key` ∈ enum + the closed attribute-key set in `instrument_attrs_test.go`) |
-| `snowplow_widget_undeclared_extras_exempt_total` (expvar + OTLP) | Requests carrying undeclared extras that are not viewer-context keys (username, groups, displayName, tz) and were Put anyway because the widget has no extras-reading spec surface (no apiRef / widgetDataTemplate / resourcesRefsTemplate; #777 b′) | informational: its share next to the skipped counter is the fraction of would-be F6 declines the exemption cached |
 
 ### Customer serves — zero cold navigation (#1265)
 Defined in `internal/handlers/dispatchers/customer_serves.go`; on OTLP in `internal/metrics/customer_serves_metrics.go`.
@@ -334,7 +333,7 @@ Defined in `internal/handlers/dispatchers/customer_serves.go`; on OTLP in `inter
 | `snowplow_customer_serves_cold_total` | `handler`, `cause` | the cold serves by cause; expvar `map[handler][cause]` | The cell-absent causes are classified at the decision that made them (the store's absence ledger), not inferred: `never_stored`: no cell and no record of one leaving (never stored, or its record was forgotten at the ledger's bound). `declined`: the resolve that would have stored it was refused by a Put gate (UAF narrowing, declared write, sensitive or external read, stage error, identity-class drift), or the cell was evicted as unstorable. `evicted`: the store INVALIDATED the cell (a DELETE of an input, an unrefreshable or stale-derived terminal, or **#1724** a rotated-key orphan drop). `evicted_memory`: **#1724** the LRU capacity sweep removed the cell under memory pressure (the byte or entry cap); it is the only way a tracked cell leaves other than an invalidation, so a dashboard that summed `evicted` for "the store removed it" must add `evicted_memory`. `stale_input_resolve`: the cell was absent and the live resolve was served a stale apistage input (D2); it replaces `never_stored`/`declined`/`evicted`/`evicted_memory` for that serve. `expired_ttl` / `evicted_maxage`: the cell was past its TTL / the max entry age (#378), found by this lookup or removed earlier by an internal read or the reaper. `ineligible_key`: no servable key (a `""` first-match BindingUID, #95, or no identity). `dry_run`: an inert request (#443). `cache_off`: no resolved-output store |
 
 | `snowplow_customer_serves_total`, `snowplow_customer_serves_cold_total` (OTLP label) | `caller_class` {browser, machine, unknown} | **who** the serve was for (#1725): the verified token's signed `principal` claim (`ActorPrincipal()`, the outermost actor on a delegated token), nothing else. `human` reads `browser`; `agent`, `controller` and `service` read `machine`; no claim (a token from before authn 0.39.0, an unknown kind) or no verified user reads `unknown`, **never folded into either side**. Not the User-Agent, not a header, not a group name (a group is configurable), not a list of resource names. A machine caller presenting a human credential reads `browser`; one with no claim reads `unknown`: the fix is its credential owner's, and the series shows it. Measurement only: it keys nothing and no read or write decision reads it. Also the span attribute `snowplow.serve.caller_class` on every counted, non-refused serve. **The existing expvar maps above keep their shape and sum every caller** (the bench parses them); the dimension is the new expvar keys `snowplow_customer_serves_by_caller_total` (`map[handler][outcome][caller_class]`) and `snowplow_customer_serves_cold_by_caller_total` (`map[handler][cause][caller_class]`) | `unknown` should be near zero once every token carries a claim; a large `machine` share of cold serves is expected on a Krateo provider's observe calls |
-| `snowplow_customer_serves_declined_total` | `handler`, `caller_class`, `decline_reason` {declared_write, external, stage_error, sensitive, class_drift, uaf_identity_free, access_identity_free, undeclared_extras, reads_clock, refresher_or_seed, unobserved, other}; expvar `map[handler][caller_class][decline_reason]` | the cold serves whose resolve was refused a Put (#1725). The reason is this request's own Put-chain decline (so the very first serve names it), else, for a `cold{declined}`, the **absence ledger's record** of the decline that left the key empty, so a customer cold serve after a refresher or seed decline still names it. Also the span attribute `snowplow.serve.decline_reason`. `declared_write`, `sensitive` and `reads_clock` are the **live list** the bench report names per RESTAction or widget (joined on the trace to the `restaction.resolve` span's name and namespace) and excludes from the cached-share target; every other reason counts as a miss. `reads_clock` is **reserved**: nothing declines on the clock today (a time-window resolve is stored); #1704's `PutReasonReadsClock` must map onto it (a census test fails until it does). `undeclared_extras` is the F6 quarantine, which now records its decline in the ledger (before #1725 its next cold serve read `never_stored`). `refresher_or_seed` is a decline by a non-customer writer with no attributable base reason. The ledger record is read only to name a cold cause: nothing else reads it | `declared_write` and `sensitive` grow with calls to write and Secret-reading resources; anything else growing is a miss to explain |
+| `snowplow_customer_serves_declined_total` | `handler`, `caller_class`, `decline_reason` {declared_write, external, stage_error, sensitive, class_drift, uaf_identity_free, access_identity_free, reads_clock, refresher_or_seed, unobserved, other}; expvar `map[handler][caller_class][decline_reason]` | the cold serves whose resolve was refused a Put (#1725). The reason is this request's own Put-chain decline (so the very first serve names it), else, for a `cold{declined}`, the **absence ledger's record** of the decline that left the key empty, so a customer cold serve after a refresher or seed decline still names it. Also the span attribute `snowplow.serve.decline_reason`. `declared_write`, `sensitive` and `reads_clock` are the **live list** the bench report names per RESTAction or widget (joined on the trace to the `restaction.resolve` span's name and namespace) and excludes from the cached-share target; every other reason counts as a miss. `reads_clock` is **reserved**: nothing declines on the clock today (a time-window resolve is stored); #1704's `PutReasonReadsClock` must map onto it (a census test fails until it does). `refresher_or_seed` is a decline by a non-customer writer with no attributable base reason. The ledger record is read only to name a cold cause: nothing else reads it | `declared_write` and `sensitive` grow with calls to write and Secret-reading resources; anything else growing is a miss to explain |
 
 Every cell is pre-populated: a `0` is a reading. `no_cell` is retired (#1265): it lumped four causes. Bound of the ledger: it remembers at most as many departures as the store holds cells (`maxEntries`), oldest forgotten first, so a cell that left long ago under heavy churn reads `never_stored`; the ledger cannot tell a never-stored key from a forgotten one. A key that already has a record is updated in place, so the bound is on distinct keys and a storm of declines of one key forgets nobody. Worst case at the default 100,000 entries is about 160 B per record, about 16 MB. Every record forgotten for room counts on `absence_ledger_overwrites_total` (`snowplow_resolved_cache{stat=absence_ledger_overwrites_total}`): a `never_stored` reading while it climbs may be a forgotten key; at 0 the ledger never filled. A re-Put of the key clears its record.
 
@@ -787,7 +786,7 @@ Rules the mirror follows:
 | `snowplow_binding_set_memo_hits` / `_misses` / `_refused` | counter (sum) | subject binding-set digest memo (#424). The memo shard swaps on every RBAC snapshot publish | hit ratio `hits/(hits+misses)` high once warm. `refused` = 0 (cap 4096 per shard) |
 | `snowplow_binding_set_memo_entries` | gauge | live entries in the current memo shard | ≈ active identities |
 | `snowplow_learned_classes_registered` / `_seeded` / `_unseeded_capacity` / `_nav_only` | gauge | learned identity classes (#262): in the registry, admitted with ≥1 distinct target, left out by the capacity bound, seeded nav-only at boot then dropped | `seeded` ≈ 0 on group-only RBAC clusters (a group-only member is not a distinct target) |
-| `snowplow_learned_classes_from_secrets` / `_secrets_unparseable`, `snowplow_learned_clientconfig_secrets` | gauge | classes backed by a `*-clientconfig` Secret, Secrets no class could be read from, and every `*-clientconfig` Secret seen | **ALARM: `from_secrets == 0` while `clientconfig_secrets > 0`** (authn's certificate format moved) |
+| `snowplow_learned_classes_from_secrets` / `_secrets_unparseable` / `_secrets_stripped`, `snowplow_learned_clientconfig_secrets` | gauge | classes backed by a `*-clientconfig` Secret, Secrets no class could be read from (format drift), Secrets authn stripped of their expired credential (#1801: annotation `authn.krateo.io/credential-stripped-at` and no certificate; never counted unparseable), and every `*-clientconfig` Secret seen | **ALARM: `from_secrets == 0` while `clientconfig_secrets - secrets_stripped > 0`** (authn's certificate format moved); `secrets_stripped` alone is expected, not an alarm |
 | `snowplow_learned_classes_capacity{stat}` | gauge | the measured inputs of the last learned-class bound decision (booleans as 0/1) | informational |
 | `snowplow_learned_classes_capacity_bound{bound}` | gauge | 1 on the bound that limited the last decision, 0 on the others; no series before the first decision | informational |
 
@@ -1362,6 +1361,7 @@ WITH
    'gauge:snowplow_learned_classes_seeded',
    'gauge:snowplow_learned_classes_from_secrets',
    'gauge:snowplow_learned_classes_secrets_unparseable',
+   'gauge:snowplow_learned_classes_secrets_stripped',
    'gauge:snowplow_learned_clientconfig_secrets'] AS expected
 SELECT r.pod,
        arrayFilter(x -> NOT has(s.present, x), expected) AS missing,
@@ -1447,8 +1447,10 @@ ORDER BY pod, MetricName
 ```
 
 **2. The clientconfig alarm.** `from_secrets == 0` while
-`clientconfig_secrets > 0` means authn's certificate format moved and no class
-is learned from Secrets. Expect **zero rows**.
+`clientconfig_secrets - stripped > 0` means authn's certificate format moved and
+no class is learned from Secrets. `stripped` (#1801) counts the Secrets authn
+stripped of an expired credential: they hold no certificate by design, so they
+are left out of the denominator. Expect **zero rows**.
 
 ```sql
 WITH
@@ -1466,21 +1468,24 @@ WITH
     GROUP BY pod
     HAVING min(TimeUnix) >= {since}
   )
-SELECT pod, from_secrets, clientconfig_secrets, unparseable
+SELECT pod, from_secrets, clientconfig_secrets, unparseable, stripped
 FROM (
   SELECT ResourceAttributes['k8s.pod.name'] AS pod,
          argMaxIf(Value, TimeUnix, MetricName = 'snowplow_learned_classes_from_secrets') AS from_secrets,
          argMaxIf(Value, TimeUnix, MetricName = 'snowplow_learned_clientconfig_secrets') AS clientconfig_secrets,
-         argMaxIf(Value, TimeUnix, MetricName = 'snowplow_learned_classes_secrets_unparseable') AS unparseable
+         argMaxIf(Value, TimeUnix, MetricName = 'snowplow_learned_classes_secrets_unparseable') AS unparseable,
+         argMaxIf(Value, TimeUnix, MetricName = 'snowplow_learned_classes_secrets_stripped') AS stripped
   FROM otel_metrics_gauge
   WHERE ServiceName = 'snowplow'
     AND (ResourceAttributes['k8s.pod.name'], ResourceAttributes['service.version']) IN (SELECT pod, version FROM roster)
     AND TimeUnix >= {since}
     AND MetricName IN ('snowplow_learned_classes_from_secrets', 'snowplow_learned_clientconfig_secrets',
-                       'snowplow_learned_classes_secrets_unparseable')
+                       'snowplow_learned_classes_secrets_unparseable', 'snowplow_learned_classes_secrets_stripped')
   GROUP BY pod
 )
-WHERE from_secrets = 0 AND clientconfig_secrets > 0
+-- #1801: a Secret authn stripped of its expired credential holds no
+-- certificate by design; only the others can show a format move.
+WHERE from_secrets = 0 AND clientconfig_secrets - stripped > 0
 ```
 
 **3. `unguarded_put == 0`.** A non-zero value is #375 drift (a resolve entry
