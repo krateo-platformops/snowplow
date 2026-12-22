@@ -7,24 +7,47 @@
 // THE RULE, on the store's own order (resolved.go, evictUntilUnderCapsLocked):
 //
 //   - The oldest cell goes, unless an open page watches it: then it moves to the
-//     front and the next one is looked at. So a watched cell goes only when there is
-//     nothing else to take. Each round of the order moves it once, so an eviction
-//     costs on average watched / unwatched steps more.
-//   - WHERE AT LEAST AS MANY CELLS ARE WATCHED AS THE STORE HOLDS, there may be
-//     nothing else. A customer's write then takes, from the old end, the first cell
-//     nobody watches or whose watchers ALL watch more cells than the writer, the one
-//     being written included; those pages are told. Without such a cell the written one itself goes: the answer is
-//     served and not stored, so it carries no refresh key (#548). A background write
-//     takes nothing from anybody. Whether anybody watches more than the writer is
-//     asked first, so a write that can take nothing walks nothing.
+//     front and the next one is looked at. While fewer cells are watched than the
+//     store holds, no watched cell goes. Each round of the order moves it once, so an
+//     eviction costs on average watched / unwatched steps more; moved cells stay
+//     together, so one eviction a round pays for all of them.
+//   - FROM THE THRESHOLD ON, where at least as many keys are watched as the store
+//     holds cells, there may be nothing else. A customer's write then takes, from the
+//     old end, the first cell nobody watches or whose watchers ALL watch more cells
+//     than the writer, the one being written included; those pages are told. Without
+//     such a cell the written one itself goes: the answer is served and not stored, so
+//     it carries no refresh key (#548). A background write takes nothing from anybody.
+//     Whether anybody watches more than the writer is asked first, so a write that can
+//     take nothing walks nothing.
 //
 // WHY IT ENDS. A place only ever passes from people who watch more to somebody who
-// watches less, and losing a cell does not change how many somebody watches. So the
-// page that lost it cannot take it back, and one person with very many open pages
-// cannot keep the store from the others.
+// watches less. What a page watches changes when it opens, closes or subscribes again,
+// never by a write, and a page whose refetch was not stored subscribes again with less.
+// So the page that lost a cell cannot take it back from whoever got it, and one person
+// with very many open pages cannot keep the store from the others.
 //
-// A page subscribes when it is complete. A cell evicted before that is found gone by
-// the catch-up of the subscription (#1324).
+// KNOWN LIMITS, all at or near the threshold (run 35e: 3,270 keys watched, 100,000
+// cells). They cost builds; none leaves a page stale without its knowing, but for the
+// last sentence of the third.
+//
+//   - JUST BELOW IT, A PAGE THAT LOADS PUSHES OUT ITS OWN CELLS. A page subscribes when
+//     it is complete, so until then its cells are the unwatched ones. The catch-up of
+//     its subscription (#1324) finds them gone and they are built again, now at the
+//     expense of whoever watches more: about twice the builds.
+//   - ONE LOST CELL CAN TRAVEL. While a page loads, its person counts as watching what
+//     they watched before. So they can take a cell from somebody with a little more, who
+//     takes one from somebody with more again. Each step is a build and a frame, and
+//     there are at most as many steps as there are different counts.
+//   - KEYS WITHOUT A CELL COUNT TOO: just evicted, or of permissions that changed. So
+//     the threshold can be reached while unwatched cells exist. Then a watched cell
+//     nearer the old end goes first, and background writes are not stored. Counting only
+//     keys that have a cell would take a lookup of every watched key at each such write,
+//     under the lock every customer waits for, or the hub and the store telling each
+//     other of every subscription, insert and eviction. If the refetch of whoever
+//     watches the most is not stored, their page stays as it is until they navigate.
+//   - ONE LARGE WRITE, where bytes are what is short, can take several watched cells and
+//     then find no more and go itself. The cells it took are not put back; their pages
+//     were told.
 
 package cache
 

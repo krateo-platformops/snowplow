@@ -321,6 +321,87 @@ func TestWatched1887_APageLoadsWholeIntoAnAllWatchedStore(t *testing.T) {
 	}
 }
 
+// ── known limits (watched_cells.go) ──────────────────────────────────────────
+
+// Just below the threshold a page that loads pushes out its own cells, and nobody
+// else's; it settles after one more round, at the expense of whoever watches more.
+func TestWatched1887_JustBelowTheThresholdAPageSettlesAfterOneMoreRound(t *testing.T) {
+	const n, watched, widgets = 40, 36, 16
+	c := w1887Store(t, n, 1<<30)
+	hers, his := w1887Keys("alice", watched), w1887Keys("bob", widgets)
+	for _, k := range append(append([]string{}, hers...), w1887Keys("free", n-watched)...) {
+		w1887Put(c, w1887As("alice"), k)
+	}
+	w1887Watch(t, "alice", hers...)
+	builds := 0
+	for _, k := range his {
+		if builds++; !w1887Put(c, w1887As("bob"), k) {
+			t.Fatalf("RED: %s was not stored", k)
+		}
+	}
+	w1887Has(t, c, true, hers...)
+	w1887Has(t, c, false, his[:widgets-(n-watched)]...)
+	w1887Has(t, c, true, his[widgets-(n-watched):]...)
+
+	w1887Watch(t, "bob", his...)
+	for _, k := range his { // the catch-up's round
+		if !c.Has(k) {
+			builds++
+			w1887Put(c, w1887As("bob"), k)
+		}
+	}
+	w1887Has(t, c, true, his...)
+	if want := 2*widgets - (n - watched); builds != want {
+		t.Errorf("%d builds for %d widgets, want %d", builds, widgets, want)
+	}
+	if got := c.evictSubscribedTotal.Load(); got != widgets-(n-watched) {
+		t.Errorf("RED: %d watched cells taken", got)
+	}
+}
+
+// Subscribed keys without a cell count for the threshold: a watched cell can go to a
+// customer's write although an unwatched one is there. Its page is told.
+func TestWatched1887_KeysWithoutACellCountForTheThreshold(t *testing.T) {
+	c := w1887Store(t, 3, 1<<30)
+	for _, k := range []string{"w", "free-1", "free-2"} {
+		w1887Put(c, w1887As("alice"), k)
+	}
+	page := w1887Watch(t, "alice", append(w1887Keys("gone", 5), "w")...)
+	if !w1887Put(c, w1887As("bob"), "bob") {
+		t.Fatal("RED: the customer's write was not stored")
+	}
+	w1887Has(t, c, false, "w")
+	w1887Has(t, c, true, "free-1", "free-2", "bob")
+	if got, ok := drainOne(t, page.Keys, 5*time.Second); !ok || got != "w" {
+		t.Errorf("RED: told %q (%v), want w", got, ok)
+	}
+}
+
+// One large write takes what it may, and goes itself when that is not enough. The
+// pages that lost a cell are told, the bounds hold, and nothing of it stays.
+func TestWatched1887_ALargeWriteThatStillDoesNotFitGoesItself(t *testing.T) {
+	c := w1887Store(t, 10, 100)
+	body := func(n int) *ResolvedEntry { return w1887Entry(string(make([]byte, n))) }
+	for _, k := range []string{"alice-0", "alice-1", "dora"} {
+		c.putIfGen(w1887As("alice"), k, body(30), c.CaptureGen(k))
+	}
+	page := w1887Watch(t, "alice", "alice-0", "alice-1")
+	w1887Watch(t, "dora", "dora")
+	if c.putIfGen(w1887As("bob"), "large", body(90), c.CaptureGen("large")) {
+		t.Error("RED: reported stored")
+	}
+	w1887Has(t, c, false, "large", "alice-0", "alice-1")
+	w1887Has(t, c, true, "dora")
+	for i := 0; i < 2; i++ {
+		if _, ok := drainOne(t, page.Keys, 5*time.Second); !ok {
+			t.Errorf("RED: Alice's page was told of %d cells, want 2", i)
+		}
+	}
+	if c.Bytes() != 30 || c.Len() != 1 {
+		t.Errorf("%d cells, %d bytes; want 1 and 30", c.Len(), c.Bytes())
+	}
+}
+
 // Where as many cells are watched as the store holds, a write that may take nothing
 // from anybody looks for nothing: not even an unwatched cell, which only a
 // customer's write then takes.

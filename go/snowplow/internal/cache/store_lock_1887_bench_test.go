@@ -244,15 +244,17 @@ func BenchmarkStore1887_PutFullEndlessOpenings(b *testing.B) {
 	b1887Timed(b, func(i int) { b1887Put(c, b1887Cells+i) })
 }
 
-// The rule's worst cases, for their size alone (the base does not look): every cell
-// is watched, by 200 people with 500 each. "taken": a newcomer's write finds one at
+// The rule's worst cases, for their size alone (the base does not look). "nearly":
+// 95,000 of the 100,000 cells are watched, all of them older than the others, so the
+// first write passes them all (max-ns) and the next 4,999 none. In the other three
+// every cell is watched, by 200 people with 500 each. "taken": a newcomer's write finds one at
 // once. "nothing": the writer watches as much as anybody, so it looks for nothing.
 // "shared": 1,000 more people watch 100 cells each, spread over the others', and the
 // writer is one of them, so every cell is somebody's who has no more than the writer:
 // the search looks at all of them and the write is not stored. Few operations: run
 // with -benchtime 500x.
 func BenchmarkStoreAllWatched1887(b *testing.B) {
-	for who, writer := range map[string]string{"taken": "newcomer", "nothing": "rich0", "shared": "poor0"} {
+	for who, writer := range map[string]string{"nearly": "newcomer", "taken": "newcomer", "nothing": "rich0", "shared": "poor0"} {
 		b.Run(who, func(b *testing.B) {
 			b1887Hub(b)
 			c, keys := b1887Fill(b, b1887Cells)
@@ -263,7 +265,11 @@ func BenchmarkStoreAllWatched1887(b *testing.B) {
 				}
 				b.Cleanup(SubscribeRefreshStreamAs(who, arm).Unsub)
 			}
-			for p := 0; p < 200; p++ {
+			people := 200
+			if who == "nearly" {
+				people = 190
+			}
+			for p := 0; p < people; p++ {
 				watch(StaleSubject(fmt.Sprint("rich", p)), 500, func(w int) string { return keys[p*500+w] })
 			}
 			if who == "shared" {

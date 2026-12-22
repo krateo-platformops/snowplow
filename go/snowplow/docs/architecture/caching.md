@@ -140,10 +140,11 @@ hit path race-free — readers get an immutable `[]byte`.
   mutex (a `Pinned` entry that does not fit the resident budget is demoted to transient), then
   inserts and evicts the LRU tail until under caps.
 - **Memory eviction spares watched cells** (#1887, `watched_cells.go`): a tail cell an open
-  `/refreshes` stream is armed on moves to the front and the next one is looked at. Only where at
-  least as many cells are watched as the store holds can a watched one go: to a customer's write,
+  `/refreshes` stream is armed on moves to the front and the next one is looked at. While fewer keys
+  are watched than the store holds cells, no watched cell goes. From there on one can: to a customer's write,
   if everybody watching it watches more cells than the writer (the written one included), and its pages are told. Without such
-  a cell the write is served and not stored, and carries no refresh key.
+  a cell the write is served and not stored, and carries no refresh key. Known limits near that
+  threshold (extra builds; keys without a cell count too) are listed in the file.
 
 ### 3.1 Key structure — `ComputeKey`
 
