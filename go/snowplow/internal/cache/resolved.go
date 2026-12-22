@@ -271,7 +271,8 @@ type ResolvedEntry struct {
 	resolveStart    uint64
 	hasResolveStart bool
 	// edgesDropped (#1724) — the resolve that produced this body lost an edge at
-	// DEPS_MAX_RECORDS (depGenSink.edgeDropped, copied by putPreamble). Such an
+	// DEPS_MAX_RECORDS, or read a version nobody watches any more (#1921)
+	// (depGenSink.edgeDropped, copied by putPreamble). Such an
 	// entry is untracked for its whole life.
 	edgesDropped bool
 
