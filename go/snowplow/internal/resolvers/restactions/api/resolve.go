@@ -562,11 +562,15 @@ func (r *resolveRun) resolveStageEndpoint(id string, apiCall *templates.API, uaf
 	resolved, isSA, err := r.mapper.resolveOne(r.ctx, ref)
 	if err != nil {
 		r.auditEndpointUnresolved(apiCall, ref, err)
-		// #1476 — an unchanged failure of the same ref in this cell's
-		// generation logs once at ERROR, then DEBUG (failure_log.go).
-		r.log.Log(r.ctx, FailureLogLevel(r.ctx, slog.LevelError, endpointRefTarget(id, ref), FailureClassOf(err)),
+		// #1882 — an unchanged failure logs once at ERROR, then DEBUG, although
+		// its answer is never stored (endpoint_ref_failure.go). The line names the
+		// RESTAction and the stage, never the Secret or its namespace.
+		r.log.Log(r.ctx, r.endpointRefFailureLevel(id, apiCall, ref, err),
 			"unable to resolve api endpoint reference",
-			slog.String("name", id), slog.Any("ref", ref), redact.UpstreamErr(err))
+			slog.String("name", id),
+			slog.String("restaction_namespace", r.opts.RESTActionNamespace),
+			slog.String("restaction_name", r.opts.RESTActionName),
+			redact.UpstreamErr(withoutRequestURL(err)))
 		// #1115 — the endpointRef Secret read is a network exchange of this
 		// request: if the page budget ended it, the stage outcome reads
 		// Timeout (the truncating exit's Error ranks below it).
@@ -575,6 +579,7 @@ func (r *resolveRun) resolveStageEndpoint(id string, apiCall *templates.API, uaf
 		}
 		return endpoints.Endpoint{}, false, false, stageReturn
 	}
+	r.endpointRefResolved(id, apiCall, ref) // #1882: its next failure is a new one
 	// A nil ref resolved to the ctx-carried SA endpoint (isSA) or the per-user
 	// clientconfig: both are held. A named ref carries its own credential
 	// (resolveOne reports isSA only for a nil ref).

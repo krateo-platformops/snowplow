@@ -1870,6 +1870,20 @@ The rules are in `internal/resolvers/restactions/api/failure_log.go`:
     class.
 
   With no L1 key on the context (or the cache off), every line logs at its own level.
+- **A stage's `endpointRef` Secret that cannot be read (#1882)** is followed without the cell,
+  because its answer is never stored (#1902) and a cell that is never stored has no generation.
+  `unable to resolve api endpoint reference` logs at Error once for the RESTAction and the
+  stage, then at Debug, whoever asks. It logs at Error again after the Secret was read, when
+  the failure's class changes, or when the `endpointRef` in the spec changes. One failure is
+  held per stage that fails now: a templated name counts once, and the entries of deleted
+  RESTActions are dropped when the next RESTAction starts to fail. The line names the
+  RESTAction (`restaction_namespace`, `restaction_name`) and the stage (`name`), never the
+  Secret or its namespace. The caller's own credential, a caller-supplied draft and a dry run
+  follow the rules above.
+- **`declining to cache the partial result` is a Debug line (#1882).** It says that an answer
+  with a failed stage was served and not stored, so it repeats on every visit. The failed stage
+  has its own line; `snowplow_customer_serves_declined_total{decline_reason="stage_error"}`
+  counts every case.
 - **Overlapping resolves of one cell** (a refresh and a `/call`, or two prewarm passes):
   - Each resolve reads the notes at its first failure, and writes them at its end in one
     compare-and-swap.

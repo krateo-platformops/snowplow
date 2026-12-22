@@ -705,7 +705,12 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 			// wrong content the C4 terminal semantics and the C5 lifetime bound
 			// exist to keep OUT of L1, and a second, parallel TTL layer for it was
 			// one more mechanism to reason about for no measured gain.
-			log.WarnContext(ctx, "RESTAction served with per-item stage error(s); declining to cache the partial result",
+			//
+			// DEBUG, not WARN (#1882): the failed stage wrote its own line at its
+			// level, and this one repeats on every visit, because nothing is
+			// stored. snowplow_customer_serves_declined_total{reason=stage_error}
+			// (serve.declinedBy above) counts every case.
+			log.DebugContext(ctx, "RESTAction served with per-item stage error(s); declining to cache the partial result",
 				slog.String("name", cr.Name),
 				slog.String("namespace", cr.Namespace),
 				slog.Int64("stage_errors", stageErrSink.Count()),
