@@ -13,9 +13,11 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/cache"
 )
 
-// H — a CRD is decoded once per change of it, however often it is asked for.
+// H — a CRD is decoded once per change of it, however often it is asked for; and what was
+// read from it before the change is not used after it.
 func TestIssue1882N_H_ACRDIsReadOncePerChange(t *testing.T) {
 	e := n1882Setup(t)
+	defer e.holdList(n1882Agents)() // the type's own informer must not answer in their place
 	e.crd(n1882Agents, []string{"v1"}, "NamesAccepted", "Established")
 	e.apiService(n1882Agents, "true", false)
 	e.page(n1882Stage("agents", n1882Path(n1882Agents)))
@@ -34,10 +36,23 @@ func TestIssue1882N_H_ACRDIsReadOncePerChange(t *testing.T) {
 	}
 	read("the first visits", 2) // the CRD and the APIService
 	read("nothing changed", 0)
-	e.crd(n1882Agents, []string{"v1", "v2"}, "NamesAccepted", "Established")
-	i1126WaitFor(t, 20*time.Second, "the CRD's change to arrive", func() bool {
-		o, ok := e.rw.GetObject(context.Background(), n1882CRDs, "", "agents.kagent.dev")
-		return ok && strings.Contains(fmt.Sprint(o.Object["spec"]), "v2")
-	})
+	change := func(version string) {
+		t.Helper()
+		e.crd(n1882Agents, []string{"v1", version}, "NamesAccepted", "Established")
+		i1126WaitFor(t, 20*time.Second, "the CRD's change to arrive", func() bool {
+			o, ok := e.rw.GetObject(context.Background(), n1882CRDs, "", "agents.kagent.dev")
+			return ok && strings.Contains(fmt.Sprint(o.Object["spec"]), "name:"+version+" ")
+		})
+	}
+	change("v2")
 	read("the CRD changed", 1)
+
+	e.set(e.served, n1882Agents, true)
+	e.set(e.listed, n1882Agents, true)
+	change("v1alpha2")
+	cache.ResetResolvedCacheForTest()
+	cache.Deps().SetStore(cache.ResolvedCache())
+	if a := e.visit(n1882Alice); a.reads == 0 || a.parts["agents"].Missing {
+		t.Errorf("RED #1882: the CRD serves the version now, and the page says that it is not installed (%d requests): %+v", a.reads, a.parts["agents"])
+	}
 }

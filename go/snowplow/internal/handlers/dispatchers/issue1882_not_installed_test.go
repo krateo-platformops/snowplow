@@ -170,6 +170,7 @@ func TestIssue1882N_A3_NothingMissing_NothingIsWatched(t *testing.T) {
 	e.set(e.listed, n1882Agents, true)
 	e.page(n1882Stage("agents", n1882Path(n1882Agents)))
 	e.visit(n1882Alice)
+	time.Sleep(200 * time.Millisecond) // the start would be on a goroutine of its own
 	if e.rw.IsRegistered(n1882CRDs) || e.rw.IsRegistered(n1882APIs) {
 		t.Fatal("a page whose types are all there made snowplow watch CRDs or APIServices")
 	}
@@ -459,6 +460,63 @@ func TestIssue1882N_E_AnInstallReachesTheOpenPage(t *testing.T) {
 	if a := e.visit(n1882Alice); a.reads != 0 || a.parts["agents"].Items != 1 {
 		t.Errorf("the visit after it: %d requests, %+v", a.reads, a.parts["agents"])
 	}
+}
+
+// E4 — another type of the group is installed already, so the group's APIService is there
+// and does not change: the CRD is the only one of the two that says anything. The type's
+// informer was started when the page was first read; between two tries it can wait 30 s
+// (here its list is held), so it cannot bring the page either.
+func TestIssue1882N_E4_TheGroupIsAlreadyThere(t *testing.T) {
+	e := n1882Setup(t)
+	e.install(n1882Servers)
+	release := e.holdList(n1882Agents)
+	e.page(n1882Stage("agents", n1882Path(n1882Agents)))
+	e.watch(n1882CRDs, n1882APIs, h1RAGVR)
+	n1882Want(e.visit(n1882Alice), "agents")
+	if _, ok := e.stored(n1882Alice); !ok {
+		t.Fatal("RED #1882: the page is not stored, so nothing can refresh it")
+	}
+	frames := e.refresh(n1882Alice)
+
+	e.crd(n1882Agents, []string{"v1alpha2"})
+	e.set(e.served, n1882Agents, true)
+	e.set(e.listed, n1882Agents, true)
+	e.crd(n1882Agents, []string{"v1alpha2"}, "NamesAccepted", "Established")
+	e.becomes(n1882Alice, "the installed type", func(p map[string]n1882Part) bool { return !p["agents"].Missing && p["agents"].Error == nil })
+	n1882Told(t, frames, "the install")
+
+	release()
+	e.object(n1882Agents, "later")
+	e.becomes(n1882Alice, "the first object", func(p map[string]n1882Part) bool { return p["agents"].Items == 1 })
+}
+
+// R1 — somebody opens the page for the first time right after an install: the CRD serves
+// the type, snowplow has not seen the APIService yet, and its list of groups is older than
+// the install. The API server answers with an empty list, which is stored and depends on
+// the type alone. If that read does not start the type's informer, nothing ever will: the
+// APIService comes too late for this page, and it stays empty for good.
+func TestIssue1882N_R1_AFirstVisitBeforeTheAPIServiceIsSeen(t *testing.T) {
+	e := n1882Setup(t)
+	e.page(n1882Stage("agents", n1882Path(n1882Agents)))
+	e.watch(n1882CRDs, n1882APIs, h1RAGVR)
+	seq := cache.DepGenEpochNow()
+	e.set(e.served, n1882Agents, true)
+	e.set(e.listed, n1882Agents, true)
+	e.crd(n1882Agents, []string{"v1alpha2"}, "NamesAccepted", "Established")
+	i1126WaitFor(t, 20*time.Second, "SETUP: the CRD to be seen", func() bool {
+		return cache.ContentCoordinateMovedSince(n1882CRDs, "", n1882Agents.Resource+"."+n1882Agents.Group, seq)
+	})
+	if a := e.visit(n1882Alice); a.reads == 0 || a.parts["agents"].Missing || a.parts["agents"].Items != 0 {
+		t.Fatalf("SETUP: the first visit must read the empty list from the API server (%d requests): %+v", a.reads, a.parts["agents"])
+	}
+	if _, ok := e.stored(n1882Alice); !ok {
+		t.Fatal("SETUP: the empty list is stored")
+	}
+	e.refresh(n1882Alice)
+	e.apiService(n1882Agents, "true", false)
+	e.object(n1882Agents, "later")
+	e.becomes(n1882Alice, "the first object: the page stays empty for good (R1)", func(p map[string]n1882Part) bool { return reflect.DeepEqual(p["agents"].Names, []string{"later"}) })
+	i1126WaitFor(t, 20*time.Second, "RED #1882 (R1): the installed type to be watched", func() bool { return e.isWatched(n1882Agents) })
 }
 
 // R2 — an object created after the page's request and before the new informer's first list
