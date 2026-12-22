@@ -92,7 +92,8 @@ Secret precedes the first /call by about 0.5 s.
    Admission (`laneStoreRoom`): units already in the lane plus the job's reservation (the shell plus the largest page below a nav widget, known before the class's own home page is) must fit the
    L1 store's byte and entry bounds, however full it is, and the adaptive admission
    ceiling. A full store takes a landing page in place of its oldest cells, as it
-   takes a customer's Put (#1884). What the engine prepares on its own account still
+   takes a customer's Put (#1907). The reservation counts page cells only, not the
+   lists their builds store nor what other people write meanwhile. What the engine prepares on its own account still
    needs free room (`learnedMemoryInputs`), so on a full store the rest of a new
    class is built when it is asked for. Width is min(GOMAXPROCS, ceiling /
    per-unit estimate), floor 1: since #1849 it bounds the lane's units in flight,
@@ -140,7 +141,7 @@ count, sum_sec); `snowplow_build_inflight`, `snowplow_build_join_{waiting,total,
 
 Reading them: `rejected_total` rising means the sign-ins under way together exceed
 the store's size or the process is short of memory (a full store alone refuses
-nobody, #1884); `handed_back_total` rising means the engine is carrying classes again. `no_units_total`
+nobody, #1907); `handed_back_total` rising means the engine is carrying classes again. `no_units_total`
 means no landing set was harvested yet. `join_fell_through_total` is joiners whose
 lookup after the wait still missed (the build failed or its cell was declined).
 

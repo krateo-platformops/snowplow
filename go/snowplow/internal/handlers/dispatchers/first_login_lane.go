@@ -23,11 +23,12 @@
 //   - what may ENTER: units already in the lane plus the job's units must fit the
 //     store at all (its byte and entry bounds) and the adaptive admission ceiling
 //     (laneStoreRoom). Not the store's FREE room: a full store takes a landing page
-//     as it takes a customer's Put, in place of its oldest cells (#1884; run 35e
+//     as it takes a customer's Put, in place of its oldest cells (#1907; run 35e
 //     refused 158 of 480 sign-ins once the store was full). The person asks for
 //     these cells about 0.5 s later and would displace as many. New cells enter the
-//     store's order at the front, so the pages of sign-ins under way, which all fit
-//     together, are the last to go;
+//     store's order at the front, so the page cells of sign-ins under way, which all
+//     fit together, are the last to go. Page cells only: the lists their builds
+//     store, and what other people write meanwhile, are not reserved for;
 //   - how many RUN at once (laneWidth): the seed gate's own capacity,
 //     ceiling / per-unit estimate, never above GOMAXPROCS. It bounds the lane's
 //     units in flight, whichever classes they belong to (#1849: a class's units
