@@ -57,6 +57,7 @@ func TestIssue1882N_A1_StoredAtTheSecondVisit(t *testing.T) {
 		{"a list in a namespace", n1882Stage("agents", "/apis/kagent.dev/v1alpha2/namespaces/team/agents")},
 		{"a named object", n1882Stage("agents", "/apis/kagent.dev/v1alpha2/namespaces/team/agents/one")},
 		{"a list with a query", n1882Stage("agents", n1882Path(n1882Agents)+"?fieldSelector=spec.x%3D1")},
+		{"a list with a parameter nobody knows", n1882Stage("agents", n1882Path(n1882Agents)+"?limit=5&nosuch=1")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := n1882Setup(t)
@@ -402,6 +403,17 @@ func TestIssue1882N_D2_ADraftIsSentAsItsAuthor(t *testing.T) {
 				t.Errorf("RED #1882: %s's draft reads the type as missing=%v: %v", tc.id.user, p.Missing, p.Error)
 			}
 		})
+	}
+}
+
+// D4 — a query can need another right: Alice may list the type, but not watch it. snowplow
+// doesn't tell her that it is missing; it sends the request, and the API server answers.
+func TestIssue1882N_D4_AWatchIsAnotherRight(t *testing.T) {
+	e := n1882Setup(t)
+	e.page(n1882Stage("agents", n1882Path(n1882Agents)+"?watch=1"))
+	e.watch(n1882CRDs, n1882APIs)
+	if a := e.visit(n1882Alice); a.reads != 1 || strings.Contains(a.outcomes, "NotInstalled") {
+		t.Errorf("RED #1882: a visitor who may not watch the type is told that it isn't installed (%d requests): %s", a.reads, a.outcomes)
 	}
 }
 

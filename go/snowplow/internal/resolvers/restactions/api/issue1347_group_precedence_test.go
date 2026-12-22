@@ -142,8 +142,19 @@ func TestIssue1347_P1_ACutOrFailedItemOutranksADenialInOneStage(t *testing.T) {
 			n++
 		}
 	}
-	if n != 2*9 {
-		t.Fatalf("SETUP: %d (denied × cut / failed) pairs, want 18 (2 denied × 9 recordable cut / failed codes)", n)
+	// Denied holds Forbidden, NotFoundForRequester and (#1882) NotInstalled. A missing type
+	// says that nothing was cut, so it hides no item that was.
+	if n != 3*9 {
+		t.Fatalf("SETUP: %d (denied × cut / failed) pairs, want 27 (3 denied × 9 recordable cut / failed codes)", n)
+	}
+}
+
+// P1b — inside "denied", what is said about the requester outranks what is true for
+// everybody: a stage with one refused item and one missing type reads the refusal (#1882).
+func TestIssue1347_P1b_ARefusalOutranksAMissingType(t *testing.T) {
+	for _, d := range []string{"Forbidden", "NotFoundForRequester"} {
+		p1347Arm(t, d, "NotInstalled", d)
+		p1347Arm(t, "NotInstalled", d, d)
 	}
 }
 
@@ -163,8 +174,10 @@ func TestIssue1347_P2_AByDesignReasonLosesToEveryOtherGroup(t *testing.T) {
 			}
 		}
 	}
-	if n != 2*(2+9) {
-		t.Fatalf("SETUP: %d (by design × other) pairs, want 22", n)
+	// 2 by design × (3 denied + 9 cut / failed). A stage that reads NotInstalled has no
+	// data, so it blocks a dependent write like the others (p1347Arm).
+	if n != 2*(3+9) {
+		t.Fatalf("SETUP: %d (by design × other) pairs, want 24", n)
 	}
 }
 

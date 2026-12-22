@@ -231,8 +231,9 @@ func (rw *ResourceWatcher) WatchInstalls(ctx context.Context) {
 	go func() {
 		defer rw.goroutineWG.Done()
 		workclass.ClearGoroutine() // nobody's request
-		rw.EnsureResourceType(crdGVR)
-		rw.EnsureResourceType(apiServiceGVR)
+		// ctx only for the log (#1184): a failure carries the trace of the read that asked.
+		rw.ensureResourceType(ctx, crdGVR)
+		rw.ensureResourceType(ctx, apiServiceGVR)
 		rw.mu.Lock()
 		rw.installWatchStarting = false
 		rw.mu.Unlock()
