@@ -27,9 +27,13 @@ type Stage struct {
 	// Path is a template ("${ jq }") or a literal (setup.go evalJQE). It can
 	// carry a query: the tracked stage's labelSelector selects the served
 	// list (#628), so its label keys are in the read set (selector.go, #683).
-	Path      string
-	Payload   string   // template
-	Headers   []string // templates
+	Path    string
+	Payload string   // template
+	Headers []string // templates
+	// Access holds an access stage's fields (#1730: verb, group, resource,
+	// namespace, name), each a template over the same input as Path. The stage
+	// sends no request, but its answer depends on what these read (#1845).
+	Access    []string
 	DependsOn string
 	Iterator  string // plain jq (setup.go jqutil.ForEach, no module loader)
 	Filter    *string
@@ -211,10 +215,10 @@ func (s *state) chain(c Chain) {
 		dict.fields[name] = constOf(ccOther, name)
 	}
 
-	// Other stages read the dict in their iterator, path, payload, headers and
-	// resourcesFrom; their requests (so their responses) depend on what they
-	// read. Their error text can surface as a stage error record, so they are
-	// analysed strictly.
+	// Other stages read the dict in their iterator, path, payload, headers,
+	// access fields and resourcesFrom; their requests (so their responses, or an
+	// access stage's answer) depend on what they read. Their error text can
+	// surface as a stage error record, so they are analysed strictly.
 	for _, st := range c.RA.Stages {
 		if st.Name == tracked.Name || mutated(mutOtherStagesSkip) {
 			continue
@@ -228,7 +232,8 @@ func (s *state) chain(c Chain) {
 			tin = s.iterate(it, true)
 		}
 		s.strict++
-		for _, tmpl := range append([]string{st.Path, st.Payload}, st.Headers...) {
+		tmpls := append([]string{st.Path, st.Payload}, st.Headers...)
+		for _, tmpl := range append(tmpls, st.Access...) {
 			if q, ok := MaybeQuery(tmpl); ok {
 				v := s.eval(mustParse(q), tin, e)
 				s.consumeWhole(v, opOther)

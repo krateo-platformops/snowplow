@@ -73,6 +73,7 @@ func TestResolvedCacheStatsByStat_ReportsLiveStore(t *testing.T) {
 		"entries", "bytes", "max_entries", "max_bytes",
 		"hit_total", "miss_total", "store_total",
 		"evict_lru_total", "evict_ttl_total", "evict_delete_total",
+		"evict_subscribed_total", "room_refused_total", // #1887
 		"evict_max_age_total",           // 1.12.6 C5 bounded lifetime
 		"evict_no_representative_total", // #444 refresher eviction: no in-class representative
 		"evict_unstorable_total",        // #1255 a later resolve proved the key unstorable

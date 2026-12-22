@@ -41,6 +41,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets/apiref"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
 )
 
@@ -246,8 +247,17 @@ func r684MixedNotCached(t *testing.T, what string, other map[string]any) (stageD
 	if _, ok := e.cell(t, c681A); ok {
 		t.Fatalf("R2 RED (first sight, %s): a mixed full list was cached", what)
 	}
-	// The verdict is recorded on first sight, so the second page takes the
-	// REPOPULATE branch, which must decline too.
+	// A resolve with a non-denial stage error records no slicing verdict (#1902),
+	// nor does one with an external touch, so the verdict a clean resolve would
+	// have recorded is set here: the second page takes the REPOPULATE branch,
+	// which must decline too.
+	var cr templatesv1.RESTAction
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(r684RAObj(other).Object, &cr); err != nil {
+		t.Fatal(err)
+	}
+	if !apiref.RecordSeedFullListSliceableForTest(c681A.ctx(), h1RAGVR, h1NS, r684RA, &cr) {
+		t.Fatal("PRE: A must derive a raKey")
+	}
 	s0 := cache.RAFullListServeSnapshot()
 	if _, d := e.call(t, c681A); d == 0 {
 		t.Fatalf("R2 (%s): the second page was served from a cell", what)
