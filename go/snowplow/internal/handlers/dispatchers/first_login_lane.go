@@ -20,9 +20,14 @@
 // page, kind or depth literal.
 //
 // BOUNDS, derived from the existing admission code, no knob:
-//   - what may ENTER: the memory side of the learned-class bound
-//     (learnedMemoryInputs): units already in the lane plus the job's units must
-//     fit the L1 byte and entry headroom and the adaptive admission ceiling;
+//   - what may ENTER: units already in the lane plus the job's units must fit the
+//     store at all (its byte and entry bounds) and the adaptive admission ceiling
+//     (laneStoreRoom). Not the store's FREE room: a full store takes a landing page
+//     as it takes a customer's Put, in place of its oldest cells (#1884; run 35e
+//     refused 158 of 480 sign-ins once the store was full). The person asks for
+//     these cells about 0.5 s later and would displace as many. New cells enter the
+//     store's order at the front, so the pages of sign-ins under way, which all fit
+//     together, are the last to go;
 //   - how many RUN at once (laneWidth): the seed gate's own capacity,
 //     ceiling / per-unit estimate, never above GOMAXPROCS. It bounds the lane's
 //     units in flight, whichever classes they belong to (#1849: a class's units
@@ -129,8 +134,8 @@ var (
 	// laneReadyFn gates the lane on readiness: classes registered while the pod
 	// boots belong to the boot seed.
 	laneReadyFn = cache.IsPhase1Done
-	// laneAdmissionInputsFn is the memory side of the learned-class bound.
-	laneAdmissionInputsFn = learnedMemoryInputs
+	// laneAdmissionInputsFn is what all the lane's jobs together may fill.
+	laneAdmissionInputsFn = laneStoreRoom
 	// laneWidthFn is how many units the lane builds at once (and how many
 	// classes it works on at once).
 	laneWidthFn = laneWidth
@@ -156,6 +161,19 @@ var (
 	laneEngineFn = prewarmEngineSingleton
 	laneClock    = time.Now
 )
+
+// laneStoreRoom is the store's own size, however full it is, and the process's real
+// memory: what the landing pages under way may fill together (#1884). avg is the
+// store's measured mean entry size.
+func laneStoreRoom() (mem, entries, avg int64) {
+	maxEntries, maxBytes := cache.ResolvedCache().Caps()
+	mem = maxBytes
+	if ceiling, unlimited := cache.AdmissionCeiling(); !unlimited && ceiling < mem {
+		mem = ceiling
+	}
+	_, _, avg = learnedMemoryInputs()
+	return mem, int64(maxEntries), avg
+}
 
 // laneWidth is how many units build at once, lane-wide: what the seed gate itself can
 // admit (ceiling / per-unit estimate), never more than the CPUs, never fewer
@@ -263,7 +281,7 @@ func (l *firstLoginLane) onFirstLogin(id cache.LearnedIdentity) {
 	if need*avg > mem || need > entries {
 		l.mu.Unlock()
 		laneRejected.Add(1)
-		return // over the memory-derived bound: the engine path
+		return // more than the store or the process can hold: the engine path
 	}
 	// Owned before the engine's own hook can drain it.
 	cache.SetFirstLoginLaneOwned(key, true)
@@ -410,7 +428,7 @@ var (
 	laneStarted          atomic.Uint64
 	laneCompleted        atomic.Uint64
 	laneHandedBack       atomic.Uint64 // finished incomplete or failed: the engine seeds the class
-	laneRejected         atomic.Uint64 // refused at admission (memory-derived bound)
+	laneRejected         atomic.Uint64 // refused at admission (laneStoreRoom)
 	laneNoUnits          atomic.Uint64 // refused: no declared shell harvested yet
 	laneHomeUnresolved   atomic.Uint64 // built the shell only: no home page resolvable for the class
 	laneNavUnknown       atomic.Uint64 // a widget's nav boundary was never resolved by the walk: built what is known, handed back
