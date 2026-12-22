@@ -18,7 +18,7 @@ import (
 //
 // NAMING — read this before touching either field. Every snowplow record
 // ALREADY carries "traceId" (camelCase): the Krateo plumbing shortid
-// correlation id (xcontext.TraceId, surfaced as status.traceId), which is
+// correlation id (xcontext.TraceId, the request's X-Krateo-TraceId), which is
 // unrelated to W3C. The decorator adds "trace_id" (snake_case), the OTel
 // id. Two near-identical keys on one record is an operator trap the docs
 // and the dashboard name explicitly; the HyperDX source expression for

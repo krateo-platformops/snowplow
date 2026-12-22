@@ -21,10 +21,7 @@
 //      `allowed` flag via rbac.UserCan under the REQUEST identity
 //      (xcontext.UserInfo), and re-encodes via the SAME helper a cold
 //      resolve uses (encodeResolvedJSON — SetIndent("", "  ")). The
-//      served body is byte-identical to a cold per-user resolve up to
-//      `status.traceId` (which the cache content does NOT carry — the
-//      walker never sets it; widgets.go injects traceId only on the
-//      cold-resolve path at :128-132).
+//      served body is byte-identical to a cold per-user resolve.
 //
 // AC-G.3 cross-user share: admin and cyberjoker hit the SAME L1 key for
 // the same (gvr, ns, name, perPage, page). One Put on first request;
@@ -34,10 +31,7 @@
 // AC-G.4 byte-equivalence: the gate is a re-run of the SAME function
 // (rbac.UserCan -> EvaluateRBAC) over the SAME typed-RBAC snapshot the
 // cold-resolve uses at resourcesrefs/resolve.go:88-92. By construction
-// the gated body == a cold per-user resolve, modulo `status.traceId`
-// (cache content has none; the dispatcher writes the gated body
-// directly so no per-request traceId is injected on the hit path
-// either — see widgets.go).
+// the gated body == a cold per-user resolve.
 //
 // Per feedback_l1_per_user_keyed_never_cohort: this layer appears to
 // violate the per-user-keyed invariant on first read, but it does NOT
@@ -679,8 +673,7 @@ func shouldSkipEmptyWidgetShell(res *unstructured.Unstructured) bool {
 //     to write to the response wire. encodeResolvedJSON uses the SAME
 //     encoder settings the cold-resolve path uses (SetIndent("", "  "))
 //     so the body is byte-identical to a cold-resolve response for the
-//     same request identity, modulo status.traceId (the cache content
-//     has none; the dispatcher emits the gated body directly).
+//     same request identity.
 //
 // AC-G.4 binding: per-item re-derivation is byte-equivalent to a fresh
 // resolveOne loop because both call sites invoke rbac.UserCan with the
