@@ -101,36 +101,3 @@ func (d *DepTracker) gvrLastTypeBumpSeq(gvr schema.GroupVersionResource) uint64 
 	}
 	return 0
 }
-
-// noteTypeRemoved records that gvr is taken away now (#1921): its CRD was deleted, or
-// serves the version no longer. The caller has torn the informer down, and moves the
-// sequence after this, so a reader that begins at the new sequence finds the note.
-func (d *DepTracker) noteTypeRemoved(gvr schema.GroupVersionResource) {
-	d.gvrRemovedAt.Store(gvr, depEventSeq.Load()+1)
-}
-
-// ContentOutlivedType reports whether the content cell key was read before its type was
-// taken away. Such a cell is no input for anybody, a customer or a refresh.
-//
-// Its own refresh cannot tell in time: it is answered from the type's informer only,
-// which is gone, so it fails and is tried again, and only when the budget is spent (some
-// 15 s) is the cell known-stale and read through (#547). Until then it was served like
-// any other. A page that had just been refreshed, and said correctly that the type is
-// gone, was refreshed once more for another reason, took the old list from this cell and
-// was stored with it; nothing of the type is watched any more, so no event would ever
-// have corrected it. After the budget a customer still got the cell, as a stale one that
-// is about to be replaced (#710), which it never is.
-//
-// A cell filled after the type is back began at a later sequence and is served as always.
-// A cell the refresher stored carries no stamp (0) and counts as older: its next reader
-// fills it again, from the informer.
-//
-// The usual case, a type that was never taken away, costs one map lookup.
-func ContentOutlivedType(c *ResolvedCacheStore, key string, gvr schema.GroupVersionResource) bool {
-	removed, ok := Deps().gvrRemovedAt.Load(gvr)
-	if !ok {
-		return false
-	}
-	e, hit := c.GetNoTouch(key)
-	return hit && e != nil && e.ContentAsOf < removed.(uint64)
-}
