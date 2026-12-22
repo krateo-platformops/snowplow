@@ -2204,8 +2204,9 @@ func declineSeedPutOnError(ctx context.Context, class, target, key string, verdi
 	// fetch abandoned at the boot-readiness bound bumps the stage-error sink
 	// TOO, and returning from the stage-error branch first left exactly those
 	// fetches — the bulk of the 057 ClickHouse load — unmarked and re-dialled
-	// every pass), or a declared write (#903 F1: never storable). A transient
-	// stage error never marks (it is retried).
+	// every pass), a declared write (#903 F1) or the requester's identity in the
+	// body (#1795): never storable. A transient stage error never marks (it is
+	// retried).
 	if verdict.Permanent() {
 		markDeclinedExternal(ctx, key)
 	}
@@ -2229,6 +2230,15 @@ func declineSeedPutOnError(ctx context.Context, class, target, key string, verdi
 			slog.String("target", target),
 			slog.String("effect", "the RESTAction declares a write stage: never stored, every /call runs its write "+
 				"(#903 F1); marked so later passes skip it"),
+		)
+	case cache.PutReasonRequesterIdentity:
+		pipSeedSkippedRequesterIdentityTotal.Add(1)
+		slog.Default().Info("phase1.seed.skip.requester_identity",
+			slog.String("subsystem", "cache"),
+			slog.String("class", class),
+			slog.String("target", target),
+			slog.String("effect", "a resolve:true stage reaches a widget that declares identityContext: never stored in a "+
+				"cell shared by every caller with the same permissions (#1795); marked so later passes skip it"),
 		)
 	case cache.PutReasonExternal:
 		pipSeedSkippedStageErrorTotal.Add(1)

@@ -64,6 +64,13 @@ type ExternalTouchedSink struct {
 	// sink only because this sink already travels with every resolve that may
 	// Put, child sinks included.
 	declaredWrite atomic.Bool
+	// requesterIdentity (#1795): the body holds the requester's own username or
+	// groups (a nested widget that declares spec.identityContext), and the key of
+	// the cell it would be stored under does not fold them. Like declaredWrite it
+	// is no external touch (count is untouched): its own input of the Put-gate
+	// verdict (reason requester_identity), carried here because this sink already
+	// travels with every resolve that may Put.
+	requesterIdentity atomic.Bool
 	// startedIncomplete (#1233): the resolve under this sink began while the RBAC
 	// snapshot was incomplete. Set when the sink is installed (the resolve's
 	// start) and by a memo hit replaying a producer that began so. The store
@@ -149,6 +156,20 @@ func (s *ExternalTouchedSink) MarkDeclaredWrite() {
 // a write stage (MarkDeclaredWrite). nil-receiver-safe (false).
 func (s *ExternalTouchedSink) DeclaredWrite() bool {
 	return s != nil && s.declaredWrite.Load()
+}
+
+// MarkRequesterIdentity (#1795) records, here and in every parent sink, that the
+// body holds the requester's own identity and no key of an enclosing cell folds
+// it. It is not counted as an external touch. nil-receiver-safe.
+func (s *ExternalTouchedSink) MarkRequesterIdentity() {
+	for cur := s; cur != nil; cur = cur.parent {
+		cur.requesterIdentity.Store(true)
+	}
+}
+
+// RequesterIdentity reports MarkRequesterIdentity. nil-receiver-safe (false).
+func (s *ExternalTouchedSink) RequesterIdentity() bool {
+	return s != nil && s.requesterIdentity.Load()
 }
 
 // Count returns the number of external-fetch touches recorded.

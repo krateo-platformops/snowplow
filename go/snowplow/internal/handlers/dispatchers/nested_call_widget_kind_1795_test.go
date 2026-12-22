@@ -18,8 +18,9 @@
 //   - control: a non-widget object (a ConfigMap) still comes back raw, and the
 //     widget resolver never runs for it;
 //   - a nested widget that declares spec.identityContext renders the requester's
-//     own name, so the outer RESTAction's cell, which two users of one binding set
-//     share, does not store it (control: without the declaration they share it);
+//     own name, so no cell that two users of one binding set share stores it: not
+//     the outer RESTAction's, not that of a widget built on it, not its full list
+//     (controls: without the declaration they share each of them);
 //   - an inline child sees only the parent's extras it declares itself (#1793);
 //   - the nested widget resolve gets the REST config its own /call gets.
 package dispatchers
@@ -30,6 +31,8 @@ import (
 	"log/slog"
 	"net/http/httptest"
 	"reflect"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -288,20 +291,33 @@ func TestIssue1795_NestedResolve_NonWidgetObjectStaysRaw(t *testing.T) {
 
 // w1795IdentityFixture is a cluster two requesters share: the group a1Group may
 // read RESTActions and Panels, and carol and dave hold nothing else, so they
-// derive ONE key for the outer RESTAction. The RESTAction reaches the Panel
-// "whoami" through a resolve:true stage; the Panel's title is the requester's
-// username when it declares identityContext, "nobody" when it does not. It
-// returns the count of the Panel's apiRef calls (one per resolve of it).
+// derive ONE key for every object.
+//
+//	whoami       a Panel whose title is the requester's username when it declares
+//	             identityContext, "nobody" when it does not;
+//	outer        a RESTAction whose resolve:true stage reaches whoami; its rows
+//	             carry whoami's title, windowed by .slice when a page is asked;
+//	page-widget  a Panel whose apiRef is outer; its title is its first row's.
+//
+// Everything is real except the CRD-status validation. It returns the count of
+// whoami's resolves.
 func w1795IdentityFixture(t *testing.T, declared bool) *atomic.Int64 {
 	t.Helper()
-	spec := map[string]any{
-		"apiRef":             map[string]any{"name": "panel-source", "namespace": h1NS},
-		"widgetData":         map[string]any{"title": "static"},
-		"widgetDataTemplate": []any{map[string]any{"forPath": "title", "expression": `${ .username // "nobody" }`}},
+	panel := func(name string, spec map[string]any) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": h1WidgetGVR.Group + "/" + h1WidgetGVR.Version, "kind": "Panel",
+			"metadata": map[string]any{"name": name, "namespace": h1NS}, "spec": spec,
+		}}
 	}
+	title := func(expr string) map[string]any {
+		return map[string]any{"widgetData": map[string]any{"title": "static"},
+			"widgetDataTemplate": []any{map[string]any{"forPath": "title", "expression": expr}}}
+	}
+	whoami, page := title(`${ .username // "nobody" }`), title(`${ .rows[0].who }`)
 	if declared {
-		spec["identityContext"] = []any{"username"}
+		whoami["identityContext"] = []any{"username"}
 	}
+	page["apiRef"] = map[string]any{"name": "outer", "namespace": h1NS}
 	a1ExtraSeed = []k8sruntime.Object{
 		&unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "templates.krateo.io/v1", "kind": "RESTAction",
@@ -309,14 +325,11 @@ func w1795IdentityFixture(t *testing.T, declared bool) *atomic.Int64 {
 			"spec": map[string]any{
 				"api": []any{map[string]any{"name": "who", "verb": "GET", "resolve": true,
 					"path": "/apis/" + h1WidgetGVR.Group + "/" + h1WidgetGVR.Version + "/namespaces/" + h1NS + "/" + h1WidgetGVR.Resource + "/whoami"}},
-				"filter": `{"title": .who.status.widgetData.title}`,
+				"filter": `.who.status.widgetData.title as $w | [range(0; 4) | {n: ., who: $w}] as $all
+| {rows: (if .slice then $all[.slice.offset:(.slice.offset + .slice.perPage)] else $all end)}`,
 			},
 		}},
-		&unstructured.Unstructured{Object: map[string]any{
-			"apiVersion": h1WidgetGVR.Group + "/" + h1WidgetGVR.Version, "kind": "Panel",
-			"metadata": map[string]any{"name": "whoami", "namespace": h1NS},
-			"spec":     spec,
-		}},
+		panel("whoami", whoami), panel("page-widget", page),
 	}
 	t.Cleanup(func() { a1ExtraSeed = nil })
 	a1BuildTwoTenantWatcher(t)
@@ -330,13 +343,25 @@ func w1795IdentityFixture(t *testing.T, declared bool) *atomic.Int64 {
 		}
 	}
 	restactionsapi.RegisterNestedCallResolver(ResolveNestedCall)
-	var calls atomic.Int64
-	t.Cleanup(widgets.SetResolveApiRefForTest(func(context.Context, widgets.ResolveOptions) (map[string]any, error) {
-		calls.Add(1)
-		return map[string]any{}, nil
+	var builds atomic.Int64
+	t.Cleanup(widgets.SetValidateObjectStatusForTest(func(_ context.Context, _ *rest.Config, obj map[string]any) error {
+		if widgets.GetName(obj) == "whoami" {
+			builds.Add(1)
+		}
+		return nil
 	}))
-	t.Cleanup(widgets.SetValidateObjectStatusForTest(func(context.Context, *rest.Config, map[string]any) error { return nil }))
-	return &calls
+	return &builds
+}
+
+// w1795Cells is the number of stored cells of one class.
+func w1795Cells(class string) int {
+	n := 0
+	for _, k := range cache.ResolvedCache().KeysForTest() {
+		if e, ok := cache.ResolvedCache().GetNoTouch(k); ok && e != nil && e.Inputs != nil && e.Inputs.CacheEntryClass == class {
+			n++
+		}
+	}
+	return n
 }
 
 // w1795MemberCtx is a request of a member of a1Group (user "" = a group-only
@@ -346,49 +371,90 @@ func w1795MemberCtx(user string) context.Context {
 	return cache.WithInternalEndpoint(xcontext.BuildContext(a1UserCtx(user), xcontext.WithUserConfig(ep)), &ep)
 }
 
-// SECURITY. Two users of one binding set call a RESTAction whose resolve:true
-// stage reaches a widget that renders the requester's username. Their key for the
-// RESTAction is one key, so a stored body would show the first user's name to the
-// second. The assertion is on the bytes the second user gets.
+// SECURITY. Two users of one binding set make the same call, and its answer holds
+// what whoami renders. They derive one key, so a stored answer would show the
+// first user's name to the second. The assertion is on the bytes the second user
+// gets, for every cell the answer passes through:
 //
-// The control is the same call through a widget that declares no identity: there
-// the second user IS served the first one's cell (one resolve for two calls),
-// which proves the two users share the cell and that the outer body is stored.
+//   - the RESTAction itself;
+//   - a widget built on it;
+//   - the same widget paginated, the second user on another page: that page would be
+//     a slice of the stored full list, whatever the widget's own cell does.
 //
-// Mutation: drop the Bump in resolveNested's widget arm: dave is served "carol".
+// The control of each is the same call where whoami declares no identity: there
+// the cells ARE stored and the second user costs no resolve of whoami, which
+// proves that the two users share them.
+//
+// Mutation: drop the mark in resolveNested's widget arm: dave is served "carol".
 func TestIssue1795_NestedWidgetRenderingTheRequester_IsNotServedToAnother(t *testing.T) {
-	for _, c := range []struct {
-		name            string
-		declared        bool
-		carol, dave     string
-		wantPanelBuilds int64
+	ra, widget := w1795CallPath(h1RAGVR, "outer"), w1795CallPath(h1WidgetGVR, "page-widget")
+	raTitle, widgetTitle := []string{"status", "rows"}, []string{"status", "widgetData", "title"}
+	for _, shape := range []struct {
+		name          string
+		first, second string
+		at            []string
+		cells         []string // the classes the control stores
 	}{
-		{"control: no declared identity, one shared cell", false, "nobody", "nobody", 1},
-		{"identityContext declared", true, "carol", "dave", 2},
+		{"a RESTAction", ra, ra, raTitle, []string{"restactions"}},
+		{"a widget built on it", widget, widget, widgetTitle, []string{"widgets"}},
+		{"the widget's full list", widget + "&page=1&perPage=2", widget + "&page=2&perPage=2", widgetTitle,
+			[]string{"widgets", cache.CacheEntryClassRAFullList}},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			builds := w1795IdentityFixture(t, c.declared)
-			titleFor := func(user string) string {
-				t.Helper()
-				rec := httptest.NewRecorder()
-				req := httptest.NewRequest("GET", w1795CallPath(h1RAGVR, "outer"), nil).WithContext(w1795MemberCtx(user))
-				(&restActionHandler{authnNS: h1NS, saRC: &rest.Config{}}).ServeHTTP(rec, req)
-				if rec.Code != 200 {
-					t.Fatalf("%s: /call = %d %s", user, rec.Code, rec.Body.String())
+		for _, declared := range []bool{false, true} {
+			name := shape.name + ", identityContext declared"
+			if !declared {
+				name = shape.name + ", control"
+			}
+			t.Run(name, func(t *testing.T) {
+				builds := w1795IdentityFixture(t, declared)
+				external := cache.ExternalSkippedPut()
+				who := func(user, path string) string {
+					t.Helper()
+					rec := httptest.NewRecorder()
+					req := httptest.NewRequest("GET", path, nil).WithContext(w1795MemberCtx(user))
+					if shape.at[len(shape.at)-1] == "rows" {
+						(&restActionHandler{authnNS: h1NS, saRC: &rest.Config{}}).ServeHTTP(rec, req)
+					} else {
+						(&widgetsHandler{authnNS: h1NS, saRC: &rest.Config{}}).ServeHTTP(rec, req)
+					}
+					if rec.Code != 200 {
+						t.Fatalf("%s: /call = %d %s", user, rec.Code, rec.Body.String())
+					}
+					v, _, _ := unstructured.NestedFieldNoCopy(w1795Decode(t, rec.Body.Bytes()), shape.at...)
+					if rows, ok := v.([]any); ok && len(rows) > 0 {
+						v = rows[0].(map[string]any)["who"]
+					}
+					got, _ := v.(string)
+					return got
 				}
-				title, _, _ := unstructured.NestedString(w1795Decode(t, rec.Body.Bytes()), "status", "title")
-				return title
-			}
-			if got := titleFor("carol"); got != c.carol {
-				t.Fatalf("carol: title %q, want %q", got, c.carol)
-			}
-			if got := titleFor("dave"); got != c.dave {
-				t.Fatalf("dave: title %q, want %q (the outer cell was stored with the first user's name in it)", got, c.dave)
-			}
-			if got := builds.Load(); got != c.wantPanelBuilds {
-				t.Fatalf("the panel was resolved %d times for two calls, want %d", got, c.wantPanelBuilds)
-			}
-		})
+				wantCarol, wantDave := "nobody", "nobody"
+				if declared {
+					wantCarol, wantDave = "carol", "dave"
+				}
+				if got := who("carol", shape.first); got != wantCarol {
+					t.Fatalf("SETUP: carol gets %q, want %q", got, wantCarol)
+				}
+				before := builds.Load()
+				if got := who("dave", shape.second); got != wantDave {
+					t.Fatalf("#1795 RED: dave gets %q, want %q: a shared cell held the first user's name", got, wantDave)
+				}
+				if d := builds.Load() - before; !declared && d != 0 {
+					t.Fatalf("CONTROL: dave's call resolved whoami %d times, want 0: the two users do not share the cell, so this proves nothing", d)
+				}
+				for _, class := range []string{"restactions", "widgets", cache.CacheEntryClassRAFullList} {
+					stored := w1795Cells(class)
+					if declared && stored != 0 {
+						t.Errorf("#1795 RED: %d %s cells stored with an identity in them", stored, class)
+					}
+					if !declared && slices.Contains(shape.cells, class) && stored == 0 {
+						t.Errorf("CONTROL: no %s cell was stored", class)
+					}
+				}
+				if d := cache.ExternalSkippedPut() - external; d != 0 {
+					t.Errorf("%d answers counted as skipped for an external endpoint; nothing external was called", d)
+				}
+			})
+		}
 	}
 }
 
@@ -398,10 +464,14 @@ func TestIssue1795_NestedWidgetRenderingTheRequester_IsNotServedToAnother(t *tes
 // username and groups itself (inlineParentIdentityForKey); that is read from the
 // parent's spec, as the key reads it.
 func TestIssue1795_NestedIdentityMarksOnlyACellThatDoesNotFoldIt(t *testing.T) {
-	marks := func(ctx context.Context, resolve func(context.Context)) int64 {
+	marked := func(t *testing.T, ctx context.Context, resolve func(context.Context)) bool {
+		t.Helper()
 		ctx, sink := cache.WithExternalTouchedSink(ctx)
 		resolve(ctx)
-		return sink.Count()
+		if n := sink.Count(); n != 0 {
+			t.Errorf("%d external touches recorded; nothing external was called", n)
+		}
+		return sink.RequesterIdentity()
 	}
 	stage := func(t *testing.T) func(context.Context) {
 		return func(ctx context.Context) {
@@ -427,25 +497,66 @@ func TestIssue1795_NestedIdentityMarksOnlyACellThatDoesNotFoldIt(t *testing.T) {
 
 	t.Run("identityContext declared", func(t *testing.T) {
 		w1795IdentityFixture(t, true)
-		if n := marks(w1795MemberCtx("carol"), stage(t)); n != 1 {
-			t.Errorf("a stage's nested widget: %d marks, want 1", n)
+		if !marked(t, w1795MemberCtx("carol"), stage(t)) {
+			t.Error("a stage's nested widget did not mark the outer cell")
 		}
-		if n := marks(w1795MemberCtx(""), stage(t)); n != 1 {
-			t.Errorf("the same for a requester without a username: %d marks, want 1", n)
+		if !marked(t, w1795MemberCtx(""), stage(t)) {
+			t.Error("the same for a requester without a username: not marked")
 		}
-		if n := marks(w1795MemberCtx("carol"), inline(t, true)); n != 0 {
-			t.Errorf("an inline child of a parent keyed per user: %d marks, want 0", n)
+		if marked(t, w1795MemberCtx("carol"), inline(t, true)) {
+			t.Error("an inline child marked a parent that is keyed per user")
 		}
-		if n := marks(w1795MemberCtx("carol"), inline(t, false)); n != 1 {
-			t.Errorf("an inline child of a parent whose key does not see it: %d marks, want 1", n)
+		if !marked(t, w1795MemberCtx("carol"), inline(t, false)) {
+			t.Error("an inline child did not mark a parent whose key does not see it")
 		}
 	})
 	t.Run("no identityContext", func(t *testing.T) {
 		w1795IdentityFixture(t, false)
-		if n := marks(w1795MemberCtx("carol"), stage(t)); n != 0 {
-			t.Errorf("a stage's nested widget without identity: %d marks, want 0", n)
+		if marked(t, w1795MemberCtx("carol"), stage(t)) {
+			t.Error("a stage's nested widget without identity marked the outer cell")
 		}
 	})
+}
+
+// The assumption a hit on a stored full list rests on (apiref/ra_full_list.go,
+// the fast path): it does not repeat that the list was narrowed for, or holds a
+// verdict of, one binding set. That only matters for the identity-free
+// widgetContent cell, and a widget whose body holds data of its apiRef RESTAction
+// must never use that cell. Real widgets.Resolve, real routing predicate.
+func TestIssue1795_ABodyWithRESTActionDataNeverUsesTheSharedCell(t *testing.T) {
+	const data = "one-binding-sets-rows"
+	t.Cleanup(widgets.SetResolveApiRefForTest(func(context.Context, widgets.ResolveOptions) (map[string]any, error) {
+		return map[string]any{"rows": data, "title": data, "items": []any{map[string]any{"name": data}}}, nil
+	}))
+	t.Cleanup(widgets.SetValidateObjectStatusForTest(func(context.Context, *rest.Config, map[string]any) error { return nil }))
+	for _, c := range []struct {
+		name     string
+		template any
+		holds    bool
+	}{
+		{"apiRef and a template", []any{map[string]any{"forPath": "title", "expression": "${ .rows }"}}, true},
+		{"apiRef alone", nil, false},
+	} {
+		cr := w1795PanelCR()
+		spec := cr.Object["spec"].(map[string]any)
+		delete(spec, "widgetDataTemplate")
+		if c.template != nil {
+			spec["widgetDataTemplate"] = c.template
+		}
+		shared := !isRBACSensitiveApiRefWidget(cr.Object)
+		res, err := widgets.Resolve(w1795Ctx(t, ""), widgets.ResolveOptions{In: cr, RC: &rest.Config{}, PerPage: -1, Page: -1})
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		b, _ := json.Marshal(res.Object["status"])
+		holds := strings.Contains(string(b), data)
+		if holds != c.holds {
+			t.Fatalf("SETUP %s: the body holds RESTAction data = %v, want %v: %s", c.name, holds, c.holds, b)
+		}
+		if holds && shared {
+			t.Fatalf("%s: the body holds RESTAction data and goes to the identity-free cell; a full-list hit must then repeat its marks", c.name)
+		}
+	}
 }
 
 // #1793 for a WIDGET inline child: it gets the parent's kept extras and sees only

@@ -527,6 +527,17 @@ func raFullListServe(
 					// later raKey commit at a new version remarks the stored widget.
 					c.NoteRAFullListSlice(ctx, raKey, entry)
 					cache.RecordRAFullListServe(cache.RAFullListServeHit)
+					// NOT REPEATED on the enclosing sinks: that the stored list was
+					// narrowed by a userAccessFilter, or holds an access verdict, when
+					// only a RESTAction it NESTS declares it (apiref.Resolve bumps for
+					// the RESTAction's own declaration). Those marks only keep a body
+					// out of the identity-FREE widgetContent cell, and a widget whose
+					// body can hold its RESTAction's data never uses that cell
+					// (dispatchers.isRBACSensitiveApiRefWidget). If that routing changes,
+					// this hit must repeat them: a test pins it,
+					// TestIssue1795_ABodyWithRESTActionDataNeverUsesTheSharedCell. The
+					// other marks need nothing: a list that carried one was not stored,
+					// except per-identity denials, which the widget's cell stores too.
 					// #1319 — served without a resolve: the caller gets the
 					// outcomes the resolve that stored the full list produced.
 					api.ReplayStageOutcomes(ctx, entry.StageOutcomes)
@@ -860,8 +871,9 @@ func noteRAFullListDenialOnlyPut(v cache.PutVerdict) {
 }
 
 // raFullListPermanentDecline is the full-list cell's early decline, taken as
-// soon as the resolve ran: a PERMANENT verdict (a declared write, #903 F1, or a
-// genuine external touch, alone or beside a stage error) means no resolve of
+// soon as the resolve ran: a PERMANENT verdict (a declared write, #903 F1, the
+// requester's identity in the body, #1795, or a genuine external touch, alone or
+// beside a stage error) means no resolve of
 // this RESTAction can ever be stored, so no sliceability verdict is recorded
 // either. A transient decline is raFullListDeclines', at the Put. The
 // external-skip counter counts external touches only.
@@ -869,8 +881,12 @@ func raFullListPermanentDecline(ctx context.Context, v cache.PutVerdict) bool {
 	if !v.Permanent() {
 		return false
 	}
-	if v.Reason() != cache.PutReasonDeclaredWrite && !cache.Inert(ctx) { // #443 — an inert (dry-run) resolve leaves no trace
-		cache.BumpExternalSkippedPut()
+	switch v.Reason() {
+	case cache.PutReasonDeclaredWrite, cache.PutReasonRequesterIdentity: // not external touches
+	default:
+		if !cache.Inert(ctx) { // #443 — an inert (dry-run) resolve leaves no trace
+			cache.BumpExternalSkippedPut()
+		}
 	}
 	return true
 }

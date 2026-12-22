@@ -343,6 +343,16 @@ func populateWidgetContentL1(
 				slog.Int("page", page),
 				slog.String("reason", "apiRef RESTAction declares a write stage — never stored, every /call runs its write (#903 F1)"),
 			)
+		case cache.PutReasonRequesterIdentity:
+			log.Debug("widget_content.populate.skip_requester_identity",
+				slog.String("subsystem", "cache"),
+				slog.String("gvr", gvr.String()),
+				slog.String("ns", in.GetNamespace()),
+				slog.String("name", in.GetName()),
+				slog.Int("perPage", perPage),
+				slog.Int("page", page),
+				slog.String("reason", "apiRef RESTAction reaches a widget that declares identityContext — the body holds one identity's name; never stored in the identity-free cell (#1795)"),
+			)
 		case cache.PutReasonExternal:
 			// External-no-cache (proposal 2026-06-22) — decline to seed the
 			// identity-free content cell when the widget's apiRef resolve touched a

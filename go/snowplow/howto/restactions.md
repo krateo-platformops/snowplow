@@ -154,7 +154,10 @@ nested widget sees only the extras its own `spec.keyExtras` declares.
 **A widget that declares `spec.identityContext`** renders the caller's own `username` or
 `groups`. The `RESTAction`'s cache cell is shared by every user with the same
 permissions, so its result is not cached when a `resolve: true` stage reaches such a
-widget: it is served, and computed again on every call.
+widget: it is served, and computed again on every call. It also gets **no live refresh**:
+nothing is stored that a change could refresh, so an open page shows the change on its next
+call. Both hold for a widget whose `apiRef` is such a `RESTAction`. An `inline` child is
+different: its parent is cached per user.
 
 > **Release note — `resolve` is opt-in (defaults to `false`).** A stage that
 > consumes a referenced `RESTAction`/`Widget`'s **resolved** data (e.g. reads a

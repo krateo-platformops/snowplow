@@ -274,13 +274,12 @@ func resolveNested(
 		// the requester's own username or groups, which its OWN cell's key folds
 		// (DeclaredIdentity). The outer cell's key does not, and two users of one
 		// binding set share it, so storing the outer body would serve one user's
-		// name to another. The body then depends on who asked, exactly as one
-		// dialled with the requester's credential does (objects.Get), so it takes
-		// the same mark: served, never stored, on every Put path. Marked on the
-		// DECLARATION, not on the injected value: a seed for a group has no
+		// name to another. The mark is an input of the Put-gate verdict
+		// (cache.PutReasonRequesterIdentity): served, never stored, on every Put
+		// path. Marked on the DECLARATION, not on the injected value: a seed for a group has no
 		// username to inject, and its body would be stored for users who have one.
 		if !outerFoldsIdentity && len(widgets.GetIdentityContext(got.Unstructured.Object)) > 0 {
-			cache.ExternalTouchedSinkFromContext(ctx).Bump()
+			cache.ExternalTouchedSinkFromContext(ctx).MarkRequesterIdentity()
 		}
 		// RC as the widget's own /call passes it: the internal driver's from ctx,
 		// else (a live request) snowplow's ServiceAccount config. Without it a
