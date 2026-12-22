@@ -691,9 +691,9 @@ func TestIssue1882N_F2_AVersionSwitchedOff_NothingKnownBefore(t *testing.T) {
 
 // F3 — a page is refreshed twice after its type is gone: once for that, once because
 // something else on it changed. The second refresh must not find the type in the shared
-// copy its first answer was built from (#1921). That copy waits for its own refresh, which
-// cannot succeed; with the delay between two tries at a minute it waits as long as the arm
-// lasts, as it does for some 15 s in production.
+// copy its first answer was built from; #1928 refuses that copy. It waits for its own
+// refresh, which cannot succeed: with a minute between two tries it waits as long as the
+// arm lasts, as it does for some 15 s in production.
 func TestIssue1882N_F3_TheSharedCopyOfAGoneType(t *testing.T) {
 	e := n1882Setup(t)
 	t.Setenv("RESOLVED_CACHE_REFRESHER_BASE_DELAY_MS", "60000")
@@ -716,7 +716,7 @@ func TestIssue1882N_F3_TheSharedCopyOfAGoneType(t *testing.T) {
 		"metadata": map[string]any{"namespace": "team", "name": "something-else"}}})
 	e.becomes(n1882Alice, "the other change", func(p map[string]n1882Part) bool { return p["cms"].Items == 1 })
 	if got, _ := e.stored(n1882Alice); !got["agents"].Missing {
-		t.Errorf("RED #1921: the page said that the type is gone, and the next refresh brought it back: %+v", got["agents"])
+		t.Errorf("RED #1928: the page said that the type is gone, and the next refresh brought it back: %+v", got["agents"])
 	}
 
 	// Somebody who opens the page now.
