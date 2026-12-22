@@ -57,7 +57,7 @@ var p1347Groups = map[string]string{
 	"NotRun": p1347Cut, "Skipped": p1347Cut, "Aborted": p1347Cut, "InvalidPath": p1347Cut,
 	"TemplateError": p1347Cut, "NotSent": p1347Cut, "DestinationRefused": p1347Cut,
 	"UserAccessFilterOnNonReadVerb": p1347Cut,
-	"Forbidden":                     p1347Denied, "NotFoundForRequester": p1347Denied,
+	"Forbidden":                     p1347Denied, "NotFoundForRequester": p1347Denied, "NotInstalled": p1347Denied,
 	"StageNotExecuted": p1347Design, "WriteRefused": p1347Design,
 }
 

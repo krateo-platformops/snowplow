@@ -1829,11 +1829,14 @@ func resourceAuthoritativelyUnwatchable(disco ResourceTypeDiscovery, gvr schema.
 //   - disco == nil           → no fetch possible; the prime also bails  → nil
 //   - memo HIT               → nothing fetched HERE, and a 30s-old list
 //     must not be what confirms a post-startup CRD → nil
-func unregisterableReason(disco ResourceTypeDiscovery, gvr schema.GroupVersionResource) (string, map[string]metav1.Verbs) {
+//
+// groupKnown (#1882) is true when a watched APIService says that the group is there: the
+// group list, which may be older, is then not asked.
+func unregisterableReason(disco ResourceTypeDiscovery, gvr schema.GroupVersionResource, groupKnown bool) (string, map[string]metav1.Verbs) {
 	if !SkipUnservedGroupInformers() {
 		return "", nil
 	}
-	if groupAuthoritativelyAbsent(disco, gvr.Group) {
+	if !groupKnown && groupAuthoritativelyAbsent(disco, gvr.Group) {
 		// #215: promote the INFO-level skip breadcrumb to an always-on expvar.
 		// This is the single decision point for the unserved-GROUP skip and its
 		// one caller (EnsureResourceType) skips deterministically on this

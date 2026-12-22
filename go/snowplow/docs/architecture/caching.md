@@ -413,6 +413,15 @@ predicate — `IsServable` is four conjuncts — different call site, deferral i
 Evictions are applied before dirty-marks, so a panic in the refresh hook cannot lose a due
 eviction. The ADD pre-sync gate stays ADD-only at the handler.
 
+**A type that is not installed (#1882).** `cache.InstallStateOf` answers installed / not
+installed / unknown from two watched objects, the CRD `<resource>.<group>` and the APIService
+`<version>.<group>`, by the API server's own rule. The same answer serves a stage that reads the
+type (`restactions/api/not_installed.go`), the registration of its informer (a type its CRD
+serves is registered without asking the 30 s old list of groups) and the seed's classification
+of a 404. "Not installed" is stored for an identity-bound key, with an edge on both objects and
+on the type; "unknown" asks the API server and stores nothing. Side effect to know: once the CRD
+informer runs, each new CRD makes snowplow discover the types of its group and watch them.
+
 The **invalidation rules**, stated by state:
 
 - **`EXISTS` (ADD / UPDATE / a stale DELETE for an object that is back) → dirty-mark only,

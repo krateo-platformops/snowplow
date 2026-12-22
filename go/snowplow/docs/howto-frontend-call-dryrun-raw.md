@@ -166,7 +166,7 @@ Content-Type: application/json
   - `reason` is a code from a closed set: `StageNotExecuted`, `Forbidden`,
     `NotFound` (a 404), `NotFoundForRequester` (#1319: a watched named
     object that does not exist for this requester, the definite per-user
-    answer of #1080), `Unauthorized`, `NotRun` (the resolve stopped before this
+    answer of #1080), `NotInstalled` (#1882: the type is not installed on this cluster), `Unauthorized`, `NotRun` (the resolve stopped before this
     stage), `Skipped` (#904: a write stage not sent because the stage it depends
     on failed or was skipped; the row's `dependsOn` names that stage),
     `Aborted` (#904: the resolve-level row, `name` "", of a resolve that ran

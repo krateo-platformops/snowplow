@@ -92,6 +92,7 @@ type n1882Env struct {
 	listed   map[schema.GroupVersionResource]bool // discovery lists it (may lag)
 	refused  map[schema.GroupVersionResource]bool // snowplow may not list it
 	hold     map[schema.GroupVersionResource]chan struct{}
+	lists    map[schema.GroupVersionResource]int // informer lists
 	watching map[schema.GroupVersionResource]bool
 	reads    map[schema.GroupVersionResource]int // requests for objects of the type
 	disco    int                                 // discovery reads of any kind
@@ -116,6 +117,7 @@ func n1882Setup(t *testing.T) *n1882Env {
 
 	e := &n1882Env{t: t, served: map[schema.GroupVersionResource]bool{}, listed: map[schema.GroupVersionResource]bool{},
 		refused: map[schema.GroupVersionResource]bool{}, hold: map[schema.GroupVersionResource]chan struct{}{},
+		lists:    map[schema.GroupVersionResource]int{},
 		watching: map[schema.GroupVersionResource]bool{}, reads: map[schema.GroupVersionResource]int{}}
 
 	role := func(name string, rules ...rbacv1.PolicyRule) *rbacv1.ClusterRole {
@@ -151,6 +153,7 @@ func n1882Setup(t *testing.T) *n1882Env {
 	e.dyn.PrependReactor("list", "*", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		gvr := a.GetResource()
 		e.mu.Lock()
+		e.lists[gvr]++
 		gate := e.hold[gvr]
 		e.mu.Unlock()
 		if gate != nil {
@@ -374,9 +377,9 @@ func (e *n1882Env) apply(gvr schema.GroupVersionResource, o *unstructured.Unstru
 	e.t.Helper()
 	o = o.DeepCopy()
 	o.SetResourceVersion(strconv.FormatInt(e.rv.Add(1), 10))
-	c := e.dyn.Resource(gvr).Namespace(o.GetNamespace())
-	if _, err := c.Update(context.Background(), o, metav1.UpdateOptions{}); apierrors.IsNotFound(err) {
-		if _, err = c.Create(context.Background(), o, metav1.CreateOptions{}); err != nil {
+	// The tracker itself, not the client: the fake client is locked while a list is held.
+	if err := e.dyn.Tracker().Update(gvr, o, o.GetNamespace()); apierrors.IsNotFound(err) {
+		if err = e.dyn.Tracker().Create(gvr, o, o.GetNamespace()); err != nil {
 			e.t.Fatalf("create %s: %v", gvr.Resource, err)
 		}
 	} else if err != nil {
@@ -386,7 +389,7 @@ func (e *n1882Env) apply(gvr schema.GroupVersionResource, o *unstructured.Unstru
 
 func (e *n1882Env) remove(gvr schema.GroupVersionResource, name string) {
 	e.t.Helper()
-	if err := e.dyn.Resource(gvr).Delete(context.Background(), name, metav1.DeleteOptions{}); err != nil {
+	if err := e.dyn.Tracker().Delete(gvr, "", name); err != nil {
 		e.t.Fatalf("delete %s: %v", gvr.Resource, err)
 	}
 }
@@ -437,6 +440,22 @@ func (e *n1882Env) secret(name, url string) {
 	cache.PublishSecretsSnapshotForTest(&cache.SecretsSnapshot{ByName: e.secrets})
 }
 
+// holdList keeps the informer list of gvr from answering until release.
+func (e *n1882Env) holdList(gvr schema.GroupVersionResource) (release func()) {
+	gate := make(chan struct{})
+	e.mu.Lock()
+	e.hold[gvr] = gate
+	e.mu.Unlock()
+	return func() {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if e.hold[gvr] != nil {
+			delete(e.hold, gvr)
+			close(gate)
+		}
+	}
+}
+
 // fail makes every read of an optional type end with code.
 func (e *n1882Env) fail(code int) {
 	e.mu.Lock()
@@ -451,11 +470,13 @@ func (e *n1882Env) set(m map[schema.GroupVersionResource]bool, gvr schema.GroupV
 }
 
 // install is a CRD's installation in the API server's own order: the object, then its
-// conditions, then the APIService. Discovery is left behind.
+// conditions, then the APIService. Discovery lists the type at once; what snowplow keeps
+// of discovery (the list of groups, for 30 s) is from before.
 func (e *n1882Env) install(gvr schema.GroupVersionResource) {
 	e.t.Helper()
 	e.crd(gvr, []string{gvr.Version})
 	e.set(e.served, gvr, true)
+	e.set(e.listed, gvr, true)
 	e.crd(gvr, []string{gvr.Version}, "NamesAccepted")
 	e.crd(gvr, []string{gvr.Version}, "NamesAccepted", "Established")
 	e.apiService(gvr, "true", false)

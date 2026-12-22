@@ -122,6 +122,47 @@ func TestIssue1882N_A2_SnowplowStartsToWatchByItself(t *testing.T) {
 	}
 }
 
+// A2b — many visitors get that first 404 at once: one start, and nobody waits for it. The
+// CRD list hangs all the while.
+func TestIssue1882N_A2b_ManyFirstVisitors_OneStart_NobodyWaits(t *testing.T) {
+	e := n1882Setup(t)
+	e.page(n1882Stage("agents", n1882Path(n1882Agents)))
+	release := e.holdList(n1882CRDs)
+	const visitors = 50
+	codes := make(chan int, visitors)
+	start := time.Now()
+	for i := 0; i < visitors; i++ {
+		go func() {
+			ctx := xcontext.BuildContext(context.Background(), xcontext.WithUserInfo(jwtutil.UserInfo{Username: n1882Alice.user, Groups: n1882Alice.groups}))
+			rec := httptest.NewRecorder()
+			(&restActionHandler{authnNS: n1882AuthnNS, saRC: &rest.Config{Host: e.srv.URL}}).
+				ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/call", nil).WithContext(ctx))
+			codes <- rec.Code
+		}()
+	}
+	for i := 0; i < visitors; i++ {
+		select {
+		case c := <-codes:
+			if c != http.StatusOK {
+				t.Fatalf("a visitor got %d", c)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatalf("RED #1882: after %s %d of %d visitors still wait for the CRD list", time.Since(start), visitors-i, visitors)
+		}
+	}
+	i1126WaitFor(t, 20*time.Second, "RED #1882: the informers to start", func() bool { return e.rw.IsRegistered(n1882CRDs) && e.rw.IsRegistered(n1882APIs) })
+	release()
+	for _, gvr := range []schema.GroupVersionResource{n1882CRDs, n1882APIs} {
+		i1126WaitFor(t, 20*time.Second, "RED #1882: "+gvr.Resource+" to be watched", func() bool { return e.isWatched(gvr) })
+	}
+	e.mu.Lock()
+	crds, apis := e.lists[n1882CRDs], e.lists[n1882APIs]
+	e.mu.Unlock()
+	if crds != 1 || apis != 1 {
+		t.Errorf("RED #1882: %d visitors listed the CRDs %d times and the APIServices %d times, want once each", visitors, crds, apis)
+	}
+}
+
 // A3 — a page with nothing missing starts no informer.
 func TestIssue1882N_A3_NothingMissing_NothingIsWatched(t *testing.T) {
 	e := n1882Setup(t)
@@ -394,17 +435,11 @@ func TestIssue1882N_R2_AnObjectInTheFirstList(t *testing.T) {
 		t.Fatal("RED #1882: the page is not stored, so nothing can refresh it")
 	}
 	e.refresh(n1882Alice)
-	gate := make(chan struct{})
-	e.mu.Lock()
-	e.hold[n1882Agents] = gate
-	e.mu.Unlock()
+	release := e.holdList(n1882Agents)
 	e.install(n1882Agents)
 	e.becomes(n1882Alice, "the installed type", func(p map[string]n1882Part) bool { return !p["agents"].Missing && p["agents"].Error == nil })
 	e.object(n1882Agents, "between")
-	e.mu.Lock()
-	delete(e.hold, n1882Agents)
-	e.mu.Unlock()
-	close(gate)
+	release()
 	e.becomes(n1882Alice, "the object of the first list (R2)", func(p map[string]n1882Part) bool { return p["agents"].Items == 1 })
 }
 
@@ -420,9 +455,13 @@ func TestIssue1882N_E2_AnExtensionAPIServerArrives(t *testing.T) {
 	frames := e.refresh(n1882Alice)
 	e.object(n1882Agents, "aggregated")
 	e.set(e.served, n1882Agents, true)
+	e.set(e.listed, n1882Agents, true)
 	e.apiService(n1882Agents, "", true)
 	e.becomes(n1882Alice, "the aggregated type", func(p map[string]n1882Part) bool { return p["agents"].Items == 1 })
 	n1882Told(t, frames, "the new API")
+	i1126WaitFor(t, 20*time.Second, "RED #1882 (R1): the aggregated type to be watched", func() bool { return e.isWatched(n1882Agents) })
+	e.object(n1882Agents, "later")
+	e.becomes(n1882Alice, "an object created later (R1)", func(p map[string]n1882Part) bool { return p["agents"].Items == 2 })
 }
 
 // F — a version the CRD drops, and the CRD deleted and installed again.

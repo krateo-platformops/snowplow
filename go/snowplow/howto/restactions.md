@@ -445,6 +445,7 @@ that is neither, a missing header — as **not** succeeded, never as `[]`.
 
 - `reason` is a code: `Forbidden`, `NotFound`, `NotFoundForRequester` (#1319:
   a watched named object that does not exist for this requester, #1080),
+  `NotInstalled` (#1882: the type is not installed on this cluster),
   `Unauthorized`, `Error`,
   `Skipped`, `NotRun` (the resolve stopped before this stage),
   `StageNotExecuted` (a dry run), `WriteRefused` (a write stage an export or
@@ -457,7 +458,7 @@ that is neither, a missing header — as **not** succeeded, never as `[]`.
 - One row has one `reason`, even when the stage's items failed with
   different codes (an `iterator`). The codes are in three groups: **cut /
   failed** (every code not listed below), **denied** (`Forbidden`,
-  `NotFoundForRequester`) and **by design** (`StageNotExecuted`,
+  `NotFoundForRequester`, `NotInstalled`) and **by design** (`StageNotExecuted`,
   `WriteRefused`). The row reads a code of the highest group any item
   recorded: cut / failed, then denied, then by design (#1347). Inside one
   group the most specific code wins, by a fixed order. So a stage with a
@@ -499,6 +500,23 @@ answer is never cached. Its message is built from the status code and the
 stage's own request (resource, namespace, name), never from the upstream's
 text, which can name the requester. The upstream's full text stays under the
 stage's `errorKey` and in the logs.
+
+### A type that is not installed
+
+A page may read a type that some clusters don't have, for example the CRDs of an optional
+feature. Give that stage `continueOnError: true` and an `errorKey`: a type that is not there
+is then an answer, not a failure (#1882).
+
+- Under `errorKey` there is a `404` Status with `code: 404`. Test the code, not the text.
+- The answer is stored like any other, and costs no request. Installing the type, by a CRD or
+  by an extension API server, refreshes it, also in a tab that is open.
+- The stage's outcome is `NotInstalled`.
+- Without `continueOnError` the stage fails, as for any `404`.
+- A requester who may not read the type gets the `403` they always got.
+
+Snowplow is sure of this only while it watches the CRDs and APIServices. It starts to do so at
+the first `404` it can't explain; until then, and whenever it can't be sure, it asks the API
+server, and that `404` is not stored.
 
 ## Write stages run only on a user's request
 

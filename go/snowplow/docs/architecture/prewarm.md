@@ -102,7 +102,9 @@ orchestrator. **Step 1** is the entire "boot seed": `rw.RegisterMetaQuerySeeds()
 *"every business GVR is discovered by resolution"*. Ship 0/0.5 deleted the
 `customresourcedefinitions` seed and the CRD informer entirely; composition
 GVRs are discovered as a synchronous side-effect of the walk
-(`cache.DiscoverGroupResources`), not pre-seeded.
+(`cache.DiscoverGroupResources`), not pre-seeded. The CRD informer and the APIService informer
+start later, by need: when a page reads the type, and since #1882 when a read got a 404 that
+nothing explains (`WatchInstalls`, `internal/cache/type_installed.go`).
 
 ### Phase-1 walker roots — read from the frontend ConfigMap, not hardcoded
 

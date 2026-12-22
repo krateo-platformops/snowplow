@@ -1,0 +1,24 @@
+## 2026-12-22 — a type that is not installed is an answer, and is stored (#1882)
+
+A page may read a type some clusters don't have. The API server's 404 was recorded as a failure, so
+the page was never stored: every visit and every prewarm pass computed it and asked again, with an
+ERROR line each time.
+
+Now snowplow says from two watched objects, the type's CRD and the APIService of its group and
+version, whether the type is installed. If it is not, a stage with `continueOnError` gets the 404
+under its `errorKey` without a request, and the answer is stored. It depends on both objects and on
+the type, so an install refreshes it, and so does everything that is created afterwards. When
+snowplow can't be sure (a group of the API server itself, an extension API server, either object
+type not watched soundly), it asks as before and stores nothing. The stage's outcome is the new code
+`NotInstalled`, in the group that shows no notice.
+
+- Both informers start at the first 404 that nothing explains, so a cluster in which nothing is
+  missing never runs them for this. The CRD informer keeps each CRD whole, and it makes snowplow
+  discover and watch the types of every CRD that is installed later.
+- A type its CRD serves, or whose APIService exists, is registered without asking the list of
+  groups, which can be 30 s old. Otherwise a page refreshed right after an install could be stored
+  empty with nothing to refresh it.
+- Rights are checked first, for whoever's credentials would send the request. A requester who may
+  not read the type still gets the 403.
+
+This brings forward the APIService watch decided for #1825.

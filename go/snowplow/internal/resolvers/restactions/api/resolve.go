@@ -1371,6 +1371,12 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		return nil
 	}
 
+	// #1882 — the type itself is not installed: an answer, with no dial, stored under
+	// continueOnError. See not_installed.go.
+	if r.answerNotInstalled(gctx, apiCall, dictMu, itemErrs, id, i, call) {
+		return nil
+	}
+
 	// 0.30.104 Phase-1 TLS-CA fix — when an internal-dispatch
 	// *rest.Config is on the context (Phase 1's SA-credentialed
 	// startup walk attaches its rest.InClusterConfig() config
@@ -1423,6 +1429,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			// previous round at DEBUG (failure_log.go). Every occurrence is
 			// still counted where it is recorded below (predial_total{denied},
 			// the stage-error and per-identity sinks).
+			noteNotFoundErr(gctx, call, ierr) // #1882
 			regateDenied := isRegateDenied(ierr)
 			var definiteNF canonicalAnswer
 			var isDefiniteNF bool
@@ -1838,6 +1845,9 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 	}
 
 	if res.Status == response.StatusFailure {
+		if res.Code == http.StatusNotFound && fetchErr == nil {
+			noteUnexplainedNotFound(gctx, call) // #1882
+		}
 		// #681 F2 — the apiserver's typed 403 Forbidden on the requester's OWN
 		// dial of an apiserver read: a per-identity forbidden. Its message names
 		// the requester, so it is replaced by the identity-free canonical body
