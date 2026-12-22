@@ -226,6 +226,19 @@ func RecordSeedFullListPerKeyNonPermanentNegativeForTest(ctx context.Context, gv
 	return true
 }
 
+// RecordSeedFullListSliceableForTest records the sliceable verdict a clean first
+// sight of the RA records under ctx's identity, so an arm can drive the
+// known-sliceable repopulate branch with a resolve that records none (#1902).
+// Returns ok=false when ctx derives no raKey. TEST-ONLY.
+func RecordSeedFullListSliceableForTest(ctx context.Context, gvr schema.GroupVersionResource,
+	namespace, name string, ra *templatesv1.RESTAction) bool {
+	_, raKey, ok := seedFullListRAKey(ctx, gvr, namespace, name, nil)
+	if ok {
+		cache.RecordSliceabilityClassified(raKey, seedFullListShape(gvr, namespace, name, ra), true, false, cache.SliceabilityLabels{})
+	}
+	return ok
+}
+
 // SeedFullListRAKeyInputsForTest exposes the PRE-HASH ResolvedKeyInputs that the
 // SHARED seedFullListRAKey derives for the given RA-CR coordinates under ctx —
 // so the G2-B falsifier can assert PRE-HASH INPUT FIELD-EQUALITY (not just the
@@ -684,6 +697,17 @@ func raFullListServe(
 		if raFullListEvictable(ctx, c, gvr, namespace, name, extras, raKey) { // #1255
 			c.EvictOnPermanentDecline(fullCtx, raFullListVerdict(gate), raKey)
 		}
+		cache.RecordRAFullListServe(cache.RAFullListServeFallback)
+		return sRA, true, nil
+	}
+
+	// #1902 — a verdict needs two whole answers. If the request ended (its client
+	// left, its time ran out) or a stage failed, one of the two may be partial:
+	// they would differ for that reason, and "not sliceable" would be recorded for
+	// everyone who shares the key. Record nothing, so the next request decides, and
+	// serve the page. raFullListDeclines is the Put gate's own rule: a result whose
+	// only stage errors are per-identity denials is whole and decides.
+	if raFullListDeclines(ctx, raFullListVerdict(gate)) || ctx.Err() != nil {
 		cache.RecordRAFullListServe(cache.RAFullListServeFallback)
 		return sRA, true, nil
 	}

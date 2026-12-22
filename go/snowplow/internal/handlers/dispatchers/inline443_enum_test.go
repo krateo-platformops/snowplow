@@ -148,6 +148,7 @@ var cacheAllow443 = map[string]cacheClass443{
 	// #912 N1 — the memo's Put-gate effects capture / replay: only under a
 	// memo (seeds and the refresher), never on a live/inline ctx.
 	"WithPutGateEffectsCapture": unreachableInert443, "PutGateCapture.Effects": unreachableInert443,
+	"PutGateCapture.Retryable":            unreachableInert443, // #1902: a pure read of the capture's sinks
 	"PutGateEffects.Replay":               unreachableInert443,
 	"RegisterClusterListKey":              unreachableInert443, // after a PutIfGen that refuses under the flag
 	"ResourceWatcher.ConfirmResourceType": unreachableInert443, // only when EnsureResourceTypeFor reported added=true (never under the flag)
