@@ -1,10 +1,10 @@
 ## 2026-12-22 — A list the user was refused, or never asked for, refreshes nothing (#1883)
 
 In bench run 35e, 98 to 99% of the accepted refreshes stored the bytes that were
-already there. At least 88% of the refreshes in one arm and 75% in the other were
-asked for by events on lists the bench's users may not read: the dashboard's
-RESTAction names alerts and incidents, snowplow refuses them, and the cell
-depended on them all the same.
+already there. Of these refreshes that changed nothing, at least 88% in one arm and
+75% in the other were asked for by events on lists the bench's users may not read:
+the dashboard's RESTAction names alerts and incidents, snowplow refuses them, and
+the cell depended on them all the same.
 
 A cell now depends on what its resolve read:
 

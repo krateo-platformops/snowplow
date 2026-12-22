@@ -3,8 +3,8 @@
 // A dependency edge means "this cell's body can change when that object
 // changes". Two cases recorded one that is not true, and each event on the list
 // then refreshed the cell for nothing. In bench run 35e, whose users may not read
-// alerts and incidents, that was at least 88% of the refreshes in one arm and 75%
-// in the other: the dashboard's RESTAction names both lists.
+// alerts and incidents, that was at least 88% of the refreshes that changed nothing
+// in one arm and 75% in the other: the dashboard's RESTAction names both lists.
 //
 // 1. A LIST THE REQUESTER WAS REFUSED. snowplow decides it from the requester's
 // RBAC rules, never from the items (filterListByRBAC step 1), and the refusal it

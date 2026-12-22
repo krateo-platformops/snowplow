@@ -269,9 +269,9 @@ func TestIssue375_Arm1_ApistageReadToRecordWindow_OuterRemarks(t *testing.T) {
 // ---------------------------------------------------------------------------
 // GATING (TL) — the outer CONVERGES FRESH through a real two-worker refresher
 // interleave. The initial /call resolve reads widgets@N while a real widget is created;
-// the outer's own dirty-mark lands while it is NOT resident and the real refresher
-// CONSUMES it (skipped_no_entry — the #375 race, driven for real); the content cell and
-// the outer are Put stale and both PUT-THEN-REMARKed. Worker 1 dequeues the content
+// the event marks nothing for the outer: it is NOT resident, and since #1883 its edge is
+// recorded only once the read is answered (the #375 race, driven for real); the content
+// cell and the outer are Put stale and both PUT-THEN-REMARKed. Worker 1 dequeues the content
 // refresh and is held IN FLIGHT; worker 2 dequeues the outer re-resolve meanwhile.
 // With (B)+(C) the outer's remark carries the moved GVR, the re-resolve force-misses
 // the stale content cell and converges FRESH. RED @38f18496 / on the (B)-neuter
@@ -344,25 +344,23 @@ func runConvergenceArm375(t *testing.T, stages []*templates.API, churns map[sche
 	defer cancel()
 	cache.StartRefresher(rctx)
 
-	skipped0 := cache.RefresherStatsByStat()["skipped_no_entry"]
-	dropped0 := cache.EnqueueDroppedNonResidentTotal()
+	seq0 := cache.DepGenEpochNow()
 	octx := cache.WithL1KeyContext(context.Background(), outerKey)
 	gen0 := store.CaptureGen(outerKey)
 	armed.Store(true)
 	dict := resolve375(octx, stages...)
 	armed.Store(false)
-	// The #375 race, for real: the churn dirty-marked the (not-yet-resident) outer and the
-	// mark was LOST before the stale Put below. Two ways to lose it: since #383 the hook
-	// drops a non-resident key's mark at enqueue (enqueue_dropped_non_resident); before
-	// #383, or for a mark that slipped past the drop, the refresher consumed it as
-	// skipped_no_entry. Either way the outer is stale with no pending mark until the remark.
-	deadline := time.Now().Add(5 * time.Second)
-	for cache.RefresherStatsByStat()["skipped_no_entry"] == skipped0 && cache.EnqueueDroppedNonResidentTotal() == dropped0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("setup: the outer's dirty-mark was never lost (neither dropped at enqueue nor consumed as " +
-				"skipped_no_entry) — race not driven")
+	// The #375 race, for real: every churned type moved inside the resolve, and the event
+	// left no pending refresh of the outer. It could not: the outer is not resident, so a
+	// mark on it is dropped (#383), and since #1883 its edge is recorded after the read, so
+	// here the event does not even find one. The outer is stale until the Put's own check.
+	for g := range churns {
+		if !cache.ContentCoordinateMovedSince(g, "", "", seq0) {
+			t.Fatalf("setup: %v did not move during the resolve — race not driven", g)
 		}
-		time.Sleep(2 * time.Millisecond)
+	}
+	if _, resident := store.GetNoTouch(outerKey); resident || outerReResolves.Load() != 0 {
+		t.Fatalf("setup: the outer is resident (%v) or was refreshed already (%d)", resident, outerReResolves.Load())
 	}
 	stale := outerBody375(dict, ids...)
 	for _, kn := range churns {
