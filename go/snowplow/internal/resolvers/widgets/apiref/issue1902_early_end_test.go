@@ -10,9 +10,12 @@ package apiref
 //       full list only in part: the client left, the time ran out, or a stage
 //       failed. No slicing verdict is recorded, and the next request records the
 //       right one.
+//   S2  a paginated widget with a stage that always fails resolves its page once
+//       per visit, and not the full list too.
 //
 // Mutations (logic-only): drop `memoEffects.Retryable()` in storeMemo → M1 RED;
-// drop the #1902 return in raFullListServe → S1 RED on all three.
+// drop the #1902 return after the full resolve in raFullListServe → S1 RED on all
+// three; drop the one after the page resolve → S2 RED.
 
 import (
 	"context"
@@ -181,5 +184,25 @@ func TestIssue1902_S1_NoSlicingVerdictFromAPartialFullList(t *testing.T) {
 				t.Fatal("the next request must store the full list")
 			}
 		})
+	}
+}
+
+func TestIssue1902_S2_AnAlwaysFailingStageCostsOneResolvePerVisit(t *testing.T) {
+	raName := fmt.Sprintf("i1902-page-%d", pageRun1902.Add(1))
+	h := newI912Harness(t, twoStageRA1902(raName, `(.slice.offset // 0) as $o
+| ((.items.items // []) | map({n: .metadata.name}) | sort_by(.n)) as $all
+| (.slice.perPage // ($all | length)) as $pp
+| {items: $all[$o:($o + $pp)]}`), raObj1902(inner1902, map[string]any{}))
+	base := f6CtxWithUser(t, "admin", []string{"system:masters"})
+	calls := nested1902(t, "", func(context.Context, int64) error { return errors.New("not installed 1902") })
+	for visit := int64(1); visit <= 3; visit++ {
+		out, err := h.resolve1902(base, "w-1902-failing", raName, 1, 1)
+		if items, _ := out["items"].([]any); err != nil || len(items) != 1 {
+			t.Fatalf("PRE: visit %d must answer its page from the other stage (items %d, err %v)", visit, len(items), err)
+		}
+		if n := calls.Load(); n != visit {
+			t.Fatalf("S2 RED: after %d visit(s) the failing stage ran %d times, want one resolve per visit: the full list is "+
+				"resolved too, for a verdict that is never recorded", visit, n)
+		}
 	}
 }

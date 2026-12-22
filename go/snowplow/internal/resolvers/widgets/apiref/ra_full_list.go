@@ -684,6 +684,14 @@ func raFullListServe(
 		return sRA, true, nil
 	}
 
+	// #1902 — the page itself ended early or failed a stage: no verdict can come of
+	// it (below), so the full list is not resolved for one. A stage that always fails
+	// would otherwise cost both resolves on every visit.
+	if raFullListDeclines(ctx, raFullListVerdict(gate)) || ctx.Err() != nil {
+		cache.RecordRAFullListServe(cache.RAFullListServeFallback)
+		return sRA, true, nil
+	}
+
 	// 2. Resolve UNPAGINATED -> full F (deps scoped to the RAFullList key).
 	resolvedFull = true
 	full, err := resolveRA(fullCtx, 0, 0)
