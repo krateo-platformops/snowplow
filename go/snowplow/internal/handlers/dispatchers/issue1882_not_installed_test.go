@@ -165,16 +165,21 @@ func TestIssue1882N_A2b_ManyFirstVisitors_OneStart_NobodyWaits(t *testing.T) {
 	}
 }
 
-// A3 — a page with nothing missing starts no informer.
+// A3 — a page with nothing missing starts no informer. The type's own informer is held: if
+// it were quicker than the request, it would answer, and nobody would come near the place
+// where the two others are started.
 func TestIssue1882N_A3_NothingMissing_NothingIsWatched(t *testing.T) {
 	e := n1882Setup(t)
 	e.set(e.served, n1882Agents, true)
 	e.set(e.listed, n1882Agents, true)
+	defer e.holdList(n1882Agents)()
 	e.page(n1882Stage("agents", n1882Path(n1882Agents)))
-	e.visit(n1882Alice)
+	if a := e.visit(n1882Alice); a.reads != 1 || a.parts["agents"].Missing {
+		t.Fatalf("SETUP: the API server must be asked, and have the type (%d requests): %+v", a.reads, a.parts["agents"])
+	}
 	time.Sleep(200 * time.Millisecond) // the start would be on a goroutine of its own
 	if e.rw.IsRegistered(n1882CRDs) || e.rw.IsRegistered(n1882APIs) {
-		t.Fatal("a page whose types are all there made snowplow watch CRDs or APIServices")
+		t.Fatal("RED #1882: a page whose types are all there made snowplow watch CRDs or APIServices")
 	}
 }
 
