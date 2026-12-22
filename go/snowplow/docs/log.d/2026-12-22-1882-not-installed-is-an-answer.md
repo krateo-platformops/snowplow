@@ -12,9 +12,12 @@ snowplow can't be sure (a group of the API server itself, an extension API serve
 type not watched soundly), it asks as before and stores nothing. The stage's outcome is the new code
 `NotInstalled`, in the group that shows no notice.
 
-- Both informers start at the first 404 that nothing explains, so a cluster in which nothing is
-  missing never runs them for this. The CRD informer keeps each CRD whole, and it makes snowplow
-  discover and watch the types of every CRD that is installed later.
+- Both informers start at the first 404 that nothing explains: a missing type, or a missing object
+  of a type whose own informer has not loaded yet. Until both have loaded, such reads are asked and
+  not stored, as before; at boot that can be a number of prewarm units.
+- **The main cost, where no page lists the CRDs:** once the CRD informer runs, a CRD that is created
+  or changed makes snowplow discover and watch every type of its group. The informer also keeps each
+  CRD whole: an estimated 1 GB at 30,000 CRDs, and it now starts by itself.
 - A type its CRD serves, or whose APIService exists, is registered without asking the list of
   groups, which can be 30 s old. Otherwise a page refreshed right after an install could be stored
   empty with nothing to refresh it.

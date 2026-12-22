@@ -1,7 +1,8 @@
 // type_installed.go — #1882: is this type installed on this cluster? One answer, from
-// two objects snowplow watches, for everybody who asks: a stage that reads the type
+// two objects snowplow watches, for a stage that reads the type
 // (restactions/api/not_installed.go), the registration of its informer
-// (ensureResourceType) and the classification of a 404 (api/not_served.go).
+// (ensureResourceType) and the seed's classification of a 404 (api/not_served.go). A
+// direct read of an object keeps its own (statusdetails.TypeNotInstalledError, #1414).
 //
 // THE ANSWER IS THE API SERVER'S OWN RULE, read from the objects it is made of.
 //
@@ -24,10 +25,17 @@
 // any other object (RecordInstall): when either appears or changes, the answer is
 // refreshed. Discovery is not asked, so it cannot be old.
 //
-// THE COST. Both informers start when a read got a 404 nothing explains (WatchInstalls),
-// so a cluster in which nothing is missing never has them for this. The store keeps each
-// CRD whole, schemas included. A CRD is decoded once per change of it: what is read from
-// it here is kept beside the stored object (installFacts).
+// THE COST. Both informers start at the first 404 nothing explains (WatchInstalls): a
+// type that is missing, or a missing object of a type whose own informer has not loaded
+// yet. Until both have loaded every such read is asked and not stored.
+//
+//   - Once the CRD informer runs, a CRD that is created OR CHANGED makes snowplow discover
+//     and watch every type of its group (crd_discovery_side_effect.go): the first list
+//     leaves no fingerprint there, so the first event of any CRD counts as a change. Where
+//     no page lists the CRDs this is new, and it is the main cost.
+//   - The store keeps each CRD whole, schemas included.
+//   - A CRD is decoded once per change of it: what is read from it here is kept beside the
+//     stored object (installFacts).
 
 package cache
 

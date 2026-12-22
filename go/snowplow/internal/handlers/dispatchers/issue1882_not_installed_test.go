@@ -175,6 +175,22 @@ func TestIssue1882N_A3_NothingMissing_NothingIsWatched(t *testing.T) {
 	}
 }
 
+// A4 — a core type is always there: a missing ConfigMap starts nothing, although its
+// informer has not loaded and cannot explain the 404.
+func TestIssue1882N_A4_AMissingCoreObjectStartsNothing(t *testing.T) {
+	e := n1882Setup(t)
+	release := e.holdList(c681CMs)
+	defer release()
+	e.page(n1882Stage("login", "/api/v1/namespaces/team/configmaps/login-times"))
+	if p := e.visit(n1882Alice).parts["login"]; !p.Missing {
+		t.Fatalf("SETUP: the ConfigMap must be missing: %+v", p)
+	}
+	time.Sleep(200 * time.Millisecond) // the start would be on a goroutine of its own
+	if e.rw.IsRegistered(n1882CRDs) || e.rw.IsRegistered(n1882APIs) {
+		t.Fatal("RED #1882: a missing ConfigMap made snowplow watch CRDs and APIServices")
+	}
+}
+
 // B — the dashboard: agents and servers of one missing group, proposals of another, each
 // behind an iterator, one page for a visitor who may list them and one for who may not.
 func TestIssue1882N_B_TheDashboard_ThreeMissingTypes(t *testing.T) {
@@ -278,6 +294,27 @@ func TestIssue1882N_C_AskWhenItIsNotCertain(t *testing.T) {
 				t.Errorf("RED #1882: an answer nobody is sure of was stored: %+v", got)
 			}
 		})
+	}
+}
+
+// C3 — snowplow knew, and then its watch of the CRDs breaks: from then on it asks, and
+// stores nothing it is not sure of.
+func TestIssue1882N_C3_TheCRDWatchBreaks(t *testing.T) {
+	e := n1882Setup(t)
+	e.page(n1882Stage("agents", n1882Path(n1882Agents)))
+	e.watch(n1882CRDs, n1882APIs)
+	n1882Want(e.visit(n1882Alice), "agents")
+	e.set(e.refused, n1882CRDs, true)
+	e.endWatch(n1882CRDs)
+	i1126WaitFor(t, 20*time.Second, "SETUP: the broken watch to be noticed", func() bool { return !e.rw.IsServable(n1882CRDs) })
+	cache.ResetResolvedCacheForTest() // somebody whose page is not stored yet
+	cache.Deps().SetStore(cache.ResolvedCache())
+	a := e.visit(n1882Alice)
+	if a.reads == 0 || strings.Contains(a.outcomes, "NotInstalled") {
+		t.Errorf("RED #1882: snowplow no longer watches the CRDs and still answers for them (%d requests): %s", a.reads, a.outcomes)
+	}
+	if _, ok := e.stored(n1882Alice); ok {
+		t.Error("RED #1882: an answer nobody is sure of was stored")
 	}
 }
 
@@ -464,6 +501,35 @@ func TestIssue1882N_E2_AnExtensionAPIServerArrives(t *testing.T) {
 	e.becomes(n1882Alice, "an object created later (R1)", func(p map[string]n1882Part) bool { return p["agents"].Items == 2 })
 }
 
+// E3 — the API server serves the type later than the last event about it: the refreshes
+// the install caused all got a 404 and gave up. Nothing is left to happen to the CRD or
+// the APIService; that snowplow can watch the type at last is what brings the page (#1787).
+func TestIssue1882N_E3_TheTypeIsServedAfterTheLastEvent(t *testing.T) {
+	e := n1882Setup(t)
+	e.page(n1882Stage("agents", n1882Path(n1882Agents)))
+	e.watch(n1882CRDs, n1882APIs, h1RAGVR)
+	n1882Want(e.visit(n1882Alice), "agents")
+	if _, ok := e.stored(n1882Alice); !ok {
+		t.Fatal("RED #1882: the page is not stored, so nothing can refresh it")
+	}
+	frames := e.refresh(n1882Alice)
+	e.object(n1882Agents, "first")
+	e.crd(n1882Agents, []string{"v1alpha2"}, "NamesAccepted", "Established")
+	e.apiService(n1882Agents, "true", false)
+	key := e.key(n1882Alice)
+	i1126WaitFor(t, 20*time.Second, "SETUP: the refreshes to give up", func() bool {
+		_, _, stale := cache.KnownStale(key)
+		return stale && cache.RefresherWorkSnapshot().Outstanding == 0
+	})
+	if got, _ := e.stored(n1882Alice); !got["agents"].Missing {
+		t.Fatalf("SETUP: the page keeps its last answer: %+v", got["agents"])
+	}
+	e.set(e.listed, n1882Agents, true)
+	e.set(e.served, n1882Agents, true) // no event
+	e.becomes(n1882Alice, "the type that is served at last", func(p map[string]n1882Part) bool { return p["agents"].Items == 1 })
+	n1882Told(t, frames, "it")
+}
+
 // F — a version the CRD drops, and the CRD deleted and installed again.
 func TestIssue1882N_F_AVersionDroppedAndACRDDeleted(t *testing.T) {
 	e := n1882Setup(t)
@@ -481,7 +547,7 @@ func TestIssue1882N_F_AVersionDroppedAndACRDDeleted(t *testing.T) {
 	frames := e.refresh(n1882Alice)
 
 	e.set(e.served, n1882Agents, false)
-	e.crd(n1882Agents, []string{"v1", "-v1alpha2"}, "NamesAccepted", "Established")
+	e.crd(n1882Agents, []string{"v1"}, "NamesAccepted", "Established")
 	e.becomes(n1882Alice, "that the version is gone (R3)", func(p map[string]n1882Part) bool { return p["agents"].Missing })
 	n1882Told(t, frames, "the dropped version")
 
@@ -492,6 +558,30 @@ func TestIssue1882N_F_AVersionDroppedAndACRDDeleted(t *testing.T) {
 	e.set(e.served, n1882Agents, false)
 	e.remove(n1882CRDs, n1882Agents.Resource+"."+n1882Agents.Group)
 	e.becomes(n1882Alice, "that the CRD is deleted", func(p map[string]n1882Part) bool { return p["agents"].Missing })
+}
+
+// F2 — the first thing snowplow hears of the CRD is that the version is no longer served;
+// what the CRD served before, it never learned. The API server ends the watch of the
+// version, and the 404 the informer gets then is what tells the page (#807, #1921).
+func TestIssue1882N_F2_AVersionSwitchedOff_NothingKnownBefore(t *testing.T) {
+	e := n1882Setup(t)
+	e.crd(n1882Agents, []string{"v1", "v1alpha2"}, "NamesAccepted", "Established")
+	e.apiService(n1882Agents, "true", false)
+	e.set(e.served, n1882Agents, true)
+	e.set(e.listed, n1882Agents, true)
+	e.object(n1882Agents, "one")
+	e.page(n1882Stage("agents", n1882Path(n1882Agents)))
+	e.watch(n1882CRDs, n1882APIs, h1RAGVR, n1882Agents)
+	if a := e.visit(n1882Alice); a.parts["agents"].Items != 1 {
+		t.Fatalf("SETUP: the page must show the object: %+v", a.parts["agents"])
+	}
+	frames := e.refresh(n1882Alice)
+	e.set(e.served, n1882Agents, false)
+	e.set(e.listed, n1882Agents, false)
+	e.crd(n1882Agents, []string{"v1", "-v1alpha2"}, "NamesAccepted", "Established")
+	e.endWatch(n1882Agents)
+	e.becomes(n1882Alice, "that the version is switched off", func(p map[string]n1882Part) bool { return p["agents"].Missing })
+	n1882Told(t, frames, "it")
 }
 
 // G1 — without continueOnError a missing type fails the request, as today.

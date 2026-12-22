@@ -31,7 +31,11 @@
 //     a named object (#677).
 //
 // UNKNOWN IS AS BEFORE: the request is sent, a 404 stays a failure, and nothing is
-// stored. Such a 404 also starts the two informers, so the next time it is known.
+// stored. Such a 404 also starts the two informers; once both have loaded, it is known.
+//
+// ANOTHER ANSWER OF THIS KIND EXISTS and stays: a direct read of an object (a widget's own,
+// a `resolve: true` stage's) reports statusdetails.TypeNotInstalledError, from discovery
+// (#1414).
 
 package api
 
@@ -171,10 +175,11 @@ func noteNotFoundErr(ctx context.Context, call httpcall.RequestOptions, err erro
 }
 
 // noteUnexplainedNotFound starts to watch CRDs and APIServices after a 404 for a type of
-// this cluster that snowplow cannot tell from a missing object. It never waits.
+// this cluster that snowplow cannot tell from a missing object. It never waits. A core
+// type is always there: its 404 is a missing object.
 func noteUnexplainedNotFound(ctx context.Context, call httpcall.RequestOptions) {
 	gvr, _, _, ok := readOfOwnType(ctx, call)
-	if ok && cache.InstallStateOf(gvr) == cache.InstallUnknown {
+	if ok && gvr.Group != "" && cache.InstallStateOf(gvr) == cache.InstallUnknown {
 		cache.Global().WatchInstalls(ctx)
 	}
 }

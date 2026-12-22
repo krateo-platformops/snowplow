@@ -150,7 +150,7 @@ type readGaps struct {
 }
 
 // noteInstallCovers records that the resolve depends on what would install gvr, so its
-// missing informer is no gap: neither for the rule below nor for the narrowing (#603).
+// missing informer is no gap.
 func (r *resolveRun) noteInstallCovers(gvr schema.GroupVersionResource) {
 	r.reads.mu.Lock()
 	if r.reads.installs == nil {
@@ -158,11 +158,6 @@ func (r *resolveRun) noteInstallCovers(gvr schema.GroupVersionResource) {
 	}
 	r.reads.installs[gvr] = struct{}{}
 	r.reads.mu.Unlock()
-	if n := r.narrow; n != nil {
-		n.mu.Lock()
-		delete(n.covered, gvr)
-		n.mu.Unlock()
-	}
 }
 
 func (g *readGaps) read(gvr schema.GroupVersionResource, covered bool) {

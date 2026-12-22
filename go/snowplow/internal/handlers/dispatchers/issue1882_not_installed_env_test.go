@@ -72,7 +72,7 @@ var (
 
 var n1882Kinds = map[schema.GroupVersionResource]string{
 	n1882Agents: "Agent", n1882Servers: "RemoteMCPServer", n1882Proposals: "Proposal",
-	n1882CRDs: "CustomResourceDefinition", n1882APIs: "APIService", h1RAGVR: "RESTAction",
+	n1882CRDs: "CustomResourceDefinition", n1882APIs: "APIService", h1RAGVR: "RESTAction", c681CMs: "ConfigMap",
 }
 
 type n1882Env struct {
@@ -94,6 +94,7 @@ type n1882Env struct {
 	hold     map[schema.GroupVersionResource]chan struct{}
 	lists    map[schema.GroupVersionResource]int // informer lists
 	watching map[schema.GroupVersionResource]bool
+	watches  map[schema.GroupVersionResource][]watch.Interface
 	reads    map[schema.GroupVersionResource]int // requests for objects of the type
 	disco    int                                 // discovery reads of any kind
 	failing  int                                 // status a read of an optional type gets instead (0: none)
@@ -117,7 +118,7 @@ func n1882Setup(t *testing.T) *n1882Env {
 
 	e := &n1882Env{t: t, served: map[schema.GroupVersionResource]bool{}, listed: map[schema.GroupVersionResource]bool{},
 		refused: map[schema.GroupVersionResource]bool{}, hold: map[schema.GroupVersionResource]chan struct{}{},
-		lists:    map[schema.GroupVersionResource]int{},
+		lists: map[schema.GroupVersionResource]int{}, watches: map[schema.GroupVersionResource][]watch.Interface{},
 		watching: map[schema.GroupVersionResource]bool{}, reads: map[schema.GroupVersionResource]int{}}
 
 	role := func(name string, rules ...rbacv1.PolicyRule) *rbacv1.ClusterRole {
@@ -146,7 +147,7 @@ func n1882Setup(t *testing.T) *n1882Env {
 	v1.Version = "v1"
 	listKinds[v1] = "AgentList"
 	e.dyn = dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, listKinds,
-		role("r1882-readers", ui, optional), role("r1882-ui", ui),
+		role("r1882-readers", ui, optional, rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: read}), role("r1882-ui", ui),
 		bind("b1882-readers", "r1882-readers", "g1882-readers"), bind("b1882-ui", "r1882-ui", "g1882-ui"))
 	// The informers' view: a list or watch of a type that is not served is the 404 of the
 	// real API server, never the fake's empty list.
@@ -171,6 +172,7 @@ func n1882Setup(t *testing.T) *n1882Env {
 		}
 		w, err := e.dyn.Tracker().Watch(gvr, a.GetNamespace())
 		e.mu.Lock()
+		e.watches[gvr] = append(e.watches[gvr], w)
 		e.watching[gvr] = err == nil // from here on no event is lost
 		e.mu.Unlock()
 		return true, w, err
@@ -453,6 +455,18 @@ func (e *n1882Env) holdList(gvr schema.GroupVersionResource) (release func()) {
 			delete(e.hold, gvr)
 			close(gate)
 		}
+	}
+}
+
+// endWatch ends the informer's watch of gvr, as the API server does when it stops serving
+// a version or a right is taken away. The informer asks again, and gets what is true now.
+func (e *n1882Env) endWatch(gvr schema.GroupVersionResource) {
+	e.mu.Lock()
+	ws := e.watches[gvr]
+	delete(e.watches, gvr)
+	e.mu.Unlock()
+	for _, w := range ws {
+		w.Stop()
 	}
 }
 

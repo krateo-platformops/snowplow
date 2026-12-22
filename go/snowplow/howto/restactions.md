@@ -515,8 +515,8 @@ is then an answer, not a failure (#1882).
 - A requester who may not read the type gets the `403` they always got.
 
 Snowplow is sure of this only while it watches the CRDs and APIServices. It starts to do so at
-the first `404` it can't explain; until then, and whenever it can't be sure, it asks the API
-server, and that `404` is not stored.
+the first `404` it can't explain. Until both have loaded, and whenever it can't be sure, it asks
+the API server, and that `404` is not stored.
 
 ## Write stages run only on a user's request
 
