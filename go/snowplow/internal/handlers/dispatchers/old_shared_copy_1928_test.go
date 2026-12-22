@@ -1,0 +1,203 @@
+package dispatchers
+
+// old_shared_copy_1928_test.go — #1928: an answer that is stored for the first time
+// between a change and the refresh of the shared copy it reads must not keep the old
+// content.
+//
+// Real, end to end: the watcher and its events, the rights, restActionHandler.ServeHTTP
+// and seedOneRestaction, the stored copies, and the real refresher with its real
+// handlers. The refresher is held while the first answer is built, so the order is
+// always the same: a copy is read and stored, the object changes, somebody else gets
+// their first answer, the refresher runs until it has nothing left to do.
+//
+//	S1  the copy of one object read by name. The first answer is a visitor's, or the
+//	    prewarm's.
+//	S2  the copy of a list across namespaces: as snowplow stores it, and as a plain
+//	    copy, which it still is whenever a list cannot follow events.
+//
+// Control in every case: the answer that was stored before the change ends up fresh.
+// RED on main: S1 and S2.
+
+import (
+	"bytes"
+	"context"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/krateo-platformops/snowplow/internal/cache"
+	restactionsapi "github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+)
+
+const (
+	old1928 = "PUBDATA-681" // what c681Setup puts into pub/p
+	new1928 = "NEWDATA-1928"
+)
+
+type env1928 struct {
+	*c681Env
+	base cache.RefresherWork
+	run  func() // lets the held refresher go on
+}
+
+// setup1928 is the #681 world with its RESTAction ra, a running refresher that is held
+// at its first refresh, and rights to list ConfigMaps in every namespace if everywhere.
+func setup1928(t *testing.T, ra *unstructured.Unstructured, everywhere bool) *env1928 {
+	t.Helper()
+	i187RefresherEnv(t)
+	cache.ResetRefresherForTest()
+	e := &env1928{c681Env: c681Setup(t)}
+	t.Cleanup(cache.ResetRefresherForTest)
+	e.ra = ra
+	e.create(t, h1RAGVR, ra)
+	if _, ch := e.rw.EnsureResourceType(h1RAGVR); ch != nil {
+		select {
+		case <-ch:
+		case <-time.After(5 * time.Second):
+			t.Fatal("SETUP: the restactions informer did not sync")
+		}
+	}
+	if !k547WaitFor(t, 5*time.Second, "the RESTAction", func() bool {
+		_, ok := e.rw.GetObject(context.Background(), h1RAGVR, h1NS, c681RA)
+		return ok && e.rw.IsServable(h1RAGVR)
+	}) {
+		t.Fatal("SETUP: the RESTAction never reached the informer")
+	}
+	if everywhere {
+		before := e.key(t, c681A)
+		e.update(t, c681CRGVR, c681CR("grantable681", c681GetCM))
+		e.waitKeyMoves(t, c681A, before, "the right to list everywhere")
+	}
+
+	held := make(chan struct{})
+	e.run = sync.OnceFunc(func() { close(held) })
+	RegisterRefreshHandlers(nil)
+	for _, class := range []string{"restactions", cache.CacheEntryClassApistage} {
+		refresh := cache.RefreshFuncForTest(class)
+		cache.RegisterRefreshFunc(class, func(ctx context.Context, key string, in cache.ResolvedKeyInputs) error {
+			<-held
+			return refresh(ctx, key, in)
+		})
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() { e.run(); cancel() })
+	cache.StartRefresher(ctx)
+	e.base = cache.RefresherWorkSnapshot()
+	return e
+}
+
+// change writes the new value into pub/p and waits until its event was counted.
+func (e *env1928) change(t *testing.T) {
+	t.Helper()
+	before := cache.DepGenEpochNow()
+	for try := 0; try < 5; try++ { // again if the watch was not there yet
+		e.update(t, c681CMs, c681CMObj("pub", "p", new1928))
+		if k547WaitFor(t, 2*time.Second, "the change", func() bool {
+			return cache.ContentCoordinateMovedSince(c681CMs, "pub", "p", before)
+		}) {
+			return
+		}
+	}
+	t.Fatal("PRECONDITION: the change never arrived")
+}
+
+// sharedCopy is the stored copy of a ConfigMap read by name, or of the list in ns ("" =
+// in every namespace).
+func sharedCopy1928(ns, name string) (*cache.ResolvedEntry, bool) {
+	return cache.ResolvedCache().GetNoTouch(cache.ComputeKey(cache.ResolvedKeyInputs{
+		CacheEntryClass: cache.CacheEntryClassApistage, Version: c681CMs.Version, Resource: c681CMs.Resource, Namespace: ns, Name: name}))
+}
+
+// afterTheChange changes the object, has first build the first answer for c681B, lets
+// the refresher finish, and checks both stored answers.
+func (e *env1928) afterTheChange(t *testing.T, ns, name string, plain bool, first func()) {
+	t.Helper()
+	e.change(t)
+	shared, ok := sharedCopy1928(ns, name)
+	if !ok {
+		t.Fatal("PRECONDITION: the shared copy is gone")
+	}
+	switch isPlain := shared.ListCell() == nil; {
+	case plain && !isPlain:
+		t.Fatal("PRECONDITION: the shared copy is not a plain one")
+	case isPlain && (!bytes.Contains(shared.Raw(), []byte(old1928)) || bytes.Contains(shared.Raw(), []byte(new1928))):
+		t.Fatalf("PRECONDITION: the shared copy is not the old one: %s", s425Trunc(shared.Raw()))
+	}
+	if _, ok := e.cell(c681B, t); ok {
+		t.Fatal("PRECONDITION: the second answer was stored before")
+	}
+	first()
+	if _, ok := e.cell(c681B, t); !ok {
+		t.Fatal("PRECONDITION: the first answer was not stored")
+	}
+
+	e.run()
+	if !k547WaitFor(t, 20*time.Second, "the refresh", func() bool {
+		body, ok := e.cell(c681A, t)
+		return ok && bytes.Contains(body, []byte(new1928))
+	}) {
+		t.Fatal("CONTROL: the answer stored before the change never became fresh")
+	}
+	if _, err := cache.WaitRefresherQuiescentForTest(e.base, 20*time.Second); err != nil {
+		t.Fatalf("PRECONDITION: the refresher is not finished: %v", err)
+	}
+	if body, ok := e.cell(c681B, t); !ok || bytes.Contains(body, []byte(old1928)) || !bytes.Contains(body, []byte(new1928)) {
+		t.Errorf("RED: everything is refreshed and the answer stored after the change still holds the old content (stored %v): %s", ok, s425Trunc(body))
+	}
+}
+
+func TestOldSharedCopy1928_S1_OneObjectByName(t *testing.T) {
+	for _, who := range []string{"a visitor", "the prewarm"} {
+		t.Run(who, func(t *testing.T) {
+			e := setup1928(t, c681RAObj("/api/v1/namespaces/pub/configmaps/p"), false)
+			e.call(t, c681A)
+			if _, ok := e.cell(c681A, t); !ok {
+				t.Fatal("PRECONDITION: the answer before the change was not stored")
+			}
+			e.afterTheChange(t, "pub", "p", true, func() {
+				if who == "a visitor" {
+					e.call(t, c681B)
+					return
+				}
+				var dials atomic.Int64
+				e.seed(t, seedTarget{Groups: c681B.groups}, c681SAServer(t, &dials).URL)
+			})
+		})
+	}
+}
+
+func TestOldSharedCopy1928_S2_AListAcrossNamespaces(t *testing.T) {
+	for _, plain := range []bool{false, true} {
+		name := "as it is stored"
+		if plain {
+			name = "a plain copy"
+		}
+		t.Run(name, func(t *testing.T) {
+			if plain {
+				t.Cleanup(cache.SetListCellAnchoringForTest(false))
+			}
+			ra := c681RAObj()
+			ra.Object["spec"] = map[string]any{"api": []any{map[string]any{"name": "maps",
+				"path":      `${ "/api/v1/namespaces/" + (.) + "/configmaps" }`,
+				"dependsOn": map[string]any{"name": "", "iterator": `["pub","x"]`}}}}
+			e := setup1928(t, ra, true)
+			e.call(t, c681A) // finds no shared list, answers from one list per namespace, starts filling it
+			restactionsapi.WaitClusterListAsyncIdleForTest()
+			if _, ok := e.cell(c681A, t); !ok {
+				t.Fatal("PRECONDITION: the answer before the change was not stored")
+			}
+			if _, ok := sharedCopy1928("", ""); !ok {
+				t.Fatal("PRECONDITION: there is no shared list")
+			}
+			warm, _ := cache.ClusterListCellCounters()
+			e.afterTheChange(t, "", "", plain, func() {
+				e.call(t, c681B)
+				if got, _ := cache.ClusterListCellCounters(); got != warm+1 {
+					t.Fatalf("PRECONDITION: the second answer did not use the shared list (%d uses)", got-warm)
+				}
+			})
+		})
+	}
+}
