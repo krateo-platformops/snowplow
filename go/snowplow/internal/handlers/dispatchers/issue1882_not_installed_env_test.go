@@ -95,9 +95,10 @@ type n1882Env struct {
 	lists    map[schema.GroupVersionResource]int // informer lists
 	watching map[schema.GroupVersionResource]bool
 	watches  map[schema.GroupVersionResource][]watch.Interface
-	reads    map[schema.GroupVersionResource]int // requests for objects of the type
-	disco    int                                 // discovery reads of any kind
-	failing  int                                 // status a read of an optional type gets instead (0: none)
+	ahead    map[schema.GroupVersionResource]watch.Interface // started before the list, taken by the watch after it
+	reads    map[schema.GroupVersionResource]int             // requests for objects of the type
+	disco    int                                             // discovery reads of any kind
+	failing  int                                             // status a read of an optional type gets instead (0: none)
 }
 
 func n1882Setup(t *testing.T) *n1882Env {
@@ -119,7 +120,7 @@ func n1882Setup(t *testing.T) *n1882Env {
 	e := &n1882Env{t: t, served: map[schema.GroupVersionResource]bool{}, listed: map[schema.GroupVersionResource]bool{},
 		refused: map[schema.GroupVersionResource]bool{}, hold: map[schema.GroupVersionResource]chan struct{}{},
 		lists: map[schema.GroupVersionResource]int{}, watches: map[schema.GroupVersionResource][]watch.Interface{},
-		watching: map[schema.GroupVersionResource]bool{}, reads: map[schema.GroupVersionResource]int{}}
+		ahead: map[schema.GroupVersionResource]watch.Interface{}, watching: map[schema.GroupVersionResource]bool{}, reads: map[schema.GroupVersionResource]int{}}
 
 	role := func(name string, rules ...rbacv1.PolicyRule) *rbacv1.ClusterRole {
 		return &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: name}, Rules: rules}
@@ -163,14 +164,22 @@ func n1882Setup(t *testing.T) *n1882Env {
 		if err := e.informerErr(gvr); err != nil {
 			return true, nil, err
 		}
-		return false, nil, nil
+		err := e.watchAhead(gvr)
+		return err != nil, nil, err
 	})
 	e.dyn.PrependWatchReactor("*", func(a k8stesting.Action) (bool, watch.Interface, error) {
 		gvr := a.GetResource()
 		if err := e.informerErr(gvr); err != nil {
 			return true, nil, err
 		}
-		w, err := e.dyn.Tracker().Watch(gvr, a.GetNamespace())
+		e.mu.Lock()
+		w := e.ahead[gvr]
+		delete(e.ahead, gvr)
+		e.mu.Unlock()
+		var err error
+		if w == nil {
+			w, err = e.dyn.Tracker().Watch(gvr, a.GetNamespace())
+		}
 		e.mu.Lock()
 		e.watches[gvr] = append(e.watches[gvr], w)
 		e.watching[gvr] = err == nil // from here on no event is lost
@@ -251,6 +260,27 @@ func (e *n1882Env) informerErr(gvr schema.GroupVersionResource) error {
 		return apierrors.NewForbidden(gvr.GroupResource(), "", fmt.Errorf("snowplow may not list it"))
 	case e.optional(gvr) && !e.served[gvr]:
 		return apierrors.NewGenericServerResponse(http.StatusNotFound, "list", gvr.GroupResource(), "", "404 page not found", 0, true)
+	}
+	return nil
+}
+
+// watchAhead starts the watch that the informer will ask for next. The real API server
+// starts one at the version the list was read at, so an object created between the two is
+// delivered. The fake starts it when it is asked, and such an object is lost for good: no
+// event, and the page that waits for it stays empty, whatever snowplow does. An object
+// that is in the list and in the watch arrives twice at the same version, which the
+// informer's handler ignores.
+func (e *n1882Env) watchAhead(gvr schema.GroupVersionResource) error {
+	w, err := e.dyn.Tracker().Watch(gvr, "")
+	if err != nil {
+		return err
+	}
+	e.mu.Lock()
+	old := e.ahead[gvr]
+	e.ahead[gvr] = w
+	e.mu.Unlock()
+	if old != nil {
+		old.Stop()
 	}
 	return nil
 }
@@ -461,6 +491,9 @@ func (e *n1882Env) holdList(gvr schema.GroupVersionResource) (release func()) {
 // endWatch ends the informer's watch of gvr, as the API server does when it stops serving
 // a version or a right is taken away. The informer asks again, and gets what is true now.
 func (e *n1882Env) endWatch(gvr schema.GroupVersionResource) {
+	if err := e.watchAhead(gvr); err != nil { // for the informer's next one
+		e.t.Fatalf("watch %s: %v", gvr.Resource, err)
+	}
 	e.mu.Lock()
 	ws := e.watches[gvr]
 	delete(e.watches, gvr)

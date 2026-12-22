@@ -689,6 +689,41 @@ func TestIssue1882N_F2_AVersionSwitchedOff_NothingKnownBefore(t *testing.T) {
 	n1882Told(t, frames, "it")
 }
 
+// F3 — a page is refreshed twice after its type is gone: once for that, once because
+// something else on it changed. The second refresh must not find the type in the shared
+// copy its first answer was built from (#1921). That copy waits for its own refresh, which
+// cannot succeed; with the delay between two tries at a minute it waits as long as the arm
+// lasts, as it does for some 15 s in production.
+func TestIssue1882N_F3_TheSharedCopyOfAGoneType(t *testing.T) {
+	e := n1882Setup(t)
+	t.Setenv("RESOLVED_CACHE_REFRESHER_BASE_DELAY_MS", "60000")
+	t.Setenv("RESOLVED_CACHE_REFRESHER_MAX_DELAY_MS", "60000")
+	e.install(n1882Agents)
+	e.object(n1882Agents, "one")
+	e.page(n1882Stage("agents", "/apis/kagent.dev/v1alpha2/namespaces/team/agents/one"), n1882Stage("cms", "/api/v1/namespaces/team/configmaps"))
+	e.watch(n1882CRDs, n1882APIs, h1RAGVR, c681CMs, n1882Agents)
+	if a := e.visit(n1882Alice); a.reads != 0 || a.parts["agents"].Missing {
+		t.Fatalf("SETUP: the type's informer must answer (%d requests): %+v", a.reads, a.parts["agents"])
+	}
+	e.refresh(n1882Alice)
+
+	e.set(e.served, n1882Agents, false)
+	e.set(e.listed, n1882Agents, false)
+	e.remove(n1882CRDs, n1882Agents.Resource+"."+n1882Agents.Group)
+	e.becomes(n1882Alice, "that the CRD is deleted", func(p map[string]n1882Part) bool { return p["agents"].Missing })
+
+	e.apply(c681CMs, &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]any{"namespace": "team", "name": "something-else"}}})
+	e.becomes(n1882Alice, "the other change", func(p map[string]n1882Part) bool { return p["cms"].Items == 1 })
+	if got, _ := e.stored(n1882Alice); !got["agents"].Missing {
+		t.Errorf("RED #1921: the page said that the type is gone, and the next refresh brought it back: %+v", got["agents"])
+	}
+
+	// Somebody who opens the page now.
+	cache.ResolvedCache().DeleteForTest(e.key(n1882Alice))
+	n1882Want(e.visit(n1882Alice), "agents")
+}
+
 // G1 — without continueOnError a missing type fails the request, as today.
 func TestIssue1882N_G1_WithoutContinueOnError_TheRequestFails(t *testing.T) {
 	e := n1882Setup(t)
