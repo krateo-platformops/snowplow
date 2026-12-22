@@ -262,7 +262,7 @@ func (f *s966Fixture) assertContentCell(t *testing.T, writer, name, wantTitle st
 	{
 		{
 			pp, p := f.requestPagination(t, tc.name)
-			key, _ := widgetContentL1Key(h643WidgetGVR, h643NS, tc.name, pp, p)
+			key, _ := widgetContentL1Key(h643WidgetGVR, h643NS, tc.name, pp, p, nil)
 			e, ok := cache.ResolvedCache().GetNoTouch(key)
 			if !ok || e == nil {
 				t.Fatalf("#966 RED (%s): no content cell for %s at the pagination its request carries (perPage=%d, page=%d; URL %s) — "+
@@ -337,7 +337,7 @@ func TestPrewarmPagination966_DrainChildCellsEqualTheLiveRequest(t *testing.T) {
 	}
 
 	iterateApiRefPages(s966SACtx(f.env), newPhase1Walker(f.env.deps.saRC, f.env.deps.authnNS), root.DeepCopy(), h643WidgetGVR,
-		fakePage1Driven(), 1, newPrewarmPagination(5, 1), f.env.deps.authnNS)
+		fakePage1Driven(), 1, newPrewarmPagination(5, 1), nil, f.env.deps.authnNS)
 
 	f.assertContentCell(t, "drain child walk (ref declares no slice)", s966Plain, "0|unpaginated")
 	f.assertContentCell(t, "drain child walk (ref declares only perPage)", s966PerPage, "0|1x3")

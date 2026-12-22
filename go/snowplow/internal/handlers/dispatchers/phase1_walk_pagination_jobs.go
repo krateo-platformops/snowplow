@@ -124,6 +124,15 @@ type apiRefPaginationJob struct {
 	// page with Pagination itself.
 	Pagination prewarmPagination
 
+	// Extras (#1792) are the request extras the first page was resolved with
+	// (the ref's own, when the widget declares them); each next page is
+	// resolved, keyed and walked with them. nil for a walk with no extras.
+	Extras map[string]any
+
+	// Path (#1792) is the walk's path to In, In included: a child of a deeper
+	// page is below the same widgets as one of the first page.
+	Path []string
+
 	// AuthnNS is the authn namespace — threaded to widgets.Resolve.
 	AuthnNS string
 }
@@ -136,7 +145,12 @@ func (j apiRefPaginationJob) jobKey() string {
 	if j.In == nil {
 		return ""
 	}
-	return j.GVR.String() + "|" + j.In.GetNamespace() + "|" + j.In.GetName()
+	k := j.GVR.String() + "|" + j.In.GetNamespace() + "|" + j.In.GetName()
+	// #1792 — one job per (widget, extras): each value pages its own cells.
+	if fp := extrasFingerprint(j.Extras); fp != "" {
+		k += "|" + fp
+	}
+	return k
 }
 
 // apiRefPaginationCollector is the mutex-guarded set of pagination jobs
@@ -422,6 +436,8 @@ func drainApiRefPaginationJobs(
 // iterateApiRefPages mechanism (split out of drainApiRefPaginationJobs for the
 // #871 drain work-class bracket only).
 func drainOneApiRefPaginationJob(ctx context.Context, j apiRefPaginationJob, saRC *rest.Config) {
+	w := newPhase1Walker(saRC, j.AuthnNS)
+	w.path = j.Path
 	// Run the original 3.2.2 mechanism, unchanged. Returns no error
 	// (logs internally); a failure leaves the page-1 cell correct
 	// and proceeds to the next job.
@@ -443,12 +459,13 @@ func drainOneApiRefPaginationJob(ctx context.Context, j apiRefPaginationJob, saR
 		// widgets.Resolve at phase1_walk_pagination.go's literal
 		// receives non-nil rc downstream of opts.RC. No harvesters
 		// (drain post-MarkPhase1Done; consumers already drained).
-		newPhase1Walker(saRC, j.AuthnNS),
+		w,
 		j.In,
 		j.GVR,
 		j.Page1Res,
 		j.Depth,
 		j.Pagination,
+		j.Extras,
 		j.AuthnNS,
 	)
 }
@@ -586,6 +603,7 @@ func recollectPendingApiRefPaginationJobs(ctx context.Context, c *apiRefPaginati
 			AuthnNS: cand.AuthnNS,
 			PerPage: cand.Pagination.PerPage,
 			Page:    cand.Pagination.Page,
+			Extras:  cand.Extras,
 		})
 		if err != nil || res == nil {
 			log.WarnContext(ctx, "phase1.pagination_recollect.resolve_failed",

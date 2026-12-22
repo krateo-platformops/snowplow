@@ -86,6 +86,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1409,7 +1410,7 @@ func (w *phase1Walker) walkRoot(ctx context.Context, root *unstructured.Unstruct
 	// #1646 — the nav roots, in the order entered (INIT first): the first-login
 	// lane's declared tree starts at INIT.
 	w.navWidgetHarvester.noteRoot(gvr, root.GetNamespace(), root.GetName())
-	return w.walk(ctx, root, gvr, 0, prewarmPaginationFor(ctx, ""))
+	return w.walk(ctx, root, gvr, 0, prewarmPaginationFor(ctx, ""), nil, walkOwner{})
 }
 
 // walkChild is the ONE entry of a walk into a child widget reached through a
@@ -1418,8 +1419,13 @@ func (w *phase1Walker) walkRoot(ctx context.Context, root *unstructured.Unstruct
 // choose different paginations (#966 review F2). got is the child CR the
 // caller fetched; the child's pagination comes from child.Path — the URL the
 // browser requests for it — and the walk resolves AND keys with it.
-func (w *phase1Walker) walkChild(ctx context.Context, child navChildRef, got objects.Result, depth int) error {
-	return w.walk(ctx, got.Unstructured, got.GVR, depth+1, prewarmPaginationFor(ctx, child.Path))
+//
+// extras (#1792) are the request extras the child is reached with: its ref's
+// own, narrowed to the keys it declares (childWalkExtras).
+// parent names the walked widget the harvested seed entry belongs to
+// ("" for none: an entry no walk of a parent prunes).
+func (w *phase1Walker) walkChild(ctx context.Context, child navChildRef, got objects.Result, depth int, extras map[string]any, parent walkOwner) error {
+	return w.walk(ctx, got.Unstructured, got.GVR, depth+1, prewarmPaginationFor(ctx, child.Path), extras, parent)
 }
 
 // Ship 0.30.127: the per-(parent,GVR) sample cap — phase1PerGVRSampleLimit,
@@ -1454,8 +1460,15 @@ type phase1Walker struct {
 	// namespace+name) so a shared subtree is resolved once and a cyclic
 	// reference cannot loop forever. With the per-GVR sample cap removed
 	// (Ship 0.30.127) the visited-set + phase1MaxWalkDepth are the walk's
-	// only recursion bounds.
+	// only recursion bounds of a child without extras.
+	//
+	// #1792: a child reached with extras is one visit per distinct extras, and a
+	// widget can compute a child's extras from its own, so this set alone does not
+	// bound a widget that reaches itself: path does (claimExtrasChild).
 	visited map[string]struct{}
+	// path is the widgets (navWidgetCoordKey) from the root to the one being
+	// walked. A drain walker starts from its job's.
+	path []string
 	// apiRefHarvester accumulates each resolved widget's spec.apiRef —
 	// Ship F2 (0.30.125) Step 7.5a. Harvesting rides the EXISTING walk
 	// (no second traversal). nil when PREWARM_CONTENT_ENABLED is off —
@@ -1516,7 +1529,7 @@ type phase1Walker struct {
 // recursive site (got.GVR from objects.Get at the child fetch). It feeds
 // populateWidgetContentL1's identity-free cache key so the F2 walker's
 // Put MATCHES the serve-time dispatcher's key composition.
-func (w *phase1Walker) walk(ctx context.Context, in *unstructured.Unstructured, gvr schema.GroupVersionResource, depth int, pg prewarmPagination) error {
+func (w *phase1Walker) walk(ctx context.Context, in *unstructured.Unstructured, gvr schema.GroupVersionResource, depth int, pg prewarmPagination, extras map[string]any, parent walkOwner) error {
 	log := slog.Default()
 	if in == nil {
 		return nil
@@ -1534,6 +1547,8 @@ func (w *phase1Walker) walk(ctx context.Context, in *unstructured.Unstructured, 
 		return nil
 	}
 
+	defer w.enter(gvr, in)()
+
 	// Ship F2 (0.30.125) Step 7.5a — harvest this widget's spec.apiRef
 	// into the content-prewarm data-source set. This rides the EXISTING
 	// walk — no second traversal. nil-safe: when PREWARM_CONTENT_ENABLED
@@ -1546,7 +1561,7 @@ func (w *phase1Walker) walk(ctx context.Context, in *unstructured.Unstructured, 
 	// L1 entry per cohort × widget. Sibling of apiRefHarvester; rides
 	// the EXISTING walk, no second traversal. nil-safe — flag-off is a
 	// clean no-op. #966: the seed resolves AND keys with this same pg.
-	w.navWidgetHarvester.harvestNavWidget(in, gvr, pg)
+	w.navWidgetHarvester.harvestNavWidget(in, gvr, pg, extras, parent)
 
 	// #1477 — the #113 rule, inherited from the widget's apiRef RESTAction: the
 	// walk resolves with no request extras, so a templated endpointRef that
@@ -1558,7 +1573,7 @@ func (w *phase1Walker) walk(ctx context.Context, in *unstructured.Unstructured, 
 	// reached by the navigation that carries them (lazy register-on-navigation).
 	// The harvests above still run: the widget seed and the content prewarm
 	// apply the same predicate to what they resolve.
-	if widgetNeedsRequestExtras(ctx, in) {
+	if widgetNeedsRequestExtras(ctx, in, extras) {
 		logBackgroundResolveSkip(bgSkipSiteWalk, "widget", rootKey(in))
 		return nil
 	}
@@ -1577,7 +1592,10 @@ func (w *phase1Walker) walk(ctx context.Context, in *unstructured.Unstructured, 
 	// with the SAME tuple.
 	//
 	// #966: that tuple is pg — the one the resolve below also uses.
-	wcKey, _ := widgetContentL1Key(gvr, in.GetNamespace(), in.GetName(), pg.PerPage, pg.Page)
+	//
+	// #1792: a child reached with its ref's extras is keyed with them, as the
+	// dispatcher keys its /call?extras= (effectiveKeyExtras); nil otherwise.
+	wcKey, _ := walkContentL1Key(ctx, gvr, in, pg.PerPage, pg.Page, extras)
 	// #323 — capture the content cell's generation BEFORE widgets.Resolve below, so
 	// populateWidgetContentL1's post-readyz PutIfGen refuses (rather than
 	// resurrecting) if a DELETE lands during this keep-warm / gvr-discovered
@@ -1600,7 +1618,9 @@ func (w *phase1Walker) walk(ctx context.Context, in *unstructured.Unstructured, 
 				// populate, no children and no descent — neither does the replay.
 				return nil
 			}
-			return w.descendChildren(ctx, gvr, in, depth, replay.children)
+			// A replay is the record of an earlier resolve, not a read of what the
+			// node lists now: it discovers and prunes nothing.
+			return w.descendChildren(ctx, gvr, in, depth, replay.children, extras, pg, false)
 		}
 	}
 	// The walked widget's identity as read live, BEFORE the resolve mutates
@@ -1645,6 +1665,7 @@ func (w *phase1Walker) walk(ctx context.Context, in *unstructured.Unstructured, 
 		AuthnNS: w.authnNS,
 		PerPage: pg.PerPage,
 		Page:    pg.Page,
+		Extras:  extras,
 	})
 	if err != nil {
 		// A resolution error at depth>0 is non-fatal — log and stop
@@ -1690,7 +1711,7 @@ func (w *phase1Walker) walk(ctx context.Context, in *unstructured.Unstructured, 
 	// stage-error sink installed above — and bumped by this widget's
 	// apiRef RESTAction resolve — reaches populateWidgetContentL1's
 	// Cache-A gate. The bare ctx carries no sink; resolveCtx does.
-	populateWidgetContentL1(resolveCtx, gvr, in, pg.PerPage, pg.Page, res, wcGen0)
+	populateWidgetContentL1(resolveCtx, gvr, in, pg.PerPage, pg.Page, extras, res, wcGen0)
 	// #1646 — whether this widget declares nav items is read from what the walk
 	// just RESOLVED (the browser reads the resolved shape), not from the stored
 	// spec: a portal nav stores `items: []` and fills it by widgetDataTemplate.
@@ -1723,7 +1744,10 @@ func (w *phase1Walker) walk(ctx context.Context, in *unstructured.Unstructured, 
 		// #966: the drain resolves AND keys each next page from this one
 		// pagination (pg.pageAfter).
 		Pagination: pg,
-		AuthnNS:    w.authnNS,
+		// #1792 — the drain resolves and keys each next page with them.
+		Extras:  extras,
+		Path:    slices.Clone(w.path),
+		AuthnNS: w.authnNS,
 	})
 
 	// Read status.resourcesRefs.items[] — the child widget endpoints.
@@ -1733,7 +1757,12 @@ func (w *phase1Walker) walk(ctx context.Context, in *unstructured.Unstructured, 
 	// children so a later walk can replay this node's discovery.
 	walkMarkDeclinedExternal(resolveCtx, wcKey, in, walkUID, walkRV, children, false)
 
-	return w.descendChildren(ctx, gvr, in, depth, children)
+	// A resolve that hit any stage error is degraded: what it lists is partial.
+	degraded := false
+	if s := cache.StageErrorSinkFromContext(resolveCtx); s != nil && s.Count() > 0 {
+		degraded = true
+	}
+	return w.descendChildren(ctx, gvr, in, depth, children, extras, pg, !degraded)
 }
 
 // descendChildren is the post-resolve half of walk: record the node's children
@@ -1741,8 +1770,27 @@ func (w *phase1Walker) walk(ctx context.Context, in *unstructured.Unstructured, 
 // Shared by a resolve and a #643 PR-B2 declined-external replay, so the two
 // cannot drift — discovery after a skip is byte-for-byte discovery after a
 // resolve.
-func (w *phase1Walker) descendChildren(ctx context.Context, gvr schema.GroupVersionResource, in *unstructured.Unstructured, depth int, children []navChildRef) error {
+//
+// extras (#1792) are the extras this node was walked with. They are the node's
+// own: a child is reached with its ref's extras only, because that is what the
+// reader sends (the SPA puts an item's extras on that item's read and hands its
+// children none of them; a parent that wants a value further down passes it on in
+// its own refs). pg is the node's own pagination; with extras it names the node's
+// seed entry, which owns the extras-bearing entries its descent reaches. mayPrune
+// is false for a walk that is not a complete read of what the node lists (a
+// replay, a degraded resolve).
+func (w *phase1Walker) descendChildren(ctx context.Context, gvr schema.GroupVersionResource, in *unstructured.Unstructured, depth int, children []navChildRef, extras map[string]any, pg prewarmPagination, mayPrune bool) error {
 	log := slog.Default()
+
+	// #1792 — the seed entries this walk's extras-bearing children harvest
+	// belong to this node. A walk that reached every child and listed them is
+	// positive evidence of what the node lists now: an entry it harvested
+	// earlier that is no longer listed is removed (pruneExtrasChildren). A
+	// walk that failed to fetch a child, or stopped early, removes nothing.
+	owner := walkOwner{base: navWidgetHarvestKey(gvr, in.GetNamespace(), in.GetName(), pg.PerPage, pg.Page, extras), page: pg.Page}
+	listed := map[string]struct{}{}
+	fromIdentity := widgets.RefExtrasFromIdentity(in.Object)
+	complete := mayPrune
 
 	// Gate 1 (0.30.201-diag) — record the boot children-count for THIS
 	// walked widget so the navmenu's boot-walk children-count is
@@ -1779,6 +1827,9 @@ func (w *phase1Walker) descendChildren(ctx context.Context, gvr schema.GroupVers
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if child.Failed {
+			complete = false
+		}
 		// SAFETY + CORRECTNESS gate: recurse ONLY into verb=="GET" refs
 		// that carry a path. walkShouldRecurse is the single auditable
 		// predicate — see its doc for why verb=="GET" is the load-bearing
@@ -1797,23 +1848,28 @@ func (w *phase1Walker) descendChildren(ctx context.Context, gvr schema.GroupVers
 			continue
 		}
 		// #74 Class 5 — skip a ref whose name/namespace still carries an
-		// UNSUBSTITUTED widget-template token — and #1646 — record the declared
-		// edge parent -> child for every other recursed child, also one already
-		// walked (a widget shared by two pages hangs under both). One helper, shared
-		// with the deep-page drain: declareChild.
-		if !w.declareChild(gvr, in, ref) {
+		// UNSUBSTITUTED widget-template token.
+		if refHasUnresolvedTemplateToken(ref) {
 			continue
+		}
+		// #1792 — a child reached with no extras is declared and claimed here,
+		// before the fetch, as ever; one reached with some after the fetch, by the
+		// subset of them it declares (it is that subset that picks its cell).
+		reached := child.Extras
+		if len(reached) == 0 {
+			// #1646 — the declared edge parent -> child, also for a child already
+			// walked (a widget shared by two pages hangs under both).
+			w.declareChild(gvr, in, pg, extras, ref)
+			if !w.claimVisit(walkVisitKey(ref, nil)) {
+				// Already walked (cycle-safety + shared-subtree dedup). The
+				// visited-set + phase1MaxWalkDepth are the ONLY recursion
+				// bounds — Ship 0.30.127 removed the per-(parent,GVR) sample
+				// cap; a list's fan-out is bounded by the slice its ref
+				// declares, as the browser's request for it is.
+				continue
+			}
 		}
 		key := navWidgetEndpointKey(ref)
-		if _, seen := w.visited[key]; seen {
-			// Already walked (cycle-safety + shared-subtree dedup). The
-			// visited-set + phase1MaxWalkDepth are the ONLY recursion
-			// bounds — Ship 0.30.127 removed the per-(parent,GVR) sample
-			// cap; a list's fan-out is bounded by the slice its ref
-			// declares, as the browser's request for it is.
-			continue
-		}
-		w.visited[key] = struct{}{}
 
 		// Fetch the child widget CR under the SA-credentialed ctx. The
 		// resolver mutates the object in place, so a fresh fetch per
@@ -1843,17 +1899,41 @@ func (w *phase1Walker) descendChildren(ctx context.Context, gvr schema.GroupVers
 			// widget only the routes loader would have found (#220). F6b is
 			// the closer — it needs no walk at all.
 			gone := w.forgetChildIfGone(ctx, ref, got.Err)
-			log.WarnContext(ctx, "phase1.walk.child_fetch_failed",
-				slog.String("subsystem", "cache"),
-				slog.Int("depth", depth),
-				slog.String("child", key),
-				slog.Bool("gone", gone),
-				objects.ErrAttr(got),
-			)
+			if len(reached) > 0 {
+				complete = false
+				// #1792 - the key names only: the values are the widget's data.
+				log.WarnContext(ctx, "phase1.walk.child_fetch_failed",
+					slog.String("subsystem", "cache"),
+					slog.Int("depth", depth),
+					slog.String("child", key),
+					slog.Any("extras_keys", extrasKeyNames(reached)),
+					slog.Bool("gone", gone),
+					objects.ErrAttr(got),
+				)
+			} else {
+				log.WarnContext(ctx, "phase1.walk.child_fetch_failed",
+					slog.String("subsystem", "cache"),
+					slog.Int("depth", depth),
+					slog.String("child", key),
+					slog.Bool("gone", gone),
+					objects.ErrAttr(got),
+				)
+			}
 			continue
 		}
 		if got.Unstructured == nil {
+			if len(reached) > 0 {
+				complete = false
+			}
 			continue
+		}
+		childOwner := owner
+		var childExtras map[string]any
+		if len(reached) > 0 {
+			if childExtras, childOwner, ok = w.claimExtrasChild(gvr, in, pg, extras, got, ref,
+				prewarmPaginationFor(ctx, child.Path), reached, owner, fromIdentity, listed); !ok {
+				continue
+			}
 		}
 		// Recurse into the child widget subtree (#966: walkChild takes the
 		// child's one pagination from child.Path).
@@ -1862,9 +1942,78 @@ func (w *phase1Walker) descendChildren(ctx context.Context, gvr schema.GroupVers
 		// from objects.Get's return shape (internal/objects/get.go:22-26)
 		// so populateWidgetContentL1 down the recursion has the GVR the
 		// serve-time dispatcher will compose its key under.
-		_ = w.walkChild(ctx, child, got, depth)
+		_ = w.walkChild(ctx, child, got, depth, childExtras, childOwner)
+	}
+	if complete && ctx.Err() == nil {
+		w.navWidgetHarvester.pruneExtrasChildren(owner, listed)
 	}
 	return nil
+}
+
+// claimExtrasChild is the visit rule for a child whose ref carries extras
+// (#1792), shared by the page-1 children loop and the deep-page drain. gvr, in, pg
+// and extras name the walked parent; reached is the ref's extras. The child is
+// walked with the subset of them it declares, and the visit is claimed on (child,
+// that subset); with an empty subset it is a child without extras. walkWith is
+// that subset and parent the owner of the seed entry the walk harvests. ok is false
+// when the child is not walked (again).
+//
+//   - LISTED. The seed entry the child names is recorded in listed, and owned by
+//     this parent whether or not this walk is the first to reach it.
+//   - ITSELF. A widget already on the path from the root is not walked again
+//     below itself, whatever its extras. Extras can be computed from the parent's
+//     own, so each level would be a new visit without end. This bounds a path by
+//     the number of distinct widgets; how many children one resolve lists is
+//     bounded by its data.
+//   - THE VIEWER'S. A value the parent computed from the viewer's identity
+//     (fromIdentity, widgets.RefExtrasFromIdentity) is the service account's here
+//     and no other viewer's. The child is walked, to discover what it reads, with no
+//     owner: an extras-bearing entry without one is not kept, so no class seeds it.
+func (w *phase1Walker) claimExtrasChild(gvr schema.GroupVersionResource, in *unstructured.Unstructured, pg prewarmPagination, extras map[string]any,
+	got objects.Result, ref templatesv1.ObjectReference, childPg prewarmPagination, reached map[string]any,
+	owner walkOwner, fromIdentity map[string]struct{}, listed map[string]struct{}) (walkWith map[string]any, parent walkOwner, ok bool) {
+	walkWith = childWalkExtras(got.Unstructured.Object, reached)
+	if len(walkWith) == 0 {
+		w.declareChild(gvr, in, pg, extras, ref)
+		return nil, owner, w.claimVisit(walkVisitKey(ref, nil))
+	}
+	for k := range walkWith {
+		if _, viewers := fromIdentity[k]; viewers {
+			owner = walkOwner{}
+			break
+		}
+	}
+	hk := navWidgetHarvestKey(got.GVR, ref.Namespace, ref.Name, childPg.PerPage, childPg.Page, walkWith)
+	if !owner.none() {
+		listed[hk] = struct{}{}
+	}
+	if slices.Contains(w.path, navWidgetCoordKey(got.GVR, ref.Namespace, ref.Name)) {
+		w.navWidgetHarvester.addOwner(hk, owner)
+		return nil, owner, false
+	}
+	if !w.claimVisit(walkVisitKey(ref, walkWith)) {
+		// The first visit may have been one that kept no entry.
+		w.navWidgetHarvester.harvestNavWidget(got.Unstructured, got.GVR, childPg, walkWith, owner)
+		return nil, owner, false
+	}
+	return walkWith, owner, true
+}
+
+// enter puts a widget on the walk's path; the returned func takes it off again.
+func (w *phase1Walker) enter(gvr schema.GroupVersionResource, in *unstructured.Unstructured) (leave func()) {
+	n := len(w.path)
+	w.path = append(w.path, navWidgetCoordKey(gvr, in.GetNamespace(), in.GetName()))
+	return func() { w.path = w.path[:n] }
+}
+
+// claimVisit records the first visit of a (child, extras) key in this walk and
+// reports whether it was the first.
+func (w *phase1Walker) claimVisit(key string) bool {
+	if _, seen := w.visited[key]; seen {
+		return false
+	}
+	w.visited[key] = struct{}{}
+	return true
 }
 
 // forgetChildIfGone is the 1.12.7 F6c decision: does this child-fetch failure
@@ -1939,6 +2088,14 @@ type navChildRef struct {
 	Path    string
 	Verb    string
 	Allowed bool
+	// Extras are the ref's own evaluated extras (#1792; status.resourcesRefs
+	// .items[].extras): the request extras the child is walked, keyed and
+	// seeded with. nil for a ref that declares none.
+	Extras map[string]any
+	// Failed is true for a failure entry (status.resourcesRefs.items[].error,
+	// #1564): the parent's resolve was degraded, and a walk that saw one is a
+	// partial walk of what the parent lists.
+	Failed bool
 }
 
 // walkShouldRecurse is the single, auditable predicate the recursive
@@ -2031,6 +2188,12 @@ func extractResourcesRefsItems(obj map[string]any) []navChildRef {
 		if v, ok := m["allowed"].(bool); ok {
 			ref.Allowed = v
 		}
+		if v, ok := m["extras"].(map[string]any); ok && len(v) > 0 {
+			ref.Extras = v
+		}
+		if _, ok := m["error"]; ok {
+			ref.Failed = true
+		}
 		out = append(out, ref)
 	}
 	return out
@@ -2047,19 +2210,13 @@ func navWidgetEndpointKey(ref templatesv1.ObjectReference) string {
 	return ref.APIVersion + "|" + ref.Resource + "|" + ref.Namespace + "|" + ref.Name
 }
 
-// declareChild is the step BOTH descent loops (descendChildren and the deep-page
-// drain, iterateApiRefPages) take for a recursed child ref before the visited
-// check: a ref that still carries an unresolved template token (#74 Class 5) is
-// skipped entirely (false: no edge, the caller moves on), any other has its
-// declared edge parent -> child recorded for the first-login lane's declared
-// tree (#1646) and the walk continues (true).
-func (w *phase1Walker) declareChild(gvr schema.GroupVersionResource, in *unstructured.Unstructured, ref templatesv1.ObjectReference) bool {
-	if refHasUnresolvedTemplateToken(ref) {
-		return false
-	}
-	w.navWidgetHarvester.noteEdge(gvr, in.GetNamespace(), in.GetName(),
+// declareChild records the declared edge parent -> child of a child reached
+// without extras, for the first-login lane's declared tree (#1646): both descent
+// loops (descendChildren and the deep-page drain, iterateApiRefPages) call it. A
+// child reached with extras is declared by its owner edge (#1792).
+func (w *phase1Walker) declareChild(gvr schema.GroupVersionResource, in *unstructured.Unstructured, pg prewarmPagination, extras map[string]any, ref templatesv1.ObjectReference) {
+	w.navWidgetHarvester.noteEdge(gvr, in.GetNamespace(), in.GetName(), pg, extras,
 		navChildKey{Resource: ref.Resource, Namespace: ref.Namespace, Name: ref.Name})
-	return true
 }
 
 // refHasUnresolvedTemplateToken reports whether a resolved child ref still

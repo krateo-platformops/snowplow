@@ -94,6 +94,7 @@ package api
 import (
 	"encoding/json"
 	"reflect"
+	"sort"
 	"sync"
 	"sync/atomic"
 
@@ -336,10 +337,22 @@ func NarrowWidget(wdt []templates.WidgetDataTemplate, rrt []templates.ResourceRe
 		w.DataTemplates = append(w.DataTemplates, t.Expression)
 	}
 	for _, t := range rrt {
+		fields := []string{t.Template.ID, t.Template.APIVersion, t.Template.Name,
+			t.Template.Namespace, t.Template.Resource}
+		// #1792 — the ref's extras templates are evaluated per item like the
+		// fields above (createResourceRef), so the edge reads them too. In key
+		// order: the analysis is memoised by the JSON of the chain.
+		keys := make([]string, 0, len(t.Template.Extras))
+		for k := range t.Template.Extras {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			fields = append(fields, t.Template.Extras[k])
+		}
 		w.ResourcesRefs = append(w.ResourcesRefs, jqinterest.ResourcesRef{
 			Iterator: ptr.Deref(t.Iterator, ""),
-			Fields: []string{t.Template.ID, t.Template.APIVersion, t.Template.Name,
-				t.Template.Namespace, t.Template.Resource},
+			Fields:   fields,
 		})
 	}
 	return w

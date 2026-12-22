@@ -249,7 +249,7 @@ func walk1477(t *testing.T, w *unstructured.Unstructured) (resolved bool) {
 		return map[string]any{}, nil
 	}))
 	t.Cleanup(widgets.SetValidateObjectStatusForTest(func(context.Context, *rest.Config, map[string]any) error { return nil }))
-	if err := newPhase1Walker(nil, h1NS).walk(context.Background(), w, h1WidgetGVR, 1, unpaginatedPrewarm); err != nil {
+	if err := newPhase1Walker(nil, h1NS).walk(context.Background(), w, h1WidgetGVR, 1, unpaginatedPrewarm, nil, walkOwner{}); err != nil {
 		t.Fatalf("walk: %v", err)
 	}
 	return resolved
@@ -287,11 +287,17 @@ func TestIssue1477_Walk_StaticEndpointResolved(t *testing.T) {
 // whether it reached the widget resolve.
 func seed1477(t *testing.T, w *unstructured.Unstructured) (resolved bool) {
 	t.Helper()
+	return seed1477With(t, w, nil)
+}
+
+// seed1477With is seed1477 for an entry reached with extras (#1792).
+func seed1477With(t *testing.T, w *unstructured.Unstructured, extras map[string]any) (resolved bool) {
+	t.Helper()
 	seedCtx := withCohortSeedContext(context.Background(),
 		seedTarget{Username: a1Alice, Groups: []string{a1Group}}, endpoints.Endpoint{}, nil)
 	key, handle, inputs := dispatchCacheLookupKey(seedCtx, "widgets",
 		h1WidgetGVR.Group, h1WidgetGVR.Version, h1WidgetGVR.Resource,
-		h1NS, h1WName, -1, -1, effectiveKeyExtras(seedCtx, w.Object, nil))
+		h1NS, h1WName, -1, -1, effectiveKeyExtras(seedCtx, w.Object, extras))
 	if handle == nil || key == "" || inputs == nil || inputs.BindingUID == "" {
 		t.Fatalf("PRECONDITION: the cohort must derive a live widgets key, else seedOneWidget short-circuits "+
 			"before the #1477 check; key=%q inputs=%+v", key, inputs)
@@ -303,6 +309,7 @@ func seed1477(t *testing.T, w *unstructured.Unstructured) (resolved bool) {
 		return h1WidgetUnstructured(map[string]any{}), nil
 	}
 	entry := liveEntry(w, h1WidgetGVR, unpaginatedPrewarm)
+	entry.Extras = extras
 	if err := seedOneWidget(seedCtx, entry, h1NS, seedModeBoot); err != nil {
 		t.Fatalf("seedOneWidget: %v", err)
 	}

@@ -47,7 +47,7 @@ func TestW1646_WalkRootRecordsTheRoot_DescendRecordsEveryDeclaredEdge_VisitedOrN
 		{ID: "a", Path: childPath("shared-child"), Verb: "GET"},
 		{ID: "b", Path: childPath("fresh-child"), Verb: "GET"},
 		{ID: "c", Path: childPath("write-child"), Verb: "POST"},
-	})
+	}, nil, unpaginatedPrewarm, true)
 	got := map[string]bool{}
 	for _, c := range l1646Unit(t, h, "the-root").Children {
 		got[c.Name] = true
@@ -56,7 +56,7 @@ func TestW1646_WalkRootRecordsTheRoot_DescendRecordsEveryDeclaredEdge_VisitedOrN
 		t.Fatalf("declared edges = %v, want shared-child (visited) and fresh-child, not the POST", got)
 	}
 	// The same edge recorded twice is one edge.
-	_ = w.descendChildren(ctx, h1WidgetGVR, root, 0, []navChildRef{{ID: "a", Path: childPath("shared-child"), Verb: "GET"}})
+	_ = w.descendChildren(ctx, h1WidgetGVR, root, 0, []navChildRef{{ID: "a", Path: childPath("shared-child"), Verb: "GET"}}, nil, unpaginatedPrewarm, true)
 	if n := len(l1646Unit(t, h, "the-root").Children); n != 2 {
 		t.Fatalf("edges must not duplicate, got %d", n)
 	}
@@ -87,10 +87,10 @@ func TestW1646_TheWalkRecordsNavDeclaredFromTheResolvedOutput(t *testing.T) {
 	plain.SetName("a-plain")
 	// The walk resolves under an endpoint-carrying ctx (withPhase1SAContext in production).
 	ctx := xcontext.BuildContext(context.Background(), xcontext.WithUserConfig(endpoints.Endpoint{ServerURL: "https://kube.invalid"}))
-	if err := w.walk(ctx, nav, h1WidgetGVR, 1, unpaginatedPrewarm); err != nil {
+	if err := w.walk(ctx, nav, h1WidgetGVR, 1, unpaginatedPrewarm, nil, walkOwner{}); err != nil {
 		t.Fatalf("walk nav: %v", err)
 	}
-	if err := w.walk(ctx, plain, h1WidgetGVR, 1, unpaginatedPrewarm); err != nil {
+	if err := w.walk(ctx, plain, h1WidgetGVR, 1, unpaginatedPrewarm, nil, walkOwner{}); err != nil {
 		t.Fatalf("walk plain: %v", err)
 	}
 	if !l1646Unit(t, h, "a-nav").DeclaresNav {

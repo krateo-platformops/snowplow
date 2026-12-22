@@ -54,6 +54,7 @@ type corpusFile struct {
 		ResourcesRefs []struct {
 			Iterator string            `json:"iterator"`
 			Template map[string]string `json:"template"`
+			Extras   map[string]string `json:"extras"`
 		} `json:"resourcesRefsTemplate"`
 	} `json:"widgets"`
 }
@@ -69,6 +70,12 @@ func loadCorpus(t testing.TB) (*corpusFile, []namedChain) {
 	if err != nil {
 		t.Fatalf("read corpus: %v", err)
 	}
+	return parseCorpus(t, b)
+}
+
+// parseCorpus is loadCorpus over the given corpus document.
+func parseCorpus(t testing.TB, b []byte) (*corpusFile, []namedChain) {
+	t.Helper()
 	var c corpusFile
 	if err := json.Unmarshal(b, &c); err != nil {
 		t.Fatalf("parse corpus: %v", err)
@@ -111,6 +118,15 @@ func loadCorpus(t testing.TB) (*corpusFile, []namedChain) {
 			x := ResourcesRef{Iterator: rr.Iterator}
 			for _, k := range keys {
 				x.Fields = append(x.Fields, rr.Template[k])
+			}
+			// #1792 — the extras templates, in key order as NarrowWidget lists them.
+			ekeys := make([]string, 0, len(rr.Extras))
+			for k := range rr.Extras {
+				ekeys = append(ekeys, k)
+			}
+			sort.Strings(ekeys)
+			for _, k := range ekeys {
+				x.Fields = append(x.Fields, rr.Extras[k])
 			}
 			wd.ResourcesRefs = append(wd.ResourcesRefs, x)
 		}
@@ -174,6 +190,9 @@ func corpusPrograms(c *corpusFile) []string {
 		for _, rr := range w.ResourcesRefs {
 			add(rr.Iterator, true)
 			for _, v := range rr.Template {
+				add(v, true)
+			}
+			for _, v := range rr.Extras {
 				add(v, true)
 			}
 		}

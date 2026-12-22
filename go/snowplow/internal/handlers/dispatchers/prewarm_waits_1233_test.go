@@ -139,8 +139,8 @@ func TestIssue1233_TheWalkCallsItsWritersOnlyAfterTheCompleteSnapshot(t *testing
 		in := h1WidgetUnstructured(map[string]any{})
 		res := h1WidgetUnstructured(map[string]any{})
 		_ = unstructured.SetNestedField(res.Object, "content", "status", "widgetData", "label")
-		populateWidgetContentL1(cache.WithPrewarmPath(withWidgetContentPutSinks(ctx)), h1WidgetGVR, in, -1, -1, res, 0)
-		key, _ := widgetContentL1Key(h1WidgetGVR, h1NS, h1WName, -1, -1)
+		populateWidgetContentL1(cache.WithPrewarmPath(withWidgetContentPutSinks(ctx)), h1WidgetGVR, in, -1, -1, nil, res, 0)
+		key, _ := widgetContentL1Key(h1WidgetGVR, h1NS, h1WName, -1, -1, nil)
 		_, ok := cache.ResolvedCache().Get(key)
 		storedAtCall.Store(ok)
 	}

@@ -360,6 +360,7 @@ func runIterateApiRefPagesForTest(t *testing.T, ctx context.Context) string {
 		fakePage1Driven(),          // page1Res — wants continue
 		1,                          // depth
 		newPrewarmPagination(5, 1), // #966: the first page's one pagination
+		nil, // extras
 		"test-authn-ns",
 	)
 	return buf.String()

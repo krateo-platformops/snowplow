@@ -35,7 +35,9 @@
 //
 // KEY PARITY. A claimed key is minted by seedWidgetKey, the one derivation the
 // unit's own build uses (and the customer's /call mirrors): same identity, the
-// unit's walk pagination, the widget's inline extras. No second derivation.
+// unit's walk pagination, the extras its ref carries (#1792), the widget's inline
+// extras. No second derivation. A unit is claimed by its harvest key, which has one
+// value per distinct extras, as its cells do.
 
 package dispatchers
 
@@ -65,7 +67,7 @@ func newLaneClaims(enqueued time.Time) *laneClaims {
 }
 
 func unitClaimKey(e navWidgetEntry) string {
-	return navWidgetHarvestKey(e.GVR, e.Namespace, e.Name, e.Pagination.PerPage, e.Pagination.Page)
+	return navWidgetHarvestKey(e.GVR, e.Namespace, e.Name, e.Pagination.PerPage, e.Pagination.Page, e.Extras)
 }
 
 // claim registers every not-yet-claimed unit's key as a claim, under the

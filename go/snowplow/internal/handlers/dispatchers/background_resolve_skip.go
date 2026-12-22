@@ -166,7 +166,7 @@ func restactionNeedsRequestExtras(cr *templatesv1.RESTAction, carried map[string
 // apiref.DeclaresExternalEndpoint reads it): the predicate never costs an
 // apiserver round trip, and a RESTAction the informer does not hold is
 // resolved as before.
-func widgetNeedsRequestExtras(ctx context.Context, w *unstructured.Unstructured) bool {
+func widgetNeedsRequestExtras(ctx context.Context, w *unstructured.Unstructured, requestExtras map[string]any) bool {
 	if w == nil {
 		return false
 	}
@@ -182,7 +182,7 @@ func widgetNeedsRequestExtras(ctx context.Context, w *unstructured.Unstructured)
 	if !templated {
 		return false
 	}
-	return restactionsapi.NeedsRequestExtras(steps, widgets.ApiRefExtras(ctx, w.Object, nil))
+	return restactionsapi.NeedsRequestExtras(steps, widgets.ApiRefExtras(ctx, w.Object, requestExtras))
 }
 
 // predicateStepsOf reads, from a RESTAction's unstructured object, exactly the

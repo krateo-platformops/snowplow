@@ -132,6 +132,7 @@ func TestDrainKeyModel_InstallKeyEqualsPutKey(t *testing.T) {
 		fakePage1Driven(),          // page1Res — apiRef+template + wants continue
 		1,                          // depth
 		newPrewarmPagination(5, 1), // #966: the first page's one pagination
+		nil, // extras
 		"krateo-system",
 	)
 
@@ -146,7 +147,7 @@ func TestDrainKeyModel_InstallKeyEqualsPutKey(t *testing.T) {
 	if _, hit := c.Get(ik); !hit {
 		// The Put landed somewhere OTHER than the install key. Reconstruct the
 		// HEAD Put cell (perPage=5, page=2) for the diagnostic.
-		headPutKey, _ := widgetContentL1Key(gvr, ns, name, 5, 2)
+		headPutKey, _ := widgetContentL1Key(gvr, ns, name, 5, 2, nil)
 		_, headHit := c.Get(headPutKey)
 		t.Fatalf("DRAIN KEY MISMATCH (#317/AC-G.5): the :446 Put did NOT land in the :403 install "+
 			"cell — dep edges detach from the entry.\n"+
@@ -184,7 +185,7 @@ func TestDrainKeyModel_ChildPutKeyMatchesServeTime(t *testing.T) {
 	// Prewarm side: the child's one pagination comes from prewarmPaginationFor.
 	childPg := prewarmPaginationFor(context.Background(), childPath)
 	childKeyPerPage, childKeyPage := childPg.PerPage, childPg.Page
-	childPutKey, _ := widgetContentL1Key(gvr, ns, name, childKeyPerPage, childKeyPage)
+	childPutKey, _ := widgetContentL1Key(gvr, ns, name, childKeyPerPage, childKeyPage, nil)
 
 	// Serve side: the dispatcher composes the content key from paginationInfo's
 	// URL-derived tuple. Drive paginationInfo via dispatchWidgetContentKey with
@@ -283,14 +284,15 @@ func TestDrainSinkParity_PopulateDeclinesOnStageError(t *testing.T) {
 		page1,
 		1,                          // depth
 		newPrewarmPagination(5, 1), // #966: the first page's one pagination
+		nil, // extras
 		"krateo-system",
 	)
 
 	// The cell that the :446 populate would write is keyed by the FIXED key
 	// model — compute it via the same helper. With the fix, this cell is
 	// DECLINED (sink count>0). On HEAD it is Put.
-	putKey, _ := widgetContentL1Key(gvr, ns, name, -1, 2) // post-fix key tuple
-	headPutKey, _ := widgetContentL1Key(gvr, ns, name, 5, 2)
+	putKey, _ := widgetContentL1Key(gvr, ns, name, -1, 2, nil) // post-fix key tuple
+	headPutKey, _ := widgetContentL1Key(gvr, ns, name, 5, 2, nil)
 	c := cache.ResolvedCache()
 	if c == nil {
 		t.Fatalf("ResolvedCache nil under cache=on")

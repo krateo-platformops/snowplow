@@ -75,11 +75,12 @@ import (
 // disabled — callers MUST treat key=="" as "skip the content layer".
 //
 // Shared by populateWidgetContentL1 (post-Resolve Put) and the F2 walker
-// at phase1_walk.go (pre-Resolve L1KeyContext install). Both call sites
+// at phase1_walk.go (pre-Resolve L1KeyContext install), both through
+// walkContentL1Key. Both call sites
 // MUST hash to the same cell so the inner-call dep edges the resolver
 // records via L1KeyFromContext attach to the SAME L1 entry the walker
 // subsequently Put()s.
-func widgetContentL1Key(gvr schema.GroupVersionResource, namespace, name string, perPage, page int) (string, *cache.ResolvedKeyInputs) {
+func widgetContentL1Key(gvr schema.GroupVersionResource, namespace, name string, perPage, page int, keyExtras map[string]any) (string, *cache.ResolvedKeyInputs) {
 	if cache.ResolvedCache() == nil {
 		return "", nil
 	}
@@ -96,11 +97,12 @@ func widgetContentL1Key(gvr schema.GroupVersionResource, namespace, name string,
 		// Username/Groups intentionally zero — identity-free key.
 		PerPage: perPage,
 		Page:    page,
-		// Extras nil at prewarm — the walker does not receive
-		// user-supplied extras; serve-time requests with non-nil
-		// extras hash to a different cell and miss the prewarmed
-		// entry. Acceptable: extras-bearing requests are the rare
-		// per-request shape, the bulk navigation never carries them.
+		// Extras are nil at prewarm except for a child reached through a ref
+		// that carries its own extras (#1792): that child is walked with them,
+		// and keyExtras is the effectiveKeyExtras the dispatcher folds for the
+		// same /call?extras=. A request whose extras differ hashes to another
+		// cell, as before.
+		Extras: keyExtras,
 	}
 	return cache.ComputeKey(inputs), &inputs
 }
@@ -201,6 +203,9 @@ func populateWidgetContentL1(
 	gvr schema.GroupVersionResource,
 	in *unstructured.Unstructured,
 	perPage, page int,
+	// #1792 — the request extras the walk resolved this cell with (the child's
+	// ref's own, narrowed to the ones it declares); nil for a walk with none.
+	extras map[string]any,
 	res *unstructured.Unstructured,
 	// #323 — the walker's CaptureGen(contentKey), taken BEFORE widgets.Resolve.
 	// Used only on the post-readyz guarded path (cache.IsPhase1Done()); ignored on
@@ -210,7 +215,7 @@ func populateWidgetContentL1(
 	if in == nil || res == nil {
 		return
 	}
-	key, inputs := widgetContentL1Key(gvr, in.GetNamespace(), in.GetName(), perPage, page)
+	key, inputs := walkContentL1Key(ctx, gvr, in, perPage, page, extras)
 	if key == "" {
 		return
 	}

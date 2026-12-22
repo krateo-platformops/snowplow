@@ -529,7 +529,8 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	// #1793 — the children get the PARENT's already-stripped request extras (the
 	// ones its key folds), never the raw request: otherwise a child could read an
 	// extra the parent's key drops and put it into the parent cell's content. The
-	// ref's own extras (#1792) merge over these; that mechanism is not on main yet.
+	// ref's own extras (#1792) merge over these (mergeRefExtras): they come from
+	// the parent's spec and data, not from the request.
 	inlineExtras, _ := widgets.StripRequestExtras(got.Unstructured.Object, extras)
 	if n := embedInlineChildren(ctx, log, res, perPage, page, inlineExtras); n > 0 {
 		log.Info("inline-rendered-children embedded",

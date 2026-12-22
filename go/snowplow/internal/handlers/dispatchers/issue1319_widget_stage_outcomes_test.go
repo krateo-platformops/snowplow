@@ -522,8 +522,8 @@ func TestIssue1319_C_ContentShellKeepsAndReplaysOutcomes(t *testing.T) {
 			if err != nil {
 				t.Fatalf("SETUP: the walker's widgets.Resolve: %v", err)
 			}
-			populateWidgetContentL1(wctx, h1WidgetGVR, in, -1, -1, res, 0)
-			key, _ := widgetContentL1Key(h1WidgetGVR, h1NS, h1WName, -1, -1)
+			populateWidgetContentL1(wctx, h1WidgetGVR, in, -1, -1, nil, res, 0)
+			key, _ := widgetContentL1Key(h1WidgetGVR, h1NS, h1WName, -1, -1, nil)
 			shell, ok := cache.ResolvedCache().GetNoTouch(key)
 			if !ok {
 				t.Fatal("SETUP: the walker's populate stored no shell")

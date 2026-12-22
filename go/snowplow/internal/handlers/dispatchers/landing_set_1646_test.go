@@ -94,7 +94,7 @@ func l1646DeclaredOpt(name func(string) string, o l1646Opt) *navWidgetHarvester 
 		_ = parent
 	}
 	edge := func(parent, child string) {
-		h.noteEdge(h1WidgetGVR, h1NS, name(parent), navChildKey{Resource: h1WidgetGVR.Resource, Namespace: h1NS, Name: name(child)})
+		h.noteEdge(h1WidgetGVR, h1NS, name(parent), unpaginatedPrewarm, nil, navChildKey{Resource: h1WidgetGVR.Resource, Namespace: h1NS, Name: name(child)})
 	}
 	h.BeginRoot()
 	h.noteRoot(h1WidgetGVR, h1NS, name("ishell"))

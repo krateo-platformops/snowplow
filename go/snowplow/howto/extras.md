@@ -259,10 +259,24 @@ declares neither is **byte-identical** to before.
        widgetDataTemplate jq + resourcesRefsTemplate jq evaluate against ds
 ```
 
-The prewarm / seed / refresher callers never set request `extras`, so a
-nil/empty `extras` is a no-op everywhere (the `if opts.Extras != nil` gate and
+The prewarm walk and the seed set request `extras` only for a child whose ref
+carries some (next section), and the refresher only when the cell's own request
+had some. A nil/empty `extras` is a no-op everywhere (the `if opts.Extras != nil` gate and
 the `len(extras) == 0` guard skip the copy), and a resolve without `extras` is
 byte-identical to the pre-extras behaviour.
+
+---
+
+## Extras on a ref (`resourcesRefs`)
+
+A parent can give each child its own extras: `extras` on a
+`spec.resourcesRefs.items[]` entry (literal values) or on a
+`spec.resourcesRefsTemplate[].template` (jq, evaluated per iterator item). The
+evaluated values come back beside `path`, and the reader sends them as the child's
+`?extras=`. For the child they are ordinary request extras, so the rules above
+hold: a child widget must declare each key in `spec.keyExtras`, a child RESTAction
+declares nothing. The full contract is in
+[howto-frontend-ref-extras.md](../docs/howto-frontend-ref-extras.md).
 
 ---
 

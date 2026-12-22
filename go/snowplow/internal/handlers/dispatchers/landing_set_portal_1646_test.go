@@ -292,7 +292,7 @@ func (r *portalRender) walkPortalOpt(t *testing.T, editItems func([]any), failNa
 		coord := navWidgetCoordKey(gvr, c.obj.GetNamespace(), c.obj.GetName())
 		for _, ref := range refs {
 			// The declared edge is recorded for every recursed child, visited or not.
-			h.noteEdge(gvr, c.obj.GetNamespace(), c.obj.GetName(),
+			h.noteEdge(gvr, c.obj.GetNamespace(), c.obj.GetName(), unpaginatedPrewarm, nil,
 				navChildKey{Resource: ref["resource"], Namespace: ref["namespace"], Name: ref["name"]})
 			if child, ok := r.crs[ref["resource"]+"/"+ref["name"]]; ok {
 				visit(coord, child)

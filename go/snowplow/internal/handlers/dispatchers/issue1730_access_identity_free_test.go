@@ -26,7 +26,7 @@ func TestIssue1730_WidgetContentNeverStoresAnAccessVerdict(t *testing.T) {
 	ctx := withWidgetContentPutSinks(context.Background())
 	cache.BumpAccessTouched(ctx) // what runAccessStage / apiref's declaration bump do
 	before := cache.AccessSkippedPutForTest()
-	populateWidgetContentL1(ctx, h1WidgetGVR, in, -1, -1, res, 0)
+	populateWidgetContentL1(ctx, h1WidgetGVR, in, -1, -1, nil, res, 0)
 
 	c := cache.ResolvedCache()
 	if n := len(c.KeysForTest()); n != 0 {
@@ -40,7 +40,7 @@ func TestIssue1730_WidgetContentNeverStoresAnAccessVerdict(t *testing.T) {
 	}
 
 	// CONTROL: the same populate without an access verdict seeds the shell.
-	populateWidgetContentL1(withWidgetContentPutSinks(context.Background()), h1WidgetGVR, in, -1, -1, res, 0)
+	populateWidgetContentL1(withWidgetContentPutSinks(context.Background()), h1WidgetGVR, in, -1, -1, nil, res, 0)
 	if len(c.KeysForTest()) == 0 {
 		t.Fatalf("CONTROL: a populate with no access verdict must seed the shell")
 	}

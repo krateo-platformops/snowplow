@@ -162,7 +162,7 @@ func b2WalkObs(name string) uint64 {
 // b2WCKey is the walk's key for a panel reached by a no-slice /call path or as
 // a root: the identity-free content key at the (-1,-1) tuple.
 func b2WCKey(name string) string {
-	k, _ := widgetContentL1Key(h643WidgetGVR, h643NS, name, -1, -1)
+	k, _ := widgetContentL1Key(h643WidgetGVR, h643NS, name, -1, -1, nil)
 	return k
 }
 

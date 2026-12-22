@@ -106,7 +106,7 @@ func embedInlineChildren(ctx context.Context, log *slog.Logger, res *unstructure
 		// (checkDispatchRBAC) + bounds depth + preserves the parent L1 key for
 		// the §5 dep-edge. ONE LEVEL: ResolveNestedCall resolves THIS child; it
 		// does not re-enter embedInlineChildren on the child's own inline refs.
-		childBytes, cerr := ResolveNestedCall(ctx, ref, perPage, page, extras)
+		childBytes, cerr := ResolveNestedCall(ctx, ref, perPage, page, mergeRefExtras(extras, m["extras"]))
 		if cerr != nil {
 			log.WarnContext(ctx, "inline child resolve failed; serving parent without this rendered child",
 				slog.String("id", asString(m["id"])),
@@ -140,6 +140,30 @@ func embedInlineChildren(ctx context.Context, log *slog.Logger, res *unstructure
 		embedded++
 	}
 	return embedded
+}
+
+// mergeRefExtras is the extras an inline child is resolved with (#1792): the
+// parent request's extras, already stripped to the ones the parent declares
+// (#1793), with the ref's own extras laid over them, the ref winning on a shared
+// key. The parent cell's key folds the first and the parent's spec and data give
+// the second, so the embedded body stays a function of what the key describes.
+// `rendered` equals the child's own /call?extras= sent that same merge. It
+// returns the parent
+// map itself when the ref has none (byte-identical to before), else a new map:
+// neither input is mutated.
+func mergeRefExtras(parent map[string]any, ref any) map[string]any {
+	re, _ := ref.(map[string]any)
+	if len(re) == 0 {
+		return parent
+	}
+	out := make(map[string]any, len(parent)+len(re))
+	for k, v := range parent {
+		out[k] = v
+	}
+	for k, v := range re {
+		out[k] = v
+	}
+	return out
 }
 
 func asString(v any) string {

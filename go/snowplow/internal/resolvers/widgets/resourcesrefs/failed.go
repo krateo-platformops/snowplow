@@ -47,6 +47,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -66,16 +67,20 @@ const (
 	FailedRefAPIVersionInvalid = "api_version_invalid"
 	FailedRefTypeNotInstalled  = "type_not_installed"
 	FailedRefDiscoveryFailed   = "discovery_failed"
+	// FailedRefExtrasReserved (#1792): the ref's extras name `slice` or a
+	// viewer-context key.
+	FailedRefExtrasReserved = "extras_reserved_key"
 )
 
 // FailedRefClasses is the closed set, in emit order.
-var FailedRefClasses = []string{FailedRefAPIVersionInvalid, FailedRefTypeNotInstalled, FailedRefDiscoveryFailed}
+var FailedRefClasses = []string{FailedRefAPIVersionInvalid, FailedRefTypeNotInstalled, FailedRefDiscoveryFailed, FailedRefExtrasReserved}
 
 // refError is resolveOne's failure: its class, the GVR when the apiVersion
 // parsed, and the underlying error (logged redacted, never put in status).
 type refError struct {
 	class string
 	gvr   schema.GroupVersionResource
+	keys  []string // FailedRefExtrasReserved: the refused extras keys
 	err   error
 }
 
@@ -133,6 +138,11 @@ func failureStatus(re *refError) *response.Status {
 	switch re.class {
 	case FailedRefTypeNotInstalled:
 		return statusdetails.TypeNotInstalledStatus(re.gvr, statusdetails.TypeNotInstalledMessage(re.gvr))
+	case FailedRefExtrasReserved:
+		// 400, as the child's own refusal of reserved extras (#1116): the
+		// author's keys, never a value.
+		return failure(http.StatusBadRequest, response.StatusReasonBadRequest,
+			fmt.Sprintf("The reference's extras name keys no reference may set: %s.", strings.Join(re.keys, ", ")))
 	case FailedRefAPIVersionInvalid:
 		return failure(http.StatusInternalServerError, response.StatusReasonInternalError,
 			"The reference's apiVersion is not a valid group/version.")
@@ -162,6 +172,7 @@ var failedRefCount struct {
 	apiVersionInvalid atomic.Uint64
 	typeNotInstalled  atomic.Uint64
 	discoveryFailed   atomic.Uint64
+	extrasReserved    atomic.Uint64
 }
 
 func recordFailedRef(class string) {
@@ -170,6 +181,8 @@ func recordFailedRef(class string) {
 		failedRefCount.apiVersionInvalid.Add(1)
 	case FailedRefTypeNotInstalled:
 		failedRefCount.typeNotInstalled.Add(1)
+	case FailedRefExtrasReserved:
+		failedRefCount.extrasReserved.Add(1)
 	default:
 		failedRefCount.discoveryFailed.Add(1)
 	}
@@ -181,6 +194,7 @@ func FailedRefSnapshot() map[string]uint64 {
 		FailedRefAPIVersionInvalid: failedRefCount.apiVersionInvalid.Load(),
 		FailedRefTypeNotInstalled:  failedRefCount.typeNotInstalled.Load(),
 		FailedRefDiscoveryFailed:   failedRefCount.discoveryFailed.Load(),
+		FailedRefExtrasReserved:    failedRefCount.extrasReserved.Load(),
 	}
 }
 

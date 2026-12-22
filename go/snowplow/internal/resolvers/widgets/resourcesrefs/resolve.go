@@ -10,13 +10,16 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
+	"strings"
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/rbac"
 	"github.com/krateo-platformops/snowplow/internal/redact"
+	"github.com/krateo-platformops/snowplow/internal/viewercontext"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 )
@@ -64,6 +67,13 @@ func resolveOne(ctx context.Context, rc *rest.Config, in *templatesv1.ResourceRe
 	}
 
 	log := xcontext.Logger(ctx)
+
+	// #1792 — a ref's extras may not name `slice` or a viewer-context key: a
+	// failure entry, before anything is looked up.
+	if keys := refusedExtraKeys(in.Extras); len(keys) > 0 {
+		return all, &refError{class: FailedRefExtrasReserved, keys: keys,
+			err: errors.New("extras name reserved keys: " + strings.Join(keys, ","))}
+	}
 
 	gv, err := schema.ParseGroupVersion(in.APIVersion)
 	if err != nil {
@@ -125,6 +135,8 @@ func resolveOne(ctx context.Context, rc *rest.Config, in *templatesv1.ResourceRe
 			// #72: carry the source ref's Inline flag through to the dispatcher
 			// inline-walk (it consumes it post-resolve; not re-read off spec).
 			Inline: in.Inline,
+			// #1792 — the evaluated extras ride next to path, never in it.
+			Extras: resultExtras(in.Extras),
 		}
 
 		// #1046 — the ref is about the object it names: a resourceNames-scoped
@@ -204,6 +216,36 @@ func resolveOne(ctx context.Context, rc *rest.Config, in *templatesv1.ResourceRe
 	}
 
 	return all, nil
+}
+
+// resultExtras is the ref's extras as the result carries them: a copy (the
+// ref is the caller's), nil for none so the field stays omitted.
+func resultExtras(in map[string]string) map[string]any {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+// refusedExtraKeys returns, sorted, the keys of a ref's extras that no child
+// resolve may receive from a ref: `slice` (the pagination block the resolver
+// writes itself, restactions/api.ReservedDictKeys) and the viewer-context keys
+// (the server's own view of the caller, viewercontext.IsKey). A key that
+// collides with a stage name of the child's RESTAction cannot be seen from
+// here; the child answers 400 as it does for any request (#1116).
+func refusedExtraKeys(extras map[string]string) []string {
+	var bad []string
+	for k := range extras {
+		if k == "slice" || viewercontext.IsKey(k) {
+			bad = append(bad, k)
+		}
+	}
+	sort.Strings(bad)
+	return bad
 }
 
 func buildPath(gvr schema.GroupVersionResource, in *templatesv1.ResourceRef) string {

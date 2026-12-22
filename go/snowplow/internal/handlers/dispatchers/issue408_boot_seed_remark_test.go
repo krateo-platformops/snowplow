@@ -205,7 +205,7 @@ func TestIssue408_PreReadyzWidgetContentBoot_DepEventRemarksOnce(t *testing.T) {
 	a1BuildTwoTenantWatcher(t)
 	rec := newI408RemarkRecorder(t)
 
-	key, _ := widgetContentL1Key(h1WidgetGVR, h1NS, h1WName, -1, -1)
+	key, _ := widgetContentL1Key(h1WidgetGVR, h1NS, h1WName, -1, -1, nil)
 	if key == "" {
 		t.Fatal("PRECONDITION: widgetContent key derivation returned \"\"")
 	}
@@ -215,7 +215,7 @@ func TestIssue408_PreReadyzWidgetContentBoot_DepEventRemarksOnce(t *testing.T) {
 	// quiet first: no dep event → no remark.
 	quiet := cache.WithL1KeyContext(withWidgetContentPutSinks(context.Background()), key)
 	cache.Deps().Record(quiet, key, i408DepGVR, "i408-ns", "wc-quiet")
-	populateWidgetContentL1(quiet, h1WidgetGVR, in, -1, -1, res, 0)
+	populateWidgetContentL1(quiet, h1WidgetGVR, in, -1, -1, nil, res, 0)
 	if _, ok := cache.ResolvedCache().Get(key); !ok {
 		t.Fatal("PRECONDITION: the pre-readyz widget_content boot Put must land")
 	}
@@ -230,7 +230,7 @@ func TestIssue408_PreReadyzWidgetContentBoot_DepEventRemarksOnce(t *testing.T) {
 	if cache.ResolvedCache().Has(key) {
 		t.Fatal("PRECONDITION: the content key must be non-resident at the dep event")
 	}
-	populateWidgetContentL1(ctx, h1WidgetGVR, in, -1, -1, res, 0)
+	populateWidgetContentL1(ctx, h1WidgetGVR, in, -1, -1, nil, res, 0)
 	if _, ok := cache.ResolvedCache().Get(key); !ok {
 		t.Fatal("PRECONDITION: the pre-readyz widget_content boot Put must land (never refused)")
 	}

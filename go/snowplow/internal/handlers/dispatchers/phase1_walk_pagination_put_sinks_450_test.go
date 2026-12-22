@@ -185,13 +185,14 @@ func TestIssue450_DrainWidgetContentPut_DeclinesOnUAFAndExternal(t *testing.T) {
 				fakePage1Driven(),          // apiRef+template, wants continue → loop entry
 				1,                          // depth
 				newPrewarmPagination(5, 1), // #966: the first page's one pagination
+				nil, // extras
 				"krateo-system",
 			)
 
 			if !resolved {
 				t.Fatal("PRECONDITION: the drain never reached the page resolve — nothing was exercised")
 			}
-			key, _ := widgetContentL1Key(gvr, ns, name, 5, 2)
+			key, _ := widgetContentL1Key(gvr, ns, name, 5, 2, nil)
 			if key == "" {
 				t.Fatal("PRECONDITION: widgetContent layer must be live (empty key)")
 			}
@@ -326,8 +327,8 @@ func TestIssue450_WithWidgetContentPutSinks_InstallsEveryGateSink(t *testing.T) 
 			ctx := withWidgetContentPutSinks(context.Background())
 			present = mark(ctx)
 			populateWidgetContentL1(ctx, gvr, newUnstructuredWidget(ns, name), -1, -1,
-				heuristicDeclassifiedPageEnvelope(ns, name, 1), 0)
-			key, _ := widgetContentL1Key(gvr, ns, name, -1, -1)
+				nil, heuristicDeclassifiedPageEnvelope(ns, name, 1), 0)
+			key, _ := widgetContentL1Key(gvr, ns, name, -1, -1, nil)
 			if key == "" {
 				t.Fatal("PRECONDITION: widgetContent layer must be live (empty key)")
 			}
@@ -569,12 +570,12 @@ func TestIssue450_DrainWidgetContentPut_DeclinesOnSecretRead(t *testing.T) {
 
 			sensBefore, extBefore, uafBefore := sensitiveSkipped398(), cache.ExternalSkippedPut(), cache.WidgetsUAFPutDeclined()
 			iterateApiRefPages(drainCtx, newPhase1Walker(saRC, psAuthnNS), wcr.DeepCopy(), h1WidgetGVR,
-				fakePage1Driven(), 1, newPrewarmPagination(5, 1), psAuthnNS)
+				fakePage1Driven(), 1, newPrewarmPagination(5, 1), nil, psAuthnNS)
 			if !resolved {
 				t.Fatal("PRECONDITION: the drain never reached the page resolve")
 			}
 
-			key, _ := widgetContentL1Key(h1WidgetGVR, h1NS, h1WName, 5, 2)
+			key, _ := widgetContentL1Key(h1WidgetGVR, h1NS, h1WName, 5, 2, nil)
 			if key == "" {
 				t.Fatal("PRECONDITION: widgetContent layer must be live (empty key)")
 			}
