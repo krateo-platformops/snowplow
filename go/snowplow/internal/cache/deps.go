@@ -895,6 +895,10 @@ type DepTracker struct {
 	// GVRs that ever produced a type event.
 	gvrLastTypeBump sync.Map
 
+	// gvrRemovedAt — #1921: where the sequence stood when the GVR was last taken away,
+	// gvr -> uint64 (noteTypeRemoved, content_stamp.go).
+	gvrRemovedAt sync.Map
+
 	// totalRecords is the global record count — bounded by maxRecords.
 	totalRecords atomic.Int64
 	maxRecords   int64
@@ -2582,6 +2586,7 @@ func (d *DepTracker) OnResourceTypeRemoved(gvr schema.GroupVersionResource) int 
 	if d == nil {
 		return 0
 	}
+	d.noteTypeRemoved(gvr)            // #1921: before the sequence moves
 	d.bumpResourceTypeGen(gvr, false) // #375 R1/R2: handler-only, BEFORE the fan-out
 	matched := d.collectTypeMatches(gvr, false /* listOnly */)
 	return d.dirtyMarkResourceType("CRD_DELETE", gvr, matched)

@@ -724,6 +724,12 @@ func apistageContentServeAttempt(
 		// #1054 — the request's content_read phase: the store lock, an
 		// incremental cell's snapshot drain, the stale-debt registry.
 		defer slowcall.Start(ctx, slowcall.PhaseContentRead).End()
+		// #1921 — the type was taken away after this cell was read. Before the stale
+		// serve below: that one promises a replacement, and this cell gets none.
+		if cache.ContentOutlivedType(store, k, gvr) {
+			fillReason = contentFillKnownStale
+			return nil, false
+		}
 		// #710 PR-2b (D2, owner ruling "show then replace") — an ARMABLE customer
 		// read of a KNOWN-STALE cell is served the cell at once and opens (or
 		// joins) its debt: an immediate refill at top priority, then a push to

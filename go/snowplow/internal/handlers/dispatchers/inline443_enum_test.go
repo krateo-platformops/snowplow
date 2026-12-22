@@ -209,6 +209,7 @@ var cacheAllow443 = map[string]cacheClass443{
 	"ContentCoordinateMovedSince": readOnly443,
 	// #765 — the content stamp: pure seq reads/compares.
 	"ContentStampCovers": readOnly443, "RefreshTriggerAsOf": readOnly443,
+	"ContentOutlivedType":        readOnly443, // #1921: a seq compare and a peek
 	"ViewedRefreshFromContext":   readOnly443, // #799 fix 1: a ctx read
 	"DemandRevalidationDeadline": readOnly443,
 	// #710 PR-2a — the content-fill admission gate reads the shared ceiling and
