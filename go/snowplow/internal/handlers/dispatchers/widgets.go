@@ -9,7 +9,6 @@ import (
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/env"
 	"github.com/krateo-platformops/plumbing/http/response"
-	"github.com/krateo-platformops/plumbing/maps"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
 	"github.com/krateo-platformops/snowplow/internal/handlers/util"
@@ -508,13 +507,9 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	traceId := xcontext.TraceId(ctx, false)
-	if traceId != "" {
-		err := maps.SetNestedField(res.Object, traceId, "status", "traceId")
-		if err != nil {
-			log.WarnContext(ctx, "unable to set traceId in status", redact.UpstreamErr(err))
-		}
-	}
+	// #1892 — nothing of this one request goes into res: the bytes encoded below
+	// are both the answer and the stored cell, which other requests are served
+	// and the next refresh is compared with.
 
 	// #72 inline-rendered-children PRODUCER (Phase 1, default-off): embed any
 	// inline+allowed+GET resourcesRefs child's resolved envelope into

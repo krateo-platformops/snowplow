@@ -2,33 +2,23 @@ package resourcesrefs
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 )
 
+// verbOrder is the order a reference that names no verb lists its entries in.
+// It is fixed (#1888): the entries are part of the stored body, and Go walks a
+// map in random order. The read comes first because the frontend takes the
+// first allowed entry with the reference's id.
+var verbOrder = []string{"get", "create", "update", "patch", "delete"}
+
+// mapVerbs returns the kube verb of a known HTTP method, and every verb, in
+// verbOrder, for an empty or unknown one.
 func mapVerbs(verb string) []string {
-	all := []string{}
-	x, ok := restToKube[strings.ToUpper(verb)]
-	if ok {
-		all = append(all, x)
-		return all
+	if x, ok := restToKube[strings.ToUpper(verb)]; ok {
+		return []string{x}
 	}
-
-	for k := range kubeToREST {
-		if !contains(all, k) {
-			all = append(all, k)
-		}
-	}
-
-	return all
-}
-
-func contains(slice []string, str string) bool {
-	for _, s := range slice {
-		if s == str {
-			return true
-		}
-	}
-	return false
+	return slices.Clone(verbOrder)
 }
 
 var (

@@ -487,6 +487,9 @@ func Resolve(ctx context.Context, opts ResolveOptions) (map[string]any, error) {
 			noteSensitiveMemoStoreSkipped()
 			return // #398: never memoise a body produced from a sensitive read
 		}
+		if memoEffects.Retryable() {
+			return // #1902: a failed resolve is run again, by its retry and by each sibling
+		}
 		// #411: the RESTAction CR is the body's first dep, but objects.Get
 		// Records it under l1Key BEFORE the capture opens, so on the
 		// unpaginated path (real restactions.Resolve, no raKey edge replay) it
