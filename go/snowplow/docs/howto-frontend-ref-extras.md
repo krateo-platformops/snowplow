@@ -42,13 +42,18 @@ An item without extras has no `extras` key, as before.
 `extras` is **not** in `path`. Request the child at that `path` with
 `?extras=<JSON of the item's extras>`, the same way the SPA sends any extras.
 
-Nested extras context: the item's extras win over the extras inherited from the
-enclosing subtree on a shared key (inner over outer). This is the same
-precedence the server uses for an inline child (`rendered`). The server starts
-from the extras the PARENT declares in `spec.keyExtras` (it drops the others
-before it resolves the parent, #1793), so `rendered` equals what the child's own
-`/call?extras=` returns when the inherited extras the child reads are declared by
-the parent too.
+The item's extras win over the extras the page itself sends (route, query,
+drawer) on a shared key.
+
+**They belong to that one read.** The child's own children are not sent them.
+Snowplow warms the cells on that rule. A widget that wants a value further down
+passes it on in its own refs, for example
+`extras: { currency: "${ .currency }" }` in its `resourcesRefsTemplate`.
+
+An **inline** child is resolved by the server, with the request extras its parent
+declares in `spec.keyExtras` and the item's own over them. So an inline child of a
+widget that was itself read with item extras sees those too, when the parent
+declares them. A child the SPA reads does not.
 
 The `/refreshes` coordinates must carry the same `extras` the read carried,
 because the refresh key is built from the coordinates the client sends.
@@ -89,9 +94,18 @@ is walked in full and no longer lists a value (a currency removed from a list),
 the cell for that value stops being warmed. A walk that failed or stopped early
 removes nothing.
 
-When snowplow warms a page, the extras a parent was read with, and declares, reach
-its children: a child gets them with its own item's extras laid over them (the item
-wins on a shared key), the same rule the frontend applies to a nested context.
+## 3b. What is not warmed
+
+These are read cold the first time. The answer is correct and is cached then.
+
+- **A widget inside itself.** Warming does not go into a widget that is already on
+  the path from the page's root, whatever its extras. The second level of a tree
+  built from one repeated widget, and a link that opens the enclosing widget with
+  another value (a "next month" button), are filled by the first request.
+- **A value computed from the viewer's identity** (`${ .username }` in a widget that
+  declares `identityContext`). Let the child declare `identityContext` instead: its
+  cell is then warmed for each viewer.
+- **A child RESTAction** reached with extras (#1800).
 
 ## 4. When the item is refused
 
