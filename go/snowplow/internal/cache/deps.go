@@ -2170,8 +2170,10 @@ func (d *DepTracker) keyDepsIncomplete(l1Key string) bool {
 // the dep-event sequence after seq (#1724 P3). Every informer event stamps its
 // buckets whether or not a dirty-mark followed (bumpCoordinateGen), so this is
 // the state-derived witness of a change a mark may have missed. A narrowable
-// list edge (*edgeInterest) is skipped: its marks are filtered on purpose
-// (#603), so a bump there proves nothing about a missed mark. Lock-free.
+// list edge (*edgeInterest) is not judged by object events: their marks are
+// filtered on purpose (#603), so a bump there proves nothing about a missed mark.
+// A type event (#1787: snowplow now watches the type, or it was removed) marks
+// every edge and is never filtered, so there it does. Lock-free.
 func (d *DepTracker) keyDepsMovedSince(l1Key string, seq uint64) bool {
 	if d == nil || l1Key == "" {
 		return false
@@ -2183,7 +2185,8 @@ func (d *DepTracker) keyDepsMovedSince(l1Key string, seq uint64) bool {
 	moved := false
 	dsI.(*depSet).deps.Range(func(k, v any) bool {
 		if _, narrowable := v.(*edgeInterest); narrowable {
-			return true
+			moved = d.gvrLastTypeBumpSeq(k.(DepKey).GVR) > seq
+			return !moved
 		}
 		if d.depMovedSince(k.(DepKey), seq) {
 			moved = true

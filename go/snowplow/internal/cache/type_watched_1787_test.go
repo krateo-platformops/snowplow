@@ -19,6 +19,9 @@ package cache
 //	E6  a panic during the event costs this one event: the process lives, it is
 //	    counted with the others, and the next event marks as usual
 //	E7  the event ends with its watcher: Stop waits for it
+//	E8  a page the panicking event did not reach is found by the reaper's check, also
+//	    when it only lists the type and its interest in the list can be narrowed; an
+//	    object event still says nothing about such a page there
 //
 // Mutations: listed in the package that ran them (#1787).
 
@@ -295,5 +298,53 @@ func TestIssue1787_E7_TheEventEndsWithItsWatcher(t *testing.T) {
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatal("Stop never returned")
+	}
+}
+
+// The normal page that lists a type depends on it by a narrowable list edge (#603), which
+// the reaper's check for missed marks does not judge by object events.
+// Mutation: do not judge it by type events either → RED.
+func TestIssue1787_E8_APageThePanickingEventDidNotReachIsFound(t *testing.T) {
+	defer withCleanDepWatch(t)()
+	c, _ := t1724Store(t, 10)
+	page := t.Name()
+	t1724Put(t, c, page, nil, false) // while the snapshot of the rights is complete
+	f := newFix1787(t)
+	var queued []string
+	oldEnqueue, oldOpen := missedMarkEnqueue, missedMarkWindowOpen
+	missedMarkEnqueue = func(k string) { queued = append(queued, k) }
+	missedMarkWindowOpen = func(string) bool { return false } // no mark arrived
+	t.Cleanup(func() { missedMarkEnqueue, missedMarkWindowOpen = oldEnqueue, oldOpen })
+
+	Deps().RecordListNarrowable(context.Background(), page, f.gvr, "ns")
+	if Deps().edgeInterestOf(page, DepKey{GVR: f.gvr, Namespace: "ns", Name: listWildcard}) == nil {
+		t.Fatal("PRECONDITION: the page's list dependency is not a narrowable one")
+	}
+	t1724StampResolveStart(c, page, DepGenEpochNow())
+	c.ReapPastMaxEntryAgeForTest()
+	if len(queued) != 0 {
+		t.Fatalf("CONTROL: nothing happened and the check queued %v", queued)
+	}
+
+	before := DepWatchStatsSnapshot().DeleteWorkerPanics
+	Deps().SetRefreshHook(func(string, schema.GroupVersionResource) { panic("simulated fault inside the watched event") })
+	f.register(t)
+	f.rw.WaitTypesWatchedForTest(t, f.gvr)
+	Deps().SetRefreshHook(nil)
+	if got := DepWatchStatsSnapshot().DeleteWorkerPanics - before; got != 1 {
+		t.Fatalf("PRECONDITION: the event panicked %d times, want once", got)
+	}
+	c.ReapPastMaxEntryAgeForTest()
+	if len(queued) != 1 || queued[0] != page {
+		t.Errorf("RED #1787: the event ended in a panic before it reached the page, and one walk of the check queued %v, want the page", queued)
+	}
+
+	// Resolved again: the type event is behind it, and an object event is not judged.
+	queued = nil
+	t1724StampResolveStart(c, page, DepGenEpochNow())
+	Deps().bumpCoordinateGen(f.gvr, "ns", "obj")
+	c.ReapPastMaxEntryAgeForTest()
+	if len(queued) != 0 {
+		t.Errorf("CONTROL: an object event on a list whose marks are filtered on purpose queued %v", queued)
 	}
 }
