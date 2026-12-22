@@ -2053,7 +2053,7 @@ func navWidgetEndpointKey(ref templatesv1.ObjectReference) string {
 }
 
 // takeRESTActionChild (#1850) classifies a declared child by the handler that
-// serves its /call path: HandlerKey, the routing the /call dispatcher applies
+// serves its /call path: templatesv1.RouteKey, the routing the /call dispatcher applies
 // (handlers.Dispatcher), not a second classifier. A child the RESTAction handler
 // serves is a RESTAction, not a widget. Resolving it as a widget failed on every
 // walk (phase1.walk.child_resolve_failed) and left its nav boundary unknown, so
@@ -2069,10 +2069,11 @@ func (w *phase1Walker) takeRESTActionChild(ctx context.Context, child navChildRe
 	// The dispatcher routes on the parsed group version as it is, a parse error
 	// included (a zero GroupVersion): so does this.
 	gv, _ := schema.ParseGroupVersion(ref.APIVersion)
-	if HandlerKey(gv, ref.Resource) != restActionsHandlerKey {
+	gvr := gv.WithResource(ref.Resource)
+	if templatesv1.RouteKey(gvr) != templatesv1.RouteRESTActions {
 		return false
 	}
-	w.navWidgetHarvester.harvestRESTActionChild(gv.WithResource(ref.Resource), ref.Namespace, ref.Name,
+	w.navWidgetHarvester.harvestRESTActionChild(gvr, ref.Namespace, ref.Name,
 		prewarmPaginationFor(ctx, child.Path))
 	return true
 }

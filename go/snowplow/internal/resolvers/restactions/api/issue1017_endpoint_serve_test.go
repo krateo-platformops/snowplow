@@ -60,6 +60,9 @@ const (
 	ns1017     = "krateo-system"
 	remote1017 = "remote-cluster-1017"
 	path1017   = "/apis/widgets.krateo.io/v1/namespaces/team-a/widgets"
+	// raPath1017 is a single RESTAction: an object the resolve:true gate
+	// admits (templates.RouteKey), so the own-cluster mark is what decides.
+	raPath1017 = "/apis/templates.krateo.io/v1/namespaces/team-a/restactions/ra-team-a"
 )
 
 // ownClusterCtx marks ctx the way runStage marks a stage whose endpoint is
@@ -239,9 +242,9 @@ func TestIssue1017_C_ARemoteResolveTrueIsNotResolvedInProcess(t *testing.T) {
 	ctx, local, remote := setup1017(t)
 	stub := &seamStub{ret: []byte(`{"kind":"RESTAction","status":{"from":"local-in-process"}}`)}
 	stub.install(t)
-	// A single widget by name: the in-process resolve's resource gate admits
-	// any "widgets" resource, and this GVR's informer is the local one.
-	stage := remoteStage1017("ra", path1017+"/widget-team-a")
+	// A single RESTAction by name: the in-process resolve's gate admits it, so
+	// only the endpointRef can keep it from being resolved here.
+	stage := remoteStage1017("ra", raPath1017)
 	stage.Resolve = ptr.To(true)
 	r0 := remote.n()
 	got := resolve1017(t, ctx, local.srv.URL, stage)
@@ -492,7 +495,7 @@ func TestIssue1017_R3_AnOwnClusterResolveTrueIsStillResolvedInProcess(t *testing
 	ctx, local, _ := setup1017(t)
 	stub := &seamStub{ret: []byte(`{"kind":"Widget","status":{"from":"in-process"}}`)}
 	stub.install(t)
-	got := resolve1017(t, ctx, local.srv.URL, &templates.API{Name: "own", Path: path1017 + "/widget-team-a",
+	got := resolve1017(t, ctx, local.srv.URL, &templates.API{Name: "own", Path: raPath1017,
 		Resolve: ptr.To(true), ContinueOnError: ptr.To(true), ErrorKey: ptr.To("ownErr")})
 	if stub.calls.Load() != 1 || !strings.Contains(got, "in-process") {
 		t.Fatalf("#1017 R3 RED: an own-cluster resolve:true GET was not resolved in process (seam calls %d, result %s)", stub.calls.Load(), got)
@@ -566,7 +569,7 @@ func TestR1019_N1_NestedRemoteStageInheritsNoOwnClusterMark(t *testing.T) {
 	}
 	t.Cleanup(func() { nestedCallResolver = prev })
 	r0 := remote.n()
-	_ = resolve1017(t, ctx, local.srv.URL, &templates.API{Name: "outer", Path: path1017 + "/widget-team-a",
+	_ = resolve1017(t, ctx, local.srv.URL, &templates.API{Name: "outer", Path: raPath1017,
 		Resolve: ptr.To(true), ContinueOnError: ptr.To(true), ErrorKey: ptr.To("outerErr")})
 	if inner == "" {
 		t.Fatal("setup: the outer own-cluster stage did not resolve in process")
