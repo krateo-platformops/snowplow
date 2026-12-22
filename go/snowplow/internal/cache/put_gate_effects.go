@@ -123,6 +123,24 @@ func (c *PutGateCapture) Effects() PutGateEffects {
 	}
 }
 
+// Retryable reports that the capture's resolves produced a result the Put gate
+// declines only for now (PutDeclineTransient: a stage error that is not a
+// per-identity denial, with no external touch): the same resolve run again may
+// succeed. It is read where a result would be shared (#1902): sharing it would
+// hand the retry, and every sibling, the failed answer back. A permanent decline
+// (a declared write, an external touch) is not retryable and is shared: no
+// resolve of it is ever stored, and running it again only repeats its dials.
+// nil-receiver-safe.
+func (c *PutGateCapture) Retryable() bool {
+	if c == nil {
+		return false
+	}
+	// No class: whether a denial may be stored in an identity-free cell is the
+	// hitter's own Put's question, which it decides from the replayed effects.
+	v := PutGateVerdict(PutGateSinks{Stage: c.stage, Forbidden: c.forbidden, External: c.external}, "")
+	return v.decision == PutDeclineTransient
+}
+
 // Replay records e on the sinks ctx carries (and their ancestors), as if the
 // resolve that produced e had run under ctx. Sinks ctx does not carry are
 // skipped, exactly as the producing resolve's bumps would have been.
