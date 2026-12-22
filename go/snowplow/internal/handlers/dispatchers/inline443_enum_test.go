@@ -211,6 +211,7 @@ var cacheAllow443 = map[string]cacheClass443{
 	"ContentStampCovers": readOnly443, "RefreshTriggerAsOf": readOnly443,
 	// #1928 — the age of a content copy, compared and noted on the resolve's own sinks.
 	"AcceptContentCopy": readOnly443, "NoteContentAsOf": readOnly443, "CopyAgesFromContext": readOnly443,
+	"ContentTypeChanged":         readOnly443, // #1921: a seq compare
 	"ViewedRefreshFromContext":   readOnly443, // #799 fix 1: a ctx read
 	"DemandRevalidationDeadline": readOnly443,
 	// #710 PR-2a — the content-fill admission gate reads the shared ceiling and
@@ -402,8 +403,8 @@ var cacheAllow443 = map[string]cacheClass443{
 // callerAllow443: for each gatedAtCaller symbol, the "<file>:<func>" sites
 // allowed to use it. Each listed function must contain a cache.Inert check.
 var callerAllow443 = map[string][]string{
-	"ServeCell":                                   {"apistage.go:apistageContentServeAttempt", "apistage_stale_debt.go:serveStaleWithDebt", "ra_full_list.go:raFullListServe"},
-	"ServeCellAccept":                             {"apistage.go:apistageContentServeAttempt"},
+	"ServeCell":                                   {"ra_full_list.go:raFullListServe"},
+	"ServeCellAccept":                             {"apistage.go:apistageContentServeAttempt", "apistage_stale_debt.go:serveStaleWithDebt"},
 	"BeginListCell":                               {"apistage.go:apistageContentServeAttempt", "cluster_list.go:populateClusterListCellSync"},
 	"ListCellFill.Anchor":                         {"apistage.go:apistageContentServeAttempt", "cluster_list.go:populateClusterListCellSync"},
 	"ListCellFill.Abandon":                        {"apistage.go:apistageContentServeAttempt", "cluster_list.go:populateClusterListCellSync"},

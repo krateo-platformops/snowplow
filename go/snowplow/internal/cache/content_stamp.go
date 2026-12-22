@@ -109,11 +109,19 @@ func ContentStampCovers(gvr schema.GroupVersionResource, namespace, name string,
 // An accepted copy sets the floor its reader's own write is checked against (NoteContentAsOf).
 func AcceptContentCopy(ctx context.Context, e *ResolvedEntry, gvr schema.GroupVersionResource, namespace, name string) bool {
 	if e == nil || !e.hasResolveStart || ContentCoordinateMovedSince(gvr, namespace, name, e.resolveStart) ||
-		Deps().gvrLastTypeBumpSeq(gvr) > e.resolveStart {
+		ContentTypeChanged(e, gvr) {
 		return false
 	}
 	NoteContentAsOf(ctx, gvr, namespace, name, e.resolveStart)
 	return true
+}
+
+// ContentTypeChanged reports whether e's type went away, or came, after the resolve that
+// stored e began. For a type that went away e is no input for anybody, also not for a
+// customer who may be shown an old copy that is about to be replaced (#710): its refresh is
+// answered from the type's informer, which is gone, so the replacement never comes (#1921).
+func ContentTypeChanged(e *ResolvedEntry, gvr schema.GroupVersionResource) bool {
+	return e != nil && Deps().gvrLastTypeBumpSeq(gvr) > e.resolveStart
 }
 
 // NoteContentAsOf tells the resolves of ctx that what they read for (gvr, namespace,
