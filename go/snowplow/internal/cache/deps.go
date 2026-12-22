@@ -1197,7 +1197,7 @@ func (d *DepTracker) recordInternalMode(ctx context.Context, l1Key string, dk De
 		d.tapCapture(l1Key, dk)
 	}
 	// Forward: DepKey -> *keySet[l1Key]
-	ks, held := d.enterBucket(dk, l1Key)
+	ks, edge, held := d.enterBucket(dk, l1Key)
 	if held {
 		// #603 PR-2 — a plain re-record widens a narrowable list edge for good.
 		// The reverse value may not be in place yet (the committing Record is
@@ -1218,7 +1218,15 @@ func (d *DepTracker) recordInternalMode(ctx context.Context, l1Key string, dk De
 		// write would find no identity to compare and take the full check.
 		if ownSink != nil {
 			if dsI, ok := d.reverse.Load(l1Key); ok {
-				ownSink.noteOwnDepSet(dsI.(*depSet))
+				ds := dsI.(*depSet)
+				ownSink.noteOwnDepSet(ds)
+				if edge != any(ds) {
+					// #1916 — the edge belongs to another edge set than the key's current
+					// one: a strip has taken the old set and has not reached this edge yet,
+					// or another record of it is not finished. It may go, and the set we
+					// noted would not show it.
+					ownSink.ownStripped.Store(true)
+				}
 			} else {
 				// No edge set to name (another record is between its forward and
 				// reverse inserts, or a strip just removed it): this resolve cannot
@@ -1287,7 +1295,9 @@ func (d *DepTracker) recordInternalMode(ctx context.Context, l1Key string, dk De
 	// is resurrected. A depSet created HERE learns the class from a resident
 	// entry (content cells record AFTER their Put, so no class note reached
 	// them); a busy store lock just defers that to the next store's note.
-	ks.keys.CompareAndSwap(l1Key, struct{}{}, ds)
+	if !ks.keys.CompareAndSwap(l1Key, struct{}{}, ds) && ownSink != nil {
+		ownSink.ownStripped.Store(true) // #1916: ds may be younger than that strip and not show it
+	}
 	if !loadedDS {
 		d.storeMu.RLock()
 		store := d.store
@@ -1301,14 +1311,15 @@ func (d *DepTracker) recordInternalMode(ctx context.Context, l1Key string, dk De
 }
 
 // enterBucket puts l1Key into dk's bucket. held reports that the key was in it
-// already; otherwise this call added it, and it holds one place there.
+// already, with the value its edge carries (the key's *depSet, or the placeholder);
+// otherwise this call added it, and it holds one place there.
 //
 // It ends (#1916): a retry follows only a bucket that died after this call loaded
 // it, and it takes that bucket out of the index itself, so the next turn meets
 // another one. A bucket dies only when its last place is given back, so for every
 // retry other goroutines took and gave back a place on this very coordinate in the
 // meantime. Nobody waits for anybody.
-func (d *DepTracker) enterBucket(dk DepKey, l1Key string) (ks *keySet, held bool) {
+func (d *DepTracker) enterBucket(dk DepKey, l1Key string) (ks *keySet, edge any, held bool) {
 	for {
 		ksI, ok := d.forward.Load(dk)
 		if !ok {
@@ -1326,18 +1337,18 @@ func (d *DepTracker) enterBucket(dk DepKey, l1Key string) (ks *keySet, held bool
 			storeMaxSeq(&ks.lastBumpSeq, d.gvrLastBumpSeq(dk.GVR))
 			ks.floored.Store(true)
 		}
-		if _, held = ks.keys.Load(l1Key); held {
-			return ks, true // the common case, a refresh that reads what it read before
+		if edge, held = ks.keys.Load(l1Key); held {
+			return ks, edge, true // the common case, a refresh that reads what it read before
 		}
 		fireDepRecordHook("loaded", l1Key)
 		if !ks.reserve() {
 			d.dropDeadBucket(dk, ks)
 			continue
 		}
-		if _, held = ks.keys.LoadOrStore(l1Key, struct{}{}); held {
+		if edge, held = ks.keys.LoadOrStore(l1Key, struct{}{}); held {
 			d.leaveBucket(dk, ks) // another record of the same edge was faster
 		}
-		return ks, held
+		return ks, edge, held
 	}
 }
 
@@ -1364,8 +1375,9 @@ func (d *DepTracker) dropDeadBucket(dk DepKey, ks *keySet) {
 // depRecordHook is a test seam (nil in production), fired where another goroutine
 // can come between two steps of a record: "published" (a new bucket is in the index,
 // without its floor), "loaded" (a bucket is loaded, the key not in it), "entered"
-// (the key is in, the record not finished) and "capped" (the cap refused the record).
-// Not fired for an edge the key holds already.
+// (the key is in, the record not finished) and "capped" (the cap refused the record),
+// none of them for an edge the key holds already; and in a strip: "stripped" (the key's
+// edge set is gone, its edges are still in the buckets).
 var depRecordHook atomic.Pointer[func(stage, l1Key string)]
 
 func fireDepRecordHook(stage, l1Key string) {
@@ -2906,6 +2918,7 @@ func (d *DepTracker) RemoveL1Key(l1Key string) {
 	if !ok {
 		return
 	}
+	fireDepRecordHook("stripped", l1Key)
 	// #883 — the resolved cache evicted or deleted l1Key (this is its only strip
 	// funnel): the resolve memo entries that served only this key go with it.
 	notifyResolveMemosL1Gone(l1Key)
