@@ -151,76 +151,100 @@ func TestIssue643_F3c_DeletedRESTActionDropsItsMarks(t *testing.T) {
 
 // h643IterExtra is the F3d unit: s0 LISTs the internal things, s1 makes one
 // external call per item.
-var h643IterExtra = h643Extra{
-	widget: "iter-w", ra: "iter-ra", external: true,
-	api: []any{
-		map[string]any{"name": "s0", "verb": "GET",
-			"path": "/apis/" + h643ThingsGVR.Group + "/" + h643ThingsGVR.Version + "/namespaces/" + h643NS + "/" + h643ThingsGVR.Resource},
-		func() map[string]any {
-			st := h643ExtStage("s1", `${ "/ext/fast/iter/" + .metadata.name }`)
-			st["dependsOn"] = map[string]any{"name": "s0", "iterator": ".s0.items"}
-			return st
-		}(),
-	},
+var h643IterExtra = h643IterExtraFrom("", ".s0.items", `${ "/ext/fast/iter/" + .metadata.name }`)
+
+// h643IterNamedExtra is the same unit over one object read by name, thing-0, whose
+// spec.calls says what s1 calls.
+var h643IterNamedExtra = h643IterExtraFrom("/thing-0", ".s0.spec.calls", `${ "/ext/fast/iter/" + . }`)
+
+func h643IterExtraFrom(object, iterator, path string) h643Extra {
+	calls := h643ExtStage("s1", path)
+	calls["dependsOn"] = map[string]any{"name": "s0", "iterator": iterator}
+	return h643Extra{widget: "iter-w", ra: "iter-ra", external: true, api: []any{
+		h643OwnStage("s0", "/apis/"+h643ThingsGVR.Group+"/"+h643ThingsGVR.Version+"/namespaces/"+h643NS+"/"+h643ThingsGVR.Resource+object),
+		calls,
+	}}
 }
 
-// h643F3dCell finds the apistage content cell holding the h643things LIST,
+// h643F3dCell finds the apistage content cell holding the h643things LIST (name ""), or
+// the thing of that name,
 // straight from the store (independent of whether any mark noted it, so the
 // note-removal mutation runs to its end instead of stopping here).
-func h643F3dCell(t *testing.T) (key string, inputs cache.ResolvedKeyInputs) {
+func h643F3dCell(t *testing.T, name string) (key string, inputs cache.ResolvedKeyInputs) {
 	t.Helper()
 	store := cache.ResolvedCache()
 	for _, k := range store.KeysForTest() {
 		e, ok := store.GetNoTouch(k)
 		if ok && e != nil && e.Inputs != nil && e.Inputs.CacheEntryClass == cache.CacheEntryClassApistage &&
-			e.Inputs.Resource == h643ThingsGVR.Resource && e.Inputs.Name == "" {
+			e.Inputs.Resource == h643ThingsGVR.Resource && e.Inputs.Name == name {
 			return k, *e.Inputs
 		}
 	}
-	t.Fatal("precondition: no apistage content cell holds the h643things list")
+	t.Fatalf("precondition: no apistage content cell holds h643things %q", name)
 	return "", cache.ResolvedKeyInputs{}
 }
 
 type h643F3dHow int
 
 const (
-	h643F3dRefresh h643F3dHow = iota // the real refresher re-Put of the list cell
+	h643F3dRefresh h643F3dHow = iota // the real refresher re-Put of the cell
 	h643F3dEvict                     // the cell evicted (a refresh drop / TTL)
 )
 
-// h643F3d: boot marks iter-w (2 external dials per cohort); the list is
-// emptied; pass A and pass B run before the refresher has touched the list cell;
-// then the cell is refreshed (or evicted); pass C must Put iter-w with 0 dials.
-// covered: every mark was taken over the stored list cell, not over a read of the list.
+// h643F3d: boot marks iter-w (2 external dials per cohort); what it iterates over is
+// emptied; pass A and pass B run before the refresher has touched the shared cell; then
+// the cell is refreshed (or evicted); pass C must Put iter-w with 0 dials.
 // Returns pass B's and pass C's dials and how many iter-w cells pass C Put.
-func h643F3d(t *testing.T, how h643F3dHow, covered bool, mutate func()) (dialsB, dialsC, putC int) {
+func h643F3d(t *testing.T, how h643F3dHow, named bool, mutate func()) (dialsB, dialsC, putC int) {
 	t.Helper()
 	// #854 — these arms pin the PLAIN list cell, whose refresh re-Puts it (a new
 	// putSeq retires the mark). The incremental cell's twin, where the refresh
 	// drains a new generation (a new body identity) and Puts nothing, is
 	// list_cell_854_f3d_test.go.
 	t.Cleanup(cache.SetListCellAnchoringForTest(false))
-	return h643F3dRun(t, how, covered, mutate, nil)
+	return h643F3dRun(t, how, named, mutate, nil)
 }
 
 // h643F3dRun is h643F3d's scenario. onRefresh, when non-nil, replaces the
 // plain-cell refresh precondition (a new putSeq) with the caller's own checks
 // around the real apistage refresh (the #854 incremental twin).
 //
-// Two kinds of marks, because each of the two checks that retire a mark sees only one:
-//   - at boot the reads fill the list cell or join that fill; none is served by it: these
-//     marks are UNCOVERED, and the moved list itself retires them (d4);
-//   - covered = true takes every mark again while the cell is stored and current. Such a
-//     mark stands for the cell, holds while the cell is the same one, and only the check
-//     of the served cell retires it.
+// Each of the two checks that retire a mark is the only one that can in one of two cases:
 //
-// Before #1928 the second kind came by itself: a pass after the deletes was still served
-// the old cell. Now it reads the emptied list, so the arm takes these marks before them.
-func h643F3dRun(t *testing.T, how h643F3dHow, covered bool, mutate func(), onRefresh func(cellKey string, refresh func())) (dialsB, dialsC, putC int) {
+//   - named = false, iter-w iterates over the LIST. d4 judges a list dependency, so the
+//     deletes retire the marks in pass A. It finds the cell older than the deletes, reads
+//     the emptied list and Puts iter-w (#1928).
+//   - named = true, iter-w iterates over what ONE object says, read by name. The served
+//     cell stands for that object, so d4 leaves it out (cache.DepsMovedSinceUncovered).
+//     The marks hold while the cell is the same one, and only the check of the served
+//     cell retires them, once the refresh has stored the new object. Without it they
+//     would hold for good.
+//
+// Before #1928 the list was enough for both: pass A was still served the old cell and took
+// marks later than the deletes, which d4 could not see. No pass is served that any more.
+func h643F3dRun(t *testing.T, how h643F3dHow, named bool, mutate func(), onRefresh func(cellKey string, refresh func())) (dialsB, dialsC, putC int) {
 	t.Helper()
-	env := h643Setup(t, h643Opts{cohorts: h643K, internal: 1, things: 2, extra: []h643Extra{h643IterExtra}})
+	extra, object := h643IterExtra, ""
+	if named {
+		extra, object = h643IterNamedExtra, "thing-0"
+	}
+	env := h643Setup(t, h643Opts{cohorts: h643K, internal: 1, things: 2, extra: []h643Extra{extra}})
 	h643Budget(t, nil)
 	RegisterRefreshHandlers(nil)
+	setCalls := func(calls ...any) {
+		t.Helper()
+		before, thing := cache.DepGenEpochNow(), h643Thing(object)
+		thing.Object["spec"] = map[string]any{"calls": append([]any{}, calls...)}
+		if _, err := env.dyn.Resource(h643ThingsGVR).Namespace(h643NS).Update(context.Background(), thing, metav1.UpdateOptions{}); err != nil {
+			t.Fatalf("update %s: %v", object, err)
+		}
+		h643WaitFor(t, "the event of "+object, func() bool {
+			return cache.ContentCoordinateMovedSince(h643ThingsGVR, h643NS, object, before)
+		})
+	}
+	if named {
+		setCalls("a", "b")
+	}
 	if d := env.pass(prewarmScope{kind: scopeKindBoot}); d != h643K*2 {
 		t.Fatalf("precondition: boot dialled %d, want %d (2 items × K cohorts) (dials=%v)", d, h643K*2, env.ep.byPath())
 	}
@@ -228,11 +252,9 @@ func h643F3dRun(t *testing.T, how h643F3dHow, covered bool, mutate func(), onRef
 	if len(keys) != h643K {
 		t.Fatalf("precondition: %d iter-w marks, want %d", len(keys), h643K)
 	}
-	var allDeps []cache.DepKey
 	recorded := false
 	for _, k := range keys {
 		m, _ := cache.EngineDeclinedExternalSet().Lookup(k)
-		allDeps = append(allDeps, m.Deps...)
 		for _, dk := range m.Deps {
 			if dk.GVR == h643ThingsGVR {
 				recorded = true
@@ -240,10 +262,12 @@ func h643F3dRun(t *testing.T, how h643F3dHow, covered bool, mutate func(), onRef
 		}
 	}
 	if !recorded {
-		t.Fatalf("STOP (d4 precondition): no iter-w mark captured a dep on %s — the informer-served LIST did not land in the dep-gen sink", h643ThingsGVR)
+		t.Fatalf("STOP (d4 precondition): no iter-w mark captured a dep on %s — the informer-served read did not land in the dep-gen sink", h643ThingsGVR)
 	}
-	cellKey, cellInputs := h643F3dCell(t)
-	if covered {
+	cellKey, cellInputs := h643F3dCell(t, object)
+	if named {
+		// At boot some reads fill the cell or join that fill. Take every mark again, now
+		// that the cell is stored and current: each then stands for the cell.
 		for _, k := range keys {
 			cache.EngineDeclinedExternalSet().Unmark(k)
 		}
@@ -253,7 +277,7 @@ func h643F3dRun(t *testing.T, how h643F3dHow, covered bool, mutate func(), onRef
 		for _, k := range keys {
 			m, ok := cache.EngineDeclinedExternalSet().Lookup(k)
 			if !ok || !slices.ContainsFunc(m.Served, func(sc cache.ServedCell) bool { return sc.Key == cellKey }) {
-				t.Fatalf("precondition: a mark taken while the list cell is stored does not stand for it (marked=%v)", ok)
+				t.Fatalf("precondition: a mark taken while the cell is stored does not stand for it (marked=%v)", ok)
 			}
 		}
 	}
@@ -261,24 +285,28 @@ func h643F3dRun(t *testing.T, how h643F3dHow, covered bool, mutate func(), onRef
 		mutate()
 	}
 
-	// The epoch is stamped BEFORE the deletes: the dep-event worker bumps it
-	// asynchronously, so a stamp read after them can already include both delete
-	// events and stamp+2 would then never be reached.
-	stamp := cache.DepGenEpochNow()
-	for i := 0; i < 2; i++ {
-		if err := env.dyn.Resource(h643ThingsGVR).Namespace(h643NS).Delete(context.Background(), "thing-"+itoaLine(i), metav1.DeleteOptions{}); err != nil {
-			t.Fatalf("delete thing-%d: %v", i, err)
+	if named {
+		setCalls()
+	} else {
+		// The epoch is stamped BEFORE the deletes: the dep-event worker bumps it
+		// asynchronously, so a stamp read after them can already include both delete
+		// events and stamp+2 would then never be reached.
+		stamp := cache.DepGenEpochNow()
+		for i := 0; i < 2; i++ {
+			if err := env.dyn.Resource(h643ThingsGVR).Namespace(h643NS).Delete(context.Background(), "thing-"+itoaLine(i), metav1.DeleteOptions{}); err != nil {
+				t.Fatalf("delete thing-%d: %v", i, err)
+			}
 		}
+		h643WaitFor(t, "the informer to serve the emptied list and its dep events", func() bool {
+			return len(env.rw.ListObjects(h643ThingsGVR, h643NS)) == 0 && cache.DepGenEpochNow() >= stamp+2
+		})
 	}
-	h643WaitFor(t, "the informer to serve the emptied list and its dep events", func() bool {
-		return len(env.rw.ListObjects(h643ThingsGVR, h643NS)) == 0 && cache.DepGenEpochNow() >= stamp+2
-	})
 
-	// Uncovered marks retire on d4 in pass A: it finds the cell older than the deletes,
-	// reads the emptied list and stores both (#1928). Covered marks hold in both passes:
-	// their cell is still the same one, so they SKIP: no re-dial loop while it is stale.
-	env.pass(prewarmScope{kind: scopeKindGVRDiscovered, gvr: h643ThingsGVR})
+	dialsA := env.pass(prewarmScope{kind: scopeKindGVRDiscovered, gvr: h643ThingsGVR})
 	dialsB = env.pass(prewarmScope{kind: scopeKindGVRDiscovered, gvr: h643WidgetGVR})
+	if n := len(h643MarksFor("iter-w")); named && (dialsA != 0 || dialsB != 0 || n != h643K) {
+		t.Fatalf("precondition: before the refresh the marks over the unchanged cell must hold: %d of %d left, dials %d and %d", n, h643K, dialsA, dialsB)
+	}
 
 	switch how {
 	case h643F3dRefresh:
@@ -289,17 +317,17 @@ func h643F3dRun(t *testing.T, how h643F3dHow, covered bool, mutate func(), onRef
 		if onRefresh != nil {
 			onRefresh(cellKey, func() {
 				if err := fn(context.Background(), cellKey, cellInputs); err != nil {
-					t.Fatalf("the real apistage refresh of the list cell failed: %v", err)
+					t.Fatalf("the real apistage refresh of the cell failed: %v", err)
 				}
 			})
 			break
 		}
 		seq0, _ := cache.ResolvedCache().CellPutSeq(cellKey)
 		if err := fn(context.Background(), cellKey, cellInputs); err != nil {
-			t.Fatalf("the real apistage refresh of the list cell failed: %v", err)
+			t.Fatalf("the real apistage refresh of the cell failed: %v", err)
 		}
 		if seq1, ok := cache.ResolvedCache().CellPutSeq(cellKey); !ok || seq1 == seq0 {
-			t.Fatalf("precondition: the refresh did not re-Put the list cell (putSeq %d → %d, live=%v)", seq0, seq1, ok)
+			t.Fatalf("precondition: the refresh did not re-Put the cell (putSeq %d → %d, live=%v)", seq0, seq1, ok)
 		}
 	case h643F3dEvict:
 		cache.ResolvedCache().DeleteForTest(cellKey)
@@ -310,22 +338,30 @@ func h643F3dRun(t *testing.T, how h643F3dHow, covered bool, mutate func(), onRef
 }
 
 func TestIssue643_F3d_StaleListCell_HeldWhileStale_PutAfterRealRefresh(t *testing.T) {
-	dialsB, dialsC, put := h643F3d(t, h643F3dRefresh, true, nil)
-	if dialsB != 0 {
-		t.Fatalf("F3d: while the list cell is still the stale one a background pass must SKIP (re-dialling would read the same stale body); pass B dialled %d", dialsB)
-	}
-	if dialsC != 0 {
-		t.Fatalf("F3d: after the refresh the emptied iterator must make 0 external dials; got %d", dialsC)
-	}
-	if put != h643K {
-		t.Fatalf("F3d: after the list cell's refresh iter-w is cacheable and must be Put for every cohort; got %d of %d (a stale mark left it cold — I-1)", put, h643K)
+	for _, named := range []bool{false, true} {
+		name := "a list"
+		if named {
+			name = "one object by name"
+		}
+		t.Run(name, func(t *testing.T) {
+			dialsB, dialsC, put := h643F3d(t, h643F3dRefresh, named, nil)
+			if dialsB != 0 {
+				t.Fatalf("F3d: before the shared cell is refreshed a second background pass must dial nothing; pass B dialled %d", dialsB)
+			}
+			if dialsC != 0 {
+				t.Fatalf("F3d: after the refresh the emptied iterator must make 0 external dials; got %d", dialsC)
+			}
+			if put != h643K {
+				t.Fatalf("F3d: after the cell's refresh iter-w is cacheable and must be Put for every cohort; got %d of %d (a stale mark left it cold — I-1)", put, h643K)
+			}
+		})
 	}
 }
 
 func TestIssue643_F3d_StaleListCell_PutAfterEviction(t *testing.T) {
 	_, dialsC, put := h643F3d(t, h643F3dEvict, true, nil)
 	if dialsC != 0 || put != h643K {
-		t.Fatalf("F3d (evict): after the list cell was evicted the next pass must Put iter-w for every cohort with 0 dials; got put=%d dials=%d", put, dialsC)
+		t.Fatalf("F3d (evict): after the cell was evicted the next pass must Put iter-w for every cohort with 0 dials; got put=%d dials=%d", put, dialsC)
 	}
 }
 
@@ -336,7 +372,7 @@ func TestIssue643_F3d_Mutation_NoServedCellCheck_StaysCold(t *testing.T) {
 		servedCellsChangedFn = func([]cache.ServedCell) bool { return false }
 	})
 	if put == h643K {
-		t.Fatalf("F3d mutation: without the served-cell check every iter-w cell was still Put — the arm cannot see the stale-cell defect")
+		t.Fatalf("F3d mutation: without the served-cell check every iter-w cell was still Put — the arm cannot see the stale-cell defect (did d4 retire the marks?)")
 	}
 	t.Logf("F3d mutation (no served-cell check) RED as required: iter-w Put %d of %d", put, h643K)
 }
