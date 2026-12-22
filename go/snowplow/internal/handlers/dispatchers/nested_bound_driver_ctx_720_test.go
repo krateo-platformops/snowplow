@@ -223,7 +223,7 @@ var resolveEntryClass720 = map[string]string{
 	"restactions.go:restActionHandler.ServeHTTP": "customer",
 	"widgets.go:widgetsHandler.ServeHTTP":        "customer",
 	// --- inside a resolve in progress (inherits its caller's ctx) ---
-	"nested_call.go:ResolveNestedCall": "nested",
+	"nested_call.go:resolveNested": "nested",
 	// --- seam definitions ---
 	"dispatch_seams.go:var widgetsResolveFn":                "seam",
 	"phase1_walk_pagination.go:var paginationResolvePageFn": "seam",

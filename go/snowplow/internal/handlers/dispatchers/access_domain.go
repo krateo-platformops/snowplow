@@ -904,7 +904,7 @@ func httpVerbToKube(httpVerb string) string {
 // widgetRefKubeVerbs mirrors resourcesrefs.mapVerbs (unexported): a known REST
 // method maps to its one kube verb; an empty/unknown verb maps to the full
 // {create,update,patch,delete,get} set (all kubeToREST keys). Returned sorted
-// for determinism (the runtime set is identical; only its order is arbitrary).
+// for determinism (the runtime set is identical; only its order differs).
 func widgetRefKubeVerbs(restVerb string) []string {
 	switch strings.ToUpper(restVerb) {
 	case "POST":

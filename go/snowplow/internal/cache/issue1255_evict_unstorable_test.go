@@ -79,6 +79,7 @@ func TestIssue1255_U1_TheRuleIsTheDeclineReason(t *testing.T) {
 	permanent := map[string]PutVerdict{
 		"declared_write":          {decision: PutDeclinePermanent, reason: PutReasonDeclaredWrite},
 		"external_touched":        {decision: PutDeclinePermanent, reason: PutReasonExternal},
+		"requester_identity":      {decision: PutDeclinePermanent, reason: PutReasonRequesterIdentity},
 		"stage_error_beside_ext":  {decision: PutDeclinePermanent, reason: PutReasonStageError},
 		"external_third_party_ok": {decision: PutDeclinePermanent, reason: PutReasonExternal, thirdPartyOnly: true},
 	}
@@ -341,7 +342,7 @@ func TestIssue1255_U7_EvictionsAreCountedByReason(t *testing.T) {
 			t.Fatal("PRECONDITION: the cell must be evicted")
 		}
 	}
-	for _, r := range []PutReason{PutReasonDeclaredWrite, PutReasonExternal, PutReasonStageError} {
+	for _, r := range []PutReason{PutReasonDeclaredWrite, PutReasonExternal, PutReasonRequesterIdentity, PutReasonStageError} {
 		evict(func(c *ResolvedCacheStore, ctx context.Context) bool {
 			return c.EvictOnPermanentDecline(ctx, PutVerdict{decision: PutDeclinePermanent, reason: r}, "k")
 		})

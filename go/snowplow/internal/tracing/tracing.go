@@ -4,7 +4,7 @@
 // not interfere with the existing observability surfaces. Specifically:
 //
 //   - The shortid `X-Krateo-TraceId` correlation id (plumbing
-//     xcontext.TraceId, surfaced as status.traceId, set as an outbound
+//     xcontext.TraceId, on every log line of the request, set as an outbound
 //     header, and consumed by /refreshes) is UNTOUCHED. OTel spans carry a
 //     separate W3C `traceparent`; the two coexist on the same request.
 //
