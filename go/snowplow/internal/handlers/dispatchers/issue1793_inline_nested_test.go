@@ -25,9 +25,9 @@ import (
 // one api stage served by a fake endpoint (so its dict IS built, which a stage-less
 // RESTAction skips) and a filter echoing .x and .y. The parent declares y only;
 // the request carries x (undeclared) and y (declared). The embedded child must
-// show y and lack x. A widget-kind inline child cannot be tested behaviourally yet
-// (#1795: the nested resolve matches resource "widgets"); #1794's ref extras are
-// not on main: when it lands the merge is mergeRef(strippedParent, ref).
+// show y and lack x. A widget-kind inline child is
+// TestIssue1795_InlineWidgetChild_SeesOnlyTheExtrasItDeclares. #1794's ref extras
+// are not on main: when it lands the merge is mergeRef(strippedParent, ref).
 func TestWidgetLookup_InlineChild_GetsParentsStrippedExtras(t *testing.T) {
 	const ns, childName = "krateo-system", "inner-restaction"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -82,7 +82,7 @@ func TestWidgetLookup_InlineChild_GetsParentsStrippedExtras(t *testing.T) {
 }
 
 // A nested resolve:true to a widget runs widgets.Resolve with the caller's
-// extras (nested_call.go widgets arm; the same call, made directly): the strip
+// extras (resolveNested's widget arm; the same call, made directly): the strip
 // inside Resolve means the nested widget sees only what ITS OWN keyExtras declares.
 func TestWidgetLookup_NestedResolveWidget_StripsAgainstItsOwnDeclaration(t *testing.T) {
 	e := k1793Setup(t)

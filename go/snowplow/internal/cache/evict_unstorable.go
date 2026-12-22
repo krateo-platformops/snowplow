@@ -181,16 +181,16 @@ func (c *ResolvedCacheStore) evictPredating(ctx context.Context, key, reason str
 }
 
 // EvictUnstorableReasons is the closed reason set the per-reason eviction
-// counter reports, in export order (the verdict's three permanent reasons, the
+// counter reports, in export order (the verdict's four permanent reasons, the
 // two non-verdict ones, then "other" for anything outside them).
 var EvictUnstorableReasons = []string{
-	string(PutReasonDeclaredWrite), string(PutReasonExternal), string(PutReasonStageError),
+	string(PutReasonDeclaredWrite), string(PutReasonExternal), string(PutReasonRequesterIdentity), string(PutReasonStageError),
 	UnstorableSensitive, UnstorableUAF, UnstorableAccess, "other",
 }
 
 // evictUnstorableByReason counts unstorable evictions per EvictUnstorableReasons
 // index (process-lifetime, monotonic).
-var evictUnstorableByReason [7]atomic.Uint64
+var evictUnstorableByReason [8]atomic.Uint64
 
 func noteEvictUnstorable(reason string) {
 	last := len(EvictUnstorableReasons) - 1

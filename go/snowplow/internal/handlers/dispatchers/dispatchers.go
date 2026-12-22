@@ -12,37 +12,21 @@ import (
 	"net/http"
 
 	"github.com/krateo-platformops/plumbing/endpoints"
+	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	idynamic "github.com/krateo-platformops/snowplow/internal/dynamic"
 	"github.com/krateo-platformops/snowplow/internal/redact"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 )
 
+// All maps each resolver route key (templatesv1.RouteKey) to its handler. A key
+// it does not hold has no resolve handler: the /call falls through to the raw
+// apiserver passthrough.
 func All() map[string]http.Handler {
 	return map[string]http.Handler{
-		restActionsHandlerKey: RESTAction(),
-		widgetsHandlerKey:     Widgets(),
+		templatesv1.RouteRESTActions: RESTAction(),
+		templatesv1.RouteWidgets:     Widgets(),
 	}
-}
-
-// The keys of All(): the handler HandlerKey routes a /call to.
-const (
-	restActionsHandlerKey = "restactions.templates.krateo.io"
-	widgetsHandlerKey     = "widgets.templates.krateo.io"
-)
-
-// HandlerKey is THE routing of a /call: the key of All() whose handler serves a
-// request for (gv, resource). The /call dispatcher (handlers.Dispatcher) looks
-// the handler up with it, and the prewarm walk classifies a declared child with
-// it (#1850), so the two cannot disagree on what serves a path. A key All() does
-// not hold means no resolve handler: the request falls through to the raw
-// apiserver passthrough.
-func HandlerKey(gv schema.GroupVersion, resource string) string {
-	if resource == "restactions" {
-		return "restactions." + gv.Group
-	}
-	return gv.Group
 }
 
 // RegisterRefreshHandlers wires the L1 resolved-output cache refresher
