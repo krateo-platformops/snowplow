@@ -49,10 +49,11 @@
 //   - ONE LARGE WRITE, where bytes are what is short, can take several watched cells and
 //     then find no more and go itself. The cells it took are not put back; their pages
 //     were told.
-//   - PAGES THAT OPEN WHILE A WRITE LOOKS. Below the threshold the store reads the hub
-//     without its lock. If so many pages open during one walk that every cell it meets is
-//     watched, the walk ends after one round and the rule from the threshold on decides,
-//     although fewer were watched when it began.
+//   - A PAGE THAT CLOSES AT THE THRESHOLD. How many keys are watched is read once, before
+//     the hub's lock is taken, and not again. If a page closes in between, that one write
+//     still follows the rule for a store that is watched completely: a watched cell can go
+//     (its page is told), or a background write is not stored, although unwatched cells
+//     exist.
 
 package cache
 
