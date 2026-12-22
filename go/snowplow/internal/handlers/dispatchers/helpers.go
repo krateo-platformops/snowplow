@@ -382,17 +382,15 @@ func serveFromCacheEligible(inputs *cache.ResolvedKeyInputs) bool {
 // PLUS the per-request extras, with REQUEST WINNING on every collision
 // (mirroring the per-surface request-wins precedence in widgets.Resolve).
 //
-// WHY a flat union is the correct key material: a change to EITHER inline map
-// changes the resolved body (apiRef.extras feeds the apiRef fetch → ds; the
-// rrt block feeds the resourcesRefsTemplate jq), so the widget content +
-// per-cohort keys MUST vary on either. The union is collision-sound because
-// the widget key ALSO folds Group/Version/Resource/Namespace/Name (and, on
-// the per-cohort cell, BindingUID) — so two DIFFERENT widgets never share a
-// cell regardless of extras, and for the SAME widget the inline maps are fixed
-// by its CR (cannot vary request-to-request). The union therefore only needs
-// to discriminate the per-request variable (request extras) and the
-// per-widget-fixed inline contribution — which a flat superset does
-// faithfully (design §1 collision-soundness note).
+// WHY the union is the key material: a change to EITHER inline map changes the
+// resolved body (apiRef.extras feeds the apiRef fetch → ds; the rrt block feeds
+// the resourcesRefsTemplate jq), so the widget content + per-cohort keys MUST
+// vary on either. Two DIFFERENT widgets never share a cell regardless of extras,
+// because the key ALSO folds Group/Version/Resource/Namespace/Name; for ONE
+// widget the inline maps are fixed by its CR. So the key has to tell apart the
+// request extras only, and the union does, except for one case: a request value
+// equal to the inline value it replaces leaves the union as it was. This
+// function cannot express that; effectiveKeyExtras marks it (#1871).
 //
 // SCOPING: this union keys the WIDGET cell only. The apiRef sub-cell
 // (RAFullList) is keyed separately by the apiRef-EFFECTIVE map
@@ -484,10 +482,21 @@ func filterDeclaredKeyExtras(cr map[string]any, requestExtras map[string]any) ma
 // nil/mismatched map → union degenerates to requestExtras → ComputeKey's len>0
 // guard skips the extras fold on an all-empty result — the no-extras backward-
 // compat path).
+//
+// SAME KEY, SAME RESOLVE INPUT (#1871). For one widget CR a resolve varies only
+// with the declared request extras (and the declared identity), and it treats a
+// request value differently from an inline one: apiRef.extras reaches the apiRef
+// fetch only, resourcesRefsTemplateExtras the resourcesRefsTemplate only, a
+// request extra both of them AND widgetDataTemplate. So "the request carries x"
+// must be visible in the key even when x equals the inline value. The last step
+// marks exactly those names; every other key keeps its bytes.
 func effectiveKeyExtras(ctx context.Context, cr map[string]any, requestExtras map[string]any) map[string]any {
+	apiRefInline := widgets.GetApiRefExtras(cr)
+	rrtInline := widgets.GetResourcesRefsExtras(cr)
+	declaredRequest := filterDeclaredKeyExtras(cr, requestExtras)
 	base := unionForKey(
-		widgets.GetApiRefExtras(cr),
-		widgets.GetResourcesRefsExtras(cr),
+		apiRefInline,
+		rrtInline,
 		// F6 (docs/f6-chrome-route-key-design-2026-07-12.md §4 Option A-declare):
 		// filter the per-REQUEST extras to ONLY the keys the widget author declared
 		// in spec.keyExtras BEFORE the union folds them into the key. Absent/empty
@@ -501,7 +510,7 @@ func effectiveKeyExtras(ctx context.Context, cr map[string]any, requestExtras ma
 		// derivation filters). Single-site by construction — the same filtered union
 		// feeds all four key consumers (dispatch, widgetContent, subscription, seed),
 		// so parity holds (the A1 anti-drift guarantee).
-		filterDeclaredKeyExtras(cr, requestExtras),
+		declaredRequest,
 	)
 	// A2 identity injection (§2.2): server-declared identity wins on collision.
 	// declaredIdentityForKey → widgets.DeclaredIdentity reads the parent CR's OWN
@@ -528,7 +537,27 @@ func effectiveKeyExtras(ctx context.Context, cr map[string]any, requestExtras ma
 	for k, v := range inlineParentIdentityForKey(ctx, cr) {
 		base[k] = v
 	}
+	// #1871 — LAST, so an identity value folded above does not erase the mark: an
+	// inline parent's marker is key-only, and the resolve still sees the request's
+	// value under that name.
+	for k, v := range declaredRequest {
+		if iv, ok := inlineValueForKey(apiRefInline, rrtInline, k); ok && cache.SameExtrasValue(iv, v) {
+			base[k] = cache.MarkRequestSameAsInline(base[k])
+		}
+	}
 	return base
+}
+
+// inlineValueForKey is the inline value unionForKey folds for name when the
+// request does not carry it: resourcesRefsTemplateExtras over apiRef.extras. A
+// request value is compared with THIS one (#1871). When the two inline maps
+// disagree, a request equal to the apiRef one already moves the key.
+func inlineValueForKey(apiRefInline, rrtInline map[string]any, name string) (any, bool) {
+	if v, ok := rrtInline[name]; ok {
+		return v, true
+	}
+	v, ok := apiRefInline[name]
+	return v, ok
 }
 
 // declaredIdentityForKey is the KEY-side injection point for the A2 contract
