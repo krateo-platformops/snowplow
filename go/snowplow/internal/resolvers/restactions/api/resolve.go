@@ -273,6 +273,11 @@ type resolveRun struct {
 	// narrow (#603 PR-2 SHADOW, narrow.go) records this resolve's list edges
 	// and how their calls were served; nil = plain recording.
 	narrow *narrowRun
+	// reads (#1883, read_edges.go): what this resolve read, and whether nothing
+	// can refresh the cell for one of the reads. No part of #603.
+	reads readGaps
+	// emptyPlans (#1883) is written by the stage loop only, never by a worker.
+	emptyPlans []emptyPlanTarget
 }
 
 // newResolveRun builds the per-call resolveRun. user is already resolved by
@@ -760,32 +765,22 @@ func (r *resolveRun) recordStageFailure(id string, apiCall *templates.API, msg s
 // the WARN that dominates the healthy-cluster firehose. The stage's dict[id]
 // stays unset.
 func (r *resolveRun) emptyPlan(id string, apiCall *templates.API) {
-	// #279 C3 empty-fan fix: with zero request options the per-item edge-3
-	// recorder below (the `for i := range tmp` loop) never runs, so the
-	// fanned GVR's (gvr, ns, "*") LIST edge is never recorded and a later CR
-	// ADD of that GVR dirty-marks nothing → stale-negative. The target GVR is
-	// STATIC in the path template even with 0 items, so record the LIST edge
-	// from the skeleton here. ParseAPIServerListDepSkeleton returns ok=false
-	// on a templated version/resource → we skip and leave that residual to
-	// the #285 seed re-walk fence. Same guards as the edge-3 loop (L1 key
-	// present, cache on, GET) + nil-safe cache.Global() per the #277
-	// ensureInformer seam. Scope: cures the own-GVR list-then-get-each fan; a
-	// cross-GVR iterator's invalidation is the source stage's own LIST edge.
+	// #1883 (was #279 C3) — no request, no read: the stage's output depends on what
+	// its plan was computed from, not on its target. The target's list edge is
+	// recorded only when a read of this resolve cannot refresh the cell itself, which
+	// is known when the last stage has run (settleEmptyPlans). The target is known
+	// here only when the path template names it statically:
+	// ParseAPIServerListDepSkeleton returns ok=false on a templated
+	// version/resource/namespace, and that residual stays with the #285 seed re-walk
+	// fence. The informer registration is unconditional: the stage
+	// reads the list as soon as its iterator yields something.
 	if l1Key := cache.L1KeyFromContext(r.ctx); l1Key != "" && !cache.Disabled() &&
 		ptr.Deref(apiCall.Verb, http.MethodGet) == http.MethodGet {
 		if gvr, ns, ok := cache.ParseAPIServerListDepSkeleton(apiCall.Path); ok {
-			// #603 PR-2 — no call serves this edge, so it widens at commit.
-			r.recordListEdge(id, l1Key, gvr, ns)
 			if rw := cache.Global(); rw != nil {
 				rw.EnsureResourceTypeFor(r.ctx, gvr)
 			}
-			r.log.Debug("dep.recorded",
-				slog.String("subsystem", "cache"),
-				slog.String("edge_type", "emptyFanSkeleton"),
-				slog.String("gvr", gvr.String()),
-				slog.String("ns", ns),
-				slog.String("l1_key", l1Key),
-			)
+			r.emptyPlans = append(r.emptyPlans, emptyPlanTarget{id, gvr, ns})
 		}
 	}
 	r.log.Debug("empty request options for http call", slog.Any("name", id))
@@ -1111,6 +1106,9 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 	// diverge from what the schema advertises. (Before the flip, the apiserver
 	// injected non-nil true on every omit, so this fallback was inert.)
 	resolve := ptr.Deref(apiCall.Resolve, false)
+	if resolve {
+		r.reads.note(readGapNested) // #1883
+	}
 
 	// feedRawOrResolved feeds the dispatched RAW envelope bytes downstream,
 	// UNLESS the step is a resolve:true direct-path RA/widget GET — in which
@@ -1208,11 +1206,13 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			uafContent := apiCall.UserAccessFilter != nil && r.opts.Provenance != ProvenanceCallerSupplied
 			gatedVal, served, ok, fallCtx, cerr := apistageContentServe(gctx, r.apistageStore, call, uafContent)
 			if isRegateDenied(cerr) {
+				r.noteRefusedList(gctx, id, call) // #1883: refused from the RBAC rules, so no edge
 				// #961 — the requester may not make this LIST: the same answer,
 				// through the same recording, as the apiserver's 403.
 				r.recordServedListDeny(dictMu, itemErrs, id, i, call, cerr, "apistage-content")
 				return nil
 			}
+			r.recordReadEdge(gctx, id, call)
 			if cerr != nil {
 				// #710 PR-2a (D1) — the call's content fill was not admitted under
 				// the memory ceiling before its deadline: an honest per-item stage
@@ -1320,11 +1320,13 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			// own (dispatchOneCall's local), never a peer's.
 			gctx = fallCtx
 		} else if raw, served, fallCtx, denied := dispatchViaInformer(gctx, call); denied != nil {
+			r.noteRefusedList(gctx, id, call) // #1883
 			// #961 — the requester may not make this LIST: the same answer,
 			// through the same recording, as the apiserver's 403.
 			r.recordServedListDeny(dictMu, itemErrs, id, i, call, denied, "informer")
 			return nil
 		} else if served {
+			r.recordReadEdge(gctx, id, call)
 			// Informer-served bytes are in memory — feed direct
 			// (Ship 0.30.128 P-CORE-1 — no io.ReadAll copy). For a
 			// resolve:true direct-path RA/widget GET, feedRawOrResolved
@@ -1348,8 +1350,11 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			)
 			return nil
 		} else {
+			r.recordReadEdge(gctx, id, call)
 			gctx = fallCtx // #988 — the pivot's fall-through reason (see above)
 		}
+	} else {
+		r.recordReadEdge(gctx, id, call) // no serving path of snowplow's own: nothing here can refuse it
 	}
 
 	// #1668 — the informer pivot's get-miss: a servable informer that does not
@@ -1948,6 +1953,9 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		if isOwnDenied || isOwnNotFound {
 			notePerIdentityForbidden(r.ctx, true)
 		}
+		if isOwnDenied && !refusedByRBACToo(gctx, call) {
+			r.reads.note(readGapApiserverRefused) // #1883: an empty plan of this resolve keeps its target's edge
+		}
 		// Fall through to the success-log line (preserves
 		// pre-0.30.95 behaviour where the
 		// "successfully resolved" line emitted on every
@@ -2266,9 +2274,8 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 	// inline). gctx flows into httpcall.Do so the first hard-error
 	// cancels in-flight peers when ContinueOnError=false.
 	//
-	// Edge type 3 dep-recording stays INLINE before g.Go (per the
-	// 0.30.94 contract — sync.Map under the hood, safe to call from
-	// the parent goroutine, no need to record from inside the worker).
+	// Edge type 3 dep-recording runs in the item's worker (#1883,
+	// read_edges.go); every write it makes is safe from concurrent items.
 	//
 	// The success-branch log's `depth` field is computed by
 	// depthForLog (support.go) — a mapDepth full-tree walk of dict.
@@ -2356,43 +2363,15 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 		}
 		call := tmp[i]
 
-		// Edge type 3 dep recording — see 0.30.94 ship for full
-		// rationale. cache.Deps() is sync.Map-backed; idempotent
-		// LoadOrStore; safe from this (parent-goroutine) site — kept
-		// INLINE here (NOT inside the worker) so its dep.recorded Debug
-		// line preserves its pre-extraction emit order.
-		//
-		// Ship F1 (0.30.119): the dep edge attaches to whatever L1
-		// key the request path threaded (the per-user resolved-output
-		// key). The CONTENT-keyed api-stage entry records its OWN dep
-		// edge inside the worker, keyed by the per-call content key
-		// (gvr,ns,[name]) — so an informer event on a K8s call's GVR
-		// dirty-marks the matching content entry and the refresher
-		// re-dispatches that one call.
-		if l1Key := cache.L1KeyFromContext(r.ctx); l1Key != "" && !cache.Disabled() {
-			if ptr.Deref(call.Verb, http.MethodGet) == http.MethodGet {
-				gvr, ns, name, parseOK := cache.ParseAPIServerPathToDep(call.Path)
-				// #603: tracked by COVERAGE (narrow.go (a')): an edge, on a stage
-				// that targets this cluster.
-				r.noteCoverage(gvr, parseOK && targetsOwnCluster(gctx))
-				if parseOK {
-					if name == "" {
-						r.recordListEdge(id, l1Key, gvr, ns) // #603 PR-2: narrowable
-					} else {
-						cache.Deps().Record(r.ctx, l1Key, gvr, ns, name)
-					}
-					r.log.Debug("dep.recorded",
-						slog.String("subsystem", "cache"),
-						slog.String("edge_type", "innerCall"),
-						slog.String("gvr", gvr.String()),
-						slog.String("ns", ns),
-						slog.String("name", name),
-						slog.String("l1_key", l1Key),
-					)
-				}
-			} else {
-				r.noteCoverage(schema.GroupVersionResource{}, false) // #603: a write has no edge
-			}
+		// Edge type 3 dep recording (the per-call edge under the L1 key the
+		// request path threaded) runs in the item's worker since #1883, once the
+		// serving path has answered: a list refused to the requester is not a
+		// dependency (read_edges.go, which also proves that recording after the
+		// read loses no event). The CONTENT-keyed api-stage entry records its OWN
+		// edge in the content layer (Ship F1, 0.30.119).
+		if l1Key := cache.L1KeyFromContext(r.ctx); l1Key != "" && !cache.Disabled() &&
+			ptr.Deref(call.Verb, http.MethodGet) != http.MethodGet {
+			r.noteCoverage(schema.GroupVersionResource{}, false) // #603: a write has no edge
 		}
 
 		// i is captured explicitly (per-iteration under Go 1.22+ loop
@@ -2605,6 +2584,7 @@ func resolveStages(ctx context.Context, opts ResolveOptions) (map[string]any, *S
 	// #603 SHADOW — this resolve registers with its L1 key's scope, which decides
 	// its list edges at the key's terminal Put (narrow.go).
 	r.narrow = newNarrowRun(r)
+	defer r.settleEmptyPlans() // #1883
 	r.outcomes = claimStageOutcomes(ctx)
 	r.outcomes.register(names)
 	// Each api stage runs through runStage in topological order. runStage

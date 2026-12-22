@@ -20,6 +20,11 @@ func registerRefreshCycleInstruments(m metric.Meter) error {
 	if err != nil {
 		return err
 	}
+	byTrigger, err := m.Int64ObservableCounter("snowplow_refresh_cycle_put_by_trigger_total",
+		metric.WithDescription("Accepted refresh terminal Puts, by the kind of object whose event asked for the refresh and content {identical, changed} (#1883, #1719). gvr is GroupVersionResource.String(), no identity; bounded by the watched-GVR set plus three closed values: __none__ (no trigger), __other__ (a kind not watched), __several__ (more than one kind asked). Their sum equals snowplow_refresh_cycle_put_total."))
+	if err != nil {
+		return err
+	}
 	bounds := make([]float64, len(cache.RefreshCycleBoundsMS))
 	for i, b := range cache.RefreshCycleBoundsMS {
 		bounds[i] = float64(b)
@@ -59,7 +64,12 @@ func registerRefreshCycleInstruments(m metric.Meter) error {
 			o.ObserveInt64(puts, int64(p.N), metric.WithAttributes(
 				attribute.String("class", p.Class), attribute.String("tier", p.Tier), attribute.String("content", p.Content)))
 		}
+		for _, r := range cache.RefreshPutTriggerSnapshot() {
+			gvr := attribute.String("gvr", r.GVR)
+			o.ObserveInt64(byTrigger, int64(r.Identical), metric.WithAttributes(gvr, attribute.String("content", "identical")))
+			o.ObserveInt64(byTrigger, int64(r.Changed), metric.WithAttributes(gvr, attribute.String("content", "changed")))
+		}
 		return nil
-	}, puts)
+	}, puts, byTrigger)
 	return err
 }

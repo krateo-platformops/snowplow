@@ -701,6 +701,9 @@ func rebuildRBACSnapshot(rw *ResourceWatcher) {
 		return
 	}
 	rbacSnap.Store(snap)
+	if h := rebuildPostStoreHookForTest.Load(); h != nil {
+		(*h)() // #1883 arm: published, the taken bumps not applied yet
+	}
 	notePublished()                 // #691
 	noteRBACSnapshotPublished(snap) // #1231: the first complete snapshot
 	// #947 — report the dangling roleRefs that changed with this publish:

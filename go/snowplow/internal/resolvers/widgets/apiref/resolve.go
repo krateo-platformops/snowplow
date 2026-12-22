@@ -407,6 +407,8 @@ func Resolve(ctx context.Context, opts ResolveOptions) (map[string]any, error) {
 			// does not end as a success that wipes the cell's notes and the
 			// cell's next real resolve logs an unchanged failure at DEBUG.
 			api.ReplayFailures(ctx, effects.Failures)
+			// #1883 — the lists the producer named and does not depend on.
+			cache.ReplayUnreadLists(ctx, l1Key, effects.UnreadLists)
 			// #277 / edge-3: replay the deps captured when this body was first
 			// produced onto THIS widget's L1 key, so a memo-served widget cell
 			// carries the same backing-GVR edges a real resolve would have
@@ -514,6 +516,7 @@ func Resolve(ctx context.Context, opts ResolveOptions) (map[string]any, error) {
 		effects := memoEffects.Effects()
 		effects.StageOutcomes = api.StorableStageOutcomes(memoOutcomes) // #1319
 		effects.Failures = memoFailures.Stored()                        // #1569
+		effects.UnreadLists = cache.UnreadLists(ctx, l1Key)             // #1883
 		memo.StoreLayeredWithStates(memoKey, l1Key, encoded, deps, states, memoStamp, cache.LayeredSourcesSince(ctx, layerMark),
 			effects)
 	}
