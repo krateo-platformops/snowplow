@@ -17,7 +17,7 @@ package cache
 //       move the SubjectBindingSet digest, which already rotates the key.
 //   E3  N later rebuilds, each with RBAC events landing concurrently, never
 //       bump (the per-pass global rotation that would make every cell cold).
-//   E4  an edit AFTER the first build rotates through the normal #257 path
+//   E4  an edit AFTER the first build rotates through the publish that brings it
 //       (the subject's sub-gen) and does NOT touch the epoch.
 //   E5  identity-free classes do NOT rotate on a bump.
 
@@ -34,9 +34,9 @@ import (
 // are package functions; scheduleRBACRebuild is left out).
 var (
 	roleHandler682 = newRBACSnapshotHandler(clientcache.ResourceEventHandlerFuncs{
-		AddFunc:    func(o interface{}) { onRoleObjectChanged(bumpSrcRoleAdd, o) },
+		AddFunc:    onRoleObjectChanged,
 		UpdateFunc: onRoleUpdated,
-		DeleteFunc: func(o interface{}) { onRoleObjectChanged(bumpSrcRoleDelete, o) },
+		DeleteFunc: onRoleObjectChanged,
 	}, false)
 	bindingHandler682 = newRBACSnapshotHandler(clientcache.ResourceEventHandlerFuncs{
 		AddFunc: onBindingAdd, UpdateFunc: onBindingUpdate, DeleteFunc: onBindingDelete,
@@ -156,9 +156,9 @@ func TestIssue682_E3_LaterRebuildsNeverBump(t *testing.T) {
 func TestIssue682_E4_PostBuildEdit_RotatesThroughSubjectSubGen_NotEpoch(t *testing.T) {
 	reset682(t)
 	BumpRBACGenForTest()
-	// Seed the index with a binding of team682 to the role, so the #257 path
-	// knows the role's subjects.
+	// A binding of team682 to the role, published with both.
 	snap := &RBACSnapshot{
+		Synced: true,
 		RoleBindingsByNS: map[string][]*rbacv1.RoleBinding{"team-b": {{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "team-b", Name: "rb682", UID: "uid-rb682"},
 			Subjects:   []rbacv1.Subject{{Kind: "Group", APIGroup: "rbac.authorization.k8s.io", Name: "team682"}},
@@ -173,12 +173,14 @@ func TestIssue682_E4_PostBuildEdit_RotatesThroughSubjectSubGen_NotEpoch(t *testi
 	sub0 := RBACSubGenForSubject(identUser, identGroup)
 
 	roleHandler682.OnUpdate(role682(noRule682), role682(cmRule682))
-	flushPendingSubGenBumps()
+	next := *snap
+	next.RolesByNSName = map[string]*rbacv1.Role{"team-b/cm": role682(cmRule682)}
+	publishComparedT(snap, &next)
 	if RBACSubGenEpoch() != 0 {
 		t.Fatalf("E4: a post-build edit moved the epoch (%d)", RBACSubGenEpoch())
 	}
 	if RBACSubGenForSubject(identUser, identGroup) == sub0 {
-		t.Fatal("E4: a post-build role-rule edit did not rotate the subject's sub-gen (#257 path)")
+		t.Fatal("E4: a post-build role-rule edit did not rotate the subject's sub-gen")
 	}
 }
 

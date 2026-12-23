@@ -331,7 +331,7 @@ func TestIssue1724_TheFlushDropsTheOrphansAtTheEvent(t *testing.T) {
 	bumpTakenSubGens(takenSubGenBumps{
 		subjects: []subjectKey{{Kind: subjectKindUser, Name: "carol"}},
 		masks:    []subGenBumpSource{0},
-	})
+	}, nextRBACState())
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		if _, ok := c.GetNoTouch("carol-cell"); !ok {

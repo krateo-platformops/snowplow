@@ -7,8 +7,8 @@
 // (recordPendingSubGenBumps does not tag/count sources yet); GREEN once the
 // source bitmask is threaded through recordPendingSubGenBumps → flush.
 //
-// Role arms (role_add/update/delete) are added with the role-kind wiring (they
-// require the onRoleObjectChanged signature change) — see the GREEN follow-up.
+// The role arms (role_add/update/delete) publish two snapshots that differ in the
+// role: the rebuild finds and counts role changes itself (rbac_role_rotation.go).
 
 package cache
 
@@ -131,31 +131,34 @@ func srcArmClusterRole(name string, rules ...rbacv1.PolicyRule) *rbacv1.ClusterR
 	return &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: name}, Rules: rules}
 }
 
-// roleSourceArm drives a role event of `source` against a role that a
-// pre-registered binding references (so onRoleRulesChanged has subjects to
-// bump), and asserts ONLY that role bucket moved. srcArmCRB references
-// ClusterRole "src-arm-role".
-func roleSourceArm(t *testing.T, source subGenBumpSource, wantKey string) {
+// roleSourceArm publishes ClusterRole "src-arm-role" as was, then as now, with one
+// binding to it, and asserts ONLY that role bucket moved.
+func roleSourceArm(t *testing.T, was, now []*rbacv1.ClusterRole, wantKey string) {
 	t.Helper()
 	setupSubGenSourceArm(t)
-	onBindingAdd(srcArmCRB("role-arm-binding", "1", noopArmUser("alice")))
-	flushPendingSubGenBumps()
+	binding := []*rbacv1.ClusterRoleBinding{srcArmCRB("role-arm-binding", "1", noopArmUser("alice"))}
+	prev, next := buildSnap(binding, was), buildSnap(binding, now)
+	prev.Synced, next.Synced = true, true
 	before := allSubGenSourceCounts()
-	onRoleObjectChanged(source, srcArmClusterRole("src-arm-role"))
-	flushPendingSubGenBumps()
+	publishComparedT(prev, next)
 	assertOnlySourceMoved(t, before, wantKey)
 }
 
+func srcArmRoles(resource string) []*rbacv1.ClusterRole {
+	return []*rbacv1.ClusterRole{srcArmClusterRole("src-arm-role",
+		rbacv1.PolicyRule{Verbs: []string{"get"}, APIGroups: []string{""}, Resources: []string{resource}})}
+}
+
 func TestSubGenBumpsBySource_RoleAdd_Liveness(t *testing.T) {
-	roleSourceArm(t, bumpSrcRoleAdd, bumpSrcKeyRoleAdd)
+	roleSourceArm(t, nil, srcArmRoles("pods"), bumpSrcKeyRoleAdd)
 }
 
 func TestSubGenBumpsBySource_RoleUpdate_Liveness(t *testing.T) {
-	roleSourceArm(t, bumpSrcRoleUpdate, bumpSrcKeyRoleUpdate)
+	roleSourceArm(t, srcArmRoles("pods"), srcArmRoles("secrets"), bumpSrcKeyRoleUpdate)
 }
 
 func TestSubGenBumpsBySource_RoleDelete_Liveness(t *testing.T) {
-	roleSourceArm(t, bumpSrcRoleDelete, bumpSrcKeyRoleDelete)
+	roleSourceArm(t, srcArmRoles("pods"), nil, bumpSrcKeyRoleDelete)
 }
 
 func crbWithUID(name, uid, rv string, subs ...rbacv1.Subject) *rbacv1.ClusterRoleBinding {

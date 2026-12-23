@@ -126,6 +126,7 @@ func TestIssue1449_BuildAndDeltaHookProduceOneIndex(t *testing.T) {
 			c = crbs
 		}
 		s := buildSnap(c, crs)
+		s.Synced = true
 		if withBindings {
 			s.RoleBindingsByNS[ns] = rbs
 			rebuildSubjectIndexes(s)
@@ -144,9 +145,17 @@ func TestIssue1449_BuildAndDeltaHookProduceOneIndex(t *testing.T) {
 	// The late role is created: the event, then what it left behind.
 	roleCreated := func() (i1449IndexView, map[subjectKey]struct{}) {
 		ResetPendingSubGenBumpsForTest()
-		PublishRBACSnapshotForTest(world(true, append(append([]*rbacv1.ClusterRole(nil), roles...), lateCR)))
-		onRoleObjectChanged(bumpSrcRoleAdd, lateCR)
-		return i1449View(), i1449PendingSubjects()
+		was, now := rbacSnap.Load(), world(true, append(append([]*rbacv1.ClusterRole(nil), roles...), lateCR))
+		PublishRBACSnapshotForTest(now)
+		onRoleObjectChanged(lateCR)
+		if n := len(i1449PendingSubjects()); n != 0 {
+			t.Errorf("a role event recorded %d bumps: the rebuild finds the role's subjects itself", n)
+		}
+		moved := map[subjectKey]struct{}{}
+		for _, s := range (takenSubGenBumps{}).withRoleChanges(was, now).subjects {
+			moved[s] = struct{}{}
+		}
+		return i1449View(), moved
 	}
 
 	// --- every binding arrives by the BUILD.
@@ -217,7 +226,7 @@ func TestIssue1449_BuildAndDeltaHookProduceOneIndex(t *testing.T) {
 			{Kind: "User", Name: "i1449-late-rb-cr-user"}: {},
 		}
 		if !reflect.DeepEqual(p.bumped, wantBumped) {
-			t.Errorf("%s: the role's create must record a bump for exactly the subjects of the bindings naming it; got %v want %v",
+			t.Errorf("%s: the role's create must move exactly the subjects of the bindings naming it; got %v want %v",
 				p.path, p.bumped, wantBumped)
 		}
 		if got := p.after.ByGVR[grFromGVR(target)]; !reflect.DeepEqual(got, func() []string {

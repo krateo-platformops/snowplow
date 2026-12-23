@@ -2,7 +2,7 @@
 // #118 (d) 300 s cap gone, a permission-filtered (userAccessFilter) cell is kept
 // correct by the key alone. Each RBAC edit below is delivered by the REAL RBAC
 // informer hooks (a dynamic-client update or delete over a fake apiserver, the
-// real ResourceWatcher, onRoleUpdated / onRoleRulesChanged / onBindingDelete),
+// real ResourceWatcher, the rebuild it starts, onBindingDelete),
 // and the key is the REAL dispatchCacheLookupKey (RBACSubGen + SubjectBindingSet).
 // No counter is bumped by hand. The narrowing is real too: a1UAFResolve calls
 // the real rbac.EvaluateRBAC per object, so a body can only be stale if the cache
@@ -15,8 +15,8 @@
 //	(e) a cell written by the production Put carries no TTLOverride and a store
 //	    lifetime, with the retired knob set
 //
-// MUTANTS (each run and recorded in the PR): (1) drop the recordPendingSubGenBumps
-// call in onRoleRulesChanged -> (a) and (b) go RED; (2) re-add the cap at the
+// MUTANTS (each run and recorded in the PR): (1) drop the
+// withRoleChanges call in rebuildRBACSnapshot -> (a) and (b) go RED; (2) re-add the cap at the
 // restactions Put (TTLOverride from HasUAF) -> (e) goes RED; (3) drop the
 // recordPendingSubGenBumps call in onBindingDelete -> (c)'s sub-generation arm
 // goes RED.

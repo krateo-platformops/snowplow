@@ -75,11 +75,11 @@ var rbacSubGen sync.Map // subjectKey -> *atomic.Uint64
 // `>=`. Each link is required for the next and sufficient for none, so the ZERO
 // propagates forward (no publishes ⇒ no bumps ⇒ no RBAC-caused mints) while a
 // large number propagates forward not at all. The necessity is structural:
-// flushPendingSubGenBumps has exactly one production caller, rebuildRBACSnapshot
-// immediately after rbacSnap.Store (rbac_snapshot.go), and it is the only path
-// to BumpSubjectSubGens. Magnitudes order NEITHER way: one publish flushes the
-// whole accumulated subject set, so bumps_total routinely exceeds publish_seq,
-// while a rebuild whose pending set is empty advances publish_seq alone.
+// raiseTakenSubGens has exactly one production caller, rebuildRBACSnapshot
+// immediately after rbacSnap.Store (rbac_snapshot.go), and nothing else in
+// production raises a counter. Magnitudes order NEITHER way: one publish moves its
+// whole subject set, so bumps_total routinely exceeds publish_seq, while a rebuild
+// that moves nobody advances publish_seq alone.
 //
 // NOT an identity-scoped limitation. /debug/apistage is a GLOBAL residency dump
 // — DebugApistage calls RangeMetadata, which walks the whole store with no
@@ -214,12 +214,11 @@ func foldSubGen(acc, counter uint64) uint64 {
 }
 
 // BumpSubjectSubGens moves the sub-generation of each subject whose effective
-// RBAC just changed to ONE new state of the state clock. Its production caller
-// is the flush at the snapshot publish (bumpTakenSubGens, rbac_subgen_pending.go),
-// which hands it every subject the publish's RBAC events touched: both sides of
-// a binding subject edit, every subject of every binding that references an
-// edited role. All of them get the same number — they changed together, in the
-// state that publish made live.
+// RBAC just changed to ONE new state of the state clock. A publish does the same
+// in two steps (stampRotation, then raiseTakenSubGens), for every subject it moves:
+// both sides of a binding subject edit, every subject of every binding that
+// references an edited role. All of them get the same number — they changed
+// together, in the state that publish made live.
 //
 // The new state is above every value any counter holds, so every bumped
 // subject's counter changes, and with it the key of every identity that folds
@@ -229,6 +228,12 @@ func BumpSubjectSubGens(subjects []subjectKey) {
 		return
 	}
 	state := nextRBACState()
+	raiseSubjectsTo(subjects, state)
+}
+
+// raiseSubjectsTo writes one state into the counter of each subject and counts
+// one bump for each.
+func raiseSubjectsTo(subjects []subjectKey, state uint64) {
 	for _, s := range subjects {
 		raiseSubGenTo(subGenCounterFor(s), state)
 	}
@@ -254,19 +259,19 @@ func BumpSubjectSubGens(subjects []subjectKey) {
 //
 // #1439 — WHY THE LATEST STATE NAMES ONE RBAC STATE, AND UNDER WHICH CONDITION.
 // Take two identities that hold one binding set and read the same value v, at
-// any two times outside the publish window (a snapshot is live and the bumps
-// its changes owe are not written yet: at most one rebuild late, see
-// rbac_subgen_pending.go). Neither has had a FOLDED subject bumped after state
-// v. A rules change, create or delete of a role bumps every subject of every
-// binding the role index (bindingsByGVRIndex.byRole) lists under that role,
-// and a binding
+// any two times outside a binding event's window (the snapshot holds the binding
+// change and the bump it owes is not written yet, see rbac_subgen_pending.go; the
+// binding set itself is read from the snapshot and has moved). Neither has had a
+// FOLDED subject bumped after state v. A rules change, create or delete of a role moves every subject of every
+// binding that names the role in the snapshot that brings the change, in the same
+// Store (rbac_role_rotation.go), and a binding
 // re-pointed at other subjects, or to another role, bumps both sides. So the
 // roles behind the binding set are exactly those of state v for both — the
 // same verdicts — PROVIDED THAT, for every binding in the set:
 //
 //	(a) every subject through which the binding matches the identity is one
 //	    this function folds, and
-//	(b) the binding is in the role index under the role it references.
+//	(b) the binding is in the snapshot the rebuild compares.
 //
 // Where (a) or (b) fails, a verdict can move with no bump of a folded subject,
 // and the identity keeps its old class. It can then be served a pre-change
@@ -284,26 +289,24 @@ func BumpSubjectSubGens(subjects []subjectKey) {
 // User-kind subject naming its username, was matched by a subject the fold did
 // not read.
 //
-// (b) holds since #1458, for every binding the RBAC informers have delivered:
-// the index's membership is a fold of their events, written by the binding
-// event hooks alone from the informers' first event on (the initial list
-// included), and a binding's update replaces its old side by its new one in ONE
-// critical section, so no role hook ever finds the binding absent. Nothing
-// rebuilds the index from the published snapshot (until #1458 every prewarm
-// pass did, and dropped a binding whose event was applied but whose snapshot
-// was not published yet). A binding whose role is absent is listed under the
-// role it names since #1449. Pinned by
-// TestIssue1458_GeneratedHistory_IndexIsTheFoldOfTheLiveObjects,
-// TestIssue1458_BindingUpdateIsOneCriticalSection and the source guard
-// TestIssue1458_NoProductionPathRefillsMembershipFromTheSnapshot.
+// (b) holds by construction: the binding set in question IS that of the snapshot,
+// and the subjects are read from the same object. Until the comparison the role
+// handlers looked the bindings up in the bindings index, which had to hold every
+// one of them at every moment (#1449, #1458). A binding whose role is absent names
+// it all the same, so the role's create reaches its subjects.
 //
 // With the sum this fold used before, equal values meant only an equal NUMBER
 // of changes. Both halves are needed: a sum of clock values collides (states 3
 // and 4 add up to state 7), and the latest of per-subject counts collides (2
 // and 2).
 //
-// A read that races a flush sees, per counter, either the old value or the new
-// state; the fold is then the old value or the new state, never a third one.
+// THE SNAPSHOT IS LOADED FIRST. A publish carries its rotation in the snapshot and
+// raises the counters after it, before the next publish. So whichever snapshot
+// this function loads, the counters it reads afterwards hold every rotation of the
+// publishes before it, and the snapshot holds its own: the result is never older
+// than the rights of that snapshot. The other way round it could read the counters
+// before publish n raised them and then load snapshot n+1, which no longer
+// carries n's rotation.
 //
 // #1443 — THE FOLDED SUBJECTS ARE THE MATCHED SUBJECTS. The counters read here
 // are those of SubjectMatcher.Visit, the one enumeration the evaluator matches
@@ -314,11 +317,12 @@ func BumpSubjectSubGens(subjects []subjectKey) {
 // groups is the caller's EFFECTIVE group set (WithAuthenticatedGroup), which is
 // what gives the empty-username seed representative system:authenticated.
 func RBACSubGenForSubject(username string, groups []string) uint64 {
+	snap := rbacSnap.Load() // before any counter, see above
 	// #682 — the process-wide boot-window epoch is one more state of the same
 	// clock (rbac_subgen_epoch.go).
 	gen := rbacSubGenEpochState.Load()
 	NewSubjectMatcher(username, groups).Visit(func(ms MatchedSubject) bool {
-		gen = foldSubGen(gen, subGenValue(ms.key()))
+		gen = foldSubGen(gen, foldSubGen(subGenValue(ms.key()), snap.rotationOf(ms.key())))
 		return true
 	})
 	return gen
@@ -381,4 +385,5 @@ func ResetRBACSubGenForTest() {
 	rbacSubGenSubjects.Store(0)
 	rbacStateClock.Store(0)
 	resetRBACSubGenEpochForTest()
+	dropRotationForTest()
 }

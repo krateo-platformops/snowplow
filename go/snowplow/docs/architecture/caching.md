@@ -253,7 +253,7 @@ TTL is always `min(override, store TTL)`:
   The interim #118 (d) 300 s cap (`UAF_RESOLVED_TTL_SECONDS`) and its keep-warm exclusion are
   removed because every way the cell can go stale is covered without a clock: a binding grant or
   revoke bumps the per-subject sub-generation (§3.1); a Role/ClusterRole rule change bumps it for
-  every subject bound to the role (`onRoleUpdated` → `onRoleRulesChanged`, bump-when-in-doubt); a
+  every subject bound to the role, in the same publish (`rbac_role_rotation.go`); a
   listed-object change dirties the cell (edge-3 recorder + `recordWidgetDeps`, also on refresh,
   #1642); a role edit before the bindings index is ready is rotated once at ready (#682, the
   boot window). Only cells whose `TTLOverride` IS their freshness mechanism (this catalog backstop

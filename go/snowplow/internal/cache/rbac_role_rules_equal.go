@@ -12,11 +12,10 @@
 // apiserver-unstable across writes).
 //
 // bump-when-in-doubt is the correct fail-safe bias (a spurious rotation is a
-// perf cost; a missed grant/revoke is a leak). This PURE comparison cannot see
-// the "in doubt" cases — an unparseable object, a mixed-kind event, a nil side —
-// so the CALLER (the skip decision) treats those as NOT-equal (⇒ bump). Keeping
-// the fail-safe at the call site keeps this function a total, side-effect-free
-// equality on two rule slices.
+// perf cost; a missed grant/revoke is a leak). This PURE comparison sees two
+// rule slices only. Its caller, changedRoles (rbac_role_rotation.go), compares two
+// published snapshots: a role that is in one of them only, because it was created,
+// deleted or could not be converted, is a change there and never gets here.
 
 package cache
 

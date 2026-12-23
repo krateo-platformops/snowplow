@@ -51,6 +51,12 @@
 // rbac_subgen.go). This is why option (a) survives where a global PublishSeq
 // fold (option b) would churn every identity-bound key on every rebuild.
 
+// ROLES DO NOT COME THIS WAY. Everything above is about binding events. A
+// binding change is in the key at the publish through the SubjectBindingSet
+// digest, so its bump may come a rebuild late. A role change is not, so the
+// rebuild finds it itself and publishes the bump inside the snapshot
+// (rbac_role_rotation.go).
+
 package cache
 
 import (
@@ -78,15 +84,15 @@ var (
 )
 
 // rebuildPostStoreHookForTest (#1883), when non-nil, runs right after the Store
-// and before the taken sub-gen set is bumped: the moment a reader sees the new
-// snapshot under its old sub-generation. TEST-ONLY, as the two above.
+// and before the counters are raised: what a reader sees then of a rotation is
+// what the snapshot itself carries. TEST-ONLY, as the two above.
 var rebuildPostStoreHookForTest atomic.Pointer[func()]
 
 // RebuildWindowsForTest are the three moments of one snapshot rebuild at which
 // a reader can evaluate against a snapshot and a class that are not yet each
 // other's (#1883): BeforeRead (the pending set is taken, the indexers are not
 // read), BeforeStore (the snapshot is built, not published) and AfterStore
-// (published, its bumps not applied). Each runs on the rebuild goroutine.
+// (published, the counters not raised). Each runs on the rebuild goroutine.
 type RebuildWindowsForTest struct{ BeforeRead, BeforeStore, AfterStore func() }
 
 // SetRebuildWindowsForTest installs w and returns the func that removes it.
@@ -122,16 +128,16 @@ func SetRebuildBarrierForTest(fn func()) {
 // pendingSubGenBumps accumulates the subjects whose effective RBAC changed
 // since the last snapshot publish. Populated (under mu) by the RBAC informer
 // delta hooks via recordPendingSubGenBumps; drained (under mu) by
-// flushPendingSubGenBumps, called right after rbacSnap.Store.
+// takePendingSubGenBumps, at the top of a rebuild.
 var pendingSubGenBumps = struct {
 	mu  sync.Mutex
 	set map[subjectKey]subGenBumpSource
 }{set: map[subjectKey]subGenBumpSource{}}
 
 // recordPendingSubGenBumps records the subjects whose effective RBAC changed
-// on an informer delta event, to be bumped at the next snapshot publish. This
+// on a binding event, to be bumped at the next snapshot publish. This
 // REPLACES the synchronous BumpSubjectSubGens call the (c) v1 hooks made — the
-// bump is deferred to flushPendingSubGenBumps so the key does not rotate until
+// bump is deferred to the publish so the key does not rotate until
 // the snapshot the refilter will read is already live. A map insert under a
 // short lock; cheap, called on the informer goroutine.
 //
@@ -163,20 +169,13 @@ func recordPendingSubGenBumps(subjects []subjectKey, source subGenBumpSource) {
 }
 
 // flushPendingSubGenBumps drains the accumulated set and bumps each subject's
-// sub-generation. Called from rebuildRBACSnapshot IMMEDIATELY AFTER
-// rbacSnap.Store — the publish barrier — so the bump (and the key rotation it
-// causes) becomes visible only after the fresh snapshot is live. Draining to a
-// local slice and clearing the map UNDER the lock, then calling
-// BumpSubjectSubGens OUTSIDE the lock, keeps the lock hold to O(changed
-// subjects) map ops and never holds it across the atomic increments.
-//
-// Ordering note: this MUST be sequenced after rbacSnap.Store on the SAME
-// goroutine. The Store is a release; a reader's rbacSnap.Load is an acquire;
-// the atomic bump here, sequenced-after the Store, is observable to a reader
-// only via a subsequent Load that also sees the new snapshot. See the file
-// header for the full happens-after argument.
+// sub-generation, without a publish. For tests that drive the binding hooks
+// alone; a rebuild takes the set before it reads, publishes it and then raises
+// the counters.
 func flushPendingSubGenBumps() {
-	bumpTakenSubGens(takePendingSubGenBumps())
+	if t := takePendingSubGenBumps(); len(t.subjects) > 0 {
+		bumpTakenSubGens(t, nextRBACState())
+	}
 }
 
 // takenSubGenBumps is a drained pending set: subjects and their source masks.
@@ -248,22 +247,35 @@ func restorePendingSubGenBumps(t takenSubGenBumps) {
 	rbacRebuildDirty.Store(true)
 }
 
-// bumpTakenSubGens bumps and announces a taken set. Called from
-// rebuildRBACSnapshot after rbacSnap.Store, on the same goroutine.
-func bumpTakenSubGens(t takenSubGenBumps) {
+// bumpTakenSubGens does both halves below. For tests; a rebuild notes between
+// them that its publish is done.
+func bumpTakenSubGens(t takenSubGenBumps, state uint64) {
+	raiseTakenSubGens(t, state)
+	announceTakenSubGens(t)
+}
+
+// raiseTakenSubGens raises the counters of the subjects a publish moved to the
+// state that publish gave them. Called from rebuildRBACSnapshot right after
+// rbacSnap.Store, on the same goroutine.
+func raiseTakenSubGens(t takenSubGenBumps, state uint64) {
 	if len(t.subjects) == 0 {
 		return
 	}
-	drained, masks := t.subjects, t.masks
-
 	// #260: attribute each subject's bump to its recorded source(s), counted
 	// HERE at flush — the SAME (subject, publish) dedup point as bumps_total,
-	// outside the lock (mirrors the BumpSubjectSubGens call below).
-	for _, m := range masks {
+	// outside the lock.
+	for _, m := range t.masks {
 		countSubGenBumpSources(m)
 	}
-	BumpSubjectSubGens(drained)
+	raiseSubjectsTo(t.subjects, state)
+}
 
+// announceTakenSubGens tells whoever acts on a rotation, after the counters are
+// raised. Called from rebuildRBACSnapshot, on the same goroutine.
+func announceTakenSubGens(t takenSubGenBumps) {
+	if len(t.subjects) == 0 {
+		return
+	}
 	// #258 — fire the RBAC-shift reseed hook AFTER the counters are bumped, so
 	// the dispatchers engine's scoped reseed mints each rotated subject's NEW
 	// sub-gen key. Fired synchronously here (the sub-gen publish-barrier drain);
@@ -272,12 +284,12 @@ func bumpTakenSubGens(t takenSubGenBumps) {
 	// Mirrors notifyGVRDiscoveredForReprewarm's placement at the discovery
 	// publish point. Carries only the rotated subjects; every rotation takes the
 	// same reseed path (see rbac_shift_hook.go).
-	notifyRBACShift(drained)
+	notifyRBACShift(t.subjects)
 
 	// #1724 — drop the cells this rotation orphaned (rbac_orphan_drop.go): no
 	// timer removes a tracked cell any more, so the event that made its key
 	// unreachable does. Off this goroutine (it only schedules).
-	scheduleOrphanDrop(drained)
+	scheduleOrphanDrop(t.subjects)
 }
 
 // ResetPendingSubGenBumpsForTest clears the accumulator. TEST-ONLY — production
