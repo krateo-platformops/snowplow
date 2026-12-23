@@ -250,6 +250,11 @@ the cell left the cache (#118). The durable fix is the **per-subject sub-generat
   bindings marks it pending, and the bump is applied **at snapshot publish**
   (`rbac_subgen_pending.go`) so the counter and the published snapshot move together (the
   (c)-v2 ordering fix — this is what bumped the key salt to v6).
+- A change of a **role's rules** is found by the snapshot rebuild itself: it compares the roles
+  with those it published last and publishes the new sub-generation of every bound subject
+  *inside* the snapshot (`rbac_role_rotation.go`). The new rules and the new keys become visible
+  with one atomic store; no event handler has to run first. A binding change needs no such step:
+  its part of the key, the binding-set digest, is read from the snapshot already.
 - `cache.RBACSubGenForSubject(username, groups)` folds the subject's effective counters into one
   `uint64`, and `dispatchCacheLookupKey` — the only stamping site — stamps it into
   `ResolvedKeyInputs.RBACSubGen` for the dispatch-keyed classes (`restactions`, `widgets`),

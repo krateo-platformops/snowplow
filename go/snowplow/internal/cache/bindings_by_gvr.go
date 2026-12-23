@@ -32,9 +32,10 @@
 // A FOLD OF EVENTS, NEVER REBUILT (#1458). The index holds two things:
 //
 //   - MEMBERSHIP: which binding names which role, with which subjects
-//     (members, membersByRole). It is what a role's rules edit reaches an identity's
-//     cache keys through (onRoleRulesChanged → the sub-generation of the
-//     subjects of the bindings that name the role). It is written by the RBAC
+//     (members, membersByRole). A role's rules edit finds the bindings to re-bucket
+//     through it (onRoleRulesChanged). No cache key depends on it: the RBAC
+//     rebuild finds whose key a role change moves in the snapshot itself
+//     (rbac_role_rotation.go). It is written by the RBAC
 //     informer event hooks ALONE (bindings_by_gvr_delta.go), from the
 //     informers' first event on, the initial list included. NOTHING refills it
 //     from the published RBAC snapshot: a refill reads a snapshot that is
@@ -405,7 +406,7 @@ func (idx *bindingsByGVRIndex) bucketLocked(id bindingID, rules []rbacv1.PolicyR
 // binding in no GVR or wildcard bucket (it grants nothing, and the evaluator,
 // which reads the snapshot and never this index, denies it); it stays reachable
 // through byRole, so the role's create, every rules edit and its delete reach
-// the binding's subjects (onRoleRulesChanged). That holds for the record path
+// the binding's buckets (onRoleRulesChanged). That holds for the record path
 // only: when a role is DELETED, onRoleRulesChanged re-buckets its bindings
 // under the role's last-known rules, where they stay until the next event on
 // the role or the binding, or the next prewarm pass's index step, which

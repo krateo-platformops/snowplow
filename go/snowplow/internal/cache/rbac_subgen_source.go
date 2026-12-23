@@ -48,7 +48,7 @@ var subGenBumpsBySource struct {
 }
 
 // countSubGenBumpSources increments, per set bit of mask, the matching
-// per-source counter. Called from flushPendingSubGenBumps once per drained
+// per-source counter. Called from raiseTakenSubGens once per moved
 // subject, so the attribution counts (subject, source, publish) exactly as
 // bumps_total counts (subject, publish) — same single writer, same dedup.
 func countSubGenBumpSources(mask subGenBumpSource) {
