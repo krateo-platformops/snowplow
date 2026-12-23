@@ -122,7 +122,9 @@ func TestIssue1016_DepWorkerNeverProbesAWatcherUnderConstruction(t *testing.T) {
 	counted := make(chan struct{})
 	var countedOnce sync.Once
 	markCounted := func() { countedOnce.Do(func() { close(counted) }) }
+	releaseHeld := sync.OnceFunc(func() { close(released) })
 	defer markCounted() // never leave the worker parked
+	defer releaseHeld() // nor here, if watcher B fails before its seam
 	restore := SetDepWorkerTakenHookForTest(func(g schema.GroupVersionResource, namespace, name string) {
 		switch (depEventKey{gvr: g, namespace: namespace, name: name}) {
 		case held:
@@ -147,7 +149,7 @@ func TestIssue1016_DepWorkerNeverProbesAWatcherUnderConstruction(t *testing.T) {
 	issue1016ConstructionSeam(t, &armed, func(*ResourceWatcher, schema.GroupVersionResource) {
 		once.Do(func() {
 			absent0, unknown0 := w.counters.probeAbsent.Load(), w.counters.probeUnknown.Load()
-			close(released)
+			releaseHeld()
 			select {
 			case <-heldHandled:
 			case <-time.After(harnessWaitBound):

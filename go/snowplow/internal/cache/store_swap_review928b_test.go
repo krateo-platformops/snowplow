@@ -37,7 +37,7 @@ func r928bHold(t *testing.T, f *swapFix, at string, during func(c *storeInstance
 			return
 		}
 		reached <- in
-		<-proceed
+		holdUntil(t, proceed)
 	})
 	f.clusterSet(swapObj(gvr, "o01", "2", "v2"))
 	f.request(reasonDivergence, swapKey("o01"))

@@ -176,7 +176,7 @@ func chainHoldB0(t *testing.T, f *swapFix, gvr schema.GroupVersionResource) (rel
 	f.rec.setBlock(func(e swapEvent) {
 		if e.key == swapKey("o00") && e.v == "held" {
 			once.Do(func() { close(held) })
-			<-unblock
+			holdUntil(t, unblock)
 		}
 	})
 	o := swapObj(gvr, "o00", "9", "held")
@@ -281,7 +281,7 @@ func TestStoreSwap_K11e1_InstallBetweenStep3AndUnmute(t *testing.T) {
 	var once, once2 sync.Once
 	setSwapStepHook(t, func(c *storeInstance, step string) {
 		if c.gvr == gvr && step == "after_step3" && c == c1.Load() {
-			once.Do(func() { <-gate })
+			once.Do(func() { holdUntil(t, gate) })
 		}
 		// A write lands on B2's copy DURING its retiring wait (muted: seen
 		// only). M computed after the wait holds it; one computed before the

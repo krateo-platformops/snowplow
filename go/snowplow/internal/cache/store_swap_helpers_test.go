@@ -15,6 +15,18 @@ import (
 	clientcache "k8s.io/client-go/tools/cache"
 )
 
+// holdUntil parks a held hook until release is closed or the test is over. The testing
+// package ends t.Context() before it runs the first cleanup, so a watcher's Stop, which
+// waits for the goroutine in the hook, always finds it let go: also when the test fails
+// before its release, and wherever the cleanups were registered. A Stop that is DEFERRED
+// runs earlier than that and needs a deferred release after it.
+func holdUntil(t *testing.T, release <-chan struct{}) {
+	select {
+	case <-release:
+	case <-t.Context().Done():
+	}
+}
+
 // storeRepairsRequestedForTest is how many repair builds the forced pass has
 // started (store_repairs_fired_total): #870 deleted the repair queue whose
 // depth these arms used to read. A request that joins a running build, or is

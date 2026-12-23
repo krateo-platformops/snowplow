@@ -310,7 +310,7 @@ func newSwapFix(t *testing.T, gvr schema.GroupVersionResource, objs []*unstructu
 	f.waitFor("the GVR to be servable", func() bool { return rw.IsServable(gvr) })
 	rw.WaitTypesWatchedForTest(t, gvr) // #1787
 	f.waitFor("the live copy's watch", func() bool { return f.watcherCount() >= 1 })
-	f.waitFor("the initial list to reach the consumer", func() bool { return len(f.rec.all()) >= len(objs) })
+	rw.WaitToldForTest(t) // the dep handler too: a swap counts as changed what a handler was never told of
 	return f
 }
 

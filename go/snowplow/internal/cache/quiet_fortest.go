@@ -9,28 +9,39 @@ package cache
 
 import "time"
 
-// WaitQuietForTest waits, for every type whose first LIST is done, until its event is over
-// (#1787) and every handler has been told of every object in the store; then until the
-// RBAC snapshot has been published and no rebuild is under way. It does not wait for a
-// type that has not listed. Nobody may change objects meanwhile. Production code MUST NOT
-// call this.
+// WaitQuietForTest is WaitToldForTest, and then waits until the RBAC snapshot has been
+// published and no rebuild is under way. Production code MUST NOT call this.
 func (rw *ResourceWatcher) WaitQuietForTest(t interface {
 	Helper()
 	Fatalf(string, ...any)
 }) {
 	t.Helper()
-	const patience = 30 * time.Second
-	for end := time.Now().Add(patience); ; time.Sleep(time.Millisecond) {
+	rw.WaitToldForTest(t)
+	if err := rw.WaitRBACQuiescentForTest(quietPatience); err != nil {
+		t.Fatalf("not quiet: %v", err)
+	}
+}
+
+const quietPatience = 30 * time.Second
+
+// WaitToldForTest waits, for every type whose first LIST is done, until its event is over
+// (#1787) and every handler has been told of every object in the store. It does not wait
+// for a type that has not listed, nor for the first RBAC publish: a fixture that holds
+// that one uses this. Nobody may change objects meanwhile. Production code MUST NOT call
+// this.
+func (rw *ResourceWatcher) WaitToldForTest(t interface {
+	Helper()
+	Fatalf(string, ...any)
+}) {
+	t.Helper()
+	for end := time.Now().Add(quietPatience); ; time.Sleep(time.Millisecond) {
 		left := rw.unfinishedStartsForTest()
 		if len(left) == 0 {
-			break
+			return
 		}
 		if time.Now().After(end) {
-			t.Fatalf("not quiet within %s: %v", patience, left)
+			t.Fatalf("not quiet within %s: %v", quietPatience, left)
 		}
-	}
-	if err := rw.WaitRBACQuiescentForTest(patience); err != nil {
-		t.Fatalf("not quiet: %v", err)
 	}
 }
 
