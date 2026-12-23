@@ -843,7 +843,7 @@ func (c *crdDiscovery) pruneUnservedGVRs(rw *ResourceWatcher, u *unstructured.Un
 	for _, gvr := range pruned {
 		// #807 — retired AND blocked: a resolver touching the old path must
 		// not register it again, which is how a pruned version came back and
-		// 404'd forever.
+		// 404'd forever. #1921 — and what depends on it is marked.
 		rw.retireUnservedVersion(gvr, confirmRetractStaleVersionPruned)
 	}
 	c.staleVersionPruned.Add(uint64(len(pruned)))
@@ -858,7 +858,8 @@ func (c *crdDiscovery) pruneUnservedGVRs(rw *ResourceWatcher, u *unstructured.Un
 		slog.String("resource", plural),
 		slog.Any("versions", names),
 		slog.String("hint", "the CRD stopped serving these versions; their informers, sync channels, "+
-			"confirmation, watch-broken and last-sync state and dep edges are torn down. Before 1.12.7 "+
+			"confirmation, watch-broken and last-sync state are torn down, and the answers that depend on "+
+			"them are marked for refresh (#1921). Before 1.12.7 "+
 			"they persisted for the life of the process with a reflector retrying a dead API version, and "+
 			"every dep event for those kinds degraded to a dirty-mark forever (#219)."),
 	)
@@ -1126,6 +1127,13 @@ func resetCRDDiscoveryForTest() {
 	}
 	crdDiscoveryInstance = nil
 	crdDiscoveryOnce = sync.Once{}
+}
+
+// ApplyCRDUpdateForTest runs one CRD ADD/UPDATE event to its end on the calling
+// goroutine, the way the worker does. TEST-ONLY, for packages that have a store and a
+// handler but no CRD informer; the worker must be idle.
+func ApplyCRDUpdateForTest(crd *unstructured.Unstructured) {
+	crdDiscoverySingleton().processEvent(crdDiscoveryEvent{obj: crd, kind: crdLifecycleUpdate})
 }
 
 // WaitCRDDiscoveryProcessedForTest blocks until at least `n`

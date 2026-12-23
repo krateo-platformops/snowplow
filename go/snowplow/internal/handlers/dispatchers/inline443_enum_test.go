@@ -378,7 +378,11 @@ var cacheAllow443 = map[string]cacheClass443{
 	"PerIdentityForbiddenSinkFromContext": readOnly443,
 	// #1080: the dep worker's objAbsent probe of the process watcher — an
 	// indexer read under the watcher's read lock; it never registers a GVR.
-	"WatchedAbsent":         readOnly443,
+	"WatchedAbsent": readOnly443,
+	// #1882 — WatchedAbsent of a RESTAction: one read of the watcher's indexer under
+	// its lock; it registers no informer and counts nothing. The notes it prunes are
+	// api state, and a dry run never gets to them (followsEndpointRef, TestIssue1882_L8).
+	"RESTActionGone":        readOnly443,
 	"WithContentDepGenSink": readOnly443, "WithInternalEndpoint": readOnly443,
 	"WithInternalRESTConfig": readOnly443, "WithL1KeyContextFromEpoch": readOnly443,
 	"WithNestedCallDepth": readOnly443, "WithNestedResolveAncestor": readOnly443, "WithServiceAccountDialValue": readOnly443,

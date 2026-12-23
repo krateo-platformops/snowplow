@@ -19,6 +19,8 @@ import "sync/atomic"
 //   - it is not ExternalTTL (an external endpoint no edge can invalidate);
 //   - its key has a recorded dependency set with at least one edge, and no edge
 //     of it was dropped at DEPS_MAX_RECORDS (depSet.incomplete);
+//   - its resolve read no version that its CRD had dropped (#1921): snowplow does
+//     not watch such a version, so no event can ever mark that edge;
 //   - its key is not refresh-suppressed (the refresher permanently skips it, so
 //     nothing replaces its body);
 //   - it is not KNOWN-STALE (#547: its last refresh failed, so its dependencies

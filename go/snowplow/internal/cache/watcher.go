@@ -663,7 +663,7 @@ func (rw *ResourceWatcher) AddResourceType(gvr schema.GroupVersionResource) {
 	defer rw.mu.Unlock()
 
 	if _, exists := rw.informers[gvr]; !exists && rw.unservedVersionBlockedLocked(gvr) { // #807
-		_ = refuseUnservedVersion()
+		_ = refuseUnservedVersion(context.Background())
 		return
 	}
 	rw.addResourceTypeLocked(context.Background(), gvr)
@@ -781,7 +781,7 @@ func (rw *ResourceWatcher) ensureResourceType(ctx context.Context, gvr schema.Gr
 	// again. Checked on the miss path only, so a hit pays nothing.
 	if rw.unservedVersionBlockedLocked(gvr) {
 		rw.mu.RUnlock()
-		return false, refuseUnservedVersion()
+		return false, refuseUnservedVersion(ctx)
 	}
 	disco := rw.disco
 	rw.mu.RUnlock()
@@ -909,7 +909,7 @@ func (rw *ResourceWatcher) ensureResourceType(ctx context.Context, gvr schema.Gr
 	// #807 — re-checked under the writer lock: the CRD-lifecycle worker may
 	// have retired gvr between the RUnlock above and this Lock.
 	if rw.unservedVersionBlockedLocked(gvr) {
-		return false, refuseUnservedVersion()
+		return false, refuseUnservedVersion(ctx)
 	}
 
 	// §0.30.93 routing: consult the predicate. RBAC GVRs always take
@@ -1380,7 +1380,7 @@ func (rw *ResourceWatcher) EnsureResourceTypeMetadataOnly(gvr schema.GroupVersio
 		return false, closed
 	}
 	if rw.unservedVersionBlockedLocked(gvr) { // #807
-		return false, refuseUnservedVersion()
+		return false, refuseUnservedVersion(context.Background())
 	}
 
 	rw.addResourceTypeMetadataOnlyLocked(context.Background(), gvr)
