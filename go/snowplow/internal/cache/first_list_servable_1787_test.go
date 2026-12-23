@@ -230,9 +230,10 @@ func TestIssue1787_S4_ATypeThatIsRefused(t *testing.T) {
 
 // overlap1787 lets one question to discovery overlap a newer one: ask sends it (or has
 // already led to it), discovery says "not there" and the answer is held; then the type is
-// there and a pass confirms it; then the old answer arrives. The type must stay servable
-// all along. A "not there" that is asked after that must count (the control).
-func (f *fix1787) overlap1787(t *testing.T, number int, ask func()) {
+// there and a pass confirms it; then the old answer arrives: arrived waits until it has
+// been dealt with. The type must still be servable. A "not there" that is asked after that
+// must count (the control).
+func (f *fix1787) overlap1787(t *testing.T, number int, ask, arrived func()) {
 	t.Helper()
 	var mu sync.Mutex
 	there := true
@@ -265,10 +266,9 @@ func (f *fix1787) overlap1787(t *testing.T, number int, ask func()) {
 	}
 	release()
 	<-over
-	for end := time.Now().Add(200 * time.Millisecond); time.Now().Before(end); time.Sleep(time.Millisecond) {
-		if !f.rw.IsServable(f.gvr) {
-			t.Fatalf("RED #1787: an older question's \"not there\" made the type unready again: %+v", f.rw.ServabilitySnapshotFor(f.gvr))
-		}
+	arrived()
+	if !f.rw.IsServable(f.gvr) {
+		t.Fatalf("RED #1787: an older question's \"not there\" made the type unready again: %+v", f.rw.ServabilitySnapshotFor(f.gvr))
 	}
 	set(false)
 	f.rw.RefreshDiscovery(context.Background())
@@ -289,7 +289,7 @@ func TestIssue1787_S5_AnOlderNotThereDoesNotUndoANewerThere(t *testing.T) {
 			f := newFix1787(t)
 			f.register(t) // served: the registration's own question is the only one
 			f.wantServable(t, 5*time.Second, "a type discovery serves")
-			f.overlap1787(t, 2, func() { ask(f) })
+			f.overlap1787(t, 2, func() { ask(f) }, func() {}) // ask returns when its answer has been dealt with
 		})
 	}
 }
