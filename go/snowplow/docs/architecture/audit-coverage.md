@@ -300,6 +300,7 @@ and the design-error counter unmoved); `TestAudit_OpenRecord_*` and
 | `POST/PUT/PATCH /call/dry-run` | nothing persisted; the apiserver admits or refuses the write | **audited** — `call.dryRun`, `krateo.audit.dry_run=true`; `krateo.audit.client.*` as on `/call` (#1333); the dialled path is built, classified and refused as on `/call` (#1257, #1379 review F3) |
 | a RESTAction `api[]` stage with a write verb, reached by `GET /call`, `POST /call/read` or `GET /export` | whatever the stage's target does with the request: the caller's own apiserver (no `endpointRef`) or a named endpoint | **audited** — `restaction` (`restaction.dryRun` when the stage's apiserver path asks for a dry run), one record per dialled call (an iterator stage of N calls is N records). A stage dialled through a named endpointRef also names which one: `krateo.audit.endpoint_ref.namespace` and `krateo.audit.endpoint_ref.name`, the reference as resolved (a templated name rendered), beside `server.address`; names only, never the Secret's data, and never a per-user credential Secret's name (#1283). A destination the policy refuses is `denied`, `destination_refused`. See below |
 | `GET /export`, `POST /export` | nothing; a file is produced from the caller's own `/call` | **audited** — `export`, verb `get` (the `/call` lane it dials always names its object), `http.request.method` `GET` for a GET and a POST export alike: the method of the read it sends (#1379 review F1); `krateo.request.uri` says what it received. Its target is the apiserver's classification of that read's URI. Exactly one record per export, on every exit (#986; the handler's record is emitted once, deferred, by `exportAudit`, and an exit before the handler, a body `BodyExtrasDecode` refuses included, is the route's record, see "One record per audited request"): `success` with the code it answered; `failure` with the code it answered for a page the `/call` lane failed (relayed), a row path that does not evaluate, a pdf over the row bound, or a render or send failure; `denied`, with no status code, for the export's own refusals before any page is dispatched (an unsupported `format`, `header` labels that do not match `fields`), whose body is the rule's fixed phrase, never the caller's value. A target the `/call` lane cannot dial (#1257) names no object, since none was read: the record carries no Kubernetes target and is marked `target` |
+| a RESTAction stage that creates a review the apiserver only evaluates (`selfsubjectaccessreviews`, `subjectaccessreviews`, `localsubjectaccessreviews`, `selfsubjectrulesreviews`, `tokenreviews`, `selfsubjectreviews`), answered with a 2xx | nothing: the apiserver stores no object | **out of scope** (#1304): counted in `snowplow_audit_stage_skipped_total{nothing_stored}`, not recorded. The rule reads the answer, not this list; see "A create that stored nothing". A review that failed or was refused, or was a dry run, is audited as the row above says |
 | a RESTAction write stage in a background resolve (refresher, cohort seed, prewarm, content prewarm, pagination drain, a #547 demand revalidation, or a `/call` snowplow makes to itself for one of them) | nothing: the stage is refused before any request leaves (#903) | **out of scope** — nothing was sent; see "Writes nobody requested" |
 | a RESTAction write stage snowplow refuses, on a request somebody asked for (audit#22 (a)): the endpointRef names a per-user credential Secret, the endpoint Secret is malformed, a caller-supplied draft on an internal identity, an export's write, a dry run's write (#443), the stage it depends on failed (#904), `userAccessFilter` on a write verb, an invalid or unrendered path | nothing: no request leaves | **audited** — `restaction`, `denied`, no status code, `krateo.audit.denial_reason` one of `per_user_credential_ref`, `endpoint_ref_malformed`, `internal_identity_context`, `write_refused`, `dry_run_not_executed`, `dependency_failed`, `uaf_on_write_verb`, `invalid_path`, `template_error`. The target is what was resolved (the object of a rendered apiserver path, the endpoint and its endpointRef); an unresolved one is marked `target`. A `per_user_credential_ref` row names no reference: no attribute and no body of it holds `-clientconfig` |
 | a RESTAction write stage whose endpoint Secret read failed (NotFound, Forbidden, nothing answered) | nothing: no request leaves | **audited** — `restaction`, `failure`, NO status code and the fixed body `the stage's endpoint could not be read; nothing was sent`, target marked. The write was never sent, so no authority answered it: a NotFound or Forbidden is the apiserver's answer to snowplow reading the Secret, never the write's, and stays in snowplow's error log line, not the record |
@@ -319,9 +320,10 @@ and the design-error counter unmoved); `TestAudit_OpenRecord_*` and
 
 A RESTAction stage may carry any HTTP verb. A stage whose verb is not a safe
 method (RFC 9110 §9.2.1: `GET`, `HEAD`, `OPTIONS`, `TRACE`) is a write for the
-trail. The verb decides, never the path or the endpoint: a `POST` that only
-evaluates something (an access review, a template render) is recorded like any
-other `POST`. Each record carries:
+trail. The verb decides, never the path or the endpoint, with one exception that
+the apiserver's own answer proves ("A create that stored nothing", below). A
+`POST` to a named endpoint that only evaluates something (a template render) is
+recorded like any other `POST`. Each record carries:
 
 - `krateo.restaction.namespace`, `krateo.restaction.name`,
   `krateo.restaction.stage`: the RESTAction and the stage that acted;
@@ -370,6 +372,63 @@ other `POST`. Each record carries:
   recorded as the accepted write it was: `success`, the real code, `accepted;
   snowplow refused the response body unread: its content type is not JSON`. A
   successful `/call` record is unchanged (`200`, empty body).
+
+### A create that stored nothing
+
+Decided 2026-12-23 (#1304). A stage that creates an access review or a token
+review asks the apiserver a question: nothing is stored, so there is no write to
+record. A stage gets no record only if **all** of this holds
+(`audit.NothingStored`):
+
+- it was sent to the cluster's own apiserver. That is what a stage with no
+  `endpointRef` is, so this is one condition, not two;
+- it is a create of a top-level resource, never of a subresource
+  (`pods/eviction` and `serviceaccounts/token` act), and not a dry run, which is
+  recorded as one;
+- the apiserver answered 2xx with a single object of the kind that resource
+  holds, in the same group and version, with **neither** `metadata.uid` **nor**
+  `metadata.resourceVersion`: every object it stores has both;
+- Kubernetes itself defines that kind (`builtinkind.Is`: group, version and kind
+  are in the client-go release snowplow is built with, or in
+  `apiextensions.k8s.io/v1`).
+
+Anything else is recorded: another kind back, a `Status`, a list, an empty,
+unreadable or unparsable body, a uid or a resourceVersion, a review that failed.
+A review of a newer Kubernetes version snowplow does not know is recorded too.
+
+"The resource's only verb is `create`" is **not** the rule, because such a
+resource can act. `v1 bindings` assigns a pod to a node; it answers with a
+`Status` and is recorded. An aggregated API can offer a create-only resource that
+changes a password (`passwordchangerequests.ext.cattle.io`) or imports an image
+(`imagestreamimports.image.openshift.io`), and may answer with that same object
+without a uid; its kind is not one Kubernetes defines, so it is recorded.
+
+What was checked: every create handler under `pkg/registry` of Kubernetes 1.28,
+1.33, 1.36, 1.37 and 1.38. The six reviews of `authorization.k8s.io` and
+`authentication.k8s.io` and `bindings` are the only top-level creates that do
+not go through the generic store, which sets the uid of what it stores. One of them has a side effect of the
+apiserver's own: evaluating a TokenReview of a legacy ServiceAccount token (one
+kept in a Secret) stamps that Secret with the day the token was last used, as
+every request that uses the token does, a read included. It is the apiserver's
+bookkeeping about the token, not a change the stage asked for, and it is not
+recorded.
+
+The path must name what the apiserver acts on, or a service behind
+`services/<name>/proxy` could forge the answer. An own-cluster stage path with a
+percent-escape, a dot segment or an empty segment is therefore refused before it
+is sent (`validInterpolatedPath`), and that refusal is recorded. One gap is left
+to whoever administers the cluster: an administrator could register an
+aggregated API server under an old built-in version (for example
+`authorization.k8s.io/v1beta1`) that acts on a create and answers with the bare
+object, and that write would go unrecorded.
+
+Each skip is counted, on `/debug/vars` and on OTLP, in
+`snowplow_audit_stage_skipped_total{reason}`, whose one reason is
+`nothing_stored`; the count names no person, object or RESTAction. A request
+whose only write stages were skipped wrote no record, so its Server span carries
+no `krateo.audit.recorded`. A direct `POST /call` of a review is still recorded
+(#1953). `TestNothingStored1304_*` (`internal/support/audit`) and
+`TestStageAudit1304_*` (`internal/resolvers/restactions/api`) pin it.
 
 ### Written object identity
 
@@ -478,20 +537,21 @@ Report a volume with its window and its filter. "12 rows" and "N rows" compare
 only when both state the same window, scope, service and version
 (`ResourceAttributes['service.version']`).
 
-### Effect-free POSTs dominate the `restaction` rows
+### Effect-free POSTs in the `restaction` rows
 
-The verb decides what is recorded, so RESTAction stages that `POST` only to
-evaluate something are in the trail, once per customer view. In the
-portal-platformops chart (October 2026), each view of these RESTActions emits:
+A review the apiserver only evaluated leaves no row (#1304, see "A create that
+stored nothing"). A `POST` to a named endpoint that only evaluates something
+still does, once per customer view: snowplow cannot know what an HTTP API did.
+In the portal-platformops chart (October 2026):
 
 | RESTAction | `restaction` records per view | what the POSTs do |
 |---|---|---|
-| `access-preview` | 10 | one SubjectAccessReview per capability row (nothing persisted) |
-| `blueprint-palette` | 2 | two SelfSubjectAccessReviews |
+| `access-preview` | 0 (10 before #1304) | one SubjectAccessReview per capability row |
+| `blueprint-palette` | 0 (2 before #1304) | two SelfSubjectAccessReviews |
 | `blueprint-render`, `blueprint-render-draft`, `controller-render-draft` | 1 each | a helm-render-service `/render` |
 | `upgrade-impact` | 1 | a helm-render-service `/diff` |
 
-So after this ships, a rise in `restaction` rows is mostly page views of those
-RESTActions, not changes to anything. To read real mutations, group by
-`krateo.restaction.name` and `krateo.restaction.stage` and set these apart,
-rather than reading the total.
+To read real mutations, group by `krateo.restaction.name` and
+`krateo.restaction.stage` and set the renders apart, rather than reading the
+total. A comparison of volumes across the release that shipped #1304 drops by
+the reviews. A review that failed or was refused is still a row.

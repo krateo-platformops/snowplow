@@ -36,7 +36,7 @@ import (
 
 // postBootGVR is the CRD-backed GVR published AFTER boot (not known at watcher
 // construction). Group "widgets.krateo.io" is CRD-shaped (not a built-in), so
-// discoverGroupResources's isBuiltInKind filter keeps it.
+// discoverGroupResources's builtinkind.Is filter keeps it.
 var postBootGVR = schema.GroupVersionResource{
 	Group: "acme.example.io", Version: "v1", Resource: "gadgets",
 }
