@@ -217,6 +217,7 @@ func i1334SeedableWatcher(t *testing.T) {
 		wcancel()
 		t.Fatalf("WaitForCacheSync: %v", err)
 	}
+	rw.WaitQuietForTest(t) // the RBAC handlers know the first LISTs: none of them moves a key later
 	cache.RebuildRBACSnapshotForTest(rw)
 	prev := cache.Global()
 	cache.SetGlobal(rw)

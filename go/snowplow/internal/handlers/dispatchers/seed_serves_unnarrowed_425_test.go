@@ -214,6 +214,7 @@ func s425BuildWatcher(t *testing.T, o s425Opts) {
 		wcancel()
 		t.Fatalf("WaitForCacheSync: %v", err)
 	}
+	rw.WaitQuietForTest(t) // the RBAC handlers know the first LISTs: none of them moves a key later
 	cache.RebuildRBACSnapshotForTest(rw)
 	if o.servable {
 		if _, ch := rw.EnsureResourceType(s425CMs); ch != nil {

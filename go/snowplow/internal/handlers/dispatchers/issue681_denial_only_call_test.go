@@ -202,6 +202,7 @@ func c681Setup(t *testing.T) *c681Env {
 	if !rw.IsServable(c681CMs) {
 		t.Fatal("PRE: configmaps must be servable")
 	}
+	rw.WaitQuietForTest(t) // the RBAC handlers know the first LISTs: none of them moves a key later
 	cache.RebuildRBACSnapshotForTest(rw)
 	// The prewarm engine builds the delta index once; the #257 role-edit
 	// rotation runs only on a built index.
@@ -210,7 +211,6 @@ func c681Setup(t *testing.T) *c681Env {
 	cache.ResetRBACSubGenForTest()
 	t.Cleanup(cache.ResetRBACSubGenForTest)
 	prev := cache.Global()
-	rw.WaitTypesWatchedForTest(t) // #1787: no such event in the middle of an arm
 	cache.SetGlobal(rw)
 	e.rw = rw
 	t.Cleanup(func() {
