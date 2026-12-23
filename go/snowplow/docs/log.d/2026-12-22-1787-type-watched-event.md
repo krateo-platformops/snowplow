@@ -19,7 +19,7 @@ and the event comes later, with the confirmation.
 
 Several passes can ask discovery about a type at the same time. A "not there" that was asked before
 the last "there" arrived no longer counts: right after an install it made the type unready again,
-until the next pass, up to 30 s later.
+until the next pass, up to 30 s later. Such an answer is counted in `confirm_late_absent_total`.
 
 A panic during the event ends the event, not the process. It is counted in `delete_worker_panics_total`
 with the other dependency events.

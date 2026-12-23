@@ -26,7 +26,8 @@ package cache
 //	E10 the start (WaitAllInformersSynced) goes on after the event too, but not later than
 //	    after a first LIST that never ends
 //	E11 the question at the end of the first LIST, asked before the type was there and
-//	    answered after a pass had confirmed it, does not undo that (S5)
+//	    answered after a pass had confirmed it, does not undo that (S5); it is counted
+//	E12 the same with what the registration itself had read from discovery
 //
 // Mutations: listed in the package that ran them (#1787).
 
@@ -40,6 +41,7 @@ import (
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
@@ -508,5 +510,33 @@ func TestIssue1787_E11_TheFirstListsQuestionIsAnsweredLate(t *testing.T) {
 	f := newFix1787(t)
 	// The registration asks once, and "not there" registers; the end of the first LIST asks
 	// the second time.
-	f.overlap1787(t, 2, func() { f.rw.EnsureResourceType(f.gvr) })
+	before := InformerWatchStatsSnapshot()
+	f.overlap1787(t, 2, func() { f.rw.EnsureResourceType(f.gvr) }, func() {
+		// The answer comes on the registration's own goroutine: it is counted, whichever way.
+		waitFor(t, 15*time.Second, "the late answer to be dealt with", func() bool {
+			now := InformerWatchStatsSnapshot()
+			return now.ConfirmLateAbsentTotal+now.ConfirmRetractedTotal > before.ConfirmLateAbsentTotal+before.ConfirmRetractedTotal
+		})
+	})
+	if n := InformerWatchStatsSnapshot().ConfirmLateAbsentTotal - before.ConfirmLateAbsentTotal; n != 1 {
+		t.Errorf("RED #1787: confirm_late_absent_total moved by %d, want 1", n)
+	}
+}
+
+// The registration reads the type's group and version before it registers and hands the
+// list to a goroutine (primeConfirmAsyncLocked). A pass may confirm the type before that
+// one runs. Here the hand-over itself is called, after the pass.
+func TestIssue1787_E12_WhatTheRegistrationReadIsOlderThanAnyConfirmation(t *testing.T) {
+	f := newFix1787(t)
+	f.register(t)
+	f.wantServable(t, 5*time.Second, "a type discovery serves")
+	f.rw.RefreshDiscovery(context.Background())
+	before := InformerWatchStatsSnapshot().ConfirmLateAbsentTotal
+	f.rw.confirmResourceTypeWithVerbs(context.Background(), f.gvr, map[string]metav1.Verbs{}) // it was not in the list
+	if !f.rw.IsServable(f.gvr) {
+		t.Fatalf("RED #1787: a list from before the registration undid a confirmation: %+v", f.rw.ServabilitySnapshotFor(f.gvr))
+	}
+	if n := InformerWatchStatsSnapshot().ConfirmLateAbsentTotal - before; n != 1 {
+		t.Errorf("RED #1787: confirm_late_absent_total moved by %d, want 1", n)
+	}
 }

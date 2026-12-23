@@ -521,6 +521,7 @@ func (rw *ResourceWatcher) applyConfirmLocked(
 			rw.clearRetainUnknownWarnLocked(gvr)
 		case rw.confirmed[gvr] > asked:
 			// "Absent", asked before the last "served" arrived: see asked above.
+			recordConfirmLateAbsent()
 		default:
 			// DEFINITE absent: a SUCCESSFUL discovery whose list omits the
 			// resource. Un-confirm it. This gates a post-startup CRD until the
@@ -608,7 +609,7 @@ func watchHealed(rv, prev string, synced bool) bool {
 //
 // Nil-receiver / passthrough safe.
 func (rw *ResourceWatcher) ConfirmResourceType(ctx context.Context, gvr schema.GroupVersionResource) {
-	rw.confirmResourceTypeWithVerbs(ctx, gvr, nil, 0)
+	rw.confirmResourceTypeWithVerbs(ctx, gvr, nil)
 }
 
 // confirmResourceTypeWithVerbs is ConfirmResourceType's body, with ONE addition:
@@ -625,16 +626,13 @@ func (rw *ResourceWatcher) ConfirmResourceType(ctx context.Context, gvr schema.G
 //     list (see unregisterableReason). The gate's fetch REPLACES the prime's:
 //     one round-trip per first touch, not two.
 //
-// asked goes with verbs: discoveryYes from before that list was fetched. Without verbs it
-// is not used, the question is asked here.
-//
 // EQUIVALENCE (why a verb map can answer a question about a resource LIST):
 // resourceTypeServed asks ONLY whether gvr.Resource appears among the
 // group/version's APIResources. resourceVerbsSnapshot keys that same list by
 // r.Name for EVERY entry it contains, so map-presence and list-presence are the
 // same predicate — including the empty-verbs case, where the resource is a key
 // with a zero-length value and both answer PRESENT.
-func (rw *ResourceWatcher) confirmResourceTypeWithVerbs(ctx context.Context, gvr schema.GroupVersionResource, verbs map[string]metav1.Verbs, asked uint64) {
+func (rw *ResourceWatcher) confirmResourceTypeWithVerbs(ctx context.Context, gvr schema.GroupVersionResource, verbs map[string]metav1.Verbs) {
 	if rw == nil || rw.mode == modePassthrough {
 		return
 	}
@@ -658,6 +656,9 @@ func (rw *ResourceWatcher) confirmResourceTypeWithVerbs(ctx context.Context, gvr
 	}
 
 	var res gvServedResult
+	// discoveryYes before the question. verbs were fetched before the registration, so
+	// every confirmation of this registration is newer than they are: 0.
+	var asked uint64
 	if disco != nil {
 		if verbs != nil {
 			// Hand-off from the A2 gate's live fetch — no round-trip. Presence
