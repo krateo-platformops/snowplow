@@ -48,6 +48,19 @@
 // resolve with no start of its own can place nothing, and evicts nothing. The
 // generation alone could not decide this: a replace-in-place keeps it.
 //
+// NO LASTING MARK ON A CELL IT DID NOT JUDGE (#1262). The refresher also marks the key of
+// a permanent decline "never refresh again" (refresher_terminal.go). It may do so only for
+// the cell the decline says something about: one kept by its own contract (above). A cell
+// the epoch guard spared is not that cell: it is a newer body of another writer, or the
+// old body while the change that made the key unstorable is in the informer's store and
+// its event is not counted yet. The next change must refresh it: that refresh evicts the
+// old body, or stores the new one. So DeclineRefresh judges, evicts or marks in one step
+// under the store lock, and leaves no mark for a key with no cell.
+//
+// That refresh cannot run in circles. Nothing queues it but a change, a read or an open
+// tab's retry (at most one at a time, 1 s doubling to 60 s), and the first change of ANY
+// watched object moves the epoch, so the guard spares the same body no longer.
+//
 // THE SUBSCRIBER. A cell served stale to an armed tab has an open stale serve
 // (stale_push.go). Its eviction runs through removeElementLocked, whose
 // evictDirtyWindow marks those serves replaced (a refetch is a fresh fill), and
@@ -96,13 +109,32 @@ func (c *ResolvedCacheStore) EvictOnPermanentDecline(ctx context.Context, v PutV
 	if !v.Permanent() || Inert(ctx) {
 		return false
 	}
-	return c.evictPredating(ctx, key, string(v.Reason()), func(e *ResolvedEntry) bool {
-		// The cell's own contract: an external-TTL cell is stored by the opt-in
-		// that turns a third-party external touch into a store — a clean one now,
-		// or a clean retry after a transient failure of that same endpoint (#1255
-		// F1: a 5xx must never evict a body its own contract still stores).
-		return e.ExternalTTL && v.StorableUnderExternalTTL()
-	})
+	return c.evictPredating(ctx, key, string(v.Reason()), keptByContract(v), nil)
+}
+
+// keptByContract reports the cells whose own contract a permanent decline v does not
+// break: an external-TTL cell is stored by the opt-in that turns a third-party external
+// touch into a store — a clean one now, or a clean retry after a transient failure of that
+// same endpoint (#1255 F1: a 5xx must never evict a body its own contract still stores).
+func keptByContract(v PutVerdict) func(*ResolvedEntry) bool {
+	return func(e *ResolvedEntry) bool { return e.ExternalTTL && v.StorableUnderExternalTTL() }
+}
+
+// DeclineRefresh is what the refresher does with key's cell when v declines its resolve:
+// EvictOnPermanentDecline, and if the cell was kept by its own contract, the mark that no
+// background refresh of it can ever be stored (#1262, see the file comment). Every other
+// kept cell is refreshed again by its next change.
+func (c *ResolvedCacheStore) DeclineRefresh(ctx context.Context, v PutVerdict, key string) (evicted, suppressed bool) {
+	reason := string(v.Reason())
+	if v.Permanent() && !Inert(ctx) {
+		evicted = c.evictPredating(ctx, key, reason, keptByContract(v), func() {
+			suppressed = NoteRefreshDecline(key, reason, true)
+		})
+	}
+	if !suppressed {
+		NoteRefreshDecline(key, reason, false)
+	}
+	return evicted, suppressed
 }
 
 // EvictUnstorable evicts key's cell for a decline outside the Put-gate verdict
@@ -114,14 +146,16 @@ func (c *ResolvedCacheStore) EvictUnstorable(ctx context.Context, key, reason st
 	if Inert(ctx) { // #443 — as EvictOnPermanentDecline
 		return false
 	}
-	return c.evictPredating(ctx, key, reason, nil)
+	return c.evictPredating(ctx, key, reason, nil, nil)
 }
 
 // evictPredating removes key's cell iff its body was resolved strictly before
 // ctx's resolve began and keeps does not claim it, then — with every store lock
 // released (the S10 rule PublishEviction's callers keep) — counts it, logs it
-// and publishes it. Its two callers have refused an inert ctx already.
-func (c *ResolvedCacheStore) evictPredating(ctx context.Context, key, reason string, keeps func(*ResolvedEntry) bool) bool {
+// and publishes it. onKept, if set, runs for a cell that keeps claimed, still under the
+// store lock: no other writer's cell can take its place in between. Its callers have
+// refused an inert ctx already.
+func (c *ResolvedCacheStore) evictPredating(ctx context.Context, key, reason string, keeps func(*ResolvedEntry) bool, onKept func()) bool {
 	if c == nil || key == "" {
 		return false
 	}
@@ -136,7 +170,11 @@ func (c *ResolvedCacheStore) evictPredating(ctx context.Context, key, reason str
 		return false
 	}
 	e := el.Value.(*lruItem).entry
-	if e == nil || (e.hasResolveStart && e.resolveStart >= start) || (keeps != nil && keeps(e)) {
+	kept := e != nil && keeps != nil && keeps(e)
+	if kept && onKept != nil {
+		onKept()
+	}
+	if e == nil || kept || (e.hasResolveStart && e.resolveStart >= start) {
 		c.mu.Unlock()
 		return false
 	}

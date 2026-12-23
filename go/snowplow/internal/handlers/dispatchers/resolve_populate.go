@@ -505,20 +505,19 @@ func resolveAndPopulateL1(ctx context.Context, inputs cache.ResolvedKeyInputs, s
 	// and would refuse it anyway). A permanent verdict — a declared write
 	// (#903 F1), the requester's identity in the body (#1795), a genuine external touch (1.12.6 C4 §6.2 row 7: no dep edge, so
 	// every dirty-mark re-resolve is waste), a stage error beside one (#903 B2)
-	// — suppresses the key on first occurrence; the next real Put clears it. A
-	// transient stage error leaves the cell KNOWN-STALE (#547).
+	// — evicts the cell. A transient stage error leaves it KNOWN-STALE (#547).
 	if !verdict.Store() {
-		suppressed := cache.NoteRefreshDecline(key, string(verdict.Reason()), verdict.Permanent())
 		// #1255 — a PERMANENT decline proves this key can no longer be stored (an
 		// edit made the RESTAction touch a named endpoint, or declare a write): no
 		// writer will ever replace the prior body, so keeping it would serve the
 		// pre-change output until the TTL. Evict it, so the next request resolves
-		// live; the eviction clears the suppression marker with the key and is
-		// pushed to armed tabs. The epoch guard spares a body a concurrent writer
-		// stored after this resolve began, and an external-TTL cell, whose own
-		// opt-in stores exactly this resolve (cache/evict_unstorable.go). A
-		// transient decline keeps the prior entry KNOWN-STALE (#547).
-		evicted := evictOnPermanentDecline(rctx, inClassEvicter(rctx, c, &inputs), verdict, key)
+		// live; the eviction is pushed to armed tabs. Two cells stay: an external-TTL
+		// cell, whose own opt-in stores exactly this resolve and which no refresh can
+		// replace (marked suppressed), and one whose body is not older than this
+		// resolve, which its next change refreshes (#1262: no mark;
+		// cache/evict_unstorable.go). A transient decline keeps the prior entry
+		// KNOWN-STALE (#547).
+		evicted, suppressed := declineRefresh(rctx, c, &inputs, verdict, key)
 		switch verdict.Reason() {
 		case cache.PutReasonDeclaredWrite:
 			if !evicted {
@@ -526,7 +525,7 @@ func resolveAndPopulateL1(ctx context.Context, inputs cache.ResolvedKeyInputs, s
 					slog.String("subsystem", "cache"),
 					slog.String("key_hash", key),
 					slog.String("handler", inputs.CacheEntryClass),
-					slog.String("effect", "never stored: every /call runs its write (#903 F1); suppressed until the next real Put"),
+					slog.String("effect", "never stored: every /call runs its write (#903 F1); the entry that stayed is not older than this resolve and its next change refreshes it (#1262)"),
 				)
 			}
 		case cache.PutReasonRequesterIdentity:
@@ -535,7 +534,7 @@ func resolveAndPopulateL1(ctx context.Context, inputs cache.ResolvedKeyInputs, s
 					slog.String("subsystem", "cache"),
 					slog.String("key_hash", key),
 					slog.String("handler", inputs.CacheEntryClass),
-					slog.String("effect", "never stored: the cell is shared by every caller with the same permissions (#1795); suppressed until the next real Put"),
+					slog.String("effect", "never stored: the cell is shared by every caller with the same permissions (#1795); the entry that stayed is not older than this resolve and its next change refreshes it (#1262)"),
 				)
 			}
 		case cache.PutReasonExternal:
@@ -575,8 +574,7 @@ func resolveAndPopulateL1(ctx context.Context, inputs cache.ResolvedKeyInputs, s
 			// #903 B2 — a stage error on a resolve that ALSO touched a genuine
 			// external endpoint can never be re-Put by the refresher (the external
 			// decline would refuse it anyway), so the verdict makes it structurally
-			// permanent: suppress, don't re-resolve it on every change. #1255 — and
-			// evict the prior entry (above), which nothing can ever replace; that
+			// permanent. #1255 — it evicts the prior entry (above), which nothing can ever replace; that
 			// eviction logged itself, and nothing was kept to describe here.
 			_, _, alreadyKnownStale := cache.KnownStale(key)
 			declineLevel := slog.LevelWarn
@@ -632,10 +630,9 @@ func resolveAndPopulateL1(ctx context.Context, inputs cache.ResolvedKeyInputs, s
 		} else {
 			declineUAFPut(&inputs, uafTouchedSink)
 		}
-		// 1.12.6 C4 (§6.2 row 8) — structurally permanent until 1.13.0 folds
-		// the UAF scope into the key (#180): suppress on first occurrence.
-		cache.NoteRefreshDecline(key, "uaf", true)
-		// #1255 — evict an older entry: no writer stores this key's current body.
+		// #1255 — evict an older entry: no writer stores this key's current body. One
+		// that is not older stays without a mark, for its next change (#1262).
+		cache.NoteRefreshDecline(key, "uaf", false)
 		if evictUnstorable(rctx, inClassEvicter(rctx, c, &inputs), key, cache.UnstorableUAF) {
 			return nil
 		}
@@ -659,7 +656,7 @@ func resolveAndPopulateL1(ctx context.Context, inputs cache.ResolvedKeyInputs, s
 	// evicted, as for UAF. Identity-bound classes never reach it: their key
 	// rotates with the caller's bindings.
 	if cache.IsIdentityFreeClass(inputs.CacheEntryClass) && cache.DeclineAccessPut(rctx) {
-		cache.NoteRefreshDecline(key, "access", true)
+		cache.NoteRefreshDecline(key, "access", false) // #1262: as for UAF, no mark
 		if evictUnstorable(rctx, inClassEvicter(rctx, c, &inputs), key, cache.UnstorableAccess) {
 			return nil
 		}
@@ -672,10 +669,10 @@ func resolveAndPopulateL1(ctx context.Context, inputs cache.ResolvedKeyInputs, s
 	}
 
 	// #398 — a re-resolve that read a sensitive resource is never re-Put
-	// (structurally permanent for this cell: suppress on first occurrence), and
-	// (#1255) an older entry is evicted: no writer stores this key's current body.
+	// (structurally permanent for this cell), and (#1255) an older entry is evicted:
+	// no writer stores this key's current body. #1262: as for UAF, no mark.
 	if cache.DeclineSensitivePut(rctx) {
-		cache.NoteRefreshDecline(key, "sensitive_resource", true)
+		cache.NoteRefreshDecline(key, "sensitive_resource", false)
 		if evictUnstorable(rctx, inClassEvicter(rctx, c, &inputs), key, cache.UnstorableSensitive) {
 			return nil
 		}
