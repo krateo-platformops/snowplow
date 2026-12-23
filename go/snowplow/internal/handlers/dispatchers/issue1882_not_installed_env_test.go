@@ -338,8 +338,10 @@ func (e *n1882Env) serve(w http.ResponseWriter, r *http.Request) {
 	case failing != 0 && e.optional(gvr):
 		fail(failing, "ServiceUnavailable", "the server is currently unable to handle the request")
 		return
-	case !served:
-		fail(404, "NotFound", n1882Text)
+	case !served: // as the real one: no Status, a text (testsupport/unservedapi)
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = fmt.Fprintln(w, "404 page not found")
 		return
 	}
 	list, err := e.dyn.Tracker().List(gvr, gvr.GroupVersion().WithKind(n1882Kinds[gvr]), ns)
