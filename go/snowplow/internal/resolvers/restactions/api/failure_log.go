@@ -87,7 +87,10 @@
 // time. The dedupe follows residency on purpose: a cell nobody holds has no
 // generation to dedupe within, and holding notes for keys that are never
 // stored (a request's extras make the key) would be the unbounded set this
-// avoids.
+// avoids. One failure is followed without a cell (#1882): a stage's endpointRef
+// Secret that cannot be read, whose answer is never stored. Its note belongs to
+// the RESTAction and the stage, a set the cluster bounds
+// (endpoint_ref_failure.go).
 //
 // DRY RUNS. An inert (#443) resolve opens no round and never touches the
 // notes, so a draft resolve can neither spend nor reset a cell's first line.

@@ -676,8 +676,9 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		)
 	} else if verdict := cache.PutGateVerdict(cache.PutGateSinks{Stage: stageErrSink, Forbidden: forbiddenSink, External: extTouchedSink}, "restactions"); !verdict.Store() {
 		// The shared Put-gate verdict (cache.PutGateVerdict): a declared write
-		// (#903 F1), a stage error that is not per-identity forbidden (#681), a
-		// genuine external touch. Each reason keeps its own log and counter.
+		// (#903 F1), the requester's identity in the body (#1795), a stage error
+		// that is not per-identity forbidden (#681), a genuine external touch. Each
+		// reason keeps its own log and counter.
 		// #1255 — a PERMANENT decline also evicts an older cell of this key (a
 		// #547 demand revalidation re-enters here over a resident known-stale
 		// one): no writer can ever replace it. A transient one keeps it.
@@ -690,6 +691,13 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 				slog.String("name", cr.Name),
 				slog.String("namespace", cr.Namespace),
 				slog.String("effect", "body served (200); not persisted — every /call runs its write (#903 F1)"),
+			)
+		case cache.PutReasonRequesterIdentity:
+			// DEBUG: designed, and it fires on every /call of such a RESTAction.
+			log.Debug("RESTAction's answer contains the caller's identity; declining to cache",
+				slog.String("name", cr.Name),
+				slog.String("namespace", cr.Namespace),
+				slog.String("effect", "body served (200); not persisted — a resolve:true stage reaches a widget that declares identityContext, and this cell is shared by every caller with the same permissions (#1795)"),
 			)
 		case cache.PutReasonStageError:
 			// #681 — a result whose ONLY stage errors are per-identity forbidden
@@ -705,7 +713,12 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 			// wrong content the C4 terminal semantics and the C5 lifetime bound
 			// exist to keep OUT of L1, and a second, parallel TTL layer for it was
 			// one more mechanism to reason about for no measured gain.
-			log.WarnContext(ctx, "RESTAction served with per-item stage error(s); declining to cache the partial result",
+			//
+			// DEBUG, not WARN (#1882): the failed stage wrote its own line at its
+			// level, and this one repeats on every visit, because nothing is
+			// stored. snowplow_customer_serves_declined_total{reason=stage_error}
+			// (serve.declinedBy above) counts every case.
+			log.DebugContext(ctx, "RESTAction served with per-item stage error(s); declining to cache the partial result",
 				slog.String("name", cr.Name),
 				slog.String("namespace", cr.Namespace),
 				slog.Int64("stage_errors", stageErrSink.Count()),

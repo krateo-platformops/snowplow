@@ -342,6 +342,12 @@ here is load-bearing:
      stage is never stored, whether or not this resolve sent it (#903 F1): every `/call` runs it,
      and the background marks it and stops re-resolving it. It is its own input, never counted
      as an external touch;
+   - **requester identity** (permanent, `requester_identity`) — the body holds the caller's own
+     username or groups and the key does not fold them: a RESTAction stage (`resolve: true`)
+     resolves a widget that declares `spec.identityContext` (#1795). The cell is shared by every
+     caller with the same permissions, so it is never stored, and the same goes for a widget
+     whose `apiRef` is such a RESTAction. An inline-embedding parent is not declined: its key
+     folds the username and groups. Not counted as an external touch either;
    - **stage error** (`stage_error`; permanent only beside a genuine external touch) — a
      partial-with-errors body is served (200) but never persisted, so transient item failures
      self-heal on the next resolve. A body whose every stage error is a per-identity forbidden
@@ -556,6 +562,12 @@ refresher ends in exactly one of three states, all counted:
 | **evict** | the entry's basis is GONE: the self-object 404 (§5.1) at the drop point, and every store removal | `self_notfound_evict_total` |
 | **known-stale** (#547) | the refresh ended without an accepted re-Put: a decline (stage error, empty full, external / UAF / sensitive gate), a drop after `maxRefreshRequeues` (403, 500, timeout, parse failure, an apistage content call that is not servable), a suppressed skip | `dirty_ended_unfresh_{declined,dropped}`; served: `known_stale_served_total{reason}` |
 
+**A CRD drops a version** (#1921). Its informer goes, then every answer that depends on it is marked, as for a
+deleted CRD. A page that still names the version gets a 404 at its refresh, so it ends known-stale: visitors see
+the last content, every visit asks again, and the TTL applies again, after which they see what the apiserver
+says. Whatever a resolve stores after reading such a version is not tracked, since nobody watches it: it keeps
+the TTL until the CRD serves the version again.
+
 **Known-stale.** The cell stays resident and its dirty stamp (`dirty_window.go`) is NOT erased: it
 is converted to `{t0, stale: reason, seq}` and stays until an accepted write ends it or the cell
 leaves the store. Known-stale means "the last refresh FAILED", not "the data moved since" (#884,
@@ -609,9 +621,9 @@ and under budget it evicted, a cold navigation) and `REFRESH_SUPPRESS_AFTER_DECL
 non-permanent decline is now known-stale and retried on read or change; no K). Both were
 replaced by a state that adapts by itself; there is no knob left to tune.
 
-**Suppression** remains for the STRUCTURALLY PERMANENT declines only (external endpoint, UAF
-cell on an identity-free class, sensitive resource, unsupported kind): marked on the first
-occurrence, skipped by the refresher without a resolve (the window ends known-stale, reason
+**Suppression** remains for the STRUCTURALLY PERMANENT declines only (external endpoint,
+the requester's identity in the body, UAF cell on an identity-free class, sensitive resource,
+unsupported kind): marked on the first occurrence, skipped by the refresher without a resolve (the window ends known-stale, reason
 `suppressed`), cleared by the next real `Put` or any eviction. The marker is package state in
 `refresher_terminal.go`, never a field on the resident entry (`Get` hands out the live pointer;
 mutating it is a data race). A suppressed key starts no demand or background revalidation either
@@ -741,7 +753,7 @@ and the SPA's recovery are OPEN rows owned by the chart review checklist and fro
 | Tag-derived stats families (1.12.6 C7) | `internal/cache/stats_by_tag.go`, `internal/cache/stats_families.go` | `StatSpec`, `StatFamily`, `TaggedStatFamilies`; `stat`/`kind`/`desc` tags on `CRDDiscoveryStats`, `RefreshBroadcasterStats`, `refresherStats`, `RefreshTerminalStats` drive expvar, the OTLP mirror (`internal/metrics/metrics.go` `newDerivedFamilies`) and the parity arms |
 | Invalidation | `internal/cache/deps.go`, `deps_watch.go` | `Record`, `RecordList`, `OnObjectEvent` (state-derived; `OnAdd`/`OnUpdate`/`OnDelete` are shims), `isSelfRepresentation`; bridge: `depEventHandlers` → `submitDepEvent` → `probeObjectState` |
 | Put-gate verdict | `internal/cache/put_verdict.go`, `put_gated.go`, `put_gate_effects.go` | `PutGateVerdict`, `PutVerdict.WithExternalTTL`, the verdict-gated `PutResolved*` / `ReplaceResolvedIfGenRefresh` writes, `PutGateSinksFromContext`, `WithPutGateEffectsCapture`, `PutGateEffects.Replay` |
-| External Put-gate | `internal/cache/external_touched_sink.go` | `WithExternalTouchedSink`, `MarkDeclaredWrite` |
+| External Put-gate | `internal/cache/external_touched_sink.go` | `WithExternalTouchedSink`, `MarkDeclaredWrite`, `MarkRequesterIdentity` |
 | L3 informer | `internal/cache/watcher.go` | `NewResourceWatcher`, `GetObject`, `ListObjects`, `depEventHandlers` |
 | Servability tripwire | `internal/cache/serve_assert.go` | `serve_requires_servable` |
 | Dispatcher seam — keys | `internal/handlers/dispatchers/helpers.go` | `dispatchCacheLookupKey`, `dispatchWidgetContentKey`, `serveFromCacheEligible`, `filterDeclaredKeyExtras` |

@@ -12,7 +12,7 @@ package dispatchers
 // failed (unit_error) and handed every class back.
 //
 // THE RULE. A child is classified by the handler that serves its /call path:
-// HandlerKey, the routing the /call dispatcher applies. A child the RESTAction
+// templatesv1.RouteKey, the routing the /call dispatcher applies. A child the RESTAction
 // handler serves is a known leaf of the declared tree and is built through the
 // RESTAction seed, under the class's identity, at the pagination its path
 // carries: the cell the RESTAction handler serves the browser's call from.
@@ -28,7 +28,7 @@ package dispatchers
 //	   a paginated key holding another window's body, fails here.
 //	R2 a widget child whose resolve genuinely fails still has an unknown
 //	   boundary: the page is unknown and the class is handed back.
-//	R3 the classification is the dispatcher's routing (HandlerKey over All()).
+//	R3 the classification is the dispatcher's routing (RouteKey over All()).
 //
 // Everything below the resolver edges is real: the RBAC and Secrets informers,
 // the learned registry and its first-login hook, the walker's descent and its
@@ -51,6 +51,7 @@ import (
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/endpoints"
 	"github.com/krateo-platformops/plumbing/jwtutil"
+	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/handlers/util"
 	"github.com/krateo-platformops/snowplow/internal/objects"
@@ -389,15 +390,15 @@ var errS1850Invalid = errors.New("status.widgetData does not match the widget sc
 
 // ── R3 ───────────────────────────────────────────────────────────────────────
 
-// The classification is the dispatcher's routing: HandlerKey over All()'s keys.
+// The classification is the dispatcher's routing: RouteKey over All()'s keys.
 func TestR3_1850_TheChildClassificationIsTheDispatchersRouting(t *testing.T) {
 	all := All()
 	for _, c := range []struct {
 		path string
 		want string // "" = no resolve handler (raw passthrough)
 	}{
-		{s1850RAPath("x", ""), restActionsHandlerKey},
-		{s1850WidgetPath("x"), widgetsHandlerKey},
+		{s1850RAPath("x", ""), templatesv1.RouteRESTActions},
+		{s1850WidgetPath("x"), templatesv1.RouteWidgets},
 		{"/call?apiVersion=v1&name=x&namespace=n&resource=configmaps", ""},
 	} {
 		ref, ok := objects.ParseCallPathToObjectRef(c.path)
@@ -405,7 +406,7 @@ func TestR3_1850_TheChildClassificationIsTheDispatchersRouting(t *testing.T) {
 			t.Fatalf("not a /call path: %s", c.path)
 		}
 		gv, _ := schema.ParseGroupVersion(ref.APIVersion)
-		k := HandlerKey(gv, ref.Resource)
+		k := templatesv1.RouteKey(gv.WithResource(ref.Resource))
 		_, served := all[k]
 		if c.want == "" {
 			if served {

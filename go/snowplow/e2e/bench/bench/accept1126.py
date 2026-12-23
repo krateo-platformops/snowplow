@@ -973,7 +973,8 @@ def crosscheck_cache_proof(stored: int, hits: int, after_render: dict,
             f"the armed key is NOT resident in L1 (count after render="
             f"{after_render.get('count')}, after the second call={after_hit.get('count')}). "
             f"A DECLINED body stamps a refresh key and stores nothing, so nothing can ever "
-            f"be evicted for it — facts §10.2. Check the snowplow log for 'declining to cache'.")
+            f"be evicted for it — facts §10.2. Check snowplow_customer_serves_declined_total at "
+            f"/debug/vars: its decline_reason says why (the log line is DEBUG since #1882).")
     elif cls != "widgets":
         verdict = (
             f"the entry is class {cls!r}, expected 'widgets'. A widget the browser fetches "
@@ -1336,8 +1337,9 @@ def stage_counters_before(ctx: dict) -> dict:
             f"X-Snowplow-Refresh-Key even on a DECLINE (stage-error, external touch, "
             f"undeclared extras, UAF refilter), so the browser can arm a key whose entry "
             f"never existed — nothing can ever be evicted for it and the run would read as "
-            f"a C10 failure. Refusing to proceed. Check the snowplow log for a "
-            f"'declining to cache' WARN.")
+            f"a C10 failure. Refusing to proceed. Check "
+            f"snowplow_customer_serves_declined_total at /debug/vars: its decline_reason says "
+            f"why (the log line is DEBUG since #1882).")
 
     # (c) ARMING MUST BE VISIBLE SERVER-SIDE BEFORE THE DELETE.
     #

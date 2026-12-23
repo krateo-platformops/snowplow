@@ -220,6 +220,12 @@ func WatchedAbsent(gvr schema.GroupVersionResource, namespace, name string) bool
 	return Global().probeObjectState(gvr, namespace, name) == objAbsent
 }
 
+// RESTActionGone reports that the watched RESTActions hold no (namespace, name):
+// WatchedAbsent of the RESTAction type. False when the watcher cannot tell.
+func RESTActionGone(namespace, name string) bool {
+	return WatchedAbsent(restActionGVR, namespace, name)
+}
+
 // WatchedResource reports, from the process watcher alone (no apiserver call,
 // no side effect, never registers a GVR), whether resource is a plural of
 // group that snowplow holds a servable informer for (known), and, when

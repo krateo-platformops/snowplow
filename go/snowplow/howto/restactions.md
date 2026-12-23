@@ -147,6 +147,18 @@ referenced CR is fetched over the requesting user's own token (the user's
 apiserver RBAC is the authoritative gate) and resolved in-process all the same —
 only slower (no informer serve, no memoisation), never a different result.
 
+**Which widgets are resolved.** Every kind of the group `widgets.templates.krateo.io`
+(`panels`, `buttons`, `tables`, ...), the same objects a `/call` resolves as widgets. The
+nested widget sees only the extras its own `spec.keyExtras` declares.
+
+**A widget that declares `spec.identityContext`** renders the caller's own `username` or
+`groups`. The `RESTAction`'s cache cell is shared by every user with the same
+permissions, so its result is not cached when a `resolve: true` stage reaches such a
+widget: it is served, and computed again on every call. It also gets **no live refresh**:
+nothing is stored that a change could refresh, so an open page shows the change on its next
+call. Both hold for a widget whose `apiRef` is such a `RESTAction`. An `inline` child is
+different: its parent is cached per user.
+
 > **Release note — `resolve` is opt-in (defaults to `false`).** A stage that
 > consumes a referenced `RESTAction`/`Widget`'s **resolved** data (e.g. reads a
 > child's resolved-only `.status.<field>`) MUST set `resolve: true` explicitly.
@@ -821,8 +833,8 @@ literal and templated names (a templated name is checked after it is
 rendered and normalised), and for every stage, including a
 `userAccessFilter` stage, which does not use its `endpointRef` at all. Snowplow refuses such a stage before it reads the
 Secret: the stage fails, the resolve stops there, and the refusal is logged
-as `endpointRef refused: it names a per-user credential Secret` (the Secret
-name appears only as a redacted label) and counted in
+as `endpointRef refused: it names a per-user credential Secret` (with the
+RESTAction and the stage, never the Secret or its namespace) and counted in
 `snowplow_endpointref_per_user_refused_total{provenance}` at `/debug/vars`.
 
 To call the Kubernetes API as the requesting user, omit `endpointRef`.
