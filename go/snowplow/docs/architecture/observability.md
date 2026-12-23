@@ -177,7 +177,11 @@ The chart wires **livenessProbe → `/health`**, **startupProbe → `/health`**
   which never drops one: a record missing a key (its actor included) is
   emitted marked `krateo.audit.incomplete`, and each marker is counted in
   `krateo.audit.records.incomplete{marker}` on OTLP, mirrored at `/debug/vars`
-  as `snowplow_audit_incomplete_total{<marker>}`.
+  as `snowplow_audit_incomplete_total{<marker>}`. A sent RESTAction write stage
+  that gets no record, because the apiserver only evaluated it and stored
+  nothing (an access review, #1304), is counted in
+  `snowplow_audit_stage_skipped_total{reason}` (`nothing_stored`), on OTLP and at
+  `/debug/vars`, in either cache mode.
   The Server span of a request that wrote a record carries
   `krateo.audit.recorded=true` (a boolean, never identity).
 
