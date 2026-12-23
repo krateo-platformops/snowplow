@@ -8,11 +8,12 @@ package dispatchers
 //       stores nothing, and MARKS the cell declined-external, so later passes
 //       skip it instead of re-resolving it every pass.
 //   S2  (B2) the refresher: the REAL re-resolve of a RESTAction that declares
-//       a write (the write is refused in the background) suppresses the key as
-//       structurally permanent with its own verdict reason, declared_write —
-//       never a known-stale retry, and never counted as an external touch.
+//       a write (the write is refused in the background) evicts the stored
+//       cell as structurally permanent with its own verdict reason,
+//       declared_write — never a known-stale retry, and never counted as an
+//       external touch. The key is not marked suppressed (#1262).
 //   S2b the shared verdict's other permanent stage-error case: a stage error
-//       beside a genuine external touch suppresses with reason stage_error.
+//       beside a genuine external touch evicts with reason stage_error.
 //   S3  (F1) a RESTAction that DECLARES a write stage is never stored, even
 //       when this /call dialed none of it (a zero-item write iterator). When
 //       the list later gains an item, the next customer /call is a miss and
@@ -105,7 +106,27 @@ func TestIssue903_S1_SeedMarksADeclaredWriteRADeclinedExternal(t *testing.T) {
 	}
 }
 
-func TestIssue903_S2_RefresherSuppressesARefusedWriteRA(t *testing.T) {
+// s903WantEvicted runs the refresher on key's cell, stored before, and wants it evicted
+// for reason, once, with no mark left on the key.
+func s903WantEvicted(t *testing.T, key string, in *cache.ResolvedKeyInputs, reason cache.PutReason) {
+	t.Helper()
+	store := cache.ResolvedCache()
+	store.PutResolved(fixtureStoreVerdict, key, &cache.ResolvedEntry{RawJSON: []byte(`{"prior":true}`), Inputs: in})
+	if !store.Has(key) {
+		t.Fatal("PRE: the prior cell was not stored")
+	}
+	n0 := cache.EvictUnstorableReasonCountForTest(string(reason))
+	_ = resolveAndPopulateL1(context.Background(), *in, nil, nil)
+	if n := cache.EvictUnstorableReasonCountForTest(string(reason)) - n0; n != 1 || store.Has(key) {
+		t.Fatalf("#903 B2 RED: a permanent decline must evict the prior cell, once, as %q (evictions=%d resident=%v) — "+
+			"else it would be served and re-resolved on every change", reason, n, store.Has(key))
+	}
+	if why, marked := cache.RefreshSuppressedReason(key); marked {
+		t.Fatalf("#1262 RED: the key has no cell and is marked never to be refreshed (%s)", why)
+	}
+}
+
+func TestIssue903_S2_RefresherEvictsARefusedWriteRA(t *testing.T) {
 	t.Setenv("CLIENT_MAX_RETRIES", "0")
 	e := c681Setup(t)
 	cache.ResetRefresherForTest() // the suppression markers are package state
@@ -136,13 +157,9 @@ func TestIssue903_S2_RefresherSuppressesARefusedWriteRA(t *testing.T) {
 		return encodeResolvedJSON(res)
 	}))
 	ext0 := cache.ExternalSkippedPut()
-	_ = resolveAndPopulateL1(context.Background(), *in, nil, nil)
+	s903WantEvicted(t, k, in, cache.PutReasonDeclaredWrite)
 	if n := up.writes(); n != 0 {
 		t.Fatalf("#903 RED: the refresher sent %d write(s)", n)
-	}
-	if reason, ok := cache.RefreshSuppressedReason(k); !ok || reason != string(cache.PutReasonDeclaredWrite) {
-		t.Fatalf("#903 B2 RED: a refused-write re-resolve left the key suppressed=%v reason=%q, want %q — "+
-			"it would be re-resolved on every change", ok, reason, cache.PutReasonDeclaredWrite)
 	}
 	if d := cache.ExternalSkippedPut() - ext0; d != 0 {
 		t.Fatalf("#912 RED: a declared write was counted as %d external-skip decline(s) — it is its own reason", d)
@@ -164,11 +181,7 @@ func TestIssue903_S2b_StageErrorBesideAnExternalTouchIsPermanent(t *testing.T) {
 		cache.ExternalTouchedSinkFromContext(ctx).Bump()
 		return []byte(`{"status":{}}`), nil
 	}))
-	_ = resolveAndPopulateL1(context.Background(), *in, nil, nil)
-	if reason, ok := cache.RefreshSuppressedReason(k); !ok || reason != string(cache.PutReasonStageError) {
-		t.Fatalf("#903 B2 RED: a stage error beside a genuine external touch left the key suppressed=%v reason=%q, want a "+
-			"permanent %q", ok, reason, cache.PutReasonStageError)
-	}
+	s903WantEvicted(t, k, in, cache.PutReasonStageError)
 }
 
 func TestIssue903_S3_DeclaredWriteRANeverStored_TheWriteRunsOnTheNextCall(t *testing.T) {
