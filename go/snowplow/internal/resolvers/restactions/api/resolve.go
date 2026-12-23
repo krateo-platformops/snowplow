@@ -202,6 +202,10 @@ type ResolveOptions struct {
 //     scalar from any non-iterator path is preserved, never
 //     dropped)
 //
+// The []any appended to is this function's own, or a stage value under the same
+// name: mergeStageValue stored that one with no spare capacity, so the append
+// never writes into the list it came from.
+//
 // CONCURRENCY: `dict` is the shared serve map written by parallel iterator
 // workers; the caller MUST hold dictMu across this call (the three worker
 // error branches do — resolve.go error sites). The append is NOT internally
