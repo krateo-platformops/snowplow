@@ -237,6 +237,14 @@ class RefreshManager {
 - **Reconnect** is automatic (native `EventSource`); on reconnect it re-sends the
   same `?sub=`, so no extra handling — just rebuild `sub` when the widget set
   changes.
+- **A stream ends at the latest when its token expires** (#1934), armed or idle:
+  when `/refreshes` would no longer accept the token, which is its `exp` plus the
+  validator's 5 seconds for clock differences. There is no special event; it looks
+  like a lost connection. Reconnect with the token you hold **now**: one renewed
+  since then goes on without anybody noticing, the old one gets `401
+  TokenExpired`, and section 9 applies (sign in again, do not retry). Until then a
+  stream stayed open for as long as the tab did. It also ends when the person's
+  sign-in is ended (`401 SessionEnded`, [the 401 causes](howto-frontend-credential-401-causes.md), 2j).
 - **Fires on CONTENT CHANGE, not on every reconcile.** A `refresh` event is
   emitted only when the widget's *resolved rendered output* actually changes —
   not on every Kubernetes reconcile of the underlying resource. A resource that

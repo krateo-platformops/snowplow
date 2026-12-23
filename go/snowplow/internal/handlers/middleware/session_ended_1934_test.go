@@ -135,6 +135,73 @@ func TestIssue1934_UserConfig_TheAnswerNamesNobody(t *testing.T) {
 	}
 }
 
+// "Sign out" ends all of a person's access, and they sign in again right after:
+// the everyday sequence, twice in a row. authn writes the moment as the next
+// full second and refuses a sign-in that arrives before it, so the new token's
+// `iat`, whole seconds too, is the written moment at the earliest.
+func TestIssue1934_UserConfig_SignOutAndInAgain(t *testing.T) {
+	name := credsecret.SessionNames(su994User)[0]
+	signedOut := func(moment time.Time) *corev1.Secret {
+		s := s1934Ended(su994Secret(name, su994Session), endpoints.FormatValidAfter(moment))
+		delete(s.Data, "token") // the end takes the credential out
+		return s
+	}
+	signedIn := func(moment time.Time) *corev1.Secret {
+		return s1934Ended(su994Secret(name, su994Session), endpoints.FormatValidAfter(moment))
+	}
+	refused := func(step, tok string) {
+		t.Helper()
+		if res := su994Serve(t, tok); res.reached || !s1934IsRefusal(res.code, res.body) {
+			t.Errorf("%s: want 401 SessionEnded; code=%d reached=%v", step, res.code, res.reached)
+		}
+	}
+	served := func(step, tok string) {
+		t.Helper()
+		if res := su994Serve(t, tok); !res.reached {
+			t.Errorf("%s: want it served; code=%d", step, res.code)
+		}
+	}
+	for _, later := range []time.Duration{0, 5 * time.Second} { // at the written moment; a few seconds later
+		pressed := time.Now().Add(-10 * time.Minute).Truncate(time.Second).Add(300 * time.Millisecond)
+		moment := pressed.Truncate(time.Second).Add(time.Second)
+		if got := endpoints.FormatValidAfter(pressed); got != endpoints.FormatValidAfter(moment) {
+			t.Fatal("PRE: authn's rounding is the next full second")
+		}
+		oldTab := s1934Token(t, pressed.Add(-time.Hour), nil, su994Group)
+		sameSecond := s1934Token(t, pressed, nil, su994Group) // from the second the button was pressed in
+		again := s1934Token(t, moment.Add(later), nil, su994Group)
+
+		su994Informer(t, signedOut(pressed))
+		su994APIServer(t, signedOut(pressed))
+		refused("signed out, an old tab", oldTab)
+		refused("signed out, a token of the same second", sameSecond)
+
+		// The new token is there before the watch has brought the new credential:
+		// it is no older than the moment, so it is only missing its credential in
+		// memory, and the re-read finds it.
+		asked := su994APIServer(t, signedIn(pressed))
+		served("signed in, the watch is behind", again)
+		if n := len(asked()); n != 1 {
+			t.Errorf("the watch is behind: %d reads, want 1", n)
+		}
+
+		su994Informer(t, signedIn(pressed))
+		asked = su994APIServer(t)
+		served("signed in again", again)
+		refused("signed in again, an old tab", oldTab)
+		refused("signed in again, a token of the same second", sameSecond)
+		if n := len(asked()); n != 0 {
+			t.Errorf("signed in again: %d reads, want 0", n)
+		}
+
+		// And once more: what was the new sign-in is the old one now.
+		second := pressed.Add(time.Minute)
+		su994Informer(t, signedIn(second))
+		refused("signed out a second time, the previous sign-in", again)
+		served("signed in a third time", s1934Token(t, second.Truncate(time.Second).Add(time.Second), nil, su994Group))
+	}
+}
+
 // With two session Secrets the later end counts, although the first one read
 // holds a credential the token could use.
 func TestIssue1934_UserConfig_TheLaterOfTwoEndsCounts(t *testing.T) {

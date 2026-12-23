@@ -1,5 +1,5 @@
 // refreshes_sign_in.go — #1934 (authn#260): an open /refreshes stream is closed
-// when its person's sign-in is ended.
+// when its person's sign-in is ended, and at the latest when its token expires.
 //
 // middleware.RefreshAuth checks the token once, when the stream is opened. The
 // stream then waits on cache.SignInEndsMoved and asks the same question again
@@ -13,6 +13,13 @@
 // broken. Such a stream still carries only cache keys, never content: every
 // answer the client then asks for is checked by middleware.UserConfig, against
 // the apiserver once snowplow has noticed the break.
+//
+// THE TOKEN'S EXPIRY needs no signal: it is known when the stream opens
+// (middleware.AcceptedUntil), so it is the deadline of the stream's own context
+// (untilTokenExpires). The reconnect with the same token is then the ordinary 401
+// TokenExpired; a client that has renewed its token in the meantime just goes on.
+// It also bounds what the signal does not cover: a credential that disappears
+// without a valid-after, or an end written while the watch is broken.
 package handlers
 
 import (
@@ -23,12 +30,23 @@ import (
 	xcontext "github.com/krateo-platformops/plumbing/context"
 
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	"github.com/krateo-platformops/snowplow/internal/handlers/middleware"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 )
 
 // refreshStreamsEnded counts the open streams closed because the person's
 // sign-in was ended.
 var refreshStreamsEnded = expvar.NewInt("snowplow_refresh_streams_ended_sign_in")
+
+// untilTokenExpires is ctx, done when the token RefreshAuth validated for it stops
+// being accepted: not earlier, so a reconnect cannot be let in again with the same
+// token. The caller releases it when the stream ends, and its timer with it.
+func untilTokenExpires(ctx context.Context) (context.Context, context.CancelFunc) {
+	if until, ok := middleware.AcceptedUntil(ctx); ok {
+		return context.WithDeadline(ctx, until)
+	}
+	return context.WithCancel(ctx) // not behind RefreshAuth: a test's own context
+}
 
 // signInWatch is one stream's watch on the end of its person's sign-in.
 type signInWatch struct {

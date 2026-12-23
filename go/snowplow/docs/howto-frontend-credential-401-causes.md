@@ -338,6 +338,14 @@ served as before.
   special event: the stream ends as a lost connection does, the client connects
   again, and that request answers `SessionEnded`. The client must not go on
   reconnecting on this cause.
+- **It ends with its token as well**, armed or idle, with or without an end of the
+  sign-in: the reconnect with the same token is then the ordinary `TokenExpired`.
+- **A credential that disappears without such a moment** (its Secret deleted by
+  hand, for example) is `SessionCredentialMissing` on the next `/call`. The routes
+  that check only the token have nothing to compare: `/refreshes`, open or new,
+  `/debug/*` and the telemetry intake accept it until it expires. authn's "end" and
+  "block" write the moment in the same update that takes the credential out, so
+  neither leaves a person in that state.
 - **The portal is ready for it:** frontend main maps `SessionEnded` to
   `reauthenticate` in `BY_REASON` (`ui/src/utils/authFailureCause.ts`).
 - **How soon.** When snowplow's watch on the credential Secrets has delivered the
@@ -719,7 +727,8 @@ The snowplow tests that pin all of the above:
   apiserver, a stale informer copy is re-read once, and each outcome gets its
   cause);
 - `internal/handlers/middleware/session_ended_1934_test.go`,
-  `internal/handlers/refreshes_sign_in_1934_test.go` and
+  `internal/handlers/refreshes_sign_in_1934_test.go`,
+  `internal/handlers/refreshes_token_expiry_1934_test.go` and
   `internal/handlers/dispatchers/session_ended_l1_hit_1934_test.go`
   (`SessionEnded` on both middlewares, an open stream that closes, and no stored
   answer for an ended token);

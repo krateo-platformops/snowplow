@@ -144,6 +144,11 @@ func Refreshes() http.HandlerFunc {
 		// ended; the stream watches for an end that comes later.
 		signIn := &signInWatch{}
 
+		// (0c) #1934 — and it ends, armed or idle, when its token does.
+		ctx, release := untilTokenExpires(req.Context())
+		defer release()
+		req = req.WithContext(ctx)
+
 		// (1) Disabled / cache-off -> clean idle stream (transparent
 		// fallback). No subscription validation, no apiserver touch; the
 		// client gets heartbeats only and falls back to its own throttle.
@@ -327,9 +332,12 @@ func Refreshes() http.HandlerFunc {
 			return
 		}
 		for {
-			// An ended sign-in, then a force-resync, win over queued keys. The
-			// resync's backlog was released, so the stream must end now for the
-			// SPA to re-validate.
+			// The end of the token or of the sign-in, then a force-resync, win over
+			// queued keys. The resync's backlog was released, so the stream must
+			// end now for the SPA to re-validate.
+			if req.Context().Err() != nil {
+				return // client gone, or the token expired
+			}
 			select {
 			case <-signIn.moved:
 				if signIn.ended(req.Context()) {
@@ -345,7 +353,7 @@ func Refreshes() http.HandlerFunc {
 			}
 			select {
 			case <-req.Context().Done():
-				return // client gone
+				return // client gone, or the token expired
 			case <-signIn.moved:
 				continue // checked at the top of the loop
 			case <-stream.Resync:
