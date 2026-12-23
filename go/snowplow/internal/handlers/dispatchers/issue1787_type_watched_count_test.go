@@ -93,7 +93,17 @@ type t1787GatedResource struct {
 	gate chan struct{}
 }
 
-func (r t1787GatedResource) List(ctx context.Context, o metav1.ListOptions) (*unstructured.UnstructuredList, error) {
+// An informer lists through Namespace, also for all namespaces.
+func (r t1787GatedResource) Namespace(ns string) k8sdynamic.ResourceInterface {
+	return t1787GatedNS{r.NamespaceableResourceInterface.Namespace(ns), r.gate}
+}
+
+type t1787GatedNS struct {
+	k8sdynamic.ResourceInterface
+	gate chan struct{}
+}
+
+func (r t1787GatedNS) List(ctx context.Context, o metav1.ListOptions) (*unstructured.UnstructuredList, error) {
 	if r.gate != nil {
 		select {
 		case <-r.gate:
@@ -101,7 +111,7 @@ func (r t1787GatedResource) List(ctx context.Context, o metav1.ListOptions) (*un
 			return nil, ctx.Err()
 		}
 	}
-	return r.NamespaceableResourceInterface.List(ctx, o)
+	return r.ResourceInterface.List(ctx, o)
 }
 
 // wantRuns waits until the page has been computed n times and its stored answer holds
@@ -177,6 +187,11 @@ func TestIssue1787_C_HowOftenAPageIsComputed(t *testing.T) {
 		p := newT1787Three(t)
 		cache.DirtyMarkForTest(p.key)
 		p.wantRuns(t, 1, 0, "before any event")
+		for _, g := range p.gvrs {
+			if cache.Global().IsServable(g) {
+				t.Fatalf("PRECONDITION: %s is watched before its LIST was let go", g.Resource)
+			}
+		}
 		for i, release := range p.release {
 			release()
 			cache.Global().WaitTypesWatchedForTest(t, p.gvrs[i])
