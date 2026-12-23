@@ -75,6 +75,11 @@ type PutGateEffects struct {
 	// (api.ReplayFailures), so a memo-served cell keeps its failures noted and
 	// its next real resolve logs an unchanged one at DEBUG.
 	Failures string
+	// UnreadLists (#1883) is the lists the producing resolve named and does not
+	// depend on (cache.UnreadLists). No Put-gate sink; Replay does not touch it:
+	// apiref.Resolve records it and notes it on the hitter's own resolve
+	// (ReplayUnreadLists), so the gauge counts the memo-served siblings too.
+	UnreadLists string
 }
 
 // PutGateCapture holds the child sinks a producing resolve runs under.

@@ -348,8 +348,10 @@ func (l *firstLoginLane) run(job *laneJob) {
 	shell, menus, _, _ := shellOf(l.deps.navHarv.declaredSnapshot(), l.deps.navHarv.roots())
 	if len(shell) > 0 {
 		if err := claims.claim(ctx, l.deps, job.id, shell); err != nil {
-			laneHandedBack.Add(1)
+			// Released BEFORE handed back is counted, so an observer of the count
+			// sees the class released.
 			laneHandBackFn(job.key)
+			laneHandedBack.Add(1)
 			return
 		}
 	}
@@ -403,8 +405,10 @@ func (l *firstLoginLane) run(job *laneJob) {
 		cache.NoteFirstLoginLane(cache.LaneLandingEmpty)
 	}
 	if failed || unknown || len(reqs) == 0 {
-		laneHandedBack.Add(1)
+		// Released BEFORE handed back is counted, so an observer of the count
+		// sees the class released.
 		laneHandBackFn(job.key)
+		laneHandedBack.Add(1)
 		return
 	}
 	// The landing set is built; the rest of the class belongs to the engine.

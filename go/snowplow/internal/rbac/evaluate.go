@@ -390,6 +390,11 @@ func EvaluateRBAC(ctx context.Context, opts EvaluateOptions) (allowed bool, matc
 	// that can NEVER be correctly denied), starving the RAFullList refresh
 	// and leaving admin compositions-list stuck empty (#301 §G).
 	//
+	// THIS IS ABOUT ONE GENERATION OF THE VERDICT MEMO, not about a stored cell. A
+	// deny that a resolved cell carries is stored under the requester's RBAC class,
+	// and the rebuild that corrects it moves that class, so the cell is not read
+	// again by whom it concerns (#1883, issue1883_refusal_window_test.go).
+	//
 	// A deny therefore falls back to the walk every call — the same cost
 	// L2 already pays on a miss — and self-heals exactly as pre-L2. This
 	// is safe AND keeps the CPU win: permits dominate the hot population
