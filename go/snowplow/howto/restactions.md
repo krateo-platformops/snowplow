@@ -520,9 +520,6 @@ feature. Give that stage `continueOnError: true` and an `errorKey`: a type that 
 is then an answer, not a failure (#1882).
 
 - Under `errorKey` there is a `404` Status with `code: 404`. Test the code, not the text.
-- If the stage reads one object by name, `details` names it: `name`, `group` and `kind` (the
-  resource, for example `agents`). An iterated stage can so say which object is missing. A list
-  has no `details`.
 - The answer is stored like any other, and costs no request. Installing the type, by a CRD or
   by an extension API server, refreshes it, also in a tab that is open.
 - The stage's outcome is `NotInstalled`.

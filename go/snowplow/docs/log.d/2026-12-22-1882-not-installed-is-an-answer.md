@@ -22,8 +22,6 @@ type not watched soundly), it asks as before and stores nothing. The stage's out
 - A type its CRD serves, or whose APIService exists, is registered without asking the list of
   groups, which can be 30 s old. Otherwise a page refreshed right after an install could be stored
   empty with nothing to refresh it.
-- A read of one object by name says under `details` which object it was, as a missing object's answer
-  does. A list has no `details`.
 - Rights are checked first, for whoever's credentials would send the request. A requester who may
   not read the type still gets the 403.
 

@@ -7,13 +7,12 @@
 // each time an ERROR was logged for a cluster that is as it should be.
 //
 // THE ANSWER. cache.InstallStateOf says from two watched objects whether the type is
-// installed. "Not installed" is answered here, without a request, with a 404 under
-// errorKey; for a read of one object it names the object (notInstalledAnswer). A stage
-// that declares continueOnError has declared what a missing type means to it: the answer
-// is a definite one, like a watched object's absence (#1080), and it is stored under the
-// same rule (cache.DenialOnly: only for a key that names the requester's rights). The
-// cell depends on the CRD, the APIService and the type itself, so an install refreshes
-// it, and every object after that.
+// installed. "Not installed" is answered here, without a request, with the apiserver's
+// own 404 under errorKey. A stage that declares continueOnError has declared what a
+// missing type means to it: the answer is a definite one, like a watched object's
+// absence (#1080), and it is stored under the same rule (cache.DenialOnly: only for a
+// key that names the requester's rights). The cell depends on the CRD, the APIService
+// and the type itself, so an install refreshes it, and every object after that.
 //
 // ASKED ONLY WHEN THE TYPE'S OWN INFORMER CANNOT ANSWER. A healthy informer proves that
 // the type is there, whatever the reason for which this call went past it (a query
@@ -53,7 +52,6 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/rbac"
 	"github.com/krateo-platformops/snowplow/internal/redact"
-	"github.com/krateo-platformops/snowplow/internal/statusdetails"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -93,7 +91,7 @@ func (r *resolveRun) answerNotInstalled(ctx context.Context, apiCall *templates.
 	cache.Deps().RecordInstall(r.ctx, cache.L1KeyFromContext(r.ctx), gvr)
 	r.noteInstallCovers(gvr)
 
-	body := canonicalNotFoundBody(notInstalledAnswer(gvr, name))
+	body := canonicalNotFoundBody(canonicalAnswer{msg: notInstalledMessage})
 	level := slog.LevelDebug
 	var itemErr error
 	if !call.ContinueOnError {
@@ -116,19 +114,6 @@ func (r *resolveRun) answerNotInstalled(ctx context.Context, apiCall *templates.
 		notePerIdentityForbidden(r.ctx, false)
 	}
 	return true
-}
-
-// notInstalledAnswer is the answer for a read of gvr. A read of one object names it, from
-// the request's own coordinates, as a missing object's answer does
-// (canonicalNotFoundAnswer): a page that reads several objects, one per item, can then
-// say which of them is missing. A list names nothing, as before #1882. The requester is never
-// in it: the answer is shared by everybody with the same rights.
-func notInstalledAnswer(gvr schema.GroupVersionResource, name string) canonicalAnswer {
-	a := canonicalAnswer{msg: notInstalledMessage}
-	if name != "" {
-		a.details = statusdetails.ObjectAt(gvr.GroupResource(), name)
-	}
-	return a
 }
 
 type askVerdict uint8
