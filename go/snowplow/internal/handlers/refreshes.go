@@ -127,7 +127,11 @@ type subRequest struct {
 // migration replaced that key with a fetched-and-cached JWKS key source, and
 // threading an unused one through here would only invite the reader to think
 // this handler verifies something. It does not.)
-func Refreshes() http.HandlerFunc {
+func Refreshes() http.HandlerFunc { return refreshes(context.WithDeadline) }
+
+// refreshes is Refreshes with the clock that ends a stream with its token (#1934,
+// untilTokenExpires) as an argument: a test expires a stream once it is open.
+func refreshes(deadline deadlineFunc) http.HandlerFunc {
 	return func(wri http.ResponseWriter, req *http.Request) {
 		log := xcontext.Logger(req.Context())
 
@@ -145,7 +149,7 @@ func Refreshes() http.HandlerFunc {
 		signIn := &signInWatch{}
 
 		// (0c) #1934 — and it ends, armed or idle, when its token does.
-		ctx, release := untilTokenExpires(req.Context())
+		ctx, release := untilTokenExpires(req.Context(), deadline)
 		defer release()
 		req = req.WithContext(ctx)
 

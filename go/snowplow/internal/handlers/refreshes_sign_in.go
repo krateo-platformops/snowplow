@@ -26,6 +26,7 @@ import (
 	"context"
 	"expvar"
 	"log/slog"
+	"time"
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
 
@@ -38,12 +39,15 @@ import (
 // sign-in was ended.
 var refreshStreamsEnded = expvar.NewInt("snowplow_refresh_streams_ended_sign_in")
 
+// deadlineFunc is context.WithDeadline, or a test's.
+type deadlineFunc func(context.Context, time.Time) (context.Context, context.CancelFunc)
+
 // untilTokenExpires is ctx, done when the token RefreshAuth validated for it stops
 // being accepted: not earlier, so a reconnect cannot be let in again with the same
 // token. The caller releases it when the stream ends, and its timer with it.
-func untilTokenExpires(ctx context.Context) (context.Context, context.CancelFunc) {
+func untilTokenExpires(ctx context.Context, deadline deadlineFunc) (context.Context, context.CancelFunc) {
 	if until, ok := middleware.AcceptedUntil(ctx); ok {
-		return context.WithDeadline(ctx, until)
+		return deadline(ctx, until)
 	}
 	return context.WithCancel(ctx) // not behind RefreshAuth: a test's own context
 }

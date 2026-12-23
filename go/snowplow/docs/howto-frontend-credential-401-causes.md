@@ -312,9 +312,13 @@ from a group. It writes the moment on the person's credential Secrets
 (`authn.krateo.io/valid-after`), takes the credential out, and keeps the moment
 there at every later sign-in. Snowplow refuses a token whose `iat` is before that
 moment, also after the person has signed in again: the older token would
-otherwise work again, with the groups it was issued with. authn rounds the moment
-up to the next full second, so a token from the second in which the sign-in was
-ended is refused; one issued at the written moment or later is served. Refused too, with this cause: a token without an
+otherwise work again, with the groups it was issued with. From authn 0.88.0 the
+moment is one second after the write, rounded up to a full second, so it can lie
+up to 2 seconds ahead when snowplow sees it. Snowplow compares it with the
+token's `iat` only, never with the clock: an older token is refused at once, and
+one issued at the written moment or later is served. authn itself refuses a
+sign-in before the moment, so signing in again can fail for up to 2 seconds after
+a sign-out, and works then. Refused too, with this cause: a token without an
 `iat` once there is such a moment, and every token of a person whose moment
 cannot be read (the `message` then says so). A person with no such moment is
 served as before.

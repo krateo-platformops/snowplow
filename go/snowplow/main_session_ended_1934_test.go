@@ -50,18 +50,23 @@ func s1934MainToken(t *testing.T, user string, groups []string, iat time.Time) s
 // ended sign-in must not keep it.
 func TestIssue1934_DebugRoutes_RefuseAnEndedSignIn(t *testing.T) {
 	i1362Watcher(t, i1362World(t)...)
-	end := time.Now().Add(-10 * time.Minute).Truncate(time.Second)
-	s1934MainEnded(t, i1362Operator.user, end)
 	_, h := buildProdDebugMux(t)
-	old := s1934MainToken(t, i1362Operator.user, i1362Operator.groups, end.Add(-time.Minute))
-	for _, pattern := range debugRoutePatterns {
-		if code := statusForMethod(t, h, methodOf(t, pattern), debugProbePaths[pattern], old); code != http.StatusUnauthorized {
-			t.Errorf("%s with a token of the ended sign-in = %d, want 401", pattern, code)
+	now := time.Now().Truncate(time.Second)
+	for name, end := range map[string]time.Time{
+		"the moment is past":          now.Add(-10 * time.Minute),
+		"the moment is still to come": now.Add(2 * time.Second), // authn 0.88.0
+	} {
+		s1934MainEnded(t, i1362Operator.user, end)
+		old := s1934MainToken(t, i1362Operator.user, i1362Operator.groups, end.Add(-time.Minute))
+		for _, pattern := range debugRoutePatterns {
+			if code := statusForMethod(t, h, methodOf(t, pattern), debugProbePaths[pattern], old); code != http.StatusUnauthorized {
+				t.Errorf("%s: %s with a token of the ended sign-in = %d, want 401", name, pattern, code)
+			}
 		}
-	}
-	fresh := s1934MainToken(t, i1362Operator.user, i1362Operator.groups, end.Add(time.Minute))
-	if code := getStatus(t, h, "/debug/vars", fresh); code != http.StatusOK {
-		t.Errorf("CONTROL: /debug/vars with a token of the new sign-in = %d, want 200", code)
+		fresh := s1934MainToken(t, i1362Operator.user, i1362Operator.groups, end)
+		if code := getStatus(t, h, "/debug/vars", fresh); code != http.StatusOK {
+			t.Errorf("CONTROL: %s: /debug/vars with a token issued at the moment = %d, want 200", name, code)
+		}
 	}
 }
 
