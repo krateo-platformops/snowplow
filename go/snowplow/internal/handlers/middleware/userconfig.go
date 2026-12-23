@@ -211,7 +211,22 @@ import (
 // caller, credsecret.Select, passes them), jwtutil/ (audience options on the
 // validators, not used here), and helm/, helm/v3 (not imported). server/use,
 // which this file transcribes, is byte-identical.
-const PinnedPlumbingVersion = "v1.111.0"
+//
+// v1.111.0 → v1.147.0 (#1934): re-audited by `git diff` of the two tags, for
+// every plumbing package this module imports. server/, context/, http/, env/,
+// jqutil/, maps/, ptr/, kubeconfig/, signup/ and e2e/ have no change, so this
+// file's upstream line numbers stand. What changed:
+//   - endpoints/: adds validafter.go (CheckValidAfter and its helpers), and a
+//     comment. FromSecret, the names and OwnsSecret are byte-identical.
+//   - jwtutil/: BEHAVIOUR. A correctly signed token without `exp` is refused
+//     (v1.143.0), and only RS256 is accepted, where RS384 and RS512 were too
+//     (v1.144.0): both are this file's 401 TokenInvalid. An optional `auth_time`
+//     claim is decoded, and one later than the token's `iat` refused (v1.145.0).
+//     CreateToken refuses a duration that is not positive (tests only).
+//   - dialguard/: Transport pings idle HTTP/2 connections (v1.146.4).
+//   - crdgen/ (the chart guard's; see chartcrd), kubeutil/event and
+//     kubeutil/eventrecorder (not imported).
+const PinnedPlumbingVersion = "v1.147.0"
 
 // UserConfig is the snowplow-local cache-aware sibling of plumbing's
 // `use.UserConfig`. Signature is byte-identical (same parameters,

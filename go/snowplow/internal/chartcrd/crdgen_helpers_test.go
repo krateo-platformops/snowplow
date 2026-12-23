@@ -129,6 +129,23 @@ const (
 	// stays v1.106.0 (core-provider 2.13.127 is what the installer deploys), and
 	// the invariant holds by byte identity of crdgen/ and crdgen/schemas/.
 	//
+	// v1.111.0 → v1.147.0 (#1934): `git diff` of the two tags. crdgen/ CHANGES;
+	// crdgen/schemas/ does not. Read, not measured (the bump was written without
+	// a compiler; TestIssue657 and its siblings compile both charts in CI):
+	//   - plumbing#252: a generated CRD no longer carries a top-level `status`;
+	//   - plumbing#297: status.conditions[] items declare observedGeneration
+	//     (plumbing#298: an untyped status.observedGeneration is replaced and a
+	//     non-integer one refused; the testdata's is an integer);
+	//   - plumbing#312: authored CEL beside or inside allOf. Neither chart schema
+	//     has an allOf or an authored rule;
+	//   - core-provider#962: Options.ValuesDefaults. generate() leaves it nil,
+	//     which its own comment says keeps the output byte-identical.
+	// So the spec half of both CRDs should be v1.111.0's. crdgen/ is
+	// byte-identical between v1.146.4 and v1.147.0, and core-provider 2.13.186
+	// (its latest tag at the bump) requires v1.146.4, so the invariant holds by
+	// identity for it. Which core-provider the installer deploys was NOT read at
+	// this bump; for an older one it holds by the reading above.
+	//
 	// The impersonateGroups CEL rule is removed (#1504): under every crdgen from
 	// v1.88.0 (core-provider 2.13.107) its `not` is native, and a rule restating
 	// it was one constraint stated twice. A core-provider at or below 2.13.106
@@ -145,11 +162,11 @@ const (
 	// input, so it is its own change (#1488), not part of a plumbing bump.
 	coreProviderVersion = "2.13.71"
 	crdgenModule        = "github.com/krateo-platformops/plumbing"
-	crdgenVersion       = "v1.111.0"
+	crdgenVersion       = "v1.147.0"
 	// coreProviderCrdgenVersion is the plumbing core-provider compiles with
 	// (crdgenCoreProvider's go/core-provider/go.mod).
-	coreProviderCrdgenVersion = "v1.106.0"
-	crdgenCoreProvider        = "2.13.127"
+	coreProviderCrdgenVersion = "v1.146.4"
+	crdgenCoreProvider        = "2.13.186"
 
 	// core-provider's statics/status.schema.json at coreProviderVersion, copied
 	// verbatim. crdgen compiles it into the same CRD, so it counts toward the

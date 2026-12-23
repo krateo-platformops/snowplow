@@ -25,6 +25,7 @@ import (
 	"github.com/krateo-platformops/plumbing/server/use"
 	"github.com/krateo-platformops/snowplow/internal/handlers/middleware"
 	"github.com/krateo-platformops/snowplow/internal/support/audit"
+	"github.com/krateo-platformops/snowplow/internal/testsupport/signedtoken"
 	"go.opentelemetry.io/otel/log/logtest"
 )
 
@@ -50,7 +51,7 @@ func serve410(h http.Handler, req *http.Request) int {
 
 func token410(t *testing.T, key *rsa.PrivateKey, d time.Duration) string {
 	t.Helper()
-	tok, err := jwtutil.CreateToken(jwtutil.CreateTokenOptions{
+	tok, err := signedtoken.Create(jwtutil.CreateTokenOptions{
 		Username: "alice", Groups: []string{"devs"}, Duration: d,
 		KeyID: "kid-410", PrivateKey: key,
 	})

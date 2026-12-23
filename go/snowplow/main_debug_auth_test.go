@@ -53,6 +53,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/handlers/middleware"
 	"github.com/krateo-platformops/snowplow/internal/rbac"
 	"github.com/krateo-platformops/snowplow/internal/support/audit"
+	"github.com/krateo-platformops/snowplow/internal/testsupport/signedtoken"
 )
 
 const debugAuthTestKeyID = "test-kid-for-debug-auth-od3-1.12.3"
@@ -112,7 +113,7 @@ func mintWrongKeyDebugToken(t *testing.T) string {
 // duration yields an already-expired token.
 func mintDebugToken(t *testing.T, dur time.Duration) string {
 	t.Helper()
-	tok, err := jwtutil.CreateToken(jwtutil.CreateTokenOptions{
+	tok, err := signedtoken.Create(jwtutil.CreateTokenOptions{
 		Username:   "od3-operator",
 		Groups:     []string{"devs"},
 		Duration:   dur,
