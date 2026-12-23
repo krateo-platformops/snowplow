@@ -190,7 +190,9 @@ func (r t1787GatedResource) List(ctx context.Context, o metav1.ListOptions) (*un
 // fresh objects of the informer and the others of the apiserver, and that it stays so.
 func (p *t1787Three) wantRuns(t *testing.T, n int64, fresh int, what string) {
 	t.Helper()
-	right := func() bool { return p.runs.Load() == n && strings.Count(p.body(t), t1787New) == fresh && strings.Count(p.body(t), `"k":"v"`) == 3-fresh }
+	right := func() bool {
+		return p.runs.Load() == n && strings.Count(p.body(t), t1787New) == fresh && strings.Count(p.body(t), `"k":"v"`) == 3-fresh
+	}
 	for end := time.Now().Add(20 * time.Second); !right() && p.runs.Load() <= n && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
 	}
 	time.Sleep(300 * time.Millisecond) // one too many would have come
