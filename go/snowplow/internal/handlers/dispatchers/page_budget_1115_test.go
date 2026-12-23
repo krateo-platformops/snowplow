@@ -31,7 +31,7 @@ func TestDemandRevalidation1115_A3_RunsOutsideTheCustomersBudget(t *testing.T) {
 	key := "k1115-" + t.Name()
 	tmpl := setDemandTemplate(key, req)
 	t.Cleanup(func() { demandTemplates.Delete(key) })
-	if _, ok := pagebudget.From(currentDemandTemplate(key, tmpl).Context()); ok {
+	if _, ok := pagebudget.From(currentDemandTemplate(key, tmpl).req.Context()); ok {
 		t.Fatal("the demand-revalidation template carries the served request's page budget")
 	}
 

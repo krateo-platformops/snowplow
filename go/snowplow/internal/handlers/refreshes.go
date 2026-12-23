@@ -142,7 +142,7 @@ func Refreshes() http.HandlerFunc {
 
 		// (0b) #1934 — RefreshAuth refused a token whose sign-in was already
 		// ended; the stream watches for an end that comes later.
-		signIn := watchSignIn(req.Context())
+		signIn := &signInWatch{}
 
 		// (1) Disabled / cache-off -> clean idle stream (transparent
 		// fallback). No subscription validation, no apiserver touch; the

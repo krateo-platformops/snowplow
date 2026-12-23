@@ -44,11 +44,12 @@ var gatedPublishers1321 = map[string]int{"PublishRefreshed": 2, "PublishPut": 1,
 // allowedRawSites1321 is every reviewed raw publish site: "<package dir>:
 // <enclosing func>-><callee>", with the rule that makes it a change.
 var allowedRawSites1321 = map[string]string{
-	"cache:PublishRefresh->publishRefresh":   "the exported wrapper itself (its callers are what this census lists)",
-	"cache:publishPut->publishRefresh":       "THE gate (put_outcome.go): only a PutChanged reaches here",
-	"cache:publishRefresh->fanoutRefresh":    "the broadcaster's own fan-out of a publish that passed the coalescer",
-	"cache:windowEnd->fanoutRefresh":         "#484 trailing edge: re-announces a CHANGE the window suppressed",
-	"api:finishStaleReplace->PublishRefresh": "D2 replace: withheld when the cell holds exactly the served body (replacedIdentically)",
+	"cache:PublishRefresh->publishRefresh":              "the exported wrapper itself (its callers are what this census lists)",
+	"cache:publishPut->publishRefresh":                  "THE gate (put_outcome.go): only a PutChanged reaches here",
+	"cache:publishRefresh->fanoutRefresh":               "the broadcaster's own fan-out of a publish that passed the coalescer",
+	"cache:windowEnd->fanoutRefresh":                    "#484 trailing edge: re-announces a CHANGE the window suppressed",
+	"api:finishStaleReplace->PublishRefresh":            "D2 replace: withheld when the cell holds exactly the served body (replacedIdentically)",
+	"dispatchers:askViewersToReadAgain->PublishRefresh": "#1934: no Put and no change. The cell is known-stale and the request that would have repaired it was dropped (its person's sign-in was ended); the frame asks a viewer to read it, which starts a revalidation under that viewer. One frame per dropped request",
 }
 
 var putOutcomeConsts1321 = map[string]bool{"PutChanged": true, "PutIdentical": true, "PutRefused": true}

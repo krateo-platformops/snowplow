@@ -49,9 +49,9 @@ func TestIssue1934_CheckComparesTheIssueTime(t *testing.T) {
 		{"no end", s1934End, nil, Held},
 		{"no end, no iat", time.Time{}, nil, Held},
 		{"issued before", s1934End.Add(-time.Second), s1934At(s1934End), SessionEnded},
-		{"issued in the same second", s1934End, s1934At(s1934End), Held},
+		{"issued at the written moment", s1934End, s1934At(s1934End), Held},
 		{"issued after", s1934End.Add(time.Second), s1934At(s1934End), Held},
-		{"no iat", time.Time{}, s1934At(s1934End), SessionEnded},
+		{"no iat", time.Time{}, s1934At(s1934End), SignInUndated},
 		{"unreadable", s1934End.Add(time.Hour), &garbage, SignInUnreadable},
 		{"empty", s1934End.Add(time.Hour), &empty, SignInUnreadable},
 	} {

@@ -48,6 +48,11 @@ func s1934Ended(sec *corev1.Secret, validAfter string) *corev1.Secret {
 	return sec
 }
 
+func s1934Refusals() int64 {
+	return middleware.SignInRefusalCount(credsecret.SessionEnded) + middleware.SignInRefusalCount(credsecret.SignInUndated) +
+		middleware.SignInRefusalCount(credsecret.SignInUnreadable)
+}
+
 func s1934IsRefusal(code int, body string) bool {
 	return code == http.StatusUnauthorized && strings.Contains(body, `"causes":[{"reason":"SessionEnded",`)
 }
@@ -71,7 +76,7 @@ func TestIssue1934_UserConfig_TokensOlderThanTheEndAreRefused(t *testing.T) {
 		}{
 			{"old token", end.Add(-time.Minute), endpoints.FormatValidAfter(end), false},
 			{"the second before", end.Add(-time.Second), endpoints.FormatValidAfter(end), false},
-			{"the same second", end, endpoints.FormatValidAfter(end), true},
+			{"at the written moment", end, endpoints.FormatValidAfter(end), true},
 			{"new token", end.Add(time.Minute), endpoints.FormatValidAfter(end), true},
 			{"no iat", time.Time{}, endpoints.FormatValidAfter(end), false},
 			{"unreadable annotation", end.Add(time.Minute), "yesterday", false},
@@ -89,7 +94,7 @@ func TestIssue1934_UserConfig_TokensOlderThanTheEndAreRefused(t *testing.T) {
 						su994Informer(t)
 						asked = su994APIServer(t, sec)
 					}
-					ended := middleware.SignInRefusalCount(credsecret.SessionEnded) + middleware.SignInRefusalCount(credsecret.SignInUnreadable)
+					ended := s1934Refusals()
 
 					res := su994Serve(t, s1934Token(t, c.iat, nil, kind.groups...))
 					if c.served {
@@ -99,7 +104,7 @@ func TestIssue1934_UserConfig_TokensOlderThanTheEndAreRefused(t *testing.T) {
 					} else if res.reached || !s1934IsRefusal(res.code, res.body) {
 						t.Fatalf("want 401 SessionEnded before the handler; code=%d reached=%v", res.code, res.reached)
 					}
-					moved := middleware.SignInRefusalCount(credsecret.SessionEnded) + middleware.SignInRefusalCount(credsecret.SignInUnreadable) - ended
+					moved := s1934Refusals() - ended
 					if want := map[bool]int64{true: 0, false: 1}[c.served]; moved != want {
 						t.Errorf("snowplow_sign_in_refusals moved by %d, want %d", moved, want)
 					}
@@ -201,6 +206,42 @@ func TestIssue1934_UserConfig_DelegatedToken(t *testing.T) {
 	}
 	if n := len(asked()); n != 0 {
 		t.Errorf("the apiserver was asked %d times, want 0", n)
+	}
+}
+
+// The Secrets cache can't vouch for anything and has seen nothing about the
+// person: the delegated token's own Secret is there again, and only the person's
+// session Secret, read from the apiserver, says the sign-in was ended.
+func TestIssue1934_UserConfig_DelegatedTokenWithoutAServableCache(t *testing.T) {
+	end := s1934End()
+	act := &jwtutil.Actor{Sub: d1560Actor, Principal: "agent"}
+	names := credsecret.SessionNames(su994User)
+	session := s1934Ended(su994Secret(names[0], su994Session), endpoints.FormatValidAfter(end))
+	again := d1560Secret(t, d1560Actor, d1560Delegated, []string{su994Group}, time.Time{}, time.Time{})
+	old, fresh := s1934Token(t, end.Add(-time.Minute), act, su994Group), s1934Token(t, end.Add(time.Minute), act, su994Group)
+	su994Informer(t)
+	cache.ResetSecretsInformerForTest()
+	cache.SetSecretsCacheNamespaceForTest(su994SecretsNS)
+
+	asked := su994APIServer(t, session, again)
+	if res := su994Serve(t, old); res.reached || !s1934IsRefusal(res.code, res.body) {
+		t.Fatalf("issued before the end: want 401 SessionEnded; code=%d reached=%v", res.code, res.reached)
+	}
+	if got := asked(); !slices.Equal(got, []string{again.Name, session.Name}) {
+		t.Errorf("%d reads, want the token's own Secret and then the person's session Secret", len(got))
+	}
+	if res := su994Serve(t, fresh); !res.reached || res.ep.ServerURL != d1560Delegated {
+		t.Fatalf("issued after the end: want it served its delegated credential; code=%d", res.code)
+	}
+	// Nobody can tell: the read of the session Secret fails.
+	su994APIServerFailing(t, map[string]int{session.Name: http.StatusInternalServerError}, session, again)
+	if res := su994Serve(t, fresh); res.reached || res.code != http.StatusInternalServerError {
+		t.Fatalf("the session Secret can't be read: want 500; code=%d reached=%v", res.code, res.reached)
+	}
+	// No session Secret: no moment to compare, as before.
+	su994APIServer(t, again)
+	if res := su994Serve(t, old); !res.reached {
+		t.Fatalf("no session Secret: want it served; code=%d", res.code)
 	}
 }
 

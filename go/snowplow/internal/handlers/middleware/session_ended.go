@@ -12,7 +12,8 @@
 // THE AUDIT REASON is session_credential_missing, "the verified caller's own
 // credential could not be used", whatever kind the token is: the audit
 // schema's session_ended (audit v0.29.0) is bound to authn's own actions, and
-// its Check refuses it on snowplow's. The 401's cause carries the distinction.
+// its Check refuses it on snowplow's. api.SignInDenialReason is the one place
+// that chooses it. The 401's cause carries the distinction.
 package middleware
 
 import (
@@ -21,11 +22,13 @@ import (
 	"net/http"
 
 	"github.com/krateo-platformops/snowplow/internal/credsecret"
+	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	"github.com/krateo-platformops/snowplow/internal/support/audit"
 )
 
 // signInRefusals counts the requests refused because the person's sign-in was
-// ended (credsecret.SessionEnded) or because that moment cannot be read
+// ended (credsecret.SessionEnded), because the token has no `iat` to compare
+// (credsecret.SignInUndated) or because that moment cannot be read
 // (credsecret.SignInUnreadable), by the outcome's name. A sign-in-unreadable
 // that is not zero is a broken annotation on a credential Secret: the person
 // cannot use snowplow until it is repaired. No label names anybody.
@@ -49,7 +52,7 @@ func refuseEndedSignIn(w http.ResponseWriter, req *http.Request, err error) bool
 		return false
 	}
 	signInRefusals.Add(refused.Outcome.String(), 1)
-	audit.DenyRoute(req.Context(), audit.DenialSessionCredentialMissing)
+	audit.DenyRoute(req.Context(), api.SignInDenialReason(refused.Outcome))
 	_ = preDispatchUnauthorized(w, CauseSessionEnded, refused)
 	return true
 }

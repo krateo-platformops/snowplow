@@ -46,6 +46,7 @@ import (
 	"context"
 	"time"
 
+	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/endpoints"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -54,6 +55,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
 	"github.com/krateo-platformops/snowplow/internal/credsecret"
+	"github.com/krateo-platformops/snowplow/internal/support/audit"
 )
 
 // CheckSignIn (#1934) is the refusal of a token issued before the person's
@@ -73,6 +75,64 @@ func CheckSignIn(namespace string, cred credsecret.Credential) error {
 	}
 	if o := cred.SignIn(snap.ByName); o != credsecret.Held {
 		return &credsecret.RefusedError{Outcome: o}
+	}
+	return nil
+}
+
+// CheckRequestSignIn is CheckSignIn for the person and the token on ctx (their
+// UserInfo and credsecret.IssuedAt, both put there by an auth middleware). It is
+// for whoever keeps a request, or a stream, longer than the middleware's own
+// check: before each later use.
+func CheckRequestSignIn(ctx context.Context) error {
+	ui, err := xcontext.UserInfo(ctx)
+	if err != nil {
+		return nil // nobody's: no Secret says anything about it
+	}
+	return CheckSignIn(cache.SecretsCacheNamespace(), credsecret.Select(ui, credsecret.IssuedAt(ctx)))
+}
+
+// SignInDenialReason is krateo.audit.denial_reason for a request or a stage
+// refused with o (o.EndsSignIn()), at every place that records one. Today it is
+// one reason for all of them: the audit schema binds session_ended to authn's
+// own actions (audit v0.29.0). Only credsecret.SessionEnded, a token with an
+// `iat` before a moment that was read, may ever become session_ended; a token
+// without an `iat` and a moment that can't be read stay what they are.
+func SignInDenialReason(o credsecret.Outcome) string {
+	if o == credsecret.SessionEnded {
+		return denialSessionEnded
+	}
+	return audit.DenialSessionCredentialMissing
+}
+
+// denialSessionEnded becomes the schema's session_ended once audit allows it on
+// snowplow's actions; until then a record with it would not conform.
+const denialSessionEnded = audit.DenialSessionCredentialMissing
+
+// sessionSignIn (#1934) asks the apiserver whether the sign-in behind a
+// delegated token was ended: nil, a *credsecret.RefusedError, or the read's own
+// error. It reads nothing while the Secrets cache is servable. The person's
+// session names are read in order until one is theirs; that one decides, as
+// authn asks of a reader that reads one name only. A person with no session
+// Secret has no limit to compare: the token is then judged by its own Secret.
+func sessionSignIn(ctx context.Context, rc *rest.Config, namespace string, cred credsecret.Credential) error {
+	if cache.SecretsCacheServable() && namespace == cache.SecretsCacheNamespace() {
+		return nil
+	}
+	for _, name := range cred.SessionNames() {
+		sec, err := credhttp.GetSecret(ctx, rc, name, namespace)
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !cred.Owns(sec) {
+			continue
+		}
+		if o := cred.SignIn(map[string]*corev1.Secret{name: sec}); o != credsecret.Held {
+			return &credsecret.RefusedError{Outcome: o}
+		}
+		return nil
 	}
 	return nil
 }
@@ -138,7 +198,13 @@ func ownSecretSnapshot(namespace string) *cache.SecretsSnapshot {
 // next name; any other error is returned at once, unwrapped (a 403 or a
 // 500 is not a miss, and a spent page budget is the caller's to answer). A
 // Secret of the token's person that says the sign-in was ended (#1934) is a
-// *credsecret.RefusedError at once: no later name is read. When
+// *credsecret.RefusedError at once: no later name is read.
+//
+// #1934 — a delegated token's own Secret is no proof that the person's sign-in
+// still stands: authn deletes it, but a new exchange writes it again under the
+// same name. Memory answers that (CheckSignIn, asked by every caller before
+// this) while the Secrets cache can vouch for it; when it cannot, the person's
+// session Secret is read as well (sessionSignIn). When
 // no name holds a Held Secret:
 //   - #1560 — if a name held the token's delegated credential but its
 //     certificate is Expired or a Mismatch, the error is a
@@ -165,8 +231,13 @@ func FromAPIServerOwnSecret(ctx context.Context, rc *rest.Config, namespace stri
 		}
 		switch o := cred.Check(sec, now); o {
 		case credsecret.Held:
+			if cred.Kind == credsecret.KindDelegated {
+				if err := sessionSignIn(ctx, rc, namespace, cred); err != nil {
+					return endpoints.Endpoint{}, err
+				}
+			}
 			return extractEndpointFromSecret(sec)
-		case credsecret.SessionEnded, credsecret.SignInUnreadable:
+		case credsecret.SessionEnded, credsecret.SignInUndated, credsecret.SignInUnreadable:
 			return endpoints.Endpoint{}, &credsecret.RefusedError{Outcome: o}
 		case credsecret.Expired, credsecret.Mismatch:
 			if refused == nil {

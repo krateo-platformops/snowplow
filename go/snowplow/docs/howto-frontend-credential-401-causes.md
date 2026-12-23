@@ -312,8 +312,9 @@ from a group. It writes the moment on the person's credential Secrets
 (`authn.krateo.io/valid-after`), takes the credential out, and keeps the moment
 there at every later sign-in. Snowplow refuses a token whose `iat` is before that
 moment, also after the person has signed in again: the older token would
-otherwise work again, with the groups it was issued with. A token issued in the
-same second or later is served. Refused too, with this cause: a token without an
+otherwise work again, with the groups it was issued with. authn rounds the moment
+up to the next full second, so a token from the second in which the sign-in was
+ended is refused; one issued at the written moment or later is served. Refused too, with this cause: a token without an
 `iat` once there is such a moment, and every token of a person whose moment
 cannot be read (the `message` then says so). A person with no such moment is
 served as before.
@@ -323,7 +324,10 @@ served as before.
   absolute: it signs in again even when the request carried the step-up token. A
   delegated client needs the person to sign in again before it exchanges. authn
   also deletes the delegated credential, so a delegated token can still get
-  `DelegatedCredentialMissing` when nothing about the person is in memory.
+  `DelegatedCredentialMissing` when nothing about the person is in memory. A new
+  exchange writes that credential again, so a delegated token is always compared
+  with the person's own Secrets: in memory, or on the apiserver when the memory
+  can't be trusted.
 - **authn answers the same reason** at its own endpoints, for a sign-in that was
   ended while it was under way.
 - **On both middlewares.** `/debug/*` and the browser telemetry intake check only
@@ -338,14 +342,15 @@ served as before.
   `reauthenticate` in `BY_REASON` (`ui/src/utils/authFailureCause.ts`).
 - **How soon.** When snowplow's watch on the credential Secrets has delivered the
   change: normally well under a second. There is no guaranteed maximum while that
-  watch is broken: requests that need the caller's credential then read the
-  Secret from the apiserver and are refused at once, but an open stream, a new
-  stream, `/debug/*` and the telemetry intake are judged by what was last seen.
-  A stream carries only cache keys, never content. With `CACHE_ENABLED=false`
-  those routes check the token alone, and a delegated token is judged by its own
-  Secret alone.
+  watch is broken. Until snowplow has noticed the break, every request is judged
+  by what was last seen. Once it has, a request that needs the caller's
+  credential is checked on the apiserver each time, for a delegated token with
+  one more read for the person's session Secret; an open stream, a new stream,
+  `/debug/*` and the telemetry intake are still judged by what was last seen. A
+  stream carries only cache keys, never content. With `CACHE_ENABLED=false` those
+  routes check the token alone; the others read the apiserver as above.
 - **Counted, without a name:** `snowplow_sign_in_refusals` (`session-ended`,
-  `sign-in-unreadable`) and `snowplow_refresh_streams_ended_sign_in`. A
+  `sign-in-undated` for a token without an `iat`, `sign-in-unreadable`) and `snowplow_refresh_streams_ended_sign_in`. A
   `sign-in-unreadable` above zero means a broken annotation on a credential
   Secret: that person cannot use snowplow until it is repaired. On an audited
   route the row is denied, `session_credential_missing`: the audit schema's

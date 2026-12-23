@@ -242,11 +242,15 @@ const (
 	// anything is sent, and answered exactly like a NotFound.
 	NoCredential
 	// SessionEnded (#1934): the Secret is the token's, and says the person's
-	// sign-in was ended after the token was issued, or the token has no `iat`
-	// to compare (endpoints.ValidAfterEnded). It is decided before
-	// NoCredential: ending a sign-in also takes the credential out, and the
-	// reason is the end.
+	// sign-in was ended after the token was issued (endpoints.ValidAfterEnded).
+	// It is decided before NoCredential: ending a sign-in also takes the
+	// credential out, and the reason is the end.
 	SessionEnded
+	// SignInUndated (#1934): the Secret is the token's and carries the moment a
+	// sign-in was ended, and the token has no `iat` to compare with it. Refused
+	// like SessionEnded (plumbing answers ValidAfterEnded for both), and told
+	// apart from it because nobody knows that this token is older.
+	SignInUndated
 	// SignInUnreadable (#1934): the Secret is the token's, and the moment its
 	// sign-in was ended cannot be read. Refused like SessionEnded: a limit that
 	// can't be read is not "no limit".
@@ -268,6 +272,8 @@ func (o Outcome) String() string {
 		return "no-credential"
 	case SessionEnded:
 		return "session-ended"
+	case SignInUndated:
+		return "sign-in-undated"
 	case SignInUnreadable:
 		return "sign-in-unreadable"
 	}
@@ -287,7 +293,7 @@ func (o Outcome) String() string {
 //
 // #1934 — a Secret that is the token's (any outcome but NotOwned) is then asked
 // whether the person's sign-in was ended after the token was issued
-// (validAfter): SessionEnded or SignInUnreadable, ahead of what else it holds.
+// (validAfter): SessionEnded, SignInUndated or SignInUnreadable, ahead of what else it holds.
 func (c Credential) Check(sec *corev1.Secret, now time.Time) Outcome {
 	o := c.holds(sec, now)
 	if o == NotOwned {
@@ -376,7 +382,7 @@ const StrippedAtAnnotation = "authn.krateo.io/credential-stripped-at"
 // RefusedError is a reader's answer when a Secret exists under the
 // credential's name and is the token's person's and actor's, but cannot serve
 // this token: its certificate is Expired, or a Mismatch, or the person's
-// sign-in was ended (SessionEnded, SignInUnreadable, #1934). It names no Secret
+// sign-in was ended (SessionEnded, SignInUndated, SignInUnreadable, #1934). It names no Secret
 // and no identity. A Secret that is absent, NotOwned or NoCredential is
 // reported as a NotFound instead, exactly as a missing session Secret is.
 type RefusedError struct {
@@ -389,6 +395,8 @@ func (e *RefusedError) Error() string {
 		return "the delegated credential has expired"
 	case SessionEnded:
 		return "the sign-in was ended after this token was issued"
+	case SignInUndated:
+		return "a sign-in was ended, and this token does not say when it was issued"
 	case SignInUnreadable:
 		return "the moment the sign-in was ended cannot be read"
 	}

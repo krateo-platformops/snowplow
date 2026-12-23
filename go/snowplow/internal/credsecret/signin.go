@@ -31,8 +31,8 @@ import (
 
 // SignIn is what the person's Secrets in byName say about the token c was
 // selected for: SessionEnded when one of them carries a limit the token was
-// issued before, else SignInUnreadable when one carries a limit that cannot be
-// read, else Held. byName is a snapshot of AUTHN_NAMESPACE by Secret name; a
+// issued before, else SignInUndated or SignInUnreadable when one carries a
+// limit the token cannot be compared with, else Held. byName is a snapshot of AUTHN_NAMESPACE by Secret name; a
 // name that is absent, or is not the person's, says nothing.
 //
 // SessionEnded is final even from an old snapshot: a limit never moves back,
@@ -67,6 +67,9 @@ func (c Credential) validAfter(sec *corev1.Secret) Outcome {
 	case endpoints.ValidAfterCurrent:
 		return Held
 	case endpoints.ValidAfterEnded:
+		if c.issuedAt.IsZero() {
+			return SignInUndated
+		}
 		return SessionEnded
 	}
 	return SignInUnreadable
@@ -74,7 +77,15 @@ func (c Credential) validAfter(sec *corev1.Secret) Outcome {
 
 // EndsSignIn reports whether o refuses the token because the person's sign-in
 // was ended, or because nobody can tell whether it was.
-func (o Outcome) EndsSignIn() bool { return o == SessionEnded || o == SignInUnreadable }
+func (o Outcome) EndsSignIn() bool {
+	return o == SessionEnded || o == SignInUndated || o == SignInUnreadable
+}
+
+// SessionNames is the names of the person's session Secret, whatever kind c is.
+func (c Credential) SessionNames() []string { return SessionNames(c.username) }
+
+// Owns reports whether sec is the person's session or step-up Secret.
+func (c Credential) Owns(sec *corev1.Secret) bool { return endpoints.OwnsSecret(sec, c.username) }
 
 type issuedAtKey struct{}
 

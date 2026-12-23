@@ -51,7 +51,7 @@ func (r *resolveRun) auditEndpointUnresolved(apiCall *templates.API, ref *templa
 	case errors.As(err, &refused) && refused.Outcome.EndsSignIn():
 		// #1934 — the caller's sign-in was ended while the request ran:
 		// snowplow's own refusal, with the auth middleware's reason.
-		sr.outcome, sr.reason = audit.OutcomeDenied, audit.DenialSessionCredentialMissing
+		sr.outcome, sr.reason = audit.OutcomeDenied, SignInDenialReason(refused.Outcome)
 	case errors.Is(err, errInternalIdentityContext):
 		sr.outcome, sr.reason = audit.OutcomeDenied, audit.DenialInternalIdentityContext
 	case ref != nil && err.Error() == msgEndpointSecretNoServerURL:

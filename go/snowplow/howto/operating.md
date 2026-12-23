@@ -155,7 +155,10 @@ The first gate is `middleware.RefreshAuth`: a stateless RS256 validation of any
 authn-issued token, read from an `Authorization: Bearer` header **or** the
 session cookie, with no apiserver read of its own. A token issued before the
 person's sign-in was ended is refused too (`401`, cause `SessionEnded`, #1934),
-from the Secrets in memory.
+from the Secrets in memory. A moment on the Secret that can't be read refuses
+the person too (`snowplow_sign_in_refusals`, `sign-in-unreadable`); if it is
+repaired while snowplow's watch on the Secrets is broken, the person stays
+refused until the watch recovers or the pod restarts.
 
 **Since #1362 a valid JWT is not enough: the identity must also hold an RBAC
 grant.** Several of these routes report metadata about every identity's cache
