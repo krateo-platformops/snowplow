@@ -77,6 +77,38 @@ var (
 	rebuildPreStoreHookForTest atomic.Pointer[func()]
 )
 
+// rebuildPostStoreHookForTest (#1883), when non-nil, runs right after the Store
+// and before the taken sub-gen set is bumped: the moment a reader sees the new
+// snapshot under its old sub-generation. TEST-ONLY, as the two above.
+var rebuildPostStoreHookForTest atomic.Pointer[func()]
+
+// RebuildWindowsForTest are the three moments of one snapshot rebuild at which
+// a reader can evaluate against a snapshot and a class that are not yet each
+// other's (#1883): BeforeRead (the pending set is taken, the indexers are not
+// read), BeforeStore (the snapshot is built, not published) and AfterStore
+// (published, its bumps not applied). Each runs on the rebuild goroutine.
+type RebuildWindowsForTest struct{ BeforeRead, BeforeStore, AfterStore func() }
+
+// SetRebuildWindowsForTest installs w and returns the func that removes it.
+// TEST-ONLY.
+func SetRebuildWindowsForTest(w RebuildWindowsForTest) (restore func()) {
+	if w.BeforeRead != nil {
+		h := func(takenSubGenBumps) { w.BeforeRead() }
+		rebuildPostTakeHookForTest.Store(&h)
+	}
+	if w.BeforeStore != nil {
+		rebuildPreStoreHookForTest.Store(&w.BeforeStore)
+	}
+	if w.AfterStore != nil {
+		rebuildPostStoreHookForTest.Store(&w.AfterStore)
+	}
+	return func() {
+		rebuildPostTakeHookForTest.Store(nil)
+		rebuildPreStoreHookForTest.Store(nil)
+		rebuildPostStoreHookForTest.Store(nil)
+	}
+}
+
 // SetRebuildBarrierForTest installs (fn != nil) or clears (fn == nil) the
 // rebuild barrier callback. TEST-ONLY.
 func SetRebuildBarrierForTest(fn func()) {

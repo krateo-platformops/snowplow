@@ -54,6 +54,11 @@ type PutGateEffects struct {
 	// snapshot was incomplete, so its body was filtered by it. A hit marks the
 	// hitter so, and the store admits no write of it.
 	StartedIncomplete bool
+	// Ages (#1928) is how old the copies were that the producing resolve was built from
+	// (CopyAgesFromContext), nil when none was read before it began. No Put-gate sink:
+	// apiref.Resolve records it, the memo judges its entry by it, and Replay notes it on
+	// the hitter's resolve, so its write is checked against the age of what it holds.
+	Ages *CopyAges
 	// StageOutcomes (#1319) is the producing resolve's stored
 	// X-Snowplow-Stage-Outcomes value ("" = every stage succeeded). It is no
 	// Put-gate sink and Replay does not touch it: the memo's caller
@@ -70,6 +75,11 @@ type PutGateEffects struct {
 	// (api.ReplayFailures), so a memo-served cell keeps its failures noted and
 	// its next real resolve logs an unchanged one at DEBUG.
 	Failures string
+	// UnreadLists (#1883) is the lists the producing resolve named and does not
+	// depend on (cache.UnreadLists). No Put-gate sink; Replay does not touch it:
+	// apiref.Resolve records it and notes it on the hitter's own resolve
+	// (ReplayUnreadLists), so the gauge counts the memo-served siblings too.
+	UnreadLists string
 }
 
 // PutGateCapture holds the child sinks a producing resolve runs under.
@@ -183,4 +193,5 @@ func (e PutGateEffects) Replay(ctx context.Context) {
 	for cur := AccessTouchedSinkFromContext(ctx); cur != nil; cur = cur.parent {
 		cur.count.Add(e.Access)
 	}
+	e.Ages.replay(ctx)
 }

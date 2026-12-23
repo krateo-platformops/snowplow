@@ -592,6 +592,9 @@ type depGenSink struct {
 	// seen dedups deps (a resolve re-Records the same coordinate many times, and every
 	// Record is appended to each ancestor sink). Lazily initialised under mu.
 	seen map[DepKey]bool // value: recorded under the sink's own key (#890)
+	// unread (#1883, unread_lists.go): the lists this resolve names and does not
+	// depend on. Metadata for a gauge; never an edge.
+	unread map[DepKey]struct{}
 	// #375 C3 — the post-Put window. Set by remarkIfDepsMoved on an ACCEPTED gen-guarded
 	// Put checked against this sink: putKey is the key that was Put, checkedSeq the
 	// dep-event seq at the check, putRemarked whether that check (or a later re-check)

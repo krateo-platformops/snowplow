@@ -409,6 +409,17 @@ func populateClusterListCellSync(
 	// (Recorded only after the accepted Put below). See apistageContentServe.
 	ctx = cache.WithContentDepGenSink(ctx, gvr, "", "")
 
+	// #1928 — the list is stored as one that follows events (#854), as every other list
+	// fill stores it: a visitor never has to wait until the whole list was read again
+	// after its first change. It watches its type from before the read below. A nil fill
+	// (a dry run, nothing to follow) is a no-op throughout: the list stays a plain copy.
+	query := planListQuery(clusterCall.Path, true, false)
+	var listFill *cache.ListCellFill
+	if !cache.Inert(ctx) {
+		listFill = cache.BeginListCell(contentKey, gvr, "", listCellFuncs(gvr, query))
+		defer listFill.Abandon()
+	}
+
 	pipSink := cache.PIPStageTimingSinkFrom(ctx)
 	dispatchStart := time.Now()
 	// informer-only: an unservable collapse falls back to the per-NS path and
@@ -477,7 +488,7 @@ func populateClusterListCellSync(
 		// call was built with, so the refresher's rebuilt path
 		// (RefreshContentEntry) re-applies the same selector. Derived from the
 		// call itself, the single source both the key and the body came from.
-		Inputs:          ptrTo(contentKeyInputsQ(gvr, "", "", planListQuery(clusterCall.Path, true, false).canon)),
+		Inputs:          ptrTo(contentKeyInputsQ(gvr, "", "", query.canon)),
 		Items:           parsed.items,
 		ItemsAPIVersion: parsed.apiVersion,
 		ItemsKind:       parsed.kind,
@@ -491,6 +502,11 @@ func populateClusterListCellSync(
 	if ttl := cache.CatalogUnservableTTL(); ttl > 0 && !cache.Global().IsServable(gvr) {
 		newEntry.TTLOverride = ttl
 	}
+	anchored := listFill.Anchor(rawEnvelope, parsed.items, parsed.apiVersion, parsed.kind)
+	if anchored != nil {
+		anchored.AttachStore(apistageStore)
+		newEntry = cache.NewListCellEntry(anchored, newEntry.Inputs)
+	}
 	defensiveParseMs := materialiseElapsed.Milliseconds()
 
 	putStart := time.Now()
@@ -500,6 +516,9 @@ func populateClusterListCellSync(
 	// degrades (per-NS fallback / log-only), same as any other populate failure —
 	// and the dep-Record + tier-key registration are skipped (no cell to track).
 	if !apistageStore.PutContentIfGen(ctx, contentKey, newEntry, contentGen0) {
+		if anchored != nil {
+			anchored.Close() // no entry was stored for it
+		}
 		log.Debug("cluster_list.populate_refused_gen_moved",
 			slog.String("subsystem", "cache"),
 			slog.String("ra_stage", apiCall.Name),

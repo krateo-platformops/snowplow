@@ -247,8 +247,10 @@ func ServedCellsChanged(served []ServedCell) bool {
 }
 
 // DepsMovedSinceUncovered is d4 for the deps NOT covered by a served cell: those
-// are judged by ServedCellsChanged instead. A list dep (Name "") is covered by a
-// cell covering the same GVR + namespace.
+// are judged by ServedCellsChanged instead. A content cell covers the object it was
+// read for. It does not cover a list: it names the list "", the recorded dep "*", so d4
+// judges a list itself. That is right since #1928: a resolve is no longer served a list
+// from before a change, so one that runs again decides from the new list.
 func DepsMovedSinceUncovered(deps []DepKey, stamp uint64, served []ServedCell) bool {
 	if len(served) == 0 {
 		return DepsMovedSince(deps, stamp)

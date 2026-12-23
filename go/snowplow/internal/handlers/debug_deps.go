@@ -65,6 +65,12 @@ type depsKeyView struct {
 	ExternalTTL     bool   `json:"externalTTL,omitempty"`
 	BodySha256      string `json:"bodySha256,omitempty"`
 	HasBackingEdge  bool   `json:"hasBackingEdge"`
+	// #1883 — lists the cell's resolve names and does not depend on: refused to
+	// its identity, or never asked for because the stage's iterator was empty.
+	// They have no edge by design. unneededListEdges is how many of them the cell
+	// still holds an edge to from an earlier resolve. Counts only.
+	UnreadLists       int `json:"unreadLists,omitempty"`
+	UnneededListEdges int `json:"unneededListEdges,omitempty"`
 	// #643 — Put identity of the resident cell, and whether the key is held in
 	// the engine-wide declined-external set. Metadata only.
 	PutSeq                 uint64 `json:"putSeq,omitempty"`
@@ -84,6 +90,10 @@ type depsFilterView struct {
 	Count     int                `json:"count"`
 	Truncated bool               `json:"truncated"`
 	Sample    []depsFilterSample `json:"sample"`
+	// NothingToRead (#1883, missing-backing-edges only) is how many inspected
+	// cells have no backing edge because every list their resolve names was
+	// refused or never asked for. They are correct and are not in Count.
+	NothingToRead int `json:"nothingToRead,omitempty"`
 }
 
 // DebugDeps is the read-only edge-3 dep-graph diagnostic. Modes:
@@ -160,6 +170,8 @@ func depsKeyViewFor(keyHash string) depsKeyView {
 		view.BornAgeSeconds = int64(now.Sub(entry.BornAt).Seconds())
 	}
 	view.Pinned = entry.Pinned
+	view.UnreadLists = entry.UnreadLists()
+	view.UnneededListEdges = cache.UnneededListEdges(keyHash, entry)
 	view.ExternalTTL = entry.ExternalTTL
 	// #643 — the cell's Put identity (metadata only): a declined-external mark
 	// that served this cell retires when it moves.
@@ -210,6 +222,12 @@ func depsFilterMissingBacking() depsFilterView {
 			return true
 		}
 		if hasBackingEdge(entry, edges) {
+			return true
+		}
+		if entry.UnreadLists() > 0 {
+			// #1883 — no backing edge because its lists were refused to it, or never
+			// asked for: nothing is missing.
+			out.NothingToRead++
 			return true
 		}
 		out.Count++
@@ -287,7 +305,10 @@ func toEdgeCoords(edges []cache.DepKey) []depsEdgeCoord {
 // RA-derived edge-3 is missing — it would NOT be flagged. So a low/zero
 // missing-backing-edges count does NOT prove every cell is edge-3-complete;
 // treat it as "no OBVIOUS serve-seam gap", not a clean bill. It never
-// false-POSITIVES: a flagged cell genuinely has no backing GVR at all.
+// false-POSITIVES: a flagged cell genuinely has no backing GVR at all. Since
+// #1883 a cell can rightly have none (every list it names was refused to its
+// identity or never asked for); the filter counts those apart, as nothingToRead.
+// Under-reporting has one more case: such a cell whose OTHER read lost its edge.
 func hasBackingEdge(entry *cache.ResolvedEntry, edges []cache.DepKey) bool {
 	selfG, selfR := "", ""
 	if entry != nil && entry.Inputs != nil {

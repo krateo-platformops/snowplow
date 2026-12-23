@@ -1,13 +1,19 @@
 // fc3_iterator_empty_records_listedge_test.go — #279 C3 ROOT-FIX falsifiers.
 //
 // DEFECT (TRACED, resolve.go collapseOrFanoutPlan): an iterator stage that fans
-// over ZERO items returns before the per-call edge-3 loop (`for i := range tmp`),
-// so the fanned GVR's (gvr, ns, "*") LIST dep edge is never recorded under the
-// widget L1 key. The warm cell is then invalidated by nothing on a later CR ADD
-// of that GVR — a stale-negative (#279; #285's F-C3 only fences the seed
-// re-walk). FIX: at the short-circuit, parse the STATIC path skeleton
-// (cache.ParseAPIServerListDepSkeleton) and RecordList the fanned GVR's LIST edge
-// (+ EnsureResourceType), so the empty-fan cell is invalidatable.
+// over ZERO items sends no request and so records no edge on its target. #279 saw
+// a cell that a later CR ADD of the target's type did not refresh, and recorded
+// the target's LIST edge from the static path skeleton
+// (cache.ParseAPIServerListDepSkeleton), every time.
+//
+// #1883 narrowed that to where the defect is real. An empty iterator does not
+// depend on the target but on its SOURCE, and a source has an edge of its own
+// since then. The target's edge stays when the source is one nothing can refresh
+// the cell for: a discovery document, a type without an informer, a 403 of the
+// apiserver snowplow's RBAC evaluation does not explain, a nested resolve
+// (read_edges.go; every kind of source in read_edges_1883_test.go E1). The arms
+// here use a discovery source, the one #279 was found with, and an extras-fed
+// iterator as the case with no edge: the extras are in the cell's key.
 //
 // pm-freshness #279 conditions covered:
 //   (1) version+resource must be STATIC → templated ⇒ ok=false ⇒ #285 fence.
@@ -30,6 +36,9 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -58,6 +67,20 @@ const fc3TemplatedVersionPath = `${ "/apis/widgets.krateo.io/" + .v + "/namespac
 
 func fc3FannedGVR() schema.GroupVersionResource { return f1WidgetsGVR }
 
+// fc3DiscoveryStage is a source with no dependency coordinate: the group-version
+// document of /apis/late.krateo.io/v1, served by fc3Resolve's fake apiserver with
+// the given resource names.
+func fc3DiscoveryStage() *templates.API {
+	return &templates.API{
+		Name:            "vals",
+		Path:            "/apis/late.krateo.io/v1",
+		Verb:            ptr.To("GET"),
+		ContinueOnError: ptr.To(true),
+		ErrorKey:        ptr.To("valsErr"),
+		Filter:          ptr.To("[.vals.resources[]? | {name: .name}]"),
+	}
+}
+
 func fc3IterStage(path string) *templates.API {
 	return &templates.API{
 		Name:            "fc3-iter-stage",
@@ -69,9 +92,40 @@ func fc3IterStage(path string) *templates.API {
 	}
 }
 
-// fc3Resolve drives a single iterator stage under widget L1 key l1Key, fanning
-// over `vals` (empty ⇒ the C3 short-circuit). Returns the resolved dict.
+// fc3Resolve drives the iterator stage under widget L1 key l1Key, fanning over
+// `vals`, which comes from the request's extras. Returns the resolved dict.
 func fc3Resolve(t *testing.T, rw *cache.ResourceWatcher, l1Key, path string, vals []any) map[string]any {
+	t.Helper()
+	return fc3Run(t, rw, l1Key, map[string]any{"vals": vals}, fc3IterStage(path))
+}
+
+// fc3ResolveDiscovered is fc3Resolve with vals taken from a discovery document
+// that lists the given resource names.
+func fc3ResolveDiscovered(t *testing.T, rw *cache.ResourceWatcher, l1Key, path string, names ...string) map[string]any {
+	t.Helper()
+	type res struct {
+		Name string `json:"name"`
+	}
+	list := []res{}
+	for _, n := range names {
+		list = append(list, res{Name: n})
+	}
+	raw, err := json.Marshal(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"kind":"APIResourceList","apiVersion":"v1","groupVersion":"late.krateo.io/v1","resources":%s}`, raw)
+	}))
+	defer srv.Close()
+	withDiscoverySARESTConfig(t, &rest.Config{Host: srv.URL})
+	it := fc3IterStage(path)
+	it.DependsOn.Name = "vals"
+	return fc3Run(t, rw, l1Key, nil, fc3DiscoveryStage(), it)
+}
+
+func fc3Run(t *testing.T, rw *cache.ResourceWatcher, l1Key string, extras map[string]any, stages ...*templates.API) map[string]any {
 	t.Helper()
 	iterFailFastRetries(t)
 	rc := &rest.Config{Host: "http://127.0.0.1:1"}
@@ -81,12 +135,7 @@ func fc3Resolve(t *testing.T, rw *cache.ResourceWatcher, l1Key, path string, val
 				xcontext.WithUserInfo(jwtutil.UserInfo{Username: f1BroadUser})),
 			l1Key),
 		&endpoints.Endpoint{ServerURL: "http://test.invalid"})
-	return Resolve(ctx, ResolveOptions{
-		RC:      rc,
-		Watcher: rw,
-		Items:   []*templates.API{fc3IterStage(path)},
-		Extras:  map[string]any{"vals": vals},
-	})
+	return Resolve(ctx, ResolveOptions{RC: rc, Watcher: rw, Items: stages, Extras: extras})
 }
 
 func fc3EdgesHaveFannedGVR(l1Key string) bool {
@@ -122,19 +171,29 @@ func TestFC3_IteratorEmpty_RecordsFannedListEdge(t *testing.T) {
 			"body=%s", fc3Widget, fc3Marshal(t, ctrlBody))
 	}
 
-	// RED TARGET: the EMPTY fan over the SAME GVR records the LIST edge from the
-	// static path skeleton (post-fix). RED on the unfixed tree = EdgesUnder=[].
-	emptyBody := fc3Resolve(t, rw, emptyKey, fc3GetEachPath, []any{})
+	// RED TARGET: the EMPTY fan over the SAME GVR, computed from a discovery
+	// document, records the LIST edge from the static path skeleton.
+	emptyBody := fc3ResolveDiscovered(t, rw, emptyKey, fc3GetEachPath)
 	if fc3BodyReflects(t, emptyBody, fc3Widget) {
 		t.Fatalf("#279 setup: the EMPTY-fan body must NOT already reflect %q (the cold empty fan makes no "+
 			"call) — the stale-negative premise is broken", fc3Widget)
 	}
+	if _, ok := emptyBody["valsErr"]; ok {
+		t.Fatalf("#279 setup: the discovery source failed: %s", fc3Marshal(t, emptyBody))
+	}
 	if !fc3EdgesHaveFannedGVR(emptyKey) {
-		t.Fatalf("#279 RED (expected on the UNFIXED tree): an iterator stage fanning over an EMPTY prior "+
-			"list short-circuited in collapseOrFanoutPlan BEFORE the edge-3 loop, so the fanned GVR %s "+
-			"recorded NO (gvr,ns,\"*\") LIST edge under %q → a later CR ADD dirty-marks nothing "+
-			"(stale-negative, #279). The fix records the static-skeleton LIST edge. EdgesUnder=%v",
+		t.Fatalf("#279 RED: an iterator stage fanning over an EMPTY discovery answer sent no request and "+
+			"recorded no LIST edge on its target %s under %q → nothing refreshes the cell, neither a later CR "+
+			"ADD nor the discovery document (stale-negative, #279). EdgesUnder=%v",
 			fanned.String(), emptyKey, cache.Deps().EdgesUnder(emptyKey))
+	}
+
+	// #1883: an iterator fed by the extras alone is a function of the cell's key.
+	const extrasKey = "L1_fc3_extras"
+	_ = fc3Resolve(t, rw, extrasKey, fc3GetEachPath, []any{})
+	if got := cache.Deps().EdgesUnder(extrasKey); len(got) != 0 {
+		t.Fatalf("#1883 RED: an iterator that is empty because of the request's extras left the edges %v: no "+
+			"event on the target can change that cell", got)
 	}
 
 	// The recorded edge must be the ns-scoped LIST edge (widgets, team-a, "*").
@@ -171,7 +230,7 @@ func TestFC3_IteratorEmpty_RecordsFannedListEdge(t *testing.T) {
 	// CONTENT (end-to-end): the edge would trigger the refresher to re-resolve;
 	// simulate that re-resolve with the item now present in the fan → the body
 	// reflects it (proving the invalidatable cell converges to fresh content).
-	reBody := fc3Resolve(t, rw, emptyKey, fc3GetEachPath, []any{map[string]any{"name": fc3Widget}})
+	reBody := fc3ResolveDiscovered(t, rw, emptyKey, fc3GetEachPath, fc3Widget)
 	if !fc3BodyReflects(t, reBody, fc3Widget) {
 		t.Fatalf("#279 CONTENT: the re-resolved body did not reflect the item %q the empty fan missed — "+
 			"body=%s", fc3Widget, fc3Marshal(t, reBody))
@@ -192,7 +251,7 @@ func TestFC3_TemplatedVersionResource_Declines(t *testing.T) {
 
 	rw := newF1Watcher(t)
 	const templKey = "L1_fc3_templated"
-	_ = fc3Resolve(t, rw, templKey, fc3TemplatedVersionPath, []any{})
+	_ = fc3ResolveDiscovered(t, rw, templKey, fc3TemplatedVersionPath)
 	if got := cache.Deps().EdgesUnder(templKey); len(got) != 0 {
 		t.Fatalf("#279 cond1: a templated-version empty fan recorded a (wrong) edge under %q: %v — it must "+
 			"decline and leave the residual to the #285 fence", templKey, got)
@@ -268,7 +327,7 @@ func TestFC3_TemplatedNamespace_NamespacedResource_Declines(t *testing.T) {
 	rw := newF1Watcher(t)
 	fanned := fc3FannedGVR()
 	const templNsL1 = "L1_fc3_templ_ns"
-	_ = fc3Resolve(t, rw, templNsL1, groupedTemplNs, []any{})
+	_ = fc3ResolveDiscovered(t, rw, templNsL1, groupedTemplNs)
 	edges := cache.Deps().EdgesUnder(templNsL1)
 	for _, e := range edges {
 		if e.GVR == fanned && e.Namespace == "" {
@@ -287,7 +346,7 @@ func TestFC3_TemplatedNamespace_NamespacedResource_Declines(t *testing.T) {
 	// — its true scope, unchanged by the hardening (cluster branch untouched).
 	const clusterPath = `${ "/apis/widgets.krateo.io/v1/widgets/" + .name }`
 	const clusterL1 = "L1_fc3_cluster"
-	_ = fc3Resolve(t, rw, clusterL1, clusterPath, []any{})
+	_ = fc3ResolveDiscovered(t, rw, clusterL1, clusterPath)
 	if !fc3HasListEdge(clusterL1, fanned, "") {
 		t.Fatalf("#279 ns-hardening: a genuinely cluster-scoped empty fan must STILL record (%s,\"\",\"*\") "+
 			"(its true scope, cluster branch unchanged); EdgesUnder=%v", fanned.String(), cache.Deps().EdgesUnder(clusterL1))

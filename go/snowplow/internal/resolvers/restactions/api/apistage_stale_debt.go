@@ -231,8 +231,8 @@ func staleServeEligible(ctx context.Context) (*cache.StaleServeSink, bool) {
 }
 
 // serveStaleWithDebt is the D2 decision for content key k: under the registry
-// lock, if k is still known-stale, read its cell, register sink's customer key
-// as a dependent of k's debt (opening the debt and its refill if needed) and
+// lock, if k is still known-stale and its type is not gone, read its cell,
+// register sink's customer key as a dependent of k's debt (opening the debt and its refill if needed) and
 // note the stale serve. ok=false: not known-stale (or not resident) — the
 // caller reads as usual.
 func serveStaleWithDebt(ctx context.Context, sink *cache.StaleServeSink, store *cache.ResolvedCacheStore, k string, call httpcall.RequestOptions, gvr string, dep cache.DepKey) (*cache.ResolvedEntry, bool) {
@@ -255,8 +255,11 @@ func serveStaleWithDebt(ctx context.Context, sink *cache.StaleServeSink, store *
 	}
 	// Metric-neutral read: the response may still be withdrawn at the write
 	// point; CommitStaleServe counts it as the request's hit (through Get).
-	entry, hit := cache.ServeCell(ctx, store, k, false, dep)
-	if !hit || entry == nil {
+	// Not of a type that is gone (#1921): no refill could ever replace it.
+	entry, _, ok := cache.ServeCellAccept(ctx, store, k, false, func(e *cache.ResolvedEntry) bool {
+		return !cache.ContentTypeChanged(e, dep.GVR)
+	}, dep)
+	if !ok {
 		return nil, false
 	}
 	// #905 — the stale serve is noted atomically with BeginWrite: when a write
