@@ -385,8 +385,15 @@ var cacheAllow443 = map[string]cacheClass443{
 	// #1882 — WatchedAbsent of a RESTAction: one read of the watcher's indexer under
 	// its lock; it registers no informer and counts nothing. The notes it prunes are
 	// api state, and a dry run never gets to them (followsEndpointRef, TestIssue1882_L8).
-	"RESTActionGone":        readOnly443,
-	"WithContentDepGenSink": readOnly443, "WithInternalEndpoint": readOnly443,
+	"RESTActionGone": readOnly443,
+	// #1882 — a question to two watched types; the fact kept per stored CRD or
+	// APIService mirrors that object and names nobody.
+	"InstallStateOf": clusterFact443,
+	// #1882 — they refuse an inert ctx: a dry run records no edge and starts no informer.
+	"ResourceWatcher.RegisterIfInstalled": gatedInCache443,
+	"DepTracker.RecordInstall":            gatedInCache443,
+	"ResourceWatcher.WatchInstalls":       gatedInCache443,
+	"WithContentDepGenSink":               readOnly443, "WithInternalEndpoint": readOnly443,
 	"WithInternalRESTConfig": readOnly443, "WithL1KeyContextFromEpoch": readOnly443,
 	"WithNestedCallDepth": readOnly443, "WithNestedResolveAncestor": readOnly443, "WithServiceAccountDialValue": readOnly443,
 	// #398 (#440): a pure GVR classifier and the request-scoped sensitive-touched sink.

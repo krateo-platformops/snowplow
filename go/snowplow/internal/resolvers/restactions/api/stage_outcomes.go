@@ -100,6 +100,11 @@ const (
 	// branch C) and N1 (classifyOwnDialNotFound, the requester's own dial).
 	// Never read from an upstream answer (#714); a plain 404 stays NotFound.
 	StageReasonNotFoundForRequester = "NotFoundForRequester"
+	// StageReasonNotInstalled (#1882) — the type the stage reads is not installed on
+	// this cluster, for anybody (not_installed.go). A code of its own:
+	// NotFoundForRequester says that one object is missing for one requester. Recorded
+	// only by snowplow; it is no Kubernetes StatusReason (#714).
+	StageReasonNotInstalled = "NotInstalled"
 )
 
 // stageReasonClass is what a reason code says about its stage (#1288).
@@ -126,16 +131,18 @@ var stageReasonClasses = map[string]stageReasonClass{
 	StageReasonNotFound:     stageReasonFailed,
 	// A denial, counted like Forbidden on the span (snowplow.stages.failed).
 	StageReasonNotFoundForRequester: stageReasonFailed,
-	StageReasonUnauthorized:         stageReasonFailed,
-	StageReasonNotRun:               stageReasonFailed,
-	StageReasonError:                stageReasonFailed,
-	StageReasonSkipped:              stageReasonFailed,
-	StageReasonAborted:              stageReasonFailed,
-	StageReasonInvalidPath:          stageReasonFailed,
-	StageReasonTemplateError:        stageReasonFailed,
-	StageReasonNotSent:              stageReasonFailed,
-	StageReasonTimeout:              stageReasonFailed,
-	StageReasonDestinationRefused:   stageReasonFailed,
+	// The stage has no data, so a write that depends on it is not sent (#1882).
+	StageReasonNotInstalled:       stageReasonFailed,
+	StageReasonUnauthorized:       stageReasonFailed,
+	StageReasonNotRun:             stageReasonFailed,
+	StageReasonError:              stageReasonFailed,
+	StageReasonSkipped:            stageReasonFailed,
+	StageReasonAborted:            stageReasonFailed,
+	StageReasonInvalidPath:        stageReasonFailed,
+	StageReasonTemplateError:      stageReasonFailed,
+	StageReasonNotSent:            stageReasonFailed,
+	StageReasonTimeout:            stageReasonFailed,
+	StageReasonDestinationRefused: stageReasonFailed,
 	// #1281: a misconfigured stage (userAccessFilter on a write) is a real
 	// failure, in every mode, never a deliberate non-execution.
 	StageReasonUAFOnNonReadVerb: stageReasonFailed,
@@ -169,7 +176,9 @@ var StageReasonGroups = map[string]string{
 	// The definite per-identity NotFound (#1080) has its own code and is a
 	// denial; a plain 404 of a dial stays NotFound, a failure.
 	StageReasonNotFoundForRequester: StageGroupDenied,
-	StageReasonNotFound:             StageGroupCutFailed,
+	// #1882: complete and repeatable like a denial, nothing was cut: no notice.
+	StageReasonNotInstalled: StageGroupDenied,
+	StageReasonNotFound:     StageGroupCutFailed,
 	// A refused credential is never a #681 per-identity denial.
 	StageReasonUnauthorized:       StageGroupCutFailed,
 	StageReasonTimeout:            StageGroupCutFailed, // the page budget cut it (#1115)
@@ -266,6 +275,8 @@ var reasonRank = map[string]int{
 	// is a plain 404 and another this answer reads the plain NotFound: its
 	// group (cut / failed) outranks denied.
 	StageReasonNotFoundForRequester: 8,
+	// #1882: below the two others, which say something about the requester.
+	StageReasonNotInstalled: 7,
 
 	// by design.
 	// The #443 dry-run refusal: a dry run reports StageNotExecuted for its

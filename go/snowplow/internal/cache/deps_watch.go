@@ -176,6 +176,12 @@ type depWatch struct {
 	// incremental list cell's comparator skips them (in flight, not diverged).
 	queued     map[depEventKey]struct{}
 	processing map[depEventKey]struct{}
+
+	// #1882 — the CRDs and APIServices whose pending event changed what they say about
+	// types (installAnswerMoved). Kept like masks and for the same reason: the queue
+	// makes one event of two writes, and the change must not get lost in that. Guarded
+	// by maskMu.
+	installMoved map[depEventKey]struct{}
 }
 
 // depWorkerTakenHookForTest runs in the dep worker right after takeMask, before
@@ -260,6 +266,26 @@ func (w *depWatch) takeMask(k depEventKey) *eventMask {
 	delete(w.masks, k)
 	w.maskMu.Unlock()
 	return m
+}
+
+// noteInstallMoved keeps with k's pending event that it changed what k says about types
+// (#1882). Called BEFORE the event is enqueued, like mergeMask.
+func (w *depWatch) noteInstallMoved(k depEventKey) {
+	w.maskMu.Lock()
+	if w.installMoved == nil {
+		w.installMoved = map[depEventKey]struct{}{}
+	}
+	w.installMoved[k] = struct{}{}
+	w.maskMu.Unlock()
+}
+
+// takeInstallMoved removes and returns that note.
+func (w *depWatch) takeInstallMoved(k depEventKey) bool {
+	w.maskMu.Lock()
+	_, moved := w.installMoved[k]
+	delete(w.installMoved, k)
+	w.maskMu.Unlock()
+	return moved
 }
 
 // narrowUpdateMask / narrowMembershipMask / narrowUnknownMask are the
@@ -420,12 +446,19 @@ func (w *depWatch) runDepEventWorker(respawns int) {
 func (w *depWatch) handleDepEvent(k depEventKey) {
 	w.beginProcessing(k)
 	defer w.endProcessing(k)
+	installMoved := false
 	defer func() {
 		rec := recover()
 		if rec == nil {
 			return
 		}
 		w.counters.workerPanics.Add(1)
+		if installMoved {
+			// #1882 — the next write of this object marks its answer too, although that
+			// write may change nothing: this one's marks may be missing. The reaper's
+			// heal sees only a panic that came after the bump.
+			w.noteInstallMoved(k)
+		}
 		w.q().Forget(k)
 		// log-ctx-waiver: worker: the dep-event worker: a dequeued informer event
 		slog.Warn("deps.delete_worker.panic",
@@ -444,6 +477,7 @@ func (w *depWatch) handleDepEvent(k depEventKey) {
 	// #603 PR-2 — this processing consumes every transition merged so far; one
 	// merged after this point re-adds the coordinate with its own mask.
 	mask := w.takeMask(k)
+	installMoved = w.takeInstallMoved(k)
 	if h := depWorkerTakenHookForTest.Load(); h != nil {
 		(*h)(k.gvr, k.namespace, k.name) // TEST-ONLY: after takeMask, before the hook (#854 F5b)
 	}
@@ -460,6 +494,9 @@ func (w *depWatch) handleDepEvent(k depEventKey) {
 		w.counters.probeUnknown.Add(1)
 		if w.q().NumRequeues(k) < maxRefreshRequeues {
 			w.mergeMask(k, mask) // the requeued processing still owns these transitions
+			if installMoved {
+				w.noteInstallMoved(k)
+			}
 			w.markQueued(k)
 			w.q().AddRateLimited(k)
 			return
@@ -480,11 +517,13 @@ func (w *depWatch) handleDepEvent(k depEventKey) {
 				"leaves the cell resident and KNOWN-STALE (#547): served, counted on known_stale_served_total "+
 				"and revalidated on the next read"),
 		)
-		Deps().onObjectEventMasked(k.gvr, k.namespace, k.name, objUnknownDegraded, mask)
+		// #1882 — installMoved is true: with an informer that cannot be asked, what is
+		// installed is unknown, and that is another answer.
+		Deps().onObjectEventMasked(k.gvr, k.namespace, k.name, objUnknownDegraded, mask, true)
 		return
 	}
 	w.q().Forget(k)
-	Deps().onObjectEventMasked(k.gvr, k.namespace, k.name, state, mask)
+	Deps().onObjectEventMasked(k.gvr, k.namespace, k.name, state, mask, installMoved)
 }
 
 // submitDepEvent binds the watcher, starts the worker on first use and
@@ -492,13 +531,15 @@ func (w *depWatch) handleDepEvent(k depEventKey) {
 // unbounded and deduplicates pending keys.
 func (w *depWatch) submitDepEvent(rw *ResourceWatcher, k depEventKey, source string) {
 	// #603 PR-2 — a submit that carries no transition (reconcile, relist bridge)
-	// decides nothing: its mask is unknown, so every narrowed mark is kept.
-	w.submitDepEventMask(rw, k, source, narrowUnknownMask())
+	// decides nothing: its mask is unknown, so every narrowed mark is kept. #1882: nor
+	// does it know what the object said before.
+	w.submitDepEventMask(rw, k, source, narrowUnknownMask(), isInstallGVR(k.gvr))
 }
 
 // submitDepEventMask is submitDepEvent carrying the transition mask the
-// handler computed (#603 PR-2 SHADOW). The mask is merged BEFORE the Add.
-func (w *depWatch) submitDepEventMask(rw *ResourceWatcher, k depEventKey, source string, mask *eventMask) {
+// handler computed (#603 PR-2 SHADOW) and whether it changed what a CRD or an APIService
+// says about types (#1882). Both are merged BEFORE the Add.
+func (w *depWatch) submitDepEventMask(rw *ResourceWatcher, k depEventKey, source string, mask *eventMask, installMoved bool) {
 	w.watcher.Store(rw)
 	w.startWorker()
 	w.counters.eventsSubmitted.Add(1)
@@ -520,6 +561,9 @@ func (w *depWatch) submitDepEventMask(rw *ResourceWatcher, k depEventKey, source
 		return
 	}
 	w.mergeMask(k, mask)
+	if installMoved {
+		w.noteInstallMoved(k)
+	}
 	w.markQueued(k)
 	q.Add(k)
 }
@@ -552,7 +596,8 @@ func (w *depWatch) stopWorker() {
 // addResourceTypeMetadataOnlyLocked (PartialObjectMetadata). The handler
 // bodies read ONLY (namespace, name) via metaNSName, so they are
 // *bytesObject-safe by construction (Ship H5): every streamed object shape
-// embeds ObjectMeta. WARNING for a future editor: a content read added here
+// embeds ObjectMeta. (The one content read, installAnswerMoved for CRDs and
+// APIServices, #1882, decodes first.) WARNING for a future editor: a content read added here
 // would NOT be *bytesObject-safe — decode via decodeBytesObject first.
 //
 // All three handlers ENQUEUE THE COORDINATE and return. The only per-type
@@ -683,7 +728,8 @@ func (rw *ResourceWatcher) depEventHandler(gvr schema.GroupVersionResource) depE
 		w.counters.addPropagated.Add(1)
 		rw.noteInformerEvent(gvr) // 1.12.5 #187 — freshness clock
 		// #603 PR-2 — an ADD is a membership change.
-		w.submitDepEventMask(rw, depEventKey{gvr: gvr, namespace: ns, name: name}, source, narrowMembershipMask(gvr))
+		w.submitDepEventMask(rw, depEventKey{gvr: gvr, namespace: ns, name: name}, source, narrowMembershipMask(gvr),
+			installAnswerMoved(gvr, name, nil, obj))
 		// Ship 0.30.233 — CRD-ADD discovery side-effect, off the informer
 		// processor goroutine. See crd_discovery_side_effect.go.
 		if crdSideEffect {
@@ -705,7 +751,7 @@ func (rw *ResourceWatcher) depEventHandler(gvr schema.GroupVersionResource) depE
 		// with the new object on every live interest of the GVR, per
 		// transition, before the queue coalesces it (read-only on both).
 		w.submitDepEventMask(rw, depEventKey{gvr: gvr, namespace: ns, name: name}, source,
-			narrowUpdateMask(gvr, oldObj, newObj))
+			narrowUpdateMask(gvr, oldObj, newObj), installAnswerMoved(gvr, name, oldObj, newObj))
 		// Ship L / 0.30.246 — CRD UPDATE lifecycle hook.
 		if crdSideEffect {
 			crdDiscoverySingleton().submitCRDLifecycleEvent(newObj, crdLifecycleUpdate)
@@ -722,7 +768,8 @@ func (rw *ResourceWatcher) depEventHandler(gvr schema.GroupVersionResource) depE
 		ns, name := metaNSName(obj)
 		rw.noteInformerEvent(gvr) // 1.12.5 #187 — freshness clock
 		// #603 PR-2 — a DELETE (or a tombstone) is a membership change.
-		w.submitDepEventMask(rw, depEventKey{gvr: gvr, namespace: ns, name: name}, source, narrowMembershipMask(gvr))
+		w.submitDepEventMask(rw, depEventKey{gvr: gvr, namespace: ns, name: name}, source, narrowMembershipMask(gvr),
+			installAnswerMoved(gvr, name, obj, nil))
 		// Ship L / 0.30.246 — CRD DELETE lifecycle hook (triggerCRDDelete).
 		if crdSideEffect {
 			crdDiscoverySingleton().submitCRDLifecycleEvent(obj, crdLifecycleDelete)

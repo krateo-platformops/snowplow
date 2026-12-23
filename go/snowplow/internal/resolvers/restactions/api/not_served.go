@@ -24,7 +24,8 @@
 //     caller consumes the answer (WithNotServedConsumer: the prewarm seed). A
 //     resolve whose caller does not (a live request, the refresher) asks
 //     nothing: its line keeps its level, and it pays no request.
-// The decision is cache.KindForGVR, the existing #1564 typed answer: a built-in
+// The decision is cache.InstallStateOf when snowplow watches what installs a type
+// (#1882), and otherwise cache.KindForGVR, the existing #1564 typed answer: a built-in
 // type or one discovery already listed in this process is answered from memory;
 // otherwise one discovery read of the group/version's document. Only its
 // *cache.KindNotServedError (the document is a 404, or does not list the
@@ -63,6 +64,12 @@ type notServedCandidate struct {
 	notServed bool
 }
 
+// knownNotServed is the candidate of a read answered "not installed" (not_installed.go):
+// decided, so nobody asks discovery.
+func knownNotServed(gvr schema.GroupVersionResource) *notServedCandidate {
+	return &notServedCandidate{gvr: gvr, decided: true, notServed: true}
+}
+
 // decide asks discovery once (a consumer's ctx), and remembers a KNOWN answer
 // only: a cut or failed discovery decides nothing, so a later consumer asks
 // again.
@@ -71,6 +78,15 @@ func (c *notServedCandidate) decide(ctx context.Context) bool {
 	defer c.mu.Unlock()
 	if c.decided {
 		return c.notServed
+	}
+	// #1882 — the one answer first: from what snowplow watches, with no request.
+	switch cache.InstallStateOf(c.gvr) {
+	case cache.NotInstalled:
+		c.decided, c.notServed = true, true
+		return true
+	case cache.Installed:
+		c.decided = true // the object is missing, or the apiserver is a moment behind
+		return false
 	}
 	_, err := cache.KindForGVR(ctx, c.gvr, c.rc)
 	var kns *cache.KindNotServedError

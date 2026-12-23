@@ -320,6 +320,10 @@ type ResourceWatcher struct {
 	// it, a swap keeps it.
 	typeWatched map[schema.GroupVersionResource]chan struct{}
 
+	// installWatchStarting is set while a goroutine starts the CRD and APIService
+	// informers (#1882, WatchInstalls). Guarded by rw.mu.
+	installWatchStarting bool
+
 	// restConfig is the in-cluster *rest.Config — Ship 0.30.122 R4
 	// Lever 1. The streaming ListWatch (streaming_list.go) builds a
 	// rest.RESTClient from it to issue the paged composition LIST as a
@@ -870,7 +874,23 @@ func (rw *ResourceWatcher) ensureResourceType(ctx context.Context, gvr schema.Gr
 	// byte-identical to pre-A2 behaviour and REQUIRED: confirming a
 	// post-startup CRD off a list up to one TTL old would delay its heal by a
 	// ticker cycle.
-	skipReason, gateVerbs := unregisterableReason(disco, gvr)
+	//
+	// #1882 (R1) — a type whose CRD serves it is registered without the question, and
+	// one whose APIService exists without the question about its group. The group list is
+	// up to 30 s old, so right after an install it says "absent"; a read in the
+	// background goes on to the apiserver, its (empty) list is stored, and with no
+	// informer nothing would ever refresh it. The CRD's line is for the moment in which
+	// its APIService is not seen yet, and a page that never said "not installed": only
+	// such a page has no dependency on the APIService.
+	// "Not installed" goes the old way, on purpose: a CRD's creation event comes before
+	// its conditions are set, and it is the only event that makes the CRD bridge look
+	// for its types (the later status update changes no fingerprint). A type refused at
+	// that moment would stay unregistered.
+	var skipReason string
+	var gateVerbs map[string]metav1.Verbs
+	if rw.installState(gvr) != Installed {
+		skipReason, gateVerbs = unregisterableReason(disco, gvr, rw.apiServiceExists(gvr))
+	}
 	if skipReason != "" {
 		closed := make(chan struct{})
 		close(closed)

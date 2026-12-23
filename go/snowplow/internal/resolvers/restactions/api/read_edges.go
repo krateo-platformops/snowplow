@@ -62,11 +62,9 @@ import (
 	"sync"
 	"sync/atomic"
 
-	xcontext "github.com/krateo-platformops/plumbing/context"
 	httpcall "github.com/krateo-platformops/plumbing/http/request"
 	"github.com/krateo-platformops/plumbing/ptr"
 	"github.com/krateo-platformops/snowplow/internal/cache"
-	"github.com/krateo-platformops/snowplow/internal/rbac"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
@@ -147,6 +145,20 @@ type readGaps struct {
 	mu   sync.Mutex
 	gvrs map[schema.GroupVersionResource]struct{}
 	why  map[string]struct{}
+	// installs (#1882) are the types this resolve found not installed: no informer of
+	// their own, and the cell depends on the objects that would install them.
+	installs map[schema.GroupVersionResource]struct{}
+}
+
+// noteInstallCovers records that the resolve depends on what would install gvr, so its
+// missing informer is no gap.
+func (r *resolveRun) noteInstallCovers(gvr schema.GroupVersionResource) {
+	r.reads.mu.Lock()
+	if r.reads.installs == nil {
+		r.reads.installs = map[schema.GroupVersionResource]struct{}{}
+	}
+	r.reads.installs[gvr] = struct{}{}
+	r.reads.mu.Unlock()
 }
 
 func (g *readGaps) read(gvr schema.GroupVersionResource, covered bool) {
@@ -184,7 +196,7 @@ func (g *readGaps) first() string {
 		}
 		if why == readGapNoInformer {
 			for gvr := range g.gvrs {
-				if !rw.IsRegistered(gvr) {
+				if _, watched := g.installs[gvr]; !watched && !rw.IsRegistered(gvr) {
 					return why
 				}
 			}
@@ -241,24 +253,8 @@ func (r *resolveRun) settleEmptyPlan(l1Key, id string, gvr schema.GroupVersionRe
 // informer does not answer, a refresh may dial. A right snowplow cannot see (a
 // webhook authorizer) raises no event, so no edge brings it to the cell in time.
 func refusedByRBACToo(ctx context.Context, call httpcall.RequestOptions) bool {
-	gvr, ns, name, ok := cache.ParseAPIServerPathToDep(call.Path)
-	if !ok {
-		return false
-	}
-	user, err := xcontext.UserInfo(ctx)
-	if err != nil {
-		return false
-	}
-	var check rbac.EvaluateOptions
-	if name == "" {
-		_, rawQuery, _ := splitPathQuery(call.Path)
-		check = rbac.CollectionCheck(user.Username, user.Groups, gvr, ns, rawQuery)
-	} else {
-		check = rbac.ObjectCheck(user.Username, user.Groups, "get", rbac.TargetOf(gvr, ns, name))
-	}
-	check.SkipBindingUID = true
-	allowed, _, err := rbac.EvaluateRBAC(ctx, check)
-	return err == nil && !allowed
+	allowed, decided := requesterMayRead(ctx, call) // not_installed.go
+	return decided && !allowed
 }
 
 // ── snowplow_list_dependency_total ───────────────────────────────────────────

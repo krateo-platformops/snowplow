@@ -426,6 +426,31 @@ predicate — `IsServable` is four conjuncts — different call site, deferral i
 Evictions are applied before dirty-marks, so a panic in the refresh hook cannot lose a due
 eviction. The ADD pre-sync gate stays ADD-only at the handler.
 
+**A type that is not installed (#1882).** `cache.InstallStateOf` answers installed / not
+installed / unknown from two watched objects, the CRD `<resource>.<group>` and the APIService
+`<version>.<group>`, by the API server's own rule. The same answer serves a stage that reads the
+type (`restactions/api/not_installed.go`), the registration of its informer (a type its CRD
+serves is registered without asking the 30 s old list of groups) and the seed's classification
+of a 404. "Not installed" is stored for an identity-bound key, with an edge on the type and
+on what both objects say about it; "unknown" asks the API server and stores nothing. That edge is a
+coordinate of its own (`installAnswerNS` as the namespace), apart from the object's: the informer's
+handler compares each object's state before and after a write, and only a write that changes the
+answer moves the coordinate (`installAnswerMoved`). An install writes the CRD three times and the
+APIService twice, and refreshes such a page once for them, plus once when snowplow watches the type.
+A page that reads or lists CRDs has the ordinary edge and is refreshed at every write.
+Known gap: if the refresh at "names accepted" still gets a 404, "Established" does not start another
+one; the "watched" event does. If that never comes (snowplow may not list the type, for example), the
+page stays known-stale, and an open tab that reads nothing keeps "not installed" until another event
+or a read of the page. A read gets the old page and starts a check
+(#547). For a stage sent as the caller, that check takes the old page away. A stage with
+`userAccessFilter` is sent by snowplow itself: if snowplow may not list the type, the check probably
+fails too and the old page stays (by reading, no test covers it). A retry for the open tab is #1954. A direct read of an object (a
+widget's own, a `resolve: true` stage's) keeps its own answer, `TypeNotInstalledError` (#1414).
+Side effect to know: once the CRD informer runs, a CRD that is created **or changed** makes
+snowplow discover every type of its group and watch it. The informer's first list leaves no
+fingerprint in the CRD bridge, so the first event of any CRD counts as a change: an operator
+upgrade or a CA injection is enough.
+
 The **invalidation rules**, stated by state:
 
 - **`EXISTS` (ADD / UPDATE / a stale DELETE for an object that is back) → dirty-mark only,
