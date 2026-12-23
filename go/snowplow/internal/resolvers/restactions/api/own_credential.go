@@ -110,13 +110,15 @@ const denialSessionEnded = audit.DenialSessionCredentialMissing
 
 // sessionSignIn (#1934) asks the apiserver whether the sign-in behind a
 // delegated token was ended: nil, a *credsecret.RefusedError, or the read's own
-// error. It reads nothing while the Secrets cache is servable. The person's
+// error. It reads nothing while the Secrets cache is servable: memory is asked
+// again then, because the cache may have become servable, with a newer copy,
+// since the caller asked it. The person's
 // session names are read in order until one is theirs; that one decides, as
 // authn asks of a reader that reads one name only. A person with no session
 // Secret has no limit to compare: the token is then judged by its own Secret.
 func sessionSignIn(ctx context.Context, rc *rest.Config, namespace string, cred credsecret.Credential) error {
 	if cache.SecretsCacheServable() && namespace == cache.SecretsCacheNamespace() {
-		return nil
+		return CheckSignIn(namespace, cred)
 	}
 	for _, name := range cred.SessionNames() {
 		sec, err := credhttp.GetSecret(ctx, rc, name, namespace)

@@ -22,6 +22,7 @@ import (
 	templates "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/rest"
 
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/credsecret"
@@ -139,5 +140,33 @@ func TestIssue1934_OwnCredential_TheRefusalIsFinal(t *testing.T) {
 	cache.ResetSecretsSnapshotForTest()
 	if CheckSignIn(oc1382NS, cred) != nil {
 		t.Error("no snapshot refused")
+	}
+}
+
+// The Secrets cache becomes servable between the caller's look at memory and the
+// read of the delegated Secret: memory is asked again, so the end the new copy
+// carries is not missed, and nothing more is read.
+func TestIssue1934_Delegated_MemoryIsAskedAgainWhenTheCacheRecovered(t *testing.T) {
+	end := time.Now().Add(-10 * time.Minute).Truncate(time.Second)
+	up := newD1560Upstream(t)
+	own := d1560Delegated(t, up.srv.URL, d1560TokDeleg, []string{d1560Group}, time.Time{}, time.Time{})
+	up.serve(own)
+	session := d1560Session(up.srv.URL)
+	session.Annotations[endpoints.ValidAfterAnnotation] = endpoints.FormatValidAfter(end)
+	d1560Snapshot(t, session) // the recovered cache, which the caller did not see
+	read := func(iat time.Time) error {
+		_, err := FromAPIServerOwnSecret(context.Background(), &rest.Config{Host: up.srv.URL}, su994NS, credsecret.Select(jwtutil.UserInfo{
+			Username: d1560User, Groups: []string{d1560Group}, Act: &jwtutil.Actor{Sub: d1560Actor}}, iat))
+		return err
+	}
+	var refused *credsecret.RefusedError
+	if err := read(end.Add(-time.Minute)); !errors.As(err, &refused) || refused.Outcome != credsecret.SessionEnded {
+		t.Fatalf("a token older than the end was not refused (refusal: %v)", refused != nil)
+	}
+	if err := read(end.Add(time.Minute)); err != nil {
+		t.Fatal("CONTROL: a newer token was refused")
+	}
+	if gets, _ := up.record(); len(gets) != 2 {
+		t.Errorf("%d reads for two tokens, want the delegated Secret only, once each", len(gets))
 	}
 }
