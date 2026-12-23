@@ -69,6 +69,7 @@ func TestNothingStored1304_EverythingElseIsRecorded(t *testing.T) {
 		{"another kind", ssar, object1304(authz1304+"/v1", "SubjectAccessReview", "")},
 		{"another version", ssar, object1304(authz1304+"/v1beta1", kind, "")},
 		{"another group", ssar, object1304(authn1304+"/v1", kind, "")},
+		{"another group's built-in kind of the same name", create1304("", "v1", "events"), object1304("events.k8s.io/v1", "Event", "")},
 		{"a Status", ssar, `{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Success"}`},
 		{"no kind", ssar, `{"metadata":{},"status":{"allowed":true}}`},
 		{"a list", ssar, `{"kind":"SelfSubjectAccessReviewList","apiVersion":"authorization.k8s.io/v1","metadata":{},"items":[]}`},
