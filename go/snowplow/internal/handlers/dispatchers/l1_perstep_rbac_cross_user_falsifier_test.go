@@ -460,6 +460,17 @@ func psServe(t *testing.T, a psArm, srvURL string, ctx context.Context) *httptes
 // RESTAction CR (the LIST-step arm reuses the harness with a LIST path).
 func psServeCR(t *testing.T, cr *unstructured.Unstructured, srvURL string, ctx context.Context) *httptest.ResponseRecorder {
 	t.Helper()
+	// The first answer that is stored starts the RESTActions' informer, and that type's
+	// event (#1787) then counts as a change after the answer, sooner or later. It is over
+	// before the first one here: what an arm does next starts from an answer nothing has
+	// changed since.
+	if _, over := cache.Global().EnsureResourceType(h1RAGVR); over != nil {
+		select {
+		case <-over:
+		case <-time.After(30 * time.Second):
+			t.Fatal("SETUP: the RESTAction informer did not list")
+		}
+	}
 	restore := setFetchObjectForTest(func(*http.Request) objects.Result {
 		return objects.Result{GVR: h1RAGVR, Unstructured: cr.DeepCopy()}
 	})
