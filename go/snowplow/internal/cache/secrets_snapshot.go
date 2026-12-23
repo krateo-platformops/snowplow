@@ -173,6 +173,22 @@ func runSecretsRebuildLoop() {
 	}
 }
 
+// publishSecretsSnapshotUnderSlot is the SYNCHRONOUS form of
+// scheduleSecretsRebuild: it returns once its rebuild has published, or has
+// panicked; the loop then retries it. The first snapshot takes the same slot as
+// every later one, so there is one writer.
+func publishSecretsSnapshotUnderSlot() {
+	secretsRebuildDirty.Store(true)
+	for !secretsRebuildLock.CompareAndSwap(false, true) {
+		time.Sleep(time.Millisecond)
+	}
+	drainSecretsRebuild()
+	secretsRebuildLock.Store(false)
+	if secretsRebuildDirty.Load() { // after the release, as in the loop
+		scheduleSecretsRebuild()
+	}
+}
+
 // drainSecretsRebuild rebuilds until dirty is false on a fresh check after a
 // rebuild. Each iteration clears dirty BEFORE rebuilding, so events arriving
 // MID-rebuild force another one (clearing AFTER would lose them). Returns true
@@ -214,6 +230,20 @@ func SetSecretsRebuildExitHookForTest(fn func()) {
 	secretsRebuildExitHookForTest.Store(&fn)
 }
 
+// secretsRebuildHookForTest, when non-nil, runs at the beginning of every
+// rebuild. Tests only.
+var secretsRebuildHookForTest atomic.Pointer[func()]
+
+// SetSecretsRebuildHookForTest installs (or, with nil, removes) that hook.
+// Tests only.
+func SetSecretsRebuildHookForTest(fn func()) {
+	if fn == nil {
+		secretsRebuildHookForTest.Store(nil)
+		return
+	}
+	secretsRebuildHookForTest.Store(&fn)
+}
+
 // SecretsRebuildStateForTest reports whether a rebuild holds the slot and
 // whether one is asked for. Tests only.
 func SecretsRebuildStateForTest() (running, pending bool) {
@@ -232,6 +262,9 @@ func SecretsRebuildStateForTest() (running, pending bool) {
 //     so reaching here with a nil indexer is a wiring regression.
 //   - Indexer item is not a *corev1.Secret: skipped with a WARN.
 //     Defensive; the typed factory guarantees the type assertion.
+//
+// Only drainSecretsRebuild calls it, with the slot held: one writer. A test
+// reads the package's sources for that.
 func rebuildSecretsSnapshot() {
 	ind := secretsInformerIndexer()
 	if ind == nil {
@@ -240,6 +273,9 @@ func rebuildSecretsSnapshot() {
 		return
 	}
 
+	if h := secretsRebuildHookForTest.Load(); h != nil {
+		(*h)()
+	}
 	items := ind.List()
 	snap := &SecretsSnapshot{
 		ByName: make(map[string]*corev1.Secret, len(items)),
@@ -302,17 +338,10 @@ func goTypeOfSecret(obj interface{}) string {
 // Used only by tests that build snapshots manually (e.g. the
 // AC-D2.5 race test, the AC-D2.12 pre-readiness fallback test).
 // Production code MUST NOT call this — production publishes go
-// through scheduleSecretsRebuild → rebuildSecretsSnapshot only.
+// through the slot only: scheduleSecretsRebuild or
+// publishSecretsSnapshotUnderSlot. It takes no slot itself.
 func PublishSecretsSnapshotForTest(s *SecretsSnapshot) {
 	publishSecretsSnapshot(s)
-}
-
-// RebuildSecretsSnapshotForTest publicly exposes a synchronous
-// snapshot rebuild for tests. Production code uses
-// scheduleSecretsRebuild (asynchronous, bounded, dirty-flag-
-// coalesced) — never this.
-func RebuildSecretsSnapshotForTest() {
-	rebuildSecretsSnapshot()
 }
 
 // ResetSecretsSnapshotForTest clears the published snapshot and the

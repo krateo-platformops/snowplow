@@ -6,3 +6,6 @@ namespace. The window is a few instructions wide, but there was no upper limit o
 or removed credential, or an ended sign-in (#1934), could be noticed late. The rebuild now checks once
 more after it has given up its slot, as the RBAC snapshot has done since #687. A rebuild that panics
 is retried after 10 ms, doubling up to 5 s, instead of waiting for the next change.
+
+The first snapshot takes the same slot as every later one, so there is one writer. The start ends
+although its rebuild panics, and servable needs a published copy as well as a synced informer.

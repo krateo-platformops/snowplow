@@ -3,20 +3,29 @@ package cache
 // secrets_rebuild_wakeup_687_test.go — the loop that rebuilds the Secrets
 // snapshot (runSecretsRebuildLoop), the sister of #687's: a panicking rebuild is
 // retried without another event and without spinning, and under concurrent
-// schedulers there is one rebuild at a time and the last change is published.
+// schedulers there is one rebuild at a time and the last change is published. The
+// first snapshot takes the same slot as every later one, so there is one writer.
 // The window itself, with what a person sees of it, is in
 // internal/handlers/secrets_rebuild_wakeup_687_test.go.
 
 import (
+	"context"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"log/slog"
+	"os"
 	"runtime"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"k8s.io/client-go/kubernetes/fake"
 	clientcache "k8s.io/client-go/tools/cache"
 )
 
@@ -106,5 +115,137 @@ func TestSecretsRebuild687_ConcurrentSchedulersOneRebuildAtATimeAndTheLastChange
 	}
 	if n := most.Load(); n > 1 {
 		t.Fatalf("%d rebuilds ran at the same time", n)
+	}
+}
+
+// The start ends although its rebuild panics, and the loop publishes the first
+// snapshot without another event. Servable needs a published copy.
+func TestSecretsRebuild687_TheStartEndsAlthoughItsRebuildPanics(t *testing.T) {
+	setup687(t, func() {})
+	resetSecretsForTest(t)
+	sec := mkSecret("ns", "s", map[string]string{"v": "1"})
+	sec.Data["token"] = []byte("t") // a key the informer keeps
+	t.Cleanup(SetSecretsClientForTest(fake.NewSimpleClientset(sec)))
+	var broken atomic.Bool
+	broken.Store(true)
+	SetSecretsRebuildHookForTest(func() {
+		if broken.Load() {
+			panic("synthetic rebuild panic")
+		}
+	})
+	t.Cleanup(func() { SetSecretsRebuildHookForTest(nil) })
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	type end struct {
+		err      error
+		panicked any
+	}
+	ended := make(chan end, 1)
+	go func() {
+		var e end
+		defer func() { e.panicked = recover(); ended <- e }()
+		e.err = StartSecretsInformer(ctx, nil, "ns")
+	}()
+	select {
+	case e := <-ended:
+		if e.panicked != nil {
+			t.Fatalf("RED: the rebuild's panic reached the caller of the start: %v", e.panicked)
+		}
+		if e.err != nil {
+			t.Fatal(e.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("RED: the start waits for a rebuild that panics every time")
+	}
+	if SecretsSnapshotLoad() != nil {
+		t.Fatal("PRE: a snapshot was published although every rebuild panics")
+	}
+	if SecretsCacheServable() {
+		t.Error("the cache is servable without a first snapshot")
+	}
+	broken.Store(false)
+	waitFor(t, 10*time.Second, "the first snapshot to be published without another event", func() bool {
+		s := SecretsSnapshotLoad()
+		return s != nil && s.ByName["s"] != nil && SecretsCacheServable()
+	})
+}
+
+// The first snapshot takes the same slot as every later one, so there is one
+// writer. This reads the package's sources: a new caller must take the slot, or be
+// named here with its reason.
+func TestSecretsRebuild687_EveryPublishGoesThroughTheSlot(t *testing.T) {
+	allowed := map[string][]string{
+		"scheduleSecretsRebuild":          nil, // anybody
+		"publishSecretsSnapshotUnderSlot": nil, // anybody
+		"runSecretsRebuildLoop":           {"scheduleSecretsRebuild"},
+		"drainSecretsRebuild":             {"runSecretsRebuildLoop", "publishSecretsSnapshotUnderSlot"},
+		"rebuildSecretsSnapshot":          {"drainSecretsRebuild"},
+		// Tests install a copy of their own; the name says so.
+		"publishSecretsSnapshot": {"rebuildSecretsSnapshot", "PublishSecretsSnapshotForTest"},
+		"secretsRebuildLock": {"scheduleSecretsRebuild", "runSecretsRebuildLoop", "publishSecretsSnapshotUnderSlot",
+			"SecretsRebuildStateForTest"},
+		"secretsSnap.Swap":           {"publishSecretsSnapshot"},
+		"secretsSnap.Store":          {"ResetSecretsSnapshotForTest"},
+		"secretsSnap.CompareAndSwap": {},
+	}
+	seen := map[string]bool{}
+	files, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	for _, f := range files {
+		if !strings.HasSuffix(f.Name(), ".go") || strings.HasSuffix(f.Name(), "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, f.Name(), nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range file.Decls {
+			in, declared := "", (*ast.Ident)(nil)
+			if fn, ok := d.(*ast.FuncDecl); ok {
+				in, declared = fn.Name.Name, fn.Name
+			}
+			check := func(name string, at token.Pos) {
+				who, known := allowed[name]
+				if !known {
+					return
+				}
+				seen[name] = true
+				if who != nil && !slices.Contains(who, in) {
+					t.Errorf("%s: %s is used in %q, which does not hold the slot for it", fset.Position(at), name, in)
+				}
+			}
+			ast.Inspect(d, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.ValueSpec: // the declaration of the variables themselves
+					for _, v := range n.Values {
+						ast.Inspect(v, func(m ast.Node) bool {
+							if id, ok := m.(*ast.Ident); ok {
+								check(id.Name, id.Pos())
+							}
+							return true
+						})
+					}
+					return in != ""
+				case *ast.SelectorExpr:
+					if x, ok := n.X.(*ast.Ident); ok {
+						check(x.Name+"."+n.Sel.Name, n.Pos())
+					}
+				case *ast.Ident:
+					if n != declared {
+						check(n.Name, n.Pos())
+					}
+				}
+				return true
+			})
+		}
+	}
+	for name, who := range allowed {
+		if len(who) > 0 && !seen[name] {
+			t.Errorf("%s was not found: this check no longer sees what it names", name)
+		}
 	}
 }

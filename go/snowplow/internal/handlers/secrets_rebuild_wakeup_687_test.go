@@ -53,7 +53,7 @@ func TestSecretsRebuild687_AnEndInTheLastMomentOfARebuildIsNotMissed(t *testing.
 	if err := cache.StartSecretsInformer(ctx, nil, s1934NS); err != nil {
 		t.Fatal(err)
 	}
-	// The start publishes by itself, and its event asks for one more rebuild.
+	// Wait until no rebuild is running or asked for.
 	time.Sleep(100 * time.Millisecond)
 	if !eventually687(5*time.Second, func() bool { running, pending := cache.SecretsRebuildStateForTest(); return !running && !pending }) {
 		t.Fatal("PRE: the rebuild never went quiet")
