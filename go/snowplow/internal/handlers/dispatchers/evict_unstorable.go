@@ -78,6 +78,18 @@ func evictOnPermanentDecline(ctx context.Context, h unstorableEvicter, v cache.P
 	return h.EvictOnPermanentDecline(ctx, v, key)
 }
 
+// declineRefresh is evictOnPermanentDecline for the refresher, which may also mark the
+// key "never refresh again" (cache.DeclineRefresh: only a cell kept by its own contract,
+// #1262). A resolve whose identity class moved judges no cell: it neither evicts nor marks.
+func declineRefresh(ctx context.Context, c *cache.ResolvedCacheStore, inputs *cache.ResolvedKeyInputs, v cache.PutVerdict, key string) (evicted, suppressed bool) {
+	if inClassEvicter(ctx, c, inputs) == nil {
+		cache.NoteRefreshDecline(key, string(v.Reason()), false)
+		return false, false
+	}
+	noteDeclined(ctx, c, key, cache.DeclineReasonOfPut(v.Reason())) // #1265, #1725
+	return c.DeclineRefresh(ctx, v, key)
+}
+
 // evictUnstorable is evictOnPermanentDecline for the declines outside the
 // verdict (cache.UnstorableSensitive, cache.UnstorableUAF).
 func evictUnstorable(ctx context.Context, h unstorableEvicter, key, reason string) bool {

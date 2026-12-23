@@ -34,10 +34,9 @@
 //     (it may have read its inputs before the state that reader needs; #884: an
 //     accepted Put never reruns). The slot stays claimed across
 //     the rerun; with no absorbed read the first settle releases it.
-//   - SUPPRESSED (team ruling (b)): a key suppressed for a structurally-
-//     permanent reason (external endpoint, UAF, unsupported kind, sensitive
-//     resource) is NOT revalidated — the cold path would decline its Put by the
-//     same gate — and the skip is counted (ClaimDemandRevalidation).
+//   - SUPPRESSED (team ruling (b)): a key suppressed because no refresh can
+//     replace its cell (an unsupported kind, an external-TTL cell, #1262) is NOT
+//     revalidated, and the skip is counted (ClaimDemandRevalidation).
 //
 // The re-entered handler skips both L1 lookups (it must resolve, not hit), the
 // customer-in-flight mark (no customer is waiting on it) and the live-caller
