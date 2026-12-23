@@ -32,6 +32,23 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 )
 
+// partialSnapshot1233 marks the published snapshot not Synced, once env has nothing
+// left to publish. A fixture's own watcher publishes from two goroutines nobody
+// joins: its initial publish, and the rebuild its initial list's events start. One
+// that lands after the mark replaces it with a complete snapshot (#1314). The
+// initial publish returns only when the handlers were delivered their initial
+// lists, so after it and an idle writer env publishes nothing more by itself.
+func partialSnapshot1233(t *testing.T, env *cache.ResourceWatcher) {
+	t.Helper()
+	if err := env.WaitInitialRBACPublishForTest(30 * time.Second); err != nil {
+		t.Fatalf("SETUP: %v", err)
+	}
+	if err := cache.WaitRBACRebuildQuiesceForTest(30 * time.Second); err != nil {
+		t.Fatalf("SETUP: %v", err)
+	}
+	cache.PartialRBACSnapshotForTest(t)
+}
+
 // gap1233 reopens the boot gap over the synced environment whose watcher is env.
 // The process's watcher becomes one with no objects whose initial roles LIST is
 // held, so the initial-publish-done signal WaitRBACSnapshotComplete waits on is
@@ -47,7 +64,7 @@ func gap1233(t *testing.T, env *cache.ResourceWatcher, envKinds map[schema.Group
 	if env == nil || !cache.RBACSnapshotComplete() {
 		t.Fatal("PRECONDITION: gap1233 needs a synced environment with a complete RBAC snapshot")
 	}
-	cache.PartialRBACSnapshotForTest(t)
+	partialSnapshot1233(t, env)
 
 	scheme := runtime.NewScheme()
 	kinds := map[schema.GroupVersionResource]string{

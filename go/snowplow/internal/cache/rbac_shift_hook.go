@@ -7,9 +7,8 @@
 // gvr_discovered_hook.go: dispatchers → cache; cache cannot import dispatchers
 // without a cycle. The dispatchers-side engine subscribes once at boot
 // (registerEngineRBACShiftHook, before its worker spawns); the cache fires this
-// SYNCHRONOUSLY from flushPendingSubGenBumps — the sub-gen publish-barrier drain
-// point (rbac_subgen_pending.go), AFTER BumpSubjectSubGens so the counters are
-// already incremented and the consumer's reseed mints the NEW sub-gen. MIRRORS
+// SYNCHRONOUSLY from announceTakenSubGens, right after the snapshot publish
+// (rbac_subgen_pending.go), so the new sub-generations are visible and the consumer's reseed mints the NEW sub-gen. MIRRORS
 // RegisterGVRDiscoveredHook exactly (idempotent fn-pointer dedup,
 // snapshot-under-lock + fire-unlocked, non-blocking-callback contract).
 //
@@ -119,7 +118,7 @@ func RegisterRBACShiftHook(fn func(RotatedSubjectSet)) {
 }
 
 // notifyRBACShift fires every registered hook with the flush's rotated subjects.
-// Called from flushPendingSubGenBumps AFTER BumpSubjectSubGens. No-op when nothing
+// Called from announceTakenSubGens AFTER the counters are raised. No-op when nothing
 // rotated OR no hook is registered (a flush with no consumer costs nothing; the
 // set is built only when a hook will read it). Snapshot-under-lock + fire-unlocked.
 func notifyRBACShift(drained []subjectKey) {

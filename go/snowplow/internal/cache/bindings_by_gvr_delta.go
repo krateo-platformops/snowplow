@@ -288,10 +288,11 @@ func onBindingDelete(obj interface{}) {
 // and re-routes every binding referencing it. The rules come from the
 // EVENT OBJECT directly — NOT rbacSnap.Load() — because the wholesale
 // snapshot rebuild is async and may still carry the OLD rules when this
-// hook runs. A DELETE delivers the role with its last-known rules; we
+// hook runs. Buckets only: whose key a role change moves is the rebuild's to find
+// (rbac_role_rotation.go). A DELETE delivers the role with its last-known rules; we
 // re-route against those, but since the role is gone the next binding
 // event / build will re-resolve to "no grant".
-func onRoleObjectChanged(source subGenBumpSource, obj interface{}) {
+func onRoleObjectChanged(obj interface{}) {
 	idx := bindingsByGVRSingleton()
 	if !idx.isReady() {
 		return
@@ -300,27 +301,19 @@ func onRoleObjectChanged(source subGenBumpSource, obj interface{}) {
 		obj = tomb.Obj
 	}
 	if o, ok := asCR(obj); ok {
-		onRoleRulesChanged(source, "ClusterRole", "", o.Name, o.Rules, false)
+		onRoleRulesChanged("ClusterRole", "", o.Name, o.Rules)
 		return
 	}
 	if o, ok := asRole(obj); ok {
-		onRoleRulesChanged(source, "Role", o.Namespace, o.Name, o.Rules, false)
+		onRoleRulesChanged("Role", o.Namespace, o.Name, o.Rules)
 		return
 	}
 	deltaDropNonTyped("Role/ClusterRole(change)")
 }
 
-// onRoleUpdated is the role UPDATE path (#257). It re-routes the index exactly
-// like onRoleObjectChanged, but SKIPS the deferred sub-gen bump when the old and
-// new rules are semantically EQUAL (a label-only write / relist) — oldObj is the
-// object the informer UpdateFunc dropped (rbac_snapshot.go). Re-bucketing stays
-// UNCONDITIONAL (index op). The FIRED update bump keeps #260's bumpSrcRoleUpdate
-// source tag (so the role_update by_source bucket survives).
-//
-// bump-when-in-doubt (C4 fail-safe): an unparseable side, a mixed-kind event, or
-// a nil side yields skip=false (bump) — a missed rule change is a revoke/grant
-// that does not rotate, i.e. a leak. policyRulesEqual (rbac_role_rules_equal.go)
-// canonicalizes all five rule dimensions order-insensitively.
+// onRoleUpdated is the role UPDATE path. It re-routes the index exactly like
+// onRoleObjectChanged and counts the no-op updates (#257), for which it needs
+// both sides.
 func onRoleUpdated(oldObj, newObj interface{}) {
 	idx := bindingsByGVRSingleton()
 	if !idx.isReady() {
@@ -329,17 +322,12 @@ func onRoleUpdated(oldObj, newObj interface{}) {
 	// #260/#257 role no-op attribution (relist same-RV / rules-unchanged).
 	recordRoleUpdateNoop(oldObj, newObj)
 
-	oldSide := roleSideOf(oldObj)
-	newSide := roleSideOf(newObj)
-	skip := oldSide.kind != "" && newSide.kind != "" && oldSide.kind == newSide.kind &&
-		policyRulesEqual(oldSide.rules, newSide.rules)
-
 	if o, ok := asCR(newObj); ok {
-		onRoleRulesChanged(bumpSrcRoleUpdate, "ClusterRole", "", o.Name, o.Rules, skip)
+		onRoleRulesChanged("ClusterRole", "", o.Name, o.Rules)
 		return
 	}
 	if o, ok := asRole(newObj); ok {
-		onRoleRulesChanged(bumpSrcRoleUpdate, "Role", o.Namespace, o.Name, o.Rules, skip)
+		onRoleRulesChanged("Role", o.Namespace, o.Name, o.Rules)
 		return
 	}
 	deltaDropNonTyped("Role/ClusterRole(update-new)")
@@ -353,7 +341,7 @@ func onRoleUpdated(oldObj, newObj interface{}) {
 // bindings × navigatedGVRs); the Gate-2 measurement found the
 // most-referenced role had only 4 referencing bindings (the topology is
 // ~1:1 role:binding from per-composition RBAC).
-func onRoleRulesChanged(source subGenBumpSource, roleKind, namespace, name string, rules []rbacv1.PolicyRule, skipBump bool) {
+func onRoleRulesChanged(roleKind, namespace, name string, rules []rbacv1.PolicyRule) {
 	idx := bindingsByGVRSingleton()
 	if !idx.isReady() {
 		return
@@ -379,21 +367,9 @@ func onRoleRulesChanged(source subGenBumpSource, roleKind, namespace, name strin
 	for id := range set {
 		ids = append(ids, id)
 	}
-	// #118 (c)-v2 GAP-1 — a role-rule edit changes the EFFECTIVE access of
-	// every subject bound to that role, but (c) v1 never rotated their key
-	// (this function re-routed the index but never bumped). Union the subjects
-	// across every referencing binding and record them for the deferred
-	// publish-time bump (§3.1), so a verb grant/revoke via a Role/ClusterRole
-	// rule edit rotates the key exactly like a binding change does. The set
-	// dedups a subject bound via multiple referencing bindings.
-	changed := make(map[subjectKey]struct{})
 	for _, id := range ids {
-		entry, present := idx.members[id]
-		if !present {
+		if _, present := idx.members[id]; !present {
 			continue
-		}
-		for _, s := range entry.subjects {
-			changed[s] = struct{}{}
 		}
 		// Unrol from GVR + wildcard buckets (keep byRole — the binding still
 		// references this role; only its bucket membership changes). Then
@@ -406,18 +382,6 @@ func onRoleRulesChanged(source subGenBumpSource, roleKind, namespace, name strin
 			delete(b, id)
 		}
 		idx.bucketLocked(id, rules)
-	}
-	if len(changed) > 0 && !skipBump {
-		// #257: skipBump gates ONLY the bump — the re-bucketing above ran
-		// unconditionally (index op). The bump keeps its #260 source tag.
-		subjects := make([]subjectKey, 0, len(changed))
-		for s := range changed {
-			subjects = append(subjects, s)
-		}
-		// recordPendingSubGenBumps takes a DIFFERENT lock (pendingSubGenBumps.mu)
-		// and never acquires idx.mu, so calling it while holding idx.mu here
-		// introduces no lock-ordering cycle. Deferred to publish per §3.2.
-		recordPendingSubGenBumps(subjects, source) // #260 role source (add/update/delete from the informer event kind)
 	}
 }
 

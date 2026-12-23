@@ -65,8 +65,8 @@ func identityClassDrift(ctx context.Context, inputs *cache.ResolvedKeyInputs, us
 	// No separate first-match BindingUID re-evaluation: BindingUID is a function
 	// of (the binding set, the roles those bindings reference, the cell's fixed
 	// coordinates). An unchanged binding set rules out the first; any rules change
-	// on a referenced role bumps the per-subject RBACSubGen of every subject of the
-	// referencing bindings (#257 onRoleRulesChanged) — rotating the key above.
+	// on a referenced role moves the per-subject RBACSubGen of every subject of the
+	// referencing bindings in the same publish (cache/rbac_role_rotation.go).
 	_ = ctx
 	return ""
 }

@@ -345,6 +345,11 @@ type ResourceWatcher struct {
 	// passthrough watcher (no RBAC publisher spawned).
 	rbacInitialPublishDone chan struct{}
 
+	// rbacLastPublished is the RBAC snapshot this watcher published last: what
+	// the next rebuild compares its roles with (rbac_role_rotation.go). Read and
+	// written by rebuildRBACSnapshot only, under the writer slot.
+	rbacLastPublished *RBACSnapshot
+
 	// goroutineWG tracks the watcher-owned goroutines that are NOT
 	// reaped by factory.Shutdown() — i.e. everything this type spawns
 	// directly with `go`: the standalone (lazily-registered / navigation-

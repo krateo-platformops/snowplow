@@ -135,7 +135,7 @@ for that class; see Decision).
   `BindingUID` change. Cells whose RESTAction declares a `userAccessFilter` stage take the
   standard store lifetime and the normal keep-warm (#1651 removed the interim #118 (d) short
   TTL): a binding change rotates the key through the per-subject sub-generation, a Role or
-  ClusterRole rule change rotates it through `onRoleRulesChanged` (it bumps when in doubt), a
+  ClusterRole rule change rotates it in the publish that brings the new rules, a
   listed-object change dirties the cell, and a role edit before the bindings index is ready is
   covered by the boot-window rotation at ready (#682). `HasUAF` is entry bookkeeping, not key
   material; it selects no TTL.

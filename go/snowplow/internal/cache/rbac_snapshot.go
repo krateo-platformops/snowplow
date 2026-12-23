@@ -219,6 +219,14 @@ type RBACSnapshot struct {
 	RBsByGroupAllNS          map[string][]*rbacv1.RoleBinding
 	RBsByServiceAccountAllNS map[string][]*rbacv1.RoleBinding // key = "<ns>/<name>"
 	RBsCatchAllAllNS         []*rbacv1.RoleBinding            // unrecognised Subject.Kind, any namespace
+
+	// rotated and rotatedState are the sub-generation this publish gives to the
+	// subjects it moves (rbac_role_rotation.go), so that the rights and the key
+	// become visible with one Store. Only THIS publish's subjects: right after
+	// the Store the writer raises their counters to the same state, before it can
+	// publish again, and RBACSubGenForSubject folds both.
+	rotated      map[subjectKey]struct{}
+	rotatedState uint64
 }
 
 // rbacSnap is the sole publish container — a single-writer / many-reader
@@ -553,8 +561,8 @@ func rebuildRBACSnapshot(rw *ResourceWatcher) {
 		(*b)()
 	}
 
-	// #703 (security) — TAKE the pending sub-gen bumps BEFORE reading the
-	// indexers; flush exactly this set after the Store, below. See
+	// #703 (security) — TAKE the pending sub-gen bumps (binding events) BEFORE
+	// reading the indexers; exactly this set is published, below. See
 	// takePendingSubGenBumps for the interleaving argument. If this rebuild
 	// does not reach its flush (a panic, the wraparound refusal), the set is
 	// put back and dirty re-marked, so no bump is lost.
@@ -670,6 +678,9 @@ func rebuildRBACSnapshot(rw *ResourceWatcher) {
 	if snap.Synced {
 		dangling = danglingRoleRefsOf(snap)
 	}
+	// Whose key this publish moves: the subjects of the binding events taken
+	// above, and those of every role whose rules differ from the last publish.
+	rotation := taken.withRoleChanges(rw.rbacLastPublished, snap)
 	if h := rebuildPreStoreHookForTest.Load(); h != nil {
 		(*h)() // #703 arm (a): the snapshot is built, not yet Stored
 	}
@@ -700,33 +711,40 @@ func rebuildRBACSnapshot(rw *ResourceWatcher) {
 			slog.String("hint", "rbacSnapshotPublishSeq wrapped — refusing to publish"))
 		return
 	}
+	// The new rights and the new keys, in one Store.
+	rbacStateMu.Lock()
+	state := snap.stampRotation(rotation)
 	rbacSnap.Store(snap)
+	rbacStateMu.Unlock()
 	if h := rebuildPostStoreHookForTest.Load(); h != nil {
-		(*h)() // #1883 arm: published, the taken bumps not applied yet
+		(*h)() // #1883 arm: published, the counters not raised yet
 	}
+	// #118 (c)-v2 GAP-2 — raise the counters to the state the snapshot already
+	// carries, AFTER rbacSnap.Store. A request that observes the new sub-gen, from
+	// the snapshot or from a counter, observes this snapshot (or a later one) at
+	// its EvaluateRBAC refilter. It has to happen before the next publish, whose
+	// snapshot no longer carries this rotation; the writer slot gives that.
+	//
+	// #703 — ONLY binding events taken before the indexer read. A bump recorded
+	// after this snapshot's indexer read used to be drained here too, rotating
+	// the key against a snapshot whose CONTENT predates the change. Later records
+	// stay pending for the re-armed rebuild, whose read follows them.
+	raiseTakenSubGens(rotation, state)
+	// ONLY NOW is this publish done: the next rebuild compares with it, and the
+	// taken set is not put back. If this goroutine panicked between the Store and
+	// here, the next rebuild compares with the snapshot before this one, finds the
+	// same changes again and carries the rotation again. Set right after the Store,
+	// it would find nothing, and its snapshot would give the old keys back.
+	rw.rbacLastPublished = snap
+	flushed = true
 	notePublished()                 // #691
 	noteRBACSnapshotPublished(snap) // #1231: the first complete snapshot
+	announceTakenSubGens(rotation)
 	// #947 — report the dangling roleRefs that changed with this publish:
 	// one line per binding that became dangling or stopped being dangling.
 	if snap.Synced {
 		noteDanglingRoleRefs(snap, dangling)
 	}
-
-	// #118 (c)-v2 GAP-2 — flush the deferred per-subject sub-gen bumps at the
-	// publish barrier, sequenced AFTER rbacSnap.Store. Any request that
-	// observes a bumped sub-gen (new resolved key) is thereby guaranteed to
-	// observe this snapshot (or a later one) at its EvaluateRBAC refilter —
-	// the Store is a release, the reader's Load an acquire, and this bump is
-	// sequenced-after the Store on this goroutine. This closes the
-	// bump-vs-publish race (c) v1 left open (design §GAP-2 / rbac_subgen_pending.go).
-	//
-	// #703 — ONLY the set taken before the indexer read. Ordering alone was
-	// not enough: a bump recorded after this snapshot's indexer read, but
-	// before this flush, used to be drained here too, rotating the key
-	// against a snapshot whose CONTENT predates the change. Later records
-	// stay pending for the re-armed rebuild, whose read follows them.
-	flushed = true
-	bumpTakenSubGens(taken)
 	// #819 — a publish can move a requester's class (the binding-set digest,
 	// or a sub-gen just bumped): armed /refreshes tabs re-check theirs.
 	noteIdentityClassesMayHaveMoved()
@@ -1171,8 +1189,11 @@ func isTypedRBACGVR(gvr schema.GroupVersionResource) bool {
 // gvr discriminates a binding event (CRB/RB → onBinding{Add,Update,Delete})
 // from a role-rule event (ClusterRole/Role → onRoleRulesChanged). The
 // binding hooks record membership from the first event on (#1458); what waits
-// for the index to be ready is the sub-generation bump and the role hooks'
-// bucket re-routing (isReady). The wholesale rebuild scheduling is unchanged. The handler bodies stay non-blocking: scheduleRBACRebuild is
+// for the index to be ready is the binding hooks' sub-generation bump and the
+// role hooks' bucket re-routing (isReady). A role event records no bump: the
+// rebuild finds the changed roles itself (rbac_role_rotation.go). The
+// wholesale rebuild scheduling is unchanged. The handler bodies stay non-blocking:
+// scheduleRBACRebuild is
 // a few atomics, and the index delta is O(navigatedGVRs) map ops under the
 // index lock (Gate-2: ~5.8 µs/event).
 func (rw *ResourceWatcher) rbacSnapshotEventHandlers(gvr schema.GroupVersionResource) clientcache.ResourceEventHandlerFuncs {
@@ -1180,32 +1201,51 @@ func (rw *ResourceWatcher) rbacSnapshotEventHandlers(gvr schema.GroupVersionReso
 	return clientcache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj interface{}) {
 			scheduleRBACRebuild(rw)
+			rbacHandlerScheduledForTest()
 			if isBinding {
 				onBindingAdd(obj)
 			} else {
-				onRoleObjectChanged(bumpSrcRoleAdd, obj)
+				onRoleObjectChanged(obj)
 			}
 		},
 		UpdateFunc: func(oldObj, newObj interface{}) {
 			scheduleRBACRebuild(rw)
+			rbacHandlerScheduledForTest()
 			if isBinding {
 				onBindingUpdate(oldObj, newObj)
 			} else {
-				// #257: thread BOTH sides so the role path can skip the bump on a
-				// rules-equal (label-only / relist) UPDATE. onRoleUpdated keeps the
-				// bumpSrcRoleUpdate source tag on a bump that fires (#260).
+				// #257: BOTH sides, for the no-op counters.
 				onRoleUpdated(oldObj, newObj)
 			}
 		},
 		DeleteFunc: func(obj interface{}) {
 			scheduleRBACRebuild(rw)
+			rbacHandlerScheduledForTest()
 			if isBinding {
 				onBindingDelete(obj)
 			} else {
-				onRoleObjectChanged(bumpSrcRoleDelete, obj)
+				onRoleObjectChanged(obj)
 			}
 		},
 	}
+}
+
+// rbacHandlerScheduledHookForTest, when non-nil, runs in every RBAC event handler
+// after it has started the rebuild and before it does anything else: an arm holds
+// the handler there while the rebuild publishes. TEST-ONLY: one atomic load per
+// event in production.
+var rbacHandlerScheduledHookForTest atomic.Pointer[func()]
+
+func rbacHandlerScheduledForTest() {
+	if h := rbacHandlerScheduledHookForTest.Load(); h != nil {
+		(*h)()
+	}
+}
+
+// SetRBACHandlerScheduledHookForTest installs h and returns the restore. TEST-ONLY.
+func SetRBACHandlerScheduledHookForTest(h func()) (restore func()) {
+	prev := rbacHandlerScheduledHookForTest.Swap(&h)
+	return func() { rbacHandlerScheduledHookForTest.Store(prev) }
 }
 
 // rbacSnapshotHandlerExtension names the handler extension that carries the
@@ -1352,6 +1392,19 @@ func DisableRBACSnapshotForTest() func() {
 // `scheduleRBACRebuild` → `rebuildRBACSnapshot` only.
 func PublishRBACSnapshotForTest(s *RBACSnapshot) {
 	rbacSnap.Store(s)
+}
+
+// dropRotationForTest publishes the live snapshot again without the rotation it
+// carries. Part of ResetRBACSubGenForTest: a reset sub-generation is 0 for
+// everybody.
+func dropRotationForTest() {
+	live := rbacSnap.Load()
+	if live == nil || live.rotated == nil {
+		return
+	}
+	cp := *live
+	cp.rotated, cp.rotatedState = nil, 0
+	PublishRBACSnapshotForTest(&cp)
 }
 
 // BumpRBACGenForTest increments rbacSnapshotPublishSeq so RBACGen() reports a

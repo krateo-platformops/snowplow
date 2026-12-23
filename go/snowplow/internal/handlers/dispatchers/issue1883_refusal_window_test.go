@@ -23,9 +23,9 @@
 //
 // The truth is this file's own model of the RBAC objects, not the evaluator.
 //
-// WHAT IS TRANSIENT, AND HOW FAR. Inside the window an identity can still derive
-// its old class while the published snapshot already holds the change: a stored
-// refusal is then out of date until the bump that is already on its way. The
+// WHAT IS TRANSIENT, AND HOW FAR. The objects change before the snapshot does: a
+// stored refusal is out of date until the publish that is already on its way (a
+// role change moves the class in that very publish, rbac_role_rotation.go). The
 // test counts those reads (they prove it looks into the window) and requires
 // each to be gone when the writer rests, with no event sent for it.
 //

@@ -228,8 +228,7 @@ func runArmI(t *testing.T, viaGroup bool) {
 	}
 
 	// ACT — REVOKE by editing the Role's rules to grant nothing on configmaps.
-	// Delivered through the REAL informer UPDATE → onRoleObjectChanged →
-	// onRoleRulesChanged.
+	// Delivered through the REAL informer UPDATE and the rebuild it starts.
 	rEdited := r.DeepCopy()
 	rEdited.Rules = []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"get"}}} // no longer grants configmaps
 	if _, err := h.dyn.Resource(subgenGVRRoles).Namespace(ns).
@@ -260,46 +259,21 @@ func runArmI(t *testing.T, viaGroup bool) {
 		t.Fatalf("arm(i): refilter still permits configmaps 3s after revoke — the edit never reached the snapshot; harness bug")
 	}
 
-	// THE DISCRIMINATING ASSERTION — the resolved KEY term must have rotated by
-	// the time the edit's effect is visible in the refilter. A stale (unrotated)
-	// key would serve the pre-edit resolved cell on a warm hit, never
-	// re-entering EvaluateRBAC, so the revoke would be invisible to the browser
-	// until TTL. The fix bumps at the SAME publish that made the refilter
-	// reflect the revoke, so once allowedAfter==false the key MUST have rotated.
-	// A residual poll absorbs only the Store→flush micro-window on the same
-	// goroutine; it never masks a missing bump (pre-fix NEVER bumps → times out
-	// → RED).
-	var k2 uint64
-	kDeadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(kDeadline) {
-		k2 = cache.RBACSubGenForSubject(user, groups)
-		if k2 != k1 {
-			break
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
+	// THE DISCRIMINATING ASSERTION — the evaluator has just answered by the new
+	// rules, so the key term must have moved ALREADY: both come with one Store
+	// (cache/rbac_role_rotation.go). No wait here on purpose: a wait would hide the
+	// time in which the old key still serves the pre-edit resolved cell. (With the
+	// bump recorded by the handler this failed only when it hit that time: it pins
+	// the present code, it is no proof about the old.)
+	k2 := cache.RBACSubGenForSubject(user, groups)
 	if k2 == k1 {
 		t.Fatalf("arm(i) RED: role-rule edit did NOT rotate the key term "+
 			"(RBACSubGenForSubject %d == %d) even though the refilter reflects the revoke. "+
-			"onRoleRulesChanged never rotated the subject's sub-gen → the warm resolved cell under the "+
+			"The publish did not carry the subject's rotation → the warm resolved cell under the "+
 			"unchanged key serves the stale pre-revoke view until TTL. viaGroup=%v", k1, k2, viaGroup)
 	}
 	t.Logf("arm(i) GREEN (viaGroup=%v): key term rotated %d → %d and refilter reflects revoke", viaGroup, k1, k2)
 }
-
-// TestSubGenRace_ArmI_RED_WithoutFix documents the RED by NEUTERING GAP-1: it
-// drives the SAME real Role-rule edit but reads the sub-gen the way (c) v1
-// behaved (no bump on role-rule change). Because the pre-fix code did not bump
-// in onRoleRulesChanged AND did not defer, the only bumps a role edit could
-// produce are zero — so the pre-fix key term is unchanged. We assert that the
-// UNCHANGED-key condition is exactly what the fix flips: with the fix removed,
-// the key would NOT rotate. This is demonstrated structurally by the arm above
-// failing if the fix is reverted (see the file header / regression journal).
-//
-// (A literal source-revert of onRoleRulesChanged inside a single test binary is
-// not expressible; the discriminator is the arm(i) assertion k2 != k1, which is
-// false on pre-fix code and true on fixed code — verified by the dev's
-// revert-and-rerun recorded in the ledger.)
 
 // ── Arm (ii): bump→publish race, no stale-under-new-key (GAP-2) ─────────────
 

@@ -1,6 +1,11 @@
 // rbac_subgen_epoch.go — #682: the boot-window rotation.
 //
-// THE GAP. A Role / ClusterRole RULE edit rotates a per-identity key only
+// SINCE THE ROLE COMPARISON (rbac_role_rotation.go) the publish that brings a role
+// change moves the keys of the bound subjects itself, and needs no index for it.
+// The rotation below is then an additional one. It is the only one for a binding
+// whose roleRef changed under the same uid, which no apiserver accepts.
+//
+// THE GAP. A Role / ClusterRole RULE edit rotated a per-identity key only
 // through the per-subject sub-generation bump onRoleRulesChanged records
 // (bindings_by_gvr_delta.go, #257): the SubjectBindingSet digest covers binding
 // ids, not role contents. No hook records a bump while the bindings index is
@@ -192,7 +197,11 @@ func rotateIfRBACEventSeenPreBuild() bool {
 	// #1439 — the rotation is one state of the RBAC state clock, the same clock
 	// the per-subject bumps take theirs from, so it is above every sub-generation
 	// minted before it and below every one minted by a later bump.
+	// Under rbacStateMu: a rebuild must not hold an earlier state it has not
+	// published yet, or its snapshot would move nobody.
+	rbacStateMu.Lock()
 	raiseSubGenTo(&rbacSubGenEpochState, nextRBACState())
+	rbacStateMu.Unlock()
 	rbacSubGenEpoch.Add(1)
 	noteIdentityClassesMayHaveMoved() // #819: tell armed tabs their keys rotated
 	scheduleOrphanDrop(nil)           // #1724: every identity rotated: re-examine every identity-bound cell (async)

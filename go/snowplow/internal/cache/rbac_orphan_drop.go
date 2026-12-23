@@ -34,9 +34,9 @@ package cache
 // THE EVENTS THAT ROTATE A KEY (traced from the key inputs; the hook sits on
 // each):
 //
-//  1. bumpTakenSubGens (rbac_subgen_pending.go), the publish-barrier flush after
-//     BumpSubjectSubGens: a binding add, delete or subject edit, a role rule
-//     edit, a ServiceAccount change. The one writer of per-subject counters.
+//  1. announceTakenSubGens (rbac_subgen_pending.go), right after a snapshot publish:
+//     a binding add, delete or subject edit, a role rule edit, a ServiceAccount
+//     change. The one writer of per-subject counters.
 //  2. rotateIfRBACEventSeenPreBuild (rbac_subgen_epoch.go), the #682 boot-window
 //     epoch: every identity's sub-generation moves once, before readiness.
 //
