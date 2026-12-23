@@ -599,8 +599,8 @@ went blind at the moment the user started seeing stale data (#547 trace). The se
   write ends the known-stale state, settles the revalidation (no #740 rerun, #884) and publishes
   over SSE. If it fails, the body keeps being served and
   counted and the next read or change retries — never an eviction (owner ruling, #547). A key
-  suppressed for a structurally-permanent reason (external, UAF, unsupported, sensitive) starts
-  NO demand revalidation — its cold path declines the Put by the same gate — and the skip is
+  suppressed because no refresh can replace its cell (unsupported kind, external-TTL cell, #1262)
+  starts NO demand revalidation, and the skip is
   counted (`known_stale_revalidation_skipped_total`, team ruling);
   a read that finds a revalidation slot (background or demand) already held is ABSORBED into that
   attempt and earns it ONE rerun if it settles still known-stale with no accepted write — the slot stays claimed across the

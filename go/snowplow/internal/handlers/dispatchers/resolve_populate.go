@@ -525,7 +525,7 @@ func resolveAndPopulateL1(ctx context.Context, inputs cache.ResolvedKeyInputs, s
 					slog.String("subsystem", "cache"),
 					slog.String("key_hash", key),
 					slog.String("handler", inputs.CacheEntryClass),
-					slog.String("effect", "never stored: every /call runs its write (#903 F1); the entry that stayed is not older than this resolve and its next change refreshes it (#1262)"),
+					slog.String("effect", "never stored: every /call runs its write (#903 F1); nothing was evicted: there was no entry, or it is not older than this resolve and its next change refreshes it (#1262)"),
 				)
 			}
 		case cache.PutReasonRequesterIdentity:
@@ -534,7 +534,7 @@ func resolveAndPopulateL1(ctx context.Context, inputs cache.ResolvedKeyInputs, s
 					slog.String("subsystem", "cache"),
 					slog.String("key_hash", key),
 					slog.String("handler", inputs.CacheEntryClass),
-					slog.String("effect", "never stored: the cell is shared by every caller with the same permissions (#1795); the entry that stayed is not older than this resolve and its next change refreshes it (#1262)"),
+					slog.String("effect", "never stored: the cell is shared by every caller with the same permissions (#1795); nothing was evicted: there was no entry, or it is not older than this resolve and its next change refreshes it (#1262)"),
 				)
 			}
 		case cache.PutReasonExternal:

@@ -78,8 +78,42 @@ func TestIssue1262_U2_TheNextChangeEndsTheSparing(t *testing.T) {
 			t.Fatalf("PRECONDITION: nothing changed since the body: evicted=%v marked=%v", evicted, marked)
 		}
 	}
-	Deps().bumpCoordinateGen(g383Dep, "ns", "somebody-else") // any watched object
+	Deps().bumpCoordinateGen(g383Dep, "ns", "somebody-else") // any object tracked as a dependency
 	if evicted, _ := c.DeclineRefresh(WithL1KeyContext(context.Background(), "k"), v, "k"); !evicted || c.Has("k") {
 		t.Fatal("RED #1262: a change came and the body is still spared")
+	}
+}
+
+// A plain write (a boot seed, an external-TTL page) takes the place of a cell just judged
+// and marked. The mark is made under the store lock, so the write must clear it there too:
+// cleared before, it would come back and stay on the new cell.
+func TestIssue1262_U3_APlainWriteClearsTheMarkOfTheCellItReplaces(t *testing.T) {
+	c := u1255Store(t)
+	resetRefreshTerminalForTest()
+	t.Cleanup(resetRefreshTerminalForTest)
+	in := &ResolvedKeyInputs{CacheEntryClass: "widgets", Name: "k"}
+	c.put("k", &ResolvedEntry{RawJSON: []byte(`{"old":1}`), Inputs: in})
+	NoteRefreshDecline("k", "external_touched", true)
+
+	c.mu.Lock() // the refresher is judging the old cell
+	done := make(chan bool, 1)
+	go func() { done <- c.put("k", &ResolvedEntry{RawJSON: []byte(`{"new":1}`), Inputs: in}) }()
+	for end := time.Now().Add(500 * time.Millisecond); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		if _, marked := RefreshSuppressedReason("k"); !marked {
+			break // cleared without the lock: the fault
+		}
+	}
+	NoteRefreshDecline("k", "external_touched", true)
+	c.mu.Unlock()
+	select {
+	case stored := <-done:
+		if !stored {
+			t.Fatal("PRECONDITION: the write was refused")
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("PRECONDITION: the write never ended")
+	}
+	if why, marked := RefreshSuppressedReason("k"); marked {
+		t.Fatalf("RED #1262: the new cell carries the mark of the one it replaced (%s)", why)
 	}
 }

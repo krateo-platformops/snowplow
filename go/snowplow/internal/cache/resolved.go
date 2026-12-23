@@ -1821,13 +1821,13 @@ func (c *ResolvedCacheStore) putPlain(ctx context.Context, provenanceKnown, outc
 	}
 	bytes, extrasHash := c.putPreamble(ctx, entry)
 	equalPrior := c.raLayerEqualPrior(key, entry) // #406: byte compare OFF c.mu
-	// 1.12.6 C4 (§6.4) — a real Put is by definition the "next real Put" a
-	// refresh suppression waits for: clear the marker (and the consecutive-
-	// decline counter) BEFORE taking the store lock. Two sync.Map deletes,
-	// no allocation, no refresher construction.
-	clearRefreshSuppression(key)
 
 	c.mu.Lock()
+	// 1.12.6 C4 (§6.4) — a real Put is by definition the "next real Put" a
+	// refresh suppression waits for: clear the marker. Under the lock, like the
+	// other writes (#1262): DeclineRefresh judges a cell and marks its key under
+	// it, so a mark made for the cell replaced here never stays on the new one.
+	clearRefreshSuppression(key)
 	// #189 — a plain (non-guarded) Put PRESERVES the key's current generation:
 	// replace-in-place keeps the live gen; a first Put over a tombstone adopts
 	// the tombstone's gen (and putCoreLocked drops the tombstone). Plain Put is

@@ -1119,8 +1119,8 @@ func (r *refresher) processNext(ctx context.Context) bool {
 		entry, ok = c.GetNoTouch(key)
 	}
 	// 1.12.6 C4 (§6.4) — SUPPRESSION consult, before the rate floor and
-	// before any resolve. A key marked refresh-by-traffic-only (K
-	// consecutive stage-error declines, or a structurally permanent decline)
+	// before any resolve. A key marked refresh-by-traffic-only (its cell is one
+	// no refresh can replace: an unsupported kind, an external-TTL cell, #1262)
 	// is Forgotten and skipped: no resolve, no WARN, the counter carries the
 	// rate. The marker is cleared by the next real Put of this key (a
 	// customer /call or the seed writes it), and by any eviction of it, so

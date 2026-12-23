@@ -57,9 +57,13 @@
 // old body, or stores the new one. So DeclineRefresh judges, evicts or marks in one step
 // under the store lock, and leaves no mark for a key with no cell.
 //
-// That refresh cannot run in circles. Nothing queues it but a change, a read or an open
-// tab's retry (at most one at a time, 1 s doubling to 60 s), and the first change of ANY
-// watched object moves the epoch, so the guard spares the same body no longer.
+// That refresh cannot run in circles: a refused one queues nothing itself. Another one
+// comes from a change; from a read (one attempt at a time, and reads during it earn one
+// immediate rerun, settleRevalSlot); from an open tab's own retries (1 s doubling to
+// 60 s); or from the reaper's pass, which queues a warm cell near its age limit once per
+// pass. And the guard spares the same body only while the epoch stands still: the next
+// event of ANY object that is tracked as a dependency moves it, this cell's or not. Not
+// every watched object is one: a changed Secret moves nothing (secrets_informer.go).
 //
 // THE SUBSCRIBER. A cell served stale to an armed tab has an open stale serve
 // (stale_push.go). Its eviction runs through removeElementLocked, whose
