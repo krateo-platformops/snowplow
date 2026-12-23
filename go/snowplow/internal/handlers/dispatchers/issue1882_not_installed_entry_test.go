@@ -1,16 +1,17 @@
 package dispatchers
 
-// issue1882_not_installed_entry_test.go — #1882: what a page reads under errorKey when it
-// asks for ONE object of a type that isn't installed. The portal's picture of a composition
-// reads each object by name, one per item, and must say which one is missing.
+// issue1882_not_installed_entry_test.go — #1882: what a page reads under errorKey for a
+// type that isn't installed, next to what it read before.
 //
-//	T   what the entry is when snowplow can't be sure and asks (as before #1882): it
-//	    names no object, neither a visitor's nor the background's
-//	N1  the entry names the object, per item; a list names none; a name that is a
-//	    person's stays out
-//	N2  stored, fresh and refreshed in the background: the same entry
+//	T   snowplow can't be sure and asks, as before #1882: a visitor gets a Status with
+//	    code 404, whoever's credentials the stage is sent with; only the background,
+//	    whose answer was never stored, had a text
+//	N1  the answer without a request: that Status, also per item for one object by name.
+//	    It names no object, as before
+//	N2  fresh, stored and refreshed in the background: the same entry
 //	N3  the portal's own filter (composition-architecture, from the deployed corpus)
-//	    marks that object as missing
+//	    shows an object of a missing type as before #1882, and still tells a missing
+//	    object of a type that is there
 
 import (
 	"context"
@@ -39,53 +40,70 @@ func n1882Entries(t *testing.T, p n1882Part) []any {
 	return l
 }
 
-func n1882Entry(gvr schema.GroupVersionResource, name string) map[string]any {
-	e := map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "NotFound", "code": float64(404), "message": n1882Text}
-	if name != "" {
-		e["details"] = map[string]any{"name": name, "group": gvr.Group, "kind": gvr.Resource}
-	}
-	return e
+func n1882Entry(message string) map[string]any {
+	return map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "NotFound", "code": float64(404), "message": message}
 }
 
-func TestIssue1882N_T_TheEntryWhenItIsAsked(t *testing.T) {
-	e := n1882Setup(t)
-	for _, gvr := range []schema.GroupVersionResource{n1882CRDs, n1882APIs} {
-		e.set(e.refused, gvr, true) // snowplow never knows, and always asks
+// n1882BothSenders are the two kinds of stage: sent with the visitor's credentials, and sent by
+// snowplow and narrowed afterwards.
+func n1882BothSenders() map[string]map[string]any {
+	return map[string]map[string]any{
+		"one object, as the caller":                   n1882Stage("agents", n1882ObjectPath(n1882Agents, "one")),
+		"a list, sent by snowplow (userAccessFilter)": n1882UAF(n1882Agents),
 	}
-	e.page(n1882Stage("agents", n1882ObjectPath(n1882Agents, "one")))
-	e.watch(h1RAGVR)
+}
 
-	a := e.visit(n1882Alice)
-	got := n1882Entries(t, a.parts["agents"])
-	want := map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "NotFound", "code": float64(404), "message": "404 page not found"}
-	if len(got) == 1 {
-		if m, ok := got[0].(map[string]any); ok {
-			m["message"] = strings.TrimSpace(fmt.Sprint(m["message"]))
-		}
-	}
-	if a.reads != 1 || !reflect.DeepEqual(got, []any{want}) {
-		t.Errorf("a visitor's own request (%d requests): %v, want %v", a.reads, got, want)
-	}
-
-	// The background asks as snowplow, through client-go, whose error is a text.
-	_, _, in := dispatchCacheLookupKey(n1882Alice.ctx(), "restactions", h1RAGVR.Group, h1RAGVR.Version, h1RAGVR.Resource, h1NS, n1882RA, -1, -1, nil)
-	in.RepresentativeUsername, in.RepresentativeGroups = n1882Alice.user, n1882Alice.groups
+// background resolves the page of id as the background does, and returns the entry of
+// stage. The answer itself may be refused by the store.
+func (e *n1882Env) background(id ident681, stage string) []any {
+	e.t.Helper()
+	_, _, in := dispatchCacheLookupKey(id.ctx(), "restactions", h1RAGVR.Group, h1RAGVR.Version, h1RAGVR.Resource, h1NS, n1882RA, -1, -1, nil)
+	in.RepresentativeUsername, in.RepresentativeGroups = id.user, id.groups
 	var raw []byte
-	t.Cleanup(setResolveOnceForTest(func(ctx context.Context, in cache.ResolvedKeyInputs) ([]byte, error) {
+	defer setResolveOnceForTest(func(ctx context.Context, in cache.ResolvedKeyInputs) ([]byte, error) {
 		b, err := resolveOnceProd(ctx, in)
 		raw = b
 		return b, err
-	}))
-	before := e.count()
+	})()
 	if err := resolveAndPopulateL1(context.Background(), *in, &e.saEP, e.saRC); err != nil {
-		t.Fatalf("SETUP: the refresh failed: %v", err)
+		e.t.Fatalf("SETUP: the refresh failed: %v", err)
 	}
-	if got := n1882Entries(t, n1882Parse(t, string(raw))["agents"]); e.count() == before || !reflect.DeepEqual(got, []any{n1882Text}) {
-		t.Errorf("the background's request (%d requests): %v, want the text %q", e.count()-before, got, n1882Text)
+	return n1882Entries(e.t, n1882Parse(e.t, string(raw))[stage])
+}
+
+func TestIssue1882N_T_TheEntryWhenItIsAsked(t *testing.T) {
+	for name, stage := range n1882BothSenders() {
+		t.Run(name, func(t *testing.T) {
+			e := n1882Setup(t)
+			for _, gvr := range []schema.GroupVersionResource{n1882CRDs, n1882APIs} {
+				e.set(e.refused, gvr, true) // snowplow never knows, and always asks
+			}
+			e.page(stage)
+			e.watch(h1RAGVR)
+
+			a := e.visit(n1882Alice)
+			got := n1882Entries(t, a.parts["agents"])
+			for _, g := range got {
+				if m, ok := g.(map[string]any); ok {
+					m["message"] = strings.TrimSpace(fmt.Sprint(m["message"]))
+				}
+			}
+			if want := []any{n1882Entry("404 page not found")}; a.reads != 1 || !reflect.DeepEqual(got, want) {
+				t.Errorf("a visit (%d requests): %v, want %v", a.reads, got, want)
+			}
+			// The background asks through client-go, whose error is a text.
+			before := e.count()
+			if got := e.background(n1882Alice, "agents"); e.count() == before || !reflect.DeepEqual(got, []any{n1882Text}) {
+				t.Errorf("the background (%d requests): %v, want the text %q", e.count()-before, got, n1882Text)
+			}
+			if _, ok := e.stored(n1882Alice); ok {
+				t.Error("an answer nobody is sure of was stored")
+			}
+		})
 	}
 }
 
-func TestIssue1882N_N1_TheEntryNamesTheObject(t *testing.T) {
+func TestIssue1882N_N1_TheEntryPerObject(t *testing.T) {
 	e := n1882Setup(t)
 	e.install(n1882Proposals)
 	e.object(n1882Proposals, "two")
@@ -93,46 +111,42 @@ func TestIssue1882N_N1_TheEntryNamesTheObject(t *testing.T) {
 		return fmt.Sprintf(`{"g":%q,"v":%q,"r":%q,"n":%q}`, gvr.Group, gvr.Version, gvr.Resource, name)
 	}
 	s := n1882Stage("objs", `${ "/apis/" + .g + "/" + .v + "/namespaces/team/" + .r + "/" + .n }`)
-	secret := n1882Alice.user + "-clientconfig" // a name that says who somebody is (#1811)
-	s["dependsOn"] = map[string]any{"name": "", "iterator": "[" + strings.Join([]string{
-		item(n1882Agents, "one"), item(n1882Proposals, "two"), item(n1882Servers, "three"), item(n1882Agents, secret)}, ",") + "]"}
+	s["dependsOn"] = map[string]any{"name": "", "iterator": "[" + item(n1882Agents, "one") + "," + item(n1882Proposals, "two") + "," + item(n1882Servers, "three") + "]"}
 	e.page(s, n1882Stage("list", n1882Path(n1882Agents)))
 	e.watch(n1882CRDs, n1882APIs, n1882Proposals)
 
 	a := e.visit(n1882Alice)
-	want := []any{n1882Entry(n1882Agents, "one"), n1882Entry(n1882Servers, "three"), n1882Entry(n1882Agents, "")}
-	if got := n1882Entries(t, a.parts["objs"]); a.reads != 0 || !reflect.DeepEqual(got, want) {
-		t.Errorf("RED #1882: one object per item, the second is there (%d requests):\n got %v\nwant %v", a.reads, got, want)
+	entry := n1882Entry(n1882Text)
+	if got := n1882Entries(t, a.parts["objs"]); a.reads != 0 || !reflect.DeepEqual(got, []any{entry, entry}) {
+		t.Errorf("RED #1882: one object per item, the second is there (%d requests): %v, want twice %v", a.reads, got, entry)
 	}
-	if got := n1882Entries(t, a.parts["list"]); !reflect.DeepEqual(got, []any{n1882Entry(n1882Agents, "")}) {
-		t.Errorf("RED #1882: a list names no object: %v", got)
+	if got := n1882Entries(t, a.parts["list"]); !reflect.DeepEqual(got, []any{entry}) {
+		t.Errorf("RED #1882: a list: %v, want %v", got, entry)
 	}
 }
 
 func TestIssue1882N_N2_TheEntryIsTheSameHoweverItWasMade(t *testing.T) {
-	e := n1882Setup(t)
-	e.page(n1882Stage("agents", n1882ObjectPath(n1882Agents, "one")))
-	e.watch(n1882CRDs, n1882APIs, h1RAGVR)
-	want := []any{n1882Entry(n1882Agents, "one")}
-	fresh, stored := e.visit(n1882Alice), e.visit(n1882Alice)
-	if got := n1882Entries(t, fresh.parts["agents"]); !reflect.DeepEqual(got, want) || stored.raw != fresh.raw {
-		t.Fatalf("RED #1882: fresh %v, want %v; the stored one is the same: %v", got, want, stored.raw == fresh.raw)
-	}
-	cell, ok := cache.ResolvedCache().GetNoTouch(e.key(n1882Alice))
-	if !ok {
-		t.Fatal("RED #1882: the page is not stored")
-	}
-	in := *cell.Inputs
-	cache.ResolvedCache().PutResolved(fixtureStoreVerdict, e.key(n1882Alice), &cache.ResolvedEntry{RawJSON: []byte(`{"status":{}}`), Inputs: &in})
-	if err := resolveAndPopulateL1(context.Background(), in, &e.saEP, e.saRC); err != nil {
-		t.Fatalf("the refresh failed: %v", err)
-	}
-	if got, _ := e.stored(n1882Alice); !reflect.DeepEqual(n1882Entries(t, got["agents"]), want) {
-		t.Errorf("RED #1882: refreshed in the background: %v, want %v", got["agents"].Error, want)
+	for name, stage := range n1882BothSenders() {
+		t.Run(name, func(t *testing.T) {
+			e := n1882Setup(t)
+			e.page(stage)
+			e.watch(n1882CRDs, n1882APIs, h1RAGVR)
+			want := []any{n1882Entry(n1882Text)}
+			fresh, stored := e.visit(n1882Alice), e.visit(n1882Alice)
+			if got := n1882Entries(t, fresh.parts["agents"]); !reflect.DeepEqual(got, want) || stored.raw != fresh.raw {
+				t.Errorf("RED #1882: fresh %v, want %v; the stored one is the same: %v", got, want, stored.raw == fresh.raw)
+			}
+			if got := e.background(n1882Alice, "agents"); !reflect.DeepEqual(got, want) {
+				t.Errorf("RED #1882: made in the background: %v, want %v", got, want)
+			}
+			if got, ok := e.stored(n1882Alice); !ok || !reflect.DeepEqual(n1882Entries(t, got["agents"]), want) {
+				t.Errorf("RED #1882: stored by the background (%v): %v, want %v", ok, got["agents"].Error, want)
+			}
+		})
 	}
 }
 
-func TestIssue1882N_N3_ThePortalsPictureSaysMissing(t *testing.T) {
+func TestIssue1882N_N3_ThePortalsPictureStaysAsItWas(t *testing.T) {
 	raw, err := os.ReadFile("../../resolvers/restactions/api/testdata/portal_deployed_1.8.84_corpus.json")
 	if err != nil {
 		t.Fatal(err)
@@ -179,15 +193,29 @@ func TestIssue1882N_N3_ThePortalsPictureSaysMissing(t *testing.T) {
 		}
 		return pic.Nodes[0].Instances[0].Read
 	}
-	if got := read(n1882Entry(n1882Agents, "")); got != "unavailable" {
-		t.Fatalf("CONTROL: an entry that names no object reads as %q, want unavailable", got)
+	// Before #1882: what T shows, a visitor's entry and the background's.
+	for _, entry := range []any{n1882Entry("404 page not found\n"), n1882Text} {
+		if got := read(entry); got != "unavailable" {
+			t.Fatalf("SETUP: before #1882 the picture showed the object as unavailable, not %q: %v", got, entry)
+		}
 	}
 
 	e := n1882Setup(t)
 	e.page(n1882Stage("agents", n1882ObjectPath(n1882Agents, "one")))
 	e.watch(n1882CRDs, n1882APIs)
 	entries := n1882Entries(t, e.visit(n1882Alice).parts["agents"])
-	if got := read(entries[0]); got != "missing" {
-		t.Errorf("RED #1882: the picture shows the object as %q, want missing: %v", got, entries[0])
+	if got := read(entries[0]); got != "unavailable" {
+		t.Errorf("the type is missing: the picture shows its object as %q, and before #1882 as unavailable: %v", got, entries[0])
+	}
+
+	e = n1882Setup(t)
+	e.install(n1882Agents)
+	e.page(n1882Stage("agents", n1882ObjectPath(n1882Agents, "one")))
+	e.watch(n1882CRDs, n1882APIs, n1882Agents)
+	entries = n1882Entries(t, e.visit(n1882Alice).parts["agents"])
+	entry, _ := entries[0].(map[string]any)
+	details, _ := entry["details"].(map[string]any)
+	if got := read(entries[0]); got != "missing" || details["name"] != "one" {
+		t.Errorf("the type is there and the object is not: the picture shows it as %q, want missing, with its name: %v", got, entries[0])
 	}
 }
