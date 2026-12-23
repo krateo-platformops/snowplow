@@ -28,7 +28,7 @@ import (
 func TestListCell854_F3dTwin_RefreshDrainsWithNoStoreWriteAndTheMarkRetires(t *testing.T) {
 	t.Cleanup(cache.SetListCellAnchoringForTest(true))
 	var bootBody uint64
-	dialsB, dialsC, put := h643F3dRun(t, h643F3dRefresh, func() {
+	dialsB, dialsC, put := h643F3dRun(t, h643F3dRefresh, false, func() {
 		// Runs after the boot pass, before the deletes: the boot generation.
 		for _, k := range cache.ResolvedCache().KeysForTest() {
 			if e, ok := cache.ResolvedCache().GetNoTouch(k); ok && e.ListCell() != nil {

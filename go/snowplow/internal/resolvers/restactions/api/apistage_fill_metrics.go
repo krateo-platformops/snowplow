@@ -109,11 +109,14 @@ const (
 	// that stopped trusting itself (servability epoch, lost event, type event,
 	// divergence): the full fill re-anchors it.
 	contentFillReanchor
+	// contentFillChanged — #1928: the stored copy is a plain one and its object (or
+	// list) has changed since it was read.
+	contentFillChanged
 	contentFillReasons
 )
 
 // contentFillReasonNames is the closed `reason` key set, in enum order.
-var contentFillReasonNames = [contentFillReasons]string{"absent", "known_stale", "refresh_forced", "reanchor"}
+var contentFillReasonNames = [contentFillReasons]string{"absent", "known_stale", "refresh_forced", "reanchor", "changed"}
 
 func (r contentFillReason) String() string {
 	if r >= contentFillReasons {

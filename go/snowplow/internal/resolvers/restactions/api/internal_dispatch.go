@@ -286,9 +286,13 @@ func internalDispatchServesUnnarrowed(ctx context.Context) bool {
 // momentarily-incoherent snapshot during a whole-shard swap, is NOT exposed
 // by any per-call signal and is NOT covered here. EvaluateRBAC already
 // declines to CACHE a deny for exactly this reason (evaluate.go — "NEVER
-// cache a deny"), so a transient wrong-deny self-heals on the next refresh
-// cycle rather than pinning. Inventing a per-call incoherence signal was out
-// of scope (do-not-guess); flagged for a follow-up.
+// cache a deny"). What a cell stored from such a deny relies on is its KEY, not a
+// later refresh: since #1883 a refused list is no dependency of the cell, so no
+// refresh may ever come. The deny is stored under the RBAC class of that moment,
+// and the rebuild that corrects it moves the class of everyone it concerns
+// (dispatchers/issue1883_refusal_window_test.go evaluates inside the rebuild, at
+// each of its steps). Inventing a per-call incoherence signal was out of scope
+// (do-not-guess).
 func internalDispatchRBACSnapshotUnpublished() bool {
 	if cache.Disabled() {
 		// cache=off narrows via a live SelfSubjectAccessReview against the

@@ -26,6 +26,17 @@
 // Events AFTER the dequeue are not this refresh's obligation: they re-mark the
 // key (another dequeue), and the outer resolve's #375 Put-check remarks a Put
 // that raced them. Nothing about that changes here.
+//
+// EVERY READER, NOT ONLY THE REFRESHER (#1928). An answer that is stored for the first
+// time after a change is never marked by that change. If it was built from a copy read
+// before the change, nothing corrects it. So a request, a prewarm and a refresh that
+// something else triggered take a plain copy only while its object (or list) has not
+// changed since the copy was read (AcceptContentCopy). Their clock is the start of the
+// resolve that stored the copy, which every write of a content copy records
+// (putPreamble) and which lies before its read. It is not ContentAsOf: that one also says
+// whether a refresh may keep the copy, and stays unknown for copies a refresh must
+// replace. A list that follows events (list_cell.go) is brought up to date for every
+// reader instead.
 package cache
 
 import (
@@ -89,6 +100,109 @@ func ContentStampCovers(gvr schema.GroupVersionResource, namespace, name string,
 		return false
 	}
 	return Deps().gvrLastTypeBumpSeq(gvr) <= asOf
+}
+
+// AcceptContentCopy reports whether a plain content copy still holds what its object (gvr,
+// namespace, name; name "" = the list) is now: nothing has changed since the resolve that
+// stored it began. A copy that recorded no beginning is not accepted.
+//
+// An accepted copy sets the floor its reader's own write is checked against (NoteContentAsOf).
+func AcceptContentCopy(ctx context.Context, e *ResolvedEntry, gvr schema.GroupVersionResource, namespace, name string) bool {
+	if e == nil || !e.hasResolveStart || ContentCoordinateMovedSince(gvr, namespace, name, e.resolveStart) ||
+		ContentTypeChanged(e, gvr) {
+		return false
+	}
+	NoteContentAsOf(ctx, gvr, namespace, name, e.resolveStart)
+	return true
+}
+
+// ContentTypeChanged reports whether e's type went away, or came, after the resolve that
+// stored e began. For a type that went away e is no input for anybody, also not for a
+// customer who may be shown an old copy that is about to be replaced (#710): its refresh is
+// answered from the type's informer, which is gone, so the replacement never comes (#1921).
+func ContentTypeChanged(e *ResolvedEntry, gvr schema.GroupVersionResource) bool {
+	return e != nil && Deps().gvrLastTypeBumpSeq(gvr) > e.resolveStart
+}
+
+// NoteContentAsOf tells the resolves of ctx that what they read for (gvr, namespace,
+// name) is as old as asOf, although they began later. Their write is then refreshed after
+// any event since asOf, not only after one since their own beginning (depGenSink.asOf).
+//
+// It matters for the moment in which an event has its number and has not reached its
+// object's bucket yet (bumpCoordinateGen). A resolve that begins then has the event's own
+// number as its beginning: it can still accept a copy from before the event, and its write
+// would not count the event as later.
+func NoteContentAsOf(ctx context.Context, gvr schema.GroupVersionResource, namespace, name string, asOf uint64) {
+	if name == "" {
+		name = listWildcard
+	}
+	noteCopyAge(ctx, DepKey{GVR: gvr, Namespace: namespace, Name: name}, asOf)
+}
+
+func noteCopyAge(ctx context.Context, dk DepKey, asOf uint64) {
+	for s := depGenSinkFromContext(ctx); s != nil; s = s.parent {
+		s.mu.Lock()
+		if cur, ok := s.asOf[dk]; !ok || asOf < cur {
+			if s.asOf == nil {
+				s.asOf = make(map[DepKey]uint64, 1)
+			}
+			s.asOf[dk] = asOf
+		}
+		s.mu.Unlock()
+	}
+}
+
+// CopyAges is how old the copies were that a resolve was built from, for those of its
+// dependencies whose copy was read before the resolve began (NoteContentAsOf). A resolve
+// memo keeps it with the answer: the answer's own stamp says only when the resolve began.
+// Immutable; nil means none.
+type CopyAges struct {
+	deps []DepKey
+	asOf []uint64
+}
+
+// CopyAgesFromContext collects the ages noted on ctx's resolve for deps that lie before
+// stamp. deps are the answer's own; the resolve around it may have noted others.
+func CopyAgesFromContext(ctx context.Context, deps []DepKey, stamp uint64) *CopyAges {
+	s := depGenSinkFromContext(ctx)
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var a *CopyAges
+	for _, dk := range deps {
+		if asOf, ok := s.asOf[dk]; ok && asOf < stamp {
+			if a == nil {
+				a = &CopyAges{}
+			}
+			a.deps, a.asOf = append(a.deps, dk), append(a.asOf, asOf)
+		}
+	}
+	return a
+}
+
+// moved reports whether one of the dependencies has changed since its copy was read.
+func (a *CopyAges) moved() bool {
+	if a == nil {
+		return false
+	}
+	for i, dk := range a.deps {
+		if Deps().depMovedSince(dk, a.asOf[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+// replay notes the ages on the resolves of ctx, which take the answer over.
+func (a *CopyAges) replay(ctx context.Context) {
+	if a == nil {
+		return
+	}
+	for i, dk := range a.deps {
+		noteCopyAge(ctx, dk, a.asOf[i])
+	}
 }
 
 // gvrLastTypeBumpSeq returns the seq of the last type-level event on gvr, 0 when

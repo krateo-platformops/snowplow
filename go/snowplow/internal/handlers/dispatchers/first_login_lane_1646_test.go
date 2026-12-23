@@ -264,9 +264,8 @@ func TestL1646_EndToEnd_SecretAdd_BuildsLandingBeforeTheFirstCall_AndTheEngineNe
 		t.Fatalf("metrics: enqueued=%d started=%d completed=%d handed_back=%d",
 			laneEnqueued.Load(), laneStarted.Load(), laneCompleted.Load(), laneHandedBack.Load())
 	}
-	if n := laneSecretToComplete.n.Load(); n != 1 {
-		t.Fatalf("secret_to_complete observations = %d", n)
-	}
+	// Observed just after completed is counted.
+	l1646WaitFor(t, "the one secret_to_complete observation", func() bool { return laneSecretToComplete.n.Load() == 1 })
 }
 
 func TestL1646_TheLaneBuildsTheLoggedInClassesOwnHomePage(t *testing.T) {
@@ -508,6 +507,8 @@ func TestL1646_AFailedClassIsHandedBackToTheEngine_NothingLost(t *testing.T) {
 	if _, ok := cache.DrainPendingLearnedClasses()[key]; !ok {
 		t.Fatalf("a handed-back class must be pending for the engine")
 	}
+	// Counted just after the release, which is what `handed` signals.
+	l1646WaitFor(t, "the hand-back to be counted", func() bool { return laneHandedBack.Load() == 1 })
 	if laneHandedBack.Load() != 1 || laneCompleted.Load() != 0 {
 		t.Fatalf("handed_back=%d completed=%d", laneHandedBack.Load(), laneCompleted.Load())
 	}
@@ -549,7 +550,8 @@ func TestL1646_ABootTimeClassIsNotTakenByTheLane(t *testing.T) {
 	env := l1646Setup(t, "newbie")
 	env.lane.ready = func() bool { return false } // booting: the boot seed reads the whole registry
 	l1646Login(t, env, "newbie")
-	l262WaitLearned(t, 1)
+	// The class is registered before the hook runs: wait for the lane's own decision.
+	l1646WaitFor(t, "the lane to refuse the class", func() bool { return cache.FirstLoginLaneStatsSnapshot().RejectedNotReady == 1 })
 	if laneEnqueued.Load() != 0 || cache.FirstLoginLaneOwns(cache.LearnedClassKey("newbie", []string{l262Group})) {
 		t.Fatalf("L6 RED: the lane took a class registered before readiness")
 	}
@@ -560,7 +562,8 @@ func TestL1646_NoHarvestedLandingSet_IsLeftToTheEngine(t *testing.T) {
 	env.deps.navHarv = newNavWidgetHarvester()
 	env.lane.deps = env.deps
 	l1646Login(t, env, "newbie")
-	l262WaitLearned(t, 1)
+	// The class is registered before the hook runs: wait for the lane's own decision.
+	l1646WaitFor(t, "the lane to leave the class to the engine", func() bool { return laneNoUnits.Load() == 1 })
 	if laneEnqueued.Load() != 0 || laneNoUnits.Load() != 1 {
 		t.Fatalf("enqueued=%d no_units=%d", laneEnqueued.Load(), laneNoUnits.Load())
 	}

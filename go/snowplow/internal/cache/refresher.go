@@ -422,7 +422,6 @@ func refresherSingleton() *refresher {
 			normalStamps:      normalStamps,
 			clusterListStamps: clStamps,
 			viewedStamps:      vStamps,
-			clusterListQueue:  newRefresherTierQueue("refresher_cluster_list", clRL, work, clStamps, nil),
 			inFlightKeys:      map[string]bool{},
 			handlers:          map[string]RefreshFunc{},
 			resolveLatency:    newP2Quantile(0.95),
@@ -433,7 +432,8 @@ func refresherSingleton() *refresher {
 		r.queue = newRefresherTierQueue("refresher_normal", rl, work, normalStamps, func(q workqueue.TypedInterface[string]) workqueue.TypedInterface[string] {
 			return &shutdownNotifyingQueue{TypedInterface: q, onShutDown: r.wakeReservedOnShutdown}
 		})
-		r.viewedQueue = newViewedQueue(vRL, r.wakeViewed, work, vStamps)
+		r.viewedQueue = newPriorityTierQueue("refresher_viewed", vRL, r.wakeViewed, work, vStamps)
+		r.clusterListQueue = newPriorityTierQueue("refresher_cluster_list", clRL, r.wakeClusterList, work, clStamps)
 		r.viewedDeferral = newFloorDeferral(r, tierViewed)
 		r.unviewedDeferral = newFloorDeferral(r, tierNormal)
 		refresherInstance.Store(r)
@@ -940,8 +940,8 @@ func EnqueueRefresh(l1Key string) {
 // it first); the loser's Get blocks. That is a correctness wash — the
 // loser still drains the next available item from EITHER tier on the
 // next iteration. NO key is lost; the priority property is preserved
-// in expectation (every cluster_list arrival wakes at least one worker
-// that will Get it on its next loop iteration).
+// (every cluster_list arrival wakes a worker blocked in the normal Get, #800, and
+// a busy one probes the tier on its next iteration).
 func (r *refresher) processNext(ctx context.Context) bool {
 	// Source selection (refresher_viewed.go nextDequeue): the VIEWED tier first
 	// (#765: cells open on a page), then cluster_list (Path 3.2), then the
@@ -965,18 +965,16 @@ func (r *refresher) processNext(ctx context.Context) bool {
 			return false
 		}
 		if key == viewedWakeKey {
-			// #765 idle wake: back to the viewed probe; wake the next idle worker
-			// while more viewed keys wait — but only when the reservation has a
-			// slot for it (#799 B3: re-adding with every slot full made the
+			// #765, #800 idle wake: back to the priority tiers; wake the next idle
+			// worker while more keys wait there — for a viewed key only when the
+			// reservation has a slot for it (#799 B3: re-adding with every slot full made the
 			// reserved worker busy-spin on the wake key). The worker that frees a
 			// slot re-probes the viewed tier itself. #1069 — the wake key is not a turn: lastViewed
 			// stays as it was, so p=1 alternation counts only real dequeues.
 			r.leftNormalGet(true)
 			r.normalStamps.take(key) // #1070: the wake key is no refresh; drop its stamp
 			r.queue.Done(key)
-			if r.viewedQueue != nil && r.viewedQueue.Len() > 1 {
-				r.wakeViewed()
-			}
+			r.wakeNextIdle()
 			return true
 		}
 		r.leftNormalGet(false)    // the slot is held until this key's Done

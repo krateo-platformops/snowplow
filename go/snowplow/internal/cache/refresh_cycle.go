@@ -306,6 +306,7 @@ func noteRefreshPut(ctx context.Context, key, class string, identical bool, now 
 	if c := refreshCycleStats.puts[[3]string{refreshCycleClass(class), tier, content}]; c != nil {
 		c.Add(1)
 	}
+	noteRefreshPutTrigger(ctx, identical) // #1883: the same Put, by what asked for it
 	if rc == nil {
 		return
 	}
@@ -488,6 +489,7 @@ func ResetRefreshCycleForTest() {
 			h.reset()
 		}
 	}
+	resetRefreshPutTriggers()
 }
 
 // ── expvar ───────────────────────────────────────────────────────────────────
@@ -522,6 +524,9 @@ func registerRefreshCycleExpvar() {
 		}))
 		expvar.Publish("snowplow_refresh_broadcaster_put_to_frame_ms", expvar.Func(func() any {
 			return refreshCycleHistsExpvar(RefreshCycleStatsSnapshot().PutToFrame)
+		}))
+		expvar.Publish("snowplow_refresh_cycle_put_by_trigger", expvar.Func(func() any { // #1883
+			return RefreshPutTriggerSnapshot()
 		}))
 	})
 }

@@ -77,7 +77,10 @@ var cacheAllow443 = map[string]cacheClass443{
 	"NarrowScope.MarkUntracked":                    readOnly443,
 	"NarrowScope.Widgets":                          readOnly443,     // #1687: a copy of the widgets recorded under the key
 	"RegisterNarrowWidget":                         gatedInCache443, // #1687: gated on Inert; adds the widget's templates to the key's scope
-	"ResourceWatcher.IsRegistered":                 readOnly443,     // #603: the commit asks whether a GVR has an informer
+	"NoteUnreadList":                               gatedInCache443, // #1883: metadata on the key's own resolve
+	"UnreadLists":                                  readOnly443,
+	"ReplayUnreadLists":                            readOnly443, // #1883: per-resolve state, each note through NoteUnreadList
+	"ResourceWatcher.IsRegistered":                 readOnly443, // #603: the commit asks whether a GVR has an informer
 	"CommitWhyOfAnalysis":                          readOnly443,
 	"DepTracker.ReplayEdgesWithStates":             gatedInCache443, // #765 B: ReplayEdges carrying the producer's interest states
 	"DepTracker.ReleaseUnstored":                   gatedInCache443, // #890/#893: strips a non-resident key's edges at a resolve's end; returns under Inert
@@ -209,6 +212,9 @@ var cacheAllow443 = map[string]cacheClass443{
 	"ContentCoordinateMovedSince": readOnly443,
 	// #765 — the content stamp: pure seq reads/compares.
 	"ContentStampCovers": readOnly443, "RefreshTriggerAsOf": readOnly443,
+	// #1928 — the age of a content copy, compared and noted on the resolve's own sinks.
+	"AcceptContentCopy": readOnly443, "NoteContentAsOf": readOnly443, "CopyAgesFromContext": readOnly443,
+	"ContentTypeChanged":         readOnly443, // #1921: a seq compare
 	"ViewedRefreshFromContext":   readOnly443, // #799 fix 1: a ctx read
 	"DemandRevalidationDeadline": readOnly443,
 	// #710 PR-2a — the content-fill admission gate reads the shared ceiling and
@@ -404,14 +410,14 @@ var cacheAllow443 = map[string]cacheClass443{
 // callerAllow443: for each gatedAtCaller symbol, the "<file>:<func>" sites
 // allowed to use it. Each listed function must contain a cache.Inert check.
 var callerAllow443 = map[string][]string{
-	"ServeCell":                                   {"apistage.go:apistageContentServeAttempt", "apistage_stale_debt.go:serveStaleWithDebt", "ra_full_list.go:raFullListServe"},
-	"ServeCellAccept":                             {"apistage.go:apistageContentServeAttempt"},
-	"BeginListCell":                               {"apistage.go:apistageContentServeAttempt"},
-	"ListCellFill.Anchor":                         {"apistage.go:apistageContentServeAttempt"},
-	"ListCellFill.Abandon":                        {"apistage.go:apistageContentServeAttempt"},
-	"NewListCellEntry":                            {"apistage.go:apistageContentServeAttempt"},
-	"ListCell.AttachStore":                        {"apistage.go:apistageContentServeAttempt"},
-	"ListCell.Close":                              {"apistage.go:apistageContentServeAttempt"},
+	"ServeCell":                                   {"ra_full_list.go:raFullListServe"},
+	"ServeCellAccept":                             {"apistage.go:apistageContentServeAttempt", "apistage_stale_debt.go:serveStaleWithDebt"},
+	"BeginListCell":                               {"apistage.go:apistageContentServeAttempt", "cluster_list.go:populateClusterListCellSync"},
+	"ListCellFill.Anchor":                         {"apistage.go:apistageContentServeAttempt", "cluster_list.go:populateClusterListCellSync"},
+	"ListCellFill.Abandon":                        {"apistage.go:apistageContentServeAttempt", "cluster_list.go:populateClusterListCellSync"},
+	"NewListCellEntry":                            {"apistage.go:apistageContentServeAttempt", "cluster_list.go:populateClusterListCellSync"},
+	"ListCell.AttachStore":                        {"apistage.go:apistageContentServeAttempt", "cluster_list.go:populateClusterListCellSync"},
+	"ListCell.Close":                              {"apistage.go:apistageContentServeAttempt", "cluster_list.go:populateClusterListCellSync"},
 	"ResolvedEntry.NoteHitter":                    {"ra_full_list.go:raFullListServe"},
 	"ResolvedCacheStore.ForgetRAFullListConsumer": {"ra_full_list.go:raFullListServe"},
 	"AddNavigationDiscoveredGroup":                {"resolve.go:lazyRegisterInnerCallPaths"},

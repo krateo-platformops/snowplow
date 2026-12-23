@@ -1534,7 +1534,16 @@ func registerDenialOnlyInstruments(m metric.Meter) error {
 	if err != nil {
 		return err
 	}
+	listDeps, err := m.Int64ObservableCounter("snowplow_list_dependency_total",
+		metric.WithDescription("Lists a RESTAction stage names and its cell gets no dependency on (#1883), by outcome: refused (snowplow refused the list to the requester from the RBAC rules, so the cache key covers the answer), empty_plan (the stage's iterator yielded nothing, no request was sent, and every read of the resolve can refresh the cell), kept_for_gap (no request was sent, but the edge is kept because one of those reads cannot, and the iterator may come from it), and by reason for the last: no_dependency (a discovery document, another cluster), no_informer, apiserver_refused (a 403 snowplow's RBAC evaluation does not explain), nested (an object resolved in process); none otherwise."))
+	if err != nil {
+		return err
+	}
 	_, err = m.RegisterCallback(func(_ context.Context, o metric.Observer) error {
+		for _, c := range restactionsapi.ListDependencySnapshot() {
+			o.ObserveInt64(listDeps, int64(c.Count), metric.WithAttributes(
+				attribute.String("outcome", c.Outcome), attribute.String("reason", c.Reason)))
+		}
 		for _, c := range cache.DenialOnlyPutSnapshot() {
 			o.ObserveInt64(denialOnly, int64(c.Count), metric.WithAttributes(attribute.String("site", c.Site)))
 		}
@@ -1543,7 +1552,7 @@ func registerDenialOnlyInstruments(m metric.Meter) error {
 			o.ObserveInt64(predial, int64(c.Count), metric.WithAttributes(attribute.String("outcome", c.Outcome)))
 		}
 		return nil
-	}, denialOnly, epoch, predial)
+	}, denialOnly, epoch, predial, listDeps)
 	return err
 }
 

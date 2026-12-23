@@ -69,6 +69,11 @@ const skeletonSentinel = "\x00tpl\x00"
 // ParseAPIServerListDepSkeleton reconstructs the STATIC apiserver LIST-dep
 // coordinate from a (JQ-templated) stage path — the #279 C3 empty-fan fix.
 //
+// Since #1883 the edge this coordinate names is recorded only when one of the
+// iterator's sources cannot refresh the cell itself (restactions/api
+// read_edges.go readGaps); otherwise the coordinate is only counted. The rest of
+// this comment is why #279 recorded it always.
+//
 // WHY (TRACED to resolve.go collapseOrFanoutPlan): when an iterator stage fans
 // over ZERO items, createRequestOptions returns no request options, so the
 // per-call edge-3 recorder (resolve.go's `for i := range tmp` loop, which parses
