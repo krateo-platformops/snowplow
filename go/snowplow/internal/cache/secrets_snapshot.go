@@ -54,6 +54,7 @@ import (
 	"log/slog"
 	"runtime/debug"
 	"sync/atomic"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 )
@@ -109,8 +110,8 @@ func SecretsSnapshotLoad() *SecretsSnapshot {
 
 // scheduleSecretsRebuild flips the dirty bit; if no rebuild is in
 // flight, spawns ONE goroutine that drains the bit by looping:
-// rebuild → check dirty → if dirty rebuild again. Exits cleanly when
-// dirty is false on the post-rebuild re-check.
+// rebuild → check dirty → if dirty rebuild again. Exits when dirty is
+// false on a check made after the slot is released (runSecretsRebuildLoop).
 //
 // Bounded goroutines: at most one in-flight rebuild goroutine.
 // Mirrors scheduleRBACRebuild (rbac_snapshot.go:206) precisely.
@@ -132,36 +133,121 @@ func scheduleSecretsRebuild() {
 		return
 	}
 
-	go func() {
-		defer secretsRebuildLock.Store(false)
-		// Panic-recovering: a rebuild that crashes must not poison
-		// the writer slot for the rest of the process. Recover,
-		// log loudly, re-mark dirty so the NEXT event re-acquires
-		// and retries. Mirrors rbac_snapshot.go:224-233.
-		defer func() {
-			if r := recover(); r != nil {
-				secretsRebuildDirty.Store(true)
-				// log-ctx-waiver: worker: the debounced Secrets snapshot rebuild goroutine
-				slog.Error("cache.secrets.snapshot.rebuild_panic",
-					slog.String("subsystem", "cache"),
-					slog.Any("recovered", r),
-					slog.String("stack", string(debug.Stack())),
-				)
-			}
-		}()
+	go runSecretsRebuildLoop()
+}
 
-		// Loop until dirty is false on a fresh check AFTER a
-		// rebuild. Each iteration clears dirty BEFORE rebuilding so
-		// events arriving MID-rebuild re-flip it and force another
-		// iteration. (Clearing AFTER would lose those events.)
-		for {
-			secretsRebuildDirty.Store(false)
-			rebuildSecretsSnapshot()
-			if !secretsRebuildDirty.Load() {
-				return
-			}
+// runSecretsRebuildLoop is the single writer; it holds the slot
+// (secretsRebuildLock) whenever it rebuilds.
+//
+// NO LOST WAKEUP: the pattern of runRBACRebuildLoop (rbac_snapshot.go, #687),
+// where the reasoning is written out. A change to one belongs in the other. The
+// slot is released FIRST and dirty is checked again AFTER that: an event whose
+// scheduler found the slot taken set dirty before the release, so this check
+// sees it. Without it, an event that landed between the last check and the
+// release was not in the snapshot until the next Secret event, and since #1934
+// the snapshot is what says that a sign-in was ended.
+//
+// A rebuild that panicked is retried by the same check, after the RBAC loop's
+// bounded backoff, so one that panics every time cannot spin.
+func runSecretsRebuildLoop() {
+	panicBackoff := time.Duration(0)
+	for {
+		if drainSecretsRebuild() {
+			panicBackoff = nextRBACRebuildPanicBackoff(panicBackoff)
+		} else {
+			panicBackoff = 0
+		}
+		if h := secretsRebuildExitHookForTest.Load(); h != nil {
+			(*h)() // after the last dirty check, before the release
+		}
+		secretsRebuildLock.Store(false)
+		if !secretsRebuildDirty.Load() {
+			return
+		}
+		if panicBackoff > 0 {
+			time.Sleep(panicBackoff)
+		}
+		if !secretsRebuildLock.CompareAndSwap(false, true) {
+			return // another scheduler owns the slot and will see dirty
+		}
+	}
+}
+
+// publishSecretsSnapshotUnderSlot is the SYNCHRONOUS form of
+// scheduleSecretsRebuild: it returns once its rebuild has published, or has
+// panicked; the loop then retries it. The first snapshot takes the same slot as
+// every later one, so there is one writer.
+func publishSecretsSnapshotUnderSlot() {
+	secretsRebuildDirty.Store(true)
+	for !secretsRebuildLock.CompareAndSwap(false, true) {
+		time.Sleep(time.Millisecond)
+	}
+	drainSecretsRebuild()
+	secretsRebuildLock.Store(false)
+	if secretsRebuildDirty.Load() { // after the release, as in the loop
+		scheduleSecretsRebuild()
+	}
+}
+
+// drainSecretsRebuild rebuilds until dirty is false on a fresh check after a
+// rebuild. Each iteration clears dirty BEFORE rebuilding, so events arriving
+// MID-rebuild force another one (clearing AFTER would lose them). Returns true
+// when a rebuild panicked: the panic is recovered and logged, and dirty is set
+// again so that the caller retries.
+func drainSecretsRebuild() (panicked bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			panicked = true
+			secretsRebuildDirty.Store(true)
+			// log-ctx-waiver: worker: the debounced Secrets snapshot rebuild goroutine
+			slog.Error("cache.secrets.snapshot.rebuild_panic",
+				slog.String("subsystem", "cache"),
+				slog.Any("recovered", r),
+				slog.String("stack", string(debug.Stack())),
+			)
 		}
 	}()
+	for {
+		secretsRebuildDirty.Store(false)
+		rebuildSecretsSnapshot()
+		if !secretsRebuildDirty.Load() {
+			return false
+		}
+	}
+}
+
+// secretsRebuildExitHookForTest, when non-nil, runs between the rebuild loop's
+// last dirty check and the release of the slot. Tests only.
+var secretsRebuildExitHookForTest atomic.Pointer[func()]
+
+// SetSecretsRebuildExitHookForTest installs (or, with nil, removes) that hook.
+// Tests only.
+func SetSecretsRebuildExitHookForTest(fn func()) {
+	if fn == nil {
+		secretsRebuildExitHookForTest.Store(nil)
+		return
+	}
+	secretsRebuildExitHookForTest.Store(&fn)
+}
+
+// secretsRebuildHookForTest, when non-nil, runs at the beginning of every
+// rebuild. Tests only.
+var secretsRebuildHookForTest atomic.Pointer[func()]
+
+// SetSecretsRebuildHookForTest installs (or, with nil, removes) that hook.
+// Tests only.
+func SetSecretsRebuildHookForTest(fn func()) {
+	if fn == nil {
+		secretsRebuildHookForTest.Store(nil)
+		return
+	}
+	secretsRebuildHookForTest.Store(&fn)
+}
+
+// SecretsRebuildStateForTest reports whether a rebuild holds the slot and
+// whether one is asked for. Tests only.
+func SecretsRebuildStateForTest() (running, pending bool) {
+	return secretsRebuildLock.Load(), secretsRebuildDirty.Load()
 }
 
 // rebuildSecretsSnapshot walks the Secrets indexer once and publishes
@@ -176,6 +262,9 @@ func scheduleSecretsRebuild() {
 //     so reaching here with a nil indexer is a wiring regression.
 //   - Indexer item is not a *corev1.Secret: skipped with a WARN.
 //     Defensive; the typed factory guarantees the type assertion.
+//
+// Only drainSecretsRebuild calls it, with the slot held: one writer. A test
+// reads the package's sources for that.
 func rebuildSecretsSnapshot() {
 	ind := secretsInformerIndexer()
 	if ind == nil {
@@ -184,6 +273,9 @@ func rebuildSecretsSnapshot() {
 		return
 	}
 
+	if h := secretsRebuildHookForTest.Load(); h != nil {
+		(*h)()
+	}
 	items := ind.List()
 	snap := &SecretsSnapshot{
 		ByName: make(map[string]*corev1.Secret, len(items)),
@@ -246,17 +338,10 @@ func goTypeOfSecret(obj interface{}) string {
 // Used only by tests that build snapshots manually (e.g. the
 // AC-D2.5 race test, the AC-D2.12 pre-readiness fallback test).
 // Production code MUST NOT call this — production publishes go
-// through scheduleSecretsRebuild → rebuildSecretsSnapshot only.
+// through the slot only: scheduleSecretsRebuild or
+// publishSecretsSnapshotUnderSlot. It takes no slot itself.
 func PublishSecretsSnapshotForTest(s *SecretsSnapshot) {
 	publishSecretsSnapshot(s)
-}
-
-// RebuildSecretsSnapshotForTest publicly exposes a synchronous
-// snapshot rebuild for tests. Production code uses
-// scheduleSecretsRebuild (asynchronous, bounded, dirty-flag-
-// coalesced) — never this.
-func RebuildSecretsSnapshotForTest() {
-	rebuildSecretsSnapshot()
 }
 
 // ResetSecretsSnapshotForTest clears the published snapshot and the
