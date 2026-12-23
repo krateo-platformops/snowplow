@@ -84,7 +84,7 @@ func TestIssue1801_Check_OwnedWithoutCredentialIsNoCredential(t *testing.T) {
 		name   string
 		groups []string
 	}{{"session", nil}, {"step-up", []string{StepUpGroup}}} {
-		cred := Select(jwtutil.UserInfo{Username: nc1801User, Groups: kind.groups})
+		cred := Select(jwtutil.UserInfo{Username: nc1801User, Groups: kind.groups}, time.Time{})
 		for _, c := range cases {
 			sec := nc1801Secret(cred.Names[0], nc1801With(c.extra))
 			if got := cred.Check(sec, time.Now()); got != c.want {
@@ -107,7 +107,7 @@ func TestIssue1801_Check_OwnedWithoutCredentialIsNoCredential(t *testing.T) {
 // both (its certificate issued to the user) is Held, and with the key removed
 // it is NoCredential.
 func TestIssue1801_Check_CertificatePairIsACredential(t *testing.T) {
-	cred := Select(jwtutil.UserInfo{Username: nc1801User})
+	cred := Select(jwtutil.UserInfo{Username: nc1801User}, time.Time{})
 	sec := nc1801Secret(cred.Names[0], nc1801With(nil))
 	now := time.Now()
 	sec.Data[dataClientCertificate], sec.Data[dataClientKey] = delegatedcred.Certificate(t, nc1801User, nil, now.Add(-time.Minute), now.Add(time.Hour))
@@ -212,7 +212,7 @@ func TestHoldsCredential_KeysAreTheOnesPlumbingReads(t *testing.T) {
 // an owned certificate-and-key Secret OwnsSecret parses the certificate
 // (plumbing's cost, unchanged by #1801), and Check allocates exactly that.
 func TestIssue1801_HoldsCredentialNeverAllocates(t *testing.T) {
-	cred := Select(jwtutil.UserInfo{Username: nc1801User})
+	cred := Select(jwtutil.UserInfo{Username: nc1801User}, time.Time{})
 	now := time.Now()
 	token := nc1801Secret(cred.Names[0], nc1801With(map[string]string{dataToken: "tok"}))
 	pair := nc1801Secret(cred.Names[0], nc1801With(nil))

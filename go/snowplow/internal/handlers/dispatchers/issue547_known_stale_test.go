@@ -140,6 +140,11 @@ var k547Cohorts = []struct{ user, group, uid string }{
 	{"bob", "ops", "uid-547-b"},
 }
 
+// k547TeamGroup is a group with the same read grant, held through the group
+// alone: two people in it, with no binding of their own, share every cell
+// (#1934). No arm of #547 or #740 uses it.
+const k547TeamGroup = "k547-team"
+
 // k547Mode selects what the BACKGROUND (refresher) identity sees.
 type k547Mode int
 
@@ -286,6 +291,11 @@ func newK547Harness(t *testing.T, mode k547Mode) *k547Harness {
 			RoleRef:    rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "k547-reader"},
 		})
 	}
+	seed = append(seed, &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "k547-team", UID: types.UID("uid-547-team")},
+		Subjects:   []rbacv1.Subject{{Kind: "Group", Name: k547TeamGroup}},
+		RoleRef:    rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "k547-reader"},
+	})
 	// The refresher's own identity for identity-free cells (the SA named by
 	// phase1RealSAToken's `sub`) holds the same read grant.
 	seed = append(seed, &rbacv1.ClusterRoleBinding{

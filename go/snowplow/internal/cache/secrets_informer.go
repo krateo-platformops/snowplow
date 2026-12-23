@@ -497,6 +497,13 @@ func ResetSecretsInformerForTest() {
 	secretsInformerAssertionDisabled.Store(false)
 }
 
+// SetSecretsCacheNamespaceForTest names the namespace of the published snapshot
+// without making the cache servable: the state after the watch broke (#1934).
+// TEST-ONLY.
+func SetSecretsCacheNamespaceForTest(namespace string) {
+	secretsCacheNamespaceStr.Store(&namespace)
+}
+
 // DisableSecretsInformerAssertionForTest sets the assertion-disabled
 // flag so AssertSecretsInformerWired is a no-op. TEST-ONLY — same
 // posture as DisableRBACSnapshotForTest. Returns a restore closure.

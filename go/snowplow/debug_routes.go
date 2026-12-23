@@ -30,6 +30,10 @@
 // cache-respecting invariant it is being used to diagnose. Missing, expired or
 // invalid → 401; unfetchable JWKS → 503.
 //
+// #1934: a token issued before the person's sign-in was ended is a 401 as well
+// (SessionEnded), decided from the Secrets in memory: DebugAuthz authorizes by
+// the groups written in the token, which an ended sign-in must not keep.
+//
 // #1362: AUTHENTICATION IS NOT ENOUGH. A valid JWT alone no longer passes.
 // Several routes report metadata about EVERY identity's cache entries and about
 // objects the caller's own RBAC may forbid. /debug/apistage, for example, lists

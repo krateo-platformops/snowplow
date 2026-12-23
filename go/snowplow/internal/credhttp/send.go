@@ -383,7 +383,13 @@ func budgetedRetryWait(req *http.Request, resp *http.Response, err error, x *bud
 //
 // v1.106.0 → v1.111.0 (#1596) re-audited the same way: http/ is
 // byte-identical.
-const retryPolicyTranscribedFrom = "v1.111.0"
+//
+// v1.111.0 → v1.147.0 (#1934) re-audited by `git diff --stat` of the two tags:
+// http/ has no change at all. dialguard/ does: Transport() pings an HTTP/2
+// connection that received nothing for 30 s and closes it when the ping is not
+// answered within 15 s, so guardedTransport (destination.go) stops reusing a
+// connection that died silently. No decision of the retry loop reads it.
+const retryPolicyTranscribedFrom = "v1.147.0"
 
 // firstBackoff is RetryClient's backoff before its first retry (plumbing
 // v1.28.1 http/util/retry.go backoff(0, base, max)): base capped at max,

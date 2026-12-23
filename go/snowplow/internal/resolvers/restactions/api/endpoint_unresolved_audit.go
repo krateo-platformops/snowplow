@@ -26,6 +26,7 @@ import (
 	"errors"
 
 	templates "github.com/krateo-platformops/snowplow/apis/templates/v1"
+	"github.com/krateo-platformops/snowplow/internal/credsecret"
 	"github.com/krateo-platformops/snowplow/internal/support/audit"
 )
 
@@ -45,7 +46,12 @@ const msgEndpointSecretNoServerURL = "missed required attribute for endpoint: se
 // caller's own clientconfig) did not resolve with err.
 func (r *resolveRun) auditEndpointUnresolved(apiCall *templates.API, ref *templates.Reference, err error) {
 	sr := stageRefusal{apiCall: apiCall, outcome: audit.OutcomeFailure}
+	refused := (*credsecret.RefusedError)(nil)
 	switch {
+	case errors.As(err, &refused) && refused.Outcome.EndsSignIn():
+		// #1934 — the caller's sign-in was ended while the request ran:
+		// snowplow's own refusal, with the auth middleware's reason.
+		sr.outcome, sr.reason = audit.OutcomeDenied, SignInDenialReason(refused.Outcome)
 	case errors.Is(err, errInternalIdentityContext):
 		sr.outcome, sr.reason = audit.OutcomeDenied, audit.DenialInternalIdentityContext
 	case ref != nil && err.Error() == msgEndpointSecretNoServerURL:

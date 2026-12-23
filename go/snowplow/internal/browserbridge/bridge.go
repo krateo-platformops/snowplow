@@ -237,6 +237,7 @@ var preDispatchCauseReasons = map[string]struct{}{
 	"StepUpRequired":              {},
 	"DelegatedCredentialMissing":  {},
 	"DelegatedCredentialMismatch": {},
+	"SessionEnded":                {},
 }
 
 // unauthorizedMessage is the error a 401 becomes. It names the route and the

@@ -10,6 +10,7 @@ package api
 
 import (
 	"slices"
+	"time"
 
 	"github.com/krateo-platformops/plumbing/endpoints"
 	"github.com/krateo-platformops/plumbing/jwtutil"
@@ -42,7 +43,7 @@ func authnOwned(sec *corev1.Secret, users ...string) *corev1.Secret {
 // ownCred is the credential credsecret.Select chooses for a token without
 // `act` naming user and groups: the readers' input since #1560.
 func ownCred(user string, groups ...string) credsecret.Credential {
-	return credsecret.Select(jwtutil.UserInfo{Username: user, Groups: groups})
+	return credsecret.Select(jwtutil.UserInfo{Username: user, Groups: groups}, time.Time{})
 }
 
 // authnMeta is the ObjectMeta authn writes on username's credential Secret

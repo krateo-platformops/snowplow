@@ -26,8 +26,11 @@
 //     the 14 plumbing endpoint labels, and nothing else.
 //
 // That union is secretsCacheRetainedDataKeys below ("client-certificate-data"
-// is in it for both (2) and (3)). Nothing reads Labels, Annotations,
-// ManagedFields or StringData.
+// is in it for both (2) and (3)). Nothing reads Labels, ManagedFields or
+// StringData. Annotations ARE read, and kept except for the last-applied one:
+// authn's username, actor, strip time and, since #1934, valid-after (the end of
+// a sign-in: credsecret.SignIn and signInEndsMoved). Dropping them would refuse
+// every credential, or serve an ended one.
 //
 // CONSTRAINTS (all three from #510, all honoured here):
 //
@@ -65,8 +68,8 @@ import (
 
 // lastAppliedConfigAnnotation holds a verbatim copy of the object as applied —
 // `data` and all — whenever the Secret was created with `kubectl apply`. No
-// consumer of this store reads any annotation, so it is dropped with the
-// unread data keys rather than left resident.
+// consumer of this store reads it, so it is dropped with the unread data keys
+// rather than left resident.
 const lastAppliedConfigAnnotation = "kubectl.kubernetes.io/last-applied-configuration"
 
 // secretsCacheRetainedDataKeys is the EXACT union of the Secret data keys the

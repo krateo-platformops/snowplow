@@ -55,6 +55,7 @@ import (
 
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/handlers/middleware"
+	"github.com/krateo-platformops/snowplow/internal/testsupport/signedtoken"
 )
 
 const (
@@ -90,7 +91,7 @@ func init() {
 // helperMakeToken issues a valid JWT signed with the test private key.
 func helperMakeToken(t *testing.T, username string, expires time.Duration) string {
 	t.Helper()
-	tok, err := jwtutil.CreateToken(jwtutil.CreateTokenOptions{
+	tok, err := signedtoken.Create(jwtutil.CreateTokenOptions{
 		Username:   username,
 		Groups:     []string{"krateo:admins"},
 		Duration:   expires,
