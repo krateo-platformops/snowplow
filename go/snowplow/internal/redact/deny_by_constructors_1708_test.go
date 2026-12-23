@@ -40,7 +40,7 @@ var constructors1708 = map[string]string{
 	// the error it logs (redact.UpstreamErr) or SnowplowForbiddenAttr
 	"internal/handlers/call.go:ServeHTTP":                                             "401 answer for a caller with no user endpoint; its log line carries an own-error string, no status",
 	"internal/handlers/jq.go:JQ":                                                      "401 answer for a caller with no user endpoint; own-error string on the line",
-	"internal/handlers/refreshes.go:Refreshes":                                        "401 answer for a caller with no user endpoint; own-error string on the line",
+	"internal/handlers/refreshes.go:refreshes":                                        "401 answer for a caller with no user endpoint; own-error string on the line",
 	"internal/handlers/list.go:List":                                                  "401 answer (no user endpoint); 403 answer when the apiserver refused the list (apiserver's own)",
 	"internal/handlers/middleware/debugauthz.go:DebugAuthz":                           "403 snowplow decides (RBAC evaluation): its line carries redact.SnowplowForbiddenAttr",
 	"internal/handlers/dispatchers/widgets_resolve_error.go:encodeWidgetResolveError": "answer rebuilt from the resolve's error for the client; the error's own log line carries its deny_by",
