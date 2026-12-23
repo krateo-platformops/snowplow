@@ -262,7 +262,10 @@ so every exit emits exactly one record (#1379 review F2):
   own exits are the route's record too: a verified caller whose own
   credential Secret is missing (its 401) is `denied`,
   `session_credential_missing` or, for a `krateo:loa:2` token,
-  `step_up_required`, no status code (`audit.DenyRoute`); a lookup that fails
+  `step_up_required`, no status code (`audit.DenyRoute`); one whose sign-in was
+  ended after the token was issued (401 `SessionEnded`, #1934) is `denied`,
+  `session_credential_missing` whatever the token's kind (the schema binds
+  `session_ended` to authn's own actions); a lookup that fails
   for any other reason (its 500, or the page budget's 504) is a `failure`
   with NO status code and the body "the caller's credential could not be
   read; nothing was sent" (`audit.FailRoute`): snowplow's own code, and its
@@ -306,7 +309,7 @@ and the design-error counter unmoved); `TestAudit_OpenRecord_*` and
 | a RESTAction write stage the #905 stale-pass hold withdrew | nothing: its fresh re-run sends the write instead | **out of scope** — the re-run's dial is the one recorded |
 | a refused READ stage, for any cause | nothing | **out of scope** — reads are not audited, sent or refused |
 | authentication failures (bad, expired or missing token) on any route | nothing: answered 401 by the UserConfig middleware before any handler | **out of scope** — see "Authentication failures" |
-| a VERIFIED caller UserConfig refuses because their own credential Secret is missing (401 `SessionCredentialMissing` / `StepUpRequired`), on an audited route | nothing: answered before any handler | **audited** — the route's one record (its descriptor names what was asked: action, verb, target), `denied`, `session_credential_missing` or `step_up_required`, no status code; never the credential Secret (its name embeds the username) |
+| a VERIFIED caller UserConfig refuses because their own credential Secret is missing (401 `SessionCredentialMissing` / `StepUpRequired`), on an audited route | nothing: answered before any handler | **audited** — the route's one record (its descriptor names what was asked: action, verb, target), `denied`, `session_credential_missing` or `step_up_required` (`session_credential_missing` for 401 `SessionEnded`, #1934), no status code; never the credential Secret (its name embeds the username) |
 | reads: `GET /call`, `POST /call/read`, `GET /list`, `GET /rbac`, `GET /api-info/names` | nothing | **out of scope** for AUDIT-4, which covers mutations. Note that the request log and trace id these were once delegated to do not cover them today (installer#410: the gateway access log has no outcome, resource or session id, and the trace is sampled) |
 | `GET/POST /refreshes` | nothing: the live-refresh SSE subscription | **out of scope** — cache machinery, no user action |
 | `POST /jq` | nothing: evaluates a jq program over the request body; no I/O | **out of scope** |

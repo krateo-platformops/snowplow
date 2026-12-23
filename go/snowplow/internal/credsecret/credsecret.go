@@ -167,6 +167,12 @@ type Credential struct {
 	username string
 	actor    string
 	groups   []string
+	// issuedAt is the token's `iat` (#1934), the zero time when it has none.
+	issuedAt time.Time
+	// signInNames is every name in AllNames(username), in any order: the
+	// Secrets authn writes the end of a sign-in on, whatever kind this
+	// credential is (SignIn).
+	signInNames []string
 }
 
 // Select is THE credential selector (#994, #1382, #1560). The auth middleware
@@ -183,8 +189,12 @@ type Credential struct {
 //     groups carry StepUpGroup, else the session names. Unchanged by #1560.
 //
 // There is no fallback between kinds: a delegated token whose Secret is
-// missing has no credential; it never reads the person's session Secret.
-func Select(user jwtutil.UserInfo) Credential {
+// missing has no credential; it never dials with the person's session Secret.
+//
+// #1934 — issuedAt is the validated token's `iat` (ClaimedIssuedAt, or IssuedAt
+// on a request's context). Check and SignIn compare it with the end of the
+// person's sign-in; it plays no part in which Secret is chosen.
+func Select(user jwtutil.UserInfo, issuedAt time.Time) Credential {
 	if user.Act != nil {
 		actor := user.Actor()
 		return Credential{
@@ -193,13 +203,16 @@ func Select(user jwtutil.UserInfo) Credential {
 			username: user.Username,
 			actor:    actor,
 			groups:   append([]string(nil), user.Groups...),
+			issuedAt: issuedAt, signInNames: AllNames(user.Username),
 		}
 	}
-	kind := KindSession
+	names := For(user.Username, user.Groups)
+	kind, other := KindSession, StepUpNames
 	if IsStepUp(user.Groups) {
-		kind = KindStepUp
+		kind, other = KindStepUp, SessionNames
 	}
-	return Credential{Kind: kind, Names: For(user.Username, user.Groups), username: user.Username}
+	return Credential{Kind: kind, Names: names, username: user.Username,
+		issuedAt: issuedAt, signInNames: slices.Concat(names, other(user.Username))}
 }
 
 // Outcome is what a Secret found under one of a Credential's names holds for
@@ -228,6 +241,16 @@ const (
 	// it as it treats NotOwned: the credential is missing, refused before
 	// anything is sent, and answered exactly like a NotFound.
 	NoCredential
+	// SessionEnded (#1934): the Secret is the token's, and says the person's
+	// sign-in was ended after the token was issued, or the token has no `iat`
+	// to compare (endpoints.ValidAfterEnded). It is decided before
+	// NoCredential: ending a sign-in also takes the credential out, and the
+	// reason is the end.
+	SessionEnded
+	// SignInUnreadable (#1934): the Secret is the token's, and the moment its
+	// sign-in was ended cannot be read. Refused like SessionEnded: a limit that
+	// can't be read is not "no limit".
+	SignInUnreadable
 )
 
 // String names the outcome, for logs.
@@ -243,6 +266,10 @@ func (o Outcome) String() string {
 		return "mismatch"
 	case NoCredential:
 		return "no-credential"
+	case SessionEnded:
+		return "session-ended"
+	case SignInUnreadable:
+		return "sign-in-unreadable"
 	}
 	return "unknown"
 }
@@ -257,7 +284,23 @@ func (o Outcome) String() string {
 // RESTAction own-credential stage alike. A delegated Secret is judged by
 // endpoints.CheckDelegatedCredential with the token's username, actor and
 // groups as issued; it is unchanged by #1801.
+//
+// #1934 — a Secret that is the token's (any outcome but NotOwned) is then asked
+// whether the person's sign-in was ended after the token was issued
+// (validAfter): SessionEnded or SignInUnreadable, ahead of what else it holds.
 func (c Credential) Check(sec *corev1.Secret, now time.Time) Outcome {
+	o := c.holds(sec, now)
+	if o == NotOwned {
+		return o
+	}
+	if ended := c.validAfter(sec); ended != Held {
+		return ended
+	}
+	return o
+}
+
+// holds is Check without the end of the sign-in.
+func (c Credential) holds(sec *corev1.Secret, now time.Time) Outcome {
 	if c.Kind != KindDelegated {
 		if sec == nil || !endpoints.OwnsSecret(sec, c.username) {
 			return NotOwned
@@ -332,7 +375,8 @@ const StrippedAtAnnotation = "authn.krateo.io/credential-stripped-at"
 
 // RefusedError is a reader's answer when a Secret exists under the
 // credential's name and is the token's person's and actor's, but cannot serve
-// this token: its certificate is Expired, or a Mismatch. It names no Secret
+// this token: its certificate is Expired, or a Mismatch, or the person's
+// sign-in was ended (SessionEnded, SignInUnreadable, #1934). It names no Secret
 // and no identity. A Secret that is absent, NotOwned or NoCredential is
 // reported as a NotFound instead, exactly as a missing session Secret is.
 type RefusedError struct {
@@ -340,8 +384,13 @@ type RefusedError struct {
 }
 
 func (e *RefusedError) Error() string {
-	if e.Outcome == Expired {
+	switch e.Outcome {
+	case Expired:
 		return "the delegated credential has expired"
+	case SessionEnded:
+		return "the sign-in was ended after this token was issued"
+	case SignInUnreadable:
+		return "the moment the sign-in was ended cannot be read"
 	}
 	return "the delegated credential does not match the token's groups"
 }

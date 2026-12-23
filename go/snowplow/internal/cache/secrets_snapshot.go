@@ -205,7 +205,7 @@ func rebuildSecretsSnapshot() {
 		typed = append(typed, sec)
 	}
 
-	secretsSnap.Store(snap)
+	publishSecretsSnapshot(snap)
 	secretsSnapshotPublishSeq.Add(1)
 
 	// #262 S1 — reconcile the learned identity classes with the clientconfig
@@ -217,6 +217,15 @@ func rebuildSecretsSnapshot() {
 		slog.Int("count", len(snap.ByName)),
 		slog.Uint64("seq", secretsSnapshotPublishSeq.Load()),
 	)
+}
+
+// publishSecretsSnapshot replaces the published snapshot and, when it carries an
+// end of a sign-in the previous one did not, wakes the open streams (#1934,
+// sign_in_signal.go). Single writer, as the rebuild is.
+func publishSecretsSnapshot(snap *SecretsSnapshot) {
+	if prev := secretsSnap.Swap(snap); signInEndsMoved(prev, snap) {
+		noteSignInEndsMoved()
+	}
 }
 
 // goTypeOfSecret returns a short type name for the WARN log when a
@@ -239,7 +248,7 @@ func goTypeOfSecret(obj interface{}) string {
 // Production code MUST NOT call this — production publishes go
 // through scheduleSecretsRebuild → rebuildSecretsSnapshot only.
 func PublishSecretsSnapshotForTest(s *SecretsSnapshot) {
-	secretsSnap.Store(s)
+	publishSecretsSnapshot(s)
 }
 
 // RebuildSecretsSnapshotForTest publicly exposes a synchronous

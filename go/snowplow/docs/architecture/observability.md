@@ -82,6 +82,12 @@ and two probe endpoints used by the chart.
 > Secret, so with the cache off **every** `/debug` route answers `503
 > review_unavailable`. It fails closed and never serves unauthorized.
 >
+> **An ended sign-in (#1934).** A token issued before the person's sign-in was
+> ended answers `401 SessionEnded` on every `/debug` route: the grant comes from
+> groups written in the token, and they may no longer be the person's.
+> `RefreshAuth` decides it from the Secrets in memory, so it adds no apiserver
+> read, and says nothing with the cache off.
+>
 > `/health` and `/readyz` stay anonymous, because the kubelet presents no
 > credentials. Operator recipes are in [operating.md](../../howto/operating.md).
 >

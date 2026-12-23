@@ -45,7 +45,9 @@
 // endpoints.FromSecret, which returns only the Endpoint. Cache hits bypass the
 // apiserver GET entirely and are byte-equivalent to what
 // `endpoints.FromSecret` would have returned (gated by Ship D.2's
-// TestFromInformerSecret_UpstreamFieldParity).
+// TestFromInformerSecret_UpstreamFieldParity). A FIFTH (#1934, authn#260): a
+// token issued before the person's sign-in was ended is refused, 401
+// SessionEnded, by what the Secret says (session_ended.go).
 //
 // Why this lives in snowplow (not upstream): `project_no_upstream_authority`
 // — we cannot patch krateoplatformops/plumbing. Substituting a
@@ -390,7 +392,10 @@ func userConfig(keys jwtutil.KeySource, authnNS string, public *PublicIdentity, 
 			// names: ErrKeyNotPublished (a retired signing key) →
 			// KeyNotPublished, ErrTokenExpired → TokenExpired, anything else
 			// → TokenInvalid (tokenRejected).
-			userInfo, err := jwtutil.ValidateWithKeySource(keys, parts[1], opts...)
+			// #1934 — ValidateClaimsWithKeySource is the same validation with
+			// the same errors; it also returns the token's `iat`.
+			claims, err := jwtutil.ValidateClaimsWithKeySource(keys, parts[1], opts...)
+			userInfo := claims.UserInfo
 			if err != nil {
 				// Upstream — an unresolvable key (JWKS unreachable, or a kid
 				// the cached set may predate) is OUR failure, not a bad
@@ -448,10 +453,20 @@ func userConfig(keys jwtutil.KeySource, authnNS string, public *PublicIdentity, 
 			// credential) is credsecret.NoCredential, never Held: both
 			// readers pass it over, and the answer is the NotFound 401
 			// below, before anything is sent with no credential.
-			cred := credsecret.Select(userInfo)
+			//
+			// #1934 — a token issued before the person's sign-in was ended
+			// (authn#260) is refused by both readers, 401 SessionEnded, even
+			// when the Secret holds a credential again after a new sign-in.
+			// This runs before every handler, so before any stored answer is
+			// looked up.
+			issuedAt := credsecret.ClaimedIssuedAt(claims)
+			cred := credsecret.Select(userInfo, issuedAt)
 
 			ep, served, ferr := api.FromInformerOwnSecret(req.Context(), authnNS, cred)
 			if !served {
+				if refuseEndedSignIn(wri, req, ferr) {
+					return
+				}
 				if ferr != nil {
 					// (5.c) — cache HARD ERROR (Ship D.2's verbatim
 					// upstream error string for server-url missing).
@@ -523,6 +538,10 @@ func userConfig(keys jwtutil.KeySource, authnNS string, public *PublicIdentity, 
 						audit.FailRoute(req.Context())
 						return
 					}
+					// #1934 — the copy just read says the sign-in was ended.
+					if refuseEndedSignIn(wri, req, ferr) {
+						return
+					}
 					// #1560 — the token's delegated credential exists but
 					// is expired, or its groups are not the token's: 401
 					// DelegatedCredentialMismatch, so the client exchanges
@@ -550,7 +569,9 @@ func userConfig(keys jwtutil.KeySource, authnNS string, public *PublicIdentity, 
 			// Upstream :77-81 — BuildContext with the 3 opts in the same
 			// order. `ep` is byte-equivalent regardless of whether (5.a)
 			// cache-hit or (5.b) upstream re-call produced it.
-			ctx := xcontext.BuildContext(req.Context(),
+			// #1934 — the token's `iat` travels beside UserInfo, for a stage
+			// that reads the caller's own credential again.
+			ctx := xcontext.BuildContext(credsecret.WithIssuedAt(req.Context(), issuedAt),
 				xcontext.WithAccessToken(parts[1]),
 				xcontext.WithUserInfo(userInfo),
 				xcontext.WithUserConfig(ep),

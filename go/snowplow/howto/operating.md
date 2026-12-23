@@ -153,7 +153,9 @@ by anyone who could reach the Service — which, with the chart's default
 
 The first gate is `middleware.RefreshAuth`: a stateless RS256 validation of any
 authn-issued token, read from an `Authorization: Bearer` header **or** the
-session cookie, with no apiserver read of its own.
+session cookie, with no apiserver read of its own. A token issued before the
+person's sign-in was ended is refused too (`401`, cause `SessionEnded`, #1934),
+from the Secrets in memory.
 
 **Since #1362 a valid JWT is not enough: the identity must also hold an RBAC
 grant.** Several of these routes report metadata about every identity's cache

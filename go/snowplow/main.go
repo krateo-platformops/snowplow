@@ -1432,7 +1432,8 @@ func main() {
 
 	// Ship 1 (live-refresh-coherence, option A) — GET /refreshes is the
 	// per-subject live-refresh SSE stream. It uses middleware.RefreshAuth
-	// (cookie-or-header JWT -> UserInfo) instead of middleware.UserConfig,
+	// (cookie-or-header JWT -> UserInfo; since #1934 also the end of the
+	// person's sign-in, from memory) instead of middleware.UserConfig,
 	// because a browser EventSource cannot set the Authorization header and
 	// /refreshes needs no <user>-clientconfig Secret lookup (it issues ZERO
 	// apiserver reads). It is DELIBERATELY NOT cache.RegisterScopedRoute'd:

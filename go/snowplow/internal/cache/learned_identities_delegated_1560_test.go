@@ -81,7 +81,7 @@ func TestSecretsTransform1560_KeepsWhatTheDelegatedCheckReads(t *testing.T) {
 	if got.Annotations[endpoints.UsernameAnnotation] != "dave" || got.Annotations[endpoints.ActorAnnotation] != "agentiko" {
 		t.Fatalf("the transform dropped an annotation the delegated check reads: %v", got.Annotations)
 	}
-	cred := credsecret.Select(jwtutil.UserInfo{Username: "dave", Groups: []string{"devs"}, Act: &jwtutil.Actor{Sub: "agentiko"}})
+	cred := credsecret.Select(jwtutil.UserInfo{Username: "dave", Groups: []string{"devs"}, Act: &jwtutil.Actor{Sub: "agentiko"}}, time.Time{})
 	if o := cred.Check(got, time.Now()); o != credsecret.Held {
 		t.Fatalf("after the transform the delegated Secret is %v, want held", o)
 	}

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/krateo-platformops/plumbing/endpoints"
 	"github.com/krateo-platformops/plumbing/jwtutil"
@@ -81,7 +82,7 @@ func TestVisitorSecret_OwnedByTheVisitorOnly(t *testing.T) {
 // visitor's) gets the NotFound that the UserConfig middleware answers 401.
 func TestVisitorSecret_SnowplowsReaderServesTheVisitorOnly(t *testing.T) {
 	h := newHarness(t, opts{})
-	ep, err := api.FromAPIServerOwnSecret(context.Background(), saConfig(h), "krateo-system", credsecret.Select(jwtutil.UserInfo{Username: visitor}))
+	ep, err := api.FromAPIServerOwnSecret(context.Background(), saConfig(h), "krateo-system", credsecret.Select(jwtutil.UserInfo{Username: visitor}, time.Time{}))
 	if err != nil {
 		t.Fatalf("the visitor's credential: %v", err)
 	}
@@ -93,7 +94,7 @@ func TestVisitorSecret_SnowplowsReaderServesTheVisitorOnly(t *testing.T) {
 	if names[len(names)-1] != credsecret.For(visitor, nil)[0] {
 		t.Fatalf("the test's premise: %q's names %v reach the visitor's Secret", other, names)
 	}
-	_, err = api.FromAPIServerOwnSecret(context.Background(), saConfig(h), "krateo-system", credsecret.Select(jwtutil.UserInfo{Username: other}))
+	_, err = api.FromAPIServerOwnSecret(context.Background(), saConfig(h), "krateo-system", credsecret.Select(jwtutil.UserInfo{Username: other}, time.Time{}))
 	if !apierrors.IsNotFound(err) {
 		t.Fatalf("another user is refused with the NotFound of a missing credential (401), got %v", err)
 	}
@@ -113,7 +114,7 @@ func TestVisitorSecret_StepUpName(t *testing.T) {
 		t.Fatalf("the step-up name %q", name)
 	}
 	visitorSecret(t, h, name)
-	ep, err := api.FromAPIServerOwnSecret(context.Background(), saConfig(h), "krateo-system", credsecret.Select(jwtutil.UserInfo{Username: visitor, Groups: groups}))
+	ep, err := api.FromAPIServerOwnSecret(context.Background(), saConfig(h), "krateo-system", credsecret.Select(jwtutil.UserInfo{Username: visitor, Groups: groups}, time.Time{}))
 	if err != nil || ep.Token != "visitor-token" {
 		t.Fatalf("the step-up visitor's credential: %v %q", err, ep.Token)
 	}
