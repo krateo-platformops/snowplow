@@ -137,7 +137,8 @@ func n1882Setup(t *testing.T) *n1882Env {
 
 	scheme := runtime.NewScheme()
 	_ = rbacv1.AddToScheme(scheme)
-	_ = corev1.AddToScheme(scheme)
+	// Not the core types: the fake would then build a typed list of ConfigMaps, cannot put
+	// the arms' unstructured objects into it, and every list of one that exists fails.
 	listKinds := map[schema.GroupVersionResource]string{h1WidgetGVR: "PanelList", c681CMs: "ConfigMapList",
 		c681CRBGVR: "ClusterRoleBindingList", c681CRGVR: "ClusterRoleList", c681RBGVR: "RoleBindingList", c681RGVR: "RoleList",
 		{Group: "apps", Version: "v1", Resource: "gizmos"}: "GizmoList"}
