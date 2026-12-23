@@ -345,6 +345,42 @@ pagination `slice`. The difference is historical, documented, and acceptable —
 naming a stage `extras` or `slice` is degenerate. See [extras.md](extras.md) for
 the full collision/precedence rules.
 
+## How a Kubernetes list arrives at a stage
+
+A `GET` of a list path (`/apis/<group>/<version>/.../<plural>`, or `/api/v1/...`) gives the
+stage exactly three keys, whether snowplow answers it from its cache or asks the API server:
+
+```json
+{"apiVersion": "example.io/v1", "kind": "WidgetsList", "items": []}
+```
+
+**`kind` is built from the plural in the path**, with its first letter in upper case: `widgets`
+gives `WidgetsList`. The API server says `WidgetList`, so a comparison with `<Kind>List` never
+matches. Don't use the items' own `kind` either: an empty list has none, and the API server
+leaves it out for built-in types.
+
+- With one stage per type, the stage's name says which list it is: read `.widgets.items`.
+- With an `iterator` over several types, compare `apiVersion`, and the `kind` built from the
+  plural you asked for:
+
+```yaml
+filter: |
+  "example.io/v1" as $apiVersion | "widgets" as $plural
+  | (($plural[:1] | ascii_upcase) + $plural[1:] + "List") as $kind
+  | [.lists] | flatten
+  | map(objects | select(.apiVersion == $apiVersion and .kind == $kind)) | first
+  | if . == null then "not read" else (.items | length) end
+```
+
+**The list's own metadata is dropped**: `resourceVersion`, `continue` and `remainingItemCount`.
+A stage can't see that `?limit=` cut its list. For example, `.widgets.metadata.continue` is
+always `null` after `/apis/example.io/v1/widgets?limit=500`, also when there are 600 widgets.
+
+**Leave `limit` out.** A list with `limit` or `continue` is never answered from the cache, and
+the answer of a `RESTAction` or widget that read one is not stored: every visit asks the API
+server again. `/apis/example.io/v1/widgets` is complete, and can be answered from the cache and
+stored.
+
 ## Response body: JSON or YAML
 
 An api stage that targets an external `endpointRef` may receive a **YAML *or*
