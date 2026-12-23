@@ -40,6 +40,16 @@ import (
 // ev names a group, version and resource only when it was sent to the cluster's
 // own apiserver (a RESTAction stage with no endpointRef). An event that names a
 // host instead has none to match, so it is never true for one.
+//
+// THE CALLER MUST HAVE CHECKED THE PATH. ev's target has to be what the
+// apiserver acted on. ".../services/s%2Fproxy" reads as a top-level service
+// here, and the apiserver would decode it and proxy the request to that
+// service, whose own forged answer, a bare Service, passes this rule. A
+// RESTAction stage is safe because validInterpolatedPath
+// (resolvers/restactions/api, setup.go) refuses, before anything is sent, a
+// path the apiserver would read differently: a percent-escape, a dot segment,
+// an empty segment. A direct /call (#1953) may use this rule only behind the
+// same guard.
 func NothingStored(ev Event, response []byte) bool {
 	if ev.Outcome != OutcomeSuccess || ev.Verb != "create" || ev.Subresource != "" || ev.DryRun {
 		return false

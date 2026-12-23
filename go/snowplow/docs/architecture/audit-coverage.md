@@ -413,6 +413,15 @@ every request that uses the token does, a read included. It is the apiserver's
 bookkeeping about the token, not a change the stage asked for, and it is not
 recorded.
 
+The path must name what the apiserver acts on, or a service behind
+`services/<name>/proxy` could forge the answer. An own-cluster stage path with a
+percent-escape, a dot segment or an empty segment is therefore refused before it
+is sent (`validInterpolatedPath`), and that refusal is recorded. One gap is left
+to whoever administers the cluster: an administrator could register an
+aggregated API server under an old built-in version (for example
+`authorization.k8s.io/v1beta1`) that acts on a create and answers with the bare
+object, and that write would go unrecorded.
+
 Each skip is counted, on `/debug/vars` and on OTLP, in
 `snowplow_audit_stage_skipped_total{reason}`, whose one reason is
 `nothing_stored`; the count names no person, object or RESTAction. A request

@@ -149,3 +149,42 @@ func TestStageAudit1304_EveryOtherWriteIsRecorded(t *testing.T) {
 		})
 	}
 }
+
+// The rule trusts the answer, so the path must name what the apiserver acts on.
+// "services/s%2Fproxy" reads as a top-level service here; the apiserver would
+// decode it and hand the request to that service, which can answer with a bare
+// Service. validInterpolatedPath (setup.go) is what stops it: the stage is never
+// sent, never counted as nothing_stored, and its refusal is recorded.
+func TestStageAudit1304_APathReadDifferentlyIsNeverSent(t *testing.T) {
+	const (
+		path   = "/api/v1/namespaces/team-a/services/s%2Fproxy"
+		forged = `{"kind":"Service","apiVersion":"v1","metadata":{"name":"s"}}`
+	)
+	// Precondition: only the guard stands in the way. Had the stage been sent,
+	// the forged answer would have kept it out of the trail.
+	rec := records410(t)
+	before := audit.StageSkippedCount(audit.SkippedNothingStored)
+	auditStageWrite(ctxWithUser(user410, group410), raNS410, raName410, stage410("post", http.MethodPost, path),
+		httpcallOpts410(http.MethodPost, path, "https://api.example"), answer410(http.StatusCreated), []byte(forged))
+	if n, d := len(attrs410(rec)), audit.StageSkippedCount(audit.SkippedNothingStored)-before; n != 0 || d != 1 {
+		t.Fatalf("precondition: the forged answer left %d records and moved the counter by %d, want 0 and 1: this test no longer shows why the guard matters", n, d)
+	}
+
+	srv, sent := answering1304(t, http.StatusCreated, forged)
+	env410(t, srv.URL, srv.URL)
+	rec = records410(t)
+	before = audit.StageSkippedCount(audit.SkippedNothingStored)
+	resolve410(ctxWithUser(user410, group410), srv.URL, stage410("post", http.MethodPost, path))
+
+	if n := sent.Load(); n != 0 {
+		t.Errorf("the stage was sent %d times, want 0: the apiserver would proxy it to the service", n)
+	}
+	if d := audit.StageSkippedCount(audit.SkippedNothingStored) - before; d != 0 {
+		t.Errorf("the skip counter moved by %d, want 0", d)
+	}
+	got := attrs410(rec)
+	if len(got) != 1 {
+		t.Fatalf("the refused stage left %d records, want 1: %v", len(got), got)
+	}
+	wantAttrs410(t, got[0], map[string]string{"outcome": "denied", "krateo.audit.denial_reason": audit.DenialInvalidPath})
+}
