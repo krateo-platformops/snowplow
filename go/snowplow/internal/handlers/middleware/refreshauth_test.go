@@ -33,6 +33,7 @@ import (
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/jwtutil"
 	"github.com/krateo-platformops/snowplow/internal/handlers/middleware"
+	"github.com/krateo-platformops/snowplow/internal/testsupport/signedtoken"
 )
 
 const refreshAuthTestKeyID = "test-kid-for-refreshauth-m17-2026-07-30"
@@ -67,7 +68,7 @@ func init() {
 // duration yields an already-expired token (jwtutil.Validate → ErrTokenExpired).
 func mintRefreshToken(t *testing.T, username string, dur time.Duration) string {
 	t.Helper()
-	tok, err := jwtutil.CreateToken(jwtutil.CreateTokenOptions{
+	tok, err := signedtoken.Create(jwtutil.CreateTokenOptions{
 		Username:   username,
 		Groups:     []string{"devs"},
 		Duration:   dur,

@@ -24,9 +24,7 @@ func TestS1054_DemandTemplateDropsTheRequestsRecord(t *testing.T) {
 	h := mon.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		had = slowcall.RecordingForTest(r.Context())
 		tpl := setDemandTemplate(key, r)
-		tpl.mu.Lock()
 		kept = slowcall.RecordingForTest(tpl.req.Context())
-		tpl.mu.Unlock()
 	}))
 	req := httptest.NewRequest(http.MethodGet, "/call", nil)
 	req.Pattern = "GET /call"

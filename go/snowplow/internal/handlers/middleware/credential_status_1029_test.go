@@ -332,6 +332,15 @@ func TestCredentialStatus1029_DocExamplesEqualTheWire(t *testing.T) {
 			wireSub = []string{endpoints.DelegatedSecretName("alice", "my-agent", nil), d1560Name()}
 			return rec
 		},
+		// #1934 — the sign-in was ended after the token was issued, and the
+		// person has signed in again: the Secret holds a credential.
+		"SessionEnded": func(t *testing.T) *httptest.ResponseRecorder {
+			end := s1934End()
+			su994Informer(t, s1934Ended(su994Secret(credsecret.SessionNames(su994User)[0], su994Session), endpoints.FormatValidAfter(end)))
+			su994APIServer(t)
+			rec, _ := c1029Serve(t, s1934Token(t, end.Add(-time.Minute), nil, su994Group))
+			return rec
+		},
 		// #1596 — a token for another recipient only.
 		"TokenAudienceMismatch": func(t *testing.T) *httptest.ResponseRecorder {
 			t.Setenv("CACHE_ENABLED", "false")

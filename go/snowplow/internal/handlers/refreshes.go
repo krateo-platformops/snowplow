@@ -127,7 +127,11 @@ type subRequest struct {
 // migration replaced that key with a fetched-and-cached JWKS key source, and
 // threading an unused one through here would only invite the reader to think
 // this handler verifies something. It does not.)
-func Refreshes() http.HandlerFunc {
+func Refreshes() http.HandlerFunc { return refreshes(context.WithDeadline) }
+
+// refreshes is Refreshes with the clock that ends a stream with its token (#1934,
+// untilTokenExpires) as an argument: a test expires a stream once it is open.
+func refreshes(deadline deadlineFunc) http.HandlerFunc {
 	return func(wri http.ResponseWriter, req *http.Request) {
 		log := xcontext.Logger(req.Context())
 
@@ -140,6 +144,15 @@ func Refreshes() http.HandlerFunc {
 		// itself goes on to refuse it, which is exactly the distinction.
 		cache.BumpRefreshSubscribeArrived()
 
+		// (0b) #1934 — RefreshAuth refused a token whose sign-in was already
+		// ended; the stream watches for an end that comes later.
+		signIn := &signInWatch{}
+
+		// (0c) #1934 — and it ends, armed or idle, when its token does.
+		ctx, release := untilTokenExpires(req.Context(), deadline)
+		defer release()
+		req = req.WithContext(ctx)
+
 		// (1) Disabled / cache-off -> clean idle stream (transparent
 		// fallback). No subscription validation, no apiserver touch; the
 		// client gets heartbeats only and falls back to its own throttle.
@@ -148,7 +161,7 @@ func Refreshes() http.HandlerFunc {
 			// streams_open flat, which before this counter was
 			// indistinguishable from the len(armed)==0 refusal below.
 			cache.BumpRefreshIdleServedCacheOff()
-			serveIdleSSE(wri, req)
+			serveIdleSSE(wri, req, signIn)
 			return
 		}
 
@@ -192,7 +205,7 @@ func Refreshes() http.HandlerFunc {
 				// Counted so it is not mistaken for the refusal below, which
 				// produces the SAME arrived/rejected/streams_open reading.
 				cache.BumpRefreshIdleServedWarmup()
-				serveIdleSSE(wri, req)
+				serveIdleSSE(wri, req, signIn)
 				return
 			}
 			// #587 — THE MISSED REFUSAL. This is the blessed C64-1 honest-400:
@@ -319,9 +332,23 @@ func Refreshes() http.HandlerFunc {
 
 		heartbeat := time.NewTicker(refreshHeartbeatInterval)
 		defer heartbeat.Stop()
+		if signIn.ended(req.Context()) { // an end between RefreshAuth and here
+			return
+		}
 		for {
-			// A force-resync wins over queued keys: its backlog was released,
-			// so the stream must end now for the SPA to re-validate.
+			// The end of the token or of the sign-in, then a force-resync, win over
+			// queued keys. The resync's backlog was released, so the stream must
+			// end now for the SPA to re-validate.
+			if req.Context().Err() != nil {
+				return // client gone, or the token expired
+			}
+			select {
+			case <-signIn.moved:
+				if signIn.ended(req.Context()) {
+					return
+				}
+			default:
+			}
 			select {
 			case <-stream.Resync:
 				writeResyncFrame(writeFrame, stream)
@@ -330,7 +357,9 @@ func Refreshes() http.HandlerFunc {
 			}
 			select {
 			case <-req.Context().Done():
-				return // client gone
+				return // client gone, or the token expired
+			case <-signIn.moved:
+				continue // checked at the top of the loop
 			case <-stream.Resync:
 				writeResyncFrame(writeFrame, stream)
 				return
@@ -396,7 +425,7 @@ func refreshWarmupIncomplete() bool {
 // path (transparent fallback). It opens the stream, defeats the write
 // deadline, and emits only `: keepalive` comment frames until the client
 // disconnects. Never emits a refresh event (there is no broadcaster).
-func serveIdleSSE(wri http.ResponseWriter, req *http.Request) {
+func serveIdleSSE(wri http.ResponseWriter, req *http.Request, signIn *signInWatch) {
 	rc := http.NewResponseController(wri)
 	// #484: the same per-write deadline as the armed path (re-armed before
 	// every write), so a wedged client cannot park this goroutine forever.
@@ -419,10 +448,17 @@ func serveIdleSSE(wri http.ResponseWriter, req *http.Request) {
 
 	heartbeat := time.NewTicker(refreshHeartbeatInterval)
 	defer heartbeat.Stop()
+	if signIn.ended(req.Context()) {
+		return
+	}
 	for {
 		select {
 		case <-req.Context().Done():
 			return
+		case <-signIn.moved:
+			if signIn.ended(req.Context()) {
+				return
+			}
 		case <-heartbeat.C:
 			if deadlineOK {
 				_ = rc.SetWriteDeadline(time.Now().Add(refreshWriteDeadline()))

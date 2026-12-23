@@ -31,21 +31,42 @@
 //     F-3 apiserver path (no fall-through counter, no apiserver hit), which is
 //     exactly the cache-respecting invariant the feature exists to honour.
 //
+// WHAT IT ASKS OF THE SECRETS IN MEMORY (#1934, authn#260): whether the person's
+// sign-in was ended after the token was issued (api.CheckSignIn), 401
+// SessionEnded. It is the published snapshot, never an apiserver read, so with
+// the cache off, or before the first sync, it says nothing. The routes behind
+// this middleware are treated alike: /refreshes, /debug/* (which authorizes by
+// the groups written in the token: an ended sign-in must not keep them) and the
+// browser telemetry intake. One rule for every token snowplow accepts is
+// clearer than a list of exceptions, and it costs a few map reads.
+//
+// HOW LONG THE ANSWER HOLDS (#1934): the validator says "accepted" for this
+// moment, and a stream stays open. So the moment the token stops being accepted,
+// its `exp` plus the validator's leeway, goes on the context (AcceptedUntil), and
+// /refreshes ends the stream then. A token without `exp` never gets here: the
+// validator refuses it (TokenInvalid, since plumbing v1.143.0). The other routes
+// answer once and do not read it.
+//
 // NO TOKEN-IN-URL: the token is read from the header or the cookie only,
 // never the query string (which would leak in logs/referrer).
 
 package middleware
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/http/response"
 	"github.com/krateo-platformops/plumbing/jwtutil"
+	"github.com/krateo-platformops/snowplow/internal/cache"
+	"github.com/krateo-platformops/snowplow/internal/credsecret"
+	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	"github.com/krateo-platformops/snowplow/internal/support/audit"
 )
 
@@ -62,6 +83,21 @@ const envRefreshSessionCookie = "REFRESH_SESSION_COOKIE"
 // on the browser path (the header path is unconditional and used by curl
 // falsifiers + non-browser clients).
 const defaultRefreshSessionCookie = "krateo-session"
+
+// tokenLeeway is how long after its `exp` jwtutil still accepts a token: its
+// validationLeeway, which plumbing does not export. It is no setting of ours:
+// TestIssue1934_RefreshAuth_AcceptedUntilIsTheValidatorsLastMoment fails when the
+// two differ.
+const tokenLeeway = 5 * time.Second
+
+type acceptedUntilKey struct{}
+
+// AcceptedUntil is the first moment at which the token RefreshAuth validated for
+// ctx is no longer accepted. ok is false on a context RefreshAuth did not make.
+func AcceptedUntil(ctx context.Context) (until time.Time, ok bool) {
+	until, ok = ctx.Value(acceptedUntilKey{}).(time.Time)
+	return until, ok
+}
 
 // refreshSessionCookieName returns the configured session-cookie name.
 func refreshSessionCookieName() string {
@@ -125,7 +161,8 @@ func RefreshAuth(keys jwtutil.KeySource, opts ...jwtutil.ValidateOption) func(ht
 			// ErrTokenExpired / ErrTokenInvalid; tokenRejected names which);
 			// a key we cannot fetch is OUR fault, so it maps to 503 instead,
 			// with no cause.
-			userInfo, err := jwtutil.ValidateWithKeySource(keys, token, opts...)
+			claims, err := jwtutil.ValidateClaimsWithKeySource(keys, token, opts...)
+			userInfo := claims.UserInfo
 			if err != nil {
 				if errors.Is(err, jwtutil.ErrKeyUnavailable) {
 					response.ServiceUnavailable(wri, err)
@@ -140,12 +177,22 @@ func RefreshAuth(keys jwtutil.KeySource, opts ...jwtutil.ValidateOption) func(ht
 			// included.
 			audit.SetCaller(req.Context(), userInfo)
 
+			// #1934 — refused before the handler, from memory (file header).
+			issuedAt := credsecret.ClaimedIssuedAt(claims)
+			if err := api.CheckSignIn(cache.SecretsCacheNamespace(), credsecret.Select(userInfo, issuedAt)); refuseEndedSignIn(wri, req, err) {
+				return
+			}
+
 			// IDENTICAL identity placement to UserConfig (userconfig.go:231).
 			// We intentionally do NOT call WithUserConfig / the Secret lookup —
-			// /refreshes issues zero apiserver reads (see file header).
-			ctx := xcontext.BuildContext(req.Context(),
+			// /refreshes issues zero apiserver reads (see file header). #1934 —
+			// the token's `iat` goes with it: an open stream asks again.
+			// So does the moment the token stops being accepted (ExpiresAt is
+			// never nil on a token that validated).
+			ctx := xcontext.BuildContext(credsecret.WithIssuedAt(req.Context(), issuedAt),
 				xcontext.WithUserInfo(userInfo),
 			)
+			ctx = context.WithValue(ctx, acceptedUntilKey{}, claims.ExpiresAt.Add(tokenLeeway))
 			next.ServeHTTP(wri, req.WithContext(ctx))
 		}
 		return http.HandlerFunc(fn)

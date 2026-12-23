@@ -121,7 +121,10 @@ bytes leave the pod (`widget_content.go`). The shell is never served verbatim.
   scope-classified as `plurals`.
 - `GET /refreshes` — the per-subject live-refresh **SSE** stream. Uses
   `middleware.RefreshAuth` (cookie-or-header JWT; a browser `EventSource`
-  cannot set `Authorization`) and issues **zero** apiserver reads. The
+  cannot set `Authorization`) and issues **zero** apiserver reads. It refuses a
+  token issued before the person's sign-in was ended, and closes an open stream
+  when that end arrives, and at the latest when its token expires (#1934,
+  `handlers/refreshes_sign_in.go`). The
   connection re-derives each subscription key under the caller's own JWT
   (`DeriveSubscriptionKey`, `dispatchers/refresh_subscription.go`), so a
   `?sub=` coordinate cannot forge another subject's stream. The cache calls

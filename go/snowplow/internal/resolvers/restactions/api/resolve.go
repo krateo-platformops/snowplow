@@ -34,6 +34,7 @@ import (
 	templates "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
+	"github.com/krateo-platformops/snowplow/internal/credsecret"
 	"github.com/krateo-platformops/snowplow/internal/dynamic"
 	"github.com/krateo-platformops/snowplow/internal/pagebudget"
 	"github.com/krateo-platformops/snowplow/internal/rbac"
@@ -298,7 +299,8 @@ func newResolveRun(ctx context.Context, opts ResolveOptions, log *slog.Logger, u
 		authnNS:    opts.AuthnNS,
 		username:   user.Username,
 		groups:     user.Groups,
-		act:        user.Act, // #1560: credsecret.Select reads it
+		act:        user.Act,                 // #1560: credsecret.Select reads it
+		issuedAt:   credsecret.IssuedAt(ctx), // #1934
 		rc:         opts.RC,
 		provenance: opts.Provenance,
 	}

@@ -32,6 +32,7 @@ import (
 	"github.com/krateo-platformops/plumbing/server/use"
 
 	"github.com/krateo-platformops/snowplow/internal/handlers/middleware"
+	"github.com/krateo-platformops/snowplow/internal/testsupport/signedtoken"
 )
 
 // p1076Challenge is the challenge each token cause sends, as literals: a bare
@@ -118,7 +119,7 @@ func p1076OtherKeyToken(t *testing.T, kid string, dur time.Duration) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := jwtutil.CreateToken(jwtutil.CreateTokenOptions{
+	tok, err := signedtoken.Create(jwtutil.CreateTokenOptions{
 		Username: "bob", Groups: []string{"krateo:users"}, Duration: dur, KeyID: kid, PrivateKey: other,
 	})
 	if err != nil {

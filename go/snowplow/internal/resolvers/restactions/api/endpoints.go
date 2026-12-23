@@ -2,8 +2,10 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/endpoints"
@@ -27,7 +29,10 @@ type endpointReferenceMapper struct {
 	// caller's own credential from (#1560): a token with `act` dials its
 	// delegated credential, exactly as the auth middleware chose it.
 	act *jwtutil.Actor
-	rc  *rest.Config
+	// issuedAt is the validated token's `iat` (credsecret.IssuedAt, #1934): the
+	// caller's own credential is refused when their sign-in was ended after it.
+	issuedAt time.Time
+	rc       *rest.Config
 	// provenance (#443 part 2) — under ProvenanceCallerSupplied a named
 	// endpointRef Secret is read with the caller's own credentials.
 	provenance Provenance
@@ -167,11 +172,16 @@ func (m *endpointReferenceMapper) resolveOne(ctx context.Context, ref *templates
 // feedback_no_special_cases: it is the resolver's contextual decision, not a
 // Secret-cache concern.
 func (m *endpointReferenceMapper) resolveOwn(ctx context.Context) (endpoints.Endpoint, bool, error) {
-	cred := credsecret.Select(jwtutil.UserInfo{Username: m.username, Groups: m.groups, Act: m.act})
+	cred := credsecret.Select(jwtutil.UserInfo{Username: m.username, Groups: m.groups, Act: m.act}, m.issuedAt)
 	// A malformed owned Secret in the snapshot (served=false with an error)
 	// falls through to the apiserver, as on the named path: the apiserver is
 	// authoritative and answers the same verbatim error when it is malformed.
-	ep, served, _ := FromInformerOwnSecret(ctx, m.authnNS, cred)
+	// #1934 — a sign-in that was ended does not: it is final, and the stage
+	// fails here with nothing sent.
+	ep, served, ierr := FromInformerOwnSecret(ctx, m.authnNS, cred)
+	if refused := (*credsecret.RefusedError)(nil); errors.As(ierr, &refused) {
+		return ep, false, ierr
+	}
 	if !served {
 		var err error
 		// Ship D (0.30.141) — F-3: one fallthrough per miss, recorded before

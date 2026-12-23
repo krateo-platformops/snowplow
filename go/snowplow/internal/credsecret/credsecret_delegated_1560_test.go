@@ -50,7 +50,7 @@ func TestSelect1560_ActSelectsTheDelegatedCredential(t *testing.T) {
 	}
 	for _, c := range cases {
 		want := []string{endpoints.DelegatedSecretName(d1560User, d1560Actor, c.grps)}
-		got := Select(jwtutil.UserInfo{Username: d1560User, Groups: c.grps, Act: c.act})
+		got := Select(jwtutil.UserInfo{Username: d1560User, Groups: c.grps, Act: c.act}, time.Time{})
 		if got.Kind != KindDelegated || !slices.Equal(got.Names, want) {
 			t.Errorf("%s: Select = %v %q, want delegated %q", c.name, got.Kind, got.Names, want)
 		}
@@ -62,8 +62,8 @@ func TestSelect1560_ActSelectsTheDelegatedCredential(t *testing.T) {
 	}
 	// Another actor for the same person is another Secret: two actors never
 	// share a credential.
-	want := Select(jwtutil.UserInfo{Username: d1560User, Groups: d1560Groups, Act: &jwtutil.Actor{Sub: d1560Actor}}).Names
-	other := Select(jwtutil.UserInfo{Username: d1560User, Groups: d1560Groups, Act: &jwtutil.Actor{Sub: d1560Actor + "-2"}})
+	want := Select(jwtutil.UserInfo{Username: d1560User, Groups: d1560Groups, Act: &jwtutil.Actor{Sub: d1560Actor}}, time.Time{}).Names
+	other := Select(jwtutil.UserInfo{Username: d1560User, Groups: d1560Groups, Act: &jwtutil.Actor{Sub: d1560Actor + "-2"}}, time.Time{})
 	if other.Names[0] == want[0] {
 		t.Fatal("two actors of one person select the same delegated Secret")
 	}
@@ -74,7 +74,7 @@ func TestSelect1560_ActSelectsTheDelegatedCredential(t *testing.T) {
 func TestSelect1560_TokenWithoutActIsUnchanged(t *testing.T) {
 	for _, u := range []string{"alice", "john.doe", "Alice@Example.com"} {
 		for _, g := range [][]string{nil, {"devs"}, {"devs", StepUpGroup}, {"x-krateo:loa:2"}} {
-			got := Select(jwtutil.UserInfo{Username: u, Groups: g})
+			got := Select(jwtutil.UserInfo{Username: u, Groups: g}, time.Time{})
 			wantKind := KindSession
 			if IsStepUp(g) {
 				wantKind = KindStepUp
@@ -89,7 +89,7 @@ func TestSelect1560_TokenWithoutActIsUnchanged(t *testing.T) {
 // Check maps each outcome of endpoints.CheckDelegatedCredential.
 func TestCheck1560_EveryOutcome(t *testing.T) {
 	now := time.Now()
-	cred := Select(jwtutil.UserInfo{Username: d1560User, Groups: d1560Groups, Act: &jwtutil.Actor{Sub: d1560Actor}})
+	cred := Select(jwtutil.UserInfo{Username: d1560User, Groups: d1560Groups, Act: &jwtutil.Actor{Sub: d1560Actor}}, time.Time{})
 	base := func(mut func(*delegatedcred.Spec)) delegatedcred.Spec {
 		s := delegatedcred.Spec{Namespace: d1560NS, Username: d1560User, Actor: d1560Actor, Groups: d1560Groups,
 			ServerURL: "https://k8s.d1560.example", Token: "tok"}
@@ -145,7 +145,7 @@ func TestCheck1560_EveryOutcome(t *testing.T) {
 	// A session token's Check is OwnsSecret, exactly as before: the delegated
 	// Secret, annotated with the same username, does not make it read one
 	// (Select never names it), and a session Secret it owns is held.
-	sess := Select(jwtutil.UserInfo{Username: d1560User, Groups: d1560Groups})
+	sess := Select(jwtutil.UserInfo{Username: d1560User, Groups: d1560Groups}, time.Time{})
 	if slices.Contains(sess.Names, held.Name) {
 		t.Fatal("a token without act names the delegated Secret")
 	}
@@ -208,7 +208,7 @@ func TestRedact1560_ScrubsDelegatedNames(t *testing.T) {
 // while another token's is refused.
 func TestSelect1596_TheTokensGroupsNameTheDelegatedCredential(t *testing.T) {
 	sel := func(groups []string) Credential {
-		return Select(jwtutil.UserInfo{Username: d1560User, Groups: groups, Act: &jwtutil.Actor{Sub: d1560Actor}})
+		return Select(jwtutil.UserInfo{Username: d1560User, Groups: groups, Act: &jwtutil.Actor{Sub: d1560Actor}}, time.Time{})
 	}
 	a, b := sel([]string{"g-devs"}), sel([]string{"g-devs", "g-ops"})
 	if a.Names[0] == b.Names[0] {

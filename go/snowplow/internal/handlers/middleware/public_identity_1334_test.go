@@ -40,6 +40,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
 	"github.com/krateo-platformops/snowplow/internal/handlers/middleware"
+	"github.com/krateo-platformops/snowplow/internal/testsupport/signedtoken"
 )
 
 const i1334SAToken = "sa-token-1334"
@@ -122,7 +123,7 @@ func i1334ForeignToken(t *testing.T, kid string, dur time.Duration) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := jwtutil.CreateToken(jwtutil.CreateTokenOptions{
+	tok, err := signedtoken.Create(jwtutil.CreateTokenOptions{
 		Username: "mallory", Groups: []string{"system:masters"}, Duration: dur, KeyID: kid, PrivateKey: other,
 	})
 	if err != nil {

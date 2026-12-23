@@ -12,9 +12,12 @@
 // WHAT IS RECORDED. One record per write-verb stage DIAL — an iterator stage
 // that fans out to N calls is N mutations of N targets, so it is N records. A
 // write is any method that is not safe in the RFC 9110 §9.2.1 sense (GET, HEAD,
-// OPTIONS, TRACE): the verb decides, never the path or the endpoint, so a POST
-// that only evaluates (an access review, a render) is recorded like any other
-// POST.
+// OPTIONS, TRACE): the verb decides, never the path or the endpoint. The one
+// exception is proven by the answer, not guessed from the request: a POST of a
+// kind Kubernetes itself defines that the apiserver evaluated without storing
+// anything (an access review, a token review) is counted, not recorded (#1304,
+// audit.NothingStored). A POST to a named endpoint that only evaluates (a
+// render) is recorded: snowplow cannot know what it did.
 //
 // A record names exactly one target (schema v1, #1291): the Kubernetes object
 // a stage with no endpointRef wrote (with the apiserver's verb for its path),
@@ -63,6 +66,9 @@
 //     resolved, its iterator or path template fails, or the #288 malformed-dial
 //     guard refuses the path. Nothing was sent; the stage error is in the
 //     response and the log, not in the trail.
+//   - A create the apiserver only evaluated (#1304, above), counted in
+//     snowplow_audit_stage_skipped_total{nothing_stored}. One that failed or was
+//     refused is recorded.
 package api
 
 import (
@@ -220,11 +226,19 @@ func apiServerDryRun(rawQuery string) bool {
 	return len(q["dryRun"]) > 0
 }
 
-// auditStageWrite emits the record for one dialled stage (see stageAuditEvent).
+// auditStageWrite emits the record for one dialled stage (see stageAuditEvent),
+// or counts it when the apiserver's answer proves that nothing was stored
+// (#1304).
 func auditStageWrite(ctx context.Context, raNamespace, raName string, apiCall *templates.API, call httpcall.RequestOptions, a *credhttp.Answer, body []byte) {
-	if ev, ok := stageAuditEvent(ctx, raNamespace, raName, apiCall, call, a, body); ok {
-		audit.Emit(ctx, ev)
+	ev, ok := stageAuditEvent(ctx, raNamespace, raName, apiCall, call, a, body)
+	if !ok {
+		return
 	}
+	if audit.NothingStored(ev, body) {
+		audit.CountStageSkipped(audit.SkippedNothingStored)
+		return
+	}
+	audit.Emit(ctx, ev)
 }
 
 // stageRefusal is one write stage, or one item of it, that was not sent
