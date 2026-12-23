@@ -613,7 +613,11 @@ went blind at the moment the user started seeing stale data (#547 trace). The se
 - a **resolve input** (an apistage content cell, a RAFullList) is READ THROUGH: the reader takes
   its existing MISS fall-through (one apiserver call per read while the informer is not servable,
   owner ruling) so a stale substrate is never baked into a new cell. That refill is an accepted
-  post-mark write, so it ends the known-stale state and the next read is a plain hit.
+  post-mark write, so it ends the known-stale state and the next read is a plain hit. A content
+  cell is also read through as soon as its object, its list or its type has changed since it was
+  read, without waiting until its own refresh has given up (#1928, `AcceptContentCopy`). For a type
+  that is gone (its CRD deleted, its version dropped) that holds for a customer who may be shown a
+  known-stale copy, too: such a copy would never be replaced (#1921).
 
 **Retired by #547:** `REFRESH_DROP_EVICT_MAX_PER_MINUTE` (the drop-point eviction breaker: over
 budget it kept the stale body resident and served as if fresh — 80 % of the live drop points —
