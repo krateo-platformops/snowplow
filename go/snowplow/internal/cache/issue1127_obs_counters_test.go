@@ -104,7 +104,7 @@ func TestIssue1127Obs_ConfirmRetracted_NotCountedForANeverConfirmedGVR(t *testin
 	// Now confirm it, then tear it down: that IS a retraction.
 	rw.mu.Lock()
 	rw.ensureConfirmMapsLocked()
-	rw.confirmed[gvr] = struct{}{}
+	rw.confirmed[gvr] = rw.discoveryYes.Add(1)
 	rw.mu.Unlock()
 
 	before = InformerWatchStatsSnapshot().ConfirmRetractedTotal

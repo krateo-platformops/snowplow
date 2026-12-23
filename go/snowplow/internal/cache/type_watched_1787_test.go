@@ -25,6 +25,8 @@ package cache
 //	E9  who waits for the registration or for WaitForCacheSync goes on after the event
 //	E10 the start (WaitAllInformersSynced) goes on after the event too, but not later than
 //	    after a first LIST that never ends
+//	E11 the question at the end of the first LIST, asked before the type was there and
+//	    answered after a pass had confirmed it, does not undo that (S5)
 //
 // Mutations: listed in the package that ran them (#1787).
 
@@ -500,4 +502,11 @@ func TestIssue1787_E8_APageThePanickingEventDidNotReachIsFound(t *testing.T) {
 	if len(queued) != 0 {
 		t.Errorf("CONTROL: an object event on a list whose marks are filtered on purpose queued %v", queued)
 	}
+}
+
+func TestIssue1787_E11_TheFirstListsQuestionIsAnsweredLate(t *testing.T) {
+	f := newFix1787(t)
+	// The registration asks once, and "not there" registers; the end of the first LIST asks
+	// the second time.
+	f.overlap1787(t, 2, func() { f.rw.EnsureResourceType(f.gvr) })
 }

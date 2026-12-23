@@ -13,8 +13,11 @@ package cache
 //	    just created) and does when the first LIST arrives. RED ON MAIN, the same.
 //	S4  the first LIST is refused, again and again (a type snowplow may not list):
 //	    nothing is marked, and discovery is asked once, as on main. GREEN ON MAIN.
+//	S5  two questions to discovery overlap, and the "not there" of the first one arrives
+//	    after the "there" of the second: the type stays servable. RED ON MAIN. E11 is
+//	    the same with the question that the end of the first LIST asks.
 //
-// No confirmation pass runs in these arms: what makes the type servable is the
+// No confirmation pass runs in S1 to S4: what makes the type servable is the
 // registration and the first LIST alone.
 
 import (
@@ -222,5 +225,71 @@ func TestIssue1787_S4_ATypeThatIsRefused(t *testing.T) {
 	}
 	if f.rw.IsServable(f.gvr) {
 		t.Error("PRECONDITION: a refused type is not servable")
+	}
+}
+
+// overlap1787 lets one question to discovery overlap a newer one: ask sends it (or has
+// already led to it), discovery says "not there" and the answer is held; then the type is
+// there and a pass confirms it; then the old answer arrives. The type must stay servable
+// all along. A "not there" that is asked after that must count (the control).
+func (f *fix1787) overlap1787(t *testing.T, number int, ask func()) {
+	t.Helper()
+	var mu sync.Mutex
+	there := true
+	set := func(v bool) { mu.Lock(); there = v; mu.Unlock() }
+	asked, held := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(held) })
+	defer release()
+	f.disco.serves = func(n int) (bool, error) {
+		mu.Lock()
+		answer := there
+		mu.Unlock()
+		if n == number {
+			close(asked)
+			<-held
+		}
+		return answer, nil
+	}
+	set(false)
+	over := make(chan struct{})
+	go func() { defer close(over); ask() }()
+	select {
+	case <-asked:
+	case <-time.After(15 * time.Second):
+		t.Fatal("PRECONDITION: the first of the two questions was not asked")
+	}
+	set(true)
+	f.rw.RefreshDiscovery(context.Background())
+	if !f.rw.IsServable(f.gvr) {
+		t.Fatalf("PRECONDITION: the newer answer confirms the type: %+v", f.rw.ServabilitySnapshotFor(f.gvr))
+	}
+	release()
+	<-over
+	for end := time.Now().Add(200 * time.Millisecond); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		if !f.rw.IsServable(f.gvr) {
+			t.Fatalf("RED #1787: an older question's \"not there\" made the type unready again: %+v", f.rw.ServabilitySnapshotFor(f.gvr))
+		}
+	}
+	set(false)
+	f.rw.RefreshDiscovery(context.Background())
+	if f.rw.IsServable(f.gvr) {
+		t.Error("CONTROL: a \"not there\" that was asked after the last \"there\" must count")
+	}
+}
+
+func TestIssue1787_S5_AnOlderNotThereDoesNotUndoANewerThere(t *testing.T) {
+	for name, ask := range map[string]func(*fix1787){
+		"one": func(f *fix1787) { f.rw.ConfirmResourceType(context.Background(), f.gvr) },
+		"some": func(f *fix1787) {
+			f.rw.ConfirmResourceTypes(context.Background(), []schema.GroupVersionResource{f.gvr})
+		},
+		"all": func(f *fix1787) { f.rw.RefreshDiscovery(context.Background()) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFix1787(t)
+			f.register(t) // served: the registration's own question is the only one
+			f.wantServable(t, 5*time.Second, "a type discovery serves")
+			f.overlap1787(t, 2, func() { ask(f) })
+		})
 	}
 }

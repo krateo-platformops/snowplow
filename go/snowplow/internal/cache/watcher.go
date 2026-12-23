@@ -160,7 +160,15 @@ type ResourceWatcher struct {
 	// served at initial-LIST time (a post-startup CRD) latches
 	// HasSynced=true over an empty result; without this conjunct the
 	// pivot would serve [] as servable=true (the S4 regression).
-	confirmed map[schema.GroupVersionResource]struct{}
+	//
+	// The value is the number of the discovery answer that confirmed it last, in
+	// the order those answers arrived (discoveryYes): an older question's "not
+	// there" does not undo it (applyConfirmLocked).
+	confirmed map[schema.GroupVersionResource]uint64
+
+	// discoveryYes counts the answers "this type is served". Read before a question
+	// is asked, raised under rw.mu when such an answer arrives.
+	discoveryYes atomic.Uint64
 
 	// lastEventAt records, per GVR, the wall-clock nanosecond of the most
 	// recent ADD/UPDATE/DELETE the informer bridge delivered for it
@@ -439,7 +447,7 @@ func NewResourceWatcher(ctx context.Context, dyn dynamic.Interface) (*ResourceWa
 			syncCh:       map[schema.GroupVersionResource]chan struct{}{},
 			metadataOnly: map[schema.GroupVersionResource]struct{}{},
 			watchBroken:  map[schema.GroupVersionResource]struct{}{},
-			confirmed:    map[schema.GroupVersionResource]struct{}{},
+			confirmed:    map[schema.GroupVersionResource]uint64{},
 			lastSyncRV:   map[schema.GroupVersionResource]string{},
 			stopCh:       make(chan struct{}),
 		}, nil
@@ -464,7 +472,7 @@ func NewResourceWatcher(ctx context.Context, dyn dynamic.Interface) (*ResourceWa
 		syncCh:                 map[schema.GroupVersionResource]chan struct{}{},
 		metadataOnly:           map[schema.GroupVersionResource]struct{}{},
 		watchBroken:            map[schema.GroupVersionResource]struct{}{},
-		confirmed:              map[schema.GroupVersionResource]struct{}{},
+		confirmed:              map[schema.GroupVersionResource]uint64{},
 		lastSyncRV:             map[schema.GroupVersionResource]string{},
 		watchHandlerInstalled:  map[schema.GroupVersionResource]struct{}{},
 		stopCh:                 make(chan struct{}),
@@ -878,6 +886,7 @@ func (rw *ResourceWatcher) ensureResourceType(ctx context.Context, gvr schema.Gr
 	// its conditions are set, and it is the only event that makes the CRD bridge look
 	// for its types (the later status update changes no fingerprint). A type refused at
 	// that moment would stay unregistered.
+	asked := rw.discoveryYes.Load() // before the question whose answer gateVerbs is
 	var skipReason string
 	var gateVerbs map[string]metav1.Verbs
 	if rw.installState(gvr) != Installed {
@@ -959,7 +968,7 @@ func (rw *ResourceWatcher) ensureResourceType(ctx context.Context, gvr schema.Gr
 		// just lazily registered so the NEXT dispatch serves from the informer
 		// rather than falling through to a live LIST. Async + skip-guarded; runs
 		// after this critical section releases rw.mu. See primeConfirmAsyncLocked.
-		rw.primeConfirmAsyncLocked(gvr, gateVerbs)
+		rw.primeConfirmAsyncLocked(gvr, gateVerbs, asked)
 		return true, ch
 	}
 	// Soft-fail observability: if the predicate WOULD have routed
@@ -1001,7 +1010,7 @@ func (rw *ResourceWatcher) ensureResourceType(ctx context.Context, gvr schema.Gr
 	// fall-through the 1.7.3/1.7.4 serve_miss readout showed). Async +
 	// skip-guarded; runs after this critical section releases rw.mu. See
 	// primeConfirmAsyncLocked.
-	rw.primeConfirmAsyncLocked(gvr, gateVerbs)
+	rw.primeConfirmAsyncLocked(gvr, gateVerbs, asked)
 
 	return true, ch
 }
@@ -1298,7 +1307,9 @@ func (rw *ResourceWatcher) addResourceTypeMetadataOnlyLocked(ctx context.Context
 // confirm is ever decided on stale data. The 30s RefreshDiscovery ticker and
 // every other ConfirmResourceType caller are untouched — they keep passing nil
 // through ConfirmResourceType's unchanged signature.
-func (rw *ResourceWatcher) primeConfirmAsyncLocked(gvr schema.GroupVersionResource, gateVerbs map[string]metav1.Verbs) {
+//
+// asked is discoveryYes from before the gate asked (applyConfirmLocked).
+func (rw *ResourceWatcher) primeConfirmAsyncLocked(gvr schema.GroupVersionResource, gateVerbs map[string]metav1.Verbs, asked uint64) {
 	// Skip-guard 1 — offline degrade preserved: with no discovery client,
 	// conjunct 4 is degraded-true and there is nothing to confirm. Bail before
 	// spawning a goroutine that would immediately no-op inside ConfirmResourceType.
@@ -1343,7 +1354,7 @@ func (rw *ResourceWatcher) primeConfirmAsyncLocked(gvr schema.GroupVersionResour
 		// for this hand-off (resourceAuthoritativelyUnwatchable) that nothing
 		// else retains or mutates — not the memo's map, and not shared with
 		// any other registrant.
-		rw.confirmResourceTypeWithVerbs(bgCtx, gvr, gateVerbs)
+		rw.confirmResourceTypeWithVerbs(bgCtx, gvr, gateVerbs, asked)
 		slog.Info("cache.lazy_register.confirm_primed",
 			slog.String("subsystem", "cache"),
 			slog.String("gvr", gvr.String()),
