@@ -329,10 +329,9 @@ var (
 //
 //  1. Calls rw.EnsureResourceType(gvr) — idempotent; if added==true
 //     the informer is spawned.
-//  2. Calls Deps().OnResourceTypeAvailable(gvr) — fires the FD1
-//     dirty-mark for stale-negative LIST entries, byte-identical to
-//     the post-Ship-0 per-CRD-object registration body (preserved
-//     invariant).
+//  2. Tells the re-prewarm hook. The cells that depend on the type are
+//     marked when snowplow WATCHES it (#1787, type_watched.go), not here:
+//     its first LIST has not arrived yet.
 //
 // Returns (count of GVRs newly registered this call, error). Soft-
 // fails on per-version discovery errors (apiserver may not serve a
@@ -482,19 +481,10 @@ func discoverGroupResources(ctx context.Context, rc *rest.Config, group string, 
 
 			added, _ := rw.ensureResourceType(ctx, gvr)
 			if added {
-				// FD1 (Ship D / 0.30.114) — preserved invariant:
-				// dirty-mark stale-negative LIST entries when a
-				// genuinely-new GVR appears at runtime. Identical
-				// callback chain to the pre-Ship-0.5
-				// per-CRD-object registration body, just invoked from the
-				// synchronous discovery path instead of a CRD-
-				// informer AddFunc.
-				marked := Deps().OnResourceTypeAvailable(gvr)
 				slog.Info("cache.discovery.gvr_registered",
 					slog.String("subsystem", "cache"),
 					slog.String("gvr", gvr.String()),
-					slog.Int("l1_keys_dirty_marked", marked),
-					slog.String("note", "composition informer spawned via one-shot discovery; stale-negative LIST deps dirty-marked"),
+					slog.String("note", "composition informer spawned via one-shot discovery; the cells that depend on the type are marked once it is watched"),
 				)
 
 				// Ship 2 Stage 2 / 0.30.247 — re-prewarm wiring.

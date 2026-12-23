@@ -127,6 +127,7 @@ func seedPanelsClient(t *testing.T, names []string) *dynamicfake.FakeDynamicClie
 	}
 	_, _ = rw.EnsureResourceType(panelGVR)
 	_ = rw.WaitForCacheSync(syncCtx, 5*time.Second)
+	rw.WaitQuietForTest(t) // the RBAC handlers know the first LISTs: none of them moves a key later
 	cache.RebuildRBACSnapshotForTest(rw)
 	prev := cache.Global()
 	cache.SetGlobal(rw)

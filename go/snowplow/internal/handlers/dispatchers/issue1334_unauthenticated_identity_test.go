@@ -119,6 +119,7 @@ func i1334BuildWatcher(t *testing.T, extra ...runtime.Object) {
 		wcancel()
 		t.Fatalf("WaitForCacheSync: %v", err)
 	}
+	rw.WaitQuietForTest(t) // the RBAC handlers know the first LISTs: none of them moves a key later
 	cache.RebuildRBACSnapshotForTest(rw)
 	cache.ResetPendingSubGenBumpsForTest()
 	cache.ResetRBACSubGenForTest()

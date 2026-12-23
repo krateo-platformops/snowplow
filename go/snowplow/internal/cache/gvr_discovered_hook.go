@@ -8,8 +8,7 @@
 // without creating a circular dependency. The dispatchers-side prewarm
 // engine subscribes here at boot, before its worker spawns, and the
 // cache fires this hook synchronously inside discovery_lookup.go's
-// `if added` branch — the same site that already fires the FD1
-// dirty-mark (OnResourceTypeAvailable). The hook handler downstream
+// `if added` branch. The hook handler downstream
 // is non-blocking (engine.enqueueScope is a tight critical section
 // behind a sync.Mutex + a buffered=1 signal channel).
 //
@@ -79,7 +78,7 @@ func RegisterGVRDiscoveredHook(fn func(gvr schema.GroupVersionResource)) {
 
 // notifyGVRDiscoveredForReprewarm fires every registered hook with the
 // discovered GVR. Called from discovery_lookup.go inside the `if added`
-// branch after the existing OnResourceTypeAvailable / cache.discovery.gvr_registered
+// branch after the cache.discovery.gvr_registered
 // emit, AFTER AddNavigatedGVR has widened the BindingsByGVR navigated
 // set (the ordering is load-bearing — see discovery_lookup.go for
 // rationale).

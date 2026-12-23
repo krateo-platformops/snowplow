@@ -28,6 +28,7 @@ func TestIssue375_CRSelfDep_Widget_ColdKey_EditInWindow_Remarks(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatalf("widget informer did not sync")
 	}
+	cache.Global().WaitTypesWatchedForTest(t) // #1787: no such event in the middle of the arm
 	var mu sync.Mutex
 	byKey := map[string]int{}
 	t.Cleanup(cache.SetDepGenRemarkObserverForTest(func(k, _ string) { mu.Lock(); byKey[k]++; mu.Unlock() }))

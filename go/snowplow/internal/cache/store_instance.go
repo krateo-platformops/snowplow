@@ -136,6 +136,11 @@ type storeInstance struct {
 	// install absorbs it). Guarded by rw.mu.
 	account   *buildAccount
 	passedSt3 bool // guarded by rw.mu (design Q6)
+
+	// primed is closed when the discovery question of this registration
+	// (primeConfirmAsyncLocked) is answered; nil when none was asked. Guarded by
+	// rw.mu.
+	primed chan struct{}
 }
 
 func newStoreInstance(gvr schema.GroupVersionResource, gi informers.GenericInformer, shape instanceShape, stop chan struct{}) *storeInstance {

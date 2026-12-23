@@ -105,6 +105,7 @@ func n1255SetupWith(t *testing.T, ra *unstructured.Unstructured, optedIn bool) *
 			}
 		}
 	}
+	cache.Global().WaitQuietForTest(t) // every handler has been told of what the two types hold
 	w := &k1221Wire{}
 	apiserver, endpoint := k1221Apiserver(t, a, w), k1221Endpoint(t, w)
 	psSeedClientconfigs(t, apiserver.URL)
@@ -149,7 +150,8 @@ func (e *n1255Env) endpointDown(t *testing.T) {
 	cache.PublishSecretsSnapshotForTest(&cache.SecretsSnapshot{ByName: byName})
 }
 
-// edit replaces the RESTAction's stages and waits until its informer serves them.
+// edit replaces the RESTAction's stages and waits until its informer serves them and the
+// dependency worker has counted the change: only then does production refresh for it.
 func (e *n1255Env) edit(t *testing.T, stages ...map[string]any) {
 	t.Helper()
 	ra := k1221RA(stages...)
@@ -159,6 +161,7 @@ func (e *n1255Env) edit(t *testing.T, stages ...map[string]any) {
 		t.Fatalf("PRECONDITION: get the RESTAction: %v", err)
 	}
 	ra.SetResourceVersion(cur.GetResourceVersion())
+	seq := cache.DepEventSeqForTest()
 	if _, err := ri.Update(context.Background(), ra, metav1.UpdateOptions{}); err != nil {
 		t.Fatalf("PRECONDITION: edit the RESTAction: %v", err)
 	}
@@ -166,13 +169,13 @@ func (e *n1255Env) edit(t *testing.T, stages ...map[string]any) {
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if got, ok := cache.Global().GetObject(context.Background(), h1RAGVR, h1NS, psRAName); ok {
-			if api, _, _ := unstructured.NestedSlice(got.Object, "spec", "api"); len(api) == want {
+			if api, _, _ := unstructured.NestedSlice(got.Object, "spec", "api"); len(api) == want && cache.ContentCoordinateMovedSince(h1RAGVR, h1NS, psRAName, seq) {
 				return
 			}
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatal("PRECONDITION: the RESTAction informer never observed the edit")
+	t.Fatal("PRECONDITION: the RESTAction informer or the dependency worker never observed the edit")
 }
 
 // refresh runs the refresher's body on the widget cell, exactly as a dequeue of

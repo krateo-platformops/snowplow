@@ -6,8 +6,8 @@
 // triggerCRDDiscovery → DiscoverGroupResourcesFresh → discoverGroupResources
 // (forceFresh) walks the new group's discovery surface and, for each CRD-backed
 // GVR, calls rw.EnsureResourceType(gvr) (discovery_lookup.go:478 — REGISTERS the
-// data informer) + Deps().OnResourceTypeAvailable(gvr) (:487 — dirty-marks
-// stale-negative LIST deps). This arm is the standing guard that #116 stays wired.
+// data informer), and once that informer has listed, Deps().OnResourceTypeWatched
+// dirty-marks the cells that depend on the type (#1787, type_watched.go). This arm is the standing guard that #116 stays wired.
 //
 // THE DISCRIMINATION REQUIREMENT (docs/118-defect2-eager-crd-informer-design-
 // 2026-07-22.md §falsifiers arm 1): a naive "first /call returns 200" arm does
@@ -50,7 +50,7 @@ var postBootGVR = schema.GroupVersionResource{
 //	    informer SYNCED (the cached/consistent serve path), without a restart or
 //	    a priming /call; and
 //	(b) a pre-seeded stale-negative LIST dep for postBootGVR is DIRTY-MARKED (the
-//	    Deps().OnResourceTypeAvailable(gvr) FD1 effect at discovery_lookup.go:487).
+//	    OnResourceTypeWatched event of type_watched.go).
 //
 // GREEN on current main (defect-2 is already fixed — that is the verdict).
 // RED against a binary where #116's registration branch is neutered (the
@@ -117,7 +117,7 @@ func TestCRDPostBoot_RegistersAndServesCached_116Discriminating(t *testing.T) {
 
 	// Seed a STALE-NEGATIVE LIST dep for the post-boot GVR: a cached LIST result
 	// that returned empty because the type was unknown at LIST time. When the
-	// type becomes available, #116's OnResourceTypeAvailable must dirty-mark it.
+	// type is watched, OnResourceTypeWatched must dirty-mark it.
 	// Observe the dirty-mark via the refresh hook.
 	Deps().RecordList(context.Background(), "L1_stale_negative_list", postBootGVR, "some-ns")
 	var mu sync.Mutex
@@ -147,13 +147,16 @@ func TestCRDPostBoot_RegistersAndServesCached_116Discriminating(t *testing.T) {
 		t.Fatalf("#116 DISCRIMINATOR (a) FAILED: postBootGVR is NOT servable after the CRD-publish discovery path — #116's EnsureResourceType registration did not fire (a bare live-serve/Path-3 would still 200, so this is the outcome that discriminates #116)")
 	}
 
-	// OUTCOME (b) — the pre-seeded stale-negative LIST dep was DIRTY-MARKED by
-	// Deps().OnResourceTypeAvailable(gvr) (discovery_lookup.go:487). Path 2/3 do
-	// NOT dirty-mark; only #116's registration path does.
-	mu.Lock()
-	gotMark := marked["L1_stale_negative_list"]
-	mu.Unlock()
+	// OUTCOME (b) — the pre-seeded stale-negative LIST dep is DIRTY-MARKED by
+	// Deps().OnResourceTypeWatched(gvr), within a poll of the first LIST. Path 2/3 do
+	// NOT dirty-mark; only the registration does.
+	gotMark := false
+	for end := time.Now().Add(5 * time.Second); !gotMark && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		mu.Lock()
+		gotMark = marked["L1_stale_negative_list"]
+		mu.Unlock()
+	}
 	if !gotMark {
-		t.Fatalf("#116 DISCRIMINATOR (b) FAILED: the stale-negative LIST dep for postBootGVR was NOT dirty-marked — Deps().OnResourceTypeAvailable did not fire from the registration path (the FD1 self-heal that makes a cached-empty LIST re-resolve once the type appears)")
+		t.Fatalf("#116 DISCRIMINATOR (b) FAILED: the stale-negative LIST dep for postBootGVR was NOT dirty-marked — Deps().OnResourceTypeWatched did not fire after the registration (the FD1 self-heal that makes a cached-empty LIST re-resolve once the type appears)")
 	}
 }

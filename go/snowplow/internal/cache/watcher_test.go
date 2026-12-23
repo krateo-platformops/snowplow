@@ -56,7 +56,8 @@ func TestNewResourceWatcher_DormantWhenCacheDisabled(t *testing.T) {
 		t.Fatalf("Disabled() should be true with empty CACHE_ENABLED")
 	}
 
-	before := runtime.NumGoroutine()
+	// The watcher's own goroutines only: one of an earlier test may end meanwhile.
+	before := countWatcherGoroutines()
 
 	rw, err := cache.NewResourceWatcher(context.Background(), nil)
 	if err != nil {
@@ -71,10 +72,9 @@ func TestNewResourceWatcher_DormantWhenCacheDisabled(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	runtime.Gosched()
 
-	after := runtime.NumGoroutine()
-	delta := after - before
-	if delta != 0 {
-		t.Fatalf("goroutine delta = %d (want 0); before=%d after=%d", delta, before, after)
+	after := countWatcherGoroutines()
+	if after > before {
+		t.Fatalf("a disabled watcher started %d goroutine(s) (want 0); before=%d after=%d", after-before, before, after)
 	}
 }
 
@@ -483,7 +483,8 @@ func TestNewResourceWatcher_PassthroughMode_AddResourceTypeIsNoOp(t *testing.T) 
 	}
 	defer rw.Stop()
 
-	before := runtime.NumGoroutine()
+	// The watcher's own goroutines only: one of an earlier test may end meanwhile.
+	before := countWatcherGoroutines()
 	gvr := schema.GroupVersionResource{
 		Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles",
 	}
@@ -491,8 +492,8 @@ func TestNewResourceWatcher_PassthroughMode_AddResourceTypeIsNoOp(t *testing.T) 
 	runtime.Gosched()
 	time.Sleep(20 * time.Millisecond)
 	runtime.Gosched()
-	after := runtime.NumGoroutine()
-	if after-before != 0 {
+	after := countWatcherGoroutines()
+	if after > before {
 		t.Fatalf("passthrough AddResourceType spawned goroutines: before=%d after=%d", before, after)
 	}
 }

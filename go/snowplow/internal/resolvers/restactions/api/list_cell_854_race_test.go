@@ -38,7 +38,10 @@ func TestListCell854_F3a_StampNeverRunsAheadOfTheData(t *testing.T) {
 		if stage == "after_add" && armed.Load() {
 			once.Do(func() {
 				close(reached)
-				<-release
+				select {
+				case <-release:
+				case <-t.Context().Done(): // the test is over: its cleanup joins this worker
+				}
 			})
 		}
 	}))

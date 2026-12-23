@@ -133,6 +133,7 @@ func buildDeclaredWidgetParityWatcher(t *testing.T, sharedBinding bool, declared
 	}
 	_, _ = rw.EnsureResourceType(widgetParityGVR)
 	_ = rw.WaitForCacheSync(ctx, 5*time.Second)
+	rw.WaitQuietForTest(t) // the RBAC handlers know the first LISTs: none of them moves a key later
 	cache.RebuildRBACSnapshotForTest(rw)
 	prev := cache.Global()
 	cache.SetGlobal(rw)

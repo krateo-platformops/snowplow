@@ -298,14 +298,36 @@ func (rw *ResourceWatcher) RegisterMetaQuerySeeds(ctx context.Context) int {
 	return registered
 }
 
+// firstListOver reports whether the first LIST is in the store and ch, the registration's
+// sync channel, is closed: the type's event is over (#1787). ch alone would not do, it
+// closes too when the informer is stopped. A nil ch has no event to wait for.
+func firstListOver(inf clientcache.SharedIndexInformer, ch <-chan struct{}) bool {
+	if !inf.HasSynced() {
+		return false
+	}
+	select {
+	case <-ch:
+		return true
+	default:
+		return ch == nil
+	}
+}
+
 // WaitAllInformersSynced blocks until EVERY registered informer reaches
-// HasSynced or has its LIST refused (#1532, below), AND no new informer was
+// HasSynced (and its type's event is over, #1787 below) or has its LIST refused
+// (#1532, below), AND no new informer was
 // registered DURING the wait, or ctx is cancelled. This is the Phase 1 sync barrier: after the SA-credentialed
 // resolution walk has fanned out (registering an informer per touched
 // GVR via lazyRegisterInnerCallPaths) AND every templated apiserver
 // path has invoked cache.DiscoverGroupResources to spawn composition
 // informers (v6, Ship 0.5), this call guarantees the navigated set is
 // warm before Phase1Done flips.
+//
+// THE EVENT "SNOWPLOW NOW WATCHES THIS TYPE" IS PART OF THE WAIT (#1787,
+// type_watched.go). What is filled after the barrier would be refreshed for nothing if
+// the event of a type it read came only then. It has the bounds of the LIST: an event
+// that does not end is a stuck informer to the exit policy below, which goes on without
+// it and names the type.
 //
 // RE-SNAPSHOT LOOP — the load-bearing concurrency property. A single
 // snapshot+wait has a race: a late EnsureResourceType (a composition
@@ -418,8 +440,8 @@ func (rw *ResourceWatcher) WaitAllInformersSynced(ctx context.Context) error {
 		syncs := make([]clientcache.InformerSynced, 0, countBefore)
 		gvrs := make([]schema.GroupVersionResource, 0, countBefore)
 		for gvr, gi := range rw.informers {
-			inf := gi.Informer()
-			syncs = append(syncs, func() bool { return inf.HasSynced() || rw.listRefusedNow(gvr) }) // #1532
+			inf, ch := gi.Informer(), rw.syncCh[gvr]
+			syncs = append(syncs, func() bool { return firstListOver(inf, ch) || rw.listRefusedNow(gvr) }) // #1787, #1532
 			gvrs = append(gvrs, gvr)
 		}
 		rw.mu.RUnlock()
@@ -492,7 +514,7 @@ func (rw *ResourceWatcher) WaitAllInformersSynced(ctx context.Context) error {
 			unsynced := make([]string, 0)
 			rw.mu.RLock()
 			for _, gvr := range gvrs {
-				if gi, ok := rw.informers[gvr]; ok && !gi.Informer().HasSynced() {
+				if gi, ok := rw.informers[gvr]; ok && !firstListOver(gi.Informer(), rw.syncCh[gvr]) {
 					unsynced = append(unsynced, gvr.String())
 				}
 			}

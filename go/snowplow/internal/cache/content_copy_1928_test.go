@@ -26,7 +26,7 @@ func TestAcceptContentCopy1928(t *testing.T) {
 			{"nothing changed", func(*ResolvedEntry) {}, true},
 			{"something else changed", func(*ResolvedEntry) { d.bumpCoordinateGen(c854GVR, "elsewhere", "b") }, true},
 			{"the object changed", func(*ResolvedEntry) { d.bumpCoordinateGen(c854GVR, "c854", "a") }, false},
-			{"the type went away or came back", func(*ResolvedEntry) { d.bumpResourceTypeGen(c854GVR, true) }, false},
+			{"the type went away or came back", func(*ResolvedEntry) { d.bumpResourceTypeGen(c854GVR) }, false},
 			{"nobody knows when it was read", func(e *ResolvedEntry) { e.hasResolveStart = false }, false},
 		} {
 			ctx := WithL1KeyContext(context.Background(), "L1_reader_1928")
