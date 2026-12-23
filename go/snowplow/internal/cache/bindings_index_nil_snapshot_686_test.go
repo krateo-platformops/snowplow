@@ -179,8 +179,8 @@ func TestIssue686_GVRDiscoveredBeforeReadyIsNotLost(t *testing.T) {
 			"tenant-a/panel-reader": role("panel-reader", "widgets.example.io", "panels"),
 		},
 	})
-	onRoleObjectChanged(bumpSrcRoleAdd, role("cm-reader", "", "configmaps"))
-	onRoleObjectChanged(bumpSrcRoleAdd, role("panel-reader", "widgets.example.io", "panels"))
+	onRoleObjectChanged(role("cm-reader", "", "configmaps"))
+	onRoleObjectChanged(role("panel-reader", "widgets.example.io", "panels"))
 	if bucketed(configmaps) != 0 || bucketed(panels) != 0 {
 		t.Fatalf("SETUP: a role event handled before ready bucketed a binding")
 	}

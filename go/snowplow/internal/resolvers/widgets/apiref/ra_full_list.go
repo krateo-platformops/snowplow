@@ -321,7 +321,7 @@ func raFullListServe(
 	//
 	// WHAT REPLACES IT: the cell cannot leak (two requesters deserving different
 	// rows hold different keys), and an RBAC change rotates the key (binding
-	// change: the sub-generation; role rule edit: onRoleRulesChanged) while a
+	// change: the sub-generation; role rule edit: the RBAC publish) while a
 	// listed-object change dirties the cell. So it lives the standard store
 	// lifetime (#1651; the #118 (d) short cap is gone). HasUAF is stamped below
 	// for the cached-UAF acceptance counter.

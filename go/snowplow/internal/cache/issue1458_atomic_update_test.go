@@ -6,19 +6,18 @@
 // do so in two separate holds of the index lock (remove, then record). In
 // between the binding was in the index under neither side, and a rules edit of
 // its role handled in that gap — the role hooks run on another informer's
-// goroutine — found no binding and bumped no subject: the holder's key did not
-// move. ANY update opened the gap, the unchanged re-deliveries a relist sends
-// for every binding included.
+// goroutine — found no binding. ANY update opened the gap, the unchanged
+// re-deliveries a relist sends for every binding included. The holder's key
+// depended on it then. It does not any more: the rebuild finds a changed role's
+// subjects in the snapshot (rbac_role_rotation.go), so no edit can bump nobody
+// because of the index, and the stress arm that counted such edits is gone. What
+// is left to lose is the binding's prewarm bucket.
 //
 //	TestIssue1458_BindingUpdateIsOneCriticalSection
 //	    deterministic: a role's rules edit is started exactly between the two
 //	    halves of a binding update (the test hook there). With one critical
-//	    section it cannot run until the update is done, and then finds the
-//	    binding and records the bump. RED with two lock sections: it runs in
-//	    the gap and bumps nobody.
-//	TestIssue1458_NoRulesEditIsLostWhileBindingsAreUpdated
-//	    stress: unchanged binding updates on one goroutine, rules edits of the
-//	    binding's role on another; every edit must record the subject's bump.
+//	    section it cannot run until the update is done. RED with two lock
+//	    sections: it runs in the gap.
 //	TestIssue1458_ReadyNeedsAllFourHandlerRegistrations
 //	    a watcher with one RBAC handler registration missing never marks the
 //	    index ready and never completes readiness; it says which kind.
@@ -26,7 +25,6 @@ package cache
 
 import (
 	"fmt"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -97,12 +95,6 @@ func TestIssue1458_BindingUpdateIsOneCriticalSection(t *testing.T) {
 			if !a1458TakePending("g-atomic") {
 				t.Fatalf("SETUP: the binding's ADD recorded no bump for its subject")
 			}
-			// Control: with no update in flight the rules edit bumps the subject.
-			onRoleUpdated(p.roleBefore, p.roleEdit)
-			if !a1458TakePending("g-atomic") {
-				t.Fatalf("SETUP: a rules edit of the binding's role recorded no bump for its subject")
-			}
-
 			// The rules edit is started exactly between the two halves of the
 			// binding's update, and given a moment to run there.
 			edited := make(chan struct{})
@@ -126,63 +118,9 @@ func TestIssue1458_BindingUpdateIsOneCriticalSection(t *testing.T) {
 			case <-time.After(10 * time.Second):
 				t.Fatalf("the rules edit never completed")
 			}
-			bumped := a1458TakePending("g-atomic")
-			t.Logf("the rules edit ran between the two halves of the binding update=%v; it recorded the subject's bump=%v", ranInTheGap, bumped)
+			t.Logf("the rules edit ran between the two halves of the binding update=%v", ranInTheGap)
 			if ranInTheGap {
 				t.Errorf("A ROLE HOOK RAN INSIDE A BINDING UPDATE: the removal of the old side and the record of the new one are not one critical section")
-			}
-			if !bumped {
-				t.Errorf("RULES EDIT BUMPED NOBODY: handled while the binding was being updated, the edit of its role found no " +
-					"binding and recorded no bump for its subject — the holder's key does not move")
-			}
-		})
-	}
-}
-
-func TestIssue1458_NoRulesEditIsLostWhileBindingsAreUpdated(t *testing.T) {
-	for _, p := range a1458Pairs() {
-		p := p
-		t.Run(p.name, func(t *testing.T) {
-			a1458Index(t)
-			onBindingAdd(p.binding)
-			a1458TakePending("g-atomic")
-
-			var updates atomic.Int64
-			stop := make(chan struct{})
-			var wg sync.WaitGroup
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for {
-					select {
-					case <-stop:
-						return
-					default:
-					}
-					onBindingUpdate(p.binding, p.binding)
-					updates.Add(1)
-				}
-			}()
-			const edits = 200000
-			lost := 0
-			for i := 0; i < edits; i++ {
-				if i%2 == 0 {
-					onRoleUpdated(p.roleBefore, p.roleEdit)
-				} else {
-					onRoleUpdated(p.roleEdit, p.roleBefore)
-				}
-				if !a1458TakePending("g-atomic") {
-					lost++
-				}
-			}
-			close(stop)
-			wg.Wait()
-			t.Logf("rules edits=%d, concurrent unchanged binding updates=%d, edits that bumped nobody=%d", edits, updates.Load(), lost)
-			if updates.Load() < edits/10 {
-				t.Fatalf("VACUOUS: only %d binding updates ran beside %d edits", updates.Load(), edits)
-			}
-			if lost != 0 {
-				t.Errorf("%d of %d rules edits BUMPED NOBODY while the binding was being updated", lost, edits)
 			}
 		})
 	}

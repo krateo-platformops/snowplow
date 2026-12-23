@@ -25,17 +25,15 @@
 // same-set requesters diverge AT ONE INSTANT. It does make the same set mean
 // different verdicts BEFORE and AFTER the edit, so the digest alone names a
 // binding set, not an RBAC state: the state is named by the RBACSubGen the key
-// also folds (#257 onRoleUpdated → onRoleRulesChanged bumps every subject of
-// every referencing binding), which since #1439 is the number of the last RBAC
+// also folds (the publish that brings the edit moves every subject of
+// every referencing binding, cache/rbac_role_rotation.go), which since #1439 is the number of the last RBAC
 // state change that touched the requester (cache.RBACSubGenForSubject). A cell
 // minted by one same-set requester before the edit is therefore never the cell
 // another derives after it — where the edit bumps a subject the requester's
 // sub-generation folds. Both halves of that hold: since #1443 the fold reads
 // every subject the evaluator matches the requester by (one shared matcher,
-// cache.SubjectMatcher, pinned by its parity arms), and since #1458 every
-// binding the informers have delivered is in the role index the edit is routed
-// through (the index is a fold of the RBAC events with atomic updates; nothing
-// rebuilds it from the snapshot).
+// cache.SubjectMatcher, pinned by its parity arms), and the subjects are read from
+// the bindings of the very snapshot that brings the edit.
 // TestSubjectBindingSet_RoleEditRotatesKey proves the rotation end to end;
 // TestIssue1439_ClassValueNamesOneRBACState the before/after separation across
 // two requesters.

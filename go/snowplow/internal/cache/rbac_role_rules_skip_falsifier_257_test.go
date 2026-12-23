@@ -1,15 +1,11 @@
-// rbac_role_rules_skip_falsifier_257_test.go — #257 §3: the SKIP proven at the
-// FULL informer-handler boundary (arch C4 condition ii). Each arm drives the
-// REAL rbacSnapshotEventHandlers().UpdateFunc with a real oldObj (the object the
-// UpdateFunc drops today, rbac_snapshot.go), registers a binding referencing the
-// role so a bump has a subject to rotate, and asserts the referencing subject's
-// sub-gen bump fires (rule change) or is SKIPPED (rules unchanged).
+// rbac_role_rules_skip_falsifier_257_test.go — #257 §3: which role UPDATEs move
+// the bound subjects' sub-generation. Each arm publishes a snapshot whose role
+// differs from the last one, as a rebuild does (publishComparedT), and asserts
+// that the bump fires (rule change) or not (rules unchanged). That the REAL
+// rebuild makes the same comparison is pinned by rbac_role_rotation_test.go.
 //
-// RED on today's code: a labels-only role UPDATE bumps unconditionally
-// (bumps_total +N). GREEN post-fix: rules-equal ⇒ +0; rule change ⇒ +N.
-// Control matrix (return-true/return-false mutants of policyRulesEqual) lives
-// alongside — a `return true` fails the grant/revoke arms, a `return false`
-// fails the no-op arms.
+// The no-op COUNTERS are the informer handler's: the last arms drive the real
+// UpdateFunc.
 
 package cache
 
@@ -33,15 +29,15 @@ func clusterRoleObj(name, rv string, rules ...rbacv1.PolicyRule) *rbacv1.Cluster
 	return &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: name, ResourceVersion: rv}, Rules: rules}
 }
 
-// driveRoleUpdate drives the REAL informer UpdateFunc for the ClusterRoles GVR
-// with old,new, then flushes deterministically. Returns the bumps_total delta.
+// driveRoleUpdate publishes the role's old version and then its new one, with one
+// binding to it, and returns the bumps_total delta of the second publish.
 func driveRoleUpdate(t *testing.T, old, new *rbacv1.ClusterRole) uint64 {
 	t.Helper()
-	rw := &ResourceWatcher{mode: modePassthrough}
-	h := rw.rbacSnapshotEventHandlers(clusterRolesTypedGVR)
+	binding := []*rbacv1.ClusterRoleBinding{crbRefRole("skip-arm-binding", "1", "skip-arm-role", noopArmUser("alice"))}
+	prev, next := buildSnap(binding, []*rbacv1.ClusterRole{old}), buildSnap(binding, []*rbacv1.ClusterRole{new})
+	prev.Synced, next.Synced = true, true
 	before := RBACSubGenBumpsTotal()
-	h.UpdateFunc(old, new)
-	flushPendingSubGenBumps()
+	publishComparedT(prev, next)
 	return RBACSubGenBumpsTotal() - before
 }
 
@@ -51,10 +47,6 @@ func setupRoleSkipArm(t *testing.T) {
 	t.Cleanup(ResetBindingsByGVRIndexForTest)
 	t.Cleanup(ResetRBACSubGenForTest)
 	t.Cleanup(ResetPendingSubGenBumpsForTest)
-	// A binding referencing ClusterRole "skip-arm-role" so onRoleRulesChanged has
-	// a subject (alice) to rotate.
-	onBindingAdd(crbRefRole("skip-arm-binding", "1", "skip-arm-role", noopArmUser("alice")))
-	flushPendingSubGenBumps()
 }
 
 var skipArmRule = rbacv1.PolicyRule{Verbs: []string{"get", "list"}, APIGroups: []string{""}, Resources: []string{"pods"}}
@@ -69,7 +61,7 @@ func TestRoleRulesSkip_LabelsOnlyUpdate_NoBump(t *testing.T) {
 		clusterRoleObj("skip-arm-role", "2", skipArmRule), // SAME rules, new RV
 	)
 	if d != 0 {
-		t.Fatalf("#257: a labels-only role UPDATE (rules unchanged) must SKIP the sub-gen bump; got bumps delta %d — the oldObj-drop at rbac_snapshot.go:891 rotates every bound subject's key on a no-op write.", d)
+		t.Fatalf("#257: a labels-only role UPDATE (rules unchanged) must SKIP the sub-gen bump; got bumps delta %d.", d)
 	}
 }
 
@@ -125,23 +117,17 @@ func TestRoleRulesSkip_ResourceNamesNarrowing_Bumps(t *testing.T) {
 }
 
 // TestRoleRulesSkip_RuleGrant_KeepsRoleUpdateSourceTag — the #257×#260 stacking
-// guard: a rule-change role UPDATE through the production path (UpdateFunc ->
-// onRoleUpdated) must keep #260's bumpSrcRoleUpdate source tag on the FIRED bump
-// (skip=false), so the role_update by_source bucket survives the skip wiring. A
-// dropped tag (recordPendingSubGenBumps without the source) fails here.
+// guard: a rule-change role UPDATE keeps #260's bumpSrcRoleUpdate source tag on
+// the bump, so the role_update by_source bucket moves.
 func TestRoleRulesSkip_RuleGrant_KeepsRoleUpdateSourceTag(t *testing.T) {
 	setupRoleSkipArm(t)
 	t.Cleanup(ResetSubGenBumpsBySourceForTest)
 	ResetSubGenBumpsBySourceForTest()
 	before := RBACSubGenBumpsBySource(bumpSrcKeyRoleUpdate)
 	granted := rbacv1.PolicyRule{Verbs: []string{"get", "delete"}, APIGroups: []string{""}, Resources: []string{"pods"}}
-	rw := &ResourceWatcher{mode: modePassthrough}
-	rw.rbacSnapshotEventHandlers(clusterRolesTypedGVR).UpdateFunc(
-		clusterRoleObj("skip-arm-role", "1", skipArmRule),
-		clusterRoleObj("skip-arm-role", "2", granted))
-	flushPendingSubGenBumps()
+	driveRoleUpdate(t, clusterRoleObj("skip-arm-role", "1", skipArmRule), clusterRoleObj("skip-arm-role", "2", granted))
 	if d := RBACSubGenBumpsBySource(bumpSrcKeyRoleUpdate) - before; d == 0 {
-		t.Fatalf("#257x#260: a rule-change role UPDATE via onRoleUpdated must keep the role_update by_source tag on the fired bump; got 0 — the skip path dropped #260's source attribution.")
+		t.Fatalf("#257x#260: a rule-change role UPDATE must keep the role_update by_source tag on the fired bump; got 0.")
 	}
 }
 
