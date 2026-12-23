@@ -441,7 +441,10 @@ A page that reads or lists CRDs has the ordinary edge and is refreshed at every 
 Known gap: if the refresh at "names accepted" still gets a 404, "Established" does not start another
 one; the "watched" event does. If that never comes (snowplow may not list the type, for example), the
 page stays known-stale, and an open tab that reads nothing keeps "not installed" until another event
-or a read of the page. A read gets the old page once and starts the check (#547) that takes it away. A direct read of an object (a
+or a read of the page. A read gets the old page and starts a check
+(#547). For a stage sent as the caller, that check takes the old page away. A stage with
+`userAccessFilter` is sent by snowplow itself: if snowplow may not list the type, the check probably
+fails too and the old page stays (by reading, no test covers it). A retry for the open tab is #1954. A direct read of an object (a
 widget's own, a `resolve: true` stage's) keeps its own answer, `TypeNotInstalledError` (#1414).
 Side effect to know: once the CRD informer runs, a CRD that is created **or changed** makes
 snowplow discover every type of its group and watch it. The informer's first list leaves no
