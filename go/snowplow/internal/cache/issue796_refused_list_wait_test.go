@@ -22,6 +22,7 @@ package cache_test
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -155,13 +156,18 @@ func TestIssue796_W2_SlowHealthyListIsWaitedFor(t *testing.T) {
 
 // W6 — a refusal that healed (the CRD version appeared: a later LIST
 // succeeds and the informer syncs) is cleared by the recovery hook, the same
-// one that clears watchBroken.
+// one that clears watchBroken. Since #1787 the end of that LIST calls it: nobody
+// waits for the next discovery pass.
 func TestIssue796_W6_RecoveryClearsTheRefusal(t *testing.T) {
 	gr := w796GVR().GroupResource()
+	read := make(chan struct{}) // the refusal has been read: the next LIST waits for it
+	release := sync.OnceFunc(func() { close(read) })
+	defer release()
 	rw, _ := w796Watcher(t, func(n int64) (bool, runtime.Object, error) {
 		if n == 1 {
 			return true, nil, apierrors.NewNotFound(gr, "")
 		}
+		<-read
 		// A real apiserver list carries a resourceVersion; the recovery hook
 		// keys on it advancing.
 		l := &unstructured.UnstructuredList{Object: map[string]any{
@@ -170,19 +176,23 @@ func TestIssue796_W6_RecoveryClearsTheRefusal(t *testing.T) {
 		}}
 		return true, l, nil
 	})
-	deadline := time.Now().Add(10 * time.Second)
-	for !rw.ServabilitySnapshotFor(w796GVR()).HasSynced && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
+	until := func(cond func(s cache.ServabilitySnapshot) bool) bool {
+		for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			if cond(rw.ServabilitySnapshotFor(w796GVR())) {
+				return true
+			}
+		}
+		return false
 	}
-	if !rw.ServabilitySnapshotFor(w796GVR()).HasSynced {
-		t.Fatal("PRECONDITION W6: the informer never synced after the 404")
-	}
-	if !rw.ServabilitySnapshotFor(w796GVR()).ListRefused {
+	if !until(func(s cache.ServabilitySnapshot) bool { return s.ListRefused }) {
 		t.Fatal("PRECONDITION W6: the 404 was not recorded (nothing to clear)")
 	}
-	rw.RefreshDiscovery(context.Background())
-	if rw.ServabilitySnapshotFor(w796GVR()).ListRefused {
-		t.Fatal("#796 W6 RED: a healed refusal survived the recovery hook")
+	release()
+	if !until(func(s cache.ServabilitySnapshot) bool { return s.HasSynced }) {
+		t.Fatal("PRECONDITION W6: the informer never synced after the 404")
+	}
+	if !until(func(s cache.ServabilitySnapshot) bool { return !s.ListRefused }) {
+		t.Fatal("#796 W6 RED: a healed refusal survived the end of the LIST that healed it")
 	}
 }
 

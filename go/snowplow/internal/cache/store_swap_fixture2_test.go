@@ -137,6 +137,8 @@ func newSwapFixMetadata(t *testing.T, gvr schema.GroupVersionResource, n int) *s
 		t.Fatal("metadata informer never synced")
 	}
 	f.waitFor("metadata GVR servable", func() bool { return f.rw.IsServable(gvr) })
+	f.rw.WaitTypesWatchedForTest(t, gvr)
+	f.rw.WaitToldForTest(t) // as newSwapFix
 	if in := f.live(); in == nil || in.shape != shapeStandaloneMetadata {
 		t.Fatalf("precondition: a standalone metadata instance, got %+v", in)
 	}

@@ -272,6 +272,7 @@ func i608Watcher(t *testing.T, cohorts []i608Cohort) *cache.ResourceWatcher {
 	if err := rw.WaitForCacheSync(sctx, 5*time.Second); err != nil {
 		t.Fatalf("WaitForCacheSync: %v", err)
 	}
+	rw.WaitQuietForTest(t) // every rebuild clears the memo: none of the start may follow
 	cache.RebuildRBACSnapshotForTest(rw)
 	cache.SetGlobal(rw)
 	t.Cleanup(func() {

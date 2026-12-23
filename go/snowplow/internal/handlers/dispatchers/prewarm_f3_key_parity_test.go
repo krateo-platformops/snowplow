@@ -113,6 +113,7 @@ func buildF3AdminsParityWatcher(t *testing.T) {
 	}
 	_, _ = rw.EnsureResourceType(f3WidgetGVR)
 	_ = rw.WaitForCacheSync(ctx, 5*time.Second)
+	rw.WaitQuietForTest(t) // the RBAC handlers know the first LISTs: none of them moves a key later
 	cache.RebuildRBACSnapshotForTest(rw)
 	cache.SeedBindingsIndexFromSnapshotForTest([]schema.GroupVersionResource{f3WidgetGVR})
 	prev := cache.Global()
@@ -193,6 +194,7 @@ func buildF3SAOnlyWatcher(t *testing.T) {
 	}
 	_, _ = rw.EnsureResourceType(f3WidgetGVR)
 	_ = rw.WaitForCacheSync(ctx, 5*time.Second)
+	rw.WaitQuietForTest(t) // the RBAC handlers know the first LISTs: none of them moves a key later
 	cache.RebuildRBACSnapshotForTest(rw)
 	cache.SeedBindingsIndexFromSnapshotForTest([]schema.GroupVersionResource{f3WidgetGVR})
 	prev := cache.Global()

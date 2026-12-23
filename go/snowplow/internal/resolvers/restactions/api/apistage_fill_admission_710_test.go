@@ -356,6 +356,7 @@ func newFill710MultiNSWatcher(t *testing.T, nsCount, perNS int) {
 		t.Fatalf("WaitForCacheSync: %v", err)
 	}
 	waitOwnRBACPublish(t, rw)
+	rw.WaitTypesWatchedForTest(t) // #1787: no such event in the middle of an arm
 	cache.SetGlobal(rw)
 	t.Cleanup(func() { cache.SetGlobal(nil) })
 	// #854 — as newFill710Watcher: these arms gate FILLS, and their refresh

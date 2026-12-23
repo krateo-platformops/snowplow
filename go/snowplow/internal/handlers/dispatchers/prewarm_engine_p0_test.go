@@ -141,6 +141,7 @@ func buildP0Watcher(t *testing.T) (*cache.ResourceWatcher, templatesv1.ObjectRef
 		wcancel()
 		t.Fatalf("WaitForCacheSync: %v", err)
 	}
+	rw.WaitQuietForTest(t) // the RBAC handlers know the first LISTs: none of them moves a key later
 	cache.RebuildRBACSnapshotForTest(rw)
 
 	prev := cache.Global()

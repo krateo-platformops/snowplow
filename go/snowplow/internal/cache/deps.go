@@ -893,11 +893,10 @@ type DepTracker struct {
 	gvrLastBump sync.Map
 
 	// gvrLastTypeBump — #765: the depEventSeq of the LAST type-level event on the GVR
-	// (bumpResourceTypeGen: available / removed),
-	// gvr -> *atomic.Uint64. A listOnly type event stamps only the GVR's LIST buckets,
-	// so a GET content cell's own bucket cannot show it; ContentStampCovers checks this
-	// too, so a type event since a content cell's read always re-fills it. Bounded by the
-	// GVRs that ever produced a type event.
+	// (bumpResourceTypeGen: watched / removed),
+	// gvr -> *atomic.Uint64. ContentStampCovers checks it beside the bucket, so a type
+	// event since a content cell's read always re-fills it. Bounded by the GVRs that ever
+	// produced a type event.
 	gvrLastTypeBump sync.Map
 
 	// totalRecords is the global record count — bounded by maxRecords.
@@ -1639,22 +1638,18 @@ func fireDepBumpHook(stage string) {
 }
 
 // bumpResourceTypeGen is bumpCoordinateGen's TYPE-LEVEL twin (#375, TL ruling): the two
-// GVR-lifecycle dirty-mark sources (OnResourceTypeAvailable / Removed; #870 deleted the
+// GVR-lifecycle dirty-mark sources (OnResourceTypeWatched / Removed; #870 deleted the
 // schema-relist and store-repair ones) mark every dependent of a whole GVR without an OnObjectEvent, so they
-// must advance the generation too, or a resolve in flight across a CRD add / delete
+// must advance the generation too, or a resolve in flight across one
 // could have its type-level mark consumed while it is
 // non-resident and its Put-check see no move. It advances depEventSeq ONCE, raises the
-// GVR floor (cold buckets), and stamps every bucket of the GVR the matching
-// collectTypeMatches scan would fan out to (LIST buckets only when listOnly). Called by
+// GVR floor (cold buckets), and stamps every bucket of the GVR. Called by
 // those handlers BEFORE collectTypeMatches + the fan-out (R2). R1: each caller fires
 // after the new data is readable — see the enumeration in the #375 PR body.
-func (d *DepTracker) bumpResourceTypeGen(gvr schema.GroupVersionResource, listOnly bool) {
+func (d *DepTracker) bumpResourceTypeGen(gvr schema.GroupVersionResource) {
 	if d == nil {
 		return
 	}
-	// #854 — a type-level event (CRD available / removed) is not a per-object delta: the incremental list cells of
-	// the GVR drop back to a full fill.
-	unanchorListCellsForGVR(gvr, "type_event")
 	s := depEventSeq.Add(1)
 	fireDepBumpHook("after_add")
 	fI, _ := d.gvrLastBump.LoadOrStore(gvr, new(atomic.Uint64))
@@ -1662,8 +1657,7 @@ func (d *DepTracker) bumpResourceTypeGen(gvr schema.GroupVersionResource, listOn
 	tI, _ := d.gvrLastTypeBump.LoadOrStore(gvr, new(atomic.Uint64)) // #765
 	storeMaxSeq(tI.(*atomic.Uint64), s)
 	d.forward.Range(func(k, v any) bool {
-		dk := k.(DepKey)
-		if dk.GVR == gvr && (!listOnly || dk.Name == listWildcard) {
+		if k.(DepKey).GVR == gvr {
 			storeMaxSeq(&v.(*keySet).lastBumpSeq, s)
 		}
 		return true
@@ -2176,8 +2170,10 @@ func (d *DepTracker) keyDepsIncomplete(l1Key string) bool {
 // the dep-event sequence after seq (#1724 P3). Every informer event stamps its
 // buckets whether or not a dirty-mark followed (bumpCoordinateGen), so this is
 // the state-derived witness of a change a mark may have missed. A narrowable
-// list edge (*edgeInterest) is skipped: its marks are filtered on purpose
-// (#603), so a bump there proves nothing about a missed mark. Lock-free.
+// list edge (*edgeInterest) is not judged by object events: their marks are
+// filtered on purpose (#603), so a bump there proves nothing about a missed mark.
+// A type event (#1787: snowplow now watches the type, or it was removed) marks
+// every edge and is never filtered, so there it does. Lock-free.
 func (d *DepTracker) keyDepsMovedSince(l1Key string, seq uint64) bool {
 	if d == nil || l1Key == "" {
 		return false
@@ -2189,7 +2185,8 @@ func (d *DepTracker) keyDepsMovedSince(l1Key string, seq uint64) bool {
 	moved := false
 	dsI.(*depSet).deps.Range(func(k, v any) bool {
 		if _, narrowable := v.(*edgeInterest); narrowable {
-			return true
+			moved = d.gvrLastTypeBumpSeq(k.(DepKey).GVR) > seq
+			return !moved
 		}
 		if d.depMovedSince(k.(DepKey), seq) {
 			moved = true
@@ -2526,43 +2523,29 @@ func (d *DepTracker) isSelfRepresentation(store *ResolvedCacheStore, l1Key strin
 		in.Name == deleted.Name
 }
 
-// OnResourceTypeAvailable is invoked by the CRD-watch when a CRD newly
-// appears at runtime (EnsureResourceType returned added==true for a
-// genuinely-new GVR). D1 (Ship D, 0.30.114).
+// OnResourceTypeWatched marks every cell that depends on gvr, once snowplow
+// watches it (#1787, type_watched.go: the first time gvr is servable since its
+// registration).
 //
-// A compositions-list resolve that ran BEFORE the CRD existed records a
-// LIST-scope dep and caches `0 items`; once the CRD appears the cached
-// result is stale-negative. This scans the forward index for every
-// LIST-scope bucket matching gvr (every namespace AND the cluster-wide
-// "" namespace) and dirty-marks the dependent L1 keys via the same
-// refreshHook onChange uses.
+// Whatever such a cell holds of gvr may have been read from the apiserver before
+// the informer's first LIST, whose objects raise no event: a list that was empty
+// when the type was new (D1, Ship D, 0.30.114), an object that changed in
+// between, or a named object's absence. So EVERY bucket counts, exact ones too. It
+// also heals a CRD restored together with its objects, which reach the new
+// informer only in its initial list.
 //
-// It deliberately ignores EXACT-object GET-dep buckets. Since #1080 an
-// exact edge CAN hold a cached NotFound (a watched named object's 404
-// under continueOnError), but never one taken while the type was absent:
-// the definite-NotFound rule needs the GVR's informer servable
-// (cache.WatchedAbsent), and a GVR without its CRD has no servable
-// informer. A NotFound cached BEFORE the type went away is invalidated by
-// OnResourceTypeRemoved, which marks exact buckets too: its re-resolve
-// cannot re-establish the 404 while the type is gone, so the cell ends
-// KNOWN-STALE (#547) and the next read revalidates it under the requester.
-// That is what heals a CRD restored together with its objects, whose
-// objects reach the new informer only in its initial list (the pre-sync
-// gate drops those ADDs, so no exact-edge mark follows them). An object
-// created after the type is back arrives as an ordinary post-sync ADD
-// (OnObjectEvent). Pinned end to end by #1080 C8
-// (dispatchers/issue1080_review_arms_test.go). Dirty-mark only — NEVER
-// evicts.
+// Dirty-mark only — NEVER evicts. The incremental list cells (#854) stay anchored:
+// one is built only from a servable informer, so none is older than this event.
 //
-// Returns the number of dependent L1 keys dirty-marked. AC-D4: a no-op
-// (and idempotent) when no LIST-dep matches gvr.
-func (d *DepTracker) OnResourceTypeAvailable(gvr schema.GroupVersionResource) int {
+// Returns the number of dependent L1 keys dirty-marked. With none, the type's
+// sequence still moves, for the resolves that read gvr and are not stored yet.
+func (d *DepTracker) OnResourceTypeWatched(gvr schema.GroupVersionResource) int {
 	if d == nil {
 		return 0
 	}
-	d.bumpResourceTypeGen(gvr, true) // #375 R1/R2: handler-only, BEFORE the fan-out
-	matched := d.collectTypeMatches(gvr, true /* listOnly */)
-	return d.dirtyMarkResourceType("CRD_ADD", gvr, matched)
+	d.bumpResourceTypeGen(gvr) // #375 R1/R2: handler-only, BEFORE the fan-out
+	matched := d.collectTypeMatches(gvr)
+	return d.dirtyMarkResourceType("TYPE_WATCHED", gvr, matched)
 }
 
 // OnResourceTypeRemoved is invoked by the CRD-DELETE event bridge
@@ -2588,8 +2571,11 @@ func (d *DepTracker) OnResourceTypeRemoved(gvr schema.GroupVersionResource) int 
 	if d == nil {
 		return 0
 	}
-	d.bumpResourceTypeGen(gvr, false) // #375 R1/R2: handler-only, BEFORE the fan-out
-	matched := d.collectTypeMatches(gvr, false /* listOnly */)
+	// #854 — a removed type is not a per-object delta: the incremental list cells of
+	// the GVR drop back to a full fill.
+	unanchorListCellsForGVR(gvr, "type_event")
+	d.bumpResourceTypeGen(gvr) // #375 R1/R2: handler-only, BEFORE the fan-out
+	matched := d.collectTypeMatches(gvr)
 	return d.dirtyMarkResourceType("CRD_DELETE", gvr, matched)
 }
 
@@ -2601,7 +2587,7 @@ func (d *DepTracker) OnResourceTypeRemoved(gvr schema.GroupVersionResource) int 
 // that K2 turns RED.
 
 // dirtyMarkResourceType dirty-marks every L1 key in matched via the
-// refreshHook — the shared body of OnResourceTypeAvailable +
+// refreshHook — the shared body of OnResourceTypeWatched +
 // OnResourceTypeRemoved. NEVER evicts. Returns the number marked.
 func (d *DepTracker) dirtyMarkResourceType(eventType string, gvr schema.GroupVersionResource, matched map[string]DepKey) int {
 	if len(matched) == 0 {
@@ -2644,27 +2630,18 @@ func (d *DepTracker) dirtyMarkResourceType(eventType string, gvr schema.GroupVer
 }
 
 // collectTypeMatches scans the forward index for every bucket whose
-// GVR == gvr and returns the union of dependent L1 keys. The CRD-watch
-// lifecycle scan — it matches by GVR alone (every namespace), unlike
+// GVR == gvr and returns the union of dependent L1 keys: LIST wildcard AND
+// exact GET buckets, in every namespace, unlike
 // collectMatches which point-looks-up a specific (gvr, ns, name) tuple.
 //
-//   - listOnly == true (D1, CRD-add): only LIST-scope buckets
-//     (Name == listWildcard) — a stale-negative LIST is the only entry
-//     a CRD-add can invalidate.
-//   - listOnly == false (D2, CRD-delete): every bucket — LIST wildcard
-//     AND exact GET — since a type-removal invalidates both.
-//
-// A forward-index Range is O(distinct DepKeys); CRD-add/delete is a rare
-// event so the scan cost is paid only at CRD-lifecycle time, never on a
+// A forward-index Range is O(distinct DepKeys); a type is watched or removed
+// rarely, so the scan cost is paid only then, never on a
 // resolver hot path.
-func (d *DepTracker) collectTypeMatches(gvr schema.GroupVersionResource, listOnly bool) map[string]DepKey {
+func (d *DepTracker) collectTypeMatches(gvr schema.GroupVersionResource) map[string]DepKey {
 	out := map[string]DepKey{}
 	d.forward.Range(func(k, v any) bool {
 		dk := k.(DepKey)
 		if dk.GVR != gvr {
-			return true
-		}
-		if listOnly && dk.Name != listWildcard {
 			return true
 		}
 		v.(*keySet).keys.Range(func(kk, _ any) bool {

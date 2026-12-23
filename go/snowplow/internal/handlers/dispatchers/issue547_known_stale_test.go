@@ -331,6 +331,7 @@ func newK547Harness(t *testing.T, mode k547Mode) *k547Harness {
 	}
 	cache.RebuildRBACSnapshotForTest(rw)
 	prev := cache.Global()
+	rw.WaitTypesWatchedForTest(t) // #1787: no such event in the middle of an arm
 	cache.SetGlobal(rw)
 	t.Cleanup(func() {
 		rw.Stop()

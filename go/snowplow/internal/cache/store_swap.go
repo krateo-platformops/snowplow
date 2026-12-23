@@ -238,6 +238,11 @@ var perGVRFields = []perGVRField{
 		func(rw *ResourceWatcher, g schema.GroupVersionResource) bool { _, ok := rw.acted[g]; return ok },
 		func(rw *ResourceWatcher, g schema.GroupVersionResource) { delete(rw.acted, g) },
 		nil},
+	// typeWatched describes the REGISTRATION (#1787): a swap is no new one.
+	{"typeWatched",
+		func(rw *ResourceWatcher, g schema.GroupVersionResource) bool { _, ok := rw.typeWatched[g]; return ok },
+		func(rw *ResourceWatcher, g schema.GroupVersionResource) { delete(rw.typeWatched, g) },
+		nil},
 }
 
 // ensureSwapMapsLocked allocates the #870 maps. Callers hold rw.mu.Lock.
@@ -486,7 +491,7 @@ func (rw *ResourceWatcher) constructCandidateLocked(gvr schema.GroupVersionResou
 	go func() {
 		defer rw.goroutineWG.Done()
 		defer close(c.syncDone)
-		waitInformerSync(c.gi.Informer().HasSynced, c.syncCh, c.stop)
+		waitInformerSync(c.gi.Informer().HasSyncedChecker().Done(), c.syncCh, c.stop, nil)
 		if c.stopped() || !c.gi.Informer().HasSynced() {
 			return
 		}
@@ -599,7 +604,7 @@ func (rw *ResourceWatcher) installBuild(c *storeInstance) {
 			f.install(rw, gvr, c)
 		}
 	}
-	_, servable := rw.servableLocked(gvr)
+	servable := rw.raiseTypeWatchedLocked(gvr) // #1787: the new copy may be the first servable one
 	if wasServable && !servable {
 		// #854, owner ruling 1 — the epoch moves on every exit from servable.
 		// An install that leaves the GVR unservable (a watch error its new

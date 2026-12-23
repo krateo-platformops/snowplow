@@ -656,6 +656,10 @@ func TestIssue1458_ReadinessWaitsForTheIndexToBeReady(t *testing.T) {
 		if !c1458Wait(15*time.Second, func() bool { return len(c1458IndexMembership()) == 2*n }) {
 			t.Fatalf("the bindings the delivered informers hold never reached the index: %d of %d", len(c1458IndexMembership()), 2*n)
 		}
+		// The bindings say nothing about the ClusterRoles, whose informer lists on its own.
+		if !c1458Wait(15*time.Second, func() bool { return len(UnsyncedRBACInformers()) == 1 }) {
+			t.Fatalf("SETUP: the three other informers never finished their first LIST: unsynced=%v", UnsyncedRBACInformers())
+		}
 		r1458NotReady(t, rw, "the roles informer's initial LIST has not returned")
 		st := RBACReadiness()
 		t.Logf("readiness: complete=%v unsynced=%v publish pending=%v; index ready=%v, bindings held=%d",

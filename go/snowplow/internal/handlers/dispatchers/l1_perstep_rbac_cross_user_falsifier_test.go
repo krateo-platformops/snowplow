@@ -129,6 +129,10 @@ type psArm struct {
 	// binding a partial snapshot drops, so the read of the RESTAction falls
 	// through to the apiserver under the requester's credential.
 	raByRoleBinding bool
+	// firstPublishHeld: the arm holds the watcher's first RBAC publish (after the
+	// snapshot, before the bindings index is ready); closed once it is held there. The
+	// fixture then waits for everything of the start but that publish. nil: not held.
+	firstPublishHeld <-chan struct{}
 }
 
 // psRASubjects is who the shared ClusterRoleBinding grants the RESTAction to.
@@ -288,6 +292,20 @@ func psBuildWatcher(t *testing.T, a psArm, extra ...runtime.Object) *dynamicfake
 			t.Fatalf("PRE: target informer %s must be servable (steady state)", a.target)
 		}
 	}
+	// No first LIST, event or rebuild of the start is still under way.
+	if a.firstPublishHeld == nil {
+		rw.WaitQuietForTest(t)
+	} else {
+		select {
+		case <-a.firstPublishHeld:
+		case <-time.After(30 * time.Second):
+			t.Fatal("PRE: the first RBAC publish never reached the hook that holds it")
+		}
+		rw.WaitToldForTest(t)
+		if err := cache.WaitRBACRebuildQuiesceForTest(30 * time.Second); err != nil {
+			t.Fatalf("PRE: %v", err)
+		}
+	}
 	// Settle the snapshot, then zero the sub-gens: initial-sync ADD ordering
 	// (a Role arriving before vs after its binding) makes the boot-time bump
 	// count nondeterministic, and the pre-#423 key folds it. Zeroing it AFTER
@@ -438,10 +456,30 @@ func psServe(t *testing.T, a psArm, srvURL string, ctx context.Context) *httptes
 	return psServeCR(t, psRACR(a), srvURL, ctx)
 }
 
+// watchFirst starts the informers of types and waits until each type's event (#1787) is
+// over. An answer that is stored starts the informers of what it depends on, and their
+// events then count as changes after it, sooner or later. A fixture that stands for a
+// platform that has been running, or whose arm counts what a quiet one does, calls this
+// before the first answer is stored: in production the walk of the start is the first
+// reader, and the start waits for these events before it fills pages.
+func watchFirst(t *testing.T, types ...schema.GroupVersionResource) {
+	t.Helper()
+	for _, gvr := range types {
+		if _, over := cache.Global().EnsureResourceType(gvr); over != nil {
+			select {
+			case <-over:
+			case <-time.After(30 * time.Second):
+				t.Fatalf("SETUP: the informer of %s did not list", gvr.Resource)
+			}
+		}
+	}
+}
+
 // psServeCR drives the real restActionHandler.ServeHTTP for an arbitrary
 // RESTAction CR (the LIST-step arm reuses the harness with a LIST path).
 func psServeCR(t *testing.T, cr *unstructured.Unstructured, srvURL string, ctx context.Context) *httptest.ResponseRecorder {
 	t.Helper()
+	watchFirst(t, h1RAGVR)
 	restore := setFetchObjectForTest(func(*http.Request) objects.Result {
 		return objects.Result{GVR: h1RAGVR, Unstructured: cr.DeepCopy()}
 	})

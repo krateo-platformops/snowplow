@@ -597,9 +597,9 @@ var depAddDeliveryHookForTest atomic.Pointer[func(gvr schema.GroupVersionResourc
 // The same flag already gates #685's RBAC pre-build note
 // (rbacSnapshotHandler.OnAdd, rbac_subgen_epoch.go).
 //
-// The converse window has the same root. syncCh closes on a 50ms poll of
-// HasSynced, so a LIVE ADD the handler receives after the store synced but
-// before the poll closed syncCh was dropped as "pre-sync": a lost
+// The converse window has the same root. syncCh closes a moment after the
+// store synced (once the type's own event is over, #1787; a 50ms poll when
+// #688 was found), so a LIVE ADD the handler receives in between was dropped as "pre-sync": a lost
 // dirty-mark, and a freshness clock that never heard the event. With the
 // flag as the gate it propagates.
 //
@@ -918,7 +918,7 @@ type DepWatchStats struct {
 	// syncCh alone would have admitted: initial-LIST replay the handler
 	// received after the store had synced. AddLivePreSyncCh is the subset of
 	// AddPropagated that syncCh alone would have dropped: live ADDs received
-	// before the 50ms poll closed syncCh.
+	// before syncCh closed.
 	AddInitialListPastSync uint64
 	AddLivePreSyncCh       uint64
 

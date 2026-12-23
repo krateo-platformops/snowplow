@@ -1,8 +1,9 @@
 // list_cell_854_more_test.go — #854: the remaining unanchor triggers and the
 // reader paths.
 //
-//	F2t  every type-level event on the GVR (available / removed; #870 deleted
-//	     the schema-relisted and store-repaired ones) unanchors the cell.
+//	F2t  the removal of the type unanchors the cell (#870 deleted the
+//	     schema-relisted and store-repaired events); the type being watched does
+//	     not (#1787): a cell is built from a servable informer only.
 //	F3c  C5: a CUSTOMER read after a change is served the change (a customer
 //	     read drains pending with the current seq as its need).
 //	F5r  the comparator is read-driven: reads alone schedule passes (no timer),
@@ -17,10 +18,18 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/cache"
 )
 
+func TestListCell854_F2t_TheWatchedEventKeepsTheCell(t *testing.T) {
+	newInc854Watcher(t, 3)
+	c := inc854Anchor(t, cache.ResolvedCache(), fill710ListCall())
+	cache.Deps().OnResourceTypeWatched(r1FsaGVR)
+	if !c.Anchored() {
+		t.Fatal("F2t RED: the type being watched unanchored a cell built from its servable informer: the whole list is read again for nothing")
+	}
+}
+
 func TestListCell854_F2t_TypeLevelEventsUnanchor(t *testing.T) {
 	events := map[string]func(){
-		"available":       func() { cache.Deps().OnResourceTypeAvailable(r1FsaGVR) },
-		"removed":         func() { cache.Deps().OnResourceTypeRemoved(r1FsaGVR) },
+		"removed": func() { cache.Deps().OnResourceTypeRemoved(r1FsaGVR) },
 	}
 	for name, fire := range events {
 		t.Run(name, func(t *testing.T) {

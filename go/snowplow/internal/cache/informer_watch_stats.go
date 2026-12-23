@@ -65,6 +65,10 @@ var (
 	confirmRetainedUnknownTotal    atomic.Uint64
 	confirmRetainedUnknownMu       sync.Mutex
 	confirmRetainedUnknownByReason = map[string]uint64{}
+
+	// confirmLateAbsentTotal counts the "not there" answers of discovery that were asked
+	// before a newer "there" had arrived, and so did not count (#1787, applyConfirmLocked).
+	confirmLateAbsentTotal atomic.Uint64
 )
 
 // Retain-on-unknown discovery-error classes (CLOSED label set — bounded
@@ -105,6 +109,7 @@ type InformerWatchStats struct {
 	ConfirmRetractedTotal uint64 `stat:"confirm_retracted_total" desc:"GVRs whose servability confirmation was retracted after a DEFINITE-ABSENT successful discovery (#217: transient discovery errors no longer retract). See the by-reason map for which path."`
 	// #217 detector: pairs with confirm_retracted_total. retained_unknown climbing while retracted stays flat = discovery blipping + fail-open holding (working as designed, NOT an error). Reads non-zero DURING the defect.
 	ConfirmRetainedUnknownTotal uint64 `stat:"confirm_retained_unknown_total" desc:"Retain-on-unknown decisions: a granted confirmation HELD because discovery was unavailable/errored (fail-open), not retracted. See the by-reason (discovery-error class) map."`
+	ConfirmLateAbsentTotal      uint64 `stat:"confirm_late_absent_total" desc:"Answers of discovery that a type is not there which were asked before a newer answer said it is, and so changed nothing (#1787). Not an error: two questions overlapped, for example right after an install."`
 }
 
 // informerWatchStatsOverride is the test seam every C7 family carries, so the
@@ -126,6 +131,7 @@ func InformerWatchStatsSnapshot() InformerWatchStats {
 		WatchErrorsTotal:            watchErrorsTotal.Load(),
 		ConfirmRetractedTotal:       confirmRetractedTotal.Load(),
 		ConfirmRetainedUnknownTotal: confirmRetainedUnknownTotal.Load(),
+		ConfirmLateAbsentTotal:      confirmLateAbsentTotal.Load(),
 	}
 }
 
@@ -188,6 +194,9 @@ func ConfirmRetainedUnknownByReasonSnapshot() map[string]uint64 {
 	return out
 }
 
+// recordConfirmLateAbsent counts one "not there" that came too late to count.
+func recordConfirmLateAbsent() { confirmLateAbsentTotal.Add(1) }
+
 // ResetInformerWatchStatsForTest zeroes the counters and the breakdowns.
 func ResetInformerWatchStatsForTest() {
 	watchErrorsTotal.Store(0)
@@ -196,6 +205,7 @@ func ResetInformerWatchStatsForTest() {
 	confirmRetractedByReason = map[string]uint64{}
 	confirmRetractedMu.Unlock()
 	confirmRetainedUnknownTotal.Store(0)
+	confirmLateAbsentTotal.Store(0)
 	confirmRetainedUnknownMu.Lock()
 	confirmRetainedUnknownByReason = map[string]uint64{}
 	confirmRetainedUnknownMu.Unlock()

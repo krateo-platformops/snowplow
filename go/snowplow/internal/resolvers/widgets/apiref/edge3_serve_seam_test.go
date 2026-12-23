@@ -62,6 +62,7 @@ func edge3NewWatcher(t *testing.T, seed ...runtime.Object) *dynamicfake.FakeDyna
 	listKinds := f6RBACListKinds()
 	listKinds[gvr()] = "RESTActionList"              // templates.krateo.io/v1 restactions
 	listKinds[edge3BackingGVR()] = "CompositionList" // apps.krateo.io/v1 compositions
+	listKinds[new1787GVR] = "New1787List"            // watched by its own arm only
 
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(sch, listKinds, seed...)
 	watches := fakewatch.Install(dyn)
@@ -94,6 +95,15 @@ func edge3NewWatcher(t *testing.T, seed ...runtime.Object) *dynamicfake.FakeDyna
 	if err := rw.WaitRBACQuiescentForTest(time.Minute); err != nil {
 		t.Fatalf("edge3NewWatcher: %v", err)
 	}
+	// #1787: the first time snowplow watches a type, everything that read it before is
+	// refreshed and leaves the memo, once. The arms count both, and the first replay of an
+	// edge on either type would start its informer in the middle of one: both start here.
+	types := []schema.GroupVersionResource{gvr(), edge3BackingGVR()}
+	for _, g := range types {
+		rw.EnsureResourceType(g)
+	}
+	rw.WaitTypesWatchedForTest(t, types...)
+	rw.WaitQuietForTest(t)
 	cache.SetGlobal(rw)
 	t.Cleanup(func() { cache.SetGlobal(nil) })
 	return dyn
@@ -607,6 +617,7 @@ func edge3WaitServable(t *testing.T, g schema.GroupVersionResource, timeout time
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		if rw.IsServable(g) {
+			rw.WaitTypesWatchedForTest(t, g) // #1787: no such event in the middle of an arm
 			return true
 		}
 		time.Sleep(10 * time.Millisecond)

@@ -102,6 +102,7 @@ func newFill710Watcher(t *testing.T, n int) dynamic.Interface {
 		t.Fatalf("WaitForCacheSync: %v", err)
 	}
 	waitOwnRBACPublish(t, rw)
+	rw.WaitTypesWatchedForTest(t) // #1787: no such event in the middle of an arm
 	cache.SetGlobal(rw)
 	t.Cleanup(func() { cache.SetGlobal(nil) })
 	// #854 — the #710 / #765 A / #799 arms built on this harness pin the PLAIN

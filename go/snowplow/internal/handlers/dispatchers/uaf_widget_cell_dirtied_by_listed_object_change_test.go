@@ -221,6 +221,7 @@ func newUAFWidgetFixture(t *testing.T) *uafwFixture {
 	if err := rw.WaitForCacheSync(wctx, 5*time.Second); err != nil {
 		t.Fatalf("WaitForCacheSync: %v", err)
 	}
+	rw.WaitTypesWatchedForTest(t) // #1787: no such event in the middle of an arm
 	cache.SetGlobal(rw)
 	t.Cleanup(func() { cache.SetGlobal(nil) })
 	for end := time.Now().Add(5 * time.Second); !rw.IsServable(uafwRAGVR); time.Sleep(10 * time.Millisecond) {

@@ -130,6 +130,7 @@ func buildWidgetParityWatcher(t *testing.T, seedWidget bool, inlineApiRefExtras 
 	// (C64-6) rather than falling through to a (non-existent) apiserver.
 	_, _ = rw.EnsureResourceType(widgetParityGVR)
 	_ = rw.WaitForCacheSync(ctx, 5*time.Second)
+	rw.WaitQuietForTest(t) // the RBAC handlers know the first LISTs: none of them moves a key later
 	cache.RebuildRBACSnapshotForTest(rw)
 	prev := cache.Global()
 	cache.SetGlobal(rw)

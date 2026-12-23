@@ -28,6 +28,10 @@ package cache
 //   U13b a build error (an object the cell's decoder or selector cannot read)
 //        unanchors on that read and never serves the generation before it.
 //        Mutation → RED: a build error serves the stale generation.
+//   U13c a change waits for the worker while another type's event moves the
+//        sequence: the read is given the generation before the change, whose
+//        stamp is older than the change; with its number the change is in.
+//        Mutation → RED: stamp a generation later than what it was built from.
 //   F5y  a comparator pass a read makes due is refresher work: with a customer
 //        in flight the REAL refresher parks it (yieldToCustomer), and it runs
 //        once the customers are gone — never on the reader's goroutine.
@@ -37,6 +41,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -44,6 +49,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 // c854SelFuncs is c854Funcs selecting metadata.labels.sel == "yes".
@@ -122,6 +128,20 @@ func c854WaitServable(t *testing.T, rw *ResourceWatcher) {
 			t.Fatal("PRECONDITION: the GVR never became servable again")
 		}
 	}
+	rw.WaitTypesWatchedForTest(t, c854GVR)
+}
+
+// c854WaitCounted waits until a write of object i, made after seq0 was read, has its own
+// number. Another event's number says nothing about it: the write can be in the indexer
+// while its event still waits for the worker (U13c).
+func c854WaitCounted(t *testing.T, i int, seq0 uint64) {
+	t.Helper()
+	name := c854Obj(i).GetName()
+	for end := time.Now().Add(10 * time.Second); !ContentCoordinateMovedSince(c854GVR, "c854", name, seq0); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("PRECONDITION: the write of %s never reached the dep hook", name)
+		}
+	}
 }
 
 func TestListCell854_U7_ASubmitOnAShutDownQueueUnanchors(t *testing.T) {
@@ -141,11 +161,7 @@ func TestListCell854_U7_ASubmitOnAShutDownQueueUnanchors(t *testing.T) {
 	}
 	seq0 := DepGenEpochNow()
 	update(0, 50)
-	for end := time.Now().Add(10 * time.Second); DepGenEpochNow() == seq0; time.Sleep(5 * time.Millisecond) {
-		if time.Now().After(end) {
-			t.Fatal("PRECONDITION: the first write never reached the dep hook")
-		}
-	}
+	c854WaitCounted(t, 0, seq0)
 	if _, ok := c.Snapshot(DepGenEpochNow()); !ok {
 		t.Fatal("PRECONDITION: the cell does not serve after a delivered change")
 	}
@@ -282,11 +298,7 @@ func TestListCell854_U13b_ABuildErrorNeverServesTheStaleGeneration(t *testing.T)
 			if _, err := dyn.Resource(c854GVR).Namespace("c854").Update(context.Background(), o, metav1.UpdateOptions{}); err != nil {
 				t.Fatal(err)
 			}
-			for end := time.Now().Add(10 * time.Second); DepGenEpochNow() == seq0; time.Sleep(5 * time.Millisecond) {
-				if time.Now().After(end) {
-					t.Fatal("PRECONDITION: the write never reached the dep hook")
-				}
-			}
+			c854WaitCounted(t, 3, seq0)
 			var ok bool
 			if d := c854UnanchorDelta(tc.reason, func() { _, ok = c.Snapshot(DepGenEpochNow()) }); ok || d != 1 {
 				t.Fatalf("U13b RED (%s): the build failed and the read was still served (ok=%v, %s +%d) — "+
@@ -296,6 +308,72 @@ func TestListCell854_U13b_ABuildErrorNeverServesTheStaleGeneration(t *testing.T)
 				t.Fatalf("U13b (%s): the cell is still anchored after a build error", tc.name)
 			}
 		})
+	}
+}
+
+// U13c — which generation a read is given while a change waits for the worker. The change
+// is in the indexer and has no number yet; another type's event moves the sequence. The
+// read is given the generation before the change, and that is safe: the change's number is
+// then later than the generation, so whatever was built from it is refreshed. Once the
+// change has its number, no read is given the generation before it.
+func TestListCell854_U13c_AnotherEventsNumberDoesNotStandForAChange(t *testing.T) {
+	_, c, dyn := c854AnchorWith(t, 5, c854Funcs(), nil)
+	value := func(v ListView) string {
+		for _, o := range v.Items() {
+			if o.GetName() == c854Obj(3).GetName() {
+				i, _, _ := unstructured.NestedFieldNoCopy(o.Object, "spec", "i")
+				return fmt.Sprint(i)
+			}
+		}
+		return "no such object"
+	}
+
+	taken, goOn := make(chan struct{}), make(chan struct{})
+	release, once := sync.OnceFunc(func() { close(goOn) }), sync.OnceFunc(func() { close(taken) })
+	hook := func(gvr schema.GroupVersionResource, _, _ string) {
+		if gvr == c854GVR {
+			once()
+			<-goOn
+		}
+	}
+	t.Cleanup(SetDepWorkerTakenHookForTest(hook))
+	t.Cleanup(release)
+
+	seq0 := DepGenEpochNow()
+	o := c854Obj(3)
+	o.Object["spec"] = map[string]any{"i": int64(77)}
+	if _, err := dyn.Resource(c854GVR).Namespace("c854").Update(context.Background(), o, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-taken:
+	case <-time.After(10 * time.Second):
+		t.Fatal("PRECONDITION: the write never reached the worker")
+	}
+	// Two of them, so that the read has to build a generation even if the one built when the
+	// list was anchored were stamped one event too late: the read is about that stamp.
+	for range 2 {
+		Deps().bumpResourceTypeGen(schema.GroupVersionResource{Group: "other854.krateo.io", Version: "v1", Resource: "others"})
+	}
+	if got, need := c.gen.Load().asOf, DepGenEpochNow(); need < seq0+2 || got >= need {
+		t.Fatalf("PRECONDITION: the sequence is at %d after %d and two events, the list as of %d: the read would build nothing", need, seq0, got)
+	}
+	before, ok := c.Snapshot(DepGenEpochNow())
+	if now := DepGenEpochNow(); before.AsOf() > now { // the worker is held: nothing moved since
+		t.Errorf("U13c RED: a generation built at %d says that it is as of %d", now, before.AsOf())
+	}
+	if got := value(before); !ok || got != "3" {
+		t.Fatalf("U13c: before the change has its number the read is given %s (served=%v), want 3 from the generation before it", got, ok)
+	}
+
+	release()
+	c854WaitCounted(t, 3, seq0)
+	if !ContentCoordinateMovedSince(c854GVR, "c854", c854Obj(3).GetName(), before.AsOf()) {
+		t.Errorf("U13c RED: the generation without the change says it is as new as the change (as of %d): an answer built from it stays old", before.AsOf())
+	}
+	after, ok := c.Snapshot(DepGenEpochNow())
+	if got := value(after); !ok || got != "77" {
+		t.Errorf("U13c RED: the change has its number and a read is given %s (served=%v), want 77", got, ok)
 	}
 }
 

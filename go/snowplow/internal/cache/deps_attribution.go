@@ -7,7 +7,7 @@
 //
 //   EMIT (post-dedup, OTLP-alertable): a {path, cause, class} distribution.
 //     path  = object_event | type_event
-//     cause = add_update|delete|degraded (object) or crd_add|crd_delete
+//     cause = add_update|delete|degraded (object) or type_watched|crd_delete
 //             (type). #870 deleted schema_relist and store_repair: a schema
 //             widen and a store repair now swap the store in and mark only
 //             what changed, through ordinary per-object events.
@@ -44,11 +44,11 @@ const (
 	dmPathObject = "object_event"
 	dmPathType   = "type_event"
 
-	dmCauseAddUpdate = "add_update"
-	dmCauseDelete    = "delete"
-	dmCauseDegraded  = "degraded"
-	dmCauseCRDAdd    = "crd_add"
-	dmCauseCRDDelete = "crd_delete"
+	dmCauseAddUpdate   = "add_update"
+	dmCauseDelete      = "delete"
+	dmCauseDegraded    = "degraded"
+	dmCauseTypeWatched = "type_watched"
+	dmCauseCRDDelete   = "crd_delete"
 
 	dmClassSelf     = "self"
 	dmClassListDep  = "list_dep"
@@ -170,8 +170,7 @@ type dmEntryClassCounts [dmEntryClassN]int
 //
 //   - object_event: add_update & degraded reach every class; delete never marks
 //     self (a self entry is EVICTED on absence, never dirty-marked).
-//   - type_event: no self class (a type-scope dep is list or exact); crd_add is
-//     list-only (a stale-negative LIST is all a CRD-add can invalidate).
+//   - type_event: no self class (a type-scope dep is list or exact).
 func dmValidBuckets() []dmBucket {
 	var out []dmBucket
 	for _, c := range []string{dmClassSelf, dmClassListDep, dmClassExactDep} {
@@ -181,7 +180,8 @@ func dmValidBuckets() []dmBucket {
 	out = append(out,
 		dmBucket{dmPathObject, dmCauseDelete, dmClassListDep},
 		dmBucket{dmPathObject, dmCauseDelete, dmClassExactDep},
-		dmBucket{dmPathType, dmCauseCRDAdd, dmClassListDep},
+		dmBucket{dmPathType, dmCauseTypeWatched, dmClassListDep},
+		dmBucket{dmPathType, dmCauseTypeWatched, dmClassExactDep},
 	)
 	out = append(out,
 		dmBucket{dmPathType, dmCauseCRDDelete, dmClassListDep},
@@ -220,8 +220,8 @@ func dirtyMarkCauseForState(state objectState) string {
 // dirtyMarkCauseForEventType maps dirtyMarkResourceType's event label to a cause.
 func dirtyMarkCauseForEventType(eventType string) string {
 	switch eventType {
-	case "CRD_ADD":
-		return dmCauseCRDAdd
+	case "TYPE_WATCHED":
+		return dmCauseTypeWatched
 	case "CRD_DELETE":
 		return dmCauseCRDDelete
 	default:
