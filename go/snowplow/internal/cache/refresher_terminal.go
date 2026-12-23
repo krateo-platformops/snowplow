@@ -28,9 +28,11 @@
 //     retried on the next read (demand, under the requester) or change (the
 //     informer re-enqueues it) — self-adapting, no K.
 //
-// SUPPRESSION (§6.4, #191) remains for the STRUCTURALLY PERMANENT declines only
-// — external endpoint, UAF cell, sensitive resource, unsupported handler kind —
-// which no retry of the background refresh can ever turn into a Put. A per-key
+// SUPPRESSION (§6.4, #191) remains for the cells that no retry of the background
+// refresh can ever replace: an entry kind the refresher has no handler for, and an
+// external-TTL cell, which only its widget's opt-in stores. Any other structurally
+// permanent decline evicts the cell (#1255), or, if the eviction's guard spared it,
+// leaves it to its next change without a mark (#1262, evict_unstorable.go). A per-key
 // marker held HERE (package state), never on the resident *ResolvedEntry (Get
 // returns the live pointer; mutating it is a data race). Consulted in
 // processNext right after the entry Get and before the rate floor: a suppressed
@@ -78,9 +80,9 @@ var (
 )
 
 // NoteRefreshDecline records one decline of l1Key at a refresh decline site.
-// permanent == true marks the key suppressed (the structurally permanent
-// declines: external endpoint, UAF cell, sensitive resource, unsupported kind).
-// A non-permanent decline (stage error, empty full) never suppresses since #547:
+// permanent == true marks the key suppressed: only for a cell no refresh can ever
+// replace (an unsupported kind here; an external-TTL cell from DeclineRefresh, under
+// the store lock). A non-permanent decline (stage error, empty full) never suppresses since #547:
 // the dequeue's window ends KNOWN-STALE and the cell is retried on the next read
 // or change. It returns true when the key is (now) suppressed. Idempotent for an
 // already suppressed key.

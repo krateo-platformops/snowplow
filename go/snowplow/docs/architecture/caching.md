@@ -612,8 +612,8 @@ went blind at the moment the user started seeing stale data (#547 trace). The se
   write ends the known-stale state, settles the revalidation (no #740 rerun, #884) and publishes
   over SSE. If it fails, the body keeps being served and
   counted and the next read or change retries — never an eviction (owner ruling, #547). A key
-  suppressed for a structurally-permanent reason (external, UAF, unsupported, sensitive) starts
-  NO demand revalidation — its cold path declines the Put by the same gate — and the skip is
+  suppressed because no refresh can replace its cell (unsupported kind, external-TTL cell, #1262)
+  starts NO demand revalidation, and the skip is
   counted (`known_stale_revalidation_skipped_total`, team ruling);
   a read that finds a revalidation slot (background or demand) already held is ABSORBED into that
   attempt and earns it ONE rerun if it settles still known-stale with no accepted write — the slot stays claimed across the
@@ -638,9 +638,12 @@ and under budget it evicted, a cold navigation) and `REFRESH_SUPPRESS_AFTER_DECL
 non-permanent decline is now known-stale and retried on read or change; no K). Both were
 replaced by a state that adapts by itself; there is no knob left to tune.
 
-**Suppression** remains for the STRUCTURALLY PERMANENT declines only (external endpoint,
-the requester's identity in the body, UAF cell on an identity-free class, sensitive resource,
-unsupported kind): marked on the first occurrence, skipped by the refresher without a resolve (the window ends known-stale, reason
+**Suppression** remains for the cells no background refresh can ever replace: an entry kind the
+refresher has no handler for, and an external-TTL cell, which only its widget's opt-in stores. Any
+other structurally permanent decline (external endpoint, a declared write, the requester's identity
+in the body, UAF cell on an identity-free class, sensitive resource) evicts the older cell (#1255);
+a cell that is not older than the declined resolve stays and is refreshed by its next change, with
+no mark (#1262). A suppressed key is skipped by the refresher without a resolve (the window ends known-stale, reason
 `suppressed`), cleared by the next real `Put` or any eviction. The marker is package state in
 `refresher_terminal.go`, never a field on the resident entry (`Get` hands out the live pointer;
 mutating it is a data race). A suppressed key starts no demand or background revalidation either

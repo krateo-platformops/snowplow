@@ -367,8 +367,8 @@ type sar574Outcome struct {
 	extSkipDelta  uint64
 	stageErrDelta uint64
 	cellHasMarker bool
-	// #1255 — a permanent decline of the resident cell evicts it (and its
-	// suppression marker goes with it): the eviction count and residency after.
+	// #1255 — a permanent decline of the resident cell evicts it: the eviction
+	// count and residency after.
 	evictUnstorableDelta uint64
 	// #1255 F4 — the same eviction counted under its reason, declared_write.
 	evictDeclaredWriteDelta uint64
@@ -376,28 +376,19 @@ type sar574Outcome struct {
 }
 
 // sar574DeclinedAsDeclaredWrite asserts the refresher declined the re-Put as a
-// declared write. Since #1255 a permanent decline of a resident cell EVICTS it,
-// so the suppression marker leaves with the key; the decline is then read off
-// the eviction's own reason (snowplow_l1_evict_unstorable_total{reason}), which
-// must be declared_write, with neither the external nor the stage-error decline
-// counted. With no resident cell left to evict, the marker itself must say
-// declared_write.
+// declared write. A permanent decline of an older cell EVICTS it (#1255) and
+// leaves no mark on its key (#1262), so the decline is read off the eviction's
+// own reason (snowplow_l1_evict_unstorable_total{reason}), which must be
+// declared_write, with neither the external nor the stage-error decline counted.
 func sar574DeclinedAsDeclaredWrite(t *testing.T, arm string, got sar574Outcome) {
 	t.Helper()
 	if got.extSkipDelta != 0 || got.stageErrDelta != 0 {
 		t.Fatalf("%s: the refresher must decline a write RESTAction as declared_write, not as external (%d) or a stage error (%d)",
 			arm, got.extSkipDelta, got.stageErrDelta)
 	}
-	if got.evictUnstorableDelta != 0 || !got.resident {
-		if got.evictUnstorableDelta != 1 || got.evictDeclaredWriteDelta != 1 || got.resident {
-			t.Fatalf("%s: the resident cell must be evicted exactly once, as declared_write (evictions=%d, as declared_write=%d, "+
-				"resident=%v)", arm, got.evictUnstorableDelta, got.evictDeclaredWriteDelta, got.resident)
-		}
-		return
-	}
-	if r, ok := cache.RefreshSuppressedReason(got.key); !ok || r != string(cache.PutReasonDeclaredWrite) {
-		t.Fatalf("%s: the refresher must decline a write RESTAction as declared_write: neither evicted as unstorable "+
-			"(delta=%d resident=%v) nor suppressed (suppressed=%v reason=%q)", arm, got.evictUnstorableDelta, got.resident, ok, r)
+	if got.evictUnstorableDelta != 1 || got.evictDeclaredWriteDelta != 1 || got.resident {
+		t.Fatalf("%s: the resident cell must be evicted exactly once, as declared_write (evictions=%d, as declared_write=%d, "+
+			"resident=%v)", arm, got.evictUnstorableDelta, got.evictDeclaredWriteDelta, got.resident)
 	}
 }
 

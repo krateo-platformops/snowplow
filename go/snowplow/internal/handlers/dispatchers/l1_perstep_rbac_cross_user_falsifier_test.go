@@ -456,21 +456,30 @@ func psServe(t *testing.T, a psArm, srvURL string, ctx context.Context) *httptes
 	return psServeCR(t, psRACR(a), srvURL, ctx)
 }
 
+// watchFirst starts the informers of types and waits until each type's event (#1787) is
+// over. An answer that is stored starts the informers of what it depends on, and their
+// events then count as changes after it, sooner or later. A fixture that stands for a
+// platform that has been running, or whose arm counts what a quiet one does, calls this
+// before the first answer is stored: in production the walk of the start is the first
+// reader, and the start waits for these events before it fills pages.
+func watchFirst(t *testing.T, types ...schema.GroupVersionResource) {
+	t.Helper()
+	for _, gvr := range types {
+		if _, over := cache.Global().EnsureResourceType(gvr); over != nil {
+			select {
+			case <-over:
+			case <-time.After(30 * time.Second):
+				t.Fatalf("SETUP: the informer of %s did not list", gvr.Resource)
+			}
+		}
+	}
+}
+
 // psServeCR drives the real restActionHandler.ServeHTTP for an arbitrary
 // RESTAction CR (the LIST-step arm reuses the harness with a LIST path).
 func psServeCR(t *testing.T, cr *unstructured.Unstructured, srvURL string, ctx context.Context) *httptest.ResponseRecorder {
 	t.Helper()
-	// The first answer that is stored starts the RESTActions' informer, and that type's
-	// event (#1787) then counts as a change after the answer, sooner or later. It is over
-	// before the first one here: what an arm does next starts from an answer nothing has
-	// changed since.
-	if _, over := cache.Global().EnsureResourceType(h1RAGVR); over != nil {
-		select {
-		case <-over:
-		case <-time.After(30 * time.Second):
-			t.Fatal("SETUP: the RESTAction informer did not list")
-		}
-	}
+	watchFirst(t, h1RAGVR)
 	restore := setFetchObjectForTest(func(*http.Request) objects.Result {
 		return objects.Result{GVR: h1RAGVR, Unstructured: cr.DeepCopy()}
 	})
