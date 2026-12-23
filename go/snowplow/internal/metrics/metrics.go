@@ -1294,6 +1294,10 @@ func registerInstruments(m metric.Meter, build string) error {
 	if err := registerCustomerServeInstruments(m); err != nil {
 		return err
 	}
+	// #1304: sent write stages with no audit record, whatever the cache mode.
+	if err := registerAuditStageSkippedInstrument(m); err != nil {
+		return err
+	}
 	// The effective GOGC and soft memory limit, whatever the cache mode (the
 	// snowplow_go_runtime expvar key is published unconditionally).
 	if err := registerGoRuntimeInstruments(m); err != nil {

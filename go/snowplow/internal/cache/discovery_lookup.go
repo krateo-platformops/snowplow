@@ -41,16 +41,14 @@ import (
 
 	"log/slog"
 
+	"github.com/krateo-platformops/snowplow/internal/builtinkind"
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
 	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/slowcall"
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/discovery"
 	cacheddiscovery "k8s.io/client-go/discovery/cached/memory"
-	kscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 )
 
@@ -297,7 +295,7 @@ func versionCompleteForGroup(disco discovery.DiscoveryInterface, rw *ResourceWat
 				continue
 			}
 			gvk := gv.WithKind(el.Kind)
-			if isBuiltInKind(gvk) {
+			if builtinkind.Is(gvk) {
 				continue
 			}
 			gvr := schema.GroupVersionResource{Group: group, Version: version, Resource: el.Name}
@@ -478,7 +476,7 @@ func discoverGroupResources(ctx context.Context, rc *rest.Config, group string, 
 			// Skip built-in kinds — only CRD-backed kinds need the
 			// composition-discovery path. (Built-ins are pre-known
 			// at boot from scheme.Scheme.AllKnownTypes().)
-			if isBuiltInKind(gvk) {
+			if builtinkind.Is(gvk) {
 				continue
 			}
 
@@ -590,53 +588,6 @@ func discoveryIsRegisterableResource(el metav1.APIResource) bool {
 		return false
 	}
 	return true
-}
-
-// isBuiltInKind reports whether gvk is registered in
-// scheme.Scheme.AllKnownTypes(). Built-in kinds (core/v1, apps/v1,
-// rbac/v1, apiextensions/v1, etc.) are NOT CRD-backed and do NOT need
-// the composition-discovery path.
-//
-// We use a package-level lazy-initialized map so the lookup is O(1)
-// per call and we do not pay scheme.Scheme.AllKnownTypes()'s
-// allocation cost on every discovery hop.
-var (
-	builtInKindsOnce sync.Once
-	builtInKinds     map[schema.GroupVersionKind]struct{}
-)
-
-func isBuiltInKind(gvk schema.GroupVersionKind) bool {
-	builtInKindsOnce.Do(initBuiltInKinds)
-	_, ok := builtInKinds[gvk]
-	return ok
-}
-
-// initBuiltInKinds populates the built-in-kinds map from
-// kscheme.Scheme.AllKnownTypes() PLUS apiextensions/v1 (NOT in the
-// client-go scheme by default). Called exactly once via sync.Once.
-//
-// kscheme.Scheme is k8s.io/client-go/kubernetes/scheme.Scheme — wires
-// the standard Kubernetes API surface (core/v1, apps/v1, batch/v1,
-// rbac/v1, networking/v1, etc.). We layer apiextensions/v1 on top so
-// the CRD GVR is recognised as built-in (the v6 invariant: the
-// discovery hop must never incidentally re-spawn the CRD informer).
-// Anything NOT in this combined scheme is a CRD-backed kind and must
-// take the composition-discovery path.
-func initBuiltInKinds() {
-	builtInKinds = make(map[schema.GroupVersionKind]struct{})
-	// Standard Kubernetes API surface.
-	for gvk := range kscheme.Scheme.AllKnownTypes() {
-		builtInKinds[gvk] = struct{}{}
-	}
-	// apiextensions/v1 — wired explicitly because kscheme.Scheme does
-	// not include it. Use the package's AddToScheme against a private
-	// scheme so we extract its known types without polluting the
-	// global client-go scheme.
-	extScheme := runtime.NewScheme()
-	_ = apiextensionsv1.AddToScheme(extScheme)
-	for gvk := range extScheme.AllKnownTypes() {
-		builtInKinds[gvk] = struct{}{}
-	}
 }
 
 // --- Counters -------------------------------------------------------------

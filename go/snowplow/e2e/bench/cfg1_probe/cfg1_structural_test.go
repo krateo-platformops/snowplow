@@ -175,6 +175,10 @@ var nonCacheInitPublishers = map[string][]string{
 	// emitter is not a cache surface and records in either cache mode, so a
 	// design error must stay observable with the cache off.
 	"internal/support/audit/integrity_metrics.go": {"snowplow_audit_dial_method_mismatch_total", "snowplow_audit_unrecorded_exit_total"},
+	// #1304 skipped-stage counter: sent RESTAction write stages that got no
+	// audit record because nothing was stored. Same reason: the emitter is not
+	// a cache surface, so what it leaves out must stay observable cache-off.
+	"internal/support/audit/nothing_stored.go": {"snowplow_audit_stage_skipped_total"},
 	// #1054 slow-call record: a measurement of request latency, not a cache
 	// surface. Every API request is recorded in either cache mode (cache-off
 	// serves every /call from the apiserver, where slow calls are likeliest),
