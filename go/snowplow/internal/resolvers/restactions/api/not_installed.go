@@ -11,8 +11,9 @@
 // own 404 under errorKey. A stage that declares continueOnError has declared what a
 // missing type means to it: the answer is a definite one, like a watched object's
 // absence (#1080), and it is stored under the same rule (cache.DenialOnly: only for a
-// key that names the requester's rights). The cell depends on the CRD, the APIService
-// and the type itself, so an install refreshes it, and every object after that.
+// key that names the requester's rights). The cell depends on what the CRD and
+// the APIService say about the type (cache.RecordInstall) and on the type itself, so an
+// install refreshes it, and every object after that.
 //
 // ASKED ONLY WHEN THE TYPE'S OWN INFORMER CANNOT ANSWER. A healthy informer proves that
 // the type is there, whatever the reason for which this call went past it (a query

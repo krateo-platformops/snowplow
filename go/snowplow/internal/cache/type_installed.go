@@ -21,9 +21,27 @@
 //     not allowed.
 //
 // So "not installed" is never concluded from a 404, a 403 or a discovery that failed, and
-// what it rests on is two watched objects. An answer built on it depends on them like on
-// any other object (RecordInstall): when either appears or changes, the answer is
-// refreshed. Discovery is not asked, so it cannot be old.
+// what it rests on is two watched objects. An answer built on it is refreshed when what
+// they say changes (RecordInstall). Discovery is not asked, so it cannot be old.
+//
+// WHEN WHAT THEY SAY CHANGES, NOT AT EVERY WRITE. An install writes the CRD three times and
+// the APIService twice, and only one of these writes changes an answer: the one that gets
+// the CRD's names accepted. So a page depends on the two objects' answer, a coordinate of
+// its own (installAnswerNS), and not on the objects. A write moves that coordinate if the
+// object says something else after it than before (sayTheSame).
+//
+//   - The two states are compared where the informer hands them over, in the order in which
+//     they happened (depEventHandler), and the verdict stays with the event until its marks
+//     are made. Nothing is read twice, so nothing can happen in between.
+//   - "Unknown" counts: an APIService of an extension API server, or one nobody labelled,
+//     says something else than none and than the API server's own. So does an informer
+//     that stays unable to answer when a write of the object is worked on.
+//   - A watch that breaks moves nothing by itself, because a refresh could not be stored
+//     then. The list that follows delivers what changed meanwhile, and that is compared
+//     like any write.
+//   - An informer that is built anew delivers no states. Its "watched" event (#1787)
+//     refreshes every page that depends on its type, these too.
+//   - A page that reads or lists CRDs or APIServices depends on the objects, as before.
 //
 // THE COST. Both informers start at the first 404 nothing explains (WatchInstalls): a
 // type that is missing, or a missing object of a type whose own informer has not loaded
@@ -34,14 +52,15 @@
 //     leaves no fingerprint there, so the first event of any CRD counts as a change. Where
 //     no page lists the CRDs this is new, and it is the main cost.
 //   - The store keeps each CRD whole, schemas included.
-//   - A CRD is decoded once per change of it: what is read from it here is kept beside the
-//     stored object (installFacts).
+//   - A CRD that a page asks about is decoded once per change of it: what is read from it
+//     here is kept beside the stored object (installFacts). The other CRDs never are.
 
 package cache
 
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"sync"
 	"sync/atomic"
 
@@ -84,11 +103,11 @@ func (rw *ResourceWatcher) installState(gvr schema.GroupVersionResource) Install
 	if !sound {
 		return InstallUnknown
 	}
-	if crd != nil && crd.accepted && crd.served[gvr.Version] {
+	if crd.serves()[gvr.Version] {
 		return Installed
 	}
 	api, sound := rw.installFactOf(apiServiceGVR, apiName)
-	if !sound || (api != nil && !api.managed) {
+	if !sound || api.otherServer() {
 		return InstallUnknown
 	}
 	return NotInstalled
@@ -119,7 +138,25 @@ type installFact struct {
 	obj      any // the stored object it was read from: another one means the object changed
 	served   map[string]bool
 	accepted bool
-	managed  bool
+	other    bool // an APIService the API server does not keep for a group of CRDs
+}
+
+// serves are the versions the API server serves by this CRD; none for a nil fact.
+func (f *installFact) serves() map[string]bool {
+	if f == nil || !f.accepted {
+		return nil
+	}
+	return f.served
+}
+
+// otherServer reports an APIService whose types can come from anywhere: it is not the one
+// the API server keeps for a group of CRDs. False for a nil fact.
+func (f *installFact) otherServer() bool { return f != nil && f.other }
+
+// sayTheSame reports that two states of one CRD or APIService (nil: it does not exist)
+// give installState the same answer for every type. It compares what installState reads.
+func sayTheSame(a, b *installFact) bool {
+	return maps.Equal(a.serves(), b.serves()) && a.otherServer() == b.otherServer()
 }
 
 type installFactKey struct {
@@ -149,11 +186,17 @@ func (rw *ResourceWatcher) installFactOf(gvr schema.GroupVersionResource, name s
 	if err != nil {
 		return nil, false
 	}
-	key := installFactKey{gvr, name}
 	if !exists {
-		installFacts.Delete(key)
+		installFacts.Delete(installFactKey{gvr, name})
 		return nil, true
 	}
+	return factOfObject(gvr, name, obj)
+}
+
+// factOfObject returns the fact of obj, a state of the object name; ok is false when obj
+// cannot be read.
+func factOfObject(gvr schema.GroupVersionResource, name string, obj any) (fact *installFact, ok bool) {
+	key := installFactKey{gvr, name}
 	if v, ok := installFacts.Load(key); ok && v.(*installFact).obj == obj {
 		return v.(*installFact), true
 	}
@@ -162,14 +205,19 @@ func (rw *ResourceWatcher) installFactOf(gvr schema.GroupVersionResource, name s
 		return nil, false
 	}
 	installFactDecodes.Add(1)
-	fact = readInstallFact(u)
+	fact = readInstallFact(gvr, u)
 	fact.obj = obj
 	installFacts.Store(key, fact)
 	return fact, true
 }
 
-func readInstallFact(u *unstructured.Unstructured) *installFact {
+func readInstallFact(gvr schema.GroupVersionResource, u *unstructured.Unstructured) *installFact {
 	f := &installFact{served: map[string]bool{}}
+	if gvr == apiServiceGVR {
+		svc, _, _ := unstructured.NestedFieldNoCopy(u.Object, "spec", "service")
+		f.other = u.GetLabels()[apiServiceManagedLabel] != "true" || svc != nil
+		return f
+	}
 	for _, g := range crdServedGVRs(u) {
 		f.served[g.Version] = true
 	}
@@ -180,28 +228,71 @@ func readInstallFact(u *unstructured.Unstructured) *installFact {
 			f.accepted = true
 		}
 	}
-	svc, _, _ := unstructured.NestedFieldNoCopy(u.Object, "spec", "service")
-	f.managed = u.GetLabels()[apiServiceManagedLabel] == "true" && svc == nil
 	return f
 }
 
-// RecordInstall makes l1Key depend on the two objects gvr's answer rests on, so that an
-// install, by a CRD or by an extension API server, refreshes it. The caller answered "not
-// installed"; it recorded its dependency on the type itself as for any read. The first
-// key to depend on a missing type logs it, once: an answer, not a failure.
+// installAnswerNS is the namespace under which a key depends on what a CRD or an
+// APIService says about types, apart from the object itself. Both kinds are
+// cluster-scoped, and no namespace can have this name.
+const installAnswerNS = "<install-answer>"
+
+func installAnswerDep(gvr schema.GroupVersionResource, name string) DepKey {
+	return DepKey{GVR: gvr, Namespace: installAnswerNS, Name: name}
+}
+
+func isInstallGVR(gvr schema.GroupVersionResource) bool { return gvr == crdGVR || gvr == apiServiceGVR }
+
+// installAnswerMoved is asked by the informer's handler, for each change of an object in
+// turn, with its states before and after (before is nil for a new object, after for a
+// deleted one). It reports whether what a CRD or an APIService says about types changed;
+// false for every other type.
+//
+// It says yes when it cannot tell: a state that cannot be read, a delete (what comes with
+// it need not be the state that was handed over before), or no key that depends on this
+// answer yet. That key may be on its way: it read the object before the change and
+// records its dependency after this. (It also keeps the CRDs nobody asks about from being
+// decoded.) While a key depends on the answer, "no" is true for one that comes later too:
+// whichever of the two states it read, they say the same.
+func installAnswerMoved(gvr schema.GroupVersionResource, name string, before, after any) bool {
+	if !isInstallGVR(gvr) {
+		return false
+	}
+	if after == nil {
+		installFacts.Delete(installFactKey{gvr, name})
+		return true
+	}
+	if _, asked := Deps().forward.Load(installAnswerDep(gvr, name)); !asked {
+		return true
+	}
+	var old *installFact
+	if before != nil {
+		var ok bool
+		if old, ok = factOfObject(gvr, name, before); !ok {
+			return true
+		}
+	}
+	now, ok := factOfObject(gvr, name, after)
+	return !ok || !sayTheSame(old, now)
+}
+
+// RecordInstall makes l1Key depend on what the two objects say that gvr's answer rests on,
+// so that an install, by a CRD or by an extension API server, refreshes it when the answer
+// changes (installAnswerMoved). The caller answered "not installed"; it recorded its
+// dependency on the type itself as for any read. The first key to depend on a missing type
+// logs it, once: an answer, not a failure.
 func (d *DepTracker) RecordInstall(ctx context.Context, l1Key string, gvr schema.GroupVersionResource) {
 	if d == nil || l1Key == "" || Inert(ctx) {
 		return
 	}
 	crd, apiService := installNames(gvr)
-	if _, known := d.forward.Load(DepKey{GVR: crdGVR, Name: crd}); !known {
+	if _, known := d.forward.Load(installAnswerDep(crdGVR, crd)); !known {
 		slog.InfoContext(ctx, "cache.type_not_installed",
 			slog.String("subsystem", "cache"),
 			slog.String("gvr", gvr.String()),
 			slog.String("effect", "answers that read it say so and are stored; its CRD or APIService refreshes them"))
 	}
-	d.Record(ctx, l1Key, crdGVR, "", crd)
-	d.Record(ctx, l1Key, apiServiceGVR, "", apiService)
+	d.Record(ctx, l1Key, crdGVR, installAnswerNS, crd)
+	d.Record(ctx, l1Key, apiServiceGVR, installAnswerNS, apiService)
 }
 
 // WatchInstalls starts the CRD and the APIService informer, if they do not run yet. The

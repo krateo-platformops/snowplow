@@ -431,8 +431,13 @@ installed / unknown from two watched objects, the CRD `<resource>.<group>` and t
 `<version>.<group>`, by the API server's own rule. The same answer serves a stage that reads the
 type (`restactions/api/not_installed.go`), the registration of its informer (a type its CRD
 serves is registered without asking the 30 s old list of groups) and the seed's classification
-of a 404. "Not installed" is stored for an identity-bound key, with an edge on both objects and
-on the type; "unknown" asks the API server and stores nothing. A direct read of an object (a
+of a 404. "Not installed" is stored for an identity-bound key, with an edge on the type and
+on what both objects say about it; "unknown" asks the API server and stores nothing. That edge is a
+coordinate of its own (`installAnswerNS` as the namespace), apart from the object's: the informer's
+handler compares each object's state before and after a write, and only a write that changes the
+answer moves the coordinate (`installAnswerMoved`). An install writes the CRD three times and the
+APIService twice, and refreshes such a page once for them, plus once when snowplow watches the type.
+A page that reads or lists CRDs has the ordinary edge and is refreshed at every write. A direct read of an object (a
 widget's own, a `resolve: true` stage's) keeps its own answer, `TypeNotInstalledError` (#1414).
 Side effect to know: once the CRD informer runs, a CRD that is created **or changed** makes
 snowplow discover every type of its group and watch it. The informer's first list leaves no

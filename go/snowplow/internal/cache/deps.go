@@ -2286,7 +2286,7 @@ func (s objectState) String() string {
 // into L1 forever. See the fire site for why it precedes the no-matches
 // return.
 func (d *DepTracker) OnObjectEvent(gvr schema.GroupVersionResource, namespace, name string, state objectState) (int, int) {
-	return d.onObjectEventMasked(gvr, namespace, name, state, nil)
+	return d.onObjectEventMasked(gvr, namespace, name, state, nil, isInstallGVR(gvr))
 }
 
 // onObjectEventMasked is OnObjectEvent with the transition mask the informer
@@ -2295,7 +2295,11 @@ func (d *DepTracker) OnObjectEvent(gvr schema.GroupVersionResource, namespace, n
 // evict/mark partition, every enqueue and every counter are those of
 // OnObjectEvent whatever the mask says. A nil mask (a caller with no
 // transition) classifies every narrowed mark as kept{no_mask}.
-func (d *DepTracker) onObjectEventMasked(gvr schema.GroupVersionResource, namespace, name string, state objectState, mask *eventMask) (int, int) {
+//
+// installMoved (#1882): the event changed what this CRD or APIService says about
+// types, so the keys that depend on that alone are marked too (installAnswerNS). A
+// caller that does not know says true.
+func (d *DepTracker) onObjectEventMasked(gvr schema.GroupVersionResource, namespace, name string, state objectState, mask *eventMask, installMoved bool) (int, int) {
 	if d == nil {
 		return 0, 0
 	}
@@ -2318,8 +2322,16 @@ func (d *DepTracker) onObjectEventMasked(gvr schema.GroupVersionResource, namesp
 	// fan-out below (R2: Store-before-mark), ONLY here in the post-indexer mutation
 	// handler (R1). A resolve that recorded any of this coordinate's buckets and has
 	// not yet done its accepted Put will see lastBumpSeq > startSeq and self-remark.
-	d.bumpCoordinateGen(gvr, namespace, name)
-	matched := d.collectMatchesForMark(gvr, namespace, name)
+	//
+	// #1882 — a CRD's and an APIService's answer has buckets of its own namespace, and
+	// an event under a namespace matches those without one too: one bump and one mark
+	// per key, for the object and for its answer.
+	bucketNS := namespace
+	if installMoved && isInstallGVR(gvr) {
+		bucketNS = installAnswerNS
+	}
+	d.bumpCoordinateGen(gvr, bucketNS, name)
+	matched := d.collectMatchesForMark(gvr, bucketNS, name)
 	if len(matched) == 0 {
 		return 0, 0
 	}
