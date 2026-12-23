@@ -161,6 +161,11 @@ type t1787Gated struct {
 	gates map[string]chan struct{}
 }
 
+// IsWatchListSemanticsUnSupported is the fake client's own answer, which embedding it as an
+// interface hides: it cannot stream a first LIST (it sends no closing bookmark), and an
+// informer that is not told so waits for one forever.
+func (t1787Gated) IsWatchListSemanticsUnSupported() bool { return true }
+
 func (c t1787Gated) Resource(g schema.GroupVersionResource) k8sdynamic.NamespaceableResourceInterface {
 	return t1787GatedResource{c.Interface.Resource(g), c.gates[g.Resource]}
 }
@@ -182,10 +187,10 @@ func (r t1787GatedResource) List(ctx context.Context, o metav1.ListOptions) (*un
 }
 
 // wantRuns waits until the page has been computed n times and its stored answer holds
-// fresh objects of the informer, and that it stays so.
+// fresh objects of the informer and the others of the apiserver, and that it stays so.
 func (p *t1787Three) wantRuns(t *testing.T, n int64, fresh int, what string) {
 	t.Helper()
-	right := func() bool { return p.runs.Load() == n && strings.Count(p.body(t), t1787New) == fresh }
+	right := func() bool { return p.runs.Load() == n && strings.Count(p.body(t), t1787New) == fresh && strings.Count(p.body(t), `"k":"v"`) == 3-fresh }
 	for end := time.Now().Add(20 * time.Second); !right() && p.runs.Load() <= n && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
 	}
 	time.Sleep(300 * time.Millisecond) // one too many would have come
@@ -252,9 +257,6 @@ func TestIssue1787_C_HowOftenAPageIsComputed(t *testing.T) {
 		p := newT1787Three(t)
 		cache.DirtyMarkForTest(p.key)
 		p.wantRuns(t, 1, 0, "before any event")
-		if n := strings.Count(p.body(t), `"k":"v"`); n != 3 {
-			t.Fatalf("PRECONDITION: the stored page holds %d answers of the apiserver, want 3: %s", n, p.body(t))
-		}
 		for i, release := range p.release {
 			release()
 			cache.Global().WaitTypesWatchedForTest(t, p.gvrs[i])
