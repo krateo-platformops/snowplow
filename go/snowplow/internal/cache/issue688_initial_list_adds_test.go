@@ -25,6 +25,11 @@
 // dirty-marks on a registered list dependent. A live ADD after the replay
 // must still produce all of them, so the arm cannot pass by dropping
 // everything.
+//
+// #1787 — a registration does mark the type's dependents once, when the type is first
+// watched, whatever its objects are (type_watched.go). That mark has a cause of its own
+// and is counted apart: exactly one at boot and one at the second registration, which is
+// a new one. No production relist registers a type again (store_swap.go).
 
 package cache
 
@@ -138,17 +143,19 @@ type issue688Reading struct {
 	addPropagated   uint64
 	pastSyncDropped uint64
 	eventsSubmitted uint64
-	dirtyMarks      uint64
+	dirtyMarks      uint64 // by object events
+	typeWatched     uint64 // by the type's own event (#1787)
 	stamp           int64
 }
 
 func issue688Read(rw *ResourceWatcher, gvr schema.GroupVersionResource) issue688Reading {
-	s := DepWatchStatsSnapshot()
+	s, typeWatched := DepWatchStatsSnapshot(), typeWatchedMarks1787()
 	return issue688Reading{
 		addPropagated:   s.AddPropagated,
 		pastSyncDropped: s.AddInitialListPastSync,
 		eventsSubmitted: s.EventsSubmitted,
-		dirtyMarks:      Deps().Stats().DirtyMarkTotal,
+		dirtyMarks:      Deps().Stats().DirtyMarkTotal - typeWatched,
+		typeWatched:     typeWatched,
 		stamp:           rw.lastEventUnixNano(gvr),
 	}
 }
@@ -243,6 +250,7 @@ func issue688Arm(t *testing.T, standalone bool) {
 	// --- boot: the initial LIST replay, every delivery held past syncCh ---
 	before := issue688Read(rw, gvr)
 	issue688Register(t, rw, gvr)
+	rw.WaitTypesWatchedForTest(t, gvr)
 	deliveries.waitHandled(t, gvr, issue688InitialCount)
 	issue688Drain()
 	after := issue688Read(rw, gvr)
@@ -254,6 +262,9 @@ func issue688Arm(t *testing.T, standalone bool) {
 	}
 	if got := after.dirtyMarks - before.dirtyMarks; got != 0 {
 		t.Errorf("#688 boot: %d dirty-marks on dependents of objects that did not change, want 0", got)
+	}
+	if got := after.typeWatched - before.typeWatched; got != 1 {
+		t.Errorf("#1787 boot: the type's own event marked %d dependents, want the one", got)
 	}
 	// Every replayed ADD reached the post-sync side of syncCh (the barrier
 	// worked) and was dropped on isInInitialList, so the arm exercised the
@@ -294,6 +305,7 @@ func issue688Arm(t *testing.T, standalone bool) {
 	rw.RemoveResourceType(gvr)
 	beforeRelist := issue688Read(rw, gvr)
 	issue688Register(t, rw, gvr)
+	rw.WaitTypesWatchedForTest(t, gvr)
 	relisted := issue688InitialCount + 1
 	deliveries.waitHandled(t, gvr, issue688InitialCount+1+relisted)
 	issue688Drain()
@@ -306,6 +318,9 @@ func issue688Arm(t *testing.T, standalone bool) {
 	}
 	if got := afterRelist.dirtyMarks - beforeRelist.dirtyMarks; got != 0 {
 		t.Errorf("#688 relist: %d dirty-marks from the re-LIST replay, want 0", got)
+	}
+	if got := afterRelist.typeWatched - beforeRelist.typeWatched; got != 1 {
+		t.Errorf("#1787: the new registration's own event marked %d dependents, want the one", got)
 	}
 	if got := afterRelist.pastSyncDropped - beforeRelist.pastSyncDropped; got != uint64(relisted) {
 		t.Errorf("#688 relist: add_initial_list_past_sync moved %d, want %d", got, relisted)

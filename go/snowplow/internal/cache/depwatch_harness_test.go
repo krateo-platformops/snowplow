@@ -143,6 +143,7 @@ func realWatcher(t *testing.T, gvrs ...schema.GroupVersionResource) (*ResourceWa
 		// Create/Delete on the client reach the indexer (see watchGate).
 		gate.wait(t, gvr, harnessWaitBound)
 	}
+	rw.WaitTypesWatchedForTest(t) // #1787: no such event in the middle of an arm
 	return rw, dyn
 }
 

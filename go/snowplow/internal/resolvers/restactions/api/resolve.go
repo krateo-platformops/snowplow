@@ -2829,8 +2829,8 @@ func lazyRegisterInnerCallPaths(ctx context.Context, log *slog.Logger, opts []ht
 		//     Resources synchronously. One-shot apiserver discovery
 		//     enumerates every CRD-backed resource in `grp`, calls
 		//     EnsureResourceType for each (spawning composition
-		//     informers), and fires the FD1 dirty-mark chain via
-		//     Deps().OnResourceTypeAvailable for genuinely-new GVRs.
+		//     informers). The cells that depend on a new type are marked
+		//     once it is watched (cache/type_watched.go).
 		//     Replaces the deleted CRD-informer event-driven backplane
 		//     (Ship 0 walker-spawn + the pre-v6 CRD-watch file).
 		//     Soft-fails: a

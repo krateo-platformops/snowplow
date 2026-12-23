@@ -502,6 +502,7 @@ func h643Setup(t *testing.T, o h643Opts) *h643Env {
 			time.Sleep(5 * time.Millisecond)
 		}
 	}
+	rw.WaitTypesWatchedForTest(t) // #1787: no such event in the middle of an arm
 	// #749 — every resource the arms mutate through dyn has an established
 	// watch before any arm writes (event-driven, bounded by the watch delay a
 	// test forces, never a fixed sleep).

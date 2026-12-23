@@ -77,7 +77,7 @@ func TestIssue1659_B_FanOutIsOneEventNMarks(t *testing.T) {
 	if r := gvrRow1659(d, gvrAlerts1659.String()); r.Events != 1 || r.Marks != n {
 		t.Fatalf("object path: row = %+v, want events=1 marks=%d", r, n)
 	}
-	d.OnResourceTypeAvailable(gvrAlerts1659)
+	d.OnResourceTypeWatched(gvrAlerts1659)
 	if r := gvrRow1659(d, gvrAlerts1659.String()); r.Events != 2 || r.Marks != 2*n {
 		t.Fatalf("type path: row = %+v, want events=2 marks=%d", r, 2*n)
 	}

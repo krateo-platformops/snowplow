@@ -119,6 +119,8 @@ func TestDepsExpvar_TracksRealEvictionAndPanic(t *testing.T) {
 	store := newResolvedCache(100, 1<<20, time.Hour)
 	d := Deps()
 	d.SetStore(store)
+	// Before the fault is planted: the type's own watched event (#1787) calls the hook too.
+	h := syncedWatcher(t, gvr).depEventHandlers(gvr)
 
 	before := depsExpvarStats(t)
 
@@ -147,7 +149,6 @@ func TestDepsExpvar_TracksRealEvictionAndPanic(t *testing.T) {
 	})
 	d.Record(context.Background(), "L1_other", gvr, "ns", "panicky")
 
-	h := syncedWatcher(t, gvr).depEventHandlers(gvr)
 	h.DeleteFunc(unstructuredObj(gvr, "ns", "panicky"))
 	h.DeleteFunc(unstructuredObj(gvr, "ns", "evictme"))
 	waitQuiet()

@@ -59,7 +59,7 @@ func TestIssue1127Obs_ConfirmRetracted_ReasonIsWiredAtTheCRDDeleteSite(t *testin
 	// this the teardown retracts nothing and the arm would pass vacuously.
 	rw.mu.Lock()
 	rw.ensureConfirmMapsLocked()
-	rw.confirmed[gvr] = struct{}{}
+	rw.confirmed[gvr] = rw.discoveryYes.Add(1)
 	rw.mu.Unlock()
 
 	handlers := rw.depEventHandlers(crdGVR)

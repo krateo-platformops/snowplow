@@ -61,6 +61,7 @@ func TestIssue375x394_KeepwarmSeedTerminalPut_ComposesWithDepGenGuard(t *testing
 			t.Cleanup(resetFirstNavLatchForTest)
 
 			a1BuildTwoTenantWatcher(t)
+			watchFirst(t, h1WidgetGVR, h1RAGVR) // a sweep comes long after the start
 			widgetKey, raKey, handle, wIn, raIn := s394Keys(t)
 			age := keepwarmAgeSkipThreshold() + keepwarmSweepInterval()/2
 			s394PreSeed(handle, widgetKey, wIn, age)
