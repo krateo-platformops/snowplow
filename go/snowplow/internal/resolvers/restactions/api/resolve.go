@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/itchyny/gojq"
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/endpoints"
 	"github.com/krateo-platformops/plumbing/env"
@@ -200,6 +201,10 @@ type ResolveOptions struct {
 //   - a non-slice     → []any{existing, value}  (defensive promotion: a prior
 //     scalar from any non-iterator path is preserved, never
 //     dropped)
+//
+// The []any appended to is this function's own, or a stage value under the same
+// name: mergeStageValue stored that one with no spare capacity, so the append
+// never writes into the list it came from.
 //
 // CONCURRENCY: `dict` is the shared serve map written by parallel iterator
 // workers; the caller MUST hold dictMu across this call (the three worker
@@ -906,6 +911,8 @@ type stageCtx struct {
 	wireVerbose bool
 	ep          endpoints.Endpoint
 	calls       []httpcall.RequestOptions
+	// filterCode is the stage's filter, compiled once for all its items (#1915).
+	filterCode func() (*gojq.Code, error)
 	// thirdPartyDial: this stage's dial carries nothing of the requester, so a
 	// touch of it may qualify for the external-TTL opt-in (#1221, runStage).
 	thirdPartyDial bool
@@ -1023,6 +1030,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		out:         dict,
 		dict:        dict,
 		filter:      apiCall.Filter,
+		filterCode:  sc.filterCode,
 		uaf:         apiCall.UserAccessFilter,
 		apiCallName: apiCall.Name,
 		// PURE request extras (NOT dict — dict has accumulated upstream stage
@@ -2360,6 +2368,7 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 		wireVerbose: wireVerbose,
 		ep:          ep,
 		calls:       tmp,
+		filterCode:  stageFilterCode(apiCall.Filter),
 		// #1221 — PROVENANCE, never endpoint shape: a held credential is the SA or
 		// the requester's own clientconfig, and #1025 keeps a named ref off every
 		// per-user credential, so not held is a named endpoint's own credential. A

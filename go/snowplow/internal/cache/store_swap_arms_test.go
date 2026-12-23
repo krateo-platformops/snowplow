@@ -232,7 +232,7 @@ func TestStoreSwap_K4_DroppedTailIsInM(t *testing.T) {
 	f.rec.setBlock(func(e swapEvent) {
 		if e.key == swapKey("o00") {
 			once.Do(func() { close(held) })
-			<-unblock
+			holdUntil(t, unblock)
 		}
 	})
 	f.request(reasonDivergence, swapKey("o00"))
@@ -840,7 +840,7 @@ func TestStoreSwap_NeverBlocks(t *testing.T) {
 		hook := func(g schema.GroupVersionResource) func() {
 			if g == gvr {
 				once.Do(func() { close(entered) })
-				<-release
+				holdUntil(t, release)
 			}
 			return func() {}
 		}

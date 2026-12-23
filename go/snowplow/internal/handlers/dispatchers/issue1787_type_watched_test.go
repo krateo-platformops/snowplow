@@ -13,6 +13,9 @@ package dispatchers
 //	B  the read got an object, which was stored and is served (#1844 PR 2 changes
 //	   that part). The object changed before the first LIST. The page shows the
 //	   change, and its open tab is told.
+//
+// What the event costs is counted in issue1787_type_watched_count_test.go. This file uses
+// only what main has too: it is also run there, to see it fail.
 
 import (
 	"context"

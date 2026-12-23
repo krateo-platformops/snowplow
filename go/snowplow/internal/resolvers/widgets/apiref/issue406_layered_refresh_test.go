@@ -52,14 +52,6 @@ func newLayered406(t *testing.T, raName, wKey string, markerPtr *string) *layere
 	cache.ResetDepsForTest()
 	t.Cleanup(cache.ResetDepsForTest)
 	edge3NewWatcher(t, f6BuildFixture()...)
-	// #1787 — the first time snowplow watches a type, every cell that depends on it is
-	// refreshed: once per type and registration, whatever is edited. Here the cells depend
-	// on two types whose informers their first read would start, so both events would land
-	// between the edit and the count. They are over before the first cell is stored.
-	for _, g := range []schema.GroupVersionResource{gvr(), edge3BackingGVR()} {
-		cache.Global().EnsureResourceType(g)
-	}
-	cache.Global().WaitTypesWatchedForTest(t, gvr(), edge3BackingGVR())
 	cache.Deps().SetStore(cache.ResolvedCache())
 
 	h := &layered406{

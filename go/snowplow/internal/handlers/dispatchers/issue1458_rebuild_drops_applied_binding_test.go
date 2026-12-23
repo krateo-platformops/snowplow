@@ -168,21 +168,28 @@ func i1458Setup(t *testing.T, arm i1449Arm, holdReady bool, world ...runtime.Obj
 
 	releaseReady := func() {}
 	if holdReady {
-		gate := make(chan struct{})
-		restore := cache.SetInitialPublishBeforeIndexHookForTest(func() { <-gate })
+		gate, reached := make(chan struct{}), make(chan struct{})
+		a.firstPublishHeld = reached
+		restore := cache.SetInitialPublishBeforeIndexHookForTest(func() {
+			close(reached) // one watcher, one first publish
+			// The end of the test releases it too: t.Context() is over before the
+			// first cleanup runs, and one of them stops the watcher, which waits
+			// for this goroutine, also when the fixture itself fails the test.
+			select {
+			case <-gate:
+			case <-t.Context().Done():
+			}
+		})
+		t.Cleanup(restore)
 		released := false
 		releaseReady = func() {
 			if !released {
 				released = true
 				close(gate)
-				restore()
 			}
 		}
 	}
 	dyn := psBuildWatcher(t, a, world...)
-	// Registered after the watcher's own cleanup, so it runs before it: a held
-	// initial publish must not outlive the arm.
-	t.Cleanup(releaseReady)
 	rw := cache.Global()
 	if !holdReady {
 		if err := rw.WaitInitialRBACPublishForTest(30 * time.Second); err != nil {

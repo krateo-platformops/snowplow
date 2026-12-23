@@ -1,0 +1,3 @@
+## 2026-12-22 — a stage accumulates its values in new memory
+
+An iterator stage stores its first item's value as it is and appends the later ones to it. When the stage's filter returns an array that sits inside a list item snowplow holds, that first value is the held array itself, and an append could write into it. The first value is now stored with its capacity clipped to its length (`mergeStageValue`), so every append goes to new memory; `accumulateErrorKey`, which can append to the same value, is covered by it. Results, order and the flatten rules are unchanged, and a stage with one value still copies nothing. A test over the source of `internal/` keeps code from appending to, sorting or assigning into a `[]any` it read out of a value.

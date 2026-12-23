@@ -37,9 +37,10 @@
 // recordInternalMode). Every accepted Put compares each dependency with the
 // sequence taken when the resolve BEGAN and refreshes the cell again when one
 // moved (remarkIfDepsMovedFrom). A cold fill has always relied on exactly that:
-// a mark on a key with no stored cell is dropped. What is never delivered as an
-// event at all (what an informer's first LIST brings, #1787) is another matter, and
-// recording after the read changes nothing about it.
+// a mark on a key with no stored cell is dropped. What an informer's first LIST
+// brings is never delivered as an event. The type's own event stands for it, once
+// that LIST is in the store (#1787, cache/type_watched.go): it moves the type's
+// sequence like a change, so the same check covers it.
 //
 // 2. A STAGE THAT SENT NO REQUEST, because its iterator yielded nothing. Its
 // output does not depend on its target, but on what the iterator was computed

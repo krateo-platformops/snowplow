@@ -105,6 +105,7 @@ func buildDedupParityWatcher(t *testing.T, k int) {
 	}
 	_, _ = rw.EnsureResourceType(dedupWidgetGVR)
 	_ = rw.WaitForCacheSync(ctx, 5*time.Second)
+	rw.WaitQuietForTest(t) // the RBAC handlers know the first LISTs: none of them moves a key later
 	cache.RebuildRBACSnapshotForTest(rw)
 	cache.SeedBindingsIndexFromSnapshotForTest([]schema.GroupVersionResource{dedupWidgetGVR})
 	prev := cache.Global()
