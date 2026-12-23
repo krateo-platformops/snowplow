@@ -31,8 +31,10 @@ package dispatchers
 //
 // WHERE THE EDGES COME FROM, as for the served observer (served_observer.go): a call that ran a
 // resolve reads that resolve's own dep-gen sink (cache.DepGenDepsFromContext), which every stage
-// read fills at dispatch time, before the cap check and whether or not the Put is declined, so
-// continueOnError stages, informer-absence 404s and a failing stage are all in it; a call served a
+// read fills once it is answered, before the cap check and whether or not the Put is declined, so
+// continueOnError stages, informer-absence 404s and a failing stage are all in it. NOT in it, since
+// #1883: a list snowplow refused to the requester, and the target of a stage whose iterator yielded
+// nothing (restactions/api/read_edges.go): neither was read, and neither is a dependency. A call served a
 // RESIDENT cell (a fresh or stale hit) reads the tracker, cache.Deps().EdgesUnder(key).
 //
 // WHAT IT RECEIVES: the edges' coordinates (group, version, resource, namespace, name), the call's

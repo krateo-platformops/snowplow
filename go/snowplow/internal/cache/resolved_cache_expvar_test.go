@@ -74,15 +74,15 @@ func TestResolvedCacheStatsByStat_ReportsLiveStore(t *testing.T) {
 		"hit_total", "miss_total", "store_total",
 		"evict_lru_total", "evict_ttl_total", "evict_delete_total",
 		"evict_subscribed_total", "room_refused_total", // #1887
-		"evict_max_age_total",           // 1.12.6 C5 bounded lifetime
-		"evict_no_representative_total", // #444 refresher eviction: no in-class representative
-		"evict_unstorable_total",        // #1255 a later resolve proved the key unstorable
+		"evict_max_age_total",             // 1.12.6 C5 bounded lifetime
+		"evict_no_representative_total",   // #444 refresher eviction: no in-class representative
+		"evict_unstorable_total",          // #1255 a later resolve proved the key unstorable
 		"absence_ledger_overwrites_total", // #1265 live absence-ledger records forgotten for room
-		"suppressed_resident",           // #345 — #248's resident-suppressed validation gauge
-		"warm_past_max_age",             // #315 C4 — warm-past-cap at-risk gauge
-		"warm_seeded",                   // #376 — warm working set split by source: boot-prewarmed
-		"warm_lastread",                 // #376 — warm working set split by source: read-within-TTL (not seeded)
-		"proactive_refresh_total",       // #316 — read-independent refresh pass enqueues
+		"suppressed_resident",             // #345 — #248's resident-suppressed validation gauge
+		"warm_past_max_age",               // #315 C4 — warm-past-cap at-risk gauge
+		"warm_seeded",                     // #376 — warm working set split by source: boot-prewarmed
+		"warm_lastread",                   // #376 — warm working set split by source: read-within-TTL (not seeded)
+		"proactive_refresh_total",         // #316 — read-independent refresh pass enqueues
 		"resident_entries", "resident_bytes", "max_resident_bytes",
 		"resident_pin_total", "resident_demote_total",
 		"apistage_store_total", "apistage_evict_total",
@@ -115,7 +115,7 @@ func TestResolvedCacheStatsByStat_ReportsLiveStore(t *testing.T) {
 		// #1724 — change-driven expiry: the tracked population, the cap-dropped
 		// untracked one, the missed-mark heal, the orphan drop, the work an unread
 		// cell costs the refresher, and the reconcile audit's cursor.
-		"dep_events_degraded", "tracked_resident", "untracked_incomplete_resident", "missed_mark_healed_total",
+		"dep_events_degraded", "tracked_resident", "untracked_incomplete_resident", "unneeded_list_edge_resident", "missed_mark_healed_total",
 		"orphan_drop_total", "refresh_unread_since_put_total",
 		"reconcile_cursor_position", "reconcile_cursor_size", "reconcile_cursor_cycles_total",
 	}

@@ -77,7 +77,10 @@ var cacheAllow443 = map[string]cacheClass443{
 	"NarrowScope.MarkUntracked":                    readOnly443,
 	"NarrowScope.Widgets":                          readOnly443,     // #1687: a copy of the widgets recorded under the key
 	"RegisterNarrowWidget":                         gatedInCache443, // #1687: gated on Inert; adds the widget's templates to the key's scope
-	"ResourceWatcher.IsRegistered":                 readOnly443,     // #603: the commit asks whether a GVR has an informer
+	"NoteUnreadList":                               gatedInCache443, // #1883: metadata on the key's own resolve
+	"UnreadLists":                                  readOnly443,
+	"ReplayUnreadLists":                            readOnly443, // #1883: per-resolve state, each note through NoteUnreadList
+	"ResourceWatcher.IsRegistered":                 readOnly443, // #603: the commit asks whether a GVR has an informer
 	"CommitWhyOfAnalysis":                          readOnly443,
 	"DepTracker.ReplayEdgesWithStates":             gatedInCache443, // #765 B: ReplayEdges carrying the producer's interest states
 	"DepTracker.ReleaseUnstored":                   gatedInCache443, // #890/#893: strips a non-resident key's edges at a resolve's end; returns under Inert

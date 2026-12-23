@@ -52,7 +52,7 @@ import (
 
 // withClusterListCollapseEnabledForTest flips clusterListCollapseEnabled
 // to true and restores the prior value on Cleanup. Used ONLY by this
-// test file. Production never assigns the var; default stays false.
+// test file. Production never assigns the var; its default is true (0.30.216).
 func withClusterListCollapseEnabledForTest(t *testing.T) {
 	t.Helper()
 	prev := clusterListCollapseEnabled
