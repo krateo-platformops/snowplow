@@ -199,6 +199,7 @@ func n1882Setup(t *testing.T) *n1882Env {
 	if err := rw.WaitForCacheSync(sctx, 10*time.Second); err != nil {
 		t.Fatalf("WaitForCacheSync: %v", err)
 	}
+	rw.WaitQuietForTest(t) // the RBAC handlers know the first LISTs: none of them moves a key later
 	for _, gvr := range append(rw.RegisteredGVRs(), h1RAGVR, h1WidgetGVR, c681CMs, n1882CRDs, n1882APIs) {
 		e.set(e.served, gvr, true)
 		e.set(e.listed, gvr, true)

@@ -14,7 +14,8 @@ type not watched soundly), it asks as before and stores nothing. The stage's out
 
 - Both informers start at the first 404 that nothing explains: a missing type, or a missing object
   of a type whose own informer has not loaded yet. Until both have loaded, such reads are asked and
-  not stored, as before; at boot that can be a number of prewarm units.
+  not stored, as before. At a start those are reads of the walk; the start then waits for both lists
+  before it fills pages, so filling them asks nothing and logs one INFO line per missing type.
 - **The main cost, where no page lists the CRDs:** once the CRD informer runs, a CRD that is created
   or changed makes snowplow discover and watch every type of its group. The informer also keeps each
   CRD whole: an estimated 1 GB at 30,000 CRDs, and it now starts by itself.
