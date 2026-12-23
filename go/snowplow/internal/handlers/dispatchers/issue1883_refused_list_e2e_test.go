@@ -23,6 +23,7 @@ package dispatchers
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	"github.com/krateo-platformops/plumbing/kubeutil"
@@ -198,18 +199,24 @@ func TestIssue1883_EveryWayOfGainingTheRightBringsTheList(t *testing.T) {
 						Data: map[string][]byte{"server-url": []byte(e.srvURL), "token": []byte("tok-none")}},
 				}})
 			}
-			marked := func() (*[]string, func()) {
-				var keys []string
-				cache.Deps().SetRefreshHook(func(k string, _ schema.GroupVersionResource) { keys = append(keys, k) })
-				return &keys, func() { cache.Deps().SetRefreshHook(nil) }
-			}
-			has := func(keys []string, k string) bool {
-				for _, x := range keys {
-					if x == k {
-						return true
+			// What an event on the list marks, and nothing else: another type's mark can fall
+			// into the same moment, for example the RESTAction type's own "watched" event
+			// (#1787), which rightly refreshes every page and runs on a goroutine of its own.
+			marked := func() (has func(key string) bool, stop func()) {
+				var mu sync.Mutex
+				keys := map[string]bool{}
+				cache.Deps().SetRefreshHook(func(k string, gvr schema.GroupVersionResource) {
+					if gvr == e.a.target {
+						mu.Lock()
+						keys[k] = true
+						mu.Unlock()
 					}
-				}
-				return false
+				})
+				return func(k string) bool {
+					mu.Lock()
+					defer mu.Unlock()
+					return keys[k]
+				}, func() { cache.Deps().SetRefreshHook(nil) }
 			}
 
 			// Refuse and store.
@@ -235,9 +242,9 @@ func TestIssue1883_EveryWayOfGainingTheRightBringsTheList(t *testing.T) {
 			if refused.UnreadLists() != 1 {
 				t.Errorf("the cell names %d refused lists, want 1", refused.UnreadLists())
 			}
-			keys, stop := marked()
+			has, stop := marked()
 			cache.Deps().OnAdd(e.a.target, psTargetNS, "another-object")
-			if has(*keys, k0) {
+			if has(k0) {
 				t.Error("RED: an event on the refused list refreshes the cell")
 			}
 			stop()
@@ -257,9 +264,9 @@ func TestIssue1883_EveryWayOfGainingTheRightBringsTheList(t *testing.T) {
 			if len(e.targetEdges(k1)) == 0 {
 				t.Error("RED: the answer that carries the list has no edge on it")
 			}
-			keys, stop = marked()
+			has, stop = marked()
 			cache.Deps().OnAdd(e.a.target, psTargetNS, "a-third-object")
-			if !has(*keys, k1) {
+			if !has(k1) {
 				t.Error("RED: an event on the list does not refresh the cell that carries it")
 			}
 			stop()
