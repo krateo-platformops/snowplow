@@ -316,3 +316,93 @@ func TestIssue1882N_K4_AFirstListWithTheTypeInIt(t *testing.T) {
 			c.marked(answer1882Only)-n, c.marked(c.page)-p)
 	}
 }
+
+// K8 — the worker panics while it works on the write that installs the type. The next
+// write of the CRD changes nothing and refreshes the page all the same.
+func TestIssue1882N_K8_APanicLosesNoChange(t *testing.T) {
+	c := answer1882Setup(t)
+	v := []string{n1882Agents.Version}
+	c.after(func() { c.crd(n1882Agents, v) })
+	var once sync.Once
+	panicked := make(chan struct{})
+	t.Cleanup(cache.SetDepWorkerTakenHookForTest(func(gvr schema.GroupVersionResource, _, _ string) {
+		if gvr == n1882CRDs {
+			once.Do(func() {
+				close(panicked)
+				panic("K8")
+			})
+		}
+	}))
+	n := c.marked(answer1882Only)
+	c.crd(n1882Agents, v, "NamesAccepted")
+	select {
+	case <-panicked:
+	case <-time.After(20 * time.Second):
+		t.Fatal("SETUP: the worker did not get the write")
+	}
+	c.settle()
+	if got := c.marked(answer1882Only) - n; got != 0 {
+		t.Fatalf("SETUP: the panic must come before the marks: %d", got)
+	}
+	if got := c.after(func() { c.crd(n1882Agents, v, "NamesAccepted", "Established") }); got[answer1882Only] != 1 || got[c.page] != 1 {
+		t.Errorf("RED #1882: the change was lost in a panic, and the next write does not bring it: the answer was marked %d times, the page %d",
+			got[answer1882Only], got[c.page])
+	}
+}
+
+// K9 — the refresh at "names accepted" comes too early and gets a 404, and snowplow may
+// not list the type, so no "watched" event follows. The page stays as it is until somebody
+// reads it: that visit gets the old page and starts the check that takes it away.
+func TestIssue1882N_K9_AVisitRepairsWhatNoEventDoes(t *testing.T) {
+	e := n1882Setup(t)
+	e.page(n1882Stage("agents", n1882Path(n1882Agents)))
+	e.watch(n1882CRDs, n1882APIs, h1RAGVR)
+	n1882Want(e.visit(n1882Alice), "agents")
+	key := e.key(n1882Alice)
+	if _, ok := e.stored(n1882Alice); !ok {
+		t.Fatal("RED #1882: the page is not stored, so nothing can refresh it")
+	}
+	frames := e.refresh(n1882Alice)
+	// quiet waits until the write was worked on and nothing it caused is left.
+	quiet := func(what string, gvr schema.GroupVersionResource, name string, write func()) {
+		t.Helper()
+		seq := cache.DepGenEpochNow()
+		write()
+		var since time.Time
+		i1126WaitFor(t, 20*time.Second, "SETUP: "+what, func() bool {
+			_, _, stale := cache.KnownStale(key)
+			if !stale || cache.RefresherWorkSnapshot().Outstanding != 0 || !cache.ContentCoordinateMovedSince(gvr, "", name, seq) {
+				since = time.Time{}
+				return false
+			}
+			if since.IsZero() {
+				since = time.Now()
+			}
+			return time.Since(since) > 300*time.Millisecond
+		})
+	}
+	v := []string{n1882Agents.Version}
+	e.set(e.refused, n1882Agents, true)
+	e.object(n1882Agents, "first")
+	quiet("the early refresh to get its 404", n1882CRDs, answer1882CRD, func() { e.crd(n1882Agents, v, "NamesAccepted") })
+	e.set(e.listed, n1882Agents, true)
+	e.set(e.served, n1882Agents, true)
+	quiet("the CRD to be established", n1882CRDs, answer1882CRD, func() { e.crd(n1882Agents, v, "NamesAccepted", "Established") })
+	quiet("the APIService", n1882APIs, answer1882API, func() { e.apiService(n1882Agents, "true", false) })
+	if got, ok := e.stored(n1882Alice); !ok || !got["agents"].Missing {
+		t.Fatalf("SETUP: no event is left that repairs the page, so it must still be the old one (%v): %+v", ok, got["agents"])
+	}
+	for len(frames) > 0 {
+		<-frames
+	}
+
+	n1882Want(e.visit(n1882Alice), "agents") // the old page, at once
+	i1126WaitFor(t, 20*time.Second, "RED #1882: the visit to take the old page away", func() bool {
+		got, ok := e.stored(n1882Alice)
+		return !ok || !got["agents"].Missing
+	})
+	n1882Told(t, frames, "the check a visit started")
+	if a := e.visit(n1882Alice); a.parts["agents"].Missing || !reflect.DeepEqual(a.parts["agents"].Names, []string{"first"}) {
+		t.Errorf("RED #1882: the type is installed, and the visit after the repair does not show it: %+v", a.parts["agents"])
+	}
+}

@@ -437,7 +437,11 @@ coordinate of its own (`installAnswerNS` as the namespace), apart from the objec
 handler compares each object's state before and after a write, and only a write that changes the
 answer moves the coordinate (`installAnswerMoved`). An install writes the CRD three times and the
 APIService twice, and refreshes such a page once for them, plus once when snowplow watches the type.
-A page that reads or lists CRDs has the ordinary edge and is refreshed at every write. A direct read of an object (a
+A page that reads or lists CRDs has the ordinary edge and is refreshed at every write.
+Known gap: if the refresh at "names accepted" still gets a 404, "Established" does not start another
+one; the "watched" event does. If that never comes (snowplow may not list the type, for example), the
+page stays known-stale, and an open tab that reads nothing keeps "not installed" until another event
+or a read of the page. A read gets the old page once and starts the check (#547) that takes it away. A direct read of an object (a
 widget's own, a `resolve: true` stage's) keeps its own answer, `TypeNotInstalledError` (#1414).
 Side effect to know: once the CRD informer runs, a CRD that is created **or changed** makes
 snowplow discover every type of its group and watch it. The informer's first list leaves no

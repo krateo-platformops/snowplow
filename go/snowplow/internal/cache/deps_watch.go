@@ -446,12 +446,19 @@ func (w *depWatch) runDepEventWorker(respawns int) {
 func (w *depWatch) handleDepEvent(k depEventKey) {
 	w.beginProcessing(k)
 	defer w.endProcessing(k)
+	installMoved := false
 	defer func() {
 		rec := recover()
 		if rec == nil {
 			return
 		}
 		w.counters.workerPanics.Add(1)
+		if installMoved {
+			// #1882 — the next write of this object marks its answer too, although that
+			// write may change nothing: this one's marks may be missing. The reaper's
+			// heal sees only a panic that came after the bump.
+			w.noteInstallMoved(k)
+		}
 		w.q().Forget(k)
 		// log-ctx-waiver: worker: the dep-event worker: a dequeued informer event
 		slog.Warn("deps.delete_worker.panic",
@@ -470,7 +477,7 @@ func (w *depWatch) handleDepEvent(k depEventKey) {
 	// #603 PR-2 — this processing consumes every transition merged so far; one
 	// merged after this point re-adds the coordinate with its own mask.
 	mask := w.takeMask(k)
-	installMoved := w.takeInstallMoved(k)
+	installMoved = w.takeInstallMoved(k)
 	if h := depWorkerTakenHookForTest.Load(); h != nil {
 		(*h)(k.gvr, k.namespace, k.name) // TEST-ONLY: after takeMask, before the hook (#854 F5b)
 	}
