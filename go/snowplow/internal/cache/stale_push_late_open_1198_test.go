@@ -27,12 +27,12 @@ import (
 // cell, let inWindow run (the Put landing), then the hit's write point.
 func (e *k1062Env) readThenLateOpen(t *testing.T, inWindow func()) {
 	t.Helper()
-	read, ok := e.c.GetNoTouch(e.key)
-	if !ok {
+	read, hit := e.c.GetReportingMiss(e.key)
+	if hit.Miss != LookupHit {
 		t.Fatalf("PRECONDITION: the cell is not resident")
 	}
 	inWindow()
-	NoteStaleHit(context.Background(), e.key, read, func(context.Context) string { return "" })
+	NoteStaleHit(context.Background(), e.key, read, hit, func(context.Context) string { return "" })
 }
 
 func TestStalePush1198_ALateOpenAfterAFreshPutIsReplaced(t *testing.T) {

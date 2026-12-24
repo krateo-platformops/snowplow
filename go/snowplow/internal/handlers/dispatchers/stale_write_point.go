@@ -69,13 +69,14 @@ func isStaleRerun(req *http.Request) bool {
 // stale-derived (apistage) or on a dirty-stamped cell (l1) — is a stale serve
 // timed until its replacing frame is written to the REQUESTER's stream
 // (cache.NoteStaleHit; the requester's digest is derived from ctx only when a
-// serve opens). armed is whether this hit stamped the refresh-key header.
-func staleHitWritePoint(ctx context.Context, key string, entry *cache.ResolvedEntry, armed bool) {
+// serve opens). hit is the lookup that returned entry (#1972). armed is whether this
+// hit stamped the refresh-key header.
+func staleHitWritePoint(ctx context.Context, key string, entry *cache.ResolvedEntry, hit cache.LookupResult, armed bool) {
 	if entry != nil && entry.StaleDerived {
 		cache.MarkStaleOwed(key, entry.Raw()) // #1321: the body this hit writes
 	}
 	if armed {
-		cache.NoteStaleHit(ctx, key, entry, staleSubjectOf)
+		cache.NoteStaleHit(ctx, key, entry, hit, staleSubjectOf)
 	}
 }
 

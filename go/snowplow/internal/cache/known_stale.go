@@ -451,9 +451,11 @@ func settleBackgroundRevalidation(key string, dur time.Duration, claimedBy uint6
 	if !rerun {
 		if still {
 			// #740 — a revalidation that settled still known-stale (and earned no
-			// rerun) opens or joins the cell's viewer-gated chain. A refused
-			// replace ends the window evicted, so a still-known-stale settle is
-			// always a genuine failure (Q4); a suppressed key opens no chain.
+			// rerun) opens or joins the cell's viewer-gated chain. A replace
+			// refused because the cell left ends the window evicted, so a
+			// still-known-stale settle is a genuine failure (Q4), a replace
+			// refused while the cell stayed (#1972) included; a suppressed key
+			// opens no chain.
 			if _, suppressed := RefreshSuppressedReason(key); !suppressed {
 				StaleRetryFailed(key, StaleRetryGenuine, dur, backgroundRetrySpec(key))
 			}

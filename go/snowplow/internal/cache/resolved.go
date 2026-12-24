@@ -1623,23 +1623,23 @@ const (
 func (c *ResolvedCacheStore) GetReportingMiss(key string) (*ResolvedEntry, LookupResult) {
 	entry, miss := c.getCore(key, true)
 	if miss.Miss == LookupHit {
-		// #354 P3 (C) — AFTER c.mu is released (getCore's deferred unlock). Get is
+		// #354 P3 (C) — counted AFTER c.mu is released (getCore's deferred unlock). Get is
 		// the one funnel every hit_total-counted hit goes through
 		// (TestIssue354_P3_StaleServeNoteCoversEveryCountedHit), so a stale serve
 		// is counted on exactly the hit_total population.
-		c.noteServeWhileDirty(key)
+		c.noteServeWhileDirty(miss.dirty)
 	}
 	return entry, miss
 }
 
 // noteServeWhileDirty counts a customer hit on a cell whose invalidation→fresh
-// window is open (#354 P3): one sync.Map Load, and nothing else on a clean cell.
+// window is open (#354 P3): s is the mark the hit's own lookup read (#1972), nil on
+// a clean cell.
 // #547 — a hit on a KNOWN-STALE stamp (a refresh of this window already ended
 // without a Put) is also counted on known_stale_served_total{reason}: the hit
 // delivers a body the system knows is stale.
-func (c *ResolvedCacheStore) noteServeWhileDirty(key string) {
-	s, dirty := dirtyStampFor(key)
-	if !dirty {
+func (c *ResolvedCacheStore) noteServeWhileDirty(s *dirtyStamp) {
+	if s == nil {
 		return
 	}
 	c.staleServedTotal.Add(1)
@@ -1755,13 +1755,18 @@ func (c *ResolvedCacheStore) getCore(key string, touch bool) (*ResolvedEntry, Lo
 	// front, stamp read-recency, count the hit. GetNoTouch skips all three so an
 	// internal read never fakes #315/#316 warmth or inflates hit_total. Written
 	// under c.mu; lastRead is read only in metaForItemLocked under the same lock.
+	res := LookupResult{Miss: LookupHit}
 	if touch {
 		c.order.MoveToFront(el)
 		item.lastRead = now
 		c.hitTotal.Add(1)
 		noteSeedOriginHitLocked(item) // #841
+		// #1972 — the mark is read under the lock every body is stored under, and a
+		// refresh removes a mark only after its body is stored. So a body that is
+		// still the old one here still has its mark here. One sync.Map Load.
+		res.dirty, _ = dirtyStampFor(key)
 	}
-	return item.entry, LookupResult{Miss: LookupHit}
+	return item.entry, res
 }
 
 // Has reports whether key is currently resident, WITHOUT any of Get's side

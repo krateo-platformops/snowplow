@@ -78,7 +78,17 @@ type LookupResult struct {
 	// Decline is set only for LookupDeclined (#1725): why the resolve was
 	// refused. DeclineNone when the record has none.
 	Decline DeclineReason
+	// dirty is set only for LookupHit (#1972): the hit's open window, read in the
+	// critical section that took the entry, so it belongs to that body. Filled only
+	// for a customer's read. nil: no open window, or an internal read.
+	dirty *dirtyStamp
 }
+
+// InputsMoved reports whether an input of the body this lookup returned has moved
+// (InputsMovedSincePut, asked together with taking the entry). Asked later, by key,
+// it would answer for whatever body is stored by then: a refresh that lands between
+// the two removes the mark, and the old body would read as fresh (#1972).
+func (r LookupResult) InputsMoved() bool { return r.dirty != nil }
 
 // absenceReason is why a key's cell is gone.
 type absenceReason uint8

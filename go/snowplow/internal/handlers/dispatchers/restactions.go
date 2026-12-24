@@ -323,9 +323,9 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 			stampRefreshDigest(wri, entry.ContentDigest) // #1324: the cell is served verbatim
 			setStoredStageOutcomesHeader(wri, entry)     // #904
 			// #710 PR-2b; #1062 — armed (the header above), for this requester.
-			staleHitWritePoint(req.Context(), cacheKey, entry, true)
+			staleHitWritePoint(req.Context(), cacheKey, entry, lookupMiss, true)
 			noteStaleWrite(cacheKey, entry.StaleDerived, true)
-			serve.servedCell(cacheKey, entry)
+			serve.servedCell(cacheKey, entry, lookupMiss)
 			writeResolvedJSON(wri, entry.RawJSON)
 			serve.servedObjects(nil, cacheKey) // #1735: nil observer in production
 			// #547 — served (zero cold navigation); if the cell is KNOWN-STALE,
