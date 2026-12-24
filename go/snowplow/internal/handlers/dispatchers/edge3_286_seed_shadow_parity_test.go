@@ -155,6 +155,12 @@ func e3286BuildWatcher(t *testing.T) {
 	if err := rw.WaitForCacheSync(ctx, 5*time.Second); err != nil {
 		t.Fatalf("WaitForCacheSync: %v", err)
 	}
+	// Synced informers are not yet a published snapshot: the watcher publishes its first one
+	// from a goroutine that waits for the same signal. Until then the grant above is unknown,
+	// and the first resolve of the test is denied.
+	if err := rw.WaitRBACQuiescentForTest(time.Minute); err != nil {
+		t.Fatalf("e3286BuildWatcher: %v", err)
+	}
 	cache.SetGlobal(rw)
 	t.Cleanup(func() { cache.SetGlobal(nil) })
 
@@ -264,7 +270,9 @@ func e3286Run(t *testing.T, base context.Context, wPrefix string, shadowOn bool)
 // dep-tracker LIST-edge record→match substrate with the toggle ON (honest scope
 // noted at that sub-arm; the real #279 C3 re-walk is #285's F-C3).
 func TestEdge3_286_SeedShadowParityDoesNotPerturbCapture(t *testing.T) {
-	// #1233: this test writes the store under a complete snapshot.
+	// #1233: this test writes the store under a complete snapshot: the one e3286BuildWatcher
+	// waits for, which holds the grant. This call is here for its cleanup, which puts back the
+	// snapshot that was published before the test.
 	cache.CompleteRBACSnapshotForTest(t)
 	e3286BuildWatcher(t)
 	cache.Deps().SetStore(cache.ResolvedCache())
