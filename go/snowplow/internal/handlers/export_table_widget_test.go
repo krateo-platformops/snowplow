@@ -79,6 +79,10 @@ var (
 	tableTZDeclared bool
 )
 
+// tableAmounts is the negative amounts test's switch (#2008): it gives every row
+// a negative decimalValue, a negative numberValue and a formula. Off by default.
+var tableAmounts bool
+
 func tableWidgetCR() string {
 	var cols []string
 	for i := range tableValueKeys {
@@ -89,6 +93,12 @@ func tableWidgetCR() string {
 		`{valueKey:"owner",kind:"jsonSchemaType",type:"string",stringValue:.owner},` +
 		`{valueKey:"ns",kind:"jsonSchemaType",type:"string",stringValue:.ns},` +
 		`{valueKey:"size",kind:"jsonSchemaType",type:"integer",numberValue:.size}]) }`
+	if tableAmounts {
+		expr = strings.Replace(expr, "numberValue:.size}", `numberValue:.size},`+
+			`{valueKey:"amount",kind:"jsonSchemaType",type:"decimal",decimalValue:"-1.5000"},`+
+			`{valueKey:"change",kind:"jsonSchemaType",type:"integer",numberValue:(-3)},`+
+			`{valueKey:"formula",kind:"jsonSchemaType",type:"string",stringValue:"-1+1"}`, 1)
+	}
 	if tableTZEcho {
 		expr = strings.Replace(expr, "${ (if .slice", `${ (.tz // "") as $tz | (if .slice`, 1)
 		expr = strings.Replace(expr, "stringValue:.name", "stringValue:(.name + $tz)", 1)
@@ -510,6 +520,52 @@ func TestExport970_TableWidgetThroughRealCallChain(t *testing.T) {
 		if !strings.HasPrefix(sp, "GET /api/v1/namespaces/"+authnNS970+"/secrets/") {
 			t.Errorf("the service account made %s; it may only read clientconfig Secrets", sp)
 		}
+	}
+}
+
+// TestExport2008_NegativeAmountsOfATableAreNumbers: a Table's negative
+// decimalValue and numberValue, through the real /call chain and the frontend's
+// jq, arrive in the csv as plain numbers. A formula beside them keeps its guard.
+func TestExport2008_NegativeAmountsOfATableAreNumbers(t *testing.T) {
+	t.Setenv("CACHE_ENABLED", "false")
+	prev := xenv.TestMode()
+	xenv.SetTestMode(true) // keep the injected ServerURL
+	t.Cleanup(func() { xenv.SetTestMode(prev) })
+	t.Cleanup(widgets.SetValidateObjectStatusForTest(func(context.Context, *rest.Config, map[string]any) error { return nil }))
+	tableAmounts = true
+	t.Cleanup(func() { tableAmounts = false })
+
+	api := &fakeTableAPI{callers: map[string]int{}}
+	srv := httptest.NewUnstartedServer(api)
+	srv.TLS = &tls.Config{ClientAuth: tls.RequestClientCert}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	eps := callerEndpoints(t, srv, "admin")
+	api.clientconfigs = eps
+	t.Setenv("AUTHN_NAMESPACE", authnNS970)
+	t.Cleanup(idynamic.SetServiceAccountRESTConfigForTest(&rest.Config{
+		Host:            srv.URL,
+		BearerToken:     "token-sa",
+		TLSClientConfig: rest.TLSClientConfig{CAData: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})},
+	}))
+
+	q := url.Values{}
+	q.Set("apiVersion", "widgets.templates.krateo.io/v1beta1")
+	q.Set("resource", "tables")
+	q.Set("name", "rows-table")
+	q.Set("namespace", "demo")
+	q.Set("format", "csv")
+	q.Set("path", tableExportJQ)
+	q.Set("fields", "name,amount,change,formula")
+	q.Set("page", "1")
+	q.Set("perPage", "1")
+	rec := serveAsEndpoint(t, exportChain(), eps["admin"], "admin", "/export?"+q.Encode())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("SETUP: csv: %d %s", rec.Code, trimBody(rec.Body.String()))
+	}
+	const want = "name,amount,change,formula\ncm-a-0000,-1.5000,-3,'-1+1\n"
+	if got := rec.Body.String(); got != want {
+		t.Errorf("RED: the table's csv is\n%s\nwant the negative amounts as plain numbers and the formula guarded:\n%s", trimBody(got), want)
 	}
 }
 

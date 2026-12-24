@@ -74,7 +74,7 @@ A `checksum/configmap` pod annotation rolls the Deployment when the ConfigMap ch
 | `replicaCount` | `1` | With `autoscaling.enabled: false` (default). |
 | `strategy` | `RollingUpdate`, `maxSurge: 1`, `maxUnavailable: 0` | Zero-gap deploys: the new pod prewarms behind `/readyz` while the old warm pod keeps serving. |
 | `progressDeadlineSeconds` | `1200` | Rollout deadline; must exceed informer sync + prewarm seed at scale. |
-| `resources` | limits `4 cpu / 8Gi`, requests `2 cpu / 4Gi` | Pre-sized for 50K compositions × 1000 users (informer + in-process L1 cache). |
+| `resources` | limits `4 cpu / 8Gi`, requests `2 cpu / 4Gi` | Not yet measured with many users who have long composition lists (#2010). Watch CPU and memory, and raise the limits when they are reached. |
 | `startupProbe` / `livenessProbe` | `/health`, widened thresholds | `/health` binds early and never gates prewarm; liveness must not kill a warming pod. |
 | `readinessProbe` | `/readyz` | Flips 503→200 on **prewarm-complete**, not mere informer sync. |
 | `ingress` | `enabled: false` | Standard chart ingress if you need it. |
@@ -92,7 +92,7 @@ A `checksum/configmap` pod annotation rolls the Deployment when the ConfigMap ch
 |---|---|---|
 | `CACHE_ENABLED` | `"true"` | The single master cache gate. `false` = transparent fallback to the direct apiserver — same data, same RBAC, slower ([ADR 0004](../go/snowplow/docs/adr/0004-cache-is-provisional-and-removable.md)). |
 | `GOMEMLIMIT` | unset | Unset, snowplow sets the Go soft memory limit to **7/8 of the container's cgroup memory limit** at startup (cgroup v2 `memory.max` or v1 `memory.limit_in_bytes`): 7 GiB under the default 8Gi, and it follows `resources.limits.memory` by itself. The 1/8 left over covers memory outside the heap goal (run 23 measured ~1 GiB of it in an 8 GiB container). With no cgroup limit, or one it cannot read (logged at WARN), no soft limit is set. Set `GOMEMLIMIT` only to override; it then **must stay strictly below the container memory limit**, or Linux OOM-kills the pod before the GC back-pressures. The override is never second-guessed, but snowplow still reads the container limit, publishes it beside the effective one on `/debug/vars` (`snowplow_go_runtime`), and logs a WARN at boot when the override is at or above it. |
-| `GOGC` | unset (runtime default 100) | Set only to override. The chart used to set `"50"`; paired run 23 (50K compositions × 1000 users, 4 cores) measured GC at ~40% of CPU under it, GC assist 28% of customer-path CPU. |
+| `GOGC` | unset (runtime default 100) | Set only to override. The chart used to set `"50"`; a load test with 4 cores measured GC at ~40% of CPU under it (GC assist 28% of the CPU spent on requests). The users in that test had no composition rows (#2010). |
 | `LOG_LEVEL` | `"warn"` (chart) / `info` (binary) | The single verbosity knob (`--log-level`, #163): `debug`, `info`, `warn` or `error`, case-insensitive; an unrecognised value falls back to `info` so a typo never silences logs. |
 | `DEBUG` | unset (binary default `"false"`) | **Deprecated** — `main.go` labels `--debug` / `DEBUG` a thin alias for `--log-level=debug`. The chart dropped it in #163; set `LOG_LEVEL` instead. |
 | `PRETTY_LOG` | `"false"` | `false` = single-line JSON logs (the pretty handler is a measured CPU/I/O drag in prod). |

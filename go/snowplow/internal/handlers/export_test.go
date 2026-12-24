@@ -79,7 +79,8 @@ func TestExportCSVFromItems(t *testing.T) {
 // a single quote so a spreadsheet renders it as literal text, never an executable
 // formula. RED = remove neutralizeCSVCell → the raw formula is emitted → the
 // leading-quote assertions fail. Benign leading chars (a plain word, a numeric
-// string) must pass through UNCHANGED (the guard keys on the first char only).
+// string) must pass through UNCHANGED. A plain negative number does too: see
+// TestExport2008_PlainNumberIsNotGuarded.
 func TestExportCSVFormulaInjectionNeutralized(t *testing.T) {
 	// Each field's first char is a formula trigger except `safe`/`num`.
 	body := `{"items":[{` +
@@ -129,7 +130,7 @@ func TestExportCSVFormulaInjectionNeutralized(t *testing.T) {
 			t.Errorf("CSV-injection VIOLATED for %q: cell = %q, want %q (leading quote neutralization missing — a spreadsheet would execute the formula)", col, got[col], want)
 		}
 	}
-	// Benign cells pass through unchanged (guard keys on the first char only).
+	// Benign cells pass through unchanged: their first char is no trigger.
 	if got["safe"] != "alpha" {
 		t.Errorf("benign string cell mangled: %q, want %q", got["safe"], "alpha")
 	}
@@ -155,6 +156,28 @@ func TestNeutralizeCSVCell(t *testing.T) {
 	for _, c := range cases {
 		if got := neutralizeCSVCell(c.in); got != c.want {
 			t.Errorf("neutralizeCSVCell(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+// TestExport2008_PlainNumberIsNotGuarded: a text that is entirely a plain decimal
+// number is exported as it is, so a spreadsheet adds it up. Everything else that
+// begins with a trigger keeps the guard.
+func TestExport2008_PlainNumberIsNotGuarded(t *testing.T) {
+	for _, number := range []string{"-1.5000", "-3", "-0", "0", "42", "1.5000"} {
+		if got := neutralizeCSVCell(number); got != number {
+			t.Errorf("RED: the plain number %q is exported as %q: a spreadsheet reads text and leaves it out of a sum", number, got)
+		}
+	}
+	for _, text := range []string{
+		"-1+1", "+1", "-1.5=A1", "-",
+		"\t-3", "\t3", "\r-3", // a tab or a carriage return in front
+		"-3\n", "-3\r", "-3\r\n", "-1.5000\n", // a line break at the end
+		"-3\n-3", "-3\n=1+1", "=1+1\n-3", // a plain number on one line only
+		"--1", "-1-1", "-.5", "-1.", "-1.2.3", "-1,5", "-1 ", "- 1", "-1e5", "-0x1", "-A1", "-\u0663",
+	} {
+		if got, want := neutralizeCSVCell(text), "'"+text; got != want {
+			t.Errorf("RED: %q is no plain number and is exported as %q, want %q", text, got, want)
 		}
 	}
 }
