@@ -667,8 +667,13 @@
         },
         "OTEL_EXPORTER_OTLP_ENDPOINT": {
           "type": "string",
-          "description": "OTLP/HTTP collector endpoint. Default http://$(HOST_IP):4318 targets the node-local OTel collector daemonset agent (hostPort 4318), the only OTLP ingest on the platform; $(HOST_IP) is expanded by the Deployment. The collector *deployment* Service has no OTLP receiver \u2014 do not point here.",
+          "description": "OTLP/HTTP collector endpoint. Default http://$(HOST_IP):4318 targets the node-local OTel collector daemonset agent (hostPort 4318), which takes traces, metrics and, from otel-collector-daemonset 0.1.13 on, audit records; $(HOST_IP) is expanded by the Deployment. The collector *deployment* Service has no OTLP receiver \u2014 do not point here.",
           "title": "OTEL Exporter OTLP Endpoint"
+        },
+        "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": {
+          "type": "string",
+          "description": "OTLP/HTTP address for the logs (audit events) alone; traces and metrics stay on OTEL_EXPORTER_OTLP_ENDPOINT. Unset by default: audit records go to the collector on the pod's own node. Where the replicated audit collector of the otel-collector-daemonset chart is enabled (auditCollector.enabled, chart 0.1.38 or later, off by default), it can point at it instead: http://<release>-audit.<namespace>.svc:4318/v1/logs. Used as it is: the full URL, with http:// or https:// and the path. $(HOST_IP) is not expanded here. Empty means not set.",
+          "title": "OTEL Exporter OTLP Logs Endpoint"
         },
         "OTEL_TRACES_SAMPLER": {
           "type": "string",
@@ -682,7 +687,7 @@
         },
         "OTEL_LOGS_ENABLED": {
           "type": "string",
-          "description": "OTLP log export (audit events). Ship \"false\": the collector agent's logs pipeline accepts filelog only, so an OTLP log export has no consumer. Logs stay stdout \u2192 filelog.",
+          "description": "OTLP log export (audit events). Off by default (\"false\"). The node's collector stores them from otel-collector-daemonset 0.1.13 on; with an older chart, leave this off. Ordinary log lines stay stdout \u2192 filelog.",
           "title": "OTEL Logs Enabled"
         },
         "PRETTY_LOG": {

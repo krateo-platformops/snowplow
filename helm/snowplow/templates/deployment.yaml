@@ -72,8 +72,7 @@ spec:
             # would tie the telemetry path to a template conditional the
             # installer can flip independently of the env var.
             #   HOST_IP        expands $(HOST_IP) in OTEL_EXPORTER_OTLP_ENDPOINT —
-            #                  the node-local OTel collector agent (hostPort 4318)
-            #                  is the ONLY OTLP ingest on the platform.
+            #                  the node-local OTel collector agent (hostPort 4318).
             #   POD_NAME       service.instance.id + k8s.pod.name
             #   POD_UID        k8s.pod.uid — the collector's k8sattributes
             #                  pod_association rule-2 key; without it association

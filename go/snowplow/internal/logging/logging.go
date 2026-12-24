@@ -8,21 +8,13 @@
 // directly by the Logs SDK, stamped with trace_id/span_id from the active
 // span so it joins the traces/logs it caused (otel_logs.idx_trace_id).
 //
-// PREREQUISITE — READ BEFORE ENABLING (corrected in 1.12.4). This package
-// doc used to assert that the audit LogRecord "reaches otel_logs directly
-// on the shared OTel Collector -> ClickHouse otel_logs plane". On the
-// deployed Krateo topology it does NOT, and the gap is entirely
-// collector-side: the node-local daemonset agent's `logs` pipeline lists
-// `receivers: [filelog]`. `otlp` feeds only its `metrics` and `traces`
-// pipelines. An OTLP log export therefore has NO CONSUMER — the records
-// leave this process and are dropped at the agent.
-//
-// That is why the chart ships OTEL_LOGS_ENABLED="false" EXPLICITLY, even
-// with the OTEL_ENABLED master on: without the explicit override the
-// per-signal gate would default to the master, and the pipeline would
-// silently export into a void. Enabling it requires an `otlp` receiver on
-// the agent's logs pipeline first — a change in the krateo-observability
-// composition, tracked as a separate issue, not a snowplow change.
+// WHERE THE RECORDS GO. The node-local daemonset agent (the general endpoint)
+// stores audit records sent over OTLP logs from otel-collector-daemonset 0.1.13
+// on, by default. With an older chart, leave the export off. An installation that runs a
+// replicated audit collector can send them there instead, with
+// OTEL_EXPORTER_OTLP_LOGS_ENDPOINT. The chart ships OTEL_LOGS_ENABLED="false"
+// EXPLICITLY, even with the OTEL_ENABLED master on: without the explicit
+// override the per-signal gate would default to the master.
 //
 // The stdout -> filelog path remains the whole platform's log route and
 // is where snowplow's diagnostics actually land.
@@ -38,7 +30,8 @@
 //
 //	OTEL_ENABLED                master switch                (default false)
 //	OTEL_LOGS_ENABLED           gate audit logs (default: value of OTEL_ENABLED)
-//	OTEL_EXPORTER_OTLP_ENDPOINT collector OTLP/HTTP endpoint
+//	OTEL_EXPORTER_OTLP_ENDPOINT collector OTLP/HTTP endpoint of all signals
+//	OTEL_EXPORTER_OTLP_LOGS_ENDPOINT full URL for the logs alone; wins when set
 package logging
 
 import (
@@ -64,6 +57,10 @@ const (
 	// EnvOTLPEndpoint is the OTLP/HTTP collector endpoint, consumed via the
 	// standard OTEL_EXPORTER_OTLP_ENDPOINT env contract.
 	EnvOTLPEndpoint = "OTEL_EXPORTER_OTLP_ENDPOINT"
+
+	// EnvOTLPLogsEndpoint is the standard variable for the logs alone. It is a
+	// full URL that is used as it is: no path is added.
+	EnvOTLPLogsEndpoint = "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"
 )
 
 // ShutdownFunc flushes and stops the logs pipeline. Always non-nil so the
@@ -96,13 +93,18 @@ func Setup(ctx context.Context, build string) (*sdklog.LoggerProvider, ShutdownF
 		return nil, noop, nil
 	}
 
-	// otlploghttp reads OTEL_EXPORTER_OTLP_ENDPOINT (and the standard OTLP
-	// env vars) from the environment by default; WithEndpointURL is applied
-	// explicitly when the var is set so a bare host:port or a full URL both
-	// resolve — same contract as the trace exporter.
+	// otlploghttp reads the standard OTLP variables from the environment
+	// itself, but an option beats them. So the general endpoint is given as an
+	// option (SignalEndpointURL: a bare base gets /v1/logs, a full URL is kept),
+	// except when the logs have an address of their own: then no option is
+	// given and the exporter applies EnvOTLPLogsEndpoint as the OTLP spec says,
+	// as it is ("/" when the URL has no path), http or https by its scheme.
+	// Empty counts as not set, for the exporter too.
 	opts := []otlploghttp.Option{}
-	if ep := env.String(EnvOTLPEndpoint, ""); ep != "" {
-		opts = append(opts, otlploghttp.WithEndpointURL(otelresource.SignalEndpointURL(ep, otelresource.LogsPath)))
+	if env.String(EnvOTLPLogsEndpoint, "") == "" {
+		if ep := env.String(EnvOTLPEndpoint, ""); ep != "" {
+			opts = append(opts, otlploghttp.WithEndpointURL(otelresource.SignalEndpointURL(ep, otelresource.LogsPath)))
+		}
 	}
 
 	exp, err := otlploghttp.New(ctx, opts...)
