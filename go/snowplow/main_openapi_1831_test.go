@@ -19,11 +19,19 @@ package main
 //   G  generation: docs/docs.go, docs/swagger.json and docs/swagger.yaml are
 //      byte-equal to what swag, at the version go.mod pins, generates from
 //      the code now (scripts/swag-init.sh runs the same generation).
+//   I  operation ids: every operation has one, and no two are the same, also
+//      when only case and punctuation differ (client generators name a method
+//      after the id).
 //   M  main mounts routes only through the four functions R drives, so a
 //      route mounted anywhere else in main() fails here, not silently.
 //   N  the check goes red: an unannotated route, a documented route nobody
-//      serves (the pre-#1831 POST /convert), and a security mark that
-//      disagrees with the middleware are each reported.
+//      serves (the pre-#1831 POST /convert), a security mark that disagrees
+//      with the middleware, and a missing or repeated operation id are each
+//      reported.
+//
+// Not checked: that the status codes an operation lists are the ones its
+// handler can answer. They come from the handler, its middleware and whatever
+// server the call reaches, so they are read from the code by hand.
 
 import (
 	"bytes"
@@ -40,6 +48,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/krateo-platformops/plumbing/server/use"
 	"github.com/swaggo/swag"
@@ -130,8 +139,9 @@ type openAPISpec struct {
 	} `json:"securityDefinitions"`
 }
 
-// specOperation is one operation: whether it lists the Bearer scheme.
+// specOperation is one operation: its id, and whether it lists the Bearer scheme.
 type specOperation struct {
+	id     string
 	bearer bool
 }
 
@@ -156,6 +166,7 @@ func (s openAPISpec) operations(t *testing.T) map[string]specOperation {
 	for path, item := range s.Paths {
 		for method, raw := range item {
 			var op struct {
+				ID       string                `json:"operationId"`
 				Security []map[string][]string `json:"security"`
 			}
 			if err := json.Unmarshal(raw, &op); err != nil {
@@ -167,7 +178,7 @@ func (s openAPISpec) operations(t *testing.T) map[string]specOperation {
 					bearer = true
 				}
 			}
-			out[strings.ToUpper(method)+" "+path] = specOperation{bearer: bearer}
+			out[strings.ToUpper(method)+" "+path] = specOperation{id: op.ID, bearer: bearer}
 		}
 	}
 	return out
@@ -200,6 +211,34 @@ func specRouteGaps(served []string, spec map[string]specOperation, excluded map[
 	for p := range excluded {
 		if !servedSet[p] {
 			gaps = append(gaps, p+": on specExcludedRoutes but not served; drop it from the list")
+		}
+	}
+	sort.Strings(gaps)
+	return gaps
+}
+
+// specIDGaps returns every operation without an operation id and every id two
+// operations share, compared by letters and digits only and without case.
+func specIDGaps(spec map[string]specOperation) []string {
+	byID := map[string][]string{}
+	var gaps []string
+	for p, op := range spec {
+		id := strings.Map(func(c rune) rune {
+			if unicode.IsLetter(c) || unicode.IsDigit(c) {
+				return unicode.ToLower(c)
+			}
+			return -1
+		}, op.id)
+		if id == "" {
+			gaps = append(gaps, p+": no operation id (@ID)")
+			continue
+		}
+		byID[id] = append(byID[id], p)
+	}
+	for id, ps := range byID {
+		if len(ps) > 1 {
+			sort.Strings(ps)
+			gaps = append(gaps, strings.Join(ps, ", ")+": the same operation id "+id+"; give each operation a comment and an @ID of its own")
 		}
 	}
 	sort.Strings(gaps)
@@ -383,6 +422,16 @@ func firstDifferentLine(a, b []byte) (int, string, string) {
 	return i + 1, cut(al, i), cut(bl, i)
 }
 
+func TestIssue1831_I_EveryOperationHasItsOwnID(t *testing.T) {
+	ops := readOpenAPISpec(t).operations(t)
+	if len(ops) == 0 {
+		t.Fatal("NON-VACUITY: the spec has no operation")
+	}
+	for _, gap := range specIDGaps(ops) {
+		t.Error(gap)
+	}
+}
+
 func TestIssue1831_M_MainMountsRoutesOnlyThroughTheCheckedFunctions(t *testing.T) {
 	f, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
 	if err != nil {
@@ -470,6 +519,15 @@ func TestIssue1831_N_TheCheckGoesRed(t *testing.T) {
 	gaps = specRouteGaps(clean.patterns, stale, specExcludedRoutes)
 	if len(gaps) != 1 || !strings.HasPrefix(gaps[0], "POST /convert: in the spec but not served") {
 		t.Errorf("a documented route nobody serves: gaps = %q, want exactly POST /convert reported", gaps)
+	}
+
+	// An operation without an id, and two ids that differ only in case and
+	// punctuation.
+	ids := map[string]specOperation{"GET /a": {id: "one"}, "GET /b": {}, "GET /c": {id: "two-x"}, "PUT /c": {id: "twoX"}}
+	gaps = specIDGaps(ids)
+	if len(gaps) != 2 || !strings.HasPrefix(gaps[0], "GET /b: no operation id") ||
+		!strings.HasPrefix(gaps[1], "GET /c, PUT /c: the same operation id twox") {
+		t.Errorf("operation ids: gaps = %q, want the missing and the repeated one", gaps)
 	}
 
 	// A Bearer mark that disagrees with the middleware, both ways.

@@ -417,7 +417,7 @@ func mountServiceRoutes(routes routeRegistrar, chain use.Chain, keys jwtutil.Key
 // @in header
 // @name Authorization
 // @description The value is `Bearer <JWT>`. snowplow accepts a JWT signed by Krateo authn with RS256; it verifies the signature with the keys authn publishes at its JWKS endpoint, and checks the expiry; a token without `exp` is refused.
-// @description A token issued before the person's sign-in was ended is refused too, on every route that needs a token (401, cause SessionEnded): only a new sign-in helps.
+// @description A token issued before the person's sign-in was ended is refused too (401, cause SessionEnded): only a new sign-in helps.
 // @description The token's username and groups are the identity snowplow acts as. On the routes that take the caller's identity (/call, /call/read, /call/dry-run, /export, /list, /jq, /rbac) snowplow also reads that user's authn client configuration; a user authn has none for is answered 401.
 // @description When the install sets a token audience (TOKEN_AUDIENCE), a token whose `aud` names only other audiences is refused 401; a token with no `aud` is accepted.
 // @description A request refused for its credential is 401 before anything is dispatched: a Status body whose details.causes[0].reason names why (TokenMissing, TokenInvalid, TokenExpired, SessionEnded, ...) and a `WWW-Authenticate: Bearer` challenge (https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-credential-401-causes.md). A verification key snowplow cannot fetch from authn is 503.
