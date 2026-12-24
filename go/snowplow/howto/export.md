@@ -276,7 +276,10 @@ sorted union of all flattened keys (or the explicit `fields` order).
 String cells beginning with a spreadsheet formula trigger (`=`, `+`, `-`,
 `@`, tab, CR) are prefixed with a single quote so a spreadsheet renders
 them as literal text, not an executable formula (`neutralizeCSVCell` —
-OWASP CSV-injection guard; the JSON format is unaffected).
+OWASP CSV-injection guard; the JSON format is unaffected). One exception: a
+string that is entirely a plain decimal number (`^-?[0-9]+(\.[0-9]+)?$`, such
+as `-1.5000`) is exported unchanged, so a spreadsheet includes it in a sum.
+`+1`, `-1+1` and a negative number followed by a line break keep the quote.
 
 ### PDF report
 
