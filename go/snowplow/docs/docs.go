@@ -72,7 +72,7 @@ const docTemplate = `{
         },
         "/call": {
             "get": {
-                "description": "Reads the object addressed by apiVersion, resource, namespace and name, as the caller. Two forms are resolved instead of read; every other apiVersion and resource is a plain read through the Kubernetes API, answered with the apiserver's object.\n**RESTAction form**: apiVersion=templates.krateo.io/v1, resource=restactions. snowplow runs the RESTAction's spec.api stages, in their dependency order, with the caller's credentials, and answers the RESTAction object with ` + "`" + `status` + "`" + ` set to the resolved output (spec.filter applied). Schema: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/crds/templates.krateo.io_restactions.yaml. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/howto/restactions.md. The stages that did not succeed are listed in the X-Snowplow-Stage-Outcomes header ([] when every stage did); the HTTP status alone does not say it.\n**Widget form**: apiVersion=widgets.templates.krateo.io/\u003cversion\u003e, resource=\u003cthe widget kind's plural\u003e, e.g. widgets.templates.krateo.io/v1beta1 and buttons. snowplow resolves the widget's apiRef, widgetDataTemplate and resourcesRefs, and answers the Widget object with ` + "`" + `status` + "`" + ` = {widgetData, resourcesRefs: {items, slice}, error, traceId}, validated against the widget's own CRD schema. The Widget CRDs ship with the Krateo frontend: https://github.com/krateo-platformops/frontend/tree/main/helm/frontend-crds/templates. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/howto/widgets.md.\nBoth forms: ` + "`" + `extras` + "`" + ` seeds the resolve (a JSON object, URL-encoded; too large for a URL, use POST /call/read); ` + "`" + `page` + "`" + ` and ` + "`" + `perPage` + "`" + ` paginate it. A Widget with an apiRef carries the same X-Snowplow-Stage-Outcomes header for its RESTAction's stages. raw=true skips the resolver and returns the stored object (X-Snowplow-Raw: true). The answer may carry X-Snowplow-Refresh-Key and X-Snowplow-Refresh-Class, which arm live refresh (/refreshes), and X-Snowplow-Serve-Outcome (fresh, stale or cold).",
+                "description": "Reads the object addressed by apiVersion, resource, namespace and name, as the caller. Two forms are resolved instead of read; every other apiVersion and resource is a plain read through the Kubernetes API, answered with the apiserver's object.\n**RESTAction form**: apiVersion=templates.krateo.io/v1, resource=restactions. snowplow runs the RESTAction's spec.api stages, in their dependency order, with the caller's credentials, and answers the RESTAction object with ` + "`" + `status` + "`" + ` set to the resolved output (spec.filter applied). Schema: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/crds/templates.krateo.io_restactions.yaml. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/howto/restactions.md. The stages that did not succeed are listed in the X-Snowplow-Stage-Outcomes header ([] when every stage did); the HTTP status alone does not say it.\n**Widget form**: apiVersion=widgets.templates.krateo.io/\u003cversion\u003e, resource=\u003cthe widget kind's plural\u003e, e.g. widgets.templates.krateo.io/v1beta1 and buttons. snowplow resolves the widget's apiRef, widgetDataTemplate and resourcesRefs, and answers the Widget object with ` + "`" + `status` + "`" + ` = {widgetData, resourcesRefs: {items, slice}, error}, validated against the widget's own CRD schema. The Widget CRDs ship with the Krateo frontend: https://github.com/krateo-platformops/frontend/tree/main/helm/frontend-crds/templates. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/howto/widgets.md.\nBoth forms: ` + "`" + `extras` + "`" + ` seeds the resolve (a JSON object, URL-encoded; too large for a URL, use POST /call/read); ` + "`" + `page` + "`" + ` and ` + "`" + `perPage` + "`" + ` paginate it. A Widget sees only the request extras it declares in spec.keyExtras, every other one is dropped; the values of spec.identityContext come from the token. A Widget with an apiRef carries the same X-Snowplow-Stage-Outcomes header for its RESTAction's stages. raw=true skips the resolver and returns the stored object (X-Snowplow-Raw: true). The answer may carry X-Snowplow-Refresh-Key and X-Snowplow-Refresh-Class, which arm live refresh (/refreshes), and X-Snowplow-Serve-Outcome (fresh, stale or cold; X-Snowplow-Serve-Cause says why it was cold).\nThe codes below are the ones snowplow answers itself or passes on most. A plain read, or a stage that fails the resolve, can pass on any other code of the server it asked, e.g. 429.",
                 "produces": [
                     "application/json"
                 ],
@@ -159,9 +159,17 @@ const docTemplate = `{
                                 "type": "string",
                                 "description": "The live-refresh class of the resolved answer (see /refreshes)"
                             },
+                            "X-Snowplow-Refresh-Digest": {
+                                "type": "string",
+                                "description": "The digest of the resolved answer: the ` + "`" + `held` + "`" + ` value of a /refreshes coordinate"
+                            },
                             "X-Snowplow-Refresh-Key": {
                                 "type": "string",
                                 "description": "The live-refresh key of the resolved answer (see /refreshes)"
+                            },
+                            "X-Snowplow-Serve-Cause": {
+                                "type": "string",
+                                "description": "Only when cold: why, as one token (never_stored, evicted, expired_ttl, ...)"
                             },
                             "X-Snowplow-Serve-Outcome": {
                                 "type": "string",
@@ -197,8 +205,44 @@ const docTemplate = `{
                             "$ref": "#/definitions/response.Status"
                         }
                     },
+                    "406": {
+                        "description": "a plain read (or raw=true) whose answer is not JSON",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "424": {
+                        "description": "RESTAction and Widget forms: something the resolve needs is not there: a type that is not installed or, for a Widget, an object its data source reads",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "502": {
+                        "description": "a destination or a redirect snowplow refuses",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "503": {
+                        "description": "authn's keys cannot be fetched, or the public identity cannot be served",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "504": {
+                        "description": "the time budget of the request ended before the upstream had answered in full",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "508": {
+                        "description": "RESTAction and Widget forms: a chain of RESTActions or Widgets that call each other is too deep",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -211,7 +255,7 @@ const docTemplate = `{
                 ]
             },
             "put": {
-                "description": "Sends the request body to the Kubernetes API as a create (POST), replace (PUT), patch (PATCH) or delete (DELETE) of the object addressed by the query, with the caller's credentials. Nothing is resolved: a RESTAction or Widget is written as the object it is. The answer is the apiserver's, status code included (a 403 stays a 403).\n` + "`" + `dryRun` + "`" + ` is refused here (400): a dry run goes to /call/dry-run. A misspelled dryRun or fieldValidation key is a 400 naming the right one. The ` + "`" + `X-Krateo-Provenance` + "`" + ` header is read into the write's audit record (https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-call-provenance.md).",
+                "description": "Sends the request body to the Kubernetes API as a replace of the object addressed by the query, with the caller's credentials. Nothing is resolved: a RESTAction or Widget is written as the object it is. The answer is the apiserver's, status code included (a 403 stays a 403), so codes that are not listed below are possible. When snowplow has no usable answer from it, the code is snowplow's own: 406, 500, 502 or 504; the write may then have happened.\n` + "`" + `dryRun` + "`" + ` is refused here (400): a dry run goes to /call/dry-run. A misspelled dryRun or fieldValidation key is a 400 naming the right one. The ` + "`" + `X-Krateo-Provenance` + "`" + ` header is read into the write's audit record (https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-call-provenance.md).",
                 "consumes": [
                     "application/json"
                 ],
@@ -221,8 +265,8 @@ const docTemplate = `{
                 "tags": [
                     "call"
                 ],
-                "summary": "Write an object as the caller",
-                "operationId": "callWrite",
+                "summary": "Replace an object as the caller",
+                "operationId": "callPut",
                 "parameters": [
                     {
                         "type": "string",
@@ -240,9 +284,10 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "Object name: required, except on a POST of a cluster-scoped object (the apiserver takes metadata.name from the body)",
+                        "description": "Object name",
                         "name": "name",
-                        "in": "query"
+                        "in": "query",
+                        "required": true
                     },
                     {
                         "type": "string",
@@ -252,7 +297,7 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "A subresource of the named object, e.g. status or scale (PUT, PATCH, DELETE only)",
+                        "description": "A subresource of the named object, e.g. status or scale",
                         "name": "subresource",
                         "in": "query"
                     },
@@ -262,14 +307,15 @@ const docTemplate = `{
                             "Strict"
                         ],
                         "type": "string",
-                        "description": "Forwarded to the apiserver (POST, PUT, PATCH only); echoed in X-Snowplow-Field-Validation",
+                        "description": "Forwarded to the apiserver; echoed in X-Snowplow-Field-Validation",
                         "name": "fieldValidation",
                         "in": "query"
                     },
                     {
-                        "description": "The object (POST, PUT) or the patch (PATCH), as Content-Type says (default application/json)",
+                        "description": "The whole object",
                         "name": "data",
                         "in": "body",
+                        "required": true,
                         "schema": {
                             "type": "object"
                         }
@@ -313,6 +359,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/response.Status"
                         }
                     },
+                    "406": {
+                        "description": "the apiserver accepted the request, but its answer is not JSON",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
                     "409": {
                         "description": "Conflict",
                         "schema": {
@@ -327,6 +379,24 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "502": {
+                        "description": "a destination or a redirect snowplow refuses",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "503": {
+                        "description": "authn's keys cannot be fetched, or the public identity cannot be served",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "504": {
+                        "description": "the time budget of the request ended before the upstream had answered in full",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -339,7 +409,7 @@ const docTemplate = `{
                 ]
             },
             "post": {
-                "description": "Sends the request body to the Kubernetes API as a create (POST), replace (PUT), patch (PATCH) or delete (DELETE) of the object addressed by the query, with the caller's credentials. Nothing is resolved: a RESTAction or Widget is written as the object it is. The answer is the apiserver's, status code included (a 403 stays a 403).\n` + "`" + `dryRun` + "`" + ` is refused here (400): a dry run goes to /call/dry-run. A misspelled dryRun or fieldValidation key is a 400 naming the right one. The ` + "`" + `X-Krateo-Provenance` + "`" + ` header is read into the write's audit record (https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-call-provenance.md).",
+                "description": "Sends the request body to the Kubernetes API as a create of the object addressed by the query, with the caller's credentials. Nothing is resolved: a RESTAction or Widget is written as the object it is. The answer is the apiserver's, status code included (a 403 stays a 403), so codes that are not listed below are possible. When snowplow has no usable answer from it, the code is snowplow's own: 406, 500, 502 or 504; the write may then have happened.\n` + "`" + `dryRun` + "`" + ` is refused here (400): a dry run goes to /call/dry-run. A misspelled dryRun or fieldValidation key is a 400 naming the right one. The ` + "`" + `X-Krateo-Provenance` + "`" + ` header is read into the write's audit record (https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-call-provenance.md).",
                 "consumes": [
                     "application/json"
                 ],
@@ -349,8 +419,8 @@ const docTemplate = `{
                 "tags": [
                     "call"
                 ],
-                "summary": "Write an object as the caller",
-                "operationId": "callWrite",
+                "summary": "Create an object as the caller",
+                "operationId": "callPost",
                 "parameters": [
                     {
                         "type": "string",
@@ -368,7 +438,7 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "Object name: required, except on a POST of a cluster-scoped object (the apiserver takes metadata.name from the body)",
+                        "description": "Object name: required, except for a cluster-scoped object (the apiserver takes metadata.name from the body)",
                         "name": "name",
                         "in": "query"
                     },
@@ -379,25 +449,20 @@ const docTemplate = `{
                         "in": "query"
                     },
                     {
-                        "type": "string",
-                        "description": "A subresource of the named object, e.g. status or scale (PUT, PATCH, DELETE only)",
-                        "name": "subresource",
-                        "in": "query"
-                    },
-                    {
                         "enum": [
                             "Ignore",
                             "Strict"
                         ],
                         "type": "string",
-                        "description": "Forwarded to the apiserver (POST, PUT, PATCH only); echoed in X-Snowplow-Field-Validation",
+                        "description": "Forwarded to the apiserver; echoed in X-Snowplow-Field-Validation",
                         "name": "fieldValidation",
                         "in": "query"
                     },
                     {
-                        "description": "The object (POST, PUT) or the patch (PATCH), as Content-Type says (default application/json)",
+                        "description": "The object to create",
                         "name": "data",
                         "in": "body",
+                        "required": true,
                         "schema": {
                             "type": "object"
                         }
@@ -441,6 +506,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/response.Status"
                         }
                     },
+                    "406": {
+                        "description": "the apiserver accepted the request, but its answer is not JSON",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
                     "409": {
                         "description": "Conflict",
                         "schema": {
@@ -455,6 +526,24 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "502": {
+                        "description": "a destination or a redirect snowplow refuses",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "503": {
+                        "description": "authn's keys cannot be fetched, or the public identity cannot be served",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "504": {
+                        "description": "the time budget of the request ended before the upstream had answered in full",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -467,18 +556,15 @@ const docTemplate = `{
                 ]
             },
             "delete": {
-                "description": "Sends the request body to the Kubernetes API as a create (POST), replace (PUT), patch (PATCH) or delete (DELETE) of the object addressed by the query, with the caller's credentials. Nothing is resolved: a RESTAction or Widget is written as the object it is. The answer is the apiserver's, status code included (a 403 stays a 403).\n` + "`" + `dryRun` + "`" + ` is refused here (400): a dry run goes to /call/dry-run. A misspelled dryRun or fieldValidation key is a 400 naming the right one. The ` + "`" + `X-Krateo-Provenance` + "`" + ` header is read into the write's audit record (https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-call-provenance.md).",
-                "consumes": [
-                    "application/json"
-                ],
+                "description": "Deletes the object addressed by the query through the Kubernetes API, with the caller's credentials. It takes no body. The answer is the apiserver's, status code included (a 403 stays a 403), so codes that are not listed below are possible. When snowplow has no usable answer from it, the code is snowplow's own: 406, 500, 502 or 504; the write may then have happened.\n` + "`" + `dryRun` + "`" + ` is refused here (400); a delete has no dry run. The ` + "`" + `X-Krateo-Provenance` + "`" + ` header is read into the write's audit record (https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-call-provenance.md).",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "call"
                 ],
-                "summary": "Write an object as the caller",
-                "operationId": "callWrite",
+                "summary": "Delete an object as the caller",
+                "operationId": "callDelete",
                 "parameters": [
                     {
                         "type": "string",
@@ -496,9 +582,10 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "Object name: required, except on a POST of a cluster-scoped object (the apiserver takes metadata.name from the body)",
+                        "description": "Object name",
                         "name": "name",
-                        "in": "query"
+                        "in": "query",
+                        "required": true
                     },
                     {
                         "type": "string",
@@ -508,41 +595,17 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "A subresource of the named object, e.g. status or scale (PUT, PATCH, DELETE only)",
+                        "description": "A subresource of the named object, e.g. status or scale",
                         "name": "subresource",
                         "in": "query"
-                    },
-                    {
-                        "enum": [
-                            "Ignore",
-                            "Strict"
-                        ],
-                        "type": "string",
-                        "description": "Forwarded to the apiserver (POST, PUT, PATCH only); echoed in X-Snowplow-Field-Validation",
-                        "name": "fieldValidation",
-                        "in": "query"
-                    },
-                    {
-                        "description": "The object (POST, PUT) or the patch (PATCH), as Content-Type says (default application/json)",
-                        "name": "data",
-                        "in": "body",
-                        "schema": {
-                            "type": "object"
-                        }
                     }
                 ],
                 "responses": {
                     "200": {
-                        "description": "The object the apiserver returned (snowplow answers 200 for any apiserver success)",
+                        "description": "What the apiserver returned: the deleted object or a Status",
                         "schema": {
                             "type": "object",
                             "additionalProperties": true
-                        },
-                        "headers": {
-                            "X-Snowplow-Field-Validation": {
-                                "type": "string",
-                                "description": "The fieldValidation value the apiserver call carried"
-                            }
                         }
                     },
                     "400": {
@@ -569,6 +632,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/response.Status"
                         }
                     },
+                    "406": {
+                        "description": "the apiserver accepted the request, but its answer is not JSON",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
                     "409": {
                         "description": "Conflict",
                         "schema": {
@@ -583,6 +652,24 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "502": {
+                        "description": "a destination or a redirect snowplow refuses",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "503": {
+                        "description": "authn's keys cannot be fetched, or the public identity cannot be served",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "504": {
+                        "description": "the time budget of the request ended before the upstream had answered in full",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -595,9 +682,11 @@ const docTemplate = `{
                 ]
             },
             "patch": {
-                "description": "Sends the request body to the Kubernetes API as a create (POST), replace (PUT), patch (PATCH) or delete (DELETE) of the object addressed by the query, with the caller's credentials. Nothing is resolved: a RESTAction or Widget is written as the object it is. The answer is the apiserver's, status code included (a 403 stays a 403).\n` + "`" + `dryRun` + "`" + ` is refused here (400): a dry run goes to /call/dry-run. A misspelled dryRun or fieldValidation key is a 400 naming the right one. The ` + "`" + `X-Krateo-Provenance` + "`" + ` header is read into the write's audit record (https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-call-provenance.md).",
+                "description": "Sends the request body to the Kubernetes API as a patch of the object addressed by the query, with the caller's credentials. Nothing is resolved: a RESTAction or Widget is written as the object it is. The answer is the apiserver's, status code included (a 403 stays a 403), so codes that are not listed below are possible. When snowplow has no usable answer from it, the code is snowplow's own: 406, 500, 502 or 504; the write may then have happened.\n` + "`" + `dryRun` + "`" + ` is refused here (400): a dry run goes to /call/dry-run. A misspelled dryRun or fieldValidation key is a 400 naming the right one. The ` + "`" + `X-Krateo-Provenance` + "`" + ` header is read into the write's audit record (https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-call-provenance.md).\nSend the Content-Type of the patch's format. Without the header snowplow sends application/json, which the Kubernetes API refuses for a patch (415).",
                 "consumes": [
-                    "application/json"
+                    "application/merge-patch+json",
+                    "application/json-patch+json",
+                    "application/strategic-merge-patch+json"
                 ],
                 "produces": [
                     "application/json"
@@ -605,8 +694,8 @@ const docTemplate = `{
                 "tags": [
                     "call"
                 ],
-                "summary": "Write an object as the caller",
-                "operationId": "callWrite",
+                "summary": "Patch an object as the caller",
+                "operationId": "callPatch",
                 "parameters": [
                     {
                         "type": "string",
@@ -624,9 +713,10 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "Object name: required, except on a POST of a cluster-scoped object (the apiserver takes metadata.name from the body)",
+                        "description": "Object name",
                         "name": "name",
-                        "in": "query"
+                        "in": "query",
+                        "required": true
                     },
                     {
                         "type": "string",
@@ -636,7 +726,7 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "A subresource of the named object, e.g. status or scale (PUT, PATCH, DELETE only)",
+                        "description": "A subresource of the named object, e.g. status or scale",
                         "name": "subresource",
                         "in": "query"
                     },
@@ -646,14 +736,15 @@ const docTemplate = `{
                             "Strict"
                         ],
                         "type": "string",
-                        "description": "Forwarded to the apiserver (POST, PUT, PATCH only); echoed in X-Snowplow-Field-Validation",
+                        "description": "Forwarded to the apiserver; echoed in X-Snowplow-Field-Validation",
                         "name": "fieldValidation",
                         "in": "query"
                     },
                     {
-                        "description": "The object (POST, PUT) or the patch (PATCH), as Content-Type says (default application/json)",
+                        "description": "The patch, in the format Content-Type names",
                         "name": "data",
                         "in": "body",
+                        "required": true,
                         "schema": {
                             "type": "object"
                         }
@@ -697,8 +788,20 @@ const docTemplate = `{
                             "$ref": "#/definitions/response.Status"
                         }
                     },
+                    "406": {
+                        "description": "the apiserver accepted the request, but its answer is not JSON",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
                     "409": {
                         "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "415": {
+                        "description": "the apiserver does not take this Content-Type for a patch",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -711,6 +814,24 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "502": {
+                        "description": "a destination or a redirect snowplow refuses",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "503": {
+                        "description": "authn's keys cannot be fetched, or the public identity cannot be served",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "504": {
+                        "description": "the time budget of the request ended before the upstream had answered in full",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -725,7 +846,7 @@ const docTemplate = `{
         },
         "/call/dry-run": {
             "put": {
-                "description": "The POST, PUT and PATCH of /call with dryRun=All sent to the apiserver: it validates and admits the request and persists nothing. Query parameters, body and answer are the matching /call write's; the answer is the object as it would be. A missing X-Snowplow-Dry-Run echo means the write was not a dry run. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-call-dryrun-raw.md.",
+                "description": "PUT /call with dryRun=All sent to the Kubernetes API: it validates and admits the request and persists nothing. The answer is the object as it would be. A missing X-Snowplow-Dry-Run echo means the write was not a dry run. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-call-dryrun-raw.md.",
                 "consumes": [
                     "application/json"
                 ],
@@ -735,28 +856,29 @@ const docTemplate = `{
                 "tags": [
                     "call"
                 ],
-                "summary": "Dry-run a write as the caller",
-                "operationId": "callDryRun",
+                "summary": "Dry-run: replace an object as the caller",
+                "operationId": "callDryRunPut",
                 "parameters": [
                     {
                         "type": "string",
-                        "description": "API group and version of the object",
+                        "description": "API group and version of the object, e.g. v1 or templates.krateo.io/v1",
                         "name": "apiVersion",
                         "in": "query",
                         "required": true
                     },
                     {
                         "type": "string",
-                        "description": "Resource plural",
+                        "description": "Resource plural, e.g. configmaps",
                         "name": "resource",
                         "in": "query",
                         "required": true
                     },
                     {
                         "type": "string",
-                        "description": "Object name: required, except on a POST of a cluster-scoped object",
+                        "description": "Object name",
                         "name": "name",
-                        "in": "query"
+                        "in": "query",
+                        "required": true
                     },
                     {
                         "type": "string",
@@ -766,7 +888,7 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "A subresource of the named object (PUT, PATCH only)",
+                        "description": "A subresource of the named object, e.g. status or scale",
                         "name": "subresource",
                         "in": "query"
                     },
@@ -781,7 +903,7 @@ const docTemplate = `{
                         "in": "query"
                     },
                     {
-                        "description": "The object (POST, PUT) or the patch (PATCH)",
+                        "description": "The whole object",
                         "name": "data",
                         "in": "body",
                         "required": true,
@@ -832,6 +954,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/response.Status"
                         }
                     },
+                    "406": {
+                        "description": "the apiserver accepted the request, but its answer is not JSON",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
                     "409": {
                         "description": "Conflict",
                         "schema": {
@@ -846,6 +974,24 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "502": {
+                        "description": "a destination or a redirect snowplow refuses",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "503": {
+                        "description": "authn's keys cannot be fetched, or the public identity cannot be served",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "504": {
+                        "description": "the time budget of the request ended before the upstream had answered in full",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -858,7 +1004,7 @@ const docTemplate = `{
                 ]
             },
             "post": {
-                "description": "The POST, PUT and PATCH of /call with dryRun=All sent to the apiserver: it validates and admits the request and persists nothing. Query parameters, body and answer are the matching /call write's; the answer is the object as it would be. A missing X-Snowplow-Dry-Run echo means the write was not a dry run. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-call-dryrun-raw.md.",
+                "description": "POST /call with dryRun=All sent to the Kubernetes API: it validates and admits the request and persists nothing. The answer is the object as it would be. A missing X-Snowplow-Dry-Run echo means the write was not a dry run. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-call-dryrun-raw.md.",
                 "consumes": [
                     "application/json"
                 ],
@@ -868,26 +1014,26 @@ const docTemplate = `{
                 "tags": [
                     "call"
                 ],
-                "summary": "Dry-run a write as the caller",
-                "operationId": "callDryRun",
+                "summary": "Dry-run: create an object as the caller",
+                "operationId": "callDryRunPost",
                 "parameters": [
                     {
                         "type": "string",
-                        "description": "API group and version of the object",
+                        "description": "API group and version of the object, e.g. v1 or templates.krateo.io/v1",
                         "name": "apiVersion",
                         "in": "query",
                         "required": true
                     },
                     {
                         "type": "string",
-                        "description": "Resource plural",
+                        "description": "Resource plural, e.g. configmaps",
                         "name": "resource",
                         "in": "query",
                         "required": true
                     },
                     {
                         "type": "string",
-                        "description": "Object name: required, except on a POST of a cluster-scoped object",
+                        "description": "Object name: required, except for a cluster-scoped object (the apiserver takes metadata.name from the body)",
                         "name": "name",
                         "in": "query"
                     },
@@ -895,12 +1041,6 @@ const docTemplate = `{
                         "type": "string",
                         "description": "Object namespace: required for a namespaced resource; omit it for a cluster-scoped one",
                         "name": "namespace",
-                        "in": "query"
-                    },
-                    {
-                        "type": "string",
-                        "description": "A subresource of the named object (PUT, PATCH only)",
-                        "name": "subresource",
                         "in": "query"
                     },
                     {
@@ -914,7 +1054,7 @@ const docTemplate = `{
                         "in": "query"
                     },
                     {
-                        "description": "The object (POST, PUT) or the patch (PATCH)",
+                        "description": "The object to create",
                         "name": "data",
                         "in": "body",
                         "required": true,
@@ -965,6 +1105,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/response.Status"
                         }
                     },
+                    "406": {
+                        "description": "the apiserver accepted the request, but its answer is not JSON",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
                     "409": {
                         "description": "Conflict",
                         "schema": {
@@ -979,6 +1125,24 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "502": {
+                        "description": "a destination or a redirect snowplow refuses",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "503": {
+                        "description": "authn's keys cannot be fetched, or the public identity cannot be served",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "504": {
+                        "description": "the time budget of the request ended before the upstream had answered in full",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -991,9 +1155,11 @@ const docTemplate = `{
                 ]
             },
             "patch": {
-                "description": "The POST, PUT and PATCH of /call with dryRun=All sent to the apiserver: it validates and admits the request and persists nothing. Query parameters, body and answer are the matching /call write's; the answer is the object as it would be. A missing X-Snowplow-Dry-Run echo means the write was not a dry run. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-call-dryrun-raw.md.",
+                "description": "PATCH /call with dryRun=All sent to the Kubernetes API: it validates and admits the request and persists nothing. The answer is the object as it would be. A missing X-Snowplow-Dry-Run echo means the write was not a dry run. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-call-dryrun-raw.md.\nSend the Content-Type of the patch's format. Without the header snowplow sends application/json, which the Kubernetes API refuses for a patch (415).",
                 "consumes": [
-                    "application/json"
+                    "application/merge-patch+json",
+                    "application/json-patch+json",
+                    "application/strategic-merge-patch+json"
                 ],
                 "produces": [
                     "application/json"
@@ -1001,28 +1167,29 @@ const docTemplate = `{
                 "tags": [
                     "call"
                 ],
-                "summary": "Dry-run a write as the caller",
-                "operationId": "callDryRun",
+                "summary": "Dry-run: patch an object as the caller",
+                "operationId": "callDryRunPatch",
                 "parameters": [
                     {
                         "type": "string",
-                        "description": "API group and version of the object",
+                        "description": "API group and version of the object, e.g. v1 or templates.krateo.io/v1",
                         "name": "apiVersion",
                         "in": "query",
                         "required": true
                     },
                     {
                         "type": "string",
-                        "description": "Resource plural",
+                        "description": "Resource plural, e.g. configmaps",
                         "name": "resource",
                         "in": "query",
                         "required": true
                     },
                     {
                         "type": "string",
-                        "description": "Object name: required, except on a POST of a cluster-scoped object",
+                        "description": "Object name",
                         "name": "name",
-                        "in": "query"
+                        "in": "query",
+                        "required": true
                     },
                     {
                         "type": "string",
@@ -1032,7 +1199,7 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "A subresource of the named object (PUT, PATCH only)",
+                        "description": "A subresource of the named object, e.g. status or scale",
                         "name": "subresource",
                         "in": "query"
                     },
@@ -1047,7 +1214,7 @@ const docTemplate = `{
                         "in": "query"
                     },
                     {
-                        "description": "The object (POST, PUT) or the patch (PATCH)",
+                        "description": "The patch, in the format Content-Type names",
                         "name": "data",
                         "in": "body",
                         "required": true,
@@ -1098,8 +1265,20 @@ const docTemplate = `{
                             "$ref": "#/definitions/response.Status"
                         }
                     },
+                    "406": {
+                        "description": "the apiserver accepted the request, but its answer is not JSON",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
                     "409": {
                         "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "415": {
+                        "description": "the apiserver does not take this Content-Type for a patch",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -1112,6 +1291,24 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "502": {
+                        "description": "a destination or a redirect snowplow refuses",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "503": {
+                        "description": "authn's keys cannot be fetched, or the public identity cannot be served",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "504": {
+                        "description": "the time budget of the request ended before the upstream had answered in full",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -1126,7 +1323,7 @@ const docTemplate = `{
         },
         "/call/read": {
             "post": {
-                "description": "GET /call with its ` + "`" + `extras` + "`" + ` in the request body instead of the URL, for extras too large for a URL (a gateway answers 431 to a long query). Every other parameter stays in the query, and the two forms (RESTAction, Widget) and their answers are GET /call's. It is a read: a resource that is neither form is read with GET, and the body is never sent as an object.\nWith body {\"extras\":{...},\"object\":{\u003cRESTAction\u003e}} on the RESTAction form (capability call.read.inline), snowplow resolves the RESTAction in the body instead of the stored one, as the caller, sends none of its write stages, persists nothing, and echoes X-Snowplow-Dry-Run: All and X-Snowplow-Resolve-Source: request-body. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-call-dryrun-raw.md.",
+                "description": "GET /call with its ` + "`" + `extras` + "`" + ` in the request body instead of the URL, for extras too large for a URL (a gateway answers 431 to a long query). Every other parameter stays in the query, and the two forms (RESTAction, Widget) and their answers are GET /call's. It is a read: a resource that is neither form is read with GET, and the body is never sent as an object. The body is required: without one, or with one that is not JSON, the answer is 400; {} is enough when there are no extras.\nWith body {\"extras\":{...},\"object\":{\u003cRESTAction\u003e}} on the RESTAction form (capability call.read.inline), snowplow resolves the RESTAction in the body instead of the stored one, as the caller, sends none of its write stages, persists nothing, and echoes X-Snowplow-Dry-Run: All and X-Snowplow-Resolve-Source: request-body. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-call-dryrun-raw.md.\nThe codes below are the ones snowplow answers itself or passes on most. A plain read, or a stage that fails the resolve, can pass on any other code of the server it asked, e.g. 429.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1183,7 +1380,7 @@ const docTemplate = `{
                             "true"
                         ],
                         "type": "string",
-                        "description": "Return the stored object without resolving it (the body is then ignored)",
+                        "description": "Return the stored object without resolving it. The extras are then not used, but a body that is not JSON is still 400, and so is raw=true with an inline object",
                         "name": "raw",
                         "in": "query"
                     },
@@ -1191,6 +1388,7 @@ const docTemplate = `{
                         "description": "{\\",
                         "name": "body",
                         "in": "body",
+                        "required": true,
                         "schema": {
                             "type": "object"
                         }
@@ -1242,8 +1440,44 @@ const docTemplate = `{
                             "$ref": "#/definitions/response.Status"
                         }
                     },
+                    "406": {
+                        "description": "a plain read (or raw=true) whose answer is not JSON",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "424": {
+                        "description": "RESTAction and Widget forms: something the resolve needs is not there: a type that is not installed or, for a Widget, an object its data source reads",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "502": {
+                        "description": "a destination or a redirect snowplow refuses",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "503": {
+                        "description": "authn's keys cannot be fetched, or the public identity cannot be served",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "504": {
+                        "description": "the time budget of the request ended before the upstream had answered in full",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "508": {
+                        "description": "RESTAction and Widget forms: a chain of RESTActions or Widgets that call each other is too deep",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -1736,10 +1970,7 @@ const docTemplate = `{
         },
         "/export": {
             "get": {
-                "description": "Export any /call-resolvable list as CSV, JSON or PDF. POST carries the extras in the body, as POST /call/read; an export never sends a RESTAction write stage.",
-                "consumes": [
-                    "application/json"
-                ],
+                "description": "Exports any list /call can resolve as CSV, JSON or PDF. An export never sends a RESTAction write stage. When the /call read behind it fails, the export passes on that answer, so codes that are not listed below are possible. For extras too large for a URL, use POST /export.",
                 "produces": [
                     "text/csv",
                     "application/json",
@@ -1748,8 +1979,8 @@ const docTemplate = `{
                 "tags": [
                     "export"
                 ],
-                "summary": "Export Endpoint",
-                "operationId": "export",
+                "summary": "Export a list",
+                "operationId": "exportGet",
                 "parameters": [
                     {
                         "type": "string",
@@ -1821,17 +2052,9 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "GET only: the extras as URL-encoded JSON (POST takes them in the body)",
+                        "description": "The extras as URL-encoded JSON, as on GET /call",
                         "name": "extras",
                         "in": "query"
-                    },
-                    {
-                        "description": "POST only: the POST /call/read envelope {\\",
-                        "name": "body",
-                        "in": "body",
-                        "schema": {
-                            "type": "object"
-                        }
                     },
                     {
                         "type": "integer",
@@ -1865,8 +2088,20 @@ const docTemplate = `{
                             "$ref": "#/definitions/response.Status"
                         }
                     },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "406": {
+                        "description": "the /call read behind the export: as on /call",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -1877,8 +2112,38 @@ const docTemplate = `{
                             "$ref": "#/definitions/response.Status"
                         }
                     },
+                    "424": {
+                        "description": "the /call read behind the export: as on /call",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "502": {
+                        "description": "a destination or a redirect snowplow refuses",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "503": {
+                        "description": "authn's keys cannot be fetched, or the public identity cannot be served",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "504": {
+                        "description": "the time budget of the request ended before the upstream had answered in full",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "508": {
+                        "description": "the /call read behind the export: as on /call",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -1891,7 +2156,7 @@ const docTemplate = `{
                 ]
             },
             "post": {
-                "description": "Export any /call-resolvable list as CSV, JSON or PDF. POST carries the extras in the body, as POST /call/read; an export never sends a RESTAction write stage.",
+                "description": "Exports any list /call can resolve as CSV, JSON or PDF. An export never sends a RESTAction write stage. When the /call read behind it fails, the export passes on that answer, so codes that are not listed below are possible. The extras are in the body, as on POST /call/read. The body is required: without one, or with one that is not JSON, the answer is 400; {} is enough when there are no extras.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1903,8 +2168,8 @@ const docTemplate = `{
                 "tags": [
                     "export"
                 ],
-                "summary": "Export Endpoint",
-                "operationId": "export",
+                "summary": "Export a list, with the extras in the body",
+                "operationId": "exportPost",
                 "parameters": [
                     {
                         "type": "string",
@@ -1975,15 +2240,10 @@ const docTemplate = `{
                         "in": "query"
                     },
                     {
-                        "type": "string",
-                        "description": "GET only: the extras as URL-encoded JSON (POST takes them in the body)",
-                        "name": "extras",
-                        "in": "query"
-                    },
-                    {
-                        "description": "POST only: the POST /call/read envelope {\\",
+                        "description": "The POST /call/read envelope {\\",
                         "name": "body",
                         "in": "body",
+                        "required": true,
                         "schema": {
                             "type": "object"
                         }
@@ -2020,8 +2280,20 @@ const docTemplate = `{
                             "$ref": "#/definitions/response.Status"
                         }
                     },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "406": {
+                        "description": "the /call read behind the export: as on /call",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -2032,8 +2304,38 @@ const docTemplate = `{
                             "$ref": "#/definitions/response.Status"
                         }
                     },
+                    "424": {
+                        "description": "the /call read behind the export: as on /call",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "502": {
+                        "description": "a destination or a redirect snowplow refuses",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "503": {
+                        "description": "authn's keys cannot be fetched, or the public identity cannot be served",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "504": {
+                        "description": "the time budget of the request ended before the upstream had answered in full",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "508": {
+                        "description": "the /call read behind the export: as on /call",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -2069,7 +2371,7 @@ const docTemplate = `{
         },
         "/jq": {
             "post": {
-                "description": "This endpoint accepts a JSON body containing a JQ ` + "`" + `query` + "`" + ` and some ` + "`" + `data` + "`" + `.\nIt evaluates the query against the data and returns the result as formatted JSON.",
+                "description": "This endpoint accepts a JSON body containing a JQ ` + "`" + `query` + "`" + ` and some ` + "`" + `data` + "`" + `.\nIt evaluates the query against the data and returns the result as formatted JSON.\nThe query and the data must be valid: a body that is not JSON, or a query that fails, is 500.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2080,6 +2382,7 @@ const docTemplate = `{
                     "jq"
                 ],
                 "summary": "Evaluate a JQ query against JSON input",
+                "operationId": "jq",
                 "parameters": [
                     {
                         "description": "Input payload containing JQ query and JSON data",
@@ -2096,26 +2399,32 @@ const docTemplate = `{
                         "description": "Successfully evaluated JQ query",
                         "schema": {}
                     },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/response.Status"
-                        }
-                    },
                     "401": {
                         "description": "Unauthorized",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
                     },
-                    "404": {
-                        "description": "Not Found",
+                    "406": {
+                        "description": "the Content-Type is not application/json",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
                     },
                     "500": {
-                        "description": "Internal Server Error",
+                        "description": "the body is not JSON, or the query cannot be evaluated",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "503": {
+                        "description": "authn's keys cannot be fetched, or the public identity cannot be served",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "504": {
+                        "description": "the time budget of the request ended before the upstream had answered in full",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -2174,14 +2483,26 @@ const docTemplate = `{
                             "$ref": "#/definitions/response.Status"
                         }
                     },
-                    "404": {
-                        "description": "Not Found",
+                    "403": {
+                        "description": "the caller may not list one of the category's resources",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
                     },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "503": {
+                        "description": "authn's keys cannot be fetched, or the public identity cannot be served",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "504": {
+                        "description": "the time budget of the request ended before the upstream had answered in full",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -2246,14 +2567,44 @@ const docTemplate = `{
                             "$ref": "#/definitions/response.Status"
                         }
                     },
+                    "403": {
+                        "description": "the RESTAction may not be read",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "404": {
+                        "description": "there is no such RESTAction",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
                     "422": {
                         "description": "Unprocessable Entity",
                         "schema": {
                             "$ref": "#/definitions/handlers.rbacResponse"
                         }
                     },
+                    "424": {
+                        "description": "the RESTAction type is not installed",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "503": {
+                        "description": "authn's keys cannot be fetched",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "504": {
+                        "description": "the time budget of the request ended before the upstream had answered in full",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -2295,10 +2646,7 @@ const docTemplate = `{
         },
         "/refreshes": {
             "get": {
-                "description": "One multiplexed stream per browser tab. The client arms the widgets it shows by sending their coordinates (the class read from the /call answer's X-Snowplow-Refresh-Class, group, version, resource, namespace, name, page, perPage, extras, and optionally held, the X-Snowplow-Refresh-Digest it holds). snowplow derives each key under the caller's own identity, so a client cannot arm another user's key. GET carries the array base64-encoded in ` + "`" + `sub` + "`" + `; POST carries the same array as the JSON body (no URL length limit).\nThe stream sends ` + "`" + `event: refresh` + "`" + ` with ` + "`" + `data: \u003ckey\u003e` + "`" + ` when the data behind an armed key changes (the key is the /call answer's X-Snowplow-Refresh-Key; the client then calls /call again), ` + "`" + `: keepalive` + "`" + ` comments as heartbeats, and ` + "`" + `event: resync` + "`" + ` before it ends a stream that fell behind. It carries no data and makes no Kubernetes API call. With live refresh off, it is a stream of heartbeats only. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-live-refresh-sse.md.",
-                "consumes": [
-                    "application/json"
-                ],
+                "description": "One multiplexed stream per browser tab. The client arms the widgets it shows by sending their coordinates (the class read from the /call answer's X-Snowplow-Refresh-Class, group, version, resource, namespace, name, page, perPage, extras, and optionally held, the X-Snowplow-Refresh-Digest it holds). snowplow derives each key under the caller's own identity, so a client cannot arm another user's key. The array is in ` + "`" + `sub` + "`" + `, base64-encoded; when it is too long for a URL, use POST /refreshes.\nThe stream sends ` + "`" + `event: refresh` + "`" + ` with ` + "`" + `data: \u003ckey\u003e` + "`" + ` when the data behind an armed key changes (the key is the /call answer's X-Snowplow-Refresh-Key; the client then calls /call again), ` + "`" + `: keepalive` + "`" + ` comments as heartbeats, and ` + "`" + `event: resync` + "`" + ` before it ends a stream that fell behind. It carries no data and makes no Kubernetes API call. With live refresh or the cache off, it is a stream of heartbeats only. The stream ends, without a special event, at the latest when its token expires, and when the person's sign-in is ended: connect again with the token held now. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-live-refresh-sse.md.\n**Sign-in check**: a request with a token and no query at all asks whether the token still counts, and subscribes nothing. 401 with the cause SessionEnded (the sign-in was ended), TokenExpired, TokenInvalid or KeyNotPublished: it no longer does. 401 with the cause TokenMissing or TokenAudienceMismatch, or without a cause, is a fault of the caller or the configuration, or unknown: it says nothing about the person, so end no stream for it. 400 with ` + "`" + `X-Snowplow-Refreshes-Cause: SubscriptionMissing` + "`" + `: the token and the sign-in are fine, as far as this pod has seen. Anything else, the 200 of an install with live refresh or the cache off included, means unknown. Contract: section 12 of the same guide.",
                 "produces": [
                     "text/event-stream"
                 ],
@@ -2306,24 +2654,13 @@ const docTemplate = `{
                     "refreshes"
                 ],
                 "summary": "Live-refresh stream (Server-Sent Events)",
-                "operationId": "refreshes",
+                "operationId": "refreshesGet",
                 "parameters": [
                     {
                         "type": "string",
-                        "description": "GET: the coordinate array, JSON then base64 (standard or URL-safe), at most 16 KiB decoded",
+                        "description": "The coordinate array, JSON then base64 (standard or URL-safe), at most 16 KiB decoded and 512 entries; without it nothing is subscribed (400)",
                         "name": "sub",
                         "in": "query"
-                    },
-                    {
-                        "description": "POST: the coordinate array, at most 16 KiB and 512 entries",
-                        "name": "body",
-                        "in": "body",
-                        "schema": {
-                            "type": "array",
-                            "items": {
-                                "$ref": "#/definitions/handlers.subRequest"
-                            }
-                        }
                     }
                 ],
                 "responses": {
@@ -2334,13 +2671,19 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "missing, malformed or oversized subscription, or no key the caller may arm",
+                        "description": "missing, malformed or oversized subscription, or no key the caller may arm (plain text)",
                         "schema": {
                             "type": "string"
+                        },
+                        "headers": {
+                            "X-Snowplow-Refreshes-Cause": {
+                                "type": "string",
+                                "description": "SubscriptionMissing when there is no subscription; absent on every other 400"
+                            }
                         }
                     },
                     "401": {
-                        "description": "no valid token (Authorization header or session cookie)",
+                        "description": "no valid token (Authorization header or session cookie), or the person's sign-in was ended; details.causes[0].reason says which",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -2359,7 +2702,7 @@ const docTemplate = `{
                 ]
             },
             "post": {
-                "description": "One multiplexed stream per browser tab. The client arms the widgets it shows by sending their coordinates (the class read from the /call answer's X-Snowplow-Refresh-Class, group, version, resource, namespace, name, page, perPage, extras, and optionally held, the X-Snowplow-Refresh-Digest it holds). snowplow derives each key under the caller's own identity, so a client cannot arm another user's key. GET carries the array base64-encoded in ` + "`" + `sub` + "`" + `; POST carries the same array as the JSON body (no URL length limit).\nThe stream sends ` + "`" + `event: refresh` + "`" + ` with ` + "`" + `data: \u003ckey\u003e` + "`" + ` when the data behind an armed key changes (the key is the /call answer's X-Snowplow-Refresh-Key; the client then calls /call again), ` + "`" + `: keepalive` + "`" + ` comments as heartbeats, and ` + "`" + `event: resync` + "`" + ` before it ends a stream that fell behind. It carries no data and makes no Kubernetes API call. With live refresh off, it is a stream of heartbeats only. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-live-refresh-sse.md.",
+                "description": "One multiplexed stream per browser tab. The client arms the widgets it shows by sending their coordinates (the class read from the /call answer's X-Snowplow-Refresh-Class, group, version, resource, namespace, name, page, perPage, extras, and optionally held, the X-Snowplow-Refresh-Digest it holds). snowplow derives each key under the caller's own identity, so a client cannot arm another user's key. The array is the JSON body, which has no URL length limit; everything else is as on GET /refreshes.\nThe stream sends ` + "`" + `event: refresh` + "`" + ` with ` + "`" + `data: \u003ckey\u003e` + "`" + ` when the data behind an armed key changes (the key is the /call answer's X-Snowplow-Refresh-Key; the client then calls /call again), ` + "`" + `: keepalive` + "`" + ` comments as heartbeats, and ` + "`" + `event: resync` + "`" + ` before it ends a stream that fell behind. It carries no data and makes no Kubernetes API call. With live refresh or the cache off, it is a stream of heartbeats only. The stream ends, without a special event, at the latest when its token expires, and when the person's sign-in is ended: connect again with the token held now. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-live-refresh-sse.md.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2369,19 +2712,14 @@ const docTemplate = `{
                 "tags": [
                     "refreshes"
                 ],
-                "summary": "Live-refresh stream (Server-Sent Events)",
-                "operationId": "refreshes",
+                "summary": "Live-refresh stream (Server-Sent Events), with the subscription in the body",
+                "operationId": "refreshesPost",
                 "parameters": [
                     {
-                        "type": "string",
-                        "description": "GET: the coordinate array, JSON then base64 (standard or URL-safe), at most 16 KiB decoded",
-                        "name": "sub",
-                        "in": "query"
-                    },
-                    {
-                        "description": "POST: the coordinate array, at most 16 KiB and 512 entries",
+                        "description": "The coordinate array, at most 16 KiB and 512 entries",
                         "name": "body",
                         "in": "body",
+                        "required": true,
                         "schema": {
                             "type": "array",
                             "items": {
@@ -2398,13 +2736,13 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "missing, malformed or oversized subscription, or no key the caller may arm",
+                        "description": "missing, malformed or oversized subscription, or no key the caller may arm (plain text)",
                         "schema": {
                             "type": "string"
                         }
                     },
                     "401": {
-                        "description": "no valid token (Authorization header or session cookie)",
+                        "description": "no valid token (Authorization header or session cookie), or the person's sign-in was ended; details.causes[0].reason says which",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -2690,11 +3028,19 @@ const docTemplate = `{
                     "description": "SubjectBindingSet is the #423 binding-set digest folded into the key — a\nSHA-256 over sorted binding ids, never a name or a body. Two rows with the\nsame coordinates and different digests are two RBAC-distinct identity\nclasses, which is exactly the separation #423 adds.",
                     "type": "string"
                 },
+                "tracked": {
+                    "description": "Tracked (#1724) — the entry is TRACKED (tracked.go): its freshness is\nchange-driven, so no TTL or max entry age applies to it. Read by the reaper\nwalk, which then takes the missed-mark check in their place.",
+                    "type": "boolean"
+                },
                 "ttlOverrideSeconds": {
-                    "description": "TTLOverrideSeconds is the per-entry override when one is stamped (UAF\ncells), 0 otherwise. It can only ever SHORTEN the effective TTL.",
+                    "description": "TTLOverrideSeconds is the per-entry override when one is stamped (a\ncatalog-unservable or external-TTL cell), 0 otherwise. It can only ever SHORTEN the effective TTL.",
                     "type": "integer"
                 },
                 "ttlRemainingSeconds": {
+                    "type": "integer"
+                },
+                "unneededListEdges": {
+                    "description": "UnneededListEdges (#1883) is how many dependency edges the cell holds to\nlists its body does not depend on (unread_lists.go). A count only.",
                     "type": "integer"
                 },
                 "version": {
@@ -3062,6 +3408,13 @@ const docTemplate = `{
                 },
                 "ttlOverrideSeconds": {
                     "type": "integer"
+                },
+                "unneededListEdges": {
+                    "type": "integer"
+                },
+                "unreadLists": {
+                    "description": "#1883 — lists the cell's resolve names and does not depend on: refused to\nits identity, or never asked for because the stage's iterator was empty.\nThey have no edge by design. unneededListEdges is how many of them the cell\nstill holds an edge to from an earlier resolve. Counts only.",
+                    "type": "integer"
                 }
             }
         },
@@ -3372,7 +3725,7 @@ const docTemplate = `{
     },
     "securityDefinitions": {
         "Bearer": {
-            "description": "The value is ` + "`" + `Bearer \u003cJWT\u003e` + "`" + `. snowplow accepts a JWT signed by Krateo authn with RS256; it verifies the signature with the keys authn publishes at its JWKS endpoint, and checks the expiry.\nThe token's username and groups are the identity snowplow acts as. On the routes that read or write Kubernetes objects for the caller (/call, /call/read, /call/dry-run, /export, /list, /jq, /rbac) snowplow also reads that user's authn client configuration; a user authn has none for is answered 401.\nWhen the install sets a token audience (TOKEN_AUDIENCE), a token whose ` + "`" + `aud` + "`" + ` names only other audiences is refused 401; a token with no ` + "`" + `aud` + "`" + ` is accepted.\nA request refused for its credential is 401 before anything is dispatched: a Status body whose details.causes[0].reason names why (TokenMissing, TokenInvalid, TokenExpired, ...) and a ` + "`" + `WWW-Authenticate: Bearer` + "`" + ` challenge (https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-credential-401-causes.md). A verification key snowplow cannot fetch from authn is 503.\nOn /refreshes and the /debug routes the same JWT may come in the session cookie instead (REFRESH_SESSION_COOKIE, default krateo-session), for a browser EventSource that cannot set headers.\nWith the public identity on (PUBLIC_IDENTITY_ENABLED), a request with no Authorization header at all to /call, /call/read, /call/dry-run, /export, /list or /jq is served as the install's public identity instead of 401; /rbac never is.",
+            "description": "The value is ` + "`" + `Bearer \u003cJWT\u003e` + "`" + `. snowplow accepts a JWT signed by Krateo authn with RS256; it verifies the signature with the keys authn publishes at its JWKS endpoint, and checks the expiry; a token without ` + "`" + `exp` + "`" + ` is refused.\nA token issued before the person's sign-in was ended is refused too (401, cause SessionEnded): only a new sign-in helps.\nThe token's username and groups are the identity snowplow acts as. On the routes that take the caller's identity (/call, /call/read, /call/dry-run, /export, /list, /jq, /rbac) snowplow also reads that user's authn client configuration; a user authn has none for is answered 401.\nWhen the install sets a token audience (TOKEN_AUDIENCE), a token whose ` + "`" + `aud` + "`" + ` names only other audiences is refused 401; a token with no ` + "`" + `aud` + "`" + ` is accepted.\nA request refused for its credential is 401 before anything is dispatched: a Status body whose details.causes[0].reason names why (TokenMissing, TokenInvalid, TokenExpired, SessionEnded, ...) and a ` + "`" + `WWW-Authenticate: Bearer` + "`" + ` challenge (https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-credential-401-causes.md). A verification key snowplow cannot fetch from authn is 503.\nOn /refreshes, /telemetry/v1/traces and the /debug routes the same JWT may come in the session cookie instead (REFRESH_SESSION_COOKIE, default krateo-session), for a browser EventSource that cannot set headers.\nWith the public identity on (PUBLIC_IDENTITY_ENABLED), a request with no Authorization header at all to /call, /call/read, /call/dry-run, /export, /list or /jq is served as the install's public identity instead of 401; /rbac never is.",
             "type": "apiKey",
             "name": "Authorization",
             "in": "header"
