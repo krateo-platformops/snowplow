@@ -128,7 +128,9 @@ The chart wires **livenessProbe → `/health`**, **startupProbe → `/health`**
 | `OTEL_ENABLED` | master switch (default `false`) |
 | `OTEL_TRACING_ENABLED` | gate tracing (defaults to the value of `OTEL_ENABLED`) |
 | `OTEL_METRICS_ENABLED` | gate metrics (defaults to the value of `OTEL_ENABLED`) |
+| `OTEL_LOGS_ENABLED` | gate the audit records over OTLP (defaults to the value of `OTEL_ENABLED`; the chart sets `false`) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | collector OTLP/HTTP endpoint (standard contract) |
+| `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` | full URL for the audit records alone, used as it is; not set: the general endpoint plus `/v1/logs`. The general endpoint is the only one traces and metrics read: `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` and `..._METRICS_ENDPOINT` have no effect while it is set |
 
 - **Traces** (`internal/tracing/tracing.go` `Setup`): registers a global
   TracerProvider + the W3C trace-context/baggage propagators; the whole mux is

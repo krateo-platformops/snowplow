@@ -335,7 +335,8 @@ env:
   # OpenTelemetry → ClickStack (1.12.4). Platform observability is entirely
   # ClickStack (HyperDX + ClickHouse + OTel collector); snowplow exports
   # traces + metrics over OTLP/HTTP to the NODE-LOCAL collector daemonset
-  # agent (hostPort 4318) — the only OTLP ingest on the platform. The
+  # agent (hostPort 4318), which takes traces, metrics and, from
+  # otel-collector-daemonset 0.1.13 on, audit records. The
   # collector *deployment* exposes 4317/4318 too but has no otlp receiver:
   # do not point this at it. All five knobs are STRINGS (installer plumbing
   # is string-only). OTEL_ENABLED "false" restores a byte-identical 1.12.3
@@ -347,6 +348,17 @@ env:
   # http://otel-collector-daemonset-opentelemetry-collector.<ns>.svc.cluster.local:4318
   # and $(HOST_IP) simply goes unused.
   OTEL_EXPORTER_OTLP_ENDPOINT: "http://$(HOST_IP):4318"
+  # OTEL_EXPORTER_OTLP_LOGS_ENDPOINT (not set by default): an address for the
+  # OTLP logs alone, which are the audit records (OTEL_LOGS_ENABLED "true").
+  # Audit records go to the collector on the pod's own node by default. Where
+  # the replicated audit collector of the otel-collector-daemonset chart is
+  # enabled (auditCollector.enabled, chart 0.1.38 or later, off by default),
+  # this can point at it instead, with the full URL including the path:
+  #   OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: "http://<release>-audit.<namespace>.svc:4318/v1/logs"
+  # It accepts audit records only, so leave traces and metrics on the node's
+  # collector. The address is used as it is: it needs http:// or https:// in
+  # front, and $(HOST_IP) is NOT expanded here. Empty means not set. The
+  # exporter doesn't try a refused connection again.
   # SAMPLER — read before changing (#1013, Diego's ruling 2026-10-30). The
   # platform API SLIs (availability, p95) are computed over snowplow's
   # Server spans and are COUNTS, so every request's span must be kept:
@@ -359,9 +371,10 @@ env:
   # OTEL_TRACES_SAMPLER_ARG: parentbased_always_on takes none. Installer
   # override: componentValues.snowplow.env.OTEL_TRACES_SAMPLER.
   OTEL_TRACES_SAMPLER: "parentbased_always_on"
-  # Explicit override DOWN from the master: the collector agent's logs
-  # pipeline accepts filelog only (no OTLP logs receiver), so an OTLP log
-  # export has no consumer. Logs stay stdout → filelog as for every other
+  # The audit records over OTLP: an explicit override DOWN from the master, so
+  # off by default. The node's collector stores audit records sent over OTLP
+  # logs from otel-collector-daemonset 0.1.13 on, by default. With an older
+  # chart, leave the export off. Ordinary log lines stay stdout → filelog as for every other
   # Krateo component; since 1.12.4 every *Context record carries trace_id.
   OTEL_LOGS_ENABLED: "false"
   # Phase 1 informer-sync barrier bounds (snowplow Fix 1b).
