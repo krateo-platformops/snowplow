@@ -185,7 +185,12 @@ func rbacSeed677() []runtime.Object {
 	}
 }
 
-func newWatcher677(t *testing.T) {
+// newWatcher677 installs a watcher with rbacSeed677 as the process watcher and returns
+// the cluster it watches. Only the RBAC types are watched: configmaps are not registered.
+// The first resolve that reads one registers them, and their first LIST then runs beside
+// that resolve. An arm whose result depends on it waits for it (watchConfigMaps677) or
+// holds it.
+func newWatcher677(t *testing.T) *dynamicfake.FakeDynamicClient {
 	t.Helper()
 	t.Setenv("CACHE_ENABLED", "true")
 	kinds := dispatchTestListKinds()
@@ -208,6 +213,15 @@ func newWatcher677(t *testing.T) {
 		t.Fatalf("publish: %v", err)
 	}
 	cache.RebuildRBACSnapshotForTest(rw)
+	return dyn
+}
+
+// watchConfigMaps677 registers configmaps with the process watcher and waits until it
+// serves them.
+func watchConfigMaps677(t *testing.T) {
+	t.Helper()
+	cache.Global().EnsureResourceType(cmGVR677)
+	cache.Global().WaitTypesWatchedForTest(t, cmGVR677)
 }
 
 // scope677 is the test scope resolver: configmaps namespaced, targets cluster.
