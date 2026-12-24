@@ -144,7 +144,12 @@ const (
 
 // viewedTierStats are the #765 viewed-tier counters (fields of *refresher).
 type viewedTierStats struct {
-	enqueued        atomic.Uint64
+	enqueued atomic.Uint64
+	// The enqueues by source (#1719): a change (routed), a tab that opened on a
+	// waiting cell (promoted), a change that landed while the cell was being
+	// refreshed (rerouted). They add up to enqueued.
+	routed          atomic.Uint64
+	rerouted        atomic.Uint64
 	promoted        atomic.Uint64
 	dequeued        atomic.Uint64
 	skippedConsumed atomic.Uint64
@@ -161,8 +166,9 @@ type viewedTierStats struct {
 	reserveParks atomic.Uint64
 }
 
-// enqueueViewed adds l1Key to the viewed tier and wakes an idle worker.
-func (r *refresher) enqueueViewed(l1Key string) {
+// enqueueViewed adds l1Key to the viewed tier, counted under its source (one of
+// viewed.routed, viewed.promoted, viewed.rerouted), and wakes an idle worker.
+func (r *refresher) enqueueViewed(l1Key string, source *atomic.Uint64) {
 	if l1Key == "" || r.viewedQueue == nil {
 		return
 	}
@@ -170,6 +176,7 @@ func (r *refresher) enqueueViewed(l1Key string) {
 	r.viewedQueue.Add(l1Key)
 	r.enqueueTotal.Add(1)
 	r.viewed.enqueued.Add(1)
+	source.Add(1)
 }
 
 // hasPendingTriggers reports whether a mark's trigger set is waiting for key.
@@ -199,8 +206,7 @@ func (r *refresher) promoteOnArm(key string) {
 		return
 	}
 	r.promotedKeys.Store(key, promotedViewedPending)
-	r.viewed.promoted.Add(1)
-	r.enqueueViewed(key)
+	r.enqueueViewed(key, &r.viewed.promoted)
 }
 
 // notePromoteOnArm is the /refreshes arm hook: each armed key with a pending
@@ -261,11 +267,12 @@ func (r *refresher) consumeTriggersOnTier(key string, tier refreshTier) {
 // routeDirty enqueues a dirty-marked (or deferred) key on its tier: viewed when
 // a tab has it armed, else cluster_list when registered, else normal. Called by
 // onDirtyMark AFTER markDirty: an arm racing the mark is either seen here, or
-// sees the window markDirty opened (promoteOnArm).
-func (r *refresher) routeDirty(l1Key string) {
+// sees the window markDirty opened (promoteOnArm). source is the counter a
+// viewed enqueue goes under.
+func (r *refresher) routeDirty(l1Key string, source *atomic.Uint64) {
 	switch _, isClusterList := r.clusterListKeys.Load(l1Key); {
 	case HasRefreshSubscriber(l1Key):
-		r.enqueueViewed(l1Key)
+		r.enqueueViewed(l1Key, source)
 	case isClusterList:
 		r.enqueueClusterList(l1Key)
 	default:
@@ -549,7 +556,7 @@ func (r *refresher) releaseInFlight(key string) {
 	delete(r.inFlightKeys, key)
 	r.inFlightMu.Unlock()
 	if deferred {
-		r.routeDirty(key)
+		r.routeDirty(key, &r.viewed.rerouted)
 	}
 }
 

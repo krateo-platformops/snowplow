@@ -1209,7 +1209,11 @@ func (c *ListCell) ComparePass() int {
 	c.cmpMu.Lock()
 	defer c.cmpMu.Unlock()
 	t0 := time.Now()
-	defer func() { ewmaNS(&c.passNS, time.Since(t0)) }()
+	defer func() {
+		d := time.Since(t0)
+		ewmaNS(&c.passNS, d)
+		listCellStats.passNS.Add(uint64(d)) // #1719
+	}()
 	listCellStats.passes.Add(1)
 	rw := Global()
 	if rw == nil {
@@ -1437,6 +1441,7 @@ type listCellCounters struct {
 	anchors, anchorSkipped, reads, restamps, generations, appliedKeys atomic.Uint64
 	decodes, rebinds, itemsBuilt, rawBuilt, pendingRecorded           atomic.Uint64
 	passes, suspects                                                  atomic.Uint64
+	passNS                                                            atomic.Uint64 // wall time of the passes (#1719)
 	refreshSkipped, anchorSettling                                    atomic.Uint64
 	genAllocBytes, genAllocMax                                        atomic.Int64
 	genAllocCount                                                     atomic.Uint64
@@ -1470,6 +1475,12 @@ func (s *listCellCounters) noteGenAlloc(b int64) {
 	}
 }
 
+// AddListCellPassForTest counts one comparator pass that took d. TEST-ONLY.
+func AddListCellPassForTest(d time.Duration) {
+	listCellStats.passes.Add(1)
+	listCellStats.passNS.Add(uint64(d))
+}
+
 // NoteListCellRefreshSkipped counts a refresher re-dispatch of a content key the
 // incremental cell made unnecessary.
 func NoteListCellRefreshSkipped() { listCellStats.refreshSkipped.Add(1) }
@@ -1479,6 +1490,10 @@ type ListCellStats struct {
 	Anchors, AnchorSkipped, Reads, Restamps, Generations, AppliedKeys uint64
 	Decodes, Rebinds, ItemsBuilt, RawJSONBuilt, PendingRecorded       uint64
 	Passes, Suspects, RefreshSkipped                                  uint64
+	// PassNS is the wall time the comparator passes took, in nanoseconds
+	// (#1719), without the wait for another pass of the same cell. A pass does no
+	// I/O, so it is their CPU time while cores are free and more when not.
+	PassNS uint64
 	// AnchorSettling (#882 F2) — keys an anchor took from the informer listing
 	// because an edit landed while the fill ran (pending or in flight).
 	AnchorSettling                       uint64
@@ -1498,6 +1513,7 @@ func ListCellStatsSnapshot() ListCellStats {
 		Decodes: s.decodes.Load(), Rebinds: s.rebinds.Load(), ItemsBuilt: s.itemsBuilt.Load(),
 		RawJSONBuilt: s.rawBuilt.Load(), PendingRecorded: s.pendingRecorded.Load(),
 		Passes: s.passes.Load(), Suspects: s.suspects.Load(), RefreshSkipped: s.refreshSkipped.Load(),
+		PassNS:             s.passNS.Load(),
 		AnchorSettling:     s.anchorSettling.Load(),
 		GenAllocBytesTotal: s.genAllocBytes.Load(), GenAllocBytesMax: s.genAllocMax.Load(),
 		GenAllocCount: s.genAllocCount.Load(),
@@ -1568,7 +1584,7 @@ func ResetListCellsForTest() {
 	listCellByKey.Range(func(k, _ any) bool { listCellByKey.Delete(k); return true })
 	s := listCellStats
 	for _, a := range []*atomic.Uint64{&s.anchors, &s.anchorSkipped, &s.reads, &s.restamps, &s.generations,
-		&s.appliedKeys, &s.decodes, &s.rebinds, &s.itemsBuilt, &s.rawBuilt, &s.pendingRecorded, &s.passes,
+		&s.appliedKeys, &s.decodes, &s.rebinds, &s.itemsBuilt, &s.rawBuilt, &s.pendingRecorded, &s.passes, &s.passNS,
 		&s.suspects, &s.refreshSkipped, &s.anchorSettling, &s.genAllocCount} {
 		a.Store(0)
 	}

@@ -1360,6 +1360,9 @@ func registerInstruments(m metric.Meter, build string) error {
 	if err := registerRefreshCycleInstruments(m); err != nil { // #1070
 		return err
 	}
+	if err := registerRefreshCauseInstruments(m); err != nil { // #1719
+		return err
+	}
 	if err := registerInformerAbsenceInstrument(m); err != nil { // #1668
 		return err
 	}

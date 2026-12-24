@@ -140,13 +140,15 @@ func TestViewedTier765_C_CountersMoveWithTheTier(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	s := RefresherStatsByStat()
 	want := map[string]int64{
-		"viewed_enqueue":            3, // routed, closed (at mark), promoted (on arm)
-		"viewed_promoted":           1,
-		"viewed_dequeued":           3,
-		"viewed_skipped_consumed":   1, // the promoted key's normal-tier copy
-		"viewed_customer_triggered": 2, // routed, promoted
-		"viewed_unsubscribed":       1, // closed
-		"viewed_queue_depth":        0,
+		"viewed_enqueue":                   3, // routed, closed (at mark), promoted (on arm)
+		"viewed_enqueue_route_dirty":       2, // routed, closed (#1719)
+		"viewed_enqueue_reroute_in_flight": 0,
+		"viewed_promoted":                  1,
+		"viewed_dequeued":                  3,
+		"viewed_skipped_consumed":          1, // the promoted key's normal-tier copy
+		"viewed_customer_triggered":        2, // routed, promoted
+		"viewed_unsubscribed":              1, // closed
+		"viewed_queue_depth":               0,
 	}
 	for k, w := range want {
 		if s[k] != w {
