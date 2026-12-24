@@ -776,7 +776,7 @@ func observeDepGenRemark(l1Key, reason string) {
 // depSet is the DepKey set stored under a reverse l1Key index entry.
 // Same shape as keySet — sync.Map + count.
 type depSet struct {
-	deps  sync.Map // map[DepKey]struct{}
+	deps  sync.Map // DepKey -> struct{}, *edgeInterest or *edgeNarrow (deps_list_interest.go)
 	count atomic.Int64
 	// class is the key's CacheEntryClass (#479 1b / #603 PR-0), learned from
 	// the store: by a try-lock peek when this depSet is created and by the
@@ -1211,7 +1211,7 @@ func (d *DepTracker) recordInternalMode(ctx context.Context, l1Key string, dk De
 		// The reverse value may not be in place yet (the committing Record is
 		// between its forward and reverse inserts): place it ourselves, so a
 		// plain record is never lost to that window.
-		if dk.Name == listWildcard && mode == recordPlain {
+		if dk.Name == listWildcard && mode != recordNarrowable {
 			d.addEdge(ks, l1Key, dk, mode, ownSink)
 		}
 		// #890 FU-1 — the edge already existed (a refresher re-resolve of a resident
@@ -1361,7 +1361,7 @@ func (d *DepTracker) addEdge(ks *keySet, l1Key string, dk DepKey, mode recordMod
 		ds, created = dsI.(*depSet), !loaded
 		fireDepRecordHook("set", l1Key)
 		if v, had := ds.deps.LoadOrStore(dk, initialEdgeValue(dk, mode)); had {
-			noteReRecord(v, dk, mode)
+			noteReRecord(ds, v, dk, mode)
 		} else {
 			ds.count.Add(1)
 		}
@@ -2402,8 +2402,11 @@ func (d *DepTracker) onObjectEventMasked(gvr schema.GroupVersionResource, namesp
 		classCounts[dirtyMarkClassFor(m.listOnly, isSelf)]++
 		entryClasses[m.ds.entryClassIdx()]++
 		if shadow && m.listOnly {
-			r, edgeBits := narrowDecideEdges(m.ds, gvr, namespace, state, mask)
+			r, edgeBits, allWhy := narrowDecideEdges(m.ds, gvr, namespace, state, mask)
 			d.narrow.decisions[r].Add(1)
+			if r == nrKeptInterestAll {
+				d.narrow.interestAll[allWhy].Add(1) // #1719
+			}
 			if r.avoided() {
 				if wouldAvoid == nil {
 					wouldAvoid = map[string]avoidInfo{}

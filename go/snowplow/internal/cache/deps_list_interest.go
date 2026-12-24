@@ -18,7 +18,9 @@
 //     match set of an event cannot change. Three states:
 //     - all (sticky): struct{} — what every plain Record/RecordList stores
 //     (content cells, cluster-list, ReplayEdges, deps_extract, anything
-//     un-annotated), and what a plain re-record forces. Unknown = all.
+//     un-annotated), and what a plain re-record forces. Unknown = all. A
+//     replay that brings a reason stores a shared *edgeNarrow instead (#1719);
+//     only the reason differs.
 //     - pending: an *edgeInterest whose pointer is nil, stored only by
 //     RecordListNarrowable (the two edge-3 sites in restactions/api). Reads
 //     as all.
@@ -99,10 +101,10 @@ type listInterest struct {
 // edgeNarrow is the immutable state an *edgeInterest points at.
 type edgeNarrow struct {
 	all bool
+	// why is the reason of an all state (an index of allWhys, #1719).
+	why uint8
 	li  *listInterest
 }
-
-var edgeNarrowAll = &edgeNarrow{all: true}
 
 // edgeInterest is the reverse-index value of a narrowable list edge. A nil
 // pointer is pending (reads as all).
@@ -159,6 +161,9 @@ type listNarrow struct {
 	// decisions[decision][reason]: avoided/kept by reason. Σ == the list_dep
 	// object-path dirty marks (single writer, the OnObjectEvent mark loop).
 	decisions [narrowReasonCount]atomic.Uint64
+	// interestAll splits decisions[nrKeptInterestAll] by reason, in allWhys
+	// order (list_interest_reasons.go).
+	interestAll []atomic.Uint64
 	// verdicts of record-side commits, by verdict x why (closed enums).
 	verdicts sync.Map // commitVerdictKey -> *atomic.Uint64
 
@@ -172,7 +177,7 @@ type listNarrow struct {
 }
 
 func newListNarrow() *listNarrow {
-	n := &listNarrow{byKey: map[string]*listInterest{}}
+	n := &listNarrow{byKey: map[string]*listInterest{}, interestAll: make([]atomic.Uint64, len(allWhys))}
 	// The closed {verdict, why} set exists from boot at zero, so every series
 	// is present (a cumulative counter that appears only on its first
 	// increment is indistinguishable from one that is not wired).
@@ -180,6 +185,9 @@ func newListNarrow() *listNarrow {
 	for _, why := range []string{CommitWhyStageError, CommitWhyUntrackedStage, CommitWhyNotInformer, CommitWhyReadsWholeItem,
 		CommitWhyRegistryFull, CommitWhySticky, CommitWhyListLevelRead, CommitWhyQueryUnapplied,
 		CommitWhyParse, CommitWhyUnknownConstruct} {
+		n.verdicts.Store(commitVerdictKey{CommitVerdictAll, why}, new(atomic.Uint64))
+	}
+	for _, why := range jqWhyOf {
 		n.verdicts.Store(commitVerdictKey{CommitVerdictAll, why}, new(atomic.Uint64))
 	}
 	return n
@@ -193,25 +201,60 @@ type recordMode uint8
 const (
 	recordPlain      recordMode = iota // unknown interest: sticky all
 	recordNarrowable                   // edge-3 site: pending until a commit
+	recordAllFirst                     // recordPlain that knows why (recordAllFor, #1719)
 )
+
+// recordAllFor is recordPlain for an edge whose reason (allWhys index) is known.
+func recordAllFor(why uint8) recordMode {
+	if why == allWhyPlainIdx {
+		return recordPlain
+	}
+	return recordAllFirst + recordMode(why)
+}
+
+func (m recordMode) why() uint8 {
+	if m < recordAllFirst {
+		return allWhyPlainIdx
+	}
+	return uint8(m - recordAllFirst)
+}
 
 // initialEdgeValue is the reverse-index value a NEW edge gets.
 func initialEdgeValue(dk DepKey, mode recordMode) any {
 	if dk.Name == listWildcard && mode == recordNarrowable {
 		return &edgeInterest{}
 	}
+	if dk.Name == listWildcard && mode >= recordAllFirst {
+		return allNarrows[mode.why()]
+	}
 	return struct{}{}
+}
+
+// plainEdgeWhy is the reason of an edge that is not narrowable: the shared state
+// a replay left there (#1719), or a plain record. Only a reason tells the two
+// apart: neither is an *edgeInterest, so everything else treats them alike.
+func plainEdgeWhy(v any) uint8 {
+	if en, ok := v.(*edgeNarrow); ok {
+		return en.why
+	}
+	return allWhyPlainIdx
 }
 
 // noteReRecord applies a record to an EXISTING reverse value: a plain record
 // of a narrowable list edge widens it to all, for good. A narrowable record
-// never narrows anything (only a commit does).
-func noteReRecord(v any, dk DepKey, mode recordMode) {
-	if dk.Name != listWildcard || mode != recordPlain {
+// never narrows anything (only a commit does). A reason a replay brings replaces
+// the one an edge had (#1719); a plain record leaves it on a plain edge and
+// replaces it with plain_record on a narrowable one.
+func noteReRecord(ds *depSet, v any, dk DepKey, mode recordMode) {
+	if dk.Name != listWildcard || mode == recordNarrowable {
 		return
 	}
 	if ei, ok := v.(*edgeInterest); ok {
-		ei.p.Store(edgeNarrowAll)
+		ei.p.Store(allNarrows[mode.why()])
+		return
+	}
+	if mode >= recordAllFirst && plainEdgeWhy(v) != mode.why() {
+		ds.deps.CompareAndSwap(dk, v, allNarrows[mode.why()])
 	}
 }
 
@@ -327,7 +370,9 @@ const (
 	CommitWhyUnknownConstruct = "jq_unprovable"
 )
 
-// CommitWhyOfAnalysis folds a jqinterest Interest.Why onto the closed set.
+// CommitWhyOfAnalysis folds a jqinterest Interest.Why onto the closed set. A
+// construct the analysis cannot follow keeps its own reason ("jq:now", #1719);
+// the verdict counter still shows them together as jq_unprovable.
 func CommitWhyOfAnalysis(why string) string {
 	switch {
 	case strings.HasPrefix(why, "list_level_read"):
@@ -337,7 +382,7 @@ func CommitWhyOfAnalysis(why string) string {
 	case strings.HasPrefix(why, "parse"):
 		return CommitWhyParse
 	}
-	return CommitWhyUnknownConstruct
+	return jqWhyOf[jqinterest.ConstructOf(why)]
 }
 
 type commitVerdictKey struct{ verdict, why string }
@@ -379,7 +424,7 @@ func (d *DepTracker) commitReads(l1Key string, dk DepKey, reads []jqinterest.Rea
 			want = unionReads(cur.li.reads, reads)
 		}
 		li := n.intern(dk.GVR, want)
-		next := edgeNarrowAll
+		next := edgeNarrowAllFor(CommitWhyRegistryFull)
 		if li != nil {
 			if cur != nil && cur.li == li {
 				return CommitVerdictNarrowed, CommitWhyOK
@@ -424,6 +469,8 @@ func (d *DepTracker) commitReads(l1Key string, dk DepKey, reads []jqinterest.Rea
 type EdgeNarrowState struct {
 	li     *listInterest
 	reason uint8
+	// why the producer edge reads everything (allWhys index), for rsAll (#1719).
+	why uint8
 }
 
 // Replay outcomes (closed enum, OTLP attribute outcome) and sites (site).
@@ -474,14 +521,14 @@ func (d *DepTracker) EdgeNarrowStates(l1Key string, dks []DepKey) []EdgeNarrowSt
 		}
 		ei, isEI := v.(*edgeInterest)
 		if !isEI {
-			out[i] = EdgeNarrowState{reason: rsAll}
+			out[i] = EdgeNarrowState{reason: rsAll, why: plainEdgeWhy(v)}
 			continue
 		}
 		switch cur := ei.p.Load(); {
 		case cur == nil:
 			out[i] = EdgeNarrowState{reason: rsPending}
 		case cur.all:
-			out[i] = EdgeNarrowState{reason: rsAll}
+			out[i] = EdgeNarrowState{reason: rsAll, why: cur.why}
 		default:
 			out[i] = EdgeNarrowState{li: cur.li, reason: rsNarrowed}
 		}
@@ -490,7 +537,8 @@ func (d *DepTracker) EdgeNarrowStates(l1Key string, dks []DepKey) []EdgeNarrowSt
 }
 
 // replayListEdge records one replayed LIST edge under dst: narrowable plus the
-// producer's read set when the producer edge was narrowed, else plain. Both go
+// producer's read set when the producer edge was narrowed, else plain, with the
+// producer's reason when its edge reads everything (#1719). Both go
 // through recordInternalMode (the [C1-A] invariant: an open capture on dst sees
 // the edge). Counts the producer state per site.
 func (d *DepTracker) replayListEdge(ctx context.Context, dst string, dk DepKey, st *EdgeNarrowState, site string) {
@@ -500,7 +548,14 @@ func (d *DepTracker) replayListEdge(ctx context.Context, dst string, dk DepKey, 
 	}
 	d.narrow.noteReplay(st.reason, site)
 	if st.li == nil {
-		d.RecordList(ctx, dst, dk.GVR, dk.Namespace)
+		if Inert(ctx) {
+			return
+		}
+		mode := recordPlain
+		if st.reason == rsAll {
+			mode = recordAllFor(st.why)
+		}
+		d.recordInternalMode(ctx, dst, dk, mode)
 		return
 	}
 	d.RecordListNarrowable(ctx, dst, dk.GVR, dk.Namespace)
@@ -554,7 +609,7 @@ func (d *DepTracker) WidenListInterest(l1Key string, dk DepKey, why string) {
 		return
 	}
 	if ei := d.edgeInterestOf(l1Key, dk); ei != nil {
-		ei.p.Store(edgeNarrowAll)
+		ei.p.Store(edgeNarrowAllFor(why))
 	}
 	d.narrow.noteVerdict(CommitVerdictAll, why)
 }
@@ -763,15 +818,17 @@ func (r narrowReason) String() string {
 // an event on (gvr, namespace) in the given probe state with the given mask.
 // Read-only: it never changes what is marked.
 func narrowDecide(ds *depSet, gvr schema.GroupVersionResource, namespace string, state objectState, mask *eventMask) narrowReason {
-	r, _ := narrowDecideEdges(ds, gvr, namespace, state, mask)
+	r, _, _ := narrowDecideEdges(ds, gvr, namespace, state, mask)
 	return r
 }
 
 // narrowDecideEdges is narrowDecide plus the edges it found narrowed: bit 0 is
 // the (gvr, namespace) edge, bit 1 the cluster-wide (gvr, "") edge. For an
 // avoided verdict these are the avoided edges (an avoided verdict means every
-// edge the event matched on the depSet was narrowed).
-func narrowDecideEdges(ds *depSet, gvr schema.GroupVersionResource, namespace string, state objectState, mask *eventMask) (narrowReason, uint8) {
+// edge the event matched on the depSet was narrowed). allWhy is the reason
+// (allWhys index) of the first edge that reads everything; it means something
+// only for a kept{interest_all} verdict (#1719).
+func narrowDecideEdges(ds *depSet, gvr schema.GroupVersionResource, namespace string, state objectState, mask *eventMask) (verdict narrowReason, narrowedEdges, allWhy uint8) {
 	// The list edges an event on (gvr, namespace) matches (rangeMatchBuckets).
 	dks := [2]DepKey{{GVR: gvr, Namespace: namespace, Name: listWildcard}}
 	nd := 1
@@ -783,13 +840,20 @@ func narrowDecideEdges(ds *depSet, gvr schema.GroupVersionResource, namespace st
 	var edgeBits uint8
 	nn := 0
 	best := narrowReasonCount
+	allWhy = allWhyNoEdgeIdx
+	keepAll := func(why uint8) {
+		if allWhy == allWhyNoEdgeIdx {
+			allWhy = why
+		}
+		best = min(best, nrKeptInterestAll)
+	}
 	keep := func(r narrowReason) {
 		if r < best {
 			best = r
 		}
 	}
 	if ds == nil {
-		return nrKeptInterestAll, 0
+		return nrKeptInterestAll, 0, allWhy
 	}
 	for i := 0; i < nd; i++ {
 		v, ok := ds.deps.Load(dks[i])
@@ -798,7 +862,7 @@ func narrowDecideEdges(ds *depSet, gvr schema.GroupVersionResource, namespace st
 		}
 		ei, isEI := v.(*edgeInterest)
 		if !isEI {
-			keep(nrKeptInterestAll)
+			keepAll(plainEdgeWhy(v))
 			continue
 		}
 		cur := ei.p.Load()
@@ -806,7 +870,7 @@ func narrowDecideEdges(ds *depSet, gvr schema.GroupVersionResource, namespace st
 		case cur == nil:
 			keep(nrKeptInterestPending)
 		case cur.all:
-			keep(nrKeptInterestAll)
+			keepAll(cur.why)
 		default:
 			narrowed[nn] = cur.li
 			nn++
@@ -817,9 +881,9 @@ func narrowDecideEdges(ds *depSet, gvr schema.GroupVersionResource, namespace st
 		if best == narrowReasonCount {
 			// No list edge found on the depSet (a racing RemoveL1Key):
 			// unknown, so kept.
-			return nrKeptInterestAll, 0
+			return nrKeptInterestAll, 0, allWhy
 		}
-		return best, 0
+		return best, 0, allWhy
 	}
 	switch {
 	case state == objUnknownDegraded:
@@ -845,9 +909,9 @@ func narrowDecideEdges(ds *depSet, gvr schema.GroupVersionResource, namespace st
 		}
 	}
 	if best < narrowReasonCount {
-		return best, edgeBits
+		return best, edgeBits, allWhy
 	}
-	return nrAvoidUnreadField, edgeBits
+	return nrAvoidUnreadField, edgeBits, allWhy
 }
 
 // ListInterestStateForTest reports the interest state of (l1Key, dk):
@@ -904,14 +968,23 @@ type ListNarrowCommitVerdict struct {
 	Count   uint64
 }
 
-// ListNarrowCommitVerdictsSnapshot returns the commit verdicts seen so far.
+// ListNarrowCommitVerdictsSnapshot returns the commit verdicts seen so far. The
+// constructs the analysis cannot follow are one row, jq_unprovable; their split
+// is ListInterestUnprovableReasons (#1719).
 func ListNarrowCommitVerdictsSnapshot() []ListNarrowCommitVerdict {
-	var out []ListNarrowCommitVerdict
+	sum := map[commitVerdictKey]uint64{}
 	Deps().narrow.verdicts.Range(func(k, v any) bool {
 		kk := k.(commitVerdictKey)
-		out = append(out, ListNarrowCommitVerdict{Verdict: kk.verdict, Why: kk.why, Count: v.(*atomic.Uint64).Load()})
+		if strings.HasPrefix(kk.why, commitWhyJQPrefix) {
+			kk.why = CommitWhyUnknownConstruct
+		}
+		sum[kk] += v.(*atomic.Uint64).Load()
 		return true
 	})
+	out := make([]ListNarrowCommitVerdict, 0, len(sum))
+	for kk, n := range sum {
+		out = append(out, ListNarrowCommitVerdict{Verdict: kk.verdict, Why: kk.why, Count: n})
+	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Verdict != out[j].Verdict {
 			return out[i].Verdict < out[j].Verdict
@@ -952,17 +1025,19 @@ func ListNarrowExpvar() any {
 	a := ListNarrowAuditSnapshot()
 	tr, ns := ListNarrowEvalStats()
 	return map[string]any{
-		"would_avoid_total":    avoided,
-		"would_mark_total":     keptTotal,
-		"kept_by_reason":       kept,
-		"would_change_total":   a[AuditVerdictChanged],
-		"replays":              ListNarrowReplaySnapshot(),
-		"gate":                 ListNarrowGateSnapshot(),
-		"audit":                a,
-		"commit_verdicts":      verdicts,
-		"interests":            ListNarrowInterests(),
-		"eval_transitions":     tr,
-		"eval_ns_total":        ns,
-		"list_dep_marks_total": avoided + keptTotal,
+		"would_avoid_total":       avoided,
+		"would_mark_total":        keptTotal,
+		"kept_by_reason":          kept,
+		"interest_all_by_reason":  listInterestReasonMap(ListInterestAllReasons()),        // #1719
+		"jq_unprovable_by_reason": listInterestReasonMap(ListInterestUnprovableReasons()), // #1719
+		"would_change_total":      a[AuditVerdictChanged],
+		"replays":                 ListNarrowReplaySnapshot(),
+		"gate":                    ListNarrowGateSnapshot(),
+		"audit":                   a,
+		"commit_verdicts":         verdicts,
+		"interests":               ListNarrowInterests(),
+		"eval_transitions":        tr,
+		"eval_ns_total":           ns,
+		"list_dep_marks_total":    avoided + keptTotal,
 	}
 }

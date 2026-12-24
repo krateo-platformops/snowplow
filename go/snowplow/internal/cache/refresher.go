@@ -751,7 +751,7 @@ func (r *refresher) onDirtyMark(l1Key string, triggerGVR schema.GroupVersionReso
 	// #765 — a key open on a page (an armed /refreshes subscription) goes to the
 	// VIEWED tier, drained first. Checked AFTER markDirty: an arm racing this mark
 	// either is seen here, or sees the window markDirty opened (promoteOnArm).
-	r.routeDirty(l1Key)
+	r.routeDirty(l1Key, &r.viewed.routed)
 	// #374/#375/#383 INVARIANT — the residency-gated enqueue-DROP (#383,
 	// above) gates ONLY the trigger store + r.enqueue/enqueueClusterList;
 	// SubmitSliceabilityInvalidate fires UNCONDITIONALLY for every
@@ -1590,6 +1590,8 @@ type refresherStats struct {
 
 	// #765 — the viewed tier (refresher_viewed.go).
 	viewedEnqueued        uint64 `stat:"viewed_enqueue"`
+	viewedRouted          uint64 `stat:"viewed_enqueue_route_dirty"`       // #1719: these two and viewed_promoted add up to viewed_enqueue
+	viewedRerouted        uint64 `stat:"viewed_enqueue_reroute_in_flight"` // #1719
 	viewedPromoted        uint64 `stat:"viewed_promoted"`
 	viewedDequeued        uint64 `stat:"viewed_dequeued"`
 	viewedSkippedConsumed uint64 `stat:"viewed_skipped_consumed"`
@@ -1653,6 +1655,8 @@ func refresherStatsSnapshot() refresherStats {
 		queueDepth:           refresherQueueDepth(r),
 
 		viewedEnqueued:        r.viewed.enqueued.Load(),
+		viewedRouted:          r.viewed.routed.Load(),
+		viewedRerouted:        r.viewed.rerouted.Load(),
 		viewedPromoted:        r.viewed.promoted.Load(),
 		viewedDequeued:        r.viewed.dequeued.Load(),
 		viewedSkippedConsumed: r.viewed.skippedConsumed.Load(),
@@ -1734,6 +1738,10 @@ func AddRefresherPoolCounterForTest(stat string, n uint64) bool {
 		r.flooredTotal.Add(n)
 	case "viewed_enqueue":
 		r.viewed.enqueued.Add(n)
+	case "viewed_enqueue_route_dirty":
+		r.viewed.routed.Add(n)
+	case "viewed_enqueue_reroute_in_flight":
+		r.viewed.rerouted.Add(n)
 	case "viewed_promoted":
 		r.viewed.promoted.Add(n)
 	case "viewed_dequeued":

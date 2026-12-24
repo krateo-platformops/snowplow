@@ -28,6 +28,7 @@ func init() {
 			"rawjson_built":         s.RawJSONBuilt,
 			"pending_recorded":      s.PendingRecorded,
 			"passes":                s.Passes,
+			"pass_ns_total":         s.PassNS,
 			"suspects":              s.Suspects,
 			"refresh_skipped":       s.RefreshSkipped,
 			"gen_alloc_bytes_total": s.GenAllocBytesTotal,

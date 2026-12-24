@@ -79,6 +79,9 @@ func registerDepsExpvar() {
 		}))
 		// #603 PR-2 / #765 option B SHADOW — would_avoid / would_change and their
 		// denominators (deps_list_interest.go). Metadata only, never a body.
+		expvar.Publish("snowplow_deps_update_same_rv_by_gvr", expvar.Func(func() any { // #1719
+			return SameRVByGVRSnapshot()
+		}))
 		expvar.Publish("snowplow_deps_list_narrow", expvar.Func(func() any {
 			return ListNarrowExpvar()
 		}))

@@ -64,6 +64,7 @@ package cache
 
 import (
 	"log/slog"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -108,6 +109,9 @@ type depWatchCounters struct {
 	updateSameRVSwap         atomic.Uint64
 	updateSameRVChangedWatch atomic.Uint64
 	updateSameRVChangedSwap  atomic.Uint64
+	// sameRVByGVR splits the four above by the type of the object (#1719): a type
+	// this process watches, since only a watched type's handler counts here.
+	sameRVByGVR sync.Map // schema.GroupVersionResource -> *sameRVCell
 
 	// workerPanics — events whose processing panicked. Each one is a
 	// SINGLE lost action (the worker survives and processes the next
@@ -742,10 +746,10 @@ func (rw *ResourceWatcher) depEventHandler(gvr schema.GroupVersionResource) depE
 		// #1714 — a replay of an unchanged object is not a change.
 		switch classifySameRV(oldObj, newObj) {
 		case sameRVReplay:
-			w.countUpdateSameRV(source, false)
+			w.countUpdateSameRV(gvr, source, false)
 			return
 		case sameRVContentChanged:
-			w.countUpdateSameRV(source, true) // kept: falls through to the mark
+			w.countUpdateSameRV(gvr, source, true) // kept: falls through to the mark
 		}
 		// #603 PR-2 SHADOW — the ONLY place the pre-image exists: compare it
 		// with the new object on every live interest of the GVR, per
@@ -832,8 +836,48 @@ func nonEmptyRV(obj any) (string, bool) {
 	return rv, rv != ""
 }
 
-func (w *depWatch) countUpdateSameRV(source string, changed bool) {
+// sameRVCell is one type's same-version UPDATEs (#1719).
+type sameRVCell struct{ replayed, changed atomic.Uint64 }
+
+// SameRVGVRRow is one type's UPDATEs that carried the version the object already
+// had: Replayed (nothing changed: dropped) and Changed (other content: kept).
+type SameRVGVRRow struct {
+	GVR      string `json:"gvr"`
+	Replayed uint64 `json:"replayed"`
+	Changed  uint64 `json:"changed"`
+}
+
+// SameRVByGVRSnapshot returns a row for every type that had one, sorted. The
+// columns add up to update_same_rv_* and update_same_rv_changed_* of
+// snowplow_deps. expvar and OTLP both read it.
+func SameRVByGVRSnapshot() []SameRVGVRRow {
+	out := []SameRVGVRRow{}
+	depWatchSingleton().counters.sameRVByGVR.Range(func(k, v any) bool {
+		c := v.(*sameRVCell)
+		out = append(out, SameRVGVRRow{k.(schema.GroupVersionResource).String(), c.replayed.Load(), c.changed.Load()})
+		return true
+	})
+	sort.Slice(out, func(i, j int) bool { return out[i].GVR < out[j].GVR })
+	return out
+}
+
+// CountUpdateSameRVForTest counts one same-version UPDATE of a watched type, as
+// the handler does. TEST-ONLY.
+func CountUpdateSameRVForTest(gvr schema.GroupVersionResource, changed bool) {
+	depWatchSingleton().countUpdateSameRV(gvr, dmSourceWatch, changed)
+}
+
+func (w *depWatch) countUpdateSameRV(gvr schema.GroupVersionResource, source string, changed bool) {
 	c := &w.counters
+	cell, ok := c.sameRVByGVR.Load(gvr)
+	if !ok {
+		cell, _ = c.sameRVByGVR.LoadOrStore(gvr, new(sameRVCell))
+	}
+	if changed {
+		cell.(*sameRVCell).changed.Add(1)
+	} else {
+		cell.(*sameRVCell).replayed.Add(1)
+	}
 	switch {
 	case source == dmSourceStoreSwap && changed:
 		c.updateSameRVChangedSwap.Add(1)
