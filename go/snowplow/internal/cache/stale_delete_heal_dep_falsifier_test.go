@@ -30,10 +30,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/krateo-platformops/snowplow/internal/testsupport/fakewatch"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
@@ -132,8 +133,9 @@ func TestFalsifierHealB_DeleteDirtyMarksListDepContent(t *testing.T) {
 	// stores + serves *unstructured.Unstructured rather than attempting a
 	// typed conversion that fails the informer's initial LIST. Mirrors the
 	// cache_test servability harness (newTestScheme).
-	var dyn dynamic.Interface = dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
 		healBScheme(), healBListKinds(), keep, doomed)
+	watches := fakewatch.Install(dyn)
 
 	rw, err := NewResourceWatcher(context.Background(), dyn)
 	if err != nil {
@@ -164,6 +166,12 @@ func TestFalsifierHealB_DeleteDirtyMarksListDepContent(t *testing.T) {
 		t.Fatalf("setup: secrets must be servable after confirm")
 	}
 
+	// The store refuses every write until the RBAC snapshot is complete (#1233), the test's
+	// own ones too.
+	if err := rw.WaitInitialRBACPublishForTest(harnessWaitBound); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+
 	// A fresh (non-singleton) resolved store wired into the global
 	// DepTracker that the informer DeleteFunc dirty-marks.
 	store := newResolvedCache(100, 1<<20, time.Hour)
@@ -176,12 +184,21 @@ func TestFalsifierHealB_DeleteDirtyMarksListDepContent(t *testing.T) {
 	})
 
 	const blueprintsL1 = "L1_blueprints_resolved_output"
-	store.put(blueprintsL1, &ResolvedEntry{
+	if !store.put(blueprintsL1, &ResolvedEntry{
 		RawJSON: []byte(`{"items":["secret-keep","secret-doomed"]}`),
-	})
+	}) {
+		t.Fatalf("setup: the store refused the entry")
+	}
 	// The /blueprints entry LIST-depends on the secrets GVR in ns-a — the
 	// cluster-list bucket edge the apistage content path records.
 	Deps().RecordList(context.Background(), blueprintsL1, healBSecretsGVR, "ns-a")
+
+	// The informer is synced after its LIST, a moment before its WATCH is there. A real
+	// API server replays what happened in between, the fake doesn't: a deletion in that
+	// moment never reaches the informer (package fakewatch).
+	if err := watches.WaitFor(harnessWaitBound, healBSecretsGVR.Resource); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
 
 	// ACT: delete secret-doomed through the fake client. The reflector
 	// observes the DELETE -> DeleteFunc -> worker -> OnDelete.
@@ -200,10 +217,12 @@ func TestFalsifierHealB_DeleteDirtyMarksListDepContent(t *testing.T) {
 		}
 		select {
 		case <-deadline:
+			items, _ := rw.ListObjectsServable(context.Background(), healBSecretsGVR, "ns-a")
 			t.Fatalf("F-heal-B: DELETE of a member through the servable informer did NOT "+
 				"dirty-mark the dependent LIST entry %q; hook=%v — the OnDelete "+
-				"cluster-list machinery did not fire from the informer event",
-				blueprintsL1, hook.snapshot())
+				"cluster-list machinery did not fire from the informer event. The informer holds "+
+				"%d objects: 2 means that the deletion never reached it, 1 that its mark was lost",
+				blueprintsL1, hook.snapshot(), len(items))
 		default:
 			time.Sleep(5 * time.Millisecond)
 		}
@@ -309,8 +328,8 @@ func TestFalsifierHealB_PreFixControl_NotServableNoEviction(t *testing.T) {
 	// falls through to the apiserver instead of serving a watcher-vouched,
 	// self-healed LIST. This is the pre-fix "entry stays LIVE" arm.
 	if _, servable := rw.ListObjectsServable(context.Background(), healBSecretsGVR, "ns-a"); servable {
-		t.Fatalf("F-heal-B pre-fix control: a not-servable GVR's revalidation read reported "+
-			"servable=true — the latch would have self-healed without the fix, "+
+		t.Fatalf("F-heal-B pre-fix control: a not-servable GVR's revalidation read reported " +
+			"servable=true — the latch would have self-healed without the fix, " +
 			"invalidating the negative control")
 	}
 }
