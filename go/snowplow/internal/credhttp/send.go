@@ -165,7 +165,7 @@ func sendOnceBudgeted(cli *http.Client, req *http.Request, b *pagebudget.Budget)
 		return nil, err
 	}
 	b.Note(pagebudget.Within)
-	resp.Body = x.bodyEnding(resp.Body)
+	x.boundBody(resp, b, req.Method)
 	return resp, nil
 }
 
@@ -239,7 +239,7 @@ func sendBudgeted(site string, cli *http.Client, req *http.Request, b *pagebudge
 			resp, err, x = budgetedTry(&observed, req, b, time.Time{})
 			if err == nil {
 				b.Note(pagebudget.Retried)
-				resp.Body = x.bodyEnding(resp.Body)
+				x.boundBody(resp, b, req.Method)
 				return resp, nil
 			}
 		case retry && alreadyLeft(leaving) && b.Deadline().Sub(budgetNow()) > reserve:
@@ -259,7 +259,7 @@ func sendBudgeted(site string, cli *http.Client, req *http.Request, b *pagebudge
 			} else {
 				b.Note(pagebudget.Within)
 			}
-			resp.Body = x.bodyEnding(resp.Body)
+			x.boundBody(resp, b, req.Method)
 			return resp, nil
 		}
 		return sendBudgetedFailed(err, x, obs, b, req.Method)

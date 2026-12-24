@@ -312,6 +312,9 @@ func httpFetchConverting(ctx context.Context, opts httpcall.RequestOptions, conv
 			// #523: a body-read failure is a TRANSPORT error, not the body's own
 			// text — http2 and the proxy path can surface it as a *url.Error.
 			redErr := redact.ErrorURL(rerr)
+			if st, ok := credhttp.BudgetStatus(rerr); ok {
+				return st, nil, ct, redErr // the budget ended the read of the body
+			}
 			return response.New(http.StatusInternalServerError, redErr), nil, ct, redErr
 		}
 
@@ -325,6 +328,9 @@ func httpFetchConverting(ctx context.Context, opts httpcall.RequestOptions, conv
 		// #523: same transport class as the non-2xx read above.
 		answer.Note(audit.NoteBodyUnread)
 		redErr := redact.ErrorURL(rerr)
+		if st, ok := credhttp.BudgetStatus(rerr); ok {
+			return st, nil, ct, redErr // the budget ended the read of the body
+		}
 		return response.New(http.StatusInternalServerError, redErr), nil, ct, redErr
 	}
 
