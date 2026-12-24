@@ -810,6 +810,7 @@ func seedScopeYielding(ctx context.Context,
 					slog.String("kind", kind),
 					slog.String(kind, label),
 					slog.String("stage", cache.ResolveStageOf(err)),
+					slog.String("apiref", cache.ResolveAPIRefOf(err)),
 					redact.UpstreamErr(err),
 					slog.String("effect", "the unit reads a resource type the apiserver does not serve "+
 						"(discovery); a permanent answer, not re-queued, logged once per discovery epoch"),
@@ -824,6 +825,7 @@ func seedScopeYielding(ctx context.Context,
 				slog.String("kind", kind),
 				slog.String(kind, label),
 				slog.String("stage", cache.ResolveStageOf(err)),
+				slog.String("apiref", cache.ResolveAPIRefOf(err)),
 				redact.UpstreamErr(err),
 			)
 			return class
@@ -841,6 +843,7 @@ func seedScopeYielding(ctx context.Context,
 			slog.String("kind", kind),
 			slog.String(kind, label),
 			slog.String("stage", cache.ResolveStageOf(err)),
+			slog.String("apiref", cache.ResolveAPIRefOf(err)),
 			redact.UpstreamErr(err),
 			slog.String("effect", "operational seed failure (NOT an RBAC deny); recorded into the pass "+
 				"failed-set — a coalesced boot re-walk is enqueued at the pass tail (dedup on key()==\"boot\") "+

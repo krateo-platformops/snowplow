@@ -9,6 +9,7 @@ import (
 	"github.com/krateo-platformops/plumbing/endpoints"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
+	"github.com/krateo-platformops/snowplow/internal/credsecret"
 	"github.com/krateo-platformops/snowplow/internal/redact"
 	authv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -151,6 +152,7 @@ func selfSubjectAccessReview(ctx context.Context, check EvaluateOptions) (ok boo
 		log.ErrorContext(ctx, "unable to perform SelfSubjectAccessReviews",
 			slog.String("verb", check.Verb), slog.String("group", check.Group),
 			slog.String("resource", check.Resource), slog.String("namespace", check.Namespace),
+			slog.String("name", loggedName(check.Name)), redact.PathAttr("path", check.NonResourcePath),
 			redact.UpstreamErr(err)) // #1684
 		return false, fmt.Errorf("%w: %w", ErrReviewUnavailable, err)
 	}
@@ -160,9 +162,19 @@ func selfSubjectAccessReview(ctx context.Context, check EvaluateOptions) (ok boo
 	log.DebugContext(ctx, "SelfSubjectAccessReviews result",
 		slog.String("verb", check.Verb), slog.String("group", check.Group),
 		slog.String("resource", check.Resource), slog.String("namespace", check.Namespace),
+		slog.String("name", loggedName(check.Name)), redact.PathAttr("path", check.NonResourcePath),
 		slog.Bool("allowed", resp.Status.Allowed), slog.Bool("denied", resp.Status.Denied),
 		slog.String("reason_digest", redact.Digest(resp.Status.Reason)),
 		slog.String("evaluation_error_digest", redact.Digest(resp.Status.EvaluationError)))
 
 	return resp.Status.Allowed, nil
+}
+
+// loggedName is the name of the object a review is about, for a log line. A
+// credential Secret is named after its user, and no line names a user (#1192).
+func loggedName(name string) string {
+	if credsecret.IsPerUserName(name) {
+		return redact.Redacted
+	}
+	return name
 }

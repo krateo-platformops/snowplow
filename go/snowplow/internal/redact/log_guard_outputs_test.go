@@ -1,13 +1,16 @@
 package redact
 
 // log_guard_outputs_test.go follows three kinds of text to every place snowplow
-// writes to: a log line, a print, a span (attribute, error, event, name,
+// writes to: a log line, a klog line, a print, a span (attribute, error, event, name,
 // status), a metric label, a debug variable, a panic.
 //
 //   - THE TEXT OF AN API SERVER'S ANSWER: the Message of a Status, also when it
 //     was put into a new error or string. An admission webhook, a validation
 //     error or a conversion can quote the object that was sent.
-//   - A BODY: what io.ReadAll read, and the payload of a call snowplow makes.
+//     A Status that fmt prints, or its own String(), is that text too.
+//   - A BODY: what io.ReadAll read or io.Copy put into a buffer, the raw answer
+//     of a client-go request (DoRaw, Result.Raw), a token of a JSON decoder, a
+//     YAML or JSON conversion, and the payload of a call snowplow makes.
 //   - THE ENVIRONMENT, read whole (os.Environ): a value can come from a Secret.
 //
 // None may be written, whole or in part. A length and a digest may: that is
@@ -28,17 +31,21 @@ package redact
 //	    followed through locals, parameters and results, and into the literal
 //	    of an error type that has no Unwrap. A struct with a field that a literal
 //	    filled with such a text is not logged whole.
-//	R5  a log line and a panic do not hold the TEXT of an error (as in R2): log
-//	    redact.UpstreamErr(err), panic with an error that wraps it.
 //	R3  a log line does not print redact.Err: it is the text of a Status too.
 //	R4  the identity rules of log_guard_test.go hold for the other outputs.
-//	R5  a span records no error (RecordError writes its text).
+//	R5  a log line, a klog line and a panic do not hold the TEXT of an error (as
+//	    in R2): log redact.UpstreamErr(err), panic with an error that wraps it.
+//	R6  a span records no error (RecordError writes its text).
 //
 // LIMITS, said plainly. A value that was decoded (JSON into a map or a struct)
-// is not followed: the typed scan refuses to log such a value. A value is lost
-// in an interface other than error, in a map or a channel, in the parameter of
-// a function VALUE and behind an interface's method. What a debug page answers
-// is not looked at. Files behind a build tag are not loaded. One variable read
+// is not followed: the typed scan refuses to log such a value. A JSON token is
+// followed until it is asserted to a type: then it is a decoded value. The
+// export of the audit records is not an output here: they hold identities, and
+// what was sent, on purpose. What a client library logs by itself is not in this
+// module's code: internal/clientgolog withholds it, held by that package's tests.
+// A value is lost in an interface other than error, in a map or a channel, in
+// the parameter of a function VALUE and behind an interface's method. What a
+// debug page answers is not looked at. Files behind a build tag are not loaded. One variable read
 // by its name (os.Getenv) is not followed: most are settings a line may show.
 // The reason and the evaluation error of an access review are not followed; the
 // one line that has them (rbac.UserCanE) is covered by its own test,
@@ -74,6 +81,8 @@ type outputCfg struct {
 	attrPkg   string            // OpenTelemetry's attribute package
 	tracePkg  string            // OpenTelemetry's trace package
 	payload   string            // a field Payload of a type below this path is a body
+	bodies    map[string]bool   // "pkgpath.Func" (or a method's name) whose first result is a body
+	klog      map[string]bool   // the packages whose calls write a klog line
 	allow     map[string]string // "pkgpath.Func" that returns only text of its own -> why
 }
 
@@ -83,6 +92,13 @@ var outputProd = outputCfg{
 	attrPkg:   "go.opentelemetry.io/otel/attribute",
 	tracePkg:  "go.opentelemetry.io/otel/trace",
 	payload:   "github.com/krateo-platformops/plumbing/",
+	bodies: map[string]bool{
+		"k8s.io/client-go/rest.DoRaw": true, "k8s.io/client-go/rest.Raw": true,
+		"sigs.k8s.io/yaml.YAMLToJSON": true, "sigs.k8s.io/yaml.JSONToYAML": true,
+	},
+	klog: map[string]bool{
+		"k8s.io/klog/v2": true, "github.com/go-logr/logr": true, "k8s.io/apimachinery/pkg/util/runtime": true,
+	},
 	allow: map[string]string{
 		"github.com/krateo-platformops/snowplow.envNames":                                              "the names of the variables, cut before the first =: TestLogEnvironment_NamesOnly",
 		"github.com/krateo-platformops/snowplow/internal/resolvers/crds/schema.validateCustomResource": "it CAN quote a value of the widget (an enum, a pattern). Its only caller marks it InvalidStatusError, and widgets.Resolve makes a 400 Status of that, so a line gets its digest: TestSeedLine_NamesTheStepAndNotTheQuotedValue",
@@ -148,7 +164,7 @@ func (g *textFlow) carriesTo(t types.Type, depth int) bool {
 	if t == nil || depth > 3 || g.isStatus(t) {
 		return false
 	}
-	if isErrorType(t) || isNamedType(t, "strings", "Builder") || isNamedType(t, "bytes", "Buffer") {
+	if isErrorType(t) || isNamedType(t, "strings", "Builder") || isNamedType(t, "bytes", "Buffer") || isJSONToken(t) {
 		return true
 	}
 	switch u := t.Underlying().(type) {
@@ -164,6 +180,9 @@ func (g *textFlow) carriesTo(t types.Type, depth int) bool {
 	}
 	return false
 }
+
+// isJSONToken: json.Token is an interface, and what a decoder's Token returns.
+func isJSONToken(t types.Type) bool { return isNamedType(t, "encoding/json", "Token") }
 
 func (g *textFlow) callee(c *ast.CallExpr) *types.Func {
 	f := ast.Unparen(c.Fun)
@@ -246,6 +265,9 @@ func (g *textFlow) origin(e ast.Expr) string {
 	case *ast.SliceExpr:
 		return g.origin(v.X)
 	case *ast.TypeAssertExpr:
+		if isJSONToken(g.typeOf(v.X)) {
+			return "" // a decoded value
+		}
 		return g.origin(v.X)
 	case *ast.CompositeLit:
 		for _, el := range v.Elts {
@@ -436,12 +458,48 @@ func formatVerbs(format string) []byte {
 	return out
 }
 
+// printed are the operands of a call to fmt whose value ends in the text: all of
+// them, without those a constant format prints with %T.
+func (g *textFlow) printed(c *ast.CallExpr, fn *types.Func) []ast.Expr {
+	at, ok := map[string]int{"Errorf": 0, "Sprintf": 0, "Printf": 0, "Appendf": 1, "Fprintf": 1}[fn.Name()]
+	if !ok || at >= len(c.Args) {
+		return c.Args
+	}
+	tv := g.p.TypesInfo.Types[c.Args[at]]
+	if tv.Value == nil || tv.Value.Kind() != constant.String {
+		return c.Args
+	}
+	verbs := formatVerbs(constant.StringVal(tv.Value))
+	out := append([]ast.Expr{}, c.Args[:at+1]...)
+	for i, a := range c.Args[at+1:] {
+		if i >= len(verbs) || verbs[i] != 'T' {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// printedOrigin is the origin of what a call to fmt prints: an operand's own, or
+// a Status, which fmt prints with its Message.
+func (g *textFlow) printedOrigin(c *ast.CallExpr, fn *types.Func) string {
+	args := g.printed(c, fn)
+	if o := g.anyOrigin(args); o != "" {
+		return o
+	}
+	for _, a := range args {
+		if t := g.typeOf(a); g.isStatus(t) && !isErrorType(t) {
+			return fromStatus
+		}
+	}
+	return ""
+}
+
 // errorfOrigin is the origin of fmt.Errorf's result: an operand's own, or R2.
-func (g *textFlow) errorfOrigin(c *ast.CallExpr) string {
+func (g *textFlow) errorfOrigin(c *ast.CallExpr, fn *types.Func) string {
 	if len(c.Args) == 0 {
 		return ""
 	}
-	if o := g.anyOrigin(c.Args); o != "" {
+	if o := g.printedOrigin(c, fn); o != "" {
 		return o
 	}
 	var verbs []byte
@@ -480,6 +538,9 @@ func (g *textFlow) results(c *ast.CallExpr) map[int]string {
 			return map[int]string{0: o}
 		}
 	}
+	if isSel && fn.Name() == "String" && len(c.Args) == 0 && g.isStatus(g.typeOf(sel.X)) {
+		return map[int]string{0: fromStatus}
+	}
 	pkg := pkgPathOf(fn)
 	if g.c.allow[pkg+"."+fn.Name()] != "" {
 		return nil
@@ -490,12 +551,13 @@ func (g *textFlow) results(c *ast.CallExpr) map[int]string {
 			return map[int]string{0: g.anyOrigin(c.Args)}
 		}
 		return nil
-	case pkg == "io" && fn.Name() == "ReadAll", pkg == "net/http/httputil" && strings.HasPrefix(fn.Name(), "Dump"):
+	case pkg == "io" && fn.Name() == "ReadAll", pkg == "net/http/httputil" && strings.HasPrefix(fn.Name(), "Dump"),
+		g.c.bodies[pkg+"."+fn.Name()], pkg == "encoding/json" && fn.Name() == "Token":
 		return map[int]string{0: fromBody}
 	case pkg == "os" && fn.Name() == "Environ":
 		return map[int]string{0: fromEnv}
 	case pkg == "fmt" && fn.Name() == "Errorf":
-		return map[int]string{0: g.errorfOrigin(c)}
+		return map[int]string{0: g.errorfOrigin(c, fn)}
 	case pkg == "errors" && fn.Name() == "New" && len(c.Args) == 1:
 		if g.origin(c.Args[0]) == "" && g.quotesError(c.Args[0]) {
 			return map[int]string{0: fromError}
@@ -503,6 +565,9 @@ func (g *textFlow) results(c *ast.CallExpr) map[int]string {
 	}
 	if passThrough[pkg] {
 		o := g.anyOrigin(c.Args)
+		if pkg == "fmt" {
+			o = g.printedOrigin(c, fn)
+		}
 		if o == "" && isSel && g.p.TypesInfo.Selections[sel] != nil {
 			o = g.origin(sel.X) // builder.String()
 		}
@@ -594,10 +659,15 @@ func (g *textFlow) bind(c *ast.CallExpr) bool {
 		return false
 	}
 	if pkg == "fmt" && strings.HasPrefix(fn.Name(), "Fprint") && len(c.Args) > 1 {
-		return g.hold(c.Args[0], g.anyOrigin(c.Args[1:]))
+		return g.hold(c.Args[0], g.printedOrigin(c, fn))
+	}
+	if pkg == "io" && strings.HasPrefix(fn.Name(), "Copy") && len(c.Args) > 1 {
+		return g.hold(c.Args[0], fromBody)
 	}
 	if sel, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr); ok && (pkg == "strings" || pkg == "bytes") && strings.HasPrefix(fn.Name(), "Write") {
 		return g.hold(sel.X, g.anyOrigin(c.Args))
+	} else if ok && pkg == "bytes" && fn.Name() == "ReadFrom" {
+		return g.hold(sel.X, fromBody)
 	}
 	changed := false
 	params := fn.Type().(*types.Signature).Params()
@@ -732,6 +802,8 @@ func (g *textFlow) pass(d ast.Decl) bool {
 	return changed
 }
 
+const klogLine = "a klog line"
+
 // outputArgs are the expressions a call writes out, and the name of the output.
 func (g *textFlow) outputArgs(c *ast.CallExpr) (string, []ast.Expr) {
 	fn := g.callee(c)
@@ -761,6 +833,8 @@ func (g *textFlow) outputArgs(c *ast.CallExpr) (string, []ast.Expr) {
 		return "", nil
 	case pkg == "expvar":
 		return "a debug variable", c.Args
+	case g.c.klog[pkg]:
+		return klogLine, c.Args
 	}
 	return "a log line or print", sinkArgs(c)
 }
@@ -876,7 +950,7 @@ func outputScan(pkgs []*packages.Package, cfg outputCfg) outputReport {
 				if o := g.origin(a); o != "" {
 					add(a, "%s gets %s: write its length and digest (redact.UpstreamStatus, redact.UpstreamErr of the wrapped error, redact.Digest)", out, o)
 				}
-				if (out == "a panic" || out == "a log line or print" && isLogCall(c) && !handler) && g.quotesError(a) {
+				if (out == "a panic" || out == klogLine || out == "a log line or print" && isLogCall(c) && !handler) && g.quotesError(a) {
 					add(a, "%s holds the text of an error: log redact.UpstreamErr(err), panic with an error that wraps it", out)
 				}
 				if out == "a log line or print" {
@@ -984,9 +1058,24 @@ func TestLogGuard_OutputScanDetectsEveryShape(t *testing.T) {
 		"go.mod": "module fixture\n\ngo 1.22\n",
 		"api/api.go": `package api
 type Status struct{ Message, Reason string; Code int }
+func (s *Status) String() string { return s.Message }
 type StatusError struct{ ErrStatus Status }
 func (e *StatusError) Error() string { return e.ErrStatus.Message }
 func (e *StatusError) Status() Status { return e.ErrStatus }
+`,
+		"klog/klog.go": `package klog
+func Errorf(format string, args ...any) {}
+func ErrorS(err error, msg string, keysAndValues ...any) {}
+`,
+		"rest/rest.go": `package rest
+type Request struct{}
+func (r *Request) DoRaw(ctx any) ([]byte, error) { return nil, nil }
+func (r *Request) Do(ctx any) Result { return Result{} }
+type Result struct{}
+func (r Result) Raw() ([]byte, error) { return nil, nil }
+`,
+		"yaml/yaml.go": `package yaml
+func YAMLToJSON(y []byte) ([]byte, error) { return nil, nil }
 `,
 		"req/req.go": `package req
 type Info struct{ Path string; Payload *string }
@@ -1034,6 +1123,7 @@ func (r *Rows) Record(i int, err error) { r.Errs[i] = NewFailure(err) }
 		"f.go": `package fixture
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"expvar"
@@ -1045,10 +1135,13 @@ import (
 
 	"fixture/api"
 	"fixture/attribute"
+	"fixture/klog"
 	"fixture/redact"
 	"fixture/req"
+	"fixture/rest"
 	"fixture/store"
 	"fixture/trace"
+	"fixture/yaml"
 )
 
 const keyUser = "user.name"
@@ -1257,6 +1350,68 @@ func Body(l *slog.Logger, r io.Reader, c *call, o req.Options, sp trace.Span) er
 
 func ptr(s string) *string { return &s }
 
+func RawAnswer(l *slog.Logger, q *rest.Request) {
+	raw, err := q.DoRaw(nil)
+	l.Debug("m", slog.String("raw", string(raw))) // LEAK
+	l.Debug("m", redact.UpstreamErr(err), slog.Int("bytes", len(raw))) // CLEAN
+	again, _ := q.Do(nil).Raw()
+	l.Debug("m", slog.String("raw", string(again))) // LEAK
+}
+
+func Copied(l *slog.Logger, r io.Reader) {
+	var one, two, three bytes.Buffer
+	_, _ = io.Copy(&one, r)
+	l.Debug("m", slog.String("copied", one.String())) // LEAK
+	_, _ = two.ReadFrom(r)
+	l.Debug("m", slog.String("copied", two.String())) // LEAK
+	three.WriteString("a text of our own")
+	l.Debug("m", slog.String("copied", three.String())) // CLEAN
+	_, _ = io.Copy(io.Discard, r)
+}
+
+func open(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return fmt.Errorf("read: %w", err)
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '{' {
+		return fmt.Errorf("expected an object, got %v", tok)
+	}
+	return nil
+}
+
+func typed(dec *json.Decoder) error {
+	tok, _ := dec.Token()
+	if _, ok := tok.(json.Delim); !ok {
+		return fmt.Errorf("expected an object, got %T", tok)
+	}
+	return nil
+}
+
+func Decoded(l *slog.Logger, dec *json.Decoder) {
+	l.Debug("m", redact.UpstreamErr(open(dec))) // LEAK
+	l.Debug("m", redact.UpstreamErr(typed(dec))) // CLEAN
+}
+
+func Converted(l *slog.Logger, sent []byte) {
+	out, _ := yaml.YAMLToJSON(sent)
+	l.Debug("m", slog.String("json", string(out))) // LEAK
+}
+
+func Formatted(l *slog.Logger, res *api.Status) {
+	l.Info("m", slog.String("what", fmt.Sprintf("%+v", res))) // LEAK
+	l.Info("m", slog.String("what", res.String())) // LEAK
+	l.Info("m", redact.UpstreamErr(fmt.Errorf("answered %v", *res))) // LEAK
+	l.Info("m", slog.String("what", fmt.Sprintf("%T %d", res, res.Code))) // CLEAN
+}
+
+func Klog(res *api.Status, err error) {
+	klog.Errorf("refused: %s", res.Message) // LEAK
+	klog.ErrorS(nil, "refused", "why", describe(res)) // LEAK
+	klog.Errorf("refused: " + err.Error()) // LEAK
+	klog.ErrorS(err, "refused", "code", res.Code) // CLEAN: the route withholds the error
+}
+
 func AfterBody(l *slog.Logger, r io.Reader, c *call, o req.Options, sp trace.Span) {
 	l.Debug("m", redact.UpstreamErr(Body(l, r, c, o, sp))) // CLEAN
 }
@@ -1312,7 +1467,9 @@ func Identity(sp trace.Span, tr trace.Tracer, w who, x string) {
 	cfg := outputCfg{
 		upstream:  upstreamCfg{typeNames: map[string]bool{"fixture/api.StatusError": true, "fixture/api.Status": true}},
 		redactPkg: "fixture/redact", attrPkg: "fixture/attribute", tracePkg: "fixture/trace", payload: "fixture/req/",
-		allow: map[string]string{"fixture.own": "its own text", "fixture.envNames": "names only"},
+		bodies: map[string]bool{"fixture/rest.DoRaw": true, "fixture/rest.Raw": true, "fixture/yaml.YAMLToJSON": true},
+		klog:   map[string]bool{"fixture/klog": true},
+		allow:  map[string]string{"fixture.own": "its own text", "fixture.envNames": "names only"},
 	}
 	rep := outputScan(loadPackages(t, dir), cfg)
 	if !rep.converged {
@@ -1324,7 +1481,7 @@ func Identity(sp trace.Span, tr trace.Tracer, w who, x string) {
 			want[i+1] = strings.TrimSpace(l)
 		}
 	}
-	const planted = 62
+	const planted = 74
 	if len(want) != planted {
 		t.Fatalf("the fixture has %d planted leaks, want %d", len(want), planted)
 	}

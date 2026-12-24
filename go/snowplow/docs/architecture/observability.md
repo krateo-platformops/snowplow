@@ -1755,7 +1755,8 @@ A record gains the field for every logger, including a derived one (`log.With`, 
 the one place that stores identity: to find who hit an error, join the line's trace id to the
 audit record. `internal/redact`'s guard fails on an identity attribute, and the log handler
 takes the identity out of the forms the apiserver and authn write in the text of an error.
-The routes this doesn't cover, such as klog, are listed in #1223. A service account's name
+The routes this doesn't cover are listed in #1223; what the Kubernetes client libraries write is
+in *What client-go logs*. A service account's name
 isn't identity here and stays in error text, and `key_hash` stays on lines (Diego's ruling on
 #1199).
 
@@ -1836,7 +1837,7 @@ Enforcement: `TestS453_NoLoggedValueIsUpstreamStatusText` fails the build when a
 
 The text is also followed by its ORIGIN, over the whole module: `TestLogGuard_NoOutputCarriesAnAPIServersTextOrABody` fails the build when the message of an API server's answer, or a body (a request's, a stage's payload, an answer's), reaches a log line, a print, a span (attribute, error, event, name, status), a metric label, a debug variable or a panic, also after it was copied into a new error or string. It does not follow the reason or the evaluation error of an access review; the one line that has them is covered by its own test, `TestAccessReview_ItsExplanationIsNotLogged`. Wrap an error with `%w`, never `%s` or `%v`, when it can end on a line: `redact.UpstreamErr` finds the Status through `%w` only. Write a body as its length and `redact.Digest`. The names a role binding carries (its subjects, its role) are identities: no key, field or local of that kind may be logged.
 
-The three lines of the prewarm seed (`prewarm.engine.seed.not_served`, `prewarm.engine.seed.expected_deny`, `prewarm.engine.seed.operational_failure`) name the step that failed in `stage`: `apiref`, `widget_data`, `resources_refs`, `validate`, or `none` when the failure was outside a widget's steps.
+The three lines of the prewarm seed (`prewarm.engine.seed.not_served`, `prewarm.engine.seed.expected_deny`, `prewarm.engine.seed.operational_failure`) name the step that failed in `stage`: `apiref`, `widget_data`, `resources_refs`, `validate`, or `none` when the failure was outside a widget's steps. On `apiref`, `apiref` is the RESTAction, `<namespace>/<name>`; which of ITS stages failed is on that RESTAction's own line (`api call response failure`).
 
 An alert outside this repository depends on `prewarm.seed_loopback_token_unavailable` (WARN): it matches the message and an `err` string that begins with `authn returned 401: ` or `authn returned 403: `, authn's refusal of snowplow's own token exchange. A test holds the message, the level and that beginning. The line has `work_origin` `unknown` on purpose: one exchange serves every prewarm stage that waits for it.
 
@@ -1847,9 +1848,22 @@ Lines that say less than their error does:
 | line | what it carries |
 |---|---|
 | `api stage had per-item errors (continuing)` (DEBUG) | `failed_items`, the number of items that failed, and `err` of the first one in item order (the group, or the string of an own fault). Most failures also have a line of their own at the place they happen (`api call response failure`, `in-process resolve failed` and others); a write that a dry run does not execute has none |
-| `SelfSubjectAccessReviews result` (DEBUG, cache off) | `verb`, `group`, `resource`, `namespace`, `allowed`, `denied`, and a keyed digest of the two texts an authorizer may add (`reason_digest`, `evaluation_error_digest`) |
-| `otel export/sdk error` (WARN) | what failed, without the collector's answer, which can quote what was sent: a failed dial, an ended context, or `the collector at <url> answered 404 Not Found`. Any other text is withheld and given as a digest |
+| `SelfSubjectAccessReviews result` (DEBUG, cache off) | `verb`, `group`, `resource`, `namespace`, `name` (`[redacted]` for a person's credential Secret), `path`, `allowed`, `denied`, and a keyed digest of the two texts an authorizer may add (`reason_digest`, `evaluation_error_digest`) |
+| `otel export/sdk error` (WARN) | what failed, without the collector's answer, which can quote what was sent: a failed dial, an ended context, `the collector at <url> answered 404 Not Found`, or `the collector rejected 3 logs` (**3 audit records are lost**; `spans` and `metric data points` likewise). Any other text is withheld and given as a digest |
 | `otel sdk warning`, `otel sdk error` (WARN) | the SDK's own constant text in `what`, and those of its values that are numbers. `"what":"dropped log records","dropped":N` means that **N audit records are lost**: the collector did not take them in time and the queue was full |
+
+#### What client-go logs (#1684)
+
+The Kubernetes client libraries log through klog. `internal/clientgolog` takes all of it into the JSON log, where the API server's text is withheld. klog's verbosity is unchanged (0).
+
+| line | what it carries |
+|---|---|
+| `client-go error` (ERROR), `client-go warning` (WARN), `client-go message` (INFO) | `what`, the library's constant text (`Failed to watch`, `Warning: watch ended with error`); `source`, the file and line in the library; `err`, the group when a Status is behind it, else its type and a digest; `values`, numbers and the library's own names (`reflector`, `type`). Any other value is withheld. A line the library formatted itself is withheld whole, and `source` says which it is |
+| `client-go warning` with `"what":"slow: <operation>"` | an operation that took longer than the library's threshold, and `total_ms` |
+| `the API server's answer has a warning` (WARN) | that an answer had a `Warning` header, and a digest of its text |
+| `prewarm.configvars.watch.error`, `audit.namespaces.watch.error` (ERROR) | a failed list or watch of these two informers: `err` and `effect` |
+
+These lines were plain text on stderr, written whatever `LOG_LEVEL` was. What reports a problem is now WARN or ERROR, so `LOG_LEVEL=warn` keeps it; a `client-go message` is dropped there.
 
 ### Failure lines: logged again only when they change (#711, #1476, #1569)
 

@@ -27,14 +27,14 @@ func TestSeedLines_NameTheFailedStepAndTheOrigin(t *testing.T) {
 	defer engineLatchTestMu.Unlock()
 	const denied, failed, notServed = "prewarm.engine.seed.expected_deny", "prewarm.engine.seed.operational_failure", "prewarm.engine.seed.not_served"
 	for _, c := range []struct {
-		name, line, stage string
-		err               error
+		name, line, stage, apiRef string
+		err                       error
 	}{
-		{"deny in the apiRef", denied, "apiref", cache.WrapResolveStage(cache.ResolveStageApiRef, "resolve apiRef", deny403())},
-		{"deny outside the steps", denied, "none", deny403()},
-		{"failure in the schema check", failed, "validate", cache.WrapResolveStage(cache.ResolveStageValidate, "validate status", opErr())},
-		{"failure outside the steps", failed, "none", opErr()},
-		{"type not served, in the apiRef", notServed, "apiref", cache.WrapResolveStage(cache.ResolveStageApiRef, "resolve apiRef", &dynamic.NotServedError{GVR: engineSeedWidgetGVR})},
+		{"deny in the apiRef", denied, "apiref", "ns/ra-1", &cache.ResolveStageError{Stage: cache.ResolveStageApiRef, Prefix: "resolve apiRef", APIRef: "ns/ra-1", Err: deny403()}},
+		{"deny outside the steps", denied, "none", "", deny403()},
+		{"failure in the schema check", failed, "validate", "", cache.WrapResolveStage(cache.ResolveStageValidate, "validate status", opErr())},
+		{"failure outside the steps", failed, "none", "", opErr()},
+		{"type not served, in the apiRef", notServed, "apiref", "ns/ra-1", &cache.ResolveStageError{Stage: cache.ResolveStageApiRef, Prefix: "resolve apiRef", APIRef: "ns/ra-1", Err: &dynamic.NotServedError{GVR: engineSeedWidgetGVR}}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			drainSingletonPending()
@@ -52,6 +52,9 @@ func TestSeedLines_NameTheFailedStepAndTheOrigin(t *testing.T) {
 			}
 			if rec["stage"] != c.stage {
 				t.Errorf("RED: stage %v, want %q", rec["stage"], c.stage)
+			}
+			if rec["apiref"] != c.apiRef {
+				t.Errorf("RED: apiref %v, want the RESTAction of the failed step, %q", rec["apiref"], c.apiRef)
 			}
 			if rec["work_origin"] != workorigin.PrewarmReseed {
 				t.Errorf("RED: work_origin %v, want the one of the pass, %q", rec["work_origin"], workorigin.PrewarmReseed)
