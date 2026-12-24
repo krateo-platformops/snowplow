@@ -413,9 +413,16 @@ without an iterator that got a 404:
 ```
 
 - A stage without an iterator adds one entry.
-- A stage with an iterator adds one entry for each item that failed, in the order of the
-  items. Items that succeeded add nothing, and an entry has no field for its item.
-- If nothing failed, the key is absent.
+- A stage with an iterator adds one entry for each item that failed. Items whose call could
+  not be built (`InvalidPath`, `TemplateError`) come first, then the other failed items, each
+  group in the order of the items. Items that succeeded add nothing, and an entry has no
+  field for its item.
+- A failure of the stage as a whole adds one entry, however many items it has: its iterator
+  failed, or it is a write stage with a `userAccessFilter`.
+- If nothing failed, the key is absent. The reverse is not true. An absent key does not prove
+  that a write was sent: one that was skipped because the stage it depends on failed
+  ([below](#a-write-stage-waits-for-the-stage-it-depends-on)) adds no entry. The header
+  `X-Snowplow-Stage-Outcomes` lists every stage that did not succeed.
 - Stages that share an `errorKey`, or that declare none and so share `error`, add to the same
   list.
 
@@ -428,7 +435,12 @@ An entry is an object or a text:
 |---|---|
 | a `Status` object with `code`, `reason` and `message` (`reason` can be missing) | the endpoint answered with an error, could not be reached or did not answer in time; Snowplow itself answered with a 403 or a 404; the call was refused before it was sent (`InvalidPath`, `TemplateError`, `NotSent`, `DestinationRefused`) |
 | an object with only `reason` and `message` | a write stage in a [dry run](../docs/howto-frontend-call-dryrun-raw.md) (`StageNotExecuted`), or a `userAccessFilter` on a write stage |
-| a text | the stage could not be computed (its iterator or an `access` field failed); a write that background work or an export did not send; a discovery document of this cluster (such as `/apis` or `/apis/<group>/<version>`) that could not be read, also when it is a 404; an error inside Snowplow, such as a stage's `filter` that failed on data Snowplow already held |
+| a text | the stage could not be computed (its iterator or an `access` field failed); a write that background work or an export did not send; a failed read of `/api`, `/apis`, `/api/<version>` or `/apis/<group>/<version>` of this cluster, also when it is a 404 (a missing `/apis/<group>` gives a `Status`); a `resolve: true` stage whose `RESTAction` or widget could not be resolved, also when the caller may not read it or it does not exist; an error inside Snowplow, such as a stage's `filter` that failed on data Snowplow already held |
+
+Two exceptions to the last row. If the time for the request ran out during a read or a
+`resolve: true`, the entry is a `Status` with code 504. If a `resolve: true` stage names an
+object that does not exist, the entry can also be a `Status` with code 404: Snowplow gives that
+answer when its own copy of the data shows that the object is missing and the caller may read it.
 
 This top-level `filter` tests the code. It works with and without an iterator, and for a text
 entry, which counts as code 0:
