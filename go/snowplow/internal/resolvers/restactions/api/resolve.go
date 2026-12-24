@@ -805,11 +805,12 @@ func (r *resolveRun) emptyPlan(id string, apiCall *templates.API) {
 // resolved. It replaces the inline P5f+P5g+P5h block verbatim: the request
 // options are rendered (renderRequestOptions; none valid → emptyPlan + an empty
 // return, which the orchestrator treats as C-3), then the Ship D.5
-// cluster-list collapse (rebinding tmp + setting the st timing fields), then
+// cluster-list collapse (shared: the one read behind the calls, nil when each
+// reads on its own; it also sets the st timing fields), then
 // the 0.30.92 lazy informer register. st is the per-stage timing struct (a
 // loop-local value, passed by pointer) — its ClusterList* fields are written
 // here exactly as before. Returns tmp (possibly empty for C-3).
-func (r *resolveRun) collapseOrFanoutPlan(provCtx context.Context, id string, apiCall *templates.API, ep endpoints.Endpoint, elems []any, st *cache.PIPStageTiming) []httpcall.RequestOptions {
+func (r *resolveRun) collapseOrFanoutPlan(provCtx context.Context, id string, apiCall *templates.API, ep endpoints.Endpoint, elems []any, st *cache.PIPStageTiming) (tmp []httpcall.RequestOptions, shared *sharedList) {
 	// #1112 D2 — the #288 shape guard judges the path only when the stage dials
 	// this cluster's apiserver (the provenance runStage marked on provCtx); a
 	// write item any guard refuses is a stage failure with its reason, never a
@@ -818,19 +819,19 @@ func (r *resolveRun) collapseOrFanoutPlan(provCtx context.Context, id string, ap
 	r.failRefusedItems(id, apiCall, &ep, skips)
 	if len(tmp) == 0 {
 		r.emptyPlan(id, apiCall)
-		return tmp
+		return tmp, nil
 	}
 
 	// Ship D.5 (0.30.152) — cluster-list-when-allowed iterator
 	// collapse. When the RA opts in AND the requester holds
 	// cluster-scope `list` on the target GVR AND
-	// cache + Ship B snapshot are ready, attemptClusterListCollapse
-	// pre-dispatches a SINGLE cluster-scope LIST, validates its
-	// shape (AC-D5.14), Puts the envelope under the identity-free
-	// apistage key, and returns a 1-element tmp slice. The existing
-	// worker loop then runs apistageContentServe which Get-hits the
-	// cache + applies the per-user gateContentEnvelope narrowing —
-	// no double-dispatch, no special-case in the worker.
+	// cache + Ship B snapshot are ready AND the type's list in all
+	// namespaces is in the content store, the elements share ONE read
+	// of it. #2018 — the stage's calls stay as they are: each worker
+	// takes the objects of its own namespace out of the shared read
+	// (sharedList) and records its own dependency, so neither the
+	// answer nor the page's dependencies reach beyond the namespaces
+	// the elements name.
 	//
 	// Default-off + RBAC-deny + shape-fail all yield
 	// useClusterList=false; tmp keeps its iterator fan-out and the
@@ -851,7 +852,7 @@ func (r *resolveRun) collapseOrFanoutPlan(provCtx context.Context, id string, ap
 	st.ClusterListAttempted = true
 	if newTmp, useClusterList, denyGate := attemptClusterListCollapse(
 		provCtx, r.log, apiCall, r.dict, ep, r.apistageStore, r.apistageEnabled); useClusterList {
-		tmp = newTmp
+		shared = &sharedList{call: newTmp[0]}
 		st.ClusterListUsed = true
 		st.ClusterListDenyGate = denyGate // 0 on success
 	} else {
@@ -889,7 +890,7 @@ func (r *resolveRun) collapseOrFanoutPlan(provCtx context.Context, id string, ap
 	if targetsOwnCluster(provCtx) {
 		lazyRegisterInnerCallPaths(r.ctx, r.log, tmp)
 	}
-	return tmp
+	return tmp, shared
 }
 
 // stageCtx is the per-STAGE mutable bundle: the values that are re-created
@@ -913,6 +914,8 @@ type stageCtx struct {
 	wireVerbose bool
 	ep          endpoints.Endpoint
 	calls       []httpcall.RequestOptions
+	// shared is the one read behind the calls (#2018), nil when each reads on its own.
+	shared *sharedList
 	// filterCode is the stage's filter, compiled once for all its items (#1915).
 	filterCode func() (*gojq.Code, error)
 	// thirdPartyDial: this stage's dial carries nothing of the requester, so a
@@ -1021,7 +1024,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 	// resourcesFrom returned [] → 0-count regression on the
 	// multi-stage compositions-list RA.
 	listGVR, listOK := k8sListGVR(call.Path)
-	servedGVR, _, _, servedOK := cache.ParseAPIServerPathToDep(call.Path)
+	servedGVR, servedNS, _, servedOK := cache.ParseAPIServerPathToDep(call.Path)
 	hOpts := jsonHandlerOptions{
 		key:         id,
 		out:         dict,
@@ -1216,7 +1219,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			// content), and the UAF refilter still runs downstream. Only a
 			// STORED UAF stage is served un-narrowed for the refilter alone.
 			uafContent := apiCall.UserAccessFilter != nil && r.opts.Provenance != ProvenanceCallerSupplied
-			gatedVal, served, ok, fallCtx, cerr := apistageContentServe(gctx, r.apistageStore, call, uafContent)
+			gatedVal, served, ok, fallCtx, cerr := sc.shared.serve(gctx, r.apistageStore, call, servedGVR, servedNS, uafContent)
 			if isRegateDenied(cerr) {
 				r.noteRefusedList(gctx, id, call) // #1883: refused from the RBAC rules, so no edge
 				// #961 — the requester may not make this LIST: the same answer,
@@ -2289,7 +2292,7 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 	// register (the stageTiming.ClusterList* fields are written inside). An
 	// empty tmp (every item refused) is C-3 (emptyPlan ran inside) — the
 	// orchestrator owns the recordStageTiming()+continue.
-	tmp := r.collapseOrFanoutPlan(provCtx, id, apiCall, ep, elems, &stageTiming)
+	tmp, shared := r.collapseOrFanoutPlan(provCtx, id, apiCall, ep, elems, &stageTiming)
 	st.planned(apiCall.DependsOn != nil && ptr.Deref(apiCall.DependsOn.Iterator, "") != "",
 		isSA || apiCall.EndpointRef == nil, len(tmp))
 	if len(tmp) == 0 {
@@ -2349,8 +2352,8 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 	itemErrs := newStageSlots(len(tmp))
 
 	// Ship 0.30.192 — record iterator fan-out cost. tmp slice
-	// length is the call count (1 after cluster-list collapse,
-	// N per-NS after the iterator path); iterStart anchors the
+	// length is the call count (also when the calls share one
+	// read, #2018: ClusterListUsed says so); iterStart anchors the
 	// wall-clock that g.Wait() closes below.
 	stageTiming.IteratorCalls = len(tmp)
 	iterStart := time.Now()
@@ -2377,6 +2380,7 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 		wireVerbose: wireVerbose,
 		ep:          ep,
 		calls:       tmp,
+		shared:      shared,
 		filterCode:  stageFilterCode(apiCall.Filter),
 		// #1221 — PROVENANCE, never endpoint shape: a held credential is the SA or
 		// the requester's own clientconfig, and #1025 keeps a named ref off every

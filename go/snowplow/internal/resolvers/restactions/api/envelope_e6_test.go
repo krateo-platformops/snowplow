@@ -75,6 +75,7 @@ var e6Registry = map[string]e6Class{
 	"api.marshalAsList":                   e6Builder,
 	"api.marshalAsListRaw":                e6Builder,
 	"api.dispatchViaInternalRESTConfig":   e6Builder, // branch C live LIST, normalised (#676)
+	"api.namespacePart":                   e6Builder, // one namespace of a shared read (#2018)
 	"api.normaliseListEnvelope":           e6Builder, // jsonHandlerCore: every GET LIST incl. the fall-through (#676 C2(a))
 	"cache.ListServableEnvelopeJSONWhere": e6Builder, // branch C informer serve (#676)
 	"api.parseListEnvelope":               e6Decoder,
@@ -215,6 +216,18 @@ func e6Table(t *testing.T) []e6Row {
 					t.Fatal("not served")
 				}
 				return v
+			}},
+		{"one namespace of a shared read, and a namespace without objects",
+			[]string{"api.namespacePart"}, func(t *testing.T) any {
+				v, ok := serveParsedListEnvelope(cluster(t))
+				l := &sharedList{}
+				if !ok || !l.split(v) {
+					t.Fatal("not served")
+				}
+				if part := l.namespacePart("no-such-namespace"); !reflect.DeepEqual(e6Keys(t, part), listenvelope.Keys()) {
+					t.Errorf("an empty part has the keys %v", e6Keys(t, part))
+				}
+				return l.namespacePart(items[0].GetNamespace())
 			}},
 		{"jsonHandlerCore normalisation of a live apiserver List (the httpcall.Do fall-through)",
 			[]string{"api.normaliseListEnvelope"}, func(t *testing.T) any {

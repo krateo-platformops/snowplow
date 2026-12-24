@@ -65,12 +65,12 @@ type PIPStageTiming struct {
 	ClusterListAttempted bool `json:"cl_attempt"`
 
 	// ClusterListUsed reports the outcome of the gate: true means the
-	// helper returned useClusterList=true and tmp was collapsed to a
-	// single cluster-scope call. False means a deny — see
+	// helper returned useClusterList=true and the stage's calls are served
+	// from a single cluster-scope read (#2018). False means a deny — see
 	// ClusterListDenyGate.
 	ClusterListUsed bool `json:"cl_used"`
 
-	// ClusterListDenyGate is the gate number (1-9) that triggered the
+	// ClusterListDenyGate is the gate number (1-11) that triggered the
 	// false return from attemptClusterListCollapse — see cluster_list.go.
 	// 0 means no deny (gate passed, ClusterListUsed=true) OR the helper
 	// was not attempted. Values:
@@ -86,12 +86,13 @@ type PIPStageTiming struct {
 	//       calls with a GET they are not (#1011)
 	//   10 — the stage's endpoint is not snowplow's own cluster (#1017);
 	//       checked before 9 (own cluster first, then the verb)
+	//   11 — the elements name one namespace: its own list is one read already
+	//       (#2018); checked after 4
 	ClusterListDenyGate int `json:"cl_deny_gate"`
 
 	// IteratorCalls is the number of inner-call elements the bounded
-	// errgroup dispatched for this stage. For a cluster-list-collapsed
-	// stage this is 1. For a per-NS iterator path with no collapse, this
-	// is the number of namespaces matched by the iterator query.
+	// errgroup dispatched for this stage: one per element of the iterator,
+	// also when they share one cluster-scope read (ClusterListUsed).
 	IteratorCalls int `json:"iter_calls"`
 
 	// IteratorElapsedMs is the wall-clock from g.SetLimit() to

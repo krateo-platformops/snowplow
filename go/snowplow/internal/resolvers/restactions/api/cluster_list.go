@@ -4,15 +4,17 @@
 // When an RA opts in (spec.api[].clusterListWhenAllowed=true) AND the
 // requester holds cluster-scope `list` on the target GVR AND the cache
 // is enabled AND the Ship B typed-RBAC snapshot is published, the
-// per-namespace iterator fan-out is collapsed to a SINGLE cluster-scope
-// LIST against /apis/<g>/<v>/<resource>. Everything else (cache key
+// per-namespace iterator elements are READ by a SINGLE cluster-scope
+// LIST against /apis/<g>/<v>/<resource>. Since #2018 that list replaces only
+// the reads: every element is served the part of it in its own namespace
+// (shared_list.go). Everything else (cache key
 // derivation, identity-free apistage L1 entry, gateContentEnvelope
 // per-user narrowing) flows through the existing F1 content layer.
 //
 // The decision is taken in `attemptClusterListCollapse` BEFORE the
 // resolver's bounded errgroup. On success the helper returns ONE
-// httpcall.RequestOptions (path = cluster-scope form) that the existing
-// worker loop runs through apistageContentServe — the first dispatch
+// httpcall.RequestOptions (path = cluster-scope form) that the stage's
+// first worker runs through apistageContentServe — the first dispatch
 // populates the cache, every subsequent cluster-list-permitted user
 // gets a content hit.
 //
@@ -116,21 +118,19 @@ var clusterListCollapseEnabled = true
 
 // attemptClusterListCollapse decides whether the per-stage iterator
 // fan-out can be collapsed to a single cluster-scope LIST and, when so,
-// returns the replacement []httpcall.RequestOptions slice — a single
+// returns the one call that reads for all of them — a single
 // element whose Path is the cluster-scope form (no /namespaces/<x>/
-// segment). The caller (resolve.go) substitutes this for the iterator's
-// fan-out tmp slice; the existing bounded errgroup + apistageContentServe
-// pipeline then runs over the single element and populates the
-// identity-free apistage L1 entry on the miss path. Subsequent
-// cluster-list-permitted users hit the cache.
+// segment). The caller (resolve.go) keeps the iterator's own calls and hands
+// them this one as their shared read (sharedList, #2018): it goes through
+// apistageContentServe once, and each call takes the objects of its own
+// namespace. Subsequent cluster-list-permitted users hit the cache.
 //
 // Returns (newTmp, useClusterList, denyGate):
 //
 //   - useClusterList==false — gate denied (no opt-in, cache disabled,
 //     snapshot pre-readiness, RBAC deny, GVR derivation failed, or shape
 //     check failed). The caller keeps its existing iterator tmp slice.
-//   - useClusterList==true  — newTmp is a one-element slice; the caller
-//     replaces tmp.
+//   - useClusterList==true  — newTmp is a one-element slice: the shared read.
 //
 // denyGate is the 0.30.192 instrumentation seam (purely additive, no
 // behaviour change): 0 means the gate passed (useClusterList==true);
@@ -160,6 +160,8 @@ var clusterListCollapseEnabled = true
 //  4. GVR derivation: deriveTargetGVRForClusterList parses the first
 //     iterator element's resolved Path → (GVR, ns, name); succeeds only
 //     when the original path was namespace-scoped.
+//  11. More than one namespace (#2018): elements that all name the same
+//     namespace need one list of that namespace, not one of every namespace.
 //  5. RBAC permission: rbac.EvaluateRBAC with Verb="list", Namespace=""
 //     against the derived (group, resource) tuple returns permit==true.
 //
@@ -243,13 +245,19 @@ func attemptClusterListCollapse(
 	// #602/#618 — the derivation also yields the CANONICAL query every element
 	// carries; a heterogeneous or not-in-process-applicable query declines
 	// here, so the per-NS path keeps each element's query intact.
-	gvr, query, derivedOK := deriveClusterListTarget(ctx, log, apiCall, dict)
+	gvr, query, namespaces, derivedOK := deriveClusterListTarget(ctx, log, apiCall, dict)
 	if !derivedOK {
 		log.Debug("cluster_list.gate_deny.gvr_derivation_failed",
 			slog.String("subsystem", "cache"),
 			slog.String("ra_stage", apiCall.Name),
 		)
 		return nil, false, 4
+	}
+
+	// Gate 11 (#2018): one namespace is one read already, and a far smaller one.
+	// "None or one element" is the usual way to write a condition.
+	if namespaces < 2 {
+		return nil, false, 11
 	}
 
 	// Gate 5: RBAC permission. cluster-scope list on the target GVR.
@@ -787,7 +795,7 @@ func deriveTargetGVRForClusterList(
 	apiCall *templates.API,
 	dict map[string]any,
 ) (schema.GroupVersionResource, bool) {
-	gvr, _, ok := deriveClusterListTarget(ctx, log, apiCall, dict)
+	gvr, _, _, ok := deriveClusterListTarget(ctx, log, apiCall, dict)
 	return gvr, ok
 }
 
@@ -799,18 +807,20 @@ func deriveTargetGVRForClusterList(
 // declines the collapse: the per-NS iterator then dispatches each element with
 // its own query intact. Before #602 the collapse rebuilt the path from the GVR
 // alone and silently discarded the selector.
+//
+// namespaces is how many different namespaces the elements name (#2018).
 func deriveClusterListTarget(
 	ctx context.Context,
 	log *slog.Logger,
 	apiCall *templates.API,
 	dict map[string]any,
-) (schema.GroupVersionResource, string, bool) {
+) (target schema.GroupVersionResource, query string, namespaces int, ok bool) {
 	if apiCall.DependsOn == nil || apiCall.DependsOn.Iterator == nil {
-		return schema.GroupVersionResource{}, "", false
+		return schema.GroupVersionResource{}, "", 0, false
 	}
 	iter := *apiCall.DependsOn.Iterator
 	if iter == "" {
-		return schema.GroupVersionResource{}, "", false
+		return schema.GroupVersionResource{}, "", 0, false
 	}
 
 	// Walk ALL elements (no early-exit, no sampling cap). Element 0 sets the
@@ -819,6 +829,7 @@ func deriveClusterListTarget(
 	// the remaining elements are drained without further work.
 	var ref schema.GroupVersionResource
 	var refQuery string
+	named := map[string]struct{}{}
 	have := false
 	diverged := false
 	// #638 — the SAME iterator contract the dispatch plan uses
@@ -831,13 +842,14 @@ func deriveClusterListTarget(
 		if diverged {
 			break
 		}
-		gvr, query, ok := clusterListElementTargetWith(pt, sa)
+		gvr, query, ns, ok := clusterListElementTargetWith(pt, sa)
 		if !ok {
 			// cluster-scope / by-name / empty / jq|parse error / a query the
 			// cluster call cannot carry → collapse-unsafe.
 			diverged = true
 			continue
 		}
+		named[ns] = struct{}{}
 		if !have {
 			ref, refQuery, have = gvr, query, true
 			continue
@@ -855,9 +867,9 @@ func deriveClusterListTarget(
 			slog.Bool("diverged", diverged),
 			redact.UpstreamErr(probeErr),
 		)
-		return schema.GroupVersionResource{}, "", false
+		return schema.GroupVersionResource{}, "", 0, false
 	}
-	return ref, refQuery, true
+	return ref, refQuery, len(named), true
 }
 
 // gvrForClusterListElement resolves apiCall.Path against ONE iterator element
@@ -879,12 +891,13 @@ func gvrForClusterListElement(pathTmpl string, element any) (schema.GroupVersion
 // canonical query as the CLUSTER-scope call would carry it (#602). ok=false
 // when that query cannot be applied in process on a cluster path.
 func clusterListElementTarget(pathTmpl string, element any) (schema.GroupVersionResource, string, bool) {
-	return clusterListElementTargetWith(pathtemplate.Compile(pathTmpl), element)
+	gvr, query, _, ok := clusterListElementTargetWith(pathtemplate.Compile(pathTmpl), element)
+	return gvr, query, ok
 }
 
 // clusterListElementTargetWith is clusterListElementTarget with the stage path
-// already compiled.
-func clusterListElementTargetWith(pt *pathtemplate.Template, element any) (schema.GroupVersionResource, string, bool) {
+// already compiled, plus the namespace the element names.
+func clusterListElementTargetWith(pt *pathtemplate.Template, element any) (schema.GroupVersionResource, string, string, bool) {
 	// #1123 — the same render as the dial (createRequestOption), so the probe
 	// reads the path that would be sent. A refused path is not a jq error: it
 	// is simply not a collapsible LIST.
@@ -895,26 +908,26 @@ func clusterListElementTargetWith(pt *pathtemplate.Template, element any) (schem
 		if !pathtemplate.IsRefused(jqErr) {
 			bumpNondialJQError(nondialClusterListGVRProbe)
 		}
-		return schema.GroupVersionResource{}, "", false
+		return schema.GroupVersionResource{}, "", "", false
 	}
 	if resolvedPath == "" || strings.Contains(resolvedPath, "${") {
-		return schema.GroupVersionResource{}, "", false
+		return schema.GroupVersionResource{}, "", "", false
 	}
 	// #1123 — only a path the dial would plan: an element whose path the guard
 	// refuses (an escaped value in an apiserver path, a DNS-invalid namespace)
 	// is not a list this element would read.
 	if ok, _ := validInterpolatedPath(resolvedPath, http.MethodGet); !ok {
-		return schema.GroupVersionResource{}, "", false
+		return schema.GroupVersionResource{}, "", "", false
 	}
 	gvr, ns, name, parseOK := cache.ParseAPIServerPathToDep(resolvedPath)
 	if !parseOK || ns == "" || name != "" {
-		return schema.GroupVersionResource{}, "", false
+		return schema.GroupVersionResource{}, "", "", false
 	}
 	q := planListQuery(resolvedPath, true, false)
 	if !q.applicable {
-		return schema.GroupVersionResource{}, "", false
+		return schema.GroupVersionResource{}, "", "", false
 	}
-	return gvr, q.canon, true
+	return gvr, q.canon, ns, true
 }
 
 // buildClusterListCall constructs the single cluster-scoped LIST

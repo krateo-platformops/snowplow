@@ -444,13 +444,11 @@ func TestIssue1883_R4_AMixedFanOut(t *testing.T) {
 				t.Errorf("stage value %s", v)
 			}
 			// The requester of the whole list: warm the cluster-wide cell, then fan out
-			// again. Whatever the plan became, nothing it read is without an edge.
+			// again. With and without the shared read, the cell depends on the
+			// namespaces it names and on nothing else (#2018).
 			w.resolve(u375, "L1_1883_r4w", nil, list1883("ra", p1883Widgets))
 			got = w.resolve(u375, "L1_1883_r4all", nil, stage())
 			want := []string{"widgets/team-a/*", "widgets/team-b/*", "widgets/team-c/*"}
-			if collapse {
-				want = []string{"widgets//*"}
-			}
 			if strings.Join(got.edges, " ") != strings.Join(want, " ") || got.unread != "" {
 				t.Errorf("cluster-wide requester: edges %v (noted %q), want %v", got.edges, got.unread, want)
 			}

@@ -510,7 +510,7 @@ func TestIssue1017_R4_AnOwnClusterIteratorStillCollapses(t *testing.T) {
 	ResetClusterListAsyncStateForTest()
 	t.Cleanup(ResetClusterListAsyncStateForTest)
 	read := &templates.API{Name: "own", Path: `${ "/apis/widgets.krateo.io/v1/namespaces/" + .ns + "/widgets" }`,
-		Verb: ptr.To(http.MethodGet), DependsOn: &templates.Dependency{Iterator: ptr.To(`[{"ns":"team-a"}]`)},
+		Verb: ptr.To(http.MethodGet), DependsOn: &templates.Dependency{Iterator: ptr.To(`[{"ns":"team-a"},{"ns":"team-b"}]`)},
 		ContinueOnError: ptr.To(true), ErrorKey: ptr.To("ownErr")}
 	contentKey := cache.ComputeKey(contentKeyInputs(f1WidgetsGVR, "", ""))
 	call := buildClusterListCall(read, endpoints.Endpoint{}, f1WidgetsGVR)

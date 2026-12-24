@@ -212,6 +212,9 @@ var cacheAllow443 = map[string]cacheClass443{
 	"ContentCoordinateMovedSince": readOnly443,
 	// #765 — the content stamp: pure seq reads/compares.
 	"ContentStampCovers": readOnly443, "RefreshTriggerAsOf": readOnly443,
+	// #2018 — one list read for several elements: a ctx builder with a sink of its own, and
+	// what that sink holds noted on the resolve's own sinks.
+	"BeginSharedListRead": readOnly443, "SharedListRead.NoteFor": gatedInCache443,
 	// #1928 — the age of a content copy, compared and noted on the resolve's own sinks.
 	"AcceptContentCopy": readOnly443, "NoteContentAsOf": readOnly443, "CopyAgesFromContext": readOnly443,
 	"ContentTypeChanged":         readOnly443, // #1921: a seq compare

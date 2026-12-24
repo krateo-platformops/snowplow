@@ -179,7 +179,7 @@ func TestClusterListCollapsePut_RecordsDepEdges(t *testing.T) {
 		Path: `${ "/apis/widgets.krateo.io/v1/namespaces/" + .ns + "/widgets" }`,
 		Verb: ptr.To(http.MethodGet),
 		DependsOn: &templates.Dependency{
-			Iterator: ptr.To(`[{"ns":"team-a"}]`),
+			Iterator: ptr.To(`[{"ns":"team-a"},{"ns":"team-b"}]`),
 		},
 	}
 
