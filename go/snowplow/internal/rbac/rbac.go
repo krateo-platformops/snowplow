@@ -149,11 +149,20 @@ func selfSubjectAccessReview(ctx context.Context, check EvaluateOptions) (ok boo
 		Create(ctx, &selfCheck, metav1.CreateOptions{}) // #1115: the request's page budget
 	if err != nil {
 		log.ErrorContext(ctx, "unable to perform SelfSubjectAccessReviews",
-			slog.Any("selfCheck", selfCheck), redact.UpstreamErr(err)) // #1684
+			slog.String("verb", check.Verb), slog.String("group", check.Group),
+			slog.String("resource", check.Resource), slog.String("namespace", check.Namespace),
+			redact.UpstreamErr(err)) // #1684
 		return false, fmt.Errorf("%w: %w", ErrReviewUnavailable, err)
 	}
 
-	log.Debug("SelfSubjectAccessReviews result", slog.Any("response", resp))
+	// The verdict, and a digest of the two texts an authorizer may add: they can
+	// name a binding, its role and the people it is for.
+	log.DebugContext(ctx, "SelfSubjectAccessReviews result",
+		slog.String("verb", check.Verb), slog.String("group", check.Group),
+		slog.String("resource", check.Resource), slog.String("namespace", check.Namespace),
+		slog.Bool("allowed", resp.Status.Allowed), slog.Bool("denied", resp.Status.Denied),
+		slog.String("reason_digest", redact.Digest(resp.Status.Reason)),
+		slog.String("evaluation_error_digest", redact.Digest(resp.Status.EvaluationError)))
 
 	return resp.Status.Allowed, nil
 }

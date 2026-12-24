@@ -7,10 +7,10 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-	"unicode/utf8"
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/http/response"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	"sigs.k8s.io/yaml"
 )
 
@@ -47,7 +47,7 @@ func (r *convertHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 
 	if toJSON {
 		log.Debug("converting data to JSON", slog.String("contentType", contentType),
-			slog.String("data", truncate(body, 128)))
+			slog.Int("bytes", len(body)), slog.String("digest", redact.Digest(string(body))))
 
 		dat, err := yaml.YAMLToJSON(body)
 		if err != nil {
@@ -64,7 +64,7 @@ func (r *convertHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 
 	if toYAML {
 		log.Debug("converting data to YAML", slog.String("contentType", contentType),
-			slog.String("data", truncate(body, 128)))
+			slog.Int("bytes", len(body)), slog.String("digest", redact.Digest(string(body))))
 
 		dat, err := yaml.JSONToYAML(body)
 		if err != nil {
@@ -80,18 +80,4 @@ func (r *convertHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 
 	response.NotAcceptable(wri,
 		fmt.Errorf("unsupported content type '%s' use 'application/json' or 'application/x-yaml'", contentType))
-}
-
-func truncate(data []byte, limit int) string {
-	str := string(data) // Converte i byte in stringa
-
-	// Conta i caratteri UTF-8 (rune)
-	if utf8.RuneCountInString(str) <= limit {
-		return str
-	}
-
-	// Converte la stringa in slice di rune per evitare di troncare caratteri multibyte
-	runes := []rune(str)
-
-	return string(runes[:limit]) + "..."
 }

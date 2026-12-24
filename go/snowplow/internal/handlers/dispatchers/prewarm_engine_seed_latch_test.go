@@ -54,6 +54,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	"github.com/krateo-platformops/snowplow/internal/tracing"
 )
 
 // engineLatchTestMu serializes the tests in this file: they share the
@@ -163,11 +164,21 @@ func runSeedScopeYielding(t *testing.T,
 	seedFn func(context.Context, navWidgetEntry, string, seedScopeMode) error,
 ) seedRunResult {
 	t.Helper()
+	return runSeedScopeYieldingCtx(t, context.Background(), widgets, enumFn, seedFn)
+}
+
+func runSeedScopeYieldingCtx(t *testing.T, ctx context.Context,
+	widgets []navWidgetEntry,
+	enumFn func(schema.GroupVersionResource, string) []cache.PrewarmTarget,
+	seedFn func(context.Context, navWidgetEntry, string, seedScopeMode) error,
+) seedRunResult {
+	t.Helper()
 
 	zeroCustomerInFlight()
 
 	// Capture logs for level/event assertions.
 	buf := captureDefaultSlogForTest(t, slog.LevelInfo)
+	slog.SetDefault(slog.New(tracing.NewTraceCorrelationHandler(slog.Default().Handler())))
 
 	prevEnum := enumeratePrewarmTargetsForGVRFn
 	enumeratePrewarmTargetsForGVRFn = enumFn
@@ -185,7 +196,7 @@ func runSeedScopeYielding(t *testing.T,
 	// No restactions — drive the widget loop only (it carries the same
 	// shared classifier + latch). saEP/saRC/authnNS are inert: the seam
 	// short-circuits before any of them is dereferenced for I/O.
-	if err := seedScopeYielding(context.Background(),
+	if err := seedScopeYielding(ctx,
 		nil /* restactionRefs */, widgets,
 		endpoints.Endpoint{}, nil /* saRC */, "test-authn-ns", seedModeBoot); err != nil {
 		t.Fatalf("seedScopeYielding returned %v; want nil (per-target errors are non-fatal)", err)

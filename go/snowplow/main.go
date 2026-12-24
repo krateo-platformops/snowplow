@@ -556,7 +556,7 @@ func main() {
 	// that uses slog.InfoContext(ctx, ...) and never appeared in pod logs.
 	slog.SetDefault(log)
 	if debugMode {
-		log.Debug("environment variables", slog.Any("env", os.Environ()))
+		logEnvironment(log)
 	}
 
 	// Soft memory limit from the container's cgroup memory limit (7/8 of it),

@@ -53,6 +53,22 @@ type rbacResponse struct {
 	Unresolved []api.Unresolved `json:"unresolved,omitempty"`
 }
 
+// stageReason is an unresolved stage on the log line. The entry's message is for
+// the caller only: it can quote the API server's answer to a discovery read, or
+// the data a jq filter read (#1684).
+type stageReason struct {
+	Stage  string `json:"stage"`
+	Reason string `json:"reason"`
+}
+
+func stageReasons(unresolved []api.Unresolved) []stageReason {
+	out := make([]stageReason, len(unresolved))
+	for i, u := range unresolved {
+		out[i] = stageReason{Stage: u.Stage, Reason: u.Reason}
+	}
+	return out
+}
+
 type restActionRef struct {
 	Name      string `json:"name"`
 	Namespace string `json:"namespace"`
@@ -174,7 +190,7 @@ func RBAC() http.Handler {
 			log.WarnContext(req.Context(), "rbac: RESTAction has unresolvable stage(s); answering 422 with the partial read-set",
 				slog.String("name", name),
 				slog.String("namespace", namespace),
-				slog.Any("unresolved", unresolved))
+				slog.Any("unresolved", stageReasons(unresolved)))
 		}
 
 		if readSet == nil {
