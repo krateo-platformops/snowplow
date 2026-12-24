@@ -110,7 +110,7 @@ Each entry in the list describes one HTTP request with optional chaining, filter
 #### **api[].errorKey**
 
 * **Value:** `namespacesError`
-  A key under which any error message or exception will be stored in the result, useful for debugging or referencing errors in dependent steps.
+  The key under which this call's errors are stored in the result, useful for debugging or referencing errors in dependent steps. It holds [a list](../restactions.md#what-errorkey-holds-always-a-list), here with one entry if the call fails: read it with `.namespacesError[]?`. If the call succeeds, the key is absent.
   In addition, this value also represents the key under which Snowplow will place the error details in the resource’s status field.
 
 
@@ -121,7 +121,7 @@ When this RESTAction is executed:
 1. It sends an HTTP `GET` request to the cluster’s `/api/v1/namespaces?limit=15` endpoint.
 2. It retrieves the list of namespaces (up to 15).
 3. The response is processed using the `filter` to return only the namespace names.
-4. If the request fails, the error is stored under the `namespacesError` key, but the workflow continues due to `continueOnError: true`.
+4. If the request fails, the error is stored in a list under the `namespacesError` key, but the workflow continues due to `continueOnError: true`.
 
 ## Executing the RESTAction
 

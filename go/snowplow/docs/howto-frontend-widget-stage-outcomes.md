@@ -126,7 +126,7 @@ for both.
 
 **A type that is not installed** (#1882) reads `NotInstalled` ("denied", no notice) once
 snowplow watches the CRDs, and `NotFound` before that and on an older snowplow. The body does
-not differ: under `errorKey` there is a `404` Status with `code: 404`. A frontend that does not
+not differ: the list under `errorKey` holds a Status with `code: 404`. A frontend that does not
 know the code yet treats it as "cut / failed", which is what it shows today.
 
 ## 4. Presence: absent means complete

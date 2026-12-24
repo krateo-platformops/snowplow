@@ -32,7 +32,7 @@ joins a shared context that later calls and JQ expressions can reference.
 | `endpointRef` | Reference to an [`Endpoint`](../go/snowplow/howto/endpoints.md) Secret (server URL, auth, TLS, proxy). Absent = the Kubernetes API server. |
 | `dependsOn` | Chains this stage after another; its output is referenceable via JQ. |
 | `filter` | JQ expression applied to the response ([custom modules](./configuration.md) available). |
-| `continueOnError`, `errorKey` | Keep going on failure; where the error lands in `status`. |
+| `continueOnError`, `errorKey` | Keep going on failure; the key that gets the stage's errors, always as [a list](../go/snowplow/howto/restactions.md#what-errorkey-holds-always-a-list). |
 | `exportJwt` | Export a JWT obtained by this stage for later stages. |
 | `resolve` | When `path` points at a `RESTAction`/`Widget` CR, resolve it in-process. Opt-in: omitted means `false`, and the raw stored CR is returned. |
 | `userAccessFilter` | Dispatch the read via snowplow's ServiceAccount, then RBAC-refilter the result per item against the requesting user. CEL rules on the CRD enforce read-verb-only, no `exportJwt`, and the `resource`/`resourcesFrom` XOR. |

@@ -108,8 +108,8 @@ An export is a read. A RESTAction that declares a write stage (any verb but
 by `GET` and `POST /export` alike, on every page of the export, for every
 item of an iterator stage, and whatever the stage's `continueOnError`:
 - the write stage is refused the way background work refuses one (origin
-  `export`), and the rows of the other stages still export. Its `errorKey`
-  records `an export never sends writes: stage "<name>" verb <VERB> was not
+  `export`), and the rows of the other stages still export. The list under its
+  `errorKey` gets the text `an export never sends writes: stage "<name>" verb <VERB> was not
   sent (export, #970)`; a RESTAction filter that exports the `errorKey`
   exports that text;
 - the refusal is reported, not silent: the export response carries

@@ -35,7 +35,7 @@ writes into its jq dict:
 | key | why the resolver writes it |
 |---|---|
 | every `spec.api[].name` | the stage's output |
-| every `spec.api[].errorKey` | the stage's errors |
+| every `spec.api[].errorKey` | the stage's errors, always a list |
 | `error` | the errors of any stage that declares **no** `errorKey`; reserved only when such a stage exists |
 | `slice` | the pagination block (`page`, `perPage`, `offset`, `cursor`) |
 
