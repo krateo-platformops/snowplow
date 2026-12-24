@@ -210,7 +210,7 @@ func TestReserve1069_R2b_ClusterListNeverTakesTheLastWorker(t *testing.T) {
 						p-1, p, <-got)
 				}
 
-				r.enqueueViewed("viewed-key")
+				r.enqueueViewed("viewed-key", &r.viewed.routed)
 				waitFor(t, 30*time.Second, "the viewed key wakes the last worker", func() bool { return len(got) == 1 })
 				want := dequeue{"viewed-key", tierViewed, pickPriority}
 				if d := <-got; d != want {
