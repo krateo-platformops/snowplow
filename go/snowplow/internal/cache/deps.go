@@ -2286,7 +2286,7 @@ func (s objectState) String() string {
 // into L1 forever. See the fire site for why it precedes the no-matches
 // return.
 func (d *DepTracker) OnObjectEvent(gvr schema.GroupVersionResource, namespace, name string, state objectState) (int, int) {
-	return d.onObjectEventMasked(gvr, namespace, name, state, nil, isInstallGVR(gvr))
+	return d.onObjectEventMasked(gvr, namespace, name, state, nil, unknownInstallChange(gvr))
 }
 
 // onObjectEventMasked is OnObjectEvent with the transition mask the informer
@@ -2296,10 +2296,10 @@ func (d *DepTracker) OnObjectEvent(gvr schema.GroupVersionResource, namespace, n
 // OnObjectEvent whatever the mask says. A nil mask (a caller with no
 // transition) classifies every narrowed mark as kept{no_mask}.
 //
-// installMoved (#1882): the event changed what this CRD or APIService says about
-// types, so the keys that depend on that alone are marked too (installAnswerNS). A
-// caller that does not know says true.
-func (d *DepTracker) onObjectEventMasked(gvr schema.GroupVersionResource, namespace, name string, state objectState, mask *eventMask, installMoved bool) (int, int) {
+// installMoved (#1882, #1896): the answers the event changed, for a CRD or an APIService.
+// The keys that depend on one of those alone are marked too (installAnswerNS,
+// groupAnswerNS). A caller that does not know names them all (unknownInstallChange).
+func (d *DepTracker) onObjectEventMasked(gvr schema.GroupVersionResource, namespace, name string, state objectState, mask *eventMask, installMoved installChange) (int, int) {
 	if d == nil {
 		return 0, 0
 	}
@@ -2327,11 +2327,22 @@ func (d *DepTracker) onObjectEventMasked(gvr schema.GroupVersionResource, namesp
 	// an event under a namespace matches those without one too: one bump and one mark
 	// per key, for the object and for its answer.
 	bucketNS := namespace
-	if installMoved && isInstallGVR(gvr) {
+	if installMoved&typeAnswerMoved != 0 {
 		bucketNS = installAnswerNS
 	}
 	d.bumpCoordinateGen(gvr, bucketNS, name)
 	matched := d.collectMatchesForMark(gvr, bucketNS, name)
+	// #1896 — the discovery documents of its group have a coordinate of their own. Still
+	// one mark per key.
+	if installMoved&groupAnswerMoved != 0 {
+		group := installGroupOf(name)
+		d.bumpCoordinateGen(gvr, groupAnswerNS, group)
+		for l1Key, m := range d.collectMatchesForMark(gvr, groupAnswerNS, group) {
+			if _, have := matched[l1Key]; !have {
+				matched[l1Key] = m
+			}
+		}
+	}
 	if len(matched) == 0 {
 		return 0, 0
 	}

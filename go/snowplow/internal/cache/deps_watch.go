@@ -182,10 +182,10 @@ type depWatch struct {
 	processing map[depEventKey]struct{}
 
 	// #1882 — the CRDs and APIServices whose pending event changed what they say about
-	// types (installAnswerMoved). Kept like masks and for the same reason: the queue
-	// makes one event of two writes, and the change must not get lost in that. Guarded
-	// by maskMu.
-	installMoved map[depEventKey]struct{}
+	// types, and which answers that is (installAnswerMoved). Kept like masks and for the
+	// same reason: the queue makes one event of two writes, and the change must not get
+	// lost in that. Guarded by maskMu.
+	installMoved map[depEventKey]installChange
 }
 
 // depWorkerTakenHookForTest runs in the dep worker right after takeMask, before
@@ -272,21 +272,24 @@ func (w *depWatch) takeMask(k depEventKey) *eventMask {
 	return m
 }
 
-// noteInstallMoved keeps with k's pending event that it changed what k says about types
-// (#1882). Called BEFORE the event is enqueued, like mergeMask.
-func (w *depWatch) noteInstallMoved(k depEventKey) {
+// noteInstallMoved keeps with k's pending event which answers it changed (#1882). Called
+// BEFORE the event is enqueued, like mergeMask.
+func (w *depWatch) noteInstallMoved(k depEventKey, moved installChange) {
+	if moved == 0 {
+		return
+	}
 	w.maskMu.Lock()
 	if w.installMoved == nil {
-		w.installMoved = map[depEventKey]struct{}{}
+		w.installMoved = map[depEventKey]installChange{}
 	}
-	w.installMoved[k] = struct{}{}
+	w.installMoved[k] |= moved
 	w.maskMu.Unlock()
 }
 
 // takeInstallMoved removes and returns that note.
-func (w *depWatch) takeInstallMoved(k depEventKey) bool {
+func (w *depWatch) takeInstallMoved(k depEventKey) installChange {
 	w.maskMu.Lock()
-	_, moved := w.installMoved[k]
+	moved := w.installMoved[k]
 	delete(w.installMoved, k)
 	w.maskMu.Unlock()
 	return moved
@@ -450,19 +453,17 @@ func (w *depWatch) runDepEventWorker(respawns int) {
 func (w *depWatch) handleDepEvent(k depEventKey) {
 	w.beginProcessing(k)
 	defer w.endProcessing(k)
-	installMoved := false
+	var installMoved installChange
 	defer func() {
 		rec := recover()
 		if rec == nil {
 			return
 		}
 		w.counters.workerPanics.Add(1)
-		if installMoved {
-			// #1882 — the next write of this object marks its answer too, although that
-			// write may change nothing: this one's marks may be missing. The reaper's
-			// heal sees only a panic that came after the bump.
-			w.noteInstallMoved(k)
-		}
+		// #1882 — the next write of this object marks its answers too, although that
+		// write may change nothing: this one's marks may be missing. The reaper's
+		// heal sees only a panic that came after the bump.
+		w.noteInstallMoved(k, installMoved)
 		w.q().Forget(k)
 		// log-ctx-waiver: worker: the dep-event worker: a dequeued informer event
 		slog.Warn("deps.delete_worker.panic",
@@ -498,9 +499,7 @@ func (w *depWatch) handleDepEvent(k depEventKey) {
 		w.counters.probeUnknown.Add(1)
 		if w.q().NumRequeues(k) < maxRefreshRequeues {
 			w.mergeMask(k, mask) // the requeued processing still owns these transitions
-			if installMoved {
-				w.noteInstallMoved(k)
-			}
+			w.noteInstallMoved(k, installMoved)
 			w.markQueued(k)
 			w.q().AddRateLimited(k)
 			return
@@ -521,9 +520,9 @@ func (w *depWatch) handleDepEvent(k depEventKey) {
 				"leaves the cell resident and KNOWN-STALE (#547): served, counted on known_stale_served_total "+
 				"and revalidated on the next read"),
 		)
-		// #1882 — installMoved is true: with an informer that cannot be asked, what is
+		// #1882 — every answer moved: with an informer that cannot be asked, what is
 		// installed is unknown, and that is another answer.
-		Deps().onObjectEventMasked(k.gvr, k.namespace, k.name, objUnknownDegraded, mask, true)
+		Deps().onObjectEventMasked(k.gvr, k.namespace, k.name, objUnknownDegraded, mask, unknownInstallChange(k.gvr))
 		return
 	}
 	w.q().Forget(k)
@@ -537,13 +536,13 @@ func (w *depWatch) submitDepEvent(rw *ResourceWatcher, k depEventKey, source str
 	// #603 PR-2 — a submit that carries no transition (reconcile, relist bridge)
 	// decides nothing: its mask is unknown, so every narrowed mark is kept. #1882: nor
 	// does it know what the object said before.
-	w.submitDepEventMask(rw, k, source, narrowUnknownMask(), isInstallGVR(k.gvr))
+	w.submitDepEventMask(rw, k, source, narrowUnknownMask(), unknownInstallChange(k.gvr))
 }
 
 // submitDepEventMask is submitDepEvent carrying the transition mask the
-// handler computed (#603 PR-2 SHADOW) and whether it changed what a CRD or an APIService
-// says about types (#1882). Both are merged BEFORE the Add.
-func (w *depWatch) submitDepEventMask(rw *ResourceWatcher, k depEventKey, source string, mask *eventMask, installMoved bool) {
+// handler computed (#603 PR-2 SHADOW) and which answers about types it changed (#1882).
+// Both are merged BEFORE the Add.
+func (w *depWatch) submitDepEventMask(rw *ResourceWatcher, k depEventKey, source string, mask *eventMask, installMoved installChange) {
 	w.watcher.Store(rw)
 	w.startWorker()
 	w.counters.eventsSubmitted.Add(1)
@@ -565,9 +564,7 @@ func (w *depWatch) submitDepEventMask(rw *ResourceWatcher, k depEventKey, source
 		return
 	}
 	w.mergeMask(k, mask)
-	if installMoved {
-		w.noteInstallMoved(k)
-	}
+	w.noteInstallMoved(k, installMoved)
 	w.markQueued(k)
 	q.Add(k)
 }

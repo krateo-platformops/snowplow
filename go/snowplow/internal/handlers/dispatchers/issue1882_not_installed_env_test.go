@@ -149,7 +149,8 @@ func n1882Setup(t *testing.T) *n1882Env {
 	v1.Version = "v1"
 	listKinds[v1] = "AgentList"
 	e.dyn = dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, listKinds,
-		role("r1882-readers", ui, optional, rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: read}), role("r1882-ui", ui),
+		role("r1882-readers", ui, optional, rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: read},
+			rbacv1.PolicyRule{NonResourceURLs: []string{"/apis", "/apis/*"}, Verbs: []string{"get"}}), role("r1882-ui", ui), // #1896
 		bind("b1882-readers", "r1882-readers", "g1882-readers"), bind("b1882-ui", "r1882-ui", "g1882-ui"))
 	// The informers' view: a list or watch of a type that is not served is the 404 of the
 	// real API server, never the fake's empty list.

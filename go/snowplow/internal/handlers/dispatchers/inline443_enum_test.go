@@ -310,7 +310,7 @@ var cacheAllow443 = map[string]cacheClass443{
 	"IsStructurallyNonSliceable": readOnly443, "L1KeyFromContext": readOnly443, "LayeredSourcesMark": readOnly443,
 	"LayeredSourcesSince": readOnly443, "LiveRBACSnapshot": readOnly443, "NestedCallDepthFromContext": readOnly443,
 	"NestedCallMaxDepth": readOnly443, "NestedResolveAncestorPresent": readOnly443,
-	"PIPStageTimingSinkFrom": readOnly443, "ParseAPIServerDiscoveryPath": readOnly443,
+	"PIPStageTimingSinkFrom": readOnly443, "ParseAPIServerDiscoveryPath": readOnly443, "ParseAPIServerDiscoveryGroup": readOnly443,
 	"ParseAPIServerDiscoveryRoot": readOnly443, "ParseAPIServerListDepSkeleton": readOnly443,
 	"ParseAPIServerPathToDep": readOnly443, "ParseAPIServerPathToGVR": readOnly443, "PrewarmEnabled": readOnly443,
 	// #504 — the read-set skeleton sibling and its three-state name. Both are
@@ -389,9 +389,12 @@ var cacheAllow443 = map[string]cacheClass443{
 	// #1882 — a question to two watched types; the fact kept per stored CRD or
 	// APIService mirrors that object and names nobody.
 	"InstallStateOf": clusterFact443,
+	// #1896 — the same two types' facts, as the API server's discovery documents.
+	"DiscoveryGroups": clusterFact443, "DiscoveryGroup": clusterFact443, "DiscoveryResources": clusterFact443,
 	// #1882 — they refuse an inert ctx: a dry run records no edge and starts no informer.
 	"ResourceWatcher.RegisterIfInstalled": gatedInCache443,
 	"DepTracker.RecordInstall":            gatedInCache443,
+	"DepTracker.RecordDiscovery":          gatedInCache443,
 	"ResourceWatcher.WatchInstalls":       gatedInCache443,
 	"WithContentDepGenSink":               readOnly443, "WithInternalEndpoint": readOnly443,
 	"WithInternalRESTConfig": readOnly443, "WithL1KeyContextFromEpoch": readOnly443,
