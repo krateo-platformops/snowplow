@@ -227,7 +227,7 @@ class RefreshManager {
 - **Feature off / cache off** → `/refreshes` returns a clean **idle stream**
   (heartbeats only, *zero* refresh events). Your code simply never fires a
   `refresh` → fall back to your own polling/throttle. No errors, no hangs.
-- **`400`** → malformed/oversized `sub` (bad base64, > 512 entries, > 16 KB).
+- **`400`** → malformed/oversized `sub` (bad base64, > 512 entries, > 16 KB), or none at all (§12).
 - **Coordinates the user can't access** are **silently skipped** (fail-closed) —
   you won't get events for them; that's correct, not an error.
 - **Always refetch via `/call`** on a signal — never treat the event `data` as
@@ -400,3 +400,62 @@ agentgateway-policies chart, not in snowplow or the SPA.
 | `traffic.buffer` (either direction) | Accumulates the unbounded SSE body until completion. The browser receives nothing, then gets a 502 at the 2 Mi FailClosed default. |
 | `traffic.retry` | Meaningless on a streamed response, and per the CRD retry requires buffering the request body for replay. |
 | `rateLimit` on this route | Not a substitute for the per-subscriber token bucket: it sheds `/call` and `/refreshes` alike at the edge, turning a paced notification into a user-facing error. |
+
+---
+
+## 12. For other services: does this token still count?
+
+A service that holds something open for a person (sse-proxy with its notification streams, for example)
+can ask snowplow whether the person's token still counts, without reading a credential Secret (#1970):
+
+```
+GET /refreshes
+Authorization: Bearer <the person's token>
+```
+
+Send **no query at all**. Snowplow checks the token, then whether the person's sign-in was ended after the
+token was issued, and only then looks for a subscription. There is none, so nothing is subscribed and no
+stream is opened.
+
+| Answer | Meaning |
+|---|---|
+| `401`, `details.causes[0].reason` = `SessionEnded` | the sign-in was ended |
+| `401`, cause `TokenExpired`, `TokenInvalid` or `KeyNotPublished` | this token no longer counts |
+| `401`, cause `TokenMissing` or `TokenAudienceMismatch` | a fault in the caller or the configuration: no token arrived, or it isn't meant for snowplow. It says nothing about the person: end nobody's stream for it |
+| `400`, header `X-Snowplow-Refreshes-Cause: SubscriptionMissing` | the token and the sign-in are fine, as far as this snowplow has seen |
+| anything else, or no answer | **unknown**: neither "ended" nor "fine" |
+
+This order and these answers are a promise, and a test holds them. The 400's body is still the plain text
+`missing 'sub' query parameter`. The `401` causes are described in
+[the 401 howto](howto-frontend-credential-401-causes.md).
+
+**Which versions.** Compare the header, not the text: a snowplow that sends it checks the sign-in before the subscription. Snowplow
+1.12.98 gives the same answers without the header, so only there is the text safe to compare. 1.12.97 and older send the same
+text **without checking the end of the sign-in**.
+
+**Unknown includes:**
+
+- **`200` with an event stream.** Live updates (`REFRESH_SSE_ENABLED=false`) or the cache are switched off, and an
+  idle stream is served. Close it: it doesn't end by itself before the token does. With the cache off
+  (`CACHE_ENABLED=false`) snowplow doesn't look at the end of a sign-in on this route at all, so an ended one gets the
+  `200` too.
+- **`503`**: the key that signed the token could not be fetched from authn.
+- **`401` without `details.causes`**, `400` without that cause, any other status, a redirect, a timeout.
+
+**How old an answer can be.** Snowplow answers from memory and asks nobody.
+
+- **The end of a sign-in** is normally seen well under a second. There is no fixed maximum, so the `400` is an answer for this
+  moment: ask again while you keep something open.
+- **With `AUTHN_NAMESPACE` empty** snowplow doesn't look at the end of sign-ins.
+- **A signing key that authn has withdrawn** is normally noticed within `JWT_JWKS_CACHE_TTL` (5 minutes by default).
+- **An expired token** is refused from 5 seconds after its `exp`.
+- **A credential that was deleted by hand** is not noticed here: the `400` doesn't say that `/call` would work.
+
+**Several replicas.** Each pod answers from its own memory, so for a moment one can say `401` and another `400`. The first
+`401 SessionEnded` is final for that token: the end of a sign-in is never taken back, so don't let a later `400` undo it. (One
+exception: a moment on the Secret that can't be read also gives `SessionEnded`, until somebody repairs it.)
+
+**What an operator sees**, in `/debug/vars` of each pod: `snowplow_live_refresh_arming.sign_in_checks_total` counts the
+questions answered `400` with the cause. They don't raise `subscribe_arrived_total` or `subscribe_rejected_total`, which show
+refused browsers. The questions answered `SessionEnded` are in `snowplow_sign_in_refusals`, together with every other request refused for
+it. A question answered with the idle stream is in `idle_served_cache_off_total`.

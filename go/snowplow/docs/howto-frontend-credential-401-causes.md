@@ -361,6 +361,8 @@ served as before.
   `/debug/*` and the telemetry intake are still judged by what was last seen. A
   stream carries only cache keys, never content. With `CACHE_ENABLED=false` those
   routes check the token alone; the others read the apiserver as above.
+- **Another service can ask** whether a token still counts: `GET /refreshes` without a query
+  ([the live-refresh guide](howto-frontend-live-refresh-sse.md), §12).
 - **Counted, without a name:** `snowplow_sign_in_refusals` (`session-ended`,
   `sign-in-undated` for a token without an `iat`, `sign-in-unreadable`) and `snowplow_refresh_streams_ended_sign_in`. A
   `sign-in-unreadable` above zero means a broken annotation on a credential

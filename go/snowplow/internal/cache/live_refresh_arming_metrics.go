@@ -90,6 +90,12 @@ var (
 	// stream (nothing is being held open).
 	refreshConnectWriteFailedTotal atomic.Uint64
 
+	// refreshSignInCheckTotal counts the sign-in checks answered 400
+	// SubscriptionMissing (#1970): GET /refreshes without a query, asked by a
+	// service that wants to know whether a token still counts. They are neither
+	// arrivals nor refusals: nobody tried to subscribe.
+	refreshSignInCheckTotal atomic.Uint64
+
 	// refreshStreamsOpen is a GAUGE of live-refresh streams currently held open.
 	// It is the denominator that makes a zero arm-rate readable: widgets arming
 	// with no stream open anywhere is the #560 signature.
@@ -103,7 +109,7 @@ func BumpRefreshArmStamped() { refreshArmStampedTotal.Add(1) }
 // BumpRefreshSubscribeArrived records that a /refreshes request reached this
 // process. MUST be called at the top of the handler — before the cache-off
 // branch and before validation — or the counter stops answering the question it
-// exists for.
+// exists for. The one request it leaves out is a sign-in check (#1970).
 func BumpRefreshSubscribeArrived() { refreshSubscribeArrivedTotal.Add(1) }
 
 // BumpRefreshSubscribeRejected records an arrival snowplow refused itself.
@@ -124,6 +130,10 @@ func BumpRefreshIdleServedCacheOff() { refreshIdleServedCacheOffTotal.Add(1) }
 // BumpRefreshConnectWriteFailed records an armed subscription whose first SSE
 // frame could not be written — the client disconnected during connect.
 func BumpRefreshConnectWriteFailed() { refreshConnectWriteFailedTotal.Add(1) }
+
+// BumpRefreshSignInCheck records a sign-in check whose token was accepted
+// (#1970).
+func BumpRefreshSignInCheck() { refreshSignInCheckTotal.Add(1) }
 
 func RefreshStreamOpened() { refreshStreamsOpen.Add(1) }
 
@@ -172,7 +182,14 @@ func RefreshStreamClosed() { refreshStreamsOpen.Add(-1) }
 //	    scales with widgets while the arrival count scales with page loads.
 //	    Do NOT read their ratio as an error rate.
 //
-//	All four == 0
+//	SignInChecks > 0
+//	    A service asks whether tokens still count (#1970), and these did. Not
+//	    part of any reading above. The checks answered 401 never reach the
+//	    handler. With live refresh switched off a check is served the idle
+//	    stream instead: it counts in IdleServedCacheOff and not here, so
+//	    IdleServedCacheOff climbs past SubscribeArrived.
+//
+//	All of them == 0
 //	    Nobody is using the product. Ambiguous on its own, which is why these
 //	    publish together rather than separately.
 type LiveRefreshArmingStats struct {
@@ -182,6 +199,7 @@ type LiveRefreshArmingStats struct {
 	IdleServedWarmup   uint64
 	IdleServedCacheOff uint64
 	ConnectWriteFailed uint64
+	SignInChecks       uint64
 	StreamsOpen        int64
 }
 
@@ -194,6 +212,7 @@ func LiveRefreshArmingStatsSnapshot() LiveRefreshArmingStats {
 		IdleServedWarmup:   refreshIdleServedWarmupTotal.Load(),
 		IdleServedCacheOff: refreshIdleServedCacheOffTotal.Load(),
 		ConnectWriteFailed: refreshConnectWriteFailedTotal.Load(),
+		SignInChecks:       refreshSignInCheckTotal.Load(),
 		StreamsOpen:        refreshStreamsOpen.Load(),
 	}
 }
@@ -208,6 +227,7 @@ func ResetLiveRefreshArmingStatsForTest() {
 	refreshIdleServedWarmupTotal.Store(0)
 	refreshIdleServedCacheOffTotal.Store(0)
 	refreshConnectWriteFailedTotal.Store(0)
+	refreshSignInCheckTotal.Store(0)
 	refreshStreamsOpen.Store(0)
 }
 
@@ -238,6 +258,7 @@ func registerLiveRefreshArmingExpvar() {
 				"idle_served_warmup_total":    int64(s.IdleServedWarmup),
 				"idle_served_cache_off_total": int64(s.IdleServedCacheOff),
 				"connect_write_failed_total":  int64(s.ConnectWriteFailed),
+				"sign_in_checks_total":        int64(s.SignInChecks),
 				"streams_open":                s.StreamsOpen,
 			}
 		}))
