@@ -40,7 +40,7 @@ frontend-authored `widgetData`. The resolver runs them in a fixed order
 | `resourcesRefs.items` | `[]ResourceRef` | Static action references; each is RBAC-checked and emitted with an `allowed` flag. Type `ResourceRef` (`apis/templates/v1/resourcesrefs.go`). A `GET` ref may set `inline: true` to have its resolved child envelope embedded server-side (below). |
 | `resourcesRefsTemplate` | `[]{iterator, template}` | jq-templated action references expanded against `ds`, then merged with the static `resourcesRefs`. Type `ResourceRefTemplate` (`apis/templates/v1/resourcesrefstemplate.go`). A sibling `resourcesRefsTemplateExtras` map scopes inline extras to this jq only. |
 | `identityContext` | `[]string` | Declares which authenticated-principal keys (`username`, `groups` — the only honored values) the widget's output depends on. The server injects the *declared* subset of the JWT identity into the resolve extras (injection **wins** over any client-supplied value for those keys) and folds the same material into the cache key. Absent = identity-free (the default). `GetIdentityContext` / `DeclaredIdentity` (`widgets.go`). |
-| `keyExtras` | `[]string` | Declares which **request**-`extras` keys the widget's output depends on. Only the declared keys partition the L1 cache key; undeclared request extras still reach the jq dict but do not vary the key (see [caching note](#extras--per-request-context)). `GetKeyExtras` (`widgets.go`). |
+| `keyExtras` | `[]string` | Declares which **request**-`extras` keys the widget's output depends on. Only the declared keys partition the L1 cache key; an undeclared request extra is dropped before the resolve, so no jq sees it (see [caching note](#extras--per-request-context)). `GetKeyExtras` (`widgets.go`). |
 
 ### `apiRef`
 
@@ -193,7 +193,8 @@ returned; a schema failure is a 400 `StatusError` (`Resolve`, `resolve.go`).
 ## `extras` — per-request context
 
 `?extras={…}` (URL-encoded JSON) is per-request context usable by **every** path
-in a widget resolve (full story in [`extras.md`](extras.md)):
+in a widget resolve, for the keys the widget declares in `spec.keyExtras`; every
+other request extra is dropped first (full story in [`extras.md`](extras.md)):
 
 - the `apiRef` RESTAction's own jq (its `path` / `payload`) can reference
   `extras` keys — extras seed the RESTAction resolve dict (the

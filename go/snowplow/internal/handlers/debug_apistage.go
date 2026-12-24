@@ -65,7 +65,13 @@ type debugApistageBody struct {
 // @Description Read-only metadata-only snapshot of resolved-output cache entries (class/path/gvr/age/ttl/items_count). Never returns resolved bodies.
 // @ID debug-apistage
 // @Produce  json
+// @Param key_hash query string false "return only the entry with this key hash, with the sha256 of its body"
 // @Success 200 {object} debugApistageBody
+// @Tags debug
+// @Security Bearer
+// @Failure 401 {object} response.Status "no valid token (Authorization header or session cookie)"
+// @Failure 403 {object} response.Status "the caller holds no RBAC grant for this path (nonResourceURLs /debug/*, the request's verb)"
+// @Failure 503 {object} response.Status "the authorization cannot be decided yet (RBAC snapshot not built, review unavailable) or authn's keys cannot be fetched"
 // @Router /debug/apistage [get]
 func DebugApistage() http.HandlerFunc {
 	return func(wri http.ResponseWriter, req *http.Request) {

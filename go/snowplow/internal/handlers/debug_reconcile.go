@@ -79,6 +79,11 @@ type debugReconcileBody struct {
 // @Param dryRun query bool false "report the divergent set without evicting it (observe-before-repair)"
 // @Success 200 {object} debugReconcileBody
 // @Failure 400 {string} string "unparseable dryRun"
+// @Tags debug
+// @Security Bearer
+// @Failure 401 {object} response.Status "no valid token (Authorization header or session cookie)"
+// @Failure 403 {object} response.Status "the caller holds no RBAC grant for this path (nonResourceURLs /debug/*, the request's verb)"
+// @Failure 503 {object} response.Status "the authorization cannot be decided yet (RBAC snapshot not built, review unavailable) or authn's keys cannot be fetched"
 // @Router /debug/reconcile [get]
 func DebugReconcile() http.HandlerFunc {
 	return func(wri http.ResponseWriter, req *http.Request) {

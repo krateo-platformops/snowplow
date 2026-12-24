@@ -36,6 +36,48 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
+// Call is the /call handler: the terminal of GET /call (after the
+// restactions / widgets dispatcher) and of the write verbs.
+//
+// @Summary Read an object, or resolve a RESTAction or a Widget
+// @Description Reads the object addressed by apiVersion, resource, namespace and name, as the caller. Two forms are resolved instead of read; every other apiVersion and resource is a plain read through the Kubernetes API, answered with the apiserver's object.
+// @Description **RESTAction form**: apiVersion=templates.krateo.io/v1, resource=restactions. snowplow runs the RESTAction's spec.api stages, in their dependency order, with the caller's credentials, and answers the RESTAction object with `status` set to the resolved output (spec.filter applied). Schema: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/crds/templates.krateo.io_restactions.yaml. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/howto/restactions.md. The stages that did not succeed are listed in the X-Snowplow-Stage-Outcomes header ([] when every stage did); the HTTP status alone does not say it.
+// @Description **Widget form**: apiVersion=widgets.templates.krateo.io/<version>, resource=<the widget kind's plural>, e.g. widgets.templates.krateo.io/v1beta1 and buttons. snowplow resolves the widget's apiRef, widgetDataTemplate and resourcesRefs, and answers the Widget object with `status` = {widgetData, resourcesRefs: {items, slice}, error}, validated against the widget's own CRD schema. The Widget CRDs ship with the Krateo frontend: https://github.com/krateo-platformops/frontend/tree/main/helm/frontend-crds/templates. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/howto/widgets.md.
+// @Description Both forms: `extras` seeds the resolve (a JSON object, URL-encoded; too large for a URL, use POST /call/read); `page` and `perPage` paginate it. A Widget sees only the request extras it declares in spec.keyExtras, every other one is dropped; the values of spec.identityContext come from the token. A Widget with an apiRef carries the same X-Snowplow-Stage-Outcomes header for its RESTAction's stages. raw=true skips the resolver and returns the stored object (X-Snowplow-Raw: true). The answer may carry X-Snowplow-Refresh-Key and X-Snowplow-Refresh-Class, which arm live refresh (/refreshes), and X-Snowplow-Serve-Outcome (fresh, stale or cold; X-Snowplow-Serve-Cause says why it was cold).
+// @Description The codes below are the ones snowplow answers itself or passes on most. A plain read, or a stage that fails the resolve, can pass on any other code of the server it asked, e.g. 429.
+// @Tags call
+// @ID callRead
+// @Security Bearer
+// @Param  apiVersion       query   string  true  "API group and version: templates.krateo.io/v1 (RESTAction form), widgets.templates.krateo.io/<version> (Widget form) or any other"
+// @Param  resource         query   string  true  "Resource plural: restactions (RESTAction form), the widget kind's plural (Widget form) or any other"
+// @Param  name             query   string  true  "Object name"
+// @Param  namespace        query   string  false "Object namespace: required for a namespaced resource; omit it for a cluster-scoped one"
+// @Param  extras           query   string  false "RESTAction and Widget forms: a URL-encoded JSON object of extra inputs the resolve reads"
+// @Param  page             query   int     false "RESTAction and Widget forms: the page to resolve (with perPage)"
+// @Param  perPage          query   int     false "RESTAction and Widget forms: items per page (with page)"
+// @Param  raw              query   string  false "RESTAction and Widget forms: return the stored object without resolving it"  Enums(true)
+// @Param  subresource      query   string  false "A subresource of the named object, e.g. status; read straight from the apiserver, never resolved"
+// @Produce json
+// @Success 200 {object} map[string]any "RESTAction form: the RESTAction with its resolved status. Widget form: the Widget with its resolved status. Otherwise: the apiserver's object"
+// @Header  200 {string} X-Snowplow-Stage-Outcomes "RESTAction form, and a Widget with an apiRef: a JSON array of the stages that did not succeed ([] when all did), or, when that is too long, an object with truncated (true) and failed (how many)"
+// @Header  200 {string} X-Snowplow-Raw "true when raw=true returned the stored object"
+// @Header  200 {string} X-Snowplow-Refresh-Key "The live-refresh key of the resolved answer (see /refreshes)"
+// @Header  200 {string} X-Snowplow-Refresh-Class "The live-refresh class of the resolved answer (see /refreshes)"
+// @Header  200 {string} X-Snowplow-Refresh-Digest "The digest of the resolved answer: the `held` value of a /refreshes coordinate"
+// @Header  200 {string} X-Snowplow-Serve-Outcome "fresh, stale or cold"
+// @Header  200 {string} X-Snowplow-Serve-Cause "Only when cold: why, as one token (never_stored, evicted, expired_ttl, ...)"
+// @Failure 400 {object} response.Status
+// @Failure 401 {object} response.Status
+// @Failure 403 {object} response.Status
+// @Failure 404 {object} response.Status
+// @Failure 406 {object} response.Status "a plain read (or raw=true) whose answer is not JSON"
+// @Failure 424 {object} response.Status "RESTAction and Widget forms: something the resolve needs is not there: a type that is not installed or, for a Widget, an object its data source reads"
+// @Failure 500 {object} response.Status
+// @Failure 502 {object} response.Status "a destination or a redirect snowplow refuses"
+// @Failure 503 {object} response.Status "authn's keys cannot be fetched, or the public identity cannot be served"
+// @Failure 504 {object} response.Status "the time budget of the request ended before the upstream had answered in full"
+// @Failure 508 {object} response.Status "RESTAction and Widget forms: a chain of RESTActions or Widgets that call each other is too deep"
+// @Router /call [get]
 func Call() http.Handler {
 	return &callHandler{
 		authnNS: env.String("AUTHN_NAMESPACE", ""),
@@ -61,6 +103,40 @@ func Call() http.Handler {
 // forwards the request body as an object payload — so the body-carrying read
 // route can never create or mutate a resource, even on a dispatch miss. Every
 // other field (auth, scope, addressing) is identical to Call().
+//
+// @Summary Read or resolve, with the extras in the body
+// @Description GET /call with its `extras` in the request body instead of the URL, for extras too large for a URL (a gateway answers 431 to a long query). Every other parameter stays in the query, and the two forms (RESTAction, Widget) and their answers are GET /call's. It is a read: a resource that is neither form is read with GET, and the body is never sent as an object. The body is required: without one, or with one that is not JSON, the answer is 400; {} is enough when there are no extras.
+// @Description With body {"extras":{...},"object":{<RESTAction>}} on the RESTAction form (capability call.read.inline), snowplow resolves the RESTAction in the body instead of the stored one, as the caller, sends none of its write stages, persists nothing, and echoes X-Snowplow-Dry-Run: All and X-Snowplow-Resolve-Source: request-body. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-call-dryrun-raw.md.
+// @Description The codes below are the ones snowplow answers itself or passes on most. A plain read, or a stage that fails the resolve, can pass on any other code of the server it asked, e.g. 429.
+// @Tags call
+// @ID callReadBody
+// @Security Bearer
+// @Accept json
+// @Param  apiVersion       query   string  true  "API group and version, as GET /call"
+// @Param  resource         query   string  true  "Resource plural, as GET /call"
+// @Param  name             query   string  true  "Object name"
+// @Param  namespace        query   string  false "Object namespace: required for a namespaced resource; omit it for a cluster-scoped one"
+// @Param  page             query   int     false "The page to resolve (with perPage)"
+// @Param  perPage          query   int     false "Items per page (with page)"
+// @Param  raw              query   string  false "Return the stored object without resolving it. The extras are then not used, but a body that is not JSON is still 400, and so is raw=true with an inline object"  Enums(true)
+// @Param  body             body    object  true  "A JSON object with the field extras (an object, optional) and, for an inline resolve, the field object (the RESTAction)"
+// @Produce json
+// @Success 200 {object} map[string]any "As GET /call"
+// @Header  200 {string} X-Snowplow-Stage-Outcomes "RESTAction form, and a Widget with an apiRef: a JSON array of the stages that did not succeed ([] when all did), or, when that is too long, an object with truncated (true) and failed (how many)"
+// @Header  200 {string} X-Snowplow-Dry-Run "All on an inline resolve"
+// @Header  200 {string} X-Snowplow-Resolve-Source "request-body on an inline resolve"
+// @Failure 400 {object} response.Status
+// @Failure 401 {object} response.Status
+// @Failure 403 {object} response.Status
+// @Failure 404 {object} response.Status
+// @Failure 406 {object} response.Status "a plain read (or raw=true) whose answer is not JSON"
+// @Failure 424 {object} response.Status "RESTAction and Widget forms: something the resolve needs is not there: a type that is not installed or, for a Widget, an object its data source reads"
+// @Failure 500 {object} response.Status
+// @Failure 502 {object} response.Status "a destination or a redirect snowplow refuses"
+// @Failure 503 {object} response.Status "authn's keys cannot be fetched, or the public identity cannot be served"
+// @Failure 504 {object} response.Status "the time budget of the request ended before the upstream had answered in full"
+// @Failure 508 {object} response.Status "RESTAction and Widget forms: a chain of RESTActions or Widgets that call each other is too deep"
+// @Router /call/read [post]
 func CallRead() http.Handler {
 	return &callHandler{
 		authnNS:       env.String("AUTHN_NAMESPACE", ""),
@@ -81,6 +157,8 @@ func CallRead() http.Handler {
 // only page/perPage, so it would treat POST /call?dryRun=All as a REAL
 // create. It has no /call/dry-run pattern, so during a rolling deploy an old
 // pod answers a dry-run with 404 and writes nothing.
+//
+// Its OpenAPI operations are in call_openapi.go, one per verb.
 func CallDryRun() http.Handler {
 	return &callHandler{
 		authnNS:       env.String("AUTHN_NAMESPACE", ""),
@@ -122,28 +200,9 @@ type callHandler struct {
 	dryRun bool
 }
 
-// @Summary Call Endpoint
-// @Description Handle Resources
-// @ID call
-// @Param  apiVersion       query   string  true  "Resource API Group and Version"
-// @Param  resource         query   string  true  "Resource Plural"
-// @Param  name             query   string  true  "Resource name"
-// @Param  namespace        query   string  false "Resource namespace (required for namespaced resources; omit for cluster-scoped, e.g. ClusterRole/Node — issue #156)"
-// @Param  page             query   string  false "Pagination desired page"
-// @Param  perPage          query   string  false "Pagination desired per page items"
-// @Param  extras           query   string  false "JSON encoded map of extra params"
-// @Param data body string false "Object"
-// @Produce  json
-// @Success 200 {object} map[string]any
-// @Failure 400 {object} response.Status
-// @Failure 401 {object} response.Status
-// @Failure 404 {object} response.Status
-// @Failure 500 {object} response.Status
-// @Router /call [get]
-// @Router /call [post]
-// @Router /call [put]
-// @Router /call [patch]
-// @Router /call [delete]
+// ServeHTTP serves the plain reads and the writes of /call. The OpenAPI
+// operations of the write verbs are in call_openapi.go, one per verb; GET /call
+// is documented on Call.
 func (r *callHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	opts, err := r.validateRequest(req)
 	if err != nil {

@@ -30,7 +30,8 @@ var aliveBody = []byte(`{"status":"alive"}`)
 // @Description Liveness-only — returns 200 as long as the HTTP server is up.
 // @ID health
 // @Produce  json
-// @Success 200 {object} serviceInfo
+// @Success 200 {object} map[string]string "An object with one field, status: alive"
+// @Tags probes
 // @Router /health [get]
 func HealthCheck(_ string, _ string, _ func() (string, error)) http.HandlerFunc {
 	return func(wri http.ResponseWriter, _ *http.Request) {
@@ -38,13 +39,4 @@ func HealthCheck(_ string, _ string, _ func() (string, error)) http.HandlerFunc 
 		wri.WriteHeader(http.StatusOK)
 		_, _ = wri.Write(aliveBody)
 	}
-}
-
-// serviceInfo is preserved for swagger/back-compat with the prior
-// /health payload shape. The active HealthCheck handler no longer
-// populates it; a future build-info endpoint may.
-type serviceInfo struct {
-	Name      string `json:"name"`
-	Namespace string `json:"namespace"`
-	Build     string `json:"build"`
 }

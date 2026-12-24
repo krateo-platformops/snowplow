@@ -54,9 +54,9 @@ type pluralsHandler struct{}
 // @Produce  json
 // @Success 200 {object} names
 // @Failure 400 {object} response.Status
-// @Failure 401 {object} response.Status
 // @Failure 404 {object} response.Status
 // @Failure 500 {object} response.Status
+// @Tags api-info
 // @Router /api-info/names [get]
 func (r *pluralsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	gvk, err := r.validateRequest(req)

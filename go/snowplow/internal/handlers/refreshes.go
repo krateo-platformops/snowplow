@@ -127,7 +127,43 @@ type subRequest struct {
 // migration replaced that key with a fetched-and-cached JWKS key source, and
 // threading an unused one through here would only invite the reader to think
 // this handler verifies something. It does not.)
+//
+// @Summary Live-refresh stream (Server-Sent Events)
+// @Description One multiplexed stream per browser tab. The client arms the widgets it shows by sending their coordinates (the class read from the /call answer's X-Snowplow-Refresh-Class, group, version, resource, namespace, name, page, perPage, extras, and optionally held, the X-Snowplow-Refresh-Digest it holds). snowplow derives each key under the caller's own identity, so a client cannot arm another user's key. The array is in `sub`, base64-encoded; when it is too long for a URL, use POST /refreshes.
+// @Description The stream sends `event: refresh` with `data: <key>` when the data behind an armed key changes (the key is the /call answer's X-Snowplow-Refresh-Key; the client then calls /call again), `: keepalive` comments as heartbeats, and `event: resync` before it ends a stream that fell behind. It carries no data and makes no Kubernetes API call. With live refresh or the cache off, it is a stream of heartbeats only. The stream ends, without a special event, at the latest when its token expires, and when the person's sign-in is ended: connect again with the token held now. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-live-refresh-sse.md.
+// @Description **Sign-in check**: a request with a token and no query at all asks whether the token still counts, and subscribes nothing. 401 with the cause SessionEnded (the sign-in was ended), TokenExpired, TokenInvalid or KeyNotPublished: it no longer does. 401 with the cause TokenMissing or TokenAudienceMismatch, or without a cause, is a fault of the caller or the configuration, or unknown: it says nothing about the person, so end no stream for it. 400 with `X-Snowplow-Refreshes-Cause: SubscriptionMissing`: the token and the sign-in are fine, as far as this pod has seen. Anything else, the 200 of an install with live refresh or the cache off included, means unknown. Contract: section 12 of the same guide.
+// @Tags refreshes
+// @ID refreshesGet
+// @Security Bearer
+// @Param  sub   query  string        false  "The coordinate array, JSON then base64 (standard or URL-safe), at most 16 KiB decoded and 512 entries; without it nothing is subscribed (400)"
+// @Produce text/event-stream
+// @Success 200 {string} string "The event stream"
+// @Failure 400 {string} string "missing, malformed or oversized subscription, or no key the caller may arm (plain text)"
+// @Header  400 {string} X-Snowplow-Refreshes-Cause "SubscriptionMissing when there is no subscription; absent on every other 400"
+// @Failure 401 {object} response.Status "no valid token (Authorization header or session cookie), or the person's sign-in was ended; details.causes[0].reason says which"
+// @Failure 503 {object} response.Status "authn's keys cannot be fetched"
+// @Router /refreshes [get]
 func Refreshes() http.HandlerFunc { return refreshes(context.WithDeadline) }
+
+// The OpenAPI operation of POST /refreshes, which Refreshes serves too: a blank
+// function carries it, so that it has an operation id of its own
+// (call_openapi.go says why).
+//
+// @Summary Live-refresh stream (Server-Sent Events), with the subscription in the body
+// @Description One multiplexed stream per browser tab. The client arms the widgets it shows by sending their coordinates (the class read from the /call answer's X-Snowplow-Refresh-Class, group, version, resource, namespace, name, page, perPage, extras, and optionally held, the X-Snowplow-Refresh-Digest it holds). snowplow derives each key under the caller's own identity, so a client cannot arm another user's key. The array is the JSON body, which has no URL length limit; everything else is as on GET /refreshes.
+// @Description The stream sends `event: refresh` with `data: <key>` when the data behind an armed key changes (the key is the /call answer's X-Snowplow-Refresh-Key; the client then calls /call again), `: keepalive` comments as heartbeats, and `event: resync` before it ends a stream that fell behind. It carries no data and makes no Kubernetes API call. With live refresh or the cache off, it is a stream of heartbeats only. The stream ends, without a special event, at the latest when its token expires, and when the person's sign-in is ended: connect again with the token held now. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-live-refresh-sse.md.
+// @Tags refreshes
+// @ID refreshesPost
+// @Security Bearer
+// @Accept json
+// @Param  body  body   []subRequest  true  "The coordinate array, at most 16 KiB and 512 entries"
+// @Produce text/event-stream
+// @Success 200 {string} string "The event stream"
+// @Failure 400 {string} string "missing, malformed or oversized subscription, or no key the caller may arm (plain text)"
+// @Failure 401 {object} response.Status "no valid token (Authorization header or session cookie), or the person's sign-in was ended; details.causes[0].reason says which"
+// @Failure 503 {object} response.Status "authn's keys cannot be fetched"
+// @Router /refreshes [post]
+func _() {}
 
 // refreshes is Refreshes with the clock that ends a stream with its token (#1934,
 // untilTokenExpires) as an argument: a test expires a stream once it is open.

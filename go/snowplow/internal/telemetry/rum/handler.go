@@ -115,6 +115,25 @@ func (in *Ingest) WithWidgets(w WidgetSet) *Ingest {
 	return in
 }
 
+// ServeHTTP serves one OTLP/JSON export request.
+//
+// @Summary Browser trace ingest (OTLP/JSON)
+// @Description The portal's browser spans, as the user who is signed in. snowplow keeps only the allowlisted span names and attributes, rebuilds the payload and forwards it to its own OpenTelemetry collector. On only when snowplow's tracing is on and a collector endpoint is set; otherwise every request is 404. Limits (body 512 KiB, 512 spans, 1 request/s per user with bursts of 10, one in flight per user) and the allowlist: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/howto/rum-ingest.md.
+// @Tags telemetry
+// @ID telemetryTraces
+// @Security Bearer
+// @Accept json
+// @Param  body  body  object  true  "An OTLP/JSON ExportTraceServiceRequest (protobuf is 415)"
+// @Produce json
+// @Success 200 {object} map[string]any "An OTLP/JSON ExportTraceServiceResponse: an empty object, or one with partialSuccess.rejectedSpans, how many spans were dropped"
+// @Failure 400 {string} string "not OTLP/JSON, or a key repeated within an object"
+// @Failure 401 {object} map[string]any "no valid token: a Status body, as on /call"
+// @Failure 404 {string} string "the ingest is off on this install"
+// @Failure 413 {string} string "over a size or count cap"
+// @Failure 415 {string} string "not application/json"
+// @Failure 429 {string} string "over a rate limit; Retry-After says when to retry"
+// @Failure 503 {object} map[string]any "authn's keys cannot be fetched: a Status body"
+// @Router /telemetry/v1/traces [post]
 func (in *Ingest) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ui, err := xcontext.UserInfo(r.Context())
 	if err != nil || ui.Username == "" {

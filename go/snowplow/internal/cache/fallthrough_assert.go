@@ -69,6 +69,14 @@ var requiredScopedRoutes = []string{
 	"POST /telemetry/v1/traces",
 }
 
+// RequiredScopedRoutes returns a copy of requiredScopedRoutes, the /call-class
+// route patterns the boot-assert requires. The OpenAPI route check
+// (main_openapi_1831_test.go) reads it as the known-served floor: every one of
+// these routes must be both served and documented.
+func RequiredScopedRoutes() []string {
+	return append([]string(nil), requiredScopedRoutes...)
+}
+
 // assertionViolationsTotal is the production-mode counter bumped by
 // AssertReadPathsScoped when a required route is missing in
 // non-test mode. Exposed via expvar in the same registration block as

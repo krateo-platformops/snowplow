@@ -89,8 +89,16 @@ var (
 // @Success 200 {object} rbacResponse
 // @Failure 400 {object} response.Status
 // @Failure 401 {object} response.Status
+// @Failure 403 {object} response.Status "the RESTAction may not be read"
+// @Failure 404 {object} response.Status "there is no such RESTAction"
 // @Failure 422 {object} rbacResponse
+// @Failure 424 {object} response.Status "the RESTAction type is not installed"
 // @Failure 500 {object} response.Status
+// @Failure 503 {object} response.Status "authn's keys cannot be fetched"
+// @Failure 504 {object} response.Status "the time budget of the request ended before the upstream had answered in full"
+// @Description Needs a token, and never serves the public identity: the enumeration runs as snowplow's ServiceAccount, not as the caller.
+// @Tags rbac
+// @Security Bearer
 // @Router /rbac [get]
 func RBAC() http.Handler {
 	return http.HandlerFunc(func(wri http.ResponseWriter, req *http.Request) {

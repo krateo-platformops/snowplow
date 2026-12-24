@@ -104,6 +104,42 @@ func Export(call http.Handler) http.Handler {
 
 // ExportGET is the GET /export handler: the export over the GET /call lane
 // (the GET dispatcher into the resolve handlers, handlers.Call behind it).
+//
+// @Summary Export a list
+// @Description Exports any list /call can resolve as CSV, JSON or PDF. An export never sends a RESTAction write stage. When the /call read behind it fails, the export passes on that answer, so codes that are not listed below are possible. For extras too large for a URL, use POST /export.
+// @ID exportGet
+// @Param  apiVersion  query  string  true   "Resource API Group and Version"
+// @Param  resource    query  string  true   "Resource Plural"
+// @Param  name        query  string  true   "Resource name"
+// @Param  namespace   query  string  true   "Resource namespace"
+// @Param  format      query  string  false  "Export format: csv (default), json or pdf"
+// @Param  path        query  string  false  "JQ expression selecting the rows in the resolved envelope"
+// @Param  fields      query  string  false  "Comma separated list of column dot-paths"
+// @Param  header      query  []string  false  "Column label, one per field in fields order (repeat the parameter); may repeat. The CSV and PDF header row; json becomes {columns:[{field,label}],rows:[{<field>:value}]}"  collectionFormat(multi)
+// @Param  title       query  string  false  "PDF report title (default: the resource name); ignored by csv and json"
+// @Param  filename    query  string  false  "Attachment file name"
+// @Param  extras      query  string  false  "The extras as URL-encoded JSON, as on GET /call"
+// @Param  page        query  int     false  "Explicit /call page to export; omit (with perPage) to export the FULL list via internal pagination (capped, see X-Export-Truncated)"
+// @Param  perPage     query  int     false  "Explicit /call page size; omit (with page) to export the FULL list via internal pagination"
+// @Produce  text/csv
+// @Produce  json
+// @Produce  application/pdf
+// @Success 200 {file} file "The file, as an attachment. csv: text. json: an array of the rows, or an object with columns and rows when header is given. pdf: binary"
+// @Failure 400 {object} response.Status
+// @Failure 401 {object} response.Status
+// @Failure 403 {object} response.Status
+// @Failure 404 {object} response.Status
+// @Failure 406 {object} response.Status "the /call read behind the export: as on /call"
+// @Failure 422 {object} response.Status "pdf only: the full list reaches the 50,000-row export bound"
+// @Failure 424 {object} response.Status "the /call read behind the export: as on /call"
+// @Failure 500 {object} response.Status
+// @Failure 502 {object} response.Status "a destination or a redirect snowplow refuses"
+// @Failure 503 {object} response.Status "authn's keys cannot be fetched, or the public identity cannot be served"
+// @Failure 504 {object} response.Status "the time budget of the request ended before the upstream had answered in full"
+// @Failure 508 {object} response.Status "the /call read behind the export: as on /call"
+// @Tags export
+// @Security Bearer
+// @Router /export [get]
 func ExportGET() http.Handler {
 	return Export(Dispatcher(dispatchers.All())(Call()))
 }
@@ -115,6 +151,43 @@ func ExportGET() http.Handler {
 // POST dispatcher into the resolve handlers with the read-only CallRead
 // (verb forced GET) behind it. A page therefore lands on the cell of a POST
 // /call/read of that window and body, and no page can be a write.
+//
+// @Summary Export a list, with the extras in the body
+// @Description Exports any list /call can resolve as CSV, JSON or PDF. An export never sends a RESTAction write stage. When the /call read behind it fails, the export passes on that answer, so codes that are not listed below are possible. The extras are in the body, as on POST /call/read. The body is required: without one, or with one that is not JSON, the answer is 400; {} is enough when there are no extras.
+// @ID exportPost
+// @Param  apiVersion  query  string  true   "Resource API Group and Version"
+// @Param  resource    query  string  true   "Resource Plural"
+// @Param  name        query  string  true   "Resource name"
+// @Param  namespace   query  string  true   "Resource namespace"
+// @Param  format      query  string  false  "Export format: csv (default), json or pdf"
+// @Param  path        query  string  false  "JQ expression selecting the rows in the resolved envelope"
+// @Param  fields      query  string  false  "Comma separated list of column dot-paths"
+// @Param  header      query  []string  false  "Column label, one per field in fields order (repeat the parameter); may repeat. The CSV and PDF header row; json becomes {columns:[{field,label}],rows:[{<field>:value}]}"  collectionFormat(multi)
+// @Param  title       query  string  false  "PDF report title (default: the resource name); ignored by csv and json"
+// @Param  filename    query  string  false  "Attachment file name"
+// @Param  body        body   object  true   "A JSON object with the field extras (an object, optional), as on POST /call/read"
+// @Param  page        query  int     false  "Explicit /call page to export; omit (with perPage) to export the FULL list via internal pagination (capped, see X-Export-Truncated)"
+// @Param  perPage     query  int     false  "Explicit /call page size; omit (with page) to export the FULL list via internal pagination"
+// @Produce  text/csv
+// @Produce  json
+// @Produce  application/pdf
+// @Success 200 {file} file "The file, as an attachment. csv: text. json: an array of the rows, or an object with columns and rows when header is given. pdf: binary"
+// @Failure 400 {object} response.Status
+// @Failure 401 {object} response.Status
+// @Failure 403 {object} response.Status
+// @Failure 404 {object} response.Status
+// @Failure 406 {object} response.Status "the /call read behind the export: as on /call"
+// @Failure 422 {object} response.Status "pdf only: the full list reaches the 50,000-row export bound"
+// @Failure 424 {object} response.Status "the /call read behind the export: as on /call"
+// @Failure 500 {object} response.Status
+// @Failure 502 {object} response.Status "a destination or a redirect snowplow refuses"
+// @Failure 503 {object} response.Status "authn's keys cannot be fetched, or the public identity cannot be served"
+// @Failure 504 {object} response.Status "the time budget of the request ended before the upstream had answered in full"
+// @Failure 508 {object} response.Status "the /call read behind the export: as on /call"
+// @Accept   json
+// @Tags export
+// @Security Bearer
+// @Router /export [post]
 func ExportPOST() http.Handler { return exportPOST(nil) }
 
 // exportPOST is ExportPOST with an optional wrapper around the read lane
@@ -135,35 +208,8 @@ type exportHandler struct {
 	call http.Handler
 }
 
-// @Summary Export Endpoint
-// @Description Export any /call-resolvable list as CSV, JSON or PDF. POST carries the extras in the body, as POST /call/read; an export never sends a RESTAction write stage.
-// @ID export
-// @Param  apiVersion  query  string  true   "Resource API Group and Version"
-// @Param  resource    query  string  true   "Resource Plural"
-// @Param  name        query  string  true   "Resource name"
-// @Param  namespace   query  string  true   "Resource namespace"
-// @Param  format      query  string  false  "Export format: csv (default), json or pdf"
-// @Param  path        query  string  false  "JQ expression selecting the rows in the resolved envelope"
-// @Param  fields      query  string  false  "Comma separated list of column dot-paths"
-// @Param  header      query  []string  false  "Column label, one per field in fields order (repeat the parameter); may repeat. The CSV and PDF header row; json becomes {columns:[{field,label}],rows:[{<field>:value}]}"  collectionFormat(multi)
-// @Param  title       query  string  false  "PDF report title (default: the resource name); ignored by csv and json"
-// @Param  filename    query  string  false  "Attachment file name"
-// @Param  extras      query  string  false  "GET only: the extras as URL-encoded JSON (POST takes them in the body)"
-// @Param  body        body   object  false  "POST only: the POST /call/read envelope {\"extras\":{...}}"
-// @Param  page        query  int     false  "Explicit /call page to export; omit (with perPage) to export the FULL list via internal pagination (capped, see X-Export-Truncated)"
-// @Param  perPage     query  int     false  "Explicit /call page size; omit (with page) to export the FULL list via internal pagination"
-// @Produce  text/csv
-// @Produce  json
-// @Produce  application/pdf
-// @Success 200 {string} string
-// @Failure 400 {object} response.Status
-// @Failure 401 {object} response.Status
-// @Failure 404 {object} response.Status
-// @Failure 422 {object} response.Status "pdf only: the full list reaches the 50,000-row export bound"
-// @Failure 500 {object} response.Status
-// @Accept   json
-// @Router /export [get]
-// @Router /export [post]
+// ServeHTTP serves both routes; their OpenAPI operations are on ExportGET and
+// ExportPOST.
 func (r *exportHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	log := xcontext.Logger(req.Context())
 

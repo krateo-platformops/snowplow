@@ -1,5 +1,14 @@
 #!/bin/bash
+# swag-init.sh: regenerate the OpenAPI spec served at /swagger/ (docs/docs.go, docs/swagger.json,
+# docs/swagger.yaml) from the handlers' swag annotations. Commit docs/ with the annotation change.
+#
+# It runs the generation of TestIssue1831_G_CommittedSpecIsAFreshSwagGeneration (main_openapi_1831_test.go)
+# in its write mode: swag's own generator, `swag init --parseDependency -g main.go`, at the swag version
+# go.mod pins. CI runs the same arm in its compare mode, so docs/ written here is what CI expects. (A swag
+# CLI installed or run with `go run ...@version` resolves swag's own dependencies, not go.mod's, and orders
+# the JSON keys differently: the same spec, but not byte-equal, so do not use it for docs/.)
+set -euo pipefail
 
-TOOLS_DIR="${GOBIN:-$(go env GOPATH)/bin}"
+cd "$(dirname "$0")/.."
 
-${TOOLS_DIR}/swag init --parseDependency -g main.go
+SNOWPLOW_OPENAPI_REGENERATE=1 go test -count=1 -run '^TestIssue1831_G_CommittedSpecIsAFreshSwagGeneration$' .

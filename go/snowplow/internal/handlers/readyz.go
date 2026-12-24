@@ -93,6 +93,7 @@ const (
 // @Produce  json
 // @Success 200 {object} readyzInfo
 // @Failure 503 {object} readyzInfo
+// @Tags probes
 // @Router /readyz [get]
 func ReadyCheck() http.HandlerFunc {
 	return func(wri http.ResponseWriter, req *http.Request) {
