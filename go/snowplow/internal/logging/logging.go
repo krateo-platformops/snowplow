@@ -123,7 +123,7 @@ func Setup(ctx context.Context, build string) (*sdklog.LoggerProvider, ShutdownF
 
 	lp := sdklog.NewLoggerProvider(
 		sdklog.WithResource(res),
-		sdklog.WithProcessor(sdklog.NewBatchProcessor(exp)),
+		sdklog.WithProcessor(sdklog.NewBatchProcessor(sizedExporter{Exporter: exp, max: maxRequestBytes})),
 	)
 
 	return lp, lp.Shutdown, nil

@@ -10,7 +10,8 @@
 // a write /call did (handlers/call.go).
 //
 // WHAT IS RECORDED. One record per write-verb stage DIAL — an iterator stage
-// that fans out to N calls is N mutations of N targets, so it is N records. A
+// that fans out to N calls is N mutations of N targets, so it is N records. (What
+// was not sent is one record for each decision not to send: auditStageRefusal.) A
 // write is any method that is not safe in the RFC 9110 §9.2.1 sense (GET, HEAD,
 // OPTIONS, TRACE): the verb decides, never the path or the endpoint. The one
 // exception is proven by the answer, not guessed from the request: a POST of a
@@ -60,8 +61,6 @@
 //     write only when it targets *.krateo.io, changes .spec and differs from
 //     the previous reconcile, and snowplow holds no previous state of a stage's
 //     target to establish the last two. So the background arm emits nothing.
-//   - A dry run's write stage: it is refused before any egress (#443 k) and
-//     reaches no authority, so nothing was done to anything.
 //   - A write abandoned before the dial: the stage's endpoint Secret cannot be
 //     resolved, its iterator or path template fails, or the #288 malformed-dial
 //     guard refuses the path. Nothing was sent; the stage error is in the
@@ -73,6 +72,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -241,17 +241,16 @@ func auditStageWrite(ctx context.Context, raNamespace, raName string, apiCall *t
 	audit.Emit(ctx, ev)
 }
 
-// stageRefusal is one write stage, or one item of it, that was not sent
-// (audit#22 (a)): what is known of it when it was refused.
+// stageRefusal is a write stage, or the items of it, that one decision kept from
+// being sent (audit#22 (a)): what is known of it when it was refused.
 type stageRefusal struct {
 	apiCall *templates.API
-	// method is the item's method; "" takes the stage's verb.
-	method string
-	// path and ep are the item's rendered path and resolved endpoint, when
-	// it got that far ("" and nil otherwise); ref the endpointRef resolved.
-	path string
-	ep   *endpoints.Endpoint
-	ref  *templates.Reference
+	// paths are the rendered paths of the items it is about, "" for one that did
+	// not render; none for a stage refused before its items were known.
+	paths []string
+	// ep is the endpoint, when it was resolved, and ref the endpointRef resolved.
+	ep  *endpoints.Endpoint
+	ref *templates.Reference
 	// outcome is denied (snowplow refused, with reason) or failure (the
 	// endpoint snowplow needed to send it could not be read). Neither row
 	// carries a status code: the write was never sent, so no authority
@@ -264,23 +263,83 @@ type stageRefusal struct {
 // failure of what it needed first. A refused READ stage gets none, as a sent
 // read does not. The body is a fixed phrase, never a value of the stage (its
 // path or payload can carry a credential).
+//
+// It is one record, however many items the decision kept: how many is at the end
+// of the body, and the target is what they have in common (commonTarget).
 func (r *resolveRun) auditStageRefusal(ctx context.Context, sr stageRefusal) {
-	method := strings.ToUpper(sr.method)
-	if method == "" {
-		method = strings.ToUpper(ptr.Deref(sr.apiCall.Verb, http.MethodGet))
-	}
+	method := strings.ToUpper(ptr.Deref(sr.apiCall.Verb, http.MethodGet))
 	if !stageRecorded(ctx, method) {
 		return
 	}
-	ev := stageEvent(r.opts.RESTActionNamespace, r.opts.RESTActionName, sr.apiCall, method)
-	stageTarget(ctx, &ev, sr.apiCall, sr.path, sr.ep, sr.ref, false)
+	target := func(path string) audit.Event {
+		ev := stageEvent(r.opts.RESTActionNamespace, r.opts.RESTActionName, sr.apiCall, method)
+		stageTarget(ctx, &ev, sr.apiCall, path, sr.ep, sr.ref, false)
+		return ev
+	}
+	var ev audit.Event
+	if len(sr.paths) == 0 {
+		ev = target("")
+	} else {
+		ev = target(sr.paths[0])
+		for _, p := range sr.paths[1:] {
+			ev = commonTarget(ev, target(p))
+		}
+	}
 	ev.Outcome, ev.DenialReason = sr.outcome, sr.reason
 	if sr.outcome == audit.OutcomeDenied {
 		ev.Message = audit.MessageRefused
 	} else {
 		ev.Message = audit.MessageEndpointUnreadable
 	}
+	if n := len(sr.paths); n > 1 {
+		ev.Message += fmt.Sprintf(" (%d items)", n)
+	}
 	audit.Emit(ctx, ev)
+}
+
+// commonTarget is a with the part of its target that b has too. An object is named
+// only when both are that object, and a namespace only when both are in it. Two
+// kinds have no common target: the record names none, and is marked target.
+func commonTarget(a, b audit.Event) audit.Event {
+	a.DryRun = a.DryRun && b.DryRun
+	if a.Group != b.Group || a.Version != b.Version || a.Resource != b.Resource || a.Subresource != b.Subresource {
+		a.Group, a.Version, a.Resource, a.Subresource, a.Namespace, a.ObjectName = "", "", "", "", "", ""
+	}
+	if a.Namespace != b.Namespace {
+		a.Namespace, a.ObjectName = "", ""
+	}
+	if a.ObjectName != b.ObjectName {
+		a.ObjectName = ""
+	}
+	if a.Verb != b.Verb || a.Resource == "" {
+		a.Verb = audit.MethodVerb(a.HTTPMethod)
+	}
+	return a
+}
+
+// auditSkippedStage records a write stage none of whose items is sent, because the
+// whole resolve sends no write: a dry run (dry_run_not_executed) or an export
+// (write_refused). dispatchOneCall refuses each item on the same two conditions.
+// Background work has no requester and gets no record (stageRecorded).
+func (r *resolveRun) auditSkippedStage(sc *stageCtx) {
+	reason := ""
+	switch {
+	case !isWriteVerb(sc.apiCall.Verb):
+		return
+	case cache.Inert(sc.gctx):
+		reason = audit.DenialDryRunNotExecuted
+	case cache.NonCustomerWriteOrigin(sc.gctx) != "":
+		reason = audit.DenialWriteRefused
+	default:
+		return
+	}
+	paths := make([]string, len(sc.calls))
+	for i := range sc.calls {
+		paths[i] = sc.calls[i].Path
+	}
+	r.auditStageRefusal(sc.gctx, stageRefusal{apiCall: sc.apiCall, paths: paths,
+		ep: &sc.ep, ref: stageEndpointRef(sc.gctx),
+		outcome: audit.OutcomeDenied, reason: reason})
 }
 
 type stageEndpointRefKey struct{}

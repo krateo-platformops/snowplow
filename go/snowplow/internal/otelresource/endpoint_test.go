@@ -2,14 +2,98 @@ package otelresource
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"log"
 	"log/slog"
+	"os"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/go-logr/logr"
+	"github.com/go-logr/stdr"
 	"go.opentelemetry.io/otel"
+	otellog "go.opentelemetry.io/otel/log"
+	sdklog "go.opentelemetry.io/otel/sdk/log"
 )
+
+// restoreSDKLogger puts the SDK's own default back (internal/global: stdr over a
+// stderr log.Logger).
+func restoreSDKLogger(t *testing.T) {
+	t.Helper()
+	t.Cleanup(func() { otel.SetLogger(stdr.New(log.New(os.Stderr, "", log.LstdFlags|log.Lshortfile))) })
+}
+
+// heldExporter takes the first export and keeps it until held is closed.
+type heldExporter struct {
+	first    sync.Once
+	exported chan struct{}
+	held     chan struct{}
+}
+
+func (e *heldExporter) Export(context.Context, []sdklog.Record) error {
+	e.first.Do(func() {
+		close(e.exported)
+		<-e.held
+	})
+	return nil
+}
+func (*heldExporter) Shutdown(context.Context) error   { return nil }
+func (*heldExporter) ForceFlush(context.Context) error { return nil }
+
+// TestInstallErrorHandler_DroppedRecordsAreSaid: a full queue drops its oldest
+// records, and the SDK says so to its own logger only, as a warning. It must reach
+// the log at the level the chart ships, with the number.
+func TestInstallErrorHandler_DroppedRecordsAreSaid(t *testing.T) {
+	prev := otel.GetErrorHandler()
+	t.Cleanup(func() { otel.SetErrorHandler(prev) })
+	restoreSDKLogger(t)
+	var out bytes.Buffer // read after Shutdown only
+	InstallErrorHandler(slog.New(slog.NewJSONHandler(&out, &slog.HandlerOptions{Level: slog.LevelWarn})))
+
+	exp := &heldExporter{exported: make(chan struct{}), held: make(chan struct{})}
+	lp := sdklog.NewLoggerProvider(sdklog.WithProcessor(sdklog.NewBatchProcessor(exp,
+		sdklog.WithMaxQueueSize(2), sdklog.WithExportMaxBatchSize(1), sdklog.WithExportInterval(time.Hour))))
+	emit := func(n int) {
+		for range n {
+			lp.Logger("test").Emit(context.Background(), otellog.Record{})
+		}
+	}
+	emit(1)
+	<-exp.exported // the queue is empty, and nothing leaves it until held is closed
+	emit(5)        // two wait, three are dropped
+	close(exp.held)
+	if err := lp.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); strings.Count(got, "dropped log records") != 1 || !strings.Contains(got, `"level":"WARN","msg":"otel sdk warning","what":"dropped log records","dropped":3`) {
+		t.Errorf("RED: three records were dropped, and the log says: %q", got)
+	}
+}
+
+// TestSDKLog_SaysNoValueThatCanBeAName: of what the SDK adds to its texts, only
+// numbers are logged; nothing below a warning is.
+func TestSDKLog_SaysNoValueThatCanBeAName(t *testing.T) {
+	var out bytes.Buffer
+	l := logr.New(sdkLog{slog.New(slog.NewJSONHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug}))})
+	l.V(4).Info("information", "count", 1)
+	if out.Len() != 0 {
+		t.Errorf("information is logged: %s", out.String())
+	}
+	l.WithName("person-a").WithValues("name", "person-a").V(1).Info("a warning", "name", "person-a", "count", 7, "odd")
+	l.Error(errors.New("not a number"), "an error", "value", "person-a")
+	got := out.String()
+	for _, want := range []string{`"what":"a warning","count":7`, `"what":"an error"`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %s in %s", want, got)
+		}
+	}
+	if strings.Contains(got, "person-a") {
+		t.Errorf("RED: a value of the SDK's is logged: %s", got)
+	}
+}
 
 func TestSignalEndpointURL(t *testing.T) {
 	cases := []struct {
@@ -44,6 +128,7 @@ func TestSignalEndpointURL(t *testing.T) {
 // Arm 2 (fix): with InstallErrorHandler the same otel.Handle surfaces at WARN.
 // Mutation: make InstallErrorHandler a no-op and arm 2 fails.
 func TestF596_ExportErrorsAreNotSwallowedAtWarn(t *testing.T) {
+	restoreSDKLogger(t)
 	prevDefault := slog.Default()
 	prevHandler := otel.GetErrorHandler()
 	prevFlags, prevOut := log.Flags(), log.Writer()

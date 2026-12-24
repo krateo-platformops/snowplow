@@ -10,7 +10,10 @@
 //     first X-Forwarded-For header line, trimmed, dropped when it is not an IP
 //     (repeated entries are KEPT); then X-Real-Ip, when it is an IP not already
 //     in that list; then the address of the TCP peer, unless it equals the last
-//     entry so far.
+//     entry so far. At most the last maxSourceIPs are recorded: the end of the
+//     list is the part closest to snowplow, and its last entry the only one
+//     snowplow establishes. The record's body then says how many there were
+//     (value_length.go).
 //   - user_agent.original: the User-Agent header as received. The shared
 //     emitter (github.com/krateo-platformops/audit, Event.UserAgent) truncates
 //     it as the apiserver truncates it (maybeTruncateUserAgent: beyond 1024
@@ -22,10 +25,11 @@
 // otherwise make the OTLP exporter refuse the whole batch.
 //   - krateo.request.uri: req.URL.RequestURI(), as the apiserver records it:
 //     the path and query snowplow received, never a scheme or host, even when
-//     the request target is in absolute form. The apiserver does not bound it,
-//     and neither does this package: net/http bounds the request line together
-//     with the headers (http.Server.MaxHeaderBytes, unset in main.go, so
-//     http.DefaultMaxHeaderBytes, 1 MiB) and answers 431 beyond that.
+//     the request target is in absolute form. The apiserver does not bound it;
+//     net/http bounds the request line together with the headers
+//     (http.Server.MaxHeaderBytes, unset in main.go, so
+//     http.DefaultMaxHeaderBytes, 1 MiB) and answers 431 beyond that. The
+//     record keeps its first MaxValueBytes bytes (value_length.go).
 //
 // THE TRUST MODEL OF source_ips. Only the LAST entry is established by snowplow:
 // it is the address of the TCP peer that sent the request (on krateo-057, the
@@ -58,9 +62,12 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"slices"
+	"strings"
 
 	krateoaudit "github.com/krateo-platformops/audit"
 	utilnet "k8s.io/apimachinery/pkg/util/net"
+	netutils "k8s.io/utils/net"
 )
 
 // The attribute keys of the request facts: the shared schema's.
@@ -105,9 +112,38 @@ func withReceivedRequest(ctx context.Context, req *http.Request) context.Context
 
 // requestFacts are the attribute values of one received request.
 type requestFacts struct {
-	sourceIPs  []string
-	userAgent  string
-	requestURI string
+	sourceIPs     []string
+	sourceIPsSent int // the entries there were when sourceIPs has only the last ones, else 0
+	userAgent     string
+	requestURI    string
+}
+
+// sourceIPsSentKey carries requestFacts.sourceIPsSent to the record's body.
+type sourceIPsSentKey struct{}
+
+// maxSourceIPs is the most addresses krateo.request.source_ips holds. An address is
+// at most 39 bytes, so the list is always below the 2048 bytes agreed for it.
+const maxSourceIPs = 32
+
+// lastForwarded is the last maxSourceIPs addresses of an X-Forwarded-For line, in
+// its order, and whether another one comes before them. It reads the line from its
+// end, by the rules of utilnet.SourceIPs, and stops there.
+func lastForwarded(line string) (last []string, more bool) {
+	for i := len(line); i >= 0; {
+		start := strings.LastIndexByte(line[:i], ',') + 1
+		part := strings.TrimSpace(line[start:i])
+		i = start - 1
+		if netutils.ParseIPSloppy(part) == nil {
+			continue
+		}
+		if len(last) == maxSourceIPs {
+			more = true
+			break
+		}
+		last = append(last, part)
+	}
+	slices.Reverse(last)
+	return last, more
 }
 
 // requestFactsFrom derives the request facts from the values captured on ctx,
@@ -122,21 +158,27 @@ func requestFactsFrom(ctx context.Context) (requestFacts, bool) {
 
 // facts applies the apiserver's audit semantics to the captured values.
 func (r *receivedRequest) facts() requestFacts {
-	// utilnet.SourceIPs reads only these two headers and RemoteAddr: give it
-	// exactly what was captured.
+	// utilnet.SourceIPs reads only these two headers and RemoteAddr: give it what
+	// was captured, of a long X-Forwarded-For its end.
+	forwarded, cut := lastForwarded(r.forwardedFor)
 	h := http.Header{}
-	if r.forwardedFor != "" {
-		h[headerForwardedFor] = []string{r.forwardedFor}
+	if len(forwarded) > 0 {
+		h[headerForwardedFor] = []string{strings.Join(forwarded, ",")}
 	}
 	if r.realIP != "" {
 		h[headerRealIP] = []string{r.realIP}
 	}
 	ips := utilnet.SourceIPs(&http.Request{Header: h, RemoteAddr: r.remoteAddr})
-	src := make([]string, len(ips))
-	for i, ip := range ips {
-		src[i] = ip.String()
+	f := requestFacts{userAgent: r.userAgent}
+	if cut || len(ips) > maxSourceIPs {
+		// The line's entries as sent, and what X-Real-Ip and the peer added.
+		f.sourceIPsSent = strings.Count(r.forwardedFor, ",") + 1 + len(ips) - len(forwarded)
+		ips = ips[max(0, len(ips)-maxSourceIPs):]
 	}
-	f := requestFacts{sourceIPs: src, userAgent: r.userAgent}
+	f.sourceIPs = make([]string, len(ips))
+	for i, ip := range ips {
+		f.sourceIPs[i] = ip.String()
+	}
 	if r.hasURL {
 		f.requestURI = r.url.RequestURI()
 	}

@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"net/url"
 
+	"github.com/go-logr/logr"
 	"go.opentelemetry.io/otel"
 
 	"github.com/krateo-platformops/snowplow/internal/redact"
@@ -51,6 +52,10 @@ func SignalEndpointURL(raw, signalPath string) string {
 // and the chart ships LOG_LEVEL=warn — so every export failure was discarded.
 // That is why 7 days of a 404 on every span batch left zero log lines. An
 // export failure is a failure, not work, so WARN is its level.
+//
+// The SDK's own logger goes the same way. Some losses reach only that one: a full
+// queue drops its oldest records and says so as a warning, which the SDK's default
+// logger never prints.
 func InstallErrorHandler(log *slog.Logger) {
 	if log == nil {
 		return
@@ -59,4 +64,46 @@ func InstallErrorHandler(log *slog.Logger) {
 		// log-ctx-waiver: worker: the OTel SDK calls this from its export goroutines, with no context
 		log.Warn("otel export/sdk error", redact.UpstreamErr(err))
 	}))
+	otel.SetLogger(logr.New(sdkLog{log}))
 }
+
+// sdkLog is the SDK's own logger: its warnings and errors at WARN, nothing below.
+// The SDK's text is a constant and is logged, and so is a value that is a number.
+// Any other value can be a name or a setting and is not.
+type sdkLog struct{ log *slog.Logger }
+
+// sdkWarning is the SDK's level of a warning; information and debug are above it.
+const sdkWarning = 1
+
+func (sdkLog) Init(logr.RuntimeInfo) {}
+
+func (sdkLog) Enabled(level int) bool { return level <= sdkWarning }
+
+func (l sdkLog) Info(_ int, msg string, keysAndValues ...any) {
+	log := l.log.With(slog.String("what", msg))
+	for i := 0; i+1 < len(keysAndValues); i += 2 {
+		key, ok := keysAndValues[i].(string)
+		if !ok {
+			continue
+		}
+		switch n := keysAndValues[i+1].(type) {
+		case int:
+			log = log.With(slog.Int(key, n))
+		case int64:
+			log = log.With(slog.Int64(key, n))
+		case uint64:
+			log = log.With(slog.Uint64(key, n))
+		}
+	}
+	// log-ctx-waiver: worker: the OTel SDK calls this from its export goroutines, with no context
+	log.Warn("otel sdk warning")
+}
+
+func (l sdkLog) Error(err error, msg string, _ ...any) {
+	// log-ctx-waiver: worker: the OTel SDK calls this from its export goroutines, with no context
+	l.log.Warn("otel sdk error", slog.String("what", msg), redact.UpstreamErr(err))
+}
+
+func (l sdkLog) WithValues(...any) logr.LogSink { return l }
+
+func (l sdkLog) WithName(string) logr.LogSink { return l }

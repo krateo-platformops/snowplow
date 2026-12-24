@@ -199,7 +199,7 @@ func New(logger log.Logger, opts ...krateoaudit.Option) *Emitter {
 		return &Emitter{}
 	}
 	all := append([]krateoaudit.Option{krateoaudit.WithWriter(Writer)}, opts...)
-	return &Emitter{lib: krateoaudit.New(incompleteMirror{Logger: logger}, all...)}
+	return &Emitter{lib: krateoaudit.New(incompleteMirror{Logger: boundedValues{Logger: logger}}, all...)}
 }
 
 // defaultEmitter is the process-wide audit emitter installed from main once
@@ -241,6 +241,9 @@ func (e *Emitter) Emit(ctx context.Context, ev Event) {
 	ev.SourceIPs, ev.UserAgent, ev.RequestURI = nil, "", ""
 	if f, ok := requestFactsFrom(ctx); ok {
 		ev.SourceIPs, ev.UserAgent, ev.RequestURI = f.sourceIPs, f.userAgent, f.requestURI
+		if f.sourceIPsSent > 0 {
+			ctx = context.WithValue(ctx, sourceIPsSentKey{}, f.sourceIPsSent)
+		}
 	}
 	if ev.Resource != "" {
 		ev.Preview = previewOf(ctx, ev.Namespace)
