@@ -356,6 +356,14 @@ structure either way; a JSON body is passed through unchanged (byte-identical).
 This lets a `RESTAction` consume e.g. a Helm repo `index.yaml`. See
 [ADR 0006](../docs/adr/0006-snowplow-owned-external-fetch.md).
 
+A body is used **whole or not at all**. It must hold exactly one JSON or YAML
+value: one that goes on after its first value (one JSON object per line, a
+complete answer with an error text behind it, several YAML documents separated
+by `---`) fails the stage with `code: 422` under its `errorKey`, like a body that
+is neither JSON nor YAML. Ask such an upstream for one JSON array or object.
+Comments, blank lines and an empty document at the end hold no value and change
+nothing.
+
 An **empty** successful body (a `204`, an accepted write) means "no content":
 the stage's value is `null`, and it is not an error.
 

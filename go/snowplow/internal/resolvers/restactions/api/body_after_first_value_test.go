@@ -86,6 +86,23 @@ func TestBodyAfterFirstValue_AStageOfAResolve(t *testing.T) {
 	}
 }
 
+// The library decodes the first document, so a value behind an empty one is lost.
+// Such a body never succeeded (its value was null); now the message says why.
+func TestBodyAfterFirstValue_AnEmptyDocumentFirst(t *testing.T) {
+	for _, text := range []string{"null\n---\nid: 1\n", "---\n---\nid: 1\n", "~\n---\n[1]\n"} {
+		for _, ct := range bodyContentTypes {
+			st, out, _, _, err := fetchAgainst(t, http.StatusOK, ct, text, noAuth)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st.Status != response.StatusFailure || out != nil || st.Code != http.StatusUnprocessableEntity ||
+				!strings.Contains(st.Message, "after its first value") {
+				t.Errorf("%q as %q: %d %q, value %s; want 422, and that the body goes on after its first value", text, ct, st.Code, st.Message, out)
+			}
+		}
+	}
+}
+
 // What holds exactly one value stays as it was, whatever stands around it.
 func TestBodyAfterFirstValue_OneValueIsUnchanged(t *testing.T) {
 	_, index, _, _, err := fetchAgainst(t, http.StatusOK, "text/yaml", helmIndexYAML, noAuth)
