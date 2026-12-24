@@ -1,7 +1,8 @@
 // type_installed.go — #1882: is this type installed on this cluster? One answer, from
 // two objects snowplow watches, for a stage that reads the type
 // (restactions/api/not_installed.go), the registration of its informer
-// (ensureResourceType) and the seed's classification of a 404 (api/not_served.go). A
+// (ensureResourceType) and the seed's classification of a 404 (api/not_served.go). The
+// discovery documents (#1896, discovery_answer.go) are made of the same facts. A
 // direct read of an object keeps its own (statusdetails.TypeNotInstalledError, #1414).
 //
 // THE ANSWER IS THE API SERVER'S OWN RULE, read from the objects it is made of.
@@ -139,6 +140,8 @@ type installFact struct {
 	served   map[string]bool
 	accepted bool
 	other    bool // an APIService the API server does not keep for a group of CRDs
+
+	discovery discoveryFact // what the discovery documents take from it (discovery_answer.go)
 }
 
 // serves are the versions the API server serves by this CRD; none for a nil fact.
@@ -216,6 +219,7 @@ func readInstallFact(gvr schema.GroupVersionResource, u *unstructured.Unstructur
 	if gvr == apiServiceGVR {
 		svc, _, _ := unstructured.NestedFieldNoCopy(u.Object, "spec", "service")
 		f.other = u.GetLabels()[apiServiceManagedLabel] != "true" || svc != nil
+		f.discovery = apiServiceDiscoveryFact(u)
 		return f
 	}
 	for _, g := range crdServedGVRs(u) {
@@ -228,6 +232,7 @@ func readInstallFact(gvr schema.GroupVersionResource, u *unstructured.Unstructur
 			f.accepted = true
 		}
 	}
+	f.discovery = crdDiscoveryFact(u)
 	return f
 }
 
@@ -242,10 +247,30 @@ func installAnswerDep(gvr schema.GroupVersionResource, name string) DepKey {
 
 func isInstallGVR(gvr schema.GroupVersionResource) bool { return gvr == crdGVR || gvr == apiServiceGVR }
 
+// installChange is what one write of a CRD or an APIService changed: which of the answers
+// that rest on it.
+type installChange uint8
+
+const (
+	typeAnswerMoved  installChange = 1 << iota // is the type installed (installAnswerNS)
+	groupAnswerMoved                           // the discovery documents of its group (groupAnswerNS)
+
+	allAnswersMoved = typeAnswerMoved | groupAnswerMoved
+)
+
+// unknownInstallChange is the change of an event that does not know what the object said
+// before: every answer, if gvr is one of the two types.
+func unknownInstallChange(gvr schema.GroupVersionResource) installChange {
+	if isInstallGVR(gvr) {
+		return allAnswersMoved
+	}
+	return 0
+}
+
 // installAnswerMoved is asked by the informer's handler, for each change of an object in
 // turn, with its states before and after (before is nil for a new object, after for a
-// deleted one). It reports whether what a CRD or an APIService says about types changed;
-// false for every other type.
+// deleted one). It reports which answers that rest on a CRD or an APIService changed; none
+// for every other type.
 //
 // It says yes when it cannot tell: a state that cannot be read, a delete (what comes with
 // it need not be the state that was handed over before), or no key that depends on this
@@ -253,26 +278,45 @@ func isInstallGVR(gvr schema.GroupVersionResource) bool { return gvr == crdGVR |
 // records its dependency after this. (It also keeps the CRDs nobody asks about from being
 // decoded.) While a key depends on the answer, "no" is true for one that comes later too:
 // whichever of the two states it read, they say the same.
-func installAnswerMoved(gvr schema.GroupVersionResource, name string, before, after any) bool {
+func installAnswerMoved(gvr schema.GroupVersionResource, name string, before, after any) installChange {
 	if !isInstallGVR(gvr) {
-		return false
+		return 0
 	}
 	if after == nil {
 		installFacts.Delete(installFactKey{gvr, name})
-		return true
+		return allAnswersMoved
 	}
-	if _, asked := Deps().forward.Load(installAnswerDep(gvr, name)); !asked {
-		return true
+	moved := allAnswersMoved
+	_, asked := Deps().forward.Load(installAnswerDep(gvr, name))
+	if asked {
+		moved &^= typeAnswerMoved
+	}
+	if groupAnswerAsked(gvr, name) {
+		moved &^= groupAnswerMoved
+	}
+	if moved == allAnswersMoved {
+		// Nobody reads the fact of the old state again, and it would hold the old object.
+		installFacts.Delete(installFactKey{gvr, name})
+		return moved
 	}
 	var old *installFact
 	if before != nil {
 		var ok bool
 		if old, ok = factOfObject(gvr, name, before); !ok {
-			return true
+			return allAnswersMoved
 		}
 	}
 	now, ok := factOfObject(gvr, name, after)
-	return !ok || !sayTheSame(old, now)
+	if !ok {
+		return allAnswersMoved
+	}
+	if !sayTheSame(old, now) {
+		moved |= typeAnswerMoved
+	}
+	if !sayTheSameInDiscovery(old, now) {
+		moved |= groupAnswerMoved
+	}
+	return moved
 }
 
 // RecordInstall makes l1Key depend on what the two objects say that gvr's answer rests on,

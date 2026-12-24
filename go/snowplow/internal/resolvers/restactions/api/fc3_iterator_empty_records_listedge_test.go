@@ -39,6 +39,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -67,9 +68,12 @@ const fc3TemplatedVersionPath = `${ "/apis/widgets.krateo.io/" + .v + "/namespac
 
 func fc3FannedGVR() schema.GroupVersionResource { return f1WidgetsGVR }
 
-// fc3DiscoveryStage is a source with no dependency coordinate: the group-version
-// document of /apis/late.krateo.io/v1, served by fc3Resolve's fake apiserver with
-// the given resource names.
+// fc3DiscoveryStage is a source that nothing may ever refresh the cell for: the
+// group-version document of /apis/late.krateo.io/v1, served by fc3Resolve's fake
+// apiserver with the given resource names. Since #1896 it leaves two edges of its own
+// (fc3SourceEdges). They refresh the cell once snowplow watches the CRDs, but not when the
+// types of a built-in group or of an extension API server change, so the target's edge
+// is still needed.
 func fc3DiscoveryStage() *templates.API {
 	return &templates.API{
 		Name:            "vals",
@@ -79,6 +83,29 @@ func fc3DiscoveryStage() *templates.API {
 		ErrorKey:        ptr.To("valsErr"),
 		Filter:          ptr.To("[.vals.resources[]? | {name: .name}]"),
 	}
+}
+
+// fc3SourceEdges are the edges of fc3DiscoveryStage: what the CRDs and the APIServices of
+// its group say in discovery (cache.RecordDiscovery).
+func fc3SourceEdges() map[cache.DepKey]bool {
+	out := map[cache.DepKey]bool{}
+	for _, gvr := range []schema.GroupVersionResource{
+		{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"},
+		{Group: "apiregistration.k8s.io", Version: "v1", Resource: "apiservices"},
+	} {
+		out[cache.DepKey{GVR: gvr, Namespace: "<group-answer>", Name: "late.krateo.io"}] = true
+	}
+	return out
+}
+
+// fc3OnlySourceEdges reports whether l1Key has exactly the source's edges: none for the
+// stage that sent no request, on whatever type.
+func fc3OnlySourceEdges(l1Key string) bool {
+	got := map[cache.DepKey]bool{}
+	for _, e := range cache.Deps().EdgesUnder(l1Key) {
+		got[e] = true
+	}
+	return reflect.DeepEqual(got, fc3SourceEdges())
 }
 
 func fc3IterStage(path string) *templates.API {
@@ -252,9 +279,10 @@ func TestFC3_TemplatedVersionResource_Declines(t *testing.T) {
 	rw := newF1Watcher(t)
 	const templKey = "L1_fc3_templated"
 	_ = fc3ResolveDiscovered(t, rw, templKey, fc3TemplatedVersionPath)
-	if got := cache.Deps().EdgesUnder(templKey); len(got) != 0 {
+	if !fc3OnlySourceEdges(templKey) {
 		t.Fatalf("#279 cond1: a templated-version empty fan recorded a (wrong) edge under %q: %v — it must "+
-			"decline and leave the residual to the #285 fence", templKey, got)
+			"decline and leave the residual to the #285 fence; only its source has edges: %v",
+			templKey, cache.Deps().EdgesUnder(templKey), fc3SourceEdges())
 	}
 }
 
@@ -323,7 +351,7 @@ func TestFC3_TemplatedNamespace_NamespacedResource_Declines(t *testing.T) {
 	}
 
 	// (b) END-TO-END: a real empty fan over a templated-ns namespaced widgets path
-	// records NO edge — specifically NO cluster-wide (widgets,"","*").
+	// records NO edge of its own — specifically NO cluster-wide (widgets,"","*").
 	rw := newF1Watcher(t)
 	fanned := fc3FannedGVR()
 	const templNsL1 = "L1_fc3_templ_ns"
@@ -336,9 +364,9 @@ func TestFC3_TemplatedNamespace_NamespacedResource_Declines(t *testing.T) {
 				fanned.String(), templNsL1)
 		}
 	}
-	if len(edges) != 0 {
+	if !fc3OnlySourceEdges(templNsL1) {
 		t.Fatalf("#279 ns-hardening: a templated-ns namespaced empty fan must record NO edge (decline → "+
-			"#285 fence); got %v under %q", edges, templNsL1)
+			"#285 fence), only its source has edges: %v; got %v under %q", fc3SourceEdges(), edges, templNsL1)
 	}
 
 	// (c) POSITIVE counterpart: a genuinely CLUSTER-scoped empty fan (no

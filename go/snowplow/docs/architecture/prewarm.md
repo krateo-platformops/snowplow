@@ -104,7 +104,8 @@ orchestrator. **Step 1** is the entire "boot seed": `rw.RegisterMetaQuerySeeds()
 GVRs are discovered as a synchronous side-effect of the walk
 (`cache.DiscoverGroupResources`), not pre-seeded. The CRD informer and the APIService informer
 start later, by need: when a page reads the type, and since #1882 when a read got a 404 that
-nothing explains (`WatchInstalls`, `internal/cache/type_installed.go`).
+nothing explains, and since #1896 when a page reads a discovery document (`WatchInstalls`,
+`internal/cache/type_installed.go`).
 
 ### Phase-1 walker roots — read from the frontend ConfigMap, not hardcoded
 

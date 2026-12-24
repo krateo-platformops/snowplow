@@ -303,13 +303,13 @@ func TestListNarrow765_S2_UndecidableIsKeptNeverAvoided(t *testing.T) {
 	keptOnly("reconcile submit", "undecided", func() { w.submitDepEvent(rw, k, dmSourceReconcile) })
 	keptOnly("no mask", "no_mask", func() { d.OnObjectEvent(gvr, narrowNS, "a", objExists) })
 	keptOnly("late interest", "registry_late", func() {
-		d.onObjectEventMasked(gvr, narrowNS, "a", objExists, &eventMask{gen: 0}, false)
+		d.onObjectEventMasked(gvr, narrowNS, "a", objExists, &eventMask{gen: 0}, 0)
 	})
 	keptOnly("degraded", "degraded", func() {
-		d.onObjectEventMasked(gvr, narrowNS, "a", objUnknownDegraded, &eventMask{gen: 1 << 40}, false)
+		d.onObjectEventMasked(gvr, narrowNS, "a", objUnknownDegraded, &eventMask{gen: 1 << 40}, 0)
 	})
 	keptOnly("absent without its DELETE transition", "membership", func() {
-		d.onObjectEventMasked(gvr, narrowNS, "a", objAbsent, &eventMask{gen: 1 << 40}, false)
+		d.onObjectEventMasked(gvr, narrowNS, "a", objAbsent, &eventMask{gen: 1 << 40}, 0)
 	})
 	keptOnly("ADD", "membership", func() { narrowCreate(t, rw, dyn, gvr, narrowObj(gvr, "b", "p1", "n1")) })
 	keptOnly("DELETE", "membership", func() {

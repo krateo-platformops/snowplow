@@ -41,11 +41,11 @@ func TestIssue1882_K5_AResolveUnderWay(t *testing.T) {
 	d, crd := answer1882Reset(t)
 	d.RecordInstall(context.Background(), "page", answer1882Type)
 	began := DepGenEpochNow()
-	d.onObjectEventMasked(crdGVR, "", crd, objExists, nil, false)
+	d.onObjectEventMasked(crdGVR, "", crd, objExists, nil, 0)
 	if d.depMovedSince(installAnswerDep(crdGVR, crd), began) {
 		t.Error("RED #1882: a write that changed no answer moved the answer")
 	}
-	d.onObjectEventMasked(crdGVR, "", crd, objExists, nil, true)
+	d.onObjectEventMasked(crdGVR, "", crd, objExists, nil, typeAnswerMoved)
 	if !d.depMovedSince(installAnswerDep(crdGVR, crd), began) {
 		t.Error("RED #1882: the answer changed, and a page computed from the old one does not learn it")
 	}
@@ -56,7 +56,7 @@ func TestIssue1882_K5_AResolveUnderWay(t *testing.T) {
 func TestIssue1882_K6_NobodyDependsOnItYet(t *testing.T) {
 	d, crd := answer1882Reset(t)
 	a, b := answer1882CRD("a", true), answer1882CRD("b", true)
-	if !installAnswerMoved(crdGVR, crd, a, b) {
+	if installAnswerMoved(crdGVR, crd, a, b)&typeAnswerMoved == 0 {
 		t.Error("RED #1882: nobody depends on the CRD yet, and a page may be on its way with the old answer")
 	}
 	d.RecordInstall(context.Background(), "page", answer1882Type)
@@ -74,11 +74,11 @@ func TestIssue1882_K6_NobodyDependsOnItYet(t *testing.T) {
 		{"a state nobody can read", a, "?", true},
 		{"a state nobody could read", "?", a, true},
 	} {
-		if got := installAnswerMoved(crdGVR, crd, tc.before, tc.after); got != tc.want {
+		if got := installAnswerMoved(crdGVR, crd, tc.before, tc.after)&typeAnswerMoved != 0; got != tc.want {
 			t.Errorf("RED #1882: %s: changed %v, want %v", tc.what, got, tc.want)
 		}
 	}
-	if installAnswerMoved(answer1882Type, "one", nil, nil) {
+	if installAnswerMoved(answer1882Type, "one", nil, nil) != 0 {
 		t.Error("another type has no such answer")
 	}
 	if _, kept := installFacts.Load(installFactKey{crdGVR, crd}); !kept {
@@ -99,16 +99,16 @@ func TestIssue1882_K7_TheVerdictStaysWithTheEvent(t *testing.T) {
 	t.Cleanup(w.stopWorker)
 	w.startOnce.Do(func() {})
 	k := depEventKey{gvr: crdGVR, name: crd}
-	w.submitDepEventMask(nil, k, dmSourceWatch, nil, true)
-	w.submitDepEventMask(nil, k, dmSourceWatch, nil, false)
+	w.submitDepEventMask(nil, k, dmSourceWatch, nil, typeAnswerMoved)
+	w.submitDepEventMask(nil, k, dmSourceWatch, nil, 0)
 	w.handleDepEvent(k) // no informer: tried again later
 	if n := w.counters.probeUnknown.Load(); n != 1 || w.counters.probeUnknownDegraded.Load() != 0 {
 		t.Fatalf("SETUP: the event must be put off once: %d", n)
 	}
-	if !w.takeInstallMoved(k) {
+	if w.takeInstallMoved(k) != typeAnswerMoved {
 		t.Error("RED #1882: the event is tried again, and that it changed the answer is forgotten")
 	}
-	if w.takeInstallMoved(k) {
+	if w.takeInstallMoved(k) != 0 {
 		t.Error("the verdict of one event counts for the next one too")
 	}
 }

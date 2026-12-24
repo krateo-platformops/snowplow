@@ -92,12 +92,20 @@ func (r *resolveRun) answerNotInstalled(ctx context.Context, apiCall *templates.
 	cache.Deps().RecordInstall(r.ctx, cache.L1KeyFromContext(r.ctx), gvr)
 	r.noteInstallCovers(gvr)
 
-	body := canonicalNotFoundBody(canonicalAnswer{msg: notInstalledMessage})
+	r.recordNotInstalled(ctx, dictMu, itemErrs, id, i, call,
+		canonicalNotFoundBody(canonicalAnswer{msg: notInstalledMessage}), notInstalledMessage, []*notServedCandidate{knownNotServed(gvr)})
+	return true
+}
+
+// recordNotInstalled records the apiserver's 404 for something snowplow knows is not
+// there: value under errorKey, text in the log and in the failure of a stage that cannot
+// do without it.
+func (r *resolveRun) recordNotInstalled(ctx context.Context, dictMu *sync.Mutex, itemErrs *stageSlots, id string, i int, call httpcall.RequestOptions, value any, text string, cands []*notServedCandidate) {
 	level := slog.LevelDebug
 	var itemErr error
 	if !call.ContinueOnError {
 		// The stage says that it cannot do without: a failure, whose cause is known.
-		itemErr = withCandidates(fmt.Errorf("api %s item %d failed: %s", id, i, notInstalledMessage), []*notServedCandidate{knownNotServed(gvr)})
+		itemErr = withCandidates(fmt.Errorf("api %s item %d failed: %s", id, i, text), cands)
 		own := slog.LevelError
 		if notServedConsumed(r.ctx) {
 			own = slog.LevelInfo // the prewarm seed reads the cause (#1858)
@@ -109,12 +117,11 @@ func (r *resolveRun) answerNotInstalled(ctx context.Context, apiCall *templates.
 		slog.String("restaction_name", r.opts.RESTActionName),
 		redact.PathAttr("path", call.Path),
 		slog.String("dispatch", "not-installed"),
-		slog.String("err", notInstalledMessage))
-	r.recordItemErrorAs(StageReasonNotInstalled, dictMu, itemErrs, id, i, call.ErrorKey, body, ownSample(notInstalledMessage), itemErr)
+		slog.String("err", text))
+	r.recordItemErrorAs(StageReasonNotInstalled, dictMu, itemErrs, id, i, call.ErrorKey, value, ownSample(text), itemErr)
 	if itemErr == nil {
 		notePerIdentityForbidden(r.ctx, false)
 	}
-	return true
 }
 
 type askVerdict uint8
@@ -149,7 +156,8 @@ func (r *resolveRun) mayAskFor(ctx context.Context, apiCall *templates.API, call
 // attributes the apiserver authorizes. decided is false when there is no verdict.
 func requesterMayRead(ctx context.Context, call httpcall.RequestOptions) (allowed, decided bool) {
 	gvr, ns, name, ok := cache.ParseAPIServerPathToDep(call.Path)
-	if !ok {
+	group, isGroup := cache.ParseAPIServerDiscoveryGroup(call.Path) // #1896: no resource
+	if !ok && !isGroup {
 		return false, false
 	}
 	user, err := xcontext.UserInfo(ctx)
@@ -157,7 +165,9 @@ func requesterMayRead(ctx context.Context, call httpcall.RequestOptions) (allowe
 		return false, false
 	}
 	var check rbac.EvaluateOptions
-	if name == "" {
+	if isGroup {
+		check = rbac.NonResourceCheck(user.Username, user.Groups, http.MethodGet, "/apis/"+group)
+	} else if name == "" {
 		_, rawQuery, _ := splitPathQuery(call.Path)
 		check = rbac.CollectionCheck(user.Username, user.Groups, gvr, ns, rawQuery)
 	} else {

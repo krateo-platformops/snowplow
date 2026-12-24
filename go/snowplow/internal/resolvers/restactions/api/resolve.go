@@ -1562,8 +1562,20 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 	// plumbing TLS path and mask the error behind a second x509 failure) —
 	// we surface it via recordItemError exactly as an httpcall.Do
 	// StatusFailure (ContinueOnError / ErrorKey honoured).
-	if raw, served, derr := dispatchViaDiscovery(gctx, call); served || derr != nil {
-		dispatch := "discovery"
+	//
+	// #1896 — first from what snowplow watches (discovery_answer.go): then the page has a
+	// dependency on it.
+	dispatch := "discovery-watched"
+	raw, done := r.answerDiscovery(gctx, apiCall, dictMu, itemErrs, id, i, call)
+	if done {
+		return nil
+	}
+	served, derr := raw != nil, error(nil)
+	if !served {
+		dispatch = "discovery"
+		raw, served, derr = dispatchViaDiscovery(gctx, call)
+	}
+	if served || derr != nil {
 		if derr != nil {
 			derr = redact.ErrorURL(derr) // #1481, as for the internal dispatch above
 			// #1476 — an unchanged repeat in the cell's generation logs at

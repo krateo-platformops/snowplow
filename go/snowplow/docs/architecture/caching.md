@@ -451,6 +451,21 @@ snowplow discover every type of its group and watch it. The informer's first lis
 fingerprint in the CRD bridge, so the first event of any CRD counts as a change: an operator
 upgrade or a CA injection is enough.
 
+**The discovery documents (#1896).** `/apis`, `/apis/<group>`, and `/apis/<group>/<version>` of a
+group of CRDs are built from the same two watched types (`cache/discovery_answer.go`), by the API
+server's own rule, for a stage that reads the plain form from this cluster
+(`restactions/api/discovery_answer.go`). They are built and not copied: the API server makes its own
+documents from its own watch, so a copy fetched after an event can be the one from before it. A page
+that read one depends on a coordinate per group (`groupAnswerNS`), which moves when what the document
+takes from an object changes; not at a change of an APIService's availability, a schema or a label.
+A group nobody has is an answer too (404, stored). So is one whose CRD is written and whose
+APIService is not yet: the API server writes one for every version a CRD serves, and its event
+refreshes the page. `/apis/<group>` is sent as the caller, so it is answered only to one whom RBAC
+allows the path. **Still open:** `/api`, `/api/v1` and the versions of built-in groups and of
+extension API servers are asked with snowplow's own account and stored, as before, and nothing
+refreshes them when their types change (#1825). A page stored before both informers have loaded has
+its dependency already, and is refreshed when they have (#1787).
+
 The **invalidation rules**, stated by state:
 
 - **`EXISTS` (ADD / UPDATE / a stale DELETE for an object that is back) → dirty-mark only,
