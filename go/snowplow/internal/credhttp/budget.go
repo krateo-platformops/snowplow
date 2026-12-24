@@ -88,7 +88,7 @@ func (t *budgetTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	withholdUnaffordableRetryAfter(resp, b)
-	resp.Body = x.bodyEnding(resp.Body)
+	x.boundBody(resp, b, req.Method)
 	return resp, nil
 }
 
@@ -260,15 +260,43 @@ func (x *budgetedAttempt) exhausted(err error, attempts int, cause, method strin
 	return e
 }
 
-// bodyEnding ends the attempt's context when the body is closed: the deadline
-// bounds the body read too, and nothing outlives it.
-func (x *budgetedAttempt) bodyEnding(body io.ReadCloser) io.ReadCloser {
+// boundBody ends the attempt's context when resp's body is closed: the deadline
+// bounds the body read too, and nothing outlives it. A read the deadline ended
+// fails with the exchange's *ExhaustedError, like a send it ended.
+func (x *budgetedAttempt) boundBody(resp *http.Response, b *pagebudget.Budget, method string) {
 	x.stopCut()
-	if body == nil {
+	if resp.Body == nil {
 		x.end()
-		return body
+		return
 	}
-	return &endOnClose{ReadCloser: body, end: x.end}
+	resp.Body = &budgetedBody{
+		ReadCloser: &endOnClose{ReadCloser: resp.Body, end: x.end}, x: x, budget: b,
+		// The status line is known: a write refused with a 4xx was not applied.
+		mayHaveBeenApplied: !SafeMethod(method) && (resp.StatusCode < 400 || resp.StatusCode >= 500),
+	}
+}
+
+type budgetedBody struct {
+	io.ReadCloser
+	x                  *budgetedAttempt
+	budget             *pagebudget.Budget
+	mayHaveBeenApplied bool
+	cut                *pagebudget.ExhaustedError // set by the first read the deadline ended
+}
+
+// Read is the body's. A cut body counts exhausted_answer, once, besides what
+// Send counted when the status line came.
+func (b *budgetedBody) Read(p []byte) (int, error) {
+	if b.cut != nil {
+		return 0, b.cut
+	}
+	n, err := b.ReadCloser.Read(p)
+	if err == nil || err == io.EOF || context.Cause(b.x.ctx) != pagebudget.ErrExhausted {
+		return n, err
+	}
+	b.cut = &pagebudget.ExhaustedError{Result: pagebudget.ExhaustedAnswer, MayHaveBeenApplied: b.mayHaveBeenApplied}
+	b.budget.Note(b.cut.Result)
+	return n, b.cut
 }
 
 type endOnClose struct {

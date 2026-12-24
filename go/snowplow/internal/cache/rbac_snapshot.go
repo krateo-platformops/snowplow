@@ -400,6 +400,9 @@ func scheduleRBACRebuild(rw *ResourceWatcher) {
 // until the NEXT RBAC event, so a revoke could stay unpublished and the revoked
 // subject kept access in-process.
 //
+// The Secrets snapshot has the same loop: runSecretsRebuildLoop
+// (secrets_snapshot.go). A change to one belongs in the other.
+//
 // Now the slot is released FIRST and dirty is re-checked AFTER the release:
 //   - a scheduler whose CAS failed did so while the slot was held, i.e. before
 //     this release, so its dirty Store is visible to the re-check below;
