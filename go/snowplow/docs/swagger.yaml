@@ -666,65 +666,6 @@ definitions:
       watchBroken:
         type: boolean
     type: object
-  handlers.depsEdgeCoord:
-    properties:
-      group:
-        type: string
-      name:
-        type: string
-      namespace:
-        type: string
-      resource:
-        type: string
-      version:
-        type: string
-    type: object
-  handlers.depsKeyView:
-    properties:
-      ageSeconds:
-        type: integer
-      bodySha256:
-        type: string
-      bornAgeSeconds:
-        type: integer
-      cacheEntryClass:
-        type: string
-      declinedExternalMarked:
-        type: boolean
-      edgeCount:
-        type: integer
-      edges:
-        items:
-          $ref: '#/definitions/handlers.depsEdgeCoord'
-        type: array
-      externalTTL:
-        type: boolean
-      hasBackingEdge:
-        type: boolean
-      keyHash:
-        type: string
-      pinned:
-        type: boolean
-      putSeq:
-        description: |-
-          #643 — Put identity of the resident cell, and whether the key is held in
-          the engine-wide declined-external set. Metadata only.
-        type: integer
-      resident:
-        description: Present iff a resident L1 cell exists under keyHash.
-        type: boolean
-      ttlOverrideSeconds:
-        type: integer
-      unneededListEdges:
-        type: integer
-      unreadLists:
-        description: |-
-          #1883 — lists the cell's resolve names and does not depend on: refused to
-          its identity, or never asked for because the stage's iterator was empty.
-          They have no edge by design. unneededListEdges is how many of them the cell
-          still holds an edge to from an earlier resolve. Counts only.
-        type: integer
-    type: object
   handlers.jqin:
     properties:
       data: {}
@@ -821,15 +762,6 @@ definitions:
     type: object
   handlers.restActionRef:
     properties:
-      name:
-        type: string
-      namespace:
-        type: string
-    type: object
-  handlers.serviceInfo:
-    properties:
-      build:
-        type: string
       name:
         type: string
       namespace:
@@ -1220,7 +1152,8 @@ paths:
               type: string
             X-Snowplow-Stage-Outcomes:
               description: 'RESTAction form, and a Widget with an apiRef: a JSON array
-                of the stages that did not succeed ([] when all did), or {\"truncated\":true,\"failed\":N}'
+                of the stages that did not succeed ([] when all did), or, when that
+                is too long, an object with truncated (true) and failed (how many)'
               type: string
           schema:
             additionalProperties: true
@@ -1993,7 +1926,8 @@ paths:
         in: query
         name: raw
         type: string
-      - description: '{\'
+      - description: A JSON object with the field extras (an object, optional) and,
+          for an inline resolve, the field object (the RESTAction)
         in: body
         name: body
         required: true
@@ -2013,7 +1947,8 @@ paths:
               type: string
             X-Snowplow-Stage-Outcomes:
               description: 'RESTAction form, and a Widget with an apiRef: a JSON array
-                of the stages that did not succeed ([] when all did), or {\"truncated\":true,\"failed\":N}'
+                of the stages that did not succeed ([] when all did), or, when that
+                is too long, an object with truncated (true) and failed (how many)'
               type: string
           schema:
             additionalProperties: true
@@ -2082,7 +2017,7 @@ paths:
       - application/json
       responses:
         "200":
-          description: '{\"capabilities\":[...]}, sorted'
+          description: 'An object with one field, capabilities: the tokens, sorted'
           schema:
             additionalProperties:
               items:
@@ -2097,6 +2032,12 @@ paths:
       description: Read-only metadata-only snapshot of resolved-output cache entries
         (class/path/gvr/age/ttl/items_count). Never returns resolved bodies.
       operationId: debug-apistage
+      parameters:
+      - description: return only the entry with this key hash, with the sha256 of
+          its body
+        in: query
+        name: key_hash
+        type: string
       produces:
       - application/json
       responses:
@@ -2130,13 +2071,29 @@ paths:
         surface the serve-seam staleness class. Never a resolved body, never a pre-hash
         key input.
       operationId: debug-deps
+      parameters:
+      - description: 'the key hash of one cell: its edges and freshness; filter is
+          then ignored'
+        in: query
+        name: key
+        type: string
+      - description: list the cells of one class
+        enum:
+        - missing-backing-edges
+        - stale-risk
+        in: query
+        name: filter
+        type: string
       produces:
       - application/json
       responses:
         "200":
-          description: OK
+          description: 'With key: keyHash, edgeCount, edges, resident, hasBackingEdge
+            and the cell''s freshness. With filter: filter, count, truncated, sample.
+            With neither: usage and note'
           schema:
-            $ref: '#/definitions/handlers.depsKeyView'
+            additionalProperties: true
+            type: object
         "401":
           description: no valid token (Authorization header or session cookie)
           schema:
@@ -2161,6 +2118,28 @@ paths:
       description: Read-only counts of what the Phase-1 harvesters hold, plus a per-coordinate
         "is it still held?" lookup. Metadata only; never returns harvested objects.
       operationId: debug-harvest
+      parameters:
+      - description: resource plural of the object to look up; a lookup needs resource
+          and name, without both only the counts are returned
+        in: query
+        name: resource
+        type: string
+      - description: name of the object to look up
+        in: query
+        name: name
+        type: string
+      - description: its API group; omit it for the core group
+        in: query
+        name: group
+        type: string
+      - description: its API version
+        in: query
+        name: version
+        type: string
+      - description: its namespace; omit it for a cluster-scoped object
+        in: query
+        name: namespace
+        type: string
       produces:
       - application/json
       responses:
@@ -2498,9 +2477,10 @@ paths:
       - application/pdf
       responses:
         "200":
-          description: OK
+          description: 'The file, as an attachment. csv: text. json: an array of the
+            rows, or an object with columns and rows when header is given. pdf: binary'
           schema:
-            type: string
+            type: file
         "400":
           description: Bad Request
           schema:
@@ -2616,7 +2596,8 @@ paths:
         in: query
         name: filename
         type: string
-      - description: The POST /call/read envelope {\
+      - description: A JSON object with the field extras (an object, optional), as
+          on POST /call/read
         in: body
         name: body
         required: true
@@ -2638,9 +2619,10 @@ paths:
       - application/pdf
       responses:
         "200":
-          description: OK
+          description: 'The file, as an attachment. csv: text. json: an array of the
+            rows, or an object with columns and rows when header is given. pdf: binary'
           schema:
-            type: string
+            type: file
         "400":
           description: Bad Request
           schema:
@@ -2704,9 +2686,11 @@ paths:
       - application/json
       responses:
         "200":
-          description: OK
+          description: 'An object with one field, status: alive'
           schema:
-            $ref: '#/definitions/handlers.serviceInfo'
+            additionalProperties:
+              type: string
+            type: object
       summary: Liveness Endpoint
       tags:
       - probes
@@ -2777,10 +2761,13 @@ paths:
       - application/json
       responses:
         "200":
-          description: OK
+          description: The objects, of every resource in the category; an empty array
+            when there are none
           schema:
-            additionalProperties: true
-            type: object
+            items:
+              additionalProperties: true
+              type: object
+            type: array
         "400":
           description: Bad Request
           schema:
@@ -3014,7 +3001,8 @@ paths:
       - application/json
       responses:
         "200":
-          description: 'An OTLP/JSON ExportTraceServiceResponse: {} or {\"partialSuccess\":{\"rejectedSpans\":n}}'
+          description: 'An OTLP/JSON ExportTraceServiceResponse: an empty object,
+            or one with partialSuccess.rejectedSpans, how many spans were dropped'
           schema:
             additionalProperties: true
             type: object

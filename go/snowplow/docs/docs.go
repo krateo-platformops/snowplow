@@ -177,7 +177,7 @@ const docTemplate = `{
                             },
                             "X-Snowplow-Stage-Outcomes": {
                                 "type": "string",
-                                "description": "RESTAction form, and a Widget with an apiRef: a JSON array of the stages that did not succeed ([] when all did), or {\\\"truncated\\\":true,\\\"failed\\\":N}"
+                                "description": "RESTAction form, and a Widget with an apiRef: a JSON array of the stages that did not succeed ([] when all did), or, when that is too long, an object with truncated (true) and failed (how many)"
                             }
                         }
                     },
@@ -1385,7 +1385,7 @@ const docTemplate = `{
                         "in": "query"
                     },
                     {
-                        "description": "{\\",
+                        "description": "A JSON object with the field extras (an object, optional) and, for an inline resolve, the field object (the RESTAction)",
                         "name": "body",
                         "in": "body",
                         "required": true,
@@ -1412,7 +1412,7 @@ const docTemplate = `{
                             },
                             "X-Snowplow-Stage-Outcomes": {
                                 "type": "string",
-                                "description": "RESTAction form, and a Widget with an apiRef: a JSON array of the stages that did not succeed ([] when all did), or {\\\"truncated\\\":true,\\\"failed\\\":N}"
+                                "description": "RESTAction form, and a Widget with an apiRef: a JSON array of the stages that did not succeed ([] when all did), or, when that is too long, an object with truncated (true) and failed (how many)"
                             }
                         }
                     },
@@ -1503,7 +1503,7 @@ const docTemplate = `{
                 "operationId": "capabilities",
                 "responses": {
                     "200": {
-                        "description": "{\\\"capabilities\\\":[...]}, sorted",
+                        "description": "An object with one field, capabilities: the tokens, sorted",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -1528,6 +1528,14 @@ const docTemplate = `{
                 ],
                 "summary": "Resolved-cache entry metadata diagnostic",
                 "operationId": "debug-apistage",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "return only the entry with this key hash, with the sha256 of its body",
+                        "name": "key_hash",
+                        "in": "query"
+                    }
+                ],
                 "responses": {
                     "200": {
                         "description": "OK",
@@ -1572,11 +1580,30 @@ const docTemplate = `{
                 ],
                 "summary": "Edge-3 dependency-graph diagnostic (metadata only)",
                 "operationId": "debug-deps",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "the key hash of one cell: its edges and freshness; filter is then ignored",
+                        "name": "key",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "missing-backing-edges",
+                            "stale-risk"
+                        ],
+                        "type": "string",
+                        "description": "list the cells of one class",
+                        "name": "filter",
+                        "in": "query"
+                    }
+                ],
                 "responses": {
                     "200": {
-                        "description": "OK",
+                        "description": "With key: keyHash, edgeCount, edges, resident, hasBackingEdge and the cell's freshness. With filter: filter, count, truncated, sample. With neither: usage and note",
                         "schema": {
-                            "$ref": "#/definitions/handlers.depsKeyView"
+                            "type": "object",
+                            "additionalProperties": true
                         }
                     },
                     "401": {
@@ -1616,6 +1643,38 @@ const docTemplate = `{
                 ],
                 "summary": "Phase-1 harvester diagnostic",
                 "operationId": "debug-harvest",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "resource plural of the object to look up; a lookup needs resource and name, without both only the counts are returned",
+                        "name": "resource",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "name of the object to look up",
+                        "name": "name",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "its API group; omit it for the core group",
+                        "name": "group",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "its API version",
+                        "name": "version",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "its namespace; omit it for a cluster-scoped object",
+                        "name": "namespace",
+                        "in": "query"
+                    }
+                ],
                 "responses": {
                     "200": {
                         "description": "OK",
@@ -2071,9 +2130,9 @@ const docTemplate = `{
                 ],
                 "responses": {
                     "200": {
-                        "description": "OK",
+                        "description": "The file, as an attachment. csv: text. json: an array of the rows, or an object with columns and rows when header is given. pdf: binary",
                         "schema": {
-                            "type": "string"
+                            "type": "file"
                         }
                     },
                     "400": {
@@ -2240,7 +2299,7 @@ const docTemplate = `{
                         "in": "query"
                     },
                     {
-                        "description": "The POST /call/read envelope {\\",
+                        "description": "A JSON object with the field extras (an object, optional), as on POST /call/read",
                         "name": "body",
                         "in": "body",
                         "required": true,
@@ -2263,9 +2322,9 @@ const docTemplate = `{
                 ],
                 "responses": {
                     "200": {
-                        "description": "OK",
+                        "description": "The file, as an attachment. csv: text. json: an array of the rows, or an object with columns and rows when header is given. pdf: binary",
                         "schema": {
-                            "type": "string"
+                            "type": "file"
                         }
                     },
                     "400": {
@@ -2361,9 +2420,12 @@ const docTemplate = `{
                 "operationId": "health",
                 "responses": {
                     "200": {
-                        "description": "OK",
+                        "description": "An object with one field, status: alive",
                         "schema": {
-                            "$ref": "#/definitions/handlers.serviceInfo"
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
                         }
                     }
                 }
@@ -2465,10 +2527,13 @@ const docTemplate = `{
                 ],
                 "responses": {
                     "200": {
-                        "description": "OK",
+                        "description": "The objects, of every resource in the category; an empty array when there are none",
                         "schema": {
-                            "type": "object",
-                            "additionalProperties": true
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "additionalProperties": true
+                            }
                         }
                     },
                     "400": {
@@ -2788,7 +2853,7 @@ const docTemplate = `{
                 ],
                 "responses": {
                     "200": {
-                        "description": "An OTLP/JSON ExportTraceServiceResponse: {} or {\\\"partialSuccess\\\":{\\\"rejectedSpans\\\":n}}",
+                        "description": "An OTLP/JSON ExportTraceServiceResponse: an empty object, or one with partialSuccess.rejectedSpans, how many spans were dropped",
                         "schema": {
                             "type": "object",
                             "additionalProperties": true
@@ -3339,85 +3404,6 @@ const docTemplate = `{
                 }
             }
         },
-        "handlers.depsEdgeCoord": {
-            "type": "object",
-            "properties": {
-                "group": {
-                    "type": "string"
-                },
-                "name": {
-                    "type": "string"
-                },
-                "namespace": {
-                    "type": "string"
-                },
-                "resource": {
-                    "type": "string"
-                },
-                "version": {
-                    "type": "string"
-                }
-            }
-        },
-        "handlers.depsKeyView": {
-            "type": "object",
-            "properties": {
-                "ageSeconds": {
-                    "type": "integer"
-                },
-                "bodySha256": {
-                    "type": "string"
-                },
-                "bornAgeSeconds": {
-                    "type": "integer"
-                },
-                "cacheEntryClass": {
-                    "type": "string"
-                },
-                "declinedExternalMarked": {
-                    "type": "boolean"
-                },
-                "edgeCount": {
-                    "type": "integer"
-                },
-                "edges": {
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/handlers.depsEdgeCoord"
-                    }
-                },
-                "externalTTL": {
-                    "type": "boolean"
-                },
-                "hasBackingEdge": {
-                    "type": "boolean"
-                },
-                "keyHash": {
-                    "type": "string"
-                },
-                "pinned": {
-                    "type": "boolean"
-                },
-                "putSeq": {
-                    "description": "#643 — Put identity of the resident cell, and whether the key is held in\nthe engine-wide declined-external set. Metadata only.",
-                    "type": "integer"
-                },
-                "resident": {
-                    "description": "Present iff a resident L1 cell exists under keyHash.",
-                    "type": "boolean"
-                },
-                "ttlOverrideSeconds": {
-                    "type": "integer"
-                },
-                "unneededListEdges": {
-                    "type": "integer"
-                },
-                "unreadLists": {
-                    "description": "#1883 — lists the cell's resolve names and does not depend on: refused to\nits identity, or never asked for because the stage's iterator was empty.\nThey have no edge by design. unneededListEdges is how many of them the cell\nstill holds an edge to from an earlier resolve. Counts only.",
-                    "type": "integer"
-                }
-            }
-        },
         "handlers.jqin": {
             "type": "object",
             "properties": {
@@ -3526,20 +3512,6 @@ const docTemplate = `{
         "handlers.restActionRef": {
             "type": "object",
             "properties": {
-                "name": {
-                    "type": "string"
-                },
-                "namespace": {
-                    "type": "string"
-                }
-            }
-        },
-        "handlers.serviceInfo": {
-            "type": "object",
-            "properties": {
-                "build": {
-                    "type": "string"
-                },
                 "name": {
                     "type": "string"
                 },
