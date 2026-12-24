@@ -179,6 +179,9 @@ func do(ctx context.Context, opts request.RequestOptions, rc *rest.Config) *resp
 	if respo.StatusCode < 200 || respo.StatusCode >= 300 {
 		dat, err := io.ReadAll(io.LimitReader(respo.Body, maxUnstructuredResponseTextBytes))
 		if err != nil {
+			if st, ok := BudgetStatus(err); ok {
+				return st // the budget ended the read of the body
+			}
 			return response.New(http.StatusInternalServerError, redact.ErrorURL(err))
 		}
 		return nonOKEnvelope(respo.StatusCode, dat)
@@ -194,6 +197,9 @@ func do(ctx context.Context, opts request.RequestOptions, rc *rest.Config) *resp
 	if opts.ResponseHandler != nil {
 		if err := opts.ResponseHandler(respo.Body); err != nil {
 			AnswerFrom(ctx).Note(audit.NoteBodyUnread)
+			if st, ok := BudgetStatus(err); ok {
+				return st // the budget ended the read of the body
+			}
 			return response.New(http.StatusInternalServerError, err)
 		}
 		return response.New(http.StatusOK, nil)

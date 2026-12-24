@@ -1781,7 +1781,7 @@ func registerEndpointDialInstruments(m metric.Meter) error {
 		return err
 	}
 	budgetExchanges, err := m.Int64ObservableCounter("snowplow_page_budget_exchanges_total",
-		metric.WithDescription("Network exchanges of customer requests, by what the request's page budget (arrival + the 10 s page goal) did to them {within = it never acted, retried = a connection attempt failed or was abandoned and the one retry inside the budget answered, not_sent = the budget was spent before the exchange started, exhausted_connect = it ran out before a connection was obtained, exhausted_answer = it ran out waiting for the answer}. Background exchanges carry no budget and are not counted. #1115."))
+		metric.WithDescription("Network exchanges of customer requests, by what the request's page budget (arrival + the 10 s page goal) did to them {within = the status line came at the first attempt, retried = a connection attempt failed or was abandoned and the one retry inside the budget answered, not_sent = the budget was spent before the exchange started, exhausted_connect = it ran out before a connection was obtained, exhausted_answer = it ran out waiting for the answer or while its body was read}. An endpoint exchange whose body was cut counts twice: within or retried for its status line, then exhausted_answer. Background exchanges carry no budget and are not counted. #1115."))
 	if err != nil {
 		return err
 	}
