@@ -77,6 +77,11 @@ type debugHarvestCoordinate struct {
 // @Description Read-only counts of what the Phase-1 harvesters hold, plus a per-coordinate "is it still held?" lookup. Metadata only; never returns harvested objects.
 // @ID debug-harvest
 // @Produce  json
+// @Param resource query string false "resource plural of the object to look up; a lookup needs resource and name, without both only the counts are returned"
+// @Param name query string false "name of the object to look up"
+// @Param group query string false "its API group; omit it for the core group"
+// @Param version query string false "its API version"
+// @Param namespace query string false "its namespace; omit it for a cluster-scoped object"
 // @Success 200 {object} debugHarvestBody
 // @Tags debug
 // @Security Bearer

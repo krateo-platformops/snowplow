@@ -124,7 +124,7 @@ func Export(call http.Handler) http.Handler {
 // @Produce  text/csv
 // @Produce  json
 // @Produce  application/pdf
-// @Success 200 {string} string
+// @Success 200 {file} file "The file, as an attachment. csv: text. json: an array of the rows, or an object with columns and rows when header is given. pdf: binary"
 // @Failure 400 {object} response.Status
 // @Failure 401 {object} response.Status
 // @Failure 403 {object} response.Status
@@ -165,13 +165,13 @@ func ExportGET() http.Handler {
 // @Param  header      query  []string  false  "Column label, one per field in fields order (repeat the parameter); may repeat. The CSV and PDF header row; json becomes {columns:[{field,label}],rows:[{<field>:value}]}"  collectionFormat(multi)
 // @Param  title       query  string  false  "PDF report title (default: the resource name); ignored by csv and json"
 // @Param  filename    query  string  false  "Attachment file name"
-// @Param  body        body   object  true   "The POST /call/read envelope {\"extras\":{...}}"
+// @Param  body        body   object  true   "A JSON object with the field extras (an object, optional), as on POST /call/read"
 // @Param  page        query  int     false  "Explicit /call page to export; omit (with perPage) to export the FULL list via internal pagination (capped, see X-Export-Truncated)"
 // @Param  perPage     query  int     false  "Explicit /call page size; omit (with page) to export the FULL list via internal pagination"
 // @Produce  text/csv
 // @Produce  json
 // @Produce  application/pdf
-// @Success 200 {string} string
+// @Success 200 {file} file "The file, as an attachment. csv: text. json: an array of the rows, or an object with columns and rows when header is given. pdf: binary"
 // @Failure 400 {object} response.Status
 // @Failure 401 {object} response.Status
 // @Failure 403 {object} response.Status

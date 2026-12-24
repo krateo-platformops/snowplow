@@ -22,6 +22,10 @@ package main
 //   I  operation ids: every operation has one, and no two are the same, also
 //      when only case and punctuation differ (client generators name a method
 //      after the id).
+//   T  texts: no description has a backslash. swag ends a parameter's text at
+//      the first quotation mark, an escaped one too, and leaves the backslash
+//      of an escaped one in a response's text: write these without quotation
+//      marks. And GET /list answers an array, not an object.
 //   M  main mounts routes only through the four functions R drives, so a
 //      route mounted anywhere else in main() fails here, not silently.
 //   N  the check goes red: an unannotated route, a documented route nobody
@@ -429,6 +433,52 @@ func TestIssue1831_I_EveryOperationHasItsOwnID(t *testing.T) {
 	}
 	for _, gap := range specIDGaps(ops) {
 		t.Error(gap)
+	}
+}
+
+// specTextGaps returns the place of every description under v with a backslash.
+func specTextGaps(at string, v any) []string {
+	var gaps []string
+	switch v := v.(type) {
+	case map[string]any:
+		for k, c := range v {
+			if s, ok := c.(string); ok && k == "description" && strings.Contains(s, `\`) {
+				gaps = append(gaps, at+": "+s)
+			}
+			gaps = append(gaps, specTextGaps(at+" "+k, c)...)
+		}
+	case []any:
+		for _, c := range v {
+			gaps = append(gaps, specTextGaps(at, c)...)
+		}
+	}
+	return gaps
+}
+
+func TestIssue1831_T_TextsAreCompleteAndListIsAnArray(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("docs", "swagger.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, gap := range specTextGaps("", doc) {
+		t.Errorf("a description with a backslash; write its annotation without quotation marks:%s", gap)
+	}
+	var list struct {
+		Responses map[string]struct {
+			Schema struct {
+				Type string `json:"type"`
+			} `json:"schema"`
+		} `json:"responses"`
+	}
+	if err := json.Unmarshal(readOpenAPISpec(t).Paths["/list"]["get"], &list); err != nil {
+		t.Fatal(err)
+	}
+	if got := list.Responses["200"].Schema.Type; got != "array" {
+		t.Errorf("the 200 of GET /list is of type %q, want array: the handler writes a JSON array", got)
 	}
 }
 

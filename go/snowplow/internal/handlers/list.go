@@ -24,7 +24,7 @@ import (
 // @Param  category         query   string  true  "Resource category"
 // @Param  ns               query   string  false  "Namespace"
 // @Produce  json
-// @Success 200 {object} map[string]any
+// @Success 200 {array} map[string]any "The objects, of every resource in the category; an empty array when there are none"
 // @Failure 400 {object} response.Status
 // @Failure 401 {object} response.Status
 // @Failure 403 {object} response.Status "the caller may not list one of the category's resources"

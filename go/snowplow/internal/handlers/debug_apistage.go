@@ -65,6 +65,7 @@ type debugApistageBody struct {
 // @Description Read-only metadata-only snapshot of resolved-output cache entries (class/path/gvr/age/ttl/items_count). Never returns resolved bodies.
 // @ID debug-apistage
 // @Produce  json
+// @Param key_hash query string false "return only the entry with this key hash, with the sha256 of its body"
 // @Success 200 {object} debugApistageBody
 // @Tags debug
 // @Security Bearer

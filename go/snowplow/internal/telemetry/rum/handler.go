@@ -125,7 +125,7 @@ func (in *Ingest) WithWidgets(w WidgetSet) *Ingest {
 // @Accept json
 // @Param  body  body  object  true  "An OTLP/JSON ExportTraceServiceRequest (protobuf is 415)"
 // @Produce json
-// @Success 200 {object} map[string]any "An OTLP/JSON ExportTraceServiceResponse: {} or {\"partialSuccess\":{\"rejectedSpans\":n}}"
+// @Success 200 {object} map[string]any "An OTLP/JSON ExportTraceServiceResponse: an empty object, or one with partialSuccess.rejectedSpans, how many spans were dropped"
 // @Failure 400 {string} string "not OTLP/JSON, or a key repeated within an object"
 // @Failure 401 {object} map[string]any "no valid token: a Status body, as on /call"
 // @Failure 404 {string} string "the ingest is off on this install"

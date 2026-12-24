@@ -60,7 +60,7 @@ func Capabilities() []string {
 // @Tags capabilities
 // @ID capabilities
 // @Produce json
-// @Success 200 {object} map[string][]string "{\"capabilities\":[...]}, sorted"
+// @Success 200 {object} map[string][]string "An object with one field, capabilities: the tokens, sorted"
 // @Router /capabilities [get]
 func CapabilitiesHandler() http.Handler {
 	body, err := json.Marshal(map[string][]string{"capabilities": Capabilities()})

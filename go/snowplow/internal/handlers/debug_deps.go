@@ -113,7 +113,9 @@ type depsFilterView struct {
 // @Description Read-only. ?key=<keyHash> returns the cell's dependency edges (cluster coordinates) + metadata-only freshness; ?filter=missing-backing-edges / stale-risk surface the serve-seam staleness class. Never a resolved body, never a pre-hash key input.
 // @ID debug-deps
 // @Produce json
-// @Success 200 {object} depsKeyView
+// @Param key query string false "the key hash of one cell: its edges and freshness; filter is then ignored"
+// @Param filter query string false "list the cells of one class" Enums(missing-backing-edges, stale-risk)
+// @Success 200 {object} map[string]any "With key: keyHash, edgeCount, edges, resident, hasBackingEdge and the cell's freshness. With filter: filter, count, truncated, sample. With neither: usage and note"
 // @Tags debug
 // @Security Bearer
 // @Failure 401 {object} response.Status "no valid token (Authorization header or session cookie)"

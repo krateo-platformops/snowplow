@@ -59,7 +59,7 @@ import (
 // @Param  subresource      query   string  false "A subresource of the named object, e.g. status; read straight from the apiserver, never resolved"
 // @Produce json
 // @Success 200 {object} map[string]any "RESTAction form: the RESTAction with its resolved status. Widget form: the Widget with its resolved status. Otherwise: the apiserver's object"
-// @Header  200 {string} X-Snowplow-Stage-Outcomes "RESTAction form, and a Widget with an apiRef: a JSON array of the stages that did not succeed ([] when all did), or {\"truncated\":true,\"failed\":N}"
+// @Header  200 {string} X-Snowplow-Stage-Outcomes "RESTAction form, and a Widget with an apiRef: a JSON array of the stages that did not succeed ([] when all did), or, when that is too long, an object with truncated (true) and failed (how many)"
 // @Header  200 {string} X-Snowplow-Raw "true when raw=true returned the stored object"
 // @Header  200 {string} X-Snowplow-Refresh-Key "The live-refresh key of the resolved answer (see /refreshes)"
 // @Header  200 {string} X-Snowplow-Refresh-Class "The live-refresh class of the resolved answer (see /refreshes)"
@@ -119,10 +119,10 @@ func Call() http.Handler {
 // @Param  page             query   int     false "The page to resolve (with perPage)"
 // @Param  perPage          query   int     false "Items per page (with page)"
 // @Param  raw              query   string  false "Return the stored object without resolving it. The extras are then not used, but a body that is not JSON is still 400, and so is raw=true with an inline object"  Enums(true)
-// @Param  body             body    object  true  "{\"extras\":{...}}, or {\"extras\":{...},\"object\":{<RESTAction>}} for an inline resolve"
+// @Param  body             body    object  true  "A JSON object with the field extras (an object, optional) and, for an inline resolve, the field object (the RESTAction)"
 // @Produce json
 // @Success 200 {object} map[string]any "As GET /call"
-// @Header  200 {string} X-Snowplow-Stage-Outcomes "RESTAction form, and a Widget with an apiRef: a JSON array of the stages that did not succeed ([] when all did), or {\"truncated\":true,\"failed\":N}"
+// @Header  200 {string} X-Snowplow-Stage-Outcomes "RESTAction form, and a Widget with an apiRef: a JSON array of the stages that did not succeed ([] when all did), or, when that is too long, an object with truncated (true) and failed (how many)"
 // @Header  200 {string} X-Snowplow-Dry-Run "All on an inline resolve"
 // @Header  200 {string} X-Snowplow-Resolve-Source "request-body on an inline resolve"
 // @Failure 400 {object} response.Status
