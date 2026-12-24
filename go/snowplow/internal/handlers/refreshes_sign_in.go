@@ -20,12 +20,22 @@
 // TokenExpired; a client that has renewed its token in the meantime just goes on.
 // It also bounds what the signal does not cover: a credential that disappears
 // without a valid-after, or an end written while the watch is broken.
+//
+// THE SIGN-IN CHECK (#1970) is a promise to other services, described in
+// docs/howto-frontend-live-refresh-sse.md §12: GET /refreshes with a token and
+// no query at all asks whether the token still counts. middleware.RefreshAuth
+// answers 401 with its cause BEFORE the subscription is read; only a token that
+// passed it gets the 400 with CauseSubscriptionMissing, and nothing is
+// subscribed. Turning that order around would tell the caller that an ended
+// sign-in still stands (TestIssue1970_*).
 package handlers
 
 import (
 	"context"
+	"errors"
 	"expvar"
 	"log/slog"
+	"net/http"
 	"time"
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
@@ -34,6 +44,25 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/handlers/middleware"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 )
+
+// RefreshesCauseHeader carries the cause of a /refreshes 400 for a program to
+// compare. The body stays the plain text it always was. Not in the CORS
+// ExposedHeaders: a browser has no use for it.
+const RefreshesCauseHeader = "X-Snowplow-Refreshes-Cause"
+
+// CauseSubscriptionMissing: the request carried no subscription. RefreshAuth had
+// accepted the token by then.
+const CauseSubscriptionMissing = "SubscriptionMissing"
+
+// errSubscriptionMissing is the refusal of a GET without a subscription. Its text
+// is the answer's body, which sse-proxy 1.11.0 compares: do not change it.
+var errSubscriptionMissing = errors.New("missing 'sub' query parameter")
+
+// isSignInCheck reports whether req asks about the sign-in only: no query at all.
+// A `sub` that is empty or cannot be read is a client that tried to subscribe.
+func isSignInCheck(req *http.Request) bool {
+	return req.Method == http.MethodGet && req.URL.RawQuery == ""
+}
 
 // refreshStreamsEnded counts the open streams closed because the person's
 // sign-in was ended.

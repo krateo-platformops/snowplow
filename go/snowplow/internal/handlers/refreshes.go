@@ -142,7 +142,11 @@ func refreshes(deadline deadlineFunc) http.HandlerFunc {
 		// refused upstream". Counting here — ahead of the cache-off branch and
 		// ahead of validation — means an arrival is recorded even when snowplow
 		// itself goes on to refuse it, which is exactly the distinction.
-		cache.BumpRefreshSubscribeArrived()
+		// #1970 — a sign-in check is no arrival: nobody tried to subscribe.
+		signInCheck := isSignInCheck(req)
+		if !signInCheck {
+			cache.BumpRefreshSubscribeArrived()
+		}
 
 		// (0b) #1934 — RefreshAuth refused a token whose sign-in was already
 		// ended; the stream watches for an end that comes later.
@@ -177,6 +181,12 @@ func refreshes(deadline deadlineFunc) http.HandlerFunc {
 		// the derivation is re-checked at the first loop turn.
 		classMoved := cache.IdentityClassesMayHaveMoved()
 		armed, rotation, held, derr := validateSubscription(req)
+		if signInCheck && derr != nil {
+			// #1970 — the answer to the question, not a refused browser.
+			cache.BumpRefreshSignInCheck()
+			refuseSubscription(wri, derr)
+			return
+		}
 		if derr != nil {
 			// #560 — an arrival snowplow refused ITSELF. On the measured
 			// deployment this stays 0 while the ingress cliff (~22 widgets) sits
@@ -184,7 +194,7 @@ func refreshes(deadline deadlineFunc) http.HandlerFunc {
 			// signal: a rejection here is visible as a 400, a rejection
 			// upstream is visible only as arrivals that never happen.
 			cache.BumpRefreshSubscribeRejected()
-			http.Error(wri, derr.Error(), http.StatusBadRequest)
+			refuseSubscription(wri, derr)
 			return
 		}
 		if len(armed) == 0 {
@@ -530,7 +540,7 @@ func readSubscriptionPayload(req *http.Request) ([]byte, error) {
 
 	raw := req.URL.Query().Get("sub")
 	if raw == "" {
-		return nil, fmt.Errorf("missing 'sub' query parameter")
+		return nil, errSubscriptionMissing
 	}
 	decoded, err := base64.StdEncoding.DecodeString(raw)
 	if err != nil {
@@ -544,6 +554,15 @@ func readSubscriptionPayload(req *http.Request) ([]byte, error) {
 		return nil, fmt.Errorf("'sub' payload too large (%d bytes; max %d)", len(decoded), refreshSubParamMaxBytes)
 	}
 	return decoded, nil
+}
+
+// refuseSubscription answers 400 with derr's text, and names the cause when
+// there is no subscription at all (#1970).
+func refuseSubscription(wri http.ResponseWriter, derr error) {
+	if errors.Is(derr, errSubscriptionMissing) {
+		wri.Header().Set(RefreshesCauseHeader, CauseSubscriptionMissing)
+	}
+	http.Error(wri, derr.Error(), http.StatusBadRequest)
 }
 
 // validateSubscription (see the comment above readSubscriptionPayload) also
