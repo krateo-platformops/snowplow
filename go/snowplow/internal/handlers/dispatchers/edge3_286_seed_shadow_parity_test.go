@@ -158,23 +158,17 @@ func e3286BuildWatcher(t *testing.T) {
 	cache.SetGlobal(rw)
 	t.Cleanup(func() { cache.SetGlobal(nil) })
 
-	// Make the restactions GVR servable so objects.Get serves the RA from the
-	// informer (offline-degraded-true over the fake client).
-	added, syncCh := rw.EnsureResourceType(e3286RAGVR())
-	if added {
-		select {
-		case <-syncCh:
-		case <-time.After(5 * time.Second):
-			t.Fatalf("restactions informer did not sync")
-		}
+	// The RESTAction is served from the informer (objects.Get), so its type must be
+	// servable. #1787: the first time snowplow watches a type, everything that read it is
+	// marked, once, from a goroutine of the watcher. The backing type's informer would
+	// otherwise start at the first replay of its edge, and its event could reach the
+	// refresher of the test while the test's cleanups run, without a watcher to read from.
+	// So both types start here, and both events are over before anything is stored.
+	types := []schema.GroupVersionResource{e3286RAGVR(), e3286BackingGVR()}
+	for _, gvr := range types {
+		rw.EnsureResourceType(gvr)
 	}
-	deadline := time.Now().Add(3 * time.Second)
-	for !rw.IsServable(e3286RAGVR()) && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !rw.IsServable(e3286RAGVR()) {
-		t.Fatalf("restactions GVR never became servable — objects.Get would fall through to the apiserver")
-	}
+	rw.WaitTypesWatchedForTest(t, types...)
 }
 
 // e3286PrewarmRAKey installs the known-sliceable, resident raKey cell + edge-2
@@ -344,6 +338,7 @@ func TestEdge3_286_SeedShadowParityDoesNotPerturbCapture(t *testing.T) {
 		}
 		cache.ResolvedCache().PutResolved(fixtureStoreVerdict, k, &cache.ResolvedEntry{RawJSON: e3286MustJSON(t, got), Inputs: &cache.ResolvedKeyInputs{CacheEntryClass: "widgets", Group: "widgets.templates.krateo.io", Version: "v1beta1", Resource: "widgets", Namespace: e3286NS, Name: k}})
 	})
+	t.Cleanup(func() { cache.Deps().SetRefreshHook(nil) }) // it reports to this test: no later one may call it
 	cache.Deps().OnUpdate(e3286BackingGVR(), e3286NS, "comp-286-x")
 
 	mu.Lock()
