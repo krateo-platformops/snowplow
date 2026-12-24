@@ -34,12 +34,19 @@
 // differ, until authn writes exact names) is served from memory, as today,
 // rather than paying an apiserver GET for the absent exact name on every
 // request.
+//
+// #1934 — before either source is used for a credential, the informer half asks
+// whether the person's sign-in was ended after the token was issued
+// (CheckSignIn), from memory. The apiserver half asks it again of the Secret it
+// reads (cred.Check). Either refusal is a *credsecret.RefusedError and ends the
+// read: no other name and no other source is tried.
 package api
 
 import (
 	"context"
 	"time"
 
+	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/endpoints"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -48,7 +55,89 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
 	"github.com/krateo-platformops/snowplow/internal/credsecret"
+	"github.com/krateo-platformops/snowplow/internal/support/audit"
 )
+
+// CheckSignIn (#1934) is the refusal of a token issued before the person's
+// sign-in was ended, from what is in memory: nil, or a *credsecret.RefusedError.
+// It reads the published Secrets snapshot only: no lock, no apiserver call, and
+// nil when there is no snapshot of namespace (cache off, not yet synced), where
+// the apiserver half decides. It does not ask whether the watch is healthy: an
+// end that was seen is final, so an old snapshot can only miss one, never
+// invent one.
+func CheckSignIn(namespace string, cred credsecret.Credential) error {
+	if cache.Disabled() || namespace != cache.SecretsCacheNamespace() {
+		return nil
+	}
+	snap := cache.SecretsSnapshotLoad()
+	if snap == nil {
+		return nil
+	}
+	if o := cred.SignIn(snap.ByName); o != credsecret.Held {
+		return &credsecret.RefusedError{Outcome: o}
+	}
+	return nil
+}
+
+// CheckRequestSignIn is CheckSignIn for the person and the token on ctx (their
+// UserInfo and credsecret.IssuedAt, both put there by an auth middleware). It is
+// for whoever keeps a request, or a stream, longer than the middleware's own
+// check: before each later use.
+func CheckRequestSignIn(ctx context.Context) error {
+	ui, err := xcontext.UserInfo(ctx)
+	if err != nil {
+		return nil // nobody's: no Secret says anything about it
+	}
+	return CheckSignIn(cache.SecretsCacheNamespace(), credsecret.Select(ui, credsecret.IssuedAt(ctx)))
+}
+
+// SignInDenialReason is krateo.audit.denial_reason for a request or a stage
+// refused with o (o.EndsSignIn()), at every place that records one. Today it is
+// one reason for all of them: the audit schema binds session_ended to authn's
+// own actions (audit v0.29.0). Only credsecret.SessionEnded, a token with an
+// `iat` before a moment that was read, may ever become session_ended; a token
+// without an `iat` and a moment that can't be read stay what they are.
+func SignInDenialReason(o credsecret.Outcome) string {
+	if o == credsecret.SessionEnded {
+		return denialSessionEnded
+	}
+	return audit.DenialSessionCredentialMissing
+}
+
+// denialSessionEnded becomes the schema's session_ended once audit allows it on
+// snowplow's actions; until then a record with it would not conform.
+const denialSessionEnded = audit.DenialSessionCredentialMissing
+
+// sessionSignIn (#1934) asks the apiserver whether the sign-in behind a
+// delegated token was ended: nil, a *credsecret.RefusedError, or the read's own
+// error. It reads nothing while the Secrets cache is servable: memory is asked
+// again then, because the cache may have become servable, with a newer copy,
+// since the caller asked it. The person's
+// session names are read in order until one is theirs; that one decides, as
+// authn asks of a reader that reads one name only. A person with no session
+// Secret has no limit to compare: the token is then judged by its own Secret.
+func sessionSignIn(ctx context.Context, rc *rest.Config, namespace string, cred credsecret.Credential) error {
+	if cache.SecretsCacheServable() && namespace == cache.SecretsCacheNamespace() {
+		return CheckSignIn(namespace, cred)
+	}
+	for _, name := range cred.SessionNames() {
+		sec, err := credhttp.GetSecret(ctx, rc, name, namespace)
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !cred.Owns(sec) {
+			continue
+		}
+		if o := cred.SignIn(map[string]*corev1.Secret{name: sec}); o != credsecret.Held {
+			return &credsecret.RefusedError{Outcome: o}
+		}
+		return nil
+	}
+	return nil
+}
 
 // FromInformerOwnSecret is the informer half of the own-credential read: the
 // first of cred.Names whose Secret is in the snapshot and Held for the token
@@ -60,13 +149,21 @@ import (
 //   - (endpoint, true,  nil) — a Held Secret, content extracted;
 //   - (zero,     false, nil) — nothing servable: cache off, informer not
 //     servable, another namespace, or no name holds a Secret Held for the
-//     token (absent, someone else's, or a delegated credential that is
-//     expired or a mismatch in the snapshot, which may lag a newer exchange).
-//     The caller asks the apiserver (FromAPIServerOwnSecret), which decides;
+//     token (absent, someone else's, the token's own but holding no
+//     credential material — credsecret.NoCredential, #1801 — or a delegated
+//     credential that is expired or a mismatch in the snapshot, which may lag
+//     a newer exchange). The caller asks the apiserver
+//     (FromAPIServerOwnSecret), which decides;
 //   - (zero,     false, err) — the first Held Secret is malformed (no
-//     server-url): upstream's verbatim error.
+//     server-url): upstream's verbatim error; or, #1934, the person's sign-in
+//     was ended after the token was issued (CheckSignIn): a
+//     *credsecret.RefusedError, which is final. The caller refuses, and does not
+//     ask the apiserver.
 func FromInformerOwnSecret(ctx context.Context, namespace string, cred credsecret.Credential) (endpoints.Endpoint, bool, error) {
 	_ = ctx
+	if err := CheckSignIn(namespace, cred); err != nil {
+		return endpoints.Endpoint{}, false, err
+	}
 	snap := ownSecretSnapshot(namespace)
 	if snap == nil {
 		return endpoints.Endpoint{}, false, nil
@@ -97,9 +194,19 @@ func ownSecretSnapshot(namespace string) *cache.SecretsSnapshot {
 
 // FromAPIServerOwnSecret is the apiserver half: cred.Names in order, one GET
 // each over rc (credhttp.GetSecret), until one returns a Secret Held for the
-// token (cred.Check). A NotFound, or a Secret the token does not own, moves to
-// the next name; any other error is returned at once, unwrapped (a 403 or a
-// 500 is not a miss, and a spent page budget is the caller's to answer). When
+// token (cred.Check). A NotFound, a Secret the token does not own, or one it
+// owns that holds no credential material (credsecret.NoCredential, #1801: an
+// endpoint with no credential would dial as the anonymous user) moves to the
+// next name; any other error is returned at once, unwrapped (a 403 or a
+// 500 is not a miss, and a spent page budget is the caller's to answer). A
+// Secret of the token's person that says the sign-in was ended (#1934) is a
+// *credsecret.RefusedError at once: no later name is read.
+//
+// #1934 — a delegated token's own Secret is no proof that the person's sign-in
+// still stands: authn deletes it, but a new exchange writes it again under the
+// same name. Memory answers that (CheckSignIn, asked by every caller before
+// this) while the Secrets cache can vouch for it; when it cannot, the person's
+// session Secret is read as well (sessionSignIn). When
 // no name holds a Held Secret:
 //   - #1560 — if a name held the token's delegated credential but its
 //     certificate is Expired or a Mismatch, the error is a
@@ -107,8 +214,8 @@ func ownSecretSnapshot(namespace string) *cache.SecretsSnapshot {
 //     again);
 //   - otherwise it is a NotFound for the first, preferred name: the
 //     apiserver's own when that name was absent, else the same NotFound built
-//     here, so a Secret that exists but is someone else's is reported exactly
-//     as a missing one and never named.
+//     here, so a Secret that exists but is someone else's, or holds no
+//     credential, is reported exactly as a missing one and never named.
 func FromAPIServerOwnSecret(ctx context.Context, rc *rest.Config, namespace string, cred credsecret.Credential) (endpoints.Endpoint, error) {
 	var firstMissing error
 	var refused *credsecret.RefusedError
@@ -126,7 +233,14 @@ func FromAPIServerOwnSecret(ctx context.Context, rc *rest.Config, namespace stri
 		}
 		switch o := cred.Check(sec, now); o {
 		case credsecret.Held:
+			if cred.Kind == credsecret.KindDelegated {
+				if err := sessionSignIn(ctx, rc, namespace, cred); err != nil {
+					return endpoints.Endpoint{}, err
+				}
+			}
 			return extractEndpointFromSecret(sec)
+		case credsecret.SessionEnded, credsecret.SignInUndated, credsecret.SignInUnreadable:
+			return endpoints.Endpoint{}, &credsecret.RefusedError{Outcome: o}
 		case credsecret.Expired, credsecret.Mismatch:
 			if refused == nil {
 				refused = &credsecret.RefusedError{Outcome: o}

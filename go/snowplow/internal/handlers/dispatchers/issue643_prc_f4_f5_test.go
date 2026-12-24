@@ -117,7 +117,10 @@ func TestIssue643_F4_GVRDiscoveredCoalescesIntoOnePass(t *testing.T) {
 	seedOneWidgetFn = func(ctx context.Context, e navWidgetEntry, authnNS string, mode seedScopeMode) error {
 		if mode == seedModeGVRDiscovered && blocked.CompareAndSwap(false, true) {
 			close(entered)
-			<-release
+			select {
+			case <-release:
+			case <-t.Context().Done(): // the test is over: its cleanup joins this worker
+			}
 		}
 		return prevW(ctx, e, authnNS, mode)
 	}

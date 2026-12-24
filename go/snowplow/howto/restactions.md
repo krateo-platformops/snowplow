@@ -67,14 +67,14 @@ Defines a single HTTP request and its dependencies.
 | `payload` | `string` | The request body (for methods like `POST`, `PUT`, etc.). | ❌ |
 | `headers` | `array` | Array of custom request headers to include in the request. | ❌ |
 | `filter` | `string` | Optional filter to process or extract data from the response. | ❌ |
-| `errorKey` | `string` | Key to identify error fields in the response. | ❌ |
+| `errorKey` | `string` | The key under which this stage's errors are recorded, always as [a list](#what-errorkey-holds-always-a-list). Defaults to `error`. | ❌ |
 | `exportJwt` | `boolean` | If `true`, exports a JWT token from this request for later use. | ❌ |
 | `continueOnError` | `boolean` | Changes the answer when this stage fails (see [When a stage fails](#when-a-stage-fails)). On a write stage it also means "send me even if the stage I depend on did not succeed". | ❌ |
 | `endpointRef` | `object` | Reference (`name` + `namespace`) to a Kubernetes [`Endpoint`](endpoints.md) object defining the target service. | ❌ |
 | `dependsOn` | `object` | Declares a dependency on another API call defined in this spec. | ❌ |
 | `resolve` | `boolean` | When this stage's `path` is a **direct apiserver path to a `RESTAction` or `Widget` CR**, controls whether snowplow runs the fetched CR through the resolver in-process. **Opt-in — defaults to `false`** (the raw stored CR is returned). See [resolving a referenced RESTAction/Widget in-process](#resolving-a-referenced-restactionwidget-in-process). | ❌ |
 | `userAccessFilter` | `object` | Dispatch this read stage via snowplow's ServiceAccount and RBAC-refilter the result per item against the requesting user. Read-verb stages only. See below. | ❌ |
-| `access` | `object` | Make this stage an RBAC question about the caller (`verb`, `group`, `resource`, `namespace?`, `name?`) with no call; its output is a list of `{…, allowed}`. Exclusive with `path`/`endpointRef`/`payload`/`userAccessFilter`. See [`spec.api[].access`](#specapiaccess--ask-what-the-caller-may-do-1730). | ❌ |
+| `access` | `object` | Make this stage an RBAC question about the caller (`verb`, `group`, `resource`, `namespace?`, `name?`) with no call; its output is a list of `{…, allowed}`. Exclusive with `path`/`endpointRef`/`payload`/`userAccessFilter`/`verb`. See [`spec.api[].access`](#specapiaccess--ask-what-the-caller-may-do-1730). | ❌ |
 
 ### `spec.api[].endpointRef`
 
@@ -147,6 +147,18 @@ referenced CR is fetched over the requesting user's own token (the user's
 apiserver RBAC is the authoritative gate) and resolved in-process all the same —
 only slower (no informer serve, no memoisation), never a different result.
 
+**Which widgets are resolved.** Every kind of the group `widgets.templates.krateo.io`
+(`panels`, `buttons`, `tables`, ...), the same objects a `/call` resolves as widgets. The
+nested widget sees only the extras its own `spec.keyExtras` declares.
+
+**A widget that declares `spec.identityContext`** renders the caller's own `username` or
+`groups`. The `RESTAction`'s cache cell is shared by every user with the same
+permissions, so its result is not cached when a `resolve: true` stage reaches such a
+widget: it is served, and computed again on every call. It also gets **no live refresh**:
+nothing is stored that a change could refresh, so an open page shows the change on its next
+call. Both hold for a widget whose `apiRef` is such a `RESTAction`. An `inline` child is
+different: its parent is cached per user.
+
 > **Release note — `resolve` is opt-in (defaults to `false`).** A stage that
 > consumes a referenced `RESTAction`/`Widget`'s **resolved** data (e.g. reads a
 > child's resolved-only `.status.<field>`) MUST set `resolve: true` explicitly.
@@ -182,8 +194,8 @@ CEL also forbids `exportJwt: true` on such a stage. Type `UserAccessFilterSpec`
 
 A stage with `access` is a stage kind of its own: it asks "may the **caller**
 `<verb>` `<group>/<resource>` [in `<namespace>`] [named `<name>`]?" and dials
-nothing. It is mutually exclusive with `path`, `endpointRef`, `payload` and
-`userAccessFilter` (a CEL rule on the CRD). Type `AccessSpec`
+nothing. It is mutually exclusive with `path`, `endpointRef`, `payload`,
+`userAccessFilter` and the HTTP `verb` (CEL rules on the CRD). Type `AccessSpec`
 (`apis/templates/v1/core.go`).
 
 | Field | Description | Required |
@@ -192,11 +204,18 @@ nothing. It is mutually exclusive with `path`, `endpointRef`, `payload` and
 | `resource` | Plural resource. | ✅ |
 | `group` | API group (`""` or absent = core group). | ❌ |
 | `namespace` | Absent or `""` asks at **cluster scope**. A namespaced grant (RoleBinding) does **not** satisfy a cluster-scope question; a ClusterRoleBinding does. | ❌ |
-| `name` | Absent or `""` asks about the kind as a whole; a name asks about that object, so a `resourceNames`-scoped grant answers it. | ❌ |
+| `name` | Absent or `""` asks about the kind as a whole; a name asks about that object, so a `resourceNames`-scoped grant answers it. Only for `get`, `update`, `patch` and `delete`: with any other verb the name is shown in the output but is not part of the question, and a rule limited to `resourceNames` answers `false`. | ❌ |
 
 Every field may be a jq `${ … }` template over the dict (like a `path`), rendered
 once per planned item, so a `dependsOn.iterator` can fan one stage over a list of
 verbs or namespaces.
+
+**Trap: a namespace that renders empty asks about the whole cluster.** A
+`namespace` expression that yields `""` is the same as no `namespace`: the answer
+is `true` only for a caller with a cluster-wide grant, and `false` for one who
+holds the right in single namespaces. An expression that yields `null` (a field
+that is not there) asks about a namespace called `null`. Neither is an error. The
+output's `namespace` shows which question was asked.
 
 **Output.** `dict[<stage name>]` is always a list, one element per planned item
 (one when the stage has no iterator), in iterator order:
@@ -211,8 +230,8 @@ replaces the list in the dict.
 
 **Errors.** A field that fails to render (a jq error, or a `verb`/`resource` that
 renders empty) or an RBAC evaluation that could not be answered fails the stage
-the way an iterator failure does: the message is added under the stage's
-`errorKey`, `dict[<stage name>]` stays unset, the other stages still run, and the
+the way an iterator failure does: the message is added, as text, to the list under
+the stage's `errorKey`, `dict[<stage name>]` stays unset, the other stages still run, and the
 result is not cached. An evaluation error is never stored as `allowed: false`.
 
 **`"*"` is the literal RBAC wildcard request, not "any".** `verb: "*"` (or `group`
@@ -222,14 +241,81 @@ rules list the individual verbs or kinds, with no `"*"` grant, gets `false`.
 **Identity and cache.** The answer is computed as the requesting user, with the
 same function a widget's `resourcesRefs[].allowed` uses, never as snowplow's
 ServiceAccount. A RESTAction's cached result is already keyed by the caller's
-bindings, so adding or removing a binding rotates the key: the next call answers
-afresh, with no time limit and no new key input. A widget's shared (identity-free)
-cell never stores a body that holds an access verdict.
+bindings and by the last change of the roles behind them, so any change of the
+caller's rights rotates the key: the next call answers afresh, with no time limit
+and no new key input, and a page that is open is told to refetch. A widget's shared
+(identity-free) cell never stores a body that holds an access verdict.
 
-**Limit.** Only RBAC objects are consulted. Webhook and other authorizers are not
-seen (the same limit as `resourcesRefs[].allowed`). One difference from
-`resourcesRefs[].allowed`: there an RBAC evaluation error is logged and reads as
-`allowed: false`; an access stage reports it as a stage error instead.
+**Leave `verb` out of the stage.** The HTTP `verb` next to `path` has no meaning on
+an access stage (the verb asked about is `access.verb`), and the CRD refuses it,
+whatever its value. A RESTAction stored before that rule with a write verb left
+there, for example from a `verb: POST` access review, answers correctly but is never
+cached, because it counts as one that writes. The next edit of its `spec.api` has to
+remove the verb. Before Kubernetes 1.30 every update of such a RESTAction is refused
+until the verb is removed, also one that only changes a label.
+
+One difference from `resourcesRefs[].allowed`: there an RBAC evaluation error is
+logged and reads as `allowed: false`; an access stage reports it as a stage error
+instead.
+
+#### An access stage answers from Kubernetes RBAC only
+
+Only roles and bindings are consulted (the same limit as
+`resourcesRefs[].allowed`). A cluster can have other authorizers beside RBAC: a
+cloud provider's IAM, or any authorization webhook. An access review asks all of
+them, an access stage does not, so the two can differ:
+
+- **The other authorizer allows what RBAC does not.** The access review says yes,
+  the access stage says `false`: a page hides something the user could do. Give the
+  user the right through a role and a binding.
+- **The other authorizer denies what RBAC allows.** The access stage says `true`,
+  the access review says no. An access stage never grants anything, and a write the
+  caller makes still goes to the Kubernetes API server and is refused there. A read
+  that snowplow answers from its cache is checked against RBAC only, so it is
+  answered although the other authorizer would refuse it.
+
+**How to tell on your cluster.**
+
+1. Is there an authorization webhook? Run
+
+   ```sh
+   kubectl auth can-i --list --namespace default
+   ```
+
+   The warning `the list may be incomplete: webhook authorizer does not support
+   user rule resolution` means yes. GKE always prints it, also where IAM and RBAC
+   give the same answers. No warning does not prove RBAC is alone: the `ABAC` and
+   `AlwaysAllow` modes print none.
+2. Does it change the answer for this user? Ask the API server the same question as
+   the stage, naming the user and **all** their groups (`system:authenticated`
+   included: nothing is added for you):
+
+   ```sh
+   kubectl create -o yaml -f - <<'EOF'
+   apiVersion: authorization.k8s.io/v1
+   kind: SubjectAccessReview
+   spec:
+     user: jane
+     groups: [developers, "system:authenticated"]
+     resourceAttributes:
+       verb: create
+       group: core.krateo.io
+       resource: compositiondefinitions
+       namespace: krateo-system
+   EOF
+   ```
+
+   Creating a `SubjectAccessReview` needs its own permission (`create` on
+   `subjectaccessreviews` in `authorization.k8s.io`, cluster-wide), which ordinary
+   users do not have.
+
+   `allowed: true` with a `reason` that starts with `RBAC: allowed by` comes from
+   RBAC, and the access stage says the same, with two exceptions where it says
+   `false`: a rule limited to `resourceNames` asked about with a verb other than
+   `get`, `update`, `patch` or `delete`, and a rule on `*/<subresource>` (such as
+   `*/scale`). `allowed: true` with any other reason while the stage says `false`
+   comes from another authorizer. `denied: true` is always another authorizer: RBAC
+   never denies, it only does not allow.
 
 ## Passing per-request context
 
@@ -259,6 +345,42 @@ pagination `slice`. The difference is historical, documented, and acceptable —
 naming a stage `extras` or `slice` is degenerate. See [extras.md](extras.md) for
 the full collision/precedence rules.
 
+## How a Kubernetes list arrives at a stage
+
+A `GET` of a list path (`/apis/<group>/<version>/.../<plural>`, or `/api/v1/...`) gives the
+stage exactly three keys, whether snowplow answers it from its cache or asks the API server:
+
+```json
+{"apiVersion": "example.io/v1", "kind": "WidgetsList", "items": []}
+```
+
+**`kind` is built from the plural in the path**, with its first letter in upper case: `widgets`
+gives `WidgetsList`. The API server says `WidgetList`, so a comparison with `<Kind>List` never
+matches. Don't use the items' own `kind` either: an empty list has none, and the API server
+leaves it out for built-in types.
+
+- With one stage per type, the stage's name says which list it is: read `.widgets.items`.
+- With an `iterator` over several types, compare `apiVersion`, and the `kind` built from the
+  plural you asked for:
+
+```yaml
+filter: |
+  "example.io/v1" as $apiVersion | "widgets" as $plural
+  | (($plural[:1] | ascii_upcase) + $plural[1:] + "List") as $kind
+  | [.lists] | flatten
+  | map(objects | select(.apiVersion == $apiVersion and .kind == $kind)) | first
+  | if . == null then "not read" else (.items | length) end
+```
+
+**The list's own metadata is dropped**: `resourceVersion`, `continue` and `remainingItemCount`.
+A stage can't see that `?limit=` cut its list. For example, `.widgets.metadata.continue` is
+always `null` after `/apis/example.io/v1/widgets?limit=500`, also when there are 600 widgets.
+
+**Leave `limit` out.** A list with `limit` or `continue` is never answered from the cache, and
+the answer of a `RESTAction` or widget that read one is not stored: every visit asks the API
+server again. `/apis/example.io/v1/widgets` is complete, and can be answered from the cache and
+stored.
+
 ## Response body: JSON or YAML
 
 An api stage that targets an external `endpointRef` may receive a **YAML *or*
@@ -270,16 +392,86 @@ structure either way; a JSON body is passed through unchanged (byte-identical).
 This lets a `RESTAction` consume e.g. a Helm repo `index.yaml`. See
 [ADR 0006](../docs/adr/0006-snowplow-owned-external-fetch.md).
 
+A body is used **whole or not at all**. It must hold exactly one JSON or YAML
+value: one that goes on after its first value (one JSON object per line, a
+complete answer with an error text behind it, several YAML documents separated
+by `---`) fails the stage with `code: 422` under its `errorKey`, like a body that
+is neither JSON nor YAML. Ask such an upstream for one JSON array or object.
+Comments, blank lines and an empty document at the end hold no value and change
+nothing.
+
 An **empty** successful body (a `204`, an accepted write) means "no content":
 the stage's value is `null`, and it is not an error.
 
 ## When a stage fails
 
 A failing **read** stage never stops the stages after it. Its error is
-recorded under its `errorKey` (default `error`): the upstream's `Status`
+added to the list under its `errorKey` (default `error`): the upstream's `Status`
 (`code`, `reason`, `message`) when it answered one, otherwise a message. A
 non-2xx answer always keeps its HTTP code, even with an empty body or a body
 that is not a `Status`.
+
+### What `errorKey` holds: always a list
+
+`errorKey` holds a **list**, also for a stage that makes a single call. This is a stage
+without an iterator that got a 404:
+
+```json
+{ "widgetsError": [ { "kind": "Status", "apiVersion": "v1", "status": "Failure", "code": 404, "reason": "NotFound", "message": "..." } ] }
+```
+
+- A stage without an iterator adds one entry.
+- A stage with an iterator adds one entry for each item that failed. Items whose call could
+  not be built (`InvalidPath`, `TemplateError`) come first, then the other failed items, each
+  group in the order of the items. Items that succeeded add nothing, and an entry has no
+  field for its item.
+- A failure of the stage as a whole adds one entry, however many items it has: its iterator
+  failed, or it is a write stage with a `userAccessFilter`. `NotSent` is also one entry for the
+  whole stage.
+- If nothing failed, the key is absent. The reverse is not true. An absent key does not prove
+  that a write was sent: one that was skipped because the stage it depends on failed
+  ([below](#a-write-stage-waits-for-the-stage-it-depends-on)) adds no entry. The header
+  `X-Snowplow-Stage-Outcomes` lists every stage that did not succeed or, if that list is too
+  long, only how many there are.
+- Stages that share an `errorKey`, or that declare none and so share `error`, add to the same
+  list.
+
+So `.widgetsError.code` never works: on a list it is a jq error. Read the entries with
+`.widgetsError[]?`. The `?` covers the absent key.
+
+An entry is an object or a text:
+
+| Entry | When |
+|---|---|
+| a `Status` object with `code`, `reason` and `message` (`reason` can be missing) | the endpoint answered with an error, could not be reached or did not answer in time; Snowplow itself answered with a 403 or a 404; the call was refused before it was sent (`InvalidPath`, `TemplateError`, `NotSent`, `DestinationRefused`) |
+| an object with only `reason` and `message` | a write stage in a [dry run](../docs/howto-frontend-call-dryrun-raw.md) (`StageNotExecuted`), or a `userAccessFilter` on a write stage |
+| a text | the stage could not be computed (its iterator or an `access` field failed); a write that background work or an export did not send; a failed read of `/api`, `/apis`, `/api/<version>` or `/apis/<group>/<version>` of this cluster, also when it is a 404 (a missing `/apis/<group>` gives a `Status`); a `resolve: true` stage whose `RESTAction` or widget could not be resolved, also when the caller may not read it or it does not exist; an error inside Snowplow, such as a stage's `filter` that failed on data Snowplow already held |
+
+Two exceptions to the last row. If the time for the request ran out during a read or a
+`resolve: true`, the entry is a `Status` with code 504. If a `resolve: true` stage names an
+object that does not exist, the entry can also be a `Status` with code 404: Snowplow gives that
+answer when its own copy of the data shows that the object is missing and the caller may read it.
+
+This top-level `filter` tests the code. It works with and without an iterator, and for a text
+entry, which counts as code 0:
+
+```yaml
+filter: |
+  [.widgetsError[]? | (.code? // 0)] as $codes
+  | if $codes == [] then "read"
+    elif any($codes[]; . == 403) then "not allowed"
+    elif all($codes[]; . == 404) then "not there"
+    else "failed" end
+```
+
+With an iterator, `"not there"` means that every item that **failed** was a 404. Others may have
+been read.
+
+This one collects the messages:
+
+```yaml
+filter: '[.widgetsError[]? | if type == "object" then (.message // .reason) else . end] | join("; ")'
+```
 
 ### A list the caller may not make is `Forbidden`, whichever path answers it
 
@@ -296,7 +488,7 @@ Snowplow authorizes the list the way Kubernetes does:
   (or all) namespaces do not authorize it, whatever the resource.
 
 If the caller may not make the list, the stage fails with `Forbidden`:
-`errorKey` holds the `Status` `{"reason":"Forbidden","code":403}`, and the
+the list under `errorKey` gets a `Status` with `"reason":"Forbidden"` and `"code":403`, and the
 stage-outcome header lists the stage as `Forbidden`. The message names the
 resource and the scope ("at the cluster scope", or "in the namespace
 "team-a""), never the caller. A `RESTAction` that branches on a 403 sees it on
@@ -371,6 +563,7 @@ that is neither, a missing header — as **not** succeeded, never as `[]`.
 
 - `reason` is a code: `Forbidden`, `NotFound`, `NotFoundForRequester` (#1319:
   a watched named object that does not exist for this requester, #1080),
+  `NotInstalled` (#1882: the type is not installed on this cluster),
   `Unauthorized`, `Error`,
   `Skipped`, `NotRun` (the resolve stopped before this stage),
   `StageNotExecuted` (a dry run), `WriteRefused` (a write stage an export or
@@ -383,7 +576,7 @@ that is neither, a missing header — as **not** succeeded, never as `[]`.
 - One row has one `reason`, even when the stage's items failed with
   different codes (an `iterator`). The codes are in three groups: **cut /
   failed** (every code not listed below), **denied** (`Forbidden`,
-  `NotFoundForRequester`) and **by design** (`StageNotExecuted`,
+  `NotFoundForRequester`, `NotInstalled`) and **by design** (`StageNotExecuted`,
   `WriteRefused`). The row reads a code of the highest group any item
   recorded: cut / failed, then denied, then by design (#1347). Inside one
   group the most specific code wins, by a fixed order. So a stage with a
@@ -426,6 +619,24 @@ stage's own request (resource, namespace, name), never from the upstream's
 text, which can name the requester. The upstream's full text stays under the
 stage's `errorKey` and in the logs.
 
+### A type that is not installed
+
+A page may read a type that some clusters don't have, for example the CRDs of an optional
+feature. Give that stage `continueOnError: true` and an `errorKey`: a type that is not there
+is then an answer, not a failure (#1882).
+
+- The list under `errorKey` gets a `Status` with `code: 404`. Test the code, not the text
+  ([example](#what-errorkey-holds-always-a-list)).
+- The answer is stored like any other, and costs no request. Installing the type, by a CRD or
+  by an extension API server, refreshes it, also in a tab that is open.
+- The stage's outcome is `NotInstalled`.
+- Without `continueOnError` the stage fails, as for any `404`.
+- A requester who may not read the type gets the `403` they always got.
+
+Snowplow is sure of this only while it watches the CRDs and APIServices. It starts to do so at
+the first `404` it can't explain. Until both have loaded, and whenever it can't be sure, it asks
+the API server, and that `404` is not stored.
+
 ## Write stages run only on a user's request
 
 A **write** stage (any verb but `GET`, `HEAD`, `OPTIONS`, `TRACE`) is sent
@@ -435,7 +646,7 @@ seeds, the content prewarm, the pagination drain, and the revalidation of a
 stale cached answer — resolves the same RESTActions but **never sends their
 write stages**, whatever credential the stage uses (snowplow's
 ServiceAccount, an `endpointRef` Secret, an external URL). The refused stage
-gets an error under its `errorKey`, and that background result is never
+gets an entry, a text, in the list under its `errorKey`, and that background result is never
 stored or served.
 
 - A RESTAction that **declares** a write stage is never stored, whether or
@@ -471,11 +682,13 @@ input in the template itself.
 
 For a **read** the refused call is skipped and the page renders what it can,
 as before. For a **write** each refused call (one item of an iterator
-included) fails the stage with reason `InvalidPath`, `TemplateError` or
-`NotSent` in `X-Snowplow-Stage-Outcomes`, an error under its `errorKey`
-(code 400, or 500 for `NotSent`), and, without `continueOnError`, the
-resolve's status (see "The HTTP status"). A write stage that depends on it is
-`Skipped`. An iterator write with **zero** items has nothing to send and
+included) fails the stage with reason `InvalidPath` or `TemplateError` in
+`X-Snowplow-Stage-Outcomes`, an entry of its own in the list under the stage's
+`errorKey` (code 400), and, without `continueOnError`, the resolve's status (see
+"The HTTP status"). A write stage that sent fewer calls than planned, with no
+other failure recorded, fails the same way with reason `NotSent` and code 500,
+but adds one entry for the whole stage. A write stage that depends on a failed
+one is `Skipped`. An iterator write with **zero** items has nothing to send and
 succeeds.
 
 ## Redirects and credentials
@@ -523,7 +736,7 @@ addresses, a refused one is skipped and the others are tried. A name that does n
 resolve is never dialled, and fails as a DNS error.
 
 A refused stage fails with reason `DestinationRefused` in
-`X-Snowplow-Stage-Outcomes` and a `502` under its `errorKey`, naming the address
+`X-Snowplow-Stage-Outcomes` and an entry with code `502` in the list under its `errorKey`, naming the address
 and its range. Without `continueOnError`, the same `502` and text answer the
 `/call`. Nothing is sent and the dial is not retried. A write that depends on the
 stage is `Skipped`. A background refresh of a refused stage stops at its first
@@ -602,7 +815,8 @@ whole path that carries its own query (`${ .path }` with `?…` inside) is
 refused; move the query into the template and pass only the values.
 
 A refused value makes no call. Like every refused item (#1116) it **fails its
-stage** with `InvalidPath` and a 400 under the stage's `errorKey`; without
+stage** with `InvalidPath` and an entry with code 400 in the list under the stage's
+`errorKey`; without
 `continueOnError` it fails the RESTAction. It is counted in `/debug/vars`
 `snowplow_malformed_dial_skipped_total.path_value_refused`.
 
@@ -747,8 +961,8 @@ literal and templated names (a templated name is checked after it is
 rendered and normalised), and for every stage, including a
 `userAccessFilter` stage, which does not use its `endpointRef` at all. Snowplow refuses such a stage before it reads the
 Secret: the stage fails, the resolve stops there, and the refusal is logged
-as `endpointRef refused: it names a per-user credential Secret` (the Secret
-name appears only as a redacted label) and counted in
+as `endpointRef refused: it names a per-user credential Secret` (with the
+RESTAction and the stage, never the Secret or its namespace) and counted in
 `snowplow_endpointref_per_user_refused_total{provenance}` at `/debug/vars`.
 
 To call the Kubernetes API as the requesting user, omit `endpointRef`.

@@ -358,6 +358,7 @@ func (rw *ResourceWatcher) RefreshDiscovery(ctx context.Context) {
 	// the dedupe set, so no parallel `queried` map is needed.
 	type gvKey = string
 	lookups := map[gvKey]gvServedLookup{}
+	asked := map[gvKey]uint64{} // discoveryYes before each question
 	if disco != nil {
 		for _, gvr := range gvrs {
 			if ctx.Err() != nil {
@@ -367,6 +368,7 @@ func (rw *ResourceWatcher) RefreshDiscovery(ctx context.Context) {
 			if _, done := lookups[gv]; done {
 				continue
 			}
+			asked[gv] = rw.discoveryYes.Load()
 			lookups[gv] = groupVersionServed(disco, gv)
 		}
 	}
@@ -397,7 +399,7 @@ func (rw *ResourceWatcher) RefreshDiscovery(ctx context.Context) {
 		if !stillRegistered {
 			continue
 		}
-		rw.applyConfirmLocked(ctx, gvr, cur, positionIfCurrent(cur, gis[i], rvs[i]), disco != nil, r.served, r.known, r.reason, confirmRetractDiscoveryRefresh)
+		rw.applyConfirmLocked(ctx, gvr, cur, positionIfCurrent(cur, gis[i], rvs[i]), disco != nil, r.served, r.known, r.reason, asked[groupVersionString(gvr)], confirmRetractDiscoveryRefresh)
 	}
 }
 
@@ -406,7 +408,7 @@ func (rw *ResourceWatcher) RefreshDiscovery(ctx context.Context) {
 // scoped ConfirmResourceType so both write through the SAME maps.
 func (rw *ResourceWatcher) ensureConfirmMapsLocked() {
 	if rw.confirmed == nil {
-		rw.confirmed = map[schema.GroupVersionResource]struct{}{}
+		rw.confirmed = map[schema.GroupVersionResource]uint64{}
 	}
 	if rw.lastSyncRV == nil {
 		rw.lastSyncRV = map[schema.GroupVersionResource]string{}
@@ -471,6 +473,17 @@ func (rw *ResourceWatcher) clearRetainUnknownWarnLocked(gvr schema.GroupVersionR
 //     discovery call through gvServedLookup.resultFor(gvr.Resource) and must NOT
 //     hand one sibling's verdict to the others; doing so retracted healthy
 //     resources whose group/version mates were absent.
+//
+//   - asked: discoveryYes from before the question was sent. Several passes ask at
+//     the same time (the ticker, a registration, the end of a first LIST, a request),
+//     and their answers arrive in any order. "Absent" counts only if it was asked
+//     after the last "served" had arrived. Otherwise the two questions overlapped, and
+//     nobody can say which of them the apiserver answered later: right after an
+//     install the "absent" is usually the older one, and taking it would make a type
+//     unready again, until the next pass, after everybody was told that it is there
+//     (#1787). "Served" always counts: if it is the older one, the type is gone. A
+//     deleted CRD takes its informer down itself, and the next pass, which asks after
+//     it, retracts anything else.
 func (rw *ResourceWatcher) applyConfirmLocked(
 	ctx context.Context,
 	gvr schema.GroupVersionResource,
@@ -480,6 +493,7 @@ func (rw *ResourceWatcher) applyConfirmLocked(
 	served bool,
 	known bool,
 	unknownReason string,
+	asked uint64,
 	// 1.12.7 — which call path is re-evaluating conjunct 4, so a retraction
 	// counted below names the code path rather than a category.
 	reason string,
@@ -501,10 +515,13 @@ func (rw *ResourceWatcher) applyConfirmLocked(
 			recordConfirmRetainedUnknown(unknownReason)
 			rw.warnRetainUnknownLocked(ctx, gvr, unknownReason)
 		case served:
-			rw.confirmed[gvr] = struct{}{}
+			rw.confirmed[gvr] = rw.discoveryYes.Add(1)
 			// A definite answer arrived — this GVR's retain episode (if any) is
 			// over; re-arm the one-shot WARN for the next flap.
 			rw.clearRetainUnknownWarnLocked(gvr)
+		case rw.confirmed[gvr] > asked:
+			// "Absent", asked before the last "served" arrived: see asked above.
+			recordConfirmLateAbsent()
 		default:
 			// DEFINITE absent: a SUCCESSFUL discovery whose list omits the
 			// resource. Un-confirm it. This gates a post-startup CRD until the
@@ -551,6 +568,7 @@ func (rw *ResourceWatcher) applyConfirmLocked(
 	if rv != "" {
 		rw.lastSyncRV[gvr] = rv
 	}
+	rw.raiseTypeWatchedLocked(gvr) // #1787: this pass may have made it servable
 }
 
 // watchHealed is THE recovery rule for a broken watch: the reflector has
@@ -638,6 +656,9 @@ func (rw *ResourceWatcher) confirmResourceTypeWithVerbs(ctx context.Context, gvr
 	}
 
 	var res gvServedResult
+	// discoveryYes before the question. verbs were fetched before the registration, so
+	// every confirmation of this registration is newer than they are: 0.
+	var asked uint64
 	if disco != nil {
 		if verbs != nil {
 			// Hand-off from the A2 gate's live fetch — no round-trip. Presence
@@ -649,6 +670,7 @@ func (rw *ResourceWatcher) confirmResourceTypeWithVerbs(ctx context.Context, gvr
 			_, present := verbs[gvr.Resource]
 			res = gvServedResult{served: present, known: true}
 		} else {
+			asked = rw.discoveryYes.Load()
 			s, known, reason := resourceTypeServed(disco, gvr)
 			res = gvServedResult{served: s, known: known, reason: reason}
 		}
@@ -677,7 +699,7 @@ func (rw *ResourceWatcher) confirmResourceTypeWithVerbs(ctx context.Context, gvr
 		return
 	}
 	rw.ensureConfirmMapsLocked()
-	rw.applyConfirmLocked(ctx, gvr, curGI, positionIfCurrent(curGI, readGI, readRV), disco != nil, res.served, res.known, res.reason, confirmRetractScopedConfirm)
+	rw.applyConfirmLocked(ctx, gvr, curGI, positionIfCurrent(curGI, readGI, readRV), disco != nil, res.served, res.known, res.reason, asked, confirmRetractScopedConfirm)
 }
 
 // ConfirmResourceTypes runs the scoped conjunct-3/4 confirmation pass over a
@@ -734,6 +756,7 @@ func (rw *ResourceWatcher) ConfirmResourceTypes(ctx context.Context, gvrs []sche
 	// CompositionDefinition versions sharing a group/version) the sharing bug
 	// mis-answers, so it needs the same fix and its own arm.
 	lookups := map[string]gvServedLookup{}
+	asked := map[string]uint64{} // discoveryYes before each question
 	if disco != nil {
 		for _, gvr := range gvrs {
 			if ctx != nil && ctx.Err() != nil {
@@ -743,6 +766,7 @@ func (rw *ResourceWatcher) ConfirmResourceTypes(ctx context.Context, gvrs []sche
 			if _, done := lookups[gv]; done {
 				continue
 			}
+			asked[gv] = rw.discoveryYes.Load()
 			lookups[gv] = groupVersionServed(disco, gv)
 		}
 	}
@@ -773,7 +797,7 @@ func (rw *ResourceWatcher) ConfirmResourceTypes(ctx context.Context, gvrs []sche
 		}
 		r := lookups[groupVersionString(gvr)].resultFor(gvr.Resource)
 		read := reads[gvr]
-		rw.applyConfirmLocked(ctx, gvr, curGI, positionIfCurrent(curGI, read.gi, read.rv), disco != nil, r.served, r.known, r.reason, confirmRetractWalkConfirm)
+		rw.applyConfirmLocked(ctx, gvr, curGI, positionIfCurrent(curGI, read.gi, read.rv), disco != nil, r.served, r.known, r.reason, asked[groupVersionString(gvr)], confirmRetractWalkConfirm)
 	}
 }
 
@@ -1514,6 +1538,7 @@ func (rw *ResourceWatcher) MarkWatchRecovered(gvr schema.GroupVersionResource) {
 	rw.mu.Lock()
 	delete(rw.watchBroken, gvr)
 	delete(rw.listRefused, gvr)
+	rw.raiseTypeWatchedLocked(gvr)
 	rw.mu.Unlock()
 }
 
@@ -1827,11 +1852,14 @@ func resourceAuthoritativelyUnwatchable(disco ResourceTypeDiscovery, gvr schema.
 //   - disco == nil           → no fetch possible; the prime also bails  → nil
 //   - memo HIT               → nothing fetched HERE, and a 30s-old list
 //     must not be what confirms a post-startup CRD → nil
-func unregisterableReason(disco ResourceTypeDiscovery, gvr schema.GroupVersionResource) (string, map[string]metav1.Verbs) {
+//
+// groupKnown (#1882) is true when a watched APIService says that the group is there: the
+// group list, which may be older, is then not asked.
+func unregisterableReason(disco ResourceTypeDiscovery, gvr schema.GroupVersionResource, groupKnown bool) (string, map[string]metav1.Verbs) {
 	if !SkipUnservedGroupInformers() {
 		return "", nil
 	}
-	if groupAuthoritativelyAbsent(disco, gvr.Group) {
+	if !groupKnown && groupAuthoritativelyAbsent(disco, gvr.Group) {
 		// #215: promote the INFO-level skip breadcrumb to an always-on expvar.
 		// This is the single decision point for the unserved-GROUP skip and its
 		// one caller (EnsureResourceType) skips deterministically on this

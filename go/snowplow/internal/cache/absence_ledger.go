@@ -39,9 +39,6 @@ type TTLClass uint8
 const (
 	// TTLClassStore — the store-wide TTL (RESOLVED_CACHE_TTL_SECONDS, 3600 s).
 	TTLClassStore TTLClass = iota
-	// TTLClassUAFOverride — the short per-entry cap a userAccessFilter-narrowed
-	// cell carries (UAF_RESOLVED_TTL_SECONDS, 300 s).
-	TTLClassUAFOverride
 	// TTLClassOtherOverride — any other per-entry TTLOverride that is shorter
 	// than the store TTL (the catalog-unservable backstop, an external-TTL
 	// widget).
@@ -50,8 +47,6 @@ const (
 
 func (t TTLClass) String() string {
 	switch t {
-	case TTLClassUAFOverride:
-		return "uaf_override"
 	case TTLClassOtherOverride:
 		return "other_override"
 	}
@@ -59,16 +54,13 @@ func (t TTLClass) String() string {
 }
 
 // TTLClasses is the closed class set, in emit order.
-var TTLClasses = []TTLClass{TTLClassStore, TTLClassUAFOverride, TTLClassOtherOverride}
+var TTLClasses = []TTLClass{TTLClassStore, TTLClassOtherOverride}
 
 // ttlClassOfLocked classifies the TTL that governs entry: an override only when
 // it is the shorter bound (effectiveTTLLocked). Callers hold c.mu.
 func (c *ResolvedCacheStore) ttlClassOfLocked(entry *ResolvedEntry) TTLClass {
 	if entry == nil || entry.TTLOverride <= 0 || (c.ttl > 0 && entry.TTLOverride >= c.ttl) {
 		return TTLClassStore
-	}
-	if entry.Inputs != nil && entry.Inputs.HasUAF {
-		return TTLClassUAFOverride
 	}
 	return TTLClassOtherOverride
 }
@@ -86,7 +78,17 @@ type LookupResult struct {
 	// Decline is set only for LookupDeclined (#1725): why the resolve was
 	// refused. DeclineNone when the record has none.
 	Decline DeclineReason
+	// dirty is set only for LookupHit (#1972): the hit's open window, read in the
+	// critical section that took the entry, so it belongs to that body. Filled only
+	// for a customer's read. nil: no open window, or an internal read.
+	dirty *dirtyStamp
 }
+
+// InputsMoved reports whether an input of the body this lookup returned has moved
+// (InputsMovedSincePut, asked together with taking the entry). Asked later, by key,
+// it would answer for whatever body is stored by then: a refresh that lands between
+// the two removes the mark, and the old body would read as fresh (#1972).
+func (r LookupResult) InputsMoved() bool { return r.dirty != nil }
 
 // absenceReason is why a key's cell is gone.
 type absenceReason uint8
@@ -96,6 +98,7 @@ const (
 	absenceDeclined                        // a Put-gate decline
 	absenceExpiredTTL                      // past its TTL
 	absenceExpiredMax                      // past the max entry age
+	absenceEvictedMemory                   // #1724: the LRU capacity sweep (memory pressure) only
 )
 
 func (r absenceReason) miss() LookupMiss {
@@ -106,6 +109,8 @@ func (r absenceReason) miss() LookupMiss {
 		return LookupExpiredTTL
 	case absenceExpiredMax:
 		return LookupPastMaxAge
+	case absenceEvictedMemory:
+		return LookupEvictedMemory
 	}
 	return LookupEvicted
 }

@@ -130,21 +130,27 @@ type subRequest struct {
 //
 // @Summary Live-refresh stream (Server-Sent Events)
 // @Description One multiplexed stream per browser tab. The client arms the widgets it shows by sending their coordinates (the class read from the /call answer's X-Snowplow-Refresh-Class, group, version, resource, namespace, name, page, perPage, extras, and optionally held, the X-Snowplow-Refresh-Digest it holds). snowplow derives each key under the caller's own identity, so a client cannot arm another user's key. GET carries the array base64-encoded in `sub`; POST carries the same array as the JSON body (no URL length limit).
-// @Description The stream sends `event: refresh` with `data: <key>` when the data behind an armed key changes (the key is the /call answer's X-Snowplow-Refresh-Key; the client then calls /call again), `: keepalive` comments as heartbeats, and `event: resync` before it ends a stream that fell behind. It carries no data and makes no Kubernetes API call. With live refresh off, it is a stream of heartbeats only. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-live-refresh-sse.md.
+// @Description The stream sends `event: refresh` with `data: <key>` when the data behind an armed key changes (the key is the /call answer's X-Snowplow-Refresh-Key; the client then calls /call again), `: keepalive` comments as heartbeats, and `event: resync` before it ends a stream that fell behind. It carries no data and makes no Kubernetes API call. With live refresh or the cache off, it is a stream of heartbeats only. The stream ends, without a special event, at the latest when its token expires, and when the person's sign-in is ended: connect again with the token held now. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-live-refresh-sse.md.
+// @Description **Sign-in check**: GET with a token and no query at all asks whether the token still counts, and subscribes nothing. 401 with its cause (SessionEnded when the sign-in was ended): it does not. 400 with `X-Snowplow-Refreshes-Cause: SubscriptionMissing`: the token and the sign-in are fine, as far as this pod has seen. Anything else, the 200 of an install with live refresh or the cache off included, means unknown. Contract: section 12 of the same guide.
 // @Tags refreshes
 // @ID refreshes
 // @Security Bearer
 // @Accept json
-// @Param  sub   query  string        false  "GET: the coordinate array, JSON then base64 (standard or URL-safe), at most 16 KiB decoded"
+// @Param  sub   query  string        false  "GET: the coordinate array, JSON then base64 (standard or URL-safe), at most 16 KiB decoded and 512 entries; without it nothing is subscribed (400)"
 // @Param  body  body   []subRequest  false  "POST: the coordinate array, at most 16 KiB and 512 entries"
 // @Produce text/event-stream
 // @Success 200 {string} string "The event stream"
-// @Failure 400 {string} string "missing, malformed or oversized subscription, or no key the caller may arm"
-// @Failure 401 {object} response.Status "no valid token (Authorization header or session cookie)"
+// @Failure 400 {string} string "missing, malformed or oversized subscription, or no key the caller may arm (plain text)"
+// @Header  400 {string} X-Snowplow-Refreshes-Cause "SubscriptionMissing when a GET carried no subscription; absent on every other 400"
+// @Failure 401 {object} response.Status "no valid token (Authorization header or session cookie), or the person's sign-in was ended; details.causes[0].reason says which"
 // @Failure 503 {object} response.Status "authn's keys cannot be fetched"
 // @Router /refreshes [get]
 // @Router /refreshes [post]
-func Refreshes() http.HandlerFunc {
+func Refreshes() http.HandlerFunc { return refreshes(context.WithDeadline) }
+
+// refreshes is Refreshes with the clock that ends a stream with its token (#1934,
+// untilTokenExpires) as an argument: a test expires a stream once it is open.
+func refreshes(deadline deadlineFunc) http.HandlerFunc {
 	return func(wri http.ResponseWriter, req *http.Request) {
 		log := xcontext.Logger(req.Context())
 
@@ -155,7 +161,20 @@ func Refreshes() http.HandlerFunc {
 		// refused upstream". Counting here — ahead of the cache-off branch and
 		// ahead of validation — means an arrival is recorded even when snowplow
 		// itself goes on to refuse it, which is exactly the distinction.
-		cache.BumpRefreshSubscribeArrived()
+		// #1970 — a sign-in check is no arrival: nobody tried to subscribe.
+		signInCheck := isSignInCheck(req)
+		if !signInCheck {
+			cache.BumpRefreshSubscribeArrived()
+		}
+
+		// (0b) #1934 — RefreshAuth refused a token whose sign-in was already
+		// ended; the stream watches for an end that comes later.
+		signIn := &signInWatch{}
+
+		// (0c) #1934 — and it ends, armed or idle, when its token does.
+		ctx, release := untilTokenExpires(req.Context(), deadline)
+		defer release()
+		req = req.WithContext(ctx)
 
 		// (1) Disabled / cache-off -> clean idle stream (transparent
 		// fallback). No subscription validation, no apiserver touch; the
@@ -165,7 +184,7 @@ func Refreshes() http.HandlerFunc {
 			// streams_open flat, which before this counter was
 			// indistinguishable from the len(armed)==0 refusal below.
 			cache.BumpRefreshIdleServedCacheOff()
-			serveIdleSSE(wri, req)
+			serveIdleSSE(wri, req, signIn)
 			return
 		}
 
@@ -181,6 +200,12 @@ func Refreshes() http.HandlerFunc {
 		// the derivation is re-checked at the first loop turn.
 		classMoved := cache.IdentityClassesMayHaveMoved()
 		armed, rotation, held, derr := validateSubscription(req)
+		if signInCheck && derr != nil {
+			// #1970 — the answer to the question, not a refused browser.
+			cache.BumpRefreshSignInCheck()
+			refuseSubscription(wri, derr)
+			return
+		}
 		if derr != nil {
 			// #560 — an arrival snowplow refused ITSELF. On the measured
 			// deployment this stays 0 while the ingress cliff (~22 widgets) sits
@@ -188,7 +213,7 @@ func Refreshes() http.HandlerFunc {
 			// signal: a rejection here is visible as a 400, a rejection
 			// upstream is visible only as arrivals that never happen.
 			cache.BumpRefreshSubscribeRejected()
-			http.Error(wri, derr.Error(), http.StatusBadRequest)
+			refuseSubscription(wri, derr)
 			return
 		}
 		if len(armed) == 0 {
@@ -209,7 +234,7 @@ func Refreshes() http.HandlerFunc {
 				// Counted so it is not mistaken for the refusal below, which
 				// produces the SAME arrived/rejected/streams_open reading.
 				cache.BumpRefreshIdleServedWarmup()
-				serveIdleSSE(wri, req)
+				serveIdleSSE(wri, req, signIn)
 				return
 			}
 			// #587 — THE MISSED REFUSAL. This is the blessed C64-1 honest-400:
@@ -336,9 +361,23 @@ func Refreshes() http.HandlerFunc {
 
 		heartbeat := time.NewTicker(refreshHeartbeatInterval)
 		defer heartbeat.Stop()
+		if signIn.ended(req.Context()) { // an end between RefreshAuth and here
+			return
+		}
 		for {
-			// A force-resync wins over queued keys: its backlog was released,
-			// so the stream must end now for the SPA to re-validate.
+			// The end of the token or of the sign-in, then a force-resync, win over
+			// queued keys. The resync's backlog was released, so the stream must
+			// end now for the SPA to re-validate.
+			if req.Context().Err() != nil {
+				return // client gone, or the token expired
+			}
+			select {
+			case <-signIn.moved:
+				if signIn.ended(req.Context()) {
+					return
+				}
+			default:
+			}
 			select {
 			case <-stream.Resync:
 				writeResyncFrame(writeFrame, stream)
@@ -347,7 +386,9 @@ func Refreshes() http.HandlerFunc {
 			}
 			select {
 			case <-req.Context().Done():
-				return // client gone
+				return // client gone, or the token expired
+			case <-signIn.moved:
+				continue // checked at the top of the loop
 			case <-stream.Resync:
 				writeResyncFrame(writeFrame, stream)
 				return
@@ -413,7 +454,7 @@ func refreshWarmupIncomplete() bool {
 // path (transparent fallback). It opens the stream, defeats the write
 // deadline, and emits only `: keepalive` comment frames until the client
 // disconnects. Never emits a refresh event (there is no broadcaster).
-func serveIdleSSE(wri http.ResponseWriter, req *http.Request) {
+func serveIdleSSE(wri http.ResponseWriter, req *http.Request, signIn *signInWatch) {
 	rc := http.NewResponseController(wri)
 	// #484: the same per-write deadline as the armed path (re-armed before
 	// every write), so a wedged client cannot park this goroutine forever.
@@ -436,10 +477,17 @@ func serveIdleSSE(wri http.ResponseWriter, req *http.Request) {
 
 	heartbeat := time.NewTicker(refreshHeartbeatInterval)
 	defer heartbeat.Stop()
+	if signIn.ended(req.Context()) {
+		return
+	}
 	for {
 		select {
 		case <-req.Context().Done():
 			return
+		case <-signIn.moved:
+			if signIn.ended(req.Context()) {
+				return
+			}
 		case <-heartbeat.C:
 			if deadlineOK {
 				_ = rc.SetWriteDeadline(time.Now().Add(refreshWriteDeadline()))
@@ -511,7 +559,7 @@ func readSubscriptionPayload(req *http.Request) ([]byte, error) {
 
 	raw := req.URL.Query().Get("sub")
 	if raw == "" {
-		return nil, fmt.Errorf("missing 'sub' query parameter")
+		return nil, errSubscriptionMissing
 	}
 	decoded, err := base64.StdEncoding.DecodeString(raw)
 	if err != nil {
@@ -525,6 +573,15 @@ func readSubscriptionPayload(req *http.Request) ([]byte, error) {
 		return nil, fmt.Errorf("'sub' payload too large (%d bytes; max %d)", len(decoded), refreshSubParamMaxBytes)
 	}
 	return decoded, nil
+}
+
+// refuseSubscription answers 400 with derr's text, and names the cause when
+// there is no subscription at all (#1970).
+func refuseSubscription(wri http.ResponseWriter, derr error) {
+	if errors.Is(derr, errSubscriptionMissing) {
+		wri.Header().Set(RefreshesCauseHeader, CauseSubscriptionMissing)
+	}
+	http.Error(wri, derr.Error(), http.StatusBadRequest)
 }
 
 // validateSubscription (see the comment above readSubscriptionPayload) also

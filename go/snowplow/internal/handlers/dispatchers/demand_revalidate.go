@@ -34,10 +34,18 @@
 //     (it may have read its inputs before the state that reader needs; #884: an
 //     accepted Put never reruns). The slot stays claimed across
 //     the rerun; with no absorbed read the first settle releases it.
-//   - SUPPRESSED (team ruling (b)): a key suppressed for a structurally-
-//     permanent reason (external endpoint, UAF, unsupported kind, sensitive
-//     resource) is NOT revalidated — the cold path would decline its Put by the
-//     same gate — and the skip is counted (ClaimDemandRevalidation).
+//   - SUPPRESSED (team ruling (b)): a key suppressed because no refresh can
+//     replace its cell (an unsupported kind, an external-TTL cell, #1262) is NOT
+//     revalidated, and the skip is counted (ClaimDemandRevalidation).
+//   - ENDED SIGN-IN (#1934): the attempt re-enters the handler BEHIND the auth
+//     middleware, with a request kept from earlier, so the question the
+//     middleware asks is asked again before every attempt. When the person's
+//     sign-in was ended, nothing runs, the kept request and its credential are
+//     dropped, and no retry is scheduled on it. The cell is then repaired by the
+//     next viewer's own request: one refresh frame asks the tabs that still view
+//     the cell to read it again, and that read, a hit on a known-stale cell,
+//     starts a revalidation under ITS requester. (The refresher does not repair
+//     it: the cell is known-stale because the refresher failed.)
 //
 // The re-entered handler skips both L1 lookups (it must resolve, not hit), the
 // customer-in-flight mark (no customer is waiting on it) and the live-caller
@@ -55,6 +63,7 @@ import (
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/pagebudget"
+	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	"github.com/krateo-platformops/snowplow/internal/slowcall"
 	"github.com/krateo-platformops/snowplow/internal/workclass"
 )
@@ -103,19 +112,34 @@ func revalidateKnownStale(h http.Handler, req *http.Request, key string) {
 type demandRun struct {
 	cache.DemandSettle
 	dur time.Duration
+	// tpl is the request the last attempt was for.
+	tpl *demandTemplate
+	// ended (#1934): nothing ran, because the sign-in of tpl's person was
+	// ended; tpl has been dropped.
+	ended bool
 }
 
 // runDemandRevalidation runs key's demand revalidation on its claimed slot: one
 // attempt, then — #740 — one more for each read absorbed into the attempt in
 // flight while the cell is still known-stale (the slot stays claimed across
 // them). Driven by reads: with no absorbed read the first settle releases the
-// slot. Each attempt runs the NEWEST same-key request (Q3).
+// slot. Each attempt runs the NEWEST same-key request (Q3), unless that
+// person's sign-in was ended since (#1934): the attempt then settles unrun.
 func runDemandRevalidation(h http.Handler, tpl *demandTemplate, key string, t0 time.Time, reason string) demandRun {
 	for {
 		start := time.Now()
-		s := demandRevalidateOnce(h, currentDemandTemplate(key, tpl), key, t0, reason)
+		cur := currentDemandTemplate(key, tpl)
+		ended := api.CheckRequestSignIn(cur.req.Context()) != nil
+		var s cache.DemandSettle
+		if ended {
+			demandTemplates.CompareAndDelete(key, cur) // a newer request stays
+			_, settle := cache.BeginDemandRevalidation(cur.req.Context(), key, t0)
+			s = settle()
+		} else {
+			s = demandRevalidateOnce(h, cur.req, key, t0, reason)
+		}
 		if !s.Rerun {
-			return demandRun{DemandSettle: s, dur: time.Since(start)}
+			return demandRun{DemandSettle: s, dur: time.Since(start), tpl: cur, ended: ended}
 		}
 	}
 }
@@ -123,13 +147,22 @@ func runDemandRevalidation(h http.Handler, tpl *demandTemplate, key string, t0 t
 // demandAfterSettle opens or joins key's viewer-gated chain when its demand
 // revalidation settled still known-stale (#740): refused ⇒ transient, anything
 // else ⇒ genuine (Q4); a suppressed key opens no chain. Otherwise it drops the
-// request template, unless a chain still holds it.
+// request template, unless a chain still holds it. A revalidation that did not
+// run because the sign-in was ended (#1934) opens no chain: it asks the cell's
+// viewers to read it again.
 func demandAfterSettle(h http.Handler, key, reason string, res demandRun) {
+	if res.ended {
+		askViewersToReadAgain(key)
+		return
+	}
 	if stale, resident := cache.KnownStaleRetryState(key); !res.Fresh && stale && resident {
 		kind := cache.StaleRetryGenuine
 		if res.Refused {
 			kind = cache.StaleRetryTransient
 		}
+		// #1934 — the chain retries this request: a chain that ended meanwhile
+		// may have released it (demandRetrySpec's Release is by key).
+		demandTemplates.LoadOrStore(key, res.tpl)
 		cache.StaleRetryFailed(key, kind, res.dur, demandRetrySpec(h, key, reason))
 		return
 	}
@@ -168,6 +201,11 @@ func demandRetrySpec(h http.Handler, key, reason string) cache.StaleRetrySpec {
 			}
 			res := runDemandRevalidation(h, tpl, key, t0, reason)
 			switch {
+			case res.ended:
+				// #1934 — the chain ends here (StillStale: no template left),
+				// unless a newer request has already brought its own.
+				askViewersToReadAgain(key)
+				return cache.StaleRetryGenuine
 			case res.Fresh:
 				return cache.StaleRetryFresh
 			case res.Refused:
@@ -191,8 +229,10 @@ func demandRetrySpec(h http.Handler, key, reason string) cache.StaleRetrySpec {
 // by construction: the map is keyed by the cell's L1 key, which folds the
 // identity inputs. An expired credential in it surfaces as a genuine failure;
 // it is never minted or extended — the next read replaces it.
+//
+// It is immutable: a newer request is a new template, so dropping one
+// (CompareAndDelete, #1934) never drops a request that arrived meanwhile.
 type demandTemplate struct {
-	mu  sync.Mutex
 	req *http.Request
 }
 
@@ -203,12 +243,21 @@ func setDemandTemplate(key string, req *http.Request) *demandTemplate {
 	// not that request's slow-call record. #1115 — nor is it under that
 	// request's page budget.
 	clone := req.Clone(slowcall.Detach(pagebudget.Detach(req.Context())))
-	v, _ := demandTemplates.LoadOrStore(key, &demandTemplate{})
-	t := v.(*demandTemplate)
-	t.mu.Lock()
-	t.req = clone
-	t.mu.Unlock()
+	t := &demandTemplate{req: clone}
+	demandTemplates.Store(key, t)
 	return t
+}
+
+// askViewersToReadAgain sends one refresh frame for key to the tabs that view
+// it (#1934). The cell has NOT changed: it is known-stale, and the request that
+// would have repaired it is gone. A tab's read of it serves the cell and starts
+// a revalidation under that tab's own person. With nobody viewing it, the next
+// read does the same. It cannot repeat by itself: each frame follows a dropped
+// request, and a person whose sign-in was ended has no open stream to answer it.
+func askViewersToReadAgain(key string) {
+	if cache.HasRefreshSubscriber(key) {
+		cache.PublishRefresh(key)
+	}
 }
 
 func loadDemandTemplate(key string) *demandTemplate {
@@ -221,14 +270,11 @@ func loadDemandTemplate(key string) *demandTemplate {
 
 // currentDemandTemplate is the newest request for key: the shared template if
 // one is registered, else own's.
-func currentDemandTemplate(key string, own *demandTemplate) *http.Request {
-	t := loadDemandTemplate(key)
-	if t == nil {
-		t = own
+func currentDemandTemplate(key string, own *demandTemplate) *demandTemplate {
+	if t := loadDemandTemplate(key); t != nil {
+		return t
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.req
+	return own
 }
 
 // demandRevalidateOnce runs one demand revalidation attempt of key on a

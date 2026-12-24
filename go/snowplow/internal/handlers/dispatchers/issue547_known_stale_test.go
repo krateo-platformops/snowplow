@@ -140,6 +140,11 @@ var k547Cohorts = []struct{ user, group, uid string }{
 	{"bob", "ops", "uid-547-b"},
 }
 
+// k547TeamGroup is a group with the same read grant, held through the group
+// alone: two people in it, with no binding of their own, share every cell
+// (#1934). No arm of #547 or #740 uses it.
+const k547TeamGroup = "k547-team"
+
 // k547Mode selects what the BACKGROUND (refresher) identity sees.
 type k547Mode int
 
@@ -286,6 +291,11 @@ func newK547Harness(t *testing.T, mode k547Mode) *k547Harness {
 			RoleRef:    rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "k547-reader"},
 		})
 	}
+	seed = append(seed, &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "k547-team", UID: types.UID("uid-547-team")},
+		Subjects:   []rbacv1.Subject{{Kind: "Group", Name: k547TeamGroup}},
+		RoleRef:    rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "k547-reader"},
+	})
 	// The refresher's own identity for identity-free cells (the SA named by
 	// phase1RealSAToken's `sub`) holds the same read grant.
 	seed = append(seed, &rbacv1.ClusterRoleBinding{
@@ -321,6 +331,7 @@ func newK547Harness(t *testing.T, mode k547Mode) *k547Harness {
 	}
 	cache.RebuildRBACSnapshotForTest(rw)
 	prev := cache.Global()
+	rw.WaitTypesWatchedForTest(t) // #1787: no such event in the middle of an arm
 	cache.SetGlobal(rw)
 	t.Cleanup(func() {
 		rw.Stop()
@@ -1089,6 +1100,7 @@ func TestIssue547_F7_KnownStaleSharedShellIsServedAndRevalidatedInTheBackground(
 	contentKey, handle, inputs := dispatchWidgetContentKey(ctx,
 		k547WidgetGVR.Group, k547WidgetGVR.Version, k547WidgetGVR.Resource, k547WNS, k547WName, -1, -1,
 		effectiveKeyExtras(ctx, h.widgetU.Object, k547Extras(k547Changed)))
+	inputs.RequestExtras = filterDeclaredKeyExtras(h.widgetU.Object, k547Extras(k547Changed))
 	if handle == nil || contentKey == "" {
 		t.Fatalf("PRECONDITION: no widgetContent key")
 	}
@@ -1524,6 +1536,7 @@ func TestIssue547_F12_PermanentSuppressionSkipsTheShellBackgroundRevalidation(t 
 	contentKey, handle, inputs := dispatchWidgetContentKey(ctx,
 		k547WidgetGVR.Group, k547WidgetGVR.Version, k547WidgetGVR.Resource, k547WNS, k547WName, -1, -1,
 		effectiveKeyExtras(ctx, h.widgetU.Object, k547Extras(k547Changed)))
+	inputs.RequestExtras = filterDeclaredKeyExtras(h.widgetU.Object, k547Extras(k547Changed))
 	if handle == nil || contentKey == "" {
 		t.Fatalf("PRECONDITION: no widgetContent key")
 	}

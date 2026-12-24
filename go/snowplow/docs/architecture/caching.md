@@ -139,6 +139,13 @@ hit path race-free — readers get an immutable `[]byte`.
 - `Put`: stamps `CreatedAt`, computes the entry byte cost, resolves final pin status under the
   mutex (a `Pinned` entry that does not fit the resident budget is demoted to transient), then
   inserts and evicts the LRU tail until under caps.
+- **Memory eviction spares watched cells** (#1887, `watched_cells.go`): a tail cell an open
+  `/refreshes` stream is armed on moves to the front and the next one is looked at. While fewer keys
+  are watched than the store holds cells, no watched cell goes. From there on one can: to a customer's write,
+  if everybody watching it watches more cells than the writer (the written one included), and its pages are told. Without such
+  a cell the write is served and not stored, and carries no refresh key. Known limits near that
+  threshold (extra builds; keys without a cell count too) are listed in the file. Below it the store
+  takes no lock of the hub (`refreshBroadcaster.watched`).
 
 ### 3.1 Key structure — `ComputeKey`
 
@@ -235,17 +242,26 @@ Dedup here is **cell-sharing by equivalence class**, not byte-interning:
 
 ### 3.4 Per-entry TTL overrides
 
-Three mechanisms shorten (never lengthen) an entry's lifetime via `TTLOverride`; the effective
+Two mechanisms shorten (never lengthen) an entry's lifetime via `TTLOverride`; the effective
 TTL is always `min(override, store TTL)`:
 
-- **UAF short-TTL (interim #118 (d))** — a cell whose RESTAction declares a `userAccessFilter`
-  carries `Inputs.HasUAF`; when `UAF_RESOLVED_TTL_SECONDS > 0` both Put sites (customer
-  dispatch and refresher re-Put) stamp the short override (`uaf_shortttl.go`), capping the
-  RBAC-staleness window the per-object refilter can otherwise accumulate. Default 0 =
-  disabled — the durable fix is the `RBACSubGen` key fold (§3.1).
+- **Catalog-unservable backstop (#36)** — `CATALOG_UNSERVABLE_TTL_SECONDS`, stamped on an
+  apistage / cluster-list cell stored while its GVR informer is not servable.
+- **UAF cells carry no override (#1651).** A cell whose RESTAction declares a
+  `userAccessFilter` (or whose resolve ran a refilter) carries `Inputs.HasUAF`, which selects no
+  TTL: the cell lives the standard store lifetime and is kept warm like any identity-bound cell.
+  The interim #118 (d) 300 s cap (`UAF_RESOLVED_TTL_SECONDS`) and its keep-warm exclusion are
+  removed because every way the cell can go stale is covered without a clock: a binding grant or
+  revoke bumps the per-subject sub-generation (§3.1); a Role/ClusterRole rule change bumps it for
+  every subject bound to the role, in the same publish (`rbac_role_rotation.go`); a
+  listed-object change dirties the cell (edge-3 recorder + `recordWidgetDeps`, also on refresh,
+  #1642); a role edit before the bindings index is ready is rotated once at ready (#682, the
+  boot window). Only cells whose `TTLOverride` IS their freshness mechanism (this catalog backstop
+  and the external-widget TTL below) are excluded from proactive keep-warm: a refresh would reset
+  `CreatedAt` and extend the very bound.
 - **External-widget bounded-TTL (opt-in)** — see §4 step 4 and `external_ttl.go`.
 
-(A third mechanism, the `PARTIAL_RESULT_TTL_SECONDS` bounded Put of a partial-with-errors
+(A further mechanism, the `PARTIAL_RESULT_TTL_SECONDS` bounded Put of a partial-with-errors
 body, was retired in 1.12.6 C9. It was default-off and never enabled on any deployment; a
 partial body is exactly the content §5.3 and the lifetime bound below exist to keep out of L1.
 The env var is now a retired flag: setting it to anything but `0` logs a startup WARN.)
@@ -326,6 +342,12 @@ here is load-bearing:
      stage is never stored, whether or not this resolve sent it (#903 F1): every `/call` runs it,
      and the background marks it and stops re-resolving it. It is its own input, never counted
      as an external touch;
+   - **requester identity** (permanent, `requester_identity`) — the body holds the caller's own
+     username or groups and the key does not fold them: a RESTAction stage (`resolve: true`)
+     resolves a widget that declares `spec.identityContext` (#1795). The cell is shared by every
+     caller with the same permissions, so it is never stored, and the same goes for a widget
+     whose `apiRef` is such a RESTAction. An inline-embedding parent is not declined: its key
+     folds the username and groups. Not counted as an external touch either;
    - **stage error** (`stage_error`; permanent only beside a genuine external touch) — a
      partial-with-errors body is served (200) but never persisted, so transient item failures
      self-heal on the next resolve. A body whose every stage error is a per-identity forbidden
@@ -355,16 +377,13 @@ here is load-bearing:
    which declared a write (the `/call` gets an error rather than a second write);
    - `serveFromCacheEligible(inputs)` — never write the shared empty-`BindingUID` row from the
      dispatch path;
-   - the **F6 undeclared-extras quarantine** — request extras must all be declared in the
-     widget's `spec.keyExtras` or belong to the **viewer-context vocabulary** (`username`,
-     `groups`, `displayName`, `tz`), else the Put is skipped
-     (`filterDeclaredKeyExtras` / `snowplow_widget_skipped_undeclared_extras_put_total`). A
-     viewer-context key is exempt because `widgets.Resolve` strips it from the resolve input
-     when the widget does not declare it (`sanitizeUndeclaredViewerContextExtras`), so the
-     body cannot depend on it and the key does not move. The one exception is an
-     inline-embedding parent, whose children receive the raw request extras: an undeclared
-     `tz` still declines its Put (the identity keys are covered there by the per-user inline
-     marker).
+   - (retired, #1793) the F6 undeclared-extras quarantine. `widgets.Resolve` now drops every
+     request extra the widget does not declare in `spec.keyExtras` before it resolves
+     (`widgets.StripRequestExtras`, the same `FilterDeclaredKeyExtras` the key uses), so the
+     request extras a widget resolves with equal the request-extras part of its key and the
+     Put is never declined for them. The drop is counted by
+     `snowplow_widget_request_extras_stripped_total{kind}`. Inline children receive the parent's
+     already-stripped extras.
    Finally `Deps().Record(cacheKey, gvr, ns, name)` records the self-edge after
    `ensureWatcherInformerForGVR` guarantees the GVR's informer is wired, and
    `cache.PublishRefresh(key)` signals any `/refreshes` SSE subscriber of the committed entry.
@@ -406,6 +425,46 @@ from evicting a whole GVR. The probe reads the watcher directly and never calls
 predicate — `IsServable` is four conjuncts — different call site, deferral instead of verdict).
 Evictions are applied before dirty-marks, so a panic in the refresh hook cannot lose a due
 eviction. The ADD pre-sync gate stays ADD-only at the handler.
+
+**A type that is not installed (#1882).** `cache.InstallStateOf` answers installed / not
+installed / unknown from two watched objects, the CRD `<resource>.<group>` and the APIService
+`<version>.<group>`, by the API server's own rule. The same answer serves a stage that reads the
+type (`restactions/api/not_installed.go`), the registration of its informer (a type its CRD
+serves is registered without asking the 30 s old list of groups) and the seed's classification
+of a 404. "Not installed" is stored for an identity-bound key, with an edge on the type and
+on what both objects say about it; "unknown" asks the API server and stores nothing. That edge is a
+coordinate of its own (`installAnswerNS` as the namespace), apart from the object's: the informer's
+handler compares each object's state before and after a write, and only a write that changes the
+answer moves the coordinate (`installAnswerMoved`). An install writes the CRD three times and the
+APIService twice, and refreshes such a page once for them, plus once when snowplow watches the type.
+A page that reads or lists CRDs has the ordinary edge and is refreshed at every write.
+Known gap: if the refresh at "names accepted" still gets a 404, "Established" does not start another
+one; the "watched" event does. If that never comes (snowplow may not list the type, for example), the
+page stays known-stale, and an open tab that reads nothing keeps "not installed" until another event
+or a read of the page. A read gets the old page and starts a check
+(#547). For a stage sent as the caller, that check takes the old page away. A stage with
+`userAccessFilter` is sent by snowplow itself: if snowplow may not list the type, the check probably
+fails too and the old page stays (by reading, no test covers it). A retry for the open tab is #1954. A direct read of an object (a
+widget's own, a `resolve: true` stage's) keeps its own answer, `TypeNotInstalledError` (#1414).
+Side effect to know: once the CRD informer runs, a CRD that is created **or changed** makes
+snowplow discover every type of its group and watch it. The informer's first list leaves no
+fingerprint in the CRD bridge, so the first event of any CRD counts as a change: an operator
+upgrade or a CA injection is enough.
+
+**The discovery documents (#1896).** `/apis`, `/apis/<group>`, and `/apis/<group>/<version>` of a
+group of CRDs are built from the same two watched types (`cache/discovery_answer.go`), by the API
+server's own rule, for a stage that reads the plain form from this cluster
+(`restactions/api/discovery_answer.go`). They are built and not copied: the API server makes its own
+documents from its own watch, so a copy fetched after an event can be the one from before it. A page
+that read one depends on a coordinate per group (`groupAnswerNS`), which moves when what the document
+takes from an object changes; not at a change of an APIService's availability, a schema or a label.
+A group nobody has is an answer too (404, stored). So is one whose CRD is written and whose
+APIService is not yet: the API server writes one for every version a CRD serves, and its event
+refreshes the page. `/apis/<group>` is sent as the caller, so it is answered only to one whom RBAC
+allows the path. **Still open:** `/api`, `/api/v1` and the versions of built-in groups and of
+extension API servers are asked with snowplow's own account and stored, as before, and nothing
+refreshes them when their types change (#1825). A page stored before both informers have loaded has
+its dependency already, and is refreshed when they have (#1787).
 
 The **invalidation rules**, stated by state:
 
@@ -543,6 +602,12 @@ refresher ends in exactly one of three states, all counted:
 | **evict** | the entry's basis is GONE: the self-object 404 (§5.1) at the drop point, and every store removal | `self_notfound_evict_total` |
 | **known-stale** (#547) | the refresh ended without an accepted re-Put: a decline (stage error, empty full, external / UAF / sensitive gate), a drop after `maxRefreshRequeues` (403, 500, timeout, parse failure, an apistage content call that is not servable), a suppressed skip | `dirty_ended_unfresh_{declined,dropped}`; served: `known_stale_served_total{reason}` |
 
+**A CRD drops a version** (#1921). Its informer goes, then every answer that depends on it is marked, as for a
+deleted CRD. A page that still names the version gets a 404 at its refresh, so it ends known-stale: visitors see
+the last content, every visit asks again, and the TTL applies again, after which they see what the apiserver
+says. Whatever a resolve stores after reading such a version is not tracked, since nobody watches it: it keeps
+the TTL until the CRD serves the version again.
+
 **Known-stale.** The cell stays resident and its dirty stamp (`dirty_window.go`) is NOT erased: it
 is converted to `{t0, stale: reason, seq}` and stays until an accepted write ends it or the cell
 leaves the store. Known-stale means "the last refresh FAILED", not "the data moved since" (#884,
@@ -574,8 +639,8 @@ went blind at the moment the user started seeing stale data (#547 trace). The se
   write ends the known-stale state, settles the revalidation (no #740 rerun, #884) and publishes
   over SSE. If it fails, the body keeps being served and
   counted and the next read or change retries — never an eviction (owner ruling, #547). A key
-  suppressed for a structurally-permanent reason (external, UAF, unsupported, sensitive) starts
-  NO demand revalidation — its cold path declines the Put by the same gate — and the skip is
+  suppressed because no refresh can replace its cell (unsupported kind, external-TTL cell, #1262)
+  starts NO demand revalidation, and the skip is
   counted (`known_stale_revalidation_skipped_total`, team ruling);
   a read that finds a revalidation slot (background or demand) already held is ABSORBED into that
   attempt and earns it ONE rerun if it settles still known-stale with no accepted write — the slot stays claimed across the
@@ -588,7 +653,11 @@ went blind at the moment the user started seeing stale data (#547 trace). The se
 - a **resolve input** (an apistage content cell, a RAFullList) is READ THROUGH: the reader takes
   its existing MISS fall-through (one apiserver call per read while the informer is not servable,
   owner ruling) so a stale substrate is never baked into a new cell. That refill is an accepted
-  post-mark write, so it ends the known-stale state and the next read is a plain hit.
+  post-mark write, so it ends the known-stale state and the next read is a plain hit. A content
+  cell is also read through as soon as its object, its list or its type has changed since it was
+  read, without waiting until its own refresh has given up (#1928, `AcceptContentCopy`). For a type
+  that is gone (its CRD deleted, its version dropped) that holds for a customer who may be shown a
+  known-stale copy, too: such a copy would never be replaced (#1921).
 
 **Retired by #547:** `REFRESH_DROP_EVICT_MAX_PER_MINUTE` (the drop-point eviction breaker: over
 budget it kept the stale body resident and served as if fresh — 80 % of the live drop points —
@@ -596,9 +665,12 @@ and under budget it evicted, a cold navigation) and `REFRESH_SUPPRESS_AFTER_DECL
 non-permanent decline is now known-stale and retried on read or change; no K). Both were
 replaced by a state that adapts by itself; there is no knob left to tune.
 
-**Suppression** remains for the STRUCTURALLY PERMANENT declines only (external endpoint, UAF
-cell on an identity-free class, sensitive resource, unsupported kind): marked on the first
-occurrence, skipped by the refresher without a resolve (the window ends known-stale, reason
+**Suppression** remains for the cells no background refresh can ever replace: an entry kind the
+refresher has no handler for, and an external-TTL cell, which only its widget's opt-in stores. Any
+other structurally permanent decline (external endpoint, a declared write, the requester's identity
+in the body, UAF cell on an identity-free class, sensitive resource) evicts the older cell (#1255);
+a cell that is not older than the declined resolve stays and is refreshed by its next change, with
+no mark (#1262). A suppressed key is skipped by the refresher without a resolve (the window ends known-stale, reason
 `suppressed`), cleared by the next real `Put` or any eviction. The marker is package state in
 `refresher_terminal.go`, never a field on the resident entry (`Get` hands out the live pointer;
 mutating it is a data race). A suppressed key starts no demand or background revalidation either
@@ -639,8 +711,7 @@ and the SPA's recovery are OPEN rows owned by the chart review checklist and fro
    `RESOLVED_CACHE_APISTAGE_ENABLED`, `PREWARM_CONTENT_ENABLED`, `PREWARM_PIP_ENABLED`,
    `PREWARM_ENGINE_ENABLED`, `PROACTIVE_RA_SEED_ENABLED`) are ignored with a one-shot audit log
    (`retired_flags.go`). Fine-grained back-out knobs that remain explicit:
-   `RESOLVED_CACHE_ENABLED`, `WIDGET_CONTENT_L1_ENABLED`, `REFRESH_SSE_ENABLED`,
-   `UAF_RESOLVED_TTL_SECONDS`.
+   `RESOLVED_CACHE_ENABLED`, `WIDGET_CONTENT_L1_ENABLED`, `REFRESH_SSE_ENABLED`.
 2. **RBAC is never short-circuited by a hit.** The EvaluateRBAC gate runs *before* the L1
    lookup; the identity-free widget cell is re-personalised per request by `gateWidgetEnvelope`
    and is bypassed entirely for RBAC-sensitive `widgetData` widgets. The cached body is the
@@ -729,13 +800,13 @@ and the SPA's recovery are OPEN rows owned by the chart review checklist and fro
 | Tag-derived stats families (1.12.6 C7) | `internal/cache/stats_by_tag.go`, `internal/cache/stats_families.go` | `StatSpec`, `StatFamily`, `TaggedStatFamilies`; `stat`/`kind`/`desc` tags on `CRDDiscoveryStats`, `RefreshBroadcasterStats`, `refresherStats`, `RefreshTerminalStats` drive expvar, the OTLP mirror (`internal/metrics/metrics.go` `newDerivedFamilies`) and the parity arms |
 | Invalidation | `internal/cache/deps.go`, `deps_watch.go` | `Record`, `RecordList`, `OnObjectEvent` (state-derived; `OnAdd`/`OnUpdate`/`OnDelete` are shims), `isSelfRepresentation`; bridge: `depEventHandlers` → `submitDepEvent` → `probeObjectState` |
 | Put-gate verdict | `internal/cache/put_verdict.go`, `put_gated.go`, `put_gate_effects.go` | `PutGateVerdict`, `PutVerdict.WithExternalTTL`, the verdict-gated `PutResolved*` / `ReplaceResolvedIfGenRefresh` writes, `PutGateSinksFromContext`, `WithPutGateEffectsCapture`, `PutGateEffects.Replay` |
-| External Put-gate | `internal/cache/external_touched_sink.go` | `WithExternalTouchedSink`, `MarkDeclaredWrite` |
+| External Put-gate | `internal/cache/external_touched_sink.go` | `WithExternalTouchedSink`, `MarkDeclaredWrite`, `MarkRequesterIdentity` |
 | L3 informer | `internal/cache/watcher.go` | `NewResourceWatcher`, `GetObject`, `ListObjects`, `depEventHandlers` |
 | Servability tripwire | `internal/cache/serve_assert.go` | `serve_requires_servable` |
 | Dispatcher seam — keys | `internal/handlers/dispatchers/helpers.go` | `dispatchCacheLookupKey`, `dispatchWidgetContentKey`, `serveFromCacheEligible`, `filterDeclaredKeyExtras` |
 | Dispatcher seam — RESTAction | `internal/handlers/dispatchers/restactions.go` | RBAC gate, L1 lookup, gated Put |
 | Dispatcher seam — Widget | `internal/handlers/dispatchers/widgets.go` | content fast-path, per-binding lookup, external-TTL Put arm |
 | External bounded-TTL opt-in | `internal/handlers/dispatchers/external_ttl.go` | `krateo.io/external-cache-ttl-seconds`, 120s cap |
-| UAF short-TTL | `internal/handlers/dispatchers/uaf_shortttl.go` | `UAF_RESOLVED_TTL_SECONDS` |
+| UAF cache posture (decline rule; the #118 (d) TTL cap was removed in #1651) | `internal/handlers/dispatchers/uaf_shortttl.go` | none |
 | Refresher wiring | `internal/handlers/dispatchers/dispatchers.go`, `resolve_populate.go` | `RegisterRefreshFunc`, `resolveAndPopulateL1` |
 | Live-refresh signal | `internal/cache/refresh_broadcaster.go` | `PublishRefresh`, `PublishEviction` (paced per subscriber: `REFRESH_EVICTION_PUBLISH_RATE_PER_SECOND` / `_BURST`, provisional), `REFRESH_SSE_ENABLED` |

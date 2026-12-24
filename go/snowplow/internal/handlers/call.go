@@ -42,8 +42,8 @@ import (
 // @Summary Read an object, or resolve a RESTAction or a Widget
 // @Description Reads the object addressed by apiVersion, resource, namespace and name, as the caller. Two forms are resolved instead of read; every other apiVersion and resource is a plain read through the Kubernetes API, answered with the apiserver's object.
 // @Description **RESTAction form**: apiVersion=templates.krateo.io/v1, resource=restactions. snowplow runs the RESTAction's spec.api stages, in their dependency order, with the caller's credentials, and answers the RESTAction object with `status` set to the resolved output (spec.filter applied). Schema: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/crds/templates.krateo.io_restactions.yaml. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/howto/restactions.md. The stages that did not succeed are listed in the X-Snowplow-Stage-Outcomes header ([] when every stage did); the HTTP status alone does not say it.
-// @Description **Widget form**: apiVersion=widgets.templates.krateo.io/<version>, resource=<the widget kind's plural>, e.g. widgets.templates.krateo.io/v1beta1 and buttons. snowplow resolves the widget's apiRef, widgetDataTemplate and resourcesRefs, and answers the Widget object with `status` = {widgetData, resourcesRefs: {items, slice}, error, traceId}, validated against the widget's own CRD schema. The Widget CRDs ship with the Krateo frontend: https://github.com/krateo-platformops/frontend/tree/main/helm/frontend-crds/templates. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/howto/widgets.md.
-// @Description Both forms: `extras` seeds the resolve (a JSON object, URL-encoded; too large for a URL, use POST /call/read); `page` and `perPage` paginate it. A Widget with an apiRef carries the same X-Snowplow-Stage-Outcomes header for its RESTAction's stages. raw=true skips the resolver and returns the stored object (X-Snowplow-Raw: true). The answer may carry X-Snowplow-Refresh-Key and X-Snowplow-Refresh-Class, which arm live refresh (/refreshes), and X-Snowplow-Serve-Outcome (fresh, stale or cold).
+// @Description **Widget form**: apiVersion=widgets.templates.krateo.io/<version>, resource=<the widget kind's plural>, e.g. widgets.templates.krateo.io/v1beta1 and buttons. snowplow resolves the widget's apiRef, widgetDataTemplate and resourcesRefs, and answers the Widget object with `status` = {widgetData, resourcesRefs: {items, slice}, error}, validated against the widget's own CRD schema. The Widget CRDs ship with the Krateo frontend: https://github.com/krateo-platformops/frontend/tree/main/helm/frontend-crds/templates. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/howto/widgets.md.
+// @Description Both forms: `extras` seeds the resolve (a JSON object, URL-encoded; too large for a URL, use POST /call/read); `page` and `perPage` paginate it. A Widget sees only the request extras it declares in spec.keyExtras, every other one is dropped; the values of spec.identityContext come from the token. A Widget with an apiRef carries the same X-Snowplow-Stage-Outcomes header for its RESTAction's stages. raw=true skips the resolver and returns the stored object (X-Snowplow-Raw: true). The answer may carry X-Snowplow-Refresh-Key and X-Snowplow-Refresh-Class, which arm live refresh (/refreshes), and X-Snowplow-Serve-Outcome (fresh, stale or cold; X-Snowplow-Serve-Cause says why it was cold).
 // @Tags call
 // @ID callRead
 // @Security Bearer
@@ -62,12 +62,17 @@ import (
 // @Header  200 {string} X-Snowplow-Raw "true when raw=true returned the stored object"
 // @Header  200 {string} X-Snowplow-Refresh-Key "The live-refresh key of the resolved answer (see /refreshes)"
 // @Header  200 {string} X-Snowplow-Refresh-Class "The live-refresh class of the resolved answer (see /refreshes)"
+// @Header  200 {string} X-Snowplow-Refresh-Digest "The digest of the resolved answer: the `held` value of a /refreshes coordinate"
 // @Header  200 {string} X-Snowplow-Serve-Outcome "fresh, stale or cold"
+// @Header  200 {string} X-Snowplow-Serve-Cause "Only when cold: why, as one token (never_stored, evicted, expired_ttl, ...)"
 // @Failure 400 {object} response.Status
 // @Failure 401 {object} response.Status
 // @Failure 403 {object} response.Status
 // @Failure 404 {object} response.Status
 // @Failure 500 {object} response.Status
+// @Failure 502 {object} response.Status "a destination or a redirect snowplow refuses"
+// @Failure 503 {object} response.Status "authn's keys cannot be fetched, or the public identity cannot be served"
+// @Failure 504 {object} response.Status "the time budget of the request ended before the upstream had answered in full"
 // @Router /call [get]
 func Call() http.Handler {
 	return &callHandler{
@@ -120,6 +125,9 @@ func Call() http.Handler {
 // @Failure 403 {object} response.Status
 // @Failure 404 {object} response.Status
 // @Failure 500 {object} response.Status
+// @Failure 502 {object} response.Status "a destination or a redirect snowplow refuses"
+// @Failure 503 {object} response.Status "authn's keys cannot be fetched, or the public identity cannot be served"
+// @Failure 504 {object} response.Status "the time budget of the request ended before the upstream had answered in full"
 // @Router /call/read [post]
 func CallRead() http.Handler {
 	return &callHandler{
@@ -166,6 +174,9 @@ func CallRead() http.Handler {
 // @Failure 409 {object} response.Status
 // @Failure 422 {object} response.Status
 // @Failure 500 {object} response.Status
+// @Failure 502 {object} response.Status "a destination or a redirect snowplow refuses"
+// @Failure 503 {object} response.Status "authn's keys cannot be fetched, or the public identity cannot be served"
+// @Failure 504 {object} response.Status "the time budget of the request ended before the upstream had answered in full"
 // @Router /call/dry-run [post]
 // @Router /call/dry-run [put]
 // @Router /call/dry-run [patch]
@@ -214,7 +225,7 @@ type callHandler struct {
 // Call, the dry-run twins on CallDryRun).
 //
 // @Summary Write an object as the caller
-// @Description Sends the request body to the Kubernetes API as a create (POST), replace (PUT), patch (PATCH) or delete (DELETE) of the object addressed by the query, with the caller's credentials. Nothing is resolved: a RESTAction or Widget is written as the object it is. The answer is the apiserver's, status code included (a 403 stays a 403).
+// @Description Sends the request body to the Kubernetes API as a create (POST), replace (PUT), patch (PATCH) or delete (DELETE) of the object addressed by the query, with the caller's credentials. Nothing is resolved: a RESTAction or Widget is written as the object it is. The answer is the apiserver's, status code included (a 403 stays a 403). When snowplow has no usable answer from it, the code is snowplow's own: 406 (a success that is not JSON), 500, 502 or 504; the write may then have happened.
 // @Description `dryRun` is refused here (400): a dry run goes to /call/dry-run. A misspelled dryRun or fieldValidation key is a 400 naming the right one. The `X-Krateo-Provenance` header is read into the write's audit record (https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-call-provenance.md).
 // @Tags call
 // @ID callWrite
@@ -226,7 +237,7 @@ type callHandler struct {
 // @Param  namespace        query   string  false "Object namespace: required for a namespaced resource; omit it for a cluster-scoped one"
 // @Param  subresource      query   string  false "A subresource of the named object, e.g. status or scale (PUT, PATCH, DELETE only)"
 // @Param  fieldValidation  query   string  false "Forwarded to the apiserver (POST, PUT, PATCH only); echoed in X-Snowplow-Field-Validation"  Enums(Ignore, Strict)
-// @Param  data             body    object  false "The object (POST, PUT) or the patch (PATCH), as Content-Type says (default application/json)"
+// @Param  data             body    object  false "The object (POST, PUT) or the patch (PATCH), as Content-Type says (default application/json); a DELETE sends none"
 // @Produce json
 // @Success 200 {object} map[string]any "The object the apiserver returned (snowplow answers 200 for any apiserver success)"
 // @Header  200 {string} X-Snowplow-Field-Validation "The fieldValidation value the apiserver call carried"
@@ -237,6 +248,9 @@ type callHandler struct {
 // @Failure 409 {object} response.Status
 // @Failure 422 {object} response.Status
 // @Failure 500 {object} response.Status
+// @Failure 502 {object} response.Status "a destination or a redirect snowplow refuses"
+// @Failure 503 {object} response.Status "authn's keys cannot be fetched, or the public identity cannot be served"
+// @Failure 504 {object} response.Status "the time budget of the request ended before the upstream had answered in full"
 // @Router /call [post]
 // @Router /call [put]
 // @Router /call [patch]

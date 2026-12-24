@@ -257,8 +257,9 @@ func StartSecretsInformer(ctx context.Context, rc *rest.Config, namespace string
 	// blocking; the actual LIST/WATCH runs on goroutines spawned
 	// from this call.
 	secretsInformerHandlePtr.Store(&secretsInformerHandle{
-		indexer:   inf.GetIndexer(),
-		hasSynced: inf.HasSynced,
+		indexer: inf.GetIndexer(),
+		// Servable needs a published copy as well as a synced informer.
+		hasSynced: func() bool { return inf.HasSynced() && secretsSnap.Load() != nil },
 	})
 
 	// Record the namespace BEFORE Start so FromInformerSecret's
@@ -294,7 +295,9 @@ func StartSecretsInformer(ctx context.Context, rc *rest.Config, namespace string
 	// Publish the initial snapshot synchronously so the very first
 	// FromInformerSecret call after StartSecretsInformer returns
 	// sees a populated snapshot (rather than the pre-readiness nil).
-	rebuildSecretsSnapshot()
+	// The first snapshot takes the same slot as every later one, so there
+	// is one writer.
+	publishSecretsSnapshotUnderSlot()
 
 	secretsInformerStarted.Store(true)
 	secretsInformerWired.Store(true)
@@ -495,6 +498,13 @@ func ResetSecretsInformerForTest() {
 	secretsInformerWired.Store(false)
 	secretsAssertionViolationsTotal.Store(0)
 	secretsInformerAssertionDisabled.Store(false)
+}
+
+// SetSecretsCacheNamespaceForTest names the namespace of the published snapshot
+// without making the cache servable: the state after the watch broke (#1934).
+// TEST-ONLY.
+func SetSecretsCacheNamespaceForTest(namespace string) {
+	secretsCacheNamespaceStr.Store(&namespace)
 }
 
 // DisableSecretsInformerAssertionForTest sets the assertion-disabled

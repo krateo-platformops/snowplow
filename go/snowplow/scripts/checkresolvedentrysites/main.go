@@ -73,7 +73,7 @@ import (
 // enforcedEntryField is the per-entry metadata field the ResolvedEntry
 // completeness invariant is keyed on. TTLOverride is the only field on the
 // ResolvedEntry struct itself that carries per-entry bounded-staleness
-// metadata (HasUAF / RBACSubGen live on the *ResolvedKeyInputs the entry
+// metadata (RBACSubGen lives on the *ResolvedKeyInputs the entry
 // carries, folded at the Inputs-construction sites, not on the entry literal).
 // The waiver annotation names this field explicitly so a future second
 // enforced field gets its own waiver namespace.
@@ -230,8 +230,8 @@ func main() {
 					f.file, f.line, entryTypeName, enforcedEntryField, waiverPrefix)
 			}
 		}
-		fmt.Fprintln(os.Stderr, "\n       Either stamp the field at the construction site (uafTTLOverrideForEntry(inputs)")
-		fmt.Fprintln(os.Stderr, "       for a restactions cell), or add an inline waiver naming why this Put is exempt:")
+		fmt.Fprintln(os.Stderr, "\n       Either set the field at the construction site (the bound this cell needs;")
+		fmt.Fprintln(os.Stderr, "       external-TTL and catalog-unservable cells do), or add an inline waiver naming why this Put is exempt:")
 		fmt.Fprintf(os.Stderr, "         &%s{ // %s <reason it carries no bounded TTL>\n", entryTypeName, waiverPrefix)
 	}
 

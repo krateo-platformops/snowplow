@@ -91,6 +91,8 @@ func registerRefresherMetrics() {
 		expvar.Publish("snowplow_refresher_floored_total", refresherStatFunc("floored"))
 		// #765 — the viewed tier (refresher_viewed.go).
 		expvar.Publish("snowplow_refresher_viewed_enqueue_total", refresherStatFunc("viewed_enqueue"))
+		expvar.Publish("snowplow_refresher_viewed_enqueue_route_dirty_total", refresherStatFunc("viewed_enqueue_route_dirty"))
+		expvar.Publish("snowplow_refresher_viewed_enqueue_reroute_in_flight_total", refresherStatFunc("viewed_enqueue_reroute_in_flight"))
 		expvar.Publish("snowplow_refresher_viewed_promoted_total", refresherStatFunc("viewed_promoted"))
 		expvar.Publish("snowplow_refresher_viewed_dequeued_total", refresherStatFunc("viewed_dequeued"))
 		expvar.Publish("snowplow_refresher_viewed_skipped_consumed_total", refresherStatFunc("viewed_skipped_consumed"))

@@ -182,6 +182,7 @@ func s1264ReasonTable(t *testing.T) map[string]s1264Reason {
 		"StageReasonNotFound":     {StageReasonNotFound, false},
 		// #1319: the definite per-identity NotFound, a denial (counted failed, like Forbidden).
 		"StageReasonNotFoundForRequester": {StageReasonNotFoundForRequester, false},
+		"StageReasonNotInstalled":         {StageReasonNotInstalled, false},
 		"StageReasonUnauthorized":         {StageReasonUnauthorized, false},
 		"StageReasonNotRun":               {StageReasonNotRun, false},
 		"StageReasonError":                {StageReasonError, false},

@@ -50,11 +50,11 @@ func TestIssue883_TypeLevelEventDropsWhatItMoves(t *testing.T) {
 		}
 	})
 
-	t.Run("crd_available_moves_only_list_deps", func(t *testing.T) {
+	t.Run("type_watched_moves_every_dep_of_the_gvr", func(t *testing.T) {
 		d, m := store(t)
-		d.OnResourceTypeAvailable(gvr883Hot)
-		if got := fmt.Sprint(memoKeys883(m)); got != "[calm exact]" {
-			t.Fatalf("#883 RED (type-level, list-only): after CRD_ADD of the hot GVR the memo holds %s, want [calm exact]", got)
+		d.OnResourceTypeWatched(gvr883Hot)
+		if got := fmt.Sprint(memoKeys883(m)); got != "[calm]" {
+			t.Fatalf("#883 RED (type-level): once the hot GVR is watched the memo holds %s, want [calm]", got)
 		}
 	})
 }

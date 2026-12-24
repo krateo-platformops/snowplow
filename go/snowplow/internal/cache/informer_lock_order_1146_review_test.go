@@ -435,7 +435,7 @@ func parkDepAdd1146(t *testing.T, dyn *dynamicfake.FakeDynamicClient, name strin
 			once.Do(func() {
 				id = currentGoroutineID1146()
 				close(parked)
-				<-release
+				holdUntil(t, release)
 			})
 		}
 		return func() {}

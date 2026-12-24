@@ -1,0 +1,109 @@
+# The portal's blueprints-list-state (krateo-platformops/portal, helm/blueprints-page, at
+# c6c3f19dcd951418bdfaffd585dc04a0f0e54b97) with its two access-review POST stages rewritten as
+# `access` stages (#1845). Everything else, the RESTAction's own filter included, is as the chart
+# renders it in namespace krateo-system. The two widgets are the chart's, unchanged.
+apiVersion: templates.krateo.io/v1
+kind: RESTAction
+metadata:
+  name: blueprints-list-state
+  namespace: krateo-system
+  annotations:
+    krateo.io/verbose: "true"
+spec:
+  api:
+    - name: compdefs
+      path: /apis/core.krateo.io/v1alpha1/compositiondefinitions
+      verb: GET
+      headers:
+        - 'Accept: application/json'
+      continueOnError: true
+      errorKey: compdefsError
+      userAccessFilter:
+        verb: list
+        group: core.krateo.io
+        resource: compositiondefinitions
+        namespaceFrom: .metadata.namespace
+      filter: '[ .compdefs.items[]? | .metadata.name ]'
+    - name: mayInstall
+      access:
+        verb: create
+        group: core.krateo.io
+        resource: compositiondefinitions
+        namespace: krateo-system
+      continueOnError: true
+      errorKey: mayInstallError
+      filter: >
+        {allowed: (.mayInstall[0].allowed == true), evaluated: ((.mayInstall[0] // null) != null)}
+    - name: mayList
+      access:
+        verb: list
+        group: core.krateo.io
+        resource: compositiondefinitions
+        namespace: krateo-system
+      continueOnError: true
+      errorKey: mayListError
+      filter: >
+        {allowed: (.mayList[0].allowed == true), evaluated: ((.mayList[0] // null) != null)}
+  filter: |
+    def readCauseKind: [ [.] | flatten[] | select(. != null and . != "" and . != []) | if type == "object" then { c: (((.code // 0) | tonumber?) // 0), r: ((.reason // "") | tostring), m: ((.message // .error // "") | tostring) } else { c: 0, r: "", m: tostring } end ] as $e | if any($e[]; .c == 401 or .c == 403 or .r == "Forbidden" or .r == "Unauthorized" or (.m | test("forbidden|unauthorized|not allowed|permission denied"; "i"))) then "denied" elif any($e[]; .c == 408 or .c == 504 or .r == "Timeout" or .r == "GatewayTimeout" or (.m | test("timeout|timed out|deadline exceeded"; "i"))) then "timeout" elif any($e[]; .c == 502 or .c == 503 or .r == "ServiceUnavailable" or (.m | test("connection refused|no such host|dial tcp|connection reset|unreachable|EOF|unavailable"; "i"))) then "unreachable" elif any($e[]; .c == 404 or .r == "NotFound" or (.m | test("not found|\\b404\\b|could not find the requested resource|no matches for"; "i"))) then "notfound" else "failed" end;
+    def readCause: readCauseKind | if . == "denied" then "access was denied" elif . == "timeout" then "the read timed out" elif . == "unreachable" then "the source could not be reached" elif . == "notfound" then "it was not found" else "an unexpected error" end;
+    def readCauseSlug: readCauseKind | if . == "denied" then "denied" elif . == "timeout" or . == "unreachable" then "unreachable" else "unexpected" end;
+    def errCause: if ([ [.] | flatten[] | select(. != null and . != "" and . != []) ] | length) == 0 then "" else readCause end;
+    ((.compdefs | if type == "array" then . else [] end) | length) as $n
+    | ((.compdefsError // null) | errCause) as $err
+    | ((.compdefsError // null) | if $err == "" then "" else readCauseSlug end) as $slug
+    | (.mayInstall | if type == "array" then (.[0] // {}) else (. // {}) end) as $mi
+    | (.mayList | if type == "array" then (.[0] // {}) else (. // {}) end) as $ml
+    | (($ml.evaluated == true) and ($ml.allowed != true)) as $listDenied
+    | { state: (if $n > 0 then "list" elif $err != "" or $listDenied then "refused" else "empty" end),
+        count: $n,
+        cause: (if $err == "" and $listDenied then "denied" else $slug end),
+        mayInstall: (($mi.allowed // false) == true) }
+---
+kind: Result
+apiVersion: widgets.templates.krateo.io/v1beta1
+metadata:
+  name: blueprints-empty-state
+  namespace: krateo-system
+  annotations:
+    "krateo.io/verbose": "true"
+spec:
+  keyExtras: []
+  apiRef:
+    name: blueprints-list-state
+    namespace: krateo-system
+  widgetData:
+    status: info
+    title: No blueprint installed yet
+    titleKey: app.blueprints.empty.title
+    subTitle: Ask an administrator to install a blueprint; it will show up here.
+    subTitleKey: app.blueprints.empty.subtitle-user
+  widgetDataTemplate:
+    - forPath: subTitleKey
+      expression: '${ if (.mayInstall // false) then "app.blueprints.empty.subtitle-admin" else "app.blueprints.empty.subtitle-user" end }'
+  resourcesRefs:
+    items: []
+---
+kind: Result
+apiVersion: widgets.templates.krateo.io/v1beta1
+metadata:
+  name: blueprints-refused-state
+  namespace: krateo-system
+  annotations:
+    "krateo.io/verbose": "true"
+spec:
+  keyExtras: []
+  apiRef:
+    name: blueprints-list-state
+    namespace: krateo-system
+  widgetData:
+    status: warning
+    title: The blueprints could not be read
+    titleKey: app.blueprints.refused.title
+    subTitle: Something unexpected went wrong. Try again, and ask an administrator if it keeps happening.
+    subTitleKey: app.blueprints.refused.unexpected
+  widgetDataTemplate:
+    - forPath: subTitleKey
+      expression: '${ if .cause == "denied" then "app.blueprints.refused.denied" elif .cause == "unreachable" then "app.blueprints.refused.unreachable" else "app.blueprints.refused.unexpected" end }'
+  resourcesRefs:
+    items: []

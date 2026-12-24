@@ -35,7 +35,8 @@
 // startSeq but whose bucket stamp has not landed when the joiner checks — is
 // the same one every content HIT has today, and it heals the same way: the
 // joiner Records the coordinate on its own resolve's sink, whose Put-check
-// (remarkIfDepsMoved) sees the stamp and remarks the joiner's cell.
+// (remarkIfDepsMoved) sees the stamp and remarks the joiner's cell. The check counts from
+// the flight's startSeq, not from the joiner's own (#1928, cache.NoteContentAsOf).
 //
 // CANCELLATION. The leader runs the fill under a DETACHED ctx bounded by
 // cache.DemandRevalidationDeadline (the server write deadline: the longest any

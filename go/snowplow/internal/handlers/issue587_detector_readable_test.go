@@ -124,7 +124,7 @@ func TestIssue587_CacheOffIdleStreamIsNotMistakenForARefusal(t *testing.T) {
 
 // TestIssue587_EveryNonStreamExitIsAccountedFor is the enumeration guard.
 //
-// It parses refreshes.go and walks the Refreshes() handler body, collecting
+// It parses refreshes.go and walks the handler body in refreshes(), collecting
 // every `return` that leaves without opening an armed stream. Each must be
 // preceded, within its own block, by exactly one accounting call. A new exit
 // added without one fails this test by name.
@@ -143,10 +143,10 @@ func TestIssue587_EveryNonStreamExitIsAccountedFor(t *testing.T) {
 	var body *ast.BlockStmt
 	ast.Inspect(f, func(n ast.Node) bool {
 		fn, ok := n.(*ast.FuncDecl)
-		if !ok || fn.Name.Name != "Refreshes" || fn.Body == nil {
+		if !ok || fn.Name.Name != "refreshes" || fn.Body == nil {
 			return true
 		}
-		// The handler itself is the closure returned by Refreshes().
+		// The handler itself is the closure returned by refreshes(), which Refreshes() calls.
 		ast.Inspect(fn.Body, func(m ast.Node) bool {
 			lit, ok := m.(*ast.FuncLit)
 			if !ok {
@@ -158,7 +158,7 @@ func TestIssue587_EveryNonStreamExitIsAccountedFor(t *testing.T) {
 		return false
 	})
 	if body == nil {
-		t.Fatal("could not locate the handler closure inside Refreshes() — the guard is " +
+		t.Fatal("could not locate the handler closure inside refreshes() — the guard is " +
 			"reading nothing and would pass vacuously")
 	}
 
@@ -168,6 +168,7 @@ func TestIssue587_EveryNonStreamExitIsAccountedFor(t *testing.T) {
 		"BumpRefreshIdleServedWarmup":   true,
 		"BumpRefreshIdleServedCacheOff": true,
 		"BumpRefreshConnectWriteFailed": true,
+		"BumpRefreshSignInCheck":        true, // #1970 — a question, not a subscriber
 		"Unauthorized":                  true, // response.Unauthorized — the 401 exit
 		"RefreshStreamOpened":           true, // the armed-stream path
 	}

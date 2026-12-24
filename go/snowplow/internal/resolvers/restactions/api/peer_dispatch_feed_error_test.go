@@ -178,7 +178,7 @@ func containsAny(s string, subs ...string) bool {
 // ---------------------------------------------------------------------------
 
 var pdfeGVR = schema.GroupVersionResource{
-	Group:    "widgets.krateo.io",
+	Group:    "widgets.templates.krateo.io",
 	Version:  "v1",
 	Resource: "widgets",
 }
@@ -187,7 +187,7 @@ var pdfeGVR = schema.GroupVersionResource{
 // per-item filter can target exactly one item by content.
 func pdfeWidget(ns string) runtime.Object {
 	return &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "widgets.krateo.io/v1",
+		"apiVersion": "widgets.templates.krateo.io/v1",
 		"kind":       "Widget",
 		"metadata": map[string]any{
 			"namespace": ns,
@@ -308,7 +308,7 @@ func pdfeGetByNameStage(id string, multiYield bool) *templates.API {
 	return &templates.API{
 		Name: id,
 		// GET-by-name per namespace; name=widget-<ns> exists in the seed.
-		Path:      `${ "/apis/widgets.krateo.io/v1/namespaces/" + .ns + "/widgets/widget-" + .ns }`,
+		Path:      `${ "/apis/widgets.templates.krateo.io/v1/namespaces/" + .ns + "/widgets/widget-" + .ns }`,
 		Verb:      ptr.To(http.MethodGet),
 		DependsOn: &templates.Dependency{Iterator: ptr.To(".vals")},
 		Filter:    ptr.To(filter),
@@ -324,7 +324,7 @@ func pdfeResolveCached(t *testing.T, watcher *cache.ResourceWatcher, stage *temp
 	id := stage.Name
 	downstream := &templates.API{
 		Name:      "downstream",
-		Path:      `/apis/widgets.krateo.io/v1/namespaces/ns-a/widgets/widget-ns-a`,
+		Path:      `/apis/widgets.templates.krateo.io/v1/namespaces/ns-a/widgets/widget-ns-a`,
 		Verb:      ptr.To(http.MethodGet),
 		DependsOn: &templates.Dependency{Name: id},
 		Filter:    ptr.To(".downstream"),
@@ -378,7 +378,7 @@ func TestPeerFeedError_Site2_ApistageContent_MultiYield_NoTruncate(t *testing.T)
 // pdfeInProcSeamSentinel is the canned envelope the seam stub returns; its
 // presence in the stage output proves the apistage arm fed feedBytes(substituted)
 // and NOT feedValue(gatedVal) (the raw widget, which has no such marker).
-const pdfeInProcSeamSentinel = `{"kind":"Widget","apiVersion":"widgets.krateo.io/v1","status":{"inProcessResolved":"sentinel-value"}}`
+const pdfeInProcSeamSentinel = `{"kind":"Widget","apiVersion":"widgets.templates.krateo.io/v1","status":{"inProcessResolved":"sentinel-value"}}`
 
 // pdfeResolveOneGetByName drives api.Resolve for a SINGLE (non-iterator)
 // resolve:true GET-by-name stage of widget-<ns> over the given watcher, under
@@ -387,7 +387,7 @@ func pdfeResolveOneGetByName(t *testing.T, watcher *cache.ResourceWatcher, ns, o
 	t.Helper()
 	stage := &templates.API{
 		Name:    "ref",
-		Path:    "/apis/widgets.krateo.io/v1/namespaces/" + ns + "/widgets/widget-" + ns,
+		Path:    "/apis/widgets.templates.krateo.io/v1/namespaces/" + ns + "/widgets/widget-" + ns,
 		Verb:    ptr.To(http.MethodGet),
 		Resolve: resolve,
 		Filter:  ptr.To(".ref"),
@@ -586,12 +586,12 @@ func TestPeerFeedError_Site4_InternalRESTConfig_MultiYield_NoTruncate(t *testing
 }
 
 // pdfeInternalRCFixture is a TLS apiserver answering GET-by-name for
-// /apis/widgets.krateo.io/v1/namespaces/<ns>/widgets/widget-<ns> with the bare
+// /apis/widgets.templates.krateo.io/v1/namespaces/<ns>/widgets/widget-<ns> with the bare
 // widget object (the exact wire shape client-go's dynamic Get reads).
 func pdfeInternalRCFixture(t *testing.T) (*rest.Config, func()) {
 	t.Helper()
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Path: /apis/widgets.krateo.io/v1/namespaces/<ns>/widgets/widget-<ns>
+		// Path: /apis/widgets.templates.krateo.io/v1/namespaces/<ns>/widgets/widget-<ns>
 		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 		name := parts[len(parts)-1]
 		ns := ""
@@ -600,7 +600,7 @@ func pdfeInternalRCFixture(t *testing.T) (*rest.Config, func()) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w,
-			`{"apiVersion":"widgets.krateo.io/v1","kind":"Widget",`+
+			`{"apiVersion":"widgets.templates.krateo.io/v1","kind":"Widget",`+
 				`"metadata":{"namespace":%q,"name":%q}}`, ns, name)
 	}))
 	caPEM := pemEncodeCert(srv.Certificate())
@@ -628,7 +628,7 @@ func pdfeResolveInternalRC(t *testing.T, multiYield bool) map[string]any {
 
 	downstream := &templates.API{
 		Name:      "downstream",
-		Path:      `/apis/widgets.krateo.io/v1/namespaces/ns-a/widgets/widget-ns-a`,
+		Path:      `/apis/widgets.templates.krateo.io/v1/namespaces/ns-a/widgets/widget-ns-a`,
 		Verb:      ptr.To(http.MethodGet),
 		DependsOn: &templates.Dependency{Name: id},
 		Filter:    ptr.To(".downstream"),

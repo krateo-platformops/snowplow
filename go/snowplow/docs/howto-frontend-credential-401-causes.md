@@ -1,4 +1,4 @@
-# Frontend integration: every 401 snowplow refuses before dispatch says why (#1029, #1076, #1560)
+# Frontend integration: every 401 snowplow refuses before dispatch says why (#1029, #1076, #1560, #1934)
 
 This guide is for a frontend session, and for any other client of snowplow
 (oasgen's RDC, scripts). It answers two questions about a 401 from snowplow:
@@ -11,10 +11,10 @@ This guide is for a frontend session, and for any other client of snowplow
 
 The rule is short:
 
-- **A 401 whose `details.causes[0].reason` is one of the nine in section 2**
+- **A 401 whose `details.causes[0].reason` is one of the ten in section 2**
   is a snowplow refusal **before dispatch**. Nothing was sent upstream: no
   apiserver call, no RESTAction stage, no write.
-- **Any other 401** (no `details`, or a reason outside the nine) is one
+- **Any other 401** (no `details`, or a reason outside the ten) is one
   snowplow does **not** vouch for. It may have been relayed from upstream
   after the request was dispatched, and a write may already have happened. Do
   **not** drop the token and replay the request on it.
@@ -61,7 +61,8 @@ AUTHN_NAMESPACE. It guards:
 
 **`middleware.RefreshAuth`** reads the token from the `Authorization: Bearer`
 header or, if there is none, from the session cookie (`REFRESH_SESSION_COOKIE`,
-default `krateo-session`). It validates the token and reads no Secret. It
+default `krateo-session`). It validates the token and reads no credential; from the
+Secrets in memory it asks only whether the sign-in was ended (section 2j). It
 guards:
 
 - `GET` and `POST /refreshes` (SSE);
@@ -126,10 +127,12 @@ name.
   issues it for about 600 seconds) or carries other groups than the token
   (`DelegatedCredentialMismatch`). Either way, the client exchanges the token
   again through authn's `/delegate`.
+- **Ended.** The person's sign-in was ended after the token was issued
+  (`SessionEnded`, any kind of token; section 2j).
 
 ## 2. The closed set
 
-Snowplow emits exactly these nine reasons, and every one of them means
+Snowplow emits exactly these ten reasons, and every one of them means
 **nothing was dispatched**:
 
 | reason | emitted when | middleware | `WWW-Authenticate` | portal outcome |
@@ -143,6 +146,7 @@ Snowplow emits exactly these nine reasons, and every one of them means
 | `StepUpRequired` | a valid token with `krateo:loa:2`; its step-up credential Secret is missing | `UserConfig` | `Bearer error="insufficient_user_authentication"` | **prompt to step up** |
 | `DelegatedCredentialMissing` | a valid token with `act`; its delegated credential Secret is missing, or is not authn's credential for this person through this actor | `UserConfig` | `Bearer error="invalid_token"` | **exchange the token again** (`/delegate`) |
 | `DelegatedCredentialMismatch` | a valid token with `act`; its delegated credential is this person's and actor's, but its certificate has expired or its groups are not the token's | `UserConfig` | `Bearer error="invalid_token"` | **exchange the token again** (`/delegate`) |
+| `SessionEnded` | a valid token issued before the person's sign-in was ended, whatever kind it is; or one that cannot be compared with that moment (section 2j) | both | `Bearer error="invalid_token"` | **log in again**, never step up |
 
 `TokenExpired` is only reported once the signature has been verified. An
 expired token signed with the wrong key is `TokenInvalid`.
@@ -293,7 +297,80 @@ on an audited route, writes one audit row: denied, reason `audience_mismatch`
 (audit v0.17.0), naming the sender and its signed class from the token, which
 verified. A token that does not verify is counted and never a row.
 
-### 2j. What is guaranteed
+### 2j. SessionEnded
+
+```http
+HTTP/1.1 401 Unauthorized
+Content-Type: application/json
+WWW-Authenticate: Bearer error="invalid_token"
+
+{"kind":"Status","apiVersion":"v1","status":"Failure","message":"the sign-in was ended after this token was issued","reason":"Unauthorized","code":401,"details":{"causes":[{"reason":"SessionEnded","message":"the sign-in was ended; log in again"}]}}
+```
+
+authn can end a person's sign-in (authn#260), for example when they are removed
+from a group. It writes the moment on the person's credential Secrets
+(`authn.krateo.io/valid-after`), takes the credential out, and keeps the moment
+there at every later sign-in. Snowplow refuses a token whose `iat` is before that
+moment, also after the person has signed in again: the older token would
+otherwise work again, with the groups it was issued with. From authn 0.88.0 the
+moment is one second after the write, rounded up to a full second, so it can lie
+up to 2 seconds ahead when snowplow sees it. Snowplow compares it with the
+token's `iat` only, never with the clock: an older token is refused at once, and
+one issued at the written moment or later is served. authn itself refuses a
+sign-in before the moment, so signing in again can fail for up to 2 seconds after
+a sign-out, and works then. Refused too, with this cause: a token without an
+`iat` once there is such a moment, and every token of a person whose moment
+cannot be read (the `message` then says so). A person with no such moment is
+served as before.
+
+- **Any kind of token.** A session, a step-up and a delegated token are refused
+  alike. A new sign-in is what helps, so the portal treats the cause as
+  absolute: it signs in again even when the request carried the step-up token. A
+  delegated client needs the person to sign in again before it exchanges. authn
+  also deletes the delegated credential, so a delegated token can still get
+  `DelegatedCredentialMissing` when nothing about the person is in memory. A new
+  exchange writes that credential again, so a delegated token is always compared
+  with the person's own Secrets: in memory, or on the apiserver when the memory
+  can't be trusted.
+- **authn answers the same reason** at its own endpoints, for a sign-in that was
+  ended while it was under way.
+- **On both middlewares.** `/debug/*` and the browser telemetry intake check only
+  the token, and refuse it as well: `/debug/*` authorizes by the groups written
+  in the token, and one rule for every token is simpler than a list of
+  exceptions. The check is done in memory and adds no apiserver call.
+- **An open `/refreshes` stream is closed** when the moment arrives. There is no
+  special event: the stream ends as a lost connection does, the client connects
+  again, and that request answers `SessionEnded`. The client must not go on
+  reconnecting on this cause.
+- **It ends with its token as well**, armed or idle, with or without an end of the
+  sign-in: the reconnect with the same token is then the ordinary `TokenExpired`.
+- **A credential that disappears without such a moment** (its Secret deleted by
+  hand, for example) is `SessionCredentialMissing` on the next `/call`. The routes
+  that check only the token have nothing to compare: `/refreshes`, open or new,
+  `/debug/*` and the telemetry intake accept it until it expires. authn's "end" and
+  "block" write the moment in the same update that takes the credential out, so
+  neither leaves a person in that state.
+- **The portal is ready for it:** frontend main maps `SessionEnded` to
+  `reauthenticate` in `BY_REASON` (`ui/src/utils/authFailureCause.ts`).
+- **How soon.** When snowplow's watch on the credential Secrets has delivered the
+  change: normally well under a second. There is no guaranteed maximum while that
+  watch is broken. Until snowplow has noticed the break, every request is judged
+  by what was last seen. Once it has, a request that needs the caller's
+  credential is checked on the apiserver each time, for a delegated token with
+  one more read for the person's session Secret; an open stream, a new stream,
+  `/debug/*` and the telemetry intake are still judged by what was last seen. A
+  stream carries only cache keys, never content. With `CACHE_ENABLED=false` those
+  routes check the token alone; the others read the apiserver as above.
+- **Another service can ask** whether a token still counts: `GET /refreshes` without a query
+  ([the live-refresh guide](howto-frontend-live-refresh-sse.md), §12).
+- **Counted, without a name:** `snowplow_sign_in_refusals` (`session-ended`,
+  `sign-in-undated` for a token without an `iat`, `sign-in-unreadable`) and `snowplow_refresh_streams_ended_sign_in`. A
+  `sign-in-unreadable` above zero means a broken annotation on a credential
+  Secret: that person cannot use snowplow until it is repaired. On an audited
+  route the row is denied, `session_credential_missing`: the audit schema's
+  `session_ended` is bound to authn's own actions.
+
+### 2k. What is guaranteed
 
 - **The body is the contract.** Read `details.causes[0].reason`.
 - **The set is closed.** Snowplow writes no other reason on a 401. A future
@@ -302,10 +379,11 @@ verified. A token that does not verify is counted and never a row.
   middleware itself established: whether a token was presented, the token
   validator's typed error, and the validated token's groups and `act` (the same input
   that chose the Secret), and, for a delegated token, the outcome of
-  `endpoints.CheckDelegatedCredential`. It is never taken from the request
+  `endpoints.CheckDelegatedCredential`, and what `endpoints.CheckValidAfter` said
+  of the token's `iat`. It is never taken from the request
   body or from an upstream answer. A token without `krateo:loa:2` can never
   receive `StepUpRequired`, and a token without `act` can never receive a
-  `Delegated*` cause.
+  `Delegated*` cause; a token of either kind can receive `SessionEnded`.
 - **Existing readers are unaffected.** `kind`, `apiVersion`, `status`,
   `message`, `reason:"Unauthorized"` and `code:401` are byte-identical to the
   plumbing Status snowplow sent before, in the same order. `details` is
@@ -315,8 +393,8 @@ verified. A token that does not verify is counted and never a row.
   identity in it. Do not branch on it.
 - **`message` is unchanged.** For the credential causes it still names the
   caller's own Secret (as before, and only ever sent to that caller), except
-  `DelegatedCredentialMismatch`, whose message names nothing. Do not parse
-  it.
+  `DelegatedCredentialMismatch` and `SessionEnded`, whose messages name nothing.
+  Do not parse it.
 - **The header is optional.** A bare `Bearer` (no token presented) and
   `Bearer error="invalid_token"` (a token presented and refused) are the RFC
   6750 §3.1 challenges. `Bearer error="insufficient_user_authentication"` is the RFC 9470
@@ -333,7 +411,7 @@ verified. A token that does not verify is counted and never a row.
 
 ## 3. A 401 without a snowplow cause: snowplow does not vouch that nothing was dispatched
 
-A 401 with no `details`, or with a reason outside the nine, is one snowplow
+A 401 with no `details`, or with a reason outside the ten, is one snowplow
 does not vouch for. It may be an upstream 401 snowplow relayed, a route
 mounted without its auth middleware (no route is, today), or a hop in front
 of snowplow.
@@ -342,7 +420,7 @@ Snowplow relays an upstream 401 in four places. Each one writes a Status whose
 `details` is cut down to Kubernetes' documented field causes and
 `retryAfterSeconds` (the 13 reasons of `metav1.CauseType`; see
 `howto-frontend-call-dryrun-raw.md`, section 3a). So a relayed 401 **never**
-carries a snowplow pre-dispatch cause (the nine) or a `WWW-Authenticate`
+carries a snowplow pre-dispatch cause (the ten) or a `WWW-Authenticate`
 header, even when the upstream body or headers carry one; it may carry a
 documented Kubernetes field cause the upstream gave. Snowplow tests send a
 forged cause and challenge from upstream on the first two paths and check that
@@ -426,6 +504,7 @@ components. Keep them distinct; never collapse them into one.
 | `StepUpRequired` | **snowplow** | 401 | **prompt to step up** |
 | `DelegatedCredentialMissing` | **snowplow** | 401 | the delegated client exchanges the token again |
 | `DelegatedCredentialMismatch` | **snowplow** | 401 | the delegated client exchanges the token again |
+| `SessionEnded` | **snowplow**, and **authn** at its own endpoints | 401 | log in again, never step up |
 | `InsufficientAssurance` | **authn** (`POST /oidc/stepup`) | 403 | prompt to step up |
 | `StaleAuthentication` | **authn** (`POST /oidc/stepup`) | 403 | **re-authenticate** |
 | `StepUpNotEnabled` | **authn** | 403 | **configuration fault**: tell the admin; never prompt |
@@ -457,7 +536,7 @@ They need a rule of their own, not four more `BY_REASON` rows, because they
 are a different kind of cause. **The classification rule:**
 
 - **An absolute cause** names a fault that is the same whoever asked:
-  `StepUpRequired`, `SessionCredentialMissing`, and authn's `StepUpNotEnabled`
+  `StepUpRequired`, `SessionCredentialMissing`, `SessionEnded`, and authn's `StepUpNotEnabled`
   and `InsufficientAssurance`. The reason alone is the answer, so a table
   keyed on the reason (`BY_REASON`) is right for it.
 - **A relative cause** says only that the credential **this request
@@ -527,10 +606,10 @@ means that change needs no second edit here.
 
 A client that re-sends a request by itself must gate the replay on
 **membership** in the closed set, never on "a cause is present". Only the
-five reasons a fresh login fixes may trigger "drop the token, log in, replay":
+six reasons a fresh login fixes may trigger "drop the token, log in, replay":
 
 ```ts
-// The nine snowplow pre-dispatch causes (#1029, #1076, plumbing v1.36.0, #1560, #1596): nothing was dispatched.
+// The ten snowplow pre-dispatch causes (#1029, #1076, plumbing v1.36.0, #1560, #1596, #1934): nothing was dispatched.
 export const SNOWPLOW_PRE_DISPATCH_CAUSES = [
   'TokenMissing',
   'TokenInvalid',
@@ -541,9 +620,10 @@ export const SNOWPLOW_PRE_DISPATCH_CAUSES = [
   'StepUpRequired',
   'DelegatedCredentialMissing',
   'DelegatedCredentialMismatch',
+  'SessionEnded',
 ] as const
 
-// The five a fresh login fixes. StepUpRequired is NOT one of them: a login does
+// The six a fresh login fixes. StepUpRequired is NOT one of them: a login does
 // not restore a step-up credential, so re-login-and-replay would loop, or would
 // re-send the request under the session credential instead.
 export const LOGIN_REPLAY_CAUSES = [
@@ -552,6 +632,7 @@ export const LOGIN_REPLAY_CAUSES = [
   'TokenExpired',
   'KeyNotPublished',
   'SessionCredentialMissing',
+  'SessionEnded',
 ] as const
 
 const has = (set: readonly string[], c: string | null): c is string => c !== null && set.includes(c)
@@ -563,7 +644,7 @@ export function causeOf(body: unknown): string | null {
   return typeof r === 'string' && r.length > 0 ? r : null
 }
 
-/** True only for a 401 whose cause is one of snowplow's nine: nothing was dispatched. */
+/** True only for a 401 whose cause is one of snowplow's ten: nothing was dispatched. */
 export function refusedBeforeDispatch(status: number, body: unknown): boolean {
   return status === 401 && has(SNOWPLOW_PRE_DISPATCH_CAUSES, causeOf(body))
 }
@@ -584,7 +665,7 @@ if (res.status === 401 && causeOf(body) === 'StepUpRequired') {
   return startStepUp() // the step-up flow owns what happens next; never re-login-and-replay
 }
 // Anything else (no cause, an unknown cause, "", null): surface it. A cause outside
-// snowplow's nine (a FieldValueInvalid, say) belongs to the upstream: display it, and
+// snowplow's ten (a FieldValueInvalid, say) belongs to the upstream: display it, and
 // never treat it as a login instruction. Never replay:
 // snowplow does not vouch that nothing was dispatched, and a write may have happened.
 ```
@@ -592,7 +673,7 @@ if (res.status === 401 && causeOf(body) === 'StepUpRequired') {
 At the two sites that hold the `Response` (`useWidgetQuery.ts`,
 `sseClient.ts`), you may additionally log
 `res.headers.get('WWW-Authenticate')` for diagnostics (same-origin only; see
-section 2j). Do not branch on it.
+section 2k). Do not branch on it.
 
 **A delegated client** (an agent holding a token from authn's `/delegate`)
 handles the two `Delegated*` causes the same way, with "exchange again" in
@@ -651,6 +732,12 @@ The snowplow tests that pin all of the above:
   delegated token reads its delegated credential from the informer and the
   apiserver, a stale informer copy is re-read once, and each outcome gets its
   cause);
+- `internal/handlers/middleware/session_ended_1934_test.go`,
+  `internal/handlers/refreshes_sign_in_1934_test.go`,
+  `internal/handlers/refreshes_token_expiry_1934_test.go` and
+  `internal/handlers/dispatchers/session_ended_l1_hit_1934_test.go`
+  (`SessionEnded` on both middlewares, an open stream that closes, and no stored
+  answer for an ended token);
 - `internal/resolvers/restactions/api/delegated_credential_1560_test.go` (a
   RESTAction stage under a delegated token dials the same delegated
   credential, and a named `endpointRef` to a delegated Secret is refused).

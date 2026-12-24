@@ -102,7 +102,10 @@ orchestrator. **Step 1** is the entire "boot seed": `rw.RegisterMetaQuerySeeds()
 *"every business GVR is discovered by resolution"*. Ship 0/0.5 deleted the
 `customresourcedefinitions` seed and the CRD informer entirely; composition
 GVRs are discovered as a synchronous side-effect of the walk
-(`cache.DiscoverGroupResources`), not pre-seeded.
+(`cache.DiscoverGroupResources`), not pre-seeded. The CRD informer and the APIService informer
+start later, by need: when a page reads the type, and since #1882 when a read got a 404 that
+nothing explains, and since #1896 when a page reads a discovery document (`WatchInstalls`,
+`internal/cache/type_installed.go`).
 
 ### Phase-1 walker roots — read from the frontend ConfigMap, not hardcoded
 
@@ -242,7 +245,8 @@ The engine worker (`prewarm_engine.go`) yields to any in-flight customer
    exclusion), and the all-nav-widget latch (F3b-r2) is what feeds the
    first-nav readiness latch above. A per-seed-pass RA-resolve memo
    (`cache/seed_resolve_memo.go`, F4) dedups repeated RA resolves within one
-   pass.
+   pass. A resolve that failed a stage for a reason a new run may not meet is not
+   shared (#1902), so each widget of that RESTAction resolves it again.
 
 Seed-unit resource use is bounded adaptively: `seed_bound.go` applies the
 shared `cache.AdmissionCeiling()` headroom gate (GOMEMLIMIT − live heap −
@@ -369,6 +373,13 @@ lazy resolve-on-navigation at `/call`.
   per-stage prewarm envs are retired; setting one is ignored (audited). The
   seed's memory use is bounded by the shared adaptive admission ceiling, not by
   capacity knobs.
+
+## First-login lane (#1646)
+
+A new identity class registered from a clientconfig Secret after readiness has
+its landing set (the first nav root's shell plus its first route) built at
+sign-in by a bounded lane outside the engine worker, and a /call for a key
+already being built joins that build. See `docs/first-login-lane-1646.md`.
 
 ## Known failure modes
 

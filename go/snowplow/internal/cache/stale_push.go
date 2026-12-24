@@ -335,19 +335,20 @@ func stalePushCapacity() int {
 
 // NoteStaleHit records the stale serve of an ARMED customer L1 hit on key, if
 // entry's bytes are stale: a stale-derived body (apistage), else a cell with a
-// dirty stamp (l1). Call it at the hit's write point, only when the refresh key
+// dirty stamp (l1). hit is the lookup that returned entry: the stamp is the one it
+// read with the entry (#1972). Call it at the hit's write point, only when the refresh key
 // header was stamped. subjectOf derives the requester's subject (StaleSubject)
 // from ctx; it is called ONLY when a serve opens, so a fresh hit — nearly every
-// hit — pays one sync.Map load and no digest. Nil-safe.
-func NoteStaleHit(ctx context.Context, key string, entry *ResolvedEntry, subjectOf func(context.Context) string) {
+// hit — pays no digest. Nil-safe.
+func NoteStaleHit(ctx context.Context, key string, entry *ResolvedEntry, hit LookupResult, subjectOf func(context.Context) string) {
 	if key == "" || entry == nil || subjectOf == nil {
 		return
 	}
-	st, dirty := dirtyStampFor(key)
+	st := hit.dirty
 	switch {
 	case entry.StaleDerived:
 		settleLateOpen(key, noteStaleServe(key, subjectOf(ctx), layerAPIStage, StalePushNow(), st, servedBytesOf(entry)))
-	case dirty:
+	case st != nil:
 		settleLateOpen(key, noteStaleServe(key, subjectOf(ctx), layerL1, StalePushNow(), st, servedBytesOf(entry)))
 	}
 }

@@ -92,6 +92,12 @@ type StageFailure struct {
 	// (objects.Get's error, from the nested call). No upstream answered: the
 	// failure is reported as that decision (Err), never rebuilt from its code.
 	notInstalled *statusdetails.TypeNotInstalledError
+	// notServed (#1858, not_served.go) is the not-served candidates of the
+	// resolve, set (finalFailure) only when every failure that can fail it is
+	// one. Err keeps them on the error it rebuilds, so the seed can ask
+	// discovery whether the types are served; the code, reason and message
+	// are the apiserver's 404 as before.
+	notServed []*notServedCandidate
 	// perIdentity (#1476) is set when the stage's item failed with an expected
 	// per-identity deny (IsPerIdentityDenied: a re-gate deny, the caller's own
 	// Forbidden). Err marks its error as one, so the site that reports the
@@ -122,7 +128,7 @@ func (f *StageFailure) Err(raNamespace, raName string) error {
 	if f.snowplowDecided {
 		err = redact.SnowplowDeny(err) // #1708
 	}
-	return err
+	return withCandidates(err, f.notServed) // #1858
 }
 
 // StatusError renders the failure as a typed apiserver status, so every

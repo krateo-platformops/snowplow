@@ -64,6 +64,7 @@ package cache
 
 import (
 	"log/slog"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -108,6 +109,9 @@ type depWatchCounters struct {
 	updateSameRVSwap         atomic.Uint64
 	updateSameRVChangedWatch atomic.Uint64
 	updateSameRVChangedSwap  atomic.Uint64
+	// sameRVByGVR splits the four above by the type of the object (#1719): a type
+	// this process watches, since only a watched type's handler counts here.
+	sameRVByGVR sync.Map // schema.GroupVersionResource -> *sameRVCell
 
 	// workerPanics — events whose processing panicked. Each one is a
 	// SINGLE lost action (the worker survives and processes the next
@@ -176,6 +180,12 @@ type depWatch struct {
 	// incremental list cell's comparator skips them (in flight, not diverged).
 	queued     map[depEventKey]struct{}
 	processing map[depEventKey]struct{}
+
+	// #1882 — the CRDs and APIServices whose pending event changed what they say about
+	// types, and which answers that is (installAnswerMoved). Kept like masks and for the
+	// same reason: the queue makes one event of two writes, and the change must not get
+	// lost in that. Guarded by maskMu.
+	installMoved map[depEventKey]installChange
 }
 
 // depWorkerTakenHookForTest runs in the dep worker right after takeMask, before
@@ -260,6 +270,29 @@ func (w *depWatch) takeMask(k depEventKey) *eventMask {
 	delete(w.masks, k)
 	w.maskMu.Unlock()
 	return m
+}
+
+// noteInstallMoved keeps with k's pending event which answers it changed (#1882). Called
+// BEFORE the event is enqueued, like mergeMask.
+func (w *depWatch) noteInstallMoved(k depEventKey, moved installChange) {
+	if moved == 0 {
+		return
+	}
+	w.maskMu.Lock()
+	if w.installMoved == nil {
+		w.installMoved = map[depEventKey]installChange{}
+	}
+	w.installMoved[k] |= moved
+	w.maskMu.Unlock()
+}
+
+// takeInstallMoved removes and returns that note.
+func (w *depWatch) takeInstallMoved(k depEventKey) installChange {
+	w.maskMu.Lock()
+	moved := w.installMoved[k]
+	delete(w.installMoved, k)
+	w.maskMu.Unlock()
+	return moved
 }
 
 // narrowUpdateMask / narrowMembershipMask / narrowUnknownMask are the
@@ -379,9 +412,12 @@ func (w *depWatch) runDepEventWorker(respawns int) {
 				slog.String("site", "worker_loop"),
 				slog.Int("respawns", respawns),
 				slog.String("effect", "dep-event worker loop unwound OUTSIDE the per-event recover "+
-					"more than the re-spawn cap allows — STAYING DOWN. Event-driven L1 "+
-					"invalidation is degraded to TTL until restart."),
+					"more than the re-spawn cap allows — STAYING DOWN. No dependency event reaches "+
+					"the refresher until restart, so no cell is tracked any more (dep_events_degraded=1): "+
+					"every cell keeps its TTL and max entry age, and the missed-mark heal cannot see "+
+					"events either."),
 			)
+			depEventsDegraded.Store(true)
 			return
 		}
 		// log-ctx-waiver: worker: the dep-event worker goroutine
@@ -417,12 +453,17 @@ func (w *depWatch) runDepEventWorker(respawns int) {
 func (w *depWatch) handleDepEvent(k depEventKey) {
 	w.beginProcessing(k)
 	defer w.endProcessing(k)
+	var installMoved installChange
 	defer func() {
 		rec := recover()
 		if rec == nil {
 			return
 		}
 		w.counters.workerPanics.Add(1)
+		// #1882 — the next write of this object marks its answers too, although that
+		// write may change nothing: this one's marks may be missing. The reaper's
+		// heal sees only a panic that came after the bump.
+		w.noteInstallMoved(k, installMoved)
 		w.q().Forget(k)
 		// log-ctx-waiver: worker: the dep-event worker: a dequeued informer event
 		slog.Warn("deps.delete_worker.panic",
@@ -432,14 +473,16 @@ func (w *depWatch) handleDepEvent(k depEventKey) {
 			slog.String("name", k.name),
 			slog.Any("panic", rec),
 			slog.String("site", "on_object_event"),
-			slog.String("effect", "this coordinate's L1 action was LOST (stale until TTL, or until the "+
-				"next event / reconcile enqueues it again); the worker survived and continues"),
+			slog.String("effect", "this coordinate's L1 action was LOST (the cells that depend on it stay "+
+				"stale until the next event on it, the reconcile audit (a lost DELETE) or the reaper's "+
+				"missed-mark heal (an update) re-enqueues them, within one reaper tick); the worker survived and continues"),
 		)
 	}()
 
 	// #603 PR-2 — this processing consumes every transition merged so far; one
 	// merged after this point re-adds the coordinate with its own mask.
 	mask := w.takeMask(k)
+	installMoved = w.takeInstallMoved(k)
 	if h := depWorkerTakenHookForTest.Load(); h != nil {
 		(*h)(k.gvr, k.namespace, k.name) // TEST-ONLY: after takeMask, before the hook (#854 F5b)
 	}
@@ -456,6 +499,7 @@ func (w *depWatch) handleDepEvent(k depEventKey) {
 		w.counters.probeUnknown.Add(1)
 		if w.q().NumRequeues(k) < maxRefreshRequeues {
 			w.mergeMask(k, mask) // the requeued processing still owns these transitions
+			w.noteInstallMoved(k, installMoved)
 			w.markQueued(k)
 			w.q().AddRateLimited(k)
 			return
@@ -476,11 +520,13 @@ func (w *depWatch) handleDepEvent(k depEventKey) {
 				"leaves the cell resident and KNOWN-STALE (#547): served, counted on known_stale_served_total "+
 				"and revalidated on the next read"),
 		)
-		Deps().onObjectEventMasked(k.gvr, k.namespace, k.name, objUnknownDegraded, mask)
+		// #1882 — every answer moved: with an informer that cannot be asked, what is
+		// installed is unknown, and that is another answer.
+		Deps().onObjectEventMasked(k.gvr, k.namespace, k.name, objUnknownDegraded, mask, unknownInstallChange(k.gvr))
 		return
 	}
 	w.q().Forget(k)
-	Deps().onObjectEventMasked(k.gvr, k.namespace, k.name, state, mask)
+	Deps().onObjectEventMasked(k.gvr, k.namespace, k.name, state, mask, installMoved)
 }
 
 // submitDepEvent binds the watcher, starts the worker on first use and
@@ -488,13 +534,15 @@ func (w *depWatch) handleDepEvent(k depEventKey) {
 // unbounded and deduplicates pending keys.
 func (w *depWatch) submitDepEvent(rw *ResourceWatcher, k depEventKey, source string) {
 	// #603 PR-2 — a submit that carries no transition (reconcile, relist bridge)
-	// decides nothing: its mask is unknown, so every narrowed mark is kept.
-	w.submitDepEventMask(rw, k, source, narrowUnknownMask())
+	// decides nothing: its mask is unknown, so every narrowed mark is kept. #1882: nor
+	// does it know what the object said before.
+	w.submitDepEventMask(rw, k, source, narrowUnknownMask(), unknownInstallChange(k.gvr))
 }
 
 // submitDepEventMask is submitDepEvent carrying the transition mask the
-// handler computed (#603 PR-2 SHADOW). The mask is merged BEFORE the Add.
-func (w *depWatch) submitDepEventMask(rw *ResourceWatcher, k depEventKey, source string, mask *eventMask) {
+// handler computed (#603 PR-2 SHADOW) and which answers about types it changed (#1882).
+// Both are merged BEFORE the Add.
+func (w *depWatch) submitDepEventMask(rw *ResourceWatcher, k depEventKey, source string, mask *eventMask, installMoved installChange) {
 	w.watcher.Store(rw)
 	w.startWorker()
 	w.counters.eventsSubmitted.Add(1)
@@ -516,6 +564,7 @@ func (w *depWatch) submitDepEventMask(rw *ResourceWatcher, k depEventKey, source
 		return
 	}
 	w.mergeMask(k, mask)
+	w.noteInstallMoved(k, installMoved)
 	w.markQueued(k)
 	q.Add(k)
 }
@@ -548,7 +597,8 @@ func (w *depWatch) stopWorker() {
 // addResourceTypeMetadataOnlyLocked (PartialObjectMetadata). The handler
 // bodies read ONLY (namespace, name) via metaNSName, so they are
 // *bytesObject-safe by construction (Ship H5): every streamed object shape
-// embeds ObjectMeta. WARNING for a future editor: a content read added here
+// embeds ObjectMeta. (The one content read, installAnswerMoved for CRDs and
+// APIServices, #1882, decodes first.) WARNING for a future editor: a content read added here
 // would NOT be *bytesObject-safe — decode via decodeBytesObject first.
 //
 // All three handlers ENQUEUE THE COORDINATE and return. The only per-type
@@ -593,9 +643,9 @@ var depAddDeliveryHookForTest atomic.Pointer[func(gvr schema.GroupVersionResourc
 // The same flag already gates #685's RBAC pre-build note
 // (rbacSnapshotHandler.OnAdd, rbac_subgen_epoch.go).
 //
-// The converse window has the same root. syncCh closes on a 50ms poll of
-// HasSynced, so a LIVE ADD the handler receives after the store synced but
-// before the poll closed syncCh was dropped as "pre-sync": a lost
+// The converse window has the same root. syncCh closes a moment after the
+// store synced (once the type's own event is over, #1787; a 50ms poll when
+// #688 was found), so a LIVE ADD the handler receives in between was dropped as "pre-sync": a lost
 // dirty-mark, and a freshness clock that never heard the event. With the
 // flag as the gate it propagates.
 //
@@ -679,7 +729,8 @@ func (rw *ResourceWatcher) depEventHandler(gvr schema.GroupVersionResource) depE
 		w.counters.addPropagated.Add(1)
 		rw.noteInformerEvent(gvr) // 1.12.5 #187 — freshness clock
 		// #603 PR-2 — an ADD is a membership change.
-		w.submitDepEventMask(rw, depEventKey{gvr: gvr, namespace: ns, name: name}, source, narrowMembershipMask(gvr))
+		w.submitDepEventMask(rw, depEventKey{gvr: gvr, namespace: ns, name: name}, source, narrowMembershipMask(gvr),
+			installAnswerMoved(gvr, name, nil, obj))
 		// Ship 0.30.233 — CRD-ADD discovery side-effect, off the informer
 		// processor goroutine. See crd_discovery_side_effect.go.
 		if crdSideEffect {
@@ -692,16 +743,16 @@ func (rw *ResourceWatcher) depEventHandler(gvr schema.GroupVersionResource) depE
 		// #1714 — a replay of an unchanged object is not a change.
 		switch classifySameRV(oldObj, newObj) {
 		case sameRVReplay:
-			w.countUpdateSameRV(source, false)
+			w.countUpdateSameRV(gvr, source, false)
 			return
 		case sameRVContentChanged:
-			w.countUpdateSameRV(source, true) // kept: falls through to the mark
+			w.countUpdateSameRV(gvr, source, true) // kept: falls through to the mark
 		}
 		// #603 PR-2 SHADOW — the ONLY place the pre-image exists: compare it
 		// with the new object on every live interest of the GVR, per
 		// transition, before the queue coalesces it (read-only on both).
 		w.submitDepEventMask(rw, depEventKey{gvr: gvr, namespace: ns, name: name}, source,
-			narrowUpdateMask(gvr, oldObj, newObj))
+			narrowUpdateMask(gvr, oldObj, newObj), installAnswerMoved(gvr, name, oldObj, newObj))
 		// Ship L / 0.30.246 — CRD UPDATE lifecycle hook.
 		if crdSideEffect {
 			crdDiscoverySingleton().submitCRDLifecycleEvent(newObj, crdLifecycleUpdate)
@@ -718,7 +769,8 @@ func (rw *ResourceWatcher) depEventHandler(gvr schema.GroupVersionResource) depE
 		ns, name := metaNSName(obj)
 		rw.noteInformerEvent(gvr) // 1.12.5 #187 — freshness clock
 		// #603 PR-2 — a DELETE (or a tombstone) is a membership change.
-		w.submitDepEventMask(rw, depEventKey{gvr: gvr, namespace: ns, name: name}, source, narrowMembershipMask(gvr))
+		w.submitDepEventMask(rw, depEventKey{gvr: gvr, namespace: ns, name: name}, source, narrowMembershipMask(gvr),
+			installAnswerMoved(gvr, name, obj, nil))
 		// Ship L / 0.30.246 — CRD DELETE lifecycle hook (triggerCRDDelete).
 		if crdSideEffect {
 			crdDiscoverySingleton().submitCRDLifecycleEvent(obj, crdLifecycleDelete)
@@ -781,8 +833,48 @@ func nonEmptyRV(obj any) (string, bool) {
 	return rv, rv != ""
 }
 
-func (w *depWatch) countUpdateSameRV(source string, changed bool) {
+// sameRVCell is one type's same-version UPDATEs (#1719).
+type sameRVCell struct{ replayed, changed atomic.Uint64 }
+
+// SameRVGVRRow is one type's UPDATEs that carried the version the object already
+// had: Replayed (nothing changed: dropped) and Changed (other content: kept).
+type SameRVGVRRow struct {
+	GVR      string `json:"gvr"`
+	Replayed uint64 `json:"replayed"`
+	Changed  uint64 `json:"changed"`
+}
+
+// SameRVByGVRSnapshot returns a row for every type that had one, sorted. The
+// columns add up to update_same_rv_* and update_same_rv_changed_* of
+// snowplow_deps. expvar and OTLP both read it.
+func SameRVByGVRSnapshot() []SameRVGVRRow {
+	out := []SameRVGVRRow{}
+	depWatchSingleton().counters.sameRVByGVR.Range(func(k, v any) bool {
+		c := v.(*sameRVCell)
+		out = append(out, SameRVGVRRow{k.(schema.GroupVersionResource).String(), c.replayed.Load(), c.changed.Load()})
+		return true
+	})
+	sort.Slice(out, func(i, j int) bool { return out[i].GVR < out[j].GVR })
+	return out
+}
+
+// CountUpdateSameRVForTest counts one same-version UPDATE of a watched type, as
+// the handler does. TEST-ONLY.
+func CountUpdateSameRVForTest(gvr schema.GroupVersionResource, changed bool) {
+	depWatchSingleton().countUpdateSameRV(gvr, dmSourceWatch, changed)
+}
+
+func (w *depWatch) countUpdateSameRV(gvr schema.GroupVersionResource, source string, changed bool) {
 	c := &w.counters
+	cell, ok := c.sameRVByGVR.Load(gvr)
+	if !ok {
+		cell, _ = c.sameRVByGVR.LoadOrStore(gvr, new(sameRVCell))
+	}
+	if changed {
+		cell.(*sameRVCell).changed.Add(1)
+	} else {
+		cell.(*sameRVCell).replayed.Add(1)
+	}
 	switch {
 	case source == dmSourceStoreSwap && changed:
 		c.updateSameRVChangedSwap.Add(1)
@@ -872,7 +964,8 @@ func (rw *ResourceWatcher) addEventPostSync(gvr schema.GroupVersionResource, w *
 		// O14: nil syncCh — a registration path skipped the allocation.
 		// Fail safe: drop (never propagate, never block). One-shot WARN.
 		w.noteNilSyncCh(gvr, "AddFunc fired with a nil syncCh — treating ADD as pre-sync (drop). "+
-			"A registration path bypassed the syncCh allocation; dep dirty-marks for this GVR are degraded to TTL.")
+			"A registration path bypassed the syncCh allocation; ADD events for this GVR are dropped, so no cell is tracked while this holds (dep_events_degraded=1) and every cell keeps its TTL and max entry age.")
+		depEventsDegraded.Store(true)
 		return false
 	}
 
@@ -913,7 +1006,7 @@ type DepWatchStats struct {
 	// syncCh alone would have admitted: initial-LIST replay the handler
 	// received after the store had synced. AddLivePreSyncCh is the subset of
 	// AddPropagated that syncCh alone would have dropped: live ADDs received
-	// before the 50ms poll closed syncCh.
+	// before syncCh closed.
 	AddInitialListPastSync uint64
 	AddLivePreSyncCh       uint64
 
@@ -980,4 +1073,5 @@ func resetDepWatchForTest() {
 	}
 	depWatchInstance = nil
 	depWatchOnce = sync.Once{}
+	depEventsDegraded.Store(false) // #1724
 }

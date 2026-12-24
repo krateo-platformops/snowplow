@@ -9,7 +9,6 @@ import (
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/env"
 	"github.com/krateo-platformops/plumbing/http/response"
-	"github.com/krateo-platformops/plumbing/maps"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
 	"github.com/krateo-platformops/snowplow/internal/handlers/util"
@@ -233,7 +232,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 			got.Unstructured.GetNamespace(), got.Unstructured.GetName(),
 			perPage, page, keyExtras)
 		if contentHandle != nil {
-			if entry, ok := contentHandle.Get(contentKey); ok {
+			if entry, hit := contentHandle.GetReportingMiss(contentKey); hit.Miss == cache.LookupHit {
 				gated, served, fillServedView := gateNotingServedView(req.Context(), entry, func() ([]byte, bool) {
 					return gateWidgetEnvelope(req.Context(), entry.RawJSON)
 				})
@@ -255,8 +254,8 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 					setWidgetStageOutcomesHeader(wri, entry.StageOutcomes)
 					// #1062 — an armed hit on a dirty shared shell is an l1 stale
 					// serve, timed until its replacing frame is written.
-					cache.NoteStaleHit(req.Context(), contentKey, entry, staleSubjectOf)
-					serve.servedCell(contentKey, entry)
+					cache.NoteStaleHit(req.Context(), contentKey, entry, hit, staleSubjectOf)
+					serve.servedCell(contentKey, entry, hit)
 					writeResolvedJSON(wri, gated)
 					serve.servedObjects(nil, contentKey) // #1735: nil observer in production
 					// #547 (owner ruling) — a KNOWN-STALE shared shell is SERVED
@@ -290,6 +289,12 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		got.GVR.Group, got.GVR.Version, got.GVR.Resource,
 		got.Unstructured.GetNamespace(), got.Unstructured.GetName(),
 		perPage, page, keyExtras)
+	if cacheInputs != nil {
+		// #1793: the refresher resolves with the request part only (see
+		// ResolvedKeyInputs.RequestExtras); inline values and identity are not
+		// request extras.
+		cacheInputs.RequestExtras = widgets.FilterDeclaredKeyExtras(got.Unstructured.Object, extras)
+	}
 	// Ship 0.30.188 — diagnostic slog: emit the dispatcher-side cache
 	// key + its components so it can be diff'd against the PIP seed Put
 	// log line at phase1_pip_seed.go and the per-user-fallback Put line
@@ -306,6 +311,12 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	// a cell resolved under someone else's narrowing). Sibling of FIX-C's
 	// populate-side skip; uniform predicate (serveFromCacheEligible, helpers.go).
 	lookupMiss := cache.LookupResult{Miss: cache.LookupAbsent}
+	// #1646 — a build of THIS key already in flight (the first-login lane, a
+	// seed, another request) is waited for, then the lookup below finds its
+	// cell. The wait reads nothing from the build; see build_flight.go.
+	joinable := joinableRequest(req, demand, cacheHandle, cacheInputs, cacheKey)
+	joined := awaitInFlightBuild(req.Context(), joinable, cacheKey)
+	defer joined.endPromoted() // a claim this call took over ends with the call, hit or not
 	if !demand && cacheHandle != nil && serveFromCacheEligible(cacheInputs) {
 		var entry *cache.ResolvedEntry
 		if entry, lookupMiss = l1Get(req.Context(), cacheHandle, cacheKey); lookupMiss.Miss == cache.LookupHit {
@@ -324,11 +335,11 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 			// never fire. entry.ExternalTTL is false for every normal entry →
 			// byte-identical header behavior when the feature is off (C4).
 			setRefreshKeyHeaderUnlessExternal(wri, cacheKey, "widgets", entry.ExternalTTL)
-			stampRefreshDigest(wri, entry.ContentDigest)                           // #1324: the cell is served verbatim
-			setWidgetStageOutcomesHeader(wri, entry.StageOutcomes)                 // #1319: the outcomes stored with the cell
-			staleHitWritePoint(req.Context(), cacheKey, entry, !entry.ExternalTTL) // #710 PR-2b; #1062 armed unless external-TTL
+			stampRefreshDigest(wri, entry.ContentDigest)                                       // #1324: the cell is served verbatim
+			setWidgetStageOutcomesHeader(wri, entry.StageOutcomes)                             // #1319: the outcomes stored with the cell
+			staleHitWritePoint(req.Context(), cacheKey, entry, lookupMiss, !entry.ExternalTTL) // #710 PR-2b; #1062 armed unless external-TTL
 			noteStaleWrite(cacheKey, entry.StaleDerived, !entry.ExternalTTL)
-			serve.servedCell(cacheKey, entry)
+			serve.servedCell(cacheKey, entry, lookupMiss)
 			writeResolvedJSON(wri, entry.RawJSON)
 			serve.servedObjects(nil, cacheKey) // #1735: nil observer in production
 			// #547 — served (zero cold navigation); if the cell is KNOWN-STALE,
@@ -345,6 +356,13 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	}
 	serve.servedLive(coldCauseOfLookup(req.Context(), cacheHandle, cacheInputs, lookupMiss))
 	serve.noteLedgerDecline(lookupMiss) // #1725
+	// #1646 — this request builds the cell: later requests for the same key
+	// wait for it. The flight ends where this request knows whether the cell
+	// was stored: on a resolve error, or when the Put-gate chain below has
+	// decided (accepted, declined or refused). The defer is the safety net for
+	// every other exit.
+	endBuild := leadBuild(joinable, joined, cacheKey)
+	defer endBuild()
 
 	// #189 — capture the widget key's generation BEFORE the resolve below, so the
 	// tail PutIfGen (main per-user-fallback branch) refuses rather than
@@ -466,6 +484,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if err != nil {
+		endBuild() // #1646: no cell will be stored; wake the joiners now
 		// #1116 — the request's extras name a key the widget's apiRef
 		// RESTAction writes itself: the same 400 a RESTAction /call answers,
 		// naming the keys. Rendered before the ERROR line below: the refusal
@@ -488,13 +507,9 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	traceId := xcontext.TraceId(ctx, false)
-	if traceId != "" {
-		err := maps.SetNestedField(res.Object, traceId, "status", "traceId")
-		if err != nil {
-			log.WarnContext(ctx, "unable to set traceId in status", redact.UpstreamErr(err))
-		}
-	}
+	// #1892 — nothing of this one request goes into res: the bytes encoded below
+	// are both the answer and the stored cell, which other requests are served
+	// and the next refresh is compared with.
 
 	// #72 inline-rendered-children PRODUCER (Phase 1, default-off): embed any
 	// inline+allowed+GET resourcesRefs child's resolved envelope into
@@ -506,7 +521,12 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	// and re-encoded once with the parent. RBAC is enforced per-child by ResolveNestedCall;
 	// the inline widget is routed to the per-user `widgets` L1 (not the shared
 	// content cell) by isRBACSensitiveApiRefWidget's hasInlineGETRef OR-clause.
-	if n := embedInlineChildren(ctx, log, res, perPage, page, extras); n > 0 {
+	// #1793 — the children get the PARENT's already-stripped request extras (the
+	// ones its key folds), never the raw request: otherwise a child could read an
+	// extra the parent's key drops and put it into the parent cell's content. The
+	// ref's own extras (#1792) merge over these; that mechanism is not on main yet.
+	inlineExtras, _ := widgets.StripRequestExtras(got.Unstructured.Object, extras)
+	if n := embedInlineChildren(ctx, log, res, perPage, page, inlineExtras); n > 0 {
 		log.Info("inline-rendered-children embedded",
 			slog.Int("count", n),
 			slog.String("widget", got.Unstructured.GetNamespace()+"/"+got.Unstructured.GetName()),
@@ -597,8 +617,9 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		// The shared Put-gate verdict (cache.PutGateVerdict), twin of
 		// restactions.go, with the widget's opt-in external-TTL cache applied
 		// (WithExternalTTL: it turns an external-ONLY decline into a store, and
-		// never a declared write (#915), a stage error, or a touch that carried
-		// anything of the requester (#1221)). Every decline ends
+		// never a declared write (#915), the requester's identity in the body
+		// (#1795), a stage error, or a touch that carried anything of the
+		// requester (#1221)). Every decline ends
 		// here; the reason only picks the log line and the counter.
 		// #1255 — a PERMANENT decline also evicts an older cell of this key (see
 		// restactions.go); a transient one keeps it.
@@ -609,6 +630,11 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 			// DEBUG: designed, and it fires on every /call of such a widget.
 			log.Debug("Widget's RESTAction declares a write stage; declining to cache",
 				slog.String("effect", "envelope served (200); not persisted — every /call runs its write (#903 F1)"),
+			)
+		case cache.PutReasonRequesterIdentity:
+			// DEBUG: designed, and it fires on every /call of such a widget.
+			log.Debug("Widget's answer contains the caller's identity from a nested widget; declining to cache",
+				slog.String("effect", "envelope served (200); not persisted — a resolve:true stage of its RESTAction reaches a widget that declares identityContext, and this cell is shared by every caller with the same permissions (#1795)"),
 			)
 		case cache.PutReasonExternal:
 			// #681 C2: an own-credential apiserver 403 is not an external touch.
@@ -627,7 +653,8 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 			// A bare decline, twin of restactions.go: the partial envelope is
 			// SERVED (written below) and not persisted. 1.12.6 C9 retired the D
 			// bounded-partial Put that used to sit here (PARTIAL_RESULT_TTL_SECONDS).
-			log.WarnContext(ctx, "Widget served with per-item stage error(s); declining to cache the partial result",
+			// DEBUG, not WARN, for the same reason as there (#1882).
+			log.DebugContext(ctx, "Widget served with per-item stage error(s); declining to cache the partial result",
 				slog.Int64("stage_errors", stageErrSink.Count()),
 				slog.String("effect", "partial body served (200); not persisted — transient item failures self-heal on next resolve"),
 			)
@@ -719,33 +746,6 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 			slog.Int64("external_touches", extTouchedSink.Count()),
 			slog.String("effect", "body served (200); not persisted — external API re-fetched live on every /call"),
 		)
-	} else if !requestExtrasFullyDeclared(got.Unstructured.Object, extras) {
-		// F6 SELF-QUARANTINE (arch-ruled 2026-07-13, docs/f6-chrome-route-key-
-		// design-2026-07-12.md §4). This request carries request-extras the widget
-		// did NOT declare in spec.keyExtras. Post-F6 those undeclared extras DROP
-		// from the per-cohort key, so this request's key == a co-cohort clean
-		// request's key — but this request's RAW extras reached widgets.Resolve, so
-		// the rendered body is extras-influenced. Writing it into the shared cohort
-		// cell would serve THIS request's extras-shaped body to a co-cohort user who
-		// sent none (the leak F6 would otherwise open, since dropping the extras from
-		// the key removed the pre-F6 self-quarantine). SYMMETRIC with the
-		// extTouchedSink decline above: serve THIS request's correct body (already
-		// written below the if-chain), bump the counter, decline the Put + dep-Record
-		// + publishIfSubscribed. The declared corpus + chrome widgets never reach here
-		// (their supplied extras are all declared, or they send none). Placed BEFORE
-		// the genuine-Put branch so a polluting request cannot fall into it.
-		bumpWidgetSkippedUndeclaredExtrasPut()
-		// #1725 — the F6 quarantine is a decline like the others: record it, so the
-		// next cold serve of this key reads declined{undeclared_extras} instead of
-		// never_stored. A ledger write only (its sole reader names a cold cause);
-		// the eligibility guard is the one every decline site keeps.
-		if cacheHandle != nil && cacheKey != "" && serveFromCacheEligible(cacheInputs) {
-			noteDeclined(ctx, cacheHandle, cacheKey, cache.DeclineUndeclaredExtras)
-		}
-		serve.declinedBy(cache.DeclineUndeclaredExtras)
-		log.WarnContext(ctx, "Widget request carried extras not declared in spec.keyExtras; declining to cache (would pollute the shared per-cohort cell post-F6)",
-			slog.String("effect", "body served (200) under this request's own extras; not persisted — a co-cohort request without these extras must not be served this extras-shaped body"),
-		)
 	} else if cacheHandle != nil && cacheKey != "" && serveFromCacheEligible(cacheInputs) {
 		// #95 SECURITY (A4 populate side, customer path) — the single-mechanism
 		// closure. A re-derived BindingUID of "" collapses to the shared
@@ -792,21 +792,19 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		// binding sets (#423; falsified in #588, and shown end-to-end by the A-1
 		// cross-user arm). They therefore occupy DIFFERENT cells.
 		//
-		// But "different cells" is not "unbounded lifetime": this cell now holds
-		// per-requester narrowed rows, so it takes the SAME short cap the
-		// restactions carrier has always had. HasUAF is stamped from the sink
-		// immediately below, which is what makes uafTTLOverrideForEntry return
-		// UAF_RESOLVED_TTL_SECONDS (300s shipped) instead of 0 — without that
-		// stamp this cell would have silently inherited the full 3600s TTL, which
-		// is precisely the gap this comment used to paper over.
+		// The cell holds per-requester narrowed rows, but it needs no short cap
+		// (#1651 removed the #118 (d) one): an RBAC change rotates the key and a
+		// listed-object change dirties the cell. HasUAF is stamped from the sink
+		// immediately below for the cached-UAF counter and the identity-free
+		// decline; it selects no TTL.
 		if uafTouchedSink.Count() > 0 && cacheInputs != nil {
 			cacheInputs.HasUAF = true
 		}
 		noteCustomerPut(cacheKey, "putifgen", staleSink.StaleDerived())
+		// scope-waiver:TTLOverride: a permission-filtered cell lives the standard store lifetime (#1651): an RBAC change rotates its key and a listed-object change dirties it, so no per-entry bound is needed.
 		if put := cacheHandle.PutResolvedIfGenOutcome(ctx, verdict, cacheKey, &cache.ResolvedEntry{
 			RawJSON:       encoded,
 			Inputs:        cacheInputs,
-			TTLOverride:   uafTTLOverrideForEntry(cacheInputs),
 			StaleDerived:  staleSink.StaleDerived(), // #710 PR-2b
 			StageOutcomes: stageOutcomes,            // #1319
 		}, cacheGen0); put.Stored() {
@@ -840,6 +838,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		}
 	}
 
+	endBuild() // #1646: the Put-gate chain has decided; joiners re-read L1 now
 	log.Info("Widget successfully resolved",
 		slog.String("duration", util.ETA(start)),
 		slog.String("l1", "miss"),

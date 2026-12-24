@@ -228,6 +228,8 @@ func TestIssue187_A3_DeletedListMemberDirtyMarksListWidget(t *testing.T) {
 	store := newResolvedCache(100, 1<<20, time.Hour)
 	d := Deps()
 	d.SetStore(store)
+	// Before anything depends on the type: its own watched event (#1787) marks every dependent once.
+	h := syncedWatcher(t, member).depEventHandlers(member)
 
 	marked := make(chan string, 8)
 	d.SetRefreshHook(func(k string, _ schema.GroupVersionResource) { marked <- k })
@@ -236,7 +238,6 @@ func TestIssue187_A3_DeletedListMemberDirtyMarksListWidget(t *testing.T) {
 	d.Record(context.Background(), key, gvr, ns, name)  // self edge
 	d.RecordList(context.Background(), key, member, ns) // list-scope edge on the member kind
 
-	h := syncedWatcher(t, member).depEventHandlers(member)
 	h.DeleteFunc(unstructuredObj(member, ns, "b"))
 	waitQuiet()
 
@@ -267,6 +268,8 @@ func TestIssue187_B1_PlainDeleteEvictsSelfEntry(t *testing.T) {
 	store := newResolvedCache(100, 1<<20, time.Hour)
 	d := Deps()
 	d.SetStore(store)
+	// Before anything depends on the type: its own watched event (#1787) marks every dependent once.
+	h := syncedWatcher(t, gvr).depEventHandlers(gvr)
 
 	var marked []string
 	d.SetRefreshHook(func(k string, _ schema.GroupVersionResource) { marked = append(marked, k) })
@@ -274,7 +277,6 @@ func TestIssue187_B1_PlainDeleteEvictsSelfEntry(t *testing.T) {
 	store.put(key, &ResolvedEntry{RawJSON: []byte(`{"v":"resident"}`), Inputs: widgetInputs(gvr, ns, name)})
 	d.Record(context.Background(), key, gvr, ns, name) // deps_extract.go:113 self edge
 
-	h := syncedWatcher(t, gvr).depEventHandlers(gvr)
 	h.DeleteFunc(unstructuredObj(gvr, ns, name))
 	waitQuiet()
 
@@ -659,14 +661,14 @@ func TestIssue187_A5_InFlightColdDispatchCannotResurrectPreDeleteBody(t *testing
 	store := newResolvedCache(100, 1<<20, time.Hour)
 	d := Deps()
 	d.SetStore(store)
+	// Before anything depends on the type: its own watched event (#1787) marks every dependent once.
+	h := syncedWatcher(t, gvr).depEventHandlers(gvr)
 	rs := &refresherStub{store: store, gvr: gvr, ns: ns, name: name, key: key,
 		cluster: map[string]string{ns + "/" + name: oldBody}}
 	d.SetRefreshHook(rs.onDirty)
 
 	store.put(key, &ResolvedEntry{RawJSON: []byte(oldBody), Inputs: widgetInputs(gvr, ns, name)})
 	d.Record(context.Background(), key, gvr, ns, name)
-
-	h := syncedWatcher(t, gvr).depEventHandlers(gvr)
 
 	// A /call is IN FLIGHT: it already fetched the OLD CR and is resolving.
 	// Meanwhile the CR is deleted and recreated with different content.
@@ -698,6 +700,8 @@ func TestIssue187_A4_DeleteWorkerSurvivesAPanic(t *testing.T) {
 	store := newResolvedCache(100, 1<<20, time.Hour)
 	d := Deps()
 	d.SetStore(store)
+	// Before the fault is planted: the type's own watched event (#1787) calls the hook too.
+	h := syncedWatcher(t, gvr).depEventHandlers(gvr)
 
 	// Wire a refresh hook that panics for the FIRST delete only. In
 	// production the equivalent panic source is anything reachable from
@@ -717,7 +721,6 @@ func TestIssue187_A4_DeleteWorkerSurvivesAPanic(t *testing.T) {
 	store.put("L1_v2", &ResolvedEntry{RawJSON: []byte(`{}`), Inputs: widgetInputs(gvr, "ns", "victim2")})
 	d.Record(context.Background(), "L1_v2", gvr, "ns", "victim2")
 
-	h := syncedWatcher(t, gvr).depEventHandlers(gvr)
 	h.DeleteFunc(unstructuredObj(gvr, "ns", "victim1")) // panics inside the worker
 	waitQuiet()
 	h.DeleteFunc(unstructuredObj(gvr, "ns", "victim2")) // must still be processed
@@ -759,6 +762,8 @@ func TestIssue187_A4b_DeleteWorkerSurvivesAConcurrentPanicStorm(t *testing.T) {
 	store := newResolvedCache(4096, 1<<24, time.Hour)
 	d := Deps()
 	d.SetStore(store)
+	// Before the fault is planted: the type's own watched event (#1787) calls the hook too.
+	h := syncedWatcher(t, gvr).depEventHandlers(gvr)
 
 	// panics on every event whose name ends in a multiple of 3.
 	shouldPanic := func(i int) bool { return i%3 == 0 }
@@ -799,8 +804,6 @@ func TestIssue187_A4b_DeleteWorkerSurvivesAConcurrentPanicStorm(t *testing.T) {
 			panic("simulated fault inside OnDelete: " + k)
 		}
 	})
-
-	h := syncedWatcher(t, gvr).depEventHandlers(gvr)
 
 	var wg sync.WaitGroup
 	for s := 0; s < submitters; s++ {

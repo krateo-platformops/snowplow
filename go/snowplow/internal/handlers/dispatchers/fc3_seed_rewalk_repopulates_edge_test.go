@@ -8,8 +8,9 @@
 // a warm cell carried no (gvr, ns, "*") edge and a later CR ADD against that
 // GVR dirty-marked NOTHING → a stale-negative.
 //
-// #279 is fixed (closed 2026-09-30): that branch now records the LIST edge from
-// the path skeleton (cache.ParseAPIServerListDepSkeleton), pinned by
+// #279 is fixed (closed 2026-09-30): that branch records the LIST edge from the
+// path skeleton (cache.ParseAPIServerListDepSkeleton) when the iterator was
+// computed from something nothing can refresh the cell for (#1883), pinned by
 // TestFC3_IteratorEmpty_RecordsFannedListEdge (restactions/api). The residual
 // is a path whose version or resource is templated, or a namespaced resource
 // whose namespace is templated: the skeleton parser returns ok=false, no edge

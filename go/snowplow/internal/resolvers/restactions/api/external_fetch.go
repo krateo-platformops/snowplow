@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/slowcall"
 	"github.com/krateo-platformops/snowplow/internal/support/audit"
 	"github.com/krateo-platformops/snowplow/internal/tracing"
+	yamlv2 "go.yaml.in/yaml/v2"
 	"sigs.k8s.io/yaml"
 )
 
@@ -310,6 +312,9 @@ func httpFetchConverting(ctx context.Context, opts httpcall.RequestOptions, conv
 			// #523: a body-read failure is a TRANSPORT error, not the body's own
 			// text — http2 and the proxy path can surface it as a *url.Error.
 			redErr := redact.ErrorURL(rerr)
+			if st, ok := credhttp.BudgetStatus(rerr); ok {
+				return st, nil, ct, redErr // the budget ended the read of the body
+			}
 			return response.New(http.StatusInternalServerError, redErr), nil, ct, redErr
 		}
 
@@ -323,6 +328,9 @@ func httpFetchConverting(ctx context.Context, opts httpcall.RequestOptions, conv
 		// #523: same transport class as the non-2xx read above.
 		answer.Note(audit.NoteBodyUnread)
 		redErr := redact.ErrorURL(rerr)
+		if st, ok := credhttp.BudgetStatus(rerr); ok {
+			return st, nil, ct, redErr // the budget ended the read of the body
+		}
 		return response.New(http.StatusInternalServerError, redErr), nil, ct, redErr
 	}
 
@@ -407,9 +415,12 @@ func nonOKStatus(code int, dat []byte) *response.Status {
 //     under text/plain, the Helm index.yaml case (AC1; falsifier (a))).
 //     If that also fails, return the error (malformed / non-structured
 //     body → falsifiers (e),(g)).
+//
+// Either way a body is used whole or not at all: one that goes on after its
+// first value is an error (yamlValueToJSON), as it is for JSON.
 func toJSONBytes(contentType string, dat []byte) ([]byte, error) {
 	if isYAMLContentType(contentType) {
-		out, err := yaml.YAMLToJSON(dat)
+		out, err := yamlValueToJSON(dat)
 		if err != nil {
 			return nil, fmt.Errorf("failed to convert YAML response to JSON: %w", err)
 		}
@@ -437,7 +448,7 @@ func toJSONBytes(contentType string, dat []byte) ([]byte, error) {
 
 	// Inconclusive content-type and not valid JSON: last-resort YAML.
 	// (Helm repos commonly serve index.yaml as text/plain.)
-	out, err := yaml.YAMLToJSON(dat)
+	out, err := yamlValueToJSON(dat)
 	if err != nil {
 		return nil, fmt.Errorf("response body is neither JSON nor convertible YAML: %w", err)
 	}
@@ -451,6 +462,48 @@ func toJSONBytes(contentType string, dat []byte) ([]byte, error) {
 		return nil, fmt.Errorf("response body is neither JSON nor structured YAML (content-type %q)", contentType)
 	}
 	return out, nil
+}
+
+// errMoreThanOneValue says that a body holds more than the one value a stage can
+// take. It never quotes the body.
+var errMoreThanOneValue = errors.New("the body goes on after its first value")
+
+// yamlValueToJSON is yaml.YAMLToJSON for a body that must hold exactly one
+// value. The library decodes the first document of its input and does not look
+// at the rest. A body with one JSON object per line, a complete answer with an
+// error text behind it, or several YAML documents would so become its first
+// value, and the loss of the rest would look like a success.
+//
+// Comments, blank lines, "---" before the document, "..." after it and an empty
+// document at the end hold no value, so nothing is lost with them. An empty
+// document at the beginning is the one the library decodes: a value after it
+// would be lost, so that is refused too.
+func yamlValueToJSON(dat []byte) ([]byte, error) {
+	out, err := yaml.YAMLToJSON(dat)
+	if err != nil {
+		return nil, err
+	}
+	dec := yamlv2.NewDecoder(bytes.NewReader(dat))
+	for first := true; ; first = false {
+		var doc yamlDocument
+		err := dec.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			return out, nil
+		}
+		if err != nil || (bool(doc) && !first) {
+			return nil, errMoreThanOneValue
+		}
+	}
+}
+
+// yamlDocument is true when the document decoded into it holds a value: the
+// library calls UnmarshalYAML for anything but null. The value is not built;
+// only the body is parsed again.
+type yamlDocument bool
+
+func (d *yamlDocument) UnmarshalYAML(func(any) error) error {
+	*d = true
+	return nil
 }
 
 // isYAMLContentType mirrors handlers/convert.go:50 — the explicit YAML

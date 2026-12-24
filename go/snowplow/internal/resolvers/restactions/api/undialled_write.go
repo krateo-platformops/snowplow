@@ -193,6 +193,9 @@ func (r *resolveRun) failUndialledWrite(id string, apiCall *templates.API, reaso
 	r.taintNarrow() // #603 PR-2 — a failed stage narrows nothing
 	r.stageErrSink.Bump(id, msg)
 	r.outcomes.fail(id, reason)
+	if !ptr.Deref(apiCall.ContinueOnError, false) {
+		r.noteFailureForNotServed(nil) // #1858 F6: a refusal is not a candidate
+	}
 	if !ptr.Deref(apiCall.ContinueOnError, false) && r.failure == nil {
 		r.failure = &StageFailure{Stage: id, Code: code,
 			Reason: string(response.New(code, nil).Reason), Message: msg}

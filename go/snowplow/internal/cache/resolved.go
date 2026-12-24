@@ -76,21 +76,6 @@ const (
 	// before). Operators set it via the chart value.
 	envCatalogUnservableTTLSeconds = "CATALOG_UNSERVABLE_TTL_SECONDS"
 
-	// envUAFResolvedTTLSeconds — #118 (d) INTERIM stopgap for the
-	// userAccessFilter RBAC stale-read (design docs/118-uaf-rbac-stale-read-
-	// design-2026-07-22.md). A resolved cell whose RESTAction declares a
-	// userAccessFilter stage is stamped this short TTLOverride so its
-	// staleness window after an out-of-band RBAC change is CAPPED at this
-	// value — even for a hot, data-plane-refreshed cell (the override is
-	// re-stamped on the refresher re-Put too, else the CreatedAt-slide would
-	// defeat it: #118 C-118-6). This does NOT fix the cache key (a within-TTL
-	// RBAC change is still served stale — that is #118 (c)'s job); it only
-	// bounds the exposure window. Default 0 = DISABLED (purely additive, the
-	// per-entry override is unset → UAF cells use the standard TTL exactly as
-	// today). Operators set it via the chart value; cleanly removable per
-	// project_caching_is_provisional.
-	envUAFResolvedTTLSeconds = "UAF_RESOLVED_TTL_SECONDS"
-
 	// envResolvedCacheMaxResidentBytes is the Ship 4a (0.30.198) byte
 	// budget for the PINNED resident region — the eviction-protected cells
 	// (expensive prewarmed RAFullList full-list caches). Resident bytes are
@@ -285,6 +270,15 @@ type ResolvedEntry struct {
 	// not tell it (replaces, stale_push.go).
 	resolveStart    uint64
 	hasResolveStart bool
+	// edgesDropped (#1724) — the resolve that produced this body lost an edge at
+	// DEPS_MAX_RECORDS, or read a version nobody watches any more (#1921)
+	// (depGenSink.edgeDropped, copied by putPreamble). Such an
+	// entry is untracked for its whole life.
+	edgesDropped bool
+	// unreadLists (#1883) — the lists the resolve that produced this body names
+	// and does not depend on: refused to its identity, or never asked for
+	// (unread_lists.go; copied by putPreamble). Counted, never served.
+	unreadLists []DepKey
 
 	// SeedOrigin (#841, metadata only) is the seed class whose seed INSERTED
 	// this cell — SeedOriginBase / SeedOriginLearned — or "" for a cell traffic
@@ -617,18 +611,17 @@ type ResolvedKeyInputs struct {
 	// re-dispatch re-applies the same selector.
 	Query string
 
-	// HasUAF — #118 (d) interim: true when the resolved cell's RESTAction
-	// declares a userAccessFilter stage. Set by the customer dispatch (which
-	// has the resolved CR in hand) into the cacheInputs before Put, and CARRIED
-	// on ResolvedEntry.Inputs so the refresher re-Put (which only has the stored
-	// Inputs, not the CR) can re-stamp the short UAF TTLOverride too — the
-	// #118 C-118-6 both-Put-sites requirement (else the CreatedAt-slide on a hot
-	// refreshed cell defeats the cap).
+	// HasUAF — true when the resolved cell holds a userAccessFilter-narrowed
+	// body: the RESTAction declares the stage, or the resolve's UAFTouchedSink
+	// observed a refilter. Stamped at every Put site that can write such a body
+	// and CARRIED on ResolvedEntry.Inputs so the refresher re-Put (which has only
+	// the stored Inputs, not the CR) keeps it. It selects NO TTL (#1651 removed
+	// the #118 (d) short cap); it drives the identity-free-class Put decline and
+	// the cached-UAF acceptance counter.
 	//
 	// EXCLUDED FROM COMPUTEKEY. Like RepresentativeUsername/Groups above, this
 	// is bookkeeping carried on Inputs, NOT key material — ComputeKey does not
-	// hash it, so adding it does NOT shift the key space (no resolvedKeyVersion
-	// bump) and a UAF cell keeps the SAME key as before, only a shorter TTL.
+	// hash it, so it does NOT shift the key space.
 	HasUAF bool
 
 	// RBACSubGen — #118 (c) DURABLE fix. The requesting identity's EFFECTIVE
@@ -670,6 +663,17 @@ type ResolvedKeyInputs struct {
 	// — ComputeKey does not hash it, so adding it does NOT shift the key space
 	// (no resolvedKeyVersion bump) and a cell keeps the SAME key.
 	AtRiskClass AtRiskClass
+
+	// RequestExtras — #1793. The REQUEST part of Extras: the request's extras
+	// filtered to the widget's declared spec.keyExtras, with no inline
+	// (apiRef.extras / resourcesRefsTemplateExtras) values and no injected
+	// identity. Extras is the whole key material; this is what the widget's
+	// resolve input was built from, so the refresher resolves with exactly it and
+	// a refresh renders the body a dispatcher request renders.
+	//
+	// EXCLUDED FROM COMPUTEKEY. Bookkeeping like AtRiskClass: it is a subset of
+	// Extras (already folded), so no key moves and no resolvedKeyVersion bump.
+	RequestExtras map[string]any
 }
 
 // resolvedKeyVersion is folded into every key hash so a key-schema
@@ -739,6 +743,11 @@ type ResolvedKeyInputs struct {
 // apiref.seedFullListRAKey, the single raFullList key builder; it was 0 for that
 // class before). A v7 raFullList cell was blind to a Role-rules edit and to a
 // grant-then-revoke inside its resolve, so no v7 cell may serve as a v8 hit.
+//
+// NOT bumped for #1871 (requestSameAsInline): only the key of a widget request
+// whose declared extra equals an inline extra of the same name moves (owner
+// decision, 2026-12-22). Every other key keeps its bytes, and the old key of that
+// one combination still names a correct cell: the request without the extra.
 const resolvedKeyVersion = "v8"
 
 // ResolvedCacheStore is the L1 resolved-output cache: a bounded LRU
@@ -800,6 +809,14 @@ type ResolvedCacheStore struct {
 	ttl        time.Duration
 
 	curBytes int64
+
+	// #1887 — watched_cells.go. tell: the watched keys the running critical section
+	// evicted for memory (unlockAndTell). evictSubscribedTotal counts them;
+	// roomRefusedTotal counts writes not stored because their own cell was the one
+	// that had to go.
+	tell                 []string
+	evictSubscribedTotal atomic.Uint64
+	roomRefusedTotal     atomic.Uint64
 
 	// Ship 4a (0.30.198) — PINNED resident region. maxResidentBytes is the
 	// separate byte budget for entries with ResolvedEntry.Pinned==true;
@@ -933,6 +950,38 @@ type ResolvedCacheStore struct {
 	// shrink by ~the jitter fraction for no reason.
 	warmInLeadWindowGauge atomic.Uint64
 
+	// #1724 change-driven expiry instruments (the paired-throughput bench's
+	// inputs). Resident entries/bytes are entries/bytes; memory evictions are
+	// evict_lru_total (cold cause evicted_memory).
+	//
+	// trackedResidentGauge: resident TRACKED cells at the last reaper walk (a
+	// GAUGE). untrackedIncompleteGauge: resident cells whose dependency set lost
+	// an edge at DEPS_MAX_RECORDS and so kept the TTL (a GAUGE; > 0 means
+	// dropped_cap is leaving cells on a timer). missedMarkHealedTotal: refreshes
+	// the walk enqueued for a tracked cell whose dependency moved after its body
+	// was resolved with no dirty window open: a dirty-mark that was missed, found
+	// from state. orphanDropTotal: cells dropped at a key-rotating RBAC event
+	// because no identity known to the cell derives its key any more.
+	// refreshUnreadSincePutTotal: refresher dequeues of a cell no customer has
+	// read since its last Put, the work an orphan or an unread cell costs.
+	trackedResidentGauge       atomic.Uint64
+	untrackedIncompleteGauge   atomic.Uint64
+	unneededListEdgeGauge      atomic.Uint64 // #1883: resident cells holding an edge to a list they do not depend on (unread_lists.go)
+	missedMarkHealedTotal      atomic.Uint64
+	orphanDropTotal            atomic.Uint64
+	refreshUnreadSincePutTotal atomic.Uint64
+
+	// #1724 P2 — the reconcile audit's CURSOR over residency (cursorKeys /
+	// cursorPos, guarded by mu; see RangeMetadataCursor). The gauges publish its
+	// position and the size of the snapshot it walks, and cycles counts completed
+	// passes, so a bench reads "has every resident cell been audited, and how
+	// long does a pass take" from state.
+	cursorKeys        []string
+	cursorPos         int
+	cursorPosGauge    atomic.Uint64
+	cursorSizeGauge   atomic.Uint64
+	cursorCyclesTotal atomic.Uint64
+
 	// #354 P3 (E, B3) — warm cells whose key carries a page (Page>0 ||
 	// PerPage>0) or request extras, per identity-bound class, recomputed on the
 	// reaper walk (sizes #477). Index: b3Restactions, b3Widgets, b3RAFullList.
@@ -958,9 +1007,9 @@ type ResolvedCacheStore struct {
 	// tombstone here, so PutIfGen refuses a stale in-flight write carrying a
 	// pre-removal generation and a DELETE-evicted body is never resurrected. All
 	// three fields are guarded by mu.
-	tombstones       map[string]tombstone
+	tombstones map[string]tombstone
 	// absences — #1265: why a key has no cell (absence_ledger.go). Guarded by mu.
-	absences absenceLedger
+	absences         absenceLedger
 	tombstoneTTL     time.Duration // comparable window for a bumped gen = the request write deadline (self-adapting; 0 disables the guard)
 	tombstoneSweepAt time.Time
 
@@ -1474,16 +1523,7 @@ func canonicaliseExtras(m map[string]any) ([]byte, error) {
 		}
 		out = append(out, kb...)
 		out = append(out, ':')
-		v := m[k]
-		if nested, ok := v.(map[string]any); ok {
-			vb, err := canonicaliseExtras(nested)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, vb...)
-			continue
-		}
-		vb, err := json.Marshal(v)
+		vb, err := canonicaliseExtrasValue(m[k])
 		if err != nil {
 			return nil, err
 		}
@@ -1491,6 +1531,24 @@ func canonicaliseExtras(m map[string]any) ([]byte, error) {
 	}
 	out = append(out, '}')
 	return out, nil
+}
+
+// canonicaliseExtrasValue is the canonical form of one extras value: a map is
+// canonicalised recursively, a requestSameAsInline (#1871) is its value followed
+// by a raw byte JSON cannot contain, anything else is its json.Marshal.
+func canonicaliseExtrasValue(v any) ([]byte, error) {
+	switch t := v.(type) {
+	case map[string]any:
+		return canonicaliseExtras(t)
+	case requestSameAsInline:
+		vb, err := canonicaliseExtrasValue(t.value)
+		if err != nil {
+			return nil, err
+		}
+		return append(vb, sameAsInlineMark), nil
+	default:
+		return json.Marshal(v)
+	}
 }
 
 // effectiveTTLLocked returns the TTL governing this entry's expiry: the
@@ -1552,6 +1610,11 @@ const (
 	// was refused by a Put gate (or the cell was evicted as unstorable). Read from
 	// the absence ledger.
 	LookupDeclined
+	// LookupEvictedMemory — #1724: the cell was removed by the LRU capacity
+	// sweep under memory pressure (the byte or entry cap). It is split from
+	// LookupEvicted, which is now an invalidation only (a DELETE of an input, an
+	// unrefreshable or stale-derived terminal, a rotated-key orphan drop).
+	LookupEvictedMemory
 )
 
 // GetReportingMiss is Get plus what the lookup found (LookupMiss). Get is
@@ -1560,23 +1623,23 @@ const (
 func (c *ResolvedCacheStore) GetReportingMiss(key string) (*ResolvedEntry, LookupResult) {
 	entry, miss := c.getCore(key, true)
 	if miss.Miss == LookupHit {
-		// #354 P3 (C) — AFTER c.mu is released (getCore's deferred unlock). Get is
+		// #354 P3 (C) — counted AFTER c.mu is released (getCore's deferred unlock). Get is
 		// the one funnel every hit_total-counted hit goes through
 		// (TestIssue354_P3_StaleServeNoteCoversEveryCountedHit), so a stale serve
 		// is counted on exactly the hit_total population.
-		c.noteServeWhileDirty(key)
+		c.noteServeWhileDirty(miss.dirty)
 	}
 	return entry, miss
 }
 
 // noteServeWhileDirty counts a customer hit on a cell whose invalidation→fresh
-// window is open (#354 P3): one sync.Map Load, and nothing else on a clean cell.
+// window is open (#354 P3): s is the mark the hit's own lookup read (#1972), nil on
+// a clean cell.
 // #547 — a hit on a KNOWN-STALE stamp (a refresh of this window already ended
 // without a Put) is also counted on known_stale_served_total{reason}: the hit
 // delivers a body the system knows is stale.
-func (c *ResolvedCacheStore) noteServeWhileDirty(key string) {
-	s, dirty := dirtyStampFor(key)
-	if !dirty {
+func (c *ResolvedCacheStore) noteServeWhileDirty(s *dirtyStamp) {
+	if s == nil {
 		return
 	}
 	c.staleServedTotal.Add(1)
@@ -1644,6 +1707,10 @@ func (c *ResolvedCacheStore) getCore(key string, touch bool) (*ResolvedEntry, Lo
 		}
 		return nil, LookupResult{Miss: LookupExpiredTTL, AgeAtExpiry: rec.age, TTLClass: rec.class}
 	}
+	// #1724 — itemExpiredLocked reports neither bound for a TRACKED entry
+	// (tracked.go): no timer removes it, only memory eviction or invalidation.
+	// Both bounds below keep applying to every UNTRACKED entry.
+	//
 	// 1.12.6 C5 (design §7) — bounded LIFETIME, measured from the first Put
 	// under this key (BornAt), which a refresh re-Put does not reset. Past
 	// the max age the entry is evicted here and the request that hit it
@@ -1688,13 +1755,18 @@ func (c *ResolvedCacheStore) getCore(key string, touch bool) (*ResolvedEntry, Lo
 	// front, stamp read-recency, count the hit. GetNoTouch skips all three so an
 	// internal read never fakes #315/#316 warmth or inflates hit_total. Written
 	// under c.mu; lastRead is read only in metaForItemLocked under the same lock.
+	res := LookupResult{Miss: LookupHit}
 	if touch {
 		c.order.MoveToFront(el)
 		item.lastRead = now
 		c.hitTotal.Add(1)
 		noteSeedOriginHitLocked(item) // #841
+		// #1972 — the mark is read under the lock every body is stored under, and a
+		// refresh removes a mark only after its body is stored. So a body that is
+		// still the old one here still has its mark here. One sync.Map Load.
+		res.dirty, _ = dirtyStampFor(key)
 	}
-	return item.entry, LookupResult{Miss: LookupHit}
+	return item.entry, res
 }
 
 // Has reports whether key is currently resident, WITHOUT any of Get's side
@@ -1759,13 +1831,13 @@ func (c *ResolvedCacheStore) putPlain(ctx context.Context, provenanceKnown, outc
 	}
 	bytes, extrasHash := c.putPreamble(ctx, entry)
 	equalPrior := c.raLayerEqualPrior(key, entry) // #406: byte compare OFF c.mu
-	// 1.12.6 C4 (§6.4) — a real Put is by definition the "next real Put" a
-	// refresh suppression waits for: clear the marker (and the consecutive-
-	// decline counter) BEFORE taking the store lock. Two sync.Map deletes,
-	// no allocation, no refresher construction.
-	clearRefreshSuppression(key)
 
 	c.mu.Lock()
+	// 1.12.6 C4 (§6.4) — a real Put is by definition the "next real Put" a
+	// refresh suppression waits for: clear the marker. Under the lock, like the
+	// other writes (#1262): DeclineRefresh judges a cell and marks its key under
+	// it, so a mark made for the cell replaced here never stays on the new one.
+	clearRefreshSuppression(key)
 	// #189 — a plain (non-guarded) Put PRESERVES the key's current generation:
 	// replace-in-place keeps the live gen; a first Put over a tombstone adopts
 	// the tombstone's gen (and putCoreLocked drops the tombstone). Plain Put is
@@ -1774,11 +1846,13 @@ func (c *ResolvedCacheStore) putPlain(ctx context.Context, provenanceKnown, outc
 	// Plain Put is never a re-mint (no ctx, exempt carriers) → freshMint=false.
 	samePrior := c.raLayerConfirmPriorLocked(key, equalPrior) // #406
 	replaced := c.replacedForOutcomeLocked(outcome, key)      // #1321
-	c.putCoreLocked(key, entry, bytes, extrasHash, c.currentGenLocked(key), false)
+	if !c.putCoreLocked(ctx, key, entry, bytes, extrasHash, c.currentGenLocked(key), false) {
+		return c.notStored(ctx, key) // #1887
+	}
 	c.reassertOwnEdgesLocked(ctx, key) // #890
 	layerRemarks := c.raLayerCommitLocked(ctx, provenanceKnown, key, samePrior, entry)
 	ksEnd := endKnownStaleOnPut(ctx, key) // #547/#734/#884 — see PutIfGen (no sink on a plain Put: a no-op)
-	c.mu.Unlock()
+	c.unlockAndTell()
 	ksEnd.afterUnlock(key)
 	noteStalePushPut(key, entry) // #1062 — replaces the stale serves this accepted Put corrects, before any publish
 	remarkLayerConsumers(layerRemarks)
@@ -1929,7 +2003,9 @@ func (c *ResolvedCacheStore) putIfGenWrite(ctx context.Context, key string, entr
 	clearRefreshSuppression(key)
 	samePrior := c.raLayerConfirmPriorLocked(key, equalPrior) // #406
 	replaced := c.replacedForOutcomeLocked(outcome, key)      // #1321
-	c.putCoreLocked(key, entry, bytes, extrasHash, capturedGen, false)
+	if !c.putCoreLocked(ctx, key, entry, bytes, extrasHash, capturedGen, false) {
+		return c.notStored(ctx, key) // #1887
+	}
 	c.reassertOwnEdgesLocked(ctx, key) // #890
 	layerRemarks := c.raLayerCommitLocked(ctx, true, key, samePrior, entry)
 	// #547/#884 — an accepted Put ends a KNOWN-STALE state (a newer mark leaves an
@@ -1937,7 +2013,7 @@ func (c *ResolvedCacheStore) putIfGenWrite(ctx context.Context, key string, entr
 	// body, so no reader sees the new body still flagged known-stale
 	// (endKnownStaleOnPut).
 	ksEnd := endKnownStaleOnPut(ctx, key)
-	c.mu.Unlock()
+	c.unlockAndTell()
 	ksEnd.afterUnlock(key)
 	noteStalePushPut(key, entry) // #1062 — replaces the stale serves this accepted Put corrects, before any publish
 	// #547 — a demand revalidation re-runs the customer cold path, whose terminal
@@ -1988,11 +2064,13 @@ func (c *ResolvedCacheStore) replaceIfGen(ctx context.Context, key string, entry
 	}
 	clearRefreshSuppression(key)
 	samePrior := c.raLayerConfirmPriorLocked(key, equalPrior) // #406
-	c.putCoreLocked(key, entry, bytes, extrasHash, capturedGen, false)
+	if !c.putCoreLocked(ctx, key, entry, bytes, extrasHash, capturedGen, false) {
+		return c.notStored(ctx, key).Stored() // #1887
+	}
 	c.reassertOwnEdgesLocked(ctx, key) // #890
 	layerRemarks := c.raLayerCommitLocked(ctx, true, key, samePrior, entry)
 	ksEnd := endKnownStaleOnPut(ctx, key) // #547/#734/#884 — see PutIfGen
-	c.mu.Unlock()
+	c.unlockAndTell()
 	ksEnd.afterUnlock(key)
 	noteStalePushPut(key, entry) // #1062 — replaces the stale serves this accepted Put corrects, before any publish
 	// #375 (option c) — see PutIfGen: PUT-THEN-REMARK on the accepted branch, off-lock.
@@ -2088,6 +2166,12 @@ func (c *ResolvedCacheStore) replaceIfGenRefresh(ctx context.Context, key string
 		c.mu.Unlock()
 		return PutRefused
 	}
+	// #1928 — a list that follows events is newer than any copy of it read before this
+	// moment. A reader stored it while this refresh was still reading the list: keep it.
+	if el.Value.(*lruItem).entry.incremental() && !entry.incremental() {
+		c.mu.Unlock()
+		return PutIdentical
+	}
 	// #1070 — identical only if the prior that compared equal is the one replaced
 	// here; any other resident entry (a write landed after the compare) counts the
 	// Put as changed, as #406 voids its compare. #1321 — the same verdict decides
@@ -2102,7 +2186,9 @@ func (c *ResolvedCacheStore) replaceIfGenRefresh(ctx context.Context, key string
 	}
 	clearRefreshSuppression(key)
 	samePrior := c.raLayerConfirmPriorLocked(key, equalPrior) // #406
-	c.putCoreLocked(key, entry, bytes, extrasHash, capturedGen, freshMint)
+	if !c.putCoreLocked(ctx, key, entry, bytes, extrasHash, capturedGen, freshMint) {
+		return c.notStored(ctx, key) // #1887
+	}
 	c.reassertOwnEdgesLocked(ctx, key) // #890
 	if freshMint {
 		c.noteRemintLocked(entry)
@@ -2112,7 +2198,7 @@ func (c *ResolvedCacheStore) replaceIfGenRefresh(ctx context.Context, key string
 	// dequeue stamp is in flight: the flag ends here, the window is still settled
 	// and sampled by the dequeue). See PutIfGen.
 	ksEnd := endKnownStaleOnPut(ctx, key)
-	c.mu.Unlock()
+	c.unlockAndTell()
 	ksEnd.afterUnlock(key)
 	// #1070 — measurement only: the accepted refresh Put, timed on the
 	// dirty-window clock with the rest of the refresh cycle (refresh_cycle.go).
@@ -2200,6 +2286,11 @@ func (c *ResolvedCacheStore) remintLead() time.Duration {
 // replace, which inherits lastRead), unlike the seed-warmth path above.
 func (c *ResolvedCacheStore) inRemintWindowLocked(item *lruItem, now time.Time) bool {
 	if c.maxEntryAge <= 0 || item == nil || item.entry == nil || item.entry.BornAt.IsZero() {
+		return false
+	}
+	// #1724 — a tracked cell has no max entry age, so there is no window to
+	// re-mint it in (and no clock to reset).
+	if EntryTracked(item.key, item.entry) {
 		return false
 	}
 	if now.Sub(item.entry.BornAt) < c.maxEntryAge-c.remintLead() {
@@ -2410,6 +2501,14 @@ func (c *ResolvedCacheStore) putPreamble(ctx context.Context, entry *ResolvedEnt
 	// #1198 — where this body's resolve began, for a stale serve that opens after
 	// this Put. Here, not under c.mu: the entry is not published yet.
 	entry.resolveStart, entry.hasResolveStart = DepGenStartSeqFromContext(ctx)
+	// #1724 — a resolve that lost an edge at the record cap makes an untracked
+	// entry (tracked.go), a fact the entry itself carries.
+	if s := depGenSinkFromContext(ctx); s != nil {
+		if s.edgeDropped.Load() {
+			entry.edgesDropped = true
+		}
+		entry.unreadLists = s.unreadOnly() // #1883
+	}
 	return entryBytes(entry), extrasHashForEntry(entry)
 }
 
@@ -2425,7 +2524,10 @@ func (c *ResolvedCacheStore) putPreamble(ctx context.Context, entry *ResolvedEnt
 // ReplaceIfGen, PutThenRemark and the raFullList Puts hardcode false
 // (single-setter), so keepwarm / seed / gvr-discovered / #258 / customer re-Puts
 // keep inheriting BornAt (the C5 / #259 max-age anchor is intact by construction).
-func (c *ResolvedCacheStore) putCoreLocked(key string, entry *ResolvedEntry, bytes int64, extrasHash string, gen uint64, freshMint bool) {
+//
+// It reports whether the cell is there: on a full store it can be the one that goes
+// (#1887). ctx is the write's.
+func (c *ResolvedCacheStore) putCoreLocked(ctx context.Context, key string, entry *ResolvedEntry, bytes int64, extrasHash string, gen uint64, freshMint bool) bool {
 	// #189 — a live entry supersedes any tombstone for its key.
 	delete(c.tombstones, key)
 	// #643 retire rule (a) — a Put proves the key cacheable: drop its
@@ -2530,8 +2632,8 @@ func (c *ResolvedCacheStore) putCoreLocked(key string, entry *ResolvedEntry, byt
 		c.storeTotal.Add(1)
 		c.bumpClassStoreLocked(apistage, widgetContent, raFullList)
 		c.noteEntryClassLocked(key, entry)
-		c.evictUntilUnderCapsLocked()
-		return
+		c.evictUntilUnderCapsLocked(ctx, el, false)
+		return c.index[key] == el
 	}
 
 	item := &lruItem{key: key, entry: entry, bytes: bytes, extrasHash: extrasHash, gen: gen, putSeq: storePutSeq.Add(1)}
@@ -2562,7 +2664,8 @@ func (c *ResolvedCacheStore) putCoreLocked(key string, entry *ResolvedEntry, byt
 	c.noteEntryClassLocked(key, entry)
 	noteSeedOriginInsertLocked(entry) // #841
 
-	c.evictUntilUnderCapsLocked()
+	c.evictUntilUnderCapsLocked(ctx, el, true)
+	return c.index[key] == el
 }
 
 // tombstone remembers a removed key's (bumped) generation for a bounded window
@@ -2679,7 +2782,7 @@ func (c *ResolvedCacheStore) reaccountEntry(key string, e *ResolvedEntry) {
 	}
 	b := entryBytes(e)
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlockAndTell()
 	el, ok := c.index[key]
 	if !ok {
 		return
@@ -2694,7 +2797,7 @@ func (c *ResolvedCacheStore) reaccountEntry(key string, e *ResolvedEntry) {
 		c.curBytes += b - item.bytes
 	}
 	item.bytes = b
-	c.evictUntilUnderCapsLocked()
+	c.evictUntilUnderCapsLocked(context.Background(), el, false)
 }
 
 // Len returns the number of entries currently held. Safe to call
@@ -2722,23 +2825,26 @@ func (c *ResolvedCacheStore) Bytes() int64 {
 // atomic and may drift between fields by a single call, which is fine
 // for log aggregation.
 type ResolvedCacheStats struct {
-	Entries          int
-	Bytes            int64
-	MaxEntries       int
-	MaxBytes         int64
-	HitTotal         uint64
-	MissTotal        uint64
-	StoreTotal       uint64
-	EvictLRUTotal    uint64
-	EvictTTLTotal    uint64
-	EvictMaxAgeTotal uint64 // 1.12.6 C5: evicted past RESOLVED_CACHE_MAX_ENTRY_AGE_SECONDS (Get-lazy + #248 reaper)
+	Entries       int
+	Bytes         int64
+	MaxEntries    int
+	MaxBytes      int64
+	HitTotal      uint64
+	MissTotal     uint64
+	StoreTotal    uint64
+	EvictLRUTotal uint64
+	// #1887 — watched_cells.go; see the store fields.
+	EvictSubscribedTotal uint64
+	RoomRefusedTotal     uint64
+	EvictTTLTotal        uint64
+	EvictMaxAgeTotal     uint64 // 1.12.6 C5: evicted past RESOLVED_CACHE_MAX_ENTRY_AGE_SECONDS (Get-lazy + #248 reaper)
 	// #444: evicted by the refresher because no in-class representative was found.
 	EvictNoRepresentativeTotal uint64
 	// #1255: evicted because a later resolve proved the key can no longer be stored.
 	EvictUnstorableTotal uint64
 	// #1265: absence-ledger records forgotten for room.
 	AbsenceLedgerOverwritesTotal uint64
-	EvictDeleteTotal     uint64 // 0.30.8: DELETE-event-driven evictions
+	EvictDeleteTotal             uint64 // 0.30.8: DELETE-event-driven evictions
 
 	// #248 — resident-suppressed gauge (see suppressedResidentGauge). Non-zero
 	// DURING the UAF-decline-freeze; distinguishes decline-frozen from
@@ -2786,6 +2892,19 @@ type ResolvedCacheStats struct {
 	// The denominator that makes a zero RemintDeadlineEnqueuedTotal readable; see
 	// the field doc on ResolvedCacheStore.warmInLeadWindowGauge.
 	WarmInLeadWindow uint64
+	// #1724 — see the field docs on ResolvedCacheStore.trackedResidentGauge.
+	DepEventsDegraded           uint64 // #1724: 1 while no cell can be tracked (dep-event worker down / nil syncCh)
+	TrackedResident             uint64
+	UntrackedIncompleteResident uint64
+	UnneededListEdgeResident    uint64 // #1883 — see ResolvedCacheStore.unneededListEdgeGauge
+	MissedMarkHealedTotal       uint64
+	OrphanDropTotal             uint64
+	RefreshUnreadSincePutTotal  uint64
+	// #1724 P2 — the reconcile audit cursor: position and size of the snapshot
+	// in this pass, and passes completed.
+	ReconcileCursorPosition    uint64
+	ReconcileCursorSize        uint64
+	ReconcileCursorCyclesTotal uint64
 
 	// #316 — proactive refreshes enqueued by the read-independent pass (see
 	// proactiveRefreshTotal). Monotonic; non-zero DURING a missed-dirty-mark
@@ -2885,6 +3004,8 @@ func (c *ResolvedCacheStore) Stats() ResolvedCacheStats {
 		MissTotal:                    c.missTotal.Load(),
 		StoreTotal:                   c.storeTotal.Load(),
 		EvictLRUTotal:                c.evictLRUTotal.Load(),
+		EvictSubscribedTotal:         c.evictSubscribedTotal.Load(),
+		RoomRefusedTotal:             c.roomRefusedTotal.Load(),
 		EvictTTLTotal:                c.evictTTLTotal.Load(),
 		EvictMaxAgeTotal:             c.evictMaxAgeTotal.Load(),
 		EvictNoRepresentativeTotal:   c.evictNoRepresentativeTotal.Load(),
@@ -2903,6 +3024,16 @@ func (c *ResolvedCacheStore) Stats() ResolvedCacheStats {
 		RemintRefusedColdTotal:       c.remintRefusedColdTotal.Load(),
 		RemintDeadlineEnqueuedTotal:  c.remintDeadlineEnqueuedTotal.Load(),
 		WarmInLeadWindow:             c.warmInLeadWindowGauge.Load(),
+		DepEventsDegraded:            boolToU64(depEventsDegraded.Load()),
+		TrackedResident:              c.trackedResidentGauge.Load(),
+		UntrackedIncompleteResident:  c.untrackedIncompleteGauge.Load(),
+		UnneededListEdgeResident:     c.unneededListEdgeGauge.Load(),
+		MissedMarkHealedTotal:        c.missedMarkHealedTotal.Load(),
+		OrphanDropTotal:              c.orphanDropTotal.Load(),
+		RefreshUnreadSincePutTotal:   c.refreshUnreadSincePutTotal.Load(),
+		ReconcileCursorPosition:      c.cursorPosGauge.Load(),
+		ReconcileCursorSize:          c.cursorSizeGauge.Load(),
+		ReconcileCursorCyclesTotal:   c.cursorCyclesTotal.Load(),
 		ProactiveRefreshTotal:        c.proactiveRefreshTotal.Load(),
 		LazyItemsParsedTotal:         lazyItemsParsedTotal.Load(),
 		LazyItemsServedTotal:         lazyItemsServedTotal.Load(),
@@ -3018,6 +3149,9 @@ type ResolvedEntryMeta struct {
 	// any real traffic reads it (LastReadSeconds == -1) — the prewarm-follows-
 	// frontend contract — so the passes must not treat a never-read seed as cold.
 	SeededAtBoot bool `json:"seededAtBoot"`
+	// UnneededListEdges (#1883) is how many dependency edges the cell holds to
+	// lists its body does not depend on (unread_lists.go). A count only.
+	UnneededListEdges int `json:"unneededListEdges,omitempty"`
 	// ItemsCount is the LENGTH of the pre-parsed LIST envelope (0 when not a
 	// parsed-list apistage entry). A count only — never the items themselves.
 	ItemsCount int `json:"itemsCount"`
@@ -3036,8 +3170,8 @@ type ResolvedEntryMeta struct {
 	// same coordinates and different digests are two RBAC-distinct identity
 	// classes, which is exactly the separation #423 adds.
 	SubjectBindingSet string `json:"subjectBindingSet,omitempty"`
-	// TTLOverrideSeconds is the per-entry override when one is stamped (UAF
-	// cells), 0 otherwise. It can only ever SHORTEN the effective TTL.
+	// TTLOverrideSeconds is the per-entry override when one is stamped (a
+	// catalog-unservable or external-TTL cell), 0 otherwise. It can only ever SHORTEN the effective TTL.
 	TTLOverrideSeconds int64 `json:"ttlOverrideSeconds,omitempty"`
 	// Incremental (#882 F1) — an anchored incremental LIST content cell
 	// (list_cell.go). No TTL or max entry age applies to it: it leaves through
@@ -3045,6 +3179,15 @@ type ResolvedEntryMeta struct {
 	// the comparator pass, not the #378 rebuild. AgeSeconds, LifetimeSeconds and
 	// TTLRemainingSeconds still report the clocks; nothing acts on them.
 	Incremental bool `json:"incremental,omitempty"`
+	// Tracked (#1724) — the entry is TRACKED (tracked.go): its freshness is
+	// change-driven, so no TTL or max entry age applies to it. Read by the reaper
+	// walk, which then takes the missed-mark check in their place.
+	Tracked bool `json:"tracked,omitempty"`
+	// ResolveStartSeq / HasResolveStart (#1724 P3) — where the resolve that made
+	// this body began on the dep-event sequence (ResolvedEntry.resolveStart).
+	// Internal to the reaper's missed-mark check; never exported.
+	ResolveStartSeq uint64 `json:"-"`
+	HasResolveStart bool   `json:"-"`
 	// RBACSubGen is the per-subject RBAC sub-generation folded into this
 	// cell's key (#247 instrument). Together with PerPage/Page/ExtrasHash
 	// below, ResolvedEntryMeta now carries EVERY ComputeKey input except the
@@ -3262,6 +3405,51 @@ func (c *ResolvedCacheStore) RangeMetadataSample(n int, fn func(ResolvedEntryMet
 	}
 }
 
+// RangeMetadataCursor invokes fn with the metadata projection of the next UP TO
+// n live entries of a deterministic pass over residency (#1724 P2). The pass
+// snapshots the resident keys when the previous one is exhausted and walks that
+// snapshot n at a time, so every cell resident when a pass starts is visited
+// within ceil(N/n) calls: a BOUND, where RangeMetadataSample's random start gave
+// only a probability. That bound is what lets the reconcile audit stand in for
+// the TTL as the heal for a lost DELETE. A key evicted since the snapshot is
+// skipped; a cell inserted since is visited by the next pass. Cost per call is
+// O(n) under c.mu, plus one O(N) key snapshot per pass (what the reaper walk
+// already pays). The cursor's position, size and completed passes are published
+// on the stats.
+func (c *ResolvedCacheStore) RangeMetadataCursor(n int, fn func(ResolvedEntryMeta) bool) {
+	if c == nil || n <= 0 {
+		return
+	}
+	now := c.now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cursorPos >= len(c.cursorKeys) {
+		if len(c.cursorKeys) > 0 {
+			c.cursorCyclesTotal.Add(1)
+		}
+		c.cursorKeys = c.cursorKeys[:0]
+		for k := range c.index {
+			c.cursorKeys = append(c.cursorKeys, k)
+		}
+		c.cursorPos = 0
+		c.cursorSizeGauge.Store(uint64(len(c.cursorKeys)))
+	}
+	visited := 0
+	for c.cursorPos < len(c.cursorKeys) && visited < n {
+		k := c.cursorKeys[c.cursorPos]
+		c.cursorPos++
+		el, ok := c.index[k]
+		if !ok {
+			continue // evicted since the snapshot
+		}
+		visited++
+		if !fn(c.metaForItemLocked(el.Value.(*lruItem), now)) {
+			break
+		}
+	}
+	c.cursorPosGauge.Store(uint64(c.cursorPos))
+}
+
 // lifetimeSecondsOf is now − BornAt in whole seconds, 0 when BornAt is unset.
 // Split out so the walk and the single-key lookup cannot compute it
 // differently, and guarded the same way Get's max-age check is
@@ -3301,8 +3489,10 @@ func (c *ResolvedCacheStore) metaForItemLocked(item *lruItem, now time.Time) Res
 		Pinned:          entry.Pinned,
 		LastReadSeconds: lastReadSecondsOf(item, now),
 		SeededAtBoot:    entry.SeededAtBoot,
-		ItemsCount:      entry.itemCount(),
-		RawJSONBytes:    entry.RawLen(),
+		// #1883 — sync.Map loads only, as EntryTracked below.
+		UnneededListEdges: unneededListEdges(item.key, entry),
+		ItemsCount:        entry.itemCount(),
+		RawJSONBytes:      entry.RawLen(),
 	}
 	if eff := c.effectiveTTLLocked(entry); eff > 0 {
 		rem := eff - now.Sub(entry.CreatedAt)
@@ -3313,6 +3503,8 @@ func (c *ResolvedCacheStore) metaForItemLocked(item *lruItem, now time.Time) Res
 	}
 	meta.TTLOverrideSeconds = int64(entry.TTLOverride.Seconds())
 	meta.Incremental = entry.incremental() // #882 F1
+	meta.Tracked = !meta.Incremental && EntryTracked(item.key, entry)
+	meta.ResolveStartSeq, meta.HasResolveStart = entry.resolveStart, entry.hasResolveStart
 	// #247 instrument — the extras identity is NOT derived here. It was
 	// computed once at Put and carried on the item, so this stays O(1) and
 	// the full walk never hashes under c.mu (see lruItem.extrasHash).
@@ -3463,38 +3655,36 @@ func (s ResolvedCacheStats) HitRate() float64 {
 //
 // Ship 4a (0.30.198) — PINNED (resident) entries are SKIPPED: the
 // transient entry-count cap (maxEntries) and the transient byte cap
-// (maxBytes) apply to TRANSIENT entries only, and the sweep walks from the
-// LRU tail toward the front, skipping any pinned element, evicting the
-// first TRANSIENT element it finds. Resident bytes/count have their OWN
+// (maxBytes) apply to TRANSIENT entries only. Resident bytes/count have their OWN
 // budget (maxResidentBytes), enforced at Put time by demote-to-transient —
 // the sweep never evicts a pinned cell (the prewarm-coverage contract,
 // feedback_zero_cold_navigations_hard_requirement). If EVERY remaining
 // entry is pinned the sweep terminates (no transient victim) — bounded, no
 // spin.
-func (c *ResolvedCacheStore) evictUntilUnderCapsLocked() {
-	transientEntries := c.order.Len() - c.residentEntries
-	for transientEntries > c.maxEntries || c.curBytes > c.maxBytes {
-		// Walk from the LRU tail toward the front to find the first
-		// non-pinned victim. A pinned entry is skipped (it lives in the
-		// resident region; LRU pressure must not touch it).
-		var victim *list.Element
-		for el := c.order.Back(); el != nil; el = el.Prev() {
-			item := el.Value.(*lruItem)
-			if item.entry != nil && item.entry.Pinned {
-				continue
-			}
-			victim = el
-			break
-		}
+//
+// #1887 — a cell an open page watches is spared while there is another one, and its
+// pages are told when it does go (memoryVictimLocked, watched_cells.go). written is
+// the cell the caller wrote, and it can be the one that goes; inserted says that it
+// was not there before, so its own request learns that nothing was stored and its
+// page needs no telling. Callers release the lock with unlockAndTell.
+func (c *ResolvedCacheStore) evictUntilUnderCapsLocked(ctx context.Context, written *list.Element, inserted bool) {
+	for c.order.Len()-c.residentEntries > c.maxEntries || c.curBytes > c.maxBytes {
+		victim, watched := c.memoryVictimLocked(ctx, written)
 		if victim == nil {
 			// No transient victim left — every entry is pinned. Stop; the
 			// transient caps cannot be satisfied further without touching
 			// resident cells, which is forbidden.
 			return
 		}
-		c.removeElementLocked(victim, absenceEvicted)
+		if watched && !(inserted && victim == written) {
+			c.evictSubscribedTotal.Add(1)
+			c.tell = append(c.tell, victim.Value.(*lruItem).key)
+		}
+		c.removeElementLocked(victim, absenceEvictedMemory)
 		c.evictLRUTotal.Add(1)
-		transientEntries--
+		if victim == written {
+			written = nil
+		}
 	}
 }
 
@@ -3529,7 +3719,7 @@ func (c *ResolvedCacheStore) removeElementLocked(el *list.Element, why absenceRe
 	c.bumpGenTombstoneLocked(item.key, item.gen)
 	delete(c.index, item.key)
 	c.order.Remove(el)
-	c.raLayerForgetLocked(item.key) // #406
+	c.raLayerForgetLocked(item.key)        // #406
 	closeListCellOf(item.entry, "evicted") // #854
 	// 1.12.6 C4 (§6.4) — a refresh-suppression marker must not outlive its
 	// key (every eviction path but deleteForDep funnels through here).
@@ -3715,7 +3905,7 @@ func (c *ResolvedCacheStore) deleteForDep(key string) bool {
 	c.recordDepartureLocked(item, absenceEvicted, c.now()) // #1265
 	delete(c.index, item.key)
 	c.order.Remove(el)
-	c.raLayerForgetLocked(item.key) // #406
+	c.raLayerForgetLocked(item.key)        // #406
 	closeListCellOf(item.entry, "deleted") // #854
 	// 1.12.7 F6a — strip the dep edges HERE, under the same hold as the
 	// index delete, so no window exists in which the key is gone and its
@@ -3870,6 +4060,11 @@ func (c *ResolvedCacheStore) reapPastMaxEntryAge() int {
 	var oldestWarm int64                                 // #378 scope gauge
 	var warmKeyedPage, warmKeyedExtras [b3Classes]uint64 // #354 P3 B3
 	var suppressedCandidates, coldCandidates, refreshCandidates []string
+	// #1724 — tracked cells carry no age bound and no body-age refresh; the walk
+	// takes their missed-mark probe instead (healMissedMarks).
+	trackedResident, untrackedIncomplete := 0, 0
+	unneededEdges := 0 // #1883 — cells holding an edge to a list they do not depend on
+	var markProbes []missedMarkProbe
 	c.rangeMetadataBatched(reapMaxAgeBatch, func(metas []ResolvedEntryMeta, warms []bool, _ time.Duration) bool {
 		for i := range metas {
 			m := metas[i]
@@ -3889,7 +4084,7 @@ func (c *ResolvedCacheStore) reapPastMaxEntryAge() int {
 			// #378 — the verdict is warmLocked, evaluated per item under the batch
 			// hold (the same predicate getCore and reapOneMaxAgeCold use).
 			warm := warms[i]
-			if warm && !m.Incremental && m.LifetimeSeconds > oldestWarm {
+			if warm && !m.Incremental && !m.Tracked && m.LifetimeSeconds > oldestWarm {
 				oldestWarm = m.LifetimeSeconds
 			}
 			// #376 — decompose the warm set by SOURCE over this same walk. Seeded wins
@@ -3916,8 +4111,29 @@ func (c *ResolvedCacheStore) reapPastMaxEntryAge() int {
 					warmKeyedExtras[b]++
 				}
 			}
+			if m.UnneededListEdges > 0 {
+				unneededEdges++
+			}
 			if m.Incremental {
 				continue // #882 F1 — no age bound applies; see the doc above
+			}
+			// #1724 — a TRACKED cell has no age bound (itemExpiredLocked) and its
+			// freshness is change-driven, so none of the three age-keyed decisions
+			// below apply: not the cold or suppressed reap, not the #316 body-age
+			// refresh, not the #506/#538 deadline refresh. In their place the walk
+			// asks whether a dependency moved after the body was resolved with no
+			// dirty window open (healMissedMarks): the state-derived witness of a
+			// missed dirty-mark, the property the body-age refresh used to cover
+			// for warm cells and the TTL for the rest.
+			if m.Tracked {
+				trackedResident++
+				if m.HasResolveStart && !proactiveRefreshDisabledForTest.Load() {
+					markProbes = append(markProbes, missedMarkProbe{key: m.KeyHash, seq: m.ResolveStartSeq})
+				}
+				continue
+			}
+			if Deps().keyDepsIncomplete(m.KeyHash) {
+				untrackedIncomplete++ // an edge was dropped at DEPS_MAX_RECORDS: this cell keeps the TTL
 			}
 			_, suppressed := RefreshSuppressedReason(m.KeyHash)
 			pastMaxAge := maxAgeSec > 0 && m.LifetimeSeconds > maxAgeSec
@@ -3940,12 +4156,17 @@ func (c *ResolvedCacheStore) reapPastMaxEntryAge() int {
 			// a refresh candidate.
 			//
 			// EXCLUDE TTLOverride cells (arch-1217): a per-entry TTLOverride>0 is a
-			// DELIBERATE short bounded-staleness stopgap (UAF #118-d, degraded #36
-			// R1-L2 catalog). Proactively refreshing it resets CreatedAt and extends
-			// its life, undermining that stopgap — so leave it to its own short
+			// DELIBERATE short bounded-staleness bound that IS the cell's freshness
+			// mechanism: the degraded #36 R1-L2 catalog entry (backstop for a missed
+			// dirty-mark) and the external-widget TTL cell (third-party data nothing
+			// can invalidate, no dep-Record, so the TTL is the only way it is ever
+			// refetched). Proactively refreshing either resets CreatedAt and extends
+			// its life, defeating that bound — so leave it to its own short
 			// effective-TTL expiry. This also keeps the 300s-tick vs TTL/4 sampling
 			// valid: the standard TTL (3600s) gives a ~900s window sampled ~3× per
 			// tick, while the short-TTL cells the tick could UNDER-sample are excluded.
+			// userAccessFilter cells are NOT excluded (#1651): they carry no override,
+			// so they are kept warm like every other identity-bound cell.
 			// m.TTLRemainingSeconds is already the EFFECTIVE-TTL remaining
 			// (metaForItemLocked uses effectiveTTLLocked); for the non-override cells
 			// that remain, effective == standard, so refreshBelow (standard TTL/4) is
@@ -4027,6 +4248,11 @@ func (c *ResolvedCacheStore) reapPastMaxEntryAge() int {
 		}
 		return true // FULL walk
 	})
+	Deps().sweepDroppedMarkers(c.releaseUnstored) // #1724: no drop mark outlives a key that was never stored
+	c.trackedResidentGauge.Store(uint64(trackedResident))
+	c.untrackedIncompleteGauge.Store(uint64(untrackedIncomplete))
+	c.unneededListEdgeGauge.Store(uint64(unneededEdges))
+	c.healMissedMarks(markProbes)
 	c.suppressedResidentGauge.Store(uint64(suppressedResident))
 	c.warmPastMaxAgeGauge.Store(uint64(warmPastMaxAge))
 	c.warmSeededGauge.Store(uint64(warmSeeded))        // #376
@@ -4072,6 +4298,68 @@ func (c *ResolvedCacheStore) reapPastMaxEntryAge() int {
 		c.proactiveRefreshTotal.Add(1)
 	}
 	return reaped
+}
+
+// missedMarkProbe is one tracked cell's missed-mark question: did a dependency
+// move after the resolve that made its body began (seq).
+type missedMarkProbe struct {
+	key string
+	seq uint64
+}
+
+// unreadSinceLastPut reports whether no customer read the cell since the Put
+// that wrote its current body (#1724): no read at all, or the last read is not
+// after the body's CreatedAt. A fresh insert stamps lastRead as a cold-fill
+// (#494), so the first refresh after a fill reads as read; every later refresh
+// of a cell nobody reads counts.
+func (c *ResolvedCacheStore) unreadSinceLastPut(key string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	el, ok := c.index[key]
+	if !ok {
+		return false
+	}
+	item := el.Value.(*lruItem)
+	return item.entry != nil && (item.lastRead.IsZero() || !item.lastRead.After(item.entry.CreatedAt))
+}
+
+// missedMarkWindowOpen and missedMarkEnqueue are healMissedMarks' two effects,
+// package variables only so a test can observe the decision without standing up
+// the refresher singleton. Production never reassigns them.
+var (
+	missedMarkWindowOpen = func(key string) bool { _, open := dirtyStampFor(key); return open }
+	missedMarkEnqueue    = EnqueueRefresh
+)
+
+// healMissedMarks is #1724 P3. It enqueues a refresh for every tracked cell
+// whose dependency moved on the dep-event sequence after its body's resolve
+// began (keyDepsMovedSince) while no dirty window is open and the cell is not
+// known-stale. Every informer event stamps its buckets whether or not a
+// dirty-mark followed, so a cell that satisfies this was changed under and never
+// told: a mark lost to a panic, a teardown or a drop. It replaces the TTL (which
+// re-resolved every cell hourly) and the #316 body-age refresh as the heal for
+// that case, with no timer on the cell: the walk only reads state.
+//
+// An open dirty window (or a known-stale stamp) means a mark did arrive and the
+// refresher owns the cell, so it is left alone; a narrowable list edge is
+// judged by type events only (the marks of object events are filtered on purpose). The enqueue is the same
+// idempotent, deduplicated EnqueueRefresh the #316 pass uses, so the refresher's
+// customer yield, backoff and generation guard all apply. Runs outside c.mu.
+func (c *ResolvedCacheStore) healMissedMarks(probes []missedMarkProbe) {
+	if len(probes) == 0 {
+		return
+	}
+	d := Deps()
+	for _, p := range probes {
+		if !d.keyDepsMovedSince(p.key, p.seq) {
+			continue
+		}
+		if missedMarkWindowOpen(p.key) {
+			continue
+		}
+		missedMarkEnqueue(p.key)
+		c.missedMarkHealedTotal.Add(1)
+	}
 }
 
 // EvictUnrefreshable is the #444 terminal state for an identity-bound cell the
@@ -4499,51 +4787,6 @@ func CatalogUnservableTTL() time.Duration {
 	return time.Duration(s) * time.Second
 }
 
-// UAFResolvedTTL returns the #118 (d) interim short-TTL stamped on resolved
-// cells whose RESTAction declares a userAccessFilter stage, or 0 when DISABLED
-// (the default — env unset/0/invalid). When > 0, a UAF-bearing entry should
-// carry this as ResolvedEntry.TTLOverride at BOTH Put sites (customer dispatch
-// AND refresher re-Put — #118 C-118-6) so its RBAC-staleness window is capped
-// even under CreatedAt-sliding data-plane refresh churn. Read at Put time
-// (cheap os.Getenv + Atoi), mirroring CatalogUnservableTTL. effectiveTTLLocked
-// already honours the SHORTER of TTLOverride and the store ttl, so a UAF TTL
-// only ever TIGHTENS the bound. INTERIM ONLY: caps the window, does not fix the
-// key (#118 (c) is the durable per-user-RBAC-subgen key fix).
-func UAFResolvedTTL() time.Duration {
-	s := intFromEnv(envUAFResolvedTTLSeconds, 0)
-	if s <= 0 {
-		return 0
-	}
-	return time.Duration(s) * time.Second
-}
-
-// UAFTTLOverrideForEntry returns the short UAF TTLOverride to stamp on a
-// resolved entry, or 0 (no override → standard TTL) when either the knob is
-// disabled (UAF_RESOLVED_TTL_SECONDS unset/0) OR the entry is not UAF-bearing
-// (inputs.HasUAF false / inputs nil).
-//
-// THE SINGLE DERIVATION, and it lives here rather than in dispatchers because
-// #592 gave it a THIRD caller in a package that cannot import dispatchers. It
-// reads nothing but this package's own UAFResolvedTTL() and inputs.HasUAF, so
-// the dispatchers-side uafTTLOverrideForEntry is now a thin delegate and the
-// raFullList store Puts derive the identical cap from the identical rule. A
-// second copy would be exactly the #64 anti-shadow-drift hazard the one shared
-// HasUserAccessFilterStage predicate already exists to avoid — and the cap is
-// load-bearing since #561, so a drifted copy is a real staleness window, not a
-// cosmetic divergence.
-//
-// Called at EVERY Put site that can write a narrowed body (customer dispatch,
-// refresher re-Put, boot seed, raFullList serve) so the cap is derived
-// identically regardless of which path writes the cell (C-118-6).
-// effectiveTTLLocked already honours the SHORTER of the override and the store
-// TTL, so this only ever TIGHTENS the bound.
-func UAFTTLOverrideForEntry(inputs *ResolvedKeyInputs) time.Duration {
-	if inputs == nil || !inputs.HasUAF {
-		return 0
-	}
-	return UAFResolvedTTL()
-}
-
 // ResolvedCacheTTL returns the effective standard resolved-cache entry TTL —
 // the SAME value newResolvedCache is constructed with (RESOLVED_CACHE_TTL_SECONDS
 // env, default defaultResolvedCacheTTLSeconds=3600s). Exported so the #102 c1
@@ -4748,4 +4991,11 @@ func loadB3(g *[b3Classes]atomic.Uint64) [b3Classes]uint64 {
 func (c *ResolvedCacheStore) staleServedAgeMSMax() int64 {
 	_, mx := c.staleServedAge.read()
 	return int64(mx)
+}
+
+func boolToU64(b bool) uint64 {
+	if b {
+		return 1
+	}
+	return 0
 }

@@ -52,7 +52,7 @@ func TestIssue1233_UserCallStoresNothingOnAPartialSnapshot(t *testing.T) {
 			psSeedClientconfigs(t, srv.URL)
 			ctx := psUserCtx(a, psAlice)
 			if partial {
-				cache.PartialRBACSnapshotForTest(t)
+				partialSnapshot1233(t, cache.Global())
 			}
 			key, handle, _ := dispatchCacheLookupKey(ctx, "restactions",
 				h1RAGVR.Group, h1RAGVR.Version, h1RAGVR.Resource, h1NS, psRAName, -1, -1, nil)
@@ -101,7 +101,7 @@ func TestIssue1233_ImpersonatedRefreshStoresNothingOnAPartialSnapshot(t *testing
 				t.Fatal("PRE: the shared cell must be resident before the refresh")
 			}
 			if partial {
-				cache.PartialRBACSnapshotForTest(t)
+				partialSnapshot1233(t, cache.Global())
 			}
 			label := cache.BackgroundOriginRefresher + "/widgets"
 			before := declined1233(label)

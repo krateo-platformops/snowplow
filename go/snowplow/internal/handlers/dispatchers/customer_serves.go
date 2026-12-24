@@ -168,6 +168,11 @@ const (
 	// capacity sweep, or an invalidation (DELETE of an input, an unrefreshable or
 	// stale-derived terminal).
 	coldCauseEvicted = "evicted"
+	// coldCauseEvictedMemory — #1724: the LRU capacity sweep removed the cell
+	// under memory pressure (the byte or entry cap). It is the only way a tracked
+	// cell leaves other than an invalidation, so it has its own cause; `evicted`
+	// now means an invalidation only.
+	coldCauseEvictedMemory = "evicted_memory"
 	// coldCauseStaleInputResolve — the cell was absent and this live resolve was
 	// served a stale apistage input (D2, ruling Q6): the user still waited on the
 	// refilter and the jq. It replaces never_stored / declined / evicted for that
@@ -190,7 +195,7 @@ const (
 
 // coldCauses is the closed cause set, in emit order.
 var coldCauses = []string{
-	coldCauseNeverStored, coldCauseDeclined, coldCauseEvicted, coldCauseStaleInputResolve,
+	coldCauseNeverStored, coldCauseDeclined, coldCauseEvicted, coldCauseEvictedMemory, coldCauseStaleInputResolve,
 	coldCauseExpiredTTL, coldCauseEvictedMaxAge,
 	coldCauseIneligibleKey, coldCauseDryRun, coldCauseCacheOff,
 }
@@ -581,12 +586,14 @@ func (s *customerServe) refused() {
 	s.wri.Header().Del(ServeCauseHeader)
 }
 
-// servedCell decides a serve of the resident cell entry stored under key:
-// stale when its bytes are stale (the #1062 ledger's predicate, NoteStaleHit),
-// else fresh. Call it before the body is written.
-func (s *customerServe) servedCell(key string, entry *cache.ResolvedEntry) {
+// servedCell decides a serve of entry, the resident cell that lookup hit returned
+// for key: stale when its bytes are stale (the #1062 ledger's predicate,
+// NoteStaleHit), else fresh. The answer is the lookup's own (#1972), never asked again
+// by key: a refresh that lands meanwhile stores another body. Call it before the body
+// is written.
+func (s *customerServe) servedCell(key string, entry *cache.ResolvedEntry, hit cache.LookupResult) {
 	s.readCell(key) // #1759
-	if entry != nil && (entry.StaleDerived || cache.InputsMovedSincePut(key)) {
+	if entry != nil && (entry.StaleDerived || hit.InputsMoved()) {
 		s.decide(serveOutcomeStale, "")
 		return
 	}
@@ -615,7 +622,7 @@ func (s *customerServe) staleInputResolve() {
 		return
 	}
 	switch s.cause {
-	case coldCauseNeverStored, coldCauseDeclined, coldCauseEvicted:
+	case coldCauseNeverStored, coldCauseDeclined, coldCauseEvicted, coldCauseEvictedMemory:
 		s.cause = coldCauseStaleInputResolve
 		s.wri.Header().Set(ServeCauseHeader, s.cause)
 	}
@@ -657,6 +664,8 @@ func coldCauseOfLookup(ctx context.Context, handle cacheHandle, inputs *cache.Re
 		return coldCauseEvictedMaxAge, expiryOf(res)
 	case cache.LookupEvicted:
 		return coldCauseEvicted, nil
+	case cache.LookupEvictedMemory:
+		return coldCauseEvictedMemory, nil
 	case cache.LookupDeclined:
 		return coldCauseDeclined, nil
 	}

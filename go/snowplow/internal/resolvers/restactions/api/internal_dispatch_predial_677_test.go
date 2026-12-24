@@ -69,9 +69,17 @@ func newFakeAPI677(t *testing.T) (*fakeAPI677, *rest.Config) {
 	f := &fakeAPI677{missing: map[string]bool{}, forbidden: map[string]bool{}}
 	f.respNS.Store("")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		f.dials.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		seg := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+		// The group/version discovery document a real apiserver serves for the
+		// CRD this fake answers objects of (#1858: a consumer of the not-served
+		// answer tells a missing object from an unserved type by discovery).
+		// Not an object read, so not counted in dials.
+		if len(seg) == 3 && seg[0] == "apis" && seg[1] == "core.krateo.io" && seg[2] == "v1alpha1" {
+			_, _ = io.WriteString(w, `{"kind":"APIResourceList","apiVersion":"v1","groupVersion":"core.krateo.io/v1alpha1","resources":[{"name":"kubernetestargets","singularName":"kubernetestarget","namespaced":false,"kind":"KubernetesTarget","verbs":["get","list","watch"]}]}`)
+			return
+		}
+		f.dials.Add(1)
 		notFound := func() {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404}`)
@@ -177,7 +185,12 @@ func rbacSeed677() []runtime.Object {
 	}
 }
 
-func newWatcher677(t *testing.T) {
+// newWatcher677 installs a watcher with rbacSeed677 as the process watcher and returns
+// the cluster it watches. Only the RBAC types are watched: configmaps are not registered.
+// The first resolve that reads one registers them, and their first LIST then runs beside
+// that resolve. An arm whose result depends on it waits for it (watchConfigMaps677) or
+// holds it.
+func newWatcher677(t *testing.T) *dynamicfake.FakeDynamicClient {
 	t.Helper()
 	t.Setenv("CACHE_ENABLED", "true")
 	kinds := dispatchTestListKinds()
@@ -200,6 +213,15 @@ func newWatcher677(t *testing.T) {
 		t.Fatalf("publish: %v", err)
 	}
 	cache.RebuildRBACSnapshotForTest(rw)
+	return dyn
+}
+
+// watchConfigMaps677 registers configmaps with the process watcher and waits until it
+// serves them.
+func watchConfigMaps677(t *testing.T) {
+	t.Helper()
+	cache.Global().EnsureResourceType(cmGVR677)
+	cache.Global().WaitTypesWatchedForTest(t, cmGVR677)
 }
 
 // scope677 is the test scope resolver: configmaps namespaced, targets cluster.

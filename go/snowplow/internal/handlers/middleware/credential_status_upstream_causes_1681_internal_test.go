@@ -51,8 +51,8 @@ func decodeCauses1681(t *testing.T, reason string) *response.StatusDetails {
 
 func TestUpstreamCauses_1681_NoSnowplowCauseNameSurvivesAnUpstream(t *testing.T) {
 	names := snowplowCauseNames()
-	if len(names) != len(preDispatchCauses)+2 || len(preDispatchCauses) != 9 {
-		t.Fatalf("expected the 9 pre-dispatch causes plus 2 others; got %d names, %d pre-dispatch", len(names), len(preDispatchCauses))
+	if len(names) != len(preDispatchCauses)+2 || len(preDispatchCauses) != 10 {
+		t.Fatalf("expected the 10 pre-dispatch causes plus 2 others; got %d names, %d pre-dispatch", len(names), len(preDispatchCauses))
 	}
 	for _, n := range names {
 		if d := decodeCauses1681(t, n); d != nil {

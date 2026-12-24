@@ -40,6 +40,7 @@ import (
 	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/objects"
+	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets/apiref"
 	"github.com/krateo-platformops/snowplow/internal/viewercontext"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -127,7 +128,7 @@ type SubscriptionCoordinates struct {
 // COST (C64-6): objects.Get is informer-served under cache-on (get.go
 // useInformer→IsServable) — an in-memory read at SUBSCRIBE time (≤ the armed
 // coord count, bounded ≤512), never per-event, never the apiserver.
-func subscriptionKeyExtras(ctx context.Context, c SubscriptionCoordinates) (map[string]any, bool) {
+func subscriptionKeyExtras(ctx context.Context, c SubscriptionCoordinates) (keyExtras, requestExtras map[string]any, ok bool) {
 	got := objects.Get(ctx, templatesv1.ObjectReference{
 		Reference: templatesv1.Reference{
 			Name:      c.Name,
@@ -142,9 +143,9 @@ func subscriptionKeyExtras(ctx context.Context, c SubscriptionCoordinates) (map[
 		// (#101), so an informer GET-miss returns a quiet NotFound-shaped Err
 		// here instead of a noisy apiserver-endpoint ERROR — the skip is the
 		// same, the log noise is gone.
-		return nil, false
+		return nil, nil, false
 	}
-	return effectiveKeyExtras(ctx, got.Unstructured.Object, c.Extras), true
+	return effectiveKeyExtras(ctx, got.Unstructured.Object, c.Extras), widgets.FilterDeclaredKeyExtras(got.Unstructured.Object, c.Extras), true
 }
 
 // SubscriptionSkipReason classifies WHY a coordinate did not arm — for the
@@ -248,7 +249,7 @@ func deriveSubscriptionWithReason(ctx context.Context, coords SubscriptionCoordi
 		// extras union, so the subscription key MUST too. Reconstruct the union
 		// from the widget CR (fail-closed-skip if it can't be GET) and pass it
 		// in place of the request-only coords.Extras.
-		keyExtras, ok := subscriptionKeyExtras(ctx, coords)
+		keyExtras, reqExtras, ok := subscriptionKeyExtras(ctx, coords)
 		if !ok {
 			// #101: the CR was not informer-GET-able (the storm coord).
 			return "", nil, false, SubscriptionSkipInformerMiss
@@ -259,6 +260,7 @@ func deriveSubscriptionWithReason(ctx context.Context, coords SubscriptionCoordi
 		if handle == nil || key == "" {
 			return "", nil, false, SubscriptionSkipOther
 		}
+		inputs.RequestExtras = reqExtras
 		return key, inputs, true, SubscriptionArmed
 
 	case classWidgets:
@@ -266,7 +268,7 @@ func deriveSubscriptionWithReason(ctx context.Context, coords SubscriptionCoordi
 		// — the emit key (widgets.go genuine-Put) folds unionForKey(inline,
 		// request); the subscription key must fold the identical union or the
 		// armed key never matches the published one for an inline-extras widget.
-		keyExtras, ok := subscriptionKeyExtras(ctx, coords)
+		keyExtras, reqExtras, ok := subscriptionKeyExtras(ctx, coords)
 		if !ok {
 			// #101: the CR was not informer-GET-able (the storm coord).
 			return "", nil, false, SubscriptionSkipInformerMiss
@@ -277,6 +279,7 @@ func deriveSubscriptionWithReason(ctx context.Context, coords SubscriptionCoordi
 		if handle == nil || key == "" {
 			return "", nil, false, SubscriptionSkipOther
 		}
+		inputs.RequestExtras = reqExtras
 		return key, inputs, true, SubscriptionArmed
 
 	case cache.CacheEntryClassRAFullList:

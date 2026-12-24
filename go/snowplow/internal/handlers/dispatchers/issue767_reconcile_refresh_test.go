@@ -230,6 +230,7 @@ func e767Setup(t *testing.T) *e767Env {
 	if err := rw.WaitForCacheSync(sctx, 5*time.Second); err != nil {
 		t.Fatalf("WaitForCacheSync: %v", err)
 	}
+	rw.WaitQuietForTest(t) // the RBAC handlers know the first LISTs: none of them moves a key later
 	cache.RebuildRBACSnapshotForTest(rw)
 	cache.SeedBindingsIndexFromSnapshotForTest(rw.RegisteredGVRs())
 	cache.ResetPendingSubGenBumpsForTest()

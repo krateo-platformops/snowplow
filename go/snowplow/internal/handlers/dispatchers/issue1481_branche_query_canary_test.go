@@ -74,7 +74,7 @@ func TestIssue1481_A502IsRetriedWhateverItsClass(t *testing.T) {
 		if cl, _ := cache.ClassifyRefreshError(err); cl != c.class {
 			t.Errorf("RED: a 502 with reason %q is classed %q, want %q", c.reason, cl, c.class)
 		}
-		if v := classifySeedErr(err); v != seedFailOperational {
+		if v := classifySeedErr(context.Background(), err); v != seedFailOperational {
 			t.Errorf("RED: a 502 with reason %q seeds as %v, want operational", c.reason, v)
 		}
 	}

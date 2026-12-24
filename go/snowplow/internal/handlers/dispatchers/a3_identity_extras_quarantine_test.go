@@ -10,7 +10,7 @@
 // key ignores identity, that body was then written into the per-BindingUID cell
 // EVERY co-cohort member reads.
 //
-// THE FIX lives in widgets.Resolve (sanitizeUndeclaredViewerContextExtras,
+// THE FIX lives in widgets.Resolve (StripRequestExtras,
 // internal/resolvers/widgets/resolve.go), NOT at this dispatcher — so the
 // /call path, the refresher's re-resolve, the boot seed and nested resolves all
 // get the same contract. The unit-level strip/keep matrix is in that package;
@@ -148,7 +148,7 @@ func TestA3_UndeclaredIdentityExtras_Quarantined(t *testing.T) {
 	if bytes.Contains(served, []byte("evil")) {
 		t.Fatalf("A-3 (i) SERVED BODY: the client-supplied identity extra shaped the rendered body; the widget declares no identityContext, so no server injection overwrites it. body=%s", served)
 	}
-	// The dispatcher deliberately hands the RAW map down — the sanitiser lives in
+	// The dispatcher deliberately hands the RAW map down — the strip lives in
 	// widgets.Resolve so every caller gets it, not just this one.
 	if handed["username"] != "evil" {
 		t.Fatalf("A-3 (i) PLACEMENT: the dispatcher must pass the RAW extras to widgets.Resolve (the sanitiser is inside Resolve, so the refresher, seed and nested resolves are covered too); it passed %#v", handed)
@@ -174,12 +174,14 @@ func TestA3_UndeclaredIdentityExtras_Quarantined(t *testing.T) {
 	// (iii) CONTROL — a genuinely-undeclared NON-identity key is untouched by the
 	// sanitiser, still reaches the resolve input, and is still quarantined at the
 	// Put. This is the F6 mechanism A-3 must not weaken.
+	// #1793: an undeclared NON-identity extra is dropped by the same strip: the
+	// body is not shaped by it and the Put is no longer declined.
 	served3, persisted3, _ := a3Serve(t, a3EchoSpec(nil, nil), map[string]any{"foo": "evil"})
-	if !bytes.Contains(served3, []byte("evil")) {
-		t.Fatalf("A-3 (iii) CONTROL: the requester's OWN body must still be shaped by their own non-identity extra (the deliberate KEY-ONLY split); body=%s", served3)
+	if bytes.Contains(served3, []byte("evil")) || bytes.Contains(persisted3, []byte("evil")) {
+		t.Fatalf("A-3 (iii): an undeclared non-identity extra must not shape the body; served=%s persisted=%s", served3, persisted3)
 	}
-	if len(persisted3) != 0 {
-		t.Fatalf("A-3 (iii) CONTROL REGRESSION: an undeclared non-identity extra must still DECLINE the Put (F6 self-quarantine); the dispatcher persisted %s", persisted3)
+	if len(persisted3) == 0 {
+		t.Fatal("A-3 (iii): with the strip, the body is a function of the key and must be stored")
 	}
 }
 
@@ -197,19 +199,13 @@ func TestA3_ViewerContextVocabularyIsInSync(t *testing.T) {
 	h1BuildWatcher(t)
 
 	want := []string{"username", "groups", "displayName", "tz"}
-	if len(viewerContextKeys) != len(want) {
-		t.Fatalf("A-3: the F6 guard's viewer-context vocabulary must be exactly %v; got %#v", want, viewerContextKeys)
-	}
 	for _, k := range want {
-		if _, ok := viewerContextKeys[k]; !ok {
-			t.Fatalf("A-3: %q missing from the F6 guard's viewer-context vocabulary", k)
-		}
 		if !viewercontext.IsKey(k) {
-			t.Fatalf("A-3: %q is in the F6 guard's set but not in internal/viewercontext, the single definition", k)
+			t.Fatalf("A-3: %q is not in internal/viewercontext, the single definition", k)
 		}
 	}
 	if got := viewercontext.Keys(); len(got) != len(want) {
-		t.Fatalf("A-3: internal/viewercontext has %v, the F6 guard's set has %v", got, want)
+		t.Fatalf("A-3: internal/viewercontext has %v, want %v", got, want)
 	}
 
 	// Drive all four through the real path on an undeclared widget: none may

@@ -155,7 +155,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	//
 	// If this path ever adopts a declared-key filter, it inherits the A-3 defect
 	// with it and needs the same sanitiser — widgets.Resolve's
-	// sanitizeUndeclaredViewerContextExtras — applied to the resolve input.
+	// StripRequestExtras — applied to the resolve input.
 
 	// #375 — the dep-generation epoch is taken at handler ENTRY, BEFORE the dispatched
 	// CR is read: an edit of that CR anywhere in [fetch, Put] must remark the Put (its
@@ -268,6 +268,11 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	// a direct resolve under THIS request's identity; never serve the shared ""
 	// cell to a different ""-deriving identity. See serveFromCacheEligible.
 	lookupMiss := cache.LookupResult{Miss: cache.LookupAbsent}
+	// #1646 — a build of THIS key already in flight is waited for, then the
+	// lookup below finds its cell (see build_flight.go).
+	joinable := joinableRequest(req, demand, cacheHandle, cacheInputs, cacheKey)
+	joined := awaitInFlightBuild(req.Context(), joinable, cacheKey)
+	defer joined.endPromoted() // a claim this call took over ends with the call, hit or not
 	if !demand && cacheHandle != nil && serveFromCacheEligible(cacheInputs) {
 		var entry *cache.ResolvedEntry
 		if entry, lookupMiss = l1Get(req.Context(), cacheHandle, cacheKey); lookupMiss.Miss == cache.LookupHit {
@@ -318,9 +323,9 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 			stampRefreshDigest(wri, entry.ContentDigest) // #1324: the cell is served verbatim
 			setStoredStageOutcomesHeader(wri, entry)     // #904
 			// #710 PR-2b; #1062 — armed (the header above), for this requester.
-			staleHitWritePoint(req.Context(), cacheKey, entry, true)
+			staleHitWritePoint(req.Context(), cacheKey, entry, lookupMiss, true)
 			noteStaleWrite(cacheKey, entry.StaleDerived, true)
-			serve.servedCell(cacheKey, entry)
+			serve.servedCell(cacheKey, entry, lookupMiss)
 			writeResolvedJSON(wri, entry.RawJSON)
 			serve.servedObjects(nil, cacheKey) // #1735: nil observer in production
 			// #547 — served (zero cold navigation); if the cell is KNOWN-STALE,
@@ -339,6 +344,13 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	}
 	serve.servedLive(coldCauseOfLookup(req.Context(), cacheHandle, cacheInputs, lookupMiss))
 	serve.noteLedgerDecline(lookupMiss) // #1725
+	// #1646 — this request builds the cell: later requests for the same key
+	// wait for it. The flight ends where this request knows whether the cell
+	// was stored: on a resolve error, or when the Put-gate chain below has
+	// decided (accepted, declined or refused). The defer is the safety net for
+	// every other exit.
+	endBuild := leadBuild(joinable, joined, cacheKey)
+	defer endBuild()
 
 	// #189 — capture the cache key's generation BEFORE the resolve below. If the
 	// RESTAction CR is DELETE-evicted during the (live-apiserver) resolve, the
@@ -512,6 +524,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		return
 	}
 	if err != nil {
+		endBuild() // #1646: no cell will be stored; wake the joiners now
 		// #1116 — extras that name a key the resolver writes: a 400 naming
 		// the keys. Nothing was read or dialled, so there is no stale-derived
 		// pass to withdraw.
@@ -663,8 +676,9 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		)
 	} else if verdict := cache.PutGateVerdict(cache.PutGateSinks{Stage: stageErrSink, Forbidden: forbiddenSink, External: extTouchedSink}, "restactions"); !verdict.Store() {
 		// The shared Put-gate verdict (cache.PutGateVerdict): a declared write
-		// (#903 F1), a stage error that is not per-identity forbidden (#681), a
-		// genuine external touch. Each reason keeps its own log and counter.
+		// (#903 F1), the requester's identity in the body (#1795), a stage error
+		// that is not per-identity forbidden (#681), a genuine external touch. Each
+		// reason keeps its own log and counter.
 		// #1255 — a PERMANENT decline also evicts an older cell of this key (a
 		// #547 demand revalidation re-enters here over a resident known-stale
 		// one): no writer can ever replace it. A transient one keeps it.
@@ -677,6 +691,13 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 				slog.String("name", cr.Name),
 				slog.String("namespace", cr.Namespace),
 				slog.String("effect", "body served (200); not persisted — every /call runs its write (#903 F1)"),
+			)
+		case cache.PutReasonRequesterIdentity:
+			// DEBUG: designed, and it fires on every /call of such a RESTAction.
+			log.Debug("RESTAction's answer contains the caller's identity; declining to cache",
+				slog.String("name", cr.Name),
+				slog.String("namespace", cr.Namespace),
+				slog.String("effect", "body served (200); not persisted — a resolve:true stage reaches a widget that declares identityContext, and this cell is shared by every caller with the same permissions (#1795)"),
 			)
 		case cache.PutReasonStageError:
 			// #681 — a result whose ONLY stage errors are per-identity forbidden
@@ -692,7 +713,12 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 			// wrong content the C4 terminal semantics and the C5 lifetime bound
 			// exist to keep OUT of L1, and a second, parallel TTL layer for it was
 			// one more mechanism to reason about for no measured gain.
-			log.WarnContext(ctx, "RESTAction served with per-item stage error(s); declining to cache the partial result",
+			//
+			// DEBUG, not WARN (#1882): the failed stage wrote its own line at its
+			// level, and this one repeats on every visit, because nothing is
+			// stored. snowplow_customer_serves_declined_total{reason=stage_error}
+			// (serve.declinedBy above) counts every case.
+			log.DebugContext(ctx, "RESTAction served with per-item stage error(s); declining to cache the partial result",
 				slog.String("name", cr.Name),
 				slog.String("namespace", cr.Namespace),
 				slog.Int64("stage_errors", stageErrSink.Count()),
@@ -762,10 +788,10 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 			// delete body) if a DELETE-eviction bumped the key's generation during
 			// the resolve; a cold fill (key absent, gen 0) still inserts.
 			noteCustomerPut(cacheKey, "putifgen", staleSink.StaleDerived())
+			// scope-waiver:TTLOverride: a permission-filtered cell lives the standard store lifetime (#1651): an RBAC change rotates its key and a listed-object change dirties it, so no per-entry bound is needed.
 			put := cacheHandle.PutResolvedIfGenOutcome(ctx, verdict, cacheKey, &cache.ResolvedEntry{
 				RawJSON:       encoded,
 				Inputs:        cacheInputs,
-				TTLOverride:   uafTTLOverrideForEntry(cacheInputs),
 				StaleDerived:  staleSink.StaleDerived(),        // #710 PR-2b
 				StageOutcomes: storableStageOutcomes(outcomes), // #904
 			}, cacheGen0)
@@ -815,6 +841,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		}
 	}
 
+	endBuild() // #1646: the Put-gate chain has decided; joiners re-read L1 now
 	log.Info("RESTAction successfully resolved",
 		slog.String("name", cr.Name),
 		slog.String("namespace", cr.Namespace),

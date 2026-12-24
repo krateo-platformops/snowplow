@@ -52,7 +52,7 @@ import (
 
 // withClusterListCollapseEnabledForTest flips clusterListCollapseEnabled
 // to true and restores the prior value on Cleanup. Used ONLY by this
-// test file. Production never assigns the var; default stays false.
+// test file. Production never assigns the var; its default is true (0.30.216).
 func withClusterListCollapseEnabledForTest(t *testing.T) {
 	t.Helper()
 	prev := clusterListCollapseEnabled
@@ -105,6 +105,8 @@ func newClusterListWatcher(t *testing.T) *cache.ResourceWatcher {
 	_ = rbacv1.AddToScheme(scheme)
 	listKinds := map[schema.GroupVersionResource]string{
 		f1WidgetsGVR: "WidgetList",
+		// A resolve:true stage's single RESTAction lazy-registers this type.
+		{Group: "templates.krateo.io", Version: "v1", Resource: "restactions"}:                "RESTActionList",
 		{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles"}:                "RoleList",
 		{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "rolebindings"}:         "RoleBindingList",
 		{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterroles"}:         "ClusterRoleList",
@@ -136,6 +138,7 @@ func newClusterListWatcher(t *testing.T) *cache.ResourceWatcher {
 		t.Fatalf("WaitForCacheSync (RBAC informers): %v", err)
 	}
 	waitOwnRBACPublish(t, rw)
+	rw.WaitTypesWatchedForTest(t) // #1787: no such event in the middle of an arm
 	cache.SetGlobal(rw)
 	t.Cleanup(func() { cache.SetGlobal(nil) })
 	return rw

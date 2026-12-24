@@ -26,6 +26,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/dynamic"
 
 	"github.com/krateo-platformops/snowplow/internal/apicall"
@@ -372,6 +373,19 @@ func ParseAPIServerDiscoveryRoot(path string) (root string, ok bool) {
 		return path, true
 	}
 	return "", false
+}
+
+// ParseAPIServerDiscoveryGroup returns the group of a path that is EXACTLY
+// /apis/<group>, the document that lists a group's versions (#1896). A query is
+// ignored, as the apiserver ignores it for this document. A trailing slash is not: the
+// apiserver authorizes the path as it is written, and RBAC may allow one form alone.
+func ParseAPIServerDiscoveryGroup(path string) (group string, ok bool) {
+	path, _, _ = apicall.SplitURI(path)
+	group, ok = strings.CutPrefix(path, "/apis/")
+	if !ok || len(validation.IsDNS1123Subdomain(group)) > 0 {
+		return "", false
+	}
+	return group, true
 }
 
 // unstructuredSliceField pulls obj[fields...] as []any. Returns

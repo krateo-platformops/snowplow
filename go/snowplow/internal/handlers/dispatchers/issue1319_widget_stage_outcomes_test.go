@@ -61,7 +61,7 @@ import (
 // w1319Codes is the closed reason-code set the frontend doc publishes
 // (docs/howto-frontend-widget-stage-outcomes.md §3), written out here.
 var w1319Codes = map[string]bool{
-	"StageNotExecuted": true, "WriteRefused": true, "Forbidden": true, "NotFound": true, "NotFoundForRequester": true,
+	"StageNotExecuted": true, "WriteRefused": true, "Forbidden": true, "NotFound": true, "NotFoundForRequester": true, "NotInstalled": true,
 	"Unauthorized": true, "NotRun": true, "Error": true, "Skipped": true, "Aborted": true,
 	"InvalidPath": true, "TemplateError": true, "NotSent": true, "Timeout": true,
 	"DestinationRefused": true, "UserAccessFilterOnNonReadVerb": true,

@@ -29,6 +29,8 @@ import (
 // @Failure 401 {object} response.Status
 // @Failure 404 {object} response.Status
 // @Failure 500 {object} response.Status
+// @Failure 503 {object} response.Status "authn's keys cannot be fetched, or the public identity cannot be served"
+// @Failure 504 {object} response.Status "the time budget of the request ended before the upstream had answered in full"
 // @Tags list
 // @Security Bearer
 // @Router /list [get]

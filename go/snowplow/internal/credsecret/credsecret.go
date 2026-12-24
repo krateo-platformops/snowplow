@@ -50,6 +50,7 @@
 package credsecret
 
 import (
+	"bytes"
 	"slices"
 	"strings"
 	"time"
@@ -166,6 +167,12 @@ type Credential struct {
 	username string
 	actor    string
 	groups   []string
+	// issuedAt is the token's `iat` (#1934), the zero time when it has none.
+	issuedAt time.Time
+	// signInNames is every name in AllNames(username), in any order: the
+	// Secrets authn writes the end of a sign-in on, whatever kind this
+	// credential is (SignIn).
+	signInNames []string
 }
 
 // Select is THE credential selector (#994, #1382, #1560). The auth middleware
@@ -182,8 +189,12 @@ type Credential struct {
 //     groups carry StepUpGroup, else the session names. Unchanged by #1560.
 //
 // There is no fallback between kinds: a delegated token whose Secret is
-// missing has no credential; it never reads the person's session Secret.
-func Select(user jwtutil.UserInfo) Credential {
+// missing has no credential; it never dials with the person's session Secret.
+//
+// #1934 — issuedAt is the validated token's `iat` (ClaimedIssuedAt, or IssuedAt
+// on a request's context). Check and SignIn compare it with the end of the
+// person's sign-in; it plays no part in which Secret is chosen.
+func Select(user jwtutil.UserInfo, issuedAt time.Time) Credential {
 	if user.Act != nil {
 		actor := user.Actor()
 		return Credential{
@@ -192,13 +203,16 @@ func Select(user jwtutil.UserInfo) Credential {
 			username: user.Username,
 			actor:    actor,
 			groups:   append([]string(nil), user.Groups...),
+			issuedAt: issuedAt, signInNames: AllNames(user.Username),
 		}
 	}
-	kind := KindSession
+	names := For(user.Username, user.Groups)
+	kind, other := KindSession, StepUpNames
 	if IsStepUp(user.Groups) {
-		kind = KindStepUp
+		kind, other = KindStepUp, SessionNames
 	}
-	return Credential{Kind: kind, Names: For(user.Username, user.Groups), username: user.Username}
+	return Credential{Kind: kind, Names: names, username: user.Username,
+		issuedAt: issuedAt, signInNames: slices.Concat(names, other(user.Username))}
 }
 
 // Outcome is what a Secret found under one of a Credential's names holds for
@@ -217,6 +231,30 @@ const (
 	// Mismatch: the delegated credential is valid now, but its certificate's
 	// Organizations are not the token's groups.
 	Mismatch
+	// NoCredential (#1801): a session or step-up Secret the token's user owns
+	// (endpoints.OwnsSecret holds) that carries no credential material: no
+	// client certificate and key pair, no token, no basic-auth password, no
+	// AWS keys (HoldsCredential). Only a CA, a server URL, a proxy URL and
+	// metadata are left, e.g. after authn stripped an expired person's
+	// credential (authn#196). Using it would send the person's requests with
+	// no credential at all, i.e. as the anonymous user. Every reader treats
+	// it as it treats NotOwned: the credential is missing, refused before
+	// anything is sent, and answered exactly like a NotFound.
+	NoCredential
+	// SessionEnded (#1934): the Secret is the token's, and says the person's
+	// sign-in was ended after the token was issued (endpoints.ValidAfterEnded).
+	// It is decided before NoCredential: ending a sign-in also takes the
+	// credential out, and the reason is the end.
+	SessionEnded
+	// SignInUndated (#1934): the Secret is the token's and carries the moment a
+	// sign-in was ended, and the token has no `iat` to compare with it. Refused
+	// like SessionEnded (plumbing answers ValidAfterEnded for both), and told
+	// apart from it because nobody knows that this token is older.
+	SignInUndated
+	// SignInUnreadable (#1934): the Secret is the token's, and the moment its
+	// sign-in was ended cannot be read. Refused like SessionEnded: a limit that
+	// can't be read is not "no limit".
+	SignInUnreadable
 )
 
 // String names the outcome, for logs.
@@ -230,21 +268,53 @@ func (o Outcome) String() string {
 		return "expired"
 	case Mismatch:
 		return "mismatch"
+	case NoCredential:
+		return "no-credential"
+	case SessionEnded:
+		return "session-ended"
+	case SignInUndated:
+		return "sign-in-undated"
+	case SignInUnreadable:
+		return "sign-in-unreadable"
 	}
 	return "unknown"
 }
 
 // Check reports what sec holds for the token c was selected for, at now. A
-// session or step-up Secret is Held when endpoints.OwnsSecret proves it the
-// user's (#1382), and NotOwned otherwise. A delegated Secret is judged by
+// session or step-up Secret is NotOwned unless endpoints.OwnsSecret proves it
+// the user's (#1382); an owned one is Held when it carries credential material
+// (HoldsCredential) and NoCredential when it does not (#1801). plumbing's
+// OwnsSecret answers true for an annotated Secret with no certificate by
+// design: ownership and holding a credential are separate questions, and this
+// is the one place both are asked, for the auth middleware and every
+// RESTAction own-credential stage alike. A delegated Secret is judged by
 // endpoints.CheckDelegatedCredential with the token's username, actor and
-// groups as issued.
+// groups as issued; it is unchanged by #1801.
+//
+// #1934 — a Secret that is the token's (any outcome but NotOwned) is then asked
+// whether the person's sign-in was ended after the token was issued
+// (validAfter): SessionEnded, SignInUndated or SignInUnreadable, ahead of what else it holds.
 func (c Credential) Check(sec *corev1.Secret, now time.Time) Outcome {
+	o := c.holds(sec, now)
+	if o == NotOwned {
+		return o
+	}
+	if ended := c.validAfter(sec); ended != Held {
+		return ended
+	}
+	return o
+}
+
+// holds is Check without the end of the sign-in.
+func (c Credential) holds(sec *corev1.Secret, now time.Time) Outcome {
 	if c.Kind != KindDelegated {
-		if sec != nil && endpoints.OwnsSecret(sec, c.username) {
-			return Held
+		if sec == nil || !endpoints.OwnsSecret(sec, c.username) {
+			return NotOwned
 		}
-		return NotOwned
+		if !HoldsCredential(sec) {
+			return NoCredential
+		}
+		return Held
 	}
 	switch endpoints.CheckDelegatedCredential(sec, c.username, c.actor, c.groups, now) {
 	case endpoints.DelegatedCredentialHeld:
@@ -257,18 +327,78 @@ func (c Credential) Check(sec *corev1.Secret, now time.Time) Outcome {
 	return NotOwned
 }
 
+// The data keys of an endpoint Secret that carry credential material, as
+// plumbing's endpoints.FromSecret reads them into an endpoints.Endpoint
+// (TestHoldsCredential_KeysAreTheOnesPlumbingReads pins them against
+// plumbing). A CA, a server URL, a proxy URL, a basic-auth username (plumbing's
+// HasBasicAuth keys off the password alone) and the debug/insecure flags are
+// not credential material.
+const (
+	dataClientCertificate = "client-certificate-data"
+	dataClientKey         = "client-key-data"
+	dataToken             = "token"
+	dataPassword          = "password"
+	dataAwsAccessKey      = "aws-access-key"
+	dataAwsSecretKey      = "aws-secret-key"
+	dataAwsRegion         = "aws-region"
+	dataAwsService        = "aws-service"
+)
+
+// Blank reports whether a credential value is empty once surrounding white
+// space is ignored. A value that is only white space is no credential: the
+// apiserver reads `Authorization: Bearer   ` as no credential at all, so a
+// request sent with it is anonymous (#1801). It never allocates.
+func Blank(v []byte) bool {
+	return len(bytes.TrimSpace(v)) == 0
+}
+
+// HoldsCredential reports whether sec carries credential material a client
+// built from it would authenticate with. It is plumbing's own predicates on
+// the Endpoint those keys fill — a client certificate AND key (HasCertAuth), a
+// bearer token (HasTokenAuth), a basic-auth password (HasBasicAuth) or a
+// complete set of AWS keys (HasAwsAuth) — decided from the bytes directly so it
+// never allocates (Check runs on every authenticated request), with one
+// tightening: a value that is only white space counts as empty (Blank). A
+// Secret without any of them dials as nobody (#1801).
+func HoldsCredential(sec *corev1.Secret) bool {
+	if sec == nil {
+		return false
+	}
+	d := sec.Data
+	held := func(key string) bool { return !Blank(d[key]) }
+	return (held(dataClientCertificate) && held(dataClientKey)) ||
+		held(dataToken) ||
+		held(dataPassword) ||
+		(held(dataAwsAccessKey) && held(dataAwsSecretKey) && held(dataAwsRegion) && held(dataAwsService))
+}
+
+// StrippedAtAnnotation is the annotation authn sets on a session Secret whose
+// expired credential it stripped (authn#196): the strip time, RFC3339 UTC. The
+// next sign-in's rewrite removes it. Readers never need it to refuse such a
+// Secret (Check's NoCredential is the general rule); the learned-identity
+// scan reads it to count an expected strip apart from format drift.
+const StrippedAtAnnotation = "authn.krateo.io/credential-stripped-at"
+
 // RefusedError is a reader's answer when a Secret exists under the
 // credential's name and is the token's person's and actor's, but cannot serve
-// this token: its certificate is Expired, or a Mismatch. It names no Secret
-// and no identity. A Secret that is absent, or NotOwned, is reported as a
-// NotFound instead, exactly as a missing session Secret is.
+// this token: its certificate is Expired, or a Mismatch, or the person's
+// sign-in was ended (SessionEnded, SignInUndated, SignInUnreadable, #1934). It names no Secret
+// and no identity. A Secret that is absent, NotOwned or NoCredential is
+// reported as a NotFound instead, exactly as a missing session Secret is.
 type RefusedError struct {
 	Outcome Outcome
 }
 
 func (e *RefusedError) Error() string {
-	if e.Outcome == Expired {
+	switch e.Outcome {
+	case Expired:
 		return "the delegated credential has expired"
+	case SessionEnded:
+		return "the sign-in was ended after this token was issued"
+	case SignInUndated:
+		return "a sign-in was ended, and this token does not say when it was issued"
+	case SignInUnreadable:
+		return "the moment the sign-in was ended cannot be read"
 	}
 	return "the delegated credential does not match the token's groups"
 }

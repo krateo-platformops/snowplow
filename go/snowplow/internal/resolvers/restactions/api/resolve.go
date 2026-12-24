@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/itchyny/gojq"
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/endpoints"
 	"github.com/krateo-platformops/plumbing/env"
@@ -33,6 +34,7 @@ import (
 	templates "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
+	"github.com/krateo-platformops/snowplow/internal/credsecret"
 	"github.com/krateo-platformops/snowplow/internal/dynamic"
 	"github.com/krateo-platformops/snowplow/internal/pagebudget"
 	"github.com/krateo-platformops/snowplow/internal/rbac"
@@ -201,6 +203,10 @@ type ResolveOptions struct {
 //     scalar from any non-iterator path is preserved, never
 //     dropped)
 //
+// The []any appended to is this function's own, or a stage value under the same
+// name: mergeStageValue stored that one with no spare capacity, so the append
+// never writes into the list it came from.
+//
 // CONCURRENCY: `dict` is the shared serve map written by parallel iterator
 // workers; the caller MUST hold dictMu across this call (the three worker
 // error branches do — resolve.go error sites). The append is NOT internally
@@ -262,9 +268,22 @@ type resolveRun struct {
 	// without continueOnError. Written only by the orchestrator goroutine
 	// between stages (runStage after g.Wait), never by a worker.
 	failure *StageFailure
+	// notServed (#1858 review F6, not_served.go) holds the not-served
+	// candidates of every failure that can fail this resolve; notServedOther
+	// is set by any such failure that is not one. The StageFailure carries the
+	// candidates only when notServedOther is unset (finalFailure). Workers
+	// write them (recordItemErrorAs), hence notServedMu.
+	notServedMu    sync.Mutex
+	notServed      []*notServedCandidate
+	notServedOther bool
 	// narrow (#603 PR-2 SHADOW, narrow.go) records this resolve's list edges
 	// and how their calls were served; nil = plain recording.
 	narrow *narrowRun
+	// reads (#1883, read_edges.go): what this resolve read, and whether nothing
+	// can refresh the cell for one of the reads. No part of #603.
+	reads readGaps
+	// emptyPlans (#1883) is written by the stage loop only, never by a worker.
+	emptyPlans []emptyPlanTarget
 }
 
 // newResolveRun builds the per-call resolveRun. user is already resolved by
@@ -280,7 +299,8 @@ func newResolveRun(ctx context.Context, opts ResolveOptions, log *slog.Logger, u
 		authnNS:    opts.AuthnNS,
 		username:   user.Username,
 		groups:     user.Groups,
-		act:        user.Act, // #1560: credsecret.Select reads it
+		act:        user.Act,                 // #1560: credsecret.Select reads it
+		issuedAt:   credsecret.IssuedAt(ctx), // #1934
 		rc:         opts.RC,
 		provenance: opts.Provenance,
 	}
@@ -413,6 +433,7 @@ func (r *resolveRun) recordItemErrorAs(reason string, mu *sync.Mutex, itemErrs *
 		// #709 — keep the status this item recorded, so a resolve whose
 		// RESTAction filter cannot produce a value reports it (stage_failure.go).
 		itemErrs.errs[i] = newStageItemFailure(id, accumVal, itemErr)
+		r.noteFailureForNotServed(itemErr)
 	}
 }
 
@@ -425,12 +446,11 @@ func (r *resolveRun) recordItemErrorAs(reason string, mu *sync.Mutex, itemErrs *
 // bump of the per-identity forbidden sink at the same site, for the same item,
 // as the stage-error bump. external is false: nothing was dialed.
 func (r *resolveRun) recordRBACDeny(dictMu *sync.Mutex, itemErrs *stageSlots, id string, i int, call httpcall.RequestOptions, deny error) {
-	msg := deny.Error()
 	var itemErr error
 	if !call.ContinueOnError {
 		itemErr = fmt.Errorf("api %s item %d failed: %w", id, i, deny)
 	}
-	r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, canonicalForbiddenBody(msg), errSample(deny), itemErr)
+	r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, canonicalForbiddenBody(canonicalAnswerOf(deny)), errSample(deny), itemErr)
 	notePerIdentityForbidden(r.ctx, false)
 }
 
@@ -439,8 +459,9 @@ func (r *resolveRun) recordRBACDeny(dictMu *sync.Mutex, itemErrs *stageSlots, id
 // error a stage without continueOnError would carry (never, by the classifier),
 // and a bump of the per-identity definite-answer sink at the same site, for the
 // same item, as the stage-error bump. Not external: branch C's SA dial is not an
-// external touch.
-func (r *resolveRun) recordDefiniteNotFound(dictMu *sync.Mutex, itemErrs *stageSlots, id string, i int, call httpcall.RequestOptions, msg string) {
+// external touch. notFound is definiteNotFoundMessage's canonical answer.
+func (r *resolveRun) recordDefiniteNotFound(dictMu *sync.Mutex, itemErrs *stageSlots, id string, i int, call httpcall.RequestOptions, notFound canonicalAnswer) {
+	msg := notFound.msg
 	var itemErr error
 	if !call.ContinueOnError {
 		itemErr = fmt.Errorf("api %s item %d failed: %s", id, i, msg)
@@ -448,7 +469,7 @@ func (r *resolveRun) recordDefiniteNotFound(dictMu *sync.Mutex, itemErrs *stageS
 	// #1319 — its own closed code (NotFoundForRequester, a denial for the
 	// client), not the NotFound a plain 404 reads: the errorKey body is the
 	// same canonical 404 Status.
-	r.recordItemErrorAs(StageReasonNotFoundForRequester, dictMu, itemErrs, id, i, call.ErrorKey, canonicalNotFoundBody(msg), ownSample(msg), itemErr)
+	r.recordItemErrorAs(StageReasonNotFoundForRequester, dictMu, itemErrs, id, i, call.ErrorKey, canonicalNotFoundBody(notFound), ownSample(msg), itemErr)
 	notePerIdentityForbidden(r.ctx, false)
 }
 
@@ -553,11 +574,15 @@ func (r *resolveRun) resolveStageEndpoint(id string, apiCall *templates.API, uaf
 	resolved, isSA, err := r.mapper.resolveOne(r.ctx, ref)
 	if err != nil {
 		r.auditEndpointUnresolved(apiCall, ref, err)
-		// #1476 — an unchanged failure of the same ref in this cell's
-		// generation logs once at ERROR, then DEBUG (failure_log.go).
-		r.log.Log(r.ctx, FailureLogLevel(r.ctx, slog.LevelError, endpointRefTarget(id, ref), FailureClassOf(err)),
+		// #1882 — an unchanged failure logs once at ERROR, then DEBUG, although
+		// its answer is never stored (endpoint_ref_failure.go). The line names the
+		// RESTAction and the stage, never the Secret or its namespace.
+		r.log.Log(r.ctx, r.endpointRefFailureLevel(id, apiCall, ref, err),
 			"unable to resolve api endpoint reference",
-			slog.String("name", id), slog.Any("ref", ref), redact.UpstreamErr(err))
+			slog.String("name", id),
+			slog.String("restaction_namespace", r.opts.RESTActionNamespace),
+			slog.String("restaction_name", r.opts.RESTActionName),
+			redact.UpstreamErr(withoutRequestURL(err)))
 		// #1115 — the endpointRef Secret read is a network exchange of this
 		// request: if the page budget ended it, the stage outcome reads
 		// Timeout (the truncating exit's Error ranks below it).
@@ -566,6 +591,7 @@ func (r *resolveRun) resolveStageEndpoint(id string, apiCall *templates.API, uaf
 		}
 		return endpoints.Endpoint{}, false, false, stageReturn
 	}
+	r.endpointRefResolved(id, apiCall, ref) // #1882: its next failure is a new one
 	// A nil ref resolved to the ctx-carried SA endpoint (isSA) or the per-user
 	// clientconfig: both are held. A named ref carries its own credential
 	// (resolveOne reports isSA only for a nil ref).
@@ -607,7 +633,7 @@ func stageHoldsCredential(uafActive bool, ref *templates.Reference) bool {
 // stage ignores its endpointRef, but naming one is still refused). Same
 // truncating posture as any endpoint-resolve failure (R-2 stageReturn); nothing
 // was read or dialed. The Secret name embeds a username, so it is not logged,
-// in clear or as a label (#1192).
+// in clear or as a label (#1192), nor is its namespace (#1882).
 func (r *resolveRun) refuseStageEndpointRef(id string, apiCall *templates.API) (refused bool) {
 	ref, templated := r.evalEndpointRef(apiCall.EndpointRef)
 	r.stageRef = ref
@@ -622,7 +648,8 @@ func (r *resolveRun) refuseStageEndpointRef(id string, apiCall *templates.API) (
 			slog.String("name", id),
 			slog.String("provenance", provenanceLabel(r.opts.Provenance)),
 			slog.Bool("templated", templated),
-			slog.String("namespace", ref.Namespace))
+			slog.String("restaction_namespace", r.opts.RESTActionNamespace),
+			slog.String("restaction_name", r.opts.RESTActionName))
 		return true
 	}
 	return false
@@ -665,7 +692,8 @@ func (r *resolveRun) evalEndpointRef(ref *templates.Reference) (*templates.Refer
 	if jqErr != nil {
 		bumpNondialJQError(nondialEndpointRefName)
 		r.log.Debug("endpoint_ref.name.jq_error",
-			slog.String("ref_name", ref.Name),
+			slog.String("restaction_namespace", r.opts.RESTActionNamespace),
+			slog.String("restaction_name", r.opts.RESTActionName),
 			redact.UpstreamErr(jqErr),
 		)
 		rendered = jqErr.Error() // byte-identical to evalJQ's pre-#341 swallow value
@@ -751,32 +779,22 @@ func (r *resolveRun) recordStageFailure(id string, apiCall *templates.API, msg s
 // the WARN that dominates the healthy-cluster firehose. The stage's dict[id]
 // stays unset.
 func (r *resolveRun) emptyPlan(id string, apiCall *templates.API) {
-	// #279 C3 empty-fan fix: with zero request options the per-item edge-3
-	// recorder below (the `for i := range tmp` loop) never runs, so the
-	// fanned GVR's (gvr, ns, "*") LIST edge is never recorded and a later CR
-	// ADD of that GVR dirty-marks nothing → stale-negative. The target GVR is
-	// STATIC in the path template even with 0 items, so record the LIST edge
-	// from the skeleton here. ParseAPIServerListDepSkeleton returns ok=false
-	// on a templated version/resource → we skip and leave that residual to
-	// the #285 seed re-walk fence. Same guards as the edge-3 loop (L1 key
-	// present, cache on, GET) + nil-safe cache.Global() per the #277
-	// ensureInformer seam. Scope: cures the own-GVR list-then-get-each fan; a
-	// cross-GVR iterator's invalidation is the source stage's own LIST edge.
+	// #1883 (was #279 C3) — no request, no read: the stage's output depends on what
+	// its plan was computed from, not on its target. The target's list edge is
+	// recorded only when a read of this resolve cannot refresh the cell itself, which
+	// is known when the last stage has run (settleEmptyPlans). The target is known
+	// here only when the path template names it statically:
+	// ParseAPIServerListDepSkeleton returns ok=false on a templated
+	// version/resource/namespace, and that residual stays with the #285 seed re-walk
+	// fence. The informer registration is unconditional: the stage
+	// reads the list as soon as its iterator yields something.
 	if l1Key := cache.L1KeyFromContext(r.ctx); l1Key != "" && !cache.Disabled() &&
 		ptr.Deref(apiCall.Verb, http.MethodGet) == http.MethodGet {
 		if gvr, ns, ok := cache.ParseAPIServerListDepSkeleton(apiCall.Path); ok {
-			// #603 PR-2 — no call serves this edge, so it widens at commit.
-			r.recordListEdge(id, l1Key, gvr, ns)
 			if rw := cache.Global(); rw != nil {
 				rw.EnsureResourceTypeFor(r.ctx, gvr)
 			}
-			r.log.Debug("dep.recorded",
-				slog.String("subsystem", "cache"),
-				slog.String("edge_type", "emptyFanSkeleton"),
-				slog.String("gvr", gvr.String()),
-				slog.String("ns", ns),
-				slog.String("l1_key", l1Key),
-			)
+			r.emptyPlans = append(r.emptyPlans, emptyPlanTarget{id, gvr, ns})
 		}
 	}
 	r.log.Debug("empty request options for http call", slog.Any("name", id))
@@ -895,6 +913,8 @@ type stageCtx struct {
 	wireVerbose bool
 	ep          endpoints.Endpoint
 	calls       []httpcall.RequestOptions
+	// filterCode is the stage's filter, compiled once for all its items (#1915).
+	filterCode func() (*gojq.Code, error)
 	// thirdPartyDial: this stage's dial carries nothing of the requester, so a
 	// touch of it may qualify for the external-TTL opt-in (#1221, runStage).
 	thirdPartyDial bool
@@ -1012,6 +1032,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		out:         dict,
 		dict:        dict,
 		filter:      apiCall.Filter,
+		filterCode:  sc.filterCode,
 		uaf:         apiCall.UserAccessFilter,
 		apiCallName: apiCall.Name,
 		// PURE request extras (NOT dict — dict has accumulated upstream stage
@@ -1102,6 +1123,9 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 	// diverge from what the schema advertises. (Before the flip, the apiserver
 	// injected non-nil true on every omit, so this fallback was inert.)
 	resolve := ptr.Deref(apiCall.Resolve, false)
+	if resolve {
+		r.reads.note(readGapNested) // #1883
+	}
 
 	// feedRawOrResolved feeds the dispatched RAW envelope bytes downstream,
 	// UNLESS the step is a resolve:true direct-path RA/widget GET — in which
@@ -1199,11 +1223,13 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			uafContent := apiCall.UserAccessFilter != nil && r.opts.Provenance != ProvenanceCallerSupplied
 			gatedVal, served, ok, fallCtx, cerr := apistageContentServe(gctx, r.apistageStore, call, uafContent)
 			if isRegateDenied(cerr) {
+				r.noteRefusedList(gctx, id, call) // #1883: refused from the RBAC rules, so no edge
 				// #961 — the requester may not make this LIST: the same answer,
 				// through the same recording, as the apiserver's 403.
 				r.recordServedListDeny(dictMu, itemErrs, id, i, call, cerr, "apistage-content")
 				return nil
 			}
+			r.recordReadEdge(gctx, id, call)
 			if cerr != nil {
 				// #710 PR-2a (D1) — the call's content fill was not admitted under
 				// the memory ceiling before its deadline: an honest per-item stage
@@ -1311,11 +1337,13 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			// own (dispatchOneCall's local), never a peer's.
 			gctx = fallCtx
 		} else if raw, served, fallCtx, denied := dispatchViaInformer(gctx, call); denied != nil {
+			r.noteRefusedList(gctx, id, call) // #1883
 			// #961 — the requester may not make this LIST: the same answer,
 			// through the same recording, as the apiserver's 403.
 			r.recordServedListDeny(dictMu, itemErrs, id, i, call, denied, "informer")
 			return nil
 		} else if served {
+			r.recordReadEdge(gctx, id, call)
 			// Informer-served bytes are in memory — feed direct
 			// (Ship 0.30.128 P-CORE-1 — no io.ReadAll copy). For a
 			// resolve:true direct-path RA/widget GET, feedRawOrResolved
@@ -1339,14 +1367,23 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			)
 			return nil
 		} else {
+			r.recordReadEdge(gctx, id, call)
 			gctx = fallCtx // #988 — the pivot's fall-through reason (see above)
 		}
+	} else {
+		r.recordReadEdge(gctx, id, call) // no serving path of snowplow's own: nothing here can refuse it
 	}
 
 	// #1668 — the informer pivot's get-miss: a servable informer that does not
 	// hold the named object settles the read itself (authorize, then 404 or 403)
 	// through the one shared decision, with no dial. See absence_answer.go.
 	if r.answerAbsenceFromInformer(gctx, dictMu, itemErrs, id, i, call) {
+		return nil
+	}
+
+	// #1882 — the type itself is not installed: an answer, with no dial, stored under
+	// continueOnError. See not_installed.go.
+	if r.answerNotInstalled(gctx, apiCall, dictMu, itemErrs, id, i, call) {
 		return nil
 	}
 
@@ -1402,8 +1439,9 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			// previous round at DEBUG (failure_log.go). Every occurrence is
 			// still counted where it is recorded below (predial_total{denied},
 			// the stage-error and per-identity sinks).
+			noteNotFoundErr(gctx, call, ierr) // #1882
 			regateDenied := isRegateDenied(ierr)
-			var definiteNF string
+			var definiteNF canonicalAnswer
 			var isDefiniteNF bool
 			if !regateDenied {
 				definiteNF, isDefiniteNF = classifyAuthorizedNotFound(call, ierr)
@@ -1414,6 +1452,13 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 				failLevel = expectedDenyLevel(r.ctx, stageFailureTarget(id, call.Path))
 			case isDefiniteNF:
 				failLevel = slog.LevelDebug
+			case stageReadNotServed(r.ctx, ierr):
+				// #1858 — the resolve's caller consumes the not-served answer
+				// and discovery says the read's type is not served
+				// (not_served.go): an answer about the cluster, not a fault,
+				// so INFO (below the production floor), not ERROR. A caller
+				// that does not consume it (a live request) asks nothing.
+				failLevel = FailureLogLevel(r.ctx, slog.LevelInfo, stageFailureTarget(id, call.Path), FailureClassOf(ierr))
 			default:
 				failLevel = FailureLogLevel(r.ctx, slog.LevelError, stageFailureTarget(id, call.Path), FailureClassOf(ierr))
 			}
@@ -1517,8 +1562,20 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 	// plumbing TLS path and mask the error behind a second x509 failure) —
 	// we surface it via recordItemError exactly as an httpcall.Do
 	// StatusFailure (ContinueOnError / ErrorKey honoured).
-	if raw, served, derr := dispatchViaDiscovery(gctx, call); served || derr != nil {
-		dispatch := "discovery"
+	//
+	// #1896 — first from what snowplow watches (discovery_answer.go): then the page has a
+	// dependency on it.
+	dispatch := "discovery-watched"
+	raw, done := r.answerDiscovery(gctx, apiCall, dictMu, itemErrs, id, i, call)
+	if done {
+		return nil
+	}
+	served, derr := raw != nil, error(nil)
+	if !served {
+		dispatch = "discovery"
+		raw, served, derr = dispatchViaDiscovery(gctx, call)
+	}
+	if served || derr != nil {
 		if derr != nil {
 			derr = redact.ErrorURL(derr) // #1481, as for the internal dispatch above
 			// #1476 — an unchanged repeat in the cell's generation logs at
@@ -1810,6 +1867,9 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 	}
 
 	if res.Status == response.StatusFailure {
+		if res.Code == http.StatusNotFound && fetchErr == nil {
+			noteUnexplainedNotFound(gctx, call) // #1882
+		}
 		// #681 F2 — the apiserver's typed 403 Forbidden on the requester's OWN
 		// dial of an apiserver read: a per-identity forbidden. Its message names
 		// the requester, so it is replaced by the identity-free canonical body
@@ -1827,8 +1887,12 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		// failure unchanged since the cell's previous round DEBUG
 		// (failure_log.go). Every occurrence is still recorded and counted
 		// below.
-		ownDenied, isOwnDenied := classifyOwnDialForbidden(gctx, apiCall, call, res)
-		ownNotFound, isOwnNotFound := classifyOwnDialNotFound(gctx, apiCall, call, res)
+		// #1811 — each answer is rebuilt from the request's coordinates: its
+		// body (with the object it names) is recorded below, and everywhere
+		// else only its canonical text is read.
+		ownDeniedAns, isOwnDenied := classifyOwnDialForbidden(gctx, apiCall, call, res)
+		ownNotFoundAns, isOwnNotFound := classifyOwnDialNotFound(gctx, apiCall, call, res)
+		ownDenied, ownNotFound := ownDeniedAns.msg, ownNotFoundAns.msg
 		var failLevel slog.Level
 		switch {
 		case isOwnDenied:
@@ -1892,10 +1956,10 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		}
 		// F2 / N1 (classified above): the identity-free canonical bodies.
 		if isOwnDenied {
-			accumVal, bumpMsg, bump = canonicalForbiddenBody(ownDenied), ownDenied, ownSample(ownDenied)
+			accumVal, bumpMsg, bump = canonicalForbiddenBody(ownDeniedAns), ownDenied, ownSample(ownDenied)
 		}
 		if isOwnNotFound {
-			accumVal, bumpMsg, bump = canonicalNotFoundBody(ownNotFound), ownNotFound, ownSample(ownNotFound)
+			accumVal, bumpMsg, bump = canonicalNotFoundBody(ownNotFoundAns), ownNotFound, ownSample(ownNotFound)
 		}
 		var itemErr error
 		if !call.ContinueOnError {
@@ -1927,6 +1991,9 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		r.recordItemErrorAs(reason, dictMu, itemErrs, id, i, call.ErrorKey, accumVal, bump, itemErr)
 		if isOwnDenied || isOwnNotFound {
 			notePerIdentityForbidden(r.ctx, true)
+		}
+		if isOwnDenied && !refusedByRBACToo(gctx, call) {
+			r.reads.note(readGapApiserverRefused) // #1883: an empty plan of this resolve keeps its target's edge
 		}
 		// Fall through to the success-log line (preserves
 		// pre-0.30.95 behaviour where the
@@ -2246,9 +2313,8 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 	// inline). gctx flows into httpcall.Do so the first hard-error
 	// cancels in-flight peers when ContinueOnError=false.
 	//
-	// Edge type 3 dep-recording stays INLINE before g.Go (per the
-	// 0.30.94 contract — sync.Map under the hood, safe to call from
-	// the parent goroutine, no need to record from inside the worker).
+	// Edge type 3 dep-recording runs in the item's worker (#1883,
+	// read_edges.go); every write it makes is safe from concurrent items.
 	//
 	// The success-branch log's `depth` field is computed by
 	// depthForLog (support.go) — a mapDepth full-tree walk of dict.
@@ -2316,6 +2382,7 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 		wireVerbose: wireVerbose,
 		ep:          ep,
 		calls:       tmp,
+		filterCode:  stageFilterCode(apiCall.Filter),
 		// #1221 — PROVENANCE, never endpoint shape: a held credential is the SA or
 		// the requester's own clientconfig, and #1025 keeps a named ref off every
 		// per-user credential, so not held is a named endpoint's own credential. A
@@ -2336,43 +2403,15 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 		}
 		call := tmp[i]
 
-		// Edge type 3 dep recording — see 0.30.94 ship for full
-		// rationale. cache.Deps() is sync.Map-backed; idempotent
-		// LoadOrStore; safe from this (parent-goroutine) site — kept
-		// INLINE here (NOT inside the worker) so its dep.recorded Debug
-		// line preserves its pre-extraction emit order.
-		//
-		// Ship F1 (0.30.119): the dep edge attaches to whatever L1
-		// key the request path threaded (the per-user resolved-output
-		// key). The CONTENT-keyed api-stage entry records its OWN dep
-		// edge inside the worker, keyed by the per-call content key
-		// (gvr,ns,[name]) — so an informer event on a K8s call's GVR
-		// dirty-marks the matching content entry and the refresher
-		// re-dispatches that one call.
-		if l1Key := cache.L1KeyFromContext(r.ctx); l1Key != "" && !cache.Disabled() {
-			if ptr.Deref(call.Verb, http.MethodGet) == http.MethodGet {
-				gvr, ns, name, parseOK := cache.ParseAPIServerPathToDep(call.Path)
-				// #603: tracked by COVERAGE (narrow.go (a')): an edge, on a stage
-				// that targets this cluster.
-				r.noteCoverage(gvr, parseOK && targetsOwnCluster(gctx))
-				if parseOK {
-					if name == "" {
-						r.recordListEdge(id, l1Key, gvr, ns) // #603 PR-2: narrowable
-					} else {
-						cache.Deps().Record(r.ctx, l1Key, gvr, ns, name)
-					}
-					r.log.Debug("dep.recorded",
-						slog.String("subsystem", "cache"),
-						slog.String("edge_type", "innerCall"),
-						slog.String("gvr", gvr.String()),
-						slog.String("ns", ns),
-						slog.String("name", name),
-						slog.String("l1_key", l1Key),
-					)
-				}
-			} else {
-				r.noteCoverage(schema.GroupVersionResource{}, false) // #603: a write has no edge
-			}
+		// Edge type 3 dep recording (the per-call edge under the L1 key the
+		// request path threaded) runs in the item's worker since #1883, once the
+		// serving path has answered: a list refused to the requester is not a
+		// dependency (read_edges.go, which also proves that recording after the
+		// read loses no event). The CONTENT-keyed api-stage entry records its OWN
+		// edge in the content layer (Ship F1, 0.30.119).
+		if l1Key := cache.L1KeyFromContext(r.ctx); l1Key != "" && !cache.Disabled() &&
+			ptr.Deref(call.Verb, http.MethodGet) != http.MethodGet {
+			r.noteCoverage(schema.GroupVersionResource{}, false) // #603: a write has no edge
 		}
 
 		// i is captured explicitly (per-iteration under Go 1.22+ loop
@@ -2409,12 +2448,8 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 	}
 	if requestGone {
 		// The stage did not run every item: a truncating exit, like the
-		// hard-error one above, and a stage error for the Put gates, so the
-		// partial result of a request nobody waits for is never stored. Not a
-		// stage failure for the caller (ResolveWithFailure: a caller
-		// cancellation is not one).
-		r.taintNarrow() // #603 PR-2: an errored resolve never narrows its list edges
-		r.stageErrSink.Bump(id, "the request ended before every item was dispatched")
+		// hard-error one above. Not a stage failure for the caller
+		// (ResolveWithFailure: a caller cancellation is not one).
 		r.log.Debug("api stage stopped: the request ended before every item was dispatched",
 			slog.String("name", id), slog.Int("items", len(tmp)))
 		stageTiming.IteratorElapsedMs = time.Since(iterStart).Milliseconds()
@@ -2589,6 +2624,7 @@ func resolveStages(ctx context.Context, opts ResolveOptions) (map[string]any, *S
 	// #603 SHADOW — this resolve registers with its L1 key's scope, which decides
 	// its list edges at the key's terminal Put (narrow.go).
 	r.narrow = newNarrowRun(r)
+	defer r.settleEmptyPlans() // #1883
 	r.outcomes = claimStageOutcomes(ctx)
 	r.outcomes.register(names)
 	// Each api stage runs through runStage in topological order. runStage
@@ -2620,14 +2656,16 @@ func resolveStages(ctx context.Context, opts ResolveOptions) (map[string]any, *S
 		// nothing: it never enters runStage (no endpoint, no workers).
 		if a := apiMap[id]; a != nil && a.Access != nil {
 			if r.runAccessStage(id, a) {
-				return r.dict, r.failure
+				r.recordStageStopped(id)
+				r.noteFailureForNotServed(nil)
+				return r.dict, r.finalFailure()
 			}
 			continue
 		}
 		if r.runStageTraced(id, apiMap) {
 			// A truncating exit: this stage failed (its own item errors, if
 			// any, already carry a more specific reason).
-			r.taintNarrow() // #603 PR-2
+			r.recordStageStopped(id)
 			// (runStageTraced recorded the stage's Error reason before ending its span.)
 			// #709 — a truncating exit is a failure of this stage whatever its
 			// continueOnError says. Reported by class only: the endpoint error
@@ -2638,7 +2676,8 @@ func resolveStages(ctx context.Context, opts ResolveOptions) (map[string]any, *S
 				r.failure = &StageFailure{Stage: id, Code: http.StatusInternalServerError,
 					Reason: string(response.StatusReasonInternalError), Message: "the stage could not be executed"}
 			}
-			return r.dict, r.failure
+			r.noteFailureForNotServed(nil) // #1858 F6: a truncation is not a candidate
+			return r.dict, r.finalFailure()
 		}
 	}
 
@@ -2656,7 +2695,57 @@ func resolveStages(ctx context.Context, opts ResolveOptions) (map[string]any, *S
 	// per-serve O(nodes) full-tree traversal (perf win).
 	//delete(dict, "slice")
 
-	return r.dict, r.failure
+	return r.dict, r.finalFailure()
+}
+
+// stageStoppedMsg is the stage-error text of a truncating exit: fixed, because
+// the cause (an endpoint error can name a credential Secret) is in the log line
+// the exit already wrote.
+const stageStoppedMsg = "the resolve stopped at this stage; the stages after it did not run"
+
+// recordStageStopped records the stage error of a truncating exit (#1902), for
+// every such exit at once: the request ended before the stage or during its
+// items, its endpoint could not be read, or a response could not be handled. The
+// stages after it never ran, so what the resolve returns is not the answer: with
+// no stage error a filter that tolerates the missing stages turns it into one,
+// and it is stored with no edge on anything those stages would have read. The
+// stage error is what every Put gate declines on (cache.PutGateVerdict).
+//
+// abortedResolve does not come here: it ran no stage at all, for a reason its
+// Aborted outcome names, and storing that is the published contract (#904).
+func (r *resolveRun) recordStageStopped(id string) {
+	r.taintNarrow() // #603 PR-2: an errored resolve never narrows its list edges
+	r.stageErrSink.Bump(id, stageStoppedMsg)
+}
+
+// noteFailureForNotServed records one failure that can fail this resolve: its
+// not-served candidates, or (none, or err nil: a failure no read answered) the
+// fact that some failure is not one (#1858 review F6).
+func (r *resolveRun) noteFailureForNotServed(err error) {
+	cands := candidatesOf(err)
+	r.notServedMu.Lock()
+	defer r.notServedMu.Unlock()
+	if len(cands) == 0 {
+		r.notServedOther = true
+		return
+	}
+	r.notServed = append(r.notServed, cands...)
+}
+
+// finalFailure is the resolve's StageFailure, carrying the not-served
+// candidates only when every failure that can fail the resolve is one.
+func (r *resolveRun) finalFailure() *StageFailure {
+	if r.failure == nil {
+		return nil
+	}
+	r.notServedMu.Lock()
+	defer r.notServedMu.Unlock()
+	if r.notServedOther {
+		r.failure.notServed = nil
+	} else {
+		r.failure.notServed = r.notServed
+	}
+	return r.failure
 }
 
 // discoverGroupResourcesFn is the package-private indirection over
@@ -2764,8 +2853,8 @@ func lazyRegisterInnerCallPaths(ctx context.Context, log *slog.Logger, opts []ht
 		//     Resources synchronously. One-shot apiserver discovery
 		//     enumerates every CRD-backed resource in `grp`, calls
 		//     EnsureResourceType for each (spawning composition
-		//     informers), and fires the FD1 dirty-mark chain via
-		//     Deps().OnResourceTypeAvailable for genuinely-new GVRs.
+		//     informers). The cells that depend on a new type are marked
+		//     once it is watched (cache/type_watched.go).
 		//     Replaces the deleted CRD-informer event-driven backplane
 		//     (Ship 0 walker-spawn + the pre-v6 CRD-watch file).
 		//     Soft-fails: a

@@ -44,6 +44,7 @@ func e912Produce(ctx context.Context) {
 	PerIdentityForbiddenSinkFromContext(ctx).BumpExternal()
 	ExternalTouchedSinkFromContext(ctx).Bump()
 	ExternalTouchedSinkFromContext(ctx).MarkDeclaredWrite()
+	ExternalTouchedSinkFromContext(ctx).MarkRequesterIdentity()
 	BumpUAFTouched(ctx)
 }
 
@@ -58,6 +59,8 @@ func e912Same(t *testing.T, label string, got, want e912Sinks) {
 		t.Errorf("%s: forbidden %d/%d, want %d/%d", label, got.forb.Stage(), got.forb.External(), want.forb.Stage(), want.forb.External())
 	case got.ext.Count() != want.ext.Count(), got.ext.DeclaredWrite() != want.ext.DeclaredWrite():
 		t.Errorf("%s: external %d declaredWrite=%v, want %d/%v", label, got.ext.Count(), got.ext.DeclaredWrite(), want.ext.Count(), want.ext.DeclaredWrite())
+	case got.ext.RequesterIdentity() != want.ext.RequesterIdentity():
+		t.Errorf("%s: requesterIdentity=%v, want %v", label, got.ext.RequesterIdentity(), want.ext.RequesterIdentity())
 	case got.uaf.Count() != want.uaf.Count():
 		t.Errorf("%s: uaf %d, want %d", label, got.uaf.Count(), want.uaf.Count())
 	case GenuineExternal(got.ext, got.forb) != GenuineExternal(want.ext, want.forb):
@@ -82,7 +85,7 @@ func TestIssue912_E1_E2_ReplayEqualsTheProducersBumps(t *testing.T) {
 	hitCtx, hit := e912Fresh()
 	capture.Effects().Replay(hitCtx)
 	e912Same(t, "E2 replay", hit, ref)
-	if !hit.ext.DeclaredWrite() || hit.uaf.Count() == 0 || hit.stage.Count() == 0 {
+	if !hit.ext.DeclaredWrite() || !hit.ext.RequesterIdentity() || hit.uaf.Count() == 0 || hit.stage.Count() == 0 {
 		t.Fatalf("E2: the replay lost an effect: %+v", capture.Effects())
 	}
 
@@ -108,7 +111,7 @@ func TestIssue912_E3_MemoCarriesTheEffects(t *testing.T) {
 	}
 	hitCtx, hit := e912Fresh()
 	PutGateEffects{}.Replay(hitCtx)
-	if hit.stage.Count()+hit.forb.Stage()+hit.ext.Count()+hit.uaf.Count() != 0 || hit.ext.DeclaredWrite() {
+	if hit.stage.Count()+hit.forb.Stage()+hit.ext.Count()+hit.uaf.Count() != 0 || hit.ext.DeclaredWrite() || hit.ext.RequesterIdentity() {
 		t.Fatal("E3: the zero PutGateEffects replayed an effect")
 	}
 }

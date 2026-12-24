@@ -62,11 +62,11 @@ func (e *k1062Env) hit(t *testing.T) { t.Helper(); e.hitAs(t, "") }
 // hitAs is the armed hit write point for the requester subject.
 func (e *k1062Env) hitAs(t *testing.T, subject string) {
 	t.Helper()
-	entry, ok := e.c.GetNoTouch(e.key)
-	if !ok {
+	entry, hit := e.c.GetReportingMiss(e.key)
+	if hit.Miss != LookupHit {
 		t.Fatalf("PRECONDITION: the cell is not resident")
 	}
-	NoteStaleHit(context.Background(), e.key, entry, func(context.Context) string { return subject })
+	NoteStaleHit(context.Background(), e.key, entry, hit, func(context.Context) string { return subject })
 }
 
 func noFrameWithin(t *testing.T, st RefreshStream, d time.Duration) bool {
@@ -396,13 +396,14 @@ func TestIssue1062_LAZY_TheRequesterDigestIsDerivedOnlyForAStaleServe(t *testing
 	e := newK1062(t)
 	calls := 0
 	subjectOf := func(context.Context) string { calls++; return "user:lazy" }
-	entry, _ := e.c.GetNoTouch(e.key)
-	NoteStaleHit(context.Background(), e.key, entry, subjectOf) // clean cell
+	entry, hit := e.c.GetReportingMiss(e.key)
+	NoteStaleHit(context.Background(), e.key, entry, hit, subjectOf) // clean cell
 	if calls != 0 {
 		t.Fatalf("LAZY RED: a fresh hit derived the requester digest %d time(s), want 0", calls)
 	}
 	e.mark()
-	NoteStaleHit(context.Background(), e.key, entry, subjectOf) // dirty cell
+	entry, hit = e.c.GetReportingMiss(e.key)
+	NoteStaleHit(context.Background(), e.key, entry, hit, subjectOf) // dirty cell
 	if calls != 1 || k1062Layer(t, StaleLayerL1).Open != 1 {
 		t.Fatalf("LAZY: a stale hit derived the digest %d time(s) (want 1), open=%d", calls, k1062Layer(t, StaleLayerL1).Open)
 	}

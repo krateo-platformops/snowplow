@@ -16,9 +16,10 @@
 //     mid-resolve). The window STAYS OPEN from the original mark: that Put does not
 //     sample, the next clean Put does;
 //   - evicted — the cell left the store while dirty (DELETE, TTL/LRU/max-age,
-//     #444 no-representative, a refused ReplaceIfGen);
+//     #444 no-representative, a confirmed 404 of its own object);
 //   - declined — the refresh returned without a Put (stage error, external, UAF,
-//     sensitive, empty full, unsupported kind, suppressed, no handler);
+//     sensitive, empty full, unsupported kind, suppressed, no handler), or its Put
+//     was refused while the cell stayed;
 //   - dropped — the poison-pill bound gave up on the key.
 //
 // A retried error and a rate-floor deferral keep the window open: both are part
@@ -60,9 +61,10 @@
 // "Declined" is derived: a nil error with no Put outcome and the cell still
 // resident.
 //
-// CUSTOMER HOT PATH. noteServeWhileDirty runs inside ResolvedCacheStore.Get on a
-// HIT, after c.mu is released: one sync.Map Load (and nothing else when the cell
-// is clean). Get is the one funnel every hit_total-counted hit goes through, so
+// CUSTOMER HOT PATH. A hit reads its mark once, in the critical section that takes
+// the entry (getCore, #1972): one sync.Map Load. noteServeWhileDirty counts it after
+// c.mu is released, and the serve label and the stale-push ledger use the same
+// answer. Get is the one funnel every hit_total-counted hit goes through, so
 // stale_served_total and hit_total share a denominator by construction.
 //
 // TWO CONSERVATIVE BIASES (both over-report, never under-report):

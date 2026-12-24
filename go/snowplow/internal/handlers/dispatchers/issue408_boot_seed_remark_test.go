@@ -109,6 +109,7 @@ func TestIssue408_PreReadyzBootSeed_DepEventWhileNonResident_PlainPutRemarksOnce
 			t.Cleanup(cache.ResetPhase1DoneForTest)
 			quietLoggingE(t)
 			a1BuildTwoTenantWatcher(t)
+			watchFirst(t, h1WidgetGVR, h1RAGVR) // the walk before the seed has read both
 			widgetKey, raKey, handle, _, _ := s394Keys(t)
 			rec := newI408RemarkRecorder(t)
 
@@ -203,6 +204,9 @@ func TestIssue408_PreReadyzWidgetContentBoot_DepEventRemarksOnce(t *testing.T) {
 	t.Cleanup(cache.ResetPhase1DoneForTest)
 	quietLoggingE(t)
 	a1BuildTwoTenantWatcher(t)
+	// The walk stores this cell. What it stores before a type's first list has arrived is
+	// refreshed once by that type's event (#1787); this arm is about a type that is watched.
+	watchFirst(t, h1WidgetGVR)
 	rec := newI408RemarkRecorder(t)
 
 	key, _ := widgetContentL1Key(h1WidgetGVR, h1NS, h1WName, -1, -1)

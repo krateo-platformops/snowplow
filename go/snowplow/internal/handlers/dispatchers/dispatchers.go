@@ -12,16 +12,20 @@ import (
 	"net/http"
 
 	"github.com/krateo-platformops/plumbing/endpoints"
+	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	idynamic "github.com/krateo-platformops/snowplow/internal/dynamic"
 	"github.com/krateo-platformops/snowplow/internal/redact"
 	"k8s.io/client-go/rest"
 )
 
+// All maps each resolver route key (templatesv1.RouteKey) to its handler. A key
+// it does not hold has no resolve handler: the /call falls through to the raw
+// apiserver passthrough.
 func All() map[string]http.Handler {
 	return map[string]http.Handler{
-		"restactions.templates.krateo.io": RESTAction(),
-		"widgets.templates.krateo.io":     Widgets(),
+		templatesv1.RouteRESTActions: RESTAction(),
+		templatesv1.RouteWidgets:     Widgets(),
 	}
 }
 

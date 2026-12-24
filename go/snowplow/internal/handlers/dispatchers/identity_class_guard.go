@@ -65,8 +65,8 @@ func identityClassDrift(ctx context.Context, inputs *cache.ResolvedKeyInputs, us
 	// No separate first-match BindingUID re-evaluation: BindingUID is a function
 	// of (the binding set, the roles those bindings reference, the cell's fixed
 	// coordinates). An unchanged binding set rules out the first; any rules change
-	// on a referenced role bumps the per-subject RBACSubGen of every subject of the
-	// referencing bindings (#257 onRoleRulesChanged) — rotating the key above.
+	// on a referenced role moves the per-subject RBACSubGen of every subject of the
+	// referencing bindings in the same publish (cache/rbac_role_rotation.go).
 	_ = ctx
 	return ""
 }
@@ -169,6 +169,31 @@ func identityClassDriftCtx(ctx context.Context, inputs *cache.ResolvedKeyInputs)
 		return "no_identity"
 	}
 	return identityClassDrift(ctx, inputs, ui.Username, ui.Groups)
+}
+
+func init() {
+	// #1724 — the orphan drop at a key-rotating RBAC event asks the refresher's
+	// own question (#444), at the event instead of at the cell's next dependency
+	// change: is any identity in the cell's key class NOW? The recorded
+	// representative, else the canonical group representative or a recent hitter
+	// (repickRepresentative). None: no request can derive this key again, so the
+	// cell is dropped rather than left resident and refreshed for nobody.
+	cache.RegisterOrphanPredicate(orphanPredicate)
+}
+
+// orphanPredicate is the class test the orphan drop runs at a rotation event.
+// Its reach is the RECORDED identities (the representative, the canonical group
+// representative, the recent hitters): an identity that shares the cell but was
+// never recorded is not asked, so a cell only it still reaches is dropped and its
+// next request refills it once. The refresher's #444 re-pick has exactly the same
+// reach, so this changes WHEN such a cell is evicted, never WHICH (#1724).
+func orphanPredicate(in *cache.ResolvedKeyInputs, entry *cache.ResolvedEntry) bool {
+	ctx := context.Background()
+	if identityClassDrift(ctx, in, in.RepresentativeUsername, in.RepresentativeGroups) == "" {
+		return false
+	}
+	_, _, _, ok := repickRepresentative(ctx, in, entry)
+	return !ok
 }
 
 // errRepresentativeDriftedMidRefresh is returned when the representative's RBAC

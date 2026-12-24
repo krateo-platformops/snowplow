@@ -38,7 +38,8 @@
 // token was presented, jwtutil's typed validation error, the validated
 // token's groups and `act` (the same input credsecret.Select chose the Secret
 // from), and, for a delegated token, what endpoints.CheckDelegatedCredential
-// said of its Secret (#1560) — never from the request body or an upstream
+// said of its Secret (#1560), and what endpoints.CheckValidAfter said of the
+// token's `iat` (#1934) — never from the request body or an upstream
 // answer. A failure that is OUR fault
 // stays a non-401 without a cause: an unresolvable signing key is plumbing's
 // 503, a credential re-read that failed for any reason but NotFound (403, 5xx)
@@ -105,6 +106,11 @@ const (
 	// (endpoints.DelegatedCredentialMismatch). The client exchanges again
 	// (#1560).
 	CauseDelegatedCredentialMismatch = "DelegatedCredentialMismatch"
+	// CauseSessionEnded — a valid token issued before the person's sign-in was
+	// ended (authn#260, #1934), or one nobody can compare with that moment: it
+	// has no `iat`, or the moment cannot be read. Whatever kind of token it is,
+	// a new sign-in is needed; the name is authn's for the same refusal.
+	CauseSessionEnded = "SessionEnded"
 )
 
 // stepUpChallenge is the RFC 9470 step-up challenge, bare: no acr_values, no
@@ -142,6 +148,7 @@ var preDispatchCauses = map[string]preDispatchCause{
 		invalidTokenChallenge},
 	CauseDelegatedCredentialMismatch: {"the delegated credential has expired or does not match the token; exchange the token again",
 		invalidTokenChallenge},
+	CauseSessionEnded: {"the sign-in was ended; log in again", invalidTokenChallenge},
 }
 
 type credentialStatusCause struct {

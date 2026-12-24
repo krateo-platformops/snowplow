@@ -54,8 +54,8 @@ var widgetParityGVR = schema.GroupVersionResource{Group: "widgets.templates.krat
 // inline spec.apiRef.extras, published as cache.Global() for the test. When
 // inlineApiRefExtras is nil the widget is seeded with no inline block. When
 // seedWidget is false the widget CR is omitted (ARM 5 fail-closed: objects.Get
-// finds nothing).
-func buildWidgetParityWatcher(t *testing.T, seedWidget bool, inlineApiRefExtras map[string]any) {
+// finds nothing). declared is the widget's spec.keyExtras (#1871).
+func buildWidgetParityWatcher(t *testing.T, seedWidget bool, inlineApiRefExtras map[string]any, declared ...string) {
 	t.Helper()
 	t.Setenv("CACHE_ENABLED", "true")
 	t.Setenv("RESOLVED_CACHE_ENABLED", "true")
@@ -96,6 +96,13 @@ func buildWidgetParityWatcher(t *testing.T, seedWidget bool, inlineApiRefExtras 
 				"extras":    inlineApiRefExtras,
 			}
 		}
+		if len(declared) > 0 {
+			names := make([]any, len(declared))
+			for i, d := range declared {
+				names[i] = d
+			}
+			spec["keyExtras"] = names
+		}
 		w := &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "widgets.templates.krateo.io/v1beta1",
 			"kind":       "Panel",
@@ -123,6 +130,7 @@ func buildWidgetParityWatcher(t *testing.T, seedWidget bool, inlineApiRefExtras 
 	// (C64-6) rather than falling through to a (non-existent) apiserver.
 	_, _ = rw.EnsureResourceType(widgetParityGVR)
 	_ = rw.WaitForCacheSync(ctx, 5*time.Second)
+	rw.WaitQuietForTest(t) // the RBAC handlers know the first LISTs: none of them moves a key later
 	cache.RebuildRBACSnapshotForTest(rw)
 	prev := cache.Global()
 	cache.SetGlobal(rw)

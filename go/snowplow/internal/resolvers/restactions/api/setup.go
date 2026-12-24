@@ -425,6 +425,12 @@ func rawPath(path string) string {
 //     no nameless update (it 405s a collection PUT/PATCH), so an empty name is
 //     always a collapse.
 //
+// The audit trail relies on this too (#1304): audit.NothingStored leaves a create
+// out of the trail on the strength of the apiserver's answer, so the path must
+// name what the apiserver acts on. Sent as written, ".../services/s%2Fproxy"
+// would be answered by the service itself, which could forge that answer.
+// TestStageAudit1304_APathReadDifferentlyIsNeverSent pins it.
+//
 // Untouched: non-apiserver paths (parseOK=false), nameless LIST (GET,
 // name=="") and nameless create (POST, name==""), and every well-formed
 // single-object path.

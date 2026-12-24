@@ -303,13 +303,13 @@ func TestListNarrow765_S2_UndecidableIsKeptNeverAvoided(t *testing.T) {
 	keptOnly("reconcile submit", "undecided", func() { w.submitDepEvent(rw, k, dmSourceReconcile) })
 	keptOnly("no mask", "no_mask", func() { d.OnObjectEvent(gvr, narrowNS, "a", objExists) })
 	keptOnly("late interest", "registry_late", func() {
-		d.onObjectEventMasked(gvr, narrowNS, "a", objExists, &eventMask{gen: 0})
+		d.onObjectEventMasked(gvr, narrowNS, "a", objExists, &eventMask{gen: 0}, 0)
 	})
 	keptOnly("degraded", "degraded", func() {
-		d.onObjectEventMasked(gvr, narrowNS, "a", objUnknownDegraded, &eventMask{gen: 1 << 40})
+		d.onObjectEventMasked(gvr, narrowNS, "a", objUnknownDegraded, &eventMask{gen: 1 << 40}, 0)
 	})
 	keptOnly("absent without its DELETE transition", "membership", func() {
-		d.onObjectEventMasked(gvr, narrowNS, "a", objAbsent, &eventMask{gen: 1 << 40})
+		d.onObjectEventMasked(gvr, narrowNS, "a", objAbsent, &eventMask{gen: 1 << 40}, 0)
 	})
 	keptOnly("ADD", "membership", func() { narrowCreate(t, rw, dyn, gvr, narrowObj(gvr, "b", "p1", "n1")) })
 	keptOnly("DELETE", "membership", func() {
@@ -515,6 +515,9 @@ func newAuditHarness(t *testing.T) *auditHarness {
 	t.Cleanup(withCleanDepWatch(t))
 	h := &auditHarness{gvr: gvrFlexes()}
 	h.rw, h.dyn = realWatcher(t, h.gvr)
+	// The store refuses every write before the first complete RBAC snapshot
+	// (#1233), and the watcher publishes it asynchronously.
+	WaitCompleteRBACSnapshotForTest(t, harnessWaitBound)
 	h.store = ResolvedCache()
 	if h.store == nil {
 		t.Skip("resolved cache disabled in this environment")
@@ -551,7 +554,9 @@ func (h *auditHarness) cell(t *testing.T, key string, filter string) {
 	t.Helper()
 	in := ResolvedKeyInputs{CacheEntryClass: "widgets", Group: h.gvr.Group, Version: h.gvr.Version,
 		Resource: h.gvr.Resource, Namespace: narrowNS, Name: key}
-	h.store.put(key, &ResolvedEntry{RawJSON: h.body(t), Inputs: &in})
+	if !h.store.put(key, &ResolvedEntry{RawJSON: h.body(t), Inputs: &in}) {
+		t.Fatalf("setup: the store refused the cell %s, so nothing would ever refresh it", key)
+	}
 	narrowKey(t, h.d, key, h.gvr, narrowReads(t, filter))
 }
 

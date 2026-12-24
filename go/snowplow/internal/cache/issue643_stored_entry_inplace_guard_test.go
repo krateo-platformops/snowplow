@@ -35,6 +35,8 @@ var resolvedEntryMetadataInPlace = map[string]string{
 	"BornAt":          "putPreamble / ReplaceIfGenRefresh / putCoreLocked lifetime clock (incoming entry); SetBornAtForTest",
 	"resolveStart":    "#1198 putPreamble stamps where the incoming entry's resolve began (metadata: the stale-push ledger only)",
 	"hasResolveStart": "#1198 stamped with resolveStart",
+	"edgesDropped":    "#1724 putPreamble copies the resolve's edge-drop fact onto the incoming entry (metadata: tracked or not, never the body or its deps)",
+	"unreadLists":     "#1883 putPreamble copies the lists the resolve names and does not depend on onto the incoming entry (metadata: a gauge, never the body or its deps)",
 	"Pinned":          "putCoreLocked demotes a pin request on the incoming entry",
 	"contentVersion":  "#406 raLayerCommitLocked versions the incoming RAFullList entry",
 	"hitters":         "NoteHitter: the representative pool, metadata",

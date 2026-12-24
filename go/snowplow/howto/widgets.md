@@ -171,8 +171,7 @@ Called as `/call?resource=widgets&…&extras={"names":["kube-system","default"]}
 
 ## The `status` the frontend consumes
 
-`Resolve` writes these `status` keys (`resolve.go`; `traceId` is stamped by the
-dispatcher):
+`Resolve` writes these `status` keys (`resolve.go`):
 
 | `status` key | Shape | Source |
 |---|---|---|
@@ -180,7 +179,11 @@ dispatcher):
 | `status.resourcesRefs.items[]` | `[]{id, path, verb, payload?, allowed, inline?, rendered?}` | `resourcesRefs` + `resourcesRefsTemplate`; type `ResourceRefResult` (`resourcesrefs.go`) |
 | `status.resourcesRefs.slice` | `{perPage, page, continue}` | added only when the request is paginated |
 | `status.error` | string | set on any resolve failure |
-| `status.traceId` | string | the request's shortid trace id, for frontend log correlation |
+
+No key holds anything of the request that is not part of the cache key, because the
+same body is served to later requests (#1892). To find a request in snowplow's logs,
+send your own `X-Krateo-TraceId` header, which its log lines carry as `traceId`, or a
+W3C `traceparent` header, whose trace id they carry as `trace_id` when tracing is on.
 
 The final `status` is validated against the widget's own CRD schema before it is
 returned; a schema failure is a 400 `StatusError` (`Resolve`, `resolve.go`).
@@ -210,19 +213,15 @@ any apiRef-result key, or the pagination `slice` triple, wins on a key collision
 
 **Caching:** for the widget L1 keys, only the request-`extras` keys declared in
 `spec.keyExtras` (plus the CR-fixed inline extras and any declared identity)
-are folded into the cache key — an undeclared request extra does not create a
-new cache cell, and a request carrying undeclared non-identity extras is served
-correctly but its result is *not* written to the shared cache
-(`effectiveKeyExtras` / `requestExtrasFullyDeclared`,
-`internal/handlers/dispatchers/helpers.go`). A widget whose output genuinely
-varies on an extras key **must declare it in `spec.keyExtras`**, or a shared
-cached body may be served across requests with different extras. A
-client-supplied identity extra (`username`, `groups`, `displayName`) is
-stripped inside `widgets.Resolve` unless the widget declares it in
-`spec.identityContext` or `spec.keyExtras`, so identity-dependent output
-**must declare `spec.identityContext`**. See
-[`extras.md`](extras.md) and the [caching](../docs/architecture/caching.md)
-deep-dive.
+are folded into the cache key, and **the widget resolves with exactly those keys**:
+an undeclared request extra is dropped before the resolve (`widgets.StripRequestExtras`,
+counted by `snowplow_widget_request_extras_stripped_total`). It never reaches
+`widgetDataTemplate`, `apiRef`, `resourcesRefsTemplate`, a nested `resolve: true` or an
+inline child, so a cached body is always a function of its key. A widget that reads a
+request extra **must declare it in `spec.keyExtras`**; `spec.apiRef.extras` is the
+widget's own and is never dropped. A declared request extra wins over an inline value
+on a shared key. See [`extras.md`](extras.md) and the
+[caching](../docs/architecture/caching.md) deep-dive.
 
 ---
 

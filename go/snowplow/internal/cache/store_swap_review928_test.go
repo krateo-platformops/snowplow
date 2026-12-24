@@ -58,7 +58,7 @@ func TestRev928_A_LaggingCandidateListenerAtUnmute(t *testing.T) {
 			return
 		}
 		installedCh <- c
-		<-proceed
+		holdUntil(t, proceed)
 	})
 
 	// The divergence that makes M non-empty: o01 changed on the cluster, the
@@ -250,7 +250,7 @@ func TestRev928_E_AwaitSwapsWaitsForStep6(t *testing.T) {
 	setSwapStepHook(t, func(c *storeInstance, step string) {
 		if c.gvr == gvr && step == "after_step3" {
 			held <- struct{}{}
-			<-hold
+			holdUntil(t, hold)
 		}
 	})
 	f.clusterSet(swapObj(gvr, "o01", "2", "v2"))

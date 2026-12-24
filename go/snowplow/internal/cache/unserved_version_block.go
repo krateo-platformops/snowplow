@@ -48,6 +48,7 @@
 package cache
 
 import (
+	"context"
 	"log/slog"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -150,9 +151,21 @@ func (c *crdDiscovery) handleListRefused(rw *ResourceWatcher, gvr schema.GroupVe
 	)
 }
 
-// retireUnservedVersion blocks gvr, then tears its informer down. The block is
-// written FIRST so a registration racing the teardown cannot re-create the
-// informer in between. Reports whether an informer was registered.
+// retireUnservedVersion blocks gvr, tears its informer down, then marks every
+// stored answer that depends on it, exactly as for a deleted CRD (#1921). Both
+// ways to retire a version end here (pruneUnservedGVRs, handleListRefused), so
+// neither can forget the mark: with the informer gone no event will ever reach
+// those answers again. Reports whether an informer was registered; without one
+// the version was retired before, and so were its marks.
+//
+// THE ORDER IS THE POINT. The block is written FIRST so a registration racing the
+// teardown cannot re-create the informer in between. The mark comes LAST: a refresh
+// it starts finds no informer and may not register one, so it asks the apiserver; a
+// resolve that read the old informer before the teardown sees at its Put that the
+// type moved (bumpResourceTypeGen) and is refreshed too.
+//
+// Runs on the CRD-lifecycle worker, never in an informer callback or a transform,
+// and marks with no lock held.
 func (rw *ResourceWatcher) retireUnservedVersion(gvr schema.GroupVersionResource, reason string) bool {
 	if rw == nil || rw.mode == modePassthrough {
 		return false
@@ -170,6 +183,9 @@ func (rw *ResourceWatcher) retireUnservedVersion(gvr schema.GroupVersionResource
 	_, registered := rw.informers[gvr]
 	rw.mu.Unlock()
 	rw.removeResourceTypeWithReason(gvr, reason)
+	if registered {
+		Deps().OnResourceTypeRemoved(gvr)
+	}
 	return registered
 }
 
@@ -195,7 +211,16 @@ func (rw *ResourceWatcher) unservedVersionBlockedLocked(gvr schema.GroupVersionR
 // refuseUnservedVersion counts one refused registration and returns the
 // already-closed channel the funnel hands back, so a caller waiting on it never
 // blocks and the read falls through to the apiserver.
-func refuseUnservedVersion() chan struct{} {
+//
+// #1921 — the resolve of ctx goes on without a watch on what it reads. The
+// apiserver may still answer a version for a moment after the CRD dropped it, and
+// nothing would ever refresh an answer stored from that. So whatever this resolve
+// stores is not TRACKED: it keeps the TTL (depGenSink.edgeDropped). The enclosing
+// resolves embed what it read, so they carry the same.
+func refuseUnservedVersion(ctx context.Context) chan struct{} {
+	for s := depGenSinkFromContext(ctx); s != nil; s = s.parent {
+		s.edgeDropped.Store(true)
+	}
 	crdDiscoverySingleton().unservedRegistrationsRefused.Add(1)
 	closed := make(chan struct{})
 	close(closed)

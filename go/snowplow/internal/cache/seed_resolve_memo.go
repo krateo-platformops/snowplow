@@ -322,7 +322,7 @@ func (mo *SeedResolveMemo) LoadLayeredWithStates(key, consumer string) (map[stri
 		mo.mu.Unlock()
 		return nil, nil, nil, 0, nil, PutGateEffects{}, false
 	}
-	if seedMemoDepsMovedSince(val.Deps, val.Stamp) {
+	if val.moved() {
 		mo.misses++
 		mo.staleMisses++
 		mo.removeLocked(key, val)
@@ -387,6 +387,13 @@ func seedMemoDepsMovedSince(deps []DepKey, stamp uint64) bool {
 	return false
 }
 
+// moved reports whether the entry can no longer be served: one of its deps saw an event
+// after Stamp, or (#1928) after the copy of it was read that the body was built from. That
+// copy can be older than Stamp, and an event in between can carry Stamp's own number.
+func (v *seedMemoValue) moved() bool {
+	return seedMemoDepsMovedSince(v.Deps, v.Stamp) || v.Effects.Ages.moved()
+}
+
 // Store records the RESTAction's ENCODED resolved body (#883 F4: the JSON
 // bytes its miss path decodes) under key, fresh as of stamp (#411: the producer
 // resolve's entry epoch — cache.DepGenStartSeqFromContext, or DepGenEpochNow
@@ -444,7 +451,7 @@ func (mo *SeedResolveMemo) StoreLayeredWithStates(key, consumer string, encoded 
 		return
 	}
 	mo.mu.Unlock()
-	if seedMemoDepsMovedSince(deps, stamp) {
+	if nv.moved() {
 		mo.mu.Lock()
 		if mo.m[key] == nv {
 			mo.removeLocked(key, nv)
@@ -613,7 +620,7 @@ func (mo *SeedResolveMemo) dropMovedLocked(ix *memoDepIndex, cands []DepKey) int
 	var stale []string
 	for _, dk := range cands {
 		for key := range ix.byDep[dk] {
-			if v := mo.m[key]; v != nil && seedMemoDepsMovedSince(v.Deps, v.Stamp) {
+			if v := mo.m[key]; v != nil && v.moved() {
 				stale = append(stale, key)
 			}
 		}

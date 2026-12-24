@@ -80,8 +80,7 @@ func seedNamespacesCell(t *testing.T, nss ...string) {
 			"metadata": map[string]any{"name": ns},
 		}})
 	}
-	key := cache.ComputeKey(contentKeyInputs(nsGVR, "", ""))
-	store.PutResolved(fixtureStoreVerdict, key, &cache.ResolvedEntry{
+	putCopy1928(store, nsGVR, "", "", &cache.ResolvedEntry{
 		RawJSON:         []byte(`{"apiVersion":"v1","kind":"NamespaceList","items":[]}`),
 		Inputs:          ptrTo(contentKeyInputs(nsGVR, "", "")),
 		Items:           items,
@@ -222,8 +221,7 @@ func seedOverserveCell(t *testing.T) {
 			"metadata": map[string]any{"namespace": ns, "name": "widget-" + ns},
 		}})
 	}
-	key := cache.ComputeKey(contentKeyInputs(f1WidgetsGVR, "", ""))
-	store.PutResolved(fixtureStoreVerdict, key, &cache.ResolvedEntry{
+	putCopy1928(store, f1WidgetsGVR, "", "", &cache.ResolvedEntry{
 		RawJSON:         []byte(`{"apiVersion":"widgets.krateo.io/v1","kind":"WidgetList","items":[]}`),
 		Inputs:          ptrTo(contentKeyInputs(f1WidgetsGVR, "", "")),
 		Items:           items,
@@ -302,8 +300,7 @@ func TestFalsifier58_GetByName_StaysGated(t *testing.T) {
 	// Seed a GET-by-name content cell for a widget in team-c (a namespace the
 	// NARROW user is NOT granted).
 	raw := []byte(`{"apiVersion":"widgets.krateo.io/v1","kind":"Widget","metadata":{"namespace":"team-c","name":"w-team-c"}}`)
-	key := cache.ComputeKey(contentKeyInputs(f1WidgetsGVR, "team-c", "w-team-c"))
-	store.PutResolved(fixtureStoreVerdict, key, &cache.ResolvedEntry{RawJSON: raw, Inputs: ptrTo(contentKeyInputs(f1WidgetsGVR, "team-c", "w-team-c"))})
+	putCopy1928(store, f1WidgetsGVR, "team-c", "w-team-c", &cache.ResolvedEntry{RawJSON: raw, Inputs: ptrTo(contentKeyInputs(f1WidgetsGVR, "team-c", "w-team-c"))})
 
 	ctx := xcontext.BuildContext(context.Background(), xcontext.WithUserInfo(jwtutil.UserInfo{Username: f1NarrowUser}))
 	call := httpcall.RequestOptions{RequestInfo: httpcall.RequestInfo{
@@ -353,8 +350,7 @@ func TestFalsifier58_UAF_GetByName_PassesThroughForRefilter(t *testing.T) {
 	// Seed a GET-by-name content cell for a widget the user has NO raw get on.
 	store := cache.ResolvedCache()
 	raw := []byte(`{"apiVersion":"widgets.krateo.io/v1","kind":"Widget","metadata":{"namespace":"bench-ns-01","name":"w-1"}}`)
-	key := cache.ComputeKey(contentKeyInputs(f1WidgetsGVR, "bench-ns-01", "w-1"))
-	store.PutResolved(fixtureStoreVerdict, key, &cache.ResolvedEntry{RawJSON: raw, Inputs: ptrTo(contentKeyInputs(f1WidgetsGVR, "bench-ns-01", "w-1"))})
+	putCopy1928(store, f1WidgetsGVR, "bench-ns-01", "w-1", &cache.ResolvedEntry{RawJSON: raw, Inputs: ptrTo(contentKeyInputs(f1WidgetsGVR, "bench-ns-01", "w-1"))})
 
 	ctx := ctxWithUser("cyberjoker", "devs")
 	call := httpcall.RequestOptions{RequestInfo: httpcall.RequestInfo{

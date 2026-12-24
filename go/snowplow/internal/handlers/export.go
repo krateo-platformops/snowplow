@@ -161,6 +161,9 @@ type exportHandler struct {
 // @Failure 404 {object} response.Status
 // @Failure 422 {object} response.Status "pdf only: the full list reaches the 50,000-row export bound"
 // @Failure 500 {object} response.Status
+// @Failure 502 {object} response.Status "a destination or a redirect snowplow refuses"
+// @Failure 503 {object} response.Status "authn's keys cannot be fetched, or the public identity cannot be served"
+// @Failure 504 {object} response.Status "the time budget of the request ended before the upstream had answered in full"
 // @Accept   json
 // @Tags export
 // @Security Bearer

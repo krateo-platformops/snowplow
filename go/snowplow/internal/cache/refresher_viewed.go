@@ -69,6 +69,11 @@
 // back to the viewed probe (and re-adds it while more viewed keys wait, so the
 // next idle worker wakes too). With a busy normal queue the wake is a no-op:
 // every iteration probes the viewed tier first.
+//
+// #800 — the cluster_list tier has the same gap and the same wake (wakeClusterList).
+// The two tiers share the wake key, and the normal queue holds it once however many
+// adds asked for it, so a worker that comes back with it wakes the next one while
+// more waits than it takes itself (wakeNextIdle).
 package cache
 
 import (
@@ -78,9 +83,9 @@ import (
 	"k8s.io/client-go/util/workqueue"
 )
 
-// wakingQueue is the viewed tier's underlying queue: every Add (direct, a
-// floored key's release, or the delaying queue's when an AddRateLimited delay expires) also wakes
-// an idle worker blocked on the normal tier.
+// wakingQueue is a priority tier's underlying queue: every Add (direct, a
+// floored key's release, or the delaying queue's when an AddAfter or AddRateLimited
+// delay expires) also wakes an idle worker blocked on the normal tier.
 type wakingQueue struct {
 	workqueue.TypedInterface[string]
 	wake func()
@@ -91,11 +96,11 @@ func (w *wakingQueue) Add(item string) {
 	w.wake()
 }
 
-// newViewedQueue builds the viewed tier over rl; wake (refresher.wakeViewed)
-// wakes an idle worker through the normal queue.
+// newPriorityTierQueue builds the viewed or the cluster_list tier over rl; wake
+// (refresher.wakeViewed, refresher.wakeClusterList) wakes an idle worker.
 // #930 — the tier counts its outstanding work into w with the other tiers.
-func newViewedQueue(rl workqueue.TypedRateLimiter[string], wake func(), w *refresherWorkCount, stamps *enqueueStamps) workqueue.TypedRateLimitingInterface[string] {
-	return newRefresherTierQueue("refresher_viewed", rl, w, stamps, func(q workqueue.TypedInterface[string]) workqueue.TypedInterface[string] {
+func newPriorityTierQueue(name string, rl workqueue.TypedRateLimiter[string], wake func(), w *refresherWorkCount, stamps *enqueueStamps) workqueue.TypedRateLimitingInterface[string] {
+	return newRefresherTierQueue(name, rl, w, stamps, func(q workqueue.TypedInterface[string]) workqueue.TypedInterface[string] {
 		return &wakingQueue{TypedInterface: q, wake: wake}
 	})
 }
@@ -125,7 +130,7 @@ func ViewedRefreshFromContext(ctx context.Context) bool {
 }
 
 // viewedWakeKey is the reserved normal-queue item that wakes an idle worker for
-// the viewed tier. A real L1 key is a hex hash; this cannot collide with one.
+// the viewed tier, and for the cluster_list tier (#800). A real L1 key is a hex hash; this cannot collide with one.
 const viewedWakeKey = "\x00refresher:viewed-wake"
 
 // refreshTier is the queue a dequeue came from.
@@ -139,7 +144,12 @@ const (
 
 // viewedTierStats are the #765 viewed-tier counters (fields of *refresher).
 type viewedTierStats struct {
-	enqueued        atomic.Uint64
+	enqueued atomic.Uint64
+	// The enqueues by source (#1719): a change (routed), a tab that opened on a
+	// waiting cell (promoted), a change that landed while the cell was being
+	// refreshed (rerouted). They add up to enqueued.
+	routed          atomic.Uint64
+	rerouted        atomic.Uint64
 	promoted        atomic.Uint64
 	dequeued        atomic.Uint64
 	skippedConsumed atomic.Uint64
@@ -156,8 +166,9 @@ type viewedTierStats struct {
 	reserveParks atomic.Uint64
 }
 
-// enqueueViewed adds l1Key to the viewed tier and wakes an idle worker.
-func (r *refresher) enqueueViewed(l1Key string) {
+// enqueueViewed adds l1Key to the viewed tier, counted under its source (one of
+// viewed.routed, viewed.promoted, viewed.rerouted), and wakes an idle worker.
+func (r *refresher) enqueueViewed(l1Key string, source *atomic.Uint64) {
 	if l1Key == "" || r.viewedQueue == nil {
 		return
 	}
@@ -165,6 +176,7 @@ func (r *refresher) enqueueViewed(l1Key string) {
 	r.viewedQueue.Add(l1Key)
 	r.enqueueTotal.Add(1)
 	r.viewed.enqueued.Add(1)
+	source.Add(1)
 }
 
 // hasPendingTriggers reports whether a mark's trigger set is waiting for key.
@@ -194,8 +206,7 @@ func (r *refresher) promoteOnArm(key string) {
 		return
 	}
 	r.promotedKeys.Store(key, promotedViewedPending)
-	r.viewed.promoted.Add(1)
-	r.enqueueViewed(key)
+	r.enqueueViewed(key, &r.viewed.promoted)
 }
 
 // notePromoteOnArm is the /refreshes arm hook: each armed key with a pending
@@ -256,11 +267,12 @@ func (r *refresher) consumeTriggersOnTier(key string, tier refreshTier) {
 // routeDirty enqueues a dirty-marked (or deferred) key on its tier: viewed when
 // a tab has it armed, else cluster_list when registered, else normal. Called by
 // onDirtyMark AFTER markDirty: an arm racing the mark is either seen here, or
-// sees the window markDirty opened (promoteOnArm).
-func (r *refresher) routeDirty(l1Key string) {
+// sees the window markDirty opened (promoteOnArm). source is the counter a
+// viewed enqueue goes under.
+func (r *refresher) routeDirty(l1Key string, source *atomic.Uint64) {
 	switch _, isClusterList := r.clusterListKeys.Load(l1Key); {
 	case HasRefreshSubscriber(l1Key):
-		r.enqueueViewed(l1Key)
+		r.enqueueViewed(l1Key, source)
 	case isClusterList:
 		r.enqueueClusterList(l1Key)
 	default:
@@ -420,6 +432,39 @@ func (r *refresher) wakeViewed() {
 	}
 }
 
+// wakeClusterList announces cluster_list work (#800): it adds the wake key when a
+// worker is blocked in the normal tier's Get. That worker gives its unviewed slot
+// back and probes the tiers again, so it can take the key.
+//
+// With none blocked no wake is needed. A worker in a job, or on its way to one,
+// probes the cluster_list tier before it blocks, under the same lock; so it either
+// sees this key or is already counted here. A parked reserved worker is not woken:
+// it parks only while the unviewed side is full, and cluster_list work may not take
+// it then. If a slot frees because its worker took a viewed key, that key's own wake
+// has woken the parked one, which finds the slot and this key.
+func (r *refresher) wakeClusterList() {
+	r.priorityGetMu.Lock()
+	blocked := r.normalGetBlocked > 0
+	r.priorityGetMu.Unlock()
+	if blocked {
+		r.queue.Add(viewedWakeKey)
+	}
+}
+
+// wakeNextIdle is called by a worker that came back with the wake key, before it
+// probes the tiers. It wakes the next idle worker while more waits than this one
+// takes: several adds leave ONE wake key. Each wake is answered by a dequeue or
+// ends the chain, so an empty tier is never polled.
+func (r *refresher) wakeNextIdle() {
+	viewed, clusterList := r.viewedQueue.Len(), r.clusterListQueue.Len()
+	if viewed > 1 {
+		r.wakeViewed()
+	}
+	if clusterList > 1 || (clusterList == 1 && viewed > 0) { // this worker takes the viewed key
+		r.wakeClusterList()
+	}
+}
+
 // endViewed releases a viewed-tier worker slot (#799 fix 2).
 func (r *refresher) endViewed() {
 	r.priorityGetMu.Lock()
@@ -511,7 +556,7 @@ func (r *refresher) releaseInFlight(key string) {
 	delete(r.inFlightKeys, key)
 	r.inFlightMu.Unlock()
 	if deferred {
-		r.routeDirty(key)
+		r.routeDirty(key, &r.viewed.rerouted)
 	}
 }
 

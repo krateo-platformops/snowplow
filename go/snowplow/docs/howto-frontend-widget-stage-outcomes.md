@@ -89,6 +89,7 @@ row is "denied" or "by design", show no notice. A truncated header
 |---|---|
 | `Forbidden` | the requester may not read it (a 403) |
 | `NotFoundForRequester` | a watched named object that does not exist for this requester: the definite per-user NotFound (#1080), stored like a denial (#681) |
+| `NotInstalled` | the type the stage reads is not installed on this cluster, for anybody (#1882): the feature is not there. The answer is complete and stored; nothing was cut, so no notice |
 
 ### by design
 
@@ -123,6 +124,11 @@ requester is the definite per-user answer (#1080): it reads
 the closed set for RESTAction `/call` too; an older snowplow sends `NotFound`
 for both.
 
+**A type that is not installed** (#1882) reads `NotInstalled` ("denied", no notice) once
+snowplow watches the CRDs, and `NotFound` before that and on an older snowplow. The body does
+not differ: the list under `errorKey` holds a Status with `code: 404`. A frontend that does not
+know the code yet treats it as "cut / failed", which is what it shows today.
+
 ## 4. Presence: absent means complete
 
 - **A widget answer carries the header ONLY when at least one stage did not
@@ -151,7 +157,8 @@ for both.
 - **What can be stored.** Storage did not change: the same Put gate decides it
   for every class. It refuses a result whose resolve recorded a stage error,
   unless every error was a per-identity denial (#681: `Forbidden`, or the
-  definite `NotFoundForRequester` of #1080). Two kinds of incomplete answer pass it, so a
+  definite `NotFoundForRequester` of #1080) or a type that is not installed
+  (`NotInstalled`, #1882). Two kinds of incomplete answer pass it, so a
   hit's header lists one of them:
   - **per-identity denials** (`Forbidden`, `NotFoundForRequester` rows). The answer is
     correct and repeatable for everyone who shares the cell's RBAC class;

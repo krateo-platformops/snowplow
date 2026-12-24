@@ -247,17 +247,19 @@ func (d *DepTracker) EdgeNarrowStatesCtx(ctx context.Context, l1Key string, dks 
 	cand := map[DepKey]EdgeNarrowState{}
 	for _, r := range runners {
 		for _, dec := range r.NarrowDecide(untracked) {
-			cand[dec.DK] = EdgeNarrowState{reason: rsAll}
-			if dec.Narrow {
-				if li := d.narrow.intern(dec.DK.GVR, dec.Reads); li != nil {
-					cand[dec.DK] = EdgeNarrowState{li: li, reason: rsNarrowed}
-				}
+			if !dec.Narrow {
+				cand[dec.DK] = EdgeNarrowState{reason: rsAll, why: edgeNarrowAllFor(dec.Why).why}
+				continue
+			}
+			cand[dec.DK] = EdgeNarrowState{reason: rsAll, why: edgeNarrowAllFor(CommitWhyRegistryFull).why}
+			if li := d.narrow.intern(dec.DK.GVR, dec.Reads); li != nil {
+				cand[dec.DK] = EdgeNarrowState{li: li, reason: rsNarrowed}
 			}
 		}
 	}
 	for _, rp := range replays {
 		if untracked {
-			cand[rp.dk] = EdgeNarrowState{reason: rsAll}
+			cand[rp.dk] = EdgeNarrowState{reason: rsAll, why: edgeNarrowAllFor(CommitWhyUntrackedStage).why}
 		} else if _, ok := cand[rp.dk]; !ok {
 			cand[rp.dk] = EdgeNarrowState{li: rp.li, reason: rsNarrowed}
 		}
@@ -277,6 +279,6 @@ func (d *DepTracker) EdgeNarrowStatesCtx(ctx context.Context, l1Key string, dks 
 // its own counter).
 func (d *DepTracker) widenReplayed(l1Key string, dk DepKey) {
 	if ei := d.edgeInterestOf(l1Key, dk); ei != nil {
-		ei.p.Store(edgeNarrowAll)
+		ei.p.Store(edgeNarrowAllFor(CommitWhyUntrackedStage))
 	}
 }

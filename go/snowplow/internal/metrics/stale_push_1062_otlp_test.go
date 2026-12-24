@@ -88,9 +88,9 @@ func TestIssue1062_StalePushOTLPEqualsExpvarForEveryLayer(t *testing.T) {
 	now.Store(base.UnixNano())
 	t.Cleanup(cache.SetStalePushClockForTest(func() time.Time { return time.Unix(0, now.Load()) }))
 	derived := &cache.ResolvedEntry{RawJSON: []byte(`{}`), StaleDerived: true}
-	cache.NoteStaleHit(context.Background(), "k1062-viewed", derived, noSubject)
-	cache.NoteStaleHit(context.Background(), "k1062-unviewed", derived, noSubject)
-	cache.NoteStaleHit(context.Background(), "k1062-unviewed", derived, noSubject)
+	cache.NoteStaleHit(context.Background(), "k1062-viewed", derived, cache.LookupResult{}, noSubject)
+	cache.NoteStaleHit(context.Background(), "k1062-unviewed", derived, cache.LookupResult{}, noSubject)
+	cache.NoteStaleHit(context.Background(), "k1062-unviewed", derived, cache.LookupResult{}, noSubject)
 	st := cache.SubscribeRefreshStream(map[string]struct{}{"k1062-viewed": {}})
 	defer st.Unsub()
 	now.Store(base.Add(11 * time.Second).UnixNano())

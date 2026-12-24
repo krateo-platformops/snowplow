@@ -51,6 +51,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets/apiref"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/rest"
 )
@@ -143,13 +144,18 @@ func p3E2EFixture(t *testing.T) *p3E2EEnv {
 	extra = append(extra, p3ByNameRA())
 	dyn := psBuildWatcher(t, a, extra...)
 	rw := cache.Global()
-	if _, ch := rw.EnsureResourceType(h1RAGVR); ch != nil {
-		select {
-		case <-ch:
-		case <-time.After(5 * time.Second):
-			t.Fatalf("restactions informer did not sync")
+	// The first serve of a widget would start its type's informer too, and the type's
+	// event (#1787) would open one more window in the middle of the arm that counts them.
+	for _, g := range []schema.GroupVersionResource{h1RAGVR, h1WidgetGVR} {
+		if _, ch := rw.EnsureResourceType(g); ch != nil {
+			select {
+			case <-ch:
+			case <-time.After(5 * time.Second):
+				t.Fatalf("%s informer did not sync", g.Resource)
+			}
 		}
 	}
+	rw.WaitQuietForTest(t)
 	if !rw.IsServable(h1RAGVR) {
 		t.Fatalf("PRE: restactions must be servable (the refresher re-fetches the RA from the informer)")
 	}

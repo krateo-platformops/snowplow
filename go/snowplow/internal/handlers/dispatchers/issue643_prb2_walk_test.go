@@ -131,7 +131,7 @@ func b2StubSeeds(t *testing.T) {
 	t.Helper()
 	pw, pr := seedOneWidgetFn, seedOneRestactionFn
 	seedOneWidgetFn = func(context.Context, navWidgetEntry, string, seedScopeMode) error { return nil }
-	seedOneRestactionFn = func(context.Context, templatesv1.ObjectReference, string, seedScopeMode) error {
+	seedOneRestactionFn = func(context.Context, templatesv1.ObjectReference, prewarmPagination, string, seedScopeMode) error {
 		return nil
 	}
 	t.Cleanup(func() { seedOneWidgetFn, seedOneRestactionFn = pw, pr })

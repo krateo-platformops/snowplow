@@ -93,10 +93,9 @@ var (
 	knownStaleRevalidationFresh atomic.Uint64
 	knownStaleRevalidationFail  atomic.Uint64
 	// knownStaleRevalidationSkip counts reads of a known-stale cell whose key is
-	// SUPPRESSED for a structurally-permanent reason (external endpoint, UAF,
-	// unsupported kind, sensitive resource): the requester's cold path declines
-	// the Put by the same gate, so a revalidation could never succeed — it is
-	// skipped and counted instead (team ruling (b), #547).
+	// SUPPRESSED because no refresh can replace it (an unsupported kind, an
+	// external-TTL cell, #1262): the revalidation is skipped and counted
+	// instead (team ruling (b), #547).
 	knownStaleRevalidationSkip atomic.Uint64
 	// knownStaleRevalidationRerun counts the reruns an ABSORBED read earned
 	// (#740), per slot of the closed set KnownStaleRevalidationSlots.
@@ -352,7 +351,7 @@ var bgRevalidationInflight sync.Map
 // refresher's own identity for identity-free cells (the SA) — never under the
 // requester, whose identity is not the cell's. One queued revalidation per key;
 // a read that finds it queued is absorbed and earns it one rerun (#740); a
-// structurally-permanent suppression skips it (counted). Never blocks.
+// suppression skips it (counted). Never blocks.
 func RevalidateKnownStaleInBackground(key string) {
 	_, _, ok := KnownStale(key)
 	if !ok {
@@ -452,9 +451,11 @@ func settleBackgroundRevalidation(key string, dur time.Duration, claimedBy uint6
 	if !rerun {
 		if still {
 			// #740 — a revalidation that settled still known-stale (and earned no
-			// rerun) opens or joins the cell's viewer-gated chain. A refused
-			// replace ends the window evicted, so a still-known-stale settle is
-			// always a genuine failure (Q4); a suppressed key opens no chain.
+			// rerun) opens or joins the cell's viewer-gated chain. A replace
+			// refused because the cell left ends the window evicted, so a
+			// still-known-stale settle is a genuine failure (Q4), a replace
+			// refused while the cell stayed (#1972) included; a suppressed key
+			// opens no chain.
 			if _, suppressed := RefreshSuppressedReason(key); !suppressed {
 				StaleRetryFailed(key, StaleRetryGenuine, dur, backgroundRetrySpec(key))
 			}

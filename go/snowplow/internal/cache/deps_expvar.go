@@ -79,6 +79,9 @@ func registerDepsExpvar() {
 		}))
 		// #603 PR-2 / #765 option B SHADOW — would_avoid / would_change and their
 		// denominators (deps_list_interest.go). Metadata only, never a body.
+		expvar.Publish("snowplow_deps_update_same_rv_by_gvr", expvar.Func(func() any { // #1719
+			return SameRVByGVRSnapshot()
+		}))
 		expvar.Publish("snowplow_deps_list_narrow", expvar.Func(func() any {
 			return ListNarrowExpvar()
 		}))
@@ -163,7 +166,7 @@ func DepsStatsByStat() map[string]int64 {
 		// #688: initial-LIST replay the handler received after syncCh had
 		// closed, dropped on client-go's isInInitialList (a subset of
 		// add_dropped_pre_sync). add_live_pre_syncch: live ADDs received
-		// before the 50ms poll closed syncCh, propagated (a subset of
+		// before syncCh closed, propagated (a subset of
 		// add_propagated). Non-zero is delivery timing, not a fault.
 		"add_initial_list_past_sync": int64(w.AddInitialListPastSync),
 		"add_live_pre_syncch":        int64(w.AddLivePreSyncCh),

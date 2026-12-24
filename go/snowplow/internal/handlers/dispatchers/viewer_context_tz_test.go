@@ -34,7 +34,6 @@ import (
 type tzResult struct {
 	served, persisted []byte
 	resolves          int
-	declineDelta      uint64
 	droppedDelta      uint64
 }
 
@@ -100,13 +99,12 @@ func tzServe(t *testing.T, spec map[string]any, extras, lookup map[string]any, f
 		}
 		target += "?extras=" + url.QueryEscape(string(b))
 	}
-	dec0, drop0 := widgetSkippedUndeclaredExtrasPutTotal.Load(), viewercontext.DroppedTotal()
+	drop0 := viewercontext.DroppedTotal()
 	rec := httptest.NewRecorder()
 	Widgets().ServeHTTP(rec, httptest.NewRequest("GET", target, nil).WithContext(reqCtx))
 	if rec.Code != 200 {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
-	res.declineDelta = widgetSkippedUndeclaredExtrasPutTotal.Load() - dec0
 	res.droppedDelta = viewercontext.DroppedTotal() - drop0
 	res.served = rec.Body.Bytes()
 	if entry, hit := handle.Get(key); hit {
@@ -151,8 +149,8 @@ func TestViewerContextTZ_Undeclared_StrippedPutsKeyUnchangedRevisitHits(t *testi
 	if bytes.Contains(a.served, []byte("Europe/Rome")) || bytes.Contains(a.persisted, []byte("Europe/Rome")) {
 		t.Fatalf("an undeclared tz reached the apiRef RESTAction input; served=%s persisted=%s", a.served, a.persisted)
 	}
-	if a.persisted == nil || a.declineDelta != 0 {
-		t.Fatalf("an undeclared tz declined the Put (stored=%v decline +%d): the data widgets would stop caching the day tz is sent", a.persisted != nil, a.declineDelta)
+	if a.persisted == nil {
+		t.Fatalf("an undeclared tz declined the Put (stored=%v): the data widgets would stop caching the day tz is sent", a.persisted != nil)
 	}
 	if got := tzKey(t, spec, map[string]any{"tz": "Europe/Rome"}); got != noTzKey {
 		t.Fatalf("an undeclared tz moved the key: %q vs no-tz %q", got, noTzKey)
@@ -172,8 +170,10 @@ func TestViewerContextTZ_Undeclared_StrippedPutsKeyUnchangedRevisitHits(t *testi
 func TestViewerContextTZ_UndeclaredNonViewerContextKeyStillQuarantines(t *testing.T) {
 	h1BuildWatcher(t)
 	r := tzServe(t, tzApiRefSpec("projects"), map[string]any{"foo": "evil", "tz": "Europe/Rome"}, nil, true)
-	if r.persisted != nil || r.declineDelta != 1 {
-		t.Fatalf("F6-6 regression: an undeclared foo must decline the Put (stored=%v decline +%d)", r.persisted != nil, r.declineDelta)
+	// #1793: an undeclared foo is dropped before the resolve, so it cannot shape
+	// the body and the Put is no longer declined.
+	if r.persisted == nil || bytes.Contains(r.persisted, []byte("evil")) {
+		t.Fatalf("#1793: an undeclared foo must be dropped and the body stored (stored=%v)", r.persisted != nil)
 	}
 }
 
@@ -193,8 +193,8 @@ func TestViewerContextTZ_Declared_ReachesRAPartitionsKeySameTzHits(t *testing.T)
 	if !bytes.Contains(a.served, []byte("Europe/Rome")) || !bytes.Contains(a.persisted, []byte("Europe/Rome")) {
 		t.Fatalf("a declared tz did not reach the apiRef RESTAction; served=%s", a.served)
 	}
-	if a.persisted == nil || a.declineDelta != 0 {
-		t.Fatalf("a declared tz must be cached (stored=%v decline +%d)", a.persisted != nil, a.declineDelta)
+	if a.persisted == nil {
+		t.Fatalf("a declared tz must be cached (stored=%v)", a.persisted != nil)
 	}
 	b := tzServe(t, spec, utc, utc, false)
 	if b.resolves != 1 || !bytes.Contains(b.persisted, []byte("UTC")) || bytes.Contains(b.persisted, []byte("Rome")) {
@@ -262,8 +262,8 @@ func TestViewerContextTZ_InvalidValueIsDroppedAsIfNotSent(t *testing.T) {
 		for name, v := range bad {
 			t.Run(spec.name+"/"+name, func(t *testing.T) {
 				r := tzServe(t, spec.s, map[string]any{"tz": v}, nil, true)
-				if r.persisted == nil || r.declineDelta != 0 {
-					t.Fatalf("an invalid tz made the widget uncacheable (stored=%v decline +%d)", r.persisted != nil, r.declineDelta)
+				if r.persisted == nil {
+					t.Fatalf("an invalid tz made the widget uncacheable (stored=%v)", r.persisted != nil)
 				}
 				if r.droppedDelta != 1 {
 					t.Fatalf("the drop was not counted (+%d)", r.droppedDelta)
@@ -280,29 +280,5 @@ func TestViewerContextTZ_InvalidValueIsDroppedAsIfNotSent(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-// An undeclared tz on an inline-embedding parent keeps the old behaviour (the
-// Put declines): embedded children receive the raw request extras and may
-// declare tz themselves while this cell is not partitioned by it.
-func TestViewerContextTZ_UndeclaredOnInlineParentStillDeclines(t *testing.T) {
-	cr := h1WidgetUnstructured(tzApiRefSpec("projects"))
-	if requestExtrasFullyDeclared(cr.Object, map[string]any{"tz": "Europe/Rome"}) != true {
-		t.Fatal("CONTROL: a plain apiRef widget treats an undeclared tz as safe")
-	}
-	spec := tzApiRefSpec("projects")
-	spec["resourcesRefs"] = map[string]any{"items": []any{map[string]any{
-		"id": "child", "apiVersion": h1WidgetGVR.Group + "/" + h1WidgetGVR.Version,
-		"resource": h1WidgetGVR.Resource, "namespace": h1NS, "name": "child", "verb": "GET", "inline": true,
-	}}}
-	if !hasInlineGETRef(h1WidgetUnstructured(spec).Object) {
-		t.Fatal("fixture does not build an inline-embedding parent; hasInlineGETRef is false")
-	}
-	if requestExtrasFullyDeclared(h1WidgetUnstructured(spec).Object, map[string]any{"tz": "Europe/Rome"}) {
-		t.Fatal("an inline-embedding parent must not exempt an undeclared tz: its children get the raw extras")
-	}
-	if !requestExtrasFullyDeclared(h1WidgetUnstructured(spec).Object, map[string]any{"username": "u"}) {
-		t.Fatal("identity keys stay exempt on an inline parent (the per-user inline marker covers them)")
 	}
 }

@@ -539,11 +539,21 @@ func iterateApiRefPages(
 			if !ok {
 				continue
 			}
+			// #74 Class 5 skip and #1646 declared edge: the same helper as
+			// descendChildren.
+			if !w.declareChild(gvr, in, childRef) {
+				continue
+			}
 			key := navWidgetEndpointKey(childRef)
 			if _, seen := w.visited[key]; seen {
 				continue
 			}
 			w.visited[key] = struct{}{}
+			// #1850 — a RESTAction child is a leaf of the declared tree, not
+			// walked (the same helper as descendChildren).
+			if w.takeRESTActionChild(ctx, child, childRef) {
+				continue
+			}
 
 			// #156: each NEW child the deeper page reveals is a planned seed
 			// unit (the walk descends it via w.walk below, which seeds the

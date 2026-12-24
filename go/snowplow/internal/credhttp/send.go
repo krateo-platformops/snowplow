@@ -165,7 +165,7 @@ func sendOnceBudgeted(cli *http.Client, req *http.Request, b *pagebudget.Budget)
 		return nil, err
 	}
 	b.Note(pagebudget.Within)
-	resp.Body = x.bodyEnding(resp.Body)
+	x.boundBody(resp, b, req.Method)
 	return resp, nil
 }
 
@@ -239,7 +239,7 @@ func sendBudgeted(site string, cli *http.Client, req *http.Request, b *pagebudge
 			resp, err, x = budgetedTry(&observed, req, b, time.Time{})
 			if err == nil {
 				b.Note(pagebudget.Retried)
-				resp.Body = x.bodyEnding(resp.Body)
+				x.boundBody(resp, b, req.Method)
 				return resp, nil
 			}
 		case retry && alreadyLeft(leaving) && b.Deadline().Sub(budgetNow()) > reserve:
@@ -259,7 +259,7 @@ func sendBudgeted(site string, cli *http.Client, req *http.Request, b *pagebudge
 			} else {
 				b.Note(pagebudget.Within)
 			}
-			resp.Body = x.bodyEnding(resp.Body)
+			x.boundBody(resp, b, req.Method)
 			return resp, nil
 		}
 		return sendBudgetedFailed(err, x, obs, b, req.Method)
@@ -383,7 +383,13 @@ func budgetedRetryWait(req *http.Request, resp *http.Response, err error, x *bud
 //
 // v1.106.0 → v1.111.0 (#1596) re-audited the same way: http/ is
 // byte-identical.
-const retryPolicyTranscribedFrom = "v1.111.0"
+//
+// v1.111.0 → v1.147.0 (#1934) re-audited by `git diff --stat` of the two tags:
+// http/ has no change at all. dialguard/ does: Transport() pings an HTTP/2
+// connection that received nothing for 30 s and closes it when the ping is not
+// answered within 15 s, so guardedTransport (destination.go) stops reusing a
+// connection that died silently. No decision of the retry loop reads it.
+const retryPolicyTranscribedFrom = "v1.147.0"
 
 // firstBackoff is RetryClient's backoff before its first retry (plumbing
 // v1.28.1 http/util/retry.go backoff(0, base, max)): base capped at max,

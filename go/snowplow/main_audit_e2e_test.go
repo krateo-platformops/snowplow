@@ -98,6 +98,27 @@ type e2eLogin struct {
 	// none; tokenAudience is the token's aud, nil for no claim.
 	checkAudience string
 	tokenAudience []string
+	// stripped seeds the Secrets as authn leaves them after stripping an
+	// expired credential (#1801, authn#196): owned, but no credential
+	// material, only the server URL and the strip marker.
+	stripped bool
+	// ended seeds the Secrets with the end of the person's sign-in later than
+	// the token (#1934, authn#260), and a credential again.
+	ended bool
+}
+
+// secret is the seeded credential Secret called name, as the login state
+// says authn left it.
+func (l e2eLogin) secret(name, serverURL string) *corev1.Secret {
+	sec := e2eSecret(name, serverURL, l.owner)
+	if l.stripped {
+		delete(sec.Data, "token")
+		sec.Annotations[credsecret.StrippedAtAnnotation] = "2026-01-01T00:00:00Z"
+	}
+	if l.ended {
+		sec.Annotations[endpoints.ValidAfterAnnotation] = endpoints.FormatValidAfter(time.Now().Add(time.Minute))
+	}
+	return sec
 }
 
 func e2eEnvWith(t *testing.T, login e2eLogin, extra func(rt *routeTable, chain use.Chain, login func(http.Handler) http.Handler)) (http.Handler, string, *audittest.Recorder) {
@@ -120,7 +141,7 @@ func e2eEnvWith(t *testing.T, login e2eLogin, extra func(rt *routeTable, chain u
 			// one, as the informer holds it, else the configured failure.
 			name := r.URL.Path[i+len("/secrets/"):]
 			if login.secretStatus == http.StatusNotFound && slices.Contains(login.seed, name) {
-				out := e2eSecret(name, apiURL, login.owner)
+				out := login.secret(name, apiURL)
 				out.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"}
 				_ = json.NewEncoder(w).Encode(out)
 				return
@@ -155,7 +176,7 @@ func e2eEnvWith(t *testing.T, login e2eLogin, extra func(rt *routeTable, chain u
 	t.Cleanup(func() { cache.ResetSecretsSnapshotForTest(); cache.ResetSecretsInformerForTest() })
 	cli := fake.NewSimpleClientset()
 	for _, name := range login.seed {
-		sec := e2eSecret(name, api.URL, login.owner)
+		sec := login.secret(name, api.URL)
 		if _, err := cli.CoreV1().Secrets(e2eNS).Create(context.Background(), sec, metav1.CreateOptions{}); err != nil {
 			t.Fatal(err)
 		}
@@ -375,6 +396,20 @@ func TestAudit_E2E_C_TheLoginsOwnRefusalsAreOneRowEach(t *testing.T) {
 		// user is a miss at every read site, so the caller's credential is
 		// missing.
 		{"the Secret under the caller's name is another user's", e2eLogin{groups: []string{"devs"}, seed: []string{credsecret.SessionNames(e2eUser)[0]}, owner: "e2e-mallory"},
+			http.StatusUnauthorized, krateoaudit.OutcomeDenied, audit.DenialSessionCredentialMissing, audit.MessageRefused},
+		// #1801: the caller's own Secret that holds no credential material
+		// (authn stripped it) is a missing credential: the same row as a
+		// NotFound, never a request sent with no credential.
+		{"the caller's session Secret holds no credential", e2eLogin{groups: []string{"devs"}, seed: []string{credsecret.SessionNames(e2eUser)[0]}, stripped: true},
+			http.StatusUnauthorized, krateoaudit.OutcomeDenied, audit.DenialSessionCredentialMissing, audit.MessageRefused},
+		{"the caller's step-up Secret holds no credential", e2eLogin{groups: stepUp, seed: []string{credsecret.StepUpNames(e2eUser)[0]}, stripped: true},
+			http.StatusUnauthorized, krateoaudit.OutcomeDenied, audit.DenialStepUpRequired, audit.MessageRefused},
+		// #1934: the person's sign-in was ended after the token was issued.
+		// session_ended is bound to authn's own actions in the audit schema, so
+		// the reason is the missing credential's, for a step-up token too.
+		{"the caller's sign-in was ended", e2eLogin{groups: []string{"devs"}, seed: []string{credsecret.SessionNames(e2eUser)[0]}, ended: true},
+			http.StatusUnauthorized, krateoaudit.OutcomeDenied, audit.DenialSessionCredentialMissing, audit.MessageRefused},
+		{"the caller's sign-in was ended, a step-up token", e2eLogin{groups: stepUp, seed: []string{credsecret.StepUpNames(e2eUser)[0]}, ended: true},
 			http.StatusUnauthorized, krateoaudit.OutcomeDenied, audit.DenialSessionCredentialMissing, audit.MessageRefused},
 		{"the credential read refused (403)", e2eLogin{groups: []string{"devs"}, secretStatus: http.StatusForbidden},
 			http.StatusInternalServerError, krateoaudit.OutcomeFailure, "", audit.MessageCredentialUnreadable},

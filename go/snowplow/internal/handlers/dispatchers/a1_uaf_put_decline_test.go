@@ -141,8 +141,7 @@ func TestA1_Dispatch_UAFDeclinesPut_ControlPuts(t *testing.T) {
 		t.Fatalf("arm (a): the Put'd bytes must equal the served bytes; put=%q served=%q", uafEntry.RawJSON, rec.Body.Bytes())
 	}
 	if uafEntry.Inputs == nil || !uafEntry.Inputs.HasUAF {
-		t.Fatalf("arm (a): a UAF-bearing cell must carry HasUAF so uafTTLOverrideForEntry stamps the short "+
-			"UAF_RESOLVED_TTL_SECONDS cap instead of the full TTL; Inputs=%+v", uafEntry.Inputs)
+		t.Fatalf("arm (a): a UAF-bearing cell must carry HasUAF so the cached-UAF counter and the decline see it; Inputs=%+v", uafEntry.Inputs)
 	}
 	if !depRecordedFor(key, h1RAGVR, h1NS, h1RAName) {
 		t.Fatalf("arm (a): a cell that IS written must record its dep edge, or a DELETE/UPDATE can never invalidate it")

@@ -2,10 +2,10 @@
 // in the listed set of a UAF-bearing RESTAction mark the RESOLVED cell dirty,
 // so the refresher re-resolves it and it holds the new data?
 //
-// WHY THE QUESTION. A userAccessFilter (UAF) cell carries the short
-// UAF_RESOLVED_TTL_SECONDS cap and is excluded from the proactive keep-warm
-// sweep (TTLOverride != 0, cache/resolved.go "m.TTLOverrideSeconds == 0"). Its
-// only freshness path is therefore the dep-event dirty-mark. The apistage
+// WHY THE QUESTION. A userAccessFilter (UAF) cell takes the standard store
+// lifetime and the normal keep-warm (#1651 removed the short cap and the
+// keep-warm exclusion). Its freshness against listed-object changes is the
+// dep-event dirty-mark, which is what this file pins. The apistage
 // content cell records its edges on its OWN contentKey (apistage.go
 // Record/RecordList(ctx, contentKey, ...)); the question is whether the resolved
 // cell ALSO carries an edge on the listed GVR under ITS key.
@@ -24,8 +24,7 @@
 // DepTracker, ResolvedCacheStore and refresher (StartRefresher). WHAT IS
 // STAND-IN. The RefreshFunc: resolveAndPopulateL1 lives in dispatchers, which
 // this package cannot import. The stand-in mirrors its shape (WithL1KeyContext,
-// re-resolve, gated Replace) and stamps the same UAF TTLOverride via the shared
-// cache.UAFTTLOverrideForEntry.
+// re-resolve, gated Replace) and stamps HasUAF from the observed sink.
 package api
 
 import (
@@ -74,7 +73,6 @@ func newUAFCellWatcher(t *testing.T) dynamic.Interface {
 	t.Helper()
 	t.Setenv("CACHE_ENABLED", "true")
 	t.Setenv("RESOLVED_CACHE_ENABLED", "true")
-	t.Setenv("UAF_RESOLVED_TTL_SECONDS", "300")
 	cache.ResetRefresherForTest()
 	cache.ResetResolvedCacheForTest()
 	cache.ResetDepsForTest()
@@ -130,6 +128,7 @@ func newUAFCellWatcher(t *testing.T) dynamic.Interface {
 		t.Fatalf("WaitForCacheSync: %v", err)
 	}
 	waitOwnRBACPublish(t, rw)
+	rw.WaitTypesWatchedForTest(t) // #1787: no such event in the middle of an arm
 	cache.SetGlobal(rw)
 	t.Cleanup(func() { cache.SetGlobal(nil) })
 
@@ -204,7 +203,7 @@ type uafCellFixture struct {
 }
 
 // newUAFCellFixture resolves the UAF RA once (cold fill, real resolve), Puts the
-// cell the way the dispatcher does (HasUAF stamped, UAF TTLOverride), and starts
+// cell the way the dispatcher does (HasUAF stamped, no TTLOverride), and starts
 // the real refresher with the dispatcher-shaped RefreshFunc stand-in.
 func newUAFCellFixture(t *testing.T) *uafCellFixture {
 	t.Helper()
@@ -226,7 +225,7 @@ func newUAFCellFixture(t *testing.T) *uafCellFixture {
 			used.HasUAF = true
 		}
 		f.store.ReplaceResolvedIfGen(rctx, fixtureStoreVerdict, k, &cache.ResolvedEntry{
-			RawJSON: body, Inputs: &used, TTLOverride: cache.UAFTTLOverrideForEntry(&used),
+			RawJSON: body, Inputs: &used,
 		}, gen0)
 		return nil
 	})
@@ -253,13 +252,13 @@ func newUAFCellFixture(t *testing.T) *uafCellFixture {
 	}
 	body, _ := json.Marshal(dict["rows"])
 	if !f.store.PutResolvedIfGen(octx, fixtureStoreVerdict, f.key, &cache.ResolvedEntry{
-		RawJSON: body, Inputs: &in, TTLOverride: cache.UAFTTLOverrideForEntry(&in),
+		RawJSON: body, Inputs: &in,
 	}, gen0) {
 		t.Fatalf("setup: PutResolvedIfGen refused")
 	}
 	e, ok := f.store.Get(f.key)
-	if !ok || e.TTLOverride <= 0 {
-		t.Fatalf("setup: the cell must be resident and UAF-capped (the keep-warm-excluded shape); ok=%v entry=%+v", ok, e)
+	if !ok || e.TTLOverride != 0 || !e.Inputs.HasUAF {
+		t.Fatalf("setup: the cell must be resident, HasUAF and carry no TTLOverride (the keep-warm-eligible shape); ok=%v entry=%+v", ok, e)
 	}
 	return f
 }

@@ -422,7 +422,6 @@ func refresherSingleton() *refresher {
 			normalStamps:      normalStamps,
 			clusterListStamps: clStamps,
 			viewedStamps:      vStamps,
-			clusterListQueue:  newRefresherTierQueue("refresher_cluster_list", clRL, work, clStamps, nil),
 			inFlightKeys:      map[string]bool{},
 			handlers:          map[string]RefreshFunc{},
 			resolveLatency:    newP2Quantile(0.95),
@@ -433,7 +432,8 @@ func refresherSingleton() *refresher {
 		r.queue = newRefresherTierQueue("refresher_normal", rl, work, normalStamps, func(q workqueue.TypedInterface[string]) workqueue.TypedInterface[string] {
 			return &shutdownNotifyingQueue{TypedInterface: q, onShutDown: r.wakeReservedOnShutdown}
 		})
-		r.viewedQueue = newViewedQueue(vRL, r.wakeViewed, work, vStamps)
+		r.viewedQueue = newPriorityTierQueue("refresher_viewed", vRL, r.wakeViewed, work, vStamps)
+		r.clusterListQueue = newPriorityTierQueue("refresher_cluster_list", clRL, r.wakeClusterList, work, clStamps)
 		r.viewedDeferral = newFloorDeferral(r, tierViewed)
 		r.unviewedDeferral = newFloorDeferral(r, tierNormal)
 		refresherInstance.Store(r)
@@ -751,7 +751,7 @@ func (r *refresher) onDirtyMark(l1Key string, triggerGVR schema.GroupVersionReso
 	// #765 — a key open on a page (an armed /refreshes subscription) goes to the
 	// VIEWED tier, drained first. Checked AFTER markDirty: an arm racing this mark
 	// either is seen here, or sees the window markDirty opened (promoteOnArm).
-	r.routeDirty(l1Key)
+	r.routeDirty(l1Key, &r.viewed.routed)
 	// #374/#375/#383 INVARIANT — the residency-gated enqueue-DROP (#383,
 	// above) gates ONLY the trigger store + r.enqueue/enqueueClusterList;
 	// SubmitSliceabilityInvalidate fires UNCONDITIONALLY for every
@@ -940,8 +940,8 @@ func EnqueueRefresh(l1Key string) {
 // it first); the loser's Get blocks. That is a correctness wash — the
 // loser still drains the next available item from EITHER tier on the
 // next iteration. NO key is lost; the priority property is preserved
-// in expectation (every cluster_list arrival wakes at least one worker
-// that will Get it on its next loop iteration).
+// (every cluster_list arrival wakes a worker blocked in the normal Get, #800, and
+// a busy one probes the tier on its next iteration).
 func (r *refresher) processNext(ctx context.Context) bool {
 	// Source selection (refresher_viewed.go nextDequeue): the VIEWED tier first
 	// (#765: cells open on a page), then cluster_list (Path 3.2), then the
@@ -965,18 +965,16 @@ func (r *refresher) processNext(ctx context.Context) bool {
 			return false
 		}
 		if key == viewedWakeKey {
-			// #765 idle wake: back to the viewed probe; wake the next idle worker
-			// while more viewed keys wait — but only when the reservation has a
-			// slot for it (#799 B3: re-adding with every slot full made the
+			// #765, #800 idle wake: back to the priority tiers; wake the next idle
+			// worker while more keys wait there — for a viewed key only when the
+			// reservation has a slot for it (#799 B3: re-adding with every slot full made the
 			// reserved worker busy-spin on the wake key). The worker that frees a
 			// slot re-probes the viewed tier itself. #1069 — the wake key is not a turn: lastViewed
 			// stays as it was, so p=1 alternation counts only real dequeues.
 			r.leftNormalGet(true)
 			r.normalStamps.take(key) // #1070: the wake key is no refresh; drop its stamp
 			r.queue.Done(key)
-			if r.viewedQueue != nil && r.viewedQueue.Len() > 1 {
-				r.wakeViewed()
-			}
+			r.wakeNextIdle()
 			return true
 		}
 		r.leftNormalGet(false)    // the slot is held until this key's Done
@@ -1119,8 +1117,8 @@ func (r *refresher) processNext(ctx context.Context) bool {
 		entry, ok = c.GetNoTouch(key)
 	}
 	// 1.12.6 C4 (§6.4) — SUPPRESSION consult, before the rate floor and
-	// before any resolve. A key marked refresh-by-traffic-only (K
-	// consecutive stage-error declines, or a structurally permanent decline)
+	// before any resolve. A key marked refresh-by-traffic-only (its cell is one
+	// no refresh can replace: an unsupported kind, an external-TTL cell, #1262)
 	// is Forgotten and skipped: no resolve, no WARN, the counter carries the
 	// rate. The marker is cleared by the next real Put of this key (a
 	// customer /call or the seed writes it), and by any eviction of it, so
@@ -1147,6 +1145,13 @@ func (r *refresher) processNext(ctx context.Context) bool {
 			r.windowUnfresh(key, t0, unfreshDeclined, knownStaleSuppressed)
 		}
 		return true
+	}
+	// #1724 — a refresh of a cell no customer has read since its last Put is
+	// work for nobody yet. Without expiry such cells (an unread cell, a cell
+	// under a rotated key) stay resident until memory eviction, so this counts
+	// what they cost the refresher: the bench reads it against refresh totals.
+	if ok && entry != nil && c.unreadSinceLastPut(key) {
+		c.refreshUnreadSincePutTotal.Add(1)
 	}
 	if floor := r.rateFloor(entry, tier); floor > 0 && ok && entry != nil {
 		// #930 — the entry's age on the STORE clock, the one that stamped CreatedAt.
@@ -1297,17 +1302,11 @@ func (r *refresher) processNext(ctx context.Context) bool {
 			q.Forget(key)
 			r.droppedTotal.Add(1)
 			// #354 P3 — the poison-pill bound ends the window. #547 — as
-			// KNOWN-STALE, not erased, unless the self-404 eviction below is about
-			// to remove the cell itself (then the window ends with it, exactly as
-			// before, and the eviction finds no stamp to count twice).
+			// KNOWN-STALE, not erased, unless the self-404 eviction below removes the
+			// cell itself: then the window ends with the cell, never before it (#1972).
 			if windowOpen {
 				switch {
 				case errors.Is(err, ErrSelfObjectGone):
-					if r.settleWindow(key, t0, windowEnd, knownStaleNone) {
-						r.dirtyStats.unfresh[unfreshEvicted].Add(1)
-					} else {
-						r.dirtyStats.unfresh[unfreshDropped].Add(1)
-					}
 				case errors.Is(err, ErrContentNotServable):
 					r.windowUnfresh(key, t0, unfreshDropped, knownStaleNotServable)
 				default:
@@ -1350,6 +1349,11 @@ func (r *refresher) processNext(ctx context.Context) bool {
 					goneInputs = entry.Inputs
 				}
 				evicted := Deps().EvictSelfGone(key, goneInputs)
+				if windowOpen {
+					// The eviction took the in-flight mark with the cell, so this
+					// counts the window evicted.
+					r.windowUnfresh(key, t0, unfreshEvicted, knownStaleNone)
+				}
 				r.selfNotFoundEvict.Add(1)
 				slog.WarnContext(ctx, "refresher.self_object_gone_evicted",
 					slog.String("subsystem", "cache"),
@@ -1450,6 +1454,18 @@ func (r *refresher) processNext(ctx context.Context) bool {
 	default:
 		r.normalCompletedTotal.Add(1)
 	}
+	if windowOpen && (!ok || entry == nil) && refreshTargetResident(key) {
+		// #1972 — the key had no cell when this dequeue looked, and has one now: a
+		// fill landed since, and the window may hold a mark for it. Nothing was
+		// refreshed, so the window stays open and the key runs again, with the
+		// triggers this dequeue consumed (#544).
+		for _, g := range consumedTriggers {
+			r.mergeTriggerGVR(key, g)
+		}
+		r.windowContinue(key, t0)
+		q.Add(key)
+		return true
+	}
 	if windowOpen {
 		r.settleDequeue(key, t0, ok && entry != nil, outcome)
 	}
@@ -1458,9 +1474,9 @@ func (r *refresher) processNext(ctx context.Context) bool {
 
 // settleDequeue classifies a successful (nil-error) dequeue of a dirty key
 // (#354 P3): an accepted, un-remarked re-Put closes the window as a sample; an
-// accepted-and-remarked one keeps it open from the original mark; a refused
-// replace or a missing entry ends it evicted; a return with no Put outcome ends
-// it declined (evicted if the cell left the store meanwhile).
+// accepted-and-remarked one keeps it open from the original mark; a missing entry
+// ends it evicted; a refused replace, or a return with no Put outcome, ends it
+// declined (evicted if the cell left the store meanwhile, and its mark with it).
 func (r *refresher) settleDequeue(key string, t0 time.Time, hadEntry bool, o *refreshOutcome) {
 	switch {
 	case !hadEntry:
@@ -1469,10 +1485,9 @@ func (r *refresher) settleDequeue(key string, t0 time.Time, hadEntry bool, o *re
 		r.windowUnfresh(key, t0, unfreshRemarked, knownStaleNone)
 	case o != nil && o.accepted.Load():
 		r.windowFresh(key, t0)
-	case o != nil && o.refused.Load():
-		r.windowUnfresh(key, t0, unfreshEvicted, knownStaleNone)
 	default:
 		// #547 — no Put outcome: the cell keeps its pre-change body, KNOWN-STALE.
+		// #1972 — nor did a refused Put replace anything.
 		r.windowUnfresh(key, t0, unfreshDeclined, knownStaleDeclined)
 	}
 }
@@ -1585,6 +1600,8 @@ type refresherStats struct {
 
 	// #765 — the viewed tier (refresher_viewed.go).
 	viewedEnqueued        uint64 `stat:"viewed_enqueue"`
+	viewedRouted          uint64 `stat:"viewed_enqueue_route_dirty"`       // #1719: these two and viewed_promoted add up to viewed_enqueue
+	viewedRerouted        uint64 `stat:"viewed_enqueue_reroute_in_flight"` // #1719
 	viewedPromoted        uint64 `stat:"viewed_promoted"`
 	viewedDequeued        uint64 `stat:"viewed_dequeued"`
 	viewedSkippedConsumed uint64 `stat:"viewed_skipped_consumed"`
@@ -1648,6 +1665,8 @@ func refresherStatsSnapshot() refresherStats {
 		queueDepth:           refresherQueueDepth(r),
 
 		viewedEnqueued:        r.viewed.enqueued.Load(),
+		viewedRouted:          r.viewed.routed.Load(),
+		viewedRerouted:        r.viewed.rerouted.Load(),
 		viewedPromoted:        r.viewed.promoted.Load(),
 		viewedDequeued:        r.viewed.dequeued.Load(),
 		viewedSkippedConsumed: r.viewed.skippedConsumed.Load(),
@@ -1729,6 +1748,10 @@ func AddRefresherPoolCounterForTest(stat string, n uint64) bool {
 		r.flooredTotal.Add(n)
 	case "viewed_enqueue":
 		r.viewed.enqueued.Add(n)
+	case "viewed_enqueue_route_dirty":
+		r.viewed.routed.Add(n)
+	case "viewed_enqueue_reroute_in_flight":
+		r.viewed.rerouted.Add(n)
 	case "viewed_promoted":
 		r.viewed.promoted.Add(n)
 	case "viewed_dequeued":
