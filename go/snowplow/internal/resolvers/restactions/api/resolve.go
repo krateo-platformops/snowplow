@@ -973,12 +973,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		}
 		r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey,
 			map[string]any{"reason": StageReasonNotExecuted, "message": msg}, ownSample(msg), itemErr)
-		// audit#22 (a) — denied, dry_run_not_executed: what the item would
-		// have written, as far as it was built.
-		r.auditStageRefusal(gctx, stageRefusal{apiCall: sc.apiCall, method: verb, path: call.Path,
-			ep: &sc.ep, ref: stageEndpointRef(gctx),
-			outcome: audit.OutcomeDenied, reason: audit.DenialDryRunNotExecuted})
-		return nil
+		return nil // recorded once for the stage (auditSkippedStage)
 	}
 	// #903 — background work never writes: a write stage is sent only on a
 	// customer's own request, whatever credential it uses (background_write.go).
@@ -2390,6 +2385,8 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 		// dial all the same. Either way the answer can depend on who asked.
 		thirdPartyDial: !heldCred && !requesterBearer,
 	}
+
+	r.auditSkippedStage(sc)
 
 	requestGone := false
 	for i := range tmp {

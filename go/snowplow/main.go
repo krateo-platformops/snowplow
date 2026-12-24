@@ -57,6 +57,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/telemetry/rum"
 	"github.com/krateo-platformops/snowplow/internal/tracing"
 	httpSwagger "github.com/swaggo/http-swagger"
+	"go.opentelemetry.io/otel"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/transport"
@@ -693,7 +694,13 @@ func main() {
 	if err != nil {
 		log.ErrorContext(otelCtx, "otel logs setup failed", redact.UpstreamErr(err))
 	}
-	defer func() { _ = logShutdown(context.Background()) }()
+	defer func() {
+		// The records that still wait are sent here. The SDK returns what became of
+		// them and tells nobody else.
+		if err := logShutdown(context.Background()); err != nil {
+			otel.Handle(err)
+		}
+	}()
 	if logProvider != nil {
 		// #1291 — the shared writer (github.com/krateo-platformops/audit),
 		// declared as the request writer. Built after metrics.Setup, so its

@@ -1,17 +1,17 @@
 package handlers
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
 	"strings"
 
 	"github.com/krateo-platformops/snowplow/internal/support/audit"
+	"go.yaml.in/yaml/v2"
 	"k8s.io/apimachinery/pkg/api/validate/content"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/yaml"
+	kjson "sigs.k8s.io/json"
 )
 
 // auditTarget is the Kubernetes object a request addressed, as its audit
@@ -126,23 +126,41 @@ func dialledObjectName(opts callOptions, t auditTarget, outcome string, answer [
 // metadataName is the metadata.name of a JSON or YAML object, or "" when doc
 // is not one or names none. The keys are matched exactly, as apimachinery's
 // decoder matches them (F5, #1379 review): {"metadata":{"Name":"decoy"}} has no
-// name. YAML is converted to JSON first (sigs.k8s.io/yaml.YAMLToJSON, which
-// leaves JSON as it is), then decoded into maps, whose keys are case-exact.
+// name. It reads only metadata.name: no other value of the body is decoded.
 func metadataName(doc []byte) string {
-	if len(doc) == 0 {
-		return ""
+	type object struct {
+		Metadata struct {
+			Name nameText `json:"name" yaml:"name"`
+		} `json:"metadata" yaml:"metadata"`
 	}
-	js, err := yaml.YAMLToJSON(doc)
-	if err != nil {
-		return ""
+	var o object
+	if kjson.UnmarshalCaseSensitivePreserveInts(doc, &o) != nil {
+		o = object{}
+		if yaml.Unmarshal(doc, &o) != nil {
+			return ""
+		}
 	}
-	var o map[string]any
-	if json.Unmarshal(js, &o) != nil {
-		return ""
+	return string(o.Metadata.Name)
+}
+
+// nameText is a name in a JSON or YAML body: a string, and nothing else is one.
+type nameText string
+
+// UnmarshalYAML reads a string first, which a list or an object is refused as, and then
+// what the value is by itself: a number or a bool is no name, and no text of one.
+func (n *nameText) UnmarshalYAML(unmarshal func(any) error) error {
+	var text string
+	if err := unmarshal(&text); err != nil {
+		return err
 	}
-	meta, _ := o["metadata"].(map[string]any)
-	name, _ := meta["name"].(string)
-	return name
+	var value any
+	if err := unmarshal(&value); err != nil {
+		return err
+	}
+	if _, ok := value.(string); ok {
+		*n = nameText(text)
+	}
+	return nil
 }
 
 // exportAuditTarget is the target an export resolves: the apiVersion,

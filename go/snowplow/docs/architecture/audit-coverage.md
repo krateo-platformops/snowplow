@@ -58,6 +58,14 @@ cell per marker of the schema, counted from the record itself. Until #1291 a
 record with no actor was refused (counted in that cell `actor`); it is now
 emitted, marked `actor`. A gap is in the trail, never hidden.
 
+A record can be lost on its way to the collector. The log says so, except when the process is killed:
+
+| what happens | what says so |
+|---|---|
+| the collector does not take the records in time and the SDK's queue is full: the oldest record is dropped for each new one | WARN `otel sdk warning`, `"what":"dropped log records","dropped":N` |
+| the collector refuses an export, or does not answer it in time, also the last one when the process ends | WARN `otel export/sdk error`; all records of that request are lost, and the line does not say how many |
+| the process is killed, or a request outlives the 30 seconds a shutdown takes | nothing: the records that waited, or that request's, are gone |
+
 Every record also carries `krateo.audit.schema_version` (`1`),
 `krateo.audit.outcome` and its v0.3 twin `outcome` (`success`, `failure`, or
 `denied` when snowplow itself refused), `http.response.status_code` (when the
@@ -106,9 +114,9 @@ semantics (`sourceIPs`, `userAgent`, `requestURI`):
 
 | attribute | k8s audit field | value |
 |---|---|---|
-| `krateo.request.source_ips` | `sourceIPs` | a string list, built by `k8s.io/apimachinery` `utilnet.SourceIPs`, the function the apiserver's audit calls. In order: each entry of the first `X-Forwarded-For` header line, trimmed, and dropped when it is not an IP (repeated entries are **kept**); then `X-Real-Ip`, when it is an IP not already in the list; then the address of the TCP peer, unless it equals the last entry so far |
+| `krateo.request.source_ips` | `sourceIPs` | a string list, built by `k8s.io/apimachinery` `utilnet.SourceIPs`, the function the apiserver's audit calls. In order: each entry of the first `X-Forwarded-For` header line, trimmed, and dropped when it is not an IP (repeated entries are **kept**); then `X-Real-Ip`, when it is an IP not already in the list; then the address of the TCP peer, unless it equals the last entry so far. At most the last 32 are recorded |
 | `user_agent.original` | `userAgent` | the `User-Agent` header, bounded as the apiserver bounds it (`k8s.io/apiserver` `pkg/audit/request.go`, `maybeTruncateUserAgent`): a value longer than 1024 bytes keeps at most 1024 bytes and gets `...TRUNCATED`. The cut steps back to the start of a character rather than split one (the apiserver cuts at the byte and its JSON encoder repairs the split; OTLP does not repair, see "Every string is valid UTF-8") |
-| `krateo.request.uri` | `requestURI` | `req.URL.RequestURI()`, as the apiserver records it: the path and query snowplow received, never a scheme or host, even for an absolute-form request target (e.g. `/call/dry-run?apiVersion=v1&resource=configmaps&namespace=default&name=cm-x`). A proxy that rewrites the path changes it first: on krateo-057 the gateway's HTTPRoute rewrites the `/content` prefix to `/`, so a browser's `/content/call/…` is recorded as `/call/…`. The apiserver does not bound it and neither does snowplow: Go's HTTP server bounds the request line together with the headers (`http.Server.MaxHeaderBytes`, unset in `main.go`, so `http.DefaultMaxHeaderBytes`, 1 MiB) and answers 431 beyond it |
+| `krateo.request.uri` | `requestURI` | `req.URL.RequestURI()`, as the apiserver records it: the path and query snowplow received, never a scheme or host, even for an absolute-form request target (e.g. `/call/dry-run?apiVersion=v1&resource=configmaps&namespace=default&name=cm-x`). A proxy that rewrites the path changes it first: on krateo-057 the gateway's HTTPRoute rewrites the `/content` prefix to `/`, so a browser's `/content/call/…` is recorded as `/call/…`. The apiserver does not bound it. Go's HTTP server bounds the request line together with the headers (`http.Server.MaxHeaderBytes`, unset in `main.go`, so `http.DefaultMaxHeaderBytes`, 1 MiB) and answers 431 beyond it; the record keeps the first 4096 bytes (see "A text value has at most 4096 bytes, a record at most 120,000") |
 
 **Which source IP to believe.** Only the **last** entry of
 `krateo.request.source_ips` is established by snowplow: it is the address of
@@ -151,6 +159,33 @@ and nothing in the trail would show the gap. The apiserver's audit is JSON, and
 its encoder makes the same replacement. `TestUTF8_1251_*`
 (`internal/support/audit`) pins it through the real `otlploghttp` exporter and
 batch processor. The trace plane has the same exposure, tracked in #1269.
+
+**A text value has at most 4096 bytes, a record at most 120,000.** Both hold for
+every record, whichever emit site made it (`internal/support/audit/value_length.go`):
+
+- **a text value**, each entry of a list included, keeps its first 4096 bytes, cut
+  at the start of a character. The record body keeps its first 4096 bytes and ends
+  with the note below, which comes on top of them. A value of a format its first
+  bytes are not of (`krateo.audit.identity.claim`, a JSON array) is left out;
+- **`krateo.request.source_ips`** keeps the last 32 entries;
+- **the record**, encoded as it is sent: above 120,000 bytes its largest values are
+  shortened further, a list from its end (`krateo.request.source_ips` from its
+  beginning), until it fits. Who did it, what was done, to which target and the
+  outcome are never shortened for that. No record is dropped.
+
+Nothing is added to a value that was shortened. The record body ends with a note: each
+key that was shortened or left out, with the bytes a text had and the **number of
+entries** a list had (also when only one of its entries was too long), for example
+`upstream answered 404 Not Found (value_length: krateo.request.uri 9014,
+krateo.request.source_ips 40)`. To find these records, look for `(value_length: ` in
+the body. **A shortened `krateo.audit.object_ref.name` can equal the name of an object
+that exists: only the note tells the two apart**, so a search by name must read it.
+The `User-Agent` keeps its own, shorter bound.
+
+The export sends a large batch in parts, each below what a collector takes and each
+with the whole export timeout (`OTEL_BLRP_EXPORT_TIMEOUT`, 30 seconds) for itself
+(`internal/logging/request_size.go`). `TestValueLength_*` (`internal/support/audit`)
+and `TestExportSize_*` (`internal/logging`) pin this.
 
 **Identity.** The request URI can carry identity in its query (a name, a
 filter, an owner). The audit trail stores identity on purpose; snowplow's log
@@ -305,7 +340,7 @@ and the design-error counter unmoved); `TestAudit_OpenRecord_*` and
 | `GET /export`, `POST /export` | nothing; a file is produced from the caller's own `/call` | **audited** — `export`, verb `get` (the `/call` lane it dials always names its object), `http.request.method` `GET` for a GET and a POST export alike: the method of the read it sends (#1379 review F1); `krateo.request.uri` says what it received. Its target is the apiserver's classification of that read's URI. Exactly one record per export, on every exit (#986; the handler's record is emitted once, deferred, by `exportAudit`, and an exit before the handler, a body `BodyExtrasDecode` refuses included, is the route's record, see "One record per audited request"): `success` with the code it answered; `failure` with the code it answered for a page the `/call` lane failed (relayed), a row path that does not evaluate, a pdf over the row bound, or a render or send failure; `denied`, with no status code, for the export's own refusals before any page is dispatched (an unsupported `format`, `header` labels that do not match `fields`), whose body is the rule's fixed phrase, never the caller's value. A target the `/call` lane cannot dial (#1257) names no object, since none was read: the record carries no Kubernetes target and is marked `target` |
 | a RESTAction stage that creates a review the apiserver only evaluates (`selfsubjectaccessreviews`, `subjectaccessreviews`, `localsubjectaccessreviews`, `selfsubjectrulesreviews`, `tokenreviews`, `selfsubjectreviews`), answered with a 2xx | nothing: the apiserver stores no object | **out of scope** (#1304): counted in `snowplow_audit_stage_skipped_total{nothing_stored}`, not recorded. The rule reads the answer, not this list; see "A create that stored nothing". A review that failed or was refused, or was a dry run, is audited as the row above says |
 | a RESTAction write stage in a background resolve (refresher, cohort seed, prewarm, content prewarm, pagination drain, a #547 demand revalidation, or a `/call` snowplow makes to itself for one of them) | nothing: the stage is refused before any request leaves (#903) | **out of scope** — nothing was sent; see "Writes nobody requested" |
-| a RESTAction write stage snowplow refuses, on a request somebody asked for (audit#22 (a)): the endpointRef names a per-user credential Secret, the endpoint Secret is malformed, a caller-supplied draft on an internal identity, an export's write, a dry run's write (#443), the stage it depends on failed (#904), `userAccessFilter` on a write verb, an invalid or unrendered path | nothing: no request leaves | **audited** — `restaction`, `denied`, no status code, `krateo.audit.denial_reason` one of `per_user_credential_ref`, `endpoint_ref_malformed`, `internal_identity_context`, `write_refused`, `dry_run_not_executed`, `dependency_failed`, `uaf_on_write_verb`, `invalid_path`, `template_error`. The target is what was resolved (the object of a rendered apiserver path, the endpoint and its endpointRef); an unresolved one is marked `target`. A `per_user_credential_ref` row names no reference: no attribute and no body of it holds `-clientconfig` |
+| a RESTAction write stage snowplow refuses, on a request somebody asked for (audit#22 (a)): the endpointRef names a per-user credential Secret, the endpoint Secret is malformed, a caller-supplied draft on an internal identity, an export's write, a dry run's write (#443), the stage it depends on failed (#904), `userAccessFilter` on a write verb, an invalid or unrendered path | nothing: no request leaves | **audited** — `restaction`, `denied`, no status code, `krateo.audit.denial_reason` one of `per_user_credential_ref`, `endpoint_ref_malformed`, `internal_identity_context`, `write_refused`, `dry_run_not_executed`, `dependency_failed`, `uaf_on_write_verb`, `invalid_path`, `template_error`. The target is what was resolved (the object of a rendered apiserver path, the endpoint and its endpointRef); an unresolved one is marked `target`. A `per_user_credential_ref` row names no reference: no attribute and no body of it holds `-clientconfig`. One record for each decision not to send: a stage over many items is one record, its body ends with their number (`not sent: snowplow refused the request (300 items)`), and its target is what all of them have in common (one object only when it is every item's) |
 | a RESTAction write stage whose endpoint Secret read failed (NotFound, Forbidden, nothing answered) | nothing: no request leaves | **audited** — `restaction`, `failure`, NO status code and the fixed body `the stage's endpoint could not be read; nothing was sent`, target marked. The write was never sent, so no authority answered it: a NotFound or Forbidden is the apiserver's answer to snowplow reading the Secret, never the write's, and stays in snowplow's error log line, not the record |
 | a RESTAction write stage the #905 stale-pass hold withdrew | nothing: its fresh re-run sends the write instead | **out of scope** — the re-run's dial is the one recorded |
 | a refused READ stage, for any cause | nothing | **out of scope** — reads are not audited, sent or refused |

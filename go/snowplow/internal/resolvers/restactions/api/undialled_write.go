@@ -58,7 +58,9 @@ package api
 import (
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 
 	"github.com/krateo-platformops/plumbing/endpoints"
 	"github.com/krateo-platformops/plumbing/http/response"
@@ -123,16 +125,20 @@ func (r *resolveRun) failRefusedItems(id string, apiCall *templates.API, ep *end
 	if len(skips) == 0 {
 		return
 	}
+	refused := map[string]int{} // the denial's reason: how many items it refused
 	for _, sk := range skips {
 		reason, why := undialledWriteCause(sk.reason)
 		r.failUndialledWrite(id, apiCall, reason, why)
-		// audit#22 (a) — denied, invalid_path or template_error. The refused
-		// path is never named (it is not a valid object path, or did not
-		// render): the record names the endpoint it was for, or none.
 		if d := undialledDenial(reason); d != "" {
-			r.auditStageRefusal(r.ctx, stageRefusal{apiCall: apiCall, ep: ep, ref: r.stageRef,
-				outcome: audit.OutcomeDenied, reason: d})
+			refused[d]++
 		}
+	}
+	// audit#22 (a) — denied, invalid_path or template_error, one record for each.
+	// The refused path is never named (it is not a valid object path, or did not
+	// render): the record names the endpoint it was for, or none.
+	for _, d := range slices.Sorted(maps.Keys(refused)) {
+		r.auditStageRefusal(r.ctx, stageRefusal{apiCall: apiCall, ep: ep, ref: r.stageRef,
+			paths: make([]string, refused[d]), outcome: audit.OutcomeDenied, reason: d})
 	}
 	if !isWriteVerb(apiCall.Verb) {
 		// #1139 — the reason is the stage outcome's, read back after every

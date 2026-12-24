@@ -1,0 +1,3 @@
+## 2026-12-24 — a write step that is not sent is one audit record
+
+A RESTAction step with a write verb over many items made one audit record per item also when snowplow sent none of them: in a dry run, in an export, or because the items' paths were refused. It is now one record for the step and the reason. Its body ends with the number of items, and it names what all of them have in common: the kind and the namespace, and one object only when every item is that object. A step of one item is recorded as before, a write that is sent still has a record of its own, and the caller still gets one error per item.
