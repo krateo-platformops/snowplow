@@ -29,8 +29,10 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 // stage1476 is a GET stage; coe is its continueOnError.
@@ -377,10 +379,12 @@ func TestIssue1476_NewGeneration_LogsAgain(t *testing.T) {
 
 // Rule 2 — an authorized definite NotFound (#1080 N2) on a stage that declares
 // continueOnError and records it under its errorKey is a declared outcome:
-// DEBUG every time, the first one included, and counted every time.
+// DEBUG every time, the first one included, and counted every time. It is definite only
+// once snowplow watches the type, so the arm waits for that.
 func TestIssue1476_DeclaredAuthorizedNotFound_IsDebug_AndCounted(t *testing.T) {
 	const n = 3
 	setup711(t, func(string) bool { return true })
+	watchConfigMaps677(t)
 	rec := &rec711{}
 	stage := stage1476("cm", "/api/v1/namespaces/team-a/configmaps/ghost", true)
 	for i := 0; i < n; i++ {
@@ -393,6 +397,56 @@ func TestIssue1476_DeclaredAuthorizedNotFound_IsDebug_AndCounted(t *testing.T) {
 	by, _ := rec.failures()
 	if by[slog.LevelDebug] != n || by[slog.LevelError] != 0 || by[slog.LevelWarn] != 0 {
 		t.Fatalf("a declared authorized NotFound must log at DEBUG every time, got %v", by)
+	}
+}
+
+// The same NotFound before the type's first LIST has arrived is not definite: nothing
+// would tell the page that the object was created. It is an ordinary failure, logged as
+// one, and the answer is not stored. Once the type is watched, the same stage's NotFound
+// is definite and is stored. The LIST is held here, so the order is not left to chance.
+func TestIssue1476_NotFoundBeforeTheFirstList_IsNotDefinite_AndNotStored(t *testing.T) {
+	dyn := setup711(t, func(string) bool { return true })
+	gate := make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(gate) }) }
+	t.Cleanup(release)
+	dyn.PrependReactor("list", cmGVR677.Resource, func(k8stesting.Action) (bool, runtime.Object, error) {
+		<-gate
+		return false, nil, nil
+	})
+	stage := stage1476("cm", "/api/v1/namespaces/team-a/configmaps/ghost", true)
+	resolve := func() (sinks681, cache.PutVerdict, []slog.Level) {
+		t.Helper()
+		rec := &rec711{}
+		s := resolveStage711(t, rec, "cell-1476-l", stage)
+		return s, cache.PutGateVerdict(cache.PutGateSinks{Stage: s.stage, Forbidden: s.forb, External: s.ext}, "restactions"), failureLevels1476(rec)
+	}
+
+	s, verdict, levels := resolve()
+	if cache.Global().IsServable(cmGVR677) {
+		t.Fatal("PRECONDITION: configmaps are served although their first LIST is held")
+	}
+	if s.stage.Count() != 1 || s.forb.Stage() != 0 {
+		t.Fatalf("not watched yet: stage-error %d, per-identity %d, want 1 and 0", s.stage.Count(), s.forb.Stage())
+	}
+	if verdict.Store() || verdict.Reason() != cache.PutReasonStageError {
+		t.Fatalf("not watched yet: store=%v reason=%q, want the answer declined for its stage error", verdict.Store(), verdict.Reason())
+	}
+	if len(levels) != 1 || levels[0] != slog.LevelError {
+		t.Fatalf("not watched yet: want one ERROR line, got %v", levels)
+	}
+
+	release()
+	watchConfigMaps677(t)
+	s, verdict, levels = resolve()
+	if s.stage.Count() != 1 || s.forb.Stage() != 1 {
+		t.Fatalf("watched: stage-error %d, per-identity %d, want 1 and 1", s.stage.Count(), s.forb.Stage())
+	}
+	if !verdict.Store() || !verdict.DenialOnly() {
+		t.Fatalf("watched: store=%v (reason %q) denial-only=%v, want the definite NotFound stored", verdict.Store(), verdict.Reason(), verdict.DenialOnly())
+	}
+	if len(levels) != 1 || levels[0] != slog.LevelDebug {
+		t.Fatalf("watched: want one DEBUG line, got %v", levels)
 	}
 }
 

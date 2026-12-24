@@ -18,6 +18,7 @@ import (
 	"github.com/krateo-platformops/plumbing/ptr"
 	templates "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 )
 
 type rec711 struct {
@@ -100,9 +101,9 @@ func resolveStage711(t *testing.T, rec *rec711, l1Key string, stage *templates.A
 	return s
 }
 
-func setup711(t *testing.T, resident func(string) bool) {
+func setup711(t *testing.T, resident func(string) bool) *dynamicfake.FakeDynamicClient {
 	t.Helper()
-	newWatcher677(t)
+	dyn := newWatcher677(t)
 	scope677(t)
 	resetInternalClientCacheForTest()
 	t.Cleanup(resetInternalClientCacheForTest)
@@ -111,6 +112,7 @@ func setup711(t *testing.T, resident func(string) bool) {
 	prev := failureResidentFn
 	failureResidentFn = func(k string) (bool, bool) { return resident(k), true }
 	t.Cleanup(func() { failureResidentFn = prev })
+	return dyn
 }
 
 func TestIssue711_NRefreshesOfOneDenialOnlyCell_OneLine_NCounts(t *testing.T) {
