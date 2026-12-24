@@ -55,9 +55,10 @@ func TestF3_ChartShipsParentBasedAlwaysOn(t *testing.T) {
 	if got, ok := env["OTEL_TRACES_SAMPLER_ARG"]; ok {
 		t.Fatalf("chart env.OTEL_TRACES_SAMPLER_ARG = %q; %s takes no argument, do not ship one", got, shippedSampler)
 	}
-	// No OTLP logs receiver on the collector agent: exporting into a void.
+	// Off by default: the node's collector stores audit records sent over OTLP
+	// logs only from otel-collector-daemonset 0.1.13 on.
 	if got := env["OTEL_LOGS_ENABLED"]; got != "false" {
-		t.Fatalf("chart env.OTEL_LOGS_ENABLED = %q, want \"false\" (the collector's logs pipeline is filelog-only)", got)
+		t.Fatalf("chart env.OTEL_LOGS_ENABLED = %q, want \"false\" (the audit export is opt-in: a node's collector older than otel-collector-daemonset 0.1.13 does not store it)", got)
 	}
 	// The endpoint must be the node-local agent, expanded by the Deployment.
 	if got := env["OTEL_EXPORTER_OTLP_ENDPOINT"]; got != "http://$(HOST_IP):4318" {
