@@ -74,7 +74,7 @@ logs the action caused — an id-space parallel to `traceparent` would be
 un-joinable in the very index the stack is built on. The record body carries an
 optional human-readable message; the timestamp is set by the SDK.
 
-## Enablement / shipping / immutability
+## Enablement / shipping / storage
 
 The audit pipeline follows the same `OTEL_ENABLED` gate and endpoint contract
 as tracing (`logging.Setup` in `main.go`): when the gate is off, no
@@ -83,7 +83,7 @@ byte-identical. When on, records ship as OTLP/HTTP to the collector with the
 same `service.name=snowplow` resource as the traces.
 
 Snowplow takes no sink dependency beyond that: routing `event.name=audit`
-records to a dedicated audit view **and to an immutable/WORM sink** is
+records to a dedicated audit view, or to storage that can't be changed (WORM), is
 log-pipeline configuration in the observability stack, not application code —
 any deployment can add it without touching snowplow. The pre-existing
 stdout → otel-daemonset per-call diagnostic log is a separate signal and is

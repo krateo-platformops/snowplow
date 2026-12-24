@@ -18,7 +18,7 @@ authentication, the RBAC gate and the serve-time user-aware filtering are
 identical. An export can never contain more than the caller's own `/call`
 would return.
 
-Every export also emits an [`AuditEvent`](./audit-correlation.md)
+An export also emits an [`AuditEvent`](./audit-correlation.md)
 (a trace-correlated OTLP LogRecord, `krateo.action=export`) carrying the
 request session id (the W3C **`baggage`** member `session.id`), so data egress
 is auditable end-to-end. (There is no bespoke `X-Krateo-Correlation-Id`

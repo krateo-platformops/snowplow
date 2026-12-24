@@ -68,7 +68,7 @@ token. `/refreshes` (live refresh) uses its own token-or-cookie check and is
 not served to the public identity.
 
 Writes through `/call` are sent to the apiserver as the public identity. They
-succeed only where RBAC grants them, and each one is audited like any write.
+succeed only where RBAC grants them, and they are audited like any other write.
 The request-access form described in #1334 posts to identity-lifecycle, not to
 snowplow.
 

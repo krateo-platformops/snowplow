@@ -29,8 +29,9 @@ component that performs the action. Its **content** can match the apiserver's
 (who, what, which object, with what outcome). Its **completeness** cannot: a
 path that does not emit leaves no trace, and nothing else will notice. Present
 the trail as "what snowplow did on a person's behalf", never as an
-apiserver-equivalent record of everything that happened to an object. Only
-admission-side enforcement (AUDIT-5, installer#411) can give that guarantee.
+apiserver-equivalent record of everything that happened to an object. For that,
+read the apiserver's audit log; a check at admission (AUDIT-5, installer#411)
+would narrow the gap from this side.
 
 ## What every record contains
 
@@ -47,7 +48,7 @@ shared schema (the library's `docs/schema.md`):
 | method | `http.request.method` | the method actually sent |
 | target | exactly one: `krateo.audit.object_ref.*` + `k8s.namespace.name` (and the v0.3 twins `k8s.resource.*`), or `server.address` | the Kubernetes object acted on, or the host a RESTAction stage wrote to |
 
-**A record is never dropped** (the shared writer's rule, #1291). One that lacks
+**A record is not refused for being incomplete** (the shared writer's rule, #1291). One that lacks
 a key snowplow's writer class must write is emitted without it, marked
 `krateo.audit.incomplete=<markers>` (in the schema's order: `actor`,
 `actor_class`, `action`, `verb`, `method`, `preview`, `target`), and each marker
@@ -56,7 +57,7 @@ writer's own counter on the process MeterProvider (when metrics are on), and on
 `/debug/vars` in its mirror, `snowplow_audit_incomplete_total{<marker>}`, one
 cell per marker of the schema, counted from the record itself. Until #1291 a
 record with no actor was refused (counted in that cell `actor`); it is now
-emitted, marked `actor`. A gap is in the trail, never hidden.
+emitted, marked `actor`, so the missing value shows in the record.
 
 A record can be lost on its way to the collector. The log says so, except when the process is killed:
 
@@ -171,7 +172,7 @@ every record, whichever emit site made it (`internal/support/audit/value_length.
 - **the record**, encoded as it is sent: above 120,000 bytes its largest values are
   shortened further, a list from its end (`krateo.request.source_ips` from its
   beginning), until it fits. Who did it, what was done, to which target and the
-  outcome are never shortened for that. No record is dropped.
+  outcome are never shortened for that. No record is left out because of its size.
 
 Nothing is added to a value that was shortened. The record body ends with a note: each
 key that was shortened or left out, with the bytes a text had and the **number of
