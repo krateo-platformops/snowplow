@@ -418,11 +418,13 @@ without an iterator that got a 404:
   group in the order of the items. Items that succeeded add nothing, and an entry has no
   field for its item.
 - A failure of the stage as a whole adds one entry, however many items it has: its iterator
-  failed, or it is a write stage with a `userAccessFilter`.
+  failed, or it is a write stage with a `userAccessFilter`. `NotSent` is also one entry for the
+  whole stage.
 - If nothing failed, the key is absent. The reverse is not true. An absent key does not prove
   that a write was sent: one that was skipped because the stage it depends on failed
   ([below](#a-write-stage-waits-for-the-stage-it-depends-on)) adds no entry. The header
-  `X-Snowplow-Stage-Outcomes` lists every stage that did not succeed.
+  `X-Snowplow-Stage-Outcomes` lists every stage that did not succeed or, if that list is too
+  long, only how many there are.
 - Stages that share an `errorKey`, or that declare none and so share `error`, add to the same
   list.
 
