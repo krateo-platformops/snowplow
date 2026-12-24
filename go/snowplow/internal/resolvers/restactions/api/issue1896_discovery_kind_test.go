@@ -470,6 +470,20 @@ func (k *k1896) extension() *k1896Server {
 		Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 443, TargetPort: intstr.FromInt32(port)}}}}, metav1.CreateOptions{}); err != nil {
 		k.t.Fatal(err)
 	}
+	// Which object says where the Service leads depends on the version of the cluster: the
+	// aggregator asks for the Endpoints up to Kubernetes 1.33 and for the EndpointSlices since
+	// 1.34, and kube-proxy reads the slices in both. Without a selector no controller makes
+	// either of them, so the test makes both; the label keeps the one from being copied into
+	// a second slice.
+	points := k.cs.CoreV1().Endpoints("default")
+	_ = points.Delete(ctx, "ext1896", metav1.DeleteOptions{})
+	if _, err := points.Create(ctx, &corev1.Endpoints{
+		ObjectMeta: metav1.ObjectMeta{Name: "ext1896", Labels: map[string]string{"endpointslice.kubernetes.io/skip-mirror": "true"}},
+		Subsets: []corev1.EndpointSubset{{Addresses: []corev1.EndpointAddress{{IP: addr.IP.String()}},
+			Ports: []corev1.EndpointPort{{Port: port, Protocol: corev1.ProtocolTCP}}}}}, metav1.CreateOptions{}); err != nil {
+		k.t.Fatal(err)
+	}
+	k.t.Cleanup(func() { _ = points.Delete(context.Background(), "ext1896", metav1.DeleteOptions{}) })
 	slice := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "discovery.k8s.io/v1", "kind": "EndpointSlice",
 		"metadata":    map[string]any{"name": "ext1896", "labels": map[string]any{"kubernetes.io/service-name": "ext1896"}},
 		"addressType": "IPv4", "ports": []any{map[string]any{"name": "", "port": int64(port), "protocol": "TCP"}},
@@ -516,7 +530,9 @@ func (k *k1896) gateway() string {
 	return ""
 }
 
-// available waits until the API server has marked the extension's APIService so.
+// available waits until the API server has marked the extension's APIService so. Not
+// available must mean that the API server asked the extension and got no good answer: with
+// any other reason, such as missing endpoints, it would never become available either.
 func (k *k1896) available(want bool) {
 	k.t.Helper()
 	k.until(fmt.Sprintf("the extension's APIService to be available: %v", want), func() error {
@@ -526,7 +542,8 @@ func (k *k1896) available(want bool) {
 		}
 		conds, _, _ := unstructured.NestedSlice(o.Object, "status", "conditions")
 		for _, c := range conds {
-			if m, _ := c.(map[string]any); m["type"] == "Available" && m["status"] == map[bool]string{true: "True", false: "False"}[want] {
+			if m, _ := c.(map[string]any); m["type"] == "Available" && m["status"] == map[bool]string{true: "True", false: "False"}[want] &&
+				(want || m["reason"] == "FailedDiscoveryCheck") {
 				return nil
 			}
 		}
