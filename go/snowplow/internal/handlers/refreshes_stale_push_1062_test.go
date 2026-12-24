@@ -45,7 +45,7 @@ func TestRefreshes1062_TheHandlersFrameClosesOnlyItsUsersStaleServe(t *testing.T
 	// Both users were served the stale-derived body of the shared key.
 	derived := &cache.ResolvedEntry{RawJSON: []byte(`{"stale":true}`), StaleDerived: true}
 	for _, user := range []string{"userA", "userB"} {
-		cache.NoteStaleHit(context.Background(), k, derived, func(context.Context) string { return cache.StaleSubject(user) })
+		cache.NoteStaleHit(context.Background(), k, derived, cache.LookupResult{}, func(context.Context) string { return cache.StaleSubject(user) })
 	}
 	if s := k1062Apistage(); s.Open != 2 {
 		t.Fatalf("PRECONDITION: open=%d, want the two users' serves", s.Open)

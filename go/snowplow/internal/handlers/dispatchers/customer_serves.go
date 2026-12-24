@@ -586,12 +586,14 @@ func (s *customerServe) refused() {
 	s.wri.Header().Del(ServeCauseHeader)
 }
 
-// servedCell decides a serve of the resident cell entry stored under key:
-// stale when its bytes are stale (the #1062 ledger's predicate, NoteStaleHit),
-// else fresh. Call it before the body is written.
-func (s *customerServe) servedCell(key string, entry *cache.ResolvedEntry) {
+// servedCell decides a serve of entry, the resident cell that lookup hit returned
+// for key: stale when its bytes are stale (the #1062 ledger's predicate,
+// NoteStaleHit), else fresh. The answer is the lookup's own (#1972), never asked again
+// by key: a refresh that lands meanwhile stores another body. Call it before the body
+// is written.
+func (s *customerServe) servedCell(key string, entry *cache.ResolvedEntry, hit cache.LookupResult) {
 	s.readCell(key) // #1759
-	if entry != nil && (entry.StaleDerived || cache.InputsMovedSincePut(key)) {
+	if entry != nil && (entry.StaleDerived || hit.InputsMoved()) {
 		s.decide(serveOutcomeStale, "")
 		return
 	}

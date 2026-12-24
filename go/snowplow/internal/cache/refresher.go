@@ -1302,17 +1302,11 @@ func (r *refresher) processNext(ctx context.Context) bool {
 			q.Forget(key)
 			r.droppedTotal.Add(1)
 			// #354 P3 — the poison-pill bound ends the window. #547 — as
-			// KNOWN-STALE, not erased, unless the self-404 eviction below is about
-			// to remove the cell itself (then the window ends with it, exactly as
-			// before, and the eviction finds no stamp to count twice).
+			// KNOWN-STALE, not erased, unless the self-404 eviction below removes the
+			// cell itself: then the window ends with the cell, never before it (#1972).
 			if windowOpen {
 				switch {
 				case errors.Is(err, ErrSelfObjectGone):
-					if r.settleWindow(key, t0, windowEnd, knownStaleNone) {
-						r.dirtyStats.unfresh[unfreshEvicted].Add(1)
-					} else {
-						r.dirtyStats.unfresh[unfreshDropped].Add(1)
-					}
 				case errors.Is(err, ErrContentNotServable):
 					r.windowUnfresh(key, t0, unfreshDropped, knownStaleNotServable)
 				default:
@@ -1355,6 +1349,11 @@ func (r *refresher) processNext(ctx context.Context) bool {
 					goneInputs = entry.Inputs
 				}
 				evicted := Deps().EvictSelfGone(key, goneInputs)
+				if windowOpen {
+					// The eviction took the in-flight mark with the cell, so this
+					// counts the window evicted.
+					r.windowUnfresh(key, t0, unfreshEvicted, knownStaleNone)
+				}
 				r.selfNotFoundEvict.Add(1)
 				slog.WarnContext(ctx, "refresher.self_object_gone_evicted",
 					slog.String("subsystem", "cache"),
@@ -1455,6 +1454,18 @@ func (r *refresher) processNext(ctx context.Context) bool {
 	default:
 		r.normalCompletedTotal.Add(1)
 	}
+	if windowOpen && (!ok || entry == nil) && refreshTargetResident(key) {
+		// #1972 — the key had no cell when this dequeue looked, and has one now: a
+		// fill landed since, and the window may hold a mark for it. Nothing was
+		// refreshed, so the window stays open and the key runs again, with the
+		// triggers this dequeue consumed (#544).
+		for _, g := range consumedTriggers {
+			r.mergeTriggerGVR(key, g)
+		}
+		r.windowContinue(key, t0)
+		q.Add(key)
+		return true
+	}
 	if windowOpen {
 		r.settleDequeue(key, t0, ok && entry != nil, outcome)
 	}
@@ -1463,9 +1474,9 @@ func (r *refresher) processNext(ctx context.Context) bool {
 
 // settleDequeue classifies a successful (nil-error) dequeue of a dirty key
 // (#354 P3): an accepted, un-remarked re-Put closes the window as a sample; an
-// accepted-and-remarked one keeps it open from the original mark; a refused
-// replace or a missing entry ends it evicted; a return with no Put outcome ends
-// it declined (evicted if the cell left the store meanwhile).
+// accepted-and-remarked one keeps it open from the original mark; a missing entry
+// ends it evicted; a refused replace, or a return with no Put outcome, ends it
+// declined (evicted if the cell left the store meanwhile, and its mark with it).
 func (r *refresher) settleDequeue(key string, t0 time.Time, hadEntry bool, o *refreshOutcome) {
 	switch {
 	case !hadEntry:
@@ -1474,10 +1485,9 @@ func (r *refresher) settleDequeue(key string, t0 time.Time, hadEntry bool, o *re
 		r.windowUnfresh(key, t0, unfreshRemarked, knownStaleNone)
 	case o != nil && o.accepted.Load():
 		r.windowFresh(key, t0)
-	case o != nil && o.refused.Load():
-		r.windowUnfresh(key, t0, unfreshEvicted, knownStaleNone)
 	default:
 		// #547 — no Put outcome: the cell keeps its pre-change body, KNOWN-STALE.
+		// #1972 — nor did a refused Put replace anything.
 		r.windowUnfresh(key, t0, unfreshDeclined, knownStaleDeclined)
 	}
 }

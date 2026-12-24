@@ -232,7 +232,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 			got.Unstructured.GetNamespace(), got.Unstructured.GetName(),
 			perPage, page, keyExtras)
 		if contentHandle != nil {
-			if entry, ok := contentHandle.Get(contentKey); ok {
+			if entry, hit := contentHandle.GetReportingMiss(contentKey); hit.Miss == cache.LookupHit {
 				gated, served, fillServedView := gateNotingServedView(req.Context(), entry, func() ([]byte, bool) {
 					return gateWidgetEnvelope(req.Context(), entry.RawJSON)
 				})
@@ -254,8 +254,8 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 					setWidgetStageOutcomesHeader(wri, entry.StageOutcomes)
 					// #1062 — an armed hit on a dirty shared shell is an l1 stale
 					// serve, timed until its replacing frame is written.
-					cache.NoteStaleHit(req.Context(), contentKey, entry, staleSubjectOf)
-					serve.servedCell(contentKey, entry)
+					cache.NoteStaleHit(req.Context(), contentKey, entry, hit, staleSubjectOf)
+					serve.servedCell(contentKey, entry, hit)
 					writeResolvedJSON(wri, gated)
 					serve.servedObjects(nil, contentKey) // #1735: nil observer in production
 					// #547 (owner ruling) — a KNOWN-STALE shared shell is SERVED
@@ -335,11 +335,11 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 			// never fire. entry.ExternalTTL is false for every normal entry →
 			// byte-identical header behavior when the feature is off (C4).
 			setRefreshKeyHeaderUnlessExternal(wri, cacheKey, "widgets", entry.ExternalTTL)
-			stampRefreshDigest(wri, entry.ContentDigest)                           // #1324: the cell is served verbatim
-			setWidgetStageOutcomesHeader(wri, entry.StageOutcomes)                 // #1319: the outcomes stored with the cell
-			staleHitWritePoint(req.Context(), cacheKey, entry, !entry.ExternalTTL) // #710 PR-2b; #1062 armed unless external-TTL
+			stampRefreshDigest(wri, entry.ContentDigest)                                       // #1324: the cell is served verbatim
+			setWidgetStageOutcomesHeader(wri, entry.StageOutcomes)                             // #1319: the outcomes stored with the cell
+			staleHitWritePoint(req.Context(), cacheKey, entry, lookupMiss, !entry.ExternalTTL) // #710 PR-2b; #1062 armed unless external-TTL
 			noteStaleWrite(cacheKey, entry.StaleDerived, !entry.ExternalTTL)
-			serve.servedCell(cacheKey, entry)
+			serve.servedCell(cacheKey, entry, lookupMiss)
 			writeResolvedJSON(wri, entry.RawJSON)
 			serve.servedObjects(nil, cacheKey) // #1735: nil observer in production
 			// #547 — served (zero cold navigation); if the cell is KNOWN-STALE,
