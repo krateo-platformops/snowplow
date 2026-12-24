@@ -67,7 +67,7 @@ Defines a single HTTP request and its dependencies.
 | `payload` | `string` | The request body (for methods like `POST`, `PUT`, etc.). | ❌ |
 | `headers` | `array` | Array of custom request headers to include in the request. | ❌ |
 | `filter` | `string` | Optional filter to process or extract data from the response. | ❌ |
-| `errorKey` | `string` | Key to identify error fields in the response. | ❌ |
+| `errorKey` | `string` | The key under which this stage's errors are recorded, always as [a list](#what-errorkey-holds-always-a-list). Defaults to `error`. | ❌ |
 | `exportJwt` | `boolean` | If `true`, exports a JWT token from this request for later use. | ❌ |
 | `continueOnError` | `boolean` | Changes the answer when this stage fails (see [When a stage fails](#when-a-stage-fails)). On a write stage it also means "send me even if the stage I depend on did not succeed". | ❌ |
 | `endpointRef` | `object` | Reference (`name` + `namespace`) to a Kubernetes [`Endpoint`](endpoints.md) object defining the target service. | ❌ |
@@ -230,8 +230,8 @@ replaces the list in the dict.
 
 **Errors.** A field that fails to render (a jq error, or a `verb`/`resource` that
 renders empty) or an RBAC evaluation that could not be answered fails the stage
-the way an iterator failure does: the message is added under the stage's
-`errorKey`, `dict[<stage name>]` stays unset, the other stages still run, and the
+the way an iterator failure does: the message is added, as text, to the list under
+the stage's `errorKey`, `dict[<stage name>]` stays unset, the other stages still run, and the
 result is not cached. An evaluation error is never stored as `allowed: false`.
 
 **`"*"` is the literal RBAC wildcard request, not "any".** `verb: "*"` (or `group`
@@ -398,10 +398,58 @@ the stage's value is `null`, and it is not an error.
 ## When a stage fails
 
 A failing **read** stage never stops the stages after it. Its error is
-recorded under its `errorKey` (default `error`): the upstream's `Status`
+added to the list under its `errorKey` (default `error`): the upstream's `Status`
 (`code`, `reason`, `message`) when it answered one, otherwise a message. A
 non-2xx answer always keeps its HTTP code, even with an empty body or a body
 that is not a `Status`.
+
+### What `errorKey` holds: always a list
+
+`errorKey` holds a **list**, also for a stage that makes a single call. This is a stage
+without an iterator that got a 404:
+
+```json
+{ "widgetsError": [ { "kind": "Status", "apiVersion": "v1", "status": "Failure", "code": 404, "reason": "NotFound", "message": "..." } ] }
+```
+
+- A stage without an iterator adds one entry.
+- A stage with an iterator adds one entry for each item that failed, in the order of the
+  items. Items that succeeded add nothing, and an entry has no field for its item.
+- If nothing failed, the key is absent.
+- Stages that share an `errorKey`, or that declare none and so share `error`, add to the same
+  list.
+
+So `.widgetsError.code` never works: on a list it is a jq error. Read the entries with
+`.widgetsError[]?`. The `?` covers the absent key.
+
+An entry is an object or a text:
+
+| Entry | When |
+|---|---|
+| a `Status` object with `code`, `reason` and `message` (`reason` can be missing) | the endpoint answered with an error, could not be reached or did not answer in time; Snowplow itself answered with a 403 or a 404; the call was refused before it was sent (`InvalidPath`, `TemplateError`, `NotSent`, `DestinationRefused`) |
+| an object with only `reason` and `message` | a write stage in a [dry run](../docs/howto-frontend-call-dryrun-raw.md) (`StageNotExecuted`), or a `userAccessFilter` on a write stage |
+| a text | the stage could not be computed (its iterator or an `access` field failed); a write that background work or an export did not send; a discovery document of this cluster (such as `/apis` or `/apis/<group>/<version>`) that could not be read, also when it is a 404; an error inside Snowplow, such as a stage's `filter` that failed on data Snowplow already held |
+
+This top-level `filter` tests the code. It works with and without an iterator, and for a text
+entry, which counts as code 0:
+
+```yaml
+filter: |
+  [.widgetsError[]? | (.code? // 0)] as $codes
+  | if $codes == [] then "read"
+    elif any($codes[]; . == 403) then "not allowed"
+    elif all($codes[]; . == 404) then "not there"
+    else "failed" end
+```
+
+With an iterator, `"not there"` means that every item that **failed** was a 404. Others may have
+been read.
+
+This one collects the messages:
+
+```yaml
+filter: '[.widgetsError[]? | if type == "object" then (.message // .reason) else . end] | join("; ")'
+```
 
 ### A list the caller may not make is `Forbidden`, whichever path answers it
 
@@ -418,7 +466,7 @@ Snowplow authorizes the list the way Kubernetes does:
   (or all) namespaces do not authorize it, whatever the resource.
 
 If the caller may not make the list, the stage fails with `Forbidden`:
-`errorKey` holds the `Status` `{"reason":"Forbidden","code":403}`, and the
+the list under `errorKey` gets a `Status` with `"reason":"Forbidden"` and `"code":403`, and the
 stage-outcome header lists the stage as `Forbidden`. The message names the
 resource and the scope ("at the cluster scope", or "in the namespace
 "team-a""), never the caller. A `RESTAction` that branches on a 403 sees it on
@@ -555,7 +603,8 @@ A page may read a type that some clusters don't have, for example the CRDs of an
 feature. Give that stage `continueOnError: true` and an `errorKey`: a type that is not there
 is then an answer, not a failure (#1882).
 
-- Under `errorKey` there is a `404` Status with `code: 404`. Test the code, not the text.
+- The list under `errorKey` gets a `Status` with `code: 404`. Test the code, not the text
+  ([example](#what-errorkey-holds-always-a-list)).
 - The answer is stored like any other, and costs no request. Installing the type, by a CRD or
   by an extension API server, refreshes it, also in a tab that is open.
 - The stage's outcome is `NotInstalled`.
@@ -575,7 +624,7 @@ seeds, the content prewarm, the pagination drain, and the revalidation of a
 stale cached answer — resolves the same RESTActions but **never sends their
 write stages**, whatever credential the stage uses (snowplow's
 ServiceAccount, an `endpointRef` Secret, an external URL). The refused stage
-gets an error under its `errorKey`, and that background result is never
+gets an entry, a text, in the list under its `errorKey`, and that background result is never
 stored or served.
 
 - A RESTAction that **declares** a write stage is never stored, whether or
@@ -612,8 +661,8 @@ input in the template itself.
 For a **read** the refused call is skipped and the page renders what it can,
 as before. For a **write** each refused call (one item of an iterator
 included) fails the stage with reason `InvalidPath`, `TemplateError` or
-`NotSent` in `X-Snowplow-Stage-Outcomes`, an error under its `errorKey`
-(code 400, or 500 for `NotSent`), and, without `continueOnError`, the
+`NotSent` in `X-Snowplow-Stage-Outcomes`, an entry of its own in the list under
+the stage's `errorKey` (code 400, or 500 for `NotSent`), and, without `continueOnError`, the
 resolve's status (see "The HTTP status"). A write stage that depends on it is
 `Skipped`. An iterator write with **zero** items has nothing to send and
 succeeds.
@@ -663,7 +712,7 @@ addresses, a refused one is skipped and the others are tried. A name that does n
 resolve is never dialled, and fails as a DNS error.
 
 A refused stage fails with reason `DestinationRefused` in
-`X-Snowplow-Stage-Outcomes` and a `502` under its `errorKey`, naming the address
+`X-Snowplow-Stage-Outcomes` and an entry with code `502` in the list under its `errorKey`, naming the address
 and its range. Without `continueOnError`, the same `502` and text answer the
 `/call`. Nothing is sent and the dial is not retried. A write that depends on the
 stage is `Skipped`. A background refresh of a refused stage stops at its first
@@ -742,7 +791,8 @@ whole path that carries its own query (`${ .path }` with `?…` inside) is
 refused; move the query into the template and pass only the values.
 
 A refused value makes no call. Like every refused item (#1116) it **fails its
-stage** with `InvalidPath` and a 400 under the stage's `errorKey`; without
+stage** with `InvalidPath` and an entry with code 400 in the list under the stage's
+`errorKey`; without
 `continueOnError` it fails the RESTAction. It is counted in `/debug/vars`
 `snowplow_malformed_dial_skipped_total.path_value_refused`.
 

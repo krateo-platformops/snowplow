@@ -150,7 +150,7 @@ Content-Type: application/json
   is registered, and nothing is announced on `/refreshes`. A draft with the
   same name as a stored RESTAction never reads the stored cell.
 - **Write-verb stages are not executed.** A `POST`/`PUT`/`PATCH`/`DELETE`
-  stage gets, under its `errorKey`, the error object
+  stage gets, in [the list under its `errorKey`](../howto/restactions.md#what-errorkey-holds-always-a-list), the error object
   `{"reason":"StageNotExecuted","message":"dry-run: stage \"<id>\" verb <V> is not executed"}`.
   Both are a **stable contract**: match on `reason == "StageNotExecuted"`
   (preferred), or on the message prefix `dry-run: stage ` and suffix
@@ -185,7 +185,7 @@ Content-Type: application/json
     (where it replaces `StageNotExecuted`). It is decided on the stage, not
     its data: an iterator stage whose iterator yields no items is listed the
     same way, and so is a stage whose `dependsOn` failed (instead of
-    `Skipped`). The stage's `errorKey` gets
+    `Skipped`). The list under the stage's `errorKey` gets
     `{"reason":"UserAccessFilterOnNonReadVerb","message":"stage \"<id>\" verb <V> was not sent: userAccessFilter dials snowplow's ServiceAccount and is allowed only on a GET or HEAD stage (#1281)"}`.
     Without `continueOnError` it is the resolve's failure (`500`). A write
     that depends on it is `Skipped` (#904). Asking again gives the same
@@ -209,8 +209,8 @@ Content-Type: application/json
       reason of its own.
 
     Before #1112 these answered `[]` with nothing sent: a UI that showed
-    "saved" on `[]` showed it for a write that never left snowplow. Under the
-    stage's `errorKey` the stage records
+    "saved" on `[]` showed it for a write that never left snowplow. In the
+    list under the stage's `errorKey` each write that was not sent records
     `{"kind":"Status","status":"Failure","code":400|500,"reason":"<code>","message":"write stage \"<id>\" verb <V> was not sent: <cause>"}`
     (400 for `InvalidPath` and `TemplateError`, 500 for `NotSent`). The
     message names the stage, the verb and the cause only, never the rendered
@@ -222,8 +222,8 @@ Content-Type: application/json
     `StageNotExecuted`.
   - **A read that was not sent is a failure too (#1116).** A `GET` stage, or
     one item of its iterator, that snowplow refuses to send for the same two
-    causes is listed with `InvalidPath` or `TemplateError`. Under its
-    `errorKey` it records the same Status, with the message `read stage
+    causes is listed with `InvalidPath` or `TemplateError`. In the list
+    under its `errorKey` it records the same Status, with the message `read stage
     "<id>" verb GET was not sent: <cause>`.
     - For `InvalidPath`, the cause says which check refused the path: `a path
       segment rendered empty` (any stage, a named endpoint's included) or `its
@@ -242,7 +242,7 @@ Content-Type: application/json
     resolves to a link-local (cloud metadata), unspecified or multicast
     address is listed with `DestinationRefused`, read or write. Nothing is sent,
     and asking again gives the same answer, so offer no retry: the endpoint has
-    to change. Under its `errorKey` the stage records a Failure with code `502`,
+    to change. In the list under its `errorKey` the stage records a Failure with code `502`,
     reason `DestinationRefused`, and a message naming the address and its range.
     A write that depends on it is `Skipped` (#904). Without `continueOnError`,
     when the `filter` cannot produce a value, `/call` answers `502` with that
