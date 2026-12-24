@@ -210,7 +210,8 @@ Content-Type: application/json
 
     Before #1112 these answered `[]` with nothing sent: a UI that showed
     "saved" on `[]` showed it for a write that never left snowplow. In the
-    list under the stage's `errorKey` each write that was not sent records
+    list under the stage's `errorKey` each refused write (`NotSent`: the
+    stage, once) records
     `{"kind":"Status","status":"Failure","code":400|500,"reason":"<code>","message":"write stage \"<id>\" verb <V> was not sent: <cause>"}`
     (400 for `InvalidPath` and `TemplateError`, 500 for `NotSent`). The
     message names the stage, the verb and the cause only, never the rendered

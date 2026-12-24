@@ -674,11 +674,13 @@ input in the template itself.
 
 For a **read** the refused call is skipped and the page renders what it can,
 as before. For a **write** each refused call (one item of an iterator
-included) fails the stage with reason `InvalidPath`, `TemplateError` or
-`NotSent` in `X-Snowplow-Stage-Outcomes`, an entry of its own in the list under
-the stage's `errorKey` (code 400, or 500 for `NotSent`), and, without `continueOnError`, the
-resolve's status (see "The HTTP status"). A write stage that depends on it is
-`Skipped`. An iterator write with **zero** items has nothing to send and
+included) fails the stage with reason `InvalidPath` or `TemplateError` in
+`X-Snowplow-Stage-Outcomes`, an entry of its own in the list under the stage's
+`errorKey` (code 400), and, without `continueOnError`, the resolve's status (see
+"The HTTP status"). A write stage that sent fewer calls than planned, with no
+other failure recorded, fails the same way with reason `NotSent` and code 500,
+but adds one entry for the whole stage. A write stage that depends on a failed
+one is `Skipped`. An iterator write with **zero** items has nothing to send and
 succeeds.
 
 ## Redirects and credentials
