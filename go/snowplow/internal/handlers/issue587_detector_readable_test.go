@@ -168,6 +168,7 @@ func TestIssue587_EveryNonStreamExitIsAccountedFor(t *testing.T) {
 		"BumpRefreshIdleServedWarmup":   true,
 		"BumpRefreshIdleServedCacheOff": true,
 		"BumpRefreshConnectWriteFailed": true,
+		"BumpRefreshSignInCheck":        true, // #1970 — a question, not a subscriber
 		"Unauthorized":                  true, // response.Unauthorized — the 401 exit
 		"RefreshStreamOpened":           true, // the armed-stream path
 	}
