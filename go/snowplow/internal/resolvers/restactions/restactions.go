@@ -43,6 +43,16 @@ type ResolveOptions struct {
 	// Provenance (#443 part 2) — who vouches for In. Zero value: a stored CR.
 	// Passed straight through to api.ResolveOptions.
 	Provenance api.Provenance
+	// ReadsComplete (#2024), when set, becomes true if ctx was still alive once
+	// the last stage had ended. A context never comes back to life, so no stage,
+	// page, item, nested resolve or permission filter of this resolve was cut by
+	// the caller's leaving, and what runs after it (the final filter, the
+	// encoding) does not depend on ctx. False says only that this is not proven.
+	//
+	// It is a field and not a value on ctx on purpose: a nested resolve builds
+	// its own options, so it can never answer for the resolve around it. It says
+	// nothing about stage errors: those have their own sinks (cache.PutGateVerdict).
+	ReadsComplete *bool
 }
 
 func Resolve(ctx context.Context, opts ResolveOptions) (*templates.RESTAction, error) {
@@ -97,6 +107,11 @@ func resolve(ctx context.Context, opts ResolveOptions) (ra *templates.RESTAction
 		// #603 PR-2 SHADOW — the read-set analysis of the RESTAction chain.
 		SpecFilter: opts.In.Spec.Filter,
 	})
+	// #2024 — the one place that decides it (see the field). Nothing above may
+	// move below it: what reads under ctx must have ended here.
+	if opts.ReadsComplete != nil {
+		*opts.ReadsComplete = ctx.Err() == nil
+	}
 	if dict == nil {
 		dict = map[string]any{}
 	}

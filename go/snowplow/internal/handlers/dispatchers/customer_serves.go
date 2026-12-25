@@ -25,7 +25,9 @@ package dispatchers
 //     extras), a CR that could not be read, an RBAC denial, or the #1116
 //     reserved-extras 400 the resolver answers before it reads anything.
 //
-// A live resolve that then fails is still cold: the user waited on it.
+// A live resolve that then fails is still cold: the user waited on it. A request
+// whose client left before the answer (499) has no outcome at all: nobody was
+// served, and nobody made a cold visit (#2024).
 //
 // WHAT IS NOT COUNTED (isTopLevelCustomerCall). Only a request the user is
 // waiting on, at the top of its call tree:
@@ -469,6 +471,7 @@ type customerServe struct {
 	wri     http.ResponseWriter
 	ctx     context.Context
 	decided bool
+	left    bool // the client went away before the answer (clientLeft)
 	outcome serveOutcome
 	cause   string
 	// caller — #1725, the proven caller class (caller_class.go).
@@ -497,8 +500,9 @@ type expiryDetail struct {
 
 // beginCustomerServe starts the recorder for one restactions / widgets
 // dispatch; defer the returned end. req is the request after
-// beginServeWorkClass. end counts exactly one outcome for a counted request:
-// the decision, or refused when the dispatch returned before deciding.
+// beginServeWorkClass. end counts exactly one outcome for a counted request
+// whose client stayed: the decision, or refused when the dispatch returned
+// before deciding.
 func beginCustomerServe(wri http.ResponseWriter, req *http.Request, h serveHandler) (*customerServe, func()) {
 	s := &customerServe{counted: isTopLevelCustomerCall(req), handler: h, wri: wri, ctx: req.Context()}
 	if s.counted {
@@ -512,6 +516,9 @@ func (s *customerServe) end() {
 		return
 	}
 	s.notifyReadSet() // #1759: a nil observer returns at once; any outcome, refused included
+	if s.left {
+		return
+	}
 	customerServes[s.handler][s.outcome].Add(1)
 	customerServesByCaller[s.handler][s.outcome][s.caller].Add(1)
 	if s.outcome == serveOutcomeRefused {
@@ -582,6 +589,18 @@ func (s *customerServe) refused() {
 	}
 	s.decided, s.outcome, s.cause, s.expiry = true, serveOutcomeRefused, "", nil
 	s.ownDecline, s.ledgerDecline = cache.DeclineNone, cache.DeclineNone
+	s.wri.Header().Del(ServeOutcomeHeader)
+	s.wri.Header().Del(ServeCauseHeader)
+}
+
+// clientLeft records that the client went away before the answer (#2024): the
+// request counts as no serve, whatever was decided before its resolve. Call it
+// before the 499 is written: it withdraws the outcome's headers.
+func (s *customerServe) clientLeft() {
+	if !s.counted {
+		return
+	}
+	s.left = true
 	s.wri.Header().Del(ServeOutcomeHeader)
 	s.wri.Header().Del(ServeCauseHeader)
 }

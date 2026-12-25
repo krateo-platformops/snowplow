@@ -1,6 +1,7 @@
 package dispatchers
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -163,7 +164,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	depEpoch := cache.DepGenEpochNow()
 	got := fetchObjectFn(req)
 	if got.Err != nil {
-		if answerClientGone(req.Context(), req, wri) { // #1705: a read cut by the client's leaving
+		if answerClientGone(req.Context(), req, wri, serve) { // #1705: a read cut by the client's leaving
 			return
 		}
 		response.Encode(wri, got.Err)
@@ -507,6 +508,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	// body, so a caller can tell a half-done write sequence from a done one
 	// even when the RESTAction's filter drops the error keys from the body.
 	ctx, outcomes := api.WithStageOutcomes(ctx)
+	readsComplete := false // #2024
 	res, err := restactionsResolveFn(ctx, restactions.ResolveOptions{
 		In:      &cr,
 		SArc:    r.saRC,
@@ -517,10 +519,13 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		// #443 part 2 — the ONE place Provenance is set: an inline body is
 		// vouched for only by the caller, so its endpointRef Secrets and UAF
 		// stages are read as the caller (api.ProvenanceCallerSupplied).
-		Provenance: provenanceFor(inline),
+		Provenance:    provenanceFor(inline),
+		ReadsComplete: &readsComplete,
 	})
 	wri.Header().Set(util.HeaderStageOutcomes, outcomes.HeaderValue())
-	if answerClientGone(ctx, req, wri) { // #1705
+	// #1705 — an answer that failed, or whose reads the client's leaving may have
+	// cut, ends here. A complete one goes on (#2024, below the encoding).
+	if (err != nil || !readsComplete) && answerClientGone(ctx, req, wri, serve) {
 		return
 	}
 	if err != nil {
@@ -574,6 +579,26 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	enc := slowcall.Start(ctx, slowcall.PhaseEncode) // #1054
 	encoded, err := encodeResolvedJSON(res)
 	enc.End()
+	// #2024 — the client can also leave during the final filter or the encoding,
+	// when nothing is left to read: it is answered 499, and the finished answer
+	// goes through the same store rules as any other, so the next call finds it.
+	// Nothing more is written to the client. A resolve is never repeated for it.
+	clientLeft := answerClientGone(ctx, req, wri, serve)
+	if clientLeft && (err != nil || !storableAfterClientLeft(readsComplete, got.GVR)) {
+		return
+	}
+	if clientLeft {
+		// The lines of the chain below say that a body was served. The one line
+		// about this answer is written at its end.
+		log = slog.New(slog.DiscardHandler)
+	}
+	if readsComplete {
+		// The store admits no write under a cancelled context (put_admission.go,
+		// #1705: such a resolve may be cut). This one is proven whole, so its
+		// cancellation says nothing about the answer. Every value on ctx (the
+		// identity, the sinks, the trace) stays.
+		ctx = context.WithoutCancel(ctx)
+	}
 	if err != nil {
 		log.ErrorContext(ctx, "unable to encode rest action response",
 			slog.String("name", cr.Name),
@@ -842,6 +867,17 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	}
 
 	endBuild() // #1646: the Put-gate chain has decided; joiners re-read L1 now
+	if clientLeft {
+		if refreshArmable { // stored: a stale-derived cell is replaced soon, as after any answer
+			staleWritePoint(r, wri, req, staleSink, true, encoded)
+		}
+		xcontext.Logger(ctx).DebugContext(ctx, "the client left after the last read; its answer went through the store rules",
+			slog.String("name", cr.Name),
+			slog.String("namespace", cr.Namespace),
+			slog.Bool("stored", refreshArmable),
+		)
+		return
+	}
 	log.Info("RESTAction successfully resolved",
 		slog.String("name", cr.Name),
 		slog.String("namespace", cr.Namespace),

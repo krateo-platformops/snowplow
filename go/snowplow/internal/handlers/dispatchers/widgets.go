@@ -107,7 +107,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	depEpoch := cache.DepGenEpochNow()
 	got := fetchObjectFn(req)
 	if got.Err != nil {
-		if answerClientGone(req.Context(), req, wri) { // #1705: a read cut by the client's leaving
+		if answerClientGone(req.Context(), req, wri, serve) { // #1705: a read cut by the client's leaving
 			return
 		}
 		response.Encode(wri, got.Err)
@@ -480,7 +480,10 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	})
 	stageOutcomes := storableStageOutcomes(outcomes)
 	setWidgetStageOutcomesHeader(wri, stageOutcomes)
-	if answerClientGone(ctx, req, wri) { // #1705
+	// #1705. Not the RESTAction's #2024 rule: the widget's own steps after its
+	// RESTAction (its template, resourcesRefs, the status check, the inline
+	// children) run on ctx and stop with it, so its answer is not complete here.
+	if answerClientGone(ctx, req, wri, serve) {
 		return
 	}
 	if err != nil {
