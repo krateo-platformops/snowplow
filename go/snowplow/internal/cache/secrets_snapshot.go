@@ -76,6 +76,15 @@ type SecretsSnapshot struct {
 	// per-name map is enough; the resolver mapper doesn't carry a
 	// (ns, name) tuple at this level.
 	ByName map[string]*corev1.Secret
+
+	// Synced reports whether the informer had finished its initial LIST
+	// (HasSynced) BEFORE this snapshot read the indexer, as
+	// RBACSnapshot.Synced does; rbacInformersSynced says why that means the
+	// whole list is in it. The start publishes a snapshot also when that list
+	// is late (Synced false). An informer never goes back to unsynced, so once a
+	// Synced snapshot is published every later one is Synced, a broken watch
+	// included.
+	Synced bool
 }
 
 // secretsSnap is the sole publish container. Single-writer / many-
@@ -265,20 +274,29 @@ func SecretsRebuildStateForTest() (running, pending bool) {
 //
 // Only drainSecretsRebuild calls it, with the slot held: one writer. A test
 // reads the package's sources for that.
+//
+// It is also the only place that ends the state after a watch error (#1959):
+// whether the indexer holds a later list is asked BEFORE the walk, and the
+// state ends AFTER the publish, only if that error is still the latest one.
 func rebuildSecretsSnapshot() {
-	ind := secretsInformerIndexer()
-	if ind == nil {
+	h := secretsInformerHandlePtr.Load()
+	brokenAt := secretsWatchBrokenAt.Load()
+	listed := brokenAt != nil && secretsListedSince(h, brokenAt)
+
+	if h == nil || h.indexer == nil {
 		// Wiring not in place — leave the snapshot at whatever it
 		// was (likely nil). Readers fall back to upstream.
 		return
 	}
 
-	if h := secretsRebuildHookForTest.Load(); h != nil {
-		(*h)()
+	if hook := secretsRebuildHookForTest.Load(); hook != nil {
+		(*hook)()
 	}
-	items := ind.List()
+	synced := h.hasSynced() // before the indexer is read: see SecretsSnapshot.Synced
+	items := h.indexer.List()
 	snap := &SecretsSnapshot{
 		ByName: make(map[string]*corev1.Secret, len(items)),
+		Synced: synced,
 	}
 	typed := make([]*corev1.Secret, 0, len(items))
 	for _, it := range items {
@@ -303,6 +321,13 @@ func rebuildSecretsSnapshot() {
 	// #262 S1 — reconcile the learned identity classes with the clientconfig
 	// Secrets (a certificate is parsed only when its ResourceVersion moved).
 	syncLearnedFromSecrets(typed)
+
+	if listed && secretsWatchBrokenAt.CompareAndSwap(brokenAt, nil) {
+		slog.Info("cache.secrets.watch.recovered",
+			slog.String("subsystem", "cache"),
+			slog.String("reason", "the reflector listed again and the snapshot is built from that list"),
+		)
+	}
 
 	slog.Debug("cache.secrets.snapshot.published",
 		slog.String("subsystem", "cache"),
@@ -339,9 +364,21 @@ func goTypeOfSecret(obj interface{}) string {
 // AC-D2.5 race test, the AC-D2.12 pre-readiness fallback test).
 // Production code MUST NOT call this — production publishes go
 // through the slot only: scheduleSecretsRebuild or
-// publishSecretsSnapshotUnderSlot. It takes no slot itself.
+// publishSecretsSnapshotUnderSlot. It takes no slot itself. The snapshot
+// counts as the whole list (Synced).
 func PublishSecretsSnapshotForTest(s *SecretsSnapshot) {
+	if s != nil {
+		whole := *s
+		whole.Synced = true
+		s = &whole
+	}
 	publishSecretsSnapshot(s)
+}
+
+// PublishPartialSecretsSnapshotForTest publishes a snapshot that is not the
+// whole list (Synced false). TEST-ONLY.
+func PublishPartialSecretsSnapshotForTest(byName map[string]*corev1.Secret) {
+	publishSecretsSnapshot(&SecretsSnapshot{ByName: byName})
 }
 
 // ResetSecretsSnapshotForTest clears the published snapshot and the

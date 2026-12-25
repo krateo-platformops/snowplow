@@ -788,7 +788,7 @@ func registerInstruments(m metric.Meter, build string) error {
 	// informer-fallthrough-not-synced cell.
 	informerServable, err := m.Int64ObservableGauge(
 		"snowplow_informer_servable",
-		metric.WithDescription("Informer counts by state (registered/synced/servable/watch_broken/confirmed). watch_broken > 0 is the stale-delete latch."))
+		metric.WithDescription("Informer counts by state (registered/synced/servable/watch_broken/confirmed). watch_broken > 0 is the stale-delete latch. secrets_watch_broken is 1 while the in-memory credential lookup is off after a watch error; that informer is not in the other counts."))
 	if err != nil {
 		return err
 	}
@@ -1149,12 +1149,18 @@ func registerInstruments(m metric.Meter, build string) error {
 
 		// --- 1.12.4: informer servability ---
 		reg, syncedN, servableN, brokenN, confirmedN := cache.ServableCountsSnapshot()
+		secretsBroken := 0 // #1959
+		if cache.SecretsWatchBroken() {
+			secretsBroken = 1
+		}
 		for state, v := range map[string]int{
 			"registered":   reg,
 			"synced":       syncedN,
 			"servable":     servableN,
 			"watch_broken": brokenN,
 			"confirmed":    confirmedN,
+
+			"secrets_watch_broken": secretsBroken,
 		} {
 			o.ObserveInt64(informerServable, int64(v),
 				metric.WithAttributes(attribute.String("state", state)))
@@ -1367,6 +1373,9 @@ func registerInstruments(m metric.Meter, build string) error {
 		return err
 	}
 	if err := registerNestedLoopbackGuardInstruments(m); err != nil { // #1274
+		return err
+	}
+	if err := registerSignInUnknownInstrument(m); err != nil {
 		return err
 	}
 	if err := registerResolveMemoInstruments(m); err != nil {

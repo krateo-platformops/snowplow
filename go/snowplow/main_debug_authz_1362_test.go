@@ -581,7 +581,7 @@ func TestIssue1362_NoDebugRouteMountedOutsideTheGate(t *testing.T) {
 				if as, ok := n.(*ast.AssignStmt); ok && inRegistrar && len(as.Lhs) == 1 {
 					if id, ok := as.Lhs[0].(*ast.Ident); ok && id.Name == "gated" {
 						src := i1362Src(fset, as.Rhs[0])
-						sawGatedDef = strings.Contains(src, "middleware.RefreshAuth(") &&
+						sawGatedDef = strings.Contains(src, "middleware.DebugAuth(") &&
 							strings.Contains(src, "middleware.DebugAuthz()")
 					}
 				}

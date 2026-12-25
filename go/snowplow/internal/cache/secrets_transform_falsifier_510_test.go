@@ -364,3 +364,11 @@ func TestS510_TransformIsTotalAndDefensive(t *testing.T) {
 		t.Errorf("secretsCacheRetainedDataKeys must retain %q — #262 S1 parses it", clientCertificateDataKey)
 	}
 }
+
+// secretsInformerIndexer is the running informer's indexer, nil when there is none.
+func secretsInformerIndexer() clientcache.Indexer {
+	if h := secretsInformerHandlePtr.Load(); h != nil {
+		return h.indexer
+	}
+	return nil
+}

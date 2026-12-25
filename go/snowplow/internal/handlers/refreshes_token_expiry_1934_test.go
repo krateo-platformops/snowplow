@@ -276,6 +276,7 @@ func TestIssue1934_Refreshes_EndAndExpiryTogether(t *testing.T) {
 func TestIssue1934_Refreshes_UsesTheRealClock(t *testing.T) {
 	t.Setenv("REFRESH_SSE_ENABLED", "false")
 	s1934Setup(t)
+	s1934Publish(t, nil, "userA") // the Secrets have been read: until then the answer is 503
 	var ctx context.Context
 	synctest.Test(t, func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/refreshes", nil)

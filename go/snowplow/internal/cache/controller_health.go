@@ -158,9 +158,10 @@ var (
 	// lock-free by the rebuild goroutine + every reader.
 	controllerHealthHandlePtr atomic.Pointer[controllerHealthHandle]
 
-	// controllerHealthWatchBroken is set true when ANY of the four
-	// reflectors drops its WATCH. Snapshot stays at last-published.
-	controllerHealthWatchBroken atomic.Bool
+	// controllerHealthWatchErrorLogged keeps the WARN about a failed LIST or
+	// WATCH start to one per pod. It says nothing about the state now: the
+	// reflectors list again by themselves, and the snapshot follows (#1959).
+	controllerHealthWatchErrorLogged atomic.Bool
 
 	// controllerHealthSnap is the published immutable snapshot.
 	// nil until first rebuild publishes (pre-readiness sentinel).
@@ -193,16 +194,12 @@ func ControllerHealthSnapshotLoad() *ControllerHealthSnapshot {
 // reporting tool). Returns false when:
 //   - Disabled() (cache=off),
 //   - StartControllerHealthInformer was not called,
-//   - any reflector dropped its WATCH (watchBroken sticky),
 //   - any informer is not yet HasSynced.
 func ControllerHealthCacheServable() bool {
 	if Disabled() {
 		return false
 	}
 	if !controllerHealthStarted.Load() {
-		return false
-	}
-	if controllerHealthWatchBroken.Load() {
 		return false
 	}
 	h := controllerHealthHandlePtr.Load()
@@ -361,8 +358,8 @@ func installControllerHealthHandlers(inf clientcache.SharedIndexInformer) {
 	}
 }
 
-// installControllerHealthWatchErrorHandler wires the sticky-broken
-// WATCH-error handler. Mirrors installSecretsWatchErrorHandler.
+// installControllerHealthWatchErrorHandler wires the WATCH-error handler: a
+// count and one log line.
 func installControllerHealthWatchErrorHandler(inf clientcache.SharedIndexInformer) {
 	handler := controllerHealthWatchErrorHandler()
 	if err := inf.SetWatchErrorHandler(handler); err != nil {
@@ -380,19 +377,19 @@ func installControllerHealthWatchErrorHandler(inf clientcache.SharedIndexInforme
 // one-shot.
 func controllerHealthWatchErrorHandler() func(*clientcache.Reflector, error) {
 	return func(_ *clientcache.Reflector, err error) {
-		// 1.12.7 — count EVERY error, ABOVE the CAS. This one-shot is sticky
+		// 1.12.7 — count EVERY error, ABOVE the CAS. This one-shot holds
 		// until pod restart, so an increment below it would record exactly one
 		// error for the life of the process however long the watch stays
 		// broken.
 		recordWatchError()
-		if !controllerHealthWatchBroken.CompareAndSwap(false, true) {
+		if !controllerHealthWatchErrorLogged.CompareAndSwap(false, true) {
 			return // duplicate WARN suppressed
 		}
 		// log-ctx-waiver: informer-event: a watch error on the reflector goroutine
 		slog.Warn("cache.controller_health.watch.broken",
 			slog.String("subsystem", "cache"),
 			redact.UpstreamErr(err), // #1684
-			slog.String("effect", "ControllerHealthCacheServable=false until pod restart; gauge values stay at last-published"),
+			slog.String("effect", "gauge values stay at last-published until the reflector lists again; later errors are only counted"),
 		)
 	}
 }
@@ -799,7 +796,7 @@ func SetControllerHealthClientForTest(cli kubernetes.Interface) func() {
 // TEST-ONLY.
 func ResetControllerHealthForTest() {
 	controllerHealthStarted.Store(false)
-	controllerHealthWatchBroken.Store(false)
+	controllerHealthWatchErrorLogged.Store(false)
 	controllerHealthHandlePtr.Store(nil)
 	controllerHealthSnap.Store(nil)
 	controllerHealthRebuildLock.Store(false)

@@ -39,7 +39,7 @@ func s1934MainEnded(t *testing.T, user string, end time.Time) {
 func s1934MainToken(t *testing.T, user string, groups []string, iat time.Time) string {
 	t.Helper()
 	tok, err := signedtoken.CreateAt(jwtutil.CreateTokenOptions{Username: user, Groups: groups, Duration: time.Hour,
-		KeyID: debugAuthTestKeyID, PrivateKey: debugAuthTestPrivateKey}, iat)
+		KeyID: debugAuthTestKeyID, PrivateKey: debugAuthTestPrivateKey, Principal: jwtutil.PrincipalHuman}, iat)
 	if err != nil {
 		t.Fatal(err)
 	}

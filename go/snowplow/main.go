@@ -784,6 +784,10 @@ func main() {
 	// LEVEL gating only — never log content.
 	cacheCtx = xcontext.BuildContext(cacheCtx, xcontext.WithLogger(log))
 
+	// Named before the cache starts: the routes that check a token from memory
+	// ask for it (api.CheckSignInFromMemory).
+	cache.SetSecretsNamespace(*authnNS)
+
 	var cacheWatcher *cache.ResourceWatcher
 	if !cache.Disabled() {
 		rc, rcErr := credhttp.InClusterConfig()
@@ -1572,7 +1576,7 @@ func main() {
 
 	// O-D3 (1.12.3) — the WHOLE /debug/* surface (pprof, vars, servable,
 	// apistage, refreshes) is mounted here, every route behind
-	// middleware.RefreshAuth(jwtKeys) — the same JWT gate #69 put on
+	// middleware.DebugAuth(jwtKeys) — the same JWT gate #69 put on
 	// /debug/refreshes. Before 1.12.3 only /debug/refreshes was gated and the
 	// other four were world-readable on the chart's LoadBalancer Service.
 	// Extracted into a named registrar (debug_routes.go) so the gating is

@@ -151,14 +151,36 @@ Before then only `/debug/refreshes` was gated (#69) and the rest were readable
 by anyone who could reach the Service — which, with the chart's default
 `service.type: LoadBalancer`, means anyone who could reach the load balancer.
 
-The first gate is `middleware.RefreshAuth`: a stateless RS256 validation of any
+The first gate is `middleware.DebugAuth`: a stateless RS256 validation of any
 authn-issued token, read from an `Authorization: Bearer` header **or** the
-session cookie, with no apiserver read of its own. A token issued before the
+session cookie. It reads the apiserver only while memory can't tell whether the
+sign-in still stands (below). A token issued before the
 person's sign-in was ended is refused too (`401`, cause `SessionEnded`, #1934),
 from the Secrets in memory. A moment on the Secret that can't be read refuses
 the person too (`snowplow_sign_in_refusals`, `sign-in-unreadable`); if it is
 repaired while snowplow's watch on the Secrets is broken, the person stays
-refused until the watch recovers or the pod restarts.
+refused until the watch recovers, which it does by itself with the next successful list,
+or about a minute later if no Secret changed meanwhile (#1959).
+
+While snowplow can't tell from memory whether a sign-in still stands, this
+surface asks the apiserver about the caller, as `/call` does, and answers `503`
+with `Retry-After` only if that fails too. `/refreshes` and the browser telemetry
+intake answer that `503` at once, so pages work but don't update by themselves.
+It ends without a restart as soon as the Secrets in `AUTHN_NAMESPACE` have been
+read once. `/readyz` does not depend on it, so the pod stays ready.
+
+**Watch `snowplow_sign_in_unknown_total`** (OTLP, and `/debug/vars`): it should stay
+at 0. A few counts around a pod's start end by themselves. If it keeps climbing, it
+is one of three cases that don't, and the lines of that pod's start say which:
+
+| case | the start says | what to do |
+|---|---|---|
+| snowplow's ServiceAccount may not `list` the Secrets in `AUTHN_NAMESPACE` (the default chart grants it) | `cache.secrets.watch.broken`, with the apiserver's reason | grant `get`, `list` and `watch`; snowplow keeps trying, so no restart is needed |
+| the client for the Secrets can't be built | `cache: StartSecretsInformer failed` | repair what the line names, then restart the pod |
+| there is no watcher: snowplow has no in-cluster configuration, or the cache's own start failed | a `cache:` line that ends in `staying on apiserver branch` | repair what the line names, then restart the pod |
+
+`/debug/*` can answer `503` as well, always in the third case; so read the counter
+on OTLP.
 
 **Since #1362 a valid JWT is not enough: the identity must also hold an RBAC
 grant.** Several of these routes report metadata about every identity's cache
@@ -209,7 +231,7 @@ accepted (it would leak into logs and referrers).
 
 #### Known limitation — the debug surface is unavailable when authn is down
 
-`RefreshAuth` maps `jwtutil.ErrKeyUnavailable` to **`503`**
+`DebugAuth` maps `jwtutil.ErrKeyUnavailable` to **`503`**
 (`internal/handlers/middleware/refreshauth.go:124-127`). So if authn is down or
 its JWKS endpoint is unreachable, snowplow cannot verify any token and the
 **entire** `/debug/*` surface returns `503` — including `/debug/pprof/goroutine`,

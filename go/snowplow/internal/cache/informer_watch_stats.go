@@ -15,8 +15,9 @@
 //
 //   - watch_errors_total. Our reflector error handlers REPLACE client-go's
 //     default, and every one of them logs only the FIRST failure — per GVR for
-//     the informer handler, and once per process for the secrets and
-//     controller-health ones, which are sticky until restart. That is correct
+//     the informer handler, once until the next successful list for the
+//     secrets one (#1959), and once per process for the controller-health one.
+//     That is correct
 //     for the log (a broken watch would otherwise flood it) but it means the
 //     retry RATE is not observable anywhere: a watch failing once and a watch
 //     failing every second for an hour produce the same single WARN. This

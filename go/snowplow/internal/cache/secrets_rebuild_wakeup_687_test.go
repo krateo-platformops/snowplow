@@ -182,7 +182,7 @@ func TestSecretsRebuild687_EveryPublishGoesThroughTheSlot(t *testing.T) {
 		"drainSecretsRebuild":             {"runSecretsRebuildLoop", "publishSecretsSnapshotUnderSlot"},
 		"rebuildSecretsSnapshot":          {"drainSecretsRebuild"},
 		// Tests install a copy of their own; the name says so.
-		"publishSecretsSnapshot": {"rebuildSecretsSnapshot", "PublishSecretsSnapshotForTest"},
+		"publishSecretsSnapshot": {"rebuildSecretsSnapshot", "PublishSecretsSnapshotForTest", "PublishPartialSecretsSnapshotForTest"},
 		"secretsRebuildLock": {"scheduleSecretsRebuild", "runSecretsRebuildLoop", "publishSecretsSnapshotUnderSlot",
 			"SecretsRebuildStateForTest"},
 		"secretsSnap.Swap":           {"publishSecretsSnapshot"},

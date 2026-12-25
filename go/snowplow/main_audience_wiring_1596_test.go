@@ -1,10 +1,10 @@
 package main
 
 // main_audience_wiring_1596_test.go — #1596: every place snowplow validates
-// authn's tokens passes the audience options. UserConfig, UserConfigOrPublic
-// and RefreshAuth take them variadically (so a forgotten argument compiles),
+// authn's tokens passes the audience options. UserConfig, UserConfigOrPublic,
+// RefreshAuth and DebugAuth take them variadically (so a forgotten argument compiles),
 // which this test closes: in the non-test files of this package, each call of
-// the three must spread an options slice (`aud...`).
+// the four must spread an options slice (`aud...`).
 
 import (
 	"go/ast"
@@ -20,7 +20,7 @@ func TestIssue1596_EveryTokenValidationSitePassesTheAudience(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	validating := map[string]bool{"UserConfig": true, "UserConfigOrPublic": true, "RefreshAuth": true}
+	validating := map[string]bool{"UserConfig": true, "UserConfigOrPublic": true, "RefreshAuth": true, "DebugAuth": true}
 	sites := 0
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
@@ -52,6 +52,6 @@ func TestIssue1596_EveryTokenValidationSitePassesTheAudience(t *testing.T) {
 		})
 	}
 	if sites < 5 {
-		t.Fatalf("found %d validating call sites, want at least 5 (UserConfigOrPublic, UserConfig in public_identity.go; RefreshAuth in main.go twice and debug_routes.go): the scan has stopped seeing them", sites)
+		t.Fatalf("found %d validating call sites, want at least 5 (UserConfigOrPublic, UserConfig in public_identity.go; RefreshAuth in main.go twice, DebugAuth in debug_routes.go): the scan has stopped seeing them", sites)
 	}
 }

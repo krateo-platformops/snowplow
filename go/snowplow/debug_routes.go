@@ -23,7 +23,7 @@
 // lever: an anonymous caller can pin a CPU for the profile duration.
 //
 // THE GATE IS THE EXISTING ONE. registerDebugRoutes wraps every debug route in
-// `middleware.RefreshAuth(jwtKeys)` — the cookie-or-header stateless RS256
+// `middleware.DebugAuth(jwtKeys)`, which is RefreshAuth — the cookie-or-header stateless RS256
 // validation `/debug/refreshes` has used since #69, chosen deliberately over
 // `middleware.UserConfig` because it performs ZERO apiserver reads (no
 // `<user>-clientconfig` Secret GET), so a diagnostic pull never perturbs the
@@ -32,7 +32,11 @@
 //
 // #1934: a token issued before the person's sign-in was ended is a 401 as well
 // (SessionEnded), decided from the Secrets in memory: DebugAuthz authorizes by
-// the groups written in the token, which an ended sign-in must not keep.
+// the groups written in the token, which an ended sign-in must not keep. While
+// memory cannot say so yet, DebugAuth asks the apiserver for the caller's own
+// Secrets: the one exception to "zero apiserver reads", because this surface is
+// where an operator looks for what keeps the Secrets from being read. If that
+// fails too → 503.
 //
 // #1362: AUTHENTICATION IS NOT ENOUGH. A valid JWT alone no longer passes.
 // Several routes report metadata about EVERY identity's cache entries and about
@@ -294,7 +298,7 @@ func isDebugPattern(pattern string) bool {
 }
 
 // registerDebugRoutes mounts the whole /debug/* surface on mux, each route
-// wrapped in chain + middleware.RefreshAuth(jwtKeys) + middleware.DebugAuthz().
+// wrapped in chain + middleware.DebugAuth(jwtKeys) + middleware.DebugAuthz().
 //
 // Behaviour past the gate is byte-identical to the pre-1.12.3 handlers: the
 // same pprof.Index/Cmdline/Profile/Symbol/Trace funcs, the same
@@ -306,10 +310,10 @@ func isDebugPattern(pattern string) bool {
 // rbac.RegisterAuthzMemoExpvar, …) BEFORE calling this — the mount accepts
 // scrapes as soon as the server starts.
 func registerDebugRoutes(mux debugMux, chain use.Chain, jwtKeys jwtutil.KeySource, aud ...jwtutil.ValidateOption) {
-	// #1362: authenticate (RefreshAuth), THEN authorize (DebugAuthz) every
+	// #1362: authenticate (DebugAuth), THEN authorize (DebugAuthz) every
 	// route. Both are in this one chain, so no route can take one without the
 	// other.
-	gated := chain.Append(middleware.RefreshAuth(jwtKeys, aud...), middleware.DebugAuthz())
+	gated := chain.Append(middleware.DebugAuth(jwtKeys, aud...), middleware.DebugAuthz())
 	// mount is the only call of handleDebug: every route below goes through
 	// it, so every route takes the gated chain.
 	mount := func(pattern string, handler http.Handler) {
