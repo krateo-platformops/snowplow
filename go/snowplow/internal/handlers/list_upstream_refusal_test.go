@@ -19,24 +19,26 @@ package handlers
 //   - authenticated caller + upstream 401 → 401;
 //   - public identity + upstream 401 → 500: the token the apiserver refused is
 //     snowplow's own ServiceAccount token, and the visitor did nothing wrong;
-//   - upstream 429 → 429, with the apiserver's retryAfterSeconds;
+//   - upstream 429 → 429, without a wait: client-go obeys Retry-After itself.
+//     A wait that does not fit the request's page budget is not waited: the read
+//     is sent once and the 429 answered at once. With a wait of 0 s, client-go
+//     repeats the read until it gives up, and the 429 is answered then;
 //   - upstream 404 → 500: /apis itself is missing, so the server at that address
 //     is not an apiserver;
 //   - upstream 5xx stays a 5xx-class error (500, as before);
 // and on every refusal the body names nothing the apiserver said: no user,
-// no token, no upstream text — the code, its reason, the status text and the
-// wait.
+// no token, no upstream text — the code, its reason, and the status text.
 
 import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/endpoints"
@@ -47,6 +49,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/krateo-platformops/snowplow/internal/handlers/middleware"
+	"github.com/krateo-platformops/snowplow/internal/pagebudget"
 )
 
 const (
@@ -57,9 +60,6 @@ const (
 	refusalNS        = "tenant-refusal"
 )
 
-// refusalWait is the wait the fake asks for on a 429.
-const refusalWait = 7
-
 type refusalHit struct{ path, user, authz string }
 
 // refusalAPIServer refuses discovery with code: /api and /apis both for a 401,
@@ -69,7 +69,10 @@ type refusalHit struct{ path, user, authz string }
 // text/plain (a proxy or an aggregated API in front of the apiserver), which
 // client-go keeps verbatim as the error's message: the arm where the upstream
 // text, user name and token included, does reach snowplow's error value.
-func refusalAPIServer(t *testing.T, code int, text bool) (*httptest.Server, func() []refusalHit) {
+// retryAfter, when not empty, is a 429's Retry-After header. An apiserver sends
+// that header with a text/plain body (its tooManyRequests filter), so a 429 arm
+// is a text arm.
+func refusalAPIServer(t *testing.T, code int, text bool, retryAfter string) (*httptest.Server, func() []refusalHit) {
 	t.Helper()
 	var mu sync.Mutex
 	var hits []refusalHit
@@ -84,8 +87,11 @@ func refusalAPIServer(t *testing.T, code int, text bool) (*httptest.Server, func
 			who = h.user
 		}
 		refuse := func() {
-			reason := map[int]string{401: "Unauthorized", 403: "Forbidden", 404: "NotFound", 429: "TooManyRequests", 503: "ServiceUnavailable"}[code]
+			reason := map[int]string{401: "Unauthorized", 403: "Forbidden", 404: "NotFound", 503: "ServiceUnavailable"}[code]
 			raw := `forbidden: User "` + who + `" cannot get path "` + r.URL.Path + `" (token ` + refusalUserToken + `)`
+			if retryAfter != "" {
+				w.Header().Set("Retry-After", retryAfter)
+			}
 			if text {
 				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 				w.WriteHeader(code)
@@ -93,13 +99,9 @@ func refusalAPIServer(t *testing.T, code int, text bool) (*httptest.Server, func
 				return
 			}
 			msg, _ := json.Marshal(raw)
-			details := `{"name":"` + who + `"}`
-			if code == http.StatusTooManyRequests {
-				details = `{"name":"` + who + `","retryAfterSeconds":` + strconv.Itoa(refusalWait) + `}`
-			}
 			w.WriteHeader(code)
 			_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":` +
-				string(msg) + `,"reason":"` + reason + `","details":` + details + `,"code":` + strconv.Itoa(code) + `}`))
+				string(msg) + `,"reason":"` + reason + `","details":{"name":"` + who + `"},"code":` + strconv.Itoa(code) + `}`))
 		}
 		switch r.URL.Path {
 		case "/api":
@@ -148,7 +150,8 @@ func serveListPublic(t *testing.T, api *httptest.Server) *httptest.ResponseRecor
 func serveListUser(t *testing.T, api *httptest.Server) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, "/list?category="+refusalCategory+"&ns="+refusalNS, nil)
-	req = req.WithContext(xcontext.BuildContext(req.Context(),
+	// The page budget is the auth middleware's to give (withCustomerPageBudget).
+	req = req.WithContext(xcontext.BuildContext(pagebudget.WithCustomer(req.Context(), time.Now()),
 		xcontext.WithAccessToken("jwt-list-refusal"),
 		xcontext.WithUserInfo(jwtutil.UserInfo{Username: refusalUser, Groups: []string{"devs"}}),
 		xcontext.WithUserConfig(endpoints.Endpoint{ServerURL: api.URL, Token: refusalUserToken}),
@@ -170,22 +173,27 @@ func TestListUpstreamRefusal_ReachesTheCallerAsItsOwnStatus(t *testing.T) {
 		upstream int
 		want     int
 		text     bool
+		// retryAfter is a 429's header; repeated: client-go sends the read again.
+		retryAfter string
+		repeated   bool
 	}{
-		{"public identity, upstream 403", true, http.StatusForbidden, http.StatusForbidden, false},
-		{"authenticated, upstream 403", false, http.StatusForbidden, http.StatusForbidden, false},
-		{"public identity, upstream 401", true, http.StatusUnauthorized, http.StatusInternalServerError, false},
-		{"authenticated, upstream 401", false, http.StatusUnauthorized, http.StatusUnauthorized, false},
-		{"public identity, upstream 404", true, http.StatusNotFound, http.StatusInternalServerError, false},
-		{"authenticated, upstream 404", false, http.StatusNotFound, http.StatusInternalServerError, false},
-		{"public identity, upstream 429", true, http.StatusTooManyRequests, http.StatusTooManyRequests, false},
-		{"authenticated, upstream 429", false, http.StatusTooManyRequests, http.StatusTooManyRequests, false},
-		{"public identity, upstream 503", true, http.StatusServiceUnavailable, http.StatusInternalServerError, false},
-		{"authenticated, upstream 503", false, http.StatusServiceUnavailable, http.StatusInternalServerError, false},
-		{"public identity, upstream 403 as text", true, http.StatusForbidden, http.StatusForbidden, true},
-		{"authenticated, upstream 403 as text", false, http.StatusForbidden, http.StatusForbidden, true},
+		{"public identity, upstream 403", true, http.StatusForbidden, http.StatusForbidden, false, "", false},
+		{"authenticated, upstream 403", false, http.StatusForbidden, http.StatusForbidden, false, "", false},
+		{"public identity, upstream 401", true, http.StatusUnauthorized, http.StatusInternalServerError, false, "", false},
+		{"authenticated, upstream 401", false, http.StatusUnauthorized, http.StatusUnauthorized, false, "", false},
+		{"public identity, upstream 404", true, http.StatusNotFound, http.StatusInternalServerError, false, "", false},
+		{"authenticated, upstream 404", false, http.StatusNotFound, http.StatusInternalServerError, false, "", false},
+		{"public identity, upstream 429, a wait beyond the budget", true, http.StatusTooManyRequests, http.StatusTooManyRequests, true, "30", false},
+		{"authenticated, upstream 429, a wait beyond the budget", false, http.StatusTooManyRequests, http.StatusTooManyRequests, true, "30", false},
+		{"public identity, upstream 429, client-go gives up", true, http.StatusTooManyRequests, http.StatusTooManyRequests, true, "0", true},
+		{"authenticated, upstream 429, client-go gives up", false, http.StatusTooManyRequests, http.StatusTooManyRequests, true, "0", true},
+		{"public identity, upstream 503", true, http.StatusServiceUnavailable, http.StatusInternalServerError, false, "", false},
+		{"authenticated, upstream 503", false, http.StatusServiceUnavailable, http.StatusInternalServerError, false, "", false},
+		{"public identity, upstream 403 as text", true, http.StatusForbidden, http.StatusForbidden, true, "", false},
+		{"authenticated, upstream 403 as text", false, http.StatusForbidden, http.StatusForbidden, true, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			api, hits := refusalAPIServer(t, tc.upstream, tc.text)
+			api, hits := refusalAPIServer(t, tc.upstream, tc.text, tc.retryAfter)
 			var w *httptest.ResponseRecorder
 			if tc.public {
 				w = serveListPublic(t, api)
@@ -210,6 +218,10 @@ func TestListUpstreamRefusal_ReachesTheCallerAsItsOwnStatus(t *testing.T) {
 				}
 			}
 
+			if tc.retryAfter != "" && (len(seen) > 1) != tc.repeated {
+				t.Fatalf("Retry-After %s: the refused read was sent %d times, want it repeated: %v", tc.retryAfter, len(seen), tc.repeated)
+			}
+
 			if tc.want >= 500 {
 				return // the 500 is unchanged
 			}
@@ -223,12 +235,8 @@ func TestListUpstreamRefusal_ReachesTheCallerAsItsOwnStatus(t *testing.T) {
 			if st.Code != tc.want || st.Status != response.StatusFailure || st.Reason != wantReason || st.Kind != "Status" {
 				t.Fatalf("body = %+v, want a Failure Status code=%d reason=%s", st, tc.want, wantReason)
 			}
-			var wantDetails *response.StatusDetails
-			if tc.want == http.StatusTooManyRequests {
-				wantDetails = &response.StatusDetails{RetryAfterSeconds: refusalWait}
-			}
-			if !reflect.DeepEqual(st.Details, wantDetails) {
-				t.Fatalf("a relayed refusal carries the apiserver's wait and no other details (no pre-dispatch cause): %+v, want %+v", st.Details, wantDetails)
+			if st.Details != nil {
+				t.Fatalf("a relayed refusal carries no details (no pre-dispatch cause): %+v", st.Details)
 			}
 			for _, leak := range []string{refusalUser, middleware.PublicUsername, refusalUserToken, refusalSAToken, "jwt-list-refusal", "cannot get path"} {
 				if strings.Contains(w.Body.String(), leak) {

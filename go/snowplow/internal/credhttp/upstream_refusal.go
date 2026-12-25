@@ -17,15 +17,18 @@ package credhttp
 // The handler asks that first (cache.RequesterCredentialFor): this file sees
 // the error only.
 //
-// THE BODY carries the code, the reason that agrees with it (FailureStatus),
-// the status text ("the apiserver answered 403 Forbidden") and, when the
-// apiserver gave one, the wait: details.retryAfterSeconds, as /call keeps it.
-// Never the apiserver's message, which names the requesting user ("User
-// \"...\" cannot get path ...") and, from an aggregated API or a webhook, can
-// carry anything; never the rest of its details. It is a relay of the
-// apiserver's code, not a snowplow pre-dispatch refusal: no cause and no
-// WWW-Authenticate challenge (#1076), as the /call passthrough relays an
-// upstream 401.
+// THE BODY carries the code, the reason that agrees with it (FailureStatus) and
+// the status text: "the apiserver answered 403 Forbidden". Never the
+// apiserver's message, which names the requesting user ("User \"...\" cannot
+// get path ...") and, from an aggregated API or a webhook, can carry anything;
+// never its details. It is a relay of the apiserver's code, not a snowplow
+// pre-dispatch refusal: no cause and no WWW-Authenticate challenge (#1076), as
+// the /call passthrough relays an upstream 401.
+//
+// A 429 NAMES NO WAIT. client-go obeys the Retry-After header itself: it waits
+// and repeats the read. It stops when the wait no longer fits the request's
+// page budget, because budgetTransport then takes the header away (budget.go),
+// so the error that arrives here has no wait in it.
 
 import (
 	"errors"
@@ -38,8 +41,7 @@ import (
 
 // RefusalStatus shapes an apiserver 401, 403 or 429 carried by err into the
 // envelope a handler answers with: that code, a Failure, the reason agreeing
-// with the code, the status text and the apiserver's retryAfterSeconds. ok is
-// false for any other error.
+// with the code, and the status text only. ok is false for any other error.
 func RefusalStatus(err error) (*response.Status, bool) {
 	var st apierrors.APIStatus
 	if !errors.As(err, &st) {
@@ -51,11 +53,7 @@ func RefusalStatus(err error) (*response.Status, bool) {
 	default:
 		return nil, false
 	}
-	res := FailureStatus(code, fmt.Errorf("the apiserver answered %d %s", code, http.StatusText(code)))
-	if d := st.Status().Details; d != nil && d.RetryAfterSeconds > 0 {
-		res.Details = &response.StatusDetails{RetryAfterSeconds: d.RetryAfterSeconds}
-	}
-	return res, true
+	return FailureStatus(code, fmt.Errorf("the apiserver answered %d %s", code, http.StatusText(code))), true
 }
 
 // WriteRefusal writes RefusalStatus's envelope for an apiserver 401, 403 or 429

@@ -28,7 +28,7 @@ import (
 // @Failure 400 {object} response.Status
 // @Failure 401 {object} response.Status
 // @Failure 403 {object} response.Status "the apiserver refused the caller's discovery or list"
-// @Failure 429 {object} response.Status "too many requests; details may hold retryAfterSeconds"
+// @Failure 429 {object} response.Status "the apiserver refused the call: too many requests"
 // @Failure 500 {object} response.Status
 // @Failure 503 {object} response.Status "authn's keys cannot be fetched, or the public identity cannot be served"
 // @Failure 504 {object} response.Status "the time budget of the request ended before the upstream had answered in full"
