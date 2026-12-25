@@ -2555,7 +2555,7 @@ const docTemplate = `{
                         }
                     },
                     "429": {
-                        "description": "the apiserver refused the call: too many requests",
+                        "description": "too many requests, refused by the apiserver",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }

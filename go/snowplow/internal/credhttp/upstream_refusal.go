@@ -28,7 +28,8 @@ package credhttp
 // A 429 NAMES NO WAIT. client-go obeys the Retry-After header itself: it waits
 // and repeats the read. It stops when the wait no longer fits the request's
 // page budget, because budgetTransport then takes the header away (budget.go),
-// so the error that arrives here has no wait in it.
+// and discovery takes the wait from that header only, so its error has none.
+// (Another client-go call can decode a wait from a JSON body; none answers here.)
 
 import (
 	"errors"

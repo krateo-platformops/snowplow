@@ -22,7 +22,9 @@ package handlers
 //   - upstream 429 → 429, without a wait: client-go obeys Retry-After itself.
 //     A wait that does not fit the request's page budget is not waited: the read
 //     is sent once and the 429 answered at once. With a wait of 0 s, client-go
-//     repeats the read until it gives up, and the 429 is answered then;
+//     repeats the read until it gives up, and the 429 is answered then. (An
+//     apiserver under load asks for 1 to 32 s; 0 only makes client-go give up
+//     without sleeping.);
 //   - upstream 404 → 500: /apis itself is missing, so the server at that address
 //     is not an apiserver;
 //   - upstream 5xx stays a 5xx-class error (500, as before);
