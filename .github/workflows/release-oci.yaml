@@ -31,7 +31,7 @@ jobs:
     # `index_channel` input on 2026-11-22 (krateo-platformops/.github 77bcf7f), which would have failed this
     # repo's next release at startup (core-provider 2.13.125). `index_channel: none` below, because
     # snowplow's charts are installed by the installer, never indexed; with none no publish token is needed.
-    uses: krateo-platformops/.github/.github/workflows/release-oci.yaml@f948f9046df140da56e4668dbb14411f08ceeab4 # 3.1.0
+    uses: krateo-platformops/.github/.github/workflows/release-oci.yaml@2be040f314ed41a61699a6af4b7cc3d401d8845a # 3.10.2
     permissions:
       contents: read
       packages: write
