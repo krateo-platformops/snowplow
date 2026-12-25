@@ -1,23 +1,31 @@
 package credhttp
 
-// upstream_refusal.go — a client-go read the apiserver answered with a 4xx is
-// the apiserver's answer to the CALLER's request (401 its credential was not
-// accepted, 403 it may not, 404 the path is not there, 429 slow down, ...),
-// never snowplow failing. A handler that answers such an error directly, as
-// GET /list does for its discovery, gives the caller that code here instead of
-// a 500.
+// upstream_refusal.go — a client-go read the apiserver refused to the CALLER:
+// 401 its credential was not accepted, 403 it may not, 429 too many requests.
+// That is an answer to the caller's request, not snowplow failing. A handler
+// that answers such an error directly, as GET /list does for its discovery,
+// gives the caller that code here instead of a 500.
 //
-// THE BODY carries the code, the reason that agrees with it (FailureStatus) and
-// the status text: "the apiserver answered 403 Forbidden". Never the
-// apiserver's message, which names the requesting user ("User \"...\" cannot
-// get path ...") and, from an aggregated API or a webhook, can carry anything;
-// never its details. So the answer says nothing a 500 for the same read would
-// not, and nothing about who asked. It is a relay of the apiserver's code, not
-// a snowplow pre-dispatch refusal: no cause and no WWW-Authenticate challenge
-// (#1076), as the /call passthrough relays an upstream 401.
+// ONLY THESE THREE. Any other 4xx says that snowplow's own request was wrong,
+// not that the caller was refused: a 404 on /apis means that the server at
+// that address is not an apiserver. The handler keeps its own 5xx for those, as
+// for an apiserver 5xx, a transport failure, and an error that is not an
+// apiserver status.
 //
-// A 5xx, a transport failure, or any error that is not an apiserver status is
-// not a refusal: ok is false and the handler keeps its own 5xx.
+// WHOSE 401. A read that dials with snowplow's ServiceAccount and impersonates
+// the caller (the public identity) gets a 401 for the ServiceAccount's token.
+// The handler asks that first (cache.RequesterCredentialFor): this file sees
+// the error only.
+//
+// THE BODY carries the code, the reason that agrees with it (FailureStatus),
+// the status text ("the apiserver answered 403 Forbidden") and, when the
+// apiserver gave one, the wait: details.retryAfterSeconds, as /call keeps it.
+// Never the apiserver's message, which names the requesting user ("User
+// \"...\" cannot get path ...") and, from an aggregated API or a webhook, can
+// carry anything; never the rest of its details. It is a relay of the
+// apiserver's code, not a snowplow pre-dispatch refusal: no cause and no
+// WWW-Authenticate challenge (#1076), as the /call passthrough relays an
+// upstream 401.
 
 import (
 	"errors"
@@ -28,23 +36,30 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
-// RefusalStatus shapes an apiserver 4xx carried by err into the envelope a
-// handler answers with: that code, a Failure, the reason agreeing with the
-// code, and the status text only. ok is false for any other error.
+// RefusalStatus shapes an apiserver 401, 403 or 429 carried by err into the
+// envelope a handler answers with: that code, a Failure, the reason agreeing
+// with the code, the status text and the apiserver's retryAfterSeconds. ok is
+// false for any other error.
 func RefusalStatus(err error) (*response.Status, bool) {
 	var st apierrors.APIStatus
 	if !errors.As(err, &st) {
 		return nil, false
 	}
 	code := int(st.Status().Code)
-	if code < 400 || code > 499 {
+	switch code {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
+	default:
 		return nil, false
 	}
-	return FailureStatus(code, fmt.Errorf("the apiserver answered %d %s", code, http.StatusText(code))), true
+	res := FailureStatus(code, fmt.Errorf("the apiserver answered %d %s", code, http.StatusText(code)))
+	if d := st.Status().Details; d != nil && d.RetryAfterSeconds > 0 {
+		res.Details = &response.StatusDetails{RetryAfterSeconds: d.RetryAfterSeconds}
+	}
+	return res, true
 }
 
-// WriteRefusal writes RefusalStatus's envelope for an apiserver 4xx and
-// reports true; false (nothing written) for any other error.
+// WriteRefusal writes RefusalStatus's envelope for an apiserver 401, 403 or 429
+// and reports true; false (nothing written) for any other error.
 func WriteRefusal(w http.ResponseWriter, err error) bool {
 	st, ok := RefusalStatus(err)
 	if !ok {

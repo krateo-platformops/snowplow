@@ -2554,14 +2554,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/response.Status"
                         }
                     },
-                    "404": {
-                        "description": "the apiserver answered the discovery with a 404",
-                        "schema": {
-                            "$ref": "#/definitions/response.Status"
-                        }
-                    },
                     "429": {
-                        "description": "the apiserver answered the discovery with a 429",
+                        "description": "too many requests; details may hold retryAfterSeconds",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }

@@ -444,8 +444,10 @@ both are dropped. The relays are:
   without the auth middleware, so its 401 can only be one of the relays
   above.
 - **The discovery of `GET /list`** (`internal/handlers/list.go`). The apiserver
-  answered 401 to the discovery read. The body has no `details` and none of the
-  upstream's text. Nothing was written.
+  answered 401 to a discovery read sent with the caller's own credential. The
+  body has none of the upstream's text. Nothing was written. For a request
+  without a token (the public identity) the 401 is about snowplow's own token,
+  and `/list` answers 500.
 
 What this means for a client:
 

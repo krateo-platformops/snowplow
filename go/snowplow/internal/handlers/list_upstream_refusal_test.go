@@ -16,15 +16,22 @@ package handlers
 //   - public identity + upstream 403 → 403 (the request had an identity, the
 //     public one, and the apiserver refused it);
 //   - authenticated caller + upstream 403 → 403;
-//   - upstream 401 → 401, upstream 404 → 404;
+//   - authenticated caller + upstream 401 → 401;
+//   - public identity + upstream 401 → 500: the token the apiserver refused is
+//     snowplow's own ServiceAccount token, and the visitor did nothing wrong;
+//   - upstream 429 → 429, with the apiserver's retryAfterSeconds;
+//   - upstream 404 → 500: /apis itself is missing, so the server at that address
+//     is not an apiserver;
 //   - upstream 5xx stays a 5xx-class error (500, as before);
 // and on every refusal the body names nothing the apiserver said: no user,
-// no token, no upstream text — the code, its reason, and the status text.
+// no token, no upstream text — the code, its reason, the status text and the
+// wait.
 
 import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,10 +57,13 @@ const (
 	refusalNS        = "tenant-refusal"
 )
 
+// refusalWait is the wait the fake asks for on a 429.
+const refusalWait = 7
+
 type refusalHit struct{ path, user, authz string }
 
-// refusalAPIServer refuses discovery with code: /api and /apis both for a 401
-// or 403 (an apiserver authorizes both alike), /apis only for a 404 (client-go
+// refusalAPIServer refuses discovery with code: /api and /apis both for a 401,
+// 403 or 429 (an apiserver treats both alike), /apis only for a 404 (client-go
 // tolerates a 404 on /api), and /apis only for a 5xx. The refusal's message
 // names the requesting user, as the apiserver's does. text answers it as
 // text/plain (a proxy or an aggregated API in front of the apiserver), which
@@ -74,7 +84,7 @@ func refusalAPIServer(t *testing.T, code int, text bool) (*httptest.Server, func
 			who = h.user
 		}
 		refuse := func() {
-			reason := map[int]string{401: "Unauthorized", 403: "Forbidden", 404: "NotFound", 503: "ServiceUnavailable"}[code]
+			reason := map[int]string{401: "Unauthorized", 403: "Forbidden", 404: "NotFound", 429: "TooManyRequests", 503: "ServiceUnavailable"}[code]
 			raw := `forbidden: User "` + who + `" cannot get path "` + r.URL.Path + `" (token ` + refusalUserToken + `)`
 			if text {
 				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -83,13 +93,17 @@ func refusalAPIServer(t *testing.T, code int, text bool) (*httptest.Server, func
 				return
 			}
 			msg, _ := json.Marshal(raw)
+			details := `{"name":"` + who + `"}`
+			if code == http.StatusTooManyRequests {
+				details = `{"name":"` + who + `","retryAfterSeconds":` + strconv.Itoa(refusalWait) + `}`
+			}
 			w.WriteHeader(code)
 			_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":` +
-				string(msg) + `,"reason":"` + reason + `","details":{},"code":` + strconv.Itoa(code) + `}`))
+				string(msg) + `,"reason":"` + reason + `","details":` + details + `,"code":` + strconv.Itoa(code) + `}`))
 		}
 		switch r.URL.Path {
 		case "/api":
-			if code == http.StatusUnauthorized || code == http.StatusForbidden {
+			if code == http.StatusUnauthorized || code == http.StatusForbidden || code == http.StatusTooManyRequests {
 				refuse()
 				return
 			}
@@ -159,10 +173,12 @@ func TestListUpstreamRefusal_ReachesTheCallerAsItsOwnStatus(t *testing.T) {
 	}{
 		{"public identity, upstream 403", true, http.StatusForbidden, http.StatusForbidden, false},
 		{"authenticated, upstream 403", false, http.StatusForbidden, http.StatusForbidden, false},
-		{"public identity, upstream 401", true, http.StatusUnauthorized, http.StatusUnauthorized, false},
+		{"public identity, upstream 401", true, http.StatusUnauthorized, http.StatusInternalServerError, false},
 		{"authenticated, upstream 401", false, http.StatusUnauthorized, http.StatusUnauthorized, false},
-		{"public identity, upstream 404", true, http.StatusNotFound, http.StatusNotFound, false},
-		{"authenticated, upstream 404", false, http.StatusNotFound, http.StatusNotFound, false},
+		{"public identity, upstream 404", true, http.StatusNotFound, http.StatusInternalServerError, false},
+		{"authenticated, upstream 404", false, http.StatusNotFound, http.StatusInternalServerError, false},
+		{"public identity, upstream 429", true, http.StatusTooManyRequests, http.StatusTooManyRequests, false},
+		{"authenticated, upstream 429", false, http.StatusTooManyRequests, http.StatusTooManyRequests, false},
 		{"public identity, upstream 503", true, http.StatusServiceUnavailable, http.StatusInternalServerError, false},
 		{"authenticated, upstream 503", false, http.StatusServiceUnavailable, http.StatusInternalServerError, false},
 		{"public identity, upstream 403 as text", true, http.StatusForbidden, http.StatusForbidden, true},
@@ -195,7 +211,7 @@ func TestListUpstreamRefusal_ReachesTheCallerAsItsOwnStatus(t *testing.T) {
 			}
 
 			if tc.want >= 500 {
-				return // the 5xx path is unchanged
+				return // the 500 is unchanged
 			}
 			// A refusal is a Status of the caller's code and its reason, and
 			// carries nothing the apiserver said.
@@ -207,8 +223,12 @@ func TestListUpstreamRefusal_ReachesTheCallerAsItsOwnStatus(t *testing.T) {
 			if st.Code != tc.want || st.Status != response.StatusFailure || st.Reason != wantReason || st.Kind != "Status" {
 				t.Fatalf("body = %+v, want a Failure Status code=%d reason=%s", st, tc.want, wantReason)
 			}
-			if st.Details != nil {
-				t.Fatalf("a relayed refusal carries no details (no pre-dispatch cause): %+v", st.Details)
+			var wantDetails *response.StatusDetails
+			if tc.want == http.StatusTooManyRequests {
+				wantDetails = &response.StatusDetails{RetryAfterSeconds: refusalWait}
+			}
+			if !reflect.DeepEqual(st.Details, wantDetails) {
+				t.Fatalf("a relayed refusal carries the apiserver's wait and no other details (no pre-dispatch cause): %+v, want %+v", st.Details, wantDetails)
 			}
 			for _, leak := range []string{refusalUser, middleware.PublicUsername, refusalUserToken, refusalSAToken, "jwt-list-refusal", "cannot get path"} {
 				if strings.Contains(w.Body.String(), leak) {

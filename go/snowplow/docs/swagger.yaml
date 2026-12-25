@@ -2780,12 +2780,8 @@ paths:
           description: the apiserver refused the caller's discovery or list
           schema:
             $ref: '#/definitions/response.Status'
-        "404":
-          description: the apiserver answered the discovery with a 404
-          schema:
-            $ref: '#/definitions/response.Status'
         "429":
-          description: the apiserver answered the discovery with a 429
+          description: too many requests; details may hold retryAfterSeconds
           schema:
             $ref: '#/definitions/response.Status'
         "500":
