@@ -166,7 +166,7 @@ What snowplow does with each attribute:
 - **Why the whole list:** the portal filters, sorts and cuts the list before it sends it. A list that fails was not built that way, and a list with one name taken out would read as the complete answer.
 - **What the check cannot see:** a page's chart chooses the parameter names, so there is no fixed set to compare them with. A name shaped like a person's name, or like a short opaque token, passes. (A signed JWT does not: it is longer than 64 characters.) That names are sent and never values is the portal's guarantee.
 - **Do not use the names as a metric dimension:** their number is not bounded by anything in the cluster.
-- **It is not an interaction.** An SLI that counts every span of this ingest counts each read loop as one failed call, because it has status `ERROR` and no `http.response.status_code`. It must be left out of availability and error-rate figures and counted on its own. The platform's collector does that from otel-collector-daemonset 0.1.60.
+- **It is not an interaction.** An SLI that counts every span of this ingest counts each read loop as one failed call, because it has status `ERROR` and no `http.response.status_code`. It must be left out of availability and error-rate figures and counted on its own. The platform's collector does that from otel-collector-daemonset 0.1.60. **Install otel-collector-daemonset 0.1.60 or later BEFORE this snowplow version.** Otherwise each read loop counts as a failed call.
 - **How many can arrive:** "once per page visit" is the portal's rule. snowplow does not check it: a client that repeats the span meets the limits above, like any other span.
 
 ### `krateo.agentiko.claim.unbacked`: the frontend contract
