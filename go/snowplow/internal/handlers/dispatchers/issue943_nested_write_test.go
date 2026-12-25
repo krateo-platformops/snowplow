@@ -9,7 +9,7 @@ package dispatchers
 // writes. No refresher runs, except where a test says so: what is asked is what the next
 // call does, not what the background repairs meanwhile.
 //
-//	  outer ──resolve: true──▶ inner: reads the ConfigMap todo, sends one POST per item
+//	  outer ──resolve: true, for each item of the ConfigMap todo──▶ inner: sends one POST per item
 
 import (
 	"context"
@@ -228,12 +228,29 @@ func (e *w943Env) notStored(gvr schema.GroupVersionResource, name string) {
 	}
 }
 
-// w943ItemArrives: a call while there is no item, then the item, then a call.
+// w943Waiting is a RESTAction whose `resolve: true` stage waits for iterator to give it
+// something, and names path. While it gives nothing, the target is not resolved at all.
+//
+// This is what makes the lost write visible. A target that runs says itself that it
+// declares a write, and then nothing is stored, with or without the look ahead. One that
+// is not reached says nothing.
+func w943Waiting(name, path, iterator string) *unstructured.Unstructured {
+	s := w943Resolve("nested", path, "todo")
+	s["dependsOn"].(map[string]any)["iterator"] = iterator
+	return w943RA(name, w943Get("todo", w943Todo, ""), s)
+}
+
+// w943ItemArrives: a call while there is no item, then the item, then a call. Without the
+// look ahead (on main before #943) both checks fail: at the first call the waiting stage's
+// iterator is empty, so planStage gives it no request (emptyPlan), what it names is not
+// resolved, and nobody marks a declared write; the answer is stored, and the call after the
+// item is a hit of the store, which resolves nothing and so sends no POST. Each test says
+// where the waiting stage is.
 func w943ItemArrives(t *testing.T, gvr schema.GroupVersionResource, name string, objs ...*unstructured.Unstructured) {
 	t.Helper()
 	e := w943Setup(t, objs...)
 	e.notStored(gvr, name)
-	e.todo(map[string]any{"items": `["one"]`})
+	e.todo(map[string]any{"items": `["` + w943Inner + `"]`})
 	if outcome, writes := e.call(gvr, name); writes != 1 {
 		t.Errorf("RED: the item is there and the call (%q) sent %d POSTs, want 1", outcome, writes)
 	}
@@ -242,44 +259,60 @@ func w943ItemArrives(t *testing.T, gvr schema.GroupVersionResource, name string,
 	}
 }
 
+// Red without the repair: outer's stage waits, and inner, which writes, is not reached.
 func TestIssue943_TheWriteIsSentWhenItsItemArrives(t *testing.T) {
-	w943ItemArrives(t, h1RAGVR, w943Outer, w943RA(w943Outer, w943Resolve("inner", w943RAs+w943Inner, "")), w943Writer(w943Inner))
+	w943ItemArrives(t, h1RAGVR, w943Outer, w943Waiting(w943Outer, w943RAs+w943Inner, w943Items), w943Writer(w943Inner))
 }
 
+// Red without the repair: middle runs at the first call, and declares no write; its stage
+// waits, and inner is not reached.
 func TestIssue943_ThroughAThirdRESTAction(t *testing.T) {
 	w943ItemArrives(t, h1RAGVR, w943Outer, w943RA(w943Outer, w943Resolve("middle", w943RAs+w943Middle, "")),
-		w943RA(w943Middle, w943Resolve("inner", w943RAs+w943Inner, "")), w943Writer(w943Inner))
+		w943Waiting(w943Middle, w943RAs+w943Inner, w943Items), w943Writer(w943Inner))
 }
 
+// Red without the repair: outer's stage waits, and the widget is not reached, nor the
+// RESTAction of its apiRef, which writes.
 func TestIssue943_ThroughAWidgetsApiRef(t *testing.T) {
-	w943ItemArrives(t, h1RAGVR, w943Outer, w943RA(w943Outer, w943Resolve("page", w943Widgets+w943Page, "")),
+	w943ItemArrives(t, h1RAGVR, w943Outer, w943Waiting(w943Outer, w943Widgets+w943Page, w943Items),
 		w943Panel(w943Page, w943Inner), w943Writer(w943Inner))
 }
 
 // The widget is the one that is asked for; its RESTAction resolves the one that writes.
+// Red without the repair: the widget's RESTAction runs, its stage waits, and inner is not
+// reached; what is stored is the widget's answer.
 func TestIssue943_AWidgetOverSuchARESTAction(t *testing.T) {
 	w943ItemArrives(t, h1WidgetGVR, w943Page, w943Panel(w943Page, w943Outer),
-		w943RA(w943Outer, w943Resolve("inner", w943RAs+w943Inner, "")), w943Writer(w943Inner))
+		w943Waiting(w943Outer, w943RAs+w943Inner, w943Items), w943Writer(w943Inner))
 }
 
+// The item is the name of the target. Red without the repair: with no item the stage has no
+// path, and nothing is reached.
 func TestIssue943_ATemplatedTarget(t *testing.T) {
-	w943ItemArrives(t, h1RAGVR, w943Outer, w943RA(w943Outer, w943Get("todo", w943Todo, ""),
-		w943Resolve("inner", `${ "`+w943RAs+`" + .todo.data.target }`, "todo")), w943Writer(w943Inner))
+	w943ItemArrives(t, h1RAGVR, w943Outer, w943Waiting(w943Outer, `${ "`+w943RAs+`" + . }`, w943Items), w943Writer(w943Inner))
 }
 
+// Red without the repair: outer's stage waits, and inner, which writes and names outer, is
+// not reached.
 func TestIssue943_ACircleWithAWrite(t *testing.T) {
 	inner := w943RA(w943Inner, append(w943Write(w943Items), w943Resolve("back", w943RAs+w943Outer, "create"))...)
-	w943ItemArrives(t, h1RAGVR, w943Outer, w943RA(w943Outer, w943Resolve("inner", w943RAs+w943Inner, "")), inner)
+	w943ItemArrives(t, h1RAGVR, w943Outer, w943Waiting(w943Outer, w943RAs+w943Inner, w943Items), inner)
 }
 
-// Nothing changes in the cluster: the write falls due by the clock.
+// Nothing changes in the cluster: the write falls due by the clock. Red without the repair:
+// before that time outer's stage has no item and inner is not reached; the answer is stored,
+// no change ever marks it, and the call after that time is a hit of the store.
+//
+// The clock is the real one: jq's `now` reads time.Now, and nothing can be put in its place.
+// The room is for the change of the ConfigMap and the first call, which under -race on a
+// busy machine take seconds.
 func TestIssue943_AWriteThatFallsDueByTheClock(t *testing.T) {
-	e := w943Setup(t, w943RA(w943Outer, w943Resolve("inner", w943RAs+w943Inner, "")),
-		w943RA(w943Inner, w943Write(`if now >= (.todo.data.due | tonumber) then ["one"] else [] end`)...))
-	due := time.Now().Add(6 * time.Second)
+	e := w943Setup(t, w943Waiting(w943Outer, w943RAs+w943Inner, `if now >= (.todo.data.due | tonumber) then ["due"] else [] end`),
+		w943RA(w943Inner, w943Write(`["due"]`)...))
+	due := time.Now().Add(30 * time.Second).Truncate(time.Second)
 	e.todo(map[string]any{"due": fmt.Sprint(due.Unix())})
 	e.notStored(h1RAGVR, w943Outer)
-	if !time.Now().Before(due.Truncate(time.Second)) {
+	if !time.Now().Before(due) {
 		t.Fatal("SETUP: the first call took longer than the time it had")
 	}
 	time.Sleep(time.Until(due))
@@ -288,11 +321,11 @@ func TestIssue943_AWriteThatFallsDueByTheClock(t *testing.T) {
 	}
 }
 
-// The target is not there: what it would be is not known. It appears, with a write.
+// The target is not there: what it would be is not known. It appears, with a write. Red
+// without the repair: outer's stage waits, so nobody notices that the target is missing; the
+// answer is stored.
 func TestIssue943_ATargetThatIsNotThereYet(t *testing.T) {
-	inner := w943Resolve("inner", w943RAs+w943Inner, "")
-	inner["continueOnError"], inner["errorKey"] = true, "innerError"
-	e := w943Setup(t, w943RA(w943Outer, inner))
+	e := w943Setup(t, w943Waiting(w943Outer, w943RAs+w943Inner, w943Items))
 	e.notStored(h1RAGVR, w943Outer)
 	e.apply(h1RAGVR, w943Writer(w943Inner))
 	i1126WaitFor(t, w943Wait, "SETUP: the RESTAction", func() bool {
@@ -307,11 +340,10 @@ func TestIssue943_ATargetThatIsNotThereYet(t *testing.T) {
 
 // A stage that waits for an item names a RESTAction that only reads: the answer is stored,
 // and the call has never read that RESTAction. It gains a write: the stored answer has to
-// go. The refresher runs here; it is what acts on a change.
+// go. The refresher runs here; it is what acts on a change. Red without the repair: the
+// answer does not depend on a RESTAction that was not reached, so its change removes nothing.
 func TestIssue943_AWriteAddedToARESTActionThatWasNotReached(t *testing.T) {
-	nested := w943Resolve("inner", w943RAs+w943Inner, "todo")
-	nested["dependsOn"].(map[string]any)["iterator"] = w943Items
-	e := w943Setup(t, w943RA(w943Outer, w943Get("todo", w943Todo, ""), nested), w943Reader(w943Inner))
+	e := w943Setup(t, w943Waiting(w943Outer, w943RAs+w943Inner, w943Items), w943Reader(w943Inner))
 	e.refresh(n1882Alice)
 	if outcome, _ := e.call(h1RAGVR, w943Outer); outcome != "cold" || !e.isStored(h1RAGVR, w943Outer) {
 		t.Fatalf("RED: all it names only reads, and the answer (%q) is not stored", outcome)
