@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/krateo-platformops/snowplow/internal/support/audit"
+	"github.com/krateo-platformops/snowplow/internal/support/yamlbody"
 	"go.yaml.in/yaml/v2"
 	"k8s.io/apimachinery/pkg/api/validate/content"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -101,9 +102,9 @@ var errNotAnObject = errors.New("the request does not name a Kubernetes resource
 //     answered with: its metadata.name, which covers a generated name.
 //   - A create the apiserver answered with no object (a failure, a 403
 //     included) names what the apiserver was asked to create: the body's
-//     metadata.name, when it is one valid path segment; otherwise none (the
-//     record names the resource without a name, as the apiserver's audit
-//     does for a create whose object it could not decode).
+//     metadata.name (sentObjectName), when it is one valid path segment;
+//     otherwise none (the record names the resource without a name, as the
+//     apiserver's audit does for a create whose object it could not decode).
 //
 // A disagreeing query name is not refused: it is never sent, and the create
 // succeeds under the body's name, so the request can create something; it is
@@ -117,7 +118,16 @@ func dialledObjectName(opts callOptions, t auditTarget, outcome string, answer [
 			return n
 		}
 	}
-	if n := metadataName(opts.dat); n != "" && len(content.IsPathSegmentName(n)) == 0 {
+	return opts.sentName
+}
+
+// sentObjectName is the name of the object the body of a create asks for, as
+// dialledObjectName records it; "" for any other write.
+func sentObjectName(opts callOptions) string {
+	if nameInPath(opts.verb) {
+		return ""
+	}
+	if n := metadataName(opts.dat); len(content.IsPathSegmentName(n)) == 0 {
 		return n
 	}
 	return ""
@@ -127,6 +137,8 @@ func dialledObjectName(opts callOptions, t auditTarget, outcome string, answer [
 // is not one or names none. The keys are matched exactly, as apimachinery's
 // decoder matches them (F5, #1379 review): {"metadata":{"Name":"decoy"}} has no
 // name. It reads only metadata.name: no other value of the body is decoded.
+//
+// A YAML text that is not read (yamlbody.Readable) names none.
 func metadataName(doc []byte) string {
 	type object struct {
 		Metadata struct {
@@ -136,7 +148,7 @@ func metadataName(doc []byte) string {
 	var o object
 	if kjson.UnmarshalCaseSensitivePreserveInts(doc, &o) != nil {
 		o = object{}
-		if yaml.Unmarshal(doc, &o) != nil {
+		if !yamlbody.Readable(doc) || yaml.Unmarshal(doc, &o) != nil {
 			return ""
 		}
 	}

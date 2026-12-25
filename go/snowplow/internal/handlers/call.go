@@ -229,6 +229,7 @@ func (r *callHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		// The handler's one descriptor of what this request asks for: the
 		// route's record of any later exit is built from it (#1379 review
 		// LOW a), never by parsing the request again.
+		opts.sentName = sentObjectName(opts)
 		audit.SetAsked(req.Context(), callAuditEvent(req, opts, uri, dialled, "", nil))
 	}
 
@@ -727,6 +728,9 @@ type callOptions struct {
 	// raw (#443) records a validated raw=true read. It changes no outbound
 	// parameter; it selects the fallthrough reason and the X-Snowplow-Raw echo.
 	raw bool
+	// sentName is the name of the object the body of a create asks for. It is
+	// read once, for the record (sentObjectName).
+	sentName string
 }
 
 // buildURIPath is the apiserver path and query /call dials for opts. It is the

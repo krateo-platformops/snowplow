@@ -77,6 +77,3 @@ authoritative machine-readable spec is
 | `GET /health`, `GET /readyz` | Liveness (always 200 once serving) / readiness (200 on prewarm-complete). |
 | `GET /swagger/` | The OpenAPI UI + spec. |
 | `GET /debug/vars`, `/debug/pprof/*`, `/debug/servable`, `/debug/apistage`, `/debug/refreshes`, `/debug/reconcile`, `/debug/harvest`, `/debug/store`, `/debug/deps`, `GET`/`POST /debug/shadow-parity` | Operator diagnostics ([observability](../go/snowplow/docs/architecture/observability.md)). Every route needs a JWT **and** the RBAC grant `nonResourceURLs: ["/debug/*"]` (verb `get`; `post` for the POST). Without the grant the answer is `403` (#1362). |
-
-Note: the spec also describes `POST /convert` (YAML↔JSON), but that route is currently
-not wired in `main.go` — the spec is a superset on this one endpoint.

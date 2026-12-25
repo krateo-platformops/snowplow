@@ -152,31 +152,3 @@ func TestCall_ARoleBindingsNamesReachNoLogAndNoSpan(t *testing.T) {
 		})
 	}
 }
-
-// The handler has no route (a reader of the code may wire it again), so its log
-// is held to the same rule.
-func TestConvert_LogsNoPartOfTheBody(t *testing.T) {
-	logs := &syncBuffer1333{}
-	log := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	for _, c := range []struct{ contentType, body string }{
-		{"application/json", bindingBody},
-		{"application/x-yaml", "subjects:\n- name: " + bindingPerson + "\n"},
-	} {
-		req := httptest.NewRequest(http.MethodPost, "/convert", strings.NewReader(c.body))
-		req.Header.Set("Content-Type", c.contentType)
-		w := httptest.NewRecorder()
-		Converter().ServeHTTP(w, req.WithContext(xcontext.BuildContext(req.Context(), xcontext.WithLogger(log))))
-		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), bindingPerson) {
-			t.Fatalf("SETUP: %s: %d %s", c.contentType, w.Code, w.Body)
-		}
-	}
-	out := logs.String()
-	if strings.Count(out, `"bytes":`) != 2 || strings.Count(out, `"digest":`) != 2 {
-		t.Errorf("RED: want the length and the digest of both bodies: %s", out)
-	}
-	for _, s := range []string{bindingPerson, bindingGroup, bindingRole, "subjects"} {
-		if strings.Contains(out, s) {
-			t.Errorf("RED: a line carries %q of the body: %s", s, out)
-		}
-	}
-}
