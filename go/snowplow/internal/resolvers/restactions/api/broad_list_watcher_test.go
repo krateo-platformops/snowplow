@@ -62,10 +62,10 @@ func newClusterListWatcher(t *testing.T) *cache.ResourceWatcher {
 	listKinds := map[schema.GroupVersionResource]string{
 		f1WidgetsGVR: "WidgetList",
 		// A resolve:true stage's single RESTAction lazy-registers this type.
-		{Group: "templates.krateo.io", Version: "v1", Resource: "restactions"}:                "RESTActionList",
-		{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles"}:                "RoleList",
-		{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "rolebindings"}:         "RoleBindingList",
-		{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterroles"}:         "ClusterRoleList",
+		{Group: "templates.krateo.io", Version: "v1", Resource: "restactions"}:               "RESTActionList",
+		{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles"}:               "RoleList",
+		{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "rolebindings"}:        "RoleBindingList",
+		{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterroles"}:        "ClusterRoleList",
 		{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterrolebindings"}: "ClusterRoleBindingList",
 	}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, listKinds, seed...)
