@@ -62,6 +62,7 @@ var identityKeys = map[string]bool{
 	"representative": true, "requester": true, "subject": true,
 	"subjects": true, "cn": true, "who": true, "principal": true,
 	"member": true, "members": true, "secret_name": true,
+	"role_name": true, "role_ref": true,
 }
 
 func isIdentityKey(key string) bool {
@@ -76,6 +77,7 @@ var identityLabellers = map[string]bool{
 // identitySelectors are field names whose value is an identity fact.
 var identitySelectors = map[string]bool{
 	"Username": true, "Groups": true, "CommonName": true, "Subjects": true,
+	"RoleName": true, "RoleRef": true,
 }
 
 // identityIdents are local names that, by this module's convention, hold an
@@ -85,6 +87,7 @@ var identityIdents = map[string]bool{
 	"ui": true, "userInfo": true, "user": true, "cohort": true,
 	"refreshUser": true, "refreshGroups": true, "rankKey": true,
 	"subject": true, "subjects": true, "secretName": true,
+	"roleName": true, "roleRef": true,
 }
 
 var logMethods = map[string]int{ // method -> index of the message argument (-1: none)
@@ -492,6 +495,11 @@ func TestS453_GuardDetectsEveryShape(t *testing.T) {
 		"user_hash":         `log.Info("m", slog.String("user_hash", redact.User(u)))`,
 		"label under other": `log.Info("m", slog.String("target", "rep "+redact.User(u)))`,
 		"label in message":  `log.Info("rep " + redact.User(u))`,
+		"role name key":     `log.Info("m", "role_name", n)`,
+		"role ref key":      `log.Info("m", slog.String("role_ref", n))`,
+		"role ref field":    `log.Info("m", slog.String("x", b.RoleRef.Name))`,
+		"role name ident":   `log.Info("m", slog.String("x", roleName))`,
+		"role ref message":  `log.Info("changed for " + roleRef)`,
 		"label kv":          `log.Info("m", "x", redact.User(u))`,
 		"learned label":     `log.Info("m", slog.String("x", cache.LearnedClassLabel(u, g)))`,
 		"stale subject":     `log.Info("m", slog.String("x", cache.StaleSubject(u)))`,
@@ -516,6 +524,7 @@ func TestS453_GuardDetectsEveryShape(t *testing.T) {
 	}
 	cleanShapes := map[string]string{
 		"api group":     `log.Info("m", slog.String("group", gvr.Group))`,
+		"role label":    `log.Info("m", slog.String("role", cache.RBACRoleLabel(kind, ns, name)))`,
 		"count":         `log.Info("m", slog.Int("n", len(x)))`,
 		"prefix concat": `log.Info("m", slog.String("target", "url "+redact.URL(u)))`,
 		"opaque label":  `log.Info("m", slog.String("key", redact.Prefixed("key", k)))`,
@@ -542,6 +551,9 @@ var sensitiveFieldExact = map[string]bool{
 	// identity
 	"Username": true, "UserName": true, "User": true, "Groups": true,
 	"CommonName": true, "Subjects": true,
+	"RoleName": true, "RoleRef": true,
+	// free text of an access review's answer
+	"EvaluationError": true,
 	// credential
 	"Token": true, "Password": true, "ClientKeyData": true,
 	"ClientCertificateData": true, "AwsSecretKey": true, "AwsAccessKey": true,
@@ -887,11 +899,17 @@ type Safe struct{ N int; Name string }
 type Valuer struct{ Password string }
 type Eval struct{ Path string; Value any }
 type Holder struct{ V Valuer }
+type RoleRef struct{ Kind, Name string }
+type Binding struct{ RoleRef RoleRef }
+type Review struct{ Status struct{ Allowed bool; EvaluationError string } }
 
 func (Valuer) LogValue() slog.Value { return slog.StringValue("redacted") }
 
 func F(ep Endpoint, w []Wrap, m map[string]Rep, u cfg, s Safe, v Valuer, l *slog.Logger,
-	dict map[string]any, val any, evals []Eval, h Holder, allowed []any) {
+	dict map[string]any, val any, evals []Eval, h Holder, allowed []any, b *Binding, rev Review) {
+	slog.Info("role", slog.Any("binding", b)) // LEAK
+	slog.Debug("review", slog.Any("response", rev)) // LEAK
+	slog.Debug("review", slog.Bool("allowed", rev.Status.Allowed)) // CLEAN
 	slog.Debug("a", slog.Any("endpoint", ep)) // LEAK
 	slog.Info("b", "wrapped", w) // LEAK
 	l.With("m", m).Info("c") // LEAK
@@ -942,8 +960,8 @@ func F(ep Endpoint, w []Wrap, m map[string]Rep, u cfg, s Safe, v Valuer, l *slog
 			t.Errorf("RED shape not detected at fixture line %d: %s", ln, strings.TrimSpace(lines[ln-1]))
 		}
 	}
-	if len(want) != 11 {
-		t.Fatalf("fixture has %d LEAK markers, want 11", len(want))
+	if len(want) != 13 {
+		t.Fatalf("fixture has %d LEAK markers, want 13", len(want))
 	}
 	// The allow-list is what keeps "allowed" clean: without it, it is a hit.
 	if !strings.Contains(strings.Join(typedScanWith(loadPackages(t, dir), nil), "\n"), "allowed") {

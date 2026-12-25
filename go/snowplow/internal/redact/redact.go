@@ -22,8 +22,9 @@
 //     use.Logger, which the guard also refuses;
 //   - the text of an error, which the apiserver or authn wrote: ScrubLogAttr, in
 //     buildLogHandler. It sees every slog record written through that handler,
-//     and it reads strings and errors, by pattern. klog and a context with no
-//     logger don't pass it, and it doesn't read other values (#1223).
+//     klog's lines too (internal/clientgolog), and it reads strings and errors,
+//     by pattern. A context with no logger doesn't pass it, and it doesn't read
+//     other values (#1223).
 //
 // User is the keyed label of a username, for the in-process uses that need one
 // (cache.StaleSubject). It is

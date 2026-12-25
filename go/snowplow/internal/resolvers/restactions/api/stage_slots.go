@@ -1,5 +1,7 @@
 package api
 
+import "github.com/krateo-platformops/snowplow/internal/redact"
+
 // stageSlots is an iterator stage's per-item result slots (#1713).
 //
 // The stage's workers run in parallel and finish in any order. Each worker
@@ -12,9 +14,13 @@ package api
 // index-aligned with the stage's calls. events is, per item, what that item
 // would have written into the dict, in the order it happened: a stage value
 // (the post-filter value jsonHandlerCore produced) or an errorKey entry.
+//
+// samples is, for each error in errs, what may be LOGGED of it: errs[i] can quote
+// the text of an API server's answer, its sample holds a digest of that text.
 type stageSlots struct {
-	errs   []error
-	events [][]slotEvent
+	errs    []error
+	samples []redact.UpstreamSample
+	events  [][]slotEvent
 }
 
 type slotEvent struct {
@@ -24,7 +30,21 @@ type slotEvent struct {
 }
 
 func newStageSlots(n int) *stageSlots {
-	return &stageSlots{errs: make([]error, n), events: make([][]slotEvent, n)}
+	return &stageSlots{errs: make([]error, n), samples: make([]redact.UpstreamSample, n), events: make([][]slotEvent, n)}
+}
+
+// failed is how many items have a hard error, and the first one's sample.
+func (s *stageSlots) failed() (n int, first redact.UpstreamSample) {
+	for i, err := range s.errs {
+		if err == nil {
+			continue
+		}
+		if n == 0 {
+			first = s.samples[i]
+		}
+		n++
+	}
+	return n, first
 }
 
 // addValue records item i's post-filter stage value.

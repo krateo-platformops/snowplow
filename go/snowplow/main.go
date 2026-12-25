@@ -38,6 +38,7 @@ import (
 	_ "github.com/krateo-platformops/snowplow/docs"
 	"github.com/krateo-platformops/snowplow/internal/authn"
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	"github.com/krateo-platformops/snowplow/internal/clientgolog"
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
 	idynamic "github.com/krateo-platformops/snowplow/internal/dynamic"
 	"github.com/krateo-platformops/snowplow/internal/handlers"
@@ -555,8 +556,10 @@ func main() {
 	// dispatcher.call.complete log from per_call_log.go (0.30.171-debug)
 	// that uses slog.InfoContext(ctx, ...) and never appeared in pod logs.
 	slog.SetDefault(log)
+	// #1684: what client-go logs goes through slog too, without an API server's text.
+	clientgolog.Install()
 	if debugMode {
-		log.Debug("environment variables", slog.Any("env", os.Environ()))
+		logEnvironment(log)
 	}
 
 	// Soft memory limit from the container's cgroup memory limit (7/8 of it),

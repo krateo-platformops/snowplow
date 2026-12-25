@@ -146,6 +146,10 @@ const (
 	// identity for it. Which core-provider the installer deploys was NOT read at
 	// this bump; for an older one it holds by the reading above.
 	//
+	// v1.147.0 → v1.148.0: `diff -r` of the module trees: crdgen/ and
+	// crdgen/schemas/ are byte-identical. crdgenVersion moves with go.mod;
+	// coreProviderCrdgenVersion stays.
+	//
 	// The impersonateGroups CEL rule is removed (#1504): under every crdgen from
 	// v1.88.0 (core-provider 2.13.107) its `not` is native, and a rule restating
 	// it was one constraint stated twice. A core-provider at or below 2.13.106
@@ -162,7 +166,7 @@ const (
 	// input, so it is its own change (#1488), not part of a plumbing bump.
 	coreProviderVersion = "2.13.71"
 	crdgenModule        = "github.com/krateo-platformops/plumbing"
-	crdgenVersion       = "v1.147.0"
+	crdgenVersion       = "v1.148.0"
 	// coreProviderCrdgenVersion is the plumbing core-provider compiles with
 	// (crdgenCoreProvider's go/core-provider/go.mod).
 	coreProviderCrdgenVersion = "v1.146.4"

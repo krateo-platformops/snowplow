@@ -133,9 +133,12 @@ func (a *seedTokenAcquirer) run(actx context.Context, acq *seedTokenAcquisition)
 		last = err
 		terminal := errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission)
 		seedLoopbackTokenErrTotal.Add(1)
+		// An alert outside this repository reads this message, its level and the
+		// beginning of err ("authn returned 401: ", "authn returned 403: "):
+		// TestSeedTokenSource_ARefusalKeepsWhatAnAlertReads.
 		slog.WarnContext(actx, "prewarm.seed_loopback_token_unavailable",
 			slog.String("subsystem", "cache"),
-			slog.String("err", redact.Err(err)),
+			redact.UpstreamErr(err),
 			slog.Bool("retried", !terminal),
 			slog.String("effect", "authn's token exchange failed; the bearer-carrying prewarm stages waiting for it "+
 				"keep waiting, each within its own context, while it is tried again (shape A backoff), and a stage "+

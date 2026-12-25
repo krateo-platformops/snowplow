@@ -80,14 +80,14 @@ func TestSDKLog_SaysNoValueThatCanBeAName(t *testing.T) {
 	l := logr.New(sdkLog{slog.New(slog.NewJSONHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug}))})
 	l.V(4).Info("information", "count", 1)
 	if out.Len() != 0 {
-		t.Errorf("information is logged: %s", out.String())
+		t.Errorf("RED: information is logged: %s", out.String())
 	}
 	l.WithName("person-a").WithValues("name", "person-a").V(1).Info("a warning", "name", "person-a", "count", 7, "odd")
-	l.Error(errors.New("not a number"), "an error", "value", "person-a")
+	l.Error(errors.New("cannot read person-a"), "an error", "value", "person-a")
 	got := out.String()
 	for _, want := range []string{`"what":"a warning","count":7`, `"what":"an error"`} {
 		if !strings.Contains(got, want) {
-			t.Errorf("no %s in %s", want, got)
+			t.Errorf("RED: no %s in %s", want, got)
 		}
 	}
 	if strings.Contains(got, "person-a") {
@@ -157,5 +157,12 @@ func TestF596_ExportErrorsAreNotSwallowedAtWarn(t *testing.T) {
 	out := buf.String()
 	if !strings.Contains(out, `"level":"WARN"`) || !strings.Contains(out, "404 Not Found") {
 		t.Fatalf("otel.Handle did not produce a WARN record carrying the export error; got: %q", out)
+	}
+
+	// Arm 3: the collector's answer, which can quote what was sent, stays out.
+	buf.Reset()
+	otel.Handle(errors.New("failed to send to http://h:4318/v1/logs: 400 Bad Request (body: cannot store person-a)"))
+	if out := buf.String(); !strings.Contains(out, "answered 400 Bad Request") || strings.Contains(out, "person-a") {
+		t.Fatalf("want the code and not the collector's text; got: %q", out)
 	}
 }

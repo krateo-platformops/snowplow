@@ -53,6 +53,9 @@ func SignalEndpointURL(raw, signalPath string) string {
 // That is why 7 days of a 404 on every span batch left zero log lines. An
 // export failure is a failure, not work, so WARN is its level.
 //
+// The error's own text is not logged: the exporters copy the collector's answer
+// into it (redact.ExportErr).
+//
 // The SDK's own logger goes the same way. Some losses reach only that one: a full
 // queue drops its oldest records and says so as a warning, which the SDK's default
 // logger never prints.
@@ -62,7 +65,7 @@ func InstallErrorHandler(log *slog.Logger) {
 	}
 	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
 		// log-ctx-waiver: worker: the OTel SDK calls this from its export goroutines, with no context
-		log.Warn("otel export/sdk error", redact.UpstreamErr(err))
+		log.Warn("otel export/sdk error", redact.ExportErr(err))
 	}))
 	otel.SetLogger(logr.New(sdkLog{log}))
 }
@@ -101,7 +104,7 @@ func (l sdkLog) Info(_ int, msg string, keysAndValues ...any) {
 
 func (l sdkLog) Error(err error, msg string, _ ...any) {
 	// log-ctx-waiver: worker: the OTel SDK calls this from its export goroutines, with no context
-	l.log.Warn("otel sdk error", slog.String("what", msg), redact.UpstreamErr(err))
+	l.log.Warn("otel sdk error", slog.String("what", msg), redact.ExportErr(err))
 }
 
 func (l sdkLog) WithValues(...any) logr.LogSink { return l }

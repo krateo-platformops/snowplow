@@ -25,11 +25,14 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
@@ -127,6 +130,37 @@ func TestRBAC_Body_Unresolvable422NamesStage(t *testing.T) {
 	wantUn := []api.Unresolved{{Stage: "listPods", Reason: "unrenderedTemplate", Message: "needs upstream output"}}
 	if !reflect.DeepEqual(got.Unresolved, wantUn) {
 		t.Errorf("H5(a): unresolved = %+v, want %+v", got.Unresolved, wantUn)
+	}
+}
+
+// A stage's message goes to the caller, and only there: it can be an API
+// server's refusal of the discovery read (#1684). The line names the stage and
+// its reason token.
+func TestRBAC_UnresolvedMessageIsAnsweredNotLogged(t *testing.T) {
+	const text = `apis is forbidden: User "zz-person-a" cannot get path "/apis"`
+	withRBACSeams(t,
+		okGet("foo", "krateo-system"),
+		func(_ context.Context, _ *templatesv1.RESTAction, _ map[string]any) ([]api.Resource, []api.Unresolved, error) {
+			return nil, []api.Unresolved{{Stage: "listPods", Reason: api.ReasonDiscoveryFailed, Message: text}}, nil
+		},
+	)
+	var logs bytes.Buffer
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/rbac?apiRefName=foo&apiRefNamespace=krateo-system", nil).
+		WithContext(xcontext.BuildContext(context.Background(),
+			xcontext.WithLogger(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))))
+	RBAC().ServeHTTP(rec, req)
+
+	var got rbacResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || len(got.Unresolved) != 1 || got.Unresolved[0].Message != text {
+		t.Fatalf("the caller must still get the message: err=%v unresolved=%+v", err, got.Unresolved)
+	}
+	out := logs.String()
+	if !strings.Contains(out, `"unresolved":[{"stage":"listPods","reason":"discoveryFailed"}]`) {
+		t.Errorf("RED: want the stage and its token on the line: %s", out)
+	}
+	if strings.Contains(out, "zz-person-a") || strings.Contains(out, "forbidden") {
+		t.Errorf("RED: a line carries the stage's message: %s", out)
 	}
 }
 
