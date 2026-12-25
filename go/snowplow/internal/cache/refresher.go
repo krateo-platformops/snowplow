@@ -173,8 +173,10 @@ type refresher struct {
 	// idempotent dedup, unbounded so a dirty-mark is NEVER dropped.
 	//
 	// #2018 — the iterator collapse and its boot pre-warm, the two production
-	// callers that registered keys here, are gone: the tier stays empty, and a
-	// list of every namespace refreshes from the normal queue like any other.
+	// callers that registered keys here, are gone. The pre-warm had registered the
+	// list of every namespace for every literal list path, iterator or not, so those
+	// lists went before the normal tier. The tier is empty now, and they wait in the
+	// normal queue like any other key.
 	clusterListQueue workqueue.TypedRateLimitingInterface[string]
 
 	// clusterListKeys is the set of L1 keys known to belong to the
@@ -949,9 +951,7 @@ func (r *refresher) processNext(ctx context.Context) bool {
 		return false
 	case pickNormal:
 		// Normal tier blocking Get, holding an unviewed slot. This is the
-		// steady-state path (cluster_list events are infrequent — boot pre-warm
-		// populates ~10-15 cells then refreshes only on informer events on the
-		// underlying GVRs).
+		// steady-state path: the cluster_list tier is empty in production (#2018).
 		var shutdown bool
 		key, shutdown = r.queue.Get()
 		if shutdown {
