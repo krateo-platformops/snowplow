@@ -14,7 +14,8 @@ package api
 //	N  an object in a named namespace that was empty or did not exist renews the cell.
 //	O  every named namespace has its own stored list, and the whole list is not read.
 //
-// RED before #2018: every arm in which u375 names less than every namespace.
+// RED before #2018: A, E and O, wherever u375 names less than every namespace. N is a
+// guard: a page that depended on every namespace was renewed there too.
 
 import (
 	"context"
