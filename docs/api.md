@@ -69,7 +69,7 @@ authoritative machine-readable spec is
 | `POST/PUT/PATCH/DELETE /call` | Write passthrough to the apiserver under the caller's identity — never resolved, never cached. |
 | `GET /export` | Any `/call`-resolvable list as a CSV, JSON or PDF attachment, with optional column labels; re-dispatches in-process with identical auth/RBAC ([export.md](../go/snowplow/howto/export.md)). |
 | `POST /export` | The same export with the extras in the request body (`{"extras":{...}}`, as `POST /call/read`), for filters too large for a URL; pages go through the `/call/read` read lane ([export.md](../go/snowplow/howto/export.md)). |
-| `GET /list` | List resources by category in a namespace. |
+| `GET /list` | List resources by category in a namespace. If the apiserver refuses the discovery with a 4xx, the answer has that code; an apiserver 5xx is a `500`. |
 | `GET /api-info/names` | API names/plurals discovery helper. |
 | `GET /rbac` | Enumerates the (group, version, resource, verb) read-set a RESTAction *would* perform, without dispatching — for RBAC pre-generation. `200` when every stage was enumerated; `422` with the same JSON body plus `unresolved: [{stage, reason, message}]` (stable `reason` tokens) and the rows that were enumerated, when some stage was not ([design §4](../go/snowplow/docs/restaction-rbac-endpoint-design.md)). |
 | `GET /refreshes` | Per-subject live-refresh SSE stream (cookie-or-header JWT). |

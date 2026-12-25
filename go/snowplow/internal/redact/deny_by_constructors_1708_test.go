@@ -45,6 +45,7 @@ var constructors1708 = map[string]string{
 	"internal/handlers/middleware/debugauthz.go:DebugAuthz":                           "403 snowplow decides (RBAC evaluation): its line carries redact.SnowplowForbiddenAttr",
 	"internal/handlers/dispatchers/widgets_resolve_error.go:encodeWidgetResolveError": "answer rebuilt from the resolve's error for the client; the error's own log line carries its deny_by",
 	"internal/credhttp/do.go:nonOKEnvelope":                                           "envelope of an upstream's non-2xx answer: the upstream's own status (apiserver)",
+	"internal/credhttp/upstream_refusal.go:RefusalStatus":                             "envelope of an apiserver 4xx a client-go read returned: the apiserver's own code (apiserver), status text only",
 	"internal/resolvers/restactions/api/external_fetch.go:failureStatus":              "envelope of an upstream's non-2xx answer: the upstream's own status (apiserver)",
 	// a code-derived body or reason, not a refusal snowplow decides
 	"internal/credhttp/reason.go:": "reason/status helpers: the code is the upstream's or snowplow's own 4xx/5xx; a snowplow 401/403 is never built here",

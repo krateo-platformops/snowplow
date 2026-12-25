@@ -2777,7 +2777,15 @@ paths:
           schema:
             $ref: '#/definitions/response.Status'
         "403":
-          description: the caller may not list one of the category's resources
+          description: the apiserver refused the caller's discovery or list
+          schema:
+            $ref: '#/definitions/response.Status'
+        "404":
+          description: the apiserver answered the discovery with a 404
+          schema:
+            $ref: '#/definitions/response.Status'
+        "429":
+          description: the apiserver answered the discovery with a 429
           schema:
             $ref: '#/definitions/response.Status'
         "500":

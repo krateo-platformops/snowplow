@@ -27,7 +27,9 @@ import (
 // @Success 200 {array} map[string]any "The objects, of every resource in the category; an empty array when there are none"
 // @Failure 400 {object} response.Status
 // @Failure 401 {object} response.Status
-// @Failure 403 {object} response.Status "the caller may not list one of the category's resources"
+// @Failure 403 {object} response.Status "the apiserver refused the caller's discovery or list"
+// @Failure 404 {object} response.Status "the apiserver answered the discovery with a 404"
+// @Failure 429 {object} response.Status "the apiserver answered the discovery with a 429"
 // @Failure 500 {object} response.Status
 // @Failure 503 {object} response.Status "authn's keys cannot be fetched, or the public identity cannot be served"
 // @Failure 504 {object} response.Status "the time budget of the request ended before the upstream had answered in full"
@@ -97,12 +99,19 @@ func List() http.HandlerFunc {
 			// aggregated APIService must not break /list for every category:
 			// Discover hands back the healthy groups' resources next to a
 			// *PartialDiscoveryError, so serve those and report the
-			// degradation. Anything else (a transport/auth failure, or a group
-			// failure that left NOTHING healthy) is still a 500 — that is the
-			// whole point of discriminating.
+			// degradation. An apiserver 4xx is its answer to the caller and is
+			// relayed as such below. Anything else (a transport failure, an
+			// apiserver 5xx, or a group failure that left NOTHING healthy) is
+			// still a 500 — that is the whole point of discriminating.
 			pd, partial := dynamic.AsPartialDiscovery(err)
 			if !partial {
 				log.ErrorContext(lctx, "discovery failed", redact.UpstreamErr(err))
+				// A caller the apiserver refuses discovery (the public identity,
+				// unless the install grants it) gets that code, with the status
+				// text only (credhttp/upstream_refusal.go).
+				if credhttp.WriteRefusal(wri, err) {
+					return
+				}
 				response.InternalError(wri, err)
 				return
 			}
