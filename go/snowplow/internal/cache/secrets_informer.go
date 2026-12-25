@@ -344,7 +344,7 @@ func installSecretsWatchErrorHandler(inf clientcache.SharedIndexInformer) {
 		// log-ctx-waiver: boot: wired once, before the Secrets informer starts
 		slog.Warn("cache.secrets.watch.set_error_handler_failed",
 			slog.String("subsystem", "cache"),
-			slog.String("err", redact.Err(err)), // #1684: client-go's own "informer has already started"
+			redact.UpstreamErr(err), // #1684: client-go's own "informer has already started"
 		)
 	}
 }

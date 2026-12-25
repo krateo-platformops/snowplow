@@ -22,9 +22,12 @@ package audit
 
 import (
 	"context"
+	"log/slog"
 	"sync/atomic"
 
 	krateoaudit "github.com/krateo-platformops/audit"
+	"github.com/krateo-platformops/snowplow/internal/clientgolog"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -100,6 +103,10 @@ func StartNamespaceReader(ctx context.Context, client metadata.Interface) Namesp
 	f := metadatainformer.NewSharedInformerFactory(client, 0)
 	gi := f.ForResource(namespacesGVR)
 	r := &informerNamespaceReader{client: client, lister: gi.Lister(), synced: gi.Informer().HasSynced}
+	if err := gi.Informer().SetWatchErrorHandlerWithContext(clientgolog.WatchErrors("audit.namespaces.watch.error",
+		"client-go tries again; a namespace the informer does not hold is read with a GET")); err != nil {
+		slog.WarnContext(ctx, "audit.namespaces.watch.set_error_handler_failed", redact.UpstreamErr(err))
+	}
 	f.Start(ctx.Done())
 	return r
 }

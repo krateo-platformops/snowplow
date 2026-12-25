@@ -113,9 +113,11 @@ func TestResolve_ApiRefError_SetsStatusErrorAndReturns(t *testing.T) {
 	t.Cleanup(func() { validateObjectStatusFn = orig })
 
 	w := baseWidget()
+	require.NoError(t, unstructured.SetNestedStringMap(w.Object, map[string]string{"name": "ra-1", "namespace": "demo-system"}, "spec", "apiRef"))
 	got, err := Resolve(hermeticCtx(t), ResolveOptions{In: w})
 
 	require.Error(t, err, "Resolve must propagate the apiRef error")
+	assert.Equal(t, "demo-system/ra-1", cache.ResolveAPIRefOf(err), "RED: the error must name the RESTAction it is about")
 	assert.ErrorIs(t, err, sentinel, "the returned error must be the apiRef error unchanged")
 	assert.Same(t, w, got, "Resolve returns opts.In on the apiRef-error path")
 

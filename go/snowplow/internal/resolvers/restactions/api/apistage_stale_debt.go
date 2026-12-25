@@ -898,7 +898,7 @@ func quiesceStaleDebts() {
 		staleDebtStopMu.Lock()
 		staleDebtStop = make(chan struct{})
 		staleDebtStopMu.Unlock()
-		panic("quiesceStaleDebts: " + err.Error())
+		panic(fmt.Errorf("quiesceStaleDebts: %w", err))
 	}
 	staleDebtsMu.Lock()
 	staleDebts = map[string]*staleDebt{}

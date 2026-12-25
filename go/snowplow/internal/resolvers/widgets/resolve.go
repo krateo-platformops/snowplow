@@ -242,7 +242,8 @@ func Resolve(ctx context.Context, opts ResolveOptions) (*Widget, error) {
 	}
 	if err != nil {
 		maps.SetNestedField(opts.In.Object, err.Error(), "status", "error")
-		return opts.In, cache.WrapResolveStage(cache.ResolveStageApiRef, "resolve apiRef "+stageObject(opts.In), err)
+		return opts.In, &cache.ResolveStageError{Stage: cache.ResolveStageApiRef, Prefix: "resolve apiRef " + stageObject(opts.In),
+			APIRef: apiRefName(opts.In), Err: err}
 	}
 
 	// Ship H7 (0.30.161): re-inject the pagination triple into the
@@ -405,6 +406,15 @@ func stageObject(w *Widget) string {
 		return "<nil>"
 	}
 	return w.GroupVersionKind().String() + " " + w.GetNamespace() + "/" + w.GetName()
+}
+
+// apiRefName is the RESTAction w names, "<namespace>/<name>", "" when it names none.
+func apiRefName(w *Widget) string {
+	ref, err := GetApiRef(w.Object)
+	if err != nil || ref.Name == "" {
+		return ""
+	}
+	return ref.Namespace + "/" + ref.Name
 }
 
 // apiRefFailureLevel is the level of the "unable to resolve api reference"

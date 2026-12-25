@@ -37,6 +37,7 @@
 package middleware
 
 import (
+	"fmt"
 	"net/http"
 
 	"github.com/klauspost/compress/gzhttp"
@@ -60,7 +61,7 @@ func Gzip(h http.Handler) http.Handler {
 		gzhttp.EnableZstd(false),
 	)
 	if err != nil {
-		panic("middleware.Gzip: gzhttp.NewWrapper: " + err.Error())
+		panic(fmt.Errorf("middleware.Gzip: gzhttp.NewWrapper: %w", err))
 	}
 	return wrapper(h)
 }

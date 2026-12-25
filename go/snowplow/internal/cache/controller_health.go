@@ -369,7 +369,7 @@ func installControllerHealthWatchErrorHandler(inf clientcache.SharedIndexInforme
 		// log-ctx-waiver: boot: wired once, before the controller-health informers start
 		slog.Warn("cache.controller_health.watch.set_error_handler_failed",
 			slog.String("subsystem", "cache"),
-			slog.String("err", redact.Err(err)), // #1684: client-go's own "informer has already started"
+			redact.UpstreamErr(err), // #1684: client-go's own "informer has already started"
 		)
 	}
 }

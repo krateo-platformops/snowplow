@@ -228,7 +228,12 @@ import (
 //   - dialguard/: Transport pings idle HTTP/2 connections (v1.146.4).
 //   - crdgen/ (the chart guard's; see chartcrd), kubeutil/event and
 //     kubeutil/eventrecorder (not imported).
-const PinnedPlumbingVersion = "v1.147.0"
+//
+// v1.147.0 → v1.148.0: re-audited by `diff -r` of the two module trees. Only
+// jwtutil/ and docs/ differ. jwtutil/ decodes one more optional claim,
+// `authentication_methods`; a missing or unreadable one never refuses a token,
+// so every answer of this file is what it was.
+const PinnedPlumbingVersion = "v1.148.0"
 
 // UserConfig is the snowplow-local cache-aware sibling of plumbing's
 // `use.UserConfig`. Signature is byte-identical (same parameters,

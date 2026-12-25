@@ -43,6 +43,7 @@ import (
 	"log/slog"
 	"sync/atomic"
 
+	"github.com/krateo-platformops/snowplow/internal/clientgolog"
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
 	"github.com/krateo-platformops/snowplow/internal/redact"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
@@ -327,6 +328,14 @@ func StartConfigVarsWatch(ctx context.Context, rc *rest.Config, authnNS string) 
 		// unconditional AddFunc (recreate == ADD).
 	}); err != nil {
 		log.WarnContext(ctx, "prewarm.configvars.add_event_handler_failed",
+			slog.String("subsystem", "cache"),
+			redact.UpstreamErr(err),
+		)
+	}
+
+	if err := inf.SetWatchErrorHandlerWithContext(clientgolog.WatchErrors("prewarm.configvars.watch.error",
+		"client-go tries again; until it succeeds, a change of the config-vars ConfigMap starts no re-walk")); err != nil {
+		log.WarnContext(ctx, "prewarm.configvars.watch.set_error_handler_failed",
 			slog.String("subsystem", "cache"),
 			redact.UpstreamErr(err),
 		)

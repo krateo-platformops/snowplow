@@ -389,7 +389,10 @@ func budgetedRetryWait(req *http.Request, resp *http.Response, err error, x *bud
 // connection that received nothing for 30 s and closes it when the ping is not
 // answered within 15 s, so guardedTransport (destination.go) stops reusing a
 // connection that died silently. No decision of the retry loop reads it.
-const retryPolicyTranscribedFrom = "v1.147.0"
+//
+// v1.147.0 → v1.148.0 re-audited by `diff -r` of the two module trees: http/ and
+// dialguard/ are byte-identical.
+const retryPolicyTranscribedFrom = "v1.148.0"
 
 // firstBackoff is RetryClient's backoff before its first retry (plumbing
 // v1.28.1 http/util/retry.go backoff(0, base, max)): base capped at max,

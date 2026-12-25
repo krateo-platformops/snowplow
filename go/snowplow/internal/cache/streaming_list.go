@@ -433,7 +433,7 @@ func decodeListPageStreaming(
 		return "", "", "", "", fmt.Errorf("read list envelope open: %w", err)
 	}
 	if d, ok := tok.(json.Delim); !ok || d != '{' {
-		return "", "", "", "", fmt.Errorf("list envelope: expected object, got %v", tok)
+		return "", "", "", "", fmt.Errorf("list envelope: expected object, got %T", tok)
 	}
 
 	for dec.More() {
@@ -525,7 +525,7 @@ func decodeItemsArrayStreaming(
 		return fmt.Errorf("read items array open: %w", err)
 	}
 	if d, ok := tok.(json.Delim); !ok || d != '[' {
-		return fmt.Errorf("items: expected array, got %v", tok)
+		return fmt.Errorf("items: expected array, got %T", tok)
 	}
 
 	for dec.More() {

@@ -433,6 +433,7 @@ func (r *resolveRun) recordItemErrorAs(reason string, mu *sync.Mutex, itemErrs *
 		// #709 — keep the status this item recorded, so a resolve whose
 		// RESTAction filter cannot produce a value reports it (stage_failure.go).
 		itemErrs.errs[i] = newStageItemFailure(id, accumVal, itemErr)
+		itemErrs.samples[i] = bump.sample()
 		r.noteFailureForNotServed(itemErr)
 	}
 }
@@ -1935,8 +1936,8 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		// res.Message), so the two are passed separately. res.Message
 		// is a string (not an error), so the item error wraps it
 		// with %s (mirrors the pre-0.30.257 g.Wait()-returned shape),
-		// built lazily only when !ContinueOnError; it nonetheless
-		// aggregates via errors.Join at post-g.Wait().
+		// built lazily only when !ContinueOnError. That text is never
+		// logged: the stage's per-item line writes the bump's sample.
 		var accumVal any = res.Message
 		if len(asMap) > 0 {
 			accumVal = asMap
@@ -2459,16 +2460,16 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 	// branches above do NOT cancel the stage; they were collected into
 	// itemErrs (disjoint indices) and the matching dict[errorKey]
 	// accumulating-slice entries (W-A) already carry them on the wire.
-	// errors.Join folds them into a single errors.Is-inspectable
-	// aggregate (preserving the %w wraps the worker branches set) for a
-	// Debug diagnostic line ONLY — api.Resolve still returns a map, never
+	// The Debug line below is a diagnostic ONLY: how many items failed and the
+	// first one's sample, never the item errors' own text, which can quote an
+	// API server's answer. api.Resolve still returns a map, never
 	// an error (trace §2.2). The wire result is "all successful items +
 	// the accumulated per-item errors under errorKey". The refresher /
 	// request-path Cache-A guards (keyed on stageErrSink.Count(), bumped
 	// above) decide whether the partial-with-errors result is PERSISTED.
-	if joined := errors.Join(itemErrs.errs...); joined != nil {
+	if n, first := itemErrs.failed(); n > 0 {
 		r.log.Debug("api stage had per-item errors (continuing)",
-			slog.String("name", id), redact.UpstreamErr(joined))
+			slog.String("name", id), slog.Int("failed_items", n), first.LogAttr())
 	}
 	if r.failure == nil {
 		r.failure = firstStageFailure(itemErrs.errs, sc.calls)
@@ -2967,6 +2968,18 @@ type stageSample struct {
 	code   int
 	reason string
 	msg    string
+}
+
+// sample is what a log line may say of it: the same values the sink records.
+func (s stageSample) sample() redact.UpstreamSample {
+	switch {
+	case s.err != nil:
+		return redact.ErrSample(s.err)
+	case s.status:
+		return redact.StatusSample(s.code, s.reason, s.msg)
+	default:
+		return redact.OwnSample(s.own)
+	}
 }
 
 func ownSample(text string) stageSample { return stageSample{own: text} }

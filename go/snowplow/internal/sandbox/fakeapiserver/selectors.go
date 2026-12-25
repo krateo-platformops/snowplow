@@ -40,7 +40,7 @@ var builtinFields = func() map[string]kindFields {
 		Kinds []kindFields `json:"kinds"`
 	}
 	if err := json.Unmarshal(fieldLabelsJSON, &f); err != nil {
-		panic("fakeapiserver: fieldlabels.json: " + err.Error())
+		panic(fmt.Errorf("fakeapiserver: fieldlabels.json: %w", err))
 	}
 	m := map[string]kindFields{}
 	for _, k := range f.Kinds {

@@ -174,6 +174,12 @@ func new250Watcher(t *testing.T) *cache.ResourceWatcher {
 	}
 	cache.SetGlobal(rw)
 	t.Cleanup(func() { cache.SetGlobal(nil) })
+	// The informers being in sync does not mean the RBAC snapshot is published:
+	// that runs on its own goroutine, and until it is done the store refuses
+	// every write (#1233). It reads the global watcher, so it comes last.
+	if err := cache.WaitRBACSnapshotComplete(ctx); err != nil {
+		t.Fatalf("WaitRBACSnapshotComplete: %v", err)
+	}
 	return rw
 }
 
