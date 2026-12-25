@@ -459,6 +459,33 @@ func TestSeedTokenSource_TheTokenIsNeverLogged(t *testing.T) {
 	}
 }
 
+// TestSeedTokenSource_ARefusalKeepsWhatAnAlertReads: AN ALERT OUTSIDE THIS
+// REPOSITORY DEPENDS ON THIS LINE. It matches the message, the level and the
+// beginning of err. Change any of them only together with whoever runs the alert.
+func TestSeedTokenSource_ARefusalKeepsWhatAnAlertReads(t *testing.T) {
+	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(fmt.Sprint(code), func(t *testing.T) {
+			logs := captureDefaultSlogForTest(t, slog.LevelInfo)
+			srv, _, file := standInAuthn(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) })
+			t.Cleanup(func() { SetSeedLoopbackTokenProvider(nil) })
+			SetSeedLoopbackTokenProvider(authn.New(srv.URL, file).Token)
+			within(t, "a stage asking within 400 ms", 1400*time.Millisecond, func() {
+				_, _ = loopbacktoken.SourceFrom(installSeedLoopbackTokenSource(context.Background()))(shortCtx(t, 400*time.Millisecond))
+			})
+			rec := findLogRecord(t, logs.String(), "prewarm.seed_loopback_token_unavailable")
+			if rec == nil {
+				t.Fatalf("RED: no line with this message:\n%s", logs.String())
+			}
+			if rec["level"] != "WARN" {
+				t.Errorf("RED: level %v, want WARN", rec["level"])
+			}
+			if err, _ := rec["err"].(string); !strings.HasPrefix(err, fmt.Sprintf("authn returned %d: ", code)) {
+				t.Errorf("RED: err is %v, want a string that begins with \"authn returned %d: \"", rec["err"], code)
+			}
+		})
+	}
+}
+
 // within runs f and fails the test, by name, when it has not returned by limit: a regression that blocks (an asker
 // waiting on the acquisition instead of its own context, a context build that asks authn) fails in about a second
 // with a message, never after the test binary's timeout.

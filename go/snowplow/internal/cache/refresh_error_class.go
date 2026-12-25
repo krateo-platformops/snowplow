@@ -105,6 +105,9 @@ var refreshClasses = [...]string{
 type ResolveStageError struct {
 	Stage  string
 	Prefix string
+	// APIRef is the RESTAction the failed step resolved, "<namespace>/<name>",
+	// "" when the step has none.
+	APIRef string
 	Err    error
 }
 
@@ -127,6 +130,16 @@ func ResolveStageOf(err error) string {
 		return se.Stage
 	}
 	return ResolveStageNone
+}
+
+// ResolveAPIRefOf returns the RESTAction of the stage that ResolveStageOf names,
+// "" when that stage has none.
+func ResolveAPIRefOf(err error) string {
+	var se *ResolveStageError
+	if errors.As(err, &se) {
+		return se.APIRef
+	}
+	return ""
 }
 
 // ClassifyRefreshError maps a refresh error onto the closed class set and its

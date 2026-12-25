@@ -102,7 +102,7 @@ func failedRef(ctx context.Context, in *templatesv1.ResourceRef, err error) []te
 			slog.String("apiVersion", in.APIVersion),
 			slog.String("resource", in.Resource),
 			slog.String("namespace", in.Namespace),
-			slog.String("err", redact.Err(re.err)))
+			redact.UpstreamErr(re.err))
 	} else {
 		log.DebugContext(ctx, "resource ref failed; it is a failure entry in status.resourcesRefs",
 			slog.String("id", in.ID),
@@ -111,7 +111,7 @@ func failedRef(ctx context.Context, in *templatesv1.ResourceRef, err error) []te
 			slog.String("resource", in.Resource),
 			slog.String("namespace", in.Namespace),
 			slog.String("origin", origin),
-			slog.String("err", redact.Err(re.err)))
+			redact.UpstreamErr(re.err))
 	}
 
 	st := failureStatus(re)
