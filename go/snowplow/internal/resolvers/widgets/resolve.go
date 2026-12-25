@@ -18,6 +18,7 @@ import (
 	"github.com/krateo-platformops/plumbing/maps"
 	v1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	"github.com/krateo-platformops/snowplow/internal/pagebudget"
 	"github.com/krateo-platformops/snowplow/internal/redact"
 	crdschema "github.com/krateo-platformops/snowplow/internal/resolvers/crds/schema"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
@@ -48,6 +49,34 @@ type ResolveOptions struct {
 	// page by cursor.
 	Cursor string
 	Extras map[string]any
+	// ReadsComplete (#2024), when set, becomes true if Resolve returns without an
+	// error and nothing in the answer can have been cut by the caller's leaving:
+	// the caller was still there when the apiRef RESTAction had ended its last
+	// read, and every later step ended without an error. Those steps go on for a
+	// caller that left in between, as far as they need no new read:
+	//   - the two templates only compute, on a context that outlives the caller
+	//     (computeCtx);
+	//   - resourcesRefs and the status check run on the caller's own context.
+	//     What they need is in memory (kinds, permissions, the compiled schema)
+	//     or fails, since no read starts for a caller that left
+	//     (pagebudget.CallerLeft).
+	// Without it (every other caller) a cancelled resolve stops as it always did.
+	ReadsComplete *bool
+	// apiRefReads is where resolveApiRef reports apiref's ReadsComplete.
+	apiRefReads *bool
+}
+
+// computeCtx is the context of a step that reads nothing. For a caller that asked
+// for ReadsComplete it is not cut by the caller's leaving; it ends at the longest
+// a customer resolve may run (cache.DemandRevalidationDeadline, the bound of every
+// other work that goes on without its caller). The page budget cannot be that
+// bound: it bounds the network, never the work (pagebudget). A context with a
+// deadline of its own keeps it, and is returned as it is.
+func computeCtx(ctx context.Context, opts ResolveOptions) (context.Context, context.CancelFunc) {
+	if _, bounded := ctx.Deadline(); bounded || opts.ReadsComplete == nil {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(pagebudget.Outlive(ctx), cache.DemandRevalidationDeadline())
 }
 
 // resolveApiRefFn and validateObjectStatusFn are the two cross-boundary
@@ -182,7 +211,11 @@ func Resolve(ctx context.Context, opts ResolveOptions) (*Widget, error) {
 	registerNarrowWidget(ctx, opts.In.Object)
 
 	apirefStart := time.Now()
+	readsComplete := false // #2024
+	opts.apiRefReads = &readsComplete
 	ds, err := resolveApiRefFn(ctx, opts)
+	// A context never comes back to life: alive here, nothing above was cut.
+	readsComplete = readsComplete || ctx.Err() == nil
 	// #1319 — the widget's stage outcomes are its apiRef RESTAction's, and that
 	// resolve is over: seal the caller's collector so a resolve that runs later
 	// on this ctx (an inline child's) keeps its own. A widget with no apiRef
@@ -236,8 +269,14 @@ func Resolve(ctx context.Context, opts ResolveOptions) (*Widget, error) {
 	// rationale + precedence.
 	mergeExtras(ds, opts.Extras)
 
+	calc, endCalc := ctx, context.CancelFunc(func() {})
+	if readsComplete {
+		calc, endCalc = computeCtx(ctx, opts)
+	}
+	defer endCalc()
+
 	widgetDataStart := time.Now()
-	widgetData, err := resolveWidgetData(ctx, opts.In, ds)
+	widgetData, err := resolveWidgetData(calc, opts.In, ds)
 	phaseWidgetDataMs = time.Since(widgetDataStart).Milliseconds()
 	if err != nil {
 		log.Log(ctx, api.FailureLevelOf(ctx, slog.LevelError, "widget.widgetData", err),
@@ -272,7 +311,7 @@ func Resolve(ctx context.Context, opts ResolveOptions) (*Widget, error) {
 	mergeExtras(ds, GetResourcesRefsExtras(opts.In.Object))
 
 	resRefsStart := time.Now()
-	resourcesRefsResults, err := resolveResourceRefs(ctx, opts.In, ds)
+	resourcesRefsResults, err := resolveResourceRefs(ctx, calc, opts.In, ds)
 	phaseResRefsMs = time.Since(resRefsStart).Milliseconds()
 	if err != nil {
 		maps.SetNestedField(opts.In.Object, err.Error(), "status", "error")
@@ -352,6 +391,9 @@ func Resolve(ctx context.Context, opts ResolveOptions) (*Widget, error) {
 		return opts.In, cache.WrapResolveStage(cache.ResolveStageValidate, "validate status "+stageObject(opts.In), err)
 	}
 
+	if opts.ReadsComplete != nil {
+		*opts.ReadsComplete = readsComplete
+	}
 	return opts.In, nil
 }
 
@@ -468,7 +510,8 @@ func apirefOptionsFor(opts ResolveOptions, apiRef v1.ObjectReference, apiRefEff 
 		// widget templates evaluate against transitively. An empty effective
 		// map deep-copies to an empty dict (no-op) — the prewarm/seed/refresher
 		// callers (no request extras, no inline) stay byte-identical.
-		Extras: apiRefEff,
+		Extras:        apiRefEff,
+		ReadsComplete: opts.apiRefReads,
 	}
 }
 
@@ -556,7 +599,9 @@ func resolveWidgetData(ctx context.Context, obj *Widget, ds map[string]any) (map
 	return src, nil
 }
 
-func resolveResourceRefs(ctx context.Context, obj *Widget, ds map[string]any) ([]v1.ResourceRefResult, error) {
+// resolveResourceRefs renders the refs template on calc, which reads nothing
+// (computeCtx), and resolves the refs on ctx, which may.
+func resolveResourceRefs(ctx, calc context.Context, obj *Widget, ds map[string]any) ([]v1.ResourceRefResult, error) {
 	log := xcontext.Logger(ctx)
 
 	all := []v1.ResourceRef{}
@@ -575,7 +620,7 @@ func resolveResourceRefs(ctx context.Context, obj *Widget, ds map[string]any) ([
 			"unable to get resource references template", redact.UpstreamErr(err))
 	}
 	if len(resrefstpl) > 0 {
-		resrefsExtra, err := resourcesrefstemplate.Resolve(ctx, resrefstpl, ds)
+		resrefsExtra, err := resourcesrefstemplate.Resolve(calc, resrefstpl, ds)
 		if err != nil {
 			return nil, err
 		} else {

@@ -12,6 +12,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
 	"github.com/krateo-platformops/snowplow/internal/handlers/util"
+	"github.com/krateo-platformops/snowplow/internal/pagebudget"
 	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets"
@@ -470,20 +471,21 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	// is set before the error branch, as on a RESTAction /call, and only when a
 	// stage did not succeed; the Puts below keep the same value on the cell.
 	ctx, outcomes := api.WithStageOutcomes(ctx)
+	readsComplete := false // #2024
 	res, err := widgetsResolveFn(ctx, widgets.ResolveOptions{
-		In:      got.Unstructured,
-		RC:      r.saRC,
-		AuthnNS: r.authnNS,
-		PerPage: perPage,
-		Page:    page,
-		Extras:  extras,
+		In:            got.Unstructured,
+		RC:            r.saRC,
+		AuthnNS:       r.authnNS,
+		PerPage:       perPage,
+		Page:          page,
+		Extras:        extras,
+		ReadsComplete: &readsComplete,
 	})
 	stageOutcomes := storableStageOutcomes(outcomes)
 	setWidgetStageOutcomesHeader(wri, stageOutcomes)
-	// #1705. Not the RESTAction's #2024 rule: the widget's own steps after its
-	// RESTAction (its template, resourcesRefs, the status check, the inline
-	// children) run on ctx and stop with it, so its answer is not complete here.
-	if answerClientGone(ctx, req, wri, serve) {
+	// #1705 — an answer that failed, or that the client's leaving may have cut,
+	// ends here. A complete one goes on (#2024, below the encoding).
+	if (err != nil || !readsComplete) && answerClientGone(ctx, req, wri, serve) {
 		return
 	}
 	if err != nil {
@@ -529,7 +531,19 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	// extra the parent's key drops and put it into the parent cell's content. The
 	// ref's own extras (#1792) merge over these; that mechanism is not on main yet.
 	inlineExtras, _ := widgets.StripRequestExtras(got.Unstructured.Object, extras)
-	if n := embedInlineChildren(ctx, log, res, perPage, page, inlineExtras); n > 0 {
+	// #2024 — a child is resolved in full, so it reads: none is started for a
+	// client that left, and one that a leaving may have cut (it is then missing in
+	// the answer) is not kept. A context never comes back to life: alive below,
+	// no child was cut.
+	embeds := embedsInlineChildren(res)
+	if embeds && answerClientGone(ctx, req, wri, serve) {
+		return
+	}
+	n := embedInlineChildren(ctx, log, res, perPage, page, inlineExtras)
+	if embeds && answerClientGone(ctx, req, wri, serve) {
+		return
+	}
+	if n > 0 {
 		log.Info("inline-rendered-children embedded",
 			slog.Int("count", n),
 			slog.String("widget", got.Unstructured.GetNamespace()+"/"+got.Unstructured.GetName()),
@@ -539,6 +553,18 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	enc := slowcall.Start(ctx, slowcall.PhaseEncode) // #1054
 	encoded, err := encodeResolvedJSON(res)
 	enc.End()
+	// #2024 — from here on as in restactions.go: a client that left gets 499, and
+	// the finished answer goes through the same store rules as any other.
+	clientLeft := answerClientGone(ctx, req, wri, serve)
+	if clientLeft && (err != nil || !storableAfterClientLeft(readsComplete, widgetInformers(got.GVR, res)...)) {
+		return
+	}
+	if clientLeft {
+		log = slog.New(slog.DiscardHandler) // the lines below say that a body was served
+	}
+	if readsComplete {
+		ctx = pagebudget.Outlive(ctx) // the store admits no write under a cancelled context
+	}
 	if err != nil {
 		log.ErrorContext(ctx, "unable to encode widget response", redact.UpstreamErr(err))
 		response.InternalError(wri, err)
@@ -554,6 +580,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	// fall-through all leave it false, so none of them can tell the browser to
 	// subscribe to a key nothing will ever publish to.
 	refreshArmable := false
+	externalStored := false // the external-TTL Put, which arms nothing
 
 	// Ship 0.30.257 (#313) Cache-A — skip the Put on ANY per-item stage
 	// error (symmetric with restactions.go + the refresher gate). The
@@ -728,6 +755,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 			// changed the bytes, like after every other write of an armable cell. A
 			// no-op when nothing is armed on the key.
 			publishIfSubscribed(cacheKey, put)
+			externalStored = put.Stored()
 		}
 		log.Info("Widget touched an external endpoint; caching with bounded external TTL (opt-in annotation)",
 			slog.Int64("external_touches", extTouchedSink.Count()),
@@ -842,6 +870,17 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	}
 
 	endBuild() // #1646: the Put-gate chain has decided; joiners re-read L1 now
+	if clientLeft {
+		if refreshArmable { // stored: a stale-derived cell is replaced soon, as after any answer
+			staleWritePoint(r, wri, req, staleSink, true, encoded)
+		}
+		xcontext.Logger(ctx).DebugContext(ctx, clientLeftStoreLine,
+			slog.String("name", got.Unstructured.GetName()),
+			slog.String("namespace", got.Unstructured.GetNamespace()),
+			slog.Bool("stored", refreshArmable || externalStored),
+		)
+		return
+	}
 	log.Info("Widget successfully resolved",
 		slog.String("duration", util.ETA(start)),
 		slog.String("l1", "miss"),

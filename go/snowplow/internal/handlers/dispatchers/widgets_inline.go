@@ -46,8 +46,10 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"slices"
 
 	"github.com/krateo-platformops/plumbing/maps"
+	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/objects"
 	"github.com/krateo-platformops/snowplow/internal/redact"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -84,24 +86,8 @@ func embedInlineChildren(ctx context.Context, log *slog.Logger, res *unstructure
 
 	embedded := 0
 	for i := range items {
-		m, ok := items[i].(map[string]any)
+		m, pathStr, ref, ok := inlineChild(items[i])
 		if !ok {
-			continue
-		}
-		// Only inline + allowed + GET refs are embedded. The inline flag was
-		// carried from the source ref onto the ResourceRefResult
-		// (resourcesrefs/resolve.go) and marshalled into the item map.
-		inline, _ := m["inline"].(bool)
-		allowed, _ := m["allowed"].(bool)
-		verb, _ := m["verb"].(string)
-		if !inline || !allowed || verb != "GET" {
-			continue
-		}
-		pathStr, _ := m["path"].(string)
-		ref, ok := objects.ParseCallPathToObjectRef(pathStr)
-		if !ok {
-			// Non-/call path (external link / missing resource|apiVersion) —
-			// nothing to resolve in-process; leave the item as-is.
 			continue
 		}
 
@@ -144,6 +130,39 @@ func embedInlineChildren(ctx context.Context, log *slog.Logger, res *unstructure
 		embedded++
 	}
 	return embedded
+}
+
+// inlineChild reads one resolved item: its map, its path and the child it embeds;
+// false when it embeds none.
+func inlineChild(item any) (m map[string]any, path string, ref templatesv1.ObjectReference, ok bool) {
+	m, ok = item.(map[string]any)
+	if !ok {
+		return nil, "", ref, false
+	}
+	// Only inline + allowed + GET refs are embedded. The inline flag was
+	// carried from the source ref onto the ResourceRefResult
+	// (resourcesrefs/resolve.go) and marshalled into the item map.
+	inline, _ := m["inline"].(bool)
+	allowed, _ := m["allowed"].(bool)
+	verb, _ := m["verb"].(string)
+	if !inline || !allowed || verb != "GET" {
+		return nil, "", ref, false
+	}
+	path, _ = m["path"].(string)
+	// Not ok: a non-/call path (external link / missing resource|apiVersion) —
+	// nothing to resolve in-process; the item is left as-is.
+	ref, ok = objects.ParseCallPathToObjectRef(path)
+	return m, path, ref, ok
+}
+
+// embedsInlineChildren reports whether embedInlineChildren resolves a child of
+// res. A child is a full resolve, which reads (#2024).
+func embedsInlineChildren(res *unstructured.Unstructured) bool {
+	if res == nil {
+		return false
+	}
+	items, _, _ := maps.NestedSliceNoCopy(res.Object, "status", "resourcesRefs", "items")
+	return slices.ContainsFunc(items, func(item any) bool { _, _, _, ok := inlineChild(item); return ok })
 }
 
 func asString(v any) string {

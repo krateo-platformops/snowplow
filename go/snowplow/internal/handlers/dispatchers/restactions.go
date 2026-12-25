@@ -1,7 +1,6 @@
 package dispatchers
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -16,6 +15,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
 	"github.com/krateo-platformops/snowplow/internal/handlers/util"
+	"github.com/krateo-platformops/snowplow/internal/pagebudget"
 	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
@@ -597,7 +597,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		// #1705: such a resolve may be cut). This one is proven whole, so its
 		// cancellation says nothing about the answer. Every value on ctx (the
 		// identity, the sinks, the trace) stays.
-		ctx = context.WithoutCancel(ctx)
+		ctx = pagebudget.Outlive(ctx)
 	}
 	if err != nil {
 		log.ErrorContext(ctx, "unable to encode rest action response",
@@ -871,7 +871,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		if refreshArmable { // stored: a stale-derived cell is replaced soon, as after any answer
 			staleWritePoint(r, wri, req, staleSink, true, encoded)
 		}
-		xcontext.Logger(ctx).DebugContext(ctx, "the client left after the last read; its answer went through the store rules",
+		xcontext.Logger(ctx).DebugContext(ctx, clientLeftStoreLine,
 			slog.String("name", cr.Name),
 			slog.String("namespace", cr.Namespace),
 			slog.Bool("stored", refreshArmable),

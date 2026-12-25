@@ -1,16 +1,18 @@
 package dispatchers
 
 // client_gone_1705.go — #1705: a /call whose client went away. #2024: its answer
-// is still stored when every read of it had ended before the client left.
+// is still stored when nothing in it can have been cut by the leaving.
 
 import (
 	"context"
 	"net/http"
+	"slices"
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
 
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
@@ -18,6 +20,10 @@ import (
 // closed the connection before the answer (nginx's 499). It is a 4xx: the
 // server span keeps status Unset and the SLO's error flag (>= 500) stays false.
 const statusClientClosedRequest = 499
+
+// clientLeftStoreLine is the one line about the answer of a client that left and
+// that went through the store's rules (#2024).
+const clientLeftStoreLine = "the client left after the last read; its answer went through the store rules"
 
 // answerClientGone ends a /call whose REQUEST context was cancelled: net/http
 // cancels it with context.Canceled when the client's connection goes away.
@@ -41,12 +47,26 @@ func answerClientGone(ctx context.Context, req *http.Request, wri http.ResponseW
 }
 
 // storableAfterClientLeft reports whether the finished answer of a client that
-// left may go on to the store's rules (#2024): every read of it had ended while
-// the client was there (restactions.ResolveOptions.ReadsComplete), and storing
-// it reads nothing. The one step of the store chain that can go to the network
-// is the registration of the informer that keeps the cell fresh; where that
-// informer does not run yet, nothing is stored and the next call starts it.
-func storableAfterClientLeft(readsComplete bool, gvr schema.GroupVersionResource) bool {
+// left may go on to the store's rules (#2024): nothing in it can have been cut by
+// the leaving (ReadsComplete of restactions.ResolveOptions and
+// widgets.ResolveOptions), and storing it reads nothing. The one step of the store
+// chain that can go to the network is the registration of the informers that keep
+// the cell fresh, those of gvrs; where one does not run yet, nothing is stored and
+// the next call starts it.
+func storableAfterClientLeft(readsComplete bool, gvrs ...schema.GroupVersionResource) bool {
+	if !readsComplete {
+		return false
+	}
 	rw := cache.Global()
-	return readsComplete && (rw == nil || rw.IsRegistered(gvr))
+	return rw == nil || !slices.ContainsFunc(gvrs, func(g schema.GroupVersionResource) bool { return !rw.IsRegistered(g) })
+}
+
+// widgetInformers are the types whose informers keep the cell of the resolved
+// widget w fresh: those recordWidgetDeps registers.
+func widgetInformers(gvr schema.GroupVersionResource, w *unstructured.Unstructured) []schema.GroupVersionResource {
+	var out []schema.GroupVersionResource
+	for _, e := range widgetDepEdges(gvr, w) {
+		out = append(out, e.gvr)
+	}
+	return out
 }

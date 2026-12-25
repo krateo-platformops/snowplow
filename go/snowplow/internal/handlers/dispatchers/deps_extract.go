@@ -99,10 +99,6 @@ func recordWidgetDeps(ctx context.Context, log *slog.Logger, l1Key string, gvr s
 		return
 	}
 	deps := cache.Deps()
-
-	// Self-dep: widget CR → its own L1 entry. DELETE on the widget
-	// evicts the cache entry.
-	//
 	// 0.30.9 Sub-scope B: ensure the informer for gvr is registered
 	// BEFORE recording the dep edge. Without this, the dep tracker
 	// would record a forward edge whose corresponding DELETE/UPDATE
@@ -110,13 +106,37 @@ func recordWidgetDeps(ctx context.Context, log *slog.Logger, l1Key string, gvr s
 	// (the 0.30.8 dormancy bug). EnsureResourceType is idempotent +
 	// singleflight under rw.mu; concurrent first-readers share a
 	// single informer.
-	ensureWatcherInformerForGVR(ctx, gvr)
-	deps.Record(ctx, l1Key, gvr, w.GetNamespace(), w.GetName())
+	for _, e := range widgetDepEdges(gvr, w) {
+		ensureWatcherInformerForGVR(ctx, e.gvr)
+		if e.list {
+			recordListDepFn(ctx, deps, l1Key, e.gvr, e.namespace)
+			continue
+		}
+		deps.Record(ctx, l1Key, e.gvr, e.namespace, e.name)
+	}
+}
+
+// widgetDepEdge is one edge recordWidgetDeps records; list: every object of the
+// type in the namespace.
+type widgetDepEdge struct {
+	gvr             schema.GroupVersionResource
+	namespace, name string
+	list            bool
+}
+
+// widgetDepEdges is every edge of the resolved widget w (see recordWidgetDeps).
+// It reads only w. #2024 asks it which informers storing w needs.
+func widgetDepEdges(gvr schema.GroupVersionResource, w *unstructured.Unstructured) []widgetDepEdge {
+	if w == nil {
+		return nil
+	}
+	// Self-dep: widget CR → its own L1 entry. DELETE on the widget
+	// evicts the cache entry.
+	out := []widgetDepEdge{{gvr: gvr, namespace: w.GetNamespace(), name: w.GetName()}}
 
 	// Edge type 2: spec.apiRef → RestAction.
 	if apiRefName, apiRefNS, ok := readApiRef(w); ok {
-		ensureWatcherInformerForGVR(ctx, restActionGVR)
-		deps.Record(ctx, l1Key, restActionGVR, apiRefNS, apiRefName)
+		out = append(out, widgetDepEdge{gvr: restActionGVR, namespace: apiRefNS, name: apiRefName})
 	}
 
 	// Edge type 1: status.resourcesRefs.items[], filtered by
@@ -131,16 +151,12 @@ func recordWidgetDeps(ctx context.Context, log *slog.Logger, l1Key string, gvr s
 		if !ok {
 			continue
 		}
-		ensureWatcherInformerForGVR(ctx, refGVR)
-		if ref.Name == "" {
-			// List-scope dep (e.g., a ref that targets "all of kind X
-			// in namespace Y"). Record with name="*" (via the
-			// recordListDepFn seam — prod default is deps.RecordList).
-			recordListDepFn(ctx, deps, l1Key, refGVR, ref.Namespace)
-			continue
-		}
-		deps.Record(ctx, l1Key, refGVR, ref.Namespace, ref.Name)
+		// A ref without a name is a list-scope dep (a ref that targets "all of
+		// kind X in namespace Y"), recorded with name="*" (via the
+		// recordListDepFn seam — prod default is deps.RecordList).
+		out = append(out, widgetDepEdge{gvr: refGVR, namespace: ref.Namespace, name: ref.Name, list: ref.Name == ""})
 	}
+	return out
 }
 
 // ensureWatcherInformerForGVR is the dispatcher-side adapter to the
