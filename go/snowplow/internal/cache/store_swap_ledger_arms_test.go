@@ -37,6 +37,12 @@ func newLedgerRig(t *testing.T, n int) *ledgerRig {
 	gvr := swapGVR(t)
 	b5RefresherEnv(t)
 	f := newSwapFix(t, gvr, objs(gvr, n))
+	// The store refuses every write until the RBAC snapshot is published (#1233),
+	// which runs on its own goroutine: the informers in sync do not mean it is
+	// done. A cell refused here is never refreshed.
+	if err := f.rw.WaitInitialRBACPublishForTest(30 * time.Second); err != nil {
+		t.Fatal(err)
+	}
 	// Cleanups run LIFO: the refresher stops (and joins its workers) BEFORE
 	// the store and the broadcaster it reads are torn down.
 	resetResolvedCacheForTest()
@@ -114,7 +120,9 @@ func (r *ledgerRig) cell(name, class string) string {
 		Resource: r.gvr.Resource, Namespace: swapNS, Name: name}
 	key := ComputeKey(*in)
 	obj, _ := r.storeObj(swapKey(name))
-	r.store.put(key, &ResolvedEntry{RawJSON: cellBody(obj), Inputs: in})
+	if !r.store.put(key, &ResolvedEntry{RawJSON: cellBody(obj), Inputs: in}) {
+		r.t.Fatalf("PRECONDITION: the store refused the cell %s", name)
+	}
 	Deps().Record(context.Background(), key, r.gvr, swapNS, name)
 	return key
 }
@@ -125,6 +133,20 @@ func (r *ledgerRig) body(key string) string {
 		return "<evicted>"
 	}
 	return string(e.RawJSON)
+}
+
+// ledgerSaysRefreshed: the push ledger has noted the refresh of key. The refresh
+// writes the body FIRST, so the new body does not say that it has.
+func (r *ledgerRig) ledgerSaysRefreshed(key string) bool {
+	l := swapLedger
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for e := range l.byKey[key] {
+		if e.refreshed {
+			return true
+		}
+	}
+	return false
 }
 
 // began is how many refreshes of key have entered the refresh func (their
@@ -560,7 +582,10 @@ func TestStoreSwap_K16e_OfferIsNotAWrite(t *testing.T) {
 		r.clusterSet(swapObj(r.gvr, "o01", "2", "y"))
 		r.request(reasonDivergence, swapKey("o00"), swapKey("o01"))
 		r.awaitSwaps(1)
-		r.waitFor("refreshed", func() bool { return r.body(refreshed) == `{"v":"x"}` })
+		r.waitFor("the ledger to note the refresh", func() bool { return r.ledgerSaysRefreshed(refreshed) })
+		if b := r.body(refreshed); b != `{"v":"x"}` {
+			t.Fatalf("K16e (3): the ledger says refreshed, the body is %s", b)
+		}
 		st.WroteResync() // the handler wrote a resync frame
 		if got := closes(reasonDivergence, closePushedResync); got != 1 {
 			t.Fatalf("K16e (3) RED (X44): closes{pushed_resync} = %d, want 1 (the refreshed entry only)", got)
