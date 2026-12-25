@@ -155,7 +155,7 @@ func TestAdmission1571_EveryCoreBusyParksUntilACustomerEnds(t *testing.T) {
 
 // TestAdmission1571_ViewedRefreshIsAdmittedFirst — arm 3.
 func TestAdmission1571_ViewedRefreshIsAdmittedFirst(t *testing.T) {
-	customers, _ := admission1571Setup(t, 4)
+	customers, reads := admission1571Setup(t, 4)
 	customers.Store(4) // every core held: whatever is dequeued waits
 	_, keys := terminalFixtureNoReset(t, 2)
 	viewed, normal := keys[0], keys[1]
@@ -169,10 +169,16 @@ func TestAdmission1571_ViewedRefreshIsAdmittedFirst(t *testing.T) {
 	defer cancel()
 	StartRefresher(ctx)
 
+	r0 := reads.Load()
 	terminalMark([]string{viewed})
-	waitFor(t, 3*time.Second, "the viewed refresh waits for a core", func() bool {
+	// A refresh is counted as waiting BEFORE it reads the customers a second time,
+	// and only then sleeps. A core freed in between is one it rightly takes, so the
+	// arm waits for that second read. It is made under the admission's lock, which
+	// RefreshAdmissionForTest takes too: the read has ended when this returns.
+	waitFor(t, 3*time.Second, "the viewed refresh sleeps until a wake", func() bool {
+		readAgain := reads.Load()-r0 >= 2
 		_, w := RefreshAdmissionForTest()
-		return w == 1
+		return readAgain && w == 1
 	})
 	// One core frees WITHOUT a wake: the viewed refresh keeps waiting (nothing
 	// told it), so the only one that can see the free core is the one dequeued

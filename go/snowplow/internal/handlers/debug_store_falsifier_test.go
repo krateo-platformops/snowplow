@@ -149,6 +149,11 @@ func seedStoreArm(t *testing.T, storeRV string) {
 		wcancel()
 		cache.SetGlobal(prev)
 	})
+	// Until the RBAC snapshot is published the store refuses the write below
+	// (#1233), and the informers in sync do not mean that it is.
+	if err := cache.WaitRBACSnapshotComplete(syncCtx); err != nil {
+		t.Fatalf("WaitRBACSnapshotComplete: %v", err)
+	}
 
 	// The L1 cell — IDENTICAL in every arm.
 	store := cache.ResolvedCache()
