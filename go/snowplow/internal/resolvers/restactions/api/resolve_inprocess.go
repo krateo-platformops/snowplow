@@ -38,7 +38,6 @@ import (
 
 	httpcall "github.com/krateo-platformops/plumbing/http/request"
 	templates "github.com/krateo-platformops/snowplow/apis/templates/v1"
-	"github.com/krateo-platformops/snowplow/internal/cache"
 )
 
 // maybeResolveInProcess decides whether the just-fetched apiserver-path stage
