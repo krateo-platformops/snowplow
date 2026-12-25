@@ -25,7 +25,6 @@ import (
 	"k8s.io/client-go/rest"
 	clientcache "k8s.io/client-go/tools/cache"
 	"k8s.io/klog/v2"
-	utiltrace "k8s.io/utils/trace"
 )
 
 // quoted is what the API server's answers of these tests say; no line may.
@@ -116,12 +115,6 @@ func TestKlogLines(t *testing.T) {
 			[]string{`"level":"ERROR"`, `"what":"text withheld (digest `, `"source":"clientgolog_test.go:`}},
 		{"a formatted warning", func() { klog.Warningf("falling back: %v", refused()) },
 			[]string{`"level":"WARN"`, `"what":"text withheld (digest `, `"source":"clientgolog_test.go:`}},
-		{"a slow list", func() {
-			tr := utiltrace.New("Reflector ListAndWatch", utiltrace.Field{Key: "name", Value: "r3"})
-			time.Sleep(5 * time.Millisecond)
-			tr.Step("Objects listed", utiltrace.Field{Key: "error", Value: refused()})
-			tr.LogIfLong(time.Millisecond)
-		}, []string{`"level":"WARN"`, `"what":"slow: Reflector ListAndWatch"`, `"total_ms":`}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			out := atWarn(t)

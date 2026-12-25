@@ -2,7 +2,7 @@
 
 client-go logs through klog, to stderr, past the JSON log and its redaction. Its lines could hold the text of an API server's answer: a failed watch, an ended watch, a `Warning` header.
 
-- New lines `client-go error`, `client-go warning` and `client-go message` replace klog's plain text lines on stderr: the library's constant text, the place in its source, and `err` with status, reason and digest. **A search for klog's old text (`reflector.go`, `Failed to watch`) must read `what` and `source`.** What reports a problem is WARN or ERROR and stays visible at `LOG_LEVEL=warn`; an informational line is dropped there.
+- New lines `client-go error`, `client-go warning` and `client-go message` replace klog's plain text lines on stderr: the library's constant text, the place in its source, and `err` with status, reason and digest. **A search for klog's old text (`reflector.go`, `Failed to watch`) must read `what` and `source`.** A line the library formatted itself has no `what` to search for, only a digest: find it by its `source`. With JSON logs these lines move from stderr to stdout. What reports a problem is WARN or ERROR and stays visible at `LOG_LEVEL=warn`; an informational line is dropped there.
 - `the API server's answer has a warning` (WARN) stands for a `Warning` header, with a digest.
 - `prewarm.configvars.watch.error` and `audit.namespaces.watch.error` (ERROR): two informers had no handler of their own.
 - `otel export/sdk error` says again how many records the collector rejected: `the collector rejected 3 logs`.

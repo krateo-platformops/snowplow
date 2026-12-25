@@ -1859,7 +1859,6 @@ The Kubernetes client libraries log through klog. `internal/clientgolog` takes a
 | line | what it carries |
 |---|---|
 | `client-go error` (ERROR), `client-go warning` (WARN), `client-go message` (INFO) | `what`, the library's constant text (`Failed to watch`, `Warning: watch ended with error`); `source`, the file and line in the library; `err`, the group when a Status is behind it, else its type and a digest; `values`, numbers and the library's own names (`reflector`, `type`). Any other value is withheld. A line the library formatted itself is withheld whole, and `source` says which it is |
-| `client-go warning` with `"what":"slow: <operation>"` | an operation that took longer than the library's threshold, and `total_ms` |
 | `the API server's answer has a warning` (WARN) | that an answer had a `Warning` header, and a digest of its text |
 | `prewarm.configvars.watch.error`, `audit.namespaces.watch.error` (ERROR) | a failed list or watch of these two informers: `err` and `effect` |
 

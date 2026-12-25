@@ -17,8 +17,8 @@
 // THE LEVEL. klog's verbosity stays 0, so what the libraries write at V(1) and
 // above stays off. What they write today is written whatever LOG_LEVEL is, so a
 // line that reports a problem goes to WARN or ERROR and stays visible at
-// LOG_LEVEL=warn: an error, a line client-go itself begins with "Warning: ", a
-// klog warning, and an operation that was slower than the library's threshold.
+// LOG_LEVEL=warn: an error, a line client-go itself begins with "Warning: ", and a
+// klog warning.
 //
 // LIMIT. The constant text of a structured line is trusted. client-go breaks
 // that in one place, rest.WarningLogger, which Install replaces as the default; a
@@ -176,25 +176,15 @@ func valueOf(key string, v any) slog.Attr {
 	return slog.String(key, fmt.Sprintf("withheld (%T)", v))
 }
 
-var (
-	// klogHeader is what klog puts before a formatted line: the severity, the
-	// date, the process and the place in the source.
-	klogHeader = regexp.MustCompile(`^([IWEF])\d{4} \d\d:\d\d:\d\d\.\d+ +\d+ ([^ \]]+:\d+)\] `)
-	// slowTrace is the first line of k8s.io/utils/trace: an operation that took
-	// longer than its threshold. The name is a constant of the library.
-	slowTrace = regexp.MustCompile(`^Trace\[\d+\]: "([^"\n]*)" .*\(total time: (\d+)ms\)`)
-)
+// klogHeader is what klog puts before a formatted line: the severity, the date,
+// the process and the place in the source.
+var klogHeader = regexp.MustCompile(`^([IWEF])\d{4} \d\d:\d\d:\d\d\.\d+ +\d+ ([^ \]]+:\d+)\] `)
 
 // formatted receives a line klog has already formatted.
 func formatted(line []byte) {
 	severity, source, text := "W", "unknown", strings.TrimSuffix(string(line), "\n")
 	if m := klogHeader.FindStringSubmatch(text); m != nil {
 		severity, source, text = m[1], m[2], text[len(m[0]):]
-	}
-	if m := slowTrace.FindStringSubmatch(text); m != nil {
-		ms, _ := strconv.ParseInt(m[2], 10, 64)
-		write(slog.LevelWarn, source, slog.String("what", "slow: "+m[1]), slog.Int64("total_ms", ms))
-		return
 	}
 	level := slog.LevelError
 	switch severity {
