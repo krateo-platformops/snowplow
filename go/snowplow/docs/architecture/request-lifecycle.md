@@ -366,6 +366,8 @@ apiserver edge). Nested resolves are cycle-stopped by an ancestor set, depth-
 gated, and admission-bounded by the process-wide adaptive headroom gate
 (`api/nested_resolve_bound.go`: GOMEMLIMIT − live heap; blocks, never drops;
 on ctx expiry the outer `/call` returns an honest 503-class error).
+Whether a nested object can write is looked up before the first stage runs, and such a
+RESTAction is never stored (`api/nested_write.go`, #943; caching.md §4 "declared write").
 
 The RESTAction emits *unordered* data. It contains **no widget-shaping logic**
 — the layering boundary is asserted in the refilter package doc: RBAC narrowing
