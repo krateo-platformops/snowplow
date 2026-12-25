@@ -471,7 +471,13 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	// is set before the error branch, as on a RESTAction /call, and only when a
 	// stage did not succeed; the Puts below keep the same value on the cell.
 	ctx, outcomes := api.WithStageOutcomes(ctx)
-	readsComplete := false // #2024
+	// #2024 — asked only for an answer the store can take (the condition of the
+	// Puts below): the resolve goes on without its client for that alone.
+	readsComplete := false
+	var askComplete *bool
+	if cacheHandle != nil && cacheKey != "" && serveFromCacheEligible(cacheInputs) {
+		askComplete = &readsComplete
+	}
 	res, err := widgetsResolveFn(ctx, widgets.ResolveOptions{
 		In:            got.Unstructured,
 		RC:            r.saRC,
@@ -479,7 +485,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		PerPage:       perPage,
 		Page:          page,
 		Extras:        extras,
-		ReadsComplete: &readsComplete,
+		ReadsComplete: askComplete,
 	})
 	stageOutcomes := storableStageOutcomes(outcomes)
 	setWidgetStageOutcomesHeader(wri, stageOutcomes)
@@ -692,7 +698,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 			// Any other decline: today only cache.PutReasonUnobserved, a verdict
 			// over Put-gate sinks that were not all installed on the resolve. It
 			// admits nothing (#912 delta-3 item 3); never read as another reason.
-			slog.Default().WarnContext(ctx, "resolve declined by the Put-gate verdict; declining to cache",
+			log.WarnContext(ctx, "resolve declined by the Put-gate verdict; declining to cache",
 				slog.String("reason", string(verdict.Reason())),
 				slog.String("effect", "body served; not persisted"),
 			)

@@ -2435,6 +2435,11 @@ func (c *ResolvedCacheStore) currentGenLocked(key string) uint64 {
 // disables the guard (no tombstone recorded). It is the removeElementLocked
 // bump that closes the LRU-evict-THEN-DELETE interleave: a DELETE cannot
 // tombstone an already-evicted key, so the earlier eviction's advanced gen must.
+//
+// #2024: the answer of a client that left can be stored after the window. A change
+// or DELETE of anything it read, its own object included, is then caught by the
+// check after the store (remarkIfDepsMoved in putIfGenWrite): it compares event
+// numbers, which do not expire.
 func (c *ResolvedCacheStore) bumpGenTombstoneLocked(key string, gen uint64) {
 	if c.tombstoneTTL <= 0 {
 		return

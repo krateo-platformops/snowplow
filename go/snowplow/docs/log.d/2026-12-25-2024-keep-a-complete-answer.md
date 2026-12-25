@@ -23,7 +23,10 @@ ended and only the final filter or the encoding was left. The next call then did
 - The widget's templates end at the longest a customer resolve may run (the server's write timeout).
   The 10 s page budget bounds the network, not computing, and has run out by then. The RESTAction's
   final filter has no bound of its own, as before.
+- A widget is finished without its client only when the store can take the answer: not with the cache off,
+  and not for a caller without a usable key. Then its templates stop at once, as before.
 - The client still gets 499 and no body.
+- `/api-info/names` starts no lookup for a client that left, and answers 499 like `/call`, not 500.
 - `snowplow_customer_serves_total` and its cold and declined series no longer count a call whose client
   left, for RESTActions and widgets.
 - #1358: a stage error for a resolve stopped early exists since #1902; its tests now also cover a

@@ -16,10 +16,10 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-// statusClientClosedRequest is the status recorded for a request whose client
+// StatusClientClosedRequest is the status recorded for a request whose client
 // closed the connection before the answer (nginx's 499). It is a 4xx: the
 // server span keeps status Unset and the SLO's error flag (>= 500) stays false.
-const statusClientClosedRequest = 499
+const StatusClientClosedRequest = 499
 
 // clientLeftStoreLine is the one line about the answer of a client that left and
 // that went through the store's rules (#2024).
@@ -42,7 +42,7 @@ func answerClientGone(ctx context.Context, req *http.Request, wri http.ResponseW
 	}
 	api.LogClientCanceled(ctx, xcontext.Logger(ctx), "call")
 	serve.clientLeft()
-	wri.WriteHeader(statusClientClosedRequest)
+	wri.WriteHeader(StatusClientClosedRequest)
 	return true
 }
 
