@@ -887,7 +887,8 @@ func writeCSV(wri http.ResponseWriter, rows []any, fields, labels []string) erro
 // csvCell is a leaf's CSV text: cellText, plus CSV formula-injection
 // neutralization (OWASP) on strings — a cell whose FIRST char is a formula
 // trigger is prefixed with a single quote so a spreadsheet renders it as
-// literal text, not an executable formula. The string case is the
+// literal text, not an executable formula; a plain number is the exception
+// (neutralizeCSVCell). The string case is the
 // user-controlled-text vector (resource names/labels/status text flow
 // here); numeric/bool cells are snowplow-produced and not attacker-shaped.
 // CSV-only: JSON export is unaffected (its json.Encoder escapes), and a
@@ -1025,21 +1026,29 @@ func keyOrRoot(prefix string) string {
 // csvFormulaTriggers is the OWASP-standard set of leading characters a
 // spreadsheet may interpret as the start of a formula when opening a CSV.
 // A cell beginning with any of these is neutralized (prefixed with a single
-// quote) so it renders as literal text. \t and \r are included because some
+// quote) so it renders as literal text, unless it is a plain number
+// (csvPlainNumber). \t and \r are included because some
 // spreadsheet importers strip leading whitespace and then re-trigger on the
 // following formula char.
 const csvFormulaTriggers = "=+-@\t\r"
 
+// csvPlainNumber matches a text that is entirely a plain decimal number. A
+// spreadsheet reads it as that number and there is nothing in it to run. Without
+// the m flag, Go's $ is the end of the text only, so a number followed by a line
+// break does not match.
+var csvPlainNumber = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?$`)
+
 // neutralizeCSVCell defends against CSV formula injection: if s begins with a
 // formula-trigger char, it is prefixed with a single quote (the spreadsheet
 // then shows the literal value, e.g. `=1+1` renders as text, not the computed
-// 2). Empty strings and strings that begin with any other char are returned
-// unchanged. This is the CSV success-path guard the export lacked (PR #116).
+// 2). A plain number (csvPlainNumber) is returned unchanged: with the quote a
+// negative amount would be text, and left out of a sum (#2008). Empty strings
+// and strings that begin with any other char are returned unchanged. This is the CSV success-path guard the export lacked (PR #116).
 func neutralizeCSVCell(s string) string {
 	if s == "" {
 		return s
 	}
-	if strings.IndexByte(csvFormulaTriggers, s[0]) >= 0 {
+	if strings.IndexByte(csvFormulaTriggers, s[0]) >= 0 && !csvPlainNumber.MatchString(s) {
 		return "'" + s
 	}
 	return s
