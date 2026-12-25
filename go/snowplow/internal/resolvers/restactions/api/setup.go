@@ -602,7 +602,7 @@ func evalJQE(q string, ds any) (string, error) {
 
 // evalJQ is the pre-#293 jq render that SWALLOWS an Eval error into the returned
 // string (err.Error()). As of #302 (payload/header → evalJQE) and #341
-// (cluster_list GVR-probe + endpointRef.name → evalJQE) it has ZERO PRODUCTION
+// (endpointRef.name → evalJQE) it has ZERO PRODUCTION
 // callers — every prod render now uses evalJQE and SURFACES the error. It is
 // retained TEST-ONLY as three fixtures: the #293 swallow-contract oracle
 // (TestFalsifier293_EvalJQErrorContract), the #341 byte-parity oracle

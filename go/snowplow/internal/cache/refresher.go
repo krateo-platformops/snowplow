@@ -171,13 +171,15 @@ type refresher struct {
 	//
 	// Same rate-limiter wiring as `queue` — exponential-failure backoff,
 	// idempotent dedup, unbounded so a dirty-mark is NEVER dropped.
+	//
+	// #2018 — the iterator collapse and its boot pre-warm, the two production
+	// callers that registered keys here, are gone: the tier stays empty, and a
+	// list of every namespace refreshes from the normal queue like any other.
 	clusterListQueue workqueue.TypedRateLimitingInterface[string]
 
 	// clusterListKeys is the set of L1 keys known to belong to the
-	// cluster_list cell tier. Populated by EnqueueClusterListRefresh on
-	// every cluster_list cell registration (PIP boot pre-warm Step 7.5,
-	// async populate on cold-miss, or the dep-tracker dirty-mark hook
-	// when the dirtied key matches a known cluster_list cell). The
+	// cluster_list cell tier. Populated by RegisterClusterListKey and
+	// EnqueueClusterListRefresh, which no production code calls (#2018). The
 	// dep-tracker SetRefreshHook callback consults this set to decide
 	// whether a dirty-marked key should go to clusterListQueue
 	// (high-priority tier) or the normal queue.
@@ -743,10 +745,7 @@ func (r *refresher) onDirtyMark(l1Key string, triggerGVR schema.GroupVersionReso
 	// Path 3.2 / 0.30.218 — two-tier dispatch. If the key is a
 	// registered cluster_list cell, route it to the
 	// HIGH-PRIORITY tier; otherwise the normal tier. The
-	// clusterListKeys set is populated by PIP boot pre-warm
-	// (phase1_clusterlist_prewarm.go) AND by
-	// EnqueueClusterListRefresh from cluster_list.go's
-	// cold-miss async-populate path.
+	// clusterListKeys set is empty in production (#2018).
 	//
 	// #765 — a key open on a page (an armed /refreshes subscription) goes to the
 	// VIEWED tier, drained first. Checked AFTER markDirty: an arm racing this mark
@@ -819,10 +818,8 @@ func (r *refresher) enqueueClusterList(l1Key string) {
 // RegisterClusterListKey marks l1Key as belonging to the cluster_list
 // cell tier. The dep-tracker dirty-mark hook consults the registered
 // set when deciding which tier to route a dirty-marked key to. Idempotent
-// (sync.Map.Store of a struct{} sentinel) and read-mostly: registration
-// happens at PIP boot pre-warm and on the cold-miss async-populate path
-// (the FIRST customer to hit an unpopulated cell); reads happen on every
-// dep-tracker dirty-mark.
+// (sync.Map.Store of a struct{} sentinel) and read-mostly: reads happen on
+// every dep-tracker dirty-mark. No production code calls it (#2018).
 //
 // Empty l1Key is a no-op. Path 3.2 / 0.30.218.
 func RegisterClusterListKey(l1Key string) {
@@ -846,11 +843,8 @@ func ClusterListKeyCountForTest() int {
 }
 
 // EnqueueClusterListRefresh schedules an L1 re-resolve via the
-// HIGH-PRIORITY cluster_list tier. Used by cluster_list.go's cold-miss
-// async-populate path: a customer /call hits an unpopulated cluster_list
-// cell, falls back to the per-NS iterator path for THAT request, and
-// triggers an async populate via this method so the NEXT customer of
-// the same cell hits warm. Path 3.2 / 0.30.218.
+// HIGH-PRIORITY cluster_list tier. Path 3.2 / 0.30.218. No production code
+// calls it (#2018).
 //
 // Also registers l1Key in the cluster_list tier (so future
 // dep-tracker dirty-marks of the same key route here too). Idempotent

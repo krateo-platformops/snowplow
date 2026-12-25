@@ -3,7 +3,7 @@
 //
 // An inline RESTAction is vouched for only by the caller, and the request is a
 // dry run, so the resolve must leave no trace in the process: no L1 Put or
-// touch, no dep edge, no informer registration, no cluster-list populate, no
+// touch, no dep edge, no informer registration, no
 // SSE, no learned-identity observation, no shadow parity. Rather than thread a
 // boolean through every frame, ONE ctx flag is checked inside the cache
 // package's own mutators and at the few registration and egress points that

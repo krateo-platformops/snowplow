@@ -349,7 +349,7 @@ func Resolve(ctx context.Context, opts ResolveOptions) (map[string]any, error) {
 	// (compositions-list / dashboard-data — ~18s of gojq over the 60K benchapps
 	// array each) to ONE real resolve per distinct (RA, identity, page, extras)
 	// within the pass. Keyed by the FULL RBAC-determining identity (username +
-	// sorted groups off ctx — the same tuple refilter/cluster_list/ra_full_list
+	// sorted groups off ctx — the same tuple refilter/ra_full_list
 	// read to FILTER the list) so a hit is only ever served to a caller who would
 	// compute a byte-identical body; dropping identity would leak cohort A's
 	// RBAC-filtered body to cohort B (C-F4-4, proven RED by the divergent-output
@@ -553,7 +553,7 @@ func Resolve(ctx context.Context, opts ResolveOptions) (map[string]any, error) {
 
 // identityForMemo reads the RBAC-determining identity (username + groups) off
 // ctx — the SAME xcontext.UserInfo the RESTAction resolver reads to RBAC-filter
-// the list (refilter.go / cluster_list.go / ra_full_list.go). On the seed path
+// the list (refilter.go / ra_full_list.go). On the seed path
 // withCohortSeedContext installs it via xcontext.WithUserInfo(cohort.Username,
 // cohort.Groups). A UserInfo-err (no identity on ctx) yields ("", nil) — a
 // distinct, non-colliding identity segment; the memo simply never cross-serves

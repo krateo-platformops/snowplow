@@ -185,7 +185,7 @@ func TestIssue397_X1_LatchExit_OneInfoLine_CountsCorrect_DetectorZero(t *testing
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := phase1WarmupWith(ctx, rw, exitNoRoots, exitNoResolve, nil, nil, seed, nil); err != nil {
+	if err := phase1WarmupWith(ctx, rw, exitNoRoots, exitNoResolve, nil, seed, nil); err != nil {
 		t.Fatalf("phase1WarmupWith: %v", err)
 	}
 	if !cache.IsPhase1Done() {
@@ -294,7 +294,7 @@ func TestIssue397_X2_DeadlineExit_WarnLine_RemainingPositive_DetectorOne(t *test
 	// The PHASE1 budget (parent of the pipGlobalTimeout seed ctx) expires first.
 	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 	defer cancel()
-	_ = phase1WarmupWith(ctx, rw, exitNoRoots, exitNoResolve, nil, nil, seed, nil)
+	_ = phase1WarmupWith(ctx, rw, exitNoRoots, exitNoResolve, nil, seed, nil)
 	if !cache.IsPhase1Done() {
 		t.Fatal("readiness did not flip (C2 backstop behaviour must be unchanged)")
 	}
@@ -358,7 +358,7 @@ func TestIssue397_X4_NoSeed_NoneConfigured(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	_ = phase1WarmupWith(ctx, rw, exitNoRoots, exitNoResolve, nil, nil, nil, nil)
+	_ = phase1WarmupWith(ctx, rw, exitNoRoots, exitNoResolve, nil, nil, nil)
 	ex := logs.exits()
 	if len(ex) != 1 {
 		t.Fatalf("want ONE readiness_exit line on the no-seed flip, got %d", len(ex))
@@ -450,7 +450,7 @@ func TestIssue397_X6_RealSeedPanic_SeedPanicAtWarn_ReadinessFlips(t *testing.T) 
 	panicSeed := pipSeedFn(func(context.Context) error { panic("#397 X6: seed panic") })
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := phase1WarmupWith(ctx, rw, exitNoRoots, exitNoResolve, nil, nil, panicSeed, nil); err != nil {
+	if err := phase1WarmupWith(ctx, rw, exitNoRoots, exitNoResolve, nil, panicSeed, nil); err != nil {
 		t.Fatalf("phase1WarmupWith must survive a panicking seed; got %v", err)
 	}
 	if !cache.IsPhase1Done() {
@@ -522,7 +522,7 @@ func TestIssue397_X8_TerminalPutRefusedReseed_CountsOnceAsAttempted(t *testing.T
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := phase1WarmupWith(ctx, rw, exitNoRoots, exitNoResolve, nil, nil, seed, nil); err != nil {
+	if err := phase1WarmupWith(ctx, rw, exitNoRoots, exitNoResolve, nil, seed, nil); err != nil {
 		t.Fatalf("phase1WarmupWith: %v", err)
 	}
 

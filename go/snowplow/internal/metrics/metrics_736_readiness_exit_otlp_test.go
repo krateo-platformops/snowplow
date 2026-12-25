@@ -36,7 +36,7 @@ func TestIssue736_ReadinessExitOutcomeReachesOTLP(t *testing.T) {
 			t.Fatalf("#736: %s{outcome=%s} = %d before any readiness exit, want 0", name, o, v)
 		}
 	}
-	dispatchers.RecordPhase1ReadinessExitForTest("boot_aborted", time.Second, -1, -1, -1, -1, -1)
+	dispatchers.RecordPhase1ReadinessExitForTest("boot_aborted", time.Second, -1, -1, -1, -1)
 	got := read()
 	for _, o := range dispatchers.Phase1ReadinessExitOutcomes {
 		want := int64(0)

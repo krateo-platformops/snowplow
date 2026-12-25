@@ -46,8 +46,8 @@ See [docs/configuration.md](../../../../docs/configuration.md#supported-authoriz
         ▼                                                             ▼
    BindingUID + RBACSubGen folded into ComputeKey ──► L1 cell     keep / drop each item
    (cache/resolved.go ComputeKey, v6)                keyed by     (refilter.go, informer_serve.go,
-        │                                            binding+     informer_dispatch_rbac.go,
-        │                                            sub-gen      cluster_list.go)
+        │                                            binding+     informer_dispatch_rbac.go)
+        │                                            sub-gen          │
         ▼                                            NOT cohort       │
    two users on the SAME binding share a cell                        │
    two users on DIFFERENT bindings get DIFFERENT cells               │
@@ -369,8 +369,6 @@ SkipBindingUID=true)` and consuming only `allowed`:
 - **`informer_dispatch_rbac.go`** — `filterListByRBAC` and `filterGetByRBAC`: post-LIST per-item
   drop and single-object GET gate for the informer-served path. Errors fail closed (item
   dropped).
-- **`cluster_list.go`** — the cluster-scoped list gate; a not-yet-published snapshot degrades to
-  deny.
 - **`objects/informer_serve.go`** — `filterGetByRBAC`: no identity, an `EvaluateRBAC` error, or
   a deny all fail closed. `absence.Decide` (#1668, `internal/absence`) reads the same evaluation (`absence.EvaluateGet`, which `evaluateGetOf` also calls) for
   an object the informer does not hold, at both read sites (`objects.Get`, the RESTAction stage resolver): an allowed caller is answered 404

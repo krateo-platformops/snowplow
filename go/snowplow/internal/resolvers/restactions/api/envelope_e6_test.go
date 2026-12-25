@@ -22,8 +22,8 @@ import (
 
 // E6 (#603 design §1, #674): every Kubernetes LIST envelope served to a
 // RESTAction stage carries EXACTLY {apiVersion, kind, items} — no list-level
-// metadata — whatever built it: an informer, the content cache, the
-// cluster-list collapse, or branch C (informer-served or live). The
+// metadata — whatever built it: an informer, the content cache, or
+// branch C (informer-served or live). The
 // jqinterest analysis relies on it (internal/cache/jqinterest/interest.go
 // toItemReads), and so does its emulator (emulate_test.go builds its
 // envelope with listenvelope.New). Three guards:
@@ -75,11 +75,9 @@ var e6Registry = map[string]e6Class{
 	"api.marshalAsList":                   e6Builder,
 	"api.marshalAsListRaw":                e6Builder,
 	"api.dispatchViaInternalRESTConfig":   e6Builder, // branch C live LIST, normalised (#676)
-	"api.namespacePart":                   e6Builder, // one namespace of a shared read (#2018)
 	"api.normaliseListEnvelope":           e6Builder, // jsonHandlerCore: every GET LIST incl. the fall-through (#676 C2(a))
 	"cache.ListServableEnvelopeJSONWhere": e6Builder, // branch C informer serve (#676)
 	"api.parseListEnvelope":               e6Decoder,
-	"api.validateClusterListShape":        e6Decoder,
 	"api.applyUserAccessFilter":           e6ItemsRewrite,
 	"api.applyUserAccessFilterOnPig":      e6ItemsRewrite,
 	"api.setRefilteredEmpty":              e6FailClosed,
@@ -141,18 +139,6 @@ func e6Table(t *testing.T) []e6Row {
 		}
 		return p
 	}
-	cluster := func(t *testing.T) parsedListEnvelope {
-		t.Helper()
-		shape, ok, why := validateClusterListShape(f1WidgetsGVR, stored)
-		if !ok {
-			t.Fatalf("validateClusterListShape rejected the stored envelope: %s", why)
-		}
-		p, why := decodeClusterListItems(shape)
-		if why != "" {
-			t.Fatalf("decodeClusterListItems: %s", why)
-		}
-		return p
-	}
 	return []e6Row{
 		{"api.listEnvelopeValue", []string{"api.listEnvelopeValue"}, func(t *testing.T) any {
 			return listEnvelopeValue(av, lk, items)
@@ -200,34 +186,6 @@ func e6Table(t *testing.T) []e6Row {
 					t.Fatal("not served")
 				}
 				return v
-			}},
-		{"cluster-list collapse: validateClusterListShape + decode, served (stored with metadata)",
-			[]string{"api.validateClusterListShape", "api.serveParsedListEnvelope"}, func(t *testing.T) any {
-				v, ok := serveParsedListEnvelope(cluster(t))
-				if !ok {
-					t.Fatal("not served")
-				}
-				return v
-			}},
-		{"cluster-list collapse, gated (stored with metadata)",
-			[]string{"api.validateClusterListShape", "api.listEnvelopeValue"}, func(t *testing.T) any {
-				v, gerr := gateListItems(ctx, f1WidgetsGVR, "", "", cluster(t))
-				if gerr != nil {
-					t.Fatal("not served")
-				}
-				return v
-			}},
-		{"one namespace of a shared read, and a namespace without objects",
-			[]string{"api.namespacePart"}, func(t *testing.T) any {
-				v, ok := serveParsedListEnvelope(cluster(t))
-				l := &sharedList{}
-				if !ok || !l.split(v) {
-					t.Fatal("not served")
-				}
-				if part := l.namespacePart("no-such-namespace"); !reflect.DeepEqual(e6Keys(t, part), listenvelope.Keys()) {
-					t.Errorf("an empty part has the keys %v", e6Keys(t, part))
-				}
-				return l.namespacePart(items[0].GetNamespace())
 			}},
 		{"jsonHandlerCore normalisation of a live apiserver List (the httpcall.Do fall-through)",
 			[]string{"api.normaliseListEnvelope"}, func(t *testing.T) any {

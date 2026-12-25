@@ -263,6 +263,6 @@ What "healthy and warm" looks like:
 | **Upstream looks broken, not snowplow** | `snowplow_upstream_controller_health` | an auto-discovered controller crash-looping / zero-ready endpoints, or a `Fail`-policy webhook on it (`snowplow_upstream_webhook_failurepolicy`) explaining apiserver write hangs. |
 
 Pair each expvar with its `slog` companion event (e.g.
-`snowplow_apiserver_fallthrough_total` ↔ `apiserver_fallthrough` (genuine apiserver reads only since 1.12.4); `snowplow_cache_diagnostic_total` ↔ the same `apiserver_fallthrough` DEBUG echo for the six in-process reasons (`resolver-plurals-hit`, `resolver-plurals-miss`, `widget-content-hit`, `widget-content-miss-per-user-fallback`, `cluster-list-dispatch`, `cluster-list-shape-fallback`);
+`snowplow_apiserver_fallthrough_total` ↔ `apiserver_fallthrough` (genuine apiserver reads only since 1.12.4); `snowplow_cache_diagnostic_total` ↔ the same `apiserver_fallthrough` DEBUG echo for the four in-process reasons (`resolver-plurals-hit`, `resolver-plurals-miss`, `widget-content-hit`, `widget-content-miss-per-user-fallback`);
 `snowplow_assertion_violations_total` ↔ `cache.read_paths_scoped.violation`) — see
 [observability.md](../docs/architecture/observability.md) for the full table.

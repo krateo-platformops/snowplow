@@ -103,7 +103,7 @@ func TestF5_4_PanicSeed_CountsBackstop(t *testing.T) {
 
 	// phase1WarmupWith must NOT propagate the panic (the recover swallows it) and
 	// must still return nil / flip Ready-degraded.
-	if err := phase1WarmupWith(ctx, rw, lister, resolver, nil, nil, panicSeed, nil); err != nil {
+	if err := phase1WarmupWith(ctx, rw, lister, resolver, nil, panicSeed, nil); err != nil {
 		t.Fatalf("F5-4: phase1WarmupWith must survive a panicking seed (recover), got err=%v", err)
 	}
 

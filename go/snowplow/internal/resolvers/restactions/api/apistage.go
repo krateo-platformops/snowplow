@@ -228,8 +228,7 @@ func parseListEnvelope(gvr schema.GroupVersionResource, raw []byte) (parsedListE
 
 // stripManagedFields removes metadata.managedFields from a single item
 // map IN PLACE. It MUST be called only at item-materialisation sites
-// (parseListEnvelope, validateClusterListShape, gateGetEnvelope,
-// gateListEnvelope), where the item map is freshly json.Unmarshal'd and
+// (parseListEnvelope, gateGetEnvelope, gateListEnvelope), where the item map is freshly json.Unmarshal'd and
 // still private — never on a map already aliased by a serve. After this,
 // the shared entry.Items maps carry no managedFields, which is the
 // invariant the Ship 2a shallow envelope relies on to drop the per-serve
@@ -576,8 +575,7 @@ func apistageContentServeAttempt(
 	// short-circuit returns (write verbs, malformed paths) hitObserved
 	// stays false; the sample is recorded as a "miss" (no
 	// dispatch/Put — sub-µs cost). That's fine: the sentinel cohort's
-	// allCompositions stage is pivot-servable on the cluster-list
-	// collapse path; the early-return branches are zero-cost noise.
+	// allCompositions stage is pivot-servable; the early-return branches are zero-cost noise.
 	pipSink := cache.PIPStageTimingSinkFrom(ctx)
 	t0 := time.Now()
 	var hitObserved bool
@@ -857,7 +855,7 @@ func apistageContentServeAttempt(
 		}
 		// Ship 0.30.212 — idempotent re-record on HIT. Required to converge
 		// after rollout for entries Put under an earlier binary (no dep
-		// edge) OR via the cluster_list collapse path. sync.Map.LoadOrStore
+		// edge). sync.Map.LoadOrStore
 		// semantics make this a no-op for already-present edges — sub-µs
 		// hot-path cost per Deps.Record/RecordList doc.
 		if isList {
@@ -1085,7 +1083,7 @@ func apistageContentServeAttempt(
 		if servable {
 			contentAsOf = flight.startSeq
 		}
-		// uaf-scope-waiver: PRE-refilter substrate, same reasoning as cluster_list.go — the raw per-K8s-call envelope, identity-free by key, narrowed only downstream on the way to the requester. Never holds refilter output.
+		// uaf-scope-waiver: PRE-refilter substrate — the raw per-K8s-call envelope, identity-free by key, narrowed only downstream on the way to the requester. Never holds refilter output.
 		// scope-waiver:TTLOverride: apistage identity-free content substrate — sets its OWN data-plane CATALOG_UNSERVABLE TTLOverride CONDITIONALLY on newEntry below (not a keyed literal element); NOT the UAF-cap class (no BindingUID / no per-user refilter output) — uaf_shortttl.go R-d-4 SITE MAP.
 		newEntry := &cache.ResolvedEntry{
 			RawJSON:     dispatched,

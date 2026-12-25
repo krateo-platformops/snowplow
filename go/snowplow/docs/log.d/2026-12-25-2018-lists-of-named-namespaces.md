@@ -1,0 +1,8 @@
+## 2026-12-25: a stage that lists namespaces gets the namespaces it names, and no other (#2018)
+
+A stage whose iterator lists one namespace per element was answered from one list of every namespace as soon as that list was stored and the requester could read it. The namespaces the elements named were ignored: objects of other namespaces were in the answer, and every write in any namespace renewed the page.
+
+- Every element now reads the stored list of its own namespace. The answer holds the named namespaces' objects, and the page depends on those namespaces only. The list of every namespace is read and stored for a stage that asks for it.
+- **Slower**: a requester who may list a type everywhere, on a stage that names very many namespaces. Such a stage used to take one stored list; it now takes one per namespace, as it already did for everybody else. The page holds one dependency record per namespace, as it already did for everybody else.
+- The filling of that shared list in the background and its step at start are gone, and with them: `cluster_list_prewarm_ms` in `GET /readyz`, in `snowplow_phase1_readiness_exit` and in the line `prewarm.phase1.readiness_exit`; the warming reason `cluster_list_prewarm`; the reasons `cluster-list-dispatch` and `cluster-list-shape-fallback` of `snowplow_cache_diagnostic_total`; the site `cluster_list_gvr_probe` of the counter of failed jq expressions; the fields `cl_*` and `defensive_*` of the stage timings.
+- A stored list of every namespace is refreshed in the normal queue. The refresher's `cluster_list` tier has no user left and stays empty.

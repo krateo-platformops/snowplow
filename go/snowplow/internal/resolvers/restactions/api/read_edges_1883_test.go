@@ -18,8 +18,7 @@ package api
 //	    without any RBAC grant, the apiserver answers 200 in the last three: a right
 //	    from a webhook authorizer.
 //	R3  a refused list does not make the key untracked (#603).
-//	R4  a mixed fan-out: only the refused items leave no edge, with and without the
-//	    cluster-list collapse.
+//	R4  a mixed fan-out: only the refused items leave no edge.
 //	R5  an event between the read and the record still refreshes the cell, for a
 //	    coordinate somebody already depends on and for one nobody does.
 //	R6  one stage is refused the list another stage of the resolve reads: the edge
@@ -423,36 +422,28 @@ func TestIssue1883_R3_ARefusedListLeavesTheKeyTracked(t *testing.T) {
 }
 
 func TestIssue1883_R4_AMixedFanOut(t *testing.T) {
-	for _, collapse := range []bool{false, true} {
-		t.Run(fmt.Sprintf("collapse=%v", collapse), func(t *testing.T) {
-			w := newWorld1883(t)
-			prev := clusterListCollapseEnabled // on in production: both arms set it
-			clusterListCollapseEnabled = collapse
-			t.Cleanup(func() { clusterListCollapseEnabled = prev })
-			stage := func() *templates.API {
-				return iter1883("ra", `${ "/apis/widgets.krateo.io/v1/namespaces/" + .ns + "/widgets" }`,
-					`[{"ns":"team-a"},{"ns":"team-b"},{"ns":"team-c"}]`, "")
-			}
-			got := w.resolve(u1883Team, "L1_1883_r4", nil, stage())
-			if want := []string{"widgets/team-a/*", "widgets/team-c/*"}; strings.Join(got.edges, " ") != strings.Join(want, " ") {
-				t.Errorf("RED: edges %v, want %v: exactly the namespaces the requester may list", got.edges, want)
-			}
-			if got.unread != "widgets.krateo.io|v1|widgets|team-b" || got.forb != 1 {
-				t.Errorf("refused items: noted %q, sink %d", got.unread, got.forb)
-			}
-			if v := jsonOf(t, got.dict["ra"]); !strings.Contains(v, "widget-team-a") || strings.Contains(v, "widget-team-b") {
-				t.Errorf("stage value %s", v)
-			}
-			// The requester of the whole list: warm the cluster-wide cell, then fan out
-			// again. With and without the shared read, the cell depends on the
-			// namespaces it names and on nothing else (#2018).
-			w.resolve(u375, "L1_1883_r4w", nil, list1883("ra", p1883Widgets))
-			got = w.resolve(u375, "L1_1883_r4all", nil, stage())
-			want := []string{"widgets/team-a/*", "widgets/team-b/*", "widgets/team-c/*"}
-			if strings.Join(got.edges, " ") != strings.Join(want, " ") || got.unread != "" {
-				t.Errorf("cluster-wide requester: edges %v (noted %q), want %v", got.edges, got.unread, want)
-			}
-		})
+	w := newWorld1883(t)
+	stage := func() *templates.API {
+		return iter1883("ra", `${ "/apis/widgets.krateo.io/v1/namespaces/" + .ns + "/widgets" }`,
+			`[{"ns":"team-a"},{"ns":"team-b"},{"ns":"team-c"}]`, "")
+	}
+	got := w.resolve(u1883Team, "L1_1883_r4", nil, stage())
+	if want := []string{"widgets/team-a/*", "widgets/team-c/*"}; strings.Join(got.edges, " ") != strings.Join(want, " ") {
+		t.Errorf("RED: edges %v, want %v: exactly the namespaces the requester may list", got.edges, want)
+	}
+	if got.unread != "widgets.krateo.io|v1|widgets|team-b" || got.forb != 1 {
+		t.Errorf("refused items: noted %q, sink %d", got.unread, got.forb)
+	}
+	if v := jsonOf(t, got.dict["ra"]); !strings.Contains(v, "widget-team-a") || strings.Contains(v, "widget-team-b") {
+		t.Errorf("stage value %s", v)
+	}
+	// The requester of the whole list: store the cluster-wide cell, then fan out
+	// again. The cell depends on the namespaces it names and on nothing else (#2018).
+	w.resolve(u375, "L1_1883_r4w", nil, list1883("ra", p1883Widgets))
+	got = w.resolve(u375, "L1_1883_r4all", nil, stage())
+	want := []string{"widgets/team-a/*", "widgets/team-b/*", "widgets/team-c/*"}
+	if strings.Join(got.edges, " ") != strings.Join(want, " ") || got.unread != "" {
+		t.Errorf("cluster-wide requester: edges %v (noted %q), want %v", got.edges, got.unread, want)
 	}
 }
 

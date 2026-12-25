@@ -1,6 +1,6 @@
 // fc3_iterator_empty_records_listedge_test.go — #279 C3 ROOT-FIX falsifiers.
 //
-// DEFECT (TRACED, resolve.go collapseOrFanoutPlan): an iterator stage that fans
+// DEFECT (TRACED, resolve.go fanoutPlan): an iterator stage that fans
 // over ZERO items sends no request and so records no edge on its target. #279 saw
 // a cell that a later CR ADD of the target's type did not refresh, and recorded
 // the target's LIST edge from the static path skeleton
