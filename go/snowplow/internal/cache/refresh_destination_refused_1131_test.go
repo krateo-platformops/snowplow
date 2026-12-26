@@ -30,6 +30,12 @@ func x1131Status(reason string) error {
 
 func x1131Refused() error { return x1131Status(credhttp.DestinationRefusedReason) }
 
+func x1131TooLarge() error {
+	se := x1131Status(string(metav1.StatusReasonRequestEntityTooLarge)).(*apierrors.StatusError)
+	se.ErrStatus.Code = 413
+	return se
+}
+
 func TestIssue1131_ARefusedDestinationReachesTheDropPointOnItsFirstAttempt(t *testing.T) {
 	// #1233: this test writes the store under a complete snapshot.
 	CompleteRBACSnapshotForTest(t)
@@ -41,6 +47,9 @@ func TestIssue1131_ARefusedDestinationReachesTheDropPointOnItsFirstAttempt(t *te
 	}{
 		{"refused", x1131Refused(), 1, RefreshErrDestinationRefused},
 		{"control_ordinary_502", x1131Status("BadGateway"), maxRefreshRequeues + 1, RefreshErrBadGateway},
+		// An answer too large for the memory free at the moment is tried again too:
+		// there may be more the next time.
+		{"answer_too_large_413", x1131TooLarge(), maxRefreshRequeues + 1, RefreshErrUnclassified},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("CACHE_ENABLED", "true")

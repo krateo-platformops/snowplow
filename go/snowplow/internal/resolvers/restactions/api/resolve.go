@@ -1974,7 +1974,8 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			}
 			// #1131 — the destination policy refused the dial: the same, so the
 			// StageFailure says that and not "upstream answered".
-			if credhttp.DestinationRefused(fetchErr) {
+			// The same for an answer snowplow did not use (answer_size.go).
+			if _, refused := answerRefusalStatus(fetchErr); refused || credhttp.DestinationRefused(fetchErr) {
 				itemErr = &causedItemError{text: itemErr.Error(), cause: fetchErr}
 			}
 		}

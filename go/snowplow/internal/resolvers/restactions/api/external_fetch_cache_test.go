@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -261,10 +262,13 @@ func TestReviewer845_RolledBackFileOlderMtime(t *testing.T) {
 // share an entry.
 func TestExternalFetchCache_ContentKeyFoldsMode(t *testing.T) {
 	b := []byte("a: 1\n")
-	if externalContentKeyOf(true, b) == externalContentKeyOf(false, b) {
+	if externalContentKeyOf(true, true, b) == externalContentKeyOf(false, true, b) {
 		t.Fatal("the content key ignores the conversion mode")
 	}
-	if externalContentKeyOf(true, b) == externalContentKeyOf(true, []byte("a: 2\n")) {
+	if externalContentKeyOf(true, true, b) == externalContentKeyOf(true, false, b) {
+		t.Error("a caller with a bound and one without must not share a key")
+	}
+	if externalContentKeyOf(true, true, b) == externalContentKeyOf(true, true, []byte("a: 2\n")) {
 		t.Fatal("the content key ignores the bytes")
 	}
 }
@@ -346,7 +350,7 @@ func TestExternalFetchCache_ConversionSingleFlight(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			out, err := c.convert("text/yaml", []byte(helmIndexYAML))
+			out, err := c.convert(math.MaxInt64, "text/yaml", []byte(helmIndexYAML))
 			if err != nil {
 				t.Error(err)
 			}
