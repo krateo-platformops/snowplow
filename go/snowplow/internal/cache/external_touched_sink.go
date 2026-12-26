@@ -71,6 +71,12 @@ type ExternalTouchedSink struct {
 	// verdict (reason requester_identity), carried here because this sink already
 	// travels with every resolve that may Put.
 	requesterIdentity atomic.Bool
+	// callerMissing (#1870): a stage of this resolve needed a caller's token and
+	// the work has no caller, so the stage was not sent. It is counted in count as
+	// well (that stage's answer is never storable), so the Put-gate verdict needs
+	// no rule of its own; the mark tells a background writer that an error of this
+	// resolve is not a failure to try again.
+	callerMissing atomic.Bool
 	// startedIncomplete (#1233): the resolve under this sink began while the RBAC
 	// snapshot was incomplete. Set when the sink is installed (the resolve's
 	// start) and by a memo hit replaying a producer that began so. The store
@@ -170,6 +176,23 @@ func (s *ExternalTouchedSink) MarkRequesterIdentity() {
 // RequesterIdentity reports MarkRequesterIdentity. nil-receiver-safe (false).
 func (s *ExternalTouchedSink) RequesterIdentity() bool {
 	return s != nil && s.requesterIdentity.Load()
+}
+
+// MarkCallerMissing (#1870) records, here and in every parent sink, that a stage
+// was not sent because it needs a caller's token and there is no caller. It counts
+// as a touch that is not a third party's: with the stage error recorded beside it
+// the verdict is a permanent decline, and the external-TTL opt-in can't store it.
+// nil-receiver-safe.
+func (s *ExternalTouchedSink) MarkCallerMissing() {
+	for cur := s; cur != nil; cur = cur.parent {
+		cur.count.Add(1)
+		cur.callerMissing.Store(true)
+	}
+}
+
+// CallerMissing reports MarkCallerMissing. nil-receiver-safe (false).
+func (s *ExternalTouchedSink) CallerMissing() bool {
+	return s != nil && s.callerMissing.Load()
 }
 
 // Count returns the number of external-fetch touches recorded.

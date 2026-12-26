@@ -30,7 +30,7 @@ func freshSinks(st *StageErrorSink, f *PerIdentityForbiddenSink, ext *ExternalTo
 func TestIssue912_V1_PutGateVerdictPerInput(t *testing.T) {
 	type in struct {
 		stage, forbStage, forbExt, ext int64
-		write, identity                bool
+		write, identity, noCaller      bool
 		class                          string
 	}
 	sinks := func(c in) PutGateSinks {
@@ -44,6 +44,9 @@ func TestIssue912_V1_PutGateVerdictPerInput(t *testing.T) {
 		}
 		if c.identity {
 			g.External.MarkRequesterIdentity()
+		}
+		if c.noCaller {
+			g.External.MarkCallerMissing()
 		}
 		return g
 	}
@@ -61,6 +64,7 @@ func TestIssue912_V1_PutGateVerdictPerInput(t *testing.T) {
 		{"the requester's identity beside a denial that alone would store", in{identity: true, stage: 1, forbStage: 1, class: "restactions"}, PutVerdict{decision: PutDeclinePermanent, reason: PutReasonRequesterIdentity}},
 		{"stage error", in{stage: 1, class: "restactions"}, PutVerdict{decision: PutDeclineTransient, reason: PutReasonStageError}},
 		{"stage error beside an external touch", in{stage: 1, ext: 1, class: "restactions"}, PutVerdict{decision: PutDeclinePermanent, reason: PutReasonStageError}},
+		{"a stage not sent for want of a caller (#1870)", in{stage: 1, noCaller: true, class: "widgets"}, PutVerdict{decision: PutDeclinePermanent, reason: PutReasonStageError}},
 		{"external touch", in{ext: 1, class: "restactions"}, PutVerdict{decision: PutDeclinePermanent, reason: PutReasonExternal}},
 		{"an own-credential 403 is not external", in{stage: 1, forbStage: 1, forbExt: 1, ext: 1, class: "restactions"}, PutVerdict{decision: PutStore, denialOnly: true}},
 		{"denial-only, identity-bound", in{stage: 2, forbStage: 2, class: "widgets"}, PutVerdict{decision: PutStore, denialOnly: true}},

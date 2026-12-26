@@ -4,7 +4,7 @@
 // The prewarm context carries the source of the authn JWT (via the wired
 // provider = authn.Client.Token), never the token itself: a bearer-carrying stage
 // asks it when it needs it (restactions/api stageBearer). C-a: a failed ask MUST
-// degrade (WARN + expvar counter, the stage token-less), never fail the warmup.
+// degrade (WARN + expvar counter, the stage not sent), never fail the warmup.
 // #1530: building the context asks nothing, so it never waits for authn.
 
 package dispatchers

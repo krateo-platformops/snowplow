@@ -170,7 +170,7 @@ func TestBootRace_ConfigVarsInformerDrivesReWalk(t *testing.T) {
 	// informer must NOT have fired a re-enqueue yet (no ConfigMap).
 	errBefore := SeedLoopbackTokenErrTotal()
 	// Wire an UNREACHABLE authn provider: the t0 pass's bearer-carrying stage
-	// asks it and runs token-less (degrade-not-fail).
+	// asks it and is not sent (degrade-not-fail).
 	unreachable := func(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("dial tcp 10.0.0.1:8082: connect: connection refused")
 	}
@@ -188,7 +188,7 @@ func TestBootRace_ConfigVarsInformerDrivesReWalk(t *testing.T) {
 		t.Fatalf("t0: expected 0 roots discovered with config-vars absent, got %d", rootsSeen.Load())
 	}
 	if tok := lastToken.Load(); tok == nil || *tok != "" {
-		t.Fatalf("t0 token race: the pass's bearer-carrying stage must run token-less on unreachable authn "+
+		t.Fatalf("t0 token race: the pass's bearer-carrying stage must get no token on unreachable authn "+
 			"(degrade-not-fail), got %v", tok)
 	}
 	if SeedLoopbackTokenErrTotal() <= errBefore {

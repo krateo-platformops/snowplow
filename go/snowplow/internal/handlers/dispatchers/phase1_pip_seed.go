@@ -1464,13 +1464,11 @@ func seedRestactionResolveAndPutProd(
 		PerPage: perPage,
 		Page:    page,
 	})
-	if err != nil {
+	// #1870 — an error of a resolve that did not send a stage for want of a
+	// caller's token is no failure of the seed: no pass can do better. The verdict
+	// below declines it, permanently, so nothing is stored and no pass is repeated.
+	if err != nil && !extTouchedSink.CallerMissing() {
 		return fmt.Errorf("resolve RESTAction %s/%s: %w", ref.Namespace, ref.Name, err)
-	}
-
-	encoded, err := encodeResolvedJSON(res)
-	if err != nil {
-		return fmt.Errorf("encode RESTAction %s/%s: %w", ref.Namespace, ref.Name, err)
 	}
 
 	// #102 GTTL-1: decline the Put (return nil, best-effort — NOT an error, so
@@ -1487,6 +1485,11 @@ func seedRestactionResolveAndPutProd(
 	if declineSeedPutOnError(resCtx, "restactions", ref.Namespace+"/"+ref.Name, key, verdict, stageErrSink, extTouchedSink) {
 		evictOnPermanentDecline(resCtx, inClassEvicter(resCtx, handle, inputs), verdict, key)
 		return nil
+	}
+
+	encoded, err := encodeResolvedJSON(res)
+	if err != nil {
+		return fmt.Errorf("encode RESTAction %s/%s: %w", ref.Namespace, ref.Name, err)
 	}
 
 	// HasUAF — the declaration limb, stamped from the typed CR (`cr`, converted
@@ -1880,13 +1883,9 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 		PerPage: pg.PerPage,
 		Page:    pg.Page,
 	})
-	if err != nil {
+	// #1870 — as seedRestactionResolveAndPutProd: the verdict below declines it.
+	if err != nil && !extTouchedSink.CallerMissing() {
 		return fmt.Errorf("resolve widget %s/%s: %w", w.GetNamespace(), w.GetName(), err)
-	}
-
-	encoded, err := encodeResolvedJSON(res)
-	if err != nil {
-		return fmt.Errorf("encode widget %s/%s: %w", w.GetNamespace(), w.GetName(), err)
 	}
 
 	// #102 GTTL-1: decline the Put (best-effort, return nil) on a stage error
@@ -1897,6 +1896,11 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	if declineSeedPutOnError(resCtx, "widgets", w.GetNamespace()+"/"+w.GetName(), key, verdict, stageErrSink, extTouchedSink) {
 		evictOnPermanentDecline(resCtx, inClassEvicter(resCtx, handle, inputs), verdict, key)
 		return nil
+	}
+
+	encoded, err := encodeResolvedJSON(res)
+	if err != nil {
+		return fmt.Errorf("encode widget %s/%s: %w", w.GetNamespace(), w.GetName(), err)
 	}
 
 	// #561 — the widget seed's UAF fact, STAMPED rather than declined.

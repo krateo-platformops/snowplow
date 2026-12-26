@@ -142,7 +142,7 @@ func (a *seedTokenAcquirer) run(actx context.Context, acq *seedTokenAcquisition)
 			slog.Bool("retried", !terminal),
 			slog.String("effect", "authn's token exchange failed; the bearer-carrying prewarm stages waiting for it "+
 				"keep waiting, each within its own context, while it is tried again (shape A backoff), and a stage "+
-				"whose context ends first runs token-less (its nested loopback RA is not warmed this pass). Nothing "+
+				"whose context ends first is not sent (its nested loopback RA is not warmed this pass). Nothing "+
 				"else waits for it (#1530). A missing or unreadable token file is not retried"),
 		)
 		if terminal {
