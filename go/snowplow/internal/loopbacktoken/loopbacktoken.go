@@ -1,7 +1,8 @@
 // Package loopbacktoken carries, on a prewarm (service-account) context, the
-// SOURCE of the authn-issued token a bearer-carrying stage presents: a
-// self-loopback stage at snowplow's own JWT-gated /call, or a stage that opts in
-// with exportJwt (#57). A customer /call carries its requester's own token
+// SOURCE of the authn-issued token a stage that calls snowplow itself presents
+// (the self-loopback at snowplow's own JWT-gated /call, #57). It is snowplow's
+// own token, so a stage that calls another server is not given it (#1870,
+// restactions/api no_caller.go). A customer /call carries its requester's own token
 // instead (xcontext.WithAccessToken) and never a source.
 //
 // #1530: the prewarm context used to carry the token itself, fetched while the
@@ -16,7 +17,7 @@ package loopbacktoken
 import "context"
 
 // Source returns the token a bearer-carrying stage presents, or an error when
-// it cannot be had now (the stage then runs token-less).
+// it cannot be had now (the stage is then not sent).
 type Source func(ctx context.Context) (string, error)
 
 type sourceKey struct{}

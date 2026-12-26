@@ -26,6 +26,7 @@ import (
 var constructors1708 = map[string]string{
 	// snowplow-decided refusals
 	"internal/resolvers/restactions/api/internal_dispatch_predial.go:newRegateForbiddenVerb": "regateDeniedError implements SnowplowDecided (deny_by_1708_test.go, api)",
+	"internal/resolvers/restactions/api/no_caller.go:refuseWithoutCaller":                    "401 for a call that is not sent: noCallerError implements SnowplowDecided (no_caller_1870_test.go, api)",
 	"internal/objects/get.go:regateForbidden":                                                "Result.SnowplowDenied, re-applied by ErrAttr/AsError (get_deny_by_1708_test.go)",
 	"internal/objects/get.go:getFromAPIServer":                                               "401 for no user endpoint: Result.SnowplowDenied; 403 from the apiserver's own error: apiserver (get_deny_by_1708_test.go)",
 	"internal/resolvers/restactions/api/stage_failure.go:StatusError":                        "StageFailure.snowplowDecided, re-applied by Err (deny_by_1708_test.go, api)",
