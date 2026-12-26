@@ -56,6 +56,7 @@ import (
 	"github.com/krateo-platformops/plumbing/ptr"
 	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	"github.com/krateo-platformops/snowplow/internal/loopbacktoken"
 	restactionsapi "github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -351,7 +352,9 @@ func TestIssue903_H2_HeaderOnlyToSnowplowItself(t *testing.T) {
 	restactionsapi.SetSelfHost(e.up.srv.URL)
 	t.Cleanup(func() { restactionsapi.SetSelfHost("") })
 
-	bg := refresherResolveCtx(context.Background())
+	// #1870 — a call to snowplow itself is sent only with a token to present.
+	bg := loopbacktoken.WithSource(refresherResolveCtx(context.Background()),
+		func(context.Context) (string, error) { return "own-token-903", nil })
 	e.resolve(bg, "ref", true)
 	if got := e.up.header("GET /things/1"); got != "1" {
 		t.Fatalf("a background resolve's call to snowplow itself must carry %s: 1, got %q", cache.BackgroundHeader, got)

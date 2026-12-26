@@ -84,8 +84,9 @@ type StageFailure struct {
 	// exchange: snowplow cut it, so the message says so, never "upstream
 	// answered".
 	budget *pagebudget.ExhaustedError
-	// refusal (#1131) is the destination policy's own text: nothing was sent,
-	// so nothing answered. It holds the address and its range, never the URL.
+	// refusal is snowplow's own text for a call it did not send, so nothing
+	// answered: the destination policy's (#1131: the address and its range, never
+	// the URL), or that the work has no caller (#1870).
 	refusal string
 	// notInstalled (#1429) is snowplow's own decision that the type of the
 	// object a `resolve: true` stage resolves in-process is not installed
@@ -228,6 +229,11 @@ func newStageItemFailure(stage string, accumVal any, itemErr error) *stageItemFa
 			f.Code = int(st.Code)
 			f.Reason = string(st.Reason)
 		}
+	}
+	// #1870 — the stage needs a caller's token and there is no caller.
+	var nc *noCallerError
+	if errors.As(itemErr, &nc) {
+		f.refusal = "not sent: " + nc.why
 	}
 	if f.Code == 0 {
 		f.Code = http.StatusInternalServerError

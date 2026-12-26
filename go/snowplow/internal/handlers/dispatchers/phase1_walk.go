@@ -1259,7 +1259,7 @@ func withPhase1SAContext(ctx context.Context, saEP endpoints.Endpoint, saRC *res
 	// lasted, and with authn unavailable for all of PHASE1_TIMEOUT the lister
 	// read the frontend ConfigMap on an expired context (the sandbox lost every
 	// boot's whole Phase 1 that way). DEGRADE-not-fail (C-a) is unchanged: a
-	// stage whose token cannot be had runs token-less (WARN + the expvar), and
+	// stage whose token cannot be had is not sent (WARN + the expvar), and
 	// the next stage that needs it, and the next config-vars re-drive, ask again.
 	rctx = installSeedLoopbackTokenSource(rctx)
 	// #720 — every phase-1 SA context is a PREWARM context: its callers are the
@@ -1286,7 +1286,7 @@ func withPhase1SAContext(ctx context.Context, saEP endpoints.Endpoint, saRC *res
 
 // seedTokenAcquirerCur is the shared acquisition of the seed's authn-issued JWT for the nested loopback /call
 // (seed_token_acquirer.go). Wired ONCE at startup (main.go) to the authn.Client's Token method; nil when authn is
-// not configured (then the seed runs token-less, the pre-#57 behaviour). Mirrors SetCustomerInflightHook /
+// not configured (then such a stage is not sent, #1870). Mirrors SetCustomerInflightHook /
 // SetRefreshHook — a package-level injection, not a threaded parameter.
 var (
 	seedTokenProviderMu  sync.RWMutex
@@ -1294,8 +1294,8 @@ var (
 )
 
 // SetSeedLoopbackTokenProvider wires the seed's authn-token provider. Safe to call multiple times (later calls
-// replace, with a fresh acquisition state). A nil fn disables the source (seed runs token-less — the pre-#57
-// degrade posture).
+// replace, with a fresh acquisition state). A nil fn disables the source (a stage that calls
+// snowplow itself is then not sent, #1870).
 func SetSeedLoopbackTokenProvider(fn func(ctx context.Context) (string, error)) {
 	seedTokenProviderMu.Lock()
 	defer seedTokenProviderMu.Unlock()
@@ -1316,19 +1316,19 @@ func SeedLoopbackTokenErrTotal() uint64 { return seedLoopbackTokenErrTotal.Load(
 
 // installSeedLoopbackTokenSource puts on ctx the source a bearer-carrying stage asks for the authn-issued token
 // (#1530), and asks nothing itself: building a prewarm context never waits for authn. No provider wired (authn not
-// configured) leaves ctx unchanged: such stages run token-less, the pre-#57 posture.
+// configured) leaves ctx unchanged: such stages are not sent (#1870).
 //
 // The source is the shared acquisition (seedTokenAcquirer.ask): a stage that needs the token waits, within its own
 // context, for the one exchange every asking stage shares, tried again while authn is not yet serving (the rt8rv
 // boot race); the provider (authn.Client.Token) then serves later asks from its cache until shortly before the JWT
-// expires. A stage whose context ends first runs token-less (the C-a degrade); nothing that does not need the token
+// expires. A stage whose context ends first is not sent (#1870); nothing that does not need the token
 // waits for it.
 func installSeedLoopbackTokenSource(ctx context.Context) context.Context {
 	seedTokenProviderMu.RLock()
 	acq := seedTokenAcquirerCur
 	seedTokenProviderMu.RUnlock()
 	if acq == nil {
-		return ctx // authn not configured — token-less seed (pre-#57 behaviour)
+		return ctx // authn not configured: a stage that calls snowplow itself is not sent (#1870)
 	}
 	return loopbacktoken.WithSource(ctx, acq.ask)
 }

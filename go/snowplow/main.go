@@ -638,7 +638,7 @@ func main() {
 	// this as a token SOURCE, asked by such a stage when it needs the token,
 	// never while the ctx is built. Both are additive + degrade-safe: if
 	// URL_SELF is empty the self-loopback bearer arm never fires (pre-#57
-	// gate); if the token exchange fails that stage runs token-less
+	// gate); if the token exchange fails that stage is not sent
 	// (WARN+expvar, not fatal — phase1_walk C-a).
 	authnClient := authn.New(*urlAuthn, *saTokenPath)
 	dispatchers.SetSeedLoopbackTokenProvider(authnClient.Token)

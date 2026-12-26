@@ -2,9 +2,9 @@ package api
 
 // loopback_token_source_1530_test.go — #1530: a prewarm context carries the SOURCE of the authn-issued token
 // (loopbacktoken), never the token, and a stage asks it only once bearerAppendForStage has decided the stage carries
-// a bearer, under the stage's own context. The leak guard is the heart of it: the token reaches exactly the stages the
-// decision allows (the self-loopback, an exportJwt opt-in), never a named external endpoint, and the source is never
-// even asked for one. Driven through the real Resolve, dialling httptest servers through named endpointRefs resolved
+// a bearer, under the stage's own context. The heart of it: the stage that calls snowplow itself presents
+// the token; a stage that calls another server is not given it, exportJwt or not (#1870), and does not ask the
+// source. Driven through the real Resolve, dialling httptest servers through named endpointRefs resolved
 // from the Secrets snapshot (the #1106 harness), the wire's Authorization recorded.
 
 import (
@@ -128,8 +128,8 @@ func t1530Auth(t *testing.T, z *x1106Srv, path string) []string {
 }
 
 // TestLoopbackTokenSource_ReachesOnlyTheStagesTheDecisionAllows is the leak guard. One resolve, three stages on a
-// prewarm context (a source, no token): the self-loopback and the exportJwt opt-in present the source's token; the
-// plain external stage presents none, the no-endpointRef stage presents its own clientconfig's token, and the source
+// prewarm context (a source, no token): the self-loopback presents the source's token; the exportJwt stage has no
+// caller whose token it could forward and is not sent (#1870); the plain external stage presents none, the no-endpointRef stage presents its own clientconfig's token, and the source
 // is never asked for either (the SA-endpoint stage: loopback_token_source_sa_1530_test.go). Every ask ran under the asking stage's
 // own, live context (mutations: asking the source before bearerAppendForStage decides asks it for ext-ep too; asking
 // it under the resolve's root context loses the stage's endpointRef).
@@ -145,8 +145,8 @@ func TestLoopbackTokenSource_ReachesOnlyTheStagesTheDecisionAllows(t *testing.T)
 	if got := t1530Auth(t, e.self, "/call/self"); len(got) != 1 || got[0] != "Bearer "+t1530Token {
 		t.Fatalf("the self-loopback stage's Authorization: %q, want one request with the source's token", got)
 	}
-	if got := t1530Auth(t, e.ext, "/exp"); len(got) != 1 || got[0] != "Bearer "+t1530Token {
-		t.Fatalf("the exportJwt stage's Authorization: %q, want one request with the source's token", got)
+	if got := t1530Auth(t, e.ext, "/exp"); len(got) != 0 {
+		t.Fatalf("THE LEAK (#1870): the exportJwt stage was sent with Authorization %q, want no request", got)
 	}
 	if got := t1530Auth(t, e.ext, "/ext"); len(got) != 1 || got[0] != "" {
 		t.Fatalf("THE LEAK: the plain external stage's Authorization: %q, want one request with none", got)
@@ -154,9 +154,9 @@ func TestLoopbackTokenSource_ReachesOnlyTheStagesTheDecisionAllows(t *testing.T)
 	if got := t1530Auth(t, e.own, "/api/v1/namespaces"); len(got) != 1 || got[0] != "Bearer own-tok" {
 		t.Fatalf("THE LEAK (#292): the no-endpointRef stage's Authorization: %q, want its clientconfig's own token", got)
 	}
-	if got := src.asked(); len(got) != 2 || got[0] != "exp-ep" || got[1] != "self-ep" {
-		t.Fatalf("the source was asked under %q, want exactly once for each of exp-ep and self-ep, under their own "+
-			"live stage context, and never for ext-ep", got)
+	if got := src.asked(); len(got) != 1 || got[0] != "self-ep" {
+		t.Fatalf("the source was asked under %q, want exactly once, for self-ep, under its own live stage context, "+
+			"and never for exp-ep or ext-ep", got)
 	}
 }
 
@@ -174,14 +174,14 @@ func TestLoopbackTokenSource_ACustomersOwnTokenWins(t *testing.T) {
 	}
 }
 
-// TestLoopbackTokenSource_UnavailableTokenRunsTheStageTokenLess: the source cannot answer (authn down): the stage is
-// still sent, token-less, exactly as a prewarm stage without a token always was (the degrade), after one ask.
-func TestLoopbackTokenSource_UnavailableTokenRunsTheStageTokenLess(t *testing.T) {
+// TestLoopbackTokenSource_UnavailableTokenDoesNotSendTheStage: the source cannot answer (authn down): the stage is not
+// sent (#1870), after one ask.
+func TestLoopbackTokenSource_UnavailableTokenDoesNotSendTheStage(t *testing.T) {
 	e := t1530Setup(t)
 	src := &t1530Source{err: errors.New("dial tcp: connection refused")}
 	t1530Resolve(t, src.ask, "", t1530Stage("self", "self-ep", "/call/self", false))
-	if got := t1530Auth(t, e.self, "/call/self"); len(got) != 1 || got[0] != "" {
-		t.Fatalf("the self-loopback stage with no token to be had: Authorization %q, want one token-less request", got)
+	if got := t1530Auth(t, e.self, "/call/self"); len(got) != 0 {
+		t.Fatalf("the self-loopback stage with no token to be had was sent with Authorization %q, want no request", got)
 	}
 	if got := src.asked(); len(got) != 1 || got[0] != "self-ep" {
 		t.Fatalf("the source was asked %v, want once, for the self-loopback stage", got)
@@ -203,7 +203,7 @@ func TestLoopbackTokenSource_TheTokenIsNeverLogged(t *testing.T) {
 		t1530Stage("exp", "exp-ep", "/exp", true))
 	t1530Resolve(t, (&t1530Source{err: errors.New("dial tcp: connection refused")}).ask, "",
 		t1530Stage("self", "self-ep", "/call/self", false))
-	if got := t1530Auth(t, e.self, "/call/self"); len(got) != 2 || got[0] != "Bearer "+t1530Token {
+	if got := t1530Auth(t, e.self, "/call/self"); len(got) != 1 || got[0] != "Bearer "+t1530Token {
 		t.Fatalf("premise: the self-loopback did not carry the token on the first resolve: %q", got)
 	}
 	out := w.String()

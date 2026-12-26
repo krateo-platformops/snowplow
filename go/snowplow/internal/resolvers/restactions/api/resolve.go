@@ -880,6 +880,9 @@ type stageCtx struct {
 	// thirdPartyDial: this stage's dial carries nothing of the requester, so a
 	// touch of it may qualify for the external-TTL opt-in (#1221, runStage).
 	thirdPartyDial bool
+	// noCaller (#1870): the stage carries a bearer and this work has none to give
+	// it, so none of its calls is sent. nil: send them (no_caller.go).
+	noCaller *noCallerError
 	// sent counts the items that reached the send (branch E, the one place a
 	// write leaves snowplow). #1112 D2: a write stage that sent fewer than it
 	// planned and recorded no failure fails with NotSent (failUnsentWrites).
@@ -1740,6 +1743,11 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 	if r.refuseWriteFromStalePass(gctx, sc, i) {
 		return nil
 	}
+	// #1870 — the same place for a call that needs a caller's token when there is
+	// no caller: it is not sent, neither without a token nor with snowplow's own.
+	if r.refuseWithoutCaller(gctx, sc, i) {
+		return nil
+	}
 	sc.sent.Add(1)
 	if sc.thirdPartyDial {
 		cache.ExternalTouchedSinkFromContext(gctx).BumpThirdParty()
@@ -2133,6 +2141,7 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 	// never an external/loopback ref, so the `!uafActive` guard is preserved
 	// EXACTLY — UAF is untouched by the #57 self-loopback arm.)
 	requesterBearer := false
+	var bearer stageToken // #1870
 	if !uafActive {
 		// The append fires iff the stage sets `exportJwt: true` OR the
 		// resolved endpoint is the same host as URL_SELF (a /call loopback
@@ -2147,11 +2156,13 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 		//
 		// #1530 — the DECISION first, then the token. A prewarm context
 		// carries a token SOURCE, not a token (loopbacktoken), and stageBearer
-		// asks it only here, for a stage the decision says carries a bearer,
-		// under this stage's own context: no other stage, and no work that
-		// makes no such call, ever waits for authn.
+		// asks it only here, for a stage that calls snowplow itself, under this
+		// stage's own context: no other stage, and no work that makes no such
+		// call, ever waits for authn. #1870 — whose token, and when the stage
+		// is not sent for want of one: no_caller.go.
 		if bearerAppendForStage(apiCall, ep, isSA) {
-			if accessToken := stageBearer(provCtx); accessToken != "" {
+			bearer = stageBearer(provCtx, parsedHostEqualsSelf(ep.ServerURL))
+			if accessToken := bearer.value; accessToken != "" {
 				requesterBearer = true
 				// 0.30.164: stage-local Headers — never write the user
 				// bearer back into the shared CR slice (the CR is marshaled
@@ -2232,7 +2243,9 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 	// own host (parsedHostEqualsSelf, the self-loopback predicate); on every
 	// other egress the header is stripped, even when the RESTAction itself sets
 	// it, so it never reaches an external endpoint. Stage-local copy.
-	apiCall = withBackgroundHopHeader(apiCall, cache.NonCustomerWriteOrigin(r.ctx) != "", parsedHostEqualsSelf(ep.ServerURL))
+	apiCall = withHopHeader(apiCall, cache.BackgroundHeader, cache.NonCustomerWriteOrigin(r.ctx) != "", parsedHostEqualsSelf(ep.ServerURL))
+	// #1870 egress — the same rule for the mark that the token is snowplow's own.
+	apiCall = withHopHeader(apiCall, cache.NoCallerHeader, bearer.own, parsedHostEqualsSelf(ep.ServerURL))
 	// Ship 0.30.121 R1 — the verbose wire-dump (httpcall's DumpResponse)
 	// is the single largest transient-memory consumer (~1.94 GiB
 	// alloc_space on the 50K bench: it stringifies every HTTP response
@@ -2343,6 +2356,7 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 		// requester bearer (exportJwt, the self-loopback) puts the requester on that
 		// dial all the same. Either way the answer can depend on who asked.
 		thirdPartyDial: !heldCred && !requesterBearer,
+		noCaller:       bearer.missing,
 	}
 
 	r.auditSkippedStage(sc)
