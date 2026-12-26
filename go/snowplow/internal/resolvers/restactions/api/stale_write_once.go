@@ -14,9 +14,10 @@
 //	    (#913 re-review). ResolveWithFailure marks the REQUEST's D2 sink from
 //	    the spec before any stage runs (NoteDeclaredWrite), and
 //	    staleServeEligible refuses every later read of the request. A top-level
-//	    write RESTAction is therefore never stale-derived at all; (a) and (b)
-//	    only ever apply to a write first seen inside a nested resolve
-//	    (a resolve:true item), after a read was already served stale.
+//	    write RESTAction is therefore never stale-derived at all, nor is one
+//	    that may reach a write through a resolve:true item (#943,
+//	    nested_write.go); (a) and (b) only ever apply when a RESTAction gained
+//	    the write after that look ahead and before it ran.
 //	(a) a write is not sent from a pass that is already stale-derived: that
 //	    pass is withdrawn and re-run anyway (the refusal is a stage error, so
 //	    its Put declines), and the re-run — D2 disabled, every read fresh —

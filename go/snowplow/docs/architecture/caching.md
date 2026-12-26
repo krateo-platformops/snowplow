@@ -340,8 +340,12 @@ here is load-bearing:
    closed set, first match wins:
    - **declared write** (permanent, `declared_write`) — a RESTAction that declares a write-verb
      stage is never stored, whether or not this resolve sent it (#903 F1): every `/call` runs it,
-     and the background marks it and stops re-resolving it. It is its own input, never counted
-     as an external touch;
+     and the background marks it and stops re-resolving it. A write in a RESTAction that a
+     `resolve: true` stage reaches, also through others or through a widget's `apiRef`, counts as its
+     own (#943, `api/nested_write.go`): the resolve looks it up in the informers before its first
+     stage, records an edge on every object it looked at, and takes what it cannot know (a templated
+     `path`, an object that is missing or not readable) for a write. It is its own input, never
+     counted as an external touch;
    - **requester identity** (permanent, `requester_identity`) — the body holds the caller's own
      username or groups and the key does not fold them: a RESTAction stage (`resolve: true`)
      resolves a widget that declares `spec.identityContext` (#1795). The cell is shared by every
@@ -368,7 +372,7 @@ here is load-bearing:
    exactly the verdict its producer got (#912 N1).
 
    The `raFullList` layer (`apiref/ra_full_list.go`) never runs a RESTAction a second time in
-   one `/call` once that run declared a write (#942). Whether it did is known only after the run:
+   one `/call` once that run declared a write (#942). Whether it did is read after the run:
    the RESTAction's own write stage AND a write in any RESTAction it resolves in-process
    (`resolve:true`) set the same runtime declared-write mark, which no check of the widget
    RESTAction's own spec can see. So first sight runs the page-keyed resolve FIRST and takes a

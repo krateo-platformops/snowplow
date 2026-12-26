@@ -38,7 +38,6 @@ import (
 
 	httpcall "github.com/krateo-platformops/plumbing/http/request"
 	templates "github.com/krateo-platformops/snowplow/apis/templates/v1"
-	"github.com/krateo-platformops/snowplow/internal/cache"
 )
 
 // maybeResolveInProcess decides whether the just-fetched apiserver-path stage
@@ -113,19 +112,17 @@ func (r *resolveRun) maybeResolveInProcess(
 	// Gate 4 — the path must be a SINGLE-CR apiserver GET (name != "") of a
 	// RESTAction or Widget. ParseAPIServerPathToDep rejects templated /
 	// external / malformed paths (parseOK=false) and yields name=="" for a
-	// LIST (nothing single-object to resolve). The route check is the
+	// LIST (nothing single-object to resolve): nestedTarget, which the #943 look
+	// ahead (nested_write.go) asks too. The route check is the
 	// resolver-side fast gate; the seam re-confirms via objects.Get's GVR.
 	// Both select by templates.RouteKey, the decision the /call dispatcher
 	// makes, so every widget kind (panels, buttons, ...: each its own plural
 	// in the widgets group) qualifies (#1795).
-	gvr, ns, name, parseOK := cache.ParseAPIServerPathToDep(call.Path)
-	if !parseOK || name == "" {
+	target, ok := nestedTarget(call.Path)
+	if !ok {
 		return nil, false, nil
 	}
-	if route := templates.RouteKey(gvr); route != templates.RouteRESTActions &&
-		route != templates.RouteWidgets {
-		return nil, false, nil
-	}
+	gvr, ns, name := target.gvr, target.namespace, target.name
 
 	// Build the ObjectReference the seam's objects.Get consumes. APIVersion
 	// is "group/version" (or bare "version" for the core group). The seam

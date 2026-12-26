@@ -265,7 +265,7 @@ func TestIssue618_EveryServeSiteClassifiesTheQuery(t *testing.T) {
 		"requesterMayRead":                   "#1883, #1882: asks the RBAC evaluation about a call, with its raw query (rbac.CollectionCheck, as the serve gate does: ?watch=1 is another verb, a metadata.name selector another right); serves and keys nothing",
 		"readOfOwnType":                      "#1882: the type a call reads, to say that it is not installed. The apiserver looks for the type before it reads a parameter, so every query, a wrong one too, gets the same 404; who may be told is requesterMayRead's, with the query. No list is served from a cache",
 		"gateContentEnvelope":                "gates an envelope apistageContentServe already classified and keyed",
-		"maybeResolveInProcess":              "GET-by-name of a RESTAction/Widget only; a query on a GET falls through earlier (query_on_get)",
+		"nestedTarget":                       "#943: which single RESTAction or widget a `resolve: true` stage runs in-process, for the stage itself (maybeResolveInProcess) and for the look ahead (mayWriteNested), so both judge a path alike. A LIST is no target, whatever its query. A query on a named object names the same object: the stage runs that object and drops the query (TestIssue943_AQueryOnTheTarget); serves and keys nothing",
 		"inspectInClusterStage":              "inspect/RBAC preflight: derives the RBAC verb from the path shape, serves nothing",
 		"validInterpolatedPath":              "#293 malformed-dial guard: path-shape check, serves nothing",
 		"collapsedPath":                      "#288/#1112 collapse refusal (every dial): path-shape check, serves nothing",

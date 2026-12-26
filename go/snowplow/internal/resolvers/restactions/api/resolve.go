@@ -2559,10 +2559,16 @@ func resolveStages(ctx context.Context, opts ResolveOptions) (map[string]any, *S
 	// #905 (#913 re-review) — the same classification marks the REQUEST's D2
 	// sink too (a nested resolve's write included), before any stage runs, so
 	// staleServeEligible refuses every later read of the request: a RESTAction
-	// that declares a write is never served stale content. The hold / withdraw
-	// / re-run machinery then only applies to a write first seen inside a
-	// nested resolve. ONE classification, both marks.
-	if declaredWriteStage(opts.Items) != "" {
+	// that declares a write is never served stale content. ONE classification,
+	// both marks.
+	//
+	// #943 — a write in a RESTAction this one resolves in-process counts as its
+	// own, and so does what cannot be known before it runs (nested_write.go):
+	// else an answer computed while the write was not due would be stored, and
+	// the call after it falls due would not send it. The hold / withdraw / re-run
+	// machinery (#905) then only applies when what the resolve reads has changed
+	// since the look ahead.
+	if declaredWriteStage(opts.Items) != "" || mayWriteNested(ctx, opts) {
 		cache.ExternalTouchedSinkFromContext(ctx).MarkDeclaredWrite()
 		cache.StaleServeSinkForWrite(ctx).NoteDeclaredWrite()
 	}

@@ -131,6 +131,20 @@ CR would return, but with **no outbound HTTP round-trip**. The referenced CR
 becomes a cache dependency of the entry, so editing it re-resolves the
 dependent entry.
 
+**When the result is cached.** Before the first stage runs, snowplow looks at every
+`RESTAction` and `Widget` that `resolve: true` reaches, directly, through others or through a
+widget's `apiRef`, and stores the result only if none of them can write:
+
+| The `path` of the `resolve: true` stages | Result |
+|---|---|
+| literal, and nothing they reach has a write stage | cached, like any other read |
+| literal, and something they reach has a write stage (`POST`, `PUT`, `PATCH`, `DELETE`), whether or not this call sends it | never cached: every call runs it |
+| has a `${ ... }` in it, or names an object that does not exist or that snowplow cannot read | never cached: what it would run is not known beforehand |
+
+So write the `path` of a `resolve: true` stage literally where you can: with a template, the whole
+result is computed at every call and gets no live refresh. To read a referenced object that needs no
+resolving, leave `resolve` out: such a stage may have a templated `path` and is cached.
+
 | `resolve` value | Behaviour |
 |---|---|
 | `false` / omitted (**the default**) | Return the **raw** stored CR, unresolved. Aligned with the frontend's progressive rendering — the server returns raw refs/CRs unless a stage explicitly asks for resolution. |
