@@ -67,6 +67,7 @@ var requiredExposed = []string{
 	"X-Snowplow-Serve-Outcome",  // #1265 P0
 	"X-Snowplow-Serve-Cause",    // #1265: the cold serve's cause
 	"X-Snowplow-Refresh-Digest", // #1324: echoed back as `held` on arm
+	"Retry-After",               // when to open /refreshes again after a 503
 }
 
 // TestSnowplowCORS_ExposesRefreshHeaders — a cross-origin GET with an Origin
