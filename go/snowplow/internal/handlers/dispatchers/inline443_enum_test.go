@@ -368,6 +368,9 @@ var cacheAllow443 = map[string]cacheClass443{
 	"ResolvedEntry.EnsureItems":                     readOnly443,
 	"ResourceWatcher.ListServableEnvelopeJSONWhere": readOnly443 /* #618: ListServableEnvelopeJSON + a pure read-only predicate */, "ResourceWatcher.ServabilitySnapshotFor": readOnly443,
 	"ResourceWatcher.Snapshot": readOnly443, "ResourceWatcher.WaitForGVRSync": readOnly443,
+	// #1959 — after a watch error SecretsCacheServable may schedule the rebuild of
+	// the Secrets snapshot from its own informer, as any Secrets event does: nothing
+	// of the request, and no L1, dep or refresher state.
 	"SecretsCacheNamespace": readOnly443, "SecretsCacheServable": readOnly443, "SecretsSnapshotLoad": readOnly443,
 	"SeedResolveMemo.Key": readOnly443, "SeedResolveMemo.LoadLayeredWithStates": readOnly443, "DepTracker.EdgeNarrowStates": readOnly443, "DepTracker.EdgeNarrowStatesCtx": readOnly443,
 	"SeedResolveMemoFromContext": readOnly443, "ServeWatcherFromContext": readOnly443,

@@ -439,7 +439,8 @@ text **without checking the end of the sign-in**.
   idle stream is served. Close it: it doesn't end by itself before the token does. With the cache off
   (`CACHE_ENABLED=false`) snowplow doesn't look at the end of a sign-in on this route at all, so an ended one gets the
   `200` too.
-- **`503`**: the key that signed the token could not be fetched from authn.
+- **`503`**: the key that signed the token could not be fetched from authn, or (with `Retry-After`) snowplow can't tell at the
+  moment whether the sign-in still stands. Ask again; it says nothing about the person.
 - **`401` without `details.causes`**, `400` without that cause, any other status, a redirect, a timeout.
 
 **How old an answer can be.** Snowplow answers from memory and asks nobody.

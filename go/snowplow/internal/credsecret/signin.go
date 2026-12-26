@@ -84,6 +84,10 @@ func (o Outcome) EndsSignIn() bool {
 // SessionNames is the names of the person's session Secret, whatever kind c is.
 func (c Credential) SessionNames() []string { return SessionNames(c.username) }
 
+// SignInNames is every name an end of the person's sign-in can be written on,
+// the names SignIn looks at. The caller must not change it.
+func (c Credential) SignInNames() []string { return c.signInNames }
+
 // Owns reports whether sec is the person's session or step-up Secret.
 func (c Credential) Owns(sec *corev1.Secret) bool { return endpoints.OwnsSecret(sec, c.username) }
 

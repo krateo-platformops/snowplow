@@ -51,13 +51,13 @@ func TestWatchErrorHandlers1684_NoUpstreamText(t *testing.T) {
 			return rw.watchErrorHandlerFor(obsGVR())
 		}, func() {}},
 		{"controller_health", "cache.controller_health.watch.broken", func(*testing.T) func(*clientcache.Reflector, error) {
-			controllerHealthWatchBroken.Store(false)
+			controllerHealthWatchErrorLogged.Store(false)
 			return controllerHealthWatchErrorHandler()
-		}, func() { controllerHealthWatchBroken.Store(false) }},
+		}, func() { controllerHealthWatchErrorLogged.Store(false) }},
 		{"secrets", "cache.secrets.watch.broken", func(*testing.T) func(*clientcache.Reflector, error) {
-			secretsWatchBroken.Store(false)
-			return secretsWatchErrorHandler()
-		}, func() { secretsWatchBroken.Store(false) }},
+			secretsWatchBrokenAt.Store(nil)
+			return secretsWatchErrorHandler(func() string { return "" })
+		}, func() { secretsWatchBrokenAt.Store(nil) }},
 	} {
 		for _, c := range []struct{ name, msg, leak string }{
 			{"unquoted user", `conversion webhook "conv.corp" failed: user ` + who + ` may not read this`, who},

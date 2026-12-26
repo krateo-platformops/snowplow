@@ -132,7 +132,7 @@ func (in *Ingest) WithWidgets(w WidgetSet) *Ingest {
 // @Failure 413 {string} string "over a size or count cap"
 // @Failure 415 {string} string "not application/json"
 // @Failure 429 {string} string "over a rate limit; Retry-After says when to retry"
-// @Failure 503 {object} map[string]any "authn's keys cannot be fetched: a Status body"
+// @Failure 503 {object} map[string]any "authn's keys cannot be fetched, or snowplow cannot tell yet whether the sign-in still stands (then with Retry-After): a Status body"
 // @Router /telemetry/v1/traces [post]
 func (in *Ingest) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ui, err := xcontext.UserInfo(r.Context())

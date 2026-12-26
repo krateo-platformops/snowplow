@@ -26,8 +26,9 @@
 // no query at all asks whether the token still counts. middleware.RefreshAuth
 // answers 401 with its cause BEFORE the subscription is read; only a token that
 // passed it gets the 400 with CauseSubscriptionMissing, and nothing is
-// subscribed. Turning that order around would tell the caller that an ended
-// sign-in still stands (TestIssue1970_*).
+// subscribed. While nobody can tell whether the sign-in still stands the answer is
+// 503, before the subscription as well. Turning that order around would tell the
+// caller that an ended sign-in still stands (TestIssue1970_*).
 package handlers
 
 import (

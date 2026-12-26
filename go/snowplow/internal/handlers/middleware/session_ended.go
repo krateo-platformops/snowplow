@@ -19,8 +19,13 @@ package middleware
 import (
 	"errors"
 	"expvar"
+	"log/slog"
 	"net/http"
 
+	xcontext "github.com/krateo-platformops/plumbing/context"
+	"github.com/krateo-platformops/plumbing/http/response"
+
+	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/credsecret"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	"github.com/krateo-platformops/snowplow/internal/support/audit"
@@ -55,4 +60,25 @@ func refuseEndedSignIn(w http.ResponseWriter, req *http.Request, err error) bool
 	audit.DenyRoute(req.Context(), api.SignInDenialReason(refused.Outcome))
 	_ = preDispatchUnauthorized(w, CauseSessionEnded, refused)
 	return true
+}
+
+// signInUnknownRetryAfter is a hint for the client, in seconds, not a promise:
+// nobody knows when the read succeeds.
+const signInUnknownRetryAfter = "5"
+
+// signInUnknown answers 503: snowplow cannot tell at the moment whether the
+// sign-in still stands (api.ErrSignInUnknown). It says nothing about the person,
+// so it has no cause, like the 503 for a signing key that cannot be fetched.
+// Counted, and logged once per pod, both without a name.
+func signInUnknown(w http.ResponseWriter, req *http.Request) {
+	if cache.BumpSignInUnknown() == 1 {
+		xcontext.Logger(req.Context()).WarnContext(req.Context(), "auth.sign_in_unknown",
+			slog.String("subsystem", "cache"),
+			slog.String("effect", "live updates and the browser telemetry intake answer 503 until the Secrets in AUTHN_NAMESPACE have been read once"),
+			slog.String("hint", "read the cache.secrets.* and StartSecretsInformer lines of this pod's start; snowplow_sign_in_unknown_total counts the refused requests"),
+		)
+	}
+	audit.FailRoute(req.Context())
+	w.Header().Set("Retry-After", signInUnknownRetryAfter)
+	_ = response.ServiceUnavailable(w, api.ErrSignInUnknown)
 }

@@ -14,11 +14,9 @@
 // skips the increment), the counter reads 1, and the arm names the defect.
 //
 // THREE CARRIERS, THREE ARMS. The three handlers have DIFFERENT one-shot
-// mechanisms — per-GVR map membership, and two process-sticky atomic.Bool CAS
-// guards — so one arm cannot stand for the others. The two CAS handlers are the
-// dangerous ones: their guard never clears, so a below-the-CAS increment would
-// record exactly one error for the life of the pod however long the watch
-// stayed broken.
+// mechanisms — per-GVR map membership, the secrets handler's pointer that holds
+// until the next successful list (#1959), and the controller-health handler's
+// process-sticky atomic.Bool — so one arm cannot stand for the others.
 package cache
 
 import (
@@ -113,23 +111,22 @@ func TestIssue1127Obs_WatchErrors_PerGVRCarrier(t *testing.T) {
 	}
 }
 
-// TestIssue1127Obs_WatchErrors_SecretsCarrier — a STICKY process-wide CAS that
-// never clears, so a below-the-CAS increment would record one error for the
-// life of the pod.
+// TestIssue1127Obs_WatchErrors_SecretsCarrier — a process-wide one-shot that
+// holds until the reflector lists again (#1959), so an increment below it would
+// record one error for as long as the watch stays broken.
 func TestIssue1127Obs_WatchErrors_SecretsCarrier(t *testing.T) {
 	t.Setenv("CACHE_ENABLED", "true")
 	ResetInformerWatchStatsForTest()
 	t.Cleanup(ResetInformerWatchStatsForTest)
-	secretsWatchBroken.Store(false)
-	t.Cleanup(func() { secretsWatchBroken.Store(false) })
+	secretsWatchBrokenAt.Store(nil)
+	t.Cleanup(func() { secretsWatchBrokenAt.Store(nil) })
 
-	moved, captured := wcDriveTwice(t, secretsWatchErrorHandler())
+	moved, captured := wcDriveTwice(t, secretsWatchErrorHandler(func() string { return "" }))
 
 	if moved != 2 {
 		t.Fatalf("RED (C-2): two reflector errors on the SECRETS handler moved watch_errors_total "+
-			"by %d, want 2. Its one-shot is a sticky CAS that never clears, so an increment below "+
-			"it records exactly ONE error for the life of the process however long the watch stays "+
-			"broken", moved)
+			"by %d, want 2. An increment below its one-shot records exactly ONE error however long "+
+			"the watch stays broken", moved)
 	}
 	if n := wcCountWarns(captured, "cache.secrets.watch.broken"); n != 1 {
 		t.Fatalf("C-2: the secrets one-shot WARN fired %d times, want exactly 1:\n%s", n, captured)
@@ -142,8 +139,8 @@ func TestIssue1127Obs_WatchErrors_ControllerHealthCarrier(t *testing.T) {
 	t.Setenv("CACHE_ENABLED", "true")
 	ResetInformerWatchStatsForTest()
 	t.Cleanup(ResetInformerWatchStatsForTest)
-	controllerHealthWatchBroken.Store(false)
-	t.Cleanup(func() { controllerHealthWatchBroken.Store(false) })
+	controllerHealthWatchErrorLogged.Store(false)
+	t.Cleanup(func() { controllerHealthWatchErrorLogged.Store(false) })
 
 	moved, captured := wcDriveTwice(t, controllerHealthWatchErrorHandler())
 

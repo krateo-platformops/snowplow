@@ -2754,7 +2754,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "authn's keys cannot be fetched",
+                        "description": "authn's keys cannot be fetched, or snowplow cannot tell yet whether the sign-in still stands (then with Retry-After)",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -2813,7 +2813,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "authn's keys cannot be fetched",
+                        "description": "authn's keys cannot be fetched, or snowplow cannot tell yet whether the sign-in still stands (then with Retry-After)",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -2897,7 +2897,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "authn's keys cannot be fetched: a Status body",
+                        "description": "authn's keys cannot be fetched, or snowplow cannot tell yet whether the sign-in still stands (then with Retry-After): a Status body",
                         "schema": {
                             "type": "object",
                             "additionalProperties": true

@@ -13,8 +13,9 @@
 //     SetWatchErrorHandler for conjunct-3 servability, starts the
 //     factory, waits for cache sync (bounded), then publishes the
 //     initial snapshot synchronously.
-//   - SecretsCacheServable: two-conjunct predicate (started AND
-//     HasSynced AND !watchBroken AND !cache.Disabled()). Consulted
+//   - SecretsCacheServable: started AND a snapshot of the whole list
+//     (SecretsSnapshot.Synced) AND no watch error since the last list
+//     (#1959) AND !cache.Disabled(). Consulted
 //     by FromInformerSecret BEFORE the snapshot lookup. Design §2.4
 //     elides conjuncts 1 (registered) and 4 (resourceTypeConfirmed)
 //     because Secrets are a core/v1 type — always served by every
@@ -64,16 +65,18 @@ var (
 	// afterwards via the atomic.Pointer.
 	secretsInformerHandlePtr atomic.Pointer[secretsInformerHandle]
 
-	// secretsWatchBroken is set true when the reflector drops its
-	// WATCH (conjunct-3 servability signal). Cleared on a
-	// successful relist via the discovery-style recovery hook (see
-	// installSecretsWatchErrorHandler below).
-	secretsWatchBroken atomic.Bool
+	// secretsWatchBrokenAt is the reflector's latest LIST or WATCH error, nil
+	// while there is none (conjunct-3 servability signal). Set by
+	// secretsWatchErrorHandler; cleared only by rebuildSecretsSnapshot, once
+	// the snapshot it published was built from a list made after that error
+	// (#1959). Every error is a new pointer, so a recovery that read an older
+	// one cannot clear a newer one.
+	secretsWatchBrokenAt atomic.Pointer[secretsWatchError]
 
-	// secretsCacheNamespace holds the AUTHN_NAMESPACE the informer
-	// was constructed with. Set once at StartSecretsInformer time;
-	// read lock-free afterwards. Empty string means "no informer
-	// wired".
+	// secretsCacheNamespace holds the AUTHN_NAMESPACE whose Secrets
+	// this process is to read (SetSecretsNamespace). Set before the
+	// informer is built; read lock-free afterwards. Empty string means
+	// "no Secrets are to be read".
 	secretsCacheNamespaceStr atomic.Pointer[string]
 
 	// secretsInformerWired is the snowplow-side flag set by
@@ -93,29 +96,69 @@ var (
 	secretsAssertionViolationsTotal atomic.Uint64
 )
 
-// secretsInformerHandle bundles the two things rebuildSecretsSnapshot
-// and SecretsCacheServable need post-start: the indexer (for List())
-// and the HasSynced predicate. Held as an atomic.Pointer so the
+// secretsInformerHandle bundles what rebuildSecretsSnapshot and the recovery
+// rule need post-start: the indexer (for List()), the informer's HasSynced
+// predicate and the rule's two positions. Held as an atomic.Pointer so the
 // initial Store happens-before any rebuild can run.
 type secretsInformerHandle struct {
 	indexer   clientcache.Indexer
 	hasSynced func() bool
+	// received is the reflector's position (LastSyncResourceVersion): what it
+	// has put in the informer's queue. applied is the indexer's own
+	// (LastStoreSyncResourceVersion): what has come out of the queue into it.
+	received func() string
+	applied  func() string
 }
 
-// secretsInformerIndexer returns the indexer, or nil if not yet
-// wired. Used by rebuildSecretsSnapshot (secrets_snapshot.go).
-func secretsInformerIndexer() clientcache.Indexer {
-	h := secretsInformerHandlePtr.Load()
-	if h == nil {
-		return nil
+// secretsWatchError is one LIST or WATCH error of the Secrets reflector:
+// position is what it had received when the error came.
+type secretsWatchError struct{ position string }
+
+// secretsListedSince reports whether the indexer holds a list made after e.
+//
+// The rule is watchHealed (servable.go), the one the other informers have: the
+// reflector starts over with a LIST after every error it reports, so its
+// position moves past e's only once that LIST succeeded. The LIST reaches the
+// indexer through a queue, so the indexer must also have applied everything
+// received up to that position; the queue keeps the order, and the LIST is in
+// it before the position moves.
+//
+// The LIST can answer with the very position of the error, when no Secret of the
+// cluster changed in between. The copy then stays unused until the position moves:
+// with the next change, or with the bookmark the apiserver sends on an open
+// watch about once a minute, whose position follows etcd's and not only the
+// Secrets'. Reads go to the apiserver until then.
+//
+// With client-go's AtomicFIFO off (it is on by default) the indexer has no
+// position and this stays false.
+func secretsListedSince(h *secretsInformerHandle, e *secretsWatchError) bool {
+	if h == nil || h.hasSynced == nil || h.received == nil || h.applied == nil {
+		return false
 	}
-	return h.indexer
+	received := h.received()
+	return watchHealed(received, e.position, h.hasSynced()) && h.applied() == received
 }
 
-// SecretsCacheNamespace returns the AUTHN_NAMESPACE the Secrets
-// informer was constructed with. Empty string means the cache is not
-// wired (StartSecretsInformer was never called, or was called with
-// an empty namespace).
+// secretsInitialSyncWait bounds how long the start waits for the first
+// list. A test shortens it (SetSecretsInitialSyncWaitForTest).
+var secretsInitialSyncWait = 30 * time.Second
+
+// SetSecretsNamespace names the AUTHN_NAMESPACE whose Secrets this process
+// is to read. main calls it before the cache starts, so the namespace is
+// known whatever becomes of that start (api.CheckSignInFromMemory asks for
+// it). A no-op with the cache off or with an empty namespace: nothing is to
+// be read then.
+func SetSecretsNamespace(namespace string) {
+	if Disabled() || namespace == "" {
+		return
+	}
+	secretsCacheNamespaceStr.Store(&namespace)
+}
+
+// SecretsCacheNamespace returns the AUTHN_NAMESPACE whose Secrets this
+// process is to read (SetSecretsNamespace). Empty string means there are
+// none to read. It does not say that they were read: SecretsCacheServable
+// and SecretsSnapshot.Synced do.
 //
 // FromInformerSecret consults this to refuse lookups whose ref
 // namespace doesn't match — those are uncacheable by construction
@@ -134,12 +177,23 @@ func SecretsCacheNamespace() string {
 //   - cache=off (Disabled()==true) — cache mechanism inert,
 //   - the informer has not been started (e.g. AUTHN_NAMESPACE empty
 //     at boot),
-//   - the initial LIST has not completed (HasSynced()==false),
-//   - the WATCH has been dropped (secretsWatchBroken==true).
+//   - no snapshot of the whole list has been published yet
+//     (SecretsSnapshot.Synced): a synced informer is not enough, its
+//     list reaches readers with the next rebuild,
+//   - a LIST failed or a WATCH could not be started, and the snapshot is not
+//     yet built from a later list (secretsWatchBrokenAt, #1959).
+//
+// The two are separate questions: a watch error leaves Synced as it is, because
+// what was read before the error was read (api.CheckSignInFromMemory).
 //
 // Returns true otherwise — the snapshot is current and
-// FromInformerSecret can serve. Lock-free (atomic loads + a
-// HasSynced call which client-go documents as concurrency-safe).
+// FromInformerSecret can serve. Lock-free while there is no watch error
+// (atomic loads).
+//
+// After a watch error the first call that finds the new list in the indexer
+// schedules the rebuild that ends the state: a list in which nothing changed
+// sends no event that would. That call and the ones until the rebuild is done
+// still get false.
 func SecretsCacheServable() bool {
 	if Disabled() {
 		return false
@@ -147,14 +201,22 @@ func SecretsCacheServable() bool {
 	if !secretsInformerStarted.Load() {
 		return false
 	}
-	if secretsWatchBroken.Load() {
+	if e := secretsWatchBrokenAt.Load(); e != nil {
+		if secretsListedSince(secretsInformerHandlePtr.Load(), e) {
+			scheduleSecretsRebuild()
+		}
 		return false
 	}
-	h := secretsInformerHandlePtr.Load()
-	if h == nil || h.hasSynced == nil {
-		return false
-	}
-	return h.hasSynced()
+	snap := secretsSnap.Load()
+	return snap != nil && snap.Synced
+}
+
+// SecretsWatchBroken reports whether the in-memory credential lookup is off
+// because of a watch error: the secrets_watch_broken state of
+// snowplow_informer_servable (#1959). It asks SecretsCacheServable first, so a
+// pod without traffic recovers too.
+func SecretsWatchBroken() bool {
+	return !Disabled() && !SecretsCacheServable() && secretsWatchBrokenAt.Load() != nil
 }
 
 // StartSecretsInformer constructs the AUTHN_NAMESPACE-scoped typed
@@ -189,6 +251,11 @@ func StartSecretsInformer(ctx context.Context, rc *rest.Config, namespace string
 		// Idempotent re-call.
 		return nil
 	}
+
+	// Recorded BEFORE anything can fail, and before the informer starts, so
+	// FromInformerSecret's namespace-match guard sees the correct value even
+	// during the bounded sync wait.
+	SetSecretsNamespace(namespace)
 
 	// Test-injection path takes precedence: SetSecretsClientForTest
 	// installs a fake clientset that the factory uses INSTEAD of
@@ -245,11 +312,9 @@ func StartSecretsInformer(ctx context.Context, rc *rest.Config, namespace string
 		)
 	}
 
-	// Conjunct-3 servability — SetWatchErrorHandler flips
-	// secretsWatchBroken when the reflector drops its WATCH.
-	// Recovery: a successful relist clears it
-	// (clearSecretsWatchBrokenOnSync below, called from the
-	// initial-sync wait + periodic re-sync hook).
+	// Conjunct-3 servability — the handler sets secretsWatchBrokenAt when a
+	// LIST fails or a WATCH cannot be started. Recovery: the snapshot rebuild
+	// after the next successful list clears it (rebuildSecretsSnapshot).
 	installSecretsWatchErrorHandler(inf)
 
 	// Publish the handle BEFORE Start so the first event-driven
@@ -257,16 +322,11 @@ func StartSecretsInformer(ctx context.Context, rc *rest.Config, namespace string
 	// blocking; the actual LIST/WATCH runs on goroutines spawned
 	// from this call.
 	secretsInformerHandlePtr.Store(&secretsInformerHandle{
-		indexer: inf.GetIndexer(),
-		// Servable needs a published copy as well as a synced informer.
-		hasSynced: func() bool { return inf.HasSynced() && secretsSnap.Load() != nil },
+		indexer:   inf.GetIndexer(),
+		hasSynced: inf.HasSynced,
+		received:  inf.LastSyncResourceVersion,
+		applied:   inf.GetIndexer().LastStoreSyncResourceVersion,
 	})
-
-	// Record the namespace BEFORE Start so FromInformerSecret's
-	// namespace-match guard sees the correct value even during the
-	// bounded sync wait.
-	ns := namespace
-	secretsCacheNamespaceStr.Store(&ns)
 
 	// Start the factory. ctx.Done() is the stop signal — process
 	// shutdown closes cacheCtx, which propagates here.
@@ -277,7 +337,7 @@ func StartSecretsInformer(ctx context.Context, rc *rest.Config, namespace string
 	// Soft-fail: a timeout leaves the cache servable=false (the
 	// HasSynced predicate continues to return false until the
 	// sync completes), and FromInformerSecret falls through.
-	syncCtx, syncCancel := context.WithTimeout(ctx, 30*time.Second)
+	syncCtx, syncCancel := context.WithTimeout(ctx, secretsInitialSyncWait)
 	defer syncCancel()
 	if ok := clientcache.WaitForCacheSync(syncCtx.Done(), inf.HasSynced); !ok {
 		slog.WarnContext(ctx, "cache.secrets.informer.initial_sync_timeout",
@@ -290,6 +350,17 @@ func StartSecretsInformer(ctx context.Context, rc *rest.Config, namespace string
 		// HasSynced may flip true after the function returns. The
 		// cache will start serving once the sync completes; no
 		// crash, no data loss.
+		//
+		// The first list then asks for its own rebuild: a namespace
+		// without a Secret sends no event, and an event's rebuild can
+		// run just before HasSynced says so.
+		go func() {
+			select {
+			case <-inf.HasSyncedChecker().Done():
+				scheduleSecretsRebuild()
+			case <-ctx.Done():
+			}
+		}()
 	}
 
 	// Publish the initial snapshot synchronously so the very first
@@ -322,20 +393,11 @@ func initialSecretCount() int {
 }
 
 // installSecretsWatchErrorHandler wires the conjunct-3 WATCH-error
-// handler onto the Secrets informer. Mirrors
-// installWatchErrorHandler in servable.go:103-143 — same closure
-// shape (set the broken flag + WARN once).
-//
-// Recovery: a future enhancement could clear secretsWatchBroken on a
-// LastSyncResourceVersion advance (the discovery-style ticker
-// pattern). For Ship D.2 the simpler "broken stays sticky until pod
-// restart" posture is acceptable — the informer's own ListAndWatch
-// re-arm will re-populate the indexer; servability resumes only
-// after a deliberate restart (an operator signal that the cache is
-// degraded). Documented as Ship D.2 out-of-scope (§7 X1's
-// "diagnostic" mitigation can be added later).
+// handler onto the Secrets informer. Mirrors installWatchErrorHandler in
+// servable.go — same closure shape (note the error + WARN once until the
+// recovery), same recovery rule (secretsListedSince).
 func installSecretsWatchErrorHandler(inf clientcache.SharedIndexInformer) {
-	handler := secretsWatchErrorHandler()
+	handler := secretsWatchErrorHandler(inf.LastSyncResourceVersion)
 	if err := inf.SetWatchErrorHandler(handler); err != nil {
 		// Reachable only if the informer already started — the
 		// caller guarantees against (installed pre-Start). Log a
@@ -351,16 +413,15 @@ func installSecretsWatchErrorHandler(inf clientcache.SharedIndexInformer) {
 
 // secretsWatchErrorHandler builds the secrets reflector error handler. Named
 // rather than inline (1.12.7 review C-2) so an arm can drive the REAL handler
-// twice and pin that the count sits ABOVE the sticky one-shot — the only
-// property of this closure worth asserting.
-func secretsWatchErrorHandler() func(*clientcache.Reflector, error) {
+// twice and pin that the count sits ABOVE the one-shot. position is the
+// reflector's; client-go calls the handler from the reflector goroutine with no
+// lock held, between two attempts, so it cannot move while it is read.
+func secretsWatchErrorHandler(position func() string) func(*clientcache.Reflector, error) {
 	return func(_ *clientcache.Reflector, err error) {
-		// 1.12.7 — count EVERY error, ABOVE the CAS. This one-shot is sticky
-		// until pod restart, so an increment below it would record exactly one
-		// error for the life of the process however long the watch stays
-		// broken.
+		// 1.12.7 — count EVERY error, ABOVE the one-shot: an increment below
+		// it would record one error however long the watch stays broken.
 		recordWatchError()
-		if !secretsWatchBroken.CompareAndSwap(false, true) {
+		if secretsWatchBrokenAt.Swap(&secretsWatchError{position: position()}) != nil {
 			// Already broken — suppress duplicate WARN.
 			return
 		}
@@ -368,7 +429,7 @@ func secretsWatchErrorHandler() func(*clientcache.Reflector, error) {
 		slog.Warn("cache.secrets.watch.broken",
 			slog.String("subsystem", "cache"),
 			redact.UpstreamErr(err), // #1684
-			slog.String("effect", "SecretsCacheServable=false until pod restart; "+
+			slog.String("effect", "SecretsCacheServable=false until the reflector lists again; "+
 				"FromInformerSecret falls through to upstream"),
 		)
 	}
@@ -491,13 +552,28 @@ func SetSecretsClientForTest(cli kubernetes.Interface) func() {
 // ResetSecretsSnapshotForTest pattern.
 func ResetSecretsInformerForTest() {
 	secretsInformerStarted.Store(false)
-	secretsWatchBroken.Store(false)
+	secretsWatchBrokenAt.Store(nil)
 	secretsInformerHandlePtr.Store(nil)
 	var noneNS string
 	secretsCacheNamespaceStr.Store(&noneNS)
 	secretsInformerWired.Store(false)
 	secretsAssertionViolationsTotal.Store(0)
 	secretsInformerAssertionDisabled.Store(false)
+}
+
+// SecretsInformerSyncedForTest reports whether the informer has its first list,
+// whether or not a copy of it was published. TEST-ONLY.
+func SecretsInformerSyncedForTest() bool {
+	h := secretsInformerHandlePtr.Load()
+	return h != nil && h.hasSynced()
+}
+
+// SetSecretsInitialSyncWaitForTest shortens the start's bounded wait for the
+// first list. Returns a restore closure. TEST-ONLY.
+func SetSecretsInitialSyncWaitForTest(d time.Duration) func() {
+	prev := secretsInitialSyncWait
+	secretsInitialSyncWait = d
+	return func() { secretsInitialSyncWait = prev }
 }
 
 // SetSecretsCacheNamespaceForTest names the namespace of the published snapshot
@@ -518,8 +594,9 @@ func DisableSecretsInformerAssertionForTest() func() {
 }
 
 // ForceSecretsCacheReadyForTest synthesizes the post-startup state of
-// the Secrets cache so SecretsCacheServable returns true and
-// SecretsCacheNamespace returns the passed-in namespace — without
+// the Secrets cache, so SecretsCacheNamespace returns the passed-in
+// namespace and SecretsCacheServable returns true as soon as the test
+// publishes a snapshot (PublishSecretsSnapshotForTest) — without
 // requiring the test to actually start an informer + fake clientset.
 // TEST-ONLY — production code MUST NOT call it.
 //
@@ -529,13 +606,13 @@ func DisableSecretsInformerAssertionForTest() func() {
 func ForceSecretsCacheReadyForTest(namespace string) {
 	ns := namespace
 	secretsCacheNamespaceStr.Store(&ns)
-	// Synthesize a handle whose HasSynced returns true so the
-	// servability gate flips.
+	// No rebuild may run over a hand-published snapshot
+	// (PublishSecretsSnapshotForTest): a handle without an indexer.
 	secretsInformerHandlePtr.Store(&secretsInformerHandle{
 		indexer:   nil, // not needed for the lookup path
 		hasSynced: func() bool { return true },
 	})
 	secretsInformerStarted.Store(true)
 	secretsInformerWired.Store(true)
-	secretsWatchBroken.Store(false)
+	secretsWatchBrokenAt.Store(nil)
 }

@@ -13,7 +13,7 @@ The portal's `krateo.widget.fetch` spans link to snowplow's `Server` spans (#101
 | URL | `<snowplow base URL>/telemetry/v1/traces`: the same base the portal uses for `/call` (on 057: `<origin>/content/telemetry/v1/traces`) |
 | Method | `POST` |
 | Content type | `application/json`, **OTLP/JSON only** (`@opentelemetry/exporter-trace-otlp-http`). Protobuf (`application/x-protobuf`) gets `415`. Send no `Content-Encoding`. |
-| Auth | `Authorization: Bearer <JWT>`, the same header as `/call`. Without a valid one: `401`. |
+| Auth | `Authorization: Bearer <JWT>`, the same header as `/call`. Without a valid one: `401`. When snowplow can't tell at the moment whether the token still counts: `503` with `Retry-After`; the exporter sends the batch again by itself. |
 | CORS | The preflight allows `Authorization`, `Content-Type`, `traceparent`, `tracestate` and `baggage` (`snowplowCORSOptions`, every route). |
 | Enabled | Only when snowplow's own tracing is on (`OTEL_TRACING_ENABLED`, defaulting to `OTEL_ENABLED`) **and** `OTEL_EXPORTER_OTLP_ENDPOINT` is set. Otherwise the route answers `404` to everyone. |
 

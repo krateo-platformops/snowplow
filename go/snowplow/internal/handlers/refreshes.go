@@ -141,7 +141,7 @@ type subRequest struct {
 // @Failure 400 {string} string "missing, malformed or oversized subscription, or no key the caller may arm (plain text)"
 // @Header  400 {string} X-Snowplow-Refreshes-Cause "SubscriptionMissing when there is no subscription; absent on every other 400"
 // @Failure 401 {object} response.Status "no valid token (Authorization header or session cookie), or the person's sign-in was ended; details.causes[0].reason says which"
-// @Failure 503 {object} response.Status "authn's keys cannot be fetched"
+// @Failure 503 {object} response.Status "authn's keys cannot be fetched, or snowplow cannot tell yet whether the sign-in still stands (then with Retry-After)"
 // @Router /refreshes [get]
 func Refreshes() http.HandlerFunc { return refreshes(context.WithDeadline) }
 
@@ -161,7 +161,7 @@ func Refreshes() http.HandlerFunc { return refreshes(context.WithDeadline) }
 // @Success 200 {string} string "The event stream"
 // @Failure 400 {string} string "missing, malformed or oversized subscription, or no key the caller may arm (plain text)"
 // @Failure 401 {object} response.Status "no valid token (Authorization header or session cookie), or the person's sign-in was ended; details.causes[0].reason says which"
-// @Failure 503 {object} response.Status "authn's keys cannot be fetched"
+// @Failure 503 {object} response.Status "authn's keys cannot be fetched, or snowplow cannot tell yet whether the sign-in still stands (then with Retry-After)"
 // @Router /refreshes [post]
 func _() {}
 

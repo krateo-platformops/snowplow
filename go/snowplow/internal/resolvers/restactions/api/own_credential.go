@@ -44,6 +44,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
@@ -69,14 +70,67 @@ func CheckSignIn(namespace string, cred credsecret.Credential) error {
 	if cache.Disabled() || namespace != cache.SecretsCacheNamespace() {
 		return nil
 	}
-	snap := cache.SecretsSnapshotLoad()
+	return signInOf(cache.SecretsSnapshotLoad(), cred)
+}
+
+// signInOf is what snap says about the sign-in behind cred: nil, also when there
+// is no snapshot, or a *credsecret.RefusedError.
+func signInOf(snap *cache.SecretsSnapshot, cred credsecret.Credential) error {
 	if snap == nil {
 		return nil
 	}
-	if o := cred.SignIn(snap.ByName); o != credsecret.Held {
+	return refusedBy(cred.SignIn(snap.ByName))
+}
+
+func refusedBy(o credsecret.Outcome) error {
+	if o != credsecret.Held {
 		return &credsecret.RefusedError{Outcome: o}
 	}
 	return nil
+}
+
+// ErrSignInUnknown: the Secrets are to be read and have not been read
+// completely yet, so nobody can say from memory whether a sign-in still stands.
+var ErrSignInUnknown = errors.New("snowplow cannot tell yet whether the sign-in still stands")
+
+// CheckSignInFromMemory is CheckSignIn for a route with no apiserver half behind
+// it (middleware.RefreshAuth): it says ErrSignInUnknown until the Secrets have
+// been read. With the cache off, or without a namespace to read, there is nothing
+// to wait for and it is nil, as CheckSignIn is. An end that was already read is
+// final, so it is a refusal also before the whole list is there. One snapshot
+// answers both questions.
+func CheckSignInFromMemory(cred credsecret.Credential) error {
+	if cache.Disabled() || cache.SecretsCacheNamespace() == "" {
+		return nil
+	}
+	snap := cache.SecretsSnapshotLoad()
+	if err := signInOf(snap, cred); err != nil {
+		return err
+	}
+	if snap == nil || !snap.Synced {
+		return ErrSignInUnknown
+	}
+	return nil
+}
+
+// AskSignIn puts CheckSignIn's question to the apiserver, over rc: nil, a
+// *credsecret.RefusedError, or the first read's error that is not a NotFound. It
+// reads every Secret an end can be written on, so its answer is the one memory
+// gives once it has read them: a person without a Secret has nothing against
+// them.
+func AskSignIn(ctx context.Context, rc *rest.Config, cred credsecret.Credential) error {
+	byName := map[string]*corev1.Secret{}
+	for _, name := range cred.SignInNames() {
+		sec, err := credhttp.GetSecret(ctx, rc, name, cache.SecretsCacheNamespace())
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		byName[name] = sec
+	}
+	return refusedBy(cred.SignIn(byName))
 }
 
 // CheckRequestSignIn is CheckSignIn for the person and the token on ctx (their

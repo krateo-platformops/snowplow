@@ -142,6 +142,7 @@ var resetExemptions = map[string]resetExemption{
 	"ResetSeedUnitFootprintViolationsForTest":     {exemptCounter, "assertion-violation ledger"},
 	"ResetSeriesTruncatedForTest":                 {exemptCounter, "per-instrument OTLP truncation tallies"},
 	"ResetServeRequiresServableViolationsForTest": {exemptCounter, "assertion-violation ledger"},
+	"ResetSignInUnknownForTest":                   {exemptCounter, "requests answered 503 because the sign-in could not be judged; the first count also logs the one warning"},
 	"ResetStoreVerificationStatsForTest":          {exemptCounter, "store verify/repair tallies"},
 	"ResetSubGenBumpsBySourceForTest":             {exemptCounter, "sub-gen bump tallies by event source"},
 	"ResetUAFPutDeclineCountersForTest":           {exemptCounter, "UAF Put-decline and RA-full-list bypass totals"},

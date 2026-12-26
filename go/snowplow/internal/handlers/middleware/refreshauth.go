@@ -33,12 +33,18 @@
 //
 // WHAT IT ASKS OF THE SECRETS IN MEMORY (#1934, authn#260): whether the person's
 // sign-in was ended after the token was issued (api.CheckSignIn), 401
-// SessionEnded. It is the published snapshot, never an apiserver read, so with
-// the cache off, or before the first sync, it says nothing. The routes behind
-// this middleware are treated alike: /refreshes, /debug/* (which authorizes by
-// the groups written in the token: an ended sign-in must not keep them) and the
-// browser telemetry intake. One rule for every token snowplow accepts is
-// clearer than a list of exceptions, and it costs a few map reads.
+// SessionEnded. It is the published snapshot, so with the cache off it says
+// nothing. The routes behind this middleware are treated alike: /refreshes,
+// /debug/* (which authorizes by the groups written in the token: an ended
+// sign-in must not keep them) and the browser telemetry intake. One rule for
+// every token snowplow accepts is clearer than a list of exceptions, and it
+// costs a few map reads.
+//
+// WHEN MEMORY CANNOT SAY YET (api.ErrSignInUnknown): 503 with Retry-After
+// (signInUnknown). It ends by itself with the first complete read of the
+// Secrets, which normally comes before the port is opened.
+// /debug/* is where an operator looks for what keeps that read from happening,
+// so DebugAuth asks the apiserver instead, as UserConfig does.
 //
 // HOW LONG THE ANSWER HOLDS (#1934): the validator says "accepted" for this
 // moment, and a stream stays open. So the moment the token stops being accepted,
@@ -64,7 +70,7 @@ import (
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/http/response"
 	"github.com/krateo-platformops/plumbing/jwtutil"
-	"github.com/krateo-platformops/snowplow/internal/cache"
+	"github.com/krateo-platformops/snowplow/internal/credhttp"
 	"github.com/krateo-platformops/snowplow/internal/credsecret"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	"github.com/krateo-platformops/snowplow/internal/support/audit"
@@ -131,7 +137,8 @@ func refreshTokenFromRequest(req *http.Request) (string, bool) {
 // On success it places UserInfo on the request context via WithUserInfo —
 // the IDENTICAL placement UserConfig uses (userconfig.go:231) — so the
 // downstream handler reads identity exactly as the /call path does. On any
-// failure it responds 401 (Unauthorized) and does not chain.
+// failure it responds 401 (Unauthorized), or 503 where the token cannot be judged
+// at the moment, and does not chain.
 //
 // Signature mirrors UserConfig's single-key-source shape minus authnNS (no
 // Secret lookup), so the mux mount is a one-line Append. As of the
@@ -139,6 +146,32 @@ func refreshTokenFromRequest(req *http.Request) (string, bool) {
 // jwtutil.KeySource — in production authn's JWKS endpoint, fetched and cached
 // (see main.go) rather than mounted from a Secret.
 func RefreshAuth(keys jwtutil.KeySource, opts ...jwtutil.ValidateOption) func(http.Handler) http.Handler {
+	return tokenAuth(keys, func(*http.Request, credsecret.Credential) error { return api.ErrSignInUnknown }, opts...)
+}
+
+// DebugAuth is RefreshAuth for /debug/*. The one difference: while memory cannot
+// say whether the sign-in still stands, it asks the apiserver, so these routes
+// stay usable then (file header).
+func DebugAuth(keys jwtutil.KeySource, opts ...jwtutil.ValidateOption) func(http.Handler) http.Handler {
+	return tokenAuth(keys, askSignIn, opts...)
+}
+
+// askSignIn is api.AskSignIn as snowplow's ServiceAccount, within the page budget
+// UserConfig gives the same read: an apiserver that does not answer is a 503, not
+// a request that hangs. The handler does not get the budget (a profile runs
+// longer).
+func askSignIn(req *http.Request, cred credsecret.Credential) error {
+	rc, err := credhttp.InClusterConfig()
+	if err != nil {
+		return err
+	}
+	return api.AskSignIn(withCustomerPageBudget(req).Context(), rc, cred)
+}
+
+// tokenAuth is RefreshAuth and DebugAuth. unknown answers for memory while
+// memory cannot (api.ErrSignInUnknown): nil, the refusal of an ended sign-in, or
+// any other error, which is a 503.
+func tokenAuth(keys jwtutil.KeySource, unknown func(*http.Request, credsecret.Credential) error, opts ...jwtutil.ValidateOption) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		fn := func(wri http.ResponseWriter, req *http.Request) {
 			if keys == nil {
@@ -179,7 +212,16 @@ func RefreshAuth(keys jwtutil.KeySource, opts ...jwtutil.ValidateOption) func(ht
 
 			// #1934 — refused before the handler, from memory (file header).
 			issuedAt := credsecret.ClaimedIssuedAt(claims)
-			if err := api.CheckSignIn(cache.SecretsCacheNamespace(), credsecret.Select(userInfo, issuedAt)); refuseEndedSignIn(wri, req, err) {
+			cred := credsecret.Select(userInfo, issuedAt)
+			err = api.CheckSignInFromMemory(cred)
+			if errors.Is(err, api.ErrSignInUnknown) {
+				err = unknown(req, cred)
+			}
+			if refuseEndedSignIn(wri, req, err) {
+				return
+			}
+			if err != nil {
+				signInUnknown(wri, req)
 				return
 			}
 

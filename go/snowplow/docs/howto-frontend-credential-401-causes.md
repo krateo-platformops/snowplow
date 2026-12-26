@@ -461,6 +461,10 @@ What this means for a client:
   `WWW-Authenticate` header, and it is retryable. Nothing was dispatched. A
   key id absent from a set fetched successfully **after** the token was issued
   is not a 503: it is the 401 `KeyNotPublished` (section 2).
+- **A 503 with `Retry-After`** on `/refreshes`, the browser telemetry intake or
+  `/debug/*` means snowplow can't tell at the moment whether the token still
+  counts. Ask again; it says nothing about the person, so it carries no cause and
+  must not start a new sign-in. `/call` is not affected.
 - **A 500 with no `details`** from the credential re-read: the apiserver
   answered 403 or 5xx, the snowplow pod cannot build its in-cluster config, or
   the Secret is malformed. Snowplow does not know the credential is missing,
