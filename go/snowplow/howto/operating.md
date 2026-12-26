@@ -98,9 +98,10 @@ heap. Lower it for more memory headroom, raise it to spend less CPU on GC.
 
 ### CPU / memory sizing
 
-Right-sized from 50K compositions × 1000 users stress data: peak heap ~3.9GB
-(cold start), steady ~3.3GB, in-process L1 ~2–3GB, peak RSS ~6GB. The `8Gi` limit
-is contingent on `GOMEMLIMIT` being set correctly (above). Treat a new lower limit
+The chart's CPU and memory values are defaults, not a sizing for a given number of
+compositions or users. No valid load test shows yet that they are enough for 50,000
+compositions and 1,000 users, so measure with your own load. The `8Gi` limit is
+contingent on `GOMEMLIMIT` being set correctly (above). Treat a new lower limit
 as unproven until validated under Phase-6 load.
 
 ### Probe thresholds
