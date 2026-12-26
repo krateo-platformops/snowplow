@@ -540,7 +540,7 @@ func TestEvaluateRBAC_IndexerStoresTypedPointers(t *testing.T) {
 	}
 
 	// ClusterRole indexer entry must be typed.
-	crObj, ok := rw.GetTypedObject(crGVR, "", "admin")
+	crObj, ok := rw.GetTypedObject(context.Background(), crGVR, "", "admin")
 	if !ok {
 		t.Fatalf("ClusterRole admin missing from indexer")
 	}
@@ -558,7 +558,7 @@ func TestEvaluateRBAC_IndexerStoresTypedPointers(t *testing.T) {
 	}
 
 	// Role indexer entry must be typed.
-	rObj, ok := rw.GetTypedObject(rGVR, "ns-a", "viewer")
+	rObj, ok := rw.GetTypedObject(context.Background(), rGVR, "ns-a", "viewer")
 	if !ok {
 		t.Fatalf("Role viewer missing from indexer")
 	}

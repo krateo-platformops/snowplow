@@ -77,10 +77,11 @@ type recordSlot struct {
 	emitted atomic.Bool
 
 	mu     sync.Mutex
-	base   context.Context   // the request context as Middleware established it
-	caller *jwtutil.UserInfo // the verified caller (SetCaller)
-	asked  *Event            // the handler's parsed descriptor (SetAsked)
-	end    *routeEnd         // how a middleware said it ended (DenyRoute, FailRoute)
+	base   context.Context       // the request context as Middleware established it
+	caller *jwtutil.KrateoClaims // the verified caller (SetCaller)
+	asked  *Event                // the handler's parsed descriptor (SetAsked)
+	write  *Write                // what it would send (SetAsked's ctx, WithWrite)
+	end    *routeEnd             // how a middleware said it ended (DenyRoute, FailRoute)
 }
 
 // OpenRecord is the outermost middleware of an audited route (see the file
@@ -114,12 +115,12 @@ func EmitRoute(ctx context.Context, ev Event) {
 	Emit(ctx, ev)
 }
 
-// SetCaller records on ctx's audited request that its caller is verified as
-// ui. Called by the middleware that verified it.
-func SetCaller(ctx context.Context, ui jwtutil.UserInfo) {
+// SetCaller records on ctx's audited request that its caller is verified, with
+// these claims. Called by the middleware that verified it.
+func SetCaller(ctx context.Context, claims jwtutil.KrateoClaims) {
 	if s, ok := ctx.Value(slotKey{}).(*recordSlot); ok {
 		s.mu.Lock()
-		s.caller = &ui
+		s.caller = &claims
 		s.mu.Unlock()
 	}
 }
@@ -180,11 +181,15 @@ type routeEnd struct {
 
 // SetAsked records on ctx's audited request the handler's own descriptor of
 // what it asked for, once the handler parsed it: OpenRecord describes a later
-// exit with no record by it, never by parsing the request again.
+// exit with no record by it, never by parsing the request again. What the
+// request would send goes with it, when ctx has it (WithWrite).
 func SetAsked(ctx context.Context, ev Event) {
 	if s, ok := ctx.Value(slotKey{}).(*recordSlot); ok {
 		s.mu.Lock()
 		s.asked = &ev
+		if w, ok := writeFrom(ctx); ok {
+			s.write = &w
+		}
 		s.mu.Unlock()
 	}
 }
@@ -204,12 +209,15 @@ func (s *recordSlot) close(req *http.Request, sw *statusWriter, panicked bool) {
 		return
 	}
 	s.mu.Lock()
-	base, caller, asked, end := s.base, s.caller, s.asked, s.end
+	base, caller, asked, write, end := s.base, s.caller, s.asked, s.write, s.end
 	s.mu.Unlock()
 	if caller == nil {
 		return // never verified: counted, never recorded
 	}
-	ctx := xcontext.BuildContext(base, xcontext.WithUserInfo(*caller))
+	ctx := xcontext.BuildContext(WithSignIn(base, *caller), xcontext.WithUserInfo(caller.UserInfo))
+	if write != nil {
+		ctx = WithWrite(ctx, *write)
+	}
 	var ev Event
 	if asked != nil {
 		ev = *asked

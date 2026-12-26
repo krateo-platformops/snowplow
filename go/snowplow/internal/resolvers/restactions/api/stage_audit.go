@@ -27,7 +27,8 @@
 // written object's uid, generation and resourceVersion, read from the
 // apiserver's answer (#957, audit.RecordWrittenObject): three object
 // identifiers, never the body itself. A write to a named endpoint records none
-// of them. A stage whose apiserver path asks for a dry run (?dryRun=All) is
+// of them. A stage the apiserver took as a dry run (?dryRun=All, or the options
+// in the body of a DELETE, audit.ServerDryRun) is
 // recorded as krateo.action=restaction.dryRun, krateo.audit.dry_run=true, and
 // names no written object: nothing was persisted.
 //
@@ -84,6 +85,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
 	"github.com/krateo-platformops/snowplow/internal/support/audit"
+	"github.com/krateo-platformops/snowplow/internal/support/yamlbody"
 )
 
 // stageAuditAction is krateo.action on a RESTAction stage record.
@@ -112,7 +114,7 @@ func stageAuditEvent(ctx context.Context, raNamespace, raName string, apiCall *t
 		return audit.Event{}, false
 	}
 	ev := stageEvent(raNamespace, raName, apiCall, method)
-	apiServerObject := stageTarget(ctx, &ev, apiCall, call.Path, call.Endpoint, stageEndpointRef(ctx), true)
+	apiServerObject := stageTarget(ctx, &ev, apiCall, call.Path, bodyOf(call, true), call.Endpoint, stageEndpointRef(ctx), true)
 
 	// destination_refused (audit v0.12.0) when the destination policy refused
 	// the dial: snowplow's own refusal.
@@ -120,7 +122,10 @@ func stageAuditEvent(ctx context.Context, raNamespace, raName string, apiCall *t
 	// #957 — the written object's identity accompanies its coordinates: only a
 	// record that names a Kubernetes object can say which object it was. It is
 	// read from the response, never from the stage's request payload.
-	if apiServerObject {
+	switch {
+	case ev.DryRunUnknown && ev.Outcome == audit.OutcomeSuccess:
+		ev.Message = audit.MessageDryRunUnknown // and no written object: there may be none
+	case apiServerObject:
 		audit.RecordWrittenObject(&ev, body)
 	}
 	return ev, true
@@ -162,7 +167,8 @@ func stageEvent(raNamespace, raName string, apiCall *templates.API, method strin
 }
 
 // stageTarget sets ev's target and verb for a stage action of ev.HTTPMethod to
-// path on ep, and reports whether it named a Kubernetes object.
+// path on ep with body, and whether the write is a dry run or that is not known, and
+// reports whether it named a Kubernetes object.
 //
 //   - A stage with no endpointRef dials the caller's own clientconfig, which is
 //     the Kubernetes apiserver: its path names the object acted on, and the
@@ -179,14 +185,18 @@ func stageEvent(raNamespace, raName string, apiCall *templates.API, method strin
 //     apiserver included: that is where the write went). An action that was
 //     not dialled (dialled false) and names no object or no resolved endpoint
 //     names none: the shared writer marks it target.
-func stageTarget(ctx context.Context, ev *audit.Event, apiCall *templates.API, path string, ep *endpoints.Endpoint, ref *templates.Reference, dialled bool) (apiServerObject bool) {
+func stageTarget(ctx context.Context, ev *audit.Event, apiCall *templates.API, path string, body stageBody, ep *endpoints.Endpoint, ref *templates.Reference, dialled bool) (apiServerObject bool) {
 	method := ev.HTTPMethod
 	if apiCall.EndpointRef == nil && !cache.ServiceAccountDialFromContext(ctx) && path != "" {
 		p, query, hasQuery := splitPathQuery(path) // as the apiserver receives it (#1073 F1)
-		// #957 — a stage may ask the apiserver for a dry run in its path
+		// #957 — a stage may ask the apiserver for a dry run
 		// (".../demo?dryRun=All", e.g. a validation stage). Nothing is
 		// persisted: the record says so and names no written object.
-		ev.DryRun = apiServerDryRun(query)
+		asks := apiServerDryRun(query)
+		setDryRun := func() {
+			dry, known := audit.ServerDryRun(*ev, asks, body.contentType, body.payload, body.unread)
+			ev.DryRun, ev.DryRunUnknown = dry, !known
+		}
 		if gvr, ns, name, ok := cache.ParseAPIServerPathToDep(p); ok {
 			ev.Group, ev.Version, ev.Resource = gvr.Group, gvr.Version, gvr.Resource
 			ev.Namespace, ev.ObjectName = ns, name
@@ -196,8 +206,10 @@ func stageTarget(ctx context.Context, ev *audit.Event, apiCall *templates.API, p
 				uri += "?" + query
 			}
 			ev.Verb = audit.KubernetesVerb(method, uri)
+			setDryRun() // now that the object is known: a pod's eviction reads its body too
 			return true
 		}
+		setDryRun()
 	}
 	ev.Verb = audit.MethodVerb(method)
 	if !dialled && apiCall.EndpointRef == nil {
@@ -212,6 +224,32 @@ func stageTarget(ctx context.Context, ev *audit.Event, apiCall *templates.API, p
 		ev.EndpointRefNamespace, ev.EndpointRefName = ref.Namespace, ref.Name
 	}
 	return false
+}
+
+// stageBody is what a stage sends beside its path, with any method.
+type stageBody struct {
+	contentType string
+	payload     []byte
+	// unread: there is a payload, which is not read for the record and not held
+	// here. What it decides is not known.
+	unread bool
+}
+
+// bodyOf is what call sends beside its path. With read false its payload is not
+// copied: all that is kept is whether there is one.
+func bodyOf(call httpcall.RequestOptions, read bool) stageBody {
+	payload := ptr.Deref(call.Payload, "")
+	if !read {
+		return stageBody{unread: payload != ""}
+	}
+	b := stageBody{payload: []byte(payload)}
+	for _, h := range call.Headers {
+		// The last one is sent, as fetchExternal sets them.
+		if k, v, ok := strings.Cut(h, ":"); ok && strings.EqualFold(k, "Content-Type") {
+			b.contentType = strings.TrimSpace(v)
+		}
+	}
+	return b
 }
 
 // apiServerDryRun reports whether an apiserver request with this raw query is
@@ -238,16 +276,35 @@ func auditStageWrite(ctx context.Context, raNamespace, raName string, apiCall *t
 		audit.CountStageSkipped(audit.SkippedNothingStored)
 		return
 	}
-	audit.Emit(ctx, ev)
+	// The role and the recipients are on it also when it is not known whether it was a dry run.
+	audit.Emit(audit.WithWriteAnswer(ctx, body), ev)
+}
+
+// withStageWrite puts what call sends to a role or a binding on ctx for its
+// record (audit.Write), with the object as the cache holds it now:
+// call it before the write is sent. For any other call it is ctx.
+func withStageWrite(ctx context.Context, apiCall *templates.API, call httpcall.RequestOptions) context.Context {
+	method := strings.ToUpper(ptr.Deref(call.Verb, http.MethodGet))
+	if isSafeMethod(method) {
+		return ctx
+	}
+	ev := stageEvent("", "", apiCall, method)
+	// The object is all that is needed here, and it is in the path.
+	stageTarget(ctx, &ev, apiCall, call.Path, stageBody{unread: true}, call.Endpoint, nil, true)
+	if !audit.IsRoleBinding(ev.Group, ev.Resource) && !audit.IsRole(ev.Group, ev.Resource) {
+		return ctx
+	}
+	sent := bodyOf(call, true)
+	return audit.WithWrite(ctx, audit.Write{ContentType: sent.contentType, Body: sent.payload}.WithBefore(ctx, ev))
 }
 
 // stageRefusal is a write stage, or the items of it, that one decision kept from
 // being sent (audit#22 (a)): what is known of it when it was refused.
 type stageRefusal struct {
 	apiCall *templates.API
-	// paths are the rendered paths of the items it is about, "" for one that did
-	// not render; none for a stage refused before its items were known.
-	paths []string
+	// items are the calls it is about, an empty one for one that did not render;
+	// none for a stage refused before its items were known.
+	items []httpcall.RequestOptions
 	// ep is the endpoint, when it was resolved, and ref the endpointRef resolved.
 	ep  *endpoints.Endpoint
 	ref *templates.Reference
@@ -265,24 +322,40 @@ type stageRefusal struct {
 // path or payload can carry a credential).
 //
 // It is one record, however many items the decision kept: how many is at the end
-// of the body, and the target is what they have in common (commonTarget).
+// of the body, and the target is what they have in common (commonTarget). So are
+// the role, the recipients and the permissions of a write to a binding or a role
+// (audit.WithWrites).
+//
+// What is read of the items' bodies has one limit for all of them, as for the rights:
+// yamlbody.MaxBytes. The first item's is always read. Beyond the limit, or once
+// the client has left, no further one is, and whether that item is a dry run is not
+// known when its body decides it. The target is in the path, so it is known of every item.
 func (r *resolveRun) auditStageRefusal(ctx context.Context, sr stageRefusal) {
 	method := strings.ToUpper(ptr.Deref(sr.apiCall.Verb, http.MethodGet))
 	if !stageRecorded(ctx, method) {
 		return
 	}
-	target := func(path string) audit.Event {
+	target := func(call httpcall.RequestOptions, read bool) audit.Event {
 		ev := stageEvent(r.opts.RESTActionNamespace, r.opts.RESTActionName, sr.apiCall, method)
-		stageTarget(ctx, &ev, sr.apiCall, path, sr.ep, sr.ref, false)
+		stageTarget(ctx, &ev, sr.apiCall, call.Path, bodyOf(call, read), sr.ep, sr.ref, false)
+		ev.Outcome = sr.outcome
 		return ev
 	}
 	var ev audit.Event
-	if len(sr.paths) == 0 {
-		ev = target("")
+	if len(sr.items) == 0 {
+		ev = target(httpcall.RequestOptions{}, true)
 	} else {
-		ev = target(sr.paths[0])
-		for _, p := range sr.paths[1:] {
-			ev = commonTarget(ev, target(p))
+		ev = target(sr.items[0], true)
+		size := len(ptr.Deref(sr.items[0].Payload, ""))
+		for _, it := range sr.items[1:] {
+			size += len(ptr.Deref(it.Payload, ""))
+			ev = commonTarget(ev, target(it, size <= yamlbody.MaxBytes && ctx.Err() == nil))
+		}
+		if audit.IsRoleBinding(ev.Group, ev.Resource) || audit.IsRole(ev.Group, ev.Resource) {
+			ctx = audit.WithWrites(ctx, len(sr.items), func(i int) (audit.Event, audit.Write) {
+				one, body := target(sr.items[i], false), bodyOf(sr.items[i], true)
+				return one, audit.Write{ContentType: body.contentType, Body: body.payload}.WithBefore(ctx, one)
+			})
 		}
 	}
 	ev.Outcome, ev.DenialReason = sr.outcome, sr.reason
@@ -291,7 +364,7 @@ func (r *resolveRun) auditStageRefusal(ctx context.Context, sr stageRefusal) {
 	} else {
 		ev.Message = audit.MessageEndpointUnreadable
 	}
-	if n := len(sr.paths); n > 1 {
+	if n := len(sr.items); n > 1 {
 		ev.Message += fmt.Sprintf(" (%d items)", n)
 	}
 	audit.Emit(ctx, ev)
@@ -302,6 +375,7 @@ func (r *resolveRun) auditStageRefusal(ctx context.Context, sr stageRefusal) {
 // kinds have no common target: the record names none, and is marked target.
 func commonTarget(a, b audit.Event) audit.Event {
 	a.DryRun = a.DryRun && b.DryRun
+	a.DryRunUnknown = a.DryRunUnknown || b.DryRunUnknown
 	if a.Group != b.Group || a.Version != b.Version || a.Resource != b.Resource || a.Subresource != b.Subresource {
 		a.Group, a.Version, a.Resource, a.Subresource, a.Namespace, a.ObjectName = "", "", "", "", "", ""
 	}
@@ -333,11 +407,7 @@ func (r *resolveRun) auditSkippedStage(sc *stageCtx) {
 	default:
 		return
 	}
-	paths := make([]string, len(sc.calls))
-	for i := range sc.calls {
-		paths[i] = sc.calls[i].Path
-	}
-	r.auditStageRefusal(sc.gctx, stageRefusal{apiCall: sc.apiCall, paths: paths,
+	r.auditStageRefusal(sc.gctx, stageRefusal{apiCall: sc.apiCall, items: sc.calls,
 		ep: &sc.ep, ref: stageEndpointRef(sc.gctx),
 		outcome: audit.OutcomeDenied, reason: reason})
 }

@@ -347,7 +347,7 @@ func TestIssue624_Kind_RBACServeParityWithRealApiserver(t *testing.T) {
 		var obj any
 		deadline := time.Now().Add(30 * time.Second)
 		for {
-			o, ok := rw.GetTypedObject(issue624KindGVR(c.res), c.ns, c.name)
+			o, ok := rw.GetTypedObject(context.Background(), issue624KindGVR(c.res), c.ns, c.name)
 			if ok {
 				obj = o
 				break

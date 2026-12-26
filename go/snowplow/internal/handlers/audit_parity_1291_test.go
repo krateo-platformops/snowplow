@@ -116,6 +116,9 @@ var schemaChanges1291 = map[string]map[string]string{
 	// F1 (#1379 review): http.request.method is the method of the request the
 	// export SENT (schema v1, audit v0.9.0+), GET, never the POST it served.
 	"export.post": {"http.request.method": http.MethodGet},
+	// The code the apiserver answered.
+	"call.create": {"http.response.status_code": "201"},
+	"call.dryRun": {"http.response.status_code": "201"},
 }
 
 // assertParity1291 fails for every key of before that after lacks or holds

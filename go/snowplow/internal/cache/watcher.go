@@ -2790,9 +2790,9 @@ func filterByNamespace(items []interface{}, ns string) []interface{} {
 //
 // For non-RBAC callers that still want the Unstructured (e.g.
 // resolver-side reads), GetObject is preserved unchanged.
-func (rw *ResourceWatcher) GetTypedObject(gvr schema.GroupVersionResource, namespace, name string) (runtime.Object, bool) {
+func (rw *ResourceWatcher) GetTypedObject(ctx context.Context, gvr schema.GroupVersionResource, namespace, name string) (runtime.Object, bool) {
 	if rw.mode == modePassthrough {
-		uns, ok := rw.GetObject(context.Background(), gvr, namespace, name)
+		uns, ok := rw.GetObject(ctx, gvr, namespace, name)
 		if !ok || uns == nil {
 			return nil, false
 		}
@@ -2820,7 +2820,7 @@ func (rw *ResourceWatcher) GetTypedObject(gvr schema.GroupVersionResource, names
 		return nil, false
 	}
 
-	if !rw.assertServeRequiresServableLocked(context.Background(), gvr, "GetTypedObject") {
+	if !rw.assertServeRequiresServableLocked(ctx, gvr, "GetTypedObject") {
 		return nil, false
 	}
 

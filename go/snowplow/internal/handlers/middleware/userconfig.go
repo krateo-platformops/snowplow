@@ -415,14 +415,14 @@ func userConfig(keys jwtutil.KeySource, authnNS string, public *PublicIdentity, 
 					response.ServiceUnavailable(wri, err)
 					return
 				}
-				rejectToken(wri, req, userInfo, err)
+				rejectToken(wri, req, claims, err)
 				return
 			}
 			// #1379 re-review — the caller is verified from here on: an
 			// audited route's one record (audit.OpenRecord) names them,
 			// whatever exit the request takes, the credential lookup's below
 			// included.
-			audit.SetCaller(req.Context(), userInfo)
+			audit.SetCaller(req.Context(), claims)
 
 			// Ship D.3 — cache-first lookup. #994 — the Secret is chosen
 			// from the VALIDATED token alone: a token whose groups carry
@@ -575,8 +575,9 @@ func userConfig(keys jwtutil.KeySource, authnNS string, public *PublicIdentity, 
 			// order. `ep` is byte-equivalent regardless of whether (5.a)
 			// cache-hit or (5.b) upstream re-call produced it.
 			// #1934 — the token's `iat` travels beside UserInfo, for a stage
-			// that reads the caller's own credential again.
-			ctx := xcontext.BuildContext(credsecret.WithIssuedAt(req.Context(), issuedAt),
+			// that reads the caller's own credential again; what it says about
+			// the sign-in, for the audit record.
+			ctx := xcontext.BuildContext(audit.WithSignIn(credsecret.WithIssuedAt(req.Context(), issuedAt), claims),
 				xcontext.WithAccessToken(parts[1]),
 				xcontext.WithUserInfo(userInfo),
 				xcontext.WithUserConfig(ep),

@@ -700,6 +700,9 @@ func main() {
 		// MeterProvider (OTLP) when metrics are on; /debug/vars mirrors it.
 		audit.SetDefault(audit.New(logProvider.Logger(audit.Scope)))
 		startAuditNamespaceReader(otelCtx, log)
+		audit.SetBindingReader(handlers.CachedBinding)
+		audit.SetRoleReader(handlers.CachedRole)
+		audit.SetScopeReader(idynamic.KnownScopeForGVR)
 	}
 
 	chain := newRequestChain(log)

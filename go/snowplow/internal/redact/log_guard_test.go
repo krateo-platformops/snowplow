@@ -62,7 +62,11 @@ var identityKeys = map[string]bool{
 	"representative": true, "requester": true, "subject": true,
 	"subjects": true, "cn": true, "who": true, "principal": true,
 	"member": true, "members": true, "secret_name": true,
-	"role_name": true, "role_ref": true,
+	"recipient": true, "recipients": true, "recipients_before": true,
+	"role_name": true, "role_ref": true, "affected_user": true,
+	// the audit record's own names of the same: they belong to it alone
+	"krateo.audit.access.recipients": true, "krateo.audit.access.recipients_before": true,
+	"krateo.audit.access.role_name": true, "krateo.audit.affected_user.name": true,
 }
 
 func isIdentityKey(key string) bool {
@@ -77,7 +81,10 @@ var identityLabellers = map[string]bool{
 // identitySelectors are field names whose value is an identity fact.
 var identitySelectors = map[string]bool{
 	"Username": true, "Groups": true, "CommonName": true, "Subjects": true,
-	"RoleName": true, "RoleRef": true,
+	"Recipients": true, "RecipientsBefore": true, "RoleName": true,
+	"RoleRef": true, "AffectedUser": true,
+	"AccessRecipients": true, "AccessRecipientsBefore": true,
+	"AccessRoleName": true, "AffectedUserName": true,
 }
 
 // identityIdents are local names that, by this module's convention, hold an
@@ -87,7 +94,8 @@ var identityIdents = map[string]bool{
 	"ui": true, "userInfo": true, "user": true, "cohort": true,
 	"refreshUser": true, "refreshGroups": true, "rankKey": true,
 	"subject": true, "subjects": true, "secretName": true,
-	"roleName": true, "roleRef": true,
+	"recipients": true, "recipientsBefore": true, "roleName": true,
+	"roleRef": true, "affectedUser": true,
 }
 
 var logMethods = map[string]int{ // method -> index of the message argument (-1: none)
@@ -495,11 +503,19 @@ func TestS453_GuardDetectsEveryShape(t *testing.T) {
 		"user_hash":         `log.Info("m", slog.String("user_hash", redact.User(u)))`,
 		"label under other": `log.Info("m", slog.String("target", "rep "+redact.User(u)))`,
 		"label in message":  `log.Info("rep " + redact.User(u))`,
+		"recipients key":    `log.Info("m", slog.Any("recipients", xs))`,
+		"recipients before": `log.Info("m", slog.Int("recipients_before", 3))`,
 		"role name key":     `log.Info("m", "role_name", n)`,
 		"role ref key":      `log.Info("m", slog.String("role_ref", n))`,
+		"affected key":      `log.Info("m", slog.String("affected_user", n))`,
 		"role ref field":    `log.Info("m", slog.String("x", b.RoleRef.Name))`,
+		"recipients field":  `log.Info("m", slog.Any("x", a.RecipientsBefore))`,
 		"role name ident":   `log.Info("m", slog.String("x", roleName))`,
-		"role ref message":  `log.Info("changed for " + roleRef)`,
+		"record key":        `log.Info("m", slog.Any("krateo.audit.access.recipients", xs))`,
+		"record field":      `log.Info("m", slog.Any("x", f.AccessRecipientsBefore))`,
+		"record role field": `log.Info("m", slog.String("x", f.AccessRoleName))`,
+		"record person":     `log.Info("m", slog.String("x", ev.AffectedUserName))`,
+		"affected ident":    `log.Info("changed for " + affectedUser)`,
 		"label kv":          `log.Info("m", "x", redact.User(u))`,
 		"learned label":     `log.Info("m", slog.String("x", cache.LearnedClassLabel(u, g)))`,
 		"stale subject":     `log.Info("m", slog.String("x", cache.StaleSubject(u)))`,
@@ -551,7 +567,10 @@ var sensitiveFieldExact = map[string]bool{
 	// identity
 	"Username": true, "UserName": true, "User": true, "Groups": true,
 	"CommonName": true, "Subjects": true,
-	"RoleName": true, "RoleRef": true,
+	"Recipients": true, "RecipientsBefore": true, "RoleName": true,
+	"RoleRef": true, "AffectedUser": true,
+	"AccessRecipients": true, "AccessRecipientsBefore": true,
+	"AccessRoleName": true, "AffectedUserName": true,
 	// free text of an access review's answer
 	"EvaluationError": true,
 	// credential

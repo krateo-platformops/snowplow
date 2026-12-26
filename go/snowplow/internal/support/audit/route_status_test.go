@@ -50,7 +50,7 @@ func serveRoute(t *testing.T, handler func(w http.ResponseWriter, r *http.Reques
 		return Event{Action: "route-asked", HTTPMethod: http.MethodPost, Verb: "post", ServerAddress: "example.test"}
 	}}
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		SetCaller(r.Context(), jwtutil.UserInfo{Username: "alice", Principal: jwtutil.PrincipalHuman})
+		SetCaller(r.Context(), jwtutil.KrateoClaims{UserInfo: jwtutil.UserInfo{Username: "alice", Principal: jwtutil.PrincipalHuman}})
 		if _, ok := w.(interface{ Unwrap() http.ResponseWriter }); !ok {
 			t.Errorf("the writer the handler sees does not Unwrap to the original")
 		}

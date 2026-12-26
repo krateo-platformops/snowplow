@@ -58,12 +58,9 @@ const lostAPIEnv = "SNOWPLOW_TEST_LOST_RECORDS_API"
 // lostQueueEnv is how many records the program's queue takes, when it is set.
 const lostQueueEnv = "SNOWPLOW_TEST_LOST_RECORDS_QUEUE"
 
-// TestLostRecordsProgram is the program: main(), until it gets a SIGTERM.
-func TestLostRecordsProgram(t *testing.T) {
-	api := os.Getenv(lostAPIEnv)
-	if api == "" {
-		t.Skip("the process the tests TestLostRecords_* start")
-	}
+// limitQueue gives the program's queue the limit of lostQueueEnv.
+func limitQueue(t *testing.T) {
+	t.Helper()
 	if s := os.Getenv(lostQueueEnv); s != "" {
 		n, err := strconv.Atoi(s)
 		if err != nil {
@@ -71,6 +68,15 @@ func TestLostRecordsProgram(t *testing.T) {
 		}
 		logging.SetQueueOptionsForTest(krateoaudit.WithQueueLimits(krateoaudit.QueueDefaultBytes, n))
 	}
+}
+
+// TestLostRecordsProgram is the program: main(), until it gets a SIGTERM.
+func TestLostRecordsProgram(t *testing.T) {
+	api := os.Getenv(lostAPIEnv)
+	if api == "" {
+		t.Skip("the process the tests TestLostRecords_* start")
+	}
+	limitQueue(t)
 	env.SetTestMode(true)
 	credhttp.SetInClusterConfigForTest(func() (*rest.Config, error) {
 		return &rest.Config{Host: api, BearerToken: "service-account"}, nil

@@ -120,6 +120,8 @@ func TestCall_ARoleBindingsNamesReachNoLogAndNoSpan(t *testing.T) {
 			api, ep := newFakeAPI443(t)
 			api.respond(c.answer, c.answerBody)
 			log, tracer, outputs := captureOutputs(t)
+			bindingInMemory(t, nil)
+			rec := recorder957(t) // the record names them; the lines and spans of the same request don't
 
 			h := c.handler().(*callHandler)
 			h.verbose = true // the wire dump is on
@@ -135,6 +137,9 @@ func TestCall_ARoleBindingsNamesReachNoLogAndNoSpan(t *testing.T) {
 			}
 			if c.sent && c.answer < 300 && w.Code >= 300 {
 				t.Errorf("SETUP: the write was not answered as sent: %d %s", w.Code, w.Body)
+			}
+			if c.sent && oneRecord1298(t, rec).attrs["krateo.audit.access.role_name"] != bindingRole {
+				t.Errorf("SETUP: the record does not name the role: %v", records957(rec))
 			}
 			out := outputs()
 			if c.line == "" {

@@ -56,18 +56,18 @@ func AudienceMismatchCount(class string) int64 {
 
 // rejectToken answers the 401 for a token jwtutil.ValidateWithKeySource
 // refused for the token's own fault, counting an audience mismatch first.
-// ui is what the validator returned with the error (the verified claims on a
+// claims is what the validator returned with the error (the verified claims on a
 // mismatch).
-func rejectToken(w http.ResponseWriter, req *http.Request, ui jwtutil.UserInfo, err error) error {
+func rejectToken(w http.ResponseWriter, req *http.Request, claims jwtutil.KrateoClaims, err error) error {
 	// ErrAudienceMismatch is tested FIRST: plumbing wraps it with
 	// ErrTokenInvalid, so any test of ErrTokenInvalid before it sends the
 	// refusal down the no-row branch.
 	if errors.Is(err, jwtutil.ErrAudienceMismatch) {
-		// The token verified: ui is its signed claims, so it is safe to name.
-		audit.SetCaller(req.Context(), ui)
+		// The token verified: these are its signed claims, so it is safe to name.
+		audit.SetCaller(req.Context(), claims)
 		audit.DenyRoute(req.Context(), audit.DenialAudienceMismatch)
 		class := "unknown"
-		if c, ok := krateoaudit.ParseClaim(ui.ActorPrincipal()); ok {
+		if c, ok := krateoaudit.ParseClaim(claims.ActorPrincipal()); ok {
 			class = string(c)
 		}
 		audienceMismatches.Add(class, 1)

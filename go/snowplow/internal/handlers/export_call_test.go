@@ -21,3 +21,8 @@ func CallWithScopeResolver(resolver func(schema.GroupVersionResource) (bool, err
 		scopeResolver: resolver,
 	}
 }
+
+// CallDryRunWithScopeResolver is CallWithScopeResolver for /call/dry-run.
+func CallDryRunWithScopeResolver(resolver func(schema.GroupVersionResource) (bool, error)) http.Handler {
+	return &callHandler{scopeResolver: resolver, dryRun: true}
+}
