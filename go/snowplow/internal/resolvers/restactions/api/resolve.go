@@ -1082,7 +1082,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 	}
 
 	r.log.Debug("calling api", slog.String("name", id),
-		slog.String("host", redact.URL(call.Endpoint.ServerURL)),
+		slog.String("host", redact.URLOrigin(call.Endpoint.ServerURL)),
 		redact.PathAttr("path", call.Path),
 	)
 
@@ -1312,7 +1312,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 					depth := depthForLog(r.ctx, r.log, dictMu, dict)
 					r.log.Debug("api successfully resolved",
 						slog.String("name", id),
-						slog.String("host", redact.URL(call.Endpoint.ServerURL)),
+						slog.String("host", redact.URLOrigin(call.Endpoint.ServerURL)),
 						redact.PathAttr("path", call.Path),
 						slog.Int("depth", depth),
 						slog.String("dispatch", dispatch),
@@ -1356,7 +1356,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			depth := depthForLog(r.ctx, r.log, dictMu, dict)
 			r.log.Debug("api successfully resolved",
 				slog.String("name", id),
-				slog.String("host", redact.URL(call.Endpoint.ServerURL)),
+				slog.String("host", redact.URLOrigin(call.Endpoint.ServerURL)),
 				redact.PathAttr("path", call.Path),
 				slog.Int("depth", depth),
 				slog.String("dispatch", dispatch),
@@ -1461,7 +1461,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			r.log.Log(r.ctx, failLevel, "api call response failure", slog.String("name", id),
 				slog.String("restaction_namespace", r.opts.RESTActionNamespace),
 				slog.String("restaction_name", r.opts.RESTActionName),
-				slog.String("host", redact.URL(call.Endpoint.ServerURL)),
+				slog.String("host", redact.URLOrigin(call.Endpoint.ServerURL)),
 				redact.PathAttr("path", call.Path),
 				slog.String("dispatch", "internal-rest-config"),
 				// diagnostic for #271. sa_dial is ENDPOINT PROVENANCE only: it
@@ -1514,7 +1514,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		depth := depthForLog(r.ctx, r.log, dictMu, dict)
 		r.log.Debug("api successfully resolved",
 			slog.String("name", id),
-			slog.String("host", redact.URL(call.Endpoint.ServerURL)),
+			slog.String("host", redact.URLOrigin(call.Endpoint.ServerURL)),
 			redact.PathAttr("path", call.Path),
 			slog.Int("depth", depth),
 			slog.String("dispatch", dispatch),
@@ -1581,7 +1581,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 				"api call response failure", slog.String("name", id),
 				slog.String("restaction_namespace", r.opts.RESTActionNamespace),
 				slog.String("restaction_name", r.opts.RESTActionName),
-				slog.String("host", redact.URL(call.Endpoint.ServerURL)),
+				slog.String("host", redact.URLOrigin(call.Endpoint.ServerURL)),
 				redact.PathAttr("path", call.Path),
 				slog.String("dispatch", "discovery"),
 				// diagnostic for #271 (C3 caveat). dispatchViaDiscovery uses the
@@ -1616,7 +1616,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		depth := depthForLog(r.ctx, r.log, dictMu, dict)
 		r.log.Debug("api successfully resolved",
 			slog.String("name", id),
-			slog.String("host", redact.URL(call.Endpoint.ServerURL)),
+			slog.String("host", redact.URLOrigin(call.Endpoint.ServerURL)),
 			redact.PathAttr("path", call.Path),
 			slog.Int("depth", depth),
 			slog.String("dispatch", dispatch),
@@ -1687,7 +1687,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		depth := depthForLog(r.ctx, r.log, dictMu, dict)
 		r.log.Debug("api successfully resolved",
 			slog.String("name", id),
-			slog.String("host", redact.URL(call.Endpoint.ServerURL)),
+			slog.String("host", redact.URLOrigin(call.Endpoint.ServerURL)),
 			redact.PathAttr("path", call.Path),
 			slog.Int("depth", depth),
 			slog.String("dispatch", dispatch),
@@ -1753,7 +1753,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		}
 		r.log.Log(gctx, FailureLogLevel(r.ctx, slog.LevelWarn, stageSiteTarget("stage.branchE", id, call.Path), branchEClass),
 			"branch-E SA-endpoint dial re-gated and failed closed",
-			slog.String("name", id), slog.String("host", redact.URL(call.Endpoint.ServerURL)), redact.PathAttr("path", call.Path),
+			slog.String("name", id), slog.String("host", redact.URLOrigin(call.Endpoint.ServerURL)), redact.PathAttr("path", call.Path),
 			slog.String("sa_regate_origin", rbac.SARegateOrigin(gctx)),
 			slog.String("sa_regate_trigger", rbac.SARegateTrigger(gctx)),
 			slog.String("sa_regate_scope", rbac.SARegateScope(gctx)),
@@ -1765,7 +1765,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		}
 		r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, msg, ownSample(msg), itemErr)
 		r.log.Debug("api resolved (branch-E SA-endpoint dial re-gated, fail-closed)",
-			slog.String("name", id), slog.String("host", redact.URL(call.Endpoint.ServerURL)),
+			slog.String("name", id), slog.String("host", redact.URLOrigin(call.Endpoint.ServerURL)),
 			redact.PathAttr("path", call.Path),
 			slog.String("dispatch", "branch-e-sa-regate-denied"))
 		return nil
@@ -1912,7 +1912,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			errAttr,
 			slog.String("restaction_namespace", r.opts.RESTActionNamespace),
 			slog.String("restaction_name", r.opts.RESTActionName),
-			slog.String("host", redact.URL(call.Endpoint.ServerURL)),
+			slog.String("host", redact.URLOrigin(call.Endpoint.ServerURL)),
 			redact.PathAttr("path", call.Path),
 			// diagnostic for #271 — external/owned-fetch site. sa_dial is
 			// ENDPOINT PROVENANCE only: it reads the SAME marker the dial
@@ -2004,7 +2004,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 	depth := depthForLog(r.ctx, r.log, dictMu, dict)
 	r.log.Debug("api successfully resolved",
 		slog.String("name", id),
-		slog.String("host", redact.URL(call.Endpoint.ServerURL)),
+		slog.String("host", redact.URLOrigin(call.Endpoint.ServerURL)),
 		redact.PathAttr("path", call.Path),
 		slog.Int("depth", depth),
 	)
@@ -2282,7 +2282,7 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 	// collection LIST) and additionally gated on RESOLVER_VERBOSE_WIRE_DUMP
 	// (R1-b: an operator kill-switch, default off). See the worker below.
 	r.log.Debug("resolved endpoint for api call",
-		slog.String("name", id), slog.String("host", redact.URL(ep.ServerURL)),
+		slog.String("name", id), slog.String("host", redact.URLOrigin(ep.ServerURL)),
 		slog.Bool("uaf", uafActive))
 
 	// Build the per-stage call plan from the planned elements: request

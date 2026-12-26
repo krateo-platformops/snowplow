@@ -76,7 +76,7 @@ func warnUnparseableCADelegation(ctx context.Context, ep *endpoints.Endpoint) {
 	}
 	slog.WarnContext(ctx, "endpoints_tls.unparseable_ca_delegated",
 		slog.String("subsystem", "cache"),
-		slog.String("server_url", redact.URL(ep.ServerURL)),
+		slog.String("server_url", redact.URLOrigin(ep.ServerURL)),
 		slog.String("ca_sha256", fp),
 		slog.String("effect", "CertificateAuthorityData is present and this is the endpoint-owned-CA shape, "+
 			"but it is UNPARSEABLE (neither raw PEM nor (double-)base64 PEM) — delegated to plumbing; if "+
