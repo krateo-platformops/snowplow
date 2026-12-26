@@ -58,7 +58,6 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/telemetry/rum"
 	"github.com/krateo-platformops/snowplow/internal/tracing"
 	httpSwagger "github.com/swaggo/http-swagger"
-	"go.opentelemetry.io/otel"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/transport"
@@ -664,8 +663,8 @@ func main() {
 	// every instrumentation site degrades to zero cost. This does NOT touch
 	// the shortid X-Krateo-TraceId correlation id, the stdout->otel_logs log
 	// pipeline, or the newRequestChain() chain below — OTel
-	// coexists with all three. The deferred shutdowns flush the batch
-	// span/metric pipelines on graceful exit; they are no-ops when disabled.
+	// coexists with all three. endTelemetry (deferred below) flushes the
+	// pipelines on graceful exit; the shutdowns are no-ops when disabled.
 	otelCtx := context.Background()
 	// #596: OTel's default error handler uses log.Print, which slog.SetDefault
 	// above turns into an INFO record that LOG_LEVEL=warn drops. Installed
@@ -675,13 +674,11 @@ func main() {
 	if err != nil {
 		log.ErrorContext(otelCtx, "otel tracing setup failed", redact.UpstreamErr(err))
 	}
-	defer func() { _ = traceShutdown(context.Background()) }()
 
 	metricShutdown, err := metrics.Setup(otelCtx, build)
 	if err != nil {
 		log.ErrorContext(otelCtx, "otel metrics setup failed", redact.UpstreamErr(err))
 	}
-	defer func() { _ = metricShutdown(context.Background()) }()
 
 	// D19a — audit logs pipeline. Build the OTLP/HTTP LoggerProvider (same
 	// OTEL_ENABLED gate + endpoint contract, same service.name=snowplow
@@ -696,13 +693,6 @@ func main() {
 	if err != nil {
 		log.ErrorContext(otelCtx, "otel logs setup failed", redact.UpstreamErr(err))
 	}
-	defer func() {
-		// The records that still wait are sent here. The SDK returns what became of
-		// them and tells nobody else.
-		if err := logShutdown(context.Background()); err != nil {
-			otel.Handle(err)
-		}
-	}()
 	if logProvider != nil {
 		// #1291 — the shared writer (github.com/krateo-platformops/audit),
 		// declared as the request writer. Built after metrics.Setup, so its
@@ -1458,6 +1448,13 @@ func main() {
 			cache.SetGlobal(nil)
 		}
 	}()
+	// Deferred after the watcher's Stop, so it runs before it: Stop waits for the
+	// informers without a deadline, and the records must not wait for that. Stop itself
+	// makes no record: it waits only for goroutines of the cache package, and records come
+	// from the handlers and from the write stages of a request (restactions/api
+	// stageRecorded), never from a background refresh. A request that outlived its 30
+	// seconds can still finish during Stop; its record comes too late to be sent.
+	defer endTelemetry(logShutdown, metricShutdown, traceShutdown)
 
 	// 0.30.102 Tag B — readiness-gate safety net. The Tag B block above
 	// flips the Phase1Done gate (immediately when prewarm is off, or
@@ -1632,7 +1629,7 @@ func main() {
 	stop()
 	log.Info("server is shutting down gracefully, press Ctrl+C again to force")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), serverShutdownTime)
 	defer cancel()
 
 	server.SetKeepAlivesEnabled(false)

@@ -34,6 +34,11 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       serviceAccountName: {{ include "snowplow.serviceAccountName" . }}
+      # Until everything is sent, the end takes up to 55 seconds: 30 for the requests being served,
+      # 15 for the audit records that wait, 5 each for metrics and traces
+      # (go/snowplow/shutdown_time.go). The default is for an upgrade that keeps the values
+      # of an older release, which has none; an explicit 0 becomes 75 too.
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds | default 75 }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       {{- with .Values.initContainers }}

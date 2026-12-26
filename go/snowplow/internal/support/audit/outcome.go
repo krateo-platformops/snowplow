@@ -88,7 +88,11 @@ const (
 	DenialTemplateError            = krateoaudit.DenialReasonTemplateError
 	DenialSessionCredentialMissing = krateoaudit.DenialReasonSessionCredentialMissing
 	DenialStepUpRequired           = krateoaudit.DenialReasonStepUpRequired
-	DenialInvalidRequest           = krateoaudit.DenialReasonInvalidRequest
+	// DenialSessionEnded: the person's sign-in was ended after the token was
+	// issued (#1934; on snowplow's actions since audit v0.31.0, except
+	// restaction.dryRun).
+	DenialSessionEnded   = krateoaudit.DenialReasonSessionEnded
+	DenialInvalidRequest = krateoaudit.DenialReasonInvalidRequest
 	// DenialRBACNotAllowed: snowplow's own RBAC evaluation refused the
 	// verified caller before its handler ran (audit v0.13.0).
 	DenialRBACNotAllowed = krateoaudit.DenialReasonRbacNotAllowed

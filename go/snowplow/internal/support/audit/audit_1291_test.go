@@ -230,7 +230,7 @@ func TestAudit1291_C_RecordShapesConform(t *testing.T) {
 		Outcome: OutcomeSuccess, StatusCode: http.StatusOK,
 		Group: "templates.krateo.io", Version: "v1", Resource: "restactions", ObjectName: "ra", Namespace: "team-a"}
 	cluster := Event{Action: "call", HTTPMethod: http.MethodDelete, Verb: "delete", Outcome: OutcomeSuccess, StatusCode: http.StatusOK,
-		Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterroles", ObjectName: "r", ObjectUID: "u"}
+		Group: "storage.k8s.io", Version: "v1", Resource: "storageclasses", ObjectName: "r", ObjectUID: "u"}
 	req := httptest.NewRequest(http.MethodPost, "/call?name=demo", nil)
 	req.Header.Set("User-Agent", "ua-1291")
 	for name, ev := range map[string]Event{"call": callEvent1291(), "call.dryRun": dry, "stage.endpoint": stage, "export": export, "cluster": cluster} {

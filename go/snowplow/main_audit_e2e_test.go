@@ -405,12 +405,11 @@ func TestAudit_E2E_C_TheLoginsOwnRefusalsAreOneRowEach(t *testing.T) {
 		{"the caller's step-up Secret holds no credential", e2eLogin{groups: stepUp, seed: []string{credsecret.StepUpNames(e2eUser)[0]}, stripped: true},
 			http.StatusUnauthorized, krateoaudit.OutcomeDenied, audit.DenialStepUpRequired, audit.MessageRefused},
 		// #1934: the person's sign-in was ended after the token was issued.
-		// session_ended is bound to authn's own actions in the audit schema, so
-		// the reason is the missing credential's, for a step-up token too.
+		// The reason is session_ended (audit v0.31.0), for a step-up token too.
 		{"the caller's sign-in was ended", e2eLogin{groups: []string{"devs"}, seed: []string{credsecret.SessionNames(e2eUser)[0]}, ended: true},
-			http.StatusUnauthorized, krateoaudit.OutcomeDenied, audit.DenialSessionCredentialMissing, audit.MessageRefused},
+			http.StatusUnauthorized, krateoaudit.OutcomeDenied, audit.DenialSessionEnded, audit.MessageRefused},
 		{"the caller's sign-in was ended, a step-up token", e2eLogin{groups: stepUp, seed: []string{credsecret.StepUpNames(e2eUser)[0]}, ended: true},
-			http.StatusUnauthorized, krateoaudit.OutcomeDenied, audit.DenialSessionCredentialMissing, audit.MessageRefused},
+			http.StatusUnauthorized, krateoaudit.OutcomeDenied, audit.DenialSessionEnded, audit.MessageRefused},
 		{"the credential read refused (403)", e2eLogin{groups: []string{"devs"}, secretStatus: http.StatusForbidden},
 			http.StatusInternalServerError, krateoaudit.OutcomeFailure, "", audit.MessageCredentialUnreadable},
 		{"the credential read failed (500)", e2eLogin{groups: []string{"devs"}, secretStatus: http.StatusInternalServerError},

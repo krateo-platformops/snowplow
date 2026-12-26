@@ -180,7 +180,8 @@ The chart wires **livenessProbe → `/health`**, **startupProbe → `/health`**
   which never drops one: a record missing a key (its actor included) is
   emitted marked `krateo.audit.incomplete`, and each marker is counted in
   `krateo.audit.records.incomplete{marker}` on OTLP, mirrored at `/debug/vars`
-  as `snowplow_audit_incomplete_total{<marker>}`. A sent RESTAction write stage
+  as `snowplow_audit_incomplete_total{<marker>}`. A record that could not be sent
+  is counted in `krateo.audit.queue.not_sent{reason}` on OTLP. A sent RESTAction write stage
   that gets no record, because the apiserver only evaluated it and stored
   nothing (an access review, #1304), is counted in
   `snowplow_audit_stage_skipped_total{reason}` (`nothing_stored`), on OTLP and at
@@ -1859,8 +1860,12 @@ Lines that say less than their error does:
 |---|---|
 | `api stage had per-item errors (continuing)` (DEBUG) | `failed_items`, the number of items that failed, and `err` of the first one in item order (the group, or the string of an own fault). Most failures also have a line of their own at the place they happen (`api call response failure`, `in-process resolve failed` and others); a write that a dry run does not execute has none |
 | `SelfSubjectAccessReviews result` (DEBUG, cache off) | `verb`, `group`, `resource`, `namespace`, `name` (`[redacted]` for a person's credential Secret), `path`, `allowed`, `denied`, and a keyed digest of the two texts an authorizer may add (`reason_digest`, `evaluation_error_digest`) |
-| `otel export/sdk error` (WARN) | what failed, without the collector's answer, which can quote what was sent: a failed dial, an ended context, `the collector at <url> answered 404 Not Found`, or `the collector rejected 3 logs` (**3 audit records are lost**; `spans` and `metric data points` likewise). Any other text is withheld and given as a digest |
-| `otel sdk warning`, `otel sdk error` (WARN) | the SDK's own constant text in `what`, and those of its values that are numbers. `"what":"dropped log records","dropped":N` means that **N audit records are lost**: the collector did not take them in time and the queue was full |
+| `otel export/sdk error` (WARN) | what failed, without the collector's answer, which can quote what was sent: a failed dial, an ended context, `the collector at <url> answered 404 Not Found`, or `the collector rejected 3 spans` (`metric data points` likewise; rejected audit records have the line `audit records were not sent`). Any other text is withheld and given as a digest |
+| `otel sdk warning`, `otel sdk error` (WARN) | the SDK's own constant text in `what`, and those of its values that are numbers. |
+| `OTLP export failed` (WARN) | `signal` (`audit`), `failed_for_seconds` and `err`: the collector does not take the audit records. They wait and are sent again. Written when it begins, then at most once an hour while that failure lasts; a collector that answers 503 and 200 in turn gives a pair of lines each time. A refusal (400, 401, 404) is not among these |
+| `OTLP export works again` (WARN) | `signal` (`audit`) and `failed_for_seconds`: the end of the line above |
+| `audit records were not sent` (WARN) | `count`, `reason` (`queue_full`, `refused`, `too_large`, `shutdown`), `metric`, the name of the metric that counts the same, and for `refused` and `too_large` the last refusal in `err`. **These audit records are lost**; see "Records that cannot be sent are counted" in [audit-coverage.md](audit-coverage.md) |
+| `audit queue: records could not be sent before shutdown` (WARN) | `count`, `reason` and `metric`, at the end of the process |
 
 #### What client-go logs (#1684)
 

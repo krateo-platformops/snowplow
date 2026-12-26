@@ -20,6 +20,8 @@ package audit
 //      drive the real sites (handlers, the RESTAction stage).
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -27,7 +29,10 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
+	krateoaudit "github.com/krateo-platformops/audit"
+	"github.com/krateo-platformops/plumbing/jwtutil"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/log/logtest"
 )
@@ -241,11 +246,17 @@ func TestWrittenObject957_D_AuditCoverageDocNamesEveryAttribute(t *testing.T) {
 	e.Emit(ctx, ev)
 	ev.Resource, ev.Namespace, ev.ServerAddress = "", "", "render.example"
 	e.Emit(ctx, ev)
+	// What a record has only when something was too long for it, and the record of a gap.
+	big := callEvent1291()
+	big.ContentSHA256 = strings.Repeat("a", krateoaudit.MaxValueBytes+1)
+	e.Emit(userCtx(jwtutil.UserInfo{Username: "alice", Groups: numbered(5000, func(i int) string { return fmt.Sprintf("group-%04d", i) })}), big)
+	e.Emit(context.Background(), krateoaudit.GapEvent(krateoaudit.Gap{Count: 1, First: time.Now(), Last: time.Now(), Reason: krateoaudit.GapRefused}))
 
 	keys := docKeys957(rec)
 	for _, must := range []string{"k8s.object.uid", "k8s.object.generation", "k8s.object.resource_version", "krateo.audit.incomplete",
 		AttrSourceIPs, AttrUserAgent, AttrRequestURI, "krateo.audit.on_behalf_of.user.name", "krateo.audit.delegation",
-		"krateo.audit.preview", "http.request.method_original", "server.address", "krateo.audit.dry_run"} {
+		"krateo.audit.preview", "http.request.method_original", "server.address", "krateo.audit.dry_run",
+		krateoaudit.KeyObjectScope, "krateo.audit.user.roles_count", "krateo.audit.left_out_bytes", krateoaudit.KeyGapCount, krateoaudit.KeyGapReason} {
 		if !keys[must] {
 			t.Fatalf("precondition: the records do not carry %s (got %v)", must, keys)
 		}

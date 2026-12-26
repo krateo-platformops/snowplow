@@ -113,7 +113,7 @@ func TestAudit4_1257_D_C_TheRecordNamesTheObjectTheApiserverResolved(t *testing.
 		{"a # in the name stays in the name", Call, http.MethodDelete, "apiVersion=v1&resource=configmaps&namespace=default&name=" + url.QueryEscape("cm#x"), false},
 		{"a space in the name", Call, http.MethodPatch, "apiVersion=v1&resource=configmaps&namespace=default&name=" + url.QueryEscape("cm x"), false},
 		{"a colon in a cluster-scoped name", func() http.Handler { return CallWithScopeResolver(clusterScoped1257) }, http.MethodPut,
-			"apiVersion=rbac.authorization.k8s.io/v1&resource=clusterroles&name=" + url.QueryEscape("system:viewer"), false},
+			"apiVersion=certificates.k8s.io/v1&resource=certificatesigningrequests&name=" + url.QueryEscape("system:viewer"), false},
 		{"a ? in the namespace", Call, http.MethodPut, "apiVersion=v1&resource=configmaps&namespace=" + url.QueryEscape("ns?x") + "&name=cm-x", false},
 		{"dry run, a ? in the name", CallDryRun, http.MethodPut, "apiVersion=v1&resource=configmaps&namespace=default&name=" + url.QueryEscape("cm-x?dryRun=None"), true},
 		// F3 (#1379 review): a namespace is named by its own name.

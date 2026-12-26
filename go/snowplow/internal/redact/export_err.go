@@ -54,6 +54,10 @@ func ExportErr(err error) slog.Attr {
 	case m != nil:
 		code, _ := strconv.Atoi(m[2])
 		return OwnSample("the collector at " + URL(m[1]) + " answered " + m[2] + " " + http.StatusText(code)).LogAttr()
+	case strings.HasPrefix(text, retriedExport):
+		// No words of the exporter's own retry before it: whoever called it tries again
+		// (the audit queue).
+		return OwnSample("the collector answered 429, 502, 503 or 504").LogAttr()
 	case strings.Contains(text, retriedExport):
 		return OwnSample("the collector answered 429, 502, 503 or 504, and the time to try again ran out").LogAttr()
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):

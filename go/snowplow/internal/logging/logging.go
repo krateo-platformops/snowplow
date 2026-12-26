@@ -78,11 +78,13 @@ func logsEnabled() bool {
 // Enabled reports whether the audit-log pipeline resolves to enabled.
 func Enabled() bool { return logsEnabled() }
 
-// Setup wires an OTLP/HTTP log exporter and a batch LoggerProvider carrying
-// the shared otelresource.Build resource (identical to the TracerProvider's
+// Setup wires an OTLP/HTTP log exporter and a LoggerProvider with the audit
+// queue (queue.go), carrying the shared otelresource.Build resource (identical to the TracerProvider's
 // and MeterProvider's, so logs, spans and metrics agree on service.version). It returns the
 // provider — from which callers obtain a log.Logger for the audit emitter —
-// and a shutdown to flush on exit.
+// and a shutdown that sends what waits, for as long as its context lasts, and
+// counts the rest. Give it a deadline: without one it lasts as long as the
+// collector is away.
 //
 // When the gate is off it returns (nil, no-op, nil): the caller gets a nil
 // provider and the audit emitter is a no-op (off-path byte-identical).
@@ -100,7 +102,10 @@ func Setup(ctx context.Context, build string) (*sdklog.LoggerProvider, ShutdownF
 	// given and the exporter applies EnvOTLPLogsEndpoint as the OTLP spec says,
 	// as it is ("/" when the URL has no path), http or https by its scheme.
 	// Empty counts as not set, for the exporter too.
-	opts := []otlploghttp.Option{}
+	//
+	// The queue repeats a request that has to be repeated (queue.go), so the
+	// exporter does not repeat it too.
+	opts := []otlploghttp.Option{otlploghttp.WithRetry(otlploghttp.RetryConfig{Enabled: false})}
 	if env.String(EnvOTLPLogsEndpoint, "") == "" {
 		if ep := env.String(EnvOTLPEndpoint, ""); ep != "" {
 			opts = append(opts, otlploghttp.WithEndpointURL(otelresource.SignalEndpointURL(ep, otelresource.LogsPath)))
@@ -121,10 +126,6 @@ func Setup(ctx context.Context, build string) (*sdklog.LoggerProvider, ShutdownF
 		return nil, noop, err
 	}
 
-	lp := sdklog.NewLoggerProvider(
-		sdklog.WithResource(res),
-		sdklog.WithProcessor(sdklog.NewBatchProcessor(sizedExporter{Exporter: exp, max: maxRequestBytes})),
-	)
-
+	lp := newProvider(exp, sdklog.WithResource(res))
 	return lp, lp.Shutdown, nil
 }

@@ -55,6 +55,20 @@ func TestExportErr_NeverLogsTheCollectorsAnswer(t *testing.T) {
 	}
 }
 
+// The exporter that repeats a request itself says when it gives up. The one of the audit
+// queue does not repeat it: the queue does, so nothing ran out.
+func TestExportErr_SaysThatTheTimeRanOutOnlyWhenItDid(t *testing.T) {
+	busy := errors.New("retry-able request failure: body: busy")
+	for err, want := range map[error]string{
+		busy: "the collector answered 429, 502, 503 or 504",
+		fmt.Errorf("traces export: max retry time elapsed: %w", busy): "the collector answered 429, 502, 503 or 504, and the time to try again ran out",
+	} {
+		if got := ExportErr(err).Value.String(); got != want {
+			t.Errorf("RED: %q, want %q", got, want)
+		}
+	}
+}
+
 // A client library copies an API server's text into its own error with %v. What
 // is left on the line: a Status as its group, a failed dial, an ended context or
 // connection, and of anything else the type and a digest.

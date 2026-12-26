@@ -1,31 +1,36 @@
 package audit
 
 import (
+	"compress/gzip"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
-	"time"
 	"unicode/utf8"
 
 	krateoaudit "github.com/krateo-platformops/audit"
+	"github.com/krateo-platformops/audit/audittest"
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/jwtutil"
-	"github.com/krateo-platformops/snowplow/internal/support/otlpsize"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/log"
+	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
 	"go.opentelemetry.io/otel/log/logtest"
+	sdklog "go.opentelemetry.io/otel/sdk/log"
 )
 
 // Each text field of the Event, the caller and the request are too long in turn, in
-// characters of four bytes that do not end at the limit. Whatever the shared writer
-// makes of it, no text on the record is longer than the limit or ends inside a
-// character, and the body names exactly the keys that were cut.
+// characters of four bytes that do not end at the limit. No text on the record is
+// longer than the limit or ends inside a character, and a record with a part of a text
+// is marked: name_cut for a name, value_length for anything else. A text that is not on
+// it at all is marked only when its length was the reason, and then its length is there.
+// A list that lacks its long entry is marked value_left_out alone, without a length: that
+// is for a value that is not on the record at all.
 func TestValueLength_EveryTextValueOfARecord(t *testing.T) {
 	long := "a" + strings.Repeat("😀", 2000) // 8001 bytes; 4096 is inside a character
 	kept := long[:4093]
@@ -56,7 +61,8 @@ func TestValueLength_EveryTextValueOfARecord(t *testing.T) {
 		Act: &jwtutil.Actor{Sub: long, Principal: jwtutil.PrincipalAgent}}}
 	cases["the request"] = record{ui: alice, uri: long}
 
-	values := map[string]attribute.Value{} // every value that was cut
+	values, marked := map[string]attribute.Value{}, map[string][]string{} // every value that was cut, and the marks of its record
+	lacking, gone := map[string]bool{}, map[string]bool{}                 // the fields whose list lacks its long entry, and those that are not there
 	for name, c := range cases {
 		req := httptest.NewRequest(http.MethodPost, "/call", nil)
 		req.URL.RawQuery = c.uri
@@ -67,86 +73,156 @@ func TestValueLength_EveryTextValueOfARecord(t *testing.T) {
 		if len(recs) != 1 {
 			t.Fatalf("%s: %d records, want 1", name, len(recs))
 		}
-		text, said := shortened(recs[0].Body.AsString())
-		if name == "Message" && (text != kept || said["message"] != "8001") {
-			t.Errorf("RED: the body has %d bytes of a long message and says %v", len(text), said)
+		marks, cut, short, leftOut := sizeMarks(recs[0].Attributes), name == "Message", false, int64(-1) // -1: the key is not there
+		if body := recs[0].Body.AsString(); name == "Message" && body != kept {
+			t.Errorf("RED: the body has %d bytes of a long message, want %d", len(body), len(kept))
 		}
-		delete(said, "message")
 		for _, kv := range recs[0].Attributes {
-			k := string(kv.Key)
-			texts, had := []string{kv.Value.AsString()}, ""
+			k, texts, most := string(kv.Key), []string{kv.Value.AsString()}, krateoaudit.MaxValueBytes
 			if kv.Value.Type() == attribute.STRINGSLICE {
-				texts = kv.Value.AsStringSlice()
+				texts, most = kv.Value.AsStringSlice(), krateoaudit.MaxAccessEntryBytes
+				short = short || slices.Equal(texts, []string{"short"}) // the long one is left out
+			}
+			if k == keyLeftOutBytes {
+				leftOut = kv.Value.AsInt64()
 			}
 			for _, s := range texts {
-				if len(s) > 4096 || !utf8.ValidString(s) {
-					t.Errorf("RED: %s: %s has %d bytes, valid UTF-8: %t; want at most 4096 of whole characters", name, k, len(s), utf8.ValidString(s))
+				if len(s) > most || !utf8.ValidString(s) {
+					t.Errorf("RED: %s: %s has %d bytes, valid UTF-8: %t; want at most %d of whole characters", name, k, len(s), utf8.ValidString(s), most)
 				}
-				if len(s) > 4096-utf8.UTFMax {
-					values[k] = kv.Value
-					had = "the bytes it had"
-					if kv.Value.Type() == attribute.STRINGSLICE {
-						had = fmt.Sprint(len(texts))
-					} else if n, _ := strconv.Atoi(said[k]); n >= len(long) {
-						had = said[k]
-					}
+				if strings.Contains(s, long[:201]) {
+					values[k], marked[k], cut = kv.Value, marks, true
 				}
 			}
-			if said[k] != had {
-				t.Errorf("RED: %s: the body says %q of %s, want %q", name, said[k], k, had)
-			}
-			delete(said, k)
 		}
-		if len(said) > 0 {
-			t.Errorf("RED: %s: the body names keys the record does not have: %v", name, said)
+		if cut && len(marks) == 0 {
+			t.Errorf("RED: %s: a value is not whole, and nothing says so", name)
 		}
+		if short && !slices.Equal(marks, []string{markerValueLeftOut}) {
+			t.Errorf("RED: %s: the list lacks its long entry, and the record is marked %v, want %s alone", name, marks, markerValueLeftOut)
+		}
+		left, length := slices.Contains(marks, markerValueLeftOut), int64(-1)
+		if left && !short {
+			length = int64(len(long))
+		}
+		if leftOut != length {
+			t.Errorf("RED: %s: marked %v, and %s is %d, want %d (-1: no such key): only a value that is not there at all has its length there", name, marks, keyLeftOutBytes, leftOut, length)
+		}
+		if len(marks) > 0 && !cut && !left {
+			t.Errorf("RED: %s: marked %v, and every value is whole", name, marks)
+		}
+		lacking[name], gone[name] = short, left && !short
+	}
+	// Both ways to leave something out were seen.
+	if !lacking["ChangedFields"] || !lacking["RequiredActions"] || !gone["ContentSHA256"] {
+		t.Errorf("RED: a list without its long entry: ChangedFields %t, RequiredActions %t; a hash that is not there: %t; want all three", lacking["ChangedFields"], lacking["RequiredActions"], gone["ContentSHA256"])
 	}
 	// The values themselves, so that the loop above did not look at short ones only.
-	for k, want := range map[string]string{
-		krateoaudit.KeyUserName:           kept,
-		krateoaudit.KeyLegacyEndUserID:    kept,
-		krateoaudit.KeyOnBehalfOf:         kept,
-		krateoaudit.KeyAction:             kept,
-		krateoaudit.KeyVerb:               kept,
-		krateoaudit.KeyNamespace:          kept,
-		krateoaudit.KeyObjectResource:     kept,
-		krateoaudit.KeyObjectName:         kept,
-		krateoaudit.KeyHTTPMethodOriginal: kept,
-		krateoaudit.KeyRESTActionName:     kept,
-		krateoaudit.KeyURLPath:            kept,
-		krateoaudit.KeyServerAddress:      kept,
-		"k8s.resource.name":               kept, // the v0.3 key beside the object's name
-		krateoaudit.KeyRequestURI:         ("/call?" + long)[:4095],
+	// What else than a person, an object, a host and a path says what was done to what has
+	// up to 256 bytes, and is marked as a name. Every other text has up to 4096.
+	const name, text, some = krateoaudit.MarkerNameCut, krateoaudit.MarkerValueLength, "a beginning"
+	for k, want := range map[string][2]string{
+		krateoaudit.KeyUserName:           {kept, name},
+		krateoaudit.KeyLegacyEndUserID:    {kept, name},
+		krateoaudit.KeyOnBehalfOf:         {kept, name},
+		krateoaudit.KeyAction:             {some, name},
+		krateoaudit.KeyVerb:               {some, name},
+		krateoaudit.KeyNamespace:          {some, name},
+		krateoaudit.KeyObjectResource:     {some, name},
+		krateoaudit.KeyObjectName:         {kept, name},
+		krateoaudit.KeyHTTPMethodOriginal: {kept, text},
+		krateoaudit.KeyRESTActionName:     {kept, name},
+		krateoaudit.KeyURLPath:            {kept, text},
+		krateoaudit.KeyServerAddress:      {kept, name},
+		"k8s.resource.name":               {kept, name}, // the v0.3 key beside the object's name
+		krateoaudit.KeyRequestURI:         {("/call?" + long)[:4095], text},
 	} {
-		if s := values[k].AsString(); s != want {
-			t.Errorf("%s has %d bytes, want the first %d of what was given", k, len(s), len(want))
+		if s := values[k].AsString(); want[0] == some && (len(s) < 253 || !strings.HasPrefix(long, s)) || want[0] != some && s != want[0] {
+			t.Errorf("RED: %s has %d bytes, want the beginning of what was given: %.60q", k, len(s), want[0])
+		}
+		if !slices.Contains(marked[k], want[1]) {
+			t.Errorf("RED: %s was cut and its record is marked %v, want %s", k, marked[k], want[1])
 		}
 	}
-	if v := values[krateoaudit.KeyUserRoles].AsStringSlice(); !slices.Equal(v, []string{"devs", kept}) {
-		t.Errorf("%s: %d entries, want devs and the first 4093 bytes of the other", krateoaudit.KeyUserRoles, len(v))
-	}
 	if v := values[krateoaudit.KeyDelegation].AsStringSlice(); len(v) != 2 {
-		t.Errorf("%s: %d entries, want 2", krateoaudit.KeyDelegation, len(v))
+		t.Errorf("RED: %s: %d entries, want 2", krateoaudit.KeyDelegation, len(v))
+	}
+	if v := values[krateoaudit.KeyUserRoles].AsStringSlice(); len(v) != 2 || !slices.Contains(marked[krateoaudit.KeyUserRoles], name) {
+		t.Errorf("RED: %s: %d entries and the marks %v, want both groups, the long one cut, and %s", krateoaudit.KeyUserRoles, len(v), marked[krateoaudit.KeyUserRoles], name)
 	}
 }
 
-// shortened is a record's body without its mark, and what the mark says: each key
-// with what it had.
-func shortened(body string) (text string, said map[string]string) {
-	said = map[string]string{}
-	i := strings.LastIndex(body, "(value_length: ")
-	if i < 0 {
-		return body, said
+// What a record says about what is not whole, beside the marks with a constant.
+const (
+	markerValueLeftOut = "value_left_out"
+	markerRolesCut     = "roles_cut"
+	keyLeftOutBytes    = "krateo.audit.left_out_bytes"
+	keyRolesCount      = "krateo.audit.user.roles_count"
+)
+
+// sizeMarks are the marks of a record that say that something was too long for it.
+func sizeMarks(attrs []attribute.KeyValue) []string {
+	var out []string
+	for _, kv := range attrs {
+		if string(kv.Key) != krateoaudit.KeyIncomplete {
+			continue
+		}
+		for _, m := range strings.Split(kv.Value.AsString(), ",") {
+			switch m {
+			case krateoaudit.MarkerValueLength, krateoaudit.MarkerNameCut, krateoaudit.MarkerSourceIPsCut, markerValueLeftOut, markerRolesCut:
+				out = append(out, m)
+			}
+		}
 	}
-	for _, e := range strings.Split(strings.TrimSuffix(body[i+len("(value_length: "):], ")"), ", ") {
-		k, n, _ := strings.Cut(e, " ")
-		said[k] = n
-	}
-	return strings.TrimSuffix(body[:i], " "), said
+	return out
 }
 
-// sourceIPsOf is what the record of a request with these header lines says.
-func sourceIPsOf(t *testing.T, realIP string, forwarded ...string) (ips []string, said string) {
+// A name at the limit is on the record as it is, with no mark; one byte more is cut and
+// marked, on the v0.3 key too.
+func TestValueLength_AtTheLimit(t *testing.T) {
+	full := strings.Repeat("x", krateoaudit.MaxValueBytes)
+	for name, want := range map[string][]string{full: nil, full + "x": {krateoaudit.MarkerNameCut}} {
+		ev := callEvent1291()
+		ev.ObjectName = name
+		r := record1291(t, served1291(userCtx(jwtutil.UserInfo{Username: "alice"})), ev)
+		got := attrMap1291(t, r)
+		if got[krateoaudit.KeyObjectName].AsString() != full || got["k8s.resource.name"].AsString() != full {
+			t.Errorf("RED: of a name of %d bytes the record has %d and %d", len(name), len(got[krateoaudit.KeyObjectName].AsString()), len(got["k8s.resource.name"].AsString()))
+		}
+		if marks := sizeMarks(audittest.Attributes(r.Only(t))); !slices.Equal(marks, want) {
+			t.Errorf("RED: a name of %d bytes: the record is marked %v, want %v", len(name), marks, want)
+		}
+	}
+}
+
+// An entry of a list with no rule of its own is on the record up to the limit; one byte
+// more and it is not there: the list says so, and has no length.
+func TestValueLength_AnEntryOfAList(t *testing.T) {
+	full := strings.Repeat("x", krateoaudit.MaxAccessEntryBytes)
+	for entry, want := range map[string]struct{ list, marks []string }{
+		full:       {[]string{"short", full}, nil},
+		full + "x": {[]string{"short"}, []string{markerValueLeftOut}},
+	} {
+		ev := callEvent1291()
+		ev.ChangedFields, ev.RequiredActions = []string{"short", entry}, []string{"short", entry}
+		r := record1291(t, served1291(userCtx(jwtutil.UserInfo{Username: "alice"})), ev)
+		got := attrMap1291(t, r)
+		for _, k := range []string{krateoaudit.KeyChangedFields, krateoaudit.KeyRequiredActions} {
+			if list := got[k].AsStringSlice(); !slices.Equal(list, want.list) {
+				t.Errorf("RED: %s, an entry of %d bytes: %d entries on the record, want %d", k, len(entry), len(list), len(want.list))
+			}
+		}
+		if marks := sizeMarks(audittest.Attributes(r.Only(t))); !slices.Equal(marks, want.marks) {
+			t.Errorf("RED: an entry of %d bytes: the record is marked %v, want %v", len(entry), marks, want.marks)
+		}
+		if _, there := got[keyLeftOutBytes]; there {
+			t.Errorf("RED: an entry of %d bytes: %s is there, and both lists are too", len(entry), keyLeftOutBytes)
+		}
+	}
+}
+
+// sourceIPsOf is what the record of a request with these header lines says, and its size marks.
+func sourceIPsOf(t *testing.T, realIP string, forwarded ...string) (ips, marks []string) {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/call", nil)
 	req.RemoteAddr = "192.0.2.1:4000"
@@ -167,8 +243,7 @@ func sourceIPsOf(t *testing.T, realIP string, forwarded ...string) (ips []string
 			ips = kv.Value.AsStringSlice()
 		}
 	}
-	_, all := shortened(recs[0].Body.AsString())
-	return ips, all[AttrSourceIPs]
+	return ips, sizeMarks(recs[0].Attributes)
 }
 
 // addresses is n different addresses.
@@ -180,8 +255,9 @@ func addresses(n int) []string {
 	return out
 }
 
-// The record has the last 32 source addresses in their order, the peer's last, and
-// says how many there were.
+// The record has the last 32 source addresses in their order, the peer's last, and is
+// marked when there were more. Only the end of a long header reaches the shared writer,
+// which cuts and marks: what snowplow does not hand over must be marked too.
 func TestValueLength_SourceIPs(t *testing.T) {
 	const peer = "192.0.2.1"
 	some, many := addresses(40), addresses(36_000)
@@ -207,27 +283,28 @@ func TestValueLength_SourceIPs(t *testing.T) {
 		realIP    string
 		forwarded []string
 		want      []string
-		said      string
+		cut       bool
 	}{
-		"none":                               {"", nil, []string{peer}, ""},
-		"31 and the peer":                    {"", []string{strings.Join(some[:31], ",")}, append(slices.Clone(some[:31]), peer), ""},
-		"32 and the peer":                    {"", []string{strings.Join(some[:32], ",")}, append(slices.Clone(some[1:32]), peer), "33"},
-		"32, the peer the last":              {"", []string{strings.Join(append(slices.Clone(some[:31]), peer), " , ")}, append(slices.Clone(some[:31]), peer), ""},
-		"31, X-Real-Ip and the peer":         {some[39], []string{strings.Join(some[:31], ",")}, append(slices.Clone(some[1:31]), some[39], peer), "33"},
-		"what is no address is not an entry": {"", []string{"unknown,," + strings.Join(some[:31], ",_x,") + ","}, append(slices.Clone(some[:31]), peer), ""},
-		"410,000 bytes in one line":          {"", []string{line}, append(slices.Clone(many[len(many)-31:]), peer), fmt.Sprint(inLine + 1)},
-		"410,000 bytes in 90 lines":          {"", lines, append(slices.Clone(first[len(first)-31:]), peer), fmt.Sprint(per + 1)}, // the apiserver's rule: the first line
-		"the shortest":                       {"", []string{small}, append(slices.Repeat([]string{"::1"}, 31), peer), "102501"},
-		"the longest":                        {"", []string{strings.Join(widest, ",")}, append(slices.Clone(widest[:31]), peer), "41"},
-		"410,000 bytes and no address":       {"", []string{strings.Repeat(",x", 205_000)}, []string{peer}, ""},
-		"one address before 410,000 bytes":   {"", []string{some[0] + strings.Repeat(",x", 205_000)}, []string{some[0], peer}, ""},
+		"none":                               {"", nil, []string{peer}, false},
+		"31 and the peer":                    {"", []string{strings.Join(some[:31], ",")}, append(slices.Clone(some[:31]), peer), false},
+		"32 and the peer":                    {"", []string{strings.Join(some[:32], ",")}, append(slices.Clone(some[1:32]), peer), true},
+		"32, the peer the last":              {"", []string{strings.Join(append(slices.Clone(some[:31]), peer), " , ")}, append(slices.Clone(some[:31]), peer), false},
+		"33, the peer the last":              {"", []string{strings.Join(append(slices.Clone(some[:32]), peer), ",")}, append(slices.Clone(some[1:32]), peer), true},
+		"31, X-Real-Ip and the peer":         {some[39], []string{strings.Join(some[:31], ",")}, append(slices.Clone(some[1:31]), some[39], peer), true},
+		"what is no address is not an entry": {"", []string{"unknown,," + strings.Join(some[:31], ",_x,") + ","}, append(slices.Clone(some[:31]), peer), false},
+		"410,000 bytes in one line":          {"", []string{line}, append(slices.Clone(many[len(many)-31:]), peer), true},
+		"410,000 bytes in 90 lines":          {"", lines, append(slices.Clone(first[len(first)-31:]), peer), true}, // the apiserver's rule: the first line
+		"the shortest":                       {"", []string{small}, append(slices.Repeat([]string{"::1"}, 31), peer), true},
+		"the longest":                        {"", []string{strings.Join(widest, ",")}, append(slices.Clone(widest[:31]), peer), true},
+		"410,000 bytes and no address":       {"", []string{strings.Repeat(",x", 205_000)}, []string{peer}, false},
+		"one address before 410,000 bytes":   {"", []string{some[0] + strings.Repeat(",x", 205_000)}, []string{some[0], peer}, false},
 	} {
-		got, said := sourceIPsOf(t, c.realIP, c.forwarded...)
+		got, marks := sourceIPsOf(t, c.realIP, c.forwarded...)
 		if !slices.Equal(got, c.want) {
 			t.Errorf("RED: %s: %d addresses %q, want %d %q", name, len(got), got[:min(len(got), 40)], len(c.want), c.want)
 		}
-		if said != c.said {
-			t.Errorf("RED: %s: the body says %q, want %q", name, said, c.said)
+		if cut := slices.Equal(marks, []string{krateoaudit.MarkerSourceIPsCut}); cut != c.cut || !cut && len(marks) > 0 {
+			t.Errorf("RED: %s: the record is marked %v, want %s: %t", name, marks, krateoaudit.MarkerSourceIPsCut, c.cut)
 		}
 		if n := len(strings.Join(got, ",")); n > 2048 {
 			t.Errorf("RED: %s: the addresses have %d bytes, want at most 2048", name, n)
@@ -237,134 +314,140 @@ func TestValueLength_SourceIPs(t *testing.T) {
 	// Only the end of the header is parsed.
 	r := &receivedRequest{remoteAddr: "192.0.2.1:4000", forwardedFor: small}
 	if n := testing.AllocsPerRun(5, func() { _ = r.facts() }); n > 1000 {
-		t.Errorf("RED: reading 102,500 addresses took %.0f allocations, want those of 32", n)
+		t.Errorf("RED: reading 102,500 addresses took %.0f allocations, want those of 33", n)
 	}
 }
 
-// A record over the size limit loses the ends of its largest values, and the source
-// IPs their beginning, until it fits; the rest of it stays.
-func TestValueLength_ARecordOverTheLimitIsShortened(t *testing.T) {
-	ips := addresses(30_000)
-	groups := slices.Repeat([]string{"a"}, 200_000)
-	var r log.Record
-	r.SetEventName("audit")
-	r.SetBody(attribute.StringValue("done"))
-	r.AddAttributes(attribute.String(krateoaudit.KeyUserName, "alice"), attribute.StringSlice(krateoaudit.KeyUserRoles, groups),
-		attribute.StringSlice(AttrSourceIPs, ips), attribute.String(AttrRequestURI, "/call"))
-	rec := logtest.NewRecorder()
-	boundedValues{Logger: rec.Logger("test")}.Emit(context.Background(), r)
-	recs := flattenRecords(rec.Result())
-	if len(recs) != 1 {
-		t.Fatalf("RED: %d records, want 1", len(recs))
+// The largest records snowplow can make: a caller through eight services, each name as
+// long as an identity provider allows (255 characters of three bytes), 3,000 groups, and
+// everything a request can name longer than a record holds it. Each is within the limit,
+// marked, and says who, for whom, what, the target, the outcome and the last
+// 32 addresses.
+func TestValueLength_TheLargestRecords(t *testing.T) {
+	name := func(i int) string { return fmt.Sprintf("%03d", i) + strings.Repeat("名", 252) }
+	long := func(i int) string { return fmt.Sprintf("%02d", i) + strings.Repeat("n", krateoaudit.MaxValueBytes) }
+	cut := func(i int) string { return long(i)[:krateoaudit.MaxValueBytes] }
+	ui := jwtutil.UserInfo{Username: name(0), Groups: numbered(3000, func(i int) string { return fmt.Sprintf("group-%04d", i) + strings.Repeat("g", 100) }), Principal: jwtutil.PrincipalHuman}
+	for i := range jwtutil.MaxActorDepth {
+		ui.Act = &jwtutil.Actor{Sub: name(i + 1), Principal: jwtutil.PrincipalAgent, Act: ui.Act}
 	}
-	size, got := 0, map[string]attribute.Value{}
-	for _, kv := range recs[0].Attributes {
-		size += otlpsize.Attribute(kv)
-		got[string(kv.Key)] = kv.Value
-	}
-	size = otlpsize.Record("", "audit", recs[0].Body, size)
-	if size > 120_000 || size < 80_000 {
-		t.Errorf("RED: the record has %d bytes, want at most 120000 and not far less", size)
-	}
-	if b, want := recs[0].Body.AsString(), "done (value_length: user.roles 200000, krateo.request.source_ips 30000)"; b != want {
-		t.Errorf("RED: the body is %q, want %q", b, want)
-	}
-	if v := got[AttrSourceIPs].AsStringSlice(); len(v) == 0 || !slices.Equal(v, ips[len(ips)-len(v):]) {
-		t.Errorf("RED: %d source addresses, not the last ones", len(v))
-	}
-	if n := len(got[krateoaudit.KeyUserRoles].AsStringSlice()); n < 1000 {
-		t.Errorf("RED: %d groups are left", n)
-	}
-	if got[krateoaudit.KeyUserName].AsString() != "alice" || got[AttrRequestURI].AsString() != "/call" {
-		t.Error("RED: a value that is not large changed")
-	}
-}
-
-// A text of a format is on the record as it is or not at all: the first bytes of a JSON
-// array are no JSON array. The body says that it was there.
-func TestValueLength_AValueOfAFormatIsNotCut(t *testing.T) {
-	const key = krateoaudit.KeyIdentityClaim
-	claim := func(n int) string {
-		c := `["oidc","https://issuer.example","` + strings.Repeat("s", n) + `"]`
-		if err := krateoaudit.ValidValue(key, c); err != nil {
-			t.Fatalf("SETUP: %v", err)
+	req := httptest.NewRequest(http.MethodPost, "/call?q="+long(20), nil)
+	req.Header.Set("User-Agent", long(21))
+	req.Header.Set("X-Forwarded-For", strings.Join(slices.Repeat([]string{"2001:1111:2222:3333:4444:5555:6666:7777"}, 40), ","))
+	for what, c := range map[string]struct{ group, resource string }{
+		"any object": {long(30), long(32)},
+	} {
+		ev := Event{Action: "restaction", HTTPMethod: http.MethodPut, Verb: "update", Outcome: OutcomeSuccess, StatusCode: http.StatusOK, Message: long(36),
+			Group: c.group, Version: long(31), Resource: c.resource, Subresource: long(33), Namespace: long(34), ObjectName: long(35),
+			RESTActionName: strings.Repeat("a", 253), RESTActionNamespace: strings.Repeat("s", 63), RESTActionStage: long(37)}
+		ctx := withReceivedRequest(userCtx(ui), req)
+		size := exportedSize(t, ctx, ev)
+		t.Logf("MEASURED the largest record, %s: %d bytes", what, size)
+		if size > krateoaudit.MaxRecordBytes {
+			t.Errorf("RED: %s: the record has %d bytes, want at most %d", what, size, krateoaudit.MaxRecordBytes)
 		}
-		return c
-	}
-	check := func(name string, recs []logtest.Record, want, said string) {
-		t.Helper()
-		if len(recs) != 1 {
-			t.Fatalf("%s: %d records, want 1", name, len(recs))
-		}
-		got := ""
-		for _, kv := range recs[0].Attributes {
-			if string(kv.Key) == key {
-				got = kv.Value.AsString()
+		r := record1291(t, ctx, ev)
+		got := attrMap1291(t, r)
+		for k, want := range map[string]string{krateoaudit.KeyUserName: name(jwtutil.MaxActorDepth), krateoaudit.KeyOnBehalfOf: name(0),
+			krateoaudit.KeyAction: "restaction", krateoaudit.KeyVerb: "update", krateoaudit.KeyOutcome: OutcomeSuccess,
+			krateoaudit.KeyObjectName: cut(35)} {
+			if s := got[k].AsString(); s != want {
+				t.Errorf("RED: %s: %s has %d bytes, not the %d it should have", what, k, len(s), len(want))
 			}
 		}
-		_, all := shortened(recs[0].Body.AsString())
-		if got != want || all[key] != said {
-			t.Errorf("RED: %s: the claim has %d bytes and the body says %q, want %d and %q", name, len(got), all[key], len(want), said)
+		for k, whole := range map[string]string{krateoaudit.KeyObjectAPIGroup: c.group, krateoaudit.KeyObjectAPIVersion: long(31),
+			krateoaudit.KeyObjectResource: c.resource, krateoaudit.KeyObjectSubresource: long(33), krateoaudit.KeyNamespace: long(34)} {
+			if s := got[k].AsString(); len(s) < min(len(whole), 253) || !strings.HasPrefix(whole, s) {
+				t.Errorf("RED: %s: %s has %d bytes, want a beginning to know it by", what, k, len(s))
+			}
+		}
+		if n, all := len(got[krateoaudit.KeyUserRoles].AsStringSlice()), got[keyRolesCount].AsInt64(); n == 0 || all != 3000 {
+			t.Errorf("RED: %s: %d groups and the count %d, want some of the 3000 and their number", what, n, all)
+		}
+		if n := len(got[krateoaudit.KeyDelegation].AsStringSlice()); n != jwtutil.MaxActorDepth+1 {
+			t.Errorf("RED: %s: %d names in the delegation, want %d", what, n, jwtutil.MaxActorDepth+1)
+		}
+		if n := len(got[AttrSourceIPs].AsStringSlice()); n != krateoaudit.MaxSourceIPs {
+			t.Errorf("RED: %s: %d addresses, want %d", what, n, krateoaudit.MaxSourceIPs)
+		}
+		marks := sizeMarks(audittest.Attributes(r.Only(t)))
+		for _, m := range []string{krateoaudit.MarkerValueLength, krateoaudit.MarkerNameCut, krateoaudit.MarkerSourceIPsCut, markerRolesCut} {
+			if !slices.Contains(marks, m) {
+				t.Errorf("RED: %s: the record is marked %v, and %s is not among them", what, marks, m)
+			}
 		}
 	}
-	for name, c := range map[string]struct{ claim, want, said string }{
-		"at the limit": {claim(4096 - len(claim(1)) + 1), claim(4096 - len(claim(1)) + 1), ""},
-		"longer":       {claim(5000), "", fmt.Sprint(len(claim(5000)))},
-	} {
-		rec := logtest.NewRecorder()
-		New(rec.Logger("test")).Emit(actorCtx(), Event{Action: "login", IdentityClaim: c.claim, Outcome: OutcomeSuccess})
-		check(name, flattenRecords(rec.Result()), c.want, c.said)
-	}
-
-	// The same when the record as a whole is too large.
-	var r log.Record
-	r.AddAttributes(attribute.String(key, claim(4000)))
-	for i := range 60 {
-		r.AddAttributes(attribute.String(fmt.Sprintf("k%d", i), strings.Repeat("x", 4096)))
-	}
-	rec := logtest.NewRecorder()
-	boundedValues{Logger: rec.Logger("test")}.Emit(context.Background(), r)
-	check("a large record", flattenRecords(rec.Result()), "", fmt.Sprint(len(claim(4000))))
 }
 
-// At the limit a record goes on as it is; one byte more is cut, and nothing else on
-// the record changes.
-func TestValueLength_TheLimitAndTheRestOfTheRecord(t *testing.T) {
-	full := strings.Repeat("x", 4096)
-	at := time.Date(2026, 12, 24, 10, 0, 0, 1, time.UTC)
-	for name, c := range map[string]struct{ value, message, wantValue, wantBody string }{
-		"at the limit":     {full, full, full, full},
-		"one byte more":    {full + "x", "m", full, "m (value_length: k 4097)"},
-		"spaces stay":      {full + "x", "  m ", full, "  m  (value_length: k 4097)"},
-		"no message":       {full + "x", "", full, "(value_length: k 4097)"},
-		"the message only": {"v", full + "yz", "v", full + " (value_length: message 4098)"},
+// A list of groups that is not whole says so on the record itself: its count is above
+// the entries there are, and a mark says it. One that just fits has neither.
+func TestRecord_GroupsThatEndEarlySaySo(t *testing.T) {
+	for name, c := range map[string]struct{ n, size, want int }{ // groups handed over, the bytes of each, groups on the record
+		"327 groups of 94 bytes":        {327, 94, 327},
+		"328 groups of 94 bytes":        {328, 94, 327},
+		"5,000 groups with short names": {5000, 10, 2048},
 	} {
-		var r log.Record
-		r.SetTimestamp(at)
-		r.SetObservedTimestamp(at.Add(time.Second))
-		r.SetEventName("audit")
-		r.SetSeverity(log.SeverityError)
-		r.SetSeverityText("ERROR")
-		r.SetBody(attribute.StringValue(c.message))
-		r.AddAttributes(attribute.Int64("before", 7), attribute.String("k", c.value), attribute.Bool("after", true),
-			attribute.StringSlice("list", []string{"a", "b"}), attribute.String("e", ""), attribute.String("z", "last"))
-		rec := logtest.NewRecorder()
-		boundedValues{Logger: rec.Logger("test")}.Emit(context.Background(), r)
-		recs := flattenRecords(rec.Result())
-		if len(recs) != 1 {
-			t.Fatalf("%s: %d records, want 1", name, len(recs))
+		ui := jwtutil.UserInfo{Username: "alice", Principal: jwtutil.PrincipalHuman, Groups: numbered(c.n, func(i int) string {
+			head := fmt.Sprintf("g%04d", i)
+			return head + strings.Repeat("x", c.size-len(head))
+		})}
+		r := record1291(t, served1291(userCtx(ui)), callEvent1291())
+		got, marks := attrMap1291(t, r), sizeMarks(audittest.Attributes(r.Only(t)))
+		count, has := got[keyRolesCount]
+		cut := c.n > c.want
+		if n := len(got[krateoaudit.KeyUserRoles].AsStringSlice()); n != c.want {
+			t.Errorf("RED: %s: %d on the record, want %d", name, n, c.want)
 		}
-		g := recs[0]
-		if b := g.Body.AsString(); b != c.wantBody {
-			t.Errorf("RED: %s: the body has %d bytes and ends …%q, want %d bytes, …%q", name, len(b), b[max(0, len(b)-40):], len(c.wantBody), c.wantBody[max(0, len(c.wantBody)-40):])
+		if has != cut || cut && count.AsInt64() != int64(c.n) {
+			t.Errorf("RED: %s: the count is there: %t, %d; want it only on a list that was cut, with the real number", name, has, count.AsInt64())
 		}
-		if !g.Timestamp.Equal(at) || !g.ObservedTimestamp.Equal(at.Add(time.Second)) || g.EventName != "audit" || g.Severity != log.SeverityError || g.SeverityText != "ERROR" {
-			t.Errorf("RED: %s: times, event name or severity changed: %v %v %q %v %q", name, g.Timestamp, g.ObservedTimestamp, g.EventName, g.Severity, g.SeverityText)
+		if slices.Contains(marks, markerRolesCut) != cut {
+			t.Errorf("RED: %s: the record is marked %v", name, marks)
 		}
-		want := []attribute.KeyValue{attribute.Int64("before", 7), attribute.String("k", c.wantValue), attribute.Bool("after", true),
-			attribute.StringSlice("list", []string{"a", "b"}), attribute.String("e", ""), attribute.String("z", "last")}
-		if !reflect.DeepEqual(g.Attributes, want) {
-			t.Errorf("RED: %s: the attributes are not the same but for the cut value: %d of %d", name, len(g.Attributes), len(want))
+		if n, there := got[keyLeftOutBytes]; there {
+			t.Errorf("RED: %s: %s is %d, and no single value was left out", name, keyLeftOutBytes, n.AsInt64())
 		}
 	}
+}
+
+func numbered[T any](n int, one func(i int) T) []T {
+	out := make([]T, n)
+	for i := range out {
+		out[i] = one(i)
+	}
+	return out
+}
+
+// exportedSize is the size of the export request with the one record of ev, as
+// the real exporter sends it.
+func exportedSize(t *testing.T, ctx context.Context, ev Event) int64 {
+	t.Helper()
+	var size atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		in := io.Reader(r.Body)
+		if r.Header.Get("Content-Encoding") == "gzip" {
+			gz, err := gzip.NewReader(r.Body)
+			if err != nil {
+				t.Errorf("SETUP: %v", err)
+				return
+			}
+			in = gz
+		}
+		n, _ := io.Copy(io.Discard, in)
+		size.Add(n)
+	}))
+	defer srv.Close()
+	exp, err := otlploghttp.New(context.Background(), otlploghttp.WithEndpointURL(srv.URL+"/v1/logs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lp := sdklog.NewLoggerProvider(sdklog.WithProcessor(sdklog.NewSimpleProcessor(exp)))
+	New(lp.Logger(Scope)).Emit(ctx, ev)
+	if err := lp.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if size.Load() == 0 {
+		t.Fatal("SETUP: nothing was exported")
+	}
+	return size.Load()
 }

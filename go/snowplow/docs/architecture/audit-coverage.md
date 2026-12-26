@@ -11,7 +11,7 @@ timestamp: 2026-11-11T00:00:00Z
 
 Snowplow writes one **AuditEvent** per action it performs for a person, as an
 OTLP LogRecord on the shared logs plane. Since #1291 the record is written by
-the shared Krateo writer, `github.com/krateo-platformops/audit` (v0.13.0,
+the shared Krateo writer, `github.com/krateo-platformops/audit` (v0.34.0,
 schema v1), declared as the `request` writer on the scope
 `github.com/krateo-platformops/snowplow/audit`; `internal/support/audit`
 supplies what only snowplow knows (the actor from the validated token, the
@@ -55,17 +55,62 @@ a key snowplow's writer class must write is emitted without it, marked
 is counted in `krateo.audit.records.incomplete{marker}`: on OTLP, the shared
 writer's own counter on the process MeterProvider (when metrics are on), and on
 `/debug/vars` in its mirror, `snowplow_audit_incomplete_total{<marker>}`, one
-cell per marker of the schema, counted from the record itself. Until #1291 a
+cell per marker of the schema that a record of snowplow's writer class may carry,
+counted from the record itself. Until #1291 a
 record with no actor was refused (counted in that cell `actor`); it is now
 emitted, marked `actor`, so the missing value shows in the record.
 
-A record can be lost on its way to the collector. The log says so, except when the process is killed:
+**Records that cannot be sent are counted.** The records wait in the shared writer's queue
+(`audit.Queue`, `internal/logging/queue.go`). It repeats a request the collector did not take because it was
+away or busy, for as long as it takes. Nobody's request ever waits for it. A record is counted as not sent,
+once, for one of four reasons:
 
-| what happens | what says so |
+| reason | what happened |
 |---|---|
-| the collector does not take the records in time and the SDK's queue is full: the oldest record is dropped for each new one | WARN `otel sdk warning`, `"what":"dropped log records","dropped":N` |
-| the collector refuses an export, or does not answer it in time, also the last one when the process ends | WARN `otel export/sdk error`; all records of that request are lost, and the line does not say how many |
-| the process is killed, or a request outlives the 30 seconds a shutdown takes | nothing: the records that waited, or that request's, are gone |
+| `queue_full` | the collector was away for so long that 100,000 records or 64 MiB waited: the new record is not taken |
+| `refused` | the collector looked at the record and refused it. A refused request is cut in two until the record it is about is alone, so no other record is lost with it |
+| `too_large` | the collector refused it for its size |
+| `shutdown` | the process ended before the collector took it |
+
+Four places say so:
+
+- the metric `krateo.audit.queue.not_sent`, with the attribute `reason` and no other;
+- a record in the trail: action `audit.gap`, with `krateo.audit.gap.count`, `krateo.audit.gap.reason`,
+  `krateo.audit.gap.first_unix_nano` and `krateo.audit.gap.last_unix_nano`. It is sent when nothing else waits,
+  at most one a minute for a reason. It names no actor, no verb and no target;
+- with that record, a WARN line `audit records were not sent` with `count`, `reason` and `metric`: the records
+  that no earlier line of this kind has counted;
+- at the end of the process, a WARN line `audit queue: records could not be sent before shutdown` with the same
+  three, for each reason: the records that no record in the trail reports. An earlier line can have counted
+  some of them, so the two are not added up.
+
+While the collector does not take the records, the log says so in two WARN lines, both with `signal`=`audit`:
+
+- `OTLP export failed`, with the cause in `err` and `failed_for_seconds`: at the first try that fails, and at a
+  failed try an hour or more after the last such line;
+- `OTLP export works again`, with `failed_for_seconds`: at the first request the collector takes after that.
+
+"An hour" is within one failure: a collector that answers 503 and 200 in turn gives a pair of lines each time. A
+collector that comes back but refuses everything gives no `OTLP export works again`, because it takes nothing:
+look at `krateo.audit.queue.not_sent`.
+
+How many records wait is not visible yet. When the queue is full while the collector is away, the records it
+does not take are counted at once, but only the metric says so, and only if the metrics go to a collector that
+is up. The record in the trail and the line `audit records were not sent` come when the audit collector is back;
+if it does not come back, the line at the end of the process names them.
+
+A refusal is not a failed export: the records are counted, and `audit records were not sent` has the cause of the
+last refusal in `err`. A wrong path in the collector's address (404 for everything) is such a case: it shows in
+`krateo.audit.queue.not_sent` and in that line, not as `OTLP export failed`.
+
+What nothing counts: the records that wait when the process crashes (a panic, out of memory) or is killed, and
+the record of a request that outlives the 30 seconds it has when the process ends. Such a request can still
+finish while the informers stop, but the last records and metrics have been sent by then.
+
+At the end, the requests, the records and the telemetry take at most 55 seconds (`shutdown_time.go`): 30 for the
+requests, 15 for the records that wait, 5 each for metrics and traces. The informers stop after that, without a
+deadline. The chart gives the pod 75 seconds (`terminationGracePeriodSeconds`; 0 becomes 75 too). With less than
+55 it can be killed before the records are sent, and those that still wait are lost and not counted.
 
 Every record also carries `krateo.audit.schema_version` (`1`),
 `krateo.audit.outcome` and its v0.3 twin `outcome` (`success`, `failure`, or
@@ -116,7 +161,7 @@ semantics (`sourceIPs`, `userAgent`, `requestURI`):
 | attribute | k8s audit field | value |
 |---|---|---|
 | `krateo.request.source_ips` | `sourceIPs` | a string list, built by `k8s.io/apimachinery` `utilnet.SourceIPs`, the function the apiserver's audit calls. In order: each entry of the first `X-Forwarded-For` header line, trimmed, and dropped when it is not an IP (repeated entries are **kept**); then `X-Real-Ip`, when it is an IP not already in the list; then the address of the TCP peer, unless it equals the last entry so far. At most the last 32 are recorded |
-| `user_agent.original` | `userAgent` | the `User-Agent` header, bounded as the apiserver bounds it (`k8s.io/apiserver` `pkg/audit/request.go`, `maybeTruncateUserAgent`): a value longer than 1024 bytes keeps at most 1024 bytes and gets `...TRUNCATED`. The cut steps back to the start of a character rather than split one (the apiserver cuts at the byte and its JSON encoder repairs the split; OTLP does not repair, see "Every string is valid UTF-8") |
+| `user_agent.original` | `userAgent` | the `User-Agent` header, bounded as the apiserver bounds it (`k8s.io/apiserver` `pkg/audit/request.go`, `maybeTruncateUserAgent`): a value longer than 1024 bytes keeps at most 1024 bytes and gets `...TRUNCATED`, and the record is marked `user_agent_cut`. The cut steps back to the start of a character rather than split one (the apiserver cuts at the byte and its JSON encoder repairs the split; OTLP does not repair, see "Every string is valid UTF-8") |
 | `krateo.request.uri` | `requestURI` | `req.URL.RequestURI()`, as the apiserver records it: the path and query snowplow received, never a scheme or host, even for an absolute-form request target (e.g. `/call/dry-run?apiVersion=v1&resource=configmaps&namespace=default&name=cm-x`). A proxy that rewrites the path changes it first: on krateo-057 the gateway's HTTPRoute rewrites the `/content` prefix to `/`, so a browser's `/content/call/…` is recorded as `/call/…`. The apiserver does not bound it. Go's HTTP server bounds the request line together with the headers (`http.Server.MaxHeaderBytes`, unset in `main.go`, so `http.DefaultMaxHeaderBytes`, 1 MiB) and answers 431 beyond it; the record keeps the first 4096 bytes (see "A text value has at most 4096 bytes, a record at most 120,000") |
 
 **Which source IP to believe.** Only the **last** entry of
@@ -153,40 +198,40 @@ list is left as it is (OTLP carries it as protobuf `bytes`, which need not be
 UTF-8), and a kind an otel upgrade adds fails `TestUTF8_1251_K` until it gets a
 sample. The reason: the
 OTLP exporter marshals with protobuf, which refuses a string that is not valid
-UTF-8, and the batch processor then drops the **whole batch**. So one request
+UTF-8, and with it the **whole request** of up to 512 records. So one request
 with a raw `0xFF` in its User-Agent or query, or a `name=cm-%FF` that decodes to
-that byte, would otherwise lose every other person's record in the same batch,
-and nothing in the trail would show the gap. The apiserver's audit is JSON, and
+that byte, would otherwise hold up every other person's record in the same request. The apiserver's audit is JSON, and
 its encoder makes the same replacement. `TestUTF8_1251_*`
-(`internal/support/audit`) pins it through the real `otlploghttp` exporter and
-batch processor. The trace plane has the same exposure, tracked in #1269.
+(`internal/support/audit`) pins it through the real `otlploghttp` exporter. The trace plane has the same exposure, tracked in #1269.
 
-**A text value has at most 4096 bytes, a record at most 120,000.** Both hold for
-every record, whichever emit site made it (`internal/support/audit/value_length.go`):
+**A text value has at most 4096 bytes, a record at most 120,000.** The shared writer cuts and marks, on
+every record, whichever emit site made it (`audit.MaxValueBytes`, `audit.MaxRecordBytes` and the other
+constants of its `limits.go`). `krateo.audit.incomplete` says that something was cut:
 
-- **a text value**, each entry of a list included, keeps its first 4096 bytes, cut
-  at the start of a character. The record body keeps its first 4096 bytes and ends
-  with the note below, which comes on top of them. A value of a format its first
-  bytes are not of (`krateo.audit.identity.claim`, a JSON array) is left out;
-- **`krateo.request.source_ips`** keeps the last 32 entries;
-- **the record**, encoded as it is sent: above 120,000 bytes its largest values are
-  shortened further, a list from its end (`krateo.request.source_ips` from its
-  beginning), until it fits. Who did it, what was done, to which target and the
-  outcome are never shortened for that. No record is left out because of its size.
+| marker | what was cut |
+|---|---|
+| `name_cut` | what names who, what or the target. A person, an object and a host have their first 4096 bytes; the action, the verb, the namespace, and the group, resource and subresource of the object their first 256; an entry of `user.roles` or `krateo.audit.delegation` its first 512. **It can equal the name of something else that exists**, so a search by name must read the marker |
+| `value_length` | another text, `url.path` and the body included: its beginning is there |
+| `value_left_out` | a value is not there: too long, and of a kind whose beginning says nothing (an id, a hash, a time, a claim); `krateo.audit.left_out_bytes` is its length. Or a list is there and not whole, and there is no length: it ends early, or an entry above 512 bytes is missing |
+| `roles_cut` | `user.roles` ends early; `krateo.audit.user.roles_count` says how many groups there were |
+| `source_ips_cut` | `krateo.request.source_ips` has the last 32 addresses |
+| `user_agent_cut` | the `User-Agent`: it has at most 1024 bytes, and a cut one ends with `...TRUNCATED` |
 
-Nothing is added to a value that was shortened. The record body ends with a note: each
-key that was shortened or left out, with the bytes a text had and the **number of
-entries** a list had (also when only one of its entries was too long), for example
-`upstream answered 404 Not Found (value_length: krateo.request.uri 9014,
-krateo.request.source_ips 40)`. To find these records, look for `(value_length: ` in
-the body. **A shortened `krateo.audit.object_ref.name` can equal the name of an object
-that exists: only the note tells the two apart**, so a search by name must read it.
-The `User-Agent` keeps its own, shorter bound.
+A cut is at the start of a character. A record still above 120,000 bytes is shortened further; who, what, the target and the outcome stay recognisable.
 
-The export sends a large batch in parts, each below what a collector takes and each
-with the whole export timeout (`OTEL_BLRP_EXPORT_TIMEOUT`, 30 seconds) for itself
-(`internal/logging/request_size.go`). `TestValueLength_*` (`internal/support/audit`)
-and `TestExportSize_*` (`internal/logging`) pin this.
+Of a long `X-Forwarded-For` snowplow hands over one address more than a record holds, so the shared writer
+cuts and marks. Nothing else is cut before it.
+
+The queue sends requests of at most 512 records and 7.5 MiB, below the 8 MiB a collector takes. The exporter
+does not repeat a request itself, and the `OTEL_BLRP_*` variables have no effect on audit records.
+`TestValueLength_*` (`internal/support/audit`), `TestExportSize_*`, `TestExport_*` and `TestQueue_*`
+(`internal/logging`) and `TestLostRecords_*` (`main` package) pin this.
+
+**A write to a role or a role binding is marked.** Schema v0.34.0 asks such a record for the right it gave:
+the role, the recipients, the rules. Snowplow does not write these yet, so the record is marked `access_role`,
+`access_recipients`, `access_recipients_before`, `access_rules_added` or `access_rules_removed`, as far as
+they apply. So is a write to a local user (`account_groups`) and a new invitation (`invitation_groups`).
+Nothing else is missing from these records.
 
 **Identity.** The request URI can carry identity in its query (a name, a
 filter, an owner). The audit trail stores identity on purpose; snowplow's log
@@ -219,9 +264,10 @@ when a record carries an attribute this table does not name.
 | `krateo.audit.schema_version` | always `1` |
 | `user.name`, `enduser.id` | the actor (see "What every record contains"); `enduser.id` is its v0.3 twin, always equal |
 | `user.roles` | the token's groups |
+| `krateo.audit.user.roles_count` | how many groups the token has, only when `user.roles` ends early (marker `roles_cut`) |
 | `krateo.audit.actor_class` | the actor's signed class: `human`, `agent`, `controller`, `service`; absent (and marked) when the token does not say |
 | `krateo.audit.on_behalf_of.user.name`, `krateo.audit.delegation` | a delegated token's subject and signed `act` chain |
-| `krateo.action` | `call`, `export`, `restaction`; a dry-run write carries the suffix `.dryRun` (`call.dryRun`, `restaction.dryRun`) |
+| `krateo.action` | `call`, `export`, `restaction`; a dry-run write carries the suffix `.dryRun` (`call.dryRun`, `restaction.dryRun`); `audit.gap` for records that could not be sent |
 | `krateo.audit.verb` | the authority's verb for what was dialled |
 | `http.request.method` | the method of the authority request snowplow SENT, the method of its verb, never the method of the request snowplow served (schema v1; an export sends GET, whatever it was served with); `_OTHER` for one semconv does not name. The emitter checks every record: one whose method is not its verb's is counted (`snowplow_audit_dial_method_mismatch_total`, zero is the only correct value) and, in a test binary, fails the arm that emitted it (`SetDialMethodGuardForTest`, installed in every package that records), so the falsifier runs in every arm that emits a record |
 | `http.request.method_original` | the method as sent, only when `http.request.method` is `_OTHER` |
@@ -231,6 +277,7 @@ when a record carries an attribute this table does not name.
 | `krateo.audit.preview` | for a Kubernetes target: whether its Namespace is the preview sandbox (see "The preview flag") |
 | `krateo.audit.object_ref.api_group`, `krateo.audit.object_ref.api_version`, `krateo.audit.object_ref.resource`, `krateo.audit.object_ref.name`, `k8s.namespace.name`, and their v0.3 twins `k8s.resource.group`, `k8s.resource.version`, `k8s.resource.resource`, `k8s.resource.name` | the Kubernetes object's coordinates |
 | `krateo.audit.object_ref.subresource`, `k8s.resource.subresource` | the addressed subresource (`status`, `scale`), when there is one |
+| `krateo.audit.object_ref.scope` | `namespaced`, on every record that names a Kubernetes object and its namespace, except the object is a Namespace itself. Snowplow never writes `cluster`: a record without the attribute does not say where the object lives |
 | `krateo.audit.object_ref.uid`, `k8s.object.uid` | **optional**: the written object's `metadata.uid`, from the apiserver's response; on a DELETE, the deleted object's uid |
 | `krateo.audit.object_ref.generation`, `k8s.object.generation` | **optional**, an integer: the written object's `metadata.generation`, from the response; never on a DELETE |
 | `krateo.audit.object_ref.resource_version`, `k8s.object.resource_version` | **optional**: the written object's `metadata.resourceVersion`, from the response; never on a DELETE |
@@ -241,13 +288,13 @@ when a record carries an attribute this table does not name.
 | `user_agent.original` | the request's `User-Agent` header, at most 1024 bytes (cut on a character boundary) plus `...TRUNCATED`, as the apiserver bounds it |
 | `krateo.request.uri` | the path and query snowplow received (`req.URL.RequestURI()`, as the apiserver records it) |
 | `krateo.audit.incomplete` | the markers of the keys the record lacks, e.g. `actor_class,preview` |
+| `krateo.audit.left_out_bytes` | the length of a value that is not on the record because it was too long (marker `value_left_out`) |
+| `krateo.audit.gap.count`, `krateo.audit.gap.reason`, `krateo.audit.gap.first_unix_nano`, `krateo.audit.gap.last_unix_nano` | only on `audit.gap`: how many records could not be sent, why, and the times of the first and the last (see "Records that cannot be sent are counted") |
 | `krateo.audit.no_trace_context` | `true` when the record was emitted with no span (so it has no TraceId) |
 | `krateo.audit.client.source`, `krateo.audit.client.agent_session_id`, `krateo.audit.client.confirmation_id`, `krateo.audit.client.confirmed_set.count`, `krateo.audit.client.confirmed_set.irreversible`, `krateo.audit.client.confirmed_set.sha256`, `krateo.audit.client.confirmed_set.op`, `krateo.audit.client.requested_at` | **asserted**, on a `/call` write or dry run only: what the portal's `X-Krateo-Provenance` header said, after snowplow validated it against its closed schema (#1333, see "Client provenance" below); never identity, the actor's class, the verb, the target, the outcome or the event time |
 | `krateo.audit.client.rejected` | **asserted**, on a `/call` write or dry run only: why snowplow rejected the header (`oversize`, `encoding`, `version`, `schema`); the record then carries no other `krateo.audit.client.*` key, and the write ran |
 
-Not written by snowplow yet: `krateo.audit.object_ref.content_sha256`. No snowplow refusal has
-a `krateo.audit.denial_reason`: the request writer's closed set holds authn's
-reasons only, and a denied record without one conforms.
+Not written by snowplow yet: `krateo.audit.object_ref.content_sha256`.
 
 ### Client provenance
 
@@ -300,8 +347,9 @@ so every exit emits exactly one record (#1379 review F2):
   `session_credential_missing` or, for a `krateo:loa:2` token,
   `step_up_required`, no status code (`audit.DenyRoute`); one whose sign-in was
   ended after the token was issued (401 `SessionEnded`, #1934) is `denied`,
-  `session_credential_missing` whatever the token's kind (the schema binds
-  `session_ended` to authn's own actions); a lookup that fails
+  `session_ended` whatever the token's kind (audit v0.31.0), or
+  `session_credential_missing` when the token has no `iat` or the moment
+  cannot be read; a lookup that fails
   for any other reason (its 500, or the page budget's 504) is a `failure`
   with NO status code and the body "the caller's credential could not be
   read; nothing was sent" (`audit.FailRoute`): snowplow's own code, and its
@@ -346,7 +394,7 @@ and the design-error counter unmoved); `TestAudit_OpenRecord_*` and
 | a RESTAction write stage the #905 stale-pass hold withdrew | nothing: its fresh re-run sends the write instead | **out of scope** — the re-run's dial is the one recorded |
 | a refused READ stage, for any cause | nothing | **out of scope** — reads are not audited, sent or refused |
 | authentication failures (bad, expired or missing token) on any route | nothing: answered 401 by the UserConfig middleware before any handler | **out of scope** — see "Authentication failures" |
-| a VERIFIED caller UserConfig refuses because their own credential Secret is missing (401 `SessionCredentialMissing` / `StepUpRequired`), on an audited route | nothing: answered before any handler | **audited** — the route's one record (its descriptor names what was asked: action, verb, target), `denied`, `session_credential_missing` or `step_up_required` (`session_credential_missing` for 401 `SessionEnded`, #1934), no status code; never the credential Secret (its name embeds the username) |
+| a VERIFIED caller UserConfig refuses because their own credential Secret is missing (401 `SessionCredentialMissing` / `StepUpRequired`), on an audited route | nothing: answered before any handler | **audited** — the route's one record (its descriptor names what was asked: action, verb, target), `denied`, `session_credential_missing` or `step_up_required` (`session_ended` for 401 `SessionEnded`, #1934, when the token is older than the moment the sign-in was ended), no status code; never the credential Secret (its name embeds the username) |
 | reads: `GET /call`, `POST /call/read`, `GET /list`, `GET /rbac`, `GET /api-info/names` | nothing | **out of scope** for AUDIT-4, which covers mutations. Note that the request log and trace id these were once delegated to do not cover them today (installer#410: the gateway access log has no outcome, resource or session id, and the trace is sampled) |
 | `GET/POST /refreshes` | nothing: the live-refresh SSE subscription | **out of scope** — cache machinery, no user action |
 | `POST /jq` | nothing: evaluates a jq program over the request body; no I/O | **out of scope** |

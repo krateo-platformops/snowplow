@@ -9,11 +9,11 @@
 // /debug/* and the browser telemetry intake refuse the token too, with no
 // apiserver call.
 //
-// THE AUDIT REASON is session_credential_missing, "the verified caller's own
-// credential could not be used", whatever kind the token is: the audit
-// schema's session_ended (audit v0.29.0) is bound to authn's own actions, and
-// its Check refuses it on snowplow's. api.SignInDenialReason is the one place
-// that chooses it. The 401's cause carries the distinction.
+// THE AUDIT REASON is session_ended for a token issued before the moment the
+// sign-in was ended (audit v0.31.0). A token without an `iat`, or a moment that
+// cannot be read, is session_credential_missing, "the verified caller's own
+// credential could not be used". api.SignInDenialReason is the one place that
+// chooses it.
 package middleware
 
 import (
