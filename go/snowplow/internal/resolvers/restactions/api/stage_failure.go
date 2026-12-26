@@ -86,6 +86,7 @@ type StageFailure struct {
 	budget *pagebudget.ExhaustedError
 	// refusal (#1131) is the destination policy's own text: nothing was sent,
 	// so nothing answered. It holds the address and its range, never the URL.
+	// Or it is snowplow's text for an answer too large to use (answer_size.go).
 	refusal string
 	// notInstalled (#1429) is snowplow's own decision that the type of the
 	// object a `resolve: true` stage resolves in-process is not installed
@@ -221,8 +222,12 @@ func newStageItemFailure(stage string, accumVal any, itemErr error) *stageItemFa
 	// #1708 — who decided it, from the original error, before it is rebuilt.
 	f.snowplowDecided = redact.DenyBy(itemErr) == redact.DenyBySnowplow
 	// #1131 — the destination policy refused the dial: the error chain, never a
-	// recorded value, says so.
-	if st, ok := credhttp.DestinationStatus(itemErr); ok {
+	// recorded value, says so. Or snowplow refused the answer for its size.
+	st, ok := credhttp.DestinationStatus(itemErr)
+	if !ok {
+		st, ok = answerRefusalStatus(itemErr)
+	}
+	if ok {
 		f.refusal = st.Message
 		if f.Code == 0 {
 			f.Code = int(st.Code)
@@ -347,7 +352,8 @@ func firstStageFailure(itemErrs []error, calls []httpcall.RequestOptions) *Stage
 				// construction (phase, cause, attempts; no host).
 				f.Message = stageMessage(f.Code, f.budget.Error(), call)
 			case f.refusal != "":
-				// #1131 — nothing was sent, so nothing answered.
+				// #1131 — nothing was sent, so nothing answered; or the answer was
+				// refused for its size. Both are snowplow's own text.
 				f.Message = stageMessage(f.Code, f.refusal, call)
 			case f.redirect != 0:
 				f.Message = canonicalRedirectMessage(f.redirect, call)

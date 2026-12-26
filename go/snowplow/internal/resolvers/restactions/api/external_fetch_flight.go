@@ -73,7 +73,11 @@
 // WHAT EACH WAITER GETS. The response's status line, headers and trailers (its
 // own copy), and a body that reads the bytes as the wire request receives
 // them, under the waiter's own context. Of a non-2xx answer only the first
-// maxUnstructuredResponseTextBytes are held: all the fetch reads of one.
+// maxUnstructuredResponseTextBytes are held: all the fetch reads of one. The
+// wire request reads on only when one of its readers has used up what is there
+// (untilUsed): it holds at most one piece more than its fastest reader took, so
+// a reader that stops, at the bound of answer_size.go too, is not read past. A
+// slower reader holds nobody up, and finds everything from the first byte.
 //
 // ONE REQUEST FEEDS EACH INSTRUMENT ONCE. The connection counters and the
 // retry reserve (credhttp connections.go, send.go) listen on the httptrace
@@ -194,11 +198,15 @@ type externalFlight struct {
 
 	// The body as received so far, under mu. bodyErr is set when it ended
 	// (io.EOF, or the read error); more is closed and replaced at each change.
+	// taken is how much of buf the fastest reader took; usedUp holds a token
+	// when a reader has taken all of it.
 	mu        sync.Mutex
 	buf       []byte
 	bodyErr   error
 	bodyPanic bool
 	more      chan struct{}
+	taken     int
+	usedUp    chan struct{}
 
 	// The wire request's connection events so far and the joiners' attempt
 	// contexts they are told to, under traceMu (held across the calls, so a
@@ -299,7 +307,7 @@ func (w *externalWire) joinOrLead(ctx context.Context) (*externalFlight, flightR
 		w.waited[f] = struct{}{}
 		return f, flightJoin
 	}
-	f := &externalFlight{c: c, key: w.key, waiters: 1, headers: make(chan struct{}), more: make(chan struct{}),
+	f := &externalFlight{c: c, key: w.key, waiters: 1, headers: make(chan struct{}), more: make(chan struct{}), usedUp: make(chan struct{}, 1),
 		customerStarted: customer, joinUntil: now.Add(pagebudget.PageMaxGoal)}
 	if customer {
 		f.joinUntil = b.Deadline()
@@ -494,7 +502,10 @@ func (f *externalFlight) fly(next http.RoundTripper, req *http.Request) {
 	}
 	chunk := make([]byte, 32<<10)
 	for {
-		n, rerr := r.Read(chunk)
+		n, rerr := 0, f.untilUsed()
+		if rerr == nil {
+			n, rerr = r.Read(chunk)
+		}
 		f.mu.Lock()
 		if n > 0 {
 			f.buf = append(f.buf, chunk[:n]...)
@@ -507,6 +518,24 @@ func (f *externalFlight) fly(next http.RoundTripper, req *http.Request) {
 		f.mu.Unlock()
 		if rerr != nil {
 			return
+		}
+	}
+}
+
+// untilUsed waits until a reader has taken all of the body that is there. It
+// returns an error when the last reader has left instead.
+func (f *externalFlight) untilUsed() error {
+	for {
+		f.mu.Lock()
+		used := f.taken == len(f.buf)
+		f.mu.Unlock()
+		if used {
+			return nil
+		}
+		select {
+		case <-f.usedUp:
+		case <-f.ctx.Done():
+			return context.Cause(f.ctx)
 		}
 	}
 }
@@ -575,6 +604,13 @@ func (b *externalFlightBody) Read(p []byte) (int, error) {
 		if b.off < len(f.buf) {
 			n := copy(p, f.buf[b.off:])
 			b.off += n
+			f.taken = max(f.taken, b.off)
+			if f.taken == len(f.buf) {
+				select {
+				case f.usedUp <- struct{}{}:
+				default: // the token is there already
+				}
+			}
 			f.mu.Unlock()
 			return n, nil
 		}
