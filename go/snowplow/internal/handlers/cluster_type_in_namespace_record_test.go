@@ -61,6 +61,12 @@ func misplacedMemory(t *testing.T) {
 	t.Cleanup(cache.ResetRBACSubGenForTest)
 	cache.ResetBindingsByGVRIndexForTest()
 	t.Cleanup(cache.ResetBindingsByGVRIndexForTest)
+	// A stage at an RBAC path puts the RBAC group in the process's set of groups that a
+	// stage has reached. main builds its one watcher before any stage runs; a watcher
+	// that is built when the group is in the set never starts its RBAC informers. So the
+	// set is empty here, and again for the test that builds the next one.
+	cache.ResetNavigationDiscoveredGroupsForTest()
+	t.Cleanup(cache.ResetNavigationDiscoveredGroupsForTest)
 	sch := runtime.NewScheme()
 	if err := rbacv1.AddToScheme(sch); err != nil {
 		t.Fatal(err)
