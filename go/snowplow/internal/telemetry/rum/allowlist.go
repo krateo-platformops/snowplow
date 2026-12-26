@@ -11,7 +11,7 @@
 // http.route is a second guard on an already allowlisted value, never the only
 // one.
 //
-// Nine span names are forwarded, each with its own attribute set
+// Ten span names are forwarded, each with its own attribute set
 // (spanAllowlist): krateo.widget.fetch (which also carries krateo.widget.resource,
 // .namespace and .name, each a DNS-1123 name) and the four page-level spans carry the
 // http.* keys (and the three interaction spans krateo.interaction.abandoned,
@@ -21,7 +21,11 @@
 // and krateo.page.widgets_errored (each an intValue from 0 to
 // MaxPageWidgets, widgetCount; the two are forwarded together or not at all,
 // and only when errored is at most widgets, countPairs), krateo.page.incomplete and
-// krateo.interaction.abandoned (each bool true, boolTrue);
+// krateo.interaction.abandoned (each bool true, boolTrue), and the parts of a page's
+// opening (#2015): krateo.page.app_start_ms, .routes_ready_ms and .signed_in_ms (each an
+// intValue from 0 to MaxPagePartMs), krateo.page.program_bytes (an intValue from 0 to
+// MaxProgramBytes), krateo.page.program_cached (a bool, anyBool) and
+// krateo.page.app_version (three numbers, appVersion);
 // krateo.agentiko.claim.unbacked carries ONLY
 // krateo.agentiko.claim.family and krateo.agentiko.claim.outcome, each a
 // lower-case token (^[a-z][a-z0-9_]{0,31}$, claimToken), and no http.*,
@@ -35,7 +39,10 @@
 // MaxListValues plain parameter names, readLoopParams),
 // krateo.read_loop.changes (an intValue from 1 to MaxReadLoopChanges,
 // readLoopChanges) and the three krateo.widget.* keys as on
-// krateo.widget.fetch. An attribute that is not in its
+// krateo.widget.fetch; krateo.live.list.dropped (#2015) carries ONLY http.route
+// (routeTemplate), krateo.live.armed and krateo.live.subscribed (each an intValue
+// from 0 to MaxLiveEntries) and krateo.live.cause (one of liveCauses, liveCause).
+// An attribute that is not in its
 // span's set, or whose value fails the key's check, is dropped and counted;
 // the span is still forwarded.
 //
@@ -48,6 +55,7 @@ package rum
 import (
 	"encoding/hex"
 	"encoding/json"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -70,8 +78,9 @@ const (
 	// 2026-12-17, #1833): one per navigation, hard load or in-app, from the
 	// start of the navigation until every widget on the route has resolved.
 	// It carries only AttrRoute (a template), AttrNavigationType,
-	// AttrPageWidgets, AttrPageWidgetsErrored, AttrPageIncomplete and
-	// AttrInteractionAbandoned. SpanPageLoad is a separate measure and is
+	// AttrPageWidgets, AttrPageWidgetsErrored, AttrPageIncomplete,
+	// AttrInteractionAbandoned and the six parts of a page's opening
+	// (AttrPageAppStart and the five after it). SpanPageLoad is a separate measure and is
 	// unchanged.
 	SpanPageReady       = "krateo.page.ready"
 	SpanCompositionOpen = "krateo.composition.open"
@@ -96,6 +105,14 @@ const (
 	// AttrRoute (a template), AttrReadLoopParams, AttrReadLoopChanges and the
 	// three AttrWidget* keys, which may be missing.
 	SpanWidgetReadLoop = "krateo.widget.read.loop"
+	// SpanLiveListDropped is the portal's mark for a page whose list of live
+	// updates did not go through whole (#2015): the widgets that were left out
+	// do not update by themselves. The portal sends it with status ERROR, as a
+	// span of its own, in no page's trace; the status is forwarded as sent, as
+	// on every span. It is counted, not timed. It carries only AttrRoute (a
+	// template), AttrLiveArmed, AttrLiveSubscribed and AttrLiveCause. The name of
+	// the portal's tracer (krateo-live-list) is not forwarded, like every scope.
+	SpanLiveListDropped = "krateo.live.list.dropped"
 )
 
 // Attribute keys a forwarded span may carry; spanAllowlist says on which span
@@ -160,6 +177,26 @@ const (
 	// so they are no closed set.
 	AttrReadLoopParams  = "krateo.read_loop.params"
 	AttrReadLoopChanges = "krateo.read_loop.changes"
+	// The six keys below say where the time went when a page opened (frontend
+	// contract, #2015), on krateo.page.ready: when the program had started, the
+	// routes were ready and the person was signed in, each in milliseconds; how
+	// many bytes of program were loaded (0: all of it came from the browser's
+	// cache) and whether they came from the cache; and the portal's version. A
+	// hard load sends five or six of them, a page switch only the version.
+	AttrPageAppStart      = "krateo.page.app_start_ms"
+	AttrPageRoutesReady   = "krateo.page.routes_ready_ms"
+	AttrPageSignedIn      = "krateo.page.signed_in_ms"
+	AttrPageProgramBytes  = "krateo.page.program_bytes"
+	AttrPageProgramCached = "krateo.page.program_cached"
+	AttrPageAppVersion    = "krateo.page.app_version"
+	// AttrLiveArmed, AttrLiveSubscribed and AttrLiveCause describe one
+	// krateo.live.list.dropped (#2015): how many entries the page wanted live
+	// updates for, how many it subscribed to, and why the others were left out:
+	// the list was too long (bytes), had too many entries (entries), or was
+	// refused (refused).
+	AttrLiveArmed      = "krateo.live.armed"
+	AttrLiveSubscribed = "krateo.live.subscribed"
+	AttrLiveCause      = "krateo.live.cause"
 )
 
 // valueCheck returns the value to forward for one attribute, rebuilt from the
@@ -193,7 +230,12 @@ type valueCheck func(v anyValue, routes RouteSet) (*commonpb.AnyValue, bool)
 //     krateo.page.widgets (every widget read on screen, header and
 //     navigation included) and krateo.page.widgets_errored as intValues >= 0
 //     from 0 to MaxPageWidgets (widgetCount), and krateo.page.incomplete and
-//     krateo.interaction.abandoned as bool true (boolTrue). No other key, no
+//     krateo.interaction.abandoned as bool true (boolTrue), and the six parts of a
+//     page's opening (#2015): three times (intUpTo MaxPagePartMs), the bytes of the
+//     program (intUpTo MaxProgramBytes), whether it came from the cache (anyBool: false
+//     says something too) and the portal's version (appVersion). Each of the six
+//     stands alone: a bad one drops only itself, a missing one is normal, and none
+//     depends on the navigation type. No other key, no
 //     identity (#1833). The ingest adds no rule between incomplete and
 //     abandoned (the frontend never sends both). The two counts have one
 //     more, cross-attribute, rule: countPairs (both or neither).
@@ -217,6 +259,10 @@ type valueCheck func(v anyValue, routes RouteSet) (*commonpb.AnyValue, bool)
 //     (routeTemplate), krateo.read_loop.params (readLoopParams),
 //     krateo.read_loop.changes (readLoopChanges) and the three widget keys. No
 //     other key, no parameter value, no identity (#1913).
+//   - krateo.live.list.dropped carries http.route as a template
+//     (routeTemplate), krateo.live.armed and krateo.live.subscribed (intUpTo
+//     MaxLiveEntries) and krateo.live.cause from a closed set (liveCause). No
+//     other key, no entry of the list, no identity (#2015).
 var spanAllowlist = map[string]map[string]valueCheck{
 	SpanWidgetFetch: {
 		AttrRoute: registeredRoute, AttrMethod: methodToken, AttrStatus: statusCode,
@@ -229,6 +275,9 @@ var spanAllowlist = map[string]map[string]valueCheck{
 		AttrRoute: routeTemplate, AttrNavigationType: navigationType,
 		AttrPageWidgets: widgetCount, AttrPageWidgetsErrored: widgetCount,
 		AttrPageIncomplete: boolTrue, AttrInteractionAbandoned: boolTrue,
+		AttrPageAppStart: intUpTo(MaxPagePartMs), AttrPageRoutesReady: intUpTo(MaxPagePartMs),
+		AttrPageSignedIn: intUpTo(MaxPagePartMs), AttrPageProgramBytes: intUpTo(MaxProgramBytes),
+		AttrPageProgramCached: anyBool, AttrPageAppVersion: appVersion,
 	},
 	SpanCompositionOpen: {
 		AttrRoute: routeTemplate, AttrMethod: methodToken, AttrStatus: statusCode,
@@ -252,6 +301,10 @@ var spanAllowlist = map[string]map[string]valueCheck{
 	SpanWidgetReadLoop: {
 		AttrRoute: routeTemplate, AttrReadLoopParams: readLoopParams, AttrReadLoopChanges: readLoopChanges,
 		AttrWidgetResource: dnsLabel, AttrWidgetNamespace: dnsLabel, AttrWidgetName: dnsSubdomain,
+	},
+	SpanLiveListDropped: {
+		AttrRoute: routeTemplate, AttrLiveArmed: intUpTo(MaxLiveEntries), AttrLiveSubscribed: intUpTo(MaxLiveEntries),
+		AttrLiveCause: liveCause,
 	},
 }
 
@@ -330,6 +383,60 @@ const MaxPageWidgets = 10000
 func widgetCount(v anyValue, _ RouteSet) (*commonpb.AnyValue, bool) {
 	if n := v.IntValue; n != nil && v.members == 1 && *n >= 0 && *n <= MaxPageWidgets {
 		return &commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{IntValue: int64(*n)}}, true
+	}
+	return nil, false
+}
+
+// The ceilings of the whole numbers of #2015, set by the frontend contract. Contract
+// values, like MaxPageWidgets.
+const (
+	MaxPagePartMs   = 600_000     // ten minutes
+	MaxProgramBytes = 100_000_000 // of the portal's program
+	MaxLiveEntries  = 100_000     // entries of a page's list of live updates
+)
+
+// intUpTo returns the check of a whole number from 0 to max: exactly an intValue (as
+// widgetCount). A number sent as a string or a double is dropped, never coerced.
+func intUpTo(max int64) valueCheck {
+	return func(v anyValue, _ RouteSet) (*commonpb.AnyValue, bool) {
+		if n := v.IntValue; n != nil && v.members == 1 && *n >= 0 && int64(*n) <= max {
+			return &commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{IntValue: int64(*n)}}, true
+		}
+		return nil, false
+	}
+}
+
+// anyBool: exactly a bool (no other member of the value, as boolTrue), true or false.
+func anyBool(v anyValue, _ RouteSet) (*commonpb.AnyValue, bool) {
+	if b := v.BoolValue; b != nil && v.members == 1 {
+		return &commonpb.AnyValue{Value: &commonpb.AnyValue_BoolValue{BoolValue: *b}}, true
+	}
+	return nil, false
+}
+
+// versionPattern is a released version of the portal: three numbers of at most four
+// digits. Without the m flag, $ is the end of the text, never the end of a line.
+var versionPattern = regexp.MustCompile(`^[0-9]{1,4}(\.[0-9]{1,4}){2}$`)
+
+// appVersion: exactly a string (no other member of the value, as claimToken) that is
+// three numbers. The version of a development build ("dev", "1.8.243-rc.1") is dropped:
+// what follows the numbers is free text.
+func appVersion(v anyValue, _ RouteSet) (*commonpb.AnyValue, bool) {
+	if s := v.StringValue; s != nil && v.members == 1 && versionPattern.MatchString(*s) {
+		return strValue(*s), true
+	}
+	return nil, false
+}
+
+// liveCauses is the closed set of krateo.live.cause values (frontend contract,
+// #2015): the list was too long, had too many entries, or was refused.
+var liveCauses = map[string]bool{"bytes": true, "entries": true, "refused": true}
+
+// liveCause: exactly a string (no other member of the value, as claimToken) that is one
+// of liveCauses. Anything else is dropped, never coerced.
+func liveCause(v anyValue, _ RouteSet) (*commonpb.AnyValue, bool) {
+	if s := v.StringValue; s != nil && v.members == 1 && liveCauses[*s] {
+		return strValue(*s), true
 	}
 	return nil, false
 }

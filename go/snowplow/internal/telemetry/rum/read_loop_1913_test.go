@@ -346,7 +346,8 @@ func TestS1913_OtherBadAttributesAreDroppedAndCounted(t *testing.T) {
 // MUTATIONS (RED): either key added to another span's row; the span-name condition of the read-loop count removed.
 func TestS1913_ReadLoopKeysAreDroppedOnEveryOtherSpan(t *testing.T) {
 	names := []string{"krateo.widget.fetch", "krateo.page.load", "krateo.page.ready", "krateo.composition.open",
-		"krateo.form.submit", "krateo.page.publish", "krateo.agentiko.claim.unbacked", "krateo.agentiko.a2a"}
+		"krateo.form.submit", "krateo.page.publish", "krateo.agentiko.claim.unbacked", "krateo.agentiko.a2a",
+		"krateo.live.list.dropped"}
 	if len(names)+1 != len(spanAllowlist) {
 		t.Fatalf("this arm lists %d other spans, the allowlist has %d in all: add the new one here", len(names), len(spanAllowlist))
 	}

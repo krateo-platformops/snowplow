@@ -33,7 +33,7 @@ new OTLPTraceExporter({
 |---|---|---|
 | body | 512 KiB, with or without `Content-Length` | `413` |
 | spans per request | 512 | `413` |
-| attributes per span | 64 sent (at most 6 are forwarded, on `krateo.widget.fetch`, `krateo.page.ready` and `krateo.widget.read.loop`; see the allowlist; the rest are dropped) | `413` |
+| attributes per span | 64 sent (at most 12 are forwarded, on `krateo.page.ready`; see the allowlist; the rest are dropped) | `413` |
 | elements of a list value (`arrayValue`) | 8, plain strings only | the request is accepted; the list is dropped whole and counted |
 | resource attributes | 64 | `413` |
 | resource spans / scope spans per request | 16 / 64 | `413` |
@@ -56,7 +56,7 @@ new OTLPTraceExporter({
 Everything not listed here is dropped. Nothing is forwarded as sent: the payload is rebuilt from the fields below.
 
 - **Resource:** `service.name` must be exactly `krateo-frontend`. Any other value drops the whole resource's spans. No other resource attribute is forwarded: the forwarded resource carries `service.name=krateo-frontend` only. Scope is set by snowplow to `snowplow/rum-ingest`.
-- **Span names:** `krateo.page.load`, `krateo.composition.open`, `krateo.form.submit`, `krateo.page.publish`, `krateo.widget.fetch` ("the first five" below), `krateo.page.ready`, `krateo.agentiko.claim.unbacked`, `krateo.agentiko.a2a`, `krateo.widget.read.loop`. A name matches exactly (case, whitespace and suffixes included). Any other name is dropped.
+- **Span names:** `krateo.page.load`, `krateo.composition.open`, `krateo.form.submit`, `krateo.page.publish`, `krateo.widget.fetch` ("the first five" below), `krateo.page.ready`, `krateo.agentiko.claim.unbacked`, `krateo.agentiko.a2a`, `krateo.widget.read.loop`, `krateo.live.list.dropped`. A name matches exactly (case, whitespace and suffixes included). Any other name is dropped.
 - **Span fields kept:**
   - `traceId`, `spanId`, `parentSpanId`, as hex, the OTLP/JSON encoding;
   - `kind`;
@@ -68,7 +68,7 @@ Everything not listed here is dropped. Nothing is forwarded as sent: the payload
 
 | key | on spans | allowed values |
 |---|---|---|
-| `http.route` | the first five, `krateo.page.ready`, `krateo.agentiko.a2a` and `krateo.widget.read.loop` (not `krateo.agentiko.claim.unbacked`) | on `krateo.widget.fetch`: exactly one of snowplow's registered routes. On the page-level spans, `krateo.page.ready`, `krateo.agentiko.a2a` and `krateo.widget.read.loop`: a route **template** (`/compositions/{namespace}/{name}`) that starts with `/`, uses only `A-Z a-z 0-9 / _ . : { } -`, is at most 256 characters, and has no segment of 24 characters or more and no JWT-shaped segment; a query string, fragment or `%`-escape fails the character check. See the contract below. |
+| `http.route` | the first five, `krateo.page.ready`, `krateo.agentiko.a2a`, `krateo.widget.read.loop` and `krateo.live.list.dropped` (not `krateo.agentiko.claim.unbacked`) | on `krateo.widget.fetch`: exactly one of snowplow's registered routes. On the page-level spans, `krateo.page.ready`, `krateo.agentiko.a2a`, `krateo.widget.read.loop` and `krateo.live.list.dropped`: a route **template** (`/compositions/{namespace}/{name}`) that starts with `/`, uses only `A-Z a-z 0-9 / _ . : { } -`, is at most 256 characters, and has no segment of 24 characters or more and no JWT-shaped segment; a query string, fragment or `%`-escape fails the character check. See the contract below. |
 | `http.request.method` | the first five and `krateo.agentiko.a2a` | on the first five: `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS` (upper case). On `krateo.agentiko.a2a`: exactly `POST` (`stringValue`). |
 | `http.response.status_code` | the first five and `krateo.agentiko.a2a` | an integer from 100 to 599 (`intValue`) |
 | `krateo.interaction.abandoned` | `krateo.composition.open`, `krateo.form.submit`, `krateo.page.publish`, `krateo.page.ready` only | exactly `true` (`boolValue`). See below. |
@@ -76,6 +76,12 @@ Everything not listed here is dropped. Nothing is forwarded as sent: the payload
 | `krateo.page.widgets` | `krateo.page.ready` only | an integer from 0 to 10000 (`intValue`), forwarded only together with `krateo.page.widgets_errored`. See below. |
 | `krateo.page.widgets_errored` | `krateo.page.ready` only | an integer from 0 to 10000 (`intValue`), at most `krateo.page.widgets` on the same span, forwarded only together with it. See below. |
 | `krateo.page.incomplete` | `krateo.page.ready` only | exactly `true` (`boolValue`). See below. |
+| `krateo.page.app_start_ms`, `krateo.page.routes_ready_ms`, `krateo.page.signed_in_ms` | `krateo.page.ready` only | each an integer from 0 to 600000 (`intValue`). See below. |
+| `krateo.page.program_bytes` | `krateo.page.ready` only | an integer from 0 to 100000000 (`intValue`). See below. |
+| `krateo.page.program_cached` | `krateo.page.ready` only | `true` or `false` (`boolValue`). See below. |
+| `krateo.page.app_version` | `krateo.page.ready` only | a string (`stringValue`) matching `^[0-9]{1,4}(\.[0-9]{1,4}){2}$`. See below. |
+| `krateo.live.armed`, `krateo.live.subscribed` | `krateo.live.list.dropped` only | each an integer from 0 to 100000 (`intValue`). See below. |
+| `krateo.live.cause` | `krateo.live.list.dropped` only | exactly one of `bytes`, `entries`, `refused` (`stringValue`). See below. |
 | `krateo.agentiko.claim.family` | `krateo.agentiko.claim.unbacked` only | a string (`stringValue`) matching `^[a-z][a-z0-9_]{0,31}$`. See below. |
 | `krateo.agentiko.claim.outcome` | `krateo.agentiko.claim.unbacked` only | a string (`stringValue`) matching `^[a-z][a-z0-9_]{0,31}$`. See below. |
 | `krateo.a2a.method` | `krateo.agentiko.a2a` only | exactly one of `message/stream`, `message/send`, `tasks/get`, `tasks/resubscribe` (`stringValue`). See below. |
@@ -121,7 +127,7 @@ What snowplow does with it:
 
 Agreed with the frontend on 2026-12-17 (#1833). The portal emits one per navigation, for both hard loads and in-app navigation. It runs from the start of the navigation until every widget on the route has resolved. The page-speed SLI uses this span only; `krateo.page.load` is a separate measure and is unchanged.
 
-- **Attributes:** `http.route`, `krateo.navigation.type`, `krateo.page.widgets`, `krateo.page.widgets_errored`, `krateo.page.incomplete` and `krateo.interaction.abandoned`, and **nothing else**. No `http.request.method` or `http.response.status_code`, and no identity: snowplow drops and counts any other key on this span.
+- **Attributes:** `http.route`, `krateo.navigation.type`, `krateo.page.widgets`, `krateo.page.widgets_errored`, `krateo.page.incomplete`, `krateo.interaction.abandoned` and the six parts of the page's opening (#2015, below), and **nothing else**. No `http.request.method` or `http.response.status_code`, and no identity: snowplow drops and counts any other key on this span.
 - **Values:**
   - `http.route`: the pattern the portal router matched, with the same template check as the other page-level spans (see the `http.route` contract below).
   - `krateo.navigation.type`: exactly `hard` or `in-app` (`stringValue`).
@@ -130,6 +136,12 @@ Agreed with the frontend on 2026-12-17 (#1833). The portal emits one per navigat
   - **The two counts are a pair, all or nothing** (frontend contract, 2026-12-20; the frontend always sends both). They are forwarded only when both pass their own checks and `krateo.page.widgets_errored` is at most `krateo.page.widgets`. Otherwise neither is forwarded, each one sent is counted as dropped, and the span is still forwarded. This holds whatever the order of the two keys. A repeated key keeps its first value that passes the check (the repeats are dropped and counted), and the pair is judged on that value.
   - `krateo.page.incomplete`: exactly `true` (`boolValue`). The frontend sets it when its 12000 ms timeout fired while the user was **still on the page**, before every read resolved. Absent means complete. Leaving the page before it was ready is not `incomplete`: that is `krateo.interaction.abandoned`.
   - `krateo.interaction.abandoned`: exactly `true` (`boolValue`), as on the interaction spans. The frontend sets it when the user left the page before it was ready.
+  - **The parts of the page's opening** (#2015). They say where the time went. A hard load sends five or six of them, a page switch (`in-app`) only `krateo.page.app_version`. snowplow does not check that: it accepts each of them with any navigation type.
+    - `krateo.page.app_start_ms`, `krateo.page.routes_ready_ms`, `krateo.page.signed_in_ms`: milliseconds, each an `intValue` from 0 to 600000. **Round them:** the browser's clock gives fractions, the exporter sends a fraction as a `doubleValue`, and that is dropped.
+    - `krateo.page.program_bytes`: how many bytes of the portal's program were loaded, an `intValue` from 0 to 100000000. 0 means that everything came from the browser's cache.
+    - `krateo.page.program_cached`: `true` or `false` (`boolValue`). Unlike the two marks, `false` is forwarded.
+    - `krateo.page.app_version`: a released version of the portal, three numbers of one to four digits (`1.8.319`). The version of a development build (`dev`, `1.8.243-rc.1`) is dropped.
+    - **Each stands alone:** a bad value drops only its own key, and a missing key is normal.
 - **Span fields:** as every other span. The frontend sends it as a root span (its own trace, no `parentSpanId`) on hard loads and on in-app navigation. snowplow neither requires nor refuses a parent: an absent `parentSpanId` is forwarded as absent, a well-formed one as sent, and only a malformed id drops the span, as on every span.
 - The two marks are exclusive: the frontend never sends `incomplete` and `abandoned` together. snowplow forwards whatever passes the checks and adds no rule between them.
 
@@ -140,7 +152,8 @@ What snowplow does with each attribute:
 | the values above | forwarded as sent, each in its OTLP type |
 | a navigation type other than `hard` or `in-app` (`soft`, `HARD`, `in_app`, empty, not a string); `{"boolValue": false}` or a non-bool for either mark | that attribute is dropped and counted in `snowplow_rum_ingest_attributes_dropped_total`; the span is still forwarded |
 | a count that is negative, above 10000, sent as a `stringValue` or a `doubleValue`, or with any other member beside its `intValue`; `krateo.page.widgets_errored` above `krateo.page.widgets`; one count sent without the other | **both** counts are left out, each one sent is counted in `snowplow_rum_ingest_attributes_dropped_total`; the span is still forwarded |
-| any other key on this span (`http.request.method`, `http.response.status_code`, `enduser.id`, …); `krateo.navigation.type`, `krateo.page.widgets`, `krateo.page.widgets_errored` or `krateo.page.incomplete` on any other span | dropped and counted; the span is still forwarded |
+| one of the six parts of the page's opening with a value outside its limits, of another type, or with any other member beside it | only that attribute is dropped and counted; the span is still forwarded |
+| any other key on this span (`http.request.method`, `http.response.status_code`, `enduser.id`, …); `krateo.navigation.type` or any `krateo.page.*` key on any other span | dropped and counted; the span is still forwarded |
 
 ### `krateo.widget.read.loop`: the frontend contract
 
@@ -168,6 +181,30 @@ What snowplow does with each attribute:
 - **Do not use the names as a metric dimension:** their number is not bounded by anything in the cluster.
 - **It is not an interaction.** An SLI that counts every span of this ingest counts each read loop as one failed call, because it has status `ERROR` and no `http.response.status_code`. It must be left out of availability and error-rate figures and counted on its own. The platform's collector does that from otel-collector-daemonset 0.1.60. **Install otel-collector-daemonset 0.1.60 or later BEFORE this snowplow version.** Otherwise each read loop counts as a failed call.
 - **How many can arrive:** "once per page visit" is the portal's rule. snowplow does not check it: a client that repeats the span meets the limits above, like any other span.
+
+### `krateo.live.list.dropped`: the frontend contract
+
+The portal emits it when a page's list of live updates did not go through whole, so that some of its widgets do not update by themselves (#2015). It is counted, not timed.
+
+- **Attributes:** `http.route`, `krateo.live.armed`, `krateo.live.subscribed` and `krateo.live.cause`, and **nothing else**. No entry of the list, no widget, URL, user or session.
+- **Values:**
+  - `http.route`: the pattern the portal router matched, with the template check of the page-level spans.
+  - `krateo.live.armed`: how many entries the page wanted live updates for, an `intValue` from 0 to 100000.
+  - `krateo.live.subscribed`: how many it subscribed to, an `intValue` from 0 to 100000. snowplow does not compare the two.
+  - `krateo.live.cause`: `bytes` (the list was too long), `entries` (it had too many entries) or `refused` (the subscription was refused).
+- **Status:** the portal always sends `ERROR`. snowplow forwards the status code as sent, as on every span, and does not check it. The status message, the events and the links are never forwarded.
+- **A trace of its own:** the portal sends it without a parent and without a link to the page's trace. The name of its tracer (`krateo-live-list`) is not forwarded: the scope is `snowplow/rum-ingest`, as for every span.
+
+What snowplow does with each attribute:
+
+| sent | result |
+|---|---|
+| the values above | forwarded as sent |
+| a count that is negative, above 100000, sent as a `stringValue` or a `doubleValue`, or with any other member beside its `intValue`; another cause; a route that fails its check | only that attribute is dropped and counted in `snowplow_rum_ingest_attributes_dropped_total`; the span is still forwarded |
+| any other key on this span; `krateo.live.*` on any other span | dropped and counted; the span is still forwarded |
+
+- **It is not an interaction.** As with `krateo.widget.read.loop`, an SLI that counts every span of this ingest counts each one as one failed call, because it has status `ERROR` and no `http.response.status_code`. It must be left out of availability and error-rate figures and counted on its own. **Make sure that the platform's collector does that before the portal sends it.**
+- **How many can arrive:** snowplow does not check how often the portal sends it. The limits above apply, as for any other span.
 
 ### `krateo.agentiko.claim.unbacked`: the frontend contract
 
@@ -216,7 +253,7 @@ Diego's ruling (2026-10-30, #1020 F3): **exact where possible, trust the rest.**
 | span | what `http.route` must be | what snowplow checks |
 |---|---|---|
 | `krateo.widget.fetch` | the **snowplow route** the widget called: `/call`, `/call/read`, `/export`, … with no query string | **Exact:** the route must be one of snowplow's own registered routes, looked up on snowplow's live routing table (never a hand-written list). Anything else is dropped and counted in `snowplow_rum_ingest_widget_routes_unregistered_total` |
-| `krateo.page.load`, `krateo.page.ready`, `krateo.composition.open`, `krateo.form.submit`, `krateo.page.publish`, `krateo.widget.read.loop` | the **pattern your router matched**, e.g. `/compositions/:namespace/:name` or `/compositions/{namespace}/{name}` | **Trusted as sent,** with today's checks: no query string, fragment, escape or space; no segment of 24+ characters; no JWT-shaped segment |
+| `krateo.page.load`, `krateo.page.ready`, `krateo.composition.open`, `krateo.form.submit`, `krateo.page.publish`, `krateo.widget.read.loop`, `krateo.live.list.dropped` | the **pattern your router matched**, e.g. `/compositions/:namespace/:name` or `/compositions/{namespace}/{name}` | **Trusted as sent,** with today's checks: no query string, fragment, escape or space; no segment of 24+ characters; no JWT-shaped segment |
 
 **Never send `location.pathname`.** Send the router's matched pattern.
 - **Why:** a concrete path such as `/compositions/team-a/prod-db` carries names.
