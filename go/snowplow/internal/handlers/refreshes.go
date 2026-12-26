@@ -36,6 +36,7 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -44,6 +45,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -71,16 +73,35 @@ const (
 	refreshResyncFrame = "event: resync\ndata: pending-overflow\n\n"
 
 	// refreshSubMaxEntries caps how many widgets one connection may arm in a
-	// single subscribe. Defence-in-depth alongside the byte cap.
+	// single subscribe. It bounds what a stream costs while it is open: its keys
+	// are kept, the payload of a POST is not (a GET's stays, in the URL).
 	refreshSubMaxEntries = 512
+
+	// refreshSubEntryMaxBytes is the room a full subscription has for one entry on
+	// average: the longest class, group, version, resource, namespace and name that
+	// Kubernetes allows, page, perPage and held need less than 900 bytes of JSON
+	// (TestRefreshesLimit_TheLongestNamesFit), and the rest is for the extras.
+	refreshSubEntryMaxBytes = 1024
+
+	// refreshSubMaxBytes caps the decoded payload, which is in memory while the
+	// connection arms (extras have no length of their own; POST /call/read takes
+	// twice as much of them). It follows from the two above, so that the number of
+	// entries is the limit a page meets first.
+	refreshSubMaxBytes = refreshSubMaxEntries * refreshSubEntryMaxBytes
 )
 
-// refreshSubParamMaxBytes caps the decoded ?sub= payload to avoid a
-// memory-amplification subscribe vector (extras can be large; design §6
-// tradeoff). A connection sending a larger payload is rejected 400. A var only
-// so the #819 armed-set-cap arm can arm refreshSubMaxEntries widgets (16 KiB
-// holds ~110 coordinates); production never changes it.
-var refreshSubParamMaxBytes = 16 * 1024
+// The two limits above, on every answer of /refreshes once the token is
+// accepted, for the client that cuts or splits its set: it need not know them
+// in advance, and an older snowplow sends neither. Bytes are those of the JSON
+// array in UTF-8, before base64. In the CORS ExposedHeaders.
+const (
+	RefreshesMaxBytesHeader   = "X-Snowplow-Refreshes-Max-Bytes"
+	RefreshesMaxEntriesHeader = "X-Snowplow-Refreshes-Max-Entries"
+)
+
+// errSubscriptionTooLarge is a subscription over one of the two limits: 413, and
+// nothing is armed. The same set can never be accepted.
+var errSubscriptionTooLarge = errors.New("subscription too large")
 
 // refreshWriteDeadlineNS bounds EVERY frame write (#484); it defaults to the
 // heartbeat interval. It is re-armed before each write, which also defeats
@@ -135,13 +156,16 @@ type subRequest struct {
 // @Tags refreshes
 // @ID refreshesGet
 // @Security Bearer
-// @Param  sub   query  string        false  "The coordinate array, JSON then base64 (standard or URL-safe), at most 16 KiB decoded and 512 entries; without it nothing is subscribed (400)"
+// @Param  sub   query  string        false  "The coordinate array, JSON then base64 (standard or URL-safe), at most 512 KiB decoded and 512 entries; without it nothing is subscribed (400)"
 // @Produce text/event-stream
 // @Success 200 {string} string "The event stream"
-// @Failure 400 {string} string "missing, malformed or oversized subscription, or no key the caller may arm (plain text)"
+// @Failure 400 {string} string "missing or malformed subscription, or no key the caller may arm (plain text)"
 // @Header  400 {string} X-Snowplow-Refreshes-Cause "SubscriptionMissing when there is no subscription; absent on every other 400"
 // @Failure 401 {object} response.Status "no valid token (Authorization header or session cookie), or the person's sign-in was ended; details.causes[0].reason says which"
+// @Failure 413 {string} string "more bytes or entries than the two headers allow (plain text)"
 // @Failure 503 {object} response.Status "authn's keys cannot be fetched, or snowplow cannot tell yet whether the sign-in still stands (then with Retry-After)"
+// @Header  200,400,413 {integer} X-Snowplow-Refreshes-Max-Bytes "The most bytes of JSON one stream takes"
+// @Header  200,400,413 {integer} X-Snowplow-Refreshes-Max-Entries "The most entries one stream takes"
 // @Router /refreshes [get]
 func Refreshes() http.HandlerFunc { return refreshes(context.WithDeadline) }
 
@@ -156,12 +180,15 @@ func Refreshes() http.HandlerFunc { return refreshes(context.WithDeadline) }
 // @ID refreshesPost
 // @Security Bearer
 // @Accept json
-// @Param  body  body   []subRequest  true  "The coordinate array, at most 16 KiB and 512 entries"
+// @Param  body  body   []subRequest  true  "The coordinate array, at most 512 KiB and 512 entries"
 // @Produce text/event-stream
 // @Success 200 {string} string "The event stream"
-// @Failure 400 {string} string "missing, malformed or oversized subscription, or no key the caller may arm (plain text)"
+// @Failure 400 {string} string "missing or malformed subscription, or no key the caller may arm (plain text)"
 // @Failure 401 {object} response.Status "no valid token (Authorization header or session cookie), or the person's sign-in was ended; details.causes[0].reason says which"
+// @Failure 413 {string} string "more bytes or entries than the two headers allow (plain text)"
 // @Failure 503 {object} response.Status "authn's keys cannot be fetched, or snowplow cannot tell yet whether the sign-in still stands (then with Retry-After)"
+// @Header  200,400,413 {integer} X-Snowplow-Refreshes-Max-Bytes "The most bytes of JSON one stream takes"
+// @Header  200,400,413 {integer} X-Snowplow-Refreshes-Max-Entries "The most entries one stream takes"
 // @Router /refreshes [post]
 func _() {}
 
@@ -183,6 +210,9 @@ func refreshes(deadline deadlineFunc) http.HandlerFunc {
 		if !signInCheck {
 			cache.BumpRefreshSubscribeArrived()
 		}
+
+		wri.Header().Set(RefreshesMaxBytesHeader, strconv.Itoa(refreshSubMaxBytes))
+		wri.Header().Set(RefreshesMaxEntriesHeader, strconv.Itoa(refreshSubMaxEntries))
 
 		// (0b) #1934 — RefreshAuth refused a token whose sign-in was already
 		// ended; the stream watches for an end that comes later.
@@ -224,11 +254,9 @@ func refreshes(deadline deadlineFunc) http.HandlerFunc {
 			return
 		}
 		if derr != nil {
-			// #560 — an arrival snowplow refused ITSELF. On the measured
-			// deployment this stays 0 while the ingress cliff (~22 widgets) sits
-			// far below snowplow's own cap (~60), and that contrast is the
-			// signal: a rejection here is visible as a 400, a rejection
-			// upstream is visible only as arrivals that never happen.
+			// #560 — an arrival snowplow refused ITSELF: visible here and as a
+			// 400 or 413, while a rejection upstream is visible only as arrivals
+			// that never happen.
 			cache.BumpRefreshSubscribeRejected()
 			refuseSubscription(wri, derr)
 			return
@@ -561,15 +589,15 @@ func readSubscriptionPayload(req *http.Request) ([]byte, error) {
 		// a truncated set would arm some widgets and quietly drop the rest,
 		// which is the failure mode the frontend's own MAX_SUB_BYTES cap already
 		// produces and warns about.
-		body, err := io.ReadAll(io.LimitReader(req.Body, int64(refreshSubParamMaxBytes)+1))
+		body, err := io.ReadAll(io.LimitReader(req.Body, refreshSubMaxBytes+1))
 		if err != nil {
 			return nil, fmt.Errorf("cannot read subscription body: %w", err)
 		}
 		if len(body) == 0 {
 			return nil, fmt.Errorf("empty subscription body")
 		}
-		if len(body) > refreshSubParamMaxBytes {
-			return nil, fmt.Errorf("subscription body too large (>%d bytes)", refreshSubParamMaxBytes)
+		if len(body) > refreshSubMaxBytes {
+			return nil, fmt.Errorf("%w: more than %d bytes", errSubscriptionTooLarge, refreshSubMaxBytes)
 		}
 		return body, nil
 	}
@@ -586,19 +614,55 @@ func readSubscriptionPayload(req *http.Request) ([]byte, error) {
 			return nil, fmt.Errorf("invalid 'sub' encoding: not base64")
 		}
 	}
-	if len(decoded) > refreshSubParamMaxBytes {
-		return nil, fmt.Errorf("'sub' payload too large (%d bytes; max %d)", len(decoded), refreshSubParamMaxBytes)
+	if len(decoded) > refreshSubMaxBytes {
+		return nil, fmt.Errorf("%w: more than %d bytes", errSubscriptionTooLarge, refreshSubMaxBytes)
 	}
 	return decoded, nil
 }
 
-// refuseSubscription answers 400 with derr's text, and names the cause when
-// there is no subscription at all (#1970).
+// decodeSubscription reads the coordinate array entry by entry and stops at the
+// first one over the limit: a payload of empty entries would otherwise become
+// hundreds of times that many in memory before anybody counts them.
+func decodeSubscription(payload []byte) ([]subRequest, error) {
+	malformed := errors.New("invalid 'sub' payload: not a JSON coordinate array")
+	dec := json.NewDecoder(bytes.NewReader(payload))
+	if first, err := dec.Token(); err != nil || first != json.Delim('[') {
+		return nil, malformed
+	}
+	var reqs []subRequest
+	for dec.More() {
+		if len(reqs) == refreshSubMaxEntries {
+			return nil, fmt.Errorf("%w: more than %d entries", errSubscriptionTooLarge, refreshSubMaxEntries)
+		}
+		var s subRequest
+		if err := dec.Decode(&s); err != nil {
+			return nil, malformed
+		}
+		reqs = append(reqs, s)
+	}
+	if _, err := dec.Token(); err != nil { // the closing bracket
+		return nil, malformed
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) { // and nothing after it
+		return nil, malformed
+	}
+	if len(reqs) == 0 {
+		return nil, errors.New("'sub' payload is an empty array")
+	}
+	return reqs, nil
+}
+
+// refuseSubscription answers with derr's text: 413 for one over a limit, else
+// 400, which names the cause when there is no subscription at all (#1970).
 func refuseSubscription(wri http.ResponseWriter, derr error) {
-	if errors.Is(derr, errSubscriptionMissing) {
+	status := http.StatusBadRequest
+	switch {
+	case errors.Is(derr, errSubscriptionTooLarge):
+		status = http.StatusRequestEntityTooLarge
+	case errors.Is(derr, errSubscriptionMissing):
 		wri.Header().Set(RefreshesCauseHeader, CauseSubscriptionMissing)
 	}
-	http.Error(wri, derr.Error(), http.StatusBadRequest)
+	http.Error(wri, derr.Error(), status)
 }
 
 // validateSubscription (see the comment above readSubscriptionPayload) also
@@ -619,15 +683,9 @@ func validateSubscription(req *http.Request) (map[string]struct{}, *dispatchers.
 		return nil, nil, nil, err
 	}
 
-	var reqs []subRequest
-	if err := json.Unmarshal(decoded, &reqs); err != nil {
-		return nil, nil, nil, fmt.Errorf("invalid 'sub' payload: not a JSON coordinate array")
-	}
-	if len(reqs) == 0 {
-		return nil, nil, nil, fmt.Errorf("'sub' payload is an empty array")
-	}
-	if len(reqs) > refreshSubMaxEntries {
-		return nil, nil, nil, fmt.Errorf("too many subscription entries (%d; max %d)", len(reqs), refreshSubMaxEntries)
+	reqs, err := decodeSubscription(decoded)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 
 	// #101: the /refreshes arming reads MUST be informer-only. The route is

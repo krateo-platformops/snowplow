@@ -293,7 +293,7 @@ func TestRefreshes_Auth_InvalidToken401(t *testing.T) {
 
 // --- validateSubscription rejection -----------------------------------------
 
-// TestRefreshes_Validation_Rejections — malformed/oversized/empty ?sub= -> 400.
+// TestRefreshes_Validation_Rejections — malformed/empty ?sub= -> 400, oversized -> 413.
 // (Auth succeeds first; the rejection is the subscription validation.)
 func TestRefreshes_Validation_Rejections(t *testing.T) {
 	t.Setenv("CACHE_ENABLED", "true")
@@ -301,18 +301,27 @@ func TestRefreshes_Validation_Rejections(t *testing.T) {
 	base := refreshServer(t)
 	tok := mintToken(t, "userA")
 
-	// Oversized: a base64 blob whose DECODED size exceeds refreshSubParamMaxBytes.
-	huge := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("x", refreshSubParamMaxBytes+1)))
+	// Oversized: a base64 blob whose DECODED size exceeds refreshSubMaxBytes.
+	huge := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("x", refreshSubMaxBytes+1)))
 
+	enc := func(payload string) string { return "?sub=" + base64.StdEncoding.EncodeToString([]byte(payload)) }
 	cases := []struct {
 		name  string
 		query string
+		want  int
 	}{
-		{"missing sub", ""},
-		{"malformed base64", "?sub=!!!not-base64!!!"},
-		{"oversized payload", "?sub=" + huge},
-		{"empty array", "?sub=" + base64.StdEncoding.EncodeToString([]byte("[]"))},
-		{"not an array", "?sub=" + base64.StdEncoding.EncodeToString([]byte(`{"class":"widgetContent"}`))},
+		{"missing sub", "", http.StatusBadRequest},
+		{"malformed base64", "?sub=!!!not-base64!!!", http.StatusBadRequest},
+		{"oversized payload", "?sub=" + huge, http.StatusRequestEntityTooLarge},
+		{"empty array", enc("[]"), http.StatusBadRequest},
+		{"not an array", enc(`{"class":"widgetContent"}`), http.StatusBadRequest},
+		{"null", enc("null"), http.StatusBadRequest},
+		{"cut short", enc(`[{"class":"widgetContent"}`), http.StatusBadRequest},
+		{"closed by the wrong bracket", enc(`[{}}`), http.StatusBadRequest},
+		{"no comma", enc(`[{} {}]`), http.StatusBadRequest},
+		{"a comma too many", enc(`[{},]`), http.StatusBadRequest},
+		{"an entry that is no object", enc(`[1]`), http.StatusBadRequest},
+		{"text after the array", enc(`[{}] []`), http.StatusBadRequest},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -321,8 +330,8 @@ func TestRefreshes_Validation_Rejections(t *testing.T) {
 			})
 			defer cancel()
 			defer resp.Body.Close()
-			if resp.StatusCode != http.StatusBadRequest {
-				t.Fatalf("%s: status=%d want 400", c.name, resp.StatusCode)
+			if resp.StatusCode != c.want {
+				t.Fatalf("%s: status=%d want %d", c.name, resp.StatusCode, c.want)
 			}
 		})
 	}
@@ -519,7 +528,7 @@ func TestRefreshes_SubEntryCountBoundary(t *testing.T) {
 			// Empty object → a valid subRequest (all fields optional) that skips
 			// derivation (no class), which is NOT a validateSubscription error.
 			// Kept minimal (2 bytes each) so even cap+1 entries stay well under
-			// refreshSubParamMaxBytes — isolating the entry-COUNT guard from the
+			// refreshSubMaxBytes — isolating the entry-COUNT guard from the
 			// byte-size guard (an unknown-class fixture would trip the byte cap
 			// first at 512 entries, masking the boundary under test).
 			arr[i] = map[string]any{}

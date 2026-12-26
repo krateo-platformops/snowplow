@@ -2729,7 +2729,7 @@ const docTemplate = `{
                 "parameters": [
                     {
                         "type": "string",
-                        "description": "The coordinate array, JSON then base64 (standard or URL-safe), at most 16 KiB decoded and 512 entries; without it nothing is subscribed (400)",
+                        "description": "The coordinate array, JSON then base64 (standard or URL-safe), at most 512 KiB decoded and 512 entries; without it nothing is subscribed (400)",
                         "name": "sub",
                         "in": "query"
                     }
@@ -2739,10 +2739,20 @@ const docTemplate = `{
                         "description": "The event stream",
                         "schema": {
                             "type": "string"
+                        },
+                        "headers": {
+                            "X-Snowplow-Refreshes-Max-Bytes": {
+                                "type": "integer",
+                                "description": "The most bytes of JSON one stream takes"
+                            },
+                            "X-Snowplow-Refreshes-Max-Entries": {
+                                "type": "integer",
+                                "description": "The most entries one stream takes"
+                            }
                         }
                     },
                     "400": {
-                        "description": "missing, malformed or oversized subscription, or no key the caller may arm (plain text)",
+                        "description": "missing or malformed subscription, or no key the caller may arm (plain text)",
                         "schema": {
                             "type": "string"
                         },
@@ -2750,6 +2760,14 @@ const docTemplate = `{
                             "X-Snowplow-Refreshes-Cause": {
                                 "type": "string",
                                 "description": "SubscriptionMissing when there is no subscription; absent on every other 400"
+                            },
+                            "X-Snowplow-Refreshes-Max-Bytes": {
+                                "type": "integer",
+                                "description": "The most bytes of JSON one stream takes"
+                            },
+                            "X-Snowplow-Refreshes-Max-Entries": {
+                                "type": "integer",
+                                "description": "The most entries one stream takes"
                             }
                         }
                     },
@@ -2757,6 +2775,22 @@ const docTemplate = `{
                         "description": "no valid token (Authorization header or session cookie), or the person's sign-in was ended; details.causes[0].reason says which",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "413": {
+                        "description": "more bytes or entries than the two headers allow (plain text)",
+                        "schema": {
+                            "type": "string"
+                        },
+                        "headers": {
+                            "X-Snowplow-Refreshes-Max-Bytes": {
+                                "type": "integer",
+                                "description": "The most bytes of JSON one stream takes"
+                            },
+                            "X-Snowplow-Refreshes-Max-Entries": {
+                                "type": "integer",
+                                "description": "The most entries one stream takes"
+                            }
                         }
                     },
                     "503": {
@@ -2787,7 +2821,7 @@ const docTemplate = `{
                 "operationId": "refreshesPost",
                 "parameters": [
                     {
-                        "description": "The coordinate array, at most 16 KiB and 512 entries",
+                        "description": "The coordinate array, at most 512 KiB and 512 entries",
                         "name": "body",
                         "in": "body",
                         "required": true,
@@ -2804,18 +2838,54 @@ const docTemplate = `{
                         "description": "The event stream",
                         "schema": {
                             "type": "string"
+                        },
+                        "headers": {
+                            "X-Snowplow-Refreshes-Max-Bytes": {
+                                "type": "integer",
+                                "description": "The most bytes of JSON one stream takes"
+                            },
+                            "X-Snowplow-Refreshes-Max-Entries": {
+                                "type": "integer",
+                                "description": "The most entries one stream takes"
+                            }
                         }
                     },
                     "400": {
-                        "description": "missing, malformed or oversized subscription, or no key the caller may arm (plain text)",
+                        "description": "missing or malformed subscription, or no key the caller may arm (plain text)",
                         "schema": {
                             "type": "string"
+                        },
+                        "headers": {
+                            "X-Snowplow-Refreshes-Max-Bytes": {
+                                "type": "integer",
+                                "description": "The most bytes of JSON one stream takes"
+                            },
+                            "X-Snowplow-Refreshes-Max-Entries": {
+                                "type": "integer",
+                                "description": "The most entries one stream takes"
+                            }
                         }
                     },
                     "401": {
                         "description": "no valid token (Authorization header or session cookie), or the person's sign-in was ended; details.causes[0].reason says which",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "413": {
+                        "description": "more bytes or entries than the two headers allow (plain text)",
+                        "schema": {
+                            "type": "string"
+                        },
+                        "headers": {
+                            "X-Snowplow-Refreshes-Max-Bytes": {
+                                "type": "integer",
+                                "description": "The most bytes of JSON one stream takes"
+                            },
+                            "X-Snowplow-Refreshes-Max-Entries": {
+                                "type": "integer",
+                                "description": "The most entries one stream takes"
+                            }
                         }
                     },
                     "503": {

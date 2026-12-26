@@ -2902,7 +2902,7 @@ paths:
       operationId: refreshesGet
       parameters:
       - description: The coordinate array, JSON then base64 (standard or URL-safe),
-          at most 16 KiB decoded and 512 entries; without it nothing is subscribed
+          at most 512 KiB decoded and 512 entries; without it nothing is subscribed
           (400)
         in: query
         name: sub
@@ -2912,16 +2912,29 @@ paths:
       responses:
         "200":
           description: The event stream
+          headers:
+            X-Snowplow-Refreshes-Max-Bytes:
+              description: The most bytes of JSON one stream takes
+              type: integer
+            X-Snowplow-Refreshes-Max-Entries:
+              description: The most entries one stream takes
+              type: integer
           schema:
             type: string
         "400":
-          description: missing, malformed or oversized subscription, or no key the
-            caller may arm (plain text)
+          description: missing or malformed subscription, or no key the caller may
+            arm (plain text)
           headers:
             X-Snowplow-Refreshes-Cause:
               description: SubscriptionMissing when there is no subscription; absent
                 on every other 400
               type: string
+            X-Snowplow-Refreshes-Max-Bytes:
+              description: The most bytes of JSON one stream takes
+              type: integer
+            X-Snowplow-Refreshes-Max-Entries:
+              description: The most entries one stream takes
+              type: integer
           schema:
             type: string
         "401":
@@ -2929,6 +2942,17 @@ paths:
             the person's sign-in was ended; details.causes[0].reason says which
           schema:
             $ref: '#/definitions/response.Status'
+        "413":
+          description: more bytes or entries than the two headers allow (plain text)
+          headers:
+            X-Snowplow-Refreshes-Max-Bytes:
+              description: The most bytes of JSON one stream takes
+              type: integer
+            X-Snowplow-Refreshes-Max-Entries:
+              description: The most entries one stream takes
+              type: integer
+          schema:
+            type: string
         "503":
           description: authn's keys cannot be fetched, or snowplow cannot tell yet
             whether the sign-in still stands (then with Retry-After)
@@ -2947,7 +2971,7 @@ paths:
         The stream sends `event: refresh` with `data: <key>` when the data behind an armed key changes (the key is the /call answer's X-Snowplow-Refresh-Key; the client then calls /call again), `: keepalive` comments as heartbeats, and `event: resync` before it ends a stream that fell behind. It carries no data and makes no Kubernetes API call. With live refresh or the cache off, it is a stream of heartbeats only. The stream ends, without a special event, at the latest when its token expires, and when the person's sign-in is ended: connect again with the token held now. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-live-refresh-sse.md.
       operationId: refreshesPost
       parameters:
-      - description: The coordinate array, at most 16 KiB and 512 entries
+      - description: The coordinate array, at most 512 KiB and 512 entries
         in: body
         name: body
         required: true
@@ -2960,11 +2984,25 @@ paths:
       responses:
         "200":
           description: The event stream
+          headers:
+            X-Snowplow-Refreshes-Max-Bytes:
+              description: The most bytes of JSON one stream takes
+              type: integer
+            X-Snowplow-Refreshes-Max-Entries:
+              description: The most entries one stream takes
+              type: integer
           schema:
             type: string
         "400":
-          description: missing, malformed or oversized subscription, or no key the
-            caller may arm (plain text)
+          description: missing or malformed subscription, or no key the caller may
+            arm (plain text)
+          headers:
+            X-Snowplow-Refreshes-Max-Bytes:
+              description: The most bytes of JSON one stream takes
+              type: integer
+            X-Snowplow-Refreshes-Max-Entries:
+              description: The most entries one stream takes
+              type: integer
           schema:
             type: string
         "401":
@@ -2972,6 +3010,17 @@ paths:
             the person's sign-in was ended; details.causes[0].reason says which
           schema:
             $ref: '#/definitions/response.Status'
+        "413":
+          description: more bytes or entries than the two headers allow (plain text)
+          headers:
+            X-Snowplow-Refreshes-Max-Bytes:
+              description: The most bytes of JSON one stream takes
+              type: integer
+            X-Snowplow-Refreshes-Max-Entries:
+              description: The most entries one stream takes
+              type: integer
+          schema:
+            type: string
         "503":
           description: authn's keys cannot be fetched, or snowplow cannot tell yet
             whether the sign-in still stands (then with Retry-After)

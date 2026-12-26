@@ -21,7 +21,7 @@
 //     direction;
 //   - and all three size defences sit ABOVE the real cliff, so none of them ever
 //     fires: the ingress bites at ~22 widgets (8 KiB request line), while
-//     snowplow's own refreshSubParamMaxBytes (16 KiB decoded) corresponds to ~60
+//     snowplow's own limit (16 KiB decoded at the time) corresponded to ~60
 //     widgets and the frontend's MAX_SUB_BYTES (refreshSse.ts, also 16 KiB) to
 //     ~49-86. The 50-widget page decoded to 13,537 bytes — UNDER the frontend
 //     cap, so it did not truncate; it built all 50 entries and the ingress killed
@@ -60,7 +60,7 @@ var (
 	refreshSubscribeArrivedTotal atomic.Uint64
 
 	// refreshSubscribeRejectedTotal counts arrivals snowplow itself refused
-	// (400 — a malformed, oversized or over-long subscription). On the measured
+	// (400, or 413 for one over a limit). On the measured
 	// deployment this is expected to stay 0 while the ingress is the thing
 	// rejecting: that contrast is the signal.
 	refreshSubscribeRejectedTotal atomic.Uint64
@@ -162,7 +162,7 @@ func RefreshStreamClosed() { refreshStreamsOpen.Add(-1) }
 //	    should no longer appear.
 //
 //	SubscribeArrived > 0, SubscribeRejected ~= SubscribeArrived
-//	    Subscriptions arrive and snowplow refuses them itself (400). Two paths
+//	    Subscriptions arrive and snowplow refuses them itself (400, 413). Two paths
 //	    reach here and BOTH now count: an oversized/malformed payload, and the
 //	    blessed C64-1 honest-400 (warm, but nothing the requester asked for is
 //	    cached or permitted — the expected outcome on a userAccessFilter-backed

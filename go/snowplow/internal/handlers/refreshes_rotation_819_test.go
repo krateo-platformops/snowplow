@@ -282,12 +282,6 @@ const spaReconnectDebounce = 200 * time.Millisecond
 // the old keys and the names.
 func rotateWholeTab(t *testing.T, n int, prefix string) (string, <-chan wireFrame, context.CancelFunc, map[string]bool, []string) {
 	t.Helper()
-	if n > 100 {
-		// 16 KiB of coordinates holds ~110; the server's entry cap is 512.
-		prev := refreshSubParamMaxBytes
-		refreshSubParamMaxBytes = 256 * 1024
-		t.Cleanup(func() { refreshSubParamMaxBytes = prev })
-	}
 	names := make([]string, n)
 	for i := range names {
 		names[i] = fmt.Sprintf("%s-%03d", prefix, i)
