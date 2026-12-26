@@ -11,7 +11,7 @@
 // http.route is a second guard on an already allowlisted value, never the only
 // one.
 //
-// Eight span names are forwarded, each with its own attribute set
+// Nine span names are forwarded, each with its own attribute set
 // (spanAllowlist): krateo.widget.fetch (which also carries krateo.widget.resource,
 // .namespace and .name, each a DNS-1123 name) and the four page-level spans carry the
 // http.* keys (and the three interaction spans krateo.interaction.abandoned,
@@ -30,7 +30,12 @@
 // http.response.status_code (statusCode), http.route (routeTemplate) and
 // krateo.a2a.method (one of message/stream, message/send, tasks/get,
 // tasks/resubscribe, a2aMethod), and no session, conversation or identity
-// key. An attribute that is not in its
+// key; krateo.widget.read.loop (#1913) carries ONLY http.route
+// (routeTemplate), krateo.read_loop.params (a sorted list of at most
+// MaxListValues plain parameter names, readLoopParams),
+// krateo.read_loop.changes (an intValue from 1 to MaxReadLoopChanges,
+// readLoopChanges) and the three krateo.widget.* keys as on
+// krateo.widget.fetch. An attribute that is not in its
 // span's set, or whose value fails the key's check, is dropped and counted;
 // the span is still forwarded.
 //
@@ -42,6 +47,7 @@ package rum
 
 import (
 	"encoding/hex"
+	"encoding/json"
 	"strconv"
 	"strings"
 
@@ -82,6 +88,14 @@ const (
 	// child. It carries only AttrMethod (exactly POST), AttrStatus, AttrRoute
 	// (a template) and AttrA2AMethod.
 	SpanAgentikoA2A = "krateo.agentiko.a2a"
+	// SpanWidgetReadLoop is the portal's mark for a widget it stopped because
+	// the widget kept changing its own read (contract agreed with the
+	// frontend, #1913, 2026-12-22): one per widget and page visit. The portal
+	// sends it with status ERROR; the status is forwarded as sent, as on every
+	// span. It is counted, not timed. It carries only
+	// AttrRoute (a template), AttrReadLoopParams, AttrReadLoopChanges and the
+	// three AttrWidget* keys, which may be missing.
+	SpanWidgetReadLoop = "krateo.widget.read.loop"
 )
 
 // Attribute keys a forwarded span may carry; spanAllowlist says on which span
@@ -112,7 +126,8 @@ const (
 	// (#1398): one of a closed set (a2aMethods), never free text.
 	AttrA2AMethod = "krateo.a2a.method"
 	// AttrWidgetResource, AttrWidgetNamespace and AttrWidgetName name the widget
-	// a krateo.widget.fetch span fetched (frontend contract, 2026-11-28): the
+	// a krateo.widget.fetch span fetched (frontend contract, 2026-11-28), or a
+	// krateo.widget.read.loop span stopped (#1913): the
 	// plural from the /call URL (for example tables), and the widget's
 	// namespace and name. Each is a DNS-1123 name (dnsLabel or dnsSubdomain),
 	// never free text, a URL or an identity; they join a browser fetch to
@@ -137,6 +152,14 @@ const (
 	AttrPageWidgets        = "krateo.page.widgets"
 	AttrPageWidgetsErrored = "krateo.page.widgets_errored"
 	AttrPageIncomplete     = "krateo.page.incomplete"
+	// AttrReadLoopParams and AttrReadLoopChanges describe one
+	// krateo.widget.read.loop (#1913): the NAMES of the page parameters that
+	// alternated, as one list of strings (readLoopParams), never their values;
+	// and how many times the read changed before the portal stopped it (an
+	// intValue from 1 to MaxReadLoopChanges). A page's chart chooses the names,
+	// so they are no closed set.
+	AttrReadLoopParams  = "krateo.read_loop.params"
+	AttrReadLoopChanges = "krateo.read_loop.changes"
 )
 
 // valueCheck returns the value to forward for one attribute, rebuilt from the
@@ -186,9 +209,14 @@ type valueCheck func(v anyValue, routes RouteSet) (*commonpb.AnyValue, bool)
 //     gateway's, not snowplow's, so registeredRoute cannot apply), and
 //     krateo.a2a.method from a closed set (a2aMethod). No other key (#1398).
 //   - krateo.widget.resource, krateo.widget.namespace and krateo.widget.name
-//     are allowed only on krateo.widget.fetch, each a DNS-1123 name (resource
-//     and namespace a label of at most 63 characters, name a subdomain of at
-//     most 253); anything else is dropped and counted.
+//     are allowed only on krateo.widget.fetch and krateo.widget.read.loop,
+//     each a DNS-1123 name (resource and namespace a label of at most 63
+//     characters, name a subdomain of at most 253); anything else is dropped
+//     and counted. boundWidgetAttrs then checks them against the informers.
+//   - krateo.widget.read.loop carries http.route as a template
+//     (routeTemplate), krateo.read_loop.params (readLoopParams),
+//     krateo.read_loop.changes (readLoopChanges) and the three widget keys. No
+//     other key, no parameter value, no identity (#1913).
 var spanAllowlist = map[string]map[string]valueCheck{
 	SpanWidgetFetch: {
 		AttrRoute: registeredRoute, AttrMethod: methodToken, AttrStatus: statusCode,
@@ -220,6 +248,10 @@ var spanAllowlist = map[string]map[string]valueCheck{
 	SpanAgentikoA2A: {
 		AttrMethod: postMethod, AttrStatus: statusCode, AttrRoute: routeTemplate,
 		AttrA2AMethod: a2aMethod,
+	},
+	SpanWidgetReadLoop: {
+		AttrRoute: routeTemplate, AttrReadLoopParams: readLoopParams, AttrReadLoopChanges: readLoopChanges,
+		AttrWidgetResource: dnsLabel, AttrWidgetNamespace: dnsLabel, AttrWidgetName: dnsSubdomain,
 	},
 }
 
@@ -300,6 +332,72 @@ func widgetCount(v anyValue, _ RouteSet) (*commonpb.AnyValue, bool) {
 		return &commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{IntValue: int64(*n)}}, true
 	}
 	return nil, false
+}
+
+// MaxReadLoopChanges is the ceiling of krateo.read_loop.changes (frontend
+// contract, #1913): the portal stops a widget at its 25th change. A contract
+// value, like MaxPageWidgets.
+const MaxReadLoopChanges = 25
+
+// readLoopChanges: exactly an intValue (as widgetCount) from 1 to
+// MaxReadLoopChanges.
+func readLoopChanges(v anyValue, _ RouteSet) (*commonpb.AnyValue, bool) {
+	if n := v.IntValue; n != nil && v.members == 1 && *n >= 1 && *n <= MaxReadLoopChanges {
+		return &commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{IntValue: int64(*n)}}, true
+	}
+	return nil, false
+}
+
+// readLoopParams: exactly a flat list of at most MaxListValues strings
+// (flatStrings; no other member of the value), each a plain
+// parameter name (validParamName), in strictly ascending byte order, so sorted
+// and each once. It may be empty.
+//
+// ALL OR NOTHING. One name that breaks the contract drops the whole list,
+// never only itself: the portal filters, sorts and cuts the list before it
+// sends it, so a list that fails was not built by the contract, and a list
+// with a name taken out would read as the complete answer.
+//
+// WHAT THE CHECK CANNOT SEE. The names are chosen by a page's chart, so there
+// is no set to compare them with. A name shaped like a person's name or like a
+// short opaque token passes. That no VALUE is sent as a name is the portal's
+// guarantee, as for a page-level http.route.
+func readLoopParams(v anyValue, _ RouteSet) (*commonpb.AnyValue, bool) {
+	if v.ArrayValue == nil || v.members != 1 {
+		return nil, false
+	}
+	names, ok := flatStrings(v.ArrayValue)
+	if !ok {
+		return nil, false
+	}
+	out := make([]*commonpb.AnyValue, len(names))
+	for i, name := range names {
+		if !validParamName(name) || i > 0 && name <= names[i-1] {
+			return nil, false
+		}
+		out[i] = strValue(name)
+	}
+	return &commonpb.AnyValue{Value: &commonpb.AnyValue_ArrayValue{ArrayValue: &commonpb.ArrayValue{Values: out}}}, true
+}
+
+// maxParamNameLen bounds a parameter name (the {0,63} after the first letter).
+const maxParamNameLen = 64
+
+// validParamName reports whether v matches ^[A-Za-z][A-Za-z0-9_.-]{0,63}$,
+// byte by byte (as validClaimToken).
+func validParamName(v string) bool {
+	if v == "" || len(v) > maxParamNameLen {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		letter := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+		rest := c >= '0' && c <= '9' || c == '_' || c == '.' || c == '-'
+		if !letter && (i == 0 || !rest) {
+			return false
+		}
+	}
+	return true
 }
 
 // countPairs holds the allowlist's cross-attribute rules: a pair of int
@@ -512,7 +610,8 @@ type anyValue struct {
 	StringValue *string
 	IntValue    *jsonInt64
 	BoolValue   *bool
-	members     int // every member of the value object, kept or skipped
+	ArrayValue  json.RawMessage // as sent, not decoded: a check that takes a list reads it with flatStrings
+	members     int             // every member of the value object, kept or skipped
 }
 
 // jsonUint64 / jsonInt64 accept the two encodings OTLP/JSON allows for 64-bit

@@ -27,10 +27,14 @@ var (
 	// because they are not one of snowplow's own routes (a subset of
 	// attributesDropped).
 	widgetRoutesUnregistered atomic.Uint64
-	spansForwarded           atomic.Uint64 // the collector answered 2xx
-	spansForwardFailed       atomic.Uint64 // the collector failed or answered non-2xx
-	spansForwardOverflow     atomic.Uint64 // the forward queue was full: dropped without blocking
-	spansForwardRateLimited  atomic.Uint64 // over the global spans/s cap: not forwarded, 429
+	// readLoopParamsDropped: krateo.widget.read.loop parameter lists dropped
+	// because they break the contract (a subset of attributesDropped, which the
+	// browser's own instrumentation keeps moving).
+	readLoopParamsDropped   atomic.Uint64
+	spansForwarded          atomic.Uint64 // the collector answered 2xx
+	spansForwardFailed      atomic.Uint64 // the collector failed or answered non-2xx
+	spansForwardOverflow    atomic.Uint64 // the forward queue was full: dropped without blocking
+	spansForwardRateLimited atomic.Uint64 // over the global spans/s cap: not forwarded, 429
 )
 
 // Snapshot is a point-in-time read of every counter, keyed by the outcome
@@ -41,6 +45,8 @@ type Snapshot struct {
 	Attributes uint64            // span attributes dropped by the allowlist
 	// UnregisteredWidgetRoutes: krateo.widget.fetch routes that are not a snowplow route (subset of Attributes)
 	UnregisteredWidgetRoutes uint64
+	// ReadLoopParams: krateo.widget.read.loop parameter lists that break the contract (subset of Attributes)
+	ReadLoopParams uint64
 }
 
 // Read returns the current counters.
@@ -67,6 +73,7 @@ func Read() Snapshot {
 		},
 		Attributes:               attributesDropped.Load(),
 		UnregisteredWidgetRoutes: widgetRoutesUnregistered.Load(),
+		ReadLoopParams:           readLoopParamsDropped.Load(),
 	}
 }
 
@@ -84,6 +91,7 @@ func RegisterExpvar() {
 				"spans":                      s.Spans,
 				"attributes_dropped":         s.Attributes,
 				"widget_routes_unregistered": s.UnregisteredWidgetRoutes,
+				"read_loop_params_dropped":   s.ReadLoopParams,
 			}
 		}))
 	})

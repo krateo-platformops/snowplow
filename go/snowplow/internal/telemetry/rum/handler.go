@@ -197,6 +197,7 @@ func (in *Ingest) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	spansDroppedInvalid.Add(uint64(f.droppedInvalid))
 	attributesDropped.Add(uint64(f.droppedAttrs))
 	widgetRoutesUnregistered.Add(uint64(f.unregisteredRoutes))
+	readLoopParamsDropped.Add(uint64(f.readLoopParams))
 	spansAccepted.Add(uint64(len(f.spans)))
 
 	rejected := f.rejected()
