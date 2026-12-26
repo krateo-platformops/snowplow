@@ -130,8 +130,9 @@ type DiscoveryStats struct {
 	// returned and some group/versions were skipped.
 	Partial int64 `json:"partial_total"`
 	// Fatal counts Discover calls that returned no usable result at all (a
-	// transport/auth failure, or a group failure with nothing healthy left).
-	// These are the calls GET /list still answers 500 for.
+	// transport failure, an answer of the apiserver that is an error, or a group
+	// failure with nothing healthy left). GET /list answers these with an error:
+	// the apiserver's 401, 403 or 429 to the caller, a 500 otherwise.
 	Fatal int64 `json:"fatal_total"`
 	// FailedGroups are the group/versions of the most recent degradation,
 	// sorted. Empty until one is observed.

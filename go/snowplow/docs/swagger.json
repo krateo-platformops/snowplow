@@ -2542,7 +2542,13 @@
                         }
                     },
                     "403": {
-                        "description": "the caller may not list one of the category's resources",
+                        "description": "the apiserver refused the caller's discovery or list",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
+                    "429": {
+                        "description": "too many requests, refused by the apiserver",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
