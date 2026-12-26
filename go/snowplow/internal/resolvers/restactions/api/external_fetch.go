@@ -402,7 +402,7 @@ func nonOKStatus(code int, dat []byte) *response.Status {
 }
 
 // toJSONBytes returns JSON bytes for a 2xx external body, converting from
-// YAML when the Content-Type sniff (convert.go:50 pattern) says YAML, OR
+// YAML when the Content-Type (isYAMLContentType) says YAML, OR
 // as a body-shape fallback when the sniff is inconclusive. YAMLToJSON
 // round-trips valid JSON losslessly, so the JSON fast-path is safe and
 // value-preserving (AC3; falsifier (d)).
@@ -506,8 +506,7 @@ func (d *yamlDocument) UnmarshalYAML(func(any) error) error {
 	return nil
 }
 
-// isYAMLContentType mirrors handlers/convert.go:50 — the explicit YAML
-// media types the convert endpoint recognises.
+// isYAMLContentType: contentType is one of the explicit YAML media types.
 func isYAMLContentType(contentType string) bool {
 	return strings.Contains(contentType, "application/x-yaml") ||
 		strings.Contains(contentType, "text/yaml")
