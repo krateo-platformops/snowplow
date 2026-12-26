@@ -368,8 +368,8 @@ served as before.
   `sign-in-undated` for a token without an `iat`, `sign-in-unreadable`) and `snowplow_refresh_streams_ended_sign_in`. A
   `sign-in-unreadable` above zero means a broken annotation on a credential
   Secret: that person cannot use snowplow until it is repaired. On an audited
-  route the row is denied, `session_credential_missing`: the audit schema's
-  `session_ended` is bound to authn's own actions.
+  route the row is denied, `session_ended` (audit v0.31.0); a token without an
+  `iat`, and a moment that cannot be read, are `session_credential_missing`.
 
 ### 2k. What is guaranteed
 

@@ -42,6 +42,10 @@ strategy:
 # the readinessProbe on /readyz observes the prewarm-gated 503→200.)
 progressDeadlineSeconds: 1200
 
+# When it ends, snowplow finishes its requests and sends what waits in up to 55 seconds. With a shorter time the pod
+# can be killed before that, and the audit records that still wait are lost and not counted.
+terminationGracePeriodSeconds: 75
+
 image:
   # Registry host, split out so global.imageRegistry can relocate every image for
   # mirror / air-gapped installs (host-only override; the repository path is preserved).
@@ -357,8 +361,8 @@ env:
   #   OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: "http://<release>-audit.<namespace>.svc:4318/v1/logs"
   # It accepts audit records only, so leave traces and metrics on the node's
   # collector. The address is used as it is: it needs http:// or https:// in
-  # front, and $(HOST_IP) is NOT expanded here. Empty means not set. The
-  # exporter doesn't try a refused connection again.
+  # front, and $(HOST_IP) is NOT expanded here. Empty means not set. While
+  # the address doesn't answer, records wait in snowplow and are sent again.
   # SAMPLER — read before changing (#1013, Diego's ruling 2026-10-30). The
   # platform API SLIs (availability, p95) are computed over snowplow's
   # Server spans and are COUNTS, so every request's span must be kept:

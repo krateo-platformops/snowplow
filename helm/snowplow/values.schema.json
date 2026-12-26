@@ -14,6 +14,11 @@
       "description": "Deployment progressDeadlineSeconds; safety window for cold informer sync + prewarm.",
       "title": "Progress Deadline Seconds"
     },
+    "terminationGracePeriodSeconds": {
+      "type": "integer",
+      "description": "Seconds Kubernetes gives the pod to end. Until everything is sent, snowplow takes up to 55; with a shorter time the pod can be killed before that, and the audit records that still wait are lost and not counted.",
+      "title": "Termination Grace Period Seconds"
+    },
     "strategy": {
       "type": "object",
       "description": "Deployment update strategy (RollingUpdate maxSurge/maxUnavailable). maxUnavailable:0 keeps the old warm pod serving while the new pod prewarms behind its prewarm-gated /readyz.",

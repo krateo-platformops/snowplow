@@ -146,21 +146,16 @@ func CheckRequestSignIn(ctx context.Context) error {
 }
 
 // SignInDenialReason is krateo.audit.denial_reason for a request or a stage
-// refused with o (o.EndsSignIn()), at every place that records one. Today it is
-// one reason for all of them: the audit schema binds session_ended to authn's
-// own actions (audit v0.29.0). Only credsecret.SessionEnded, a token with an
-// `iat` before a moment that was read, may ever become session_ended; a token
-// without an `iat` and a moment that can't be read stay what they are.
+// refused with o (o.EndsSignIn()), at every place that records one. Only
+// credsecret.SessionEnded, a token with an `iat` before a moment that was read,
+// is session_ended (audit v0.31.0); a token without an `iat` and a moment that
+// can't be read are session_credential_missing, as the schema says.
 func SignInDenialReason(o credsecret.Outcome) string {
 	if o == credsecret.SessionEnded {
-		return denialSessionEnded
+		return audit.DenialSessionEnded
 	}
 	return audit.DenialSessionCredentialMissing
 }
-
-// denialSessionEnded becomes the schema's session_ended once audit allows it on
-// snowplow's actions; until then a record with it would not conform.
-const denialSessionEnded = audit.DenialSessionCredentialMissing
 
 // sessionSignIn (#1934) asks the apiserver whether the sign-in behind a
 // delegated token was ended: nil, a *credsecret.RefusedError, or the read's own

@@ -39,15 +39,16 @@ func TestIssue1934_Stage_NothingIsSentAfterTheSignInWasEnded(t *testing.T) {
 		{"step-up", []string{"devs", credsecret.StepUpGroup}},
 	} {
 		for _, c := range []struct {
-			name  string
-			ctx   func(context.Context) context.Context
-			limit string
-			sent  bool
+			name   string
+			ctx    func(context.Context) context.Context
+			limit  string
+			sent   bool
+			reason string
 		}{
-			{"old token", func(ctx context.Context) context.Context { return credsecret.WithIssuedAt(ctx, end.Add(-time.Minute)) }, endpoints.FormatValidAfter(end), false},
-			{"new token", func(ctx context.Context) context.Context { return credsecret.WithIssuedAt(ctx, end.Add(time.Minute)) }, endpoints.FormatValidAfter(end), true},
-			{"no iat on the context", func(ctx context.Context) context.Context { return ctx }, endpoints.FormatValidAfter(end), false},
-			{"unreadable annotation", func(ctx context.Context) context.Context { return credsecret.WithIssuedAt(ctx, end.Add(time.Minute)) }, "yesterday", false},
+			{"old token", func(ctx context.Context) context.Context { return credsecret.WithIssuedAt(ctx, end.Add(-time.Minute)) }, endpoints.FormatValidAfter(end), false, "session_ended"},
+			{"new token", func(ctx context.Context) context.Context { return credsecret.WithIssuedAt(ctx, end.Add(time.Minute)) }, endpoints.FormatValidAfter(end), true, ""},
+			{"no iat on the context", func(ctx context.Context) context.Context { return ctx }, endpoints.FormatValidAfter(end), false, "session_credential_missing"},
+			{"unreadable annotation", func(ctx context.Context) context.Context { return credsecret.WithIssuedAt(ctx, end.Add(time.Minute)) }, "yesterday", false, "session_credential_missing"},
 		} {
 			for _, src := range []string{"informer", "apiserver"} {
 				t.Run(kind.name+"/"+c.name+"/"+src, func(t *testing.T) {
@@ -91,9 +92,10 @@ func TestIssue1934_Stage_NothingIsSentAfterTheSignInWasEnded(t *testing.T) {
 						t.Fatalf("%d audit rows for the write that was not sent, want 1", len(recs))
 					}
 					a := attrs22(recs[0])
-					if a[krateoaudit.KeyOutcome] != krateoaudit.OutcomeDenied || a[krateoaudit.KeyDenialReason] != audit.DenialSessionCredentialMissing {
-						t.Errorf("outcome %q reason %q, want denied %s", a[krateoaudit.KeyOutcome], a[krateoaudit.KeyDenialReason], audit.DenialSessionCredentialMissing)
+					if a[krateoaudit.KeyOutcome] != krateoaudit.OutcomeDenied || a[krateoaudit.KeyDenialReason] != c.reason {
+						t.Errorf("outcome %q reason %q, want denied %s", a[krateoaudit.KeyOutcome], a[krateoaudit.KeyDenialReason], c.reason)
 					}
+					audittest.AssertConformant(t, krateoaudit.WriterRequest, recs[0], audittest.AllowIncomplete(krateoaudit.RuleTarget))
 				})
 			}
 		}

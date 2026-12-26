@@ -57,7 +57,7 @@ func SignalEndpointURL(raw, signalPath string) string {
 // into it (redact.ExportErr).
 //
 // The SDK's own logger goes the same way. Some losses reach only that one: a full
-// queue drops its oldest records and says so as a warning, which the SDK's default
+// queue of the SDK's (spans; the audit records have their own, logging/queue.go) drops its oldest records and says so as a warning, which the SDK's default
 // logger never prints.
 func InstallErrorHandler(log *slog.Logger) {
 	if log == nil {

@@ -1,12 +1,11 @@
 package logging
 
 import (
-	"bytes"
 	"compress/gzip"
 	"context"
-	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -22,11 +21,8 @@ import (
 	"github.com/krateo-platformops/plumbing/jwtutil"
 	"github.com/krateo-platformops/snowplow/internal/support/audit"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
 	"go.opentelemetry.io/otel/log"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
-	"go.opentelemetry.io/otel/sdk/resource"
-	"go.opentelemetry.io/otel/trace"
 	collogs "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
 	"google.golang.org/protobuf/proto"
@@ -49,8 +45,15 @@ type collector struct {
 
 func newCollector(t *testing.T) *collector {
 	t.Helper()
+	c := unstartedCollector(t)
+	c.Start()
+	return c
+}
+
+func unstartedCollector(t *testing.T) *collector {
+	t.Helper()
 	c := &collector{}
-	c.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	c.Server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in io.Reader = r.Body
 		if r.Header.Get("Content-Encoding") == "gzip" {
 			gz, err := gzip.NewReader(r.Body)
@@ -95,19 +98,40 @@ func newCollector(t *testing.T) *collector {
 	return c
 }
 
-// pipeline is what main builds: Setup's provider, sending to c. Nothing is sent
-// before a batch is full or the pipeline is shut down, so what is in a batch does
-// not depend on the time.
+// pipeline is what main builds: Setup's provider, sending to c.
 func pipeline(t *testing.T, c *collector) (*sdklog.LoggerProvider, ShutdownFunc) {
 	t.Helper()
 	t.Setenv(EnvLogsEnabled, "true")
 	t.Setenv(EnvOTLPEndpoint, c.URL)
-	t.Setenv("OTEL_BLRP_SCHEDULE_DELAY", "3600000")
 	lp, shutdown, err := Setup(context.Background(), "")
 	if err != nil || lp == nil {
 		t.Fatalf("Setup: provider %v, error %v", lp, err)
 	}
 	return lp, shutdown
+}
+
+// holdFirst sends one record through lp and keeps c from answering it until the returned
+// function is called. What is emitted before that waits in the queue, so what is in a
+// request does not depend on the time. The exporter waits 10 seconds for an answer.
+func holdFirst(t *testing.T, c *collector, lp *sdklog.LoggerProvider) (release func()) {
+	t.Helper()
+	seen, held := make(chan struct{}), make(chan struct{})
+	release = sync.OnceFunc(func() { close(held) })
+	t.Cleanup(release)
+	first, next := sync.OnceFunc(func() { close(seen); <-held }), c.answer
+	c.answer = func(w http.ResponseWriter, r *http.Request, raw []byte) bool {
+		first()
+		return next != nil && next(w, r, raw)
+	}
+	var r log.Record
+	r.SetBody(attribute.StringValue("first"))
+	lp.Logger("test").Emit(context.Background(), r)
+	select {
+	case <-seen:
+	case <-time.After(time.Minute):
+		t.Fatal("SETUP: the first record was not sent")
+	}
+	return release
 }
 
 // auditedServer is an HTTP server as main's, with Go's limit for the request line
@@ -147,6 +171,39 @@ func attr(r *logspb.LogRecord, key string) string {
 		}
 	}
 	return ""
+}
+
+// list is the list of texts at key, and whether the record has the key.
+func list(r *logspb.LogRecord, key string) (texts []string, has bool) {
+	for _, kv := range r.GetAttributes() {
+		if kv.GetKey() == key {
+			for _, v := range kv.GetValue().GetArrayValue().GetValues() {
+				texts = append(texts, v.GetStringValue())
+			}
+			return texts, true
+		}
+	}
+	return nil, false
+}
+
+// number is the number at key, 0 when there is none.
+func number(r *logspb.LogRecord, key string) int64 {
+	for _, kv := range r.GetAttributes() {
+		if kv.GetKey() == key {
+			return kv.GetValue().GetIntValue()
+		}
+	}
+	return 0
+}
+
+const (
+	keyRolesCount  = "krateo.audit.user.roles_count"
+	markerRolesCut = "roles_cut"
+)
+
+// isMarked says whether r names marker in krateo.audit.incomplete.
+func isMarked(r *logspb.LogRecord, marker string) bool {
+	return slices.Contains(strings.Split(attr(r, krateoaudit.KeyIncomplete), ","), marker)
 }
 
 func names(records []*logspb.LogRecord) []string {
@@ -204,9 +261,6 @@ func TestExportSize_WritesWithLongURLs(t *testing.T) {
 	if got := names(c.records); !slices.Equal(got, sent) {
 		t.Fatalf("RED: %d records arrived, want the %d sent, once and in order (requests of %v bytes, %d refused)", len(got), len(sent), c.bytes, c.refused)
 	}
-	if len(c.counts) != 1 {
-		t.Errorf("RED: %d requests, want one: together the records are far below the limit", len(c.counts))
-	}
 	for i, r := range c.records {
 		uri, body := attr(r, "krateo.request.uri"), r.GetBody().GetStringValue()
 		for _, kv := range r.GetAttributes() {
@@ -215,31 +269,141 @@ func TestExportSize_WritesWithLongURLs(t *testing.T) {
 			}
 		}
 		want, known := uris[sent[i]]
+		text, name := isMarked(r, krateoaudit.MarkerValueLength), isMarked(r, krateoaudit.MarkerNameCut)
 		switch {
 		case !known: // the name of four-byte characters
-			if !strings.Contains(body, "krateo.audit.object_ref.name 6001") {
-				t.Errorf("RED: the record with the long name does not say so: %q", body)
+			if !name {
+				t.Errorf("RED: the record with the long name does not say so: %q", attr(r, krateoaudit.KeyIncomplete))
 			}
 		case len(want) > 4096:
-			if uri != want[:4096] || body != fmt.Sprintf("done (value_length: krateo.request.uri %d)", len(want)) {
-				t.Errorf("RED: %s: the record has %d bytes of the URI and the body %q, want the first 4096 and the length %d", sent[i], len(uri), body[:min(len(body), 200)], len(want))
+			if uri != want[:4096] || !text || name {
+				t.Errorf("RED: %s: the record has %d bytes of the URI and is marked %q, want the first 4096 of %d and value_length", sent[i], len(uri), attr(r, krateoaudit.KeyIncomplete), len(want))
 			}
-		case uri != want || body != "done":
-			t.Errorf("RED: %s: the record of an ordinary write changed: %q, %q", sent[i], uri, body)
+		case uri != want || text || name:
+			t.Errorf("RED: %s: the record of an ordinary write changed: %q, marked %q", sent[i], uri, attr(r, krateoaudit.KeyIncomplete))
+		}
+		if body != "done" {
+			t.Errorf("RED: record %d: the body is %q, want it as it was", i, body[:min(len(body), 200)])
 		}
 	}
 }
 
-// A write with every value too long at once, and one whose caller is in 100,000
-// groups: each record arrives with at most 120,000 bytes as sent, and says what was
-// shortened. Who, what, the target and the outcome are as in any record.
-func TestExportSize_ARecordWithEveryValueTooLong(t *testing.T) {
+// emitted is the one record of ev for the caller ui, on a request with a long URI, a long
+// User-Agent and a long X-Forwarded-For, as the collector gets it.
+func emitted(t *testing.T, ui jwtutil.UserInfo, ev audit.Event) *logspb.LogRecord {
+	t.Helper()
 	c := newCollector(t)
 	lp, shutdown := pipeline(t, c)
 	e := audit.New(lp.Logger(audit.Scope))
+	req := httptest.NewRequest(http.MethodPost, "/call", nil)
+	req.URL.RawQuery = strings.Repeat("x", 1_000_000)
+	req.Header.Set("User-Agent", strings.Repeat("u", 100_000))
+	req.Header.Set("X-Forwarded-For", strings.Repeat("::1,", 102_500))
+	audit.Middleware()(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		e.Emit(xcontext.BuildContext(r.Context(), xcontext.WithUserInfo(ui)), ev)
+	})).ServeHTTP(httptest.NewRecorder(), req)
+	if err := shutdown(context.Background()); err != nil {
+		t.Errorf("RED: an export failed: %v", err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.records) != 1 {
+		t.Fatalf("RED: %d records arrived, want 1", len(c.records))
+	}
+	return c.records[0]
+}
+
+func createConfigMap() audit.Event {
+	return audit.Event{Action: "call", HTTPMethod: http.MethodPost, Verb: "create", Version: "v1", Resource: "configmaps", ObjectName: "cm",
+		Outcome: audit.OutcomeSuccess, StatusCode: http.StatusCreated, Message: "done"}
+}
+
+// A write with every value a caller or a request can choose too long at once, and one
+// whose caller is in 100,000 groups: each record arrives with at most 120,000 bytes, and
+// is marked. Who, what, the target, the outcome and 32 addresses are as in any record.
+func TestExportSize_ARecordWithEveryValueTooLong(t *testing.T) {
 	long := "a" + strings.Repeat("😀", 2000)
 	kept := long[:4093]
+	groups := make([]string, 100_000)
+	for i := range groups {
+		groups[i] = fmt.Sprintf("group-%06d", i)
+	}
+	caller := jwtutil.UserInfo{Username: long, Groups: groups, Principal: jwtutil.PrincipalHuman}
+	all := caller
+	for range jwtutil.MaxActorDepth {
+		all.Act = &jwtutil.Actor{Sub: long, Principal: jwtutil.PrincipalAgent, Act: all.Act}
+	}
+	caller.Username = "alice"
+	object := createConfigMap()
+	object.Group, object.Version, object.Resource, object.Subresource, object.Namespace, object.ObjectName, object.Message = long, long, long, long, long, long, long
+	object.RESTActionName, object.RESTActionNamespace, object.RESTActionStage = long, long, long
+	endpoint := audit.Event{Action: "restaction", HTTPMethod: http.MethodPost, Verb: "post", Outcome: audit.OutcomeSuccess, StatusCode: http.StatusOK,
+		ServerAddress: long, URLPath: long, Message: long, RESTActionName: long, RESTActionNamespace: long, RESTActionStage: long}
+	const name, text, ips = krateoaudit.MarkerNameCut, krateoaudit.MarkerValueLength, krateoaudit.MarkerSourceIPsCut
+	// Of the target's other words a record keeps a beginning to know them by.
+	parts := map[string][]string{"an object": {"k8s.namespace.name", "krateo.audit.object_ref.api_group", "krateo.audit.object_ref.resource"}}
+	for what, c := range map[string]struct {
+		ui    jwtutil.UserInfo
+		ev    audit.Event
+		least int // so that the values really are long
+		marks []string
+		want  map[string]string
+	}{
+		"an object": {all, object, 60_000, []string{name, text, ips, markerRolesCut}, map[string]string{"user.name": kept, "krateo.audit.on_behalf_of.user.name": kept, "krateo.action": "call", "krateo.audit.verb": "create",
+			"krateo.audit.object_ref.name": kept, "krateo.audit.outcome": "success"}},
+		"an endpoint": {all, endpoint, 40_000, []string{name, text, ips, markerRolesCut}, map[string]string{"user.name": kept, "krateo.audit.on_behalf_of.user.name": kept, "krateo.action": "restaction",
+			"server.address": kept, "url.path": kept, "krateo.audit.outcome": "success"}},
+		"100,000 groups": {caller, createConfigMap(), 0, []string{text, ips, markerRolesCut}, map[string]string{"user.name": "alice", "krateo.action": "call", "krateo.audit.verb": "create", "krateo.audit.object_ref.resource": "configmaps",
+			"krateo.audit.object_ref.name": "cm", "krateo.audit.outcome": "success", "krateo.request.uri": ("/call?" + strings.Repeat("x", 4096))[:4096]}},
+	} {
+		r := emitted(t, c.ui, c.ev)
+		n := proto.Size(r)
+		t.Logf("MEASURED every value too long, %s: %d bytes", what, n)
+		if n > krateoaudit.MaxRecordBytes || n < c.least {
+			t.Errorf("RED: %s: the record has %d bytes, want at most %d and at least %d", what, n, krateoaudit.MaxRecordBytes, c.least)
+		}
+		for k, v := range c.want {
+			if s := attr(r, k); s != v {
+				t.Errorf("RED: %s: %s has %d bytes, want the %d a record always keeps", what, k, len(s), len(v))
+			}
+		}
+		for _, k := range parts[what] {
+			if s := attr(r, k); len(s) < 253 || !strings.HasPrefix(long, s) {
+				t.Errorf("RED: %s: %s has %d bytes, want a beginning to know it by", what, k, len(s))
+			}
+		}
+		if got, _ := list(r, krateoaudit.KeyUserRoles); len(got) == 0 || number(r, keyRolesCount) != 100_000 {
+			t.Errorf("RED: %s: %d groups and the count %d, want some of the 100,000 and their number", what, len(got), number(r, keyRolesCount))
+		}
+		for _, m := range []string{name, text, ips, markerRolesCut} {
+			if isMarked(r, m) != slices.Contains(c.marks, m) {
+				t.Errorf("RED: %s: the record is marked %q, want %v of the size marks", what, attr(r, krateoaudit.KeyIncomplete), c.marks)
+			}
+		}
+		if got, _ := list(r, krateoaudit.KeySourceIPs); len(got) != 32 {
+			t.Errorf("RED: %s: %d source addresses, want 32", what, len(got))
+		}
+		if chain, has := list(r, krateoaudit.KeyDelegation); has != (c.ui.Act != nil) || has && len(chain) != jwtutil.MaxActorDepth+1 {
+			t.Errorf("RED: %s: %d names in the delegation, want %d", what, len(chain), jwtutil.MaxActorDepth+1)
+		}
+		for _, kv := range r.GetAttributes() {
+			s := kv.GetValue().GetStringValue()
+			if !utf8.ValidString(s) {
+				t.Errorf("RED: %s: %s ends inside a character", what, kv.GetKey())
+			}
+			if spec, ok := krateoaudit.LookupKey(kv.GetKey()); ok && spec.ReplacedBy != "" && s != attr(r, spec.ReplacedBy) {
+				t.Errorf("RED: %s: %s and %s are no longer equal", what, spec.Name, spec.ReplacedBy)
+			}
+		}
+	}
+}
 
+// Every text field of the Event too long at once, also those snowplow never sets, with a
+// caller and a request as long: the record has at most 120,000 bytes, says who, what, the
+// target, the outcome and 32 addresses, and is marked.
+func TestExportSize_ARecordWithEveryFieldTooLong(t *testing.T) {
+	long := "a" + strings.Repeat("😀", 2000)
+	kept := long[:4093]
 	ev := audit.Event{Outcome: audit.OutcomeSuccess}
 	for f, v := 0, reflect.ValueOf(&ev).Elem(); f < v.NumField(); f++ {
 		if p, ok := v.Field(f).Addr().Interface().(*string); ok && v.Type().Field(f).Name != "Outcome" {
@@ -247,68 +411,92 @@ func TestExportSize_ARecordWithEveryValueTooLong(t *testing.T) {
 		}
 	}
 	ev.ImpersonatedRoles = slices.Repeat([]string{long}, 50)
-	caller := jwtutil.UserInfo{Username: long, Groups: slices.Repeat([]string{"a"}, 100_000), Principal: jwtutil.PrincipalHuman}
-	all := caller
+	ui := jwtutil.UserInfo{Username: long, Groups: slices.Repeat([]string{"a"}, 100_000), Principal: jwtutil.PrincipalHuman}
 	for range jwtutil.MaxActorDepth {
-		all.Act = &jwtutil.Actor{Sub: long, Principal: jwtutil.PrincipalAgent, Act: all.Act}
+		ui.Act = &jwtutil.Actor{Sub: long, Principal: jwtutil.PrincipalAgent, Act: ui.Act}
 	}
-	emit := func(ui jwtutil.UserInfo, ev audit.Event) {
-		req := httptest.NewRequest(http.MethodPost, "/call", nil)
-		req.URL.RawQuery = strings.Repeat("x", 1_000_000)
-		req.Header.Set("User-Agent", strings.Repeat("u", 100_000))
-		req.Header.Set("X-Forwarded-For", strings.Repeat("::1,", 102_500))
-		audit.Middleware()(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-			e.Emit(xcontext.BuildContext(r.Context(), xcontext.WithUserInfo(ui)), ev)
-		})).ServeHTTP(httptest.NewRecorder(), req)
+	r := emitted(t, ui, ev)
+	n := proto.Size(r)
+	t.Logf("MEASURED every field too long: %d bytes", n)
+	if n > 120_000 || n < 50_000 {
+		t.Errorf("RED: the record has %d bytes, want at most 120000, and long values", n)
 	}
-	emit(all, ev)
-	caller.Username = "alice"
-	emit(caller, audit.Event{Action: "call", HTTPMethod: http.MethodPost, Verb: "create", Version: "v1", Resource: "configmaps", ObjectName: "cm", Outcome: audit.OutcomeSuccess, Message: "done"})
-	if err := shutdown(context.Background()); err != nil {
-		t.Errorf("RED: an export failed: %v", err)
+	for _, k := range []string{"user.name", "krateo.audit.on_behalf_of.user.name", "krateo.audit.object_ref.name", "server.address", "url.path"} {
+		if s := attr(r, k); s != kept {
+			t.Errorf("RED: %s has %d bytes, want the %d a record always keeps", k, len(s), len(kept))
+		}
 	}
+	for _, k := range []string{"krateo.action", "krateo.audit.verb", "k8s.namespace.name", "krateo.audit.object_ref.api_group", "krateo.audit.object_ref.resource"} {
+		if s := attr(r, k); len(s) < 253 || !strings.HasPrefix(long, s) {
+			t.Errorf("RED: %s has %d bytes, want a beginning to know it by", k, len(s))
+		}
+	}
+	if s := attr(r, "krateo.audit.outcome"); s != "success" {
+		t.Errorf("RED: the outcome is %.20q", s)
+	}
+	for _, m := range []string{krateoaudit.MarkerNameCut, krateoaudit.MarkerValueLength, krateoaudit.MarkerSourceIPsCut, markerRolesCut} {
+		if !isMarked(r, m) {
+			t.Errorf("RED: the record is marked %q, without %s", attr(r, krateoaudit.KeyIncomplete), m)
+		}
+	}
+	if ips, _ := list(r, krateoaudit.KeySourceIPs); len(ips) != 32 {
+		t.Errorf("RED: %d source addresses, want 32", len(ips))
+	}
+	if chain, _ := list(r, krateoaudit.KeyDelegation); len(chain) != jwtutil.MaxActorDepth+1 {
+		t.Errorf("RED: %d names in the delegation, want %d", len(chain), jwtutil.MaxActorDepth+1)
+	}
+	for _, kv := range r.GetAttributes() {
+		s := kv.GetValue().GetStringValue()
+		if !utf8.ValidString(s) {
+			t.Errorf("RED: %s ends inside a character", kv.GetKey())
+		}
+		if spec, ok := krateoaudit.LookupKey(kv.GetKey()); ok && spec.ReplacedBy != "" && s != attr(r, spec.ReplacedBy) {
+			t.Errorf("RED: %s and %s are no longer equal", spec.Name, spec.ReplacedBy)
+		}
+	}
+}
 
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if len(c.records) != 2 {
-		t.Fatalf("RED: %d records arrived, want 2", len(c.records))
+// Every name of a delegation is on the record, also one that is too long for its entry:
+// that entry has the beginning of the name, and the record is marked name_cut.
+func TestExport_ADelegationNameAbove512Bytes(t *testing.T) {
+	person := strings.Repeat("名", 255) // 255 characters, as an identity provider allows: 765 bytes
+	service := strings.Repeat("s", 506)
+	ui := jwtutil.UserInfo{Username: person, Principal: jwtutil.PrincipalHuman,
+		Act: &jwtutil.Actor{Sub: "agent-x", Principal: jwtutil.PrincipalAgent,
+			Act: &jwtutil.Actor{Sub: service, Principal: jwtutil.PrincipalAgent,
+				Act: &jwtutil.Actor{Sub: service + "s", Principal: jwtutil.PrincipalAgent}}}}
+	r := emitted(t, ui, createConfigMap())
+	want := []string{"agent:agent-x", "agent:" + service, "agent:" + service, "human:" + strings.Repeat("名", 168)}
+	got, _ := list(r, krateoaudit.KeyDelegation)
+	if !slices.Equal(got, want) {
+		t.Errorf("RED: the delegation has %d entries %.60q, want %d: each name whole or its beginning", len(got), got, len(want))
 	}
-	for i, want := range []map[string]string{
-		{"user.name": kept, "krateo.action": kept, "krateo.audit.verb": kept, "k8s.namespace.name": kept, "krateo.audit.object_ref.api_group": kept,
-			"krateo.audit.object_ref.resource": kept, "krateo.audit.object_ref.name": kept, "server.address": kept, "url.path": kept, "krateo.audit.outcome": "success"},
-		{"user.name": "alice", "krateo.action": "call", "krateo.audit.verb": "create", "krateo.audit.object_ref.resource": "configmaps",
-			"krateo.audit.object_ref.name": "cm", "krateo.audit.outcome": "success", "krateo.request.uri": ("/call?" + strings.Repeat("x", 4096))[:4096]},
-	} {
-		r := c.records[i]
-		n := proto.Size(r)
-		// The last step takes at most a quarter of the largest value: a few kB when
-		// every text is long, more of the list of groups.
-		if least := []int{110_000, 85_000}[i]; n > 120_000 || n < least {
-			t.Errorf("RED: record %d has %d bytes, want at most 120000 and at least %d", i, n, least)
+	if !isMarked(r, krateoaudit.MarkerNameCut) {
+		t.Errorf("RED: two names are not whole, and the record is marked %q", attr(r, krateoaudit.KeyIncomplete))
+	}
+	for _, one := range got {
+		if len(one) > krateoaudit.MaxAccessEntryBytes || !krateoaudit.ValidDelegationLink(one) {
+			t.Errorf("RED: an entry of %d bytes, %.40q, is none of a delegation", len(one), one)
 		}
-		for k, v := range want {
-			if s := attr(r, k); s != v {
-				t.Errorf("RED: record %d: %s has %d bytes, want the %d a record always keeps", i, k, len(s), len(v))
-			}
-		}
-		body := r.GetBody().GetStringValue()
-		for _, said := range []string{"user.roles 100000", "krateo.request.uri 1000006", "krateo.request.source_ips 102502"} {
-			if !strings.Contains(body, said) {
-				t.Errorf("RED: the body of record %d does not say %q: …%q", i, said, body[max(0, len(body)-300):])
-			}
-		}
-		for _, kv := range r.GetAttributes() {
-			s := kv.GetValue().GetStringValue()
-			if !utf8.ValidString(s) {
-				t.Errorf("RED: record %d: %s ends inside a character", i, kv.GetKey())
-			}
-			if spec, ok := krateoaudit.LookupKey(kv.GetKey()); ok && spec.ReplacedBy != "" && s != attr(r, spec.ReplacedBy) {
-				t.Errorf("RED: record %d: %s and %s are no longer equal", i, spec.Name, spec.ReplacedBy)
-			}
-			if vs := kv.GetValue().GetArrayValue().GetValues(); kv.GetKey() == "krateo.request.source_ips" && len(vs) != 32 {
-				t.Errorf("RED: record %d has %d source addresses, want 32", i, len(vs))
-			}
-		}
+	}
+	if s := attr(r, krateoaudit.KeyOnBehalfOf); s != person {
+		t.Errorf("RED: the person's name has %d bytes, want all %d", len(s), len(person))
+	}
+}
+
+// Every group of a person is on their records, with no mark and no count. 120 groups are
+// nothing unusual in a large company.
+func TestExport_APersonIn120Groups(t *testing.T) {
+	groups := make([]string, 120)
+	for i := range groups {
+		groups[i] = fmt.Sprintf("company:department-%03d:project-members", i)
+	}
+	r := emitted(t, jwtutil.UserInfo{Username: "alice", Groups: groups, Principal: jwtutil.PrincipalHuman}, createConfigMap())
+	if got, _ := list(r, krateoaudit.KeyUserRoles); !slices.Equal(got, groups) {
+		t.Errorf("RED: the record has %d of the person's %d groups", len(got), len(groups))
+	}
+	if n := number(r, keyRolesCount); n != 0 || isMarked(r, markerRolesCut) {
+		t.Errorf("RED: the list is whole, and the record has the count %d and the marks %q", n, attr(r, krateoaudit.KeyIncomplete))
 	}
 }
 
@@ -321,7 +509,8 @@ func TestExportSize_ABatchAboveTheLimitIsSentInParts(t *testing.T) {
 	lp, shutdown := pipeline(t, c)
 	l := lp.Logger("test")
 	list := slices.Repeat([]string{"::1"}, entries)
-	var sent []string
+	release := holdFirst(t, c, lp)
+	sent := []string{""} // the first record has no name
 	for i := range 46 {
 		var r log.Record
 		name := fmt.Sprintf("small-%02d", i)
@@ -333,6 +522,7 @@ func TestExportSize_ABatchAboveTheLimitIsSentInParts(t *testing.T) {
 		r.AddAttributes(attribute.String("krateo.audit.object_ref.name", name))
 		l.Emit(context.Background(), r)
 	}
+	release()
 	if err := shutdown(context.Background()); err != nil {
 		t.Errorf("RED: an export failed: %v", err)
 	}
@@ -345,340 +535,111 @@ func TestExportSize_ABatchAboveTheLimitIsSentInParts(t *testing.T) {
 	total := 0
 	for _, n := range c.bytes {
 		total += n
-		if n > maxRequestBytes {
-			t.Errorf("RED: a request had %d bytes, want at most %d", n, maxRequestBytes)
+		if n > krateoaudit.QueueMaxRequestBytes {
+			t.Errorf("RED: a request had %d bytes, want at most %d", n, krateoaudit.QueueMaxRequestBytes)
 		}
 	}
 	if total <= collectorLimit {
 		t.Fatalf("the records were %d bytes together, so one request could have held them all", total)
 	}
-	if len(c.bytes) != 2 {
-		t.Errorf("RED: %d requests (%v bytes), want 2", len(c.bytes), c.bytes)
+	if len(c.bytes) != 3 {
+		t.Errorf("RED: %d requests (%v bytes), want the first and 2", len(c.bytes), c.bytes)
 	}
 }
 
-// How many records a batch holds is the SDK's default, or what its own variable says;
-// a batch below the size limit is one request.
+// Full requests of the largest records snowplow makes, whose lists have long entries: the
+// queue counts a record's size without encoding it, and still no request passes what the
+// collector takes.
+func TestExportSize_FullRequestsOfLargeRecords(t *testing.T) {
+	const records = 250
+	c := newCollector(t)
+	counts := metricsOf(t)
+	lp, shutdown := pipeline(t, c)
+	release := holdFirst(t, c, lp)
+	long := func(s string) string { return s + strings.Repeat("n", krateoaudit.MaxValueBytes) }
+	ui := jwtutil.UserInfo{Username: long("user"), Principal: jwtutil.PrincipalHuman}
+	for i := range 400 {
+		ui.Groups = append(ui.Groups, fmt.Sprintf("%04d", i)+strings.Repeat("g", 200))
+	}
+	for i := range jwtutil.MaxActorDepth {
+		ui.Act = &jwtutil.Actor{Sub: long(fmt.Sprintf("act%d", i)), Principal: jwtutil.PrincipalAgent, Act: ui.Act}
+	}
+	e := audit.New(lp.Logger(audit.Scope))
+	ctx := xcontext.BuildContext(context.Background(), xcontext.WithUserInfo(ui))
+	for i := range records {
+		e.Emit(ctx, audit.Event{Action: "restaction", HTTPMethod: http.MethodPut, Verb: "update", Outcome: audit.OutcomeSuccess, StatusCode: http.StatusOK,
+			Message: long("message"), Group: long("group"), Version: long("v"), Resource: long("resource"), Subresource: long("sub"), Namespace: long("ns"),
+			ObjectName: fmt.Sprintf("object-%03d", i), RESTActionName: long("ra"), RESTActionNamespace: long("rans"), RESTActionStage: long("stage")})
+	}
+	release()
+	if err := shutdown(context.Background()); err != nil {
+		t.Errorf("RED: the end: %v", err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	total := 0
+	for _, n := range c.bytes {
+		total += n
+	}
+	t.Logf("MEASURED %d large records: requests of %v bytes with %v records; the queue's limit is %d, the collector's %d", records, c.bytes, c.counts, krateoaudit.QueueMaxRequestBytes, collectorLimit)
+	if total <= collectorLimit || len(c.bytes) < 3 {
+		t.Fatalf("SETUP: %d bytes in %d requests: no request was full", total, len(c.bytes))
+	}
+	if slices.Max(c.bytes) > collectorLimit || c.refused != 0 {
+		t.Errorf("RED: the largest request has %d bytes and %d were refused, want at most %d and none", slices.Max(c.bytes), c.refused, collectorLimit)
+	}
+	if len(c.records) != records+1 {
+		t.Errorf("RED: %d records arrived, want %d", len(c.records), records+1)
+	}
+	if got := counts(); len(got) != 0 {
+		t.Errorf("RED: %v were counted as not sent, want none", got)
+	}
+}
+
+// A request has at most 512 records; 512 usual ones are one request.
 func TestExportSize_HowManyRecordsARequestHolds(t *testing.T) {
-	for _, tc := range []struct {
-		env  string
-		want []int
-	}{{"", []int{512, 88}}, {"250", []int{250, 250, 100}}} {
-		if tc.env != "" {
-			t.Setenv("OTEL_BLRP_MAX_EXPORT_BATCH_SIZE", tc.env)
-		}
-		c := newCollector(t)
-		lp, shutdown := pipeline(t, c)
-		for range 600 {
-			var r log.Record
-			r.SetBody(attribute.StringValue(strings.Repeat("x", 3000)))
-			lp.Logger("test").Emit(context.Background(), r)
-		}
-		if err := shutdown(context.Background()); err != nil {
-			t.Errorf("RED: an export failed: %v", err)
-		}
-		c.mu.Lock()
-		if !slices.Equal(c.counts, tc.want) {
-			t.Errorf("RED: batch size %q: requests of %v records, want %v", tc.env, c.counts, tc.want)
-		}
-		c.mu.Unlock()
-	}
-}
-
-// A record that is above the limit by itself is refused alone, and the error is
-// returned. The records before and after it arrive.
-func TestExportSize_ARefusedRecordTakesNoOtherWithIt(t *testing.T) {
 	c := newCollector(t)
 	lp, shutdown := pipeline(t, c)
-	l := lp.Logger("test")
+	release := holdFirst(t, c, lp)
+	for range 600 {
+		var r log.Record
+		r.SetBody(attribute.StringValue(strings.Repeat("x", 3000)))
+		lp.Logger("test").Emit(context.Background(), r)
+	}
+	release()
+	if err := shutdown(context.Background()); err != nil {
+		t.Errorf("RED: an export failed: %v", err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if want := []int{1, 512, 88}; !slices.Equal(c.counts, want) {
+		t.Errorf("RED: requests of %v records, want %v", c.counts, want)
+	}
+}
+
+// A record that is above the limit by itself is refused alone, and counted. The records
+// before and after it arrive.
+func TestExportSize_ARefusedRecordTakesNoOtherWithIt(t *testing.T) {
+	c := newCollector(t)
+	counts := metricsOf(t)
+	lp, shutdown := pipeline(t, c)
+	release := holdFirst(t, c, lp)
 	for _, body := range []string{"1", "2", strings.Repeat("x", collectorLimit), "4", "5"} {
 		var r log.Record
 		r.SetBody(attribute.StringValue(body))
-		l.Emit(context.Background(), r)
+		lp.Logger("test").Emit(context.Background(), r)
 	}
-	err := shutdown(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "request body too large") {
-		t.Errorf("RED: the refusal was not returned: %v", err)
+	release()
+	if err := shutdown(context.Background()); err != nil {
+		t.Errorf("RED: the end: %v", err)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	var got []string
-	for _, r := range c.records {
-		got = append(got, r.GetBody().GetStringValue())
+	others, _ := split(t, c.records)
+	if got, want := bodies(others), []string{"first", "1", "2", "4", "5"}; !slices.Equal(got, want) || c.refused != 1 {
+		t.Errorf("RED: %d records arrived and %d requests were refused, want first, 1, 2, 4 and 5, and one refusal", len(got), c.refused)
 	}
-	if !slices.Equal(got, []string{"1", "2", "4", "5"}) || c.refused != 1 {
-		t.Errorf("RED: %d records arrived and %d requests were refused, want 1, 2, 4 and 5, and one refusal", len(got), c.refused)
-	}
-}
-
-// A part the collector does not answer, or answers with "later" until the batch's time
-// is over, takes no time from the parts after it: they arrive, and its error is
-// returned.
-func TestExportSize_EachPartHasItsOwnTime(t *testing.T) {
-	for name, first := range map[string]func(w http.ResponseWriter, r *http.Request){
-		"no answer": func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() },
-		"later":     func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) },
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Setenv("OTEL_BLRP_EXPORT_TIMEOUT", "3000")
-			c := newCollector(t)
-			c.answer = func(w http.ResponseWriter, r *http.Request, raw []byte) bool {
-				if !bytes.Contains(raw, []byte("part-0")) {
-					return false
-				}
-				first(w, r)
-				return true
-			}
-			lp, shutdown := pipeline(t, c)
-			for i := range 4 {
-				var r log.Record
-				r.SetBody(attribute.StringValue(fmt.Sprintf("part-%d", i) + strings.Repeat("x", 5<<20)))
-				lp.Logger("test").Emit(context.Background(), r)
-			}
-			if err := shutdown(context.Background()); err == nil {
-				t.Error("RED: the error of the first part was not returned")
-			}
-			c.mu.Lock()
-			defer c.mu.Unlock()
-			var got []string
-			for _, r := range c.records {
-				got = append(got, r.GetBody().GetStringValue()[:6])
-			}
-			if !slices.Equal(got, []string{"part-1", "part-2", "part-3"}) {
-				t.Errorf("RED: %q arrived, want the three parts after the first", got)
-			}
-		})
-	}
-}
-
-// A part ends when the caller cancels, long before its own time is over.
-func TestExportSize_ACanceledContextEndsTheParts(t *testing.T) {
-	one := &recorder{}
-	lp := sdklog.NewLoggerProvider(sdklog.WithProcessor(sdklog.NewSimpleProcessor(one)))
-	lp.Logger("test").Emit(context.Background(), log.Record{})
-	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
-	defer cancel()
-	waits := &waiting{started: make(chan struct{})}
-	go func() { <-waits.started; cancel() }()
-	if err := (sizedExporter{Exporter: waits, max: 1}).Export(ctx, one.parts[0]); !errors.Is(err, context.Canceled) {
-		t.Errorf("RED: the part ended with %v, want the caller's cancel", err)
-	}
-}
-
-// waiting is an Exporter whose Export ends with its context, or after a minute.
-type waiting struct {
-	recorder
-	started chan struct{}
-}
-
-func (w *waiting) Export(ctx context.Context, _ []sdklog.Record) error {
-	close(w.started)
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(time.Minute):
-		return errors.New("still waiting")
-	}
-}
-
-// recorder is the Exporter under a sizedExporter: it keeps what it is given and
-// answers with the next of errs.
-type recorder struct {
-	parts                [][]sdklog.Record
-	errs                 []error
-	flushed, stopped     []context.Context
-	flushErr, stoppedErr error
-}
-
-func (r *recorder) Export(_ context.Context, records []sdklog.Record) error {
-	r.parts = append(r.parts, slices.Clone(records))
-	if len(r.errs) == 0 {
-		return nil
-	}
-	err := r.errs[0]
-	r.errs = r.errs[1:]
-	return err
-}
-
-func (r *recorder) ForceFlush(ctx context.Context) error {
-	r.flushed = append(r.flushed, ctx)
-	return r.flushErr
-}
-
-func (r *recorder) Shutdown(ctx context.Context) error {
-	r.stopped = append(r.stopped, ctx)
-	return r.stoppedErr
-}
-
-func sizes(records []sdklog.Record) (each []int, sum int) {
-	for i := range records {
-		n := requestBytes(&records[i])
-		each, sum = append(each, n), sum+n
-	}
-	return each, sum
-}
-
-// For any limit: the parts are the batch, in order; each is within the limit or one
-// record; and none could have taken the record that follows it.
-func TestExportSize_ThePartsAreTheBatch(t *testing.T) {
-	all := &recorder{}
-	lp := sdklog.NewLoggerProvider(sdklog.WithProcessor(sdklog.NewSimpleProcessor(all)))
-	var want []string
-	for i, n := range []int{10, 5000, 1, 1, 90000, 700, 700, 700, 90000, 90000, 3, 20000, 1} {
-		body := fmt.Sprintf("%02d%s", i, strings.Repeat("x", n))
-		want = append(want, body)
-		var r log.Record
-		r.SetBody(attribute.StringValue(body))
-		lp.Logger("test").Emit(context.Background(), r)
-	}
-	batch := slices.Concat(all.parts...)
-	if len(batch) != len(want) {
-		t.Fatalf("%d records to test with, want %d", len(batch), len(want))
-	}
-	_, sum := sizes(batch)
-	for _, limit := range []int{1, 200, 5000, 6000, 90100, 100000, sum - 1, sum} {
-		inner := &recorder{}
-		if err := (sizedExporter{Exporter: inner, max: limit}).Export(context.Background(), batch); err != nil {
-			t.Fatal(err)
-		}
-		var got []string
-		for i, p := range inner.parts {
-			for _, r := range p {
-				got = append(got, r.Body().AsString())
-			}
-			_, n := sizes(p)
-			if n > limit && len(p) > 1 {
-				t.Errorf("RED: limit %d: part %d has %d records and %d bytes", limit, i, len(p), n)
-			}
-			if i+1 < len(inner.parts) {
-				if next, _ := sizes(inner.parts[i+1]); n+next[0] <= limit {
-					t.Errorf("RED: limit %d: part %d ended at %d bytes, with %d to follow", limit, i, n, next[0])
-				}
-			}
-		}
-		if !slices.Equal(got, want) {
-			t.Errorf("RED: limit %d: the parts are not the batch in order: %d records of %d", limit, len(got), len(want))
-		}
-	}
-	inner := &recorder{}
-	if err := (sizedExporter{Exporter: inner, max: 1}).Export(context.Background(), nil); err != nil || len(inner.parts) != 0 {
-		t.Errorf("RED: an empty batch: error %v, %d parts; want none of either", err, len(inner.parts))
-	}
-}
-
-// Every part is sent although one before it failed, and no error is lost. Shutdown
-// and ForceFlush reach the Exporter once, with their context, and return its answer.
-func TestExportSize_ErrorsAndTheEnd(t *testing.T) {
-	one := &recorder{}
-	lp := sdklog.NewLoggerProvider(sdklog.WithProcessor(sdklog.NewSimpleProcessor(one)))
-	for range 4 {
-		var r log.Record
-		r.SetBody(attribute.StringValue("x"))
-		lp.Logger("test").Emit(context.Background(), r)
-	}
-	e1, e3, flush, stop := errors.New("first"), errors.New("third"), errors.New("flush"), errors.New("stop")
-	inner := &recorder{errs: []error{e1, nil, e3, nil}, flushErr: flush, stoppedErr: stop}
-	e := sizedExporter{Exporter: inner, max: 1}
-	err := e.Export(context.Background(), slices.Concat(one.parts...))
-	if len(inner.parts) != 4 {
-		t.Errorf("RED: %d parts were sent, want all 4", len(inner.parts))
-	}
-	if !errors.Is(err, e1) || !errors.Is(err, e3) {
-		t.Errorf("RED: the errors are %v, want both", err)
-	}
-	type key struct{}
-	ctx := context.WithValue(context.Background(), key{}, "the caller's")
-	if err := e.ForceFlush(ctx); !errors.Is(err, flush) || len(inner.flushed) != 1 || inner.flushed[0] != ctx {
-		t.Errorf("RED: ForceFlush: %v, %d calls", err, len(inner.flushed))
-	}
-	if err := e.Shutdown(ctx); !errors.Is(err, stop) || len(inner.stopped) != 1 || inner.stopped[0] != ctx {
-		t.Errorf("RED: Shutdown: %v, %d calls", err, len(inner.stopped))
-	}
-}
-
-// sized measures each batch before the real exporter sends it.
-type sized struct {
-	sdklog.Exporter
-	counted []int
-}
-
-func (s *sized) Export(ctx context.Context, records []sdklog.Record) error {
-	_, sum := sizes(records)
-	s.counted = append(s.counted, sum)
-	return s.Exporter.Export(ctx, records)
-}
-
-// The size counted is never below the size sent, for every kind of value and at the
-// lengths where a length takes one more byte, and above it by a few bytes only.
-func TestExportSize_TheCountIsNeverBelowWhatIsSent(t *testing.T) {
-	text := func(n int) string { return strings.Repeat("x", n) }
-	samples := map[attribute.Type][]attribute.Value{
-		attribute.EMPTY:        {{}},
-		attribute.BOOL:         {attribute.BoolValue(true), attribute.BoolValue(false)},
-		attribute.INT64:        {attribute.Int64Value(0), attribute.Int64Value(-1)},
-		attribute.FLOAT64:      {attribute.Float64Value(1.5)},
-		attribute.STRING:       {attribute.StringValue(""), attribute.StringValue("😀é")},
-		attribute.BYTESLICE:    {attribute.ByteSliceValue([]byte{0, 0xff})},
-		attribute.BOOLSLICE:    {attribute.BoolSliceValue([]bool{true, false})},
-		attribute.INT64SLICE:   {attribute.Int64SliceValue([]int64{-1, -2, -3})},
-		attribute.FLOAT64SLICE: {attribute.Float64SliceValue([]float64{1, 2})},
-		attribute.STRINGSLICE:  {attribute.StringSliceValue([]string{"", "a", text(200)}), attribute.StringSliceValue(slices.Repeat([]string{"::1"}, 5000))},
-		attribute.SLICE:        {attribute.SliceValue(attribute.StringValue("a"), attribute.SliceValue(attribute.StringValue(text(130))), attribute.Int64Value(-1))},
-		attribute.MAP:          {attribute.MapValue(attribute.String("k", text(130)), attribute.Map("m", attribute.String("n", "v")))},
-	}
-	for _, n := range []int{100, 126, 127, 128, 129, 16382, 16383, 16384, 16385, 2097151, 2097152} {
-		samples[attribute.STRING] = append(samples[attribute.STRING], attribute.StringValue(text(n)))
-	}
-	for k := attribute.Type(0); k < 64; k++ {
-		if !strings.HasPrefix(k.String(), "Type(") && samples[k] == nil {
-			t.Errorf("no sample of the kind %v", k)
-		}
-	}
-
-	c := newCollector(t)
-	exp, err := otlploghttp.New(context.Background(), otlploghttp.WithEndpointURL(c.URL+"/v1/logs"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := &sized{Exporter: exp}
-	res := resource.NewWithAttributes("https://example.test/schema", attribute.String("service.name", text(150)), attribute.Int64("n", -1))
-	opts := []log.LoggerOption{log.WithInstrumentationVersion("v1"), log.WithSchemaURL("https://example.test/scope"), log.WithInstrumentationAttributes(attribute.String("s", "t"))}
-	ctx := trace.ContextWithSpanContext(context.Background(), trace.NewSpanContext(trace.SpanContextConfig{TraceID: trace.TraceID{1}, SpanID: trace.SpanID{2}, TraceFlags: trace.FlagsSampled}))
-	emit := func(lp *sdklog.LoggerProvider) (records int) {
-		for _, vs := range samples {
-			for _, v := range vs {
-				var r log.Record
-				r.SetEventName("audit")
-				r.SetSeverity(log.SeverityError)
-				r.SetSeverityText("ERROR")
-				r.SetBody(v)
-				r.AddAttributes(attribute.KeyValue{Key: "a", Value: v}, attribute.String("b", "c"))
-				lp.Logger("scope", opts...).Emit(ctx, r)
-				records++
-			}
-		}
-		return records
-	}
-	each := emit(sdklog.NewLoggerProvider(sdklog.WithResource(res), sdklog.WithProcessor(sdklog.NewSimpleProcessor(s))))
-	kept := &recorder{}
-	emit(sdklog.NewLoggerProvider(sdklog.WithResource(res), sdklog.WithProcessor(sdklog.NewSimpleProcessor(kept))))
-	small := slices.DeleteFunc(slices.Concat(kept.parts...), func(r sdklog.Record) bool { return len(r.Body().AsString()) > 1<<20 })
-	if err := s.Export(context.Background(), small); err != nil {
-		t.Errorf("the batch: %v", err)
-	}
-
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if len(s.counted) != each+1 || len(c.bytes) != each+1 {
-		t.Fatalf("%d batches counted and %d sent, want %d", len(s.counted), len(c.bytes), each+1)
-	}
-	for i, n := range s.counted {
-		if n < c.bytes[i] {
-			t.Errorf("RED: batch %d: %d bytes counted, %d sent", i, n, c.bytes[i])
-		}
-		// One record: what a number and a time may take and do not.
-		if i < each && n > c.bytes[i]+128 {
-			t.Errorf("RED: batch %d: %d bytes counted, only %d sent", i, n, c.bytes[i])
-		}
+	if got := counts(); !maps.Equal(got, map[string]int64{"too_large": 1}) {
+		t.Errorf("RED: counted as not sent: %v, want the one as too_large", got)
 	}
 }

@@ -9,7 +9,8 @@
 //
 // /debug/vars keeps its mirror under the name it has had since AUDIT-4,
 // snowplow_audit_incomplete_total{<marker>}, now one cell per marker of the
-// schema (audit.Markers()), each published at startup so a 0 is a reading.
+// schema a record of snowplow's writer class may carry (audit.MarkerAllowed),
+// each published at startup so a 0 is a reading.
 // Until #1291 "actor" counted records REFUSED; nothing is refused now.
 // It is read off the record itself: incompleteMirror sits between the shared
 // writer and the LoggerProvider and adds one per marker the record names, so
@@ -53,7 +54,9 @@ var incomplete = new(expvar.Map)
 
 func init() {
 	for _, m := range krateoaudit.Markers() {
-		incomplete.Add(m, 0)
+		if krateoaudit.MarkerAllowed(m, Writer) {
+			incomplete.Add(m, 0)
+		}
 	}
 	expvar.Publish("snowplow_audit_incomplete_total", incomplete)
 }
