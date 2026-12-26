@@ -34,6 +34,11 @@ type ResolveOptions struct {
 	// full-list serve and the seed resolve memo (both keyed by page alone).
 	Cursor string
 	Extras map[string]any
+	// ReadsComplete (#2024) is passed to every run of the RESTAction, one after the
+	// other under one cancellation, so the last run's answer holds for all of them:
+	// a caller still there after it was there during the earlier ones. It stays as
+	// it was when nothing ran (no apiRef, or a slice of a stored full list).
+	ReadsComplete *bool
 }
 
 // shouldServeRAFullList is the SINGLE gate for the Ship-4a page-independent
@@ -316,7 +321,8 @@ func Resolve(ctx context.Context, opts ResolveOptions) (map[string]any, error) {
 			Extras:  opts.Extras,
 			// #874 — a non-empty cursor skips 4a (below), so it only ever
 			// reaches the page-keyed resolve of the requested page.
-			Cursor: opts.Cursor,
+			Cursor:        opts.Cursor,
+			ReadsComplete: opts.ReadsComplete,
 		}
 		_, tree, exact, rerr := restactions.ResolveStatusTree(rctx, raopts)
 		if rerr != nil {

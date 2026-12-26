@@ -121,6 +121,9 @@ func w1319SetupRA(t *testing.T, ra *unstructured.Unstructured) *w1319Env {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	// The key is usable once the binding is published. Its handler may move the key
+	// once more after that, and an answer resolved meanwhile is not stored (#424).
+	e.rw.WaitQuietForTest(t)
 	e.widget = h1WidgetUnstructured(map[string]any{
 		"apiRef": map[string]any{"name": c681RA, "namespace": h1NS, "resource": h1RAGVR.Resource,
 			"apiVersion": h1RAGVR.Group + "/" + h1RAGVR.Version},

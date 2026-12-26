@@ -18,6 +18,9 @@
 // context.WithoutCancel: a value survives WithoutCancel, and a detached unit
 // must not be cut by a deadline that belonged to the request that started it.
 //
+// A CALLER THAT LEAVES (#2024). Computing what is left to compute may go on for
+// the next caller (Outlive); a new read may not (CallerLeft).
+//
 // This package is a leaf (standard library only), so every layer — slowcall
 // (#1059) included — can import it.
 package pagebudget
@@ -188,9 +191,31 @@ func Outcome(ctx context.Context) Result {
 
 // Detach is context.WithoutCancel minus the budget: every other value, none of
 // the cancellation, and no customer budget. The ONLY way module code detaches a
-// request's context (TestDetach1115_NoBareWithoutCancel).
+// request's context (TestDetach1115_NoBareWithoutCancel), except the same
+// request finishing without reading (Outlive).
 func Detach(ctx context.Context) context.Context {
 	return context.WithValue(context.WithoutCancel(ctx), ctxKey{}, (*Budget)(nil))
+}
+
+// Outlive (#2024) is ctx without its cancellation and with every value, the
+// budget included: for the same request finishing in memory what it has read,
+// whether or not its caller is still there. It is not for work that may read: a
+// read must end with its caller, and its deadline is gone here as well.
+func Outlive(ctx context.Context) context.Context { return context.WithoutCancel(ctx) }
+
+// CallerLeft (#2024) returns ctx's error when ctx was cancelled (under a
+// request's context: its caller went away), else nil; a deadline that passed is
+// not a caller that left. No new read starts for a caller that left. An exchange
+// sent with ctx ends by itself; whoever sends one on another context (client-go's
+// discovery, a shared fill) asks here first.
+func CallerLeft(ctx context.Context) error {
+	if ctx == nil {
+		return nil
+	}
+	if err := ctx.Err(); errors.Is(err, context.Canceled) {
+		return err
+	}
+	return nil
 }
 
 // ExhaustedError is an exchange its request's budget ended. Its text names the

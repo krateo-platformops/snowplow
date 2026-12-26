@@ -15,11 +15,15 @@ import (
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	"github.com/krateo-platformops/snowplow/internal/pagebudget"
 	"github.com/krateo-platformops/snowplow/internal/rbac"
 	"github.com/krateo-platformops/snowplow/internal/redact"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 )
+
+// userCanFn is the permission check of one ref; tests swap it.
+var userCanFn = rbac.UserCanE
 
 func Resolve(ctx context.Context, items []templatesv1.ResourceRef) ([]templatesv1.ResourceRefResult, error) {
 	ep, err := xcontext.UserConfig(ctx)
@@ -47,6 +51,11 @@ func Resolve(ctx context.Context, items []templatesv1.ResourceRef) ([]templatesv
 	for _, el := range items {
 		res, err2 := resolveOne(ctx, rc, &el)
 		if err2 != nil {
+			// #2024 — the caller left: this says nothing about the ref, and an
+			// answer with it could be kept. The whole step fails instead.
+			if pagebudget.CallerLeft(ctx) != nil {
+				return nil, err2
+			}
 			results = append(results, failedRef(ctx, &el, err2)...)
 			continue
 		}
@@ -130,12 +139,18 @@ func resolveOne(ctx context.Context, rc *rest.Config, in *templatesv1.ResourceRe
 		// #1046 — the ref is about the object it names: a resourceNames-scoped
 		// grant on in.Name is honoured for a name-specific verb (UserCan builds
 		// the check through rbac.ObjectCheck, cache on and off alike).
-		el.Allowed = rbac.UserCan(ctx, rbac.UserCanOptions{
+		var checkErr error
+		el.Allowed, checkErr = userCanFn(ctx, rbac.UserCanOptions{
 			Verb:          verb,
 			GroupResource: gvr.GroupResource(),
 			Namespace:     in.Namespace,
 			Name:          in.Name,
 		})
+		// A check that could not be answered reads as "not allowed", except when
+		// the caller's leaving may have cut it (#2024): that is no answer at all.
+		if checkErr != nil && pagebudget.CallerLeft(ctx) != nil {
+			return all, checkErr
+		}
 		if !el.Allowed {
 			// #214: a resourceRef RBAC denial is EXPECTED on the prewarm walk
 			// (the per-user login-cohort seed resolves write-verb refs the user
