@@ -212,8 +212,8 @@ func TestS503_UnparseableCAWarnNeverCarriesAServerURLPassword(t *testing.T) {
 	// lesson — a fix that logged nothing would also pass a pure leak check).
 	for _, r := range recs {
 		got := r.attrs["server_url"]
-		if got != redact.URL(srv) {
-			t.Errorf("#503: server_url must be exactly redact.URL(ServerURL); got %q want %q", got, redact.URL(srv))
+		if got != redact.URLOrigin(srv) {
+			t.Errorf("#503: server_url must be exactly redact.URLOrigin(ServerURL); got %q want %q", got, redact.URLOrigin(srv))
 		}
 		if !strings.Contains(got, "apiserver.example") {
 			t.Errorf("#503: the redacted server_url lost the host, so the diagnostic is gone: %q", got)
@@ -304,9 +304,9 @@ func TestS503_ResolveErrorLogNeverCarriesAServerURLPassword(t *testing.T) {
 	// resolve.go:1594 logs the RESOLVED endpoint, which the isInternal path may
 	// have rewritten to kubernetes.default.svc (endpoints.go:144,169) — a
 	// different URL, and not a leak. So: at least one host is exactly
-	// redact.URL of the credential URL, and no host anywhere carries the
+	// redact.URLOrigin of the credential URL, and no host anywhere carries the
 	// password (asserted globally above, over every record at every level).
-	want := redact.URL(credURL)
+	want := redact.URLOrigin(credURL)
 	matched := false
 	for _, r := range recs {
 		got := r.attrs["host"]
@@ -322,13 +322,13 @@ func TestS503_ResolveErrorLogNeverCarriesAServerURLPassword(t *testing.T) {
 		for _, r := range recs {
 			seen = append(seen, r.attrs["host"])
 		}
-		t.Errorf("#503: no log site rendered the credential-bearing ServerURL as redact.URL would (%q). "+
+		t.Errorf("#503: no log site rendered the credential-bearing ServerURL as redact.URLOrigin would (%q). "+
 			"host attributes seen: %q — if the endpoint never reached a log site in this scenario the arm "+
 			"is not exercising the #503 sites at all", want, seen)
 	}
 	// The redaction must keep the diagnostic: 127.0.0.1:<port> is still there.
 	if !strings.Contains(want, "127.0.0.1") {
-		t.Errorf("#503: redact.URL dropped the host from %q → %q, so the log site lost its diagnostic", credURL, want)
+		t.Errorf("#503: redact.URLOrigin dropped the host from %q → %q, so the log site lost its diagnostic", credURL, want)
 	}
 }
 

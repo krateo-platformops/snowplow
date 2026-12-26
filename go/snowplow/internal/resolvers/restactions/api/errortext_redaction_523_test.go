@@ -29,7 +29,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"net"
 	"net/http"
@@ -108,7 +107,7 @@ func assertNoSentinelAnywhere(t *testing.T, c *s503Capture) {
 
 // TestS523_ResolveErrorTextNeverCarriesAServerURLPassword drives api.Resolve
 // with a ServerURL that carries a password AND is rejected by url.Parse. That is
-// external_fetch.go's first site: the *url.Error is folded into the response
+// external_fetch.go's first site: its refusal is folded into the response
 // envelope, and resolve.go logs the envelope's Message at Error with
 // slog.String("error", res.Message) — the attribute #503 could not reach.
 //
@@ -169,7 +168,7 @@ func TestS523_ResolveErrorTextNeverCarriesAServerURLPassword(t *testing.T) {
 	useful := false
 	for _, r := range errLevel {
 		msg := r.attrs["err"]
-		if strings.Contains(msg, "parse") && strings.Contains(msg, "invalid control character") {
+		if strings.Contains(msg, "the endpoint's server-url must be") {
 			useful = true
 		}
 		if strings.Contains(msg, s503Password) || strings.Contains(msg, s503User) {
@@ -181,7 +180,7 @@ func TestS523_ResolveErrorTextNeverCarriesAServerURLPassword(t *testing.T) {
 		for _, r := range errLevel {
 			seen = append(seen, r.attrs["err"])
 		}
-		t.Errorf("#523: no ERROR record names the parse failure any more, so the redaction destroyed the "+
+		t.Errorf("#523: no ERROR record names the setting that is wrong, so the redaction destroyed the "+
 			"diagnostic instead of cleaning it. error attributes seen: %q", seen)
 	}
 }
@@ -301,16 +300,9 @@ func TestS523_TheFetchEnvelopeAndGoErrorAreBothRedacted(t *testing.T) {
 			t.Errorf("#523: %s still names the userinfo USER: %q", name, got)
 		}
 		// Both directions: it must still be a usable diagnostic.
-		if !strings.Contains(got, "invalid control character") {
+		if !strings.Contains(got, "the endpoint's server-url must be") {
 			t.Errorf("#523: %s lost the failure reason: %q", name, got)
 		}
-	}
-
-	// The chain is not broken by the redaction — resolve.go only reads the text,
-	// but a future caller doing errors.Is/As must not be silently defeated.
-	var ue *url.Error
-	if !errors.As(err, &ue) {
-		t.Errorf("#523: errors.As no longer finds the *url.Error the fetch failed with: %v", err)
 	}
 }
 

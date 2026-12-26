@@ -1,0 +1,5 @@
+## 2026-12-25 — endpoint settings are checked before use
+
+- An endpoint's `server-url` must be an absolute `http` or `https` URL with a host, without spaces or line breaks. Its `proxy-url` must be an `http`, `https` or `socks5` URL with a host and without a path, query, fragment, spaces or line breaks; a `/` at the end is fine. Otherwise nothing is sent, and the stage's error is `the endpoint's server-url must be an absolute http or https URL with a host, without spaces or line breaks` or `the endpoint's proxy-url must be an http, https or socks5 URL with a host and without a path, query, fragment, spaces or line breaks`. The failure line names the stage and its RESTAction, as before.
+- An endpoint's URL is shown as scheme, host and port in errors and in the log fields `host`, `server_url` and `url`. The stage's path is in the field `path`; the path inside `server-url` is no longer logged. A failed connection to the API server that the Kubernetes client library logs, and one to the telemetry collector, also lose their path.
+- The span of a call to a named endpoint has scheme, host and port in `url.full`. The spans of calls that name no endpoint are unchanged.

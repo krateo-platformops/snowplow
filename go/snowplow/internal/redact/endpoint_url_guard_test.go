@@ -110,8 +110,9 @@ import (
 // urlSanitizers are the functions that make a URL-derived value fit to log,
 // keyed "<package path>.<Func>" so the key is an identity, not a spelling.
 //
-// redact.URL is the one that renders: it drops userinfo, replaces every query
-// value, and returns URLUnparseable for anything it cannot clean. The rest are
+// redact.URLOrigin is the one that renders: scheme, host and port, and
+// URLUnparseable for anything it cannot clean. redact.URL is deliberately
+// ABSENT: it keeps the path, and an endpoint's path can be its credential. The rest are
 // one-way keyed digests (Digest and the labels built on it) — they cannot
 // return their input, so a URL passed through one cannot leak either.
 //
@@ -123,12 +124,12 @@ import (
 // redact.ErrorURL (#523) IS here, and it is the only member that is neither a
 // renderer of a URL field nor a one-way digest: it returns error TEXT. It
 // qualifies because its guarantee is structural — it finds each *net/url.Error
-// in the chain by TYPE and re-renders it with URL(e.URL) in place of e.URL, so
-// every URL it emits came out of URL, the member directly above. That guarantee
+// in the chain by TYPE and re-renders it with URLOrigin(e.URL) in place of e.URL,
+// so every URL it emits came out of URLOrigin, the member directly above. That guarantee
 // is held up by its own arms in url_error_test.go, which is why registering it
 // is a checked claim rather than a courtesy.
 var urlSanitizers = map[string]bool{
-	"github.com/krateo-platformops/snowplow/internal/redact.URL":         true,
+	"github.com/krateo-platformops/snowplow/internal/redact.URLOrigin":   true,
 	"github.com/krateo-platformops/snowplow/internal/redact.ErrorURL":    true,
 	"github.com/krateo-platformops/snowplow/internal/redact.Digest":      true,
 	"github.com/krateo-platformops/snowplow/internal/redact.User":        true,
@@ -136,7 +137,7 @@ var urlSanitizers = map[string]bool{
 	"github.com/krateo-platformops/snowplow/internal/redact.KeyLabel":    true,
 	"github.com/krateo-platformops/snowplow/internal/redact.ValueDigest": true,
 
-	// A module helper that only ever returns redact.URL output.
+	// A module helper that only ever returns redact.URLOrigin output.
 	// TestS503_RegisteredHelpersReturnOnlySanitisedURLs checks every return
 	// statement of each one, so registering a helper cannot smuggle a raw URL
 	// through this set.
@@ -358,7 +359,24 @@ type urlGuard struct {
 	// instead would taint `res` too and report a struct-field leak as if this
 	// guard covered it, which it does not (that is #500).
 	fnTaint map[*types.Func]map[int]string
+	// lent are the tainted objects whose taint came only through a parameter of
+	// their function (bindArgs). It is that call's, not the function's: what the
+	// function returns of it is judged at each call by the arguments (callTaint), so
+	// redact.Path of a stage's path is clean although redact.URL, which it calls, is
+	// also handed an endpoint's URL. Only a local that is assigned by value is lent: a
+	// write through a pointer, an index or a channel can outlive the call (mark).
+	lent map[types.Object]bool
+	// ownOnly makes taintedExpr pass over lent objects (ownTaint).
+	ownOnly bool
 	pkg     *packages.Package
+}
+
+// ownTaint calls f without the taint that is only lent.
+func (g *urlGuard) ownTaint(f func()) {
+	saved := g.ownOnly
+	g.ownOnly = true
+	defer func() { g.ownOnly = saved }()
+	f()
 }
 
 // funcObject returns the *types.Func a call resolves to, by OBJECT. An import
@@ -422,7 +440,7 @@ func (g *urlGuard) taintedExpr(e ast.Expr) string {
 	case *ast.ParenExpr:
 		return g.taintedExpr(v.X)
 	case *ast.Ident:
-		if o := g.objectOf(v); o != nil {
+		if o := g.objectOf(v); o != nil && !(g.ownOnly && g.lent[o]) {
 			return g.taint[o]
 		}
 	case *ast.SelectorExpr:
@@ -478,8 +496,8 @@ func (g *urlGuard) taintedExpr(e ast.Expr) string {
 // when either:
 //
 //   - the callee is a module function whose body was traced returning a URL at
-//     that index (this is what catches a hoist behind a function boundary,
-//     `slog.String("host", hostOf(ep))`); or
+//     that index that was not handed in as an argument (this is what catches a
+//     hoist behind a function boundary, `slog.String("host", hostOf(ep))`); or
 //   - a tainted value was handed in — as an argument or as the receiver — and
 //     the result's TYPE can still be the URL (propagatesURL). This covers
 //     fmt.Sprintf, strings.TrimSuffix, url.Parse and anything else that
@@ -552,8 +570,9 @@ func (g *urlGuard) multiTaint(rhs ast.Expr, n int) map[int]string {
 
 // mark taints the object an assignment target denotes: a local (an Ident) or a
 // struct field (a Selector). Marking the FIELD object is what carries taint
-// across functions.
-func (g *urlGuard) mark(lhs ast.Expr, label string) bool {
+// across functions. What is written through a pointer, into a map or a slice, or handed to
+// append can be read after the call, so it is not lent, whatever lent says.
+func (g *urlGuard) mark(lhs ast.Expr, label string, lent bool) bool {
 	if label == "" {
 		return false
 	}
@@ -564,26 +583,55 @@ func (g *urlGuard) mark(lhs ast.Expr, label string) bool {
 			return false
 		}
 		o = g.objectOf(v)
+		if o != nil {
+			if _, ok := o.Type().Underlying().(*types.Slice); ok {
+				return g.markObject(o, label, false) // list = append(list[:0], raw)
+			}
+		}
 	case *ast.SelectorExpr:
 		if f, _ := g.fieldOf(v); f != nil {
 			o = f
 		}
 	case *ast.StarExpr:
-		return g.mark(v.X, label)
+		return g.mark(v.X, label, false)
 	case *ast.IndexExpr:
-		return g.mark(v.X, label)
+		return g.mark(v.X, label, false)
 	}
-	return g.markObject(o, label)
+	return g.markObject(o, label, lent)
 }
 
 // markObject taints an object directly, for the edges that have no assignment
-// target to walk — a call argument binding to its parameter.
-func (g *urlGuard) markObject(o types.Object, label string) bool {
-	if o == nil || label == "" || g.taint[o] != "" {
+// target to walk — a call argument binding to its parameter. An object that is
+// lent becomes its function's own when it is marked so, never the other way. A
+// field and a package variable outlive the call, so they are never lent.
+func (g *urlGuard) markObject(o types.Object, label string, lent bool) bool {
+	if v, ok := o.(*types.Var); ok && (v.IsField() || v.Pkg() != nil && v.Parent() == v.Pkg().Scope()) {
+		lent = false
+	}
+	if o == nil || label == "" || g.taint[o] != "" && (lent || !g.lent[o]) {
 		return false
 	}
 	g.taint[o] = label
+	g.lent[o] = lent
 	return true
+}
+
+// move taints lhs with what rhs carries.
+func (g *urlGuard) move(lhs, rhs ast.Expr) (changed bool) {
+	g.ownTaint(func() { changed = g.mark(lhs, g.taintedExpr(rhs), false) })
+	return g.mark(lhs, g.taintedExpr(rhs), true) || changed
+}
+
+// moveResults is move for the single right-hand side of several targets.
+func (g *urlGuard) moveResults(lhs []ast.Expr, rhs ast.Expr) (changed bool) {
+	from := func(lent bool) {
+		for i, l := range g.multiTaint(rhs, len(lhs)) {
+			changed = g.mark(lhs[i], l, lent) || changed
+		}
+	}
+	g.ownTaint(func() { from(false) })
+	from(true)
+	return changed
 }
 
 // bindArgs is the ARGUMENT direction — #533.
@@ -616,7 +664,9 @@ func (g *urlGuard) markObject(o types.Object, label string) bool {
 // URL and elsewhere with something else, its parameter is tainted at EVERY log
 // site that reads it. That is not a false positive in the sense that matters:
 // that parameter CAN hold the URL at that site, and the fix — redact it — is
-// correct for both callers. The genuine false positives are the ones the guard
+// correct for both callers. What the helper RETURNS of its parameter is another
+// matter: that is judged at each call (urlGuard.lent). The genuine false positives
+// are the ones the guard
 // already has in the assignment direction: a parameter deliberately overwritten
 // with a clean value before being logged, and a non-URL value derived from a
 // URL-typed string (propagatesURL cannot tell "the host" from "the scheme").
@@ -679,7 +729,7 @@ func (g *urlGuard) bindArgs(c *ast.CallExpr) bool {
 			continue
 		}
 		if l := g.taintedExpr(a); l != "" {
-			changed = g.markObject(p, l) || changed
+			changed = g.markObject(p, l, true) || changed
 		}
 	}
 	return changed
@@ -707,41 +757,38 @@ func (g *urlGuard) propagate(decl ast.Decl) bool {
 		case *ast.AssignStmt:
 			if len(s.Rhs) == len(s.Lhs) {
 				for i := range s.Rhs {
-					changed = g.mark(s.Lhs[i], g.taintedExpr(s.Rhs[i])) || changed
+					changed = g.move(s.Lhs[i], s.Rhs[i]) || changed
 				}
 			} else if len(s.Rhs) == 1 {
 				// u, err := url.Parse(ep.ServerURL) — per result index, so the
 				// *url.URL is tainted and the error is not.
-				for i, l := range g.multiTaint(s.Rhs[0], len(s.Lhs)) {
-					changed = g.mark(s.Lhs[i], l) || changed
-				}
+				changed = g.moveResults(s.Lhs, s.Rhs[0]) || changed
 			}
 		case *ast.ValueSpec:
 			if len(s.Values) == len(s.Names) {
 				for i := range s.Values {
-					changed = g.mark(s.Names[i], g.taintedExpr(s.Values[i])) || changed
+					changed = g.move(s.Names[i], s.Values[i]) || changed
 				}
 			} else if len(s.Values) == 1 {
-				for i, l := range g.multiTaint(s.Values[0], len(s.Names)) {
-					changed = g.mark(s.Names[i], l) || changed
+				names := make([]ast.Expr, len(s.Names))
+				for i, name := range s.Names {
+					names[i] = name
 				}
+				changed = g.moveResults(names, s.Values[0]) || changed
 			}
 		case *ast.RangeStmt:
-			if l := g.taintedExpr(s.X); l != "" {
-				changed = g.mark(s.Key, l) || changed
-				changed = g.mark(s.Value, l) || changed
-			}
+			changed = g.move(s.Key, s.X) || changed
+			changed = g.move(s.Value, s.X) || changed
 		case *ast.SendStmt:
-			if l := g.taintedExpr(s.Value); l != "" {
-				changed = g.mark(s.Chan, l) || changed
-			}
+			changed = g.mark(s.Chan, g.taintedExpr(s.Value), false) || changed
 		case *ast.ReturnStmt:
 			if len(fnStack) == 0 {
 				return true
 			}
 			fn := fnStack[len(fnStack)-1]
 			for i, res := range s.Results {
-				l := g.taintedExpr(res)
+				var l string
+				g.ownTaint(func() { l = g.taintedExpr(res) })
 				if l == "" {
 					continue
 				}
@@ -794,7 +841,7 @@ func endpointURLScan(pkgs []*packages.Package, sanitizers map[string]bool) (hits
 		}
 	}
 
-	g := &urlGuard{sanitizers: sanitizers, taint: map[types.Object]string{}, fnTaint: map[*types.Func]map[int]string{}}
+	g := &urlGuard{sanitizers: sanitizers, taint: map[types.Object]string{}, fnTaint: map[*types.Func]map[int]string{}, lent: map[types.Object]bool{}}
 	// Fixed point over the WHOLE module, so a field or a helper tainted in one
 	// package is tainted at a log site in another. Bounded: each pass can only
 	// add to the map, and the bound is generous rather than tuned.
@@ -832,7 +879,7 @@ func endpointURLScan(pkgs []*packages.Package, sanitizers map[string]bool) (hits
 				pos := d.p.Fset.Position(v.Pos())
 				where := filepath.Base(filepath.Dir(pos.Filename)) + "/" + filepath.Base(pos.Filename)
 				if l := g.taintedExpr(v); l != "" {
-					hits = append(hits, fmt.Sprintf("%s:%d: logged value %s carries %s without redact.URL",
+					hits = append(hits, fmt.Sprintf("%s:%d: logged value %s carries %s without redact.URLOrigin",
 						where, pos.Line, types.ExprString(v), l))
 					continue
 				}
@@ -871,7 +918,7 @@ func (g *urlGuard) taintedExprIgnoringSanitizers(e ast.Expr) string {
 
 // TestS503_NoLogSiteEmitsAnEndpointURLWithoutRedactURL is the #503 invariant
 // over the real module: no production log site renders a URL-bearing endpoint
-// field, or anything derived from one, without redact.URL.
+// field, or anything derived from one, without redact.URLOrigin.
 //
 // Mutation evidence (PR #503): dropping redact.URL from ANY of the 14 fixed
 // sites makes this RED, and so does the hoisted form
@@ -892,7 +939,7 @@ func TestS503_NoLogSiteEmitsAnEndpointURLWithoutRedactURL(t *testing.T) {
 			"Raise urlScanMaxPasses deliberately, after checking the relation still terminates", urlScanMaxPasses)
 	}
 	for _, h := range hits {
-		t.Errorf("#503 endpoint URL logged unredacted: %s — wrap it in redact.URL", h)
+		t.Errorf("#503 endpoint URL logged unredacted: %s — wrap it in redact.URLOrigin", h)
 	}
 	// A scan that stopped recognising the field — a renamed field, a changed
 	// selection kind, a broken package load — would report ZERO hits and read
@@ -929,7 +976,7 @@ func TestS503_RegisteredHelpersReturnOnlySanitisedURLs(t *testing.T) {
 		t.Skip("no module helpers registered")
 	}
 	pkgs := loadPackages(t, filepath.Join("..", ".."))
-	g := &urlGuard{sanitizers: urlSanitizers, taint: map[types.Object]string{}, fnTaint: map[*types.Func]map[int]string{}}
+	g := &urlGuard{sanitizers: urlSanitizers, taint: map[types.Object]string{}, fnTaint: map[*types.Func]map[int]string{}, lent: map[types.Object]bool{}}
 
 	seen := map[string]bool{}
 	for _, p := range pkgs {
@@ -1672,5 +1719,220 @@ func logRelayed(host string) {
 		if _, ok := got[m]; !ok {
 			t.Errorf("ARGUMENT-DIRECTION BYPASS not detected at %s:%d: %s", m.file, m.line, l)
 		}
+	}
+}
+
+// TestS503_AFunctionIsJudgedByWhatItIsHanded: redact.URL and redact.Path keep the
+// path of a URL, so neither may render an endpoint's URL, and both may render a
+// stage's own path. URLOrigin hands an endpoint's URL to URL itself, which must not
+// taint what URL returns to anyone else. A function that keeps what it is handed, in
+// whatever outlives the call, or reads a URL of its own, returns it to everyone.
+func TestS503_AFunctionIsJudgedByWhatItIsHanded(t *testing.T) {
+	files := map[string]string{
+		"go.mod":                 "module fixture\n\ngo 1.22\n",
+		"endpoints/endpoints.go": "package endpoints\n\ntype Endpoint struct{ ServerURL string }\n",
+		// The calls of internal/redact among themselves.
+		"redact/redact.go": `package redact
+
+import (
+	"log/slog"
+	"net/url"
+	"strings"
+)
+
+func URL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	out := u.String()
+	return out
+}
+
+func URLOrigin(raw string) string { return URL(raw) }
+
+func ErrorURL(err error) error {
+	if ue, ok := err.(*url.Error); ok {
+		return &url.Error{Op: ue.Op, URL: URLOrigin(ue.URL)}
+	}
+	return err
+}
+
+func Path(raw string) string {
+	if !strings.HasPrefix(raw, "/") {
+		return URL(raw)
+	}
+	rest, _ := strings.CutPrefix(URL("https://path.invalid"+raw), "https://path.invalid")
+	return rest
+}
+
+func PathAttr(key, raw string) slog.Attr {
+	return slog.Any(key, pathValue(raw)) // LEAK: F hands it a ServerURL
+}
+
+type pathValue string
+
+func (p pathValue) LogValue() slog.Value { return slog.StringValue(Path(string(p))) } // CLEAN
+`,
+		"f.go": `package fixture
+
+import (
+	"log/slog"
+	"net/url"
+
+	"fixture/endpoints"
+	"fixture/redact"
+)
+
+type stage struct{ Path string }
+
+type box struct{ held string }
+
+var last string
+
+func show(raw string) string { s := redact.Path(raw); return s }
+
+func (b *box) put(raw string) { b.held = raw }
+func (b *box) get() string    { return b.held }
+
+func keep(raw string) { last = raw }
+func kept() string    { return last }
+
+// lend stands before or, whose parameter is so first tainted by a call and then by itself.
+func lend(ep *endpoints.Endpoint) { or(ep.ServerURL, ep) }
+
+func or(raw string, ep *endpoints.Endpoint) string {
+	if raw == "" {
+		raw = ep.ServerURL
+	}
+	return raw
+}
+
+// Each swap returns what the call before it handed in.
+
+func swap(cell *string, raw string) string { old := *cell; *cell = raw; return old }
+
+type cells map[string]string
+
+func (m cells) swap(raw string) string { old := m["k"]; m["k"] = raw; return old }
+
+type shelf struct{ held map[string]string }
+
+func (s *shelf) swap(raw string) string { m := s.held; old := m["k"]; m["k"] = raw; return old }
+
+func swapFirst(list []string, raw string) string { old := list[0]; list[0] = raw; return old }
+
+func swapAppend(list []string, raw string) string { old := list[0]; list = append(list[:0], raw); return old }
+
+func swapChan(ch chan string, raw string) string { old := <-ch; ch <- raw; return old }
+
+func two(raw string, ep *endpoints.Endpoint) (string, string) { return raw, ep.ServerURL }
+
+func own(n int, ep *endpoints.Endpoint) string {
+	if n == 0 {
+		return ep.ServerURL
+	}
+	return own(n-1, ep)
+}
+
+func down(raw string, n int, ep *endpoints.Endpoint) string {
+	if n == 0 {
+		return raw
+	}
+	return down(ep.ServerURL, n-1, ep)
+}
+
+func same(raw string, n int) string {
+	if n == 0 {
+		return raw
+	}
+	return same(raw, n-1)
+}
+
+func outlives(ep *endpoints.Endpoint, s stage) {
+	c, m, sh, list, ch := "", cells{}, &shelf{held: map[string]string{}}, []string{""}, make(chan string, 2)
+	swap(&c, ep.ServerURL)
+	slog.Error("m", slog.String("host", swap(&c, ""))) // LEAK
+	m.swap(ep.ServerURL)
+	slog.Error("m", slog.String("host", m.swap(""))) // LEAK
+	sh.swap(ep.ServerURL)
+	slog.Error("m", slog.String("host", sh.swap(""))) // LEAK
+	swapFirst(list, ep.ServerURL)
+	slog.Error("m", slog.String("host", swapFirst(list, ""))) // LEAK
+	swapAppend(list, ep.ServerURL)
+	slog.Error("m", slog.String("host", swapAppend(list, ""))) // LEAK
+	ch <- ""
+	swapChan(ch, ep.ServerURL)
+	slog.Error("m", slog.String("host", swapChan(ch, ""))) // LEAK
+
+	two(ep.ServerURL, ep)
+	lent, its := two(s.Path, ep)
+	slog.Error("m", slog.String("path", lent)) // CLEAN
+	slog.Error("m", slog.String("host", its))  // LEAK
+
+	slog.Error("m", slog.String("host", own(1, ep)))          // LEAK
+	slog.Error("m", slog.String("host", down(s.Path, 1, ep))) // LEAK
+	same(ep.ServerURL, 1)
+	slog.Error("m", slog.String("path", same(s.Path, 1))) // CLEAN
+}
+
+func F(ep *endpoints.Endpoint, ue *url.Error, s stage, b *box) {
+	slog.Error("m", slog.String("host", redact.Path(ep.ServerURL))) // LEAK
+	slog.Error("m", slog.String("host", redact.URL(ep.ServerURL)))  // LEAK
+	slog.Error("m", slog.String("host", redact.Path(ue.URL)))       // LEAK
+	slog.Error("m", slog.String("host", redact.URL(ue.URL)))        // LEAK
+	slog.Error("m", slog.String("host", show(ep.ServerURL)))        // LEAK
+	u := redact.Path(ep.ServerURL)
+	slog.Error("m", slog.String("host", u)) // LEAK
+	slog.Error("m", redact.PathAttr("path", ep.ServerURL))
+	b.put(ep.ServerURL)
+	slog.Error("m", slog.String("host", b.get())) // LEAK
+	keep(ep.ServerURL)
+	slog.Error("m", slog.String("host", kept()))       // LEAK
+	slog.Error("m", slog.String("host", or("/x", ep))) // LEAK
+
+	slog.Error("m", slog.String("path", redact.Path(s.Path)))            // CLEAN
+	slog.Error("m", slog.String("path", redact.URL(s.Path)))             // CLEAN
+	slog.Error("m", slog.String("path", show(s.Path)))                   // CLEAN
+	slog.Error("m", redact.PathAttr("path", s.Path))                     // CLEAN
+	slog.Error("m", slog.String("host", redact.URLOrigin(ep.ServerURL))) // CLEAN
+	slog.Error("m", slog.Any("err", redact.ErrorURL(ue)))                // CLEAN
+	p := redact.Path(s.Path)
+	slog.Error("m", slog.String("path", p)) // CLEAN
+}
+`,
+	}
+	dir := filepath.Join(t.TempDir(), "fixture")
+	want := map[string]bool{}
+	for name, body := range files {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for i, l := range strings.Split(body, "\n") {
+			if strings.Contains(l, "// LEAK") {
+				want[fmt.Sprintf("%s:%d", filepath.Base(name), i+1)] = true
+			}
+		}
+	}
+	hits, sanitised, converged := endpointURLScan(loadPackages(t, dir), map[string]bool{"fixture/redact.URLOrigin": true, "fixture/redact.ErrorURL": true})
+	if len(want) != 19 || !converged {
+		t.Fatalf("SETUP: %d lines with a leak, want 19; converged: %v", len(want), converged)
+	}
+	for _, h := range hits {
+		at := strings.SplitN(h[strings.Index(h, "/")+1:], ": ", 2)[0]
+		if !want[at] {
+			t.Errorf("RED: a clean line is reported: %s", h)
+		}
+		delete(want, at)
+	}
+	for at := range want {
+		t.Errorf("RED: the leak in %s is not reported", at)
+	}
+	if sanitised != 1 {
+		t.Errorf("RED: %d lines with a cleaned URL, want 1", sanitised)
 	}
 }
