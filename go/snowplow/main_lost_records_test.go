@@ -141,9 +141,12 @@ func lostCollection(path string) string {
 }
 
 // lostKinds are the types the program must have listed before it is ready with its cache
-// on, and those a typed client reads.
+// on, and those a typed client reads. Without its kind such a list is not read, and the
+// start waits 30 seconds for it (lostLineNoList).
 var lostKinds = map[string]string{"roles": "Role", "rolebindings": "RoleBinding", "clusterroles": "ClusterRole",
-	"clusterrolebindings": "ClusterRoleBinding", "secrets": "Secret", "configmaps": "ConfigMap", "deployments": "Deployment"}
+	"clusterrolebindings": "ClusterRoleBinding", "secrets": "Secret", "configmaps": "ConfigMap", "deployments": "Deployment",
+	"endpoints": "Endpoints", "mutatingwebhookconfigurations": "MutatingWebhookConfiguration",
+	"validatingwebhookconfigurations": "ValidatingWebhookConfiguration"}
 
 // lostList answers a list or a watch of a collection with no object in it.
 func lostList(w http.ResponseWriter, r *http.Request) {
@@ -189,6 +192,7 @@ const (
 	lostLineFailed = "OTLP export failed"
 	lostLine       = "audit records were not sent"
 	lostLineAtEnd  = "audit queue: records could not be sent before shutdown"
+	lostLineNoList = "initial_sync_timeout" // the start gave up waiting for a list
 	lostGapAction  = "audit.gap"
 	lostGapCount   = "krateo.audit.gap.count"
 	lostGapReason  = "krateo.audit.gap.reason"
@@ -366,6 +370,9 @@ func startLost(t *testing.T, collector string, settings ...string) *lostProgram 
 			t.Fatalf("SETUP: not ready within 2 minutes:\n%s", p.tail(t))
 		case <-time.After(50 * time.Millisecond):
 		}
+	}
+	if strings.Contains(p.output(t), lostLineNoList) {
+		t.Fatalf("SETUP: the start waited for a list the API server of this test does not give:\n%s", p.tail(t))
 	}
 	return p
 }

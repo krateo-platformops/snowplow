@@ -25,11 +25,15 @@ const (
 	rightsRefused = "okapi-refused"
 )
 
-// rightsKinds are the kinds whose name is not the plural's without its s.
+// rightsKinds are the kinds whose name is not the plural's without its s. A list of
+// another kind than its type's is not read, and the program's start waits 30 seconds
+// for each group of types it lists.
 var rightsKinds = map[string]string{
 	"rolebindings": "RoleBinding", "clusterroles": "ClusterRole", "clusterrolebindings": "ClusterRoleBinding",
 	"restactions": "RESTAction", "customresourcedefinitions": "CustomResourceDefinition", "configmaps": "ConfigMap",
 	"statefulsets": "StatefulSet", "daemonsets": "DaemonSet", "apiservices": "APIService",
+	"endpoints": "Endpoints", "mutatingwebhookconfigurations": "MutatingWebhookConfiguration",
+	"validatingwebhookconfigurations": "ValidatingWebhookConfiguration",
 }
 
 func rightsKind(resource string) string {

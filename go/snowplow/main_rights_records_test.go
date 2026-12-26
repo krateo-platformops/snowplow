@@ -565,6 +565,10 @@ func TestRightsRecords_TheNamesAreInTheAuditRecordOnly(t *testing.T) {
 				t.Fatalf("SETUP: the program ended with %v:\n%s", p.err, output[max(0, len(output)-6000):])
 			}
 
+			if strings.Contains(output, lostLineNoList) {
+				t.Errorf("SETUP: the start waited for a list the API server of this test does not give: the output says %q", lostLineNoList)
+			}
+
 			// The control: the records hold the names.
 			got := taken.records(t)
 			missing := 0

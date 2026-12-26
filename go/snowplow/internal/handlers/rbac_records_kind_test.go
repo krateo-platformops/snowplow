@@ -165,6 +165,11 @@ func TestRBACRecords_Kind(t *testing.T) {
 			if w.cs, err = kubernetes.NewForConfig(rc); err != nil {
 				t.Fatal(err)
 			}
+			v, err := w.cs.Discovery().ServerVersion()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("the API server is Kubernetes %s", v.GitVersion)
 			for name, b := range map[string]struct{ role, group string }{rbacAdmins: {"cluster-admin", rbacAdmins}, rbacReaders: {"view", "devs"}} {
 				if _, err := w.cs.RbacV1().ClusterRoleBindings().Create(ctx, &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name},
 					RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: b.role},
@@ -442,6 +447,27 @@ func (w *rbacWorld) stages(ctx context.Context, t *testing.T, admin, dev context
 	}
 }
 
+// theServersCode stands in stageBodies for the code the API server itself gives, which is
+// not the same in every version of Kubernetes: a delete whose body cannot be read is
+// answered 500 up to 1.34 and 400 from 1.35.
+const theServersCode = "(the server's code)"
+
+// refusedDelete makes a delete of the binding name without snowplow, and returns the
+// code of the refusal; bad says what is wrong when it is none or changed the binding.
+func (w *rbacWorld) refusedDelete(ctx context.Context, t *testing.T, name, uri, ctype, payload string) (code int, bad []string) {
+	t.Helper()
+	held := w.binding(ctx, t, true, name)
+	err := w.cs.RbacV1().RESTClient().Delete().RequestURI(uri).SetHeader("Content-Type", ctype).Body([]byte(payload)).Do(ctx).StatusCode(&code).Error()
+	t.Logf("the API server itself answers %d: %v", code, err)
+	if err == nil || code != http.StatusBadRequest && code != http.StatusInternalServerError {
+		bad = append(bad, fmt.Sprintf("the API server itself answers %d (%v), want a refusal, 400 or 500", code, err))
+	}
+	if live := w.binding(ctx, t, true, name); held == nil || live == nil || *live != *held {
+		bad = append(bad, fmt.Sprintf("the API server's own refusal left %v, want %v", live, held))
+	}
+	return code, bad
+}
+
 // stageBodies: where the API server looks for a dry run. In a delete with a body
 // it is the body alone, in every other write the query alone; each is compared
 // with whether the cluster still holds the binding, or the pod, as it was.
@@ -466,7 +492,7 @@ func (w *rbacWorld) stageBodies(ctx context.Context, t *testing.T, admin context
 		{"delete, the body asks for a dry run, of the kind a client writes", "DELETE", one, "", `{"kind":"DeleteOptions","apiVersion":"v1","dryRun":["All"]}`, "success 200 true cached " + was, same},
 		{"delete, the body asks for a dry run, in YAML", "DELETE", one, "application/yaml", "dryRun:\n- All\n", "success 200 true cached " + was, same},
 		{"delete, YAML that is not plain", "DELETE", one, "application/yaml", "dryRun: [&a All, *a]\n", "success 200  cached " + was, same},
-		{"delete, a body that cannot be read", "DELETE", one + "?dryRun=All", "application/json", `{"dryRun":`, "failure 400  cached " + was, same},
+		{"delete, a body that cannot be read", "DELETE", one + "?dryRun=All", "application/json", `{"dryRun":`, "failure " + theServersCode + "  cached " + was, same},
 		{"delete of a collection, the body asks for a dry run", "DELETE", bindings + "?labelSelector=stage%3Dbody", "application/json", `{"dryRun":["All"]}`, "success 200 true  ", same},
 		{"delete of a collection, the query does", "DELETE", bindings + "?dryRun=All&labelSelector=stage%3Dbody", "application/json", `{}`, "success 200 false  ", "gone"},
 		{"create, the body does not count", "POST", bindings, "application/json", strings.Replace(object, `"name":"stage-body"`, `"name":"stage-body-new"`, 1), "success 201 false result " + now, "created"},
@@ -502,6 +528,12 @@ func (w *rbacWorld) stageBodies(ctx context.Context, t *testing.T, admin context
 				return b != nil && b.UID == held.uid && b.ResourceVersion == held.version
 			})
 		}
+		var bad []string
+		if strings.Contains(c.want, theServersCode) {
+			var code int
+			code, bad = w.refusedDelete(ctx, t, name, c.path, c.ctype, c.payload)
+			c.want = strings.Replace(c.want, theServersCode, fmt.Sprint(code), 1)
+		}
 		write := &templates.API{Name: "write", Path: c.path, Verb: ptr.To(c.verb), Payload: ptr.To(c.payload), ContinueOnError: ptr.To(true), ErrorKey: ptr.To("writeErr")}
 		if c.ctype != "" {
 			write.Headers = []string{"Content-Type: " + c.ctype}
@@ -510,7 +542,7 @@ func (w *rbacWorld) stageBodies(ctx context.Context, t *testing.T, admin context
 			_ = api.Resolve(served(admin), api.ResolveOptions{RC: w.cfg.Client().RESTConfig(), AuthnNS: namespace, Items: []*templates.API{write},
 				RESTActionNamespace: namespace, RESTActionName: "bodies"})
 		})
-		var got, bad []string
+		var got []string
 		for _, a := range recs {
 			got = append(got, fmt.Sprintf("%s %s %s %s %s", a["outcome"], a["http.response.status_code"], a["dry_run"], a["access.basis"], a["access.recipients"]))
 		}
