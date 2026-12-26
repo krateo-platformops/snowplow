@@ -321,8 +321,12 @@ func httpFetchConverting(ctx context.Context, opts httpcall.RequestOptions, conv
 
 	// --- 2xx body: detect + convert (the new, snowplow-owned step;
 	// request.go:118-120 406 gate DELETED) ---
-	dat, rerr := io.ReadAll(respo.Body)
+	dat, rerr := io.ReadAll(boundedAnswer(respo.Body, answerBoundFrom(ctx)))
 	if rerr != nil {
+		if st, ok, err := refusedAnswer(rerr, ptr.Deref(opts.Verb, http.MethodGet)); ok {
+			answer.Note(audit.NoteBodyUnread)
+			return st, nil, ct, err // too large (answer_size.go)
+		}
 		// #523: same transport class as the non-2xx read above.
 		answer.Note(audit.NoteBodyUnread)
 		redErr := redact.ErrorURL(rerr)
@@ -340,6 +344,10 @@ func httpFetchConverting(ctx context.Context, opts httpcall.RequestOptions, conv
 
 	jsonBytes, cerr := convert(ct, dat)
 	if cerr != nil {
+		if st, ok, err := refusedAnswer(cerr, ptr.Deref(opts.Verb, http.MethodGet)); ok {
+			answer.Note(audit.NoteBodyUnread)
+			return st, nil, ct, err // too large to convert, or with an alias (answer_size.go)
+		}
 		// Conversion failed (malformed YAML / HTML garbage). Surface as a
 		// StatusFailure envelope so the caller's recordItemError honours
 		// ContinueOnError/ErrorKey — NO go error (do not truncate the
@@ -420,7 +428,7 @@ func toJSONBytes(contentType string, dat []byte) ([]byte, error) {
 	if isYAMLContentType(contentType) {
 		out, err := yamlValueToJSON(dat)
 		if err != nil {
-			return nil, fmt.Errorf("failed to convert YAML response to JSON: %w", err)
+			return nil, conversionError(contentType, err)
 		}
 		// Architect note A — apply the structured-shape guard SYMMETRICALLY
 		// with the last-resort path below. A bare top-level YAML scalar
@@ -448,7 +456,7 @@ func toJSONBytes(contentType string, dat []byte) ([]byte, error) {
 	// (Helm repos commonly serve index.yaml as text/plain.)
 	out, err := yamlValueToJSON(dat)
 	if err != nil {
-		return nil, fmt.Errorf("response body is neither JSON nor convertible YAML: %w", err)
+		return nil, conversionError(contentType, err)
 	}
 	// YAMLToJSON happily turns a bare HTML/garbage scalar into a JSON
 	// string ("<!DOCTYPE...>"), which is NOT a usable structured stage
@@ -460,6 +468,14 @@ func toJSONBytes(contentType string, dat []byte) ([]byte, error) {
 		return nil, fmt.Errorf("response body is neither JSON nor structured YAML (content-type %q)", contentType)
 	}
 	return out, nil
+}
+
+// conversionError says that a body of contentType could not be read as YAML.
+func conversionError(contentType string, err error) error {
+	if isYAMLContentType(contentType) {
+		return fmt.Errorf("failed to convert YAML response to JSON: %w", err)
+	}
+	return fmt.Errorf("response body is neither JSON nor convertible YAML: %w", err)
 }
 
 // errMoreThanOneValue says that a body holds more than the one value a stage can

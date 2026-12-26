@@ -414,6 +414,11 @@ is neither JSON nor YAML. Ask such an upstream for one JSON array or object.
 Comments, blank lines and an empty document at the end hold no value and change
 nothing.
 
+A YAML body from a named endpoint that **uses an alias** (`&name` and `*name`, also in
+`<<: *name`) or has a **`%TAG` directive** isn't read: the stage fails with `code: 422`
+under its `errorKey`. An anchor without an alias and a tag such as `!!str` are read, and
+so are `&x` and `*x` inside a text, except in rare cases. Ask such an endpoint for JSON, or for YAML without aliases.
+
 An **empty** successful body (a `204`, an accepted write) means "no content":
 the stage's value is `null`, and it is not an error.
 
