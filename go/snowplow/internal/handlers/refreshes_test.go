@@ -317,6 +317,7 @@ func TestRefreshes_Validation_Rejections(t *testing.T) {
 		{"not an array", enc(`{"class":"widgetContent"}`), http.StatusBadRequest},
 		{"null", enc("null"), http.StatusBadRequest},
 		{"cut short", enc(`[{"class":"widgetContent"}`), http.StatusBadRequest},
+		{"closed by the wrong bracket", enc(`[{}}`), http.StatusBadRequest},
 		{"no comma", enc(`[{} {}]`), http.StatusBadRequest},
 		{"a comma too many", enc(`[{},]`), http.StatusBadRequest},
 		{"an entry that is no object", enc(`[1]`), http.StatusBadRequest},
