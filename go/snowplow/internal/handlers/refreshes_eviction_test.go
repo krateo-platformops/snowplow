@@ -201,8 +201,8 @@ func subParamForNames(t *testing.T, names []string) string {
 		})
 	}
 	raw, _ := json.Marshal(body)
-	if len(raw) > refreshSubParamMaxBytes {
-		t.Fatalf("subParamForNames: %d bytes exceeds the %d cap", len(raw), refreshSubParamMaxBytes)
+	if len(raw) > refreshSubMaxBytes {
+		t.Fatalf("subParamForNames: %d bytes exceeds the %d cap", len(raw), refreshSubMaxBytes)
 	}
 	return base64.StdEncoding.EncodeToString(raw)
 }
@@ -352,13 +352,11 @@ func TestRefreshes_S1b_SelfGoneEvictionWritesRefreshFrame(t *testing.T) {
 
 // --- S9 — the burst bound, through the real handler -----------------------------
 
-// s9N is the burst size. The design's 200 does not fit the handler's 16 KiB
-// ?sub= cap (refreshSubParamMaxBytes; one widgetContent coordinate is 175 B
-// on the wire, so one connection can arm at most ~93), so the wire arm uses
-// 90 — still 9× the burst and 4.5× the per-second rate, so an unpaced build
-// is unmistakable. The bucket is set to rate 20 / burst 10 for the arm (the
-// production defaults 5/10 would make it a 20 s test); the bound asserted
-// is the SAME formula, burst + rate in the first second.
+// s9N is the burst size. The wire arm uses 90, not the design's 200: 9× the burst
+// and 4.5× the per-second rate, so an unpaced build is unmistakable. The bucket is
+// set to rate 20 / burst 10 for the arm (the production defaults 5/10 would make it
+// a 20 s test); the bound asserted is the SAME formula, burst + rate in the first
+// second.
 const (
 	s9N     = 90
 	s9Rate  = 20

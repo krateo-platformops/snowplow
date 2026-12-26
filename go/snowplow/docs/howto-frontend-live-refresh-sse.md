@@ -73,7 +73,7 @@ forgery-proof by construction):
 ```
 **The coordinates must match the widget's `/call` exactly** (same GVR, ns, name,
 page, extras) — that's what makes the derived key equal the key the event will
-carry. Limits: **≤ 512 widgets** per connection, **≤ 16 KB** decoded `sub`.
+carry. How much one subscription may hold, and where snowplow says it: §5.1.
 
 ### 2.4 Matching events back to widgets — the `X-Snowplow-Refresh-Key` + `X-Snowplow-Refresh-Class` headers
 Every `GET /call` response that was cache-keyed carries TWO headers:
@@ -227,7 +227,8 @@ class RefreshManager {
 - **Feature off / cache off** → `/refreshes` returns a clean **idle stream**
   (heartbeats only, *zero* refresh events). Your code simply never fires a
   `refresh` → fall back to your own polling/throttle. No errors, no hangs.
-- **`400`** → malformed/oversized `sub` (bad base64, > 512 entries, > 16 KB), or none at all (§12).
+- **`400`** → malformed `sub` (bad base64, no JSON array), nothing in it that you may arm, or none at all (§12).
+- **`413`** → more than one stream takes (§5.1). Nothing is armed, and the same set is never accepted: don't retry it.
 - **Coordinates the user can't access** are **silently skipped** (fail-closed) —
   you won't get events for them; that's correct, not an error.
 - **Always refetch via `/call`** on a signal — never treat the event `data` as
@@ -256,6 +257,25 @@ class RefreshManager {
   actually changes** (e.g. scale a deployment, edit a value the widget displays)
   — and use `/debug/refreshes` (`published` climbing) to confirm the server is
   emitting at all.
+
+### 5.1 How much one subscription may hold
+
+Every answer of `/refreshes` to an accepted token (`200`, `400`, `413`) says it:
+
+| Header | Meaning | Value |
+|---|---|---|
+| `X-Snowplow-Refreshes-Max-Bytes` | the most bytes of the JSON array, in UTF-8 and before base64 | `524288` |
+| `X-Snowplow-Refreshes-Max-Entries` | the most entries of the array | `512` |
+
+Both limits are inclusive, both hold for `GET` and `POST`, and a page on another address can read the headers. Read the
+values, don't build them in: they may change. **Without the headers** it is an older snowplow, whose limits are 16384 bytes and
+512 entries; it answers `400` above them.
+
+- Measure bytes, not characters: `new TextEncoder().encode(json).length`. `json.length` is less when a name in `extras` isn't ASCII.
+- Snowplow never shortens a set. If the page does, the widgets it leaves out don't update: say so to the person, or open a
+  second stream for them.
+- In a URL, the ingress stops a `sub` of about 8 to 16 KB with `431` long before these limits. Use `POST` for more than about 20 widgets.
+- The stream arms fewer keys than you sent when a widget doesn't exist or you may not read it (above). No answer says how many.
 
 ---
 

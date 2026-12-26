@@ -100,7 +100,7 @@ func BenchmarkStore1887_Refresh(b *testing.B) {
 	})
 }
 
-// A page opening and closing with 110 widgets, the most a 16 KiB subscription holds.
+// A page opening and closing with 110 widgets, the most the 16 KiB subscription of then held.
 func BenchmarkStore1887_PageOpensAndCloses(b *testing.B) {
 	b.Setenv(envRefreshSSEEnabled, "")
 	c, keys := b1887Fill(b, b1887Cells)
