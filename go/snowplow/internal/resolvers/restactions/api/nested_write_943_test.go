@@ -135,8 +135,11 @@ func TestIssue943_LookAhead(t *testing.T) {
 		{"a widget over one that is not there", panels + "over-missing", true, []string{"p/over-missing", "missing"}},
 		{"a widget whose apiRef is no reference", panels + "bad-ref", true, []string{"p/bad-ref"}},
 		{"a widget whose apiRef is no RESTAction", panels + "over-panel", true, []string{"p/over-panel"}},
+		{"writes, with a query", nw943RAs + "writes?labelSelector=a%3Db&limit=1", true, []string{"writes"}},
+		{"only reads, with a query", nw943RAs + "reads?labelSelector=a%3Db&limit=1", false, []string{"reads"}},
 		{"a ConfigMap", "/api/v1/namespaces/ns/configmaps/c", false, nil},
 		{"a list", "/apis/templates.krateo.io/v1/namespaces/ns/restactions", false, nil},
+		{"a list that selects one that writes", "/apis/templates.krateo.io/v1/namespaces/ns/restactions?fieldSelector=metadata.name%3Dwrites", false, nil},
 		{"another server's path", "/v2/items", false, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {

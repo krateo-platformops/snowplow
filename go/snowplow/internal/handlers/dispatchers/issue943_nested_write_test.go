@@ -265,10 +265,17 @@ func TestIssue943_TheWriteIsSentWhenItsItemArrives(t *testing.T) {
 }
 
 // Red without the repair: middle runs at the first call, and declares no write; its stage
-// waits, and inner is not reached.
+// waits, and inner is not reached. Middle runs, so its own look ahead finds the write.
 func TestIssue943_ThroughAThirdRESTAction(t *testing.T) {
 	w943ItemArrives(t, h1RAGVR, w943Outer, w943RA(w943Outer, w943Resolve("middle", w943RAs+w943Middle, "")),
 		w943Waiting(w943Middle, w943RAs+w943Inner, w943Items), w943Writer(w943Inner))
+}
+
+// Here middle does not run at the first call, so outer has to look past it. Red without the
+// repair: outer's stage waits, and neither middle nor inner is reached.
+func TestIssue943_PastAThirdRESTActionThatIsNotReached(t *testing.T) {
+	w943ItemArrives(t, h1RAGVR, w943Outer, w943Waiting(w943Outer, w943RAs+w943Middle, w943Items),
+		w943RA(w943Middle, w943Resolve("inner", w943RAs+w943Inner, "")), w943Writer(w943Inner))
 }
 
 // Red without the repair: outer's stage waits, and the widget is not reached, nor the
@@ -290,6 +297,14 @@ func TestIssue943_AWidgetOverSuchARESTAction(t *testing.T) {
 // path, and nothing is reached.
 func TestIssue943_ATemplatedTarget(t *testing.T) {
 	w943ItemArrives(t, h1RAGVR, w943Outer, w943Waiting(w943Outer, `${ "`+w943RAs+`" + . }`, w943Items), w943Writer(w943Inner))
+}
+
+// A query on the target: the API server ignores a selector or a limit on a single object, and
+// the stage resolves that object all the same. Red without the repair: outer's stage waits,
+// and inner is not reached.
+func TestIssue943_AQueryOnTheTarget(t *testing.T) {
+	w943ItemArrives(t, h1RAGVR, w943Outer, w943Waiting(w943Outer, w943RAs+w943Inner+"?labelSelector=a%3Db&limit=1", w943Items),
+		w943Writer(w943Inner))
 }
 
 // Red without the repair: outer's stage waits, and inner, which writes and names outer, is

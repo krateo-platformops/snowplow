@@ -44,6 +44,9 @@ type nestedObject struct {
 // an external, templated or malformed path, and any other kind. It is the one rule of
 // the stage that resolves (maybeResolveInProcess) and of mayWriteNested, which looks
 // ahead for it.
+//
+// A query changes nothing: a query on a single object names the same object, and the stage
+// resolves it and drops the query. A list, with or without one, is no target.
 func nestedTarget(path string) (nestedObject, bool) {
 	gvr, ns, name, ok := cache.ParseAPIServerPathToDep(path)
 	if !ok || name == "" {
