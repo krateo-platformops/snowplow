@@ -107,32 +107,33 @@ func init() {
 	}))
 }
 
-// withBackgroundHopHeader returns the stage with cache.BackgroundHeader set as
-// the hop rule needs (stage-local copy; the CR's own slice is never written):
-//   - to snowplow itself (toSelf): added when this resolve is not a customer's
-//     own request; a header the RESTAction sets itself is kept, since it can
-//     only restrict that hop;
+// withHopHeader returns the stage with the hop header name (cache.BackgroundHeader
+// or cache.NoCallerHeader) set as the hop rule needs (stage-local copy; the CR's
+// own slice is never written):
+//   - to snowplow itself (toSelf): added when send says so (this resolve is not a
+//     customer's own request, or the token is snowplow's own); a header the
+//     RESTAction sets itself is kept, since it can only restrict that hop;
 //   - to any other host: removed, so it never leaks to an external endpoint.
-func withBackgroundHopHeader(apiCall *templates.API, nonCustomer, toSelf bool) *templates.API {
+func withHopHeader(apiCall *templates.API, name string, send, toSelf bool) *templates.API {
 	present := false
 	for _, h := range apiCall.Headers {
-		if isBackgroundHeader(h) {
+		if isStageHeader(h, name) {
 			present = true
 			break
 		}
 	}
 	switch {
-	case toSelf && nonCustomer && !present:
+	case toSelf && send && !present:
 		// slices.Clip: cap == len, so the append always copies into a new
 		// array and never writes the CR's own header slice.
-		hdrs := append(slices.Clip(apiCall.Headers), cache.BackgroundHeader+": 1")
+		hdrs := append(slices.Clip(apiCall.Headers), name+": 1")
 		local := *apiCall
 		local.Headers = hdrs
 		return &local
 	case !toSelf && present:
 		hdrs := make([]string, 0, len(apiCall.Headers))
 		for _, h := range apiCall.Headers {
-			if !isBackgroundHeader(h) {
+			if !isStageHeader(h, name) {
 				hdrs = append(hdrs, h)
 			}
 		}
@@ -143,11 +144,11 @@ func withBackgroundHopHeader(apiCall *templates.API, nonCustomer, toSelf bool) *
 	return apiCall
 }
 
-// isBackgroundHeader reports whether a "Name: value" stage header names
-// cache.BackgroundHeader (case-insensitive, as HTTP header names are).
-func isBackgroundHeader(h string) bool {
-	name, _, ok := strings.Cut(h, ":")
-	return ok && strings.EqualFold(strings.TrimSpace(name), cache.BackgroundHeader)
+// isStageHeader reports whether the "Name: value" stage header h names name
+// (case-insensitive, as HTTP header names are).
+func isStageHeader(h, name string) bool {
+	n, _, ok := strings.Cut(h, ":")
+	return ok && strings.EqualFold(strings.TrimSpace(n), name)
 }
 
 // refuseBackgroundWrite refuses item i of a write stage when the resolve is

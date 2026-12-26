@@ -29,11 +29,11 @@ const maxErrorChainNodes = 64
 // WHY THIS IS STRUCTURAL AND NOT A PATTERN. net/url.Error is a standard type
 // with Op, URL and Err fields, and its Error() method is a pure function of the
 // three. So the credential is not "somewhere in free prose": it is one named
-// field, and the sanitised text is the SAME type re-rendered with URL(e.URL) in
-// place of e.URL. Nothing here matches a credential shape, scans for an "@", or
-// guesses where a URL starts and ends in prose — which is the pattern-matching
-// #502 was built to avoid and which ErrorText (below) is deliberately limited
-// to.
+// field, and the sanitised text is the SAME type re-rendered with
+// URLOrigin(e.URL) in place of e.URL. Nothing here matches a credential shape,
+// scans for an "@", or guesses where a URL starts and ends in prose — which is
+// the pattern-matching #502 was built to avoid and which ErrorText (below) is
+// deliberately limited to.
 //
 // WHY NOT ErrorText. ErrorText takes a STRING. By the time an error has been
 // rendered to one, url.Error's fields are gone and only a regex over prose could
@@ -47,11 +47,10 @@ const maxErrorChainNodes = 64
 // client errors — client.go wraps a transport failure in a url.Error whose URL
 // went through stripPassword. That replaces the PASSWORD only: it keeps the
 // userinfo USERNAME and the whole query string, so a ServerURL of the shape
-// "https://svc@host/base?token=…" still renders its token in clear. URL removes
-// the userinfo entirely and replaces every query VALUE, so re-rendering through
-// it is strictly stronger than the stdlib's own measure, and it is the same
-// single implementation #499/#502 hardened rather than a second one that can
-// drift.
+// "https://svc@host/base?token=…" still renders its token in clear. URLOrigin
+// keeps the scheme, host and port only, so re-rendering through it is strictly
+// stronger than the stdlib's own measure, and it reads the single implementation
+// #499/#502 hardened rather than a second one that can drift.
 //
 // WRAPPED ERRORS. fmt.Errorf("%w") renders its message EAGERLY, so rebuilding an
 // inner url.Error does not change an outer wrapper's text. The whole chain is
@@ -75,10 +74,9 @@ const maxErrorChainNodes = 64
 // boundary.
 //
 // WHAT IT DOES NOT COVER. An error whose text was composed from a URL by
-// something that is not a url.Error — plumbing's parseProxyURL does
-// `fmt.Errorf("could not parse: %v", proxyURL)` — has no structure left to read,
-// so this cannot fix it and does not pretend to. That is the #453 error-text
-// residual and the #500 taint-pass gap; the parseProxyURL instance is #536.
+// something that is not a url.Error has no structure left to read. Plumbing's
+// parseProxyURL composes one; credhttp.EndpointProxy refuses such a proxy-url
+// before plumbing reads it.
 func ErrorURL(err error) error {
 	if err == nil {
 		return nil
@@ -92,7 +90,7 @@ func ErrorURL(err error) error {
 	out := raw
 	for _, ue := range ues {
 		before := ue.Error()
-		after := (&url.Error{Op: ue.Op, URL: URL(ue.URL), Err: ue.Err}).Error()
+		after := (&url.Error{Op: ue.Op, URL: URLOrigin(ue.URL), Err: ue.Err}).Error()
 		if before == after {
 			continue
 		}

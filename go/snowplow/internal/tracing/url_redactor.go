@@ -61,6 +61,9 @@ var serverDroppedKeys = map[attribute.Key]bool{
 // semconv/client.go:115-123), so a RESTAction api-step whose endpoint carries
 // `?token=` / `?api_key=` / a pre-signed signature would otherwise write that
 // credential to otel_traces.
+//
+// A call to an endpoint a RESTAction names records its origin only
+// (WrapEndpointTransport); this exporter doesn't know which call a span is of.
 type redactingExporter struct {
 	sdktrace.SpanExporter
 }

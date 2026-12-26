@@ -29,8 +29,9 @@ Everything below comes from the handler code:
   Status it writes);
 - `internal/credsecret/credsecret.go` (which Secret a token reads, #994 and
   #1560: `Select`);
-- `internal/handlers/call.go` and `internal/handlers/dispatchers/restactions.go`
-  (the two relays of an upstream 401).
+- `internal/handlers/call.go`, `internal/handlers/dispatchers/restactions.go`
+  and `internal/credhttp/upstream_refusal.go` (relays of an upstream 401;
+  section 3 lists them all).
 
 The #1029 contract was agreed on that issue: authn emits its causes in
 `details.causes[0].reason`, the RFC 9470 header carries no `acr_values`, the
@@ -416,7 +417,7 @@ does not vouch for. It may be an upstream 401 snowplow relayed, a route
 mounted without its auth middleware (no route is, today), or a hop in front
 of snowplow.
 
-Snowplow relays an upstream 401 in four places. Each one writes a Status whose
+Snowplow relays an upstream 401 in five places. Each one writes a Status whose
 `details` is cut down to Kubernetes' documented field causes and
 `retryAfterSeconds` (the 13 reasons of `metav1.CauseType`; see
 `howto-frontend-call-dryrun-raw.md`, section 3a). So a relayed 401 **never**
@@ -442,6 +443,11 @@ both are dropped. The relays are:
   It passes through the inner `/call` lane's failure, and that lane runs
   without the auth middleware, so its 401 can only be one of the relays
   above.
+- **The discovery of `GET /list`** (`internal/handlers/list.go`). The apiserver
+  answered 401 to a discovery read sent with the caller's own credential. The
+  body has none of the upstream's text. Nothing was written. For a request
+  without a token (the public identity) the 401 is about snowplow's own token,
+  and `/list` answers 500.
 
 What this means for a client:
 

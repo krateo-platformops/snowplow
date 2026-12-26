@@ -13,10 +13,18 @@ type filtered struct {
 	droppedService int // spans under a resource whose service.name is not ServiceName
 	droppedName    int // spans whose name is not a key of spanAllowlist
 	droppedInvalid int // spans whose ids, times, kind or status are not valid OTLP
-	droppedAttrs   int // span attributes not allowlisted, or with a value the key does not allow
+	attrDrops          // summed over the spans forwarded
+}
+
+// attrDrops counts the attributes left out of forwarded spans.
+type attrDrops struct {
+	droppedAttrs int // span attributes not allowlisted, or with a value the key does not allow
 	// unregisteredRoutes is the subset of droppedAttrs that were a
 	// krateo.widget.fetch http.route not among snowplow's own routes.
 	unregisteredRoutes int
+	// readLoopParams is the subset of droppedAttrs that were a
+	// krateo.widget.read.loop parameter list that broke the contract.
+	readLoopParams int
 }
 
 func (f filtered) rejected() int { return f.droppedService + f.droppedName + f.droppedInvalid }
@@ -64,13 +72,14 @@ func filter(req *exportRequest, snowplowRoutes RouteSet, widgets WidgetSet) filt
 			case spanAllowlist[in.Name] == nil:
 				f.droppedName++
 			default:
-				out, dropped, unregistered, ok := buildSpan(in, spanAllowlist[in.Name], snowplowRoutes, widgets)
+				out, drops, ok := buildSpan(in, spanAllowlist[in.Name], snowplowRoutes, widgets)
 				if !ok {
 					f.droppedInvalid++
 					continue
 				}
-				f.droppedAttrs += dropped
-				f.unregisteredRoutes += unregistered
+				f.droppedAttrs += drops.droppedAttrs
+				f.unregisteredRoutes += drops.unregisteredRoutes
+				f.readLoopParams += drops.readLoopParams
 				f.spans = append(f.spans, out)
 			}
 		}
@@ -81,33 +90,31 @@ func filter(req *exportRequest, snowplowRoutes RouteSet, widgets WidgetSet) filt
 // buildSpan copies the allowlisted fields of in into a new span, keeping only
 // the attributes in allowed (in's row of spanAllowlist) whose value passes the
 // key's check. ok is false when an id, the times, the kind or the status code
-// is not valid; dropped is the number of span attributes left out,
-// unregistered how many of those were a krateo.widget.fetch http.route that
-// is not one of snowplowRoutes.
-func buildSpan(in *span, allowed map[string]valueCheck, snowplowRoutes RouteSet, widgets WidgetSet) (out *tracepb.Span, dropped, unregistered int, ok bool) {
+// is not valid; drops counts the span attributes left out.
+func buildSpan(in *span, allowed map[string]valueCheck, snowplowRoutes RouteSet, widgets WidgetSet) (out *tracepb.Span, drops attrDrops, ok bool) {
 	traceID, ok := hexID(in.TraceID, 16)
 	if !ok {
-		return nil, 0, 0, false
+		return nil, drops, false
 	}
 	spanID, ok := hexID(in.SpanID, 8)
 	if !ok {
-		return nil, 0, 0, false
+		return nil, drops, false
 	}
 	var parentID []byte
 	if in.ParentSpanID != "" {
 		if parentID, ok = hexID(in.ParentSpanID, 8); !ok {
-			return nil, 0, 0, false
+			return nil, drops, false
 		}
 	}
 	start, end := uint64(in.StartTimeUnixNano), uint64(in.EndTimeUnixNano)
 	if start == 0 || end < start {
-		return nil, 0, 0, false
+		return nil, drops, false
 	}
 	if _, known := tracepb.Span_SpanKind_name[in.Kind]; !known {
-		return nil, 0, 0, false
+		return nil, drops, false
 	}
 	if _, known := tracepb.Status_StatusCode_name[in.StatusCode]; !known {
-		return nil, 0, 0, false
+		return nil, drops, false
 	}
 
 	var attrs []*commonpb.KeyValue
@@ -119,17 +126,21 @@ func buildSpan(in *span, allowed map[string]valueCheck, snowplowRoutes RouteSet,
 			v, keep = check(kv.Value, snowplowRoutes)
 		}
 		if !keep || seen[kv.Key] {
-			dropped++
-			if !keep && kv.Key == AttrRoute && in.Name == SpanWidgetFetch {
-				unregistered++
+			drops.droppedAttrs++
+			switch {
+			case keep: // a repeat of a key already forwarded
+			case kv.Key == AttrRoute && in.Name == SpanWidgetFetch:
+				drops.unregisteredRoutes++
+			case kv.Key == AttrReadLoopParams && in.Name == SpanWidgetReadLoop:
+				drops.readLoopParams++
 			}
 			continue
 		}
 		seen[kv.Key] = true
 		attrs = append(attrs, &commonpb.KeyValue{Key: kv.Key, Value: v})
 	}
-	attrs, dropped = boundWidgetAttrs(attrs, dropped, widgets)
-	attrs, dropped = boundCountPairs(attrs, dropped)
+	attrs, drops.droppedAttrs = boundWidgetAttrs(attrs, drops.droppedAttrs, widgets)
+	attrs, drops.droppedAttrs = boundCountPairs(attrs, drops.droppedAttrs)
 	return &tracepb.Span{
 		TraceId:           traceID,
 		SpanId:            spanID,
@@ -140,7 +151,7 @@ func buildSpan(in *span, allowed map[string]valueCheck, snowplowRoutes RouteSet,
 		EndTimeUnixNano:   end,
 		Attributes:        attrs,
 		Status:            &tracepb.Status{Code: tracepb.Status_StatusCode(in.StatusCode)},
-	}, dropped, unregistered, true
+	}, drops, true
 }
 
 func strValue(s string) *commonpb.AnyValue {

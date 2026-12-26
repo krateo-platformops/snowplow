@@ -11,8 +11,10 @@ import (
 	"github.com/krateo-platformops/plumbing/http/response"
 	snowplowcache "github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
+	"github.com/krateo-platformops/snowplow/internal/handlers/dispatchers"
 	"github.com/krateo-platformops/snowplow/internal/handlers/util"
 	"github.com/krateo-platformops/snowplow/internal/redact"
+	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -79,6 +81,11 @@ func (r *pluralsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 
 	tmp, err := snowplowcache.PluralFor(req.Context(), gvk, rc)
 	if err != nil {
+		if api.RequestCanceled(req.Context()) { // #2024: the client left, as on /call
+			api.LogClientCanceled(req.Context(), log, "names")
+			wri.WriteHeader(dispatchers.StatusClientClosedRequest)
+			return
+		}
 		if apierrors.IsNotFound(err) {
 			response.NotFound(wri, err)
 		} else {

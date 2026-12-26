@@ -100,6 +100,10 @@ func crdNameFor(gvr runtimeschema.GroupVersionResource) string {
 // slot's current refill, or leads one (see the file header). rc is the
 // transport the CRD is read with (schemaRESTConfig's choice).
 func fillCRDSchema(ctx context.Context, rc *rest.Config, gvr runtimeschema.GroupVersionResource) (*apiextensions.CustomResourceValidation, error) {
+	// #2024 — the fill is detached: the ctx of a caller that left would not stop it.
+	if err := pagebudget.CallerLeft(ctx); err != nil {
+		return nil, fmt.Errorf("crd schema %s: not read: %w", crdNameFor(gvr), err)
+	}
 	gen := currentSchemaGen()
 	key := crdSchemaFlightKey{gvr: gvr, gen: gen, rc: rc}
 	// #1054 — the key a slow-call record names (its redact digest only).

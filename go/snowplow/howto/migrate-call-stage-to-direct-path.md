@@ -94,8 +94,10 @@ Only hits where `/call` is a `spec.api[].path` value need rewriting. Ignore
   path: /apis/widgets.templates.krateo.io/v1beta1/namespaces/krateo-system/cards/my-card
   resolve: true
 ```
-Templated paths work the same — build the same apiserver URL with `${ … }`
-instead of a `/call` URL.
+Templated paths give the same output — build the same apiserver URL with `${ … }`
+instead of a `/call` URL. With `resolve: true` they have a price: what such a stage would run is
+not known beforehand, so the result of the whole `RESTAction` is not cached (see
+`howto/restactions.md`, "When the result is cached").
 
 ## Gotchas
 
@@ -129,8 +131,9 @@ In the snowplow pod logs for a request that hits the stage:
   `declining to cache the partial result` (a Debug line since #1882) for that
   traceId (if you see these, the apiVersion is wrong — gotcha #1).
 - With `resolve: true`, the stage output is the resolved envelope (identical to
-  an HTTP `/call` of the referenced CR); the result is cacheable → 2nd
-  navigation logs `l1_hit:"hit"`.
+  an HTTP `/call` of the referenced CR). If the path is literal and nothing the
+  referenced CR reaches can write, the result is cached → 2nd navigation logs
+  `l1_hit:"hit"`; otherwise every call computes it.
 
 See `howto/restactions.md` (the `resolve` field) and
 `docs/corpus-audit-call-loopback-2026-06-22.md` (the retirement scope).

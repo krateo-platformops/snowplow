@@ -60,6 +60,7 @@ import (
 
 	"github.com/krateo-platformops/plumbing/kubeutil/plurals"
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
+	"github.com/krateo-platformops/snowplow/internal/pagebudget"
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -299,6 +300,9 @@ func PluralsStore() *sync.Map {
 // DiscoverGroupResources (discovery_lookup.go:150) so tests can
 // swap in a fake without standing up a real REST endpoint.
 func discoverPluralInfo(ctx context.Context, gvk schema.GroupVersionKind, rc *rest.Config) (plurals.Info, error) {
+	if err := pagebudget.CallerLeft(ctx); err != nil {
+		return plurals.Info{}, fmt.Errorf("plurals discovery: not started: %w", err) // #2024: sent on client-go's own context
+	}
 	RecordApiserverFallthrough(ctx, ReasonPluralsDiscoveryHop, gvk.String())
 
 	if rc == nil {
@@ -344,6 +348,9 @@ func discoverPluralInfo(ctx context.Context, gvk schema.GroupVersionKind, rc *re
 // resolved Kind plus the full Info (so the forward index can be
 // populated in the same hop).
 func discoverKindForGVR(ctx context.Context, gvr schema.GroupVersionResource, rc *rest.Config) (string, plurals.Info, error) {
+	if err := pagebudget.CallerLeft(ctx); err != nil {
+		return "", plurals.Info{}, fmt.Errorf("plurals discovery: not started: %w", err) // #2024: sent on client-go's own context
+	}
 	RecordApiserverFallthrough(ctx, ReasonPluralsDiscoveryHop, gvr.String())
 
 	if rc == nil {

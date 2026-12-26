@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"sort"
 	"strings"
 
@@ -78,7 +77,7 @@ const maxUnstructuredResponseTextBytes = 2048
 //     contentType, nil).
 //
 // #523 — THE ERROR-TEXT LEAK, AND THE RULE THIS FUNCTION NOW FOLLOWS.
-// `uri` below is built straight off opts.Endpoint.ServerURL, which carries a
+// The URL below is built straight off opts.Endpoint.ServerURL, which carries a
 // tenant's credentials in its userinfo and its query. url.Parse,
 // http.NewRequestWithContext and Client.Do all report failure as a
 // *net/url.Error that renders that URI inside its TEXT — so #503's fix (route
@@ -98,12 +97,8 @@ const maxUnstructuredResponseTextBytes = 2048
 // no *url.Error in its chain unchanged, so following the rule costs nothing on
 // the paths where there is nothing to redact.
 //
-// KNOWN RESIDUAL at the httpClientForEndpoint site, stated rather than implied:
-// plumbing's parseProxyURL reports a bad ProxyURL as
-// `fmt.Errorf("could not parse: %v", proxyURL)` — free prose with no url.Error
-// to read, so redact.ErrorURL cannot clean it. That is a DIFFERENT field
-// (ProxyURL, not ServerURL) leaking by a different mechanism; it is the #453 /
-// #500 error-prose class and is tracked as #536.
+// An unusable proxy-url is refused by credhttp.EndpointProxy with a fixed text,
+// before plumbing reads it.
 func httpFetchAllowingNonJSON(ctx context.Context, opts httpcall.RequestOptions) (*response.Status, []byte, string, error) {
 	return httpFetchConverting(ctx, opts, toJSONBytes, nil)
 }
@@ -123,11 +118,11 @@ func httpFetchConverting(ctx context.Context, opts httpcall.RequestOptions, conv
 	// --- request assembly (transcribed from request.go:36-95) ---
 	// #1137 — the URL is built by the one builder the plan's check reads
 	// (credhttp.RequestURL), so the path checked is the path sent.
-	uri := credhttp.RequestURL(opts.Endpoint.ServerURL, opts.Path)
-
-	u, err := url.Parse(uri)
+	// EndpointURL first refuses an unusable server-url, with a fixed text.
+	u, err := credhttp.EndpointURL(opts.Endpoint.ServerURL, opts.Path)
 	if err != nil {
-		// #523: url.Error renders `uri` — i.e. the ServerURL — VERBATIM.
+		// #523: a path that does not parse is a url.Error, which renders the
+		// whole URL — the ServerURL included — VERBATIM.
 		// A fresh name rather than a reassignment of err: the #503 structural
 		// guard's taint is flow-INSENSITIVE, so an object tainted once stays
 		// tainted and `err = redact.ErrorURL(err)` would read as dirty forever.
@@ -235,9 +230,7 @@ func httpFetchConverting(ctx context.Context, opts httpcall.RequestOptions, conv
 	if err != nil {
 		// #523: the client builder composes its errors inside plumbing, so what
 		// arrives here is not ours to predict. ErrorURL cleans the chain when it
-		// does hold a *url.Error and returns it untouched when it does not —
-		// see the KNOWN RESIDUAL note on this function for the ProxyURL shape it
-		// cannot reach.
+		// does hold a *url.Error and returns it untouched when it does not.
 		werr := redact.ErrorURL(fmt.Errorf("unable to create HTTP Client for endpoint: %w", err))
 		return response.New(http.StatusInternalServerError, werr), nil, "", werr
 	}
@@ -252,7 +245,12 @@ func httpFetchConverting(ctx context.Context, opts httpcall.RequestOptions, conv
 	// unchanged, so this branch is a no-op and the outbound path stays
 	// byte-identical. The existing shortid X-Krateo-TraceId header set
 	// above is UNTOUCHED — both correlation ids ride the same request.
-	cli.Transport = tracing.WrapTransport(cli.Transport)
+	// The span of a call to a named endpoint shows its origin only.
+	if targetsOwnCluster(ctx) {
+		cli.Transport = tracing.WrapTransport(cli.Transport)
+	} else {
+		cli.Transport = tracing.WrapEndpointTransport(cli.Transport)
+	}
 	// #1054 — every attempt the retry client below makes (a 429's 2 s sleep, a
 	// 5xx backoff) is recorded on the request's dial.
 	cli.Transport = slowcall.Transport(cli.Transport)
@@ -280,7 +278,7 @@ func httpFetchConverting(ctx context.Context, opts httpcall.RequestOptions, conv
 		// URL went through its own stripPassword — which replaces the PASSWORD
 		// and keeps the userinfo USERNAME and the entire query, so a ServerURL of
 		// the "https://svc@host/base?token=…" shape still renders its token in
-		// clear. redact.URL removes both.
+		// clear. redact.ErrorURL removes both, and the path.
 		redErr := redact.ErrorURL(err)
 		// #1115 — the request's page budget ended the exchange: 504 Timeout,
 		// with the ExhaustedError's identity-free text (no URL in it).

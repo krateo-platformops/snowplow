@@ -386,10 +386,6 @@ func TestIssue229_Arm7_RoutingPredicate(t *testing.T) {
 		//   - all five setters (phase1_walk.go:1158, phase1_pip_seed.go:662,
 		//     phase1_content_prewarm.go:247, restactions.go:261,
 		//     widgets.go:272) pass that same SA endpoint.
-		//   - cluster_list.go:557 LOOKS like a sixth but is a FORWARDER: it
-		//     re-attaches what it read from the customer context onto a fresh
-		//     background context for the async populate. It propagates; it
-		//     never builds.
 		//
 		// extractEndpointFromSecret (endpoints_cache.go:168) is a genuine second
 		// builder, but it serves `<user>-clientconfig` Secrets reached via

@@ -5,8 +5,7 @@
 // alone. A RESTAction stage carrying `?labelSelector=`, `?fieldSelector=` or
 // `?limit=` was therefore served the UNSELECTED list, silently, and the
 // identity-free apistage content cell for a selector stage was the same cell as
-// the unselected stage's (#618). The cluster-list collapse rebuilt its path from
-// the GVR and discarded the query the same way (#602).
+// the unselected stage's (#618).
 //
 // THE RULE (team decision on #618, hybrid of options B and A). Exactly two
 // selector shapes have semantics the informer can reproduce EXACTLY, and only
@@ -38,8 +37,7 @@
 // THE KEY. The canonical query (selectors re-rendered, field requirements
 // sorted, params sorted by name; an empty selector is dropped because it
 // selects everything) is folded into every cache key that stores these results:
-// the apistage content cell (ResolvedKeyInputs.Query) and therefore the
-// cluster-list collapse cell, which uses the same key.
+// the apistage content cell (ResolvedKeyInputs.Query).
 package api
 
 import (

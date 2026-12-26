@@ -128,7 +128,7 @@ func stageFilterCode(filter *string) func() (*gojq.Code, error) {
 
 // stageEnvelopeCheck is the E6 behavioural chokepoint (#603 §1, #674): every
 // Kubernetes LIST envelope reaches a stage through jsonHandlerCore, whatever
-// built it (informer, content cache, cluster-list collapse, branch C, or the
+// built it (informer, content cache, branch C, or the
 // httpcall.Do apiserver fall-through). It is called on the envelope the
 // stage RECEIVES, after normaliseListEnvelope, so E6 holds on every path,
 // fall-through included (#676 C2(a)). Nil in production. This package's tests

@@ -2,14 +2,13 @@ package widgets
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"log/slog"
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/jwtutil"
 	"github.com/krateo-platformops/plumbing/maps"
 	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
+	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 )
 
 const (
@@ -336,23 +335,7 @@ func GetWidgetDataTemplate(obj map[string]any) ([]templatesv1.WidgetDataTemplate
 }
 
 func GetApiRef(obj map[string]any) (templatesv1.ObjectReference, error) {
-	src, ok, err := maps.NestedMapNoCopy(obj, "spec", apiRefKey)
-	if !ok || err != nil {
-		return templatesv1.ObjectReference{}, err
-	}
-
-	dat, err := json.Marshal(src)
-	if err != nil {
-		return templatesv1.ObjectReference{}, err
-	}
-
-	ref := templatesv1.ObjectReference{
-		Resource:   "restactions",
-		APIVersion: fmt.Sprintf("%s/%s", templatesv1.Group, templatesv1.Version),
-	}
-	err = json.Unmarshal(dat, &ref)
-
-	return ref, err
+	return api.WidgetApiRef(obj) // api looks a nested widget's apiRef up too (#943)
 }
 
 func GetResourcesRefs(obj map[string]any) ([]templatesv1.ResourceRef, error) {

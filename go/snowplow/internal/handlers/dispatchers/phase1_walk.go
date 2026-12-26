@@ -604,17 +604,6 @@ func Phase1Warmup(ctx context.Context, rc *rest.Config, authnNS string) error {
 	// byte-identical no-seed behaviour for the cache-off case.
 	seedFn := engineSeed
 
-	// Path 3.2 / 0.30.218 — Step 7.5 cluster_list cell pre-warm. Runs
-	// BEFORE MarkPhase1Done (the cells must be warm by the time
-	// /readyz flips so the first customer /call hits warm cells, not
-	// the cold-fallback path). Nil-safe: when CACHE_ENABLED=false /
-	// PREWARM_CONTENT_ENABLED=false (no harvested RA set), the hook
-	// is no-op.
-	var clusterListPrewarm clusterListPrewarmFn
-	if harvester != nil {
-		clusterListPrewarm = makeClusterListPrewarmFn(harvester, *saEP, rc, authnNS)
-	}
-
 	// Path 3.2.2.b (0.30.221) — the post-MarkPhase1Done pagination drain.
 	// Closure over the collector + SA credentials so phase1WarmupWith can
 	// launch the drain goroutine without knowing about endpoints (same
@@ -648,7 +637,7 @@ func Phase1Warmup(ctx context.Context, rc *rest.Config, authnNS string) error {
 		}
 	}
 
-	return phase1WarmupWith(ctx, rw, lister, resolver, contentPrewarm, clusterListPrewarm, seedFn, paginationDrain)
+	return phase1WarmupWith(ctx, rw, lister, resolver, contentPrewarm, seedFn, paginationDrain)
 }
 
 // paginationDrainFn is the Path 3.2.2.b (0.30.221) Step 7.7 callback
@@ -713,7 +702,7 @@ type contentPrewarm func(ctx context.Context)
 // nil disables the step (flag-off / tests); production passes runPIPSeed.
 type pipSeedFn func(ctx context.Context) error
 
-func phase1WarmupWith(ctx context.Context, rw *cache.ResourceWatcher, lister rootsLister, resolve rootResolver, contentWarm contentPrewarm, clusterListPrewarm clusterListPrewarmFn, pipSeed pipSeedFn, paginationDrain paginationDrainFn) error {
+func phase1WarmupWith(ctx context.Context, rw *cache.ResourceWatcher, lister rootsLister, resolve rootResolver, contentWarm contentPrewarm, pipSeed pipSeedFn, paginationDrain paginationDrainFn) error {
 	log := slog.Default()
 	start := time.Now()
 	// #397: per-step wall-clock for the prewarm.phase1.readiness_exit line, and
@@ -893,20 +882,6 @@ func phase1WarmupWith(ctx context.Context, rw *cache.ResourceWatcher, lister roo
 		steps.content = time.Since(contentStart)
 	}
 
-	// Step 7.5 (Path 3.2 / 0.30.218) — cluster_list cell pre-warm. Runs
-	// BEFORE MarkPhase1Done so the first customer /call after readiness
-	// flip hits warm cluster_list cells, not the cold-fallback path.
-	// Bounded by 60s (api.ClusterListPrewarmTimeout); on timeout
-	// MarkPhase1Done fires regardless — the cluster_list cold-fallback
-	// path covers any unwarmed cell at /call time. nil-safe when
-	// cache off / no harvester.
-	if clusterListPrewarm != nil {
-		setPhase1Stage(phase1StageClusterListPrewarm)
-		clusterListStart := time.Now()
-		clusterListPrewarm(ctx)
-		steps.clusterList = time.Since(clusterListStart)
-	}
-
 	// Step 7.6 — Ship PIP (0.30.173): the per-identity prewarm seed. Seeds
 	// the per-user resolved-output L1 (top-level restactions + widgets cache
 	// classes) for EVERY enumerated RBAC cohort. nil when PIP is off —
@@ -923,8 +898,7 @@ func phase1WarmupWith(ctx context.Context, rw *cache.ResourceWatcher, lister roo
 	// backstop below re-bounds boot so the reversal cannot resurrect the
 	// not-Ready-forever landmine.
 	//
-	// C2 BACKSTOP (fire-regardless, MANDATORY — mirrors clusterListPrewarm's
-	// "MarkPhase1Done fires regardless" and Step 7.5). MarkPhase1Done is in a
+	// C2 BACKSTOP (fire-regardless, MANDATORY). MarkPhase1Done is in a
 	// DEFER placed BEFORE the seed call, so it fires on EVERY exit of this
 	// block — normal seed return, seed error, ctx/pipGlobalTimeout expiry, OR
 	// a panic unwinding through the recover. A stuck/panicking seed therefore
@@ -1285,7 +1259,7 @@ func withPhase1SAContext(ctx context.Context, saEP endpoints.Endpoint, saRC *res
 	// lasted, and with authn unavailable for all of PHASE1_TIMEOUT the lister
 	// read the frontend ConfigMap on an expired context (the sandbox lost every
 	// boot's whole Phase 1 that way). DEGRADE-not-fail (C-a) is unchanged: a
-	// stage whose token cannot be had runs token-less (WARN + the expvar), and
+	// stage whose token cannot be had is not sent (WARN + the expvar), and
 	// the next stage that needs it, and the next config-vars re-drive, ask again.
 	rctx = installSeedLoopbackTokenSource(rctx)
 	// #720 — every phase-1 SA context is a PREWARM context: its callers are the
@@ -1312,7 +1286,7 @@ func withPhase1SAContext(ctx context.Context, saEP endpoints.Endpoint, saRC *res
 
 // seedTokenAcquirerCur is the shared acquisition of the seed's authn-issued JWT for the nested loopback /call
 // (seed_token_acquirer.go). Wired ONCE at startup (main.go) to the authn.Client's Token method; nil when authn is
-// not configured (then the seed runs token-less, the pre-#57 behaviour). Mirrors SetCustomerInflightHook /
+// not configured (then such a stage is not sent, #1870). Mirrors SetCustomerInflightHook /
 // SetRefreshHook — a package-level injection, not a threaded parameter.
 var (
 	seedTokenProviderMu  sync.RWMutex
@@ -1320,8 +1294,8 @@ var (
 )
 
 // SetSeedLoopbackTokenProvider wires the seed's authn-token provider. Safe to call multiple times (later calls
-// replace, with a fresh acquisition state). A nil fn disables the source (seed runs token-less — the pre-#57
-// degrade posture).
+// replace, with a fresh acquisition state). A nil fn disables the source (a stage that calls
+// snowplow itself is then not sent, #1870).
 func SetSeedLoopbackTokenProvider(fn func(ctx context.Context) (string, error)) {
 	seedTokenProviderMu.Lock()
 	defer seedTokenProviderMu.Unlock()
@@ -1342,19 +1316,19 @@ func SeedLoopbackTokenErrTotal() uint64 { return seedLoopbackTokenErrTotal.Load(
 
 // installSeedLoopbackTokenSource puts on ctx the source a bearer-carrying stage asks for the authn-issued token
 // (#1530), and asks nothing itself: building a prewarm context never waits for authn. No provider wired (authn not
-// configured) leaves ctx unchanged: such stages run token-less, the pre-#57 posture.
+// configured) leaves ctx unchanged: such stages are not sent (#1870).
 //
 // The source is the shared acquisition (seedTokenAcquirer.ask): a stage that needs the token waits, within its own
 // context, for the one exchange every asking stage shares, tried again while authn is not yet serving (the rt8rv
 // boot race); the provider (authn.Client.Token) then serves later asks from its cache until shortly before the JWT
-// expires. A stage whose context ends first runs token-less (the C-a degrade); nothing that does not need the token
+// expires. A stage whose context ends first is not sent (#1870); nothing that does not need the token
 // waits for it.
 func installSeedLoopbackTokenSource(ctx context.Context) context.Context {
 	seedTokenProviderMu.RLock()
 	acq := seedTokenAcquirerCur
 	seedTokenProviderMu.RUnlock()
 	if acq == nil {
-		return ctx // authn not configured — token-less seed (pre-#57 behaviour)
+		return ctx // authn not configured: a stage that calls snowplow itself is not sent (#1870)
 	}
 	return loopbacktoken.WithSource(ctx, acq.ask)
 }

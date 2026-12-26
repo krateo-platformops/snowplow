@@ -66,7 +66,6 @@ var storeWriters1321 = map[string]bool{
 // armed on the cell it writes.
 var allowedNoFrameWriteSites1321 = map[string]string{
 	"api:apistageContentServeAttempt->PutContentIfGen": "apistage content cell (PutContentIfGen refuses any other class); no stream can arm an apistage key (#449 identityFreeArmable, TestIssue1321_C1w_ApistageCellsAreNeverArmable)",
-	"api:populateClusterListCellSync->PutContentIfGen": "apistage content cell (the cluster_list fill); same reason",
 }
 
 // coreWriters1321 are the unexported writes behind the exported methods.

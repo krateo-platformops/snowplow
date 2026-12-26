@@ -11,7 +11,7 @@
 // So the rule is not a writer's: it is the store's. admitWrite is the ONE check
 // every write runs before it touches a cell, whoever is writing: a user's /call,
 // the refresher, the prewarm walk and the seeds, the content prewarm, the
-// apistage and cluster-list content cells. There is no per-writer exception, and
+// apistage content cells. There is no per-writer exception, and
 // no per-class one either: an identity-free cell (widgetContent, apistage) is
 // the most shared cell of all, and refusing it costs the same as refusing the
 // rest.

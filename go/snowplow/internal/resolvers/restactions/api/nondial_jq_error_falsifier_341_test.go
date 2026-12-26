@@ -1,11 +1,11 @@
 //go:build unit
 // +build unit
 
-// nondial_jq_error_falsifier_341_test.go — #341 falsifiers for the two NON-dial
-// evalJQ-swallow sites now routed through evalJQE + SURFACED (a per-site counter
+// nondial_jq_error_falsifier_341_test.go — #341 falsifier for the NON-dial
+// evalJQ-swallow site now routed through evalJQE + SURFACED (a per-site counter
 // + DEBUG). Per the #341 framing: assert the jq error is SURFACED/COUNTED and
-// the non-dial fail-safe behaviour is UNCHANGED (no collapse / a byte-identical
-// name-miss) — NOT that a bad dial is prevented (these sites never dial).
+// the non-dial fail-safe behaviour is UNCHANGED (a byte-identical name-miss) —
+// NOT that a bad dial is prevented (the site never dials).
 package api
 
 import (
@@ -16,56 +16,11 @@ import (
 
 	"github.com/krateo-platformops/plumbing/jwtutil"
 	"github.com/krateo-platformops/plumbing/kubeutil"
-	"github.com/krateo-platformops/plumbing/ptr"
 	templates "github.com/krateo-platformops/snowplow/apis/templates/v1"
 )
 
 func nondial341Logger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
-}
-
-// TestFalsifier341_ClusterListGVRProbe_JQError_Surfaced — a jq error in the
-// cluster_list GVR-derivation probe path must SURFACE (bump the per-site
-// counter); the fail-safe stays (no collapse, derivedOK=false). A valid probe
-// path does NOT bump (discrimination). RED pre-#341: evalJQ swallowed it → the
-// counter stays 0.
-func TestFalsifier341_ClusterListGVRProbe_JQError_Surfaced(t *testing.T) {
-	ctx := context.Background()
-	log := nondial341Logger()
-	dict := map[string]any{}
-
-	// Bad: the path jq expression errors (divide by zero). Self-contained literal
-	// iterator (matches the cluster_list test convention) → firstElement is
-	// {"ns":"team-a"}, so the probe reaches the path eval where the jq error fires.
-	badStage := &templates.API{
-		Name:      "cluster_list_jq_error",
-		Path:      "${1/0}",
-		DependsOn: &templates.Dependency{Iterator: ptr.To(`[{"ns":"team-a"}]`)},
-	}
-	before := NondialJQErrorByReason(nondialClusterListGVRProbe)
-	_, derivedOK := deriveTargetGVRForClusterList(ctx, log, badStage, dict)
-
-	if derivedOK {
-		t.Fatalf("#341 fail-safe: a jq-error probe must NOT collapse (derivedOK=true) — behaviour must stay no-collapse")
-	}
-	if d := NondialJQErrorByReason(nondialClusterListGVRProbe) - before; d != 1 {
-		t.Fatalf("#341 (RED pre-fix): a jq error in the cluster_list GVR probe must SURFACE — bump %q by 1; got delta %d (pre-#341 evalJQ swallowed it silently)", nondialClusterListGVRProbe, d)
-	}
-
-	// Control: a VALID namespace-scoped probe path does not bump; it collapses.
-	okStage := &templates.API{
-		Name:      "cluster_list_ok",
-		Path:      `${ "/apis/widgets.krateo.io/v1/namespaces/" + .ns + "/widgets" }`,
-		DependsOn: &templates.Dependency{Iterator: ptr.To(`[{"ns":"team-a"}]`)},
-	}
-	beforeOK := NondialJQErrorByReason(nondialClusterListGVRProbe)
-	_, okDerived := deriveTargetGVRForClusterList(ctx, log, okStage, dict)
-	if !okDerived {
-		t.Fatalf("#341 control: a valid namespace-scoped probe path must collapse (derivedOK=true); got false")
-	}
-	if d := NondialJQErrorByReason(nondialClusterListGVRProbe) - beforeOK; d != 0 {
-		t.Fatalf("#341 control: a VALID probe path must NOT bump the jq-error counter; got delta %d", d)
-	}
 }
 
 // TestFalsifier341_EndpointRefName_JQError_Surfaced — a jq error in a templated

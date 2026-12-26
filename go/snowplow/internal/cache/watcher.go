@@ -744,8 +744,7 @@ func (rw *ResourceWatcher) AddResourceType(gvr schema.GroupVersionResource) {
 //
 // Ship 0.30.217 Path 3.1 Bug 2 — RLock fast-path on the hit path. The
 // pre-Path-3.1 implementation took `rw.mu.Lock()` UNCONDITIONALLY even
-// when the GVR was already registered. At cluster-list-collapse
-// activation EVERY /call drives the inner-call path through this lock
+// when the GVR was already registered. EVERY /call drives the inner-call path through this lock
 // (resolve.go:444 `lazyRegisterInnerCallPaths` + deps_extract.go:155
 // `ensureWatcherInformerForGVR`), serialising all concurrent /call
 // workers on a single writer mutex (2,988ms blocking observed in
@@ -783,7 +782,7 @@ func (rw *ResourceWatcher) ensureResourceType(ctx context.Context, gvr schema.Gr
 	}
 
 	// Path 3.1 Bug 2 — fast-path hit lookup under RLock. The hit path
-	// is the dominant code path under cluster-list-collapse (every
+	// is the dominant code path (every
 	// /call worker checks the same handful of GVRs); doing it under
 	// RLock allows concurrent readers and eliminates the writer-stack
 	// contention that motivated this fix.

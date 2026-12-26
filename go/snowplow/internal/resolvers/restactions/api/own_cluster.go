@@ -10,7 +10,6 @@ import (
 // snowplow's own cluster (#1017). It is the one predicate every serve and
 // dispatch site that answers from THIS cluster consults:
 //   - the content cell and the informer dispatch;
-//   - the cluster-list collapse;
 //   - the internal-rest-config dispatch, which reads with the ServiceAccount;
 //   - the discovery dispatch;
 //   - the in-process resolve;

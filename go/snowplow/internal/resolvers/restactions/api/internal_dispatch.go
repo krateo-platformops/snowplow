@@ -247,7 +247,7 @@ func resetInternalClientCacheForTest() {
 //	    gate site; narrowing here would poison an identity-free content
 //	    entry with one user's view.
 //	(c) no UserInfo on the ctx (xcontext.UserInfo error) — a truly
-//	    identity-free populate (e.g. cluster_list async). No subject exists
+//	    identity-free populate. No subject exists
 //	    to narrow against; the shared substrate is populated un-narrowed and
 //	    the per-user gate runs on read.
 //	(d) UserInfo present AND its Username EQUALS the subject of the snowplow SA

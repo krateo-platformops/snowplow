@@ -1,6 +1,7 @@
 package rum
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,10 +25,17 @@ const (
 	// krateo.interaction.abandoned on an interaction span; the six
 	// krateo.page.ready keys; the claim family
 	// and outcome on krateo.agentiko.claim.unbacked; the method, status,
-	// route and A2A method on krateo.agentiko.a2a), and the browser fetch
+	// route and A2A method on krateo.agentiko.a2a; the route, parameter list,
+	// change count and 3 widget keys on krateo.widget.read.loop), and the browser fetch
 	// instrumentation adds about ten more, all dropped. 64 leaves room for
 	// both.
 	MaxAttributesPerSpan = 64
+	// MaxListValues bounds the elements of one attribute's arrayValue. Unlike
+	// the caps around it, it does not refuse the request: a list longer than
+	// this is dropped by the check that reads it (flatStrings), because the
+	// browser may send lists the allowlist never reads. 8 is the contract of the
+	// only list it does read, krateo.read_loop.params (#1913).
+	MaxListValues = 8
 	// MaxResourceAttributes: the browser SDK resource carries about ten.
 	MaxResourceAttributes = 64
 	// MaxResourceSpans / MaxScopeSpans: the browser sends one resource and
@@ -88,6 +96,48 @@ type walker struct {
 type discard struct{}
 
 func (*discard) UnmarshalJSON([]byte) error { return nil }
+
+// flatStrings reads raw, the JSON of an AnyValue's arrayValue, as a flat list of
+// at most MaxListValues strings. ok is false for every other list (longer,
+// nested, mixed, or an element that carries anything beside its stringValue), so
+// a check sees such a list whole or not at all.
+//
+// WHO PAYS. keyValue keeps an arrayValue as its raw bytes, whatever its key, so
+// all the lists of a request together copy at most its body. Only the check of a
+// key that takes a list calls this and pays for the walk. The decoder has
+// already scanned raw as JSON. The walk reads at most MaxListValues elements
+// plus the start of one more, and stops at the first that is not a plain string:
+// it never descends into a nested list, so neither the length nor the depth of
+// the list sets what is allocated. An absent or null "values" is the empty list
+// (the proto3 JSON default).
+func flatStrings(raw json.RawMessage) (values []string, ok bool) {
+	d := &walker{dec: json.NewDecoder(bytes.NewReader(raw))}
+	err := d.object(func(key string) error {
+		if key != "values" {
+			return d.skip()
+		}
+		n := 0
+		return d.array(MaxListValues, &n, "list values", func() error {
+			var s *string
+			err := d.object(func(key string) error {
+				if key != "stringValue" {
+					return errMalformed
+				}
+				s = new(string)
+				return d.value(s)
+			})
+			if err != nil {
+				return err
+			}
+			if s == nil { // {} or null: no string
+				return errMalformed
+			}
+			values = append(values, *s)
+			return nil
+		})
+	})
+	return values, err == nil
+}
 
 func (d *walker) skip() error {
 	var x discard
@@ -265,10 +315,12 @@ func (d *walker) span() (span, error) {
 
 // keyValue walks one OTLP/JSON KeyValue, and its AnyValue, with the same
 // repeated-key refusal as every other object. Only stringValue, intValue and
-// boolValue are kept (the allowlist never needs another type); any other
-// AnyValue member (doubleValue, arrayValue, kvlistValue, bytesValue, …) is
+// boolValue are kept decoded, and an arrayValue as its raw bytes (flatStrings
+// walks it, for the one key that takes a list, and a bad list never refuses the
+// request); the allowlist never needs another type; any other
+// AnyValue member (doubleValue, kvlistValue, bytesValue, …) is
 // scanned past without being built, but every member, kept or skipped, is
-// counted in anyValue.members. A kept member whose JSON is not its type (a
+// counted in anyValue.members. A kept scalar whose JSON is not its type (a
 // boolValue of "true") is not OTLP/JSON: the request is refused 400.
 func (d *walker) keyValue() (keyValue, error) {
 	var kv keyValue
@@ -301,6 +353,8 @@ func (d *walker) keyValue() (keyValue, error) {
 					}
 					kv.Value.BoolValue = &b
 					return nil
+				case "arrayValue":
+					return d.value(&kv.Value.ArrayValue)
 				default:
 					return d.skip()
 				}

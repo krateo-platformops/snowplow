@@ -34,7 +34,7 @@
 //
 //   - RBAC SAFETY (C-F4-4): the memo KEY folds the full RBAC-determining
 //     identity — username + sorted groups, exactly the (Username, Groups) that
-//     internal/resolvers/restactions/api/refilter.go + cluster_list.go +
+//     internal/resolvers/restactions/api/refilter.go +
 //     apiref/ra_full_list.go read off ctx to FILTER the list. Two cohorts with
 //     divergent RBAC derive divergent identity keys, so cohort B can NEVER read
 //     cohort A's memoized (RBAC-filtered) body. Dropping identity from the key

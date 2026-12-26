@@ -1272,7 +1272,7 @@ func RefreshArmedKeyCount() int {
 	return n
 }
 
-// --- counters (atomic.Uint64; same idiom as cluster_list_metrics.go) --------
+// --- counters (atomic.Uint64) --------------------------------------------------
 
 var (
 	// refreshPublishedTotal counts PublishRefresh calls that fanned out

@@ -12,7 +12,7 @@
 //   - snowplow_apiserver_fallthrough_cells  — per-cell breakdown
 //     as a map[string]uint64, key `"path|gvr|reason"`.
 //   - snowplow_cache_diagnostic_total       — 1.12.4 companion
-//     grand-total for the six reasons that reach no apiserver.
+//     grand-total for the four reasons that reach no apiserver.
 //   - snowplow_cache_diagnostic_cells       — its per-cell breakdown,
 //     same `"path|gvr|reason"` key shape.
 //   - snowplow_resolve_collection_lists     — #988: the collection LISTs
@@ -92,7 +92,7 @@ func registerFallthroughExpvar() {
 			// cardinality cap on its own side.
 			return flatFallthroughCells(&fallthroughCounters)
 		}))
-		// 1.12.4 (design §5.4) — the companion family. The six reasons in
+		// 1.12.4 (design §5.4) — the companion family. The reasons in
 		// diagnosticReasons reach no apiserver; on the krateo-057 corpus they
 		// were 828,525 of the 936,320 that used to be reported as
 		// fall-throughs. Published beside the pair above, in the same

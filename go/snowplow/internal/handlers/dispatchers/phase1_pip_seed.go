@@ -1351,8 +1351,7 @@ func seedOneRestactionAt(ctx context.Context, ref templatesv1.ObjectReference, p
 	// for the 46s/restaction wall-clock on the four 0.30.189-sentinel
 	// cohorts — but the "5K namespaces × ~10ms" projection was
 	// invalidated by the cluster reality (62 ns actual). This sink lets
-	// the resolver record per-stage ElapsedMs + ClusterListUsed +
-	// ClusterListDenyGate + IteratorCalls + IteratorElapsedMs so the
+	// the resolver record per-stage ElapsedMs + IteratorCalls + IteratorElapsedMs so the
 	// failing cohort's 46s can be attributed to a real code path.
 	//
 	// SINK ISOLATION (feedback_shared_vs_copy_is_a_concurrency_change):
@@ -1465,13 +1464,11 @@ func seedRestactionResolveAndPutProd(
 		PerPage: perPage,
 		Page:    page,
 	})
-	if err != nil {
+	// #1870 — an error of a resolve that did not send a stage for want of a
+	// caller's token is no failure of the seed: no pass can do better. The verdict
+	// below declines it, permanently, so nothing is stored and no pass is repeated.
+	if err != nil && !extTouchedSink.CallerMissing() {
 		return fmt.Errorf("resolve RESTAction %s/%s: %w", ref.Namespace, ref.Name, err)
-	}
-
-	encoded, err := encodeResolvedJSON(res)
-	if err != nil {
-		return fmt.Errorf("encode RESTAction %s/%s: %w", ref.Namespace, ref.Name, err)
 	}
 
 	// #102 GTTL-1: decline the Put (return nil, best-effort — NOT an error, so
@@ -1488,6 +1485,11 @@ func seedRestactionResolveAndPutProd(
 	if declineSeedPutOnError(resCtx, "restactions", ref.Namespace+"/"+ref.Name, key, verdict, stageErrSink, extTouchedSink) {
 		evictOnPermanentDecline(resCtx, inClassEvicter(resCtx, handle, inputs), verdict, key)
 		return nil
+	}
+
+	encoded, err := encodeResolvedJSON(res)
+	if err != nil {
+		return fmt.Errorf("encode RESTAction %s/%s: %w", ref.Namespace, ref.Name, err)
 	}
 
 	// HasUAF — the declaration limb, stamped from the typed CR (`cr`, converted
@@ -1881,13 +1883,9 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 		PerPage: pg.PerPage,
 		Page:    pg.Page,
 	})
-	if err != nil {
+	// #1870 — as seedRestactionResolveAndPutProd: the verdict below declines it.
+	if err != nil && !extTouchedSink.CallerMissing() {
 		return fmt.Errorf("resolve widget %s/%s: %w", w.GetNamespace(), w.GetName(), err)
-	}
-
-	encoded, err := encodeResolvedJSON(res)
-	if err != nil {
-		return fmt.Errorf("encode widget %s/%s: %w", w.GetNamespace(), w.GetName(), err)
 	}
 
 	// #102 GTTL-1: decline the Put (best-effort, return nil) on a stage error
@@ -1898,6 +1896,11 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	if declineSeedPutOnError(resCtx, "widgets", w.GetNamespace()+"/"+w.GetName(), key, verdict, stageErrSink, extTouchedSink) {
 		evictOnPermanentDecline(resCtx, inClassEvicter(resCtx, handle, inputs), verdict, key)
 		return nil
+	}
+
+	encoded, err := encodeResolvedJSON(res)
+	if err != nil {
+		return fmt.Errorf("encode widget %s/%s: %w", w.GetNamespace(), w.GetName(), err)
 	}
 
 	// #561 — the widget seed's UAF fact, STAMPED rather than declined.

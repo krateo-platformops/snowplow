@@ -13,8 +13,8 @@ package dispatchers
 //
 //	S1  the copy of one object read by name. The first answer is a visitor's, or the
 //	    prewarm's.
-//	S2  the copy of a list across namespaces: as snowplow stores it, and as a plain
-//	    copy, which it still is whenever a list cannot follow events.
+//	S2  the copy of a stage's list across all namespaces: as snowplow stores it, and as
+//	    a plain copy, which it still is whenever a list cannot follow events.
 //	S3  the first answer begins while the change has its number and has not reached the
 //	    object's bucket: the old copy still looks unchanged, and the answer's own
 //	    beginning is not before the change.
@@ -35,7 +35,6 @@ import (
 
 	"github.com/krateo-platformops/plumbing/endpoints"
 	"github.com/krateo-platformops/snowplow/internal/cache"
-	restactionsapi "github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/rest"
 )
@@ -47,8 +46,9 @@ const (
 
 type env1928 struct {
 	*c681Env
-	base cache.RefresherWork
-	run  func() // lets the held refresher go on
+	base  cache.RefresherWork
+	run   func()       // lets the held refresher go on
+	pages atomic.Int64 // how many times the refresher resolved a RESTAction
 }
 
 // setup1928 is the #681 world with its RESTAction ra, a running refresher that is held
@@ -88,6 +88,9 @@ func setup1928(t *testing.T, ra *unstructured.Unstructured, everywhere bool) *en
 	for _, class := range []string{"restactions", cache.CacheEntryClassApistage} {
 		cache.RegisterRefreshFunc(class, func(ctx context.Context, _ string, in cache.ResolvedKeyInputs) error {
 			<-held
+			if class == "restactions" {
+				e.pages.Add(1)
+			}
 			return resolveAndPopulateL1(ctx, in, &endpoints.Endpoint{ServerURL: server.URL, Token: token}, &rest.Config{Host: server.URL, BearerToken: token})
 		})
 	}
@@ -188,14 +191,9 @@ func TestOldSharedCopy1928_S1_OneObjectByName(t *testing.T) {
 	}
 }
 
-// listEverywhere1928 is a RESTAction that lists the ConfigMaps of two namespaces, which
-// snowplow answers from one list across all of them.
+// listEverywhere1928 is a RESTAction that lists the ConfigMaps of every namespace.
 func listEverywhere1928() *unstructured.Unstructured {
-	ra := c681RAObj()
-	ra.Object["spec"] = map[string]any{"api": []any{map[string]any{"name": "maps",
-		"path":      `${ "/api/v1/namespaces/" + (.) + "/configmaps" }`,
-		"dependsOn": map[string]any{"name": "", "iterator": `["pub","x"]`}}}}
-	return ra
+	return c681RAObj("/api/v1/configmaps")
 }
 
 func TestOldSharedCopy1928_S2_AListAcrossNamespaces(t *testing.T) {
@@ -209,20 +207,15 @@ func TestOldSharedCopy1928_S2_AListAcrossNamespaces(t *testing.T) {
 				t.Cleanup(cache.SetListCellAnchoringForTest(false))
 			}
 			e := setup1928(t, listEverywhere1928(), true)
-			e.call(t, c681A) // finds no shared list, answers from one list per namespace, starts filling it
-			restactionsapi.WaitClusterListAsyncIdleForTest()
+			e.call(t, c681A) // stores the list
 			if _, ok := e.cell(c681A, t); !ok {
 				t.Fatal("PRECONDITION: the answer before the change was not stored")
 			}
 			if _, ok := sharedCopy1928("", ""); !ok {
 				t.Fatal("PRECONDITION: there is no shared list")
 			}
-			warm, _ := cache.ClusterListCellCounters()
 			e.afterTheChange(t, "", "", plain, func() []byte {
 				body, _ := e.call(t, c681B)
-				if got, _ := cache.ClusterListCellCounters(); got != warm+1 {
-					t.Fatalf("PRECONDITION: the second answer did not use the shared list (%d uses)", got-warm)
-				}
 				return body
 			})
 		})

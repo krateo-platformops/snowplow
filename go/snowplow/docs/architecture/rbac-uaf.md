@@ -46,8 +46,8 @@ See [docs/configuration.md](../../../../docs/configuration.md#supported-authoriz
         ▼                                                             ▼
    BindingUID + RBACSubGen folded into ComputeKey ──► L1 cell     keep / drop each item
    (cache/resolved.go ComputeKey, v6)                keyed by     (refilter.go, informer_serve.go,
-        │                                            binding+     informer_dispatch_rbac.go,
-        │                                            sub-gen      cluster_list.go)
+        │                                            binding+     informer_dispatch_rbac.go)
+        │                                            sub-gen          │
         ▼                                            NOT cohort       │
    two users on the SAME binding share a cell                        │
    two users on DIFFERENT bindings get DIFFERENT cells               │
@@ -369,8 +369,6 @@ SkipBindingUID=true)` and consuming only `allowed`:
 - **`informer_dispatch_rbac.go`** — `filterListByRBAC` and `filterGetByRBAC`: post-LIST per-item
   drop and single-object GET gate for the informer-served path. Errors fail closed (item
   dropped).
-- **`cluster_list.go`** — the cluster-scoped list gate; a not-yet-published snapshot degrades to
-  deny.
 - **`objects/informer_serve.go`** — `filterGetByRBAC`: no identity, an `EvaluateRBAC` error, or
   a deny all fail closed. `absence.Decide` (#1668, `internal/absence`) reads the same evaluation (`absence.EvaluateGet`, which `evaluateGetOf` also calls) for
   an object the informer does not hold, at both read sites (`objects.Get`, the RESTAction stage resolver): an allowed caller is answered 404
@@ -426,7 +424,7 @@ are the ones that leave `SkipBindingUID` false and keep the deterministic UID.
 | Cross-user content leak (user sees rows they lack a grant for) | An identity-bound class lost its `BindingUID`/`RBACSubGen` fold, a cohort/content-only key was reintroduced, or the #95 empty-UID guard regressed. | `ComputeKey` (`resolved.go`); `serveFromCacheEligible` (`helpers.go`); the `feedback_l1_per_user_keyed_never_cohort` retrospective; F7 + `compute_key_identity_invariants` tests. |
 | Stale UAF view survives a grant/revoke | Sub-gen not bumped (publish-deferral wedge) or the seed's `RBACSubGen==0` cell pinned by a hot refresher without the UAF TTL cap. | `rbac_subgen_pending.go`; `uaf_shortttl.go`; `snowplow_rbac_publish_seq`. |
 | Admin list stuck empty under load; refresher starved | A transiently-wrong deny got cached (regression of the PERMITS-only rule). | `evaluate.go` memo-store site; `snowplow_authz_memo_deny_uncached_total` should be > 0 and rising. |
-| Everything denied right after pod start | Snapshot not yet published — degrade-to-deny pre-readiness gate firing as designed; self-heals once the first rebuild publishes. | `evaluate.go`; `cluster_list.go`. |
+| Everything denied right after pod start | Snapshot not yet published — degrade-to-deny pre-readiness gate firing as designed; self-heals once the first rebuild publishes. | `evaluate.go`. |
 | Permits silently lost for one subject kind | Subject index under-includes (index/matcher predicate drift); or a future `Subject.Kind` not routed to `CRBsCatchAll`. | `selectCRBCandidates`; `anySubjectMatches`; `rebuildSubjectIndexes` (`cache/rbac_snapshot.go`). |
 | Wrong verdict for a ServiceAccount caller | Synthetic SA groups not expanded, or index/matcher disagree on expansion. | `cache.SubjectMatcher`, `cache.ParseServiceAccountUsername` (`internal/cache/match_subject.go`, `rbac_subgen.go`). |
 | `resourceNames`-scoped rule over-exposes a list, or its named objects vanish from a UAF list | `resourceNameMatches` regressed; or `NameFrom` mis-derives the per-object name. | `evaluate.go` `resourceNameMatches`; `refilter.go` `compileNameFrom`/`evalSingle`. |

@@ -26,6 +26,7 @@ import (
 var constructors1708 = map[string]string{
 	// snowplow-decided refusals
 	"internal/resolvers/restactions/api/internal_dispatch_predial.go:newRegateForbiddenVerb": "regateDeniedError implements SnowplowDecided (deny_by_1708_test.go, api)",
+	"internal/resolvers/restactions/api/no_caller.go:refuseWithoutCaller":                    "401 for a call that is not sent: noCallerError implements SnowplowDecided (no_caller_1870_test.go, api)",
 	"internal/objects/get.go:regateForbidden":                                                "Result.SnowplowDenied, re-applied by ErrAttr/AsError (get_deny_by_1708_test.go)",
 	"internal/objects/get.go:getFromAPIServer":                                               "401 for no user endpoint: Result.SnowplowDenied; 403 from the apiserver's own error: apiserver (get_deny_by_1708_test.go)",
 	"internal/resolvers/restactions/api/stage_failure.go:StatusError":                        "StageFailure.snowplowDecided, re-applied by Err (deny_by_1708_test.go, api)",
@@ -45,6 +46,7 @@ var constructors1708 = map[string]string{
 	"internal/handlers/middleware/debugauthz.go:DebugAuthz":                           "403 snowplow decides (RBAC evaluation): its line carries redact.SnowplowForbiddenAttr",
 	"internal/handlers/dispatchers/widgets_resolve_error.go:encodeWidgetResolveError": "answer rebuilt from the resolve's error for the client; the error's own log line carries its deny_by",
 	"internal/credhttp/do.go:nonOKEnvelope":                                           "envelope of an upstream's non-2xx answer: the upstream's own status (apiserver)",
+	"internal/credhttp/upstream_refusal.go:RefusalStatus":                             "envelope of an apiserver 401, 403 or 429 a client-go read returned: the apiserver's own code (apiserver), status text only",
 	"internal/resolvers/restactions/api/external_fetch.go:failureStatus":              "envelope of an upstream's non-2xx answer: the upstream's own status (apiserver)",
 	// a code-derived body or reason, not a refusal snowplow decides
 	"internal/credhttp/reason.go:": "reason/status helpers: the code is the upstream's or snowplow's own 4xx/5xx; a snowplow 401/403 is never built here",

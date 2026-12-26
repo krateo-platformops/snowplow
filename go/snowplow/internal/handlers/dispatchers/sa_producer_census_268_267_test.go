@@ -43,8 +43,6 @@ import (
 // matching row (ServesUnnarrowed or BackgroundResolve) in the sa_regate invariant
 // table.
 //
-//	cluster_list.go           — populateCtx (async cluster-scope populate): ServesUnnarrowed
-//	                            via no-UserInfo (identity-free Class-3 by-name collapse).
 //	phase1_walk.go            — withPhase1SAContext:          ServesUnnarrowed (ServeWatcher / canonical SA).
 //	phase1_pip_seed.go        — withCohortSeedContext:        a REAL cohort identity (!ServesUnnarrowed since
 //	                            #425 — a ServeWatcher exempts only snowplow's own SA), made safe by the
@@ -70,7 +68,6 @@ import (
 // The func DEFINITIONS live in internal/cache/phase1.go and are NOT call sites (they
 // are subtracted below), so cache/phase1.go is deliberately absent.
 var saProducerAllowlist = map[string]int{
-	"resolvers/restactions/api/cluster_list.go":      2,
 	"handlers/dispatchers/phase1_walk.go":            2,
 	"handlers/dispatchers/phase1_pip_seed.go":        2,
 	"handlers/dispatchers/phase1_content_prewarm.go": 2,

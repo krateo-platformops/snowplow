@@ -43,7 +43,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"sort"
 	"strings"
 
@@ -88,7 +87,7 @@ func DoAs(ctx context.Context, opts request.RequestOptions, rc *rest.Config) *re
 // for opts.Endpoint; with rc set it is rc's (DoAs). Both are sent through Send,
 // in this function, so the #1106 guard sees the obtain and the send together.
 func do(ctx context.Context, opts request.RequestOptions, rc *rest.Config) *response.Status {
-	u, err := url.Parse(RequestURL(opts.Endpoint.ServerURL, opts.Path))
+	u, err := EndpointURL(opts.Endpoint.ServerURL, opts.Path)
 	if err != nil {
 		return response.New(http.StatusInternalServerError, redact.ErrorURL(err))
 	}
@@ -134,7 +133,9 @@ func do(ctx context.Context, opts request.RequestOptions, rc *rest.Config) *resp
 		// #1112 D4 — plumbing never installs its debug round tripper (it sees
 		// the Authorization header; wiredump.go, #1481); a Debug endpoint gets
 		// WireDump, which logs metadata only.
-		cli, err = request.HTTPClientForEndpoint(WithoutPlumbingWireDump(opts.Endpoint), &opts.RequestInfo)
+		if _, err = EndpointProxy(opts.Endpoint); err == nil { // before plumbing reads it
+			cli, err = request.HTTPClientForEndpoint(WithoutPlumbingWireDump(opts.Endpoint), &opts.RequestInfo)
+		}
 		if err == nil && opts.Endpoint != nil && opts.Endpoint.Debug {
 			cli.Transport = WireDump(cli.Transport)
 		}
@@ -157,8 +158,8 @@ func do(ctx context.Context, opts request.RequestOptions, rc *rest.Config) *resp
 			return st // #1131 — 502 DestinationRefused
 		}
 		// #1481 — a transport error's text quotes the request's URL (a
-		// *url.Error), and the /call handler logs the envelope's message: the
-		// URL is rendered without its query values or userinfo (#523).
+		// *url.Error), and the /call handler logs the envelope's message: of the
+		// URL only scheme, host and port are rendered (#523).
 		return response.New(http.StatusInternalServerError, redact.ErrorURL(err))
 	}
 	defer respo.Body.Close()

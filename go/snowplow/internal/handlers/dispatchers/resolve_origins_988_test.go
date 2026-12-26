@@ -5,7 +5,7 @@ package dispatchers
 //
 // Driven through the REAL production context builders of the background
 // origins this package owns — the boot prewarm discovery walk, the
-// content-prewarm pass (and the cluster-list prewarm, which uses it), the
+// content-prewarm pass, the
 // per-cohort seed (and the reseed engine, which uses it) — and the /call
 // route middleware with every route scope main.go registers. The refresher's
 // scope is pinned in internal/cache (resolve_lists_988_test.go REF), where it

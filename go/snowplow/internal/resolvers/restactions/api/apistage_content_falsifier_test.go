@@ -312,5 +312,5 @@ func f1SortedKeys(m map[string]bool) []string {
 //
 // File helpers (f1ListStage, f1ResolveAs, f1BroadUser, f1NarrowUser,
 // newF1Watcher, etc.) are KEPT — they are reused by
-// apistage_concurrent_isolation_test.go, cluster_list_dep_record_test.go,
+// apistage_concurrent_isolation_test.go
 // and resolve_jwt_leak_test.go which test surviving production code.

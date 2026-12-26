@@ -27,8 +27,12 @@ import (
 // built from a copy of ep without Debug so plumbing never installs its wire
 // dump (#1112 D4). It is the plumbing branch
 // of a stage fetch (restactions/api endpoints_tls.go); like
-// HTTPClientForEndpoint, it can return a client alongside an error.
+// HTTPClientForEndpoint, it can return a client alongside an error. ep's
+// proxy-url is checked first, so plumbing never reports one it cannot read.
 func PlumbingEndpointClient(ep *endpoints.Endpoint, ri *request.RequestInfo) (*http.Client, error) {
+	if _, err := EndpointProxy(ep); err != nil {
+		return nil, err
+	}
 	return request.HTTPClientForEndpoint(WithoutPlumbingWireDump(ep), ri)
 }
 

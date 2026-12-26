@@ -33,7 +33,7 @@ joins a shared context that later calls and JQ expressions can reference.
 | `dependsOn` | Chains this stage after another; its output is referenceable via JQ. |
 | `filter` | JQ expression applied to the response ([custom modules](./configuration.md) available). |
 | `continueOnError`, `errorKey` | Keep going on failure; the key that gets the stage's errors, always as [a list](../go/snowplow/howto/restactions.md#what-errorkey-holds-always-a-list). |
-| `exportJwt` | Export a JWT obtained by this stage for later stages. |
+| `exportJwt` | Forward the token of the person who asked to the server this stage calls. Not sent in background work, which nobody asked for. |
 | `resolve` | When `path` points at a `RESTAction`/`Widget` CR, resolve it in-process. Opt-in: omitted means `false`, and the raw stored CR is returned. |
 | `userAccessFilter` | Dispatch the read via snowplow's ServiceAccount, then RBAC-refilter the result per item against the requesting user. CEL rules on the CRD enforce read-verb-only, no `exportJwt`, and the `resource`/`resourcesFrom` XOR. |
 | `access` | A stage kind that asks "may the caller `verb` `group/resource` [in `namespace`] [named `name`]?" and dials nothing; output is a list of `{verb, group, resource, namespace, name, allowed}`. Mutually exclusive with `path`, `endpointRef`, `payload` and `userAccessFilter`. |
@@ -69,7 +69,7 @@ authoritative machine-readable spec is
 | `POST/PUT/PATCH/DELETE /call` | Write passthrough to the apiserver under the caller's identity — never resolved, never cached. |
 | `GET /export` | Any `/call`-resolvable list as a CSV, JSON or PDF attachment, with optional column labels; re-dispatches in-process with identical auth/RBAC ([export.md](../go/snowplow/howto/export.md)). |
 | `POST /export` | The same export with the extras in the request body (`{"extras":{...}}`, as `POST /call/read`), for filters too large for a URL; pages go through the `/call/read` read lane ([export.md](../go/snowplow/howto/export.md)). |
-| `GET /list` | List resources by category in a namespace. |
+| `GET /list` | List resources by category in a namespace. If the apiserver refuses the caller the discovery (`401`, `403`, `429`), the answer has that code. On a `429` with a `Retry-After`, snowplow first waits and repeats the read as long as the wait fits the request's 10 s; the `429` then names no wait. Any other failure of the discovery is a `500`, a `401` about snowplow's own token included. |
 | `GET /api-info/names` | API names/plurals discovery helper. |
 | `GET /rbac` | Enumerates the (group, version, resource, verb) read-set a RESTAction *would* perform, without dispatching — for RBAC pre-generation. `200` when every stage was enumerated; `422` with the same JSON body plus `unresolved: [{stage, reason, message}]` (stable `reason` tokens) and the rows that were enumerated, when some stage was not ([design §4](../go/snowplow/docs/restaction-rbac-endpoint-design.md)). |
 | `GET /refreshes` | Per-subject live-refresh SSE stream (cookie-or-header JWT). |

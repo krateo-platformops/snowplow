@@ -139,6 +139,10 @@ func snowplowCORSOptions() cors.Options {
 			// echoes it as `held` when it arms, so a tab that missed a frame
 			// gets one catch-up frame (docs/howto-frontend-refresh-digest-catch-up.md).
 			dispatchers.RefreshDigestHeader,
+			// How long to wait after a 503 on /refreshes or a 429 of the
+			// telemetry intake. Without this entry a page on another address
+			// than snowplow sees the status, but not the time.
+			"Retry-After",
 		},
 		AllowCredentials: true,
 		MaxAge:           300, // Maximum value not ignored by any of major browsers
@@ -634,7 +638,7 @@ func main() {
 	// this as a token SOURCE, asked by such a stage when it needs the token,
 	// never while the ctx is built. Both are additive + degrade-safe: if
 	// URL_SELF is empty the self-loopback bearer arm never fires (pre-#57
-	// gate); if the token exchange fails that stage runs token-less
+	// gate); if the token exchange fails that stage is not sent
 	// (WARN+expvar, not fatal — phase1_walk C-a).
 	authnClient := authn.New(*urlAuthn, *saTokenPath)
 	dispatchers.SetSeedLoopbackTokenProvider(authnClient.Token)

@@ -11,7 +11,7 @@
 //     site that mishandles a decline reason, or forgets to check, cannot store a
 //     declined resolve: the write itself refuses.
 //   - PutContentIfGen, the write of a GET-only CONTENT cell (apistage,
-//     cluster_list, the incremental list cells): the raw apiserver envelope of
+//     the incremental list cells): the raw apiserver envelope of
 //     one GET or LIST, which no RESTAction stage, write or external endpoint can
 //     reach. It takes no verdict, and it can write nothing but such a cell.
 //

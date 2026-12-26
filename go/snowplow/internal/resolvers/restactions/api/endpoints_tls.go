@@ -5,9 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/pem"
-	"fmt"
 	"net/http"
-	"net/url"
 
 	"github.com/krateo-platformops/plumbing/endpoints"
 	httpcall "github.com/krateo-platformops/plumbing/http/request"
@@ -214,8 +212,12 @@ func buildEndpointClient(ctx context.Context, ep *endpoints.Endpoint, ri *httpca
 	// endpoint names no proxy, the one set is http.ProxyFromEnvironment: what
 	// client-go and plumbing both use when none is given. (#1509: the transport
 	// is no longer client-go's cached one, but it is still this identity's own:
-	// NewEndpointTransport builds one per call.)
-	proxy := http.ProxyFromEnvironment
+	// NewEndpointTransport builds one per call.) A proxy-url is read by the
+	// check the plumbing branch uses (credhttp.EndpointProxy).
+	proxy, err := credhttp.EndpointProxy(ep)
+	if err != nil {
+		return nil, false, err
+	}
 	// #267 robust fix (design §4). When this dispatch dials snowplow's own SA
 	// endpoint — recognised by PROVENANCE (cache.WithServiceAccountDial, stamped by
 	// runStage when resolveStageEndpoint returned the ctx-carried internal endpoint
@@ -271,22 +273,6 @@ func buildEndpointClient(ctx context.Context, ep *endpoints.Endpoint, ri *httpca
 	username, password := "", ""
 	if ep.HasBasicAuth() {
 		username, password = ep.Username, ep.Password
-	}
-
-	// Mirror plumbing's proxy handling (transport.go:28-35 + its
-	// parseProxyURL scheme allow-list) so a proxied token-auth endpoint
-	// keeps the same behaviour it would have had.
-	if ep.ProxyURL != "" {
-		u, err := url.Parse(ep.ProxyURL)
-		if err != nil {
-			return nil, false, fmt.Errorf("could not parse: %v", ep.ProxyURL)
-		}
-		switch u.Scheme {
-		case "http", "https", "socks5":
-		default:
-			return nil, false, fmt.Errorf("unsupported scheme %q, must be http, https, or socks5", u.Scheme)
-		}
-		proxy = http.ProxyURL(u)
 	}
 
 	// #1509 (b) — credhttp builds the base transport (client-go's fields, TLS

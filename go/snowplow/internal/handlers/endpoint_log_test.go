@@ -72,8 +72,8 @@ func TestS487_EndpointLogAttrStripsURLUserinfo(t *testing.T) {
 			t.Errorf("userinfo %q reached the line: %s", s, out)
 		}
 	}
-	if !strings.Contains(out, "https://api.example:6443/base") {
-		t.Errorf("NON-VACUITY: the host and path must survive: %s", out)
+	if !strings.Contains(out, `"https://api.example:6443"`) {
+		t.Errorf("the line must show scheme, host and port, and no more: %s", out)
 	}
 	if got := logServerURL("://bad url"); got != "<unparseable>" {
 		t.Errorf("an unparseable URL must not be logged, got %q", got)
@@ -108,10 +108,9 @@ func TestS499_EndpointLogAttrStripsUserinfoFromASchemelessURL(t *testing.T) {
 	}
 }
 
-// TestS499_EndpointLogAttrRedactsQueryValues — a credential in the query of a
-// server URL ("?token=…") is a value, not metadata: the KEY survives so the
-// line still says the URL carried a token, the value never does.
-func TestS499_EndpointLogAttrRedactsQueryValues(t *testing.T) {
+// TestS499_EndpointLogAttrRendersNoQuery — a credential in the query of a
+// server URL ("?token=…") never reaches the line.
+func TestS499_EndpointLogAttrRendersNoQuery(t *testing.T) {
 	const secret = "tok-zq499-secret"
 	ep := endpoints.Endpoint{ServerURL: "https://api.example:6443/base?token=" + secret}
 	var buf bytes.Buffer
@@ -120,7 +119,7 @@ func TestS499_EndpointLogAttrRedactsQueryValues(t *testing.T) {
 	if strings.Contains(out, secret) {
 		t.Errorf("the query credential reached the line: %s", out)
 	}
-	if !strings.Contains(out, "token=") {
-		t.Errorf("NON-VACUITY: the query KEY must survive so the line stays diagnostic: %s", out)
+	if !strings.Contains(out, `"https://api.example:6443"`) {
+		t.Errorf("the line must show scheme, host and port, and no more: %s", out)
 	}
 }

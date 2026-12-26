@@ -68,7 +68,7 @@ Defines a single HTTP request and its dependencies.
 | `headers` | `array` | Array of custom request headers to include in the request. | ❌ |
 | `filter` | `string` | Optional filter to process or extract data from the response. | ❌ |
 | `errorKey` | `string` | The key under which this stage's errors are recorded, always as [a list](#what-errorkey-holds-always-a-list). Defaults to `error`. | ❌ |
-| `exportJwt` | `boolean` | If `true`, exports a JWT token from this request for later use. | ❌ |
+| `exportJwt` | `boolean` | If `true`, the stage forwards the token of the person who asked to the server it calls. It isn't sent when nobody asked (background work, see [below](#a-stage-that-forwards-the-callers-token)). | ❌ |
 | `continueOnError` | `boolean` | Changes the answer when this stage fails (see [When a stage fails](#when-a-stage-fails)). On a write stage it also means "send me even if the stage I depend on did not succeed". | ❌ |
 | `endpointRef` | `object` | Reference (`name` + `namespace`) to a Kubernetes [`Endpoint`](endpoints.md) object defining the target service. | ❌ |
 | `dependsOn` | `object` | Declares a dependency on another API call defined in this spec. | ❌ |
@@ -130,6 +130,20 @@ output. The result is byte-identical to what an HTTP `/call` of that referenced
 CR would return, but with **no outbound HTTP round-trip**. The referenced CR
 becomes a cache dependency of the entry, so editing it re-resolves the
 dependent entry.
+
+**When the result is cached.** Before the first stage runs, snowplow looks at every
+`RESTAction` and `Widget` that `resolve: true` reaches, directly, through others or through a
+widget's `apiRef`, and stores the result only if none of them can write:
+
+| The `path` of the `resolve: true` stages | Result |
+|---|---|
+| literal, and nothing they reach has a write stage | cached, like any other read |
+| literal, and something they reach has a write stage (`POST`, `PUT`, `PATCH`, `DELETE`), whether or not this call sends it | never cached: every call runs it |
+| has a `${ ... }` in it, or names an object that does not exist or that snowplow cannot read | never cached: what it would run is not known beforehand |
+
+So write the `path` of a `resolve: true` stage literally where you can: with a template, the whole
+result is computed at every call and gets no live refresh. To read a referenced object that needs no
+resolving, leave `resolve` out: such a stage may have a templated `path` and is cached.
 
 | `resolve` value | Behaviour |
 |---|---|
@@ -664,6 +678,23 @@ stored or served.
   carries `X-Snowplow-Background: 1`, so that call refuses write stages too.
   Snowplow sends the header only to itself and strips it from every other
   request.
+
+## A stage that forwards the caller's token
+
+A stage with `exportJwt: true` forwards the token of the person who asked. Snowplow's
+background work was asked by nobody, so such a stage **isn't sent** then (#1870): not
+with snowplow's own token, and not without a token. Snowplow uses its own token for
+its calls to itself.
+
+- The list under the stage's `errorKey` gets a `401` whose message says that the stage
+  was not sent. The other stages run as usual.
+- An answer that lacks the stage is never stored or served, so a page that needs one
+  is built when a person opens it, with their token. A stage that has nothing to call
+  (an iterator with no items) lacks nothing, and that answer can be stored.
+- A `/call` that snowplow makes to itself with its own token carries
+  `X-Snowplow-No-Caller: 1`, so the stages of that call that forward a caller's token
+  aren't sent either. Snowplow adds the header to its calls to itself and removes it
+  from calls to other servers.
 
 ## A write that is not sent fails
 

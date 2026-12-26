@@ -719,7 +719,7 @@ func WithDepGenSink(ctx context.Context) context.Context {
 }
 
 // WithContentDepGenSink installs a CHILD dep-gen sink for an identity-free CONTENT cell
-// (apistage content / cluster_list collapse cell) whose fetch + gen-guarded Put run NESTED
+// (apistage content) whose fetch + gen-guarded Put run NESTED
 // inside an outer resolve (#375 A, TL ruling). Call it at the content cell's own resolve
 // entry — BEFORE its data read. It:
 //   - captures the cell's OWN startSeq (the (c) capture point for the cell);
@@ -1703,7 +1703,7 @@ func storeMaxSeq(a *atomic.Uint64, v uint64) {
 // (enqueueRemark) — one enqueue per Put, carrying EVERY moved dep's GVR as refresh
 // triggers (#375 B): the re-resolve force-misses the content cells of those GVRs
 // (apistageContentServe forceContentMiss) instead of re-reading a content cell that may
-// itself be stale, and a cluster_list cell keeps its high-priority tier.
+// itself be stale.
 func (d *DepTracker) remarkIfDepsMoved(ctx context.Context, l1Key string) {
 	d.remarkIfDepsMovedFrom(ctx, l1Key, false)
 }

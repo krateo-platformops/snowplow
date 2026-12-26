@@ -775,7 +775,7 @@ func (r *resolveRun) recordStageFailure(id string, apiCall *templates.API, msg s
 
 // emptyPlan is C-3 (a normal "continue" condition): a stage whose plan has no
 // request to send — an iterator that evaluated to zero items (planStage), or
-// one whose every item a guard refused (collapseOrFanoutPlan, after
+// one whose every item a guard refused (fanoutPlan, after
 // failRefusedItems recorded each refusal). Benign and per-resolve — DEBUG, not
 // the WARN that dominates the healthy-cluster firehose. The stage's dict[id]
 // stays unset.
@@ -801,16 +801,15 @@ func (r *resolveRun) emptyPlan(id string, apiCall *templates.API) {
 	r.log.Debug("empty request options for http call", slog.Any("name", id))
 }
 
-// collapseOrFanoutPlan builds the per-stage RequestOptions slice (the call
+// fanoutPlan builds the per-stage RequestOptions slice (the call
 // plan) from the elements planStage planned, once the stage's endpoint is
 // resolved. It replaces the inline P5f+P5g+P5h block verbatim: the request
 // options are rendered (renderRequestOptions; none valid → emptyPlan + an empty
-// return, which the orchestrator treats as C-3), then the Ship D.5
-// cluster-list collapse (rebinding tmp + setting the st timing fields), then
-// the 0.30.92 lazy informer register. st is the per-stage timing struct (a
-// loop-local value, passed by pointer) — its ClusterList* fields are written
-// here exactly as before. Returns tmp (possibly empty for C-3).
-func (r *resolveRun) collapseOrFanoutPlan(provCtx context.Context, id string, apiCall *templates.API, ep endpoints.Endpoint, elems []any, st *cache.PIPStageTiming) []httpcall.RequestOptions {
+// return, which the orchestrator treats as C-3), then the 0.30.92 lazy informer
+// register. Every element keeps its own call, so an iterator over namespaces
+// reads the list of each namespace it names, and no other (#2018). Returns tmp
+// (possibly empty for C-3).
+func (r *resolveRun) fanoutPlan(provCtx context.Context, id string, apiCall *templates.API, ep endpoints.Endpoint, elems []any) []httpcall.RequestOptions {
 	// #1112 D2 — the #288 shape guard judges the path only when the stage dials
 	// this cluster's apiserver (the provenance runStage marked on provCtx); a
 	// write item any guard refuses is a stage failure with its reason, never a
@@ -820,44 +819,6 @@ func (r *resolveRun) collapseOrFanoutPlan(provCtx context.Context, id string, ap
 	if len(tmp) == 0 {
 		r.emptyPlan(id, apiCall)
 		return tmp
-	}
-
-	// Ship D.5 (0.30.152) — cluster-list-when-allowed iterator
-	// collapse. When the RA opts in AND the requester holds
-	// cluster-scope `list` on the target GVR AND
-	// cache + Ship B snapshot are ready, attemptClusterListCollapse
-	// pre-dispatches a SINGLE cluster-scope LIST, validates its
-	// shape (AC-D5.14), Puts the envelope under the identity-free
-	// apistage key, and returns a 1-element tmp slice. The existing
-	// worker loop then runs apistageContentServe which Get-hits the
-	// cache + applies the per-user gateContentEnvelope narrowing —
-	// no double-dispatch, no special-case in the worker.
-	//
-	// Default-off + RBAC-deny + shape-fail all yield
-	// useClusterList=false; tmp keeps its iterator fan-out and the
-	// path is byte-identical to pre-D.5 (AC-D5.6).
-	//
-	// Ship 0.30.192 — capture cluster_list outcome + deny gate for
-	// per-stage timing instrumentation. The third return value is
-	// the deny-gate number (0 = no deny, 2-7 = which gate); see
-	// cache/pip_stage_timing.go PIPStageTiming.ClusterListDenyGate
-	// for the value table.
-	//
-	// Ship S.1 — the per-RA opt-in field (ClusterListWhenAllowed) was
-	// removed. attemptClusterListCollapse is now reached for every
-	// iterator stage (its own gates 2-5 decide servability), so
-	// ClusterListAttempted is true whenever the resolver evaluates the
-	// gate. The old `ptr.Deref(apiCall.ClusterListWhenAllowed, false)`
-	// gate-attempt signal is gone with the field.
-	st.ClusterListAttempted = true
-	if newTmp, useClusterList, denyGate := attemptClusterListCollapse(
-		provCtx, r.log, apiCall, r.dict, ep, r.apistageStore, r.apistageEnabled); useClusterList {
-		tmp = newTmp
-		st.ClusterListUsed = true
-		st.ClusterListDenyGate = denyGate // 0 on success
-	} else {
-		st.ClusterListUsed = false
-		st.ClusterListDenyGate = denyGate
 	}
 
 	// 0.30.92 widening: lazy-register the informer for every
@@ -919,6 +880,9 @@ type stageCtx struct {
 	// thirdPartyDial: this stage's dial carries nothing of the requester, so a
 	// touch of it may qualify for the external-TTL opt-in (#1221, runStage).
 	thirdPartyDial bool
+	// noCaller (#1870): the stage carries a bearer and this work has none to give
+	// it, so none of its calls is sent. nil: send them (no_caller.go).
+	noCaller *noCallerError
 	// sent counts the items that reached the send (branch E, the one place a
 	// write leaves snowplow). #1112 D2: a write stage that sent fewer than it
 	// planned and recorded no failure fails with NotSent (failUnsentWrites).
@@ -1082,7 +1046,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 	}
 
 	r.log.Debug("calling api", slog.String("name", id),
-		slog.String("host", redact.URL(call.Endpoint.ServerURL)),
+		slog.String("host", redact.URLOrigin(call.Endpoint.ServerURL)),
 		redact.PathAttr("path", call.Path),
 	)
 
@@ -1312,7 +1276,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 					depth := depthForLog(r.ctx, r.log, dictMu, dict)
 					r.log.Debug("api successfully resolved",
 						slog.String("name", id),
-						slog.String("host", redact.URL(call.Endpoint.ServerURL)),
+						slog.String("host", redact.URLOrigin(call.Endpoint.ServerURL)),
 						redact.PathAttr("path", call.Path),
 						slog.Int("depth", depth),
 						slog.String("dispatch", dispatch),
@@ -1356,7 +1320,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			depth := depthForLog(r.ctx, r.log, dictMu, dict)
 			r.log.Debug("api successfully resolved",
 				slog.String("name", id),
-				slog.String("host", redact.URL(call.Endpoint.ServerURL)),
+				slog.String("host", redact.URLOrigin(call.Endpoint.ServerURL)),
 				redact.PathAttr("path", call.Path),
 				slog.Int("depth", depth),
 				slog.String("dispatch", dispatch),
@@ -1461,7 +1425,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			r.log.Log(r.ctx, failLevel, "api call response failure", slog.String("name", id),
 				slog.String("restaction_namespace", r.opts.RESTActionNamespace),
 				slog.String("restaction_name", r.opts.RESTActionName),
-				slog.String("host", redact.URL(call.Endpoint.ServerURL)),
+				slog.String("host", redact.URLOrigin(call.Endpoint.ServerURL)),
 				redact.PathAttr("path", call.Path),
 				slog.String("dispatch", "internal-rest-config"),
 				// diagnostic for #271. sa_dial is ENDPOINT PROVENANCE only: it
@@ -1514,7 +1478,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		depth := depthForLog(r.ctx, r.log, dictMu, dict)
 		r.log.Debug("api successfully resolved",
 			slog.String("name", id),
-			slog.String("host", redact.URL(call.Endpoint.ServerURL)),
+			slog.String("host", redact.URLOrigin(call.Endpoint.ServerURL)),
 			redact.PathAttr("path", call.Path),
 			slog.Int("depth", depth),
 			slog.String("dispatch", dispatch),
@@ -1581,7 +1545,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 				"api call response failure", slog.String("name", id),
 				slog.String("restaction_namespace", r.opts.RESTActionNamespace),
 				slog.String("restaction_name", r.opts.RESTActionName),
-				slog.String("host", redact.URL(call.Endpoint.ServerURL)),
+				slog.String("host", redact.URLOrigin(call.Endpoint.ServerURL)),
 				redact.PathAttr("path", call.Path),
 				slog.String("dispatch", "discovery"),
 				// diagnostic for #271 (C3 caveat). dispatchViaDiscovery uses the
@@ -1616,7 +1580,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		depth := depthForLog(r.ctx, r.log, dictMu, dict)
 		r.log.Debug("api successfully resolved",
 			slog.String("name", id),
-			slog.String("host", redact.URL(call.Endpoint.ServerURL)),
+			slog.String("host", redact.URLOrigin(call.Endpoint.ServerURL)),
 			redact.PathAttr("path", call.Path),
 			slog.Int("depth", depth),
 			slog.String("dispatch", dispatch),
@@ -1687,7 +1651,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		depth := depthForLog(r.ctx, r.log, dictMu, dict)
 		r.log.Debug("api successfully resolved",
 			slog.String("name", id),
-			slog.String("host", redact.URL(call.Endpoint.ServerURL)),
+			slog.String("host", redact.URLOrigin(call.Endpoint.ServerURL)),
 			redact.PathAttr("path", call.Path),
 			slog.Int("depth", depth),
 			slog.String("dispatch", dispatch),
@@ -1753,7 +1717,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		}
 		r.log.Log(gctx, FailureLogLevel(r.ctx, slog.LevelWarn, stageSiteTarget("stage.branchE", id, call.Path), branchEClass),
 			"branch-E SA-endpoint dial re-gated and failed closed",
-			slog.String("name", id), slog.String("host", redact.URL(call.Endpoint.ServerURL)), redact.PathAttr("path", call.Path),
+			slog.String("name", id), slog.String("host", redact.URLOrigin(call.Endpoint.ServerURL)), redact.PathAttr("path", call.Path),
 			slog.String("sa_regate_origin", rbac.SARegateOrigin(gctx)),
 			slog.String("sa_regate_trigger", rbac.SARegateTrigger(gctx)),
 			slog.String("sa_regate_scope", rbac.SARegateScope(gctx)),
@@ -1765,7 +1729,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		}
 		r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, msg, ownSample(msg), itemErr)
 		r.log.Debug("api resolved (branch-E SA-endpoint dial re-gated, fail-closed)",
-			slog.String("name", id), slog.String("host", redact.URL(call.Endpoint.ServerURL)),
+			slog.String("name", id), slog.String("host", redact.URLOrigin(call.Endpoint.ServerURL)),
 			redact.PathAttr("path", call.Path),
 			slog.String("dispatch", "branch-e-sa-regate-denied"))
 		return nil
@@ -1777,6 +1741,11 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 	// with D2 disabled, and the re-run sends it), and a sent write ends D2 for
 	// the rest of the resolve (stale_write_once.go).
 	if r.refuseWriteFromStalePass(gctx, sc, i) {
+		return nil
+	}
+	// #1870 — the same place for a call that needs a caller's token when there is
+	// no caller: it is not sent, neither without a token nor with snowplow's own.
+	if r.refuseWithoutCaller(gctx, sc, i) {
 		return nil
 	}
 	sc.sent.Add(1)
@@ -1913,7 +1882,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			errAttr,
 			slog.String("restaction_namespace", r.opts.RESTActionNamespace),
 			slog.String("restaction_name", r.opts.RESTActionName),
-			slog.String("host", redact.URL(call.Endpoint.ServerURL)),
+			slog.String("host", redact.URLOrigin(call.Endpoint.ServerURL)),
 			redact.PathAttr("path", call.Path),
 			// diagnostic for #271 — external/owned-fetch site. sa_dial is
 			// ENDPOINT PROVENANCE only: it reads the SAME marker the dial
@@ -2005,7 +1974,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 	depth := depthForLog(r.ctx, r.log, dictMu, dict)
 	r.log.Debug("api successfully resolved",
 		slog.String("name", id),
-		slog.String("host", redact.URL(call.Endpoint.ServerURL)),
+		slog.String("host", redact.URLOrigin(call.Endpoint.ServerURL)),
 		redact.PathAttr("path", call.Path),
 		slog.Int("depth", depth),
 	)
@@ -2053,9 +2022,9 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 	// stage's wall-clock is captured for cost attribution.
 	//
 	// Ship 0.30.193 — register the stage with the sink so workers'
-	// AccumulateContentServe / AccumulateMemoPopulate /
-	// AccumulateDefensive calls (called from concurrent goroutines
-	// inside the iterator errgroup) can accumulate into THIS
+	// AccumulateContentServe / AccumulateMemoPopulate calls (called
+	// from concurrent goroutines inside the iterator errgroup) can
+	// accumulate into THIS
 	// stage's struct. BeginStage takes a *PIPStageTiming pointer;
 	// recordStageTiming calls EndStage which COMMITS the in-flight
 	// stage to the sink's stages slice. A nil sink makes both
@@ -2070,9 +2039,8 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 			// commits the in-flight stage; Append is no longer
 			// invoked because the stage is already tracked under
 			// the sink's current pointer. The previously-set
-			// ElapsedMs / IteratorElapsedMs / ClusterListUsed /
-			// ClusterListDenyGate fields are captured by the
-			// EndStage copy.
+			// ElapsedMs / IteratorElapsedMs fields are captured by
+			// the EndStage copy.
 			r.pipTimingSink.EndStage()
 		}
 	}
@@ -2160,7 +2128,7 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 	// #723/#724 — the stage dials a credential snowplow holds (SA or the
 	// per-user clientconfig): the dial site's client never follows a redirect.
 	// #1017 — the same provenance is what targetsOwnCluster reads: marked once,
-	// on planCtx above, so the render, the collapse and the lazy register see
+	// on planCtx above, so the render and the lazy register see
 	// it as the dispatch does (gctx derives from provCtx below).
 	// #1283 — the stage's dials record which endpointRef they went through
 	// (r.stageRef: refuseStageEndpointRef set it for THIS stage).
@@ -2174,6 +2142,7 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 	// never an external/loopback ref, so the `!uafActive` guard is preserved
 	// EXACTLY — UAF is untouched by the #57 self-loopback arm.)
 	requesterBearer := false
+	var bearer stageToken // #1870
 	if !uafActive {
 		// The append fires iff the stage sets `exportJwt: true` OR the
 		// resolved endpoint is the same host as URL_SELF (a /call loopback
@@ -2188,11 +2157,13 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 		//
 		// #1530 — the DECISION first, then the token. A prewarm context
 		// carries a token SOURCE, not a token (loopbacktoken), and stageBearer
-		// asks it only here, for a stage the decision says carries a bearer,
-		// under this stage's own context: no other stage, and no work that
-		// makes no such call, ever waits for authn.
+		// asks it only here, for a stage that calls snowplow itself, under this
+		// stage's own context: no other stage, and no work that makes no such
+		// call, ever waits for authn. #1870 — whose token, and when the stage
+		// is not sent for want of one: no_caller.go.
 		if bearerAppendForStage(apiCall, ep, isSA) {
-			if accessToken := stageBearer(provCtx); accessToken != "" {
+			bearer = stageBearer(provCtx, parsedHostEqualsSelf(ep.ServerURL))
+			if accessToken := bearer.value; accessToken != "" {
 				requesterBearer = true
 				// 0.30.164: stage-local Headers — never write the user
 				// bearer back into the shared CR slice (the CR is marshaled
@@ -2273,7 +2244,9 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 	// own host (parsedHostEqualsSelf, the self-loopback predicate); on every
 	// other egress the header is stripped, even when the RESTAction itself sets
 	// it, so it never reaches an external endpoint. Stage-local copy.
-	apiCall = withBackgroundHopHeader(apiCall, cache.NonCustomerWriteOrigin(r.ctx) != "", parsedHostEqualsSelf(ep.ServerURL))
+	apiCall = withHopHeader(apiCall, cache.BackgroundHeader, cache.NonCustomerWriteOrigin(r.ctx) != "", parsedHostEqualsSelf(ep.ServerURL))
+	// #1870 egress — the same rule for the mark that the token is snowplow's own.
+	apiCall = withHopHeader(apiCall, cache.NoCallerHeader, bearer.own, parsedHostEqualsSelf(ep.ServerURL))
 	// Ship 0.30.121 R1 — the verbose wire-dump (httpcall's DumpResponse)
 	// is the single largest transient-memory consumer (~1.94 GiB
 	// alloc_space on the 50K bench: it stringifies every HTTP response
@@ -2283,15 +2256,14 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 	// collection LIST) and additionally gated on RESOLVER_VERBOSE_WIRE_DUMP
 	// (R1-b: an operator kill-switch, default off). See the worker below.
 	r.log.Debug("resolved endpoint for api call",
-		slog.String("name", id), slog.String("host", redact.URL(ep.ServerURL)),
+		slog.String("name", id), slog.String("host", redact.URLOrigin(ep.ServerURL)),
 		slog.Bool("uaf", uafActive))
 
 	// Build the per-stage call plan from the planned elements: request
-	// options + Ship D.5 cluster-list collapse + 0.30.92 lazy informer
-	// register (the stageTiming.ClusterList* fields are written inside). An
-	// empty tmp (every item refused) is C-3 (emptyPlan ran inside) — the
-	// orchestrator owns the recordStageTiming()+continue.
-	tmp := r.collapseOrFanoutPlan(provCtx, id, apiCall, ep, elems, &stageTiming)
+	// options + 0.30.92 lazy informer register. An empty tmp
+	// (every item refused) is C-3 (emptyPlan ran inside) — the orchestrator owns
+	// the recordStageTiming()+continue.
+	tmp := r.fanoutPlan(provCtx, id, apiCall, ep, elems)
 	st.planned(apiCall.DependsOn != nil && ptr.Deref(apiCall.DependsOn.Iterator, "") != "",
 		isSA || apiCall.EndpointRef == nil, len(tmp))
 	if len(tmp) == 0 {
@@ -2351,9 +2323,8 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 	itemErrs := newStageSlots(len(tmp))
 
 	// Ship 0.30.192 — record iterator fan-out cost. tmp slice
-	// length is the call count (1 after cluster-list collapse,
-	// N per-NS after the iterator path); iterStart anchors the
-	// wall-clock that g.Wait() closes below.
+	// length is the call count; iterStart anchors the wall-clock
+	// that g.Wait() closes below.
 	stageTiming.IteratorCalls = len(tmp)
 	iterStart := time.Now()
 
@@ -2386,6 +2357,7 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 		// requester bearer (exportJwt, the self-loopback) puts the requester on that
 		// dial all the same. Either way the answer can depend on who asked.
 		thirdPartyDial: !heldCred && !requesterBearer,
+		noCaller:       bearer.missing,
 	}
 
 	r.auditSkippedStage(sc)
@@ -2560,10 +2532,16 @@ func resolveStages(ctx context.Context, opts ResolveOptions) (map[string]any, *S
 	// #905 (#913 re-review) — the same classification marks the REQUEST's D2
 	// sink too (a nested resolve's write included), before any stage runs, so
 	// staleServeEligible refuses every later read of the request: a RESTAction
-	// that declares a write is never served stale content. The hold / withdraw
-	// / re-run machinery then only applies to a write first seen inside a
-	// nested resolve. ONE classification, both marks.
-	if declaredWriteStage(opts.Items) != "" {
+	// that declares a write is never served stale content. ONE classification,
+	// both marks.
+	//
+	// #943 — a write in a RESTAction this one resolves in-process counts as its
+	// own, and so does what cannot be known before it runs (nested_write.go):
+	// else an answer computed while the write was not due would be stored, and
+	// the call after it falls due would not send it. The hold / withdraw / re-run
+	// machinery (#905) then only applies when what the resolve reads has changed
+	// since the look ahead.
+	if declaredWriteStage(opts.Items) != "" || mayWriteNested(ctx, opts) {
 		cache.ExternalTouchedSinkFromContext(ctx).MarkDeclaredWrite()
 		cache.StaleServeSinkForWrite(ctx).NoteDeclaredWrite()
 	}
@@ -2681,9 +2659,9 @@ func resolveStages(ctx context.Context, opts ResolveOptions) (map[string]any, *S
 	}
 
 	// Ship 2a (0.30.209) — the per-serve removeManagedFields(dict) walk is
-	// GONE. managedFields is now stripped ONCE at the four item-
-	// materialisation sites (parseListEnvelope, validateClusterListShape,
-	// gateGetEnvelope, gateListEnvelope→parseListEnvelope), where the item
+	// GONE. managedFields is now stripped ONCE at the item-
+	// materialisation sites (parseListEnvelope, gateGetEnvelope,
+	// gateListEnvelope→parseListEnvelope), where the item
 	// map is still private. With the Ship 2a SHALLOW envelope, this walk
 	// delete(v, "managedFields") wrote the SHARED entry.Items maps in place,
 	// racing concurrent serves reads (the -race in
@@ -2946,9 +2924,8 @@ func lazyRegisterInnerCallPaths(ctx context.Context, log *slog.Logger, opts []ht
 // called at the end of Resolve. Ship 2a (0.30.209) removed it: with the
 // shallow envelope it wrote the shared entry.Items in place (a data
 // race), and managedFields is now stripped once at the item-
-// materialisation sites (stripManagedFields in apistage.go /
-// cluster_list.go). The function is intentionally deleted rather than
-// parked — feedback_no_park_broken_behind_flag.
+// materialisation sites (stripManagedFields in apistage.go). The function is
+// intentionally deleted rather than parked — feedback_no_park_broken_behind_flag.
 
 // k8sListGVR reports whether path is a Kubernetes collection LIST (an
 // apiserver path that names no object), and of which GVR (#674: the E6

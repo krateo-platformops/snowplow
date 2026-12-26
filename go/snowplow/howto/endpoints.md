@@ -31,7 +31,7 @@ It is stored as a Kubernetes [`Secret`](https://kubernetes.io/docs/concepts/conf
 | `certificate-authority-data` | `string (base64)` | Base64-encoded PEM CA certificate used to verify the remote server. | ❌ |
 | `client-certificate-data` | `string (base64)` | Base64-encoded PEM client certificate for mutual TLS authentication. | ❌ |
 | `client-key-data` | `string (base64)` | Base64-encoded PEM private key associated with the client certificate. | ❌ |
-| `debug` | `boolean` | Logs each request and response at `LOG_LEVEL=debug`: method, URL (no userinfo, query values redacted), status, and which headers are present (`Authorization`, `Cookie`, `Content-Type`, … named, others counted) but never a header value; a request body is logged as its length and a keyed digest, a response body as its declared length; client certificates never appear (#1112). | ❌ |
+| `debug` | `boolean` | Logs each request and response at `LOG_LEVEL=debug`: method, scheme, host and port of the URL, status, and which headers are present (`Authorization`, `Cookie`, `Content-Type`, … named, others counted) but never a header value; a request body is logged as its length and a keyed digest, a response body as its declared length; client certificates never appear (#1112). | ❌ |
 | `insecure` | `boolean` | If `true`, disables TLS certificate verification. | ❌ |
 | `aws-access-key` | `string` | AWS access key id — enables AWS SigV4 request signing. | ❌ |
 | `aws-secret-key` | `string` | AWS secret access key (SigV4 signing). | ❌ |
@@ -70,6 +70,9 @@ stringData:
 ## Behavior Summary
 
 - `server-url` is mandatory; a missing value yields the verbatim error `missed required attribute for endpoint: server-url`
+- `server-url` must be an absolute `http` or `https` URL with a host, without spaces or line breaks
+- `proxy-url` must be an `http`, `https` or `socks5` URL with a host and without a path, query, fragment, spaces or line breaks; a `/` at the end is fine, and a `/`, `?` or `#` in the user name or password must be escaped (`%2F`, `%3F`, `%23`)
+- otherwise nothing is sent and the stage's error names the setting
 - certificates and keys are expected to be base64-encoded, not raw PEM blocks
 - when `insecure` is `true`, the TLS client skips server certificate validation
 - if both `client-certificate-data` and `client-key-data` are present, mutual TLS is enabled

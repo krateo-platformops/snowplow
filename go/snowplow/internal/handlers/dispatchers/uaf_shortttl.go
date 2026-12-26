@@ -151,7 +151,7 @@
 //                            load-bearing.
 //
 // OUT OF SCOPE BY DESIGN:
-//   - apistage.go / cluster_list.go — CacheEntryClassApistage, keyed by
+//   - apistage.go — CacheEntryClassApistage, keyed by
 //     contentKeyInputs(gvr, ns, name): IDENTITY-FREE shared substrate, the raw
 //     pre-refilter apiserver envelope. Its staleness is DATA-plane (an informer
 //     dirty-mark on the watched GVR invalidates it), NOT RBAC-refilter-output
@@ -193,7 +193,7 @@
 // keeps scripts/check_resolved_entry_put_sites.sh's every-site-decides rule
 // intact. The other TTLOverride users keep their own bound AND their keep-warm
 // exclusion, decided from their own reasons: the catalog-unservable backstop
-// (apistage/cluster_list) and the external-widget TTL (external_ttl.go) use the
+// (apistage) and the external-widget TTL (external_ttl.go) use the
 // bound AS their freshness mechanism, and a keep-warm refresh would reset
 // CreatedAt and defeat it.
 

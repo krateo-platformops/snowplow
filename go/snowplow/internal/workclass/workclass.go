@@ -77,7 +77,7 @@ const (
 	Comparator
 	// FillBG is detached fill work no user waits on: a known-stale demand
 	// revalidation, a stale-serve debt refill or dependent replace, a stale
-	// retry chain attempt, and a cluster-list async populate a customer started.
+	// retry chain attempt.
 	FillBG
 
 	numClasses

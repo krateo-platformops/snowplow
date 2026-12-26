@@ -225,6 +225,24 @@ func reseedBackgroundFromHeaders(req *http.Request) *http.Request {
 	return req.WithContext(cache.WithBackgroundHop(req.Context()))
 }
 
+// reseedNoCallerFromHeaders is the ingest half of the #1870 self-loopback rule: a
+// stage that calls snowplow's own /call with snowplow's own token sends
+// cache.NoCallerHeader: 1, and this hop then does not send a stage that would
+// forward it to another server (restactions/api stageBearer).
+//
+// Trust rule: reseedBackgroundFromHeaders'. The mark only restricts, so it is
+// honoured on any request with a snowplow-validated identity; a user forging it
+// withholds only their own token. Any value but "1" is ignored.
+func reseedNoCallerFromHeaders(req *http.Request) *http.Request {
+	if req == nil || req.Header.Get(cache.NoCallerHeader) != "1" || cache.NoCallerHop(req.Context()) {
+		return req
+	}
+	if _, err := xcontext.UserInfo(req.Context()); err != nil {
+		return req
+	}
+	return req.WithContext(cache.WithNoCallerHop(req.Context()))
+}
+
 // reseedNestedGuardsFromHeaders re-installs the depth counter + ancestor set from
 // the inbound X-Snowplow-* headers onto ctx — but ONLY when isTrustedSelfLoopback.
 // Returns ctx unchanged for an untrusted request (headers ignored). The parse

@@ -132,7 +132,7 @@ func TestIssue819_SeedDeadlineRelease_EpochSettledBeforeReady(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
-	_ = phase1WarmupWith(ctx, rw, lister, resolver, nil, nil, seed, nil)
+	_ = phase1WarmupWith(ctx, rw, lister, resolver, nil, seed, nil)
 
 	if !cache.IsPhase1Done() {
 		t.Fatal("precondition: the deadline release must flip phase 1")

@@ -12,8 +12,8 @@ import (
 // The repeat that made this necessary is plumbing's: xcontext.WithLogger stamps
 // "traceId" on whatever logger it is given (plumbing context/context.go:91),
 // one that already carries it included. A context's logger reaches it again
-// whenever a site carries that logger into a new context (cluster_list.go's
-// async populate, resolve_populate.go's learned representative), as plumbing's
+// whenever a site carries that logger into a new context (resolve_populate.go's
+// learned representative), as plumbing's
 // use.Logger did on every authenticated request before #1199
 // (server/use/logger.go:39, the 1.12.56 line's "traceId,user,traceId"). A
 // logger does not say which keys it carries, so a site cannot tell that its

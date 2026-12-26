@@ -46,7 +46,10 @@ type PutGateEffects struct {
 	// memo key folds the username and groups, so a hitter IS that identity, but its
 	// cell is shared all the same.
 	RequesterIdentity bool
-	UAF               int64
+	// CallerMissing (#1870): a stage was not sent for want of a caller's token (also
+	// counted in External).
+	CallerMissing bool
+	UAF           int64
 	// Access (#1730): access-stage touches (a caller-specific RBAC verdict in the
 	// body). A memo hit replays them so an identity-free Put still declines.
 	Access int64
@@ -132,6 +135,7 @@ func (c *PutGateCapture) Effects() PutGateEffects {
 		ExternalThirdParty: c.external.thirdParty.Load(),
 		DeclaredWrite:      c.external.DeclaredWrite(),
 		RequesterIdentity:  c.external.RequesterIdentity(),
+		CallerMissing:      c.external.CallerMissing(),
 		UAF:                c.uaf.Count(),
 		Access:             c.access.Count(),
 		StartedIncomplete:  c.external.StartedIncomplete(),
@@ -180,6 +184,9 @@ func (e PutGateEffects) Replay(ctx context.Context) {
 		}
 		if e.RequesterIdentity {
 			cur.requesterIdentity.Store(true)
+		}
+		if e.CallerMissing {
+			cur.callerMissing.Store(true)
 		}
 		if e.StartedIncomplete {
 			cur.startedIncomplete.Store(true)

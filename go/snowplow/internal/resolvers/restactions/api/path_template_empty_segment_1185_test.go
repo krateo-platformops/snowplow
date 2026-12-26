@@ -528,41 +528,6 @@ func TestIssue1185_RealPortalStages(t *testing.T) {
 	}
 }
 
-// The cluster-list probe reads a refused path as "not a list this element would
-// read", never as a jq error: #1128 mutant R9 had no arm on either side.
-func TestIssue1185_TheProbeCountsAJQErrorAndNotARefusal(t *testing.T) {
-	const tmpl = `${ "/apis/g.io/v1/namespaces/" + .ns + "/things" }`
-	for name, el := range map[string]any{
-		"an empty value":    map[string]any{"ns": ""},
-		"a null value":      map[string]any{"ns": nil},
-		"an absent value":   map[string]any{},
-		"a value with '/'":  map[string]any{"ns": "a/b"},
-		"a dot-dot segment": map[string]any{"ns": ".."},
-	} {
-		t.Run(name, func(t *testing.T) {
-			before := NondialJQErrorByReason(nondialClusterListGVRProbe)
-			if gvr, _, ok := clusterListElementTarget(tmpl, el); ok {
-				t.Fatalf("a refused element probed as a list of %v", gvr)
-			}
-			if d := NondialJQErrorByReason(nondialClusterListGVRProbe) - before; d != 0 {
-				t.Fatalf("a refused element moved the jq-error counter by %d", d)
-			}
-		})
-	}
-
-	before := NondialJQErrorByReason(nondialClusterListGVRProbe)
-	if _, _, ok := clusterListElementTarget(`${ "/apis/g.io/v1/namespaces/" + (1 | error) + "/things" }`, map[string]any{}); ok {
-		t.Fatal("a jq error probed as a list")
-	}
-	if d := NondialJQErrorByReason(nondialClusterListGVRProbe) - before; d != 1 {
-		t.Fatalf("a jq error moved the counter by %d, want 1", d)
-	}
-
-	if gvr, _, ok := clusterListElementTarget(tmpl, map[string]any{"ns": "demo"}); !ok || gvr.Resource != "things" {
-		t.Fatalf("a clean element: %v ok=%v", gvr, ok)
-	}
-}
-
 // Inspect (#504) asks for the read-set before any value exists, so every value
 // is empty. A refusal is the #288 class, so the stage still enumerates from its
 // template: a by-name read is `get` on that resource. Rendered, the same stage

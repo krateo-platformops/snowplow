@@ -41,12 +41,15 @@ import (
 	"github.com/krateo-platformops/plumbing/env"
 	"github.com/krateo-platformops/plumbing/kubeutil"
 	"github.com/krateo-platformops/snowplow/internal/otelresource"
+	"github.com/krateo-platformops/snowplow/internal/redact"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -248,4 +251,26 @@ func WrapTransport(rt http.RoundTripper) http.RoundTripper {
 		return rt
 	}
 	return otelhttp.NewTransport(rt)
+}
+
+// WrapEndpointTransport is WrapTransport for a request to an endpoint a
+// RESTAction names: its span's url.full is the origin only (scheme, host and
+// port).
+func WrapEndpointTransport(rt http.RoundTripper) http.RoundTripper {
+	if !Enabled() || rt == nil {
+		return rt
+	}
+	return WrapTransport(originSpan{rt})
+}
+
+// originSpan runs inside otelhttp's transport, where the request's context
+// carries the client span and url.full is already on it: the last value set for
+// a key is the one exported.
+type originSpan struct{ next http.RoundTripper }
+
+func (o originSpan) RoundTrip(req *http.Request) (*http.Response, error) {
+	if span := trace.SpanFromContext(req.Context()); span.IsRecording() {
+		span.SetAttributes(attribute.String("url.full", redact.URLOrigin(req.URL.String())))
+	}
+	return o.next.RoundTrip(req)
 }

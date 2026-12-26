@@ -430,7 +430,11 @@ func resolveAndPopulateL1(ctx context.Context, inputs cache.ResolvedKeyInputs, s
 	rctx, stageOutcomes := restactionsapi.WithStageOutcomes(rctx)
 
 	encoded, err := resolveOnceFn(rctx, inputs)
-	if err != nil {
+	// #1870 — an error of a re-resolve that did not send a stage for want of a
+	// caller's token is answered by the verdict below (a permanent decline: the
+	// prior cell is evicted), not by a retry, which would have no caller either.
+	callerMissing := extTouchedSink.CallerMissing()
+	if err != nil && !callerMissing {
 		// 1.12.5 / #187 (i) — a self-object 404 is NOT evicted here. It is
 		// wrapped as cache.ErrSelfObjectGone and RETURNED, so the refresher
 		// requeues it; the eviction happens at the DROP point, once the full
@@ -460,7 +464,7 @@ func resolveAndPopulateL1(ctx context.Context, inputs cache.ResolvedKeyInputs, s
 		return fmt.Errorf("resolveAndPopulateL1 %s/%s: %w",
 			inputs.CacheEntryClass, inputs.Name, err)
 	}
-	if encoded == nil {
+	if encoded == nil && !callerMissing {
 		// The seam declined to resolve without an error — today the two
 		// RAFullList sentinels (no status produced; the empty-full guard while
 		// its informer is still syncing). Skip-to-TTL for THIS dequeue, not an

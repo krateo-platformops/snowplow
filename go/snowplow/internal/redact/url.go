@@ -135,6 +135,22 @@ func URL(raw string) string {
 	return out
 }
 
+// URLOrigin is the scheme, host and port of an absolute URL, and nothing else of
+// it: the rendering of an endpoint's URL in a log line, an error or a span. It
+// reads URL's output, so whatever URL refuses to render it refuses too; a URL
+// without a scheme or a host is URLUnparseable, "" is "".
+func URLOrigin(raw string) string {
+	safe := URL(raw)
+	if safe == "" || safe == URLUnparseable {
+		return safe
+	}
+	u, err := url.Parse(safe)
+	if err != nil || u.Scheme == "" || u.Hostname() == "" {
+		return URLUnparseable
+	}
+	return u.Scheme + "://" + u.Host
+}
+
 // pathOrigin is the placeholder origin Path renders a reference on. .invalid
 // is reserved (RFC 2606): it names no host.
 const pathOrigin = "https://path.redact.invalid"

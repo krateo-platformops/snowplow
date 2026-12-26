@@ -30,7 +30,7 @@ const ClientCanceledReason = "client_canceled"
 // request's context, that its client went away. A deadline is not a
 // cancellation.
 func RequestCanceled(ctx context.Context) bool {
-	return ctx != nil && errors.Is(ctx.Err(), context.Canceled)
+	return pagebudget.CallerLeft(ctx) != nil
 }
 
 // ClientCanceled reports that err is ctx's cancellation: a context.Canceled in

@@ -73,7 +73,7 @@ func TestS523_ParseErrorLosesTheCredentialAndKeepsTheReason(t *testing.T) {
 }
 
 // TestS523_TransportErrorLosesAQueryTokenTheStdlibKeeps is the second class, and
-// the one that shows why reusing redact.URL beats net/http's own measure.
+// the one that shows why reusing redact.URLOrigin beats net/http's own measure.
 //
 // net/http wraps a transport failure in a url.Error whose URL went through its
 // stripPassword, which replaces the PASSWORD and keeps the userinfo USERNAME and
@@ -96,13 +96,13 @@ func TestS523_TransportErrorLosesAQueryTokenTheStdlibKeeps(t *testing.T) {
 	got := ErrorURL(err).Error()
 	if strings.Contains(got, s523Token) {
 		t.Errorf("#523 CREDENTIAL LEAK: the QUERY token survived ErrorURL — the stdlib's stripPassword does not "+
-			"touch a query, which is the whole reason this re-renders through redact.URL: %q", got)
+			"touch a query, which is the whole reason this re-renders through redact.URLOrigin: %q", got)
 	}
 	if strings.Contains(got, s523User) {
 		t.Errorf("#523: the userinfo USER survived: %q", got)
 	}
-	// The diagnostic: the host, the key name, the verb and the reason all stay.
-	for _, want := range []string{"Get", "apiserver.example:6443", "token=", "connection refused"} {
+	// The diagnostic: the origin, the verb and the reason all stay.
+	for _, want := range []string{`Get "https://apiserver.example:6443": `, "connection refused"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("#523: %q was lost from the diagnostic: %q", want, got)
 		}
@@ -246,7 +246,7 @@ func TestS523_NoCredentialSurvivesOverAShapeCorpus(t *testing.T) {
 }
 
 // TestS523_ACredentialFreeURLStillRendersInClear is the cost side, asserted so a
-// future tightening of redact.URL cannot quietly turn every error into
+// future tightening of redact.URLOrigin cannot quietly turn every error into
 // "<unparseable>" and still pass the leak arms above.
 func TestS523_ACredentialFreeURLStillRendersInClear(t *testing.T) {
 	err := &url.Error{
@@ -255,7 +255,7 @@ func TestS523_ACredentialFreeURLStillRendersInClear(t *testing.T) {
 		Err: errors.New("context deadline exceeded"),
 	}
 	got := ErrorURL(err).Error()
-	for _, want := range []string{"Get", "apiserver.example:6443", "/base", "context deadline exceeded"} {
+	for _, want := range []string{`Get "https://apiserver.example:6443": `, "context deadline exceeded"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("#523: a credential-free URL must still render; %q is missing from %q", want, got)
 		}

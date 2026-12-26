@@ -33,7 +33,8 @@ new OTLPTraceExporter({
 |---|---|---|
 | body | 512 KiB, with or without `Content-Length` | `413` |
 | spans per request | 512 | `413` |
-| attributes per span | 64 sent (at most 6 are forwarded, on `krateo.widget.fetch` and `krateo.page.ready`; see the allowlist; the rest are dropped) | `413` |
+| attributes per span | 64 sent (at most 6 are forwarded, on `krateo.widget.fetch`, `krateo.page.ready` and `krateo.widget.read.loop`; see the allowlist; the rest are dropped) | `413` |
+| elements of a list value (`arrayValue`) | 8, plain strings only | the request is accepted; the list is dropped whole and counted |
 | resource attributes | 64 | `413` |
 | resource spans / scope spans per request | 16 / 64 | `413` |
 | a key repeated within any JSON object | refused | `400` |
@@ -55,7 +56,7 @@ new OTLPTraceExporter({
 Everything not listed here is dropped. Nothing is forwarded as sent: the payload is rebuilt from the fields below.
 
 - **Resource:** `service.name` must be exactly `krateo-frontend`. Any other value drops the whole resource's spans. No other resource attribute is forwarded: the forwarded resource carries `service.name=krateo-frontend` only. Scope is set by snowplow to `snowplow/rum-ingest`.
-- **Span names:** `krateo.page.load`, `krateo.composition.open`, `krateo.form.submit`, `krateo.page.publish`, `krateo.widget.fetch` ("the first five" below), `krateo.page.ready`, `krateo.agentiko.claim.unbacked`, `krateo.agentiko.a2a`. A name matches exactly (case, whitespace and suffixes included). Any other name is dropped.
+- **Span names:** `krateo.page.load`, `krateo.composition.open`, `krateo.form.submit`, `krateo.page.publish`, `krateo.widget.fetch` ("the first five" below), `krateo.page.ready`, `krateo.agentiko.claim.unbacked`, `krateo.agentiko.a2a`, `krateo.widget.read.loop`. A name matches exactly (case, whitespace and suffixes included). Any other name is dropped.
 - **Span fields kept:**
   - `traceId`, `spanId`, `parentSpanId`, as hex, the OTLP/JSON encoding;
   - `kind`;
@@ -67,7 +68,7 @@ Everything not listed here is dropped. Nothing is forwarded as sent: the payload
 
 | key | on spans | allowed values |
 |---|---|---|
-| `http.route` | the first five, `krateo.page.ready` and `krateo.agentiko.a2a` (not `krateo.agentiko.claim.unbacked`) | on `krateo.widget.fetch`: exactly one of snowplow's registered routes. On the page-level spans, `krateo.page.ready` and `krateo.agentiko.a2a`: a route **template** (`/compositions/{namespace}/{name}`) that starts with `/`, uses only `A-Z a-z 0-9 / _ . : { } -`, is at most 256 characters, and has no segment of 24 characters or more and no JWT-shaped segment; a query string, fragment or `%`-escape fails the character check. See the contract below. |
+| `http.route` | the first five, `krateo.page.ready`, `krateo.agentiko.a2a` and `krateo.widget.read.loop` (not `krateo.agentiko.claim.unbacked`) | on `krateo.widget.fetch`: exactly one of snowplow's registered routes. On the page-level spans, `krateo.page.ready`, `krateo.agentiko.a2a` and `krateo.widget.read.loop`: a route **template** (`/compositions/{namespace}/{name}`) that starts with `/`, uses only `A-Z a-z 0-9 / _ . : { } -`, is at most 256 characters, and has no segment of 24 characters or more and no JWT-shaped segment; a query string, fragment or `%`-escape fails the character check. See the contract below. |
 | `http.request.method` | the first five and `krateo.agentiko.a2a` | on the first five: `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS` (upper case). On `krateo.agentiko.a2a`: exactly `POST` (`stringValue`). |
 | `http.response.status_code` | the first five and `krateo.agentiko.a2a` | an integer from 100 to 599 (`intValue`) |
 | `krateo.interaction.abandoned` | `krateo.composition.open`, `krateo.form.submit`, `krateo.page.publish`, `krateo.page.ready` only | exactly `true` (`boolValue`). See below. |
@@ -78,9 +79,11 @@ Everything not listed here is dropped. Nothing is forwarded as sent: the payload
 | `krateo.agentiko.claim.family` | `krateo.agentiko.claim.unbacked` only | a string (`stringValue`) matching `^[a-z][a-z0-9_]{0,31}$`. See below. |
 | `krateo.agentiko.claim.outcome` | `krateo.agentiko.claim.unbacked` only | a string (`stringValue`) matching `^[a-z][a-z0-9_]{0,31}$`. See below. |
 | `krateo.a2a.method` | `krateo.agentiko.a2a` only | exactly one of `message/stream`, `message/send`, `tasks/get`, `tasks/resubscribe` (`stringValue`). See below. |
-| `krateo.widget.resource` | `krateo.widget.fetch` only | the widget plural from the `/call` URL (for example `tables`): a DNS-1123 label (`stringValue`; lower-case `a-z 0-9 -`, starts and ends alphanumeric, at most 63 characters) AND a plural snowplow's own informer cache serves widgets for. See below. |
-| `krateo.widget.namespace` | `krateo.widget.fetch` only | the widget's namespace: a DNS-1123 label, as above, kept only with the two other widget keys and only when that widget is in snowplow's informer cache. See below. |
-| `krateo.widget.name` | `krateo.widget.fetch` only | the widget's name: a DNS-1123 subdomain (`stringValue`; dot-separated labels as above, at most 253 characters in all), kept on the same terms as the namespace. See below. |
+| `krateo.read_loop.params` | `krateo.widget.read.loop` only | one list (`arrayValue`) of at most 8 strings (`stringValue`), each matching `^[A-Za-z][A-Za-z0-9_.-]{0,63}$`, sorted, each once; it may be empty. Kept whole or dropped whole. See below. |
+| `krateo.read_loop.changes` | `krateo.widget.read.loop` only | an integer from 1 to 25 (`intValue`). See below. |
+| `krateo.widget.resource` | `krateo.widget.fetch` and `krateo.widget.read.loop` only | the widget plural from the `/call` URL (for example `tables`): a DNS-1123 label (`stringValue`; lower-case `a-z 0-9 -`, starts and ends alphanumeric, at most 63 characters) AND a plural snowplow's own informer cache serves widgets for. See below. |
+| `krateo.widget.namespace` | `krateo.widget.fetch` and `krateo.widget.read.loop` only | the widget's namespace: a DNS-1123 label, as above, kept only with the two other widget keys and only when that widget is in snowplow's informer cache. See below. |
+| `krateo.widget.name` | `krateo.widget.fetch` and `krateo.widget.read.loop` only | the widget's name: a DNS-1123 subdomain (`stringValue`; dot-separated labels as above, at most 253 characters in all), kept on the same terms as the namespace. See below. |
 
 ### `krateo.widget.resource`, `.namespace`, `.name`: bounded by snowplow's own configuration
 
@@ -139,6 +142,33 @@ What snowplow does with each attribute:
 | a count that is negative, above 10000, sent as a `stringValue` or a `doubleValue`, or with any other member beside its `intValue`; `krateo.page.widgets_errored` above `krateo.page.widgets`; one count sent without the other | **both** counts are left out, each one sent is counted in `snowplow_rum_ingest_attributes_dropped_total`; the span is still forwarded |
 | any other key on this span (`http.request.method`, `http.response.status_code`, `enduser.id`, …); `krateo.navigation.type`, `krateo.page.widgets`, `krateo.page.widgets_errored` or `krateo.page.incomplete` on any other span | dropped and counted; the span is still forwarded |
 
+### `krateo.widget.read.loop`: the frontend contract
+
+Agreed with the frontend on 2026-12-22 (#1913; frontend 1.8.235). The portal emits it when it stops a widget that kept changing its own read. It is sent once per widget and page visit, also after "Try again". It is counted, not timed.
+
+- **Attributes:** `http.route`, `krateo.read_loop.params`, `krateo.read_loop.changes`, `krateo.widget.resource`, `krateo.widget.namespace` and `krateo.widget.name`, and **nothing else**. No parameter value, URL, user or session. The three widget keys may be missing.
+- **Status:** the portal always sends `ERROR`. snowplow forwards the status code as sent, as on every span, and does not check it. The status message, the events and the links are never forwarded.
+- **Values:**
+  - `http.route`: the pattern the portal router matched, with the template check of the page-level spans.
+  - `krateo.read_loop.params`: the **names** of the page parameters that alternated (`month`, `range`, `status`), as one list of strings. Sorted means by byte value, so upper case comes before lower case, as JavaScript's `sort()` does.
+  - `krateo.read_loop.changes`: how often the read changed before the portal stopped it, an `intValue` from 1 to 25.
+  - the widget keys: the same shape check and the same check against snowplow's informers as on `krateo.widget.fetch`.
+
+What snowplow does with each attribute:
+
+| sent | result |
+|---|---|
+| the values above, an empty list included | forwarded as sent |
+| a list with more than 8 names, a name that does not match the pattern, names out of order, a name twice, an element that is not exactly one `stringValue`, a list inside the list, or any other member beside the `arrayValue` | the **whole list** is dropped, counted once in `snowplow_rum_ingest_attributes_dropped_total` and once in `snowplow_rum_ingest_read_loop_params_dropped_total`; the span is still forwarded |
+| a change count outside 1 to 25, or not exactly an `intValue`; any other key | dropped and counted in `snowplow_rum_ingest_attributes_dropped_total`; the span is still forwarded |
+| `krateo.read_loop.*` on any other span | dropped and counted there; the span is still forwarded |
+
+- **Why the whole list:** the portal filters, sorts and cuts the list before it sends it. A list that fails was not built that way, and a list with one name taken out would read as the complete answer.
+- **What the check cannot see:** a page's chart chooses the parameter names, so there is no fixed set to compare them with. A name shaped like a person's name, or like a short opaque token, passes. (A signed JWT does not: it is longer than 64 characters.) That names are sent and never values is the portal's guarantee.
+- **Do not use the names as a metric dimension:** their number is not bounded by anything in the cluster.
+- **It is not an interaction.** An SLI that counts every span of this ingest counts each read loop as one failed call, because it has status `ERROR` and no `http.response.status_code`. It must be left out of availability and error-rate figures and counted on its own. The platform's collector does that from otel-collector-daemonset 0.1.60. **Install otel-collector-daemonset 0.1.60 or later BEFORE this snowplow version.** Otherwise each read loop counts as a failed call.
+- **How many can arrive:** "once per page visit" is the portal's rule. snowplow does not check it: a client that repeats the span meets the limits above, like any other span.
+
 ### `krateo.agentiko.claim.unbacked`: the frontend contract
 
 Agreed with the frontend session on 2026-11-09 (Diego's decision to accept it). The portal emits it for an agentiko claim that is not backed.
@@ -186,7 +216,7 @@ Diego's ruling (2026-10-30, #1020 F3): **exact where possible, trust the rest.**
 | span | what `http.route` must be | what snowplow checks |
 |---|---|---|
 | `krateo.widget.fetch` | the **snowplow route** the widget called: `/call`, `/call/read`, `/export`, … with no query string | **Exact:** the route must be one of snowplow's own registered routes, looked up on snowplow's live routing table (never a hand-written list). Anything else is dropped and counted in `snowplow_rum_ingest_widget_routes_unregistered_total` |
-| `krateo.page.load`, `krateo.page.ready`, `krateo.composition.open`, `krateo.form.submit`, `krateo.page.publish` | the **pattern your router matched**, e.g. `/compositions/:namespace/:name` or `/compositions/{namespace}/{name}` | **Trusted as sent,** with today's checks: no query string, fragment, escape or space; no segment of 24+ characters; no JWT-shaped segment |
+| `krateo.page.load`, `krateo.page.ready`, `krateo.composition.open`, `krateo.form.submit`, `krateo.page.publish`, `krateo.widget.read.loop` | the **pattern your router matched**, e.g. `/compositions/:namespace/:name` or `/compositions/{namespace}/{name}` | **Trusted as sent,** with today's checks: no query string, fragment, escape or space; no segment of 24+ characters; no JWT-shaped segment |
 
 **Never send `location.pathname`.** Send the router's matched pattern.
 - **Why:** a concrete path such as `/compositions/team-a/prod-db` carries names.
@@ -218,6 +248,7 @@ They are on `/debug/vars` as `snowplow_rum_ingest`, and over OTLP:
 | `snowplow_rum_ingest_requests_total` | `accepted`, `dropped_auth`, `dropped_size`, `dropped_rate`, `dropped_content_type`, `dropped_malformed`, `dropped_busy` |
 | `snowplow_rum_ingest_spans_total` | `accepted`, `dropped_service`, `dropped_name`, `dropped_invalid`, `forwarded`, `forward_failed`, `forward_overflow`, `forward_rate_limited` |
 | `snowplow_rum_ingest_attributes_dropped_total` | (none) |
-| `snowplow_rum_ingest_widget_routes_unregistered_total` | (none): `krateo.widget.fetch` routes that are not a snowplow route (a subset of the above) |
+| `snowplow_rum_ingest_widget_routes_unregistered_total` | (none): `krateo.widget.fetch` routes that are not a snowplow route (a subset of `attributes_dropped`) |
+| `snowplow_rum_ingest_read_loop_params_dropped_total` | (none): `krateo.widget.read.loop` parameter lists that break the contract (a subset of `attributes_dropped`). Not zero means the frontend sends a list its contract does not allow. |
 
 No audit event is written: this is telemetry, not a mutation.

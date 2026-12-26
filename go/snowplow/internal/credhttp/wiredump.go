@@ -16,7 +16,7 @@ package credhttp
 // builder hands plumbing a copy with Debug cleared (WithoutPlumbingWireDump),
 // and an endpoint that asks for the dump gets WireDump instead, outermost on its
 // client. WireDump logs metadata only:
-//   - the method and the URL through redact.URL (no userinfo, no query values);
+//   - the method and the URL through redact.URLOrigin (scheme, host and port);
 //   - which headers are present, never a header VALUE: each header of
 //     wireDumpNamedHeaders that is set is named (Authorization, Cookie,
 //     Content-Type, Location, ...), and every other header is counted. No value
@@ -101,7 +101,7 @@ func (t *wireDump) RoundTrip(req *http.Request) (*http.Response, error) {
 	log := xcontext.Logger(req.Context())
 	log.Debug("request details",
 		slog.String("method", req.Method),
-		slog.String("url", redact.URL(req.URL.String())),
+		slog.String("url", redact.URLOrigin(req.URL.String())),
 		slog.Any("headers", dumpHeaders(req.Header)),
 		slog.String("body", requestBodySummary(req)))
 	resp, err := next.RoundTrip(req)

@@ -1,8 +1,8 @@
 package api
 
 // issue1011_sites_test.go — #1011: every read optimisation serves a call only
-// when its verb is a plain GET (isPlainGet). The collapse arms are in
-// issue1011_collapse_verb_test.go; these pin the other serve sites that had no
+// when its verb is a plain GET (isPlainGet). The iterator arms are in
+// issue1011_write_iterator_test.go; these pin the other serve sites that had no
 // arm of their own (a logic mutation removing each gate survived the whole
 // package before them):
 //   C  the content cell: a write to a path whose content cell is warm is sent

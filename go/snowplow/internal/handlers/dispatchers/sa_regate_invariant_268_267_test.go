@@ -15,14 +15,13 @@
 // is the companion tripwire: it fails if a producer is added/removed/moved, forcing
 // a new row here. Census = enforced-in-CI; this table = the verified classification.
 //
-// TWO producers are covered ELSEWHERE, not re-driven here:
+// ONE producer is covered ELSEWHERE, not re-driven here:
 //   - the refresher rctx (resolve_populate.go builds it; resolveOnceProd:496 stamps
 //     WithBackgroundResolve): its BackgroundResolve is the LOAD-BEARING case (a REAL
 //     per-user representative → !ServesUnnarrowed). It is exercised end-to-end by
 //     TestRefresherLeak_Site3_DispatchCR_ServedUnderSA (sa_serve_refresher_leak_268_test.go),
 //     which drives the real resolveAndPopulateL1→resolveOnceProd→objects.Get and
 //     TRIPS if line 496 is dropped (the denied RA is then served under the SA rc).
-//   - cluster_list's populateCtx (async, package api): ServesUnnarrowed via no-UserInfo.
 
 package dispatchers
 
