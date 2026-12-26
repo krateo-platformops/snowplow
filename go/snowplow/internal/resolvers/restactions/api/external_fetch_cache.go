@@ -63,6 +63,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"expvar"
+	"math"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -140,13 +141,20 @@ func sharedExternalFetch(ctx context.Context, opts httpcall.RequestOptions) (*re
 }
 
 func (c *externalFetchCache) do(ctx context.Context, opts httpcall.RequestOptions) (*response.Status, []byte, string, error) {
+	ctx = withAnswerBound(ctx)
+	bound := answerBoundFrom(ctx)
 	if cache.Disabled() {
-		return c.fetch(ctx, opts, toJSONBytes, nil)
+		return c.fetch(ctx, opts, func(ct string, dat []byte) ([]byte, error) {
+			if err := checkConversion(bound, ct, dat); err != nil {
+				return nil, err
+			}
+			return toJSONBytes(ct, dat)
+		}, nil)
 	}
 	// Which request on the wire answered this fetch, when another reader's
 	// did: the fetch's span is linked to it (external_fetch_flight.go).
 	ctx, by := withExternalAnsweredBy(ctx)
-	st, body, ct, err := c.fetch(ctx, opts, c.convert, c.share(ctx, opts))
+	st, body, ct, err := c.fetch(ctx, opts, func(ct string, dat []byte) ([]byte, error) { return c.convert(bound, ct, dat) }, c.share(ctx, opts))
 	linkAnsweringRequest(ctx, by)
 	return st, body, ct, err
 }
@@ -154,21 +162,31 @@ func (c *externalFetchCache) do(ctx context.Context, opts httpcall.RequestOption
 // convert is toJSONBytes memoised by content: the body's bytes are looked up by
 // sha256(mode ‖ bytes), converted on a miss (single-flight per key), and stored
 // when they converted cleanly. A valid-JSON body under a non-YAML content type
-// is toJSONBytes' own pass-through — returned as-is, not memoised.
-func (c *externalFetchCache) convert(ct string, dat []byte) ([]byte, error) {
+// is toJSONBytes' own pass-through — returned as-is, not memoised. A body whose
+// conversion needs more than bound is refused before it, by each caller for
+// itself (answer_size.go); one that is converted already needs none. Whether it has
+// an alias is the same for all callers with a bound, so it is looked for once, in
+// the shared conversion. The refusal is not stored.
+func (c *externalFetchCache) convert(bound int64, ct string, dat []byte) ([]byte, error) {
 	yamlMode := isYAMLContentType(ct)
 	if !yamlMode && json.Valid(dat) {
 		return dat, nil
 	}
-	key := externalContentKeyOf(yamlMode, dat)
+	key := externalContentKeyOf(yamlMode, bound != math.MaxInt64, dat)
 	if out := c.lookup(key); out != nil {
 		c.convertHits.Add(1)
 		return out, nil
+	}
+	if err := checkSize(bound, dat); err != nil {
+		return nil, err
 	}
 	v, err, _ := c.converting.Do(string(key[:]), func() (any, error) {
 		if out := c.lookup(key); out != nil {
 			c.convertHits.Add(1)
 			return out, nil
+		}
+		if err := checkAliases(bound, dat); err != nil {
+			return nil, err
 		}
 		c.convertMisses.Add(1)
 		out, err := c.toJSON(ct, dat)
@@ -250,14 +268,19 @@ func (c *externalFetchCache) held() (entries int, bytes int64) {
 // externalContentKeyOf is sha256(mode ‖ bytes). The mode is in the key because
 // toJSONBytes' contract is per (content type class, bytes); for today's
 // conversion the two modes agree on every body the memo stores, and the key
-// keeps that from being an assumption the memo depends on.
-func externalContentKeyOf(yamlMode bool, dat []byte) externalContentKey {
-	h := sha256.New()
+// keeps that from being an assumption the memo depends on. So is whether the caller
+// has a bound: only one without may use an alias (checkAliases), and neither it nor
+// the others get what is made for the other.
+func externalContentKeyOf(yamlMode, bounded bool, dat []byte) externalContentKey {
+	var mode byte
 	if yamlMode {
-		h.Write([]byte{1})
-	} else {
-		h.Write([]byte{0})
+		mode |= 1
 	}
+	if !bounded {
+		mode |= 2
+	}
+	h := sha256.New()
+	h.Write([]byte{mode})
 	h.Write(dat)
 	var k externalContentKey
 	h.Sum(k[:0])
