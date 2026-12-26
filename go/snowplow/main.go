@@ -139,6 +139,10 @@ func snowplowCORSOptions() cors.Options {
 			// echoes it as `held` when it arms, so a tab that missed a frame
 			// gets one catch-up frame (docs/howto-frontend-refresh-digest-catch-up.md).
 			dispatchers.RefreshDigestHeader,
+			// How long to wait after a 503 on /refreshes or a 429 of the
+			// telemetry intake. Without this entry a page on another address
+			// than snowplow sees the status, but not the time.
+			"Retry-After",
 		},
 		AllowCredentials: true,
 		MaxAge:           300, // Maximum value not ignored by any of major browsers
