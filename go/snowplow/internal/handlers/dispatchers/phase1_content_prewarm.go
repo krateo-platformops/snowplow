@@ -512,9 +512,8 @@ func prewarmOneRESTAction(rctx context.Context, ref templatesv1.ObjectReference,
 
 	// #250 — resolve under the BARE rctx: do NOT thread a restactions-class
 	// WithL1KeyContext here. The content prewarm resolves purely to WARM the
-	// per-K8s-call content L1: apistageContentServe (apistage.go) and the
-	// cluster-list collapse (cluster_list.go) Put each call's cell under its
-	// OWN identity-free contentKey AND record that cell's dep edge under the
+	// per-K8s-call content L1: apistageContentServe (apistage.go) Puts each call's cell under its
+	// OWN identity-free contentKey AND records that cell's dep edge under the
 	// SAME contentKey — so every entry this pass warms is invalidatable via
 	// its own edge, independent of any ambient key. prewarmOneRESTAction
 	// itself Puts NO restactions entry (the dispatcher/seed paths Put the

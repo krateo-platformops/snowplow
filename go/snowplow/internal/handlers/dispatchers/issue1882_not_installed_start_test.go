@@ -141,7 +141,7 @@ func TestIssue1882N_S_AStartWithManyPagesOfMissingTypes(t *testing.T) {
 					walkReads, walkLines = e.count()-before, start1882Counts(t, buf, &seen)
 					runContentPrewarmPass(ctx, content, e.saEP, e.saRC, n1882AuthnNS)
 					contentReads, contentLines = e.count()-before-walkReads, start1882Counts(t, buf, &seen)
-				}, nil,
+				},
 				func(ctx context.Context) error {
 					return seedScopeYielding(ctx, refs, nil, e.saEP, e.saRC, n1882AuthnNS, seedModeBoot)
 				}, nil)

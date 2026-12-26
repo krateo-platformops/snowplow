@@ -52,7 +52,7 @@ func TestM7_PanicSeed_FlipsAndCounts_NoEscape(t *testing.T) {
 
 	// The call must return (recover ran) — a panic escaping here fails the test
 	// process, which is itself the "panic escapes past MarkPhase1Done" RED.
-	err := phase1WarmupWith(ctx, rw, lister, resolver, nil, nil, panicSeed, nil)
+	err := phase1WarmupWith(ctx, rw, lister, resolver, nil, panicSeed, nil)
 	if err != nil {
 		t.Fatalf("arm (a): phase1WarmupWith must survive a panicking seed; got err=%v", err)
 	}
@@ -91,7 +91,7 @@ func TestM7_BlockingSeedPastCtxTimeout_StillFlips(t *testing.T) {
 	defer cancel()
 
 	done := make(chan error, 1)
-	go func() { done <- phase1WarmupWith(ctx, rw, lister, resolver, nil, nil, blockingSeed, nil) }()
+	go func() { done <- phase1WarmupWith(ctx, rw, lister, resolver, nil, blockingSeed, nil) }()
 
 	select {
 	case <-done:
@@ -147,7 +147,7 @@ func TestM7_ListerError_NoEarlyReturn_SingleSeedFlip(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	err := phase1WarmupWith(ctx, rw, lister, resolver, nil, nil, seed, nil)
+	err := phase1WarmupWith(ctx, rw, lister, resolver, nil, seed, nil)
 	// walkErr==nil (the lister error is logged + tolerated, not returned);
 	// syncErr==nil over the meta-query seeds. So the return is nil.
 	if err != nil {

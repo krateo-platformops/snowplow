@@ -23,7 +23,7 @@ import (
 // predicate api.internalDispatchServesUnnarrowed also uses:
 //
 //	(b) an api-stage content-cell populate (WithApistageContentResolve);
-//	(c) a truly identity-free populate (no UserInfo — cluster_list async, or a
+//	(c) a truly identity-free populate (no UserInfo — a
 //	    Phase-1 walk whose SA token carries no canonical subject);
 //	(a+d) the identity IS snowplow's own ServiceAccount: the username EQUALS the
 //	    subject of the SA credential on the ctx (isSnowplowSAIdentity). This covers

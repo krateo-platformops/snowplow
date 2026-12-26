@@ -2,10 +2,8 @@ package handlers
 
 // #970 round 6 — an export never writes, for every write shape, on every
 // page, and leaves nothing a customer read is served from. Every arm runs in
-// a FRESH harness where the request under test is the FIRST resolve: once a
-// cluster-list cell is warm, a write iterator stage on a namespaced
-// collection path is collapsed into a GET LIST (#1011, pre-existing), which
-// would make "the export sent no write" vacuous. Each arm has a control: the
+// a FRESH harness where the request under test is the FIRST resolve, so nothing
+// stored before it can answer it. Each arm has a control: the
 // same RESTAction read by a customer sends the write, so the recorder can
 // see one.
 

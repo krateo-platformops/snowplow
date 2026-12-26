@@ -153,7 +153,6 @@ var cacheAllow443 = map[string]cacheClass443{
 	"WithPutGateEffectsCapture": unreachableInert443, "PutGateCapture.Effects": unreachableInert443,
 	"PutGateCapture.Retryable":            unreachableInert443, // #1902: a pure read of the capture's sinks
 	"PutGateEffects.Replay":               unreachableInert443,
-	"RegisterClusterListKey":              unreachableInert443, // after a PutIfGen that refuses under the flag
 	"ResourceWatcher.ConfirmResourceType": unreachableInert443, // only when EnsureResourceTypeFor reported added=true (never under the flag)
 	// via the package-level discoverGroupResourcesFn seam, invoked only inside
 	// lazyRegisterInnerCallPaths (returns at its head under the flag, (c)).
@@ -178,11 +177,9 @@ var cacheAllow443 = map[string]cacheClass443{
 	// classified above, so an inert resolve may run them: it changes nothing an
 	// inert ctx must not change, and the Put they inform refuses under Inert
 	// anyway.
-	"UAFTouchedSinkFromContext":         telemetry443,
-	"UAFTouchedSink.Count":              telemetry443,
-	"RecordApiserverFallthrough":        telemetry443,
-	"RecordClusterListCellColdFallback": telemetry443,
-	"RecordClusterListCellWarm":         telemetry443,
+	"UAFTouchedSinkFromContext":  telemetry443,
+	"UAFTouchedSink.Count":       telemetry443,
+	"RecordApiserverFallthrough": telemetry443,
 	// #563 — RecordRefDenied replaces RecordPrewarmRefDenied at the single
 	// resourceRef-denial call site: one counter keyed by the resolve's driver
 	// (refresher / cohort-seed / prewarm-engine-boot / prewarm-path /
@@ -199,7 +196,6 @@ var cacheAllow443 = map[string]cacheClass443{
 	"RecordResolverPluralsHit":                  telemetry443,
 	"RecordResolverPluralsMiss":                 telemetry443,
 	"PIPStageTimingSink.AccumulateContentServe": telemetry443,
-	"PIPStageTimingSink.AccumulateDefensive":    telemetry443,
 	"PIPStageTimingSink.BeginStage":             telemetry443,
 	"PIPStageTimingSink.EndStage":               telemetry443,
 	// --- read-only / request-scoped -------------------------------------------
@@ -367,7 +363,7 @@ var cacheAllow443 = map[string]cacheClass443{
 	// edit gives it a real side effect this classification must change with it.
 	"ResolvedEntry.EnsureItems":                     readOnly443,
 	"ResourceWatcher.ListServableEnvelopeJSONWhere": readOnly443 /* #618: ListServableEnvelopeJSON + a pure read-only predicate */, "ResourceWatcher.ServabilitySnapshotFor": readOnly443,
-	"ResourceWatcher.Snapshot": readOnly443, "ResourceWatcher.WaitForGVRSync": readOnly443,
+	"ResourceWatcher.WaitForGVRSync": readOnly443,
 	// #1959 — after a watch error SecretsCacheServable may schedule the rebuild of
 	// the Secrets snapshot from its own informer, as any Secrets event does: nothing
 	// of the request, and no L1, dep or refresher state.
@@ -399,8 +395,7 @@ var cacheAllow443 = map[string]cacheClass443{
 	"DepTracker.RecordInstall":            gatedInCache443,
 	"DepTracker.RecordDiscovery":          gatedInCache443,
 	"ResourceWatcher.WatchInstalls":       gatedInCache443,
-	"WithContentDepGenSink":               readOnly443, "WithInternalEndpoint": readOnly443,
-	"WithInternalRESTConfig": readOnly443, "WithL1KeyContextFromEpoch": readOnly443,
+	"WithContentDepGenSink":               readOnly443, "WithL1KeyContextFromEpoch": readOnly443,
 	"WithNestedCallDepth": readOnly443, "WithNestedResolveAncestor": readOnly443, "WithServiceAccountDialValue": readOnly443,
 	// #398 (#440): a pure GVR classifier and the request-scoped sensitive-touched sink.
 	"IsSensitiveResource": readOnly443, "SensitiveTouchedSink.Bump": readOnly443,
@@ -425,12 +420,12 @@ var cacheAllow443 = map[string]cacheClass443{
 var callerAllow443 = map[string][]string{
 	"ServeCell":                                   {"ra_full_list.go:raFullListServe"},
 	"ServeCellAccept":                             {"apistage.go:apistageContentServeAttempt", "apistage_stale_debt.go:serveStaleWithDebt"},
-	"BeginListCell":                               {"apistage.go:apistageContentServeAttempt", "cluster_list.go:populateClusterListCellSync"},
-	"ListCellFill.Anchor":                         {"apistage.go:apistageContentServeAttempt", "cluster_list.go:populateClusterListCellSync"},
-	"ListCellFill.Abandon":                        {"apistage.go:apistageContentServeAttempt", "cluster_list.go:populateClusterListCellSync"},
-	"NewListCellEntry":                            {"apistage.go:apistageContentServeAttempt", "cluster_list.go:populateClusterListCellSync"},
-	"ListCell.AttachStore":                        {"apistage.go:apistageContentServeAttempt", "cluster_list.go:populateClusterListCellSync"},
-	"ListCell.Close":                              {"apistage.go:apistageContentServeAttempt", "cluster_list.go:populateClusterListCellSync"},
+	"BeginListCell":                               {"apistage.go:apistageContentServeAttempt"},
+	"ListCellFill.Anchor":                         {"apistage.go:apistageContentServeAttempt"},
+	"ListCellFill.Abandon":                        {"apistage.go:apistageContentServeAttempt"},
+	"NewListCellEntry":                            {"apistage.go:apistageContentServeAttempt"},
+	"ListCell.AttachStore":                        {"apistage.go:apistageContentServeAttempt"},
+	"ListCell.Close":                              {"apistage.go:apistageContentServeAttempt"},
 	"ResolvedEntry.NoteHitter":                    {"ra_full_list.go:raFullListServe"},
 	"ResolvedCacheStore.ForgetRAFullListConsumer": {"ra_full_list.go:raFullListServe"},
 	"AddNavigationDiscoveredGroup":                {"resolve.go:lazyRegisterInnerCallPaths"},
@@ -440,7 +435,6 @@ var callerAllow443 = map[string][]string{
 // goAllow443: every `go` statement on the resolve path, by "<file>:<func>",
 // and whether its enclosing function must carry a cache.Inert check.
 var goAllow443 = map[string]bool{
-	"cluster_list.go:populateClusterListCellAsync":      true,  // (d): returns before the detached populate under the flag
 	"nested_resolve_bound.go:waitForReleaseOrCtx":       false, // cond.Broadcast on ctx.Done: no cache access
 	"apistage_fill_admission.go:waitLocked":             false, // #710 PR-2a: cond.Broadcast on ctx.Done: no cache access
 	"apistage_stale_debt.go:serveStaleWithDebt":         true,  // #710 PR-2b: starts a debt's refill only past its cache.Inert check
@@ -537,9 +531,6 @@ func TestS443_InertEnumerationGuard(t *testing.T) {
 				continue
 			}
 			if strings.HasSuffix(p.PkgPath, "/handlers/dispatchers") && base != "nested_call.go" {
-				continue
-			}
-			if base == "cluster_list_prewarm.go" { // prewarm-only, never on a resolve path
 				continue
 			}
 			for _, d := range f.Decls {
