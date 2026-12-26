@@ -17,7 +17,6 @@ import (
 	"strings"
 	"testing"
 
-	templates "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 )
 
@@ -76,46 +75,6 @@ func TestIssue618_PlanListQuery_Table(t *testing.T) {
 			t.Errorf("%s: got applicable=%v reason=%q canon=%q; want %v %q %q",
 				tc.path, q.applicable, q.reason, q.canon, tc.applicable, tc.reason, tc.canon)
 		}
-	}
-}
-
-// TestIssue602_PrewarmCanonEqualsCollapseCanon pins that the prewarm roster and
-// the collapse plan the SAME canonical query for the same literal stage path,
-// so a prewarmed cell is the cell the collapse later reads.
-func TestIssue602_PrewarmCanonEqualsCollapseCanon(t *testing.T) {
-	for _, q := range []string{
-		"",
-		"?labelSelector=env%3Dprod",
-		"?labelSelector=" + url.QueryEscape("tier,env in (prod,dev)"),
-		"?fieldSelector=" + url.QueryEscape("metadata.name==x") + "&labelSelector=a",
-	} {
-		path := q618NSPath("team-a") + q
-		stage := &templates.API{Name: "s", Path: path}
-		gvr, prewarmCanon, ok := extractClusterListTargetFromStage(stage)
-		if !ok {
-			t.Fatalf("%s: prewarm did not enumerate it", path)
-		}
-		cgvr, collapseCanon, cok := clusterListElementTarget(path, nil)
-		if !cok || cgvr != gvr {
-			t.Fatalf("%s: collapse target = %v ok=%v, prewarm %v", path, cgvr, cok, gvr)
-		}
-		if prewarmCanon != collapseCanon {
-			t.Fatalf("#602 %s: prewarm canon %q != collapse canon %q — the prewarmed cell is not the one the collapse reads",
-				path, prewarmCanon, collapseCanon)
-		}
-		pk := cache.ComputeKey(contentKeyInputsQ(gvr, "", "", prewarmCanon))
-		ck := cache.ComputeKey(contentKeyInputsQ(cgvr, "", "", collapseCanon))
-		if pk != ck {
-			t.Fatalf("#602 %s: prewarm and collapse cell keys differ", path)
-		}
-	}
-	// A metadata.namespace selector is neither prewarmed nor collapsed.
-	ns := q618NSPath("team-a") + "?fieldSelector=metadata.namespace%3Dteam-a"
-	if _, _, ok := extractClusterListTargetFromStage(&templates.API{Name: "s", Path: ns}); ok {
-		t.Fatalf("prewarm must skip %s", ns)
-	}
-	if _, _, ok := clusterListElementTarget(ns, nil); ok {
-		t.Fatalf("collapse must decline %s", ns)
 	}
 }
 
@@ -256,26 +215,25 @@ func TestIssue618_ListQueryCounter_InProcessVsFallthrough(t *testing.T) {
 // LIST from a cache. A new serve site that forgets the query fails here.
 func TestIssue618_EveryServeSiteClassifiesTheQuery(t *testing.T) {
 	notServing := map[string]string{
-		"callWantsWireDump":                  "wire-dump verbosity decision only",
-		"k8sListGVR":                         "E6 normalisation flag only (#674): is the response a list envelope, of which GVR; serves and keys nothing",
-		"dispatchOneCall":                    "sensitive-resource check (cache.IsSensitiveResource), and #1124: the resource the stage's items are objects of, for the userAccessFilter refilter's per-object check; no serve",
-		"applyUserAccessFilter":              "#1124: the resource the stage's items are objects of, for the userAccessFilter refilter's per-object check; serves and keys nothing",
-		"recordReadEdge":                     "dep-edge record — a selector LIST depends on the same (gvr, ns) list edge (over-approximation is safe)",
-		"noteRefusedList":                    "#1883: notes the (gvr, ns) of a list already refused to the requester; the query was judged where it was refused; serves and keys nothing",
-		"requesterMayRead":                   "#1883, #1882: asks the RBAC evaluation about a call, with its raw query (rbac.CollectionCheck, as the serve gate does: ?watch=1 is another verb, a metadata.name selector another right); serves and keys nothing",
-		"readOfOwnType":                      "#1882: the type a call reads, to say that it is not installed. The apiserver looks for the type before it reads a parameter, so every query, a wrong one too, gets the same 404; who may be told is requesterMayRead's, with the query. No list is served from a cache",
-		"gateContentEnvelope":                "gates an envelope apistageContentServe already classified and keyed",
-		"nestedTarget":                       "#943: which single RESTAction or widget a `resolve: true` stage runs in-process, for the stage itself (maybeResolveInProcess) and for the look ahead (mayWriteNested), so both judge a path alike. A LIST is no target, whatever its query. A query on a named object names the same object: the stage runs that object and drops the query (TestIssue943_AQueryOnTheTarget); serves and keys nothing",
-		"inspectInClusterStage":              "inspect/RBAC preflight: derives the RBAC verb from the path shape, serves nothing",
-		"validInterpolatedPath":              "#293 malformed-dial guard: path-shape check, serves nothing",
-		"collapsedPath":                      "#288/#1112 collapse refusal (every dial): path-shape check, serves nothing",
-		"extractClusterListGVRFromStagePath": "GVR shape half of extractClusterListTargetFromStage, which classifies",
-		"classifyOwnDialForbidden":           "#681: classifies an apiserver 403 and builds its identity-free error text from (gvr, ns, name); serves and keys nothing",
-		"definiteNotFoundMessage":            "#1080: classifies a named GET's NotFound (a LIST never qualifies) and builds its identity-free error text from (gvr, name); serves and keys nothing",
-		"stageMessage":                       "#709 (+#729 redirect variant): formats a failed stage's error text from (code, gvr, ns, name) only — never a key, never a served data body; TestIssue709_CanonicalStageMessage_CarriesNoQuery pins that no query reaches it",
-		"noteNarrowServed":                   "#603 PR-2 shadow: maps a served call back to the list edge the edge-3 record keyed on (gvr, ns) — the same query-free key recordReadEdge records; serves and keys nothing",
-		"stageAuditEvent":                    "AUDIT-4 (installer#410): labels the audit record of a write-verb stage with the (gvr, ns, name) it addressed, after the dial; the query is stripped first and no path is recorded; serves and keys nothing",
-		"stageTarget":                        "AUDIT-4 (installer#410, audit#22): the audit record's target of a write stage, dialled or refused: the (gvr, ns, name) its path addresses, the query read only for dryRun; serves and keys nothing",
+		"callWantsWireDump":        "wire-dump verbosity decision only",
+		"k8sListGVR":               "E6 normalisation flag only (#674): is the response a list envelope, of which GVR; serves and keys nothing",
+		"dispatchOneCall":          "sensitive-resource check (cache.IsSensitiveResource), and #1124: the resource the stage's items are objects of, for the userAccessFilter refilter's per-object check; no serve",
+		"applyUserAccessFilter":    "#1124: the resource the stage's items are objects of, for the userAccessFilter refilter's per-object check; serves and keys nothing",
+		"recordReadEdge":           "dep-edge record — a selector LIST depends on the same (gvr, ns) list edge (over-approximation is safe)",
+		"noteRefusedList":          "#1883: notes the (gvr, ns) of a list already refused to the requester; the query was judged where it was refused; serves and keys nothing",
+		"requesterMayRead":         "#1883, #1882: asks the RBAC evaluation about a call, with its raw query (rbac.CollectionCheck, as the serve gate does: ?watch=1 is another verb, a metadata.name selector another right); serves and keys nothing",
+		"readOfOwnType":            "#1882: the type a call reads, to say that it is not installed. The apiserver looks for the type before it reads a parameter, so every query, a wrong one too, gets the same 404; who may be told is requesterMayRead's, with the query. No list is served from a cache",
+		"gateContentEnvelope":      "gates an envelope apistageContentServe already classified and keyed",
+		"nestedTarget":             "#943: which single RESTAction or widget a `resolve: true` stage runs in-process, for the stage itself (maybeResolveInProcess) and for the look ahead (mayWriteNested), so both judge a path alike. A LIST is no target, whatever its query. A query on a named object names the same object: the stage runs that object and drops the query (TestIssue943_AQueryOnTheTarget); serves and keys nothing",
+		"inspectInClusterStage":    "inspect/RBAC preflight: derives the RBAC verb from the path shape, serves nothing",
+		"validInterpolatedPath":    "#293 malformed-dial guard: path-shape check, serves nothing",
+		"collapsedPath":            "#288/#1112 collapse refusal (every dial): path-shape check, serves nothing",
+		"classifyOwnDialForbidden": "#681: classifies an apiserver 403 and builds its identity-free error text from (gvr, ns, name); serves and keys nothing",
+		"definiteNotFoundMessage":  "#1080: classifies a named GET's NotFound (a LIST never qualifies) and builds its identity-free error text from (gvr, name); serves and keys nothing",
+		"stageMessage":             "#709 (+#729 redirect variant): formats a failed stage's error text from (code, gvr, ns, name) only — never a key, never a served data body; TestIssue709_CanonicalStageMessage_CarriesNoQuery pins that no query reaches it",
+		"noteNarrowServed":         "#603 PR-2 shadow: maps a served call back to the list edge the edge-3 record keyed on (gvr, ns) — the same query-free key recordReadEdge records; serves and keys nothing",
+		"stageAuditEvent":          "AUDIT-4 (installer#410): labels the audit record of a write-verb stage with the (gvr, ns, name) it addressed, after the dial; the query is stripped first and no path is recorded; serves and keys nothing",
+		"stageTarget":              "AUDIT-4 (installer#410, audit#22): the audit record's target of a write stage, dialled or refused: the (gvr, ns, name) its path addresses, the query read only for dryRun; serves and keys nothing",
 	}
 	fset := token.NewFileSet()
 	files, err := filepath.Glob("*.go")

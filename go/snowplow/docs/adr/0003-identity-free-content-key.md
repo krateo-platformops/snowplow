@@ -95,8 +95,7 @@ Results are re-filtered against the requesting user *at serve time*, never trust
 - More broadly, serve-time per-item RBAC gates run across the served bodies:
   `filterListByRBAC`/`filterGetByRBAC` on the informer dispatch path
   (`informer_dispatch.go`), `filterGetByRBAC` in `internal/objects/informer_serve.go` (consumed
-  by `objects/get.go`), and the cluster-list resolver's `EvaluateRBAC(verb=list)` check
-  (`cluster_list.go`). Every gate fails **closed** — a JQ error, an `EvaluateRBAC` error, or a
+  by `objects/get.go`). Every gate fails **closed** — a JQ error, an `EvaluateRBAC` error, or a
   deny **drops** the item (the UAF exemption above being the one privilege-inverting exception,
   which fails closed inside the refilter instead).
 

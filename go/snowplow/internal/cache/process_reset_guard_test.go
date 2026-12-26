@@ -129,7 +129,6 @@ var resetExemptions = map[string]resetExemption{
 
 	// --- counters, log-once ledgers, published gauges ----------------------
 	"ResetBindingNoopCountersForTest":             {exemptCounter, "binding noop/update totals"},
-	"ResetClusterListCellCountersForTest":         {exemptCounter, "cluster_list warm/cold-fallback totals"},
 	"ResetDiscoveryCountersForTest":               {exemptCounter, "per-group fetched/spawned tallies"},
 	"ResetFallthroughCountersForTest":             {exemptCounter, "fallthrough + diagnostic tallies and the WARN sampler"},
 	"ResetInformerWatchStatsForTest":              {exemptCounter, "watch-error/confirm tallies, plus the stats override its installer restores"},

@@ -604,17 +604,6 @@ func Phase1Warmup(ctx context.Context, rc *rest.Config, authnNS string) error {
 	// byte-identical no-seed behaviour for the cache-off case.
 	seedFn := engineSeed
 
-	// Path 3.2 / 0.30.218 — Step 7.5 cluster_list cell pre-warm. Runs
-	// BEFORE MarkPhase1Done (the cells must be warm by the time
-	// /readyz flips so the first customer /call hits warm cells, not
-	// the cold-fallback path). Nil-safe: when CACHE_ENABLED=false /
-	// PREWARM_CONTENT_ENABLED=false (no harvested RA set), the hook
-	// is no-op.
-	var clusterListPrewarm clusterListPrewarmFn
-	if harvester != nil {
-		clusterListPrewarm = makeClusterListPrewarmFn(harvester, *saEP, rc, authnNS)
-	}
-
 	// Path 3.2.2.b (0.30.221) — the post-MarkPhase1Done pagination drain.
 	// Closure over the collector + SA credentials so phase1WarmupWith can
 	// launch the drain goroutine without knowing about endpoints (same
@@ -648,7 +637,7 @@ func Phase1Warmup(ctx context.Context, rc *rest.Config, authnNS string) error {
 		}
 	}
 
-	return phase1WarmupWith(ctx, rw, lister, resolver, contentPrewarm, clusterListPrewarm, seedFn, paginationDrain)
+	return phase1WarmupWith(ctx, rw, lister, resolver, contentPrewarm, seedFn, paginationDrain)
 }
 
 // paginationDrainFn is the Path 3.2.2.b (0.30.221) Step 7.7 callback
@@ -713,7 +702,7 @@ type contentPrewarm func(ctx context.Context)
 // nil disables the step (flag-off / tests); production passes runPIPSeed.
 type pipSeedFn func(ctx context.Context) error
 
-func phase1WarmupWith(ctx context.Context, rw *cache.ResourceWatcher, lister rootsLister, resolve rootResolver, contentWarm contentPrewarm, clusterListPrewarm clusterListPrewarmFn, pipSeed pipSeedFn, paginationDrain paginationDrainFn) error {
+func phase1WarmupWith(ctx context.Context, rw *cache.ResourceWatcher, lister rootsLister, resolve rootResolver, contentWarm contentPrewarm, pipSeed pipSeedFn, paginationDrain paginationDrainFn) error {
 	log := slog.Default()
 	start := time.Now()
 	// #397: per-step wall-clock for the prewarm.phase1.readiness_exit line, and
@@ -893,20 +882,6 @@ func phase1WarmupWith(ctx context.Context, rw *cache.ResourceWatcher, lister roo
 		steps.content = time.Since(contentStart)
 	}
 
-	// Step 7.5 (Path 3.2 / 0.30.218) — cluster_list cell pre-warm. Runs
-	// BEFORE MarkPhase1Done so the first customer /call after readiness
-	// flip hits warm cluster_list cells, not the cold-fallback path.
-	// Bounded by 60s (api.ClusterListPrewarmTimeout); on timeout
-	// MarkPhase1Done fires regardless — the cluster_list cold-fallback
-	// path covers any unwarmed cell at /call time. nil-safe when
-	// cache off / no harvester.
-	if clusterListPrewarm != nil {
-		setPhase1Stage(phase1StageClusterListPrewarm)
-		clusterListStart := time.Now()
-		clusterListPrewarm(ctx)
-		steps.clusterList = time.Since(clusterListStart)
-	}
-
 	// Step 7.6 — Ship PIP (0.30.173): the per-identity prewarm seed. Seeds
 	// the per-user resolved-output L1 (top-level restactions + widgets cache
 	// classes) for EVERY enumerated RBAC cohort. nil when PIP is off —
@@ -923,8 +898,7 @@ func phase1WarmupWith(ctx context.Context, rw *cache.ResourceWatcher, lister roo
 	// backstop below re-bounds boot so the reversal cannot resurrect the
 	// not-Ready-forever landmine.
 	//
-	// C2 BACKSTOP (fire-regardless, MANDATORY — mirrors clusterListPrewarm's
-	// "MarkPhase1Done fires regardless" and Step 7.5). MarkPhase1Done is in a
+	// C2 BACKSTOP (fire-regardless, MANDATORY). MarkPhase1Done is in a
 	// DEFER placed BEFORE the seed call, so it fires on EVERY exit of this
 	// block — normal seed return, seed error, ctx/pipGlobalTimeout expiry, OR
 	// a panic unwinding through the recover. A stuck/panicking seed therefore

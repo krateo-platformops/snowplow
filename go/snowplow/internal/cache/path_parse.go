@@ -74,7 +74,7 @@ const skeletonSentinel = "\x00tpl\x00"
 // read_edges.go readGaps); otherwise the coordinate is only counted. The rest of
 // this comment is why #279 recorded it always.
 //
-// WHY (TRACED to resolve.go collapseOrFanoutPlan): when an iterator stage fans
+// WHY (TRACED to resolve.go fanoutPlan): when an iterator stage fans
 // over ZERO items, createRequestOptions returns no request options, so the
 // per-call edge-3 recorder (resolve.go's `for i := range tmp` loop, which parses
 // each RESOLVED call.Path via ParseAPIServerPathToDep) never runs and the fanned

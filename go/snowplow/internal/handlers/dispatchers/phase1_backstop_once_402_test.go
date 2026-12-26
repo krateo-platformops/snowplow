@@ -122,7 +122,7 @@ func TestIssue402_OneBackstopPerRelease(t *testing.T) {
 				timer := time.AfterFunc(r.cancelAfter, cancel)
 				defer timer.Stop()
 			}
-			_ = phase1WarmupWith(ctx, rw, exitNoRoots, exitNoResolve, nil, nil, seed, nil)
+			_ = phase1WarmupWith(ctx, rw, exitNoRoots, exitNoResolve, nil, seed, nil)
 			if !cache.IsPhase1Done() {
 				t.Fatal("readiness did not flip (C2 backstop behaviour must be unchanged)")
 			}

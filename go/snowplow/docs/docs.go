@@ -3459,14 +3459,11 @@ const docTemplate = `{
         "handlers.readyzInfo": {
             "type": "object",
             "properties": {
-                "cluster_list_prewarm_ms": {
-                    "type": "integer"
-                },
                 "content_prewarm_ms": {
                     "type": "integer"
                 },
                 "elapsed_ms": {
-                    "description": "#407 (ready only): the readiness-exit record's timings — elapsed_ms\n(Phase1Warmup start to flip) and the per-step walk / sync_wait /\ncontent_prewarm / cluster_list_prewarm / seed wall-clock in ms (-1 = the\nstep did not run). The same values as snowplow_phase1_readiness_exit.\nOmitted when no exit was recorded.",
+                    "description": "#407 (ready only): the readiness-exit record's timings — elapsed_ms\n(Phase1Warmup start to flip) and the per-step walk / sync_wait /\ncontent_prewarm / seed wall-clock in ms (-1 = the step did not run). The\nsame values as snowplow_phase1_readiness_exit. Omitted when no exit was\nrecorded.",
                     "type": "integer"
                 },
                 "elapsed_s": {

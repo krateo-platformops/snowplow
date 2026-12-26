@@ -83,17 +83,15 @@ type splitCase struct {
 
 // splitCases enumerates every reason the 27 production sites can pass,
 // with the classification hand-written from design §5.2 (NOT read from
-// the production map). All 22 closed-enum values are present (#443 added raw-read): an added
+// the production map). All closed-enum values are present (#443 added raw-read): an added
 // reason that is not listed here fails TestFallthroughSplit_TableCovers
 // EveryReason below.
 var splitCases = []splitCase{
-	// --- the six DIAGNOSTIC reasons (design §5.2, "not a fallthrough") ---
+	// --- the four DIAGNOSTIC reasons (design §5.2, "not a fallthrough") ---
 	{ReasonResolverPluralsHit, true, "in-process cache HIT — zero apiserver traffic (88.4% of the 057 headline)"},
 	{ReasonResolverPluralsMiss, true, "double-counted; the hop is already ReasonPluralsDiscoveryHop (29 == 29 on 057)"},
 	{ReasonWidgetContentHit, true, "Ship G content-layer Get-HIT, served from L1"},
 	{ReasonWidgetContentMissPerUserFallback, true, "falls to the per-user L1 lookup, not the apiserver"},
-	{ReasonClusterListDispatch, true, "the collapse SUCCEEDED — its own doc-comment says NOT a fallthrough"},
-	{ReasonClusterListShapeFallback, true, "reverts to the informer-eligible per-NS iterator; ruled diagnostic (impact: 1 count)"},
 
 	// --- the genuine apiserver hops (design §5.2, "stay") ---
 	{ReasonClientBuild, false, "builds a dynamic client, then issues a live GET"},
@@ -134,7 +132,7 @@ var splitCases = []splitCase{
 // key") would be unsatisfiable no matter what the scalars say.
 //
 // RED ON MAIN: on 8de5295 every reason lands on fallthroughTotal and in
-// the single fallthroughCounters map, so (a) reds for all six diagnostic
+// the single fallthroughCounters map, so (a) reds for all four diagnostic
 // rows and (b)+(d) red for every row — and CacheDiagnosticCount /
 // DiagnosticTotal do not compile at all.
 func TestFallthroughSplit_RoutingCellsAndTotals(t *testing.T) {
@@ -221,7 +219,6 @@ func TestFallthroughSplit_TableCoversEveryReason(t *testing.T) {
 		ReasonInformerWriteVerb, ReasonInformerSubresource, ReasonInformerExternalURL,
 		ReasonInformerUnparseable, ReasonInformerPassthrough, ReasonInformerMetadataOnly,
 		ReasonApistageGetPartialShape, ReasonGetMissLetApiserver404,
-		ReasonClusterListDispatch, ReasonClusterListShapeFallback,
 		ReasonWidgetContentHit, ReasonWidgetContentMissPerUserFallback,
 		ReasonPluralsDiscoveryHop,
 		ReasonResolverPluralsHit, ReasonResolverPluralsMiss,
@@ -229,8 +226,8 @@ func TestFallthroughSplit_TableCoversEveryReason(t *testing.T) {
 		ReasonInformerSensitive, ReasonInformerRepresentation, // #398
 		ReasonInformerListQuery, // #618
 	}
-	if len(allReasons) != 25 {
-		t.Fatalf("closed enum size = %d; design §3.2 states 21, plus #443's raw-read, #398's sensitive + representation and #618's list-query = 25 — update both this list and the "+
+	if len(allReasons) != 23 {
+		t.Fatalf("closed enum size = %d; design §3.2 states 21, plus #443's raw-read, #398's sensitive + representation and #618's list-query, minus the two of the iterator collapse (#2018) = 23 — update both this list and the "+
 			"cardinality arithmetic if a reason was added", len(allReasons))
 	}
 
@@ -254,8 +251,8 @@ func TestFallthroughSplit_TableCoversEveryReason(t *testing.T) {
 			t.Errorf("IsDiagnosticReason(%q) = %v; design §5.2 says %v", r, got, want)
 		}
 	}
-	if got := len(diagnosticReasons); got != 6 {
-		t.Errorf("len(diagnosticReasons) = %d; design §5.2 rules exactly 6 reasons diagnostic", got)
+	if got := len(diagnosticReasons); got != 4 {
+		t.Errorf("len(diagnosticReasons) = %d; design §5.2 rules 6 reasons diagnostic, and two of them went with the iterator collapse (#2018)", got)
 	}
 }
 

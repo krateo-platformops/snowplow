@@ -246,7 +246,7 @@ Two mechanisms shorten (never lengthen) an entry's lifetime via `TTLOverride`; t
 TTL is always `min(override, store TTL)`:
 
 - **Catalog-unservable backstop (#36)** — `CATALOG_UNSERVABLE_TTL_SECONDS`, stamped on an
-  apistage / cluster-list cell stored while its GVR informer is not servable.
+  apistage cell stored while its GVR informer is not servable.
 - **UAF cells carry no override (#1651).** A cell whose RESTAction declares a
   `userAccessFilter` (or whose resolve ran a refilter) carries `Inputs.HasUAF`, which selects no
   TTL: the cell lives the standard store lifetime and is kept warm like any identity-bound cell.

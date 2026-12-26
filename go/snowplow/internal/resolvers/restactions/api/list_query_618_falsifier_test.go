@@ -27,7 +27,7 @@
 //	C  apistageContentServe (identity-free content cell, gate at serve)
 //	D  the REAL api.Resolve stage loop (selector + unselected stages on one GVR,
 //	   both orders, and the unselected cell filled FIRST in-process)
-//	E  the cluster-list collapse (#602) through the real Resolve
+//	E  an iterator of per-namespace lists (#602) through the real Resolve
 //	F  fall-through reaches the apiserver with the query INTACT (Resolve +
 //	   a recording httptest apiserver)
 //
@@ -84,17 +84,14 @@ func q618Widget(ns, name string, labels map[string]any) runtime.Object {
 }
 
 // newQ618Watcher seeds the K×M labelled widgets and grants q618User `list`
-// and `get` on widgets CLUSTER-WIDE (a ClusterRoleBinding — the collapse's gate
-// 5 needs a cluster-scope grant; the per-item gate passes every namespace).
+// and `get` on widgets CLUSTER-WIDE (a ClusterRoleBinding; the per-item gate passes every namespace).
 func newQ618Watcher(t *testing.T) *cache.ResourceWatcher {
 	t.Helper()
 	t.Setenv("CACHE_ENABLED", "true")
 	t.Setenv("RESOLVED_CACHE_ENABLED", "true")
 	cache.ResetResolvedCacheForTest()
 	cache.ResetDepsForTest()
-	ResetClusterListAsyncStateForTest()
 	t.Cleanup(func() {
-		ResetClusterListAsyncStateForTest()
 		cache.ResetResolvedCacheForTest()
 		cache.ResetDepsForTest()
 	})
@@ -467,10 +464,9 @@ func TestIssue618_Resolve_SelectorAndUnselectedStagesOnOneGVR(t *testing.T) {
 	})
 }
 
-// --- E: cluster-list collapse (#602) -------------------------------------
+// --- E: an iterator of per-namespace lists (#602) ------------------------
 
-// q618IterStage is a per-namespace iterator stage — the collapse-eligible shape
-// — carrying query on every element.
+// q618IterStage is a per-namespace iterator stage carrying query on every element.
 func q618IterStage(id, query string) *templates.API {
 	q := ""
 	if query != "" {
@@ -486,75 +482,40 @@ func q618IterStage(id, query string) *templates.API {
 	}
 }
 
-func q618WaitAsyncPopulate(t *testing.T) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		busy := false
-		clusterListInflightCells.Range(func(_, _ any) bool { busy = true; return false })
-		if !busy {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("cluster-list async populate did not finish within 5s")
-}
-
-// TestIssue602_ClusterListCollapse_CarriesTheSelector drives the real Resolve
-// twice per case: the first resolve is cold (per-NS fallback, async populate
-// scheduled), the second takes the collapse's WARM path. Both must equal the
-// hand-written set. An unselected iterator stage resolved first in the same
-// process must not lend its collapsed cell to the selector stage.
-func TestIssue602_ClusterListCollapse_CarriesTheSelector(t *testing.T) {
-	withClusterListCollapseEnabledForTest(t)
+// TestIssue602_AnIteratorCarriesTheSelector drives the real Resolve twice per case: the
+// first reads the informer, the second the stored lists. Both must equal the hand-written
+// set. An unselected iterator stage and the unselected list of every namespace, resolved
+// first in the same process, must not lend their stored lists to the selector stage.
+func TestIssue602_AnIteratorCarriesTheSelector(t *testing.T) {
 	cases := []struct {
 		name, query string
 		want        []string
-		wantWarm    bool // whether the second resolve must take the collapse
 	}{
-		{"label_selector", "labelSelector=env%3Dprod", names(all3, "w1"), true},
-		{"label_set_based", "labelSelector=" + url.QueryEscape("env in (dev,test)"), names(all3, "w2", "w3"), true},
-		{"field_name", "fieldSelector=metadata.name%3Dteam-b-w3", lit("team-b-w3"), true},
-		// metadata.namespace cannot ride a CLUSTER path (Node/Namespace 400 on
-		// it); the collapse declines and each per-NS element applies it.
-		{"field_namespace_declines_collapse", "fieldSelector=metadata.namespace!%3Dteam-z", names(all3, "w1", "w2", "w3"), false},
+		{"label_selector", "labelSelector=env%3Dprod", names(all3, "w1")},
+		{"label_set_based", "labelSelector=" + url.QueryEscape("env in (dev,test)"), names(all3, "w2", "w3")},
+		{"field_name", "fieldSelector=metadata.name%3Dteam-b-w3", lit("team-b-w3")},
+		{"field_namespace", "fieldSelector=metadata.namespace!%3Dteam-z", names(all3, "w1", "w2", "w3")},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			newQ618Watcher(t)
-			cache.ResetClusterListCellCountersForTest()
-			// The unselected iterator stage runs first and its collapsed cell is
-			// warmed — the cell a query-blind collapse would hand the selector.
-			_ = q618Resolve(t, q618Ctx(), q618IterStage("all", ""))
-			q618WaitAsyncPopulate(t)
+			_ = q618Resolve(t, q618Ctx(), &templates.API{Name: "every", Path: q618ClusterPath, Verb: ptr.To(http.MethodGet)})
 			if got := namesIn(q618Resolve(t, q618Ctx(), q618IterStage("all", ""))["all"]); !eqNames(got, names(all3, "w1", "w2", "w3")) {
 				t.Fatalf("precondition: unselected iterator got %v", got)
 			}
-
 			for round := 0; round < 2; round++ {
-				warm0, _ := cache.ClusterListCellCounters()
 				got := namesIn(q618Resolve(t, q618Ctx(), q618IterStage("sel", tc.query))["sel"])
 				if !eqNames(got, tc.want) {
-					t.Fatalf("RED #602 round %d ?%s: iterator stage got %v, want %v — the collapse discarded the selector",
+					t.Fatalf("RED #602 round %d ?%s: iterator stage got %v, want %v — the selector was discarded",
 						round, tc.query, got, tc.want)
 				}
-				warm1, _ := cache.ClusterListCellCounters()
-				if round == 1 && tc.wantWarm && warm1 == warm0 {
-					t.Fatalf("#602 round 1 ?%s: the warm collapse was not taken — the arm did not exercise the collapse path", tc.query)
-				}
-				if !tc.wantWarm && warm1 != warm0 {
-					t.Fatalf("#602 ?%s: the collapse served a metadata.namespace selector on a cluster path", tc.query)
-				}
-				q618WaitAsyncPopulate(t)
 			}
 		})
 	}
 }
 
-// TestIssue602_ClusterListCollapse_HeterogeneousQueriesDecline: elements whose
-// queries differ cannot be answered by one cluster LIST.
-func TestIssue602_ClusterListCollapse_HeterogeneousQueriesDecline(t *testing.T) {
-	withClusterListCollapseEnabledForTest(t)
+// TestIssue602_AnIteratorWhoseQueriesDiffer: every element gets its own selection.
+func TestIssue602_AnIteratorWhoseQueriesDiffer(t *testing.T) {
 	newQ618Watcher(t)
 	stage := &templates.API{
 		Name: "het",
@@ -570,7 +531,6 @@ func TestIssue602_ClusterListCollapse_HeterogeneousQueriesDecline(t *testing.T) 
 		if !eqNames(got, want) {
 			t.Fatalf("RED #602 round %d: heterogeneous-selector iterator got %v, want %v", round, got, want)
 		}
-		q618WaitAsyncPopulate(t)
 	}
 }
 

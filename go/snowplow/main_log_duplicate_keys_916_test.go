@@ -14,8 +14,8 @@ package main
 //     use.Logger, so that one is gone from the pod, and the arm below still
 //     drives it, because the decorator is what must hold the line to one copy.
 //   - a site that carries the context's logger into a new context:
-//     cluster_list.go's async populate and resolve_populate.go's learned
-//     representative re-wrap xcontext.Logger(ctx) through WithLogger.
+//     resolve_populate.go's learned representative re-wraps
+//     xcontext.Logger(ctx) through WithLogger.
 //
 // THE KEYS ARE READ FROM THE BYTES. encoding/json keeps the last copy of a
 // repeated key and says nothing (jsonkeys' control arm), so a decoded map
@@ -77,8 +77,7 @@ func (s *sink916) line(t *testing.T, msg string) string {
 	return found[0]
 }
 
-// rewrap916 does what cluster_list.go's async populate and resolve_populate.go
-// do: carry the context's logger into a context built from it. Then it logs a
+// rewrap916 does what resolve_populate.go does: carry the context's logger into a context built from it. Then it logs a
 // WARN with that context, as a site does.
 func rewrap916(_ http.ResponseWriter, r *http.Request) {
 	ctx := xcontext.BuildContext(r.Context(), xcontext.WithLogger(xcontext.Logger(r.Context())))

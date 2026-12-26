@@ -155,7 +155,7 @@ func TestIssue988_REF_ARunRefreshNowReplaceIsScopedAndItsListCounted(t *testing.
 
 func TestIssue988_REASON_RecordReturnsTheReasonAndTheListCarriesIt(t *testing.T) {
 	t.Setenv("CACHE_ENABLED", "true")
-	for _, reason := range []FallthroughReason{ReasonInformerNotServable, ReasonClientBuild, ReasonClusterListDispatch} {
+	for _, reason := range []FallthroughReason{ReasonInformerNotServable, ReasonClientBuild, ReasonWidgetContentMissPerUserFallback} {
 		t.Run(string(reason), func(t *testing.T) {
 			reset988(t)
 			ctx := WithFallthroughScope(context.Background(), ScopeCallRestactions)

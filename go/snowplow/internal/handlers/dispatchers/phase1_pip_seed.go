@@ -1351,8 +1351,7 @@ func seedOneRestactionAt(ctx context.Context, ref templatesv1.ObjectReference, p
 	// for the 46s/restaction wall-clock on the four 0.30.189-sentinel
 	// cohorts — but the "5K namespaces × ~10ms" projection was
 	// invalidated by the cluster reality (62 ns actual). This sink lets
-	// the resolver record per-stage ElapsedMs + ClusterListUsed +
-	// ClusterListDenyGate + IteratorCalls + IteratorElapsedMs so the
+	// the resolver record per-stage ElapsedMs + IteratorCalls + IteratorElapsedMs so the
 	// failing cohort's 46s can be attributed to a real code path.
 	//
 	// SINK ISOLATION (feedback_shared_vs_copy_is_a_concurrency_change):
