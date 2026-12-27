@@ -19,7 +19,7 @@ import (
 
 func registerResolveMemoInstruments(m metric.Meter) error {
 	lookups, err := m.Int64ObservableCounter("snowplow_resolve_memo_lookups_total",
-		metric.WithDescription("Lookups of the refresher's resolve memo, by outcome {hit; miss: no entry; stale_miss: an entry whose captured deps had moved (#411), deleted}. Disjoint: the expvar misses_total is miss + stale_miss."))
+		metric.WithDescription("Lookups of the refresher's resolve memo, by outcome {hit; miss: no entry; stale_miss: an entry whose captured deps had moved (#411) or that was cut from a full list which is no longer the stored one, deleted}. Disjoint: the expvar misses_total is miss + stale_miss."))
 	if err != nil {
 		return err
 	}

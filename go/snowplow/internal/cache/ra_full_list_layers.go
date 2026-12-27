@@ -23,8 +23,10 @@
 //     (NoteRAFullListSlice); a SeedResolveMemo hit replays the producer's notes onto its
 //     own sink (ReplayRAFullListSlices). The notes travel with THAT resolve to ITS Put;
 //   - a widget Put carrying notes records them as the cell's sources, and remarks the
-//     cell once if any noted raKey is now absent or at another version — whichever
-//     resolve Puts last, the check is against what that Put's body holds;
+//     cell if any noted raKey is now absent or at another version — whichever resolve
+//     Puts last, the check is against what that Put's body holds. EVERY such Put
+//     remarks, so the refresh that follows must not Put the same slice again: the memo
+//     reuses an entry only while the lists it was cut from are unchanged (superseded);
 //   - a raKey commit that takes a new version remarks every resident widget whose
 //     recorded source version differs. An identical re-Put remarks nobody.
 //
@@ -112,6 +114,37 @@ func (c *ResolvedCacheStore) raLayerResidentEntryLocked(key string) *ResolvedEnt
 		return el.Value.(*lruItem).entry
 	}
 	return nil
+}
+
+// raLayerMovedLocked reports whether raKey is absent or at another content version than
+// v: a body that was cut from it at v no longer follows from what is stored. The one
+// judge of a slice, for a widget's Put and for a memo entry. Callers hold c.mu.
+func (c *ResolvedCacheStore) raLayerMovedLocked(raKey string, v uint64) bool {
+	cur := c.raLayerResidentEntryLocked(raKey)
+	return cur == nil || cur.contentVersion != v
+}
+
+// superseded reports whether one of the full lists that a memo entry was cut from is no
+// longer the stored one. The widget's Put judges the same versions the same way and
+// remarks the widget (raLayerCommitLocked); a memo that still served such an entry would
+// hand every one of those refreshes the same old slice, and its Put would ask for the
+// next one.
+func (srcs LayeredSources) superseded() bool {
+	if len(srcs) == 0 {
+		return false
+	}
+	c := ResolvedCache()
+	if c == nil {
+		return true
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, src := range srcs {
+		if c.raLayerMovedLocked(src.raKey, src.version) {
+			return true
+		}
+	}
+	return false
 }
 
 // raLayerAfterCompareHook is a test seam (nil in production): it fires between the
@@ -207,8 +240,7 @@ func (c *ResolvedCacheStore) raLayerCommitLocked(ctx context.Context, provenance
 	_, resident := c.index[key]
 	stale := false
 	for raKey, v := range srcs {
-		cur := c.raLayerResidentEntryLocked(raKey)
-		if cur == nil || cur.contentVersion != v {
+		if c.raLayerMovedLocked(raKey, v) {
 			stale = true // raKey evicted, or committed with other content, since the slice
 		}
 		if !resident {
