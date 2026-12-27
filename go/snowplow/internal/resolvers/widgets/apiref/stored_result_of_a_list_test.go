@@ -360,6 +360,7 @@ func TestStoredResultOfAList_S5_TheListIsNeverStored(t *testing.T) {
 		}
 		r.verdict()
 		hits, misses := r.memo.Stats()
+		refused := cache.ResolvedCache().Stats().RoomRefusedTotal
 		r.change(pad + now)
 		waiting := r.queue
 		r.queue = nil
@@ -381,6 +382,9 @@ func TestStoredResultOfAList_S5_TheListIsNeverStored(t *testing.T) {
 		}
 		if h, m := r.memo.Stats(); h-hits != 1 || m-misses != 1 || r.done != 2*(i+1) {
 			t.Errorf("RED: %s: %d reused, %d resolved, %d refreshes; want 1, 1 and %d", now, h-hits, m-misses, r.done, 2*(i+1))
+		}
+		if n := cache.ResolvedCache().Stats().RoomRefusedTotal - refused; n != 1 {
+			t.Errorf("RED: %s: %d lists were not kept for want of room, want 1", now, n)
 		}
 	}
 }
