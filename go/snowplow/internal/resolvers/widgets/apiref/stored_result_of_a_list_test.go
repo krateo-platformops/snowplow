@@ -84,7 +84,8 @@ func (r *storedListRig) storeList() {
 	if err != nil {
 		r.t.Fatalf("the full list: %v", err)
 	}
-	if _, ok := cache.ResolvedCache().PutRAFullList(fixtureStoreVerdict, r.listKey, r.listIn, full); !ok {
+	cache.ResolvedCache().PutRAFullList(fixtureStoreVerdict, r.listKey, r.listIn, full)
+	if !cache.ResolvedCache().Has(r.listKey) {
 		r.t.Fatal("SETUP: the full list is not stored")
 	}
 	cache.Deps().Record(context.Background(), r.listKey, gvr(), edge3BackingNS, storedListRA)
