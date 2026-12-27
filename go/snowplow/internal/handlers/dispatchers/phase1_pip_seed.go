@@ -1599,6 +1599,11 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	// held since the walk: every non-walking path (boot resume, reseed engine,
 	// learned/cohort seed, #258 rbac-shift, #262 class-seed) comes through here,
 	// so each resolves the spec the informer holds at this moment.
+	// #375 C1 — the change number from BEFORE that read. Up to the resolve below this
+	// unit can wait for the RBAC snapshot, for a build of the same key and for room in
+	// memory. The store judges the widget from this number, so it sees an edit of the
+	// widget that comes meanwhile.
+	readSeq := cache.DepGenEpochNow()
 	w, ok := liveWidget(e)
 	if !ok {
 		return nil
@@ -1787,15 +1792,14 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 
 	// #375 C1 (widget) — the widget resolves from the live informer read made at
 	// the top of this function (#859), and its self-dep is Recorded only after the
-	// terminal Put. Pre-declare the widget's own coordinate so an edit of the
-	// widget CR during [resolve entry, PutIfGen] remarks the cell (the body was
-	// resolved from the pre-edit spec). An edit between the live read and this
-	// entry is the same window, microseconds wide: no epoch is carried from the
-	// read, and an edit whose dirty-mark was already consumed there is corrected
-	// by the refresher's re-fetch on the next dirty-mark. The days-wide window
-	// #857/#859 closed (a copy held since the last walk) no longer exists.
+	// terminal Put. Pre-declare the widget's own coordinate and note that its content
+	// is as old as readSeq: an edit of the widget CR anywhere in [live read, Put] then
+	// remarks the cell (the body was resolved from the pre-edit spec). Everything else
+	// is read by the resolve itself, so it counts from here: a list that changed while
+	// the unit waited above costs no second resolve.
 	resCtx := cache.WithL1KeyContextFromEpoch(ctx, key, cache.DepGenEpochNow(), cache.DepKey{
 		GVR: e.GVR, Namespace: w.GetNamespace(), Name: w.GetName()})
+	cache.NoteContentAsOf(resCtx, e.GVR, w.GetNamespace(), w.GetName(), readSeq)
 	defer cache.Deps().ReleaseUnstored(resCtx, key) // #890/#893 — a seed whose cell is not stored leaves no edges
 	resCtx = cache.WithPIPStageTimingSink(resCtx, stageTimingSink)
 	// #102 GTTL-1 (arch Option A, uniform) — see seedOneRestaction: the

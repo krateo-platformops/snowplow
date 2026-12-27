@@ -184,6 +184,9 @@ func splitCanonicalSAUsername(u string) (string, string, bool) {
 type navigationRoot struct {
 	Root *unstructured.Unstructured
 	GVR  schema.GroupVersionResource
+	// ReadSeq is cache.DepGenEpochNow() from before Root was read. The walk stores
+	// the root's answer much later: the roots are read together and walked in turn.
+	ReadSeq uint64
 }
 
 // rootsLister abstracts the navigation-root fetch so the no-hardcode falsifier
@@ -459,7 +462,7 @@ func Phase1Warmup(ctx context.Context, rc *rest.Config, authnNS string) error {
 		// root so harvested widgets stamp the correct RootIndex (roots resolve
 		// sequentially). Nil-safe when navHarvester is nil (prewarm off).
 		navHarvester.BeginRoot()
-		return resolveNavigationRoot(rctx, root.Root, root.GVR, *saEP, rc, authnNS, harvester, navHarvester, pagCollector)
+		return resolveNavigationRoot(rctx, root, *saEP, rc, authnNS, harvester, navHarvester, pagCollector)
 	}
 
 	// The unified dynamic cohort-prewarm engine. When prewarm is on (and the
@@ -1333,7 +1336,7 @@ func installSeedLoopbackTokenSource(ctx context.Context) context.Context {
 	return loopbacktoken.WithSource(ctx, acq.ask)
 }
 
-func resolveNavigationRoot(ctx context.Context, root *unstructured.Unstructured, gvr schema.GroupVersionResource, saEP endpoints.Endpoint, saRC *rest.Config, authnNS string, harvester *contentPrewarmHarvester, navHarvester *navWidgetHarvester, pagCollector *apiRefPaginationCollector) error {
+func resolveNavigationRoot(ctx context.Context, root navigationRoot, saEP endpoints.Endpoint, saRC *rest.Config, authnNS string, harvester *contentPrewarmHarvester, navHarvester *navWidgetHarvester, pagCollector *apiRefPaginationCollector) error {
 	rctx := withPhase1SAContext(ctx, saEP, saRC)
 	// #643 PR-B2 (architect ruling (b)) — the pre-engine phase1 boot walk
 	// carries the SAME engine-wide declined-external set as every engine scope,
@@ -1370,7 +1373,7 @@ func resolveNavigationRoot(ctx context.Context, root *unstructured.Unstructured,
 	// cyberjoker requesting the same root via dispatcher will hit the
 	// SAME cell.
 	//
-	return w.walkRoot(rctx, root, gvr)
+	return w.walkRoot(rctx, root)
 }
 
 // walkRoot is the ONE entry of a walk into a navigation root, shared by the
@@ -1379,11 +1382,11 @@ func resolveNavigationRoot(ctx context.Context, root *unstructured.Unstructured,
 // review F2). The root has no /call Path of its own: the frontend requests it
 // with no page/perPage, so prewarmPaginationFor("") is the unpaginated
 // (-1,-1), and the walk both resolves the root and keys its cell with it.
-func (w *phase1Walker) walkRoot(ctx context.Context, root *unstructured.Unstructured, gvr schema.GroupVersionResource) error {
+func (w *phase1Walker) walkRoot(ctx context.Context, root navigationRoot) error {
 	// #1646 — the nav roots, in the order entered (INIT first): the first-login
 	// lane's declared tree starts at INIT.
-	w.navWidgetHarvester.noteRoot(gvr, root.GetNamespace(), root.GetName())
-	return w.walk(ctx, root, gvr, 0, prewarmPaginationFor(ctx, ""))
+	w.navWidgetHarvester.noteRoot(root.GVR, root.Root.GetNamespace(), root.Root.GetName())
+	return w.walk(ctx, root.Root, root.GVR, root.ReadSeq, 0, prewarmPaginationFor(ctx, ""))
 }
 
 // walkChild is the ONE entry of a walk into a child widget reached through a
@@ -1392,8 +1395,8 @@ func (w *phase1Walker) walkRoot(ctx context.Context, root *unstructured.Unstruct
 // choose different paginations (#966 review F2). got is the child CR the
 // caller fetched; the child's pagination comes from child.Path — the URL the
 // browser requests for it — and the walk resolves AND keys with it.
-func (w *phase1Walker) walkChild(ctx context.Context, child navChildRef, got objects.Result, depth int) error {
-	return w.walk(ctx, got.Unstructured, got.GVR, depth+1, prewarmPaginationFor(ctx, child.Path))
+func (w *phase1Walker) walkChild(ctx context.Context, child navChildRef, got objects.Result, readSeq uint64, depth int) error {
+	return w.walk(ctx, got.Unstructured, got.GVR, readSeq, depth+1, prewarmPaginationFor(ctx, child.Path))
 }
 
 // Ship 0.30.127: the per-(parent,GVR) sample cap — phase1PerGVRSampleLimit,
@@ -1490,7 +1493,13 @@ type phase1Walker struct {
 // recursive site (got.GVR from objects.Get at the child fetch). It feeds
 // populateWidgetContentL1's identity-free cache key so the F2 walker's
 // Put MATCHES the serve-time dispatcher's key composition.
-func (w *phase1Walker) walk(ctx context.Context, in *unstructured.Unstructured, gvr schema.GroupVersionResource, depth int, pg prewarmPagination) error {
+//
+// readSeq is cache.DepGenEpochNow() from BEFORE in was read. A change of this
+// widget between that read and the store below finds nothing to mark (a cell not
+// stored yet has no edges), or a cell that the store then replaces. The store judges
+// the widget from readSeq, so it sees the change and has the cell computed again. What
+// the resolve reads itself counts from the resolve's beginning.
+func (w *phase1Walker) walk(ctx context.Context, in *unstructured.Unstructured, gvr schema.GroupVersionResource, readSeq uint64, depth int, pg prewarmPagination) error {
 	log := slog.Default()
 	if in == nil {
 		return nil
@@ -1583,7 +1592,9 @@ func (w *phase1Walker) walk(ctx context.Context, in *unstructured.Unstructured, 
 
 	resolveCtx := ctx
 	if wcKey != "" {
-		resolveCtx = cache.WithL1KeyContext(ctx, wcKey)
+		resolveCtx = cache.WithL1KeyContextFromEpoch(ctx, wcKey, cache.DepGenEpochNow(), cache.DepKey{
+			GVR: gvr, Namespace: in.GetNamespace(), Name: in.GetName()})
+		cache.NoteContentAsOf(resolveCtx, gvr, in.GetNamespace(), in.GetName(), readSeq)
 		defer cache.Deps().ReleaseUnstored(resolveCtx, wcKey) // #890/#893
 	}
 	// #643 PR-B2 — name the walked widget and its apiRef RESTAction on the
@@ -1797,6 +1808,7 @@ func (w *phase1Walker) descendChildren(ctx context.Context, gvr schema.GroupVers
 		// Fetch the child widget CR under the SA-credentialed ctx. The
 		// resolver mutates the object in place, so a fresh fetch per
 		// child is required.
+		readSeq := cache.DepGenEpochNow() // before the read, see walk
 		got := objects.Get(ctx, ref)
 		if got.Err != nil {
 			// 1.12.7 F6c — split this branch on NotFound. A child the
@@ -1841,7 +1853,7 @@ func (w *phase1Walker) descendChildren(ctx context.Context, gvr schema.GroupVers
 		// from objects.Get's return shape (internal/objects/get.go:22-26)
 		// so populateWidgetContentL1 down the recursion has the GVR the
 		// serve-time dispatcher will compose its key under.
-		_ = w.walkChild(ctx, child, got, depth)
+		_ = w.walkChild(ctx, child, got, readSeq, depth)
 	}
 	return nil
 }
