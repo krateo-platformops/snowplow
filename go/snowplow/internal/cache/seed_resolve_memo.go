@@ -53,7 +53,8 @@
 //
 //   - ONLY LIVE ENTRIES ARE KEPT (#883 F4). An entry is deleted once it can no
 //     longer be served: when Load finds one of its captured deps moved past its
-//     Stamp (#411), and when the dependency tracker moves one of its deps — the
+//     Stamp (#411) or the full list it was cut from no longer the stored one, and
+//     when the dependency tracker moves one of its deps — the
 //     dep-event bump that precedes every dirty-mark fan-out (TrackDepMoves wires
 //     a memo to it). A dep whose tracker bucket is pruned is judged by the GVR
 //     floor from then on; the memo learns of the prune at the next dep event or
@@ -108,15 +109,17 @@ var ctxKeySeedResolveMemo = ctxKeySeedResolveMemoType{}
 // conservative choice — every read the body folds happened at or after it, so a
 // dep event at seq <= Stamp is already reflected in Body, and one at seq > Stamp
 // may not be. Load treats the entry as STALE (a miss, and deletes it, #883)
-// when any of Deps moved past Stamp. The struct is immutable once stored: a
-// fresher producer REPLACES the pointer (Store), it never mutates one in place.
+// when any of Deps moved past Stamp, or when a list it was cut from is no longer
+// the stored one (loadLocked). The struct is immutable once stored: a fresher producer
+// REPLACES the pointer (Store), it never mutates one in place.
 type seedMemoValue struct {
 	Body  []byte
 	Deps  []DepKey
 	Stamp uint64
 	// Layers — #406: the raKey content versions the producing resolve Go-sliced. A
 	// hit replays them onto its own sink (ReplayRAFullListSlices) so the memo-served
-	// widget's Put is judged against them, like the producer's.
+	// widget's Put is judged against them, like the producer's. The entry is served
+	// only while they are the stored ones.
 	Layers LayeredSources
 	// Narrow (#765 B) holds the producer's per-edge interest states,
 	// index-aligned with Deps, snapshotted AFTER the producer's resolve returned
@@ -142,7 +145,9 @@ type SeedResolveMemo struct {
 	// mu guards m, deps and the hit/miss counters. It is never held across a
 	// decode or a resolve: every critical section is map work plus the #411 seq
 	// reads (atomics), so concurrent resolves never serialise behind each other
-	// on it — and a customer /call never carries a memo at all (C-F4-8).
+	// on it — and a customer /call never carries a memo at all (C-F4-8). It is
+	// never held while waiting for the store's lock: the lists an entry was cut
+	// from are judged between two holds (loadLocked).
 	mu sync.Mutex
 	m  map[string]*seedMemoValue // key -> encoded body + captured deps
 	// deps indexes the stored keys by the deps they captured, per GVR, so a dep
@@ -163,7 +168,8 @@ type SeedResolveMemo struct {
 	hits   uint64
 	misses uint64
 	// staleMisses counts the #411 hits-turned-misses: a key WAS present but a
-	// captured dep moved past the entry's Stamp, so the caller resolved fresh.
+	// captured dep moved past the entry's Stamp, or a list the body was cut from is
+	// no longer the stored one, so the caller resolved fresh.
 	// Also counted in misses (a stale entry is a miss to the caller).
 	staleMisses uint64
 
@@ -316,13 +322,13 @@ func (mo *SeedResolveMemo) LoadLayeredWithStates(key, consumer string) (map[stri
 	}
 	drainResolveMemoBucketGone()
 	mo.mu.Lock()
-	val := mo.m[key]
+	val, superseded := mo.loadLocked(key)
 	if val == nil {
 		mo.misses++
 		mo.mu.Unlock()
 		return nil, nil, nil, 0, nil, PutGateEffects{}, false
 	}
-	if val.moved() {
+	if superseded || val.moved() {
 		mo.misses++
 		mo.staleMisses++
 		mo.removeLocked(key, val)
@@ -357,6 +363,28 @@ func (mo *SeedResolveMemo) LoadLayeredWithStates(key, consumer string) (map[stri
 	return body, val.Deps, val.Narrow, val.Stamp, val.Layers, val.Effects, true
 }
 
+// loadLocked returns key's entry, and whether a full list it was cut from is no longer
+// the stored one (absent, or stored with other content since). The deps cannot say that:
+// a cut taken after an event and before the list was refreshed holds the old list, and no
+// dep moves when the new one is stored. The entry must then be deleted and not only
+// skipped, or Store would keep it over the fresh result, which can have the same stamp.
+//
+// The lists are judged with mu released, so that nobody who needs the memo waits for the
+// store; the answer counts only if the entry is still the same one afterwards. mu is held
+// on entry and on return.
+func (mo *SeedResolveMemo) loadLocked(key string) (val *seedMemoValue, superseded bool) {
+	for val = mo.m[key]; val != nil && len(val.Layers) > 0; val = mo.m[key] {
+		judged := val
+		mo.mu.Unlock()
+		superseded = judged.Layers.superseded()
+		mo.mu.Lock()
+		if mo.m[key] == judged {
+			return judged, superseded
+		}
+	}
+	return val, false
+}
+
 // decodeMemoBody is the hit's one decode: encoding/json into a map, exactly as
 // the apiref miss path decodes the RESTAction's Status (rawExtensionToMap). An
 // empty body decodes to nil, as a nil body was served before #883.
@@ -389,7 +417,8 @@ func seedMemoDepsMovedSince(deps []DepKey, stamp uint64) bool {
 
 // moved reports whether the entry can no longer be served: one of its deps saw an event
 // after Stamp, or (#1928) after the copy of it was read that the body was built from. That
-// copy can be older than Stamp, and an event in between can carry Stamp's own number.
+// copy can be older than Stamp, and an event in between can carry Stamp's own number. The
+// lists the body was cut from are judged apart (loadLocked, superseded).
 func (v *seedMemoValue) moved() bool {
 	return seedMemoDepsMovedSince(v.Deps, v.Stamp) || v.Effects.Ages.moved()
 }
@@ -451,7 +480,9 @@ func (mo *SeedResolveMemo) StoreLayeredWithStates(key, consumer string, encoded 
 		return
 	}
 	mo.mu.Unlock()
-	if nv.moved() {
+	// mu is released here, so the lists can be judged too: one that changed while the
+	// body was on its way is found now and not by the next lookup.
+	if nv.moved() || nv.Layers.superseded() {
 		mo.mu.Lock()
 		if mo.m[key] == nv {
 			mo.removeLocked(key, nv)
