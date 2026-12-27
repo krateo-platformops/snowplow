@@ -23,12 +23,16 @@
 //     (NoteRAFullListSlice); a SeedResolveMemo hit replays the producer's notes onto its
 //     own sink (ReplayRAFullListSlices). The notes travel with THAT resolve to ITS Put;
 //   - a widget Put carrying notes records them as the cell's sources, and remarks the
-//     cell if any noted raKey is now absent or at another version — whichever resolve
+//     cell if any noted raKey is now absent, at another version or known to be old
+//     because its last refresh failed (raLayerMovedLocked) — whichever resolve
 //     Puts last, the check is against what that Put's body holds. EVERY such Put
 //     remarks, so the refresh that follows must not Put the same slice again: the memo
 //     reuses an entry only while the lists it was cut from are unchanged (superseded);
 //   - a raKey commit that takes a new version remarks every resident widget whose
-//     recorded source version differs. An identical re-Put remarks nobody.
+//     recorded source version differs. An identical re-Put remarks nobody;
+//   - a raKey whose refresh ends without a new version (it failed, or raKey left the store
+//     while it was marked) remarks the widgets cut from it (remarkCutsOf), and so does a mark
+//     that comes when raKey has left the store.
 //
 // The index lives under the store, updated under c.mu (lock order c.mu → layers.mu),
 // so it is atomic with the store writes. It is bounded by the RESIDENT widget cells:
@@ -60,6 +64,19 @@ type raLayerIndex struct {
 	mu       sync.Mutex
 	byRA     map[string]map[string]uint64 // raKey -> widget L1 key -> version its body holds
 	byWidget map[string]map[string]uint64 // widget L1 key -> raKey -> version
+	// gone holds exactly the raKeys of byRA that are not resident: a mark of any other key that
+	// is not resident has nobody to tell (residentOrCut). Everything that changes byRA or the
+	// store's index holds c.mu, so c.mu alone guards gone.
+	gone map[string]struct{}
+}
+
+// goneLocked notes that raKey, which widgets were cut from, is not resident. It is taken back
+// when raKey is stored again (putCoreLocked) and when the last of those widgets goes.
+func (ix *raLayerIndex) goneLocked(raKey string) {
+	if ix.gone == nil {
+		ix.gone = map[string]struct{}{}
+	}
+	ix.gone[raKey] = struct{}{}
 }
 
 func (ix *raLayerIndex) dropWidgetLocked(widgetKey string) {
@@ -68,6 +85,7 @@ func (ix *raLayerIndex) dropWidgetLocked(widgetKey string) {
 			delete(ws, widgetKey)
 			if len(ws) == 0 {
 				delete(ix.byRA, raKey)
+				delete(ix.gone, raKey)
 			}
 		}
 	}
@@ -79,6 +97,7 @@ func (ix *raLayerIndex) dropEdgeLocked(raKey, widgetKey string) {
 		delete(ws, widgetKey)
 		if len(ws) == 0 {
 			delete(ix.byRA, raKey)
+			delete(ix.gone, raKey)
 		}
 	}
 	if rs := ix.byWidget[widgetKey]; rs != nil {
@@ -116,12 +135,18 @@ func (c *ResolvedCacheStore) raLayerResidentEntryLocked(key string) *ResolvedEnt
 	return nil
 }
 
-// raLayerMovedLocked reports whether raKey is absent or at another content version than
-// v: a body that was cut from it at v no longer follows from what is stored. The one
-// judge of a slice, for a widget's Put and for a memo entry. Callers hold c.mu.
+// raLayerMovedLocked reports whether raKey no longer stands for v: it is absent, at another
+// content version, or known to be old because its last refresh failed (known_stale.go; a
+// resolve does not cut from such a list either). A body that was cut from it at v is then to
+// be resolved again. The one judge of a slice, for a widget's Put and for a memo entry.
+// Callers hold c.mu.
 func (c *ResolvedCacheStore) raLayerMovedLocked(raKey string, v uint64) bool {
 	cur := c.raLayerResidentEntryLocked(raKey)
-	return cur == nil || cur.contentVersion != v
+	if cur == nil || cur.contentVersion != v {
+		return true
+	}
+	_, failed := knownStaleStamp(raKey)
+	return failed
 }
 
 // superseded reports whether one of the full lists that a memo entry was cut from is no
@@ -254,6 +279,9 @@ func (c *ResolvedCacheStore) raLayerCommitLocked(ctx context.Context, provenance
 			ix.byRA[raKey] = map[string]uint64{}
 		}
 		ix.byRA[raKey][key] = v
+		if _, stored := c.index[raKey]; !stored {
+			ix.goneLocked(raKey)
+		}
 		if ix.byWidget[key] == nil {
 			ix.byWidget[key] = map[string]uint64{}
 		}
@@ -267,11 +295,16 @@ func (c *ResolvedCacheStore) raLayerCommitLocked(ctx context.Context, provenance
 
 // raLayerForgetLocked runs when key leaves the store (both removal funnels). Callers
 // hold c.mu, after the index delete. A removed raKey needs nothing here: its widgets
-// keep their recorded version, which the next commit (a new version) differs from.
+// keep their recorded version, which the next commit (a new version) differs from, and if
+// it was marked, its waiting refresh finds it gone and remarks them (remarkCutsOf). A mark that
+// comes later does that itself (onDirtyMark).
 func (c *ResolvedCacheStore) raLayerForgetLocked(key string) {
 	ix := &c.layers
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
+	if len(ix.byRA[key]) != 0 {
+		ix.goneLocked(key)
+	}
 	if len(ix.byWidget) != 0 {
 		ix.dropWidgetLocked(key)
 	}
@@ -370,6 +403,29 @@ func remarkLayerConsumers(keys []string) {
 		observeDepGenRemark(w, "layered")
 		Deps().enqueueRemark(w, nil)
 	}
+}
+
+// remarkCutsOf remarks the widgets that were cut from raKey and that it no longer stands for.
+// The refresher calls it when a refresh of raKey ends without a new stored version: it
+// failed, or the list left the store while it waited for it. A mark that finds the list gone
+// already calls it too (onDirtyMark). A marked list may have been cut
+// meanwhile, and only its next version would have told those widgets. Their own refresh
+// does not cut from it again: a list that is gone or known to be old is resolved anew.
+func (c *ResolvedCacheStore) remarkCutsOf(raKey string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	var widgets []string
+	c.layers.mu.Lock()
+	for w, v := range c.layers.byRA[raKey] {
+		if _, resident := c.index[w]; resident && c.raLayerMovedLocked(raKey, v) {
+			widgets = append(widgets, w)
+		}
+	}
+	c.layers.mu.Unlock()
+	c.mu.Unlock()
+	remarkLayerConsumers(widgets)
 }
 
 // RAFullListLayerStatsForTest reports (raKeys with a recorded widget, widget->raKey edges).

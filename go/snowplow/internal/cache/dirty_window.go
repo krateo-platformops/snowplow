@@ -390,6 +390,9 @@ func (r *refresher) windowUnfresh(key string, t0 time.Time, reason unfreshReason
 	if reason != unfreshEvicted && reason != unfreshRemarked && ks != knownStaleNone {
 		ledgerKnownStale(key, began)
 	}
+	if reason != unfreshRemarked {
+		ResolvedCache().remarkCutsOf(key) // no new version of key was stored
+	}
 }
 
 // windowContinue keeps the window open from t0 (a retried error: a FAILED
