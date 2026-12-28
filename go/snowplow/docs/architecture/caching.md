@@ -359,6 +359,11 @@ here is load-bearing:
    - **external touch** (permanent, `external_touched`) — a resolve that reached a genuine
      external endpoint (`httpFetchAllowingNonJSON`, ADR 0006) has **no dep edge to invalidate
      it**, so the Put is declined and every `/call` re-fetches live (`external_touched_sink.go`).
+     The refresher does not even ask a third party (a server that a RESTAction names with
+     `endpointRef`, inside the cluster or not, on the endpoint's own credential, no requester
+     bearer): it could not store the answer (`api/refresh_not_asked.go`). The touch is recorded as
+     if it had asked. So the prior cell goes at once, whatever that server would say, the open
+     page is told, and the next read asks the server and arms nothing.
      *Exception:* a widget annotated `krateo.io/external-cache-ttl-seconds: <n>` opts into a
      bounded-staleness Put with `TTLOverride = min(n, 120s)` (`external_ttl.go`) — general
      opt-in, no hardcoded widget names; it applies to this reason ALONE, never to a declared

@@ -347,7 +347,8 @@ reuses plumbing's client / auth roundtrippers / retry but drops the JSON-only
 converted to JSON before the stage jq. See
 [ADR 0006](../adr/0006-snowplow-owned-external-fetch.md). A resolve that
 touched an external endpoint is not L1-cached (no dep edge can invalidate it)
-unless the widget carries the bounded-TTL annotation — see caching.md §4. An
+unless the widget carries the bounded-TTL annotation — see caching.md §4. The
+background refresher leaves such a stage out (`api/refresh_not_asked.go`). An
 api-step's `endpointRef.name` may itself be templated from request extras (the
 hub-spoke pattern).
 

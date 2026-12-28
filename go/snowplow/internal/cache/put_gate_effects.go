@@ -49,7 +49,10 @@ type PutGateEffects struct {
 	// CallerMissing (#1870): a stage was not sent for want of a caller's token (also
 	// counted in External).
 	CallerMissing bool
-	UAF           int64
+	// NotAsked: the refresher left out a call of a third party (also counted in External
+	// and ExternalThirdParty).
+	NotAsked bool
+	UAF      int64
 	// Access (#1730): access-stage touches (a caller-specific RBAC verdict in the
 	// body). A memo hit replays them so an identity-free Put still declines.
 	Access int64
@@ -136,6 +139,7 @@ func (c *PutGateCapture) Effects() PutGateEffects {
 		DeclaredWrite:      c.external.DeclaredWrite(),
 		RequesterIdentity:  c.external.RequesterIdentity(),
 		CallerMissing:      c.external.CallerMissing(),
+		NotAsked:           c.external.NotAsked(),
 		UAF:                c.uaf.Count(),
 		Access:             c.access.Count(),
 		StartedIncomplete:  c.external.StartedIncomplete(),
@@ -187,6 +191,9 @@ func (e PutGateEffects) Replay(ctx context.Context) {
 		}
 		if e.CallerMissing {
 			cur.callerMissing.Store(true)
+		}
+		if e.NotAsked {
+			cur.notAsked.Store(true)
 		}
 		if e.StartedIncomplete {
 			cur.startedIncomplete.Store(true)

@@ -123,7 +123,7 @@ func TestIssue1262_A_TheEditThatWasNotCountedYetStillDropsTheOldPage(t *testing.
 	refused := cache.ExternalSkippedPut()
 	cache.EnqueueRefresh(key) // any other reason to refresh the page
 	n1262Refused(t, refused)
-	if now := cache.DepEventSeqForTest(); now != seq || e.title(t, key) != n1255PreEdit || e.wire.named.Load() == 0 {
+	if now := cache.DepEventSeqForTest(); now != seq || e.title(t, key) != n1255PreEdit || e.wire.named.Load() != 0 {
 		t.Fatalf("PRECONDITION: the refresh must have read the edit and kept the old page with no event counted "+
 			"(number %d after %d, page %q, endpoint calls %d)", now, seq, e.title(t, key), e.wire.named.Load())
 	}

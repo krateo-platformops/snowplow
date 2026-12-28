@@ -433,8 +433,10 @@ func resolveAndPopulateL1(ctx context.Context, inputs cache.ResolvedKeyInputs, s
 	// #1870 — an error of a re-resolve that did not send a stage for want of a
 	// caller's token is answered by the verdict below (a permanent decline: the
 	// prior cell is evicted), not by a retry, which would have no caller either.
-	callerMissing := extTouchedSink.CallerMissing()
-	if err != nil && !callerMissing {
+	// The same goes for one that left out a third party (refresh_not_asked.go): its error,
+	// or its empty list, can come from that alone.
+	incomplete := extTouchedSink.CallerMissing() || extTouchedSink.NotAsked()
+	if err != nil && !incomplete {
 		// 1.12.5 / #187 (i) — a self-object 404 is NOT evicted here. It is
 		// wrapped as cache.ErrSelfObjectGone and RETURNED, so the refresher
 		// requeues it; the eviction happens at the DROP point, once the full
@@ -464,7 +466,7 @@ func resolveAndPopulateL1(ctx context.Context, inputs cache.ResolvedKeyInputs, s
 		return fmt.Errorf("resolveAndPopulateL1 %s/%s: %w",
 			inputs.CacheEntryClass, inputs.Name, err)
 	}
-	if encoded == nil && !callerMissing {
+	if encoded == nil && !incomplete {
 		// The seam declined to resolve without an error — today the two
 		// RAFullList sentinels (no status produced; the empty-full guard while
 		// its informer is still syncing). Skip-to-TTL for THIS dequeue, not an
@@ -582,7 +584,7 @@ func resolveAndPopulateL1(ctx context.Context, inputs cache.ResolvedKeyInputs, s
 			// eviction logged itself, and nothing was kept to describe here.
 			_, _, alreadyKnownStale := cache.KnownStale(key)
 			declineLevel := slog.LevelWarn
-			if alreadyKnownStale {
+			if alreadyKnownStale || extTouchedSink.NotAsked() { // the refresher left the call out: nothing failed
 				declineLevel = slog.LevelDebug
 			}
 			if !evicted {

@@ -158,7 +158,7 @@ func TestIssue1870_NoBackgroundDriverSendsAStageThatNeedsACaller(t *testing.T) {
 				restactionsapi.Resolve(context.WithoutCancel(ctx), restactionsapi.ResolveOptions{
 					RC: &rest.Config{Host: e.apiserver.URL}, AuthnNS: b903AuthnNS, Items: stages,
 					RESTActionNamespace: "ns-1870", RESTActionName: "ra-1870"})
-				if _, seen := e.ext.headerSeen("GET /things/plain"); !seen {
+				if _, seen := e.ext.headerSeen("GET /things/plain"); !seen && driver != "refresher" { // it asks no other host at all
 					t.Fatalf("SETUP: driver %s context %d (%s) never sent the plain stage", driver, i, name)
 				}
 				if _, seen := e.ext.headerSeen("GET /things/fwd"); seen {

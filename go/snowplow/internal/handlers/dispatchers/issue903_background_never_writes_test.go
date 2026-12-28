@@ -265,7 +265,11 @@ func TestIssue903_D1_EveryBackgroundDriverSendsNoWrite(t *testing.T) {
 					if n := up.writes(); n != 0 {
 						t.Fatalf("#903 RED: driver %s ctx #%d sent %d write request(s) through the %s endpoint", name, i, n, kind)
 					}
-					if kind != "own" && up.count(http.MethodGet) < 1 {
+					if name == "refresher" {
+						if n := up.count(http.MethodGet); kind != "own" && n != 0 {
+							t.Fatalf("RED: the refresher asked the %s endpoint %d time(s) (refresh_not_asked_test.go)", kind, n)
+						}
+					} else if kind != "own" && up.count(http.MethodGet) < 1 {
 						t.Fatalf("PRE (non-vacuity): driver %s ctx #%d never dialed the %s read stage", name, i, kind)
 					}
 					if werr, _ := json.Marshal(dict["writeErr"]); !strings.Contains(string(werr), "background work never writes") {
@@ -361,6 +365,8 @@ func TestIssue903_H2_HeaderOnlyToSnowplowItself(t *testing.T) {
 	}
 
 	// To another host: never, even when the RESTAction sets it itself.
+	// (By the seed: the refresher asks no other host.)
+	bg = cache.WithBackgroundResolveOrigin(context.Background(), cache.BackgroundOriginCohortSeed)
 	stages := e.stages("external")
 	stages[0].Headers = []string{cache.BackgroundHeader + ": 1", "Accept: application/json"}
 	ctx := xcontext.BuildContext(bg, xcontext.WithUserInfo(jwtutil.UserInfo{Username: b903User}))

@@ -1748,6 +1748,10 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 	if r.refuseWithoutCaller(gctx, sc, i) {
 		return nil
 	}
+	// The same place for a third party that the refresher would ask in vain.
+	if r.leaveOutThirdParty(gctx, sc, i) {
+		return nil
+	}
 	sc.sent.Add(1)
 	if sc.thirdPartyDial {
 		cache.ExternalTouchedSinkFromContext(gctx).BumpThirdParty()
