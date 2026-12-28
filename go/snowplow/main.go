@@ -309,6 +309,7 @@ func mountCallWriteRoutes(mux routeRegistrar, chain use.Chain, userConfig func(h
 	for _, w := range writes {
 		pattern := w.method + " /call"
 		mux.HandleAudited(pattern, handlers.CallRoute(), chain.Append(
+			middleware.NoStore,
 			userConfig,
 			cache.FallthroughScopeMiddleware(w.scope)).
 			Then(handlers.Call()))
@@ -321,6 +322,7 @@ func mountCallWriteRoutes(mux routeRegistrar, chain use.Chain, userConfig func(h
 		}
 		dryPattern := w.method + " /call/dry-run"
 		mux.HandleAudited(dryPattern, handlers.CallDryRunRoute(), chain.Append(
+			middleware.NoStore,
 			userConfig,
 			cache.FallthroughScopeMiddleware(w.scope)).
 			Then(handlers.CallDryRun()))
