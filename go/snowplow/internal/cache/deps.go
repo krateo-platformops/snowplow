@@ -2820,12 +2820,12 @@ func (d *DepTracker) runEvictionBatch(keys []string) {
 	}
 }
 
-// publishEvictionFn is the C10 publish hook the two DELETE-semantics
-// eviction sites call (runEvictionBatch, EvictSelfGone). A var seam ONLY so
-// the S10 arm can install a probe that asserts the store lock is free at
-// the call (repo idiom: refreshCoalesceWindowFn); production never
-// reassigns it. TTL / LRU / max-age evictions (resolved.go) deliberately do
-// NOT route here — design §6.2.5 / S1d.
+// publishEvictionFn is the publish hook of every eviction an open page is told
+// about: the two DELETE-semantics sites (runEvictionBatch, EvictSelfGone), an
+// unstorable cell (evict_unstorable.go), and a watched cell that the store removes
+// itself (unlockAndTell, tellTooOld; watched_cells.go). A var seam ONLY so a test can
+// install a probe that asserts the store lock is free at the call (repo idiom:
+// refreshCoalesceWindowFn); production never reassigns it.
 var publishEvictionFn = PublishEviction
 
 // EvictSelfGone evicts ONE L1 key whose own object has been observed

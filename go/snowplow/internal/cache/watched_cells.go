@@ -172,8 +172,32 @@ func (h *refreshBroadcaster) allWatchMoreLocked(subs map[uint64]*refreshSub, n i
 	return true
 }
 
+// tellIfWatchedLocked notes that key's cell is leaving, if an open page watches it:
+// unlockAndTell then tells the page. The cell's dependency records go with it, so no
+// later change would reach that page, and the change that finds the cell too old would
+// itself get lost. A cell is told at most once: it must be stored again before it can
+// leave again. c.mu is held; it takes no other lock.
+func (c *ResolvedCacheStore) tellIfWatchedLocked(key string) {
+	h := refreshHubCurrent.Load()
+	if h == nil {
+		return
+	}
+	if _, open := h.watched.Load(key); open {
+		c.tell = append(c.tell, key)
+	}
+}
+
+// tellTooOld is the same for a read that found the cell too old and removed it. It runs
+// after c.mu is released, so a read that finds a live cell does nothing for it.
+func (r LookupResult) tellTooOld(key string) {
+	if r.tooOld {
+		publishEvictionFn(key)
+	}
+}
+
 // unlockAndTell releases c.mu, then tells the open pages whose cells this critical
-// section evicted for memory.
+// section evicted. The caller must hold no lock of the HUB (refresh_broadcaster.go); another one,
+// like the retry chain's (stale_retry.go), is fine: the hub never waits for it.
 func (c *ResolvedCacheStore) unlockAndTell() {
 	told := c.tell
 	c.tell = nil

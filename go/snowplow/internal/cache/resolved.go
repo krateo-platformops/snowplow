@@ -811,7 +811,7 @@ type ResolvedCacheStore struct {
 	curBytes int64
 
 	// #1887 — watched_cells.go. tell: the watched keys the running critical section
-	// evicted for memory (unlockAndTell). evictSubscribedTotal counts them;
+	// evicted (unlockAndTell). evictSubscribedTotal counts those evicted for memory;
 	// roomRefusedTotal counts writes not stored because their own cell was the one
 	// that had to go.
 	tell                 []string
@@ -1628,6 +1628,8 @@ func (c *ResolvedCacheStore) GetReportingMiss(key string) (*ResolvedEntry, Looku
 		// (TestIssue354_P3_StaleServeNoteCoversEveryCountedHit), so a stale serve
 		// is counted on exactly the hit_total population.
 		c.noteServeWhileDirty(miss.dirty)
+	} else {
+		miss.tellTooOld(key)
 	}
 	return entry, miss
 }
@@ -1658,7 +1660,11 @@ func (c *ResolvedCacheStore) noteServeWhileDirty(s *dirtyStamp) {
 // touches past maxAge is still evicted, not stranded to the reaper tick).
 func (c *ResolvedCacheStore) GetNoTouch(key string) (*ResolvedEntry, bool) {
 	entry, res := c.getCore(key, false)
-	return entry, res.Miss == LookupHit
+	if res.Miss == LookupHit {
+		return entry, true
+	}
+	res.tellTooOld(key)
+	return entry, false
 }
 
 // getCore is the shared body of Get (touch=true) and GetNoTouch (touch=false). The
@@ -1667,6 +1673,9 @@ func (c *ResolvedCacheStore) GetNoTouch(key string) (*ResolvedEntry, bool) {
 // AND the miss accounting, so a GetNoTouch read is fully metric-neutral — it never
 // inflates hit_total NOR miss_total (freshness-audit: full metric neutrality for
 // internal reads). One implementation so the evict discipline can never drift.
+//
+// A caller that gets no hit calls tellTooOld on the result. It cannot be done here: the
+// pages are told only after c.mu is released, and a hit should pay nothing for it.
 func (c *ResolvedCacheStore) getCore(key string, touch bool) (*ResolvedEntry, LookupResult) {
 	if c == nil {
 		return nil, LookupResult{Miss: LookupAbsent}
@@ -1705,7 +1714,7 @@ func (c *ResolvedCacheStore) getCore(key string, touch bool) (*ResolvedEntry, Lo
 		if touch {
 			c.missTotal.Add(1)
 		}
-		return nil, LookupResult{Miss: LookupExpiredTTL, AgeAtExpiry: rec.age, TTLClass: rec.class}
+		return nil, LookupResult{Miss: LookupExpiredTTL, AgeAtExpiry: rec.age, TTLClass: rec.class, tooOld: true}
 	}
 	// #1724 — itemExpiredLocked reports neither bound for a TRACKED entry
 	// (tracked.go): no timer removes it, only memory eviction or invalidation.
@@ -1748,7 +1757,7 @@ func (c *ResolvedCacheStore) getCore(key string, touch bool) (*ResolvedEntry, Lo
 		if touch {
 			c.missTotal.Add(1)
 		}
-		return nil, LookupResult{Miss: LookupPastMaxAge, AgeAtExpiry: rec.age, TTLClass: rec.class}
+		return nil, LookupResult{Miss: LookupPastMaxAge, AgeAtExpiry: rec.age, TTLClass: rec.class, tooOld: true}
 	}
 	// Customer-warmth effects — ONLY on the touch (customer Get) path (#376). A HIT
 	// here means a customer served this cell, so it is warm as of `now`: move to
@@ -4379,16 +4388,19 @@ func (c *ResolvedCacheStore) healMissedMarks(probes []missedMarkProbe) {
 // stripped, suppression marker cleared, generation tombstoned so an in-flight
 // PutIfGen of the old generation is refused), NOT deleteForDep: it must not move
 // evict_delete_total, the informer-DELETE discriminator. Returns true iff evicted.
+//
+// A page that watches the cell is told, as in evictOrphan.
 func (c *ResolvedCacheStore) EvictUnrefreshable(key string, want *ResolvedEntry) bool {
 	if c == nil || want == nil {
 		return false
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlockAndTell()
 	el, ok := c.index[key]
 	if !ok || el.Value.(*lruItem).entry != want {
 		return false
 	}
+	c.tellIfWatchedLocked(key)
 	c.removeElementLocked(el, absenceEvicted)
 	c.evictNoRepresentativeTotal.Add(1)
 	return true
@@ -4425,7 +4437,7 @@ func (c *ResolvedCacheStore) EvictStaleDerived(key string, want *ResolvedEntry) 
 // discriminator that a reaper must never move.
 func (c *ResolvedCacheStore) reapOneMaxAgeSuppressed(key string) bool {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlockAndTell()
 	if c.maxEntryAge <= 0 {
 		return false
 	}
@@ -4443,6 +4455,7 @@ func (c *ResolvedCacheStore) reapOneMaxAgeSuppressed(key string) bool {
 	if item.entry.incremental() {
 		return false // #882 F1 — no max entry age applies to an incremental cell
 	}
+	c.tellIfWatchedLocked(key)
 	c.removeElementLocked(el, absenceExpiredMax)
 	c.evictMaxAgeTotal.Add(1)
 	return true
@@ -4463,7 +4476,7 @@ func (c *ResolvedCacheStore) reapOneMaxAgeSuppressed(key string) bool {
 // key age rarely drops — belt-and-suspenders, mirroring the suppressed sibling).
 func (c *ResolvedCacheStore) reapOneMaxAgeCold(key string) bool {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlockAndTell()
 	if c.maxEntryAge <= 0 {
 		return false
 	}
@@ -4485,6 +4498,7 @@ func (c *ResolvedCacheStore) reapOneMaxAgeCold(key string) bool {
 	if c.warmLocked(item, c.now()) {
 		return false // served/seeded since the walk — NEVER evict a warm cell (C3)
 	}
+	c.tellIfWatchedLocked(key)
 	c.removeElementLocked(el, absenceExpiredMax)
 	c.evictMaxAgeTotal.Add(1)
 	return true
