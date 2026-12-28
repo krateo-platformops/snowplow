@@ -151,6 +151,7 @@ type k547Mode int
 const (
 	k547DenyBackground       k547Mode = iota // a refresher-only 403 → retried → dropped
 	k547StageErrorBackground                 // a continueOnError stage error → declined
+	k547FailBackground                       // a refresher-only 500 → its budget is used up → dropped
 )
 
 type k547Harness struct {
@@ -592,6 +593,8 @@ func (h *k547Harness) resolve(ctx context.Context, opts widgets.ResolveOptions) 
 		case k547DenyBackground:
 			return nil, apierrors.NewForbidden(schema.GroupResource{Group: k547CompGVR.Group, Resource: k547CompGVR.Resource},
 				name, errors.New("refresher identity denied (injected at the shared resolve seam)"))
+		case k547FailBackground:
+			return nil, apierrors.NewInternalError(errors.New("the source fails (injected at the shared resolve seam)"))
 		case k547StageErrorBackground:
 			if s := cache.StageErrorSinkFromContext(ctx); s != nil {
 				s.Bump("getComposition", "403 under the refresher identity (injected)")
@@ -866,6 +869,24 @@ func (h *k547Harness) driveChangedToKnownStale(reason string) {
 	}
 	// Quiesce: nothing still queued for the changed cells.
 	k547WaitFor(h.t, 5*time.Second, "queue drained", func() bool { return k547Stat("queue_depth") == 0 })
+	for k := range k547Cohorts {
+		h.endRefresherRetry(h.key(k, k547Changed))
+	}
+}
+
+// endRefresherRetry ends the chain that the refresher opened when key's refresh failed.
+// These arms are about what a read starts; the refresher's own retries have refresh_retry_test.go.
+func (h *k547Harness) endRefresherRetry(key string) {
+	h.t.Helper()
+	if !k547WaitFor(h.t, 5*time.Second, "the refresher's retry", func() bool {
+		_, _, ks := cache.KnownStale(key)
+		_, suppressed := cache.RefreshSuppressedReason(key)
+		open, _ := cache.StaleRetryChainOpenForTest(key)
+		return !ks || suppressed || open
+	}) {
+		h.t.Fatalf("PRECONDITION: a known-stale cell without a retry")
+	}
+	cache.StaleRetryEnd(key)
 }
 
 // assertConvergesOnRead is the GREEN contract shared by F1 and F2, per cohort:

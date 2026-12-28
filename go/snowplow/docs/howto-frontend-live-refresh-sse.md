@@ -401,6 +401,8 @@ publish an eviction.
 under that reader's identity. If the revalidation is accepted, every tab armed for the key
 receives an ordinary `refresh` frame — the same frame a refresher re-Put sends — so a mounted page
 updates without a reload. Nothing new to handle on the client: refetch on `refresh` as usual.
+Without a read, snowplow tries the failed refresh again while a tab is armed for the key (after 1 s, then up to
+once a minute), and the same frame follows when it succeeds (#740).
 
 ---
 

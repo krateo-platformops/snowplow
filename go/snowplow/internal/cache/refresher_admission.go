@@ -30,8 +30,15 @@
 //     admitted whenever one core is free. A normal or cluster_list refresh is
 //     admitted only while a core stays free for every viewed refresh already
 //     waiting.
+//   - AN ATTEMPT of a retry chain (refresh_retry.go) starts under the unviewed rule and
+//     also leaves out the cores of the attempts already running. A refresh does not count
+//     attempts at all: one that hangs for minutes holds back no refresh of another cell,
+//     viewed or not. The price: attempts that have started may compute beside refreshes on the
+//     same cores.
 //   - THE 5 s CAP (refresherYieldMaxParked) stays only as the guard against a
-//     leaking counter: a wait that long proceeds anyway and counts capped_total.
+//     leaking counter: a wait that long proceeds anyway and counts capped_total. It also
+//     bounds the wait of an attempt at the head of its line, where attempts that hang are
+//     a third cause.
 //
 // THE SIGNAL. SetCustomerDemandHook installs the COUNT of customer requests in
 // flight (production: dispatchers.CustomerInFlightCount, wired by
@@ -97,6 +104,7 @@ func customerSignal(cores int) (demand int, wired bool) {
 type refreshAdmission struct {
 	mu            sync.Mutex
 	running       int           // admitted refreshes not yet released
+	attempts      int           // the same for the attempts of retry chains
 	viewedWaiting int           // viewed refreshes waiting for a core
 	wake          chan struct{} // closed (and replaced) on every change a waiter depends on
 	// waiting mirrors the number of waiters so the customer bracket's
@@ -125,10 +133,11 @@ func NoteCustomerDemandChanged() {
 	a.mu.Unlock()
 }
 
-// release gives back one admitted refresh's core and wakes the waiters.
-func (a *refreshAdmission) release() {
+// release gives back one core, of a refresh (&a.running) or an attempt (&a.attempts), and
+// wakes the waiters.
+func (a *refreshAdmission) release(held *int) {
 	a.mu.Lock()
-	a.running--
+	*held--
 	if a.waiting.Load() > 0 {
 		a.broadcastLocked()
 	}
@@ -137,9 +146,12 @@ func (a *refreshAdmission) release() {
 
 // fits reports whether a refresh of the given side may start now: one core
 // free for a viewed refresh; for any other, one core free beyond those the
-// waiting viewed refreshes need. Caller holds a.mu.
-func (a *refreshAdmission) fits(viewed bool, cores, demand int) bool {
+// waiting viewed refreshes need. Only an attempt counts the attempts. Caller holds a.mu.
+func (a *refreshAdmission) fits(viewed, attempt bool, cores, demand int) bool {
 	free := cores - demand - a.running
+	if attempt {
+		free -= a.attempts
+	}
 	need := 1
 	if !viewed {
 		need += a.viewedWaiting
@@ -151,7 +163,17 @@ func (a *refreshAdmission) fits(viewed bool, cores, demand int) bool {
 // file comment) and returns the release the caller defers. viewed is the
 // dequeue's tier.
 func (r *refresher) admitRefresh(ctx context.Context, viewed bool) (release func()) {
+	return r.admit(ctx, viewed, false)
+}
+
+// admit is admitRefresh, or the same for an attempt of a retry chain.
+func (r *refresher) admit(ctx context.Context, viewed, attempt bool) (release func()) {
 	a := refreshAdmit
+	held := &a.running
+	if attempt {
+		held = &a.attempts
+	}
+	release = func() { a.release(held) }
 	cores := runtime.GOMAXPROCS(0)
 	a.mu.Lock()
 	demand, wired := customerSignal(cores)
@@ -160,10 +182,10 @@ func (r *refresher) admitRefresh(ctx context.Context, viewed bool) (release func
 		a.mu.Unlock()
 		return func() {}
 	}
-	if a.fits(viewed, cores, demand) {
-		a.running++
+	if a.fits(viewed, attempt, cores, demand) {
+		*held++
 		a.mu.Unlock()
-		return a.release
+		return release
 	}
 	// Wait. Counted once per wait, timed from here to the admission.
 	r.yieldedTotal.Add(1)
@@ -193,15 +215,15 @@ func (r *refresher) admitRefresh(ctx context.Context, viewed bool) (release func
 			a.mu.Unlock()
 			return func() {}
 		}
-		a.running++
+		*held++
 		a.mu.Unlock()
-		return a.release
+		return release
 	}
 	for {
 		a.mu.Lock()
 		ch := a.wake
 		demand, wired = customerSignal(cores)
-		if !wired || a.fits(viewed, cores, demand) {
+		if !wired || a.fits(viewed, attempt, cores, demand) {
 			return leave(true)
 		}
 		a.mu.Unlock()
@@ -227,4 +249,13 @@ func RefreshAdmissionForTest() (running, waiting int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.running, int(a.waiting.Load())
+}
+
+// RetryAttemptsRunningForTest is the number of attempts of retry chains that have started and
+// not ended. TEST-ONLY.
+func RetryAttemptsRunningForTest() int {
+	a := refreshAdmit
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.attempts
 }

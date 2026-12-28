@@ -476,7 +476,8 @@ func resolveAndPopulateL1(ctx context.Context, inputs cache.ResolvedKeyInputs, s
 		// 1.12.6 C4 (§6.1, architect N6): this must not be a "forget the key
 		// and keep the entry" outcome. #547 — it is not: the dequeue's window
 		// ends KNOWN-STALE (refresher settleDequeue), so the cell is retried on
-		// the next read (demand, under the requester) or the next change. Not a
+		// the next read (demand, under the requester) or the next change, or while a
+		// page shows it (cache/refresh_retry.go). Not a
 		// structurally permanent decline, so never suppressed.
 		cache.NoteRefreshDecline(key, "empty_full", false)
 		return nil
@@ -597,8 +598,8 @@ func resolveAndPopulateL1(ctx context.Context, inputs cache.ResolvedKeyInputs, s
 					slog.String("stage_err_stage", sampleStage),
 					sampleErr.LogAttr(), // the err group for a Status, a string for own text; never an upstream message (#1688)
 					slog.Bool("suppressed", suppressed),
-					slog.String("effect", "prior entry kept and marked KNOWN-STALE: served and counted, revalidated "+
-						"on the next read under the requester, re-enqueued by the next change (#547)"),
+					slog.String("effect", "prior entry kept and marked KNOWN-STALE: served and counted, retried while a page shows it, "+
+						"revalidated on the next read under the requester, re-enqueued by the next change (#547, #740)"),
 				)
 			}
 			cache.BumpRefresherSkippedStageError()

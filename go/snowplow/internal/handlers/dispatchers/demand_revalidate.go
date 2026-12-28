@@ -44,8 +44,8 @@
 //     dropped, and no retry is scheduled on it. The cell is then repaired by the
 //     next viewer's own request: one refresh frame asks the tabs that still view
 //     the cell to read it again, and that read, a hit on a known-stale cell,
-//     starts a revalidation under ITS requester. (The refresher does not repair
-//     it: the cell is known-stale because the refresher failed.)
+//     starts a revalidation under ITS requester. (The refresher's
+//     own retries go on only if this person's request had not taken over the chain.)
 //
 // The re-entered handler skips both L1 lookups (it must resolve, not hit), the
 // customer-in-flight mark (no customer is waiting on it) and the live-caller
@@ -147,7 +147,7 @@ func runDemandRevalidation(h http.Handler, tpl *demandTemplate, key string, t0 t
 // demandAfterSettle opens or joins key's viewer-gated chain when its demand
 // revalidation settled still known-stale (#740): refused ⇒ transient, anything
 // else ⇒ genuine (Q4); a suppressed key opens no chain. Otherwise it drops the
-// request template, unless a chain still holds it. A revalidation that did not
+// request template, unless a chain of its own still holds it. A revalidation that did not
 // run because the sign-in was ended (#1934) opens no chain: it asks the cell's
 // viewers to read it again.
 func demandAfterSettle(h http.Handler, key, reason string, res demandRun) {
@@ -166,7 +166,7 @@ func demandAfterSettle(h http.Handler, key, reason string, res demandRun) {
 		cache.StaleRetryFailed(key, kind, res.dur, demandRetrySpec(h, key, reason))
 		return
 	}
-	if !cache.StaleRetryChainOpen(key) {
+	if !cache.StaleRetryHolds(key, cache.StaleRetryDemand) { // only a chain of ours drops the template itself
 		demandTemplates.Delete(key)
 	}
 }

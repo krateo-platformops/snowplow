@@ -647,7 +647,7 @@ went blind at the moment the user started seeing stale data (#547 trace). The se
   deadline, never blocking the response (`dispatchers/demand_revalidate.go`). Its accepted
   write ends the known-stale state, settles the revalidation (no #740 rerun, #884) and publishes
   over SSE. If it fails, the body keeps being served and
-  counted and the next read or change retries — never an eviction (owner ruling, #547). A key
+  counted and the next read or change retries, and the viewer-gated chain while a page shows it (#740) — never an eviction (owner ruling, #547). A key
   suppressed because no refresh can replace its cell (unsupported kind, external-TTL cell, #1262)
   starts NO demand revalidation, and the skip is
   counted (`known_stale_revalidation_skipped_total`, team ruling);
