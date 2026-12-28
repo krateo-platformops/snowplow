@@ -22,6 +22,7 @@ package dispatchers
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -53,6 +54,8 @@ type storedListEnv struct {
 	mu       sync.Mutex // one widget at a time: the second one finds the first one's cut
 	fromOld  map[string]bool
 	allFirst chan struct{}
+
+	insteadOnce atomic.Pointer[func()] // done once in place of the refresh of the list, after the widgets'
 }
 
 func (e *storedListEnv) widgetNamed(name string) *unstructured.Unstructured {
@@ -143,6 +146,10 @@ func newStoredListEnv(t *testing.T, names ...string) *storedListEnv {
 			case <-ctx.Done():
 			}
 		}
+		if instead := e.insteadOnce.Swap(nil); instead != nil {
+			(*instead)()
+			return nil
+		}
 		return refresh(ctx, key, in)
 	})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -222,5 +229,28 @@ func TestStoredResultOfAList_Refresher_TheListLeavesTheStore(t *testing.T) {
 	}
 	if !cache.ResolvedCache().Has(e.listKey) {
 		t.Error("RED: the widget was refreshed without the list being stored again")
+	}
+}
+
+// The list's refresh ends without a new version, after the widgets were cut from the list as
+// it was. Nothing else would tell them.
+func TestListPassesItsMarkOn_Refresher(t *testing.T) {
+	for _, leaves := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the_list_leaves_the_store=%v", leaves), func(t *testing.T) {
+			e := newStoredListEnv(t, "list-widget-a", "list-widget-b")
+			instead := func() {
+				if leaves {
+					cache.ResolvedCache().DeleteForTest(e.listKey)
+				}
+			}
+			e.insteadOnce.Store(&instead)
+			e.refreshedInOrder(t)
+			if e.insteadOnce.Load() != nil {
+				t.Fatal("PRECONDITION: the list's refresh never came")
+			}
+			if got, ok := cache.ResolvedCache().GetNoTouch(e.listKey); !ok || !bytes.Contains(got.RawJSON, []byte(new1928)) {
+				t.Errorf("RED: the list is not stored with the new content; stored: %v", ok)
+			}
+		})
 	}
 }
