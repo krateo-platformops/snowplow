@@ -143,6 +143,7 @@ var storeRegistry = map[string]string{
 	"cache.sliceabilityMemo.shapeNegative":   "no-content (identity-free structural verdict)",
 	"cache.raLayerIndex.byRA":                "no-content (content versions)",
 	"cache.raLayerIndex.byWidget":            "no-content (content versions)",
+	"cache.raLayerIndex.gone":                "no-content (keys only: which full lists that widgets were cut from are not stored)",
 	"dispatchers.buildRegistry.m":            "no-content (#1646 L1 key -> its in-flight build's done channel: a joiner only waits, then reads L1 under the key it minted itself; no body, no result, never an identity)",
 	"dispatchers.laneUnitSet.runs":           "no-content (#1849 one lane job's landing units by coordinate (a widget's harvest key, or a RESTAction child's reference and pagination) -> the unit's run: a done channel and the build's error, never a body; lives for one job of one class)",
 	"cache.SeedDeclinedExternalSet.m":        "no-content",
