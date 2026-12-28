@@ -43,6 +43,7 @@ func mountCallerIdentityRoutes(routes routeRegistrar, chain use.Chain, keys jwtu
 	callerIdentity := middleware.UserConfigOrPublic(keys, authnNS, public, aud...)
 
 	routes.Handle("GET /list", chain.Append(
+		middleware.NoStore,
 		callerIdentity,
 		cache.FallthroughScopeMiddleware(cache.ScopeList)).
 		Then(handlers.List()))
@@ -54,6 +55,7 @@ func mountCallerIdentityRoutes(routes routeRegistrar, chain use.Chain, keys jwtu
 	// is the F-1 site). The restactions / widgets dispatcher entries
 	// inherit the scope via the same ctx.
 	routes.Handle("GET /call", chain.Append(
+		middleware.NoStore, // first, so that a refused sign-in carries it too
 		callerIdentity,
 		cache.FallthroughScopeMiddleware(cache.ScopeCallGeneric),
 		handlers.Dispatcher(dispatchers.All())).
@@ -76,6 +78,7 @@ func mountCallerIdentityRoutes(routes routeRegistrar, chain use.Chain, keys jwtu
 	// RegisterScopedRoute'd + listed in requiredScopedRoutes (a boot-assert
 	// fails if either half is missing).
 	routes.HandleUnaudited("POST /call/read", "a read: the body carries extras and the verb sent is GET (#186); a RESTAction write stage it reaches is the stage's record", chain.Append(
+		middleware.NoStore,
 		callerIdentity,
 		cache.FallthroughScopeMiddleware(cache.ScopeCallGeneric),
 		middleware.BodyExtrasDecode,
