@@ -352,6 +352,7 @@ func mountExportRoutes(mux routeRegistrar, chain use.Chain, userConfig func(http
 		{"POST /export", handlers.ExportPOST()},
 	} {
 		mux.HandleAudited(r.pattern, handlers.ExportRoute(), chain.Append(
+			middleware.NoStore,
 			userConfig,
 			cache.FallthroughScopeMiddleware(cache.ScopeCallGeneric)).
 			Then(r.handler))

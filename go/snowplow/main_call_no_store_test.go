@@ -2,8 +2,9 @@
 
 package main
 
-// main_call_no_store_test.go — every answer of /call carries
-// `Cache-Control: no-store`, whatever its status and wherever it comes from.
+// main_call_no_store_test.go — every answer of /call, /list and /export
+// carries `Cache-Control: no-store`, whatever its status and wherever it comes
+// from.
 //
 // All requests go through the route table that main mounts
 // (mountCallerIdentityRoutes) and the handler that the pod serves
@@ -15,15 +16,21 @@ package main
 //   - AnswerFromTheStore: a RESTAction's answer that snowplow had stored, the
 //     first answer that filled the store, the refusal (403) for somebody who
 //     may not read that RESTAction, and the 404 for one that is not there.
-//   - TheTableIsWhatMainMounts: the list of routes above is main's, so that a
-//     new route under /call cannot be left out unnoticed.
+//   - ListAndExport: the same for GET /list and for GET and POST /export, with
+//     each status that they give in these cases.
+//   - ExportCutOff: an export whose connection breaks in the middle.
+//   - ExportTooLong: an export that ends at the bound of rows and says so.
+//   - TheTableIsWhatMainMounts: the list of routes in these tests is main's, so
+//     that a new route under /call, /list or /export cannot be left out unnoticed.
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -55,6 +62,7 @@ const (
 	noStoreAuthnNS = "krateo-system"
 	noStoreReader  = "nsreader" // may read the RESTAction
 	noStoreOther   = "nsother"  // may not
+	noStoreBroken  = "nsbroken" // gets a 500 from the apiserver, whatever is asked
 	noStoreValue   = "a-value-of-the-reader"
 )
 
@@ -71,11 +79,29 @@ var noStoreRoutes = []struct{ method, path, body string }{
 	{http.MethodPatch, "/call/dry-run", noStoreObject},
 }
 
+// noStoreExports are the routes of /export, each with a body that it accepts.
+var noStoreExports = []struct{ method, path, body string }{
+	{http.MethodGet, "/export", ""},
+	{http.MethodPost, "/export", `{"extras":{}}`},
+}
+
 const noStoreObject = `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"cm"}}`
 
-// noStoreServer builds what the pod serves for /call and returns a function
-// that sends one request to it, as user (nobody when empty).
+// noStoreServer builds what the pod serves for these routes and returns a
+// function that sends one request to it, as user (nobody when empty).
 func noStoreServer(t *testing.T) func(user, method, target, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	serve := noStoreServerTo(t)
+	return func(user, method, target, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		serve(rec, user, method, target, body)
+		return rec
+	}
+}
+
+// noStoreServerTo is noStoreServer for an answer that goes to a writer of the
+// test's own.
+func noStoreServerTo(t *testing.T) func(w http.ResponseWriter, user, method, target, body string) {
 	t.Helper()
 	for k, v := range map[string]string{
 		"CACHE_ENABLED": "true", "RESOLVED_CACHE_ENABLED": "true", "TEST_MODE": "true",
@@ -115,7 +141,7 @@ func noStoreServer(t *testing.T) func(user, method, target, body string) *httpte
 
 	var secrets []runtime.Object
 	tokens := map[string]string{}
-	for _, user := range []string{noStoreReader, noStoreOther} {
+	for _, user := range []string{noStoreReader, noStoreOther, noStoreBroken} {
 		secrets = append(secrets, &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{Namespace: noStoreAuthnNS, Name: user + "-clientconfig",
 				Annotations: map[string]string{endpoints.UsernameAnnotation: user}},
@@ -140,15 +166,13 @@ func noStoreServer(t *testing.T) func(user, method, target, body string) *httpte
 	mux := http.NewServeMux()
 	mountCallerIdentityRoutes(newRouteTable(mux), use.NewChain(), debugAuthTestKeys, noStoreAuthnNS, nil)
 	served := newServerHandler(mux)
-	return func(user, method, target, body string) *httptest.ResponseRecorder {
+	return func(w http.ResponseWriter, user, method, target, body string) {
 		req := httptest.NewRequest(method, target, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		if user != "" {
 			req.Header.Set("Authorization", "Bearer "+tokens[user])
 		}
-		rec := httptest.NewRecorder()
-		served.ServeHTTP(rec, req)
-		return rec
+		served.ServeHTTP(w, req)
 	}
 }
 
@@ -172,11 +196,19 @@ func noStoreAPIServer(user string, w http.ResponseWriter, r *http.Request) {
 		ns := seg[slices.Index(seg, "namespaces")+1]
 		if n, err := strconv.Atoi(strings.TrimPrefix(ns, "s")); err == nil {
 			code = n
+			if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/configmaps") {
+				body = `{"apiVersion":"v1","kind":"ConfigMapList","metadata":{"resourceVersion":"1"},"items":[` + noStoreObject + `]}`
+			}
+		} else if ns == "long" { // every page is full, and no two are the same
+			code, body = http.StatusOK, noStoreFullPage(r.URL.Query())
 		} else if ns == "pub" && user != noStoreReader {
 			code = http.StatusForbidden
 		}
 	} else if kinds, ok := noStoreKinds[r.URL.Path]; ok {
 		code, body = http.StatusOK, kinds
+	}
+	if user == noStoreBroken {
+		code = http.StatusInternalServerError
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
@@ -186,6 +218,16 @@ func noStoreAPIServer(user string, w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "code": code,
 		"reason": strings.ReplaceAll(http.StatusText(code), " ", ""), "message": "test"})
+}
+
+// noStoreFullPage is a page with as many rows as were asked for.
+func noStoreFullPage(q url.Values) string {
+	n, _ := strconv.Atoi(q.Get("perPage"))
+	rows := make([]string, n)
+	for i := range rows {
+		rows[i] = fmt.Sprintf(`{"row":"%s-%d"}`, q.Get("page"), i)
+	}
+	return `{"items":[` + strings.Join(rows, ",") + `]}`
 }
 
 // noStoreWatch puts a RESTAction with one stage, the ConfigMap which that
@@ -304,23 +346,93 @@ func TestCallNoStore_AnswerFromTheStore(t *testing.T) {
 	}
 }
 
+func TestCallNoStore_ListAndExport(t *testing.T) {
+	send := noStoreServer(t)
+	check := func(method, path, user, query, body string, code int) {
+		t.Run(fmt.Sprintf("%s_%s/%d", method, strings.TrimPrefix(path, "/"), code), func(t *testing.T) {
+			noStoreCheck(t, method+" "+path, send(user, method, path+query, body), code)
+		})
+	}
+	check(http.MethodGet, "/list", noStoreReader, "?category=nostore&ns=s200", "", http.StatusOK)
+	check(http.MethodGet, "/list", noStoreReader, "?ns=s200", "", http.StatusBadRequest) // no category
+	check(http.MethodGet, "/list", "", "?category=nostore&ns=s200", "", http.StatusUnauthorized)
+	check(http.MethodGet, "/list", noStoreReader, "?category=nostore&ns=s403", "", http.StatusForbidden)
+	check(http.MethodGet, "/list", noStoreBroken, "?category=nostore&ns=s200", "", http.StatusInternalServerError)
+	for _, rt := range noStoreExports {
+		for _, code := range []int{200, 400, 401, 403, 404, 500} {
+			user := noStoreReader
+			query := fmt.Sprintf("?apiVersion=v1&resource=configmaps&namespace=s%d&name=cm&page=1&perPage=5&format=json", code)
+			switch code {
+			case http.StatusBadRequest: // a format that there is not
+				query = "?apiVersion=v1&resource=configmaps&namespace=s200&name=cm&format=xml"
+			case http.StatusUnauthorized:
+				user = ""
+			}
+			check(rt.method, rt.path, user, query, rt.body, code)
+		}
+	}
+}
+
+// noStoreCut takes the first bytes of an answer and then breaks, as a
+// connection that is lost in the middle does.
+type noStoreCut struct{ rec *httptest.ResponseRecorder }
+
+func (w noStoreCut) Header() http.Header  { return w.rec.Header() }
+func (w noStoreCut) WriteHeader(code int) { w.rec.WriteHeader(code) }
+func (w noStoreCut) Write(p []byte) (int, error) {
+	if len(p) > 5 {
+		p = p[:5]
+	}
+	n, _ := w.rec.Write(p)
+	return n, errors.New("connection reset by peer")
+}
+
+func TestCallNoStore_ExportCutOff(t *testing.T) {
+	serve := noStoreServerTo(t)
+	for _, rt := range noStoreExports {
+		for _, format := range []string{"csv", "json", "pdf"} {
+			w := noStoreCut{httptest.NewRecorder()}
+			serve(w, noStoreReader, rt.method, rt.path+"?apiVersion=v1&resource=configmaps&namespace=s200&name=cm&page=1&perPage=5&format="+format, rt.body)
+			if w.rec.Body.Len() != 5 {
+				t.Fatalf("SETUP: %s %s as %s: %d bytes arrived, this case is about an answer cut off after 5", rt.method, rt.path, format, w.rec.Body.Len())
+			}
+			noStoreCheck(t, rt.method+" "+rt.path+" as "+format+", cut off", w.rec, http.StatusOK)
+		}
+	}
+}
+
+func TestCallNoStore_ExportTooLong(t *testing.T) {
+	send := noStoreServer(t)
+	for _, rt := range noStoreExports {
+		rec := send(noStoreReader, rt.method, rt.path+"?apiVersion=v1&resource=configmaps&namespace=long&name=cm&format=json", rt.body)
+		if rec.Header().Get("X-Export-Truncated") != "true" {
+			t.Fatalf("SETUP: %s %s: the export must end at the bound of rows: %d %.300s", rt.method, rt.path, rec.Code, rec.Body.String())
+		}
+		noStoreCheck(t, rt.method+" "+rt.path+", ended at the bound", rec, http.StatusOK)
+	}
+}
+
 func TestCallNoStore_TheTableIsWhatMainMounts(t *testing.T) {
 	cache.ResetRouteScopeRegistryForTest()
 	t.Cleanup(cache.ResetRouteScopeRegistryForTest)
 	r := newSpecRouteRecorder()
 	mountAsMain(r, nil)
-	var mounted, listed []string
+	var mounted []string
+	listed := []string{"GET /list"}
 	for _, p := range r.patterns {
-		if _, path, _ := strings.Cut(p, " "); path == "/call" || strings.HasPrefix(path, "/call/") {
-			mounted = append(mounted, p)
+		_, path, _ := strings.Cut(p, " ")
+		for _, own := range []string{"/call", "/list", "/export"} {
+			if path == own || strings.HasPrefix(path, own+"/") {
+				mounted = append(mounted, p)
+			}
 		}
 	}
-	for _, rt := range noStoreRoutes {
+	for _, rt := range slices.Concat(noStoreRoutes, noStoreExports) {
 		listed = append(listed, rt.method+" "+rt.path)
 	}
 	slices.Sort(mounted)
 	slices.Sort(listed)
 	if !slices.Equal(mounted, listed) {
-		t.Fatalf("RED: main mounts %v under /call, these tests cover %v", mounted, listed)
+		t.Fatalf("RED: main mounts %v under /call, /list and /export, these tests cover %v", mounted, listed)
 	}
 }

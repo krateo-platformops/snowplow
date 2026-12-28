@@ -43,6 +43,7 @@ func mountCallerIdentityRoutes(routes routeRegistrar, chain use.Chain, keys jwtu
 	callerIdentity := middleware.UserConfigOrPublic(keys, authnNS, public, aud...)
 
 	routes.Handle("GET /list", chain.Append(
+		middleware.NoStore,
 		callerIdentity,
 		cache.FallthroughScopeMiddleware(cache.ScopeList)).
 		Then(handlers.List()))
