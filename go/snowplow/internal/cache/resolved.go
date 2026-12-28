@@ -1798,6 +1798,18 @@ func (c *ResolvedCacheStore) Has(key string) bool {
 	return ok
 }
 
+// residentOrCut is Has for the refresher's dirty marks: for a key that is not resident it
+// also reports whether resident widgets were cut from it while it was a stored full list
+// (raLayerIndex.gone). Both answers come from one hold of c.mu, so they belong together.
+func (c *ResolvedCacheStore) residentOrCut(key string) (resident, cut bool) {
+	c.mu.Lock()
+	if _, resident = c.index[key]; !resident && len(c.layers.gone) != 0 {
+		_, cut = c.layers.gone[key]
+	}
+	c.mu.Unlock()
+	return resident, cut
+}
+
 // Put stores entry under key, evicting LRU tail entries until both
 // entry-count and byte-budget caps are satisfied. The entry's CreatedAt
 // is set to time.Now() if zero. Putting under a key that already exists
@@ -2666,6 +2678,7 @@ func (c *ResolvedCacheStore) putCoreLocked(ctx context.Context, key string, entr
 	el := c.order.PushFront(item)
 	c.index[key] = el
 	c.absences.clearLocked(key) // #1265: resident again
+	delete(c.layers.gone, key)  // a full list that comes back
 	if entry.Pinned {
 		c.curResidentBytes += bytes
 		c.residentEntries++
