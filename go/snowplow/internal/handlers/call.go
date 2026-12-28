@@ -64,6 +64,7 @@ import (
 // @Header  200 {string} X-Snowplow-Refresh-Key "The live-refresh key of the resolved answer (see /refreshes)"
 // @Header  200 {string} X-Snowplow-Refresh-Class "The live-refresh class of the resolved answer (see /refreshes)"
 // @Header  200 {string} X-Snowplow-Refresh-Digest "The digest of the resolved answer: the `held` value of a /refreshes coordinate"
+// @Header  200 {string} X-Snowplow-Refreshes-Accepts "The optional fields a /refreshes coordinate may carry"
 // @Header  200 {string} X-Snowplow-Serve-Outcome "fresh, stale or cold"
 // @Header  200 {string} X-Snowplow-Serve-Cause "Only when cold: why, as one token (never_stored, evicted, expired_ttl, ...)"
 // @Failure 400 {object} response.Status

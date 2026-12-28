@@ -143,6 +143,8 @@ func snowplowCORSOptions() cors.Options {
 			// set to it.
 			handlers.RefreshesMaxBytesHeader,
 			handlers.RefreshesMaxEntriesHeader,
+			// Which optional fields a coordinate of it may carry.
+			dispatchers.RefreshesAcceptsHeader,
 			// How long to wait after a 503 on /refreshes or a 429 of the
 			// telemetry intake. Without this entry a page on another address
 			// than snowplow sees the status, but not the time.

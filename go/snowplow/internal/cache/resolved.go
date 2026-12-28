@@ -1385,6 +1385,12 @@ func newResolvedCache(maxEntries int, maxBytes int64, ttl time.Duration) *Resolv
 	}
 }
 
+// IsResolvedKey reports whether s has the form of a ComputeKey result: 64 characters,
+// 0-9 and a-f. It says nothing about whose key it is, or whether it is one.
+func IsResolvedKey(s string) bool {
+	return len(s) == hex.EncodedLen(sha256.Size) && strings.Trim(s, "0123456789abcdef") == ""
+}
+
 // ComputeKey produces the canonical cache key for the supplied inputs.
 // The output is a hex-encoded SHA-256 over a versioned, sorted byte
 // representation of every field; tests cover stability + sensitivity.

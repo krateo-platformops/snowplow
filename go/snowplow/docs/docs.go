@@ -167,6 +167,10 @@ const docTemplate = `{
                                 "type": "string",
                                 "description": "The live-refresh key of the resolved answer (see /refreshes)"
                             },
+                            "X-Snowplow-Refreshes-Accepts": {
+                                "type": "string",
+                                "description": "The optional fields a /refreshes coordinate may carry"
+                            },
                             "X-Snowplow-Serve-Cause": {
                                 "type": "string",
                                 "description": "Only when cold: why, as one token (never_stored, evicted, expired_ttl, ...)"
@@ -2717,7 +2721,7 @@ const docTemplate = `{
         },
         "/refreshes": {
             "get": {
-                "description": "One multiplexed stream per browser tab. The client arms the widgets it shows by sending their coordinates (the class read from the /call answer's X-Snowplow-Refresh-Class, group, version, resource, namespace, name, page, perPage, extras, and optionally held, the X-Snowplow-Refresh-Digest it holds). snowplow derives each key under the caller's own identity, so a client cannot arm another user's key. The array is in ` + "`" + `sub` + "`" + `, base64-encoded; when it is too long for a URL, use POST /refreshes.\nThe stream sends ` + "`" + `event: refresh` + "`" + ` with ` + "`" + `data: \u003ckey\u003e` + "`" + ` when the data behind an armed key changes (the key is the /call answer's X-Snowplow-Refresh-Key; the client then calls /call again), ` + "`" + `: keepalive` + "`" + ` comments as heartbeats, and ` + "`" + `event: resync` + "`" + ` before it ends a stream that fell behind. It carries no data and makes no Kubernetes API call. With live refresh or the cache off, it is a stream of heartbeats only. The stream ends, without a special event, at the latest when its token expires, and when the person's sign-in is ended: connect again with the token held now. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-live-refresh-sse.md.\n**Sign-in check**: a request with a token and no query at all asks whether the token still counts, and subscribes nothing. 401 with the cause SessionEnded (the sign-in was ended), TokenExpired, TokenInvalid or KeyNotPublished: it no longer does. 401 with the cause TokenMissing or TokenAudienceMismatch, or without a cause, is a fault of the caller or the configuration, or unknown: it says nothing about the person, so end no stream for it. 400 with ` + "`" + `X-Snowplow-Refreshes-Cause: SubscriptionMissing` + "`" + `: the token and the sign-in are fine, as far as this pod has seen. Anything else, the 200 of an install with live refresh or the cache off included, means unknown. Contract: section 12 of the same guide.",
+                "description": "One multiplexed stream per browser tab. The client arms the widgets it shows by sending their coordinates (the class read from the /call answer's X-Snowplow-Refresh-Class, group, version, resource, namespace, name, page, perPage, extras, and optionally held and key, the X-Snowplow-Refresh-Digest and the X-Snowplow-Refresh-Key of the answer it shows). snowplow derives each key under the caller's own identity, so a client cannot arm another user's key. The events for a part carry the key that was sent for it; in a set with a key they carry, after a space, also the key that the stream follows the part under now, or none. The array is in ` + "`" + `sub` + "`" + `, base64-encoded; when it is too long for a URL, use POST /refreshes.\nThe stream sends ` + "`" + `event: refresh` + "`" + ` with ` + "`" + `data: \u003ckey\u003e` + "`" + ` when the data behind an armed key changes (the key is the /call answer's X-Snowplow-Refresh-Key; the client then calls /call again), ` + "`" + `: keepalive` + "`" + ` comments as heartbeats, and ` + "`" + `event: resync` + "`" + ` before it ends a stream that fell behind. It carries no data and makes no Kubernetes API call. With live refresh or the cache off, it is a stream of heartbeats only. The stream ends, without a special event, at the latest when its token expires, and when the person's sign-in is ended: connect again with the token held now. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-live-refresh-sse.md.\n**Sign-in check**: a request with a token and no query at all asks whether the token still counts, and subscribes nothing. 401 with the cause SessionEnded (the sign-in was ended), TokenExpired, TokenInvalid or KeyNotPublished: it no longer does. 401 with the cause TokenMissing or TokenAudienceMismatch, or without a cause, is a fault of the caller or the configuration, or unknown: it says nothing about the person, so end no stream for it. 400 with ` + "`" + `X-Snowplow-Refreshes-Cause: SubscriptionMissing` + "`" + `: the token and the sign-in are fine, as far as this pod has seen. Anything else, the 200 of an install with live refresh or the cache off included, means unknown. Contract: section 12 of the same guide.",
                 "produces": [
                     "text/event-stream"
                 ],
@@ -2741,6 +2745,10 @@ const docTemplate = `{
                             "type": "string"
                         },
                         "headers": {
+                            "X-Snowplow-Refreshes-Accepts": {
+                                "type": "string",
+                                "description": "The optional fields a /refreshes coordinate may carry"
+                            },
                             "X-Snowplow-Refreshes-Max-Bytes": {
                                 "type": "integer",
                                 "description": "The most bytes of JSON one stream takes"
@@ -2757,6 +2765,10 @@ const docTemplate = `{
                             "type": "string"
                         },
                         "headers": {
+                            "X-Snowplow-Refreshes-Accepts": {
+                                "type": "string",
+                                "description": "The optional fields a /refreshes coordinate may carry"
+                            },
                             "X-Snowplow-Refreshes-Cause": {
                                 "type": "string",
                                 "description": "SubscriptionMissing when there is no subscription; absent on every other 400"
@@ -2783,6 +2795,10 @@ const docTemplate = `{
                             "type": "string"
                         },
                         "headers": {
+                            "X-Snowplow-Refreshes-Accepts": {
+                                "type": "string",
+                                "description": "The optional fields a /refreshes coordinate may carry"
+                            },
                             "X-Snowplow-Refreshes-Max-Bytes": {
                                 "type": "integer",
                                 "description": "The most bytes of JSON one stream takes"
@@ -2807,7 +2823,7 @@ const docTemplate = `{
                 ]
             },
             "post": {
-                "description": "One multiplexed stream per browser tab. The client arms the widgets it shows by sending their coordinates (the class read from the /call answer's X-Snowplow-Refresh-Class, group, version, resource, namespace, name, page, perPage, extras, and optionally held, the X-Snowplow-Refresh-Digest it holds). snowplow derives each key under the caller's own identity, so a client cannot arm another user's key. The array is the JSON body, which has no URL length limit; everything else is as on GET /refreshes.\nThe stream sends ` + "`" + `event: refresh` + "`" + ` with ` + "`" + `data: \u003ckey\u003e` + "`" + ` when the data behind an armed key changes (the key is the /call answer's X-Snowplow-Refresh-Key; the client then calls /call again), ` + "`" + `: keepalive` + "`" + ` comments as heartbeats, and ` + "`" + `event: resync` + "`" + ` before it ends a stream that fell behind. It carries no data and makes no Kubernetes API call. With live refresh or the cache off, it is a stream of heartbeats only. The stream ends, without a special event, at the latest when its token expires, and when the person's sign-in is ended: connect again with the token held now. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-live-refresh-sse.md.",
+                "description": "One multiplexed stream per browser tab. The client arms the widgets it shows by sending their coordinates (the class read from the /call answer's X-Snowplow-Refresh-Class, group, version, resource, namespace, name, page, perPage, extras, and optionally held and key, the X-Snowplow-Refresh-Digest and the X-Snowplow-Refresh-Key of the answer it shows). snowplow derives each key under the caller's own identity, so a client cannot arm another user's key. The events for a part carry the key that was sent for it; in a set with a key they carry, after a space, also the key that the stream follows the part under now, or none. The array is the JSON body, which has no URL length limit; everything else is as on GET /refreshes.\nThe stream sends ` + "`" + `event: refresh` + "`" + ` with ` + "`" + `data: \u003ckey\u003e` + "`" + ` when the data behind an armed key changes (the key is the /call answer's X-Snowplow-Refresh-Key; the client then calls /call again), ` + "`" + `: keepalive` + "`" + ` comments as heartbeats, and ` + "`" + `event: resync` + "`" + ` before it ends a stream that fell behind. It carries no data and makes no Kubernetes API call. With live refresh or the cache off, it is a stream of heartbeats only. The stream ends, without a special event, at the latest when its token expires, and when the person's sign-in is ended: connect again with the token held now. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-live-refresh-sse.md.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2840,6 +2856,10 @@ const docTemplate = `{
                             "type": "string"
                         },
                         "headers": {
+                            "X-Snowplow-Refreshes-Accepts": {
+                                "type": "string",
+                                "description": "The optional fields a /refreshes coordinate may carry"
+                            },
                             "X-Snowplow-Refreshes-Max-Bytes": {
                                 "type": "integer",
                                 "description": "The most bytes of JSON one stream takes"
@@ -2856,6 +2876,10 @@ const docTemplate = `{
                             "type": "string"
                         },
                         "headers": {
+                            "X-Snowplow-Refreshes-Accepts": {
+                                "type": "string",
+                                "description": "The optional fields a /refreshes coordinate may carry"
+                            },
                             "X-Snowplow-Refreshes-Max-Bytes": {
                                 "type": "integer",
                                 "description": "The most bytes of JSON one stream takes"
@@ -2878,6 +2902,10 @@ const docTemplate = `{
                             "type": "string"
                         },
                         "headers": {
+                            "X-Snowplow-Refreshes-Accepts": {
+                                "type": "string",
+                                "description": "The optional fields a /refreshes coordinate may carry"
+                            },
                             "X-Snowplow-Refreshes-Max-Bytes": {
                                 "type": "integer",
                                 "description": "The most bytes of JSON one stream takes"
@@ -3616,6 +3644,10 @@ const docTemplate = `{
                 },
                 "held": {
                     "description": "Held (#1324, optional) is the X-Snowplow-Refresh-Digest the tab's /call\nfor this widget answered with: what the tab HOLDS. On subscribe a key\nwhose current served digest differs (or whose cell is gone) gets one\ncatch-up frame. Absent or \"\" means no catch-up (today's behaviour). It\nis never part of the key derivation.",
+                    "type": "string"
+                },
+                "key": {
+                    "description": "Key (optional) is the X-Snowplow-Refresh-Key of that same answer: the name\nthe tab knows this part by. Every event for the part carries it for as long\nas the stream is open, whatever key snowplow derives, and that key after it\n(refreshFrame). It is only ever sent back. Without held, another derived key means\none event: what the tab holds is not known then. A value that has not the form of a\nkey counts as absent.",
                     "type": "string"
                 },
                 "name": {

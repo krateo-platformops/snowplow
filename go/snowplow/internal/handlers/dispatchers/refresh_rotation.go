@@ -26,6 +26,13 @@
 // tracks that key's class from scratch. So a key, once announced, is done on
 // this connection.
 //
+// NOT FOR A NAMED PART (#1324). A client that sends the key it knows a part by
+// keeps its stream: the handler derives the part again at every move of the class
+// and arms the new key (subscription.follow), so the old one is not here any more
+// when Rotated looks. That holds for an identity-free key too, though it stays the
+// same: it is not tracked for such a part (DeriveNamed), and the handler tells the
+// tab at every move of the class.
+//
 // GENERAL. The test is "the class this key folds is not the requester's class
 // now" — no resource, class or cause is named. Identity-free classes
 // (cache.IsIdentityFreeClass) fold no class and never rotate, so they are not
@@ -44,8 +51,10 @@ import (
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/jwtutil"
+	"github.com/krateo-platformops/snowplow/internal/absence"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/rbac"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 // SubscriptionRotationTracker records the class each identity-bound armed key
@@ -62,13 +71,15 @@ type SubscriptionRotationTracker struct {
 	// identity class those digests were read under.
 	gated      map[string]*gatedArm
 	gatedClass cache.IdentityClass
+	// class is the identity's class at the last ClassMoved.
+	class cache.IdentityClass
 	// viewer (#1430) is ctx's identity as the served-view memo keys it, digested
 	// once for the connection: every gated key and every catch-up check uses it.
 	viewer servedViewer
 }
 
 type trackedArm struct {
-	minted    cache.IdentityClass
+	minted    cache.IdentityClass // the class the key was derived under
 	announced bool
 }
 
@@ -93,6 +104,55 @@ func (t *SubscriptionRotationTracker) Derive(ctx context.Context, coords Subscri
 		t.keys[key] = &trackedArm{minted: inputs.Class()}
 	}
 	return key, ok, reason
+}
+
+// DeriveNamed is Derive for a part that was sent with a key (#1324). Only the class is
+// tracked, and what is known of a key that is tracked already stays. Where the key would
+// name no binding, no key can be derived: nothing is ever stored under it.
+func (t *SubscriptionRotationTracker) DeriveNamed(ctx context.Context, coords SubscriptionCoordinates) (string, bool, SubscriptionSkipReason) {
+	key, inputs, ok, reason := deriveSubscriptionWithReason(ctx, coords)
+	if !ok || cache.IsIdentityFreeClass(coords.Class) {
+		return key, ok, reason
+	}
+	if !serveFromCacheEligible(inputs) {
+		return "", false, SubscriptionSkipOther
+	}
+	if t.keys[key] == nil {
+		t.keys[key] = &trackedArm{minted: inputs.Class()}
+	}
+	return key, true, reason
+}
+
+// Forget ends the tracking of a key that the connection is not armed on any more.
+func (t *SubscriptionRotationTracker) Forget(key string) {
+	delete(t.keys, key)
+	delete(t.gated, key)
+}
+
+// Outdated reports whether key folds another class than the identity had at the last
+// ClassMoved. Never for a key that folds none.
+func (t *SubscriptionRotationTracker) Outdated(key string) bool {
+	a, ok := t.keys[key]
+	return ok && a.minted != t.class
+}
+
+// ClassMoved reports whether the identity's class is another one than at the last call.
+func (t *SubscriptionRotationTracker) ClassMoved() bool {
+	was := t.class
+	t.class = rbac.IdentityClassOf(t.ui)
+	return t.class != was
+}
+
+// ReadRefused reports whether no key can be derived for coords because of the verdict that
+// every /call is dispatched by (rbac.EvaluateRBAC), asked and not decided here. No verdict,
+// and one from an RBAC snapshot that is not complete, is no refusal.
+func (t *SubscriptionRotationTracker) ReadRefused(coords SubscriptionCoordinates) bool {
+	if !cache.RBACSnapshotComplete() {
+		return false
+	}
+	gvr := schema.GroupVersionResource{Group: coords.Group, Version: coords.Version, Resource: coords.Resource}
+	allowed, decided, _, _ := absence.EvaluateGet(t.ctx, gvr, coords.Namespace, coords.Name)
+	return decided && !allowed
 }
 
 // Tracking reports whether any armed key can rotate or (#1328) has a served

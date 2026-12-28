@@ -159,6 +159,7 @@ func seedFullListRAKey(ctx context.Context, gvr schema.GroupVersionResource,
 	if err != nil {
 		return cache.ResolvedKeyInputs{}, "", false
 	}
+	class := rbac.IdentityClassOf(ui) // before the binding, as in dispatchCacheLookupKey
 	_, bindingUID, _ := rbac.EvaluateRBAC(ctx, rbac.ObjectCheck(ui.Username, ui.Groups, "get",
 		rbac.TargetOf(gvr, namespace, name)))
 	if bindingUID == "" {
@@ -170,7 +171,7 @@ func seedFullListRAKey(ctx context.Context, gvr schema.GroupVersionResource,
 	// rotates the key on a Role-rules edit (which keeps every binding) and lets
 	// raKeyClassCurrent see a grant-then-revoke inside the resolve.
 	keyInputs := cache.RAFullListKeyInputs(gvr.Group, gvr.Version, gvr.Resource,
-		namespace, name, bindingUID, rbac.IdentityClassOf(ui), extras)
+		namespace, name, bindingUID, class, extras)
 	// #431 — the refresher re-resolves the cell under this representative (same
 	// pattern as dispatchCacheLookupKey). It is the identity the key was just
 	// minted from, so it is a member of the key's class by construction; the #424
