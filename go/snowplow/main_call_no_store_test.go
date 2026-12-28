@@ -13,8 +13,8 @@ package main
 //     500. The 400 and the 401 are snowplow's own, the others are what the
 //     apiserver of the test said.
 //   - AnswerFromTheStore: a RESTAction's answer that snowplow had stored, the
-//     first answer that filled the store, and the refusal for somebody who may
-//     not read that RESTAction.
+//     first answer that filled the store, the refusal (403) for somebody who
+//     may not read that RESTAction, and the 404 for one that is not there.
 //   - TheTableIsWhatMainMounts: the list of routes above is main's, so that a
 //     new route under /call cannot be left out unnoticed.
 
@@ -93,26 +93,22 @@ func noStoreServer(t *testing.T) func(user, method, target, body string) *httpte
 		t.Cleanup(reset)
 	}
 
-	// The apiserver. A namespace sNNN is answered with status NNN; anything
-	// else, the re-read of a person's Secret included, is not there.
-	apisrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		code := http.StatusNotFound
-		if seg := strings.Split(r.URL.Path, "/"); len(seg) > 4 && seg[3] == "namespaces" {
-			if n, err := strconv.Atoi(strings.TrimPrefix(seg[4], "s")); err == nil {
-				code = n
-			}
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(code)
-		if code == http.StatusOK {
-			_, _ = w.Write([]byte(noStoreObject))
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "code": code, "message": "test"})
-	}))
-	t.Cleanup(apisrv.Close)
+	// The apiserver, as each person sees it. A namespace sNNN is answered with
+	// status NNN. In pub it asks for the right first and looks for the object
+	// after that, as a real one does: snowplow serves a stored object only to
+	// who may read it and leaves everybody else's answer to the apiserver.
+	// It says which kinds it knows. Anything else, the re-read of a person's
+	// Secret included, is not there.
+	apiserver := func(user string) string {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			noStoreAPIServer(user, w, r)
+		}))
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
+	saURL := apiserver("")
 	t.Cleanup(credhttp.SetInClusterConfigForTest(func() (*rest.Config, error) {
-		return &rest.Config{Host: apisrv.URL, BearerToken: "sa"}, nil
+		return &rest.Config{Host: saURL, BearerToken: "sa"}, nil
 	}))
 
 	noStoreWatch(t)
@@ -123,7 +119,7 @@ func noStoreServer(t *testing.T) func(user, method, target, body string) *httpte
 		secrets = append(secrets, &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{Namespace: noStoreAuthnNS, Name: user + "-clientconfig",
 				Annotations: map[string]string{endpoints.UsernameAnnotation: user}},
-			Data: map[string][]byte{"server-url": []byte(apisrv.URL), "token": []byte("tok-" + user)},
+			Data: map[string][]byte{"server-url": []byte(apiserver(user)), "token": []byte("tok-" + user)},
 		})
 		tok, err := jwtutil.CreateToken(jwtutil.CreateTokenOptions{
 			Username: user, Groups: []string{"devs"}, Duration: time.Hour,
@@ -154,6 +150,42 @@ func noStoreServer(t *testing.T) func(user, method, target, body string) *httpte
 		served.ServeHTTP(rec, req)
 		return rec
 	}
+}
+
+// noStoreKinds is how the apiserver says which kinds it knows. snowplow asks
+// this before it reads a RESTAction from the apiserver.
+var noStoreKinds = map[string]string{
+	"/api": `{"kind":"APIVersions","versions":["v1"]}`,
+	"/api/v1": `{"kind":"APIResourceList","groupVersion":"v1","resources":[
+		{"name":"configmaps","singularName":"configmap","namespaced":true,"kind":"ConfigMap","verbs":["get","list"],"categories":["nostore"]}]}`,
+	"/apis": `{"kind":"APIGroupList","apiVersion":"v1","groups":[{"name":"templates.krateo.io",
+		"versions":[{"groupVersion":"templates.krateo.io/v1","version":"v1"}],
+		"preferredVersion":{"groupVersion":"templates.krateo.io/v1","version":"v1"}}]}`,
+	"/apis/templates.krateo.io/v1": `{"kind":"APIResourceList","apiVersion":"v1","groupVersion":"templates.krateo.io/v1","resources":[
+		{"name":"restactions","singularName":"restaction","namespaced":true,"kind":"RESTAction","verbs":["get","list"]}]}`,
+}
+
+// noStoreAPIServer answers one request of user's.
+func noStoreAPIServer(user string, w http.ResponseWriter, r *http.Request) {
+	code, body := http.StatusNotFound, noStoreObject
+	if seg := strings.Split(r.URL.Path, "/"); slices.Contains(seg, "namespaces") {
+		ns := seg[slices.Index(seg, "namespaces")+1]
+		if n, err := strconv.Atoi(strings.TrimPrefix(ns, "s")); err == nil {
+			code = n
+		} else if ns == "pub" && user != noStoreReader {
+			code = http.StatusForbidden
+		}
+	} else if kinds, ok := noStoreKinds[r.URL.Path]; ok {
+		code, body = http.StatusOK, kinds
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	if code == http.StatusOK {
+		_, _ = w.Write([]byte(body))
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "code": code,
+		"reason": strings.ReplaceAll(http.StatusText(code), " ", ""), "message": "test"})
 }
 
 // noStoreWatch puts a RESTAction with one stage, the ConfigMap which that
@@ -268,6 +300,7 @@ func TestCallNoStore_AnswerFromTheStore(t *testing.T) {
 		}
 		noStoreCheck(t, "the stored answer, "+rt.method+" "+rt.path, rec, http.StatusOK)
 		noStoreCheck(t, "the refusal, "+rt.method+" "+rt.path, send(noStoreOther, rt.method, rt.path+target, rt.body), http.StatusForbidden)
+		noStoreCheck(t, "one that is not there, "+rt.method+" "+rt.path, send(noStoreReader, rt.method, rt.path+target+"-gone", rt.body), http.StatusNotFound)
 	}
 }
 
