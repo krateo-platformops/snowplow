@@ -12,11 +12,15 @@
 // waits for it to end and then runs the unchanged lookup, so a built cell is
 // served by the ordinary hit path.
 //
-// WHAT A JOINER RECEIVES. Never anything from the build: it only waits, then
-// reads L1 under the key it minted itself from its own identity. A different
+// WHAT A JOINER RECEIVES. Nothing from the build, with one exception (below): it only
+// waits, then reads L1 under the key it minted itself from its own identity. A different
 // identity mints a different key, finds no flight and resolves for itself, and
 // the same-key case hands it exactly the cell L1 would have handed it anyway.
-// There is no result channel to leak through.
+//
+// THE EXCEPTION: an answer that would be stored for a time (externalCacheTTLAnnotation)
+// but for an older response in it. Its leader hands it over (handOver), after every
+// check that a stored answer passes, and a joiner that takes an older response (max-stale)
+// serves it with its age. It lives on the flight: the last joiner that has it drops it.
 //
 // ERRORS AND CANCELLATION. The wait is bound to the joiner's own ctx; a
 // cancelled joiner just leaves. A leader that fails, is cancelled or panics
@@ -24,6 +28,11 @@
 // misses and they resolve for themselves, once, without joining again (the
 // call site joins before the lookup only), so a failing leader never builds a
 // serial chain of waiters and no request ever inherits another's error.
+//
+// WHO STOPS WAITING. A read that says an older response will do (max-stale) stops
+// waiting when the build sends a request to a service outside Kubernetes: the build
+// then takes as long as that service, and this read needs no answer of it. It
+// resolves for itself. A build that asks nobody outside is waited for as by anyone.
 //
 // WHO NEVER JOINS OR LEADS (the call sites decide): demand revalidations, keys
 // the cache refuses to serve (#95), and trusted self-loopback requests: a
@@ -40,6 +49,7 @@ import (
 	"time"
 
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 )
 
 // A flight is in one of four states. A flight a resolve registered is
@@ -63,6 +73,36 @@ type buildFlight struct {
 	state   atomic.Int32 // flight*
 	counted atomic.Bool  // counted in buildInflight (a build in flight)
 	once    sync.Once
+	// outside is closed when the build sends its first request to a third party.
+	outside     chan struct{}
+	outsideOnce sync.Once
+	older       *olderAnswer // read it only once done is closed
+}
+
+// olderAnswer is a finished answer with an older response of an outside service in it.
+type olderAnswer struct {
+	body          []byte
+	stageOutcomes string
+	sent          time.Time // when the request for the oldest response in it was sent
+}
+
+// handOver gives a to those who wait for f. Only its leader calls it, before it ends f.
+// nil-safe.
+func (f *buildFlight) handOver(a *olderAnswer) {
+	if f != nil {
+		f.older = a
+	}
+}
+
+// withFlightNotice has the flight of key told when the resolve under ctx, which builds
+// it, sends a request to a third party. No flight: ctx unchanged.
+func withFlightNotice(ctx context.Context, key string) context.Context {
+	v, ok := builds.m.Load(key)
+	if !ok {
+		return ctx
+	}
+	f := v.(*buildFlight)
+	return api.WithOutsideNotice(ctx, func() { f.outsideOnce.Do(func() { close(f.outside) }) })
 }
 
 // buildRegistry is a sync.Map of L1 key -> *buildFlight. Every /call asks it
@@ -135,7 +175,7 @@ func claimBuild(key string) *buildFlight {
 	if key == "" {
 		return nil
 	}
-	f := &buildFlight{done: make(chan struct{}), key: key, claim: true}
+	f := &buildFlight{done: make(chan struct{}), outside: make(chan struct{}), key: key, claim: true}
 	f.state.Store(flightClaimed)
 	if _, busy := builds.m.LoadOrStore(key, f); busy {
 		return nil
@@ -151,7 +191,7 @@ func beginBuildState(key string) (end func(), leader, promoted bool) {
 	if key == "" {
 		return func() {}, false, false
 	}
-	f := &buildFlight{done: make(chan struct{}), key: key}
+	f := &buildFlight{done: make(chan struct{}), outside: make(chan struct{}), key: key}
 	if act, busy := builds.m.LoadOrStore(key, f); busy {
 		g := act.(*buildFlight)
 		if g.start() {
@@ -189,9 +229,10 @@ func buildInFlight(key string) bool {
 
 // joinResult is what a /call (or a seed) learned from the registry.
 type joinResult struct {
-	waited   bool         // a build was in flight and has ended
+	waited   bool         // a build was in flight and has ended, or asks a service this read needn't wait for
 	claim    bool         // the flight waited on or taken over was a claim
 	promoted *buildFlight // non-nil: the caller took over an unstarted claim and must end it
+	older    *olderAnswer // what the build handed over, if anything
 	err      error        // the caller's ctx error when it left first
 }
 
@@ -209,8 +250,9 @@ func (r joinResult) endPromoted() {
 // not a build in flight: with mayPromote (a customer /call) the caller takes it
 // over and returns at once with promoted set; without it (a seed, which starts
 // the claim itself past its admission) there is nothing to wait for. The wait is
-// bounded by the flight's own end (build done, or the claim released) and by the
-// caller's ctx; no other limit.
+// bounded by the flight's own end (build done, or the claim released), by the
+// caller's ctx and, for a max-stale read, by the build's first request to a third
+// party; no other limit.
 func joinBuild(ctx context.Context, key string, mayPromote bool) joinResult {
 	if key == "" {
 		return joinResult{}
@@ -228,20 +270,25 @@ func joinBuild(ctx context.Context, key string, mayPromote bool) joinResult {
 			return joinResult{claim: true, promoted: f}
 		}
 	}
+	var outside chan struct{} // nil: never ready
+	if api.OlderWillDo(ctx) {
+		outside = f.outside
+	}
 	start := time.Now()
 	buildJoinWaiting.Add(1)
 	defer buildJoinWaiting.Add(-1)
+	r := joinResult{waited: true, claim: f.claim}
 	select {
 	case <-f.done:
-		buildJoinTotal.Add(1)
-		buildJoinWait.observe(time.Since(start))
-		return joinResult{waited: true, claim: f.claim}
+		r.older = f.older
+	case <-outside:
 	case <-ctx.Done():
-		buildJoinTotal.Add(1)
 		buildJoinCancelled.Add(1)
-		buildJoinWait.observe(time.Since(start))
-		return joinResult{waited: true, claim: f.claim, err: ctx.Err()}
+		r.err = ctx.Err()
 	}
+	buildJoinTotal.Add(1)
+	buildJoinWait.observe(time.Since(start))
+	return r
 }
 
 // joinBuildFellThrough counts a joiner whose lookup after the wait still
@@ -397,20 +444,24 @@ func awaitInFlightBuild(ctx context.Context, joinable bool, key string) joinResu
 
 // leadBuild is the step a /call runs once its lookup missed and it is about to
 // resolve: it registers the key (when joinable) and returns the end func to
-// defer. A joiner that waited and still missed counts as fell-through here. A
-// call that took a claim over leads that claim.
-func leadBuild(joinable bool, joined joinResult, key string) (end func()) {
+// defer, and the flight when this call leads it (nil: it does not). A joiner that
+// waited and still missed counts as fell-through here. A call that took a claim
+// over leads that claim.
+func leadBuild(joinable bool, joined joinResult, key string) (end func(), lead *buildFlight) {
 	if !joinable {
-		return func() {}
+		return func() {}, nil
 	}
 	if joined.promoted != nil {
-		return joined.promoted.complete
+		return joined.promoted.complete, joined.promoted
 	}
 	if joined.waited {
 		joinBuildFellThrough()
 	}
-	end, _ = beginBuild(key)
-	return end
+	end, leader := beginBuild(key)
+	if v, ok := builds.m.Load(key); leader && ok {
+		lead = v.(*buildFlight)
+	}
+	return end, lead
 }
 
 // seedAwaitInFlightBuild is the seeds' join step (seedOneWidget /

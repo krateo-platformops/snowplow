@@ -352,6 +352,10 @@ background refresher leaves such a stage out (`api/refresh_not_asked.go`). An
 api-step's `endpointRef.name` may itself be templated from request extras (the
 hub-spoke pattern).
 
+The service's last good response is kept for up to one hour, for a `/call` that
+says in `Cache-Control` that an older one will do; see caching.md §4 and
+[howto-frontend-call-older-response.md](../howto-frontend-call-older-response.md).
+
 A stage that fetches a snowplow RESTAction/Widget CR from a **direct apiserver
 path** may set `resolve: true` (`spec.api[].resolve`, **default false / opt-in**
 — the 2026-07-02 contract flip aligned with progressive rendering) to run the

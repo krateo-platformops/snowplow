@@ -106,16 +106,22 @@ const (
 // asked for via endpoints.FromSecret). The `<user>-clientconfig`
 // scope is preserved by construction.
 func FromInformerSecret(ctx context.Context, namespace, name string) (endpoints.Endpoint, bool, error) {
-	_ = ctx // reserved for future cancellation / logger; the snapshot read is non-blocking
+	ep, _, served, err := fromInformerSecret(namespace, name)
+	return ep, served, err
+}
+
+// fromInformerSecret is FromInformerSecret with the version of the Secret that the
+// endpoint was read from: both from one object.
+func fromInformerSecret(namespace, name string) (endpoints.Endpoint, secretVersion, bool, error) {
 	if cache.Disabled() {
 		// Cache=off — invariant inert. Honors
 		// project_caching_is_provisional.
-		return endpoints.Endpoint{}, false, nil
+		return endpoints.Endpoint{}, secretVersion{}, false, nil
 	}
 	if !cache.SecretsCacheServable() {
 		// Soft miss: pre-sync window, watch-broken, or informer not
 		// wired (AUTHN_NAMESPACE unset at boot). Fall back.
-		return endpoints.Endpoint{}, false, nil
+		return endpoints.Endpoint{}, secretVersion{}, false, nil
 	}
 	if namespace != cache.SecretsCacheNamespace() {
 		// The cache is scoped to AUTHN_NAMESPACE; a request for a
@@ -123,7 +129,7 @@ func FromInformerSecret(ctx context.Context, namespace, name string) (endpoints.
 		// back. The namespace-match guard is the architectural
 		// boundary the WithNamespace informer option draws — design
 		// §7 X2 documents this allowance.
-		return endpoints.Endpoint{}, false, nil
+		return endpoints.Endpoint{}, secretVersion{}, false, nil
 	}
 
 	snap := cache.SecretsSnapshotLoad()
@@ -133,7 +139,7 @@ func FromInformerSecret(ctx context.Context, namespace, name string) (endpoints.
 		// hasn't landed yet, OR the snapshot was reset for a test
 		// after servability gate flipped. Either way, fall back to
 		// upstream — the apiserver is the authoritative source.
-		return endpoints.Endpoint{}, false, nil
+		return endpoints.Endpoint{}, secretVersion{}, false, nil
 	}
 
 	sec, ok := snap.ByName[name]
@@ -144,7 +150,7 @@ func FromInformerSecret(ctx context.Context, namespace, name string) (endpoints.
 		// a stale snapshot in our eventual-consistency model). We
 		// do NOT synthesize a 404 — apiserver is source of truth
 		// for absence (feedback_apiserver_is_source_of_truth).
-		return endpoints.Endpoint{}, false, nil
+		return endpoints.Endpoint{}, secretVersion{}, false, nil
 	}
 
 	ep, err := extractEndpointFromSecret(sec)
@@ -153,9 +159,9 @@ func FromInformerSecret(ctx context.Context, namespace, name string) (endpoints.
 		// is malformed (server-url missing). Return the error
 		// verbatim so the caller's err.Error() check sees the same
 		// string upstream FromSecret would have produced.
-		return endpoints.Endpoint{}, false, err
+		return endpoints.Endpoint{}, secretVersion{}, false, err
 	}
-	return ep, true, nil
+	return ep, secretVersion{sec.Namespace, sec.Name, string(sec.UID), sec.ResourceVersion}, true, nil
 }
 
 // extractEndpointFromSecret mirrors plumbing's FromSecret field-

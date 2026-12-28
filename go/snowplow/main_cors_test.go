@@ -70,6 +70,29 @@ var requiredExposed = []string{
 	"Retry-After",               // when to open /refreshes again after a 503
 	"X-Snowplow-Refreshes-Max-Bytes",
 	"X-Snowplow-Refreshes-Max-Entries",
+	"Age", // how old the oldest kept response in an answer is
+}
+
+// A browser asks before it sends Cache-Control to another origin. Without the header
+// among the allowed ones it doesn't send the /call at all.
+func TestSnowplowCORS_ABrowserMaySendCacheControl(t *testing.T) {
+	reached := false
+	h := use.CORS(snowplowCORSOptions())(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }))
+	preflight := func(header string) bool {
+		req := httptest.NewRequest(http.MethodOptions, "http://snowplow.example/call", nil)
+		req.Header.Set("Origin", "https://frontend.example")
+		req.Header.Set("Access-Control-Request-Method", http.MethodGet)
+		req.Header.Set("Access-Control-Request-Headers", header)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return exposeList(rec.Result().Header.Get("Access-Control-Allow-Headers"))[strings.ToLower(header)]
+	}
+	if preflight("x-not-allowed") || reached {
+		t.Fatal("PRECONDITION: the preflight must tell an allowed header from another, and answer by itself")
+	}
+	if !preflight("cache-control") {
+		t.Fatal("RED: a browser may not send Cache-Control on a /call")
+	}
 }
 
 // TestSnowplowCORS_ExposesRefreshHeaders — a cross-origin GET with an Origin

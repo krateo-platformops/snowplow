@@ -315,9 +315,10 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	lookupMiss := cache.LookupResult{Miss: cache.LookupAbsent}
 	// #1646 — a build of THIS key already in flight (the first-login lane, a
 	// seed, another request) is waited for, then the lookup below finds its
-	// cell. The wait reads nothing from the build; see build_flight.go.
+	// cell, or takes the older answer that the build handed over; see build_flight.go.
 	joinable := joinableRequest(req, demand, cacheHandle, cacheInputs, cacheKey)
-	joined := awaitInFlightBuild(req.Context(), joinable, cacheKey)
+	olderCtx := api.WithOlderResponses(req.Context(), req.Header)
+	joined := awaitInFlightBuild(olderCtx, joinable, cacheKey)
 	defer joined.endPromoted() // a claim this call took over ends with the call, hit or not
 	if !demand && cacheHandle != nil && serveFromCacheEligible(cacheInputs) {
 		var entry *cache.ResolvedEntry
@@ -358,12 +359,22 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	}
 	serve.servedLive(coldCauseOfLookup(req.Context(), cacheHandle, cacheInputs, lookupMiss))
 	serve.noteLedgerDecline(lookupMiss) // #1725
+	if a := joined.older; a != nil && api.TakeOlder(olderCtx, a.sent) {
+		api.StampAge(olderCtx, wri.Header(), 0)
+		setWidgetStageOutcomesHeader(wri, a.stageOutcomes)
+		log.Info("Widget successfully resolved",
+			slog.String("duration", util.ETA(start)),
+			slog.String("l1", "joined"),
+		)
+		writeResolvedJSON(wri, a.body)
+		return
+	}
 	// #1646 — this request builds the cell: later requests for the same key
 	// wait for it. The flight ends where this request knows whether the cell
 	// was stored: on a resolve error, or when the Put-gate chain below has
 	// decided (accepted, declined or refused). The defer is the safety net for
 	// every other exit.
-	endBuild := leadBuild(joinable, joined, cacheKey)
+	endBuild, build := leadBuild(joinable, joined, cacheKey)
 	defer endBuild()
 
 	// #189 — capture the widget key's generation BEFORE the resolve below, so the
@@ -379,7 +390,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		cacheGen0 = cacheHandle.CaptureGen(cacheKey)
 	}
 
-	ctx := xcontext.BuildContext(req.Context())
+	ctx := xcontext.BuildContext(withFlightNotice(olderCtx, cacheKey))
 	// Part 1 (#268/#269) — the SA-credential ATTACH is REMOVED (symmetric with
 	// restactions.go). It put the SA endpoint + *rest.Config on THIS per-user ctx,
 	// which #269 rode via objects.getFromAPIServer → cache.ClientConfigFor to fetch a
@@ -490,6 +501,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	})
 	stageOutcomes := storableStageOutcomes(outcomes)
 	setWidgetStageOutcomesHeader(wri, stageOutcomes)
+	api.StampAge(ctx, wri.Header(), 0) // for an answer that ends here; again below, with the children
 	// #1705 — an answer that failed, or that the client's leaving may have cut,
 	// ends here. A complete one goes on (#2024, below the encoding).
 	if (err != nil || !readsComplete) && answerClientGone(ctx, req, wri, serve) {
@@ -613,8 +625,9 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	// whose RBAC class moved mid-resolve must not write into the pre-resolve
 	// key. Ahead of the external-TTL branch too, since that branch also writes.
 	// The widget's opt-in external-TTL cache (krateo.io/external-cache-ttl-seconds),
-	// an input of its Put-gate verdict below (WithExternalTTL).
-	extTTL := externalCacheTTLFromAnnotations(got.Unstructured)
+	// an input of its Put-gate verdict below (WithExternalTTL). With a kept response in
+	// it, the answer is stored for the rest of that time, or not at all (StampAge).
+	extTTL := api.StampAge(ctx, wri.Header(), externalCacheTTLFromAnnotations(got.Unstructured))
 	if cache.Inert(ctx) {
 		// #443 (g), widget twin — a widget reached by an inert (dry-run)
 		// self-loopback hop skips the whole Put chain, decline counters
@@ -685,6 +698,12 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 				slog.Int64("external_touches", extTouchedSink.Count()),
 				slog.String("effect", "body served (200); not persisted — external API re-fetched live on every /call"),
 			)
+			// Only an older response keeps this answer out of the store: those who wait
+			// for it can have it (build_flight.go).
+			if v := verdict.WithExternalTTL(externalCacheTTLFromAnnotations(got.Unstructured) > 0); v.ExternalTTL() &&
+				!staleSink.StaleDerived() && cache.AdmitUnstored(ctx, v) {
+				build.handOver(&olderAnswer{body: encoded, stageOutcomes: stageOutcomes, sent: api.OldestUsed(ctx)})
+			}
 		case cache.PutReasonStageError:
 			// #681 — a denial-only envelope is cached below (twin of restactions.go).
 			// A bare decline, twin of restactions.go: the partial envelope is

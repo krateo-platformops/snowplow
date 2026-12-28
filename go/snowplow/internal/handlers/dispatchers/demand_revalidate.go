@@ -243,6 +243,7 @@ func setDemandTemplate(key string, req *http.Request) *demandTemplate {
 	// not that request's slow-call record. #1115 — nor is it under that
 	// request's page budget.
 	clone := req.Clone(slowcall.Detach(pagebudget.Detach(req.Context())))
+	clone.Header.Del("Cache-Control") // it renews the stored answer, for everybody: live
 	t := &demandTemplate{req: clone}
 	demandTemplates.Store(key, t)
 	return t

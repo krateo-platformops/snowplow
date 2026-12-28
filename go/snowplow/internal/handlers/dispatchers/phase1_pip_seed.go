@@ -1377,7 +1377,7 @@ func seedOneRestactionAt(ctx context.Context, ref templatesv1.ObjectReference, p
 	// restactions.go:180-182. #375 C1: the dep-gen sink starts at selfEpoch
 	// (before the RA read) and pre-declares the RA's own coordinate, exactly as
 	// the customer handler's WithL1KeyContextFromEpoch does.
-	resCtx := cache.WithL1KeyContextFromEpoch(ctx, key, selfEpoch, cache.DepKey{
+	resCtx := cache.WithL1KeyContextFromEpoch(withFlightNotice(ctx, key), key, selfEpoch, cache.DepKey{
 		GVR: got.GVR, Namespace: got.Unstructured.GetNamespace(), Name: got.Unstructured.GetName()})
 	defer cache.Deps().ReleaseUnstored(resCtx, key) // #890/#893 — a seed whose cell is not stored leaves no edges
 	resCtx = cache.WithPIPStageTimingSink(resCtx, stageTimingSink)
@@ -1794,7 +1794,7 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	// read, and an edit whose dirty-mark was already consumed there is corrected
 	// by the refresher's re-fetch on the next dirty-mark. The days-wide window
 	// #857/#859 closed (a copy held since the last walk) no longer exists.
-	resCtx := cache.WithL1KeyContextFromEpoch(ctx, key, cache.DepGenEpochNow(), cache.DepKey{
+	resCtx := cache.WithL1KeyContextFromEpoch(withFlightNotice(ctx, key), key, cache.DepGenEpochNow(), cache.DepKey{
 		GVR: e.GVR, Namespace: w.GetNamespace(), Name: w.GetName()})
 	defer cache.Deps().ReleaseUnstored(resCtx, key) // #890/#893 — a seed whose cell is not stored leaves no edges
 	resCtx = cache.WithPIPStageTimingSink(resCtx, stageTimingSink)

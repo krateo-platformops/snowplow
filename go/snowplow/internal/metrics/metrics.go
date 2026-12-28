@@ -1839,17 +1839,17 @@ func registerEndpointDialInstruments(m metric.Meter) error {
 // on (CFG-1).
 func registerExternalFetchCacheInstruments(m metric.Meter) error {
 	total, err := m.Int64ObservableCounter("snowplow_external_fetch_conversion_total",
-		metric.WithDescription("External api-step reads by what their conversion cost, by outcome: convert_hit (the fetched body's exact bytes were already converted; reused, byte-identical), convert_miss (the body was converted, YAML to JSON). No completed response is reused, by time or by revalidation: a read shares only an identical call still in flight (snowplow_external_fetch_flight_total). A valid-JSON body is passed through as before and counted in neither."))
+		metric.WithDescription("External api-step reads by what their conversion cost, by outcome: convert_hit (the fetched body's exact bytes were already converted; reused, byte-identical), convert_miss (the body was converted, YAML to JSON). A completed response is reused only for a read that says an older one will do (snowplow_external_response_kept_total); any other read shares only an identical call still in flight (snowplow_external_fetch_flight_total). A valid-JSON body is passed through as before and counted in neither."))
 	if err != nil {
 		return err
 	}
 	bytes, err := m.Int64ObservableGauge("snowplow_external_fetch_conversion_bytes",
-		metric.WithDescription("Bytes the external conversion memo holds (converted JSON + content keys). Bounded by a share of the memory headroom past the admission reserve (GOMEMLIMIT − live heap), re-read at each store."))
+		metric.WithDescription("Bytes the external conversion memo holds (converted JSON + content keys, and the kept responses with their bodies). Bounded by a share of the memory headroom past the admission reserve (GOMEMLIMIT − live heap), re-read at each store."))
 	if err != nil {
 		return err
 	}
 	entries, err := m.Int64ObservableGauge("snowplow_external_fetch_conversion_entries",
-		metric.WithDescription("Entries the external conversion memo holds (conversions)."))
+		metric.WithDescription("Entries the external conversion memo holds: conversions, and the bodies of kept responses."))
 	if err != nil {
 		return err
 	}
@@ -1859,7 +1859,12 @@ func registerExternalFetchCacheInstruments(m metric.Meter) error {
 		return err
 	}
 	flight, err := m.Int64ObservableCounter("snowplow_external_fetch_flight_total",
-		metric.WithDescription("External api-step read attempts by whether they shared a request on the wire (#1320), by outcome: led (an attempt that started a request identical reads may join), joined (an attempt answered by an identical request already on the wire: nothing sent), not_shared (an attempt its own reader sent: a write, an endpoint the key cannot fold exactly, a redirect hop, a retry past the attempt its fetch gave up on). Counted per attempt, not per fetch. Identical means the whole outbound request, credentials and every header included, so identities never share; a request admits joiners only until its first response byte and, when a customer started it, only until that customer's page-budget deadline; it is cancelled when its last waiter leaves and never reused after it completes. Requests sent = led + not_shared; collapse = joined / (led + joined)."))
+		metric.WithDescription("External api-step read attempts by whether they shared a request on the wire (#1320), by outcome: led (an attempt that started a request identical reads may join), joined (an attempt answered by an identical request already on the wire: nothing sent), not_shared (an attempt its own reader sent: a write, an endpoint the key cannot fold exactly, a redirect hop, a retry past the attempt its fetch gave up on). Counted per attempt, not per fetch. Identical means the whole outbound request, credentials and every header included, so identities never share; a request admits joiners only until its first response byte and, when a customer started it, only until that customer's page-budget deadline; it is cancelled when its last waiter leaves and joined by nobody after it completes. Requests sent = led + not_shared; collapse = joined / (led + joined)."))
+	if err != nil {
+		return err
+	}
+	kept, err := m.Int64ObservableCounter("snowplow_external_response_kept_total",
+		metric.WithDescription("Last good responses of named endpoints, kept for reads that say an older one will do, by outcome: stored, used_at_once (a max-stale read: nothing sent), used_on_error (a stale-if-error read whose own request failed), and why one left: left_memory (the byte bound of snowplow_external_fetch_conversion_bytes), left_hour, left_refused (a 401 or 403 to the same Secret), left_replaced (by a newer one)."))
 	if err != nil {
 		return err
 	}
@@ -1875,13 +1880,16 @@ func registerExternalFetchCacheInstruments(m metric.Meter) error {
 		for _, c := range restactionsapi.ExternalFetchFlightSnapshot() {
 			o.ObserveInt64(flight, int64(c.Count), metric.WithAttributes(attribute.String("outcome", c.Outcome)))
 		}
+		for _, c := range restactionsapi.ExternalResponseKeptSnapshot() {
+			o.ObserveInt64(kept, int64(c.Count), metric.WithAttributes(attribute.String("outcome", c.Outcome)))
+		}
 		n, b := restactionsapi.ExternalFetchCacheHeld()
 		o.ObserveInt64(entries, int64(n))
 		o.ObserveInt64(bytes, b)
 		o.ObserveInt64(evictions, int64(restactionsapi.ExternalFetchCacheEvictions()))
 		o.ObserveInt64(flightPanics, int64(restactionsapi.ExternalFetchFlightUnwaitedPanics()))
 		return nil
-	}, total, bytes, entries, evictions, flight, flightPanics)
+	}, total, bytes, entries, evictions, flight, kept, flightPanics)
 	return err
 }
 

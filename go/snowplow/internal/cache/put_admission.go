@@ -98,6 +98,15 @@ func admitWrite(ctx context.Context, entry *ResolvedEntry) bool {
 	return true
 }
 
+// AdmitUnstored is the check of an answer that v lets be stored, but that is only handed
+// to the calls that wait for its resolve: the one of a write (v, admitWrite), and nothing
+// that the resolve read has moved since it began. A stored answer is marked and replaced
+// when that has (remarkIfDepsMoved); nothing could replace this one.
+func AdmitUnstored(ctx context.Context, v PutVerdict) bool {
+	deps, since, ok := DepGenDepsFromContext(ctx)
+	return v.Store() && ok && !DepsMovedSince(deps, since) && admitWrite(ctx, nil)
+}
+
 // putClassUnknown labels an entry that carries no Inputs.
 const putClassUnknown = "unknown"
 

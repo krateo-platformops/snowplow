@@ -115,6 +115,9 @@ func snowplowCORSOptions() cors.Options {
 			// #1333 — the portal's write provenance on /call writes and
 			// dry runs (docs/howto-frontend-call-provenance.md).
 			audit.ProvenanceHeader,
+			// max-stale and stale-if-error of a /call
+			// (docs/howto-frontend-call-older-response.md).
+			"Cache-Control",
 		},
 		ExposedHeaders: []string{
 			"Link", "X-Snowplow-Refresh-Key", "X-Snowplow-Refresh-Class",
@@ -147,6 +150,8 @@ func snowplowCORSOptions() cors.Options {
 			// telemetry intake. Without this entry a page on another address
 			// than snowplow sees the status, but not the time.
 			"Retry-After",
+			// How old the oldest kept response in a /call's answer is.
+			"Age",
 		},
 		AllowCredentials: true,
 		MaxAge:           300, // Maximum value not ignored by any of major browsers

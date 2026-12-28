@@ -363,7 +363,8 @@ here is load-bearing:
      `endpointRef`, inside the cluster or not, on the endpoint's own credential, no requester
      bearer): it could not store the answer (`api/refresh_not_asked.go`). The touch is recorded as
      if it had asked. So the prior cell goes at once, whatever that server would say, the open
-     page is told, and the next read asks the server and arms nothing.
+     page is told, and the next read asks the server and arms nothing (or gets the kept response,
+     where its `Cache-Control` says so: below).
      *Exception:* a widget annotated `krateo.io/external-cache-ttl-seconds: <n>` opts into a
      bounded-staleness Put with `TTLOverride = min(n, 120s)` (`external_ttl.go`) — general
      opt-in, no hardcoded widget names; it applies to this reason ALONE, never to a declared
@@ -371,6 +372,14 @@ here is load-bearing:
      (#1221): a named endpoint's own credential, with no requester bearer. A stage dialled as
      the requester, `exportJwt` and the self-loopback all stay declined, even beside a
      third-party stage.
+     The service's *response* is kept (`api/external_response_kept.go`), under the exact request
+     and the version of the endpoint's Secret, within the byte budget of the conversion memo, for
+     one hour at most. Only a `/call` whose `Cache-Control` says `max-stale` (use it at once) or
+     `stale-if-error` (use it when the service fails) gets one; `Age` then says how old it is, and
+     that answer is not stored. An annotated widget is the exception: a `max-stale` read takes a
+     response younger than the annotation as fresh and stores the answer for the rest of that time.
+     A build that asks a service doesn't hold up a `max-stale` read of the same key
+     (`build_flight.go`).
 
    A seed / refresher `SeedResolveMemo` hit (`apiref.Resolve`) replays the producing resolve's
    Put-gate inputs (`put_gate_effects.go`) onto the hitter's sinks, so a memo-served body gets
