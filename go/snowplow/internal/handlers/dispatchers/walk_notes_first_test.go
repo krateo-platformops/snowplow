@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1184,16 +1185,19 @@ func TestWalkNotes_Price(t *testing.T) {
 				w = newWalkNotesWorld(t, false)
 			}
 			names, keys, titles := make([]string, walkNotesMany), make([]string, walkNotesMany), make([]string, walkNotesMany)
+			// The fake API server's watch holds 100 events that nobody has taken yet, and panics at the next one.
 			write := func(title string, which ...int) {
-				n, seq := w.events.Load(), cache.DepGenEpochNow()
-				for _, i := range which {
-					w.write(t, names[i], title)
-					titles[i] = title
-				}
-				if w.e.rw.IsServable(c1080Gizmos) {
-					w.until(t, "the changes", func() bool {
-						return w.events.Load() >= n+int64(len(which)) && cache.DepGenEpochNow() >= seq+uint64(len(which))
-					})
+				for some := range slices.Chunk(which, 50) {
+					n, seq := w.events.Load(), cache.DepGenEpochNow()
+					for _, i := range some {
+						w.write(t, names[i], title)
+						titles[i] = title
+					}
+					if w.e.rw.IsServable(c1080Gizmos) {
+						w.until(t, "the changes", func() bool {
+							return w.events.Load() >= n+int64(len(some)) && cache.DepGenEpochNow() >= seq+uint64(len(some))
+						})
+					}
 				}
 			}
 			var all []int
