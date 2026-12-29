@@ -144,6 +144,7 @@ var storeRegistry = map[string]string{
 	"cache.raLayerIndex.byRA":                "no-content (content versions)",
 	"cache.raLayerIndex.byWidget":            "no-content (content versions)",
 	"dispatchers.buildRegistry.m":            "class-keyed (#1646 L1 key -> its in-flight build: a joiner waits, then reads L1 under the key it minted itself; while the build ends, also the one answer that only an older response of an outside service keeps out of L1, for the joiners of that same key, after the checks of a Put)",
+	"cache.raLayerIndex.gone":                "no-content (keys only: which full lists that widgets were cut from are not stored)",
 	"dispatchers.laneUnitSet.runs":           "no-content (#1849 one lane job's landing units by coordinate (a widget's harvest key, or a RESTAction child's reference and pagination) -> the unit's run: a done channel and the build's error, never a body; lives for one job of one class)",
 	"cache.SeedDeclinedExternalSet.m":        "no-content",
 	"dispatchers.passDoneSet.m":              "class-keyed (#643 PR-C resume record per full dispatchCacheLookupKey; the value holds the pointer of the entry this pass Put under that SAME key, compared by identity only and never served)",

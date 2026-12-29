@@ -7,22 +7,31 @@
 //	S3 widgets are prepared while the list is being refreshed (the memo of the preparation);
 //	S4 as much is reused as before, whatever the memo judges: per change one cut for 44
 //	   widgets, and none while nothing changes. Its last line is what a paired comparison
-//	   of two builds reads.
+//	   of two builds reads;
+//	S5 the list is too large for the store and is never kept.
 //
 // Real: apiref.Resolve with its memo and the full-list serve, the store and the dep tracker.
-// The queue is the test's own, so that the order is exact.
+// The queue is the test's own, so that the order is exact. S5 runs the RESTAction too.
 
 package apiref
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/krateo-platformops/plumbing/endpoints"
 	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	restactionsapi "github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/rest"
 )
 
 const storedListRA = "ra-stored-list"
@@ -37,15 +46,23 @@ type storedListRig struct {
 	listIn  cache.ResolvedKeyInputs
 	queue   []string
 	queued  map[string]bool
-	done    int // refreshes run
+	done    int          // refreshes run
+	pinned  bool         // the widgets stay in the store whatever its size
+	filter  string       // of the RESTAction
+	rc      *rest.Config // for the tests that run the RESTAction itself
 }
 
 func newStoredListRig(t *testing.T) *storedListRig {
+	return newStoredListRigOf(t, raSliceJQ, edge3RAUnstructured(edge3BackingNS, storedListRA))
+}
+
+// newStoredListRigOf takes the RESTAction, its filter once more, and what else it needs.
+func newStoredListRigOf(t *testing.T, filter string, objs ...runtime.Object) *storedListRig {
 	t.Helper()
 	cache.ResetResolvedCacheForTest()
 	cache.ResetDepsForTest()
 	t.Cleanup(cache.ResetDepsForTest)
-	edge3NewWatcher(t, append(f6BuildFixture(), edge3RAUnstructured(edge3BackingNS, storedListRA))...)
+	edge3NewWatcher(t, append(f6BuildFixture(), objs...)...)
 	if added, synced := cache.Global().EnsureResourceType(gvr()); added {
 		select {
 		case <-synced:
@@ -58,7 +75,7 @@ func newStoredListRig(t *testing.T) *storedListRig {
 	}
 	cache.Deps().SetStore(cache.ResolvedCache())
 	r := &storedListRig{t: t, base: f6CtxWithUser(t, "admin", []string{"system:masters"}),
-		content: "OLD", memo: cache.NewSeedResolveMemo(), queued: map[string]bool{}}
+		content: "OLD", memo: cache.NewSeedResolveMemo(), queued: map[string]bool{}, filter: filter}
 	t.Cleanup(cache.TrackDepMoves(r.memo)) // as both owners of a memo do
 	r.resolve = edge3StubResolveRA(t, &r.content, edge3BackingGVR())
 	r.listIn = f6KeyInputs(gvr().Group, gvr().Version, gvr().Resource, edge3BackingNS, storedListRA, "C:crb-a-f6-uid", nil)
@@ -93,7 +110,7 @@ func (r *storedListRig) storeList() {
 }
 
 func (r *storedListRig) verdict() {
-	cache.RecordSliceability(r.listKey, seedFullListShape(gvr(), edge3BackingNS, storedListRA, ra(raSliceJQ)), true)
+	cache.RecordSliceability(r.listKey, seedFullListShape(gvr(), edge3BackingNS, storedListRA, ra(r.filter)), true)
 }
 
 // page resolves the page of the widget whose key ctx carries, with the memo.
@@ -105,7 +122,7 @@ func (r *storedListRig) page(ctx context.Context) map[string]any {
 			Resource:   "restactions",
 			APIVersion: "templates.krateo.io/v1",
 		},
-		PerPage: 5, Page: 1,
+		PerPage: 5, Page: 1, RC: r.rc,
 	})
 	if err != nil {
 		r.t.Fatalf("Resolve: %v", err)
@@ -119,7 +136,7 @@ func (r *storedListRig) prepare(w string) {
 	ctx := cache.WithL1KeyContext(r.base, w)
 	body := r.page(ctx)
 	cache.ResolvedCache().PutResolvedThenRemark(ctx, fixtureStoreVerdict, w,
-		&cache.ResolvedEntry{RawJSON: edge3MustJSON(r.t, body), Inputs: edge3WidgetInputs(w)})
+		&cache.ResolvedEntry{RawJSON: edge3MustJSON(r.t, body), Inputs: edge3WidgetInputs(w), Pinned: r.pinned})
 }
 
 // refresh takes key out of the queue and refreshes it in the refresher's own order.
@@ -139,7 +156,7 @@ func (r *storedListRig) refresh(key string) {
 	r.done++
 	gen := cache.ResolvedCache().CaptureGen(key)
 	ctx := cache.WithL1KeyContext(r.base, key)
-	e := &cache.ResolvedEntry{Inputs: edge3WidgetInputs(key)}
+	e := &cache.ResolvedEntry{Inputs: edge3WidgetInputs(key), Pinned: r.pinned}
 	if key == r.listKey {
 		full, err := r.resolve(ctx, 0, 0)
 		if err != nil {
@@ -290,4 +307,84 @@ func TestStoredResultOfAList_S4_AsMuchIsReusedAsBefore(t *testing.T) {
 	}
 	hits, misses := r.memo.Stats()
 	t.Logf("SPEED refreshes=%d hits=%d misses=%d per_second=%.0f", r.done, hits, misses, float64(r.done)/took.Seconds())
+}
+
+// A list that is too large for the store is never kept, so nothing can be looked up when
+// what was cut from it is judged: its objects alone decide. Two changes in a row: each time
+// one widget resolves the new list, the other one reuses its page, and both come to rest.
+// The widgets are pinned, or the attempt to store the list would put them out.
+//
+// With no list to cut from, Resolve runs the RESTAction itself. Its one step asks another
+// RESTAction, and the test answers for that one, with the rows and what they depend on.
+func TestStoredResultOfAList_S5_TheListIsNeverStored(t *testing.T) {
+	t.Setenv("RESOLVED_CACHE_MAX_BYTES", "40000") // the store has no room for 30 rows of 2 KB
+	const inner = storedListRA + "-rows"
+	const filter = `{compositionspanels: (.rows.compositionspanels // []), slice: .slice} | ` + raSliceJQ
+	r := newStoredListRigOf(t, filter, raObj1902(inner, map[string]any{}), raObj1902(storedListRA, map[string]any{
+		"filter": filter,
+		"api": []any{map[string]any{"name": "rows", "verb": "GET", "resolve": true,
+			"path": "/apis/templates.krateo.io/v1/namespaces/" + edge3BackingNS + "/restactions/" + inner}},
+	}))
+	outside := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		t.Errorf("SETUP: %s %s is asked for outside", q.Method, q.URL.Path)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(outside.Close)
+	r.rc = &rest.Config{Host: outside.URL}
+	r.base = cache.WithInternalEndpoint(r.base, &endpoints.Endpoint{ServerURL: outside.URL})
+	restactionsapi.RegisterNestedCallResolver(func(ctx context.Context, _ templatesv1.ObjectReference, _, _ int, _ map[string]any) ([]byte, error) {
+		rows, err := r.resolve(ctx, 0, 0)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(rows)
+	})
+	t.Cleanup(func() { restactionsapi.RegisterNestedCallResolver(nil) })
+
+	r.pinned = true
+	cache.ResolvedCache().DeleteForTest(r.listKey) // the small one of the setup
+	pad := strings.Repeat("x", 2000)
+	r.content = pad + "OLD"
+	widgets := []string{"L1_stored_list_a", "L1_stored_list_b"}
+	for _, w := range widgets {
+		r.prepare(w)
+	}
+	for i, now := range []string{"FIRST", "SECOND"} {
+		for _, w := range widgets {
+			if !cache.ResolvedCache().Has(w) || !seed406Has(t, w, r.content) {
+				t.Fatalf("PRECONDITION: %s: %s does not hold the content before the change", now, w)
+			}
+		}
+		if cache.ResolvedCache().Has(r.listKey) || len(r.queue) != 0 {
+			t.Fatalf("PRECONDITION: %s: the list is stored: %v; waiting: %v", now, cache.ResolvedCache().Has(r.listKey), r.queue)
+		}
+		r.verdict()
+		hits, misses := r.memo.Stats()
+		refused := cache.ResolvedCache().Stats().RoomRefusedTotal
+		r.change(pad + now)
+		waiting := r.queue
+		r.queue = nil
+		for _, k := range waiting {
+			if cache.ResolvedCache().Has(k) {
+				r.queue = append(r.queue, k)
+			} else {
+				delete(r.queued, k) // as the refresher does
+			}
+		}
+		if len(r.queue) != 2 || !r.queued[widgets[0]] || !r.queued[widgets[1]] {
+			t.Fatalf("PRECONDITION: %s: the change marks both widgets and nothing else that is stored, waiting: %v", now, r.queue)
+		}
+		r.drain(10)
+		for _, w := range widgets {
+			if !seed406Has(t, w, pad+now) {
+				t.Errorf("RED: %s does not hold the content %s", w, now)
+			}
+		}
+		if h, m := r.memo.Stats(); h-hits != 1 || m-misses != 1 || r.done != 2*(i+1) {
+			t.Errorf("RED: %s: %d reused, %d resolved, %d refreshes; want 1, 1 and %d", now, h-hits, m-misses, r.done, 2*(i+1))
+		}
+		if n := cache.ResolvedCache().Stats().RoomRefusedTotal - refused; n != 1 {
+			t.Errorf("RED: %s: %d lists were not kept for want of room, want 1", now, n)
+		}
+	}
 }

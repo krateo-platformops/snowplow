@@ -648,7 +648,7 @@ func StartRefresher(ctx context.Context) {
 		// them. The merge hook stays installed (residency-gated through the same
 		// decision helper) only for a caller that still merges trigger by trigger.
 		Deps().SetRefreshTriggerMergeHook(func(l1Key string, triggerGVR schema.GroupVersionResource) {
-			if r.residentDecision(l1Key) {
+			if resident, _ := r.residentDecision(l1Key); resident {
 				r.mergeTriggerGVR(l1Key, triggerGVR)
 			}
 		})
@@ -720,10 +720,16 @@ func (r *refresher) onDirtyMark(l1Key string, triggerGVR schema.GroupVersionReso
 	// between the check below and the drop still sees the dep moved.
 	// The trigger-GVR store is gated with the enqueue: it is consumed only
 	// by a dequeue, so storing it for a dropped key would orphan it.
-	if !r.residentDecision(l1Key) {
+	resident, cut := r.residentDecision(l1Key)
+	if !resident {
 		enqueueDroppedNonResident.Add(1)
 		// SSI split (#91 Lever C) — see the invariant below.
 		SubmitSliceabilityInvalidate(l1Key)
+		// The key is a full list that left the store after a widget was cut from it. No
+		// refresh of the list will follow, so its mark is passed on here.
+		if cut {
+			ResolvedCache().remarkCutsOf(l1Key)
+		}
 		return
 	}
 	// R1 Layer 1 — record the GVR whose dirty-mark enqueued this key
@@ -766,16 +772,21 @@ func (r *refresher) onDirtyMark(l1Key string, triggerGVR schema.GroupVersionReso
 
 // residentDecision is the ONE residency decision a dirty-mark makes (#383), reported to
 // the test seam (refreshHookResidencyChecked) so an arm can count decisions and land a
-// Put inside the decision→drop window.
-func (r *refresher) residentDecision(l1Key string) bool {
-	resident := refreshTargetResident(l1Key)
+// Put inside the decision→drop window. cut: the key is not resident, and widgets that were
+// cut from it are (residentOrCut).
+func (r *refresher) residentDecision(l1Key string) (resident, cut bool) {
+	// No store (cache off): never drop on a missing store (the refresher does not run then).
+	resident = true
+	if c := ResolvedCache(); c != nil {
+		resident, cut = c.residentOrCut(l1Key)
+	}
 	if fn := refreshHookResidencyChecked.Load(); fn != nil {
 		(*fn)(l1Key, resident)
 	}
-	return resident
+	return resident, cut
 }
 
-// refreshTargetResident is the #383 drop gate: is l1Key resident in the L1 store the
+// refreshTargetResident is the look at the end of a dequeue (#1972): is l1Key resident in the L1 store the
 // refresher re-resolves against (ResolvedCache, the store processOne reads)? Has is
 // #374's side-effect-free probe (no warmth, no lazy evict). No store (cache off) →
 // true: never drop on a missing store (the refresher does not run cache-off anyway).
@@ -1467,6 +1478,10 @@ func (r *refresher) processNext(ctx context.Context) bool {
 	if windowOpen {
 		r.settleDequeue(key, t0, ok && entry != nil, outcome)
 		r.retryWhileWatched(key, entry, attemptDur)
+	} else if !ok || entry == nil {
+		// The mark went with the cell when it left the store: widgets cut from it while it
+		// was marked are told here, by the refresh that finds it gone.
+		ResolvedCache().remarkCutsOf(key)
 	}
 	return true
 }
