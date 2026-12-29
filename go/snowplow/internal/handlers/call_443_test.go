@@ -717,6 +717,24 @@ var capProbes443 = map[string]func(t *testing.T) bool{
 		_, rec, _ := serve1333(t, routes1333[0], Call(), header1333(prov1333))
 		return maps.Equal(clientKeys1333(rec), want1333)
 	},
+	// refreshes.key: the event for a subscription part that was sent with `key`
+	// carries that key, over the real /refreshes chain (refreshes_key_test.go
+	// has the arms). A subtest of its own: nothing of its cache stays behind for
+	// the other probes.
+	CapRefreshesKey: func(t *testing.T) (ok bool) {
+		t.Run("refreshes_key", func(t *testing.T) {
+			const w = "key-cap"
+			setup819(t, w)
+			t.Cleanup(cache.ResetResolvedCacheForTest)
+			derived, sent := widgetsKey819(t, w), strings.Repeat("0a", 32)
+			frames, cancel := openArmedStreamSub(t, refreshServer(t), subOfParts(part{w, map[string]any{"key": sent}}), []string{derived})
+			defer cancel()
+			cache.PublishRefresh(derived)
+			got := eventsOf(frames, 1, 0)
+			ok = len(got) > 0 && got[0].key == sent
+		})
+		return ok
+	},
 	CapCallRaw: func(t *testing.T) bool {
 		f, ep := newFakeAPI443(t)
 		f.respond(http.StatusOK, raCR443)
@@ -745,7 +763,7 @@ func TestS443_Capabilities(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 			t.Fatal(err)
 		}
-		want := []string{"call.dryRun", "call.fieldValidation", "call.provenance", "call.raw", "call.read.inline"}
+		want := []string{"call.dryRun", "call.fieldValidation", "call.provenance", "call.raw", "call.read.inline", "refreshes.key"}
 		if !reflect.DeepEqual(body.Capabilities, want) {
 			t.Fatalf("capabilities=%v, want %v (sorted)", body.Capabilities, want)
 		}

@@ -17,7 +17,7 @@ is advertised as `call.read.inline`.
 
 ```
 GET /capabilities            (no auth)
-200 {"capabilities":["call.dryRun","call.fieldValidation","call.provenance","call.raw","call.read.inline"]}
+200 {"capabilities":["call.dryRun","call.fieldValidation","call.provenance","call.raw","call.read.inline","refreshes.key"]}
 ```
 
 - The list is static and sorted.
@@ -33,6 +33,7 @@ GET /capabilities            (no auth)
 | `call.provenance` | `POST\|PUT\|PATCH\|DELETE /call` and `POST\|PUT\|PATCH /call/dry-run` read the `X-Krateo-Provenance` header into the write's audit record (#1333): [howto-frontend-call-provenance.md](howto-frontend-call-provenance.md). |
 | `call.raw` | `raw=true` on `GET /call` and `POST /call/read` returns the stored object for restactions and the widgets group, read as the caller, and echoes `X-Snowplow-Raw: true`. |
 | `call.read.inline` | `POST /call/read` on a RESTAction with body `{"extras":{…},"object":{<RESTAction>}}` resolves the body instead of the stored CR, as the caller, persisting nothing, and echoes `X-Snowplow-Dry-Run: All` and `X-Snowplow-Resolve-Source: request-body`. |
+| `refreshes.key` | A part of a `/refreshes` subscription may carry the optional field `key`, and its events carry it: [howto-frontend-live-refresh-sse.md](howto-frontend-live-refresh-sse.md), section 2.7. |
 
 Not advertised yet: `call.warnings` (apiserver `Warning` passthrough and
 `fieldValidation=Warn`, which needs a plumbing change) and

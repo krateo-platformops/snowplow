@@ -36,9 +36,10 @@ GET /refreshes?sub=<base64-url(JSON coordinate array)>
 Content-Type: text/event-stream
 ```
 One **multiplexed** stream **per browser tab** — *not* one per widget. You arm all
-the widgets the tab has mounted on a single connection.
+the widgets the tab has mounted on a single connection. `POST /refreshes` is the same with
+the JSON array itself as the body, and has no URL limit (§5.1).
 
-### 2.2 Auth — cookie (EventSource can't set headers)
+### 2.2 Auth — cookie or header (EventSource can't set headers)
 A browser `EventSource` cannot set the `Authorization` header, so snowplow reads
 the JWT from a **session cookie**:
 ```js
@@ -47,7 +48,8 @@ new EventSource(url, { withCredentials: true })   // sends the session cookie
 - Cookie name is deploy-configurable (`REFRESH_SESSION_COOKIE`, default
   **`krateo-session`**). Confirm the portal's actual session-cookie name with ops.
 - The token is **never** put in the URL (it would leak in logs/referrer).
-- Non-browser clients (tests, a polyfill) may instead send `Authorization: Bearer <jwt>`.
+- A client that opens the stream with `fetch` (§4) sends the cookie with `credentials: 'include'`, or
+  `Authorization: Bearer <jwt>` instead.
 - Cross-origin? The snowplow CORS config must allow credentials.
 
 ### 2.3 Arming — send widget **coordinates**, not keys
@@ -67,7 +69,9 @@ forgery-proof by construction):
     "name": "cpu-by-node",       // …and name — exactly as in your /call
     "perPage": 0,
     "page": 0,
-    "extras": { "compositionId": "fsa-y8" }   // same extras you passed to /call
+    "extras": { "compositionId": "fsa-y8" },  // same extras you passed to /call
+    "held": "v1.0a8f…",          // optional: the X-Snowplow-Refresh-Digest of the answer you show (§9)
+    "key": "3f2a9c…"             // optional: the X-Snowplow-Refresh-Key of the same answer (§2.7)
   }
 ]
 ```
@@ -83,7 +87,7 @@ X-Snowplow-Refresh-Class: <class>   # widgets | widgetContent | restactions
 ```
 - `X-Snowplow-Refresh-Key` is the exact key this widget's refresh events will
   arrive under. **Store `l1Key → widget` when you render**, then match incoming
-  events by it.
+  events by it. If you send `key` (§2.7), match by the one you sent on the open stream instead.
 - `X-Snowplow-Refresh-Class` is the class snowplow actually keyed this response
   under. **Arm the subscription with this class verbatim** — no guessing. (You
   arm by *coordinates + class*; you match by *key*. Both resolve to the same
@@ -132,93 +136,402 @@ data: <l1Key>
 - **`event: refresh`** is a **named** event → listen with
   `es.addEventListener('refresh', …)`, **not** `es.onmessage`.
 - `: keepalive` is an SSE **comment** (every 20 s) — `EventSource` ignores it; it
-  just keeps the connection alive. You don't handle it.
+  keeps the connection alive. A connection can also be lost without a word: if nothing at all has come for well over
+  20 s, open the stream again as after any other end. The same for an opening that never gets an answer. Only a client that reads the bytes itself (§4) can see that.
+- `event: resync` comes before snowplow ends a stream that fell behind. The stream ends right after it:
+  open it again as after any other end.
+- With `key` in the set, `data` has a second word (§2.7).
+
+### 2.7 `key`: the name you know a part by
+Send the key you know with each coordinate. **Every event for that part carries it**, whatever key snowplow uses itself, and
+says after it which key the stream follows the part under from now on:
+
+```
+event: refresh
+data: <the key you sent> <the key the stream is on, or none>
+```
+
+| field | type | meaning |
+|---|---|---|
+| `key` | string | the `X-Snowplow-Refresh-Key` of the most recent `/call` answer this widget rendered: 64 characters, `0-9a-f` |
+
+- **Send it only to a snowplow that says so:** `X-Snowplow-Refreshes-Accepts: key` is on every `/call` answer that carries
+  `X-Snowplow-Refresh-Key` and on the answers of `/refreshes`. It lists the optional fields, separated by commas.
+  The token `refreshes.key` in `GET /capabilities` says the same, also for a page that has no answer with a refresh key yet
+  (all its reads were refused, say).
+- **Always together with `held`**, both from the same answer, except as below. `held` decides whether you missed something (§9), also when the key is
+  another one now: same content, no event. Without `held` snowplow can't tell, and a part whose key is another one now gets one event.
+- **Match events by the first word, the `key` you sent on this stream**, for as long as the stream is open, whatever the answers say since.
+  Several widgets with the same `key` get one event together, and you find them all by it.
+- **The second word is the key that this person's answer would have now**, also where no such answer is stored. `none`: the stream follows
+  nothing for the part, and the event doesn't say why. A widget that is deleted while the stream is
+  open keeps its key until an event names another one. As soon as one coordinate has a `key`, every event of the stream has a second word; without any `key`, none has.
+- **The one rule: if your newest answer for a part has another key than the one the stream is on, open the stream again.** The stream is on the key you sent
+  when it opened, then on the one each event names. Send the newest `key` and `held` of every part; nothing is lost in between,
+  because snowplow compares `held` when the stream opens.
+  - **Read a part again that was being read while the stream opened**, or that has another `held` by the time `/refreshes` answers than the one you sent: snowplow compared
+    what you sent, and the answer that came since can be from a moment when the content was another one.
+  - Compare only an answer that no event has overtaken: if one came while you were reading, read again (§3) and compare that answer.
+  - A `403` or `404` has no key: there is nothing to compare until the part is served. The same for a read that fails, which is no answer at all.
+  - An answer (`2xx`) without `X-Snowplow-Refresh-Key` opens the stream once, then not again until an answer has a key. But as long as the last
+    event for the part says `none`, it opens the stream again and again, with the growing waits below: the stream follows nothing, and no event says when it could.
+  - So no new stream is needed when an event has named the key of your answer already. One is needed when your answer has a key that no event has named:
+    for instance if a widget is edited, or deleted and created with other `extras`, before you have read.
+- **Wait 1 s before you open it, and compare again when the second is over:** often an event or an answer has settled it by then. Don't start the
+  wait again at each further answer of the part, or a busy part never opens the stream. **Every part has a wait of its own**, and the first one that is over and still
+  differs opens the stream for all: every opening sends the newest `key` of every part, so it ends the waits of the others too. If the answer of a part
+  after an opening differs again, that part waits twice as long the next time, up to 1 minute; it goes back to 1 s once its answer has the key that an event on this stream has named.
+  That the answer has the key you sent when the stream opened says nothing yet: the event with another one can be on its way. An answer without a key ends no long wait. Two cases need this, because there an opening can't help: a kind that snowplow can't look up while `/call` serves it, and
+  several snowplows (both below). With one wait for the whole page, such a part would delay the live updates of all others by up to 1 minute.
+- **A part that can't be subscribed to**, for whatever reason, gets one event when the stream opens. Refetch as for any other event:
+  the answer says what is the matter. Snowplow can try such a part again while the stream is open, but it doesn't when its object is created or its kind can be looked up again. If
+  these are the only parts you sent, the stream opens all the same (`200`) and stays open.
+- **A part can get an event at any time**, sometimes two, also if its content is the same: read it again.
+- **If `/call` doesn't serve the part** (`403`, `404`), keep it in the next stream with its last `key`, and with `"held": "none"`: it gets one event
+  at each opening until it is served again. Leaving out `held` or sending it empty isn't enough: if the part is served again under the
+  same key, there is no event then. If already the first read isn't served, or its answer has no `X-Snowplow-Refresh-Key`, so that you have no `key`, send one of your own making
+  (64 characters, `0-9a-f`, another one for each part, the same at every opening) with the class `widgets`, or `restactions` for a
+  RESTAction.
+- **A read that fails** (network, `429`, `5xx`) is not an answer: read again (§3), and until then send the `key` and `held` you have.
+  When your retries are used up (for instance at the fourth read that fails, with the waits of §4), put an error in the place of the content, as for a first read that fails, and keep reading.
+  **Give every read an end, and count a hanging read as failed:** break it off after the time you allow a read anyway (30 s in the example, only as a figure).
+  **The time in the queue of §9 counts too:** the 30 s begin when the part is due, not when its request is sent, and a part that has waited that long has failed. Then the limit is the same for 30 parts and for 100,
+  also while 6 reads that hang hold back all others. The price: if snowplow is so slow that parts wait in the queue
+  for 30 s four times in a row, they show an error until their turn comes. **The spread of §9 (up to 30 s) doesn't count:** a part is due when its moment in the spread has come.
+- While snowplow is starting, a stream with a `key` opens, and there are no events until snowplow is ready.
+- **A part that snowplow can't look up** when it derives the key (it has lost touch with the widget's kind) gets its event, with `none`.
+  If `/call` serves the part all the same, with a key or without, the rule above opens the stream again, with the growing waits. Until an opening finds the kind again, up to
+  1 minute after the lookup works, the part has no live updates; each opening makes the page read it once.
+- `key` is only sent back to you. It subscribes to nothing: what is armed still follows from the coordinates and the token.
+- Absent, empty, or not the form of a key: as if you had not sent it.
+- **Run one snowplow** if pages use live refresh (`replicaCount: 1`, the default of the chart). With several, a stream reports the changes of the answers
+  that the snowplow at its other end has stored: if it has none yet for a part, there is one event when the stream opens, and the next when it stores one.
+  The keys of parts that depend on the person differ from one snowplow to the other, so a page can open its stream again and again, with the growing waits.
+  With many parts it can go on at up to one opening a second while two snowplows answer and the parts change, for instance while one version takes the place of another: each part has a wait of its own, and whenever an answer
+  has the key of the last event by chance, that wait is 1 s again. Each opening can make the page read every part that the snowplow at its other end hasn't stored, or has with other content. It ends with one snowplow left; until then only the queue of §9 holds the reads back.
+  An event can also come from one snowplow and the read that follows reach another one, which has the change a moment later. The next event or the next opening makes the page read again.
+- An answer without `X-Snowplow-Refresh-Key` is not stored. The part stays in the stream, and an event can come
+  when an answer is stored under the key the stream is on. If the last event said `none`, or the widget has got other `extras` meanwhile, so that its answer is stored under another key,
+  the event comes at the next opening.
+- **If the last answer had no `X-Snowplow-Refresh-Digest`, read the part once after each opening:** without `held` snowplow can't compare it.
+- **Open the stream again also when**
+  - the set of parts changes, or a part has its first answer;
+  - you hold a new token: a stream belongs to the token it was opened with;
+  - the stream has ended.
+- **A snowplow without `key`** names parts by its own keys, and its events have one word. It is an older one: its answer of `/refreshes` lacks `X-Snowplow-Refreshes-Accepts: key`.
+  The token `refreshes.key` in `GET /capabilities` says the same, also for a page that has no answer with a refresh key yet.
+  The page can't match the names of an older snowplow with the keys it has from another one. **Read every part when a stream has ended or you hold a new token**, that is, once when such an answer (`200`, `400` or `413`)
+  - comes to the first opening after a stream has ended or an opening has failed,
+  - comes to the first opening with a new token: closing the old stream yourself counts like its end. End an opening that is still on its way with the old token too, and ignore its answer, or
+  - comes to an opening that you sent with `key`.
+
+  Every part means also one that wasn't in that opening because its first read is still going on: read it again when that read has ended.
+
+  When it comes to any other opening, read the parts for which you hold a key from an answer that said `key`: while a newer snowplow ends, its streams go on for up to 30 s, and the older one can answer
+  a read of one part meanwhile. After a `400` or `413` to **any** opening, read every part. The page then has no stream until it opens one for another reason.
+
+  Your answers then have its keys, and the one rule above opens the stream again. A `5xx`, for instance of a gateway, says nothing about `key`.
+
+  When a newer snowplow follows, its answer says `key` again: open the stream at once, now with `key` and `held`, and read nothing by yourself.
+- **No event says that a missing object has been created**, unless somebody's read stores its answer under the key of before. A `404` that answers an event is final (§10):
+  don't try again at once. Read the part again when the part that lists it changes; with `"held": "none"` the next opening makes you read it too. Only a `404` to a first read, without
+  an event, is tried again as you do today.
+- **Leave out a RESTAction with a step that writes.** Every event makes the page read the part, and so can every opening: each read would write again.
+- **A widget with `krateo.io/external-cache-ttl-seconds`** is announced when a read stores other content, also to the page that read. The page reads once more, gets the stored answer, and it ends there. With content that always changes and a lifetime
+  shorter than one read takes, or than the pause that a page makes between two reads (§3), the page's own reads keep it reading. Choose a longer one.
 
 ---
 
 ## 3. Per-widget integration flow
 
-1. **On render**, call `GET /call` for the widget as you do today. Read the
-   **`X-Snowplow-Refresh-Key`** response header → record `key → widgetId`, and
-   the **`X-Snowplow-Refresh-Class`** header → use as this widget's `class`.
-2. **Collect coordinates** for every mounted widget (the same params you passed to
-   `/call`), using the `class` from each widget's `X-Snowplow-Refresh-Class`.
-3. **Open one `EventSource`** for the tab:
-   `GET /refreshes?sub=<base64url(coordsArray)>` with `withCredentials: true`.
+1. **On render**, call `GET /call` for the widget as you do today, and keep three response
+   headers for it, beside its coordinates: **`X-Snowplow-Refresh-Key`**, **`X-Snowplow-Refresh-Class`** and
+   **`X-Snowplow-Refresh-Digest`**. Every later answer replaces them. An answer without them: §2.7.
+2. **Collect coordinates** for every mounted widget: the same params you passed to
+   `/call`, the kept class as `class`, the digest as `held`, and the key as `key` if snowplow accepts it (§2.7).
+3. **Open one stream** for the tab (§2.1), and record which `key` you sent for which widget: this
+   record belongs to this stream.
 4. **On `refresh`** (`addEventListener('refresh', …)`): `e.data` is an `l1Key` →
-   look up the widget(s) with that key → **refetch their `/call`** (warm hit, fresh
-   data) → update the UI.
-5. **Throttle** the refetch **per widget (~5 s)**. Snowplow already coalesces
-   duplicate signals server-side (250 ms window) and may drop bursts by design, so
-   treat a `refresh` as *"data changed, refetch when convenient"*, not *"refetch
-   instantly every time."*
-6. **On mount/unmount changes**, rebuild `sub` and re-open the connection (close
-   the old one). It's cheap; keep it to one connection per tab.
+   look up the widget(s) with that key (if you send `key`, the first word is the one you sent, and the second one is the key the stream is on: keep it, §2.7) →
+   **refetch their `/call`** (warm hit, fresh data) → update the UI.
+   **If an event for a part arrives while you are reading it, read it again after that
+   answer:** the answer can be from before the event, and no other event has to follow.
+   **If the read fails** (network, `429`, `5xx`, or it doesn't end: §2.7), read again, for the same reason. `403` and `404` are
+   answers: remove the content. When your retries are used up, put an error in its place (§2.7) and keep reading, with waits that grow.
+   An answer must never replace a newer one: read a part in one place only,
+   the first read included, and abort the read when the widget leaves the page.
+5. **Refetch at once, a few at a time.** All reads of the page go through one queue (6 in flight, §9). A pause between two reads of a widget isn't needed:
+   events that come during a read make one more read together, snowplow announces changed content at most once in 250 ms for a key, and an answer that is already stored brings no event.
+   (Other events can come beside that. They don't repeat by themselves.)
+   So reading ends when the content stands still. Content that never does is read up to about 4 times a second. What must not go on fast by itself has waits
+   that grow: reads that fail, and openings that don't help (§2.7). A page may still make a pause (a few seconds for each widget): nothing depends on it, but the person sees a
+   second change that much later, and the page must read when the pause is over: an event comes once.
+6. **Open the stream again** (and close the old one) when a widget comes or goes, when the newest answer has another
+   `X-Snowplow-Refresh-Key` than the one the stream is on for the widget (§2.7 says how long to wait), when you hold a new token (it counts like the end of the stream, §2.7),
+   or when the stream has ended. Then send the newest `key` and `held` of every part, and read those again that were being read meanwhile (§2.7). Keep it to one connection per tab.
 
 ---
 
 ## 4. Reference implementation (TypeScript)
 
+It uses `fetch`, because an `EventSource` opens an ended stream again with the `held` of before and doesn't show a `401`.
+
 ```ts
+/** As in the widget's /call. */
 type Coords = {
-  class: 'widgets' | 'widgetContent' | 'restactions';
   group: string; version: string; resource: string;
   namespace: string; name: string;
   perPage?: number; page?: number;
   extras?: Record<string, unknown>;
 };
 
-const b64url = (s: string) =>
-  btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+/** One widget on the page. Other coordinates (another page, another filter) are another part. */
+type Part = {
+  coords: Coords;
+  call: (signal: AbortSignal) => Promise<Response>;
+  show: (status: number, body: string, failures: number) => void;
+  gone: AbortController;                         // aborted when the widget leaves the page
+  key: string;                                   // of the newest answer that had one: the one to send; until then a name of the page's own
+  class: string;                                 // of the same answer; until then a guess
+  held?: string;                                 // the digest of what the page shows; 'none': nothing; undefined: it had none
+  now?: string;                                  // the key of the last answer, '' if it had none; undefined: it was no 2xx
+  on?: string;                                   // the key the stream is on for the part: what was sent, then what each event says ('none': nothing)
+  told: boolean;                                 // an event on this stream has named the part: until then `on` is only what the page has sent
+  named: boolean;                                // `key` is of a snowplow that takes it: an older one may not know the part by it
+  keyless: boolean;                              // the stream was opened after an answer without a key, and none with one has come since
+  wait: number;                                  // before the stream is opened for another key; grows while that doesn't help
+  compare?: ReturnType<typeof setTimeout>;       // when that wait is over
+  answered: boolean;                             // only then the part is in the stream
+  reading: boolean;
+  again: boolean;                                // an event came while it was being read
+  failures: number;
+  notBefore: number;                             // after a read that has failed: the next one
+  later?: ReturnType<typeof setTimeout>;
+};
+
+const ownName = () =>                            // 64 characters 0-9a-f, another one for each part
+  [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, '0')).join('');
+
+const acceptsKey = (h: Headers) =>
+  (h.get('X-Snowplow-Refreshes-Accepts') ?? '').split(',').some((field) => field.trim() === 'key');
 
 class RefreshManager {
-  private es?: EventSource;
-  private armed = new Map<string, Coords>();        // widgetId -> coords
-  private keyToWidgets = new Map<string, Set<string>>(); // l1Key  -> widgetIds
-  private lastRefetch = new Map<string, number>();  // widgetId -> ts (throttle)
+  private parts = new Set<Part>();
+  private accepts = false;                       // whether snowplow takes `key`
+  private stream?: AbortController;
+  private opening?: ReturnType<typeof setTimeout>;
+  private opensAt = Infinity;                    // when `opening` is due
+  private failures = 0;
+  private dropped = false;                       // a stream has ended, an opening has failed or there is a new token, and none has been answered since
 
-  /** Call right after a widget's /call resolves. */
-  onWidgetRendered(widgetId: string, coords: Coords, refreshKeyHeader: string | null) {
-    this.armed.set(widgetId, coords);
-    if (refreshKeyHeader) {
-      let set = this.keyToWidgets.get(refreshKeyHeader);
-      if (!set) this.keyToWidgets.set(refreshKeyHeader, (set = new Set()));
-      set.add(widgetId);
+  /** `signIn` starts the sign-in. Call newToken() after it, and whenever the page gets a new token. It can be asked again while it is still going on. */
+  constructor(private signIn: () => void) {}
+
+  /** Ends what goes on with the old token, and opens the stream with the new one. That counts like the end of a stream (§2.7). */
+  newToken() {
+    this.stream?.abort();                        // or the opening that is still on its way: its answer must not count any more
+    this.stream = undefined;
+    this.dropped = true;
+    this.openAgain();
+  }
+
+  /**
+   * Puts a widget on the page; the function it returns takes it off. `call` waits for its turn in the page's queue (§9) and
+   * sends the GET /call. Its `signal` ends both: the 30 s of a read begin before the queue, and a part whose time is over
+   * gives up its place there. The place is free again only when the body has come too, or the signal has ended it. `show` brings an
+   * answer into the UI: 2xx is content, anything else (403, 404) removes it. If `failures` isn't 0, it is no answer but
+   * that many reads in a row that have failed, the last one with this status (0: no network): once they are too many for
+   * you, put an error in the place of the content. The reading goes on. Nobody else may read or show the part.
+   */
+  mount(coords: Coords, call: Part['call'], show: Part['show']): () => void {
+    const part: Part = {
+      coords, call, show, gone: new AbortController(), key: ownName(), held: 'none',
+      class: coords.resource === 'restactions' ? 'restactions' : 'widgets',
+      told: false, named: false, keyless: false, wait: 1000, answered: false, reading: false, again: false, failures: 0, notBefore: 0,
+    };
+    this.parts.add(part);
+    void this.read(part);
+    return () => {
+      this.parts.delete(part);
+      part.gone.abort();
+      clearTimeout(part.later);
+      clearTimeout(part.compare);
+      if (part.answered) this.openAgain();       // the set of parts changes
+    };
+  }
+
+  /** The one place that reads a part: never two reads at a time, so no old answer can come last. */
+  private async read(part: Part) {
+    part.later = undefined;
+    part.reading = true;
+    let answer: Response | undefined;
+    let body = '';
+    const limit = new AbortController();
+    const over = setTimeout(() => limit.abort(), 30_000); // the time you allow a read, with its wait in the queue: one that hangs would hold back every event
+    try {
+      answer = await part.call(AbortSignal.any([part.gone.signal, limit.signal]));
+      body = await answer.text();
+    } catch { answer = undefined; }
+    clearTimeout(over);
+    part.reading = false;
+    if (part.gone.signal.aborted) return;
+    if (!answer || answer.status === 429 || answer.status >= 500) {
+      // No answer: read again, for the event doesn't come a second time.
+      part.notBefore = Date.now() + Math.min(40_000, 1000 * 2 ** part.failures++);
+      part.again = true;
+      part.show(answer?.status ?? 0, '', part.failures);
+    } else {
+      part.failures = 0;
+      part.show(answer.status, body, 0);
+      this.note(part, answer);
     }
-    this.reconnect(); // re-arm the (single) stream with the new widget set
-  }
-
-  onWidgetUnmounted(widgetId: string) {
-    this.armed.delete(widgetId);
-    for (const set of this.keyToWidgets.values()) set.delete(widgetId);
-    this.reconnect();
-  }
-
-  private reconnect() {
-    this.es?.close();
-    const coords = [...this.armed.values()];
-    if (coords.length === 0) return;
-    const sub = b64url(JSON.stringify(coords));
-    this.es = new EventSource(`/refreshes?sub=${sub}`, { withCredentials: true });
-    this.es.addEventListener('refresh', (e) => this.onRefresh((e as MessageEvent).data));
-    // EventSource auto-reconnects on drop and re-sends this same URL; no extra code.
-  }
-
-  private onRefresh(l1Key: string) {
-    const widgets = this.keyToWidgets.get(l1Key);
-    if (!widgets) return;
-    const now = Date.now();
-    for (const id of widgets) {
-      if (now - (this.lastRefetch.get(id) ?? 0) < 5000) continue; // 5s/widget throttle
-      this.lastRefetch.set(id, now);
-      this.refetchWidget(id); // your existing /call refetch -> update UI
+    if (part.again) {
+      part.again = false;
+      this.schedule(part);
     }
   }
 
-  // refetchWidget: re-issue the widget's GET /call; it returns a warm L1 hit
-  // with the fresh content, and a fresh X-Snowplow-Refresh-Key (re-record it).
+  /** Keeps what the next stream has to say of the part. Plans one if the part is new, or its answer has another key than the stream is on. */
+  private note(part: Part, answer: Response) {
+    const key = answer.headers.get('X-Snowplow-Refresh-Key');
+    const cls = answer.headers.get('X-Snowplow-Refresh-Class');
+    const first = !part.answered;
+    part.answered = true;
+    if (!answer.ok) {
+      part.now = undefined;
+      part.held = 'none';                        // the last key stays
+    } else if (!key || !cls) {
+      part.now = '';
+      part.held = undefined;                     // an answer that is not stored: the last key stays
+    } else {
+      this.accepts = part.named = acceptsKey(answer.headers);
+      part.now = part.key = key;
+      part.keyless = false;
+      part.class = cls;
+      part.held = answer.headers.get('X-Snowplow-Refresh-Digest') ?? undefined;
+    }
+    if (first) this.openAgain();
+    else if (this.needsStream(part)) part.compare ??= setTimeout(() => {
+      part.compare = undefined;
+      if (this.needsStream(part)) void this.open(); // it can have settled by now
+    }, part.wait);
+    else if (part.told && part.now === part.on) part.wait = 1000; // the last opening has helped
+  }
+
+  /** Whether the last answer has another key than the stream is on. For answers without a key one opening is enough, unless the stream follows nothing. */
+  private differs(p: Part) {
+    return p.now !== undefined && p.now !== p.on && !(p.now === '' && p.keyless && p.on !== 'none');
+  }
+
+  /** The same, for the newest answer only: while a read is still to come, that one will tell. */
+  private needsStream(p: Part) {
+    return this.differs(p) && !p.reading && !p.again && !p.later;
+  }
+
+  /** For any other reason than a key: at the latest after `wait` ms. Reasons that come until then share the opening, and none puts it off. */
+  private openAgain(wait = 1000) {
+    if (Date.now() + wait >= this.opensAt) return;
+    clearTimeout(this.opening);
+    this.opensAt = Date.now() + wait;
+    this.opening = setTimeout(() => void this.open(), wait);
+  }
+
+  private async open() {
+    clearTimeout(this.opening);
+    this.opensAt = Infinity;
+    this.stream?.abort();
+    const stream = this.stream = new AbortController();
+    const sent = [...this.parts].filter((p) => p.answered);
+    if (sent.length === 0) return;
+    const withKey = this.accepts;
+    const names = new Map<string, Part[]>();     // the keys sent on THIS stream; no later answer changes them
+    for (const p of sent) names.set(p.key, [...(names.get(p.key) ?? []), p]);
+    const held = sent.map((p) => p.held);
+    for (const p of sent) {                      // this opening serves them all
+      if (p.on !== undefined && this.needsStream(p)) p.wait = Math.min(60_000, 2 * p.wait); // if it doesn't help
+      clearTimeout(p.compare);
+      p.compare = undefined;
+      p.keyless ||= p.now === '';
+      p.on = p.now;
+      p.told = false;
+    }
+    const body = JSON.stringify(sent.map((p) =>
+      ({ ...p.coords, class: p.class, held: p.held, key: withKey ? p.key : undefined })));
+    try {
+      const res = await fetch('/refreshes', {
+        method: 'POST', credentials: 'include', signal: stream.signal, body,
+        headers: { 'Content-Type': 'application/json' },
+      });
+      if (stream.signal.aborted) return;         // the answer was there already when another opening or a new token took its place
+      if (res.status === 401) return this.signIn(); // the same token gets the same answer
+      const refused = res.status === 400 || res.status === 413;
+      if (!res.ok && !refused) throw new Error(`/refreshes: ${res.status}`);
+      this.accepts = acceptsKey(res.headers);
+      if (this.accepts && !withKey) return this.openAgain(0); // now with `key`
+      // An older snowplow names the parts by its own keys, and its answers tell them (§2.7).
+      // Also a part that wasn't sent, because its first answer isn't there yet.
+      if (!this.accepts) for (const p of this.parts) if (refused || this.dropped || withKey || p.named) this.schedule(p);
+      this.dropped = false;
+      if (refused) return;                       // the same set gets the same answer (§5)
+      if (!res.body) throw new Error('/refreshes: no body');
+      this.failures = 0;
+      // Snowplow compares what was sent. Where the page has another answer now, or one is on its way, or it sent none: read.
+      sent.forEach((p, i) => { if (p.reading || p.held === undefined || p.held !== held[i]) this.schedule(p); });
+      await this.follow(res.body, names);
+    } catch { /* lost, or closed by the next open() */ }
+    // It has ended: open the next one, with the newest `key` and `held` of every part (±25 %: §9).
+    if (this.stream !== stream) return;
+    this.dropped = true;
+    this.openAgain(Math.min(30_000, 1000 * 2 ** this.failures++) * (0.75 + Math.random() / 2));
+  }
+
+  private async follow(body: ReadableStream<Uint8Array>, names: Map<string, Part[]>) {
+    const reader = body.getReader();
+    const decoder = new TextDecoder();
+    let text = '';
+    for (;;) {                                   // a connection that is lost without a word never ends this: §2.6
+      const { done, value } = await reader.read();
+      if (done) return;
+      const frames = (text + decoder.decode(value, { stream: true })).split('\n\n');
+      text = frames.pop() ?? '';                 // not complete yet
+      for (const frame of frames) {
+        const event = /^event: refresh\ndata: (\S+)(?: (\S+))?$/.exec(frame); // the key that was sent, and the one the stream is on
+        if (event) for (const p of names.get(event[1]) ?? []) {
+          p.on = event[2] ?? p.on;               // an older snowplow doesn't say it
+          p.told = true;
+          if (p.now === p.on) p.wait = 1000;
+          this.schedule(p);
+        }
+      }
+    }
+  }
+
+  private schedule(part: Part) {
+    if (part.gone.signal.aborted) return;
+    if (part.reading) part.again = true;         // its answer can be from before this change
+    else part.later ??= setTimeout(() => void this.read(part), Math.max(0, part.notBefore - Date.now())); // later, never not at all
+  }
 }
 ```
+
+**What the page does after an opening.** No event reaches it between two streams. `held` makes up for that: snowplow compares each
+part with what the page shows, and sends one event for each that is behind. The page reads those. A part with `"held": "none"` gets
+its event at every opening. A part whose last answer had no digest can't be compared, so the page reads it once by itself. The same
+for a part that was being read while the stream opened: that answer can be from a moment when the content was another one, and
+snowplow compares the one before it.
+
+**How often it reads.** At once for each event, and one more time if others have come during the read. There is no pause between two reads: after them all is quiet, unless the content changes again. A read that
+fails is repeated after 1, 2, 4, 8, 16 and 32 s, then every 40 s, also if events come meanwhile.
+
+**How often it opens.** At most once a second while widgets come or go. Forty widgets that come onto the page one every 250 ms, none of them served at first, make
+about a dozen openings, never more than one a second. Each sends the whole set. When forty widgets get other keys together, there is no opening at all: the events name
+the new keys. While snowplow can't look up a kind that `/call` serves, with a key or without, there are about 15 openings in the first 10 minutes, then one a minute.
+Many such parts fall in step, because each opening serves them all: a few openings more at first if they come one after the other, then one a minute for all together. The other parts keep their 1 s.
+
+**What the example leaves out, and a page needs:** the check for a connection that is lost without a word (§2.6: nothing at all, not even a `: keepalive`, for well over 20 s)
+and for an opening that gets no answer, the one queue for all reads (§9: without it many events at once make the page read all those parts at the same moment. It belongs inside `call`, so that the 30 s count the wait too,
+and gives up a part's place when `signal` says so: §2.7), the spread of §9 (it belongs before the read, so that the 30 s don't count it), a set that is over the limits (§5.1), and trying again after a `404`
+to a first read (§10): the example takes every `404` as final.
 
 ---
 
@@ -227,24 +540,25 @@ class RefreshManager {
 - **Feature off / cache off** → `/refreshes` returns a clean **idle stream**
   (heartbeats only, *zero* refresh events). Your code simply never fires a
   `refresh` → fall back to your own polling/throttle. No errors, no hangs.
-- **`400`** → malformed `sub` (bad base64, no JSON array), nothing in it that you may arm, or none at all (§12).
+- **`400`** → malformed `sub` (bad base64, no JSON array), nothing in it that you may arm (and no `key` for it, §2.7), or none at all (§12).
 - **`413`** → more than one stream takes (§5.1). Nothing is armed, and the same set is never accepted: don't retry it.
 - **Coordinates the user can't access** are **silently skipped** (fail-closed) —
-  you won't get events for them; that's correct, not an error.
+  you won't get events for them; that's correct, not an error. §2.7 says what `key` changes.
 - **Always refetch via `/call`** on a signal — never treat the event `data` as
   content. RBAC is re-applied at `/call` serve time.
 - **One connection per tab.** Arming 512 widgets on one stream is fine; opening
   512 EventSources is not.
-- **Reconnect** is automatic (native `EventSource`); on reconnect it re-sends the
-  same `?sub=`, so no extra handling — just rebuild `sub` when the widget set
-  changes.
+- **After an ended stream** open a new one that sends the newest `held` of every part, or read every
+  part again (§9). A native `EventSource` reconnects by itself, but with the `?sub=` of before, so with
+  an old `held` or none: close it and open a new one.
 - **A stream ends at the latest when its token expires** (#1934), armed or idle:
   when `/refreshes` would no longer accept the token, which is its `exp` plus the
   validator's 5 seconds for clock differences. There is no special event; it looks
   like a lost connection. Reconnect with the token you hold **now**: one renewed
   since then goes on without anybody noticing, the old one gets `401
   TokenExpired`, and section 9 applies (sign in again, do not retry). Until then a
-  stream stayed open for as long as the tab did. It also ends when the person's
+  stream stayed open for as long as the tab did. A stream belongs to
+  its token, so open it again when you get a new one (§2.7). It also ends when the person's
   sign-in is ended (`401 SessionEnded`, [the 401 causes](howto-frontend-credential-401-causes.md), 2j).
 - **Fires on CONTENT CHANGE, not on every reconcile.** A `refresh` event is
   emitted only when the widget's *resolved rendered output* actually changes —
@@ -266,8 +580,9 @@ Every answer of `/refreshes` to an accepted token (`200`, `400`, `413`) says it:
 |---|---|---|
 | `X-Snowplow-Refreshes-Max-Bytes` | the most bytes of the JSON array, in UTF-8 and before base64 | `524288` |
 | `X-Snowplow-Refreshes-Max-Entries` | the most entries of the array | `512` |
+| `X-Snowplow-Refreshes-Accepts` | the optional fields a coordinate may carry (§2.7) | `key` |
 
-Both limits are inclusive, both hold for `GET` and `POST`, and a page on another address can read the headers. Read the
+The two limits are inclusive, both hold for `GET` and `POST`, and a page on another address can read the headers. Read the
 values, don't build them in: they may change. **Without the headers** it is an older snowplow, whose limits are 16384 bytes and
 512 entries; it answers `400` above them.
 
@@ -302,7 +617,7 @@ SUB=$(printf '[{"class":"restactions","group":"templates.krateo.io","version":"v
 
 curl -N -H "Authorization: Bearer $JWT" \
   "https://<snowplow>/refreshes?sub=$SUB"
-# → ': keepalive' every 20s; 'event: refresh / data: <l1Key>' when that RA's data changes.
+# → ': keepalive' every 20s; 'event: refresh / data: <l1Key>' when that RA's data changes (no second word: no `key` is sent here).
 ```
 
 ---
@@ -330,8 +645,11 @@ or been armed against a different widget set.
 
 The consequence for the SPA is a contract, not an optimisation:
 
-> After a stream drops and reconnects, the client MUST re-fetch every armed widget once. Nothing
-> else will tell it what changed while it was away.
+> After a stream drops and reconnects, the client MUST re-fetch every armed widget once, except those
+> for which the new stream was sent the `held` of the newest answer: snowplow compares them when the stream
+> opens, and sends an event for each that is behind. Nothing else will tell it what changed while it was away.
+> The exception holds only if the answer of the new stream has `X-Snowplow-Refreshes-Accepts: key`. From an older
+> snowplow the client re-fetches every widget once: it can't match the events of keys it doesn't know (§2.7).
 
 **#1324: the arm/disarm re-opens and the /call→arm window.** These are not drops, so the rule
 above does not re-validate them. A frame published while the stream was being re-opened, or
@@ -346,12 +664,13 @@ Three properties that recovery must have, and why each is load-bearing:
    the stream — every widget mount does. Re-validating on that path fires the whole armed set on
    every page navigation: the same amplification this section exists to bound, triggered by
    routine use instead of by a fault. Re-validate only when the stream dropped for a transport
-   reason or a server idle-close.
+   reason or a server idle-close, and in the cases of section 2.7.
 2. **Bound concurrency and arrival rate with ONE queue.** Re-validation and frame-driven refetches
    must enqueue onto the same bounded queue (6 in flight per tab). Two separate caps do not bound
    their sum, and a stagger placed *beside* a cap only spreads an unbounded burst. Spread the
    re-validation over `W = min(30 s, N × 300 ms)`: the cap bounds how many run at once, the spread
-   bounds how fast they arrive, and a fleet reconnecting together needs both.
+   bounds how fast they arrive, and a fleet reconnecting together needs both. The spread doesn't
+   count in the 30 s limit of a read (§2.7): that begins when the part's moment has come.
 3. **Jitter the reconnect backoff (±25 %).** Without it, tabs that dropped together retry in
    lockstep forever, turning one outage into a synchronised herd on every subsequent attempt.
 
@@ -381,7 +700,8 @@ policy, and only for that case. A 404 is otherwise transient — right after pag
 flash on first paint. But when the refetch was triggered by a frame, snowplow has just said this
 object changed, and 404 is the answer. Retrying cannot discover anything new: at 3 retries with
 700/1400/2800 ms backoff it costs **four requests and ~4.9 s per widget**, a fourfold amplification
-of exactly the bulk delete the server is pacing.
+of exactly the bulk delete the server is pacing. An object that is created again later is read when the part that lists it
+changes, or when the stream opens the next time (§2.7).
 
 So the client must carry one bit — *was this refetch triggered by a frame?* — from its stream
 handler into its retry policy, and treat 404 as terminal when it is set. Keep that bit as narrow as
@@ -389,16 +709,17 @@ possible: a single boolean keyed by widget id is enough, and it lets the retry p
 of the transport. Failing fast also shows the not-found state in ~0 s instead of ~4.9 s.
 
 **An answer that snowplow removes from its store also publishes a frame**, if a page is armed for
-it: for its age, for lack of room, or because it can no longer be refreshed. The frame carries the
-key that the page sent and nothing else. The refetch is answered like any first read, and arms the
-widget again. The object usually still exists. If its source fails at that moment, the refetch gets
-that error.
+it: for its age, for lack of room, because it may no longer be stored, or because it can no longer be
+refreshed. It is the same frame as for a change, without content: for a part sent with `key`, the key
+that you sent and the one the stream is on (§2.7). The refetch is answered like any first read. The
+object usually still exists. If its source fails at that moment, the refetch gets that error.
 
 Most answers never leave for their age. Only one whose last refresh failed, or whose changes
 snowplow cannot follow completely, has a limit: past an hour it leaves when something reads it, and
-past a day also in snowplow's regular pass, without a read.
+past a day also in snowplow's regular pass, without a read. One with a lifetime of its own (such as
+`krateo.io/external-cache-ttl-seconds`, §2.7) leaves when something reads it after that.
 
-**A page can get two frames for one key close together**, for example when its key changes and the
+**A page can get two frames for one part close together**, for example when its key changes and the
 answer under the old key is removed as well. Treat the second like any other: it costs one more
 refetch at most.
 

@@ -63,7 +63,8 @@ or the POST body) gains one optional field:
 On subscribe, snowplow computes for each armed key with a `held` the digest of
 what that widget's `/call` would answer **now, for this user**. If it differs,
 or the cell is gone, the stream gets **exactly one** ordinary
-`event: refresh` / `data: <key>` frame for that key, right after connect. Every
+`event: refresh` / `data: <key>` frame for that key, right after connect (with a second
+word if you send `key`, [live-refresh guide](howto-frontend-live-refresh-sse.md), §2.7). Every
 other key gets nothing. Handle it like any other `refresh` frame: refetch
 through your normal queue. A gone cell's refetch is a fill, and a 404 then
 follows the rules in §10 of the live-refresh guide.
@@ -113,12 +114,17 @@ entry, …]`), and a new object would re-arm. Two options:
 Add the digest to each coordinate only when building the subscription payload
 in `connect()`. It must never affect whether a re-arm happens.
 
+A page that also sends `key` leaves the key out of that comparison too. For the key it has one rule: open the
+stream again when the newest answer has another key than the one the stream is on, which each event names
+([live-refresh guide](howto-frontend-live-refresh-sse.md), §2.7).
+
 ## 5. Backward compatibility
 
 - **No header, no `held`.** If a `/call` response carries no
   `X-Snowplow-Refresh-Digest` (an older snowplow, or an uncached or unarmed
   path), send no `held` for that widget. Do not send a stale digest from an
-  earlier response for a different key.
+  earlier response for a different key. For a part that `/call` doesn't serve, send
+  `"held": "none"` ([live-refresh guide](howto-frontend-live-refresh-sse.md), §2.7).
 - **Absent or `""` means no catch-up.** snowplow treats a coordinate without
   `held`, or with `"held": ""`, exactly as today: it is armed and nothing is
   checked.
@@ -133,6 +139,7 @@ in `connect()`. It must never affect whether a re-arm happens.
 `/debug/vars` → `snowplow_refresh_broadcaster` (OTLP
 `snowplow_refresh_broadcaster_<stat>_total`):
 
-- `arm_held`: armed keys whose arm carried a `held` digest. Zero means no tab
-  sends it yet.
+- `arm_held`: armed keys whose arm carried a `held` digest, or for which what the
+  tab holds is not known (sent with another `key` and without `held`). Zero means
+  no tab sends `held` yet.
 - `arm_catch_up`: catch-up frames sent because the tab was behind.

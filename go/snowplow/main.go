@@ -115,6 +115,9 @@ func snowplowCORSOptions() cors.Options {
 			// #1333 — the portal's write provenance on /call writes and
 			// dry runs (docs/howto-frontend-call-provenance.md).
 			audit.ProvenanceHeader,
+			// A page may say on a /call how fresh the answer has to be. Allowed before any
+			// answer reads it, so that a page which sends it is never refused by the browser.
+			"Cache-Control",
 		},
 		ExposedHeaders: []string{
 			"Link", "X-Snowplow-Refresh-Key", "X-Snowplow-Refresh-Class",
@@ -143,10 +146,14 @@ func snowplowCORSOptions() cors.Options {
 			// set to it.
 			handlers.RefreshesMaxBytesHeader,
 			handlers.RefreshesMaxEntriesHeader,
+			// Which optional fields a coordinate of it may carry.
+			dispatchers.RefreshesAcceptsHeader,
 			// How long to wait after a 503 on /refreshes or a 429 of the
 			// telemetry intake. Without this entry a page on another address
 			// than snowplow sees the status, but not the time.
 			"Retry-After",
+			// How old an answer is, in seconds. No answer carries it yet.
+			"Age",
 		},
 		AllowCredentials: true,
 		MaxAge:           300, // Maximum value not ignored by any of major browsers
