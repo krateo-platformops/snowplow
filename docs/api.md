@@ -67,13 +67,18 @@ authoritative machine-readable spec is
 |---|---|
 | `GET /call` | **The content endpoint.** Resolves the referenced `RESTAction` or `Widget` (`apiVersion`, `resource`, `name`, `namespace` query params; optional [`extras`](../go/snowplow/howto/extras.md)) — dispatched, RBAC-gated, cached. |
 | `POST/PUT/PATCH/DELETE /call` | Write passthrough to the apiserver under the caller's identity — never resolved, never cached. |
+| `POST /call/read` | The same read as `GET /call`, with the extras in the request body (`{"extras":{...}}`), for extras too large for a URL. With an `object` it resolves a RESTAction that isn't stored ([raw reads and inline resolve](../go/snowplow/docs/howto-frontend-call-dryrun-raw.md)). |
+| `POST/PUT/PATCH /call/dry-run` | The same write as on `/call`, always sent to the apiserver as a dry run: nothing is stored ([dry-run writes](../go/snowplow/docs/howto-frontend-call-dryrun-raw.md)). |
 | `GET /export` | Any `/call`-resolvable list as a CSV, JSON or PDF attachment, with optional column labels; re-dispatches in-process with identical auth/RBAC ([export.md](../go/snowplow/howto/export.md)). |
 | `POST /export` | The same export with the extras in the request body (`{"extras":{...}}`, as `POST /call/read`), for filters too large for a URL; pages go through the `/call/read` read lane ([export.md](../go/snowplow/howto/export.md)). |
 | `GET /list` | List resources by category in a namespace. If the apiserver refuses the caller the discovery (`401`, `403`, `429`), the answer has that code. On a `429` with a `Retry-After`, snowplow first waits and repeats the read as long as the wait fits the request's 10 s; the `429` then names no wait. Any other failure of the discovery is a `500`, a `401` about snowplow's own token included. |
 | `GET /api-info/names` | API names/plurals discovery helper. |
 | `GET /rbac` | Enumerates the (group, version, resource, verb) read-set a RESTAction *would* perform, without dispatching — for RBAC pre-generation. `200` when every stage was enumerated; `422` with the same JSON body plus `unresolved: [{stage, reason, message}]` (stable `reason` tokens) and the rows that were enumerated, when some stage was not ([design §4](../go/snowplow/docs/restaction-rbac-endpoint-design.md)). |
 | `GET /refreshes` | Per-subject live-refresh SSE stream (cookie-or-header JWT). |
+| `POST /refreshes` | The same stream, with the parts of the page in the request body ([live refresh](../go/snowplow/docs/howto-frontend-live-refresh-sse.md)). |
 | `POST /jq` | Evaluate a JQ expression against a JSON input. |
+| `GET /capabilities` | Names the optional features this version has, without a sign-in ([capability discovery](../go/snowplow/docs/howto-frontend-call-dryrun-raw.md)). |
+| `POST /telemetry/v1/traces` | Takes browser spans from the portal and forwards them to the trace collector ([rum-ingest.md](../go/snowplow/howto/rum-ingest.md)). |
 | `GET /health`, `GET /readyz` | Liveness (always 200 once serving) / readiness (200 on prewarm-complete). |
 | `GET /swagger/` | The OpenAPI UI + spec. |
 | `GET /debug/vars`, `/debug/pprof/*`, `/debug/servable`, `/debug/apistage`, `/debug/refreshes`, `/debug/reconcile`, `/debug/harvest`, `/debug/store`, `/debug/deps`, `GET`/`POST /debug/shadow-parity` | Operator diagnostics ([observability](../go/snowplow/docs/architecture/observability.md)). Every route needs a JWT **and** the RBAC grant `nonResourceURLs: ["/debug/*"]` (verb `get`; `post` for the POST). Without the grant the answer is `403` (#1362). |

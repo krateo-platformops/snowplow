@@ -24,7 +24,7 @@ One tag ships everything. This monorepo has a single version line: the app image
    followed).
 
    ```sh
-   git tag 1.9.1 && git push origin 1.9.1
+   git tag X.Y.Z && git push origin X.Y.Z
    ```
 
 3. **CI builds and publishes**, no manual steps:
