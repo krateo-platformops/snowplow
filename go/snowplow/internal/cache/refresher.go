@@ -1561,9 +1561,13 @@ func (r *refresher) processOne(ctx context.Context, key string, entry *ResolvedE
 		// never read as the bare text `unknown` again.
 		errClass, stage := ClassifyRefreshError(err)
 		recordRefreshFailedClass(errClass, stage)
+		gvr, namespace, name := loggedPart(entry.Inputs)
 		slog.WarnContext(ctx, "refresher.refresh_failed",
 			slog.String("subsystem", "cache"),
 			slog.String("handler_kind", entry.Inputs.CacheEntryClass),
+			slog.String("gvr", gvr.String()),
+			slog.String("namespace", namespace),
+			slog.String("name", name),
 			slog.String("key_hash", key),
 			slog.Int("requeues", r.queue.NumRequeues(key)),
 			slog.String("err_class", errClass),
@@ -1574,6 +1578,19 @@ func (r *refresher) processOne(ctx context.Context, key string, entry *ResolvedE
 		return err
 	}
 	return nil
+}
+
+// loggedPart is the object a stored part was computed from, for a log line: the
+// RESTAction or the widget. What a step of a RESTAction read (apistage) is named
+// by the step's rendered path, which can hold the requester's name, and no line
+// names a user (#1192): there the namespace and the name are withheld.
+// GET /debug/apistage?key_hash= has them.
+func loggedPart(in *ResolvedKeyInputs) (gvr schema.GroupVersionResource, namespace, name string) {
+	gvr = schema.GroupVersionResource{Group: in.Group, Version: in.Version, Resource: in.Resource}
+	if in.CacheEntryClass == CacheEntryClassApistage {
+		return gvr, redact.Redacted, redact.Redacted
+	}
+	return gvr, in.Namespace, in.Name
 }
 
 // refresherStats is the read-only snapshot the summary log, the

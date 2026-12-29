@@ -755,7 +755,8 @@ and the SPA's recovery are OPEN rows owned by the chart review checklist and fro
    or dep-edge-less body is served but never pins itself for the TTL.
 6. **Author-declared key surface.** Request extras partition the key only where the widget
    author declared them (`spec.keyExtras`) or on the identity axis (`spec.identityContext`);
-   an undeclared-extras resolve is served-but-not-cached, never a silent cell fork.
+   `widgets.Resolve` drops every other request extra before it resolves, so none shapes a
+   stored body or forks a cell (#1793).
    **Viewer context** (`username`, `groups`, `displayName`, `tz`) is one closed vocabulary
    (`internal/viewercontext`, mirrored by the strip set in `widgets/resolve.go` and the
    exemption set in `dispatchers/helpers.go`, pinned together by

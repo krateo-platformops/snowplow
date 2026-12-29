@@ -320,11 +320,11 @@ one cell. **Which extras may reach the key** is author-declared: the effective
 key extras are the union of the widget's inline template extras and the request
 extras filtered by `spec.keyExtras` (F6, `filterDeclaredKeyExtras`) plus the
 `spec.identityContext` identity axis (username/groups — server-injected, so a
-client-supplied `extras.username` can never spoof it). A resolve fed
-undeclared request extras is served but its Put is quarantined — except the
-viewer-context keys (`username`, `groups`, `displayName`, `tz`), which
-`widgets.Resolve` strips when undeclared (so they neither move the key nor
-block the Put) and which partition the key when declared in `spec.keyExtras`.
+client-supplied `extras.username` can never spoof it). `widgets.Resolve` drops
+every request extra the widget does not declare in `spec.keyExtras` before it
+resolves (`StripRequestExtras`, #1793), the viewer-context keys (`username`,
+`groups`, `displayName`, `tz`) included: a dropped extra neither moves the
+key, nor reaches the body, nor blocks the Put.
 A declared `tz` reaches the widget's apiRef RESTAction the same way route
 params do: `widgets.Resolve` (`resolveInputExtras`) → `resolveApiRef` →
 `apirefOptionsFor` → `apiref.Resolve` → the RESTAction resolve dict
@@ -481,9 +481,10 @@ resourcesRefs deps (`recordWidgetDeps`) — and `cache.PublishRefresh` signals
    error, nil snapshot, unparseable item shape → deny / drop, never allow-all.
 6. **Serve bytes == cache bytes.** Resolver responses are encoded identically
    on the Put path and the write path.
-7. **Only clean, invalidatable, declared resolves are cached.** A per-item
-   stage error, an external touch (unless TTL-annotated), an empty binding
-   UID, or undeclared request extras serve the body but decline the Put.
+7. **Only clean, invalidatable resolves are cached.** A per-item stage error, an
+   external touch (unless TTL-annotated) or an empty binding UID serves the body
+   but declines the Put. Undeclared request extras do not: they are dropped
+   before the resolve (section 2.8).
 8. **A per-item feed/decode error does not truncate the resolve.** On every
    served dispatch branch (external fetch, in-process nested resolve,
    informer-pivot, internal-rest-config), a stage whose body fails to decode /
