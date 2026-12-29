@@ -157,6 +157,8 @@ data: <the key you sent> <the key the stream is on, or none>
 
 - **Send it only to a snowplow that says so:** `X-Snowplow-Refreshes-Accepts: key` is on every `/call` answer that carries
   `X-Snowplow-Refresh-Key` and on the answers of `/refreshes`. It lists the optional fields, separated by commas.
+  The token `refreshes.key` in `GET /capabilities` says the same, also for a page that has no answer with a refresh key yet
+  (all its reads were refused, say).
 - **Always together with `held`**, both from the same answer, except as below. `held` decides whether you missed something (§9), also when the key is
   another one now: same content, no event. Without `held` snowplow can't tell, and a part whose key is another one now gets one event.
 - **Match events by the first word, the `key` you sent on this stream**, for as long as the stream is open, whatever the answers say since.
@@ -217,6 +219,7 @@ data: <the key you sent> <the key the stream is on, or none>
   - you hold a new token: a stream belongs to the token it was opened with;
   - the stream has ended.
 - **A snowplow without `key`** names parts by its own keys, and its events have one word. It is an older one: its answer of `/refreshes` lacks `X-Snowplow-Refreshes-Accepts: key`.
+  The token `refreshes.key` in `GET /capabilities` says the same, also for a page that has no answer with a refresh key yet.
   The page can't match the names of an older snowplow with the keys it has from another one. **Read every part when a stream has ended or you hold a new token**, that is, once when such an answer (`200`, `400` or `413`)
   - comes to the first opening after a stream has ended or an opening has failed,
   - comes to the first opening with a new token: closing the old stream yourself counts like its end. End an opening that is still on its way with the old token too, and ignore its answer, or
