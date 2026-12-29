@@ -35,6 +35,7 @@ import (
 	"github.com/krateo-platformops/plumbing/jwtutil"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/log/logtest"
+	rbacv1 "k8s.io/api/rbac/v1"
 )
 
 const (
@@ -246,6 +247,14 @@ func TestWrittenObject957_D_AuditCoverageDocNamesEveryAttribute(t *testing.T) {
 	e.Emit(ctx, ev)
 	ev.Resource, ev.Namespace, ev.ServerAddress = "", "", "render.example"
 	e.Emit(ctx, ev)
+	// A write to a role binding and one to a role: what they give and take.
+	rights := bindingEvent(http.MethodPut, "update", OutcomeSuccess, http.StatusOK)
+	e.Emit(WithWrite(ctx, Write{Body: []byte(`{}`), Answer: rbObject("u1", rbRole+","+rbOne), Before: rbCopy()}), rights)
+	rights.Resource = "roles"
+	one := func(verb string, names ...string) rbacv1.PolicyRule { return rule(of(verb), of(""), of("pods"), names) }
+	e.Emit(WithWrite(ctx, Write{Body: []byte(`{}`), Answer: []byte(`{"apiVersion":"rbac.authorization.k8s.io/v1","kind":"Role","metadata":{"uid":"u1"},"rules":[` +
+		`{"verbs":["list"],"apiGroups":[""],"resources":["pods"]},{"verbs":["get"],"apiGroups":[""],"resources":["pods"],"resourceNames":["b"]}]}`),
+		BeforeRole: &RoleCopy{UID: "u1", Rules: []rbacv1.PolicyRule{one("watch"), one("get", "a")}}}), rights)
 	// What a record has only when something was too long for it, and the record of a gap.
 	big := callEvent1291()
 	big.ContentSHA256 = strings.Repeat("a", krateoaudit.MaxValueBytes+1)
@@ -255,6 +264,10 @@ func TestWrittenObject957_D_AuditCoverageDocNamesEveryAttribute(t *testing.T) {
 	keys := docKeys957(rec)
 	for _, must := range []string{"k8s.object.uid", "k8s.object.generation", "k8s.object.resource_version", "krateo.audit.incomplete",
 		AttrSourceIPs, AttrUserAgent, AttrRequestURI, "krateo.audit.on_behalf_of.user.name", "krateo.audit.delegation",
+		"krateo.audit.access.role_kind", "krateo.audit.access.role_name", "krateo.audit.access.recipients", "krateo.audit.access.recipients_count",
+		"krateo.audit.access.recipients_before", "krateo.audit.access.recipients_before_count", "krateo.audit.access.basis",
+		"krateo.audit.access.rules_added", "krateo.audit.access.rules_added_count", "krateo.audit.access.rules_removed",
+		"krateo.audit.access.rules_removed_count", "krateo.audit.access.rule_names_changed", "krateo.audit.affected_user.name", "krateo.audit.approval.state",
 		"krateo.audit.preview", "http.request.method_original", "server.address", "krateo.audit.dry_run",
 		krateoaudit.KeyObjectScope, "krateo.audit.user.roles_count", "krateo.audit.left_out_bytes", krateoaudit.KeyGapCount, krateoaudit.KeyGapReason} {
 		if !keys[must] {

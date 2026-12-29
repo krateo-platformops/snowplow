@@ -456,6 +456,13 @@ func TestAudit_E2E_C_TheLoginsOwnRefusalsAreOneRowEach(t *testing.T) {
 				if _, named := a[krateoaudit.KeyObjectResource]; !named {
 					opts = append(opts, audittest.AllowIncomplete(krateoaudit.RuleTarget))
 				}
+				wantStepUp := ""
+				if route.action == "call" && slices.Contains(login.login.groups, credsecret.StepUpGroup) {
+					wantStepUp = "true"
+				}
+				if stepUp := a[krateoaudit.KeyAuthenticationStepUp]; stepUp != wantStepUp {
+					t.Errorf("RED: krateo.audit.authentication.step_up = %q, want %q", stepUp, wantStepUp)
+				}
 				audittest.AssertConformant(t, audit.Writer, rec.Records()[0], opts...)
 				audittest.AssertRequiredKeysDetected(t, audit.Writer, rec.Records()[0], opts...)
 				audittest.AssertEnumsDetected(t, audit.Writer, rec.Records()[0], opts...)

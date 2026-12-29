@@ -201,14 +201,14 @@ func tokenAuth(keys jwtutil.KeySource, unknown func(*http.Request, credsecret.Cr
 					response.ServiceUnavailable(wri, err)
 					return
 				}
-				rejectToken(wri, req, userInfo, err)
+				rejectToken(wri, req, claims, err)
 				return
 			}
 			// The caller is verified from here on, as UserConfig names it: an
 			// audited route behind this middleware (POST /debug/shadow-parity)
 			// records them whatever exit the request takes, DebugAuthz's
 			// included.
-			audit.SetCaller(req.Context(), userInfo)
+			audit.SetCaller(req.Context(), claims)
 
 			// #1934 — refused before the handler, from memory (file header).
 			issuedAt := credsecret.ClaimedIssuedAt(claims)

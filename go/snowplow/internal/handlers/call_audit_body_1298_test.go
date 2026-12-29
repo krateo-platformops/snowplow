@@ -178,7 +178,7 @@ func TestCall1298_OK_SuccessAndDryRunRecordBodiesUnchanged(t *testing.T) {
 		}
 		got := oneRecord1298(t, rec)
 		if got.attrs["outcome"] != "success" || got.attrs["krateo.action"] != "call" ||
-			got.attrs["http.response.status_code"] != "200" {
+			got.attrs["http.response.status_code"] != "201" {
 			t.Fatalf("precondition: record %+v is not the successful call record", got)
 		}
 		if got.body != "" {

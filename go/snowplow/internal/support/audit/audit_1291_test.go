@@ -33,6 +33,7 @@ import (
 	"context"
 	"errors"
 	"expvar"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -49,6 +50,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -230,12 +232,19 @@ func TestAudit1291_C_RecordShapesConform(t *testing.T) {
 		Outcome: OutcomeSuccess, StatusCode: http.StatusOK,
 		Group: "templates.krateo.io", Version: "v1", Resource: "restactions", ObjectName: "ra", Namespace: "team-a"}
 	cluster := Event{Action: "call", HTTPMethod: http.MethodDelete, Verb: "delete", Outcome: OutcomeSuccess, StatusCode: http.StatusOK,
-		Group: "storage.k8s.io", Version: "v1", Resource: "storageclasses", ObjectName: "r", ObjectUID: "u"}
+		Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterroles", ObjectName: "r", ObjectUID: "u"}
 	req := httptest.NewRequest(http.MethodPost, "/call?name=demo", nil)
 	req.Header.Set("User-Agent", "ua-1291")
+	SetRoleReader(func(context.Context, string, string, string) *RoleCopy {
+		return &RoleCopy{UID: "u", Rules: []rbacv1.PolicyRule{rule(of("get"), of(""), of("pods"), nil)}}
+	})
+	t.Cleanup(func() { SetRoleReader(nil) })
 	for name, ev := range map[string]Event{"call": callEvent1291(), "call.dryRun": dry, "stage.endpoint": stage, "export": export, "cluster": cluster} {
 		t.Run(name, func(t *testing.T) {
 			ctx := withReceivedRequest(WithSessionID(actorCtx(), "s-1291"), req)
+			if name == "cluster" { // the role as it was, and the answer to its deletion
+				ctx = WithWrite(ctx, Write{Answer: []byte(fmt.Sprintf(rbStatus, "u"))}.WithBefore(ctx, ev))
+			}
 			r := record1291(t, ctx, ev).Only(t)
 			audittest.AssertConformant(t, krateoaudit.WriterRequest, r)
 			audittest.AssertRequiredKeysDetected(t, krateoaudit.WriterRequest, r)
@@ -250,6 +259,27 @@ func TestAudit1291_C_RecordShapesConform(t *testing.T) {
 		audittest.AssertConformant(t, krateoaudit.WriterAction, r)
 		audittest.AssertRequiredKeysDetected(t, krateoaudit.WriterAction, r)
 	})
+}
+
+// The same deletion with no copy of the role: the record is written whole but
+// for what the role allowed, which it marks.
+func TestAudit1291_C_ARoleNoCopyIsHeldOfIsMarked(t *testing.T) {
+	SetRoleReader(func(context.Context, string, string, string) *RoleCopy { return nil })
+	t.Cleanup(func() { SetRoleReader(nil) })
+	ev := Event{Action: "call", HTTPMethod: http.MethodDelete, Verb: "delete", Outcome: OutcomeSuccess, StatusCode: http.StatusOK,
+		Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterroles", ObjectName: "r", ObjectUID: "u"}
+	ctx := served1291(actorCtx())
+	r := record1291(t, WithWrite(ctx, Write{Answer: []byte(fmt.Sprintf(rbStatus, "u"))}.WithBefore(ctx, ev)), ev)
+	conforms(t, r)
+	audittest.AssertConformant(t, krateoaudit.WriterRequest, r.Only(t),
+		audittest.AllowIncomplete(krateoaudit.KeyAccessRulesAdded, krateoaudit.KeyAccessRulesRemoved))
+	got := attrMap1291(t, r)
+	if m := got[krateoaudit.KeyIncomplete].AsString(); m != "access_rules_added,access_rules_removed" {
+		t.Errorf("RED: krateo.audit.incomplete = %q", m)
+	}
+	if got[krateoaudit.KeyOutcome].AsString() != OutcomeSuccess || got[krateoaudit.KeyObjectName].AsString() != "r" || got[krateoaudit.KeyObjectUID].AsString() != "u" {
+		t.Errorf("RED: the write itself is not on the record: %v", got)
+	}
 }
 
 func TestAudit1291_N_DeniedRecordCarriesNoStatusCode(t *testing.T) {

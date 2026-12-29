@@ -151,6 +151,7 @@ type saDiscoveryState struct {
 	rc     *rest.Config // identity key — production sets this once
 	client Client
 	mapper *restmapper.DeferredDiscoveryRESTMapper
+	scopes *notedScopes // what the mapper is made of (KnownScopeForGVR)
 }
 
 var (
@@ -277,9 +278,8 @@ func buildSADiscoveryState(rc *rest.Config) (*saDiscoveryState, error) {
 		return nil, fmt.Errorf("dynamic.SharedSADiscoveryClient: NewDiscoveryClientForConfig: %w", err)
 	}
 
-	mapper := restmapper.NewDeferredDiscoveryRESTMapper(
-		cacheddiscovery.NewMemCacheClient(discoveryClient),
-	)
+	scopes := &notedScopes{CachedDiscoveryInterface: cacheddiscovery.NewMemCacheClient(discoveryClient)}
+	mapper := restmapper.NewDeferredDiscoveryRESTMapper(scopes)
 
 	cli := &unstructuredClient{
 		dynamicClient:   dynamicClient,
@@ -289,7 +289,7 @@ func buildSADiscoveryState(rc *rest.Config) (*saDiscoveryState, error) {
 	}
 
 	saDiscoveryBuilds.Add(1) // one discovery download paid (Task #326)
-	return &saDiscoveryState{rc: rc, client: cli, mapper: mapper}, nil
+	return &saDiscoveryState{rc: rc, client: cli, mapper: mapper, scopes: scopes}, nil
 }
 
 // InvalidateSADiscovery resets the cached discovery map so the next

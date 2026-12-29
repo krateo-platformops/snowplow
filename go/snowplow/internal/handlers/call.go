@@ -226,12 +226,17 @@ func (r *callHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		response.BadRequest(wri, errDialNotAsked)
 		return
 	}
+	actx := req.Context() // the record's: with what the write sends
 	if callAudited(opts.verb) {
 		// The handler's one descriptor of what this request asks for: the
 		// route's record of any later exit is built from it (#1379 review
 		// LOW a), never by parsing the request again.
 		opts.sentName = sentObjectName(opts)
-		audit.SetAsked(req.Context(), callAuditEvent(req, opts, uri, dialled, "", nil))
+		// The binding or role a write changes is read from memory here, before it is
+		// sent.
+		ev := callAuditEvent(req, opts, uri, dialled, "", nil)
+		actx = audit.WithWrite(actx, audit.Write{ContentType: opts.contentType, Body: opts.dat}.WithBefore(actx, ev))
+		audit.SetAsked(actx, ev)
 	}
 
 	log := xcontext.Logger(req.Context())
@@ -336,20 +341,19 @@ func (r *callHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		// for a refused destination or redirect, 504 for the page budget, 406
 		// for a non-JSON 2xx). So a dial nothing answered carries no status
 		// code and says what happened instead, and a 2xx whose body snowplow
-		// would not use is the accepted write it was. A success keeps its
-		// record unchanged. The caller's response below still carries rt.
+		// would not use is the accepted write it was. A success takes its
+		// code from the same place: the one the apiserver answered (201 for a
+		// create, or for an update that created the object), as a stage's
+		// record does. The caller's response below still carries rt.
 		// A dial the destination policy refused is denied, with reason
 		// destination_refused (audit v0.12.0).
-		outcome, code, msg, reason := audit.OutcomeSuccess, http.StatusOK, "", ""
-		if rt.Status == response.StatusFailure {
-			outcome, code, msg, reason = answered.OutcomeWithReason()
-		}
+		outcome, code, msg, reason := answered.OutcomeWithReason()
 		ev := callAuditEvent(req, opts, uri, dialled, outcome, answer)
 		ev.StatusCode, ev.Message, ev.DenialReason = code, msg, reason
 		// #957 — the written object's uid/generation/resourceVersion, from the
 		// apiserver's answer (none on a failure or a dry run).
 		audit.RecordWrittenObject(&ev, answer)
-		audit.EmitRoute(req.Context(), ev)
+		audit.EmitRoute(audit.WithWriteAnswer(actx, answer), ev)
 	}
 
 	if rt.Status == response.StatusFailure {

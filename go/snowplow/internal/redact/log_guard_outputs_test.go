@@ -1438,16 +1438,19 @@ func Environment(l *slog.Logger) {
 
 // ---- identities on the other outputs
 
-type who struct{ Username string; Subjects []string; RoleRef struct{ Name string } }
+type who struct{ Username string; Recipients, AccessRecipients []string; AccessRoleName string; RoleRef struct{ Name string } }
 
 func Identity(sp trace.Span, tr trace.Tracer, w who, x string) {
 	_ = attribute.String(keyUser, x) // LEAK
-	_ = attribute.String("subjects", x) // LEAK
+	_ = attribute.String("recipients", x) // LEAK
 	_ = attribute.Key("role_name").String(x) // LEAK
 	_ = attribute.String("what", w.RoleRef.Name) // LEAK
 	sp.AddEvent("for " + w.Username) // LEAK
 	tr.Start(nil, w.Username) // LEAK
-	counts.Add(w.Subjects[0], 1) // LEAK
+	counts.Add(w.Recipients[0], 1) // LEAK
+	_ = attribute.String("krateo.audit.access.role_name", x) // LEAK
+	_ = attribute.String("what", w.AccessRoleName) // LEAK
+	counts.Add(w.AccessRecipients[0], 1) // LEAK
 
 	_ = attribute.String("reason", x) // CLEAN
 	counts.Add("reason", 1) // CLEAN
@@ -1481,7 +1484,7 @@ func Identity(sp trace.Span, tr trace.Tracer, w who, x string) {
 			want[i+1] = strings.TrimSpace(l)
 		}
 	}
-	const planted = 74
+	const planted = 77
 	if len(want) != planted {
 		t.Fatalf("the fixture has %d planted leaks, want %d", len(want), planted)
 	}

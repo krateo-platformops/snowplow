@@ -63,6 +63,7 @@ import (
 	"slices"
 
 	"github.com/krateo-platformops/plumbing/endpoints"
+	httpcall "github.com/krateo-platformops/plumbing/http/request"
 	"github.com/krateo-platformops/plumbing/http/response"
 	"github.com/krateo-platformops/plumbing/ptr"
 	templates "github.com/krateo-platformops/snowplow/apis/templates/v1"
@@ -138,7 +139,7 @@ func (r *resolveRun) failRefusedItems(id string, apiCall *templates.API, ep *end
 	// render): the record names the endpoint it was for, or none.
 	for _, d := range slices.Sorted(maps.Keys(refused)) {
 		r.auditStageRefusal(r.ctx, stageRefusal{apiCall: apiCall, ep: ep, ref: r.stageRef,
-			paths: make([]string, refused[d]), outcome: audit.OutcomeDenied, reason: d})
+			items: make([]httpcall.RequestOptions, refused[d]), outcome: audit.OutcomeDenied, reason: d})
 	}
 	if !isWriteVerb(apiCall.Verb) {
 		// #1139 — the reason is the stage outcome's, read back after every
