@@ -1,6 +1,5 @@
-# snowplow — LLM doc index (pinned: 1.9.0)
-# One line per file; regenerate the pin on release. Read files at the tag that matches
-# the running build (chart version == image tag == the repo tag; no v prefix).
+# snowplow: LLM doc index. Read the files at the tag you run.
+# One line per file. The chart version, the image tag and the repo tag are the same (no v prefix).
 docs/index.md: the map — what snowplow is + links to the whole bundle and the deep corpus
 docs/overview.md: what it does and how it works — /call, resolver layering, removable cache, platform peers
 docs/usage.md: install via the Krateo installer pin or direct helm install oci://…; hard authn-CRD dependency
@@ -15,21 +14,47 @@ examples/external-api/README.md: RESTAction calling httpbin.org via an Endpoint 
 examples/external-api/manifest.yaml: the manifest — kubectl apply -f
 # Deep corpus (code-adjacent, authoritative for internals; indexed in detail by go/snowplow/docs/llms.txt):
 go/snowplow/ARCHITECTURE.md: the one-page code-traced internals map — read first for internals
-go/snowplow/docs/llms.txt: the agent index of the internals corpus (version-pinned retrieval procedure)
+go/snowplow/docs/llms.txt: the agent index of the internals corpus (how to read it at the tag you run)
 go/snowplow/docs/architecture/request-lifecycle.md: /call → dispatch → resolve → RBAC filter → serialize
 go/snowplow/docs/architecture/caching.md: the three cache tiers, L1 keying, invalidation, transparent fallback
 go/snowplow/docs/architecture/prewarm.md: boot seed, frontend-nav walker, opt-in prewarm engine
 go/snowplow/docs/architecture/rbac-uaf.md: per-binding-UID keying, subject index, serve-time user filtering
 go/snowplow/docs/architecture/north-star.md: the performance contract and its measuring harness
 go/snowplow/docs/architecture/observability.md: expvars, slog events, pprof
-go/snowplow/docs/adr/: the durable decisions (0001–0006)
+go/snowplow/docs/architecture/audit-coverage.md: which actions emit an AuditEvent, which do not and why, what a record holds
+go/snowplow/docs/adr/: the durable decisions, one file each
 go/snowplow/howto/restactions.md: authoring RESTAction CRs (full field reference)
 go/snowplow/howto/widgets.md: authoring Widget CRs
 go/snowplow/howto/endpoints.md: Endpoint Secret wiring for external APIs
 go/snowplow/howto/install.md: Kind quickstart install
 go/snowplow/howto/operating.md: operator runbook — probes, tuning, incident table
+go/snowplow/howto/extras.md: the ?extras= per-request context: precedence, identity injection, cache key
+go/snowplow/howto/export.md: GET and POST /export: CSV, JSON or PDF of a /call list
+go/snowplow/howto/health-aggregation.md: the built-in health jq module
+go/snowplow/howto/architecture-module.md: the built-in krateo/architecture/v1 jq module
+go/snowplow/howto/audit-correlation.md: session.id baggage and the AuditEvent record
+go/snowplow/howto/rum-ingest.md: POST /telemetry/v1/traces: browser spans from the portal
+go/snowplow/howto/migrate-call-stage-to-direct-path.md: api-steps use direct apiserver paths; the /call loopback is retired
+go/snowplow/howto/developer-guide.md: build and run on Kind (CONTRIBUTING.md supersedes its build flow)
+go/snowplow/howto/decoupling-authn-from-snowplow-for-testing.md: superseded by ADR 0001
+go/snowplow/howto/restactions/: two RESTAction walkthroughs (cluster namespaces, external API)
+# Frontend contracts
+go/snowplow/docs/howto-frontend-call-dryrun-raw.md: dry-run writes, field validation, raw reads, inline resolve and capability discovery
+go/snowplow/docs/howto-frontend-call-provenance.md: the X-Krateo-Provenance header on /call writes
+go/snowplow/docs/howto-frontend-credential-401-causes.md: every 401 refused before dispatch says why, and what the portal does then
+go/snowplow/docs/howto-frontend-live-refresh-sse.md: the /refreshes SSE signal per widget
+go/snowplow/docs/howto-frontend-refresh-digest-catch-up.md: catching up on arm with X-Snowplow-Refresh-Digest and held
+go/snowplow/docs/howto-frontend-public-identity.md: pages served without a token, when the install opts in
+go/snowplow/docs/howto-frontend-reserved-extras-keys.md: a /call whose extras name a reserved key answers 400
+go/snowplow/docs/howto-frontend-source-declared-pagination.md: status.resourcesRefs.slice, declared by the data source
+go/snowplow/docs/howto-frontend-widget-dependency-status.md: a widget's failed dependency answers 424, not 404
+go/snowplow/docs/howto-frontend-widget-stage-outcomes.md: the X-Snowplow-Stage-Outcomes header names a widget's incomplete stages
+go/snowplow/docs/first-login-lane-1646.md: how a new identity's first page is built, and how a /call joins a build in flight
 go/snowplow/docs/swagger.json: the authoritative OpenAPI spec (served at GET /swagger/)
+go/snowplow/docs/swagger.yaml: the same spec in YAML
+go/snowplow/docs/docs.go: the generated Go copy of the spec
+go/snowplow/docs/log.d/: history fragments, one file per entry
 go/snowplow/CONTRIBUTING.md: build / test traps / release / invariants
-# Archive (frontmatter tags: [archive]; point-in-time historical record pinned to old SHAs/versions — NOT current truth; never ground answers in these without re-verifying against the code):
-go/snowplow/docs/*.md (dated design/RCA/troubleshoot/regression docs): 38 archived engineering documents, each frontmattered with its original date
-go/snowplow/docs/notes/README.md: charter + entry point of the 41-file append-only engineering ship-log (ship-*, path3-*, task-*, bench-*)
+# Archive (frontmatter tags: [archive]; point-in-time historical record from old SHAs/versions — NOT current truth; never ground answers in these without re-verifying against the code):
+go/snowplow/docs/: the other documents there are dated design, RCA, troubleshoot and regression notes, each kept as history
+go/snowplow/docs/notes/README.md: charter and entry point of the append-only engineering ship-log (ship-*, path3-*, task-*, bench-*)
