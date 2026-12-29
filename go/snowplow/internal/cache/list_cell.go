@@ -71,7 +71,9 @@
 // passes with the same identities on both sides. The cadence is driven by READS
 // and derived from cost: one pass per ⌈passCost / readCost⌉ Snapshot calls
 // (per cell, EWMAs), so comparator CPU stays at or below read CPU. No timer, no
-// knob. Divergence is counted, logged as metadata only, and unanchors the cell.
+// knob. The refresher's own read of the cell (BringUpToDate) is no such call, and a
+// pass that saw a new mismatch is followed by the one that confirms it.
+// Divergence is counted, logged as metadata only, and unanchors the cell.
 // A pass is REFRESHER work, never a reader's: a read that makes one due only
 // marks it and enqueues the cell's own key, and the refresher runs it on that
 // dequeue, after its customer yield (#710). At 50K objects of ~1.4 KB a pass
@@ -805,8 +807,21 @@ func (c *ListCell) filter(keyed []keyedRaw) ([]keyedRaw, bool) {
 
 // Snapshot returns a generation complete as of at least need, building one from
 // pending when the published one is older. ok=false means the cell is (now)
-// unanchored: the caller takes today's full fill.
-func (c *ListCell) Snapshot(need uint64) (ListView, bool) {
+// unanchored: the caller takes today's full fill. It is a reader's read: it counts
+// towards the next comparator pass (maybePass).
+func (c *ListCell) Snapshot(need uint64) (ListView, bool) { return c.snapshot(need, true) }
+
+// BringUpToDate is what the refresher does on a dequeue of the cell's own key: the
+// cell takes every change up to need. ok=false as for Snapshot. It hands the list
+// to nobody, so it makes no comparator pass due. A pass runs on such a dequeue: if
+// this read counted, one pass would make the next one due, for as long as a pass
+// costs no more than a read.
+func (c *ListCell) BringUpToDate(need uint64) (ok bool) {
+	_, ok = c.snapshot(need, false)
+	return ok
+}
+
+func (c *ListCell) snapshot(need uint64, reader bool) (ListView, bool) {
 	if c == nil || !c.anchored.Load() {
 		return ListView{}, false
 	}
@@ -827,7 +842,9 @@ func (c *ListCell) Snapshot(need uint64) (ListView, bool) {
 			return ListView{}, false
 		}
 	}
-	c.maybePass()
+	if reader {
+		c.maybePass()
+	}
 	listCellStats.reads.Add(1)
 	return ListView{cell: c, gen: g}, true
 }
@@ -1176,8 +1193,18 @@ func (c *ListCell) maybePass() {
 	EnqueueRefresh(c.key)
 }
 
+// makeConfirmingPassDue makes the pass due that confirms what the last one saw.
+func (c *ListCell) makeConfirmingPassDue() {
+	if c.passDue.CompareAndSwap(false, true) {
+		EnqueueRefresh(c.key)
+	}
+}
+
 // runDuePass runs the pass a read made due, if any. Called by the refresher on
 // its dequeue of the cell's key, after the customer yield and the rate floor.
+// A pass that saw a new mismatch makes the next one due itself: only a second pass
+// can confirm it, and that must not wait for more readers. The second pass confirms
+// it (the cell is dropped) or finds it gone or changed, and makes none due for it.
 // #871 — a pass that runs is one comparator unit (pprof label + counter); ctx is
 // the refresher unit's, so its label is restored when the pass returns.
 func (c *ListCell) runDuePass(ctx context.Context) {
@@ -1188,7 +1215,9 @@ func (c *ListCell) runDuePass(ctx context.Context) {
 		if h := comparePassHookForTest.Load(); h != nil {
 			(*h)(ctx)
 		}
-		c.ComparePass()
+		if _, suspected := c.comparePass(); suspected {
+			c.makeConfirmingPassDue()
+		}
 	})
 }
 
@@ -1199,8 +1228,17 @@ var comparePassHookForTest atomic.Pointer[func(context.Context)]
 // ComparePass runs one comparator pass now (exported for the falsifiers).
 // It returns the number of divergences found (0 means none, or skipped).
 func (c *ListCell) ComparePass() int {
+	diverged, _ := c.comparePass()
+	return diverged
+}
+
+// comparePass also says whether this very pass saw a mismatch in an object that the one
+// before it saw none in (suspected): the next pass can confirm it. A pass that could not
+// look says no, and so does one that saw the same object differ in another way: that
+// object keeps changing, and the passes would go on for as long as it does.
+func (c *ListCell) comparePass() (diverged int, suspected bool) {
 	if c == nil || !c.anchored.Load() {
-		return 0
+		return 0, false
 	}
 	// Passes are SERIAL (cmpMu held for the whole pass): the two-pass rule
 	// confirms a mismatch only when two consecutive passes, each with its own
@@ -1217,7 +1255,7 @@ func (c *ListCell) ComparePass() int {
 	listCellStats.passes.Add(1)
 	rw := Global()
 	if rw == nil {
-		return 0
+		return 0, false
 	}
 	// The generation and the pending keys are read in ONE critical section of
 	// the cell's lock — a build holds it from its drain to its publish — so a
@@ -1232,15 +1270,15 @@ func (c *ListCell) ComparePass() int {
 	}
 	c.mu.Unlock()
 	if g == nil {
-		return 0
+		return 0, false
 	}
 	keyed, ok := rw.listRawKeyedServable(c.gvr, c.namespace)
 	if !ok {
-		return 0 // not servable: Snapshot unanchors on the next read
+		return 0, false // not servable: Snapshot unanchors on the next read
 	}
 	keyed, ok = c.filter(keyed)
 	if !ok {
-		return 0
+		return 0, false
 	}
 	inFlight := func(k listObjKey, idxRaw []byte) bool {
 		if _, p := inPending[k]; p {
@@ -1249,7 +1287,6 @@ func (c *ListCell) ComparePass() int {
 		return c.inFlight(rw, k, idxRaw)
 	}
 
-	diverged := 0
 	reason := ""
 	// (a) every slot's decoded object comes from its current raw.
 	for _, ch := range g.body.chunks {
@@ -1267,7 +1304,8 @@ func (c *ListCell) ComparePass() int {
 			return
 		}
 		ids := [2]rawID{idOf(cellRaw), idOf(idxRaw)}
-		if prev, seen := c.suspects[k]; seen && prev == ids {
+		prev, seen := c.suspects[k]
+		if seen && prev == ids {
 			diverged++
 			if reason == "" {
 				reason = "key_mismatch"
@@ -1278,6 +1316,7 @@ func (c *ListCell) ComparePass() int {
 			return
 		}
 		next[k] = ids
+		suspected = suspected || !seen
 		listCellStats.suspects.Add(1)
 	}
 	i, j := 0, 0
@@ -1331,7 +1370,7 @@ func (c *ListCell) ComparePass() int {
 		)
 		c.unanchor("divergence")
 	}
-	return diverged
+	return diverged, suspected && diverged == 0
 }
 
 func ewmaNS(a *atomic.Int64, d time.Duration) {
@@ -1595,6 +1634,10 @@ func ResetListCellsForTest() {
 	s.divergences = map[string]uint64{}
 	s.mu.Unlock()
 }
+
+// EveryReadMakesAPassDueForTest makes a read of the cell look so dear that each read
+// that counts makes a pass due, for more than a hundred reads. TEST-ONLY.
+func (c *ListCell) EveryReadMakesAPassDueForTest() { c.readNS.Store(1 << 60) }
 
 // CorruptSlotForTest replaces one slot's raw with a copy whose bytes differ, so
 // the comparator's key/bytes check sees a divergence (F5a). TEST-ONLY.
