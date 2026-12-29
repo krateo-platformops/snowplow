@@ -1151,6 +1151,13 @@ func (r *refresher) processNext(ctx context.Context) bool {
 		}
 		return true
 	}
+	// A content copy of a type that is gone can not be refreshed, and nobody reads it: it
+	// leaves the store here, without an attempt (gone_type.go). Its open window ends with it.
+	if ok && c.dropContentOfGoneType(ctx, key, entry) {
+		q.Forget(key)
+		r.triggerGVRByKey.LoadAndDelete(key)
+		return true
+	}
 	// #1724 — a refresh of a cell no customer has read since its last Put is
 	// work for nobody yet. Without expiry such cells (an unread cell, a cell
 	// under a rotated key) stay resident until memory eviction, so this counts
