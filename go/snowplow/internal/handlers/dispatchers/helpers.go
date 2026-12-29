@@ -507,9 +507,9 @@ func effectiveKeyExtras(ctx context.Context, cr map[string]any, requestExtras ma
 		// routes). The inline maps above (apiRef.extras + resourcesRefsTemplateExtras)
 		// are CR-FIXED, not request extras — they are NOT filtered (they cannot vary
 		// request-to-request, and dropping them would change the resolved body's key).
-		// KEY-ONLY: undeclared request extras still reach widgets.Resolve's jq dict
-		// unchanged (widgets.go passes the RAW extras to the resolver; only this KEY
-		// derivation filters). Single-site by construction — the same filtered union
+		// widgets.Resolve drops the undeclared ones too, before it resolves
+		// (StripRequestExtras, #1793), so the body cannot depend on what the key leaves
+		// out. Single-site by construction — the same filtered union
 		// feeds all four key consumers (dispatch, widgetContent, subscription, seed),
 		// so parity holds (the A1 anti-drift guarantee).
 		declaredRequest,
