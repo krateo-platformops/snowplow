@@ -291,7 +291,8 @@ type refreshSub struct {
 	owed map[string]refreshOwed
 
 	// armOffered (#1325 m1; guarded by pmu): every key offered on the
-	// refresher path (offerRefreshLocked) since subscribe, until the arm's last
+	// refresher path (offerRefreshLocked) since subscribe, and every key whose
+	// eviction frame was sent (noteEvictionSentLocked), until the arm's last
 	// step (offerCatchUp) closes the arm; nil from then on, but for the length of
 	// a RefreshStream.Move, which arms more. An ARM-TIME offer —
 	// the #710 owed-push emit, the #870 ledger arm, the #1324 catch-up — of a
@@ -302,6 +303,12 @@ type refreshSub struct {
 	// every change after subscribe is published to this stream as usual.
 	// Bounded by the armed set (only armed keys are offered).
 	armOffered map[string]struct{}
+
+	// moving (guarded by pmu): the keys that a running RefreshStream.Move arms, else nil.
+	// The handler writes a frame for each once Move has returned, and what the page reads
+	// after it is newer than an eviction before that. So offerEviction leaves such a key to
+	// that frame: Move's own checks can remove a cell that is too old.
+	moving map[string]struct{}
 
 	// per-connection attribution (C12), read by RefreshSubSnapshotForTest.
 	delivered     atomic.Uint64
@@ -727,11 +734,12 @@ func (s *refreshSub) forceResyncLocked() {
 //
 // Cost with no subscriber armed for the key: one RLock + one map read, and
 // no counter moves — a 50K-composition bench teardown with no browser
-// attached publishes nothing (S1c). TTL / max-age evictions do NOT call this
-// (design §6.2.5, S1d): they are capacity events, not object deletions, and
-// publishing them would be a periodic refetch storm. MEMORY eviction calls it for a
-// watched cell (#1887, watched_cells.go): it spares those while there is another
-// one, and a page whose cell does go would otherwise stay stale for good.
+// attached publishes nothing (S1c). The store calls it too for a WATCHED cell that it
+// removes itself (#1887 for memory, or too old, or no longer refreshable;
+// watched_cells.go): the cell's dependency records go with it, so no later change would
+// be published on its key. That is no periodic refetch storm: a tracked cell never leaves
+// for its age (#1724), and an untracked one leaves once per life, when something reads it
+// past its limit or, past the max entry age, in the reaper's pass.
 func PublishEviction(l1Key string) {
 	h := refreshHub()
 	if h == nil {
@@ -763,6 +771,9 @@ func (s *refreshSub) offerEviction(l1Key string) {
 	if s.closed || s.resynced {
 		return
 	}
+	if _, told := s.moving[l1Key]; told {
+		return // the frame that the handler writes after its Move stands for this one
+	}
 	// #484: an eviction supersedes a deferred refresh of the same key — both
 	// are the same `refresh` frame, so the connection gets ONE.
 	delete(s.rpending, l1Key)
@@ -777,6 +788,7 @@ func (s *refreshSub) offerEviction(l1Key string) {
 			refreshDeliveredTotal.Add(1)
 			s.delivered.Add(1)
 			noteSinkDepth(len(s.ch))
+			s.noteEvictionSentLocked(l1Key)
 			return
 		default:
 			// Full sink: fall through and defer — never drop an eviction.
@@ -790,6 +802,17 @@ func (s *refreshSub) offerEviction(l1Key string) {
 	if !s.draining {
 		s.draining = true
 		go s.drainEvictions()
+	}
+}
+
+// noteEvictionSentLocked remembers, while the arm is open, that an eviction frame of
+// l1Key went into the sink: the arm's own checks can remove a cell that is too old and
+// then find it absent, and one arm writes at most one frame per key (armOffered). Only
+// a frame that was sent counts. A deferred one stays out, so that offerCatchUp moves it
+// off the paced backlog. Caller holds s.pmu.
+func (s *refreshSub) noteEvictionSentLocked(l1Key string) {
+	if s.armOffered != nil {
+		s.armOffered[l1Key] = struct{}{}
 	}
 }
 
@@ -885,6 +908,7 @@ func (s *refreshSub) trySendDeferred(l1Key string) bool {
 		refreshDeliveredTotal.Add(1)
 		s.delivered.Add(1)
 		noteSinkDepth(len(s.ch))
+		s.noteEvictionSentLocked(l1Key)
 		return true
 	default:
 		return false
@@ -1056,12 +1080,12 @@ func SubscribeRefreshStreamAs(subject string, armedKeys map[string]struct{}) Ref
 			}
 			// The handler's frame stands for every one that this arm owes.
 			s.pmu.Lock()
-			s.armOffered = maps.Clone(added)
+			s.armOffered, s.moving = maps.Clone(added), added
 			s.pmu.Unlock()
 			s.ArmKey(arm...)
 			announceArmed(added)
 			s.pmu.Lock()
-			s.armOffered = nil
+			s.armOffered, s.moving = nil, nil
 			s.pmu.Unlock()
 			refreshRotationAnnouncedTotal.Add(uint64(len(arm)))
 		}
@@ -1137,11 +1161,12 @@ func (s *refreshSub) offerRotated(keys []string) {
 //
 // #1325 m1 — it is the arm's LAST step, and the handler calls it on every arm
 // (keys may be empty). A key this arm already offered on the refresher path
-// (the #710 owed emit, the #870 ledger arm, or a publish since subscribe) is
-// absorbed: that frame makes the tab refetch bytes at least as new as those
-// BehindKeys compared, so a second frame would only cost a second refetch of
-// the same bytes. Then the arm closes (armOffered = nil): from here on every
-// offer is an ordinary publish, never absorbed by this rule.
+// (the #710 owed emit, the #870 ledger arm, or a publish since subscribe), or
+// whose eviction frame it already sent, is absorbed: that frame makes the tab
+// refetch bytes at least as new as those BehindKeys compared, so a second frame
+// would only cost a second refetch of the same bytes. Then the arm closes
+// (armOffered = nil): from here on every offer is an ordinary publish, never
+// absorbed by this rule.
 func (s *refreshSub) offerCatchUp(keys []string) {
 	h := s.hub
 	h.mu.RLock()

@@ -791,11 +791,13 @@ def stage_a_rows(expect_n: int = 1) -> list[Row]:
             f"{B}.dropped", "0", _eq(f"{B}.dropped", 0)),
         Row("A8", "the pacing bucket did not defer at N=1",
             f"{B}.evict_deferred", "0", _eq(f"{B}.evict_deferred", 0)),
-        Row("A9a", "TTL eviction stayed silent (§6.2.5/S1d)",
+        # An entry that leaves by its age tells its armed browsers too, so A5 and A6 are
+        # readable only when none did: these rows ask for a window without one.
+        Row("A9a", "no entry left by its TTL in the window (it would publish too)",
             f"{R}.evict_ttl_total", "0", _eq(f"{R}.evict_ttl_total", 0)),
         Row("A9b", "LRU eviction stayed silent (§6.2.5/S1d)",
             f"{R}.evict_lru_total", "0", _eq(f"{R}.evict_lru_total", 0)),
-        Row("A9c", "max-age eviction stayed silent (§6.2.5/S1d)",
+        Row("A9c", "no entry left by its max age in the window (it would publish too)",
             f"{R}.evict_max_age_total", "0",
             _eq(f"{R}.evict_max_age_total", 0)),
         Row("A10", "no action was lost",

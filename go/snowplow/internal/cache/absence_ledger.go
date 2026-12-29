@@ -69,6 +69,10 @@ func (c *ResolvedCacheStore) ttlClassOfLocked(entry *ResolvedEntry) TTLClass {
 // left by expiry, its age when it did and the TTL class that governed it.
 type LookupResult struct {
 	Miss LookupMiss
+	// tooOld: this very lookup removed the cell because of its age, so whoever reads the
+	// result tells the pages that watch it (tellTooOld). A later lookup of the absent key
+	// gets the same Miss, and says nothing. Beside Miss it takes no room of its own.
+	tooOld bool
 	// AgeAtExpiry and TTLClass are set only for LookupExpiredTTL and
 	// LookupPastMaxAge. AgeAtExpiry is the cell's age when the store noticed
 	// the expiry (the lookup, or the reaper): CreatedAt-based for a TTL expiry,
@@ -94,11 +98,11 @@ func (r LookupResult) InputsMoved() bool { return r.dirty != nil }
 type absenceReason uint8
 
 const (
-	absenceEvicted    absenceReason = iota // the LRU sweep, or an invalidation
-	absenceDeclined                        // a Put-gate decline
-	absenceExpiredTTL                      // past its TTL
-	absenceExpiredMax                      // past the max entry age
-	absenceEvictedMemory                   // #1724: the LRU capacity sweep (memory pressure) only
+	absenceEvicted       absenceReason = iota // the LRU sweep, or an invalidation
+	absenceDeclined                           // a Put-gate decline
+	absenceExpiredTTL                         // past its TTL
+	absenceExpiredMax                         // past the max entry age
+	absenceEvictedMemory                      // #1724: the LRU capacity sweep (memory pressure) only
 )
 
 func (r absenceReason) miss() LookupMiss {
