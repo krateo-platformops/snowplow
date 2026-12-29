@@ -359,7 +359,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	}
 	serve.servedLive(coldCauseOfLookup(req.Context(), cacheHandle, cacheInputs, lookupMiss))
 	serve.noteLedgerDecline(lookupMiss) // #1725
-	if a := joined.older; a != nil && api.TakeOlder(olderCtx, a.sent) {
+	if a := joined.older; a != nil && api.TakeOlder(olderCtx, a.sent, a.from) {
 		api.StampAge(olderCtx, wri.Header(), 0)
 		setWidgetStageOutcomesHeader(wri, a.stageOutcomes)
 		log.Info("Widget successfully resolved",
@@ -702,7 +702,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 			// for it can have it (build_flight.go).
 			if v := verdict.WithExternalTTL(externalCacheTTLFromAnnotations(got.Unstructured) > 0); v.ExternalTTL() &&
 				!staleSink.StaleDerived() && cache.AdmitUnstored(ctx, v) {
-				build.handOver(&olderAnswer{body: encoded, stageOutcomes: stageOutcomes, sent: api.OldestUsed(ctx)})
+				build.handOver(&olderAnswer{body: encoded, stageOutcomes: stageOutcomes, sent: api.OldestUsed(ctx), from: api.KeptUsed(ctx)})
 			}
 		case cache.PutReasonStageError:
 			// #681 — a denial-only envelope is cached below (twin of restactions.go).

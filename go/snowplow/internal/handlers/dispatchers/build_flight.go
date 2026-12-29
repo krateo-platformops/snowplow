@@ -20,7 +20,9 @@
 // THE EXCEPTION: an answer that would be stored for a time (externalCacheTTLAnnotation)
 // but for an older response in it. Its leader hands it over (handOver), after every
 // check that a stored answer passes, and a joiner that takes an older response (max-stale)
-// serves it with its age. It lives on the flight: the last joiner that has it drops it.
+// serves it with its age, unless a kept response in it has ended since it was used (a write
+// or a refusal with the same Secret, a new version of that: api.TakeOlder). It lives on the
+// flight: the last joiner that has it drops it.
 //
 // ERRORS AND CANCELLATION. The wait is bound to the joiner's own ctx; a
 // cancelled joiner just leaves. A leader that fails, is cancelled or panics
@@ -84,6 +86,7 @@ type olderAnswer struct {
 	body          []byte
 	stageOutcomes string
 	sent          time.Time // when the request for the oldest response in it was sent
+	from          api.KeptFrom
 }
 
 // handOver gives a to those who wait for f. Only its leader calls it, before it ends f.
@@ -280,7 +283,13 @@ func joinBuild(ctx context.Context, key string, mayPromote bool) joinResult {
 	r := joinResult{waited: true, claim: f.claim}
 	select {
 	case <-f.done:
-		r.older = f.older
+		select {
+		case <-outside:
+			// It holds what a service answered during the build, and that has no kept
+			// response to say whether it has ended. This read wouldn't have waited for it.
+		default:
+			r.older = f.older
+		}
 	case <-outside:
 	case <-ctx.Done():
 		buildJoinCancelled.Add(1)

@@ -531,7 +531,7 @@ func TestKeptResponse_AFinishedAnswerIsTakenWithinTheReadersOwnLimit(t *testing.
 		t.Run(fmt.Sprintf("%s after %s", c.words, c.age), func(t *testing.T) {
 			ctx := WithOlderResponses(context.Background(), http.Header{"Cache-Control": {c.words}})
 			sent := time.Now().Add(-c.age)
-			if got := TakeOlder(ctx, sent); got != c.takes {
+			if got := TakeOlder(ctx, sent, nil); got != c.takes {
 				t.Fatalf("RED: taken=%v, want %v", got, c.takes)
 			}
 			h := http.Header{}

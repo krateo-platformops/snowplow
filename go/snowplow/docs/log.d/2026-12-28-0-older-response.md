@@ -5,5 +5,5 @@ Snowplow keeps the last good response of a service outside Kubernetes for up to 
 - A write through snowplow to such a service ends the kept responses of the same endpoint Secret, whatever the service answers. Other copies of snowplow don't hear of it.
 - `GET /capabilities` lists `call.olderResponse`. The contract for the page is in `docs/howto-frontend-call-older-response.md`.
 - Such requests to a service carry no `baggage` and no `tracestate`.
-- Openings of a widget with `krateo.io/external-cache-ttl-seconds` that come while one with the same permissions is computed share its answer, with `Age`.
+- Openings of a widget with `krateo.io/external-cache-ttl-seconds` that come while one with the same permissions is computed share its answer, with `Age`. One that finds that a kept response in it has ended meanwhile (a write, a 401 or 403, a new version of the endpoint's Secret) computes its own.
 - New counter: `snowplow_external_response_kept_total{outcome}`.

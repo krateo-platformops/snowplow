@@ -14,7 +14,8 @@
 // WHAT IS KEPT is the service's response, never a finished answer. So everything
 // around it is done again at each read: who may read what, the data of the cluster,
 // the stage's filter. (Calls that wait for the same build can share its answer, as they
-// would the stored one: dispatchers/build_flight.go.) It is kept under the exact request:
+// would the stored one: dispatchers/build_flight.go. Who takes it then checks what a read
+// of the kept responses in it checks: TakeOlder.) It is kept under the exact request:
 // the endpoint's Secret with its UID and resourceVersion, the path with its query, every
 // header the RESTAction sets, and a body. Everybody who gets it would have sent that same
 // request with the endpoint's own login. The two headers that differ per request
@@ -103,8 +104,9 @@ type secretVersion struct{ namespace, name, uid, resourceVersion string }
 // outsideRead is one fetch whose response may be kept: its key, and what its last
 // attempt was answered. Its attempts run one after the other. nil: not such a fetch.
 type outsideRead struct {
-	key    externalFlightKey
-	secret string
+	key     externalFlightKey
+	secret  string
+	version secretVersion
 
 	sent    time.Time
 	status  int
@@ -140,7 +142,7 @@ func outsideReadOf(ctx context.Context, sec secretVersion, call httpcall.Request
 	} else {
 		put(*call.Payload)
 	}
-	read := &outsideRead{secret: sec.namespace + "/" + sec.name}
+	read := &outsideRead{secret: sec.namespace + "/" + sec.name, version: sec}
 	h.Sum(read.key[:0])
 	return read
 }
@@ -303,11 +305,33 @@ func (c *externalFetchCache) unlinkLocked(k *keptResponse, why int) {
 	c.keptCount[why].Add(1)
 }
 
-// olderReads is what one /call says about older responses, and the oldest it used.
+// KeptFrom says from which Secrets the kept responses in an answer came, and when the
+// oldest of each was asked for.
+type KeptFrom map[secretVersion]time.Time
+
+// stillGood reports whether each response in from could still be used now: its Secret has
+// the same version, and neither a refusal nor a write has ended it since.
+func (c *externalFetchCache) stillGood(from KeptFrom) bool {
+	for sec, sent := range from {
+		if _, now, _, _ := fromInformerSecret(sec.namespace, sec.name); now != sec {
+			return false
+		}
+		c.mu.Lock()
+		end := c.ended[sec.namespace+"/"+sec.name]
+		c.mu.Unlock()
+		if !sent.After(end.at) {
+			return false
+		}
+	}
+	return true
+}
+
+// olderReads is what one /call says about older responses, and which it used.
 type olderReads struct {
 	maxStale, staleIfError time.Duration // 0: not said
 	mu                     sync.Mutex
 	oldest                 time.Time
+	from                   KeptFrom
 }
 
 type olderReadsKey struct{}
@@ -380,11 +404,21 @@ func OldestUsed(ctx context.Context) (sent time.Time) {
 	return sent
 }
 
+// KeptUsed is where the kept responses used under ctx came from; nil: none was used.
+func KeptUsed(ctx context.Context) (from KeptFrom) {
+	if o := olderReadsFrom(ctx); o != nil {
+		from = o.from
+	}
+	return from
+}
+
 // TakeOlder reports whether a read under ctx takes at once, as max-stale says, an answer
-// whose oldest response was asked for at sent. If so, StampAge says that age.
-func TakeOlder(ctx context.Context, sent time.Time) bool {
+// whose kept responses came from from, the oldest one asked for at sent. It doesn't when
+// one of them has ended since: a read of its own wouldn't get it either. If it does,
+// StampAge says that age.
+func TakeOlder(ctx context.Context, sent time.Time, from KeptFrom) bool {
 	o := olderReadsFrom(ctx)
-	if o == nil || time.Since(sent) >= o.maxStale {
+	if o == nil || time.Since(sent) >= o.maxStale || !externalFetches.stillGood(from) {
 		return false
 	}
 	o.oldest = sent
@@ -410,6 +444,12 @@ func feedLastGood(ctx context.Context, read *outsideRead, failed bool, feed func
 	defer o.mu.Unlock()
 	if o.oldest.IsZero() || sent.Before(o.oldest) {
 		o.oldest = sent
+	}
+	if o.from == nil {
+		o.from = KeptFrom{}
+	}
+	if was, has := o.from[read.version]; !has || sent.Before(was) {
+		o.from[read.version] = sent
 	}
 	externalFetches.keptCount[event].Add(1)
 	return true
