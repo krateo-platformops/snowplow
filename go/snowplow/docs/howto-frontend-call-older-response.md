@@ -9,6 +9,8 @@ Only the service's response is reused. What the caller may read and the data of
 the cluster are determined again for each `/call`. A widget whose author
 lets its answer be stored for a time is the exception: openings with the same
 permissions that wait for the same computation share its answer, with `Age`.
+A stored answer isn't ended by a write, so the annotation doesn't belong on a
+widget that shows what a person has just changed.
 
 The code: `internal/resolvers/restactions/api/external_response_kept.go`.
 

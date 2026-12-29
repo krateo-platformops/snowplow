@@ -372,6 +372,8 @@ here is load-bearing:
      (#1221): a named endpoint's own credential, with no requester bearer. A stage dialled as
      the requester, `exportJwt` and the self-loopback all stay declined, even beside a
      third-party stage.
+     A stored answer isn't ended by a write, so the annotation doesn't belong on a widget that
+     shows what a person has just changed.
      The service's *response* is kept (`api/external_response_kept.go`), under the exact request
      and the version of the endpoint's Secret, within the byte budget of the conversion memo, for
      one hour at most, or until the service refuses that Secret or a write with it goes through
