@@ -60,6 +60,7 @@ import (
 	"context"
 	"expvar"
 	"log/slog"
+	"slices"
 	"sync/atomic"
 
 	"github.com/krateo-platformops/snowplow/internal/cache"
@@ -150,6 +151,9 @@ func walkMarkDeclinedExternal(resCtx context.Context, key string, in *unstructur
 	m.WalkRecorded = true
 	m.WalkErrored = errored
 	m.WidgetUID, m.WidgetResourceVersion = uid, rv
+	// That is the whole check of the widget itself. As one of the deps it would end the mark
+	// at a change of any widget of its kind, if no stored answer is made from this one.
+	m.Deps = slices.DeleteFunc(m.Deps, func(d cache.DepKey) bool { return d == m.Widget })
 	if !errored {
 		m.WalkChildren = make([]cache.WalkChildRef, 0, len(children))
 		for _, c := range children {

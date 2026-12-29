@@ -335,7 +335,7 @@ func TestIssue643_PRB2_Cb_Phase1WalkMarks_EngineBootReWalkDialsZero(t *testing.T
 		t.Fatalf("lister: %v", err)
 	}
 	before := env.ep.total()
-	if err := resolveNavigationRoot(context.Background(), roots[0].Root, roots[0].GVR, env.deps.saEP, env.deps.saRC,
+	if err := resolveNavigationRoot(context.Background(), roots[0], env.deps.saEP, env.deps.saRC,
 		env.deps.authnNS, env.deps.harvester, env.deps.navHarv, nil); err != nil {
 		t.Fatalf("phase1 walk: %v", err)
 	}
