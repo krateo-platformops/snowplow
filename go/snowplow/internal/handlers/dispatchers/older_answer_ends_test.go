@@ -109,7 +109,7 @@ func TestOlderAnswer_NotFromABuildThatHasAskedAService(t *testing.T) {
 	for _, asked := range []bool{false, true} {
 		t.Run(fmt.Sprintf("asked=%v", asked), func(t *testing.T) {
 			for range 200 {
-				f := &buildFlight{done: make(chan struct{}), outside: make(chan struct{}), key: "older-answer-both"}
+				f := newBuildFlight("older-answer-both")
 				f.handOver(&olderAnswer{})
 				if asked {
 					close(f.outside)

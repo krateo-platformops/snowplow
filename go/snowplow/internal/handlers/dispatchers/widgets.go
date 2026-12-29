@@ -390,7 +390,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		cacheGen0 = cacheHandle.CaptureGen(cacheKey)
 	}
 
-	ctx := xcontext.BuildContext(withFlightNotice(olderCtx, cacheKey))
+	ctx := xcontext.BuildContext(withFlightNotice(olderCtx, build, externalCacheTTLFromAnnotations(got.Unstructured) > 0))
 	// Part 1 (#268/#269) — the SA-credential ATTACH is REMOVED (symmetric with
 	// restactions.go). It put the SA endpoint + *rest.Config on THIS per-user ctx,
 	// which #269 rode via objects.getFromAPIServer → cache.ClientConfigFor to fetch a

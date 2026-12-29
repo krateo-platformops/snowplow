@@ -391,8 +391,17 @@ func TestOlderResponse_AnOpeningDoesNotWaitForABuildThatWaitsForTheService(t *te
 			case <-time.After(20 * time.Second):
 				t.Fatal("RED: the opening waits for a service through somebody else's build")
 			}
-			// Anybody else waits for that build, as before.
+			// Anybody else waits for that build while its answer may be stored: the page's, not
+			// the seed's, which stores nothing that a service outside said.
+			joined := buildJoinTotal.Load()
 			all.Go(func() { e.call(e.aliceCtx, "") })
+			if who == "the seed" {
+				nsSoon(t, "a read without the word doesn't wait for the seed", func() bool { return buildJoinTotal.Load() == joined+1 })
+				if !buildInFlight(e.key(e.aliceCtx)) {
+					t.Fatal("RED: the read went on only when the seed had ended")
+				}
+				return
+			}
 			l1646WaitFor(t, "a read without the word to wait for the build", func() bool { return buildJoinWaiting.Load() == 1 })
 		})
 	}
