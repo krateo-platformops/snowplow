@@ -113,17 +113,15 @@ func TestIssue1921_ACopyThatOutlivedItsTypeIsNotRead(t *testing.T) {
 }
 
 // Its refresh has given up, so the copy is known-stale, and the visitor's page can be
-// corrected later (#710): such a visitor is shown an old copy at once. Not this one.
+// corrected later (#710): such a visitor is shown an old copy at once. Not this one, in the
+// moment before the refresher takes it out of the store (cache/gone_type.go). The refresher
+// is not told here, so that this moment lasts.
 func TestIssue1921_AKnownStaleCopyOfAGoneTypeIsNotShown(t *testing.T) {
 	f := newD2Fixture(t) // known-stale: its object changed and its refresh gave up
-	dropped := func() int64 { return cache.RefresherStatsByStat()["dirty_ended_unfresh_dropped"] }
-	before := dropped()
+	cache.Deps().SetRefreshHook(func(string, schema.GroupVersionResource) {})
 	takeAway1921(cache.Global(), r1FsaGVR)
-	if !fill710WaitFor(30*time.Second, func() bool {
-		_, _, stale := cache.KnownStale(f.contentKey)
-		return stale && dropped() > before
-	}) {
-		t.Fatal("SETUP: the copy is not known-stale again after the type is gone")
+	if _, _, stale := cache.KnownStale(f.contentKey); !stale {
+		t.Fatal("SETUP: the copy must be known-stale")
 	}
 	if _, stored := f.store.GetNoTouch(f.contentKey); !stored {
 		t.Fatal("SETUP: the copy must still be stored")
