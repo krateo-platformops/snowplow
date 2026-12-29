@@ -52,7 +52,7 @@ dialled:
 
 - `GET /call` and `POST /call/read` of a **RESTAction**;
 - `GET /call` and `POST /call/read` of a **widget**: its apiRef RESTAction
-  receives the request extras;
+  receives the request extras that the widget declares in `spec.keyExtras`;
 - `GET /export` and `POST /export`, which relay the `/call` envelope unchanged;
 - `GET /rbac?apiRefName=…&apiRefNamespace=…&extras=…`. Its read-set is
   enumerated from the same dict, so it answers the same 400 instead of a
@@ -64,12 +64,11 @@ dialled:
 
 **Cache off and cache on answer the same.**
 
-**A served widget cell is not a resolve.** A widget's cell key does not include
-the extras keys the widget does not declare in `spec.keyExtras` (F6). So a
-request whose extras add a reserved key the widget does not declare can be
-served that widget's warm cell (200, the reserved key unused) and, on a cold
-cell, get this 400. The key never reaches a resolve either way. Do not rely on
-either answer: see section 5.
+**A widget reads only the extras it declares.** snowplow drops every request
+extra that the widget does not declare in `spec.keyExtras` before it resolves
+(#1793). So a reserved key that the widget does not declare is ignored (200),
+and one that it declares gets this 400. A warm or a cold cell makes no
+difference.
 
 ## 3. The response
 
@@ -127,8 +126,9 @@ latent collision:
 - So `/observability?q=…` sends `extras.q` to the `sp-*` charts too.
 - Before #1116 that request already failed: the stage output was appended to the
   string, and the RESTAction filter errored (500).
-- Now it is a 400 naming `extras.q`. The fix belongs to the portal: rename that
-  stage. The SPA needs no special case.
+- Now it is a 400 naming `extras.q` on a widget that declares `q` in
+  `spec.keyExtras`; on any other, snowplow drops the key. The fix belongs to
+  the portal: rename that stage. The SPA needs no special case.
 
 ## 5. Edge cases and fallback
 
@@ -140,9 +140,8 @@ latent collision:
   output. The right fix is upstream: rename the URL parameter, the route param
   or the stage. A silent resend would hide the misconfiguration and change what
   the user asked for.
-- **A widget can answer 200 or 400** for the same URL, depending on whether its
-  cell is warm (section 2). Both are correct; a page that never sends a
-  reserved key never sees either.
+- **Two widgets can answer 200 and 400** to the same extras, depending on what
+  each declares in `spec.keyExtras` (section 2).
 - **Pagination**: a 400 naming `extras.slice` means something put `slice` into
   extras. Use the `page`/`perPage` query parameters.
 - **An unknown `causes[].reason`**: treat the response as an ordinary 400.
