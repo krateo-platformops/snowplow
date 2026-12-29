@@ -78,6 +78,14 @@ const (
 	// headroom. The LB is L4 passthrough (no HTTP timeout) so nothing
 	// competes. See docs/c2-cacheoff-deliverability-trace-2026-06-13.md.
 	writeTimeout = 300 * time.Second
+
+	// idleTimeout is the http.Server IdleTimeout: how long a connection may stay
+	// open without a request. It must be longer than the sender keeps its unused
+	// connections, so that the sender is the first to close: if the server is, a
+	// request can arrive at that very moment, and the person gets a 503. The
+	// sender is the gateway; agentgateway's default is 90s
+	// (crates/agentgateway/src/lib.rs, pool_idle_timeout).
+	idleTimeout = 120 * time.Second
 )
 
 var (
@@ -198,6 +206,18 @@ func snowplowCORSOptions() cors.Options {
 // drive (main_server_spans_test.go).
 func newServerHandler(mux *http.ServeMux) http.Handler {
 	return use.CORS(snowplowCORSOptions())(tracing.NewServerHandler(krateoaudit.RecordedMiddleware(slowcall.Middleware(middleware.Gzip(slowcall.Body(dispatchers.StageOutcomesSpan(mux))))), mux))
+}
+
+// newServer is the pod's http.Server. It is a function so the tests drive the
+// timeouts the pod runs with (main_idle_timeout_test.go).
+func newServer(port int, h http.Handler) *http.Server {
+	return &http.Server{
+		Addr:         fmt.Sprintf(":%d", port),
+		Handler:      h,
+		ReadTimeout:  10 * time.Second, // read is fast; unchanged (#351/C2)
+		WriteTimeout: writeTimeout,     // 300s — clears cache-OFF heavy path (#351/C2)
+		IdleTimeout:  idleTimeout,
+	}
 }
 
 // newRUMIngest returns #1015's ingest, with its forwarder's worker running
@@ -1611,13 +1631,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), shutdownSignals...)
 	defer stop()
 
-	server := &http.Server{
-		Addr:         fmt.Sprintf(":%d", *port),
-		Handler:      newServerHandler(mux),
-		ReadTimeout:  10 * time.Second, // read is fast; unchanged (#351/C2)
-		WriteTimeout: writeTimeout,     // 300s — clears cache-OFF heavy path (#351/C2)
-		IdleTimeout:  30 * time.Second, // keep-alive; unchanged (#351/C2)
-	}
+	server := newServer(*port, newServerHandler(mux))
 
 	// #189 — self-adapt the resolved cache's generation-guard tombstone window to
 	// THIS server's write deadline (the longest an in-flight resolve can run

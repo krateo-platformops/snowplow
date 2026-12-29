@@ -165,6 +165,11 @@ anchored to request-read time, sized to clear the cache-OFF heavy compute path
 (measured ~159s at 50K) before the handler's single buffered `Write`; cache-ON
 is sub-4s and never approaches it.
 
+`IdleTimeout = 120s` is how long a connection may stay open without a request. It
+is longer than the gateway keeps its unused connections (agentgateway: 90 s by
+default), so the gateway closes first and no request meets a closing connection.
+It does not apply while a request runs, so not to an open `/refreshes` stream.
+
 ### 2.2 Authentication — `middleware.UserConfig` (`internal/handlers/middleware/userconfig.go`)
 
 `UserConfig` is snowplow's cache-aware sibling of plumbing's `use.UserConfig`,
