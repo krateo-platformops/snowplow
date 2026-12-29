@@ -304,6 +304,12 @@ type refreshSub struct {
 	// Bounded by the armed set (only armed keys are offered).
 	armOffered map[string]struct{}
 
+	// moving (guarded by pmu): the keys that a running RefreshStream.Move arms, else nil.
+	// The handler writes a frame for each once Move has returned, and what the page reads
+	// after it is newer than an eviction before that. So offerEviction leaves such a key to
+	// that frame: Move's own checks can remove a cell that is too old.
+	moving map[string]struct{}
+
 	// per-connection attribution (C12), read by RefreshSubSnapshotForTest.
 	delivered     atomic.Uint64
 	evictDeferred atomic.Uint64
@@ -765,6 +771,9 @@ func (s *refreshSub) offerEviction(l1Key string) {
 	if s.closed || s.resynced {
 		return
 	}
+	if _, told := s.moving[l1Key]; told {
+		return // the frame that the handler writes after its Move stands for this one
+	}
 	// #484: an eviction supersedes a deferred refresh of the same key — both
 	// are the same `refresh` frame, so the connection gets ONE.
 	delete(s.rpending, l1Key)
@@ -1071,12 +1080,12 @@ func SubscribeRefreshStreamAs(subject string, armedKeys map[string]struct{}) Ref
 			}
 			// The handler's frame stands for every one that this arm owes.
 			s.pmu.Lock()
-			s.armOffered = maps.Clone(added)
+			s.armOffered, s.moving = maps.Clone(added), added
 			s.pmu.Unlock()
 			s.ArmKey(arm...)
 			announceArmed(added)
 			s.pmu.Lock()
-			s.armOffered = nil
+			s.armOffered, s.moving = nil, nil
 			s.pmu.Unlock()
 			refreshRotationAnnouncedTotal.Add(uint64(len(arm)))
 		}
