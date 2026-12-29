@@ -73,7 +73,6 @@ import (
 	"net/http"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	httpcall "github.com/krateo-platformops/plumbing/http/request"
 	"github.com/krateo-platformops/plumbing/http/response"
@@ -106,10 +105,10 @@ type externalFetchCache struct {
 	converting  singleflight.Group
 
 	// external_response_kept.go, under mu: the last good response per request, the
-	// oldest first, and when a service last refused a Secret's login.
+	// oldest first, and until when those of a Secret have ended.
 	kept      map[externalFlightKey]*keptResponse
 	keptByAge *list.List
-	refused   map[string]time.Time
+	ended     map[string]keptEnd
 	keptCount [keptEvents]atomic.Uint64
 
 	// flights (#1320) is each outbound read's joinable request on the wire,
@@ -145,7 +144,7 @@ func newExternalFetchCache() *externalFetchCache {
 		flights:     map[externalFlightKey]*externalFlight{},
 		kept:        map[externalFlightKey]*keptResponse{},
 		keptByAge:   list.New(),
-		refused:     map[string]time.Time{},
+		ended:       map[string]keptEnd{},
 		fetch:       httpFetchConverting,
 		toJSON:      toJSONBytes,
 		budget:      cache.ExternalFetchCacheBudget,

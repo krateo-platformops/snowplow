@@ -1864,7 +1864,7 @@ func registerExternalFetchCacheInstruments(m metric.Meter) error {
 		return err
 	}
 	kept, err := m.Int64ObservableCounter("snowplow_external_response_kept_total",
-		metric.WithDescription("Last good responses of named endpoints, kept for reads that say an older one will do, by outcome: stored, used_at_once (a max-stale read: nothing sent), used_on_error (a stale-if-error read whose own request failed), and why one left: left_memory (the byte bound of snowplow_external_fetch_conversion_bytes), left_hour, left_refused (a 401 or 403 to the same Secret), left_replaced (by a newer one)."))
+		metric.WithDescription("Last good responses of named endpoints, kept for reads that say an older one will do, by outcome: stored, used_at_once (a max-stale read: nothing sent), used_on_error (a stale-if-error read whose own request failed), and why one left: left_memory (the byte bound of snowplow_external_fetch_conversion_bytes), left_hour, left_refused (a 401 or 403 to the same Secret), left_write (a write through snowplow with the same Secret), left_replaced (by a newer one)."))
 	if err != nil {
 		return err
 	}

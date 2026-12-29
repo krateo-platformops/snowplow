@@ -1803,6 +1803,9 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 	fctx, dial := slowcall.StartDial(fctx, slowcall.BranchExternalFetch, ptr.Deref(call.Verb, http.MethodGet), "")
 	res, jsonBytes, _, fetchErr := sharedExternalFetch(fctx, call)
 	dial.EndErr(fctx, fetchErr)
+	if isWriteVerb(call.Verb) {
+		externalFetches.noteWritten(r.stageRef) // whatever credential it carried, and however it ended
+	}
 	if fetchErr != nil && fctx.Err() != nil {
 		// #643 PR-A — the caller's ctx was done before the response was read
 		// (the boot-readiness bound, a cut scope, a client that left). Counted,

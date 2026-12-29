@@ -374,7 +374,8 @@ here is load-bearing:
      third-party stage.
      The service's *response* is kept (`api/external_response_kept.go`), under the exact request
      and the version of the endpoint's Secret, within the byte budget of the conversion memo, for
-     one hour at most. Only a `/call` whose `Cache-Control` says `max-stale` (use it at once) or
+     one hour at most, or until the service refuses that Secret or a write with it goes through
+     this copy of snowplow. Only a `/call` whose `Cache-Control` says `max-stale` (use it at once) or
      `stale-if-error` (use it when the service fails) gets one; `Age` then says how old it is, and
      that answer is not stored. An annotated widget is the exception: a `max-stale` read takes a
      response younger than the annotation as fresh and stores the answer for the rest of that time.

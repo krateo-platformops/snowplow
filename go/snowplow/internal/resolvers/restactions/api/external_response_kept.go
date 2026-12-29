@@ -30,6 +30,11 @@
 // A 401 OR A 403 counts for all responses of that Secret: what was asked for before
 // it is neither used nor kept.
 //
+// A WRITE through snowplow with the same Secret counts in the same way, when it has ended,
+// whatever it was answered, and also when no answer came: it may have arrived. A POST that
+// only reads counts too, because nothing says which one does. Another copy of snowplow
+// doesn't hear of it.
+//
 // MEMORY. A kept response points to its body among the conversions
 // (external_fetch_cache.go): one budget, one count, least recently used first, and
 // equal bodies are held once. When the body leaves, so does the response.
@@ -50,6 +55,7 @@ import (
 
 	httpcall "github.com/krateo-platformops/plumbing/http/request"
 	"github.com/krateo-platformops/plumbing/ptr"
+	templates "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 )
 
@@ -78,11 +84,18 @@ const (
 	keptLeftMemory
 	keptLeftHour
 	keptLeftRefused
+	keptLeftWrite
 	keptLeftReplaced
 	keptEvents
 )
 
-var keptEventNames = [keptEvents]string{"used_at_once", "used_on_error", "stored", "left_memory", "left_hour", "left_refused", "left_replaced"}
+var keptEventNames = [keptEvents]string{"used_at_once", "used_on_error", "stored", "left_memory", "left_hour", "left_refused", "left_write", "left_replaced"}
+
+// keptEnd: what was asked for until at, with one Secret, is neither used nor kept.
+type keptEnd struct {
+	at  time.Time
+	why int // keptLeftRefused or keptLeftWrite
+}
 
 // secretVersion is one version of an endpoint's Secret.
 type secretVersion struct{ namespace, name, uid, resourceVersion string }
@@ -183,7 +196,7 @@ func (c *externalFetchCache) keep(read *outsideRead) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !read.sent.After(c.refused[read.secret]) {
+	if !read.sent.After(c.ended[read.secret].at) {
 		return
 	}
 	if old := c.kept[read.key]; old != nil && !read.sent.After(old.sent) {
@@ -233,8 +246,8 @@ func (c *externalFetchCache) lastGood(read *outsideRead, within time.Duration) (
 	c.trimLocked(0)
 	if k := c.kept[read.key]; k == nil {
 		return
-	} else if !k.sent.After(c.refused[k.secret]) {
-		c.dropLocked(k, keptLeftRefused)
+	} else if end := c.ended[k.secret]; !k.sent.After(end.at) {
+		c.dropLocked(k, end.why)
 	} else if age := time.Since(k.sent); age >= keptMaxAge {
 		c.dropLocked(k, keptLeftHour)
 	} else if age < within {
@@ -245,16 +258,31 @@ func (c *externalFetchCache) lastGood(read *outsideRead, within time.Duration) (
 }
 
 // noteRefused notes a 401 or 403 to read: it counts for all that was asked for with
-// the same Secret until then. A note older than what is ever used says nothing more.
+// the same Secret until then.
 func (c *externalFetchCache) noteRefused(read *outsideRead) {
 	if read == nil || (read.status != http.StatusUnauthorized && read.status != http.StatusForbidden) {
 		return
 	}
+	c.noteEnd(read.secret, keptEnd{read.sent, keptLeftRefused})
+}
+
+// noteWritten notes that a write to the service of ref has just ended, however it did: it
+// counts for all that was asked for with the same Secret until now. nil: no named endpoint.
+func (c *externalFetchCache) noteWritten(ref *templates.Reference) {
+	if ref == nil || cache.Disabled() {
+		return
+	}
+	c.noteEnd(ref.Namespace+"/"+ref.Name, keptEnd{time.Now(), keptLeftWrite})
+}
+
+// noteEnd keeps the later one of two notes. One older than what is ever used says nothing
+// more.
+func (c *externalFetchCache) noteEnd(secret string, end keptEnd) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	maps.DeleteFunc(c.refused, func(_ string, at time.Time) bool { return time.Since(at) >= keptMaxAge })
-	if read.sent.After(c.refused[read.secret]) {
-		c.refused[read.secret] = read.sent
+	maps.DeleteFunc(c.ended, func(_ string, e keptEnd) bool { return time.Since(e.at) >= keptMaxAge })
+	if end.at.After(c.ended[secret].at) {
+		c.ended[secret] = end
 	}
 }
 
@@ -418,7 +446,8 @@ func (t withoutWhoAsks) WrappedRoundTripper() http.RoundTripper { return t.next 
 // ExternalResponseKeptSnapshot returns snowplow_external_response_kept_total by event
 // (closed set, zeros included): used_at_once (max-stale), used_on_error
 // (stale-if-error), stored, and why one left: left_memory, left_hour, left_refused (a
-// 401 or 403 to the same Secret), left_replaced (by a newer one).
+// 401 or 403 to the same Secret), left_write (a write with the same Secret), left_replaced
+// (by a newer one).
 func ExternalResponseKeptSnapshot() []ExternalFetchCacheCount {
 	var out []ExternalFetchCacheCount
 	for i, name := range keptEventNames {
@@ -427,7 +456,7 @@ func ExternalResponseKeptSnapshot() []ExternalFetchCacheCount {
 	return out
 }
 
-// AgeKeptResponsesForTest makes every kept response, and every note of a refusal,
+// AgeKeptResponsesForTest makes every kept response, and every note of a refusal or a write,
 // older by d: as if d had gone by. Production MUST NOT use it.
 func AgeKeptResponsesForTest(d time.Duration) {
 	c := externalFetches
@@ -436,7 +465,7 @@ func AgeKeptResponsesForTest(d time.Duration) {
 	for _, k := range c.kept {
 		k.sent = k.sent.Add(-d)
 	}
-	for secret, at := range c.refused {
-		c.refused[secret] = at.Add(-d)
+	for secret, end := range c.ended {
+		c.ended[secret] = keptEnd{end.at.Add(-d), end.why}
 	}
 }

@@ -31,7 +31,7 @@ func TestExternalFetchCacheCountersReachOTLP(t *testing.T) {
 	for _, o := range flightOutcomes {
 		flightPrior[o] = read(before, "snowplow_external_fetch_flight_total", map[string]string{"outcome": o})
 	}
-	keptOutcomes := []string{"used_at_once", "used_on_error", "stored", "left_memory", "left_hour", "left_refused", "left_replaced"}
+	keptOutcomes := []string{"used_at_once", "used_on_error", "stored", "left_memory", "left_hour", "left_refused", "left_write", "left_replaced"}
 	keptPrior := map[string]int64{}
 	for _, o := range keptOutcomes {
 		keptPrior[o] = read(before, "snowplow_external_response_kept_total", map[string]string{"outcome": o})

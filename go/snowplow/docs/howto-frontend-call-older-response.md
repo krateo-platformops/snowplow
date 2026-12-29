@@ -40,11 +40,14 @@ then refuses the whole call.
   brought new ones. Keep them too when the second read fails, or when it is a
   200 with a failed stage (`X-Snowplow-Stage-Outcomes`).
 - Show the time: now minus `Age`.
+- After its own write a page reads without `max-stale`.
 
 ## 4. When there is no kept response
 
 Nobody has got a good answer to exactly the same request within the last hour;
 the endpoint's Secret changed; the service answered 401 or 403 to that Secret
-since; the response said `no-store` or `private`; snowplow restarted; or the
+since; a write went through snowplow to that endpoint since (only the copy of
+snowplow that made it knows of it; every request but a read method counts, also a `POST`
+that only reads); the response said `no-store` or `private`; snowplow restarted; or the
 request contains the current time to the second, so that no two are the same. A
 stage that sends the caller's own sign-in is always live.
