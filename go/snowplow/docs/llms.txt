@@ -37,6 +37,7 @@ and don't trust `main` for a deployed older version.
   measured (real Chrome page-load, mix-weighted), and the enforced gate vs the aspirational goal.
 - [docs/architecture/observability.md](architecture/observability.md): the `/debug/vars` expvars,
   the key `slog` events, and pprof — what each tells an operator.
+- [docs/architecture/audit-coverage.md](architecture/audit-coverage.md): which actions emit an AuditEvent, which do not and why, and what a record holds.
 
 ## Decisions (ADRs)
 
@@ -45,6 +46,7 @@ and don't trust `main` for a deployed older version.
 - [docs/adr/0003-identity-free-content-key.md](adr/0003-identity-free-content-key.md): identity-free content key + serve-time UAF.
 - [docs/adr/0004-cache-is-provisional-and-removable.md](adr/0004-cache-is-provisional-and-removable.md): `CACHE_ENABLED` transparent fallback; cache is removable.
 - [docs/adr/0005-walker-driven-informer.md](adr/0005-walker-driven-informer.md): walker-driven informer; RESTMapper off the hot path.
+- [docs/adr/0006-snowplow-owned-external-fetch.md](adr/0006-snowplow-owned-external-fetch.md): snowplow owns the external api-step fetch and accepts YAML as well as JSON.
 
 ## Blueprint-author contract (the CRDs you write) + operations
 
@@ -54,6 +56,29 @@ and don't trust `main` for a deployed older version.
 - [howto/endpoints.md](../howto/endpoints.md): endpoint/secret wiring for external APIs.
 - [howto/install.md](../howto/install.md): install via the chart.
 - [howto/operating.md](../howto/operating.md): operator runbook (probes, tuning, `CACHE_ENABLED`, incident table).
+- [howto/export.md](../howto/export.md): GET and POST /export: CSV, JSON or PDF of a /call list.
+- [howto/health-aggregation.md](../howto/health-aggregation.md): the built-in health jq module.
+- [howto/architecture-module.md](../howto/architecture-module.md): the built-in krateo/architecture/v1 jq module.
+- [howto/audit-correlation.md](../howto/audit-correlation.md): session.id baggage and the AuditEvent record.
+- [howto/rum-ingest.md](../howto/rum-ingest.md): POST /telemetry/v1/traces: browser spans from the portal.
+- [howto/migrate-call-stage-to-direct-path.md](../howto/migrate-call-stage-to-direct-path.md): api-steps use direct apiserver paths; the /call loopback is retired.
+- [howto/developer-guide.md](../howto/developer-guide.md): build and run on Kind (CONTRIBUTING.md supersedes its build flow).
+- [howto/decoupling-authn-from-snowplow-for-testing.md](../howto/decoupling-authn-from-snowplow-for-testing.md): superseded by ADR 0001.
+- [howto/restactions/](../howto/restactions/): two RESTAction walkthroughs (cluster namespaces, external API).
+
+## Frontend contracts
+
+- [docs/howto-frontend-call-dryrun-raw.md](howto-frontend-call-dryrun-raw.md): dry-run writes, field validation, raw reads, inline resolve and capability discovery.
+- [docs/howto-frontend-call-provenance.md](howto-frontend-call-provenance.md): the X-Krateo-Provenance header on /call writes.
+- [docs/howto-frontend-credential-401-causes.md](howto-frontend-credential-401-causes.md): every 401 refused before dispatch says why, and what the portal does then.
+- [docs/howto-frontend-live-refresh-sse.md](howto-frontend-live-refresh-sse.md): the /refreshes SSE signal per widget.
+- [docs/howto-frontend-refresh-digest-catch-up.md](howto-frontend-refresh-digest-catch-up.md): catching up on arm with X-Snowplow-Refresh-Digest and held.
+- [docs/howto-frontend-public-identity.md](howto-frontend-public-identity.md): pages served without a token, when the install opts in.
+- [docs/howto-frontend-reserved-extras-keys.md](howto-frontend-reserved-extras-keys.md): a /call whose extras name a reserved key answers 400.
+- [docs/howto-frontend-source-declared-pagination.md](howto-frontend-source-declared-pagination.md): status.resourcesRefs.slice, declared by the data source.
+- [docs/howto-frontend-widget-dependency-status.md](howto-frontend-widget-dependency-status.md): a widget's failed dependency answers 424, not 404.
+- [docs/howto-frontend-widget-stage-outcomes.md](howto-frontend-widget-stage-outcomes.md): the X-Snowplow-Stage-Outcomes header names a widget's incomplete stages.
+- [docs/first-login-lane-1646.md](first-login-lane-1646.md): how a new identity's first page is built, and how a `/call` joins a build in flight.
 
 ## Reference
 
@@ -61,6 +86,10 @@ and don't trust `main` for a deployed older version.
 - [docs/index.md](../../../docs/index.md): the root doc bundle (Krateo Documentation Standard) —
   deployment, configuration, API contract, examples, release runbook.
 - [CONTRIBUTING.md](../CONTRIBUTING.md): build / test (the rbac TestMain trap) / release / invariants.
+- [docs/swagger.json](swagger.json): the OpenAPI spec, served at `GET /swagger/`.
+- [docs/swagger.yaml](swagger.yaml): the same spec in YAML.
+- [docs/docs.go](docs.go): the generated Go copy of the spec.
+- [docs/log.d/](log.d/): history fragments, one file per entry.
 - `apis/templates/` — the `RESTAction` / `Widget` Go types (source of truth for CRD fields).
 
 ## Notes (NOT authoritative)
@@ -69,3 +98,6 @@ and don't trust `main` for a deployed older version.
 dated `*-20YY-MM-DD.md`), point-in-time and possibly stale — see [docs/notes/README.md](notes/README.md).
 Treat them as leads to verify against code, never as authority. Authoritative material is
 ARCHITECTURE.md, `docs/architecture/`, `docs/adr/`, `howto/`, `CONTRIBUTING.md`, and the code.
+
+The other documents in this folder are dated design, RCA, troubleshoot and regression notes. They are
+history, not current truth.

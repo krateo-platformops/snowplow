@@ -27,7 +27,7 @@ version line: image and charts ship together from a single plain-semver tag.
 - [examples](./examples.md) — the runnable examples under `examples/`.
 - [release](./release.md) — how a release ships (tag → image + charts on GHCR).
 - [log](./log.md) — curated history.
-- [llms.txt](./llms.txt) — the version-pinned agent index of this bundle.
+- [llms.txt](./llms.txt) — the agent index of this bundle.
 
 ## The deep corpus (code-adjacent, authoritative for internals)
 
@@ -78,8 +78,8 @@ operating: [install on Kind](../go/snowplow/howto/install.md),
 [developer-guide](../go/snowplow/howto/developer-guide.md) (superseded by
 CONTRIBUTING for the build flow).
 
-**Archive** (`tags: [archive]`) — 38 point-in-time design/RCA/troubleshoot/regression
-documents under [go/snowplow/docs/](../go/snowplow/docs/) and the 41-file append-only
+**Archive** (`tags: [archive]`) — point-in-time design/RCA/troubleshoot/regression
+documents under [go/snowplow/docs/](../go/snowplow/docs/) and the append-only
 engineering ship-log under
 [go/snowplow/docs/notes/](../go/snowplow/docs/notes/README.md). Each carries archive
 frontmatter with its original date and is preserved verbatim as historical record:

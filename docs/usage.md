@@ -37,19 +37,22 @@ metadata:
 spec:
   chart:
     url: oci://ghcr.io/krateo-platformops/charts/snowplow
-    version: "1.9.0"
+    version: "X.Y.Z"
 ```
 
 ## Path 2 — direct `helm install`
 
+Replace `X.Y.Z` with the release tag you want, for example the tag you read this page at.
+The two snowplow charts always have the same version.
+
 ```sh
 # CRDs first (RESTAction + the authn ServiceAccount CRD the app chart hard-requires):
-helm install snowplow-crds oci://ghcr.io/krateo-platformops/charts/snowplow-crds --version 1.9.0
+helm install snowplow-crds oci://ghcr.io/krateo-platformops/charts/snowplow-crds --version X.Y.Z
 helm install authn-crds oci://ghcr.io/krateo-platformops/charts/authn-crds
 
 # The app chart:
 helm install snowplow oci://ghcr.io/krateo-platformops/charts/snowplow \
-  --version 1.9.0 --namespace krateo-system
+  --version X.Y.Z --namespace krateo-system
 ```
 
 ### Hard install-time dependencies (fail-loud by design)
