@@ -92,6 +92,7 @@
 package cache
 
 import (
+	"maps"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -291,7 +292,8 @@ type refreshSub struct {
 
 	// armOffered (#1325 m1; guarded by pmu): every key offered on the
 	// refresher path (offerRefreshLocked) since subscribe, until the arm's last
-	// step (offerCatchUp) closes the arm; nil from then on. An ARM-TIME offer —
+	// step (offerCatchUp) closes the arm; nil from then on, but for the length of
+	// a RefreshStream.Move, which arms more. An ARM-TIME offer —
 	// the #710 owed-push emit, the #870 ledger arm, the #1324 catch-up — of a
 	// key already in it is absorbed (offerArmLocked), so one arm writes at most
 	// one frame per key whatever its source. That is never a loss: an arm-time
@@ -910,6 +912,12 @@ type RefreshStream struct {
 	// connection's identity moved with an RBAC change while the stored bytes
 	// did not. Same delivery as CatchUp. The handler decides which keys.
 	GatedMoved func(keys []string)
+	// Move changes what an open stream is armed on: first the keys in arm are
+	// added, as if it had been opened with them, then those in disarm go. It offers
+	// no frame: the handler writes one for each key in arm once Move has returned,
+	// so that no change after what the tab then reads is missed. The handler decides
+	// which keys, and calls it on the goroutine that calls Wrote.
+	Move func(arm, disarm []string)
 	// Wrote and WroteResync (#870, design v5.1 C2) tell the store-swap push
 	// ledger that a frame was WRITTEN to this stream — called by the handler
 	// after its writeFrame returned true, with no lock held. An offer is not a
@@ -951,7 +959,7 @@ func SubscribeRefreshStreamAs(subject string, armedKeys map[string]struct{}) Ref
 		ch := make(chan string)
 		close(ch)
 		return RefreshStream{Keys: ch, Unsub: func() {}, Rotated: func([]string) {}, CatchUp: func([]string) {}, GatedMoved: func([]string) {},
-			Wrote: func(string) {}, WroteResync: func() {}}
+			Move: func(_, _ []string) {}, Wrote: func(string) {}, WroteResync: func() {}}
 	}
 	limit, burst := refreshEvictionBucket()
 	s := &refreshSub{
@@ -975,41 +983,44 @@ func SubscribeRefreshStreamAs(subject string, armedKeys map[string]struct{}) Ref
 		h.armLocked(s, k)
 	}
 	h.mu.Unlock()
-	// #710 PR-2b — /refreshes has no replay: a stale-derived body whose
-	// replacement was published before this tab armed is announced NOW, to
-	// this subscriber (a spurious emit costs one refetch).
-	// #1325 m1 — an arm-time offer (offerArm): absorbed if this arm already
-	// offered the key (a publish since subscribe). The mark is cleared either
-	// way: the frame already offered delivers the push.
-	for k := range armedKeys {
-		if !staleOwedReady(k) {
-			continue
-		}
-		h.mu.RLock()
-		s.offerArm(k)
-		h.mu.RUnlock()
-		noteStaleOwedArmEmit(k)
-	}
-	// #870 (P4) — the store-swap push ledger: every open entry for these keys
-	// has a subscriber now, and an entry already REFRESHED is owed a frame on
-	// this stream at once (it closes pushed_on_arm when the handler writes it).
-	// The ledger mutex is a leaf, taken with no hub lock held. #1325 m1 — an
-	// arm-time offer: a key the owed emit (or a publish) already offered gets
-	// no second frame, and that frame's write closes the entry pushed_on_arm
-	// (onArm is set either way).
 	onArm := map[string]struct{}{}
-	for _, k := range ledgerArmed(armedKeys) {
-		onArm[k] = struct{}{}
-		h.mu.RLock()
-		s.offerArm(k)
-		h.mu.RUnlock()
+	announceArmed := func(armedKeys map[string]struct{}) {
+		// #710 PR-2b — /refreshes has no replay: a stale-derived body whose
+		// replacement was published before this tab armed is announced NOW, to
+		// this subscriber (a spurious emit costs one refetch).
+		// #1325 m1 — an arm-time offer (offerArm): absorbed if this arm already
+		// offered the key (a publish since subscribe). The mark is cleared either
+		// way: the frame already offered delivers the push.
+		for k := range armedKeys {
+			if !staleOwedReady(k) {
+				continue
+			}
+			h.mu.RLock()
+			s.offerArm(k)
+			h.mu.RUnlock()
+			noteStaleOwedArmEmit(k)
+		}
+		// #870 (P4) — the store-swap push ledger: every open entry for these keys
+		// has a subscriber now, and an entry already REFRESHED is owed a frame on
+		// this stream at once (it closes pushed_on_arm when the handler writes it).
+		// The ledger mutex is a leaf, taken with no hub lock held. #1325 m1 — an
+		// arm-time offer: a key the owed emit (or a publish) already offered gets
+		// no second frame, and that frame's write closes the entry pushed_on_arm
+		// (onArm is set either way).
+		for _, k := range ledgerArmed(armedKeys) {
+			onArm[k] = struct{}{}
+			h.mu.RLock()
+			s.offerArm(k)
+			h.mu.RUnlock()
+		}
+		// #740 — an arm of a dependent resumes an abandoned stale-retry chain with an
+		// immediate attempt: the cell has a viewer again.
+		noteStaleRetryArm(armedKeys)
+		// #765 — a key this tab armed that already waits dirty in another tier is
+		// promoted to the refresher's viewed tier (refresher_viewed.go).
+		notePromoteOnArm(armedKeys)
 	}
-	// #740 — an arm of a dependent resumes an abandoned stale-retry chain with an
-	// immediate attempt: the cell has a viewer again.
-	noteStaleRetryArm(armedKeys)
-	// #765 — a key this tab armed that already waits dirty in another tier is
-	// promoted to the refresher's viewed tier (refresher_viewed.go).
-	notePromoteOnArm(armedKeys)
+	announceArmed(armedKeys)
 
 	var once sync.Once
 	unsub := func() {
@@ -1037,7 +1048,35 @@ func SubscribeRefreshStreamAs(subject string, armedKeys map[string]struct{}) Ref
 	for k := range armedKeys {
 		armedCopy[k] = struct{}{}
 	}
-	return RefreshStream{Keys: s.ch, Resync: s.resync, Unsub: unsub, Rotated: s.offerRotated, CatchUp: s.offerCatchUp, GatedMoved: s.offerGatedMoved,
+	move := func(arm, disarm []string) {
+		if len(arm) > 0 {
+			added := make(map[string]struct{}, len(arm))
+			for _, k := range arm {
+				added[k], armedCopy[k] = struct{}{}, struct{}{}
+			}
+			// The handler's frame stands for every one that this arm owes.
+			s.pmu.Lock()
+			s.armOffered = maps.Clone(added)
+			s.pmu.Unlock()
+			s.ArmKey(arm...)
+			announceArmed(added)
+			s.pmu.Lock()
+			s.armOffered = nil
+			s.pmu.Unlock()
+			refreshRotationAnnouncedTotal.Add(uint64(len(arm)))
+		}
+		if len(disarm) > 0 {
+			s.DisarmKey(disarm...)
+			removed := make(map[string]struct{}, len(disarm))
+			for _, k := range disarm {
+				removed[k] = struct{}{}
+				delete(armedCopy, k)
+				delete(onArm, k)
+			}
+			noteStaleRetryDisarm(removed) // as at the unsub
+		}
+	}
+	return RefreshStream{Keys: s.ch, Resync: s.resync, Unsub: unsub, Rotated: s.offerRotated, CatchUp: s.offerCatchUp, GatedMoved: s.offerGatedMoved, Move: move,
 		Wrote: func(k string) {
 			_, armed := onArm[k]
 			ledgerFrameWritten(k, armed)
@@ -1148,9 +1187,10 @@ func (s *refreshSub) offerGatedMoved(keys []string) {
 	}
 }
 
-// NoteRefreshArmHeld counts n armed keys whose arm carried a `held` digest
-// (#1324): the denominator of arm_catch_up, so a zero catch-up reads as "no
-// tab was behind", not as "no tab sends held".
+// NoteRefreshArmHeld counts n armed keys whose arm carried a `held` digest, or
+// for which what the tab holds is not known: sent with another key and without
+// held (#1324). It is the denominator of arm_catch_up, so a zero catch-up reads
+// as "no tab was behind", not as "no tab sends held".
 func NoteRefreshArmHeld(n int) {
 	if n > 0 {
 		refreshArmHeldTotal.Add(uint64(n))
@@ -1178,39 +1218,46 @@ func (s *refreshSub) close() {
 	refreshStreamsClosedTotal.Add(1)
 }
 
-// ArmKey adds l1Key to a live connection's armed set. Idempotent.
+// ArmKey adds l1Keys to a live connection's armed set. Idempotent, and nothing
+// after the connection's unsub.
 //
-// NO PRODUCTION CALLER (design-1.12.6-item7-refreshes.md §1.3, TRACED):
-// SubscribeRefresh returns only (sink, unsub) and never hands out the
-// *refreshSub, so the handler cannot reach this — the armed set is FROZEN
-// per connection and the SPA re-arms by dropping and re-opening the stream.
-// Kept (not deleted) as the natural home for a future incremental-arm
-// protocol; exercised only by the broadcaster's own tests.
-func (s *refreshSub) ArmKey(l1Key string) {
+// RefreshStream.Move calls it and DisarmKey for the parts that were sent with a
+// key (#1324). For any other part the armed set does not change: the SPA re-arms
+// by dropping and re-opening the stream.
+func (s *refreshSub) ArmKey(l1Keys ...string) {
 	if s == nil || s.hub == nil {
 		return
 	}
 	s.hub.mu.Lock()
-	s.hub.armLocked(s, l1Key)
-	s.hub.mu.Unlock()
+	defer s.hub.mu.Unlock()
+	if _, ok := s.hub.subs[s.id]; !ok {
+		return
+	}
+	for _, k := range l1Keys {
+		s.hub.armLocked(s, k)
+	}
 }
 
-// DisarmKey removes l1Key from a live connection's armed set. Idempotent.
-// Same status as ArmKey: no production caller (design §1.3), kept for a
-// future incremental-arm protocol, exercised only by the broadcaster's tests.
-// A pending (deferred) eviction for the key is withdrawn too, so the pending
-// set never outgrows the armed set.
-func (s *refreshSub) DisarmKey(l1Key string) {
+// DisarmKey removes l1Keys from a live connection's armed set. Idempotent. A
+// frame that waits for one of them is withdrawn too, so neither pending set
+// outgrows the armed set; one that is in the sink already is the reader's to
+// drop.
+func (s *refreshSub) DisarmKey(l1Keys ...string) {
 	if s == nil || s.hub == nil {
 		return
 	}
 	s.hub.mu.Lock()
-	s.hub.disarmLocked(s, l1Key)
+	defer s.hub.mu.Unlock()
+	for _, k := range l1Keys {
+		s.hub.disarmLocked(s, k) // takes cmu, so not under pmu
+	}
 	s.pmu.Lock()
-	delete(s.pending, l1Key)  // nil-safe
-	delete(s.rpending, l1Key) // #484: the refresh pending set never outgrows the armed set either
-	s.pmu.Unlock()
-	s.hub.mu.Unlock()
+	defer s.pmu.Unlock()
+	for _, k := range l1Keys {
+		delete(s.pending, k)  // nil-safe
+		delete(s.rpending, k) // #484
+		delete(s.owed, k)     // #1070: no frame on this stream answers it any more
+	}
 }
 
 // HasRefreshSubscriber reports whether >=1 connection is armed for l1Key.
@@ -1314,12 +1361,13 @@ var (
 	// the bucket (or a full sink) deferred instead of sending immediately —
 	// the number that proves the bound engaged (design §6.2.3).
 	refreshEvictDeferredTotal atomic.Uint64
-	// refreshRotationAnnouncedTotal counts (key -> subscriber) frames offered
-	// because the armed key's identity class moved (#819).
+	// refreshRotationAnnouncedTotal counts (key -> subscriber) frames because the
+	// armed key's identity class moved (#819), those for the new keys of
+	// RefreshStream.Move included.
 	refreshRotationAnnouncedTotal atomic.Uint64
 	// refreshArmCatchUpTotal counts (key -> subscriber) frames offered at arm
 	// because the tab was behind (#1324); refreshArmHeldTotal counts armed
-	// keys whose arm carried a `held` digest (its denominator).
+	// keys whose arm asked for that (NoteRefreshArmHeld; its denominator).
 	refreshArmCatchUpTotal atomic.Uint64
 	refreshArmHeldTotal    atomic.Uint64
 	// refreshArmDuplicateAbsorbedTotal counts arm-time offers (#710 owed emit,
@@ -1413,8 +1461,8 @@ type RefreshBroadcasterStats struct {
 	MaxSinkDepth          int64   `stat:"max_sink_depth" kind:"gauge" desc:"High-water mark of a subscriber sink after a send (consumer lag, 0..64)."`
 	EvictPublished        uint64  `stat:"evict_published" desc:"Eviction-driven live-refresh publishes that reached at least one subscriber."`
 	EvictDeferred         uint64  `stat:"evict_deferred" desc:"Eviction-driven signals deferred by the per-subscriber token bucket (the bound engaged)."`
-	RotationAnnounced     uint64  `stat:"rotation_announced" desc:"Refresh frames sent at once on an armed key whose identity class moved, so the tab refetches and re-arms under its new key (#819)."`
-	ArmHeld               uint64  `stat:"arm_held" desc:"Armed keys whose /refreshes arm carried a held digest (the X-Snowplow-Refresh-Digest of the tab's /call answer); the denominator of arm_catch_up (#1324)."`
+	RotationAnnounced     uint64  `stat:"rotation_announced" desc:"Refresh frames sent at once on an armed key whose identity class moved, so the tab refetches and re-arms under its new key (#819); and for a part sent with a key, those for the key that its open stream was armed on instead (#1324)."`
+	ArmHeld               uint64  `stat:"arm_held" desc:"Armed keys whose /refreshes arm carried a held digest (the X-Snowplow-Refresh-Digest of the tab's /call answer), or for which what the tab holds is not known (sent with another key and without held); the denominator of arm_catch_up (#1324)."`
 	ArmCatchUp            uint64  `stat:"arm_catch_up" desc:"Refresh frames sent at once on arm because the tab was behind: its held digest is not the digest of what its /call would answer now, or the cell is gone (#1324)."`
 	ArmDuplicateAbsorbed  uint64  `stat:"arm_duplicate_absorbed" desc:"Arm-time refresh offers (owed-push emit, store-swap ledger arm, catch-up) absorbed because the same arm had already offered that key: one arm writes at most one frame per key (#1325 m1)."`
 	GatedViewMoved        uint64  `stat:"gated_view_moved" desc:"Refresh frames for an RBAC change that moved what a tab is served from a gated (identity-free, serve-time-gated) key while its stored bytes did not: no write announces it (#1328)."`

@@ -70,6 +70,7 @@ var requiredExposed = []string{
 	"Retry-After",               // when to open /refreshes again after a 503
 	"X-Snowplow-Refreshes-Max-Bytes",
 	"X-Snowplow-Refreshes-Max-Entries",
+	"X-Snowplow-Refreshes-Accepts",
 	"Age", // how old the oldest kept response in an answer is
 }
 

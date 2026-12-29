@@ -18,7 +18,7 @@ provenance"). The tests named in each section are the proof.
 
 ```
 GET /capabilities
-200 {"capabilities":["call.dryRun","call.fieldValidation","call.olderResponse","call.provenance","call.raw","call.read.inline"]}
+200 {"capabilities":["call.dryRun","call.fieldValidation","call.olderResponse","call.provenance","call.raw","call.read.inline","refreshes.key"]}
 ```
 
 Send the header, and stop POSTing the `AuditRecord` CR, only where

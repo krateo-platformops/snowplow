@@ -72,23 +72,38 @@ func seedPanelsClient(t *testing.T, names []string) *dynamicfake.FakeDynamicClie
 
 	crbGVR := schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterrolebindings"}
 	crGVR := schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterroles"}
-	scheme := runtime.NewScheme()
-	_ = rbacv1.AddToScheme(scheme)
+	scheme := runtime.NewScheme() // no typed RBAC in it: the objects are unstructured, as below
 	listKinds := map[schema.GroupVersionResource]string{
 		crbGVR: "ClusterRoleBindingList",
 		crGVR:  "ClusterRoleList",
 		{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "rolebindings"}: "RoleBindingList",
 		{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles"}:        "RoleList",
 		panelGVR: "PanelList",
+		// a kind that no test lists unless it says so (refreshes_key_test.go)
+		{Group: panelGVR.Group, Version: panelGVR.Version, Resource: "things"}: "ThingList",
 	}
 	rule := []rbacv1.PolicyRule{{Verbs: []string{"get", "list"}, APIGroups: []string{panelGVR.Group}, Resources: []string{panelGVR.Resource}}}
-	seed := []runtime.Object{
-		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "panel-reader"}, Rules: rule},
+	var seed []runtime.Object
+	for _, typed := range []runtime.Object{
+		&rbacv1.ClusterRole{
+			TypeMeta:   metav1.TypeMeta{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "ClusterRole"},
+			ObjectMeta: metav1.ObjectMeta{Name: "panel-reader"},
+			Rules:      rule,
+		},
 		&rbacv1.ClusterRoleBinding{
+			TypeMeta:   metav1.TypeMeta{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "ClusterRoleBinding"},
 			ObjectMeta: metav1.ObjectMeta{Name: "devs-bind", UID: types.UID("uid-devs")},
 			Subjects:   []rbacv1.Subject{{Kind: "Group", Name: "devs"}},
 			RoleRef:    rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "panel-reader"},
 		},
+	} {
+		// Unstructured, as a dynamic client gets them: of a typed object the fake sends a
+		// typed DELETED event, which the informer drops.
+		raw, err := runtime.DefaultUnstructuredConverter.ToUnstructured(typed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seed = append(seed, &unstructured.Unstructured{Object: raw})
 	}
 	for _, n := range names {
 		seed = append(seed, &unstructured.Unstructured{Object: map[string]any{
@@ -210,6 +225,7 @@ func subParamForNames(t *testing.T, names []string) string {
 // wireFrame is one `event: refresh` frame read off the response body.
 type wireFrame struct {
 	key string
+	on  string // the key the stream is on for the part, "none", or "" where the event has no second word
 	at  time.Time
 }
 
@@ -244,7 +260,8 @@ func openArmedStreamSub(t *testing.T, base, sub string, keys []string) (<-chan w
 			case line == "event: refresh":
 				inRefresh = true
 			case inRefresh && strings.HasPrefix(line, "data: "):
-				frames <- wireFrame{key: strings.TrimPrefix(line, "data: "), at: time.Now()}
+				key, on, _ := strings.Cut(strings.TrimPrefix(line, "data: "), " ")
+				frames <- wireFrame{key: key, on: on, at: time.Now()}
 				inRefresh = false
 			case line == "":
 				inRefresh = false

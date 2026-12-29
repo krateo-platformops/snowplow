@@ -190,7 +190,7 @@ func TestRefreshesLimit_TheLongestNamesFit(t *testing.T) {
 		set[i] = subRequest{
 			Class: "widgetContent", Group: strings.Repeat("g", 253-1-63), Version: strings.Repeat("v", 63),
 			Resource: strings.Repeat("r", 63), Namespace: strings.Repeat("n", 63), Name: strings.Repeat("x", 253),
-			PerPage: 1_000_000, Page: 1_000_000, Held: strings.Repeat("a", 64),
+			PerPage: 1_000_000, Page: 1_000_000, Held: cache.ContentDigest(nil), Key: echoedKey(strings.Repeat("a", 64)),
 			Extras: map[string]any{"e": strings.Repeat("e", 128-len(`"e":""`))},
 		}
 	}
@@ -211,7 +211,7 @@ func TestRefreshesLimit_ManyEmptyEntriesTakeNoMemory(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/refreshes", strings.NewReader(payload))
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	_, _, _, err := validateSubscription(req)
+	_, err := validateSubscription(req)
 	runtime.ReadMemStats(&after)
 	if want := "subscription too large: more than 512 entries"; err == nil || err.Error() != want {
 		t.Fatalf("RED: %v, want %s", err, want)
