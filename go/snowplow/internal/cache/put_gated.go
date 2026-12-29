@@ -97,7 +97,7 @@ func (c *ResolvedCacheStore) ReplaceResolvedIfGenRefresh(ctx context.Context, v 
 // apistage class, and key must be the key those Inputs compute. So a resolve
 // output — whose Inputs carry its own class (restactions, widgets,
 // widgetContent, raFullList) and whose key folds its identity — can never be
-// written through it.
+// written through it. It also refuses a copy of a type that is gone (gone_type.go).
 func (c *ResolvedCacheStore) PutContentIfGen(ctx context.Context, key string, entry *ResolvedEntry, capturedGen uint64) bool {
 	if entry == nil || entry.Inputs == nil || !isContentCellKey(key, *entry.Inputs) {
 		return false
@@ -106,6 +106,10 @@ func (c *ResolvedCacheStore) PutContentIfGen(ctx context.Context, key string, en
 	// reaches this method directly, so it says so itself). putIfGen runs the
 	// store's admission as well (#1233).
 	if Inert(ctx) {
+		return false
+	}
+	// A fill that ends after its type was taken away must not bring the copy back.
+	if contentTypeGone(entry.Inputs) {
 		return false
 	}
 	return c.putIfGen(ctx, key, entry, capturedGen)

@@ -54,6 +54,7 @@ import (
 	"log/slog"
 
 	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
+	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/frontendconfig"
 	"github.com/krateo-platformops/snowplow/internal/objects"
 	corev1 "k8s.io/api/core/v1"
@@ -240,6 +241,7 @@ func listNavigationRootsFromConfigMap(ctx context.Context, dynCli k8sdynamic.Int
 	// cache key.
 	out := make([]navigationRoot, 0, len(refs))
 	for _, ref := range refs {
+		readSeq := cache.DepGenEpochNow() // before the read, see navigationRoot
 		got := objects.Get(ctx, ref)
 		if got.Err != nil {
 			log.WarnContext(ctx, "phase1.roots.root_fetch_failed",
@@ -254,7 +256,7 @@ func listNavigationRootsFromConfigMap(ctx context.Context, dynCli k8sdynamic.Int
 		if got.Unstructured == nil {
 			continue
 		}
-		out = append(out, navigationRoot{Root: got.Unstructured, GVR: got.GVR})
+		out = append(out, navigationRoot{Root: got.Unstructured, GVR: got.GVR, ReadSeq: readSeq})
 	}
 
 	if len(out) == 0 {

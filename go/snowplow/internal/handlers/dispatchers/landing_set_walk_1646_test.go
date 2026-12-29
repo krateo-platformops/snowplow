@@ -11,6 +11,7 @@ import (
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/endpoints"
+	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/objects"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets"
 	"k8s.io/client-go/rest"
@@ -29,7 +30,7 @@ func TestW1646_WalkRootRecordsTheRoot_DescendRecordsEveryDeclaredEdge_VisitedOrN
 	root := l1646Widget("the-root")
 	// The resolve may fail here (no cluster); the harvest precedes it, and the
 	// stamps are all this test reads.
-	_ = w.walkRoot(ctx, root, h1WidgetGVR)
+	_ = w.walkRoot(ctx, navigationRoot{Root: root, GVR: h1WidgetGVR})
 	roots := h.roots()
 	if len(roots) != 1 || roots[0].Name != "the-root" || roots[0].Namespace != h1NS || roots[0].GVR != h1WidgetGVR {
 		t.Fatalf("roots = %+v", roots)
@@ -62,7 +63,7 @@ func TestW1646_WalkRootRecordsTheRoot_DescendRecordsEveryDeclaredEdge_VisitedOrN
 	}
 
 	// The same root entered twice (a re-walk) is one root.
-	_ = w.walkRoot(ctx, root, h1WidgetGVR)
+	_ = w.walkRoot(ctx, navigationRoot{Root: root, GVR: h1WidgetGVR})
 	if len(h.roots()) != 1 {
 		t.Fatalf("a re-walked root is recorded once, got %d", len(h.roots()))
 	}
@@ -87,10 +88,10 @@ func TestW1646_TheWalkRecordsNavDeclaredFromTheResolvedOutput(t *testing.T) {
 	plain.SetName("a-plain")
 	// The walk resolves under an endpoint-carrying ctx (withPhase1SAContext in production).
 	ctx := xcontext.BuildContext(context.Background(), xcontext.WithUserConfig(endpoints.Endpoint{ServerURL: "https://kube.invalid"}))
-	if err := w.walk(ctx, nav, h1WidgetGVR, 1, unpaginatedPrewarm); err != nil {
+	if err := w.walk(ctx, nav, h1WidgetGVR, cache.DepGenEpochNow(), 1, unpaginatedPrewarm); err != nil {
 		t.Fatalf("walk nav: %v", err)
 	}
-	if err := w.walk(ctx, plain, h1WidgetGVR, 1, unpaginatedPrewarm); err != nil {
+	if err := w.walk(ctx, plain, h1WidgetGVR, cache.DepGenEpochNow(), 1, unpaginatedPrewarm); err != nil {
 		t.Fatalf("walk plain: %v", err)
 	}
 	if !l1646Unit(t, h, "a-nav").DeclaresNav {

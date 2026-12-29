@@ -708,14 +708,24 @@ handler into its retry policy, and treat 404 as terminal when it is set. Keep th
 possible: a single boolean keyed by widget id is enough, and it lets the retry policy stay ignorant
 of the transport. Failing fast also shows the not-found state in ~0 s instead of ~4.9 s.
 
-**An answer that leaves the cache because of its age (TTL, max-age) leaves silently, and clients must not expect frames from it.**
-That is a freshness decision about snowplow's cache, not a fact about the data: the
-object still exists and the body the browser holds is still valid. The next event comes after a read has stored the answer again,
-or when the stream opens again. An answer that a page watches and that has to go
-for want of memory is announced (#1887), and so is one that may no longer be stored: refetch as for any other event. A refresh that fails
-deterministically for a NON-404 reason is not a deletion either: since #547 it evicts nothing
-(the 1.12.6 drop-point eviction is retired) and publishes nothing — the cell stays resident and
-KNOWN-STALE, pinned silent by snowplow's S1d drop-point test.
+**An answer that snowplow removes from its store also publishes a frame**, if a page is armed for
+it: for its age, for lack of room, because it may no longer be stored, or because it can no longer be
+refreshed. It is the same frame as for a change, without content: for a part sent with `key`, the key
+that you sent and the one the stream is on (§2.7). The refetch is answered like any first read. The
+object usually still exists. If its source fails at that moment, the refetch gets that error.
+
+Most answers never leave for their age. Only one whose last refresh failed, or whose changes
+snowplow cannot follow completely, has a limit: past an hour it leaves when something reads it, and
+past a day also in snowplow's regular pass, without a read. One with a lifetime of its own (such as
+`krateo.io/external-cache-ttl-seconds`, §2.7) leaves when something reads it after that.
+
+**A page can get two frames for one part close together**, for example when its key changes and the
+answer under the old key is removed as well. Treat the second like any other: it costs one more
+refetch at most.
+
+A refresh that fails deterministically for a NON-404 reason is not a deletion: since #547 it evicts
+nothing (the 1.12.6 drop-point eviction is retired) and publishes nothing — the cell stays resident
+and KNOWN-STALE, pinned silent by snowplow's S1d drop-point test.
 
 **A known-stale cell heals on the next read (#547).** When any client reads a known-stale cell
 (its last refresh failed), snowplow serves the cached body and revalidates it in the background

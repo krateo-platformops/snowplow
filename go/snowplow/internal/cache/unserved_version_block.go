@@ -58,9 +58,10 @@ import (
 // crdServedKey identifies one CRD by the coordinates a GVR carries.
 type crdServedKey struct{ group, resource string }
 
-// recordServedVersions remembers the CRD's current served set and lifts the
-// block on every version in it. Runs on the CRD-lifecycle worker for every ADD
-// and UPDATE, before any fingerprint gate.
+// recordServedVersions remembers the CRD's current served set, lifts the
+// block on every version in it and notes that none of them is gone
+// (gone_type.go). Runs on the CRD-lifecycle worker for every ADD and UPDATE,
+// before any fingerprint gate.
 //
 // An empty served set FORGETS the record instead of storing "serves nothing":
 // crdServedGVRs returns nil both for a CRD that serves no version and for one
@@ -85,6 +86,7 @@ func (c *crdDiscovery) recordServedVersions(u *unstructured.Unstructured) {
 	}
 	c.servedVersions.Store(key, set)
 	Global().unblockServedVersions(served)
+	Deps().typesServed(served)
 }
 
 // forgetServedVersions drops the CRD's served-set record on DELETE. A refusal

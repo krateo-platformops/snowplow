@@ -24,7 +24,7 @@ One tag ships everything. This monorepo has a single version line: the app image
    followed).
 
    ```sh
-   git tag 1.9.1 && git push origin 1.9.1
+   git tag X.Y.Z && git push origin X.Y.Z
    ```
 
 3. **CI builds and publishes**, no manual steps:
@@ -62,5 +62,6 @@ cross-repo CRD publish job is gone with the monorepo fold. If you change
 
 ## Docs
 
-`docs/llms.txt` pins this bundle to the release tag — update the pin (and
-[log](./log.md), when the release is notable, as a fragment under `go/snowplow/docs/log.d/`; `log.md` itself is static) as part of the release PR.
+`docs/llms.txt` names no version: its files are read at the tag you run. When a
+release is notable, add a fragment under `go/snowplow/docs/log.d/` in the release PR.
+[log](./log.md) itself is static.

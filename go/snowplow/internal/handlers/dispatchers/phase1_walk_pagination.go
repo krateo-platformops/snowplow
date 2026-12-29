@@ -403,6 +403,7 @@ func iterateApiRefPages(
 			Resource:   gvr.Resource,
 			APIVersion: gvr.GroupVersion().String(),
 		}
+		readSeq := cache.DepGenEpochNow() // before the read, see phase1Walker.walk
 		got := paginationFetchPageFn(ctx, ref)
 		if got.Err != nil {
 			log.WarnContext(ctx, "phase1.walk.apiref_pagination.fetch_failed",
@@ -444,7 +445,9 @@ func iterateApiRefPages(
 		// a cell it will not fill) and no Put below.
 		storePage := cursor == ""
 		if wcKey != "" && storePage {
-			resolveCtx = cache.WithL1KeyContext(resolveCtx, wcKey)
+			resolveCtx = cache.WithL1KeyContextFromEpoch(resolveCtx, wcKey, cache.DepGenEpochNow(), cache.DepKey{
+				GVR: gvr, Namespace: ns, Name: name})
+			cache.NoteContentAsOf(resolveCtx, gvr, ns, name, readSeq)
 			// #890/#893 — at the drain's end, a page cell that was not stored
 			// leaves no edges behind. Deferred to the function (not the
 			// iteration): a later release only strips later, never wrongly.
@@ -562,13 +565,14 @@ func iterateApiRefPages(
 			// reachable widget-CR count, not re-walks.
 			bumpPrewarmUnitsPlanned(1)
 
+			childReadSeq := cache.DepGenEpochNow() // before the read, see phase1Walker.walk
 			childGot := objects.Get(ctx, childRef)
 			if childGot.Err != nil || childGot.Unstructured == nil {
 				continue
 			}
 			// #966 — the SAME child entry as the page-1 children loop
 			// (descendChildren): walkChild owns the child's pagination.
-			_ = w.walkChild(ctx, child, childGot, depth)
+			_ = w.walkChild(ctx, child, childGot, childReadSeq, depth)
 		}
 
 		// Decide whether to continue. The resolver's

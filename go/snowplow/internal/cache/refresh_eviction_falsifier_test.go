@@ -8,8 +8,8 @@
 //
 //	S1c — no subscriber armed ⇒ a DELETE eviction publishes nothing and the
 //	      broadcaster counters stay flat (the bench/cleanup zero-cost claim).
-//	S1d — a TTL eviction (resolved.go Get, the TTLOverride/max-age site) emits
-//	      NOTHING to an armed subscriber, and memory pressure spares its cell
+//	S1d — a TTL eviction tells an armed subscriber once (too_old_told_test.go has
+//	      the rest of that rule), and memory pressure spares its cell
 //	      (#1887; the rest of that rule: watched_cells_1887_test.go).
 //	S12 — MEASURED per-entry cost of the hub's reverse index at N subscribers
 //	      × M keys (heap delta, not an estimate; design §6.3 takes this number).
@@ -85,9 +85,9 @@ func TestRefreshEviction_S1c_NoSubscriber_PublishesNothing(t *testing.T) {
 	}
 }
 
-// --- S1d — TTL and LRU evictions stay silent ----------------------------------
+// --- S1d — a TTL eviction is told once, a spared cell and a non-404 drop are not ---
 
-func TestRefreshEviction_S1d_TTLAndLRU_Silent(t *testing.T) {
+func TestRefreshEviction_S1d_TTLToldOnceLRUSpared(t *testing.T) {
 	// #1233: this test writes the store under a complete snapshot.
 	CompleteRBACSnapshotForTest(t)
 	gvr := gvrFlexes()
@@ -107,12 +107,13 @@ func TestRefreshEviction_S1d_TTLAndLRU_Silent(t *testing.T) {
 		if st := store.Stats(); st.EvictTTLTotal != 1 {
 			t.Fatalf("S1d precondition: evict_ttl_total=%d want 1", st.EvictTTLTotal)
 		}
-		if got, ok := drainOne(t, ch, 150*time.Millisecond); ok {
-			t.Fatalf("S1d RED: a TTL eviction published %q to an armed subscriber — resolved.go's Get "+
-				"eviction site must stay silent (a periodic refetch storm otherwise)", got)
+		if got, ok := drainOne(t, ch, 2*time.Second); !ok || got != key {
+			t.Fatalf("S1d RED: a TTL eviction told an armed subscriber %q (ok=%v), want %q: its dependency "+
+				"records went with it", got, ok, key)
 		}
-		if _, del, _, _ := RefreshBroadcasterCounters(); del != 0 {
-			t.Fatalf("S1d RED: delivered=%d after a TTL eviction, want 0", del)
+		store.Get(key)
+		if got, ok := drainOne(t, ch, 150*time.Millisecond); ok {
+			t.Fatalf("S1d RED: a read of the absent cell published %q again", got)
 		}
 	})
 
@@ -140,8 +141,8 @@ func TestRefreshEviction_S1d_TTLAndLRU_Silent(t *testing.T) {
 
 	t.Run("probe-delete-delivers", func(t *testing.T) {
 		// Panic probe — the same armed subscriber DOES hear a DELETE
-		// eviction, so the silence above is a property of the TTL/LRU
-		// sites, not of a dead sink.
+		// eviction, so the silence above is a property of the spared
+		// cell, not of a dead sink.
 		d, store := evictionHarness(t, 100, time.Hour)
 		const key = "L1_s1d_probe"
 		putSelf(store, d, key, gvr, "ns", "probe")

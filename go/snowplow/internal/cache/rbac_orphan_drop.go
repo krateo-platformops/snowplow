@@ -305,14 +305,17 @@ var orphanSnapshotHoldObserver func(nanos int64)
 // never sets it.
 var orphanSnapshotBetweenChunks func(bookmark string)
 
-// evictOrphan removes key's cell iff the live entry is still want.
+// evictOrphan removes key's cell iff the live entry is still want. A page that watches it
+// is told that it left. A connection whose own key moved is told of that too (#819), so it
+// can get two frames for this key: one more refetch at most.
 func (c *ResolvedCacheStore) evictOrphan(key string, want *ResolvedEntry) bool {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlockAndTell()
 	el, ok := c.index[key]
 	if !ok || el.Value.(*lruItem).entry != want {
 		return false
 	}
+	c.tellIfWatchedLocked(key)
 	c.removeElementLocked(el, absenceEvicted)
 	c.orphanDropTotal.Add(1)
 	return true
