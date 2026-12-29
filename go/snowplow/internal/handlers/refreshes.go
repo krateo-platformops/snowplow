@@ -59,9 +59,10 @@ import (
 )
 
 const (
-	// refreshHeartbeatInterval keeps intermediaries from idling the
-	// connection and lets the client detect a dead link. 20s beats the
-	// server IdleTimeout (30s, main.go:905) with margin. It is the stream's
+	// refreshHeartbeatInterval keeps intermediaries (gateway, proxies) from
+	// closing a quiet stream and lets the client detect a dead link. The
+	// server's own IdleTimeout does not matter here: Go applies it between
+	// requests, and an open stream is a running request. It is the stream's
 	// liveness contract (cache.RefreshLivenessInterval), shared with the
 	// write deadline below and the broadcaster's pending-drain stall bound.
 	refreshHeartbeatInterval = cache.RefreshLivenessInterval

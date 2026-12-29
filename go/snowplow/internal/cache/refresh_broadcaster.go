@@ -154,7 +154,7 @@ const (
 	// and the pending-drain stall bound (a subscriber whose consumer made no
 	// progress for it is force-resynced, #484). One interval, not three
 	// knobs: each is "the client did not keep up with the stream's own
-	// heartbeat". 20s beats the server IdleTimeout (30s) with margin.
+	// heartbeat".
 	RefreshLivenessInterval = 20 * time.Second
 )
 
