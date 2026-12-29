@@ -10,8 +10,10 @@ package dispatchers
 //   T1  that truncated result is NOT stored. Stored, it would hand the
 //       refresher a cell whose re-resolve — once the Secret exists — runs the
 //       whole sequence with the stored extras.
-//   T2  with the Secret present, a background (refresher) re-resolve of the
-//       same RESTAction sends 0 writes (rule 1), and the next customer /call
+//   T2  with the Secret present, a background re-resolve of the same RESTAction
+//       gets to the DELETE and does not send it (rule 1): by the seed, which reads
+//       the provider first, and by the refresher, which asks no third party
+//       (refresh_not_asked_test.go). The next customer /call
 //       sends the DELETE exactly once (a real user request).
 //
 // Since the review (F1) the general rule covers this case: a RESTAction that
@@ -20,8 +22,11 @@ package dispatchers
 // ResolveWithFailure → T1 RED (the truncated cell is stored).
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/krateo-platformops/plumbing/kubeutil"
@@ -107,15 +112,30 @@ func TestIssue903_T1_T2_TruncatedBeforeAWriteIsNeverStored(t *testing.T) {
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(e.ra.Object, &cr); err != nil {
 		t.Fatalf("PRE: %v", err)
 	}
-	bg := refresherResolveCtx(c681A.ctx())
-	restactionsapi.Resolve(bg, restactionsapi.ResolveOptions{
-		RC: &rest.Config{Host: e.user.URL}, AuthnNS: c681AuthnNS, Items: cr.Spec.API,
-		RESTActionNamespace: h1NS, RESTActionName: c681RA})
-	if up.count(http.MethodGet) < 1 {
-		t.Fatal("PRE (non-vacuity): the background re-resolve never read the provider")
-	}
-	if n := up.writes(); n != 0 {
-		t.Fatalf("#903 RED (T2): a background re-resolve sent %d write(s) once the Secret existed", n)
+	for _, c := range []struct {
+		driver string
+		ctx    context.Context
+		reads  int
+		server string // what the read stage leaves under its errorKey
+	}{
+		{"seed", cache.WithBackgroundResolveOrigin(c681A.ctx(), cache.BackgroundOriginCohortSeed), 1, "null"},
+		{"refresher", refresherResolveCtx(c681A.ctx()), 0, "not asked"},
+	} {
+		before := up.count(http.MethodGet)
+		dict := restactionsapi.Resolve(c.ctx, restactionsapi.ResolveOptions{
+			RC: &rest.Config{Host: e.user.URL}, AuthnNS: c681AuthnNS, Items: cr.Spec.API,
+			RESTActionNamespace: h1NS, RESTActionName: c681RA})
+		read, _ := json.Marshal(dict["serverErr"])
+		if n := up.count(http.MethodGet) - before; n != c.reads || !strings.Contains(string(read), c.server) {
+			t.Fatalf("PRE (non-vacuity): the %s must get past the endpoint Secret with %d read(s) of the provider, got %d (serverErr=%s)",
+				c.driver, c.reads, n, read)
+		}
+		if n := up.writes(); n != 0 {
+			t.Fatalf("#903 RED (T2): a background re-resolve (%s) sent %d write(s) once the Secret existed", c.driver, n)
+		}
+		if refused, _ := json.Marshal(dict["removeErr"]); !strings.Contains(string(refused), "background work never writes") {
+			t.Fatalf("#903 RED (T2): the %s must get to the DELETE and refuse it as a write, got %s", c.driver, refused)
+		}
 	}
 
 	// A real user request sends it exactly once.

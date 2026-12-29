@@ -145,8 +145,9 @@ func TestIssue1288_N4_AnExportsRefusedWritesAreNotExecutedNotErrorNorSkipped(t *
 }
 
 func TestIssue1288_N5_ABackgroundResolvesRefusedWritesAreNotExecuted(t *testing.T) {
-	n1288RefusedLifecycle(t, "a refresher resolve", func(ctx context.Context) context.Context {
-		return cache.WithBackgroundResolveOrigin(ctx, cache.BackgroundOriginRefresher)
+	// The seed: the refresher asks no other host, so its read stage has no answer.
+	n1288RefusedLifecycle(t, "a seed", func(ctx context.Context) context.Context {
+		return cache.WithBackgroundResolveOrigin(ctx, cache.BackgroundOriginCohortSeed)
 	})
 }
 
@@ -221,14 +222,14 @@ func TestIssue1288_N6_TheClassIsAPropertyOfTheReason(t *testing.T) {
 	}
 }
 
-// n1288Marks is the export and the refresher mode, each a non-customer resolve.
+// n1288Marks is the export and the seed, each a non-customer resolve.
 var n1288Marks = []struct {
 	name string
 	mark func(context.Context) context.Context
 }{
 	{"export", cache.WithExportRead},
-	{"refresher", func(ctx context.Context) context.Context {
-		return cache.WithBackgroundResolveOrigin(ctx, cache.BackgroundOriginRefresher)
+	{"seed", func(ctx context.Context) context.Context {
+		return cache.WithBackgroundResolveOrigin(ctx, cache.BackgroundOriginCohortSeed)
 	}},
 }
 

@@ -245,6 +245,9 @@ func httpFetchConverting(ctx context.Context, opts httpcall.RequestOptions, conv
 	// unchanged, so this branch is a no-op and the outbound path stays
 	// byte-identical. The existing shortid X-Krateo-TraceId header set
 	// above is UNTOUCHED — both correlation ids ride the same request.
+	if outsideReadFrom(ctx) != nil {
+		cli.Transport = withoutWhoAsks{cli.Transport} // external_response_kept.go
+	}
 	// The span of a call to a named endpoint shows its origin only.
 	if targetsOwnCluster(ctx) {
 		cli.Transport = tracing.WrapTransport(cli.Transport)

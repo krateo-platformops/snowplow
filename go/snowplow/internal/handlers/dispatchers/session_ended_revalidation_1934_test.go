@@ -69,6 +69,7 @@ func s1934SharedStaleCell(t *testing.T, h *k547Harness, first, second context.Co
 		t.Fatal("PRE: the shared cell is not known-stale")
 	}
 	k547WaitFor(t, 5*time.Second, "queue drained", func() bool { return k547Stat("queue_depth") == 0 })
+	h.endRefresherRetry(key)
 	return key
 }
 

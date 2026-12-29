@@ -85,6 +85,9 @@ type PutVerdict struct {
 	// requester (ExternalTouchedSink.OnlyThirdParty), the only one the external-TTL
 	// opt-in may turn into a store.
 	thirdPartyOnly bool
+	// notAsked: the refresher left out a call of a third party, so the result lacks what
+	// that call would have brought. Not even the opt-in stores it.
+	notAsked bool
 }
 
 // Store reports whether the verdict allows the Put.
@@ -110,13 +113,13 @@ func (v PutVerdict) ExternalTTL() bool { return v.externalTTL }
 // (krateo.io/external-cache-ttl-seconds): a verdict whose ONLY reason to decline
 // is a genuine external touch becomes a store with ExternalTTL. Every other
 // verdict — a declared write (#915), the requester's identity in the body
-// (#1795), a stage error, a store — is returned unchanged.
+// (#1795), a stage error, a store, a third party that was not asked — is returned unchanged.
 //
 // Only a touch that carried nothing of the requester qualifies (#1221). The store
 // is shared by everyone who derives the key, and a partial RBAC snapshot can give
 // two identities one key, so a body that depends on who asked must stay declined.
 func (v PutVerdict) WithExternalTTL(optedIn bool) PutVerdict {
-	if optedIn && v.reason == PutReasonExternal && v.decision == PutDeclinePermanent && v.thirdPartyOnly {
+	if optedIn && v.reason == PutReasonExternal && v.decision == PutDeclinePermanent && v.thirdPartyOnly && !v.notAsked {
 		return PutVerdict{decision: PutStore, reason: PutReasonExternal, externalTTL: true}
 	}
 	return v
@@ -173,7 +176,7 @@ func PutGateVerdict(g PutGateSinks, class string) PutVerdict {
 		// this decline does not prove THAT cell unstorable (StorableUnderExternalTTL).
 		return PutVerdict{decision: d, reason: PutReasonStageError, thirdPartyOnly: external > 0 && g.External.OnlyThirdParty()}
 	case external > 0:
-		return PutVerdict{decision: PutDeclinePermanent, reason: PutReasonExternal, thirdPartyOnly: g.External.OnlyThirdParty()}
+		return PutVerdict{decision: PutDeclinePermanent, reason: PutReasonExternal, thirdPartyOnly: g.External.OnlyThirdParty(), notAsked: g.External.NotAsked()}
 	}
 	return PutVerdict{decision: PutStore, denialOnly: g.Stage.Count() > 0}
 }

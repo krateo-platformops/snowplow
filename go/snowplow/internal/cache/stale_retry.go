@@ -66,7 +66,7 @@ const (
 type StaleRetrySource uint8
 
 const (
-	StaleRetryBackground StaleRetrySource = iota // the identity-free shell's background revalidation
+	StaleRetryBackground StaleRetrySource = iota // the refresher's own (refresh_retry.go)
 	StaleRetryDemand                             // an identity-bound cell's demand revalidation
 	StaleRetryDebt                               // a D2 debt's refill or dependent replace
 	staleRetrySources
@@ -197,6 +197,23 @@ func StaleRetryFailed(key string, kind StaleRetryOutcome, dur time.Duration, spe
 	}
 	staleRetryMu.Lock()
 	defer staleRetryMu.Unlock()
+	staleRetryFailedLocked(key, kind, dur, spec)
+}
+
+// staleRetryOpen is StaleRetryFailed that leaves a chain alone which is scheduled or
+// running and still retries the cell.
+func staleRetryOpen(key string, kind StaleRetryOutcome, dur time.Duration, spec StaleRetrySpec) {
+	staleRetryMu.Lock()
+	defer staleRetryMu.Unlock()
+	if c := staleRetryChains[key]; c != nil && !c.abandoned {
+		if stale, _ := c.spec.StillStale(); stale {
+			return
+		}
+	}
+	staleRetryFailedLocked(key, kind, dur, spec)
+}
+
+func staleRetryFailedLocked(key string, kind StaleRetryOutcome, dur time.Duration, spec StaleRetrySpec) {
 	c := staleRetryChains[key]
 	if c != nil && !c.abandoned {
 		c.spec = spec
@@ -567,11 +584,13 @@ func (s StaleRetryStats) StaleRetryTotalFor(kind StaleRetryOutcome, src StaleRet
 	return s.Retries[kind-1][src]
 }
 
-// StaleRetryChainOpen reports whether key has a chain that is scheduled or
-// running (not abandoned).
-func StaleRetryChainOpen(key string) bool {
-	open, abandoned := StaleRetryChainOpenForTest(key)
-	return open && !abandoned
+// StaleRetryHolds reports whether key has a chain of src that is scheduled or running
+// (not abandoned).
+func StaleRetryHolds(key string, src StaleRetrySource) bool {
+	staleRetryMu.Lock()
+	defer staleRetryMu.Unlock()
+	c := staleRetryChains[key]
+	return c != nil && !c.abandoned && c.spec.Source == src
 }
 
 // StaleRetryChainOpenForTest reports whether key has a chain (abandoned or not).

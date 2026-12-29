@@ -159,6 +159,13 @@ func answerBoundFrom(ctx context.Context) int64 {
 	return math.MaxInt64
 }
 
+// fitsAnswerBound: an answer with the text dat, in JSON, would be used if it arrived now.
+func fitsAnswerBound(dat []byte) bool {
+	var size textSize
+	size.add(dat)
+	return size.asJSON() <= answerBound()
+}
+
 // boundedAnswer is r until the text read needs more than bound.
 func boundedAnswer(r io.Reader, bound int64) io.Reader {
 	return &answerReader{r: r, bound: bound}

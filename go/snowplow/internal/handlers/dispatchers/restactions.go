@@ -273,7 +273,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	// #1646 — a build of THIS key already in flight is waited for, then the
 	// lookup below finds its cell (see build_flight.go).
 	joinable := joinableRequest(req, demand, cacheHandle, cacheInputs, cacheKey)
-	joined := awaitInFlightBuild(req.Context(), joinable, cacheKey)
+	joined := awaitInFlightBuild(api.WithOlderResponses(req.Context(), req.Header), joinable, cacheKey)
 	defer joined.endPromoted() // a claim this call took over ends with the call, hit or not
 	if !demand && cacheHandle != nil && serveFromCacheEligible(cacheInputs) {
 		var entry *cache.ResolvedEntry
@@ -351,7 +351,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	// was stored: on a resolve error, or when the Put-gate chain below has
 	// decided (accepted, declined or refused). The defer is the safety net for
 	// every other exit.
-	endBuild := leadBuild(joinable, joined, cacheKey)
+	endBuild, _ := leadBuild(joinable, joined, cacheKey)
 	defer endBuild()
 
 	// #189 — capture the cache key's generation BEFORE the resolve below. If the
@@ -384,7 +384,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		return
 	}
 
-	ctx := xcontext.BuildContext(req.Context())
+	ctx := xcontext.BuildContext(withFlightNotice(api.WithOlderResponses(req.Context(), req.Header), cacheKey))
 	// Part 1 (#268/#269) — the SA-credential ATTACH is REMOVED. Ship 0.30.166 put
 	// the SA endpoint + *rest.Config on THIS per-user ctx
 	// (WithInternalEndpoint/WithInternalRESTConfig) for a TLS-CA reason; that made
@@ -524,6 +524,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		ReadsComplete: &readsComplete,
 	})
 	wri.Header().Set(util.HeaderStageOutcomes, outcomes.HeaderValue())
+	api.StampAge(ctx, wri.Header(), 0) // how old its oldest kept response is, if one was used
 	// #1705 — an answer that failed, or whose reads the client's leaving may have
 	// cut, ends here. A complete one goes on (#2024, below the encoding).
 	if (err != nil || !readsComplete) && answerClientGone(ctx, req, wri, serve) {

@@ -359,6 +359,12 @@ here is load-bearing:
    - **external touch** (permanent, `external_touched`) — a resolve that reached a genuine
      external endpoint (`httpFetchAllowingNonJSON`, ADR 0006) has **no dep edge to invalidate
      it**, so the Put is declined and every `/call` re-fetches live (`external_touched_sink.go`).
+     The refresher does not even ask a third party (a server that a RESTAction names with
+     `endpointRef`, inside the cluster or not, on the endpoint's own credential, no requester
+     bearer): it could not store the answer (`api/refresh_not_asked.go`). The touch is recorded as
+     if it had asked. So the prior cell goes at once, whatever that server would say, the open
+     page is told, and the next read asks the server and arms nothing (or gets the kept response,
+     where its `Cache-Control` says so: below).
      *Exception:* a widget annotated `krateo.io/external-cache-ttl-seconds: <n>` opts into a
      bounded-staleness Put with `TTLOverride = min(n, 120s)` (`external_ttl.go`) — general
      opt-in, no hardcoded widget names; it applies to this reason ALONE, never to a declared
@@ -366,6 +372,17 @@ here is load-bearing:
      (#1221): a named endpoint's own credential, with no requester bearer. A stage dialled as
      the requester, `exportJwt` and the self-loopback all stay declined, even beside a
      third-party stage.
+     A stored answer isn't ended by a write, so the annotation doesn't belong on a widget that
+     shows what a person has just changed.
+     The service's *response* is kept (`api/external_response_kept.go`), under the exact request
+     and the version of the endpoint's Secret, within the byte budget of the conversion memo, for
+     one hour at most, or until the service refuses that Secret or a write with it goes through
+     this copy of snowplow. Only a `/call` whose `Cache-Control` says `max-stale` (use it at once) or
+     `stale-if-error` (use it when the service fails) gets one; `Age` then says how old it is, and
+     that answer is not stored. An annotated widget is the exception: a `max-stale` read takes a
+     response younger than the annotation as fresh and stores the answer for the rest of that time.
+     A build that asks a service doesn't hold up a `max-stale` read of the same key
+     (`build_flight.go`).
 
    A seed / refresher `SeedResolveMemo` hit (`apiref.Resolve`) replays the producing resolve's
    Put-gate inputs (`put_gate_effects.go`) onto the hitter's sinks, so a memo-served body gets
@@ -642,7 +659,7 @@ went blind at the moment the user started seeing stale data (#547 trace). The se
   deadline, never blocking the response (`dispatchers/demand_revalidate.go`). Its accepted
   write ends the known-stale state, settles the revalidation (no #740 rerun, #884) and publishes
   over SSE. If it fails, the body keeps being served and
-  counted and the next read or change retries — never an eviction (owner ruling, #547). A key
+  counted and the next read or change retries, and the viewer-gated chain while a page shows it (#740) — never an eviction (owner ruling, #547). A key
   suppressed because no refresh can replace its cell (unsupported kind, external-TTL cell, #1262)
   starts NO demand revalidation, and the skip is
   counted (`known_stale_revalidation_skipped_total`, team ruling);

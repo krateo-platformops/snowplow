@@ -10,7 +10,9 @@
 // THE RULE EVERYTHING BELOW FOLLOWS (owner, 2026-11-15): no reader gets a
 // worse outcome than its own call would have given it — the same answer, no
 // later — and snowplow never sends upstream work it would not have sent
-// without sharing.
+// without sharing. Since the owner's ruling of 2026-12-27 "the same answer" has one
+// exception: a read that says an older response will do (external_response_kept.go).
+// It sends nothing, so it is never here.
 //
 // WHAT IS SHARED: ONE REQUEST ON THE WIRE, and nothing above it. The sharing is
 // a transport (externalWire) installed under credhttp.Send, outermost on the
@@ -57,11 +59,15 @@
 //   - "Still waiting": once its starter has left (its budget ran out, its
 //     client disconnected, its connect was cut), nobody new joins. Readers
 //     already waiting on it stay, unaffected.
+//   - After a write (since 2026-12-29): a reader that comes when a write through
+//     snowplow with its endpoint's Secret has ended joins no request that was
+//     sent before that end: the answer can be from before the write. It sends
+//     its own, which later readers join. Which requests count as writes:
+//     noteWritten (external_response_kept.go).
 //   - Besides the rule: a reader whose context is already done neither starts
 //     nor joins (the transport below sends nothing for a done context, as
 //     without sharing); nobody joins after the first response byte (the
-//     freshness contract, external_fetch_cache.go) and nothing is reused after
-//     completion; a reader's own RETRY never re-joins the attempt it gave up
+//     freshness contract, external_fetch_cache.go) or after completion; a reader's own RETRY never re-joins the attempt it gave up
 //     on: it is sent on its own, as its fresh connection would be.
 //
 // ITS LIFETIME IS ITS WAITERS'. A reader waits on the wire request under its
@@ -90,7 +96,8 @@
 // WHOSE REQUEST IS ON THE WIRE. The reader's that started it, byte for byte
 // what it would have sent alone: its X-Krateo-TraceId, and the W3C traceparent
 // and baggage the tracing transport (below the sharing) injects from its
-// context. A joiner sends nothing, so nothing of a joiner — no trace id, no
+// context. A read whose response may be kept sends no baggage (withoutWhoAsks) and
+// shares only with others like it. A joiner sends nothing, so nothing of a joiner — no trace id, no
 // session id — reaches the upstream, and a joiner's own trace has no client
 // span for the exchange: its wait is on its slow-call record (a flight wait on
 // the key's digest). The correlation headers are not part of what the stage
@@ -171,6 +178,8 @@ type externalFlight struct {
 	// page-budget deadline of the customer that started it, or
 	// pagebudget.PageMaxGoal after its start when background work did.
 	joinUntil time.Time
+	// sent is when it was started.
+	sent time.Time
 	// customerStarted: a reader with a page budget started it.
 	customerStarted bool
 	// ref is what identifies the wire request to its upstream: the W3C trace
@@ -222,6 +231,8 @@ type externalWire struct {
 	c    *externalFetchCache
 	next http.RoundTripper
 	key  externalFlightKey
+	// secret is the namespace/name of the endpoint's Secret; empty: none is named.
+	secret string
 	// shareable: the fetch is a read whose key folds exactly.
 	shareable bool
 	// method and url are the fetch's own first request: only that is shared.
@@ -237,13 +248,20 @@ type externalWire struct {
 // on the fetch's client, under credhttp.Send (external_fetch.go).
 func (c *externalFetchCache) share(ctx context.Context, opts httpcall.RequestOptions) func(http.RoundTripper, *http.Request) http.RoundTripper {
 	key, ok := externalReadKeyOf(ctx, opts)
+	if outsideReadFrom(ctx) != nil {
+		// Its request is not the same on the wire: it doesn't say who asks.
+		key = sha256.Sum256(append([]byte("kept"), key[:]...))
+	}
 	return func(next http.RoundTripper, first *http.Request) http.RoundTripper {
-		return &externalWire{c: c, next: next, key: key, shareable: ok,
+		return &externalWire{c: c, next: next, key: key, secret: secretNameOf(stageEndpointRef(ctx)), shareable: ok,
 			method: first.Method, url: first.URL.String(), waited: map[*externalFlight]struct{}{}}
 	}
 }
 
-func (w *externalWire) RoundTrip(req *http.Request) (*http.Response, error) {
+func (w *externalWire) RoundTrip(req *http.Request) (resp *http.Response, err error) {
+	read := outsideReadFrom(req.Context())
+	read.asked(time.Now())
+	defer func() { read.answered(resp) }()
 	// A request this fetch's key does not describe is its reader's own: a
 	// write, an inexact key, a redirect hop (net/http sets Response on one).
 	if !w.shareable || req.Response != nil || req.Method != w.method || req.URL.String() != w.url {
@@ -269,6 +287,7 @@ func (w *externalWire) RoundTrip(req *http.Request) (*http.Response, error) {
 		w.start(f, req)
 	default:
 		w.c.flightJoined.Add(1)
+		read.asked(f.sent)
 		if req.Body != nil {
 			_ = req.Body.Close() // a joiner sends nothing
 		}
@@ -294,12 +313,13 @@ const (
 func (w *externalWire) joinOrLead(ctx context.Context) (*externalFlight, flightRole) {
 	c := w.c
 	b, customer := pagebudget.From(ctx)
+	written := c.lastWritten(w.secret)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	c.flightsMu.Lock()
 	defer c.flightsMu.Unlock()
 	now := time.Now()
-	if f := c.flights[w.key]; f != nil && f.joinableLocked(now, customer) {
+	if f := c.flights[w.key]; f != nil && f.joinableLocked(now, written, customer) {
 		if _, again := w.waited[f]; again {
 			return nil, flightOwn
 		}
@@ -308,7 +328,7 @@ func (w *externalWire) joinOrLead(ctx context.Context) (*externalFlight, flightR
 		return f, flightJoin
 	}
 	f := &externalFlight{c: c, key: w.key, waiters: 1, headers: make(chan struct{}), more: make(chan struct{}), usedUp: make(chan struct{}, 1),
-		customerStarted: customer, joinUntil: now.Add(pagebudget.PageMaxGoal)}
+		sent: now, customerStarted: customer, joinUntil: now.Add(pagebudget.PageMaxGoal)}
 	if customer {
 		f.joinUntil = b.Deadline()
 	}
@@ -322,14 +342,16 @@ func (w *externalWire) joinOrLead(ctx context.Context) (*externalFlight, flightR
 
 // joinableLocked is THE JOIN RULE (file comment): a reader arriving now may
 // wait on f if and only if f's starter is still waiting on it and f is younger
-// than the page budget, and a customer never joins a request background work
-// started. closed covers what ends joining for good: the first response byte,
-// completion, the last waiter leaving. customer: the arriving reader has a
-// page budget.
-func (f *externalFlight) joinableLocked(now time.Time, customer bool) bool {
+// than the page budget, f was sent after written (when the last write with the
+// reader's Secret ended; zero: none), and a customer never joins a request
+// background work started. closed covers what ends joining for good: the first
+// response byte, completion, the last waiter leaving. customer: the arriving
+// reader has a page budget.
+func (f *externalFlight) joinableLocked(now, written time.Time, customer bool) bool {
 	return !f.closed &&
 		!f.starterGone &&
 		now.Before(f.joinUntil) &&
+		(written.IsZero() || f.sent.After(written)) &&
 		(f.customerStarted || !customer)
 }
 
@@ -477,7 +499,7 @@ func (f *externalFlight) fly(next http.RoundTripper, req *http.Request) {
 	}()
 	resp, err := next.RoundTrip(req)
 	// Whatever it returned, publishing it retires the request: it is over as
-	// something to join, and nothing is reused after completion.
+	// something to join.
 	if err != nil {
 		f.err = err
 		published = true

@@ -880,6 +880,8 @@ type stageCtx struct {
 	// thirdPartyDial: this stage's dial carries nothing of the requester, so a
 	// touch of it may qualify for the external-TTL opt-in (#1221, runStage).
 	thirdPartyDial bool
+	// secret is the version of the Secret that ep was read from, when it is known.
+	secret secretVersion
 	// noCaller (#1870): the stage carries a bearer and this work has none to give
 	// it, so none of its calls is sent. nil: send them (no_caller.go).
 	noCaller *noCallerError
@@ -1748,11 +1750,26 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 	if r.refuseWithoutCaller(gctx, sc, i) {
 		return nil
 	}
+	// The same place for a third party that the refresher would ask in vain.
+	if r.leaveOutThirdParty(gctx, sc, i) {
+		return nil
+	}
 	sc.sent.Add(1)
 	if sc.thirdPartyDial {
 		cache.ExternalTouchedSinkFromContext(gctx).BumpThirdParty()
 	} else {
 		cache.ExternalTouchedSinkFromContext(gctx).Bump()
+	}
+	// A read that says an older response will do gets the last good one to exactly
+	// this request, and nothing is sent (external_response_kept.go). The touch above
+	// stays: the answer holds data that nothing invalidates.
+	var read *outsideRead
+	if sc.thirdPartyDial {
+		read = outsideReadOf(gctx, sc.secret, call)
+		if feedLastGood(gctx, read, false, feedBytes) {
+			return nil
+		}
+		noticeOutside(gctx)
 	}
 	// #643 PR-A — count the fetch at the same site that marks the touch, by
 	// origin (background driver vs customer /call).
@@ -1780,13 +1797,16 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 	// above still declines the L1 Put.
 	// AUDIT-4 — observe what the authority answered (the real code, an accepted
 	// body that could not be used) for the audit record below.
-	fctx, answer := credhttp.WithAnswer(fctx)
+	fctx, answer := credhttp.WithAnswer(context.WithValue(fctx, outsideReadKey{}, read))
 	actx := withStageWrite(gctx, apiCall, call) // before the call is sent
 	// #1054 — the endpoint call, every attempt the retry client makes (a 429's
 	// Retry-After or 2 s, a 5xx backoff) recorded on it. No path or host.
 	fctx, dial := slowcall.StartDial(fctx, slowcall.BranchExternalFetch, ptr.Deref(call.Verb, http.MethodGet), "")
 	res, jsonBytes, _, fetchErr := sharedExternalFetch(fctx, call)
 	dial.EndErr(fctx, fetchErr)
+	if isWriteVerb(call.Verb) {
+		externalFetches.noteWritten(r.stageRef) // whatever credential it carried, and however it ended
+	}
 	if fetchErr != nil && fctx.Err() != nil {
 		// #643 PR-A — the caller's ctx was done before the response was read
 		// (the boot-readiness bound, a cut scope, a client that left). Counted,
@@ -1830,6 +1850,21 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		if err := feedBytes(jsonBytes); err != nil {
 			res = response.New(http.StatusInternalServerError, err)
 		}
+	}
+	if res.Status != response.StatusFailure {
+		externalFetches.keep(read) // only what the stage could use
+	} else if read.failed() && feedLastGood(gctx, read, true, feedBytes) {
+		// As on the failure line below: never the text of the service's answer.
+		errAttr := redact.UpstreamStatus(res.Code, string(res.Reason), res.Message)
+		if fetchErr != nil {
+			errAttr = redact.UpstreamErr(fetchErr)
+		}
+		r.log.Log(fctx, FailureLogLevel(r.ctx, slog.LevelWarn, stageFailureTarget(id, call.Path), externalFailureClass(res, fetchErr, answer.LastStatus())),
+			"api call failed; its last good response is used",
+			slog.String("name", id), errAttr,
+			slog.String("restaction_namespace", r.opts.RESTActionNamespace), slog.String("restaction_name", r.opts.RESTActionName),
+			slog.String("host", redact.URLOrigin(call.Endpoint.ServerURL)), redact.PathAttr("path", call.Path))
+		return nil
 	}
 
 	if res.Status == response.StatusFailure {
@@ -2358,6 +2393,7 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 		// requester bearer (exportJwt, the self-loopback) puts the requester on that
 		// dial all the same. Either way the answer can depend on who asked.
 		thirdPartyDial: !heldCred && !requesterBearer,
+		secret:         r.mapper.secret,
 		noCaller:       bearer.missing,
 	}
 

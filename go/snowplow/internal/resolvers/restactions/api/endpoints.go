@@ -36,6 +36,9 @@ type endpointReferenceMapper struct {
 	// provenance (#443 part 2) — under ProvenanceCallerSupplied a named
 	// endpointRef Secret is read with the caller's own credentials.
 	provenance Provenance
+	// secret is the version of the Secret that the last resolveOne read a named ref
+	// from; empty when that isn't known (external_response_kept.go).
+	secret secretVersion
 }
 
 // The per-user credential Secret names come from credsecret (#994): For picks
@@ -66,6 +69,7 @@ type endpointReferenceMapper struct {
 // other returns (wrong-type fall-through, clientconfig cache-hit, FromSecret,
 // errors) report false.
 func (m *endpointReferenceMapper) resolveOne(ctx context.Context, ref *templates.Reference) (endpoints.Endpoint, bool, error) {
+	m.secret = secretVersion{}
 	// #443 part 2 — a caller-supplied (inline draft) named ref is read as the
 	// CALLER, never through the ServiceAccount or the SA-backed Secrets
 	// snapshot, so a draft can only use credentials its author can already
@@ -137,7 +141,8 @@ func (m *endpointReferenceMapper) resolveOne(ctx context.Context, ref *templates
 	// exactly (AC-D2.4). A malformed Secret in the snapshot (served=false
 	// with an error) falls through too: the apiserver is authoritative, and
 	// answers the same verbatim error when the Secret really is malformed.
-	if ep, served, _ := FromInformerSecret(ctx, ref.Namespace, ref.Name); served {
+	if ep, sec, served, _ := fromInformerSecret(ref.Namespace, ref.Name); served {
+		m.secret = sec
 		return ep, false, nil
 	}
 

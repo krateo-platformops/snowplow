@@ -276,7 +276,10 @@ var cacheAllow443 = map[string]cacheClass443{
 	"Disabled": readOnly443, "ExternalTouchedSink.Bump": readOnly443, "RequesterCredentialFor": readOnly443, "ExternalTouchedSink.BumpThirdParty": readOnly443, "ExternalTouchedSink.MarkDeclaredWrite": readOnly443, "ExternalTouchedSink.MarkRequesterIdentity": readOnly443, "ExternalTouchedSink.DeclaredWrite": readOnly443,
 	// #1870 — a mark on the resolve's own sink, and a ctx value read.
 	"ExternalTouchedSink.MarkCallerMissing": readOnly443, "NoCallerHop": readOnly443,
-	"ExternalTouchedSinkFromContext": readOnly443, "ExtractAPIServerGroupFromTemplatedPath": readOnly443,
+	// What the refresher leaves out (api/refresh_not_asked.go): the same, a mark and reads.
+	"ExternalTouchedSink.MarkNotAsked": readOnly443, "ExternalTouchedSink.NotAsked": readOnly443,
+	"BackgroundResolveOriginFromContext": readOnly443,
+	"ExternalTouchedSinkFromContext":     readOnly443, "ExtractAPIServerGroupFromTemplatedPath": readOnly443,
 	"FallthroughScope": readOnly443, "FullListIsEmpty": readOnly443, "Global": readOnly443,
 	// #988 — pure ctx value read / stamp of the fall-through reason the wire
 	// counter labels a LIST with: no cache state is written.
@@ -420,15 +423,15 @@ var cacheAllow443 = map[string]cacheClass443{
 // callerAllow443: for each gatedAtCaller symbol, the "<file>:<func>" sites
 // allowed to use it. Each listed function must contain a cache.Inert check.
 var callerAllow443 = map[string][]string{
-	"ServeCell":                                   {"ra_full_list.go:raFullListServe"},
-	"ServeCellAccept":                             {"apistage.go:apistageContentServeAttempt", "apistage_stale_debt.go:serveStaleWithDebt"},
-	"BeginListCell":                               {"apistage.go:apistageContentServeAttempt"},
-	"ListCellFill.Anchor":                         {"apistage.go:apistageContentServeAttempt"},
-	"ListCellFill.Abandon":                        {"apistage.go:apistageContentServeAttempt"},
-	"NewListCellEntry":                            {"apistage.go:apistageContentServeAttempt"},
-	"ListCell.AttachStore":                        {"apistage.go:apistageContentServeAttempt"},
-	"ListCell.Close":                              {"apistage.go:apistageContentServeAttempt"},
-	"ResolvedEntry.NoteHitter":                    {"ra_full_list.go:raFullListServe"},
+	"ServeCell":                {"ra_full_list.go:raFullListServe"},
+	"ServeCellAccept":          {"apistage.go:apistageContentServeAttempt", "apistage_stale_debt.go:serveStaleWithDebt"},
+	"BeginListCell":            {"apistage.go:apistageContentServeAttempt"},
+	"ListCellFill.Anchor":      {"apistage.go:apistageContentServeAttempt"},
+	"ListCellFill.Abandon":     {"apistage.go:apistageContentServeAttempt"},
+	"NewListCellEntry":         {"apistage.go:apistageContentServeAttempt"},
+	"ListCell.AttachStore":     {"apistage.go:apistageContentServeAttempt"},
+	"ListCell.Close":           {"apistage.go:apistageContentServeAttempt"},
+	"ResolvedEntry.NoteHitter": {"ra_full_list.go:raFullListServe"},
 	"ResolvedCacheStore.ForgetRAFullListConsumer": {"ra_full_list.go:raFullListServe"},
 	"AddNavigationDiscoveredGroup":                {"resolve.go:lazyRegisterInnerCallPaths"},
 	"BumpExternalSkippedPut":                      {"ra_full_list.go:raFullListPermanentDecline"},

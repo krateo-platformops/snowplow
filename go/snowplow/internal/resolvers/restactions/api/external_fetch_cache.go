@@ -22,13 +22,18 @@
 //
 // THE FRESHNESS CONTRACT. A reader may get an answer from a request that was
 // sent before it arrived — by at most the page budget of the customer that
-// sent it. It never gets bytes received before it arrived: a wire request
-// stops admitting readers at its first response byte. Nothing is reused after
-// completion — no TTL, no Cache-Control/Expires window, no conditional request
-// (a 304 on If-Modified-Since is second-granular and answers "not modified"
-// for a file rolled back to an older mtime, #845 review) — so a read arriving
-// after a request completed sends a full, unconditional request of its own,
-// and a change upstream is in the next one. A write is never shared.
+// sent it, and never before a write that had ended when it arrived (a write
+// through this snowplow with the same Secret). It never gets bytes received
+// before it arrived: a wire request stops admitting readers at its first
+// response byte. A read arriving after a
+// request completed sends a full, unconditional request of its own, so a change
+// upstream is in the next one: no TTL, no Cache-Control/Expires window, no
+// conditional request (a 304 on If-Modified-Since is second-granular and answers
+// "not modified" for a file rolled back to an older mtime, #845 review). The one
+// exception since the owner's ruling of 2026-12-27, which changes "nothing is reused
+// after completion" of 2026-11-10: a read that itself says an older response will do
+// may get the last good one to exactly its request, up to one hour old
+// (external_response_kept.go). A write is never shared.
 //
 // NOTHING OUTLIVES ITS READERS (owner ruling 2026-11-15). A wire request is
 // cancelled when the last reader waiting on it leaves (its page budget ran
@@ -45,6 +50,9 @@
 // content type keeps toJSONBytes' pass-through (nothing converted, nothing
 // memoised). Errors are never stored. Concurrent conversions of identical bytes
 // single-flight.
+//
+// The bodies of the kept responses (external_response_kept.go) are entries here too:
+// one body that a stage can use, by the content it came from.
 //
 // BOUND. Byte-accounted LRU. The budget is cache.ExternalFetchCacheBudget: a
 // share of the process's memory headroom (GOMEMLIMIT − live heap). It is
@@ -77,12 +85,17 @@ import (
 // externalContentKey addresses a conversion: sha256(mode ‖ raw bytes).
 type externalContentKey [sha256.Size]byte
 
-// externalConversion is one memoised conversion. Immutable once stored.
+// externalConversion is one memoised conversion. key and out never change once
+// stored.
 type externalConversion struct {
 	key  externalContentKey
 	out  []byte
 	size int64
 	elem *list.Element
+	// The kept responses that have this body; keptOnly: it is held for them alone,
+	// and leaves with the last one.
+	links    map[*keptResponse]struct{}
+	keptOnly bool
 }
 
 // externalFetchCache is the conversion memo. One per process (externalFetches).
@@ -93,11 +106,18 @@ type externalFetchCache struct {
 	bytes       int64
 	converting  singleflight.Group
 
+	// external_response_kept.go, under mu: the last good response per request, the
+	// oldest first, and until when those of a Secret have ended.
+	kept      map[externalFlightKey]*keptResponse
+	keptByAge *list.List
+	ended     map[string]keptEnd
+	keptCount [keptEvents]atomic.Uint64
+
 	// flights (#1320) is each outbound read's joinable request on the wire,
 	// keyed by the whole request (externalReadKeyOf): held from the request's
 	// start until it stops admitting readers (its first response byte, its
 	// completion, its last waiter leaving, or a newer request replacing one
-	// that is past its join bound), never after it completes.
+	// that is past its join bound or from before a write), never after it completes.
 	flightsMu sync.Mutex
 	flights   map[externalFlightKey]*externalFlight
 
@@ -124,6 +144,9 @@ func newExternalFetchCache() *externalFetchCache {
 		conversions: map[externalContentKey]*externalConversion{},
 		lru:         list.New(),
 		flights:     map[externalFlightKey]*externalFlight{},
+		kept:        map[externalFlightKey]*keptResponse{},
+		keptByAge:   list.New(),
+		ended:       map[string]keptEnd{},
 		fetch:       httpFetchConverting,
 		toJSON:      toJSONBytes,
 		budget:      cache.ExternalFetchCacheBudget,
@@ -135,7 +158,7 @@ var externalFetches = newExternalFetchCache()
 // sharedExternalFetch is the external dispatch's fetch (resolve.go). Same
 // return contract as httpFetchAllowingNonJSON; a read's attempt may share an
 // identical request already on the wire (external_fetch_flight.go), never a
-// completed one.
+// completed one. An outsideRead on ctx is told what the service answered.
 func sharedExternalFetch(ctx context.Context, opts httpcall.RequestOptions) (*response.Status, []byte, string, error) {
 	return externalFetches.do(ctx, opts)
 }
@@ -154,7 +177,15 @@ func (c *externalFetchCache) do(ctx context.Context, opts httpcall.RequestOption
 	// Which request on the wire answered this fetch, when another reader's
 	// did: the fetch's span is linked to it (external_fetch_flight.go).
 	ctx, by := withExternalAnsweredBy(ctx)
-	st, body, ct, err := c.fetch(ctx, opts, func(ct string, dat []byte) ([]byte, error) { return c.convert(bound, ct, dat) }, c.share(ctx, opts))
+	read := outsideReadFrom(ctx)
+	st, body, ct, err := c.fetch(ctx, opts, func(ct string, dat []byte) ([]byte, error) {
+		out, err := c.convert(bound, ct, dat)
+		if read != nil {
+			read.content, read.body = externalContentKeyOf(isYAMLContentType(ct), bound != math.MaxInt64, dat), out
+		}
+		return out, err
+	}, c.share(ctx, opts))
+	c.noteRefused(read)
 	linkAnsweringRequest(ctx, by)
 	return st, body, ct, err
 }
@@ -221,7 +252,7 @@ func (c *externalFetchCache) store(key externalContentKey, out []byte) {
 		c.lru.MoveToFront(conv.elem)
 		return
 	}
-	e := &externalConversion{key: key, out: out, size: int64(len(out)) + int64(len(key))}
+	e := &externalConversion{key: key, out: out, size: int64(len(out)) + int64(len(key)), links: map[*keptResponse]struct{}{}}
 	if !c.trimLocked(e.size) {
 		return
 	}
@@ -253,6 +284,9 @@ func (c *externalFetchCache) trimLocked(room int64) bool {
 func (c *externalFetchCache) removeLocked(e *externalConversion) {
 	if c.conversions[e.key] != e {
 		return
+	}
+	for k := range e.links {
+		c.unlinkLocked(k, keptLeftMemory)
 	}
 	delete(c.conversions, e.key)
 	c.lru.Remove(e.elem)
@@ -337,13 +371,16 @@ func ExternalFetchCacheHeld() (entries int, bytes int64) { return externalFetche
 // ExternalFetchCacheEvictions returns how many entries the byte bound evicted.
 func ExternalFetchCacheEvictions() uint64 { return externalFetches.evictions.Load() }
 
-// RecordExternalFetchCacheForTest bumps every outcome cell (conversion and
-// flight) and the eviction counter once — the OTLP falsifier's way to move a real series. Production
+// RecordExternalFetchCacheForTest bumps every outcome cell (conversion, flight and
+// kept response) and the eviction counter once — the OTLP falsifier's way to move a real series. Production
 // MUST NOT use it.
 func RecordExternalFetchCacheForTest() {
 	c := externalFetches
 	for _, ctr := range []*atomic.Uint64{&c.convertHits, &c.convertMisses, &c.evictions, &c.flightLed, &c.flightJoined, &c.flightNotShared, &c.flightPanicsUnwaited} {
 		ctr.Add(1)
+	}
+	for i := range c.keptCount {
+		c.keptCount[i].Add(1)
 	}
 }
 
@@ -371,6 +408,13 @@ func init() {
 		}))
 		expvar.Publish("snowplow_external_fetch_flight_unwaited_panics_total", expvar.Func(func() any {
 			return ExternalFetchFlightUnwaitedPanics()
+		}))
+		expvar.Publish("snowplow_external_response_kept_total", expvar.Func(func() any {
+			m := map[string]uint64{}
+			for _, c := range ExternalResponseKeptSnapshot() {
+				m[c.Outcome] = c.Count
+			}
+			return m
 		}))
 		expvar.Publish("snowplow_external_fetch_flight_total", expvar.Func(func() any {
 			m := map[string]uint64{}

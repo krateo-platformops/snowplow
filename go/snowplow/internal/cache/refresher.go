@@ -1043,7 +1043,7 @@ func (r *refresher) processNext(ctx context.Context) bool {
 	// (the single Get, below the yield). A revalidation claimed after it is not
 	// this dequeue's to settle: its own dequeue follows.
 	var claimedBy uint64
-	defer func() { settleBackgroundRevalidation(key, attemptDur, claimedBy) }()
+	defer func() { settleBackgroundRevalidation(key, claimedBy) }()
 
 	// #871 — measurement only: from here this dequeue is one refresh unit. Its
 	// ctx and goroutine carry snowplow_work=refresh|refresh_viewed, and every
@@ -1295,7 +1295,8 @@ func (r *refresher) processNext(ctx context.Context) bool {
 		// same key starts clean) and DROP it — no AddRateLimited. #547 —
 		// the entry stays in L1 KNOWN-STALE (never forgotten as fresh):
 		// the next customer read revalidates it on demand, the next
-		// informer event re-enqueues it.
+		// informer event re-enqueues it, and it is retried while
+		// a page shows it (refresh_retry.go).
 		//
 		// #608 (Q2 ruling) — a NON-RETRYABLE failure (a 403: the apiserver's
 		// authorization decision for this identity, refused identically at
@@ -1384,6 +1385,9 @@ func (r *refresher) processNext(ctx context.Context) bool {
 			// and forget-as-fresh is the defect. The known-stale cell is served,
 			// counted, and revalidated by the next read under the requester or
 			// re-enqueued by the next change. Self-adapting: no budget to tune.
+			if windowOpen {
+				r.retryWhileWatched(key, entry, attemptDur)
+			}
 			slog.WarnContext(ctx, "refresher.refresh_dropped",
 				slog.String("subsystem", "cache"),
 				slog.String("key_hash", key),
@@ -1399,9 +1403,9 @@ func (r *refresher) processNext(ctx context.Context) bool {
 					}
 					return knownStaleDropped.String()
 				}()),
-				slog.String("effect", "deterministic refresh failure — not retried by the background loop; cell kept "+
-					"resident as KNOWN-STALE: the next read serves it and revalidates it under the requester, "+
-					"the next change re-enqueues it (#547)"),
+				slog.String("effect", "deterministic refresh failure; cell kept resident as KNOWN-STALE: it is retried while a page "+
+					"shows it, the next read serves it and revalidates it under the requester, the next "+
+					"change re-enqueues it (#547, #740)"),
 			)
 			return true
 		}
@@ -1473,6 +1477,7 @@ func (r *refresher) processNext(ctx context.Context) bool {
 	}
 	if windowOpen {
 		r.settleDequeue(key, t0, ok && entry != nil, outcome)
+		r.retryWhileWatched(key, entry, attemptDur)
 	} else if !ok || entry == nil {
 		// The mark went with the cell when it left the store: widgets cut from it while it
 		// was marked are told here, by the refresh that finds it gone.

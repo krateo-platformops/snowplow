@@ -71,7 +71,7 @@ var requiredExposed = []string{
 	"X-Snowplow-Refreshes-Max-Bytes",
 	"X-Snowplow-Refreshes-Max-Entries",
 	"X-Snowplow-Refreshes-Accepts",
-	"Age", // how old an answer is
+	"Age", // how old the oldest kept response in an answer is
 }
 
 // A browser asks before it sends Cache-Control to another origin. Without the header

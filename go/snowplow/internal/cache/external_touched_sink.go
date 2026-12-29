@@ -77,6 +77,10 @@ type ExternalTouchedSink struct {
 	// no rule of its own; the mark tells a background writer that an error of this
 	// resolve is not a failure to try again.
 	callerMissing atomic.Bool
+	// notAsked: the refresher left out a call of a third party (counted in count and in
+	// thirdParty as if it had been sent, so the verdict is the one that its answer would
+	// get). A failure of this resolve can come from that alone.
+	notAsked atomic.Bool
 	// startedIncomplete (#1233): the resolve under this sink began while the RBAC
 	// snapshot was incomplete. Set when the sink is installed (the resolve's
 	// start) and by a memo hit replaying a producer that began so. The store
@@ -193,6 +197,21 @@ func (s *ExternalTouchedSink) MarkCallerMissing() {
 // CallerMissing reports MarkCallerMissing. nil-receiver-safe (false).
 func (s *ExternalTouchedSink) CallerMissing() bool {
 	return s != nil && s.callerMissing.Load()
+}
+
+// MarkNotAsked records, here and in every parent sink, that the refresher left out a call
+// of a third party. nil-receiver-safe.
+func (s *ExternalTouchedSink) MarkNotAsked() {
+	for cur := s; cur != nil; cur = cur.parent {
+		cur.count.Add(1)
+		cur.thirdParty.Add(1)
+		cur.notAsked.Store(true)
+	}
+}
+
+// NotAsked reports MarkNotAsked. nil-receiver-safe (false).
+func (s *ExternalTouchedSink) NotAsked() bool {
+	return s != nil && s.notAsked.Load()
 }
 
 // Count returns the number of external-fetch touches recorded.

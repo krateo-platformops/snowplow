@@ -236,8 +236,8 @@ func TestIssue1255_W1_AnEditThatMakesTheWidgetExternalNeverServesThePreEditBody(
 	// portal#384's shape: the RESTAction gains a stage on a named endpoint.
 	e.edit(t, k1221TargetStage(e.a), k1221FeedStage())
 	e.refresh(t, key)
-	if e.wire.named.Load() == 0 {
-		t.Fatal("PRECONDITION (non-vacuity): the refresh must have resolved the edited RESTAction and dialled the endpoint")
+	if n := e.wire.named.Load(); n != 0 {
+		t.Fatalf("RED: the refresh asked the endpoint %d time(s) for an answer that it may not store", n)
 	}
 
 	if c, ok := e.store.GetNoTouch(key); ok && n1255Title(t, c.Raw()) == n1255PreEdit {
@@ -338,14 +338,12 @@ func TestIssue1255_W3_TheEvictionIsPushedToAnArmedSubscriber(t *testing.T) {
 	}
 }
 
-// W4 (review of #1263, F1) — a widget opted in to the external-TTL cache is
-// stored BECAUSE it reads a third-party endpoint. A transient outage of that
-// endpoint during its refresh (a 503: a stage error beside the same third-party
-// touch, a PERMANENT stage_error verdict) must not evict it: its own opt-in
-// stores the clean retry, so the decline proves nothing permanent. The cell is
-// kept on its bounded TTL, as before #1255. RED before the F1 fix (the verdict
-// carried no third-party fact, so the keep never matched and the cell went cold).
-func TestIssue1255_W4_ATransientFailureOfAnOptInWidgetsOwnEndpointKeepsItsCell(t *testing.T) {
+// W4 (review of #1263, F1): a widget opted in to the external-TTL cache is stored BECAUSE it
+// reads a third-party endpoint. Its refresh, for a change of the Kubernetes object that its
+// RESTAction also reads, does not ask that endpoint (api/refresh_not_asked.go), so it can
+// store nothing: the decline proves nothing permanent, and the cell is kept on its bounded
+// TTL, whether the endpoint is up or not.
+func TestIssue1255_W4_ARefreshOfAnOptInWidgetKeepsItsCell(t *testing.T) {
 	cache.ResetRefresherForTest()
 	t.Cleanup(cache.ResetRefresherForTest)
 	a := k1221Shapes[0]
@@ -361,7 +359,7 @@ func TestIssue1255_W4_ATransientFailureOfAnOptInWidgetsOwnEndpointKeepsItsCell(t
 		t.Fatalf("PRECONDITION: the opt-in widget must be cached as an external-TTL cell (resident=%v)", ok)
 	}
 	evicted0 := e.store.Stats().EvictUnstorableTotal
-	declined0 := cache.RefresherSkippedStageError()
+	declined0 := cache.ExternalSkippedPut()
 
 	// The cell is refreshed because the Kubernetes object its RESTAction also
 	// reads changed (its inner-call edge): a change AFTER the cell's body was
@@ -369,16 +367,15 @@ func TestIssue1255_W4_ATransientFailureOfAnOptInWidgetsOwnEndpointKeepsItsCell(t
 	cache.BumpCoordinateForTest(a.target, psTargetNS, psTargetObj)
 	e.endpointDown(t)
 	e.refresh(t, key)
-	if e.downHits.Load() == 0 || cache.RefresherSkippedStageError() == declined0 {
-		t.Fatalf("PRECONDITION (non-vacuity): the refresh must have dialled the failing endpoint (%d) and been declined "+
-			"for the stage error", e.downHits.Load())
+	if e.downHits.Load() != 0 || cache.ExternalSkippedPut() == declined0 {
+		t.Fatalf("RED: the refresh must be declined as external without asking the endpoint (asked %d time(s))", e.downHits.Load())
 	}
 	if got, ok := e.store.GetNoTouch(key); !ok || got != prior {
-		t.Fatalf("#1255 F1 RED: a transient failure of the opt-in widget's own endpoint evicted its cell (resident=%v) — "+
+		t.Fatalf("#1255 F1 RED: the refresh of the opt-in widget evicted its cell (resident=%v) — "+
 			"the next request goes cold against the failing endpoint", ok)
 	}
 	if d := e.store.Stats().EvictUnstorableTotal - evicted0; d != 0 {
-		t.Fatalf("#1255 F1 RED: %d unstorable eviction(s) on a transient endpoint failure", d)
+		t.Fatalf("#1255 F1 RED: %d unstorable eviction(s) of an opt-in widget", d)
 	}
 }
 

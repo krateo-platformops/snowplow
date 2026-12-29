@@ -32,6 +32,12 @@ const (
 	// older snowplow ignores the header, so a client that has no other record
 	// of its provenance sends it only where this token is advertised.
 	CapCallProvenance = "call.provenance"
+	// CapCallOlderResponse: GET /call and POST /call/read read max-stale and
+	// stale-if-error in the request's Cache-Control and answer with Age when a kept
+	// response of a service outside Kubernetes is in the answer
+	// (docs/howto-frontend-call-older-response.md). An older snowplow doesn't allow a
+	// browser to send Cache-Control, so a client sends it only where this token is.
+	CapCallOlderResponse = "call.olderResponse"
 	// CapRefreshesKey: a part of a /refreshes subscription may carry the
 	// optional field key, the name the page knows the part by, and its events
 	// carry it (docs/howto-frontend-live-refresh-sse.md, section 2.7). The
@@ -49,6 +55,7 @@ var capabilities = []string{
 	CapCallRaw,
 	CapCallReadInline,
 	CapCallProvenance,
+	CapCallOlderResponse,
 	CapRefreshesKey,
 }
 
@@ -63,7 +70,7 @@ func Capabilities() []string {
 // list of tokens. It carries no identity and makes no apiserver call.
 //
 // @Summary Capability tokens
-// @Description The behaviours this snowplow supports, as tokens a client gates on by presence, never on a version (call.dryRun, call.fieldValidation, call.raw, call.read.inline, call.provenance, refreshes.key). A 404 means none of them. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-call-dryrun-raw.md.
+// @Description The behaviours this snowplow supports, as tokens a client gates on by presence, never on a version (call.dryRun, call.fieldValidation, call.raw, call.read.inline, call.provenance, call.olderResponse, refreshes.key). A 404 means none of them. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-call-dryrun-raw.md.
 // @Tags capabilities
 // @ID capabilities
 // @Produce json

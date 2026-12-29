@@ -41,6 +41,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/handlers/dispatchers"
 	"github.com/krateo-platformops/snowplow/internal/handlers/middleware"
+	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	"github.com/krateo-platformops/snowplow/internal/support/audit"
 	"go.opentelemetry.io/otel/log/logtest"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -717,6 +718,14 @@ var capProbes443 = map[string]func(t *testing.T) bool{
 		_, rec, _ := serve1333(t, routes1333[0], Call(), header1333(prov1333))
 		return maps.Equal(clientKeys1333(rec), want1333)
 	},
+	// call.olderResponse: a /call's Cache-Control reaches the resolver
+	// (dispatchers/older_response_test.go has the arms, on real calls).
+	CapCallOlderResponse: func(t *testing.T) bool {
+		says := func(v string) bool {
+			return api.OlderWillDo(api.WithOlderResponses(t.Context(), http.Header{"Cache-Control": {v}}))
+		}
+		return says("max-stale") && says("max-stale=60") && !says("stale-if-error=3600") && !says("no-cache")
+	},
 	// refreshes.key: the event for a subscription part that was sent with `key`
 	// carries that key, over the real /refreshes chain (refreshes_key_test.go
 	// has the arms). A subtest of its own: nothing of its cache stays behind for
@@ -763,7 +772,7 @@ func TestS443_Capabilities(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 			t.Fatal(err)
 		}
-		want := []string{"call.dryRun", "call.fieldValidation", "call.provenance", "call.raw", "call.read.inline", "refreshes.key"}
+		want := []string{"call.dryRun", "call.fieldValidation", "call.olderResponse", "call.provenance", "call.raw", "call.read.inline", "refreshes.key"}
 		if !reflect.DeepEqual(body.Capabilities, want) {
 			t.Fatalf("capabilities=%v, want %v (sorted)", body.Capabilities, want)
 		}

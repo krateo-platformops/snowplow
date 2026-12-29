@@ -373,39 +373,6 @@ func RevalidateKnownStaleInBackground(key string) {
 	r.enqueueRevalidation(key)
 }
 
-// backgroundRetrySpec is key's viewer-gated chain on the background slot: each
-// attempt claims the slot (or, when one is in flight, joins it as an absorbed
-// read would), queues the refresher revalidation and waits for the slot to be
-// released. Its viewer is the shell's own armed key.
-func backgroundRetrySpec(key string) StaleRetrySpec {
-	return StaleRetrySpec{
-		Source: StaleRetryBackground,
-		Attempt: func(ctx context.Context) StaleRetryOutcome {
-			r := refresherPeek()
-			if r == nil {
-				return StaleRetryGenuine
-			}
-			if claimRevalSlot(&bgRevalidationInflight, key) {
-				r.enqueueRevalidation(key)
-			}
-			if done, ok := revalSlotDone(&bgRevalidationInflight, key); ok {
-				ctx, cancel := context.WithTimeout(ctx, DemandRevalidationDeadline())
-				defer cancel()
-				select {
-				case <-done:
-				case <-ctx.Done():
-				}
-			}
-			if _, _, still := KnownStale(key); still {
-				return StaleRetryGenuine
-			}
-			return StaleRetryFresh
-		},
-		Dependents: func() []string { return []string{key} },
-		StillStale: func() (bool, bool) { return knownStaleRetryState(key) },
-	}
-}
-
 // knownStaleRetryState is a #547 cell's chain predicate: still known-stale and
 // not suppressed (stale), and resident.
 func knownStaleRetryState(key string) (stale, resident bool) {
@@ -437,7 +404,7 @@ func (r *refresher) enqueueRevalidation(key string) {
 //
 // #1232 — claimedBy is the claim number the dequeue recorded when it began its
 // work. A slot claimed after that belongs to a later dequeue, and is left to it.
-func settleBackgroundRevalidation(key string, dur time.Duration, claimedBy uint64) {
+func settleBackgroundRevalidation(key string, claimedBy uint64) {
 	held, rerun := settleRevalSlot(&bgRevalidationInflight, key, true, claimedBy)
 	if !held {
 		return
@@ -449,18 +416,7 @@ func settleBackgroundRevalidation(key string, dur time.Duration, claimedBy uint6
 		knownStaleRevalidationFresh.Add(1)
 	}
 	if !rerun {
-		if still {
-			// #740 — a revalidation that settled still known-stale (and earned no
-			// rerun) opens or joins the cell's viewer-gated chain. A replace
-			// refused because the cell left ends the window evicted, so a
-			// still-known-stale settle is a genuine failure (Q4), a replace
-			// refused while the cell stayed (#1972) included; a suppressed key
-			// opens no chain.
-			if _, suppressed := RefreshSuppressedReason(key); !suppressed {
-				StaleRetryFailed(key, StaleRetryGenuine, dur, backgroundRetrySpec(key))
-			}
-		}
-		return
+		return // #740: a failed one has its chain (retryWhileWatched)
 	}
 	knownStaleRevalidationRerun[revalSlotBackground].Add(1)
 	if r := refresherPeek(); r != nil {

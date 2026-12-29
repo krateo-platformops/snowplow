@@ -79,6 +79,7 @@ func k740Shell(t *testing.T, h *k547Harness) (string, cacheHandle) {
 	if _, _, ks := cache.KnownStale(contentKey); !ks {
 		t.Fatalf("PRECONDITION: the shell is not known-stale after the drop")
 	}
+	h.endRefresherRetry(contentKey)
 	return contentKey, handle
 }
 

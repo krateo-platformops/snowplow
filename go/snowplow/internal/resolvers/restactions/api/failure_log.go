@@ -373,6 +373,11 @@ func FailureLogLevel(ctx context.Context, own slog.Level, target, class string) 
 	if ctx == nil {
 		return own
 	}
+	// The refresher left out a call: what fails after it can be missing only that. Nobody
+	// gets this answer, and the next person's read logs a failure that is real.
+	if cache.ExternalTouchedSinkFromContext(ctx).NotAsked() {
+		return slog.LevelDebug
+	}
 	// #443 — an inert (dry-run) resolve neither reads nor writes the notes: it
 	// cannot spend a cell's first line. Its expected deny is DEBUG (#711).
 	if cache.Inert(ctx) {

@@ -21,7 +21,8 @@ package dispatchers
 //          count under driver=prewarm-path during the one pre-Ready pass; the
 //          engine passes after it move prewarm-path by 0.
 //   W5     attribution: walk, seed, content prewarm, a /call-shaped resolve and
-//          a refresher re-resolve each land in exactly their own driver cell;
+//          a refresher re-resolve each land in exactly their own driver cell (the
+//          refresher only for a call to snowplow itself: it asks no third party);
 //          every closed cell is present before any fetch.
 //
 // Not t.Parallel(): reassigns package vars.
@@ -35,6 +36,7 @@ import (
 
 	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	"github.com/krateo-platformops/snowplow/internal/loopbacktoken"
 	restactionsapi "github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets/apiref"
@@ -339,6 +341,7 @@ func TestIssue643_PRB2_W5_EachDriverLandsInItsOwnCell(t *testing.T) {
 	tree := (&b2Tree{}).
 		panel("b2-root", "b2-root-ra", false, []string{"ext-a"}, "").
 		panel("ext-a", "ext-a-ra", true, nil, "")
+	tree.objs = append(tree.objs, b2ExtRA("own-ra")) // on no page: for the refresher alone
 	env := b2Setup(t, 1, "b2-root", tree)
 	only := func(what, driver string, n uint64, before map[string]uint64) {
 		t.Helper()
@@ -383,14 +386,37 @@ func TestIssue643_PRB2_W5_EachDriverLandsInItsOwnCell(t *testing.T) {
 	}
 	only("/call", cache.RefDenialOriginServe, 2, d)
 
-	// a refresher re-resolve, through the production resolveOnceProd.
-	d = b2DriverSnap()
-	if _, err := resolveOnceProd(callCtx, cache.ResolvedKeyInputs{CacheEntryClass: "restactions",
-		Group: h643RAGVR.Group, Version: h643RAGVR.Version, Resource: h643RAGVR.Resource,
-		Namespace: h643NS, Name: "ext-a-ra", PerPage: -1, Page: -1}); err != nil {
-		t.Fatalf("W5 refresher resolve: %v", err)
+	// a refresher re-resolve, through the production resolveOnceProd. It asks no third
+	// party (api/refresh_not_asked.go), so nothing is counted, under its own name or
+	// another's. What a refresher does send is a call to snowplow itself: that lands in its
+	// own cell.
+	refresh := func(ra string) {
+		t.Helper()
+		ctx := loopbacktoken.WithSource(callCtx, func(context.Context) (string, error) { return "own-token-643", nil })
+		if _, err := resolveOnceProd(ctx, cache.ResolvedKeyInputs{CacheEntryClass: "restactions",
+			Group: h643RAGVR.Group, Version: h643RAGVR.Version, Resource: h643RAGVR.Resource,
+			Namespace: h643NS, Name: ra, PerPage: -1, Page: -1}); err != nil {
+			t.Fatalf("W5 refresher resolve of %s: %v", ra, err)
+		}
 	}
-	only("refresher", cache.BackgroundOriginRefresher, 2, d)
+	sent := env.ep.total()
+	d = b2DriverSnap()
+	refresh("ext-a-ra")
+	only("refresher, a third party", cache.BackgroundOriginRefresher, 0, d)
+	if n := env.ep.total() - sent; n != 0 {
+		t.Errorf("W5 refresher: a third party got %d request(s), want 0", n)
+	}
+	if !restactionsapi.SetSelfHost(env.ep.srv.URL) { // from here the endpoint plays snowplow itself
+		t.Fatal("PRE: SetSelfHost did not take")
+	}
+	t.Cleanup(func() { restactionsapi.SetSelfHost("") })
+	sent = env.ep.total()
+	d = b2DriverSnap()
+	refresh("own-ra")
+	only("refresher, snowplow itself", cache.BackgroundOriginRefresher, 2, d)
+	if n := env.ep.total() - sent; n != 2 {
+		t.Errorf("W5 refresher: snowplow itself got %d request(s), want 2", n)
+	}
 }
 
 // b2ApiRef is the apiRef a fixture panel declares for RESTAction ra.

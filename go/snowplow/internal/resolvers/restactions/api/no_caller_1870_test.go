@@ -159,6 +159,9 @@ func TestIssue1870_NothingIsSentToAnotherHostWithoutACaller(t *testing.T) {
 				t.Fatalf("RED: snowplow's own token was asked for %d time(s) for a stage that calls another host", asked)
 			}
 			n1870NotSent(t, dict, v, "fwdErr")
+			if name == "no source, refresher" {
+				return // it asks no other host at all (refresh_not_asked_test.go)
+			}
 			if got := out.got("/plain"); len(got) != 1 || got[0].Get("Authorization") != "" {
 				t.Fatalf("RED: only the stage that needs a caller is left out; the other was sent %d time(s)", len(got))
 			}

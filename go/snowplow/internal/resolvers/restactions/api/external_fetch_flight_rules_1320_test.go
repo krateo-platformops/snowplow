@@ -68,7 +68,7 @@ func TestExternalFlight1320_TheJoinRuleAtItsBoundaries(t *testing.T) {
 		{"customer-started, young, closed", true, false, true, until.Add(-1), true, false},
 	} {
 		f := &externalFlight{customerStarted: tc.customerStarted, starterGone: tc.starterGone, closed: tc.closed, joinUntil: until}
-		if got := f.joinableLocked(tc.at, tc.customer); got != tc.want {
+		if got := f.joinableLocked(tc.at, time.Time{}, tc.customer); got != tc.want {
 			t.Errorf("%s: joinable = %v; want %v", tc.name, got, tc.want)
 		}
 	}
