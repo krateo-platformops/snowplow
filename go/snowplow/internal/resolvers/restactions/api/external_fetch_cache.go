@@ -22,8 +22,10 @@
 //
 // THE FRESHNESS CONTRACT. A reader may get an answer from a request that was
 // sent before it arrived — by at most the page budget of the customer that
-// sent it. It never gets bytes received before it arrived: a wire request
-// stops admitting readers at its first response byte. A read arriving after a
+// sent it, and never before a write that had ended when it arrived (a write
+// through this snowplow with the same Secret). It never gets bytes received
+// before it arrived: a wire request stops admitting readers at its first
+// response byte. A read arriving after a
 // request completed sends a full, unconditional request of its own, so a change
 // upstream is in the next one: no TTL, no Cache-Control/Expires window, no
 // conditional request (a 304 on If-Modified-Since is second-granular and answers
@@ -115,7 +117,7 @@ type externalFetchCache struct {
 	// keyed by the whole request (externalReadKeyOf): held from the request's
 	// start until it stops admitting readers (its first response byte, its
 	// completion, its last waiter leaving, or a newer request replacing one
-	// that is past its join bound), never after it completes.
+	// that is past its join bound or from before a write), never after it completes.
 	flightsMu sync.Mutex
 	flights   map[externalFlightKey]*externalFlight
 

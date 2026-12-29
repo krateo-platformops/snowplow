@@ -59,6 +59,11 @@
 //   - "Still waiting": once its starter has left (its budget ran out, its
 //     client disconnected, its connect was cut), nobody new joins. Readers
 //     already waiting on it stay, unaffected.
+//   - After a write (since 2026-12-29): a reader that comes when a write through
+//     snowplow with its endpoint's Secret has ended joins no request that was
+//     sent before that end: the answer can be from before the write. It sends
+//     its own, which later readers join. Which requests count as writes:
+//     noteWritten (external_response_kept.go).
 //   - Besides the rule: a reader whose context is already done neither starts
 //     nor joins (the transport below sends nothing for a done context, as
 //     without sharing); nobody joins after the first response byte (the
@@ -226,6 +231,8 @@ type externalWire struct {
 	c    *externalFetchCache
 	next http.RoundTripper
 	key  externalFlightKey
+	// secret is the namespace/name of the endpoint's Secret; empty: none is named.
+	secret string
 	// shareable: the fetch is a read whose key folds exactly.
 	shareable bool
 	// method and url are the fetch's own first request: only that is shared.
@@ -246,7 +253,7 @@ func (c *externalFetchCache) share(ctx context.Context, opts httpcall.RequestOpt
 		key = sha256.Sum256(append([]byte("kept"), key[:]...))
 	}
 	return func(next http.RoundTripper, first *http.Request) http.RoundTripper {
-		return &externalWire{c: c, next: next, key: key, shareable: ok,
+		return &externalWire{c: c, next: next, key: key, secret: secretNameOf(stageEndpointRef(ctx)), shareable: ok,
 			method: first.Method, url: first.URL.String(), waited: map[*externalFlight]struct{}{}}
 	}
 }
@@ -306,12 +313,13 @@ const (
 func (w *externalWire) joinOrLead(ctx context.Context) (*externalFlight, flightRole) {
 	c := w.c
 	b, customer := pagebudget.From(ctx)
+	written := c.lastWritten(w.secret)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	c.flightsMu.Lock()
 	defer c.flightsMu.Unlock()
 	now := time.Now()
-	if f := c.flights[w.key]; f != nil && f.joinableLocked(now, customer) {
+	if f := c.flights[w.key]; f != nil && f.joinableLocked(now, written, customer) {
 		if _, again := w.waited[f]; again {
 			return nil, flightOwn
 		}
@@ -334,14 +342,16 @@ func (w *externalWire) joinOrLead(ctx context.Context) (*externalFlight, flightR
 
 // joinableLocked is THE JOIN RULE (file comment): a reader arriving now may
 // wait on f if and only if f's starter is still waiting on it and f is younger
-// than the page budget, and a customer never joins a request background work
-// started. closed covers what ends joining for good: the first response byte,
-// completion, the last waiter leaving. customer: the arriving reader has a
-// page budget.
-func (f *externalFlight) joinableLocked(now time.Time, customer bool) bool {
+// than the page budget, f was sent after written (when the last write with the
+// reader's Secret ended; zero: none), and a customer never joins a request
+// background work started. closed covers what ends joining for good: the first
+// response byte, completion, the last waiter leaving. customer: the arriving
+// reader has a page budget.
+func (f *externalFlight) joinableLocked(now, written time.Time, customer bool) bool {
 	return !f.closed &&
 		!f.starterGone &&
 		now.Before(f.joinUntil) &&
+		(written.IsZero() || f.sent.After(written)) &&
 		(f.customerStarted || !customer)
 }
 

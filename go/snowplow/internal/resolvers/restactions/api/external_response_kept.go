@@ -34,7 +34,8 @@
 // A WRITE through snowplow with the same Secret counts in the same way, when it has ended,
 // whatever it was answered, and also when no answer came: it may have arrived. A POST that
 // only reads counts too, because nothing says which one does. Another copy of snowplow
-// doesn't hear of it.
+// doesn't hear of it. A read that begins afterwards joins no request that was on the wire
+// before (external_fetch_flight.go).
 //
 // MEMORY. A kept response points to its body among the conversions
 // (external_fetch_cache.go): one budget, one count, least recently used first, and
@@ -94,8 +95,9 @@ var keptEventNames = [keptEvents]string{"used_at_once", "used_on_error", "stored
 
 // keptEnd: what was asked for until at, with one Secret, is neither used nor kept.
 type keptEnd struct {
-	at  time.Time
-	why int // keptLeftRefused or keptLeftWrite
+	at      time.Time
+	why     int       // keptLeftRefused or keptLeftWrite
+	written time.Time // when the last write ended, also if a refusal came later; zero: none
 }
 
 // secretVersion is one version of an endpoint's Secret.
@@ -265,7 +267,7 @@ func (c *externalFetchCache) noteRefused(read *outsideRead) {
 	if read == nil || (read.status != http.StatusUnauthorized && read.status != http.StatusForbidden) {
 		return
 	}
-	c.noteEnd(read.secret, keptEnd{read.sent, keptLeftRefused})
+	c.noteEnd(read.secret, keptEnd{at: read.sent, why: keptLeftRefused})
 }
 
 // noteWritten notes that a write to the service of ref has just ended, however it did: it
@@ -274,18 +276,40 @@ func (c *externalFetchCache) noteWritten(ref *templates.Reference) {
 	if ref == nil || cache.Disabled() {
 		return
 	}
-	c.noteEnd(ref.Namespace+"/"+ref.Name, keptEnd{time.Now(), keptLeftWrite})
+	now := time.Now()
+	c.noteEnd(secretNameOf(ref), keptEnd{at: now, why: keptLeftWrite, written: now})
 }
 
-// noteEnd keeps the later one of two notes. One older than what is ever used says nothing
-// more.
+// secretNameOf is the namespace/name of the Secret that ref names; empty: none.
+func secretNameOf(ref *templates.Reference) string {
+	if ref == nil {
+		return ""
+	}
+	return ref.Namespace + "/" + ref.Name
+}
+
+// lastWritten is when the last write with secret ended; zero: none is known.
+func (c *externalFetchCache) lastWritten(secret string) time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.ended[secret].written
+}
+
+// noteEnd keeps the later one of two notes, and the later one of two writes. One older than
+// what is ever used says nothing more.
 func (c *externalFetchCache) noteEnd(secret string, end keptEnd) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	maps.DeleteFunc(c.ended, func(_ string, e keptEnd) bool { return time.Since(e.at) >= keptMaxAge })
-	if end.at.After(c.ended[secret].at) {
-		c.ended[secret] = end
+	was, written := c.ended[secret], end.written
+	if was.written.After(written) {
+		written = was.written
 	}
+	if !end.at.After(was.at) {
+		end = was
+	}
+	end.written = written
+	c.ended[secret] = end
 }
 
 // dropLocked removes k, and its body when nothing else needs it.
@@ -506,6 +530,10 @@ func AgeKeptResponsesForTest(d time.Duration) {
 		k.sent = k.sent.Add(-d)
 	}
 	for secret, end := range c.ended {
-		c.ended[secret] = keptEnd{end.at.Add(-d), end.why}
+		end.at = end.at.Add(-d)
+		if !end.written.IsZero() {
+			end.written = end.written.Add(-d)
+		}
+		c.ended[secret] = end
 	}
 }
