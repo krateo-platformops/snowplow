@@ -768,6 +768,10 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 			// external widget whose RA also reads K8s is dirty-marked through its
 			// inner-call edge, so a post-mark re-Put must end KNOWN-STALE — in the
 			// write's own critical section (#734).
+			//
+			// This store does not check whether an input has changed since it was read, on
+			// purpose: the entry follows no change, its lifetime ends it. A change of the widget
+			// itself during the resolve is seen then, too.
 			put := cacheHandle.PutResolvedEndingKnownStale(ctx, verdict, cacheKey, &cache.ResolvedEntry{
 				RawJSON:       encoded,
 				Inputs:        cacheInputs,

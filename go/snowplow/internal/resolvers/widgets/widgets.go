@@ -39,8 +39,9 @@ const (
 	// spec.keyExtras is an OPTIONAL []string enumerating which REQUEST-extras
 	// keys (the ?extras= JSON the frontend folds route params / query into) this
 	// widget's rendered output depends on. Only the declared keys PARTITION the
-	// cache key; undeclared request extras still reach the RESOLVE input (the jq
-	// dict) but do NOT vary the key. Absent/empty = fold NOTHING from request
+	// cache key; undeclared request extras are dropped before the widget is resolved
+	// (StripRequestExtras, #1793), so they neither reach the jq dict nor vary the
+	// key. Absent/empty = fold NOTHING from request
 	// extras (the identity-free chrome-widget default: one seeded cell serves all
 	// routes). This is the exact identityContext shape one dimension over —
 	// author declaration of key-dependence — so it is read the same absence-
@@ -103,7 +104,7 @@ func GetIdentityContext(obj map[string]any) []string {
 // enumerates which REQUEST-extras keys (route params / query the frontend folds
 // into ?extras=) the widget's resolution depends on. Only these keys are allowed
 // to PARTITION the cache key (filterDeclaredKeyExtras applies the allowlist);
-// undeclared request extras are still passed to the RESOLVE input untouched.
+// Resolve drops undeclared request extras before it resolves (#1793).
 //
 // UNLIKE GetIdentityContext there is NO enum filter: request-extras key names are
 // author-defined and open-ended (namespace, name, and any custom route/query

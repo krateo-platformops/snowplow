@@ -620,14 +620,17 @@ refresher ends in exactly one of three states, all counted:
 | Outcome | When | Counter |
 |---|---|---|
 | **re-Put** | the re-resolve succeeded | `completed_total`, `dirty_to_fresh_samples` |
-| **evict** | the entry's basis is GONE: the self-object 404 (§5.1) at the drop point, and every store removal | `self_notfound_evict_total` |
+| **evict** | the entry's basis is GONE: the self-object 404 (§5.1) at the drop point, a shared copy of a type that is gone (below), and every store removal | `self_notfound_evict_total` |
 | **known-stale** (#547) | the refresh ended without an accepted re-Put: a decline (stage error, empty full, external / UAF / sensitive gate), a drop after `maxRefreshRequeues` (403, 500, timeout, parse failure, an apistage content call that is not servable), a suppressed skip | `dirty_ended_unfresh_{declined,dropped}`; served: `known_stale_served_total{reason}` |
 
 **A CRD drops a version** (#1921). Its informer goes, then every answer that depends on it is marked, as for a
 deleted CRD. A page that still names the version gets a 404 at its refresh, so it ends known-stale: visitors see
 the last content, every visit asks again, and the TTL applies again, after which they see what the apiserver
 says. Whatever a resolve stores after reading such a version is not tracked, since nobody watches it: it keeps
-the TTL until the CRD serves the version again.
+the TTL until the CRD serves the version again. The shared copies of its objects and lists leave the store: the
+refresher drops them when their turn comes, without an attempt, and a fill that ends later stores none
+(`gone_type.go`). The same holds for a deleted CRD. A type that is only missing (a refused LIST, a discovery that
+failed or is incomplete), or that is back before the refresher's turn, keeps its copies and their retries.
 
 **Known-stale.** The cell stays resident and its dirty stamp (`dirty_window.go`) is NOT erased: it
 is converted to `{t0, stale: reason, seq}` and stays until an accepted write ends it or the cell
@@ -751,7 +754,8 @@ and the SPA's recovery are OPEN rows owned by the chart review checklist and fro
    or dep-edge-less body is served but never pins itself for the TTL.
 6. **Author-declared key surface.** Request extras partition the key only where the widget
    author declared them (`spec.keyExtras`) or on the identity axis (`spec.identityContext`);
-   an undeclared-extras resolve is served-but-not-cached, never a silent cell fork.
+   `widgets.Resolve` drops every other request extra before it resolves, so none shapes a
+   stored body or forks a cell (#1793).
    **Viewer context** (`username`, `groups`, `displayName`, `tz`) is one closed vocabulary
    (`internal/viewercontext`, mirrored by the strip set in `widgets/resolve.go` and the
    exemption set in `dispatchers/helpers.go`, pinned together by

@@ -870,7 +870,12 @@ func (h *k547Harness) driveChangedToKnownStale(reason string) {
 	// Quiesce: nothing still queued for the changed cells.
 	k547WaitFor(h.t, 5*time.Second, "queue drained", func() bool { return k547Stat("queue_depth") == 0 })
 	for k := range k547Cohorts {
-		h.endRefresherRetry(h.key(k, k547Changed))
+		key := h.key(k, k547Changed)
+		// An arm's own third cell is counted above too: this one's refresh may still run.
+		if !k547WaitFor(h.t, 30*time.Second, "the cell is known-stale", func() bool { _, _, ks := cache.KnownStale(key); return ks }) {
+			h.t.Fatalf("PRECONDITION: cohort %d's cell is not known-stale", k)
+		}
+		h.endRefresherRetry(key)
 	}
 }
 

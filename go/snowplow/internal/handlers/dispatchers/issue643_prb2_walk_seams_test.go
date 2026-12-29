@@ -298,7 +298,7 @@ func TestIssue643_PRB2_W4_PrewarmPathMovesOnlyInThePreReadyPass(t *testing.T) {
 	// The pre-Ready half, as phase1WarmupWith runs it: the phase1 walk, then
 	// the one content-prewarm pass over what it harvested.
 	d0 := b2DriverSnap()
-	if err := resolveNavigationRoot(context.Background(), roots[0].Root, roots[0].GVR, env.deps.saEP, env.deps.saRC,
+	if err := resolveNavigationRoot(context.Background(), roots[0], env.deps.saEP, env.deps.saRC,
 		env.deps.authnNS, env.deps.harvester, env.deps.navHarv, nil); err != nil {
 		t.Fatalf("phase1 walk: %v", err)
 	}

@@ -179,7 +179,7 @@ func s966Setup(t *testing.T, driver s966Driver) *s966Fixture {
 		if err != nil || len(roots) != 1 {
 			t.Fatalf("lister: %v (%d roots)", err, len(roots))
 		}
-		if err := resolveNavigationRoot(context.Background(), roots[0].Root, roots[0].GVR, env.deps.saEP, env.deps.saRC,
+		if err := resolveNavigationRoot(context.Background(), roots[0], env.deps.saEP, env.deps.saRC,
 			env.deps.authnNS, env.deps.harvester, env.deps.navHarv, nil); err != nil {
 			t.Fatalf("phase1 root walk: %v", err)
 		}

@@ -899,6 +899,10 @@ type DepTracker struct {
 	// produced a type event.
 	gvrLastTypeBump sync.Map
 
+	// goneTypes — the types that were taken away and that no CRD serves since
+	// (gone_type.go), gvr -> struct{}. Bounded like gvrLastTypeBump.
+	goneTypes sync.Map
+
 	// totalRecords is the global record count — bounded by maxRecords.
 	totalRecords atomic.Int64
 	maxRecords   int64
@@ -2589,7 +2593,9 @@ func (d *DepTracker) OnResourceTypeWatched(gvr schema.GroupVersionResource) int 
 // Dirty-mark only — NEVER evicts, even a self-representation entry:
 // feedback_l1_invalidation_delete_only.md authorises eviction ONLY for a
 // single object's DELETE. A CRD removal mirrors OnDelete's non-self
-// dependent-bucket handling (stale-while-revalidate).
+// dependent-bucket handling (stale-while-revalidate). A content copy of the type is
+// marked like the rest, and the refresher then drops it instead of refreshing it
+// (gone_type.go).
 //
 // Returns the number of dependent L1 keys dirty-marked. AC-D4: a no-op
 // (and idempotent) when no dep matches gvr.
@@ -2600,6 +2606,8 @@ func (d *DepTracker) OnResourceTypeRemoved(gvr schema.GroupVersionResource) int 
 	// #854 — a removed type is not a per-object delta: the incremental list cells of
 	// the GVR drop back to a full fill.
 	unanchorListCellsForGVR(gvr, "type_event")
+	// Before the bump and the marks: gone_type.go.
+	d.goneTypes.Store(gvr, struct{}{})
 	d.bumpResourceTypeGen(gvr) // #375 R1/R2: handler-only, BEFORE the fan-out
 	matched := d.collectTypeMatches(gvr)
 	return d.dirtyMarkResourceType("CRD_DELETE", gvr, matched)
@@ -2820,12 +2828,12 @@ func (d *DepTracker) runEvictionBatch(keys []string) {
 	}
 }
 
-// publishEvictionFn is the C10 publish hook the two DELETE-semantics
-// eviction sites call (runEvictionBatch, EvictSelfGone). A var seam ONLY so
-// the S10 arm can install a probe that asserts the store lock is free at
-// the call (repo idiom: refreshCoalesceWindowFn); production never
-// reassigns it. TTL / LRU / max-age evictions (resolved.go) deliberately do
-// NOT route here — design §6.2.5 / S1d.
+// publishEvictionFn is the publish hook of every eviction an open page is told
+// about: the two DELETE-semantics sites (runEvictionBatch, EvictSelfGone), an
+// unstorable cell (evict_unstorable.go), and a watched cell that the store removes
+// itself (unlockAndTell, tellTooOld; watched_cells.go). A var seam ONLY so a test can
+// install a probe that asserts the store lock is free at the call (repo idiom:
+// refreshCoalesceWindowFn); production never reassigns it.
 var publishEvictionFn = PublishEviction
 
 // EvictSelfGone evicts ONE L1 key whose own object has been observed

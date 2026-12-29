@@ -482,7 +482,7 @@ func rePrewarmBootScoped(ctx context.Context, deps rePrewarmDeps, mode seedScope
 		)
 		// The SAME root entry as resolveNavigationRoot (#966 review F2:
 		// walkRoot owns the root's pagination for both walks).
-		if err := w.walkRoot(rctx, root.Root, root.GVR); err != nil {
+		if err := w.walkRoot(rctx, root); err != nil {
 			log.WarnContext(ctx, "prewarm.engine.boot.root_rewalk_failed",
 				slog.String("subsystem", "cache"),
 				slog.String("root", rootKey(root.Root)),

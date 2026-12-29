@@ -45,12 +45,12 @@ apiserver applies its full chain to them in every mode. Tracking issue: #835.
 
 ## The env contract
 
-The container takes **no direct `env:` array**. Every value that reaches the process
-goes through `envFrom` ([`deployment.yaml`](../helm/snowplow/templates/deployment.yaml)):
+Most values reach the process through `envFrom`. A short `env:` array adds the rest
+([`deployment.yaml`](../helm/snowplow/templates/deployment.yaml)):
 
 1. the chart-managed `snowplow` ConfigMap — rendered from `.Values.env`;
-2. a small `env:` array for the JWKS knobs (`jwt.*` below) — no key material, just
-   the URL and cache tuning;
+2. the `env:` array: the JWKS knobs (`jwt.*` below; no key material, just the URL and
+   cache tuning) and the OpenTelemetry entries (`HOST_IP` and others);
 3. `extraEnvFrom` — by default the optional `snowplow-api-override` ConfigMap, so the
    portal blueprint can layer config without re-templating this chart.
 
