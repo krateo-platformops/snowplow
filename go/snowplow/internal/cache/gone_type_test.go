@@ -155,6 +155,8 @@ type fillGoneType struct {
 	key string
 	ctx context.Context
 	gen uint64
+
+	atStart bool // stored by snowplow's own start, and read by nobody
 }
 
 func (f *fixGoneType) begin(gvr schema.GroupVersionResource) *fillGoneType {
@@ -164,7 +166,7 @@ func (f *fixGoneType) begin(gvr schema.GroupVersionResource) *fillGoneType {
 
 func (p *fillGoneType) store() bool {
 	in := inputsGoneType(CacheEntryClassApistage, p.gvr)
-	return p.f.store.PutContentIfGen(p.ctx, p.key, &ResolvedEntry{RawJSON: []byte(`{"items":[]}`), Inputs: &in}, p.gen)
+	return p.f.store.PutContentIfGen(p.ctx, p.key, &ResolvedEntry{RawJSON: []byte(`{"items":[]}`), Inputs: &in, SeededAtBoot: p.atStart}, p.gen)
 }
 
 func (p *fillGoneType) record() { Deps().RecordList(p.ctx, p.key, p.gvr, nsGoneType) }
@@ -302,6 +304,69 @@ func TestGoneType_ManyTypesDropTheirVersionAtOnce(t *testing.T) {
 		if !f.store.Has(key) {
 			t.Error("RED: an answer of the version that is served left the store")
 		}
+	}
+}
+
+// loseMarks lets every mark get lost until give is called.
+func loseMarks() (give func()) {
+	d := Deps()
+	d.enqueueMu.Lock()
+	one, many := d.enqueueFn, d.enqueueMultiFn
+	d.enqueueFn, d.enqueueMultiFn = nil, nil
+	d.enqueueMu.Unlock()
+	return func() {
+		d.enqueueMu.Lock()
+		d.enqueueFn, d.enqueueMultiFn = one, many
+		d.enqueueMu.Unlock()
+	}
+}
+
+// Copies that count as in use although nobody has read them (SeededAtBoot): the pass never
+// takes them for unused. They leave by their mark, or in the next pass if it was lost.
+// The fill of a copy does not set SeededAtBoot today; the rule must not depend on that.
+func TestGoneType_CopiesStoredAtTheStartThatNobodyRead(t *testing.T) {
+	const n = 33
+	for _, lost := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the marks were lost %v", lost), func(t *testing.T) {
+			f := setupGoneType(t, n)
+			var keys []string
+			for i := range n {
+				p := f.begin(gvrGoneType(i, oldGoneType))
+				p.atStart = true
+				if !p.store() {
+					t.Fatal("HARNESS: not stored")
+				}
+				p.record()
+				keys = append(keys, p.key)
+			}
+			f.settle()
+			give := func() {}
+			if lost {
+				give = loseMarks()
+			}
+			for i := range n {
+				f.update(f.crd(i, oldGoneType, newGoneType), f.crd(i, newGoneType))
+			}
+			f.processed(2 * n)
+			give()
+			f.settle()
+			if got := f.total(f.failed); got != 0 {
+				t.Errorf("RED: the update: %d failed tries for %d unread copies, want none", got, n)
+			}
+			if lost && !f.store.Has(keys[0]) {
+				t.Fatal("HARNESS: the marks were not lost")
+			}
+			f.clk.advance(41 * time.Minute) // the first pass comes at minute 46
+			for p := range 3 {
+				f.pass()
+				if got := f.total(f.failed); got != 0 {
+					t.Errorf("RED: pass %d: %d failed tries for %d unread copies, want none", p+1, got, n)
+				}
+			}
+			for i, key := range keys {
+				f.nothingLeft(key, fmt.Sprintf("copy %d", i))
+			}
+		})
 	}
 }
 
