@@ -189,7 +189,7 @@ func TestFalsifier_AllFiveCastSites_NoSilentDrop(t *testing.T) {
 	t.Run("GetTypedObject", func(t *testing.T) {
 		got := 0
 		for _, name := range names {
-			obj, ok := rw.GetTypedObject(gvr, ns, name)
+			obj, ok := rw.GetTypedObject(context.Background(), gvr, ns, name)
 			if !ok || obj == nil {
 				t.Errorf("GetTypedObject(%s) silently dropped the bytesObject", name)
 				continue

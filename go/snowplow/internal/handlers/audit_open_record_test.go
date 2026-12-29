@@ -50,7 +50,7 @@ func serveRoute(t *testing.T, route audit.Route, h http.Handler, verified bool, 
 			ui := jwtutil.UserInfo{Username: "alice", Groups: []string{"devs"}, Principal: jwtutil.PrincipalHuman}
 			ctx := xcontext.BuildContext(r.Context(), xcontext.WithAccessToken("test-token"),
 				xcontext.WithUserInfo(ui), xcontext.WithUserConfig(ep))
-			audit.SetCaller(ctx, ui)
+			audit.SetCaller(ctx, jwtutil.KrateoClaims{UserInfo: ui})
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
@@ -96,6 +96,11 @@ func TestAudit_OpenRecord_O_E_N_C_EveryExitOfAnAuditedRouteIsExactlyOneRow(t *te
 		{"POST /call, a dryRun on the plain route", CallRoute(), Call(), true,
 			http.MethodPost, "/call?" + q + "&dryRun=All", cmRequest957,
 			http.StatusBadRequest, krateoaudit.OutcomeDenied, audit.DenialInvalidRequest, false, "call", "post", http.MethodPost},
+		// There is no dry run of a delete: whoever asks for one gets 400, nothing is
+		// sent, and the attempt is recorded.
+		{"DELETE /call of a role binding, a dryRun on the plain route", CallRoute(), Call(), true,
+			http.MethodDelete, "/call?apiVersion=rbac.authorization.k8s.io/v1&resource=rolebindings&namespace=default&name=g&dryRun=All", "",
+			http.StatusBadRequest, krateoaudit.OutcomeDenied, audit.DenialInvalidRequest, false, "call", "delete", http.MethodDelete},
 		{"POST /call, written", CallRoute(), Call(), true,
 			http.MethodPost, "/call?" + q, cmRequest957,
 			http.StatusOK, krateoaudit.OutcomeSuccess, "", true, "call", "create", http.MethodPost},

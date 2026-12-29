@@ -93,7 +93,10 @@ func TestIssue1934_Stage_NothingIsSentAfterTheSignInWasEnded(t *testing.T) {
 					}
 					a := attrs22(recs[0])
 					if a[krateoaudit.KeyOutcome] != krateoaudit.OutcomeDenied || a[krateoaudit.KeyDenialReason] != c.reason {
-						t.Errorf("outcome %q reason %q, want denied %s", a[krateoaudit.KeyOutcome], a[krateoaudit.KeyDenialReason], c.reason)
+						t.Errorf("RED: outcome %q reason %q, want denied %s", a[krateoaudit.KeyOutcome], a[krateoaudit.KeyDenialReason], c.reason)
+					}
+					if said := a[krateoaudit.KeyAuthenticationStepUp] == "true"; said != (kind.name == "step-up") {
+						t.Errorf("RED: the record says step-up %v for a %s token", said, kind.name)
 					}
 					audittest.AssertConformant(t, krateoaudit.WriterRequest, recs[0], audittest.AllowIncomplete(krateoaudit.RuleTarget))
 				})

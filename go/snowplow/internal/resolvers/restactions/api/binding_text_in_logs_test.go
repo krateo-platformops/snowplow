@@ -59,7 +59,8 @@ func TestStage_ARoleBindingsNamesReachNoLogAndNoSpan(t *testing.T) {
 					return
 				}
 				code := c.codes[(int(writes.Add(1))-1)%len(c.codes)]
-				answer := body
+				// Stored: an answer without a uid is of a create that stored nothing.
+				answer := strings.Replace(body, `"namespace":"team-a"`, `"namespace":"team-a","uid":"u1","resourceVersion":"8"`, 1)
 				if code >= 400 {
 					reason := map[int]string{403: "Forbidden", 422: "Invalid"}[code]
 					b, _ := json.Marshal(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure",
@@ -80,6 +81,7 @@ func TestStage_ARoleBindingsNamesReachNoLogAndNoSpan(t *testing.T) {
 			t.Setenv("OTEL_ENABLED", "true") // the dial records a client span
 			spans := withRecorder(t)
 			log, logs := newLogger1708()
+			rec := records410(t) // the records name them; the lines and spans of the same resolve don't
 			prev := slog.Default()
 			slog.SetDefault(log)
 			t.Cleanup(func() { slog.SetDefault(prev) })
@@ -105,6 +107,15 @@ func TestStage_ARoleBindingsNamesReachNoLogAndNoSpan(t *testing.T) {
 				if !strings.Contains(string(answered), role) {
 					t.Errorf("RED: the answer under errorKey changed: %s", answered)
 				}
+			}
+			records := attrs410(rec)
+			for _, a := range records {
+				if a["krateo.audit.access.role_name"] != role {
+					t.Errorf("SETUP: a record does not name the role: %v", a)
+				}
+			}
+			if len(records) == 0 {
+				t.Error("SETUP: no record")
 			}
 			var b strings.Builder
 			logs.mu.Lock()

@@ -28,10 +28,13 @@ package dynamic
 
 import (
 	"fmt"
+	"sync/atomic"
 
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/discovery"
 	cacheddiscovery "k8s.io/client-go/discovery/cached/memory"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/restmapper"
@@ -104,6 +107,58 @@ func SharedSAScopeForGVR(gvr schema.GroupVersionResource) (namespaced bool, err 
 	}
 
 	return ScopeForGVR(mapper, gvr)
+}
+
+// KnownScopeForGVR is SharedSAScopeForGVR from memory alone: known is false when
+// the SA singleton does not hold the type right now, and nothing is asked. The
+// mapper itself cannot answer that way: it downloads discovery when it has none
+// yet, and once more for a type it does not find.
+//
+// Goroutine-safe.
+func KnownScopeForGVR(gvr schema.GroupVersionResource) (namespaced, known bool) {
+	saDiscoveryMu.RLock()
+	st := saDiscoveryInstance
+	saDiscoveryMu.RUnlock()
+	if st == nil || st.scopes == nil {
+		return false, false
+	}
+	held := st.scopes.held.Load()
+	if held == nil {
+		return false, false
+	}
+	namespaced, known = (*held)[gvr]
+	return namespaced, known
+}
+
+// notedScopes is the discovery cache of a mapper that notes the scope of every
+// type the mapper is built from. The mapper reads it with
+// ServerGroupsAndResources and drops it with Invalidate, both under one lock of
+// its own, so the notes are those of the mapper's current state, and none
+// between a drop and the next read.
+type notedScopes struct {
+	discovery.CachedDiscoveryInterface
+	held atomic.Pointer[map[schema.GroupVersionResource]bool] // namespaced
+}
+
+func (n *notedScopes) ServerGroupsAndResources() ([]*metav1.APIGroup, []*metav1.APIResourceList, error) {
+	groups, lists, err := n.CachedDiscoveryInterface.ServerGroupsAndResources()
+	held := map[schema.GroupVersionResource]bool{}
+	for _, list := range lists { // with an error: what could be read
+		gv, bad := schema.ParseGroupVersion(list.GroupVersion)
+		if bad != nil {
+			continue
+		}
+		for _, r := range list.APIResources {
+			held[gv.WithResource(r.Name)] = r.Namespaced
+		}
+	}
+	n.held.Store(&held)
+	return groups, lists, err
+}
+
+func (n *notedScopes) Invalidate() {
+	n.held.Store(nil)
+	n.CachedDiscoveryInterface.Invalidate()
 }
 
 // ScopeResolverForConfig builds a scope-resolver func backed by a FRESH

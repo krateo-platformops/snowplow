@@ -212,10 +212,11 @@ constants of its `limits.go`). `krateo.audit.incomplete` says that something was
 |---|---|
 | `name_cut` | what names who, what or the target. A person, an object and a host have their first 4096 bytes; the action, the verb, the namespace, and the group, resource and subresource of the object their first 256; an entry of `user.roles` or `krateo.audit.delegation` its first 512. **It can equal the name of something else that exists**, so a search by name must read the marker |
 | `value_length` | another text, `url.path` and the body included: its beginning is there |
-| `value_left_out` | a value is not there: too long, and of a kind whose beginning says nothing (an id, a hash, a time, a claim); `krateo.audit.left_out_bytes` is its length. Or a list is there and not whole, and there is no length: it ends early, or an entry above 512 bytes is missing |
+| `value_left_out` | a value is not there: too long, and of a kind whose beginning says nothing (an id, a hash, a time, a claim); `krateo.audit.left_out_bytes` is its length. Or a list is there and not whole, and there is no length: it ends early, or an entry above 512 bytes is missing. A list of recipients or permissions that ends early has a count above its entries; an entry missing from it is marked `access_list_entry` |
 | `roles_cut` | `user.roles` ends early; `krateo.audit.user.roles_count` says how many groups there were |
 | `source_ips_cut` | `krateo.request.source_ips` has the last 32 addresses |
 | `user_agent_cut` | the `User-Agent`: it has at most 1024 bytes, and a cut one ends with `...TRUNCATED` |
+| `access_list_entry` | an entry of the recipients or permissions could not be written (see "What a record may cost") |
 
 A cut is at the start of a character. A record still above 120,000 bytes is shortened further; who, what, the target and the outcome stay recognisable.
 
@@ -227,11 +228,8 @@ does not repeat a request itself, and the `OTEL_BLRP_*` variables have no effect
 `TestValueLength_*` (`internal/support/audit`), `TestExportSize_*`, `TestExport_*` and `TestQueue_*`
 (`internal/logging`) and `TestLostRecords_*` (`main` package) pin this.
 
-**A write to a role or a role binding is marked.** Schema v0.34.0 asks such a record for the right it gave:
-the role, the recipients, the rules. Snowplow does not write these yet, so the record is marked `access_role`,
-`access_recipients`, `access_recipients_before`, `access_rules_added` or `access_rules_removed`, as far as
-they apply. So is a write to a local user (`account_groups`) and a new invitation (`invitation_groups`).
-Nothing else is missing from these records.
+**Two writes are marked with what snowplow does not write yet.** Schema v0.34.0 asks the record of a write to a
+local user for its groups (`account_groups`), and the record of a new invitation too (`invitation_groups`).
 
 **Identity.** The request URI can carry identity in its query (a name, a
 filter, an owner). The audit trail stores identity on purpose; snowplow's log
@@ -263,21 +261,21 @@ when a record carries an attribute this table does not name.
 | `event.name` | always `audit` |
 | `krateo.audit.schema_version` | always `1` |
 | `user.name`, `enduser.id` | the actor (see "What every record contains"); `enduser.id` is its v0.3 twin, always equal |
-| `user.roles` | the token's groups |
-| `krateo.audit.user.roles_count` | how many groups the token has, only when `user.roles` ends early (marker `roles_cut`) |
+| `user.roles`, `krateo.audit.user.roles_count` | the token's groups, at most 32,768 bytes, those a binding's write names first; the count only when there were more |
+| `krateo.audit.left_out_bytes` | the length of the longest value that is not on the record at all because of its length. Not there when a list only lacks entries. A record still too large at the very end can lose a whole list: then the size of that list, 6 bytes more than its text for each entry |
 | `krateo.audit.actor_class` | the actor's signed class: `human`, `agent`, `controller`, `service`; absent (and marked) when the token does not say |
 | `krateo.audit.on_behalf_of.user.name`, `krateo.audit.delegation` | a delegated token's subject and signed `act` chain |
 | `krateo.action` | `call`, `export`, `restaction`; a dry-run write carries the suffix `.dryRun` (`call.dryRun`, `restaction.dryRun`); `audit.gap` for records that could not be sent |
 | `krateo.audit.verb` | the authority's verb for what was dialled |
 | `http.request.method` | the method of the authority request snowplow SENT, the method of its verb, never the method of the request snowplow served (schema v1; an export sends GET, whatever it was served with); `_OTHER` for one semconv does not name. The emitter checks every record: one whose method is not its verb's is counted (`snowplow_audit_dial_method_mismatch_total`, zero is the only correct value) and, in a test binary, fails the arm that emitted it (`SetDialMethodGuardForTest`, installed in every package that records), so the falsifier runs in every arm that emits a record |
 | `http.request.method_original` | the method as sent, only when `http.request.method` is `_OTHER` |
-| `krateo.audit.dry_run` | on every write: `true` for a dry run (`/call/dry-run`, a stage path with `?dryRun=All`), else `false`; never on a read (an export) |
+| `krateo.audit.dry_run` | on every write: `true` for a dry run (`/call/dry-run`, a stage the API server took as one: see "Dry runs of a stage"), else `false`; not there, and marked `dry_run`, when that is not known; never on a read (an export) |
 | `krateo.audit.outcome`, `outcome` | `success` / `failure` / `denied` (snowplow itself refused; no status code) |
 | `http.response.status_code` | the authority's code, when it answered |
 | `krateo.audit.preview` | for a Kubernetes target: whether its Namespace is the preview sandbox (see "The preview flag") |
 | `krateo.audit.object_ref.api_group`, `krateo.audit.object_ref.api_version`, `krateo.audit.object_ref.resource`, `krateo.audit.object_ref.name`, `k8s.namespace.name`, and their v0.3 twins `k8s.resource.group`, `k8s.resource.version`, `k8s.resource.resource`, `k8s.resource.name` | the Kubernetes object's coordinates |
 | `krateo.audit.object_ref.subresource`, `k8s.resource.subresource` | the addressed subresource (`status`, `scale`), when there is one |
-| `krateo.audit.object_ref.scope` | `namespaced`, on every record that names a Kubernetes object and its namespace, except the object is a Namespace itself. Snowplow never writes `cluster`: a record without the attribute does not say where the object lives |
+| `krateo.audit.object_ref.scope` | `cluster` or `namespaced`: what the object's type is, by the discovery snowplow holds in memory. `cluster` is never derived from a missing namespace, which a refused request can lack too. When that discovery does not hold the type at that moment (before its first use, and from a change of a CRD until its next use), nothing is asked for it: a record that names a namespace says `namespaced`, any other has no scope. Nor has a cluster-wide type that a request put into a namespace |
 | `krateo.audit.object_ref.uid`, `k8s.object.uid` | **optional**: the written object's `metadata.uid`, from the apiserver's response; on a DELETE, the deleted object's uid |
 | `krateo.audit.object_ref.generation`, `k8s.object.generation` | **optional**, an integer: the written object's `metadata.generation`, from the response; never on a DELETE |
 | `krateo.audit.object_ref.resource_version`, `k8s.object.resource_version` | **optional**: the written object's `metadata.resourceVersion`, from the response; never on a DELETE |
@@ -287,14 +285,188 @@ when a record carries an attribute this table does not name.
 | `krateo.request.source_ips` | a string list: the request's source IPs; only the last entry (the TCP peer) is established by snowplow (see "Where the request came from") |
 | `user_agent.original` | the request's `User-Agent` header, at most 1024 bytes (cut on a character boundary) plus `...TRUNCATED`, as the apiserver bounds it |
 | `krateo.request.uri` | the path and query snowplow received (`req.URL.RequestURI()`, as the apiserver records it) |
+| `krateo.audit.access.role_kind`, `krateo.audit.access.role_name` | on a write to a RoleBinding or ClusterRoleBinding: the role it gives (see "Role bindings") |
+| `krateo.audit.access.recipients`, `krateo.audit.access.recipients_count` | the binding's subjects, a string list of at most 50 and 32,768 bytes, and how many there are |
+| `krateo.audit.access.recipients_before`, `krateo.audit.access.recipients_before_count` | on an accepted update or patch: the subjects it replaced |
+| `krateo.audit.access.basis` | where role and recipients, or a role's rules, come from: `result`, `requested` or `cached` |
+| `krateo.audit.access.rules_added`, `krateo.audit.access.rules_added_count`, `krateo.audit.access.rules_removed`, `krateo.audit.access.rules_removed_count` | on a write to a Role or ClusterRole: what it allows now and did not, and what it no longer allows, two string lists of at most 200 and 32,768 bytes, and how many there are (see "Roles") |
+| `krateo.audit.access.rule_names_changed` | `true` when a permission limited to named objects is limited to others now |
+| `krateo.audit.affected_user.name` | the recipient, when the binding has exactly one and it is a person; on a refusal the person as asked for (`krateo.audit.access.basis` is `requested`) |
+| `krateo.audit.approval.state` | on a write to a binding: always `no_approval_step` |
+| `krateo.audit.authentication.methods`, `krateo.audit.authentication.time`, `krateo.audit.authentication.step_up` | on a `/call` write and a RESTAction stage: how and when the caller signed in, as their own token says it (see "How the caller signed in") |
 | `krateo.audit.incomplete` | the markers of the keys the record lacks, e.g. `actor_class,preview` |
-| `krateo.audit.left_out_bytes` | the length of a value that is not on the record because it was too long (marker `value_left_out`) |
 | `krateo.audit.gap.count`, `krateo.audit.gap.reason`, `krateo.audit.gap.first_unix_nano`, `krateo.audit.gap.last_unix_nano` | only on `audit.gap`: how many records could not be sent, why, and the times of the first and the last (see "Records that cannot be sent are counted") |
 | `krateo.audit.no_trace_context` | `true` when the record was emitted with no span (so it has no TraceId) |
 | `krateo.audit.client.source`, `krateo.audit.client.agent_session_id`, `krateo.audit.client.confirmation_id`, `krateo.audit.client.confirmed_set.count`, `krateo.audit.client.confirmed_set.irreversible`, `krateo.audit.client.confirmed_set.sha256`, `krateo.audit.client.confirmed_set.op`, `krateo.audit.client.requested_at` | **asserted**, on a `/call` write or dry run only: what the portal's `X-Krateo-Provenance` header said, after snowplow validated it against its closed schema (#1333, see "Client provenance" below); never identity, the actor's class, the verb, the target, the outcome or the event time |
 | `krateo.audit.client.rejected` | **asserted**, on a `/call` write or dry run only: why snowplow rejected the header (`oversize`, `encoding`, `version`, `schema`); the record then carries no other `krateo.audit.client.*` key, and the write ran |
 
 Not written by snowplow yet: `krateo.audit.object_ref.content_sha256`.
+
+### Role bindings
+
+A create, update, patch or delete of one RoleBinding or ClusterRoleBinding, through `/call`,
+`/call/dry-run` or a RESTAction stage, says which role it is about and who gets it or loses it.
+A recipient is `User/<name>`, `Group/<name>` or `ServiceAccount/<namespace>/<name>`.
+
+| write | role and recipients | `basis` |
+|---|---|---|
+| create, update, patch: accepted, also as a dry run | the object the API server returned | `result` |
+| create, update, patch: refused, never sent, or with no answer that says what came of it | the body of the request | `requested` |
+| delete | snowplow's copy in memory from before the call | `cached` |
+
+What was there before (`recipients_before`, and `rules_removed` of a role) always comes from the copy, also when
+`basis` is `result`.
+
+- **`requested` is not always "nobody got it".** After a refusal (`denied`, or a 4xx code) nobody did. When
+  the answer was lost, or is a 5xx, the write may have been made: the record is a `failure` without a code or
+  with that 5xx. The binding or role itself decides.
+- **No request to the API server is made for a record.** The copy is the one snowplow's own
+  permission check reads. It can be a moment behind; a record cannot say that it was. So when two
+  stages of one RESTAction write the same binding or role one after the other, the second one's
+  earlier list can be the one from before the first.
+- **What cannot be read is marked, never guessed** (`access_role`, `access_recipients`,
+  `access_recipients_before` in `krateo.audit.incomplete`): an answer that cannot be read, a
+  refused JSON patch (a list of operations), a delete with no copy (the cache is off) or answered
+  404, a copy with another uid than the binding that was written, a request refused before its body
+  was read. An empty list means that there are no recipients.
+- **An accepted update or patch can name the version it replaces.** When that is not the copy's, what was
+  there before is marked. It is marked too when the body is not read, because it may name another one: a JSON
+  patch, or a YAML body beyond the limits below. It is not marked when the answer still has the copy's version, so the
+  copy is what the write started from (nothing changed, or it was a dry run), nor when the body is read and
+  names no version: then the copy is used, and can be a moment behind.
+- An entry that is no valid subject is left out, counted, and marked `access_list_entry`; the
+  others are written.
+- 201 means that there was no binding before, whatever the method, so `recipients_before` is
+  neither written nor marked.
+- A stage that repeats gets one record per item that is sent, each with its own role and recipients.
+  Items that are not sent (a dry run, an export) are one record. It names the role, the recipients
+  or the permissions only when they are the same for every item. What is not the same is left out and
+  marked as not known, and the body ends with `what they would give or take is not the same for all`.
+  A `Role` of one name in two namespaces is two roles. When only the names differ that a permission
+  is limited to, `get /secrets (1 named)` stays, as it is so for each, and the body has that ending.
+  The namespace of a binding and the `aggregationRule` of a ClusterRole are not compared.
+- Not covered: a change that does not go through snowplow (kubectl, GitOps, a controller), a stage
+  sent to a named endpoint, and a stage refused before its path is known.
+
+These names are on the record only: never in a log line, a span, a metric or `/debug/vars`.
+`TestRightsRecords_TheNamesAreInTheAuditRecordOnly` runs the whole program and searches all it writes and
+exports for them, also while the audit export fails or its queue is full. One known limit:
+the plain log names the written object by its own path, for every object type.
+
+### What a record may cost
+
+A refused write is recorded too. Not everything is worked out for a record; this is marked as not known: more
+than 10,000 single permissions on one side, or fewer but very long ones; many rules that limit the same
+permissions to different large sets of names; a YAML body with a `%TAG` line,
+or with an anchor and an alias.
+
+Of a write that is not known to be accepted, the body is read only when a record could hold what is in it: at most 196,608
+bytes (a list on a record has at most 32,768, and JSON writes a byte of text with at most six), and at most
+10,000 commas, 10,000 lines and 10,000 opening brackets (`[` and `{` together). A longer one is not read, and role, recipients and permissions are marked as not known.
+A binding of 2,000 people or service accounts passes, and so does a role of 1,900 rules with one resource and
+three verbs each, or of 2,400 with one verb. Annotations count, `last-applied-configuration` too. Items of a stage that are not sent are
+one record, so their bodies have that limit together: about 300 bindings of 650 bytes. With more, or when the
+client has left before all were read, the rights are marked as not known; the number of the items is still in
+the text. An accepted write is read from the API server's answer, whatever its size; what was there before an
+update with a longer YAML body is marked as not known (see "Role bindings"). The options in the body
+of a stage's `DELETE` or eviction have the same limits, also when it was accepted: beyond them it is not known
+whether it was a dry run (see "Dry runs of a stage").
+
+If reading the rights, or the copy from before the write, fails because of an error in snowplow, the write is
+not stopped, the record is written without them and marked, and
+the first time the log has one ERROR line, `audit.rights.panic`.
+
+An entry of a list has at most 512 bytes, and the entries of one list at most 32,768 together, each counted
+with 6 bytes more than its text. A longer entry is left out as a whole, counted and marked
+`access_list_entry`: an entry is never cut. A list ends at the first entry that no longer fits, and is marked
+`value_left_out`; the count is always the real one. `TestRecord_Size`
+exports the fullest lists, of the longest entries and of the most, and holds each record below 120,000
+bytes. What else is on the record can still take it there: then it is shortened (see "A
+text value has at most 4096 bytes, a record at most 120,000"), these lists last, down to one entry. A count above the number of entries says that the list is not whole.
+The role and the person the record is about are never shortened.
+
+While the collector does not take the records, they wait in the queue, which also has a limit in bytes: about
+550 of the largest records fill its 64 MiB, and an ordinary one is much smaller. See
+"Records that cannot be sent are counted".
+
+There is no dry run of a delete by `/call`: `/call/dry-run` has no `DELETE`, and `DELETE /call` with
+`dryRun` is refused with 400. Nothing is sent; the attempt is recorded as `denied`, `invalid_request`,
+without the object. A stage can send one, and it is recorded as any other.
+
+### Dry runs of a stage
+
+A stage can send a body with any method, and the record follows what the API server does with it:
+
+- a `DELETE` with a body takes its options from the body **alone**: `?dryRun=All` beside `{}` deletes,
+  and `{"dryRun":["All"]}` deletes nothing;
+- a pod's eviction is a dry run when its query or its `deleteOptions` say so;
+- every other write reads the query alone.
+
+The API server refuses options it cannot read. When it accepted some that snowplow cannot read, the
+record says that it is not known whether it was a dry run: in its text, by the marker `dry_run`, and by
+having no `krateo.audit.dry_run`. The role, the recipients and the permissions are on it as for any other
+delete, from the copy. It has no uid. Whether they still have it,
+the binding itself says.
+
+### Roles
+
+A write to a Role or ClusterRole says what changed, as single permissions: `get /pods`,
+`list apps/deployments`, `get url:/healthz`, `get /secrets (3 named)` for one limited to three objects
+(the number, never the names). Permissions are compared as a set, so a rule that is only written
+differently is no change. Sources and markers (`access_rules_added`, `access_rules_removed`) are those
+of a binding; the rules before are always the copy in memory, so an update without a copy is marked,
+never "nothing changed". `rules_added` is worked out against that copy too: when it is a moment behind, the list can
+have a permission the role already had, or miss one. A new role has everything in `rules_added`, a deleted one everything in
+`rules_removed`. A refused patch counts only when its body holds the whole rule list.
+
+Limits: what a wildcard covers is not worked out; an aggregated ClusterRole's record is the write, not
+what the cluster makes of it; with more than 10,000 single permissions on either side both lists are
+marked.
+
+### How to read these records: whose access a change to a Role is
+
+A record of a change to a Role names the role (`object_ref.name`), not the persons. The portal gives
+every grant a Role of its own, with the same name as its RoleBinding, so the persons are on the
+binding's records:
+
+1. Search for the records of RoleBindings with that `access.role_kind`, `access.role_name` and
+   `k8s.namespace.name`. A `dry_run` `true` changed nothing, nor did a refusal (`denied`, or `failure`
+   with a 4xx code). With the marker `dry_run` it is not known whether anything changed. A `failure` **without a code, or with a 5xx, is not known**: the answer was lost or
+   broke off, and the write may have been made. The binding itself, or the next record of it, decides.
+2. Take the **last** grant **before** the change, one that is not known included, and check that no
+   withdrawal lies between them. The portal shortens names, so `a.b` and `a-b` can give the same role name, one after the other. An
+   update or patch of the binding can be a grant or a withdrawal too: compare `access.recipients` with
+   `access.recipients_before`. That can be a moment behind: the previous record of the binding decides.
+3. A binding's record has no identifier of the role, because a binding refers to it by name; the uid on
+   it is the binding's own. The Role's own records (created, changed, deleted) have the Role's uid when
+   the write was accepted and no dry run: the same uid means the same Role, and its creation narrows the
+   time in which to look for the grant.
+
+What this cannot show:
+
+- A Role can exist before its binding: a group role that was left over, or a sharing that was finished
+  later, possibly by another administrator.
+- With kubectl, anybody with the right to can bind further recipients to the same Role. That write is
+  not in these records.
+- A record of a grant made before the release that writes these keys names the binding, but neither role
+  nor recipients. There the binding itself is the evidence.
+- A list holds at most 50 recipients, and 32,768 bytes. When `access.recipients_count` is larger than the list, or
+  `krateo.audit.incomplete` has `access_list_entry` or `value_left_out`, somebody can be missing from it.
+- A recipient that is a group does not say who is in the group.
+- A withdrawal takes role and recipients from the copy in memory, which can be a moment behind. A grant
+  withdrawn within moments of being made can have "not known" for both. One withdrawn within moments of
+  an **update** can name the recipients from before that update, and nothing marks it: the update's own
+  record has the right ones.
+- The deletion of a whole collection of bindings is one record, without roles or recipients.
+
+### How the caller signed in
+
+`authentication.methods` and `authentication.time` are the token's `authentication_methods` and
+`auth_time` claims; `authentication.step_up` is `true` when its groups hold `krateo:loa:2`. **A key
+that is not there means "not known", never "no second factor".** A claim that is there and cannot be
+used is marked `authentication_methods`. A token somebody else acts with (it has an `act` claim)
+gives none of the three, whatever it carries. A token the person exchanged for one service (an `aud`,
+no `act`) is their own sign-in and gives them.
 
 ### Client provenance
 
@@ -457,7 +629,8 @@ recorded like any other `POST`. Each record carries:
   not JSON); the record never carries it as the authority's answer. That 2xx is
   recorded as the accepted write it was: `success`, the real code, `accepted;
   snowplow refused the response body unread: its content type is not JSON`. A
-  successful `/call` record is unchanged (`200`, empty body).
+  successful `/call` record has the code the API server answered (`201` for a create, and for
+  an update or an apply that created the object) and an empty body.
 
 ### A create that stored nothing
 

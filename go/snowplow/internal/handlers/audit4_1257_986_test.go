@@ -22,6 +22,7 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -32,7 +33,9 @@ import (
 	krateoaudit "github.com/krateo-platformops/audit"
 	"github.com/krateo-platformops/audit/audittest"
 	"github.com/krateo-platformops/snowplow/internal/support/audit"
+	"github.com/krateo-platformops/snowplow/internal/testsupport/auditcheck"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/sets"
 	apirequest "k8s.io/apiserver/pkg/endpoints/request"
@@ -113,7 +116,7 @@ func TestAudit4_1257_D_C_TheRecordNamesTheObjectTheApiserverResolved(t *testing.
 		{"a # in the name stays in the name", Call, http.MethodDelete, "apiVersion=v1&resource=configmaps&namespace=default&name=" + url.QueryEscape("cm#x"), false},
 		{"a space in the name", Call, http.MethodPatch, "apiVersion=v1&resource=configmaps&namespace=default&name=" + url.QueryEscape("cm x"), false},
 		{"a colon in a cluster-scoped name", func() http.Handler { return CallWithScopeResolver(clusterScoped1257) }, http.MethodPut,
-			"apiVersion=certificates.k8s.io/v1&resource=certificatesigningrequests&name=" + url.QueryEscape("system:viewer"), false},
+			"apiVersion=rbac.authorization.k8s.io/v1&resource=clusterroles&name=" + url.QueryEscape("system:viewer"), false},
 		{"a ? in the namespace", Call, http.MethodPut, "apiVersion=v1&resource=configmaps&namespace=" + url.QueryEscape("ns?x") + "&name=cm-x", false},
 		{"dry run, a ? in the name", CallDryRun, http.MethodPut, "apiVersion=v1&resource=configmaps&namespace=default&name=" + url.QueryEscape("cm-x?dryRun=None"), true},
 		// F3 (#1379 review): a namespace is named by its own name.
@@ -125,11 +128,15 @@ func TestAudit4_1257_D_C_TheRecordNamesTheObjectTheApiserverResolved(t *testing.
 			if c.dry {
 				route = "/call/dry-run?"
 			}
-			body := ""
+			body, answer := "", cmResponse957
 			if c.method != http.MethodDelete {
 				body = cmRequest957
 			}
-			recs, reqs, w := serveAudit4(t, c.h(), c.method, route+c.query, body, http.StatusOK, cmResponse957)
+			if strings.Contains(c.query, "resource=clusterroles&") {
+				body, answer = viewerRole1257("7", "get", "list"), viewerRole1257("8", "get", "list")
+				holdViewerRole1257(t, "get")
+			}
+			recs, reqs, w := serveAudit4(t, c.h(), c.method, route+c.query, body, http.StatusOK, answer)
 			if len(reqs) != 1 || len(recs) != 1 {
 				t.Fatalf("%d dials and %d records (code %d), want 1 and 1", len(reqs), len(recs), w.Code)
 			}
@@ -151,6 +158,65 @@ func TestAudit4_1257_D_C_TheRecordNamesTheObjectTheApiserverResolved(t *testing.
 				t.Errorf("dryRun=All sent %t, recorded %t, want %t", sent, rec, c.dry)
 			}
 			assertConforms4(t, recs[0])
+		})
+	}
+}
+
+// viewerRole1257 is the ClusterRole system:viewer at version, allowing verbs on
+// pods.
+func viewerRole1257(version string, verbs ...string) string {
+	return `{"apiVersion":"rbac.authorization.k8s.io/v1","kind":"ClusterRole","metadata":{"name":"system:viewer","uid":"uid-role-1257","resourceVersion":"` + version + `"},` +
+		`"rules":[{"verbs":["` + strings.Join(verbs, `","`) + `"],"apiGroups":[""],"resources":["pods"]}]}`
+}
+
+// holdViewerRole1257 makes the process's copy of it, from before the write.
+func holdViewerRole1257(t *testing.T, verbs ...string) {
+	t.Helper()
+	audit.SetRoleReader(func(_ context.Context, resource, namespace, name string) *audit.RoleCopy {
+		if resource != "clusterroles" || namespace != "" || name != "system:viewer" {
+			return nil
+		}
+		return &audit.RoleCopy{UID: "uid-role-1257", ResourceVersion: "7", Rules: []rbacv1.PolicyRule{{Verbs: verbs, APIGroups: []string{""}, Resources: []string{"pods"}}}}
+	})
+	t.Cleanup(func() { audit.SetRoleReader(nil) })
+}
+
+// With no copy of the role, or an answer that is no role, the write is on the
+// record all the same, and what it changed is marked. With both it is complete.
+func TestAudit4_AClusterRolesUpdateMarksWhatIsNotKnown(t *testing.T) {
+	const both = "access_rules_added,access_rules_removed"
+	for _, c := range []struct {
+		name         string
+		held         bool
+		body, answer string
+		marked       string
+	}{
+		{"no earlier copy", false, viewerRole1257("7", "get", "list"), viewerRole1257("8", "get", "list"), both},
+		{"an answer that is no role", true, cmRequest957, cmResponse957, both},
+		{"both", true, viewerRole1257("7", "get", "list"), viewerRole1257("8", "get", "list"), ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.held {
+				holdViewerRole1257(t, "get")
+			}
+			recs, _, w := serveAudit4(t, CallWithScopeResolver(clusterScoped1257), http.MethodPut,
+				"/call?apiVersion=rbac.authorization.k8s.io/v1&resource=clusterroles&name="+url.QueryEscape("system:viewer"), c.body, http.StatusOK, c.answer)
+			if w.Code != http.StatusOK || len(recs) != 1 {
+				t.Fatalf("SETUP: answered %d with %d records, want 200 and 1", w.Code, len(recs))
+			}
+			if bad := auditcheck.Violations(audittest.Attributes(recs[0])); len(bad) > 0 {
+				t.Errorf("RED: the record does not conform: %v", bad)
+			}
+			got := asStrings1291(recs[0])
+			if got[krateoaudit.KeyIncomplete] != c.marked {
+				t.Errorf("RED: krateo.audit.incomplete = %q, want %q", got[krateoaudit.KeyIncomplete], c.marked)
+			}
+			if got[krateoaudit.KeyOutcome] != "success" || got[krateoaudit.KeyObjectResource] != "clusterroles" || got[krateoaudit.KeyObjectName] != "system:viewer" {
+				t.Errorf("RED: the write itself is not on the record: %v", got)
+			}
+			if added := got[krateoaudit.KeyAccessRulesAdded]; (added == `["list /pods"]`) != (c.marked == "") {
+				t.Errorf("RED: added %q", added)
+			}
 		})
 	}
 }

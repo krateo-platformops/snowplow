@@ -24,8 +24,8 @@ are lost and not counted.
 Also changed: a record that names an object and its namespace says `krateo.audit.object_ref.scope` =
 `namespaced`. The `OTEL_BLRP_*` variables have no effect on audit records. A value that was cut is named in
 `krateo.audit.incomplete` (`value_length`, `name_cut`, `roles_cut`, `source_ips_cut`, `value_left_out`,
-`user_agent_cut`), no longer in the text of the record. A write to a role, a role binding, a local user or an
-invitation is marked too, because the schema asks for facts snowplow does not write yet; so
-`krateo.audit.records.incomplete` rises with them.
+`user_agent_cut`), no longer in the text of the record. A write to a local user or an invitation is marked too,
+because the schema asks for facts snowplow does not write yet; so `krateo.audit.records.incomplete` rises with
+them.
 
 See "Records that cannot be sent are counted" in `docs/architecture/audit-coverage.md`.

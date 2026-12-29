@@ -1,16 +1,14 @@
 package audit
 
 import (
-	"compress/gzip"
 	"context"
+	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"unicode/utf8"
 
@@ -19,9 +17,7 @@ import (
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/jwtutil"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
 	"go.opentelemetry.io/otel/log/logtest"
-	sdklog "go.opentelemetry.io/otel/sdk/log"
 )
 
 // Each text field of the Event, the caller and the request are too long in turn, in
@@ -321,7 +317,7 @@ func TestValueLength_SourceIPs(t *testing.T) {
 // The largest records snowplow can make: a caller through eight services, each name as
 // long as an identity provider allows (255 characters of three bytes), 3,000 groups, and
 // everything a request can name longer than a record holds it. Each is within the limit,
-// marked, and says who, for whom, what, the target, the outcome and the last
+// marked, and says who, for whom, what, the target, the role, the outcome and the last
 // 32 addresses.
 func TestValueLength_TheLargestRecords(t *testing.T) {
 	name := func(i int) string { return fmt.Sprintf("%03d", i) + strings.Repeat("名", 252) }
@@ -334,13 +330,47 @@ func TestValueLength_TheLargestRecords(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/call?q="+long(20), nil)
 	req.Header.Set("User-Agent", long(21))
 	req.Header.Set("X-Forwarded-For", strings.Join(slices.Repeat([]string{"2001:1111:2222:3333:4444:5555:6666:7777"}, 40), ","))
-	for what, c := range map[string]struct{ group, resource string }{
-		"any object": {long(30), long(32)},
+	roleName := strings.Repeat("r", 253) // a longer name is not recorded (access_role)
+	marshal := func(v any) string {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	people := func(first int) string {
+		return marshal(numbered(50, func(i int) map[string]string {
+			return map[string]string{"kind": "User", "name": fmt.Sprintf("%04d", first+i) + strings.Repeat("p", 503)}
+		}))
+	}
+	paths := func(first int) string { // 200 that fill a list
+		return marshal([]map[string]any{{"verbs": []string{"get"}, "nonResourceURLs": numbered(200, func(i int) string {
+			return "/" + fmt.Sprintf("%04d", first+i) + strings.Repeat("x", 157-len("get url:/0000"))
+		})}})
+	}
+	bindingCopy, roleCopy := rbCopy(), &RoleCopy{UID: "u1"}
+	if err := json.Unmarshal([]byte(people(5000)), &bindingCopy.Subjects); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(paths(5000)), &roleCopy.Rules); err != nil {
+		t.Fatal(err)
+	}
+	const rbac = "rbac.authorization.k8s.io"
+	for what, c := range map[string]struct {
+		group, resource string
+		write           Write
+		want            map[string]string // beside what every one of them has
+	}{
+		"any object": {long(30), long(32), Write{}, nil},
+		"a binding": {rbac, "rolebindings", Write{Body: []byte(`{}`), Answer: rbObject("u1", strings.Replace(rbRole, "role-a", roleName, 1)+`,"subjects":`+people(0)), Before: bindingCopy},
+			map[string]string{krateoaudit.KeyAccessRoleName: roleName, krateoaudit.KeyAccessRecipientsCount: "50", krateoaudit.KeyAccessRecipientsBeforeCount: "50"}},
+		"a role": {rbac, "roles", Write{Body: []byte(`{}`), Answer: []byte(`{"apiVersion":"rbac.authorization.k8s.io/v1","kind":"Role","metadata":{"uid":"u1"},"rules":` + paths(0) + `}`), BeforeRole: roleCopy},
+			map[string]string{krateoaudit.KeyAccessRulesAddedCount: "200", krateoaudit.KeyAccessRulesRemovedCount: "200"}},
 	} {
 		ev := Event{Action: "restaction", HTTPMethod: http.MethodPut, Verb: "update", Outcome: OutcomeSuccess, StatusCode: http.StatusOK, Message: long(36),
 			Group: c.group, Version: long(31), Resource: c.resource, Subresource: long(33), Namespace: long(34), ObjectName: long(35),
 			RESTActionName: strings.Repeat("a", 253), RESTActionNamespace: strings.Repeat("s", 63), RESTActionStage: long(37)}
-		ctx := withReceivedRequest(userCtx(ui), req)
+		ctx := WithWrite(withReceivedRequest(userCtx(ui), req), c.write)
 		size := exportedSize(t, ctx, ev)
 		t.Logf("MEASURED the largest record, %s: %d bytes", what, size)
 		if size > krateoaudit.MaxRecordBytes {
@@ -364,6 +394,11 @@ func TestValueLength_TheLargestRecords(t *testing.T) {
 		if n, all := len(got[krateoaudit.KeyUserRoles].AsStringSlice()), got[keyRolesCount].AsInt64(); n == 0 || all != 3000 {
 			t.Errorf("RED: %s: %d groups and the count %d, want some of the 3000 and their number", what, n, all)
 		}
+		for k, want := range c.want {
+			if s := got[k].Emit(); s != want {
+				t.Errorf("RED: %s: %s is %.80q, want %.80q", what, k, s, want)
+			}
+		}
 		if n := len(got[krateoaudit.KeyDelegation].AsStringSlice()); n != jwtutil.MaxActorDepth+1 {
 			t.Errorf("RED: %s: %d names in the delegation, want %d", what, n, jwtutil.MaxActorDepth+1)
 		}
@@ -375,6 +410,101 @@ func TestValueLength_TheLargestRecords(t *testing.T) {
 			if !slices.Contains(marks, m) {
 				t.Errorf("RED: %s: the record is marked %v, and %s is not among them", what, marks, m)
 			}
+		}
+	}
+}
+
+// A list that is not whole says so on the record itself: its count is above the entries
+// there are, and a mark says it. A list that just fits has neither.
+//
+// The write has a body that names no version: without one the copy from before is not
+// used, and what it says is marked as not known (TestBindingRecord, TestRoleRecord).
+func TestRecord_AListThatEndsEarlySaysSo(t *testing.T) {
+	type listOf struct{ list, count, mark string }
+	recipients := listOf{krateoaudit.KeyAccessRecipients, krateoaudit.KeyAccessRecipientsCount, markerValueLeftOut}
+	before := listOf{krateoaudit.KeyAccessRecipientsBefore, krateoaudit.KeyAccessRecipientsBeforeCount, markerValueLeftOut}
+	added := listOf{krateoaudit.KeyAccessRulesAdded, krateoaudit.KeyAccessRulesAddedCount, markerValueLeftOut}
+	removed := listOf{krateoaudit.KeyAccessRulesRemoved, krateoaudit.KeyAccessRulesRemovedCount, markerValueLeftOut}
+	groups := listOf{krateoaudit.KeyUserRoles, keyRolesCount, markerRolesCut}
+	// A recipient has at most 512 bytes, so 50 of them never fill a list: only their number
+	// ends it. The permissions end by their number or by their size, the groups by their size.
+	for name, c := range map[string]struct {
+		of            []listOf
+		n, size, want int // entries handed over, the bytes of each, entries on the record
+	}{
+		"50 recipients":                 {[]listOf{recipients, before}, 50, 512, 50},
+		"51 recipients":                 {[]listOf{recipients, before}, 51, 20, 50},
+		"200 permissions":               {[]listOf{added, removed}, 200, 157, 200},
+		"201 permissions":               {[]listOf{added, removed}, 201, 20, 200},
+		"200 permissions of 158 bytes":  {[]listOf{added, removed}, 200, 158, 199},
+		"200 permissions of 512 bytes":  {[]listOf{added, removed}, 200, 512, 63},
+		"327 groups of 94 bytes":        {[]listOf{groups}, 327, 94, 327},
+		"328 groups of 94 bytes":        {[]listOf{groups}, 328, 94, 327},
+		"5,000 groups with short names": {[]listOf{groups}, 5000, 10, 2048},
+	} {
+		text := func(prefix string, i int) string {
+			head := fmt.Sprintf("%s%04d", prefix, i)
+			return head + strings.Repeat("x", c.size-len(head))
+		}
+		ui, ev, w := jwtutil.UserInfo{Username: "alice", Principal: jwtutil.PrincipalHuman}, bindingEvent(http.MethodPut, "update", OutcomeSuccess, 200), Write{Body: []byte(`{}`)}
+		switch c.of[0] {
+		case recipients:
+			subjects := func(first int) string {
+				b, _ := json.Marshal(numbered(c.n, func(i int) map[string]string {
+					return map[string]string{"kind": "User", "name": strings.TrimPrefix(text("User/", first+i), "User/")}
+				}))
+				return string(b)
+			}
+			w.Answer, w.Before = rbObject("u1", rbRole+`,"subjects":`+subjects(0)), rbCopy()
+			if err := json.Unmarshal([]byte(subjects(5000)), &w.Before.Subjects); err != nil {
+				t.Fatal(err)
+			}
+		case added:
+			ev.Resource = "roles"
+			rules := func(first int) string {
+				b, _ := json.Marshal([]map[string]any{{"verbs": []string{"get"}, "nonResourceURLs": numbered(c.n, func(i int) string {
+					return strings.TrimPrefix(text("get url:/", first+i), "get url:")
+				})}})
+				return string(b)
+			}
+			w.Answer, w.BeforeRole = []byte(`{"apiVersion":"rbac.authorization.k8s.io/v1","kind":"Role","metadata":{"uid":"u1"},"rules":`+rules(0)+`}`), &RoleCopy{UID: "u1"}
+			if err := json.Unmarshal([]byte(rules(5000)), &w.BeforeRole.Rules); err != nil {
+				t.Fatal(err)
+			}
+		case groups:
+			ui.Groups = numbered(c.n, func(i int) string { return text("g", i) })
+		}
+		r := record1291(t, WithWrite(served1291(userCtx(ui)), w), ev)
+		got, marks := attrMap1291(t, r), sizeMarks(audittest.Attributes(r.Only(t)))
+		for _, l := range c.of {
+			list, there := got[l.list]
+			if !there {
+				t.Errorf("RED: %s: %s is not on the record at all; it is marked %q", name, l.list, got[krateoaudit.KeyIncomplete].AsString())
+				continue
+			}
+			n := len(list.AsStringSlice())
+			count, has := got[l.count]
+			if n != c.want {
+				t.Errorf("RED: %s: %s has %d entries, want %d", name, l.list, n, c.want)
+			}
+			switch whole := c.n == c.want; {
+			case !whole && (count.AsInt64() != int64(c.n) || n >= c.n):
+				t.Errorf("RED: %s: %s is %d beside %d entries, want the real number, %d", name, l.count, count.AsInt64(), n, c.n)
+			case whole && l == groups && has:
+				t.Errorf("RED: %s: a whole list of groups has a count, %d", name, count.AsInt64())
+			case whole && l != groups && count.AsInt64() != int64(c.n):
+				t.Errorf("RED: %s: %s is %d, want %d", name, l.count, count.AsInt64(), c.n)
+			}
+			if slices.Contains(marks, l.mark) != (c.n > c.want) {
+				t.Errorf("RED: %s: the record is marked %v; %s has %d of %d entries, and the mark for that is %s", name, marks, l.list, n, c.n, l.mark)
+			}
+		}
+		// The length is that of a single value that was left out, and here none was.
+		if n, has := got[keyLeftOutBytes]; has {
+			t.Errorf("RED: %s: %s is %d, and no single value was left out", name, keyLeftOutBytes, n.AsInt64())
+		}
+		if strings.Contains(got[krateoaudit.KeyIncomplete].AsString(), krateoaudit.MarkerAccessListEntry) {
+			t.Errorf("RED: %s: marked %s, and every entry can be written", name, krateoaudit.MarkerAccessListEntry)
 		}
 	}
 }
@@ -408,46 +538,4 @@ func TestRecord_GroupsThatEndEarlySaySo(t *testing.T) {
 			t.Errorf("RED: %s: %s is %d, and no single value was left out", name, keyLeftOutBytes, n.AsInt64())
 		}
 	}
-}
-
-func numbered[T any](n int, one func(i int) T) []T {
-	out := make([]T, n)
-	for i := range out {
-		out[i] = one(i)
-	}
-	return out
-}
-
-// exportedSize is the size of the export request with the one record of ev, as
-// the real exporter sends it.
-func exportedSize(t *testing.T, ctx context.Context, ev Event) int64 {
-	t.Helper()
-	var size atomic.Int64
-	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		in := io.Reader(r.Body)
-		if r.Header.Get("Content-Encoding") == "gzip" {
-			gz, err := gzip.NewReader(r.Body)
-			if err != nil {
-				t.Errorf("SETUP: %v", err)
-				return
-			}
-			in = gz
-		}
-		n, _ := io.Copy(io.Discard, in)
-		size.Add(n)
-	}))
-	defer srv.Close()
-	exp, err := otlploghttp.New(context.Background(), otlploghttp.WithEndpointURL(srv.URL+"/v1/logs"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	lp := sdklog.NewLoggerProvider(sdklog.WithProcessor(sdklog.NewSimpleProcessor(exp)))
-	New(lp.Logger(Scope)).Emit(ctx, ev)
-	if err := lp.Shutdown(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if size.Load() == 0 {
-		t.Fatal("SETUP: nothing was exported")
-	}
-	return size.Load()
 }
