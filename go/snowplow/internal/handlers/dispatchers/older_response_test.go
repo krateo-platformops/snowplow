@@ -361,7 +361,7 @@ func TestOlderResponse_AnOpeningDoesNotWaitForABuildThatWaitsForTheService(t *te
 			}
 		},
 	}
-	for who, builds := range build {
+	for who, begins := range build {
 		t.Run(who, func(t *testing.T) {
 			e := orSetup(t, orFeed(""))
 			// The response comes from a /call of the RESTAction, so that nothing is known yet
@@ -375,7 +375,7 @@ func TestOlderResponse_AnOpeningDoesNotWaitForABuildThatWaitsForTheService(t *te
 			var all sync.WaitGroup
 			t.Cleanup(all.Wait)
 			t.Cleanup(release)
-			all.Go(func() { builds(e) })
+			all.Go(func() { begins(e) })
 			l1646WaitFor(t, "the build to ask the service", func() bool { return e.src.asked.Load() == 2 })
 			if !buildInFlight(e.key(e.aliceCtx)) {
 				t.Fatal("SETUP: the build must be in flight under the widget's key")
@@ -391,8 +391,19 @@ func TestOlderResponse_AnOpeningDoesNotWaitForABuildThatWaitsForTheService(t *te
 			case <-time.After(20 * time.Second):
 				t.Fatal("RED: the opening waits for a service through somebody else's build")
 			}
-			// Anybody else waits for that build, as before.
+			// Anybody else waits for that build while its answer may be stored: the page's, not
+			// the seed's, which stores nothing that a service outside said.
+			joined := buildJoinTotal.Load()
+			building, _ := builds.m.Load(e.key(e.aliceCtx))
 			all.Go(func() { e.call(e.aliceCtx, "") })
+			if who == "the seed" {
+				nsSoon(t, "a read without the word doesn't wait for the seed", func() bool { return buildJoinTotal.Load() == joined+1 })
+				// The same build, not one that the read began itself once the seed had ended.
+				if now, _ := builds.m.Load(e.key(e.aliceCtx)); now == nil || now != building {
+					t.Fatal("RED: the read went on only when the seed had ended")
+				}
+				return
+			}
 			l1646WaitFor(t, "a read without the word to wait for the build", func() bool { return buildJoinWaiting.Load() == 1 })
 		})
 	}

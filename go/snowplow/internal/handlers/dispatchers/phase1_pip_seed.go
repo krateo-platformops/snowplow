@@ -1279,7 +1279,7 @@ func seedOneRestactionAt(ctx context.Context, ref templatesv1.ObjectReference, p
 	}
 	// #1646 — registered only now, past the admission: an in-flight build is
 	// one that is resolving, never one parked on the gate.
-	endBuild, skipBuild := beginSeedBuild(key)
+	endBuild, build, skipBuild := beginSeedBuild(key)
 	if skipBuild {
 		return nil // #1718: a customer /call took this key over while the seed was parked
 	}
@@ -1377,7 +1377,7 @@ func seedOneRestactionAt(ctx context.Context, ref templatesv1.ObjectReference, p
 	// restactions.go:180-182. #375 C1: the dep-gen sink starts at selfEpoch
 	// (before the RA read) and pre-declares the RA's own coordinate, exactly as
 	// the customer handler's WithL1KeyContextFromEpoch does.
-	resCtx := cache.WithL1KeyContextFromEpoch(withFlightNotice(ctx, key), key, selfEpoch, cache.DepKey{
+	resCtx := cache.WithL1KeyContextFromEpoch(withFlightNotice(ctx, build, false), key, selfEpoch, cache.DepKey{
 		GVR: got.GVR, Namespace: got.Unstructured.GetNamespace(), Name: got.Unstructured.GetName()})
 	defer cache.Deps().ReleaseUnstored(resCtx, key) // #890/#893 — a seed whose cell is not stored leaves no edges
 	resCtx = cache.WithPIPStageTimingSink(resCtx, stageTimingSink)
@@ -1751,7 +1751,7 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	if seedSkipDecision(ctx, mode, handle, key, "widgets", e.Namespace+"/"+e.Name) {
 		return nil
 	}
-	endBuild, skipBuild := beginSeedBuild(key)
+	endBuild, build, skipBuild := beginSeedBuild(key)
 	if skipBuild {
 		return nil // #1718: a customer /call took this key over while the seed was parked
 	}
@@ -1797,7 +1797,7 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	// remarks the cell (the body was resolved from the pre-edit spec). Everything else
 	// is read by the resolve itself, so it counts from here: a list that changed while
 	// the unit waited above costs no second resolve.
-	resCtx := cache.WithL1KeyContextFromEpoch(withFlightNotice(ctx, key), key, cache.DepGenEpochNow(), cache.DepKey{
+	resCtx := cache.WithL1KeyContextFromEpoch(withFlightNotice(ctx, build, false), key, cache.DepGenEpochNow(), cache.DepKey{
 		GVR: e.GVR, Namespace: w.GetNamespace(), Name: w.GetName()})
 	cache.NoteContentAsOf(resCtx, e.GVR, w.GetNamespace(), w.GetName(), readSeq)
 	defer cache.Deps().ReleaseUnstored(resCtx, key) // #890/#893 — a seed whose cell is not stored leaves no edges

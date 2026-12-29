@@ -31,10 +31,14 @@
 // call site joins before the lookup only), so a failing leader never builds a
 // serial chain of waiters and no request ever inherits another's error.
 //
-// WHO STOPS WAITING. A read that says an older response will do (max-stale) stops
-// waiting when the build sends a request to a service outside Kubernetes: the build
-// then takes as long as that service, and this read needs no answer of it. It
-// resolves for itself. A build that asks nobody outside is waited for as by anyone.
+// WHO STOPS WAITING. Everybody, when the build sends a call whose answer it cannot share:
+// one that carries the token of who asks, or one to a service outside Kubernetes when an
+// answer of this build with such data is never stored (its builder says so: a RESTAction, a
+// widget without externalCacheTTLAnnotation, a seed). The wait could only end with nothing.
+// A read that says an older response will do (max-stale) stops at any call to such a
+// service: the build then takes as long as the service, and this read needs no answer of
+// it. Who stops, or comes later, resolves for itself. A build that sends no such call is
+// waited for to its end.
 //
 // WHO NEVER JOINS OR LEADS (the call sites decide): demand revalidations, keys
 // the cache refuses to serve (#95), and trusted self-loopback requests: a
@@ -75,10 +79,13 @@ type buildFlight struct {
 	state   atomic.Int32 // flight*
 	counted atomic.Bool  // counted in buildInflight (a build in flight)
 	once    sync.Once
-	// outside is closed when the build sends its first request to a third party.
-	outside     chan struct{}
-	outsideOnce sync.Once
-	older       *olderAnswer // read it only once done is closed
+	// outside is closed when the build sends its first request to a third party, unshared
+	// when it sends one whose answer it can't share (then outside is closed as well).
+	outside      chan struct{}
+	outsideOnce  sync.Once
+	unshared     chan struct{}
+	unsharedOnce sync.Once
+	older        *olderAnswer // read it only once done is closed
 }
 
 // olderAnswer is a finished answer with an older response of an outside service in it.
@@ -89,6 +96,11 @@ type olderAnswer struct {
 	from          api.KeptFrom
 }
 
+// newBuildFlight is a flight of key that nobody has registered yet.
+func newBuildFlight(key string) *buildFlight {
+	return &buildFlight{done: make(chan struct{}), outside: make(chan struct{}), unshared: make(chan struct{}), key: key}
+}
+
 // handOver gives a to those who wait for f. Only its leader calls it, before it ends f.
 // nil-safe.
 func (f *buildFlight) handOver(a *olderAnswer) {
@@ -97,15 +109,19 @@ func (f *buildFlight) handOver(a *olderAnswer) {
 	}
 }
 
-// withFlightNotice has the flight of key told when the resolve under ctx, which builds
-// it, sends a request to a third party. No flight: ctx unchanged.
-func withFlightNotice(ctx context.Context, key string) context.Context {
-	v, ok := builds.m.Load(key)
-	if !ok {
+// withFlightNotice has f told when the resolve under ctx, which leads it, sends a request
+// to a third party. stored: the answer may be stored for a time with what a third party
+// says on the endpoint's own credential. f nil (the caller leads no flight): ctx unchanged.
+func withFlightNotice(ctx context.Context, f *buildFlight, stored bool) context.Context {
+	if f == nil {
 		return ctx
 	}
-	f := v.(*buildFlight)
-	return api.WithOutsideNotice(ctx, func() { f.outsideOnce.Do(func() { close(f.outside) }) })
+	return api.WithOutsideNotice(ctx, func(signedIn bool) {
+		f.outsideOnce.Do(func() { close(f.outside) })
+		if signedIn || !stored {
+			f.unsharedOnce.Do(func() { close(f.unshared) })
+		}
+	})
 }
 
 // buildRegistry is a sync.Map of L1 key -> *buildFlight. Every /call asks it
@@ -178,7 +194,8 @@ func claimBuild(key string) *buildFlight {
 	if key == "" {
 		return nil
 	}
-	f := &buildFlight{done: make(chan struct{}), outside: make(chan struct{}), key: key, claim: true}
+	f := newBuildFlight(key)
+	f.claim = true
 	f.state.Store(flightClaimed)
 	if _, busy := builds.m.LoadOrStore(key, f); busy {
 		return nil
@@ -187,40 +204,39 @@ func claimBuild(key string) *buildFlight {
 }
 
 // beginBuildState registers key as being built, or takes over an unstarted
-// claim of it. leader is false (and end a no-op) when a build for key is
-// already in flight; promoted reports that the flight in the way is a claim a
+// claim of it. lead is the flight the caller then leads: nil (and end a no-op) when a
+// build for key is already in flight; promoted reports that the flight in the way is a claim a
 // customer /call took over, whose cell that customer is building.
-func beginBuildState(key string) (end func(), leader, promoted bool) {
+func beginBuildState(key string) (end func(), lead *buildFlight, promoted bool) {
 	if key == "" {
-		return func() {}, false, false
+		return func() {}, nil, false
 	}
-	f := &buildFlight{done: make(chan struct{}), outside: make(chan struct{}), key: key}
+	f := newBuildFlight(key)
 	if act, busy := builds.m.LoadOrStore(key, f); busy {
 		g := act.(*buildFlight)
 		if g.start() {
-			return g.complete, true, false
+			return g.complete, g, false
 		}
-		return func() {}, false, g.state.Load() == flightPromoted
+		return func() {}, nil, g.state.Load() == flightPromoted
 	}
 	f.markBuilding()
-	return f.complete, true, false
+	return f.complete, f, false
 }
 
 // beginBuild registers key as being built. leader is false (and end a no-op)
 // when a build for key is already in flight: the caller is then not the
 // builder of record. end is idempotent; call it with defer.
 func beginBuild(key string) (end func(), leader bool) {
-	end, leader, _ = beginBuildState(key)
-	return end, leader
+	end, lead, _ := beginBuildState(key)
+	return end, lead != nil
 }
 
 // beginSeedBuild is the seeds' step past the admission: register the build (or
-// start the claim the seed owns). skip is true when a customer /call promoted
-// the key's claim while this seed was parked: that customer builds it, so the
-// seed must not.
-func beginSeedBuild(key string) (end func(), skip bool) {
-	end, _, promoted := beginBuildState(key)
-	return end, promoted
+// start the claim the seed owns). lead is nil when another build has the key. skip is
+// true when a customer /call promoted the key's claim while this seed was parked: that
+// customer builds it, so the seed must not.
+func beginSeedBuild(key string) (end func(), lead *buildFlight, skip bool) {
+	return beginBuildState(key)
 }
 
 // buildInFlight reports whether a build for key is in flight (tests, and the
@@ -232,7 +248,7 @@ func buildInFlight(key string) bool {
 
 // joinResult is what a /call (or a seed) learned from the registry.
 type joinResult struct {
-	waited   bool         // a build was in flight and has ended, or asks a service this read needn't wait for
+	waited   bool         // a build was in flight and has ended, or this read needn't wait for it any longer
 	claim    bool         // the flight waited on or taken over was a claim
 	promoted *buildFlight // non-nil: the caller took over an unstarted claim and must end it
 	older    *olderAnswer // what the build handed over, if anything
@@ -254,8 +270,8 @@ func (r joinResult) endPromoted() {
 // over and returns at once with promoted set; without it (a seed, which starts
 // the claim itself past its admission) there is nothing to wait for. The wait is
 // bounded by the flight's own end (build done, or the claim released), by the
-// caller's ctx and, for a max-stale read, by the build's first request to a third
-// party; no other limit.
+// caller's ctx, and by the build's first call whose answer it can't share (for a
+// max-stale read: its first request to a third party); no other limit.
 func joinBuild(ctx context.Context, key string, mayPromote bool) joinResult {
 	if key == "" {
 		return joinResult{}
@@ -273,9 +289,9 @@ func joinBuild(ctx context.Context, key string, mayPromote bool) joinResult {
 			return joinResult{claim: true, promoted: f}
 		}
 	}
-	var outside chan struct{} // nil: never ready
+	leave := f.unshared
 	if api.OlderWillDo(ctx) {
-		outside = f.outside
+		leave = f.outside
 	}
 	start := time.Now()
 	buildJoinWaiting.Add(1)
@@ -284,13 +300,13 @@ func joinBuild(ctx context.Context, key string, mayPromote bool) joinResult {
 	select {
 	case <-f.done:
 		select {
-		case <-outside:
+		case <-leave:
 			// It holds what a service answered during the build, and that has no kept
 			// response to say whether it has ended. This read wouldn't have waited for it.
 		default:
 			r.older = f.older
 		}
-	case <-outside:
+	case <-leave:
 	case <-ctx.Done():
 		buildJoinCancelled.Add(1)
 		r.err = ctx.Err()
@@ -301,8 +317,8 @@ func joinBuild(ctx context.Context, key string, mayPromote bool) joinResult {
 }
 
 // joinBuildFellThrough counts a joiner whose lookup after the wait still
-// missed (the build failed, was cancelled, or its cell was declined): it
-// resolves for itself.
+// missed (the build failed, was cancelled, can't share its answer, or its cell was
+// declined): it resolves for itself.
 func joinBuildFellThrough() { buildJoinFellThrough.Add(1) }
 
 // ── metrics (bounded: counters and one fixed-bucket histogram, no key, no
@@ -466,10 +482,7 @@ func leadBuild(joinable bool, joined joinResult, key string) (end func(), lead *
 	if joined.waited {
 		joinBuildFellThrough()
 	}
-	end, leader := beginBuild(key)
-	if v, ok := builds.m.Load(key); leader && ok {
-		lead = v.(*buildFlight)
-	}
+	end, lead, _ = beginBuildState(key)
 	return end, lead
 }
 

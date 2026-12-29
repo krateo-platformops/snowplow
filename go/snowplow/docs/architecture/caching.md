@@ -381,8 +381,9 @@ here is load-bearing:
      `stale-if-error` (use it when the service fails) gets one; `Age` then says how old it is, and
      that answer is not stored. An annotated widget is the exception: a `max-stale` read takes a
      response younger than the annotation as fresh and stores the answer for the rest of that time.
-     A build that asks a service doesn't hold up a `max-stale` read of the same key
-     (`build_flight.go`).
+     A build that asks a service doesn't hold up a `max-stale` read of the same key, nor any
+     read when its answer can't be shared: the call carries the token of who asks, or the
+     answer is never stored (`build_flight.go`).
 
    A seed / refresher `SeedResolveMemo` hit (`apiref.Resolve`) replays the producing resolve's
    Put-gate inputs (`put_gate_effects.go`) onto the hitter's sinks, so a memo-served body gets

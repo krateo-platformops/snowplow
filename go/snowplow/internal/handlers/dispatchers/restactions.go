@@ -351,7 +351,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	// was stored: on a resolve error, or when the Put-gate chain below has
 	// decided (accepted, declined or refused). The defer is the safety net for
 	// every other exit.
-	endBuild, _ := leadBuild(joinable, joined, cacheKey)
+	endBuild, build := leadBuild(joinable, joined, cacheKey)
 	defer endBuild()
 
 	// #189 — capture the cache key's generation BEFORE the resolve below. If the
@@ -384,7 +384,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		return
 	}
 
-	ctx := xcontext.BuildContext(withFlightNotice(api.WithOlderResponses(req.Context(), req.Header), cacheKey))
+	ctx := xcontext.BuildContext(withFlightNotice(api.WithOlderResponses(req.Context(), req.Header), build, false))
 	// Part 1 (#268/#269) — the SA-credential ATTACH is REMOVED. Ship 0.30.166 put
 	// the SA endpoint + *rest.Config on THIS per-user ctx
 	// (WithInternalEndpoint/WithInternalRESTConfig) for a TLS-CA reason; that made

@@ -482,14 +482,15 @@ func feedLastGood(ctx context.Context, read *outsideRead, failed bool, feed func
 type outsideNoticeKey struct{}
 
 // WithOutsideNotice has fn called when a resolve under ctx sends a request to a third
-// party: from then on its end depends on somebody else.
-func WithOutsideNotice(ctx context.Context, fn func()) context.Context {
+// party: from then on its end depends on somebody else. signedIn: the request carries the
+// token of who asks, so its answer is for nobody else.
+func WithOutsideNotice(ctx context.Context, fn func(signedIn bool)) context.Context {
 	return context.WithValue(ctx, outsideNoticeKey{}, fn)
 }
 
-func noticeOutside(ctx context.Context) {
-	if fn, ok := ctx.Value(outsideNoticeKey{}).(func()); ok {
-		fn()
+func noticeOutside(ctx context.Context, signedIn bool) {
+	if fn, ok := ctx.Value(outsideNoticeKey{}).(func(bool)); ok {
+		fn(signedIn)
 	}
 }
 

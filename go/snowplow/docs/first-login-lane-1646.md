@@ -127,7 +127,9 @@ Secret precedes the first /call by about 0.5 s.
    cell was stored (a resolve error, or the end of the Put-gate chain), not at
    handler exit. A seed that finds a build in flight waits, then re-applies its
    mode's own `seedSkipDecision` (gvr-discovered never skips, keepwarm skips by
-   age, boot and rbac-shift skip a live cell). It never receives anything from the build. A failed or
+   age, boot and rbac-shift skip a live cell). It never receives anything from the build. It
+   stops waiting when the build sends a call whose answer it can't share (`build_flight.go`,
+   "WHO STOPS WAITING"), and resolves for itself. A failed or
    cancelled build wakes the joiners; they resolve for themselves once. Demand
    revalidations, ineligible keys (#95) and nested loopback re-entries (the guard
    headers) never join and never lead.
