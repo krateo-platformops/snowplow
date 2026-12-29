@@ -164,11 +164,9 @@ ingress:
           pathType: ImplementationSpecific
   tls: []
 
-# Right-sized from stress test data (50K compositions x 1000 users):
-#   Peak heap:   3.9 GB (cold start with 1000 users)
-#   Steady heap: 3.3 GB
-#   In-process cache: ~2-3 GB (L1 resolved entries, replaces Redis)
-#   Peak RSS:    ~6 GB total
+# Defaults, not a sizing for a given number of compositions or users. No valid
+# load test shows yet that they are enough for 50,000 compositions and 1,000
+# users: measure with your own load.
 #
 # Memory tuning history:
 #   - Original 20 Gi: unchunked informer LIST at 50K (~15 GB spike).

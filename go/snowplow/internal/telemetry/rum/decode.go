@@ -19,16 +19,18 @@ const (
 	// MaxSpansPerRequest: the browser exporter's default maxExportBatchSize.
 	MaxSpansPerRequest = 512
 	// MaxAttributesPerSpan bounds what the browser SENDS, not what is
-	// forwarded: a krateo.* span carries at most 6 allowlisted attributes
+	// forwarded: a krateo.* span carries at most 12 allowlisted attributes
 	// (its row of spanAllowlist: the 3 http.* keys, plus the 3 widget keys on
 	// krateo.widget.fetch, or
-	// krateo.interaction.abandoned on an interaction span; the six
+	// krateo.interaction.abandoned on an interaction span; the twelve
 	// krateo.page.ready keys; the claim family
 	// and outcome on krateo.agentiko.claim.unbacked; the method, status,
 	// route and A2A method on krateo.agentiko.a2a; the route, parameter list,
-	// change count and 3 widget keys on krateo.widget.read.loop), and the browser fetch
+	// change count and 3 widget keys on krateo.widget.read.loop; the route, two
+	// counts and cause on krateo.live.list.dropped), and the browser fetch
 	// instrumentation adds about ten more, all dropped. 64 leaves room for
-	// both.
+	// both. It is a limit on the request (413), so it never costs a span some of its
+	// attributes.
 	MaxAttributesPerSpan = 64
 	// MaxListValues bounds the elements of one attribute's arrayValue. Unlike
 	// the caps around it, it does not refuse the request: a list longer than

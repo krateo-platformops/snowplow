@@ -26,7 +26,7 @@ func TestRefreshes870_LedgerHearsOnlyWrittenFrames(t *testing.T) {
 	t.Run("refresh_written", func(t *testing.T) {
 		st, wrote, _ := ledgerStream()
 		var frames []string
-		if !writeRefreshFrame(func(f string) bool { frames = append(frames, f); return true }, st, "k1") {
+		if !new(subscription).writeRefreshFrame(func(f string) bool { frames = append(frames, f); return true }, st, "k1") {
 			t.Fatal("a successful write reported failure")
 		}
 		if len(frames) != 1 || len(*wrote) != 1 || (*wrote)[0] != "k1" {
@@ -35,7 +35,7 @@ func TestRefreshes870_LedgerHearsOnlyWrittenFrames(t *testing.T) {
 	})
 	t.Run("refresh_failed", func(t *testing.T) {
 		st, wrote, _ := ledgerStream()
-		if writeRefreshFrame(func(string) bool { return false }, st, "k1") {
+		if new(subscription).writeRefreshFrame(func(string) bool { return false }, st, "k1") {
 			t.Fatal("a failed write reported success")
 		}
 		if len(*wrote) != 0 {

@@ -115,6 +115,9 @@ func snowplowCORSOptions() cors.Options {
 			// #1333 — the portal's write provenance on /call writes and
 			// dry runs (docs/howto-frontend-call-provenance.md).
 			audit.ProvenanceHeader,
+			// A page may say on a /call how fresh the answer has to be. Allowed before any
+			// answer reads it, so that a page which sends it is never refused by the browser.
+			"Cache-Control",
 		},
 		ExposedHeaders: []string{
 			"Link", "X-Snowplow-Refresh-Key", "X-Snowplow-Refresh-Class",
@@ -139,10 +142,18 @@ func snowplowCORSOptions() cors.Options {
 			// echoes it as `held` when it arms, so a tab that missed a frame
 			// gets one catch-up frame (docs/howto-frontend-refresh-digest-catch-up.md).
 			dispatchers.RefreshDigestHeader,
+			// How much one /refreshes subscription may hold: the page fits its
+			// set to it.
+			handlers.RefreshesMaxBytesHeader,
+			handlers.RefreshesMaxEntriesHeader,
+			// Which optional fields a coordinate of it may carry.
+			dispatchers.RefreshesAcceptsHeader,
 			// How long to wait after a 503 on /refreshes or a 429 of the
 			// telemetry intake. Without this entry a page on another address
 			// than snowplow sees the status, but not the time.
 			"Retry-After",
+			// How old an answer is, in seconds. No answer carries it yet.
+			"Age",
 		},
 		AllowCredentials: true,
 		MaxAge:           300, // Maximum value not ignored by any of major browsers
@@ -305,6 +316,7 @@ func mountCallWriteRoutes(mux routeRegistrar, chain use.Chain, userConfig func(h
 	for _, w := range writes {
 		pattern := w.method + " /call"
 		mux.HandleAudited(pattern, handlers.CallRoute(), chain.Append(
+			middleware.NoStore,
 			userConfig,
 			cache.FallthroughScopeMiddleware(w.scope)).
 			Then(handlers.Call()))
@@ -317,6 +329,7 @@ func mountCallWriteRoutes(mux routeRegistrar, chain use.Chain, userConfig func(h
 		}
 		dryPattern := w.method + " /call/dry-run"
 		mux.HandleAudited(dryPattern, handlers.CallDryRunRoute(), chain.Append(
+			middleware.NoStore,
 			userConfig,
 			cache.FallthroughScopeMiddleware(w.scope)).
 			Then(handlers.CallDryRun()))
@@ -346,6 +359,7 @@ func mountExportRoutes(mux routeRegistrar, chain use.Chain, userConfig func(http
 		{"POST /export", handlers.ExportPOST()},
 	} {
 		mux.HandleAudited(r.pattern, handlers.ExportRoute(), chain.Append(
+			middleware.NoStore,
 			userConfig,
 			cache.FallthroughScopeMiddleware(cache.ScopeCallGeneric)).
 			Then(r.handler))

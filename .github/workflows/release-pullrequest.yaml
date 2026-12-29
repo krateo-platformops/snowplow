@@ -56,8 +56,10 @@ jobs:
       # kind cluster of its own (krateo-sptest-<pid>, internal/testsupport/kindguard), so a
       # higher -p would bring several clusters up at once on one runner; and the unit arms
       # with known machine-load flakes (#1034, #1084) stay off a contended runner.
+      # -timeout 15m: Go stops a package after 10 minutes by default, and the root package takes 9.3
+      # of them on these runners with -race. It is a limit against a hang, not a goal.
       test_args: >-
-        -race -tags=unit,integration -p 1 -coverprofile=coverage.txt
+        -race -tags=unit,integration -p 1 -timeout 15m -coverprofile=coverage.txt
         -covermode=atomic ./...
     secrets: inherit
 

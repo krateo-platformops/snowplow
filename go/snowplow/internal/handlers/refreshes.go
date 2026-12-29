@@ -36,6 +36,8 @@
 package handlers
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -44,6 +46,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -71,16 +75,36 @@ const (
 	refreshResyncFrame = "event: resync\ndata: pending-overflow\n\n"
 
 	// refreshSubMaxEntries caps how many widgets one connection may arm in a
-	// single subscribe. Defence-in-depth alongside the byte cap.
+	// single subscribe. It bounds what a stream costs while it is open: its keys
+	// are kept, and the coordinates of the parts that were sent with a key; the
+	// payload of a POST is not (a GET's stays, in the URL).
 	refreshSubMaxEntries = 512
+
+	// refreshSubEntryMaxBytes is the room a full subscription has for one entry on
+	// average: the longest class, group, version, resource, namespace and name that
+	// Kubernetes allows, page, perPage, held and key need less than 900 bytes of JSON
+	// (TestRefreshesLimit_TheLongestNamesFit), and the rest is for the extras.
+	refreshSubEntryMaxBytes = 1024
+
+	// refreshSubMaxBytes caps the decoded payload, which is in memory while the
+	// connection arms (extras have no length of their own; POST /call/read takes
+	// twice as much of them). It follows from the two above, so that the number of
+	// entries is the limit a page meets first.
+	refreshSubMaxBytes = refreshSubMaxEntries * refreshSubEntryMaxBytes
 )
 
-// refreshSubParamMaxBytes caps the decoded ?sub= payload to avoid a
-// memory-amplification subscribe vector (extras can be large; design §6
-// tradeoff). A connection sending a larger payload is rejected 400. A var only
-// so the #819 armed-set-cap arm can arm refreshSubMaxEntries widgets (16 KiB
-// holds ~110 coordinates); production never changes it.
-var refreshSubParamMaxBytes = 16 * 1024
+// The two limits above, on every answer of /refreshes once the token is
+// accepted, for the client that cuts or splits its set: it need not know them
+// in advance, and an older snowplow sends neither. Bytes are those of the JSON
+// array in UTF-8, before base64. In the CORS ExposedHeaders.
+const (
+	RefreshesMaxBytesHeader   = "X-Snowplow-Refreshes-Max-Bytes"
+	RefreshesMaxEntriesHeader = "X-Snowplow-Refreshes-Max-Entries"
+)
+
+// errSubscriptionTooLarge is a subscription over one of the two limits: 413, and
+// nothing is armed. The same set can never be accepted.
+var errSubscriptionTooLarge = errors.New("subscription too large")
 
 // refreshWriteDeadlineNS bounds EVERY frame write (#484); it defaults to the
 // heartbeat interval. It is re-armed before each write, which also defeats
@@ -118,6 +142,42 @@ type subRequest struct {
 	// catch-up frame. Absent or "" means no catch-up (today's behaviour). It
 	// is never part of the key derivation.
 	Held string `json:"held,omitempty"`
+	// Key (optional) is the X-Snowplow-Refresh-Key of that same answer: the name
+	// the tab knows this part by. Every event for the part carries it for as long
+	// as the stream is open, whatever key snowplow derives, and that key after it
+	// (refreshFrame). It is only ever sent back. Without held, another derived key means
+	// one event: what the tab holds is not known then. A value that has not the form of a
+	// key counts as absent.
+	Key echoedKey `json:"key,omitempty" swaggertype:"string"`
+}
+
+// echoedKey is a key that a client sent: text of its own, which goes back to the same
+// connection and nowhere else. It arms nothing, nothing is looked up by it, and it
+// selects nobody's data. Decoding lets only the form of a key through (cache.ComputeKey),
+// so the text cannot end a line of the stream; anything else becomes "", without an error.
+type echoedKey string
+
+func (k *echoedKey) UnmarshalJSON(raw []byte) error {
+	*k = ""
+	var s string
+	if json.Unmarshal(raw, &s) == nil && cache.IsResolvedKey(s) {
+		*k = echoedKey(s)
+	}
+	return nil
+}
+
+func (s subRequest) coordinates() dispatchers.SubscriptionCoordinates {
+	return dispatchers.SubscriptionCoordinates{
+		Class:     s.Class,
+		Group:     s.Group,
+		Version:   s.Version,
+		Resource:  s.Resource,
+		Namespace: s.Namespace,
+		Name:      s.Name,
+		PerPage:   s.PerPage,
+		Page:      s.Page,
+		Extras:    s.Extras,
+	}
 }
 
 // Refreshes returns the GET /refreshes SSE handler. It takes no verification
@@ -129,19 +189,23 @@ type subRequest struct {
 // this handler verifies something. It does not.)
 //
 // @Summary Live-refresh stream (Server-Sent Events)
-// @Description One multiplexed stream per browser tab. The client arms the widgets it shows by sending their coordinates (the class read from the /call answer's X-Snowplow-Refresh-Class, group, version, resource, namespace, name, page, perPage, extras, and optionally held, the X-Snowplow-Refresh-Digest it holds). snowplow derives each key under the caller's own identity, so a client cannot arm another user's key. The array is in `sub`, base64-encoded; when it is too long for a URL, use POST /refreshes.
+// @Description One multiplexed stream per browser tab. The client arms the widgets it shows by sending their coordinates (the class read from the /call answer's X-Snowplow-Refresh-Class, group, version, resource, namespace, name, page, perPage, extras, and optionally held and key, the X-Snowplow-Refresh-Digest and the X-Snowplow-Refresh-Key of the answer it shows). snowplow derives each key under the caller's own identity, so a client cannot arm another user's key. The events for a part carry the key that was sent for it; in a set with a key they carry, after a space, also the key that the stream follows the part under now, or none. The array is in `sub`, base64-encoded; when it is too long for a URL, use POST /refreshes.
 // @Description The stream sends `event: refresh` with `data: <key>` when the data behind an armed key changes (the key is the /call answer's X-Snowplow-Refresh-Key; the client then calls /call again), `: keepalive` comments as heartbeats, and `event: resync` before it ends a stream that fell behind. It carries no data and makes no Kubernetes API call. With live refresh or the cache off, it is a stream of heartbeats only. The stream ends, without a special event, at the latest when its token expires, and when the person's sign-in is ended: connect again with the token held now. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-live-refresh-sse.md.
 // @Description **Sign-in check**: a request with a token and no query at all asks whether the token still counts, and subscribes nothing. 401 with the cause SessionEnded (the sign-in was ended), TokenExpired, TokenInvalid or KeyNotPublished: it no longer does. 401 with the cause TokenMissing or TokenAudienceMismatch, or without a cause, is a fault of the caller or the configuration, or unknown: it says nothing about the person, so end no stream for it. 400 with `X-Snowplow-Refreshes-Cause: SubscriptionMissing`: the token and the sign-in are fine, as far as this pod has seen. Anything else, the 200 of an install with live refresh or the cache off included, means unknown. Contract: section 12 of the same guide.
 // @Tags refreshes
 // @ID refreshesGet
 // @Security Bearer
-// @Param  sub   query  string        false  "The coordinate array, JSON then base64 (standard or URL-safe), at most 16 KiB decoded and 512 entries; without it nothing is subscribed (400)"
+// @Param  sub   query  string        false  "The coordinate array, JSON then base64 (standard or URL-safe), at most 512 KiB decoded and 512 entries; without it nothing is subscribed (400)"
 // @Produce text/event-stream
 // @Success 200 {string} string "The event stream"
-// @Failure 400 {string} string "missing, malformed or oversized subscription, or no key the caller may arm (plain text)"
+// @Failure 400 {string} string "missing or malformed subscription, or no key the caller may arm (plain text)"
 // @Header  400 {string} X-Snowplow-Refreshes-Cause "SubscriptionMissing when there is no subscription; absent on every other 400"
 // @Failure 401 {object} response.Status "no valid token (Authorization header or session cookie), or the person's sign-in was ended; details.causes[0].reason says which"
+// @Failure 413 {string} string "more bytes or entries than the two headers allow (plain text)"
 // @Failure 503 {object} response.Status "authn's keys cannot be fetched, or snowplow cannot tell yet whether the sign-in still stands (then with Retry-After)"
+// @Header  200,400,413 {integer} X-Snowplow-Refreshes-Max-Bytes "The most bytes of JSON one stream takes"
+// @Header  200,400,413 {integer} X-Snowplow-Refreshes-Max-Entries "The most entries one stream takes"
+// @Header  200,400,413 {string} X-Snowplow-Refreshes-Accepts "The optional fields a /refreshes coordinate may carry"
 // @Router /refreshes [get]
 func Refreshes() http.HandlerFunc { return refreshes(context.WithDeadline) }
 
@@ -150,18 +214,22 @@ func Refreshes() http.HandlerFunc { return refreshes(context.WithDeadline) }
 // (call_openapi.go says why).
 //
 // @Summary Live-refresh stream (Server-Sent Events), with the subscription in the body
-// @Description One multiplexed stream per browser tab. The client arms the widgets it shows by sending their coordinates (the class read from the /call answer's X-Snowplow-Refresh-Class, group, version, resource, namespace, name, page, perPage, extras, and optionally held, the X-Snowplow-Refresh-Digest it holds). snowplow derives each key under the caller's own identity, so a client cannot arm another user's key. The array is the JSON body, which has no URL length limit; everything else is as on GET /refreshes.
+// @Description One multiplexed stream per browser tab. The client arms the widgets it shows by sending their coordinates (the class read from the /call answer's X-Snowplow-Refresh-Class, group, version, resource, namespace, name, page, perPage, extras, and optionally held and key, the X-Snowplow-Refresh-Digest and the X-Snowplow-Refresh-Key of the answer it shows). snowplow derives each key under the caller's own identity, so a client cannot arm another user's key. The events for a part carry the key that was sent for it; in a set with a key they carry, after a space, also the key that the stream follows the part under now, or none. The array is the JSON body, which has no URL length limit; everything else is as on GET /refreshes.
 // @Description The stream sends `event: refresh` with `data: <key>` when the data behind an armed key changes (the key is the /call answer's X-Snowplow-Refresh-Key; the client then calls /call again), `: keepalive` comments as heartbeats, and `event: resync` before it ends a stream that fell behind. It carries no data and makes no Kubernetes API call. With live refresh or the cache off, it is a stream of heartbeats only. The stream ends, without a special event, at the latest when its token expires, and when the person's sign-in is ended: connect again with the token held now. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-live-refresh-sse.md.
 // @Tags refreshes
 // @ID refreshesPost
 // @Security Bearer
 // @Accept json
-// @Param  body  body   []subRequest  true  "The coordinate array, at most 16 KiB and 512 entries"
+// @Param  body  body   []subRequest  true  "The coordinate array, at most 512 KiB and 512 entries"
 // @Produce text/event-stream
 // @Success 200 {string} string "The event stream"
-// @Failure 400 {string} string "missing, malformed or oversized subscription, or no key the caller may arm (plain text)"
+// @Failure 400 {string} string "missing or malformed subscription, or no key the caller may arm (plain text)"
 // @Failure 401 {object} response.Status "no valid token (Authorization header or session cookie), or the person's sign-in was ended; details.causes[0].reason says which"
+// @Failure 413 {string} string "more bytes or entries than the two headers allow (plain text)"
 // @Failure 503 {object} response.Status "authn's keys cannot be fetched, or snowplow cannot tell yet whether the sign-in still stands (then with Retry-After)"
+// @Header  200,400,413 {integer} X-Snowplow-Refreshes-Max-Bytes "The most bytes of JSON one stream takes"
+// @Header  200,400,413 {integer} X-Snowplow-Refreshes-Max-Entries "The most entries one stream takes"
+// @Header  200,400,413 {string} X-Snowplow-Refreshes-Accepts "The optional fields a /refreshes coordinate may carry"
 // @Router /refreshes [post]
 func _() {}
 
@@ -183,6 +251,10 @@ func refreshes(deadline deadlineFunc) http.HandlerFunc {
 		if !signInCheck {
 			cache.BumpRefreshSubscribeArrived()
 		}
+
+		wri.Header().Set(RefreshesMaxBytesHeader, strconv.Itoa(refreshSubMaxBytes))
+		wri.Header().Set(RefreshesMaxEntriesHeader, strconv.Itoa(refreshSubMaxEntries))
+		wri.Header().Set(dispatchers.RefreshesAcceptsHeader, dispatchers.RefreshesAccepts)
 
 		// (0b) #1934 — RefreshAuth refused a token whose sign-in was already
 		// ended; the stream watches for an end that comes later.
@@ -216,7 +288,7 @@ func refreshes(deadline deadlineFunc) http.HandlerFunc {
 		// #819: take the class signal BEFORE deriving, so a class move during
 		// the derivation is re-checked at the first loop turn.
 		classMoved := cache.IdentityClassesMayHaveMoved()
-		armed, rotation, held, derr := validateSubscription(req)
+		sub, derr := validateSubscription(req)
 		if signInCheck && derr != nil {
 			// #1970 — the answer to the question, not a refused browser.
 			cache.BumpRefreshSignInCheck()
@@ -224,16 +296,14 @@ func refreshes(deadline deadlineFunc) http.HandlerFunc {
 			return
 		}
 		if derr != nil {
-			// #560 — an arrival snowplow refused ITSELF. On the measured
-			// deployment this stays 0 while the ingress cliff (~22 widgets) sits
-			// far below snowplow's own cap (~60), and that contrast is the
-			// signal: a rejection here is visible as a 400, a rejection
-			// upstream is visible only as arrivals that never happen.
+			// #560 — an arrival snowplow refused ITSELF: visible here and as a
+			// 400 or 413, while a rejection upstream is visible only as arrivals
+			// that never happen.
 			cache.BumpRefreshSubscribeRejected()
 			refuseSubscription(wri, derr)
 			return
 		}
-		if len(armed) == 0 {
+		if len(sub.armed) == 0 && len(sub.named) == 0 && !sub.waits {
 			// #68: distinguish a TRANSIENT empty (the post-redeploy warmup
 			// window — informer/RBAC snapshot not yet synced, so
 			// DeriveSubscriptionKey skips every coord) from a GENUINELY empty
@@ -324,8 +394,8 @@ func refreshes(deadline deadlineFunc) http.HandlerFunc {
 		// #1062 — the stream is this user's: the stale-push ledger pairs a frame
 		// written here only with this user's stale serves (cache.StaleSubject,
 		// the same derivation the dispatchers' hit sites use).
-		stream := cache.SubscribeRefreshStreamAs(cache.StaleSubject(ui.Username), armed)
-		defer stream.Unsub()
+		stream := cache.SubscribeRefreshStreamAs(cache.StaleSubject(ui.Username), sub.armed)
+		defer func() { stream.Unsub() }()
 
 		// #560 — the open-stream GAUGE, paired with its decrement so a
 		// disconnect cannot leak it. This is the denominator that makes the arm
@@ -336,7 +406,7 @@ func refreshes(deadline deadlineFunc) http.HandlerFunc {
 
 		log.Info("refreshes: subscribed",
 			slog.String("subsystem", "cache"),
-			slog.Int("armed_keys", len(armed)),
+			slog.Int("armed_keys", len(sub.armed)),
 		)
 
 		// #1324 — the arm catch-up: /refreshes keeps no replay, so a frame
@@ -359,26 +429,57 @@ func refreshes(deadline deadlineFunc) http.HandlerFunc {
 		// holds by construction if the gate it runs ever grows an objects.Get.
 		// #1430 — it is the tracker's: built on that arm ctx, with the identity
 		// digested once for the connection.
-		cache.NoteRefreshArmHeld(len(held))
-		// #1328 — seed what this tab is served from each gated key (read the
-		// class first: an RBAC change after it moves the class again, and the
-		// classMoved turn below re-checks).
-		rotation.ArmGated()
-		behind := rotation.Behind(held)
-		if stream.CatchUp != nil {
-			stream.CatchUp(behind)
+		//
+		// false means the stream must end.
+		catchUp := func() bool {
+			cache.NoteRefreshArmHeld(len(sub.held))
+			// #1328 — seed what this tab is served from each gated key (read the
+			// class first: an RBAC change after it moves the class again, and the
+			// classMoved turn below re-checks).
+			sub.rotation.ArmGated()
+			if stream.CatchUp != nil {
+				stream.CatchUp(sub.rotation.Behind(sub.held))
+			}
+
+			// #819: only a connection with an identity-bound key can rotate, or
+			// (#1328) with a gated key whose served view an RBAC change can move;
+			// a nil channel never fires.
+			if !sub.rotation.Tracking() && !sub.waits && len(sub.named) == 0 {
+				classMoved = nil
+			}
+			if signIn.ended(req.Context()) { // an end between RefreshAuth and here
+				return false
+			}
+			// Nothing is armed for these parts: one frame, and the /call answer that
+			// follows says what is the matter.
+			for _, name := range sub.unarmed() {
+				if !writeFrame(sub.refreshFrame(name, "")) {
+					return false
+				}
+			}
+			return true
 		}
 
-		// #819: only a connection with an identity-bound key can rotate, or
-		// (#1328) with a gated key whose served view an RBAC change can move;
-		// a nil channel never fires.
-		if !rotation.Tracking() {
-			classMoved = nil
+		// follow puts the parts that were sent with a key under their keys of now, and
+		// tells the tab of those that it has to read again (subscription.follow). The
+		// stream is armed on the new keys BEFORE the first of these frames is written:
+		// a change after what the tab then reads comes on the stream.
+		//
+		// false means the stream must end.
+		follow := func(published string) bool {
+			arm, disarm, moved := sub.follow(req, published)
+			stream.Move(arm, disarm)
+			for _, m := range moved {
+				if !sub.writeRefreshFrame(writeFrame, stream, m.key, m.names...) {
+					return false
+				}
+			}
+			return true
 		}
 
 		heartbeat := time.NewTicker(refreshHeartbeatInterval)
 		defer heartbeat.Stop()
-		if signIn.ended(req.Context()) { // an end between RefreshAuth and here
+		if !catchUp() {
 			return
 		}
 		for {
@@ -415,25 +516,53 @@ func refreshes(deadline deadlineFunc) http.HandlerFunc {
 					// to idle; the client falls back to its throttle.
 					return
 				}
-				if !writeRefreshFrame(writeFrame, stream, k) {
+				// A change can have moved the part's key without a move of the class
+				// (the widget's own extras): the refetch then reads under the new one.
+				if !follow(k) {
+					return
+				}
+				names := sub.labels[k]
+				if len(names) == 0 {
+					// Nothing is armed on k any more: the frame was in the sink when its
+					// parts moved to another key, and the tab has been told of that since.
+					stream.Wrote(k)
+					continue
+				}
+				if !sub.writeRefreshFrame(writeFrame, stream, k, names...) {
 					return // client write failed or exceeded the deadline — disconnect
 				}
 				// #1328 — the tab's refetch reads at least the view served now.
-				rotation.NoteFrameWritten(k)
+				sub.rotation.NoteFrameWritten(k)
 			case <-classMoved:
 				// #819: an RBAC publish or the #682 epoch may have moved this
 				// identity's class. Re-acquire first (coalesced: notes during the
 				// check fold into one more turn), then announce every armed key
-				// minted under another class — once — on its OLD key, so the tab
-				// refetches and re-arms under the key its cell now lives at.
+				// minted under another class, once, on its OLD key, so the tab
+				// refetches and re-arms under the key its cell now lives at. A part
+				// sent with a key moves to the new one on this stream instead (follow).
 				classMoved = cache.IdentityClassesMayHaveMoved()
-				if rotated := rotation.Rotated(); len(rotated) > 0 {
+				if sub.waits { // nothing is armed yet
+					if sub.derive(req); sub.waits {
+						continue
+					}
+					stream.Unsub()
+					stream = cache.SubscribeRefreshStreamAs(cache.StaleSubject(ui.Username), sub.armed)
+					if !catchUp() {
+						return
+					}
+					continue
+				}
+				if !follow("") {
+					return
+				}
+				if rotated := sub.rotation.Rotated(); len(rotated) > 0 { // what is left on an old key
 					stream.Rotated(rotated)
 				}
 				// #1328 — a gated key folds no class and never rotates, but what
 				// THIS identity is served from it can move with the class: one
-				// frame per gated key whose served view is not the tab's.
-				if moved := rotation.GatedMoved(); len(moved) > 0 && stream.GatedMoved != nil {
+				// frame per gated key whose served view is not the tab's. Not for a
+				// part sent with a key: follow tells of it at every move.
+				if moved := sub.rotation.GatedMoved(); len(moved) > 0 && stream.GatedMoved != nil {
 					stream.GatedMoved(moved)
 				}
 			case <-heartbeat.C:
@@ -561,15 +690,15 @@ func readSubscriptionPayload(req *http.Request) ([]byte, error) {
 		// a truncated set would arm some widgets and quietly drop the rest,
 		// which is the failure mode the frontend's own MAX_SUB_BYTES cap already
 		// produces and warns about.
-		body, err := io.ReadAll(io.LimitReader(req.Body, int64(refreshSubParamMaxBytes)+1))
+		body, err := io.ReadAll(io.LimitReader(req.Body, refreshSubMaxBytes+1))
 		if err != nil {
 			return nil, fmt.Errorf("cannot read subscription body: %w", err)
 		}
 		if len(body) == 0 {
 			return nil, fmt.Errorf("empty subscription body")
 		}
-		if len(body) > refreshSubParamMaxBytes {
-			return nil, fmt.Errorf("subscription body too large (>%d bytes)", refreshSubParamMaxBytes)
+		if len(body) > refreshSubMaxBytes {
+			return nil, fmt.Errorf("%w: more than %d bytes", errSubscriptionTooLarge, refreshSubMaxBytes)
 		}
 		return body, nil
 	}
@@ -586,24 +715,60 @@ func readSubscriptionPayload(req *http.Request) ([]byte, error) {
 			return nil, fmt.Errorf("invalid 'sub' encoding: not base64")
 		}
 	}
-	if len(decoded) > refreshSubParamMaxBytes {
-		return nil, fmt.Errorf("'sub' payload too large (%d bytes; max %d)", len(decoded), refreshSubParamMaxBytes)
+	if len(decoded) > refreshSubMaxBytes {
+		return nil, fmt.Errorf("%w: more than %d bytes", errSubscriptionTooLarge, refreshSubMaxBytes)
 	}
 	return decoded, nil
 }
 
-// refuseSubscription answers 400 with derr's text, and names the cause when
-// there is no subscription at all (#1970).
+// decodeSubscription reads the coordinate array entry by entry and stops at the
+// first one over the limit: a payload of empty entries would otherwise become
+// hundreds of times that many in memory before anybody counts them.
+func decodeSubscription(payload []byte) ([]subRequest, error) {
+	malformed := errors.New("invalid 'sub' payload: not a JSON coordinate array")
+	dec := json.NewDecoder(bytes.NewReader(payload))
+	if first, err := dec.Token(); err != nil || first != json.Delim('[') {
+		return nil, malformed
+	}
+	var reqs []subRequest
+	for dec.More() {
+		if len(reqs) == refreshSubMaxEntries {
+			return nil, fmt.Errorf("%w: more than %d entries", errSubscriptionTooLarge, refreshSubMaxEntries)
+		}
+		var s subRequest
+		if err := dec.Decode(&s); err != nil {
+			return nil, malformed
+		}
+		reqs = append(reqs, s)
+	}
+	if _, err := dec.Token(); err != nil { // the closing bracket
+		return nil, malformed
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) { // and nothing after it
+		return nil, malformed
+	}
+	if len(reqs) == 0 {
+		return nil, errors.New("'sub' payload is an empty array")
+	}
+	return reqs, nil
+}
+
+// refuseSubscription answers with derr's text: 413 for one over a limit, else
+// 400, which names the cause when there is no subscription at all (#1970).
 func refuseSubscription(wri http.ResponseWriter, derr error) {
-	if errors.Is(derr, errSubscriptionMissing) {
+	status := http.StatusBadRequest
+	switch {
+	case errors.Is(derr, errSubscriptionTooLarge):
+		status = http.StatusRequestEntityTooLarge
+	case errors.Is(derr, errSubscriptionMissing):
 		wri.Header().Set(RefreshesCauseHeader, CauseSubscriptionMissing)
 	}
-	http.Error(wri, derr.Error(), http.StatusBadRequest)
+	http.Error(wri, derr.Error(), status)
 }
 
 // validateSubscription (see the comment above readSubscriptionPayload) also
 // returns, since #819, the rotation tracker holding the class each
-// identity-bound armed key was derived under.
+// identity-bound armed key was derived under. All of it is in the subscription.
 // refreshArmCtx is the ctx of every /refreshes arm-time read (#101): the
 // request's, marked informer-only, so no arm read can reach the apiserver
 // fall-through (the route carries UserInfo but no UserConfig). The key
@@ -613,23 +778,55 @@ func refreshArmCtx(req *http.Request) context.Context {
 	return cache.WithInformerOnlyReads(req.Context())
 }
 
-func validateSubscription(req *http.Request) (map[string]struct{}, *dispatchers.SubscriptionRotationTracker, map[string]dispatchers.HeldDigests, error) {
+func validateSubscription(req *http.Request) (*subscription, error) {
 	decoded, err := readSubscriptionPayload(req)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
+	reqs, err := decodeSubscription(decoded)
+	if err != nil {
+		return nil, err
+	}
+	sub := &subscription{reqs: reqs}
+	sub.derive(req)
+	return sub, nil
+}
 
-	var reqs []subRequest
-	if err := json.Unmarshal(decoded, &reqs); err != nil {
-		return nil, nil, nil, fmt.Errorf("invalid 'sub' payload: not a JSON coordinate array")
-	}
-	if len(reqs) == 0 {
-		return nil, nil, nil, fmt.Errorf("'sub' payload is an empty array")
-	}
-	if len(reqs) > refreshSubMaxEntries {
-		return nil, nil, nil, fmt.Errorf("too many subscription entries (%d; max %d)", len(reqs), refreshSubMaxEntries)
-	}
+// subscription is what one connection asked for, and what was derived from it.
+type subscription struct {
+	reqs []subRequest
+	// armed are the keys the stream is armed on: those of labels.
+	armed    map[string]struct{}
+	rotation *dispatchers.SubscriptionRotationTracker
+	// held (#1324) is what the tab holds, per armed key.
+	held map[string]dispatchers.HeldDigests
+	// named are the parts that were sent with a key. The stream follows each for as long as
+	// it is open (follow).
+	named []*namedPart
+	// fixed are the derived keys of the other parts. They stay.
+	fixed map[string]struct{}
+	// labels are the names the tab knows an armed key's parts by: the key each part was
+	// sent with, or the armed key itself. Text for the frames of this connection
+	// (writeRefreshFrame); everything else goes by the armed key.
+	labels map[string][]string
+	// waits: a part was sent with a key while the RBAC snapshot is not complete. Nothing
+	// is derived until it is: a key from an incomplete one is nobody's. The publish of the
+	// complete one wakes the stream (classMoved).
+	waits bool
+}
 
+// namedPart is a part that was sent with a key.
+type namedPart struct {
+	subRequest
+	// derived is the key that stands for the part on this connection now, "" when none can
+	// be derived, whatever the reason. Such a part gets one frame when the stream opens, and
+	// is tried again whenever the identity's class moves.
+	derived string
+}
+
+// derive fills in the subscription under the identity of req. Called once, and again for
+// one that waits.
+func (sub *subscription) derive(req *http.Request) {
 	// #101: the /refreshes arming reads MUST be informer-only. The route is
 	// authed by middleware.RefreshAuth (UserInfo but DELIBERATELY no UserConfig),
 	// so subscriptionKeyExtras's per-coord objects.Get cannot reach the apiserver
@@ -637,23 +834,27 @@ func validateSubscription(req *http.Request) (map[string]struct{}, *dispatchers.
 	// marker makes an informer GET-miss a quiet NotFound-shaped skip instead.
 	armCtx := refreshArmCtx(req)
 
-	rotation := dispatchers.NewSubscriptionRotationTracker(armCtx)
-	armed := make(map[string]struct{}, len(reqs))
-	// #1324 — the digests the tab holds, per armed key (only non-empty ones).
-	held := map[string]dispatchers.HeldDigests{}
-	var skippedInformerMiss, skippedOther int
-	for _, s := range reqs {
-		key, ok, reason := rotation.Derive(armCtx, dispatchers.SubscriptionCoordinates{
-			Class:     s.Class,
-			Group:     s.Group,
-			Version:   s.Version,
-			Resource:  s.Resource,
-			Namespace: s.Namespace,
-			Name:      s.Name,
-			PerPage:   s.PerPage,
-			Page:      s.Page,
-			Extras:    s.Extras,
-		})
+	sub.rotation = dispatchers.NewSubscriptionRotationTracker(armCtx)
+	sub.waits = !cache.RBACSnapshotComplete() && slices.ContainsFunc(sub.reqs, func(s subRequest) bool { return s.Key != "" })
+	if sub.waits {
+		return
+	}
+	sub.armed = make(map[string]struct{}, len(sub.reqs))
+	sub.held = map[string]dispatchers.HeldDigests{}
+	sub.fixed = map[string]struct{}{}
+	sub.rotation.ClassMoved() // read before the derivations: a move during them counts
+	var skippedInformerMiss, skippedOther, keyChanged int
+	for _, s := range sub.reqs {
+		derive := sub.rotation.Derive
+		if s.Key != "" {
+			derive = sub.rotation.DeriveNamed
+		}
+		key, ok, reason := derive(armCtx, s.coordinates())
+		if s.Key != "" {
+			sub.named = append(sub.named, &namedPart{subRequest: s, derived: key})
+		} else if ok {
+			sub.fixed[key] = struct{}{}
+		}
 		if !ok {
 			// fail-closed: skip keys this identity can't produce.
 			switch reason {
@@ -664,14 +865,21 @@ func validateSubscription(req *http.Request) (map[string]struct{}, *dispatchers.
 			}
 			continue
 		}
-		armed[key] = struct{}{}
-		if s.Held != "" { // absent or "" — no catch-up for this coordinate
-			h := held[key]
+		sub.armed[key] = struct{}{}
+		changed := s.Key != "" && string(s.Key) != key
+		if changed {
+			keyChanged++
+		}
+		// Absent or "": no catch-up for this coordinate, unless its key is another one now.
+		// What the tab holds is not known then, and "" is behind whatever is served.
+		if s.Held != "" || changed {
+			h := sub.held[key]
 			h.Class = s.Class
 			h.Digests = append(h.Digests, s.Held)
-			held[key] = h
+			sub.held[key] = h
 		}
 	}
+	sub.labels = sub.labelsNow()
 
 	// #101 ARM condition: per-subscription INFO summary REPLACING the per-coord
 	// ERROR storm. ONE line per /refreshes connection with the armed count and
@@ -681,20 +889,134 @@ func validateSubscription(req *http.Request) (map[string]struct{}, *dispatchers.
 	// ERROR: an informer-miss skip is expected/self-healing, not a fault.
 	xcontext.Logger(req.Context()).Info("refreshes.subscription.summary",
 		slog.String("subsystem", "cache"),
-		slog.Int("requested", len(reqs)),
-		slog.Int("armed", len(armed)),
+		slog.Int("requested", len(sub.reqs)),
+		slog.Int("armed", len(sub.armed)),
 		slog.Int("skipped_informer_miss", skippedInformerMiss),
 		slog.Int("skipped_other", skippedOther),
+		slog.Int("key_changed", keyChanged),
 	)
-	return armed, rotation, held, nil
+	sub.reqs = nil // not kept while the stream is open, but for the named parts
+}
+
+// labelsNow are the names for every key that a part stands under now, each name once.
+func (sub *subscription) labelsNow() map[string][]string {
+	labels := make(map[string][]string, len(sub.fixed)+len(sub.named))
+	for k := range sub.fixed {
+		labels[k] = []string{k}
+	}
+	for _, p := range sub.named {
+		if p.derived != "" && !slices.Contains(labels[p.derived], string(p.Key)) {
+			labels[p.derived] = append(labels[p.derived], string(p.Key))
+		}
+	}
+	return labels
+}
+
+// unarmed are the names of the parts for which no key can be derived, each once.
+func (sub *subscription) unarmed() (names []string) {
+	for _, p := range sub.named {
+		if p.derived == "" {
+			names = append(names, string(p.Key))
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+// movedParts are the parts that the tab has to read again: one event for each name.
+type movedParts struct {
+	key   string // the key of now; "" for the parts that have none
+	names []string
+}
+
+// follow derives named parts again, and returns what the stream is to be armed on in
+// addition and no more, and the parts to tell the tab of:
+//
+//   - every named part, when the identity's class has moved since the last check. Every named
+//     part is derived again when the class moves, and told once, whatever its key was and is;
+//   - those under the key published, on which an event is about to go out ("" when there is
+//     none). The tab is told of the ones that have another key now, or none.
+//
+// A part for which no key can be derived is not armed. An object that is only not there keeps
+// the key it had, unless that folds a class of before: it can come back under the same one.
+//
+// The names are those the parts were sent with, and only the coordinates and this
+// connection's identity decide the keys. Nothing is derived from an RBAC snapshot that is
+// not complete; the publish of the complete one wakes the stream.
+func (sub *subscription) follow(req *http.Request, published string) (arm, disarm []string, moved []movedParts) {
+	if len(sub.named) == 0 || !cache.RBACSnapshotComplete() {
+		return nil, nil, nil
+	}
+	classMoved := sub.rotation.ClassMoved() // read before the derivations: a move during them counts
+	armCtx := refreshArmCtx(req)
+	var told map[string][]string
+	for _, p := range sub.named {
+		if !classMoved && (p.derived == "" || p.derived != published) {
+			continue
+		}
+		key, ok, _ := sub.rotation.DeriveNamed(armCtx, p.coordinates())
+		if !ok && !sub.rotation.Outdated(p.derived) && !sub.rotation.ReadRefused(p.coordinates()) {
+			key = p.derived
+		}
+		if !classMoved && key == p.derived {
+			continue
+		}
+		p.derived = key
+		if told == nil {
+			told = map[string][]string{}
+		}
+		told[key] = append(told[key], string(p.Key))
+	}
+	if told == nil {
+		return nil, nil, nil
+	}
+	sub.labels = sub.labelsNow()
+	for k := range sub.labels {
+		if _, on := sub.armed[k]; !on {
+			arm = append(arm, k)
+			sub.armed[k] = struct{}{}
+		}
+	}
+	for k := range sub.armed {
+		if _, on := sub.labels[k]; !on {
+			disarm = append(disarm, k)
+			delete(sub.armed, k)
+			sub.rotation.Forget(k)
+		}
+	}
+	for key, names := range told {
+		slices.Sort(names)
+		moved = append(moved, movedParts{key: key, names: slices.Compact(names)})
+	}
+	return arm, disarm, moved
+}
+
+// refreshFrame is the one form of a refresh event: a name of a part and, on a stream with a
+// part that was sent with a key, the key that the stream is armed on for it now, or "none".
+// The tab opens the stream again when its answer has another key than that. It is no other key
+// than this identity's own /call derives, and "none" does not say why there is none.
+func (sub *subscription) refreshFrame(name, k string) string {
+	if len(sub.named) > 0 {
+		name += " " + cmp.Or(k, "none")
+	}
+	return "event: refresh\ndata: " + name + "\n\n"
 }
 
 // writeRefreshFrame writes k's refresh frame and, only when the write
 // SUCCEEDED, tells the store-swap push ledger (#870 C2): a written frame is the
 // latest point the server can observe; an offer, or a failed write, is not one.
-func writeRefreshFrame(writeFrame func(string) bool, stream cache.RefreshStream, k string) bool {
-	if !writeFrame("event: refresh\ndata: " + k + "\n\n") {
-		return false
+//
+// labels are the names the tab knows k by (subscription.labels), one frame each; none
+// means k itself. This is the one place where a key becomes a name. k is "" for parts
+// that have no key: the ledger knows nothing by that.
+func (sub *subscription) writeRefreshFrame(writeFrame func(string) bool, stream cache.RefreshStream, k string, labels ...string) bool {
+	if len(labels) == 0 {
+		labels = []string{k}
+	}
+	for _, label := range labels {
+		if !writeFrame(sub.refreshFrame(label, k)) {
+			return false
+		}
 	}
 	stream.Wrote(k)
 	return true

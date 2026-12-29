@@ -155,13 +155,13 @@ func TestRefreshes_SubscriptionSummary_CountsMatchFixture(t *testing.T) {
 		t.Fatalf("NewRequest: %v", err)
 	}
 
-	armed, _, _, derr := validateSubscription(req)
+	got, derr := validateSubscription(req)
 	if derr != nil {
 		t.Fatalf("validateSubscription: unexpected error %v", derr)
 	}
 	// One coord armed (armed-panel), one skipped (missing-panel).
-	if len(armed) != 1 {
-		t.Fatalf("armed set: want 1 (armed-panel), got %d (%v)", len(armed), armed)
+	if len(got.armed) != 1 {
+		t.Fatalf("armed set: want 1 (armed-panel), got %d (%v)", len(got.armed), got.armed)
 	}
 
 	// Find + assert the summary line.
@@ -205,12 +205,12 @@ func TestRefreshes_SubscriptionSummary_AllInformerMiss(t *testing.T) {
 	)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "/refreshes?sub="+sub, nil)
 
-	armed, _, _, derr := validateSubscription(req)
+	got, derr := validateSubscription(req)
 	if derr != nil {
 		t.Fatalf("validateSubscription: unexpected error %v", derr)
 	}
-	if len(armed) != 0 {
-		t.Fatalf("armed set: want 0 (all coords informer-miss); got %d", len(armed))
+	if len(got.armed) != 0 {
+		t.Fatalf("armed set: want 0 (all coords informer-miss); got %d", len(got.armed))
 	}
 	sum := findSummaryLine(t, buf)
 	if sum.Requested != 3 || sum.Armed != 0 || sum.SkippedInformerMiss != 3 || sum.SkippedOther != 0 {

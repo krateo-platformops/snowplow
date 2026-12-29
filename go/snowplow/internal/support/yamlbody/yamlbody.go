@@ -1,4 +1,5 @@
-// Package yamlbody says which request bodies are read for an audit record.
+// Package yamlbody tells from a YAML body, without decoding a value of it, which request
+// bodies are read for an audit record and what an endpoint's answer has.
 package yamlbody
 
 import (

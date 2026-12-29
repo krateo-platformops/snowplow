@@ -1385,6 +1385,12 @@ func newResolvedCache(maxEntries int, maxBytes int64, ttl time.Duration) *Resolv
 	}
 }
 
+// IsResolvedKey reports whether s has the form of a ComputeKey result: 64 characters,
+// 0-9 and a-f. It says nothing about whose key it is, or whether it is one.
+func IsResolvedKey(s string) bool {
+	return len(s) == hex.EncodedLen(sha256.Size) && strings.Trim(s, "0123456789abcdef") == ""
+}
+
 // ComputeKey produces the canonical cache key for the supplied inputs.
 // The output is a hex-encoded SHA-256 over a versioned, sorted byte
 // representation of every field; tests cover stability + sensitivity.
@@ -1787,6 +1793,18 @@ func (c *ResolvedCacheStore) Has(key string) bool {
 	_, ok := c.index[key]
 	c.mu.Unlock()
 	return ok
+}
+
+// residentOrCut is Has for the refresher's dirty marks: for a key that is not resident it
+// also reports whether resident widgets were cut from it while it was a stored full list
+// (raLayerIndex.gone). Both answers come from one hold of c.mu, so they belong together.
+func (c *ResolvedCacheStore) residentOrCut(key string) (resident, cut bool) {
+	c.mu.Lock()
+	if _, resident = c.index[key]; !resident && len(c.layers.gone) != 0 {
+		_, cut = c.layers.gone[key]
+	}
+	c.mu.Unlock()
+	return resident, cut
 }
 
 // Put stores entry under key, evicting LRU tail entries until both
@@ -2657,6 +2675,7 @@ func (c *ResolvedCacheStore) putCoreLocked(ctx context.Context, key string, entr
 	el := c.order.PushFront(item)
 	c.index[key] = el
 	c.absences.clearLocked(key) // #1265: resident again
+	delete(c.layers.gone, key)  // a full list that comes back
 	if entry.Pinned {
 		c.curResidentBytes += bytes
 		c.residentEntries++

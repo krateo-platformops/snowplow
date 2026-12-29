@@ -35,7 +35,10 @@
 //     (DepTracker.depMovedSince). A refresh is triggered BY a dep moving, so the
 //     first cell of a burst necessarily misses, resolves fresh, and Stores an
 //     entry stamped after the move; its siblings then hit that fresh entry.
-//     Freshness is therefore a property of the memo's existing guard, not of how
+//     A body cut from a stored full list is judged by that list too: the first
+//     cell can cut the list before the list itself is refreshed, and no dep
+//     moves when the new one is stored.
+//     Freshness is therefore a property of the memo's own guard, not of how
 //     long this file keeps it alive.
 //
 // #883 F4 — REFUSED IS NOT ENOUGH: A STALE BODY IS DELETED. The #411 guard
@@ -90,8 +93,8 @@ func RefreshMemoStats() (hits, misses uint64) { return refreshMemo.Load().Stats(
 // memory down (bench run 15: the floor rose ~1 GB/h under it) nor kept only
 // servable bodies (it threw live entries away with dead ones). The memo now
 // keeps exactly the entries that can still be served, by three signals:
-//   - a captured dep moved (Load finds it stale, or the dep tracker's bump
-//     re-judges it — cache.TrackDepMoves);
+//   - a captured dep moved, or the full list it was cut from (Load finds it stale,
+//     or the dep tracker's bump re-judges its deps — cache.TrackDepMoves);
 //   - every L1 key it served (the producer's and each hitter's) has left the
 //     resolved cache — the cache's eviction / delete strips the key's dep edges
 //     through DepTracker.RemoveL1Key, which the memo follows;

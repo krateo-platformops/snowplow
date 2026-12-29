@@ -63,9 +63,9 @@ func TestIssue560_PostCarriesWhatTheQueryStringCannot(t *testing.T) {
 			"real one or #560's premise no longer holds; re-measure before trusting it",
 			getRequestLine, ingressRequestLineLimit)
 	}
-	if len(body) > refreshSubParamMaxBytes {
+	if len(body) > refreshSubMaxBytes {
 		t.Fatalf("the same 50 coords are %d bytes of body, over snowplow's own %d-byte cap; "+
-			"POST would not help and the fix shape is wrong", len(body), refreshSubParamMaxBytes)
+			"POST would not help and the fix shape is wrong", len(body), refreshSubMaxBytes)
 	}
 	// base64 inflation is real and is part of why GET loses.
 	if len(encoded) <= len(body) {
@@ -147,7 +147,7 @@ func TestIssue560_GetTransportIsUnchanged(t *testing.T) {
 // server-side would replace a loud 431 with a silent partial subscription —
 // strictly worse, because nothing would report it.
 func TestIssue560_PostRejectsRatherThanTruncates(t *testing.T) {
-	oversized := make([]byte, refreshSubParamMaxBytes+1)
+	oversized := make([]byte, refreshSubMaxBytes+1)
 	for i := range oversized {
 		oversized[i] = 'x'
 	}
@@ -162,14 +162,14 @@ func TestIssue560_PostRejectsRatherThanTruncates(t *testing.T) {
 
 	// Exactly at the cap is accepted — the boundary must not be off by one, or
 	// the cap silently becomes stricter than it is documented to be.
-	atCap := make([]byte, refreshSubParamMaxBytes)
+	atCap := make([]byte, refreshSubMaxBytes)
 	for i := range atCap {
 		atCap[i] = 'y'
 	}
 	if _, err := readSubscriptionPayload(
 		httptest.NewRequest(http.MethodPost, "/refreshes", strings.NewReader(string(atCap)))); err != nil {
 		t.Fatalf("a body exactly at the %d-byte cap must be accepted, got %v",
-			refreshSubParamMaxBytes, err)
+			refreshSubMaxBytes, err)
 	}
 
 	// And an empty body is a distinct, named error rather than an obscure JSON
