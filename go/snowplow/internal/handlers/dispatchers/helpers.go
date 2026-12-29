@@ -304,6 +304,8 @@ func dispatchCacheLookupKey(ctx context.Context, handlerKind, group, version, re
 	if bypass != "" {
 		return "", nil, nil
 	}
+	// The class is read before the binding, so that a later check of the class covers both.
+	class := rbac.IdentityClassOf(ui)
 	// Path B direct call — derive BindingUID for the layer's GET-permit.
 	//
 	// #261 MARK-AT-MINT (pm load-bearing #4): the serve-time at-risk class is
@@ -353,7 +355,7 @@ func dispatchCacheLookupKey(ctx context.Context, handlerKind, group, version, re
 	// serves RawJSON verbatim. The prewarm seed and the /refreshes subscription
 	// mint through THIS function, so seed, customer and subscription keys share
 	// one derivation (#449: SetIdentity is the only writer of these fields).
-	inputs.SetIdentity(bindingUID, rbac.IdentityClassOf(ui))
+	inputs.SetIdentity(bindingUID, class)
 	return cache.ComputeKey(inputs), c, &inputs
 }
 
@@ -916,6 +918,15 @@ const refreshKeyHeader = "X-Snowplow-Refresh-Key"
 // "raFullList". Additive; MUST be in CORS ExposedHeaders (main.go).
 const refreshClassHeader = "X-Snowplow-Refresh-Class"
 
+// RefreshesAcceptsHeader names the optional fields that a coordinate of a /refreshes
+// subscription may carry on this snowplow, for a client that must know before it sends
+// one. On every answer with a refresh key and on the answers of /refreshes. In the CORS
+// ExposedHeaders (main.go).
+const (
+	RefreshesAcceptsHeader = "X-Snowplow-Refreshes-Accepts"
+	RefreshesAccepts       = "key"
+)
+
 // setRefreshKeyHeader stamps the live-refresh subscription key + the class it
 // was keyed under, before WriteHeader. No-op on an empty key (L1 disabled /
 // RBAC-skipped / cache-off) — the headers are purely additive and must never
@@ -932,6 +943,7 @@ func setRefreshKeyHeader(wri http.ResponseWriter, key, class string) {
 	if class != "" {
 		wri.Header().Set(refreshClassHeader, class)
 	}
+	wri.Header().Set(RefreshesAcceptsHeader, RefreshesAccepts)
 	// #560 — the single place snowplow tells a browser "this cell is
 	// subscribable". Counted here so the arm rate can be read against
 	// cache.LiveRefreshArmingStats.SubscribeArrived: widgets arming while

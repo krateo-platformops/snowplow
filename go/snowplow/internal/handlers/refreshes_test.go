@@ -545,7 +545,7 @@ func TestRefreshes_SubEntryCountBoundary(t *testing.T) {
 			xcontext.WithUserInfo(jwtutil.UserInfo{Username: "userA", Groups: []string{"devs"}}),
 		)
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "/refreshes?sub="+mkSub(n), nil)
-		_, _, _, err := validateSubscription(req)
+		_, err := validateSubscription(req)
 		return err
 	}
 
@@ -583,12 +583,12 @@ func TestRefreshes_AbsentCoord_SkippedNoApiserverError(t *testing.T) {
 	)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "/refreshes?sub="+sub, nil)
 
-	armed, _, _, err := validateSubscription(req)
+	got, err := validateSubscription(req)
 	if err != nil {
 		t.Fatalf("M18(c): validateSubscription must not error on absent coords; got %v", err)
 	}
-	if len(armed) != 1 {
-		t.Fatalf("M18(c): only the present coord arms; want 1, got %d", len(armed))
+	if len(got.armed) != 1 {
+		t.Fatalf("M18(c): only the present coord arms; want 1, got %d", len(got.armed))
 	}
 
 	// (1) The summary line reflects the two informer-miss skips.
