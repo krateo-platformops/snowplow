@@ -133,6 +133,14 @@ rbac:
 publicIdentity:
   enabled: false
 
+# Services that get a token made out to them. A RESTAction stage with exportJwt: true
+# that calls one of these addresses presents a token of the person who asked, issued by
+# authn for this audience, in place of the person's own token. Empty: every such stage
+# presents the person's own token. See go/snowplow/howto/target-tokens.md.
+targetTokens: []
+# - address: http://<service>.<namespace>.svc.cluster.local:8080
+#   audience: <service>.<namespace>
+
 podAnnotations: {}
 podLabels: {}
 

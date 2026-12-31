@@ -309,10 +309,12 @@ type stageRefusal struct {
 	ep  *endpoints.Endpoint
 	ref *templates.Reference
 	// outcome is denied (snowplow refused, with reason) or failure (the
-	// endpoint snowplow needed to send it could not be read). Neither row
+	// endpoint or the token snowplow needed to send it could not be had). Neither row
 	// carries a status code: the write was never sent, so no authority
 	// answered it.
 	outcome, reason string
+	// message is the body of a failure; "" is MessageEndpointUnreadable.
+	message string
 }
 
 // auditStageRefusal emits the record of a write stage snowplow did not send,
@@ -361,7 +363,7 @@ func (r *resolveRun) auditStageRefusal(ctx context.Context, sr stageRefusal) {
 	ev.Outcome, ev.DenialReason = sr.outcome, sr.reason
 	if sr.outcome == audit.OutcomeDenied {
 		ev.Message = audit.MessageRefused
-	} else {
+	} else if ev.Message = sr.message; ev.Message == "" {
 		ev.Message = audit.MessageEndpointUnreadable
 	}
 	if n := len(sr.items); n > 1 {

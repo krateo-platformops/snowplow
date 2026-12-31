@@ -70,6 +70,7 @@ snowplow-owned external fetch (YAML acceptance).
 [migrate-call-stage-to-direct-path](../go/snowplow/howto/migrate-call-stage-to-direct-path.md);
 operating: [install on Kind](../go/snowplow/howto/install.md),
 [operating runbook](../go/snowplow/howto/operating.md),
+[target tokens](../go/snowplow/howto/target-tokens.md),
 [export](../go/snowplow/howto/export.md),
 [health-aggregation](../go/snowplow/howto/health-aggregation.md),
 [architecture-module](../go/snowplow/howto/architecture-module.md),

@@ -240,6 +240,10 @@ func newStageItemFailure(stage string, accumVal any, itemErr error) *stageItemFa
 	if errors.As(itemErr, &nc) {
 		f.refusal = "not sent: " + nc.why
 	}
+	// The same for a stage that got no token for its target (target_token.go).
+	if nt := (*targetTokenError)(nil); errors.As(itemErr, &nt) {
+		f.refusal = nt.Error()
+	}
 	if f.Code == 0 {
 		f.Code = http.StatusInternalServerError
 	}
@@ -277,8 +281,12 @@ func canonicalStageMessage(code int, call httpcall.RequestOptions) string {
 // canonicalRedirectMessage is canonicalStageMessage for a stage whose
 // upstream answered a redirect (#729): reported as 502, it names the 3xx.
 func canonicalRedirectMessage(redirect int, call httpcall.RequestOptions) string {
-	return stageMessage(http.StatusBadGateway,
-		fmt.Sprintf("upstream answered %d %s, a redirect snowplow does not follow", redirect, http.StatusText(redirect)), call)
+	return stageMessage(http.StatusBadGateway, redirectAnswer(redirect), call)
+}
+
+// redirectAnswer says that the upstream answered a redirect, without where to.
+func redirectAnswer(code int) string {
+	return fmt.Sprintf("upstream answered %d %s, a redirect snowplow does not follow", code, http.StatusText(code))
 }
 
 // stageMessage builds the identity-free message from code, the "answered"

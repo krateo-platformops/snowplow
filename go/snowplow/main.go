@@ -521,6 +521,8 @@ func main() {
 	// and needs the seed bearer. PORT-anchored to the listen port.
 	urlSelf := flag.String("url-self", env.String("URL_SELF", "http://snowplow.krateo-system.svc.cluster.local:8081"),
 		"snowplow's own service URL — the self-loopback host for the #57 bearer-append arm (exact scheme+host+port match)")
+	targetTokensSetting := flag.String("target-tokens", env.String("TARGET_TOKENS", ""),
+		`targets that get a token made out to them from a stage with exportJwt: a JSON list of {"address": "<scheme://host:port>", "audience": "<name>"}`)
 	// #1334 — opt-in per install, off by default. The chart sets it from the
 	// same value (publicIdentity.enabled) that ships the impersonate grant.
 	publicIdentityOn := flag.Bool("public-identity", env.Bool(envPublicIdentityEnabled, false),
@@ -676,6 +678,11 @@ func main() {
 	// (WARN+expvar, not fatal — phase1_walk C-a).
 	authnClient := authn.New(*urlAuthn, *saTokenPath)
 	dispatchers.SetSeedLoopbackTokenProvider(authnClient.Token)
+	if err := setTargetTokens(log, *targetTokensSetting, *urlSelf, *tokenAudienceName, authnClient); err != nil {
+		// log-ctx-waiver: boot: process start, before a context exists
+		log.Error("invalid target tokens (--target-tokens / TARGET_TOKENS)", redact.UpstreamErr(err))
+		os.Exit(1)
+	}
 	// R (composition-resources loopback guard) — install the SAME URL_SELF host
 	// on the dispatcher-side ingest belt-and-suspenders check, mirroring
 	// api.SetSelfHost below (both derive from the one URL_SELF value).

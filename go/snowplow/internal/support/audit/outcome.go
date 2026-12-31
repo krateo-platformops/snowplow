@@ -112,6 +112,10 @@ const MessageRefused = "not sent: snowplow refused the request"
 // write's).
 const MessageEndpointUnreadable = "the stage's endpoint could not be read; nothing was sent"
 
+// MessageNoTargetToken is the body of the failure record of a write stage that got no token
+// made out to its target: nothing was sent, so the record carries no status code.
+const MessageNoTargetToken = "there was no token for the stage's target; nothing was sent" // #nosec G101 -- a sentence
+
 // codeText is "<code> <status text>", or the bare code when it has no
 // standard text.
 func codeText(code int) string {

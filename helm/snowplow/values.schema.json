@@ -165,6 +165,33 @@
         }
       }
     },
+    "targetTokens": {
+      "type": "array",
+      "title": "Target tokens",
+      "description": "Services that get a token made out to them. A RESTAction stage with exportJwt: true that calls one of these addresses presents a token of the person who asked, issued by authn for the audience given here, in place of the person's own token. Empty: every such stage presents the person's own token.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "address",
+          "audience"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@]+/?$",
+            "title": "Address",
+            "description": "Scheme, host and optional port of the service, as in the server-url of its endpoint Secret: http://<service>.<namespace>.svc.cluster.local:8080. No path."
+          },
+          "audience": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Audience",
+            "description": "The name the service is called by in a token's aud: <service>.<namespace>, or an https URI."
+          }
+        }
+      }
+    },
     "podAnnotations": {
       "type": "object",
       "additionalProperties": true,

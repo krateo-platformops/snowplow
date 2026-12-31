@@ -54,6 +54,7 @@ and don't trust `main` for a deployed older version.
 - [howto/widgets.md](../howto/widgets.md): authoring `Widget` CRs (apiRef, templates, `status`, `extras`).
 - [howto/extras.md](../howto/extras.md): `extras` end-to-end (RESTActions + widgets, precedence, cache-keying).
 - [howto/endpoints.md](../howto/endpoints.md): endpoint/secret wiring for external APIs.
+- [howto/target-tokens.md](../howto/target-tokens.md): the chart value targetTokens, a token made out to the service a stage calls.
 - [howto/install.md](../howto/install.md): install via the chart.
 - [howto/operating.md](../howto/operating.md): operator runbook (probes, tuning, `CACHE_ENABLED`, incident table).
 - [howto/export.md](../howto/export.md): GET and POST /export: CSV, JSON or PDF of a /call list.

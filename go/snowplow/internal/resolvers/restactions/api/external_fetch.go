@@ -267,6 +267,7 @@ func httpFetchConverting(ctx context.Context, opts httpcall.RequestOptions, conv
 	if saDial {
 		cli.Transport = pinSADialHost(u, cli.Transport)
 	}
+	noRedirects := refuseRedirects(ctx, cli)
 	if share != nil {
 		cli.Transport = share(cli.Transport, call)
 	}
@@ -308,6 +309,9 @@ func httpFetchConverting(ctx context.Context, opts httpcall.RequestOptions, conv
 	// request.go:98-116) --- (AC5; falsifier (j)).
 	statusOK := respo.StatusCode >= 200 && respo.StatusCode < 300
 	if !statusOK {
+		if noRedirects && respo.StatusCode >= 300 && respo.StatusCode < 400 {
+			return failureStatus(respo.StatusCode, errors.New(redirectAnswer(respo.StatusCode))), nil, ct, nil // the body names an address
+		}
 		dat, rerr := io.ReadAll(io.LimitReader(respo.Body, maxUnstructuredResponseTextBytes))
 		if rerr != nil {
 			// #523: a body-read failure is a TRANSPORT error, not the body's own
