@@ -143,9 +143,8 @@ The chart wires **livenessProbe → `/health`**, **startupProbe → `/health`**
   `<METHOD>` for a request no route serves), `http.route` = the templated mux
   pattern (never the raw path; `url.path` is dropped from Server spans at
   export), no address of the caller (`client.address`, `network.peer.address`
-  and `network.peer.port` are dropped from Server spans at export; Client spans
-  keep theirs, the server snowplow called; the audit records hold the
-  caller's address), `http.request.method`, `http.response.status_code`, status `Error`
+  and `network.peer.port` are dropped from Server spans at export; a
+  request that writes an audit record has the addresses in that record), `http.request.method`, `http.response.status_code`, status `Error`
   only for 5xx. A response that carries `X-Snowplow-Stage-Outcomes` also puts
   `snowplow.stages.failed` and `snowplow.stages.failure_reasons` on its span
   (#1264, see [Stage outcomes on the Server span](#stage-outcomes-on-the-server-span-1264)). `/health`, `/readyz`, `/debug/*` and the browser RUM upload

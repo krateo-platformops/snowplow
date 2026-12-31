@@ -37,9 +37,10 @@ var urlAttrKeys = [...]attribute.Key{"url.full", "http.url"}
 //     token the client sends; the SLIs read http.request.method only.
 //   - client.address, network.peer.address, network.peer.port: otelhttp
 //     records the caller's address (X-Forwarded-For, else the peer) and the
-//     connection's peer. Traces hold neither; audit records do
-//     (krateo.request.source_ips). Client spans keep theirs: it is the server
-//     snowplow called.
+//     connection's peer. Snowplow's Server spans export neither; where a request
+//     writes an audit record, that holds the addresses
+//     (krateo.request.source_ips). On a Client span these keys would name the
+//     server snowplow called, so they stay there.
 var serverDroppedKeys = map[attribute.Key]bool{
 	"url.path":                     true,
 	"http.request.method_original": true,
