@@ -62,6 +62,7 @@ import (
 	"context"
 	"log/slog"
 	"maps"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -110,6 +111,32 @@ func (rw *ResourceWatcher) installState(gvr schema.GroupVersionResource) Install
 	api, sound := rw.installFactOf(apiServiceGVR, apiName)
 	if !sound || api.otherServer() {
 		return InstallUnknown
+	}
+	return NotInstalled
+}
+
+// NameStateOf is InstallStateOf for a read that finds its type by name, as client-go's
+// mapper does (objects.Get without an informer): gvr.Resource may be the plural or the
+// singular of a type, in any case. It is NotInstalled only if no CRD serves the version
+// under that name either. A group that has no CRD at all has none that does.
+//
+// The names come from the watched CRDs too (DiscoveryResources), not from the discovery
+// that snowplow has read (dynamic.ServedName). That one is emptied when a CRD
+// changes, until somebody reads it again, may be from before an install, and has no event that
+// would refresh an answer built on it.
+func NameStateOf(gvr schema.GroupVersionResource) InstallState {
+	state := InstallStateOf(gvr)
+	if state != NotInstalled {
+		return state
+	}
+	types, state := DiscoveryResources(gvr.GroupVersion())
+	if state != Installed {
+		return state
+	}
+	for _, r := range types.APIResources {
+		if strings.EqualFold(r.Name, gvr.Resource) || strings.EqualFold(r.SingularName, gvr.Resource) {
+			return Installed
+		}
 	}
 	return NotInstalled
 }
@@ -337,6 +364,17 @@ func (d *DepTracker) RecordInstall(ctx context.Context, l1Key string, gvr schema
 	}
 	d.Record(ctx, l1Key, crdGVR, installAnswerNS, crd)
 	d.Record(ctx, l1Key, apiServiceGVR, installAnswerNS, apiService)
+}
+
+// RecordNameState is RecordInstall for an answer that rests on NameStateOf. The CRD that
+// brings the name need not be called after it, so l1Key depends also on what the CRDs of
+// the group say in discovery: every install in the group refreshes it.
+func (d *DepTracker) RecordNameState(ctx context.Context, l1Key string, gvr schema.GroupVersionResource) {
+	if d == nil || l1Key == "" || Inert(ctx) {
+		return
+	}
+	d.RecordInstall(ctx, l1Key, gvr)
+	d.Record(ctx, l1Key, crdGVR, groupAnswerNS, gvr.Group)
 }
 
 // WatchInstalls starts the CRD and the APIService informer, if they do not run yet. The

@@ -73,7 +73,9 @@ var (
 
 var n1882Kinds = map[schema.GroupVersionResource]string{
 	n1882Agents: "Agent", n1882Servers: "RemoteMCPServer", n1882Proposals: "Proposal",
-	n1882CRDs: "CustomResourceDefinition", n1882APIs: "APIService", h1RAGVR: "RESTAction", c681CMs: "ConfigMap", nestedFlexes: "Flex",
+	n1882CRDs: "CustomResourceDefinition", n1882APIs: "APIService", h1RAGVR: "RESTAction", c681CMs: "ConfigMap", h1WidgetGVR: "Panel", nestedFlexes: "Flex",
+	// Names the API server never serves. The fake client panics at a list of a type it has not been told of.
+	nestedFlexSingular: "Flex", nestedFlexesV9: "Flex", nestedRAsV9: "RESTAction", nestedPanelSingular: "Panel", nestedPanelUpper: "Panel",
 }
 
 type n1882Env struct {
@@ -292,7 +294,7 @@ func (e *n1882Env) watchAhead(gvr schema.GroupVersionResource) error {
 }
 
 func (e *n1882Env) optional(gvr schema.GroupVersionResource) bool {
-	return gvr.Group == n1882Agents.Group || gvr.Group == n1882Proposals.Group || gvr.Resource == "gizmos" || gvr == nestedFlexes
+	return gvr.Group == n1882Agents.Group || gvr.Group == n1882Proposals.Group || gvr.Resource == "gizmos" || nestedOptional[gvr]
 }
 
 func (e *n1882Env) serve(w http.ResponseWriter, r *http.Request) {
@@ -384,7 +386,7 @@ func (e *n1882Env) serve(w http.ResponseWriter, r *http.Request) {
 func (e *n1882Env) resourcesLocked(gv string) (out []metav1.APIResource) {
 	for gvr := range e.listed {
 		if e.listed[gvr] && gvr.GroupVersion().String() == gv {
-			out = append(out, metav1.APIResource{Name: gvr.Resource, Kind: n1882Kinds[gvr], Namespaced: true, Verbs: metav1.Verbs{"get", "list", "watch"}})
+			out = append(out, metav1.APIResource{Name: gvr.Resource, SingularName: strings.ToLower(n1882Kinds[gvr]), Kind: n1882Kinds[gvr], Namespaced: true, Verbs: metav1.Verbs{"get", "list", "watch"}})
 		}
 	}
 	return out
@@ -475,12 +477,17 @@ func (e *n1882Env) crd(gvr schema.GroupVersionResource, versions []string, conds
 		cs = append(cs, map[string]any{"type": c, "status": "True"})
 	}
 	kind := n1882Kinds[gvr]
+	names := map[string]any{"plural": gvr.Resource, "singular": strings.ToLower(kind), "kind": kind, "listKind": kind + "List"}
+	status := map[string]any{"conditions": cs}
+	if slices.Contains(conds, "NamesAccepted") {
+		status["acceptedNames"] = names
+	}
 	e.apply(n1882CRDs, &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition",
 		"metadata": map[string]any{"name": gvr.Resource + "." + gvr.Group},
 		"spec": map[string]any{"group": gvr.Group, "scope": "Namespaced", "versions": vs,
-			"names": map[string]any{"plural": gvr.Resource, "singular": strings.ToLower(kind), "kind": kind, "listKind": kind + "List"}},
-		"status": map[string]any{"conditions": cs}}})
+			"names": names},
+		"status": status}})
 }
 
 // apiService is the APIService of gvr's group and version: managed is its automanaged

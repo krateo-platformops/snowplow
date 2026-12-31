@@ -400,12 +400,13 @@ var cacheAllow443 = map[string]cacheClass443{
 	"RESTActionGone": readOnly443,
 	// #1882 — a question to two watched types; the fact kept per stored CRD or
 	// APIService mirrors that object and names nobody.
-	"InstallStateOf": clusterFact443,
+	"InstallStateOf": clusterFact443, "NameStateOf": clusterFact443,
 	// #1896 — the same two types' facts, as the API server's discovery documents.
 	"DiscoveryGroups": clusterFact443, "DiscoveryGroup": clusterFact443, "DiscoveryResources": clusterFact443,
 	// #1882 — they refuse an inert ctx: a dry run records no edge and starts no informer.
 	"ResourceWatcher.RegisterIfInstalled": gatedInCache443,
 	"DepTracker.RecordInstall":            gatedInCache443,
+	"DepTracker.RecordNameState":          gatedInCache443,
 	"DepTracker.RecordDiscovery":          gatedInCache443,
 	"ResourceWatcher.WatchInstalls":       gatedInCache443,
 	"WithContentDepGenSink":               readOnly443, "WithL1KeyContextFromEpoch": readOnly443,

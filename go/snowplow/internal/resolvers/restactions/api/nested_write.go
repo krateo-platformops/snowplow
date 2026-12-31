@@ -11,8 +11,11 @@
 // snowplow's own copy and runs nothing. What it cannot know it takes for a write: a
 // path with a template in it, an object that is not there or cannot be read. The
 // consequence is that the answer is computed at each call, never that a write is lost.
-// An object whose type is not installed is known: it is not there and can't appear before
-// the type does, so the cell depends on what would install the type (#1882).
+// One missing object is no write: one of a type that is not installed, its name taken as a
+// plural and as a singular (cache.NameStateOf). There is nothing to run until a CRD or an
+// API server brings the type, so the cell depends on what the CRDs and the APIService say
+// of it (#1882). While snowplow isn't sure of that, and for an installed type under another
+// name than its plural, it takes the object for a write.
 //
 // The cell depends on every object the question read, reached by the resolve or not: one
 // that gains a write stage later changes the answer to the question, and the stored
@@ -71,7 +74,7 @@ func mayWriteNested(ctx context.Context, opts ResolveOptions) bool {
 		return false
 	}
 	w := nestedWalk{seen: map[nestedObject]struct{}{}}
-	w.seen[seenKey(nestedObject{gvr: restActionGVR, namespace: opts.RESTActionNamespace, name: opts.RESTActionName})] = struct{}{}
+	w.seen[nestedObject{gvr: restActionGVR, namespace: opts.RESTActionNamespace, name: opts.RESTActionName}] = struct{}{}
 	if !w.follow(opts.Items) {
 		return true
 	}
@@ -97,24 +100,20 @@ func resolvesNested(items []*templates.API) bool {
 
 var restActionGVR = schema.GroupVersionResource{Group: templates.Group, Version: templates.Version, Resource: "restactions"}
 
-// seenKey is o without its version: one object, whichever version names it.
-func seenKey(o nestedObject) nestedObject {
-	o.gvr.Version = ""
-	return o
-}
-
-// nestedWalk visits each object once, so references in a circle end.
+// nestedWalk visits each object once per version that names it: one version may not be
+// installed while another is. References in a circle end, also through several versions:
+// only an object that was read adds to the walk, and it adds what its literal paths name,
+// so there is an end to what can be added, and nothing is added twice.
 type nestedWalk struct {
 	seen map[nestedObject]struct{}
 	todo []nestedObject
 }
 
 func (w *nestedWalk) add(o nestedObject) {
-	k := seenKey(o)
-	if _, dup := w.seen[k]; dup {
+	if _, dup := w.seen[o]; dup {
 		return
 	}
-	w.seen[k] = struct{}{}
+	w.seen[o] = struct{}{}
 	w.todo = append(w.todo, o)
 }
 
@@ -148,14 +147,16 @@ func (w *nestedWalk) visit(ctx context.Context, o nestedObject) bool {
 	rw.EnsureResourceTypeFor(ctx, o.gvr) // a type nobody has read yet is known at a later call
 	obj, ok := rw.GetObject(ctx, o.gvr, o.namespace, o.name)
 	if !ok || obj == nil {
-		// #1882: a type that is not installed has no object that could write. A servable
-		// informer proves that the type is there, so it is asked first, as in
-		// not_installed.go. The state is read before the dependency is recorded: a change
-		// in between has moved what the dependency is on, and the Put compares that.
-		if rw.IsServable(o.gvr) || cache.InstallStateOf(o.gvr) != cache.NotInstalled {
+		// #1882: a type that is not installed has no object that could write. By its name,
+		// not by the plural alone: the in-process read finds an installed type by its
+		// singular too. A servable informer proves that the type is there, so it is asked
+		// first, as in not_installed.go. The state is read before the dependency is
+		// recorded: a change in between has moved what the dependency is on, and the Put
+		// compares that.
+		if rw.IsServable(o.gvr) || cache.NameStateOf(o.gvr) != cache.NotInstalled {
 			return false
 		}
-		cache.Deps().RecordInstall(ctx, cache.L1KeyFromContext(ctx), o.gvr)
+		cache.Deps().RecordNameState(ctx, cache.L1KeyFromContext(ctx), o.gvr)
 		return true
 	}
 	if templates.RouteKey(o.gvr) == templates.RouteWidgets {

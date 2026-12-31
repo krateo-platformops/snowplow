@@ -23,7 +23,10 @@ import (
 
 const nw943RAs = "/apis/templates.krateo.io/v1/namespaces/ns/restactions/"
 
-var nw943Panels = schema.GroupVersionResource{Group: templates.WidgetsGroup, Version: "v1beta1", Resource: "panels"}
+var (
+	nw943Panels = schema.GroupVersionResource{Group: templates.WidgetsGroup, Version: "v1beta1", Resource: "panels"}
+	nw943RAsV2  = schema.GroupVersionResource{Group: templates.Group, Version: "v2", Resource: "restactions"} // a second version of the RESTActions
+)
 
 func nw943RA(name string, stages ...any) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{"apiVersion": "templates.krateo.io/v1", "kind": "RESTAction",
@@ -56,7 +59,7 @@ func nw943Watch(tb testing.TB, objs ...*unstructured.Unstructured) {
 		return nil, nil
 	}
 	kinds := pdfeListKinds()
-	kinds[restActionGVR], kinds[nw943Panels] = "RESTActionList", "PanelList"
+	kinds[restActionGVR], kinds[nw943RAsV2], kinds[nw943Panels] = "RESTActionList", "RESTActionList", "PanelList"
 	scheme := runtime.NewScheme()
 	_ = rbacv1.AddToScheme(scheme)
 	seed := make([]runtime.Object, len(objs))
@@ -75,7 +78,7 @@ func nw943Watch(tb testing.TB, objs ...*unstructured.Unstructured) {
 		cache.ResetResolvedCacheForTest()
 		cache.ResetDepsForTest()
 	})
-	for _, gvr := range []schema.GroupVersionResource{restActionGVR, nw943Panels} {
+	for _, gvr := range []schema.GroupVersionResource{restActionGVR, nw943RAsV2, nw943Panels} {
 		rw.EnsureResourceType(gvr)
 		for end := time.Now().Add(20 * time.Second); !rw.IsServable(gvr); time.Sleep(time.Millisecond) {
 			if time.Now().After(end) {
@@ -163,6 +166,42 @@ func TestIssue943_LookAhead(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Two objects that name each other and themselves, and the outer one, in both versions: every
+// version of each is looked at once, and the look ahead ends.
+func TestIssue943_ACircleThroughVersions(t *testing.T) {
+	const v2 = "/apis/templates.krateo.io/v2/namespaces/ns/restactions/"
+	var objs []*unstructured.Unstructured
+	for _, name := range []string{"outer", "ring-a", "ring-b"} {
+		o := nw943RA(name, nw943Stage("GET", nw943RAs+"ring-a", true), nw943Stage("GET", v2+"ring-a", true), nw943Stage("GET", v2+"outer", true),
+			nw943Stage("GET", nw943RAs+"ring-b", true), nw943Stage("GET", v2+"ring-b", true), nw943Stage("GET", nw943RAs+"outer", true))
+		other := o.DeepCopy()
+		other.SetAPIVersion("templates.krateo.io/v2")
+		objs = append(objs, o, other)
+	}
+	nw943Watch(t, objs...)
+	const key = "nw943/versions"
+	done := make(chan bool, 1)
+	go func() {
+		done <- mayWriteNested(cache.WithL1KeyContext(context.Background(), key), nw943Opts(nw943Resolve(v2+"ring-a")))
+	}()
+	select {
+	case write := <-done:
+		if write {
+			t.Error("RED: none of them writes, and the answer is: may write")
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("RED: the look ahead goes round in a circle")
+	}
+	for _, gvr := range []schema.GroupVersionResource{restActionGVR, nw943RAsV2} {
+		for _, name := range []string{"outer", "ring-a", "ring-b"} {
+			want := gvr != restActionGVR || name != "outer" // that one is the resolve itself
+			if _, dep := cache.Deps().CollectMatchesForTest(gvr, "ns", name)[key]; dep != want {
+				t.Errorf("RED: looked at %s in %s: %v, want %v", name, gvr.Version, dep, want)
+			}
+		}
 	}
 }
 
