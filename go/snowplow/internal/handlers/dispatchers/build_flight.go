@@ -94,6 +94,8 @@ type olderAnswer struct {
 	stageOutcomes string
 	sent          time.Time // when the request for the oldest response in it was sent
 	from          api.KeptFrom
+	read          context.Context // the resolve's, with what it read
+	turn          uint64          // the signs' when its request began (customerServe.since)
 }
 
 // newBuildFlight is a flight of key that nobody has registered yet.

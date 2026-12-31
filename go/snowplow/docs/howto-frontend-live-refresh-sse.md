@@ -101,7 +101,9 @@ cross-origin fetch can read them.
 Two more response headers are in the same CORS `ExposedHeaders` list, for a
 browser-side reader (the bench's Chrome driver); the SPA ignores both.
 `X-Snowplow-Serve-Outcome` is `fresh`, `stale` or `cold` on every counted
-customer `/call`. `X-Snowplow-Serve-Cause` is present exactly when the outcome is
+customer `/call`. `stale` also covers an answer made from a type of which nothing has been
+heard for 75 s although its watch sends periodic signs, or nothing on any watch; its key then gets one `refresh`
+event at the start and one at the end. `X-Snowplow-Serve-Cause` is present exactly when the outcome is
 `cold`, with one closed token: `never_stored`, `declined`, `evicted`,
 `evicted_memory` (#1724: the LRU sweep removed the cell under memory pressure; never one an open page watches while there is another, #1887),
 `stale_input_resolve`, `expired_ttl`, `evicted_maxage`, `ineligible_key`,

@@ -64,6 +64,8 @@ package cache
 
 import (
 	"log/slog"
+	"maps"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -82,6 +84,9 @@ type depEventKey struct {
 	gvr       schema.GroupVersionResource
 	namespace string
 	name      string
+	// mark, when set, makes this no object but a watchMark (watch_signs.go) on its way
+	// behind the type's earlier events.
+	mark *watchMark
 }
 
 // depWatchCounters holds the bridge's falsifier counters. Process-scoped
@@ -178,8 +183,13 @@ type depWatch struct {
 	// queued (submitted or rate-limit-requeued, not yet picked up) and
 	// processing (picked up, hook not yet returned). Guarded by maskMu. The
 	// incremental list cell's comparator skips them (in flight, not diverged).
-	queued     map[depEventKey]struct{}
+	// queued is by type: a watchMark waits for those of its own type.
+	queued     map[schema.GroupVersionResource]map[depEventKey]struct{}
 	processing map[depEventKey]struct{}
+
+	// waiting — the watchMarks the worker has reached while coordinates of their type were
+	// still queued. Guarded by maskMu.
+	waiting map[schema.GroupVersionResource][]*waitingMark
 
 	// #1882 — the CRDs and APIServices whose pending event changed what they say about
 	// types, and which answers that is (installAnswerMoved). Kept like masks and for the
@@ -219,16 +229,19 @@ func BumpDepWatchLostEventForTest(kind string) {
 
 func (w *depWatch) markQueued(k depEventKey) {
 	w.maskMu.Lock()
+	defer w.maskMu.Unlock()
 	if w.queued == nil {
-		w.queued = map[depEventKey]struct{}{}
+		w.queued = map[schema.GroupVersionResource]map[depEventKey]struct{}{}
 	}
-	w.queued[k] = struct{}{}
-	w.maskMu.Unlock()
+	if w.queued[k.gvr] == nil {
+		w.queued[k.gvr] = map[depEventKey]struct{}{}
+	}
+	w.queued[k.gvr][k] = struct{}{}
 }
 
 func (w *depWatch) beginProcessing(k depEventKey) {
 	w.maskMu.Lock()
-	delete(w.queued, k)
+	delete(w.queued[k.gvr], k)
 	if w.processing == nil {
 		w.processing = map[depEventKey]struct{}{}
 	}
@@ -236,10 +249,70 @@ func (w *depWatch) beginProcessing(k depEventKey) {
 	w.maskMu.Unlock()
 }
 
-func (w *depWatch) endProcessing(k depEventKey) {
+// endProcessing — the worker has left k; putBack: it put it back for another try.
+func (w *depWatch) endProcessing(k depEventKey, putBack bool) {
 	w.maskMu.Lock()
 	delete(w.processing, k)
+	var through []*watchMark
+	if !putBack && len(w.waiting[k.gvr]) > 0 {
+		through = w.eventDoneLocked(k)
+	}
 	w.maskMu.Unlock()
+	for _, m := range through {
+		m.through()
+	}
+}
+
+// waitingMark is a watchMark the worker has reached, and the coordinates that must be
+// done once more before it is through.
+type waitingMark struct {
+	mark *watchMark
+	left map[depEventKey]struct{}
+}
+
+// eventDoneLocked takes k off the waiting marks of its type and returns those with nothing
+// left to wait for. Callers hold maskMu.
+func (w *depWatch) eventDoneLocked(k depEventKey) (through []*watchMark) {
+	keep := slices.DeleteFunc(w.waiting[k.gvr], func(m *waitingMark) bool {
+		delete(m.left, k)
+		if len(m.left) == 0 {
+			through = append(through, m.mark)
+		}
+		return len(m.left) == 0
+	})
+	if w.waiting[k.gvr] = keep; len(keep) == 0 {
+		delete(w.waiting, k.gvr)
+	}
+	return through
+}
+
+// submitWatchMark sends m behind every event the worker has been given so far.
+func (w *depWatch) submitWatchMark(m *watchMark) {
+	w.startWorker()
+	if q := w.q(); q != nil {
+		q.Add(depEventKey{gvr: m.at.inst.gvr, mark: m})
+	}
+}
+
+// handleWatchMark — the queue is in order and has one worker, so when a mark comes out
+// every event before it has been taken. An event from before it can still be queued in two
+// cases: it was put back for another try, or it came while its object was being processed,
+// which puts it behind the mark. So the mark waits until the worker has done every
+// coordinate of its type that is queued now, once; an event from after the mark among them
+// only makes it later.
+func (w *depWatch) handleWatchMark(k depEventKey) {
+	w.maskMu.Lock()
+	left := maps.Clone(w.queued[k.gvr])
+	if len(left) > 0 {
+		if w.waiting == nil {
+			w.waiting = map[schema.GroupVersionResource][]*waitingMark{}
+		}
+		w.waiting[k.gvr] = append(w.waiting[k.gvr], &waitingMark{mark: k.mark, left: left})
+	}
+	w.maskMu.Unlock()
+	if len(left) == 0 {
+		k.mark.through()
+	}
 }
 
 // mergeMask ORs m into k's pending mask.
@@ -451,8 +524,13 @@ func (w *depWatch) runDepEventWorker(respawns int) {
 // WARN, not ERROR: the chart ships LOG_LEVEL=warn, and this line is the one
 // an operator greps for after a missed invalidation.
 func (w *depWatch) handleDepEvent(k depEventKey) {
+	if k.mark != nil {
+		w.handleWatchMark(k)
+		return
+	}
 	w.beginProcessing(k)
-	defer w.endProcessing(k)
+	putBack := false
+	defer func() { w.endProcessing(k, putBack) }()
 	var installMoved installChange
 	defer func() {
 		rec := recover()
@@ -501,6 +579,7 @@ func (w *depWatch) handleDepEvent(k depEventKey) {
 			w.mergeMask(k, mask) // the requeued processing still owns these transitions
 			w.noteInstallMoved(k, installMoved)
 			w.markQueued(k)
+			putBack = true
 			w.q().AddRateLimited(k)
 			return
 		}

@@ -362,6 +362,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	if a := joined.older; a != nil && api.TakeOlder(olderCtx, a.sent, a.from) {
 		api.StampAge(olderCtx, wri.Header(), 0)
 		setWidgetStageOutcomesHeader(wri, a.stageOutcomes)
+		serve.quietInputHandedOver(a)
 		log.Info("Widget successfully resolved",
 			slog.String("duration", util.ETA(start)),
 			slog.String("l1", "joined"),
@@ -522,7 +523,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		}
 		// #905 (c) — a stale-derived pass's error is withdrawn and re-run fresh
 		// (twin of restactions.go).
-		if staleWritePoint(r, wri, req, staleSink, false, nil) {
+		if staleWritePoint(r, wri, req, serve, staleSink, false, nil) {
 			return
 		}
 		log.ErrorContext(ctx, "unable to resolve widget", redact.UpstreamErr(err))
@@ -702,7 +703,8 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 			// for it can have it (build_flight.go).
 			if v := verdict.WithExternalTTL(externalCacheTTLFromAnnotations(got.Unstructured) > 0); v.ExternalTTL() &&
 				!staleSink.StaleDerived() && cache.AdmitUnstored(ctx, v) {
-				build.handOver(&olderAnswer{body: encoded, stageOutcomes: stageOutcomes, sent: api.OldestUsed(ctx), from: api.KeptUsed(ctx)})
+				build.handOver(&olderAnswer{body: encoded, stageOutcomes: stageOutcomes, sent: api.OldestUsed(ctx), from: api.KeptUsed(ctx),
+					read: ctx, turn: serve.since()})
 			}
 		case cache.PutReasonStageError:
 			// #681 — a denial-only envelope is cached below (twin of restactions.go).
@@ -902,7 +904,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	endBuild() // #1646: the Put-gate chain has decided; joiners re-read L1 now
 	if clientLeft {
 		if refreshArmable { // stored: a stale-derived cell is replaced soon, as after any answer
-			staleWritePoint(r, wri, req, staleSink, true, encoded)
+			staleWritePoint(r, wri, req, serve, staleSink, true, encoded)
 		}
 		xcontext.Logger(ctx).DebugContext(ctx, clientLeftStoreLine,
 			slog.String("name", got.Unstructured.GetName()),
@@ -930,7 +932,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	// — and stays so.
 	// #710 PR-2b — a stale-derived body is written only behind an accepted Put
 	// + the armed header (+ an owed-push mark); otherwise re-run fresh.
-	if staleWritePoint(r, wri, req, staleSink, refreshArmable, encoded) {
+	if staleWritePoint(r, wri, req, serve, staleSink, refreshArmable, encoded) {
 		return
 	}
 	if staleSink.StaleDerived() {
@@ -938,6 +940,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	}
 	setRefreshKeyHeaderIfArmable(wri, cacheKey, "widgets", refreshArmable)
 	stampRefreshDigest(wri, func() string { return cache.AnswerDigest(encoded, stageOutcomes) }) // #1324, #1319: the stored and written answer
+	serve.quietInputResolve()
 	noteStaleWrite(cacheKey, staleSink.StaleDerived(), refreshArmable)
 	writeResolvedJSON(wri, encoded)
 	serve.servedObjects(ctx, cacheKey) // #1735: nil observer in production

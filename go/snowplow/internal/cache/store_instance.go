@@ -37,6 +37,7 @@ package cache
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -84,6 +85,8 @@ type storeInstance struct {
 
 	syncCh chan struct{}
 	dl     *deliveryLog
+	// signs is what this copy hears on its watches (watch_signs.go). Set before Run.
+	signs *watchSigns
 
 	// startMuted: the instance was constructed as a build candidate, so each
 	// adapter attached to it starts MUTED (records `seen`, does nothing else).
@@ -291,6 +294,14 @@ func (in *storeInstance) adaptersSnapshot() []*handlerAdapter {
 	return append([]*handlerAdapter(nil), in.adapters...)
 }
 
+// forgetListener drops a listener the informer did not take: it is told nothing, so nobody
+// waits for it.
+func (in *storeInstance) forgetListener(a *handlerAdapter) {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	in.adapters = slices.DeleteFunc(in.adapters, func(b *handlerAdapter) bool { return b == a })
+}
+
 // adaptingAttacher wraps every handler an extension attaches.
 type adaptingAttacher struct {
 	in     *storeInstance
@@ -302,7 +313,12 @@ type adaptingAttacher struct {
 func (a *adaptingAttacher) AddEventHandler(h clientcache.ResourceEventHandler) (clientcache.ResourceEventHandlerRegistration, error) {
 	a.next++
 	name := extensionHandlerName(a.next)
-	return a.inf.AddEventHandler(a.in.adapt(name, h, a.record(name)))
+	ad := a.in.adapt(name, h, a.record(name))
+	reg, err := a.inf.AddEventHandler(ad)
+	if err != nil {
+		a.in.forgetListener(ad)
+	}
+	return reg, err
 }
 
 // keepRegistration records an extension handler's registration on the instance.
@@ -533,6 +549,10 @@ func (a *handlerAdapter) OnUpdate(oldObj, newObj any) {
 }
 
 func (a *handlerAdapter) OnDelete(obj any) {
+	if round, ok := markerRound(obj); ok {
+		(&watchMark{at: a, round: round}).reachedListener()
+		return
+	}
 	a.deliver(obj, nil, false, false, false)
 }
 

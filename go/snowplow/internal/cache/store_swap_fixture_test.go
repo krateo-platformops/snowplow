@@ -159,6 +159,7 @@ type swapFix struct {
 
 	mu       sync.Mutex
 	watchers []*watch.FakeWatcher
+	newest   map[schema.GroupVersionResource]*watch.FakeWatcher // of every type
 	holds    map[int64]chan struct{}
 	lists    int64
 	listErr  func(n int64) error
@@ -167,7 +168,22 @@ type swapFix struct {
 	hdyn     holdListDynamic                  // counts every LIST of the GVR as it is ISSUED
 	factory  bool                             // the GVR's informer comes from the shared factory (not owned)
 	watchErr atomic.Bool                      // every new WATCH of the GVR fails
+	answer   sync.Map                         // type -> func(streams bool) watch.Interface: what its next watches are, a real one when that is nil
+	taken    sync.Map                         // the FakeWatchers somebody listens to
+	holdEnd  sync.Map                         // a list streamed for a type in here never ends by itself
+	streamed atomic.Int64                     // the streamed lists of the GVR that were asked for
 	fenceN   int                              // fences written so far
+}
+
+// takenWatch says when somebody begins to listen to it: by then its opening has been noted.
+type takenWatch struct {
+	*watch.FakeWatcher
+	taken func()
+}
+
+func (w takenWatch) ResultChan() <-chan watch.Event {
+	w.taken()
+	return w.FakeWatcher.ResultChan()
 }
 
 type swapFixOpt func(*swapFix)
@@ -205,7 +221,8 @@ func newSwapFix(t *testing.T, gvr schema.GroupVersionResource, objs []*unstructu
 	resetVerificationForArm(t)
 	ResetListCellsForTest()
 	t.Cleanup(ResetListCellsForTest)
-	f := &swapFix{t: t, gvr: gvr, rec: &swapRecorder{}, holds: map[int64]chan struct{}{}}
+	f := &swapFix{t: t, gvr: gvr, rec: &swapRecorder{}, holds: map[int64]chan struct{}{},
+		newest: map[schema.GroupVersionResource]*watch.FakeWatcher{}}
 	for _, o := range opts {
 		o(f)
 	}
@@ -248,14 +265,35 @@ func newSwapFix(t *testing.T, gvr schema.GroupVersionResource, objs []*unstructu
 		if a.GetResource() == gvr && f.watchErr.Load() {
 			return true, nil, apierrors.NewInternalError(errors.New("watch refused"))
 		}
+		lo, ok := a.(interface{ GetListOptions() metav1.ListOptions })
+		streams := ok && lo.GetListOptions().SendInitialEvents != nil && *lo.GetListOptions().SendInitialEvents
+		if answer, ok := f.answer.Load(a.GetResource()); ok {
+			if w := answer.(func(streams bool) watch.Interface)(streams); w != nil {
+				return true, w, nil
+			}
+		}
 		w := watch.NewFakeWithChanSize(256, false)
 		t.Cleanup(w.Stop)
-		if a.GetResource() == gvr {
-			f.mu.Lock()
-			f.watchers = append(f.watchers, w)
-			f.mu.Unlock()
+		// With the feature on (the package's TestMain turns it off) a list is streamed.
+		if streams {
+			evs := silentWatchInitialEvents(t, f.fake, a.GetResource(), kinds[a.GetResource()], a.GetNamespace())
+			if _, held := f.holdEnd.Load(a.GetResource()); held {
+				evs = evs[:len(evs)-1]
+			}
+			for _, e := range evs {
+				w.Action(e.Type, e.Object)
+			}
+			if a.GetResource() == gvr {
+				f.streamed.Add(1)
+			}
 		}
-		return true, w, nil
+		f.mu.Lock()
+		f.newest[a.GetResource()] = w
+		if a.GetResource() == gvr {
+			f.watchers = append(f.watchers, w)
+		}
+		f.mu.Unlock()
+		return true, takenWatch{w, func() { f.taken.Store(w, true) }}, nil
 	})
 	f.fake.PrependReactor("list", gvr.Resource, func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
 		f.mu.Lock()
@@ -399,7 +437,12 @@ func (f *swapFix) storeObj(key string) (any, bool) {
 
 func (f *swapFix) waitFor(what string, cond func() bool) {
 	f.t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
+	f.waitUpTo(30*time.Second, what, cond)
+}
+
+func (f *swapFix) waitUpTo(d time.Duration, what string, cond func() bool) {
+	f.t.Helper()
+	deadline := time.Now().Add(d)
 	for time.Now().Before(deadline) {
 		if cond() {
 			return

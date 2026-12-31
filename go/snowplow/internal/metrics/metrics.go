@@ -787,7 +787,7 @@ func registerInstruments(m metric.Meter, build string) error {
 	// informer-fallthrough-not-synced cell.
 	informerServable, err := m.Int64ObservableGauge(
 		"snowplow_informer_servable",
-		metric.WithDescription("Informer counts by state (registered/synced/servable/watch_broken/confirmed). watch_broken > 0 is the stale-delete latch. secrets_watch_broken is 1 while the in-memory credential lookup is off after a watch error; that informer is not in the other counts."))
+		metric.WithDescription("Informer counts by state (registered/synced/servable/watch_broken/confirmed/watch_quiet). watch_broken > 0 is the stale-delete latch. watch_quiet > 0: that many watches which send periodic signs have given nothing for more than 75 s, and the answers made from their types say stale. secrets_watch_broken is 1 while the in-memory credential lookup is off after a watch error; that informer is not in the other counts."))
 	if err != nil {
 		return err
 	}
@@ -1158,6 +1158,7 @@ func registerInstruments(m metric.Meter, build string) error {
 			"servable":     servableN,
 			"watch_broken": brokenN,
 			"confirmed":    confirmedN,
+			"watch_quiet":  len(cache.QuietWatches()),
 
 			"secrets_watch_broken": secretsBroken,
 		} {

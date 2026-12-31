@@ -544,7 +544,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		// request re-run with D2 disabled, exactly like a declined body: a write
 		// held in that pass (rule a) makes a filter that needs its output fail,
 		// and the fresh re-run is the one that sends the write.
-		if staleWritePoint(r, wri, req, staleSink, false, nil) {
+		if staleWritePoint(r, wri, req, serve, staleSink, false, nil) {
 			return
 		}
 		log.ErrorContext(ctx, "unable to resolve rest action",
@@ -871,7 +871,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	endBuild() // #1646: the Put-gate chain has decided; joiners re-read L1 now
 	if clientLeft {
 		if refreshArmable { // stored: a stale-derived cell is replaced soon, as after any answer
-			staleWritePoint(r, wri, req, staleSink, true, encoded)
+			staleWritePoint(r, wri, req, serve, staleSink, true, encoded)
 		}
 		xcontext.Logger(ctx).DebugContext(ctx, clientLeftStoreLine,
 			slog.String("name", cr.Name),
@@ -897,7 +897,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	// a different reason — it mints no key at all (dispatchCacheLookupKey).
 	// #710 PR-2b — a stale-derived body is written only behind an accepted Put
 	// + the armed header (+ an owed-push mark); otherwise re-run fresh.
-	if staleWritePoint(r, wri, req, staleSink, refreshArmable, encoded) {
+	if staleWritePoint(r, wri, req, serve, staleSink, refreshArmable, encoded) {
 		return
 	}
 	if staleSink.StaleDerived() {
@@ -905,6 +905,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	}
 	setRefreshKeyHeaderIfArmable(wri, cacheKey, "restactions", refreshArmable)
 	stampRefreshDigest(wri, func() string { return cache.AnswerDigest(encoded, storableStageOutcomes(outcomes)) }) // #1324, #1319: the stored and written answer
+	serve.quietInputResolve()
 	noteStaleWrite(cacheKey, staleSink.StaleDerived(), refreshArmable)
 	writeResolvedJSON(wri, encoded)
 	serve.servedObjects(ctx, cacheKey) // #1735: nil observer in production
