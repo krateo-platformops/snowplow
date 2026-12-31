@@ -1,7 +1,8 @@
 // type_installed.go — #1882: is this type installed on this cluster? One answer, from
 // two objects snowplow watches, for a stage that reads the type
 // (restactions/api/not_installed.go), the registration of its informer
-// (ensureResourceType) and the seed's classification of a 404 (api/not_served.go). The
+// (ensureResourceType), the seed's classification of a 404 (api/not_served.go) and the
+// look ahead for nested writes (api/nested_write.go, by NameStateOf). The
 // discovery documents (#1896, discovery_answer.go) are made of the same facts. A
 // direct read of an object keeps its own (statusdetails.TypeNotInstalledError, #1414).
 //
@@ -53,8 +54,9 @@
 //     leaves no fingerprint there, so the first event of any CRD counts as a change. Where
 //     no page lists the CRDs this is new, and it is the main cost.
 //   - The store keeps each CRD whole, schemas included.
-//   - A CRD that a page asks about is decoded once per change of it: what is read from it
-//     here is kept beside the stored object (installFacts). The other CRDs never are.
+//   - A CRD is decoded once per change of it, and only if a page asks about its type or
+//     about its group (a discovery document, or a name: NameStateOf): what is read from it
+//     is kept beside the stored object (installFacts). The other CRDs never are.
 
 package cache
 
@@ -68,6 +70,7 @@ import (
 
 	"github.com/krateo-platformops/snowplow/internal/workclass"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
@@ -99,6 +102,9 @@ func InstallStateOf(gvr schema.GroupVersionResource) InstallState { return Globa
 func (rw *ResourceWatcher) installState(gvr schema.GroupVersionResource) InstallState {
 	if rw == nil || rw.mode == modePassthrough || gvr.Group == "" || gvr.Version == "" || gvr.Resource == "" {
 		return InstallUnknown
+	}
+	if gvr.Version == runtime.APIVersionInternal {
+		return InstallUnknown // no API server serves it, and client-go's mapper drops it from a path
 	}
 	crdName, apiName := installNames(gvr)
 	crd, sound := rw.installFactOf(crdGVR, crdName)

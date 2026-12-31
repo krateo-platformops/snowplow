@@ -141,7 +141,10 @@ widget's `apiRef`, and stores the result only if none of them can write:
 | literal, and something they reach has a write stage (`POST`, `PUT`, `PATCH`, `DELETE`), whether or not this call sends it | never cached: every call runs it |
 | has a `${ ... }` in it, or names an object that does not exist or that snowplow cannot read | never cached: what it would run is not known beforehand |
 | literal, and names an object of a type that [is not installed](#a-type-that-is-not-installed) | cached while snowplow is sure that the type is missing and, if the stage runs, only with `continueOnError: true` and for a caller who may read the type. When the type is installed, the result usually leaves the cache, and the next call computes it |
-| literal, and names an installed type by another name than its plural (`panel` for `panels`) | never cached |
+| literal, and names an installed widget type by another name than its plural (`panel` for `panels`) | never cached |
+
+A `RESTAction` is named only by the resource `restactions`. A path with `restaction` or `RESTActions`
+resolves nothing: the stage reads it as a type of its own, which is not installed.
 
 So write the `path` of a `resolve: true` stage literally where you can: with a template, the whole
 result is computed at every call and gets no live refresh. To read a referenced object that needs no

@@ -36,7 +36,9 @@
 //
 // WHAT REFRESHES A PAGE THAT READ ONE is a coordinate per group, apart from the objects'
 // (groupAnswerNS, RecordDiscovery). It moves when a write changes what is read here from
-// the object, and not when its availability, a schema or a label changes.
+// the object, and not when its availability, a schema or a label changes. The look ahead
+// for nested writes (#943) depends on it too, for a name it found no type for
+// (RecordNameState).
 
 package cache
 
@@ -328,7 +330,8 @@ func groupDocument(vs []discoveryFact) metav1.APIGroup {
 // ── what refreshes a page that read one ──────────────────────────────────────
 
 // groupAnswerNS is the namespace under which a key depends on what the CRDs or the
-// APIServices of a group say in discovery. The name is the group, and every group for a key
+// APIServices of a group say in discovery: it read a discovery document, or it found no
+// type under a name (RecordNameState). The name is the group, and every group for a key
 // that read /apis. As with installAnswerNS, no namespace can have this name.
 const groupAnswerNS = "<group-answer>"
 

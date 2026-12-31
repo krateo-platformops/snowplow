@@ -359,8 +359,8 @@ here is load-bearing:
      not to be installed (#1882) can't write: the cell depends on what would install the type, and is
      judged again then. Known means that no watched CRD serves the version under that name, plural or
      singular in any case (`cache.NameStateOf`), and that nothing else can serve it: the in-process read
-     finds an installed type by its singular too. Each version that a path names is looked at for
-     itself. It is its own input, never counted as an external touch;
+     finds an installed widget type by its singular too. Each version that a path names is looked at
+     for itself. A declared write is its own input, never counted as an external touch;
    - **requester identity** (permanent, `requester_identity`) — the body holds the caller's own
      username or groups and the key does not fold them: a RESTAction stage (`resolve: true`)
      resolves a widget that declares `spec.identityContext` (#1795). The cell is shared by every
@@ -496,7 +496,7 @@ group say in discovery (`groupAnswerNS`): a CRD of the group that is installed, 
 what discovery lists refreshes it. The names come from the watched CRDs. The discovery that snowplow
 has read (`dynamic.ServedName`) is not asked: it is emptied when a CRD changes, until somebody reads
 it again, can be from before an install, and has no event that would refresh the page. A path that
-names an installed type by its singular counts as one that may write, so its page is computed at
+names an installed widget type by its singular counts as one that may write, so its page is computed at
 every read. When the type arrives, such a page usually leaves the
 store, because what the object would run is not known until snowplow has read it (#943); the next call
 computes and stores it again. A widget's own read keeps `TypeNotInstalledError`.

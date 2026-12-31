@@ -10,6 +10,7 @@ package dispatchers
 // The cluster is that of the #943 tests; the refresher runs only where a test says so.
 
 import (
+	"context"
 	"encoding/json"
 	"sync/atomic"
 	"testing"
@@ -199,4 +200,54 @@ func TestNestedTypeMissing_NotStoredWhenItIsNotCertain(t *testing.T) {
 			e.notStored(h1RAGVR, w943Outer)
 		})
 	}
+}
+
+// A CRD that is there but whose names are not accepted serves nothing: the type stays not
+// installed and the answer stored. When the names are accepted, the answer is refreshed.
+func TestNestedTypeMissing_NotInstalledUntilTheNamesAreAccepted(t *testing.T) {
+	e := w943Setup(t, nestedFlexPage())
+	e.apply(nestedFlexes, nestedFlex(""))
+	e.crd(nestedFlexes, []string{nestedFlexes.Version})
+	i1126WaitFor(t, w943Wait, "SETUP: the CRD to be seen", func() bool {
+		_, ok := e.rw.GetObject(context.Background(), n1882CRDs, "", nestedFlexes.Resource+"."+nestedFlexes.Group)
+		return ok
+	})
+	e.rw.WaitToldForTest(t)
+	if got := cache.NameStateOf(nestedFlexes); got != cache.NotInstalled {
+		t.Errorf("RED: names not accepted: %v, want not installed", got)
+	}
+	e.storedAsBefore(h1RAGVR, w943Outer)
+	if a, _ := e.nestedStored(); !a.Missing {
+		t.Errorf("RED: the stored answer must say that the type is not there: %+v", a)
+	}
+	e.refresh(n1882Alice)
+	e.set(e.served, nestedFlexes, true)
+	e.set(e.listed, nestedFlexes, true)
+	e.crd(nestedFlexes, []string{nestedFlexes.Version}, "NamesAccepted")
+	e.nestedGone(func() bool { a, ok := e.nestedStored(); return ok && a.Missing },
+		"the names are accepted and the stored answer still says that the type is not there")
+}
+
+// The served flag of the version: off, the type is not installed although its CRD is
+// accepted and Established; on again, the stored answer is refreshed.
+func TestNestedTypeMissing_AVersionThatIsNotServed(t *testing.T) {
+	e := w943Setup(t, nestedFlexPage())
+	e.apply(nestedFlexes, nestedFlex(""))
+	served := func(version string, want cache.InstallState) {
+		e.crd(nestedFlexes, []string{version}, "NamesAccepted", "Established")
+		i1126WaitFor(t, w943Wait, "SETUP: the served flag to be seen", func() bool { return cache.InstallStateOf(nestedFlexes) == want })
+		e.rw.WaitToldForTest(t)
+	}
+	served(nestedFlexes.Version, cache.Installed)
+	served("-"+nestedFlexes.Version, cache.NotInstalled)
+	e.storedAsBefore(h1RAGVR, w943Outer)
+	if a, _ := e.nestedStored(); !a.Missing {
+		t.Errorf("RED: the stored answer must say that the type is not there: %+v", a)
+	}
+	e.refresh(n1882Alice)
+	e.set(e.served, nestedFlexes, true)
+	e.set(e.listed, nestedFlexes, true)
+	served(nestedFlexes.Version, cache.Installed)
+	e.nestedGone(func() bool { a, ok := e.nestedStored(); return ok && a.Missing },
+		"the version is served again and the stored answer still says that the type is not there")
 }

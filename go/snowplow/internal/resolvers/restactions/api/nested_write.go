@@ -14,8 +14,8 @@
 // One missing object is no write: one of a type that is not installed, its name taken as a
 // plural and as a singular (cache.NameStateOf). There is nothing to run until a CRD or an
 // API server brings the type, so the cell depends on what the CRDs and the APIService say
-// of it (#1882). While snowplow isn't sure of that, and for an installed type under another
-// name than its plural, it takes the object for a write.
+// of it (#1882). While snowplow isn't sure of that, and for an installed widget type under
+// another name than its plural, it takes the object for a write.
 //
 // The cell depends on every object the question read, reached by the resolve or not: one
 // that gains a write stage later changes the answer to the question, and the stored

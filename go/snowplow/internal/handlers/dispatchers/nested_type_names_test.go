@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
@@ -150,6 +151,7 @@ func TestNestedTypeMissing_WhatANameStandsFor(t *testing.T) {
 		{"a group that is not there at all", n1882Agents, cache.NotInstalled},
 		{"a group of another API server", n1882Proposals, cache.InstallUnknown},
 		{"a core type", c681CMs, cache.InstallUnknown},
+		{"the version no API server serves", h1WidgetGVR.GroupResource().WithVersion(runtime.APIVersionInternal), cache.InstallUnknown},
 	} {
 		if got := cache.NameStateOf(c.gvr); got != c.want {
 			t.Errorf("RED: %s (%s): %v, want %v", c.name, c.gvr, got, c.want)
