@@ -147,7 +147,7 @@ func TestC1646_ACycleBackToTheRootStillTerminates_InTheShell(t *testing.T) {
 	// a page declares the root as a child: ishell -> ... -> pa -> ishell
 	h.noteEdge(h1WidgetGVR, h1NS, "pa", navChildKey{Resource: h1WidgetGVR.Resource, Namespace: h1NS, Name: "ishell"})
 	l1646StubMenu(t, func(cache.LearnedIdentity) (map[string]any, error) { return l1646StdMenu(), nil })
-	units, home, _ := landingSetFor(context.Background(), rePrewarmDeps{navHarv: h}, cache.LearnedIdentity{Username: "u"})
+	units, home := landingSetFor(context.Background(), rePrewarmDeps{navHarv: h}, cache.LearnedIdentity{Username: "u"})
 	if !home {
 		t.Fatal("home page")
 	}

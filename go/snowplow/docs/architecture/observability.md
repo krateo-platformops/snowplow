@@ -1050,19 +1050,22 @@ as one.
 
 #### `snowplow_first_login_lane` (#1718)
 
-The first-login lane claims its landing keys before it builds them (see
+The first-login lane claims a landing key as soon as an answer names it, before it builds it (see
 `internal/handlers/dispatchers/first_login_lane_claims.go`); a /call for a claimed key joins the
 lane's build or takes the key over, and never resolves it a second time. The counters are a tagged
 family (`snowplow_first_login_lane`, OTLP `snowplow_first_login_lane{stat=...}`). The lane's own
 scalar counters stay beside it as `snowplow_first_login_lane_*` expvars (`enqueued_total`,
 `started_total`, `completed_total`, `handed_back_total`, `rejected_total` = over the memory bound,
-`no_units_total` = no declared shell, `units_total`, `secret_to_first_unit_seconds`,
+`no_units_total` = no declared shell, `home_unresolved_total` = no home page followed,
+`nav_boundary_unknown_total` = the reservation of that sign-in misses what is below a widget the walk
+never resolved, `units_total`, `running` = people being worked on, `units_in_flight`, `queue_depth` =
+units waiting for a slot, `secret_to_first_unit_seconds`,
 `secret_to_complete_seconds`). No identity, class, key or resource name is a label.
 
 | stat | meaning | healthy range |
 |---|---|---|
 | `rejected_not_ready_total` | first logins refused because the pod was booting | small, boot only |
-| `rejected_duplicate_total` | first logins of a class already queued or running | small |
+| `rejected_duplicate_total` | first logins of a class already being worked on | small |
 | `landing_empty_total` | lane jobs that found no unit the class may build (handed back) | 0 |
 | `units_claimed_total` | landing keys registered as claimed before building | tracks the landing-set size per class |
 | `units_built_total` | claimed units built by the lane | most of the claims |

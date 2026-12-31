@@ -1,30 +1,28 @@
-// landing_set.go — #1646: the first-login lane's LANDING SET, read from the
-// portal's declared tree. Spec: frontend#839 (krateo-platformops/frontend, "the
+// landing_set.go — #1646: the home rule, how a menu is read, and the portal's DECLARED
+// tree (what the walk harvested). Spec: frontend#839 (krateo-platformops/frontend, "the
 // header-context and the landing page come from the declared tree").
 //
-//	landing set = the SHELL ∪ the HOME PAGE
+// What the lane BUILDS is decided by the person's own answers
+// (first_login_lane_follow.go). The declared tree only bounds what admission reserves for
+// a sign-in, before anything of the person is resolved (landingReserve): the SHELL
+// plus the largest page below a menu.
 //
 // THE SHELL is what the INIT widget (the first nav root the walk entered,
 // config.json api.INIT) declares: the widget itself and its declared subtree, as
 // the walk harvested it (navWidgetEntry.Children: every declared edge parent ->
 // child, all parents kept, so a widget shared by two pages is in both subtrees;
 // a widget the walk never resolved has an UNKNOWN boundary and is not expanded:
-// NavKnown). That includes whatever the Layout lists in its resourcesRefs: the
-// sider, the sidebar nav, the header-context widget (Layout
-// widgetData.headerContext names it; listing it in resourcesRefs puts it in the
-// declared tree) and that widget's own subtree. A widget that declares nav
-// items (RESOLVED status.widgetData.items[].path, navWidgetEntry.DeclaresNav) is a LEAF of the shell: its resourcesRefs are
-// the routes' pages, not shell, and the home rule below picks which one is built.
+// NavKnown). A widget that declares nav items (RESOLVED status.widgetData.items[].path,
+// navWidgetEntry.DeclaresNav) is a LEAF of the shell: its resourcesRefs are the routes'
+// pages.
 //
 // A RESTACTION CHILD (#1850) — a resourcesRefs entry whose /call path the
 // RESTAction handler serves (a form's option source) — is a known leaf of the
 // tree (navWidgetEntry.RESTAction, from declaredSnapshot): the walk does not
 // resolve it as a widget, and the lane builds it through the RESTAction seed.
 //
-// THE HOME PAGE is where `/` opens for THIS class: the nav widget is resolved
-// under the class's identity and landingOf (the one function holding the rule)
-// picks the item; its page root (the resolved ref the item's resourceRefId names)
-// and that page's declared subtree are built.
+// THE HOME PAGE is where `/` opens for THIS class: landingOf (the one function holding
+// the rule) picks the item from the menu as the class's own identity resolved it.
 //
 // NO NAMES. No route, page, widget or kind literal is read here; only the field
 // names the frontend schemas declare: widgetData.items, items[].path / linkOnly /
@@ -35,7 +33,7 @@
 // with home:true: the rule's own fallback applies, the first allowed route item.
 // A nav item with no resourceRefId has no declared page to build (the frontend
 // derives its endpoint from a naming convention, which is a name literal this
-// code does not read): the lane builds the shell only and says so
+// code does not read): the lane builds the frame only and says so
 // (laneHomeUnresolved), and the engine seeds the rest.
 
 package dispatchers
@@ -46,10 +44,9 @@ import (
 	"fmt"
 	"sort"
 
+	"github.com/krateo-platformops/plumbing/maps"
 	"github.com/krateo-platformops/snowplow/internal/cache"
-	"github.com/krateo-platformops/snowplow/internal/objects"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 // ── the home rule (frontend#839) ─────────────────────────────────────────────
@@ -166,7 +163,7 @@ func toFloat(v any) (float64, bool) {
 // navItemsOf reads widgetData.items[] of obj under top ("status": the resolved
 // widget).
 func navItemsOf(obj map[string]any, top string) []navItem {
-	raw, _, _ := unstructured.NestedSlice(obj, top, "widgetData", "items")
+	raw, _, _ := maps.NestedSliceNoCopy(obj, top, "widgetData", "items")
 	var out []navItem
 	for _, r := range raw {
 		m, ok := r.(map[string]any)
@@ -202,7 +199,7 @@ func resolvedDeclaresNavItems(resolved map[string]any) bool {
 func navRefsOf(obj map[string]any) (navRefs, map[string]string) {
 	refs := navRefs{Present: map[string]bool{}, Denied: map[string]bool{}, Failed: map[string]bool{}}
 	paths := map[string]string{}
-	raw, _, _ := unstructured.NestedSlice(obj, "status", "resourcesRefs", "items")
+	raw, _, _ := maps.NestedSliceNoCopy(obj, "status", "resourcesRefs", "items")
 	for _, r := range raw {
 		m, ok := r.(map[string]any)
 		if !ok {
@@ -343,29 +340,14 @@ func shellOf(snap []navWidgetEntry, roots []navRootRef) (shell, menus []navWidge
 	return shell, menus, tree, unknown
 }
 
-// pageRoot finds the harvested widget a resolved ref path names, by the
-// coordinate the /call URL carries (resource, namespace, name).
-func (t *landingTree) pageRoot(path string) (string, bool) {
-	ref, ok := objects.ParseCallPathToObjectRef(path)
-	if !ok {
-		return "", false
-	}
-	for c, es := range t.byCoord {
-		e := es[0]
-		if e.GVR.Resource == ref.Resource && e.Namespace == ref.Namespace && e.Name == ref.Name {
-			return c, true
-		}
-	}
-	return "", false
-}
-
-// landingUpperBound is how many units one class's landing set can hold at most:
-// the shell plus the largest page below any nav widget. The lane's admission
-// reserves it before the class's own home page is known.
-func landingUpperBound(snap []navWidgetEntry, roots []navRootRef) int {
-	shell, menus, tree, _ := shellOf(snap, roots)
+// landingReserve is how many units one class's landing set holds, about: the shell
+// plus the largest page below any nav widget. The lane's admission reserves it before the
+// class's own home page is known. unknown: the walk left a widget of the shell
+// unresolved, and what is below it is not in the figure.
+func landingReserve(snap []navWidgetEntry, roots []navRootRef) (n int, unknown bool) {
+	shell, menus, tree, unknown := shellOf(snap, roots)
 	if len(shell) == 0 {
-		return 0
+		return 0, false
 	}
 	most := 0
 	for _, m := range menus {
@@ -376,17 +358,17 @@ func landingUpperBound(snap []navWidgetEntry, roots []navRootRef) int {
 			}
 		}
 	}
-	return len(shell) + most
+	return len(shell) + most, unknown
 }
 
-// ── the class's landing set ──────────────────────────────────────────────────
+// ── one resolve of a widget under the class's own identity ───────────────────
 
-var errHomeNotAuthorised = errors.New("class not authorised for the nav widget")
+var errHomeNotAuthorised = errors.New("class not authorised for the widget")
 
-// laneResolveMenuFn resolves a nav widget under the class's own identity and
-// returns the resolved object: the seed's own resolve call (seedOneWidget), so
-// the Menu is read exactly as the class's /call would resolve it. A seam.
-var laneResolveMenuFn = func(ctx context.Context, deps rePrewarmDeps, id cache.LearnedIdentity, u navWidgetEntry) (map[string]any, error) {
+// laneResolveAnswerFn resolves a widget under the class's own identity and returns
+// the resolved object: the seed's own resolve call (seedOneWidget), so it is read
+// exactly as the class's /call would resolve it. Nothing is stored. A seam.
+var laneResolveAnswerFn = func(ctx context.Context, deps rePrewarmDeps, id cache.LearnedIdentity, u navWidgetEntry) (map[string]any, error) {
 	t, ok := laneTargetFor(id, u.GVR)
 	if !ok {
 		return nil, errHomeNotAuthorised
@@ -396,105 +378,28 @@ var laneResolveMenuFn = func(ctx context.Context, deps rePrewarmDeps, id cache.L
 	}
 	cctx, cancel := reseedCohortCtx(ctx, deps, t)
 	defer cancel()
-	// #859 — the Menu is read from the live informer now, as seedOneWidget
-	// reads it: a private copy, never a copy held since the walk.
+	// #859 — read from the live informer now, as seedOneWidget reads it: a
+	// private copy, never a copy held since the walk.
 	live, ok := liveWidget(u)
 	if !ok {
-		return nil, fmt.Errorf("nav widget is not in the live informer")
+		return nil, fmt.Errorf("widget is not in the live informer")
 	}
+	if widgetNeedsRequestExtras(cctx, live) {
+		return nil, fmt.Errorf("widget needs values of a request") // #1477, as the seed
+	}
+	pg := widgetPagination(cctx, u.GVR, live.Object, u.Pagination)
 	res, err := widgetsResolveFn(cctx, widgets.ResolveOptions{
 		In:      live,
 		RC:      rcFromCtx(cctx),
 		AuthnNS: deps.authnNS,
-		PerPage: u.Pagination.PerPage,
-		Page:    u.Pagination.Page,
+		PerPage: pg.PerPage,
+		Page:    pg.Page,
 	})
 	if err != nil {
 		return nil, err
 	}
 	if res == nil {
-		return nil, fmt.Errorf("nav widget resolved to nothing")
+		return nil, fmt.Errorf("widget resolved to nothing")
 	}
 	return res.Object, nil
-}
-
-// laneMenuObjectFn is how the lane reads a nav widget (#1718): it BUILDS the
-// Menu's unit through the same primitive every landing unit uses (so the Nav is
-// a claimed key like any other, one builder, and a /call for it joins or takes
-// it over) and reads the resolved widget back from the cell that build stored.
-// Only when no cell was stored (a declined Put, a failed build) does it resolve
-// the Menu directly (laneResolveMenuFn), as before. A seam.
-var laneMenuObjectFn = laneMenuFromCell
-
-func laneMenuFromCell(ctx context.Context, deps rePrewarmDeps, id cache.LearnedIdentity, u navWidgetEntry) (map[string]any, error) {
-	t, ok := laneTargetFor(id, u.GVR)
-	if !ok {
-		return nil, errHomeNotAuthorised
-	}
-	req := reseedRequest{identity: t, isWidget: true, widget: u}
-	if err := laneBuildUnit(ctx, deps, req); err == nil {
-		// A nil with no cell is a promoted claim: the customer that took the key
-		// over is still building it, so wait for that flight, not resolve twice.
-		if obj, found := laneReadCell(ctx, deps, req, true); found {
-			return obj, nil
-		}
-	}
-	// #1849 — inside a lane job the fallback resolve holds a lane slot, like
-	// every resolve the lane starts.
-	if s := laneUnitSetFrom(ctx); s != nil {
-		var obj map[string]any
-		err := s.inSlot(func() (e error) {
-			obj, e = laneResolveMenuFn(ctx, deps, id, u)
-			return e
-		})
-		return obj, err
-	}
-	return laneResolveMenuFn(ctx, deps, id, u)
-}
-
-// landingSetFor is the class's landing set: the shell plus its home page's
-// subtree, in nav order. home reports whether a home page was found.
-func landingSetFor(ctx context.Context, deps rePrewarmDeps, id cache.LearnedIdentity) (units []navWidgetEntry, home, unknown bool) {
-	snap := deps.navHarv.declaredSnapshot() // #1850: the RESTAction children too
-	shell, menus, tree, unknown := shellOf(snap, deps.navHarv.roots())
-	if len(shell) == 0 {
-		return nil, false, false
-	}
-	units = append(units, shell...)
-	for _, m := range menus {
-		obj, err := laneMenuObjectFn(ctx, deps, id, m)
-		if err != nil {
-			continue
-		}
-		items := navItemsOf(obj, "status")
-		refs, paths := navRefsOf(obj)
-		it, ok := landingOf(items, refs)
-		if !ok || it.ResourceRefID == "" {
-			continue // no home page, or none declared by a ref (see the file header)
-		}
-		coord, found := tree.pageRoot(paths[it.ResourceRefID])
-		if !found {
-			continue
-		}
-		page, pageUnknown := tree.subtree(coord)
-		units = append(units, page...)
-		unknown = unknown || pageUnknown
-		home = true
-		break
-	}
-	return dedupeUnits(units), home, unknown
-}
-
-func dedupeUnits(es []navWidgetEntry) []navWidgetEntry {
-	seen := map[string]struct{}{}
-	var out []navWidgetEntry
-	for _, e := range es {
-		k := navWidgetHarvestKey(e.GVR, e.Namespace, e.Name, e.Pagination.PerPage, e.Pagination.Page)
-		if _, dup := seen[k]; dup {
-			continue
-		}
-		seen[k] = struct{}{}
-		out = append(out, e)
-	}
-	return out // shell first, then the home page: each already in nav order
 }

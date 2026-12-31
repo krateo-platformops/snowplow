@@ -1,5 +1,5 @@
 // first_login_lane_units.go — #1849: a lane job builds its class's landing
-// units CONCURRENTLY, bounded by the lane's existing width.
+// units CONCURRENTLY, bounded by the lane's width.
 //
 // THE DEFECT (paid bench run 35e). After a browser sign-in the /dashboard
 // landing was about 70% cold. The lane did process the class's landing units
@@ -10,45 +10,31 @@
 // load starts. A customer /call took over the unstarted claim and built the
 // cell cold.
 //
-// THE RULE. Within one job the units are dispatched in order and built each on
-// its own goroutine, all at once up to the lane's width:
+// THE RULE. Within one job a unit is dispatched as soon as an answer of the person names
+// it (follow, first_login_lane_follow.go), and built on its own goroutine once it has a
+// slot.
 //
-//   - the SHELL first, its nav-declaring widgets (the Nav) at its head: the home
-//     page is known only once the Nav is resolved, so the Nav is dispatched
-//     first. Every shell unit is registered BEFORE the derivation can ask for the
-//     Nav, so the dispatcher owns the Nav's run and asks for its slot first,
-//     never a race with the derivation;
-//   - the HOME PAGE's units as soon as the Nav is known and the shell's units
-//     have all started.
-//
-// THE BOUND IS THE EXISTING ONE. laneWidth (the seed gate's own capacity,
-// ceiling / per-unit estimate, never above GOMAXPROCS) used to bound how many
-// CLASSES ran at once, each one unit at a time, so at most laneWidth units were
-// in flight in the whole lane. It now bounds the units in flight in the whole
-// lane directly, whichever classes they belong to: one class can use every
-// slot, several classes share them. The total is the same bound as before; no
-// new limit. Every unit still passes enterSeedUnit, the adaptive memory gate,
-// inside its build. Every RESOLVE the lane starts holds a slot: the units'
-// builds, and the job's own fallback resolve of the Nav (landing_set.go
-// laneMenuFromCell) when the Nav's build left no cell. The job's goroutine
-// otherwise resolves nothing: it mints claim keys and reads cells.
+// THE BOUND. laneWidth (the seed gate's own capacity, ceiling / per-unit estimate, never
+// above GOMAXPROCS) bounds the units in flight in the whole lane, whichever classes they
+// belong to: one class can use every slot, several classes share them. How many classes
+// are worked on is bounded by admission alone (onFirstLogin): a class without a slot
+// costs no CPU, and its claims are there from the start. Every unit still passes
+// enterSeedUnit, the adaptive memory gate, inside its build. Every RESOLVE the lane
+// starts holds a slot: the units' builds, and the one resolve of a widget whose build
+// left no answer (laneAnswerOf). Otherwise a job resolves nothing: it mints claim keys
+// and reads answers.
 //
 // FIRST COME, FIRST SERVED. A freed slot is HANDED to the oldest waiter, and no
 // caller takes a free slot while anyone waits: each job's dispatcher waits with
 // at most one unit at a time, so the slots go round-robin across the jobs
-// waiting, and a newer class's Nav waits behind at most one unit per job ahead
-// of it, never behind a whole older landing set (the wake-all a first version
-// had let a running dispatcher barge ahead again and again).
+// waiting.
 //
 // CLAIMS (#1718) ARE UNCHANGED. A unit waiting for a slot holds an UNSTARTED
-// claim, exactly as a unit queued behind an earlier one did: a customer /call
-// takes it over. A unit is started only inside its build, past every gate. Each
-// unit settles its own claim when its build returns; the job's releaseAll still
-// ends every claim on every exit.
+// claim: a customer /call takes it over. A unit is started only inside its build,
+// past every gate. Each unit settles its own claim when its build returns; the job's
+// releaseAll still ends every claim on every exit.
 //
-// ONE BUILD PER UNIT PER JOB. The Nav is built once: the landing-set derivation
-// asks for it through laneBuildUnit, which joins the run the dispatcher owns,
-// never a second build.
+// ONE BUILD PER UNIT PER JOB, however many answers name it (register).
 //
 // PANICS AND CANCELLATION. A unit's panic is recovered on its goroutine (its
 // slot and its run end) and STOPS the job's dispatching: no further unit takes
@@ -168,7 +154,7 @@ type laneUnitSet struct {
 	mu           sync.Mutex
 	runs         map[string]*laneUnitRun // laneUnitKey -> run
 	order        []*laneUnitRun          // registration order (the first panic re-raised is the first registered)
-	wg           sync.WaitGroup          // every run, and the shell's dispatcher
+	wg           sync.WaitGroup          // every run
 }
 
 // newLaneUnitSet is one job's unit set; ctx is the job's ctx.
@@ -217,7 +203,7 @@ func (s *laneUnitSet) build(ctx context.Context, r *laneUnitRun, req reseedReque
 			s.stopDispatch()
 		}
 	}()
-	r.err = laneBuildUnitNow(ctx, s.deps, req)
+	r.err = laneBuildUnit(ctx, s.deps, req)
 }
 
 // unbuilt ends an owned unit that never got a slot.
@@ -227,27 +213,7 @@ func (s *laneUnitSet) unbuilt(r *laneUnitRun, err error) {
 	s.wg.Done()
 }
 
-// do builds one unit on the caller's goroutine, or waits for the run another
-// asker owns: one build per unit per job.
-func (s *laneUnitSet) do(ctx context.Context, req reseedRequest) error {
-	r, owner := s.register(req)
-	if !owner {
-		select {
-		case <-r.done:
-			return r.err
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	if err := s.lane.acquireUnit(s.dispatch); err != nil {
-		s.unbuilt(r, err)
-		return err
-	}
-	s.build(ctx, r, req)
-	return r.err
-}
-
-// inSlot runs one resolve the job's own goroutine starts (not a unit) under a
+// inSlot runs one resolve that the job starts and that is no unit under a
 // lane slot, so every resolve the lane starts counts against the width.
 func (s *laneUnitSet) inSlot(f func() error) error {
 	if err := s.lane.acquireUnit(s.dispatch); err != nil {
@@ -262,60 +228,7 @@ type laneOwnedRun struct {
 	req reseedRequest
 }
 
-// registerAll registers every unit in order; it returns each request's run and
-// the runs the caller owns (to dispatch), in order.
-func (s *laneUnitSet) registerAll(reqs []reseedRequest) (runs []*laneUnitRun, owned []laneOwnedRun) {
-	runs = make([]*laneUnitRun, 0, len(reqs))
-	for _, req := range reqs {
-		r, owner := s.register(req)
-		runs = append(runs, r)
-		if owner {
-			owned = append(owned, laneOwnedRun{r: r, req: req})
-		}
-	}
-	return runs, owned
-}
-
-// dispatchAll takes a slot for each owned unit, in order, and builds it on its own
-// goroutine. Once the dispatching stops (the job ended, or a unit panicked) the
-// rest end unbuilt.
-func (s *laneUnitSet) dispatchAll(ctx context.Context, owned []laneOwnedRun) {
-	for _, o := range owned {
-		if err := s.lane.acquireUnit(s.dispatch); err != nil {
-			s.unbuilt(o.r, err)
-			continue
-		}
-		go s.build(ctx, o.r, o.req)
-	}
-}
-
-// start registers the units and dispatches them in order on the caller's
-// goroutine; a unit already registered is not dispatched again. It returns once
-// every unit has started, or the dispatching stopped, with each request's run in
-// the order given.
-func (s *laneUnitSet) start(ctx context.Context, reqs []reseedRequest) []*laneUnitRun {
-	runs, owned := s.registerAll(reqs)
-	s.dispatchAll(ctx, owned)
-	return runs
-}
-
-// startAsync registers the units NOW, on the caller's goroutine (so a later
-// asker for any of them joins its run), and dispatches them on a dispatcher
-// goroutine; the channel closes once every unit has started (or the dispatching
-// stopped).
-func (s *laneUnitSet) startAsync(ctx context.Context, reqs []reseedRequest) <-chan struct{} {
-	_, owned := s.registerAll(reqs)
-	started := make(chan struct{})
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
-		defer close(started)
-		s.dispatchAll(ctx, owned)
-	}()
-	return started
-}
-
-// drain waits for every run and the dispatcher to end.
+// drain waits for every run to end.
 func (s *laneUnitSet) drain() {
 	s.wg.Wait()
 	s.stopDispatch()
@@ -343,21 +256,4 @@ func withLaneUnitSet(ctx context.Context, s *laneUnitSet) context.Context {
 func laneUnitSetFrom(ctx context.Context) *laneUnitSet {
 	s, _ := ctx.Value(laneUnitSetCtxKey{}).(*laneUnitSet)
 	return s
-}
-
-// navFirst is the shell in dispatch order: its nav-declaring widgets first (the
-// home page waits on them), then the rest in nav order.
-func navFirst(shell, menus []navWidgetEntry) []navWidgetEntry {
-	out := make([]navWidgetEntry, 0, len(shell))
-	isMenu := make(map[string]struct{}, len(menus))
-	for _, m := range menus {
-		isMenu[unitClaimKey(m)] = struct{}{}
-		out = append(out, m)
-	}
-	for _, e := range shell {
-		if _, ok := isMenu[unitClaimKey(e)]; !ok {
-			out = append(out, e)
-		}
-	}
-	return out
 }

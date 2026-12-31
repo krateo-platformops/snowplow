@@ -9,14 +9,12 @@
 // the first /call by about 0.5 s.
 //
 // THE LANE. When a clientconfig Secret brings a class that was not registered
-// (cache.RegisterFirstLoginHook), a separate bounded worker immediately builds
-// that class's LANDING SET, in nav order, under the class's own identity: no
-// queue behind the fleet prewarm, no 1,000-unit enumeration.
+// (cache.RegisterFirstLoginHook), the lane starts to build that class's first page
+// at once, under the class's own identity: no queue behind the fleet prewarm, no
+// 1,000-unit enumeration.
 //
-// THE LANDING SET (landing_set.go) is declared by the portal (frontend#839):
-// the shell (INIT's Layout and its declared subtree, the header-context widget's
-// subtree included) plus the class's HOME PAGE, which the frontend's own rule
-// picks from the nav resolved under the class's identity. No widget list, no
+// WHAT IT BUILDS (first_login_lane_follow.go): the frame, and from there what the
+// person's own resolved answers name, as a browser asks for it. No widget list, no
 // page, kind or depth literal.
 //
 // BOUNDS, derived from the existing admission code, no knob:
@@ -29,11 +27,10 @@
 //     store's order at the front, so the page cells of sign-ins under way, which all
 //     fit together, are the last to go. Page cells only: the lists their builds
 //     store, and what other people write meanwhile, are not reserved for;
-//   - how many RUN at once (laneWidth): the seed gate's own capacity,
-//     ceiling / per-unit estimate, never above GOMAXPROCS. It bounds the lane's
-//     units in flight, whichever classes they belong to (#1849: a class's units
-//     are built concurrently, first_login_lane_units.go), and the classes
-//     worked on at once;
+//   - how many units BUILD at once (laneWidth): the seed gate's own capacity,
+//     ceiling / per-unit estimate, never above GOMAXPROCS, whichever classes they
+//     belong to (#1849, first_login_lane_units.go). Not how many classes are worked
+//     on: every admitted class starts at its sign-in, and the slots go round;
 //   - every unit passes enterSeedUnit, the adaptive memory gate.
 //
 // A job the lane cannot take, finish or complete is handed back whole: the
@@ -137,8 +134,7 @@ var (
 	laneReadyFn = cache.IsPhase1Done
 	// laneAdmissionInputsFn is what all the lane's jobs together may fill.
 	laneAdmissionInputsFn = laneStoreRoom
-	// laneWidthFn is how many units the lane builds at once (and how many
-	// classes it works on at once).
+	// laneWidthFn is how many units the lane builds at once.
 	laneWidthFn = laneWidth
 	// laneBuildFn builds one unit under its class identity: the engine's own
 	// reseed primitive (liveness skip, #394 terminal-Put guard, refusal policy).
@@ -146,8 +142,6 @@ var (
 		return reseedWithRefusalPolicy(ctx, deps, req, seedModeRBACShift)
 	}
 	laneRequestsFn = laneRequests
-	// laneLandingSetFn derives the class's landing set (shell + home page).
-	laneLandingSetFn = landingSetFor
 	// laneHandBackFn releases a class to the engine's class-seed scope: on a
 	// failure (nothing is lost) and on completion (the engine seeds what the
 	// landing set did not cover).
@@ -217,10 +211,9 @@ type firstLoginLane struct {
 	widthF func() int
 
 	mu       sync.Mutex
-	queue    []*laneJob
-	inLane   map[string]struct{} // class keys queued or running
-	reserved int                 // landing units of every queued or running job
-	workers  int
+	inLane   map[string]struct{} // the classes being worked on
+	reserved int                 // landing units of every job
+	workers  int                 // jobs being worked on: one goroutine each
 
 	// #1849 — the lane's unit slots: units holding one (at most the width), and
 	// the callers waiting for one, oldest first.
@@ -257,7 +250,7 @@ func startFirstLoginLane(ctx context.Context, deps rePrewarmDeps) {
 }
 
 // onFirstLogin is the first-login hook. It runs on the Secrets rebuild
-// goroutine and only admits and enqueues: it never resolves, never blocks.
+// goroutine and only admits: it never resolves, never blocks.
 func (l *firstLoginLane) onFirstLogin(id cache.LearnedIdentity) {
 	if !l.ready() {
 		cache.NoteFirstLoginLane(cache.LaneRejectedNotReady)
@@ -266,10 +259,13 @@ func (l *firstLoginLane) onFirstLogin(id cache.LearnedIdentity) {
 	key := id.Key()
 	// What admission reserves: the shell plus the largest page below any nav
 	// widget (the class's own home page is known only once its nav is resolved).
-	reserve := landingUpperBound(l.deps.navHarv.declaredSnapshot(), l.deps.navHarv.roots())
+	reserve, unknown := landingReserve(l.deps.navHarv.declaredSnapshot(), l.deps.navHarv.roots())
 	if reserve == 0 {
 		laneNoUnits.Add(1)
 		return // no declared shell harvested: the engine path
+	}
+	if unknown {
+		laneNavUnknown.Add(1)
 	}
 	l.mu.Lock()
 	if _, dup := l.inLane[key]; dup {
@@ -288,39 +284,22 @@ func (l *firstLoginLane) onFirstLogin(id cache.LearnedIdentity) {
 	cache.SetFirstLoginLaneOwned(key, true)
 	l.inLane[key] = struct{}{}
 	l.reserved += reserve
-	l.queue = append(l.queue, &laneJob{id: id, key: key, reserve: reserve, enqueued: laneClock()})
+	l.workers++
 	laneEnqueued.Add(1)
-	l.startWorkersLocked()
+	go l.work(&laneJob{id: id, key: key, reserve: reserve, enqueued: laneClock()})
 	l.mu.Unlock()
 }
 
-// startWorkersLocked starts workers up to the derived width and the queue
-// length. Workers exit when the queue is empty.
-func (l *firstLoginLane) startWorkersLocked() {
-	width := l.widthF()
-	for l.workers < width && l.workers < len(l.queue) {
-		l.workers++
-		go l.worker()
-	}
-}
-
-func (l *firstLoginLane) worker() {
-	for {
-		l.mu.Lock()
-		if len(l.queue) == 0 || l.ctx.Err() != nil {
-			l.workers--
-			l.mu.Unlock()
-			return
-		}
-		job := l.queue[0]
-		l.queue = l.queue[1:]
-		l.mu.Unlock()
+// work is one job's goroutine, from the sign-in to the class's release.
+func (l *firstLoginLane) work(job *laneJob) {
+	if l.ctx.Err() == nil {
 		l.run(job)
-		l.mu.Lock()
-		l.reserved -= job.reserve
-		delete(l.inLane, job.key)
-		l.mu.Unlock()
 	}
+	l.mu.Lock()
+	l.workers--
+	l.reserved -= job.reserve
+	delete(l.inLane, job.key)
+	l.mu.Unlock()
 }
 
 func (l *firstLoginLane) run(job *laneJob) {
@@ -332,8 +311,8 @@ func (l *firstLoginLane) run(job *laneJob) {
 	defer endWork()
 	ctx = cache.WithPrewarmScope(ctx, "first-login")
 
-	// #1718 — the landing keys are CLAIMED before anything is built, and every
-	// exit of this job ends every claim it still holds (first_login_lane_claims.go).
+	// #1718 — a key is CLAIMED as soon as an answer names its unit, and every exit of
+	// this job ends every claim it still holds (first_login_lane_claims.go).
 	claims := newLaneClaims(job.enqueued)
 	defer claims.releaseAll()
 	ctx = withLaneClaims(ctx, claims)
@@ -344,47 +323,36 @@ func (l *firstLoginLane) run(job *laneJob) {
 	all := newLaneUnitSet(ctx, l, l.deps)
 	defer func() { cancel(); all.drain() }()
 	ctx = withLaneUnitSet(ctx, all)
-	// #1850: the declared tree, its RESTAction children included
-	shell, menus, _, _ := shellOf(l.deps.navHarv.declaredSnapshot(), l.deps.navHarv.roots())
-	if len(shell) > 0 {
-		if err := claims.claim(ctx, l.deps, job.id, shell); err != nil {
-			// Released BEFORE handed back is counted, so an observer of the count
-			// sees the class released.
-			laneHandBackFn(job.key)
-			laneHandedBack.Add(1)
-			return
-		}
-	}
-	// The shell's units start now, the Nav first, while the landing set is
-	// derived: the derivation's own build of the Nav joins the Nav's run.
-	shellStarted := all.startAsync(ctx, laneRequestsFn(job.id, navFirst(shell, menus)))
 
-	// The class's landing set: the declared shell plus ITS home page, resolved
-	// under its own identity (landing_set.go).
-	units, home, unknown := laneLandingSetFn(ctx, l.deps, job.id)
-	if !home {
+	var home, unclaimed atomic.Bool
+	claimed := func(units []navWidgetEntry) []reseedRequest {
+		if err := claims.claim(ctx, l.deps, job.id, units); err != nil {
+			unclaimed.Store(true)
+			return nil
+		}
+		return laneRequestsFn(job.id, units)
+	}
+	runs := all.follow(ctx, claimed(laneFrame(l.deps.navHarv)), func(uctx context.Context, req reseedRequest) []reseedRequest {
+		if !req.isWidget {
+			return nil // a RESTAction names nothing
+		}
+		obj, err := laneAnswerFn(uctx, l.deps, job.id, req.widget)
+		if err != nil {
+			return nil // no answer names nothing: the person's own request finds out
+		}
+		next, menu := laneNext(uctx, l.deps.navHarv, obj)
+		if menu && len(next) > 0 {
+			home.Store(true)
+		}
+		return claimed(next)
+	})
+	all.wait() // a unit's panic is raised again here, past every unit's end
+	if !home.Load() {
 		laneHomeUnresolved.Add(1)
 	}
-	if unknown {
-		// A widget in the declared tree was never resolved by the walk, so whether
-		// it declares nav items is UNKNOWN (not "no"): the lane builds what is
-		// known and hands the class back, rather than expand into the whole tree.
-		laneNavUnknown.Add(1)
-	}
-	reqs := laneRequestsFn(job.id, units)
-	built, failed := 0, false
-	// The home page's keys are known now (the Nav is built): claim them too.
-	if err := claims.claim(ctx, l.deps, job.id, units); err != nil {
-		failed = true
-	}
-	// #1849 — the home page's units start once the shell's have all started,
-	// concurrently, in the slots the lane's width allows; then the job waits for
-	// every unit (a unit's panic is re-raised here, past every unit's end).
-	<-shellStarted
-	runs := all.start(ctx, reqs)
-	all.wait()
-	for i, req := range reqs {
-		if err := runs[i].err; err != nil {
+	built, failed := 0, unclaimed.Load() || ctx.Err() != nil // a job that was cut is not complete
+	for _, o := range runs {
+		if o.r.err != nil {
 			failed = true
 			if ctx.Err() != nil {
 				continue
@@ -393,7 +361,7 @@ func (l *firstLoginLane) run(job *laneJob) {
 				slog.String("subsystem", "cache"),
 				// No class label and no error text: a resolve error can name the
 				// requester. The unit is the widget coordinate; the class is handed back.
-				slog.String("target", reseedTargetLabel(req)),
+				slog.String("target", reseedTargetLabel(o.req)),
 				slog.String("reason", "unit_build_failed"),
 			)
 			continue
@@ -401,26 +369,23 @@ func (l *firstLoginLane) run(job *laneJob) {
 		built++
 		laneUnits.Add(1)
 	}
-	if len(reqs) == 0 {
+	if len(runs) == 0 && !unclaimed.Load() {
 		cache.NoteFirstLoginLane(cache.LaneLandingEmpty)
 	}
-	if failed || unknown || len(reqs) == 0 {
-		// Released BEFORE handed back is counted, so an observer of the count
-		// sees the class released.
-		laneHandBackFn(job.key)
+	// Released BEFORE handed back or completed is counted, so an observer of the count
+	// sees the class released. The engine seeds the rest of the class, and on a failure
+	// the landing set too.
+	laneHandBackFn(job.key)
+	if failed || len(runs) == 0 {
 		laneHandedBack.Add(1)
 		return
 	}
-	// The landing set is built; the rest of the class belongs to the engine.
-	// Released BEFORE completed is counted, so an observer of completed sees
-	// the class released.
-	laneHandBackFn(job.key)
 	laneCompleted.Add(1)
 	laneSecretToComplete.observe(laneClock().Sub(job.enqueued))
 	slog.Info("prewarm.first_login_lane.done",
 		slog.String("subsystem", "cache"),
-		slog.Int("landing_units", len(units)),
-		slog.Bool("home_page", home),
+		slog.Int("landing_units", len(runs)),
+		slog.Bool("home_page", home.Load()),
 		slog.Int("built", built),
 		slog.Int64("secret_to_complete_ms", laneClock().Sub(job.enqueued).Milliseconds()),
 	)
@@ -435,8 +400,8 @@ var (
 	laneHandedBack       atomic.Uint64 // finished incomplete or failed: the engine seeds the class
 	laneRejected         atomic.Uint64 // refused at admission (laneStoreRoom)
 	laneNoUnits          atomic.Uint64 // refused: no declared shell harvested yet
-	laneHomeUnresolved   atomic.Uint64 // built the shell only: no home page resolvable for the class
-	laneNavUnknown       atomic.Uint64 // a widget's nav boundary was never resolved by the walk: built what is known, handed back
+	laneHomeUnresolved   atomic.Uint64 // built the frame only: no menu named a home page for the class
+	laneNavUnknown       atomic.Uint64 // the walk never resolved a widget of the frame: the reservation covers what is known
 	laneUnits            atomic.Uint64
 	laneRunning          atomic.Int64
 	laneSecretToComplete = newSecondsHistogram()
@@ -462,7 +427,7 @@ func registerFirstLoginLaneMetrics(l *firstLoginLane) {
 		pub("queue_depth", func() any {
 			l.mu.Lock()
 			defer l.mu.Unlock()
-			return len(l.queue)
+			return len(l.unitWaiters)
 		})
 		pub("secret_to_complete_seconds", func() any { return laneSecretToComplete.snapshot() })
 		pub("secret_to_first_unit_seconds", func() any { return laneSecretToFirstUnit.snapshot() })

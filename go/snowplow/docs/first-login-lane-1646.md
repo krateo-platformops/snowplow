@@ -24,86 +24,57 @@ Secret precedes the first /call by about 0.5 s.
    the lane's liveness skip makes that near free for live cells.
 2. **Readiness guard.** The lane takes a login only when `cache.IsPhase1Done()`.
    Classes the Secrets informer registers while the pod boots stay with the boot seed.
-3. **Landing set** (`landing_set.go`), declared by the portal; spec:
-   frontend#839. Landing set = the SHELL plus the HOME PAGE, both read from the
-   declared tree the walk harvested
-   (`navWidgetEntry.Children`: every declared child the walk saw below a widget,
-   recorded for each recursed child whether or not it had already been visited, so
-   the declared tree is a DAG; the walk also records the nav roots it entered, INIT
-   first).
-   - **Shell.** INIT's widget (the Layout) and its declared subtree: whatever
-     the Layout lists in `resourcesRefs`, which includes the sider, the sidebar
-     nav, the header-context widget (Layout `widgetData.headerContext` names it;
-     listing it in `resourcesRefs` puts it in the declared tree) and that
-     widget's own subtree. A widget that declares nav items
-     is a leaf of the shell: its refs are the routes' pages. "Declares nav items"
-     is decided from the widget's RESOLVED output (`status.widgetData.items[]` with
-     a `path`), which the walk already produces and records on the harvested entry
-     (`navWidgetEntry.DeclaresNav`): the portal's nav stores `items: []` and fills
-     it by `widgetDataTemplate`, so the stored spec cannot say it.
-   - **RESTAction children (#1850).** A declared child is classified by the
-     handler that serves its /call path (`templatesv1.RouteKey`, the routing the
-     /call dispatcher applies). A child the RESTAction handler serves (a form's
-     option source, for example) is not a widget: the walk records it as a known
-     leaf of the declared tree (`navWidgetEntry.RESTAction`, read through
-     `declaredSnapshot`; never in the widget harvest the seed loops drain) and
-     does not resolve it, and the lane builds it through the RESTAction seed under
-     the class's identity, at the pagination its path carries: the cell the
-     RESTAction handler serves the browser's call from. Before #1850 the walk
-     resolved it as a widget, which failed on every walk, so every page listing
-     one had an unknown boundary and the lane handed every class back.
-   - **Home page.** The nav widget is resolved under the class's identity and
-     `landingOf` (one function, the frontend's rule verbatim from the
-     `items[].home` schema description) picks the item: candidates are items with
-     `path` and not `linkOnly`, stable-sorted by `order` (missing = 100); allowed
-     is the frontend's `isNavEntryAllowed` (no `resourceRefId`; or the ref is
-     present in the resolved `resourcesRefs`; or the ref failed; or nothing was
-     checked or denied at all); the result is the first allowed item with
-     `home: true`, else the first allowed candidate, and if no route item is
-     allowed, the first route item (the browser keeps `routes[0]`; the schema line
-     of frontend#839, `items[].home`), else no home page. The
-     item's ref names the page root; the page root and its declared subtree are
-     built.
-   - **Absent fields.** A portal without `home` (for example 1.8.238) has no
-     marked item, so the rule's own fallback applies: the first allowed
-     candidate. That is the rule, not a guess. The shell is built as declared in
-     either shape. An item with no `resourceRefId` has no declared page to build
-     (the frontend derives such an endpoint from a naming convention, which is a
-     name this code does not read): the lane builds the shell only
-     (`home_unresolved_total`) and the engine seeds the rest.
-   - **Every parent is kept.** A widget shared by two pages (the walk visits it
-     once, under the first) hangs under both, so each page's subtree is complete
-     whichever page the walk met it under first.
-   - **An unknown boundary is not "no".** `navWidgetEntry.NavKnown` says whether
-     the walk ever resolved the widget. A widget it never resolved (a failed
-     resolve, or a declined-external replay that descended without one) has an
-     UNKNOWN nav boundary. The lane does not read it as "not a nav" and expand into
-     what may be the whole tree of pages: the shell stops at that widget, the lane
-     builds what is known, counts it (`nav_boundary_unknown_total`) and hands the
-     class back to the engine. The alternative, deciding it from the lane's own
-     resolve of the widget under the class identity, was not chosen: the harvest
-     holds no children below a widget whose walk resolve failed, so a later
-     successful resolve could not supply the subtree to build; handing back to the
-     engine, which re-walks, is the clearer way to complete it.
-   - **No names.** No route, page, widget or kind literal: only the field names
-     the frontend schemas declare. One extra resolve of the nav widget per class
-     is the price of resolving it under the class's own identity.
+3. **Landing set** (`first_login_lane_follow.go`, `landing_set.go`): the frame, and from
+   there what the person's own resolved answers name, as a browser asks for it.
+   - **The frame** is INIT's widget (the Layout): the first nav root the walk entered.
+   - **What is next.** A widget's answer names a part when its ref
+     (`status.resourcesRefs.items[]`) is allowed and a `GET`, and the ref's id occurs as a
+     value somewhere in the answer's `status.widgetData`. A ref that `widgetData` doesn't
+     name is a state or a branch that isn't shown: it is left to the background
+     preparation. The path says which part (`templatesv1.RouteKey`: a widget, or a
+     RESTAction such as a form's option source, #1850) and at which `page` and `perPage`.
+   - **Where the answer comes from.** The unit's own build, whether or not it could be
+     stored; else the cell (it was there already, or the person's own request took the key
+     over: then that build is waited for); else one resolve in a lane slot. A failed unit
+     names nothing.
+   - **A menu is a leaf, except for the home page.** An answer that declares nav items
+     (`status.widgetData.items[]` with a `path`) is a menu. `landingOf` (one function, the
+     frontend's rule verbatim from the `items[].home` schema description, frontend#839)
+     picks the page that `/` opens: candidates are items with `path` and not `linkOnly`,
+     stable-sorted by `order` (missing = 100); allowed is the frontend's
+     `isNavEntryAllowed` (no `resourceRefId`; or the ref is present in the resolved
+     `resourcesRefs`; or the ref failed; or nothing was checked or denied at all); the
+     result is the first allowed item with `home: true`, else the first allowed candidate,
+     and if no route item is allowed, the first route item (the browser keeps `routes[0]`),
+     else no home page.
+   - **Absent fields.** A portal without `home` (for example 1.8.238) has no marked item,
+     so the rule's own fallback applies: the first allowed candidate. An item with no
+     `resourceRefId` has no declared page to build (the frontend derives such an endpoint
+     from a naming convention, which is a name this code does not read): the lane builds
+     the frame only (`home_unresolved_total`) and the engine seeds the rest.
+   - **No names.** No route, page, widget or kind literal: only the field names the
+     frontend schemas declare.
+   - **The declared tree** the walk harvested (`navWidgetEntry.Children`: every declared
+     child, under every parent) only bounds what admission reserves, before anything of
+     the person is resolved: the frame's subtree plus the largest page below a menu
+     (`landingReserve`). When the walk never resolved a widget of the frame, what is below
+     it is not in the figure (`nav_boundary_unknown_total`).
 4. **Lane** (`first_login_lane.go`). Bounded, separate from the engine worker.
    Admission (`laneStoreRoom`): units already in the lane plus the job's reservation (the shell plus the largest page below a nav widget, known before the class's own home page is) must fit the
    L1 store's byte and entry bounds, however full it is, and the adaptive admission
    ceiling. A full store takes a landing page in place of its oldest cells, as it
    takes a customer's Put (#1907). The reservation counts page cells only, not the
    lists their builds store nor what other people write meanwhile. What the engine prepares on its own account still
-   needs free room (`learnedMemoryInputs`), so on a full store the rest of a new
-   class is built when it is asked for. Width is min(GOMAXPROCS, ceiling /
+   needs free room (`learnedMemoryInputs`), so on a full store the rest for a
+   person with new rights, the parts that the first page doesn't show, is not prepared ahead: it is built
+   when somebody asks for it. Width is min(GOMAXPROCS, ceiling /
    per-unit estimate), floor 1: since #1849 it bounds the lane's units in flight,
-   lane-wide, whichever classes they belong to (and the classes worked on at
-   once). A job builds its class's units concurrently in those slots
-   (`first_login_lane_units.go`): the shell's first, the nav-declaring widgets at
-   their head, then the home page's as soon as the Nav is known; the Nav is built
-   once per job and always dispatched first. Slots are first come, first served
-   (a freed slot goes to the oldest waiter), and every resolve the lane starts
-   holds one, the Nav's fallback direct resolve included. Every unit passes
+   lane-wide, whichever classes they belong to. It doesn't bound the people: every
+   admitted class is worked on from its sign-in on. A job asks for one slot at a time
+   and a freed slot goes to the oldest waiter, so the slots go round. Units
+   that have a slot build concurrently (`first_login_lane_units.go`); each is built once
+   per job, however many answers name it, and every resolve the lane starts holds a
+   slot, the resolve of a widget whose build left no answer included. Every unit passes
    `enterSeedUnit`. Each unit is
    built with the engine's own reseed primitive in `seedModeRBACShift` (liveness
    skip, terminal-Put guard). No new env knob.
@@ -144,7 +115,7 @@ count, sum_sec); `snowplow_build_inflight`, `snowplow_build_join_{waiting,total,
 Reading them: `rejected_total` rising means the sign-ins under way together exceed
 the store's size or the process is short of memory (a full store alone refuses
 nobody, #1907); `handed_back_total` rising means the engine is carrying classes again. `no_units_total`
-means no landing set was harvested yet. `join_fell_through_total` is joiners whose
+means no landing set was harvested yet. `_queue_depth` is units waiting for a slot. `join_fell_through_total` is joiners whose
 lookup after the wait still missed (the build failed or its cell was declined).
 
 ## Tests on the real portal
@@ -164,11 +135,10 @@ fields.
 
 ## Claims (#1718)
 
-A lane job registers every landing key as a CLAIM in the same single-flight registry
-(`build_flight.go`) before it builds anything: the shell's keys first (the Nav is among them,
-built as an ordinary claimed unit and read back from its cell), then the home page's keys once
-the Nav is known. A claim is unstarted until the unit is past the RBAC-snapshot wait and the
-seed admission gate and begins to resolve.
+A lane job registers a landing key as a CLAIM in the same single-flight registry
+(`build_flight.go`) as soon as an answer of the person names the unit, before the unit asks for
+a slot; the frame's key as soon as the job starts. A claim is unstarted until the unit is past the
+RBAC-snapshot wait and the seed admission gate and begins to resolve.
 
 - A /call for an UNSTARTED claim takes it over (promotion): it builds the key itself and ends the
   claim; the lane's unit finds it promoted and skips. A /call for a STARTED claim waits for it to
@@ -186,17 +156,17 @@ seed admission gate and begins to resolve.
 - Counters: `snowplow_first_login_lane` (tagged family, /debug/vars and OTLP `stat` label) and the
   `snowplow_first_login_lane_*` scalars; see `docs/architecture/observability.md`.
 
-Known limits: claims are registered when a worker takes the job, not at enqueue (a class queued
-behind a full lane has none yet); the home page's keys exist only once the Nav is known, so a /call
-for a home-page widget before that finds no claim; the claim step waits for a complete RBAC
-snapshot (as every unit does before it mints a key).
+Known limits: a key exists only once the answer above it is there, so a /call that is ahead of the
+lane finds no claim and leads its own build, which the lane then waits for; the claim step waits
+for a complete RBAC snapshot (as every unit does before it mints a key).
 
 ## Known risk
 
-The landing set is only as complete as the declared tree: a portal whose Layout
-does not list a shell widget in `resourcesRefs`, or a home page chosen by a
-convention instead of a `resourceRefId`, is left to the engine.
-`X-Snowplow-Serve-Cause` on first visits shows it.
+The landing set is only as complete as the answers: a part whose id isn't in `widgetData`,
+a frame that doesn't list a widget in `resourcesRefs`, or a home page chosen by a convention
+instead of a `resourceRefId`, is left to the engine or to the person's own request.
+`X-Snowplow-Serve-Cause` on first visits shows it. A part behind a click whose id is in
+`widgetData` (the other tabs of a tab list) is built although the first page doesn't show it.
 
 ## Measurement (not yet run)
 
