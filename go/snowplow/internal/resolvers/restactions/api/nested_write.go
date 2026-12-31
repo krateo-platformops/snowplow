@@ -11,6 +11,8 @@
 // snowplow's own copy and runs nothing. What it cannot know it takes for a write: a
 // path with a template in it, an object that is not there or cannot be read. The
 // consequence is that the answer is computed at each call, never that a write is lost.
+// An object whose type is not installed is known: it is not there and can't appear before
+// the type does, so the cell depends on what would install the type (#1882).
 //
 // The cell depends on every object the question read, reached by the resolve or not: one
 // that gains a write stage later changes the answer to the question, and the stored
@@ -146,7 +148,15 @@ func (w *nestedWalk) visit(ctx context.Context, o nestedObject) bool {
 	rw.EnsureResourceTypeFor(ctx, o.gvr) // a type nobody has read yet is known at a later call
 	obj, ok := rw.GetObject(ctx, o.gvr, o.namespace, o.name)
 	if !ok || obj == nil {
-		return false
+		// #1882: a type that is not installed has no object that could write. A servable
+		// informer proves that the type is there, so it is asked first, as in
+		// not_installed.go. The state is read before the dependency is recorded: a change
+		// in between has moved what the dependency is on, and the Put compares that.
+		if rw.IsServable(o.gvr) || cache.InstallStateOf(o.gvr) != cache.NotInstalled {
+			return false
+		}
+		cache.Deps().RecordInstall(ctx, cache.L1KeyFromContext(ctx), o.gvr)
+		return true
 	}
 	if templates.RouteKey(o.gvr) == templates.RouteWidgets {
 		return w.visitWidget(obj.Object)

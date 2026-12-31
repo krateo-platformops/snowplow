@@ -140,6 +140,7 @@ widget's `apiRef`, and stores the result only if none of them can write:
 | literal, and nothing they reach has a write stage | cached, like any other read |
 | literal, and something they reach has a write stage (`POST`, `PUT`, `PATCH`, `DELETE`), whether or not this call sends it | never cached: every call runs it |
 | has a `${ ... }` in it, or names an object that does not exist or that snowplow cannot read | never cached: what it would run is not known beforehand |
+| literal, and names an object of a type that [is not installed](#a-type-that-is-not-installed) | cached; installing the type removes the result, and the next call computes it |
 
 So write the `path` of a `resolve: true` stage literally where you can: with a template, the whole
 result is computed at every call and gets no live refresh. To read a referenced object that needs no
@@ -655,7 +656,9 @@ is then an answer, not a failure (#1882).
 
 Snowplow is sure of this only while it watches the CRDs and APIServices. It starts to do so at
 the first `404` it can't explain. Until both have loaded, and whenever it can't be sure, it asks
-the API server, and that `404` is not stored.
+the API server, and that `404` is not stored. That stays so for a missing type of a group and
+version that the API server serves itself (`v1`, `apps/v1`) or that an extension API server serves:
+nothing tells Snowplow when such a type appears.
 
 ## Write stages run only on a user's request
 

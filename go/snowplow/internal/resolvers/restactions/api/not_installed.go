@@ -33,15 +33,17 @@
 //
 // UNKNOWN IS AS BEFORE: the request is sent, a 404 stays a failure, and nothing is
 // stored. Such a 404 also starts the two informers; once both have loaded, it is known.
+// So does the in-process read of a `resolve: true` stage that finds no such type.
 //
 // ANOTHER ANSWER OF THIS KIND EXISTS and stays: a direct read of an object (a widget's own,
-// a `resolve: true` stage's) reports statusdetails.TypeNotInstalledError, from discovery
-// (#1414).
+// or a `resolve: true` stage's while the state is unknown) reports
+// statusdetails.TypeNotInstalledError, from discovery (#1414).
 
 package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -53,6 +55,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/rbac"
 	"github.com/krateo-platformops/snowplow/internal/redact"
+	"github.com/krateo-platformops/snowplow/internal/statusdetails"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -182,9 +185,11 @@ func requesterMayRead(ctx context.Context, call httpcall.RequestOptions) (allowe
 	return err == nil && allowed, err == nil
 }
 
-// noteNotFoundErr is noteUnexplainedNotFound for a read client-go made.
+// noteNotFoundErr is noteUnexplainedNotFound for a read client-go made, or one that was to be
+// resolved in-process, whose error for a missing type is its own (#1414).
 func noteNotFoundErr(ctx context.Context, call httpcall.RequestOptions, err error) {
-	if apierrors.IsNotFound(err) {
+	var missing *statusdetails.TypeNotInstalledError
+	if apierrors.IsNotFound(err) || errors.As(err, &missing) {
 		noteUnexplainedNotFound(ctx, call)
 	}
 }

@@ -1644,6 +1644,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 	if substituted, did, rerr := r.maybeResolveInProcess(gctx, call, resolve); did || rerr != nil {
 		dispatch := "cache-off-inprocess-resolve"
 		if rerr != nil {
+			noteNotFoundErr(gctx, call, rerr) // #1882
 			r.log.Log(gctx, FailureLevelOf(r.ctx, slog.LevelError, stageSiteTarget("stage.inprocess", id, call.Path), rerr),
 				"in-process resolve failed (cache-off path)",
 				slog.String("name", id),

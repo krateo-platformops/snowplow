@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -72,7 +73,7 @@ var (
 
 var n1882Kinds = map[schema.GroupVersionResource]string{
 	n1882Agents: "Agent", n1882Servers: "RemoteMCPServer", n1882Proposals: "Proposal",
-	n1882CRDs: "CustomResourceDefinition", n1882APIs: "APIService", h1RAGVR: "RESTAction", c681CMs: "ConfigMap",
+	n1882CRDs: "CustomResourceDefinition", n1882APIs: "APIService", h1RAGVR: "RESTAction", c681CMs: "ConfigMap", nestedFlexes: "Flex",
 }
 
 type n1882Env struct {
@@ -100,6 +101,7 @@ type n1882Env struct {
 	disco    int                                             // discovery reads of any kind
 	failing  int                                             // status a read of an optional type gets instead (0: none)
 	open     bool                                            // the API server lets everybody read, whatever the RBAC rules say
+	groups   bool                                            // GET /apis lists the groups, as the real API server does; else it is a 404
 }
 
 func n1882Setup(t *testing.T) *n1882Env {
@@ -290,7 +292,7 @@ func (e *n1882Env) watchAhead(gvr schema.GroupVersionResource) error {
 }
 
 func (e *n1882Env) optional(gvr schema.GroupVersionResource) bool {
-	return gvr.Group == n1882Agents.Group || gvr.Group == n1882Proposals.Group || gvr.Resource == "gizmos"
+	return gvr.Group == n1882Agents.Group || gvr.Group == n1882Proposals.Group || gvr.Resource == "gizmos" || gvr == nestedFlexes
 }
 
 func (e *n1882Env) serve(w http.ResponseWriter, r *http.Request) {
@@ -303,6 +305,12 @@ func (e *n1882Env) serve(w http.ResponseWriter, r *http.Request) {
 	if !ok { // a discovery document
 		e.mu.Lock()
 		e.disco++
+		if e.groups && r.URL.Path == "/apis" {
+			list := e.groupsLocked()
+			e.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(list)
+			return
+		}
 		res := e.resourcesLocked(strings.TrimPrefix(r.URL.Path, "/apis/"))
 		e.mu.Unlock()
 		if len(res) == 0 {
@@ -378,6 +386,27 @@ func (e *n1882Env) resourcesLocked(gv string) (out []metav1.APIResource) {
 		if e.listed[gvr] && gvr.GroupVersion().String() == gv {
 			out = append(out, metav1.APIResource{Name: gvr.Resource, Kind: n1882Kinds[gvr], Namespaced: true, Verbs: metav1.Verbs{"get", "list", "watch"}})
 		}
+	}
+	return out
+}
+
+// groupsLocked is the document of GET /apis: the groups and versions that discovery lists.
+func (e *n1882Env) groupsLocked() *metav1.APIGroupList {
+	groups := map[string]*metav1.APIGroup{}
+	for gvr, ok := range e.listed {
+		v := metav1.GroupVersionForDiscovery{GroupVersion: gvr.GroupVersion().String(), Version: gvr.Version}
+		g := groups[gvr.Group]
+		switch {
+		case !ok || gvr.Group == "": // the core group is not under /apis
+		case g == nil:
+			groups[gvr.Group] = &metav1.APIGroup{Name: gvr.Group, Versions: []metav1.GroupVersionForDiscovery{v}, PreferredVersion: v}
+		case !slices.Contains(g.Versions, v):
+			g.Versions = append(g.Versions, v)
+		}
+	}
+	out := &metav1.APIGroupList{TypeMeta: metav1.TypeMeta{Kind: "APIGroupList", APIVersion: "v1"}}
+	for _, g := range groups {
+		out.Groups = append(out.Groups, *g)
 	}
 	return out
 }
