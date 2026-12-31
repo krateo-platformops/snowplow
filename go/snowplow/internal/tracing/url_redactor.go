@@ -21,7 +21,7 @@ import (
 var urlAttrKeys = [...]attribute.Key{"url.full", "http.url"}
 
 // serverDroppedKeys are dropped from every SERVER span: client-chosen strings
-// the SLIs never read, which can carry a name.
+// the SLIs never read, which can carry a name, and the caller's address.
 //
 //   - url.path (#1013): otelhttp records the raw request path, and a raw path
 //     can carry a name. snowplow's own routes are all literal ("/call",
@@ -35,14 +35,22 @@ var urlAttrKeys = [...]attribute.Key{"url.full", "http.url"}
 //     client's verbatim method when it is not a standard one ("PURGE",
 //     "get"), next to http.request.method="_OTHER"/"GET". The method is any
 //     token the client sends; the SLIs read http.request.method only.
+//   - client.address, network.peer.address, network.peer.port: otelhttp
+//     records the caller's address (X-Forwarded-For, else the peer) and the
+//     connection's peer. Traces hold neither; audit records do
+//     (krateo.request.source_ips). Client spans keep theirs: it is the server
+//     snowplow called.
 var serverDroppedKeys = map[attribute.Key]bool{
 	"url.path":                     true,
 	"http.request.method_original": true,
+	"client.address":               true,
+	"network.peer.address":         true,
+	"network.peer.port":            true,
 }
 
 // redactingExporter strips credentials out of URL-bearing span attributes on
-// the way out of the process (#489), and the raw path out of Server spans
-// (#1013).
+// the way out of the process (#489), and the raw path (#1013) and the caller's
+// address out of Server spans.
 //
 // WHY AT THE EXPORTER, and not at a SpanProcessor's OnStart: otelhttp records
 // url.full on the span AFTER trace.Start returns, so an OnStart rewrite is
