@@ -770,6 +770,14 @@ func (rw *ResourceWatcher) EnsureResourceType(gvr schema.GroupVersionResource) (
 // asked (#1184): a registration a request triggers logs its WARNs with that
 // request's context, so they carry its trace_id. ctx selects nothing here.
 func (rw *ResourceWatcher) ensureResourceType(ctx context.Context, gvr schema.GroupVersionResource) (added bool, sync <-chan struct{}) {
+	return rw.registerType(ctx, gvr, 0)
+}
+
+// registerType is ensureResourceType, and the one place a type is registered at.
+// With asksRights and asksListed, a caller's request (ForRequester) registers only
+// a type that the caller may read and the apiserver serves (type_read.go). A type that is
+// registered already is found before either question.
+func (rw *ResourceWatcher) registerType(ctx context.Context, gvr schema.GroupVersionResource, how registration) (added bool, sync <-chan struct{}) {
 	if rw == nil {
 		return false, nil
 	}
@@ -814,6 +822,12 @@ func (rw *ResourceWatcher) ensureResourceType(ctx context.Context, gvr schema.Gr
 	}
 	disco := rw.disco
 	rw.mu.RUnlock()
+
+	// Before discovery is asked anything (type_read.go).
+	requester := how&asksFirst != 0 && ForRequester(ctx)
+	if requester && how&asksRights != 0 && TypeReadRefused(ctx, gvr) {
+		return false, closedInertCh
+	}
 
 	// #119 unserved-GROUP pre-check. A miss is confirmed — this call would
 	// register + spawn an informer for gvr. Before it does, consult discovery:
@@ -899,7 +913,23 @@ func (rw *ResourceWatcher) ensureResourceType(ctx context.Context, gvr schema.Gr
 	// that moment would stay unregistered.
 	var skipReason string
 	var gateVerbs map[string]metav1.Verbs
-	if rw.installState(gvr) != Installed {
+	switch state := rw.installState(gvr); {
+	case state == Installed:
+	case requester:
+		// ABSENT AND UNKNOWN REGISTER holds for snowplow's own work. A caller can
+		// name any type, and one that no list names is registered when the
+		// apiserver answers a read of it (EnsureAnsweredType). "Not installed" is
+		// an answer too, and newer than a held list. What the lines above say of a
+		// refused type doesn't hold here: the caller's page depends on the install,
+		// and its refresh, snowplow's own work, registers the type then.
+		var listed bool
+		if state != NotInstalled {
+			listed, gateVerbs = listedForWatch(disco, gvr)
+		}
+		if !listed {
+			return false, closedInertCh
+		}
+	default:
 		skipReason, gateVerbs = unregisterableReason(disco, gvr, rw.apiServiceExists(gvr))
 	}
 	if skipReason != "" {
@@ -928,6 +958,9 @@ func (rw *ResourceWatcher) ensureResourceType(ctx context.Context, gvr schema.Gr
 			slog.String("visibility", "INFO, below the shipped warn floor and emitted per dispatch — confirm this gate from the consequence counters, not from this line"),
 		)
 		return false, closed
+	}
+	if how&navigated != 0 && PrewarmEnabled() {
+		AddNavigationDiscoveredGroup(gvr.Group) // nothing for the core group
 	}
 
 	// Miss confirmed under RLock — upgrade to writer Lock. The

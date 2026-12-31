@@ -455,10 +455,23 @@ func getFromAPIServer(ctx context.Context, ref templatesv1.ObjectReference) (res
 	// #1115 — the request's own ctx, so a customer read carries its page
 	// budget to the round trip (credhttp.BudgetTransport); background work has
 	// none and is unchanged by it.
-	uns, err := cli.Get(ctx, ref.Name, dynamic.Options{
-		Namespace: ref.Namespace,
-		GVR:       res.GVR,
-	})
+	named, listed, _ := dynamic.ServedName(res.GVR)
+	registeredAtSend := cache.Global().IsRegistered(named)
+	uns, sent, err := readObject(ctx, cli, res.GVR, named, listed, ref)
+	if sent == named && !registeredAtSend && (err == nil || (apierrors.IsNotFound(err) && namesRequested(err, sent, ref.Name))) {
+		// The object, or the object's own 404: the apiserver serves the type and
+		// lets the caller read it. The type's 404 comes also from a read that
+		// discovery sent on: its list lags behind a removal. A type that was
+		// registered when the read went out and isn't now was removed in between:
+		// this answer is older.
+		cache.Global().EnsureAnsweredType(ctx, sent)
+	}
+	if err == nil {
+		// The cluster's own name of the type. Another spelling of it reaches the
+		// same object, and what is stored, watched and counted for the read goes
+		// by this name. A failure keeps the name the request gave.
+		res.GVR = sent
+	}
 	if err != nil {
 		log.Log(ctx, resolveapi.FailureLevelOf(ctx, slog.LevelError, getTarget("objects.get", ref), err),
 			"unable to get resource",
@@ -536,6 +549,31 @@ func getFromAPIServer(ctx context.Context, ref templatesv1.ObjectReference) (res
 	return
 }
 
+// readObject reads the object ref names, and returns the type the read went out
+// for: gvr, or the type its name stands for.
+//
+// A read through the client's mapper downloads discovery first, with the
+// caller's credential, and the caller may be one who isn't allowed to. When the
+// process holds the type's name already (listed: named is it, dynamic.ServedName),
+// the read goes out under it at once. The apiserver authorizes a read before it
+// looks anything up, so what it answers is the answer, but for a 404 that doesn't
+// name the object: that one can be the type's. It is left to the mapper, and so
+// is every read of a type the process doesn't hold: a type that was installed a
+// moment ago, or one that nothing serves (424 for everybody).
+func readObject(ctx context.Context, cli dynamic.Client, gvr, named schema.GroupVersionResource, listed bool, ref templatesv1.ObjectReference) (uns *unstructured.Unstructured, sent schema.GroupVersionResource, err error) {
+	opts := dynamic.Options{Namespace: ref.Namespace, GVR: gvr, Sent: &sent}
+	if listed {
+		direct := opts
+		direct.GVR, direct.AsNamed = named, true
+		uns, err = cli.Get(ctx, ref.Name, direct)
+		if !apierrors.IsNotFound(err) || namesRequested(err, named, ref.Name) {
+			return uns, sent, err
+		}
+	}
+	uns, err = cli.Get(ctx, ref.Name, opts)
+	return uns, sent, err
+}
+
 // dialsAsCtxIdentity reports whether a read built from rc presents the ctx
 // identity to the apiserver (#1476): the requester's own credential, or a
 // config that impersonates an identity (the refresher's, #574). A 403 to such
@@ -564,6 +602,14 @@ func dialsAsCtxIdentity(ctx context.Context, rc *rest.Config) bool {
 // being impersonated, refused at impersonation, names the same group,
 // resource and name as the read; it is marked as the identity's deny.
 func forbidsRequested(err error, gvr schema.GroupVersionResource, name string) bool {
+	return namesRequested(err, gvr, name)
+}
+
+// namesRequested reports whether err's typed Status details name the object the
+// read asked for. The 404 of a type the apiserver doesn't serve doesn't: it is
+// plain text, and the Status that client-go's dynamic client makes of it names
+// nothing.
+func namesRequested(err error, gvr schema.GroupVersionResource, name string) bool {
 	var status apierrors.APIStatus
 	if !errors.As(err, &status) {
 		return false

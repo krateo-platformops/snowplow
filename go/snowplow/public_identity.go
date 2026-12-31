@@ -32,19 +32,22 @@ func newPublicIdentity(on bool) *middleware.PublicIdentity {
 }
 
 // mountCallerIdentityRoutes mounts every route whose work is authorized by the
-// caller's identity (#1334). Each takes callerIdentity: UserConfig, plus the
-// public identity for a request with no Authorization header when public is
-// non-nil (the install opted in). GET /rbac takes the plain UserConfig and
-// NEVER the public identity: its enumeration runs under snowplow's own
-// ServiceAccount, never under the caller's credential, so serving it token-less
-// would act as the ServiceAccount for an anonymous caller
-// (TestIssue1334_RouteTable_RBACNeverServesThePublicIdentity).
+// caller's identity (#1334).
+//
+// A route needs a token (tokenRequired, the plain UserConfig) unless it is the
+// one a public page is read with: GET /call takes tokenOrPublic, UserConfig plus
+// the public identity for a request with no Authorization header when public is
+// non-nil (the install opted in). Every other route, one added later included,
+// answers such a request 401 TokenMissing. publicRoutes1334
+// (main_public_routes_table_1334_test.go) names it and is checked against every
+// route main mounts, so a route is opened by changing that list too.
 func mountCallerIdentityRoutes(routes routeRegistrar, chain use.Chain, keys jwtutil.KeySource, authnNS string, public *middleware.PublicIdentity, aud ...jwtutil.ValidateOption) {
-	callerIdentity := middleware.UserConfigOrPublic(keys, authnNS, public, aud...)
+	tokenOrPublic := middleware.UserConfigOrPublic(keys, authnNS, public, aud...)
+	tokenRequired := middleware.UserConfig(keys, authnNS, aud...)
 
 	routes.Handle("GET /list", chain.Append(
 		middleware.NoStore,
-		callerIdentity,
+		tokenRequired,
 		cache.FallthroughScopeMiddleware(cache.ScopeList)).
 		Then(handlers.List()))
 	cache.RegisterScopedRoute("GET /list", cache.ScopeList)
@@ -56,7 +59,7 @@ func mountCallerIdentityRoutes(routes routeRegistrar, chain use.Chain, keys jwtu
 	// inherit the scope via the same ctx.
 	routes.Handle("GET /call", chain.Append(
 		middleware.NoStore, // first, so that a refused sign-in carries it too
-		callerIdentity,
+		tokenOrPublic,
 		cache.FallthroughScopeMiddleware(cache.ScopeCallGeneric),
 		handlers.Dispatcher(dispatchers.All())).
 		Then(handlers.Call()))
@@ -66,8 +69,9 @@ func mountCallerIdentityRoutes(routes routeRegistrar, chain use.Chain, keys jwtu
 	// large `extras` input rides the request BODY instead of the URL query,
 	// where over HTTP/2 it is charged against the gateway's ~16 KiB header
 	// budget and 431s before Snowplow is invoked. It shares the GET /call
-	// chain EXACTLY — UserConfig, the call-generic read scope, and crucially
-	// the dispatcher into the restactions / widgets resolve handlers — with
+	// chain — UserConfig, the call-generic read scope, and crucially
+	// the dispatcher into the restactions / widgets resolve handlers — except
+	// that it needs a token (above), with
 	// two additions: BodyExtrasDecode (decodes {"extras":{...}} → context, so
 	// the context-first util.ParseExtras returns it) runs BEFORE the
 	// dispatcher, and the dispatcher is the POST variant (ReadDispatcher —
@@ -79,7 +83,7 @@ func mountCallerIdentityRoutes(routes routeRegistrar, chain use.Chain, keys jwtu
 	// fails if either half is missing).
 	routes.HandleUnaudited("POST /call/read", "a read: the body carries extras and the verb sent is GET (#186); a RESTAction write stage it reaches is the stage's record", chain.Append(
 		middleware.NoStore,
-		callerIdentity,
+		tokenRequired,
 		cache.FallthroughScopeMiddleware(cache.ScopeCallGeneric),
 		middleware.BodyExtrasDecode,
 		handlers.ReadDispatcher(dispatchers.All())).
@@ -92,16 +96,17 @@ func mountCallerIdentityRoutes(routes routeRegistrar, chain use.Chain, keys jwtu
 	// dispatcher lane the GET /call route uses (identical auth, RBAC gate
 	// and serve-time user-aware filtering — export can never see more
 	// than the caller's own /call), then serializes the extracted rows.
-	// The route shares the /call middleware chain, so the scope
-	// classification and the read-path invariant hold; a scheduled
-	// export is just a CronJob curling this route (see howto/export.md).
+	// The route shares the /call middleware chain, except that it needs a
+	// token (above), so the scope classification and the read-path
+	// invariant hold; a scheduled export is just a CronJob curling this
+	// route (see howto/export.md).
 	//
 	// POST /export (#970) is the same export with the extras in the request
 	// BODY, for a filter too large for the URL (the gateway 431s a long
 	// ?extras=); it mirrors POST /call/read exactly. Both export routes are
 	// mounted by mountExportRoutes (so the route table is testable) and are
 	// required scoped routes (requiredScopedRoutes).
-	mountExportRoutes(routes, chain, callerIdentity)
+	mountExportRoutes(routes, chain, tokenRequired)
 
 	// GET /rbac — RESTAction read-set enumeration for core-provider RBAC
 	// pre-generation (design docs/restaction-rbac-endpoint-design.md). It
@@ -113,11 +118,10 @@ func mountCallerIdentityRoutes(routes routeRegistrar, chain use.Chain, keys jwtu
 	// before any binding exists. DELIBERATELY NOT cache.RegisterScopedRoute'd:
 	// like /refreshes above, it issues ZERO per-user apiserver reads, so it sits
 	// outside the read-path-scoped invariant (fallthrough_assert.go).
-	routes.Handle("GET /rbac", chain.Append(
-		middleware.UserConfig(keys, authnNS, aud...)).
+	routes.Handle("GET /rbac", chain.Append(tokenRequired).
 		Then(handlers.RBAC()))
 
-	mountCallWriteRoutes(routes, chain, callerIdentity)
+	mountCallWriteRoutes(routes, chain, tokenRequired)
 
-	routes.HandleUnaudited("POST /jq", "evaluates jq over the request body: no I/O, no state changes", chain.Append(callerIdentity).Then(handlers.JQ()))
+	routes.HandleUnaudited("POST /jq", "evaluates jq over the request body: no I/O, no state changes", chain.Append(tokenRequired).Then(handlers.JQ()))
 }

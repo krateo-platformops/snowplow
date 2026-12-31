@@ -26,10 +26,17 @@
 //	ARM 5 (C64-1 fail-closed): the widget CR is NOT gettable (absent) →
 //	       DeriveSubscriptionKey returns ("", false) — the coord is SKIPPED,
 //	       NOT armed with a request-only key.
+//	ARM 6: the other side of ARM 1 to 3 isn't built by hand: a cell stored under
+//	       the subscription key is what the real handler answers that request
+//	       from, for a widget that pages and for one that doesn't (#1334).
 package dispatchers
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -38,6 +45,7 @@ import (
 	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/objects"
+	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -56,6 +64,35 @@ var widgetParityGVR = schema.GroupVersionResource{Group: "widgets.templates.krat
 // seedWidget is false the widget CR is omitted (ARM 5 fail-closed: objects.Get
 // finds nothing). declared is the widget's spec.keyExtras (#1871).
 func buildWidgetParityWatcher(t *testing.T, seedWidget bool, inlineApiRefExtras map[string]any, declared ...string) {
+	t.Helper()
+	if !seedWidget {
+		watchParityWidget(t, nil)
+		return
+	}
+	spec := map[string]any{}
+	if inlineApiRefExtras != nil {
+		spec["apiRef"] = map[string]any{
+			"name":      "some-ra",
+			"namespace": "demo",
+			"extras":    inlineApiRefExtras,
+		}
+	} else {
+		// It pages: its page and perPage are in its key (#1334).
+		spec["widgetDataTemplate"] = []any{map[string]any{"forPath": "page", "expression": "${ .slice.page }"}}
+	}
+	if len(declared) > 0 {
+		names := make([]any, len(declared))
+		for i, d := range declared {
+			names[i] = d
+		}
+		spec["keyExtras"] = names
+	}
+	watchParityWidget(t, spec)
+}
+
+// watchParityWidget is buildWidgetParityWatcher for a widget with this spec; nil is no
+// widget.
+func watchParityWidget(t *testing.T, spec map[string]any) {
 	t.Helper()
 	t.Setenv("CACHE_ENABLED", "true")
 	t.Setenv("RESOLVED_CACHE_ENABLED", "true")
@@ -87,22 +124,7 @@ func buildWidgetParityWatcher(t *testing.T, seedWidget bool, inlineApiRefExtras 
 			RoleRef:    rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "panel-reader"},
 		},
 	}
-	if seedWidget {
-		spec := map[string]any{}
-		if inlineApiRefExtras != nil {
-			spec["apiRef"] = map[string]any{
-				"name":      "some-ra",
-				"namespace": "demo",
-				"extras":    inlineApiRefExtras,
-			}
-		}
-		if len(declared) > 0 {
-			names := make([]any, len(declared))
-			for i, d := range declared {
-				names[i] = d
-			}
-			spec["keyExtras"] = names
-		}
+	if spec != nil {
 		w := &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "widgets.templates.krateo.io/v1beta1",
 			"kind":       "Panel",
@@ -319,5 +341,76 @@ func TestFalsifier64_ARM5_FailClosedOnMissingCR(t *testing.T) {
 	if ok || subKey != "" {
 		t.Fatalf("ARM5 C64-1: widget CR absent but DeriveSubscriptionKey returned (%q, %v) — must fail-closed "+
 			"(\"\", false) and SKIP the coord, never arm a request-only key", subKey, ok)
+	}
+}
+
+// ARM 6 — the handler derives its key itself, from the request. RED when either side
+// folds page and perPage as they were sent and the other as the widget uses them.
+func TestFalsifier64_ARM6_TheHandlersOwnKey(t *testing.T) {
+	title := func(expression string) map[string]any {
+		return map[string]any{"widgetDataTemplate": []any{map[string]any{"forPath": "title", "expression": expression}}}
+	}
+	for _, c := range []struct {
+		name  string
+		spec  map[string]any
+		pages bool
+	}{
+		{"pages", title("${ .slice.page }"), true},
+		{"doesn't page", title("${ .title }"), false},
+		{"inline extras", map[string]any{"apiRef": map[string]any{"name": "some-ra", "namespace": "demo",
+			"extras": map[string]any{"region": "eu"}}}, true},
+	} {
+		for _, class := range []string{classWidgets, cache.CacheEntryClassWidgetContent} {
+			t.Run(c.name+"/"+class, func(t *testing.T) {
+				t.Setenv("WIDGET_CONTENT_L1_ENABLED", "true")
+				cache.ResetResolvedCacheForTest()
+				t.Cleanup(cache.ResetResolvedCacheForTest)
+				cache.ResetDepsForTest()
+				t.Cleanup(cache.ResetDepsForTest)
+				watchParityWidget(t, c.spec)
+				ctx := ctxUserA()
+				widget, ok := cache.Global().GetObject(ctx, widgetParityGVR, "demo", "panel-1")
+				if !ok {
+					t.Fatal("SETUP: the widget isn't in memory")
+				}
+				resolves := 0
+				defer installWidgetFakes(t, widget, func() bool { return true },
+					func(context.Context, widgets.ResolveOptions) (*widgets.Widget, error) {
+						resolves++
+						return widget.DeepCopy(), nil
+					})()
+				call := func(perPage, page string) *httptest.ResponseRecorder {
+					q := url.Values{"perPage": {perPage}, "page": {page}, "extras": {`{"name":"demo-vpc"}`}}
+					rec := httptest.NewRecorder()
+					Widgets().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/call?"+q.Encode(), nil).WithContext(ctx))
+					if rec.Code != http.StatusOK {
+						t.Fatalf("/call: %d %s", rec.Code, rec.Body.String())
+					}
+					return rec
+				}
+
+				coords := panelCoords(class, map[string]any{"name": "demo-vpc"})
+				coords.PerPage, coords.Page = 2, 3
+				subKey, ok := DeriveSubscriptionKey(ctx, coords)
+				inputs, okInputs := deriveSubscriptionKeyInputsForTest(ctx, coords)
+				if !ok || !okInputs {
+					t.Fatal("SETUP: the widget can't be subscribed to")
+				}
+				putFixture(cache.ResolvedCache(), subKey, &cache.ResolvedEntry{Inputs: inputs,
+					RawJSON: []byte(`{"status":{"widgetData":{"title":"stored-64"},"resourcesRefs":{"items":[]}}}`)})
+
+				rec := call("2", "3")
+				if resolves != 0 || !strings.Contains(rec.Body.String(), "stored-64") {
+					t.Fatalf("ARM6 RED: the handler doesn't find the answer under the key subscribed to (%d resolves): %s", resolves, rec.Body.String())
+				}
+				if k, cl := rec.Header().Get(refreshKeyHeader), rec.Header().Get(refreshClassHeader); k != subKey || cl != class {
+					t.Fatalf("ARM6 RED: the handler names the key %q of %q, subscribed to %q of %q", k, cl, subKey, class)
+				}
+				// Another page is another answer exactly for the widget that pages.
+				if call("7", "9"); (resolves != 0) != c.pages {
+					t.Fatalf("ARM6 RED: another page made %d resolves, the widget pages: %v", resolves, c.pages)
+				}
+			})
+		}
 	}
 }

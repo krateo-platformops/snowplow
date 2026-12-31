@@ -30,7 +30,7 @@ import (
 // @Failure 403 {object} response.Status "the apiserver refused the caller's discovery or list"
 // @Failure 429 {object} response.Status "too many requests, refused by the apiserver"
 // @Failure 500 {object} response.Status
-// @Failure 503 {object} response.Status "authn's keys cannot be fetched, or the public identity cannot be served"
+// @Failure 503 {object} response.Status "authn's keys cannot be fetched"
 // @Failure 504 {object} response.Status "the time budget of the request ended before the upstream had answered in full"
 // @Tags list
 // @Security Bearer
@@ -128,6 +128,8 @@ func List() http.HandlerFunc {
 
 		rt := []unstructured.Unstructured{}
 
+		// The LISTs are counted by the names discovery just gave.
+		lctx = cache.WithDiscoveredTypes(lctx)
 		for _, gvr := range res {
 			opts := dynamic.Options{
 				Namespace: ns,

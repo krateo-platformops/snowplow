@@ -760,6 +760,11 @@ agent-gateway access log. `TestAudit410_C4_AuthenticationFailure_IsNotAudited`
 (`main_audit_410_test.go`) pins this on the real route table and middleware, so
 adding an emit there fails a test and has to change this page.
 
+The public identity (#1334) changes none of this. It is served on `GET /call`
+only, so on every audited route a request without a token is one of the requests
+above. A record whose actor is the public identity can only be a RESTAction
+write stage that such a read reached.
+
 ### Not snowplow's
 
 These rows of installer#410 are emitted, or not, by other components:

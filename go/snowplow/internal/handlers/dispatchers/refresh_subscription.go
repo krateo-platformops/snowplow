@@ -128,7 +128,10 @@ type SubscriptionCoordinates struct {
 // COST (C64-6): objects.Get is informer-served under cache-on (get.go
 // useInformer→IsServable) — an in-memory read at SUBSCRIBE time (≤ the armed
 // coord count, bounded ≤512), never per-event, never the apiserver.
-func subscriptionKeyExtras(ctx context.Context, c SubscriptionCoordinates) (keyExtras, requestExtras map[string]any, ok bool) {
+//
+// used is the coordinates' pagination as far as the widget uses it (#1334), from the
+// same read and with the function the emit path decides it with.
+func subscriptionKeyExtras(ctx context.Context, c SubscriptionCoordinates) (keyExtras, requestExtras map[string]any, used prewarmPagination, ok bool) {
 	got := objects.Get(ctx, templatesv1.ObjectReference{
 		Reference: templatesv1.Reference{
 			Name:      c.Name,
@@ -143,9 +146,11 @@ func subscriptionKeyExtras(ctx context.Context, c SubscriptionCoordinates) (keyE
 		// (#101), so an informer GET-miss returns a quiet NotFound-shaped Err
 		// here instead of a noisy apiserver-endpoint ERROR — the skip is the
 		// same, the log noise is gone.
-		return nil, nil, false
+		return nil, nil, used, false
 	}
-	return effectiveKeyExtras(ctx, got.Unstructured.Object, c.Extras), widgets.FilterDeclaredKeyExtras(got.Unstructured.Object, c.Extras), true
+	obj := got.Unstructured.Object
+	return effectiveKeyExtras(ctx, obj, c.Extras), widgets.FilterDeclaredKeyExtras(obj, c.Extras),
+		widgetPagination(ctx, schema.GroupVersionResource{Group: c.Group, Version: c.Version, Resource: c.Resource}, obj, prewarmPagination{PerPage: c.PerPage, Page: c.Page}), true
 }
 
 // SubscriptionSkipReason classifies WHY a coordinate did not arm — for the
@@ -249,14 +254,14 @@ func deriveSubscriptionWithReason(ctx context.Context, coords SubscriptionCoordi
 		// extras union, so the subscription key MUST too. Reconstruct the union
 		// from the widget CR (fail-closed-skip if it can't be GET) and pass it
 		// in place of the request-only coords.Extras.
-		keyExtras, reqExtras, ok := subscriptionKeyExtras(ctx, coords)
+		keyExtras, reqExtras, used, ok := subscriptionKeyExtras(ctx, coords)
 		if !ok {
 			// #101: the CR was not informer-GET-able (the storm coord).
 			return "", nil, false, SubscriptionSkipInformerMiss
 		}
 		key, handle, inputs := dispatchWidgetContentKey(ctx,
 			coords.Group, coords.Version, coords.Resource,
-			coords.Namespace, coords.Name, coords.PerPage, coords.Page, keyExtras)
+			coords.Namespace, coords.Name, used.PerPage, used.Page, keyExtras)
 		if handle == nil || key == "" {
 			return "", nil, false, SubscriptionSkipOther
 		}
@@ -268,14 +273,14 @@ func deriveSubscriptionWithReason(ctx context.Context, coords SubscriptionCoordi
 		// — the emit key (widgets.go genuine-Put) folds unionForKey(inline,
 		// request); the subscription key must fold the identical union or the
 		// armed key never matches the published one for an inline-extras widget.
-		keyExtras, reqExtras, ok := subscriptionKeyExtras(ctx, coords)
+		keyExtras, reqExtras, used, ok := subscriptionKeyExtras(ctx, coords)
 		if !ok {
 			// #101: the CR was not informer-GET-able (the storm coord).
 			return "", nil, false, SubscriptionSkipInformerMiss
 		}
 		key, handle, inputs := dispatchCacheLookupKey(ctx, coords.Class,
 			coords.Group, coords.Version, coords.Resource,
-			coords.Namespace, coords.Name, coords.PerPage, coords.Page, keyExtras)
+			coords.Namespace, coords.Name, used.PerPage, used.Page, keyExtras)
 		if handle == nil || key == "" {
 			return "", nil, false, SubscriptionSkipOther
 		}
@@ -312,9 +317,15 @@ func deriveSubscriptionWithReason(ctx context.Context, coords SubscriptionCoordi
 		// arm issues NO objects.Get (only dispatchCacheLookupKey → in-process
 		// rbac.EvaluateRBAC), so an empty key here is never an informer-miss —
 		// SubscriptionSkipOther.
+		//
+		// #1334: the pagination as far as the RESTAction uses it, from the object in
+		// memory (one that isn't there keeps the coordinates').
+		used := restActionPaginationByName(ctx,
+			schema.GroupVersionResource{Group: coords.Group, Version: coords.Version, Resource: coords.Resource},
+			coords.Namespace, coords.Name, prewarmPagination{PerPage: coords.PerPage, Page: coords.Page})
 		key, handle, inputs := dispatchCacheLookupKey(ctx, coords.Class,
 			coords.Group, coords.Version, coords.Resource,
-			coords.Namespace, coords.Name, coords.PerPage, coords.Page, coords.Extras)
+			coords.Namespace, coords.Name, used.PerPage, used.Page, coords.Extras)
 		if handle == nil || key == "" {
 			return "", nil, false, SubscriptionSkipOther
 		}

@@ -111,7 +111,7 @@ func (c *laneClaims) claim(ctx context.Context, deps rePrewarmDeps, id cache.Lea
 			continue
 		}
 		cctx, cancel := reseedCohortCtx(ctx, deps, t)
-		key, handle, inputs, _ := seedWidgetKey(cctx, u, w, u.Pagination)
+		key, handle, inputs, _ := seedWidgetKey(cctx, u, w, widgetPagination(cctx, u.GVR, w.Object, u.Pagination))
 		cancel()
 		if handle == nil || key == "" || (inputs != nil && inputs.BindingUID == "") {
 			continue
@@ -241,7 +241,7 @@ func laneReadCell(ctx context.Context, deps rePrewarmDeps, req reseedRequest, jo
 	}
 	cctx, cancel := reseedCohortCtx(ctx, deps, req.identity)
 	defer cancel()
-	key, handle, _, _ := seedWidgetKey(cctx, req.widget, w, req.widget.Pagination)
+	key, handle, _, _ := seedWidgetKey(cctx, req.widget, w, widgetPagination(cctx, req.widget.GVR, w.Object, req.widget.Pagination))
 	if handle == nil || key == "" {
 		return nil, false
 	}

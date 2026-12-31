@@ -384,7 +384,7 @@ type ListCellFill struct {
 
 // BeginListCell starts a cell for a fill that is about to list the informer for
 // (gvr, namespace). nil when no cell can be anchored here (passthrough, cache
-// off, anchoring off for a test, a writer whose envelope shape is not
+// off, a type without an informer, anchoring off for a test, a writer whose envelope shape is not
 // derivable); the fill then stays a plain fill.
 //
 // The cell receives its GVR's events from here on (pending, deliveries, type
@@ -396,7 +396,9 @@ func BeginListCell(key string, gvr schema.GroupVersionResource, namespace string
 		return nil
 	}
 	rw := Global()
-	if rw == nil || rw.mode == modePassthrough || Disabled() || key == "" ||
+	// A type nothing watches has no events a cell could follow, and the set of a
+	// type's cells stays (listCellsByGVR), so none is kept for it.
+	if !rw.IsRegistered(gvr) || Disabled() || key == "" ||
 		funcs.Decode == nil || funcs.Match == nil || funcs.Marshal == nil {
 		listCellStats.anchorSkipped.Add(1)
 		return nil

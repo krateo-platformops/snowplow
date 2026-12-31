@@ -96,6 +96,12 @@ var cacheAllow443 = map[string]cacheClass443{
 	"ResolvedCacheStore.EvictOnPermanentDecline": gatedInCache443,
 	"ResolvedCacheStore.EvictUnstorable":         gatedInCache443,
 	"ResourceWatcher.EnsureResourceTypeFor":      gatedInCache443,
+	"ResourceWatcher.EnsureAnsweredType":         gatedInCache443,
+	"ResourceWatcher.EnsureNavigatedType":        gatedInCache443,
+	"ResourceWatcher.EnsureListedType":           gatedInCache443,
+	"ResourceWatcher.GroupRegistered":            readOnly443,
+	"ForRequester":                               readOnly443, // whose work a ctx is
+	"TypeReadRefused":                            readOnly443, // an RBAC evaluation; keeps nothing
 	"RecordSliceabilityClassifiedCtx":            gatedInCache443,
 	"SliceabilityLookupCtx":                      gatedInCache443,
 	// #398 decline: always returns true on a sensitive read (inert or not), so
@@ -434,7 +440,7 @@ var callerAllow443 = map[string][]string{
 	"ListCell.Close":           {"apistage.go:apistageContentServeAttempt"},
 	"ResolvedEntry.NoteHitter": {"ra_full_list.go:raFullListServe"},
 	"ResolvedCacheStore.ForgetRAFullListConsumer": {"ra_full_list.go:raFullListServe"},
-	"AddNavigationDiscoveredGroup":                {"resolve.go:lazyRegisterInnerCallPaths"},
+	"AddNavigationDiscoveredGroup":                {"resolve.go:lazyRegisterInnerCallPaths", "resolve.go:registerAnsweredCall"},
 	"BumpExternalSkippedPut":                      {"ra_full_list.go:raFullListPermanentDecline"},
 }
 

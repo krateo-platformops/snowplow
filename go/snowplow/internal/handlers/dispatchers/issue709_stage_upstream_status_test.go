@@ -46,7 +46,9 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/objects"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets"
 	"github.com/krateo-platformops/snowplow/internal/resolvers/widgets/apiref"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
@@ -268,7 +270,18 @@ func TestIssue709_A4_Empty2xxBody_IsNoContent(t *testing.T) {
 
 func TestIssue709_A5_NonOKWithoutAStatusBody_KeepsTheCode(t *testing.T) {
 	t.Run("EmptyBody", func(t *testing.T) {
-		f := in443Setup(t)
+		// The apiserver of this world lets alice read the CRD, so its RBAC rules say so
+		// too: the type is watched for who may read it (#1334).
+		f := in443Setup(t,
+			&rbacv1.ClusterRole{
+				ObjectMeta: metav1.ObjectMeta{Name: "crd-reader"},
+				Rules:      []rbacv1.PolicyRule{{Verbs: []string{"get", "list"}, APIGroups: []string{"apiextensions.k8s.io"}, Resources: []string{"customresourcedefinitions"}}},
+			},
+			&rbacv1.ClusterRoleBinding{
+				ObjectMeta: metav1.ObjectMeta{Name: "alice-crds", UID: "uid-crb-alice-crds"},
+				Subjects:   []rbacv1.Subject{{Kind: "User", APIGroup: "rbac.authorization.k8s.io", Name: psAlice}},
+				RoleRef:    rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "crd-reader"},
+			})
 		f.extra["GET "+i709CRDPath] = func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusNotFound) // no body at all
 		}

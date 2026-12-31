@@ -1174,6 +1174,8 @@ func seedOneRestactionAt(ctx context.Context, ref templatesv1.ObjectReference, p
 		}
 		return fmt.Errorf("fetch RESTAction %s/%s: apiVersion %q: %w", ref.Namespace, ref.Name, ref.APIVersion, refGVErr)
 	}
+	// #1334 — as the handler: a RESTAction that doesn't page has one cell.
+	pg = restActionPaginationByName(ctx, refGV.WithResource(ref.Resource), ref.Namespace, ref.Name, pg)
 	// Compute the per-user dispatcher key — IDENTICAL shape to
 	// restactions.go:117. ctx already carries the cohort's UserInfo, so
 	// dispatchCacheLookupKey reads it and hashes Username + Groups into
@@ -1568,7 +1570,8 @@ func seedRestactionResolveAndPutProd(
 // the customer's /call) uses. It folds the unit's walk pagination (#966) and the
 // widget CR's own inline extras (the seed carries no request extras), exactly as
 // the dispatcher's serve-time key does for that URL. pg is passed in so the caller
-// resolves with the SAME value it keys with (#966). w is the widget as the live
+// resolves with the SAME value it keys with (#966); every caller passes
+// widgetPagination of the unit's (#1334). w is the widget as the live
 // informer holds it now (#859: an entry is a coordinate, never a held copy); the
 // caller reads it once and keys and resolves from that one object.
 func seedWidgetKey(ctx context.Context, e navWidgetEntry, w *unstructured.Unstructured, pg prewarmPagination) (key string, handle cacheHandle, inputs *cache.ResolvedKeyInputs, extras map[string]any) {
@@ -1586,7 +1589,8 @@ func seedWidgetKey(ctx context.Context, e navWidgetEntry, w *unstructured.Unstru
 //
 //   - dispatchCacheLookupKey("widgets", group, version, resource, ns,
 //     name, pg.PerPage, pg.Page, extras) and widgets.Resolve with the SAME
-//     pg = e.Pagination (#966), so the cell holds what a /call of the URL
+//     pg, e.Pagination as far as the widget uses it (#966, #1334), so the
+//     cell holds what a /call of the URL
 //     the walk reached the widget through resolves, and that /call hits it.
 //   - cache.WithL1KeyContext(ctx, key) before Resolve so the inner-call
 //     dep tracker records edges.
@@ -1645,7 +1649,7 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	// will fold the same identity a live request folds.
 	// The key derivation is seedWidgetKey (the first-login lane claims the same
 	// key up front, #1718, so there is ONE derivation).
-	pg := e.Pagination
+	pg := widgetPagination(ctx, e.GVR, w.Object, e.Pagination) // #1334: as the handler
 	key, handle, inputs, seedKeyExtras := seedWidgetKey(ctx, e, w, pg)
 	// Ship 0.30.188 — diagnostic slog: emit the widget seed Put cache
 	// key + components so it can be diff'd against the dispatcher_get

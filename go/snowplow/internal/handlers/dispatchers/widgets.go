@@ -177,6 +177,9 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	}
 
 	perPage, page := paginationInfo(log, req)
+	// #1334 — in the key and in the resolve only when the result can depend on them.
+	used := widgetPagination(req.Context(), got.GVR, got.Unstructured.Object, prewarmPagination{PerPage: perPage, Page: page})
+	perPage, page = used.PerPage, used.Page
 
 	// inline-extras design P §1/§4.3 — the cache-key union. The widget CR is
 	// already in hand (got.Unstructured, fetched above), so read BOTH

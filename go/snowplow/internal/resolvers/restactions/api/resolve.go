@@ -790,13 +790,19 @@ func (r *resolveRun) emptyPlan(id string, apiCall *templates.API) {
 	// here only when the path template names it statically:
 	// ParseAPIServerListDepSkeleton returns ok=false on a templated
 	// version/resource/namespace, and that residual stays with the #285 seed re-walk
-	// fence. The informer registration is unconditional: the stage
-	// reads the list as soon as its iterator yields something.
+	// fence. The informer is registered here because the stage reads the list as
+	// soon as its iterator yields something: for a caller who may read it, and for
+	// every caller when snowplow reads the list for them (userAccessFilter). The
+	// path is the RESTAction's own text, so no caller chooses the type.
 	if l1Key := cache.L1KeyFromContext(r.ctx); l1Key != "" && !cache.Disabled() &&
 		ptr.Deref(apiCall.Verb, http.MethodGet) == http.MethodGet {
 		if gvr, ns, ok := cache.ParseAPIServerListDepSkeleton(apiCall.Path); ok {
 			if rw := cache.Global(); rw != nil {
-				rw.EnsureResourceTypeFor(r.ctx, gvr)
+				if apiCall.UserAccessFilter != nil {
+					rw.EnsureAnsweredType(r.ctx, gvr)
+				} else {
+					rw.EnsureResourceTypeFor(r.ctx, gvr)
+				}
 			}
 			r.emptyPlans = append(r.emptyPlans, emptyPlanTarget{id, gvr, ns})
 		}
@@ -927,9 +933,11 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 	// dispatch branch, so it holds whichever branch serves the call (the
 	// informer pivot never does — Gate 5b — but UAF/SA, the per-user apiserver
 	// dial and the in-process paths all pass through here).
-	if gvr, _, _, ok := cache.ParseAPIServerPathToDep(call.Path); ok && cache.IsSensitiveResource(gvr) {
+	gvr, _, _, typed := cache.ParseAPIServerPathToDep(call.Path)
+	if typed && cache.IsSensitiveResource(gvr) {
 		cache.SensitiveTouchedSinkFromContext(gctx).Bump()
 	}
+	registeredAtSend := typed && cache.Global().IsRegistered(gvr) // for registerAnsweredCall
 	// #443 (k) — the one REFUSE of an inert (dry-run) resolve: a write-verb
 	// stage is NOT executed. It gets an explicit per-stage error and returns
 	// before any egress (no informer, no internal rest config, no discovery,
@@ -1479,6 +1487,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			// unchanged. Feed/resolve errors route through recordItemError
 			// (no truncation — #313 C-A); the returned dispatch label
 			// captures whether the in-process resolve fired.
+			registerAnsweredCall(gctx, call, registeredAtSend, false)
 			dispatch = feedRawOrResolved(raw, "internal-rest-config")
 		}
 		// Ship #6 — see depthForLog (support.go).
@@ -1855,6 +1864,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 	// byte-identical to the pre-ship ResponseHandler-error path. (Falsifier
 	// TestFalsifierB_SuccessBranchDecodeFailure_NoTruncate.)
 	if res.Status != response.StatusFailure {
+		registerAnsweredCall(gctx, call, registeredAtSend, false)
 		if err := feedBytes(jsonBytes); err != nil {
 			res = response.New(http.StatusInternalServerError, err)
 		}
@@ -1878,6 +1888,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 	if res.Status == response.StatusFailure {
 		if res.Code == http.StatusNotFound && fetchErr == nil {
 			noteUnexplainedNotFound(gctx, call) // #1882
+			registerAnsweredCall(gctx, call, registeredAtSend, true)
 		}
 		// #681 F2 — the apiserver's typed 403 Forbidden on the requester's OWN
 		// dial of an apiserver read: a per-identity forbidden. Its message names
@@ -2857,8 +2868,23 @@ func lazyRegisterInnerCallPaths(ctx context.Context, log *slog.Logger, opts []ht
 	// GVR `seen` map (which only guards EnsureResourceType below) — NOT a
 	// bare sync.Once: a 2nd DISTINCT group still registers + discovers.
 	seenGroups := map[string]struct{}{}
+	requester := cache.ForRequester(ctx)
 	for i := range opts {
 		path := opts[i].Path
+
+		// A type a caller's request does not register leaves nothing here, its
+		// group included, unless the apiserver answers the read
+		// (registerAnsweredCall).
+		gvr, parsed := cache.ParseAPIServerPathToGVR(path)
+		if parsed {
+			if _, dup := seen[gvr]; dup {
+				continue
+			}
+			seen[gvr] = struct{}{}
+			if !rw.IsRegistered(gvr) && cache.TypeReadRefused(ctx, gvr) {
+				continue
+			}
+		}
 
 		// 0.30.102 Tag B Part 2 — composition-group walker feed.
 		// Composition apiserver paths are JQ-templated
@@ -2899,14 +2925,21 @@ func lazyRegisterInnerCallPaths(ctx context.Context, log *slog.Logger, opts []ht
 				// already-seen group is skipped, killing the storm.
 				if _, dupGrp := seenGroups[grp]; !dupGrp {
 					seenGroups[grp] = struct{}{}
-					cache.AddNavigationDiscoveredGroup(grp)
+					// A caller can name any group. The group of a type its
+					// request registers joins at the registration
+					// (EnsureNavigatedType).
+					if !requester || rw.GroupRegistered(grp) {
+						cache.AddNavigationDiscoveredGroup(grp)
+					}
 					// The walker's *rest.Config is wired through
 					// cache.WithInternalRESTConfig during Phase 1 (SA-
 					// credentialed walk). When absent (e.g. a non-Phase-1
 					// /call), the discovery hop is skipped — the only
 					// caller pattern that requires it is the SA-credentialed
-					// walker, which DOES set it.
-					if rcAny, ok := cache.InternalRESTConfigFromContext(ctx); ok {
+					// walker, which DOES set it. A caller's request can carry
+					// one too, the public identity's (cache.ForRequester): it
+					// registers the type it reads, not every type of the group.
+					if rcAny, ok := cache.InternalRESTConfigFromContext(ctx); ok && !requester {
 						if cfg, ok := rcAny.(*rest.Config); ok && cfg != nil {
 							if _, err := discoverGroupResourcesFn(ctx, cfg, grp); err != nil {
 								// Soft-fail: discovery is an optimization; the
@@ -2926,17 +2959,12 @@ func lazyRegisterInnerCallPaths(ctx context.Context, log *slog.Logger, opts []ht
 			}
 		}
 
-		gvr, ok := cache.ParseAPIServerPathToGVR(path)
-		if !ok {
+		if !parsed {
 			continue
 		}
-		if _, dup := seen[gvr]; dup {
-			continue
-		}
-		seen[gvr] = struct{}{}
 
 		start := time.Now()
-		added, _ := rw.EnsureResourceTypeFor(ctx, gvr)
+		added, _ := rw.EnsureNavigatedType(ctx, gvr)
 		elapsed := time.Since(start)
 
 		// Emit a one-shot INFO line on first registration of a GVR so
@@ -2964,6 +2992,41 @@ func lazyRegisterInnerCallPaths(ctx context.Context, log *slog.Logger, opts []ht
 			)
 		}
 	}
+}
+
+// registerAnsweredCall registers the type of a stage's read that the apiserver
+// answered. It adds something only where lazyRegisterInnerCallPaths did not
+// register the type before the read: the caller may not read it as far as
+// snowplow knows, or it was installed a moment ago. The read was then sent with a
+// credential the apiserver accepts for it: the caller's, or snowplow's own for a
+// stage whose answer is filtered for the caller (userAccessFilter).
+//
+// registeredAtSend: the type was registered when the read was sent. If it isn't
+// now, it was removed in between, and the answer says nothing about that. The
+// next read registers it.
+//
+// notFound: the answer is a 404, of the object or of the type. Discovery says which,
+// and is asked here only when the rules were what kept the type out before the read:
+// otherwise it was asked then. So it is the 404 of a read with the caller's own
+// credential: a named read on snowplow's isn't sent when the rules refuse it (#677).
+func registerAnsweredCall(ctx context.Context, call httpcall.RequestOptions, registeredAtSend, notFound bool) {
+	if registeredAtSend || cache.Inert(ctx) {
+		return
+	}
+	gvr, _, _, ok := readOfOwnType(ctx, call)
+	if !ok || cache.Global().IsRegistered(gvr) {
+		return
+	}
+	if notFound {
+		if cache.TypeReadRefused(ctx, gvr) {
+			cache.Global().EnsureListedType(ctx, gvr)
+		}
+		return
+	}
+	if cache.PrewarmEnabled() && gvr.Group != "" {
+		cache.AddNavigationDiscoveredGroup(gvr.Group) // before the type, as in lazyRegisterInnerCallPaths
+	}
+	cache.Global().EnsureAnsweredType(ctx, gvr)
 }
 
 // removeManagedFields was the per-serve recursive managedFields stripper

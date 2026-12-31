@@ -475,8 +475,9 @@ func TestL1718_KeyParity_APaginatedLandingWidget(t *testing.T) {
 	env, g := l1718Setup(t)
 	_ = g
 	base := l1718Unit(t, env, "pb1")
-	paged := base
-	paged.Pagination = prewarmPagination{PerPage: 5, Page: 2}
+	pages := liveObj(base) // it reads its page: that is in its key (#1334)
+	pages.Object["spec"] = map[string]any{"widgetDataTemplate": []any{map[string]any{"forPath": "page", "expression": "${ .slice.page }"}}}
+	paged := liveEntry(pages, base.GVR, prewarmPagination{PerPage: 5, Page: 2})
 
 	env.lane.ready = func() bool { return false } // the hook leaves the class to this test
 	l1646Login(t, env, "newbie")

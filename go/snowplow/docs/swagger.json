@@ -387,7 +387,7 @@
                         }
                     },
                     "503": {
-                        "description": "authn's keys cannot be fetched, or the public identity cannot be served",
+                        "description": "authn's keys cannot be fetched",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -534,7 +534,7 @@
                         }
                     },
                     "503": {
-                        "description": "authn's keys cannot be fetched, or the public identity cannot be served",
+                        "description": "authn's keys cannot be fetched",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -660,7 +660,7 @@
                         }
                     },
                     "503": {
-                        "description": "authn's keys cannot be fetched, or the public identity cannot be served",
+                        "description": "authn's keys cannot be fetched",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -822,7 +822,7 @@
                         }
                     },
                     "503": {
-                        "description": "authn's keys cannot be fetched, or the public identity cannot be served",
+                        "description": "authn's keys cannot be fetched",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -982,7 +982,7 @@
                         }
                     },
                     "503": {
-                        "description": "authn's keys cannot be fetched, or the public identity cannot be served",
+                        "description": "authn's keys cannot be fetched",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -1133,7 +1133,7 @@
                         }
                     },
                     "503": {
-                        "description": "authn's keys cannot be fetched, or the public identity cannot be served",
+                        "description": "authn's keys cannot be fetched",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -1299,7 +1299,7 @@
                         }
                     },
                     "503": {
-                        "description": "authn's keys cannot be fetched, or the public identity cannot be served",
+                        "description": "authn's keys cannot be fetched",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -1462,7 +1462,7 @@
                         }
                     },
                     "503": {
-                        "description": "authn's keys cannot be fetched, or the public identity cannot be served",
+                        "description": "authn's keys cannot be fetched",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -2187,7 +2187,7 @@
                         }
                     },
                     "503": {
-                        "description": "authn's keys cannot be fetched, or the public identity cannot be served",
+                        "description": "authn's keys cannot be fetched",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -2379,7 +2379,7 @@
                         }
                     },
                     "503": {
-                        "description": "authn's keys cannot be fetched, or the public identity cannot be served",
+                        "description": "authn's keys cannot be fetched",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -2430,7 +2430,7 @@
         },
         "/jq": {
             "post": {
-                "description": "This endpoint accepts a JSON body containing a JQ `query` and some `data`.\nIt evaluates the query against the data and returns the result as formatted JSON.\nThe query and the data must be valid: a body that is not JSON, or a query that fails, is 500.",
+                "description": "This endpoint accepts a JSON body containing a JQ `query` and some `data`.\nIt evaluates the query against the data and returns the result as formatted JSON.\nThe query and the data must be valid: a body that is not JSON, or a query that fails, is 500.\nNeeds a token, and never serves the public identity.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2477,7 +2477,7 @@
                         }
                     },
                     "503": {
-                        "description": "authn's keys cannot be fetched, or the public identity cannot be served",
+                        "description": "authn's keys cannot be fetched",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -2564,7 +2564,7 @@
                         }
                     },
                     "503": {
-                        "description": "authn's keys cannot be fetched, or the public identity cannot be served",
+                        "description": "authn's keys cannot be fetched",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -3795,7 +3795,7 @@
     },
     "securityDefinitions": {
         "Bearer": {
-            "description": "The value is `Bearer \u003cJWT\u003e`. snowplow accepts a JWT signed by Krateo authn with RS256; it verifies the signature with the keys authn publishes at its JWKS endpoint, and checks the expiry; a token without `exp` is refused.\nA token issued before the person's sign-in was ended is refused too (401, cause SessionEnded): only a new sign-in helps.\nThe token's username and groups are the identity snowplow acts as. On the routes that take the caller's identity (/call, /call/read, /call/dry-run, /export, /list, /jq, /rbac) snowplow also reads that user's authn client configuration; a user authn has none for is answered 401.\nWhen the install sets a token audience (TOKEN_AUDIENCE), a token whose `aud` names only other audiences is refused 401; a token with no `aud` is accepted.\nA request refused for its credential is 401 before anything is dispatched: a Status body whose details.causes[0].reason names why (TokenMissing, TokenInvalid, TokenExpired, SessionEnded, ...) and a `WWW-Authenticate: Bearer` challenge (https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-credential-401-causes.md). A verification key snowplow cannot fetch from authn is 503.\nOn /refreshes, /telemetry/v1/traces and the /debug routes the same JWT may come in the session cookie instead (REFRESH_SESSION_COOKIE, default krateo-session), for a browser EventSource that cannot set headers.\nWith the public identity on (PUBLIC_IDENTITY_ENABLED), a request with no Authorization header at all to /call, /call/read, /call/dry-run, /export, /list or /jq is served as the install's public identity instead of 401; /rbac never is.",
+            "description": "The value is `Bearer \u003cJWT\u003e`. snowplow accepts a JWT signed by Krateo authn with RS256; it verifies the signature with the keys authn publishes at its JWKS endpoint, and checks the expiry; a token without `exp` is refused.\nA token issued before the person's sign-in was ended is refused too (401, cause SessionEnded): only a new sign-in helps.\nThe token's username and groups are the identity snowplow acts as. On the routes that take the caller's identity (/call, /call/read, /call/dry-run, /export, /list, /jq, /rbac) snowplow also reads that user's authn client configuration; a user authn has none for is answered 401.\nWhen the install sets a token audience (TOKEN_AUDIENCE), a token whose `aud` names only other audiences is refused 401; a token with no `aud` is accepted.\nA request refused for its credential is 401 before anything is dispatched: a Status body whose details.causes[0].reason names why (TokenMissing, TokenInvalid, TokenExpired, SessionEnded, ...) and a `WWW-Authenticate: Bearer` challenge (https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-credential-401-causes.md). A verification key snowplow cannot fetch from authn is 503.\nOn /refreshes, /telemetry/v1/traces and the /debug routes the same JWT may come in the session cookie instead (REFRESH_SESSION_COOKIE, default krateo-session), for a browser EventSource that cannot set headers.\nWith the public identity on (PUBLIC_IDENTITY_ENABLED), a request with no Authorization header at all to GET /call is served as the install's public identity instead of 401; no other operation is.",
             "type": "apiKey",
             "name": "Authorization",
             "in": "header"

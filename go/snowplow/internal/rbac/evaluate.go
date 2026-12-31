@@ -760,10 +760,9 @@ func selectRBCandidates(snap *cache.RBACSnapshot, ns string, opts EvaluateOption
 // requester-profile builder) can bucket the candidates by namespace after an
 // anySubjectMatches gate.
 //
-// DARK in Step 2A: no serving path calls this. Its first consumer is the
-// Step B requester profile; it is exercised now only by F-C1 (via
-// SelectRBCandidatesAllNSForTest), which proves it equals the union over
-// every namespace of selectRBCandidates.
+// It is read by the requester profile and by readsNothingOf (type_read.go),
+// neither of which decides an answer. F-C1 (via SelectRBCandidatesAllNSForTest)
+// proves it equals the union over every namespace of selectRBCandidates.
 func selectRBCandidatesAllNS(snap *cache.RBACSnapshot, opts EvaluateOptions) []*rbacv1.RoleBinding {
 	if snap == nil {
 		return nil

@@ -46,6 +46,12 @@ import (
 
 var g375Gadgets = schema.GroupVersionResource{Group: "gadgets.krateo.io", Version: "v1", Resource: "gadgets"}
 
+// The two types that a 404 nothing explains starts to watch (#1882).
+var (
+	crds375        = schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}
+	apiServices375 = schema.GroupVersionResource{Group: "apiregistration.k8s.io", Version: "v1", Resource: "apiservices"}
+)
+
 const u375 = "broad-375"
 
 func obj375(gvr schema.GroupVersionResource, kind, ns, name string) *unstructured.Unstructured {
@@ -103,6 +109,7 @@ func newWatcher375(t *testing.T, extra ...runtime.Object) dynamic.Interface {
 		{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterroles"}:        "ClusterRoleList",
 		{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterrolebindings"}: "ClusterRoleBindingList",
 	}
+	listKinds[crds375], listKinds[apiServices375] = "CustomResourceDefinitionList", "APIServiceList"
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, listKinds, seed...)
 	rw, err := cache.NewResourceWatcher(context.Background(), dyn)
 	if err != nil || rw == nil {

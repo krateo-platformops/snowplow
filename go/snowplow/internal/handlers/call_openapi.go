@@ -32,7 +32,7 @@ package handlers
 // @Failure 422 {object} response.Status
 // @Failure 500 {object} response.Status
 // @Failure 502 {object} response.Status "a destination or a redirect snowplow refuses"
-// @Failure 503 {object} response.Status "authn's keys cannot be fetched, or the public identity cannot be served"
+// @Failure 503 {object} response.Status "authn's keys cannot be fetched"
 // @Failure 504 {object} response.Status "the time budget of the request ended before the upstream had answered in full"
 // @Router /call [post]
 func _() {}
@@ -63,7 +63,7 @@ func _() {}
 // @Failure 422 {object} response.Status
 // @Failure 500 {object} response.Status
 // @Failure 502 {object} response.Status "a destination or a redirect snowplow refuses"
-// @Failure 503 {object} response.Status "authn's keys cannot be fetched, or the public identity cannot be served"
+// @Failure 503 {object} response.Status "authn's keys cannot be fetched"
 // @Failure 504 {object} response.Status "the time budget of the request ended before the upstream had answered in full"
 // @Router /call [put]
 func _() {}
@@ -96,7 +96,7 @@ func _() {}
 // @Failure 422 {object} response.Status
 // @Failure 500 {object} response.Status
 // @Failure 502 {object} response.Status "a destination or a redirect snowplow refuses"
-// @Failure 503 {object} response.Status "authn's keys cannot be fetched, or the public identity cannot be served"
+// @Failure 503 {object} response.Status "authn's keys cannot be fetched"
 // @Failure 504 {object} response.Status "the time budget of the request ended before the upstream had answered in full"
 // @Router /call [patch]
 func _() {}
@@ -123,7 +123,7 @@ func _() {}
 // @Failure 422 {object} response.Status
 // @Failure 500 {object} response.Status
 // @Failure 502 {object} response.Status "a destination or a redirect snowplow refuses"
-// @Failure 503 {object} response.Status "authn's keys cannot be fetched, or the public identity cannot be served"
+// @Failure 503 {object} response.Status "authn's keys cannot be fetched"
 // @Failure 504 {object} response.Status "the time budget of the request ended before the upstream had answered in full"
 // @Router /call [delete]
 func _() {}
@@ -153,7 +153,7 @@ func _() {}
 // @Failure 422 {object} response.Status
 // @Failure 500 {object} response.Status
 // @Failure 502 {object} response.Status "a destination or a redirect snowplow refuses"
-// @Failure 503 {object} response.Status "authn's keys cannot be fetched, or the public identity cannot be served"
+// @Failure 503 {object} response.Status "authn's keys cannot be fetched"
 // @Failure 504 {object} response.Status "the time budget of the request ended before the upstream had answered in full"
 // @Router /call/dry-run [post]
 func _() {}
@@ -184,7 +184,7 @@ func _() {}
 // @Failure 422 {object} response.Status
 // @Failure 500 {object} response.Status
 // @Failure 502 {object} response.Status "a destination or a redirect snowplow refuses"
-// @Failure 503 {object} response.Status "authn's keys cannot be fetched, or the public identity cannot be served"
+// @Failure 503 {object} response.Status "authn's keys cannot be fetched"
 // @Failure 504 {object} response.Status "the time budget of the request ended before the upstream had answered in full"
 // @Router /call/dry-run [put]
 func _() {}
@@ -217,7 +217,7 @@ func _() {}
 // @Failure 422 {object} response.Status
 // @Failure 500 {object} response.Status
 // @Failure 502 {object} response.Status "a destination or a redirect snowplow refuses"
-// @Failure 503 {object} response.Status "authn's keys cannot be fetched, or the public identity cannot be served"
+// @Failure 503 {object} response.Status "authn's keys cannot be fetched"
 // @Failure 504 {object} response.Status "the time budget of the request ended before the upstream had answered in full"
 // @Router /call/dry-run [patch]
 func _() {}

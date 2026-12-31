@@ -240,6 +240,9 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	}
 
 	perPage, page := paginationInfo(log, req)
+	// #1334 — in the key and in the resolve only when the result can depend on them.
+	used := restActionPagination(req.Context(), got.GVR, got.Unstructured.Object, prewarmPagination{PerPage: perPage, Page: page})
+	perPage, page = used.PerPage, used.Page
 
 	// Tag 0.30.7: L1 resolved-output cache lookup. Runs strictly
 	// AFTER the EvaluateRBAC gate above (Revision 2 binding) so the
