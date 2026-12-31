@@ -28,10 +28,12 @@
 // nothing about the dedup is memoised (the digest itself is the key's own
 // per-snapshot memo, rbac.SubjectBindingSetDigest).
 //
-// THE BOUND (self-adapting, no env knob). Learned classes are seeded newest
-// LastSeen first, until the first of two measured capacities is reached (#841:
-// before any unit is measured the newest class alone is admitted — its seed is
-// the measurement — and the decision is re-taken):
+// THE BOUND (self-adapting, no env knob). Learned classes are asked in the
+// plan's order (population, then newest LastSeen), and each is admitted if it
+// fits what the ones before it leave of two measured capacities. One that
+// doesn't fit is passed over, and the next is asked (#841: before any unit is
+// measured one class alone is admitted — its seed is the measurement — and the
+// decision is re-taken):
 //
 //   - ENGINE: every keepwarm cycle must re-resolve every seeded unit before the
 //     next one, so Σ (W_c·t_widget + R_c·t_ra) ≤ keepwarmSweepInterval −
@@ -39,13 +41,14 @@
 //     wall cost of a resolved widget / RESTAction seed unit (kept apart: an RA
 //     can cost far more than an informer-served widget) and W/R the class's (or
 //     the base cohorts') units of each kind in this pass. Until a unit has been
-//     measured only the newest class is admitted, as the probe (never
+//     measured only one class is admitted, as the probe (never
 //     over-commit on a guess); until an RA has been measured t_ra borrows
 //     t_widget and the RA phase re-decides.
 //   - MEMORY: the new classes' cells (their units · the store's measured mean
 //     entry size) must fit the L1 store's own byte/entry headroom AND the
 //     adaptive admission ceiling (cache.AdmissionCeiling, GOMEMLIMIT-relative).
-//     A class admitted last time already holds its cells and costs no new memory.
+//     Units a pass already worked through for the people of a class
+//     (learnedPrepared) cost no new memory; units added since do.
 //
 // A class over capacity stays registered, unseeded, and counted
 // (snowplow_learned_classes_unseeded_capacity).
@@ -71,7 +74,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -328,7 +333,7 @@ func resetSeedUnitCostForTest() {
 // learnedPlan is one pass's learned workload: every class with ≥1 distinct
 // target (largest known population first, then newest LastSeen), its widget
 // and RESTAction units, its population, and the pass's base-cohort units of
-// each kind.
+// each kind and per representative.
 type learnedPlan struct {
 	order  []string
 	wUnits map[string]int
@@ -336,6 +341,24 @@ type learnedPlan struct {
 	pop    map[string]int
 	baseW  int
 	baseR  int
+	base   representativeUnits
+}
+
+func (p learnedPlan) units(k string) int { return p.wUnits[k] + p.rUnits[k] }
+
+// representativeUnits counts a pass's units per representative, by its class key.
+type representativeUnits map[string]*representativeCount
+
+type representativeCount struct {
+	target seedTarget
+	units  int
+}
+
+func (r representativeUnits) add(k string, c seedTarget) {
+	if r[k] == nil {
+		r[k] = &representativeCount{target: c}
+	}
+	r[k].units++
 }
 
 // newLearnedPlan orders the classes present in the unit maps by POPULATION
@@ -374,23 +397,19 @@ func learnedClassAdmitted(key string) bool {
 // learnedDecision is the outcome of one admission, with the measured inputs.
 type learnedDecision struct {
 	admitted map[string]struct{}
-	order    []string // admitted, newest first
-	// preLatch is the newest-first prefix of order whose NAV units fit the
-	// readiness backstop budget (all of order when no backstop applies); the
+	order    []string // admitted, in the plan's order
+	// preLatch is the prefix of order whose NAV units fit the readiness
+	// backstop budget (all of order when no backstop applies); the
 	// rest of order seeds right after the latch fires, in the same order.
 	preLatch []string
 	// probe (#841) — no seed unit had been measured, so the bound admitted only
-	// the newest memory-feasible class: seeding it IS the measurement. The
+	// the first memory-feasible class: seeding it IS the measurement. The
 	// caller re-takes the decision once it has seeded the probe.
-	probe         bool
-	bound         string // "engine" | "memory" | "none" | "probe"
-	tWidget, tRA  time.Duration
-	budget        time.Duration // keepwarm interval − the base cohorts' cost
-	used          time.Duration
-	memHeadroom   int64
-	entryHeadroom int64
-	avgEntryBytes int64
-	memFit        int // the memory-feasible newest-first prefix length
+	probe        bool
+	bound        string // what kept out the first class not admitted: "engine" | "memory" | "none" | "probe"
+	tWidget, tRA time.Duration
+	budget       time.Duration // keepwarm interval − the base cohorts' cost
+	used         time.Duration
 }
 
 // learnedMemoryInputs reads the memory side of the bound: the byte headroom
@@ -417,25 +436,160 @@ func learnedMemoryInputs() (memHeadroom, entryHeadroom, avgEntryBytes int64) {
 	return memHeadroom, entryHeadroom, avgEntryBytes
 }
 
-// decideLearnedAdmission applies the bound to plan, newest first, stopping at
-// the first class that does not fit (the admitted set is a newest-LastSeen
-// prefix):
+// preparedCells is one set of cells: how many units of it the passes worked
+// through. People with the same rights share one set.
+type preparedCells struct {
+	units          int
+	representative bool // the set of a representative's people
+}
+
+// learnedPrepared holds the cells prepared for each registered person, by class
+// key: written when a unit is worked through (learnedRoom.workedThrough), dropped
+// when the person leaves the registry. A decision that passes a class over doesn't
+// change it, and it isn't compared with the store: a unit that failed counts, and
+// so do cells that were evicted; the next keepwarm tries them again.
+//
+// It has no lock: only the engine's one worker reads and writes it.
+var learnedPrepared = map[string]*preparedCells{}
+
+// rightsTeam is everybody registered with the same rights, and so with the same
+// cells, during one pass.
+type rightsTeam struct {
+	people        []string // class keys
+	base, learned int      // this pass's units on a representative / of their own
+	old           []*preparedCells
+	held          int // the units of old
+	free          int // held units of their own that no class key has used yet
+	cells         *preparedCells
+	done          int // learned units worked through in this pass
+}
+
+// learnedRoom is the memory side of the bound for one pass: the free bytes and
+// entries and the mean size of an entry when the pass took its first decision,
+// and what its decisions have given out since.
+type learnedRoom struct {
+	bytes, entries, avgEntryBytes int64
+	used                          int64               // units given out
+	paid                          map[string]struct{} // the classes given room
+	order                         []string            // the plan's order at the first decision
+	teams                         map[string]*rightsTeam
+}
+
+// measureLearnedRoom opens the pass's account: the free room, and who holds which
+// prepared cells. It gives out nothing (decideLearnedAdmission does). A set of cells
+// counts for one team: when people who shared one no longer have the same rights,
+// those still on a representative keep it, else the first of them in the plan's
+// order, and the others are charged like anybody new.
+func measureLearnedRoom(plan learnedPlan) *learnedRoom {
+	r := &learnedRoom{paid: map[string]struct{}{}, order: plan.order, teams: map[string]*rightsTeam{}}
+	r.bytes, r.entries, r.avgEntryBytes = learnedMemoryInputs()
+	bySig := map[string]*rightsTeam{}
+	for _, c := range cache.LearnedIdentitiesSnapshot() {
+		sig := learnedClassSignature(c.Username, c.Groups)
+		t := bySig[sig]
+		if t == nil {
+			t = &rightsTeam{}
+			bySig[sig] = t
+		}
+		k := c.Key()
+		t.people = append(t.people, k)
+		r.teams[k] = t
+	}
+
+	maps.DeleteFunc(learnedPrepared, func(k string, _ *preparedCells) bool { return r.teams[k] == nil })
+	for _, b := range plan.base {
+		if t := bySig[learnedClassSignature(b.target.Username, b.target.Groups)]; t != nil {
+			t.base += b.units
+		}
+	}
+	for _, k := range plan.order {
+		if r.teams[k] == nil { // signed out since the plan was made
+			r.teams[k] = &rightsTeam{}
+		}
+		r.teams[k].learned += plan.units(k)
+	}
+	// A representative's cells are always written: the bound doesn't cover them.
+	// Its people get a new set; whoever left them holds nothing of the old one.
+	for _, t := range bySig {
+		if t.base > 0 && t.learned == 0 {
+			cells := &preparedCells{units: t.base, representative: true}
+			for _, p := range t.people {
+				if old := learnedPrepared[p]; old != nil && old.representative {
+					old.units = 0
+				}
+				learnedPrepared[p] = cells
+			}
+		}
+	}
+	counted := map[*preparedCells]struct{}{}
+	for _, k := range plan.order {
+		t := r.teams[k]
+		for _, p := range t.people {
+			cells := learnedPrepared[p]
+			if _, gone := counted[cells]; cells == nil || gone {
+				continue
+			}
+			counted[cells] = struct{}{}
+			t.old = append(t.old, cells)
+			t.held += cells.units
+		}
+		t.free = max(0, t.held-t.base)
+	}
+	return r
+}
+
+// workedThrough notes one learned unit of class k as prepared, also one that failed.
+// The team's earlier cells count until all its units are worked through; from the
+// first one on they are the team's alone.
+func (r *learnedRoom) workedThrough(k string) {
+	if r == nil || r.teams[k] == nil {
+		return
+	}
+	t := r.teams[k]
+	if t.cells == nil {
+		t.cells = &preparedCells{}
+		for _, cells := range t.old {
+			cells.units = 0
+		}
+		for _, p := range t.people {
+			learnedPrepared[p] = t.cells
+		}
+	}
+	t.done++
+	t.cells.units = t.base + t.done
+	if t.done < t.learned {
+		t.cells.units = max(t.cells.units, t.held)
+	}
+}
+
+// reseeded notes the learned units among reqs as prepared.
+func (r *learnedRoom) reseeded(reqs []reseedRequest) {
+	for _, req := range reqs {
+		if req.identity.Learned {
+			r.workedThrough(learnedKey(req.identity))
+		}
+	}
+}
+
+// decideLearnedAdmission applies the bound to plan, in the plan's order. A class
+// is admitted if it fits what the classes admitted before it leave, on both
+// sides. One that doesn't fit is passed over: it takes nothing, and the classes
+// after it are still asked.
 //
 //   - ENGINE: Σ (W_c·t_widget + R_c·t_ra) ≤ keepwarmSweepInterval −
 //     (W_base·t_widget + R_base·t_ra) — every keepwarm cycle re-resolves every
-//     seeded unit; until a unit has been measured only the newest class is
-//     admitted, as the measuring probe (#841).
+//     seeded unit; until a unit has been measured only one class is admitted,
+//     as the measuring probe (#841).
 //   - MEMORY: a new class's cells (W_c+R_c at the store's mean entry size) fit
-//     the L1 byte/entry headroom and the adaptive admission ceiling.
+//     the L1 byte/entry headroom and the adaptive admission ceiling. A class
+//     whose people already have prepared cells is charged only for the units it
+//     has grown by, and is never refused for room. Room an earlier decision of
+//     the same pass gave out stays given.
 //
 // preLatchBudget (hasBackstop) is the time left before the readiness backstop:
 // the pre-latch prefix is the admitted classes whose NAV units fit it at
 // t_widget. Publishes the decision (learnedAdmitted + the expvar stats).
-//
-// memFit < 0 computes the memory side; memFit >= 0 reuses an earlier decision's
-// memory-feasible prefix length from the SAME pass (the cells that decision's
-// seeding just wrote are now in the store and must not be charged twice).
-func decideLearnedAdmission(plan learnedPlan, preLatchBudget time.Duration, hasBackstop bool, memFit int) learnedDecision {
+func decideLearnedAdmission(plan learnedPlan, preLatchBudget time.Duration, hasBackstop bool, room *learnedRoom) learnedDecision {
 	d := learnedDecision{admitted: map[string]struct{}{}, bound: "none"}
 	tW, tR, wMeasured, rMeasured, measured := seedUnitCosts()
 	d.tWidget, d.tRA = tW, tR
@@ -443,74 +597,44 @@ func decideLearnedAdmission(plan learnedPlan, preLatchBudget time.Duration, hasB
 	if measured {
 		d.budget = interval - time.Duration(plan.baseW)*tW - time.Duration(plan.baseR)*tR
 	}
-	d.memHeadroom, d.entryHeadroom, d.avgEntryBytes = learnedMemoryInputs()
 
-	prev := learnedAdmitted.Load()
-	resident := func(k string) bool {
-		if prev == nil {
-			return false
-		}
-		_, ok := (*prev)[k]
-		return ok
-	}
-	// The two sides are newest-first prefixes, computed independently; the
-	// admitted set is the shorter one (that side is the binding bound).
-	engineFit := 0
 	for _, k := range plan.order {
 		cost := time.Duration(plan.wUnits[k])*tW + time.Duration(plan.rUnits[k])*tR
-		if !measured || d.used+cost > d.budget {
-			break
+		if measured && d.used+cost > d.budget {
+			if d.bound == "none" {
+				d.bound = "engine"
+			}
+			continue
+		}
+		if _, paid := room.paid[k]; !paid {
+			t, units := room.teams[k], plan.units(k)
+			used := room.used + int64(max(0, units-t.free))
+			if t.held == 0 && (used > room.entries || used*room.avgEntryBytes > room.bytes) {
+				if d.bound == "none" {
+					d.bound = "memory"
+				}
+				continue
+			}
+			room.used = used
+			t.free = max(0, t.free-units)
+			room.paid[k] = struct{}{}
 		}
 		d.used += cost
-		engineFit++
-	}
-	// #841 — THE MEASURING PROBE. The engine side cannot admit anything before a
-	// unit has been measured, and before #841 the base cohorts always measured
-	// one first. Once only the representatives a known requester matches are
-	// seeded there may be none (bench run 12: every user holds ≥2 bindings), and
-	// "admit nothing until measured" became "never seed a learned class". With
-	// nothing measured the newest class is admitted alone — one class's units,
-	// still under the memory side below — and the caller re-decides on the cost
-	// it measured.
-	if !measured && len(plan.order) > 0 {
-		engineFit = 1
-		d.probe = true
-	}
-	if memFit < 0 {
-		memFit = 0
-		var usedMem, usedEntries int64
-		for _, k := range plan.order {
-			var mem, entries int64
-			if !resident(k) {
-				u := int64(plan.wUnits[k] + plan.rUnits[k])
-				mem, entries = u*d.avgEntryBytes, u
-			}
-			if usedMem+mem > d.memHeadroom || usedEntries+entries > d.entryHeadroom {
-				break
-			}
-			usedMem += mem
-			usedEntries += entries
-			memFit++
-		}
-	}
-	d.memFit = memFit
-	n := engineFit
-	switch {
-	case memFit < engineFit:
-		n, d.bound = memFit, "memory"
-		d.probe = false
-		d.used = 0
-		for _, k := range plan.order[:n] {
-			d.used += time.Duration(plan.wUnits[k])*tW + time.Duration(plan.rUnits[k])*tR
-		}
-	case d.probe:
-		d.bound = "probe"
-	case engineFit < len(plan.order):
-		d.bound = "engine"
-	}
-	for _, k := range plan.order[:n] {
 		d.admitted[k] = struct{}{}
 		d.order = append(d.order, k)
+		// #841 — THE MEASURING PROBE. The engine side cannot judge anything before
+		// a unit has been measured, and before #841 the base cohorts always
+		// measured one first. Once only the representatives a known requester
+		// matches are seeded there may be none (bench run 12: every user holds ≥2
+		// bindings), and "admit nothing until measured" became "never seed a
+		// learned class". With nothing measured the first class that fits the
+		// memory side is admitted alone, and the caller re-decides on the cost it
+		// measured.
+		if !measured {
+			d.probe = true
+			d.bound = "probe"
+			break
+		}
 	}
 	// The readiness backstop: only the nav units that fit the time left before
 	// it seed pre-latch; a latch released by the backstop is a FAILED boot.
@@ -544,9 +668,9 @@ func decideLearnedAdmission(plan learnedPlan, preLatchBudget time.Duration, hasB
 		"prelatch_budget_us":    backstopUs,
 		"prelatch_classes":      len(d.preLatch),
 		"prelatch_nav_cost_us":  navUsed.Microseconds(),
-		"memory_headroom_bytes": d.memHeadroom,
-		"entry_headroom":        d.entryHeadroom,
-		"avg_entry_bytes":       d.avgEntryBytes,
+		"memory_headroom_bytes": room.bytes,
+		"entry_headroom":        room.entries,
+		"avg_entry_bytes":       room.avgEntryBytes,
 	})
 	if len(plan.order) == 0 {
 		return d
@@ -569,6 +693,7 @@ func decideLearnedAdmission(plan learnedPlan, preLatchBudget time.Duration, hasB
 
 func resetLearnedAdmissionForTest() {
 	learnedAdmitted.Store(nil)
+	learnedPrepared = map[string]*preparedCells{}
 }
 
 // ── per-pass learned seeding (called from seedScopeYielding) ────────────────
@@ -580,11 +705,12 @@ type learnedPass struct {
 	wUnits map[string]int
 	rUnits map[string]int
 	pop    map[string]int // #841: each class's known population
-	memFit int            // -1 until the pass's first decision measured the memory side
+	base   representativeUnits
+	room   *learnedRoom // nil until the pass's first decision measured it
 }
 
 func newLearnedPass() *learnedPass {
-	return &learnedPass{wUnits: map[string]int{}, rUnits: map[string]int{}, pop: map[string]int{}, memFit: -1}
+	return &learnedPass{wUnits: map[string]int{}, rUnits: map[string]int{}, pop: map[string]int{}, base: representativeUnits{}}
 }
 
 // splitLearned returns targets without the learned ones, and the learned ones.
@@ -599,27 +725,42 @@ func splitLearned(targets []seedTarget) (base, learned []seedTarget) {
 	return base, learned
 }
 
-func (lp *learnedPass) note(learned []seedTarget, isWidget bool) {
-	for _, c := range learned {
-		if isWidget {
-			lp.wUnits[learnedKey(c)]++
-		} else {
-			lp.rUnits[learnedKey(c)]++
+// note counts one seed's targets: a learned one under its class, any other under
+// its representative.
+func (lp *learnedPass) note(targets []seedTarget, isWidget bool) {
+	for _, c := range targets {
+		k := learnedKey(c)
+		if !c.Learned {
+			lp.base.add(k, c)
+			continue
 		}
-		lp.pop[learnedKey(c)] = c.Population
+		if isWidget {
+			lp.wUnits[k]++
+		} else {
+			lp.rUnits[k]++
+		}
+		lp.pop[k] = c.Population
 	}
 }
 
 // decide applies the bound to this pass (re-taken at each phase boundary, so
 // the RA phase uses the RA cost the base RA tail just measured).
 //
-// The memory side is measured once per pass (the first decision); later
-// decisions in the pass reuse it, so the cells the pass itself wrote are not
-// charged again.
+// The order and the room are taken once per pass, at the first decision: later
+// decisions ask in the same order (less whoever signed out since), and the cells
+// the pass itself wrote are not charged again.
 func (lp *learnedPass) decide(baseW, baseR int, preLatchBudget time.Duration, hasBackstop bool) learnedDecision {
-	d := decideLearnedAdmission(newLearnedPlan(lp.wUnits, lp.rUnits, lp.pop, baseW, baseR), preLatchBudget, hasBackstop, lp.memFit)
-	lp.memFit = d.memFit
-	return d
+	plan := newLearnedPlan(lp.wUnits, lp.rUnits, lp.pop, baseW, baseR)
+	plan.base = lp.base
+	if lp.room == nil {
+		lp.room = measureLearnedRoom(plan)
+	}
+	registered := keySetOf(plan.order)
+	plan.order = slices.DeleteFunc(slices.Clone(lp.room.order), func(k string) bool {
+		_, ok := registered[k]
+		return !ok
+	})
+	return decideLearnedAdmission(plan, preLatchBudget, hasBackstop, lp.room)
 }
 
 // navCost is one class's nav units at the measured widget cost (#442 re-check).
@@ -742,21 +883,24 @@ type residentLearnedPlan struct {
 func planFromResident(units []residentUnit) residentLearnedPlan {
 	wUnits, rUnits, pop := map[string]int{}, map[string]int{}, map[string]int{}
 	baseW, baseR := 0, 0
+	base := representativeUnits{}
 	rp := residentLearnedPlan{widgetReqs: map[string][]reseedRequest{}, raReqs: map[string][]reseedRequest{}}
 	for _, u := range units {
 		for _, c := range u.targets {
+			k := learnedKey(c)
+			if !c.Learned {
+				base.add(k, c)
+			}
 			switch {
 			case !c.Learned && u.isWidget:
 				baseW++
 			case !c.Learned:
 				baseR++
 			case u.isWidget:
-				k := learnedKey(c)
 				pop[k] = c.Population
 				wUnits[k]++
 				rp.widgetReqs[k] = append(rp.widgetReqs[k], u.request(c))
 			default:
-				k := learnedKey(c)
 				pop[k] = c.Population
 				rUnits[k]++
 				rp.raReqs[k] = append(rp.raReqs[k], u.request(c))
@@ -764,6 +908,7 @@ func planFromResident(units []residentUnit) residentLearnedPlan {
 		}
 	}
 	rp.plan = newLearnedPlan(wUnits, rUnits, pop, baseW, baseR)
+	rp.plan.base = base
 	return rp
 }
 
@@ -819,6 +964,7 @@ func rePrewarmLearnedClasses(ctx context.Context, deps rePrewarmDeps) error {
 	rp := planFromResident(units)
 	start := time.Now()
 	var reqs, reEnqueue []reseedRequest
+	var room *learnedRoom // nil until the representatives below are seeded
 	// run seeds one batch; after a cut every later batch is handed back whole.
 	run := func(batch []reseedRequest) {
 		reqs = append(reqs, batch...)
@@ -827,6 +973,7 @@ func rePrewarmLearnedClasses(ctx context.Context, deps rePrewarmDeps) error {
 			return
 		}
 		reEnqueue = reseedTargets(ctx, deps, batch)
+		room.reseeded(batch[:len(batch)-len(reEnqueue)])
 	}
 	learnedReqs := func(d learnedDecision, skip map[string]struct{}) []reseedRequest {
 		var out []reseedRequest
@@ -847,14 +994,15 @@ func rePrewarmLearnedClasses(ctx context.Context, deps rePrewarmDeps) error {
 	// the representative was not seeded while no known requester matched it.
 	// Its units are this class's cells: seed them first.
 	run(newlyMatchedBaseReqs(units, pending))
-	d := decideLearnedAdmission(rp.plan, 0, false, -1)
+	room = measureLearnedRoom(rp.plan)
+	d := decideLearnedAdmission(rp.plan, 0, false, room)
 	var probed map[string]struct{}
 	if d.probe {
 		// #841 — nothing measured yet: seed the probe class, then decide on the
 		// cost it measured.
 		run(learnedReqs(d, nil))
 		probed = keySetOf(d.order)
-		d = decideLearnedAdmission(rp.plan, 0, false, -1)
+		d = decideLearnedAdmission(rp.plan, 0, false, room)
 	}
 	run(learnedReqs(d, probed))
 	if ctx.Err() != nil || len(reEnqueue) > 0 {

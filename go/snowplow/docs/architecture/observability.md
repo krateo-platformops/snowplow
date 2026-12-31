@@ -808,7 +808,7 @@ Rules the mirror follows:
   `site` ∈ {restactions, widgets, seed, refresher}, `reason` ∈ {binding_set,
   rbac_subgen, no_identity}, `outcome` ∈ {group, hitter, evicted}, `class` ∈ {restactions, widgets,
   widgetContent, apistage, raFullList} (#378 re-mint), `stat` ∈
-  the learned-capacity inputs, `bound` ∈ {none, memory, engine}. No username,
+  the learned-capacity inputs, `bound` ∈ {none, memory, engine, probe}. No username,
   group or Secret name is ever an attribute. The drift, re-pick and re-mint
   counters emit their full closed sets (zeros included), so their series sets never grow
   with traffic.
@@ -828,7 +828,7 @@ Rules the mirror follows:
 | `snowplow_learned_classes_registered` / `_seeded` / `_unseeded_capacity` / `_nav_only` | gauge | learned identity classes (#262): in the registry, admitted with ≥1 distinct target, left out by the capacity bound, seeded nav-only at boot then dropped | `seeded` ≈ 0 on group-only RBAC clusters (a group-only member is not a distinct target) |
 | `snowplow_learned_classes_from_secrets` / `_secrets_unparseable` / `_secrets_stripped`, `snowplow_learned_clientconfig_secrets` | gauge | classes backed by a `*-clientconfig` Secret, Secrets no class could be read from (format drift), Secrets authn stripped of their expired credential (#1801: annotation `authn.krateo.io/credential-stripped-at` and no certificate; never counted unparseable), and every `*-clientconfig` Secret seen | **ALARM: `from_secrets == 0` while `clientconfig_secrets - secrets_stripped > 0`** (authn's certificate format moved); `secrets_stripped` alone is expected, not an alarm |
 | `snowplow_learned_classes_capacity{stat}` | gauge | the measured inputs of the last learned-class bound decision (booleans as 0/1) | informational |
-| `snowplow_learned_classes_capacity_bound{bound}` | gauge | 1 on the bound that limited the last decision, 0 on the others; no series before the first decision | informational |
+| `snowplow_learned_classes_capacity_bound{bound}` | gauge | 1 on the bound that kept out the first class not admitted in the last decision (none: all were admitted; probe: no unit cost was measured yet, one class was admitted alone), 0 on the others; no series before the first decision | informational |
 
 The parity arm is `TestC7_OTLP_EveryDerivedStatLeavesTheProcess` (each series
 driven to a distinct value through its production recorder, then read off the
