@@ -397,16 +397,14 @@ type learnedDecision struct {
 // (min of the L1 store's own budget and the adaptive admission ceiling), the
 // entry headroom, and the store's measured mean entry size.
 func learnedMemoryInputs() (memHeadroom, entryHeadroom, avgEntryBytes int64) {
-	store := cache.ResolvedCache()
-	maxEntries, maxBytes := store.Caps()
-	length, bytes := int64(store.Len()), store.Bytes()
-	memHeadroom = maxBytes - bytes
+	load := cache.ResolvedCache().Load() // the bodies and their dependency records (#1884)
+	memHeadroom = load.MaxBytes - load.Used()
 	if ceiling, unlimited := cache.AdmissionCeiling(); !unlimited && ceiling < memHeadroom {
 		memHeadroom = ceiling
 	}
-	entryHeadroom = int64(maxEntries) - length
-	if length > 0 {
-		avgEntryBytes = bytes / length
+	entryHeadroom = load.EntriesThatFit() - load.Entries
+	if load.Entries > 0 {
+		avgEntryBytes = load.MeanEntryBytes()
 	} else {
 		// Nothing measured in the store yet: the seed gate's per-unit estimate
 		// (calibrated, else its conservative-high code constant).

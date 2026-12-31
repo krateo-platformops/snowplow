@@ -75,8 +75,8 @@ func TestUAFCell_1651_PastThreeQuartersTTLIsKeptWarm(t *testing.T) {
 	Deps().Record(context.Background(), key, gvr, "team-a", "uaf-warm")
 	// #1724: with the cap gone (#1651) a UAF cell with a complete depSet is TRACKED
 	// and change-driven, so keep-warm skips it (see the _TrackedCellIsNotKeptWarm
-	// test below). This test holds the still-true case: an UNTRACKED UAF cell (an
-	// edge dropped at DEPS_MAX_RECORDS) keeps the keep-warm age rule.
+	// test below). This test holds the still-true case: an UNTRACKED UAF cell
+	// keeps the keep-warm age rule.
 	MarkKeyUntrackedForTest(key)
 	if _, ok := c.Get(key); !ok {
 		t.Fatal("precondition: the UAF cell (4 s left of 20 s) must HIT, which warms it")

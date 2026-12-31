@@ -384,8 +384,8 @@ func TestF4_262_BoundHolds_MemoryBindsFirst(t *testing.T) {
 		func() int64 {
 			store := cache.ResolvedCache()
 			avg := int64(1)
-			if n := int64(store.Len()); n > 0 {
-				avg = store.Bytes() / n
+			if mean := store.Load().MeanEntryBytes(); mean > 0 {
+				avg = mean
 			}
 			target := 2*unitsPerClass*avg + avg/2
 			return limit - limit/8 - target

@@ -4,7 +4,7 @@
 // of its bucket was evicted while the record was under way: the record finished in a
 // bucket the index no longer had, and no later change reached that answer (#1916).
 //
-// The first four tests stop a record at one point (depRecordHook) and let the other
+// The first tests stop a record at one point (depRecordHook) and let the other
 // goroutine's work happen there. The last two let many goroutines loose.
 
 package cache
@@ -95,80 +95,6 @@ func TestIssue1916_TheLastOtherHolderLeavesDuringARecord(t *testing.T) {
 			})
 		}
 	}
-}
-
-// TestIssue1916_ARecordTheCapRefusesTakesNobodyWithIt — the cap makes a record take its
-// key out again. The other record in the bucket is not finished yet and must keep it.
-func TestIssue1916_ARecordTheCapRefusesTakesNobodyWithIt(t *testing.T) {
-	ctx := context.Background()
-	d := newTestDepTracker(t, 1)
-	d.Record(ctx, "filler", gvr1916, "ns", "other")
-	entered, refused, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	fn := func(stage, key string) {
-		switch {
-		case stage == "capped" && key == "refused": // it made the bucket and has to leave it
-			d.RemoveL1Key("filler") // now there is room for one
-			go func() { defer close(done); d.Record(ctx, "accepted", gvr1916, "ns", "a") }()
-			<-entered
-		case stage == "entered" && key == "accepted":
-			close(entered)
-			<-refused
-		}
-	}
-	depRecordHook.Store(&fn)
-	t.Cleanup(func() { depRecordHook.Store(nil) })
-	d.Record(ctx, "refused", gvr1916, "ns", "a")
-	close(refused)
-	<-done
-	if n := d.Stats().RecordDroppedCap; n != 1 {
-		t.Fatalf("HARNESS: %d records refused, want 1", n)
-	}
-	if got := reached1916(d, "ns", "a"); !got["accepted"] || len(got) != 1 {
-		t.Fatalf("RED #1916: a record the cap refused removed the bucket another record was in: a change reaches %v, want only the accepted one", got)
-	}
-	books1916(t, d, 1)
-	if d.keyDepsComplete("refused") || !d.keyDepsComplete("accepted") {
-		t.Fatal("the refused answer must count as incomplete, the accepted one as complete")
-	}
-}
-
-// TestIssue1916_TheKeyIsStrippedWhileTheCapRefusesIt — the strip took the key and gave
-// its place back; the record must not give it back a second time.
-func TestIssue1916_TheKeyIsStrippedWhileTheCapRefusesIt(t *testing.T) {
-	ctx := context.Background()
-	d := newTestDepTracker(t, 1)
-	d.Record(ctx, "filler", gvr1916, "ns", "a") // the bucket's other holder
-	at1916(t, "capped", "k", func() {
-		d.RecordList(ctx, "k", gvr1916, "ns") // finds the key in place and notes the edge under it
-		d.RemoveL1Key("k")
-	})
-	d.RecordList(ctx, "k", gvr1916, "ns")
-	d.Record(ctx, "k", gvr1916, "ns", "a") // refused as well, in a bucket somebody holds
-	books1916(t, d, 1)
-	if got := reached1916(d, "ns", "a"); !got["filler"] || len(got) != 1 {
-		t.Fatalf("a change reaches %v, want only the filler", got)
-	}
-}
-
-// TestIssue1916_TheCapLeavesAFinishedRecordAlone — as above, and a second record of the
-// same dependency has gone in and finished since. It is not the refused one's to remove.
-func TestIssue1916_TheCapLeavesAFinishedRecordAlone(t *testing.T) {
-	ctx := context.Background()
-	d := newTestDepTracker(t, 1)
-	d.RecordList(ctx, "filler", gvr1916, "ns") // keeps the bucket alive, so all of it is about one bucket
-	passed := at1916(t, "capped", "k", func() {
-		d.RecordList(ctx, "k", gvr1916, "ns")
-		d.RemoveL1Key("k")
-		d.RecordList(ctx, "k", gvr1916, "ns") // the strip has made room for this one
-	})
-	d.RecordList(ctx, "k", gvr1916, "ns")
-	if passed.Load() != 1 {
-		t.Fatalf("HARNESS: %d records refused, want 1", passed.Load())
-	}
-	if got := reached1916(d, "ns", "a"); !got["k"] || !got["filler"] {
-		t.Errorf("RED #1916: a change reaches %v, want both", got)
-	}
-	books1916(t, d, 2)
 }
 
 // TestIssue1916_ANewBucketForgetsNoEvent — the event number of a bucket that died is

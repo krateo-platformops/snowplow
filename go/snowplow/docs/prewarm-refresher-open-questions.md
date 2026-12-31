@@ -75,7 +75,7 @@ timestamp: 2026-06-01T00:00:00Z
 ### #97 — resolve-per-identity
 
 - **O9. subject→bindings index.** `filterListByRBAC` is O(items × bindings) per LIST — costly at 50K objects. *Proposal:* precompute, per identity, the `matchedBindings` set once and reuse it across all per-item `EvaluateRBAC` calls. **State: open — strong recommend; dev follow-up, does not block flat prewarm.**
-- **O10. api-stage dep-edge cardinality vs `DEPS_MAX_RECORDS`.** N×M×per-object records may hit the 1M cap (silently drops). *Proposal:* meter `totalRecords`; re-size the cap; prefer LIST-dep granularity (one record each) over GET-deps where possible. **State: open — meter first. Related to Ship E (O6 sibling).**
+- **O10. api-stage dep-edge cardinality vs `DEPS_MAX_RECORDS`.** *Closed by #1884:* no record is dropped; the records count in the store's byte budget and a full store evicts whole entries.
 
 ### #99 — runtime refresher
 

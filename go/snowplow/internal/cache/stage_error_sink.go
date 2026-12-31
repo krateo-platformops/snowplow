@@ -43,12 +43,14 @@ type ctxKeyStageErrorSinkType struct{}
 var ctxKeyStageErrorSink = ctxKeyStageErrorSinkType{}
 
 // StageErrorSink counts stage errors observed during a refresh re-resolve
-// AND captures the FIRST stage error's name + message as a diagnostic
-// sample. Ship 0.30.254 / Task #301 (observability): the decline log
+// AND captures one stage error's name + message as a diagnostic
+// sample: the first that is not certain (BumpCertain), or, when all are, the first.
+// Ship 0.30.254 / Task #301 (observability): the decline log
 // previously surfaced only the count, so attributing a decline to its
 // failing stage required a cross-grep against the resolver's error lines
-// (two traces). The sample is captured once (first bump wins) so the
-// decline log can name the stage + error inline.
+// (two traces). The decline log names the stage + error of the sample inline: a
+// certain error alone declines nothing, so where another one exists, that is the
+// cause.
 //
 // Count is the load-bearing gate signal (Count()>0 declines the Put);
 // the sample is observability-only.
@@ -66,12 +68,13 @@ type StageErrorSink struct {
 }
 
 type stageErrSample struct {
-	stage  string
-	sample redact.UpstreamSample
+	stage   string
+	sample  redact.UpstreamSample
+	certain bool // recorded by BumpCertain
 }
 
-// Bump records one stage error: increments the count and, on the FIRST
-// bump only, stores the (stage, err) sample. nil-receiver-safe so the
+// Bump records one stage error: increments the count and offers the (stage, err)
+// sample (offerSample). nil-receiver-safe so the
 // request-path no-op (nil sink) callers can call it unconditionally.
 // Bump records snowplow's OWN text (a fixed message it decided). It is never an
 // upstream message: for one, BumpStatus or BumpErr, which record no text. The
@@ -102,6 +105,13 @@ func (s *StageErrorSink) BumpErr(stage string, err error) {
 	s.bump(stage, redact.ErrSample(err))
 }
 
+// BumpCertain records one stage error that is certain, one the caller also counts on
+// the PerIdentityForbiddenSink. It counts like any other; only the choice of the
+// sample tells them apart. The caller builds the sample with a redact constructor.
+func (s *StageErrorSink) BumpCertain(stage string, sample redact.UpstreamSample) {
+	s.record(&stageErrSample{stage: stage, sample: sample, certain: true})
+}
+
 // BumpDegraded records one stage error like Bump and marks the sink degraded: the
 // resolve's body was rendered from a stand-in for a failed input (#1697), never
 // from the input. Unlike a plain stage error it is never a denial-only store:
@@ -121,13 +131,28 @@ func (s *StageErrorSink) BumpDegraded(stage, own string) {
 func (s *StageErrorSink) Degraded() bool { return s != nil && s.degraded.Load() }
 
 func (s *StageErrorSink) bump(stage string, sample redact.UpstreamSample) {
-	smp := &stageErrSample{stage: stage, sample: sample}
+	s.record(&stageErrSample{stage: stage, sample: sample})
+}
+
+func (s *StageErrorSink) record(smp *stageErrSample) {
 	for cur := s; cur != nil; cur = cur.parent {
 		cur.count.Add(1)
-		// First-sample-wins via CAS from nil. Subsequent bumps leave the
-		// first sample intact (it's the most causally-relevant for the
-		// decline — later stages may fail as a consequence).
-		cur.sample.CompareAndSwap(nil, smp)
+		cur.offerSample(smp)
+	}
+}
+
+// offerSample keeps smp when there is no sample yet, or when smp is the first that
+// is not certain. Otherwise the earlier one stays: it's the most causally-relevant
+// for the decline, since later stages may fail as a consequence.
+func (s *StageErrorSink) offerSample(smp *stageErrSample) {
+	for {
+		held := s.sample.Load()
+		if held != nil && (smp.certain || !held.certain) {
+			return
+		}
+		if s.sample.CompareAndSwap(held, smp) {
+			return
+		}
 	}
 }
 
@@ -140,7 +165,7 @@ func (s *StageErrorSink) Count() int64 {
 	return s.count.Load()
 }
 
-// Sample returns the first recorded (stage, err) sample, or ("","") when
+// Sample returns the (stage, err) sample (offerSample says which), or ("","") when
 // none was recorded. nil-receiver-safe.
 func (s *StageErrorSink) Sample() (stage string, sample redact.UpstreamSample) {
 	if s == nil {

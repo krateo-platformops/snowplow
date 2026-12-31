@@ -21,7 +21,7 @@ func f1884Setup(t *testing.T, bound int, users ...string) *l1646Env {
 	env.lane.mu.Lock()
 	env.lane.admit = laneAdmissionInputsFn
 	env.lane.mu.Unlock()
-	if maxEntries, _ := cache.ResolvedCache().Caps(); maxEntries != bound {
+	if maxEntries := cache.ResolvedCache().Load().MaxEntries; maxEntries != int64(bound) {
 		t.Fatalf("PRECONDITION: a store of %d entries, got %d", bound, maxEntries)
 	}
 	return env
@@ -184,11 +184,12 @@ func TestLane1884_OnlyTheLaneMayDisplace(t *testing.T) {
 	restore := cache.SetAdmissionRuntimeSeamsForTest(func() int64 { return 1 << 60 }, func() int64 { return 0 })
 	t.Cleanup(restore)
 	f1884Fill(t, env, bound, "newbie")
-	_, maxBytes := cache.ResolvedCache().Caps()
+	load := cache.ResolvedCache().Load()
+	maxBytes := load.MaxBytes
 	if mem, entries, avg := laneStoreRoom(); mem != maxBytes || entries != bound || avg < 1 {
 		t.Fatalf("lane: mem=%d entries=%d avg=%d, want %d %d and at least 1", mem, entries, avg, maxBytes, bound)
 	}
-	if mem, entries, _ := learnedMemoryInputs(); mem != maxBytes-cache.ResolvedCache().Bytes() || entries != 0 {
+	if mem, entries, _ := learnedMemoryInputs(); mem != maxBytes-load.Used() || entries != 0 {
 		t.Fatalf("engine: mem=%d entries=%d on a full store", mem, entries)
 	}
 }

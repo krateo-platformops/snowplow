@@ -120,7 +120,7 @@ func depWatchInFlight(k depEventKey) bool {
 	w := depWatchSingleton()
 	w.maskMu.Lock()
 	_, masked := w.masks[k]
-	_, queued := w.queued[k]
+	_, queued := w.queued[k.gvr][k]
 	_, processing := w.processing[k]
 	w.maskMu.Unlock()
 	return masked || queued || processing

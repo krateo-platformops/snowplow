@@ -167,13 +167,13 @@ var (
 // memory: what the landing pages under way may fill together (#1884). avg is the
 // store's measured mean entry size.
 func laneStoreRoom() (mem, entries, avg int64) {
-	maxEntries, maxBytes := cache.ResolvedCache().Caps()
-	mem = maxBytes
+	load := cache.ResolvedCache().Load()
+	mem = load.MaxBytes
 	if ceiling, unlimited := cache.AdmissionCeiling(); !unlimited && ceiling < mem {
 		mem = ceiling
 	}
 	_, _, avg = learnedMemoryInputs()
-	return mem, int64(maxEntries), avg
+	return mem, load.EntriesThatFit(), avg
 }
 
 // laneWidth is how many units build at once, lane-wide: what the seed gate itself can

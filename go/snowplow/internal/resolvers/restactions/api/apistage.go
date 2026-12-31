@@ -859,7 +859,7 @@ func apistageContentServeAttempt(
 		// semantics make this a no-op for already-present edges — sub-µs
 		// hot-path cost per Deps.Record/RecordList doc.
 		if isList {
-			cache.Deps().RecordList(ctx, contentKey, gvr, ns)
+			cache.Deps().RecordOfStored(ctx, contentKey, gvr, ns, name)
 			// Fix #1 (1a) — stale-delete heal/re-touch
 			// (docs/rca-stale-delete-compositiondefinitions-informer-2026-06-25.md).
 			// A LIST served from this content HIT short-circuits BEFORE
@@ -901,7 +901,7 @@ func apistageContentServeAttempt(
 				rw.EnsureResourceTypeFor(ctx, gvr)
 			}
 		} else {
-			cache.Deps().Record(ctx, contentKey, gvr, ns, name)
+			cache.Deps().RecordOfStored(ctx, contentKey, gvr, ns, name)
 		}
 		log.Debug("apistage.content_hit",
 			slog.String("subsystem", "cache"),
@@ -976,11 +976,7 @@ func apistageContentServeAttempt(
 		if res.stored {
 			// The dep edge the leader Recorded on its accepted Put, on THIS reader's
 			// resolve sink, so its own cell's Put-check sees the coordinate (#375).
-			if isList {
-				cache.Deps().RecordList(ctx, contentKey, gvr, ns)
-			} else {
-				cache.Deps().Record(ctx, contentKey, gvr, ns, name)
-			}
+			cache.Deps().RecordOfStored(ctx, contentKey, gvr, ns, name)
 			entryRef = res.entry
 		}
 		noteFillOutcome(ctx, res.stored, servedAsOf)
@@ -1159,11 +1155,7 @@ func apistageContentServeAttempt(
 			// #189 — dep-Record + entryRef only on an accepted write: a refused
 			// PutIfGen stored no cell, so there is nothing to dep-track and no
 			// entry for the cohort-gate memo to attach to.
-			if isList {
-				cache.Deps().RecordList(ctx, contentKey, gvr, ns)
-			} else {
-				cache.Deps().Record(ctx, contentKey, gvr, ns, name)
-			}
+			cache.Deps().RecordOfStored(ctx, contentKey, gvr, ns, name)
 			entryRef = newEntry
 			log.Debug("apistage.content_store",
 				slog.String("subsystem", "cache"),

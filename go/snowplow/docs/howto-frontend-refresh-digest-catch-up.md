@@ -45,6 +45,10 @@ X-Snowplow-Refresh-Digest: v1.<32 lowercase hex>
   user (`status.resourcesRefs.items[].allowed`), so two users of the same key
   get different digests. That is intended: each tab is compared with what *its*
   `/call` would answer now.
+- It ends in `.old` when the answer said `X-Snowplow-Serve-Outcome: stale` because
+  nothing has been heard of a type it was made from. Echo it like any other digest:
+  that is how a stream opened later knows that this widget has to be told when it is
+  over.
 - It is stamped only together with `X-Snowplow-Refresh-Key`. No key means no
   digest.
 - It is listed in CORS `Access-Control-Expose-Headers`, so a cross-origin

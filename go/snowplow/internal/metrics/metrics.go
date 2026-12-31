@@ -725,8 +725,7 @@ func registerInstruments(m metric.Meter, build string) error {
 	// bridge. DELETE-driven invalidation lives here, and until 1.12.5 its
 	// counters went only into an INFO line the production LOG_LEVEL=warn
 	// discards — which is why #187 could not be answered from the live pod.
-	// Alert on stat=delete_worker_panics_total > 0 (an eviction was LOST)
-	// and on stat=dropped_cap > 0 (dep edges are being silently dropped).
+	// Alert on stat=delete_worker_panics_total > 0 (an eviction was LOST).
 	depsStats, err := m.Int64ObservableGauge(
 		"snowplow_deps",
 		metric.WithDescription("Dependency-tracker and informer-bridge counters, labelled by stat: dep-record occupancy, evict/dirty-mark totals, and the DELETE eviction worker's queue depth, inline-fallback and panic counts."))
@@ -788,7 +787,7 @@ func registerInstruments(m metric.Meter, build string) error {
 	// informer-fallthrough-not-synced cell.
 	informerServable, err := m.Int64ObservableGauge(
 		"snowplow_informer_servable",
-		metric.WithDescription("Informer counts by state (registered/synced/servable/watch_broken/confirmed). watch_broken > 0 is the stale-delete latch. secrets_watch_broken is 1 while the in-memory credential lookup is off after a watch error; that informer is not in the other counts."))
+		metric.WithDescription("Informer counts by state (registered/synced/servable/watch_broken/confirmed/watch_quiet). watch_broken > 0 is the stale-delete latch. watch_quiet > 0: that many watches which send periodic signs have given nothing for more than 75 s, and the answers made from their types say stale. secrets_watch_broken is 1 while the in-memory credential lookup is off after a watch error; that informer is not in the other counts."))
 	if err != nil {
 		return err
 	}
@@ -1159,6 +1158,7 @@ func registerInstruments(m metric.Meter, build string) error {
 			"servable":     servableN,
 			"watch_broken": brokenN,
 			"confirmed":    confirmedN,
+			"watch_quiet":  len(cache.QuietWatches()),
 
 			"secrets_watch_broken": secretsBroken,
 		} {
@@ -1536,7 +1536,7 @@ func registerListNarrowInstruments(m metric.Meter) error {
 // described can never be set.
 func registerDenialOnlyInstruments(m metric.Meter) error {
 	denialOnly, err := m.Int64ObservableCounter("snowplow_resolved_cache_denial_only_put_total",
-		metric.WithDescription("Resolved RESTAction / widget results Put although they carried stage errors, because EVERY stage error was a per-identity definite answer (snowplow's re-gate deny, the apiserver's 403 on the requester's own dial, or a watched named object's NotFound under continueOnError, #1080), by site: call_ra, call_widget, refresher, seed (#681). The cell is keyed per identity class exactly like any other; its error bodies are identity-free."))
+		metric.WithDescription("Resolved RESTAction / widget results Put although they carried stage errors, because EVERY stage error was a per-identity definite answer (snowplow's re-gate deny, the apiserver's 403 on the requester's own dial, or a watched named object's NotFound under continueOnError, #1080) or a read under continueOnError that snowplow itself did not send because its rendered path is invalid (InvalidPath, or an unrendered template), by site: call_ra, call_widget, refresher, seed (#681). The cell is keyed per identity class exactly like any other; its error bodies are identity-free."))
 	if err != nil {
 		return err
 	}
@@ -1659,7 +1659,7 @@ func registerPrewarmPassInstruments(m metric.Meter) error {
 		return err
 	}
 	declinedRetired, err := m.Int64ObservableCounter("snowplow_prewarm_declined_external_retired_total",
-		metric.WithDescription("Declined-external marks retired, by reason (closed set): nil_mark, served_cell_changed, deps_moved, ra_unread_at_mark, ra_unreadable, ra_changed, endpoint_secret_changed (re-checked at a skip consult), put_unmark (an L1 Put of the key), gone (the widget or RESTAction was deleted), config_redrive (a config-vars redrive cleared the set), widget_changed (the discovery walk re-read the walked widget at another uid/resourceVersion, #643 PR-B2). A reason climbing with skip_declined_external_total staying low means marks retire every pass and the re-dials are back (#643)."))
+		metric.WithDescription("Declined-external marks retired, by reason (closed set): nil_mark, served_cell_changed, deps_moved, ra_unread_at_mark, ra_unreadable, ra_changed, endpoint_secret_changed (re-checked at a skip consult), put_unmark (an L1 Put of the key), gone (the widget or RESTAction was deleted), config_redrive (a config-vars redrive cleared the set), widget_changed (the discovery walk re-read the walked widget at another uid/resourceVersion, #643 PR-B2), rights_changed (no identity derives the key any more, #1884). A reason climbing with skip_declined_external_total staying low means marks retire every pass and the re-dials are back (#643)."))
 	if err != nil {
 		return err
 	}

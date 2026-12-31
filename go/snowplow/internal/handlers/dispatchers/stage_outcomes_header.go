@@ -21,9 +21,11 @@
 // WHICH CELLS CAN HOLD OUTCOMES. Storage is decided by the shared Put-gate
 // verdict (cache.PutGateVerdict), unchanged by #1319 and identical for every
 // class: a result whose resolve recorded a stage error is not stored unless
-// every error is a per-identity denial (#681 DenialOnly: Forbidden, a definite
-// NotFoundForRequester). So a stored cell's outcomes are one of two kinds:
-//   - the denials of the binding-set class it is keyed by;
+// every error is certain (#681 DenialOnly: Forbidden, a definite
+// NotFoundForRequester, a read not sent because of its path). So a stored cell's
+// outcomes are one of two kinds:
+//   - those certain failures, the denials being of the binding-set class it is
+//     keyed by;
 //   - an aborted resolve's (api.abortedResolve: the resolve-level Aborted row
 //     plus every stage NotRun). The stage graph could not be ordered, or there
 //     was no identity or client config. No stage ran, so no stage error was

@@ -28,15 +28,16 @@
 //
 // #1116 — the same rule holds for a READ stage's refused item (InvalidPath,
 // TemplateError; the NotSent catch-all stays write-only): a body built around
-// a read that was never made is not the stage's answer, so it fails the stage
-// and is never stored, as any per-item stage error is. Each refused read is
+// a read that was never made is not the stage's answer, so it fails the stage:
+// the answer says so in its outcomes and under the errorKey, stored or not. It is
+// stored only if the refusal is certain (refusalIsCertain). Each refused read is
 // counted by resolve work class (refused_read_metrics.go) and a read stage's
 // refusals are logged at WARN once per stage (failRefusedItems).
 //
 // Each refused item is one failure (an iterator write with one refused item of
 // three sends the other two and FAILS), recorded the way every stage failure is:
 // the error under the stage's errorKey, the stage-error sink bumped (no Put
-// accepts the result), the outcome, and — without continueOnError — the
+// accepts the result, unless every error is certain), the outcome, and — without continueOnError — the
 // resolve's StageFailure (#709), so a /call whose filter cannot produce a value
 // answers with the code instead of a body built from nothing.
 //
@@ -56,6 +57,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -67,6 +69,7 @@ import (
 	"github.com/krateo-platformops/plumbing/http/response"
 	"github.com/krateo-platformops/plumbing/ptr"
 	templates "github.com/krateo-platformops/snowplow/apis/templates/v1"
+	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/support/audit"
 )
 
@@ -106,14 +109,38 @@ func undialledWriteCode(reason string) int {
 	return http.StatusInternalServerError
 }
 
+// refusalIsCertain reports whether the same inputs always refuse this item again, so
+// that an answer with the refusal may be stored like any other
+// (cache.PerIdentityForbiddenSink). All of it must hold:
+//
+//   - the stage reads, and declares continueOnError: a failure of it is an expected
+//     outcome. A write is never stored;
+//   - it targets this cluster (provCtx, runStage). The endpoint of any other stage comes
+//     from an endpointRef Secret, on which the answer has no dependency;
+//   - what was refused is the RENDERED PATH, which is a function of the definition,
+//     the extras (in the key) and the earlier stages' outputs (their reads have
+//     dependencies, and a failed one its own stage error). A jq error is left out:
+//     its class doesn't tell what the filter ran into, and a program can raise one
+//     from a value that is new at each run (now).
+func refusalIsCertain(provCtx context.Context, apiCall *templates.API, sr skipReason) bool {
+	if isWriteVerb(apiCall.Verb) || !ptr.Deref(apiCall.ContinueOnError, false) || !targetsOwnCluster(provCtx) {
+		return false
+	}
+	switch sr.class {
+	case reasonEmptyInterp, reasonPathValueRefused, reasonPathNotAsServed, reasonUnrenderedTemplate:
+		return true
+	}
+	return false
+}
+
 // failRefusedItems records one failure per refused item of a stage (the plan's
 // skips), write or read. #1116: a READ item a guard refused used to stay
 // silent (no outcome, no errorKey), so nothing told the caller the stage's
 // value was missing; before #1116 a caller-supplied extras key could even
 // stand in for it unseen. Now it is the same failure a refused write is: the
 // reason (InvalidPath / TemplateError), the errorKey record, the stage-error
-// sink (no Put stores a body built around the missing read, as for every
-// per-item stage error), and the StageFailure without continueOnError.
+// sink (a Put stores a body built around the missing read only if the refusal is
+// certain, refusalIsCertain), and the StageFailure without continueOnError.
 //
 // LOG VOLUME. A refused write is a WARN per item, as #1112 ruled: each is an
 // action that did not happen. A refused read is counted per item
@@ -122,14 +149,14 @@ func undialledWriteCode(reason string) int {
 // background resolve that refuses reads routinely, shows in the counter, not
 // as one WARN line per item. Runs on the stage-loop goroutine before any
 // worker exists, so dict needs no lock.
-func (r *resolveRun) failRefusedItems(id string, apiCall *templates.API, ep *endpoints.Endpoint, skips []skippedOption) {
+func (r *resolveRun) failRefusedItems(provCtx context.Context, id string, apiCall *templates.API, ep *endpoints.Endpoint, skips []skippedOption) {
 	if len(skips) == 0 {
 		return
 	}
 	refused := map[string]int{} // the denial's reason: how many items it refused
 	for _, sk := range skips {
 		reason, why := undialledWriteCause(sk.reason)
-		r.failUndialledWrite(id, apiCall, reason, why)
+		r.failUndialledWrite(id, apiCall, reason, why, refusalIsCertain(provCtx, apiCall, sk.reason))
 		if d := undialledDenial(reason); d != "" {
 			refused[d]++
 		}
@@ -177,14 +204,15 @@ func (r *resolveRun) failUnsentWrites(sc *stageCtx) {
 	if !isWriteVerb(sc.apiCall.Verb) || sc.sent.Load() >= int64(len(sc.calls)) || r.outcomes.failed(sc.id) {
 		return
 	}
-	r.failUndialledWrite(sc.id, sc.apiCall, StageReasonNotSent, "it was not sent and recorded no other failure")
+	r.failUndialledWrite(sc.id, sc.apiCall, StageReasonNotSent, "it was not sent and recorded no other failure", false)
 }
 
 // failUndialledWrite records the failure of one item, of a write or a read
 // stage, that was not sent. The message names the stage's class ("write
 // stage" / "read stage"), the stage, the verb and the cause only. A write item
 // is logged here; a read stage's refusals are logged once by failRefusedItems.
-func (r *resolveRun) failUndialledWrite(id string, apiCall *templates.API, reason, why string) {
+// certain (refusalIsCertain) only decides how the stage error is counted.
+func (r *resolveRun) failUndialledWrite(id string, apiCall *templates.API, reason, why string, certain bool) {
 	verb := ptr.Deref(apiCall.Verb, http.MethodGet)
 	code := undialledWriteCode(reason)
 	class := "write"
@@ -197,8 +225,14 @@ func (r *resolveRun) failUndialledWrite(id string, apiCall *templates.API, reaso
 		"kind": "Status", "apiVersion": "v1", "status": "Failure",
 		"code": code, "reason": reason, "message": msg,
 	})
-	r.taintNarrow() // #603 PR-2 — a failed stage narrows nothing
-	r.stageErrSink.Bump(id, msg)
+	if certain {
+		r.taintNarrow() // #603 PR-2 — a failed stage narrows nothing
+		r.stageErrSink.BumpCertain(id, ownSample(msg).sample())
+		cache.PerIdentityForbiddenSinkFromContext(r.ctx).BumpRefused()
+	} else {
+		r.taintNarrow() // #603 PR-2
+		r.stageErrSink.Bump(id, msg)
+	}
 	r.outcomes.fail(id, reason)
 	if !ptr.Deref(apiCall.ContinueOnError, false) {
 		r.noteFailureForNotServed(nil) // #1858 F6: a refusal is not a candidate

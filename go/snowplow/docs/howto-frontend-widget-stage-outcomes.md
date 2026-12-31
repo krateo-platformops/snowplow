@@ -154,14 +154,21 @@ know the code yet treats it as "cut / failed", which is what it shows today.
   on the cell and replayed: a hit answers exactly what its cold resolve
   answered. This also holds when the RESTAction output came from a stored
   full list (a paginated widget) or from the seed memo.
-- **What can be stored.** Storage did not change: the same Put gate decides it
+- **What can be stored.** The same Put gate decides it
   for every class. It refuses a result whose resolve recorded a stage error,
-  unless every error was a per-identity denial (#681: `Forbidden`, or the
-  definite `NotFoundForRequester` of #1080) or a type that is not installed
-  (`NotInstalled`, #1882). Two kinds of incomplete answer pass it, so a
+  unless every error was certain: a per-identity denial (#681: `Forbidden`, or the
+  definite `NotFoundForRequester` of #1080), a type that is not installed
+  (`NotInstalled`, #1882), or a read that snowplow did not send because of its
+  path (below). Three kinds of incomplete answer pass it, so a
   hit's header lists one of them:
   - **per-identity denials** (`Forbidden`, `NotFoundForRequester` rows). The answer is
     correct and repeatable for everyone who shares the cell's RBAC class;
+  - **reads with an invalid path** (`InvalidPath`, or `TemplateError` for an
+    unrendered `${...}`), on a stage with `continueOnError` and no `endpointRef`. The
+    path follows from the definition and from what the earlier stages read, so the
+    answer stays the same until one of them changes, and that change refreshes the
+    cell. If an earlier stage failed for a while, that failure is not certain, and
+    nothing is stored. A jq error is never certain;
   - **a resolve that ran no stage** (`Aborted` and one `NotRun` row per
     stage). Its stages cannot be ordered (a `dependsOn` naming no stage, a
     cycle), or it had no identity or no client configuration. Nothing ran, so

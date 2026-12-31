@@ -47,6 +47,16 @@
 // same `get` verdict, so the same answer; the recorded body is one canonical,
 // identity-free NotFound Status built from the coordinates.
 //
+// A READ SNOWPLOW ITSELF DID NOT SEND IS CERTAIN TOO. A guard refused the item's
+// rendered path (api/undialled_write.go refusalIsCertain): the refusal follows from
+// the definition, from the extras, which the key folds, and from what the earlier
+// stages read, which have their own dependency records. The same inputs refuse it
+// again, and a change of any of them refreshes the cell. If an earlier stage
+// failed for a while, and the path is invalid only because its value is missing,
+// that stage recorded its own stage error, which is not certain, so the counts
+// differ and the result is declined. It has its own count (refused): it is about
+// the path, not about the requester's rights.
+//
 // Everything else (timeouts, 5xx, any other 404, decode / jq, iterator, the
 // branch-E SA refusal, a genuine external touch) keeps declining exactly as
 // before.
@@ -57,6 +67,9 @@
 // where the per-user apiserver dial lives — so it is counted again here
 // (external), and GenuineExternal subtracts it: an own-credential apiserver 403
 // is not an external touch.
+//
+// A refused read is counted in refused, at the site of its stage-error bump. It has
+// no external part: nothing was dialled.
 //
 // WHERE IT IS READ. DenialOnly is the ONE Put predicate for the /call RA and
 // widget gates, the refresher, the cohort seed and (#684) the apiref raFullList
@@ -88,13 +101,16 @@ type ctxKeyPerIdentityForbiddenSinkType struct{}
 
 var ctxKeyPerIdentityForbiddenSink = ctxKeyPerIdentityForbiddenSinkType{}
 
-// PerIdentityForbiddenSink counts a resolve's per-identity definite stage
-// errors — forbidden (F1, F2) and, since #1080, a named object's NotFound (N1,
-// N2) — (stage) and, of those, the ones whose dial also bumped the
-// ExternalTouchedSink (external — F2, N1). nil-receiver-safe throughout.
+// PerIdentityForbiddenSink counts a resolve's certain stage errors, those the
+// same inputs always give again: the per-identity definite ones — forbidden (F1,
+// F2) and, since #1080, a named object's NotFound (N1, N2) — (stage) and, of
+// those, the ones whose dial also bumped the ExternalTouchedSink (external — F2,
+// N1); and, apart from them, the reads snowplow did not send because of their
+// path (refused). nil-receiver-safe throughout.
 type PerIdentityForbiddenSink struct {
 	stage    atomic.Int64
 	external atomic.Int64
+	refused  atomic.Int64
 	// parent is the enclosing resolve's sink when this is a CHILD sink
 	// (WithChildPutGateSinks, #684); every bump is forwarded to it.
 	parent *PerIdentityForbiddenSink
@@ -115,7 +131,27 @@ func (s *PerIdentityForbiddenSink) BumpExternal() {
 	}
 }
 
-// Stage returns the per-identity forbidden stage-error count.
+// BumpRefused records one read item that snowplow did not send, for a reason that
+// the same inputs always give again (api refusalIsCertain).
+func (s *PerIdentityForbiddenSink) BumpRefused() {
+	for cur := s; cur != nil; cur = cur.parent {
+		cur.refused.Add(1)
+	}
+}
+
+// Refused returns the count of BumpRefused.
+func (s *PerIdentityForbiddenSink) Refused() int64 {
+	if s == nil {
+		return 0
+	}
+	return s.refused.Load()
+}
+
+// Certain returns how many stage errors were certain, of either kind: the number
+// DenialOnly compares with all of them.
+func (s *PerIdentityForbiddenSink) Certain() int64 { return s.Stage() + s.Refused() }
+
+// Stage returns the count of per-identity definite stage errors (F1, F2, N1, N2).
 func (s *PerIdentityForbiddenSink) Stage() int64 {
 	if s == nil {
 		return 0
@@ -196,13 +232,22 @@ func GenuineExternal(ext *ExternalTouchedSink, f *PerIdentityForbiddenSink) int6
 }
 
 // DenialOnly reports whether a resolve whose stage-error sink is non-empty may
-// still be Put: every stage error was a per-identity definite answer (a
-// forbidden, or #1080 a named object's NotFound), no genuine
-// external endpoint was touched, and the cell's class is identity-bound (a
+// still be Put: every stage error was certain (a per-identity definite answer: a
+// forbidden, or #1080 a named object's NotFound; or a read snowplow did not send
+// because of its path), no genuine external endpoint was touched, and the cell's
+// class is identity-bound (a
 // shared identity-free shell must never hold one requester's denial).
+//
+// In a RESTAction's full list a refused read is not certain: its key and its refresh
+// leave the page out (extrasMinusSlice), so a path can be invalid there and valid in
+// the request.
 func DenialOnly(stage *StageErrorSink, f *PerIdentityForbiddenSink, ext *ExternalTouchedSink, class string) bool {
 	n := stage.Count()
-	return n > 0 && !stage.Degraded() && n == f.Stage() && GenuineExternal(ext, f) == 0 && !IsIdentityFreeClass(class)
+	certain := f.Certain()
+	if class == CacheEntryClassRAFullList {
+		certain = f.Stage()
+	}
+	return n > 0 && !stage.Degraded() && n == certain && GenuineExternal(ext, f) == 0 && !IsIdentityFreeClass(class)
 }
 
 // WatchedAbsent reports whether the process watcher is authoritative for gvr

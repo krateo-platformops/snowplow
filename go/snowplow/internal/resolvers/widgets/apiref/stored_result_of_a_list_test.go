@@ -312,7 +312,7 @@ func TestStoredResultOfAList_S4_AsMuchIsReusedAsBefore(t *testing.T) {
 // A list that is too large for the store is never kept, so nothing can be looked up when
 // what was cut from it is judged: its objects alone decide. Two changes in a row: each time
 // one widget resolves the new list, the other one reuses its page, and both come to rest.
-// The widgets are pinned, or the attempt to store the list would put them out.
+// The widgets are pinned, so that the list is the only one that finds no room.
 //
 // With no list to cut from, Resolve runs the RESTAction itself. Its one step asks another
 // RESTAction, and the test answers for that one, with the rows and what they depend on.

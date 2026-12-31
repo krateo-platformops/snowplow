@@ -7,8 +7,7 @@
 //	FU1 — reconcile_sampled_total publishes Sampled and reconcile_probed_total
 //	      publishes Probed (arch N2: 2000cba published Probed under the
 //	      sampled name and had no probed key).
-//	FU2 — an ABSENT entry with NO self dep edge (its Record dropped at
-//	      DEPS_MAX_RECORDS — dropped_cap) is counted under
+//	FU2 — an ABSENT entry with NO self dep edge is counted under
 //	      reconcile_skipped_no_edge_total, NOT as divergence, on every pass;
 //	      the edged sibling is divergent exactly once and evicted (arch N5:
 //	      on 2000cba the no-edge entry pinned divergence non-zero forever).
@@ -96,10 +95,7 @@ func fu2Strand(t *testing.T, rw *ResourceWatcher, dyn dynamic.Interface, gvr sch
 }
 
 func TestIssue1126_C3_FU2_NoEdgeEntryIsCountedApartAndNeverPinsDivergence(t *testing.T) {
-	// A tracker that holds exactly ONE edge: the second Record is dropped
-	// at the cap through the production path (dropped_cap moves), which is
-	// how a no-edge entry comes to exist on a real cluster.
-	t.Setenv(envDepsMaxRecords, "1")
+	// The second entry is stored without a record of its own object.
 	c3Setup(t)
 	store := newResolvedCache(100, 1<<20, time.Hour)
 	Deps().SetStore(store)
@@ -108,9 +104,9 @@ func TestIssue1126_C3_FU2_NoEdgeEntryIsCountedApartAndNeverPinsDivergence(t *tes
 	createObj(t, rw, dyn, gvr, "demo-system", "flex-x", "x")
 	createObj(t, rw, dyn, gvr, "demo-system", "flex-z", "z")
 	c3Put(store, "L1_flex-x", gvr, "demo-system", "flex-x") // edge recorded
-	c3Put(store, "L1_flex-z", gvr, "demo-system", "flex-z") // Record DROPPED at the cap: no edge
-	if s := Deps().Stats(); s.RecordDroppedCap != 1 || s.RecordTotal != 1 {
-		t.Fatalf("premise: dropped_cap=%d record_total=%d, want 1/1 — the cap did not drop the second edge", s.RecordDroppedCap, s.RecordTotal)
+	store.put("L1_flex-z", &ResolvedEntry{RawJSON: []byte(`{"k":"L1_flex-z"}`), Inputs: widgetInputs(gvr, "demo-system", "flex-z")})
+	if s := Deps().Stats(); s.RecordTotal != 1 {
+		t.Fatalf("premise: record_total=%d, want 1", s.RecordTotal)
 	}
 	fu2Strand(t, rw, dyn, gvr, store, []string{"flex-x", "flex-z"}, []string{"L1_flex-x", "L1_flex-z"})
 	before := Deps().Stats().EvictDeleteTotal
@@ -121,9 +117,9 @@ func TestIssue1126_C3_FU2_NoEdgeEntryIsCountedApartAndNeverPinsDivergence(t *tes
 		t.Fatalf("FU2: sampled=%d probed=%d, want 2/2", rep.Sampled, rep.Probed)
 	}
 	if rep.Divergent != 1 {
-		t.Fatalf("RED: divergent=%d, want 1 — the no-edge entry L1_flex-z (dropped_cap) is counted as divergence "+
+		t.Fatalf("RED: divergent=%d, want 1 — the no-edge entry L1_flex-z is counted as divergence "+
 			"although the worker cannot evict it (arch N5): reconcile_divergence_total will stay non-zero "+
-			"forever and the observability.md alert fires on a dropped_cap, not on a lost DELETE", rep.Divergent)
+			"forever and the observability.md alert fires on a missing record, not on a lost DELETE", rep.Divergent)
 	}
 	if len(rep.Entries) != 1 || rep.Entries[0].Name != "flex-x" {
 		t.Fatalf("FU2: divergent rows %+v, want exactly the edged flex-x", rep.Entries)
@@ -131,7 +127,7 @@ func TestIssue1126_C3_FU2_NoEdgeEntryIsCountedApartAndNeverPinsDivergence(t *tes
 	stats := DepsStatsByStat()
 	skipped, ok := stats["reconcile_skipped_no_edge_total"]
 	if !ok {
-		t.Fatalf("RED: snowplow_deps has no reconcile_skipped_no_edge_total key — the dropped_cap case has no "+
+		t.Fatalf("RED: snowplow_deps has no reconcile_skipped_no_edge_total key — this case has no "+
 			"counter of its own (arch N5). Keys: %v", stats)
 	}
 	if skipped != 1 || stats["reconcile_divergence_total"] != 1 {

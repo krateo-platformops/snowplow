@@ -9,14 +9,14 @@
 //	    Record (content cells, apistage.go) and Record then Put (resolver cells)
 //	EC2 Σ by_entry_class == dirty_mark_total, and the unregistered guard
 //	EC3 an edge whose cell is gone (or never stored) is "unknown", not dropped
-//	EC4 a busy store lock defers the class to the next store; never blocks
+//	EC4 a Record never waits for the store lock, and the class is there already
 //	EC5 the type path attributes too
 //	EC6 behaviour identity: the marked/evicted sets do not depend on the class
 //
 // Named mutations each turns RED (run by hand, recorded in the PR body):
 //
 //	M1 drop the class note in putCoreLocked      → EC1 record-then-put RED
-//	M2 drop the depSet peek in recordInternal    → EC1 put-then-record RED
+//	M2 let noteStored skip a key without a set   → EC1 put-then-record RED
 //	M3 count entry class over `matched` (incl. evicted) instead of marked → EC2 RED
 //	M4 drop the forward-edge CAS (ds never on the edge) → EC1 RED (all unknown)
 package cache
@@ -144,9 +144,9 @@ func TestPR0_EntryClass_DeleteCountsMarkedNotEvicted(t *testing.T) {
 	}
 }
 
-// EC4 — a busy store mutex never blocks a Record: the class is simply not
-// learned, and the next accepted store of the key fills it.
-func TestPR0_EntryClass_BusyStoreLockDefersNeverBlocks(t *testing.T) {
+// EC4 — a busy store mutex never blocks a Record, and the class of a stored key is
+// known before its first record: the store's write noted it.
+func TestPR0_EntryClass_BusyStoreLockNeverBlocks(t *testing.T) {
 	// #1233: this test writes the store under a complete snapshot.
 	CompleteRBACSnapshotForTest(t)
 	d, store := ecTracker(t)
@@ -163,18 +163,13 @@ func TestPR0_EntryClass_BusyStoreLockDefersNeverBlocks(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		store.mu.Unlock()
-		t.Fatal("RecordList blocked on the store mutex — the class peek must try-lock")
+		t.Fatal("RecordList blocked on the store mutex — a record must not take it")
 	}
 	store.mu.Unlock()
 
 	d.OnObjectEvent(gvr, "ns", "x", objExists)
-	if got := d.dirtyMarkByEntryClassSnapshot(); got[dmEntryClassUnknown] != 1 {
-		t.Fatalf("after a busy peek: unknown=%d, want 1 — snapshot=%v", got[dmEntryClassUnknown], got)
-	}
-	store.put("L1-busy", ecEntry(CacheEntryClassApistage, "own"))
-	d.OnObjectEvent(gvr, "ns", "x", objExists)
 	if got := d.dirtyMarkByEntryClassSnapshot(); got[CacheEntryClassApistage] != 1 {
-		t.Fatalf("after the next store: apistage=%d, want 1 — snapshot=%v", got[CacheEntryClassApistage], got)
+		t.Fatalf("apistage=%d, want 1 — snapshot=%v", got[CacheEntryClassApistage], got)
 	}
 }
 
@@ -189,7 +184,8 @@ func TestPR0_EntryClass_RelearnedAfterStrip(t *testing.T) {
 	store.put("L1-w", ecEntry("widgets", "own"))
 	d.RecordList(ctx, "L1-w", gvr, "ns")
 	d.RemoveL1Key("L1-w")
-	d.RecordList(ctx, "L1-w", gvr, "ns") // depSet recreated; peek relearns from the resident entry
+	d.RecordList(ctx, "L1-w", gvr, "ns")
+	store.put("L1-w", ecEntry("widgets", "own")) // the write that follows the resolve
 	d.OnObjectEvent(gvr, "ns", "x", objExists)
 	if got := d.dirtyMarkByEntryClassSnapshot(); got["widgets"] != 1 {
 		t.Fatalf("widgets=%d, want 1 — snapshot=%v", got["widgets"], got)
@@ -217,33 +213,6 @@ func TestPR0_EntryClass_TypePath(t *testing.T) {
 	}
 	if s, total := ecSum(got), d.dirtyMarkTotal.Load(); s != total {
 		t.Fatalf("Σ=%d != total=%d", s, total)
-	}
-}
-
-// EC7 — the create-time peek (which takes the customer-facing c.mu) runs once
-// per NEW depSet: a refresh-style re-Put and the idempotent HIT re-record
-// (apistage.go) never re-peek. #564 removed a per-mark c.mu acquisition; this
-// pins that the class plumbing did not put a per-refresh one back.
-//
-// SCOPE: "once per depSet", driven through store.Put. It does NOT prove that
-// the production refresher's replace path never strips and re-records a key
-// (which would recreate the depSet and re-peek); that rests on the strip
-// living only in the delete primitive (F6a), which is INFERRED, not pinned here.
-func TestPR0_EntryClass_PeekOncePerDepSetNotPerRefresh(t *testing.T) {
-	// #1233: this test writes the store under a complete snapshot.
-	CompleteRBACSnapshotForTest(t)
-	d, store := ecTracker(t)
-	gvr := gvrCompositions()
-	ctx := context.Background()
-	store.put("L1-c", ecEntry(CacheEntryClassApistage, "own"))
-	d.RecordList(ctx, "L1-c", gvr, "ns")
-	for i := 0; i < 3; i++ {
-		store.put("L1-c", ecEntry(CacheEntryClassApistage, "own")) // refresh re-Put (replace in place)
-		d.RecordList(ctx, "L1-c", gvr, "ns")                       // HIT re-record (idempotent)
-		d.Record(ctx, "L1-c", gvr, "ns", "named"+itoa(i))          // a NEW edge on the SAME depSet
-	}
-	if a, l := d.classPeekAttempts.Load(), d.classPeekLearned.Load(); a != 1 || l != 1 {
-		t.Fatalf("class peeks attempted=%d learned=%d, want 1/1 (once per new depSet)", a, l)
 	}
 }
 

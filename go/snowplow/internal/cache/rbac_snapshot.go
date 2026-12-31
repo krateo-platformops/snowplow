@@ -430,6 +430,7 @@ func runRBACRebuildLoop(rw *ResourceWatcher) {
 			(*h)() // after the release, before the re-check. Tests only.
 		}
 		if !rbacRebuildDirty.Load() {
+			liveWatchSigns.Load().rightsPublished() // a silence may be over (watch_signs.go)
 			return
 		}
 		if panicBackoff > 0 {

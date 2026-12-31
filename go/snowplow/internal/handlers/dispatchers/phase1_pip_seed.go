@@ -1420,7 +1420,7 @@ func seedOneRestactionAt(ctx context.Context, ref templatesv1.ObjectReference, p
 	defer classifyShadowSeedResolve(resCtx)
 	// #643 PR-B — name the unit so a declined-external mark records the
 	// RESTAction it retires on (uid/RV re-check, GONE).
-	resCtx = withDeclineUnit(resCtx, declineUnit{ra: raObjectRef(ref.Namespace, ref.Name)})
+	resCtx = withDeclineUnit(resCtx, declineUnit{ra: raObjectRef(ref.Namespace, ref.Name), inputs: inputs})
 
 	// Resolve + encode + GTTL-gate + Put TAIL (via the seedRestactionResolveAndPutFn
 	// seam — prod default is seedRestactionResolveAndPutProd). The #113 templated-
@@ -1837,7 +1837,7 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	// #643 PR-B — name the unit (the widget + its apiRef RESTAction) so a
 	// declined-external mark records what it retires on.
 	{
-		u := declineUnit{widget: cache.DepKey{GVR: e.GVR, Namespace: w.GetNamespace(), Name: w.GetName()}}
+		u := declineUnit{widget: cache.DepKey{GVR: e.GVR, Namespace: w.GetNamespace(), Name: w.GetName()}, inputs: inputs}
 		if ref, err := widgets.GetApiRef(w.Object); err == nil {
 			u.ra = raObjectRef(ref.Namespace, ref.Name)
 		}
@@ -2216,7 +2216,7 @@ func declineSeedPutOnError(ctx context.Context, class, target, key string, verdi
 	if verdict.Permanent() {
 		markDeclinedExternal(ctx, key)
 	}
-	// #681 G — a result whose ONLY stage errors are per-identity forbidden is
+	// #681 G — a result whose ONLY stage errors are certain is
 	// seeded (shared DenialOnly predicate): first visit warm.
 	if verdict.Store() {
 		if verdict.DenialOnly() {

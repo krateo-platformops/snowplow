@@ -21,12 +21,11 @@
 //     namespace ADD already converges to 16/16 calls within 3 s — no
 //     ADD-handler scope at this tag.
 //
-// Bounded: a single int cap (DEPS_MAX_RECORDS, default 1 000 000 forward
-// records). Reaching the cap causes new Record calls to be silently
-// dropped (cache stays correct via the time-to-live outer net) and the
-// summary log emits a one-shot WARN. The cap is intentionally
-// conservative — at ~100k L1 entries × ~10 inner-call edges each, the
-// expected steady state sits at ~1M records.
+// Bounded through the store: a record belongs to a cached entry and leaves with
+// it, and its memory counts in the store's byte budget (register_weight.go). When
+// the budget is used up the store evicts whole entries; a record is never dropped,
+// so an entry in the store has all its records. DEPS_MAX_RECORDS is an optional
+// upper limit on the records of stored entries, enforced the same way; unset: none.
 //
 // Concurrency: forward + reverse indexes are both sync.Map. Per-bucket
 // L1-key sets are also sync.Map[l1Key]struct{}. No global mutex — every
@@ -501,9 +500,9 @@ func RefreshTriggerHas(ctx context.Context, gvr schema.GroupVersionResource) boo
 
 // Dependency env knobs.
 const (
+	// envDepsMaxRecords is an optional limit on the records of stored entries. Unset
+	// or 0: no limit of its own, the store's byte budget decides.
 	envDepsMaxRecords = "DEPS_MAX_RECORDS"
-
-	defaultDepsMaxRecords int64 = 1_000_000
 
 	// listWildcard is the sentinel Name value indicating list-scope.
 	// Picked as "*" to mirror the plan's prose ("name=*"). Real K8s
@@ -581,13 +580,11 @@ type depGenSink struct {
 	// recordInternal appends to the child AND every ancestor, so the outer resolve's
 	// Put-check still sees every dep its nested content reads recorded.
 	parent *depGenSink
-	// edgeDropped (#1724) — an edge of THIS resolve's key was dropped at
-	// DEPS_MAX_RECORDS (recordInternal's cap branch), or can never be marked: the
+	// edgeDropped (#1724) — an edge of THIS resolve's key can never be marked: the
 	// type is a version its CRD dropped, and nobody watches it (#1921,
-	// refuseUnservedVersion). The Put this resolve makes
-	// copies it onto the entry (putPreamble), so the entry is untracked for its
-	// whole life whatever became of the tracker-side marker. Owned by the resolve:
-	// it dies with the sink.
+	// refuseUnservedVersion). The Put this resolve makes copies it onto the entry
+	// (putPreamble), so the entry is untracked for its whole life. Owned by the
+	// resolve: it dies with the sink.
 	edgeDropped atomic.Bool
 	// seen dedups deps (a resolve re-Records the same coordinate many times, and every
 	// Record is appended to each ancestor sink). Lazily initialised under mu.
@@ -776,25 +773,25 @@ func observeDepGenRemark(l1Key, reason string) {
 // depSet is the DepKey set stored under a reverse l1Key index entry.
 // Same shape as keySet — sync.Map + count.
 type depSet struct {
-	deps  sync.Map // DepKey -> struct{}, *edgeInterest or *edgeNarrow (deps_list_interest.go)
+	deps sync.Map // DepKey -> struct{}, *edgeInterest or *edgeNarrow (deps_list_interest.go)
+	// count is the number of edges, with depSetStored set while the store holds the
+	// key's entry and weighs it (register_weight.go). One word, so that an edge added
+	// while the entry is stored or removed is counted for the store exactly once.
 	count atomic.Int64
 	// class is the key's CacheEntryClass (#479 1b / #603 PR-0), learned from
-	// the store: by a try-lock peek when this depSet is created and by the
-	// store's class note on every accepted store of the key. A key's class is
+	// the store on every accepted store of the key (noteStored). A key's class is
 	// folded into the key hash (ComputeKey), so it can never change for a key —
 	// a stale depSet pointer on a forward edge still names the right class.
 	// Holds a dmEntryClassIndex; 0 (the zero value) = not learned (yet), and
 	// the mark is then attributed "unknown".
 	classIdx atomic.Uint32
-	// incomplete (#1724) — at least one edge of this key was DROPPED at
-	// DEPS_MAX_RECORDS (recordInternal's cap branch). The key's dependency set
-	// is then not the whole of what its body read, so nothing can promise that
-	// every input change reaches it: the entry is UNTRACKED and keeps the TTL
-	// and max-entry-age bounds (EntryTracked). A drop is always remembered, even
-	// for a key with no edge yet (the cap branch creates the set), so a key whose
-	// first edge was dropped cannot become tracked by a later edge. Dies with
-	// the set (RemoveL1Key).
-	incomplete atomic.Bool
+	// untrackedForTest makes the key's entry untracked (MarkKeyUntrackedForTest).
+	// Production never sets it.
+	untrackedForTest atomic.Bool
+	// dropped — edges of an earlier answer were taken out of this set
+	// (dropForeignEdges). A build that recorded under the key looks for each of its
+	// edges at its write from then on (reassertOwnEdges).
+	dropped atomic.Bool
 	// gone (#1916) — the set is out of the reverse index and its edges are being
 	// taken out of their buckets (RemoveL1Key). Set before that walk starts, so an
 	// edge added to a set that is not gone yet is seen by the walk (addEdge).
@@ -842,13 +839,6 @@ type DepTracker struct {
 	forward sync.Map
 	// reverse: l1Key -> *depSet
 	reverse sync.Map
-
-	// #603 PR-0 — create-time class peeks (tryPeekEntryClass) attempted, and
-	// those that learned a class. Test-visible only (no expvar/OTLP): they pin
-	// that the peek, which takes the customer-facing c.mu, runs once per NEW
-	// depSet and not once per refresh (#564).
-	classPeekAttempts atomic.Uint64
-	classPeekLearned  atomic.Uint64
 
 	// captures is the edge-3 serve-seam dep-capture registry (issue #277 + the
 	// C2 carrier): l1Key -> *captureSlot. recordInternal taps every OPEN buffer
@@ -903,9 +893,12 @@ type DepTracker struct {
 	// (gone_type.go), gvr -> struct{}. Bounded like gvrLastTypeBump.
 	goneTypes sync.Map
 
-	// totalRecords is the global record count — bounded by maxRecords.
-	totalRecords atomic.Int64
-	maxRecords   int64
+	// totalRecords is the global record count. storedRecords is the part of it that
+	// belongs to entries the store holds and weighs (register_weight.go); maxRecords
+	// is the optional limit on that part, 0: none.
+	totalRecords  atomic.Int64
+	storedRecords atomic.Int64
+	maxRecords    int64
 
 	// coordinates is the number of live buckets in the forward index, i.e.
 	// DISTINCT dependency coordinates (GVR, namespace, name). #239.
@@ -930,16 +923,13 @@ type DepTracker struct {
 	// ranging the forward map: a sync.Map walk over 90K+ edges on every OTLP
 	// collection is not a cost a gauge should carry.
 	//
-	// EXACT ACROSS THE CAP ROLLBACK (#242). A Record that hits the record cap
-	// takes its key out of the bucket and gives its place back; the last place
-	// given back removes the bucket and undoes the coordinates.Add(1)
-	// (leaveBucket). So an empty keySet is never left behind and `coordinates`
-	// counts only live buckets, whatever dropped_cap is.
+	// EXACT (#242). The last key that leaves a bucket removes the bucket and undoes
+	// the coordinates.Add(1) (leaveBucket). So an empty keySet is never left behind
+	// and `coordinates` counts only live buckets.
 	coordinates atomic.Int64
 
 	// Falsifier counters (atomic; safe to read without holding anything).
 	recordTotal        atomic.Uint64
-	recordDroppedCap   atomic.Uint64
 	recordDroppedNoKey atomic.Uint64 // O15: Record*/WithL1KeyContext with empty l1Key
 	evictDeleteTotal   atomic.Uint64 // L1 self-representation evictions (OnDelete ONLY — the H1 live discriminator)
 	evictSelfGoneTotal atomic.Uint64 // 1.12.5 #187: evictions from a confirmed self-object 404 (EvictSelfGone)
@@ -974,11 +964,6 @@ type DepTracker struct {
 	// drill-down. recordDirtyMarks is the SINGLE writer of dirtyMarkTotal AND
 	// the buckets, so Σ buckets == dirtyMarkTotal by construction.
 	dmAttr *dmAttribution
-
-	// One-shot WARN flag for cap reached. We only want to log once
-	// (process lifetime) so the log file doesn't fill with the same
-	// line every record under steady-state pressure.
-	capWarned atomic.Bool
 
 	// store is the L1 resolved-output cache instance OnDelete evicts
 	// from. Wired by SetDepTrackerStore; nil-safe (lookups still
@@ -1038,16 +1023,13 @@ var (
 func Deps() *DepTracker {
 	depsOnce.Do(func() {
 		depsInstance = newDepTracker(
-			int64BytesFromEnv(envDepsMaxRecords, defaultDepsMaxRecords),
+			int64BytesFromEnv(envDepsMaxRecords, 0),
 		)
 	})
 	return depsInstance
 }
 
 func newDepTracker(maxRecords int64) *DepTracker {
-	if maxRecords <= 0 {
-		maxRecords = defaultDepsMaxRecords
-	}
 	return &DepTracker{
 		maxRecords: maxRecords,
 		dmAttr:     newDMAttribution(),
@@ -1078,17 +1060,7 @@ func (d *DepTracker) SetStore(s *ResolvedCacheStore) {
 	// single production call site is resolved.go's, with a real store.
 	if s != nil {
 		s.setDepStripHook(d.RemoveL1Key)
-		s.setEntryClassHook(d.noteEntryClass)
-	}
-}
-
-// noteEntryClass is the store's class note (#479 1b / #603 PR-0): record the
-// class of a just-stored key on its depSet, when the key has edges. Lock-free
-// (one sync.Map Load); called under the store mutex, so it must never call
-// back into the store.
-func (d *DepTracker) noteEntryClass(l1Key, class string) {
-	if dsI, ok := d.reverse.Load(l1Key); ok {
-		dsI.(*depSet).setEntryClass(class)
+		s.setRegisterHooks(registerHooks{noteStored: d.noteStored, stored: d.storedRegister, recordsOf: d.recordsOf})
 	}
 }
 
@@ -1118,9 +1090,8 @@ func (d *DepTracker) SetRefreshHook(fn func(l1Key string, triggerGVR schema.Grou
 // arguments are no-ops after the first. Sub-microsecond hot-path cost: a few
 // sync.Map operations and atomics, no lock of our own on the bucket.
 //
-// When the global record cap is reached, the call is silently dropped
-// (counter `record_dropped_cap_total` increments). The first cap-hit
-// also emits a one-shot WARN log line.
+// A record is never dropped: what is full is the store, and it evicts whole
+// entries at its next write (register_weight.go).
 func (d *DepTracker) Record(ctx context.Context, l1Key string, gvr schema.GroupVersionResource, namespace, name string) {
 	if d == nil {
 		return
@@ -1164,16 +1135,16 @@ func (d *DepTracker) RecordList(ctx context.Context, l1Key string, gvr schema.Gr
 	d.recordInternal(ctx, l1Key, DepKey{GVR: gvr, Namespace: namespace, Name: listWildcard})
 }
 
-// recordInternal is the shared body of Record + RecordList. Idempotent;
-// honours the global cap.
+// recordInternal is the shared body of Record + RecordList. Idempotent.
 func (d *DepTracker) recordInternal(ctx context.Context, l1Key string, dk DepKey) {
 	d.recordInternalMode(ctx, l1Key, dk, recordPlain)
 }
 
 // recordInternalMode is recordInternal with the #603 PR-2 interest mode. The
 // mode decides ONLY the reverse-index value of a list edge (deps_list_interest.go):
-// the forward index, the dedup, the cap and every counter are the same for both.
-func (d *DepTracker) recordInternalMode(ctx context.Context, l1Key string, dk DepKey, mode recordMode) {
+// the forward index, the dedup and every counter are the same for both. added reports
+// that the key did not have the edge yet.
+func (d *DepTracker) recordInternalMode(ctx context.Context, l1Key string, dk DepKey, mode recordMode) (added bool) {
 	// #375 (option c) — append the recorded dep to the per-resolve sink (installed at
 	// resolve ENTRY via WithDepGenSink), gated like the capture tap below. The accepted-
 	// Put check (remarkIfDepsMoved) compares each recorded dep's bucket lastBumpSeq to
@@ -1241,71 +1212,23 @@ func (d *DepTracker) recordInternalMode(ctx context.Context, l1Key string, dk De
 				ownSink.ownStripped.Store(true)
 			}
 		}
-		return // already recorded — idempotent no-op
+		return false // already recorded — idempotent no-op
 	}
 	fireDepRecordHook("entered", l1Key)
-	// At this point we are committing a NEW edge. Bound-check first.
-	if d.totalRecords.Load() >= d.maxRecords {
-		// Cap reached — take the key out of the bucket again and give its place
-		// back; that removes the bucket if nobody else is in it (#242).
-		// In the rare race where the cap moves between the load and the
-		// add, we accept the off-by-one (worst case 1 extra record).
-		fireDepRecordHook("capped", l1Key)
-		if ks.keys.CompareAndDelete(l1Key, struct{}{}) {
-			d.leaveBucket(dk, ks)
-		} else {
-			// A strip of l1Key took the key out first. It gave the place back and
-			// counted a record out that was never counted in. (A key found here now
-			// belongs to another record, finished since, and stays.)
-			d.totalRecords.Add(1)
-		}
-		d.recordDroppedCap.Add(1)
-		// #1724 — a drop is ALWAYS remembered for the key, whether or not it has
-		// an edge yet: a key whose FIRST edge was dropped and that records a later
-		// one (once a slot frees) must not read as tracked with a lost edge. The
-		// set is created here if needed and dies with the key (RemoveL1Key); for a
-		// key that is never stored the reaper walk sweeps it (sweepDroppedMarkers),
-		// and the resolve's own sink has already carried the mark to the entry.
-		dsI, _ := d.reverse.LoadOrStore(l1Key, &depSet{})
-		dsI.(*depSet).incomplete.Store(true)
-		for s := depGenSinkFromContext(ctx); s != nil; s = s.parent {
-			if s.key == l1Key {
-				s.edgeDropped.Store(true) // the entry this resolve Puts carries the mark itself
-			}
-		}
-		if d.capWarned.CompareAndSwap(false, true) {
-			slog.WarnContext(ctx, "deps.record.cap_reached",
-				slog.String("subsystem", "cache"),
-				slog.Int64("max_records", d.maxRecords),
-				slog.String("hint", "subsequent records will be dropped; an entry that loses an edge is UNTRACKED and keeps the TTL and max entry age (#1724), counted on untracked_incomplete_resident"),
-			)
-		}
-		return
-	}
 	d.totalRecords.Add(1)
 	d.recordTotal.Add(1)
 
 	// Reverse: l1Key -> *depSet[DepKey]
-	ds, created := d.addEdge(ks, l1Key, dk, mode, ownSink)
+	ds := d.addEdge(ks, l1Key, dk, mode, ownSink)
 	// #479 1b / #603 PR-0 — carry the key's depSet on the forward edge, so the
 	// mark loop reads the entry class off the edge it already ranges. A CAS from
 	// the placeholder only: if RemoveL1Key dropped the edge in between, nothing
-	// is resurrected. A depSet created HERE learns the class from a resident
-	// entry (content cells record AFTER their Put, so no class note reached
-	// them); a busy store lock just defers that to the next store's note.
+	// is resurrected. The class itself comes from the store's write (noteStored),
+	// which makes the depSet of a key that records only after it.
 	if !ks.keys.CompareAndSwap(l1Key, struct{}{}, ds) && ownSink != nil {
 		ownSink.ownStripped.Store(true) // #1916: ds may be younger than that strip and not show it
 	}
-	if created {
-		d.storeMu.RLock()
-		store := d.store
-		d.storeMu.RUnlock()
-		d.classPeekAttempts.Add(1)
-		if class := store.tryPeekEntryClass(l1Key); class != "" {
-			d.classPeekLearned.Add(1)
-			ds.setEntryClass(class)
-		}
-	}
+	return true
 }
 
 // enterBucket puts l1Key into dk's bucket. held reports that the key was in it
@@ -1350,8 +1273,8 @@ func (d *DepTracker) enterBucket(dk DepKey, l1Key string) (ks *keySet, edge any,
 	}
 }
 
-// addEdge puts dk into l1Key's edge set and returns the set; created reports that
-// this call made it. ks is dk's bucket, with the key in it.
+// addEdge puts dk into l1Key's edge set and returns the set. ks is dk's bucket, with
+// the key in it.
 //
 // A strip may take the set away meanwhile and be past dk already. The key would then
 // stay in the bucket with no set that names the edge, and nothing would ever take it
@@ -1359,24 +1282,24 @@ func (d *DepTracker) enterBucket(dk DepKey, l1Key string) (ks *keySet, edge any,
 // it and the key is out of the bucket. Every repeat needs another strip of this key.
 // own learns every set, so the write knows that a strip came by and checks its edges:
 // the strip may still take this one.
-func (d *DepTracker) addEdge(ks *keySet, l1Key string, dk DepKey, mode recordMode, own *depGenSink) (ds *depSet, created bool) {
+func (d *DepTracker) addEdge(ks *keySet, l1Key string, dk DepKey, mode recordMode, own *depGenSink) *depSet {
 	for {
-		dsI, loaded := d.reverse.LoadOrStore(l1Key, &depSet{})
-		ds, created = dsI.(*depSet), !loaded
+		dsI, _ := d.reverse.LoadOrStore(l1Key, &depSet{})
+		ds := dsI.(*depSet)
 		fireDepRecordHook("set", l1Key)
 		if v, had := ds.deps.LoadOrStore(dk, initialEdgeValue(dk, mode)); had {
 			noteReRecord(ds, v, dk, mode)
 		} else {
-			ds.count.Add(1)
+			d.storedRecords.Add(ds.countEdge())
 		}
 		if own != nil {
 			own.noteOwnDepSet(ds) // #890: the key's edge-set identity this resolve recorded into
 		}
 		if !ds.gone.Load() {
-			return ds, created
+			return ds
 		}
 		if _, in := ks.keys.Load(l1Key); !in {
-			return ds, created
+			return ds
 		}
 	}
 }
@@ -1403,9 +1326,9 @@ func (d *DepTracker) dropDeadBucket(dk DepKey, ks *keySet) {
 
 // depRecordHook is a test seam (nil in production), fired where another goroutine
 // can come between two steps of a record: "published" (a new bucket is in the index,
-// without its floor), "loaded" (a bucket is loaded, the key not in it), "entered"
-// (the key is in, the record not finished) and "capped" (the cap refused the record),
-// none of them for an edge the key holds already; "set" (the key's edge set is picked
+// without its floor), "loaded" (a bucket is loaded, the key not in it) and "entered"
+// (the key is in, the record not finished), none of them for an edge the key holds
+// already; "set" (the key's edge set is picked
 // up, the edge not in it); and in a strip: "removed" (the key's edge set is out of the
 // index) and "stripped" (it is marked gone as well, its edges are still in the buckets).
 var depRecordHook atomic.Pointer[func(stage, l1Key string)]
@@ -1489,7 +1412,7 @@ func (d *DepTracker) reassertOwnEdges(ctx context.Context, key string) {
 		if ownDS != nil && !s.ownStripped.Load() && !reassertAlwaysCheckForBench.Load() {
 			// The common case: no strip touched key since this resolve recorded
 			// under it iff its edge set is still the one the resolve recorded into.
-			if cur, ok := d.reverse.Load(key); ok && cur.(*depSet) == ownDS {
+			if cur, ok := d.reverse.Load(key); ok && cur.(*depSet) == ownDS && !ownDS.dropped.Load() {
 				return
 			}
 		}
@@ -1505,7 +1428,6 @@ func (d *DepTracker) reassertOwnEdges(ctx context.Context, key string) {
 			if !d.hasExactEdge(key, dk) {
 				// No ctx: the resolve's sink already holds dk, and the remark /
 				// capture bookkeeping a ctx would drive belongs to the original record.
-				// log-ctx-waiver: detached: the resolve's sink already holds dk, so this reassert stays off the context
 				d.recordInternalMode(context.Background(), key, dk, recordPlain)
 				d.reassertedEdgesTotal.Add(1)
 			}
@@ -1616,10 +1538,10 @@ var reassertAlwaysCheckForBench atomic.Bool
 // hasEdges reports whether the tracker still holds edges recorded under l1Key —
 // true from the key's first Record until RemoveL1Key, which the resolved cache
 // calls when it evicts or deletes the key (#883: the memo's liveness test for
-// the L1 keys an entry serves).
+// the L1 keys an entry serves). A stored key without a record has a set and no edge.
 func (d *DepTracker) hasEdges(l1Key string) bool {
-	_, ok := d.reverse.Load(l1Key)
-	return ok
+	dsI, ok := d.reverse.Load(l1Key)
+	return ok && dsI.(*depSet).edges() > 0
 }
 
 // hasBucket reports whether dk has a forward bucket — i.e. whether
@@ -2068,7 +1990,7 @@ func (d *DepTracker) ensureInformer(ctx context.Context, gvr schema.GroupVersion
 	rw.EnsureResourceTypeFor(ctx, gvr)
 }
 
-// RangeEdges calls fn for each l1Key in the reverse index with a snapshot of
+// RangeEdges calls fn for each l1Key with an edge in the reverse index, with a snapshot of
 // its edges, until fn returns false. Lock-free (sync.Map.Range over the reverse
 // index + each key's depSet). Read-only — the /debug/deps diagnostic's scan
 // primitive. The CALLER bounds how many keys it inspects (the diagnostic caps
@@ -2084,11 +2006,14 @@ func (d *DepTracker) RangeEdges(fn func(l1Key string, edges []DepKey) bool) {
 			edges = append(edges, dk.(DepKey))
 			return true
 		})
+		if len(edges) == 0 {
+			return true
+		}
 		return fn(k.(string), edges)
 	})
 }
 
-// RangeKeys calls fn for each l1Key in the reverse index, until fn returns
+// RangeKeys calls fn for each l1Key with an edge in the reverse index, until fn returns
 // false. Lock-free; unlike RangeEdges it does NOT materialize each key's edge
 // slice, so a scan that needs only the key (e.g. the /debug/deps stale-risk
 // filter) pays no per-key allocation. Read-only. The CALLER bounds how many
@@ -2097,8 +2022,8 @@ func (d *DepTracker) RangeKeys(fn func(l1Key string) bool) {
 	if d == nil {
 		return
 	}
-	d.reverse.Range(func(k, _ any) bool {
-		return fn(k.(string))
+	d.reverse.Range(func(k, v any) bool {
+		return v.(*depSet).edges() == 0 || fn(k.(string))
 	})
 }
 
@@ -2123,30 +2048,8 @@ func (d *DepTracker) EdgesUnder(l1Key string) []DepKey {
 	return out
 }
 
-// sweepDroppedMarkers removes the drop marks of keys that have no resident
-// entry and no edge: a drop for a key that is never stored must not leave a
-// permanent record (#1724). A key whose entry is resident keeps its mark until
-// RemoveL1Key; a resolve that drops an edge BEFORE its Put is covered by the sink
-// flag the entry copies (putPreamble), so sweeping its marker cannot untrack it.
-//
-// release is the store's releaseUnstored: it strips a key with no cell, under the store
-// lock. The lock is what makes this safe (#1916): a resolve may have picked the set up
-// for a new edge just now, and its write, which checks that its edges are all there,
-// must come after the whole strip or before it, never in the middle.
-func (d *DepTracker) sweepDroppedMarkers(release func(l1Key string)) {
-	if d == nil {
-		return
-	}
-	d.reverse.Range(func(k, v any) bool {
-		if ds := v.(*depSet); ds.count.Load() == 0 && ds.incomplete.Load() {
-			release(k.(string))
-		}
-		return true
-	})
-}
-
 // keyDepsComplete reports whether l1Key has a recorded dependency set with at
-// least one edge and no edge dropped at the record cap (#1724). It is the
+// least one edge (#1724). It is the
 // dependency half of EntryTracked. Lock-free (one sync.Map load).
 func (d *DepTracker) keyDepsComplete(l1Key string) bool {
 	if d == nil || l1Key == "" {
@@ -2157,17 +2060,7 @@ func (d *DepTracker) keyDepsComplete(l1Key string) bool {
 		return false
 	}
 	ds := dsI.(*depSet)
-	return ds.count.Load() > 0 && !ds.incomplete.Load()
-}
-
-// keyDepsIncomplete reports whether an edge of l1Key was dropped at the record
-// cap (#1724). Lock-free.
-func (d *DepTracker) keyDepsIncomplete(l1Key string) bool {
-	if d == nil || l1Key == "" {
-		return false
-	}
-	dsI, ok := d.reverse.Load(l1Key)
-	return ok && dsI.(*depSet).incomplete.Load()
+	return ds.edges() > 0 && !ds.untrackedForTest.Load()
 }
 
 // keyDepsMovedSince reports whether any JUDGEABLE dependency of l1Key moved on
@@ -2208,7 +2101,7 @@ func (d *DepTracker) keyDepsMovedSince(l1Key string, seq uint64) bool {
 // deliberately the SAME lookup OnObjectEvent uses, not a one-bucket probe,
 // so a change to how Record derives its coordinate cannot silently turn
 // evictable entries into no-edge ones (arch N10 minor). An entry with no
-// edge (its Record was dropped at DEPS_MAX_RECORDS — dropped_cap) is
+// edge (its resolve recorded none for its own object) is
 // dirty-markable by nothing and evictable by nothing but its TTL; the
 // reconcile audit (1.12.6 C3) counts such entries apart from divergence
 // because submitting their coordinate would evict nothing. Lock-free
@@ -2957,6 +2850,7 @@ func (d *DepTracker) RemoveL1Key(l1Key string) {
 	ds := dsI.(*depSet)
 	fireDepRecordHook("removed", l1Key)
 	ds.gone.Store(true) // before the walk: see addEdge
+	d.storedRecords.Add(-ds.unmarkStored())
 	fireDepRecordHook("stripped", l1Key)
 	ds.deps.Range(func(k, _ any) bool {
 		dk := k.(DepKey)
@@ -2969,20 +2863,21 @@ func (d *DepTracker) RemoveL1Key(l1Key string) {
 		}
 		return true
 	})
-	d.removeL1Total.Add(1)
+	if ds.edges() > 0 {
+		d.removeL1Total.Add(1)
+	}
 }
 
 // DepStats is a snapshot of the falsifier counters. All numbers are
 // atomic and may drift by a single call between fields.
 type DepStats struct {
 	TotalRecords int64
-	MaxRecords   int64
+	MaxRecords   int64 // the optional limit on those of stored entries, 0: none
 	// Coordinates is the distinct-dependency-coordinate count (#239). Read it
 	// against TotalRecords — the RATIO is the fan-out multiplier and neither
 	// number means anything alone.
 	Coordinates        int64
 	RecordTotal        uint64
-	RecordDroppedCap   uint64
 	RecordDroppedNoKey uint64 // O15: empty-l1Key Record*/WithL1KeyContext
 	EvictDeleteTotal   uint64 // self-representation evictions from an informer DELETE only
 	EvictSelfGoneTotal uint64 // 1.12.5 #187: evictions from a confirmed self-object 404
@@ -3008,7 +2903,6 @@ func (d *DepTracker) Stats() DepStats {
 		MaxRecords:                   d.maxRecords,
 		Coordinates:                  d.coordinates.Load(),
 		RecordTotal:                  d.recordTotal.Load(),
-		RecordDroppedCap:             d.recordDroppedCap.Load(),
 		RecordDroppedNoKey:           d.recordDroppedNoKey.Load(),
 		EvictDeleteTotal:             d.evictDeleteTotal.Load(),
 		EvictSelfGoneTotal:           d.evictSelfGoneTotal.Load(),

@@ -118,7 +118,11 @@ func (r *resolveRun) recordNotInstalled(ctx context.Context, dictMu *sync.Mutex,
 		redact.PathAttr("path", call.Path),
 		slog.String("dispatch", "not-installed"),
 		slog.String("err", text))
-	r.recordItemErrorAs(StageReasonNotInstalled, dictMu, itemErrs, id, i, call.ErrorKey, value, ownSample(text), itemErr)
+	bump := ownSample(text)
+	if itemErr == nil {
+		bump = bump.asCertain()
+	}
+	r.recordItemErrorAs(StageReasonNotInstalled, dictMu, itemErrs, id, i, call.ErrorKey, value, bump, itemErr)
 	if itemErr == nil {
 		notePerIdentityForbidden(r.ctx, false)
 	}

@@ -2,8 +2,8 @@
 // count per read item a dial guard refused (undialled_write.go
 // failUndialledWrite), by the #871 work class of the resolve that refused it.
 //
-// WHY BY CLASS. A refused read is a stage failure: the body around it is not
-// stored. A keep-warm or seed resolve that refuses reads routinely (a
+// WHY BY CLASS. A refused read is a stage failure: the body around it is stored
+// only if the refusal is certain (refusalIsCertain). A keep-warm or seed resolve that refuses reads routinely (a
 // templated path with an extras key it does not have) builds no cell any real
 // request reads, which is its own finding; a customer resolve that refuses
 // reads is a misconfigured page. The class tells the two apart on 057 and in

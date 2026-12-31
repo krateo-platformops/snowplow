@@ -237,8 +237,12 @@ Content-Type: application/json
       read".
     - Without `continueOnError` it is the resolve's failure, as for a write:
       when the `filter` cannot produce a value, `/call` answers 400.
-    - With `continueOnError` the body is served with the failure in the
-      outcomes. It is not stored, so the next `/call` resolves again.
+    - With `continueOnError` the body is served with the failure in the outcomes.
+      On a stage with no `endpointRef`, a refused path (`InvalidPath`, or an
+      unrendered `${...}`) gives the same answer until the definition or the data
+      that the earlier stages read changes. So the body may be stored, and a cached
+      answer has the same outcomes. A body with any other refused read is not stored:
+      the next `/call` resolves again.
     - The remaining valid items of an iterator read are still sent.
     - `NotSent` stays write-only.
   - **A refused destination is a failure (#1131).** A stage whose endpoint
@@ -271,7 +275,8 @@ Content-Type: application/json
   - Since #904 it is set on stored resolves too (and on a cached answer). The
     body is unaffected (still byte-identical to a stored resolve). A cached
     answer carries the header of the resolve that stored it: `[]`, a #681
-    per-identity-forbidden resolve's rows, or an `Aborted` resolve's rows (it
+    per-identity-forbidden resolve's rows, the rows of reads that snowplow did not
+    send because of their path (above), or an `Aborted` resolve's rows (it
     is stored and answered with `Aborted` / `NotRun` until the RESTAction is
     edited).
   - Changed in #904: a succeeded stage is no longer listed (it was

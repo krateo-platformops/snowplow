@@ -1,6 +1,6 @@
 package cache
 
-// issue1724_review_test.go — #1724 review findings: the first-edge drop, the
+// issue1724_review_test.go — #1724 review findings: the
 // known-stale and degraded-pipeline carve-outs, the orphan drop's guards, and the
 // chunked key snapshot.
 
@@ -10,34 +10,6 @@ import (
 	"testing"
 	"time"
 )
-
-// B1 — a key whose FIRST edge is dropped at the record cap and that records a
-// later edge (once a slot frees) must stay untracked.
-func TestIssue1724_FirstEdgeDropKeepsTheKeyUntrackedForGood(t *testing.T) {
-	c, _ := t1724Store(t, 10)
-	d := Deps()
-	d.maxRecords = 1
-	t1724Put(t, c, "A", nil, false)
-	t1724Put(t, c, "B", nil, false)
-	d.Record(t.Context(), "A", t1724GVR, "ns", "a") // A holds the one slot
-	before := d.recordDroppedCap.Load()
-	d.Record(t.Context(), "B", t1724GVR, "ns", "b1") // B's FIRST edge: dropped
-	if d.recordDroppedCap.Load() != before+1 {
-		t.Fatalf("precondition: B's first edge must be dropped at the cap")
-	}
-	d.RemoveL1Key("A") // the slot frees
-	d.Record(t.Context(), "B", t1724GVR, "ns", "b2")
-	if EntryTracked("B", c.index["B"].Value.(*lruItem).entry) {
-		t.Fatalf("B lost its first edge and then recorded a second: it must NOT read as tracked")
-	}
-	if !d.keyDepsIncomplete("B") {
-		t.Fatalf("the drop must be remembered for B")
-	}
-	d.RemoveL1Key("B")
-	if d.keyDepsIncomplete("B") {
-		t.Fatalf("the mark dies with the key (RemoveL1Key)")
-	}
-}
 
 // B2 — a known-stale cell is untracked (keeps the TTL); a successful refresh
 // clears the stamp and the cell is tracked again.
@@ -91,8 +63,11 @@ func TestIssue1724_DegradedDepEventsMakeNoCellTracked(t *testing.T) {
 // OWN-c — a reverse set with no edge is not a tracked dependency set.
 func TestIssue1724_AnEmptyDependencySetIsNotTracked(t *testing.T) {
 	c, _ := t1724Store(t, 10)
+	Deps().SetStore(c) // as in production: the write makes the key's dependency set
 	t1724Put(t, c, "empty", nil, false)
-	Deps().reverse.Store("empty", &depSet{})
+	if _, ok := Deps().reverse.Load("empty"); !ok || Deps().hasEdges("empty") {
+		t.Fatal("PRECONDITION: a stored key without a record has a set and no edge")
+	}
 	if EntryTracked("empty", c.index["empty"].Value.(*lruItem).entry) {
 		t.Fatalf("a dependency set with zero edges must not read as tracked")
 	}
@@ -259,69 +234,6 @@ func TestIssue1724_OrphanSnapshotHoldMeasurement(t *testing.T) {
 		n, oldHold, len(holds), time.Duration(holds[len(holds)/2]), time.Duration(orphanSnapshotMaxHoldNanos.Load()), orphanSnapshotChunk, len(keys))
 	if len(keys) != len(old) {
 		t.Fatalf("snapshot size %d != %d", len(keys), len(old))
-	}
-}
-
-// The drop marker is owned by the key's life: sustained drops for keys that are
-// never stored leave no state once the reaper walk has run, while the B1 key
-// (resident) keeps its mark.
-func TestIssue1724_DropMarkersForNeverStoredKeysDoNotAccumulate(t *testing.T) {
-	c, _ := t1724Store(t, 10)
-	d := Deps()
-	d.maxRecords = 1
-	t1724Put(t, c, "holder", nil, false)
-	d.Record(t.Context(), "holder", t1724GVR, "ns", "h") // takes the one slot
-	t1724Put(t, c, "B", nil, false)
-	d.Record(t.Context(), "B", t1724GVR, "ns", "b1") // resident key, first edge dropped
-	const n = 1000
-	for i := 0; i < n; i++ {
-		d.Record(t.Context(), fmt.Sprintf("ghost-%d", i), t1724GVR, "ns", "g") // never stored
-	}
-	count := func() (ghosts int) {
-		d.reverse.Range(func(k, _ any) bool {
-			if len(k.(string)) > 6 && k.(string)[:6] == "ghost-" {
-				ghosts++
-			}
-			return true
-		})
-		return
-	}
-	if got := count(); got != n {
-		t.Fatalf("precondition: %d drop markers expected before the sweep, got %d", n, got)
-	}
-	c.ReapPastMaxEntryAgeForTest() // the reaper walk sweeps them
-	if got := count(); got != 0 {
-		t.Fatalf("drop markers of never-stored keys must not outlive the reaper walk: %d left", got)
-	}
-	d.RemoveL1Key("holder")
-	d.Record(t.Context(), "B", t1724GVR, "ns", "b2")
-	if EntryTracked("B", c.index["B"].Value.(*lruItem).entry) {
-		t.Fatalf("the resident key B keeps its drop mark through the sweep and stays untracked")
-	}
-}
-
-// A resolve that drops an edge BEFORE its Put (the seeds) carries the fact on the
-// entry itself, so sweeping its tracker marker cannot make the entry tracked.
-func TestIssue1724_EntryCarriesTheDropOfItsOwnResolve(t *testing.T) {
-	c, _ := t1724Store(t, 10)
-	d := Deps()
-	d.maxRecords = 1
-	t1724Put(t, c, "holder", nil, false)
-	d.Record(t.Context(), "holder", t1724GVR, "ns", "h")
-	ctx := WithL1KeyContext(t.Context(), "S")
-	d.Record(ctx, "S", t1724GVR, "ns", "s1") // dropped; S is not stored yet
-	c.ReapPastMaxEntryAgeForTest()           // sweeps S's marker: no entry, no edge
-	if d.keyDepsIncomplete("S") {
-		t.Fatalf("precondition: the sweep removed the marker of the not-yet-stored key")
-	}
-	d.RemoveL1Key("holder")
-	d.Record(ctx, "S", t1724GVR, "ns", "s2") // a later edge of the same resolve fits
-	if !c.putPlain(ctx, false, false, "S", &ResolvedEntry{RawJSON: []byte(`{}`)}).Stored() {
-		t.Fatalf("put S refused")
-	}
-	e := c.index["S"].Value.(*lruItem).entry
-	if !e.edgesDropped || EntryTracked("S", e) {
-		t.Fatalf("the entry made by a resolve that lost an edge must be untracked (edgesDropped=%v)", e.edgesDropped)
 	}
 }
 

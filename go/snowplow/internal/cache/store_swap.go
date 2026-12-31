@@ -85,6 +85,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/dynamic/dynamicinformer"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/metadata/metadatainformer"
@@ -306,8 +307,9 @@ func (rw *ResourceWatcher) wireInstanceLocked(ctx context.Context, gvr schema.Gr
 	resourceType := gvrResourceTypeString(gvr)
 	owned := in.shape.owned()
 	inf := in.gi.Informer()
-	if _, regErr := inf.AddEventHandler(in.adapt(depHandlerName, rw.depEventHandler(gvr),
-		rw.actedRecordLocked(gvr, depHandlerName, owned))); regErr != nil {
+	dep := in.adapt(depHandlerName, rw.depEventHandler(gvr), rw.actedRecordLocked(gvr, depHandlerName, owned))
+	if _, regErr := inf.AddEventHandler(dep); regErr != nil {
+		in.forgetListener(dep)
 		slog.WarnContext(ctx, "cache.deps.add_event_handler_failed",
 			slog.String("subsystem", "cache"),
 			slog.String("resource_type", resourceType),
@@ -455,11 +457,13 @@ func refuseUnownedBuild(gvr schema.GroupVersionResource, reason string, keys []s
 // verification registry (F6a: rememberStoreVerification would wipe its
 // pending and suppression state). Callers hold rw.mu.Lock.
 func (rw *ResourceWatcher) constructCandidateLocked(gvr schema.GroupVersionResource, live *storeInstance) *storeInstance {
-	gi := rw.newOwnedInformerLocked(gvr, live.shape)
+	signs := rw.signs.newSigns(gvr)
+	gi := rw.newOwnedInformerLocked(gvr, live.shape, signs.watchedBy(rw.dyn))
 	if gi == nil {
 		return nil
 	}
 	c := newStoreInstance(gvr, gi, live.shape, make(chan struct{}))
+	c.signs = signs
 	c.startMuted.Store(true)
 	liveIdx := live.gi.Informer().GetIndexer()
 	c.reuse.Store(&liveIdx)
@@ -508,19 +512,19 @@ func (rw *ResourceWatcher) constructCandidateLocked(gvr schema.GroupVersionResou
 var holdBuildsForTest atomic.Bool
 
 // newOwnedInformerLocked constructs a fresh informer for gvr through shape's
-// branch. nil when the branch cannot construct one now.
-func (rw *ResourceWatcher) newOwnedInformerLocked(gvr schema.GroupVersionResource, shape instanceShape) informers.GenericInformer {
+// branch, on dyn. nil when the branch cannot construct one now.
+func (rw *ResourceWatcher) newOwnedInformerLocked(gvr schema.GroupVersionResource, shape instanceShape, dyn dynamic.Interface) informers.GenericInformer {
 	indexers := clientcache.Indexers{clientcache.NamespaceIndex: clientcache.MetaNamespaceIndexFunc}
 	switch shape {
 	case shapeStreaming:
 		// log-ctx-waiver: detached: a store rebuild runs for the CRD worker or the repair path, never a request
-		gi, ok := newStreamingDynamicInformer(context.Background(), rw.restConfig, rw.dyn, gvr, indexers, listOptionsTweak)
+		gi, ok := newStreamingDynamicInformer(context.Background(), rw.restConfig, dyn, gvr, indexers, listOptionsTweak)
 		if !ok {
 			return nil
 		}
 		return gi
 	case shapeStandaloneDynamic:
-		return dynamicinformer.NewFilteredDynamicInformer(rw.dyn, gvr, metav1.NamespaceAll, 0, indexers, listOptionsTweak)
+		return dynamicinformer.NewFilteredDynamicInformer(dyn, gvr, metav1.NamespaceAll, 0, indexers, listOptionsTweak)
 	case shapeStandaloneMetadata:
 		if rw.metaClient == nil {
 			return nil
@@ -611,6 +615,7 @@ func (rw *ResourceWatcher) installBuild(c *storeInstance) {
 		// copy has not recovered from) is one.
 		bumpServabilityEpoch(gvr)
 	}
+	rw.signs.bindWatchSigns(c)
 	c.reuse.Store(nil)
 	acc := b.account
 	if live.account != nil && !live.passedSt3 {

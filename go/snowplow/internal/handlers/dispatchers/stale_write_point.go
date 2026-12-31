@@ -34,7 +34,10 @@ import (
 //
 // body is the response body about to be written (the accepted Put's bytes when
 // armable): #1321 — a replacement with the same bytes owes the client no frame.
-func staleWritePoint(h http.Handler, wri http.ResponseWriter, req *http.Request,
+//
+// serve is the recorder of this run. The re-run is not counted again, but what it reads
+// can make the answer one that may be old (quietInputResolve), which is this run's to say.
+func staleWritePoint(h http.Handler, wri http.ResponseWriter, req *http.Request, serve *customerServe,
 	sink *cache.StaleServeSink, armable bool, body []byte) (rerun bool) {
 	if !sink.StaleDerived() {
 		return false
@@ -48,7 +51,7 @@ func staleWritePoint(h http.Handler, wri http.ResponseWriter, req *http.Request,
 		if f := staleRerunHookForTest; f != nil {
 			f(wri)
 		}
-		h.ServeHTTP(wri, req.WithContext(cache.WithStaleServeDisabled(req.Context())))
+		h.ServeHTTP(wri, req.WithContext(withFirstRun(cache.WithStaleServeDisabled(req.Context()), serve)))
 		return true
 	}
 	api.CommitStaleServe(sink, body)

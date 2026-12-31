@@ -77,7 +77,8 @@ other GVR falls through to a raw apiserver passthrough.
         │
         ▼
   SERIALIZE  encodeResolvedJSON (helpers.go, json.Encoder, no indent)
-   Put gates: zero stage errors AND zero external touches (or TTL-annotated)
+   Put gates: zero stage errors (but certain ones, #681) AND zero external touches
+   (or TTL-annotated)
    AND cache-eligible AND declared extras — else serve without persisting
         │
         ▼
@@ -486,7 +487,8 @@ resourcesRefs deps (`recordWidgetDeps`) — and `cache.PublishRefresh` signals
    error, nil snapshot, unparseable item shape → deny / drop, never allow-all.
 6. **Serve bytes == cache bytes.** Resolver responses are encoded identically
    on the Put path and the write path.
-7. **Only clean, invalidatable resolves are cached.** A per-item stage error, an
+7. **Only clean, invalidatable resolves are cached.** A per-item stage error that is
+   not certain (#681 `DenialOnly`), an
    external touch (unless TTL-annotated) or an empty binding UID serves the body
    but declines the Put. Undeclared request extras do not: they are dropped
    before the resolve (section 2.8).

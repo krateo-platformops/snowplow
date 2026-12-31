@@ -62,6 +62,7 @@ import (
 type declineUnit struct {
 	widget cache.DepKey // zero for a RESTAction unit
 	ra     templatesv1.ObjectReference
+	inputs *cache.ResolvedKeyInputs // what the unit's key was made of; nil for the walk's
 }
 
 type ctxKeyDeclineUnitType struct{}
@@ -163,6 +164,10 @@ func buildDeclinedExternalMark(resCtx context.Context) *cache.DeclinedExternalMa
 		return m
 	}
 	m.Widget = u.widget
+	if u.inputs != nil {
+		in := *u.inputs
+		m.Inputs = &in
+	}
 	if u.ra.Name == "" {
 		return m
 	}
@@ -190,7 +195,14 @@ func markDeclinedExternal(resCtx context.Context, key string) {
 	if set == nil {
 		return
 	}
-	set.MarkWith(key, buildDeclinedExternalMark(resCtx))
+	m := buildDeclinedExternalMark(resCtx)
+	set.MarkWith(key, m)
+	// #1884 — a change of rights drops the marks of keys nobody derives any more. If it
+	// came during this resolve, its pass may have missed this mark: look now that the
+	// mark is there. The records go when the resolve ends (ReleaseUnstored).
+	if m.Inputs != nil && orphanPredicate(m.Inputs, nil) && set.Unmark(key) {
+		cache.RecordDeclinedExternalRetired(cache.DeclinedExternalRetiredRightsChanged, 1)
+	}
 }
 
 // declinedExternalMarkHolds re-checks every fact the mark was taken under.

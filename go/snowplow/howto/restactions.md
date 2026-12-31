@@ -616,8 +616,9 @@ that is neither, a missing header — as **not** succeeded, never as `[]`.
   sequence from a done one, even when the RESTAction's `filter` hides the
   error keys. A cached answer carries the header of the resolve that stored
   it. Most cached answers carry `[]`; two kinds of resolve are stored with
-  a non-`[]` header: one whose only failures are per-identity forbiddens
-  (#681), and one that ran no stage (`Aborted`) — it is stored with its
+  a non-`[]` header: one whose only failures are certain, which are per-identity
+  forbiddens (#681) and reads that Snowplow did not send because of their path
+  (below), and one that ran no stage (`Aborted`) — it is stored with its
   `Aborted` / `NotRun` header and answered with it until the RESTAction is
   edited (an edit evicts the cell).
 
@@ -716,8 +717,13 @@ that is not a valid Kubernetes name refused as well: an external API's ids
 (`/api/v2/tickets/Ab_12`) are not judged as Kubernetes names. Constrain caller
 input in the template itself.
 
-For a **read** the refused call is skipped and the page renders what it can,
-as before. For a **write** each refused call (one item of an iterator
+For a **read** the refused call is skipped and the page renders what it can.
+The stage fails with the same reasons as a write (#1116). On a stage with
+`continueOnError` and no `endpointRef`, a refused path (`InvalidPath`, or an
+unrendered `${...}`) does not stop the answer from being cached: it stays the
+same until the RESTAction or the data it read changes, and then it is
+refreshed. A jq error does stop it.
+For a **write** each refused call (one item of an iterator
 included) fails the stage with reason `InvalidPath` or `TemplateError` in
 `X-Snowplow-Stage-Outcomes`, an entry of its own in the list under the stage's
 `errorKey` (code 400), and, without `continueOnError`, the resolve's status (see

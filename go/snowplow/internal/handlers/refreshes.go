@@ -45,6 +45,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -410,6 +411,15 @@ func refreshes(deadline deadlineFunc) http.HandlerFunc {
 			slog.Int("armed_keys", len(sub.armed)),
 		)
 
+		// Which of the page's answers may be old because nothing has been heard of a type
+		// they are made from (cache/watch_signs.go): asked at the arm catch-up, at the known
+		// moment at which that can change next, and at every heartbeat. An answer the page
+		// read as old while it no longer is one is told with the catch-up. The notes begin
+		// there because a stream that waits has its keys only at its second one.
+		var notes *cache.WatchSignNotes
+		signsMove := time.NewTimer(math.MaxInt64) // set by whoever has asked the notes
+		defer signsMove.Stop()
+
 		// #1324 — the arm catch-up: /refreshes keeps no replay, so a frame
 		// published while this tab's key was not armed (between its /call and
 		// this arm, or while the SPA re-opened its stream on a mount/unmount)
@@ -438,8 +448,12 @@ func refreshes(deadline deadlineFunc) http.HandlerFunc {
 			// class first: an RBAC change after it moves the class again, and the
 			// classMoved turn below re-checks).
 			sub.rotation.ArmGated()
+			behind := sub.rotation.Behind(sub.held)
+			notes = cache.NewWatchSignNotes(sub.armed, dispatchers.ReadAsOld(sub.held))
+			behind = append(behind, notes.Due()...)
+			signsMove.Reset(notes.Wait())
 			if stream.CatchUp != nil {
-				stream.CatchUp(sub.rotation.Behind(sub.held))
+				stream.CatchUp(behind)
 			}
 
 			// #819: only a connection with an identity-bound key can rotate, or
@@ -470,11 +484,23 @@ func refreshes(deadline deadlineFunc) http.HandlerFunc {
 		follow := func(published string) bool {
 			arm, disarm, moved := sub.follow(req, published)
 			stream.Move(arm, disarm)
+			notes.Move(arm, disarm)
 			for _, m := range moved {
 				if !sub.writeRefreshFrame(writeFrame, stream, m.key, m.names...) {
 					return false
 				}
 			}
+			return true
+		}
+
+		writeSignNotes := func() bool {
+			for _, k := range notes.Due() {
+				if !sub.writeRefreshFrame(writeFrame, stream, k, sub.labels[k]...) {
+					return false
+				}
+				sub.rotation.NoteFrameWritten(k)
+			}
+			signsMove.Reset(notes.Wait())
 			return true
 		}
 
@@ -567,7 +593,11 @@ func refreshes(deadline deadlineFunc) http.HandlerFunc {
 					stream.GatedMoved(moved)
 				}
 			case <-heartbeat.C:
-				if !writeFrame(": keepalive\n\n") {
+				if !writeFrame(": keepalive\n\n") || !writeSignNotes() {
+					return
+				}
+			case <-signsMove.C:
+				if !writeSignNotes() {
 					return
 				}
 			}

@@ -105,6 +105,10 @@ func resolvedCacheStatsByStatOf(s ResolvedCacheStats) map[string]int64 {
 		"bytes":       s.Bytes,
 		"max_entries": int64(s.MaxEntries),
 		"max_bytes":   s.MaxBytes,
+		// #1884 — the dependency records of the entries, and what they use of
+		// max_bytes next to `bytes`, the bodies (register_weight.go).
+		"register_records": s.RegisterRecords,
+		"register_bytes":   s.RegisterBytes,
 		// lifetime effectiveness
 		"hit_total":   int64(s.HitTotal),
 		"miss_total":  int64(s.MissTotal),
@@ -167,8 +171,8 @@ func resolvedCacheStatsByStatOf(s ResolvedCacheStats) map[string]int64 {
 		"warm_in_lead_window": int64(s.WarmInLeadWindow),
 		// #1724 change-driven expiry. tracked_resident: resident cells that no
 		// timer expires (gauge). untracked_incomplete_resident: cells that kept
-		// the TTL because an edge was dropped at DEPS_MAX_RECORDS (gauge; healthy
-		// 0). missed_mark_healed_total: refreshes enqueued for a tracked cell whose
+		// the TTL because they read a version its CRD dropped, which nobody watches
+		// (#1921; gauge; healthy 0). missed_mark_healed_total: refreshes enqueued for a tracked cell whose
 		// dependency moved with no dirty window open (a missed dirty-mark found
 		// from state). orphan_drop_total: cells dropped at a key-rotating RBAC
 		// event. refresh_unread_since_put_total: refresher dequeues of a cell no

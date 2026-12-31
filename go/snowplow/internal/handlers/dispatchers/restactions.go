@@ -456,7 +456,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	// bump sites already existed.
 	ctx, stageErrSink := cache.WithStageErrorSink(ctx)
 	// #681 — the per-identity forbidden sink, sibling of the stage-error sink:
-	// a result whose ONLY stage errors are per-identity forbidden is cached
+	// a result whose ONLY stage errors are certain is cached
 	// (cache.DenialOnly), and an own-credential apiserver 403 is not an
 	// external touch (cache.GenuineExternal).
 	ctx, forbiddenSink := cache.WithPerIdentityForbiddenSink(ctx)
@@ -544,7 +544,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 		// request re-run with D2 disabled, exactly like a declined body: a write
 		// held in that pass (rule a) makes a filter that needs its output fail,
 		// and the fresh re-run is the one that sends the write.
-		if staleWritePoint(r, wri, req, staleSink, false, nil) {
+		if staleWritePoint(r, wri, req, serve, staleSink, false, nil) {
 			return
 		}
 		log.ErrorContext(ctx, "unable to resolve rest action",
@@ -704,7 +704,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	} else if verdict := cache.PutGateVerdict(cache.PutGateSinks{Stage: stageErrSink, Forbidden: forbiddenSink, External: extTouchedSink}, "restactions"); !verdict.Store() {
 		// The shared Put-gate verdict (cache.PutGateVerdict): a declared write
 		// (#903 F1), the requester's identity in the body (#1795), a stage error
-		// that is not per-identity forbidden (#681), a genuine external touch. Each
+		// that is not certain (#681), a genuine external touch. Each
 		// reason keeps its own log and counter.
 		// #1255 — a PERMANENT decline also evicts an older cell of this key (a
 		// #547 demand revalidation re-enters here over a resident known-stale
@@ -727,10 +727,10 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 				slog.String("effect", "body served (200); not persisted — a resolve:true stage reaches a widget that declares identityContext, and this cell is shared by every caller with the same permissions (#1795)"),
 			)
 		case cache.PutReasonStageError:
-			// #681 — a result whose ONLY stage errors are per-identity forbidden
+			// #681 — a result whose ONLY stage errors are certain
 			// (cache.DenialOnly) is NOT declined here: it is correct and
-			// deterministic for this requester's binding-set class, carries the
-			// identity-free canonical error body, and is cached below.
+			// deterministic for this requester's binding-set class, carries an
+			// identity-free error body, and is cached below.
 			//
 			// A bare decline: the partial body is SERVED (written below) and not
 			// persisted, so a transient item failure self-heals on the next
@@ -871,7 +871,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	endBuild() // #1646: the Put-gate chain has decided; joiners re-read L1 now
 	if clientLeft {
 		if refreshArmable { // stored: a stale-derived cell is replaced soon, as after any answer
-			staleWritePoint(r, wri, req, staleSink, true, encoded)
+			staleWritePoint(r, wri, req, serve, staleSink, true, encoded)
 		}
 		xcontext.Logger(ctx).DebugContext(ctx, clientLeftStoreLine,
 			slog.String("name", cr.Name),
@@ -897,7 +897,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	// a different reason — it mints no key at all (dispatchCacheLookupKey).
 	// #710 PR-2b — a stale-derived body is written only behind an accepted Put
 	// + the armed header (+ an owed-push mark); otherwise re-run fresh.
-	if staleWritePoint(r, wri, req, staleSink, refreshArmable, encoded) {
+	if staleWritePoint(r, wri, req, serve, staleSink, refreshArmable, encoded) {
 		return
 	}
 	if staleSink.StaleDerived() {
@@ -905,6 +905,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	}
 	setRefreshKeyHeaderIfArmable(wri, cacheKey, "restactions", refreshArmable)
 	stampRefreshDigest(wri, func() string { return cache.AnswerDigest(encoded, storableStageOutcomes(outcomes)) }) // #1324, #1319: the stored and written answer
+	serve.quietInputResolve()
 	noteStaleWrite(cacheKey, staleSink.StaleDerived(), refreshArmable)
 	writeResolvedJSON(wri, encoded)
 	serve.servedObjects(ctx, cacheKey) // #1735: nil observer in production

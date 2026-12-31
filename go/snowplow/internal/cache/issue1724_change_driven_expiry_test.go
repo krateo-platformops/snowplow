@@ -54,14 +54,11 @@ func t1724Put(t *testing.T, c *ResolvedCacheStore, key string, e *ResolvedEntry,
 	}
 }
 
-// markUntrackedForTest simulates the one thing that makes a cell with dependency
-// edges untracked without a per-entry bound: an edge dropped at DEPS_MAX_RECORDS.
-// The #248/#315/#316/#378 age-rule tests keep covering the UNTRACKED path
+// markUntrackedForTest makes a cell with dependency edges untracked without a per-entry
+// bound. The #248/#315/#316/#378 age-rule tests keep covering the UNTRACKED path
 // through it (a tracked cell has no age rule at all, #1724).
 func markUntrackedForTest(key string) {
-	if dsI, ok := Deps().reverse.Load(key); ok {
-		dsI.(*depSet).incomplete.Store(true)
-	}
+	MarkKeyUntrackedForTest(key)
 }
 
 // t1724StampResolveStart records where the body's resolve began on the dep-event
@@ -120,28 +117,6 @@ func TestIssue1724_UntrackedClassesKeepTheirBounds(t *testing.T) {
 				t.Fatalf("an untracked entry (%s) must still expire on its TTL; got %v", tc.name, res.Miss)
 			}
 		})
-	}
-}
-
-func TestIssue1724_DroppedEdgeMakesTheEntryUntracked(t *testing.T) {
-	c, clk := t1724Store(t, 10)
-	t1724Put(t, c, "k", nil, true)
-	if !EntryTracked("k", c.index["k"].Value.(*lruItem).entry) {
-		t.Fatalf("precondition: one recorded edge is tracked")
-	}
-	d := Deps()
-	d.maxRecords = d.totalRecords.Load() // the cap is now reached
-	before := d.recordDroppedCap.Load()
-	d.Record(context.Background(), "k", t1724GVR, "ns", "second") // dropped at the cap
-	if d.recordDroppedCap.Load() != before+1 {
-		t.Fatalf("the second edge must have been dropped at the cap")
-	}
-	if EntryTracked("k", c.index["k"].Value.(*lruItem).entry) {
-		t.Fatalf("an entry that lost an edge at DEPS_MAX_RECORDS must be untracked")
-	}
-	clk.Advance(2 * time.Hour)
-	if _, res := c.GetReportingMiss("k"); res.Miss != LookupExpiredTTL {
-		t.Fatalf("and it keeps the TTL; got %v", res.Miss)
 	}
 }
 

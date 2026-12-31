@@ -102,6 +102,9 @@ type ResourceWatcher struct {
 
 	dyn     dynamic.Interface
 	factory dynamicinformer.DynamicSharedInformerFactory
+	// signs says which types' watches have gone quiet (watch_signs.go). nil when no
+	// informer runs. It has its own lock.
+	signs *watchSignBook
 
 	// metaClient + metaFactory back the §0.30.93 (Revision 18)
 	// metadata-only routing. Both are populated by SetMetadataClient
@@ -462,8 +465,11 @@ func NewResourceWatcher(ctx context.Context, dyn dynamic.Interface) (*ResourceWa
 		return nil, fmt.Errorf("cache: NewResourceWatcher requires non-nil dynamic.Interface")
 	}
 
+	// The factory's informers are never replaced by a second copy, so the signs of the
+	// type are those of its one informer.
+	signs := newWatchSignBook()
 	factory := dynamicinformer.NewFilteredDynamicSharedInformerFactory(
-		dyn,
+		signedDynamic{Interface: dyn, signs: signs.signsOf},
 		0, // resync period 0 — pure event-driven; no periodic full re-list
 		metav1.NamespaceAll,
 		listOptionsTweak,
@@ -472,6 +478,7 @@ func NewResourceWatcher(ctx context.Context, dyn dynamic.Interface) (*ResourceWa
 	rw := &ResourceWatcher{
 		mode:                   modeInformer,
 		dyn:                    dyn,
+		signs:                  signs,
 		factory:                factory,
 		informers:              map[schema.GroupVersionResource]informers.GenericInformer{},
 		syncCh:                 map[schema.GroupVersionResource]chan struct{}{},
@@ -1578,13 +1585,14 @@ func (rw *ResourceWatcher) addResourceTypeLocked(ctx context.Context, gvr schema
 	// registration because the routing decision is made HERE, once, and is not
 	// re-derivable from the informer handle afterwards.
 	decorated := false
+	signs := rw.signs.newSigns(gvr)
 	// #237 B — see the note at the other registration site: ownership is
 	// recorded by the constructing branch, never inferred from the group.
 	ownsInformer := false
 	shape := shapeFactoryDynamic // #870 — the branch, recorded for a build
 	if !isStreamingException(gvr) && compositionStreamingListEnabled() {
 		if sgi, ok := newStreamingDynamicInformer(
-			ctx, rw.restConfig, rw.dyn, gvr, indexers, listOptionsTweak,
+			ctx, rw.restConfig, signs.watchedBy(rw.dyn), gvr, indexers, listOptionsTweak,
 		); ok {
 			gi = sgi
 			decorated = true
@@ -1632,7 +1640,7 @@ func (rw *ResourceWatcher) addResourceTypeLocked(ctx context.Context, gvr schema
 			ownsInformer = true // standalone: this GVR owns it outright
 			shape = shapeStandaloneDynamic
 			gi = dynamicinformer.NewFilteredDynamicInformer(
-				rw.dyn,
+				signs.watchedBy(rw.dyn),
 				gvr,
 				metav1.NamespaceAll,
 				0, // resync period 0 — pure event-driven, matches the factory
@@ -1679,6 +1687,8 @@ func (rw *ResourceWatcher) addResourceTypeLocked(ctx context.Context, gvr schema
 	//     this GVR. Stop() reaps every channel still present, so global
 	//     shutdown is unchanged.
 	in := rw.newLiveInstanceLocked(gvr, gi, shape)
+	in.signs = signs
+	rw.signs.bindWatchSigns(in)
 
 	resourceType := gvrResourceTypeString(gvr)
 	tf := StripBulkyFieldsForResourceType(resourceType, gvr)
@@ -2064,6 +2074,7 @@ func (rw *ResourceWatcher) deletePerGVRStateLocked(gvr schema.GroupVersionResour
 	// runs inside every outbound request and must never take rw.mu; see the
 	// lock-order note in reflector_path.go.
 	forgetReflectorPath(gvr)
+	rw.signs.dropWatchSigns(gvr) // what the watch was heard to say goes with it
 	// #237 B — the verification bookkeeping is keyed by GVR too. Leaving it
 	// out would be #219's leak shape verbatim: pruneUnservedGVRs retires a
 	// composition version on every CRD upgrade, so the registry would
@@ -3093,6 +3104,11 @@ func (rw *ResourceWatcher) lastEventUnixNano(gvr schema.GroupVersionResource) in
 func SetGlobal(rw *ResourceWatcher) {
 	globalMu.Lock()
 	globalWatcher = rw
+	if rw != nil {
+		liveWatchSigns.Store(rw.signs)
+	} else {
+		liveWatchSigns.Store(nil)
+	}
 	globalMu.Unlock()
 }
 

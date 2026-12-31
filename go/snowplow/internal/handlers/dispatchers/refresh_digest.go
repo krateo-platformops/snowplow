@@ -38,6 +38,7 @@ import (
 	"context"
 	"net/http"
 	"sort"
+	"strings"
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/snowplow/internal/cache"
@@ -59,6 +60,32 @@ func stampRefreshDigest(wri http.ResponseWriter, digest func() string) {
 	if d := digest(); d != "" {
 		wri.Header().Set(RefreshDigestHeader, d)
 	}
+}
+
+// readAsOldSuffix is added to the digest of an answer that said it may be old because a type
+// it was made from is quiet (cache/watch_signs.go). The tab echoes the digest when it arms, so
+// the arm knows without any memory of its own what the tab was told (ReadAsOld), also when
+// the type has been heard again meanwhile. The bytes are compared without it.
+const readAsOldSuffix = ".old"
+
+// noteReadAsOld marks the digest this response has stamped, if any.
+func noteReadAsOld(wri http.ResponseWriter) {
+	if d := wri.Header().Get(RefreshDigestHeader); d != "" {
+		wri.Header().Set(RefreshDigestHeader, d+readAsOldSuffix)
+	}
+}
+
+// ReadAsOld is the keys in held of which the tab holds an answer that said it may be old.
+func ReadAsOld(held map[string]HeldDigests) map[string]struct{} {
+	keys := map[string]struct{}{}
+	for key, h := range held {
+		for _, d := range h.Digests {
+			if strings.HasSuffix(d, readAsOldSuffix) {
+				keys[key] = struct{}{}
+			}
+		}
+	}
+	return keys
 }
 
 // HeldDigests is what one /refreshes arm carried for one key: the class it
@@ -98,7 +125,7 @@ func behindKeys(v servedViewer, held map[string]HeldDigests) []string {
 			}
 		}
 		for _, d := range h.Digests {
-			if cur == "" || d != cur {
+			if cur == "" || strings.TrimSuffix(d, readAsOldSuffix) != cur {
 				behind = append(behind, key)
 				break
 			}

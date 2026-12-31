@@ -418,7 +418,10 @@ func (r *resolveRun) recordItemErrorAs(reason string, mu *sync.Mutex, itemErrs *
 	itemErrs.addErr(i, errKey, accumVal)
 	mu.Unlock()
 	// Each case taints the narrowing right before its bump (R6, narrow_765_test.go).
-	if bump.err != nil {
+	if bump.certain {
+		r.taintNarrow() // #603 PR-2
+		r.stageErrSink.BumpCertain(id, bump.sample())
+	} else if bump.err != nil {
 		r.taintNarrow() // #603 PR-2 — an errored resolve narrows nothing
 		r.stageErrSink.BumpErr(id, bump.err)
 	} else if bump.status {
@@ -451,7 +454,7 @@ func (r *resolveRun) recordRBACDeny(dictMu *sync.Mutex, itemErrs *stageSlots, id
 	if !call.ContinueOnError {
 		itemErr = fmt.Errorf("api %s item %d failed: %w", id, i, deny)
 	}
-	r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, canonicalForbiddenBody(canonicalAnswerOf(deny)), errSample(deny), itemErr)
+	r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, canonicalForbiddenBody(canonicalAnswerOf(deny)), errSample(deny).asCertain(), itemErr)
 	notePerIdentityForbidden(r.ctx, false)
 }
 
@@ -470,7 +473,7 @@ func (r *resolveRun) recordDefiniteNotFound(dictMu *sync.Mutex, itemErrs *stageS
 	// #1319 — its own closed code (NotFoundForRequester, a denial for the
 	// client), not the NotFound a plain 404 reads: the errorKey body is the
 	// same canonical 404 Status.
-	r.recordItemErrorAs(StageReasonNotFoundForRequester, dictMu, itemErrs, id, i, call.ErrorKey, canonicalNotFoundBody(notFound), ownSample(msg), itemErr)
+	r.recordItemErrorAs(StageReasonNotFoundForRequester, dictMu, itemErrs, id, i, call.ErrorKey, canonicalNotFoundBody(notFound), ownSample(msg).asCertain(), itemErr)
 	notePerIdentityForbidden(r.ctx, false)
 }
 
@@ -815,7 +818,7 @@ func (r *resolveRun) fanoutPlan(provCtx context.Context, id string, apiCall *tem
 	// write item any guard refuses is a stage failure with its reason, never a
 	// silent success (undialled_write.go).
 	tmp, skips := renderRequestOptions(r.log, apiCall, elems, targetsOwnCluster(provCtx))
-	r.failRefusedItems(id, apiCall, &ep, skips)
+	r.failRefusedItems(provCtx, id, apiCall, &ep, skips)
 	if len(tmp) == 0 {
 		r.emptyPlan(id, apiCall)
 		return tmp
@@ -1962,10 +1965,10 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		}
 		// F2 / N1 (classified above): the identity-free canonical bodies.
 		if isOwnDenied {
-			accumVal, bumpMsg, bump = canonicalForbiddenBody(ownDeniedAns), ownDenied, ownSample(ownDenied)
+			accumVal, bumpMsg, bump = canonicalForbiddenBody(ownDeniedAns), ownDenied, ownSample(ownDenied).asCertain()
 		}
 		if isOwnNotFound {
-			accumVal, bumpMsg, bump = canonicalNotFoundBody(ownNotFoundAns), ownNotFound, ownSample(ownNotFound)
+			accumVal, bumpMsg, bump = canonicalNotFoundBody(ownNotFoundAns), ownNotFound, ownSample(ownNotFound).asCertain()
 		}
 		var itemErr error
 		if !call.ContinueOnError {
@@ -2989,6 +2992,16 @@ type stageSample struct {
 	code   int
 	reason string
 	msg    string
+	// certain: the same inputs always give this failure again. Its caller also counts
+	// it on the PerIdentityForbiddenSink; here it only decides which failure a decline
+	// line names (cache.StageErrorSink.BumpCertain).
+	certain bool
+}
+
+// asCertain is s for a failure that is certain.
+func (s stageSample) asCertain() stageSample {
+	s.certain = true
+	return s
 }
 
 // sample is what a log line may say of it: the same values the sink records.

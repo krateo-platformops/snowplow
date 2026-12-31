@@ -489,6 +489,18 @@ type customerServe struct {
 	target     ReadSetCall
 	resolveCtx context.Context
 	cellKey    string
+	// turn is cache.WatchSignTurn when the request began (cache.MayBeOld).
+	turn uint64
+	// first is the recorder of the run that this one repeats (staleWritePoint), nil when it
+	// repeats none.
+	first *customerServe
+}
+
+type firstRunKey struct{}
+
+// withFirstRun has the re-run of a request under ctx know the recorder of its first run.
+func withFirstRun(ctx context.Context, first *customerServe) context.Context {
+	return context.WithValue(ctx, firstRunKey{}, first)
 }
 
 // expiryDetail is the bounded data of an expiry cause: an age and a closed TTL
@@ -504,7 +516,10 @@ type expiryDetail struct {
 // whose client stayed: the decision, or refused when the dispatch returned
 // before deciding.
 func beginCustomerServe(wri http.ResponseWriter, req *http.Request, h serveHandler) (*customerServe, func()) {
-	s := &customerServe{counted: isTopLevelCustomerCall(req), handler: h, wri: wri, ctx: req.Context()}
+	s := &customerServe{counted: isTopLevelCustomerCall(req), handler: h, wri: wri, ctx: req.Context(), turn: cache.WatchSignTurn()}
+	if !isDemandRevalidation(req) { // that one runs after the answer, on a copy of its request
+		s.first, _ = req.Context().Value(firstRunKey{}).(*customerServe)
+	}
 	if s.counted {
 		s.caller = callerClassOf(req.Context())
 	}
@@ -607,16 +622,59 @@ func (s *customerServe) clientLeft() {
 
 // servedCell decides a serve of entry, the resident cell that lookup hit returned
 // for key: stale when its bytes are stale (the #1062 ledger's predicate,
-// NoteStaleHit), else fresh. The answer is the lookup's own (#1972), never asked again
-// by key: a refresh that lands meanwhile stores another body. Call it before the body
-// is written.
+// NoteStaleHit) or a type it was made from is quiet (cache.MayBeOld), else fresh. The first
+// is the lookup's own answer (#1972), never asked again by key: a refresh that lands
+// meanwhile stores another body. Call it after the digest is stamped and before the body is
+// written.
 func (s *customerServe) servedCell(key string, entry *cache.ResolvedEntry, hit cache.LookupResult) {
 	s.readCell(key) // #1759
-	if entry != nil && (entry.StaleDerived || hit.InputsMoved()) {
+	quiet := s.counted && cache.MayBeOld(key, s.turn)
+	if quiet {
+		noteReadAsOld(s.wri)
+	}
+	if quiet || entry != nil && (entry.StaleDerived || hit.InputsMoved()) {
 		s.decide(serveOutcomeStale, "")
 		return
 	}
 	s.decide(serveOutcomeFresh, "")
+}
+
+// quietInputResolve turns a cold serve into a stale one when a type its resolve read is
+// quiet, or was since the request began (cache.ResolvedMayBeOld): the answer was made for
+// this request, but from a stored list that may be old. It is then no cold serve and has
+// no cause. Call it after the digest is stamped and before the body is written.
+//
+// The re-run of a request says it for its first run: that one is counted, and its turn is
+// the one of the moment at which the request began.
+func (s *customerServe) quietInputResolve() {
+	read, turn := s.resolveCtx, s.since()
+	if s.first != nil {
+		s = s.first
+	}
+	s.quietInput(read, turn)
+}
+
+// quietInputHandedOver is quietInputResolve for an answer that another request made. That
+// one can have read before a silence ended after which this one began, so its turn counts.
+// Whatever it said of its own answer follows from the same two.
+func (s *customerServe) quietInputHandedOver(a *olderAnswer) { s.quietInput(a.read, a.turn) }
+
+// since is the turn of the moment from which this answer's reads count.
+func (s *customerServe) since() uint64 {
+	if s.first != nil {
+		return s.first.turn
+	}
+	return s.turn
+}
+
+func (s *customerServe) quietInput(read context.Context, turn uint64) {
+	if !s.counted || !s.decided || s.outcome != serveOutcomeCold || !cache.ResolvedMayBeOld(read, turn) {
+		return
+	}
+	s.outcome, s.cause, s.expiry = serveOutcomeStale, "", nil
+	s.wri.Header().Set(ServeOutcomeHeader, serveOutcomeNames[serveOutcomeStale])
+	s.wri.Header().Del(ServeCauseHeader)
+	noteReadAsOld(s.wri)
 }
 
 // servedLive decides a cold serve: the body will come from a live resolve run
