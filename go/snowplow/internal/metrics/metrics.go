@@ -1309,6 +1309,11 @@ func registerInstruments(m metric.Meter, build string) error {
 	if err := registerGoRuntimeInstruments(m); err != nil {
 		return err
 	}
+	// The exchanges for a target's token and the calls with the caller's own, whatever the
+	// cache mode (their expvar keys are published unconditionally).
+	if err := registerTargetTokenInstruments(m); err != nil {
+		return err
+	}
 	// #448: the security/verification counters. CFG-1: every one of them is a
 	// cache surface whose expvar key is published only from a Disabled()-gated
 	// init, so under cache-off its OTLP series is absent too (not present-zero).

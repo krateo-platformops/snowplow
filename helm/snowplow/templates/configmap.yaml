@@ -16,6 +16,12 @@ data:
   {{- fail "env.PUBLIC_IDENTITY_ENABLED is not a value: set publicIdentity.enabled, which also renders the impersonate grant it needs (#1334)" }}
   {{- end }}
   PUBLIC_IDENTITY_ENABLED: {{ include "snowplow.publicIdentityEnabled" . | quote }}
+  {{- if hasKey .Values.env "TARGET_TOKENS" }}
+  {{- fail "env.TARGET_TOKENS is not a value: set targetTokens" }}
+  {{- end }}
+  {{- with .Values.targetTokens }}
+  TARGET_TOKENS: {{ toJson . | quote }}
+  {{- end }}
   {{- range $key, $value := .Values.env }}
   {{ $key }}: {{ $value | quote }}
   {{- end }}

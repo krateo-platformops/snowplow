@@ -896,6 +896,11 @@ type stageCtx struct {
 	// noCaller (#1870): the stage carries a bearer and this work has none to give
 	// it, so none of its calls is sent. nil: send them (no_caller.go).
 	noCaller *noCallerError
+	// target: the stage presents a token made out to its target, asked for at each send
+	// (target_token.go). nil: what the stage presents is in its headers.
+	target *tokenTarget
+	// callerToken: its calls are counted by noteCallerToken.
+	callerToken bool
 	// sent counts the items that reached the send (branch E, the one place a
 	// write leaves snowplow). #1112 D2: a write stage that sent fewer than it
 	// planned and recorded no failure fails with NotSent (failUnsentWrites).
@@ -1768,7 +1773,6 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 	if r.leaveOutThirdParty(gctx, sc, i) {
 		return nil
 	}
-	sc.sent.Add(1)
 	if sc.thirdPartyDial {
 		cache.ExternalTouchedSinkFromContext(gctx).BumpThirdParty()
 	} else {
@@ -1777,6 +1781,12 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 	if sc.signedIn {
 		noticeOutside(gctx, true)
 	}
+	// After the touch: an answer that lacks the stage is the caller's own too.
+	if !r.presentTargetToken(gctx, sc, i, &call) {
+		return nil
+	}
+	sc.sent.Add(1)
+	r.noteCallerToken(sc)
 	// A read that says an older response will do gets the last good one to exactly
 	// this request, and nothing is sent (external_response_kept.go). The touch above
 	// stays: the answer holds data that nothing invalidates.
@@ -1804,6 +1814,9 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 	defer fcancel()
 	if branchE == branchEImpersonate {
 		fctx = withEndpointImpersonation(fctx, branchEImp)
+	}
+	if sc.target != nil {
+		fctx = withoutRedirects(fctx)
 	}
 	// Always a live fetch of this caller's own: its send policy, page budget,
 	// audit record, item error and stage outcome are its own. Only a request
@@ -2198,6 +2211,7 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 	// EXACTLY — UAF is untouched by the #57 self-loopback arm.)
 	requesterBearer := false
 	var bearer stageToken // #1870
+	var target *tokenTarget
 	if !uafActive {
 		// The append fires iff the stage sets `exportJwt: true` OR the
 		// resolved endpoint is the same host as URL_SELF (a /call loopback
@@ -2218,7 +2232,9 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 		// is not sent for want of one: no_caller.go.
 		if bearerAppendForStage(apiCall, ep, isSA) {
 			bearer = stageBearer(provCtx, parsedHostEqualsSelf(ep.ServerURL))
-			if accessToken := bearer.value; accessToken != "" {
+			if target = r.tokenTargetOf(ep, bearer.value); target != nil {
+				requesterBearer = true // the token itself is asked for at each send (target_token.go)
+			} else if accessToken := bearer.value; accessToken != "" {
 				requesterBearer = true
 				// 0.30.164: stage-local Headers — never write the user
 				// bearer back into the shared CR slice (the CR is marshaled
@@ -2415,6 +2431,8 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 		signedIn:       requesterBearer,
 		secret:         r.mapper.secret,
 		noCaller:       bearer.missing,
+		target:         target,
+		callerToken:    carriesCallerToken(ep.ServerURL, bearer.value, target),
 	}
 
 	r.auditSkippedStage(sc)
@@ -2507,6 +2525,7 @@ func (r *resolveRun) runStage(spanCtx context.Context, st *stageTrace, id string
 	// #1112 D2 — the catch-all: a write stage none of whose refusals reported
 	// itself did not do what it declared (undialled_write.go).
 	r.failUnsentWrites(sc)
+	r.auditWithoutTargetToken(sc)
 
 	// Ship 0.30.235 — the pre-0.30.235 post-g.Wait()
 	// applyUserAccessFilter call was DELETED; UAF now runs per-worker

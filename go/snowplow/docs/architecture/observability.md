@@ -441,6 +441,15 @@ Defined in `internal/cache/sign_in_unknown.go`; on OTLP in `internal/metrics/sig
 | `snowplow_sign_in_check_reads` (expvar only) | expvar `map{read, failed}` | the reads of one person's Secrets from the apiserver for those questions, when memory wasn't sure; `failed` is part of `read` | single ones, when people sign in and after a break of the watch. A steady climb of `read` means that the Secrets are not being followed, or that somebody keeps asking about a person without a Secret |
 | `snowplow_sign_in_unknown_total` | none | requests to `/refreshes` (without the questions in the row above), the browser telemetry intake and `/debug/*` answered `503` with `Retry-After` because snowplow could not tell at the moment whether the sign-in still stands. The first one of a pod logs WARN `auth.sign_in_unknown`; neither names anybody | **0**. While it climbs, pages of this pod don't update by themselves; see `howto/operating.md`, "The debug surface is authenticated AND authorized". Present at 0 from process start; with the cache off the key is absent (CFG-1) |
 
+### Exchanges for a token made out to a target
+Defined in `internal/authn/target_token.go`; on OTLP in `internal/metrics/target_token_metrics.go`. The setting: `howto/target-tokens.md`.
+
+| series | labels | meaning | healthy range |
+|---|---|---|---|
+| `snowplow_target_token_exchanges_total` (expvar and OTLP) | `outcome` = `issued` \| `refused` \| `rate_limited` \| `unavailable` \| `timeout` \| `unusable` \| `deferred` | exchanges with authn for a token made out to a service in the chart value `targetTokens` | `issued` only. Present at 0 from process start, with the cache off too |
+| `snowplow_target_token_exchange_ms` (OTLP) | `outcome`, without `deferred` | how long each exchange that was sent took | under 2000 ms, where an exchange ends |
+| `snowplow_caller_token_calls_total` (expvar and OTLP) | none | calls of RESTAction stages that carry the caller's own token to a server that is neither a configured target nor snowplow itself, while `targetTokens` is not empty | 0, when every service that gets a token is listed (`howto/target-tokens.md`) |
+
 ### RAFullList serve path — the cheap Go-slice serve for big LISTs
 Defined in `internal/cache/bindings_by_gvr_metrics.go`.
 

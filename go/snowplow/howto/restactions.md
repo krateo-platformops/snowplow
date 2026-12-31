@@ -701,6 +701,8 @@ its calls to itself.
   `X-Snowplow-No-Caller: 1`, so the stages of that call that forward a caller's token
   aren't sent either. Snowplow adds the header to its calls to itself and removes it
   from calls to other servers.
+- For the services that the install lists, the stage presents a token made out to that
+  service instead: [target-tokens.md](target-tokens.md).
 
 ## A write that is not sent fails
 

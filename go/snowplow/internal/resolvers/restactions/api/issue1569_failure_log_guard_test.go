@@ -44,6 +44,7 @@ import (
 
 // failureLogGuardAllowed: "<path relative to internal/>|<message>" -> reason.
 var failureLogGuardAllowed = map[string]string{
+	"resolvers/restactions/api/target_token.go|calls of a stage carry the caller's own token":                                  "a state of the setting, not a failure: once per RESTAction and stage (noteCallerToken)",
 	"resolvers/restactions/api/apistage_stale_debt.go|apistage.stale_replace_overdue":                                          "the stale-debt ledger's overdue alarm: a background ledger condition, not a failure of the resolve that logs it",
 	"resolvers/restactions/api/apistage_stale_debt.go|apistage.stale_debt_overdue":                                             "the stale-debt ledger's overdue alarm: a background ledger condition, not a failure of the resolve that logs it",
 	"resolvers/restactions/api/resolve.go|cache.lazy_register.slow":                                                            "a latency observation (*.slow), not a failure",

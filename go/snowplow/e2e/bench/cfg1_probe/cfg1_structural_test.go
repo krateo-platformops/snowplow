@@ -136,6 +136,11 @@ var nonCacheInitPublishers = map[string][]string{
 	// dial guard refuses is a stage failure on every RESTAction resolve, cache
 	// on or off, so it must stay observable with the cache off.
 	"internal/resolvers/restactions/api/refused_read_metrics.go": {"snowplow_refused_read_total"},
+	// The exchanges for a target's token: a stage gets its token on every RESTAction
+	// resolve, cache on or off, so they must stay observable with the cache off.
+	"internal/authn/target_token.go": {"snowplow_target_token_exchanges_total"},
+	// The calls that carry the caller's own token: a stage is sent with the cache off too.
+	"internal/resolvers/restactions/api/target_token.go": {"snowplow_caller_token_calls_total"},
 	// #1281 userAccessFilter-on-a-non-read-verb refusal: same RESOLVER-path
 	// family — every RESTAction resolve, cache on or off, refuses such a stage
 	// before it is sent, so the refusal must stay observable with the cache off.

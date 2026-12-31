@@ -33,7 +33,7 @@ joins a shared context that later calls and JQ expressions can reference.
 | `dependsOn` | Chains this stage after another; its output is referenceable via JQ. |
 | `filter` | JQ expression applied to the response ([custom modules](./configuration.md) available). |
 | `continueOnError`, `errorKey` | Keep going on failure; the key that gets the stage's errors, always as [a list](../go/snowplow/howto/restactions.md#what-errorkey-holds-always-a-list). |
-| `exportJwt` | Forward the token of the person who asked to the server this stage calls. Not sent in background work, which nobody asked for. |
+| `exportJwt` | Forward the token of the person who asked to the server this stage calls. For a service listed in the chart value `targetTokens`, a token made out to that service instead. Not sent in background work, which nobody asked for. |
 | `resolve` | When `path` points at a `RESTAction`/`Widget` CR, resolve it in-process. Opt-in: omitted means `false`, and the raw stored CR is returned. |
 | `userAccessFilter` | Dispatch the read via snowplow's ServiceAccount, then RBAC-refilter the result per item against the requesting user. CEL rules on the CRD enforce read-verb-only, no `exportJwt`, and the `resource`/`resourcesFrom` XOR. |
 | `access` | A stage kind that asks "may the caller `verb` `group/resource` [in `namespace`] [named `name`]?" and dials nothing; output is a list of `{verb, group, resource, namespace, name, allowed}`. Mutually exclusive with `path`, `endpointRef`, `payload` and `userAccessFilter`. |
