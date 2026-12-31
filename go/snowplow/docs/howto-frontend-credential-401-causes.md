@@ -143,7 +143,7 @@ Snowplow emits exactly these ten reasons, and every one of them means
 | `TokenExpired` | the token is correctly signed but expired | both | `Bearer error="invalid_token"` | **log in again** (the session-resume flow) |
 | `KeyNotPublished` | the token names a signing key (`kid`) that authn no longer publishes: authn's key set, fetched after the token was issued, does not hold it. The key was retired, for example to revoke the tokens it signed. No retry makes the token valid | both | `Bearer error="invalid_token"` | **log in again** |
 | `TokenAudienceMismatch` | the token verified, but its `aud` names other recipients only, or is an empty list (a token with no `aud` is accepted); section 2i | both | `Bearer error="invalid_token"` | **configuration fault**: tell the admin; never "log in again" |
-| `SessionCredentialMissing` | a valid token without `krateo:loa:2`; its session credential Secret is missing | `UserConfig` | `Bearer error="invalid_token"` | **log in again** |
+| `SessionCredentialMissing` | a valid token without `krateo:loa:2`; its session credential Secret is missing. On `GET /refreshes` without a query (section 2j): the person has neither a session nor a step-up Secret, whatever kind the token is | `UserConfig`; `RefreshAuth` for that question only | `Bearer error="invalid_token"` | **log in again** |
 | `StepUpRequired` | a valid token with `krateo:loa:2`; its step-up credential Secret is missing | `UserConfig` | `Bearer error="insufficient_user_authentication"` | **prompt to step up** |
 | `DelegatedCredentialMissing` | a valid token with `act`; its delegated credential Secret is missing, or is not authn's credential for this person through this actor | `UserConfig` | `Bearer error="invalid_token"` | **exchange the token again** (`/delegate`) |
 | `DelegatedCredentialMismatch` | a valid token with `act`; its delegated credential is this person's and actor's, but its certificate has expired or its groups are not the token's | `UserConfig` | `Bearer error="invalid_token"` | **exchange the token again** (`/delegate`) |
@@ -362,8 +362,10 @@ served as before.
   `/debug/*` and the telemetry intake are still judged by what was last seen. A
   stream carries only cache keys, never content. With `CACHE_ENABLED=false` those
   routes check the token alone; the others read the apiserver as above.
-- **Another service can ask** whether a token still counts: `GET /refreshes` without a query
-  ([the live-refresh guide](howto-frontend-live-refresh-sse.md), §12).
+- **Another service can ask** whether a sign-in still stands: `GET /refreshes` without a query
+  ([the live-refresh guide](howto-frontend-live-refresh-sse.md), §12). That question has answers of its
+  own: a person without a credential Secret gets `SessionCredentialMissing`, and while
+  snowplow can't tell, the answer is `503`.
 - **Counted, without a name:** `snowplow_sign_in_refusals` (`session-ended`,
   `sign-in-undated` for a token without an `iat`, `sign-in-unreadable`) and `snowplow_refresh_streams_ended_sign_in`. A
   `sign-in-unreadable` above zero means a broken annotation on a credential
@@ -463,7 +465,8 @@ What this means for a client:
   unreachable or malformed, or the token names a key id that the key set may
   simply predate (the token was issued after snowplow last fetched the set, as
   at a key rotation; the next fetch finds the key), or the token has no `iat`,
-  or snowplow's latest fetch of the set failed. It carries no cause and no
+  or snowplow's latest fetch of the set failed. Its message is always
+  `token signing key unavailable`. It carries no cause and no
   `WWW-Authenticate` header, and it is retryable. Nothing was dispatched. A
   key id absent from a set fetched successfully **after** the token was issued
   is not a 503: it is the 401 `KeyNotPublished` (section 2).

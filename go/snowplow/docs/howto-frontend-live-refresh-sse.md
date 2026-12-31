@@ -758,60 +758,95 @@ agentgateway-policies chart, not in snowplow or the SPA.
 
 ---
 
-## 12. For other services: does this token still count?
+## 12. For other services: does this sign-in still stand?
 
 A service that holds something open for a person (sse-proxy with its notification streams, for example)
-can ask snowplow whether the person's token still counts, without reading a credential Secret (#1970):
+can ask snowplow whether the person's sign-in still stands, without reading a credential Secret (#1970):
 
 ```
 GET /refreshes
 Authorization: Bearer <the person's token>
 ```
 
-Send **no query at all**. Snowplow checks the token, then whether the person's sign-in was ended after the
-token was issued, and only then looks for a subscription. There is none, so nothing is subscribed and no
-stream is opened.
+Send **no query at all**. Snowplow checks the token, then the person's sign-in, and only then looks for a
+subscription. There is none, so nothing is subscribed and no stream is opened. The answer is the same whether live
+updates are switched on or off.
 
-| Answer | Meaning |
-|---|---|
-| `401`, `details.causes[0].reason` = `SessionEnded` | the sign-in was ended |
-| `401`, cause `TokenExpired`, `TokenInvalid` or `KeyNotPublished` | this token no longer counts |
-| `401`, cause `TokenMissing` or `TokenAudienceMismatch` | a fault in the caller or the configuration: no token arrived, or it isn't meant for snowplow. It says nothing about the person: end nobody's stream for it |
-| `400`, header `X-Snowplow-Refreshes-Cause: SubscriptionMissing` | the token and the sign-in are fine, as far as this snowplow has seen |
-| anything else, or no answer | **unknown**: neither "ended" nor "fine" |
+**`X-Snowplow-Sign-In: current` is the one "yes".** It has no other value, and no answer without it means "yes". The cause
+is `details.causes[0].reason` of the JSON body:
 
-This order and these answers are a promise, and a test holds them. The 400's body is still the plain text
-`missing 'sub' query parameter`. The `401` causes are described in
-[the 401 howto](howto-frontend-credential-401-causes.md).
+| Status | Cause | `X-Snowplow-Sign-In` | Meaning | What to do |
+|---|---|---|---|---|
+| `400`, with `X-Snowplow-Refreshes-Cause: SubscriptionMissing` (plain text, no JSON) | none | `current` | the token and the sign-in are fine | go on |
+| `401` | `TokenAudienceMismatch` | `current` | the token is meant for another service, and is otherwise in order; the sign-in stands | go on, if the token is meant for you |
+| `401` | `SessionEnded` | none | the sign-in was ended after the token was issued | end it. Final for this token |
+| `401` | `SessionCredentialMissing` | none | this person has neither a session nor a step-up Secret at this moment | not a "yes". Asking again changes it only if the person signs in, or if you asked before the Secret was written |
+| `401` | `TokenExpired`, `TokenInvalid`, `KeyNotPublished` | none | this token no longer counts. Nothing is said about the sign-in | this token is of no more use |
+| `401` | `TokenMissing` | none | no token arrived: a fault in the caller | end nobody's stream for it |
+| `503`, `Retry-After: 5` | `SignInUnknown` | none | snowplow can't tell at the moment: what it has in memory isn't sure, and the apiserver didn't answer in time; or it has its cache switched off or no `AUTHN_NAMESPACE` | ask again |
+| `503`, `Retry-After: 5` | `SignInBlocked` | none | the person is blocked, and no end of the sign-in covers this token | ask again: normally `SessionEnded` follows |
+| `503` | none | none | the key that signed the token could not be fetched from authn. The message is always `token signing key unavailable` | ask again |
+| anything else, or no answer | | none | **unknown** | ask again |
 
-**Which versions.** Compare the header, not the text: a snowplow that sends it checks the sign-in before the subscription. Snowplow
-1.12.98 gives the same answers without the header, so only there is the text safe to compare. 1.12.97 and older send the same
-text **without checking the end of the sign-in**.
+These answers are a promise, and a test holds them. The 400's body is still the plain text `missing 'sub' query parameter`.
+The `401` causes are described in [the 401 howto](howto-frontend-credential-401-causes.md).
 
-**Unknown includes:**
+**What is judged.** The person's session Secret and step-up Secret, under the exact and the legacy name, and only a Secret that
+is theirs. If one of the two was ended, the sign-in was ended. A delegated token is judged by the same two Secrets. "Ended"
+compares the token's `iat` with the moment on the Secret, never with a clock. A Secret whose credential was taken out, without such a moment,
+still counts as a sign-in.
 
-- **`200` with an event stream.** Live updates (`REFRESH_SSE_ENABLED=false`) or the cache are switched off, and an
-  idle stream is served. Close it: it doesn't end by itself before the token does. With the cache off
-  (`CACHE_ENABLED=false`) snowplow doesn't look at the end of a sign-in on this route at all, so an ended one gets the
-  `200` too.
-- **`503`**: the key that signed the token could not be fetched from authn, or (with `Retry-After`) snowplow can't tell at the
-  moment whether the sign-in still stands. Ask again; it says nothing about the person.
-- **`401` without `details.causes`**, `400` without that cause, any other status, a redirect, a timeout.
+**What `current` doesn't say.** It compares neither the token's groups with the person's groups of today, nor whether the token's own
+step-up or delegated Secret is still there: one of the person's two Secrets is enough. A token with older groups is `current` until its
+sign-in is ended. So don't take `current` for "these groups still hold" or "this step-up still holds".
 
-**How old an answer can be.** Snowplow answers from memory and asks nobody.
+**A token for another service** is answered only if its audience is its one fault. It opens nothing: no subscription, no other route.
+Snowplow does see it, though: ask only with tokens that snowplow may see. Whoever holds the token learns whether the sign-in stands,
+and nothing else.
 
-- **The end of a sign-in** is normally seen well under a second. There is no fixed maximum, so the `400` is an answer for this
-  moment: ask again while you keep something open.
-- **With `AUTHN_NAMESPACE` empty** snowplow doesn't look at the end of sign-ins.
+**Which versions.** Look for `X-Snowplow-Sign-In`, not for a version. A snowplow that never sends it gives less exact answers: its
+`401` with a cause means what the table says, and every other answer is **unknown**, the `400` and a `200` with an event stream
+included. Close such a stream.
+
+**How old an answer can be.** Snowplow answers from memory while it follows the Secrets and has one of the person's there. In every
+other case it reads the person's own Secrets, two to four names, from the apiserver, and judges their current state. So:
+
+- **Normally** the end of a sign-in is seen well under a second after authn has written it. The time is that of the watch on the Secrets.
+- **In the first moments after a sign-in** the watch hasn't brought the Secret yet: it is read, so the answer is `current` as soon as the
+  Secret is written.
+- **When the connection to the apiserver breaks** and snowplow can see it (it is closed, refused, or answers with an error), every
+  question is answered by a read from that moment on, until news has arrived that is newer than the break: the next change of a Secret in that
+  namespace, or the apiserver's bookmark, which comes about once a minute. While the apiserver can't be reached the answer is `503`.
+- **When snowplow has to read the whole list of the Secrets anew**, the same holds, from the moment it asks for the list.
+- **After a restart** snowplow normally has read all the Secrets before it takes a request. If it hasn't, it reads the person's.
+- **When the connection dies without a word**, nobody can see it at first. The Kubernetes client sends a ping after 30 seconds without
+  anything received, and closes the connection when no answer comes within 15 seconds. **For up to about 45 seconds `current` can therefore be
+  an old answer.** (`HTTP2_READ_IDLE_TIMEOUT_SECONDS` and `HTTP2_PING_TIMEOUT_SECONDS` set the two figures.) Whoever asks at an interval adds it:
+  with a question every 30 seconds an end is noticed after up to about 75 seconds. The ping belongs to HTTP/2, which is the normal case. If something
+  in between makes the connection HTTP/1.1 there is none, and these figures don't hold.
+- **What snowplow can't see at all:** something in between that keeps the connection alive and holds back what the apiserver sends, or an apiserver
+  that lags behind itself. There is no maximum for that.
+- **When the apiserver ends the watch in order**, every few minutes, a question is answered by a read until the next watch is open.
 - **A signing key that authn has withdrawn** is normally noticed within `JWT_JWKS_CACHE_TTL` (5 minutes by default).
 - **An expired token** is refused from 5 seconds after its `exp`.
-- **A credential that was deleted by hand** is not noticed here: the `400` doesn't say that `/call` would work.
 
-**Several replicas.** Each pod answers from its own memory, so for a moment one can say `401` and another `400`. The first
-`401 SessionEnded` is final for that token: the end of a sign-in is never taken back, so don't let a later `400` undo it. (One
-exception: a moment on the Secret that can't be read also gives `SessionEnded`, until somebody repairs it.)
+So `current` is an answer for this moment: ask again while you keep something open.
 
-**What an operator sees**, in `/debug/vars` of each pod: `snowplow_live_refresh_arming.sign_in_checks_total` counts the
-questions answered `400` with the cause. They don't raise `subscribe_arrived_total` or `subscribe_rejected_total`, which show
-refused browsers. The questions answered `SessionEnded` are in `snowplow_sign_in_refusals`, together with every other request refused for
-it. A question answered with the idle stream is in `idle_served_cache_off_total`.
+**It doesn't wait for calls.** The question takes no place that a `/call` could hold, so a service may ask while snowplow is waiting for that
+very service. It doesn't slow the preparation of answers in the background either.
+
+**What a read costs.** One GET for each of the person's names, with snowplow's own rights and only for a token that is in order apart from
+its audience. Questions about the same person that come during a read share the next one. Snowplow reads for as many people at once as a resolve
+makes calls (`RESOLVER_ITER_PARALLELISM`, by default the number of CPUs). An answer waits for the apiserver for one second at most, its turn
+included; then it is `503`. Nothing that was read is kept.
+
+**Several replicas.** Each pod answers from its own memory, so for a moment one can say `401` and another `current`. The first
+`401 SessionEnded` is final for that token: the end of a sign-in is never taken back, so don't let a later `current` undo it. (One
+exception: a moment on the Secret that can't be read also gives `SessionEnded`, until somebody repairs it and the pod that is asked has received the repair.)
+
+**What an operator sees**, in `/debug/vars` of each pod: `snowplow_sign_in_checks` counts the questions by outcome: `stands`, `ended`,
+`cannot_tell` (`SignInUnknown`), `blocked` (`SignInBlocked`) and `no_secret` (`SessionCredentialMissing`). A token with another
+fault than its audience is not in it. `snowplow_live_refresh_arming.sign_in_checks_total` counts those answered `400`; they don't raise
+`subscribe_arrived_total` or `subscribe_rejected_total`, which show refused browsers. The questions answered `SessionEnded` are also in
+`snowplow_sign_in_refusals`, together with every other request refused for it. A token for another service that asks here doesn't raise
+`snowplow_token_audience_mismatch`. `snowplow_sign_in_check_reads` counts the reads: `read`, and of these `failed`.

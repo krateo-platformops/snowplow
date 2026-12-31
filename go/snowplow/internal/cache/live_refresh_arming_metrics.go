@@ -185,9 +185,8 @@ func RefreshStreamClosed() { refreshStreamsOpen.Add(-1) }
 //	SignInChecks > 0
 //	    A service asks whether tokens still count (#1970), and these did. Not
 //	    part of any reading above. The checks answered 401 never reach the
-//	    handler. With live refresh switched off a check is served the idle
-//	    stream instead: it counts in IdleServedCacheOff and not here, so
-//	    IdleServedCacheOff climbs past SubscribeArrived.
+//	    handler, nor do those that nobody could answer (503): every outcome is in
+//	    snowplow_sign_in_checks (middleware/sign_in_check.go).
 //
 //	All of them == 0
 //	    Nobody is using the product. Ambiguous on its own, which is why these

@@ -379,7 +379,8 @@ var cacheAllow443 = map[string]cacheClass443{
 	// #1959 — after a watch error SecretsCacheServable may schedule the rebuild of
 	// the Secrets snapshot from its own informer, as any Secrets event does: nothing
 	// of the request, and no L1, dep or refresher state.
-	"SecretsCacheNamespace": readOnly443, "SecretsCacheServable": readOnly443, "SecretsSnapshotLoad": readOnly443,
+	// SecretsCurrent does the same, under the same condition (secrets_watch_stream.go).
+	"SecretsCacheNamespace": readOnly443, "SecretsCacheServable": readOnly443, "SecretsCurrent": readOnly443, "SecretsSnapshotLoad": readOnly443,
 	"SeedResolveMemo.Key": readOnly443, "SeedResolveMemo.LoadLayeredWithStates": readOnly443, "DepTracker.EdgeNarrowStates": readOnly443, "DepTracker.EdgeNarrowStatesCtx": readOnly443,
 	"SeedResolveMemoFromContext": readOnly443, "ServeWatcherFromContext": readOnly443,
 	"ServiceAccountDialFromContext": readOnly443, "SliceShapeHash": readOnly443,
@@ -456,6 +457,7 @@ var goAllow443 = map[string]bool{
 	"external_fetch_flight.go:start":                    false, // #1320: the shared external READ's request on the wire. Its ctx is pagebudget.Detach(the reader that started it) + its own cancel (the last waiter leaving ends it): every value kept, the inert flag included; an inert read carries cache.InertHeader in its headers and cache.Inert in its key, so it never shares a non-inert request. Egress only; no cache, informer, dep or refresher state
 	"informer_dispatch_metrics.go:startDispatchSummary": false, // once-per-process summary log ticker
 	"informer_serve.go:startObjectsGetSummary":          false, // once-per-process summary log ticker
+	"sign_in_now.go:ask":                                false, // #1970: one person's own Secrets for GET /refreshes without a query; middleware.RefreshesAuth is the one caller of CheckSignInNow, no resolve reaches it. Its ctx is Background with a deadline, because later questions share the read: no inert flag, and none to lose. It reads the Secrets snapshot and the apiserver; no cache, informer, dep or refresher state is written
 }
 
 func symName443(obj *types.Func) string {

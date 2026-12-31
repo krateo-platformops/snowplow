@@ -24,6 +24,7 @@
 // WHAT IT DELIBERATELY SKIPS:
 //   - The `<user>-clientconfig` Secret / WithUserConfig lookup that UserConfig
 //     performs (userconfig.go:166-232). /refreshes issues ZERO apiserver reads
+//     (but for a question about the sign-in, sign_in_check.go)
 //     — it never resolves a widget; it only validates the subscription
 //     key-set against the connection's identity (refreshes.go) and streams
 //     signals. UserInfo{Username,Groups} alone is sufficient for that
@@ -146,14 +147,23 @@ func refreshTokenFromRequest(req *http.Request) (string, bool) {
 // jwtutil.KeySource — in production authn's JWKS endpoint, fetched and cached
 // (see main.go) rather than mounted from a Secret.
 func RefreshAuth(keys jwtutil.KeySource, opts ...jwtutil.ValidateOption) func(http.Handler) http.Handler {
-	return tokenAuth(keys, func(*http.Request, credsecret.Credential) error { return api.ErrSignInUnknown }, opts...)
+	return tokenAuth(keys, notASignInCheck, memoryOnly, opts...)
 }
+
+// RefreshesAuth is RefreshAuth for /refreshes. The one difference: a request that asks
+// about the sign-in (IsSignInCheck) gets an exact answer (sign_in_check.go).
+func RefreshesAuth(keys jwtutil.KeySource, opts ...jwtutil.ValidateOption) func(http.Handler) http.Handler {
+	return tokenAuth(keys, IsSignInCheck, memoryOnly, opts...)
+}
+
+// memoryOnly asks nobody while memory cannot say.
+func memoryOnly(*http.Request, credsecret.Credential) error { return api.ErrSignInUnknown }
 
 // DebugAuth is RefreshAuth for /debug/*. The one difference: while memory cannot
 // say whether the sign-in still stands, it asks the apiserver, so these routes
 // stay usable then (file header).
 func DebugAuth(keys jwtutil.KeySource, opts ...jwtutil.ValidateOption) func(http.Handler) http.Handler {
-	return tokenAuth(keys, askSignIn, opts...)
+	return tokenAuth(keys, notASignInCheck, askSignIn, opts...)
 }
 
 // askSignIn is api.AskSignIn as snowplow's ServiceAccount, within the page budget
@@ -168,10 +178,11 @@ func askSignIn(req *http.Request, cred credsecret.Credential) error {
 	return api.AskSignIn(withCustomerPageBudget(req).Context(), rc, cred)
 }
 
-// tokenAuth is RefreshAuth and DebugAuth. unknown answers for memory while
+// tokenAuth is RefreshAuth, RefreshesAuth and DebugAuth. asks says which requests ask
+// about the sign-in itself. unknown answers for memory while
 // memory cannot (api.ErrSignInUnknown): nil, the refusal of an ended sign-in, or
 // any other error, which is a 503.
-func tokenAuth(keys jwtutil.KeySource, unknown func(*http.Request, credsecret.Credential) error, opts ...jwtutil.ValidateOption) func(http.Handler) http.Handler {
+func tokenAuth(keys jwtutil.KeySource, asks func(*http.Request) bool, unknown func(*http.Request, credsecret.Credential) error, opts ...jwtutil.ValidateOption) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		fn := func(wri http.ResponseWriter, req *http.Request) {
 			if keys == nil {
@@ -197,8 +208,19 @@ func tokenAuth(keys jwtutil.KeySource, unknown func(*http.Request, credsecret.Cr
 			claims, err := jwtutil.ValidateClaimsWithKeySource(keys, token, opts...)
 			userInfo := claims.UserInfo
 			if err != nil {
+				err = withoutKeyDetail(req.Context(), err)
 				if errors.Is(err, jwtutil.ErrKeyUnavailable) {
+					if asks(req) {
+						err = jwtutil.ErrKeyUnavailable // without what the key's server said
+					}
 					response.ServiceUnavailable(wri, err)
+					return
+				}
+				if asks(req) && errors.Is(err, jwtutil.ErrAudienceMismatch) {
+					// Everything else about the token is right. It opens nothing here.
+					if signInStands(wri, req, claims) {
+						_ = tokenRejected(wri, err)
+					}
 					return
 				}
 				rejectToken(wri, req, claims, err)
@@ -212,17 +234,23 @@ func tokenAuth(keys jwtutil.KeySource, unknown func(*http.Request, credsecret.Cr
 
 			// #1934 — refused before the handler, from memory (file header).
 			issuedAt := credsecret.ClaimedIssuedAt(claims)
-			cred := credsecret.Select(userInfo, issuedAt)
-			err = api.CheckSignInFromMemory(cred)
-			if errors.Is(err, api.ErrSignInUnknown) {
-				err = unknown(req, cred)
-			}
-			if refuseEndedSignIn(wri, req, err) {
-				return
-			}
-			if err != nil {
-				signInUnknown(wri, req)
-				return
+			if asks(req) {
+				if !signInStands(wri, req, claims) {
+					return
+				}
+			} else {
+				cred := credsecret.Select(userInfo, issuedAt)
+				err = api.CheckSignInFromMemory(cred)
+				if errors.Is(err, api.ErrSignInUnknown) {
+					err = unknown(req, cred)
+				}
+				if refuseEndedSignIn(wri, req, err) {
+					return
+				}
+				if err != nil {
+					signInUnknown(wri, req)
+					return
+				}
 			}
 
 			// IDENTICAL identity placement to UserConfig (userconfig.go:231).

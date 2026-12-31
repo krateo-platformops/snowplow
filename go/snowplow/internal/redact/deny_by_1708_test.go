@@ -157,6 +157,7 @@ func isStatusKey1708(k string) bool { return statusKeyRe1708.MatchString(k) }
 // census1708Allow names, with a reason, the files whose status attribute is not
 // a dispatched call's outcome.
 var census1708Allow = map[string]string{
+	"internal/credhttp/key_set.go:noteFetch":   "authn's answer to the fetch of its key set, not a dispatched call",
 	"internal/telemetry/rum/handler.go:refuse": "RUM ingest refusal to its own client, not a dispatched call",
 }
 

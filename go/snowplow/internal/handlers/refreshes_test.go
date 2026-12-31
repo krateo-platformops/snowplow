@@ -168,11 +168,11 @@ func seedAuthTestWidget(t *testing.T) {
 	})
 }
 
-// refreshServer wires the production chain (RefreshAuth -> Refreshes) on a
+// refreshServer wires the production chain (RefreshesAuth -> Refreshes) on a
 // test server. Returns the base URL.
 func refreshServer(t *testing.T) string {
 	t.Helper()
-	h := middleware.RefreshAuth(refreshTestKeys)(Refreshes())
+	h := middleware.RefreshesAuth(refreshTestKeys)(Refreshes())
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	return srv.URL
@@ -294,9 +294,11 @@ func TestRefreshes_Auth_InvalidToken401(t *testing.T) {
 // --- validateSubscription rejection -----------------------------------------
 
 // TestRefreshes_Validation_Rejections — malformed/empty ?sub= -> 400, oversized -> 413.
-// (Auth succeeds first; the rejection is the subscription validation.)
+// (Auth succeeds first; the rejection is the subscription validation.) Without a query it is
+// the question about the sign-in, which userA's Secret answers.
 func TestRefreshes_Validation_Rejections(t *testing.T) {
-	t.Setenv("CACHE_ENABLED", "true")
+	s1934Setup(t)
+	s1934Publish(t, nil, "userA")
 	t.Setenv("RESOLVED_CACHE_ENABLED", "true")
 	base := refreshServer(t)
 	tok := mintToken(t, "userA")
@@ -331,7 +333,10 @@ func TestRefreshes_Validation_Rejections(t *testing.T) {
 			defer cancel()
 			defer resp.Body.Close()
 			if resp.StatusCode != c.want {
-				t.Fatalf("%s: status=%d want %d", c.name, resp.StatusCode, c.want)
+				t.Fatalf("RED: %s: status=%d want %d", c.name, resp.StatusCode, c.want)
+			}
+			if got := resp.Header.Get("X-Snowplow-Sign-In"); (got == "current") != (c.query == "") {
+				t.Errorf("RED: %s: X-Snowplow-Sign-In is %q; want it on the question alone", c.name, got)
 			}
 		})
 	}

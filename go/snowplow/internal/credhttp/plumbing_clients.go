@@ -37,11 +37,16 @@ func PlumbingEndpointClient(ep *endpoints.Endpoint, ri *request.RequestInfo) (*h
 }
 
 // JWKSKeySource is jwtutil.NewJWKSKeySource(url, opts...) with the client
-// plumbing builds by default (dialguard.Client) at timeout. The caller cannot
+// plumbing builds by default (dialguard.Client) at timeout, and a line in the log
+// when a fetch fails (key_set.go). The caller cannot
 // replace the client: jwtutil's
 // WithJWKSHTTPClient is fenced to this package. timeout must be positive (main
 // refuses any other at startup).
-func JWKSKeySource(url string, timeout time.Duration, opts ...jwtutil.JWKSOption) *jwtutil.JWKSKeySource {
-	all := append([]jwtutil.JWKSOption{jwtutil.WithJWKSHTTPClient(dialguard.Client(timeout))}, opts...)
-	return jwtutil.NewJWKSKeySource(url, all...)
+func JWKSKeySource(url string, timeout time.Duration, opts ...jwtutil.JWKSOption) jwtutil.KeySource {
+	cli := dialguard.Client(timeout)
+	s := &keySet{next: cli.Transport}
+	cli.Transport = s
+	all := append([]jwtutil.JWKSOption{jwtutil.WithJWKSHTTPClient(cli)}, opts...)
+	s.source = jwtutil.NewJWKSKeySource(url, all...)
+	return s
 }

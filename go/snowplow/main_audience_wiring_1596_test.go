@@ -2,9 +2,9 @@ package main
 
 // main_audience_wiring_1596_test.go — #1596: every place snowplow validates
 // authn's tokens passes the audience options. UserConfig, UserConfigOrPublic,
-// RefreshAuth and DebugAuth take them variadically (so a forgotten argument compiles),
+// RefreshAuth, RefreshesAuth and DebugAuth take them variadically (so a forgotten argument compiles),
 // which this test closes: in the non-test files of this package, each call of
-// the four must spread an options slice (`aud...`).
+// the five must spread an options slice (`aud...`).
 
 import (
 	"go/ast"
@@ -20,7 +20,7 @@ func TestIssue1596_EveryTokenValidationSitePassesTheAudience(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	validating := map[string]bool{"UserConfig": true, "UserConfigOrPublic": true, "RefreshAuth": true, "DebugAuth": true}
+	validating := map[string]bool{"UserConfig": true, "UserConfigOrPublic": true, "RefreshAuth": true, "RefreshesAuth": true, "DebugAuth": true}
 	sites := 0
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
@@ -45,13 +45,13 @@ func TestIssue1596_EveryTokenValidationSitePassesTheAudience(t *testing.T) {
 			}
 			sites++
 			if !call.Ellipsis.IsValid() {
-				t.Errorf("%s: middleware.%s is called without the audience options (spread an []jwtutil.ValidateOption)",
+				t.Errorf("RED: %s: middleware.%s is called without the audience options (spread an []jwtutil.ValidateOption)",
 					fset.Position(call.Pos()), sel.Sel.Name)
 			}
 			return true
 		})
 	}
 	if sites < 5 {
-		t.Fatalf("found %d validating call sites, want at least 5 (UserConfigOrPublic, UserConfig in public_identity.go; RefreshAuth in main.go twice, DebugAuth in debug_routes.go): the scan has stopped seeing them", sites)
+		t.Fatalf("RED: found %d validating call sites, want at least 5 (UserConfigOrPublic, UserConfig in public_identity.go; RefreshAuth and RefreshesAuth in main.go, DebugAuth in debug_routes.go): the scan has stopped seeing them", sites)
 	}
 }

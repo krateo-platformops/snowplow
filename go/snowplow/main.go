@@ -410,7 +410,7 @@ func mountServiceRoutes(routes routeRegistrar, chain use.Chain, keys jwtutil.Key
 	cache.RegisterScopedRoute("GET /api-info/names", cache.ScopePlurals)
 
 	// Ship 1 (live-refresh-coherence, option A) — GET /refreshes is the
-	// per-subject live-refresh SSE stream. It uses middleware.RefreshAuth
+	// per-subject live-refresh SSE stream. It uses middleware.RefreshesAuth
 	// (cookie-or-header JWT -> UserInfo; since #1934 also the end of the
 	// person's sign-in, from memory) instead of middleware.UserConfig,
 	// because a browser EventSource cannot set the Authorization header and
@@ -422,7 +422,7 @@ func mountServiceRoutes(routes routeRegistrar, chain use.Chain, keys jwtutil.Key
 	// REFRESH_SSE_ENABLED=false the handler serves a clean idle stream
 	// (transparent fallback, project_cache_off_is_transparent_fallback).
 	refreshesHandler := chain.Append(
-		middleware.RefreshAuth(keys, aud...)).
+		middleware.RefreshesAuth(keys, aud...)).
 		Then(handlers.Refreshes())
 	routes.Handle("GET /refreshes", refreshesHandler)
 	// #560 — the SAME handler on POST. The GET form carries the subscription set
