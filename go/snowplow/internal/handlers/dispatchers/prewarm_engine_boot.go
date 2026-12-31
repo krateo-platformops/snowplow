@@ -1021,8 +1021,8 @@ func seedScopeYielding(ctx context.Context,
 			continue
 		}
 		targets, scoped := targetsFor(e.GVR, true)
+		lp.note(targets, true)
 		targets, learnedTargets := splitLearned(targets)
-		lp.note(learnedTargets, true)
 		widgetSeeds = append(widgetSeeds, widgetSeed{
 			e: e, targets: targets, learned: learnedTargets, scoped: scoped,
 			// #594 — one informer-only read per harvested widget, here rather
@@ -1067,8 +1067,8 @@ func seedScopeYielding(ctx context.Context,
 		engineYieldCheckpoint(ctx)
 		targetGVR, miss := restActionTargetGVRFn(ctx, ref)
 		targets, scoped := targetsFor(targetGVR, miss == raTargetFound)
+		lp.note(targets, false)
 		targets, learnedTargets := splitLearned(targets)
-		lp.note(learnedTargets, false)
 		restactionSeeds = append(restactionSeeds, restactionSeed{
 			ref: ref, targetGVR: targetGVR, targets: targets, learned: learnedTargets, scoped: scoped,
 		})
@@ -1315,6 +1315,7 @@ func seedScopeYielding(ctx context.Context,
 			if seedWidgetTarget(widgetSeeds[u.seed].e, u.c) {
 				return true
 			}
+			lp.room.workedThrough(k)
 			if onLearnedNavUnit != nil {
 				onLearnedNavUnit()
 			}
@@ -1326,6 +1327,7 @@ func seedScopeYielding(ctx context.Context,
 			if seedRestactionTarget(restactionSeeds[u.seed].ref, u.c) {
 				return true
 			}
+			lp.room.workedThrough(k)
 		}
 		return false
 	}
@@ -1492,7 +1494,7 @@ func seedScopeYielding(ctx context.Context,
 					"young/churny cells (age_skips); one line per swept cohort per cycle (probe b)"),
 			)
 		}
-		// #262: then the admitted learned classes, newest first, each class's
+		// #262: then the admitted learned classes, in the decision's order, each class's
 		// widgets then its RESTActions (a capacity cut always leaves whole classes).
 		kwDecision := lp.decide(baseWidgetUnits, baseRAUnits, 0, false)
 		noteLearnedPhase("keepwarm", kwDecision.order)
@@ -1778,7 +1780,7 @@ func seedScopeYielding(ctx context.Context,
 	// #262: the learned overflow, AFTER the base RA tail (the base cohorts' RA
 	// content serves every user; it comes first). The admission is re-taken now
 	// that the base RA tail measured t_ra: the admitted classes not seeded
-	// pre-latch get their nav widgets now, newest first, then every admitted
+	// pre-latch get their nav widgets now, in the same order, then every admitted
 	// class gets its RESTActions. A pre-latch class the RA-phase bound no longer
 	// admits keeps only its nav cells (they age out); it is counted in
 	// snowplow_learned_classes_nav_only.

@@ -77,14 +77,18 @@ func rePrewarmRBACShift(ctx context.Context, deps rePrewarmDeps, rotated cache.R
 		learnedRegistered = true
 	}
 	units := enumerateResident(ctx, deps, learnedRegistered)
+	var room *learnedRoom // nil: no decision was taken
 	if learnedRegistered && ctx.Err() == nil {
-		decideLearnedAdmission(planFromResident(units).plan, 0, false, -1)
+		plan := planFromResident(units).plan
+		room = measureLearnedRoom(plan)
+		decideLearnedAdmission(plan, 0, false, room)
 	}
 
 	// Q1 TARGET-FILTER (snapshot-reuse re-key): reseed the RESIDENT (unit ×
 	// identity) targets whose folded subject rotated — no fresh nav walk.
 	reqs := rotatedReqsFromResident(units, rotated)
 	reEnqueue := reseedTargets(ctx, deps, reqs)
+	room.reseeded(reqs[:len(reqs)-len(reEnqueue)])
 
 	if cut := ctx.Err() != nil; cut || len(reEnqueue) > 0 {
 		// The run was CUT (ctx done — during the enumeration, which returns a
