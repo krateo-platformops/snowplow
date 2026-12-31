@@ -2359,7 +2359,7 @@ var learnedCapacityStats = []string{
 }
 
 // learnedBounds is the CLOSED set of learnedDecision.bound values.
-var learnedBounds = []string{"none", "memory", "engine", "probe"} // #841: probe = nothing measured yet, newest class admitted alone
+var learnedBounds = []string{"none", "memory", "engine", "probe"} // #841: probe = nothing measured yet, one class admitted alone
 
 // registerSecurityInstruments hand-wires the #448 post-roll verification
 // counters (previously /debug/vars-only, which needs a user JWT) onto OTLP.
@@ -2507,7 +2507,7 @@ func registerSecurityInstruments(m metric.Meter) error {
 		return err
 	}
 	lBound, err := gauge("snowplow_learned_classes_capacity_bound",
-		"Which bound limited the last learned-class decision: 1 on the active bound {none, memory, engine}, 0 on the others; no series before the first decision (#262).")
+		"Which bound kept out the first class not admitted in the last learned-class decision: 1 on that bound {none, memory, engine, probe}, 0 on the others; no series before the first decision (#262).")
 	if err != nil {
 		return err
 	}

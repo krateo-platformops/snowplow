@@ -143,8 +143,8 @@ func TestForward1533_ACollectorRefusingConnectionsThenUpLosesNothing(t *testing.
 		if len(got) < 7 {
 			t.Fatalf("run %d: %d waits in a 150 s outage, want at least 7 (all: %v)", run, len(got), got)
 		}
-		// the exporter's documented shape as literals (otlptracehttp v1.47.0 internal/retry, cenkalti/backoff
-		// v5.0.3), so a change to the forwarder's constants cannot loosen this arm with them
+		// the exporter's documented shape as literals (otlptracehttp v1.48.0 internal/retry, cenkalti/backoff
+		// v7.0.3), so a change to the forwarder's constants cannot loosen this arm with them
 		nominal := 5 * time.Second
 		for i, d := range got {
 			if d < nominal/2 || d > nominal*3/2 {

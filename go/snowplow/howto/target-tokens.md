@@ -50,7 +50,7 @@ spec:
     tokenOnlyAudiences: [reports.reporting]
 ```
 
-`tokenOnlyAudiences` needs authn and authn-crds 0.116.0 or later. With `audiences` alone, authn
+`tokenOnlyAudiences` needs authn and authn-crds 0.118.0 or later. With `audiences` alone, authn
 also makes a client certificate and a Secret at each exchange. The service doesn't use them,
 and the 2 seconds of an exchange are often too short for them.
 

@@ -28,8 +28,8 @@ const ForwardQueue = 64
 const ForwardTimeout = 5 * time.Second
 
 // The wait between attempts at one batch (#1533): the OTel Go OTLP/HTTP exporter's backoff INTERVALS
-// (go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp v1.47.0 internal/retry: InitialInterval 5 s,
-// MaxInterval 30 s; github.com/cenkalti/backoff/v5 v5.0.3 DefaultMultiplier 1.5, DefaultRandomizationFactor 0.5),
+// (go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp v1.48.0 internal/retry: InitialInterval 5 s,
+// MaxInterval 30 s; github.com/cenkalti/backoff/v7 v7.0.3 DefaultMultiplier 1.5, DefaultRandomizationFactor 0.5),
 // so the numbers are the exporter's, not ours, WITHOUT its MaxElapsedTime: the exporter's default shape also gives
 // up after 1 min and drops the batch; here a batch is held at the head of the queue until it is delivered, refused,
 // or snowplow shuts down (shutdown cuts any wait). The queue (ForwardQueue) and the per-attempt timeout
