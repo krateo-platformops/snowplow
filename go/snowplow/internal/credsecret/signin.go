@@ -75,6 +75,25 @@ func (c Credential) validAfter(sec *corev1.Secret) Outcome {
 	return SignInUnreadable
 }
 
+// blockedAnnotation is authn's mark, with the moment, on the Secrets of a person who is
+// blocked. It says nothing about the end of the sign-in, which is a mark of its own
+// (endpoints.ValidAfterAnnotation).
+const blockedAnnotation = "authn.krateo.io/blocked"
+
+// Known reports whether byName holds a session or step-up Secret of the person at all,
+// and whether one of them says that the person is blocked. A Secret whose credential was
+// taken out counts: it keeps what it says. A delegated Secret doesn't: authn deletes those
+// when it ends a sign-in. Known says nothing about the end: that is SignIn's.
+func (c Credential) Known(byName map[string]*corev1.Secret) (found, blocked bool) {
+	for _, name := range c.signInNames {
+		if sec := byName[name]; sec != nil && endpoints.OwnsSecret(sec, c.username) {
+			found = true
+			blocked = blocked || sec.Annotations[blockedAnnotation] != ""
+		}
+	}
+	return found, blocked
+}
+
 // EndsSignIn reports whether o refuses the token because the person's sign-in
 // was ended, or because nobody can tell whether it was.
 func (o Outcome) EndsSignIn() bool {
@@ -83,6 +102,9 @@ func (o Outcome) EndsSignIn() bool {
 
 // SessionNames is the names of the person's session Secret, whatever kind c is.
 func (c Credential) SessionNames() []string { return SessionNames(c.username) }
+
+// Username is the person's.
+func (c Credential) Username() string { return c.username }
 
 // SignInNames is every name an end of the person's sign-in can be written on,
 // the names SignIn looks at. The caller must not change it.

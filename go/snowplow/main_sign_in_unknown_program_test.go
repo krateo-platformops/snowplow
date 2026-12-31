@@ -66,7 +66,7 @@ func siuReportPort() {
 
 // main() outside a cluster: cache on, no watcher, so nobody ever asks for the
 // Secrets. The pod is ready and says it cannot tell; without a namespace to read
-// it answers as before.
+// it answers as before, except to the question whether the sign-in still stands.
 func TestSignInUnknown_TheProgramWithoutAWatcher(t *testing.T) {
 	pub := debugAuthTestPrivateKey.PublicKey
 	jwks := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
@@ -83,7 +83,7 @@ func TestSignInUnknown_TheProgramWithoutAWatcher(t *testing.T) {
 		{"a namespace to read", siuNS, map[string]int{
 			"GET /refreshes": 503, "POST /refreshes": 503, "GET /debug/vars": 503, "GET /health": 200, "GET /readyz": 200}},
 		{"CONTROL: no namespace", "", map[string]int{
-			"GET /refreshes": 400, "GET /health": 200, "GET /readyz": 200}},
+			"GET /refreshes": 503, "GET /refreshes?sub=": 400, "GET /health": 200, "GET /readyz": 200}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			base := siuProgram(t, jwks.URL, c.ns)

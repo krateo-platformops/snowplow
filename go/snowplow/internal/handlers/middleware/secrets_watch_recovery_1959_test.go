@@ -12,6 +12,7 @@ package middleware_test
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -44,8 +45,12 @@ type apiserver1959 struct {
 	events   []event1959
 	changed  chan struct{} // closed and replaced at every change
 	down     bool          // LIST and WATCH starts answer 500; a GET works
+	noGets   bool          // a GET of one Secret answers 500
 	failNext int           // so many LIST or WATCH starts answer 500
 	cuts     int           // open watches of an earlier cut end
+	hangUp   bool          // the connection of a watch ends with it
+	holds    bool          // a list doesn't get to its end: the streaming one to its bookmark
+	tooOld   int           // so many watches that aren't lists are told that their position is too old
 	refused  int
 	lists    int // successful lists, of either kind
 	gets     int
@@ -115,8 +120,12 @@ func (a *apiserver1959) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if name, one := strings.CutPrefix(r.URL.Path, collection+"/"); one {
 		a.mu.Lock()
 		a.gets++
-		sec := a.secrets[name]
+		sec, fails := a.secrets[name], a.noGets
 		a.mu.Unlock()
+		if fails {
+			a.status(w, http.StatusInternalServerError, "InternalError")
+			return
+		}
 		if sec == nil {
 			a.status(w, http.StatusNotFound, "NotFound")
 			return
@@ -154,13 +163,29 @@ func (a *apiserver1959) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		all = append(all, *typed1959(s))
 	}
 	pos, cuts := a.rv, a.cuts
+	if a.hangUp && watching {
+		w.Header().Set("Connection", "close")
+	}
 	if !watching || streaming {
 		a.lists++
+	}
+	tooOld := watching && !streaming && a.tooOld > 0
+	if tooOld {
+		a.tooOld--
 	}
 	a.mu.Unlock()
 
 	w.Header().Set("Content-Type", "application/json")
+	if tooOld {
+		// Not flushed: the end of the answer arrives with its one event.
+		_ = json.NewEncoder(w).Encode(map[string]any{"type": "ERROR", "object": map[string]any{"kind": "Status", "apiVersion": "v1",
+			"status": "Failure", "reason": "Expired", "code": http.StatusGone, "message": "synthetic"}})
+		return
+	}
 	if !watching {
+		if !a.held(r) {
+			return
+		}
 		_ = json.NewEncoder(w).Encode(corev1.SecretList{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "SecretList"},
 			ListMeta: metav1.ListMeta{ResourceVersion: strconv.Itoa(pos)}, Items: all})
 		return
@@ -172,6 +197,10 @@ func (a *apiserver1959) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if streaming {
 		for i := range all {
 			send("ADDED", &all[i])
+		}
+		w.(http.Flusher).Flush()
+		if !a.held(r) {
+			return
 		}
 		send("BOOKMARK", &corev1.Secret{ObjectMeta: metav1.ObjectMeta{ResourceVersion: strconv.Itoa(pos),
 			Annotations: map[string]string{metav1.InitialEventsAnnotationKey: "true"}}})
@@ -204,9 +233,33 @@ func (a *apiserver1959) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// held waits while a list may not get to its end. False: who asked has gone.
+func (a *apiserver1959) held(r *http.Request) bool {
+	for {
+		a.mu.Lock()
+		holds, changed := a.holds, a.changed
+		a.mu.Unlock()
+		if !holds {
+			return true
+		}
+		select {
+		case <-changed:
+		case <-r.Context().Done():
+			return false
+		}
+	}
+}
+
 // start1959 runs the Secrets informer against a new apiserver. failFirst LIST or
 // WATCH starts are refused.
 func start1959(t *testing.T, streams bool, failFirst int, secrets ...*corev1.Secret) *apiserver1959 {
+	t.Helper()
+	a, _ := dial1959(t, streams, failFirst, nil, secrets...)
+	return a
+}
+
+// dial1959 is start1959 with a dialer of the test's own (nil: the usual one), and the server.
+func dial1959(t *testing.T, streams bool, failFirst int, dial func(context.Context, string, string) (net.Conn, error), secrets ...*corev1.Secret) (*apiserver1959, *httptest.Server) {
 	t.Helper()
 	t.Setenv("CACHE_ENABLED", "true")
 	t.Setenv("KUBERNETES_SERVICE_HOST", "")
@@ -217,20 +270,20 @@ func start1959(t *testing.T, streams bool, failFirst int, secrets ...*corev1.Sec
 	reset()
 	t.Cleanup(reset)
 
-	a := &apiserver1959{streams: streams, rv: 100, secrets: map[string]*corev1.Secret{}, changed: make(chan struct{}), failNext: failFirst}
+	a := &apiserver1959{streams: streams, rv: 100, secrets: map[string]*corev1.Secret{}, changed: make(chan struct{}), failNext: failFirst, hangUp: dial != nil}
 	for _, s := range secrets {
 		a.put(s)
 	}
 	srv := httptest.NewServer(a)
 	t.Cleanup(srv.Close)
-	rc := &rest.Config{Host: srv.URL, BearerToken: "tok-sa"}
+	rc := &rest.Config{Host: srv.URL, BearerToken: "tok-sa", Dial: dial}
 	t.Cleanup(credhttp.SetInClusterConfigForTest(func() (*rest.Config, error) { return rest.CopyConfig(rc), nil }))
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	if err := cache.StartSecretsInformer(ctx, rc, su994SecretsNS); err != nil {
 		t.Fatal(err)
 	}
-	return a
+	return a, srv
 }
 
 // ask serves one signed-in request and says whether it was answered from memory:

@@ -119,6 +119,16 @@ func CheckSignInFromMemory(cred credsecret.Credential) error {
 // gives once it has read them: a person without a Secret has nothing against
 // them.
 func AskSignIn(ctx context.Context, rc *rest.Config, cred credsecret.Credential) error {
+	byName, err := getSignInSecrets(ctx, rc, cred)
+	if err != nil {
+		return err
+	}
+	return refusedBy(cred.SignIn(byName))
+}
+
+// getSignInSecrets reads every Secret an end can be written on, over rc: those that are
+// there, whoever's they are, or the first read's error that is not a NotFound.
+func getSignInSecrets(ctx context.Context, rc *rest.Config, cred credsecret.Credential) (map[string]*corev1.Secret, error) {
 	byName := map[string]*corev1.Secret{}
 	for _, name := range cred.SignInNames() {
 		sec, err := credhttp.GetSecret(ctx, rc, name, cache.SecretsCacheNamespace())
@@ -126,11 +136,11 @@ func AskSignIn(ctx context.Context, rc *rest.Config, cred credsecret.Credential)
 			continue
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		byName[name] = sec
 	}
-	return refusedBy(cred.SignIn(byName))
+	return byName, nil
 }
 
 // CheckRequestSignIn is CheckSignIn for the person and the token on ctx (their

@@ -21,23 +21,23 @@
 //
 // Concurrency invariants (§3 / AC-D2.5):
 //
-//   1. Snapshot is IMMUTABLE post-Store. The writer constructs a fresh
-//      *SecretsSnapshot (new map, new pointers) and Store()s it;
-//      previously-published snapshots are never mutated.
-//   2. The pointed-to *corev1.Secret objects are owned by the client-
-//      go indexer. Readers MUST NOT mutate sec.Data — client-go's
-//      contract says the indexer hands out a SHARED pointer; an
-//      UPDATE event delivers a NEW *corev1.Secret (the indexer never
-//      mutates in place).
-//   3. Atomic publish — atomic.Pointer.Store / .Load is a single
-//      memory-ordered write/read. No torn read; no half-built
-//      snapshot visible to a reader.
-//   4. Single writer enforced via secretsRebuildLock atomic.Bool
-//      tryLock; max one in-flight rebuild goroutine.
-//   5. Cache-toggle compliance — Disabled() short-circuits
-//      every reader-side helper (FromInformerSecret, SecretsCacheServable);
-//      the writer infrastructure is never wired in cache=off mode
-//      (StartSecretsInformer is gated upstream in main.go).
+//  1. Snapshot is IMMUTABLE post-Store. The writer constructs a fresh
+//     *SecretsSnapshot (new map, new pointers) and Store()s it;
+//     previously-published snapshots are never mutated.
+//  2. The pointed-to *corev1.Secret objects are owned by the client-
+//     go indexer. Readers MUST NOT mutate sec.Data — client-go's
+//     contract says the indexer hands out a SHARED pointer; an
+//     UPDATE event delivers a NEW *corev1.Secret (the indexer never
+//     mutates in place).
+//  3. Atomic publish — atomic.Pointer.Store / .Load is a single
+//     memory-ordered write/read. No torn read; no half-built
+//     snapshot visible to a reader.
+//  4. Single writer enforced via secretsRebuildLock atomic.Bool
+//     tryLock; max one in-flight rebuild goroutine.
+//  5. Cache-toggle compliance — Disabled() short-circuits
+//     every reader-side helper (FromInformerSecret, SecretsCacheServable);
+//     the writer infrastructure is never wired in cache=off mode
+//     (StartSecretsInformer is gated upstream in main.go).
 //
 // AC-D2.13 explicit constraints satisfied:
 //   - No upstream patch — every line of this file is snowplow-side.
@@ -282,6 +282,8 @@ func rebuildSecretsSnapshot() {
 	h := secretsInformerHandlePtr.Load()
 	brokenAt := secretsWatchBrokenAt.Load()
 	listed := brokenAt != nil && secretsListedSince(h, brokenAt)
+	gap := secretsGap.Load() // the same rule (secrets_watch_stream.go)
+	closed := gap != nil && secretsListedSince(h, gap)
 
 	if h == nil || h.indexer == nil {
 		// Wiring not in place — leave the snapshot at whatever it
@@ -322,6 +324,9 @@ func rebuildSecretsSnapshot() {
 	// Secrets (a certificate is parsed only when its ResourceVersion moved).
 	syncLearnedFromSecrets(typed)
 
+	if closed {
+		secretsGap.CompareAndSwap(gap, nil)
+	}
 	if listed && secretsWatchBrokenAt.CompareAndSwap(brokenAt, nil) {
 		slog.Info("cache.secrets.watch.recovered",
 			slog.String("subsystem", "cache"),

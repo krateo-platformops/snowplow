@@ -23,12 +23,11 @@
 //
 // THE SIGN-IN CHECK (#1970) is a promise to other services, described in
 // docs/howto-frontend-live-refresh-sse.md §12: GET /refreshes with a token and
-// no query at all asks whether the token still counts. middleware.RefreshAuth
-// answers 401 with its cause BEFORE the subscription is read; only a token that
-// passed it gets the 400 with CauseSubscriptionMissing, and nothing is
-// subscribed. While nobody can tell whether the sign-in still stands the answer is
-// 503, before the subscription as well. Turning that order around would tell the
-// caller that an ended sign-in still stands (TestIssue1970_*).
+// no query at all asks whether the token still counts. middleware.RefreshesAuth
+// decides BEFORE the subscription is read (middleware/sign_in_check.go); only a
+// token whose sign-in stands gets the 400 with CauseSubscriptionMissing, and nothing
+// is subscribed. Turning that order around would tell the caller that an ended
+// sign-in still stands (TestIssue1970_*).
 package handlers
 
 import (
@@ -36,7 +35,6 @@ import (
 	"errors"
 	"expvar"
 	"log/slog"
-	"net/http"
 	"time"
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
@@ -58,12 +56,6 @@ const CauseSubscriptionMissing = "SubscriptionMissing"
 // errSubscriptionMissing is the refusal of a GET without a subscription. Its text
 // is the answer's body, which sse-proxy 1.11.0 compares: do not change it.
 var errSubscriptionMissing = errors.New("missing 'sub' query parameter")
-
-// isSignInCheck reports whether req asks about the sign-in only: no query at all.
-// A `sub` that is empty or cannot be read is a client that tried to subscribe.
-func isSignInCheck(req *http.Request) bool {
-	return req.Method == http.MethodGet && req.URL.RawQuery == ""
-}
 
 // refreshStreamsEnded counts the open streams closed because the person's
 // sign-in was ended.

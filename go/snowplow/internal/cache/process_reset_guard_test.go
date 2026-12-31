@@ -180,6 +180,7 @@ var resetExemptions = map[string]resetExemption{
 	"ResetPluralsStoreForTest":           {exemptUnmeasured, "discovery-derived plural/kind memos"},
 	"resetRefreshBroadcasterForTest":     {exemptUnmeasured, "closes live SSE subscribers; only the arms that open them reset it"},
 	"ResetSecretsInformerForTest":        {exemptUnmeasured, "secrets informer wiring flags + its assertion ledger"},
+	"resetSecretsStreamForTest":          {exemptUnmeasured, "whether the Secrets watch is being read, and its latest break; called by ResetSecretsInformerForTest, also exempt"},
 	"ResetSecretsSnapshotForTest":        {exemptUnmeasured, "published secrets snapshot + publish seq"},
 	"ResetStoreSwapForTest":              {exemptWrapper, "#870 cross-package shim over resetStoreSwapStatsForTest, composed via ResetStoreVerificationStatsForTest"},
 	"resetStoreVerificationStateForTest": {exemptUnmeasured, "per-GVR verification state"},

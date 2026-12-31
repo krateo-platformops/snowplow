@@ -20,8 +20,8 @@
 // its keypair without a snowplow redeploy. The transcription below mirrors
 // upstream: every request path that used to call jwtutil.Validate(signingKey,
 // ...) now calls jwtutil.ValidateWithKeySource(keys, ...). A key that cannot be
-// resolved is reported 503 (our fault, retryable) rather than 401, byte-identical
-// to upstream's ErrKeyUnavailable handling.
+// resolved is reported 503 (our fault, retryable) rather than 401, as
+// upstream does, but without the detail in the text (signing_key.go).
 //
 // This file is a VERBATIM transcription of `use.UserConfig`'s control
 // flow with ONE intentional behaviour-additive change: the
@@ -411,6 +411,7 @@ func userConfig(keys jwtutil.KeySource, authnNS string, public *PublicIdentity, 
 				// (plumbing#63) it is ErrKeyNotPublished, which never matches
 				// ErrKeyUnavailable, and tokenRejected answers it 401
 				// KeyNotPublished.
+				err = withoutKeyDetail(req.Context(), err)
 				if errors.Is(err, jwtutil.ErrKeyUnavailable) {
 					response.ServiceUnavailable(wri, err)
 					return

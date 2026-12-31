@@ -1,6 +1,6 @@
 // refreshes_sign_in_check_1970_test.go — #1970: GET /refreshes without a
 // subscription is how another service asks whether a token still counts. Through
-// the production chain (RefreshAuth → Refreshes) over HTTP: the sign-in is
+// the production chain (RefreshesAuth → Refreshes) over HTTP: the sign-in is
 // checked before the subscription is read, the answers are the documented ones,
 // nothing is subscribed, and the question is not counted as a browser.
 package handlers
@@ -22,8 +22,10 @@ import (
 
 type s1970Answer struct {
 	status      int
-	body, cause string // cause: the 400's header, or the 401's first cause
+	body, cause string // cause: the 400's header, or the first cause of a 401 or 503
 	contentType string
+	signIn      string // X-Snowplow-Sign-In
+	retryAfter  string
 }
 
 // s1970Ask sends GET /refreshes+query and reads the whole answer; of an event
@@ -42,7 +44,8 @@ func s1970Ask(t *testing.T, base, query, tok string) s1970Answer {
 		t.Fatalf("no answer: %v", err)
 	}
 	defer resp.Body.Close()
-	a := s1970Answer{status: resp.StatusCode, cause: resp.Header.Get(RefreshesCauseHeader), contentType: resp.Header.Get("Content-Type")}
+	a := s1970Answer{status: resp.StatusCode, cause: resp.Header.Get(RefreshesCauseHeader), contentType: resp.Header.Get("Content-Type"),
+		signIn: resp.Header.Get("X-Snowplow-Sign-In"), retryAfter: resp.Header.Get("Retry-After")}
 	if a.contentType == "text/event-stream" {
 		return a
 	}
@@ -51,7 +54,7 @@ func s1970Ask(t *testing.T, base, query, tok string) s1970Answer {
 		t.Fatalf("the answer does not end: %v", err)
 	}
 	a.body = string(b)
-	if a.status == http.StatusUnauthorized {
+	if a.status == http.StatusUnauthorized || a.status == http.StatusServiceUnavailable {
 		var st struct {
 			Details struct {
 				Causes []struct {
@@ -60,7 +63,7 @@ func s1970Ask(t *testing.T, base, query, tok string) s1970Answer {
 			} `json:"details"`
 		}
 		if err := json.Unmarshal(b, &st); err != nil || len(st.Details.Causes) == 0 {
-			t.Fatalf("a 401 without a cause: %v", err)
+			t.Fatalf("a %d without a cause: %v", a.status, err)
 		}
 		a.cause = st.Details.Causes[0].Reason
 	}
@@ -72,8 +75,12 @@ const (
 	s1970Plain = "text/plain; charset=utf-8"
 )
 
-// s1970Valid is the documented answer for a token that still counts.
-var s1970Valid = s1970Answer{http.StatusBadRequest, s1970Text, "SubscriptionMissing", s1970Plain}
+// s1970Valid is the documented answer for a token that still counts; s1970Missing that
+// of a client that tried to subscribe with nothing.
+var (
+	s1970Valid   = s1970Answer{status: http.StatusBadRequest, body: s1970Text, cause: "SubscriptionMissing", contentType: s1970Plain, signIn: "current"}
+	s1970Missing = s1970Answer{status: http.StatusBadRequest, body: s1970Text, cause: "SubscriptionMissing", contentType: s1970Plain}
+)
 
 // s1970World publishes userA's sign-in, ended ten minutes ago, and returns a
 // token issued before that and one issued after.
@@ -131,9 +138,9 @@ func TestIssue1970_SignInCheck_ARefusedBrowserIsStillCountedAsOne(t *testing.T) 
 		query string
 		want  s1970Answer
 	}{
-		{"?sub=", s1970Valid},
-		{"?sub=%zz", s1970Valid},
-		{"?sub=!!!", s1970Answer{http.StatusBadRequest, "invalid 'sub' encoding: not base64\n", "", s1970Plain}},
+		{"?sub=", s1970Missing},
+		{"?sub=%zz", s1970Missing},
+		{"?sub=!!!", s1970Answer{status: http.StatusBadRequest, body: "invalid 'sub' encoding: not base64\n", contentType: s1970Plain}},
 	} {
 		if a := s1970Ask(t, base, c.query, fresh); a != c.want {
 			t.Errorf("RED %s: %+v; want %+v", c.query, a, c.want)
@@ -145,30 +152,32 @@ func TestIssue1970_SignInCheck_ARefusedBrowserIsStillCountedAsOne(t *testing.T) 
 	}
 }
 
-// The documented "unknown": with live updates switched off a token that counts
-// gets the idle stream, and an ended sign-in is still refused; with the cache
-// off nobody looks at the end of a sign-in.
-func TestIssue1970_SignInCheck_SwitchedOffIsNoAnswer(t *testing.T) {
-	idle := s1970Answer{status: http.StatusOK, contentType: "text/event-stream"}
-	for _, c := range []struct {
-		name, env string
-		endedCode int
-	}{
-		{"live updates off", "REFRESH_SSE_ENABLED", http.StatusUnauthorized},
-		{"cache off", "CACHE_ENABLED", http.StatusOK},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			base, old, fresh := s1970World(t)
-			t.Setenv(c.env, "false")
-			if a := s1970Ask(t, base, "", fresh); a != idle {
-				t.Errorf("RED valid: %+v; want %+v", a, idle)
+// With live updates switched off the question has its answer all the same. With the cache off
+// the answer is that nobody knows.
+func TestIssue1970_SignInCheck_WithSomethingSwitchedOff(t *testing.T) {
+	t.Run("live updates off", func(t *testing.T) {
+		base, old, fresh := s1970World(t)
+		t.Setenv("REFRESH_SSE_ENABLED", "false")
+		if a := s1970Ask(t, base, "", fresh); a != s1970Valid {
+			t.Errorf("RED: valid: %+v; want %+v", a, s1970Valid)
+		}
+		if got, want := cache.LiveRefreshArmingStatsSnapshot(), (cache.LiveRefreshArmingStats{SignInChecks: 1}); got != want {
+			t.Errorf("RED: counted: %+v; want %+v", got, want)
+		}
+		if a := s1970Ask(t, base, "", old); a.status != http.StatusUnauthorized || a.cause != "SessionEnded" || a.signIn != "" {
+			t.Errorf("RED: ended: %+v", a)
+		}
+		if a := s1970Ask(t, base, "?sub="+subParam(t), fresh); a.status != http.StatusOK || a.contentType != "text/event-stream" || a.signIn != "" {
+			t.Errorf("RED: a subscription: %+v; want the idle stream as before", a)
+		}
+	})
+	t.Run("cache off", func(t *testing.T) {
+		base, old, fresh := s1970World(t)
+		t.Setenv("CACHE_ENABLED", "false")
+		for name, tok := range map[string]string{"valid": fresh, "ended": old} {
+			if a := s1970Ask(t, base, "", tok); a.status != http.StatusServiceUnavailable || a.cause != "SignInUnknown" || a.retryAfter != "5" || a.signIn != "" {
+				t.Errorf("RED: %s: %+v; want 503 SignInUnknown", name, a)
 			}
-			if got, want := cache.LiveRefreshArmingStatsSnapshot(), (cache.LiveRefreshArmingStats{IdleServedCacheOff: 1}); got != want {
-				t.Errorf("RED counted: %+v; want %+v", got, want)
-			}
-			if a := s1970Ask(t, base, "", old); a.status != c.endedCode {
-				t.Errorf("RED ended: %d, want %d", a.status, c.endedCode)
-			}
-		})
-	}
+		}
+	})
 }

@@ -521,12 +521,13 @@ func buildSecretsClient(rc *rest.Config) (kubernetes.Interface, error) {
 	// Test injection path takes precedence so a fake client backs
 	// the informer in unit tests without requiring a live apiserver.
 	if cli := secretsTestClient.Load(); cli != nil && *cli != nil {
+		resetSecretsStreamForTest(true) // a fake has no connection that could break
 		return *cli, nil
 	}
 	if rc == nil {
 		return nil, fmt.Errorf("StartSecretsInformer: rest.Config is nil and no test client set")
 	}
-	return credhttp.Kubernetes(rc)
+	return credhttp.Kubernetes(followSecretsWatch(rc))
 }
 
 // secretsTestClient holds an injectable fake clientset for tests.
@@ -559,6 +560,7 @@ func ResetSecretsInformerForTest() {
 	secretsInformerWired.Store(false)
 	secretsAssertionViolationsTotal.Store(0)
 	secretsInformerAssertionDisabled.Store(false)
+	resetSecretsStreamForTest(false)
 }
 
 // SecretsInformerSyncedForTest reports whether the informer has its first list,
@@ -615,4 +617,5 @@ func ForceSecretsCacheReadyForTest(namespace string) {
 	secretsInformerStarted.Store(true)
 	secretsInformerWired.Store(true)
 	secretsWatchBrokenAt.Store(nil)
+	resetSecretsStreamForTest(true)
 }

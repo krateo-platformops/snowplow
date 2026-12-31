@@ -56,6 +56,7 @@ import (
 	"github.com/krateo-platformops/plumbing/http/response"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/handlers/dispatchers"
+	"github.com/krateo-platformops/snowplow/internal/handlers/middleware"
 	"github.com/krateo-platformops/snowplow/internal/redact"
 )
 
@@ -193,7 +194,7 @@ func (s subRequest) coordinates() dispatchers.SubscriptionCoordinates {
 // @Summary Live-refresh stream (Server-Sent Events)
 // @Description One multiplexed stream per browser tab. The client arms the widgets it shows by sending their coordinates (the class read from the /call answer's X-Snowplow-Refresh-Class, group, version, resource, namespace, name, page, perPage, extras, and optionally held and key, the X-Snowplow-Refresh-Digest and the X-Snowplow-Refresh-Key of the answer it shows). snowplow derives each key under the caller's own identity, so a client cannot arm another user's key. The events for a part carry the key that was sent for it; in a set with a key they carry, after a space, also the key that the stream follows the part under now, or none. The array is in `sub`, base64-encoded; when it is too long for a URL, use POST /refreshes.
 // @Description The stream sends `event: refresh` with `data: <key>` when the data behind an armed key changes (the key is the /call answer's X-Snowplow-Refresh-Key; the client then calls /call again), `: keepalive` comments as heartbeats, and `event: resync` before it ends a stream that fell behind. It carries no data and makes no Kubernetes API call. With live refresh or the cache off, it is a stream of heartbeats only. The stream ends, without a special event, at the latest when its token expires, and when the person's sign-in is ended: connect again with the token held now. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-live-refresh-sse.md.
-// @Description **Sign-in check**: a request with a token and no query at all asks whether the token still counts, and subscribes nothing. 401 with the cause SessionEnded (the sign-in was ended), TokenExpired, TokenInvalid or KeyNotPublished: it no longer does. 401 with the cause TokenMissing or TokenAudienceMismatch, or without a cause, is a fault of the caller or the configuration, or unknown: it says nothing about the person, so end no stream for it. 400 with `X-Snowplow-Refreshes-Cause: SubscriptionMissing`: the token and the sign-in are fine, as far as this pod has seen. Anything else, the 200 of an install with live refresh or the cache off included, means unknown. Contract: section 12 of the same guide.
+// @Description **Sign-in check**: a request with a token and no query at all asks whether the token still counts, and subscribes nothing. 401 with the cause SessionEnded (the sign-in was ended), TokenExpired, TokenInvalid or KeyNotPublished: it no longer does. 401 with the cause TokenMissing or TokenAudienceMismatch, or without a cause, is a fault of the caller or the configuration, or unknown: it says nothing about the person, so end no stream for it. 400 with `X-Snowplow-Refreshes-Cause: SubscriptionMissing` and `X-Snowplow-Sign-In: current`: the token and the sign-in are fine, as far as this pod has seen. For a token whose only fault is another audience, `X-Snowplow-Sign-In: current` on the 401 with the cause TokenAudienceMismatch says that the sign-in stands. 401 with the cause SessionCredentialMissing: there is no credential Secret behind the sign-in. Anything else means unknown. Contract: section 12 of the same guide.
 // @Tags refreshes
 // @ID refreshesGet
 // @Security Bearer
@@ -249,7 +250,7 @@ func refreshes(deadline deadlineFunc) http.HandlerFunc {
 		// ahead of validation — means an arrival is recorded even when snowplow
 		// itself goes on to refuse it, which is exactly the distinction.
 		// #1970 — a sign-in check is no arrival: nobody tried to subscribe.
-		signInCheck := isSignInCheck(req)
+		signInCheck := middleware.IsSignInCheck(req)
 		if !signInCheck {
 			cache.BumpRefreshSubscribeArrived()
 		}
@@ -257,6 +258,14 @@ func refreshes(deadline deadlineFunc) http.HandlerFunc {
 		wri.Header().Set(RefreshesMaxBytesHeader, strconv.Itoa(refreshSubMaxBytes))
 		wri.Header().Set(RefreshesMaxEntriesHeader, strconv.Itoa(refreshSubMaxEntries))
 		wri.Header().Set(dispatchers.RefreshesAcceptsHeader, dispatchers.RefreshesAccepts)
+
+		// #1970 — RefreshesAuth has judged the sign-in, whether or not live updates are
+		// switched on. The answer to the question is no refused browser.
+		if signInCheck {
+			cache.BumpRefreshSignInCheck()
+			refuseSubscription(wri, errSubscriptionMissing)
+			return
+		}
 
 		// (0b) #1934 — RefreshAuth refused a token whose sign-in was already
 		// ended; the stream watches for an end that comes later.
@@ -291,12 +300,6 @@ func refreshes(deadline deadlineFunc) http.HandlerFunc {
 		// the derivation is re-checked at the first loop turn.
 		classMoved := cache.IdentityClassesMayHaveMoved()
 		sub, derr := validateSubscription(req)
-		if signInCheck && derr != nil {
-			// #1970 — the answer to the question, not a refused browser.
-			cache.BumpRefreshSignInCheck()
-			refuseSubscription(wri, derr)
-			return
-		}
 		if derr != nil {
 			// #560 — an arrival snowplow refused ITSELF: visible here and as a
 			// 400 or 413, while a rejection upstream is visible only as arrivals
