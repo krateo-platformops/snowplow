@@ -2,7 +2,7 @@
 // (a SeedResolveMemo hit) is indistinguishable from the resolve it replaces.
 //
 // THE DEFECT. Every L1 Put site decides from the sinks the resolve under it
-// bumped: stage errors and per-identity forbiddens (#681 DenialOnly), external
+// bumped: stage errors and which of them are certain (#681 DenialOnly), external
 // touches and the declared-write (#903 F1, #915) and requester-identity (#1795)
 // marks, userAccessFilter refilters (#592). A memo hit returns the producer's body with NO dispatch, so
 // none of those bumps reach the hitter's sinks: a sibling widget sharing a
@@ -33,12 +33,18 @@ import (
 // PutGateEffects is what one resolve recorded on the Put-gate sinks. Immutable
 // value; the zero value is "no effect".
 type PutGateEffects struct {
-	StageErrors       int64
-	StageSampleStage  string
-	StageSampleErr    redact.UpstreamSample
-	ForbiddenStage    int64
-	ForbiddenExternal int64
-	External          int64
+	StageErrors      int64
+	StageSampleStage string
+	StageSampleErr   redact.UpstreamSample
+	// StageSampleCertain: the sample is of a certain failure, so the hitter's own
+	// uncertain one may replace it.
+	StageSampleCertain bool
+	ForbiddenStage     int64
+	ForbiddenExternal  int64
+	// RefusedReads is the reads not sent because of their path
+	// (PerIdentityForbiddenSink.Refused).
+	RefusedReads int64
+	External     int64
 	// ExternalThirdParty is how many of External carried nothing of the requester.
 	ExternalThirdParty int64
 	DeclaredWrite      bool
@@ -127,13 +133,18 @@ func (c *PutGateCapture) Effects() PutGateEffects {
 	if c == nil {
 		return PutGateEffects{}
 	}
-	stage, err := c.stage.Sample()
+	smp := c.stage.sample.Load()
+	if smp == nil {
+		smp = &stageErrSample{}
+	}
 	return PutGateEffects{
 		StageErrors:        c.stage.Count(),
-		StageSampleStage:   stage,
-		StageSampleErr:     err,
+		StageSampleStage:   smp.stage,
+		StageSampleErr:     smp.sample,
+		StageSampleCertain: smp.certain,
 		ForbiddenStage:     c.forbidden.Stage(),
 		ForbiddenExternal:  c.forbidden.External(),
+		RefusedReads:       c.forbidden.Refused(),
 		External:           c.external.Count(),
 		ExternalThirdParty: c.external.thirdParty.Load(),
 		DeclaredWrite:      c.external.DeclaredWrite(),
@@ -147,8 +158,8 @@ func (c *PutGateCapture) Effects() PutGateEffects {
 }
 
 // Retryable reports that the capture's resolves produced a result the Put gate
-// declines only for now (PutDeclineTransient: a stage error that is not a
-// per-identity denial, with no external touch): the same resolve run again may
+// declines only for now (PutDeclineTransient: a stage error that is not
+// certain, with no external touch): the same resolve run again may
 // succeed. It is read where a result would be shared (#1902): sharing it would
 // hand the retry, and every sibling, the failed answer back. A permanent decline
 // (a declared write, an external touch) is not retryable and is shared: no
@@ -172,15 +183,16 @@ func (e PutGateEffects) Replay(ctx context.Context) {
 		return
 	}
 	if e.StageErrors > 0 {
-		smp := &stageErrSample{stage: e.StageSampleStage, sample: e.StageSampleErr}
+		smp := &stageErrSample{stage: e.StageSampleStage, sample: e.StageSampleErr, certain: e.StageSampleCertain}
 		for cur := StageErrorSinkFromContext(ctx); cur != nil; cur = cur.parent {
 			cur.count.Add(e.StageErrors)
-			cur.sample.CompareAndSwap(nil, smp)
+			cur.offerSample(smp)
 		}
 	}
 	for cur := PerIdentityForbiddenSinkFromContext(ctx); cur != nil; cur = cur.parent {
 		cur.stage.Add(e.ForbiddenStage)
 		cur.external.Add(e.ForbiddenExternal)
+		cur.refused.Add(e.RefusedReads)
 	}
 	for cur := ExternalTouchedSinkFromContext(ctx); cur != nil; cur = cur.parent {
 		if e.DeclaredWrite {

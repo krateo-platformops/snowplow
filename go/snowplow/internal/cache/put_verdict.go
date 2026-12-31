@@ -4,7 +4,7 @@
 // background (the seed and walk declined-external marks, the refresher's
 // suppression), decides from what the resolve recorded on its Put-gate sinks:
 // a declared write (#903 F1), the requester's identity in the body (#1795), stage
-// errors and per-identity forbiddens (#681), genuine external touches.
+// errors and which of them are certain (#681), genuine external touches.
 // PutGateVerdict is the one place they are combined; each input keeps its own
 // reason.
 //
@@ -61,7 +61,7 @@ const (
 	// resolves a widget declaring spec.identityContext). Users who share the key
 	// would be served each other's identity, so it is never stored.
 	PutReasonRequesterIdentity PutReason = "requester_identity"
-	// PutReasonStageError — a stage error that is not per-identity forbidden
+	// PutReasonStageError — a stage error that is not certain
 	// (#681 DenialOnly false): an under-served result.
 	PutReasonStageError PutReason = "stage_error"
 	// PutReasonExternal — a genuine external touch (#681 C2): no dep edge can
@@ -102,7 +102,7 @@ func (v PutVerdict) Permanent() bool { return v.decision == PutDeclinePermanent 
 func (v PutVerdict) Reason() PutReason { return v.reason }
 
 // DenialOnly reports a store although stage errors were recorded, because every
-// one was a per-identity forbidden (#681): the site counts it.
+// one was certain (#681 DenialOnly): the site counts it.
 func (v PutVerdict) DenialOnly() bool { return v.denialOnly }
 
 // ExternalTTL reports a store that the widget's external-cache opt-in allowed:
@@ -149,7 +149,7 @@ func (v PutVerdict) StorableUnderExternalTTL() bool {
 //     be stored, #903 B2), else transient
 //  4. a genuine external touch             → permanent, external_touched
 //  5. otherwise                            → store (DenialOnly when stage errors
-//     were recorded and every one was a per-identity forbidden)
+//     were recorded and every one was certain)
 //
 // A store is an ASSERTION that the resolve recorded nothing forbidding it, so
 // it needs every sink: a missing one (PutGateSinks{}, a field left out, or a

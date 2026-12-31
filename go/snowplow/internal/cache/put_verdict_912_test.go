@@ -29,15 +29,16 @@ func freshSinks(st *StageErrorSink, f *PerIdentityForbiddenSink, ext *ExternalTo
 
 func TestIssue912_V1_PutGateVerdictPerInput(t *testing.T) {
 	type in struct {
-		stage, forbStage, forbExt, ext int64
-		write, identity, noCaller      bool
-		class                          string
+		stage, forbStage, forbExt, refused, ext int64
+		write, identity, noCaller               bool
+		class                                   string
 	}
 	sinks := func(c in) PutGateSinks {
 		g := freshSinks(nil, nil, nil)
 		g.Stage.count.Store(c.stage)
 		g.Forbidden.stage.Store(c.forbStage)
 		g.Forbidden.external.Store(c.forbExt)
+		g.Forbidden.refused.Store(c.refused)
 		g.External.count.Store(c.ext)
 		if c.write {
 			g.External.MarkDeclaredWrite()
@@ -69,6 +70,14 @@ func TestIssue912_V1_PutGateVerdictPerInput(t *testing.T) {
 		{"an own-credential 403 is not external", in{stage: 1, forbStage: 1, forbExt: 1, ext: 1, class: "restactions"}, PutVerdict{decision: PutStore, denialOnly: true}},
 		{"denial-only, identity-bound", in{stage: 2, forbStage: 2, class: "widgets"}, PutVerdict{decision: PutStore, denialOnly: true}},
 		{"denial-only refused for an identity-free class", in{stage: 1, forbStage: 1, class: CacheEntryClassWidgetContent}, PutVerdict{decision: PutDeclineTransient, reason: PutReasonStageError}},
+		{"only refused reads", in{stage: 2, refused: 2, class: "restactions"}, PutVerdict{decision: PutStore, denialOnly: true}},
+		{"a refused read and a denial", in{stage: 2, forbStage: 1, refused: 1, class: "widgets"}, PutVerdict{decision: PutStore, denialOnly: true}},
+		{"a refused read beside another stage error", in{stage: 2, refused: 1, class: "restactions"}, PutVerdict{decision: PutDeclineTransient, reason: PutReasonStageError}},
+		{"a refused read beside an external touch", in{stage: 1, refused: 1, ext: 1, class: "restactions"}, PutVerdict{decision: PutDeclinePermanent, reason: PutReasonStageError}},
+		{"a refused read of a RESTAction that declares a write", in{write: true, stage: 1, refused: 1, class: "restactions"}, PutVerdict{decision: PutDeclinePermanent, reason: PutReasonDeclaredWrite}},
+		{"a refused read, identity-free class", in{stage: 1, refused: 1, class: CacheEntryClassWidgetContent}, PutVerdict{decision: PutDeclineTransient, reason: PutReasonStageError}},
+		{"a refused read, a full list: its key leaves the page out", in{stage: 1, refused: 1, class: CacheEntryClassRAFullList}, PutVerdict{decision: PutDeclineTransient, reason: PutReasonStageError}},
+		{"a denial, a full list", in{stage: 1, forbStage: 1, class: CacheEntryClassRAFullList}, PutVerdict{decision: PutStore, denialOnly: true}},
 	}
 	for _, c := range cases {
 		if got := PutGateVerdict(sinks(c.in), c.in.class); got != c.want {

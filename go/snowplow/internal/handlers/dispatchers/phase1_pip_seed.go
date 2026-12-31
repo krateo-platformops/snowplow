@@ -2216,7 +2216,7 @@ func declineSeedPutOnError(ctx context.Context, class, target, key string, verdi
 	if verdict.Permanent() {
 		markDeclinedExternal(ctx, key)
 	}
-	// #681 G — a result whose ONLY stage errors are per-identity forbidden is
+	// #681 G — a result whose ONLY stage errors are certain is
 	// seeded (shared DenialOnly predicate): first visit warm.
 	if verdict.Store() {
 		if verdict.DenialOnly() {

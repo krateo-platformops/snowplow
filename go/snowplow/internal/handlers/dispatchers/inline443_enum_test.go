@@ -377,12 +377,12 @@ var cacheAllow443 = map[string]cacheClass443{
 	"SeedResolveMemo.Key": readOnly443, "SeedResolveMemo.LoadLayeredWithStates": readOnly443, "DepTracker.EdgeNarrowStates": readOnly443, "DepTracker.EdgeNarrowStatesCtx": readOnly443,
 	"SeedResolveMemoFromContext": readOnly443, "ServeWatcherFromContext": readOnly443,
 	"ServiceAccountDialFromContext": readOnly443, "SliceShapeHash": readOnly443,
-	"SliceabilityShapeKnownNegative": readOnly443, "StageErrorSink.Bump": readOnly443, "StageErrorSink.BumpErr": readOnly443, "StageErrorSink.BumpDegraded": readOnly443, "StageErrorSink.BumpStatus": readOnly443,
+	"SliceabilityShapeKnownNegative": readOnly443, "StageErrorSink.Bump": readOnly443, "StageErrorSink.BumpErr": readOnly443, "StageErrorSink.BumpDegraded": readOnly443, "StageErrorSink.BumpStatus": readOnly443, "StageErrorSink.BumpCertain": readOnly443,
 	"StageErrorSinkFromContext": readOnly443, "WithApistageContentResolve": readOnly443,
 	// #681: the per-identity forbidden sibling of StageErrorSink — per-resolve
 	// counters on a ctx-carried sink (nil, a no-op, where none is installed).
 	// Same classification as StageErrorSink.Bump.
-	"PerIdentityForbiddenSink.BumpStage": readOnly443, "PerIdentityForbiddenSink.BumpExternal": readOnly443,
+	"PerIdentityForbiddenSink.BumpStage": readOnly443, "PerIdentityForbiddenSink.BumpExternal": readOnly443, "PerIdentityForbiddenSink.BumpRefused": readOnly443,
 	"PerIdentityForbiddenSinkFromContext": readOnly443,
 	// #1080: the dep worker's objAbsent probe of the process watcher — an
 	// indexer read under the watcher's read lock; it never registers a GVR.

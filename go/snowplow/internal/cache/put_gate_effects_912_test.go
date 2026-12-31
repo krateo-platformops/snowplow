@@ -42,6 +42,7 @@ func e912Produce(ctx context.Context) {
 	StageErrorSinkFromContext(ctx).Bump("other", "second failure")
 	PerIdentityForbiddenSinkFromContext(ctx).BumpStage()
 	PerIdentityForbiddenSinkFromContext(ctx).BumpExternal()
+	PerIdentityForbiddenSinkFromContext(ctx).BumpRefused()
 	ExternalTouchedSinkFromContext(ctx).Bump()
 	ExternalTouchedSinkFromContext(ctx).MarkDeclaredWrite()
 	ExternalTouchedSinkFromContext(ctx).MarkRequesterIdentity()
@@ -59,6 +60,8 @@ func e912Same(t *testing.T, label string, got, want e912Sinks) {
 		t.Errorf("%s: stage errors %d (%q,%+v), want %d (%q,%+v)", label, got.stage.Count(), gs, ge, want.stage.Count(), ws, we)
 	case got.forb.Stage() != want.forb.Stage(), got.forb.External() != want.forb.External():
 		t.Errorf("%s: forbidden %d/%d, want %d/%d", label, got.forb.Stage(), got.forb.External(), want.forb.Stage(), want.forb.External())
+	case got.forb.Refused() != want.forb.Refused():
+		t.Errorf("%s: refused reads %d, want %d", label, got.forb.Refused(), want.forb.Refused())
 	case got.ext.Count() != want.ext.Count(), got.ext.DeclaredWrite() != want.ext.DeclaredWrite():
 		t.Errorf("%s: external %d declaredWrite=%v, want %d/%v", label, got.ext.Count(), got.ext.DeclaredWrite(), want.ext.Count(), want.ext.DeclaredWrite())
 	case got.ext.RequesterIdentity() != want.ext.RequesterIdentity():

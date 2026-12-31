@@ -354,8 +354,14 @@ here is load-bearing:
      folds the username and groups. Not counted as an external touch either;
    - **stage error** (`stage_error`; permanent only beside a genuine external touch) — a
      partial-with-errors body is served (200) but never persisted, so transient item failures
-     self-heal on the next resolve. A body whose every stage error is a per-identity forbidden
-     (#681 `DenialOnly`) is stored;
+     self-heal on the next resolve. A body whose every stage error is certain
+     (#681 `DenialOnly`) is stored: a per-identity definite answer, or a read of this
+     cluster, on a stage with `continueOnError`, that snowplow did not send because its
+     rendered path is invalid. That path is a function of the definition, the extras (in the
+     key) and what the earlier stages read (dependency edges), so a change of any of them
+     refreshes the cell or gives another key. A write, a jq error and a read of a named
+     endpoint are never certain (`refusalIsCertain`), and in a `raFullList` cell, whose key
+     leaves the page out, no refused read is;
    - **external touch** (permanent, `external_touched`) — a resolve that reached a genuine
      external endpoint (`httpFetchAllowingNonJSON`, ADR 0006) has **no dep edge to invalidate
      it**, so the Put is declined and every `/call` re-fetches live (`external_touched_sink.go`).
@@ -761,7 +767,8 @@ and the SPA's recovery are OPEN rows owned by the chart review checklist and fro
 4. **DELETE-only eviction.** UPDATE/ADD use stale-while-revalidate dirty-marking; eviction is
    reserved for a DELETE of an entry's own object.
 5. **Never persist an under-served or un-invalidatable result.** `Put` is gated on zero per-item
-   stage errors AND zero external touches (unless the bounded-TTL opt-in applies), so a partial
+   stage errors that are not certain (`DenialOnly`) AND zero external touches (unless the
+   bounded-TTL opt-in applies), so a partial
    or dep-edge-less body is served but never pins itself for the TTL.
 6. **Author-declared key surface.** Request extras partition the key only where the widget
    author declared them (`spec.keyExtras`) or on the identity axis (`spec.identityContext`);

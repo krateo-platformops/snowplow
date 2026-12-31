@@ -456,7 +456,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	// bump sites already existed.
 	ctx, stageErrSink := cache.WithStageErrorSink(ctx)
 	// #681 — the per-identity forbidden sink, sibling of the stage-error sink:
-	// a result whose ONLY stage errors are per-identity forbidden is cached
+	// a result whose ONLY stage errors are certain is cached
 	// (cache.DenialOnly), and an own-credential apiserver 403 is not an
 	// external touch (cache.GenuineExternal).
 	ctx, forbiddenSink := cache.WithPerIdentityForbiddenSink(ctx)
@@ -704,7 +704,7 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 	} else if verdict := cache.PutGateVerdict(cache.PutGateSinks{Stage: stageErrSink, Forbidden: forbiddenSink, External: extTouchedSink}, "restactions"); !verdict.Store() {
 		// The shared Put-gate verdict (cache.PutGateVerdict): a declared write
 		// (#903 F1), the requester's identity in the body (#1795), a stage error
-		// that is not per-identity forbidden (#681), a genuine external touch. Each
+		// that is not certain (#681), a genuine external touch. Each
 		// reason keeps its own log and counter.
 		// #1255 — a PERMANENT decline also evicts an older cell of this key (a
 		// #547 demand revalidation re-enters here over a resident known-stale
@@ -727,10 +727,10 @@ func (r *restActionHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request
 				slog.String("effect", "body served (200); not persisted — a resolve:true stage reaches a widget that declares identityContext, and this cell is shared by every caller with the same permissions (#1795)"),
 			)
 		case cache.PutReasonStageError:
-			// #681 — a result whose ONLY stage errors are per-identity forbidden
+			// #681 — a result whose ONLY stage errors are certain
 			// (cache.DenialOnly) is NOT declined here: it is correct and
-			// deterministic for this requester's binding-set class, carries the
-			// identity-free canonical error body, and is cached below.
+			// deterministic for this requester's binding-set class, carries an
+			// identity-free error body, and is cached below.
 			//
 			// A bare decline: the partial body is SERVED (written below) and not
 			// persisted, so a transient item failure self-heals on the next

@@ -550,7 +550,7 @@ func raFullListServe(
 					// this hit must repeat them: a test pins it,
 					// TestIssue1795_ABodyWithRESTActionDataNeverUsesTheSharedCell. The
 					// other marks need nothing: a list that carried one was not stored,
-					// except per-identity denials, which the widget's cell stores too.
+					// except certain stage errors, which the widget's cell stores too.
 					// #1319 — served without a resolve: the caller gets the
 					// outcomes the resolve that stored the full list produced.
 					api.ReplayStageOutcomes(ctx, entry.StageOutcomes)
@@ -621,7 +621,7 @@ func raFullListServe(
 		// #424 — the requester's RBAC class must still be the one raKey was
 		// minted for; a change mid-resolve makes `full` another class's body.
 		// Serve the slice (correct for this requester), never write it.
-		// #684 — a stage error that is not a per-identity forbidden declines.
+		// #684 — a stage error that is not certain (cache.DenialOnly) declines.
 		// #912 re-review — the verdict is taken over everything this path
 		// resolved, and the write itself takes it: PutRAFullListIfGen stores
 		// nothing unless it allows the Put.
@@ -726,7 +726,7 @@ func raFullListServe(
 	// they would differ for that reason, and "not sliceable" would be recorded for
 	// everyone who shares the key. Record nothing, so the next request decides, and
 	// serve the page. raFullListDeclines is the Put gate's own rule: a result whose
-	// only stage errors are per-identity denials is whole and decides.
+	// only stage errors are certain (cache.DenialOnly) is whole and decides.
 	if raFullListDeclines(ctx, raFullListVerdict(gate)) || ctx.Err() != nil {
 		cache.RecordRAFullListServe(cache.RAFullListServeFallback)
 		return sRA, true, nil
@@ -833,7 +833,7 @@ func raFullListServe(
 	// self-dep Record above (the Lever-C memo wiring) stands either way.
 	// #424 — same identity-class re-check as the repopulate branch.
 	// #398 — a full list built from a sensitive read is never cached.
-	// #684 — nor one with a stage error that is not a per-identity forbidden.
+	// #684 — nor one with a stage error that is not certain (cache.DenialOnly).
 	v := raFullListVerdict(gate) // #912 re-review — twin of the repopulate branch
 	if cache.DeclineSensitivePut(fullCtx) {
 		if raFullListEvictable(ctx, c, gvr, namespace, name, extras, raKey) { // #1255
@@ -858,8 +858,8 @@ func raFullListServe(
 }
 
 // raFullListStageErrorDeclined counts raFullList cell writes declined by the
-// #681 stage-error gate (#684): a stage error that is not a per-identity
-// forbidden (cache.DenialOnly false).
+// #681 stage-error gate (#684): a stage error that is not certain
+// (cache.DenialOnly false).
 var raFullListStageErrorDeclined atomic.Uint64
 
 // RAFullListStageErrorDeclinedForTest reads the counter.
@@ -884,8 +884,8 @@ func raFullListVerdict(g cache.PutGateSinks) cache.PutVerdict {
 }
 
 // raFullListDeclines reports whether the verdict declines the full-list Put
-// (any reason; the write would refuse it anyway). A stage error that is not a
-// per-identity forbidden (#681 DenialOnly false) is counted; the reason only
+// (any reason; the write would refuse it anyway). A stage error that is not
+// certain (#681 DenialOnly false) is counted; the reason only
 // selects the counter.
 func raFullListDeclines(ctx context.Context, v cache.PutVerdict) bool {
 	if v.Store() {
@@ -898,7 +898,7 @@ func raFullListDeclines(ctx context.Context, v cache.PutVerdict) bool {
 }
 
 // noteRAFullListDenialOnlyPut counts a STORED full-list cell that carried
-// stage errors (the gate admitted it, so they were all per-identity forbidden).
+// stage errors (the gate admitted it, so they were all certain).
 func noteRAFullListDenialOnlyPut(v cache.PutVerdict) {
 	if v.DenialOnly() {
 		cache.RecordDenialOnlyPut(cache.DenialOnlyPutSiteRAFullList)

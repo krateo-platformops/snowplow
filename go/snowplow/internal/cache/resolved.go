@@ -294,8 +294,9 @@ type ResolvedEntry struct {
 	// a RESTAction full list's (replayed to the widget sliced from it). ""
 	// means every stage succeeded (a RESTAction header is then [], a widget
 	// carries none), which is the only outcome most stored cells can have: a
-	// cell is stored only when no stage failed, or when every failure is a
-	// per-identity denial (#681 DenialOnly). Stage names and reason codes
+	// cell is stored only when no stage failed, or when every failure is certain
+	// (#681 DenialOnly: a per-identity denial, a read not sent for its path). Stage
+	// names and reason codes
 	// only, never identity or data.
 	StageOutcomes string
 

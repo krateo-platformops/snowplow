@@ -397,7 +397,7 @@ func resolveAndPopulateL1(ctx context.Context, inputs cache.ResolvedKeyInputs, s
 	// only the refresher installs it, so a cold dispatch is unaffected.
 	rctx, stageErrSink := cache.WithStageErrorSink(rctx)
 	// #681 — the per-identity forbidden sink: a re-resolve whose ONLY stage
-	// errors are per-identity forbidden (cache.DenialOnly) is re-Put like any
+	// errors are certain (cache.DenialOnly) is re-Put like any
 	// clean refresh. It obsoletes #677's known-declined mark, whose trigger was
 	// exactly that result.
 	rctx, forbiddenSink := cache.WithPerIdentityForbiddenSink(rctx)
@@ -500,7 +500,7 @@ func resolveAndPopulateL1(ctx context.Context, inputs cache.ResolvedKeyInputs, s
 	// The gate keys on STAGE-ERROR PRESENCE, never on result emptiness — a
 	// user who legitimately has 0 compositions produces no stage error
 	// (sink == 0) and their empty result IS stored.
-	// #681 — a result whose ONLY stage errors are per-identity forbidden is NOT
+	// #681 — a result whose ONLY stage errors are certain is NOT
 	// an under-served result: it is exactly what this identity's class reads.
 	// It falls through to the re-Put below.
 	// The shared Put-gate verdict (cache.PutGateVerdict): the refresher's
@@ -564,7 +564,7 @@ func resolveAndPopulateL1(ctx context.Context, inputs cache.ResolvedKeyInputs, s
 				)
 			}
 		case cache.PutReasonStageError:
-			// #301 observability: surface the FIRST failing stage's name + err
+			// #301 observability: surface the first uncertain failure's stage name + err
 			// inline so a decline can be attributed without a cross-grep
 			// against the resolver's error lines (which cost two traces).
 			sampleStage, sampleErr := stageErrSink.Sample()
