@@ -187,7 +187,9 @@ func TestA2_ServePathParity_RefusedCoordinateAndHealthyNeighbour(t *testing.T) {
 	// --- WORLD "BEFORE" (pre-A2): registers, then WATCH fails for real. ----
 	rwBefore := newA2ParityWatcher(t, false, seed...)
 
-	// First dispatch drives the lazy register (the real spawn-site funnel).
+	// Snowplow's own work registers it: a caller's request doesn't register a type
+	// that discovery doesn't list as watchable, with the switch off too (#1334).
+	rwBefore.EnsureResourceType(a2ParityUnwatchableGVR)
 	_, _, _, _ = dispatchViaInformer(dispatchCtx(), buildCall(http.MethodGet, a2ParityUnwatchablePath))
 
 	if !rwBefore.IsRegistered(a2ParityUnwatchableGVR) {

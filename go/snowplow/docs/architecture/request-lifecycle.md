@@ -108,6 +108,9 @@ bytes leave the pod (`widget_content.go`). The shell is never served verbatim.
 - `GET /call` — the canonical read path. Its middleware chain is
   `middleware.UserConfig(jwtKeys, authnNS)` → `FallthroughScopeMiddleware(ScopeCallGeneric)`
   → `handlers.Dispatcher(dispatchers.All())`, finally `.Then(handlers.Call())`.
+  With `PUBLIC_IDENTITY_ENABLED` this route also serves a request with no
+  `Authorization` header, as the public identity (`UserConfigOrPublic`). No other
+  route does, `POST /call/read` included: every other one needs a token (`mountCallerIdentityRoutes`, `public_identity.go`).
 - `POST/PUT/PATCH/DELETE /call` — same `UserConfig` middleware and a
   write-scope `FallthroughScopeMiddleware`, but **no** `Dispatcher` in the
   chain; they go straight to `handlers.Call()`.
@@ -139,7 +142,7 @@ bytes leave the pod (`widget_content.go`). The shell is never served verbatim.
   (group, version, resource, verb) tuples a `/call` WOULD read, without
   dispatching; runs under the SA so it is computable before any binding
   exists.
-- `POST /jq` — a jq evaluation helper (`handlers.JQ()`).
+- `POST /jq` — a jq evaluation helper (`handlers.JQ()`). It needs a token.
 - `GET /swagger/` — swagger UI; `GET /debug/vars` → `expvar.Handler()`;
   `GET /debug/pprof/*` registered on this mux directly (the server does not
   use `http.DefaultServeMux`); `GET /debug/servable` and `GET /debug/apistage`

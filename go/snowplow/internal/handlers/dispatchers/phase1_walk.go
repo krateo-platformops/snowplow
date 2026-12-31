@@ -1559,7 +1559,10 @@ func (w *phase1Walker) walk(ctx context.Context, in *unstructured.Unstructured, 
 	// populateWidgetContentL1 Puts under — both call widgetContentL1Key
 	// with the SAME tuple.
 	//
-	// #966: that tuple is pg — the one the resolve below also uses.
+	// #966: that tuple is pg — the one the resolve below also uses. #1334: as far as
+	// the widget uses it, as the handler decides it for the browser's request. The
+	// harvest above keeps the declared one; the seed decides when it runs.
+	pg = widgetPagination(ctx, gvr, in.Object, pg)
 	wcKey, _ := widgetContentL1Key(gvr, in.GetNamespace(), in.GetName(), pg.PerPage, pg.Page)
 	// #323 — capture the content cell's generation BEFORE widgets.Resolve below, so
 	// populateWidgetContentL1's post-readyz PutIfGen refuses (rather than

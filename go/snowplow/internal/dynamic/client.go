@@ -48,6 +48,12 @@ type Options struct {
 	Namespace string
 	GVK       schema.GroupVersionKind
 	GVR       schema.GroupVersionResource
+	// AsNamed makes a read (Get, List) go out with GVR as it is: no discovery is
+	// asked what GVR's name stands for.
+	AsNamed bool
+	// Sent, when set, receives the type a read went out for: GVR, or the type
+	// its name stands for.
+	Sent *schema.GroupVersionResource
 }
 
 type Client interface {
@@ -243,7 +249,7 @@ func (uc *unstructuredClient) resourceInterfaceFor(opts Options) (dynamic.Resour
 		return nil, err
 	}
 
-	return uc.resourceInterface(restMapping.Resource, opts.Namespace), nil
+	return uc.resourceInterface(opts, restMapping.Resource), nil
 }
 
 // readInterfaceFor is resourceInterfaceFor for a read (Get, List), with one
@@ -257,7 +263,15 @@ func (uc *unstructuredClient) resourceInterfaceFor(opts Options) (dynamic.Resour
 // CRD. Returning the miss made every one of them a non-Status error, which
 // the callers answer 500. servedResource reads the one document that says
 // which it is. One rule for every resource.
+//
+// opts.AsNamed asks neither.
 func (uc *unstructuredClient) readInterfaceFor(opts Options) (dynamic.ResourceInterface, error) {
+	if opts.AsNamed {
+		if err := checkPathSegments(opts); err != nil {
+			return nil, err
+		}
+		return uc.resourceInterface(opts, opts.GVR), nil
+	}
 	ri, err := uc.resourceInterfaceFor(opts)
 	if err == nil || !meta.IsNoMatchError(err) || !opts.GVK.Empty() ||
 		opts.GVR.Version == "" || opts.GVR.Resource == "" {
@@ -267,14 +281,18 @@ func (uc *unstructuredClient) readInterfaceFor(opts Options) (dynamic.ResourceIn
 	if err != nil {
 		return nil, err
 	}
-	return uc.resourceInterface(gvr, opts.Namespace), nil
+	return uc.resourceInterface(opts, gvr), nil
 }
 
-func (uc *unstructuredClient) resourceInterface(gvr schema.GroupVersionResource, namespace string) dynamic.ResourceInterface {
-	if len(namespace) == 0 {
+// resourceInterface is the interface of gvr, the type opts stand for.
+func (uc *unstructuredClient) resourceInterface(opts Options, gvr schema.GroupVersionResource) dynamic.ResourceInterface {
+	if opts.Sent != nil {
+		*opts.Sent = gvr
+	}
+	if len(opts.Namespace) == 0 {
 		return uc.dynamicClient.Resource(gvr)
 	}
-	return uc.dynamicClient.Resource(gvr).Namespace(namespace)
+	return uc.dynamicClient.Resource(gvr).Namespace(opts.Namespace)
 }
 
 // checkPathSegments refuses options whose group, version or resource is not

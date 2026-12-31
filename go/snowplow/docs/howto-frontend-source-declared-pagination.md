@@ -25,6 +25,8 @@ For a widget whose items fan out from its apiRef RESTAction (`spec.apiRef` plus 
 
 The `opts.PerPage > 0 && opts.Page > 0` guard is unchanged: **an unpaginated `/call` gets no `slice` at all**, exactly as before.
 
+Since #1334 the same holds for a paginated `/call` of a widget whose result can't depend on the page: neither its own templates nor its apiRef RESTAction read `.slice`. It is answered as the unpaginated `/call`, so `status.resourcesRefs.slice` is absent where it used to repeat the request's numbers with `continue: false`. A client that reads `slice?.continue === true` sees no difference.
+
 ## 2. The rule: who says "there is more"
 
 The apiRef RESTAction says it, in its own filter output, under a top-level `slice` key:

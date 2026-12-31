@@ -85,6 +85,10 @@ type bytesObject struct {
 	// mutated after construction. Bytes are not pointer-scanned by the
 	// GC: this slice is the whole point of the rebuild.
 	raw []byte
+
+	// answers is what was worked out from raw, once (#1334, spec_answer.go). It
+	// follows from raw alone, so the object is still immutable to its readers.
+	answers specAnswers
 }
 
 // Compile-time assertions: bytesObject must satisfy both interfaces the

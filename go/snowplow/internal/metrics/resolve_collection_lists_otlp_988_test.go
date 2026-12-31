@@ -22,6 +22,7 @@ import (
 	"github.com/krateo-platformops/plumbing/jwtutil"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 const rcl988 = "snowplow_resolve_collection_lists_total"
@@ -30,6 +31,9 @@ func drive988(t *testing.T) {
 	t.Helper()
 	credhttp.ResetResolveCollectionListsForTest()
 	t.Cleanup(credhttp.ResetResolveCollectionListsForTest)
+	// A type that discovery hasn't named counts as cache.UnlistedGVR; these two are served.
+	cache.SetServedTypeName(func(gvr schema.GroupVersionResource) (schema.GroupVersionResource, bool) { return gvr, true })
+	t.Cleanup(func() { cache.SetServedTypeName(nil) })
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	t.Cleanup(srv.Close)
 	// An identity on the ctx, and a namespace and name on the path: none may

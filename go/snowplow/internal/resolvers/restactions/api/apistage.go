@@ -896,9 +896,10 @@ func apistageContentServeAttempt(
 			// boot-OOM): this is inside `if isList` (name==""), so the
 			// GET-by-name child-resource fan-out (the OOM path) is NEVER
 			// re-touched — no child informer is ever forced. AFTER the cache
-			// read.
+			// read. The content is the apiserver's answer to an earlier read of
+			// the type, so nothing about this caller is asked first.
 			if rw := cache.Global(); rw != nil {
-				rw.EnsureResourceTypeFor(ctx, gvr)
+				rw.EnsureAnsweredType(ctx, gvr)
 			}
 		} else {
 			cache.Deps().RecordOfStored(ctx, contentKey, gvr, ns, name)

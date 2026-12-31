@@ -75,7 +75,7 @@ func p3ByNameRA() *unstructured.Unstructured {
 			"api": []any{map[string]any{
 				"name": "cm", "path": "/api/v1/namespaces/" + psTargetNS + "/configmaps/" + psTargetObj, "continueOnError": true,
 			}},
-			"filter": `{probe: (.cm.data.password // "none")}`,
+			"filter": `{probe: (.cm.data.password // "none"), page: .slice.page}`,
 		},
 	}}
 }

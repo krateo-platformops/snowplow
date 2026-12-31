@@ -59,6 +59,7 @@ import (
 	"github.com/swaggo/swag/gen"
 
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	"github.com/krateo-platformops/snowplow/internal/handlers/middleware"
 	"github.com/krateo-platformops/snowplow/internal/support/audit"
 )
 
@@ -125,8 +126,14 @@ func (r *specRouteRecorder) handleDebug(pattern string, h http.Handler) {
 // the install turns it on; a nil one mounts the route answering 404, as main
 // does when it is off. Either way the pattern is the same.
 func mountAsMain(r *specRouteRecorder, ingest http.Handler) {
+	mountAsMainWithPublic(r, ingest, nil)
+}
+
+// mountAsMainWithPublic is mountAsMain with the public identity the install
+// turned on (#1334); nil is off.
+func mountAsMainWithPublic(r *specRouteRecorder, ingest http.Handler, public *middleware.PublicIdentity) {
 	chain := use.NewChain()
-	mountCallerIdentityRoutes(r, chain, debugAuthTestKeys, "", nil)
+	mountCallerIdentityRoutes(r, chain, debugAuthTestKeys, "", public)
 	mountServiceRoutes(r, chain, debugAuthTestKeys)
 	mountTelemetryRoute(r, chain, debugAuthTestKeys, ingest)
 	registerDebugRoutes(r, chain, debugAuthTestKeys)

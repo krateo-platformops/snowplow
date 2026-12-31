@@ -39,7 +39,8 @@
 //     call-widgets, call-generic, call-write-*, list, plurals,
 //     nested-call, resolver-inner-call) — 7-10 values.
 //   - `gvr`   — bounded by the cluster's GVR set (~50 at production
-//     scale); empty string when the apiserver call has no GVR (e.g.
+//     scale): a type a caller names and the cluster doesn't know counts
+//     as UnlistedGVR (counted_type.go); empty string when the apiserver call has no GVR (e.g.
 //     `endpoints.FromSecret` is a Secret read but the wrapper is
 //     called at the resolver mapper stage where the resolver's
 //     target GVR is unknown — use `""` to keep cardinality bounded).
@@ -481,6 +482,10 @@ func recordCell(ctx context.Context, reason FallthroughReason, gvr string,
 	key := fallthroughKey{path: scope.Path, gvr: gvr, reason: reason}
 	c, ok := cells.Load(key)
 	if !ok {
+		// The one place a cell is added: a name the cluster doesn't know
+		// counts under one word (counted_type.go).
+		gvr = CountedType(ctx, gvr)
+		key.gvr = gvr
 		// LoadOrStore is the standard race-free init pattern for
 		// sync.Map — if two goroutines race to create the cell, the
 		// LoadOrStore call returns the same pointer to both and the

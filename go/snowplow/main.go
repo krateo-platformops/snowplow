@@ -460,7 +460,7 @@ func mountServiceRoutes(routes routeRegistrar, chain use.Chain, keys jwtutil.Key
 // @description When the install sets a token audience (TOKEN_AUDIENCE), a token whose `aud` names only other audiences is refused 401; a token with no `aud` is accepted.
 // @description A request refused for its credential is 401 before anything is dispatched: a Status body whose details.causes[0].reason names why (TokenMissing, TokenInvalid, TokenExpired, SessionEnded, ...) and a `WWW-Authenticate: Bearer` challenge (https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-credential-401-causes.md). A verification key snowplow cannot fetch from authn is 503.
 // @description On /refreshes, /telemetry/v1/traces and the /debug routes the same JWT may come in the session cookie instead (REFRESH_SESSION_COOKIE, default krateo-session), for a browser EventSource that cannot set headers.
-// @description With the public identity on (PUBLIC_IDENTITY_ENABLED), a request with no Authorization header at all to /call, /call/read, /call/dry-run, /export, /list or /jq is served as the install's public identity instead of 401; /rbac never is.
+// @description With the public identity on (PUBLIC_IDENTITY_ENABLED), a request with no Authorization header at all to GET /call is served as the install's public identity instead of 401; no other operation is.
 func main() {
 	debugOn := flag.Bool("debug", env.Bool("DEBUG", false), "DEPRECATED: thin alias for --log-level=debug; use --log-level / LOG_LEVEL instead")
 	blizzardOn := flag.Bool("blizzard", env.Bool("BLIZZARD", false), "dump verbose output")

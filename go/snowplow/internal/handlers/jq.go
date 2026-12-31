@@ -23,6 +23,7 @@ const (
 // @Description This endpoint accepts a JSON body containing a JQ `query` and some `data`.
 // @Description It evaluates the query against the data and returns the result as formatted JSON.
 // @Description The query and the data must be valid: a body that is not JSON, or a query that fails, is 500.
+// @Description Needs a token, and never serves the public identity.
 // @Tags        jq
 // @ID          jq
 // @Accept      json
@@ -32,7 +33,7 @@ const (
 // @Failure 401 {object} response.Status
 // @Failure 406 {object} response.Status "the Content-Type is not application/json"
 // @Failure 500 {object} response.Status "the body is not JSON, or the query cannot be evaluated"
-// @Failure 503 {object} response.Status "authn's keys cannot be fetched, or the public identity cannot be served"
+// @Failure 503 {object} response.Status "authn's keys cannot be fetched"
 // @Failure 504 {object} response.Status "the time budget of the request ended before the upstream had answered in full"
 // @Security    Bearer
 // @Router      /jq [post]

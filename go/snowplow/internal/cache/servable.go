@@ -1626,7 +1626,13 @@ const resourceVerbsMemoTTL = discoveryRefreshInterval
 // TTL window across ALL registration misses — which matters because the miss on
 // a skipped GVR is PERMANENT (it never registers), so an un-memoised gate would
 // issue a discovery round-trip on every single dispatch that touches it.
+//
+// TWO LOCKS. resourceVerbsFetchMu is held while snowplow's own registration asks
+// discovery, so that many of them ask once. resourceVerbsMu guards the memo and is
+// never held during a call: who only wants to know what is held (heldResourceVerbs: a
+// counter, a caller's request) doesn't wait for discovery.
 var (
+	resourceVerbsFetchMu   sync.Mutex
 	resourceVerbsMu        sync.Mutex
 	resourceVerbsByGV      map[string]map[string]metav1.Verbs
 	resourceVerbsFetchedAt time.Time
@@ -1716,19 +1722,10 @@ func ResourceVerbsMemoHasGVForTest(gv string) bool {
 // UNCERTAINTY NEVER SKIPS. Replacing this re-ask with the neighbour's fallback
 // reintroduces exactly the memoised-error false-skip it is written to prevent.
 func resourceVerbsSnapshot(disco ResourceTypeDiscovery, gv string) (byName map[string]metav1.Verbs, ok, fresh bool) {
-	resourceVerbsMu.Lock()
-	defer resourceVerbsMu.Unlock()
+	resourceVerbsFetchMu.Lock()
+	defer resourceVerbsFetchMu.Unlock()
 
-	// Wholesale expiry: ONE timestamp for the entire map.
-	if resourceVerbsByGV != nil && time.Since(resourceVerbsFetchedAt) >= resourceVerbsMemoTTL {
-		resourceVerbsByGV = nil
-	}
-	if resourceVerbsByGV == nil {
-		resourceVerbsByGV = map[string]map[string]metav1.Verbs{}
-		resourceVerbsFetchedAt = time.Now()
-	}
-
-	if memoised, hit := resourceVerbsByGV[gv]; hit {
+	if memoised, hit := heldResourceVerbs(gv); hit {
 		return memoised, true, false // memo hit — NOT fresh
 	}
 
@@ -1737,12 +1734,49 @@ func resourceVerbsSnapshot(disco ResourceTypeDiscovery, gv string) (byName map[s
 		return nil, false, false // discovery unavailable/errored — fail-safe open
 	}
 
-	fetched := make(map[string]metav1.Verbs, len(list.APIResources))
-	for _, r := range list.APIResources {
-		fetched[r.Name] = r.Verbs
+	return holdResourceVerbs(gv, list), true, true // live fetch — fresh
+}
+
+// resourceVerbsMemoLocked is the memo, emptied when it is due: wholesale, ONE
+// timestamp for the entire map. resourceVerbsMu held.
+func resourceVerbsMemoLocked() map[string]map[string]metav1.Verbs {
+	if resourceVerbsByGV == nil || time.Since(resourceVerbsFetchedAt) >= resourceVerbsMemoTTL {
+		resourceVerbsByGV = map[string]map[string]metav1.Verbs{}
+		resourceVerbsFetchedAt = time.Now()
 	}
-	resourceVerbsByGV[gv] = fetched
-	return fetched, true, true // live fetch — fresh
+	return resourceVerbsByGV
+}
+
+func verbsByName(list *metav1.APIResourceList) map[string]metav1.Verbs {
+	byName := make(map[string]metav1.Verbs, len(list.APIResources))
+	for _, r := range list.APIResources {
+		byName[r.Name] = r.Verbs
+	}
+	return byName
+}
+
+// heldResourceVerbs is what the memo holds of gv; nothing is asked or waited for.
+func heldResourceVerbs(gv string) (byName map[string]metav1.Verbs, held bool) {
+	resourceVerbsMu.Lock()
+	defer resourceVerbsMu.Unlock()
+	byName, held = resourceVerbsMemoLocked()[gv]
+	return byName, held
+}
+
+// holdResourceVerbs puts gv's list, read a moment ago, into the memo.
+func holdResourceVerbs(gv string, list *metav1.APIResourceList) map[string]metav1.Verbs {
+	byName := verbsByName(list)
+	resourceVerbsMu.Lock()
+	defer resourceVerbsMu.Unlock()
+	resourceVerbsMemoLocked()[gv] = byName
+	return byName
+}
+
+// listsAndWatches reports whether the declared verbs of a resource are enough
+// for an informer.
+func listsAndWatches(gv, resource string, verbs metav1.Verbs) bool {
+	return discovery.SupportsAllVerbs{Verbs: []string{"list", "watch"}}.
+		Match(gv, &metav1.APIResource{Name: resource, Verbs: verbs})
 }
 
 // resourceAuthoritativelyUnwatchable is the A2 pre-check's THREE-STATE
@@ -1823,8 +1857,7 @@ func resourceAuthoritativelyUnwatchable(disco ResourceTypeDiscovery, gvr schema.
 		return false, fetched // no verb information at all — fail-safe open (register)
 	}
 
-	res := metav1.APIResource{Name: gvr.Resource, Verbs: verbs}
-	return !discovery.SupportsAllVerbs{Verbs: []string{"list", "watch"}}.Match(gv, &res), fetched
+	return !listsAndWatches(gv, gvr.Resource, verbs), fetched
 }
 
 // unregisterableReason is the single decision the EnsureResourceType pre-check

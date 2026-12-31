@@ -170,6 +170,9 @@ func PluralFor(ctx context.Context, gvk schema.GroupVersionKind, rc *rest.Config
 	if err != nil {
 		return plurals.Info{}, err
 	}
+	if info.Plural == "" {
+		return info, nil // no such kind, or not yet: the caller chose the name, so nothing is kept
+	}
 	actual, _ := pluralsStore.LoadOrStore(gvk, info)
 	got := actual.(plurals.Info)
 	// Mirror into the reverse index. Re-do under LoadOrStore in case

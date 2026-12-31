@@ -225,6 +225,17 @@ The widget fast-path falls from (1) to (2) to a full resolve on successive misse
 `match_subject.go`; prefixes `"C:<uid>"` / `"R:<ns>/<uid>"` keep ClusterRoleBinding and
 RoleBinding UIDs from aliasing and carry namespace scope into the identifier.
 
+**`perPage` and `page` are in these keys only when the result can depend on them** (#1334,
+`used_pagination.go`; RESTActions too). A request's paging reaches a calculation only as the
+key `slice` of the data its jq reads. `widgets.OwnTextsReadPaging` and `api.RESTActionReadsPaging`
+answer from the stored spec, once per object in memory (`cache/spec_answer.go`): yes when a template names `slice`, when a jq uses its input in a
+way `jqsupport.RootKeys` doesn't follow, when a RESTAction has no `spec.filter` (its result is
+all the data), when a stage has `resolve: true` or a reference `inline: true` (what they
+resolve gets the same paging), and when the widget's RESTAction isn't in memory. Otherwise the
+request is keyed **and** resolved as one without paging, so all its pages share one cell. The
+handlers, the walk, the seeds, the first-login lane and `/refreshes` decide with the same
+function. The key's format is unchanged.
+
 ### 3.3 Value-dedup
 
 Dedup here is **cell-sharing by equivalence class**, not byte-interning:
@@ -532,6 +543,19 @@ RESTActions whose answer is never stored (it comes from an outside service, for 
 with their mark (`snowplow_prewarm_declined_external_marks`). `DEPS_MAX_RECORDS` is an optional
 second limit on the number of records, with the same effect; unset (the default) or 0 there is
 none.
+
+**Which types are watched.** The first read of a type starts its informer. For a caller's request two
+things are asked before that, in one place (`registerType`, `internal/cache/type_read.go`): may the
+caller get or list anything of the type, as the RBAC rules in memory say, and does discovery list the
+type? If not, no informer starts and, for the first, discovery isn't asked. A discovery that doesn't
+answer is a no as well, and it is asked once. The read itself goes to the API server with the caller's
+credential all the same. When the API server answers it, the type is registered then: that covers
+another authorizer than RBAC, a type installed a moment ago, a discovery that failed, and a list
+snowplow reads for every caller (`userAccessFilter`). A type that was registered when the read was
+sent and is gone when the answer is there was removed in between, so that answer registers nothing: a
+resolve still finds that nothing watches the type (#1883). A result stored meanwhile is marked once
+the type is watched (#1787). While no RBAC rules are published yet, a type is registered as if the caller
+may read it. Snowplow's own work, the walk, the seed, the refresher and the CRD events, asks neither.
 
 ### 5.1 The refresher's self-object 404 (1.12.5, #187)
 

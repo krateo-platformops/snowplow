@@ -134,7 +134,7 @@ func Export(call http.Handler) http.Handler {
 // @Failure 424 {object} response.Status "the /call read behind the export: as on /call"
 // @Failure 500 {object} response.Status
 // @Failure 502 {object} response.Status "a destination or a redirect snowplow refuses"
-// @Failure 503 {object} response.Status "authn's keys cannot be fetched, or the public identity cannot be served"
+// @Failure 503 {object} response.Status "authn's keys cannot be fetched"
 // @Failure 504 {object} response.Status "the time budget of the request ended before the upstream had answered in full"
 // @Failure 508 {object} response.Status "the /call read behind the export: as on /call"
 // @Tags export
@@ -181,7 +181,7 @@ func ExportGET() http.Handler {
 // @Failure 424 {object} response.Status "the /call read behind the export: as on /call"
 // @Failure 500 {object} response.Status
 // @Failure 502 {object} response.Status "a destination or a redirect snowplow refuses"
-// @Failure 503 {object} response.Status "authn's keys cannot be fetched, or the public identity cannot be served"
+// @Failure 503 {object} response.Status "authn's keys cannot be fetched"
 // @Failure 504 {object} response.Status "the time budget of the request ended before the upstream had answered in full"
 // @Failure 508 {object} response.Status "the /call read behind the export: as on /call"
 // @Accept   json

@@ -175,10 +175,19 @@ func countResolveCollectionList(req *http.Request) {
 	k := ResolveListKey{GVR: gvr.String(), Reason: reason}
 	c, ok := resolveLists.Load(k)
 	if !ok {
+		if fn := typeLabel.Load(); fn != nil {
+			k.GVR = (*fn)(req.Context(), k.GVR)
+		}
 		c, _ = resolveLists.LoadOrStore(k, new(atomic.Uint64))
 	}
 	c.(*atomic.Uint64).Add(1)
 }
+
+var typeLabel atomic.Pointer[func(context.Context, string) string]
+
+// SetTypeLabel installs the rule that names the type of a new cell
+// (internal/cache CountedType, which this package can't import).
+func SetTypeLabel(fn func(context.Context, string) string) { typeLabel.Store(&fn) }
 
 // ResolveListKey is one snowplow_resolve_collection_lists cell.
 type ResolveListKey struct {
@@ -187,7 +196,8 @@ type ResolveListKey struct {
 }
 
 // resolveLists holds one counter per (gvr, reason). The key set grows with the
-// GVRs resolves LIST and is bounded by them; the OTLP mirror caps it.
+// types of the cluster that resolves LIST and is bounded by them: a name a
+// caller made up counts under one word (SetTypeLabel). The OTLP mirror caps it.
 var resolveLists sync.Map // ResolveListKey -> *atomic.Uint64
 
 // ResolveCollectionLists returns every cell's count.

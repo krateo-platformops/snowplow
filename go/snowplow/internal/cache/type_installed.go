@@ -130,7 +130,7 @@ func (rw *ResourceWatcher) RegisterIfInstalled(ctx context.Context, gvr schema.G
 		return
 	}
 	if rw.installState(gvr) == Installed || rw.apiServiceExists(gvr) {
-		rw.ensureResourceType(ctx, gvr)
+		rw.registerType(ctx, gvr, asksFirst)
 	}
 }
 

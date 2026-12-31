@@ -75,6 +75,9 @@ func buildFixCWatcher(t *testing.T) {
 	t.Setenv("CACHE_ENABLED", "true")
 	t.Setenv("RESOLVED_CACHE_ENABLED", "true")
 	cache.ResetResolvedCacheForTest()
+	// The key is the same in every test, and a cell with a dependency has no age (#1724).
+	cache.ResetDepsForTest()
+	t.Cleanup(cache.ResetDepsForTest)
 
 	crbGVR := schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterrolebindings"}
 	crGVR := schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterroles"}
@@ -147,7 +150,9 @@ func fixCWidgetEntry() navWidgetEntry {
 	w.SetGroupVersionKind(schema.GroupVersionKind{
 		Group: fixCWidgetGVR.Group, Version: fixCWidgetGVR.Version, Kind: "Flex",
 	})
-	return liveEntry(w, fixCWidgetGVR, prewarmPagination{})
+	// As the walk harvests a widget without page and perPage. A page 0 of size 0 is no
+	// request's: the handler's and the seed's key has -1 and -1 for it (#1334).
+	return liveEntry(w, fixCWidgetGVR, unpaginatedPrewarm)
 }
 
 // ARM-1 — the REAL trigger derivation: deny cohort → BindingUID ""; granted →

@@ -28,8 +28,10 @@ package dynamic
 
 import (
 	"fmt"
+	"strings"
 	"sync/atomic"
 
+	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -116,43 +118,122 @@ func SharedSAScopeForGVR(gvr schema.GroupVersionResource) (namespaced bool, err 
 //
 // Goroutine-safe.
 func KnownScopeForGVR(gvr schema.GroupVersionResource) (namespaced, known bool) {
-	saDiscoveryMu.RLock()
-	st := saDiscoveryInstance
-	saDiscoveryMu.RUnlock()
-	if st == nil || st.scopes == nil {
-		return false, false
-	}
-	held := st.scopes.held.Load()
+	held := heldTypes()
 	if held == nil {
 		return false, false
 	}
-	namespaced, known = (*held)[gvr]
+	namespaced, known = held.namespaced[gvr]
 	return namespaced, known
 }
 
-// notedScopes is the discovery cache of a mapper that notes the scope of every
-// type the mapper is built from. The mapper reads it with
+// ServedName is the type gvr names, from the same memory: gvr itself, or the
+// type of its group and version whose plural or singular it is without regard to
+// case, which is how a read's mapper matches a name. known is false when the
+// memory can't tell: it holds nothing right now, or its last reading of gvr's
+// group and version failed. known without listed says that no such type was
+// served when the memory was read.
+//
+// Goroutine-safe.
+func ServedName(gvr schema.GroupVersionResource) (as schema.GroupVersionResource, listed, known bool) {
+	return heldTypes().servedName(gvr)
+}
+
+func (held *notedTypes) servedName(gvr schema.GroupVersionResource) (as schema.GroupVersionResource, listed, known bool) {
+	if held == nil || held.allUnread {
+		return gvr, false, false
+	}
+	if _, unread := held.unread[gvr.GroupVersion()]; unread {
+		return gvr, false, false
+	}
+	if _, ok := held.namespaced[gvr]; ok {
+		return gvr, true, true
+	}
+	if name, ok := held.names[gvr.GroupVersion().WithResource(strings.ToLower(gvr.Resource))]; ok {
+		return gvr.GroupVersion().WithResource(name), true, true
+	}
+	return gvr, false, true
+}
+
+func init() {
+	cache.SetServedTypeName(func(gvr schema.GroupVersionResource) (schema.GroupVersionResource, bool) {
+		scopes := sharedScopes()
+		if scopes == nil {
+			return gvr, false
+		}
+		as, listed, _ := scopes.last.Load().servedName(gvr)
+		return as, listed
+	})
+}
+
+func heldTypes() *notedTypes {
+	scopes := sharedScopes()
+	if scopes == nil {
+		return nil
+	}
+	return scopes.held.Load()
+}
+
+func sharedScopes() *notedScopes {
+	saDiscoveryMu.RLock()
+	defer saDiscoveryMu.RUnlock()
+	if saDiscoveryInstance == nil {
+		return nil
+	}
+	return saDiscoveryInstance.scopes
+}
+
+// notedTypes is what one reading of discovery said of the types. Immutable.
+type notedTypes struct {
+	namespaced map[schema.GroupVersionResource]bool
+	names      map[schema.GroupVersionResource]string // by plural and singular in lower case: the plural
+	unread     map[schema.GroupVersion]error          // the group versions that could not be read
+	allUnread  bool                                   // the reading failed as a whole
+}
+
+// notedScopes is the discovery cache of a mapper that notes the scope and the
+// names of every type the mapper is built from. The mapper reads it with
 // ServerGroupsAndResources and drops it with Invalidate, both under one lock of
 // its own, so the notes are those of the mapper's current state, and none
 // between a drop and the next read.
 type notedScopes struct {
 	discovery.CachedDiscoveryInterface
-	held atomic.Pointer[map[schema.GroupVersionResource]bool] // namespaced
+	held atomic.Pointer[notedTypes]
+	// last is the last reading, kept when held is dropped. It names a type for a
+	// counter (cache.SetServedTypeName); no read goes by it.
+	last atomic.Pointer[notedTypes]
 }
 
 func (n *notedScopes) ServerGroupsAndResources() ([]*metav1.APIGroup, []*metav1.APIResourceList, error) {
 	groups, lists, err := n.CachedDiscoveryInterface.ServerGroupsAndResources()
-	held := map[schema.GroupVersionResource]bool{}
+	held := &notedTypes{
+		namespaced: map[schema.GroupVersionResource]bool{},
+		names:      map[schema.GroupVersionResource]string{},
+	}
+	if err != nil {
+		failed, some := discovery.GroupDiscoveryFailedErrorGroups(err)
+		held.unread, held.allUnread = failed, !some
+	}
 	for _, list := range lists { // with an error: what could be read
 		gv, bad := schema.ParseGroupVersion(list.GroupVersion)
 		if bad != nil {
 			continue
 		}
 		for _, r := range list.APIResources {
-			held[gv.WithResource(r.Name)] = r.Namespaced
+			held.namespaced[gv.WithResource(r.Name)] = r.Namespaced
+			held.names[gv.WithResource(strings.ToLower(r.Name))] = r.Name
+		}
+		for _, r := range list.APIResources { // a plural goes before a singular
+			if singular := gv.WithResource(strings.ToLower(r.SingularName)); r.SingularName != "" {
+				if _, taken := held.names[singular]; !taken {
+					held.names[singular] = r.Name
+				}
+			}
 		}
 	}
-	n.held.Store(&held)
+	n.held.Store(held)
+	if !held.allUnread {
+		n.last.Store(held)
+	}
 	return groups, lists, err
 }
 

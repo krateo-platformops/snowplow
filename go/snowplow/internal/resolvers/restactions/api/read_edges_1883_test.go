@@ -679,8 +679,9 @@ func TestIssue1883_E1_AnEmptyPlanDependsOnItsSources(t *testing.T) {
 					t.Errorf("the source's own edge %s is missing: %v", e, got.edges)
 				}
 			}
-			if !cache.Global().IsRegistered(g375Gadgets) {
-				t.Error("the target's informer is not registered")
+			// #1334 — for a caller who may read the target, and for no other.
+			if got, want := cache.Global().IsRegistered(g375Gadgets), c.user != u1883None; got != want {
+				t.Errorf("the target's informer is registered: %v, want %v", got, want)
 			}
 		})
 	}

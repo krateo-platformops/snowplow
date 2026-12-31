@@ -99,6 +99,7 @@ type n1882Env struct {
 	reads    map[schema.GroupVersionResource]int             // requests for objects of the type
 	disco    int                                             // discovery reads of any kind
 	failing  int                                             // status a read of an optional type gets instead (0: none)
+	open     bool                                            // the API server lets everybody read, whatever the RBAC rules say
 }
 
 func n1882Setup(t *testing.T) *n1882Env {
@@ -314,9 +315,9 @@ func (e *n1882Env) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	e.mu.Lock()
 	e.reads[gvr]++
-	served, failing := e.served[gvr], e.failing
+	served, failing, open := e.served[gvr], e.failing, e.open
 	e.mu.Unlock()
-	if tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "); tok != s425SAToken() {
+	if tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "); tok != s425SAToken() && !open {
 		who := n1882Alice
 		if tok == n1882Dora.token() {
 			who = n1882Dora

@@ -134,7 +134,7 @@ func Call() http.Handler {
 // @Failure 424 {object} response.Status "RESTAction and Widget forms: something the resolve needs is not there: a type that is not installed or, for a Widget, an object its data source reads"
 // @Failure 500 {object} response.Status
 // @Failure 502 {object} response.Status "a destination or a redirect snowplow refuses"
-// @Failure 503 {object} response.Status "authn's keys cannot be fetched, or the public identity cannot be served"
+// @Failure 503 {object} response.Status "authn's keys cannot be fetched"
 // @Failure 504 {object} response.Status "the time budget of the request ended before the upstream had answered in full"
 // @Failure 508 {object} response.Status "RESTAction and Widget forms: a chain of RESTActions or Widgets that call each other is too deep"
 // @Router /call/read [post]

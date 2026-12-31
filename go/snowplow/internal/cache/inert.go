@@ -62,10 +62,12 @@ var closedInertCh = func() chan struct{} {
 // every resolve-path registration site (#443 choke point (b)). Under the inert
 // flag it registers nothing and returns (false, an already-closed channel), so
 // the read falls through to the apiserver as the caller, which is what an
-// unregistered GVR does today. Otherwise it delegates unchanged.
+// unregistered GVR does today. Otherwise it registers gvr, for a caller's request
+// if the caller may read it and the apiserver serves it (type_read.go); a type it
+// does not register returns the same as under the inert flag.
 func (rw *ResourceWatcher) EnsureResourceTypeFor(ctx context.Context, gvr schema.GroupVersionResource) (added bool, sync <-chan struct{}) {
 	if Inert(ctx) {
 		return false, closedInertCh
 	}
-	return rw.ensureResourceType(ctx, gvr)
+	return rw.registerType(ctx, gvr, asksFirst)
 }

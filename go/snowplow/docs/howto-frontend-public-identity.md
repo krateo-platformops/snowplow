@@ -60,19 +60,32 @@ Test: `TestIssue1334_TokenlessRequestCannotNameAnotherIdentity`.
 
 ## 4. Which routes accept it
 
-Every route that authorizes its work by the caller's identity: `GET /call`,
-`POST /call/read`, `GET`/`POST /export`, the `/call` write verbs and
-`/call/dry-run`, `GET /list` and `POST /jq`. `GET /rbac` does not: its
-enumeration runs under snowplow's own ServiceAccount, so it still needs a
-token. `/refreshes` (live refresh) uses its own token-or-cookie check and is
-not served to the public identity.
+One: `GET /call`. A public page's reads must all be `GET /call`.
 
-Writes through `/call` are sent to the apiserver as the public identity. They
-succeed only where RBAC grants them, and they are audited like any other write.
-The request-access form described in #1334 posts to identity-lifecycle, not to
-snowplow.
+Every other route that works for a caller needs a token: `POST /call/read`, the
+`/call` write verbs and `/call/dry-run`, `GET`/`POST /export`, `GET /list`,
+`POST /jq` and `GET /rbac`. Without an `Authorization` header each answers
+`401`, cause `TokenMissing`, whether the public identity is on or not.
+`/refreshes` (live refresh) uses its own token-or-cookie check and is not served
+to the public identity either.
 
-Test: `TestIssue1334_PublicPassthrough_ImpersonatedAndDecidedByRBAC`.
+What that means for a public page:
+
+- **Values from the link.** Frontend 1.8.250 is the minimum for a public page
+  that takes values from the part of the link behind the `#`. Older ones read
+  them with `POST /call/read` and get the `401`.
+- **What doesn't work without a sign-in:** export buttons, actions that hand
+  values to the page, values worked out by `/jq`, live refresh, and forms that
+  write through snowplow. The request-access form described in #1334 posts to
+  identity-lifecycle, not to snowplow.
+
+A route added to snowplow later needs a token too, unless it is opened on
+purpose.
+
+Tests: `TestIssue1334_PublicPassthrough_ImpersonatedAndDecidedByRBAC`,
+`TestIssue1334_RouteTable_OnlyGetCallServesThePublicIdentity`,
+`TestIssue1334_RouteTable_JQNeverServesThePublicIdentity`,
+`TestIssue1334_RouteTable_RBACNeverServesThePublicIdentity`.
 
 ## 5. Granting a page (for the page's owner, not the frontend)
 
@@ -89,6 +102,51 @@ value whose chart default is `krateo-public`. Snowplow itself doesn't read that
 value: whatever the namespace, RBAC decides.
 
 Grants to `system:authenticated` don't reach the public identity.
+
+A granted RESTAction or Widget runs its stored programs for every visitor, and a
+visitor chooses the values they work on: `extras`, `page` and `perPage` are the
+request's. Grant only RESTActions written for that: their stages and filters
+shouldn't let an `extras` value choose a path or decide how much work is done.
+Each value a page really uses has a stored answer of its own, so prefer widgets
+that declare no `spec.keyExtras` and don't page. `page` and `perPage` count as
+used when a template of the widget or of its RESTAction reads `.slice` or takes
+its input as a whole, or when the RESTAction has no `spec.filter`; a RESTAction
+that is called directly uses every `extras` value. Snowplow doesn't count requests
+per visitor: limit requests per source in front of snowplow, at the gateway.
+
+### Rules for a public page (for operators)
+
+**Nothing checks these rules automatically**: neither snowplow nor the chart
+refuses a page that breaks one. Go through the list before a page is granted, and
+again when one of its objects changes.
+
+The page's widgets:
+
+1. No `spec.keyExtras`.
+2. No reference with `inline: true` in `spec.resourcesRefs`.
+3. No template (`spec.widgetDataTemplate`, `spec.resourcesRefsTemplate`) that
+   reads `.slice`, takes its whole input (`.`) or calls a function on it
+   (`keys`, `del(.x)`, `to_entries`). `.title` and `.rows | length` are fine: the
+   function gets a part of the input.
+4. No `spec.apiRef`, and no right on a RESTAction. If a page needs one later: its
+   `spec.filter` is there and keeps to rule 3, so do the texts of its stages, and
+   no stage has `resolve: true`.
+5. Nothing in the objects that isn't meant for everybody: a request with
+   `raw=true` shows an object as it is stored, with its annotations and `spec`.
+
+The rights:
+
+6. Only for the user `krateo:public`: a Role with `get` and the page's objects in
+   `resourceNames`, bound to that user. Never for the group
+   `system:unauthenticated`.
+
+The gateway:
+
+7. Without a token it lets through only `GET /call`, and no other route or method.
+8. It limits the requests per client address on that route.
+
+A page that breaks rules 1 to 4 still works. But its answers can then depend on the
+values of a request, and each value has an answer of its own.
 
 ## 6. Caching
 
