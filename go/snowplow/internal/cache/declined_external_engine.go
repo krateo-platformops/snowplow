@@ -27,6 +27,8 @@
 //	    so (a) could never fire for it. The mark keeps the deps its resolve
 //	    captured and the resolve's entry stamp; any dep event since then retires
 //	    it (the #411 seedMemoDepsMovedSince check). No TTL anywhere.
+//	(e) rights — no identity derives the mark's key any more (#1884): the pass that
+//	    drops such cells at a change of rights drops such marks too.
 
 package cache
 
@@ -47,6 +49,9 @@ type DeclinedExternalMark struct {
 	// read at mark time.
 	RAUID             string
 	RAResourceVersion string
+	// Inputs is what the mark's key was made of (#1884); nil for a key that folds no
+	// identity (the discovery walk's).
+	Inputs *ResolvedKeyInputs
 	// Secrets are the static endpointRef Secrets the RESTAction dispatches
 	// through, with the resourceVersion read at mark time (Secrets snapshot).
 	Secrets []SecretVersion
@@ -134,6 +139,9 @@ const (
 	// DeclinedExternalRetiredWidgetChanged — #643 PR-B2: the walked widget's
 	// uid or resourceVersion differs from the one its walk mark recorded.
 	DeclinedExternalRetiredWidgetChanged = "widget_changed"
+	// DeclinedExternalRetiredRightsChanged — #1884: no identity derives the mark's key
+	// any more.
+	DeclinedExternalRetiredRightsChanged = "rights_changed"
 )
 
 // DeclinedExternalRetiredReasons is the closed reason set, in emit order.
@@ -149,6 +157,7 @@ var DeclinedExternalRetiredReasons = []string{
 	DeclinedExternalRetiredGone,
 	DeclinedExternalRetiredConfigRedrive,
 	DeclinedExternalRetiredWidgetChanged,
+	DeclinedExternalRetiredRightsChanged,
 }
 
 var (

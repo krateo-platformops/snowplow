@@ -17,8 +17,8 @@ import "sync/atomic"
 //     RBAC changes rotate its key via BindingUID/RBACSubGen), so keep-warm skips
 //     it;
 //   - it is not ExternalTTL (an external endpoint no edge can invalidate);
-//   - its key has a recorded dependency set with at least one edge, and no edge
-//     of it was dropped at DEPS_MAX_RECORDS (depSet.incomplete);
+//   - its key has a recorded dependency set with at least one edge. No edge of it is
+//     ever dropped: a full store evicts whole entries (register_weight.go);
 //   - its resolve read no version that its CRD had dropped (#1921): snowplow does
 //     not watch such a version, so no event can ever mark that edge;
 //   - its key is not refresh-suppressed (the refresher permanently skips it, so
@@ -75,12 +75,11 @@ func EntryTracked(key string, entry *ResolvedEntry) bool {
 	return Deps().keyDepsComplete(key)
 }
 
-// MarkKeyUntrackedForTest marks key's recorded dependency set incomplete, the
-// state an edge dropped at DEPS_MAX_RECORDS leaves, so a test of the UNTRACKED
+// MarkKeyUntrackedForTest makes key's entry untracked, so a test of the UNTRACKED
 // bounds (the TTL, the max entry age, the re-mint window, the keep-warm age
 // skip) can keep a cell that has edges on them. Production never calls it.
 func MarkKeyUntrackedForTest(key string) {
 	if dsI, ok := Deps().reverse.Load(key); ok {
-		dsI.(*depSet).incomplete.Store(true)
+		dsI.(*depSet).untrackedForTest.Store(true)
 	}
 }

@@ -479,14 +479,14 @@ func TestWatched1887_KeysWithoutACellCountForTheThreshold(t *testing.T) {
 // One large write takes what it may, and goes itself when that is not enough. The
 // pages that lost a cell are told, the bounds hold, and nothing of it stays.
 func TestWatched1887_ALargeWriteThatStillDoesNotFitGoesItself(t *testing.T) {
-	c := w1887Store(t, 10, 100)
+	c := w1887Store(t, 10, 100_000)
 	body := func(n int) *ResolvedEntry { return w1887Entry(string(make([]byte, n))) }
 	for _, k := range []string{"alice-0", "alice-1", "dora"} {
-		c.putIfGen(w1887As("alice"), k, body(30), c.CaptureGen(k))
+		c.putIfGen(w1887As("alice"), k, body(30_000), c.CaptureGen(k))
 	}
 	page := w1887Watch(t, "alice", "alice-0", "alice-1")
 	w1887Watch(t, "dora", "dora")
-	if c.putIfGen(w1887As("bob"), "large", body(90), c.CaptureGen("large")) {
+	if c.putIfGen(w1887As("bob"), "large", body(90_000), c.CaptureGen("large")) {
 		t.Error("RED: reported stored")
 	}
 	w1887Has(t, c, false, "large", "alice-0", "alice-1")
@@ -496,8 +496,8 @@ func TestWatched1887_ALargeWriteThatStillDoesNotFitGoesItself(t *testing.T) {
 			t.Errorf("RED: Alice's page was told of %d cells, want 2", i)
 		}
 	}
-	if c.Bytes() != 30 || c.Len() != 1 {
-		t.Errorf("%d cells, %d bytes; want 1 and 30", c.Len(), c.Bytes())
+	if c.Bytes() != 30_000 || c.Len() != 1 {
+		t.Errorf("%d cells, %d bytes; want 1 and 30000", c.Len(), c.Bytes())
 	}
 }
 
@@ -554,13 +554,13 @@ func TestWatched1887_ANotStoredWriteSaysSoAndLeavesNothing(t *testing.T) {
 
 // A watched cell whose refresh no longer fits goes itself, and its page is told.
 func TestWatched1887_ARefreshThatNoLongerFitsTellsItsPage(t *testing.T) {
-	c := w1887Store(t, 10, 100)
+	c := w1887Store(t, 10, 100_000)
 	body := func(n int) string { return string(make([]byte, n)) }
 	for _, k := range []string{"grows", "other"} {
-		c.putIfGen(w1887As("alice"), k, w1887Entry(body(40)), c.CaptureGen(k))
+		c.putIfGen(w1887As("alice"), k, w1887Entry(body(40_000)), c.CaptureGen(k))
 	}
 	page := w1887Watch(t, "alice", "grows", "other")
-	if c.replaceIfGen(context.Background(), "grows", w1887Entry(body(80)), c.CaptureGen("grows")) {
+	if c.replaceIfGen(context.Background(), "grows", w1887Entry(body(80_000)), c.CaptureGen("grows")) {
 		t.Error("RED: reported stored")
 	}
 	w1887Has(t, c, false, "grows")
@@ -568,8 +568,8 @@ func TestWatched1887_ARefreshThatNoLongerFitsTellsItsPage(t *testing.T) {
 	if got, ok := drainOne(t, page.Keys, 5*time.Second); !ok || got != "grows" {
 		t.Errorf("RED: told %q (%v), want grows", got, ok)
 	}
-	if c.Bytes() != 40 {
-		t.Errorf("%d bytes counted for 40", c.Bytes())
+	if c.Bytes() != 40_000 {
+		t.Errorf("%d bytes counted for 40000", c.Bytes())
 	}
 }
 

@@ -24,7 +24,7 @@ type debugReconcileBody struct {
 	Probed    int `json:"probed"`
 	Divergent int `json:"divergent"`
 	Unknown   int `json:"unknown"`
-	// SkippedNoEdge: ABSENT entries with no self dep edge (dropped_cap) —
+	// SkippedNoEdge: ABSENT entries with no self dep edge —
 	// not evictable by the worker, counted apart from divergence.
 	SkippedNoEdge int `json:"skippedNoEdge"`
 	// Batches / SnapshotHoldMicros / MaxBatchHoldMicros / Truncated: the

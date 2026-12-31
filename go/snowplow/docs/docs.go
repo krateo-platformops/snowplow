@@ -3375,7 +3375,7 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "skippedNoEdge": {
-                    "description": "SkippedNoEdge: ABSENT entries with no self dep edge (dropped_cap) —\nnot evictable by the worker, counted apart from divergence.",
+                    "description": "SkippedNoEdge: ABSENT entries with no self dep edge —\nnot evictable by the worker, counted apart from divergence.",
                     "type": "integer"
                 },
                 "snapshotHoldMicros": {

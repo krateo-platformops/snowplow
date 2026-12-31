@@ -30,9 +30,7 @@ package dispatchers
 //     whose cell is not resident (a Put gate declined it, the Put was refused, or a
 //     concurrent call of the same key ended declined and stripped the key's edges,
 //     releaseUnstored) has no edges under its key by the time the body is written, yet
-//     its resolve read the objects all the same. The sink is that resolve's own record,
-//     and is filled before the cap check, so it is complete even when
-//     DEPS_MAX_RECORDS dropped the tracker's edge.
+//     its resolve read the objects all the same. The sink is that resolve's own record.
 //   - Three cold causes carry no resolve record by construction
 //     (TestServedObserver_EveryColdCauseResolvesUnderADepGenSink): cache_off and cache_off_l1 (no
 //     key is minted, so nothing is recorded anywhere) and dry_run (an inert resolve records nothing).
@@ -42,9 +40,7 @@ package dispatchers
 //     unavailable (fakeapiserver Options.ServedObserverUnavailable). A dry run is no serve the
 //     visitor sees: it never arms and logs nothing. The per-serve WARN of a cold serve with no
 //     record at all stays as the last resort for any path not named here.
-//   - An edge a RESIDENT cell lacks because the tracker's cap dropped it cannot be read
-//     back. That is not worked around: the observer sees nothing for that cell, and a
-//     WARN names the state (servedEdgesCapWarning), once per process.
+//   - A RESIDENT cell has all its edges: the tracker drops none (cache/register_weight.go).
 //
 // IT NEVER BLOCKS THE SERVE. The notify site copies the edges and puts them on a bounded
 // queue (servedQueueCap); one worker goroutine calls the observer. A full queue drops
@@ -87,8 +83,6 @@ var (
 	// servedObserver is nil in production. SetServedObjectsObserver is its only writer.
 	servedObserver atomic.Pointer[servedObserverState]
 	servedSetMu    sync.Mutex
-	// servedEdgesCapWarned makes the cap warning once per process.
-	servedEdgesCapWarned atomic.Bool
 )
 
 // SetServedObjectsObserver registers fn as the served-objects observer, replacing any earlier
@@ -161,14 +155,6 @@ func (s *customerServe) servedObjects(resolveCtx context.Context, key string) {
 		edges = cache.Deps().EdgesUnder(key)
 	}
 	objs := exactObjects(edges)
-	if len(objs) == 0 && cache.Deps().Stats().RecordDroppedCap > 0 && servedEdgesCapWarned.CompareAndSwap(false, true) {
-		// The cell may have lost its edge to the DEPS_MAX_RECORDS cap: the observer can not be told
-		// what it was served, and a rule waiting on it will not arm. Said, not worked around.
-		// No key, rule or object is logged: a key hash folds identity inputs, and a cell that lost its edge has no object to name.
-		slog.WarnContext(s.ctx, "served rule may miss an object: the dependency tracker has dropped records at its cap (#1735)",
-			slog.String("subsystem", "served_observer"),
-			slog.Uint64("dropped_records", cache.Deps().Stats().RecordDroppedCap))
-	}
 	if len(objs) > 0 {
 		st.notify(s.ctx, objs)
 	}

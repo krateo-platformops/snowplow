@@ -521,7 +521,7 @@ definitions:
         type: integer
       skippedNoEdge:
         description: |-
-          SkippedNoEdge: ABSENT entries with no self dep edge (dropped_cap) —
+          SkippedNoEdge: ABSENT entries with no self dep edge —
           not evictable by the worker, counted apart from divergence.
         type: integer
       snapshotHoldMicros:

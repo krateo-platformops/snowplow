@@ -99,7 +99,7 @@ func TestListCell882_F1a_IncrementalCellIsNotExpiredByTTLOrMaxAge(t *testing.T) 
 		t.Fatalf("PRECONDITION: dispatches list=%d get=%d, want 1/1", lists.Load(), gets.Load())
 	}
 	// #1724: a TRACKED plain cell has no age bound either, so the control GET cell
-	// must be the UNTRACKED kind (a cell that lost an edge at the record cap) for
+	// must be the UNTRACKED kind (a cell that has edges and still ages) for
 	// the 1 s bounds to be live on this store.
 	for _, k := range store.KeysForTest() {
 		if k != fill710ListKey() {

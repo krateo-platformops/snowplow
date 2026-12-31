@@ -206,6 +206,26 @@ func (s *SeedDeclinedExternalSet) ForgetCoordinate(gvr schema.GroupVersionResour
 	return n
 }
 
+// dropRotatedOrphans retires the marks whose key no identity derives any more, for the
+// subjects a change of rights rotated (all: every identity), and releases their records
+// (#1884). It asks what dropRotatedOrphans of the store asks for a cell.
+func (s *SeedDeclinedExternalSet) dropRotatedOrphans(rotated RotatedSubjectSet, all bool, orphan OrphanPredicate) {
+	n := 0
+	s.m.Range(func(k, v any) bool {
+		m, _ := v.(*DeclinedExternalMark)
+		if m == nil || m.Inputs == nil || !examineForOrphan(m.Inputs, rotated, all) || !orphan(m.Inputs, nil) {
+			return true
+		}
+		if s.m.CompareAndDelete(k, v) {
+			s.size.Add(-1)
+			n++
+			Deps().ReleaseUnstored(context.Background(), k.(string))
+		}
+		return true
+	})
+	RecordDeclinedExternalRetired(DeclinedExternalRetiredRightsChanged, n)
+}
+
 // Marked reports whether key was already resolved-and-declined-external this
 // boot scope. nil-receiver-safe: (nil).Marked is always false so a call site
 // with no set installed behaves as "never skip on this account" (the resume pass

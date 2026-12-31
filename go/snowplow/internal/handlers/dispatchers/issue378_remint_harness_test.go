@@ -384,8 +384,8 @@ func (e *r378Env) fill(t *testing.T) {
 			continue
 		}
 		// #1724: a tracked cell has no max entry age, so there is nothing to re-mint;
-		// these arms cover the UNTRACKED path (a cell that lost an edge at the
-		// record cap), where #378's re-mint still applies.
+		// these arms cover the UNTRACKED path (a cell that has edges and still
+		// ages), where #378's re-mint still applies.
 		cache.MarkKeyUntrackedForTest(k)
 		if byClass[in.CacheEntryClass] == nil {
 			byClass[in.CacheEntryClass] = map[string]bool{}

@@ -305,7 +305,7 @@ func TestApistageContentServe_HitReRecordsDepEdges(t *testing.T) {
 	if delta != 0 {
 		t.Fatalf("Site 2 IDEMPOTENCY FAIL: 100 repeated HITs grew RecordTotal by %d "+
 			"(want 0). sync.Map.LoadOrStore is supposed to make repeated record calls "+
-			"no-ops after the first; if this grows under load the refresher will blow up "+
-			"the dep-record cap.", delta)
+			"no-ops after the first; if this grows under load the records fill "+
+			"the store's memory.", delta)
 	}
 }

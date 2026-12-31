@@ -270,9 +270,8 @@ type ResolvedEntry struct {
 	// not tell it (replaces, stale_push.go).
 	resolveStart    uint64
 	hasResolveStart bool
-	// edgesDropped (#1724) — the resolve that produced this body lost an edge at
-	// DEPS_MAX_RECORDS, or read a version nobody watches any more (#1921)
-	// (depGenSink.edgeDropped, copied by putPreamble). Such an
+	// edgesDropped (#1724) — the resolve that produced this body read a version nobody
+	// watches any more (#1921; depGenSink.edgeDropped, copied by putPreamble). Such an
 	// entry is untracked for its whole life.
 	edgesDropped bool
 	// unreadLists (#1883) — the lists the resolve that produced this body names
@@ -778,11 +777,12 @@ type ResolvedCacheStore struct {
 	// has claimed. See stripDepEdges.
 	depStrip atomic.Pointer[depStripFn]
 
-	// entryClassNote tells the wired dep tracker each stored key's
-	// CacheEntryClass, so a dirty-mark can be attributed to its entry class
-	// from the dep edge itself, with no store read on the mark path (#479 1b /
-	// #603 PR-0). nil until DepTracker.SetStore installs it.
-	entryClassNote atomic.Pointer[entryClassFn]
+	// register connects the store with the wired dep tracker (register_weight.go): the
+	// tracker learns of every stored key, with its CacheEntryClass, so a dirty-mark is
+	// attributed to its entry class from the dep edge itself, with no store read on the
+	// mark path (#479 1b / #603 PR-0); and the store reads what the records of its
+	// entries weigh. nil until DepTracker.SetStore installs it.
+	register atomic.Pointer[registerHooks]
 
 	// clock (#930) is the store's time source: every instant the store stamps on
 	// a cell (CreatedAt, BornAt, lastRead) and every age it compares against a
@@ -817,6 +817,10 @@ type ResolvedCacheStore struct {
 	tell                 []string
 	evictSubscribedTotal atomic.Uint64
 	roomRefusedTotal     atomic.Uint64
+	// evictedFor counts the evictions for memory by the limit that asked (reportMemory).
+	evictedFor evictedFor
+	// memoryFull is what the walk reported last (reportMemory).
+	memoryFull memoryReport
 
 	// Ship 4a (0.30.198) — PINNED resident region. maxResidentBytes is the
 	// separate byte budget for entries with ResolvedEntry.Pinned==true;
@@ -955,9 +959,8 @@ type ResolvedCacheStore struct {
 	// evict_lru_total (cold cause evicted_memory).
 	//
 	// trackedResidentGauge: resident TRACKED cells at the last reaper walk (a
-	// GAUGE). untrackedIncompleteGauge: resident cells whose dependency set lost
-	// an edge at DEPS_MAX_RECORDS and so kept the TTL (a GAUGE; > 0 means
-	// dropped_cap is leaving cells on a timer). missedMarkHealedTotal: refreshes
+	// GAUGE). untrackedIncompleteGauge: resident cells that read a version
+	// nobody watches (#1921) and so kept the TTL (a GAUGE). missedMarkHealedTotal: refreshes
 	// the walk enqueued for a tracked cell whose dependency moved after its body
 	// was resolved with no dirty window open: a dirty-mark that was missed, found
 	// from state. orphanDropTotal: cells dropped at a key-rotating RBAC event
@@ -1973,6 +1976,11 @@ func (c *ResolvedCacheStore) releaseUnstored(key string) {
 func (c *ResolvedCacheStore) reassertOwnEdgesLocked(ctx context.Context, key string) {
 	if d := Deps(); d != nil {
 		d.reassertOwnEdges(ctx, key)
+		// #1884 — nothing evicts a pinned entry for memory, so records of its earlier
+		// answers would stay for good.
+		if el, ok := c.index[key]; ok && !transientItem(el) {
+			d.dropForeignEdges(ctx, key)
+		}
 	}
 }
 
@@ -2533,7 +2541,7 @@ func (c *ResolvedCacheStore) putPreamble(ctx context.Context, entry *ResolvedEnt
 	// #1198 — where this body's resolve began, for a stale serve that opens after
 	// this Put. Here, not under c.mu: the entry is not published yet.
 	entry.resolveStart, entry.hasResolveStart = DepGenStartSeqFromContext(ctx)
-	// #1724 — a resolve that lost an edge at the record cap makes an untracked
+	// #1724 — a resolve that read a version nobody watches makes an untracked
 	// entry (tracked.go), a fact the entry itself carries.
 	if s := depGenSinkFromContext(ctx); s != nil {
 		if s.edgeDropped.Load() {
@@ -2663,7 +2671,7 @@ func (c *ResolvedCacheStore) putCoreLocked(ctx context.Context, key string, entr
 		c.order.MoveToFront(el)
 		c.storeTotal.Add(1)
 		c.bumpClassStoreLocked(apistage, widgetContent, raFullList)
-		c.noteEntryClassLocked(key, entry)
+		c.noteStoredLocked(key, entry)
 		c.evictUntilUnderCapsLocked(ctx, el, false)
 		return c.index[key] == el
 	}
@@ -2694,7 +2702,7 @@ func (c *ResolvedCacheStore) putCoreLocked(ctx context.Context, key string, entr
 	}
 	c.storeTotal.Add(1)
 	c.bumpClassStoreLocked(apistage, widgetContent, raFullList)
-	c.noteEntryClassLocked(key, entry)
+	c.noteStoredLocked(key, entry)
 	noteSeedOriginInsertLocked(entry) // #841
 
 	c.evictUntilUnderCapsLocked(ctx, el, true)
@@ -2869,8 +2877,12 @@ type ResolvedCacheStats struct {
 	// #1887 — watched_cells.go; see the store fields.
 	EvictSubscribedTotal uint64
 	RoomRefusedTotal     uint64
-	EvictTTLTotal        uint64
-	EvictMaxAgeTotal     uint64 // 1.12.6 C5: evicted past RESOLVED_CACHE_MAX_ENTRY_AGE_SECONDS (Get-lazy + #248 reaper)
+	// The dependency records of the entries, and their part of MaxBytes (register_weight.go).
+	RegisterRecords int64
+	RegisterBytes   int64
+
+	EvictTTLTotal    uint64
+	EvictMaxAgeTotal uint64 // 1.12.6 C5: evicted past RESOLVED_CACHE_MAX_ENTRY_AGE_SECONDS (Get-lazy + #248 reaper)
 	// #444: evicted by the refresher because no in-class representative was found.
 	EvictNoRepresentativeTotal uint64
 	// #1255: evicted because a later resolve proved the key can no longer be stored.
@@ -3027,6 +3039,7 @@ func (c *ResolvedCacheStore) Stats() ResolvedCacheStats {
 	residentEntries := c.residentEntries
 	residentBytes := c.curResidentBytes
 	maxResidentBytes := c.maxResidentBytes
+	load := c.loadLocked()
 	c.mu.Unlock()
 	return ResolvedCacheStats{
 		Entries:                      entries,
@@ -3039,6 +3052,8 @@ func (c *ResolvedCacheStore) Stats() ResolvedCacheStats {
 		EvictLRUTotal:                c.evictLRUTotal.Load(),
 		EvictSubscribedTotal:         c.evictSubscribedTotal.Load(),
 		RoomRefusedTotal:             c.roomRefusedTotal.Load(),
+		RegisterRecords:              load.Records,
+		RegisterBytes:                load.RegisterBytes,
 		EvictTTLTotal:                c.evictTTLTotal.Load(),
 		EvictMaxAgeTotal:             c.evictMaxAgeTotal.Load(),
 		EvictNoRepresentativeTotal:   c.evictNoRepresentativeTotal.Load(),
@@ -3185,6 +3200,8 @@ type ResolvedEntryMeta struct {
 	// UnneededListEdges (#1883) is how many dependency edges the cell holds to
 	// lists its body does not depend on (unread_lists.go). A count only.
 	UnneededListEdges int `json:"unneededListEdges,omitempty"`
+	// EdgesDropped: the cell read a version nobody watches (ResolvedEntry.edgesDropped).
+	EdgesDropped bool `json:"-"`
 	// ItemsCount is the LENGTH of the pre-parsed LIST envelope (0 when not a
 	// parsed-list apistage entry). A count only — never the items themselves.
 	ItemsCount int `json:"itemsCount"`
@@ -3524,6 +3541,7 @@ func (c *ResolvedCacheStore) metaForItemLocked(item *lruItem, now time.Time) Res
 		SeededAtBoot:    entry.SeededAtBoot,
 		// #1883 — sync.Map loads only, as EntryTracked below.
 		UnneededListEdges: unneededListEdges(item.key, entry),
+		EdgesDropped:      entry.edgesDropped,
 		ItemsCount:        entry.itemCount(),
 		RawJSONBytes:      entry.RawLen(),
 	}
@@ -3684,7 +3702,8 @@ func (s ResolvedCacheStats) HitRate() float64 {
 }
 
 // evictUntilUnderCapsLocked drops tail entries (least recently used)
-// until BOTH caps are satisfied. Must be called with mu held.
+// until the caps are satisfied: entries, bytes (bodies and dependency records
+// together) and, if set, records (register_weight.go). Must be called with mu held.
 //
 // Ship 4a (0.30.198) — PINNED (resident) entries are SKIPPED: the
 // transient entry-count cap (maxEntries) and the transient byte cap
@@ -3699,10 +3718,18 @@ func (s ResolvedCacheStats) HitRate() float64 {
 // pages are told when it does go (memoryVictimLocked, watched_cells.go). written is
 // the cell the caller wrote, and it can be the one that goes; inserted says that it
 // was not there before, so its own request learns that nothing was stored and its
-// page needs no telling. Callers release the lock with unlockAndTell.
+// page needs no telling. #1884 — a written cell that is too heavy on its own goes first,
+// not last. Callers release the lock with unlockAndTell.
 func (c *ResolvedCacheStore) evictUntilUnderCapsLocked(ctx context.Context, written *list.Element, inserted bool) {
-	for c.order.Len()-c.residentEntries > c.maxEntries || c.curBytes > c.maxBytes {
-		victim, watched := c.memoryVictimLocked(ctx, written)
+	for {
+		limit, over := c.loadLocked().over()
+		if !over {
+			return
+		}
+		victim, watched := c.tooLargeLocked(written)
+		if victim == nil {
+			victim, watched = c.memoryVictimLocked(ctx, written)
+		}
 		if victim == nil {
 			// No transient victim left — every entry is pinned. Stop; the
 			// transient caps cannot be satisfied further without touching
@@ -3715,6 +3742,7 @@ func (c *ResolvedCacheStore) evictUntilUnderCapsLocked(ctx context.Context, writ
 		}
 		c.removeElementLocked(victim, absenceEvictedMemory)
 		c.evictLRUTotal.Add(1)
+		c.evictedFor[limit].Add(1)
 		if victim == written {
 			written = nil
 		}
@@ -3838,61 +3866,6 @@ func (c *ResolvedCacheStore) stripDepEdges(l1Key string) {
 		}
 	}
 	Deps().RemoveL1Key(l1Key)
-}
-
-// entryClassFn tells the dep tracker the CacheEntryClass of a key the store
-// just stored (#479 1b / #603 PR-0). The production value is
-// DepTracker.noteEntryClass, installed by DepTracker.SetStore.
-type entryClassFn func(l1Key, class string)
-
-// setEntryClassHook installs the class note putCoreLocked calls on every
-// accepted store. Nil clears. Unlike the strip there is no singleton fallback:
-// the note feeds a COUNTER's label, so an unwired store only leaves marks
-// attributed "unknown" — it can never change what is marked or kept.
-func (c *ResolvedCacheStore) setEntryClassHook(fn entryClassFn) {
-	if c == nil {
-		return
-	}
-	if fn == nil {
-		c.entryClassNote.Store(nil)
-		return
-	}
-	c.entryClassNote.Store(&fn)
-}
-
-// noteEntryClassLocked forwards the stored entry's class to the class hook.
-// Runs under c.mu (like the strip); the hook is lock-free (one sync.Map Load).
-func (c *ResolvedCacheStore) noteEntryClassLocked(key string, entry *ResolvedEntry) {
-	if entry == nil || entry.Inputs == nil || entry.Inputs.CacheEntryClass == "" {
-		return
-	}
-	if fn := c.entryClassNote.Load(); fn != nil && *fn != nil {
-		(*fn)(key, entry.Inputs.CacheEntryClass)
-	}
-}
-
-// tryPeekEntryClass returns the resident entry's CacheEntryClass under key, or
-// "" when the key is not resident, carries no Inputs, or c.mu is busy.
-//
-// A PURE PEEK: no lazy evict, no touch, no hit/miss accounting — it mutates
-// nothing. It TRY-locks, never blocks: the dep tracker calls it from
-// recordInternal, and a Record must never wait on (or self-deadlock against)
-// the customer-facing store mutex for the sake of a counter label. A busy lock
-// leaves the class unlearned until the next accepted store of the key, whose
-// class note fills it (#479 1b / #603 PR-0).
-func (c *ResolvedCacheStore) tryPeekEntryClass(key string) string {
-	if c == nil || !c.mu.TryLock() {
-		return ""
-	}
-	defer c.mu.Unlock()
-	el, ok := c.index[key]
-	if !ok {
-		return ""
-	}
-	if e := el.Value.(*lruItem).entry; e != nil && e.Inputs != nil {
-		return e.Inputs.CacheEntryClass
-	}
-	return ""
 }
 
 // deleteForDep removes the entry under key, returning true if a live
@@ -4165,8 +4138,8 @@ func (c *ResolvedCacheStore) reapPastMaxEntryAge() int {
 				}
 				continue
 			}
-			if Deps().keyDepsIncomplete(m.KeyHash) {
-				untrackedIncomplete++ // an edge was dropped at DEPS_MAX_RECORDS: this cell keeps the TTL
+			if m.EdgesDropped {
+				untrackedIncomplete++ // it read a version nobody watches: this cell keeps the TTL
 			}
 			_, suppressed := RefreshSuppressedReason(m.KeyHash)
 			pastMaxAge := maxAgeSec > 0 && m.LifetimeSeconds > maxAgeSec
@@ -4281,7 +4254,6 @@ func (c *ResolvedCacheStore) reapPastMaxEntryAge() int {
 		}
 		return true // FULL walk
 	})
-	Deps().sweepDroppedMarkers(c.releaseUnstored) // #1724: no drop mark outlives a key that was never stored
 	c.trackedResidentGauge.Store(uint64(trackedResident))
 	c.untrackedIncompleteGauge.Store(uint64(untrackedIncomplete))
 	c.unneededListEdgeGauge.Store(uint64(unneededEdges))
@@ -4570,6 +4542,7 @@ func startResolvedCacheSummary(c *ResolvedCacheStore) {
 				// batched reap walk (no mid-walk preemption needed).
 				reapedMaxAge := c.reapPastMaxEntryAge()
 				s := c.Stats()
+				c.reportMemory(s)
 				d := Deps().Stats()
 				r := refresherStatsSnapshot()
 				dw := DepWatchStatsSnapshot()
@@ -4581,6 +4554,7 @@ func startResolvedCacheSummary(c *ResolvedCacheStore) {
 					slog.String("subsystem", "cache"),
 					slog.Int("entries", s.Entries),
 					slog.Int64("bytes", s.Bytes),
+					slog.Int64("register_bytes", s.RegisterBytes),
 					slog.Float64("hit_rate", s.HitRate()),
 					slog.Uint64("evict_lru", s.EvictLRUTotal),
 					slog.Uint64("evict_ttl", s.EvictTTLTotal),
@@ -4596,7 +4570,6 @@ func startResolvedCacheSummary(c *ResolvedCacheStore) {
 					slog.Uint64("refresh_skipped_stage_error", r.skippedStageError),
 					slog.Int64("dep_map_size", d.TotalRecords),
 					slog.Uint64("dep_record_total", d.RecordTotal),
-					slog.Uint64("dep_record_dropped_cap", d.RecordDroppedCap),
 					slog.Uint64("dep_record_dropped_no_key", d.RecordDroppedNoKey),
 					slog.Uint64("dep_dirty_mark_total", d.DirtyMarkTotal),
 					slog.Uint64("dep_add_dropped_pre_sync", dw.AddDroppedPreSync),
@@ -4977,19 +4950,6 @@ func int64BytesFromEnv(key string, def int64) int64 {
 		return def
 	}
 	return int64(f)
-}
-
-// Caps returns the transient LRU budgets (maxEntries, maxBytes). #262: the
-// learned-class memory bound reads the store's own headroom against these, so
-// a learned seed is never admitted into a store that would LRU-evict another
-// cohort's warm cell to hold it.
-func (c *ResolvedCacheStore) Caps() (maxEntries int, maxBytes int64) {
-	if c == nil {
-		return 0, 0
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.maxEntries, c.maxBytes
 }
 
 // #354 P3 B3 — the identity-bound classes the key-shape gauges are kept for, in

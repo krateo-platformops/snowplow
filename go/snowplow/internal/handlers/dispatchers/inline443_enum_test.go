@@ -65,8 +65,9 @@ const (
 
 var cacheAllow443 = map[string]cacheClass443{
 	// --- side-effecting, gated inside the cache package ---------------------
-	"DepTracker.Record":     gatedInCache443,
-	"DepTracker.RecordList": gatedInCache443,
+	"DepTracker.Record":         gatedInCache443,
+	"DepTracker.RecordList":     gatedInCache443,
+	"DepTracker.RecordOfStored": gatedInCache443, // #1884: Record for an entry just read or stored; returns under Inert, before the record and the release
 	// #603 PR-2 SHADOW: RecordListNarrowable checks Inert itself; the commit and
 	// the widen run inside the cache package, from the key's terminal accepted Put.
 	"DepTracker.RecordListNarrowable":              gatedInCache443,

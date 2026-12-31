@@ -287,53 +287,6 @@ func TestDeps_RemoveL1Key_PurgesForwardAndReverse(t *testing.T) {
 	})
 }
 
-// --- Bounded growth ---------------------------------------------------------
-
-func TestDeps_CapDropsAndWarnsOnce(t *testing.T) {
-	d := newTestDepTracker(t, 2) // tiny cap for the test
-	gvr := gvrCompositions()
-	d.Record(context.Background(), "L1A", gvr, "ns", "n1")
-	d.Record(context.Background(), "L1A", gvr, "ns", "n2")
-	d.Record(context.Background(), "L1A", gvr, "ns", "n3") // dropped
-	d.Record(context.Background(), "L1A", gvr, "ns", "n4") // dropped
-
-	if got := d.totalRecords.Load(); got != 2 {
-		t.Fatalf("totalRecords=%d want 2 (cap)", got)
-	}
-	if got := d.recordDroppedCap.Load(); got != 2 {
-		t.Fatalf("recordDroppedCap=%d want 2", got)
-	}
-}
-
-// --- AC-O10 — cap metering --------------------------------------------------
-
-// TestACO10_CapMeteredAgainstMaxRecords asserts totalRecords is metered
-// against DEPS_MAX_RECORDS: once the cap is hit, new edges are dropped
-// (recordDroppedCap ticks) and totalRecords never exceeds the cap.
-func TestACO10_CapMeteredAgainstMaxRecords(t *testing.T) {
-	const cap = 5
-	d := newTestDepTracker(t, cap)
-	gvr := gvrCompositions()
-
-	// Record 8 distinct edges under one L1 key — 5 land, 3 drop.
-	for i := 0; i < 8; i++ {
-		d.Record(context.Background(), "L1A", gvr, "ns", "n"+itoa(i))
-	}
-	if got := d.totalRecords.Load(); got != cap {
-		t.Fatalf("AC-O10: totalRecords=%d want %d (capped)", got, cap)
-	}
-	if got := d.recordDroppedCap.Load(); got != 3 {
-		t.Fatalf("AC-O10: recordDroppedCap=%d want 3", got)
-	}
-	// The cap-drop WARN is one-shot.
-	if !d.capWarned.Load() {
-		t.Fatalf("AC-O10: capWarned flag never set — one-shot WARN did not fire")
-	}
-	if got := d.Stats().RecordDroppedCap; got != 3 {
-		t.Fatalf("AC-O10: Stats().RecordDroppedCap=%d want 3", got)
-	}
-}
-
 // --- AC-O15 — empty-l1Key loud-fail -----------------------------------------
 
 // TestACO15_EmptyKeyProdCounterAndNoPanic asserts that in production

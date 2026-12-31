@@ -153,6 +153,18 @@ func (c *ResolvedCacheStore) DropRotatedOrphans(rotated RotatedSubjectSet, all b
 	return c.dropRotatedOrphans(rotated, all)
 }
 
+// examineForOrphan is the cheap first question, about a key made of in: could the
+// rotation have orphaned it?
+func examineForOrphan(in *ResolvedKeyInputs, rotated RotatedSubjectSet, all bool) bool {
+	if IsIdentityFreeClass(in.CacheEntryClass) {
+		return false
+	}
+	if in.RepresentativeUsername == "" && len(in.RepresentativeGroups) == 0 {
+		return false // no recorded identity: nothing says whose the cell is
+	}
+	return all || rotated.Rotated(in.RepresentativeUsername, in.RepresentativeGroups) // else its representative still derives its key
+}
+
 type orphanCandidate struct {
 	key   string
 	entry *ResolvedEntry
@@ -166,6 +178,7 @@ func (c *ResolvedCacheStore) dropRotatedOrphans(rotated RotatedSubjectSet, all b
 	if pred == nil {
 		return 0
 	}
+	EngineDeclinedExternalSet().dropRotatedOrphans(rotated, all, *pred) // #1884: marks have keys too
 	keys := c.snapshotKeysChunked()
 
 	dropped := 0
@@ -182,15 +195,11 @@ func (c *ResolvedCacheStore) dropRotatedOrphans(rotated RotatedSubjectSet, all b
 				continue
 			}
 			e := el.Value.(*lruItem).entry
-			if e == nil || e.Inputs == nil || IsIdentityFreeClass(e.Inputs.CacheEntryClass) {
+			if e == nil || e.Inputs == nil {
 				continue
 			}
-			in := e.Inputs
-			if in.RepresentativeUsername == "" && len(in.RepresentativeGroups) == 0 {
-				continue // no recorded identity: nothing says whose the cell is
-			}
-			if !all && !rotated.Rotated(in.RepresentativeUsername, in.RepresentativeGroups) {
-				continue // its representative still derives its key
+			if !examineForOrphan(e.Inputs, rotated, all) {
+				continue
 			}
 			cands = append(cands, orphanCandidate{key: k, entry: e})
 		}

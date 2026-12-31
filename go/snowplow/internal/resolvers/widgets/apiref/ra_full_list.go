@@ -812,7 +812,9 @@ func raFullListServe(
 	// class-prefix hook (Lever C) call InvalidateSliceabilityForKey(raKey)
 	// when the dep-tuple fires, clearing the memo and letting the next
 	// /call re-enter first-sight. THIS IS THE WIRING THE ARCHITECT GUARDS.
-	cache.Deps().Record(ctx, raKey, gvr, namespace, name)
+	// Under fullCtx, as on the repopulate branch: it is a record of the resolve whose
+	// answer the Put below stores, and it reaches ctx too.
+	cache.Deps().Record(fullCtx, raKey, gvr, namespace, name)
 
 	if !verdict {
 		// NOT cleanly sliceable for this shape — serve the page-keyed S_ra

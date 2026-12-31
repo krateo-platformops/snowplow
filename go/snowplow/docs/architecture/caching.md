@@ -514,8 +514,18 @@ hence the external Put-decline in §4).
 
 The tracker and the store are kept in lock-step: `Deps().SetStore(...)` wires the L1 store, and
 every L1 eviction path (LRU/TTL/DELETE) calls `Deps().RemoveL1Key` so dep records never outlive
-their entry. The dep-record forward map is bounded (`DEPS_MAX_RECORDS`); on cap it drops new
-records silently and relies on TTL for correctness.
+their entry.
+
+**The records share the store's budget (#1884).** What the records of the stored entries weigh
+counts in `RESOLVED_CACHE_MAX_BYTES` next to the bodies (`internal/cache/register_weight.go`).
+When the budget is used up, a write evicts the least recently used entry whole, with all its
+records. An entry that is over the limit on its own is not stored. Three kinds of records do not
+count: those of a build under way, which it releases when it ends; those of pinned entries, where a
+refresh takes out the ones its new answer does not have; and those of the marks of widgets and
+RESTActions whose answer is never stored (it comes from an outside service, for example), which go
+with their mark (`snowplow_prewarm_declined_external_marks`). `DEPS_MAX_RECORDS` is an optional
+second limit on the number of records, with the same effect; unset (the default) or 0 there is
+none.
 
 ### 5.1 The refresher's self-object 404 (1.12.5, #187)
 
@@ -799,9 +809,9 @@ and the SPA's recovery are OPEN rows owned by the chart review checklist and fro
   hit that delivered such a body; a steady climb names cells neither the background refresh nor
   the demand revalidation under the requester can refresh (`revalidation_failed_total`). During
   an apiserver outage this is the counter that climbs — the cells keep being served, never evicted.
-- **Dep-record cap drop.** Past the cap, new dep edges are dropped silently and a one-shot WARN
-  (`deps.cache.cap_reached`) fires; affected entries then rely on TTL rather than event-driven
-  invalidation.
+- **A full store.** Bodies and dependency records together reach `RESOLVED_CACHE_MAX_BYTES`: the
+  least recently used entries go and are built again when somebody asks for them. The walk writes
+  a WARN `cache.memory.full` while that lasts.
 - **Conservative under-eviction on DELETE.** When `isSelfRepresentation` cannot read the entry's
   `Inputs` it returns `false` and the entry is dirty-marked instead of evicted —
   correct-but-slower; the entry clears at TTL.

@@ -86,26 +86,6 @@ func TestIssue1916_AnEvictedAnswerLeavesNothingBehind(t *testing.T) {
 			books1916(t, d, 0)
 		})
 	}
-	t.Run("marker swept", func(t *testing.T) { // the set of a key whose only record the cap refused
-		d, store, _ := setup890(t)
-		d.maxRecords = 1
-		ctx := context.Background()
-		d.Record(ctx, "filler", gvr1916, "ns", "other")
-		d.Record(ctx, k, gvr1916, "ns", "a")
-		d.RemoveL1Key("filler")
-		swept := false
-		at1916(t, "set", k, func() {
-			store.ReapPastMaxEntryAgeForTest()
-			swept = !d.hasEdges(k)
-		})
-		d.Record(ctx, k, gvr1916, "ns", "a")
-		if !swept {
-			t.Fatal("HARNESS: the reaper left the marker in place")
-		}
-		books1916(t, d, 1)
-		d.RemoveL1Key(k)
-		books1916(t, d, 0)
-	})
 }
 
 // TestIssue1916_AStripThatStillWalks — the record finds its set gone and writes into the

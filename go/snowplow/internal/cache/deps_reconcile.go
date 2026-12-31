@@ -39,14 +39,12 @@
 // between batches outside it, wall time capped (reconcileFullMaxWall).
 //
 // WHAT IT CANNOT DO. It drives the tracker's own eviction, so an entry with
-// NO self dep edge (its Record was dropped at DEPS_MAX_RECORDS —
-// dropped_cap) cannot be evicted by anything but its TTL. Such an entry is
+// NO self dep edge (its resolve recorded none for its own object) cannot be evicted by anything but its TTL. Such an entry is
 // counted under reconcile_skipped_no_edge_total, NOT under
 // reconcile_divergence_total, and its coordinate is not submitted (it would
 // evict nothing): divergence stays a clean "the pipeline lost a DELETE"
 // signal that falls back to zero once the worker has evicted, and the
-// no-edge counter is the "dropped_cap is leaving entries un-evictable"
-// signal — read it next to snowplow_deps dropped_cap.
+// no-edge counter is the "a resolve does not record its own object" signal.
 
 package cache
 
@@ -114,7 +112,7 @@ type depsReconcile struct {
 	probed        atomic.Uint64 // unique coordinates probed (all callers)
 	divergence    atomic.Uint64 // coordinates whose object was ABSENT → enqueued
 	unknown       atomic.Uint64 // coordinates skipped: indexer not authoritative
-	skippedNoEdge atomic.Uint64 // ABSENT entries with no self dep edge (dropped_cap): not submitted
+	skippedNoEdge atomic.Uint64 // ABSENT entries with no self dep edge: not submitted
 	panics        atomic.Uint64 // ticks that panicked (recovered; the ticker survives)
 }
 
@@ -274,11 +272,10 @@ type ReconcileReport struct {
 	// relist window) — skipped, never guessed.
 	Unknown int `json:"unknown"`
 	// SkippedNoEdge is the number of resident ENTRIES whose object was
-	// ABSENT but that hold no self dep edge (their Record was dropped at
-	// DEPS_MAX_RECORDS — dropped_cap): the worker could not evict them, so
+	// ABSENT but that hold no self dep edge: the worker could not evict them, so
 	// they are counted here instead of as divergence and not submitted.
-	// Such an entry is served until its TTL; a non-zero value is the
-	// dropped_cap symptom, not a lost DELETE.
+	// Such an entry is served until its TTL; a non-zero value is a
+	// missing record, not a lost DELETE.
 	SkippedNoEdge int `json:"skippedNoEdge"`
 	// Entries lists the divergent ENTRIES (one row per resident entry, so a
 	// coordinate held under three cohorts yields three rows).
@@ -424,7 +421,7 @@ func (s *reconcileState) probe(cands []reconcileCandidate) {
 		}
 		dk := DepKey{GVR: c.key.gvr, Namespace: c.key.namespace, Name: c.key.name}
 		if !s.deps.hasEdge(c.keyHash, dk) {
-			// dropped_cap: the worker's ABSENT verdict could not reach this
+			// The worker's ABSENT verdict could not reach this
 			// entry. Count it apart; do not pin divergence on it forever.
 			s.rep.SkippedNoEdge++
 			continue

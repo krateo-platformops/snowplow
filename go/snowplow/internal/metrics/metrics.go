@@ -725,8 +725,7 @@ func registerInstruments(m metric.Meter, build string) error {
 	// bridge. DELETE-driven invalidation lives here, and until 1.12.5 its
 	// counters went only into an INFO line the production LOG_LEVEL=warn
 	// discards — which is why #187 could not be answered from the live pod.
-	// Alert on stat=delete_worker_panics_total > 0 (an eviction was LOST)
-	// and on stat=dropped_cap > 0 (dep edges are being silently dropped).
+	// Alert on stat=delete_worker_panics_total > 0 (an eviction was LOST).
 	depsStats, err := m.Int64ObservableGauge(
 		"snowplow_deps",
 		metric.WithDescription("Dependency-tracker and informer-bridge counters, labelled by stat: dep-record occupancy, evict/dirty-mark totals, and the DELETE eviction worker's queue depth, inline-fallback and panic counts."))
@@ -1659,7 +1658,7 @@ func registerPrewarmPassInstruments(m metric.Meter) error {
 		return err
 	}
 	declinedRetired, err := m.Int64ObservableCounter("snowplow_prewarm_declined_external_retired_total",
-		metric.WithDescription("Declined-external marks retired, by reason (closed set): nil_mark, served_cell_changed, deps_moved, ra_unread_at_mark, ra_unreadable, ra_changed, endpoint_secret_changed (re-checked at a skip consult), put_unmark (an L1 Put of the key), gone (the widget or RESTAction was deleted), config_redrive (a config-vars redrive cleared the set), widget_changed (the discovery walk re-read the walked widget at another uid/resourceVersion, #643 PR-B2). A reason climbing with skip_declined_external_total staying low means marks retire every pass and the re-dials are back (#643)."))
+		metric.WithDescription("Declined-external marks retired, by reason (closed set): nil_mark, served_cell_changed, deps_moved, ra_unread_at_mark, ra_unreadable, ra_changed, endpoint_secret_changed (re-checked at a skip consult), put_unmark (an L1 Put of the key), gone (the widget or RESTAction was deleted), config_redrive (a config-vars redrive cleared the set), widget_changed (the discovery walk re-read the walked widget at another uid/resourceVersion, #643 PR-B2), rights_changed (no identity derives the key any more, #1884). A reason climbing with skip_declined_external_total staying low means marks retire every pass and the re-dials are back (#643)."))
 	if err != nil {
 		return err
 	}

@@ -112,7 +112,7 @@ func DepsStatsByStat() map[string]int64 {
 	w := DepWatchStatsSnapshot()
 	rc := DepsReconcileStatsSnapshot()
 	return map[string]int64{
-		// --- dep records: occupancy vs its ceiling ---
+		// --- dep records; max_records is DEPS_MAX_RECORDS, 0 = no limit ---
 		"records":      d.TotalRecords,
 		"max_records":  d.MaxRecords,
 		"record_total": int64(d.RecordTotal),
@@ -129,13 +129,11 @@ func DepsStatsByStat() map[string]int64 {
 		//
 		// NOT a health signal and its zero is not a health reading — zero
 		// coordinates with zero records is simply an empty tracker. Read the
-		// pair, and read it against dropped_cap (see deps.go on the empty-
-		// bucket over-read when the record cap is hit).
+		// pair.
 		"coordinates": d.Coordinates,
-		// dropped_cap > 0 means new dep edges are being SILENTLY dropped:
-		// entries become dirty-markable-but-not-evictable, which is the
-		// #187 H4 shape. Alert on it.
-		"dropped_cap":     int64(d.RecordDroppedCap),
+		// Always 0 since #1884: no dep edge is ever dropped, a full store evicts
+		// whole entries (register_weight.go). Kept for whoever alerts on it.
+		"dropped_cap":     0,
 		"dropped_no_key":  int64(d.RecordDroppedNoKey),
 		"remove_l1_total": int64(d.RemoveL1Total),
 
@@ -254,8 +252,8 @@ func DepsStatsByStat() map[string]int64 {
 		// probed (the divergence denominator — cohort copies share one
 		// probe); reconcile_unknown_total counts coordinates skipped because
 		// the indexer was not authoritative; reconcile_skipped_no_edge_total
-		// counts ABSENT entries the worker could not evict (no self dep edge
-		// — dropped_cap), kept OUT of divergence so the alert above stays
+		// counts ABSENT entries the worker could not evict (no self dep
+		// edge), kept OUT of divergence so the alert above stays
 		// true. Each key publishes the field it is named after (arch N2).
 		"reconcile_ticks_total":           int64(rc.Ticks),
 		"reconcile_sampled_total":         int64(rc.Sampled),
