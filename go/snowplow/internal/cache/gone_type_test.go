@@ -169,7 +169,7 @@ func (p *fillGoneType) store() bool {
 	return p.f.store.PutContentIfGen(p.ctx, p.key, &ResolvedEntry{RawJSON: []byte(`{"items":[]}`), Inputs: &in, SeededAtBoot: p.atStart}, p.gen)
 }
 
-func (p *fillGoneType) record() { Deps().RecordList(p.ctx, p.key, p.gvr, nsGoneType) }
+func (p *fillGoneType) record() { Deps().RecordOfStored(p.ctx, p.key, p.gvr, nsGoneType, "") }
 
 // fill stores gvr's list and returns its key.
 func (f *fixGoneType) fill(gvr schema.GroupVersionResource) string {
@@ -570,6 +570,22 @@ func TestGoneType_AFillThatEndsAfterTheRemoval(t *testing.T) {
 		if got := f.total(f.failed); got != 0 {
 			t.Errorf("RED: %d failed tries, want none", got)
 		}
+		f.nothingLeft(p.key, "the list")
+	})
+	t.Run("the list has left before the fill records", func(t *testing.T) {
+		f := setupGoneType(t, 1)
+		f.fill(gvr) // the removal finds the list by this fill's record
+		p := f.begin(gvr)
+		if !p.store() {
+			t.Fatal("HARNESS: not stored")
+		}
+		drop(f)
+		f.settle()
+		if f.store.Has(p.key) {
+			t.Fatal("HARNESS: the list has not left")
+		}
+		p.record()
+		f.settle()
 		f.nothingLeft(p.key, "the list")
 	})
 	t.Run("the version is back when the fill ends", func(t *testing.T) {

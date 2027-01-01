@@ -180,6 +180,7 @@ func do(ctx context.Context, opts request.RequestOptions, rc *rest.Config) *resp
 	if respo.StatusCode < 200 || respo.StatusCode >= 300 {
 		dat, err := io.ReadAll(io.LimitReader(respo.Body, maxUnstructuredResponseTextBytes))
 		if err != nil {
+			AnswerFrom(ctx).endedWith(err)
 			if st, ok := BudgetStatus(err); ok {
 				return st // the budget ended the read of the body
 			}
@@ -198,6 +199,7 @@ func do(ctx context.Context, opts request.RequestOptions, rc *rest.Config) *resp
 	if opts.ResponseHandler != nil {
 		if err := opts.ResponseHandler(respo.Body); err != nil {
 			AnswerFrom(ctx).Note(audit.NoteBodyUnread)
+			AnswerFrom(ctx).endedWith(err)
 			if st, ok := BudgetStatus(err); ok {
 				return st // the budget ended the read of the body
 			}

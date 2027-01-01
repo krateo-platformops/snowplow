@@ -1143,7 +1143,8 @@ func (d *DepTracker) recordInternal(ctx context.Context, l1Key string, dk DepKey
 // recordInternalMode is recordInternal with the #603 PR-2 interest mode. The
 // mode decides ONLY the reverse-index value of a list edge (deps_list_interest.go):
 // the forward index, the dedup and every counter are the same for both. added reports
-// that the key did not have the edge yet.
+// that this call put the edge into an edge set of the key that may be new: the key did
+// not have the edge yet, or a strip has taken the set its edge belonged to.
 func (d *DepTracker) recordInternalMode(ctx context.Context, l1Key string, dk DepKey, mode recordMode) (added bool) {
 	// #375 (option c) — append the recorded dep to the per-resolve sink (installed at
 	// resolve ENTRY via WithDepGenSink), gated like the capture tap below. The accepted-
@@ -1187,7 +1188,10 @@ func (d *DepTracker) recordInternalMode(ctx context.Context, l1Key string, dk De
 		// between its forward and reverse inserts): place it ourselves, so a
 		// plain record is never lost to that window.
 		if dk.Name == listWildcard && mode != recordNarrowable {
-			d.addEdge(ks, l1Key, dk, mode, ownSink)
+			// The edge names the set it belongs to. If that is not the set it goes into
+			// now, a strip came by, or another record of it is not finished: no strip may
+			// ever see this set, and the caller has to know.
+			added = edge != any(d.addEdge(ks, l1Key, dk, mode, ownSink))
 		}
 		// #890 FU-1 — the edge already existed (a refresher re-resolve of a resident
 		// key, a seed re-Put, two fills at once): this resolve's records are all
@@ -1212,7 +1216,7 @@ func (d *DepTracker) recordInternalMode(ctx context.Context, l1Key string, dk De
 				ownSink.ownStripped.Store(true)
 			}
 		}
-		return false // already recorded — idempotent no-op
+		return added // false: already recorded — idempotent no-op
 	}
 	fireDepRecordHook("entered", l1Key)
 	d.totalRecords.Add(1)
