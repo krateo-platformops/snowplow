@@ -7,7 +7,8 @@
 // under apiserver-routed dispatch each inner-call cost a full TLS
 // handshake + apiserver LIST/GET; under the pivot the same call is
 // served from the indexer in O(1) (GET) or O(N) over the namespace
-// partition (LIST), with zero network I/O.
+// partition (LIST; only the objects of that name when it selects one
+// metadata.name), with zero network I/O.
 //
 // #57 — implicit-on-cache. The pivot was originally gated by a
 // standalone `RESOLVER_USE_INFORMER` env flag (staged-rollout default
@@ -702,7 +703,7 @@ func dispatchViaInformer(ctx context.Context, call httpcall.RequestOptions) ([]b
 		// allocation, pod pinned at 98.75% of a 4-CPU limit with ZERO
 		// users. #578.
 		if cache.ApistageContentResolveFromContext(ctx) {
-			raws, servable := rw.ListRawServable(ctx, gvr, namespace)
+			raws, servable := rw.ListRawServable(ctx, gvr, namespace, query.exactName()...)
 			if !servable {
 				log.Debug("informer_dispatch.fallthrough.list_not_servable",
 					slog.String("gvr", gvr.String()),
@@ -747,7 +748,7 @@ func dispatchViaInformer(ctx context.Context, call httpcall.RequestOptions) ([]b
 			return raw, true, ctx, nil
 		}
 
-		items, servable := rw.ListObjectsServable(ctx, gvr, namespace)
+		items, servable := rw.ListObjectsServable(ctx, gvr, namespace, query.exactName()...)
 		if !servable {
 			log.Debug("informer_dispatch.fallthrough.list_not_servable",
 				slog.String("gvr", gvr.String()),

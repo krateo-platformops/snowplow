@@ -48,7 +48,7 @@ type keyedRaw struct {
 
 // listRawKeyedServable is ListRawServable with each item's key (indexer order:
 // namespace, then name). Informer mode only.
-func (rw *ResourceWatcher) listRawKeyedServable(gvr schema.GroupVersionResource, namespace string) ([]keyedRaw, bool) {
+func (rw *ResourceWatcher) listRawKeyedServable(gvr schema.GroupVersionResource, namespace string, name ...string) ([]keyedRaw, bool) {
 	if rw == nil || rw.mode == modePassthrough {
 		return nil, false
 	}
@@ -58,7 +58,7 @@ func (rw *ResourceWatcher) listRawKeyedServable(gvr schema.GroupVersionResource,
 	if !ok {
 		return nil, false
 	}
-	items := indexerPartition(gi, namespace)
+	items := indexerPartition(gi, namespace, name...)
 	out := make([]keyedRaw, 0, len(items))
 	for _, it := range items {
 		ns, name, ok := indexerSlotKey(it)
