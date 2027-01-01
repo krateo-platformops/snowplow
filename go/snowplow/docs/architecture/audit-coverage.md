@@ -169,10 +169,10 @@ semantics (`sourceIPs`, `userAgent`, `requestURI`):
 the connection the request arrived on. On krateo-057 that is the agentgateway
 hop, not the person's browser. Every earlier entry was written into a header by
 a client or a proxy, and snowplow cannot tell a true one from a forged one: a
-caller can send any `X-Forwarded-For` it likes, and the gateway appends to it.
+caller can send any `X-Forwarded-For` it likes.
 There is no trusted-proxy list and no special case for the gateway. Read the
-entries from the end: the last is a fact, the one before it is what the hop you
-trust (if you trust it) says it received from, and so on. If the peer's address
+entries from the end: the last is a fact, the ones before it are only reported.
+If the peer's address
 equals the last forwarded entry it is not repeated, so the last entry is the
 peer's either way. Earlier entries can repeat, the peer's address included: a
 chain that claims the peer first records it twice, first and last.
