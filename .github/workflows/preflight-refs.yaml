@@ -21,4 +21,4 @@ permissions:
 
 jobs:
   preflight:
-    uses: krateo-platformops/.github/.github/workflows/preflight-refs.yaml@e9744010ee91fc48fd86c6edac9334648629186a # 3.13.0
+    uses: krateo-platformops/.github/.github/workflows/preflight-refs.yaml@085c20922c85d23f6c59aad6912e175ffb62b1e3 # 3.21.0
