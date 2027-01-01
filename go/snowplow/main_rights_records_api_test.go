@@ -21,6 +21,7 @@ import (
 const (
 	rightsRBAC      = "rbac.authorization.k8s.io/v1"
 	rightsTemplates = "templates.krateo.io/v1"
+	rightsAccounts  = "basic.authn.krateo.io/v1alpha1"
 	// rightsRefused starts the name of an object the API server refuses to create.
 	rightsRefused = "okapi-refused"
 )
@@ -59,7 +60,7 @@ type rightsAPI struct {
 	objs    map[string]map[string]map[string]any
 	events  map[string][]rightsEvent
 	changed chan struct{} // closed at the next change
-	writes  int           // answered writes to RBAC objects
+	writes  int           // answered writes to RBAC objects and accounts
 }
 
 func newRightsAPI(jwks []byte) *rightsAPI {
@@ -132,6 +133,7 @@ func (s *rightsAPI) discover(w http.ResponseWriter, path string) bool {
 		"/api/v1":                  {"namespaces", "secrets", "configmaps"},
 		"/apis/" + rightsRBAC:      {"roles", "rolebindings", "clusterroles", "clusterrolebindings"},
 		"/apis/" + rightsTemplates: {"restactions"},
+		"/apis/" + rightsAccounts:  {"users"},
 	}
 	if plurals, ok := types[path]; ok {
 		list := []any{}
@@ -149,7 +151,7 @@ func (s *rightsAPI) discover(w http.ResponseWriter, path string) bool {
 		rightsAnswer(w, http.StatusOK, map[string]any{"kind": "APIVersions", "versions": []string{"v1"}, "serverAddressByClientCIDRs": []any{}})
 	case "/apis":
 		groups := []any{}
-		for _, gv := range []string{rightsRBAC, rightsTemplates} {
+		for _, gv := range []string{rightsRBAC, rightsTemplates, rightsAccounts} {
 			group, version, _ := strings.Cut(gv, "/")
 			v := map[string]any{"groupVersion": gv, "version": version}
 			groups = append(groups, map[string]any{"name": group, "versions": []any{v}, "preferredVersion": v})
@@ -288,7 +290,7 @@ func (s *rightsAPI) write(w http.ResponseWriter, r *http.Request, gvr, namespace
 	body, _ := io.ReadAll(r.Body)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if strings.HasPrefix(gvr, rightsRBAC) {
+	if strings.HasPrefix(gvr, rightsRBAC) || strings.HasPrefix(gvr, rightsAccounts) {
 		s.writes++
 	}
 	var o map[string]any

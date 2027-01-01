@@ -716,6 +716,7 @@ func main() {
 		startAuditNamespaceReader(otelCtx, log)
 		audit.SetBindingReader(handlers.CachedBinding)
 		audit.SetRoleReader(handlers.CachedRole)
+		audit.SetAccountReader(handlers.CachedAccount)
 		audit.SetScopeReader(idynamic.KnownScopeForGVR)
 	}
 

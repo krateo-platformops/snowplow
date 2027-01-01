@@ -228,8 +228,8 @@ does not repeat a request itself, and the `OTEL_BLRP_*` variables have no effect
 `TestValueLength_*` (`internal/support/audit`), `TestExportSize_*`, `TestExport_*` and `TestQueue_*`
 (`internal/logging`) and `TestLostRecords_*` (`main` package) pin this.
 
-**Two writes are marked with what snowplow does not write yet.** Schema v0.34.0 asks the record of a write to a
-local user for its groups (`account_groups`), and the record of a new invitation too (`invitation_groups`).
+**One write is marked with what snowplow does not write yet.** Schema v0.34.0 asks the record of a new invitation
+for its groups (`invitation_groups`).
 
 **Identity.** The request URI can carry identity in its query (a name, a
 filter, an owner). The audit trail stores identity on purpose; snowplow's log
@@ -288,9 +288,11 @@ when a record carries an attribute this table does not name.
 | `krateo.audit.access.role_kind`, `krateo.audit.access.role_name` | on a write to a RoleBinding or ClusterRoleBinding: the role it gives (see "Role bindings") |
 | `krateo.audit.access.recipients`, `krateo.audit.access.recipients_count` | the binding's subjects, a string list of at most 50 and 32,768 bytes, and how many there are |
 | `krateo.audit.access.recipients_before`, `krateo.audit.access.recipients_before_count` | on an accepted update or patch: the subjects it replaced |
-| `krateo.audit.access.basis` | where role and recipients, or a role's rules, come from: `result`, `requested` or `cached` |
+| `krateo.audit.access.basis` | where role and recipients, a role's rules, or the groups of an account now, come from: `result`, `requested` or `cached` |
 | `krateo.audit.access.rules_added`, `krateo.audit.access.rules_added_count`, `krateo.audit.access.rules_removed`, `krateo.audit.access.rules_removed_count` | on a write to a Role or ClusterRole: what it allows now and did not, and what it no longer allows, two string lists of at most 200 and 32,768 bytes, and how many there are (see "Roles") |
 | `krateo.audit.access.rule_names_changed` | `true` when a permission limited to named objects is limited to others now |
+| `krateo.audit.account.groups`, `krateo.audit.account.groups_count` | on a write to a local account: the groups it has now, as asked for, or had when it was deleted, a string list of at most 50 and 8,192 bytes, each entry counted with 6 bytes more than its text, and how many there are (see "Local accounts") |
+| `krateo.audit.account.groups_before`, `krateo.audit.account.groups_before_count` | on an accepted update or patch of a local account: the groups it replaced, only when that is proved |
 | `krateo.audit.affected_user.name` | the recipient, when the binding has exactly one and it is a person; on a refusal the person as asked for (`krateo.audit.access.basis` is `requested`) |
 | `krateo.audit.approval.state` | on a write to a binding: always `no_approval_step` |
 | `krateo.audit.authentication.methods`, `krateo.audit.authentication.time`, `krateo.audit.authentication.step_up` | on a `/call` write and a RESTAction stage: how and when the caller signed in, as their own token says it (see "How the caller signed in") |
@@ -379,7 +381,7 @@ the first time the log has one ERROR line, `audit.rights.panic`.
 An entry of a list has at most 512 bytes, and the entries of one list at most 32,768 together, each counted
 with 6 bytes more than its text. A longer entry is left out as a whole, counted and marked
 `access_list_entry`: an entry is never cut. A list ends at the first entry that no longer fits, and is marked
-`value_left_out`; the count is always the real one. `TestRecord_Size`
+`value_left_out`; the count is always the real one. The two lists of an account's groups have the general limit of a list instead: 50 entries and 8,192 bytes, counted the same way. `TestRecord_Size`
 exports the fullest lists, of the longest entries and of the most, and holds each record below 120,000
 bytes. What else is on the record can still take it there: then it is shortened (see "A
 text value has at most 4096 bytes, a record at most 120,000"), these lists last, down to one entry. A count above the number of entries says that the list is not whole.
@@ -422,6 +424,49 @@ have a permission the role already had, or miss one. A new role has everything i
 Limits: what a wildcard covers is not worked out; an aggregated ClusterRole's record is the write, not
 what the cluster makes of it; with more than 10,000 single permissions on either side both lists are
 marked.
+
+### Local accounts
+
+The record of a create, update, patch or delete of one local account (`users` of `basic.authn.krateo.io`), through
+`/call`, `/call/dry-run` or a RESTAction stage, says which groups the account has, and which it had.
+
+| write | `account.groups` | `basis` | `account.groups_before` |
+|---|---|---|---|
+| create, or an apply that created it: accepted | the account the API server returned | `result` | not written: there was none |
+| update, patch: accepted, also as a dry run | the account the API server returned | `result` | the copy in memory, when it is **proved** that the write replaced it |
+| create, update, patch: refused, never sent, or with no answer that says what came of it | the body of the request | `requested` | not written |
+| delete: accepted | the copy in memory from before the call: the account's last groups | `cached` | not written |
+| delete: accepted, and the account waits for a finalizer | the account the API server returned | `result` | not written |
+| delete: refused | the copy in memory | `cached` | not written |
+
+- **Proved** means: the same uid, and one of four things.
+  - The generation in the answer is the copy's: the content was the same before and after the write.
+  - The generation in the answer is exactly one higher, and the answer has the copy's groups. There was one change of
+    the content at most since the copy, so what the write replaced has the content of the copy or of the answer. This
+    is the usual case for a change of another field, such as `disabled`.
+  - The version in the answer is the copy's: a dry run, or nothing changed.
+  - The request names the copy's `metadata.resourceVersion` and was accepted.
+
+  One higher with other groups is not enough: somebody else can have changed the groups after the copy, and this write
+  only a label. `TestAccountGeneration_Kind` compares all this with a real API server, also with six writers at once.
+- A body can have the same key twice. Where the API server reads it into a map (every patch, and every account) only the
+  last one counts, and so it does for the record.
+- **Otherwise the groups before are left out, and the text of the record ends with** `incomplete: the groups the
+  account had before are not known`. The schema has no marker for it. So a patch that changes the groups and does
+  not name the version it replaces does not have them, except as a dry run. An update always names a version.
+- The copy is there only when somebody has read the accounts through snowplow since it started, and the cache is
+  on. Nothing is read from the API server for a record.
+- The groups of a deleted account come from that copy too. It can be a moment behind, as for a role binding.
+- `account_groups` in `krateo.audit.incomplete` says that the groups now are not known: an answer that cannot be
+  read, a refused patch that does not hold the list, a delete without a copy or answered 404. An empty list means that
+  the account has no groups.
+- A write to the account's `status` changes no groups: its record has those of the answer.
+- **Covered are the changes that go through snowplow**, which are those of the portal and its API. A change with
+  kubectl, by GitOps or by a controller has no record here.
+- The groups are names on the account, not who is in a group. Limits of the lists: see "What a record may cost".
+- Nothing of the account's password is on a record: not the password, and not which Secret holds it.
+
+The groups are on the record only, as the names of a binding are (`TestRightsRecords_TheNamesAreInTheAuditRecordOnly`).
 
 ### How to read these records: whose access a change to a Role is
 
