@@ -1759,13 +1759,16 @@ func ContentCoordinateMovedSince(gvr schema.GroupVersionResource, namespace, nam
 	return Deps().depMovedSince(DepKey{GVR: gvr, Namespace: namespace, Name: name}, seq)
 }
 
-func (d *DepTracker) depMovedSince(dk DepKey, seq uint64) bool {
+func (d *DepTracker) depMovedSince(dk DepKey, seq uint64) bool { return d.depLastMove(dk) > seq }
+
+// depLastMove is the number of the last dep event that dk saw, as depMovedSince judges it.
+func (d *DepTracker) depLastMove(dk DepKey) uint64 {
 	if ksI, ok := d.forward.Load(dk); ok {
 		if ks := ksI.(*keySet); ks.floored.Load() {
-			return ks.lastBumpSeq.Load() > seq
+			return ks.lastBumpSeq.Load()
 		}
 	}
-	return d.gvrLastBumpSeq(dk.GVR) > seq
+	return d.gvrLastBumpSeq(dk.GVR)
 }
 
 // enqueueRemark schedules the PUT-THEN-REMARK refresh of l1Key ONCE through the
@@ -2072,6 +2075,13 @@ func (d *DepTracker) keyDepsComplete(l1Key string) bool {
 // A type event (#1787: snowplow now watches the type, or it was removed) marks
 // every edge and is never filtered, so there it does. Lock-free.
 func (d *DepTracker) keyDepsMovedSince(l1Key string, seq uint64) bool {
+	return d.keyDepsMovedBetween(l1Key, seq, math.MaxUint64)
+}
+
+// keyDepsMovedBetween is keyDepsMovedSince for the events up to the number upTo. Of
+// each dependency only the last event is known: one whose last event is later says
+// nothing here, whatever came before it.
+func (d *DepTracker) keyDepsMovedBetween(l1Key string, seq, upTo uint64) bool {
 	if d == nil || l1Key == "" {
 		return false
 	}
@@ -2081,15 +2091,15 @@ func (d *DepTracker) keyDepsMovedSince(l1Key string, seq uint64) bool {
 	}
 	moved := false
 	dsI.(*depSet).deps.Range(func(k, v any) bool {
+		dk := k.(DepKey)
+		last := uint64(0)
 		if _, narrowable := v.(*edgeInterest); narrowable {
-			moved = d.gvrLastTypeBumpSeq(k.(DepKey).GVR) > seq
-			return !moved
+			last = d.gvrLastTypeBumpSeq(dk.GVR)
+		} else {
+			last = d.depLastMove(dk)
 		}
-		if d.depMovedSince(k.(DepKey), seq) {
-			moved = true
-			return false
-		}
-		return true
+		moved = last > seq && last <= upTo
+		return !moved
 	})
 	return moved
 }
@@ -2227,6 +2237,8 @@ func (d *DepTracker) onObjectEventMasked(gvr schema.GroupVersionResource, namesp
 	if installMoved&typeAnswerMoved != 0 {
 		bucketNS = installAnswerNS
 	}
+	// In work until the marks are made, or a panic ends it (events_in_work.go).
+	defer depEventsInWork.finish(depEventsInWork.begin())
 	d.bumpCoordinateGen(gvr, bucketNS, name)
 	matched := d.collectMatchesForMark(gvr, bucketNS, name)
 	// #1896 — the discovery documents of its group have a coordinate of their own. Still
@@ -2466,6 +2478,8 @@ func (d *DepTracker) OnResourceTypeWatched(gvr schema.GroupVersionResource) int 
 	if d == nil {
 		return 0
 	}
+	// In work until the marks are made, or a panic ends it (events_in_work.go).
+	defer depEventsInWork.finish(depEventsInWork.begin())
 	d.bumpResourceTypeGen(gvr) // #375 R1/R2: handler-only, BEFORE the fan-out
 	matched := d.collectTypeMatches(gvr)
 	return d.dirtyMarkResourceType("TYPE_WATCHED", gvr, matched)
@@ -2501,6 +2515,8 @@ func (d *DepTracker) OnResourceTypeRemoved(gvr schema.GroupVersionResource) int 
 	unanchorListCellsForGVR(gvr, "type_event")
 	// Before the bump and the marks: gone_type.go.
 	d.goneTypes.Store(gvr, struct{}{})
+	// In work until the marks are made, or a panic ends it (events_in_work.go).
+	defer depEventsInWork.finish(depEventsInWork.begin())
 	d.bumpResourceTypeGen(gvr) // #375 R1/R2: handler-only, BEFORE the fan-out
 	matched := d.collectTypeMatches(gvr)
 	return d.dirtyMarkResourceType("CRD_DELETE", gvr, matched)
