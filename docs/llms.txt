@@ -17,7 +17,7 @@ go/snowplow/ARCHITECTURE.md: the one-page code-traced internals map — read fir
 go/snowplow/docs/llms.txt: the agent index of the internals corpus (how to read it at the tag you run)
 go/snowplow/docs/architecture/request-lifecycle.md: /call → dispatch → resolve → RBAC filter → serialize
 go/snowplow/docs/architecture/caching.md: the three cache tiers, L1 keying, invalidation, transparent fallback
-go/snowplow/docs/architecture/prewarm.md: boot seed, frontend-nav walker, opt-in prewarm engine
+go/snowplow/docs/architecture/prewarm.md: boot seed, frontend-nav walker, prewarm engine
 go/snowplow/docs/architecture/rbac-uaf.md: per-binding-UID keying, subject index, serve-time user filtering
 go/snowplow/docs/architecture/north-star.md: the performance contract and its measuring harness
 go/snowplow/docs/architecture/observability.md: expvars, slog events, pprof

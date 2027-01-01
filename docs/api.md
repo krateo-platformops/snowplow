@@ -84,3 +84,11 @@ switches the public identity on, `GET /call`.
 | `GET /health`, `GET /readyz` | Liveness (always 200 once serving) / readiness (200 on prewarm-complete). |
 | `GET /swagger/` | The OpenAPI UI + spec (`/swagger/doc.json`). It requires a sign-in in the `Authorization` header, like `GET /call`, so a browser can't open it by its address alone: `curl -H "Authorization: Bearer $TOKEN" …/swagger/doc.json`. |
 | `GET /debug/vars`, `/debug/pprof/*`, `/debug/servable`, `/debug/apistage`, `/debug/refreshes`, `/debug/reconcile`, `/debug/harvest`, `/debug/store`, `/debug/deps`, `GET`/`POST /debug/shadow-parity` | Operator diagnostics ([observability](../go/snowplow/docs/architecture/observability.md)). Every route needs a JWT **and** the RBAC grant `nonResourceURLs: ["/debug/*"]` (verb `get`; `post` for the POST). Without the grant the answer is `403` (#1362). |
+
+### Paging
+
+`GET /call` takes the query parameters `page` (starting at 1) and `perPage`, always both. Snowplow passes them to the jq
+expressions of the `RESTAction` or `Widget` as `.slice.page`, `.slice.perPage` and `.slice.offset`, which is
+`(page - 1) * perPage`. The expressions cut the list to that page, so a resource that doesn't use `.slice` returns
+the whole list.
+

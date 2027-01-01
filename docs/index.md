@@ -49,7 +49,7 @@ there — it is versioned, code-traced (`file:line`) and consumed at the deploye
 - [caching](../go/snowplow/docs/architecture/caching.md) — the three tiers, the two L1
   keys, invalidation, the transparent-fallback invariant.
 - [prewarm](../go/snowplow/docs/architecture/prewarm.md) — boot seed, the
-  frontend-nav walker, the opt-in prewarm engine.
+  frontend-nav walker, the prewarm engine.
 - [rbac-uaf](../go/snowplow/docs/architecture/rbac-uaf.md) — per-binding-UID keying,
   the subject index, serve-time user filtering.
 - [north-star](../go/snowplow/docs/architecture/north-star.md) — the performance
