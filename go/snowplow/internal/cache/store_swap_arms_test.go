@@ -811,15 +811,16 @@ func TestStoreSwap_NeverBlocks(t *testing.T) {
 	t.Run("a_transform_under_rw_mu", func(t *testing.T) {
 		gvr := swapGVR(t)
 		f := newSwapFix(t, gvr, objs(gvr, 3))
-		f.request(reasonSchema)
-		// Hold rw.mu for writing while the candidate's LIST is transformed.
+		cand, release := f.requestHeld(reasonSchema)
+		// Hold rw.mu for writing while the candidate's LIST is transformed:
+		// the LIST is released only once the lock is held.
 		f.rw.mu.Lock()
+		release()
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			c := f.rw.builds[gvr].inst
 			deadline := time.Now().Add(10 * time.Second)
-			for !c.gi.Informer().HasSynced() && time.Now().Before(deadline) {
+			for !cand.gi.Informer().HasSynced() && time.Now().Before(deadline) {
 				time.Sleep(time.Millisecond)
 			}
 		}()
@@ -829,7 +830,7 @@ func TestStoreSwap_NeverBlocks(t *testing.T) {
 			f.rw.mu.Unlock()
 			t.Fatal("never-blocks (a) RED (X11): the candidate could not sync while rw.mu was held")
 		}
-		synced := f.rw.builds[gvr].inst.gi.Informer().HasSynced()
+		synced := cand.gi.Informer().HasSynced()
 		f.rw.mu.Unlock()
 		if !synced {
 			t.Fatal("never-blocks (a) RED (X11): the candidate's transform waited on rw.mu")

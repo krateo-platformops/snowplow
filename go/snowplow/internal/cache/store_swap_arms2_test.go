@@ -302,8 +302,9 @@ func TestStoreSwap_K11e1_InstallBetweenStep3AndUnmute(t *testing.T) {
 		}
 	})
 	f.clusterSet(swapObj(gvr, "o01", "2", "b1"))
-	f.request(reasonDivergence, swapKey("o01"))
-	c1.Store(f.rw.storeBuildForTest(gvr))
+	b1, release1 := f.requestHeld(reasonDivergence, swapKey("o01"))
+	c1.Store(b1)
+	release1()
 	f.waitFor("B1 past step 3", func() bool {
 		f.rw.mu.RLock()
 		defer f.rw.mu.RUnlock()
@@ -311,8 +312,9 @@ func TestStoreSwap_K11e1_InstallBetweenStep3AndUnmute(t *testing.T) {
 	})
 	// B2 installs while B1 is parked between its step-3 check and its unmute.
 	f.clusterSet(swapObj(gvr, "o02", "2", "b2"))
-	f.request(reasonDivergence, swapKey("o02"))
-	c2.Store(f.rw.storeBuildForTest(gvr))
+	b2, release2 := f.requestHeld(reasonDivergence, swapKey("o02"))
+	c2.Store(b2)
+	release2()
 	f.waitFor("B2's install", func() bool { return StoreSwapStatsSnapshot().Swaps == 2 })
 	close(gate) // B1 resumes on a copy B2 has retired
 	f.awaitSwaps(2)
@@ -358,8 +360,9 @@ func TestStoreSwap_K11e2_StalledPredecessorStillStopped(t *testing.T) {
 		}
 	})
 	f.clusterSet(swapObj(gvr, "o01", "2", "b1"))
-	f.request(reasonDivergence, swapKey("o01"))
-	c1.Store(f.rw.storeBuildForTest(gvr))
+	b1, release1 := f.requestHeld(reasonDivergence, swapKey("o01"))
+	c1.Store(b1)
+	release1()
 	f.waitFor("B1's install", func() bool { return StoreSwapStatsSnapshot().Swaps == 1 })
 	f.clusterSet(swapObj(gvr, "o02", "2", "b2"))
 	f.request(reasonDivergence, swapKey("o02"))

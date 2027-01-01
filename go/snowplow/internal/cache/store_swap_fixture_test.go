@@ -462,6 +462,20 @@ func (f *swapFix) request(reason string, keys ...string) {
 	}
 }
 
+// requestHeld is request with the new copy's LIST held: the copy cannot sync,
+// and so cannot be installed, before release is called. A copy read only after
+// the request may already be installed on a busy machine, and the build slot is
+// then empty.
+func (f *swapFix) requestHeld(reason string, keys ...string) (cand *storeInstance, release func()) {
+	f.t.Helper()
+	release = f.holdList(f.listCount() + 1)
+	f.request(reason, keys...)
+	if cand = f.rw.storeBuildForTest(f.gvr); cand == nil {
+		f.t.Fatal("setup: the request opened no build")
+	}
+	return cand, release
+}
+
 // awaitSwaps waits until n swaps have been installed and the live copy's swap
 // has COMPLETED: its delivered channel is closed after step 6, so every key of
 // M is queued to every listener and the ledger is open (#928 F4 — the swap's
