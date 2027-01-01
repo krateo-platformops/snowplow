@@ -35,10 +35,14 @@
 package cache
 
 import (
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/pem"
 	"expvar"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -109,6 +113,8 @@ type secretState struct {
 	classKey    string // "" when unparseable, stripped or a ServiceAccount
 	unparseable bool
 	stripped    bool // #1801: authn stripped its expired credential
+	// signIn is the sign-in that the Secret stands for (signInPrint), with a classKey only.
+	signIn [sha256.Size]byte
 }
 
 var learned struct {
@@ -342,6 +348,31 @@ func strippedSecret(sec *corev1.Secret) bool {
 	return credsecret.Blank(sec.Data[clientCertificateDataKey])
 }
 
+// authnAnnotationPrefix begins every annotation that authn writes on a session Secret: among
+// them the moment before which no sign-in counts, and that the person is blocked.
+const authnAnnotationPrefix = "authn.krateo.io/"
+
+// signInPrint tells one sign-in from another: the certificate, which holds the person, the
+// groups and how long it is valid, and all that authn says about it. While it stays the same,
+// a Secret written anew is the same sign-in: a label, an owner, or an annotation of somebody
+// else has changed.
+func signInPrint(sec *corev1.Secret) (sum [sha256.Size]byte) {
+	h := sha256.New()
+	put := func(part string) { // with its length: no two lists are written alike
+		h.Write(binary.BigEndian.AppendUint64(nil, uint64(len(part))))
+		h.Write([]byte(part))
+	}
+	put(string(sec.Data[clientCertificateDataKey]))
+	for _, name := range slices.Sorted(maps.Keys(sec.Annotations)) {
+		if strings.HasPrefix(name, authnAnnotationPrefix) {
+			put(name)
+			put(sec.Annotations[name])
+		}
+	}
+	h.Sum(sum[:0])
+	return sum
+}
+
 // detachSecretLocked removes the Secret source from its class, dropping the
 // class when nothing else (another Secret or unexpired live evidence) keeps it.
 func detachSecretLocked(name string, st secretState, now time.Time) {
@@ -356,18 +387,21 @@ func detachSecretLocked(name string, st secretState, now time.Time) {
 	if len(c.secrets) > 0 {
 		return
 	}
+	// Signed out: what the first-login lane shares for the person ends now, also while the
+	// class lives on through the JWT of their last /call (first_login_share.go).
+	delete(learned.laneOwned, st.classKey)
 	if exp := c.liveExp.Load(); exp > 0 && now.UnixNano() <= exp {
 		return // still live through the caller's JWT
 	}
 	delete(learned.classes, st.classKey)
 	delete(learned.pending, st.classKey)
-	delete(learned.laneOwned, st.classKey)
 }
 
 // syncLearnedFromSecrets reconciles S1 with the Secrets informer's current
 // item set. Called from rebuildSecretsSnapshot (the single-writer rebuild
 // goroutine). A certificate is parsed only when its Secret's ResourceVersion
-// changed; a vanished Secret detaches its class.
+// changed; a vanished Secret detaches its class. A Secret that was written anew
+// and says the same about the sign-in (signInPrint) changes nothing.
 func syncLearnedFromSecrets(items []*corev1.Secret) {
 	now := time.Now()
 	learned.mu.Lock()
@@ -406,6 +440,17 @@ func syncLearnedFromSecrets(items []*corev1.Secret) {
 		// class for a user it does not belong to. It is skipped: no class,
 		// and not unparseable (its certificate parsed).
 		notOwned := ok && !isSA && !endpoints.OwnsSecret(sec, user)
+		var signIn [sha256.Size]byte
+		if ok && !isSA && !notOwned {
+			signIn = signInPrint(sec)
+			if had && prev.classKey != "" && prev.signIn == signIn {
+				// The same sign-in, written once more: the person is no newcomer, and
+				// what the first-login lane does for them goes on (#1646).
+				prev.rv = sec.ResourceVersion
+				learned.secrets[sec.Name] = prev
+				continue
+			}
+		}
 		if had {
 			detachSecretLocked(sec.Name, prev, now)
 		}
@@ -454,7 +499,7 @@ func syncLearnedFromSecrets(items []*corev1.Secret) {
 		if notBefore.After(c.secretSeen) {
 			c.secretSeen = notBefore
 		}
-		learned.secrets[sec.Name] = secretState{rv: sec.ResourceVersion, classKey: key}
+		learned.secrets[sec.Name] = secretState{rv: sec.ResourceVersion, classKey: key, signIn: signIn}
 	}
 	for name, st := range learned.secrets {
 		if _, still := seen[name]; still {
@@ -503,8 +548,8 @@ func RegisterFirstLoginHook(fn func(LearnedIdentity)) {
 // the class key: it accepted it and is building it, or built it. The engine's
 // class-seed scope skips an owned class (FirstLoginLaneOwns); a lane that
 // cannot finish a class clears the flag and re-merges it
-// (RemergePendingLearnedClasses), so the engine seeds it. Ownership ends when
-// the class is detached.
+// (RemergePendingLearnedClasses), so the engine seeds it. Ownership ends with the
+// class's last Secret (detachSecretLocked): a sign-out, or a new sign-in (signInPrint).
 func SetFirstLoginLaneOwned(key string, owned bool) {
 	learned.mu.Lock()
 	defer learned.mu.Unlock()

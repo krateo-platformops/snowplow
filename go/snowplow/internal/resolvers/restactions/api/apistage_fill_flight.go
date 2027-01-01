@@ -294,6 +294,7 @@ func (f *contentFlight) complete(res contentFlightResult) {
 func (f *contentFlight) wait(ctx context.Context) (contentFlightResult, bool) {
 	contentFillJoinWaiting.Add(1)
 	defer contentFillJoinWaiting.Add(-1)
+	defer theContentFillGate().noteJoined(ctx, f.ticket)()
 	// #1054 — the joiner's wait on another reader's fill: the flight wait of
 	// its slow-call record, named by the content key's digest and released by
 	// the flight (with or without a servable result) or by its own ctx.

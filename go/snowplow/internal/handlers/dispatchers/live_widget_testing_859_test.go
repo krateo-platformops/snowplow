@@ -27,7 +27,10 @@ type fakeInformerStore struct {
 
 var fakeInformer = &fakeInformerStore{m: map[string]*unstructured.Unstructured{}, absent: map[string]bool{}}
 
-func init() { liveWidgetReadFn = fakeInformer.read }
+func init() {
+	liveWidgetReadFn = fakeInformer.read
+	liveWidgetLookFn = fakeInformer.look
+}
 
 func (f *fakeInformerStore) read(gvr schema.GroupVersionResource, ns, name string) (*unstructured.Unstructured, cache.ObjectPresence) {
 	f.mu.Lock()
@@ -43,6 +46,20 @@ func (f *fakeInformerStore) read(gvr schema.GroupVersionResource, ns, name strin
 		return w.DeepCopy(), cache.ObjectPresent
 	}
 	return objects.GetFromInformer(gvr, ns, name)
+}
+
+// look is read as production's look is: without a copy.
+func (f *fakeInformerStore) look(gvr schema.GroupVersionResource, ns, name string) (*unstructured.Unstructured, cache.ObjectPresence) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	k := navWidgetCoordKey(gvr, ns, name)
+	if f.absent[k] {
+		return nil, cache.ObjectAbsent
+	}
+	if w, ok := f.m[k]; ok {
+		return w, cache.ObjectPresent
+	}
+	return cache.Global().LiveObject(gvr, ns, name)
 }
 
 // putLive makes w the object the informer holds for its coordinate (a CR edit

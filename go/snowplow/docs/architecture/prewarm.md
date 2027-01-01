@@ -247,6 +247,9 @@ The engine worker (`prewarm_engine.go`) yields to any in-flight customer
    (`cache/seed_resolve_memo.go`, F4) dedups repeated RA resolves within one
    pass. A resolve that failed a stage for a reason a new run may not meet is not
    shared (#1902), so each widget of that RESTAction resolves it again.
+   The first-login lane has no such memo: its parts, and the person's own
+   /calls while it works on them, share a `cache.FirstLoginShare` (#1646,
+   `docs/first-login-lane-1646.md`, "One computation per person").
 
 Seed-unit resource use is bounded adaptively: `seed_bound.go` applies the
 shared `cache.AdmissionCeiling()` headroom gate (GOMEMLIMIT − live heap −

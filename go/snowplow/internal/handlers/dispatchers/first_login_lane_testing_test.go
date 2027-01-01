@@ -129,6 +129,6 @@ func (s *laneUnitSet) dispatchAll(ctx context.Context, owned []laneOwnedRun) {
 }
 
 func landingUpperBound(snap []navWidgetEntry, roots []navRootRef) int {
-	n, _ := landingReserve(snap, roots)
-	return n
+	parts, _ := landingReserve(snap, roots)
+	return len(parts)
 }

@@ -22,6 +22,9 @@
 //     RA body to a later seed pass or (critically) to a user /call. A user
 //     /call context never carries a memo, so SeedResolveMemoFromContext returns
 //     nil there and the memo is a strict no-op on the request path (C-F4-8).
+//     (#1646: a person's own /call can use the answers that the first-login lane
+//     computes for that same person while it works on them. Those are in a memory
+//     of their own, FirstLoginShare, never in one of these.)
 //
 //     #598 ADDED A SECOND INSTALLER: the REFRESHER (resolveAndPopulateL1) now
 //     installs a process-held memo of this same type, for the same reason on a
@@ -948,7 +951,8 @@ func NewSeedResolveMemo() *SeedResolveMemo {
 // seed pass (withCohortSeedContext) and, since #598, by the refresher
 // (resolveAndPopulateL1). A user /call and the discovery walk never install one,
 // so the memo remains a strict no-op on the request path (C-F4-8) — that half of
-// the invariant is unchanged and is the one that matters. Inert under
+// the invariant is unchanged and is the one that matters (what a person's own /call
+// may take while the first-login lane works on them is a FirstLoginShare, #1646). Inert under
 // Disabled(): returns ctx unchanged so a cache-off process carries no memo.
 func WithSeedResolveMemo(ctx context.Context, memo *SeedResolveMemo) context.Context {
 	if ctx == nil || memo == nil || Disabled() {

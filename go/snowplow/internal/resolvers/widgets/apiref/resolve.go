@@ -347,7 +347,7 @@ func Resolve(ctx context.Context, opts ResolveOptions) (map[string]any, error) {
 	// (cache.WithSeedResolveMemo in withCohortSeedContext) and, since #598, on
 	// the refresher's re-resolve context (resolveAndPopulateL1); nil (a strict
 	// no-op) on the user /call path and the discovery walk, so the REQUEST path
-	// is provably untouched (C-F4-8). #598 uses the same mechanism for the same
+	// is provably untouched (C-F4-8; joinShare, below, is another memory). #598 uses the same mechanism for the same
 	// reason on a different caller: one dirty-mark burst re-resolves the same
 	// RESTAction once per widget sharing it (44 widgets on one RA at the hottest
 	// coordinate on 057). The memo collapses the
@@ -372,6 +372,61 @@ func Resolve(ctx context.Context, opts ResolveOptions) (map[string]any, error) {
 	if opts.Cursor != "" {
 		memo = nil // #874: the memo key has no cursor dimension
 	}
+	outcomesCtx := ctx
+	// serveStored hands out an answer that another resolve has stored, as if this one had
+	// computed it.
+	serveStored := func(body map[string]any, deps []cache.DepKey, states []cache.EdgeNarrowState, stamp uint64,
+		layers cache.LayeredSources, effects cache.PutGateEffects) map[string]any {
+		// #912 N1 — a hit is indistinguishable from the resolve it replaces:
+		// replay what the producer recorded on the Put-gate sinks (stage
+		// errors, per-identity forbiddens, external touches and the declared-
+		// write mark, UAF refilters) onto THIS caller's sinks, so every Put rule
+		// judges the memo-served body exactly as it judged the producer's.
+		effects.Replay(ctx)
+		// #1319 — and report the producer's stage outcomes as this
+		// resolve's, so the widget cell the hitter stores (and its /call
+		// header) reads exactly what the producer's did.
+		api.ReplayStageOutcomes(ctx, effects.StageOutcomes)
+		// #1569 — and note the producer's failures in THIS cell's
+		// failure-log round (no line is logged: nothing ran), so the round
+		// does not end as a success that wipes the cell's notes and the
+		// cell's next real resolve logs an unchanged failure at DEBUG.
+		api.ReplayFailures(ctx, effects.Failures)
+		// #1883 — the lists the producer named and does not depend on.
+		cache.ReplayUnreadLists(ctx, l1Key, effects.UnreadLists)
+		// #277 / edge-3: replay the deps captured when this body was first
+		// produced onto THIS widget's L1 key, so a memo-served widget cell
+		// carries the same backing-GVR edges a real resolve would have
+		// recorded (else it goes stale on a backing mutation). Load decodes
+		// the stored bytes afresh (#883); safe to hand straight back.
+		//
+		// #411 C1: replay AS OF the entry's stamp, so this resolve's own
+		// Put-check judges the reused deps from when the body was produced,
+		// not from this resolve's entry. That closes the torn
+		// [depEventSeq.Add → bucket stamp] window, where this resolve's
+		// startSeq already counts an event whose bucket stamp this Load
+		// did not yet see.
+		//
+		// #765 B: and carry the producer's per-edge interest states, so a
+		// sibling narrows exactly when the producer did (a memo body is the
+		// same RESTAction output the producer's read set was derived for).
+		cache.Deps().ReplayEdgesAsOfWithStates(ctx, l1Key, deps, states, stamp, cache.ReplaySiteMemo)
+		// #406: the body is a slice of the raKey version(s) the producer sliced —
+		// carry them to THIS widget's Put too, so it is checked and recorded like
+		// the producer (the memo-HIT seed driver).
+		cache.ReplayRAFullListSlices(ctx, layers)
+		return body
+	}
+	// #1646 — while the first-login lane works on this person, their answers are computed
+	// once (cache/first_login_share.go). Whoever has that memory needs none of a pass.
+	run, shared, sameRights := joinShare(ctx, res, opts, serveStored)
+	if shared != nil {
+		return shared, nil
+	}
+	if run != nil {
+		memo = nil
+		defer run.End(ctx)
+	}
 	var memoKey string
 	var capBuf *[]cache.DepKey
 	var layerMark int
@@ -390,7 +445,6 @@ func Resolve(ctx context.Context, opts ResolveOptions) (map[string]any, error) {
 	var memoOutcomes *api.StageOutcomes
 	// #1569 — the producing resolve's failures in this cell (see the hit).
 	var memoFailures *api.FailureCapture
-	outcomesCtx := ctx
 	if memo != nil {
 		username, groups := identityForMemo(ctx)
 		memoKey = memo.Key(opts.ApiRef.Namespace, opts.ApiRef.Name,
@@ -401,45 +455,7 @@ func Resolve(ctx context.Context, opts ResolveOptions) (map[string]any, error) {
 		// invisible to this resolve's own #375 Put-check, so a stale entry is a
 		// MISS here: fall through, resolve fresh, and storeMemo replaces it.
 		if body, deps, states, stamp, layers, effects, ok := memo.LoadLayeredWithStates(memoKey, l1Key); ok {
-			// #912 N1 — a hit is indistinguishable from the resolve it replaces:
-			// replay what the producer recorded on the Put-gate sinks (stage
-			// errors, per-identity forbiddens, external touches and the declared-
-			// write mark, UAF refilters) onto THIS caller's sinks, so every Put rule
-			// judges the memo-served body exactly as it judged the producer's.
-			effects.Replay(ctx)
-			// #1319 — and report the producer's stage outcomes as this
-			// resolve's, so the widget cell the hitter stores (and its /call
-			// header) reads exactly what the producer's did.
-			api.ReplayStageOutcomes(ctx, effects.StageOutcomes)
-			// #1569 — and note the producer's failures in THIS cell's
-			// failure-log round (no line is logged: nothing ran), so the round
-			// does not end as a success that wipes the cell's notes and the
-			// cell's next real resolve logs an unchanged failure at DEBUG.
-			api.ReplayFailures(ctx, effects.Failures)
-			// #1883 — the lists the producer named and does not depend on.
-			cache.ReplayUnreadLists(ctx, l1Key, effects.UnreadLists)
-			// #277 / edge-3: replay the deps captured when this body was first
-			// produced onto THIS widget's L1 key, so a memo-served widget cell
-			// carries the same backing-GVR edges a real resolve would have
-			// recorded (else it goes stale on a backing mutation). Load decodes
-			// the stored bytes afresh (#883); safe to hand straight back.
-			//
-			// #411 C1: replay AS OF the entry's stamp, so this resolve's own
-			// Put-check judges the reused deps from when the body was produced,
-			// not from this resolve's entry. That closes the torn
-			// [depEventSeq.Add → bucket stamp] window, where this resolve's
-			// startSeq already counts an event whose bucket stamp this Load
-			// did not yet see.
-			//
-			// #765 B: and carry the producer's per-edge interest states, so a
-			// sibling narrows exactly when the producer did (a memo body is the
-			// same RESTAction output the producer's read set was derived for).
-			cache.Deps().ReplayEdgesAsOfWithStates(ctx, l1Key, deps, states, stamp, cache.ReplaySiteMemo)
-			// #406: the body is a slice of the raKey version(s) the producer sliced —
-			// carry them to THIS widget's Put too, so it is checked and recorded like
-			// the producer (the memo-HIT seed driver).
-			cache.ReplayRAFullListSlices(ctx, layers)
-			return body, nil
+			return serveStored(body, deps, states, stamp, layers, effects), nil
 		}
 		// MEASUREMENT ONLY: this miss's produce is in flight until Resolve
 		// returns. A produce of the same memo key starting meanwhile would
@@ -448,6 +464,8 @@ func Resolve(ctx context.Context, opts ResolveOptions) (map[string]any, error) {
 		// (cache.SeedResolveMemo.BeginProduce). Nothing joins.
 		memoProduce = memo.BeginProduce(memoKey)
 		defer memoProduce.End()
+	}
+	if memo != nil || run != nil {
 		layerMark = cache.LayeredSourcesMark(ctx)
 		// #277 / edge-3: open a capture over the PRODUCING block below so the
 		// deps recorded under l1Key (including edge-3 REPLAYED by the 4a fast
@@ -474,6 +492,9 @@ func Resolve(ctx context.Context, opts ResolveOptions) (map[string]any, error) {
 		// #1569 — the failures the producing resolve notes in this cell, stored
 		// with the memo entry so a hit notes them in the hitter's cell.
 		ctx, memoFailures = api.WithFailureCapture(ctx)
+		if run != nil {
+			ctx = run.On(api.WithOutsideNotice(ctx, run.Outside))
+		}
 	}
 
 	// storeMemo stores the resolved body ENCODED (#883 F4), closes the edge-3
@@ -487,10 +508,13 @@ func Resolve(ctx context.Context, opts ResolveOptions) (map[string]any, error) {
 	// when no memo is installed (nil memo / empty key). Called exactly once per
 	// resolve.
 	storeMemo := func(out map[string]any, encoded []byte) {
-		if memo == nil || memoKey == "" || out == nil {
+		if (memo == nil && run == nil) || out == nil {
 			return
 		}
 		deps := cache.Deps().EndCapture(l1Key, capBuf)
+		if run != nil && !run.Judge(ctx, sameRights()) {
+			return
+		}
 		if memoSensitive.Count() > 0 {
 			noteSensitiveMemoStoreSkipped()
 			return // #398: never memoise a body produced from a sensitive read
@@ -528,8 +552,12 @@ func Resolve(ctx context.Context, opts ResolveOptions) (map[string]any, error) {
 		effects.StageOutcomes = api.StorableStageOutcomes(memoOutcomes) // #1319
 		effects.Failures = memoFailures.Stored()                        // #1569
 		effects.UnreadLists = cache.UnreadLists(ctx, l1Key)             // #1883
-		memo.StoreLayeredWithStates(memoKey, l1Key, encoded, deps, states, memoStamp, cache.LayeredSourcesSince(ctx, layerMark),
-			effects)
+		layers := cache.LayeredSourcesSince(ctx, layerMark)
+		if run != nil {
+			run.Keep(encoded, deps, states, memoStamp, layers, effects)
+			return
+		}
+		memo.StoreLayeredWithStates(memoKey, l1Key, encoded, deps, states, memoStamp, layers, effects)
 	}
 
 	// Ship 4a (0.30.198) — page-independent RAFullList serve at the apiRef

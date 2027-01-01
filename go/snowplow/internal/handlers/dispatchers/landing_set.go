@@ -340,25 +340,48 @@ func shellOf(snap []navWidgetEntry, roots []navRootRef) (shell, menus []navWidge
 	return shell, menus, tree, unknown
 }
 
-// landingReserve is how many units one class's landing set holds, about: the shell
-// plus the largest page below any nav widget. The lane's admission reserves it before the
+// landingReserve is what one class's landing set holds, about: the shell and the
+// largest page below any nav widget. The lane's admission reserves for it before the
 // class's own home page is known. unknown: the walk left a widget of the shell
 // unresolved, and what is below it is not in the figure.
-func landingReserve(snap []navWidgetEntry, roots []navRootRef) (n int, unknown bool) {
+func landingReserve(snap []navWidgetEntry, roots []navRootRef) (parts []navWidgetEntry, unknown bool) {
 	shell, menus, tree, unknown := shellOf(snap, roots)
 	if len(shell) == 0 {
-		return 0, false
+		return nil, false
 	}
-	most := 0
+	var largest []navWidgetEntry
 	for _, m := range menus {
 		for _, ch := range tree.children[coordOf(m)] {
-			sub, _ := tree.subtree(ch)
-			if n := len(sub); n > most {
-				most = n
+			if sub, _ := tree.subtree(ch); len(sub) > len(largest) {
+				largest = sub
 			}
 		}
 	}
-	return len(shell) + most, unknown
+	return append(shell, largest...), unknown
+}
+
+// laneSources is how many different answers of RESTActions these parts read: what the job's
+// memory (cache.FirstLoginShare) holds for them. Asked of the widgets as they are now; one
+// that isn't there reads nothing. It only looks at the widgets, so it copies none of them.
+func laneSources(parts []navWidgetEntry) int {
+	type source struct {
+		name, namespace, extras string
+		pagination              prewarmPagination
+	}
+	sources := map[source]struct{}{}
+	for _, p := range parts {
+		if p.RESTAction {
+			continue // computed for itself
+		}
+		w, st := liveWidgetLookFn(p.GVR, p.Namespace, p.Name)
+		if st != cache.ObjectPresent {
+			continue
+		}
+		if name, ns, ok := readApiRef(w); ok {
+			sources[source{name, ns, cache.HashExtras(widgets.GetApiRefExtras(w.Object)), p.Pagination}] = struct{}{}
+		}
+	}
+	return len(sources)
 }
 
 // ── one resolve of a widget under the class's own identity ───────────────────

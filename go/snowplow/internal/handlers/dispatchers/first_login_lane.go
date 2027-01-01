@@ -18,14 +18,15 @@
 // page, kind or depth literal.
 //
 // BOUNDS, derived from the existing admission code, no knob:
-//   - what may ENTER: units already in the lane plus the job's units must fit the
+//   - what may ENTER: units already in the lane plus the job's units, and the answers
+//     of RESTActions that the jobs keep meanwhile (laneSources), must fit the
 //     store at all (its byte and entry bounds) and the adaptive admission ceiling
 //     (laneStoreRoom). Not the store's FREE room: a full store takes a landing page
-//     as it takes a customer's Put, in place of its oldest cells (#1907; run 35e
-//     refused 158 of 480 sign-ins once the store was full). The person asks for
+//     as it takes a customer's Put, in place of its oldest cells (#1907: on a
+//     full store a sign-in could be refused by the lane). The person asks for
 //     these cells about 0.5 s later and would displace as many. New cells enter the
 //     store's order at the front, so the page cells of sign-ins under way, which all
-//     fit together, are the last to go. Page cells only: the lists their builds
+//     fit together, are the last to go. The lists their builds
 //     store, and what other people write meanwhile, are not reserved for;
 //   - how many units BUILD at once (laneWidth): the seed gate's own capacity,
 //     ceiling / per-unit estimate, never above GOMAXPROCS, whichever classes they
@@ -197,6 +198,7 @@ type laneJob struct {
 	id       cache.LearnedIdentity
 	key      string
 	reserve  int // the landing set's upper bound, reserved at admission
+	sources  int // the answers that its parts read, kept while the job runs: reserved as well
 	enqueued time.Time
 }
 
@@ -213,6 +215,7 @@ type firstLoginLane struct {
 	mu       sync.Mutex
 	inLane   map[string]struct{} // the classes being worked on
 	reserved int                 // landing units of every job
+	sources  int                 // answers of RESTActions kept for every job
 	workers  int                 // jobs being worked on: one goroutine each
 
 	// #1849 — the lane's unit slots: units holding one (at most the width), and
@@ -257,25 +260,31 @@ func (l *firstLoginLane) onFirstLogin(id cache.LearnedIdentity) {
 		return // booting: the boot seed reads the whole registry
 	}
 	key := id.Key()
+	// Asked first, before anything is read for the reservation. Only this goroutine adds.
+	l.mu.Lock()
+	_, dup := l.inLane[key]
+	l.mu.Unlock()
+	if dup {
+		cache.NoteFirstLoginLane(cache.LaneRejectedDuplicate)
+		return
+	}
 	// What admission reserves: the shell plus the largest page below any nav
 	// widget (the class's own home page is known only once its nav is resolved).
-	reserve, unknown := landingReserve(l.deps.navHarv.declaredSnapshot(), l.deps.navHarv.roots())
-	if reserve == 0 {
+	parts, unknown := landingReserve(l.deps.navHarv.declaredSnapshot(), l.deps.navHarv.roots())
+	if len(parts) == 0 {
 		laneNoUnits.Add(1)
 		return // no declared shell harvested: the engine path
 	}
 	if unknown {
 		laneNavUnknown.Add(1)
 	}
+	// What the job's memory of answers holds for these parts (first_login_share.go in
+	// cache), estimated like the cells: with the store's mean entry.
+	sources := laneSources(parts)
 	l.mu.Lock()
-	if _, dup := l.inLane[key]; dup {
-		l.mu.Unlock()
-		cache.NoteFirstLoginLane(cache.LaneRejectedDuplicate)
-		return
-	}
 	mem, entries, avg := l.admit()
-	need := int64(l.reserved + reserve)
-	if need*avg > mem || need > entries {
+	cells, bodies := int64(l.reserved+len(parts)), int64(l.sources+sources)
+	if (cells+bodies)*avg > mem || cells > entries {
 		l.mu.Unlock()
 		laneRejected.Add(1)
 		return // more than the store or the process can hold: the engine path
@@ -283,10 +292,11 @@ func (l *firstLoginLane) onFirstLogin(id cache.LearnedIdentity) {
 	// Owned before the engine's own hook can drain it.
 	cache.SetFirstLoginLaneOwned(key, true)
 	l.inLane[key] = struct{}{}
-	l.reserved += reserve
+	l.reserved += len(parts)
+	l.sources += sources
 	l.workers++
 	laneEnqueued.Add(1)
-	go l.work(&laneJob{id: id, key: key, reserve: reserve, enqueued: laneClock()})
+	go l.work(&laneJob{id: id, key: key, reserve: len(parts), sources: sources, enqueued: laneClock()})
 	l.mu.Unlock()
 }
 
@@ -298,6 +308,7 @@ func (l *firstLoginLane) work(job *laneJob) {
 	l.mu.Lock()
 	l.workers--
 	l.reserved -= job.reserve
+	l.sources -= job.sources
 	delete(l.inLane, job.key)
 	l.mu.Unlock()
 }
@@ -316,6 +327,11 @@ func (l *firstLoginLane) run(job *laneJob) {
 	claims := newLaneClaims(job.enqueued)
 	defer claims.releaseAll()
 	ctx = withLaneClaims(ctx, claims)
+	// What a RESTAction answers this person is computed once, for the job and for their own
+	// requests while it runs (cache/first_login_share.go). It ends after the last unit.
+	share := cache.OpenFirstLoginShare(job.id.Username, job.id.Groups)
+	defer share.Close()
+	ctx = cache.WithFirstLoginShare(ctx, share)
 	// #1849 — the job's units are built concurrently in the lane's unit slots
 	// (first_login_lane_units.go). Every exit cuts what is still running and
 	// waits for it, before the claims are released (defers run last-in first).

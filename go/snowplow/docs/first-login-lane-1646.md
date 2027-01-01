@@ -19,9 +19,11 @@ Secret precedes the first /call by about 0.5 s.
 1. **Trigger.** `syncLearnedFromSecrets` registers a class from a clientconfig
    Secret. `cache.RegisterFirstLoginHook` callbacks fire for every class that call
    creates, before the plain class hooks. A class that appears from live traffic
-   does not fire it. A re-login (a new Secret ResourceVersion) is a new
-   registration in the existing registry (detach and re-attach), so it fires too;
-   the lane's liveness skip makes that near free for live cells.
+   does not fire it. A re-login (another certificate in the Secret, or another
+   `authn.krateo.io/` annotation) is a new registration in the existing registry (detach
+   and re-attach), so it fires too; the lane's liveness skip makes that near free for live
+   cells. A Secret that is written anew and says the same about the sign-in (a label, an
+   owner, somebody else's annotation) fires nothing and ends nothing.
 2. **Readiness guard.** The lane takes a login only when `cache.IsPhase1Done()`.
    Classes the Secrets informer registers while the pod boots stay with the boot seed.
 3. **Landing set** (`first_login_lane_follow.go`, `landing_set.go`): the frame, and from
@@ -63,7 +65,8 @@ Secret precedes the first /call by about 0.5 s.
    Admission (`laneStoreRoom`): units already in the lane plus the job's reservation (the shell plus the largest page below a nav widget, known before the class's own home page is) must fit the
    L1 store's byte and entry bounds, however full it is, and the adaptive admission
    ceiling. A full store takes a landing page in place of its oldest cells, as it
-   takes a customer's Put (#1907). The reservation counts page cells only, not the
+   takes a customer's Put (#1907). The reservation counts the page cells and the answers of RESTActions
+   that the job keeps for them (`laneSources`: the different ones that these widgets read), each at the store's mean entry size; not the
    lists their builds store nor what other people write meanwhile. What the engine prepares on its own account still
    needs free room (`learnedMemoryInputs`), so on a full store the rest for a
    person with new rights, the parts that the first page doesn't show, is not prepared ahead: it is built
@@ -159,6 +162,56 @@ RBAC-snapshot wait and the seed admission gate and begins to resolve.
 Known limits: a key exists only once the answer above it is there, so a /call that is ahead of the
 lane finds no claim and leads its own build, which the lane then waits for; the claim step waits
 for a complete RBAC snapshot (as every unit does before it mints a key).
+
+## One computation per person
+
+The parts of a first page read the same few RESTActions. While the lane works on a person, each
+RESTAction's answer is computed once for them (`internal/cache/first_login_share.go`,
+`internal/resolvers/widgets/apiref/first_login_share.go`): the first part that needs it computes
+it, a part that comes meanwhile waits, a later one takes it. It ends with the job. There is no
+timer and no size limit.
+
+- **Who takes part.** The lane's own units, and the person's own `GET /call` of a widget. Not a call
+  with a delegated token, a dry run, an export, `POST /call/read`, the renewal of an answer known to
+  be old, a request that a resolve sends back to snowplow, or one whose `Cache-Control` says
+  anything but `max-stale` or `stale-if-error` (or that has a `Pragma`): those compute for themselves.
+- **For whom.** One user name with one set of groups. The key holds both, their rights at that
+  moment, the RESTAction with the version that was read, the values handed to it and the page.
+  A page behind a cursor stays out.
+- **What is not passed on.** Data of a third party; anything read with the token of who asks; anything
+  read from a Secret; a RESTAction that writes; an answer in which a nested widget shows who asks; a
+  failed, cut or uncertain computation; one built from an answer known to be old; one whose inputs
+  or whose person's rights changed while it was computed; one that depends on the widget that asked
+  (next point). Each has a counter
+  (`snowplow_first_login_lane`, `shared_refused_*_total`). A kept answer is checked again at every
+  use, and is gone once something it was built from has changed. The first five stay out for the
+  whole job; after the others, the next one who comes computes for others again.
+- **A RESTAction that leads back to the widget that reads it.** Such a nested resolve stops and gives
+  the stored object, so the answer depends on who asks. An answer in which something above the
+  computation stopped a nested resolve is not passed on, and a kept one is not taken by a widget
+  that was resolved inside it. Every widget gets the answer that it would have computed alone.
+- **Waiting.** It ends with the computation, or with the waiting request. When the one who computes is
+  cut, one of those who wait takes over. When the computation asks a third party or sends the
+  person's token, everybody stops waiting at once. A resolve inside another one neither waits nor takes,
+  so nobody waits in a ring. `shared_waited_total` and `shared_wait_ms_total` say how often and how long.
+- **When memory is short**, a part of the lane queues for it (the nested resolve, the filling of a list), and
+  a person's own request never does. So a person's request doesn't wait for a computation that queues: the
+  first one that comes, or that waits already, computes in its place, and everybody else waits for that one,
+  the lane's other parts included. With ten requests waiting, one computes and nine get its answer. Without a
+  request of the person the lane's parts go on waiting, since they would queue as well. The part that queued
+  finishes its own work when its turn comes, so that source is computed twice.
+- **A sign-out** ends it at once, also when the person has made calls of their own: nothing is kept or
+  taken any more. So does a new sign-in of the same person while the job runs. A Secret written anew for the
+  same sign-in doesn't (point 1 of "What runs").
+- **Cost.** What a sign-in needs is read from the widgets in memory without a copy of them, and not at all for
+  a person whom the lane works on already. A change in the cluster asks nothing of the kept answers, however many jobs are open: each
+  use checks the inputs of its own answer. An answer that is out of date keeps its memory until it is
+  asked for or the job ends.
+- **Limits.** Only what widgets read through `apiRef`. A request for a part that the lane is building itself waits
+  for that build, also while it queues for memory, as it did before. A direct `/call` of a RESTAction computes for
+  itself. After the job, what isn't stored is computed anew. The reservation doesn't hold what the
+  person's own requests for other pages compute meanwhile. Who computes never waits for another
+  part, so the wait ends.
 
 ## Known risk
 

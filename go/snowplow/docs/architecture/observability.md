@@ -1074,6 +1074,22 @@ units waiting for a slot, `secret_to_first_unit_seconds`,
 | `call_joined_claim_total` | /calls that waited on a claimed key the lane was building | |
 | `call_promoted_total` | /calls that took an unstarted claim over and built it | equals `units_promoted_total` |
 | `call_no_claim_total` | single-flight /calls that found no claim on their key | every other /call |
+| `shared_computed_total` | RESTAction answers computed for a person while the lane works on them, by its parts or by the person's own /calls | about the number of different RESTActions of a first page, per person; more when the lane queues for memory while the person asks |
+| `shared_waited_total` | waits for an answer that another part of the same person's page was computing, counted when the wait ends | |
+| `shared_wait_ms_total` | milliseconds that those waits took together; divided by `shared_waited_total`: the mean wait | a mean well below the time of one computation |
+| `shared_taken_over_total` | answers taken from another part of the same person's page instead of computed; 0 with `shared_computed_total` rising: the sharing isn't at work | larger than `shared_computed_total` |
+| `shared_refused_own_token_total` | computed, not passed on: read with the token of who asks | the RESTActions that do so |
+| `shared_refused_outside_total` | the same: data of a third party | the RESTActions that ask one |
+| `shared_refused_secret_total` | the same: read from a Secret | the RESTActions that read one |
+| `shared_refused_write_total` | the same: the RESTAction writes | the RESTActions that write |
+| `shared_refused_identity_total` | the same: a nested widget shows who asks | small |
+| `shared_refused_circle_total` | the same, or not taken: a nested resolve in it stops, or would stop, because of the widget that asks | 0, or small where a RESTAction leads back to a widget that reads it |
+| `shared_refused_failed_total` | the same: a step failed, or isn't known not to have | 0 |
+| `shared_refused_old_total` | the same: built from an answer known to be old | small |
+| `shared_refused_uncertain_total` | the same: the cluster's rights were not read completely | 0 after the start |
+| `shared_refused_changed_total` | the same: something it was built from changed meanwhile | grows with the changes in the cluster |
+| `shared_refused_rights_total` | the same: the person's rights changed meanwhile | small |
+| `shared_refused_cut_total` | computations cut before their end; one of the parts that waited computes | small |
 
 #### `snowplow_store_swap` and `snowplow_store_swap_known_stale` (#870)
 
