@@ -115,6 +115,10 @@ func c854AnchorObjs(t *testing.T, objs []*unstructured.Unstructured, f ListCellF
 		time.Sleep(5 * time.Millisecond)
 	}
 	rw.WaitTypesWatchedForTest(t) // #1787: the RBAC types raise an event too, and each moves the sequence
+	// The store holds the first LIST before the handlers are told of it. An ADD told
+	// after an arm wrote the store itself (c854LostApply) would take the dep handler's
+	// record back to the seeded object, and the comparator would hold that key for good.
+	rw.WaitToldForTest(t)
 	keyed, ok := rw.listRawKeyedServable(c854GVR, "c854")
 	if !ok || len(keyed) != n {
 		t.Fatalf("listing: ok=%v n=%d", ok, len(keyed))
