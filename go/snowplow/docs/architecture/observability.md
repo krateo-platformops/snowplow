@@ -2079,8 +2079,12 @@ Registered on the custom server mux (the server does **not** use
 | `GET /debug/pprof/symbol` | symbol lookup |
 | `GET /debug/pprof/trace` | execution trace |
 
-Mutex + block profiling fractions are set at startup so `/debug/pprof/mutex`
-and `/debug/pprof/block` return non-empty data.
+The mutex and block profilers are off, as in every Go program that does not
+switch them on, so `/debug/pprof/mutex` and `/debug/pprof/block` answer without
+samples. There is no setting for them: to record lock waits, build a program
+that calls `runtime.SetMutexProfileFraction` and `runtime.SetBlockProfileRate`
+at its start. What goroutines wait for at one moment is in the goroutine dump,
+and `/debug/pprof/trace` records blocking while it runs.
 
 Typical use:
 

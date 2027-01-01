@@ -23,7 +23,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -515,17 +514,6 @@ func main() {
 	}
 
 	flag.Parse()
-
-	// Ship 0.30.170-debug — enable Go runtime off-CPU profilers at boot
-	// so /debug/pprof/mutex + /debug/pprof/block return non-empty data
-	// under Chrome MCP cold-nav load. Required for the parallelism
-	// regression investigation after Ship 0.30.169 RBAC index proved the
-	// 2× ceiling is OFF-CPU (pod CPU utilization 13.43% during burst).
-	// fraction=1 / rate=1 = sample every event; overhead is noise at
-	// today's utilization. DEBUG BUILD — roll back to 0.30.169 once
-	// profiles are captured.
-	runtime.SetMutexProfileFraction(1)
-	runtime.SetBlockProfileRate(1)
 
 	// LOG_LEVEL / --log-level (#163) is the SINGLE verbosity knob: it sets the
 	// slog level floor (debug|info|warn|error; default "info" → back-compatible;
