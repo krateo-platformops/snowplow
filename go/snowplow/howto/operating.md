@@ -58,7 +58,8 @@ Because that one port is what the chart publishes (`service.type: LoadBalancer`)
 **as of 1.12.3 every `/debug/*` route requires a JWT** — see
 [the debug surface is authenticated](#the-debug-surface-is-authenticated) below.
 `/health` and `/readyz` stay anonymous: the kubelet presents no credentials, so
-gating them would fail every probe.
+gating them would fail every probe. Every other route requires a
+sign-in, except `GET /call` where an install switches the public identity on.
 
 | Probe | Path | Meaning |
 |---|---|---|

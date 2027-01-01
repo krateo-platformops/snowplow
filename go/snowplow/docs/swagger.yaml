@@ -698,65 +698,24 @@ definitions:
     type: object
   handlers.readyzInfo:
     properties:
-      content_prewarm_ms:
-        type: integer
       elapsed_ms:
-        description: |-
-          #407 (ready only): the readiness-exit record's timings — elapsed_ms
-          (Phase1Warmup start to flip) and the per-step walk / sync_wait /
-          content_prewarm / seed wall-clock in ms (-1 = the step did not run). The
-          same values as snowplow_phase1_readiness_exit. Omitted when no exit was
-          recorded.
-        type: integer
-      elapsed_s:
-        description: ElapsedS (#397, warming only) is the whole seconds since process
-          start.
+        description: ElapsedMs is how long the start took, on 200.
         type: integer
       outcome:
-        description: |-
-          Outcome (#397, ready only) is how readiness was released: "latch",
-          "deadline", "boot_error", "boot_aborted", "seed_panic", "seed_returned" or
-          "none-configured" — the prewarm.phase1.readiness_exit outcome. Omitted
-          when no exit was recorded.
+        description: Outcome is how readiness was released, on 200.
         type: string
       phase1Done:
-        description: |-
-          Phase1Done mirrors cache.IsPhase1Done() — the Tag B startup
-          informer-warmup signal.
+        description: Phase1Done says that the work at the start of the pod is done.
         type: boolean
-      rbacRebuildPanics:
-        description: |-
-          RBACRebuildPanics (#1231, with ReasonRBACInitialPublishPending only) is
-          how many RBAC snapshot rebuilds have panicked (#691): the usual reason a
-          publish stays pending once every informer has synced.
-        type: integer
       rbacSnapshotComplete:
-        description: |-
-          RBACSnapshotComplete (#1231) is cache.RBACReadiness: the RBAC snapshot the
-          evaluator reads is complete. Ready needs it as well as Phase1Done.
+        description: RBACSnapshotComplete says that the rights are read.
         type: boolean
       reason:
-        description: |-
-          Reason (#397, warming only) is the phase-1 stage the pod is in, from a
-          closed code-defined set (e.g. "informer_sync", "boot_seed_in_progress"),
-          or, once Phase 1 is done, ReasonRBACSnapshotIncomplete (#1231).
+        description: Reason is the word warming on 503.
         type: string
-      seed_ms:
-        type: integer
       status:
         description: Status is "ready" on 200, "warming" on 503.
         type: string
-      sync_wait_ms:
-        type: integer
-      unsyncedRBACInformers:
-        description: |-
-          UnsyncedRBACInformers (#1231, warming only) names the RBAC informers that
-          have not finished their initial LIST, by resource.
-        items:
-          type: string
-        type: array
-      walk_ms:
-        type: integer
     type: object
   handlers.restActionRef:
     properties:
@@ -948,7 +907,8 @@ info:
 paths:
   /api-info/names:
     get:
-      description: Returns information about Kubernetes API names
+      description: Returns information about Kubernetes API names. A 404 says that
+        the kind is not served.
       operationId: names
       parameters:
       - description: API Group and Version
@@ -972,6 +932,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/response.Status'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/response.Status'
         "404":
           description: Not Found
           schema:
@@ -980,6 +944,12 @@ paths:
           description: Internal Server Error
           schema:
             $ref: '#/definitions/response.Status'
+        "503":
+          description: authn's keys cannot be fetched
+          schema:
+            $ref: '#/definitions/response.Status'
+      security:
+      - Bearer: []
       summary: Names Endpoint
       tags:
       - api-info
@@ -2027,6 +1997,20 @@ paths:
                 type: string
               type: array
             type: object
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/response.Status'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/response.Status'
+        "503":
+          description: authn's keys cannot be fetched
+          schema:
+            $ref: '#/definitions/response.Status'
+      security:
+      - Bearer: []
       summary: Capability tokens
       tags:
       - capabilities
@@ -3120,7 +3104,7 @@ securityDefinitions:
     description: |-
       The value is `Bearer <JWT>`. snowplow accepts a JWT signed by Krateo authn with RS256; it verifies the signature with the keys authn publishes at its JWKS endpoint, and checks the expiry; a token without `exp` is refused.
       A token issued before the person's sign-in was ended is refused too (401, cause SessionEnded): only a new sign-in helps.
-      The token's username and groups are the identity snowplow acts as. On the routes that take the caller's identity (/call, /call/read, /call/dry-run, /export, /list, /jq, /rbac) snowplow also reads that user's authn client configuration; a user authn has none for is answered 401.
+      The token's username and groups are the identity snowplow acts as. On the routes that take the caller's identity (/call, /call/read, /call/dry-run, /export, /list, /jq, /rbac, /api-info/names, /capabilities, /swagger/) snowplow also reads that user's authn client configuration; a user authn has none for is answered 401.
       When the install sets a token audience (TOKEN_AUDIENCE), a token whose `aud` names only other audiences is refused 401; a token with no `aud` is accepted.
       A request refused for its credential is 401 before anything is dispatched: a Status body whose details.causes[0].reason names why (TokenMissing, TokenInvalid, TokenExpired, SessionEnded, ...) and a `WWW-Authenticate: Bearer` challenge (https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-credential-401-causes.md). A verification key snowplow cannot fetch from authn is 503.
       On /refreshes, /telemetry/v1/traces and the /debug routes the same JWT may come in the session cookie instead (REFRESH_SESSION_COOKIE, default krateo-session), for a browser EventSource that cannot set headers.

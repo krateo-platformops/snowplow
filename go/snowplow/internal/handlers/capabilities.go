@@ -66,8 +66,9 @@ func Capabilities() []string {
 	return out
 }
 
-// CapabilitiesHandler serves GET /capabilities: a static, unauthenticated
-// list of tokens. It carries no identity and makes no apiserver call.
+// CapabilitiesHandler serves GET /capabilities: a static list of tokens, the
+// same for everybody who is signed in. It makes no apiserver call; the sign-in
+// is checked by the route's middleware.
 //
 // @Summary Capability tokens
 // @Description The behaviours this snowplow supports, as tokens a client gates on by presence, never on a version (call.dryRun, call.fieldValidation, call.raw, call.read.inline, call.provenance, call.olderResponse, refreshes.key). A 404 means none of them. Contract: https://github.com/krateo-platformops/snowplow/blob/main/go/snowplow/docs/howto-frontend-call-dryrun-raw.md.
@@ -75,6 +76,10 @@ func Capabilities() []string {
 // @ID capabilities
 // @Produce json
 // @Success 200 {object} map[string][]string "An object with one field, capabilities: the tokens, sorted"
+// @Failure 401 {object} response.Status
+// @Failure 500 {object} response.Status
+// @Failure 503 {object} response.Status "authn's keys cannot be fetched"
+// @Security Bearer
 // @Router /capabilities [get]
 func CapabilitiesHandler() http.Handler {
 	body, err := json.Marshal(map[string][]string{"capabilities": Capabilities()})

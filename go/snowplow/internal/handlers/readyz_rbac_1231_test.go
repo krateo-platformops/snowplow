@@ -8,7 +8,7 @@ package handlers
 // /health handlers:
 //
 //	R1  with all four LISTs held for longer than main.go's 60 s wait, /readyz
-//	    is never 200, and names what it waits on; /health is 200 throughout.
+//	    is never 200, and its log names what it waits on; /health is 200 throughout.
 //	R2  each of the four LISTs, held alone, keeps /readyz 503.
 //	R3  /readyz is 200 as soon as the last LIST completes.
 //	R4  without a watcher (a cache whose setup failed) readiness is
@@ -19,7 +19,7 @@ package handlers
 //	    passthrough watcher, no RBAC informers) the pod is Ready on Phase 1
 //	    alone; with it on, only once the RBAC snapshot is complete.
 //	R7  every informer synced and every rebuild panicking: NotReady, and the
-//	    body says the initial publish is pending, with the panic count.
+//	    log says the initial publish is pending, with the panic count.
 //	R8  an initial publish that ended without a complete snapshot, over a
 //	    partial one: NotReady.
 
@@ -133,6 +133,7 @@ func x1231Fake(t *testing.T, held ...string) (*dynamicfake.FakeDynamicClient, fu
 type x1231Probe struct {
 	code int
 	body readyzInfo
+	why  readyzWhy // what the log says; the body says none of it
 }
 
 func x1231Ready(t *testing.T) x1231Probe {
@@ -143,7 +144,8 @@ func x1231Ready(t *testing.T) x1231Probe {
 	if err := json.NewDecoder(rec.Body).Decode(&b); err != nil {
 		t.Fatalf("decode /readyz: %v", err)
 	}
-	return x1231Probe{rec.Code, b}
+	_, why := readiness()
+	return x1231Probe{rec.Code, b, why}
 }
 
 func x1231Live(t *testing.T) int {
@@ -199,7 +201,7 @@ func x1231ReadyAfterSync(t *testing.T) time.Duration {
 		if syncedAt.IsZero() {
 			t.Fatalf("RED: /readyz is 200 before every RBAC informer synced: %+v", p.body)
 		}
-		if !p.body.RBACSnapshotComplete || p.body.Status != "ready" || len(p.body.UnsyncedRBACInformers) != 0 {
+		if !p.body.RBACSnapshotComplete || p.body.Status != "ready" || len(p.why.unsynced) != 0 {
 			t.Fatalf("200 with an incomplete body: %+v", p.body)
 		}
 		return time.Since(syncedAt)
@@ -214,19 +216,19 @@ func x1231ReadyAfterSync(t *testing.T) time.Duration {
 func TestIssue1231_NotReadyPastSixtySecondsWhileRBACListsAreHeld(t *testing.T) {
 	release := x1231Watcher(t, x1231RBAC...)
 	last := x1231Hold(t, 61*time.Second)
-	if last.body.Reason != ReasonRBACSnapshotIncomplete || !last.body.Phase1Done || last.body.RBACSnapshotComplete {
-		t.Fatalf("RED: the warming body does not say it waits on RBAC: %+v", last.body)
+	if last.why.reason != ReasonRBACSnapshotIncomplete || !last.body.Phase1Done || last.body.RBACSnapshotComplete {
+		t.Fatalf("RED: the log does not say it waits on RBAC: %+v", last)
 	}
-	got := append([]string(nil), last.body.UnsyncedRBACInformers...)
+	got := append([]string(nil), last.why.unsynced...)
 	sort.Strings(got)
 	want := append([]string(nil), x1231RBAC...)
 	sort.Strings(want)
 	if len(got) != len(want) {
-		t.Fatalf("RED: the body names %v as unsynced, want %v", got, want)
+		t.Fatalf("RED: the log names %v as unsynced, want %v", got, want)
 	}
 	for i := range want {
 		if got[i] != want[i] {
-			t.Fatalf("RED: the body names %v as unsynced, want %v", got, want)
+			t.Fatalf("RED: the log names %v as unsynced, want %v", got, want)
 		}
 	}
 
@@ -247,8 +249,8 @@ func TestIssue1231_NotReadyPastSixtySecondsWhileRBACListsAreHeld(t *testing.T) {
 			t.Fatalf("RED: /readyz is 200 while %s is held: %+v", lastHeld, p.body)
 		}
 	}
-	if p := x1231Hold(t, time.Second); len(p.body.UnsyncedRBACInformers) != 1 || p.body.UnsyncedRBACInformers[0] != lastHeld {
-		t.Fatalf("the body names %v as unsynced, want [%s]", p.body.UnsyncedRBACInformers, lastHeld)
+	if p := x1231Hold(t, time.Second); len(p.why.unsynced) != 1 || p.why.unsynced[0] != lastHeld {
+		t.Fatalf("the log names %v as unsynced, want [%s]", p.why.unsynced, lastHeld)
 	}
 	release(lastHeld)
 	t.Logf("Ready %s after the last RBAC informer synced", x1231ReadyAfterSync(t))
@@ -264,8 +266,8 @@ func TestIssue1231_EachRBACListAloneKeepsThePodNotReady(t *testing.T) {
 		t.Run(held, func(t *testing.T) {
 			release := x1231Watcher(t, held)
 			p := x1231Hold(t, 2*time.Second)
-			if len(p.body.UnsyncedRBACInformers) != 1 || p.body.UnsyncedRBACInformers[0] != held {
-				t.Fatalf("RED: the body names %v as unsynced, want [%s]", p.body.UnsyncedRBACInformers, held)
+			if len(p.why.unsynced) != 1 || p.why.unsynced[0] != held {
+				t.Fatalf("RED: the log names %v as unsynced, want [%s]", p.why.unsynced, held)
 			}
 			release(held)
 			x1231ReadyAfterSync(t)
@@ -303,8 +305,8 @@ func TestIssue1231_ReadyWaitsForTheDeferredBindingsIndexBuild(t *testing.T) {
 	}
 	p := x1231Hold(t, time.Second)
 	// Every informer has synced and the publish has not returned.
-	if p.body.Reason != ReasonRBACInitialPublishPending || len(p.body.UnsyncedRBACInformers) != 0 {
-		t.Fatalf("the warming reason in the gap: %+v", p.body)
+	if p.why.reason != ReasonRBACInitialPublishPending || len(p.why.unsynced) != 0 {
+		t.Fatalf("the warming reason in the gap: %+v", p)
 	}
 	unblock.Do(func() { close(proceed) })
 	x1231ReadyAfterSync(t)
@@ -344,7 +346,7 @@ func TestIssue1231_TheWatcherMainBuildsDecidesWhatReadinessWaitsFor(t *testing.T
 					t.Fatal("PRE: with the cache off main.go flips Phase 1 at startup")
 				}
 				p := x1231Ready(t)
-				if p.code != http.StatusOK || !p.body.RBACSnapshotComplete || len(p.body.UnsyncedRBACInformers) != 0 {
+				if p.code != http.StatusOK || !p.body.RBACSnapshotComplete || len(p.why.unsynced) != 0 {
 					t.Fatalf("RED: with the cache off the pod is not Ready: %d %+v", p.code, p.body)
 				}
 				if u := cache.UnsyncedRBACInformers(); u != nil {
@@ -369,7 +371,7 @@ func TestIssue1231_TheWatcherMainBuildsDecidesWhatReadinessWaitsFor(t *testing.T
 }
 
 // R7: every informer synced and every rebuild panicking (#691): the initial
-// publish never completes. NotReady, and the body says why. Ready once a rebuild
+// publish never completes. NotReady, and the log says why. Ready once a rebuild
 // succeeds.
 func TestIssue1231_APublishThatKeepsPanickingSaysItIsPending(t *testing.T) {
 	cache.SetRebuildBarrierForTest(func() { panic("x1231: the rebuild panics (#691 shape)") })
@@ -393,8 +395,8 @@ func TestIssue1231_APublishThatKeepsPanickingSaysItIsPending(t *testing.T) {
 		}
 	}
 	p := x1231Hold(t, time.Second)
-	if p.body.Reason != ReasonRBACInitialPublishPending || p.body.RBACRebuildPanics == 0 || len(p.body.UnsyncedRBACInformers) != 0 {
-		t.Fatalf("RED: the body does not say the publish is pending: %+v", p.body)
+	if p.why.reason != ReasonRBACInitialPublishPending || p.why.panics == 0 || len(p.why.unsynced) != 0 {
+		t.Fatalf("RED: the log does not say the publish is pending: %+v", p)
 	}
 
 	cache.SetRebuildBarrierForTest(nil)

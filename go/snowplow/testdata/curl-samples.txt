@@ -81,6 +81,7 @@ curl -v --request GET \
 Plurals 
 ==================
 curl -v --request GET \
+  -H "Authorization: Bearer ${KRATEO_TOKEN}" \
   "http://127.0.0.1:30081/api-info/names?apiVersion=v1&kind=Pod"
 {
   "plural": "pods",
@@ -92,6 +93,7 @@ curl -v --request GET \
 
 
 curl -v --request GET \
+  -H "Authorization: Bearer ${KRATEO_TOKEN}" \
   "http://127.0.0.1:30081/api-info/names?apiVersion=composition.krateo.io/v1-1-14&kind=FireworksApp"
 {
   "kind":"Status",

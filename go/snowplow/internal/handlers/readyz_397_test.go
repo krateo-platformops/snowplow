@@ -1,8 +1,6 @@
-// readyz_397_test.go — #397: the /readyz warming body says WHERE phase 1 is
-// (`reason`) and for how long (`elapsed_s`); the ready body says HOW readiness
-// was released (`outcome`). The pre-#397 fields and status codes are unchanged.
-// RED without #397: the warming body carries no reason / elapsed_s and the ready
-// body no outcome.
+// readyz_397_test.go — #397: a warming /readyz knows WHERE phase 1 is, for the log
+// (readiness), and answers the word warming; the ready body says HOW readiness was
+// released (`outcome`) and how long the start took (`elapsed_ms`).
 
 package handlers
 
@@ -28,7 +26,7 @@ func readyzRaw(t *testing.T) (int, map[string]any) {
 	return rec.Code, m
 }
 
-func TestIssue397_Readyz_WarmingBodyCarriesReasonAndElapsed_ReadyCarriesOutcome(t *testing.T) {
+func TestIssue397_Readyz_WarmingKnowsTheStage_ReadyCarriesOutcome(t *testing.T) {
 	cache.ResetPhase1DoneForTest()
 	dispatchers.ResetPhase1ReadinessExitForTest()
 	t.Cleanup(func() {
@@ -44,12 +42,8 @@ func TestIssue397_Readyz_WarmingBodyCarriesReasonAndElapsed_ReadyCarriesOutcome(
 	if body["status"] != "warming" || body["phase1Done"] != false {
 		t.Fatalf("pre-#397 fields changed: %v", body)
 	}
-	if body["reason"] != "phase1_not_started" {
-		t.Fatalf("#397 RED: warming body reason = %v, want phase1_not_started; body=%v", body["reason"], body)
-	}
-	el, ok := body["elapsed_s"].(float64)
-	if !ok || el < 0 {
-		t.Fatalf("#397 RED: warming body must carry a non-negative elapsed_s; body=%v", body)
+	if _, why := readiness(); body["reason"] != readyzWarming || why.reason != "phase1_not_started" {
+		t.Fatalf("#397 RED: reason = %v, want warming; logged %q, want phase1_not_started", body["reason"], why.reason)
 	}
 	if _, has := body["outcome"]; has {
 		t.Fatalf("warming body must not carry an outcome yet; body=%v", body)
@@ -58,8 +52,8 @@ func TestIssue397_Readyz_WarmingBodyCarriesReasonAndElapsed_ReadyCarriesOutcome(
 	// During the boot seed.
 	dispatchers.SetPhase1StageForTest("boot_seed_in_progress")
 	code, body = readyzRaw(t)
-	if code != http.StatusServiceUnavailable || body["reason"] != "boot_seed_in_progress" {
-		t.Fatalf("#397: during the seed want 503 + reason=boot_seed_in_progress; got %d %v", code, body)
+	if _, why := readiness(); code != http.StatusServiceUnavailable || body["reason"] != readyzWarming || why.reason != "boot_seed_in_progress" {
+		t.Fatalf("#397: during the seed want 503 warming, logged boot_seed_in_progress; got %d %v, %q", code, body, why.reason)
 	}
 
 	// Ready: the exit is recorded first, then the flip (the production order).
@@ -78,17 +72,12 @@ func TestIssue397_Readyz_WarmingBodyCarriesReasonAndElapsed_ReadyCarriesOutcome(
 	if _, has := body["reason"]; has {
 		t.Fatalf("ready body must not carry a warming reason; body=%v", body)
 	}
-	if _, has := body["elapsed_s"]; has {
-		t.Fatalf("ready body must not carry elapsed_s; body=%v", body)
-	}
 }
 
-// TestIssue407_Readyz_ReadyBodyCarriesStepTimings — #407: the ready body carries
-// elapsed_ms and the per-step *_ms values from the readiness-exit record
-// (exactly the values recorded); the warming body carries none of them, and the
-// status codes / pre-#407 fields are unchanged. RED without #407: the ready body
-// has no *_ms field.
-func TestIssue407_Readyz_ReadyBodyCarriesStepTimings(t *testing.T) {
+// TestIssue407_Readyz_ReadyBodyCarriesElapsed — #407: the ready body carries the
+// elapsed_ms of the readiness-exit record, the warming body does not. The times of
+// the single steps are in snowplow_phase1_readiness_exit only.
+func TestIssue407_Readyz_ReadyBodyCarriesElapsed(t *testing.T) {
 	cache.ResetPhase1DoneForTest()
 	dispatchers.ResetPhase1ReadinessExitForTest()
 	t.Cleanup(func() {
@@ -115,34 +104,15 @@ func TestIssue407_Readyz_ReadyBodyCarriesStepTimings(t *testing.T) {
 	if code != http.StatusOK || body["status"] != "ready" || body["phase1Done"] != true || body["outcome"] != "latch" {
 		t.Fatalf("ready body/status changed: %d %v", code, body)
 	}
-	for k, want := range map[string]float64{
-		"elapsed_ms": 9500, "walk_ms": 1100, "sync_wait_ms": 2200,
-		"content_prewarm_ms": 3300, "seed_ms": 2460,
-	} {
-		if got, ok := body[k].(float64); !ok || got != want {
-			t.Errorf("#407 RED: ready body %s = %v, want %v; body=%v", k, body[k], want, body)
+	if got, ok := body["elapsed_ms"].(float64); !ok || got != 9500 {
+		t.Errorf("#407 RED: ready body elapsed_ms = %v, want 9500; body=%v", body["elapsed_ms"], body)
+	}
+	for _, k := range timingKeys[1:] {
+		if _, has := body[k]; has {
+			t.Errorf("RED: the ready body carries %s; body=%v", k, body)
 		}
 	}
 	if _, has := body["reason"]; has {
 		t.Fatalf("ready body must not carry a warming reason; body=%v", body)
-	}
-
-	// -1 arm: a step that did not run (the -1ns sentinel) reads -1 on the ready
-	// body, never 0 ((-1ns).Milliseconds() truncates to 0 without stepMs).
-	cache.ResetPhase1DoneForTest()
-	dispatchers.ResetPhase1ReadinessExitForTest()
-	dispatchers.RecordPhase1ReadinessExitForTest("latch",
-		9500*time.Millisecond, 1100*time.Millisecond, 2200*time.Millisecond,
-		time.Duration(-1), 2460*time.Millisecond)
-	cache.MarkPhase1Done()
-	code, body = readyzRaw(t)
-	if code != http.StatusOK {
-		t.Fatalf("ready /readyz returned %d, want 200", code)
-	}
-	if got, ok := body["content_prewarm_ms"].(float64); !ok || got != -1 {
-		t.Errorf("not-run step: ready body content_prewarm_ms = %v, want -1; body=%v", body["content_prewarm_ms"], body)
-	}
-	if got, ok := body["walk_ms"].(float64); !ok || got != 1100 {
-		t.Errorf("-1 arm: walk_ms = %v, want 1100", body["walk_ms"])
 	}
 }

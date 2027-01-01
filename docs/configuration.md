@@ -58,9 +58,9 @@ Most values reach the process through `envFrom`. A short `env:` array adds the r
 fetched from authn's JWKS endpoint (`/.well-known/jwks.json`), so it holds no copy of
 the key: rotating authn's keypair needs no snowplow redeploy and there is no
 public-key Secret to keep in sync. The key set is fetched **lazily on the first token
-validation, not at startup** — snowplow starts and serves its unauthenticated routes
+validation, not at startup** — snowplow starts and answers the probes
 even when authn is not up yet, and recovers by itself once authn answers. While the
-key set cannot be fetched, authenticated requests get `503` (retryable), not `401`.
+key set cannot be fetched, every request with a token gets `503` (retryable), not `401`.
 
 A `checksum/configmap` pod annotation rolls the Deployment when the ConfigMap changes.
 

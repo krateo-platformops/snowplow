@@ -72,7 +72,7 @@
 //
 // NOT GATED (deliberate): `/health` and `/readyz` stay anonymous — they are the
 // kubelet probe targets (howto/operating.md, "the chart ⇄ binary probe
-// contract") and the kubelet presents no JWT. `/swagger/` is unchanged.
+// contract") and the kubelet presents no JWT.
 //
 // KNOWN LIMITATION (accepted here, follow-up ticketed). RefreshAuth maps
 // jwtutil.ErrKeyUnavailable to 503 (refreshauth.go:124-127), so while authn or
