@@ -97,9 +97,11 @@ func (r *refresher) retryRefresh(ctx context.Context, key string) StaleRetryOutc
 		)
 	}
 	// The object itself is gone: the refresher's budget proves that, and evicts the cell. And
-	// a cell that somebody else wrote meanwhile has an ordinary window again if it changed
-	// after that, which always has its refresh pending.
-	if _, _, still := KnownStale(key); !still || errors.Is(err, ErrSelfObjectGone) {
+	// a cell that somebody else wrote meanwhile has an ordinary window again if it may have
+	// changed after that write began to read, or if that was given a part known to be old. Such
+	// a window always has its refresh pending. Else that write has closed the window
+	// (dirtyStamp.covered), and nothing is left to do.
+	if s, open := dirtyStampFor(key); open && s.stale == knownStaleNone || errors.Is(err, ErrSelfObjectGone) {
 		r.enqueueRevalidation(key)
 	}
 	return StaleRetryGenuine

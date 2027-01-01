@@ -1,0 +1,3 @@
+## 2026-12-31: an answer that a person's request has renewed stays renewed when snowplow's own refresh fails after it
+
+When a refresh of a stored answer has failed, a person's request can renew it, also while snowplow tries again itself. When that try then failed, the answer counted as old once more, although nothing had changed: snowplow refreshed it again, failed again, and the next read started another request. Now the request settles it, as it did already when no try was running. If something changed after the request began to read, or the request was given a part that is known to be old, the answer is refreshed again, as before.

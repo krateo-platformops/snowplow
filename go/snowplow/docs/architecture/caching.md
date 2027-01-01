@@ -703,8 +703,12 @@ sink proves nothing and ends nothing). What happens to the WINDOW depends on the
 sample); before it (a newer edit landed during the resolve), the window stays an ORDINARY open one
 from the same t0 — served stale, counted on `stale_served_total`, never on
 `known_stale_served_total` — and is handed to the refresher, which replaces it (#710
-stale-then-replace). If that replacement fails, the cell is known-stale again. An in-flight
-refresh's window is settled by its own dequeue. Before #884 a newer mark kept the cell
+stale-then-replace). If that replacement fails, the cell is known-stale again. While a
+refresh of the cell is in flight, a write ends the flag at once and the window when that refresh
+settles: one that fails after a write whose resolve began at or after the latest mark closes it, as
+at rest, and the refresher is not asked again. A mark after that write, or a write over it whose
+resolve began earlier, keeps it open (`dirtyStamp.covered`). So does a write made from a known-stale
+content cell (`StaleDerived`), which at rest closes the window. Before #884 a newer mark kept the cell
 known-stale through the write: at ≥ 10 edits/s every resolve of a hot cell overlaps a mark, so the
 state never ended and every customer read started a full re-resolve (bench run 15). Before #547 the stamp was deleted there,
 so the cell looked exactly like a fresh one — every reload was a hit on a body the system knew

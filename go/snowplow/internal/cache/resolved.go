@@ -1882,7 +1882,7 @@ func (c *ResolvedCacheStore) putPlain(ctx context.Context, provenanceKnown, outc
 	}
 	c.reassertOwnEdgesLocked(ctx, key) // #890
 	layerRemarks := c.raLayerCommitLocked(ctx, provenanceKnown, key, samePrior, entry)
-	ksEnd := endKnownStaleOnPut(ctx, key) // #547/#734/#884 — see PutIfGen (no sink on a plain Put: a no-op)
+	ksEnd := endKnownStaleOnPut(ctx, key, entry.StaleDerived) // #547/#734/#884 — see PutIfGen (no sink on a plain Put: a no-op)
 	c.unlockAndTell()
 	ksEnd.afterUnlock(key)
 	noteStalePushPut(key, entry) // #1062 — replaces the stale serves this accepted Put corrects, before any publish
@@ -2048,7 +2048,7 @@ func (c *ResolvedCacheStore) putIfGenWrite(ctx context.Context, key string, entr
 	// ordinary open window). #734 — in the critical section that publishes the
 	// body, so no reader sees the new body still flagged known-stale
 	// (endKnownStaleOnPut).
-	ksEnd := endKnownStaleOnPut(ctx, key)
+	ksEnd := endKnownStaleOnPut(ctx, key, entry.StaleDerived)
 	c.unlockAndTell()
 	ksEnd.afterUnlock(key)
 	noteStalePushPut(key, entry) // #1062 — replaces the stale serves this accepted Put corrects, before any publish
@@ -2105,7 +2105,7 @@ func (c *ResolvedCacheStore) replaceIfGen(ctx context.Context, key string, entry
 	}
 	c.reassertOwnEdgesLocked(ctx, key) // #890
 	layerRemarks := c.raLayerCommitLocked(ctx, true, key, samePrior, entry)
-	ksEnd := endKnownStaleOnPut(ctx, key) // #547/#734/#884 — see PutIfGen
+	ksEnd := endKnownStaleOnPut(ctx, key, entry.StaleDerived) // #547/#734/#884 — see PutIfGen
 	c.unlockAndTell()
 	ksEnd.afterUnlock(key)
 	noteStalePushPut(key, entry) // #1062 — replaces the stale serves this accepted Put corrects, before any publish
@@ -2233,7 +2233,7 @@ func (c *ResolvedCacheStore) replaceIfGenRefresh(ctx context.Context, key string
 	// #734 — the refresher's own terminal re-Put ends a known-stale state too (its
 	// dequeue stamp is in flight: the flag ends here, the window is still settled
 	// and sampled by the dequeue). See PutIfGen.
-	ksEnd := endKnownStaleOnPut(ctx, key)
+	ksEnd := endKnownStaleOnPut(ctx, key, entry.StaleDerived)
 	c.unlockAndTell()
 	ksEnd.afterUnlock(key)
 	// #1070 — measurement only: the accepted refresh Put, timed on the

@@ -562,9 +562,12 @@ func (e knownStaleEnd) afterUnlock(key string) {
 // What happens to the WINDOW depends on whether the data moved after the
 // resolve began (a mark whose seq is past the Put's startSeq):
 //
-//   - An IN-FLIGHT stamp keeps its window: only the flag ends, and the
-//     refresher dequeue still classifies and samples the window by its own
-//     outcome (a mark during the resolve is its `next`, already re-queued).
+//   - An IN-FLIGHT stamp keeps its window for now: only the flag ends. A refresh
+//     that succeeds classifies and samples the window by its own outcome (a mark
+//     during the resolve is its `next`, already re-queued). One that FAILS closes
+//     it if this resolve saw the latest mark (startSeq ≥ seq), as at rest, and
+//     was given nothing that was known to be old (dirtyStamp.covered). Otherwise
+//     the window goes on as it did.
 //   - A stamp at rest whose latest mark the resolve saw (startSeq ≥ seq) is
 //     closed: the window ends, and the result carries the t0 whose dirty→fresh
 //     sample the caller records once c.mu is released.
@@ -576,6 +579,21 @@ func (e knownStaleEnd) afterUnlock(key string) {
 //     refresh already consumed, and an ordinary window always has its refresh
 //     pending.
 //
+// WHY covered CLOSES NOTHING TOO EARLY. It says of the STORED body that its
+// resolve began at or after the latest mark, and holds only while that is so: a
+// mark that comes later takes it back, whatever its seq, and so does a write over
+// it whose resolve began earlier or can not say when. The #375 remark of a write
+// is a mark. A write of an earlier generation is refused and never gets here, and
+// an eviction takes the stamp along.
+//
+// One resolve can begin after the latest mark and still lack its change: it was
+// given a KNOWN-STALE content cell at once (staleDerived), and no remark tells. So
+// such a write never covers, and takes covered back, the rule of replaces
+// (stale_push.go). AT REST it closes the window all the same: nothing is in flight,
+// and its debt refill replaces it. An open window there would send the key to the
+// refresher after every such write, and where the refresher is refused, back to
+// KNOWN-STALE, although nothing had changed.
+//
 // Before #884 a newer mark kept the cell KNOWN-STALE through the Put. At ≥ 10
 // edits/s every resolve of a hot cell overlaps a mark, so the state never
 // ended: every customer read started a demand revalidation (a full re-resolve)
@@ -583,15 +601,13 @@ func (e knownStaleEnd) afterUnlock(key string) {
 //
 // Called before the Put's #375 remark: a dep that moved during the resolve also
 // re-marks the key through the ordinary mark.
-func endKnownStaleOnPut(ctx context.Context, key string) knownStaleEnd {
+func endKnownStaleOnPut(ctx context.Context, key string, staleDerived bool) knownStaleEnd {
 	r := refresherPeek()
 	if r == nil || key == "" {
 		return knownStaleEnd{}
 	}
-	start, ok := DepGenStartSeqFromContext(ctx)
-	if !ok {
-		return knownStaleEnd{}
-	}
+	start, proves := DepGenStartSeqFromContext(ctx)
+	upToDate := func(s *dirtyStamp) bool { return proves && start >= s.seq && !staleDerived }
 	for {
 		cur, ok := r.dirty.Load(key)
 		if !ok {
@@ -599,10 +615,24 @@ func endKnownStaleOnPut(ctx context.Context, key string) knownStaleEnd {
 		}
 		s := cur.(*dirtyStamp)
 		if s.stale == knownStaleNone {
+			if s.covered.IsZero() || upToDate(s) {
+				return knownStaleEnd{}
+			}
+			// The body that covered the window is replaced by one that may be older.
+			if r.dirty.CompareAndSwap(key, cur, &dirtyStamp{t0: s.t0, inflight: s.inflight, next: s.next, seq: s.seq, began: s.began}) {
+				return knownStaleEnd{}
+			}
+			continue
+		}
+		if !proves {
 			return knownStaleEnd{}
 		}
 		if s.inflight {
-			if r.dirty.CompareAndSwap(key, cur, &dirtyStamp{t0: s.t0, inflight: true, next: s.next, seq: s.seq, began: s.began}) {
+			var covered time.Time
+			if upToDate(s) {
+				covered = windowNow()
+			}
+			if r.dirty.CompareAndSwap(key, cur, &dirtyStamp{t0: s.t0, inflight: true, next: s.next, seq: s.seq, began: s.began, covered: covered}) {
 				noteStaleRetryCellChanged(key) // #740 — a healed cell's chain ends
 				return knownStaleEnd{}
 			}
