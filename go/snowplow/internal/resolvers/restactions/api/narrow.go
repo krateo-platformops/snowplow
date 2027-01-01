@@ -122,7 +122,12 @@ type narrowRun struct {
 	l1Key string
 	mu    sync.Mutex
 	edges map[narrowEdgeKey]*narrowEdgeStat
-	dirty atomic.Bool
+	// rights: what the userAccessFilter did with the calls behind an edge (narrow_rights.go).
+	rights map[narrowEdgeKey]rightsStat
+	dirty  atomic.Bool
+	// unexplained: failed calls that keep the marks of the part; discovery: reads of what is
+	// installed that were not answered from what snowplow watches (narrow_rights.go).
+	unexplained, discovery atomic.Int64
 	// scope is the L1 key's, shared by every resolve under it (cache.NarrowScope).
 	scope *cache.NarrowScope
 	run   *resolveRun
@@ -197,6 +202,7 @@ func (r *resolveRun) noteNarrowServed(stage, path string) {
 func (r *resolveRun) taintNarrow() {
 	if r.narrow != nil {
 		r.narrow.dirty.Store(true)
+		r.narrow.unexplained.Add(1)
 	}
 }
 
@@ -238,8 +244,10 @@ func (n *narrowRun) NarrowDecide(untracked bool) []cache.NarrowDecision {
 	r := n.run
 	n.mu.Lock()
 	edges := make(map[narrowEdgeKey]narrowEdgeStat, len(n.edges))
+	rights := make(map[narrowEdgeKey]cache.RightsVerdict, len(n.edges))
 	for k, v := range n.edges {
 		edges[k] = *v
+		rights[k] = n.rights[k].verdict(v.recorded)
 	}
 	n.mu.Unlock()
 	if len(edges) == 0 {
@@ -247,21 +255,21 @@ func (n *narrowRun) NarrowDecide(untracked bool) []cache.NarrowDecision {
 	}
 	dirty := n.dirty.Load()
 	out := make([]cache.NarrowDecision, 0, len(edges))
-	widen := func(dk cache.DepKey, why string) {
-		out = append(out, cache.NarrowDecision{DK: dk, Why: why})
+	widen := func(k narrowEdgeKey, why string) {
+		out = append(out, cache.NarrowDecision{DK: k.dk, Why: why, Rights: rights[k]})
 	}
 	var ra *jqinterest.RESTAction
 	for k, st := range edges {
 		if dirty {
-			widen(k.dk, cache.CommitWhyStageError)
+			widen(k, cache.CommitWhyStageError)
 			continue
 		}
 		if untracked {
-			widen(k.dk, cache.CommitWhyUntrackedStage)
+			widen(k, cache.CommitWhyUntrackedStage)
 			continue
 		}
 		if st.recorded == 0 || st.served != st.recorded {
-			widen(k.dk, cache.CommitWhyNotInformer)
+			widen(k, cache.CommitWhyNotInformer)
 			continue
 		}
 		if ra == nil {
@@ -270,11 +278,11 @@ func (n *narrowRun) NarrowDecide(untracked bool) []cache.NarrowDecision {
 		in := analyzeNarrowWidgets(ra, n.scope.Widgets(), k.stage)
 		switch {
 		case in.All:
-			widen(k.dk, cache.CommitWhyOfAnalysis(in.Why))
+			widen(k, cache.CommitWhyOfAnalysis(in.Why))
 		case in.ReadsEverything():
-			widen(k.dk, cache.CommitWhyReadsWholeItem)
+			widen(k, cache.CommitWhyReadsWholeItem)
 		default:
-			out = append(out, cache.NarrowDecision{DK: k.dk, Narrow: true, Reads: in.Reads})
+			out = append(out, cache.NarrowDecision{DK: k.dk, Narrow: true, Reads: in.Reads, Rights: rights[k]})
 		}
 	}
 	return out

@@ -149,8 +149,11 @@ func ServeCell(ctx context.Context, c *ResolvedCacheStore, key string, touch boo
 	} else {
 		entry, hit = c.GetNoTouch(key)
 	}
-	if hit && entry != nil && live {
-		noteServedCellBody(ctx, key, seq, bseq, covers...)
+	if hit && entry != nil {
+		if live {
+			noteServedCellBody(ctx, key, seq, bseq, covers...)
+		}
+		noteMarksCopy(ctx, key, entry, covers) // marks_check.go
 	}
 	return entry, hit
 }

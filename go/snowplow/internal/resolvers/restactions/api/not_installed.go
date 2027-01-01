@@ -127,6 +127,7 @@ func (r *resolveRun) recordNotInstalled(ctx context.Context, dictMu *sync.Mutex,
 	}
 	r.recordItemErrorAs(StageReasonNotInstalled, dictMu, itemErrs, id, i, call.ErrorKey, value, bump, itemErr)
 	if itemErr == nil {
+		r.explainFailure()
 		notePerIdentityForbidden(r.ctx, false)
 	}
 }

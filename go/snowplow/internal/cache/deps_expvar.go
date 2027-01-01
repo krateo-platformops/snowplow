@@ -85,6 +85,9 @@ func registerDepsExpvar() {
 		expvar.Publish("snowplow_deps_list_narrow", expvar.Func(func() any {
 			return ListNarrowExpvar()
 		}))
+		// The marks of object events that could be left out, and the check of them
+		// (marks_by_rights.go, marks_check.go).
+		expvar.Publish("snowplow_marks_by_rights", expvar.Func(func() any { return MarksByRightsExpvar() }))
 	})
 }
 

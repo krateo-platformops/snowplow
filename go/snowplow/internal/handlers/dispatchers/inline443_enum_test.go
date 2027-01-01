@@ -76,6 +76,7 @@ var cacheAllow443 = map[string]cacheClass443{
 	"NarrowScopeFromContext":                       readOnly443,
 	"NarrowScope.Register":                         readOnly443, // per-resolve state; the edges are decided by the key's Put (cache.NarrowScope.Commit)
 	"NarrowScope.MarkUntracked":                    readOnly443,
+	"NarrowScope.MarkUntrackedButAnswered":         readOnly443,
 	"NarrowScope.Widgets":                          readOnly443,     // #1687: a copy of the widgets recorded under the key
 	"RegisterNarrowWidget":                         gatedInCache443, // #1687: gated on Inert; adds the widget's templates to the key's scope
 	"NoteUnreadList":                               gatedInCache443, // #1883: metadata on the key's own resolve
@@ -88,6 +89,9 @@ var cacheAllow443 = map[string]cacheClass443{
 	"ResolvedCacheStore.PutContentIfGen":           gatedInCache443,
 	"ResolvedCacheStore.PutRAFullListIfGenOutcome": gatedInCache443, // #1321: PutRAFullListIfGen reporting its outcome; same Inert check (putRAFullListIfGen)
 	"PutOutcome.Stored":                            readOnly443,
+	"RightsKept":                                   readOnly443,
+	"RightsFiltered":                               readOnly443, // a value made of its argument
+	"RightsVerdict.And":                            readOnly443,
 	// #1321 — publishes only a STORED outcome, and an inert resolve stores nothing
 	// (#443 (a)): under the flag it is always handed PutRefused and returns.
 	"PublishPutIfSubscribed":                 unreachableInert443,
@@ -326,6 +330,7 @@ var cacheAllow443 = map[string]cacheClass443{
 	"ImpersonatedDialFromContext":   readOnly443,
 	"InternalRESTConfigFromContext": readOnly443, "IsResolverGVRHit": readOnly443, "IsResolverPluralsHit": readOnly443,
 	"IsStructurallyNonSliceable": readOnly443, "L1KeyFromContext": readOnly443, "LayeredSourcesMark": readOnly443,
+	"MarksCopiesMark": readOnly443, "MarksCopiesSince": readOnly443, // as the two around them: read off the resolve's own sink
 	"LayeredSourcesSince": readOnly443, "LiveRBACSnapshot": readOnly443, "NestedCallDepthFromContext": readOnly443,
 	"NestedCallMaxDepth": readOnly443, "NestedResolveAncestorPresent": readOnly443,
 	"PIPStageTimingSinkFrom": readOnly443, "ParseAPIServerDiscoveryPath": readOnly443, "ParseAPIServerDiscoveryGroup": readOnly443,

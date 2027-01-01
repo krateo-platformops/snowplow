@@ -80,7 +80,11 @@ func (r *resolveRun) recordReadEdge(gctx context.Context, id string, call httpca
 	own := targetsOwnCluster(gctx)
 	// #603 (a') — a call no informer edge covers (an external stage, a path with
 	// no dep coordinate): the key reads something nothing can mark it for.
-	r.noteCoverage(gvr, parseOK && own)
+	if _, installed := discoveryReadOf(gctx, call); installed {
+		r.noteDiscoveryRead()
+	} else {
+		r.noteCoverage(gvr, parseOK && own)
+	}
 	r.reads.read(gvr, parseOK && own)
 	if !parseOK {
 		return

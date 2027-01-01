@@ -36,11 +36,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	"github.com/itchyny/gojq"
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	templates "github.com/krateo-platformops/snowplow/apis/templates/v1"
 	"github.com/krateo-platformops/snowplow/internal/cache"
+	"github.com/krateo-platformops/snowplow/internal/listenvelope"
 	"github.com/krateo-platformops/snowplow/internal/rbac"
 	"github.com/krateo-platformops/snowplow/internal/redact"
 	"github.com/krateo-platformops/snowplow/internal/slowcall"
@@ -163,6 +165,10 @@ type refilterResult struct {
 	// yet checked are neither allowed nor denied: Kept is not the answer. Like
 	// ResourcesUnresolved, a stage failure the caller records.
 	CutShort bool
+	// Finished: every item of a list was checked, each on the resources in Checked, and
+	// the answer holds nothing else that a change of an object could move.
+	Finished bool
+	Checked  []string
 }
 
 // uafUserInfoMissingMsg / uafSAEndpointUnavailableMsg are the #760 stage-error
@@ -1100,6 +1106,7 @@ func applyUserAccessFilterOnPig(ctx context.Context, pig map[string]any, dict ma
 	// #1124 (SECURITY) — an object of a checked resource is checked on its own
 	// resource alone; a scope item (a namespace, a name) keeps the set's OR.
 	resources = uafItemResources(uaf, resources, served, servedOK)
+	res.Checked = resources
 
 	raw, ok := pig[stageName]
 	if !ok || raw == nil {
@@ -1141,6 +1148,7 @@ func applyUserAccessFilterOnPig(ctx context.Context, pig map[string]any, dict ma
 		res.Dropped = dropped
 		res.EvaluateRBACCalls = calls
 		res.CutShort = uafCutShort(ctx, dropped)
+		res.Finished = !res.CutShort && onlyListEnvelope(v)
 
 	case []any:
 		kept, dropped, calls := refilterSlice(ctx, log, user.Username, user.Groups, uaf, resources, v)
@@ -1149,6 +1157,7 @@ func applyUserAccessFilterOnPig(ctx context.Context, pig map[string]any, dict ma
 		res.Dropped = dropped
 		res.EvaluateRBACCalls = calls
 		res.CutShort = uafCutShort(ctx, dropped)
+		res.Finished = !res.CutShort
 
 	default:
 		log.Log(ctx, FailureLogLevel(ctx, slog.LevelWarn, "uaf.shape\x00"+stageName, fmt.Sprintf("result:%T", raw)),
@@ -1159,6 +1168,18 @@ func applyUserAccessFilterOnPig(ctx context.Context, pig map[string]any, dict ma
 	}
 
 	return res
+}
+
+// onlyListEnvelope reports whether an answer is what every list is brought to
+// (normaliseListEnvelope). One with a key more passes there as it came, and can carry the
+// version or the size of the whole list.
+func onlyListEnvelope(v map[string]any) bool {
+	for k := range v {
+		if !slices.Contains(listenvelope.Keys(), k) {
+			return false
+		}
+	}
+	return true
 }
 
 // emitRefilterFalsifierFromHandler emits the per-call refilter falsifier

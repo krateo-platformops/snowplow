@@ -154,7 +154,7 @@ var storeRegistry = map[string]string{
 	"cache.bindingsByGVRIndex.membersByRole": "no-content (identity-free binding index)",
 	"cache.bindingsByGVRIndex.members":       "no-content (identity-free binding index)",
 	"cache.bindingsByGVRIndex.navigated":     "no-content (identity-free binding index)",
-	"cache.keySet.keys":                      "no-content (dep edges; value = the key's reverse *depSet, which holds only its CacheEntryClass index — #603 PR-0)",
+	"cache.keySet.keys":                      "no-content (dep edges; value = the key's reverse *depSet, which holds its CacheEntryClass index (#603 PR-0) and for whom the key was stored, to ask whether a change concerns them; never served)",
 	"cache.depSet.deps":                      "no-content (dep edges)",
 	"cache.RBACShiftAccumulator.set":         "no-content (subjects to reseed)",
 	"cache.RotatedSubjectSet.set":            "no-content (subjects to reseed)",

@@ -121,8 +121,8 @@ func setup375(t *testing.T) (*ResolvedCacheStore, *remarkLog, *hookLog) {
 	})
 	t.Cleanup(func() {
 		restoreObs()
+		resetRefresherForTest() // stop + join: a worker reads Deps()
 		resetDepsForTest()
-		resetRefresherForTest()
 	})
 	return c, rl, hl
 }

@@ -49,6 +49,9 @@ type NarrowDecision struct {
 	Narrow bool
 	Reads  []jqinterest.Read // when Narrow
 	Why    string            // CommitWhy*, when not Narrow
+	// Rights: how the run's reads behind this edge were filtered. Independent of
+	// the rest (marks_by_rights.go).
+	Rights RightsVerdict
 }
 
 // NarrowRunner is a resolve that recorded narrowable list edges under the key.
@@ -80,6 +83,10 @@ type NarrowScope struct {
 	// widgets: the widget templates rendered under this key (#1687), one per
 	// widgets.Resolve under it (a nested resolve:true widget shares the key).
 	widgets []*jqinterest.Widget
+	// rights: the reads no runner reports, and part: what holds for the whole part
+	// (marks_by_rights.go).
+	rights map[DepKey]RightsVerdict
+	part   RightsPart
 }
 
 type ctxKeyNarrowScopeType struct{}
@@ -160,6 +167,15 @@ func RegisterNarrowWidget(ctx context.Context, w *jqinterest.Widget) {
 func (s *NarrowScope) MarkUntracked() {
 	s.mu.Lock()
 	s.untracked = true
+	s.part.Unwatched = true
+	s.mu.Unlock()
+}
+
+// MarkUntrackedButAnswered is MarkUntracked for a read whose runner itself says whether
+// what answered it is watched (RightsPart): no list edge narrows, as before.
+func (s *NarrowScope) MarkUntrackedButAnswered() {
+	s.mu.Lock()
+	s.untracked = true
 	s.mu.Unlock()
 }
 
@@ -211,8 +227,10 @@ func (s *NarrowScope) commit(d *DepTracker) {
 	s.committed = true
 	s.mu.Unlock()
 	untracked, _, runners, replays := s.snapshot()
+	var decs []NarrowDecision
 	for _, r := range runners {
 		for _, dec := range r.NarrowDecide(untracked) {
+			decs = append(decs, dec)
 			if dec.Narrow {
 				d.commitListInterestFor(s.id, s.key, dec.DK, dec.Reads)
 			} else {
@@ -227,6 +245,8 @@ func (s *NarrowScope) commit(d *DepTracker) {
 		}
 		d.commitReadsFor(s.id, s.key, rp.dk, rp.li.reads)
 	}
+	rights, part := s.rightsOf(runners, decs)
+	d.commitRights(s.id, s.key, rights, part)
 }
 
 // EdgeNarrowStatesCtx is EdgeNarrowStates for a PRODUCER whose key has not yet
@@ -245,8 +265,10 @@ func (d *DepTracker) EdgeNarrowStatesCtx(ctx context.Context, l1Key string, dks 
 		return out
 	}
 	cand := map[DepKey]EdgeNarrowState{}
+	var decs []NarrowDecision
 	for _, r := range runners {
 		for _, dec := range r.NarrowDecide(untracked) {
+			decs = append(decs, dec)
 			if !dec.Narrow {
 				cand[dec.DK] = EdgeNarrowState{reason: rsAll, why: edgeNarrowAllFor(dec.Why).why}
 				continue
@@ -264,13 +286,21 @@ func (d *DepTracker) EdgeNarrowStatesCtx(ctx context.Context, l1Key string, dks 
 			cand[rp.dk] = EdgeNarrowState{li: rp.li, reason: rsNarrowed}
 		}
 	}
+	rights, part := sc.rightsOf(runners, decs)
 	for i, dk := range dks {
 		if dk.Name != listWildcard {
+			out[i].rights = RightsVerdict{part: part}
 			continue
+		}
+		v, known := rights[dk]
+		if !known {
+			v = out[i].rights
+			v.part = v.part.or(part)
 		}
 		if st, ok := cand[dk]; ok {
 			out[i] = st
 		}
+		out[i].rights = v
 	}
 	return out
 }

@@ -196,14 +196,18 @@ func (r LookupResult) tellTooOld(key string) {
 }
 
 // unlockAndTell releases c.mu, then tells the open pages whose cells this critical
-// section evicted. The caller must hold no lock of the HUB (refresh_broadcaster.go); another one,
-// like the retry chain's (stale_retry.go), is fine: the hub never waits for it.
+// section evicted, and the check of the marks which answers it stored (marks_check.go). The
+// caller must hold no lock of the HUB (refresh_broadcaster.go); another one, like the retry
+// chain's (stale_retry.go), is fine: the hub never waits for it.
 func (c *ResolvedCacheStore) unlockAndTell() {
-	told := c.tell
-	c.tell = nil
+	told, written := c.tell, c.written
+	c.tell, c.written = nil, nil
 	c.mu.Unlock()
 	for _, k := range told {
 		publishEvictionFn(k)
+	}
+	for _, w := range written {
+		noteMarksWrite(w)
 	}
 }
 

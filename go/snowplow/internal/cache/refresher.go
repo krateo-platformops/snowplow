@@ -1258,6 +1258,7 @@ func (r *refresher) processNext(ctx context.Context) bool {
 	// #603 PR-2 SHADOW audit — take the key's {avoided, tainted} pair with its
 	// trigger set; the terminal write reports the bytes against it.
 	rctx, auditTok := r.narrowAuditDequeue(rctx, key)
+	rctx, marks := beginMarksCheck(rctx, key)
 	var outcome *refreshOutcome
 	if windowOpen {
 		rctx, outcome = withRefreshOutcome(rctx, key)
@@ -1293,6 +1294,7 @@ func (r *refresher) processNext(ctx context.Context) bool {
 	// #603 PR-2 — no accepted Put restores the pair (before any eviction below,
 	// which then forgets it with the key).
 	narrowAuditSettle(auditTok, ok && entry != nil)
+	marks.end()
 	if err != nil {
 		r.failedTotal.Add(1)
 		// Poison-pill bound (Part A). NumRequeues is how many times this
