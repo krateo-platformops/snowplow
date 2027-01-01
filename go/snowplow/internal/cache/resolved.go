@@ -1884,10 +1884,11 @@ func (c *ResolvedCacheStore) putPlain(ctx context.Context, provenanceKnown, outc
 	layerRemarks := c.raLayerCommitLocked(ctx, provenanceKnown, key, samePrior, entry)
 	ksEnd := endKnownStaleOnPut(ctx, key, entry.StaleDerived) // #547/#734/#884 — see PutIfGen (no sink on a plain Put: a no-op)
 	c.unlockAndTell()
-	ksEnd.afterUnlock(key)
+	put := writeOutcome(outcome, replaced, samePrior, entry)
+	ksEnd.afterUnlock(key, outcome && put.Changed())
 	noteStalePushPut(key, entry) // #1062 — replaces the stale serves this accepted Put corrects, before any publish
 	remarkLayerConsumers(layerRemarks)
-	return writeOutcome(outcome, replaced, samePrior, entry)
+	return put
 }
 
 // PutThenRemark is a plain Put followed by the #375 PUT-THEN-REMARK check
@@ -2050,7 +2051,8 @@ func (c *ResolvedCacheStore) putIfGenWrite(ctx context.Context, key string, entr
 	// (endKnownStaleOnPut).
 	ksEnd := endKnownStaleOnPut(ctx, key, entry.StaleDerived)
 	c.unlockAndTell()
-	ksEnd.afterUnlock(key)
+	put := writeOutcome(outcome, replaced, samePrior, entry)
+	ksEnd.afterUnlock(key, outcome && put.Changed())
 	noteStalePushPut(key, entry) // #1062 — replaces the stale serves this accepted Put corrects, before any publish
 	// #547 — a demand revalidation re-runs the customer cold path, whose terminal
 	// write is THIS Put: report it to the revalidation's outcome sink (a no-op on
@@ -2065,7 +2067,7 @@ func (c *ResolvedCacheStore) putIfGenWrite(ctx context.Context, key string, entr
 	// #406 — a raKey commit with changed content remarks the widgets holding a slice of
 	// the old body; a widget Put of a slice of a since-superseded raKey remarks itself.
 	remarkLayerConsumers(layerRemarks)
-	return writeOutcome(outcome, replaced, samePrior, entry)
+	return put
 }
 
 // ReplaceIfGen is the #189 generation-guarded REPLACE. It stores entry under key
@@ -2107,7 +2109,7 @@ func (c *ResolvedCacheStore) replaceIfGen(ctx context.Context, key string, entry
 	layerRemarks := c.raLayerCommitLocked(ctx, true, key, samePrior, entry)
 	ksEnd := endKnownStaleOnPut(ctx, key, entry.StaleDerived) // #547/#734/#884 — see PutIfGen
 	c.unlockAndTell()
-	ksEnd.afterUnlock(key)
+	ksEnd.afterUnlock(key, false)
 	noteStalePushPut(key, entry) // #1062 — replaces the stale serves this accepted Put corrects, before any publish
 	// #375 (option c) — see PutIfGen: PUT-THEN-REMARK on the accepted branch, off-lock.
 	Deps().remarkIfDepsMoved(ctx, key)
@@ -2235,7 +2237,7 @@ func (c *ResolvedCacheStore) replaceIfGenRefresh(ctx context.Context, key string
 	// and sampled by the dequeue). See PutIfGen.
 	ksEnd := endKnownStaleOnPut(ctx, key, entry.StaleDerived)
 	c.unlockAndTell()
-	ksEnd.afterUnlock(key)
+	ksEnd.afterUnlock(key, !identical)
 	// #1070 — measurement only: the accepted refresh Put, timed on the
 	// dirty-window clock with the rest of the refresh cycle (refresh_cycle.go).
 	class := ""

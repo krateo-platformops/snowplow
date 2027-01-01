@@ -3,7 +3,7 @@
 // It is for a refresh that fails for good while a page is open (the budget is used up, a
 // refusal, a stage that failed): the page then hears of the new content without a new read.
 //
-// The retries are the cell's one chain (stale_retry.go): its steps, its rule that somebody
+// The retries are a chain of the cell's (stale_retry.go): its steps, its rule that somebody
 // must be viewing the cell, its end when the page closes. An attempt here is one refresh,
 // under the cell's own identity, on the chain's goroutine. It takes no worker. It waits until
 // a core is free after people, refreshes and the attempts that run already, but at most 5 s
@@ -11,7 +11,10 @@
 // another answer waits for it, however long it hangs. A change to the SAME answer does: it is
 // refreshed when the running attempt has ended, up to 5 minutes later by default
 // (DemandRevalidationDeadline). The page is told by the write itself, and only if the answer
-// has changed.
+// has changed, or if it had been told that the retries fail. When an attempt has failed the page
+// may be asked to read, so that a person's request tries as well (failed_renewal.go).
+//
+// A person's request is retried by the cell's other chain, which knows nothing of this line.
 package cache
 
 import (
@@ -25,8 +28,7 @@ import (
 )
 
 // retryWhileWatched opens key's chain when the dequeue that has just settled its window,
-// and took dur, left the cell known-stale. A chain that still retries the cell stays as it
-// is: it may hold a person's own request, which can succeed where this identity fails.
+// and took dur, left the cell known-stale. If that chain still retries the cell, it goes on.
 //
 // An apistage cell has none: no page can name it, and what is built from it is marked by the
 // same change and has its own.
@@ -37,9 +39,13 @@ func (r *refresher) retryWhileWatched(key string, entry *ResolvedEntry, dur time
 	if stale, _ := knownStaleRetryState(key); !stale {
 		return
 	}
-	staleRetryOpen(key, StaleRetryGenuine, dur, StaleRetrySpec{
+	by := refresherRenews
+	if IsIdentityFreeClass(entry.Inputs.CacheEntryClass) {
+		by = everybodyRenews // no request of a person's ever renews it
+	}
+	StaleRetryFailed(key, StaleRetryGenuine, dur, StaleRetrySpec{
 		Source:     StaleRetryBackground,
-		Attempt:    func(ctx context.Context) StaleRetryOutcome { return r.retryRefresh(ctx, key) },
+		Attempt:    func(ctx context.Context) StaleRetryOutcome { return r.retryRefresh(ctx, key, by) },
 		Dependents: func() []string { return []string{key} },
 		StillStale: func() (bool, bool) { return knownStaleRetryState(key) },
 	})
@@ -60,8 +66,8 @@ func (r *refresher) admitAttempt(ctx context.Context) (release func()) {
 
 // retryRefresh is one attempt. It needs no trigger set: a content cell that is known-stale,
 // or whose object has changed since it was read, is no input for anybody (KnownStaleReadThrough,
-// AcceptContentCopy).
-func (r *refresher) retryRefresh(ctx context.Context, key string) StaleRetryOutcome {
+// AcceptContentCopy). by says for whom it counts when it fails (failed_renewal.go).
+func (r *refresher) retryRefresh(ctx context.Context, key string, by renewers) StaleRetryOutcome {
 	defer r.admitAttempt(ctx)() // before the key is claimed: a change must not wait for this line
 	if !HasRefreshSubscriber(key) {
 		return StaleRetryGenuine // the page closed while the attempt waited: the chain sees it
@@ -88,6 +94,9 @@ func (r *refresher) retryRefresh(ctx context.Context, key string) StaleRetryOutc
 	}
 	knownStaleRevalidationFail.Add(1)
 	r.windowContinue(key, t0) // counted as failed when the chain began
+	if !o.refused.Load() {
+		noteRenewalFailed(key, t0, by)
+	}
 	if err != nil {
 		// Not a warning: the failure that began the chain was one.
 		slog.DebugContext(ctx, "refresher.retry_failed",

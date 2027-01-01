@@ -4,10 +4,14 @@
 // backoff, but ONLY while someone is viewing it; stop when nobody is, resume
 // when someone starts.
 //
-// ONE CHAIN PER CELL. Every trigger (a slot attempt that settled still
-// known-stale, a D2 refill that failed, …) JOINS the cell's chain; two viewers
-// or a burst of reads never start a second one. A join replaces the chain's
-// spec, so the newest same-key request is the template (Q3).
+// ONE CHAIN PER CELL, and beside it the refresher's own. Every trigger (a slot
+// attempt that settled still known-stale, a D2 refill that failed, …) JOINS the
+// cell's chain; two viewers or a burst of reads never start a second one. A join
+// replaces the chain's spec, so the newest same-key request is the template (Q3).
+// The refresher's own retries (StaleRetryBackground, refresh_retry.go) are a chain
+// of their own: they wait in a line, and a person's request must not wait behind
+// them, nor be put out by them or put them out. The two share nothing but the
+// cell: when one renews it, the other finds that and ends.
 //
 // SCHEDULE, one rule for every source (Q4): refused (the generation moved — a
 // newer change exists) ⇒ TRANSIENT: retry at once, then #690's 10 ms → 5 s on
@@ -32,9 +36,11 @@
 // against a concurrent arm because the arm resumes. An abandoned chain holds no
 // goroutine and no timer.
 //
-// A chain ends on a fresh commit, on abandonment (no viewer, or its cell
-// evicted), or when another carrier healed the cell; its spec (and the request
-// template inside it) is dropped then, so a held credential never outlives it.
+// A chain ends on a fresh commit (unless the cell is stale again by then), when its
+// cell is evicted, or when another carrier healed the cell; its spec (and the
+// request template inside it) is dropped then. Abandonment drops the template too
+// (Release): at the moment the last viewer leaves, whatever the other chain does,
+// or, when the chain's own attempt runs at that moment, as that attempt ends.
 // Every attempt is customer-triggered refresh work (a viewer is waiting on it):
 // it bypasses the admission cap at both gates (WithCustomerTriggeredRefresh).
 // Nothing here logs a body, a user or an object name: keys are hashes.
@@ -118,8 +124,18 @@ type StaleRetrySpec struct {
 	Evicted func()
 }
 
+// staleRetryID names a chain: own is the refresher's.
+type staleRetryID struct {
+	key string
+	own bool
+}
+
+func (s StaleRetrySpec) id(key string) staleRetryID {
+	return staleRetryID{key: key, own: s.Source == StaleRetryBackground}
+}
+
 type staleRetryChain struct {
-	key  string
+	id   staleRetryID
 	spec StaleRetrySpec
 
 	step      time.Duration // the next genuine backoff step
@@ -132,9 +148,9 @@ type staleRetryChain struct {
 
 var (
 	staleRetryMu     sync.Mutex
-	staleRetryChains = map[string]*staleRetryChain{}
+	staleRetryChains = map[staleRetryID]*staleRetryChain{}
 	staleRetryWG     sync.WaitGroup
-	// staleRetryKeys mirrors staleRetryChains' keys for the lock-free probe the
+	// staleRetryKeys mirrors the cells of staleRetryChains for the lock-free probe the
 	// store's write and evict paths make (noteStaleRetryCellChanged) — they run
 	// under the store lock, which a chain's StillStale takes.
 	staleRetryKeys sync.Map
@@ -187,8 +203,19 @@ func staleRetryAfter(d time.Duration, f func()) StaleRetryTimer {
 
 // --- the engine -----------------------------------------------------------------
 
+// staleRetryChainsOf returns key's chains: none, one, or the refresher's own and the
+// other. The caller holds staleRetryMu.
+func staleRetryChainsOf(key string) (chains []*staleRetryChain) {
+	for _, own := range []bool{false, true} {
+		if c := staleRetryChains[staleRetryID{key: key, own: own}]; c != nil {
+			chains = append(chains, c)
+		}
+	}
+	return chains
+}
+
 // StaleRetryFailed reports that a revalidation of key settled still known-stale
-// after an attempt of the given kind that took dur. It joins key's chain or
+// after an attempt of the given kind that took dur. It joins key's chain for spec or
 // opens it. A chain that is scheduled or running keeps its schedule and takes
 // spec as its newest template; an abandoned one is rescheduled.
 func StaleRetryFailed(key string, kind StaleRetryOutcome, dur time.Duration, spec StaleRetrySpec) {
@@ -197,31 +224,15 @@ func StaleRetryFailed(key string, kind StaleRetryOutcome, dur time.Duration, spe
 	}
 	staleRetryMu.Lock()
 	defer staleRetryMu.Unlock()
-	staleRetryFailedLocked(key, kind, dur, spec)
-}
-
-// staleRetryOpen is StaleRetryFailed that leaves a chain alone which is scheduled or
-// running and still retries the cell.
-func staleRetryOpen(key string, kind StaleRetryOutcome, dur time.Duration, spec StaleRetrySpec) {
-	staleRetryMu.Lock()
-	defer staleRetryMu.Unlock()
-	if c := staleRetryChains[key]; c != nil && !c.abandoned {
-		if stale, _ := c.spec.StillStale(); stale {
-			return
-		}
-	}
-	staleRetryFailedLocked(key, kind, dur, spec)
-}
-
-func staleRetryFailedLocked(key string, kind StaleRetryOutcome, dur time.Duration, spec StaleRetrySpec) {
-	c := staleRetryChains[key]
+	id := spec.id(key)
+	c := staleRetryChains[id]
 	if c != nil && !c.abandoned {
 		c.spec = spec
 		return
 	}
 	if c == nil {
-		c = &staleRetryChain{key: key}
-		staleRetryChains[key] = c
+		c = &staleRetryChain{id: id}
+		staleRetryChains[id] = c
 		staleRetryKeys.Store(key, struct{}{})
 	}
 	c.spec = spec
@@ -233,7 +244,7 @@ func staleRetryFailedLocked(key string, kind StaleRetryOutcome, dur time.Duratio
 func StaleRetryRetemplate(key string, spec StaleRetrySpec) {
 	staleRetryMu.Lock()
 	defer staleRetryMu.Unlock()
-	if c := staleRetryChains[key]; c != nil && spec.Attempt != nil && spec.StillStale != nil && spec.Dependents != nil {
+	if c := staleRetryChains[spec.id(key)]; c != nil && spec.Attempt != nil && spec.StillStale != nil && spec.Dependents != nil {
 		c.spec = spec
 	}
 }
@@ -276,7 +287,7 @@ func nextTransientStep(cur time.Duration) time.Duration {
 // nobody is viewing it.
 func (c *staleRetryChain) wake(gated bool) {
 	staleRetryMu.Lock()
-	if staleRetryChains[c.key] != c || c.abandoned || c.running {
+	if staleRetryChains[c.id] != c || c.abandoned || c.running {
 		staleRetryMu.Unlock()
 		return
 	}
@@ -319,22 +330,26 @@ func (c *staleRetryChain) run(spec StaleRetrySpec) {
 	staleRetryMu.Lock()
 	defer staleRetryMu.Unlock()
 	c.running = false
-	if staleRetryChains[c.key] != c {
+	if staleRetryChains[c.id] != c {
 		return
 	}
-	if out == StaleRetryFresh {
+	stale, resident := c.spec.StillStale()
+	switch {
+	case !resident && out != StaleRetryFresh:
+		c.evictedLocked()
+	case !stale || !resident:
 		c.endLocked()
-		return
+	case out != StaleRetryTransient && !c.viewedLocked():
+		c.abandonLocked() // the last viewer left while the attempt ran
+		staleRetryAbandonedNoV.Add(1)
+	case out == StaleRetryFresh:
+		// It was renewed, and the refresh of a change that came meanwhile has failed: that
+		// failure found this chain running and left the retries to it. They start over.
+		c.step = 0
+		c.scheduleLocked(StaleRetryGenuine, 0)
+	default:
+		c.scheduleLocked(out, dur)
 	}
-	if stale, resident := c.spec.StillStale(); !stale || !resident {
-		if !resident {
-			c.evictedLocked()
-			return
-		}
-		c.endLocked()
-		return
-	}
-	c.scheduleLocked(out, dur)
 }
 
 // viewedLocked reports whether a live /refreshes connection is armed on a key
@@ -371,9 +386,11 @@ func (c *staleRetryChain) endLocked() {
 		c.timer.Stop()
 		c.timer = nil
 	}
-	if staleRetryChains[c.key] == c {
-		delete(staleRetryChains, c.key)
-		staleRetryKeys.Delete(c.key)
+	if staleRetryChains[c.id] == c {
+		delete(staleRetryChains, c.id)
+		if len(staleRetryChainsOf(c.id.key)) == 0 {
+			staleRetryKeys.Delete(c.id.key)
+		}
 	}
 	if c.spec.Release != nil {
 		c.spec.Release()
@@ -399,21 +416,22 @@ func noteStaleRetryCellChanged(key string) {
 	}()
 }
 
-// staleRetryRecheck ends key's chain if its cell no longer needs it (healed:
+// staleRetryRecheck ends key's chains if their cell no longer needs them (healed:
 // another carrier's write; or evicted). A running attempt re-checks on its own.
 func staleRetryRecheck(key string) {
 	staleRetryMu.Lock()
 	defer staleRetryMu.Unlock()
-	c := staleRetryChains[key]
-	if c == nil || c.running {
-		return
-	}
-	stale, resident := c.spec.StillStale()
-	switch {
-	case !resident:
-		c.evictedLocked()
-	case !stale:
-		c.endLocked()
+	for _, c := range staleRetryChainsOf(key) {
+		if c.running {
+			continue
+		}
+		stale, resident := c.spec.StillStale()
+		switch {
+		case !resident:
+			c.evictedLocked()
+		case !stale:
+			c.endLocked()
+		}
 	}
 }
 
@@ -480,26 +498,27 @@ func (c *staleRetryChain) resumeLocked() bool {
 	return true
 }
 
-// StaleRetryResume resumes key's ABANDONED chain with an immediate attempt —
+// StaleRetryResume resumes key's ABANDONED chains with an immediate attempt —
 // a new reason to retry other than an arm (a D2 stale serve joining a parked
 // debt). false: no abandoned chain on key, or its cell no longer needs it.
-func StaleRetryResume(key string) bool {
+func StaleRetryResume(key string) (resumed bool) {
 	staleRetryMu.Lock()
 	defer staleRetryMu.Unlock()
-	c := staleRetryChains[key]
-	if c == nil || !c.abandoned || c.running {
-		return false
+	for _, c := range staleRetryChainsOf(key) {
+		if c.abandoned && !c.running && c.resumeLocked() {
+			resumed = true
+		}
 	}
-	return c.resumeLocked()
+	return resumed
 }
 
-// StaleRetryEnd ends key's chain, scheduled or abandoned (its cell was healed by
+// StaleRetryEnd ends key's chains, scheduled or abandoned (their cell was healed by
 // a carrier the chain's spec cannot see, e.g. a D2 debt retired by another
 // fill). A running attempt finishes and finds the chain gone.
 func StaleRetryEnd(key string) {
 	staleRetryMu.Lock()
 	defer staleRetryMu.Unlock()
-	if c := staleRetryChains[key]; c != nil {
+	for _, c := range staleRetryChainsOf(key) {
 		c.endLocked()
 	}
 }
@@ -589,20 +608,21 @@ func (s StaleRetryStats) StaleRetryTotalFor(kind StaleRetryOutcome, src StaleRet
 func StaleRetryHolds(key string, src StaleRetrySource) bool {
 	staleRetryMu.Lock()
 	defer staleRetryMu.Unlock()
-	c := staleRetryChains[key]
+	c := staleRetryChains[StaleRetrySpec{Source: src}.id(key)]
 	return c != nil && !c.abandoned && c.spec.Source == src
 }
 
-// StaleRetryChainOpenForTest reports whether key has a chain (abandoned or not).
-// Production MUST NOT use it.
+// StaleRetryChainOpenForTest reports whether key has a chain (abandoned or not), and
+// whether all it has are abandoned. Production MUST NOT use it.
 func StaleRetryChainOpenForTest(key string) (open, abandoned bool) {
 	staleRetryMu.Lock()
 	defer staleRetryMu.Unlock()
-	c := staleRetryChains[key]
-	if c == nil {
-		return false, false
+	chains := staleRetryChainsOf(key)
+	abandoned = len(chains) > 0
+	for _, c := range chains {
+		abandoned = abandoned && c.abandoned
 	}
-	return true, c.abandoned
+	return len(chains) > 0, abandoned
 }
 
 // WaitStaleRetryForTest joins every attempt in flight. Production MUST NOT use it.
@@ -637,7 +657,7 @@ func stopStaleRetryChainsForTest() {
 			c.spec.Release()
 		}
 	}
-	staleRetryChains = map[string]*staleRetryChain{}
+	staleRetryChains = map[staleRetryID]*staleRetryChain{}
 	staleRetryKeys.Range(func(k, _ any) bool { staleRetryKeys.Delete(k); return true })
 	staleRetryMu.Unlock()
 }

@@ -119,6 +119,9 @@ type dirtyStamp struct {
 	// write that can not say the same of its own reads, take it back (markDirty,
 	// endKnownStaleOnPut).
 	covered time.Time
+	// failed: who has tried in vain to renew the answer since (failed_renewal.go). Only a
+	// known-stale stamp has it, and it ends with the known-stale state.
+	failed failedRenewal
 }
 
 // unfreshReason indexes the closed set of unfresh outcomes.
@@ -247,7 +250,7 @@ func (r *refresher) markDirty(key string, now time.Time) {
 		// First mark wins t0; #547 — the LATEST mark's seq is kept, so a Put whose
 		// resolve predates a later mark never closes the window. Two marks can get here
 		// in the other order than they read their seq: the higher one stays.
-		next := &dirtyStamp{t0: s.t0, inflight: s.inflight, next: s.next, stale: s.stale, seq: max(seq, s.seq), began: s.began}
+		next := &dirtyStamp{t0: s.t0, inflight: s.inflight, next: s.next, stale: s.stale, seq: max(seq, s.seq), began: s.began, failed: s.failed}
 		if s.inflight && s.next.IsZero() {
 			next.next = now
 		}
@@ -271,7 +274,7 @@ func (r *refresher) beginWindow(key string) (t0 time.Time, open bool) {
 			return time.Time{}, false
 		}
 		s := cur.(*dirtyStamp)
-		if r.dirty.CompareAndSwap(key, cur, &dirtyStamp{t0: s.t0, inflight: true, next: s.next, stale: s.stale, seq: s.seq, began: windowNow()}) {
+		if r.dirty.CompareAndSwap(key, cur, &dirtyStamp{t0: s.t0, inflight: true, next: s.next, stale: s.stale, seq: s.seq, began: windowNow(), failed: s.failed}) {
 			return s.t0, true
 		}
 	}
@@ -338,6 +341,8 @@ func (r *refresher) settleWindow(key string, t0 time.Time, keep windowKeep, stal
 			}
 			continue
 		}
+		// The Put itself has ended the state, unless it proved nothing (endKnownStaleOnPut).
+		over := s.failing() && keep != windowKeepFailed && stale == knownStaleNone
 		var next any
 		switch {
 		case keep == windowKeepAccepted:
@@ -346,21 +351,27 @@ func (r *refresher) settleWindow(key string, t0 time.Time, keep windowKeep, stal
 			// under steady churn a remarked re-Put never ended it.
 			next = &dirtyStamp{t0: t0, seq: s.seq}
 		case keep == windowKeepFailed:
-			next = &dirtyStamp{t0: t0, stale: s.stale, seq: s.seq}
+			next = &dirtyStamp{t0: t0, stale: s.stale, seq: s.seq, failed: s.failed}
 		case stale != knownStaleNone:
 			// #547 — the mark outlives the failed refresh. A mark that landed
 			// during it (s.next) is already re-queued by the workqueue, and the
 			// body has been stale since the EARLIER t0, so t0 is kept.
-			next = &dirtyStamp{t0: t0, stale: stale, seq: s.seq}
+			next = &dirtyStamp{t0: t0, stale: stale, seq: s.seq, failed: s.failed}
 		case !s.next.IsZero():
 			next = &dirtyStamp{t0: s.next, seq: s.seq}
 		default:
 			if r.dirty.CompareAndDelete(key, cur) {
+				if over {
+					tellRenewal(key, true)
+				}
 				return windowSettledHere
 			}
 			continue
 		}
 		if r.dirty.CompareAndSwap(key, cur, next) {
+			if over {
+				tellRenewal(key, true)
+			}
 			return windowSettledHere
 		}
 	}

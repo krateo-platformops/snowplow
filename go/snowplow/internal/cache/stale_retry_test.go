@@ -158,7 +158,16 @@ func TestStaleRetry_V5_AnArmResumesAnAbandonedChainAtOnce(t *testing.T) {
 	clock := retryEngineSetup(t)
 	const key = "k-v5"
 	p := &retryProbe{out: StaleRetryGenuine, stale: true, resident: true}
-	StaleRetryFailed(key, StaleRetryGenuine, 0, p.spec(clock, key, "a"))
+	spec := p.spec(clock, key, "a")
+	attempt := spec.Attempt
+	spec.Attempt = func(ctx context.Context) StaleRetryOutcome {
+		out := attempt(ctx)
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.stale = out != StaleRetryFresh // what it stores ends the state
+		return out
+	}
+	StaleRetryFailed(key, StaleRetryGenuine, 0, spec)
 	fireOne(t, clock) // no viewer: abandoned
 
 	p.mu.Lock()

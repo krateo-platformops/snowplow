@@ -103,7 +103,10 @@ browser-side reader (the bench's Chrome driver); the SPA ignores both.
 `X-Snowplow-Serve-Outcome` is `fresh`, `stale` or `cold` on every counted
 customer `/call`. `stale` also covers an answer made from a type of which nothing has been
 heard for 75 s although its watch sends periodic signs, or nothing on any watch; its key then gets one `refresh`
-event at the start and one at the end. `X-Snowplow-Serve-Cause` is present exactly when the outcome is
+event at the start and one at the end. `stale` alone is no reason to show the person a note: an
+ordinary change is `stale` too until its refresh has run, and that can end without an event when the
+new bytes are the same. The ending `.old` of `X-Snowplow-Refresh-Digest` is what a note goes by
+([digest guide](howto-frontend-refresh-digest-catch-up.md), §2). `X-Snowplow-Serve-Cause` is present exactly when the outcome is
 `cold`, with one closed token: `never_stored`, `declined`, `evicted`,
 `evicted_memory` (#1724: the LRU sweep removed the cell under memory pressure; never one an open page watches while there is another, #1887),
 `stale_input_resolve`, `expired_ttl`, `evicted_maxage`, `ineligible_key`,
@@ -726,8 +729,9 @@ answer under the old key is removed as well. Treat the second like any other: it
 refetch at most.
 
 A refresh that fails deterministically for a NON-404 reason is not a deletion: since #547 it evicts
-nothing (the 1.12.6 drop-point eviction is retired) and publishes nothing — the cell stays resident
-and KNOWN-STALE, pinned silent by snowplow's S1d drop-point test.
+nothing (the 1.12.6 drop-point eviction is retired), and the failed refresh itself publishes nothing —
+the cell stays resident and KNOWN-STALE, pinned silent by snowplow's S1d drop-point test. What a retry
+that fails after it publishes is said in the next paragraph.
 
 **A known-stale cell heals on the next read (#547).** When any client reads a known-stale cell
 (its last refresh failed), snowplow serves the cached body and revalidates it in the background
@@ -735,7 +739,16 @@ under that reader's identity. If the revalidation is accepted, every tab armed f
 receives an ordinary `refresh` frame — the same frame a refresher re-Put sends — so a mounted page
 updates without a reload. Nothing new to handle on the client: refetch on `refresh` as usual.
 Without a read, snowplow tries the failed refresh again while a tab is armed for the key (after 1 s, then up to
-once a minute), and the same frame follows when it succeeds (#740).
+once a minute), and the same frame follows when it succeeds (#740). When the first such retry has
+failed as well, the tab gets one `refresh` frame: its refetch gets the answer as it is, and snowplow then
+tries under that reader's identity. If that succeeds, an ordinary frame follows when the bytes differ from
+the old ones, and none when they are the same: the tab then shows the right content already. If it
+fails too, one more frame comes, and the answer the tab then reads has a digest that ends in `.old`.
+For the class `widgetContent`, which no reader's request renews, the FIRST frame's refetch already carries
+that ending, and there is no second frame before the end. In both cases a last frame follows when it is
+over, also when the bytes are the same. An answer last stored more than an
+hour ago (`RESOLVED_CACHE_TTL_SECONDS`) is removed by the first retry instead: the refetch then shows what
+the source says now, which can be the error itself ([digest guide](howto-frontend-refresh-digest-catch-up.md), §2).
 
 ---
 

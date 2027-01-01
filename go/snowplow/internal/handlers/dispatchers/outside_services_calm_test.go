@@ -63,10 +63,8 @@ func calmSetup(t *testing.T) *calmEnv {
 	cache.StartRefresher(ctx)
 	// First of all cleanups: nothing of the test runs any more when the rest is taken down.
 	t.Cleanup(func() {
+		joinDemandRevalidations(t) // each can open retries as it ends, so it goes first
 		cache.ResetStaleRetryForTest()
-		if !k547WaitFor(t, 10*time.Second, "the renewals", func() bool { return cache.DemandRevalidationsInFlight() == 0 }) {
-			t.Error("cleanup: a renewal still runs")
-		}
 		cancel()
 		cache.ResetRefresherForTest()
 	})
@@ -225,15 +223,14 @@ func TestOutsideCalm_AKeptResponseIsNoSuccessOfARenewal(t *testing.T) {
 		t.Fatalf("RED: the renewal must fail as the service does, and be tried again (asked %d time(s))", e.src.asked.Load())
 	}
 	e.wantAsked("the renewal", 2)
-	k740AwaitWake(t, e.clock, "the next attempt")
-	e.clock.FireNext()
+	// The refresher's own retries go on beside the person's, and never ask the service.
+	frFireAll(e.clock)
 	e.wantAsked("the next attempt", 3)
 	if _, _, stale := cache.KnownStale(key); !stale {
 		t.Error("RED: the answer counts as renewed, and the service has failed each time")
 	}
-	k740AwaitWake(t, e.clock, "the attempt after it")
 	e.src.says(orGood("fig-two"))
-	e.clock.FireNext()
+	frFireAll(e.clock)
 	e.wantAsked("the attempt that succeeds", 4)
 	if c, ok := e.store.GetNoTouch(key); !ok || c.TTLOverride != 60*time.Second {
 		t.Errorf("RED: the live answer must be stored for the whole time (stored=%v)", ok)
@@ -241,6 +238,7 @@ func TestOutsideCalm_AKeptResponseIsNoSuccessOfARenewal(t *testing.T) {
 	if _, _, stale := cache.KnownStale(key); stale {
 		t.Error("RED: the renewed answer still counts as old")
 	}
+	cache.WaitStaleRetryForTest() // the refresher's own retries end beside this
 	e.wantNoRetry(key)
 	e.want("the next read", e.call(e.aliceCtx, orOpening), "fig-two", -1, 4)
 }

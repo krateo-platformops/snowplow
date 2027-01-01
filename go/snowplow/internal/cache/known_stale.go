@@ -530,12 +530,23 @@ type knownStaleEnd struct {
 	// resolve's start keeps the window OPEN at rest, as an ordinary dirty
 	// window that the refresher must replace (#710 stale-then-replace).
 	reopened bool
+	// renewed: the answer said that it may be old, because everybody who can renew it had
+	// tried in vain, and this Put ends that (failed_renewal.go). It ends with the state,
+	// so also by a write made from a part known to be old: what is read then no longer
+	// says it, and the page must be told.
+	renewed bool
 }
 
 // afterUnlock records the sample of a closed window and hands a re-opened one
 // to the refresher. Called after c.mu is released: the sample feeds the OTLP
 // histogram hook, and an enqueue must never run under the store lock.
-func (e knownStaleEnd) afterUnlock(key string) {
+//
+// announced: the Put has a frame of its own, because it changed the bytes and its caller
+// publishes that (put_outcome.go). Then the pages are told of the end by that frame.
+func (e knownStaleEnd) afterUnlock(key string, announced bool) {
+	if e.renewed && !announced {
+		tellRenewal(key, true)
+	}
 	if e.sample {
 		sampleFreshAfterPut(e.t0)
 	}
@@ -634,7 +645,7 @@ func endKnownStaleOnPut(ctx context.Context, key string, staleDerived bool) know
 			}
 			if r.dirty.CompareAndSwap(key, cur, &dirtyStamp{t0: s.t0, inflight: true, next: s.next, seq: s.seq, began: s.began, covered: covered}) {
 				noteStaleRetryCellChanged(key) // #740 — a healed cell's chain ends
-				return knownStaleEnd{}
+				return knownStaleEnd{renewed: s.failing()}
 			}
 			continue
 		}
@@ -642,13 +653,13 @@ func endKnownStaleOnPut(ctx context.Context, key string, staleDerived bool) know
 			// #884 — a newer mark: an ordinary open window, t0 kept.
 			if r.dirty.CompareAndSwap(key, cur, &dirtyStamp{t0: s.t0, seq: s.seq}) {
 				noteStaleRetryCellChanged(key) // #740 — the known-stale chain ends
-				return knownStaleEnd{reopened: true}
+				return knownStaleEnd{reopened: true, renewed: s.failing()}
 			}
 			continue
 		}
 		if r.dirty.CompareAndDelete(key, cur) {
 			noteStaleRetryCellChanged(key) // #740 — a healed cell's chain ends
-			return knownStaleEnd{t0: s.t0, sample: true}
+			return knownStaleEnd{t0: s.t0, sample: true, renewed: s.failing()}
 		}
 	}
 }

@@ -824,7 +824,9 @@ func (d *DepTracker) usesAny(l1Key string, types map[schema.GroupVersionResource
 // ── what an open page is told ────────────────────────────────────────────────
 
 // WatchSignNotes says, for one open stream, which of its answers have started or
-// stopped being ones that may be old. One goroutine uses it.
+// stopped being ones that may be old: because a type is quiet, or because the renewal of the
+// answer keeps failing (failed_renewal.go). An answer for which both are true is over when the
+// last of them is. One goroutine uses it.
 type WatchSignNotes struct {
 	book *watchSignBook
 	keys map[string]struct{}
@@ -833,48 +835,120 @@ type WatchSignNotes struct {
 	told map[string]struct{} // the page has been told that this answer may be old, and not yet that this is over
 	// moved are the keys armed since the last call: the page was told at that turn to read them.
 	moved map[string]uint64
+
+	take    func() map[string]bool // the stream's TakeRenewals; nil: none
+	looked  bool                   // every key has been looked at once
+	failing map[string]struct{}    // the keys whose renewal kept failing at the last look
+	asked   map[string]uint64      // the last question for each key that this page was told to read for
+	// renewals is what take has given since the last call: the keys to look at again; true:
+	// the state has ended since.
+	renewals map[string]bool
 }
 
 // NewWatchSignNotes starts the notes of a stream armed with keys, which it may change
 // (Move). told are those of them of which the page holds an answer that said it may be old.
 func NewWatchSignNotes(keys, told map[string]struct{}) *WatchSignNotes {
-	return &WatchSignNotes{book: liveWatchSigns.Load(), keys: keys, turn: WatchSignTurn(), next: math.MaxInt64, told: told, moved: map[string]uint64{}}
+	return &WatchSignNotes{book: liveWatchSigns.Load(), keys: keys, turn: WatchSignTurn(), next: math.MaxInt64, told: told, moved: map[string]uint64{},
+		failing: map[string]struct{}{}, asked: map[string]uint64{}, renewals: map[string]bool{}}
+}
+
+// With has the notes learn from stream whose renewal begins to fail, or no longer does.
+func (n *WatchSignNotes) With(stream RefreshStream) *WatchSignNotes {
+	n.take = stream.TakeRenewals
+	return n
+}
+
+// view is what is known of the types now. Without a book no type is ever quiet.
+func (n *WatchSignNotes) view() *watchSignView {
+	if n.book == nil {
+		return &watchSignView{turn: n.turn, next: math.MaxInt64}
+	}
+	return n.book.watchSignsAt()
+}
+
+// learn takes over what the stream has kept. Call it before the state of a key is read: what
+// moves after that wakes the stream again.
+func (n *WatchSignNotes) learn() {
+	if n.take == nil {
+		return
+	}
+	for k, over := range n.take() {
+		n.renewals[k] = n.renewals[k] || over
+	}
+}
+
+// look reads whether the renewal of k keeps failing, and whether there is a question for the
+// page that this stream has not told it yet. The caller tells the page.
+func (n *WatchSignNotes) look(k string) (failing, ask bool) {
+	if q := renewalQuestion(k); q != 0 && n.asked[k] != q {
+		n.asked[k], ask = q, true
+	}
+	if failing = renewalFails(k); failing {
+		n.failing[k] = struct{}{}
+	} else {
+		delete(n.failing, k)
+	}
+	return failing, ask
+}
+
+// toRead notes that the page is about to be told to read k again for another reason than one
+// of these. What it reads then says itself whether it may be old.
+func (n *WatchSignNotes) toRead(k string, v *watchSignView) {
+	delete(n.renewals, k)
+	if failing, _ := n.look(k); failing || v.quiet.usedBy(func(types map[schema.GroupVersionResource]struct{}) bool { return Deps().usesAny(k, types) }) {
+		n.told[k] = struct{}{}
+	}
 }
 
 // Move notes that the stream is armed on the keys arm in addition, and on those of disarm no
 // more. Call it before the page is told to read the parts of arm again: what it reads then
 // says itself whether it may be old, so nothing is due for that.
 func (n *WatchSignNotes) Move(arm, disarm []string) {
+	n.learn()
 	for _, k := range disarm {
 		delete(n.told, k)
 		delete(n.moved, k)
+		delete(n.failing, k)
+		delete(n.asked, k)
+		delete(n.renewals, k)
 	}
-	if n.book == nil || len(arm) == 0 {
+	if len(arm) == 0 {
 		return
 	}
-	v := n.book.watchSignsAt()
+	v := n.view()
 	for _, k := range arm {
-		if v.quiet.usedBy(func(types map[schema.GroupVersionResource]struct{}) bool { return Deps().usesAny(k, types) }) {
-			n.told[k] = struct{}{}
-		}
+		n.toRead(k, v)
 		n.moved[k] = v.turn
 	}
 }
 
+// Telling notes that the page is about to be told of a change of k. When the write that
+// changed the answer, or its removal, has ended the failing of its renewal, this frame says
+// that too. Call it before the frame is written.
+func (n *WatchSignNotes) Telling(k string) {
+	n.learn()
+	if _, failed := n.failing[k]; failed {
+		delete(n.told, k)
+	} else if _, moved := n.renewals[k]; !moved {
+		return
+	}
+	n.toRead(k, n.view())
+}
+
 // Wait is how long after the last Due, as far as is known now, no other answer can turn into
-// one that may be old, and no silence can end by an open watch alone. What only becomes known
-// later, as when a watch is over, is found at the next heartbeat of the stream.
+// one that may be old because of a type, and no silence can end by an open watch alone. What
+// only becomes known later, as when a watch is over, is found at the next heartbeat of the
+// stream. Of a renewal the stream is told (RefreshStream.Renewals).
 func (n *WatchSignNotes) Wait() time.Duration { return time.Duration(n.next - watchSignsNow()) }
 
 // Due returns the keys the page has to read again now: one that may be old since the
-// last call, one that no longer may be, and one for which both happened in between.
+// last call, one that no longer may be, one for which both happened in between, and one that
+// it has to be asked to read so that a person tries to renew it (failed_renewal.go).
 func (n *WatchSignNotes) Due() []string {
-	if n.book == nil {
-		return nil
-	}
-	v := n.book.watchSignsAt()
+	n.learn()
+	v := n.view()
 	n.next = v.next
-	if len(v.quiet.gvrs) == 0 && v.turn == n.turn && len(n.told) == 0 {
+	if n.looked && len(n.renewals) == 0 && len(v.quiet.gvrs) == 0 && v.turn == n.turn && len(n.told) == 0 {
 		return nil
 	}
 	var ended signTypes
@@ -884,13 +958,21 @@ func (n *WatchSignNotes) Due() []string {
 	var due []string
 	for k := range n.keys {
 		uses := func(types map[schema.GroupVersionResource]struct{}) bool { return Deps().usesAny(k, types) }
-		old := v.quiet.usedBy(uses)
+		// Only a key of which the stream was told is looked at again: when a write that has a
+		// frame of its own ends the failing, that frame is on its way (Telling).
+		renewed, moved := n.renewals[k]
+		_, failing := n.failing[k]
+		ask := false
+		if moved || !n.looked {
+			failing, ask = n.look(k)
+		}
+		old := failing || v.quiet.usedBy(uses)
 		_, told := n.told[k]
 		over := ended
-		if turn, ok := n.moved[k]; ok {
+		if turn, ok := n.moved[k]; ok && n.book != nil {
 			over = n.book.endedSince(turn)
 		}
-		if old != told || !old && over.usedBy(uses) {
+		if ask || old != told || !old && (renewed || over.usedBy(uses)) {
 			due = append(due, k)
 		}
 		if old {
@@ -900,7 +982,9 @@ func (n *WatchSignNotes) Due() []string {
 		}
 	}
 	n.turn = v.turn
+	n.looked = true
 	clear(n.moved)
+	clear(n.renewals)
 	sort.Strings(due)
 	return due
 }

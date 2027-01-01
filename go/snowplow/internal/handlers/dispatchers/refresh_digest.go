@@ -62,10 +62,11 @@ func stampRefreshDigest(wri http.ResponseWriter, digest func() string) {
 	}
 }
 
-// readAsOldSuffix is added to the digest of an answer that said it may be old because a type
-// it was made from is quiet (cache/watch_signs.go). The tab echoes the digest when it arms, so
-// the arm knows without any memory of its own what the tab was told (ReadAsOld), also when
-// the type has been heard again meanwhile. The bytes are compared without it.
+// readAsOldSuffix is added to the digest of an answer that said it may be old: a type it was
+// made from is quiet (cache/watch_signs.go), or its renewal keeps failing
+// (cache/failed_renewal.go). Which of the two is not said. The tab echoes the digest
+// when it arms, so the arm knows without any memory of its own what the tab was told
+// (ReadAsOld), also when that is over meanwhile. The bytes are compared without it.
 const readAsOldSuffix = ".old"
 
 // noteReadAsOld marks the digest this response has stamped, if any.

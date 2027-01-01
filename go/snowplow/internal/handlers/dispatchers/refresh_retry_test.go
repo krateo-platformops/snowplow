@@ -203,8 +203,8 @@ func TestRefreshRetry_ThePageClosesWhileTheAttemptWaits(t *testing.T) {
 	}
 }
 
-// The chain takes a person's own request when a read brings one, a later failure of the
-// refresher leaves that request in it, and the request goes when the cell is repaired.
+// A person's own request is retried in a chain of its own when a read brings one, a later failure
+// of the refresher leaves that alone, and the request goes when the cell is repaired.
 func TestRefreshRetry_ItLivesWithAPersonsOwnRequest(t *testing.T) {
 	for _, fails := range []bool{false, true} {
 		t.Run(fmt.Sprintf("the person's read fails first: %v", fails), func(t *testing.T) {
@@ -217,7 +217,7 @@ func TestRefreshRetry_ItLivesWithAPersonsOwnRequest(t *testing.T) {
 			want := "v1"
 			if fails {
 				if !k547WaitFor(t, 5*time.Second, "the person's chain", func() bool { return cache.StaleRetryHolds(key, cache.StaleRetryDemand) }) {
-					t.Fatal("the failed revalidation did not join the chain")
+					t.Fatal("the failed revalidation is not retried")
 				}
 				want = "v2"
 				drops := k547Stat("dirty_ended_unfresh_dropped")
@@ -232,7 +232,7 @@ func TestRefreshRetry_ItLivesWithAPersonsOwnRequest(t *testing.T) {
 					t.Fatal("RED: the refresher's failure put out the person's request")
 				}
 				h.failCustomer.Store(false)
-				clock.FireNext()
+				frFireAll(clock) // the refresher's own retry and the person's
 			}
 			if !k547WaitFor(t, 5*time.Second, "the repair", func() bool {
 				r, _ := h.residentReason(key)

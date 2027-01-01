@@ -2162,7 +2162,7 @@ func registerStaleRetryInstruments(m metric.Meter) error {
 		return err
 	}
 	chains, err := m.Int64ObservableGauge("snowplow_stale_retry_chains_active",
-		metric.WithDescription("Known-stale cells with a retry chain scheduled or running (one per cell; abandoned chains excluded). #740."))
+		metric.WithDescription("Retry chains of known-stale cells scheduled or running (per cell the refresher's own, and one for a person's request or a debt; abandoned chains excluded). #740."))
 	if err != nil {
 		return err
 	}
