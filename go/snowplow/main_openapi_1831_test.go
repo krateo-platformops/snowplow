@@ -132,8 +132,13 @@ func mountAsMain(r *specRouteRecorder, ingest http.Handler) {
 // mountAsMainWithPublic is mountAsMain with the public identity the install
 // turned on (#1334); nil is off.
 func mountAsMainWithPublic(r *specRouteRecorder, ingest http.Handler, public *middleware.PublicIdentity) {
+	mountAsMainIn(r, ingest, public, "")
+}
+
+// mountAsMainIn is mountAsMainWithPublic with the namespace of authn's Secrets.
+func mountAsMainIn(r *specRouteRecorder, ingest http.Handler, public *middleware.PublicIdentity, authnNS string) {
 	chain := use.NewChain()
-	mountCallerIdentityRoutes(r, chain, debugAuthTestKeys, "", public)
+	mountCallerIdentityRoutes(r, chain, debugAuthTestKeys, authnNS, public)
 	mountServiceRoutes(r, chain, debugAuthTestKeys)
 	mountTelemetryRoute(r, chain, debugAuthTestKeys, ingest)
 	registerDebugRoutes(r, chain, debugAuthTestKeys)

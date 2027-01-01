@@ -27,11 +27,8 @@ var publicRoutes1334 = []string{"GET /call"}
 // noIdentityRoutes1334 are the routes that ask nobody who they are, with the
 // public identity on or off.
 var noIdentityRoutes1334 = []string{
-	"GET /api-info/names",
-	"GET /capabilities",
 	"GET /health",
 	"GET /readyz",
-	"GET /swagger/",
 }
 
 // publicRouteGaps1334 sends every pattern a request with no Authorization

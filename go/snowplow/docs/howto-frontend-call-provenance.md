@@ -18,6 +18,7 @@ provenance"). The tests named in each section are the proof.
 
 ```
 GET /capabilities
+Authorization: Bearer <jwt>
 200 {"capabilities":["call.dryRun","call.fieldValidation","call.olderResponse","call.provenance","call.raw","call.read.inline","refreshes.key"]}
 ```
 

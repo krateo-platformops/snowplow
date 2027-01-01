@@ -88,4 +88,4 @@ what was true **on that date**, at the SHA/version pinned in its header — **no
 current truth. The code and the deep dives above always win.
 
 **API spec** — [swagger.json](../go/snowplow/docs/swagger.json) /
-[swagger.yaml](../go/snowplow/docs/swagger.yaml), served live at `GET /swagger/`.
+[swagger.yaml](../go/snowplow/docs/swagger.yaml), served live at `GET /swagger/doc.json` to a request with a token.

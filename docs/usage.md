@@ -72,8 +72,8 @@ authn rotates its keypair.
 The installer sequences authn before snowplow anyway, but snowplow does not depend on
 that ordering: because the JWKS fetch is lazy, snowplow starts without authn and
 recovers on its own once authn answers. Without a running authn the install still
-succeeds (CRD present is enough) and unauthenticated routes serve normally;
-authenticated requests get `503` until the key set can be fetched. Details in the
+succeeds (CRD present is enough) and the probes answer normally; every
+request with a token gets `503` until the key set can be fetched. Details in the
 `seedAuthn` and `jwt` blocks of
 [`helm/snowplow/values.yaml`](../helm/snowplow/values.yaml).
 

@@ -16,7 +16,8 @@ is advertised as `call.read.inline`.
 ## 1. Gate on capabilities, never on a version
 
 ```
-GET /capabilities            (no auth)
+GET /capabilities
+Authorization: Bearer <jwt>
 200 {"capabilities":["call.dryRun","call.fieldValidation","call.olderResponse","call.provenance","call.raw","call.read.inline","refreshes.key"]}
 ```
 
@@ -25,6 +26,9 @@ GET /capabilities            (no auth)
 - A `404` (an older snowplow) means no tokens. Treat it exactly like an empty
   list.
 - Don't parse a version number for this.
+- It requires a sign-in, as `GET /call` does, and answers `401` without one.
+  An older snowplow answers without looking at the header, so always send it.
+  A `401` says nothing about the tokens: ask again after the sign-in.
 
 | Token | What it promises |
 |---|---|
@@ -337,8 +341,8 @@ Content-Type: application/json
 ```ts
 type Caps = Set<string>;
 
-async function capabilities(base: string): Promise<Caps> {
-  const r = await fetch(`${base}/capabilities`);
+async function capabilities(base: string, jwt: string): Promise<Caps> {
+  const r = await fetch(`${base}/capabilities`, { headers: { Authorization: `Bearer ${jwt}` } });
   if (!r.ok) return new Set(); // 404 = an older snowplow: no capabilities
   const { capabilities = [] } = await r.json();
   return new Set(capabilities);
