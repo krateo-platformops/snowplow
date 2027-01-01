@@ -72,6 +72,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	xcontext "github.com/krateo-platformops/plumbing/context"
 	httpcall "github.com/krateo-platformops/plumbing/http/request"
 	"github.com/krateo-platformops/plumbing/ptr"
 	"github.com/krateo-platformops/snowplow/internal/cache"
@@ -677,6 +678,9 @@ func replaceStaleDependentOnce(sink *cache.StaleServeSink) bool {
 	// #871 — measurement only: one replace is one fill_bg unit (see
 	// staleDebtRefillOnce).
 	wctx, endWork := workclass.Begin(workclass.Background(workclass.FillBG), workclass.FillBG)
+	// No request stands behind it, so its log is the process's own. Without one in the
+	// context each question about rights writes a DEBUG line to stderr, whatever the log level.
+	wctx = xcontext.BuildContext(wctx, xcontext.WithLogger(slog.Default()))
 	ctx, cancel := context.WithTimeout(cache.WithCustomerTriggeredRefresh(workorigin.Stamp(wctx, workorigin.D2StaleReplace)), cache.DemandRevalidationDeadline()) // #1260 work origin
 	err := cache.RunRefreshNow(ctx, l1Key)
 	cancel()

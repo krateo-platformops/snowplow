@@ -24,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/snowplow/internal/redact"
 )
 
@@ -83,6 +84,9 @@ func (r *refresher) retryRefresh(ctx context.Context, key string, by renewers) S
 	if !open {
 		return StaleRetryGenuine
 	}
+	// No request stands behind an attempt, so its log is the process's own. Without one in the
+	// context each question about rights writes a DEBUG line to stderr, whatever the log level.
+	ctx = xcontext.BuildContext(ctx, xcontext.WithLogger(slog.Default()))
 	ctx, cancel := context.WithTimeout(ctx, DemandRevalidationDeadline())
 	defer cancel()
 	ctx, o := withRefreshOutcome(ctx, key)
