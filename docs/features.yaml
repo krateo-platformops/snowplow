@@ -1,0 +1,96 @@
+component: snowplow
+features:
+  - id: restaction
+    name: Read data with a RESTAction
+    description: A RESTAction declares one or more HTTP calls, which can build on each other and repeat over a list. Snowplow runs them to answer a read, such as GET /call, and may run them ahead of time for its cache.
+    group: Build portal content
+    doc: api.md#the-restaction-crd
+    levels: [unit, kind]
+  - id: external-endpoints
+    name: Call other services
+    description: A call can name an Endpoint Secret, which holds the address of a server and how to authenticate to it.
+    group: Build portal content
+    doc: api.md#the-restaction-crd
+    levels: [unit]
+  - id: jq
+    name: Shape results with jq
+    description: jq expressions filter and reshape what the calls return, with built-in modules, such as one for Kubernetes resource quantities, and modules that the installation adds.
+    group: Build portal content
+    doc: api.md#the-restaction-crd
+    levels: [unit]
+  - id: widgets
+    name: Resolve the portal's widgets
+    description: GET /call turns a Widget resource, with the data of its RESTAction if it names one, into what the portal draws.
+    group: Build portal content
+    doc: overview.md#what-it-does
+    levels: [unit, kind]
+    notCovered: The tests cover only part of this feature.
+  - id: paging
+    name: Page through long lists
+    description: A request can ask a RESTAction or a widget for one page with page and perPage; their jq expressions cut the list to that page.
+    group: Build portal content
+    doc: api.md#paging
+    levels: [unit]
+    notCovered: The tests cover only part of this feature.
+  - id: extras
+    name: Pass values from the page into a call
+    description: A request can carry extra values, such as a filter, which the jq expressions can read (in a widget, only the ones it declares in spec.keyExtras). Large ones go in the body of POST /call/read.
+    group: Build portal content
+    doc: api.md#the-http-surface
+    levels: [unit]
+  - id: sign-in
+    name: Check who is asking
+    description: Snowplow checks the Krateo sign-in token of a request with the public keys that it fetches from authn.
+    group: Permissions and sign-in
+    doc: api.md#the-http-surface
+    levels: [unit]
+  - id: permissions
+    name: Show people only what they may see
+    description: "A RESTAction reads Kubernetes with the person's own permissions, unless its author chose otherwise: with the credentials of an Endpoint, or with snowplow reading the list and keeping only the items that pass a permission check on the person."
+    group: Permissions and sign-in
+    doc: api.md#the-restaction-crd
+    levels: [unit]
+  - id: required-permissions
+    name: List the permissions a RESTAction needs
+    description: GET /rbac lists what a RESTAction would read, without making its calls, so that the permissions can be created beforehand.
+    group: Permissions and sign-in
+    doc: api.md#the-http-surface
+    levels: [unit]
+  - id: writes
+    name: Change Kubernetes resources as the person
+    description: POST, PUT, PATCH and DELETE on /call send a change to the Kubernetes API with the person's own identity. /call/dry-run tries a create or a change without storing it.
+    group: Change and take out data
+    doc: api.md#the-http-surface
+    levels: [unit, kind]
+  - id: export
+    name: Export a list as CSV, JSON or PDF
+    description: /export returns a list that /call can resolve as a file, with column names of your choice.
+    group: Change and take out data
+    doc: api.md#the-http-surface
+    levels: [unit]
+  - id: live-refresh
+    name: Tell open pages when data changes
+    description: With the cache on, a page subscribes to /refreshes and receives an event when Kubernetes resources behind it have changed, so that it can read them again.
+    group: Operate
+    doc: api.md#the-http-surface
+    levels: [unit]
+  - id: cache
+    name: Serve repeated reads from a cache
+    description: Snowplow keeps resolved answers and uses them for later reads. CACHE_ENABLED=false switches the cache off.
+    group: Operate
+    doc: overview.md#the-cache-provisional-by-design
+    levels: [unit]
+    notCovered: The tests cover only part of this feature.
+  - id: prewarm
+    name: Prepare pages before taking traffic
+    description: With the cache on (the default), a new pod first prepares the portal's pages; /readyz reports it ready when that is done, or when it has taken too long.
+    group: Operate
+    doc: usage.md#upgrading
+    levels: [unit]
+    notCovered: The tests cover only part of this feature.
+  - id: telemetry
+    name: Send metrics and traces
+    description: Snowplow sends metrics and traces over OpenTelemetry, and forwards the portal's browser spans to the trace collector.
+    group: Operate
+    doc: api.md#the-http-surface
+    levels: [unit]
