@@ -1,7 +1,7 @@
 package main
 
 // main_rights_records_test.go: the names in a rights record (a role, its
-// recipients, its permissions) are in the audit record and nowhere else that
+// recipients, its permissions, the groups of an account) are in the audit record and nowhere else that
 // leaves the process: not in stdout or stderr, whatever the log level and
 // whatever becomes of the audit export, in no span or metric, and not in
 // /debug/vars.
@@ -61,6 +61,9 @@ const (
 	rightsRuleGroup = "zebra-planted.example.invalid"
 	rightsRuleType  = "zebraplanted"
 
+	// rightsPassword is in all an account says of its password: in no record either.
+	rightsPassword = "zebra-password"
+
 	rightsCaller = "okapi-caller"
 	rightsNS     = "team-a"
 
@@ -86,15 +89,28 @@ func TestRightsRecordsProgram(t *testing.T) {
 	main()
 }
 
-var rightsResources = []string{"rolebindings", "clusterrolebindings", "roles", "clusterroles"}
+var rightsResources = []string{"rolebindings", "clusterrolebindings", "roles", "clusterroles", "users"}
 
-// rightsObject is a binding or a role that holds the planted names.
+// rightsGV is the group and version of a resource of rightsResources.
+func rightsGV(resource string) string {
+	if resource == "users" {
+		return rightsAccounts
+	}
+	return rightsRBAC
+}
+
+// rightsObject is a binding, a role or a local account that holds the planted names.
 func rightsObject(resource, name string, verbs ...string) map[string]any {
 	meta := map[string]any{"name": name}
 	if !strings.HasPrefix(resource, "cluster") {
 		meta["namespace"] = rightsNS
 	}
-	o := map[string]any{"apiVersion": rightsRBAC, "kind": rightsKind(resource), "metadata": meta}
+	o := map[string]any{"apiVersion": rightsGV(resource), "kind": rightsKind(resource), "metadata": meta}
+	if resource == "users" {
+		o["spec"] = map[string]any{"displayName": "Okapi", "avatarURL": "", "groups": []any{rightsGroup}, "password": rightsPassword,
+			"passwordRef": map[string]any{"name": rightsPassword + "-name", "key": rightsPassword + "-key", "namespace": rightsNS}}
+		return o
+	}
 	if strings.HasSuffix(resource, "bindings") {
 		o["roleRef"] = map[string]any{"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": rightsRole}
 		o["subjects"] = []any{
@@ -143,7 +159,7 @@ func rightsText(t *testing.T, v any) string {
 
 // rightsRESTAction is a RESTAction whose five steps are the writes of a type.
 func rightsRESTAction(t *testing.T, resource string) map[string]any {
-	collection := "/apis/" + rightsRBAC + "/"
+	collection := "/apis/" + rightsGV(resource) + "/"
 	if !strings.HasPrefix(resource, "cluster") {
 		collection += "namespaces/" + rightsNS + "/"
 	}
@@ -234,7 +250,7 @@ func (c *rightsCollector) records(t *testing.T) map[string]string {
 					a, access := map[string]string{}, ""
 					for _, kv := range lr.GetAttributes() {
 						a[kv.GetKey()] = rightsValue(kv.GetValue())
-						if strings.HasPrefix(kv.GetKey(), "krateo.audit.access.") {
+						if strings.HasPrefix(kv.GetKey(), "krateo.audit.access.") || strings.HasPrefix(kv.GetKey(), "krateo.audit.account.") {
 							access += a[kv.GetKey()] + "\n"
 						}
 					}
@@ -256,12 +272,18 @@ func rightsWant() map[string][]string {
 			if !strings.HasSuffix(resource, "bindings") {
 				names = []string{rightsRuleGroup + "/" + rightsRuleType}
 			}
+			if resource == "users" {
+				names = []string{rightsGroup}
+			}
 			for _, w := range rightsWrites(resource, "") {
 				verb := w.id
 				if verb == "refused" {
 					verb = "create"
 				}
 				want[fmt.Sprintf("%s %s %s %d", action, resource, verb, w.code)] = names
+				if resource == "users" && verb == "delete" { // nobody has read the accounts, so there is no copy
+					want[fmt.Sprintf("%s %s %s %d", action, resource, verb, w.code)] = nil
+				}
 			}
 		}
 	}
@@ -471,7 +493,7 @@ func TestRightsRecords_TheNamesAreInTheAuditRecordOnly(t *testing.T) {
 				for _, route := range []string{"call", "step"} {
 					for _, w := range rightsWrites(resource, route) {
 						if w.method != http.MethodPost {
-							store.seed(t, rightsRBAC, resource, rightsObject(resource, w.object, "get"))
+							store.seed(t, rightsGV(resource), resource, rightsObject(resource, w.object, "get"))
 						}
 					}
 				}
@@ -518,7 +540,7 @@ func TestRightsRecords_TheNamesAreInTheAuditRecordOnly(t *testing.T) {
 
 			for _, resource := range rightsResources {
 				for _, w := range rightsWrites(resource, "call") {
-					q := url.Values{"apiVersion": {rightsRBAC}, "resource": {resource}, "name": {w.object}}
+					q := url.Values{"apiVersion": {rightsGV(resource)}, "resource": {resource}, "name": {w.object}}
 					if !strings.HasPrefix(resource, "cluster") {
 						q.Set("namespace", rightsNS)
 					}
@@ -586,6 +608,9 @@ func TestRightsRecords_TheNamesAreInTheAuditRecordOnly(t *testing.T) {
 						t.Errorf("RED: the record of %s does not name %s:\n%s", what, name, access)
 					}
 				}
+			}
+			if bytes.Contains(bytes.ToLower(bytes.Join(taken.received("/v1/logs"), nil)), []byte(rightsPassword)) {
+				t.Error("RED: a record says something of an account's password")
 			}
 			if c.part && (missing == 0 || missing == len(want)) {
 				t.Errorf("SETUP: %d of %d records did not reach the collector, want some and not all", missing, len(want))

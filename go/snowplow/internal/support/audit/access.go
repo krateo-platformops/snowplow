@@ -1,6 +1,6 @@
 // access.go: the role and the recipients of a binding write, what a write to a
-// role changed, the object's scope, and how the caller signed in, as the fields
-// of the shared writer's Event. Every entry of a list is handed over: the shared
+// role changed, the groups of a local account, the object's scope, and how the
+// caller signed in, as the fields of the shared writer's Event. Every entry of a list is handed over: the shared
 // writer sorts, cuts and counts them, leaves out what is too long or what the schema
 // cannot hold, and marks that and what is not known (a nil list; an empty one says
 // "none").
@@ -67,15 +67,22 @@ func recoverRights(ctx context.Context, forget func()) {
 	}
 }
 
-// forgetRights makes what ev says about a role, its recipients and its permissions
-// not known.
+// forgetRights makes what ev says about a role, its recipients and its permissions,
+// and about the groups of an account, not known.
 func forgetRights(ev *Event) {
 	ev.AccessRoleKind, ev.AccessRoleName, ev.AccessBasis, ev.AffectedUser = "", "", "", ""
 	ev.AccessRecipients, ev.AccessRecipientsBefore = nil, nil
 	ev.AccessRulesAdded, ev.AccessRulesRemoved, ev.AccessRuleNamesChanged = nil, nil, false
+	ev.AccountGroups, ev.AccountGroupsBefore = nil, nil
 }
 
-// setRights sets the role and the recipients, or the permissions, of one write. The
+// SaysRights reports whether the record of a write to ev's object says what the write
+// gives, takes or changes, so that it needs what was sent and the copy from before (Write).
+func SaysRights(ev Event) bool {
+	return IsRoleBinding(ev.Group, ev.Resource) || IsRole(ev.Group, ev.Resource) || IsAccount(ev.Group, ev.Resource)
+}
+
+// setRights sets the role and the recipients, the permissions, or the groups, of one write. The
 // lists are whole and sorted, so that two writes can be compared. For a role it returns
 // RoleWrite.namesKey.
 func setRights(ctx context.Context, ev *Event) (namesKey func() string) {
@@ -91,7 +98,29 @@ func setRights(ctx context.Context, ev *Event) (namesKey func() string) {
 		ev.AccessRuleNamesChanged = w.NamesChanged
 		return w.namesKey
 	}
+	if IsAccount(ev.Group, ev.Resource) && isWriteOfOne(*ev) {
+		setAccount(ev, readAccount(ctx, *ev))
+	}
 	return nil
+}
+
+// messageGroupsBefore is in the body of the record of an accepted change of an account
+// when it is not proved which groups it had: the schema has no marker for that.
+const messageGroupsBefore = "incomplete: the groups the account had before are not known"
+
+func setAccount(ev *Event, a AccountWrite) {
+	if a.Groups.Known {
+		ev.AccountGroups, ev.AccessBasis = distinct(a.Groups.List), basisOf(a.Groups.Source)
+	}
+	if a.Previous.Known {
+		ev.AccountGroupsBefore = distinct(a.Previous.List)
+	}
+	if a.PreviousUnknown {
+		if ev.Message != "" {
+			ev.Message += "; "
+		}
+		ev.Message += messageGroupsBefore
+	}
 }
 
 // messageRightsDiffer ends the body of a record that stands for several writes
@@ -135,16 +164,17 @@ func setCommonRights(ctx context.Context, ev *Event, w writes) {
 	ev.AccessRecipients, ev.AccessRecipientsBefore = all.AccessRecipients, all.AccessRecipientsBefore
 	ev.AccessRulesAdded, ev.AccessRulesRemoved = all.AccessRulesAdded, all.AccessRulesRemoved
 	ev.AccessRuleNamesChanged, ev.AffectedUser = all.AccessRuleNamesChanged, all.AffectedUser
+	ev.AccountGroups = all.AccountGroups // never any from before: nothing was sent
 	if !same {
 		ev.Message += messageRightsDiffer
 	}
 }
 
-// hasRights reports whether ev says anything about a role, its recipients or its
-// permissions.
+// hasRights reports whether ev says anything about a role, its recipients, its
+// permissions or the groups of an account.
 func hasRights(ev Event) bool {
 	return ev.AccessRoleName != "" || ev.AccessRecipients != nil || ev.AccessRecipientsBefore != nil ||
-		ev.AccessRulesAdded != nil || ev.AccessRulesRemoved != nil
+		ev.AccessRulesAdded != nil || ev.AccessRulesRemoved != nil || ev.AccountGroups != nil
 }
 
 // keepCommonRights takes from a what b does not say too, and reports whether that
@@ -162,7 +192,8 @@ func keepCommonRights(a *Event, b Event) bool {
 		a *[]string
 		b []string
 	}{{&a.AccessRecipients, b.AccessRecipients}, {&a.AccessRecipientsBefore, b.AccessRecipientsBefore},
-		{&a.AccessRulesAdded, b.AccessRulesAdded}, {&a.AccessRulesRemoved, b.AccessRulesRemoved}} {
+		{&a.AccessRulesAdded, b.AccessRulesAdded}, {&a.AccessRulesRemoved, b.AccessRulesRemoved},
+		{&a.AccountGroups, b.AccountGroups}} {
 		if (*l.a == nil) != (l.b == nil) || !slices.Equal(*l.a, l.b) { // nil is "not known", empty is "none"
 			*l.a, same = nil, false
 		}

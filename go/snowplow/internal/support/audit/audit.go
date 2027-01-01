@@ -14,7 +14,8 @@
 //   - the preview flag of a Kubernetes target, read from apiserver state
 //     (preview.go);
 //   - the role and the recipients of a write to a RoleBinding or
-//     ClusterRoleBinding, and how the caller signed in (access.go);
+//     ClusterRoleBinding, the groups of a local account, and how the
+//     caller signed in (access.go);
 //   - the dry-run suffix of krateo.action, snowplow's own literal.
 //
 // It is TRACE-CORRELATED: when a valid span is on ctx (snowplow wraps every

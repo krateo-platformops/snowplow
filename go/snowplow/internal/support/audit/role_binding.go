@@ -388,11 +388,28 @@ func replaced(method, contentType string, sent []byte, copied, answered objectVe
 	if !ok {
 		return confirmed, confirmed
 	}
-	b, ok := decodeObject[objectHead](body)
-	if !ok || b.Metadata.ResourceVersion == "" {
+	named := namedVersion(method, body)
+	if named == "" {
 		return true, confirmed
 	}
-	return b.Metadata.ResourceVersion == version, b.Metadata.ResourceVersion == version
+	return named == version, named == version
+}
+
+// namedVersion is the resourceVersion an accepted body names, "" for none. It is read as
+// the API server reads it, which matters for a body with two "metadata". It reads every
+// patch into a map, where only the last one counts. It reads a binding or a role that is
+// sent whole into a struct, where the last one is laid over the first. It reads an
+// account that is sent whole into a map too, but accepts none without a version, so an
+// accepted one has the same version either way.
+func namedVersion(method string, body []byte) string {
+	if method == http.MethodPatch {
+		keys, _ := decodeObject[map[string]any](body)
+		metadata, _ := keys["metadata"].(map[string]any)
+		version, _ := metadata["resourceVersion"].(string)
+		return version
+	}
+	head, _ := decodeObject[objectHead](body)
+	return head.Metadata.ResourceVersion
 }
 
 // decodeObject decodes one JSON object with the API server's own rules: field

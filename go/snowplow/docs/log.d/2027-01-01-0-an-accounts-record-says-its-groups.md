@@ -1,0 +1,5 @@
+## 2027-01-01: the record of a write to an account says which groups it has and had
+
+The audit record of a write to a local account (`users` of `basic.authn.krateo.io`) has the account's groups: after the change, as asked for when it was refused, and the last ones when it was deleted, from the copy in memory, which can be a moment behind. After an update or patch it also has the groups from before, but only when it is proved that the copy in memory has the groups the write replaced. Otherwise its text says that they are not known. A generation that is one higher is such a proof only when the answer has the same groups as the copy: with other groups, another writer can have changed them in between. A change of another field, such as `disabled`, therefore has them. A patch that changes the groups without naming a `resourceVersion` does not have them, except as a dry run. Nothing is read from the API server for it, and nothing of the password is on the record. Only changes that go through snowplow have a record.
+
+A patch with two `metadata` is read as the API server reads it: only the last one counts. The records of role bindings and roles follow the same rule.

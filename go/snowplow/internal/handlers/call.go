@@ -234,7 +234,7 @@ func (r *callHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		// route's record of any later exit is built from it (#1379 review
 		// LOW a), never by parsing the request again.
 		opts.sentName = sentObjectName(opts)
-		// The binding or role a write changes is read from memory here, before it is
+		// The binding, role or account a write changes is read from memory here, before it is
 		// sent.
 		ev := callAuditEvent(req, opts, uri, dialled, "", nil)
 		actx = audit.WithWrite(actx, audit.Write{ContentType: opts.contentType, Body: opts.dat}.WithBefore(actx, ev))

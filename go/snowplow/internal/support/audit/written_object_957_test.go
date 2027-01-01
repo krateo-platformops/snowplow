@@ -255,6 +255,9 @@ func TestWrittenObject957_D_AuditCoverageDocNamesEveryAttribute(t *testing.T) {
 	e.Emit(WithWrite(ctx, Write{Body: []byte(`{}`), Answer: []byte(`{"apiVersion":"rbac.authorization.k8s.io/v1","kind":"Role","metadata":{"uid":"u1"},"rules":[` +
 		`{"verbs":["list"],"apiGroups":[""],"resources":["pods"]},{"verbs":["get"],"apiGroups":[""],"resources":["pods"],"resourceNames":["b"]}]}`),
 		BeforeRole: &RoleCopy{UID: "u1", Rules: []rbacv1.PolicyRule{one("watch"), one("get", "a")}}}), rights)
+	// A write to a local account: the groups it has and had.
+	rights.Group, rights.Resource = AccountAPIGroup, AccountResource
+	e.Emit(WithWrite(ctx, Write{Answer: acObject(acVersion("u1", "8", 3), ""), BeforeAccount: acCopy()}), rights)
 	// What a record has only when something was too long for it, and the record of a gap.
 	big := callEvent1291()
 	big.ContentSHA256 = strings.Repeat("a", krateoaudit.MaxValueBytes+1)
@@ -267,7 +270,8 @@ func TestWrittenObject957_D_AuditCoverageDocNamesEveryAttribute(t *testing.T) {
 		"krateo.audit.access.role_kind", "krateo.audit.access.role_name", "krateo.audit.access.recipients", "krateo.audit.access.recipients_count",
 		"krateo.audit.access.recipients_before", "krateo.audit.access.recipients_before_count", "krateo.audit.access.basis",
 		"krateo.audit.access.rules_added", "krateo.audit.access.rules_added_count", "krateo.audit.access.rules_removed",
-		"krateo.audit.access.rules_removed_count", "krateo.audit.access.rule_names_changed", "krateo.audit.affected_user.name", "krateo.audit.approval.state",
+		"krateo.audit.access.rules_removed_count", "krateo.audit.access.rule_names_changed", "krateo.audit.account.groups", "krateo.audit.account.groups_count",
+		"krateo.audit.account.groups_before", "krateo.audit.account.groups_before_count", "krateo.audit.affected_user.name", "krateo.audit.approval.state",
 		"krateo.audit.preview", "http.request.method_original", "server.address", "krateo.audit.dry_run",
 		krateoaudit.KeyObjectScope, "krateo.audit.user.roles_count", "krateo.audit.left_out_bytes", krateoaudit.KeyGapCount, krateoaudit.KeyGapReason} {
 		if !keys[must] {

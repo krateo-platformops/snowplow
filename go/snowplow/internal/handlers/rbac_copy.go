@@ -6,6 +6,8 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/support/audit"
 	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 // CachedBinding is the binding the cache holds, for the audit record of a write
@@ -31,6 +33,29 @@ func CachedRole(ctx context.Context, resource, namespace, name string) *audit.Ro
 		return &audit.RoleCopy{UID: string(r.UID), ResourceVersion: r.ResourceVersion, Rules: r.Rules}
 	}
 	return nil
+}
+
+// CachedAccount is CachedBinding for a local account (audit.SetAccountReader). The
+// process watches the accounts only once somebody has read them; until then there is
+// no copy. Only its version and its groups are taken of an account.
+func CachedAccount(ctx context.Context, version, namespace, name string) *audit.AccountCopy {
+	rw := cache.Global()
+	if rw == nil || rw.IsPassthrough() {
+		return nil
+	}
+	gvr := schema.GroupVersionResource{Group: audit.AccountAPIGroup, Version: version, Resource: audit.AccountResource}
+	u, ok := rw.GetObject(ctx, gvr, namespace, name)
+	if !ok {
+		return nil
+	}
+	if _, whole := u.Object["spec"].(map[string]any); !whole {
+		return nil
+	}
+	groups, _, err := unstructured.NestedStringSlice(u.Object, "spec", "groups")
+	if err != nil {
+		return nil
+	}
+	return &audit.AccountCopy{UID: string(u.GetUID()), ResourceVersion: u.GetResourceVersion(), Generation: u.GetGeneration(), Groups: groups}
 }
 
 // cachedRBAC is the object the RBAC watch holds, nil when there is no watch.

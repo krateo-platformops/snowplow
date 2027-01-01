@@ -248,13 +248,17 @@ func TestRights_APanicInTheCopyStopsNoWrite(t *testing.T) {
 	var log bytes.Buffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&log, nil)))
-	t.Cleanup(func() { slog.SetDefault(prev); SetRoleReader(nil) })
+	t.Cleanup(func() { slog.SetDefault(prev); SetRoleReader(nil); SetAccountReader(nil) })
 	rightsPanicked = sync.Once{}
 	withBindings(t, func(context.Context, string, string, string) *BindingCopy { panic("zz-value") })
 	SetRoleReader(func(context.Context, string, string, string) *RoleCopy { panic("zz-value") })
-	for _, resource := range []string{"rolebindings", "roles"} {
+	SetAccountReader(func(context.Context, string, string, string) *AccountCopy { panic("zz-value") })
+	for _, resource := range []string{"rolebindings", "roles", "users"} {
 		ev := bindingEvent(http.MethodDelete, "delete", OutcomeSuccess, http.StatusOK)
 		ev.Resource = resource
+		if resource == "users" {
+			ev.Group = AccountAPIGroup
+		}
 		ctx := userCtx(jwtutil.UserInfo{Username: "alice"})
 		var w Write
 		func() {
@@ -265,7 +269,7 @@ func TestRights_APanicInTheCopyStopsNoWrite(t *testing.T) {
 			}()
 			w = Write{ContentType: "application/json", Body: []byte("{}")}.WithBefore(ctx, ev)
 		}()
-		if w.Before != nil || w.BeforeRole != nil || w.ContentType != "application/json" || string(w.Body) != "{}" {
+		if w.Before != nil || w.BeforeRole != nil || w.BeforeAccount != nil || w.ContentType != "application/json" || string(w.Body) != "{}" {
 			t.Errorf("RED: %s: got %+v, want what is sent and no copy", resource, w)
 		}
 	}
