@@ -242,7 +242,7 @@ var resolveEntryClass720 = map[string]string{
 	"phase1_pip_seed.go:seedRAFullListForWidget": "bg:cohort_seed",
 	// #1646 — the first-login lane resolves the class's nav widget under the SAME
 	// cohort seed ctx the seeds use (reseedCohortCtx -> withCohortSeedContext).
-	"landing_set.go:var laneResolveMenuFn": "bg:cohort_seed",
+	"landing_set.go:var laneResolveAnswerFn": "bg:cohort_seed",
 	// --- discovery walk: the phase-1 boot walk (resolveNavigationRoot) and the
 	// engine's boot re-walk (engineBootRewalkCtx) ---
 	"phase1_walk.go:phase1Walker.walk": "bg:boot_walk,engine_boot",

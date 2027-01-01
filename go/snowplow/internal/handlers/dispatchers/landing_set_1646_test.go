@@ -1,6 +1,6 @@
 package dispatchers
 
-// landing_set_1646_test.go — #1646: the declared landing set (shell + home
+// landing_set_1646_test.go — #1646: the landing set (what the person's answers name + home
 // page). Spec: frontend#839.
 //
 //	H1 the home rule (landingOf), one table: home marked / home denied / no home
@@ -183,15 +183,19 @@ func l1646ResolvedMenu(items []any, refs []any) map[string]any {
 	}}
 }
 
+// l1646StubMenu answers for the lane without a build: f for the nav widget, for every
+// other widget what the harvest says it declares (l1646AnswerOf).
 func l1646StubMenu(t *testing.T, f func(id cache.LearnedIdentity) (map[string]any, error)) {
 	t.Helper()
-	prev := laneResolveMenuFn
-	laneResolveMenuFn = func(_ context.Context, _ rePrewarmDeps, id cache.LearnedIdentity, _ navWidgetEntry) (map[string]any, error) {
-		return f(id)
+	prev, prevObj := laneResolveAnswerFn, laneAnswerFn
+	laneResolveAnswerFn = func(_ context.Context, deps rePrewarmDeps, id cache.LearnedIdentity, u navWidgetEntry) (map[string]any, error) {
+		if l1646IsMenu(deps.navHarv, u) {
+			return f(id)
+		}
+		return l1646AnswerOf(deps.navHarv, u), nil
 	}
-	prevObj := laneMenuObjectFn
-	laneMenuObjectFn = laneResolveMenuFn
-	t.Cleanup(func() { laneResolveMenuFn = prev; laneMenuObjectFn = prevObj })
+	laneAnswerFn = laneResolveAnswerFn
+	t.Cleanup(func() { laneResolveAnswerFn, laneAnswerFn = prev, prevObj })
 }
 
 // l1646StdMenu: pages a, b (home), c; every ref allowed.
@@ -208,10 +212,7 @@ func l1646StdMenu() map[string]any {
 func l1646Landing(t *testing.T, h *navWidgetHarvester, menu map[string]any, menuErr error) ([]string, bool) {
 	t.Helper()
 	l1646StubMenu(t, func(cache.LearnedIdentity) (map[string]any, error) { return menu, menuErr })
-	units, home, unknown := landingSetFor(context.Background(), rePrewarmDeps{navHarv: h}, cache.LearnedIdentity{Username: "u"})
-	if unknown {
-		t.Fatal("PRECONDITION: every widget in this fixture was resolved by the walk")
-	}
+	units, home := landingSetFor(context.Background(), rePrewarmDeps{navHarv: h}, cache.LearnedIdentity{Username: "u"})
 	return l1646Names(units), home
 }
 
@@ -469,8 +470,8 @@ func TestS2_1646_EachClassGetsItsOwnHomePage(t *testing.T) {
 			[]any{l1646Item("/a", "ra", int64(10), nil), l1646Item("/b", "rb", int64(20), map[string]any{"home": true})},
 			[]any{l1646Ref("ra", "pa", true), l1646Ref("rb", "pb", false)}), nil
 	})
-	alice, _, _ := landingSetFor(context.Background(), rePrewarmDeps{navHarv: h}, cache.LearnedIdentity{Username: "alice"})
-	bob, _, _ := landingSetFor(context.Background(), rePrewarmDeps{navHarv: h}, cache.LearnedIdentity{Username: "bob"})
+	alice, _ := landingSetFor(context.Background(), rePrewarmDeps{navHarv: h}, cache.LearnedIdentity{Username: "alice"})
+	bob, _ := landingSetFor(context.Background(), rePrewarmDeps{navHarv: h}, cache.LearnedIdentity{Username: "bob"})
 	l1646Same(t, l1646Names(alice), append(append([]string{}, l1646Shell...), "pb", "pb1", "pb2"))
 	l1646Same(t, l1646Names(bob), append(append([]string{}, l1646Shell...), "pa", "pa1"))
 }
@@ -485,7 +486,7 @@ func TestS3_1646_TheSameStructureUnderOtherNamesDerivesTheSameSet(t *testing.T) 
 			[]any{l1646Item("/a", "ra", int64(10), nil), l1646Item("/b", "rb", int64(20), map[string]any{"home": true})},
 			[]any{l1646Ref("ra", rename("pa"), true), l1646Ref("rb", rename("pb"), true)}), nil
 	})
-	units, home, _ := landingSetFor(context.Background(), rePrewarmDeps{navHarv: h}, cache.LearnedIdentity{Username: "u"})
+	units, home := landingSetFor(context.Background(), rePrewarmDeps{navHarv: h}, cache.LearnedIdentity{Username: "u"})
 	if !home {
 		t.Fatal("home page")
 	}
@@ -496,25 +497,19 @@ func TestS3_1646_TheSameStructureUnderOtherNamesDerivesTheSameSet(t *testing.T) 
 	l1646Same(t, l1646Names(units), want)
 }
 
-// ── an unknown boundary is not "no" ──────────────────────────────────────────
+// ── the walk's unknowns don't matter ─────────────────────────────────────────
 
-// The walk never resolved the nav (a failed resolve, or a declined-external
-// replay that descended without one): whether it declares nav items is UNKNOWN.
-// It must not read as "no" and expand into the whole tree of pages: the landing
-// set is what is known, flagged unknown.
-func TestU1_1646_AnUnknownNavBoundary_IsNotExpandedIntoTheWholeTree(t *testing.T) {
+// The walk never resolved the nav (a failed resolve, or a declined-external replay that
+// descended without one). The lane reads the person's own answer: that says it is a menu,
+// and which page is home.
+func TestU1_1646_AWidgetTheWalkNeverResolved_IsReadFromThePersonsAnswer(t *testing.T) {
 	h := l1646DeclaredOpt(l1646Id, l1646Opt{unknownNav: true})
 	l1646StubMenu(t, func(cache.LearnedIdentity) (map[string]any, error) { return l1646StdMenu(), nil })
-	units, home, unknown := landingSetFor(context.Background(), rePrewarmDeps{navHarv: h}, cache.LearnedIdentity{Username: "u"})
-	if !unknown {
-		t.Fatal("U1 RED: the nav was never resolved by the walk, its boundary is unknown and must be reported")
+	units, home := landingSetFor(context.Background(), rePrewarmDeps{navHarv: h}, cache.LearnedIdentity{Username: "u"})
+	if !home {
+		t.Fatal("the person's answer names a home page")
 	}
-	// No page of the nav is in the set: the shell stops at the unknown widget and
-	// no home page is read from a nav not known to be one.
-	l1646Same(t, l1646Names(units), l1646Shell)
-	if home {
-		t.Fatal("no home page can be derived from a widget not known to declare nav items")
-	}
+	l1646Same(t, l1646Names(units), append(append([]string{}, l1646Shell...), "pb", "pb1", "pb2"))
 }
 
 func TestU1_1646_AWidgetThatWasResolvedIsKnown_EvenWithNoNavItems(t *testing.T) {

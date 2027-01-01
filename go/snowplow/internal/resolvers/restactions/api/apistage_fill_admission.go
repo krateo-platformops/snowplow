@@ -380,7 +380,7 @@ func (g *contentFillGate) admit(ctx context.Context, t *fillTicket, gvr string, 
 	t.queued = true
 	g.queue[t] = struct{}{}
 	contentFillAdmissionQueued[t.class].Add(1)
-	for {
+	for told := false; ; {
 		if t.admitted {
 			// A bypass participant joined and promoted this flight.
 			break
@@ -390,6 +390,10 @@ func (g *contentFillGate) admit(ctx context.Context, t *fillTicket, gvr string, 
 		if (unlimited || g.inFlightCount == 0 || fits) && g.bestLocked(t) {
 			g.accountLocked(t)
 			break
+		}
+		if !told { // a person who waits for what this fill is part of goes on (#1646)
+			told = true
+			defer cache.NoteComputationParked(ctx)()
 		}
 		g.waitLocked(ctx)
 		if !t.admitted && ctx.Err() != nil {
@@ -406,6 +410,19 @@ func (g *contentFillGate) admit(ctx context.Context, t *fillTicket, gvr string, 
 	recordContentFillAdmissionWait(class, time.Since(t0).Milliseconds())
 	t.liveAtAdm = cache.AdmissionLiveHeapSample()
 	return nil
+}
+
+// noteJoined is told that the resolve under ctx waits for t's flight, which somebody else
+// leads. If the flight isn't admitted, and only background work waits for it, that resolve
+// queues for memory too (cache.NoteComputationParked, #1646). What it returns is called when
+// the wait ends.
+func (g *contentFillGate) noteJoined(ctx context.Context, t *fillTicket) (goesOn func()) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if t == nil || t.admitted || bypassesCap(t.class) {
+		return func() {}
+	}
+	return cache.NoteComputationParked(ctx)
 }
 
 // reconcile replaces an admitted flight's predicted weight with the exact one,

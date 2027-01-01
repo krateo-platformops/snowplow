@@ -545,7 +545,7 @@ func Phase1Warmup(ctx context.Context, rc *rest.Config, authnNS string) error {
 			registerHarvesterGoneForgetHook(deps)
 
 			// #1646 — the first-login lane: a new identity class's landing page
-			// is built at sign-in by its own bounded worker, outside the
+			// is built from the sign-in on, in its own bounded slots, outside the
 			// fleet-wide prewarm queue. Subscribed here, beside the engine, with
 			// the same process-lifetime ctx.
 			startFirstLoginLane(processCtx, deps)

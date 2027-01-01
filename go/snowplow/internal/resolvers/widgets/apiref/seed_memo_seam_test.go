@@ -35,6 +35,10 @@ import (
 // That property moved to dispatchers/issue598_refresh_memo_test.go ARM1, which
 // drives resolveAndPopulateL1 itself — because a test that builds its own ctx
 // cannot see a change to the real builder.
+//
+// #1646: a /call can use the answers of a cache.FirstLoginShare, the memory of the one
+// person whose first page is being prepared. first_login_share_test.go says when; a
+// SeedResolveMemo still never reaches a /call.
 func TestSeedMemo_NotConsultedOffSeedPath(t *testing.T) {
 	cacheOn(t)
 

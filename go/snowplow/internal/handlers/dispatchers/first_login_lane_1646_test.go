@@ -88,7 +88,7 @@ func l1646Setup(t *testing.T, users ...string) *l1646Env {
 	env.deps.navHarv = env.nav
 	// Every class's nav resolves to the standard menu: page b is home.
 	l1646StubMenu(t, func(cache.LearnedIdentity) (map[string]any, error) { return l1646StdMenu(), nil })
-	env.landing, _, _ = landingSetFor(context.Background(), env.deps, cache.LearnedIdentity{Username: "newbie"})
+	env.landing, _ = landingSetFor(context.Background(), env.deps, cache.LearnedIdentity{Username: "newbie"})
 	env.widgets = env.landing
 
 	resetBuildFlightForTest()
@@ -295,27 +295,30 @@ func TestL1646_TheLaneBuildsTheLoggedInClassesOwnHomePage(t *testing.T) {
 	_ = pb
 }
 
-func TestL1646_AnUnknownNavBoundary_BuildsWhatIsKnown_CountsIt_AndHandsTheClassBack(t *testing.T) {
+// The walk never resolved the nav (its first resolve failed). The lane reads the person's
+// own answer, so it builds the whole landing set all the same.
+func TestL1646_ANavTheWalkNeverResolved_TheLaneCompletesFromThePersonsAnswer(t *testing.T) {
 	env := l1646Setup(t, "newbie")
-	// The walk never resolved the nav (its first resolve failed): the boundary is unknown.
 	env.nav = l1646DeclaredOpt(l1646Id, l1646Opt{unknownNav: true})
 	env.deps.navHarv = env.nav
 	env.lane.deps = env.deps
 	l1646Login(t, env, "newbie")
 	key := cache.LearnedClassKey("newbie", []string{l262Group})
-	l1646WaitFor(t, "the lane to hand the class back", func() bool { return laneHandedBack.Load() == 1 })
-	if laneNavUnknown.Load() != 1 || laneCompleted.Load() != 0 {
-		t.Fatalf("nav_boundary_unknown=%d completed=%d", laneNavUnknown.Load(), laneCompleted.Load())
+	l1646WaitFor(t, "the lane to complete the class", func() bool { return laneCompleted.Load() == 1 })
+	if laneNavUnknown.Load() != 1 {
+		t.Fatalf("nav_boundary_unknown=%d: the reservation of this sign-in misses what is below the nav", laneNavUnknown.Load())
 	}
-	// What is known was built: the shell up to the unknown widget, no page of the nav.
-	if got := laneUnits.Load(); got != uint64(len(l1646Shell)) {
-		t.Fatalf("the lane built %d units, want the %d of the known shell", got, len(l1646Shell))
+	if laneHandedBack.Load() != 0 || laneHomeUnresolved.Load() != 0 {
+		t.Fatalf("handed_back=%d home_unresolved=%d, want 0/0", laneHandedBack.Load(), laneHomeUnresolved.Load())
+	}
+	if got := laneUnits.Load(); got != uint64(len(env.landing)) {
+		t.Fatalf("the lane built %d units, want the %d of the landing set", got, len(env.landing))
 	}
 	if cache.FirstLoginLaneOwns(key) {
-		t.Fatal("the class must be handed back to the engine")
+		t.Fatal("the class must be released to the engine")
 	}
 	if _, ok := cache.DrainPendingLearnedClasses()[key]; !ok {
-		t.Fatal("the class must be pending for the engine")
+		t.Fatal("the class must be pending for the engine: the rest of it is the engine's")
 	}
 }
 
@@ -417,10 +420,12 @@ func TestL1646_BurstOfNewIdentities_AdmissionAndWidthHold_OverflowGoesToTheEngin
 	if got := laneRejected.Load(); got != n-fits {
 		t.Fatalf("rejected=%d, want %d", got, n-fits)
 	}
-	l1646WaitFor(t, "two workers running", func() bool { return running.Load() == 2 })
+	l1646WaitFor(t, "two builds running", func() bool { return running.Load() == 2 })
 	env.lane.mu.Lock()
-	if env.lane.workers > 2 || env.lane.reserved > int(fits*units) {
-		t.Fatalf("workers=%d reserved=%d beyond width 2 / admitted %d units", env.lane.workers, env.lane.reserved, fits*units)
+	// Every admitted class is worked on at once; the width bounds what they build.
+	if env.lane.workers != fits || env.lane.unitsInFlight > 2 || env.lane.reserved > int(fits*units) {
+		t.Fatalf("workers=%d units_in_flight=%d reserved=%d, want %d, at most the width 2, at most the admitted %d units",
+			env.lane.workers, env.lane.unitsInFlight, env.lane.reserved, fits, fits*units)
 	}
 	env.lane.mu.Unlock()
 	owned := 0
@@ -484,8 +489,9 @@ func TestL1646_AFailedClassIsHandedBackToTheEngine_NothingLost(t *testing.T) {
 	var calls atomic.Int64
 	prevBuild := laneBuildFn
 	laneBuildFn = func(ctx context.Context, d rePrewarmDeps, req reseedRequest) error {
-		if calls.Add(1) == 2 {
-			return context.DeadlineExceeded // the second unit fails
+		calls.Add(1)
+		if req.isWidget && req.widget.Name == "chip" {
+			return context.DeadlineExceeded // one unit fails
 		}
 		return prevBuild(ctx, d, req)
 	}

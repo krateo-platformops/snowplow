@@ -83,10 +83,11 @@ func (g *l1718Gates) stub(ctx context.Context, o widgets.ResolveOptions) (*widge
 		g.mu.Unlock()
 		sink.Bump() // the resolve touched an external endpoint: the Put gate declines the cell
 	}
-	if name == "nav" {
+	u := navWidgetEntry{GVR: h1WidgetGVR, Namespace: o.In.GetNamespace(), Name: name}
+	if l1646IsMenu(g.env.nav, u) {
 		return &unstructured.Unstructured{Object: l1646StdMenu()}, nil
 	}
-	return h1WidgetUnstructured(map[string]any{}), nil
+	return &unstructured.Unstructured{Object: l1646AnswerOf(g.env.nav, u)}, nil
 }
 
 func (g *l1718Gates) waitEntered(t *testing.T, name string) {
@@ -104,14 +105,14 @@ func (g *l1718Gates) waitEntered(t *testing.T, name string) {
 	}
 }
 
-// l1718Setup is the lane harness with the REAL Nav path (the Menu is built as a
-// claimed unit and read back from its cell) and a gated resolver.
+// l1718Setup is the lane harness with the REAL way to an answer (what the unit's build
+// resolved, else its cell) and a gated resolver.
 func l1718Setup(t *testing.T) (*l1646Env, *l1718Gates) {
 	t.Helper()
 	env := l1646Setup(t, "newbie")
-	prevMenu := laneMenuObjectFn
-	laneMenuObjectFn = laneMenuFromCell
-	t.Cleanup(func() { laneMenuObjectFn = prevMenu })
+	prevMenu := laneAnswerFn
+	laneAnswerFn = laneAnswerOf
+	t.Cleanup(func() { laneAnswerFn = prevMenu })
 	cache.ResetFirstLoginLaneStatsForTest()
 	t.Cleanup(cache.ResetFirstLoginLaneStatsForTest)
 	g := &l1718Gates{env: env, gate: map[string]chan struct{}{}, failOne: map[string]bool{}, declineOne: map[string]bool{}, entered: make(chan string, 4096)}
@@ -217,7 +218,7 @@ func l1718Stats() cache.FirstLoginLaneStats { return cache.FirstLoginLaneStatsSn
 // ── C1 ───────────────────────────────────────────────────────────────────────
 
 func TestL1718_ACallAtEachLaneStage_IsServedOnce_NeverColdWhileAClaimExists_NeverHangs(t *testing.T) {
-	// the Nav seam: parks the lane after the shell is claimed, before the Nav.
+	// the Nav seam: parks the lane after the Nav is claimed, before its build.
 	type stage struct {
 		name   string
 		target string
@@ -230,8 +231,8 @@ func TestL1718_ACallAtEachLaneStage_IsServedOnce_NeverColdWhileAClaimExists_Neve
 	stages := []stage{
 		{name: "before_nav", target: "nav", holdSeam: true, wantServed: "promoted"},
 		{name: "during_nav", target: "nav", holdName: "nav", wantServed: "joined"},
-		{name: "during_earlier_unit", target: "chip", holdName: "ishell", oneAtATime: true, wantServed: "promoted"},
-		{name: "during_earlier_unit_home_page", target: "pb2", holdName: "ishell", oneAtATime: true, wantServed: "promoted"},
+		{name: "during_earlier_unit", target: "switcher", holdName: "chip", oneAtATime: true, wantServed: "promoted"},
+		{name: "during_earlier_unit_home_page", target: "pb2", holdName: "pb1", oneAtATime: true, wantServed: "promoted"},
 		{name: "during_own_unit", target: "chip", holdName: "chip", wantServed: "joined"},
 		{name: "after", target: "chip", wantServed: "hit"},
 	}
@@ -244,8 +245,7 @@ func TestL1718_ACallAtEachLaneStage_IsServedOnce_NeverColdWhileAClaimExists_Neve
 			seam := make(chan struct{})
 			seamIn := make(chan struct{}, 1)
 			if st.holdSeam {
-				// #1849: the lane dispatches the Nav itself, beside the landing-set
-				// derivation, so "before the Nav" is the Nav's own build parked
+				// "Before the Nav" is the Nav's own build parked
 				// before it starts (its claim unstarted).
 				l1849ParkUnitBuild(t, "nav", seamIn, seam)
 			}
@@ -435,12 +435,12 @@ func TestL1718_AFailedUnitAndAPanickingUnit_ReleaseEveryClaim(t *testing.T) {
 func TestL1718_DemandPromotion_BuildsTheKeyOnce(t *testing.T) {
 	env, g := l1718Setup(t)
 	l1849OneUnitAtATime(env)
-	hold := g.hold("ishell") // the lane sits in an earlier unit
-	chipGate := g.hold("chip")
-	target := l1718Unit(t, env, "chip")
+	hold := g.hold("chip") // the lane sits in an earlier unit
+	targetGate := g.hold("switcher")
+	target := l1718Unit(t, env, "switcher")
 	key := l1718KeyOf(t, target)
 	l1646Login(t, env, "newbie")
-	g.waitEntered(t, "ishell")
+	g.waitEntered(t, "chip")
 	l1718WaitClaim(t, key)
 
 	const n = 5
@@ -448,19 +448,19 @@ func TestL1718_DemandPromotion_BuildsTheKeyOnce(t *testing.T) {
 	for i := 0; i < n; i++ {
 		dones = append(dones, l1718Async(env, l1718Ctx(), target))
 	}
-	g.waitEntered(t, "chip") // the ONE promoter is resolving
+	g.waitEntered(t, "switcher") // the ONE promoter is resolving
 	l1646WaitFor(t, "the others to wait on the promoter", func() bool { return buildJoinWaiting.Load() == n-1 })
-	if got := env.resolvesOf("chip"); got != 1 {
+	if got := env.resolvesOf("switcher"); got != 1 {
 		t.Fatalf("%d concurrent /calls for one claimed key resolved it %d times", n, got)
 	}
-	close(chipGate)
+	close(targetGate)
 	for _, d := range dones {
 		l1718Recv(t, "demand /call", d)
 	}
 	close(hold)
 	l1646WaitFor(t, "the lane to complete", func() bool { return laneCompleted.Load() == 1 })
-	if got := env.resolvesOf("chip"); got != 1 {
-		t.Fatalf("chip resolved %d times: the lane built the key the customer had taken over", got)
+	if got := env.resolvesOf("switcher"); got != 1 {
+		t.Fatalf("switcher resolved %d times: the lane built the key the customer had taken over", got)
 	}
 	s := l1718Stats()
 	if s.CallPromoted != 1 || s.UnitsPromoted != 1 || s.CallJoinedClaim != n-1 {
@@ -532,17 +532,17 @@ func TestL1718_TheCountersMoveAsSpecified(t *testing.T) {
 	if s := l1718Stats(); s.RejectedNotReady != 1 {
 		t.Fatalf("rejected_not_ready=%d", s.RejectedNotReady)
 	}
-	hold := g.hold("ishell")
+	hold := g.hold("chip")
 	l1646Login(t, env, "newbie")
-	g.waitEntered(t, "ishell")
+	g.waitEntered(t, "chip")
 	id, _ := learnedIdentityFor(t, env)
 	env.lane.onFirstLogin(id)
 	if s := l1718Stats(); s.RejectedDuplicate != 1 {
 		t.Fatalf("rejected_duplicate=%d", s.RejectedDuplicate)
 	}
-	chip := l1718Unit(t, env, "chip")
-	l1718WaitClaim(t, l1718KeyOf(t, chip))
-	l1718Recv(t, "promoting /call", l1718Async(env, l1718Ctx(), chip))
+	switcher := l1718Unit(t, env, "switcher")
+	l1718WaitClaim(t, l1718KeyOf(t, switcher))
+	l1718Recv(t, "promoting /call", l1718Async(env, l1718Ctx(), switcher))
 	close(hold)
 	l1646WaitFor(t, "the lane to complete", func() bool { return laneCompleted.Load() == 1 })
 	s := l1718Stats()
@@ -577,23 +577,23 @@ func TestL1718_APromotedClaimEndsWithItsRequest_EvenOnAHit_NoLaterWaiterHangs(t 
 	env.lane.ready = func() bool { return false } // the hook leaves the class to this test
 	l1646Login(t, env, "newbie")
 	id, _ := learnedIdentityFor(t, env)
-	chip := l1718Unit(t, env, "chip")
-	key := l1718KeyOf(t, chip)
+	switcher := l1718Unit(t, env, "switcher")
+	key := l1718KeyOf(t, switcher)
 	// another class already stored the shared cell: the claim will sit on a live cell
-	if err := laneBuildFn(context.Background(), env.deps, reseedRequest{identity: mustTarget(t, id, chip), isWidget: true, widget: chip}); err != nil {
+	if err := laneBuildFn(context.Background(), env.deps, reseedRequest{identity: mustTarget(t, id, switcher), isWidget: true, widget: switcher}); err != nil {
 		t.Fatal(err)
 	}
-	if _, h := l1646Key(t, l1718Ctx(), chip); h == nil {
+	if _, h := l1646Key(t, l1718Ctx(), switcher); h == nil {
 		t.Fatal("PRECONDITION")
 	} else if _, ok := h.GetNoTouch(key); !ok {
 		t.Fatal("PRECONDITION: the cell is live")
 	}
-	hold := g.hold("ishell")
+	hold := g.hold("chip")
 	go env.lane.run(&laneJob{id: id, key: id.Key(), enqueued: time.Now()})
-	g.waitEntered(t, "ishell")
+	g.waitEntered(t, "chip")
 	f := l1718WaitClaim(t, key)
 	// the first /call takes the claim over and then HITS: it never reaches the build step
-	l1718Recv(t, "promoting hit", l1718Async(env, l1718Ctx(), chip))
+	l1718Recv(t, "promoting hit", l1718Async(env, l1718Ctx(), switcher))
 	if f.state.Load() != flightPromoted {
 		t.Fatalf("PRECONDITION: the claim should have been promoted, state=%d", f.state.Load())
 	}
@@ -601,11 +601,11 @@ func TestL1718_APromotedClaimEndsWithItsRequest_EvenOnAHit_NoLaterWaiterHangs(t 
 		t.Fatal("a promoted claim outlived the request that took it over")
 	}
 	// a second /call must not wait on it
-	l1718Recv(t, "later /call", l1718Async(env, l1718Ctx(), chip))
+	l1718Recv(t, "later /call", l1718Async(env, l1718Ctx(), switcher))
 	close(hold)
 	l1646WaitFor(t, "the lane to complete", func() bool { return laneCompleted.Load() == 1 })
-	if got := env.resolvesOf("chip"); got != 1 {
-		t.Fatalf("chip resolved %d times: the live cell must be served, not rebuilt", got)
+	if got := env.resolvesOf("switcher"); got != 1 {
+		t.Fatalf("switcher resolved %d times: the live cell must be served, not rebuilt", got)
 	}
 }
 
@@ -632,21 +632,21 @@ func TestL1718_AUnitParkedOnTheAdmissionGate_IsPromotable_AndSkipsWhenItGetsThro
 	}
 	t.Cleanup(release)
 
-	nav := l1718Unit(t, env, "nav")
-	key := l1718KeyOf(t, nav)
+	frame := l1718Unit(t, env, "ishell")
+	key := l1718KeyOf(t, frame)
 	l1646Login(t, env, "newbie")
 	f := l1718WaitClaim(t, key)
-	// the lane parks on the gate with the Nav's claim UNSTARTED
+	// the lane parks on the gate with the frame's claim UNSTARTED
 	l1646WaitFor(t, "the lane to park on the gate", func() bool { return l1718GateWaiters() > 0 })
 	if f.state.Load() != flightClaimed {
 		t.Fatalf("a unit parked on the gate must hold an UNSTARTED claim, state=%d", f.state.Load())
 	}
-	l1718Recv(t, "promoting /call", l1718Async(env, l1718Ctx(), nav)) // not behind the gate
+	l1718Recv(t, "promoting /call", l1718Async(env, l1718Ctx(), frame)) // not behind the gate
 	release()
 	l1646WaitFor(t, "the lane to complete", func() bool { return laneCompleted.Load() == 1 })
 	_ = g
-	if got := env.resolvesOf("nav"); got != 1 {
-		t.Fatalf("the Nav was resolved %d times: the parked lane built what the customer had taken over", got)
+	if got := env.resolvesOf("ishell"); got != 1 {
+		t.Fatalf("the frame was resolved %d times: the parked lane built what the customer had taken over", got)
 	}
 }
 

@@ -20,7 +20,7 @@ package dispatchers
 //
 // Everything below the resolver edge is real: the RBAC and Secrets informers,
 // the learned registry and its first-login hook, the binding index, the lane,
-// the Nav built as a unit and read back from its cell (laneMenuFromCell), the
+// the Nav built as a unit and read back from its cell (laneAnswerOf), the
 // widget seed with its key derivation, liveness skip and Put.
 
 import (
@@ -83,9 +83,9 @@ func TestR1_1851_ASecondClassWithTheSameSignature_IsBuiltUnderItsOwnIdentity(t *
 	w.Object["spec"] = map[string]any{"identityContext": []any{"username"}}
 	putLive(h1WidgetGVR, w)
 	// The Nav is built as a unit and read back from its cell (production).
-	prevMenu := laneMenuObjectFn
-	laneMenuObjectFn = laneMenuFromCell
-	t.Cleanup(func() { laneMenuObjectFn = prevMenu })
+	prevMenu := laneAnswerFn
+	laneAnswerFn = laneAnswerOf
+	t.Cleanup(func() { laneAnswerFn = prevMenu })
 	resetBuildFlightForTest()
 	t.Cleanup(resetBuildFlightForTest)
 	resetFirstLoginLaneMetricsForTest()
@@ -97,10 +97,11 @@ func TestR1_1851_ASecondClassWithTheSameSignature_IsBuiltUnderItsOwnIdentity(t *
 			user = ui.Username
 		}
 		res.add(user, o.In.GetName())
+		u := navWidgetEntry{GVR: h1WidgetGVR, Namespace: h1NS, Name: o.In.GetName()}
 		if o.In.GetName() == l1646Menu {
 			return &unstructured.Unstructured{Object: l1646StdMenu()}, nil
 		}
-		return h1WidgetUnstructured(map[string]any{}), nil
+		return &unstructured.Unstructured{Object: l1646AnswerOf(env.nav, u)}, nil
 	}))
 	lctx, lcancel := context.WithCancel(context.Background())
 	t.Cleanup(func() {
@@ -136,7 +137,7 @@ func TestR1_1851_ASecondClassWithTheSameSignature_IsBuiltUnderItsOwnIdentity(t *
 		t.Fatalf("PRECONDITION: alice's class completes (completed=%d handed_back=%d home_unresolved=%d)",
 			laneCompleted.Load(), laneHandedBack.Load(), laneHomeUnresolved.Load())
 	}
-	landing, home, _ := landingSetFor(context.Background(), env.deps, cache.LearnedIdentity{Username: alice, Groups: groups})
+	landing, home := landingSetFor(context.Background(), env.deps, cache.LearnedIdentity{Username: alice, Groups: groups})
 	if !home || len(landing) == 0 {
 		t.Fatal("PRECONDITION: alice's landing set has a home page")
 	}
@@ -168,12 +169,12 @@ func TestR1_1851_ASecondClassWithTheSameSignature_IsBuiltUnderItsOwnIdentity(t *
 	for _, v := range bobRes {
 		total += v
 	}
-	t.Logf("lane after bob: started=%d completed=%d handed_back=%d home_unresolved=%d nav_unknown=%d; resolves(bob)=%d over %d widgets",
-		laneStarted.Load(), laneCompleted.Load(), laneHandedBack.Load(), laneHomeUnresolved.Load(), laneNavUnknown.Load(),
+	t.Logf("lane after bob: started=%d completed=%d handed_back=%d home_unresolved=%d; resolves(bob)=%d over %d widgets",
+		laneStarted.Load(), laneCompleted.Load(), laneHandedBack.Load(), laneHomeUnresolved.Load(),
 		total, len(bobRes))
-	if laneCompleted.Load() != 2 || laneHandedBack.Load() != 0 || laneHomeUnresolved.Load() != 0 || laneNavUnknown.Load() != 0 {
-		t.Fatalf("bob's class: completed=%d handed_back=%d home_unresolved=%d nav_unknown=%d, want 2/0/0/0",
-			laneCompleted.Load(), laneHandedBack.Load(), laneHomeUnresolved.Load(), laneNavUnknown.Load())
+	if laneCompleted.Load() != 2 || laneHandedBack.Load() != 0 || laneHomeUnresolved.Load() != 0 {
+		t.Fatalf("bob's class: completed=%d handed_back=%d home_unresolved=%d, want 2/0/0",
+			laneCompleted.Load(), laneHandedBack.Load(), laneHomeUnresolved.Load())
 	}
 	// Cells keyed by the signature are not rebuilt; the user-folded one is.
 	if len(bobRes) != 1 || bobRes[perUser] != 1 {

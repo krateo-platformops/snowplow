@@ -4,8 +4,8 @@ package dispatchers
 // class's landing units concurrently, up to the lane's width (the existing
 // bound, now counted in units lane-wide), and #1718's claims hold unchanged.
 //
-//	U1  every landing unit of one class is in flight at once (width >= units):
-//	    the shell's beside the Nav, the home page's once the Nav is known
+//	U1  everything the answers have named is in flight at once (width >= units):
+//	    the frame's leaves beside the home page's
 //	U2  the width bounds the units in flight, and is reached (1 and 3)
 //	U3  the width is lane-wide across jobs; slots are first come, first served;
 //	    a waiter leaves on ctx
@@ -18,10 +18,10 @@ package dispatchers
 //	    claim, flight or slot is left
 //	U7  a newer class's Nav is granted after exactly the older waiters queued
 //	    ahead of it, one slot freed at a time (no starvation, no barging)
-//	U8  every resolve the lane starts holds a slot: the Nav's fallback direct
-//	    resolve included, the resolves in flight never exceed the width
-//	U9  the Nav is the first unit built, every time (registered before the
-//	    derivation can ask for it)
+//	U8  every resolve the lane starts holds a slot: the direct resolve of a unit
+//	    whose build left no answer included, never more in flight than the width
+//	U9  the frame is the first unit built, and every unit comes after the one
+//	    whose answer names it
 //	U10 a RESTAction child (#1850) listed twice in one job is built once
 //
 // U1, U2 (width 3), U4, U5 and U6 fail on a lane that builds a class's units one
@@ -40,7 +40,10 @@ import (
 
 // l1849OneUnitAtATime pins the lane's width at one: a unit behind a held one
 // waits for the slot with its claim unstarted (the arms whose premise is a lane
-// parked behind an EARLIER unit).
+// parked behind an EARLIER unit). Earlier and later must be named by ONE answer,
+// in that order, as ctx names chip and switcher: they are claimed together and
+// built in turn. Of two branches (nav below sider, chip below ctx) either can be
+// first, because the two answers are read at the same time.
 func l1849OneUnitAtATime(env *l1646Env) { env.lane.widthF = func() int { return 1 } }
 
 // l1849ParkUnitBuild parks the lane's build of the named unit before it starts
@@ -64,22 +67,6 @@ func l1849ParkUnitBuild(t *testing.T, name string, in chan<- struct{}, release <
 	t.Cleanup(func() { laneBuildFn = prev })
 }
 
-func l1849Names(env *l1646Env, skip ...string) []string {
-	var out []string
-	for _, e := range env.landing {
-		keep := true
-		for _, s := range skip {
-			if e.Name == s {
-				keep = false
-			}
-		}
-		if keep {
-			out = append(out, e.Name)
-		}
-	}
-	return out
-}
-
 func l1849LaneSlots(env *l1646Env) int {
 	env.lane.mu.Lock()
 	defer env.lane.mu.Unlock()
@@ -97,18 +84,18 @@ func l1849LaneIdle(t *testing.T, env *l1646Env) {
 
 // ── U1 ───────────────────────────────────────────────────────────────────────
 
-func TestL1849_U1_EveryLandingUnitOfAClass_IsInFlightAtOnce(t *testing.T) {
+func TestL1849_U1_EverythingTheAnswersHaveNamed_IsInFlightAtOnce(t *testing.T) {
 	env, g := l1718Setup(t)
 	n := len(env.landing)
 	env.lane.widthF = func() int { return n } // the width admits the whole landing set
-	held := l1849Names(env, "nav")            // the Nav resolves: the home page is known
+	held := []string{"chip", "switcher", "pb1", "pb2"}
 	gates := map[string]chan struct{}{}
 	for _, name := range held {
 		gates[name] = g.hold(name)
 	}
 	l1646Login(t, env, "newbie")
 
-	l1646WaitFor(t, "every held landing unit (shell AND home page) to be resolving at once", func() bool {
+	l1646WaitFor(t, "every held unit (of the frame AND of the home page) to be resolving at once", func() bool {
 		for _, name := range held {
 			if env.resolvesOf(name) != 1 {
 				return false
@@ -159,10 +146,14 @@ func TestL1849_U2_TheWidthBoundsTheUnitsInFlight_AndIsReached(t *testing.T) {
 					}
 				}
 				defer inflight.Add(-1)
-				select {
-				case <-release:
-				case <-ctx.Done():
-					return ctx.Err()
+				switch req.widget.Name {
+				case "ishell", "sider", "ctx": // their answers name the units that fill the width
+				default:
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
 				}
 				return prev(ctx, d, req)
 			}
@@ -174,8 +165,7 @@ func TestL1849_U2_TheWidthBoundsTheUnitsInFlight_AndIsReached(t *testing.T) {
 			if p := peak.Load(); p != int64(width) {
 				t.Fatalf("peak units in flight=%d, want exactly the width %d", p, width)
 			}
-			// One build per unit per job: the landing-set derivation's Nav joins the
-			// Nav's run, it is not built a second time.
+			// One build per unit per job, however many answers name it.
 			if got := calls.Load(); got != int64(len(env.landing)) {
 				t.Fatalf("builds=%d, want one per landing unit (%d)", got, len(env.landing))
 			}
@@ -299,18 +289,18 @@ func TestL1849_U3_TheSlotsAreLaneWide_AcrossJobs_FirstComeFirstServed_AWaiterLea
 func TestL1849_U4_UnderConcurrency_ACallJoinsAStartedUnit_TakesOverAWaitingOne(t *testing.T) {
 	env, g := l1718Setup(t)
 	env.lane.widthF = func() int { return 2 }
-	// The Nav runs first and resolves; then ishell and sider fill both slots and
-	// are held; ctx, chip, switcher wait for a slot with their claims unstarted.
-	ishell, sider := g.hold("ishell"), g.hold("sider")
+	// The frame is built; sider holds one slot, and once ctx has named chip and
+	// switcher, chip holds the other; switcher waits with its claim unstarted.
+	chip, sider := g.hold("chip"), g.hold("sider")
 	l1646Login(t, env, "newbie")
 	l1646WaitFor(t, "two units of one class resolving at once", func() bool {
-		return env.resolvesOf("ishell") == 1 && env.resolvesOf("sider") == 1
+		return env.resolvesOf("chip") == 1 && env.resolvesOf("sider") == 1
 	})
-	chip := l1718Unit(t, env, "chip")
-	l1718WaitClaim(t, l1718KeyOf(t, chip))
+	switcher := l1718Unit(t, env, "switcher")
+	l1718WaitClaim(t, l1718KeyOf(t, switcher))
 
 	// a /call for a unit still waiting for a slot takes it over, at once
-	l1718Recv(t, "promoting /call", l1718Async(env, l1718Ctx(), chip))
+	l1718Recv(t, "promoting /call", l1718Async(env, l1718Ctx(), switcher))
 	// a /call for a started unit joins it and does not resolve
 	joined := l1718Async(env, l1718Ctx(), l1718Unit(t, env, "sider"))
 	l1646WaitFor(t, "the /call to join the started unit", func() bool { return buildJoinWaiting.Load() == 1 })
@@ -319,12 +309,12 @@ func TestL1849_U4_UnderConcurrency_ACallJoinsAStartedUnit_TakesOverAWaitingOne(t
 	}
 	close(sider)
 	l1718Recv(t, "joined /call", joined)
-	close(ishell)
+	close(chip)
 	l1646WaitFor(t, "the lane to complete", func() bool { return laneCompleted.Load() == 1 })
 
 	l1718AtMostOnce(t, env)
-	if got := env.resolvesOf("chip"); got != 1 {
-		t.Fatalf("chip resolved %d times: the lane built the key the customer had taken over", got)
+	if got := env.resolvesOf("switcher"); got != 1 {
+		t.Fatalf("switcher resolved %d times: the lane built the key the customer had taken over", got)
 	}
 	s := l1718Stats()
 	if s.CallPromoted != 1 || s.CallJoinedClaim != 1 || s.UnitsPromoted != 1 {
@@ -341,24 +331,24 @@ func TestL1849_U4_UnderConcurrency_ACallJoinsAStartedUnit_TakesOverAWaitingOne(t
 
 func TestL1849_U5_ACutLaneWithSeveralUnitsInFlight_ReleasesEveryClaimSlotAndWaiter(t *testing.T) {
 	env, g := l1718Setup(t)
-	env.lane.widthF = func() int { return 3 }
+	env.lane.widthF = func() int { return 2 }
 	handed := make(chan struct{}, 1)
 	prevHB := laneHandBackFn
 	laneHandBackFn = func(k string) { prevHB(k); handed <- struct{}{} }
 	t.Cleanup(func() { laneHandBackFn = prevHB })
 	gates := map[string]chan struct{}{}
-	for _, name := range []string{"ishell", "sider", "ctx"} {
+	for _, name := range []string{"sider", "chip"} {
 		gates[name] = g.hold(name)
 	}
 	l1646Login(t, env, "newbie")
-	l1646WaitFor(t, "three units in flight", func() bool {
-		return env.resolvesOf("ishell") == 1 && env.resolvesOf("sider") == 1 && env.resolvesOf("ctx") == 1
+	l1646WaitFor(t, "two units in flight", func() bool {
+		return env.resolvesOf("sider") == 1 && env.resolvesOf("chip") == 1
 	})
-	// chip waits for a slot; a /call joins sider, which is in flight
+	// switcher waits for a slot; a /call joins sider, which is in flight
 	done := l1718Async(env, l1718Ctx(), l1718Unit(t, env, "sider"))
 	l1646WaitFor(t, "the /call to join", func() bool { return buildJoinWaiting.Load() == 1 })
 
-	env.cancel() // the lane is killed with three units in flight and three waiting
+	env.cancel() // the lane is killed with two units in flight and one waiting
 	select {
 	case <-handed:
 	case <-time.After(15 * time.Second):
@@ -374,7 +364,7 @@ func TestL1849_U5_ACutLaneWithSeveralUnitsInFlight_ReleasesEveryClaimSlotAndWait
 	l1718Recv(t, "released waiter", done)
 	l1849LaneIdle(t, env)
 	l1718NoLandingFlights(t, env)
-	l1718Recv(t, "later /call", l1718Async(env, l1718Ctx(), l1718Unit(t, env, "chip")))
+	l1718Recv(t, "later /call", l1718Async(env, l1718Ctx(), l1718Unit(t, env, "switcher")))
 }
 
 // ── U6 ───────────────────────────────────────────────────────────────────────
@@ -385,7 +375,7 @@ func TestL1849_U6_APanickingUnit_IsReRaisedOnTheJob_AfterEveryUnitEnded(t *testi
 	env.lane.ready = func() bool { return false } // the hook leaves the class to this test
 	l1646Login(t, env, "newbie")
 	id, _ := learnedIdentityFor(t, env)
-	ishell := g.hold("ishell") // a unit still in flight when chip panics
+	sider := g.hold("sider") // a unit still in flight when chip panics
 	var panicked atomic.Bool
 	prev := laneBuildFn
 	laneBuildFn = func(ctx context.Context, d rePrewarmDeps, req reseedRequest) error {
@@ -402,14 +392,14 @@ func TestL1849_U6_APanickingUnit_IsReRaisedOnTheJob_AfterEveryUnitEnded(t *testi
 		defer func() { done <- recover() }()
 		env.lane.run(&laneJob{id: id, key: id.Key(), enqueued: time.Now()})
 	}()
-	g.waitEntered(t, "ishell")
+	g.waitEntered(t, "sider")
 	l1646WaitFor(t, "chip to panic", panicked.Load)
 	select {
 	case v := <-done:
 		t.Fatalf("the job ended (%v) while a unit was still in flight", v)
 	default:
 	}
-	close(ishell)
+	close(sider)
 	select {
 	case v := <-done:
 		if v != "unit panicked" {
@@ -430,7 +420,7 @@ func TestL1849_U6b_AfterAUnitPanics_NoFurtherUnitIsDispatched(t *testing.T) {
 	env.lane.ready = func() bool { return false } // the hook leaves the class to this test
 	l1646Login(t, env, "newbie")
 	id, _ := learnedIdentityFor(t, env)
-	ishell := g.hold("ishell") // holds one slot while the other cycles: nav, sider, ctx, chip
+	sider := g.hold("sider") // holds one slot while the other cycles: the frame, ctx, chip
 	var mu sync.Mutex
 	builds := map[string]int{}
 	prev := laneBuildFn
@@ -450,7 +440,7 @@ func TestL1849_U6b_AfterAUnitPanics_NoFurtherUnitIsDispatched(t *testing.T) {
 		env.lane.run(&laneJob{id: id, key: id.Key(), enqueued: time.Now()})
 	}()
 	l1646WaitFor(t, "chip to panic", func() bool { mu.Lock(); defer mu.Unlock(); return builds["chip"] == 1 })
-	close(ishell)
+	close(sider)
 	select {
 	case v := <-done:
 		if v != "unit panicked" {
@@ -461,7 +451,7 @@ func TestL1849_U6b_AfterAUnitPanics_NoFurtherUnitIsDispatched(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	for _, n := range []string{"switcher", "pb", "pb1", "pb2"} {
+	for _, n := range []string{"switcher", "nav", "pb", "pb1", "pb2"} {
 		if builds[n] != 0 {
 			t.Fatalf("%s was dispatched after a unit panicked: builds=%v", n, builds)
 		}
@@ -631,12 +621,36 @@ func TestL1849_U8_EveryResolveTheLaneStartsHoldsASlot_TheFallbackNavResolveInclu
 		defer inflight.Add(-1)
 		return g.stub(ctx, o)
 	}))
-	// The fallback is a real resolve here (the harness stubs it with a canned Menu).
-	prevMenu := laneResolveMenuFn
-	laneResolveMenuFn = func(ctx context.Context, _ rePrewarmDeps, _ cache.LearnedIdentity, u navWidgetEntry) (map[string]any, error) {
-		// resolve only once ishell and sider are resolving: an unslotted fallback
-		// then overlaps both
-		for env.resolvesOf("ishell") == 0 || env.resolvesOf("sider") == 0 {
+	resolving := func(name string) bool { return env.resolvesOf(name) == 1 }
+	queued := func() int {
+		env.lane.mu.Lock()
+		defer env.lane.mu.Unlock()
+		return len(env.lane.unitWaiters)
+	}
+	// The Nav's unit ends without an answer and without a cell (as a skipped one can),
+	// so its answer needs a direct resolve. It ends only once chip holds the other slot
+	// and switcher waits for one: the slot it gives back is switcher's.
+	navIn := make(chan struct{})
+	prev := laneBuildFn
+	laneBuildFn = func(ctx context.Context, d rePrewarmDeps, req reseedRequest) error {
+		if req.widget.Name != "nav" {
+			return prev(ctx, d, req)
+		}
+		close(navIn)
+		for !(resolving("chip") && queued() == 1) {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			time.Sleep(time.Millisecond)
+		}
+		return nil
+	}
+	t.Cleanup(func() { laneBuildFn = prev })
+	// The direct resolve is a real one here (the harness stubs it with a canned answer).
+	// It starts once switcher is resolving: without a slot it overlaps both.
+	prevAnswer := laneResolveAnswerFn
+	laneResolveAnswerFn = func(ctx context.Context, _ rePrewarmDeps, _ cache.LearnedIdentity, u navWidgetEntry) (map[string]any, error) {
+		for !resolving("switcher") {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
@@ -648,29 +662,23 @@ func TestL1849_U8_EveryResolveTheLaneStartsHoldsASlot_TheFallbackNavResolveInclu
 		}
 		return res.Object, nil
 	}
-	t.Cleanup(func() { laneResolveMenuFn = prevMenu })
-	// The Nav's unit build fails once, so the derivation falls back to a direct
-	// resolve of the Nav, while ishell and sider hold both slots.
-	g.mu.Lock()
-	g.failOne["nav"] = true
-	g.mu.Unlock()
-	ishell, sider := g.hold("ishell"), g.hold("sider")
+	t.Cleanup(func() { laneResolveAnswerFn = prevAnswer })
+	ctxGate, chip, switcher := g.hold("ctx"), g.hold("chip"), g.hold("switcher")
 	l1646Login(t, env, "newbie")
-	l1646WaitFor(t, "ishell and sider to hold both slots", func() bool {
-		return env.resolvesOf("ishell") == 1 && env.resolvesOf("sider") == 1
-	})
-	// Either the fallback resolved beside them (no slot), or it queued for one.
-	l1646WaitFor(t, "the fallback resolve to run or to queue for a slot", func() bool {
-		env.lane.mu.Lock()
-		waiters := len(env.lane.unitWaiters)
-		env.lane.mu.Unlock()
-		return env.resolvesOf("nav") == 2 || waiters >= 2
-	})
-	close(ishell)
-	close(sider)
+	select {
+	case <-navIn: // the Nav has its slot; now ctx may name chip and switcher
+	case <-time.After(15 * time.Second):
+		t.Fatal("the Nav's build never began")
+	}
+	close(ctxGate)
+	l1646WaitFor(t, "chip and switcher to hold both slots", func() bool { return resolving("chip") && resolving("switcher") })
+	// Either the direct resolve ran beside them (no slot), or it queued for one.
+	l1646WaitFor(t, "the direct resolve to run or to queue for a slot", func() bool { return resolving("nav") || queued() == 1 })
+	close(chip)
+	close(switcher)
 	l1646WaitFor(t, "the lane to end", func() bool { return laneHandedBack.Load()+laneCompleted.Load() == 1 })
-	if got := env.resolvesOf("nav"); got != 2 {
-		t.Fatalf("PRECONDITION: the Nav resolved %d times, want its failed build and the fallback", got)
+	if !resolving("nav") {
+		t.Fatalf("PRECONDITION: the Nav resolved %d times, want its direct resolve only", env.resolvesOf("nav"))
 	}
 	if p := peak.Load(); p > width {
 		t.Fatalf("%d resolves ran at once, the lane's width is %d: a resolve the lane started held no slot", p, width)
@@ -680,43 +688,19 @@ func TestL1849_U8_EveryResolveTheLaneStartsHoldsASlot_TheFallbackNavResolveInclu
 
 // ── U9 ───────────────────────────────────────────────────────────────────────
 
-func TestL1849_U9_TheNavIsTheFirstUnitBuilt_EveryTime(t *testing.T) {
-	// The contract the order rests on: once the shell's dispatch is started,
-	// its units are registered, so the derivation's ask for the Nav JOINS the
-	// dispatcher's run (and waits behind it), never owns a second one that could
-	// queue for a slot after the dispatcher's next unit.
-	t.Run("registered_before_the_dispatch_returns", func(t *testing.T) {
-		for i := 0; i < 50; i++ {
-			l := &firstLoginLane{widthF: func() int { return 1 }}
-			ctx, cancel := context.WithCancel(context.Background())
-			if err := l.acquireUnit(ctx); err != nil { // the only slot is taken: the dispatcher waits
-				t.Fatal(err)
-			}
-			s := newLaneUnitSet(ctx, l, rePrewarmDeps{})
-			nav := reseedRequest{isWidget: true, widget: navWidgetEntry{Name: "nav"}}
-			s.startAsync(ctx, []reseedRequest{nav, {isWidget: true, widget: navWidgetEntry{Name: "ishell"}}})
-			r, owner := s.register(nav)
-			if owner {
-				s.unbuilt(r, context.Canceled) // end the run the test now owns
-			}
-			cancel()
-			l.releaseUnit()
-			s.drain()
-			if owner {
-				t.Fatalf("iteration %d: the Nav was not registered when the shell's dispatch returned: the derivation would build it on its own", i)
-			}
-		}
-	})
+func TestL1849_U9_TheFrameIsBuiltFirst_AndEveryUnitAfterTheOneThatNamesIt(t *testing.T) {
+	namedBy := map[string]string{"sider": "ishell", "ctx": "ishell", "nav": "sider", "chip": "ctx", "switcher": "ctx",
+		"pb": "nav", "pb1": "pb", "pb2": "pb"}
 	for i := 0; i < 20; i++ {
 		t.Run("iteration_"+itoaLine(i), func(t *testing.T) {
 			env, _ := l1718Setup(t)
 			l1849OneUnitAtATime(env)
 			var mu sync.Mutex
-			var order []string
+			at := map[string]int{}
 			prev := laneBuildFn
 			laneBuildFn = func(ctx context.Context, d rePrewarmDeps, req reseedRequest) error {
 				mu.Lock()
-				order = append(order, req.widget.Name)
+				at[req.widget.Name] = len(at) + 1
 				mu.Unlock()
 				return prev(ctx, d, req)
 			}
@@ -725,8 +709,13 @@ func TestL1849_U9_TheNavIsTheFirstUnitBuilt_EveryTime(t *testing.T) {
 			l1646WaitFor(t, "the lane to complete", func() bool { return laneCompleted.Load() == 1 })
 			mu.Lock()
 			defer mu.Unlock()
-			if order[0] != "nav" {
-				t.Fatalf("the first unit built was %q, want the Nav: %v", order[0], order)
+			if at["ishell"] != 1 || len(at) != len(namedBy)+1 {
+				t.Fatalf("the frame must be the first of %d units: %v", len(namedBy)+1, at)
+			}
+			for n, by := range namedBy {
+				if at[n] <= at[by] {
+					t.Fatalf("%s was built before %s, whose answer names it: %v", n, by, at)
+				}
 			}
 		})
 	}
@@ -735,7 +724,7 @@ func TestL1849_U9_TheNavIsTheFirstUnitBuilt_EveryTime(t *testing.T) {
 // ── U10 ──────────────────────────────────────────────────────────────────────
 
 // A RESTAction child (#1850) is a unit like a widget: listed twice in one job
-// (the shell's dispatch and the landing set's) it is built once; at another
+// (two answers name it) it is built once; at another
 // pagination it is another unit.
 func TestL1849_U10_ARESTActionChildListedTwiceInAJob_IsBuiltOnce(t *testing.T) {
 	l := &firstLoginLane{widthF: func() int { return 2 }}

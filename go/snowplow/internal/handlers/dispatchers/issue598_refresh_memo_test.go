@@ -59,6 +59,8 @@ func TestI598_Arm1_RefresherCtxCarriesTheMemo(t *testing.T) {
 }
 
 // ARM2 — the invariant this change must NOT cost: a /call ctx still has no memo.
+// (#1646: what a person's own /call may take from the first-login lane's job is another
+// type, cache.FirstLoginShare: first_login_share_test.go.)
 func TestI598_Arm2_CallPathStillHasNoMemo(t *testing.T) {
 	cacheOnForMemo(t)
 

@@ -37,6 +37,7 @@ func TestGate_FlagsRedFixture(t *testing.T) {
 		"R2 internal/app/sites.go:108": "address of an IdentityClass field",
 		"R3 internal/app/sites.go:113": "a second class derivation",
 		"R4 internal/app/sites.go:76":  "reuse key without the class (#432 shape)",
+		"R4 internal/app/sites.go:137": "the same in a second store with a method of the same name",
 		"R5 internal/cache/key.go:73":  "unregistered store",
 
 		// #180 — the SECOND dimension category. A scope dimension is a function of

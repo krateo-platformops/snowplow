@@ -88,3 +88,11 @@ func ComputeProjectionDigest(profile, domain any) string { return "d" }
 // only fabricate a scope. This is the exact mistake the second category exists
 // to make impossible.
 func ScopeClassOf(ui any) ScopeClass { return ScopeClass{Digest: ComputeProjectionDigest(ui, nil)} }
+
+type FirstLoginShare struct{}
+
+func (s *FirstLoginShare) Key(ns, name, user string, groups []string, class string) string {
+	return ns + name + user + class
+}
+
+func FirstLoginShareFromContext(ctx any) *FirstLoginShare { return nil }

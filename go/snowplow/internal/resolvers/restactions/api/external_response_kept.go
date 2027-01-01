@@ -483,8 +483,13 @@ type outsideNoticeKey struct{}
 
 // WithOutsideNotice has fn called when a resolve under ctx sends a request to a third
 // party: from then on its end depends on somebody else. signedIn: the request carries the
-// token of who asks, so its answer is for nobody else.
+// token of who asks, so its answer is for nobody else. A notice that ctx has already is
+// called too.
 func WithOutsideNotice(ctx context.Context, fn func(signedIn bool)) context.Context {
+	if outer, ok := ctx.Value(outsideNoticeKey{}).(func(bool)); ok {
+		inner := fn
+		fn = func(signedIn bool) { outer(signedIn); inner(signedIn) }
+	}
 	return context.WithValue(ctx, outsideNoticeKey{}, fn)
 }
 

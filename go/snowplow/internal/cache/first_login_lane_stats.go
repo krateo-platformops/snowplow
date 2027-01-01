@@ -14,6 +14,7 @@ import (
 	"expvar"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // FirstLoginLaneStats is the #1718 family (snowplow_first_login_lane).
@@ -28,6 +29,23 @@ type FirstLoginLaneStats struct {
 	CallJoinedClaim    uint64 `stat:"call_joined_claim_total" desc:"Customer /calls that waited on a claimed key the lane was building, then read the cell."`
 	CallPromoted       uint64 `stat:"call_promoted_total" desc:"Customer /calls that arrived for a claimed key the lane had not started and built it themselves."`
 	CallNoClaim        uint64 `stat:"call_no_claim_total" desc:"Customer /calls (that take part in single-flight) that found no claim on their key."`
+
+	SharedComputed         uint64 `stat:"shared_computed_total" desc:"RESTAction answers computed for a person while the lane works on them, by the lane or by one of the person's own /calls: each one that may be passed on is computed once, and once more if the lane queues for memory while the person asks."`
+	SharedWaited           uint64 `stat:"shared_waited_total" desc:"Waits for an answer that another part of the same person's first page, or another of their /calls, was computing. Counted when the wait ends, however it ends."`
+	SharedWaitMS           uint64 `stat:"shared_wait_ms_total" desc:"Milliseconds that the waits of shared_waited_total took together."`
+	SharedTakenOver        uint64 `stat:"shared_taken_over_total" desc:"RESTAction answers taken from another part of the same person's first page instead of computed."`
+	SharedRefusedOwnToken  uint64 `stat:"shared_refused_own_token_total" desc:"Computed answers not passed on: read with the token of who asks."`
+	SharedRefusedOutside   uint64 `stat:"shared_refused_outside_total" desc:"Computed answers not passed on: with data of a third party."`
+	SharedRefusedSecret    uint64 `stat:"shared_refused_secret_total" desc:"Computed answers not passed on: read from a Secret."`
+	SharedRefusedWrite     uint64 `stat:"shared_refused_write_total" desc:"Computed answers not passed on: the RESTAction writes."`
+	SharedRefusedIdentity  uint64 `stat:"shared_refused_identity_total" desc:"Computed answers not passed on: a nested widget shows who asks."`
+	SharedRefusedCircle    uint64 `stat:"shared_refused_circle_total" desc:"Computed answers not passed on, or not taken: a nested resolve in them stops, or would stop, because of the widget that asks."`
+	SharedRefusedFailed    uint64 `stat:"shared_refused_failed_total" desc:"Computed answers not passed on: a step failed, or it isn't known whether one did."`
+	SharedRefusedOld       uint64 `stat:"shared_refused_old_total" desc:"Computed answers not passed on: built from an answer known to be old."`
+	SharedRefusedUncertain uint64 `stat:"shared_refused_uncertain_total" desc:"Computed answers not passed on: the cluster's rights were not read completely."`
+	SharedRefusedChanged   uint64 `stat:"shared_refused_changed_total" desc:"Computed answers not passed on: something they were built from changed meanwhile."`
+	SharedRefusedRights    uint64 `stat:"shared_refused_rights_total" desc:"Computed answers not passed on: the person's rights changed meanwhile."`
+	SharedRefusedCut       uint64 `stat:"shared_refused_cut_total" desc:"Computations cut before their end: one of the parts that waited computes."`
 }
 
 // FirstLoginLaneCounter names one counter of the family.
@@ -44,13 +62,37 @@ const (
 	LaneCallJoinedClaim
 	LaneCallPromoted
 	LaneCallNoClaim
+	LaneSharedComputed
+	LaneSharedWaited
+	LaneSharedTakenOver
+	LaneSharedRefusedOwnToken
+	LaneSharedRefusedOutside
+	LaneSharedRefusedSecret
+	LaneSharedRefusedWrite
+	LaneSharedRefusedIdentity
+	LaneSharedRefusedCircle
+	LaneSharedRefusedFailed
+	LaneSharedRefusedOld
+	LaneSharedRefusedUncertain
+	LaneSharedRefusedChanged
+	LaneSharedRefusedRights
+	LaneSharedRefusedCut
 	laneCounterCount
 )
 
 var firstLoginLaneStats [laneCounterCount]atomic.Uint64
 
+// firstLoginSharedWait is the time, in nanoseconds, of the waits that LaneSharedWaited counts.
+var firstLoginSharedWait atomic.Int64
+
 // NoteFirstLoginLane counts one event.
 func NoteFirstLoginLane(c FirstLoginLaneCounter) { firstLoginLaneStats[c].Add(1) }
+
+// noteFirstLoginSharedWait counts one wait that has ended (ShareRun.Wait).
+func noteFirstLoginSharedWait(d time.Duration) {
+	NoteFirstLoginLane(LaneSharedWaited)
+	firstLoginSharedWait.Add(int64(d))
+}
 
 // FirstLoginLaneStatsSnapshot reads the family.
 func FirstLoginLaneStatsSnapshot() FirstLoginLaneStats {
@@ -66,6 +108,23 @@ func FirstLoginLaneStatsSnapshot() FirstLoginLaneStats {
 		CallJoinedClaim:    g(LaneCallJoinedClaim),
 		CallPromoted:       g(LaneCallPromoted),
 		CallNoClaim:        g(LaneCallNoClaim),
+
+		SharedComputed:         g(LaneSharedComputed),
+		SharedWaited:           g(LaneSharedWaited),
+		SharedWaitMS:           uint64(time.Duration(firstLoginSharedWait.Load()).Milliseconds()),
+		SharedTakenOver:        g(LaneSharedTakenOver),
+		SharedRefusedOwnToken:  g(LaneSharedRefusedOwnToken),
+		SharedRefusedOutside:   g(LaneSharedRefusedOutside),
+		SharedRefusedSecret:    g(LaneSharedRefusedSecret),
+		SharedRefusedWrite:     g(LaneSharedRefusedWrite),
+		SharedRefusedIdentity:  g(LaneSharedRefusedIdentity),
+		SharedRefusedCircle:    g(LaneSharedRefusedCircle),
+		SharedRefusedFailed:    g(LaneSharedRefusedFailed),
+		SharedRefusedOld:       g(LaneSharedRefusedOld),
+		SharedRefusedUncertain: g(LaneSharedRefusedUncertain),
+		SharedRefusedChanged:   g(LaneSharedRefusedChanged),
+		SharedRefusedRights:    g(LaneSharedRefusedRights),
+		SharedRefusedCut:       g(LaneSharedRefusedCut),
 	}
 }
 
@@ -77,6 +136,7 @@ func ResetFirstLoginLaneStatsForTest() {
 	for i := range firstLoginLaneStats {
 		firstLoginLaneStats[i].Store(0)
 	}
+	firstLoginSharedWait.Store(0)
 }
 
 var firstLoginLaneExpvarOnce sync.Once

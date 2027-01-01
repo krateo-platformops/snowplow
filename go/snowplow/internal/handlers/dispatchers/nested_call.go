@@ -186,6 +186,9 @@ func resolveNested(
 	// create an edgeless resident L1 cell (the serve-seam staleness concern
 	// C4 addresses cannot arise on this path). The real-recursion C4 confirm-arm
 	// is DEFERRED to its follow-up ticket; do not treat C4 as verified.
+	// #1646 — an answer that is computed for several widgets has to know what it resolved
+	// inside it, and whether one of them stopped it here.
+	cache.NoteNestedResolve(ctx, node)
 	if cache.NestedResolveAncestorPresent(ctx, node) {
 		log.Debug("nested resolve cycle-stop: node already an ancestor — returning raw CR",
 			slog.String("node", node),
@@ -209,6 +212,9 @@ func resolveNested(
 	// transitive data invalidation works (proposal §5).
 	innerCtx := cache.WithNestedResolveAncestor(
 		cache.WithNestedCallDepth(ctx, depth+1), node)
+	// #1646 — a resolve inside another one neither waits for an answer that somebody computes
+	// nor takes one: a circle of waits can't arise.
+	innerCtx = cache.WithoutFirstLoginShare(innerCtx)
 
 	// #1795 — select the arm by v1.RouteKey, the same decision the /call
 	// dispatcher makes. Widget kinds are served under their own plurals
