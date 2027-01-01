@@ -153,7 +153,6 @@ type budgetedAttempt struct {
 	mu        sync.Mutex
 	gotConn   bool
 	wrote     bool
-	cut       bool
 	timer     *time.Timer
 	// conn is the connection httptrace reported (GotConnInfo.Conn); nil for an
 	// attempt answered by a request already on the wire (#1320). #1509 reads
@@ -211,7 +210,6 @@ func (x *budgetedAttempt) cutConnectAt(at time.Time) {
 	x.timer = time.AfterFunc(d, func() {
 		x.mu.Lock()
 		cut := !x.gotConn
-		x.cut = cut
 		x.mu.Unlock()
 		if cut {
 			x.cancelCut(errConnectCut)
@@ -237,10 +235,18 @@ func (x *budgetedAttempt) connected() bool {
 	return x.gotConn
 }
 
-func (x *budgetedAttempt) wasCut() bool {
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	return x.cut
+// wasCut reports whether the connect cut is what ended the attempt: not when the
+// deadline or the caller leaving came first.
+func (x *budgetedAttempt) wasCut() bool { return context.Cause(x.ctx) == errConnectCut }
+
+// callerLeft is the error of ctx, the request's own context, when its caller left
+// before the page's deadline passed; nil otherwise. x's context keeps whichever
+// came first, so it is asked before end.
+func (x *budgetedAttempt) callerLeft(ctx context.Context) error {
+	if context.Cause(x.ctx) == pagebudget.ErrExhausted {
+		return nil
+	}
+	return pagebudget.CallerLeft(ctx)
 }
 
 // exhausted turns a failed attempt the budget's DEADLINE ended into its

@@ -42,6 +42,8 @@ type Answer struct {
 	// got one (0 = none did). Unlike code it survives the retry client turning
 	// a final 5xx into an error with no response.
 	lastStatus int
+	// callerLeft: the dial, or the read of its body, ended with a cancellation.
+	callerLeft bool
 }
 
 // attempted records the status line of one attempt. Nil-safe.
@@ -64,6 +66,17 @@ func (a *Answer) LastStatus() int {
 	}
 	return a.lastStatus
 }
+
+// endedWith records the error that ended the dial or the read of its body. Nil-safe.
+func (a *Answer) endedWith(err error) {
+	if a != nil {
+		a.callerLeft = errors.Is(err, context.Canceled)
+	}
+}
+
+// CallerLeft reports that a cancellation ended the dial, not the authority, the
+// page budget or the destination policy. Under a cancelled request: its caller left.
+func (a *Answer) CallerLeft() bool { return a != nil && a.callerLeft }
 
 type answerCtxKey struct{}
 
@@ -98,6 +111,7 @@ func (a *Answer) observe(resp *http.Response, err error) {
 	if a == nil {
 		return
 	}
+	a.endedWith(err)
 	if err == nil && resp != nil {
 		a.code, a.refusal = resp.StatusCode, ""
 		return

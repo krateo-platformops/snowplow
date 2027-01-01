@@ -129,7 +129,8 @@ func (d *DepTracker) recordsOf(l1Key string) int64 {
 // RecordOfStored records that l1Key's answer was read from the object (gvr, namespace,
 // name), or from the list if name is "". It is for whoever has just read or stored that
 // answer and records only then. Another write may have evicted the entry in between:
-// a record that is new is then released again, because no eviction would take it.
+// a record that is new, or went into a new edge set while the eviction took the old one,
+// is then released again, because no eviction would take it.
 func (d *DepTracker) RecordOfStored(ctx context.Context, l1Key string, gvr schema.GroupVersionResource, namespace, name string) {
 	if d == nil || Inert(ctx) {
 		return
