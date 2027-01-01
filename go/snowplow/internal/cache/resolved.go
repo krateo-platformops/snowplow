@@ -4137,7 +4137,7 @@ func (c *ResolvedCacheStore) reapPastMaxEntryAge() int {
 			if m.Tracked {
 				trackedResident++
 				if m.HasResolveStart && !proactiveRefreshDisabledForTest.Load() {
-					markProbes = append(markProbes, missedMarkProbe{key: m.KeyHash, seq: m.ResolveStartSeq})
+					markProbes = append(markProbes, missedMarkProbe{key: m.KeyHash, seq: m.ResolveStartSeq, class: m.CacheEntryClass})
 				}
 				continue
 			}
@@ -4309,10 +4309,12 @@ func (c *ResolvedCacheStore) reapPastMaxEntryAge() int {
 }
 
 // missedMarkProbe is one tracked cell's missed-mark question: did a dependency
-// move after the resolve that made its body began (seq).
+// move after the resolve that made its body began (seq). class is the cell's
+// CacheEntryClass, for the log line.
 type missedMarkProbe struct {
-	key string
-	seq uint64
+	key   string
+	seq   uint64
+	class string
 }
 
 // unreadSinceLastPut reports whether no customer read the cell since the Put
@@ -4353,21 +4355,62 @@ var (
 // judged by type events only (the marks of object events are filtered on purpose). The enqueue is the same
 // idempotent, deduplicated EnqueueRefresh the #316 pass uses, so the refresher's
 // customer yield, backoff and generation guard all apply. Runs outside c.mu.
+//
+// The pod works on while this runs, so p.seq is only a first look: the cell may
+// have been refreshed since the walk. THE ORDER IS THE POINT. An event finished
+// before finishedUpTo has made its marks, so an open window shows them. A window
+// that is closed again was closed after the refreshed body was stored, so the
+// stored resolve start, read last, is that body's. An event still in work is left
+// to the next pass: its marks are on their way.
 func (c *ResolvedCacheStore) healMissedMarks(probes []missedMarkProbe) {
 	if len(probes) == 0 {
 		return
 	}
 	d := Deps()
+	found, byClass := 0, map[string]int{}
 	for _, p := range probes {
 		if !d.keyDepsMovedSince(p.key, p.seq) {
 			continue
 		}
+		finished := depEventsInWork.finishedUpTo()
 		if missedMarkWindowOpen(p.key) {
+			continue
+		}
+		seq, ok := c.trackedResolveStart(p.key)
+		if !ok || !d.keyDepsMovedBetween(p.key, seq, finished) {
 			continue
 		}
 		missedMarkEnqueue(p.key)
 		c.missedMarkHealedTotal.Add(1)
+		found++
+		byClass[p.class]++
 	}
+	if found == 0 {
+		return
+	}
+	// log-ctx-waiver: worker: the store's periodic walk; the line is about the store since the last walk
+	slog.Warn("cache.missed_marks.healed",
+		slog.String("subsystem", "cache"),
+		slog.Int("found", found),
+		slog.Any("by_class", byClass),
+		slog.String("effect", "these answers were not told of a change of what they read; they are refreshed now"),
+	)
+}
+
+// trackedResolveStart is where the resolve of key's stored body began on the
+// dep-event sequence; false when the walk would not ask about the cell (any more).
+func (c *ResolvedCacheStore) trackedResolveStart(key string) (uint64, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	el, ok := c.index[key]
+	if !ok {
+		return 0, false
+	}
+	e := el.Value.(*lruItem).entry
+	if e == nil || e.incremental() || !EntryTracked(key, e) {
+		return 0, false
+	}
+	return e.resolveStart, e.hasResolveStart
 }
 
 // EvictUnrefreshable is the #444 terminal state for an identity-bound cell the
