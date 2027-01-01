@@ -7,6 +7,7 @@ package cache
 import (
 	"context"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -113,6 +114,54 @@ func TestRegisterEnds1884_ARecordForAGoneEntryIsReleased(t *testing.T) {
 		if st := d.Stats(); st.TotalRecords != 0 || st.Coordinates != 0 {
 			t.Fatalf("RED: %d records and %d coordinates are left for an entry that is not there", st.TotalRecords, st.Coordinates)
 		}
+	}
+}
+
+// The entry leaves while somebody who has read it records: its edge set is out of the
+// index, and its edge is still in the bucket. The record of a list finds the edge there
+// and puts it into a new set, which the eviction does not know.
+func TestRegisterEnds1884_ARecordDuringTheEvictionIsReleased(t *testing.T) {
+	for _, name := range []string{"obj", ""} { // an object, a list
+		t.Run(map[bool]string{true: "list", false: "object"}[name == ""], func(t *testing.T) {
+			d, c := setup1884(t, "", 1000, 1<<30)
+			c.put("k", &ResolvedEntry{RawJSON: []byte(`{}`)})
+			d.RecordOfStored(context.Background(), "k", gvr1884, "ns", name)
+
+			newSet, done := make(chan struct{}), make(chan struct{})
+			var removed, set atomic.Int64
+			fn := func(stage, _ string) {
+				switch {
+				case stage == "removed" && removed.Add(1) == 1:
+					go func() {
+						defer close(done)
+						d.RecordOfStored(context.Background(), "k", gvr1884, "ns", name)
+					}()
+					select { // the eviction holds the store's lock: a release waits for it
+					case <-newSet:
+					case <-done:
+					}
+				case stage == "set" && set.Add(1) == 1:
+					close(newSet)
+				}
+			}
+			depRecordHook.Store(&fn)
+			t.Cleanup(func() { depRecordHook.Store(nil) })
+			c.DeleteForTest("k")
+			if removed.Load() == 0 {
+				t.Fatal("HARNESS: the eviction took no edge set away")
+			}
+			<-done
+			if (set.Load() != 0) != (name == "") {
+				t.Fatalf("HARNESS: the record picked up %d edge sets", set.Load())
+			}
+			if d.hasEdges("k") {
+				t.Errorf("RED: the entry is gone and left %v behind", d.EdgesUnder("k"))
+			}
+			if st := d.Stats(); st.TotalRecords != 0 || st.Coordinates != 0 {
+				t.Errorf("RED: %d records and %d coordinates are left for an entry that is not there", st.TotalRecords, st.Coordinates)
+			}
+			books1884(t, d, c)
+		})
 	}
 }
 
