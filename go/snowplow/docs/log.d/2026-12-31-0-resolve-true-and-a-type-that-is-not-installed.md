@@ -1,0 +1,7 @@
+## 2026-12-31: a stage with `resolve: true` whose type is not installed is stored too
+
+A stage with `continueOnError` that reads a type the cluster doesn't have is answered and stored (#1882). With `resolve: true` the answer was the same, but it was computed at every call. The check for nested writes (#943) took the missing object for one that may write, and a page with no other such read never made snowplow watch the CRDs and APIServices.
+
+Now an object whose type is not installed counts as one that can't write, and the missing type starts the watch. The answer is stored if the stage has `continueOnError` and the caller may read the type, or if the stage does not run in this call. It depends on what would install the type. When the type arrives, the answer usually leaves the store (else it is refreshed), an open tab is told, and the next call computes it again.
+
+"Not installed" is said of one version and of one name. Two stages that name the same object in two versions are looked at separately. A type counts as missing only if no CRD serves it under that name, plural or singular in any case, because the read of such a stage finds it by either. So a path that names an installed widget type by its singular is computed at every call, as before. So is every answer for which snowplow can't be sure that the type is missing. A CRD that is installed in the same group refreshes the answer too.

@@ -355,8 +355,12 @@ here is load-bearing:
      `resolve: true` stage reaches, also through others or through a widget's `apiRef`, counts as its
      own (#943, `api/nested_write.go`): the resolve looks it up in the informers before its first
      stage, records an edge on every object it looked at, and takes what it cannot know (a templated
-     `path`, an object that is missing or not readable) for a write. It is its own input, never
-     counted as an external touch;
+     `path`, an object that is missing or not readable) for a write. An object whose type is known
+     not to be installed (#1882) can't write: the cell depends on what would install the type, and is
+     judged again then. Known means that no watched CRD serves the version under that name, plural or
+     singular in any case (`cache.NameStateOf`), and that nothing else can serve it: the in-process read
+     finds an installed widget type by its singular too. Each version that a path names is looked at
+     for itself. A declared write is its own input, never counted as an external touch;
    - **requester identity** (permanent, `requester_identity`) — the body holds the caller's own
      username or groups and the key does not fold them: a RESTAction stage (`resolve: true`)
      resolves a widget that declares `spec.identityContext` (#1795). The cell is shared by every
@@ -483,8 +487,22 @@ page stays known-stale, and an open tab that reads nothing keeps "not installed"
 or a read of the page. A read gets the old page and starts a check
 (#547). For a stage sent as the caller, that check takes the old page away. A stage with
 `userAccessFilter` is sent by snowplow itself: if snowplow may not list the type, the check probably
-fails too and the old page stays (by reading, no test covers it). A retry for the open tab is #1954. A direct read of an object (a
-widget's own, a `resolve: true` stage's) keeps its own answer, `TypeNotInstalledError` (#1414).
+fails too and the old page stays (by reading, no test covers it). A retry for the open tab is #1954.
+A stage with `resolve: true` gets the same answer while the state is known and the caller may read the
+type. Otherwise its in-process read has an answer of its own, `TypeNotInstalledError` (#1414), which
+starts the watch of both types like any 404 and is not stored. The look ahead of #943 rests on the
+name, not on the plural alone (`NameStateOf`), so such a page depends also on what the CRDs of the
+group say in discovery (`groupAnswerNS`): a CRD of the group that is installed, deleted, or changed in
+what discovery lists refreshes it. The names come from the watched CRDs. The discovery that snowplow
+has read (`dynamic.ServedName`) is not asked: it is emptied when a CRD changes, until somebody reads
+it again, can be from before an install, and has no event that would refresh the page. A path that
+names an installed widget type by its singular counts as one that may write, so its page is computed at
+every read. When the type arrives, such a page usually leaves the
+store, because what the object would run is not known until snowplow has read it (#943); the next call
+computes and stores it again. A widget's own read keeps `TypeNotInstalledError`.
+"Unknown" for good are a core type and a missing type of a group and version that the API server serves
+itself or that an extension API server serves: no watched object says when
+one appears, so such an answer is computed at every read (#1825).
 Side effect to know: once the CRD informer runs, a CRD that is created **or changed** makes
 snowplow discover every type of its group and watch it. The informer's first list leaves no
 fingerprint in the CRD bridge, so the first event of any CRD counts as a change: an operator

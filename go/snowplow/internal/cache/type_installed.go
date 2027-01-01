@@ -1,7 +1,8 @@
 // type_installed.go — #1882: is this type installed on this cluster? One answer, from
 // two objects snowplow watches, for a stage that reads the type
 // (restactions/api/not_installed.go), the registration of its informer
-// (ensureResourceType) and the seed's classification of a 404 (api/not_served.go). The
+// (ensureResourceType), the seed's classification of a 404 (api/not_served.go) and the
+// look ahead for nested writes (api/nested_write.go, by NameStateOf). The
 // discovery documents (#1896, discovery_answer.go) are made of the same facts. A
 // direct read of an object keeps its own (statusdetails.TypeNotInstalledError, #1414).
 //
@@ -53,8 +54,9 @@
 //     leaves no fingerprint there, so the first event of any CRD counts as a change. Where
 //     no page lists the CRDs this is new, and it is the main cost.
 //   - The store keeps each CRD whole, schemas included.
-//   - A CRD that a page asks about is decoded once per change of it: what is read from it
-//     here is kept beside the stored object (installFacts). The other CRDs never are.
+//   - A CRD is decoded once per change of it, and only if a page asks about its type or
+//     about its group (a discovery document, or a name: NameStateOf): what is read from it
+//     is kept beside the stored object (installFacts). The other CRDs never are.
 
 package cache
 
@@ -62,11 +64,13 @@ import (
 	"context"
 	"log/slog"
 	"maps"
+	"strings"
 	"sync"
 	"sync/atomic"
 
 	"github.com/krateo-platformops/snowplow/internal/workclass"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
@@ -99,6 +103,9 @@ func (rw *ResourceWatcher) installState(gvr schema.GroupVersionResource) Install
 	if rw == nil || rw.mode == modePassthrough || gvr.Group == "" || gvr.Version == "" || gvr.Resource == "" {
 		return InstallUnknown
 	}
+	if gvr.Version == runtime.APIVersionInternal {
+		return InstallUnknown // no API server serves it, and client-go's mapper drops it from a path
+	}
 	crdName, apiName := installNames(gvr)
 	crd, sound := rw.installFactOf(crdGVR, crdName)
 	if !sound {
@@ -110,6 +117,32 @@ func (rw *ResourceWatcher) installState(gvr schema.GroupVersionResource) Install
 	api, sound := rw.installFactOf(apiServiceGVR, apiName)
 	if !sound || api.otherServer() {
 		return InstallUnknown
+	}
+	return NotInstalled
+}
+
+// NameStateOf is InstallStateOf for a read that finds its type by name, as client-go's
+// mapper does (objects.Get without an informer): gvr.Resource may be the plural or the
+// singular of a type, in any case. It is NotInstalled only if no CRD serves the version
+// under that name either. A group that has no CRD at all has none that does.
+//
+// The names come from the watched CRDs too (DiscoveryResources), not from the discovery
+// that snowplow has read (dynamic.ServedName). That one is emptied when a CRD
+// changes, until somebody reads it again, may be from before an install, and has no event that
+// would refresh an answer built on it.
+func NameStateOf(gvr schema.GroupVersionResource) InstallState {
+	state := InstallStateOf(gvr)
+	if state != NotInstalled {
+		return state
+	}
+	types, state := DiscoveryResources(gvr.GroupVersion())
+	if state != Installed {
+		return state
+	}
+	for _, r := range types.APIResources {
+		if strings.EqualFold(r.Name, gvr.Resource) || strings.EqualFold(r.SingularName, gvr.Resource) {
+			return Installed
+		}
 	}
 	return NotInstalled
 }
@@ -337,6 +370,17 @@ func (d *DepTracker) RecordInstall(ctx context.Context, l1Key string, gvr schema
 	}
 	d.Record(ctx, l1Key, crdGVR, installAnswerNS, crd)
 	d.Record(ctx, l1Key, apiServiceGVR, installAnswerNS, apiService)
+}
+
+// RecordNameState is RecordInstall for an answer that rests on NameStateOf. The CRD that
+// brings the name need not be called after it, so l1Key depends also on what the CRDs of
+// the group say in discovery: every install in the group refreshes it.
+func (d *DepTracker) RecordNameState(ctx context.Context, l1Key string, gvr schema.GroupVersionResource) {
+	if d == nil || l1Key == "" || Inert(ctx) {
+		return
+	}
+	d.RecordInstall(ctx, l1Key, gvr)
+	d.Record(ctx, l1Key, crdGVR, groupAnswerNS, gvr.Group)
 }
 
 // WatchInstalls starts the CRD and the APIService informer, if they do not run yet. The

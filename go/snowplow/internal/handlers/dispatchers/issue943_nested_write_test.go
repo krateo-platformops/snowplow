@@ -52,8 +52,15 @@ type w943Env struct {
 	up *b903Counter
 }
 
-// w943Setup is the cluster with the objects given and an empty todo list.
+// w943Setup is the cluster with the objects given and an empty todo list; snowplow watches
+// what installs a type.
 func w943Setup(t *testing.T, objs ...*unstructured.Unstructured) *w943Env {
+	t.Helper()
+	return w943SetupWatching(t, []schema.GroupVersionResource{n1882CRDs, n1882APIs}, objs...)
+}
+
+// w943SetupWatching is w943Setup with installs watched instead of the CRDs and APIServices.
+func w943SetupWatching(t *testing.T, installs []schema.GroupVersionResource, objs ...*unstructured.Unstructured) *w943Env {
 	t.Helper()
 	t.Setenv("AUTHN_NAMESPACE", n1882AuthnNS)
 	e := &w943Env{n1882Env: n1882Setup(t), up: newB903Counter(t)}
@@ -67,7 +74,7 @@ func w943Setup(t *testing.T, objs ...*unstructured.Unstructured) *w943Env {
 
 	rights := &c681Env{dyn: e.dyn}
 	rights.create(t, c681CRGVR, c681CR("widgets-943",
-		rbacv1.PolicyRule{APIGroups: []string{h1WidgetGVR.Group}, Resources: []string{h1WidgetGVR.Resource}, Verbs: []string{"get", "list"}}))
+		rbacv1.PolicyRule{APIGroups: []string{h1WidgetGVR.Group}, Resources: []string{h1WidgetGVR.Resource, nestedFlexes.Resource}, Verbs: []string{"get", "list"}}))
 	rights.create(t, c681CRBGVR, a1845CRB("widgets-943", "widgets-943", c681Group(n1882Alice.groups[0])))
 	e.apply(c681CMs, w943CM(map[string]any{"items": "[]", "target": w943Inner}))
 	for _, o := range objs {
@@ -77,7 +84,7 @@ func w943Setup(t *testing.T, objs ...*unstructured.Unstructured) *w943Env {
 		}
 		e.apply(gvr, o)
 	}
-	e.watch(n1882CRDs, n1882APIs, h1RAGVR, h1WidgetGVR, c681CMs)
+	e.watch(append(installs, h1RAGVR, h1WidgetGVR, c681CMs)...)
 	i1126WaitFor(t, w943Wait, "SETUP: the rights", func() bool {
 		_, in := e.lookup(h1WidgetGVR, w943Page)
 		return in != nil && in.BindingUID != ""
