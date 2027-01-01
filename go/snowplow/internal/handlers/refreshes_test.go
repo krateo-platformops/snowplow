@@ -205,6 +205,8 @@ func openStream(t *testing.T, baseURL, query string, setup func(*http.Request)) 
 // TestRefreshes_Auth_HeaderTokenReachesHandler — a valid Authorization: Bearer
 // header authenticates and the handler opens the SSE stream (200 +
 // text/event-stream). The curl-falsifier / non-browser path.
+//
+// okf-feature: live-refresh
 func TestRefreshes_Auth_HeaderTokenReachesHandler(t *testing.T) {
 	t.Setenv("CACHE_ENABLED", "true")
 	t.Setenv("RESOLVED_CACHE_ENABLED", "true")
@@ -229,6 +231,8 @@ func TestRefreshes_Auth_HeaderTokenReachesHandler(t *testing.T) {
 // TestRefreshes_Auth_CookieTokenReachesHandler — the browser EventSource path:
 // the JWT in the configured session cookie authenticates (no Authorization
 // header). This is the make-or-break for EventSource (it cannot set headers).
+//
+// okf-feature: live-refresh
 func TestRefreshes_Auth_CookieTokenReachesHandler(t *testing.T) {
 	t.Setenv("CACHE_ENABLED", "true")
 	t.Setenv("RESOLVED_CACHE_ENABLED", "true")
@@ -386,6 +390,8 @@ func TestRefreshes_Validation_AllForeignKeysRejected(t *testing.T) {
 // credentials? No — auth still applies; we pass a valid token. The point is the
 // STREAM is idle. (The /call correct-CONTENT half of 9.5b is the cluster
 // falsifier — it needs the resolve stack.)
+//
+// okf-feature: live-refresh
 func TestRefreshes_CacheOff_IdleStream(t *testing.T) {
 	t.Setenv("CACHE_ENABLED", "false") // cache subsystem OFF
 	base := refreshServer(t)

@@ -278,6 +278,8 @@ func runWSScoped(opts request.RequestOptions, wantCode int) func(ctx context.Con
 // because the caller's cert carries cluster-admin — proving the cluster URI
 // (no namespaces/ segment) routes correctly AND the write runs under the
 // caller token. A follow-up GET-by-name reads it back (cluster READ).
+//
+// okf-feature: writes
 func TestCall156ClusterScopedWriteWithClusterRBAC(t *testing.T) {
 	const keyID = "test-kid-156w"
 	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)

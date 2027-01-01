@@ -77,6 +77,7 @@ func namedEndpointBasic(user, password string) string {
 	return "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+password))
 }
 
+// okf-feature: external-endpoints
 func TestNamedEndpoint_AStagesPathGoesToTheEndpointsServer(t *testing.T) {
 	ep, other := newNamedEndpointServer(t), newNamedEndpointServer(t)
 	o := other.host
@@ -121,6 +122,8 @@ func TestNamedEndpoint_AStagesPathGoesToTheEndpointsServer(t *testing.T) {
 
 // A stage's Host is not sent. A stage's Authorization is sent instead of the
 // endpoint's token or password, never beside it.
+//
+// okf-feature: external-endpoints
 func TestNamedEndpoint_AStagesHostAndAuthorization(t *testing.T) {
 	ep, other := newNamedEndpointServer(t), newNamedEndpointServer(t)
 	for _, c := range []struct {
@@ -153,6 +156,8 @@ func TestNamedEndpoint_AStagesHostAndAuthorization(t *testing.T) {
 
 // These headers arrive as the stage wrote them, beside the endpoint's
 // credential, and none of them chooses the server.
+//
+// okf-feature: external-endpoints
 func TestNamedEndpoint_TheHeadersBesideTheCredential(t *testing.T) {
 	ep, other := newNamedEndpointServer(t), newNamedEndpointServer(t)
 	headers := [][2]string{
@@ -190,6 +195,8 @@ func TestNamedEndpoint_TheHeadersBesideTheCredential(t *testing.T) {
 
 // The endpoint's server-url and credential change between two calls: each call
 // goes to the server of the moment, with the credential of the moment.
+//
+// okf-feature: external-endpoints
 func TestNamedEndpoint_AChangedServerURL(t *testing.T) {
 	a, b := newNamedEndpointServer(t), newNamedEndpointServer(t)
 	for _, c := range []struct {

@@ -408,6 +408,8 @@ func a1845Same[T any](t *testing.T, what string, got, want T) {
 }
 
 // S
+//
+// okf-feature: cache
 func TestIssue1845_S_AnAccessAnswerIsStoredAndServedFromItsCell(t *testing.T) {
 	e := a1845Setup(t, a1845Objects("", a1845Ask("perm", "create", h1NS, ""))...)
 	e.create(t, c681RGVR, a1845Role(h1NS, "installer", a1845May("create")))
@@ -512,6 +514,8 @@ func (tab *a1845Tab) follow(t *testing.T, what string, want ...bool) {
 }
 
 // P
+//
+// okf-feature: cache
 func TestIssue1845_P_TheAnswerFollowsRBACByPush(t *testing.T) {
 	e := a1845Setup(t, a1845Objects("", a1845Ask("perm", "create", h1NS, ""))...)
 	installers, others := c681Group(a1845Installers), c681Group("someone-else-1845")

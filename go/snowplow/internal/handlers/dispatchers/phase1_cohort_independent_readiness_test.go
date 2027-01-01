@@ -83,6 +83,8 @@ import (
 // RED on the wrong impl: if the flip did NOT move downstream of the seed (the
 // old Ship-2 background structure), Phase1Done would be true DURING the seed →
 // this FAILS. Discriminates the moved-flip.
+//
+// okf-feature: prewarm
 func TestPhase1_NotReady_WhileSyncSeedInFlight(t *testing.T) {
 	rw := phase1TestWatcher(t)
 	cache.ResetPhase1DoneForTest()
@@ -165,6 +167,8 @@ func TestPhase1_NotReady_WhileSyncSeedInFlight(t *testing.T) {
 //
 // RED (no backstop / flip not fire-regardless): phase1WarmupWith never flips →
 // IsPhase1Done() stays false → this FAILS (permanent-outage, the landmine).
+//
+// okf-feature: prewarm
 func TestPhase1_Ready_WhenSeedNeverCompletes_Backstop(t *testing.T) {
 	rw := phase1TestWatcher(t)
 	cache.ResetPhase1DoneForTest()

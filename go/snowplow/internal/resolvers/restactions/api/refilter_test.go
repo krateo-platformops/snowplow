@@ -108,6 +108,8 @@ func ctxWithUser(username string, groups ...string) context.Context {
 // RBAC scopes them to specific namespaces; the namespaces-list query
 // gets refiltered to "show me only namespaces I can actually look
 // inside").
+//
+// okf-feature: permissions
 func TestApplyUserAccessFilter_DropsDeniedNamespaces(t *testing.T) {
 	// RBAC: namespace-scoped Role + RoleBinding granting "devs"
 	// group GET on compositions in namespace bench-ns-01. cyberjoker
@@ -184,6 +186,8 @@ func TestApplyUserAccessFilter_DropsDeniedNamespaces(t *testing.T) {
 // TestApplyUserAccessFilter_AdminSeesAll covers the admin path:
 // cluster-admin ClusterRole grants get/list/* on all resources. Every
 // namespace passes refilter for admin.
+//
+// okf-feature: permissions
 func TestApplyUserAccessFilter_AdminSeesAll(t *testing.T) {
 	role := &rbacv1.ClusterRole{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "ClusterRole"},
@@ -314,6 +318,8 @@ func TestApplyUserAccessFilter_NamespaceFromDefaultsToMetadataNamespace(t *testi
 // TestApplyUserAccessFilter_NoUserInfoFailsClosed asserts the
 // fail-closed semantic: missing UserInfo in context produces an empty
 // result set (not the full SA-dispatched response).
+//
+// okf-feature: permissions
 func TestApplyUserAccessFilter_NoUserInfoFailsClosed(t *testing.T) {
 	// No RBAC seeded; even so, the function should never reach the
 	// evaluator path because UserInfo extraction fails first.

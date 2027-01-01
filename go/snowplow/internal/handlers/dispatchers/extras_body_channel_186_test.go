@@ -29,6 +29,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions"
 )
 
+// okf-feature: extras
 func TestExtrasBodyChannel_CrossChannel_KeyParity_And_Hit(t *testing.T) {
 	h1BuildWatcher(t)
 	reqCtx := h1ReqCtx(h1User)

@@ -131,6 +131,8 @@ func p1076OtherKeyToken(t *testing.T, kid string, dur time.Duration) string {
 // UserConfig — each token branch carries its cause and the challenge, and its
 // first six Status fields are exactly what upstream use.UserConfig writes for
 // the same request.
+//
+// okf-feature: sign-in
 func TestPreDispatch401_1076_UserConfigTokenCauses(t *testing.T) {
 	t.Setenv("CACHE_ENABLED", "false")
 	upstream := use.UserConfig(testKeys, testAuthnNS)
@@ -231,6 +233,8 @@ func TestPreDispatch401_1076_RefreshAuthTokenCauses(t *testing.T) {
 
 // The token causes never leak onto a request that passes: a valid token
 // reaches the handler with no challenge.
+//
+// okf-feature: sign-in
 func TestPreDispatch401_1076_ValidTokenCarriesNoChallenge(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/debug/vars", nil)
 	r.Header.Set("Authorization", "Bearer "+mintRefreshToken(t, "userA", time.Hour))

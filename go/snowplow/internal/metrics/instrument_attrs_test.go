@@ -116,6 +116,8 @@ func pointsFor(all []point, name string) []point {
 //   - the correct one: 2 x 2 x 3 = 12 points with distinct values.
 //
 // A degenerate 1x1 fixture would pass against all four.
+//
+// okf-feature: telemetry
 func TestF2_DispatchL1AttributeFidelity(t *testing.T) {
 	t.Setenv("CACHE_ENABLED", "true")
 

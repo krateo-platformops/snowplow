@@ -110,6 +110,8 @@ func hasLine(p pdfcheck.Page, want string) bool {
 // the row count; every page is landscape A4 and starts its table with the
 // header row; every row is drawn exactly once; Unicode text round-trips;
 // the fonts are embedded; nothing active or external is in the file.
+//
+// okf-feature: export
 func TestExport970_PDFContent(t *testing.T) {
 	const n = 230 // several pages
 	before := time.Now().UTC().Truncate(time.Second)
@@ -496,6 +498,8 @@ func TestExport970_BuildThenSend(t *testing.T) {
 // json lists both columns and carries the field once per row. A label list
 // that does not pair with the fields (no fields, a count mismatch) is a 400
 // before anything is dispatched.
+//
+// okf-feature: export
 func TestExport970_HeaderLabels(t *testing.T) {
 	body := `{"items":[{"name":"alpha","meta":{"created":"2026-10-29","n":3}},{"name":"=beta","meta":{"n":4.5}}]}`
 	q := "fields=name,meta.created,meta.n&header=Name&header=" + url.QueryEscape("Created, UTC") + "&header=Name"

@@ -189,6 +189,8 @@ func TestPhase1_NoHardcode_OrphanExcluded(t *testing.T) {
 // routesloaders CRs, Phase1Warmup still completes the sync barrier over
 // the meta-query seeds and signals Phase1Done — /readyz must not hang at
 // 503 on a cluster with no routesloaders.
+//
+// okf-feature: prewarm
 func TestPhase1_NoRoots_StillSignalsDone(t *testing.T) {
 	rw := phase1TestWatcher(t)
 	cache.ResetPhase1DoneForTest()
@@ -220,6 +222,8 @@ func TestPhase1_NoRoots_StillSignalsDone(t *testing.T) {
 // Phase1Warmup returns. While the walk is in flight (resolver blocked),
 // IsPhase1Done() must be false — the premature-Ready falsifier at the
 // walk level (the /readyz HTTP-status form lives in handlers/readyz_test.go).
+//
+// okf-feature: prewarm
 func TestPhase1_PrematureReady(t *testing.T) {
 	rw := phase1TestWatcher(t)
 	cache.ResetPhase1DoneForTest()

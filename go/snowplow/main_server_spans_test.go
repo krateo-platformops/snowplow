@@ -111,6 +111,7 @@ func buildSpanTestMux() *http.ServeMux {
 	return mux
 }
 
+// okf-feature: telemetry
 func TestS1013_ExactlyOneServerSpanPerRequest(t *testing.T) {
 	exp := tracetest.NewInMemoryExporter()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exp))

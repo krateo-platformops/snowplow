@@ -9,6 +9,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/handlers/util"
 )
 
+// okf-feature: extras
 func TestParseExtras(t *testing.T) {
 	tests := []struct {
 		name      string

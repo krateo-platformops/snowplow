@@ -36,6 +36,7 @@ func doExport(t *testing.T, inner http.Handler, target string) *httptest.Respons
 	return rec
 }
 
+// okf-feature: export
 func TestExportCSVFromItems(t *testing.T) {
 	body := `{"items":[
 		{"name":"alpha","health":"OK","usage":{"cpu":2}},
@@ -199,6 +200,7 @@ func TestExportCSVFieldSelection(t *testing.T) {
 	}
 }
 
+// okf-feature: export
 func TestExportJSONWithJQPath(t *testing.T) {
 	body := `{"status":{"services":[{"name":"a"},{"name":"b"}]}}`
 	rec := doExport(t, fakeCall(t, http.StatusOK, body),
@@ -269,6 +271,8 @@ func pagedCall(t *testing.T, total int, calls *[][2]int) http.Handler {
 // TestExportPaginateAndConcatFullSet: an /export with NO page/perPage must
 // export the FULL list by paginating the /call lane internally — not the
 // single default page (the silent-truncation review fix).
+//
+// okf-feature: export
 func TestExportPaginateAndConcatFullSet(t *testing.T) {
 	setExportPaging(t, 3, 100)
 	var calls [][2]int
@@ -301,6 +305,8 @@ func TestExportPaginateAndConcatFullSet(t *testing.T) {
 
 // TestExportCallerPaginationRespected: an explicit page/perPage exports
 // exactly that /call window with a single dispatch — no internal loop.
+//
+// okf-feature: paging
 func TestExportCallerPaginationRespected(t *testing.T) {
 	setExportPaging(t, 3, 100)
 	var calls [][2]int

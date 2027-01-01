@@ -165,6 +165,7 @@ func TestMain(m *testing.M) {
 	os.Exit(testenv.Run(m))
 }
 
+// okf-feature: widgets
 func TestResolveWidgets(t *testing.T) {
 	const keyID = "test-kid"
 
