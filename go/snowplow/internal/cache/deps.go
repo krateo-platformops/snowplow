@@ -2195,7 +2195,7 @@ func (d *DepTracker) OnObjectEvent(gvr schema.GroupVersionResource, namespace, n
 //
 // installMoved (#1882, #1896): the answers the event changed, for a CRD or an APIService.
 // The keys that depend on one of those alone are marked too (installAnswerNS,
-// groupAnswerNS). A caller that does not know names them all (unknownInstallChange).
+// groupAnswerNS, schemaAnswerNS). A caller that does not know names them all (unknownInstallChange).
 func (d *DepTracker) onObjectEventMasked(gvr schema.GroupVersionResource, namespace, name string, state objectState, mask *eventMask, installMoved installChange) (int, int) {
 	if d == nil {
 		return 0, 0
@@ -2229,12 +2229,18 @@ func (d *DepTracker) onObjectEventMasked(gvr schema.GroupVersionResource, namesp
 	}
 	d.bumpCoordinateGen(gvr, bucketNS, name)
 	matched := d.collectMatchesForMark(gvr, bucketNS, name)
-	// #1896 — the discovery documents of its group have a coordinate of their own. Still
-	// one mark per key.
-	if installMoved&groupAnswerMoved != 0 {
+	// #1896 — the discovery documents of its group have a coordinate of their own, and so
+	// have its schema documents. Still one mark per key.
+	for _, answer := range [...]struct {
+		moved installChange
+		ns    string
+	}{{groupAnswerMoved, groupAnswerNS}, {schemaAnswerMoved, schemaAnswerNS}} {
+		if installMoved&answer.moved == 0 {
+			continue
+		}
 		group := installGroupOf(name)
-		d.bumpCoordinateGen(gvr, groupAnswerNS, group)
-		for l1Key, m := range d.collectMatchesForMark(gvr, groupAnswerNS, group) {
+		d.bumpCoordinateGen(gvr, answer.ns, group)
+		for l1Key, m := range d.collectMatchesForMark(gvr, answer.ns, group) {
 			if _, have := matched[l1Key]; !have {
 				matched[l1Key] = m
 			}

@@ -3,7 +3,8 @@
 // (restactions/api/not_installed.go), the registration of its informer
 // (ensureResourceType), the seed's classification of a 404 (api/not_served.go) and the
 // look ahead for nested writes (api/nested_write.go, by NameStateOf). The
-// discovery documents (#1896, discovery_answer.go) are made of the same facts. A
+// discovery documents (#1896, discovery_answer.go) are made of the same facts, and the
+// schema documents are compared with them (schema_document.go). A
 // direct read of an object keeps its own (statusdetails.TypeNotInstalledError, #1414).
 //
 // THE ANSWER IS THE API SERVER'S OWN RULE, read from the objects it is made of.
@@ -55,13 +56,14 @@
 //     no page lists the CRDs this is new, and it is the main cost.
 //   - The store keeps each CRD whole, schemas included.
 //   - A CRD is decoded once per change of it, and only if a page asks about its type or
-//     about its group (a discovery document, or a name: NameStateOf): what is read from it
+//     about its group (a discovery or schema document, or a name: NameStateOf): what is read from it
 //     is kept beside the stored object (installFacts). The other CRDs never are.
 
 package cache
 
 import (
 	"context"
+	"crypto/sha256"
 	"log/slog"
 	"maps"
 	"strings"
@@ -174,7 +176,8 @@ type installFact struct {
 	accepted bool
 	other    bool // an APIService the API server does not keep for a group of CRDs
 
-	discovery discoveryFact // what the discovery documents take from it (discovery_answer.go)
+	discovery discoveryFact     // what the discovery documents take from it (discovery_answer.go)
+	schemas   [sha256.Size]byte // what the schema documents take from a CRD, as a hash (schema_document.go)
 }
 
 // serves are the versions the API server serves by this CRD; none for a nil fact.
@@ -266,6 +269,7 @@ func readInstallFact(gvr schema.GroupVersionResource, u *unstructured.Unstructur
 		}
 	}
 	f.discovery = crdDiscoveryFact(u)
+	f.schemas = schemaFact(u, f.discovery.resources != nil)
 	return f
 }
 
@@ -285,10 +289,11 @@ func isInstallGVR(gvr schema.GroupVersionResource) bool { return gvr == crdGVR |
 type installChange uint8
 
 const (
-	typeAnswerMoved  installChange = 1 << iota // is the type installed (installAnswerNS)
-	groupAnswerMoved                           // the discovery documents of its group (groupAnswerNS)
+	typeAnswerMoved   installChange = 1 << iota // is the type installed (installAnswerNS)
+	groupAnswerMoved                            // the discovery documents of its group (groupAnswerNS)
+	schemaAnswerMoved                           // the schema documents of its group (schemaAnswerNS)
 
-	allAnswersMoved = typeAnswerMoved | groupAnswerMoved
+	allAnswersMoved = typeAnswerMoved | groupAnswerMoved | schemaAnswerMoved
 )
 
 // unknownInstallChange is the change of an event that does not know what the object said
@@ -324,8 +329,11 @@ func installAnswerMoved(gvr schema.GroupVersionResource, name string, before, af
 	if asked {
 		moved &^= typeAnswerMoved
 	}
-	if groupAnswerAsked(gvr, name) {
+	if answerAsked(groupAnswerNS, gvr, name) {
 		moved &^= groupAnswerMoved
+	}
+	if answerAsked(schemaAnswerNS, gvr, name) {
+		moved &^= schemaAnswerMoved
 	}
 	if moved == allAnswersMoved {
 		// Nobody reads the fact of the old state again, and it would hold the old object.
@@ -348,6 +356,9 @@ func installAnswerMoved(gvr schema.GroupVersionResource, name string, before, af
 	}
 	if !sayTheSameInDiscovery(old, now) {
 		moved |= groupAnswerMoved
+	}
+	if !sayTheSameInSchemas(old, now) {
+		moved |= schemaAnswerMoved
 	}
 	return moved
 }

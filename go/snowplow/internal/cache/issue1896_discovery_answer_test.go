@@ -121,6 +121,7 @@ func TestIssue1896_TwoAnswersOnOneObject(t *testing.T) {
 	d, crd := answer1882Reset(t)
 	d.RecordInstall(t.Context(), "page", answer1882Type)
 	d.RecordDiscovery(t.Context(), "page", answer1882Type.Group, true)
+	d.RecordSchemaDocument(t.Context(), "page", answer1882Type.Group)
 	base := crd1896("NamesAccepted", "Established")
 	edit := func(f func(o map[string]any)) *unstructured.Unstructured {
 		u := base.DeepCopy()

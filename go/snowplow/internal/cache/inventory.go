@@ -388,6 +388,20 @@ func ParseAPIServerDiscoveryGroup(path string) (group string, ok bool) {
 	return group, true
 }
 
+// ParseAPIServerSchemaPath returns the group and version of a path that is EXACTLY
+// /openapi/v3/apis/<group>/<version>, the document with the schemas of a group's types. A
+// path with a query is another request (?hash=), and the apiserver authorizes the path as it
+// is written.
+func ParseAPIServerSchemaPath(path string) (gv schema.GroupVersion, ok bool) {
+	path, _, hasQuery := apicall.SplitURI(path)
+	rest, ok := strings.CutPrefix(path, schemaDocumentRoot)
+	group, version, two := strings.Cut(rest, "/")
+	if !ok || hasQuery || !two || len(validation.IsDNS1123Subdomain(group)) > 0 || len(validation.IsDNS1123Label(version)) > 0 {
+		return schema.GroupVersion{}, false
+	}
+	return schema.GroupVersion{Group: group, Version: version}, true
+}
+
 // unstructuredSliceField pulls obj[fields...] as []any. Returns
 // (nil, false, nil) when the path is missing or the leaf is not a
 // slice. An error is returned only when an intermediate node has the

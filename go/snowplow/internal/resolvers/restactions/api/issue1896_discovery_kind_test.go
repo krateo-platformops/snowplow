@@ -15,6 +15,10 @@ package api
 // agree. What it may not do is agree on nothing: every step also says what the answer must
 // contain or lack.
 //
+// The API server's schema document of every version of a group of CRDs must be recognised as
+// the one of the CRDs snowplow watches (schema_document.go), and the one from before a change
+// must not.
+//
 // The extension API server is a TLS server of this test, reached from the cluster over the
 // container network. So it can be up, down, and up again.
 
@@ -146,6 +150,17 @@ func k1896Run(t *testing.T, rc *rest.Config) {
 		return err
 	})
 	k.step("a CRD whose names are refused", nil, []string{`"name":"rivals"`})
+
+	gv := schema.GroupVersion{Group: k1896Group, Version: "v1"}
+	old, err := k.schemas(gv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k.crd("widgets", "Widget", "Cluster", nil, k1896Rich())
+	k.step("another schema", []string{`"name":"widgets/status"`}, []string{`"name":"widgets/scale"`})
+	if cache.SchemaDocumentIsCurrent(gv, old) {
+		t.Error("RED: the schema document from before the change still counts as current")
+	}
 
 	ext := k.extension()
 	k.step("an extension API server that is down", []string{k1896Ext + "/v1"}, nil)
@@ -285,6 +300,10 @@ func (k *k1896) step(what string, has, lacks []string) {
 				if err := same(path, want, true); err != nil {
 					return err
 				}
+				gv := schema.GroupVersion{Group: g.Name, Version: v.Version}
+				if doc, err := k.schemas(gv); err != nil || !cache.SchemaDocumentIsCurrent(gv, doc) {
+					return fmt.Errorf("%s: %d bytes are not recognised as the document of the CRDs (%v)", cache.SchemaDocumentPath(gv), len(doc), err)
+				}
 			}
 		}
 		// What the API server says of a group and of a version that nobody has.
@@ -320,6 +339,11 @@ func (k *k1896) built(path string) ([]byte, cache.InstallState, error) {
 	doc, state := d.document()
 	raw, err := json.Marshal(doc)
 	return raw, state, err
+}
+
+// schemas is the API server's schema document of gv, read as readSchemaDocument does.
+func (k *k1896) schemas(gv schema.GroupVersion) ([]byte, error) {
+	return k.cs.RESTClient().Get().AbsPath(cache.SchemaDocumentPath(gv)).SetHeader("Accept", "application/json").DoRaw(context.Background())
 }
 
 func (k *k1896) asPerson(path string) (int, []byte) {
@@ -392,6 +416,27 @@ func k1896V(name string, served, storage bool) any {
 		"subresources": map[string]any{"status": map[string]any{},
 			"scale": map[string]any{"specReplicasPath": ".spec.replicas", "statusReplicasPath": ".status.replicas"}},
 		"schema": map[string]any{"openAPIV3Schema": map[string]any{"type": "object", "x-kubernetes-preserve-unknown-fields": true}}}
+}
+
+// k1896Rich is a version whose schema has what the API server publishes in another way than
+// the CRD has it.
+func k1896Rich() any {
+	str, obj := map[string]any{"type": "string"}, func(props map[string]any) map[string]any {
+		return map[string]any{"type": "object", "properties": props}
+	}
+	embedded := obj(map[string]any{"kind": str, "x": str})
+	embedded["x-kubernetes-embedded-resource"] = true
+	return map[string]any{"name": "v1", "served": true, "storage": true, "subresources": map[string]any{"status": map[string]any{}},
+		"schema": map[string]any{"openAPIV3Schema": obj(map[string]any{
+			"metadata": map[string]any{"type": "object"},
+			"spec": obj(map[string]any{
+				"port":     map[string]any{"x-kubernetes-int-or-string": true},
+				"size":     map[string]any{"type": "integer", "default": int64(3), "minimum": int64(1)},
+				"color":    map[string]any{"type": "string", "enum": []any{"red", "blue"}, "nullable": true},
+				"labels":   map[string]any{"type": "object", "additionalProperties": str},
+				"template": embedded,
+				"list":     map[string]any{"type": "array", "items": embedded},
+			})})}}
 }
 
 func (k *k1896) crd(plural, kind, scope string, short []any, versions ...any) {

@@ -378,7 +378,8 @@ here is load-bearing:
      endpoint are never certain (`refusalIsCertain`), and in a `raFullList` cell, whose key
      leaves the page out, no refused read is;
    - **external touch** (permanent, `external_touched`) — a resolve that reached a genuine
-     external endpoint (`httpFetchAllowingNonJSON`, ADR 0006) has **no dep edge to invalidate
+     external endpoint (`httpFetchAllowingNonJSON`, ADR 0006), or read a schema document that does
+     not describe the watched CRDs (below), has **no dep edge to invalidate
      it**, so the Put is declined and every `/call` re-fetches live (`external_touched_sink.go`).
      The refresher does not even ask a third party (a server that a RESTAction names with
      `endpointRef`, inside the cluster or not, on the endpoint's own credential, no requester
@@ -522,6 +523,19 @@ allows the path. **Still open:** `/api`, `/api/v1` and the versions of built-in 
 extension API servers are asked with snowplow's own account and stored, as before, and nothing
 refreshes them when their types change (#1825). A page stored before both informers have loaded has
 its dependency already, and is refreshed when they have (#1787).
+
+**The schema document of a version** (`/openapi/v3/apis/<group>/<version>` of a group of CRDs) is
+read, not built (`cache/schema_document.go`, `restactions/api/schema_document.go`). snowplow reads it
+with its own account, for a caller whom RBAC allows the path, and compares it with the CRDs it
+watches: schemas, kinds, selectable fields and paths. If it describes them, the page may be stored and
+depends on a coordinate per group (`schemaAnswerNS`), which moves when a CRD of the group changes in
+what the document is made of. If it doesn't, the page gets it all the same, and it counts as an
+external answer: the API server writes the document some time after the CRD's event, each replica for
+itself, and no later event would repair a page stored with the old one. So for a moment after such a
+change the page is computed at each read. As before, sent as the caller and not stored: a path with a
+query (`?hash=`), the index `/openapi/v3`, `/openapi/v2`, the versions of built-in groups and of
+extension API servers, a version nobody serves, another form than JSON, and everything until both
+informers have loaded (such a read starts them).
 
 The **invalidation rules**, stated by state:
 

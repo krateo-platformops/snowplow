@@ -163,8 +163,8 @@ func (r *resolveRun) mayAskFor(ctx context.Context, apiCall *templates.API, call
 // attributes the apiserver authorizes. decided is false when there is no verdict.
 func requesterMayRead(ctx context.Context, call httpcall.RequestOptions) (allowed, decided bool) {
 	gvr, ns, name, ok := cache.ParseAPIServerPathToDep(call.Path)
-	group, isGroup := cache.ParseAPIServerDiscoveryGroup(call.Path) // #1896: no resource
-	if !ok && !isGroup {
+	document, isDocument := documentPath(call.Path) // no resource
+	if !ok && !isDocument {
 		return false, false
 	}
 	user, err := xcontext.UserInfo(ctx)
@@ -172,8 +172,8 @@ func requesterMayRead(ctx context.Context, call httpcall.RequestOptions) (allowe
 		return false, false
 	}
 	var check rbac.EvaluateOptions
-	if isGroup {
-		check = rbac.NonResourceCheck(user.Username, user.Groups, http.MethodGet, "/apis/"+group)
+	if isDocument {
+		check = rbac.NonResourceCheck(user.Username, user.Groups, http.MethodGet, document)
 	} else if name == "" {
 		_, rawQuery, _ := splitPathQuery(call.Path)
 		check = rbac.CollectionCheck(user.Username, user.Groups, gvr, ns, rawQuery)
@@ -183,6 +183,19 @@ func requesterMayRead(ctx context.Context, call httpcall.RequestOptions) (allowe
 	check.SkipBindingUID = true
 	allowed, _, err = rbac.EvaluateRBAC(ctx, check)
 	return err == nil && allowed, err == nil
+}
+
+// documentPath returns path as the apiserver authorizes it, if it is one of the two documents
+// that are read by the requester's own right: a group's versions (#1896) or the schemas of a
+// version (schema_document.go).
+func documentPath(path string) (string, bool) {
+	if group, ok := cache.ParseAPIServerDiscoveryGroup(path); ok {
+		return "/apis/" + group, true
+	}
+	if gv, ok := cache.ParseAPIServerSchemaPath(path); ok {
+		return cache.SchemaDocumentPath(gv), true
+	}
+	return "", false
 }
 
 // noteNotFoundErr is noteUnexplainedNotFound for a read client-go made, or one that was to be

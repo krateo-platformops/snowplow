@@ -36,7 +36,8 @@
 //
 // WHAT REFRESHES A PAGE THAT READ ONE is a coordinate per group, apart from the objects'
 // (groupAnswerNS, RecordDiscovery). It moves when a write changes what is read here from
-// the object, and not when its availability, a schema or a label changes. The look ahead
+// the object, and not when its availability, a schema or a label changes (schemas have an
+// answer of their own: schema_document.go). The look ahead
 // for nested writes (#943) depends on it too, for a name it found no type for
 // (RecordNameState).
 
@@ -246,20 +247,25 @@ func DiscoveryGroup(group string) (*metav1.APIGroup, InstallState) {
 	return &docs[0], Installed
 }
 
+// crdsOf returns the CRDs of gv's group, by name. known is false if gv is a built-in version
+// or an extension API server's, and while snowplow does not watch both types soundly.
+func (rw *ResourceWatcher) crdsOf(gv schema.GroupVersion) (crds map[string]*installFact, known bool) {
+	if !rw.canAnswerDiscovery() || gv.Group == "" || gv.Group == apiServiceGVR.Group || gv.Version == "" {
+		return nil, false
+	}
+	api, sound := rw.installFactOf(apiServiceGVR, gv.Version+"."+gv.Group)
+	if !sound || api.otherServer() {
+		return nil, false
+	}
+	return rw.installFactsOf(crdGVR, func(name string) bool { return installGroupOf(name) == gv.Group })
+}
+
 // DiscoveryResources is /apis/<group>/<version> of a group of CRDs, whether or not its
 // APIService is written yet: the API server answers it from the CRDs in both cases, and
 // serves the objects (InstallStateOf). NotInstalled is its 404: no CRD serves the version.
 func DiscoveryResources(gv schema.GroupVersion) (*metav1.APIResourceList, InstallState) {
-	rw := Global()
-	if !rw.canAnswerDiscovery() || gv.Group == "" || gv.Group == apiServiceGVR.Group || gv.Version == "" {
-		return nil, InstallUnknown
-	}
-	api, sound := rw.installFactOf(apiServiceGVR, gv.Version+"."+gv.Group)
-	if !sound || api.otherServer() {
-		return nil, InstallUnknown
-	}
-	crds, sound := rw.installFactsOf(crdGVR, func(name string) bool { return installGroupOf(name) == gv.Group })
-	if !sound {
+	crds, known := Global().crdsOf(gv)
+	if !known {
 		return nil, InstallUnknown
 	}
 	out := &metav1.APIResourceList{TypeMeta: metav1.TypeMeta{Kind: "APIResourceList", APIVersion: "v1"}, GroupVersion: gv.String()}
@@ -335,10 +341,11 @@ func groupDocument(vs []discoveryFact) metav1.APIGroup {
 // that read /apis. As with installAnswerNS, no namespace can have this name.
 const groupAnswerNS = "<group-answer>"
 
-// groupAnswerAsked reports a key that depends on what name says in discovery.
-func groupAnswerAsked(gvr schema.GroupVersionResource, name string) bool {
+// answerAsked reports a key that depends on what name says in ns: groupAnswerNS (discovery)
+// or schemaAnswerNS (the schema documents).
+func answerAsked(ns string, gvr schema.GroupVersionResource, name string) bool {
 	for _, n := range []string{installGroupOf(name), listWildcard} {
-		if _, asked := Deps().forward.Load(DepKey{GVR: gvr, Namespace: groupAnswerNS, Name: n}); asked {
+		if _, asked := Deps().forward.Load(DepKey{GVR: gvr, Namespace: ns, Name: n}); asked {
 			return true
 		}
 	}
