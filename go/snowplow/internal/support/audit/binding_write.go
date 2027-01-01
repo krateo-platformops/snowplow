@@ -1,10 +1,11 @@
 // binding_write.go: what an emit site hands over beside its Event so that a
 // record can say which role a binding gives and to whom (role_binding.go), what
-// a role allows now and did not before (role_rules.go), and how the caller
-// signed in. Which keys come of it is access.go's.
+// a role allows now and did not before (role_rules.go), which groups a local
+// account has and had (account_groups.go), and how the caller signed in. Which
+// keys come of it is access.go's.
 //
 // NOTHING IS READ FROM THE API SERVER FOR A RECORD. What the call sent and what
-// came back are the call's own; the binding or role as it was before is the copy the
+// came back are the call's own; the object as it was before is the copy the
 // process already holds in memory, or not known.
 package audit
 
@@ -22,26 +23,27 @@ type Write struct {
 	ContentType string // of Body
 	Body        []byte
 	Answer      []byte // the body of a 2xx
-	// Before is the binding as it was, BeforeRole the role: WithBefore takes
-	// them, before the call is sent.
-	Before     *BindingCopy
-	BeforeRole *RoleCopy
+	// Before is the binding as it was, BeforeRole the role, BeforeAccount the local
+	// account: WithBefore takes them, before the call is sent.
+	Before        *BindingCopy
+	BeforeRole    *RoleCopy
+	BeforeAccount *AccountCopy
 }
 
-// WithBefore is w with the copy of the binding or role ev is about to change or
-// delete. Call it before the write is sent: later the copy may already show the
+// WithBefore is w with the copy of the binding, role or account ev is about to change
+// or delete. Call it before the write is sent: later the copy may already show the
 // change. A panic in it leaves w without a copy, and the write is sent all the same.
 func (w Write) WithBefore(ctx context.Context, ev Event) (with Write) {
 	defer recoverRights(ctx, func() { with = w })
 	with = w
-	with.Before, with.BeforeRole = BindingBefore(ctx, ev), RoleBefore(ctx, ev)
+	with.Before, with.BeforeRole, with.BeforeAccount = BindingBefore(ctx, ev), RoleBefore(ctx, ev), AccountBefore(ctx, ev)
 	return with
 }
 
 type writeKey struct{}
 
 // WithWrite puts w on the ctx a record is emitted with (Emit, EmitRoute,
-// SetAsked). Without it the record of a write to a binding or a role says that
+// SetAsked). Without it the record of a write to a binding, a role or an account says that
 // what it changed is not known.
 func WithWrite(ctx context.Context, w Write) context.Context {
 	return context.WithValue(ctx, writeKey{}, w)
@@ -108,6 +110,20 @@ func SetRoleReader(r RoleReader) {
 	roleReader.Store(&r)
 }
 
+// AccountReader is BindingReader for a local account, of the API version named.
+type AccountReader func(ctx context.Context, version, namespace, name string) *AccountCopy
+
+var accountReader atomic.Pointer[AccountReader]
+
+// SetAccountReader installs the process-wide reader (main).
+func SetAccountReader(r AccountReader) {
+	if r == nil {
+		accountReader.Store(nil)
+		return
+	}
+	accountReader.Store(&r)
+}
+
 // BindingBefore is the copy of the binding ev is about to change or delete, nil
 // when ev does neither or there is none.
 func BindingBefore(ctx context.Context, ev Event) *BindingCopy {
@@ -125,6 +141,15 @@ func RoleBefore(ctx context.Context, ev Event) *RoleCopy {
 		return nil
 	}
 	return (*r)(ctx, ev.Resource, ev.Namespace, ev.ObjectName)
+}
+
+// AccountBefore is BindingBefore for a local account.
+func AccountBefore(ctx context.Context, ev Event) *AccountCopy {
+	r := accountReader.Load()
+	if r == nil || !IsAccount(ev.Group, ev.Resource) || !changesOne(ev) {
+		return nil
+	}
+	return (*r)(ctx, ev.Version, ev.Namespace, ev.ObjectName)
 }
 
 // changesOne reports whether ev is a write to one object that is there.
@@ -170,6 +195,23 @@ func readRole(ctx context.Context, ev Event) RoleWrite {
 		Code:        ev.StatusCode,
 		Answer:      w.Answer,
 		Before:      w.BeforeRole,
+	})
+}
+
+// readAccount is readBinding for a local account.
+func readAccount(ctx context.Context, ev Event) AccountWrite {
+	w, ok := writeFrom(ctx)
+	if !ok {
+		w.BeforeAccount = AccountBefore(ctx, ev)
+	}
+	return ReadAccountWrite(AccountRequest{
+		Method:      ev.HTTPMethod,
+		Subresource: ev.Subresource,
+		ContentType: w.ContentType,
+		Body:        w.Body,
+		Code:        ev.StatusCode,
+		Answer:      w.Answer,
+		Before:      w.BeforeAccount,
 	})
 }
 

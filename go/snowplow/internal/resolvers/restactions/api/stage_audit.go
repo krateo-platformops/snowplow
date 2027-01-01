@@ -280,7 +280,7 @@ func auditStageWrite(ctx context.Context, raNamespace, raName string, apiCall *t
 	audit.Emit(audit.WithWriteAnswer(ctx, body), ev)
 }
 
-// withStageWrite puts what call sends to a role or a binding on ctx for its
+// withStageWrite puts what call sends to a role, a binding or an account on ctx for its
 // record (audit.Write), with the object as the cache holds it now:
 // call it before the write is sent. For any other call it is ctx.
 func withStageWrite(ctx context.Context, apiCall *templates.API, call httpcall.RequestOptions) context.Context {
@@ -291,7 +291,7 @@ func withStageWrite(ctx context.Context, apiCall *templates.API, call httpcall.R
 	ev := stageEvent("", "", apiCall, method)
 	// The object is all that is needed here, and it is in the path.
 	stageTarget(ctx, &ev, apiCall, call.Path, stageBody{unread: true}, call.Endpoint, nil, true)
-	if !audit.IsRoleBinding(ev.Group, ev.Resource) && !audit.IsRole(ev.Group, ev.Resource) {
+	if !audit.SaysRights(ev) {
 		return ctx
 	}
 	sent := bodyOf(call, true)
@@ -325,8 +325,8 @@ type stageRefusal struct {
 //
 // It is one record, however many items the decision kept: how many is at the end
 // of the body, and the target is what they have in common (commonTarget). So are
-// the role, the recipients and the permissions of a write to a binding or a role
-// (audit.WithWrites).
+// the role, the recipients, the permissions and the groups of a write to a binding, a
+// role or an account (audit.WithWrites).
 //
 // What is read of the items' bodies has one limit for all of them, as for the rights:
 // yamlbody.MaxBytes. The first item's is always read. Beyond the limit, or once
@@ -353,7 +353,7 @@ func (r *resolveRun) auditStageRefusal(ctx context.Context, sr stageRefusal) {
 			size += len(ptr.Deref(it.Payload, ""))
 			ev = commonTarget(ev, target(it, size <= yamlbody.MaxBytes && ctx.Err() == nil))
 		}
-		if audit.IsRoleBinding(ev.Group, ev.Resource) || audit.IsRole(ev.Group, ev.Resource) {
+		if audit.SaysRights(ev) {
 			ctx = audit.WithWrites(ctx, len(sr.items), func(i int) (audit.Event, audit.Write) {
 				one, body := target(sr.items[i], false), bodyOf(sr.items[i], true)
 				return one, audit.Write{ContentType: body.contentType, Body: body.payload}.WithBefore(ctx, one)
