@@ -553,7 +553,12 @@ func (a *handlerAdapter) OnDelete(obj any) {
 		(&watchMark{at: a, round: round}).reachedListener()
 		return
 	}
-	a.deliver(obj, nil, false, false, false)
+	deliver := func() { a.deliver(obj, nil, false, false, false) }
+	if a.name == depHandlerName {
+		a.inst.dl.depHandlerTold(obj, deliver)
+		return
+	}
+	deliver()
 }
 
 // deliver handles one real notification (design v5 §2.7 step 3, P2).
