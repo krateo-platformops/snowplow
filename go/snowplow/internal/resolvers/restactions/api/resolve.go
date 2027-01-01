@@ -1883,9 +1883,11 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			res = response.New(http.StatusInternalServerError, err)
 		}
 	}
+	// The caller left while the call was out: no failure of the service (#1705).
+	left := ClientCanceled(r.ctx, fetchErr)
 	if res.Status != response.StatusFailure {
 		externalFetches.keep(read) // only what the stage could use
-	} else if read.failed() && feedLastGood(gctx, read, true, feedBytes) {
+	} else if !left && read.failed() && feedLastGood(gctx, read, true, feedBytes) {
 		// As on the failure line below: never the text of the service's answer.
 		errAttr := redact.UpstreamStatus(res.Code, string(res.Reason), res.Message)
 		if fetchErr != nil {
@@ -1929,6 +1931,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		ownDenied, ownNotFound := ownDeniedAns.msg, ownNotFoundAns.msg
 		var failLevel slog.Level
 		switch {
+		case left: // never noted as a failure
 		case isOwnDenied:
 			failLevel = expectedDenyLevel(r.ctx, stageFailureTarget(id, call.Path))
 		case isOwnNotFound:
@@ -1946,20 +1949,24 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		if fetchErr != nil {
 			errAttr = redact.UpstreamErr(fetchErr)
 		}
-		r.log.Log(fctx, failLevel, "api call response failure", slog.String("name", id),
-			errAttr,
-			slog.String("restaction_namespace", r.opts.RESTActionNamespace),
-			slog.String("restaction_name", r.opts.RESTActionName),
-			slog.String("host", redact.URLOrigin(call.Endpoint.ServerURL)),
-			redact.PathAttr("path", call.Path),
-			// diagnostic for #271 — external/owned-fetch site. sa_dial is
-			// ENDPOINT PROVENANCE only: it reads the SAME marker the dial
-			// consumes (gctx := sc.gctx, marked at runStage when isSA).
-			// Here the status is always the dialled endpoint's own
-			// (err.deny_by=apiserver), so sa_dial=true names a stale
-			// SA-endpoint token (#267 gap, cause a′) vs sa_dial=false a
-			// rejected per-user clientconfig (cause b).
-			slog.Bool("sa_dial", cache.ServiceAccountDialFromContext(gctx)))
+		if left {
+			LogClientCanceled(fctx, r.log, "stage.external")
+		} else {
+			r.log.Log(fctx, failLevel, "api call response failure", slog.String("name", id),
+				errAttr,
+				slog.String("restaction_namespace", r.opts.RESTActionNamespace),
+				slog.String("restaction_name", r.opts.RESTActionName),
+				slog.String("host", redact.URLOrigin(call.Endpoint.ServerURL)),
+				redact.PathAttr("path", call.Path),
+				// diagnostic for #271 — external/owned-fetch site. sa_dial is
+				// ENDPOINT PROVENANCE only: it reads the SAME marker the dial
+				// consumes (gctx := sc.gctx, marked at runStage when isSA).
+				// Here the status is always the dialled endpoint's own
+				// (err.deny_by=apiserver), so sa_dial=true names a stale
+				// SA-endpoint token (#267 gap, cause a′) vs sa_dial=false a
+				// rejected per-user clientconfig (cause b).
+				slog.Bool("sa_dial", cache.ServiceAccountDialFromContext(gctx)))
+		}
 
 		asMap, mapErr := response.AsMap(res)
 		if mapErr != nil {

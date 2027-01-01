@@ -28,8 +28,10 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
 	"github.com/krateo-platformops/snowplow/internal/dynamic"
+	"github.com/krateo-platformops/snowplow/internal/handlers/dispatchers"
 	"github.com/krateo-platformops/snowplow/internal/handlers/util"
 	"github.com/krateo-platformops/snowplow/internal/redact"
+	"github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	"github.com/krateo-platformops/snowplow/internal/slowcall"
 	"github.com/krateo-platformops/snowplow/internal/support/audit"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -354,6 +356,14 @@ func (r *callHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 		// apiserver's answer (none on a failure or a dry run).
 		audit.RecordWrittenObject(&ev, answer)
 		audit.EmitRoute(audit.WithWriteAnswer(actx, answer), ev)
+	}
+
+	// The caller left and that ended the dial: no failure, as in the dispatchers. A
+	// write's record above says what is known of it.
+	if answered.CallerLeft() && api.RequestCanceled(req.Context()) {
+		api.LogClientCanceled(dctx, log, "call.passthrough")
+		wri.WriteHeader(dispatchers.StatusClientClosedRequest)
+		return
 	}
 
 	if rt.Status == response.StatusFailure {

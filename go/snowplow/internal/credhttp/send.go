@@ -186,6 +186,11 @@ func sendOnceBudgeted(cli *http.Client, req *http.Request, b *pagebudget.Budget)
 // connection is closing, leaving_1509.go) is not counted as an answer: the
 // attempt is made again at once on a fresh connection, once, and the rules
 // above apply to that one.
+//
+// A CALLER THAT LEAVES IS NOT A BUDGET THAT RAN OUT. When the request's own
+// context is cancelled, its error is returned, no further attempt is made and no
+// result is noted. What ended the send is what came first: the deadline, if it had
+// passed when the caller left (budgetedAttempt.callerLeft).
 func sendBudgeted(site string, cli *http.Client, req *http.Request, b *pagebudget.Budget) (*http.Response, error) {
 	if !budgetNow().Before(b.Deadline()) {
 		b.Note(pagebudget.NotSent)
@@ -226,9 +231,13 @@ func sendBudgeted(site string, cli *http.Client, req *http.Request, b *pagebudge
 				// GOAWAY on closes once it carries no stream (#1509).
 				_ = resp.Body.Close()
 			}
-			x.end()
 			left, ok := sleepBudgetOrLeaving(req.Context(), b, wait, leaving)
+			gone := x.callerLeft(req.Context()) // before end, which cancels x too
+			x.end()
 			if !ok {
+				if gone != nil {
+					return nil, gone
+				}
 				b.Note(pagebudget.ExhaustedConnect)
 				return nil, &pagebudget.ExhaustedError{Result: pagebudget.ExhaustedConnect, Cause: obs.prevCause, Attempts: obs.attempts}
 			}
@@ -250,7 +259,11 @@ func sendBudgeted(site string, cli *http.Client, req *http.Request, b *pagebudge
 			// 429 returns at once, as before, and an HTTP/2 leaving answer whose
 			// close comes a moment later is not redone (the accepted cost).
 			_ = resp.Body.Close()
+			gone := x.callerLeft(req.Context())
 			x.end()
+			if gone != nil {
+				return nil, gone
+			}
 			redone = true
 			continue
 		case err == nil:
