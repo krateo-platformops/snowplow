@@ -580,19 +580,26 @@ func TestStoreSwap_K14_SchemaSupersedesCarryingReasons(t *testing.T) {
 	f := newSwapFix(t, gvr, objs(gvr, 3))
 	lists0 := f.listCount()
 	release1 := f.holdList(lists0 + 1)
+	// The second copy's LIST is held too: otherwise that copy can sync and be
+	// installed before the test looks at the build, and then no build is open.
+	release2 := f.holdList(lists0 + 2)
 	f.clusterSet(swapObj(gvr, "o00", "2", "v2"))
 	f.request(reasonDivergence, swapKey("o00"))
 	first := f.rw.storeBuildForTest(gvr)
 	f.waitFor("the first copy's LIST", func() bool { return f.listCount() == lists0+1 })
 	f.request(reasonSchema)
 	second := f.rw.storeBuildForTest(gvr)
-	if second == nil || second == first {
+	if second == nil {
+		t.Fatal("K14 RED: no build is open after the schema change")
+	}
+	if second == first {
 		t.Fatal("K14 RED (X21): a schema change did not supersede the running copy")
 	}
 	if !first.stopped() {
 		t.Fatal("K14 RED (X21): the superseded copy is still running")
 	}
 	release1()
+	release2()
 	f.awaitSwaps(1)
 	if f.live() != second {
 		t.Fatal("K14 RED: the installed copy is not the one built under the new schema")
