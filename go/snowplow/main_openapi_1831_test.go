@@ -16,7 +16,7 @@ package main
 //   S  security: an operation lists the Bearer scheme exactly when its route,
 //      asked with no credential, is refused 401 by snowplow's auth
 //      middleware. The middleware decides, not the annotation.
-//   G  generation: docs/docs.go, docs/swagger.json and docs/swagger.yaml are
+//   G  generation: docs/swagger.json (the one served) and docs/swagger.yaml are
 //      byte-equal to what swag, at the version go.mod pins, generates from
 //      the code now (scripts/swag-init.sh runs the same generation).
 //   I  operation ids: every operation has one, and no two are the same, also
@@ -353,10 +353,9 @@ func TestIssue1831_S_BearerExactlyWhereTheMiddlewareRequiresAToken(t *testing.T)
 	}
 }
 
-// openAPIGenConfig is `swag init --parseDependency -g main.go`
-// (scripts/swag-init.sh) as a gen.Config: the flags the script sets, and the
-// CLI's defaults for the rest. out must be a directory named docs: swag names
-// the generated package after it.
+// openAPIGenConfig is `swag init --parseDependency -g main.go --outputTypes
+// json,yaml` (scripts/swag-init.sh) as a gen.Config, with the CLI's defaults for
+// the rest. swag's Go file is left out: docs/openapi.go serves the JSON.
 func openAPIGenConfig(out string) *gen.Config {
 	return &gen.Config{
 		Debugger:           log.New(io.Discard, "", 0),
@@ -364,13 +363,11 @@ func openAPIGenConfig(out string) *gen.Config {
 		MainAPIFile:        "main.go",
 		PropNamingStrategy: swag.CamelCase,
 		OutputDir:          out,
-		OutputTypes:        []string{"go", "json", "yaml"},
+		OutputTypes:        []string{"json", "yaml"},
 		ParseDepth:         100,
 		ParseDependency:    1, // --parseDependency
 		OverridesFile:      gen.DefaultOverridesFile,
 		ParseGoList:        true,
-		LeftTemplateDelim:  "{{",
-		RightTemplateDelim: "}}",
 		CollectionFormat:   "csv",
 	}
 }
@@ -386,7 +383,7 @@ func openAPIGenConfig(out string) *gen.Config {
 const envOpenAPIRegenerate = "SNOWPLOW_OPENAPI_REGENERATE"
 
 // openAPIFiles are the files swag generates into docs/.
-var openAPIFiles = []string{"docs.go", "swagger.json", "swagger.yaml"}
+var openAPIFiles = []string{"swagger.json", "swagger.yaml"}
 
 func TestIssue1831_G_CommittedSpecIsAFreshSwagGeneration(t *testing.T) {
 	regenerate := os.Getenv(envOpenAPIRegenerate) == "1"
