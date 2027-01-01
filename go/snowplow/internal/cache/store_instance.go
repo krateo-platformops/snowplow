@@ -735,10 +735,25 @@ func (in *storeInstance) storeGet(key string) (any, bool) {
 
 // comparatorRecord: GVR → the dep-handler adapter of the instance whose seen
 // is the #854 comparator's delivered record (F5). Set at registration and at a
-// swap's unmute; dropped with the GVR. A sync.Map: read by the comparator off
-// rw.mu.
+// swap's unmute, each time for the live copy and under rw.mu; dropped with the
+// GVR. A sync.Map: read by the comparator off rw.mu.
 var comparatorRecord sync.Map
 
+// setComparatorRecordIfLive is setComparatorRecord for an install, which holds
+// no lock when it gets there: a later copy may have replaced c completely. The
+// record would then be a stopped copy's, which knows nothing, and the
+// comparator would judge no key of gvr until the next swap. rw.mu is held
+// (read) across the write, so no install can land between the check and it.
+func (rw *ResourceWatcher) setComparatorRecordIfLive(gvr schema.GroupVersionResource, c *storeInstance) {
+	rw.mu.RLock()
+	defer rw.mu.RUnlock()
+	if rw.instances[gvr] == c {
+		setComparatorRecord(gvr, c)
+	}
+}
+
+// setComparatorRecord makes in's record gvr's. in is the live copy, and the
+// caller holds rw.mu.
 func setComparatorRecord(gvr schema.GroupVersionResource, in *storeInstance) {
 	if in == nil {
 		return

@@ -318,6 +318,62 @@ func TestStoreSwap_K11e1_InstallBetweenStep3AndUnmute(t *testing.T) {
 	}
 }
 
+// TestStoreSwap_K11e3_ALateInstallLeavesTheComparatorItsRecord: B1 is held
+// right after its step-3 check until B2 has replaced it and is done with
+// everything. When B1 goes on, the comparator's record stays B2's, and a broken
+// slot of a cell is still found. RED when an install sets the record without
+// asking whether its copy is the live one: the record is then a stopped copy's,
+// and every key of the type reads as in flight.
+func TestStoreSwap_K11e3_ALateInstallLeavesTheComparatorItsRecord(t *testing.T) {
+	gvr := swapGVR(t)
+	f := newSwapFix(t, gvr, objs(gvr, 3))
+	var c1 atomic.Pointer[storeInstance]
+	gate := make(chan struct{})
+	setSwapStepHook(t, func(c *storeInstance, step string) {
+		if step == "after_step3" && c == c1.Load() {
+			holdUntil(t, gate)
+		}
+	})
+	f.clusterSet(swapObj(gvr, "o01", "2", "b1"))
+	b1, release1 := f.requestHeld(reasonDivergence, swapKey("o01"))
+	c1.Store(b1)
+	release1()
+	f.waitFor("B1 past step 3", func() bool {
+		f.rw.mu.RLock()
+		defer f.rw.mu.RUnlock()
+		return b1.passedSt3
+	})
+	f.clusterSet(swapObj(gvr, "o02", "2", "b2"))
+	f.request(reasonDivergence, swapKey("o02"))
+	f.awaitSwaps(2)
+	f.fence()
+	b2 := f.live()
+	isB2s := func() bool {
+		v, ok := comparatorRecord.Load(gvr)
+		return ok && v.(*handlerAdapter) == b2.depAdpt
+	}
+	if b2 == b1 || !isB2s() {
+		t.Fatal("setup: B2 is not the live copy with the comparator's record")
+	}
+	close(gate)
+	select {
+	case <-b1.delivered:
+	case <-time.After(30 * time.Second):
+		t.Fatal("setup: B1's install never ended")
+	}
+	if !isB2s() {
+		t.Error("K11e-3 RED: an install that went on after its copy was replaced took the comparator's record from the live copy")
+	}
+	f.waitFor("the dep worker to finish", func() bool { return DepWatchStatsSnapshot().DeleteQueueDepth == 0 })
+	c := f.anchorCell()
+	if !c.CorruptSlotForTest() { // o00 is the first slot; no swap changed it
+		t.Fatal("setup: could not corrupt a slot")
+	}
+	if n1, n2 := c.ComparePass(), c.ComparePass(); n1 != 0 || n2 == 0 {
+		t.Errorf("K11e-3 RED: passes %d,%d over a broken slot, want 0, >0: the comparator judges no key of the type", n1, n2)
+	}
+}
+
 // TestStoreSwap_K11e2_StalledPredecessorStillStopped — v5.1 C3. B1's goroutine
 // is held BEFORE it closes B0's stop channel; B2 closes it (every waiter closes
 // every retiring copy), B0's Run returns, and B2 completes. RED under X41 (a
