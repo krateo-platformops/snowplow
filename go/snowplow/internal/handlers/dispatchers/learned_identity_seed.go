@@ -792,6 +792,7 @@ func registerEngineLearnedClassHook(e *prewarmEngine) {
 
 // residentUnit is one RESIDENT unit (harvester snapshot — no walk) with its
 // full, unfiltered identity target set (base + learned), in cohort-label order.
+// Units of one type share the targets: they are read, never written.
 type residentUnit struct {
 	isWidget bool
 	widget   navWidgetEntry
@@ -827,12 +828,13 @@ func enumerateResident(ctx context.Context, deps rePrewarmDeps, withProactive bo
 	sort.SliceStable(raUnits, func(i, j int) bool {
 		return raUnits[i].Namespace+"/"+raUnits[i].Name < raUnits[j].Namespace+"/"+raUnits[j].Name
 	})
-	byLabel := func(ts []seedTarget) []seedTarget {
+	targetsOf := askOncePerType(func(gvr schema.GroupVersionResource) []seedTarget {
+		ts := reseedIdentityTargetsAll(gvr)
 		// #453: order by the exact class key, never by the log label (a redact
 		// label is per-process keyed, so it would reorder the pass per restart).
 		sort.SliceStable(ts, func(i, j int) bool { return learnedKey(ts[i]) < learnedKey(ts[j]) })
 		return ts
-	}
+	})
 	// #647: the RESTAction target-GVR lookup is identity-free discovery ("which
 	// GVR does this RESTAction gate its LIST on") and must run under the SA —
 	// the same identity the boot precompute uses (withPhase1SAContext). The
@@ -847,7 +849,7 @@ func enumerateResident(ctx context.Context, deps rePrewarmDeps, withProactive bo
 		}
 		engineYieldCheckpoint(ctx)
 		out = append(out, residentUnit{isWidget: true, widget: e, harvested: true,
-			targets: byLabel(reseedIdentityTargetsAll(e.GVR))})
+			targets: targetsOf(e.GVR)})
 	}
 	for _, ref := range raUnits {
 		if ctx.Err() != nil {
@@ -860,7 +862,7 @@ func enumerateResident(ctx context.Context, deps rePrewarmDeps, withProactive bo
 			continue
 		}
 		_, h := harvested[ref.Namespace+"/"+ref.Name]
-		out = append(out, residentUnit{ra: ref, harvested: h, targets: byLabel(reseedIdentityTargetsAll(targetGVR))})
+		out = append(out, residentUnit{ra: ref, harvested: h, targets: targetsOf(targetGVR)})
 	}
 	return out
 }
@@ -1065,6 +1067,30 @@ func newlyMatchedBaseReqs(units []residentUnit, pending map[string]struct{}) []r
 		}
 	}
 	return reqs
+}
+
+// askOncePerType returns ask with a memory: a type it was asked about once gets
+// the same answer again. Make one per pass and let it go with the pass.
+//
+// "For whom is this type prepared?" depends on the type alone: the binding index
+// keeps its bindings per {group, resource}, whatever the namespace of the binding
+// or of the unit, and a rule with resourceNames never enters it; the verb is
+// always "list". Rights or people that change while a pass runs start the pass
+// that follows (registerEngineRBACShiftHook, registerEngineLearnedClassHook), and
+// that one asks anew.
+//
+// The units of a type share the answer, so it has no spare capacity: a unit that
+// appends gets a list of its own.
+func askOncePerType(ask func(schema.GroupVersionResource) []seedTarget) func(schema.GroupVersionResource) []seedTarget {
+	answers := map[schema.GroupVersionResource][]seedTarget{}
+	return func(gvr schema.GroupVersionResource) []seedTarget {
+		targets, asked := answers[gvr]
+		if !asked {
+			targets = slices.Clip(ask(gvr))
+			answers[gvr] = targets
+		}
+		return targets
+	}
 }
 
 // reseedIdentityTargetsAll is reseedIdentityTargets WITHOUT the admission

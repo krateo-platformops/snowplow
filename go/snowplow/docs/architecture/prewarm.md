@@ -288,7 +288,9 @@ The first-nav latch waits for every nav widget × every identity the pass seeds
 before it, including learned classes. `snowplow_prewarm_seed_origin` counts the
 cells seeded per class (base / learned), the hits on them, and the distinct
 cells hit; `snowplow_prewarm_base_targets` counts representatives kept and
-dropped.
+dropped, once per type and pass. A pass asks once per type for whom the type is
+prepared, and every widget and RESTAction of that type uses the answer. The answer
+lasts for that pass only; a change of rights starts the next one.
 
 Three "no static / no cold-fill" facts, verified in code:
 

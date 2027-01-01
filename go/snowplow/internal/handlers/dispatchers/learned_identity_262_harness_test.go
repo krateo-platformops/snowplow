@@ -152,7 +152,7 @@ func l262ExtraRB(user string) *rbacv1.RoleBinding {
 
 // l262Setup builds the arm's cluster and resets every process-wide surface the
 // learned path reads (registry, admission, t_unit, L1, deps, sub-gens).
-func l262Setup(t *testing.T, o l262Opts) *l262Env {
+func l262Setup(t testing.TB, o l262Opts) *l262Env {
 	t.Helper()
 	t.Setenv("CACHE_ENABLED", "true")
 	t.Setenv("RESOLVED_CACHE_ENABLED", "true")
