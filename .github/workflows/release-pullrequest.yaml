@@ -48,7 +48,7 @@ jobs:
   lint-docs:
     uses: krateo-platformops/.github/.github/workflows/lint-docs.yaml@2be040f314ed41a61699a6af4b7cc3d401d8845a # 3.10.2
   checks:
-    uses: krateo-platformops/.github/.github/workflows/component-go-checks.yaml@2be040f314ed41a61699a6af4b7cc3d401d8845a # 3.10.2
+    uses: krateo-platformops/.github/.github/workflows/component-go-checks.yaml@085c20922c85d23f6c59aad6912e175ffb62b1e3 # 3.21.0
     with:
       module: go/snowplow
       crd_drift: true
