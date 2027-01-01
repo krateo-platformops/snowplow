@@ -140,17 +140,7 @@ func TestStoreSwap_K11d_WriteJustBeforeUnmuteIsDelivered(t *testing.T) {
 			return
 		}
 		once.Do(func() {
-			o := swapObj(gvr, "o02", "5", "late")
-			f.clusterSet(o)
-			f.watcher(1).Modify(o)
-			// Wait until the muted adapter has processed it (seen only).
-			deadline := time.Now().Add(10 * time.Second)
-			for time.Now().Before(deadline) {
-				if v, ok, _ := c.depAdpt.seenObject(swapKey("o02")); ok && rvOf(v) == "5" {
-					return
-				}
-				time.Sleep(time.Millisecond)
-			}
+			f.writeMuted(c, swapObj(gvr, "o02", "5", "late"))
 		})
 	})
 	evs0 := len(f.rec.all())
@@ -285,19 +275,10 @@ func TestStoreSwap_K11e1_InstallBetweenStep3AndUnmute(t *testing.T) {
 		}
 		// A write lands on B2's copy DURING its retiring wait (muted: seen
 		// only). M computed after the wait holds it; one computed before the
-		// wait would drop it for good (X42).
+		// wait would drop it for good (X42). B1's watch can open after B2's.
 		if c.gvr == gvr && step == "before_close_retiring" && c == c2.Load() {
 			once2.Do(func() {
-				o := swapObj(gvr, "o03", "5", "during-wait")
-				f.clusterSet(o)
-				f.watcher(2).Modify(o)
-				deadline := time.Now().Add(10 * time.Second)
-				for time.Now().Before(deadline) {
-					if v, ok, _ := c.depAdpt.seenObject(swapKey("o03")); ok && rvOf(v) == "5" {
-						return
-					}
-					time.Sleep(time.Millisecond)
-				}
+				f.writeMuted(c, swapObj(gvr, "o03", "5", "during-wait"))
 			})
 		}
 	})
