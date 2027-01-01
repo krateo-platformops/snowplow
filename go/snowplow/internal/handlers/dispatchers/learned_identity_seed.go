@@ -1075,9 +1075,10 @@ func newlyMatchedBaseReqs(units []residentUnit, pending map[string]struct{}) []r
 // "For whom is this type prepared?" depends on the type alone: the binding index
 // keeps its bindings per {group, resource}, whatever the namespace of the binding
 // or of the unit, and a rule with resourceNames never enters it; the verb is
-// always "list". Rights or people that change while a pass runs start the pass
-// that follows (registerEngineRBACShiftHook, registerEngineLearnedClassHook), and
-// that one asks anew.
+// always "list". New rights and new people (a sign-in) that arrive while a pass
+// runs start the pass that follows (registerEngineRBACShiftHook,
+// registerEngineLearnedClassHook), and that one asks anew. A sign-out starts
+// none.
 //
 // The units of a type share the answer, so it has no spare capacity: a unit that
 // appends gets a list of its own.

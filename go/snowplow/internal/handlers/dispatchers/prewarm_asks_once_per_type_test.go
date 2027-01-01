@@ -603,6 +603,15 @@ func TestAskOnce_UnitsOfOneTypeDontChangeEachOthersList(t *testing.T) {
 		}
 	}
 
+	pending := map[string]struct{}{}
+	for _, id := range cache.LearnedIdentitiesSnapshot() {
+		if id.Username == "once-p1" {
+			pending[id.Key()] = struct{}{}
+		}
+	}
+	if n := len(newlyMatchedBaseReqs(units, pending)); n != 4 {
+		t.Errorf("RED: %d answers to prepare for one person who just signed in, want 4", n)
+	}
 	planFromResident(units)
 	if n := len(rotatedReqsFromResident(units, onceRotated(t, cache.RotatedSubject{Kind: "User", Name: "once-p1"}))); n != 4 {
 		t.Errorf("RED: %d answers to prepare for one person, want 4", n)

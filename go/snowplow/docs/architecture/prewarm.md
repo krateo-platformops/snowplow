@@ -290,7 +290,7 @@ cells seeded per class (base / learned), the hits on them, and the distinct
 cells hit; `snowplow_prewarm_base_targets` counts representatives kept and
 dropped, once per type and pass. A pass asks once per type for whom the type is
 prepared, and every widget and RESTAction of that type uses the answer. The answer
-lasts for that pass only; a change of rights starts the next one.
+lasts for that pass only; a change of rights or a sign-in starts the next one.
 
 Three "no static / no cold-fill" facts, verified in code:
 
