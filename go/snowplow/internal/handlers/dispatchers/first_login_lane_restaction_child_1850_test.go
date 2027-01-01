@@ -27,7 +27,7 @@ package dispatchers
 //	   window its key folds (its filter returns .slice): #966's failure class,
 //	   a paginated key holding another window's body, fails here.
 //	R2 a widget child whose resolve genuinely fails still has an unknown
-//	   boundary: the page is unknown and the class is handed back.
+//	   boundary for the walk; the lane, which reads the person's answers, completes.
 //	R3 the classification is the dispatcher's routing (RouteKey over All()).
 //
 // Everything below the resolver edges is real: the RBAC and Secrets informers,
@@ -261,7 +261,7 @@ func TestR1_1850_ARESTActionChild_IsAKnownLeaf_BuiltThroughTheRESTActionSeed_Wit
 	}
 	env.loginAndWait(t, s1850NewcomerA)
 	unitErrors := s1850Count(env.logs, "prewarm.first_login_lane.unit_error", "")
-	landing, _, _ := landingSetFor(context.Background(), env.deps, cache.LearnedIdentity{Username: s1850NewcomerA, Groups: []string{l262Group}})
+	landing, _ := landingSetFor(context.Background(), env.deps, cache.LearnedIdentity{Username: s1850NewcomerA, Groups: []string{l262Group}})
 	widgetUnits, raUnits := 0, 0
 	for _, u := range landing {
 		if u.RESTAction {
@@ -272,9 +272,9 @@ func TestR1_1850_ARESTActionChild_IsAKnownLeaf_BuiltThroughTheRESTActionSeed_Wit
 	}
 	claimed := cache.FirstLoginLaneStatsSnapshot().UnitsClaimed
 	t.Logf("walk: child_resolve_failed(RESTAction children)=%d widget_units(RESTAction)=%d page_unknown=%v navKnown=%v; "+
-		"lane: completed=%d handed_back=%d nav_unknown=%d unit_error=%d landing(widgets=%d restactions=%d) claimed=%d",
+		"lane: completed=%d handed_back=%d unit_error=%d landing(widgets=%d restactions=%d) claimed=%d",
 		walkFailed, raWidgetUnits, unknown, got[s1850RA].NavKnown,
-		laneCompleted.Load(), laneHandedBack.Load(), laneNavUnknown.Load(), unitErrors, widgetUnits, raUnits, claimed)
+		laneCompleted.Load(), laneHandedBack.Load(), unitErrors, widgetUnits, raUnits, claimed)
 
 	// The walk: no widget resolve of a RESTAction, no widget unit for it.
 	if walkFailed != 0 {
@@ -295,10 +295,10 @@ func TestR1_1850_ARESTActionChild_IsAKnownLeaf_BuiltThroughTheRESTActionSeed_Wit
 	if pg := got[s1850RAPaged].Pagination; pg != (prewarmPagination{PerPage: 5, Page: 1}) {
 		t.Fatalf("the paginated child carries its path's pagination, got %+v", pg)
 	}
-	// A new class's lane completes: nothing unknown, no failing unit, no hand-back.
-	if laneCompleted.Load() != 1 || laneHandedBack.Load() != 0 || laneNavUnknown.Load() != 0 || laneHomeUnresolved.Load() != 0 {
-		t.Fatalf("lane: completed=%d handed_back=%d nav_unknown=%d home_unresolved=%d, want 1/0/0/0",
-			laneCompleted.Load(), laneHandedBack.Load(), laneNavUnknown.Load(), laneHomeUnresolved.Load())
+	// A new class's lane completes: no failing unit, no hand-back.
+	if laneCompleted.Load() != 1 || laneHandedBack.Load() != 0 || laneHomeUnresolved.Load() != 0 {
+		t.Fatalf("lane: completed=%d handed_back=%d home_unresolved=%d, want 1/0/0",
+			laneCompleted.Load(), laneHandedBack.Load(), laneHomeUnresolved.Load())
 	}
 	if unitErrors != 0 {
 		t.Fatalf("the lane logged %d unit_error lines", unitErrors)
@@ -353,7 +353,7 @@ func TestR1_1850_ARESTActionChild_IsAKnownLeaf_BuiltThroughTheRESTActionSeed_Wit
 
 // ── R2 ───────────────────────────────────────────────────────────────────────
 
-func TestR2_1850_AWidgetChildWhoseResolveFails_StaysUnknown_AndTheClassIsHandedBack(t *testing.T) {
+func TestR2_1850_AWidgetChildWhoseWalkResolveFails_StaysUnknown_AndTheLaneCompletes(t *testing.T) {
 	// The widget's resolve fails at validation (a widget whose status the CRD
 	// schema rejects); its apiRef resolves to nothing (no cluster).
 	t.Cleanup(widgets.SetResolveApiRefForTest(func(context.Context, widgets.ResolveOptions) (map[string]any, error) {
@@ -380,9 +380,9 @@ func TestR2_1850_AWidgetChildWhoseResolveFails_StaysUnknown_AndTheClassIsHandedB
 		t.Fatal("the page listing a widget the walk could not resolve must be unknown")
 	}
 	env.loginAndWait(t, s1850NewcomerA)
-	if laneHandedBack.Load() != 1 || laneNavUnknown.Load() != 1 || laneCompleted.Load() != 0 {
-		t.Fatalf("lane: handed_back=%d nav_unknown=%d completed=%d, want 1/1/0",
-			laneHandedBack.Load(), laneNavUnknown.Load(), laneCompleted.Load())
+	// The lane doesn't read the walk's tree: it builds what the person's own answers name.
+	if laneHandedBack.Load() != 0 || laneCompleted.Load() != 1 {
+		t.Fatalf("lane: handed_back=%d completed=%d, want 0/1", laneHandedBack.Load(), laneCompleted.Load())
 	}
 }
 

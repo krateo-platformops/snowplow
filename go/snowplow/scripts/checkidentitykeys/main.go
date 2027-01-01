@@ -109,6 +109,7 @@ var classSources = []string{"SubjectBindingSetDigest", "RBACSubGenForSubject"}
 // call that yields the store on a context.
 var identityBoundReuseKeys = []struct{ method, recvFrom string }{
 	{method: "Key", recvFrom: "SeedResolveMemoFromContext"},
+	{method: "Key", recvFrom: "FirstLoginShareFromContext"},
 }
 
 // storeRegistry declares every content-reuse / identity-relevant store and how
@@ -129,7 +130,7 @@ var storeRegistry = map[string]string{
 	"cache.listCellSet.cells":                "free+regated (#854 incremental apistage LIST cells: the identity-free content substrate of the apistage entries they back, re-gated per requester at serve exactly as those entries are)",
 	"cache.impCapMemoT.entries":              "no-content (#608 impersonate verdict per principal for snowplow's OWN credential; cleared per RBACGen)",
 	"cache.SeedResolveMemo.m":                "class-keyed (R4)",
-	"cache.seedMemoValue.Body":               "class-keyed (the encoded value of SeedResolveMemo, R4)",
+	"cache.seedMemoValue.Body":               "class-keyed (the encoded value of SeedResolveMemo and of FirstLoginShare.answers, whose keys both fold the class, R4)",
 	"cache.SeedResolveMemo.deps":             "no-content (#883 per-GVR index of the memo's own class-keyed keys by captured dep; never a body)",
 	"cache.memoDepIndex.byDep":               "no-content (#883 dep -> memo keys holding it; never a body)",
 	"cache.memoDepIndex.floorJudged":         "no-content (#883 set of deps with no tracker bucket; never a body)",
@@ -872,7 +873,7 @@ func (g *gate) fromClassOf(fi *fnInfo, e ast.Expr) bool {
 
 func (g *gate) r4() {
 	for _, fi := range g.funcs {
-		recvs := map[string]bool{}
+		recvs := map[string]string{} // the store's variable -> its key method
 		ast.Inspect(fi.decl.Body, func(n ast.Node) bool {
 			as, ok := n.(*ast.AssignStmt)
 			if !ok {
@@ -881,7 +882,7 @@ func (g *gate) r4() {
 			for i, r := range as.Rhs {
 				for _, rk := range identityBoundReuseKeys {
 					if findCall(r, rk.recvFrom) != nil && i < len(as.Lhs) {
-						recvs[identName(as.Lhs[i])] = true
+						recvs[identName(as.Lhs[i])] = rk.method
 					}
 				}
 			}
@@ -896,20 +897,19 @@ func (g *gate) r4() {
 				return true
 			}
 			sel, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok || !recvs[identName(sel.X)] {
+			if !ok {
 				return true
 			}
-			for _, rk := range identityBoundReuseKeys {
-				if sel.Sel.Name != rk.method {
-					continue
-				}
-				folds := false
-				for _, a := range call.Args {
-					folds = folds || g.derives(a, classOf, 2)
-				}
-				if !folds {
-					g.add(call.Pos(), "R4", "%s: reuse key %s.%s does not fold an rbac.IdentityClassOf class — it would serve a body across RBAC classes (the #432 shape)", fi.name, identName(sel.X), rk.method)
-				}
+			method := recvs[identName(sel.X)]
+			if method == "" || sel.Sel.Name != method {
+				return true
+			}
+			folds := false
+			for _, a := range call.Args {
+				folds = folds || g.derives(a, classOf, 2)
+			}
+			if !folds {
+				g.add(call.Pos(), "R4", "%s: reuse key %s.%s does not fold an rbac.IdentityClassOf class — it would serve a body across RBAC classes (the #432 shape)", fi.name, identName(sel.X), method)
 			}
 			return true
 		})

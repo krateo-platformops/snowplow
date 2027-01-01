@@ -1895,6 +1895,7 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 	if err != nil && !extTouchedSink.CallerMissing() {
 		return fmt.Errorf("resolve widget %s/%s: %w", w.GetNamespace(), w.GetName(), err)
 	}
+	noteSeedAnswer(ctx, res) // the first-login lane reads what comes next from it, stored or not
 
 	// #102 GTTL-1: decline the Put (best-effort, return nil) on a stage error
 	// or external touch — a transient decline keeps any prior good entry; a
@@ -2013,6 +2014,12 @@ func seedOneWidget(ctx context.Context, e navWidgetEntry, authnNS string, mode s
 // informer branch), never the apiserver. A var only so a hermetic test can
 // answer without an informer; production never reassigns it.
 var liveWidgetReadFn = objects.GetFromInformer
+
+// liveWidgetLookFn is the same read without a copy, for a look at a field or two: the object
+// is the informer's own, so nobody may change it or keep it. A var like liveWidgetReadFn.
+var liveWidgetLookFn = func(gvr schema.GroupVersionResource, namespace, name string) (*unstructured.Unstructured, cache.ObjectPresence) {
+	return cache.Global().LiveObject(gvr, namespace, name)
+}
 
 // liveWidget reads the widget behind a harvested coordinate from the live
 // informer, at the moment a seed unit resolves it. It returns a copy private

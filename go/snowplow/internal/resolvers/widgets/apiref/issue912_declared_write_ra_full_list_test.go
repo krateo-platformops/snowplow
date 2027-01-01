@@ -55,6 +55,7 @@ import (
 	restactionsapi "github.com/krateo-platformops/snowplow/internal/resolvers/restactions/api"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/rest"
 )
 
@@ -64,6 +65,7 @@ type i912Harness struct {
 	t     *testing.T
 	posts atomic.Int64
 	up    *httptest.Server
+	dyn   *dynamicfake.FakeDynamicClient
 }
 
 func newI912Harness(t *testing.T, ras ...*unstructured.Unstructured) *i912Harness {
@@ -86,7 +88,7 @@ func newI912Harness(t *testing.T, ras ...*unstructured.Unstructured) *i912Harnes
 	for _, ra := range ras {
 		objs = append(objs, ra)
 	}
-	edge3NewWatcher(t, objs...)
+	h.dyn = edge3NewWatcher(t, objs...)
 	added, syncCh := cache.Global().EnsureResourceType(gvr())
 	if added {
 		select {

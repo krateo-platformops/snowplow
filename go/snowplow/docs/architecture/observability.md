@@ -1050,19 +1050,22 @@ as one.
 
 #### `snowplow_first_login_lane` (#1718)
 
-The first-login lane claims its landing keys before it builds them (see
+The first-login lane claims a landing key as soon as an answer names it, before it builds it (see
 `internal/handlers/dispatchers/first_login_lane_claims.go`); a /call for a claimed key joins the
 lane's build or takes the key over, and never resolves it a second time. The counters are a tagged
 family (`snowplow_first_login_lane`, OTLP `snowplow_first_login_lane{stat=...}`). The lane's own
 scalar counters stay beside it as `snowplow_first_login_lane_*` expvars (`enqueued_total`,
 `started_total`, `completed_total`, `handed_back_total`, `rejected_total` = over the memory bound,
-`no_units_total` = no declared shell, `units_total`, `secret_to_first_unit_seconds`,
+`no_units_total` = no declared shell, `home_unresolved_total` = no home page followed,
+`nav_boundary_unknown_total` = the reservation of that sign-in misses what is below a widget the walk
+never resolved, `units_total`, `running` = people being worked on, `units_in_flight`, `queue_depth` =
+units waiting for a slot, `secret_to_first_unit_seconds`,
 `secret_to_complete_seconds`). No identity, class, key or resource name is a label.
 
 | stat | meaning | healthy range |
 |---|---|---|
 | `rejected_not_ready_total` | first logins refused because the pod was booting | small, boot only |
-| `rejected_duplicate_total` | first logins of a class already queued or running | small |
+| `rejected_duplicate_total` | first logins of a class already being worked on | small |
 | `landing_empty_total` | lane jobs that found no unit the class may build (handed back) | 0 |
 | `units_claimed_total` | landing keys registered as claimed before building | tracks the landing-set size per class |
 | `units_built_total` | claimed units built by the lane | most of the claims |
@@ -1071,6 +1074,22 @@ scalar counters stay beside it as `snowplow_first_login_lane_*` expvars (`enqueu
 | `call_joined_claim_total` | /calls that waited on a claimed key the lane was building | |
 | `call_promoted_total` | /calls that took an unstarted claim over and built it | equals `units_promoted_total` |
 | `call_no_claim_total` | single-flight /calls that found no claim on their key | every other /call |
+| `shared_computed_total` | RESTAction answers computed for a person while the lane works on them, by its parts or by the person's own /calls | about the number of different RESTActions of a first page, per person; more when the lane queues for memory while the person asks |
+| `shared_waited_total` | waits for an answer that another part of the same person's page was computing, counted when the wait ends | |
+| `shared_wait_ms_total` | milliseconds that those waits took together; divided by `shared_waited_total`: the mean wait | a mean well below the time of one computation |
+| `shared_taken_over_total` | answers taken from another part of the same person's page instead of computed; 0 with `shared_computed_total` rising: the sharing isn't at work | larger than `shared_computed_total` |
+| `shared_refused_own_token_total` | computed, not passed on: read with the token of who asks | the RESTActions that do so |
+| `shared_refused_outside_total` | the same: data of a third party | the RESTActions that ask one |
+| `shared_refused_secret_total` | the same: read from a Secret | the RESTActions that read one |
+| `shared_refused_write_total` | the same: the RESTAction writes | the RESTActions that write |
+| `shared_refused_identity_total` | the same: a nested widget shows who asks | small |
+| `shared_refused_circle_total` | the same, or not taken: a nested resolve in it stops, or would stop, because of the widget that asks | 0, or small where a RESTAction leads back to a widget that reads it |
+| `shared_refused_failed_total` | the same: a step failed, or isn't known not to have | 0 |
+| `shared_refused_old_total` | the same: built from an answer known to be old | small |
+| `shared_refused_uncertain_total` | the same: the cluster's rights were not read completely | 0 after the start |
+| `shared_refused_changed_total` | the same: something it was built from changed meanwhile | grows with the changes in the cluster |
+| `shared_refused_rights_total` | the same: the person's rights changed meanwhile | small |
+| `shared_refused_cut_total` | computations cut before their end; one of the parts that waited computes | small |
 
 #### `snowplow_store_swap` and `snowplow_store_swap_known_stale` (#870)
 

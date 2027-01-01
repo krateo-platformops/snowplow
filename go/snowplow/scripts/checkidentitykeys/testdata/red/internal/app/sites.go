@@ -130,3 +130,9 @@ func badScopeLiteral(name string) string {
 func badScopeDerivation(profile, domain any) string {
 	return cache.ComputeProjectionDigest(profile, domain)
 }
+
+// BAD (R4): the same defect in the second store whose key folds a class.
+func badShare(ctx any, ui rbac.UserInfo) string {
+	share := cache.FirstLoginShareFromContext(ctx)
+	return share.Key("ns", "ra", ui.Username, ui.Groups, "") // BAD-R4-share
+}

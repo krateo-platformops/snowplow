@@ -199,7 +199,7 @@ func TestSeedResolveMemo_Teardown_NoSurviveAcrossPass(t *testing.T) {
 }
 
 // TestSeedResolveMemo_MissWhenAbsent — C-F4-8. A nil memo (no memo on ctx = the
-// /call path) is ALWAYS a miss; nil-receiver methods are safe. Store on a nil
+// /call path, #1646's FirstLoginShare is another type) is ALWAYS a miss; nil-receiver methods are safe. Store on a nil
 // memo is a no-op (never panics).
 func TestSeedResolveMemo_MissWhenAbsent(t *testing.T) {
 	memoCacheOn(t)

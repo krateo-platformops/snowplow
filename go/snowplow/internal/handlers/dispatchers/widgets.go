@@ -395,6 +395,7 @@ func (r *widgetsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	}
 
 	ctx := xcontext.BuildContext(withFlightNotice(olderCtx, build, externalCacheTTLFromAnnotations(got.Unstructured) > 0))
+	ctx = withShareOfPerson(ctx, req, demand) // #1646: while the first-login lane works on this person
 	// Part 1 (#268/#269) — the SA-credential ATTACH is REMOVED (symmetric with
 	// restactions.go). It put the SA endpoint + *rest.Config on THIS per-user ctx,
 	// which #269 rode via objects.getFromAPIServer → cache.ClientConfigFor to fetch a

@@ -363,10 +363,7 @@ func sameSet(t *testing.T, what string, got, want []string) {
 func portalLanding(t *testing.T, h *navWidgetHarvester, menu map[string]any) ([]navWidgetEntry, bool) {
 	t.Helper()
 	l1646StubMenu(t, func(cache.LearnedIdentity) (map[string]any, error) { return menu, nil })
-	units, home, unknown := landingSetFor(context.Background(), rePrewarmDeps{navHarv: h}, cache.LearnedIdentity{Username: "u"})
-	if unknown {
-		t.Fatal("every widget of the render was resolved by the emulated walk: no unknown boundary")
-	}
+	units, home := landingSetFor(context.Background(), rePrewarmDeps{navHarv: h}, cache.LearnedIdentity{Username: "u"})
 	return units, home
 }
 
@@ -485,22 +482,19 @@ func TestP1646_RealPortal_TheAdmissionReservationIsNotTheWholePortal(t *testing.
 	}
 }
 
-// The nav's FIRST resolve fails (or the walk replays without one): its fact is
-// unknown. On the real render the lane does not expand into the whole tree of
-// pages: the landing set is what is known, flagged unknown.
-func TestP1646_RealPortal_TheNavsFirstResolveFails_NoExpansionIntoTheWholeTree(t *testing.T) {
+// The nav's FIRST resolve fails (or the walk replays without one): the walk doesn't know
+// that it declares nav items. The person's own answer says it: the frame and the home
+// page, and none of the other pages.
+func TestP1646_RealPortal_TheNavsFirstResolveFails_ThePersonsAnswerDecides(t *testing.T) {
 	r := loadPortal(t)
 	h, menu := r.walkPortalOpt(t, nil, true)
-	l1646StubMenu(t, func(cache.LearnedIdentity) (map[string]any, error) { return menu, nil })
-	units, home, unknown := landingSetFor(context.Background(), rePrewarmDeps{navHarv: h}, cache.LearnedIdentity{Username: "u"})
-	if !unknown {
-		t.Fatal("the nav was never resolved: the boundary is unknown and must be reported")
+	units, home := portalLanding(t, h, menu)
+	if !home {
+		t.Fatal("the person's menu names a home page")
 	}
-	if home {
-		t.Fatal("no home page from a nav not known to declare items")
-	}
-	sameSet(t, "landing set with an unknown nav boundary", sortedNames(units), portalShellOld)
+	sameSet(t, "landing set with a nav the walk never resolved", sortedNames(units),
+		append(append([]string{}, portalShellOld...), r.closure("flexes", "page-dashboard")...))
 	if all := len(h.snapshot()); len(units) >= all {
-		t.Fatalf("the unknown boundary must not expand into the whole tree (%d of %d)", len(units), all)
+		t.Fatalf("the landing set must not be the whole tree (%d of %d)", len(units), all)
 	}
 }

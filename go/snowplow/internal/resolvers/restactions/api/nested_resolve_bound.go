@@ -289,7 +289,7 @@ func enterNestedResolveUnit(ctx context.Context) (release func(), err error) {
 		b.observeOverCeilingLocked()
 		b.mu.Unlock()
 	} else {
-		for {
+		for told := false; ; {
 			ceiling, unlimited := admissionCeiling()
 			fits := b.inFlightWeight+est <= ceiling
 			if unlimited || b.inFlightCount == 0 || fits {
@@ -298,6 +298,10 @@ func enterNestedResolveUnit(ctx context.Context) (release func(), err error) {
 				b.observeOverCeilingLocked()
 				b.mu.Unlock()
 				break
+			}
+			if !told { // a person who waits for what this tree computes goes on (#1646)
+				told = true
+				defer cache.NoteComputationParked(ctx)()
 			}
 			if werr := b.waitForReleaseOrCtx(ctx); werr != nil {
 				b.mu.Unlock()

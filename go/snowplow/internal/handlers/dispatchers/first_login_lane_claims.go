@@ -11,10 +11,10 @@
 // cold and led: the customer paid the cold build while the lane held a
 // sequential chain ahead of that very key.
 //
-// THE RULE. Before the lane builds anything it registers every landing key it
-// will build as a CLAIM in the ONE single-flight registry (build_flight.go): the
-// shell's keys first (the Nav is among them), then the home page's keys once
-// the Nav is known. A claim is in one of three live states:
+// THE RULE. As soon as an answer of the person names a unit (the frame's units as soon
+// as the job starts), the lane registers its key as a CLAIM in the ONE single-flight
+// registry (build_flight.go), before the unit asks for a slot. A claim is in one of three
+// live states:
 //
 //	unstarted   registered, nobody resolving. A customer /call for the key TAKES
 //	            IT OVER (promotion): it builds the key itself, ends the claim,
@@ -200,20 +200,9 @@ func laneClaimsFrom(ctx context.Context) *laneClaims {
 	return c
 }
 
-// laneBuildUnit builds one landing unit and settles its claim, if the job holds
-// one (the Nav's build and the job's units both go through it). Inside a lane
-// job (#1849) the unit is built once per job, under one of the lane's unit
-// slots: an asker that finds it already dispatched waits for that build.
+// laneBuildUnit builds one landing unit through its seed primitive and settles its
+// claim, if the job holds one. Each unit is built once per job (laneUnitSet.register).
 func laneBuildUnit(ctx context.Context, deps rePrewarmDeps, req reseedRequest) error {
-	if s := laneUnitSetFrom(ctx); s != nil && req.isWidget {
-		return s.do(ctx, req)
-	}
-	return laneBuildUnitNow(ctx, deps, req)
-}
-
-// laneBuildUnitNow is the build itself: the unit's seed primitive, then its
-// claim settled.
-func laneBuildUnitNow(ctx context.Context, deps rePrewarmDeps, req reseedRequest) error {
 	err := laneBuildFn(ctx, deps, req)
 	if c := laneClaimsFrom(ctx); c != nil && req.isWidget {
 		c.settle(req.widget, err)
@@ -221,18 +210,10 @@ func laneBuildUnitNow(ctx context.Context, deps rePrewarmDeps, req reseedRequest
 	return err
 }
 
-// laneCellObject reads the resolved widget a unit's build stored, under the
-// class's own key: the Nav is read from the cell the lane (or the customer that
-// took the key over) built, so the Nav is resolved ONCE, by the one builder of
-// that key, and a /call for it never races a second resolve of it.
-func laneCellObject(ctx context.Context, deps rePrewarmDeps, req reseedRequest) (map[string]any, bool) {
-	return laneReadCell(ctx, deps, req, false)
-}
-
-// laneReadCell is laneCellObject with an optional join: with join set, a miss
-// first waits for the in-flight build of the key (a customer that promoted the
-// claim and is still building it) and reads the cell again, so the lane never
-// resolves what a customer is already resolving. The join is bounded by the
+// laneReadCell reads the resolved widget a unit's build stored, under the class's own
+// key. With join set, a miss first waits for the in-flight build of the key (a customer
+// that promoted the claim and is still building it) and reads the cell again, so the lane
+// never resolves what a customer is already resolving. The join is bounded by the
 // flight's own end and the caller's ctx; with no flight it returns at once.
 func laneReadCell(ctx context.Context, deps rePrewarmDeps, req reseedRequest, join bool) (map[string]any, bool) {
 	w, live := peekLiveWidgetOK(req.widget) // #859: the live widget, a pure read

@@ -82,6 +82,15 @@ func NestedResolveAncestorPresent(ctx context.Context, node string) bool {
 	return present
 }
 
+// nestedResolveAncestors is the set on ctx, or nil. Read only.
+func nestedResolveAncestors(ctx context.Context) map[string]struct{} {
+	if ctx == nil {
+		return nil
+	}
+	set, _ := ctx.Value(ctxKeyNestedResolveAncestor).(map[string]struct{})
+	return set
+}
+
 // R (composition-resources loopback guard) — the HTTP header names that carry
 // the in-process recursion guards across the self-loopback boundary. Defined
 // HERE (the codec's home) so the emit site (api resolver) and the ingest sites

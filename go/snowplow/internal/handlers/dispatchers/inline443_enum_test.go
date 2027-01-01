@@ -164,6 +164,16 @@ var cacheAllow443 = map[string]cacheClass443{
 	// via the package-level discoverGroupResourcesFn seam, invoked only inside
 	// lazyRegisterInnerCallPaths (returns at its head under the flag, (c)).
 	"DiscoverGroupResources": unreachableInert443,
+	// #1646: the memory that the first-login lane shares with the person's own reads. An
+	// inert request never has it (withShareOfPerson) and the lane isn't inert. Under the
+	// flag only the readers of the ctx run, and find nothing.
+	"FirstLoginShareFromContext": readOnly443, "WithoutFirstLoginShare": readOnly443,
+	"NoteNestedResolve": readOnly443, "NoteComputationParked": readOnly443, "ShareRun.On": unreachableInert443,
+	"FirstLoginShare.Key": unreachableInert443, "FirstLoginShare.Load": unreachableInert443,
+	"FirstLoginShare.Begin": unreachableInert443, "ShareRun.Wait": unreachableInert443,
+	"ShareRun.Outside": unreachableInert443, "ShareRun.Judge": unreachableInert443,
+	"ShareRun.Keep": unreachableInert443, "ShareRun.End": unreachableInert443,
+	"ShareRun.Leave": unreachableInert443, "NoteFirstLoginLane": unreachableInert443,
 	// --- cluster facts (design (m)) -----------------------------------------
 	"GVRFor":     clusterFact443,
 	"KindForGVR": clusterFact443,

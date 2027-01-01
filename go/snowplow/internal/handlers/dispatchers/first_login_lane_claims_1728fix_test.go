@@ -53,40 +53,38 @@ func l1728GateSeams(t *testing.T) (hold func() (release func())) {
 	}
 }
 
-// l1728ParkLaneAtTheNav makes the lane's Nav unit park on the real gate with its
-// claim unstarted. The returned channel yields the gate's release once the
-// lane's landing-set derivation asks for the Nav.
-//
-// #1849: the gate is taken BEFORE the lane starts. The lane dispatches the Nav
-// first, on its own goroutine, beside the derivation; under these seams the
-// width is one (the ceiling admits one unit), so the Nav is the one unit in
-// flight and it parks on the gate, whichever goroutine reaches it first.
-func l1728ParkLaneAtTheNav(t *testing.T) <-chan func() {
+// l1728ParkLaneAtTheNav makes the lane's Nav unit park on the real gate with its claim
+// unstarted: the gate is taken as the Nav's build begins, when nothing else is in flight
+// (one unit at a time). The returned channel yields the gate's release.
+func l1728ParkLaneAtTheNav(t *testing.T, env *l1646Env) <-chan func() {
 	t.Helper()
-	release := l1728GateSeams(t)()
+	l1849OneUnitAtATime(env)
+	hold := l1728GateSeams(t)
 	out := make(chan func(), 1)
 	var once sync.Once
-	prev := laneMenuObjectFn
-	laneMenuObjectFn = func(ctx context.Context, d rePrewarmDeps, id cache.LearnedIdentity, u navWidgetEntry) (map[string]any, error) {
-		once.Do(func() { out <- release })
-		return prev(ctx, d, id, u)
+	prev := laneBuildFn
+	laneBuildFn = func(ctx context.Context, d rePrewarmDeps, req reseedRequest) error {
+		if req.isWidget && req.widget.Name == "nav" {
+			once.Do(func() { out <- hold() })
+		}
+		return prev(ctx, d, req)
 	}
-	t.Cleanup(func() { laneMenuObjectFn = prev })
+	t.Cleanup(func() { laneBuildFn = prev })
 	return out
 }
 
 // l1728CountDirectMenuResolves counts the lane's DIRECT Menu resolves (the
-// fallback laneResolveMenuFn), the resolve a joined customer build must make
+// fallback laneResolveAnswerFn), the resolve a joined customer build must make
 // unnecessary.
 func l1728CountDirectMenuResolves(t *testing.T) *atomic.Int64 {
 	t.Helper()
 	var n atomic.Int64
-	prev := laneResolveMenuFn
-	laneResolveMenuFn = func(ctx context.Context, d rePrewarmDeps, id cache.LearnedIdentity, u navWidgetEntry) (map[string]any, error) {
+	prev := laneResolveAnswerFn
+	laneResolveAnswerFn = func(ctx context.Context, d rePrewarmDeps, id cache.LearnedIdentity, u navWidgetEntry) (map[string]any, error) {
 		n.Add(1)
 		return prev(ctx, d, id, u)
 	}
-	t.Cleanup(func() { laneResolveMenuFn = prev })
+	t.Cleanup(func() { laneResolveAnswerFn = prev })
 	return &n
 }
 
@@ -96,7 +94,7 @@ func l1728CountDirectMenuResolves(t *testing.T) *atomic.Int64 {
 // customer's resolve, and the lane's gate release.
 func l1728CustomerMidNavBuild(t *testing.T, env *l1646Env, g *l1718Gates) (done <-chan *httptest.ResponseRecorder, navGate chan struct{}, releaseLane func()) {
 	t.Helper()
-	parked := l1728ParkLaneAtTheNav(t)
+	parked := l1728ParkLaneAtTheNav(t, env)
 	navGate = g.hold("nav")
 	nav := l1718Unit(t, env, "nav")
 	l1646Login(t, env, "newbie")
@@ -180,7 +178,7 @@ func TestL1728_F1_WhenTheCustomersPutIsDeclined_TheLaneResolvesDirectlyExactlyOn
 
 func TestL1728_F2_AWidgetUnitParkedOnTheGate_SkipsWhenAnotherPathStoredItsCell(t *testing.T) {
 	env, _ := l1718Setup(t)
-	parked := l1728ParkLaneAtTheNav(t)
+	parked := l1728ParkLaneAtTheNav(t, env)
 	nav := l1718Unit(t, env, "nav")
 	ctx := l1718Ctx()
 	key, handle, in := dispatchCacheLookupKey(ctx, "widgets", nav.GVR.Group, nav.GVR.Version, nav.GVR.Resource,
@@ -265,23 +263,23 @@ func TestL1728_F2_ARestactionUnitParkedOnTheGate_SkipsWhenAnotherPathStoredItsCe
 func TestL1728_F3_ThePromotersCtxCancelledMidBuild_WakesEveryJoiner_EachResolvesForItself(t *testing.T) {
 	env, g := l1718Setup(t)
 	l1849OneUnitAtATime(env)
-	lead := g.hold("ishell") // park the lane on an earlier unit: chip's claim stays unstarted
-	chipGate := g.hold("chip")
-	chip := l1718Unit(t, env, "chip")
-	key := l1718KeyOf(t, chip)
+	lead := g.hold("chip") // park the lane on an earlier unit: switcher's claim stays unstarted
+	switcherGate := g.hold("switcher")
+	switcher := l1718Unit(t, env, "switcher")
+	key := l1718KeyOf(t, switcher)
 	l1646Login(t, env, "newbie")
-	g.waitEntered(t, "ishell")
+	g.waitEntered(t, "chip")
 	l1718WaitClaim(t, key)
 
 	pctx, pcancel := context.WithCancel(l1718Ctx())
 	defer pcancel()
-	promoter := l1718Async(env, pctx, chip) // promotes chip's claim and builds it
-	g.waitEntered(t, "chip")
+	promoter := l1718Async(env, pctx, switcher) // promotes switcher's claim and builds it
+	g.waitEntered(t, "switcher")
 
 	const joiners = 3
 	var outs [joiners]<-chan *httptest.ResponseRecorder
 	for i := range outs {
-		outs[i] = l1718Async(env, l1718Ctx(), chip)
+		outs[i] = l1718Async(env, l1718Ctx(), switcher)
 	}
 	l1646WaitFor(t, "three joiners to wait on the promoter's flight", func() bool { return buildJoinWaiting.Load() == joiners })
 
@@ -296,12 +294,12 @@ func TestL1728_F3_ThePromotersCtxCancelledMidBuild_WakesEveryJoiner_EachResolves
 	if n := buildJoinCancelled.Load(); n != 0 {
 		t.Fatalf("%d joiners left through their own ctx, not through the flight's end", n)
 	}
-	close(chipGate) // the joiners resolve for themselves
+	close(switcherGate) // the joiners resolve for themselves
 	for i, o := range outs {
 		l1718Recv(t, "joiner "+string(rune('0'+i)), o)
 	}
-	if got := env.resolvesOf("chip"); got != 1+joiners {
-		t.Fatalf("resolves(chip)=%d, want the cancelled promoter's one plus one per joiner (%d)", got, 1+joiners)
+	if got := env.resolvesOf("switcher"); got != 1+joiners {
+		t.Fatalf("resolves(switcher)=%d, want the cancelled promoter's one plus one per joiner (%d)", got, 1+joiners)
 	}
 	close(lead)
 	l1646WaitFor(t, "the lane to complete", func() bool { return laneCompleted.Load() == 1 })
