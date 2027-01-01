@@ -59,7 +59,9 @@ func terminalEnv(t *testing.T) {
 }
 
 // terminalFixture: clean store + deps + refresher, N resident widgets entries
-// with a self dep edge each (so EvictSelfGone has edges to clear).
+// with a self dep edge each (so EvictSelfGone has edges to clear). The caller has published
+// a complete RBAC snapshot (CompleteRBACSnapshotForTest): without one the store takes nothing,
+// and a mark of a key that it doesn't hold is dropped.
 func terminalFixture(t *testing.T, n int) (*ResolvedCacheStore, []string) {
 	t.Helper()
 	cleanup := withCleanRefresher(t, 1, 0)
@@ -75,7 +77,9 @@ func terminalFixture(t *testing.T, n int) (*ResolvedCacheStore, []string) {
 		inputs := ResolvedKeyInputs{CacheEntryClass: "widgets", Group: "widgets.templates.krateo.io",
 			Version: "v1beta1", Resource: "flexes", Namespace: "ns", Name: fmt.Sprintf("w-%d", i)}
 		key := ComputeKey(inputs)
-		c.put(key, &ResolvedEntry{RawJSON: []byte(`{"body":"old"}`), Inputs: &inputs})
+		if !c.put(key, &ResolvedEntry{RawJSON: []byte(`{"body":"old"}`), Inputs: &inputs}) {
+			t.Fatalf("SETUP: the store refused the entry (RBAC snapshot complete: %v)", rbacSnapshotComplete())
+		}
 		keys = append(keys, key)
 	}
 	return c, keys

@@ -31,6 +31,10 @@
 // the same bytes was then withheld as identical: a tab holding the old bytes
 // was never told.
 //
+// One identical Put is told all the same, once and not through this gate: the one that ends
+// the failing of the answer's renewal (failed_renewal.go). The page has said that the answer
+// may be old, and reads it again to learn that it no longer is.
+//
 // WHY NOTHING IS LOST. A subscriber armed when a CHANGED Put lands is offered
 // that frame, and a frame offered is never dropped (#484: a full sink defers,
 // a coalesced signal is re-announced at its window's trailing edge). An

@@ -310,6 +310,12 @@ type refreshSub struct {
 	// that frame: Move's own checks can remove a cell that is too old.
 	moving map[string]struct{}
 
+	// renewals (guarded by pmu): the armed keys whose renewal has begun to fail, or no longer
+	// does, since the handler last looked (failed_renewal.go); true: it has ended since.
+	// renewalMoved holds at most one wake.
+	renewals     map[string]bool
+	renewalMoved chan struct{}
+
 	// per-connection attribution (C12), read by RefreshSubSnapshotForTest.
 	delivered     atomic.Uint64
 	evictDeferred atomic.Uint64
@@ -950,6 +956,10 @@ type RefreshStream struct {
 	// stale_to_push_ms for every layer.
 	Wrote       func(key string)
 	WroteResync func()
+	// Renewals wakes the handler when the renewal of an armed answer has begun to fail, or no
+	// longer does (failed_renewal.go), and TakeRenewals hands over which ones: WatchSignNotes.
+	Renewals     <-chan struct{}
+	TakeRenewals func() map[string]bool
 }
 
 // SubscribeRefresh is SubscribeRefreshStream without the resync channel —
@@ -983,7 +993,7 @@ func SubscribeRefreshStreamAs(subject string, armedKeys map[string]struct{}) Ref
 		ch := make(chan string)
 		close(ch)
 		return RefreshStream{Keys: ch, Unsub: func() {}, Rotated: func([]string) {}, CatchUp: func([]string) {}, GatedMoved: func([]string) {},
-			Move: func(_, _ []string) {}, Wrote: func(string) {}, WroteResync: func() {}}
+			Move: func(_, _ []string) {}, Wrote: func(string) {}, WroteResync: func() {}, TakeRenewals: func() map[string]bool { return nil }}
 	}
 	limit, burst := refreshEvictionBucket()
 	s := &refreshSub{
@@ -998,6 +1008,8 @@ func SubscribeRefreshStreamAs(subject string, armedKeys map[string]struct{}) Ref
 		armOffered:   map[string]struct{}{}, // #1325 m1 — open until offerCatchUp
 		done:         make(chan struct{}),
 		resync:       make(chan struct{}),
+		renewals:     map[string]bool{},
+		renewalMoved: make(chan struct{}, 1),
 	}
 	h.mu.Lock()
 	h.next++
@@ -1100,7 +1112,7 @@ func SubscribeRefreshStreamAs(subject string, armedKeys map[string]struct{}) Ref
 			noteStaleRetryDisarm(removed) // as at the unsub
 		}
 	}
-	return RefreshStream{Keys: s.ch, Resync: s.resync, Unsub: unsub, Rotated: s.offerRotated, CatchUp: s.offerCatchUp, GatedMoved: s.offerGatedMoved, Move: move,
+	return RefreshStream{Keys: s.ch, Resync: s.resync, Renewals: s.renewalMoved, TakeRenewals: s.takeRenewals, Unsub: unsub, Rotated: s.offerRotated, CatchUp: s.offerCatchUp, GatedMoved: s.offerGatedMoved, Move: move,
 		Wrote: func(k string) {
 			_, armed := onArm[k]
 			ledgerFrameWritten(k, armed)
@@ -1236,6 +1248,7 @@ func (s *refreshSub) close() {
 	s.order = nil
 	s.rpending = nil
 	s.rorder = nil
+	s.renewals = nil
 	s.owed = nil // #1070
 	close(s.done)
 	s.pmu.Unlock()
@@ -1282,6 +1295,7 @@ func (s *refreshSub) DisarmKey(l1Keys ...string) {
 		delete(s.pending, k)  // nil-safe
 		delete(s.rpending, k) // #484
 		delete(s.owed, k)     // #1070: no frame on this stream answers it any more
+		delete(s.renewals, k)
 	}
 }
 

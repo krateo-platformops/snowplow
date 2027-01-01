@@ -1144,7 +1144,7 @@ paths:
               type: string
             X-Snowplow-Refresh-Digest:
               description: 'The digest of the resolved answer: the `held` value of
-                a /refreshes coordinate'
+                a /refreshes coordinate; ends in .old when the answer may be old'
               type: string
             X-Snowplow-Refresh-Key:
               description: The live-refresh key of the resolved answer (see /refreshes)

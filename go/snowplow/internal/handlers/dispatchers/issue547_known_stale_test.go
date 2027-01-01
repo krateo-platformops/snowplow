@@ -352,18 +352,6 @@ func newK547Harness(t *testing.T, mode k547Mode) *k547Harness {
 	r3 := setWidgetsResolveForTest(h.resolve)
 	r4 := setRestactionsResolveForTest(h.resolveRESTAction)
 	t.Cleanup(func() { r4(); r3(); r2(); r1() })
-	// Registered AFTER the seam restore, so it runs BEFORE it (LIFO): a detached
-	// demand revalidation re-enters ServeHTTP through these seams and holds its
-	// slot until the handler returns, so restoring them under it is a data race
-	// on the next arm (reviewer-625 C2: F10 flaked 1/41 under -race). Bounded.
-	t.Cleanup(func() {
-		for end := time.Now().Add(10 * time.Second); cache.DemandRevalidationsInFlight() > 0; time.Sleep(5 * time.Millisecond) {
-			if time.Now().After(end) {
-				t.Errorf("cleanup: %d demand revalidation(s) still in flight after 10s", cache.DemandRevalidationsInFlight())
-				return
-			}
-		}
-	})
 
 	// The production RefreshFunc body, for the per-cohort class and the
 	// identity-free widget content class.
@@ -384,11 +372,25 @@ func newK547Harness(t *testing.T, mode k547Mode) *k547Harness {
 	cache.StartRefresher(rctx)
 	t.Cleanup(func() { rcancel(); cache.ResetRefresherForTest() })
 	// #710 PR-2b — each arm starts from a zeroed D2 family (counters, debts,
-	// owed marks); registered LAST so it runs FIRST: the D2 goroutines (refill,
-	// replace) are stopped and joined before the refresher and store go away.
+	// owed marks); registered after the refresher so it runs before it: the D2 goroutines
+	// (refill, replace) are stopped and joined before the refresher and store go away.
 	restactionsapi.ResetStaleServeForTest()
 	t.Cleanup(restactionsapi.ResetStaleServeForTest)
+	// Registered LAST so it runs FIRST: see joinDemandRevalidations.
+	t.Cleanup(func() { joinDemandRevalidations(t) })
 	return h
+}
+
+// joinDemandRevalidations waits until every demand revalidation that a read has started has
+// returned. It re-enters ServeHTTP through the seams of the test and reads the store, so a
+// cleanup that restores or resets one of them under it is a data race (reviewer-625 C2: F10
+// flaked 1/41 under -race). It must run before ResetRefresherForTest, which empties the slots
+// that DemandRevalidationsInFlight counts: after that the count is 0 whatever still runs.
+func joinDemandRevalidations(t *testing.T) {
+	t.Helper()
+	if !k547WaitFor(t, 10*time.Second, "the demand revalidations", func() bool { return demandRevalidationsRunning.Load() == 0 }) {
+		t.Errorf("cleanup: %d demand revalidation(s) still run after 10s", demandRevalidationsRunning.Load())
+	}
 }
 
 // k547APIServer is a fake apiserver for the refresher's SA transport: discovery

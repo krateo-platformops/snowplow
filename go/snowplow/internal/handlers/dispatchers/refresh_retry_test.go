@@ -7,6 +7,7 @@ package dispatchers
 import (
 	"fmt"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -59,6 +60,16 @@ func rrEvents(page cache.RefreshStream, key string, within time.Duration) (n int
 		case <-end:
 			return n
 		}
+	}
+}
+
+// rrThrough waits until an attempt that was let go is through: fired is closed then.
+func rrThrough(t *testing.T, fired <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-fired:
+	case <-time.After(30 * time.Second):
+		t.Fatal("RED: the attempt was let go 30 s ago and is not through")
 	}
 }
 
@@ -192,8 +203,8 @@ func TestRefreshRetry_ThePageClosesWhileTheAttemptWaits(t *testing.T) {
 	}
 }
 
-// The chain takes a person's own request when a read brings one, a later failure of the
-// refresher leaves that request in it, and the request goes when the cell is repaired.
+// A person's own request is retried in a chain of its own when a read brings one, a later failure
+// of the refresher leaves that alone, and the request goes when the cell is repaired.
 func TestRefreshRetry_ItLivesWithAPersonsOwnRequest(t *testing.T) {
 	for _, fails := range []bool{false, true} {
 		t.Run(fmt.Sprintf("the person's read fails first: %v", fails), func(t *testing.T) {
@@ -206,7 +217,7 @@ func TestRefreshRetry_ItLivesWithAPersonsOwnRequest(t *testing.T) {
 			want := "v1"
 			if fails {
 				if !k547WaitFor(t, 5*time.Second, "the person's chain", func() bool { return cache.StaleRetryHolds(key, cache.StaleRetryDemand) }) {
-					t.Fatal("the failed revalidation did not join the chain")
+					t.Fatal("the failed revalidation is not retried")
 				}
 				want = "v2"
 				drops := k547Stat("dirty_ended_unfresh_dropped")
@@ -221,7 +232,7 @@ func TestRefreshRetry_ItLivesWithAPersonsOwnRequest(t *testing.T) {
 					t.Fatal("RED: the refresher's failure put out the person's request")
 				}
 				h.failCustomer.Store(false)
-				clock.FireNext()
+				frFireAll(clock) // the refresher's own retry and the person's
 			}
 			if !k547WaitFor(t, 5*time.Second, "the repair", func() bool {
 				r, _ := h.residentReason(key)
@@ -231,6 +242,74 @@ func TestRefreshRetry_ItLivesWithAPersonsOwnRequest(t *testing.T) {
 				r, _ := h.residentReason(key)
 				open, _ := cache.StaleRetryChainOpenForTest(key)
 				t.Fatalf("RED: the cell holds %q, a chain is open: %v, the person's request is still kept: %v", r, open, loadDemandTemplate(key) != nil)
+			}
+		})
+	}
+}
+
+// A person renews the answer while an attempt runs, and the attempt then fails. If nothing has
+// changed since the person's request began to read, nothing is left to do. If something has, the
+// refresher is asked again.
+//
+// The change is held twice: the person's write began before its mark, so it does not cover the
+// window; and the write has read what changed, so it is marked again (remarkIfDepsMoved), which
+// would take a cover back. TestCoveredWindow_StaysOpenWhileTheAnswerMayLackAChange has each by itself.
+//
+// Faults: the answer counts as old again after the attempt; the change is lost (both are gone).
+func TestRefreshRetry_APersonRenewsTheAnswerWhileAnAttemptRuns(t *testing.T) {
+	for name, changed := range map[string]bool{"nothing changes": false, "a change comes while the person's request reads": true} {
+		t.Run(name, func(t *testing.T) {
+			h, clock, key, page := rrFailed(t, k547DenyBackground, true)
+			attempt, person := k740ParkDoomed(h, true, 1), k740ParkHealing(h, false, 1)
+			attemptFails, personReads := sync.OnceFunc(func() { close(attempt.release[0]) }), sync.OnceFunc(func() { close(person.release[0]) })
+			fired := make(chan struct{})
+			t.Cleanup(func() { attemptFails(); personReads(); rrThrough(t, fired) })
+			go func() { defer close(fired); clock.FireNext() }()
+			attempt.await(t, 0)
+			h.get(0, k547Changed) // the old answer, and it starts a request of this person's
+			person.await(t, 0)
+			want := "v1"
+			if changed {
+				want = "v2"
+				h.update(k547Changed, want)
+				h.endRefresherRetry(h.key(1, k547Changed)) // bob's cell has been tried and failed too
+			}
+			marks, _ := cache.MovedRemarkByCarrier()
+			personReads()
+			if !k547WaitFor(t, 10*time.Second, "the person's request", func() bool {
+				r, _ := h.residentReason(key)
+				return r == want && cache.DemandRevalidationsInFlight() == 0
+			}) {
+				t.Fatal("SETUP: the person's request did not renew the answer")
+			}
+			if n, _ := cache.MovedRemarkByCarrier(); (n != marks) != changed {
+				t.Fatalf("SETUP: the person's write was marked again %d times, something changed while it was made: %v", n-marks, changed)
+			}
+			if !k547WaitFor(t, 5*time.Second, "only the attempt runs", func() bool { return cache.RefreshesInFlightForTest() == 1 && k547Stat("queue_depth") == 0 }) {
+				t.Fatal("SETUP: the attempt does not run any more, or another refresh does")
+			}
+			tries := h.bgCalls.Load()
+			attemptFails()
+			rrThrough(t, fired)
+			if changed {
+				// The refresher is asked and refused, so the answer counts as old once more.
+				if !k547WaitFor(t, 10*time.Second, "the refresh of the change", func() bool {
+					_, _, stale := cache.KnownStale(key)
+					return stale && h.bgCalls.Load() > tries
+				}) {
+					t.Fatalf("RED: something changed after the person's request began to read, and after the attempt failed the answer counts as up to date (%d refreshes more)", h.bgCalls.Load()-tries)
+				}
+				return
+			}
+			if k547WaitFor(t, time.Second, "a refresh for nothing", func() bool { return h.bgCalls.Load() != tries || cache.InputsMovedSincePut(key) }) {
+				_, _, stale := cache.KnownStale(key)
+				t.Fatalf("RED: a person has renewed the answer and nothing has changed, but after the attempt failed it counts as old (known-stale: %v) and was refreshed %d times more", stale, h.bgCalls.Load()-tries)
+			}
+			if open, _ := cache.StaleRetryChainOpenForTest(key); open || len(clock.Pending()) != 0 {
+				t.Fatalf("RED: the answer is renewed, and its retries go on (%v wait)", clock.Pending())
+			}
+			if n := rrEvents(page, key, time.Second); n != 1 {
+				t.Fatalf("RED: the page heard %d events for one new answer, want one", n)
 			}
 		})
 	}

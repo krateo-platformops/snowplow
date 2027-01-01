@@ -703,8 +703,12 @@ sink proves nothing and ends nothing). What happens to the WINDOW depends on the
 sample); before it (a newer edit landed during the resolve), the window stays an ORDINARY open one
 from the same t0 — served stale, counted on `stale_served_total`, never on
 `known_stale_served_total` — and is handed to the refresher, which replaces it (#710
-stale-then-replace). If that replacement fails, the cell is known-stale again. An in-flight
-refresh's window is settled by its own dequeue. Before #884 a newer mark kept the cell
+stale-then-replace). If that replacement fails, the cell is known-stale again. While a
+refresh of the cell is in flight, a write ends the flag at once and the window when that refresh
+settles: one that fails after a write whose resolve began at or after the latest mark closes it, as
+at rest, and the refresher is not asked again. A mark after that write, or a write over it whose
+resolve began earlier, keeps it open (`dirtyStamp.covered`). So does a write made from a known-stale
+content cell (`StaleDerived`), which at rest closes the window. Before #884 a newer mark kept the cell
 known-stale through the write: at ≥ 10 edits/s every resolve of a hot cell overlaps a mark, so the
 state never ended and every customer read started a full re-resolve (bench run 15). Before #547 the stamp was deleted there,
 so the cell looked exactly like a fresh one — every reload was a hit on a body the system knew
@@ -741,6 +745,54 @@ went blind at the moment the user started seeing stale data (#547 trace). The se
   read, without waiting until its own refresh has given up (#1928, `AcceptContentCopy`). For a type
   that is gone (its CRD deleted, its version dropped) that holds for a customer who may be shown a
   known-stale copy, too: such a copy would never be replaced (#1921).
+
+**A renewal that keeps failing (`failed_renewal.go`).** The stamp of a known-stale cell notes who has
+tried in vain to renew it since: the refresher, by a retry (#740) of the failed refresh, and a person,
+by a revalidation. A cell of an identity-bound class is *failing* when both have, one of an
+identity-free class when the refresher has, because no person ever renews it. A failed refresh alone,
+an attempt that did not run, a write that was refused for a newer one and a suppressed key count for
+nothing. When the refresher's retry has failed for a cell of an identity-bound class and no person has tried, each armed stream gets one frame
+without any mark: the read it causes starts a revalidation as its person. So an ordinary change does
+not mark a cell that only a person can renew. A stream that opens later gets that frame at its first
+look, because it can have been lost with the stream before it. Nobody is asked while a person's
+request is under way or is retried, so a page that reads is asked once in one lasting failure, however
+often it opens its stream; one that never reads is asked once by each stream.
+
+While a cell is failing, a hit's `X-Snowplow-Refresh-Digest` ends in `.old`, as for a type nothing is
+heard of (`watch_signs.go`), and `WatchSignNotes` owes each armed stream one frame when the first of the
+two reasons begins and one when the last is over. It ends with the known-stale state, by any accepted
+write, or when the cell leaves the store. A write that changes the bytes and an eviction have a frame of
+their own, which is then the one for the end.
+
+The refresher's own retries are a chain of their own (`stale_retry.go`), beside the one that retries a
+person's request. So one person's failure does not stand for the refresher, a person's retry never waits
+in the refresher's line, and the refresher's retries go on when the request is dropped. That happens as
+the last page that shows the cell closes, also while the refresher's retry waits or runs; a request that is
+running itself goes as its attempt ends. The two chains share only the cell: when one renews it, the
+other ends. A chain whose attempt has renewed the cell goes on if the cell is known-stale again by then.
+
+Limits:
+
+- **The lifetime goes first.** A known-stale cell is not tracked, so the store TTL (3600 s by default)
+  counts again from its last write. An older one is evicted by its first retry or read: the page then
+  reads live and shows what the source says now, an error or a partial answer, never the old answer with
+  a note. An answer that had not changed for an hour before the failing change never gets the note.
+- **The mark can come late.** A failure other than a refusal is requeued five times first (about 16 s),
+  the first retry comes at least 1 s later and then waits in the line of `refresh_retry.go`, up to 5 s
+  for each one before it when attempts hang. An attempt that meets a refresh of the same cell does not count.
+- **A stale-derived cell** (#710) whose replacement fails is retried and served as `stale`, without the
+  mark, unless its own refresh has failed too.
+- **A stream that is opened anew** drops the person's request that is retried, as before. If a person has
+  failed already, the mark stays, and until somebody reads the cell only the refresher tries.
+- **Cost.** At the beginning each page that shows the cell gets at most two frames and reads twice, both
+  hits. Reads that come while a revalidation runs share one more after it; each one that comes later
+  starts its own. So V pages cost at most 2 V attempts, never two persons' at once for one cell. After
+  that each of the two chains costs at most one attempt a minute. One of each can run at the same time.
+  An accepted write that a newer change overtook ends the state, so a change that fails after it begins
+  anew: changes that keep coming can bring the question again after each such write. Without a change
+  they do not: a person's write that lands while the refresher's next retry runs closes the window even if that
+  retry fails (`dirtyStamp.covered`), so nothing is refreshed, and nobody asked, again. One made from a
+  known-stale content cell does not close it: each such overlap can bring one more question.
 
 **Retired by #547:** `REFRESH_DROP_EVICT_MAX_PER_MINUTE` (the drop-point eviction breaker: over
 budget it kept the stale body resident and served as if fresh — 80 % of the live drop points —

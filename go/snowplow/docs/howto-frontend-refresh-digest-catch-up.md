@@ -31,8 +31,8 @@ carries:
 X-Snowplow-Refresh-Digest: v1.<32 lowercase hex>
 ```
 
-- It is an **opaque string**. Store it and echo it; never parse it and never
-  compute it yourself. The `v1.` prefix names the algorithm. If snowplow ever
+- It is an **opaque string**, except for the ending `.old` (below). Store it and
+  echo it whole; never parse the rest and never compute it yourself. The `v1.` prefix names the algorithm. If snowplow ever
   changes it, every held digest simply differs once (one extra refetch per
   widget), never matches by accident.
 - It names **exactly the bytes of that response body**, the bytes this tab
@@ -45,10 +45,45 @@ X-Snowplow-Refresh-Digest: v1.<32 lowercase hex>
   user (`status.resourcesRefs.items[].allowed`), so two users of the same key
   get different digests. That is intended: each tab is compared with what *its*
   `/call` would answer now.
-- It ends in `.old` when the answer said `X-Snowplow-Serve-Outcome: stale` because
-  nothing has been heard of a type it was made from. Echo it like any other digest:
-  that is how a stream opened later knows that this widget has to be told when it is
-  over.
+- It ends in `.old` when the answer **may be old and snowplow can not say when that is
+  over**. A page may read this ending, for example to show a note at the widget: it is a
+  stable part of the contract. There are two reasons, and which one it is is not said:
+  - nothing has been heard of a type the answer was made from;
+  - the answer has to be renewed, and its renewal keeps failing: the refresh has failed, then
+    a retry of snowplow's own, and then a request of a person who shows the answer (not awaited
+    for the class `widgetContent`, which no person's request renews). A change whose refresh is
+    on its way does not get the ending, nor does a failure that one of these repairs.
+
+  An armed key gets one `refresh` frame when this begins and one when it is over, also when
+  the bytes are the same as before; with both reasons at once the second frame comes when
+  the last of them is over. The refetch then carries the ending, or no longer does. Decide
+  by the newest answer alone.
+
+  What to expect of the second reason:
+  - **One frame before it, but not for the class `widgetContent`.** When snowplow's own retry has
+    failed, the key gets a `refresh` frame and the refetch returns the same bytes without the ending.
+    Refetch as for any frame: that read is what makes snowplow try with this person's request. A page
+    that ignores the frame leaves the answer old, and without the ending. A stream that opens later
+    gets this frame once too, unless a person's request has failed since, or is under way or being
+    retried. For the class `widgetContent` there is no such frame: the first frame is the one that
+    says the ending has begun, and **its refetch already carries it**. So go by the ending of each
+    answer, never by how many frames have come.
+  - **It can come late.** A refresh that fails, and is not refused, is first tried five times
+    more, about 16 s, and the first retry comes at least a second later; when many sources hang,
+    minutes later. `X-Snowplow-Serve-Outcome: stale` is all that is said until then.
+  - **It can go within a second**, when the next person's request succeeds.
+  - **Only with an open stream.** Nothing is retried for an answer that no stream is armed for, so
+    the first read after a failure has no ending yet.
+  - **An old answer is not kept for it.** An answer last stored more than an hour ago
+    (`RESOLVED_CACHE_TTL_SECONDS`) is removed when its first retry begins, and one with the ending
+    by the next retry or read after it reaches that age. An armed key gets a `refresh` frame, and
+    the refetch shows what the source says now: a new answer, the error, or an answer with a part
+    missing. Show that as it is.
+  - An answer made from an older part that snowplow has not been able to replace yet is
+    `stale` without the ending.
+
+  Echo the digest with its ending: that is how a stream opened later knows that this widget
+  has to be told when it is over.
 - It is stamped only together with `X-Snowplow-Refresh-Key`. No key means no
   digest.
 - It is listed in CORS `Access-Control-Expose-Headers`, so a cross-origin

@@ -624,12 +624,14 @@ func (s *customerServe) clientLeft() {
 // for key: stale when its bytes are stale (the #1062 ledger's predicate,
 // NoteStaleHit) or a type it was made from is quiet (cache.MayBeOld), else fresh. The first
 // is the lookup's own answer (#1972), never asked again by key: a refresh that lands
-// meanwhile stores another body. Call it after the digest is stamped and before the body is
-// written.
+// meanwhile stores another body. When a type is quiet or the
+// renewal of the answer keeps failing (cache/failed_renewal.go) the digest says it too, for the
+// page to tell the person; not while an ordinary renewal is on its way. Call it after the
+// digest is stamped and before the body is written.
 func (s *customerServe) servedCell(key string, entry *cache.ResolvedEntry, hit cache.LookupResult) {
 	s.readCell(key) // #1759
 	quiet := s.counted && cache.MayBeOld(key, s.turn)
-	if quiet {
+	if quiet || s.counted && hit.RenewalFails() {
 		noteReadAsOld(s.wri)
 	}
 	if quiet || entry != nil && (entry.StaleDerived || hit.InputsMoved()) {

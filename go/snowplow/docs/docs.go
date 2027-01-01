@@ -161,7 +161,7 @@ const docTemplate = `{
                             },
                             "X-Snowplow-Refresh-Digest": {
                                 "type": "string",
-                                "description": "The digest of the resolved answer: the ` + "`" + `held` + "`" + ` value of a /refreshes coordinate"
+                                "description": "The digest of the resolved answer: the ` + "`" + `held` + "`" + ` value of a /refreshes coordinate; ends in .old when the answer may be old"
                             },
                             "X-Snowplow-Refresh-Key": {
                                 "type": "string",

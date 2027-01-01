@@ -415,10 +415,12 @@ func refreshes(deadline deadlineFunc) http.HandlerFunc {
 		)
 
 		// Which of the page's answers may be old because nothing has been heard of a type
-		// they are made from (cache/watch_signs.go): asked at the arm catch-up, at the known
-		// moment at which that can change next, and at every heartbeat. An answer the page
-		// read as old while it no longer is one is told with the catch-up. The notes begin
-		// there because a stream that waits has its keys only at its second one.
+		// they are made from (cache/watch_signs.go), or because their renewal keeps failing
+		// (cache/failed_renewal.go): asked at the arm catch-up, at the known moment at which
+		// the first can change next, when the stream is told of the second, and at every
+		// heartbeat. An answer the page read as old while it no longer is one is told with the
+		// catch-up. The notes begin there because a stream that waits has its keys only at its
+		// second one.
 		var notes *cache.WatchSignNotes
 		signsMove := time.NewTimer(math.MaxInt64) // set by whoever has asked the notes
 		defer signsMove.Stop()
@@ -452,7 +454,7 @@ func refreshes(deadline deadlineFunc) http.HandlerFunc {
 			// classMoved turn below re-checks).
 			sub.rotation.ArmGated()
 			behind := sub.rotation.Behind(sub.held)
-			notes = cache.NewWatchSignNotes(sub.armed, dispatchers.ReadAsOld(sub.held))
+			notes = cache.NewWatchSignNotes(sub.armed, dispatchers.ReadAsOld(sub.held)).With(stream)
 			behind = append(behind, notes.Due()...)
 			signsMove.Reset(notes.Wait())
 			if stream.CatchUp != nil {
@@ -558,6 +560,7 @@ func refreshes(deadline deadlineFunc) http.HandlerFunc {
 					stream.Wrote(k)
 					continue
 				}
+				notes.Telling(k)
 				if !sub.writeRefreshFrame(writeFrame, stream, k, names...) {
 					return // client write failed or exceeded the deadline — disconnect
 				}
@@ -597,6 +600,10 @@ func refreshes(deadline deadlineFunc) http.HandlerFunc {
 				}
 			case <-heartbeat.C:
 				if !writeFrame(": keepalive\n\n") || !writeSignNotes() {
+					return
+				}
+			case <-stream.Renewals:
+				if !writeSignNotes() {
 					return
 				}
 			case <-signsMove.C:

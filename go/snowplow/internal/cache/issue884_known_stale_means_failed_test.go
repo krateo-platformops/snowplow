@@ -23,9 +23,10 @@
 //	F1b the churn shape: the resolve read the list that moved, so the accepted
 //	    Put is also #375 remarked → the revalidation still settles Fresh, no
 //	    rerun, never counted failed. Mutation: Fresh = accepted && !remarked → RED.
-//	F1c an accepted demand Put on an IN-FLIGHT refresher stamp, then the
-//	    refresher declines (known-stale again), with an absorbed read → zero
-//	    #740 reruns. Mutation: mayRerun `!accepted` → `true` → RED.
+//	F1c an accepted demand Put on an IN-FLIGHT refresher stamp, overtaken by a
+//	    later mark, then the refresher declines (known-stale again), with an
+//	    absorbed read → zero #740 reruns. Mutation: mayRerun `!accepted` →
+//	    `true` → RED.
 //	F2  the refresher's accepted-but-remarked settle ends the flag even when
 //	    the Put itself could not (a Put with no #375 dep-gen sink: the nil-sink
 //	    fail-fresh remark) → not known-stale, window open from t0.
@@ -199,7 +200,8 @@ func TestIssue884_F1b_ARemarkedDemandPutStillSettlesTheRevalidation(t *testing.T
 
 // F1c — an accepted demand Put never reruns, even when the cell is known-stale
 // AGAIN by the time the attempt settles: the demand write lands on an IN-FLIGHT
-// refresher stamp (ending the flag there), the refresher's own refresh then
+// refresher stamp (ending the flag there) with a mark newer than its resolve (without
+// one the window would close, window_covered_test.go), the refresher's own refresh then
 // DECLINES (setting it again), and a read was absorbed into the demand attempt.
 // The demand attempt itself succeeded; the new failure is the refresher's, and
 // the next read revalidates it as any other. Mutation: settleRevalSlot's
@@ -224,6 +226,8 @@ func TestIssue884_F1c_AnAcceptedDemandPutNeverRerunsAfterAConcurrentDecline(t *t
 	}
 	dctx, settle := BeginDemandRevalidation(context.Background(), key, t0)
 	rctx := WithL1KeyContext(dctx, key)
+	depEventSeq.Add(1)
+	r.markDirty(key, time.Now())
 	if !c.putIfGen(rctx, key, &ResolvedEntry{RawJSON: []byte(`{"body":"new"}`), Inputs: mustInputs(t, c, key)}, c.CaptureGen(key)) {
 		t.Fatalf("PRECONDITION: the demand Put was refused")
 	}

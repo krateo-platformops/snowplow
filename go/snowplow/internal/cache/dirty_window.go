@@ -71,7 +71,8 @@
 //   - only the REFRESHER's terminal write closes a window. A non-refresher
 //     replace of a dirty cell (keep-warm sweep, seed, gvr-discovered, #258
 //     reseed) leaves it open, so a window can outlast the moment a fresh body
-//     actually landed;
+//     actually landed. A KNOWN-STALE one closes with the write of any carrier
+//     that had read the latest change (known_stale.go);
 //   - stale_served counts hits on a dirty-marked cell even when its refresh then
 //     proves the content unchanged (an unchanged refresh is accepted, and FRESH —
 //     F6u). It means "served while potentially stale".
@@ -111,6 +112,16 @@ type dirtyStamp struct {
 	// that began after the ledger opened (store_swap_ledger.go, Q3): one that
 	// began earlier may have read the pre-swap copy.
 	began time.Time
+	// covered is when an accepted write brought a KNOWN-STALE cell up to date while a
+	// refresh of it was in flight (zero: none did): its resolve began at or after the
+	// latest mark, and was given nothing that was known to be old. If that refresh then
+	// fails, the window closes all the same (settleWindow). A later mark, and a later
+	// write that can not say the same of its own reads, take it back (markDirty,
+	// endKnownStaleOnPut).
+	covered time.Time
+	// failed: who has tried in vain to renew the answer since (failed_renewal.go). Only a
+	// known-stale stamp has it, and it ends with the known-stale state.
+	failed failedRenewal
 }
 
 // unfreshReason indexes the closed set of unfresh outcomes.
@@ -237,12 +248,15 @@ func (r *refresher) markDirty(key string, now time.Time) {
 		}
 		s := cur.(*dirtyStamp)
 		// First mark wins t0; #547 — the LATEST mark's seq is kept, so a Put whose
-		// resolve predates a later mark never closes the window.
-		next := &dirtyStamp{t0: s.t0, inflight: s.inflight, next: s.next, stale: s.stale, seq: seq, began: s.began}
+		// resolve predates a later mark never closes the window. Two marks can get here
+		// in the other order than they read their seq: the higher one stays.
+		next := &dirtyStamp{t0: s.t0, inflight: s.inflight, next: s.next, stale: s.stale, seq: max(seq, s.seq), began: s.began, failed: s.failed}
 		if s.inflight && s.next.IsZero() {
 			next.next = now
 		}
-		if s.seq >= seq && (!s.inflight || !s.next.IsZero()) {
+		// Any mark takes covered back, one with the same seq too: it can be the remark of
+		// the very write that set it, which was made from an older copy (NoteContentAsOf).
+		if s.seq >= seq && (!s.inflight || !s.next.IsZero()) && s.covered.IsZero() {
 			return
 		}
 		if r.dirty.CompareAndSwap(key, cur, next) {
@@ -260,7 +274,7 @@ func (r *refresher) beginWindow(key string) (t0 time.Time, open bool) {
 			return time.Time{}, false
 		}
 		s := cur.(*dirtyStamp)
-		if r.dirty.CompareAndSwap(key, cur, &dirtyStamp{t0: s.t0, inflight: true, next: s.next, stale: s.stale, seq: s.seq, began: windowNow()}) {
+		if r.dirty.CompareAndSwap(key, cur, &dirtyStamp{t0: s.t0, inflight: true, next: s.next, stale: s.stale, seq: s.seq, began: windowNow(), failed: s.failed}) {
 			return s.t0, true
 		}
 	}
@@ -283,23 +297,52 @@ const (
 	windowKeepFailed
 )
 
+// windowSettled says what settleWindow found.
+type windowSettled uint8
+
+const (
+	// windowSettledHere: the window was this dequeue's, and is as the caller asked.
+	windowSettledHere windowSettled = iota
+	// windowSettledGone: an eviction removed the stamp during the dequeue.
+	windowSettledGone
+	// windowSettledCovered: the refresh failed, but somebody else's write had brought the
+	// cell up to date meanwhile: the window is closed, with its sample.
+	windowSettledCovered
+)
+
 // settleWindow closes (windowEnd, stale=none) or re-opens (windowKeepAccepted /
 // windowKeepFailed, the earliest mark kept) key's in-flight window, or — #547 —
 // marks it KNOWN-STALE (windowEnd, stale != none: the refresh ended without an
-// accepted re-Put, the earliest mark kept). gone reports that the stamp was
-// removed by an eviction during the dequeue.
-func (r *refresher) settleWindow(key string, t0 time.Time, keep windowKeep, stale knownStaleReason) (gone bool) {
+// accepted re-Put, the earliest mark kept).
+//
+// A refresh that FAILED (windowKeepFailed, or stale != none) leaves nothing to do
+// when another write has brought the cell up to date since (dirtyStamp.covered): the
+// window closes, as it would have if that write had found it at rest. The refresher
+// is not asked again for a change that is in the stored body already.
+func (r *refresher) settleWindow(key string, t0 time.Time, keep windowKeep, stale knownStaleReason) windowSettled {
 	for {
 		cur, ok := r.dirty.Load(key)
 		if !ok {
-			return true
+			return windowSettledGone
 		}
 		s := cur.(*dirtyStamp)
 		if !s.inflight || !s.t0.Equal(t0) {
 			// Not this dequeue's stamp (a re-opened window after an eviction and a
 			// fresh mark): leave it alone.
-			return true
+			return windowSettledGone
 		}
+		if (keep == windowKeepFailed || stale != knownStaleNone) && !s.covered.IsZero() {
+			if r.dirty.CompareAndDelete(key, cur) {
+				r.sampleFreshAt(t0, s.covered)
+				// Not s.began: that refresh brought nothing. The write read after the
+				// latest mark, so after the swap that the mark is from.
+				ledgerRefreshed(key, s.covered)
+				return windowSettledCovered
+			}
+			continue
+		}
+		// The Put itself has ended the state, unless it proved nothing (endKnownStaleOnPut).
+		over := s.failing() && keep != windowKeepFailed && stale == knownStaleNone
 		var next any
 		switch {
 		case keep == windowKeepAccepted:
@@ -308,22 +351,28 @@ func (r *refresher) settleWindow(key string, t0 time.Time, keep windowKeep, stal
 			// under steady churn a remarked re-Put never ended it.
 			next = &dirtyStamp{t0: t0, seq: s.seq}
 		case keep == windowKeepFailed:
-			next = &dirtyStamp{t0: t0, stale: s.stale, seq: s.seq}
+			next = &dirtyStamp{t0: t0, stale: s.stale, seq: s.seq, failed: s.failed}
 		case stale != knownStaleNone:
 			// #547 — the mark outlives the failed refresh. A mark that landed
 			// during it (s.next) is already re-queued by the workqueue, and the
 			// body has been stale since the EARLIER t0, so t0 is kept.
-			next = &dirtyStamp{t0: t0, stale: stale, seq: s.seq}
+			next = &dirtyStamp{t0: t0, stale: stale, seq: s.seq, failed: s.failed}
 		case !s.next.IsZero():
 			next = &dirtyStamp{t0: s.next, seq: s.seq}
 		default:
 			if r.dirty.CompareAndDelete(key, cur) {
-				return false
+				if over {
+					tellRenewal(key, true)
+				}
+				return windowSettledHere
 			}
 			continue
 		}
 		if r.dirty.CompareAndSwap(key, cur, next) {
-			return false
+			if over {
+				tellRenewal(key, true)
+			}
+			return windowSettledHere
 		}
 	}
 }
@@ -348,8 +397,11 @@ func (r *refresher) inflightBegan(key string, t0 time.Time) time.Time {
 }
 
 // sampleFresh records one dirty→fresh sample of now − t0.
-func (r *refresher) sampleFresh(t0 time.Time) {
-	ms := windowNow().Sub(t0).Milliseconds()
+func (r *refresher) sampleFresh(t0 time.Time) { r.sampleFreshAt(t0, windowNow()) }
+
+// sampleFreshAt records one dirty→fresh sample of a window that was over at.
+func (r *refresher) sampleFreshAt(t0, at time.Time) {
+	ms := at.Sub(t0).Milliseconds()
 	if ms < 0 {
 		ms = 0
 	}
@@ -362,7 +414,8 @@ func (r *refresher) sampleFresh(t0 time.Time) {
 
 // windowUnfresh ends (evicted), keeps open (remarked) or — #547 — marks
 // KNOWN-STALE (declined / dropped) the window and counts the reason; a window an
-// eviction removed mid-dequeue counts as evicted. ks names the known-stale
+// eviction removed mid-dequeue counts as evicted, and one that another write has
+// covered ended fresh, so it counts for no reason. ks names the known-stale
 // reason for declined / dropped (knownStaleNone derives it from reason).
 func (r *refresher) windowUnfresh(key string, t0 time.Time, reason unfreshReason, ks knownStaleReason) {
 	if ks == knownStaleNone {
@@ -381,7 +434,10 @@ func (r *refresher) windowUnfresh(key string, t0 time.Time, reason unfreshReason
 		keep = windowKeepAccepted // a remark follows an ACCEPTED re-Put (settleDequeue)
 	}
 	began := r.inflightBegan(key, t0)
-	if r.settleWindow(key, t0, keep, ks) {
+	switch r.settleWindow(key, t0, keep, ks) {
+	case windowSettledCovered:
+		return // that write has told who was cut from an earlier version of key
+	case windowSettledGone:
 		reason = unfreshEvicted
 	}
 	r.dirtyStats.unfresh[reason].Add(1)
@@ -396,9 +452,9 @@ func (r *refresher) windowUnfresh(key string, t0 time.Time, reason unfreshReason
 }
 
 // windowContinue keeps the window open from t0 (a retried error: a FAILED
-// refresh, so a known-stale flag is kept).
+// refresh, so a known-stale flag is kept), unless another write has covered it.
 func (r *refresher) windowContinue(key string, t0 time.Time) {
-	if r.settleWindow(key, t0, windowKeepFailed, knownStaleNone) {
+	if r.settleWindow(key, t0, windowKeepFailed, knownStaleNone) == windowSettledGone {
 		r.dirtyStats.unfresh[unfreshEvicted].Add(1)
 	}
 }

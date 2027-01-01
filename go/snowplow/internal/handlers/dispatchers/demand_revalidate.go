@@ -44,8 +44,12 @@
 //     dropped, and no retry is scheduled on it. The cell is then repaired by the
 //     next viewer's own request: one refresh frame asks the tabs that still view
 //     the cell to read it again, and that read, a hit on a known-stale cell,
-//     starts a revalidation under ITS requester. (The refresher's
-//     own retries go on only if this person's request had not taken over the chain.)
+//     starts a revalidation under ITS requester. The refresher's own retries are a
+//     chain of their own and go on meanwhile (cache/stale_retry.go).
+//   - ASKED FOR (cache/failed_renewal.go): when the refresher's own retry has failed
+//     and no person has tried, one refresh frame asks the tabs that view the cell to
+//     read it. An attempt that fails is noted: once both have failed, the answer
+//     says that it may be old.
 //
 // The re-entered handler skips both L1 lookups (it must resolve, not hit), the
 // customer-in-flight mark (no customer is waiting on it) and the live-caller
@@ -58,6 +62,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
@@ -95,7 +100,9 @@ func revalidateKnownStale(h http.Handler, req *http.Request, key string) {
 		return
 	}
 	tpl := setDemandTemplate(key, req)
+	demandRevalidationsRunning.Add(1)
 	go func() {
+		defer demandRevalidationsRunning.Add(-1)
 		// #871 — measurement only: detached work no user waits on. The
 		// goroutine was started by a customer dispatch and inherited its
 		// label; it is fill_bg (each attempt's re-entered ServeHTTP counts
@@ -106,6 +113,11 @@ func revalidateKnownStale(h http.Handler, req *http.Request, key string) {
 		demandAfterSettle(h, key, reason, res)
 	}()
 }
+
+// demandRevalidationsRunning counts the goroutines that revalidateKnownStale has started and
+// that have not returned. Such a goroutine outlives its slot (cache.DemandRevalidationsInFlight):
+// it opens the retries after that. Only tests read it, to take nothing down under one.
+var demandRevalidationsRunning atomic.Int64
 
 // demandRun is one demand revalidation's final settle and its last attempt's
 // duration.
@@ -139,6 +151,9 @@ func runDemandRevalidation(h http.Handler, tpl *demandTemplate, key string, t0 t
 			s = demandRevalidateOnce(h, cur.req, key, t0, reason)
 		}
 		if !s.Rerun {
+			if !ended && !s.Fresh && !s.Refused {
+				cache.NotePersonsRenewalFailed(key, t0)
+			}
 			return demandRun{DemandSettle: s, dur: time.Since(start), tpl: cur, ended: ended}
 		}
 	}
