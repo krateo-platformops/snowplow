@@ -665,7 +665,7 @@ func TestStoreSwap_K15_BehindCopyConvergesAndIsCounted(t *testing.T) {
 	// The cluster's LIST answer is v2; the live copy gets v3 by its watch.
 	f.clusterSet(swapObj(gvr, "o00", "2", "v2"))
 	f.watcher(0).Modify(swapObj(gvr, "o00", "3", "v3"))
-	f.waitFor("the live copy at v3", func() bool { o, _ := f.storeObj(swapKey("o00")); return rvOf(o) == "3" })
+	f.toldAll(f.live(), swapKey("o00"), "3") // the consumers acted on it: only then is v2 a step back
 	f.request(reasonSchema)
 	f.awaitSwaps(1)
 	// Every listener has processed the swap delivery (it pushed v2): only

@@ -433,6 +433,41 @@ func (f *swapFix) writeMuted(c *storeInstance, o *unstructured.Unstructured) {
 	f.t.Errorf("setup: the new copy was not told of the write to %s within 10 s", keyOf(o))
 }
 
+// toldAll waits until every handler of copy c was last told of key at version rv.
+// client-go writes the store first and sends to the handlers after that. So a
+// write that is only in the store can still be overtaken by the install's own
+// unmute, and is then delivered live instead of muted.
+func (f *swapFix) toldAll(c *storeInstance, key, rv string) {
+	f.t.Helper()
+	f.waitFor("every handler to be told of "+key+" at rv "+rv, func() bool {
+		for _, a := range c.adaptersSnapshot() {
+			if v, ok, _ := a.seenObject(key); !ok || rvOf(v) != rv {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+// sentAll is toldAll for a copy with a handler that is held and can be told
+// nothing: it waits until all that c's watch was given so far is on its way to
+// every handler. client-go sends one change to all of them before it takes the
+// next, so this is so once the dep handler was told of a later one. That one is
+// an object of its own, which is gone again at the end.
+func (f *swapFix) sentAll(c *storeInstance) {
+	f.t.Helper()
+	o := swapObj(f.gvr, "zzlater", "1", "later")
+	o.SetNamespace(fenceNS)
+	told := func(there bool) func() bool {
+		return func() bool { _, ok, _ := c.depAdpt.seenObject(keyOf(o)); return ok == there }
+	}
+	w := f.watchOf(c)
+	w.Add(o.DeepCopy())
+	f.waitFor("the dep handler to be told of a later object", told(true))
+	w.Delete(o.DeepCopy())
+	f.waitFor("the dep handler to be told that it is gone", told(false))
+}
+
 // clusterSet writes the cluster's truth (the tracker) without any watch
 // delivering it: the store diverges.
 func (f *swapFix) clusterSet(o *unstructured.Unstructured) {
