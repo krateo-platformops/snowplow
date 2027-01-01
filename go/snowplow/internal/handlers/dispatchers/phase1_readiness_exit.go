@@ -17,7 +17,7 @@
 //     failure-class summary. WARN when readiness was NOT released by the latch,
 //     INFO otherwise. sync.Once-guarded: a later keepwarm / gvr-discovered pass,
 //     a second boot chunk, or a second call site can never emit a second line.
-//  2. /readyz reads Phase1WarmingReason / Phase1SinceProcessStart while warming
+//  2. /readyz logs Phase1WarmingReason / Phase1SinceProcessStart while warming
 //     and Phase1ReadinessExitOutcome once Ready (internal/handlers/readyz.go).
 //  3. The detector `snowplow_phase1_deadline_released_total` (expvar here + the
 //     OTLP Int64ObservableCounter hand-wired in internal/metrics/metrics.go):
@@ -35,10 +35,9 @@
 //     set once, inside the same sync.Once that emits the line, from the same
 //     phase1ExitRecord value the line is built from. The line is INFO on a
 //     latch exit and production runs LOG_LEVEL=warn, so on the normal path this
-//     map (and the ready /readyz body's *_ms fields) is the only place the
-//     per-step timings can be read. Before the exit the map is the EMPTY OBJECT
-//     `{}` (no keys, not {"outcome":""}): a reader tells "not yet exited" by the
-//     absence of `outcome`.
+//     map is the only place the per-step timings can be read. Before the exit it
+//     says where phase 1 is (phase1BeforeExit). A reader tells "not yet exited"
+//     by the absence of `outcome`.
 //
 // EXIT POINTS (enumerated, #397). Every cache.MarkPhase1Done call in the tree:
 //   - phase1_walk.go Step 7.6 seed-block defer (the C2 backstop) — outcomes
@@ -112,7 +111,7 @@ const (
 	phase1AbortNoDynClient  = "no_dyn_client"
 )
 
-// Phase-1 stage reasons surfaced on the /readyz warming body (`reason`). A
+// Phase-1 stage reasons in the log line of a warming /readyz (`reason`). A
 // closed, code-defined set; set by phase1WarmupWith as it advances.
 const (
 	phase1StageNotStarted        = "phase1_not_started"
@@ -172,7 +171,7 @@ func registerPhase1ReadinessExitMetrics() {
 	})
 }
 
-// setPhase1Stage records the current phase-1 stage for the /readyz body. Never
+// setPhase1Stage records the current phase-1 stage for the /readyz log line. Never
 // moves off readiness_released once the exit has been recorded.
 func setPhase1Stage(stage string) {
 	if s, _ := phase1Stage.Load().(string); s == phase1StageReadinessReleased {
@@ -181,7 +180,7 @@ func setPhase1Stage(stage string) {
 	phase1Stage.Store(stage)
 }
 
-// Phase1WarmingReason is the /readyz `reason` while warming: the stage phase 1
+// Phase1WarmingReason is the logged `reason` of a warming /readyz: the stage phase 1
 // is currently in ("phase1_not_started" before Phase1Warmup reaches its first
 // step).
 func Phase1WarmingReason() string {
@@ -191,7 +190,7 @@ func Phase1WarmingReason() string {
 	return phase1StageNotStarted
 }
 
-// Phase1SinceProcessStart is the /readyz `elapsed_s` basis.
+// Phase1SinceProcessStart is the logged `elapsed_s` basis of /readyz.
 func Phase1SinceProcessStart() time.Duration { return time.Since(phase1ProcessStart) }
 
 // Phase1ReadinessExitOutcome returns the recorded readiness-exit outcome, or ""
@@ -234,17 +233,30 @@ type phase1ExitRecord struct {
 	SeedMs                     int64  `json:"seed_ms"`
 }
 
+// phase1BeforeExit is what snowplow_phase1_readiness_exit says until the exit:
+// where phase 1 is, the same as the log line of a warming /readyz, which is INFO
+// and so not in the log of an install that runs LOG_LEVEL=warn.
+type phase1BeforeExit struct {
+	Reason                string   `json:"reason"`
+	UnsyncedRBACInformers []string `json:"unsynced_rbac_informers"`
+	SinceProcessStartMs   int64    `json:"since_process_start_ms"`
+}
+
 // phase1ReadinessExitExpvar is the snowplow_phase1_readiness_exit value: the
-// record once the exit was recorded, the empty object {} before.
+// record once the exit was recorded, phase1BeforeExit before.
 func phase1ReadinessExitExpvar() any {
 	if r := phase1ExitRec.Load(); r != nil {
 		return *r
 	}
-	return struct{}{}
+	return phase1BeforeExit{
+		Reason:                Phase1WarmingReason(),
+		UnsyncedRBACInformers: append([]string{}, cache.UnsyncedRBACInformers()...),
+		SinceProcessStartMs:   Phase1SinceProcessStart().Milliseconds(),
+	}
 }
 
-// Phase1ExitTimings are the ready /readyz body's #407 timing fields, copied
-// from the readiness-exit record. -1 = the step did not run.
+// Phase1ExitTimings are the #407 timings of the readiness-exit record; the ready
+// /readyz body has the first. -1 = the step did not run.
 type Phase1ExitTimings struct {
 	ElapsedMs, WalkMs, SyncWaitMs, ContentPrewarmMs, SeedMs int64
 }
@@ -640,7 +652,7 @@ func resetPhase1ReadinessExitForTest() {
 // TEST-ONLY reset. Pairs with cache.ResetPhase1DoneForTest.
 func ResetPhase1ReadinessExitForTest() { resetPhase1ReadinessExitForTest() }
 
-// SetPhase1StageForTest drives the /readyz `reason` from another package's
+// SetPhase1StageForTest drives the logged /readyz `reason` from another package's
 // test. TEST-ONLY.
 func SetPhase1StageForTest(stage string) { setPhase1Stage(stage) }
 

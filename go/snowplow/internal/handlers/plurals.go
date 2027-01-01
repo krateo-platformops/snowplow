@@ -49,16 +49,19 @@ var _ http.Handler = (*pluralsHandler)(nil)
 type pluralsHandler struct{}
 
 // @Summary Names Endpoint
-// @Description Returns information about Kubernetes API names
+// @Description Returns information about Kubernetes API names. A 404 says that the kind is not served.
 // @ID names
 // @Param  apiVersion       query   string  true  "API Group and Version"
 // @Param  kind             query   string  true  "API Kind"
 // @Produce  json
 // @Success 200 {object} names
 // @Failure 400 {object} response.Status
+// @Failure 401 {object} response.Status
 // @Failure 404 {object} response.Status
 // @Failure 500 {object} response.Status
+// @Failure 503 {object} response.Status "authn's keys cannot be fetched"
 // @Tags api-info
+// @Security Bearer
 // @Router /api-info/names [get]
 func (r *pluralsHandler) ServeHTTP(wri http.ResponseWriter, req *http.Request) {
 	gvk, err := r.validateRequest(req)

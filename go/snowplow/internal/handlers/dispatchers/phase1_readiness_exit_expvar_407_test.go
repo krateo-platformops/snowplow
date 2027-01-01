@@ -3,7 +3,7 @@
 // success-path (outcome=latch, logged at INFO) timings and nav counts are
 // readable on a LOG_LEVEL=warn production pod.
 //
-//	E0 before the exit the map is the empty object {}.
+//	E0 before the exit the map says where phase 1 is, and has no outcome.
 //	E1 latch exit (the REAL phase1WarmupWith + seedScopeYielding path, X1's
 //	   fixture): the map holds EVERY field, each equal to the line's attribute
 //	   and to the known nav counts.
@@ -124,12 +124,12 @@ func expInt(t *testing.T, m map[string]any, k string) int64 {
 	return int64(v)
 }
 
-func TestIssue407_E0_BeforeExit_EmptyObject(t *testing.T) {
+func TestIssue407_E0_BeforeExit_SaysTheStage(t *testing.T) {
 	engineLatchTestMu.Lock()
 	defer engineLatchTestMu.Unlock()
 	resetExitWorld(t)
-	if m := readExitExpvar(t); len(m) != 0 {
-		t.Fatalf("before the exit the map must be the empty object {}, got %v", m)
+	if m := readExitExpvar(t); len(m) != 3 || m["reason"] != phase1StageNotStarted || m["unsynced_rbac_informers"] == nil || m["since_process_start_ms"] == nil {
+		t.Fatalf("before the exit the map must say where phase 1 is and no more, got %v", m)
 	}
 	if _, ok := Phase1ReadinessExitTimings(); ok {
 		t.Fatal("Phase1ReadinessExitTimings must report !ok before the exit")

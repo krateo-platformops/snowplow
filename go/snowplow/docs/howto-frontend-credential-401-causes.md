@@ -58,7 +58,8 @@ AUTHN_NAMESPACE. It guards:
 - `GET /list`;
 - `GET /export` and `POST /export`;
 - `GET /rbac`;
-- `POST /jq`.
+- `POST /jq`;
+- `GET /api-info/names`, `GET /capabilities` and `GET /swagger/`.
 
 **`middleware.RefreshAuth`** reads the token from the `Authorization: Bearer`
 header or, if there is none, from the session cookie (`REFRESH_SESSION_COOKIE`,

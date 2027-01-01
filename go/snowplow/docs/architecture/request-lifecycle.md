@@ -122,7 +122,10 @@ bytes leave the pod (`widget_content.go`). The shell is never served verbatim.
   serve-time UAF — export can never see more than the caller's own `/call`),
   then serializes the extracted rows (`handlers.Export`).
 - `GET /api-info/names` — plural-name resolution (`handlers.Plurals()`),
-  scope-classified as `plurals`.
+  scope-classified as `plurals`. It needs a token, like `GET /call`, and no
+  right of the caller's own; a `404` says that the kind is not served.
+- `GET /capabilities` — the features this version has (`handlers.CapabilitiesHandler()`).
+  It needs a token, like `GET /call`.
 - `GET /refreshes` — the per-subject live-refresh **SSE** stream. Uses
   `middleware.RefreshAuth` (cookie-or-header JWT; a browser `EventSource`
   cannot set `Authorization`) and issues **zero** apiserver reads. It refuses a
@@ -143,7 +146,8 @@ bytes leave the pod (`widget_content.go`). The shell is never served verbatim.
   dispatching; runs under the SA so it is computable before any binding
   exists.
 - `POST /jq` — a jq evaluation helper (`handlers.JQ()`). It needs a token.
-- `GET /swagger/` — swagger UI; `GET /debug/vars` → `expvar.Handler()`;
+- `GET /swagger/` — swagger UI and the OpenAPI spec (`/swagger/doc.json`), with
+  a token in the `Authorization` header, like `GET /call`; `GET /debug/vars` → `expvar.Handler()`;
   `GET /debug/pprof/*` registered on this mux directly (the server does not
   use `http.DefaultServeMux`); `GET /debug/servable` and `GET /debug/apistage`
   — cache diagnostics; `GET /debug/refreshes` — the refresh-subscription
