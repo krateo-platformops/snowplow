@@ -90,6 +90,8 @@ of its own, that policy decides.
 | `GET /swagger/doc.json` | The OpenAPI document. It requires a sign-in in the `Authorization` header, like `GET /call`. Snowplow serves the document only, without a page that shows it: download it with your token, `curl -H "Authorization: Bearer $TOKEN" -o snowplow-openapi.json …/swagger/doc.json`, and open the file in any OpenAPI viewer. Every other path under `/swagger/` is a `404`. |
 | `GET /debug/vars`, `/debug/pprof/*`, `/debug/servable`, `/debug/apistage`, `/debug/refreshes`, `/debug/reconcile`, `/debug/harvest`, `/debug/store`, `/debug/deps`, `GET`/`POST /debug/shadow-parity` | Operator diagnostics ([observability](../go/snowplow/docs/architecture/observability.md)). Every route needs a JWT **and** the RBAC grant `nonResourceURLs: ["/debug/*"]` (verb `get`; `post` for the POST). Without the grant the answer is `403` (#1362). |
 
+Every answer carries `X-Content-Type-Options: nosniff`, whatever its status.
+
 ### Names
 
 Kubernetes takes no name and no namespace that is `.` or `..`, or that has a `/` or a `%` in it. `/call` (with `/call/read` and
