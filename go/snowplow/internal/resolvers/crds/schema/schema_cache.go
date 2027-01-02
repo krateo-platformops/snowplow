@@ -16,16 +16,16 @@
 // (NewSchemaValidator + ValidateCustomResource against THIS object's
 // status.widgetData — kept per-call, see below) plus a map lookup.
 //
-// WHAT IS MEMOISED / WHAT STAYS PER-CALL — only the compiled CRV (steps 2+3
-// of the design §2: the CRD bytes + the v1->internal validation build). The
-// per-object validateCustomResource (validate.go:104) — NewSchemaValidator(
-// crv.OpenAPIV3Schema) + ValidateCustomResource(doc) against the object's own
-// widgetData — STAYS per-call: the widgetData differs per child and is the
-// only genuinely per-object step (TRACED 0.69s, design §2 step 4). We do NOT
-// cache the compiled validation.SchemaValidator (a Redis-era cache at
-// 6a0877d did; this is deliberately narrower — the SchemaValidator build is
-// cheap inside the 0.69s and a per-call rebuild keeps the never-change-output
-// contract trivially honest: identical CRV in => identical validation out).
+// WHAT IS MEMOISED / WHAT STAYS PER-CALL — per GVR one keptSchema: the
+// compiled CRV (steps 2+3 of the design §2: the CRD bytes + the v1->internal
+// validation build) and the rules made from it (schema_rules.go), both built
+// once, when the entry is stored. Checking an object's own widgetData stays
+// per-call: first against the kept rules, which only say whether it is
+// certainly valid, and in every other case by validateCustomResource
+// (validate.go), which builds its validator from the CRV for that call and
+// writes the error. A version's entry holds no object's data. It goes, CRV and
+// rules together, with the reset below; a call that still uses it keeps it alive
+// until it ends.
 //
 // KEY SHAPE — keyed per composition GVR (schema.GroupVersionResource). One
 // CRD per GVR; the CRD's OpenAPI schema is K8s-immutable for the CRD-object
@@ -94,9 +94,9 @@
 // tests (schema_cache_race_test.go): a readers-vs-reset test and an
 // inflight-fill-vs-reset test, both running InvalidateCRDSchemaMemo() on a
 // SEPARATE goroutine (feedback_shared_vs_copy_is_a_concurrency_change). The
-// cached *CRV is treated as IMMUTABLE after store: validateCustomResource only
-// READS crv.OpenAPIV3Schema (NewSchemaValidator), never mutates it, so
-// concurrent readers of one shared *CRV need no extra lock. The generation
+// cached *keptSchema is IMMUTABLE after store: validateCustomResource only
+// READS crv.OpenAPIV3Schema (NewSchemaValidator) and the rules are only read, so
+// concurrent readers of one shared entry need no extra lock. The generation
 // fence (above) handles the one mutation surface a plain sync.Map cannot: an
 // inflight miss-fill re-installing a value compiled from pre-reset bytes.
 //
@@ -117,10 +117,10 @@ import (
 )
 
 // crdSchemaMemo maps a composition GVR -> its compiled, immutable-after-store
-// *apiextensions.CustomResourceValidation. sync.Map fits the workload: write-
+// *keptSchema. sync.Map fits the workload: write-
 // once-per-GVR then read-mostly, with a rare full clear on a CRD lifecycle
 // event. Keyed structurally on the GVR (no special-case literal).
-var crdSchemaMemo sync.Map // map[runtimeschema.GroupVersionResource]*apiextensions.CustomResourceValidation
+var crdSchemaMemo sync.Map // map[runtimeschema.GroupVersionResource]*keptSchema
 
 // crdSchemaMemoGen is the monotonic generation counter that fences inflight
 // fills against a concurrent reset (architect A1). InvalidateCRDSchemaMemo()
@@ -154,17 +154,17 @@ func currentSchemaGen() uint64 {
 	return crdSchemaMemoGen.Load()
 }
 
-// lookupCRDSchema returns the cached compiled CRV for gvr, or (nil, false) on
-// a miss. Hot-path read on every ValidateObjectStatus.
-func lookupCRDSchema(gvr runtimeschema.GroupVersionResource) (*apiextensions.CustomResourceValidation, bool) {
+// lookupKeptSchema returns the cached compiled schema and its rules for gvr, or
+// (nil, false) on a miss. Hot-path read on every ValidateObjectStatus.
+func lookupKeptSchema(gvr runtimeschema.GroupVersionResource) (*keptSchema, bool) {
 	v, ok := crdSchemaMemo.Load(gvr)
 	if !ok {
 		crdSchemaMemoMisses.Add(1)
 		return nil, false
 	}
 	crdSchemaMemoHits.Add(1)
-	crv, _ := v.(*apiextensions.CustomResourceValidation)
-	return crv, crv != nil
+	kept, _ := v.(*keptSchema)
+	return kept, kept != nil
 }
 
 // storeCRDSchema memoises the compiled CRV for gvr UNDER THE GENERATION FENCE
@@ -197,7 +197,7 @@ func storeCRDSchema(gvr runtimeschema.GroupVersionResource, crv *apiextensions.C
 		crdSchemaMemoStaleDropped.Add(1)
 		return
 	}
-	crdSchemaMemo.LoadOrStore(gvr, crv)
+	crdSchemaMemo.LoadOrStore(gvr, keepSchema(crv))
 	// Re-check AFTER the store: a reset that raced in between the gen check
 	// above and the LoadOrStore would otherwise leave our (possibly stale)
 	// entry installed past the reset. Undo it.

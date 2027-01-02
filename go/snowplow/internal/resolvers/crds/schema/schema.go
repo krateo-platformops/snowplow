@@ -121,8 +121,15 @@ func ValidateObjectStatus(ctx context.Context, rc *rest.Config, obj map[string]a
 	// Placed AFTER the status.widgetData-absent NotFound guard above so a
 	// memo hit NEVER bypasses the fail-closed NotFound path (never-change-
 	// output: a widgetData-absent object returns NotFound on hit AND miss).
-	if crv, hit := lookupCRDSchema(gvr); hit {
-		return invalidStatus(validateCustomResource(crv, widgetData))
+	//
+	// The rules kept beside the schema first (schema_rules.go): data that is
+	// certainly valid needs no more. Anything else gets the whole check, which also
+	// writes the error.
+	if kept, hit := lookupKeptSchema(gvr); hit {
+		if kept.certainlyValid(widgetData) {
+			return nil
+		}
+		return invalidStatus(validateCustomResource(kept.crv, widgetData))
 	}
 
 	// MISS — #1318: the memo is shared server state, so it is refilled by ONE
