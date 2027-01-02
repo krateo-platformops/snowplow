@@ -54,6 +54,8 @@
 //	  one send per listener (distribute :1094-1117)
 //	hub.mu → (released) → ledger mutex (leaf); /refreshes handler → ledger mutex
 //	rw.mu → storeVerify.mu; rw.mu → ledger mutex (leaf)
+//	rw.mu → instance mutex (leaf): which copy is live and whose record the
+//	  comparator reads are decided together (setComparatorRecord)
 //	rw.mu → NO informer lock (#1146): a stopping processor holds listenersLock
 //	  until its listeners return, a listener takes rw.mu.RLock, and
 //	  RemoveEventHandler holds startedLock while it waits for listenersLock.
@@ -300,13 +302,23 @@ func (rw *ResourceWatcher) actedRecordLocked(gvr schema.GroupVersionResource, na
 	return r
 }
 
-// wireInstanceLocked attaches the handler adapters (the dep handler, then
-// every matching extension, in registry order) and the instance-aware watch
-// error handler. Called before Run. Callers hold rw.mu.Lock.
+// wireInstanceLocked adds the name index (slotsNamed) and attaches the handler
+// adapters (the dep handler, then every matching extension, in registry order)
+// and the instance-aware watch error handler. Called before Run. Callers hold
+// rw.mu.Lock.
 func (rw *ResourceWatcher) wireInstanceLocked(ctx context.Context, gvr schema.GroupVersionResource, in *storeInstance, path string) {
 	resourceType := gvrResourceTypeString(gvr)
 	owned := in.shape.owned()
 	inf := in.gi.Informer()
+	if err := inf.AddIndexers(clientcache.Indexers{nameIndex: nameIndexFunc}); err != nil {
+		// Reads by name then go through the whole store (slotsNamed).
+		slog.WarnContext(ctx, "cache.store.name_index_not_added",
+			slog.String("subsystem", "cache"),
+			slog.String("resource_type", resourceType),
+			slog.String("path", path),
+			redact.UpstreamErr(err),
+		)
+	}
 	dep := in.adapt(depHandlerName, rw.depEventHandler(gvr), rw.actedRecordLocked(gvr, depHandlerName, owned))
 	if _, regErr := inf.AddEventHandler(dep); regErr != nil {
 		in.forgetListener(dep)
@@ -671,13 +683,15 @@ func (rw *ResourceWatcher) installBuild(c *storeInstance) {
 	// copy held is made pending in the incremental cells (F5: the comparator
 	// then never judges a key whose delivery is still on its way, and a
 	// byte-equal key with a new identity is re-pointed by the C6 rebind);
-	// then the comparator's record becomes the new copy's `seen`; then the
-	// handlers act — each from its own listener's position (#928 F2): a
-	// swapUnmute goes through the new informer's OnUpdate, so a notification
-	// queued before it stays muted (seen only) and can never reach a consumer
-	// that has already acted on a newer version.
+	// then the comparator's record becomes the new copy's `seen`, unless a
+	// later copy has replaced this one since step 3 (the record is then the
+	// later one's); then the handlers act — each from its own listener's
+	// position (#928 F2): a swapUnmute goes through the new informer's
+	// OnUpdate, so a notification queued before it stays muted (seen only)
+	// and can never reach a consumer that has already acted on a newer
+	// version.
 	markChangedPending(gvr, live, c)
-	setComparatorRecord(gvr, c)
+	rw.setComparatorRecordIfLive(gvr, c)
 	swapStep(c, "before_unmute")
 	unmuteInListenerOrder(c)
 

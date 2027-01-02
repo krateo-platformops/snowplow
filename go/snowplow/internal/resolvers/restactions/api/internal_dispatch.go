@@ -648,7 +648,7 @@ func dispatchViaInternalRESTConfig(ctx context.Context, call httpcall.RequestOpt
 		syncWait.EndRelease(syncWaitRelease(ctx, synced))
 		recordServeSyncWait(time.Since(waitStart)) // #796
 		if synced && rw.IsServable(gvr) {
-			if served, ok := rw.ListServableEnvelopeJSONWhere(ctx, gvr, namespace, keep); ok {
+			if served, ok := rw.ListServableEnvelopeJSONWhere(ctx, gvr, namespace, keep, query.exactName()...); ok {
 				recordListQuery(query) // applied in process (no-op without a query)
 				xcontext.Logger(ctx).Info("internal_dispatch.list.informer_served",
 					slog.String("subsystem", "cache"),

@@ -53,6 +53,7 @@ package cache
 import (
 	"sort"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/informers"
 	clientcache "k8s.io/client-go/tools/cache"
@@ -66,10 +67,15 @@ import (
 // rawFromIndexer; keeping one copy is what guarantees the decoded and raw
 // envelopes cannot drift apart in ordering, which #579 notes is a property of
 // the indexer read rather than of either serialisation.
-func indexerPartition(gi informers.GenericInformer, namespace string) []interface{} {
+//
+// name, when given, is ONE metadata.name: only the objects of that name are
+// returned, looked up (slotsNamed) instead of read out of the whole partition.
+func indexerPartition(gi informers.GenericInformer, namespace string, name ...string) []interface{} {
 	store := gi.Informer().GetIndexer()
 	var items []interface{}
-	if namespace == "" {
+	if len(name) > 0 {
+		items = slotsNamed(store, namespace, name[0])
+	} else if namespace == "" {
 		items = store.List()
 	} else {
 		idx, err := store.ByIndex(clientcache.NamespaceIndex, namespace)
@@ -80,6 +86,54 @@ func indexerPartition(gi informers.GenericInformer, namespace string) []interfac
 		}
 	}
 	sortIndexerSlots(items)
+	return items
+}
+
+// nameIndex is the informer index that finds the objects of one metadata.name in
+// every namespace. wireInstanceLocked gives it to every informer before it runs.
+// It holds one small set per name, and an update that keeps the name (every
+// update does) leaves it alone.
+const nameIndex = "metadata.name"
+
+func nameIndexFunc(obj interface{}) ([]string, error) {
+	m, err := meta.Accessor(obj)
+	if err != nil {
+		return nil, err
+	}
+	return []string{m.GetName()}, nil
+}
+
+// slotsNamed returns the slots called name in namespace ("" = all), in no
+// particular order. ONE read of the store, as List and ByIndex(NamespaceIndex)
+// are: the slots were all there at the same moment.
+//
+// In one namespace it is the object with the key <namespace>/<name>, if there is
+// one, as rawByKey and GetObject read it. Over all namespaces it is nameIndex.
+// (Asking for <namespace>/<name> once per known namespace would need no index, but
+// it is many reads, and an object that moves between two namespaces meanwhile could
+// be in none of them.)
+//
+// Without the index (an informer that was not wired here) the read over all
+// namespaces goes through the whole store and compares by key, without rendering a
+// slot. A slot without a key is kept there, so that the read still fails closed on
+// it.
+func slotsNamed(store clientcache.Indexer, namespace, name string) []interface{} {
+	if namespace != "" {
+		it, exists, err := store.GetByKey(namespace + "/" + name)
+		if err != nil || !exists {
+			return nil // the informers' store answers every key: no error is one of its answers
+		}
+		return []interface{}{it}
+	}
+	items, err := store.ByIndex(nameIndex, name)
+	if err != nil {
+		items = items[:0]
+		for _, it := range store.List() {
+			if _, n, ok := indexerSlotKey(it); !ok || n == name {
+				items = append(items, it)
+			}
+		}
+	}
 	return items
 }
 

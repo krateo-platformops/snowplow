@@ -114,6 +114,10 @@ type ListCellFuncs struct {
 	// an empty query). ok=false when the item cannot be read (the full path falls
 	// through then; the cell unanchors).
 	Match func(raw []byte) (match, ok bool)
+	// Name is the one metadata.name every object Match accepts has, when the query
+	// asks for one (at most one element): the cell then lists only the objects of
+	// that name. Empty: it lists its whole partition.
+	Name []string
 	// Marshal is marshalAsListRaw over the cell's apiVersion and list kind.
 	Marshal func(raws [][]byte) ([]byte, error)
 }
@@ -493,7 +497,7 @@ func (f *ListCellFill) Anchor(envelope []byte, items []*unstructured.Unstructure
 		return nil
 	}
 	s := depEventSeq.Load()
-	keyed, ok := rw.listRawKeyedServable(c.gvr, c.namespace)
+	keyed, ok := rw.listRawKeyedServable(c.gvr, c.namespace, c.funcs.Name...)
 	if !ok {
 		c.unanchor("anchor_not_servable")
 		return nil
@@ -1274,7 +1278,7 @@ func (c *ListCell) comparePass() (diverged int, suspected bool) {
 	if g == nil {
 		return 0, false
 	}
-	keyed, ok := rw.listRawKeyedServable(c.gvr, c.namespace)
+	keyed, ok := rw.listRawKeyedServable(c.gvr, c.namespace, c.funcs.Name...)
 	if !ok {
 		return 0, false // not servable: Snapshot unanchors on the next read
 	}

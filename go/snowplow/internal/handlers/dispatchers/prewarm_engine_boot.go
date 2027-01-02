@@ -902,6 +902,9 @@ func seedScopeYielding(ctx context.Context,
 		}
 	}
 
+	// Asked once per type: this pass reads every target set before it seeds.
+	targetsOf := askOncePerType(reseedIdentityTargetsAll)
+
 	// targetsFor resolves the per-binding target set for a target GVR.
 	// Empty when (a) the index is not built (pre-readiness), (b) no
 	// binding authorises (gvr, list), or (c) haveGVR=false (runtime-
@@ -912,13 +915,9 @@ func seedScopeYielding(ctx context.Context,
 		if !haveGVR {
 			return nil, false
 		}
-		raw := enumeratePrewarmTargetsForGVRFn(gvr, "list")
-		if len(raw) == 0 {
+		out := targetsOf(gvr)
+		if len(out) == 0 {
 			return nil, false
-		}
-		out := make([]seedTarget, 0, len(raw))
-		for _, t := range raw {
-			out = append(out, seedTargetFromPrewarm(t))
 		}
 		return out, true
 	}

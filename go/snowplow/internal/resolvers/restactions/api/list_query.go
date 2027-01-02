@@ -119,6 +119,16 @@ func (q listQuery) matches(name, namespace string, lbls map[string]string) bool 
 	return apicall.Query{Label: q.label, Field: q.field}.Matches(name, namespace, lbls)
 }
 
+// exactName is the one metadata.name the query asks for, as the name argument of
+// the informer reads (cache.ResourceWatcher.ListRawServable): one element, or nil
+// when the whole partition has to be read.
+func (q listQuery) exactName() []string {
+	if name, ok := (apicall.Query{Field: q.field}).ExactName(); ok {
+		return []string{name}
+	}
+	return nil
+}
+
 // itemMeta is the slice of an object the selectors read. Decoding only this
 // from an item's stored JSON keeps the #578 zero-decode envelope path cheap: the
 // rest of the object is never materialised.

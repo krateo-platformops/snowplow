@@ -1430,3 +1430,94 @@ func factory875Obj(name, rv, uid string) *unstructured.Unstructured {
 	u.SetAPIVersion(factory875GVR.GroupVersion().String())
 	return u
 }
+
+// --- a relist's removal before its note ----------------------------------------
+
+// told918 puts an instance with a dep handler (del runs inside its delivery of a
+// removal) behind dl, as installDeliveryLogLocked and wireInstanceLocked do.
+func told918(dl *deliveryLog, del func(any)) *handlerAdapter {
+	in := newStoreInstance(repairGVR, nil, shapeStandaloneDynamic, make(chan struct{}))
+	in.dl, dl.inst = dl, in
+	return in.adapt(depHandlerName, clientcache.ResourceEventHandlerFuncs{DeleteFunc: del}, nil)
+}
+
+// TestJudge918_RemovedBeforeItsNote — the store has dropped panel-b for a relist
+// and no handler has been told yet. The dep handler still counts it as there, so
+// it is held and not called lost, at every step until the note is written; a key
+// no handler was ever told of stays a loss, and so does one on the snapshot path.
+func TestJudge918_RemovedBeforeItsNote(t *testing.T) {
+	resetVerificationForArm(t)
+	idx, dl := j9Rule(t, "5009", ja1)
+	now := func(pos positionView, gen uint64) verdict {
+		read := j9Present(jb1)
+		read.gen = gen
+		return judgeKey(idx, dl, pos, jb1.key(), read)
+	}
+	pos := positionOf("5009")
+	held := func(when string) {
+		t.Helper()
+		if v := now(pos, dl.passGen()); v.outcome != outcomeUndecided || !v.reverify {
+			t.Errorf("RED: %s, panel-b was judged %+v, want held", when, v)
+		}
+	}
+	if v := now(pos, 0); v.outcome != outcomeLost {
+		t.Errorf("a log without an instance judged %+v, want lost", v)
+	}
+	during := false
+	a := told918(dl, func(any) {
+		during = true
+		if d, ok := dl.deleteFor(jb1.key()); !ok || !d.tombstone {
+			t.Errorf("RED: the dep handler is told of the removal and the note is not written (%+v, %v)", d, ok)
+		}
+		if !dl.toldOf(jb1.key()) {
+			t.Errorf("RED: the key is forgotten before the dep handler is done")
+		}
+	})
+	if v := now(pos, 0); v.outcome != outcomeLost {
+		t.Errorf("a key nobody was told of judged %+v, want lost", v)
+	}
+	a.OnAdd(jb1.obj(repairGVR), true)
+	held("removed and nobody told")
+	if v := now(positionView{always: true}, 0); v.outcome != outcomeLost {
+		t.Errorf("the snapshot path judged %+v, want lost", v)
+	}
+	a.OnDelete(clientcache.DeletedFinalStateUnknown{Key: jb1.key(), Obj: jb1.obj(repairGVR)})
+	if !during {
+		t.Fatal("the dep handler was not told")
+	}
+	if dl.toldOf(jb1.key()) {
+		t.Errorf("the dep handler still counts a key it was told is gone")
+	}
+	held("removed, noted by the dep handler alone")
+	// The next pass reads after that relist: a key it still finds is a loss.
+	dl.beginPass()
+	if v := now(pos, dl.passGen()); v.outcome != outcomeLost {
+		t.Errorf("a later read that has the key judged %+v, want lost", v)
+	}
+}
+
+// TestJudge918_ToldOfTheRemovalJudgesAgain — panel-b was deleted and made again,
+// and the second ADD is lost. The log's own handler hears of the DELETE first:
+// the key stays held while the dep handler counts it as there, and that handler
+// being told publishes the loss, with no other event and no further pass.
+func TestJudge918_ToldOfTheRemovalJudgesAgain(t *testing.T) {
+	resetVerificationForArm(t)
+	rememberStoreVerification(repairGVR, true, true)
+	_, dl := j9Rule(t, "5009", ja1)
+	t.Cleanup(dl.close)
+	a := told918(dl, func(any) {})
+	a.OnAdd(jb1.obj(repairGVR), true)
+	dl.setPending(map[string]readState{jb1.key(): j9Present(j9Object{jb1.name, "5005", "uid-b2"})})
+	j9WaitFor(t, "the first judgement", func() bool { return dl.sweeps.Load() >= 1 })
+	n := dl.sweeps.Load()
+	dl.handler().OnDelete(jb1del.obj(repairGVR))
+	j9WaitFor(t, "the judgement after the log's handler", func() bool { return dl.sweeps.Load() > n })
+	if got := dl.pendingCount(); got != 1 {
+		t.Fatalf("%d keys held while the dep handler counts panel-b as there, want 1", got)
+	}
+	a.OnDelete(jb1del.obj(repairGVR))
+	j9WaitFor(t, "RED unless the dep handler being told judges again: the loss", func() bool { return dl.pendingCount() == 0 })
+	if got := storePendingResolvedLostTotal.Load(); got != 1 {
+		t.Errorf("%d losses resolved, want 1", got)
+	}
+}

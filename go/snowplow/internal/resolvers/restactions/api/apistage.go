@@ -264,6 +264,7 @@ func listCellFuncs(gvr schema.GroupVersionResource, q listQuery) cache.ListCellF
 	return cache.ListCellFuncs{
 		Decode: decodeListItem,
 		Match:  q.matchRaw,
+		Name:   q.exactName(),
 		Marshal: func(raws [][]byte) ([]byte, error) {
 			return marshalAsListRaw(apiVersion, listKind, raws)
 		},
@@ -1024,7 +1025,7 @@ func apistageContentServeAttempt(
 		// the fills in flight would exceed the shared ceiling. Joiners pay nothing.
 		gate := theContentFillGate()
 		adm := slowcall.Start(ctx, slowcall.PhaseFillAdmission) // #1054
-		aerr := gate.admit(ctx, flight.ticket, gvr.String(), predictFillRaw(store, contentKey, gvr, ns, isList))
+		aerr := gate.admit(ctx, flight.ticket, gvr.String(), predictFillRaw(store, contentKey, gvr, ns, isList, query.exactName()...))
 		adm.End()
 		if aerr != nil {
 			// D1 — never admitted before the deadline: this reader and every

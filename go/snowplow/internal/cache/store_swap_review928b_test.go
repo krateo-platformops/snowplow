@@ -62,7 +62,8 @@ func r928bHold(t *testing.T, f *swapFix, at string, during func(c *storeInstance
 }
 
 // landOnCandidate writes o00 at rv 5 on the candidate's watch only and waits
-// until the candidate's STORE holds it.
+// until the candidate's STORE holds it and its notification is on its way to
+// every listener, the held one too.
 func landOnCandidate(f *swapFix, in *storeInstance) {
 	o := swapObj(f.gvr, "o00", "5", "w")
 	f.clusterSet(o)
@@ -71,6 +72,7 @@ func landOnCandidate(f *swapFix, in *storeInstance) {
 		s, ok := in.storeGet(swapKey("o00"))
 		return ok && rvOf(s) == "5"
 	})
+	f.sentAll(in)
 }
 
 // RV-F1 (attack on the F2b equivalence): with a consumer's listener held
@@ -142,6 +144,7 @@ func TestR928b_A_HeldThroughTheWholeInstall(t *testing.T) {
 			o, ok := c.storeGet(swapKey("o00"))
 			return ok && rvOf(o) == "3"
 		})
+		f.sentAll(c) // v3 is queued at the held listener, ahead of the unmute
 		f.waitFor("every acted record at o00 rv 3", func() bool {
 			f.rw.mu.RLock()
 			defer f.rw.mu.RUnlock()
@@ -298,6 +301,7 @@ func TestR928b_I_BehindCopyLiveRegressionIsCounted(t *testing.T) {
 				}
 				return len(f.rw.acted[gvr]) >= 2
 			})
+			f.toldAll(c, swapKey("o00"), "2") // muted: the new copy must not deliver v2 itself after the unmute
 		case step == "after_m" && atM.CompareAndSwap(false, true):
 			o := swapObj(gvr, "o00", "3", "v3")
 			f.watcher(1).Modify(o.DeepCopy()) // the new copy's lagging watch catches up to v3

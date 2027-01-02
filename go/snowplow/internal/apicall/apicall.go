@@ -346,3 +346,15 @@ func (q Query) Matches(name, namespace string, lbls map[string]string) bool {
 	}
 	return true
 }
+
+// ExactName is the one metadata.name every object the query selects has.
+// ok=false when the query does not ask for one name (no field selector, or only
+// `!=` and namespace terms). It NARROWS a read and is not the whole query: the
+// objects of that name must still pass Matches (a second name, a `!=` term, a
+// namespace or labels can rule them out).
+func (q Query) ExactName() (name string, ok bool) {
+	if q.Field == nil {
+		return "", false
+	}
+	return q.Field.RequiresExactMatch(FieldMetadataName)
+}

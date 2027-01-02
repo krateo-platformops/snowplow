@@ -2486,10 +2486,10 @@ func (rw *ResourceWatcher) ListObjects(gvr schema.GroupVersionResource, namespac
 // rendered fails the WHOLE read with a non-nil error; the caller must not
 // serve. Skipping it would hand back a shorter list as if it were the
 // truth — exactly how every RBAC LIST came back `items: []` before #624.
-func listFromIndexer(gi informers.GenericInformer, namespace string) ([]*unstructured.Unstructured, error) {
+func listFromIndexer(gi informers.GenericInformer, namespace string, name ...string) ([]*unstructured.Unstructured, error) {
 	// #579: deterministic (namespace, name) order — a LIST rebuilt from
 	// unchanged data must produce identical bytes. See indexer_order.go.
-	items := indexerPartition(gi, namespace)
+	items := indexerPartition(gi, namespace, name...)
 
 	out := make([]*unstructured.Unstructured, 0, len(items))
 	for _, it := range items {
@@ -2534,8 +2534,11 @@ func listFromIndexer(gi informers.GenericInformer, namespace string) ([]*unstruc
 // Per `feedback_no_special_cases.md`: a uniform predicate over GVRs —
 // no per-GVR carve-out.
 //
+// name, when given, is the ONE metadata.name the caller asks for, as for
+// ListRawServable.
+//
 // Safe for concurrent use; takes rw.mu in read mode.
-func (rw *ResourceWatcher) ListObjectsServable(ctx context.Context, gvr schema.GroupVersionResource, namespace string) ([]*unstructured.Unstructured, bool) {
+func (rw *ResourceWatcher) ListObjectsServable(ctx context.Context, gvr schema.GroupVersionResource, namespace string, name ...string) ([]*unstructured.Unstructured, bool) {
 	if rw == nil {
 		return nil, false
 	}
@@ -2556,7 +2559,7 @@ func (rw *ResourceWatcher) ListObjectsServable(ctx context.Context, gvr schema.G
 	if !rw.assertServeRequiresServableLocked(ctx, gvr, "ListObjectsServable") {
 		return nil, false
 	}
-	items, err := listFromIndexer(gi, namespace)
+	items, err := listFromIndexer(gi, namespace, name...)
 	if err != nil {
 		// #624: an unrenderable slot means the watcher cannot vouch for
 		// the list — fall through, counted.
@@ -2593,8 +2596,9 @@ func (rw *ResourceWatcher) ListServableEnvelopeJSON(gvr schema.GroupVersionResou
 // fieldSelector, applied with the same predicate the request path uses). A nil
 // keep admits every item, byte-identical to ListServableEnvelopeJSON. The
 // predicate only reads the shared items; it must not mutate them.
-func (rw *ResourceWatcher) ListServableEnvelopeJSONWhere(ctx context.Context, gvr schema.GroupVersionResource, namespace string, keep func(*unstructured.Unstructured) bool) ([]byte, bool) {
-	items, ok := rw.ListObjectsServable(ctx, gvr, namespace)
+// name, when given, is the ONE metadata.name every item keep admits has.
+func (rw *ResourceWatcher) ListServableEnvelopeJSONWhere(ctx context.Context, gvr schema.GroupVersionResource, namespace string, keep func(*unstructured.Unstructured) bool, name ...string) ([]byte, bool) {
+	items, ok := rw.ListObjectsServable(ctx, gvr, namespace, name...)
 	if !ok {
 		return nil, false
 	}

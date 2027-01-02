@@ -47,7 +47,7 @@ var seedOriginStats struct {
 // baseTargets counts the representative targets the learned wrapper
 // (dispatchers.enumeratePrewarmTargetsWithLearned) kept because a known
 // requester derives their key, and dropped because none does — one count per
-// (unit × representative) enumeration, cumulative.
+// (type × representative) enumeration, cumulative: a pass asks once per type.
 var baseTargets struct {
 	kept, unmatched atomic.Uint64
 }

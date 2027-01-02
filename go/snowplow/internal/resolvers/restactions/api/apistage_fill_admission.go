@@ -266,8 +266,9 @@ func predictContentFillRaw(gvr string, resident *cache.ResolvedEntry, partitionI
 
 // predictFillRaw gathers the predictor's inputs for one content key: the
 // resident cell (a known-stale or refresh-forced fill replaces one) and, for a
-// LIST, the informer partition's item count (a GET-by-name is one item).
-func predictFillRaw(store *cache.ResolvedCacheStore, key string, gvr schema.GroupVersionResource, namespace string, isList bool) int64 {
+// LIST, the informer partition's item count, or that of the one metadata.name
+// the LIST asks for (a GET-by-name is one item).
+func predictFillRaw(store *cache.ResolvedCacheStore, key string, gvr schema.GroupVersionResource, namespace string, isList bool, name ...string) int64 {
 	var resident *cache.ResolvedEntry
 	if store != nil {
 		//serve-probe: admission size prediction — reads len(RawJSON) only, serves no body
@@ -277,7 +278,7 @@ func predictFillRaw(store *cache.ResolvedCacheStore, key string, gvr schema.Grou
 	}
 	items, ok := 1, true
 	if isList {
-		items, ok = cache.Global().PartitionLen(gvr, namespace)
+		items, ok = cache.Global().PartitionLen(gvr, namespace, name...)
 	}
 	return predictContentFillRaw(gvr.String(), resident, items, ok)
 }

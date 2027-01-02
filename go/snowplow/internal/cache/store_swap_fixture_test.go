@@ -5,7 +5,7 @@ package cache
 // over a fake dynamic client where:
 //
 //   - every WATCH of the arm's GVR is a separate FakeWatcher the arm can drive
-//     (index 0 is the live copy's, index 1 the first candidate's, …), and none
+//     (watchOf: the watch of one copy; watcher(0): the first copy's), and none
 //     delivers anything unless the arm pushes it — a store can be made to
 //     diverge from the cluster exactly as #237 measured it;
 //   - the cluster's truth is the fake's tracker, which every LIST reads;
@@ -387,12 +387,85 @@ func (f *swapFix) watcherCount() int {
 	return len(f.watchers)
 }
 
-// watcher returns the i-th watch of the GVR (0 = the live copy's).
+// watcher returns the i-th watch of the GVR in the order they were opened (0 =
+// the first copy's: newSwapFix waits for it). A copy can be installed before its
+// watch is open, so with two copies built after the first one the order says
+// nothing about whose watch it is: then use watchOf.
 func (f *swapFix) watcher(i int) *watch.FakeWatcher {
 	f.waitFor(fmt.Sprintf("watch #%d", i), func() bool { return f.watcherCount() > i })
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.watchers[i]
+}
+
+// watchOf returns the open watch of copy in itself, and waits for it.
+func (f *swapFix) watchOf(in *storeInstance) *watch.FakeWatcher {
+	f.t.Helper()
+	var w *watch.FakeWatcher
+	f.waitFor("the copy's own watch", func() bool {
+		f.rw.signs.mu.Lock()
+		defer f.rw.signs.mu.Unlock()
+		if in.signs.watch == nil {
+			return false
+		}
+		tw, ok := in.signs.watch.src.(takenWatch)
+		w = tw.FakeWatcher
+		return ok
+	})
+	return w
+}
+
+// writeMuted writes o to the cluster and on the watch of the muted copy c, and
+// returns once c's dep handler was told of it (seen only). It runs in a step
+// hook, on the install's goroutine: a write that does not arrive is an error
+// of its own, so that what the test misses later is not taken for a lost change.
+func (f *swapFix) writeMuted(c *storeInstance, o *unstructured.Unstructured) {
+	f.t.Helper()
+	f.clusterSet(o)
+	f.watchOf(c).Modify(o)
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if v, ok, _ := c.depAdpt.seenObject(keyOf(o)); ok && rvOf(v) == o.GetResourceVersion() {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	f.t.Errorf("setup: the new copy was not told of the write to %s within 10 s", keyOf(o))
+}
+
+// toldAll waits until every handler of copy c was last told of key at version rv.
+// client-go writes the store first and sends to the handlers after that. So a
+// write that is only in the store can still be overtaken by the install's own
+// unmute, and is then delivered live instead of muted.
+func (f *swapFix) toldAll(c *storeInstance, key, rv string) {
+	f.t.Helper()
+	f.waitFor("every handler to be told of "+key+" at rv "+rv, func() bool {
+		for _, a := range c.adaptersSnapshot() {
+			if v, ok, _ := a.seenObject(key); !ok || rvOf(v) != rv {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+// sentAll is toldAll for a copy with a handler that is held and can be told
+// nothing: it waits until all that c's watch was given so far is on its way to
+// every handler. client-go sends one change to all of them before it takes the
+// next, so this is so once the dep handler was told of a later one. That one is
+// an object of its own, which is gone again at the end.
+func (f *swapFix) sentAll(c *storeInstance) {
+	f.t.Helper()
+	o := swapObj(f.gvr, "zzlater", "1", "later")
+	o.SetNamespace(fenceNS)
+	told := func(there bool) func() bool {
+		return func() bool { _, ok, _ := c.depAdpt.seenObject(keyOf(o)); return ok == there }
+	}
+	w := f.watchOf(c)
+	w.Add(o.DeepCopy())
+	f.waitFor("the dep handler to be told of a later object", told(true))
+	w.Delete(o.DeepCopy())
+	f.waitFor("the dep handler to be told that it is gone", told(false))
 }
 
 // clusterSet writes the cluster's truth (the tracker) without any watch
@@ -462,6 +535,20 @@ func (f *swapFix) request(reason string, keys ...string) {
 	}
 }
 
+// requestHeld is request with the new copy's LIST held: the copy cannot sync,
+// and so cannot be installed, before release is called. A copy read only after
+// the request may already be installed on a busy machine, and the build slot is
+// then empty.
+func (f *swapFix) requestHeld(reason string, keys ...string) (cand *storeInstance, release func()) {
+	f.t.Helper()
+	release = f.holdList(f.listCount() + 1)
+	f.request(reason, keys...)
+	if cand = f.rw.storeBuildForTest(f.gvr); cand == nil {
+		f.t.Fatal("setup: the request opened no build")
+	}
+	return cand, release
+}
+
 // awaitSwaps waits until n swaps have been installed and the live copy's swap
 // has COMPLETED: its delivered channel is closed after step 6, so every key of
 // M is queued to every listener and the ledger is open (#928 F4 — the swap's
@@ -492,16 +579,16 @@ const fenceNS = "zzfence-ns"
 
 var fenceKey = fenceNS + "/zzfence"
 
-// fence writes the fence object through the LIVE copy's watch (the newest
-// one) and waits until EVERY adapter of the live instance has recorded it in
-// seen, which each does after its consumer returned. A listener is FIFO, so
+// fence writes the fence object through the LIVE copy's own watch and waits
+// until EVERY adapter of the live instance has recorded it in seen, which each
+// does after its consumer returned. A listener is FIFO, so
 // every notification queued before the fence has been delivered once the
 // fence is seen: a negative check after the fence is decided by an event,
 // never by a sleep (#928 F4). Arms that count events skip fenceKey.
 func (f *swapFix) fence() {
 	f.t.Helper()
+	w := f.watchOf(f.live())
 	f.mu.Lock()
-	w := f.watchers[len(f.watchers)-1]
 	f.fenceN++
 	n := f.fenceN
 	f.mu.Unlock()

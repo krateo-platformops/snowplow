@@ -580,19 +580,26 @@ func TestStoreSwap_K14_SchemaSupersedesCarryingReasons(t *testing.T) {
 	f := newSwapFix(t, gvr, objs(gvr, 3))
 	lists0 := f.listCount()
 	release1 := f.holdList(lists0 + 1)
+	// The second copy's LIST is held too: otherwise that copy can sync and be
+	// installed before the test looks at the build, and then no build is open.
+	release2 := f.holdList(lists0 + 2)
 	f.clusterSet(swapObj(gvr, "o00", "2", "v2"))
 	f.request(reasonDivergence, swapKey("o00"))
 	first := f.rw.storeBuildForTest(gvr)
 	f.waitFor("the first copy's LIST", func() bool { return f.listCount() == lists0+1 })
 	f.request(reasonSchema)
 	second := f.rw.storeBuildForTest(gvr)
-	if second == nil || second == first {
+	if second == nil {
+		t.Fatal("K14 RED: no build is open after the schema change")
+	}
+	if second == first {
 		t.Fatal("K14 RED (X21): a schema change did not supersede the running copy")
 	}
 	if !first.stopped() {
 		t.Fatal("K14 RED (X21): the superseded copy is still running")
 	}
 	release1()
+	release2()
 	f.awaitSwaps(1)
 	if f.live() != second {
 		t.Fatal("K14 RED: the installed copy is not the one built under the new schema")
@@ -658,7 +665,7 @@ func TestStoreSwap_K15_BehindCopyConvergesAndIsCounted(t *testing.T) {
 	// The cluster's LIST answer is v2; the live copy gets v3 by its watch.
 	f.clusterSet(swapObj(gvr, "o00", "2", "v2"))
 	f.watcher(0).Modify(swapObj(gvr, "o00", "3", "v3"))
-	f.waitFor("the live copy at v3", func() bool { o, _ := f.storeObj(swapKey("o00")); return rvOf(o) == "3" })
+	f.toldAll(f.live(), swapKey("o00"), "3") // the consumers acted on it: only then is v2 a step back
 	f.request(reasonSchema)
 	f.awaitSwaps(1)
 	// Every listener has processed the swap delivery (it pushed v2): only
@@ -804,15 +811,16 @@ func TestStoreSwap_NeverBlocks(t *testing.T) {
 	t.Run("a_transform_under_rw_mu", func(t *testing.T) {
 		gvr := swapGVR(t)
 		f := newSwapFix(t, gvr, objs(gvr, 3))
-		f.request(reasonSchema)
-		// Hold rw.mu for writing while the candidate's LIST is transformed.
+		cand, release := f.requestHeld(reasonSchema)
+		// Hold rw.mu for writing while the candidate's LIST is transformed:
+		// the LIST is released only once the lock is held.
 		f.rw.mu.Lock()
+		release()
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			c := f.rw.builds[gvr].inst
 			deadline := time.Now().Add(10 * time.Second)
-			for !c.gi.Informer().HasSynced() && time.Now().Before(deadline) {
+			for !cand.gi.Informer().HasSynced() && time.Now().Before(deadline) {
 				time.Sleep(time.Millisecond)
 			}
 		}()
@@ -822,7 +830,7 @@ func TestStoreSwap_NeverBlocks(t *testing.T) {
 			f.rw.mu.Unlock()
 			t.Fatal("never-blocks (a) RED (X11): the candidate could not sync while rw.mu was held")
 		}
-		synced := f.rw.builds[gvr].inst.gi.Informer().HasSynced()
+		synced := cand.gi.Informer().HasSynced()
 		f.rw.mu.Unlock()
 		if !synced {
 			t.Fatal("never-blocks (a) RED (X11): the candidate's transform waited on rw.mu")
