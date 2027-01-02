@@ -10,6 +10,7 @@ package dispatchers
 //	D   never a guess: what snowplow does not know, the API server is asked
 //	E   a version that nobody serves is an answer too, and its arrival is told
 //	F, G, H   in openapi_interrupted_test.go
+//	I   in openapi_ended_test.go
 //
 // The API server of these arms never publishes anything new in its OpenAPI document: it is
 // the real one in the moment after a CRD event. Its document says "from: the API server",
