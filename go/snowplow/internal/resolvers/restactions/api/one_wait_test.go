@@ -141,7 +141,9 @@ func newOneWaitRig(t *testing.T, informerCode, liveCode int64) *oneWaitRig {
 }
 
 // read is one read of a prewarm pass.
-func (r *oneWaitRig) read(ctx context.Context) ([]byte, error) { return r.readPath(ctx, serve1aListPath) }
+func (r *oneWaitRig) read(ctx context.Context) ([]byte, error) {
+	return r.readPath(ctx, serve1aListPath)
+}
 
 func (r *oneWaitRig) readPath(ctx context.Context, path string) ([]byte, error) {
 	ctx = cache.WithServeWatcher(cache.WithInternalRESTConfig(ctx, r.rc), r.rw)

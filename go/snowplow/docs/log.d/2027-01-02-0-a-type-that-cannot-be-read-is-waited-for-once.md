@@ -11,7 +11,7 @@ Now snowplow notes it when the wait ran out and the apiserver couldn't list the 
 - A type that is removed and comes back starts without the note.
 - People's requests never waited here, and nothing changes for them. The start still waits for all informers together (`PHASE1_SYNC_PASS_GRACE_SECONDS`), as before.
 
-The start is shorter now, so it can be over before a type that fails for a minute or two can be read again. What needs that type isn't prepared by then. So when a type that had the note is watched for the first time, snowplow queues one prewarm pass. It finds the pages again and prepares what is missing.
+The start is shorter now, so it can be over before a type that fails for a minute or two can be read again. What needs that type isn't prepared by then. So when a type that had the note is watched for the first time, snowplow queues one prewarm pass. It walks the pages again and prepares what is missing. That includes what hangs below a page whose resolve failed (for example because the filter of its RESTAction needs the list): the start could not find it. What hangs below a page that was resolved without the list was found as usual, unless the list itself names it.
 
 - Types that come back together share the pass. A type that comes back while a pass runs gets one more after it.
 - A type that no prepared page reads never gets the note, so it queues nothing.

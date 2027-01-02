@@ -135,14 +135,17 @@ func registerEngineGVRDiscoveredHook(e *prewarmEngine) {
 
 // onUnreadableTypeWatched queues a boot pass: a type that an earlier pass could not
 // read is watched now (cache/unreadable_note.go). What failed because of it has no
-// stored answer that an event could refresh, and the re-walk series gives it up after
-// two passes without progress (prewarm_boot_convergence.go), which can be long before
-// the type is back. That rule decides only what a pass queues after itself, so it does
-// not hold this one back.
+// stored answer that an event could refresh. An answer that was computed without the type
+// and declined is no failure: no pass is queued for it. A unit that failed is given up
+// after two passes without progress (prewarm_boot_convergence.go), which can be long
+// before the type is back. That rule decides only what a pass queues after itself, so it
+// does not hold this one back.
 //
-// A BOOT pass, because it walks (what hangs below a page that failed was never found)
-// and then resolves only what is missing. Many types that come back together share the
-// pass that waits in the queue; one that comes back while a pass runs gets one more,
+// A BOOT pass, because it walks and then resolves only what is missing. The walk matters
+// for a widget whose resolve failed, for example in the filter of its RESTAction: what
+// hangs below it was not found. Below one that was resolved without the type it was, as
+// far as its references don't come from the type. Many types that come back together share
+// the pass that waits in the queue; one that comes back while a pass runs gets one more,
 // since the running one may have read the type before. walkAgain: that next pass can be
 // the rest of a cut one, which would reuse what was found before.
 //

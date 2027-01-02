@@ -5,10 +5,13 @@ package dispatchers
 //
 // The order of events is the start's own (phase1WarmupWith, with the real walk, barrier
 // and content pass, and the real engine behind the seed):
-//  1. the walk reads the type: one wait, then a 500. What hangs below the page is not found;
+//  1. the walk reads the type: one wait, then a 500. The filter of heal-page's RESTAction
+//     can't do without that list, so the page fails and what hangs below it is not found.
+//     heal-plain has no filter: it is computed without the list, and not stored;
 //  2. the barrier ends without the type, the content pass fails for it once;
-//  3. the boot passes fail for the page, and after two without progress none is queued;
-//  4. the start is over, the page is cold;
+//  3. the boot passes fail for heal-page, and after two without progress none is queued.
+//     For heal-plain none is queued at all: an answer that is not stored is no failure;
+//  4. the start is over, the pages are cold;
 //  5. the apiserver can list the type again, and the informer syncs.
 // Nothing else happens then: no visit, no refresh, no keep-warm sweep (none is started).
 //
@@ -80,13 +83,15 @@ func (o *oneWaitEngine) idle(when string) {
 func TestOneWaitHeal_ThePagesGetWarmWithoutAVisit(t *testing.T) {
 	t.Setenv("PHASE1_SYNC_PASS_GRACE_SECONDS", "1")
 	t.Setenv("PHASE1_SYNC_QUIESCENCE_SECONDS", "1")
-	const root, page, below = "b2-root", "heal-page", "heal-below"
+	const root, page, below, plain = "b2-root", "heal-page", "heal-below", "heal-plain"
 	tree := (&b2Tree{}).
-		panel(root, "b2-root-ra", false, []string{page}, "").
+		panel(root, "b2-root-ra", false, []string{page, plain}, "").
 		panel(below, "heal-below-ra", false, nil, "")
-	tree.objs = append(tree.objs,
-		h643RA("heal-ra", "", "/apis/"+h643ThingsGVR.Group+"/"+h643ThingsGVR.Version+"/namespaces/"+h643NS+"/"+h643ThingsGVR.Resource),
-		b2Panel(page, "heal-ra", []string{below}, ""))
+	list := "/apis/" + h643ThingsGVR.Group + "/" + h643ThingsGVR.Version + "/namespaces/" + h643NS + "/" + h643ThingsGVR.Resource
+	filtered := h643RA("heal-ra", "", list)
+	filtered.Object["spec"].(map[string]any)["filter"] = `{names: [.s0.items[].metadata.name]}`
+	tree.objs = append(tree.objs, filtered, h643RA("heal-plain-ra", "", list),
+		b2Panel(page, "heal-ra", []string{below}, ""), b2Panel(plain, "heal-plain-ra", nil, ""))
 	var unreadable atomic.Bool
 	unreadable.Store(true)
 	env := setup1233Prewarm(t, h643Opts{cohorts: 2, things: 2, objs: tree.objs, unreadable: &unreadable})
@@ -117,14 +122,14 @@ func TestOneWaitHeal_ThePagesGetWarmWithoutAVisit(t *testing.T) {
 			return nil
 		}, nil)
 	warm := func(name string) int { return len(h643WidgetKeysFor(name)) }
-	t.Logf("the start: err=%v, %d boot passes, answers: %s %d, %s %d, %s %d", err, engine.boots.Load(),
-		root, warm(root), page, warm(page), below, warm(below))
+	t.Logf("the start: err=%v, %d boot passes, answers: %s %d, %s %d, %s %d, %s %d", err, engine.boots.Load(),
+		root, warm(root), page, warm(page), below, warm(below), plain, warm(plain))
 	if !cache.IsPhase1Done() {
 		t.Fatal("SETUP: the start is not over")
 	}
-	want := warm(root) // one per group of people, and the shared one
-	if want < 2 || warm(page) != 0 || warm(below) != 0 || b2WalkObs(below) != 0 {
-		t.Fatalf("SETUP: after the start %s must be warm, %s cold, and %s not found yet (walked %d times)", root, page, below, b2WalkObs(below))
+	const want = 2 // one for each group of people; the shared one depends on the page
+	if warm(root) < want || warm(page) != 0 || warm(plain) != 0 || warm(below) != 0 || b2WalkObs(below) != 0 {
+		t.Fatalf("SETUP: after the start %s must be warm, %s and %s cold, and %s not found yet (walked %d times)", root, page, plain, below, b2WalkObs(below))
 	}
 	if env.rw.IsServable(h643ThingsGVR) {
 		t.Fatal("SETUP: the type was read during the start")
@@ -140,7 +145,7 @@ func TestOneWaitHeal_ThePagesGetWarmWithoutAVisit(t *testing.T) {
 	env.rw.WaitTypesWatchedForTest(t, h643ThingsGVR)
 	engine.idle("the type is back")
 
-	for _, name := range []string{page, below} {
+	for _, name := range []string{page, below, plain} {
 		if got := warm(name); got < want {
 			t.Errorf("RED: %s has %d prepared answers after the type came back, want %d", name, got, want)
 		}

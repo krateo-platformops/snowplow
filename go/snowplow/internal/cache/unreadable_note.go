@@ -18,8 +18,9 @@
 // the worst outcome is one wait too many or one wait less.
 //
 // WHEN THE TYPE IS WATCHED AT LAST (type_watched.go), what the passes could not
-// prepare because of it is still missing: a failed unit has no stored answer that
-// the type's event could mark, and a pass gives up what fails again and again. So
+// prepare because of it is still missing: it has no stored answer that the
+// type's event could mark, and the passes don't come back to it: what was declined is
+// not retried, and what fails again and again is given up. So
 // a type that ever had a note tells the prewarm engine (onUnreadableTypeWatched),
 // once per registration. "Ever" and not "still": a LIST that succeeds just before
 // the informer syncs removes the note. A store swap hands it to the new copy.
