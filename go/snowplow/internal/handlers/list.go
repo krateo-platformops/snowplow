@@ -9,6 +9,7 @@ import (
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/http/response"
+	"github.com/krateo-platformops/snowplow/internal/apipath"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/credhttp"
 	"github.com/krateo-platformops/snowplow/internal/dynamic"
@@ -25,7 +26,7 @@ import (
 // @Param  ns               query   string  false  "Namespace"
 // @Produce  json
 // @Success 200 {array} map[string]any "The objects, of every resource in the category; an empty array when there are none"
-// @Failure 400 {object} response.Status
+// @Failure 400 {object} response.Status "a missing or wrong parameter, e.g. a name with a / or a %"
 // @Failure 401 {object} response.Status
 // @Failure 403 {object} response.Status "the apiserver refused the caller's discovery or list"
 // @Failure 429 {object} response.Status "too many requests, refused by the apiserver"
@@ -43,6 +44,14 @@ func List() http.HandlerFunc {
 		if len(cat) == 0 {
 			response.BadRequest(wri, fmt.Errorf("missing 'category' params"))
 			return
+		}
+		// A namespace that Kubernetes can't take is refused before the discovery:
+		// no list would be sent for it, and the answer would read as an empty one.
+		if ns != "" {
+			if err := apipath.Segment(apipath.Query("ns"), ns); err != nil {
+				response.BadRequest(wri, err)
+				return
+			}
 		}
 
 		log := xcontext.Logger(req.Context())

@@ -29,6 +29,7 @@ import (
 	xcontext "github.com/krateo-platformops/plumbing/context"
 	"github.com/krateo-platformops/plumbing/http/response"
 	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
+	"github.com/krateo-platformops/snowplow/internal/apipath"
 	"github.com/krateo-platformops/snowplow/internal/handlers/dispatchers"
 	"github.com/krateo-platformops/snowplow/internal/handlers/util"
 	"github.com/krateo-platformops/snowplow/internal/objects"
@@ -103,7 +104,7 @@ var (
 // @Param  extras           query   string  false "JSON encoded map of extras seeding the enumeration"
 // @Produce  json
 // @Success 200 {object} rbacResponse
-// @Failure 400 {object} response.Status
+// @Failure 400 {object} response.Status "a missing or wrong parameter, e.g. a name with a / or a %"
 // @Failure 401 {object} response.Status
 // @Failure 403 {object} response.Status "the RESTAction may not be read"
 // @Failure 404 {object} response.Status "there is no such RESTAction"
@@ -130,6 +131,14 @@ func RBAC() http.Handler {
 		namespace := req.URL.Query().Get("apiRefNamespace")
 		if namespace == "" {
 			response.BadRequest(wri, fmt.Errorf("missing 'apiRefNamespace' query parameter"))
+			return
+		}
+		if err := apipath.Segment(apipath.Query("apiRefName"), name); err != nil {
+			response.BadRequest(wri, err)
+			return
+		}
+		if err := apipath.Segment(apipath.Query("apiRefNamespace"), namespace); err != nil {
+			response.BadRequest(wri, err)
 			return
 		}
 

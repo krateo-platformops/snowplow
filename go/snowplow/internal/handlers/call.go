@@ -69,7 +69,7 @@ import (
 // @Header  200 {string} X-Snowplow-Refreshes-Accepts "The optional fields a /refreshes coordinate may carry"
 // @Header  200 {string} X-Snowplow-Serve-Outcome "fresh, stale or cold"
 // @Header  200 {string} X-Snowplow-Serve-Cause "Only when cold: why, as one token (never_stored, evicted, expired_ttl, ...)"
-// @Failure 400 {object} response.Status
+// @Failure 400 {object} response.Status "a missing or wrong parameter, e.g. a name with a / or a %"
 // @Failure 401 {object} response.Status
 // @Failure 403 {object} response.Status
 // @Failure 404 {object} response.Status
@@ -128,7 +128,7 @@ func Call() http.Handler {
 // @Header  200 {string} X-Snowplow-Stage-Outcomes "RESTAction form, and a Widget with an apiRef: a JSON array of the stages that did not succeed ([] when all did), or, when that is too long, an object with truncated (true) and failed (how many)"
 // @Header  200 {string} X-Snowplow-Dry-Run "All on an inline resolve"
 // @Header  200 {string} X-Snowplow-Resolve-Source "request-body on an inline resolve"
-// @Failure 400 {object} response.Status
+// @Failure 400 {object} response.Status "a missing or wrong parameter, e.g. a name with a / or a %"
 // @Failure 401 {object} response.Status
 // @Failure 403 {object} response.Status
 // @Failure 404 {object} response.Status
@@ -445,10 +445,19 @@ func (r *callHandler) parseRequest(req *http.Request) (opts callOptions, err err
 	// util.ParseNamespacedName here: it hard-rejects an empty `namespace`
 	// before scope is known (nsn.go:18), which is exactly the
 	// cluster-scoped write we now want to serve. Read name/namespace
-	// directly and apply the /call-LOCAL rule below. (util.ParseNamespacedName
-	// stays byte-unchanged for its other prod caller, dispatchers/helpers.go:38.)
+	// directly and apply the /call-LOCAL rule below.
 	name := req.URL.Query().Get("name")
 	namespace := req.URL.Query().Get("namespace")
+
+	// A name that Kubernetes can't take is a 400 before anything is asked, the
+	// scope of the type included. buildURIPath checks the other values, before
+	// the dial. A create's name is not checked: it is never sent, the object's
+	// name is in the body (dialledObjectName).
+	if name != "" && nameInPath(opts.verb) {
+		if err = apipath.Segment(apipath.Query("name"), name); err != nil {
+			return
+		}
+	}
 
 	if namespace != "" {
 		// namespace PRESENT → today's namespaced path, BYTE-IDENTICAL, and

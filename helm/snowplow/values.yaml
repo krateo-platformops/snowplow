@@ -141,6 +141,18 @@ targetTokens: []
 # - address: http://<service>.<namespace>.svc.cluster.local:8080
 #   audience: <service>.<namespace>
 
+# The origins whose pages may read snowplow's answers in a browser. "*", or an empty list, is
+# every origin. Write each one as a browser sends it: scheme://host in lower case, with :port
+# only if it isn't the usual one (443 for https, 80 for http), and no / at the end. Anything
+# else is refused when the chart is rendered. A page of an origin in this list can also send the
+# person's session cookie and read the answer; with "*" it can't. See
+# docs/configuration.md.
+cors:
+  allowedOrigins:
+    - "*"
+  # - https://portal.example.com
+  # - https://portal.example.com:8443
+
 podAnnotations: {}
 podLabels: {}
 

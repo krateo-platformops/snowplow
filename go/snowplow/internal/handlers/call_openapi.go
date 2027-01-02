@@ -23,7 +23,7 @@ package handlers
 // @Produce json
 // @Success 200 {object} map[string]any "The object the apiserver returned (snowplow answers 200 for any apiserver success)"
 // @Header  200 {string} X-Snowplow-Field-Validation "The fieldValidation value the apiserver call carried"
-// @Failure 400 {object} response.Status
+// @Failure 400 {object} response.Status "a missing or wrong parameter, e.g. a name with a / or a %"
 // @Failure 401 {object} response.Status
 // @Failure 403 {object} response.Status
 // @Failure 404 {object} response.Status
@@ -54,7 +54,7 @@ func _() {}
 // @Produce json
 // @Success 200 {object} map[string]any "The object the apiserver returned (snowplow answers 200 for any apiserver success)"
 // @Header  200 {string} X-Snowplow-Field-Validation "The fieldValidation value the apiserver call carried"
-// @Failure 400 {object} response.Status
+// @Failure 400 {object} response.Status "a missing or wrong parameter, e.g. a name with a / or a %"
 // @Failure 401 {object} response.Status
 // @Failure 403 {object} response.Status
 // @Failure 404 {object} response.Status
@@ -86,7 +86,7 @@ func _() {}
 // @Produce json
 // @Success 200 {object} map[string]any "The object the apiserver returned (snowplow answers 200 for any apiserver success)"
 // @Header  200 {string} X-Snowplow-Field-Validation "The fieldValidation value the apiserver call carried"
-// @Failure 400 {object} response.Status
+// @Failure 400 {object} response.Status "a missing or wrong parameter, e.g. a name with a / or a %"
 // @Failure 401 {object} response.Status
 // @Failure 403 {object} response.Status
 // @Failure 404 {object} response.Status
@@ -114,7 +114,7 @@ func _() {}
 // @Param  subresource      query   string  false "A subresource of the named object, e.g. status or scale"
 // @Produce json
 // @Success 200 {object} map[string]any "What the apiserver returned: the deleted object or a Status"
-// @Failure 400 {object} response.Status
+// @Failure 400 {object} response.Status "a missing or wrong parameter, e.g. a name with a / or a %"
 // @Failure 401 {object} response.Status
 // @Failure 403 {object} response.Status
 // @Failure 404 {object} response.Status
@@ -144,7 +144,7 @@ func _() {}
 // @Success 200 {object} map[string]any "The object as the apiserver would store it"
 // @Header  200 {string} X-Snowplow-Dry-Run "All"
 // @Header  200 {string} X-Snowplow-Field-Validation "The fieldValidation value the apiserver call carried"
-// @Failure 400 {object} response.Status
+// @Failure 400 {object} response.Status "a missing or wrong parameter, e.g. a name with a / or a %"
 // @Failure 401 {object} response.Status
 // @Failure 403 {object} response.Status
 // @Failure 404 {object} response.Status
@@ -175,7 +175,7 @@ func _() {}
 // @Success 200 {object} map[string]any "The object as the apiserver would store it"
 // @Header  200 {string} X-Snowplow-Dry-Run "All"
 // @Header  200 {string} X-Snowplow-Field-Validation "The fieldValidation value the apiserver call carried"
-// @Failure 400 {object} response.Status
+// @Failure 400 {object} response.Status "a missing or wrong parameter, e.g. a name with a / or a %"
 // @Failure 401 {object} response.Status
 // @Failure 403 {object} response.Status
 // @Failure 404 {object} response.Status
@@ -207,7 +207,7 @@ func _() {}
 // @Success 200 {object} map[string]any "The object as the apiserver would store it"
 // @Header  200 {string} X-Snowplow-Dry-Run "All"
 // @Header  200 {string} X-Snowplow-Field-Validation "The fieldValidation value the apiserver call carried"
-// @Failure 400 {object} response.Status
+// @Failure 400 {object} response.Status "a missing or wrong parameter, e.g. a name with a / or a %"
 // @Failure 401 {object} response.Status
 // @Failure 403 {object} response.Status
 // @Failure 404 {object} response.Status

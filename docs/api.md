@@ -65,6 +65,11 @@ authoritative machine-readable spec is
 `GET /health` and `GET /readyz`, which Kubernetes asks, and, where an install
 switches the public identity on, `GET /call`.
 
+From a page at another address than snowplow's, a browser can read the answers of every route if the page's origin is
+allowed. By default every origin is; the chart value `cors.allowedOrigins` sets a list
+([the allowed origins](./configuration.md#the-allowed-origins)). If a gateway in front of snowplow has a CORS policy
+of its own, that policy decides.
+
 | Route | What it does |
 |---|---|
 | `GET /call` | **The content endpoint.** Resolves the referenced `RESTAction` or `Widget` (`apiVersion`, `resource`, `name`, `namespace` query params; optional [`extras`](../go/snowplow/howto/extras.md)) — dispatched, RBAC-gated, cached. |
@@ -84,6 +89,13 @@ switches the public identity on, `GET /call`.
 | `GET /health`, `GET /readyz` | Liveness (always 200 once serving) / readiness (200 on prewarm-complete). |
 | `GET /swagger/doc.json` | The OpenAPI document. It requires a sign-in in the `Authorization` header, like `GET /call`. Snowplow serves the document only, without a page that shows it: download it with your token, `curl -H "Authorization: Bearer $TOKEN" -o snowplow-openapi.json …/swagger/doc.json`, and open the file in any OpenAPI viewer. Every other path under `/swagger/` is a `404`. |
 | `GET /debug/vars`, `/debug/pprof/*`, `/debug/servable`, `/debug/apistage`, `/debug/refreshes`, `/debug/reconcile`, `/debug/harvest`, `/debug/store`, `/debug/deps`, `GET`/`POST /debug/shadow-parity` | Operator diagnostics ([observability](../go/snowplow/docs/architecture/observability.md)). Every route needs a JWT **and** the RBAC grant `nonResourceURLs: ["/debug/*"]` (verb `get`; `post` for the POST). Without the grant the answer is `403` (#1362). |
+
+### Names
+
+Kubernetes takes no name and no namespace that is `.` or `..`, or that has a `/` or a `%` in it. `/call` (with `/call/read` and
+`/call/dry-run`), `/export`, `/list` and `/rbac` answer such a one with a `400`, before anything is read. The
+message names the parameter and the reason. The `name` in the query of a create (`POST`) isn't checked: it isn't sent, the
+name is in the body. `/refreshes` doesn't refuse such a part.
 
 ### Paging
 

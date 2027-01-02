@@ -96,7 +96,11 @@ func k734KnownStaleCell(t *testing.T) (c *ResolvedCacheStore, key string, ok *at
 	})
 	StartRefresher(ctx)
 	terminalMark([]string{key})
-	waitFor(t, 10*time.Second, "the cell's refresh dropped", func() bool { return refresherSingleton().droppedTotal.Load() >= 1 })
+	// processNext counts the drop BEFORE it marks the cell known-stale: wait for both.
+	waitFor(t, 10*time.Second, "the cell's refresh dropped and the cell known-stale", func() bool {
+		_, _, ks := KnownStale(key)
+		return ks && refresherSingleton().droppedTotal.Load() >= 1
+	})
 	if _, reason, ks := KnownStale(key); !ks || reason != "dropped" {
 		t.Fatalf("PRECONDITION: the cell is not known-stale (dropped) after its refresh was dropped (ks=%v reason=%q)", ks, reason)
 	}

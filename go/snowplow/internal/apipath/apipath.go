@@ -4,7 +4,8 @@
 //
 // Every place a group, version, resource, namespace or name coming from a
 // request or a reference turns into a path uses it: the /call path builder,
-// the query's GVR parser, objects.Get and the dynamic client. There is no
+// the parsers of the query's type and names (/call, /export, /list, /rbac),
+// objects.Get and the dynamic client. There is no
 // second copy of the rule.
 //
 // The refusal names where the value came from, because the same rule is

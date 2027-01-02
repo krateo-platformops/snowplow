@@ -993,7 +993,7 @@ paths:
             additionalProperties: true
             type: object
         "400":
-          description: Bad Request
+          description: a missing or wrong parameter, e.g. a name with a / or a %
           schema:
             $ref: '#/definitions/response.Status'
         "401":
@@ -1138,7 +1138,7 @@ paths:
             additionalProperties: true
             type: object
         "400":
-          description: Bad Request
+          description: a missing or wrong parameter, e.g. a name with a / or a %
           schema:
             $ref: '#/definitions/response.Status'
         "401":
@@ -1253,7 +1253,7 @@ paths:
             additionalProperties: true
             type: object
         "400":
-          description: Bad Request
+          description: a missing or wrong parameter, e.g. a name with a / or a %
           schema:
             $ref: '#/definitions/response.Status'
         "401":
@@ -1361,7 +1361,7 @@ paths:
             additionalProperties: true
             type: object
         "400":
-          description: Bad Request
+          description: a missing or wrong parameter, e.g. a name with a / or a %
           schema:
             $ref: '#/definitions/response.Status'
         "401":
@@ -1469,7 +1469,7 @@ paths:
             additionalProperties: true
             type: object
         "400":
-          description: Bad Request
+          description: a missing or wrong parameter, e.g. a name with a / or a %
           schema:
             $ref: '#/definitions/response.Status'
         "401":
@@ -1582,7 +1582,7 @@ paths:
             additionalProperties: true
             type: object
         "400":
-          description: Bad Request
+          description: a missing or wrong parameter, e.g. a name with a / or a %
           schema:
             $ref: '#/definitions/response.Status'
         "401":
@@ -1693,7 +1693,7 @@ paths:
             additionalProperties: true
             type: object
         "400":
-          description: Bad Request
+          description: a missing or wrong parameter, e.g. a name with a / or a %
           schema:
             $ref: '#/definitions/response.Status'
         "401":
@@ -1804,7 +1804,7 @@ paths:
             additionalProperties: true
             type: object
         "400":
-          description: Bad Request
+          description: a missing or wrong parameter, e.g. a name with a / or a %
           schema:
             $ref: '#/definitions/response.Status'
         "401":
@@ -1927,7 +1927,7 @@ paths:
             additionalProperties: true
             type: object
         "400":
-          description: Bad Request
+          description: a missing or wrong parameter, e.g. a name with a / or a %
           schema:
             $ref: '#/definitions/response.Status'
         "401":
@@ -2469,7 +2469,7 @@ paths:
           schema:
             type: file
         "400":
-          description: Bad Request
+          description: a missing or wrong parameter, e.g. a name with a / or a %
           schema:
             $ref: '#/definitions/response.Status'
         "401":
@@ -2610,7 +2610,7 @@ paths:
           schema:
             type: file
         "400":
-          description: Bad Request
+          description: a missing or wrong parameter, e.g. a name with a / or a %
           schema:
             $ref: '#/definitions/response.Status'
         "401":
@@ -2754,7 +2754,7 @@ paths:
               type: object
             type: array
         "400":
-          description: Bad Request
+          description: a missing or wrong parameter, e.g. a name with a / or a %
           schema:
             $ref: '#/definitions/response.Status'
         "401":
@@ -2819,7 +2819,7 @@ paths:
           schema:
             $ref: '#/definitions/handlers.rbacResponse'
         "400":
-          description: Bad Request
+          description: a missing or wrong parameter, e.g. a name with a / or a %
           schema:
             $ref: '#/definitions/response.Status'
         "401":

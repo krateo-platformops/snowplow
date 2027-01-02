@@ -84,6 +84,61 @@ true
 {{- end -}}
 
 {{/*
+The value of CORS_ALLOWED_ORIGINS: cors.allowedOrigins joined with commas, "*" when the
+list is empty. An entry that isn't written as a browser sends it would never match, so the
+render refuses it, by the same rules as snowplow at its start (cors_origins.go).
+go/snowplow/testdata/allowed-origins.json holds both to one list.
+*/}}
+{{- define "snowplow.corsAllowedOrigins" -}}
+{{- $origins := (.Values.cors | default dict).allowedOrigins | default (list "*") -}}
+{{- range $o := $origins -}}
+{{- if eq $o "*" -}}
+{{- if gt (len $origins) 1 -}}
+{{- fail "cors.allowedOrigins: entry \"*\" means every origin, so it has to be the only one" -}}
+{{- end -}}
+{{- else -}}
+{{- $ok := regexMatch `^https?://([a-z0-9_-]+(\.[a-z0-9_-]+)*\.?|\[[0-9a-f:]+\])(:[1-9][0-9]{0,4})?$` $o -}}
+{{- if $ok -}}
+{{- $port := regexFind `:[0-9]+$` $o | trimPrefix ":" -}}
+{{- $host := $o | trimSuffix (printf ":%s" $port) | trimPrefix "http://" | trimPrefix "https://" -}}
+{{- if or (gt (int $port) 65535) (and (hasPrefix "https:" $o) (eq $port "443")) (and (hasPrefix "http:" $o) (eq $port "80")) -}}
+{{- $ok = false -}}
+{{- else if hasPrefix "[" $host -}}
+{{- $ok = eq (include "snowplow.isBrowserIPv6" ($host | trimPrefix "[" | trimSuffix "]")) "true" -}}
+{{- else if regexMatch `(^|\.)([0-9]+|0x[0-9a-f]*)\.?$` $host -}}
+{{- /* a browser reads a host that ends in a number as an IPv4 address */ -}}
+{{- $ok = regexMatch `^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){4}$` (printf "%s." $host) -}}
+{{- end -}}
+{{- end -}}
+{{- if not $ok -}}
+{{- fail (printf "cors.allowedOrigins: entry %q is not an origin as a browser sends it: http:// or https://, a host in lower case, a port only if it isn't 443 for https or 80 for http, and nothing after that, no / either" $o) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- join "," $origins -}}
+{{- end -}}
+
+{{/*
+"true" when the string is an IPv6 address as a browser writes it: no leading zeros, and ::
+for the longest run of two or more zero groups, the first of them when two are as long.
+*/}}
+{{- define "snowplow.isBrowserIPv6" -}}
+{{- $group := `(0|[1-9a-f][0-9a-f]{0,3})` -}}
+{{- $ok := false -}}
+{{- if not (contains "::" .) -}}
+{{- $ok = and (regexMatch (printf `^(%s:){7}%s$` $group $group) .) (not (regexMatch `(^|:)0:0(:|$)` .)) -}}
+{{- else if regexMatch (printf `^(%s(:%s)*)?::(%s(:%s)*)?$` $group $group $group $group) . -}}
+{{- $gap := sub 8 (len (regexFindAll `[0-9a-f]+` . -1)) | int -}}
+{{- if and (ge $gap 2) (not (regexMatch `(^|:)0::|::0(:|$)` .)) -}}
+{{- $longerBefore := regexMatch (printf `(^|:)0(:0){%d}:.*::` (sub $gap 1)) . -}}
+{{- $longerAfter := regexMatch (printf `::.*(:0){%d}(:|$)` (add $gap 1)) . -}}
+{{- $ok = not (or $longerBefore $longerAfter) -}}
+{{- end -}}
+{{- end -}}
+{{- $ok -}}
+{{- end -}}
+
+{{/*
 Image reference honoring an optional global.imageRegistry override (host-only; repository paths
 preserved). Canonical helper — identical across all Krateo charts.
 */}}
