@@ -60,6 +60,7 @@ the current tree (docs-standard, 2026-08-06); anchors are file + function names.
                                                   ▼
  ENGINE (implicit-on-cache; worker outlives boot on the process-lifetime ctx):
    scopeKindBoot           ─ boot seed + any config-vars-driven re-drive
+                             + a type that could not be read is watched at last
    scopeKindGVRDiscovered  ─ new GVR registered post-boot → re-walk + seed
    scopeKindKeepwarm       ─ TTL×3/4-cadenced quiet-page re-seed sweep
    (scopeKindWidgetCR / scopeKindRBACShift: declared, still NOT wired)
@@ -175,6 +176,14 @@ After the walk, `settleRegisteredSet` (Step 6) waits for the discovered
 informer set to stop growing, then `WaitAllInformersSynced` (Step 7,
 `cache/phase1.go`) blocks until every registered informer `HasSynced` AND no
 new informer appeared during the wait (the re-snapshot loop).
+
+The walks and seeds wait for a single informer too: a LIST waits up to 5 s for its
+type's informer before it asks the apiserver (`internal_dispatch.go`). A type that
+the apiserver can't list either is waited for once: later reads ask the apiserver at
+once, until a LIST that covers the failed one succeeds or the informer syncs
+(`cache/unreadable_note.go`). When such a type is watched at last, one boot pass is
+queued: the start may be over by then, and what failed has no stored answer that an
+event could refresh.
 
 ### Readiness gates on prewarm-complete (the 2026-07-02 reversal)
 

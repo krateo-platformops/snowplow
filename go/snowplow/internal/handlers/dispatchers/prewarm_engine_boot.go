@@ -133,6 +133,36 @@ func registerEngineGVRDiscoveredHook(e *prewarmEngine) {
 	cache.RegisterGVRDiscoveredHook(e.onGVRDiscovered)
 }
 
+// onUnreadableTypeWatched queues a boot pass: a type that an earlier pass could not
+// read is watched now (cache/unreadable_note.go). What failed because of it has no
+// stored answer that an event could refresh. An answer that was computed without the type
+// and declined is no failure: no pass is queued for it. A unit that failed is given up
+// after two passes without progress (prewarm_boot_convergence.go), which can be long
+// before the type is back. That rule decides only what a pass queues after itself, so it
+// does not hold this one back.
+//
+// A BOOT pass, because it walks and then resolves only what is missing. The walk matters
+// for a widget whose resolve failed, for example in the filter of its RESTAction: what
+// hangs below it was not found. Below one that was resolved without the type it was, as
+// far as its references don't come from the type. Many types that come back together share
+// the pass that waits in the queue; one that comes back while a pass runs gets one more,
+// since the running one may have read the type before. walkAgain: that next pass can be
+// the rest of a cut one, which would reuse what was found before.
+// A pass that does not get to the end of that walk leaves it to a later one, as long as
+// that can find more (settleOwedWalk).
+//
+// It does not block: the goroutine of the type's event calls it.
+func (e *prewarmEngine) onUnreadableTypeWatched(gvr schema.GroupVersionResource) {
+	e.walkAgain.Store(true)
+	e.enqueueScope(prewarmScope{kind: scopeKindBoot})
+	slog.Info("prewarm.engine.unreadable_type_watched",
+		slog.String("subsystem", "cache"),
+		slog.String("gvr", gvr.String()),
+		slog.String("effect", "a type that an earlier pass could not read is watched now: a boot pass is queued "+
+			"(one for all that wait) and prepares what is missing"),
+	)
+}
+
 // registerHarvesterGoneForgetHook subscribes BOTH Phase-1 harvesters to the
 // cache-side GONE verdict (1.12.7 F6b). Sibling of
 // registerEngineGVRDiscoveredHook above, wired from the same place and for the
@@ -399,6 +429,17 @@ func rePrewarmBootScoped(ctx context.Context, deps rePrewarmDeps, mode seedScope
 	attempt := cache.BootResumeAttemptFromContext(ctx)
 	doWalk := bootShouldWalk(attempt, len(deps.navHarv.snapshot()))
 
+	// A walk is over at the end of its roots, and also if the budget ends it before it has
+	// found a widget that no walk found before: each walk starts at the first root again, so
+	// another one would be cut at the same place (settleOwedWalk). The count is taken before
+	// the roots are read: what this walk finds must not be in it.
+	foundBefore := deps.navHarv.widgetsFound()
+	noteWalkEnd := func() {
+		if doWalk && (ctx.Err() == nil || deps.navHarv.widgetsFound() == foundBefore) {
+			prewarmPassStatsFromContext(ctx).noteWalked()
+		}
+	}
+
 	var roots []navigationRoot
 	rewalked := 0
 	if doWalk {
@@ -458,6 +499,7 @@ func rePrewarmBootScoped(ctx context.Context, deps rePrewarmDeps, mode seedScope
 	}
 	for _, root := range roots {
 		if ctx.Err() != nil {
+			noteWalkEnd()
 			return ctx.Err()
 		}
 		// #99b Fix 2 — advance the config-root index before descending this
@@ -492,6 +534,7 @@ func rePrewarmBootScoped(ctx context.Context, deps rePrewarmDeps, mode seedScope
 		}
 		rewalked++
 	}
+	noteWalkEnd()
 
 	// 1.12.7 / #220 — same observation for the engine re-walk, classified into
 	// outcomes rather than a boolean. An F.4 RESUME pass (!doWalk) walked
