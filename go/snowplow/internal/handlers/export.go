@@ -125,7 +125,7 @@ func Export(call http.Handler) http.Handler {
 // @Produce  json
 // @Produce  application/pdf
 // @Success 200 {file} file "The file, as an attachment. csv: text. json: an array of the rows, or an object with columns and rows when header is given. pdf: binary"
-// @Failure 400 {object} response.Status
+// @Failure 400 {object} response.Status "a missing or wrong parameter, e.g. a name with a / or a %"
 // @Failure 401 {object} response.Status
 // @Failure 403 {object} response.Status
 // @Failure 404 {object} response.Status
@@ -172,7 +172,7 @@ func ExportGET() http.Handler {
 // @Produce  json
 // @Produce  application/pdf
 // @Success 200 {file} file "The file, as an attachment. csv: text. json: an array of the rows, or an object with columns and rows when header is given. pdf: binary"
-// @Failure 400 {object} response.Status
+// @Failure 400 {object} response.Status "a missing or wrong parameter, e.g. a name with a / or a %"
 // @Failure 401 {object} response.Status
 // @Failure 403 {object} response.Status
 // @Failure 404 {object} response.Status

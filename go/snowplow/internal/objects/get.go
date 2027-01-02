@@ -80,8 +80,8 @@ func Get(ctx context.Context, ref templatesv1.ObjectReference) (res Result) {
 	// A reference reaches this read from a request's query, a nested call's
 	// path, a cache entry's inputs or CR content (an apiRef, a walked child),
 	// and under the requester's credential or snowplow's own. Whatever its
-	// source and credential, its group, version and resource each become one
-	// segment of the apiserver path (apipath.CheckGVR, the one rule), or the
+	// source and credential, its group, version, resource, namespace and name each
+	// become one segment of the apiserver path (package apipath, the one rule), or the
 	// read is refused here with a 400: before the informer, before any
 	// discovery, before any dial.
 	if st := checkReference(ref); st != nil {
@@ -255,15 +255,17 @@ func Get(ctx context.Context, ref templatesv1.ObjectReference) (res Result) {
 	return getFromAPIServer(ctx, ref)
 }
 
-// checkReference is nil for a reference whose group, version and resource are
-// each one apiserver path segment, else the 400 that refuses it. A group/version
-// that does not parse is left to the read, which answers its own 400 for it.
 // getTarget names a read of ref as a failure target of one log site (#1569):
 // the site and the reference's coordinates. Only its digest is held.
 func getTarget(site string, ref templatesv1.ObjectReference) string {
 	return site + "\x00" + ref.APIVersion + "\x00" + ref.Resource + "\x00" + ref.Namespace + "/" + ref.Name
 }
 
+// checkReference is nil for a reference whose group, version, resource, namespace
+// and name are each one apiserver path segment, else the 400 that refuses it. An
+// empty namespace or name is left to the read (a cluster-scoped object has no
+// namespace), and so is a group/version that does not parse: the read answers its
+// own 400 for it.
 func checkReference(ref templatesv1.ObjectReference) *response.Status {
 	gv, err := schema.ParseGroupVersion(ref.APIVersion)
 	if err != nil {
@@ -271,6 +273,14 @@ func checkReference(ref templatesv1.ObjectReference) *response.Status {
 	}
 	if err := apipath.CheckGVR(gv.WithResource(ref.Resource), apipath.Reference); err != nil {
 		return response.New(http.StatusBadRequest, err)
+	}
+	for _, f := range []struct{ field, value string }{{"name", ref.Name}, {"namespace", ref.Namespace}} {
+		if f.value == "" {
+			continue
+		}
+		if err := apipath.Segment(apipath.Reference(f.field), f.value); err != nil {
+			return response.New(http.StatusBadRequest, err)
+		}
 	}
 	return nil
 }

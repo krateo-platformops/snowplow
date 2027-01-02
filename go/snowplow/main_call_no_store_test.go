@@ -103,6 +103,13 @@ func noStoreServer(t *testing.T) func(user, method, target, body string) *httpte
 // test's own.
 func noStoreServerTo(t *testing.T) func(w http.ResponseWriter, user, method, target, body string) {
 	t.Helper()
+	return noStoreServerOn(t, use.NewChain(), func(*http.Request) {})
+}
+
+// noStoreServerOn is noStoreServerTo with the middleware that every route starts
+// from, and seen is told of each request that reaches the apiserver.
+func noStoreServerOn(t *testing.T, chain use.Chain, seen func(*http.Request)) func(w http.ResponseWriter, user, method, target, body string) {
+	t.Helper()
 	for k, v := range map[string]string{
 		"CACHE_ENABLED": "true", "RESOLVED_CACHE_ENABLED": "true", "TEST_MODE": "true",
 		"AUTHN_NAMESPACE": noStoreAuthnNS, "CLIENT_MAX_RETRIES": "0",
@@ -127,6 +134,7 @@ func noStoreServerTo(t *testing.T) func(w http.ResponseWriter, user, method, tar
 	// Secret included, is not there.
 	apiserver := func(user string) string {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			seen(r)
 			noStoreAPIServer(user, w, r)
 		}))
 		t.Cleanup(srv.Close)
@@ -164,7 +172,7 @@ func noStoreServerTo(t *testing.T) func(w http.ResponseWriter, user, method, tar
 	}
 
 	mux := http.NewServeMux()
-	mountCallerIdentityRoutes(newRouteTable(mux), use.NewChain(), debugAuthTestKeys, noStoreAuthnNS, nil)
+	mountCallerIdentityRoutes(newRouteTable(mux), chain, debugAuthTestKeys, noStoreAuthnNS, nil)
 	served := newServerHandler(mux)
 	return func(w http.ResponseWriter, user, method, target, body string) {
 		req := httptest.NewRequest(method, target, strings.NewReader(body))
@@ -184,9 +192,13 @@ var noStoreKinds = map[string]string{
 		{"name":"configmaps","singularName":"configmap","namespaced":true,"kind":"ConfigMap","verbs":["get","list"],"categories":["nostore"]}]}`,
 	"/apis": `{"kind":"APIGroupList","apiVersion":"v1","groups":[{"name":"templates.krateo.io",
 		"versions":[{"groupVersion":"templates.krateo.io/v1","version":"v1"}],
-		"preferredVersion":{"groupVersion":"templates.krateo.io/v1","version":"v1"}}]}`,
+		"preferredVersion":{"groupVersion":"templates.krateo.io/v1","version":"v1"}},{"name":"widgets.templates.krateo.io",
+		"versions":[{"groupVersion":"widgets.templates.krateo.io/v1beta1","version":"v1beta1"}],
+		"preferredVersion":{"groupVersion":"widgets.templates.krateo.io/v1beta1","version":"v1beta1"}}]}`,
 	"/apis/templates.krateo.io/v1": `{"kind":"APIResourceList","apiVersion":"v1","groupVersion":"templates.krateo.io/v1","resources":[
 		{"name":"restactions","singularName":"restaction","namespaced":true,"kind":"RESTAction","verbs":["get","list"]}]}`,
+	"/apis/widgets.templates.krateo.io/v1beta1": `{"kind":"APIResourceList","apiVersion":"v1","groupVersion":"widgets.templates.krateo.io/v1beta1","resources":[
+		{"name":"buttons","singularName":"button","namespaced":true,"kind":"Button","verbs":["get","list"]}]}`,
 }
 
 // noStoreAPIServer answers one request of user's.
@@ -244,6 +256,8 @@ func noStoreWatch(t *testing.T) {
 		{Group: rbacGroup, Version: "v1", Resource: "roles"}:               "RoleList",
 		{Group: rbacGroup, Version: "v1", Resource: "rolebindings"}:        "RoleBindingList",
 	}
+	// The cluster has this kind too, but it isn't in memory until somebody asks for it.
+	kinds[schema.GroupVersionResource{Group: "widgets.templates.krateo.io", Version: "v1beta1", Resource: "buttons"}] = "ButtonList"
 	scheme := runtime.NewScheme()
 	if err := rbacv1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)

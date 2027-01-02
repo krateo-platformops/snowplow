@@ -196,7 +196,7 @@
                         }
                     },
                     "400": {
-                        "description": "Bad Request",
+                        "description": "a missing or wrong parameter, e.g. a name with a / or a %",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -350,7 +350,7 @@
                         }
                     },
                     "400": {
-                        "description": "Bad Request",
+                        "description": "a missing or wrong parameter, e.g. a name with a / or a %",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -497,7 +497,7 @@
                         }
                     },
                     "400": {
-                        "description": "Bad Request",
+                        "description": "a missing or wrong parameter, e.g. a name with a / or a %",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -623,7 +623,7 @@
                         }
                     },
                     "400": {
-                        "description": "Bad Request",
+                        "description": "a missing or wrong parameter, e.g. a name with a / or a %",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -779,7 +779,7 @@
                         }
                     },
                     "400": {
-                        "description": "Bad Request",
+                        "description": "a missing or wrong parameter, e.g. a name with a / or a %",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -945,7 +945,7 @@
                         }
                     },
                     "400": {
-                        "description": "Bad Request",
+                        "description": "a missing or wrong parameter, e.g. a name with a / or a %",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -1096,7 +1096,7 @@
                         }
                     },
                     "400": {
-                        "description": "Bad Request",
+                        "description": "a missing or wrong parameter, e.g. a name with a / or a %",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -1256,7 +1256,7 @@
                         }
                     },
                     "400": {
-                        "description": "Bad Request",
+                        "description": "a missing or wrong parameter, e.g. a name with a / or a %",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -1431,7 +1431,7 @@
                         }
                     },
                     "400": {
-                        "description": "Bad Request",
+                        "description": "a missing or wrong parameter, e.g. a name with a / or a %",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -2173,7 +2173,7 @@
                         }
                     },
                     "400": {
-                        "description": "Bad Request",
+                        "description": "a missing or wrong parameter, e.g. a name with a / or a %",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -2365,7 +2365,7 @@
                         }
                     },
                     "400": {
-                        "description": "Bad Request",
+                        "description": "a missing or wrong parameter, e.g. a name with a / or a %",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -2574,7 +2574,7 @@
                         }
                     },
                     "400": {
-                        "description": "Bad Request",
+                        "description": "a missing or wrong parameter, e.g. a name with a / or a %",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }
@@ -2664,7 +2664,7 @@
                         }
                     },
                     "400": {
-                        "description": "Bad Request",
+                        "description": "a missing or wrong parameter, e.g. a name with a / or a %",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }

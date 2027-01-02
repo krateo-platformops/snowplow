@@ -6,10 +6,9 @@ import (
 	"net/url"
 
 	xcontext "github.com/krateo-platformops/plumbing/context"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	templatesv1 "github.com/krateo-platformops/snowplow/apis/templates/v1"
-	"github.com/krateo-platformops/snowplow/internal/redact"
+	"github.com/krateo-platformops/snowplow/internal/handlers/util"
 )
 
 // Dispatcher routes a GET /call whose addressed GVR is handled (restactions /
@@ -84,12 +83,13 @@ func dispatcherForMethod(handlers map[string]http.Handler, dispatchMethod string
 				log.WarnContext(req.Context(), "missing 'resource' query parameter")
 			}
 
-			gv, err := schema.ParseGroupVersion(api)
+			gvr, err := util.ParseGVR(req)
 			if err != nil {
-				log.ErrorContext(req.Context(), "unable to create schema.GroupVersion",
-					slog.String("api", api), redact.UpstreamErr(err))
+				// No type: next (handlers.Call / CallRead) refuses it with a 400. The
+				// value is the caller's free text and is not logged.
+				next.ServeHTTP(wri, req)
+				return
 			}
-			gvr := gv.WithResource(res)
 
 			h, ok := handlers[templatesv1.RouteKey(gvr)]
 			if !ok {
