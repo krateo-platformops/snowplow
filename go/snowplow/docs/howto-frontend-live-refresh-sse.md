@@ -211,7 +211,8 @@ data: <the key you sent> <the key the stream is on, or none>
   1 minute after the lookup works, the part has no live updates; each opening makes the page read it once.
 - `key` is only sent back to you. It subscribes to nothing: what is armed still follows from the coordinates and the token.
 - Absent, empty, or not the form of a key: as if you had not sent it.
-- **Run one snowplow** if pages use live refresh (`replicaCount: 1`, the default of the chart). With several, a stream reports the changes of the answers
+- **Run one snowplow** if pages use live refresh (`replicaCount: 1`, the default of the chart), or two behind a gateway that sends each person always to the same one
+  ([Running two copies](../../../docs/configuration.md#running-two-copies)). With several and requests spread at random, a stream reports the changes of the answers
   that the snowplow at its other end has stored: if it has none yet for a part, there is one event when the stream opens, and the next when it stores one.
   The keys of parts that depend on the person differ from one snowplow to the other, so a page can open its stream again and again, with the growing waits.
   With many parts it can go on at up to one opening a second while two snowplows answer and the parts change, for instance while one version takes the place of another: each part has a wait of its own, and whenever an answer

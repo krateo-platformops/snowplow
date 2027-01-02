@@ -1,0 +1,13 @@
+{{- if eq (include "snowplow.severalCopies" .) "true" }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "snowplow.fullname" . }}
+  labels:
+    {{- include "snowplow.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "snowplow.selectorLabels" . | nindent 6 }}
+{{- end }}

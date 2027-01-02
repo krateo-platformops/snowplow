@@ -152,3 +152,15 @@ preserved). Canonical helper — identical across all Krateo charts.
 {{- printf "%s:%s" .img.repository $tag -}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+"true" when the values ask for more than one copy, else "false": the autoscaler's minimum with autoscaling on,
+replicaCount without it. The PodDisruptionBudget and the spread over machines both use it.
+*/}}
+{{- define "snowplow.severalCopies" -}}
+{{- $copies := .Values.replicaCount -}}
+{{- if .Values.autoscaling.enabled -}}
+{{- $copies = .Values.autoscaling.minReplicas -}}
+{{- end -}}
+{{- gt (int $copies) 1 -}}
+{{- end }}

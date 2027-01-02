@@ -190,3 +190,16 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- if eq (include "snowplow.severalCopies" .) "true" }}
+      # Copies go to different machines where there are several. Soft: with one machine they all start on it.
+      # Each version is spread by itself, so the old copies of an update don't count.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "snowplow.selectorLabels" . | nindent 14 }}
+          matchLabelKeys:
+            - pod-template-hash
+      {{- end }}
