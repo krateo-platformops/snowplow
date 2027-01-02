@@ -76,15 +76,24 @@ type EvalOptions = jqutil.EvalOptions
 // compile and run, the same errors, the same text (each output encoded by
 // jqutil's own encoder and concatenated, then optionally unquoted).
 func Eval(ctx context.Context, opts EvalOptions) (string, error) {
+	res, _, err := EvalForCaller(ctx, opts)
+	return res, err
+}
+
+// EvalForCaller is Eval for a query and data that a caller sent. With an error
+// it says whose it is, from where the error comes, not from its text:
+// callers is true when the query does not parse, does not compile or fails on
+// the data. It is false for a module that snowplow holds and cannot use, for a
+// context that ended and for a value that cannot be written out.
+func EvalForCaller(ctx context.Context, opts EvalOptions) (res string, callers bool, err error) {
 	q, err := gojq.Parse(opts.Query)
 	if err != nil {
-		return "", fmt.Errorf("invalid jq query %q: %w", opts.Query, err)
+		return "", true, fmt.Errorf("invalid jq query %q: %w", opts.Query, err)
 	}
 	code, err := CompileQuery(q, opts.ModuleLoader)
 	if err != nil {
-		return "", fmt.Errorf("unable to compile jq query %q: %w", opts.Query, err)
+		return "", !isModuleFault(err), fmt.Errorf("unable to compile jq query %q: %w", opts.Query, err)
 	}
-	var res string
 	iter := code.RunWithContext(ctx, opts.Data)
 	for {
 		v, ok := iter.Next()
@@ -92,11 +101,11 @@ func Eval(ctx context.Context, opts EvalOptions) (string, error) {
 			break
 		}
 		if e, isErr := v.(error); isErr {
-			return "", e
+			return "", contextCause(e) == nil && !isModuleFault(e), e
 		}
 		s, err := EncodeValue(ctx, v)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		res += s
 	}
@@ -105,7 +114,7 @@ func Eval(ctx context.Context, opts EvalOptions) (string, error) {
 			res = unq
 		}
 	}
-	return res, nil
+	return res, false, nil
 }
 
 // EncodeValue is the JSON text jqutil encoder writes for one value: the

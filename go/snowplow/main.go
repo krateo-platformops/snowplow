@@ -172,7 +172,9 @@ func snowplowCORSOptions(origins ...string) cors.Options {
 // newServerHandler is the http.Server's handler around the route table, from
 // the outside in:
 //
-//   - use.CORS is OUTERMOST, so it answers the OPTIONS preflight before the
+//   - noSniff is OUTERMOST: every answer says X-Content-Type-Options: nosniff,
+//     a preflight, a 404 and a refusal included. It only sets the header.
+//   - use.CORS comes next, so it answers the OPTIONS preflight before the
 //     tracing layer runs (a preflight is CORS's, not a served API request).
 //   - tracing.NewServerHandler gives every served request exactly one Server
 //     span named "<METHOD> <route>" with the templated http.route, and
@@ -206,7 +208,16 @@ func snowplowCORSOptions(origins ...string) cors.Options {
 // It is a function so the composition the pod serves is the one the tests
 // drive (main_server_spans_test.go).
 func newServerHandler(mux *http.ServeMux, origins ...string) http.Handler {
-	return use.CORS(snowplowCORSOptions(origins...))(tracing.NewServerHandler(krateoaudit.RecordedMiddleware(slowcall.Middleware(middleware.Gzip(slowcall.Body(dispatchers.StageOutcomesSpan(mux))))), mux))
+	return noSniff(use.CORS(snowplowCORSOptions(origins...))(tracing.NewServerHandler(krateoaudit.RecordedMiddleware(slowcall.Middleware(middleware.Gzip(slowcall.Body(dispatchers.StageOutcomesSpan(mux))))), mux)))
+}
+
+// noSniff says on every answer that its Content-Type is to be taken as it is.
+// The writer is passed on as it came, so a stream flushes as before.
+func noSniff(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		next.ServeHTTP(w, r)
+	})
 }
 
 // newServer is the pod's http.Server. It is a function so the tests drive the

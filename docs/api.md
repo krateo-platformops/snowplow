@@ -83,12 +83,14 @@ of its own, that policy decides.
 | `GET /rbac` | Enumerates the (group, version, resource, verb) read-set a RESTAction *would* perform, without dispatching — for RBAC pre-generation. `200` when every stage was enumerated; `422` with the same JSON body plus `unresolved: [{stage, reason, message}]` (stable `reason` tokens) and the rows that were enumerated, when some stage was not ([design §4](../go/snowplow/docs/restaction-rbac-endpoint-design.md)). |
 | `GET /refreshes` | Per-subject live-refresh SSE stream (cookie-or-header JWT). |
 | `POST /refreshes` | The same stream, with the parts of the page in the request body ([live refresh](../go/snowplow/docs/howto-frontend-live-refresh-sse.md)). |
-| `POST /jq` | Evaluate a JQ expression against a JSON input. |
+| `POST /jq` | Evaluate a JQ expression against a JSON input. A body that is not JSON, and a query that does not parse, does not compile or fails on the data, is a `400`. A `500` is snowplow's own failure: a module of `JQ_MODULES_PATH` that it cannot use, or a request that ended before the query did. |
 | `GET /capabilities` | Names the optional features this version has. It requires a sign-in, like `GET /call` ([capability discovery](../go/snowplow/docs/howto-frontend-call-dryrun-raw.md)). |
 | `POST /telemetry/v1/traces` | Takes browser spans from the portal and forwards them to the trace collector ([rum-ingest.md](../go/snowplow/howto/rum-ingest.md)). |
 | `GET /health`, `GET /readyz` | Liveness (always 200 once serving) / readiness (200 on prewarm-complete). |
 | `GET /swagger/doc.json` | The OpenAPI document. It requires a sign-in in the `Authorization` header, like `GET /call`. Snowplow serves the document only, without a page that shows it: download it with your token, `curl -H "Authorization: Bearer $TOKEN" -o snowplow-openapi.json …/swagger/doc.json`, and open the file in any OpenAPI viewer. Every other path under `/swagger/` is a `404`. |
 | `GET /debug/vars`, `/debug/pprof/*`, `/debug/servable`, `/debug/apistage`, `/debug/refreshes`, `/debug/reconcile`, `/debug/harvest`, `/debug/store`, `/debug/deps`, `GET`/`POST /debug/shadow-parity` | Operator diagnostics ([observability](../go/snowplow/docs/architecture/observability.md)). Every route needs a JWT **and** the RBAC grant `nonResourceURLs: ["/debug/*"]` (verb `get`; `post` for the POST). Without the grant the answer is `403` (#1362). |
+
+Every answer carries `X-Content-Type-Options: nosniff`, whatever its status.
 
 ### Names
 
