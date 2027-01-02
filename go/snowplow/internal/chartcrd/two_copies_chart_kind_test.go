@@ -38,8 +38,8 @@ func twoCopiesKind(t *testing.T, ctx context.Context, cfg *rest.Config) {
 	if err != nil {
 		t.Fatalf("create the Deployment: %v", err)
 	}
-	if !reflect.DeepEqual(stored.Spec.Template.Spec.TopologySpreadConstraints, dep.Spec.Template.Spec.TopologySpreadConstraints) {
-		t.Errorf("stored spread %+v, rendered %+v", stored.Spec.Template.Spec.TopologySpreadConstraints, dep.Spec.Template.Spec.TopologySpreadConstraints)
+	if !reflect.DeepEqual(stored.Spec.Template.Spec.Affinity, dep.Spec.Template.Spec.Affinity) {
+		t.Errorf("stored affinity %+v, rendered %+v", stored.Spec.Template.Spec.Affinity, dep.Spec.Template.Spec.Affinity)
 	}
 	if _, err := pdbs.Create(ctx, &budgets[0], create); err != nil {
 		t.Fatalf("create the PodDisruptionBudget: %v", err)

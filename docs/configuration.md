@@ -205,9 +205,9 @@ spec:
 **Then ask for the copies** with `replicaCount: 2`. With more than one copy (with autoscaling on: `autoscaling.minReplicas`) the chart also renders:
 
 - a PodDisruptionBudget with `maxUnavailable: 1`, so that draining machines doesn't take both copies at once;
-- a spread over machines (`topologySpreadConstraints` on `kubernetes.io/hostname`, `ScheduleAnyway`). It is a wish, not a condition: with one machine both copies run on it, and losing it stops both. To make it a condition, set a required pod anti-affinity in `affinity`; an update then needs a machine more for the new copy.
+- a preference for different machines and zones (a preferred pod anti-affinity on `kubernetes.io/hostname` and `topology.kubernetes.io/zone`). It is a wish, not a condition: with one machine both copies run on it, and losing it stops both. Nodes without a zone label are still kept apart by machine. If you set `affinity` yourself, yours replaces it, all of it. To make it a condition, set a required pod anti-affinity there; an update then needs a machine more for the new copy.
 
-With one copy the chart renders neither. Autoscaling changes the number of copies, and each change moves people: prefer a fixed `replicaCount`.
+With one copy the chart renders neither. Autoscaling that starts from one copy (`autoscaling.minReplicas: 1`, the default) gets neither the budget nor the preference, also while it runs several: set `minReplicas` to 2. Each change of the number of copies moves people, so prefer a fixed `replicaCount`.
 
 **What happens when a copy is lost.** The other copy keeps serving its own people. The people of the lost one get failed requests until Kubernetes takes it out of the Service; then their pages reconnect to the other copy and are loaded again, and what only they had opened is computed anew. Each copy must be able to carry everybody. When the new copy is ready, some people move to it, and their pages open the stream again.
 

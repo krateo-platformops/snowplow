@@ -3,7 +3,7 @@
 package chartcrd
 
 // two_copies_chart_test.go — what the chart renders for one copy and for more than one: a PodDisruptionBudget and a
-// soft spread over machines only when the values ask for several copies.
+// preference for different machines and zones only when the values ask for several copies.
 
 import (
 	"bytes"
@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -91,6 +92,38 @@ func renderCopies(t *testing.T, args ...string) (*appsv1.Deployment, []policyv1.
 	return dep, budgets
 }
 
+// ownAffinity is an affinity somebody sets in the values: it replaces the chart's.
+const ownAffinity = `affinity={"nodeAffinity":{"preferredDuringSchedulingIgnoredDuringExecution":[{"weight":1,"preference":{"matchExpressions":[{"key":"own","operator":"Exists"}]}}]}}`
+
+var ownAffinityWant = &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{PreferredDuringSchedulingIgnoredDuringExecution: []corev1.PreferredSchedulingTerm{{
+	Weight:     1,
+	Preference: corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: "own", Operator: corev1.NodeSelectorOpExists}}},
+}}}}
+
+// apartByMachineAndZone checks the chart's own affinity: two preferences, one by machine and one by zone, each over
+// the Deployment's pods of one version, and nothing required.
+func apartByMachineAndZone(t *testing.T, dep *appsv1.Deployment) {
+	t.Helper()
+	a := dep.Spec.Template.Spec.Affinity
+	if a == nil || a.PodAntiAffinity == nil || a.NodeAffinity != nil || a.PodAffinity != nil {
+		t.Fatalf("affinity %+v, want a pod anti-affinity alone", a)
+	}
+	if n := len(a.PodAntiAffinity.RequiredDuringSchedulingIgnoredDuringExecution); n != 0 {
+		t.Fatalf("%d required terms, want none: with one machine every copy must still start", n)
+	}
+	var keys []string
+	for _, w := range a.PodAntiAffinity.PreferredDuringSchedulingIgnoredDuringExecution {
+		term := w.PodAffinityTerm
+		keys = append(keys, term.TopologyKey)
+		if w.Weight != 100 || !reflect.DeepEqual(term.LabelSelector, dep.Spec.Selector) || !reflect.DeepEqual(term.MatchLabelKeys, []string{"pod-template-hash"}) {
+			t.Errorf("term %s: weight %d over %v by %v, want 100 over the Deployment's pods of one version", term.TopologyKey, w.Weight, term.LabelSelector, term.MatchLabelKeys)
+		}
+	}
+	if !reflect.DeepEqual(keys, []string{"kubernetes.io/hostname", "topology.kubernetes.io/zone"}) {
+		t.Errorf("preferences over %v, want machine and zone", keys)
+	}
+}
+
 func TestTwoCopiesChart(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -105,18 +138,34 @@ func TestTwoCopiesChart(t *testing.T) {
 		{"autoscaling from two", []string{"--set", "autoscaling.enabled=true", "--set", "autoscaling.minReplicas=2"}, true},
 		{"autoscaling from one", []string{"--set", "autoscaling.enabled=true", "--set", "replicaCount=2"}, false},
 		{"minimum without autoscaling", []string{"--set", "autoscaling.minReplicas=2"}, false},
+		{"own affinity, one copy", []string{"--set-json", ownAffinity}, false},
+		{"own affinity, two copies", []string{"--set-json", ownAffinity, "--set", "replicaCount=2"}, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dep, budgets := renderCopies(t, c.args...)
-			spread := dep.Spec.Template.Spec.TopologySpreadConstraints
+			if n := len(dep.Spec.Template.Spec.TopologySpreadConstraints); n != 0 {
+				t.Fatalf("%d topologySpreadConstraints, want none: they would switch off the cluster's default spread", n)
+			}
+			own := slices.Contains(c.args, ownAffinity)
+			aff := dep.Spec.Template.Spec.Affinity
+			if own {
+				if !reflect.DeepEqual(aff, ownAffinityWant) {
+					t.Fatalf("affinity %+v, want the values' own and nothing else", aff)
+				}
+			} else if !c.several && aff != nil {
+				t.Fatalf("one copy renders affinity %+v, want none", aff)
+			}
 			if !c.several {
-				if len(budgets) != 0 || len(spread) != 0 {
-					t.Fatalf("one copy renders %d PodDisruptionBudgets and %d spread constraints, want none", len(budgets), len(spread))
+				if len(budgets) != 0 {
+					t.Fatalf("one copy renders %d PodDisruptionBudgets, want none", len(budgets))
 				}
 				return
 			}
-			if len(budgets) != 1 || len(spread) != 1 {
-				t.Fatalf("several copies render %d PodDisruptionBudgets and %d spread constraints, want one of each", len(budgets), len(spread))
+			if len(budgets) != 1 {
+				t.Fatalf("several copies render %d PodDisruptionBudgets, want 1", len(budgets))
+			}
+			if !own {
+				apartByMachineAndZone(t, dep)
 			}
 			b := budgets[0]
 			if b.APIVersion != "policy/v1" || b.Name != dep.Name || !reflect.DeepEqual(b.Labels, dep.Labels) {
@@ -127,13 +176,6 @@ func TestTwoCopiesChart(t *testing.T) {
 			}
 			if !reflect.DeepEqual(b.Spec.Selector, dep.Spec.Selector) {
 				t.Errorf("budget selects %v, the Deployment %v", b.Spec.Selector, dep.Spec.Selector)
-			}
-			s := spread[0]
-			if s.MaxSkew != 1 || s.TopologyKey != "kubernetes.io/hostname" || s.WhenUnsatisfiable != corev1.ScheduleAnyway {
-				t.Errorf("spread: maxSkew %d, key %q, %q; want 1, kubernetes.io/hostname, ScheduleAnyway", s.MaxSkew, s.TopologyKey, s.WhenUnsatisfiable)
-			}
-			if !reflect.DeepEqual(s.LabelSelector, dep.Spec.Selector) || !reflect.DeepEqual(s.MatchLabelKeys, []string{"pod-template-hash"}) {
-				t.Errorf("spread counts %v by %v, want the Deployment's pods of one version", s.LabelSelector, s.MatchLabelKeys)
 			}
 		})
 	}

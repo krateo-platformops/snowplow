@@ -182,24 +182,31 @@ spec:
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.affinity }}
+      {{- if .Values.affinity }}
       affinity:
-        {{- toYaml . | nindent 8 }}
+        {{- toYaml .Values.affinity | nindent 8 }}
+      {{- else if eq (include "snowplow.severalCopies" .) "true" }}
+      # Copies go to different machines, and to different zones, where there are several. Only a preference, and a node
+      # without the zone label still counts for the machine. This is not topologySpreadConstraints on purpose: with
+      # ScheduleAnyway the scheduler leaves a node that lacks ANY of the keys out of the whole score, so a zone
+      # constraint would switch off the one over machines in a cluster without zones, and a constraint of our own
+      # switches off the cluster's default spread. Each version is kept apart by itself, so an update's old copies don't
+      # count. Your own `affinity` value replaces all of this.
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            {{- range list "kubernetes.io/hostname" "topology.kubernetes.io/zone" }}
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: {{ . }}
+                labelSelector:
+                  matchLabels:
+                    {{- include "snowplow.selectorLabels" $ | nindent 20 }}
+                matchLabelKeys:
+                  - pod-template-hash
+            {{- end }}
       {{- end }}
       {{- with .Values.tolerations }}
       tolerations:
         {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- if eq (include "snowplow.severalCopies" .) "true" }}
-      # Copies go to different machines where there are several. Soft: with one machine they all start on it.
-      # Each version is spread by itself, so the old copies of an update don't count.
-      topologySpreadConstraints:
-        - maxSkew: 1
-          topologyKey: kubernetes.io/hostname
-          whenUnsatisfiable: ScheduleAnyway
-          labelSelector:
-            matchLabels:
-              {{- include "snowplow.selectorLabels" . | nindent 14 }}
-          matchLabelKeys:
-            - pod-template-hash
       {{- end }}
