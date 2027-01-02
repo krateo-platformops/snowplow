@@ -615,6 +615,9 @@ func (rw *ResourceWatcher) installBuild(c *storeInstance) {
 		return
 	}
 	_, wasServable := rw.servableLocked(gvr)
+	if live.everUnreadable.Load() {
+		c.everUnreadable.Store(true) // the new copy may be the first servable one
+	}
 	for _, f := range perGVRFields {
 		if f.install != nil {
 			f.install(rw, gvr, c)

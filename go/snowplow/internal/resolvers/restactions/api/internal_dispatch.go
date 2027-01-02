@@ -115,8 +115,10 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -632,6 +634,11 @@ func dispatchViaInternalRESTConfig(ctx context.Context, call httpcall.RequestOpt
 	// exact subset reaches here (gate 4a refused the rest). Bypassing this
 	// branch would put selector stages back on live paged LISTs for the boot
 	// walk and every SA-path refresh, which is what #121 1a removed.
+	//
+	// A type whose informer does not sync and whose live LIST fails is waited for
+	// once, not at every read (cache/unreadable_note.go).
+	var note cache.UnreadableNote
+	waitRanOut := false
 	if rw, haveRW := cache.ServeWatcherFromContext(ctx); haveRW {
 		var keep func(*unstructured.Unstructured) bool
 		if !query.empty() {
@@ -642,11 +649,15 @@ func dispatchViaInternalRESTConfig(ctx context.Context, call httpcall.RequestOpt
 		// Bounded per-GVR sync-wait (returns immediately when already synced —
 		// the common boot case), then the SAME four-conjunct IsServable gate
 		// ListObjectsServable enforces. Both must hold to serve from cache.
-		waitStart := time.Now()
-		syncWait := slowcall.StartWait(ctx, slowcall.PhaseInformerSyncWait, "informer_sync", "", gvr.String()) // #1054
-		synced := rw.WaitForGVRSync(ctx, gvr, internalDispatchServeSyncWait)
-		syncWait.EndRelease(syncWaitRelease(ctx, synced))
-		recordServeSyncWait(time.Since(waitStart)) // #796
+		note = rw.UnreadableNoteFor(gvr)
+		skipped, synced := note.Holds(), false
+		if !skipped {
+			waitStart := time.Now()
+			syncWait := slowcall.StartWait(ctx, slowcall.PhaseInformerSyncWait, "informer_sync", "", gvr.String()) // #1054
+			synced = rw.WaitForGVRSync(ctx, gvr, internalDispatchServeSyncWait)
+			syncWait.EndRelease(syncWaitRelease(ctx, synced))
+			recordServeSyncWait(time.Since(waitStart)) // #796
+		}
 		if synced && rw.IsServable(gvr) {
 			if served, ok := rw.ListServableEnvelopeJSONWhere(ctx, gvr, namespace, keep, query.exactName()...); ok {
 				recordListQuery(query) // applied in process (no-op without a query)
@@ -666,7 +677,12 @@ func dispatchViaInternalRESTConfig(ctx context.Context, call httpcall.RequestOpt
 		// we fall through to the live paged LIST. Diagnostic only (Task #130 F1);
 		// the dispatch flow below is byte-identical whether or not this fires.
 		snap := rw.ServabilitySnapshotFor(gvr)
-		recordServeMiss(serveMissReason(snap)) // #796 — the shipped surface
+		reason := serveMissReason(snap)
+		if skipped && reason == serveMissSyncTimeout {
+			reason = serveMissWaitSkipped
+		}
+		waitRanOut = reason == serveMissSyncTimeout
+		recordServeMiss(reason) // #796 — the shipped surface
 		xcontext.Logger(ctx).Info("internal_dispatch.list.serve_miss",
 			slog.String("subsystem", "cache"),
 			slog.String("gvr", gvr.String()),
@@ -675,6 +691,7 @@ func dispatchViaInternalRESTConfig(ctx context.Context, call httpcall.RequestOpt
 			slog.Bool("watchHealthy", snap.WatchHealthy),
 			slog.Bool("typeConfirmed", snap.TypeConfirmed),
 			slog.Bool("listRefused", snap.ListRefused),
+			slog.Bool("waitSkipped", skipped),
 		)
 		// Fall through to the live paged LIST below (never worse).
 	}
@@ -700,6 +717,9 @@ func dispatchViaInternalRESTConfig(ctx context.Context, call httpcall.RequestOpt
 		page, pageErr := nri.List(dctx, opts)
 		dial.EndErr(ctx, pageErr)
 		if pageErr != nil {
+			if waitRanOut && ctx.Err() == nil && typeUnreadable(pageErr) {
+				note.Set(namespace)
+			}
 			// #1858 — see the GET above: a LIST of a type that is not served.
 			return nil, false, notServedCandidateOf(rc, gvr, pageErr)
 		}
@@ -758,6 +778,9 @@ func dispatchViaInternalRESTConfig(ctx context.Context, call httpcall.RequestOpt
 		// "specifying resource version is not allowed when using continue".
 		opts.ResourceVersion = ""
 		opts.ResourceVersionMatch = ""
+	}
+	if query.empty() { // a selector may leave out what can't be read
+		note.Clear(namespace)
 	}
 
 	// CRITICAL — clear page 1's `metadata.continue` and
@@ -903,6 +926,21 @@ func pathHasNullPathSegment(path string) bool {
 	// (typically the namespace) folded to empty. TrimPrefix the leading '/'
 	// so the mandatory leading separator is not mistaken for an empty segment.
 	return strings.Contains(strings.TrimPrefix(path, "/"), "//")
+}
+
+// typeUnreadable reports whether a failed LIST says that the TYPE can't be read
+// now, for whoever asks. A 4xx is about the request or the account that sent it (a
+// selector the apiserver doesn't know, a right that is missing in this namespace, a
+// continue token that expired), except a 404 (the type is not served) and a 429
+// (also the answer while the type's storage isn't ready). No status at all is a LIST
+// that got no whole answer.
+func typeUnreadable(err error) bool {
+	var status apierrors.APIStatus
+	if !errors.As(err, &status) {
+		return true
+	}
+	code := status.Status().Code
+	return code < 400 || code >= 500 || code == http.StatusNotFound || code == http.StatusTooManyRequests
 }
 
 // syncWaitRelease is why a bounded informer sync wait ended (#1054): the

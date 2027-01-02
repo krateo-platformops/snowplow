@@ -30,6 +30,7 @@ package dispatchers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -46,6 +47,7 @@ import (
 	"github.com/krateo-platformops/snowplow/internal/testsupport/fakewatch"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -53,6 +55,7 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
+	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/util/workqueue"
 )
 
@@ -87,6 +90,8 @@ type h643Endpoint struct {
 	// float-into-string shape), so a walk resolve errors or succeeds with no
 	// change to the widget.
 	stringRows atomic.Bool
+	// unreadable is h643Opts.unreadable; nil without it.
+	unreadable atomic.Pointer[atomic.Bool]
 }
 
 // total counts the EXTERNAL dials (paths under /ext/). The same server also
@@ -122,6 +127,16 @@ func newH643Endpoint(t *testing.T) *h643Endpoint {
 		h.dials[r.URL.Path]++
 		stall := h.stall
 		h.mu.Unlock()
+		if u := h.unreadable.Load(); u != nil && strings.HasSuffix(r.URL.Path, "/"+h643ThingsGVR.Resource) {
+			w.Header().Set("Content-Type", "application/json")
+			if u.Load() {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"InternalError","message":"no conversion","code":500}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"apiVersion":"core.krateo.io/v1","kind":"H643ThingList","metadata":{"resourceVersion":"1"},"items":[]}`))
+			return
+		}
 		if h.discovery.Load() && h643ServeDiscovery(w, r.URL.Path) {
 			return
 		}
@@ -156,6 +171,10 @@ type h643Opts struct {
 	// things seeds n objects of h643ThingsGVR (an internal list an iterator
 	// stage can range over), readable by every cohort.
 	things int
+	// unreadable, if given: while it is true the apiserver answers every LIST of
+	// h643ThingsGVR with a 500, the informer's and the live one. The setup then does
+	// not register the type.
+	unreadable *atomic.Bool
 	// objs are extra raw objects (#643 PR-B2: the walk's widget tree and its
 	// RESTActions). Unlike extra they are NOT pre-harvested: the discovery
 	// walk is what finds them.
@@ -449,6 +468,15 @@ func h643Setup(t *testing.T, o h643Opts) *h643Env {
 
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, listKinds, objs...)
 	env.dyn = dyn
+	if o.unreadable != nil {
+		env.ep.unreadable.Store(o.unreadable)
+		dyn.PrependReactor("list", h643ThingsGVR.Resource, func(k8stesting.Action) (bool, runtime.Object, error) {
+			if o.unreadable.Load() {
+				return true, nil, apierrors.NewInternalError(errors.New("no conversion"))
+			}
+			return false, nil, nil
+		})
+	}
 	// #749 — WaitForCacheSync turns true after the initial LIST, which can be
 	// BEFORE the informer's WATCH reaches the fake tracker; the tracker does not
 	// replay from a resourceVersion, so a write in that gap is lost for good
@@ -486,7 +514,13 @@ func h643Setup(t *testing.T, o h643Opts) *h643Env {
 		cache.PublishRBACSnapshotForTest(nil)
 	})
 	// Serve the RESTActions from the informer (objects.Get never dials).
-	for _, g := range []schema.GroupVersionResource{h643RAGVR, h643WidgetGVR, h643ThingsGVR} {
+	watched := []schema.GroupVersionResource{h643RAGVR, h643WidgetGVR}
+	if o.unreadable == nil {
+		watched = append(watched, h643ThingsGVR)
+	}
+	var plurals []string
+	for _, g := range watched {
+		plurals = append(plurals, g.Resource)
 		if added, syncCh := rw.EnsureResourceType(g); added {
 			select {
 			case <-syncCh:
@@ -506,8 +540,7 @@ func h643Setup(t *testing.T, o h643Opts) *h643Env {
 	// #749 — every resource the arms mutate through dyn has an established
 	// watch before any arm writes (event-driven, bounded by the watch delay a
 	// test forces, never a fixed sleep).
-	if err := env.watches.WaitFor(10*time.Second+h643WatchDelayForTest,
-		h643RAGVR.Resource, h643WidgetGVR.Resource, h643ThingsGVR.Resource); err != nil {
+	if err := env.watches.WaitFor(10*time.Second+h643WatchDelayForTest, plurals...); err != nil {
 		t.Fatalf("#749: %v", err)
 	}
 	// The endpointRef Secret, served by the production Secrets informer over a

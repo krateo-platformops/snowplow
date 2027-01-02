@@ -386,6 +386,11 @@ var cacheAllow443 = map[string]cacheClass443{
 	"ResolvedEntry.EnsureItems":                     readOnly443,
 	"ResourceWatcher.ListServableEnvelopeJSONWhere": readOnly443 /* #618: ListServableEnvelopeJSON + a pure read-only predicate */, "ResourceWatcher.ServabilitySnapshotFor": readOnly443,
 	"ResourceWatcher.WaitForGVRSync": readOnly443,
+	// The note that a type could not be read (cache/unreadable_note.go): one bit on the
+	// informer copy, about the cluster and nobody in it. It decides whether a later read
+	// waits for the informer, never what the read answers.
+	"ResourceWatcher.UnreadableNoteFor": readOnly443, "UnreadableNote.Holds": readOnly443,
+	"UnreadableNote.Set": clusterFact443, "UnreadableNote.Clear": clusterFact443,
 	// #1959 — after a watch error SecretsCacheServable may schedule the rebuild of
 	// the Secrets snapshot from its own informer, as any Secrets event does: nothing
 	// of the request, and no L1, dep or refresher state.

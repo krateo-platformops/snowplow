@@ -22,6 +22,7 @@ const (
 	serveMissUnregistered    = "unregistered"     // no informer for the GVR
 	serveMissListRefused     = "list_refused"     // unsynced; the reflector's LIST was refused (404/403)
 	serveMissSyncTimeout     = "sync_timeout"     // unsynced; no terminal refusal; the wait ran out
+	serveMissWaitSkipped     = "wait_skipped"     // unsynced; an earlier wait ran out and its LIST failed: no wait
 	serveMissWatchBroken     = "watch_broken"     // synced, but conjunct 3 (watch healthy) failed
 	serveMissTypeUnconfirmed = "type_unconfirmed" // synced, watch healthy, conjunct 4 failed
 	serveMissNotServable     = "not_servable"     // the conjuncts held, the serve read still declined
@@ -29,17 +30,18 @@ const (
 
 // ServeMissReasons is the closed reason set, in emit order.
 var ServeMissReasons = []string{
-	serveMissUnregistered, serveMissListRefused, serveMissSyncTimeout,
+	serveMissUnregistered, serveMissListRefused, serveMissSyncTimeout, serveMissWaitSkipped,
 	serveMissWatchBroken, serveMissTypeUnconfirmed, serveMissNotServable,
 }
 
 var (
-	serveMissCounts    [6]atomic.Uint64
+	serveMissCounts    [7]atomic.Uint64
 	serveSyncWaitMsSum atomic.Uint64
 )
 
 // serveMissReason classifies a miss from the servability snapshot taken after
-// the wait. Pure, so the mapping is pinned by its own table test.
+// the wait. wait_skipped is the caller's: the snapshot does not know it. Pure, so
+// the mapping is pinned by its own table test.
 func serveMissReason(s cache.ServabilitySnapshot) string {
 	switch {
 	case !s.Registered:

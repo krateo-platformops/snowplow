@@ -1396,7 +1396,7 @@ func registerInstruments(m metric.Meter, build string) error {
 // expvar keys are published from a Disabled()-gated init).
 func registerInformerServeMissInstruments(m metric.Meter) error {
 	misses, err := m.Int64ObservableCounter("snowplow_internal_dispatch_informer_serve_miss_total",
-		metric.WithDescription("Internal-dispatch LISTs not served from their informer, by reason: unregistered, list_refused (the informer never synced because its LIST was refused with 404/403: the bounded sync-wait now ends at once, #796), sync_timeout (unsynced with no terminal refusal: the wait ran out its 5 s bound), watch_broken, type_unconfirmed, not_servable. Each one fell through to a live paged LIST."))
+		metric.WithDescription("Internal-dispatch LISTs not served from their informer, by reason: unregistered, list_refused (the informer never synced because its LIST was refused with 404/403: the bounded sync-wait now ends at once, #796), sync_timeout (unsynced with no terminal refusal: the wait ran out its 5 s bound), wait_skipped (an earlier wait ran out and the live LIST after it failed: no wait until a LIST that covers it succeeds), watch_broken, type_unconfirmed, not_servable. Each one fell through to a live paged LIST."))
 	if err != nil {
 		return err
 	}
