@@ -401,7 +401,7 @@ var features = []feature{
 	{"format-ipv4", `{"type":"string","format":"ipv4"}`, list("10.0.0.1"), list("10.0.0", "x")},
 	{"format-unknown", `{"type":"string","format":"shoe-size"}`, list("44"), list(int64(44))},
 	{"format-int32", `{"type":"integer","format":"int32"}`, list(int64(5), 5.0), list(int64(1)<<40, "x")},
-	{"format-int64", `{"type":"integer","format":"int64"}`, list(int64(1)<<40), list("x", 1.5)},
+	{"format-int64", `{"type":"integer","format":"int64"}`, list(int64(1) << 40), list("x", 1.5)},
 	{"format-float", `{"type":"number","format":"float"}`, list(1.5), list(1e300)},
 	{"format-double", `{"type":"number","format":"double"}`, list(1e300), list("x")},
 
