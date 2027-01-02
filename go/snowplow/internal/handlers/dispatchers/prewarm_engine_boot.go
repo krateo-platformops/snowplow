@@ -133,6 +133,31 @@ func registerEngineGVRDiscoveredHook(e *prewarmEngine) {
 	cache.RegisterGVRDiscoveredHook(e.onGVRDiscovered)
 }
 
+// onUnreadableTypeWatched queues a boot pass: a type that an earlier pass could not
+// read is watched now (cache/unreadable_note.go). What failed because of it has no
+// stored answer that an event could refresh, and the re-walk series gives it up after
+// two passes without progress (prewarm_boot_convergence.go), which can be long before
+// the type is back. That rule decides only what a pass queues after itself, so it does
+// not hold this one back.
+//
+// A BOOT pass, because it walks (what hangs below a page that failed was never found)
+// and then resolves only what is missing. Many types that come back together share the
+// pass that waits in the queue; one that comes back while a pass runs gets one more,
+// since the running one may have read the type before. walkAgain: that next pass can be
+// the rest of a cut one, which would reuse what was found before.
+//
+// It does not block: the goroutine of the type's event calls it.
+func (e *prewarmEngine) onUnreadableTypeWatched(gvr schema.GroupVersionResource) {
+	e.walkAgain.Store(true)
+	e.enqueueScope(prewarmScope{kind: scopeKindBoot})
+	slog.Info("prewarm.engine.unreadable_type_watched",
+		slog.String("subsystem", "cache"),
+		slog.String("gvr", gvr.String()),
+		slog.String("effect", "a type that an earlier pass could not read is watched now: a boot pass is queued "+
+			"(one for all that wait) and prepares what is missing"),
+	)
+}
+
 // registerHarvesterGoneForgetHook subscribes BOTH Phase-1 harvesters to the
 // cache-side GONE verdict (1.12.7 F6b). Sibling of
 // registerEngineGVRDiscoveredHook above, wired from the same place and for the

@@ -398,6 +398,10 @@ type prewarmEngine struct {
 	gvrPending   map[string]struct{}
 	passDoneMu   sync.Mutex
 	passDone     map[string]*passDoneSet
+
+	// walkAgain: the next boot pass walks, also if it is the rest of one that was cut
+	// (onUnreadableTypeWatched).
+	walkAgain atomic.Bool
 }
 
 var (
@@ -603,6 +607,7 @@ func StartPrewarmEngine(ctx context.Context, handler func(ctx context.Context, s
 		registerEngineGVRDiscoveredHook(e)
 		registerEngineRBACShiftHook(e)
 		registerEngineLearnedClassHook(e)
+		cache.SetUnreadableTypeWatchedHook(e.onUnreadableTypeWatched)
 
 		// Publish expvar counters — Fix v2 PM Change #1. Inside startedOnce
 		// so initialisation runs exactly once.
@@ -783,7 +788,11 @@ func (e *prewarmEngine) processScope(ctx context.Context, s prewarmScope) {
 		// is the SAME NumRequeues the scope_requeued log reads below; Forget-on-
 		// success (:637) + the config-vars-redrive Forget (phase1_configvars_watch.go)
 		// reset it to 0 so a genuine topology change re-walks. Boot scope ONLY.
-		scopeCtx = cache.WithBootResumeAttempt(scopeCtx, e.queue.NumRequeues(s))
+		attempt := e.queue.NumRequeues(s)
+		if e.walkAgain.Swap(false) {
+			attempt = 0
+		}
+		scopeCtx = cache.WithBootResumeAttempt(scopeCtx, attempt)
 	}
 	passStart := time.Now()
 	err := e.scopeHandler(scopeCtx, s)

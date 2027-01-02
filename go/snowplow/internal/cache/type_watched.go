@@ -30,6 +30,8 @@
 //     the LIST, and the event comes with the confirmation, which may take long. A
 //     reader that asks IsServable instead can be ahead of it for a moment: client-go says
 //     that the LIST is in the store, and the event follows at once. It is refreshed.
+//   - A TYPE THAT COULD NOT BE READ ALSO ASKS FOR A PREWARM PASS (unreadable_note.go): what
+//     failed because of it has no cell to mark.
 //   - A PANIC COSTS THIS ONE EVENT, like any other (raiseTypeWatched), and the event
 //     ends with its watcher: Stop waits for one that runs, and none starts after it.
 //
@@ -65,6 +67,7 @@ func (rw *ResourceWatcher) noteTypeWatchedLocked(gvr schema.GroupVersionResource
 	over := make(chan struct{})
 	rw.typeWatched[gvr] = over
 	tracker := Deps() // read here, so the event stays with the tracker of its watcher
+	in := rw.instances[gvr]
 	return true, func() {
 		defer close(over)
 		workclass.ClearGoroutine() // the event is nobody's request
@@ -72,6 +75,7 @@ func (rw *ResourceWatcher) noteTypeWatchedLocked(gvr schema.GroupVersionResource
 		case <-rw.stopCh:
 		default:
 			raiseTypeWatched(tracker, gvr)
+			in.tellIfUnreadable() // after the marks: the pass it asks for reads the informer
 		}
 	}
 }

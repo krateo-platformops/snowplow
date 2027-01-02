@@ -164,8 +164,7 @@ const internalDispatchListPageLimit int64 = 500
 // this bound is never consumed. It exists only for the narrow window where a
 // GVR lazy-registered mid-walk hasn't quite finished its initial LIST — a few
 // seconds of wait then trades a 27.5s live LIST for an informer read. If the
-// wait expires the branch falls through to the live LIST exactly as today; if that
-// fails too, later reads of the type don't wait (cache/unreadable_note.go)
+// wait expires the branch falls through to the live LIST exactly as today
 // (the ~136s headroom 1a frees dwarfs this bound, so a never-syncing GVR
 // cannot re-create the seed deadline-cut). A const, not a CRD field: it is an
 // internal timeout with no per-resource semantics (feedback_no_special_cases
@@ -719,7 +718,7 @@ func dispatchViaInternalRESTConfig(ctx context.Context, call httpcall.RequestOpt
 		dial.EndErr(ctx, pageErr)
 		if pageErr != nil {
 			if waitRanOut && ctx.Err() == nil && typeUnreadable(pageErr) {
-				note.Set()
+				note.Set(namespace)
 			}
 			// #1858 — see the GET above: a LIST of a type that is not served.
 			return nil, false, notServedCandidateOf(rc, gvr, pageErr)
@@ -780,7 +779,9 @@ func dispatchViaInternalRESTConfig(ctx context.Context, call httpcall.RequestOpt
 		opts.ResourceVersion = ""
 		opts.ResourceVersionMatch = ""
 	}
-	note.Clear() // the type can be read
+	if query.empty() { // a selector may leave out what can't be read
+		note.Clear(namespace)
+	}
 
 	// CRITICAL — clear page 1's `metadata.continue` and
 	// `metadata.remainingItemCount` on the accumulated list. Page 1's

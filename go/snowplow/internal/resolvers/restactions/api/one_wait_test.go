@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -42,6 +43,7 @@ type oneWaitRig struct {
 	rc           *rest.Config
 	informerCode atomic.Int64
 	liveCode     atomic.Int64
+	inNamespace  sync.Map // namespace -> the code of its live LIST, instead of liveCode
 	liveLists    atomic.Int64
 	hanging      chan struct{}
 	before       map[string]uint64
@@ -104,6 +106,12 @@ func newOneWaitRig(t *testing.T, informerCode, liveCode int64) *oneWaitRig {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		r.liveLists.Add(1)
 		code := int(r.liveCode.Load())
+		if _, rest, ok := strings.Cut(req.URL.Path, "/namespaces/"); ok {
+			ns, _, _ := strings.Cut(rest, "/")
+			if c, ok := r.inNamespace.Load(ns); ok {
+				code = c.(int)
+			}
+		}
 		if code == oneWaitHangs {
 			r.hanging <- struct{}{}
 			<-req.Context().Done()
@@ -133,10 +141,12 @@ func newOneWaitRig(t *testing.T, informerCode, liveCode int64) *oneWaitRig {
 }
 
 // read is one read of a prewarm pass.
-func (r *oneWaitRig) read(ctx context.Context) ([]byte, error) {
+func (r *oneWaitRig) read(ctx context.Context) ([]byte, error) { return r.readPath(ctx, serve1aListPath) }
+
+func (r *oneWaitRig) readPath(ctx context.Context, path string) ([]byte, error) {
 	ctx = cache.WithServeWatcher(cache.WithInternalRESTConfig(ctx, r.rc), r.rw)
 	raw, served, err := dispatchViaInternalRESTConfig(ownClusterCtx(ctx), httpcall.RequestOptions{
-		RequestInfo: httpcall.RequestInfo{Path: serve1aListPath},
+		RequestInfo: httpcall.RequestInfo{Path: path},
 	})
 	if err == nil && !served {
 		r.t.Errorf("SETUP: the read was not this dispatcher's")
@@ -304,4 +314,41 @@ func TestOneWait_ARefusedInformerNotesNothing(t *testing.T) {
 	r.until("the refusal is over", func(s cache.ServabilitySnapshot) bool { return !s.ListRefused })
 	r.fails()
 	r.waited("the read after the refusal", 1, 0)
+}
+
+// A namespace without objects of the type has nothing to convert: its LIST succeeds while
+// the type still can't be read.
+func TestOneWait_ANamespaceSaysNothingAboutAnother(t *testing.T) {
+	r := newOneWaitRig(t, 500, 500)
+	r.inNamespace.Store("b", 200)
+	in := func(ns string, ok bool) {
+		t.Helper()
+		_, err := r.readPath(context.Background(), "/apis/"+serve1aAPIVersion+"/namespaces/"+ns+"/"+serve1aGVR.Resource)
+		if (err == nil) != ok {
+			t.Fatalf("SETUP: the read in %s: %v, want success = %v", ns, err, ok)
+		}
+	}
+	in("a", false)
+	in("b", true)
+	in("a", false)
+	r.waited("a fails, b succeeds, a again", 1, 2)
+
+	r.inNamespace.Store("a", 200)
+	in("a", true)
+	r.inNamespace.Store("a", 500)
+	in("a", false)
+	r.waited("a after a success of its own", 2, 3)
+}
+
+// A LIST with a selector may leave out what can't be read.
+func TestOneWait_ASelectorSaysNothingAboutTheType(t *testing.T) {
+	r := newOneWaitRig(t, 500, 500)
+	r.fails()
+	r.liveCode.Store(200)
+	if _, err := r.readPath(context.Background(), serve1aListPath+"?labelSelector=a%3Db"); err != nil {
+		t.Fatalf("SETUP: the read with a selector: %v", err)
+	}
+	r.liveCode.Store(500)
+	r.fails()
+	r.waited("one without a selector, one with, one without", 1, 2)
 }
