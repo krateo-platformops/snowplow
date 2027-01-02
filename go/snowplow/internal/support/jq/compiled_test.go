@@ -254,6 +254,8 @@ func TestCompileCache_ErrorsAreFreshEveryTime(t *testing.T) {
 // TestCompileCache_BuiltinModules — a program that includes or imports a
 // built-in module is cached (the embedded source cannot change) and records no
 // operator file.
+//
+// okf-feature: jq
 func TestCompileCache_BuiltinModules(t *testing.T) {
 	c := newProgramCache(processPrograms.loader)
 	for _, q := range []string{
@@ -285,6 +287,8 @@ func TestCompileCache_BuiltinModules(t *testing.T) {
 // operator module (JQ_MODULES_PATH, a ConfigMap the kubelet updates in place)
 // is reused while the file is byte-identical, compiled again the moment it
 // changes, and fails exactly as a fresh compile once it is gone.
+//
+// okf-feature: jq
 func TestCompileCache_OperatorModuleEditIsSeen(t *testing.T) {
 	dir := t.TempDir()
 	l := newLayeredModuleLoader(builtinModulesFS, builtinRoot, dir)

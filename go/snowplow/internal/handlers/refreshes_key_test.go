@@ -915,6 +915,8 @@ func armedOn(t *testing.T, what string, keys ...string) {
 
 // One stream, many changes of the key: the page hears each, and every change of the content
 // after it, under the name it sent. Only the key of now stays armed.
+//
+// okf-feature: live-refresh
 func TestRefreshesKey_TheStreamFollowsThePart(t *testing.T) {
 	const w = "key-follow"
 	dyn := setupKeys(t, w)
@@ -941,6 +943,8 @@ func TestRefreshesKey_TheStreamFollowsThePart(t *testing.T) {
 }
 
 // Not served, served again, then a change of the content.
+//
+// okf-feature: live-refresh
 func TestRefreshesKey_TheContentOfAPartThatIsBack(t *testing.T) {
 	const w = "key-is-back"
 	dyn := setupKeys(t, w)

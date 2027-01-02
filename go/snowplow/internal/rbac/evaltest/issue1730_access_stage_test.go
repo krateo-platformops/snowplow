@@ -114,6 +114,7 @@ func a1730One(t *testing.T, user string, a templates.AccessSpec) bool {
 	return got[0]
 }
 
+// okf-feature: permissions
 func TestIssue1730_Access_TenantVsAdmin_ClusterAndNamespace(t *testing.T) {
 	newTestWatcher(t, a1730Seed()...)
 	t.Setenv("TEST_MODE", "true")
@@ -275,6 +276,7 @@ func TestIssue1730_Access_ExtrasCannotInjectTheStageName(t *testing.T) {
 	}
 }
 
+// okf-feature: permissions
 func TestIssue1730_Access_EvaluatesAsTheCallerNotTheServiceAccount(t *testing.T) {
 	newTestWatcher(t, a1730Seed()...)
 	t.Setenv("TEST_MODE", "true")

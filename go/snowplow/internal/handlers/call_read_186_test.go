@@ -168,6 +168,8 @@ const nsPath = "/call?apiVersion=v1&resource=configmaps&namespace=default&name=c
 // fail). The write-capable Call() handler POSTs the body to the apiserver: the
 // fake dial sees a POST with a non-empty body — a genuine create. This proves
 // the harness CAN observe a create, so the read-only assertion below is real.
+//
+// okf-feature: writes
 func TestCall_WriteControl_IssuesCreate(t *testing.T) {
 	ep, dial, closeFn := fakeAPIServerCtx(t)
 	defer closeFn()

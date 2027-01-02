@@ -141,6 +141,7 @@ func TestMain(m *testing.M) {
 	os.Exit(testenv.Run(m))
 }
 
+// okf-feature: restaction
 func TestRESTAction(t *testing.T) {
 	const keyID = "test-kid"
 

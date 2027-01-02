@@ -225,6 +225,8 @@ func iterResolveCtx() context.Context {
 //
 // RED on HEAD: today item 3's 500 cancels gctx and resolve.go:896 returns the
 // truncated dict — items 4,5 never merge AND the downstream stage is absent.
+//
+// okf-feature: restaction
 func TestResolve_IteratorContinuesPastItemError(t *testing.T) {
 	iterFailFastRetries(t)
 	t.Setenv("RESOLVER_ITER_PARALLELISM", "1")
@@ -294,6 +296,8 @@ func TestResolve_IteratorContinuesPastItemError(t *testing.T) {
 // continue path runs every item) — the ONLY thing under test is W-A: BOTH
 // errors must land in the accumulating slice (len 2). RED on HEAD: the shared
 // errorKey is last-wins, so only ONE error survives.
+//
+// okf-feature: restaction
 func TestResolve_MultipleItemErrorsAllRecorded(t *testing.T) {
 	iterFailFastRetries(t)
 	t.Setenv("RESOLVER_ITER_PARALLELISM", "1")

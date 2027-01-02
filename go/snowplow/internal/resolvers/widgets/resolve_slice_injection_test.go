@@ -17,6 +17,8 @@ import (
 // TestInjectSlice_AddsTripleWhenPaginated covers AC-H7.1 (injection
 // site) and AC-H7.2 (re-uses computed triple shape per
 // api/resolve.go:211-215).
+//
+// okf-feature: paging
 func TestInjectSlice_AddsTripleWhenPaginated(t *testing.T) {
 	ds := map[string]any{
 		"list": []any{},
@@ -33,6 +35,8 @@ func TestInjectSlice_AddsTripleWhenPaginated(t *testing.T) {
 
 // TestInjectSlice_ComputesOffsetCorrectlyOnPageN — exercise non-zero
 // offset shape (page 3, perPage 50 → offset 100).
+//
+// okf-feature: paging
 func TestInjectSlice_ComputesOffsetCorrectlyOnPageN(t *testing.T) {
 	ds := map[string]any{
 		"list": []any{},
@@ -158,6 +162,8 @@ const dashboardTableSliceExpression = `${
 // This is the load-bearing falsifier — if it passes, the production
 // HG-1 (admin Dashboard cold ≤ 1.0s median) is structurally guaranteed:
 // the resolver never materialises 48,999 rows downstream of jq.
+//
+// okf-feature: paging
 func TestDashboardTable_ColdPath_Slices_To_50(t *testing.T) {
 	const N = 48_999
 	const perPage = 50

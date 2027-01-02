@@ -99,6 +99,7 @@ func baseWidget() *unstructured.Unstructured {
 // M20(a): an apiRef error sets status.error and Resolve returns that same error.
 // ---------------------------------------------------------------------------
 
+// okf-feature: widgets
 func TestResolve_ApiRefError_SetsStatusErrorAndReturns(t *testing.T) {
 	sentinel := errors.New("apiref boom: forbidden")
 	// apiRef fails BEFORE ds is produced.
@@ -205,6 +206,8 @@ func TestResolve_ValidateHopError_KeepsItsStatus(t *testing.T) {
 // TestResolve_ValidateOK_ReturnsNilNoStatusError — the happy path: validate
 // passes ⇒ no error, no status.error, status.widgetData present. Guards that
 // the 400 wrap is truly gated on the validate error (not always emitted).
+//
+// okf-feature: widgets
 func TestResolve_ValidateOK_ReturnsNilNoStatusError(t *testing.T) {
 	stubApiRef(t, map[string]any{}, nil)
 	stubValidate(t, nil)
@@ -367,6 +370,8 @@ func TestResolveWidgetData_MalformedTemplate_FailsSoftToStatic(t *testing.T) {
 // with a WELL-FORMED widgetDataTemplate, resolveWidgetData DOES run the jq
 // against ds and folds the derived value into the static src. Guards that the
 // fail-soft above is truly gated on the read error, not always short-circuiting.
+//
+// okf-feature: widgets
 func TestResolveWidgetData_WellFormedTemplate_BuildsFromDs(t *testing.T) {
 	w := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "widgets.templates.krateo.io/v1beta1",

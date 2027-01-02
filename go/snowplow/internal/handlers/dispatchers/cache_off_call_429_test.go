@@ -49,6 +49,7 @@ func c429Serve(t *testing.T, serve func(*httptest.ResponseRecorder)) *httptest.R
 	return rec
 }
 
+// okf-feature: cache
 func TestCacheOff429_RESTActionCall_ServesFreshBody(t *testing.T) {
 	c429CacheOff(t)
 	resolves := 0
@@ -71,6 +72,7 @@ func TestCacheOff429_RESTActionCall_ServesFreshBody(t *testing.T) {
 	}
 }
 
+// okf-feature: cache
 func TestCacheOff429_WidgetCall_ServesFreshBody(t *testing.T) {
 	c429CacheOff(t)
 	resolves := 0

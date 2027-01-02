@@ -6,6 +6,7 @@ import "testing"
 // would hide: a nine-order-of-magnitude case error, a fabricated zero, and a
 // verdict that grades the wrong end of the scale as bad.
 
+// okf-feature: jq
 func TestQuantityCPUSuffixes(t *testing.T) {
 	// The forms metrics.k8s.io and the apiserver actually emit, in base units
 	// (cores). The nanocore case is the one that arrives from a live sample.
@@ -29,6 +30,7 @@ func TestQuantityCPUSuffixes(t *testing.T) {
 	}
 }
 
+// okf-feature: jq
 func TestQuantityMemorySuffixes(t *testing.T) {
 	cases := []struct {
 		in   string
@@ -82,6 +84,7 @@ func TestQuantityIsIdempotent(t *testing.T) {
 	}
 }
 
+// okf-feature: jq
 func TestSumQuantities(t *testing.T) {
 	// A pod is several containers; the request you compare against is the sum.
 	got := eval(t, `include "quantity"; sum_quantities`, []any{"100m", "250m", "1"})

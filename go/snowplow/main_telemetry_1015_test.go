@@ -194,6 +194,8 @@ func awaitExport(t *testing.T, c *collector) *collectortracepb.ExportTraceServic
 // MUTATIONS (RED, shown in the PR): mountTelemetryRoute mounts a stand-in that
 // attaches an identity instead of middleware.RefreshAuth (→ 200); the
 // rum.CountAuthFailures wrapper removed (→ the auth counter does not move).
+//
+// okf-feature: telemetry
 func TestS1015_UnauthenticatedIs401(t *testing.T) {
 	c := newCollector(t, nil)
 	defer c.srv.Close()
@@ -356,6 +358,8 @@ func TestS1015_WrongServiceAndUnknownNameDropped(t *testing.T) {
 //
 // MUTATIONS (RED): allowedValue passing any key through; validRoute accepting
 // any value that starts with "/"; tokenShaped always false.
+//
+// okf-feature: telemetry
 func TestS1015_ForwardedPayloadIsAllowlistOnly(t *testing.T) {
 	c := newCollector(t, nil)
 	defer c.srv.Close()

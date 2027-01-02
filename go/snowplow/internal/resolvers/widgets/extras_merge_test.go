@@ -137,6 +137,8 @@ func TestMergeExtras_DeepCopiesValues(t *testing.T) {
 // resolveWidgetData feeds the post-mergeExtras ds straight into
 // widgetdatatemplate.Resolve, so this is the exact production eval path for
 // step 2 over the widgetData path.
+//
+// okf-feature: extras
 func TestExtrasReferenceable_InWidgetDataTemplate(t *testing.T) {
 	// Simulate the resolver: an apiRef-less widget ⇒ ds starts empty, then
 	// extras is merged in. JSON-native extras (count is float64 on the wire).
@@ -230,6 +232,8 @@ func TestExtrasReferenceable_InResourcesRefsTemplate_Iterator(t *testing.T) {
 // TestExtras_ApiRefResultWins_OverExtras_InTemplate — end-to-end precedence
 // through the widgetDataTemplate path: when ds already carries an apiRef key,
 // the template sees the apiRef value, NOT the colliding extras value.
+//
+// okf-feature: extras
 func TestExtras_ApiRefResultWins_OverExtras_InTemplate(t *testing.T) {
 	// ds simulates the apiRef-RA result already holding "tenant".
 	ds := map[string]any{"tenant": "from-apiRef"}

@@ -172,6 +172,8 @@ func TestInspect_UAFVerbVerbatim_FreeFormVerb(t *testing.T) {
 // collection read (`.../pods`, no object name) is authorized by the apiserver
 // under the `list` verb, not `get` (#44 verb fix, design §4). The prior
 // constant `get` here UNDER-GRANTED the collection read.
+//
+// okf-feature: required-permissions
 func TestInspect_NonUAFStage_CollectionVerbList(t *testing.T) {
 	withInspectSARESTConfig(t, fakeDiscoveryServer(t))
 
@@ -262,6 +264,8 @@ func TestInspect_ExtrasIteratorStage_EmitsRowPerNamespace(t *testing.T) {
 // Falsifier #3 — a UAF resourcesFrom yielding N plurals fans out to N rows,
 // each carrying the UAF's verb + group. The resourcesFrom jq reads from the
 // (extras-only) dict here.
+//
+// okf-feature: required-permissions
 func TestInspect_UAFResourcesFrom_FanOut(t *testing.T) {
 	withInspectSARESTConfig(t, fakeDiscoveryServer(t))
 
@@ -481,6 +485,8 @@ func TestInspect_DiscoveryMiss_Unresolved(t *testing.T) {
 // Dedupe + sort — two stages reading the same (group, resource, verb) collapse
 // to one row; two stages reading the same resource under DIFFERENT verbs stay
 // distinct; output is lexicographically sorted.
+//
+// okf-feature: required-permissions
 func TestInspect_DedupeAndSort(t *testing.T) {
 	withInspectSARESTConfig(t, fakeDiscoveryServer(t))
 

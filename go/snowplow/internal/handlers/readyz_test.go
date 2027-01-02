@@ -17,6 +17,8 @@ import (
 // TestReadyz_503BeforePhase1Done is the premature-Ready falsifier: while
 // Phase1Done is false, /readyz MUST return 503. A 200 here is the exact
 // regression the falsifier guards against.
+//
+// okf-feature: prewarm
 func TestReadyz_503BeforePhase1Done(t *testing.T) {
 	cache.ResetPhase1DoneForTest()
 	t.Cleanup(cache.ResetPhase1DoneForTest)
@@ -45,6 +47,8 @@ func TestReadyz_503BeforePhase1Done(t *testing.T) {
 // implicit-off (#57 — prewarm is implicit-on-cache), so main.go calls
 // MarkPhase1Done immediately and /readyz is an immediate-200 no-op from
 // the first probe.
+//
+// okf-feature: prewarm
 func TestReadyz_200AfterPhase1Done(t *testing.T) {
 	cache.ResetPhase1DoneForTest()
 	t.Cleanup(cache.ResetPhase1DoneForTest)

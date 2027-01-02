@@ -101,6 +101,7 @@ func serveKind443(ctx context.Context, h http.Handler, method, target, body stri
 	return rec
 }
 
+// okf-feature: writes
 func TestS443_Kind_DryRun(t *testing.T) {
 	os.Setenv("DEBUG", "0")
 	f := features.New("S443-dry-run").

@@ -99,6 +99,8 @@ func okGet(name, namespace string) func(context.Context, templatesv1.ObjectRefer
 // reports an unresolvable stage, the handler MUST 422 (never 200) and the JSON
 // body MUST name that stage with its reason token and message, and carry the
 // rows that did enumerate (#1619).
+//
+// okf-feature: required-permissions
 func TestRBAC_Body_Unresolvable422NamesStage(t *testing.T) {
 	withRBACSeams(t,
 		okGet("foo", "krateo-system"),
@@ -239,6 +241,8 @@ func TestRBAC_Body_AllExternalReadSetEmptyArray(t *testing.T) {
 // and the read-set the inspect pass produced, verbatim, in the body's readSet.
 // (The dedupe+sort is the inspect pass's contract; the handler passes it through
 // unchanged — this arm proves the pass-through + the identity echo.)
+//
+// okf-feature: required-permissions
 func TestRBAC_Body_Valid200SortedDeduped(t *testing.T) {
 	want := []api.Resource{
 		{Group: "", Version: "v1", Resource: "configmaps", Namespace: "krateo-system", Verb: "get"},

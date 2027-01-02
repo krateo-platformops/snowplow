@@ -112,6 +112,7 @@ func signInRoutes(t *testing.T) *specRouteRecorder {
 	return r
 }
 
+// okf-feature: sign-in
 func TestSignInAllRoutes_EveryRoute(t *testing.T) {
 	r := signInRoutes(t)
 	if len(r.patterns) < len(debugRoutePatterns)+len(noStoreRoutes) {
@@ -144,6 +145,7 @@ func TestSignInAllRoutes_GoesRed(t *testing.T) {
 	}
 }
 
+// okf-feature: sign-in
 func TestSignInAllRoutes_WhatSignedInPeopleGet(t *testing.T) {
 	cache.ResetPluralsStoreForTest()
 	t.Cleanup(cache.ResetPluralsStoreForTest)

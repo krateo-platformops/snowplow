@@ -42,6 +42,7 @@ const (
 		`validation failure: service-descriptor-v7a: k must match ^[a-z]+$","field":"data.k"}]},"code":422}`
 )
 
+// okf-feature: writes
 func TestCallDryRun_AdmissionDenialPassesThroughVerbatim(t *testing.T) {
 	cases := []struct {
 		name       string
