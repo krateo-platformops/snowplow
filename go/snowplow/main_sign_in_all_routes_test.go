@@ -158,7 +158,7 @@ func TestSignInAllRoutes_WhatSignedInPeopleGet(t *testing.T) {
 		{"/api-info/names?apiVersion=v1&kind=Gizmo", `"NotFound"`, http.StatusNotFound}, // the kind is not served
 		{"/api-info/names?kind=ConfigMap", "missing 'apiVersion'", http.StatusBadRequest},
 		{"/capabilities", `"call.dryRun"`, http.StatusOK},
-		{"/swagger/index.html", "swagger-ui", http.StatusOK},
+		{"/swagger/index.html", `"NotFound"`, http.StatusNotFound},
 		{"/swagger/doc.json", `"/call"`, http.StatusOK}, // the spec itself
 	} {
 		out := send("", http.MethodGet, c.target, "")

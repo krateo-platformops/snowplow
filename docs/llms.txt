@@ -50,9 +50,9 @@ go/snowplow/docs/howto-frontend-source-declared-pagination.md: status.resourcesR
 go/snowplow/docs/howto-frontend-widget-dependency-status.md: a widget's failed dependency answers 424, not 404
 go/snowplow/docs/howto-frontend-widget-stage-outcomes.md: the X-Snowplow-Stage-Outcomes header names a widget's incomplete stages
 go/snowplow/docs/first-login-lane-1646.md: how a new identity's first page is built, and how a /call joins a build in flight
-go/snowplow/docs/swagger.json: the authoritative OpenAPI spec (served at GET /swagger/)
+go/snowplow/docs/swagger.json: the authoritative OpenAPI spec (served at GET /swagger/doc.json, without a page that shows it)
 go/snowplow/docs/swagger.yaml: the same spec in YAML
-go/snowplow/docs/openapi.go: serves swagger.json as it is
+go/snowplow/docs/openapi.go: serves swagger.json as it is, and nothing else under /swagger/
 go/snowplow/docs/log.d/: history fragments, one file per entry
 go/snowplow/CONTRIBUTING.md: build / test traps / release / invariants
 # Archive (frontmatter tags: [archive]; point-in-time historical record from old SHAs/versions — NOT current truth; never ground answers in these without re-verifying against the code):

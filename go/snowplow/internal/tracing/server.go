@@ -22,7 +22,7 @@ import (
 //   - http.route: the TEMPLATED route, i.e. the path half of the registered
 //     ServeMux pattern ("GET /call" → "/call"). It is never the raw request
 //     path: a path can carry a name (an unmatched "/call/<name>", a
-//     "/swagger/<name>" asset), a route cannot. A request no pattern serves (a
+//     "/swagger/<name>"), a route cannot. A request no pattern serves (a
 //     404 or 405 from the mux) carries no http.route.
 //   - span name "<METHOD> <route>" ("GET /call", "POST /call/read"), or just
 //     "<METHOD>" when there is no route. This is otelhttp's own semconv

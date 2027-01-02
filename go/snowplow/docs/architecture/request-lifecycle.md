@@ -146,7 +146,8 @@ bytes leave the pod (`widget_content.go`). The shell is never served verbatim.
   dispatching; runs under the SA so it is computable before any binding
   exists.
 - `POST /jq` — a jq evaluation helper (`handlers.JQ()`). It needs a token.
-- `GET /swagger/` — swagger UI and the OpenAPI spec (`/swagger/doc.json`), with
+- `GET /swagger/` — the OpenAPI spec at `/swagger/doc.json`, without a page that
+  shows it, and `404` for every other path under it (`docs.ServeOpenAPI`); with
   a token in the `Authorization` header, like `GET /call`; `GET /debug/vars` → `expvar.Handler()`;
   `GET /debug/pprof/*` registered on this mux directly (the server does not
   use `http.DefaultServeMux`); `GET /debug/servable` and `GET /debug/apistage`

@@ -1,5 +1,5 @@
 #!/bin/bash
-# swag-init.sh: regenerate docs/swagger.json, the OpenAPI spec served at /swagger/, and docs/swagger.yaml
+# swag-init.sh: regenerate docs/swagger.json, the OpenAPI spec served at /swagger/doc.json, and docs/swagger.yaml
 # from the handlers' swag annotations. Commit docs/ with the annotation change.
 #
 # It runs the generation of TestIssue1831_G_CommittedSpecIsAFreshSwagGeneration (main_openapi_1831_test.go)

@@ -67,7 +67,7 @@ import (
 // does not list, each with the reason. Every other served route must be in the
 // spec; an entry here that is not served, or that the spec lists, is an error.
 var specExcludedRoutes = map[string]string{
-	"GET /swagger/": "the spec itself and its UI (http-swagger), not an API",
+	"GET /swagger/": "the spec itself, not an API",
 	// The two Go runtime surfaces under /debug. Their formats are Go's own
 	// (net/http/pprof, expvar), not snowplow's; they sit behind the same
 	// RefreshAuth + DebugAuthz gate as the /debug routes the spec lists.

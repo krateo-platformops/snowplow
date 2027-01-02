@@ -87,9 +87,9 @@ and don't trust `main` for a deployed older version.
 - [docs/index.md](../../../docs/index.md): the root doc bundle (Krateo Documentation Standard) —
   deployment, configuration, API contract, examples, release runbook.
 - [CONTRIBUTING.md](../CONTRIBUTING.md): build / test (the rbac TestMain trap) / release / invariants.
-- [docs/swagger.json](swagger.json): the OpenAPI spec, served at `GET /swagger/`.
+- [docs/swagger.json](swagger.json): the OpenAPI spec, served at `GET /swagger/doc.json`, without a page that shows it.
 - [docs/swagger.yaml](swagger.yaml): the same spec in YAML.
-- [docs/openapi.go](openapi.go): serves `swagger.json` as it is.
+- [docs/openapi.go](openapi.go): serves `swagger.json` as it is, and nothing else under `/swagger/`.
 - [docs/log.d/](log.d/): history fragments, one file per entry.
 - `apis/templates/` — the `RESTAction` / `Widget` Go types (source of truth for CRD fields).
 

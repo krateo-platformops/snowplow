@@ -82,7 +82,7 @@ switches the public identity on, `GET /call`.
 | `GET /capabilities` | Names the optional features this version has. It requires a sign-in, like `GET /call` ([capability discovery](../go/snowplow/docs/howto-frontend-call-dryrun-raw.md)). |
 | `POST /telemetry/v1/traces` | Takes browser spans from the portal and forwards them to the trace collector ([rum-ingest.md](../go/snowplow/howto/rum-ingest.md)). |
 | `GET /health`, `GET /readyz` | Liveness (always 200 once serving) / readiness (200 on prewarm-complete). |
-| `GET /swagger/` | The OpenAPI UI + spec (`/swagger/doc.json`). It requires a sign-in in the `Authorization` header, like `GET /call`, so a browser can't open it by its address alone: `curl -H "Authorization: Bearer $TOKEN" …/swagger/doc.json`. |
+| `GET /swagger/doc.json` | The OpenAPI document. It requires a sign-in in the `Authorization` header, like `GET /call`. Snowplow serves the document only, without a page that shows it: download it with your token, `curl -H "Authorization: Bearer $TOKEN" -o snowplow-openapi.json …/swagger/doc.json`, and open the file in any OpenAPI viewer. Every other path under `/swagger/` is a `404`. |
 | `GET /debug/vars`, `/debug/pprof/*`, `/debug/servable`, `/debug/apistage`, `/debug/refreshes`, `/debug/reconcile`, `/debug/harvest`, `/debug/store`, `/debug/deps`, `GET`/`POST /debug/shadow-parity` | Operator diagnostics ([observability](../go/snowplow/docs/architecture/observability.md)). Every route needs a JWT **and** the RBAC grant `nonResourceURLs: ["/debug/*"]` (verb `get`; `post` for the POST). Without the grant the answer is `403` (#1362). |
 
 ### Paging

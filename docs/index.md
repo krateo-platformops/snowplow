@@ -89,3 +89,4 @@ current truth. The code and the deep dives above always win.
 
 **API spec** — [swagger.json](../go/snowplow/docs/swagger.json) /
 [swagger.yaml](../go/snowplow/docs/swagger.yaml), served live at `GET /swagger/doc.json` to a request with a token.
+Snowplow has no page that shows it: open the file in any OpenAPI viewer.
