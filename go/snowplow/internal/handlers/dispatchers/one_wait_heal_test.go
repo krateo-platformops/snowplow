@@ -51,6 +51,7 @@ func (o *oneWaitEngine) start(env *h643Env) {
 		}
 		cache.ResetGVRDiscoveredHooksForTest()
 		cache.ResetRBACShiftHooksForTest()
+		cache.SetUnreadableTypeWatchedHook(nil)
 		prewarmEngineInstance = nil
 		prewarmEngineOnce = sync.Once{}
 	})

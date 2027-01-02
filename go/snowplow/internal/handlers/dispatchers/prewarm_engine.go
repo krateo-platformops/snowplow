@@ -402,6 +402,8 @@ type prewarmEngine struct {
 	// walkAgain: the next boot pass walks, also if it is the rest of one that was cut
 	// (onUnreadableTypeWatched).
 	walkAgain atomic.Bool
+	// walkCuts: how many such walks in a row the budget has cut (settleOwedWalk).
+	walkCuts atomic.Int32
 }
 
 var (
@@ -780,6 +782,7 @@ func (e *prewarmEngine) processScope(ctx context.Context, s prewarmScope) {
 			slog.Int("resume_records", e.passDoneSetFor(s.key()).len()),
 		)
 	}
+	walkOwed := false
 	if s.kind == scopeKindBoot {
 		// #135 F4b Lever B — carry the workqueue's per-item requeue count onto the
 		// boot scope ctx so rePrewarmBootScoped can distinguish pass 0
@@ -789,13 +792,17 @@ func (e *prewarmEngine) processScope(ctx context.Context, s prewarmScope) {
 		// success (:637) + the config-vars-redrive Forget (phase1_configvars_watch.go)
 		// reset it to 0 so a genuine topology change re-walks. Boot scope ONLY.
 		attempt := e.queue.NumRequeues(s)
-		if e.walkAgain.Swap(false) {
+		walkOwed = e.walkAgain.Swap(false)
+		if walkOwed {
 			attempt = 0
 		}
 		scopeCtx = cache.WithBootResumeAttempt(scopeCtx, attempt)
 	}
 	passStart := time.Now()
 	err := e.scopeHandler(scopeCtx, s)
+	if walkOwed {
+		e.settleOwedWalk(err != nil && !passStats.walked.Load(), scopeCtx.Err() != nil)
+	}
 	scopeCancel()
 	passElapsed := time.Since(passStart)
 	e.processedTotal.Add(1)
@@ -891,6 +898,24 @@ func (e *prewarmEngine) processScope(ctx context.Context, s prewarmScope) {
 	if e.scopeDone != nil {
 		e.scopeDone(s, err)
 	}
+}
+
+// settleOwedWalk is the end of a pass that took walkAgain. unfinished: it failed before its
+// walk was over, so what the walk was for is not found yet, and the next pass, which would
+// reuse what was found before, walks instead. If the roots can't be read, that costs
+// nothing, and the queue's backoff spaces the passes. A walk that the budget cuts costs the
+// whole pass: after bootMaxNoProgressPasses of them in a row the next pass prepares what is
+// known, or a walk that never fits would keep everything else from being prepared.
+func (e *prewarmEngine) settleOwedWalk(unfinished, cut bool) {
+	if !unfinished {
+		e.walkCuts.Store(0)
+		return
+	}
+	if cut && e.walkCuts.Add(1) >= bootMaxNoProgressPasses {
+		e.walkCuts.Store(0)
+		return
+	}
+	e.walkAgain.Store(true)
 }
 
 // yieldToCustomer parks the worker while any customer /call is in flight,

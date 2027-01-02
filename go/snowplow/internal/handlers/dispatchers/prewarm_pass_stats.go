@@ -76,6 +76,9 @@ type prewarmPassStats struct {
 	// does not read as "planned 0, done 0, complete" by accident of zero values.
 	plannedSet atomic.Bool
 
+	// walked: the pass has walked, to the end of its roots (rePrewarmBootScoped).
+	walked atomic.Bool
+
 	// The units of this pass that really resolved (a skip never reaches the
 	// resolve), and their summed wall cost, split widget / RESTAction — the
 	// same measurement measuredSeedUnit feeds the process-wide t_unit means,
@@ -84,6 +87,12 @@ type prewarmPassStats struct {
 	resolvedWidgetNs    atomic.Int64
 	resolvedRAUnits     atomic.Int64
 	resolvedRANs        atomic.Int64
+}
+
+func (p *prewarmPassStats) noteWalked() {
+	if p != nil {
+		p.walked.Store(true)
+	}
 }
 
 func (p *prewarmPassStats) addResolved(isWidget bool, d time.Duration) {

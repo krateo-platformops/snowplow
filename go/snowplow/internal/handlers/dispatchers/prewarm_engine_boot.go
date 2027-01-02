@@ -148,6 +148,8 @@ func registerEngineGVRDiscoveredHook(e *prewarmEngine) {
 // the pass that waits in the queue; one that comes back while a pass runs gets one more,
 // since the running one may have read the type before. walkAgain: that next pass can be
 // the rest of a cut one, which would reuse what was found before.
+// A pass that does not get to the end of that walk leaves it to the next one
+// (settleOwedWalk).
 //
 // It does not block: the goroutine of the type's event calls it.
 func (e *prewarmEngine) onUnreadableTypeWatched(gvr schema.GroupVersionResource) {
@@ -519,6 +521,9 @@ func rePrewarmBootScoped(ctx context.Context, deps rePrewarmDeps, mode seedScope
 			continue
 		}
 		rewalked++
+	}
+	if doWalk && ctx.Err() == nil {
+		prewarmPassStatsFromContext(ctx).noteWalked()
 	}
 
 	// 1.12.7 / #220 — same observation for the engine re-walk, classified into

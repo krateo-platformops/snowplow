@@ -17,6 +17,7 @@ The start is shorter now, so it can be over before a type that fails for a minut
 - A type that no prepared page reads never gets the note, so it queues nothing.
 - Until the pass is over, whoever opens such a page waits for it to be computed.
 - The pass doesn't prepare the later pages of a long list. Those are computed when somebody opens them.
-- It is one pass per type: if the type fails again after that, the next pass is the usual one.
+- It is one pass each time the type is registered: if the type fails again after that, the next pass is the usual one. A LIST that fails only after the type is watched may queue one more.
+- If that pass can't read the navigation roots or runs out of time while it walks, the next one walks again. After two walks in a row that ran out of time, the next pass prepares the pages that are known.
 
 `snowplow_internal_dispatch_informer_serve_miss_total` has a new reason, `wait_skipped`: a read that didn't wait because of the note. `sync_timeout` no longer counts those. It counts the waits that ended without the informer and without a refusal of its LIST, also when the caller left. The log line `prewarm.engine.unreadable_type_watched` names the type that queued a pass.

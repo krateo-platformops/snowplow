@@ -102,3 +102,66 @@ func TestOneWaitNote_ANewCopyKeepsThatThereWasOne(t *testing.T) {
 		t.Fatalf("RED: the new copy made the type servable: %d passes asked for, want 1", n)
 	}
 }
+
+// The live LIST can take longer than the informer's: it fails when the event is over.
+func TestOneWaitNote_AListThatFailsAfterTheEvent(t *testing.T) {
+	defer withCleanDepWatch(t)()
+	f := newFix1787(t)
+	asked := oneWaitAsked(t)
+	release := f.hold(t, 1)
+	f.register(t)
+	note := f.rw.UnreadableNoteFor(f.gvr)
+	release()
+	f.rw.WaitTypesWatchedForTest(t, f.gvr)
+	if n := asked.Load(); n != 0 {
+		t.Fatalf("SETUP: %d passes asked for without a note", n)
+	}
+	note.Set("")
+	if n := asked.Load(); n != 1 {
+		t.Fatalf("RED: the LIST failed after the event: %d passes asked for, want 1", n)
+	}
+	// A read of the pass that was asked for: if it failed and asked again, that would never end.
+	f.rw.UnreadableNoteFor(f.gvr).Set("")
+	if n := asked.Load(); n != 1 {
+		t.Fatalf("RED: a read that began after the event failed: %d passes asked for in all, want 1", n)
+	}
+}
+
+// The same with a new copy in between: the note is the old one's.
+func TestOneWaitNote_AListThatFailsAfterASwap(t *testing.T) {
+	defer withCleanDepWatch(t)()
+	gvr := swapGVR(t)
+	f := newSwapFix(t, gvr, objs(gvr, 2))
+	asked := oneWaitAsked(t)
+	notServable := func() { // and never was
+		f.rw.mu.Lock()
+		delete(f.rw.typeWatched, gvr)
+		f.rw.mu.Unlock()
+		f.rw.FireWatchError(gvr)
+	}
+	swap := func(n uint64, rv string) {
+		f.clusterSet(swapObj(gvr, "o01", rv, "v"+rv))
+		f.request(reasonDivergence, swapKey("o01"))
+		f.awaitSwaps(n)
+		f.rw.WaitTypesWatchedForTest(t, gvr)
+	}
+	notServable()
+	note := f.rw.UnreadableNoteFor(gvr)
+	swap(1, "2")
+	if n := asked.Load(); n != 0 {
+		t.Fatalf("SETUP: %d passes asked for without a note", n)
+	}
+	notServable()
+	note.Set("") // after the swap, before the event
+	if n := asked.Load(); n != 0 {
+		t.Fatalf("RED: %d passes asked for before the type is watched, want 0", n)
+	}
+	swap(2, "3")
+	if n := asked.Load(); n != 1 {
+		t.Fatalf("RED: the LIST failed between the swap and the event: %d passes asked for, want 1", n)
+	}
+	note.Set("") // after the swap and the event
+	if n := asked.Load(); n != 2 {
+		t.Fatalf("RED: the LIST failed after the swap and the event: %d passes asked for in all, want 2", n)
+	}
+}
