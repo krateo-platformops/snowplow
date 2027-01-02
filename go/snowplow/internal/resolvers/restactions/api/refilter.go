@@ -185,7 +185,8 @@ const uafResourcesUnresolvedMsg = "userAccessFilter: resourcesFrom did not resol
 // subset.
 //
 // Shape detection: dict[apiCall.Name] is either:
-//   - map[string]any with an "items" slice (typical K8s list response);
+//   - map[string]any: a Kubernetes LIST, judged entry by entry, or one
+//     object, judged as a whole (listEntries);
 //   - []any (rare; some endpoints flatten the list).
 //
 // Other shapes are passed through unchanged with a WARN (we cannot
@@ -293,14 +294,12 @@ func applyUserAccessFilter(ctx context.Context, dict map[string]any, apiCall *te
 
 	switch v := raw.(type) {
 	case map[string]any:
-		// Typical K8s list shape: {"items": [...]}
-		itemsRaw, hasItems := v["items"]
-		if !hasItems {
-			// Some endpoints return a single object without an "items"
-			// wrapper (cluster-scoped GET-by-name). Treat the whole
-			// map as the single object. #121 1b — compile the
-			// NamespaceFrom expression once (single item, but shares the
-			// hoisted signature). #123 — compile NameFrom too.
+		items, isList := listEntries(v)
+		if !isList {
+			// One object, e.g. a GET by name: it is judged as a whole.
+			// #121 1b — compile the NamespaceFrom expression once (single
+			// item, but shares the hoisted signature). #123 — compile
+			// NameFrom too.
 			nsExpr, nsCode := compileNamespaceFrom(uaf)
 			nameExpr, nameCode := compileNameFrom(uaf)
 			permitted := evalSingle(ctx, log, user.Username, user.Groups, uaf, resources, v, nsExpr, nsCode, nameExpr, nameCode)
@@ -313,14 +312,8 @@ func applyUserAccessFilter(ctx context.Context, dict map[string]any, apiCall *te
 			}
 			return res
 		}
-		items, ok := itemsRaw.([]any)
-		if !ok {
-			log.Log(ctx, FailureLogLevel(ctx, slog.LevelWarn, "uaf.shape\x00"+apiCall.Name, fmt.Sprintf("items:%T", itemsRaw)),
-				"userAccessFilter: items is not a slice; passing through unchanged",
-				slog.String("api", apiCall.Name),
-				slog.Any("items_type", fmt.Sprintf("%T", itemsRaw)),
-			)
-			return res
+		if v["items"] == nil {
+			return res // an empty list
 		}
 		kept, dropped, calls := refilterSlice(ctx, log, user.Username, user.Groups, uaf, resources, items)
 		v["items"] = kept
@@ -344,6 +337,27 @@ func applyUserAccessFilter(ctx context.Context, dict map[string]any, apiCall *te
 	}
 
 	return res
+}
+
+// listEntries returns the entries of answer if it is a Kubernetes LIST. The
+// shape decides: `items` is an array (or null, an empty list), and the metadata
+// has no name. A LIST has ListMeta, which knows no name; every object has one.
+// isList is false for anything else: it is one object.
+func listEntries(answer map[string]any) (entries []any, isList bool) {
+	if metadata, ok := answer["metadata"].(map[string]any); ok {
+		if name, _ := metadata["name"].(string); name != "" {
+			return nil, false
+		}
+	}
+	items, ok := answer["items"]
+	if !ok {
+		return nil, false
+	}
+	if items == nil {
+		return nil, true
+	}
+	entries, isList = items.([]any)
+	return entries, isList
 }
 
 // refilterSlice walks items[] and returns (kept, droppedCount, calls).
@@ -1108,11 +1122,11 @@ func applyUserAccessFilterOnPig(ctx context.Context, pig map[string]any, dict ma
 
 	switch v := raw.(type) {
 	case map[string]any:
-		itemsRaw, hasItems := v["items"]
-		if !hasItems {
-			// Single-object shape (GET-by-name). #121 1b — compile the
-			// NamespaceFrom expression once (shares the hoisted signature).
-			// #123 — compile NameFrom too.
+		items, isList := listEntries(v)
+		if !isList {
+			// One object, e.g. a GET by name: it is judged as a whole.
+			// #121 1b — compile the NamespaceFrom expression once (shares
+			// the hoisted signature). #123 — compile NameFrom too.
 			nsExpr, nsCode := compileNamespaceFrom(uaf)
 			nameExpr, nameCode := compileNameFrom(uaf)
 			permitted := evalSingle(ctx, log, user.Username, user.Groups, uaf, resources, v, nsExpr, nsCode, nameExpr, nameCode)
@@ -1126,14 +1140,8 @@ func applyUserAccessFilterOnPig(ctx context.Context, pig map[string]any, dict ma
 			res.CutShort = uafCutShort(ctx, res.Dropped)
 			return res
 		}
-		items, ok := itemsRaw.([]any)
-		if !ok {
-			log.Log(ctx, FailureLogLevel(ctx, slog.LevelWarn, "uaf.shape\x00"+stageName, fmt.Sprintf("items:%T", itemsRaw)),
-				"userAccessFilter: items is not a slice; passing through unchanged",
-				slog.String("api", stageName),
-				slog.Any("items_type", fmt.Sprintf("%T", itemsRaw)),
-			)
-			return res
+		if v["items"] == nil {
+			return res // an empty list
 		}
 		kept, dropped, calls := refilterSlice(ctx, log, user.Username, user.Groups, uaf, resources, items)
 		v["items"] = kept
