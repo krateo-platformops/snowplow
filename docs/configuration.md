@@ -79,6 +79,7 @@ A `checksum/configmap` pod annotation rolls the Deployment when the ConfigMap ch
 | `startupProbe` / `livenessProbe` | `/health`, widened thresholds | `/health` binds early and never gates prewarm; liveness must not kill a warming pod. |
 | `readinessProbe` | `/readyz` | Flips 503→200 on **prewarm-complete**, not mere informer sync. |
 | `ingress` | `enabled: false` | Standard chart ingress if you need it. |
+| `cors.allowedOrigins` | `["*"]` | The origins whose pages may read the answers in a browser. See [The allowed origins](#the-allowed-origins). |
 | `jwt.jwksUrl` | `""` (derives from `URL_AUTHN`) | Where the RS256 verification keys come from. Empty derives `<URL_AUTHN>/.well-known/jwks.json` — one URL to get wrong, not two. Set only to point at a different authn. |
 | `jwt.cacheTTL` | `5m` | How long a fetched key set is served before refresh. Signing keys rotate rarely, so this keeps authn off the hot path of every validation. |
 | `jwt.minRefreshInterval` | `30s` | Floor between two JWKS fetches. Throttles the refetch an unrecognised `kid` triggers, so tokens naming a key authn never published cannot become one fetch per request. |
@@ -111,6 +112,7 @@ A `checksum/configmap` pod annotation rolls the Deployment when the ConfigMap ch
 | `OTEL_LOGS_ENABLED` | `"false"` | OTLP log export (audit events). Off by default. The node's collector stores audit records sent over OTLP logs from otel-collector-daemonset 0.1.13 on, by default. With an older chart, leave the export off. Snowplow's ordinary log lines are not part of it: they stay stdout → filelog; since 1.12.4 every `*Context` record carries a top-level `trace_id` (the OTel id — distinct from the pre-existing `traceId` shortid). |
 | `URL_AUTHN` / `URL_SELF` | authn / snowplow in-cluster service URLs | The prewarm-seed loopback-auth pair: exchange the projected SA token at authn, append the JWT only on exact-`URL_SELF` loopback calls. |
 | `TARGET_TOKENS` (chart value `targetTokens`) | unset (`[]`) | The services that get a token made out to them from a stage with `exportJwt: true`: a list of `address` and `audience`. See [target-tokens.md](../go/snowplow/howto/target-tokens.md). |
+| `CORS_ALLOWED_ORIGINS` (chart value `cors.allowedOrigins`) | `"*"` | The same list, separated by commas. Spaces around a comma don't count; unset or empty is `*`. `env.CORS_ALLOWED_ORIGINS` is refused by the chart. |
 | `SERVICEACCOUNT_TOKEN_PATH` | `/var/run/secrets/krateo.io/serviceaccount/token` | Where the projected (audience=`authn`) token is mounted. |
 | `JQ_MODULES_PATH` | `/jq-modules` | Custom jq modules, mounted from the chart's `jq-custom-modules` ConfigMap. |
 | `BLIZZARD` | `"false"` | Extra-verbose output dump (`main.go` `-blizzard` flag). |
@@ -122,6 +124,43 @@ each knob does at scale (sizing, probe philosophy, incident table) read
 [operating.md](../go/snowplow/howto/operating.md), and for the per-subsystem semantics
 the deep dives under
 [`go/snowplow/docs/architecture/`](../go/snowplow/docs/architecture/).
+
+## The allowed origins
+
+A browser lets a page read an answer from another origin (scheme, host and port) only if the answer allows it. By default
+snowplow allows every origin, but not together with the person's cookies. With `cors.allowedOrigins` only the pages of
+the listed origins can read the answers:
+
+```yaml
+cors:
+  allowedOrigins:
+    - https://portal.example.com
+    - https://portal.example.com:8443
+```
+
+Write each origin as a browser sends it:
+
+- `http://` or `https://` and the host, in lower case; an IP address in its usual short form, an IPv6 address in
+  brackets (`http://[::1]:3000`), and a name with other letters in its `xn--` form;
+- the port only if it isn't the usual one: no `:443` with `https`, no `:80` with `http`;
+- nothing after that: no path, and no `/` at the end;
+- `*` means every origin and can only stand alone. An empty list means the same. There are no patterns such as
+  `https://*.example.com`.
+
+Anything else is refused, with a message that names the entry: when the chart is rendered, and when snowplow starts, which
+then ends with an error.
+
+What a list changes:
+
+- List the portal's own origin if the portal calls snowplow at another address than its own. Pages at the same address as
+  snowplow don't need an entry, and neither does anything that isn't a browser: a request without an `Origin` header is
+  answered as before. snowplow refuses no request because of its origin; the browser keeps the answer from the page.
+- A page of a listed origin can also send the session cookie and read the answer, which a browser doesn't allow with `*`.
+  The routes that take the cookie are `/refreshes`, `/telemetry/v1/traces` and `/debug/*`. This is meant for the portal: list
+  only origins whose pages may see what the person who is signed in may see. Whether the browser sends the cookie at all
+  also depends on the cookie's `SameSite` setting.
+- Every answer has `Vary: Origin`, with or without a list, so a cache between them keeps the answers of different origins
+  apart.
 
 ## The CRDs chart
 

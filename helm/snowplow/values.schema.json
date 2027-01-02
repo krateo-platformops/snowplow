@@ -192,6 +192,22 @@
         }
       }
     },
+    "cors": {
+      "type": "object",
+      "additionalProperties": false,
+      "title": "CORS",
+      "description": "Which pages may read snowplow's answers in a browser.",
+      "properties": {
+        "allowedOrigins": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowed origins",
+          "description": "The origins whose pages may read snowplow's answers in a browser, each as a browser sends it: scheme://host in lower case, :port only if it isn't 443 for https or 80 for http, no / at the end. * on its own, or an empty list: every origin. Anything else is refused when the chart is rendered."
+        }
+      }
+    },
     "podAnnotations": {
       "type": "object",
       "additionalProperties": true,

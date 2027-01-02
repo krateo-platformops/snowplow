@@ -166,7 +166,8 @@ named `<METHOD> <route>`; no-op spans unless tracing is enabled — see
 `session.id`), then **CORS** (`snowplowCORSOptions` in `main.go`: exposes the
 live-refresh signalling headers `X-Snowplow-Refresh-Key` /
 `X-Snowplow-Refresh-Class` + `Link`, and allows the W3C `traceparent` /
-`tracestate` / `baggage` request headers).
+`tracestate` / `baggage` request headers). The origins it
+allows come from `CORS_ALLOWED_ORIGINS` (`cors_origins.go`), by default all.
 
 The `http.Server` uses `WriteTimeout = 300s` (`main.go`). That deadline is
 anchored to request-read time, sized to clear the cache-OFF heavy compute path

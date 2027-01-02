@@ -99,9 +99,11 @@ var (
 // built value per call (no shared package-level struct) keeps the seam free of
 // mutable shared state. The returned options are byte-identical to the previous
 // inline literal.
-func snowplowCORSOptions() cors.Options {
+//
+// origins are corsOrigins' answer; without any, the library lets every origin in.
+func snowplowCORSOptions(origins ...string) cors.Options {
 	return cors.Options{
-		AllowedOrigins: []string{"*"},
+		AllowedOrigins: origins,
 		AllowedMethods: []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
 		AllowedHeaders: []string{
 			"Accept",
@@ -202,8 +204,8 @@ func snowplowCORSOptions() cors.Options {
 //
 // It is a function so the composition the pod serves is the one the tests
 // drive (main_server_spans_test.go).
-func newServerHandler(mux *http.ServeMux) http.Handler {
-	return use.CORS(snowplowCORSOptions())(tracing.NewServerHandler(krateoaudit.RecordedMiddleware(slowcall.Middleware(middleware.Gzip(slowcall.Body(dispatchers.StageOutcomesSpan(mux))))), mux))
+func newServerHandler(mux *http.ServeMux, origins ...string) http.Handler {
+	return use.CORS(snowplowCORSOptions(origins...))(tracing.NewServerHandler(krateoaudit.RecordedMiddleware(slowcall.Middleware(middleware.Gzip(slowcall.Body(dispatchers.StageOutcomesSpan(mux))))), mux))
 }
 
 // newServer is the pod's http.Server. It is a function so the tests drive the
@@ -503,6 +505,8 @@ func main() {
 		"snowplow's own service URL — the self-loopback host for the #57 bearer-append arm (exact scheme+host+port match)")
 	targetTokensSetting := flag.String("target-tokens", env.String("TARGET_TOKENS", ""),
 		`targets that get a token made out to them from a stage with exportJwt: a JSON list of {"address": "<scheme://host:port>", "audience": "<name>"}`)
+	corsSetting := flag.String("cors-allowed-origins", env.String("CORS_ALLOWED_ORIGINS", ""),
+		"comma-separated origins whose pages may read the answers in a browser, each as a browser sends it (https://portal.example.com); empty or *: every origin")
 	// #1334 — opt-in per install, off by default. The chart sets it from the
 	// same value (publicIdentity.enabled) that ships the impersonate grant.
 	publicIdentityOn := flag.Bool("public-identity", env.Bool(envPublicIdentityEnabled, false),
@@ -609,6 +613,12 @@ func main() {
 	if err := checkJWKSRequestTimeout(*jwksTimeout); err != nil {
 		// log-ctx-waiver: boot: process start, before a context exists
 		log.Error("invalid jwks request timeout", redact.UpstreamErr(err))
+		os.Exit(1)
+	}
+	allowedOrigins, originsErr := corsOrigins(*corsSetting)
+	if originsErr != nil {
+		// log-ctx-waiver: boot: process start, before a context exists
+		log.Error("invalid allowed origins (--cors-allowed-origins / CORS_ALLOWED_ORIGINS)", redact.UpstreamErr(originsErr))
 		os.Exit(1)
 	}
 	resolvedJWKSURL := strings.TrimSpace(*jwksURL)
@@ -1608,7 +1618,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), shutdownSignals...)
 	defer stop()
 
-	server := newServer(*port, newServerHandler(mux))
+	server := newServer(*port, newServerHandler(mux, allowedOrigins...))
 
 	// #189 — self-adapt the resolved cache's generation-guard tombstone window to
 	// THIS server's write deadline (the longest an in-flight resolve can run

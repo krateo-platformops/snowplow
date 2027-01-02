@@ -65,6 +65,10 @@ authoritative machine-readable spec is
 `GET /health` and `GET /readyz`, which Kubernetes asks, and, where an install
 switches the public identity on, `GET /call`.
 
+From a page at another address than snowplow's, a browser can read the answers of every route if the page's origin is
+allowed. By default every origin is; the chart value `cors.allowedOrigins` sets a list
+([the allowed origins](./configuration.md#the-allowed-origins)).
+
 | Route | What it does |
 |---|---|
 | `GET /call` | **The content endpoint.** Resolves the referenced `RESTAction` or `Widget` (`apiVersion`, `resource`, `name`, `namespace` query params; optional [`extras`](../go/snowplow/howto/extras.md)) — dispatched, RBAC-gated, cached. |

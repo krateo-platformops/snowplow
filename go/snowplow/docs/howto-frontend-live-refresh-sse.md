@@ -50,7 +50,9 @@ new EventSource(url, { withCredentials: true })   // sends the session cookie
 - The token is **never** put in the URL (it would leak in logs/referrer).
 - A client that opens the stream with `fetch` (§4) sends the cookie with `credentials: 'include'`, or
   `Authorization: Bearer <jwt>` instead.
-- Cross-origin? The snowplow CORS config must allow credentials.
+- Is the page on another origin than snowplow? Then the browser lets it use the cookie only if the install lists the
+  page's origin in the chart value `cors.allowedOrigins` ([the allowed origins](../../../docs/configuration.md#the-allowed-origins)).
+  With the default, `*`, open the stream with `fetch` and the `Authorization` header (§4).
 
 ### 2.3 Arming — send widget **coordinates**, not keys
 `?sub=` is base64 of a JSON **array**, one object per widget you want notified

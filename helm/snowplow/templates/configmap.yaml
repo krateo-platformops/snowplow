@@ -22,6 +22,10 @@ data:
   {{- with .Values.targetTokens }}
   TARGET_TOKENS: {{ toJson . | quote }}
   {{- end }}
+  {{- if hasKey .Values.env "CORS_ALLOWED_ORIGINS" }}
+  {{- fail "env.CORS_ALLOWED_ORIGINS is not a value: set cors.allowedOrigins" }}
+  {{- end }}
+  CORS_ALLOWED_ORIGINS: {{ include "snowplow.corsAllowedOrigins" . | quote }}
   {{- range $key, $value := .Values.env }}
   {{ $key }}: {{ $value | quote }}
   {{- end }}
