@@ -402,8 +402,9 @@ type prewarmEngine struct {
 	// walkAgain: the next boot pass walks, also if it is the rest of one that was cut
 	// (onUnreadableTypeWatched).
 	walkAgain atomic.Bool
-	// walkCuts: how many such walks in a row the budget has cut (settleOwedWalk).
-	walkCuts atomic.Int32
+	// prepareFirst: such a walk was not finished. The next pass prepares what is known
+	// already, and the walk follows after it (settleOwedWalk).
+	prepareFirst atomic.Bool
 }
 
 var (
@@ -782,7 +783,7 @@ func (e *prewarmEngine) processScope(ctx context.Context, s prewarmScope) {
 			slog.Int("resume_records", e.passDoneSetFor(s.key()).len()),
 		)
 	}
-	walkOwed := false
+	walkOwed, walkLeft := false, false
 	if s.kind == scopeKindBoot {
 		// #135 F4b Lever B — carry the workqueue's per-item requeue count onto the
 		// boot scope ctx so rePrewarmBootScoped can distinguish pass 0
@@ -793,7 +794,8 @@ func (e *prewarmEngine) processScope(ctx context.Context, s prewarmScope) {
 		// reset it to 0 so a genuine topology change re-walks. Boot scope ONLY.
 		attempt := e.queue.NumRequeues(s)
 		walkOwed = e.walkAgain.Swap(false)
-		if walkOwed {
+		prepare := e.prepareFirst.Swap(false) && attempt > 0
+		if walkOwed && !prepare {
 			attempt = 0
 		}
 		scopeCtx = cache.WithBootResumeAttempt(scopeCtx, attempt)
@@ -801,7 +803,7 @@ func (e *prewarmEngine) processScope(ctx context.Context, s prewarmScope) {
 	passStart := time.Now()
 	err := e.scopeHandler(scopeCtx, s)
 	if walkOwed {
-		e.settleOwedWalk(err != nil && !passStats.walked.Load(), scopeCtx.Err() != nil)
+		walkLeft = e.settleOwedWalk(passStats.walked.Load(), err)
 	}
 	scopeCancel()
 	passElapsed := time.Since(passStart)
@@ -875,7 +877,14 @@ func (e *prewarmEngine) processScope(ctx context.Context, s prewarmScope) {
 		// Success — reset the item's backoff history (F4-C8: Forget-on-success
 		// so a later transient failure starts from zero backoff, not the tail
 		// of an old streak).
-		e.queue.Forget(s)
+		// Not with a walk left to do: what is known is prepared, and the walk comes after
+		// the next backoff.
+		if walkLeft {
+			e.queue.AddRateLimited(s)
+			e.requeuedTotal.Add(1)
+		} else {
+			e.queue.Forget(s)
+		}
 		// #643 PR-C — a gvr-discovered pass that completed with the epoch
 		// unchanged covered every GVR up to now: drop its resume set. If a GVR
 		// arrived meanwhile, keep it (its records are stale against the new
@@ -900,22 +909,19 @@ func (e *prewarmEngine) processScope(ctx context.Context, s prewarmScope) {
 	}
 }
 
-// settleOwedWalk is the end of a pass that took walkAgain. unfinished: it failed before its
-// walk was over, so what the walk was for is not found yet, and the next pass, which would
-// reuse what was found before, walks instead. If the roots can't be read, that costs
-// nothing, and the queue's backoff spaces the passes. A walk that the budget cuts costs the
-// whole pass: after bootMaxNoProgressPasses of them in a row the next pass prepares what is
-// known, or a walk that never fits would keep everything else from being prepared.
-func (e *prewarmEngine) settleOwedWalk(unfinished, cut bool) {
-	if !unfinished {
-		e.walkCuts.Store(0)
-		return
+// settleOwedWalk is the end of a pass that took walkAgain, and reports whether the walk is
+// still to be done. A walk that was not finished (the roots could not be read, or the
+// budget ended) stays owed, but the next pass prepares what is known already, as it does
+// after any cut pass: unreadable roots or a walk that never fits must not keep the known
+// pages cold. The pass after that one walks. Each of them is queued with the backoff, which
+// grows until the walk is done. Without anything known the next pass walks (bootShouldWalk).
+func (e *prewarmEngine) settleOwedWalk(walked bool, err error) (left bool) {
+	if walked {
+		return false
 	}
-	if cut && e.walkCuts.Add(1) >= bootMaxNoProgressPasses {
-		e.walkCuts.Store(0)
-		return
-	}
+	e.prepareFirst.Store(err != nil)
 	e.walkAgain.Store(true)
+	return true
 }
 
 // yieldToCustomer parks the worker while any customer /call is in flight,

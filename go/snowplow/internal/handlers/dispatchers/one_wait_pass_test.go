@@ -1,7 +1,8 @@
 package dispatchers
 
 // one_wait_pass_test.go: the boot pass that a type asks for when it can be read at last
-// (onUnreadableTypeWatched): how many there are, and that it walks.
+// (onUnreadableTypeWatched): how many there are, and that it walks,
+// in the end also if the walk fails at first.
 
 import (
 	"context"
@@ -85,9 +86,10 @@ type oneWaitWalk struct {
 	seeded map[string]bool
 }
 
-// newOneWaitWalk has walked once and found widget-A. Then the type came back, and there is
-// a widget-B to find.
-func newOneWaitWalk(t *testing.T) *oneWaitWalk {
+// newOneWaitWalk has walked once and found widget-A. Now there is a widget-B to find, and a
+// boot pass is queued: by a type that came back, or, if not comesBack, by anything else. The
+// second is how boot passes went before types that come back asked for one.
+func newOneWaitWalk(t *testing.T, comesBack bool) *oneWaitWalk {
 	t.Helper()
 	deps, walk, _ := leverBRealDeps(t)
 	o := &oneWaitWalk{e: newTestEngine(), walk: walk, seeded: map[string]bool{}}
@@ -109,7 +111,12 @@ func newOneWaitWalk(t *testing.T) *oneWaitWalk {
 		t.Fatalf("SETUP: the first pass must walk and prepare widget-A: %d walks, %v", walk.walkCount(), o.seeded)
 	}
 	walk.setTopology("widget-A", "widget-B")
-	o.e.onUnreadableTypeWatched(oneWaitType("as"))
+	clear(o.seeded)
+	if comesBack {
+		o.e.onUnreadableTypeWatched(oneWaitType("as"))
+	} else {
+		o.e.enqueueScope(prewarmScope{kind: scopeKindBoot})
+	}
 	return o
 }
 
@@ -117,13 +124,16 @@ func (o *oneWaitWalk) pass(t *testing.T) {
 	t.Helper()
 	leverBWaitReady(o.e)
 	if o.e.queue.Len() == 0 {
-		t.Fatal("SETUP: no pass is queued")
+		t.Fatal("RED: no pass is queued")
 	}
 	s, _ := o.e.queue.Get()
 	o.e.processScope(context.Background(), s)
 }
 
-// cutPass is a pass whose budget ends while it walks.
+// noRoots is the navigation roots as long as they can't be read.
+func noRoots(context.Context) ([]navigationRoot, error) { return nil, errors.New("503") }
+
+// cutPass is a pass whose budget ends while it walks. The passes after it can't walk either.
 func (o *oneWaitWalk) cutPass(t *testing.T) {
 	t.Helper()
 	budget := prewarmScopeTimeoutFn
@@ -133,46 +143,92 @@ func (o *oneWaitWalk) cutPass(t *testing.T) {
 		return []navigationRoot{{}}, nil // never walked: the budget is over
 	}
 	o.pass(t)
-	o.roots, prewarmScopeTimeoutFn = nil, budget
+	o.roots, prewarmScopeTimeoutFn = noRoots, budget
 }
 
-func TestOneWaitPass_RootsThatCannotBeReadLeaveTheWalkToTheNext(t *testing.T) {
+// unreadablePass is a pass that can't read the roots. Nor can the passes after it.
+func (o *oneWaitWalk) unreadablePass(t *testing.T) {
+	t.Helper()
+	o.roots = noRoots
+	o.pass(t)
+}
+
+// oneWaitUnfinished: the walk fails several times. What is known is prepared after each
+// failure, as by a boot pass that no type asked for; and when the walk can be done, it is
+// done, once.
+func oneWaitUnfinished(t *testing.T, fail func(*oneWaitWalk, *testing.T)) {
 	engineLatchTestMu.Lock()
 	defer engineLatchTestMu.Unlock()
-	o := newOneWaitWalk(t)
-	o.roots = func(context.Context) ([]navigationRoot, error) { return nil, errors.New("503") }
-	for i := 0; i < 3; i++ {
+	boot := prewarmScope{kind: scopeKindBoot}
+	var before map[string]bool
+	t.Run("a boot pass as before", func(t *testing.T) {
+		o := newOneWaitWalk(t, false)
+		fail(o, t)
 		o.pass(t)
+		before = o.seeded
+		if !before["widget-A"] || o.walk.walkCount() != 1 {
+			t.Fatalf("SETUP: the pass after the failed walk must prepare widget-A without a walk: %v, %d walks", before, o.walk.walkCount())
+		}
+	})
+	t.Run("a type that came back", func(t *testing.T) {
+		o := newOneWaitWalk(t, true)
+		for round := 1; round <= 3; round++ {
+			fail(o, t)
+			pauses := o.e.queue.NumRequeues(boot)
+			clear(o.seeded)
+			o.pass(t)
+			for name := range before {
+				if !o.seeded[name] {
+					t.Fatalf("RED: failed walk %d: the next pass prepared %v, and before it was %v", round, o.seeded, before)
+				}
+			}
+			if n := o.e.queue.NumRequeues(boot); n <= pauses {
+				t.Fatalf("RED: failed walk %d: the pause before the next walk does not grow (%d, then %d)", round, pauses, n)
+			}
+		}
+		o.roots = nil
+		o.pass(t)
+		if n := o.walk.walkCount(); n != 2 || !o.seeded["widget-B"] {
+			t.Fatalf("RED: the walk can be done: %d walks, prepared %v, want 2 and widget-B", n, o.seeded)
+		}
+		if n := o.e.queue.NumRequeues(boot); n != 0 {
+			t.Fatalf("RED: the walk is done, and the pass is queued again (%d)", n)
+		}
+		time.Sleep(200 * time.Millisecond) // longer than any pause so far
+		if n := o.e.queue.Len(); n != 0 {
+			t.Fatalf("RED: the walk is done, and %d passes wait", n)
+		}
+	})
+}
+
+func TestOneWaitPass_RootsThatCannotBeRead(t *testing.T) {
+	oneWaitUnfinished(t, (*oneWaitWalk).unreadablePass)
+}
+
+func TestOneWaitPass_ABudgetThatEndsInTheWalk(t *testing.T) {
+	oneWaitUnfinished(t, (*oneWaitWalk).cutPass)
+}
+
+// Nothing is known yet: every pass walks, as at any start.
+func TestOneWaitPass_WithoutAHarvestEachPassWalks(t *testing.T) {
+	engineLatchTestMu.Lock()
+	defer engineLatchTestMu.Unlock()
+	deps, walk, _ := leverBRealDeps(t)
+	leverBSeedSeams(t, func(context.Context, navWidgetEntry) error { return nil })
+	o := &oneWaitWalk{e: newTestEngine(), walk: walk}
+	t.Cleanup(o.e.queue.ShutDown)
+	deps.lister = func(ctx context.Context) ([]navigationRoot, error) {
+		if o.roots != nil {
+			return o.roots(ctx)
+		}
+		return walk.lister(ctx)
 	}
+	o.e.scopeHandler = makeBootScopeHandler(deps)
+	o.e.onUnreadableTypeWatched(oneWaitType("as"))
+	o.unreadablePass(t)
 	o.roots = nil
 	o.pass(t)
-	if n := o.walk.walkCount(); n != 2 || !o.seeded["widget-B"] {
-		t.Fatalf("RED: the roots can be read again: %d walks, prepared %v, want 2 and widget-B", n, o.seeded)
-	}
-}
-
-func TestOneWaitPass_ABudgetThatEndsInTheWalkLeavesItToTheNext(t *testing.T) {
-	engineLatchTestMu.Lock()
-	defer engineLatchTestMu.Unlock()
-	o := newOneWaitWalk(t)
-	o.cutPass(t)
-	o.pass(t)
-	if n := o.walk.walkCount(); n != 2 || !o.seeded["widget-B"] {
-		t.Fatalf("RED: the pass after the cut walk: %d walks, prepared %v, want 2 and widget-B", n, o.seeded)
-	}
-}
-
-// A walk that never fits into the budget must not keep the known pages from being prepared.
-func TestOneWaitPass_AWalkThatNeverFitsIsGivenUp(t *testing.T) {
-	engineLatchTestMu.Lock()
-	defer engineLatchTestMu.Unlock()
-	o := newOneWaitWalk(t)
-	for i := 0; i < bootMaxNoProgressPasses; i++ {
-		o.cutPass(t)
-	}
-	clear(o.seeded)
-	o.pass(t)
-	if n := o.walk.walkCount(); n != 1 || !o.seeded["widget-A"] {
-		t.Fatalf("RED: the pass after %d cut walks: %d walks, prepared %v, want no new walk and widget-A", bootMaxNoProgressPasses, n, o.seeded)
+	if n, again := walk.walkCount(), o.e.queue.NumRequeues(prewarmScope{kind: scopeKindBoot}); n != 1 || again != 0 {
+		t.Fatalf("RED: the second pass: %d walks, queued again %d times, want 1 and 0", n, again)
 	}
 }

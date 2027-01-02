@@ -148,7 +148,7 @@ func registerEngineGVRDiscoveredHook(e *prewarmEngine) {
 // the pass that waits in the queue; one that comes back while a pass runs gets one more,
 // since the running one may have read the type before. walkAgain: that next pass can be
 // the rest of a cut one, which would reuse what was found before.
-// A pass that does not get to the end of that walk leaves it to the next one
+// A pass that does not get to the end of that walk leaves it to a later one
 // (settleOwedWalk).
 //
 // It does not block: the goroutine of the type's event calls it.
