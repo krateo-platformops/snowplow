@@ -540,7 +540,11 @@ func (w *depWatch) handleDepEvent(k depEventKey) {
 		w.counters.workerPanics.Add(1)
 		// #1882 — the next write of this object marks its answers too, although that
 		// write may change nothing: this one's marks may be missing. The reaper's
-		// heal sees only a panic that came after the bump.
+		// heal sees only a panic that came after the bump. Which versions' OpenAPI
+		// documents it was about is taken already: then it is the whole group's.
+		if installMoved&openAPIMoved != 0 {
+			installMoved |= openAPIGroupMoved
+		}
 		w.noteInstallMoved(k, installMoved)
 		w.q().Forget(k)
 		// log-ctx-waiver: worker: the dep-event worker: a dequeued informer event

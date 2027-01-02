@@ -69,6 +69,8 @@ var (
 	// Alice may list the agents, the servers and the proposals; Dora may not.
 	n1882Alice = ident681{"n1882-alice", []string{"g1882-readers"}}
 	n1882Dora  = ident681{"n1882-dora", []string{"g1882-ui"}}
+	// Nora may get one agent by its name, and read discovery and OpenAPI as every signed-in person may.
+	n1882Nora = ident681{"n1882-nora", []string{"g1882-named"}}
 )
 
 var n1882Kinds = map[schema.GroupVersionResource]string{
@@ -156,7 +158,10 @@ func n1882Setup(t *testing.T) *n1882Env {
 	e.dyn = dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, listKinds,
 		role("r1882-readers", ui, optional, rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: read},
 			rbacv1.PolicyRule{NonResourceURLs: []string{"/apis", "/apis/*"}, Verbs: []string{"get"}}), role("r1882-ui", ui), // #1896
-		bind("b1882-readers", "r1882-readers", "g1882-readers"), bind("b1882-ui", "r1882-ui", "g1882-ui"))
+		bind("b1882-readers", "r1882-readers", "g1882-readers"), bind("b1882-ui", "r1882-ui", "g1882-ui"),
+		role("r1882-named", ui, rbacv1.PolicyRule{APIGroups: []string{n1882Agents.Group}, Resources: []string{n1882Agents.Resource}, ResourceNames: []string{"one"}, Verbs: []string{"get"}},
+			rbacv1.PolicyRule{NonResourceURLs: []string{"/apis", "/apis/*", "/openapi", "/openapi/*"}, Verbs: []string{"get"}}),
+		bind("b1882-named", "r1882-named", "g1882-named"))
 	// The informers' view: a list or watch of a type that is not served is the 404 of the
 	// real API server, never the fake's empty list.
 	e.dyn.PrependReactor("list", "*", func(a k8stesting.Action) (bool, runtime.Object, error) {
@@ -244,7 +249,7 @@ func n1882Setup(t *testing.T) *n1882Env {
 	env.SetTestMode(true)
 	t.Cleanup(func() { env.SetTestMode(prevTM) })
 	e.secrets = map[string]*corev1.Secret{}
-	for _, i := range []ident681{n1882Alice, n1882Dora} {
+	for _, i := range []ident681{n1882Alice, n1882Dora, n1882Nora} {
 		n := kubeutil.MakeDNS1123Compatible(i.user) + "-clientconfig"
 		e.secrets[n] = &corev1.Secret{ObjectMeta: authnMeta(n1882AuthnNS, n, i.user),
 			Data: map[string][]byte{"server-url": []byte(e.srv.URL), "token": []byte(i.token())}}
@@ -331,6 +336,9 @@ func (e *n1882Env) serve(w http.ResponseWriter, r *http.Request) {
 		who := n1882Alice
 		if tok == n1882Dora.token() {
 			who = n1882Dora
+		}
+		if tok == n1882Nora.token() {
+			who = n1882Nora
 		}
 		verb := "list"
 		if name != "" {
