@@ -2470,7 +2470,7 @@
         },
         "/jq": {
             "post": {
-                "description": "This endpoint accepts a JSON body containing a JQ `query` and some `data`.\nIt evaluates the query against the data and returns the result as formatted JSON.\nThe query and the data must be valid: a body that is not JSON, or a query that fails, is 500.\nNeeds a token, and never serves the public identity.",
+                "description": "This endpoint accepts a JSON body containing a JQ `query` and some `data`.\nIt evaluates the query against the data and returns the result as formatted JSON.\nA body that is not JSON, and a query that does not parse, does not compile or fails on the data, is 400.\n500 is snowplow's own failure: a module of its own that it cannot use, or a request that ended before the query did.\nNeeds a token, and never serves the public identity.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2498,6 +2498,12 @@
                         "description": "Successfully evaluated JQ query",
                         "schema": {}
                     },
+                    "400": {
+                        "description": "the body is not JSON, or the query does not parse, does not compile or fails on the data",
+                        "schema": {
+                            "$ref": "#/definitions/response.Status"
+                        }
+                    },
                     "401": {
                         "description": "Unauthorized",
                         "schema": {
@@ -2511,7 +2517,7 @@
                         }
                     },
                     "500": {
-                        "description": "the body is not JSON, or the query cannot be evaluated",
+                        "description": "snowplow cannot evaluate the query, or the request ended first",
                         "schema": {
                             "$ref": "#/definitions/response.Status"
                         }

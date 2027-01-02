@@ -22,7 +22,8 @@ const (
 // @Summary     Evaluate a JQ query against JSON input
 // @Description This endpoint accepts a JSON body containing a JQ `query` and some `data`.
 // @Description It evaluates the query against the data and returns the result as formatted JSON.
-// @Description The query and the data must be valid: a body that is not JSON, or a query that fails, is 500.
+// @Description A body that is not JSON, and a query that does not parse, does not compile or fails on the data, is 400.
+// @Description 500 is snowplow's own failure: a module of its own that it cannot use, or a request that ended before the query did.
 // @Description Needs a token, and never serves the public identity.
 // @Tags        jq
 // @ID          jq
@@ -30,9 +31,10 @@ const (
 // @Produce     json
 // @Param       body  body   jqin  true  "Input payload containing JQ query and JSON data"
 // @Success     200   {object}  any    "Successfully evaluated JQ query"
+// @Failure 400 {object} response.Status "the body is not JSON, or the query does not parse, does not compile or fails on the data"
 // @Failure 401 {object} response.Status
 // @Failure 406 {object} response.Status "the Content-Type is not application/json"
-// @Failure 500 {object} response.Status "the body is not JSON, or the query cannot be evaluated"
+// @Failure 500 {object} response.Status "snowplow cannot evaluate the query, or the request ended first"
 // @Failure 503 {object} response.Status "authn's keys cannot be fetched"
 // @Failure 504 {object} response.Status "the time budget of the request ended before the upstream had answered in full"
 // @Security    Bearer
@@ -67,17 +69,21 @@ func JQ() http.HandlerFunc {
 		err = dec.Decode(in)
 		if err != nil {
 			log.ErrorContext(req.Context(), "unable to decode JSON body", redact.UpstreamErr(err))
-			response.InternalError(wri, err)
+			response.BadRequest(wri, err)
 			return
 		}
 
-		res, err := jqsupport.Eval(req.Context(), jqsupport.EvalOptions{
+		res, callers, err := jqsupport.EvalForCaller(req.Context(), jqsupport.EvalOptions{
 			Query:        in.Query,
 			Data:         in.Data,
 			ModuleLoader: jqsupport.ModuleLoader(),
 		})
 		if err != nil {
 			log.ErrorContext(req.Context(), "unable to evaluate JQ query", redact.UpstreamErr(jqsupport.SanitizeError(err)))
+			if callers {
+				response.BadRequest(wri, err)
+				return
+			}
 			response.InternalError(wri, err)
 			return
 		}
