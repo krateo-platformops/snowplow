@@ -278,6 +278,10 @@ type ResolvedEntry struct {
 	// and does not depend on: refused to its identity, or never asked for
 	// (unread_lists.go; copied by putPreamble). Counted, never served.
 	unreadLists []DepKey
+	// olderCopies, of a full list, are the stored answers that it was cut from as they are and
+	// that may have missed a change when it was stored (marks_check.go; copied by putPreamble).
+	// Counted, never served.
+	olderCopies []marksCopy
 
 	// SeedOrigin (#841, metadata only) is the seed class whose seed INSERTED
 	// this cell — SeedOriginBase / SeedOriginLearned — or "" for a cell traffic
@@ -818,6 +822,8 @@ type ResolvedCacheStore struct {
 	tell                 []string
 	evictSubscribedTotal atomic.Uint64
 	roomRefusedTotal     atomic.Uint64
+	// written: the answers the running critical section stored (marks_check.go, unlockAndTell).
+	written []marksWrite
 	// evictedFor counts the evictions for memory by the limit that asked (reportMemory).
 	evictedFor evictedFor
 	// memoryFull is what the walk reported last (reportMemory).
@@ -2551,6 +2557,10 @@ func (c *ResolvedCacheStore) putPreamble(ctx context.Context, entry *ResolvedEnt
 			entry.edgesDropped = true
 		}
 		entry.unreadLists = s.unreadOnly() // #1883
+		// Only a full list is taken as it is for other answers to be cut from it (ServeCell).
+		if isRAFullListEntry(entry) {
+			entry.olderCopies = s.outdatedCopies()
+		}
 	}
 	return entryBytes(entry), extrasHashForEntry(entry)
 }
@@ -2655,6 +2665,7 @@ func (c *ResolvedCacheStore) putCoreLocked(ctx context.Context, key string, entr
 		// freshMint re-mint (#378): skip the inherit → entry.BornAt stays the fresh
 		// birth ReplaceIfGenRefresh stamped → the replace-in-place is a FRESH birth
 		// (resets the max-age clock) without evicting first (no cold window).
+		prior := old.entry
 		old.entry = entry
 		old.bytes = bytes
 		// #247 — derived from entry, so it is re-stamped with entry. A
@@ -2676,7 +2687,7 @@ func (c *ResolvedCacheStore) putCoreLocked(ctx context.Context, key string, entr
 		c.bumpClassStoreLocked(apistage, widgetContent, raFullList)
 		c.noteStoredLocked(key, entry)
 		c.evictUntilUnderCapsLocked(ctx, el, false)
-		return c.index[key] == el
+		return c.storedLocked(ctx, el, prior)
 	}
 
 	item := &lruItem{key: key, entry: entry, bytes: bytes, extrasHash: extrasHash, gen: gen, putSeq: storePutSeq.Add(1)}
@@ -2709,7 +2720,7 @@ func (c *ResolvedCacheStore) putCoreLocked(ctx context.Context, key string, entr
 	noteSeedOriginInsertLocked(entry) // #841
 
 	c.evictUntilUnderCapsLocked(ctx, el, true)
-	return c.index[key] == el
+	return c.storedLocked(ctx, el, nil)
 }
 
 // tombstone remembers a removed key's (bumped) generation for a bounded window
@@ -3869,6 +3880,25 @@ func (c *ResolvedCacheStore) stripDepEdges(l1Key string) {
 		}
 	}
 	Deps().RemoveL1Key(l1Key)
+}
+
+// peekEntryInputs returns the inputs of the entry stored under key, and whether there is
+// one. A pure peek: no lazy evict, no touch, no hit or miss. It waits for the lock: only
+// the event worker asks, which holds no lock of the dep tracker (marks_by_rights.go).
+func (c *ResolvedCacheStore) peekEntryInputs(key string) (in *ResolvedKeyInputs, stored bool) {
+	if c == nil {
+		return nil, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	el, ok := c.index[key]
+	if !ok {
+		return nil, false
+	}
+	if e := el.Value.(*lruItem).entry; e != nil {
+		return e.Inputs, true
+	}
+	return nil, false
 }
 
 // deleteForDep removes the entry under key, returning true if a live

@@ -429,7 +429,7 @@ func Resolve(ctx context.Context, opts ResolveOptions) (map[string]any, error) {
 	}
 	var memoKey string
 	var capBuf *[]cache.DepKey
-	var layerMark int
+	var layerMark, copiesMark int
 	// #398 — the producing resolve's own sensitive-read sink (a child: every bump
 	// still reaches the caller's sink, so the caller's Put declines as before).
 	var memoSensitive *cache.SensitiveTouchedSink
@@ -466,7 +466,7 @@ func Resolve(ctx context.Context, opts ResolveOptions) (map[string]any, error) {
 		defer memoProduce.End()
 	}
 	if memo != nil || run != nil {
-		layerMark = cache.LayeredSourcesMark(ctx)
+		layerMark, copiesMark = cache.LayeredSourcesMark(ctx), cache.MarksCopiesMark(ctx)
 		// #277 / edge-3: open a capture over the PRODUCING block below so the
 		// deps recorded under l1Key (including edge-3 REPLAYED by the 4a fast
 		// path inside raFullListServe — THE blocking-finding composition) are
@@ -548,6 +548,7 @@ func Resolve(ctx context.Context, opts ResolveOptions) (map[string]any, error) {
 		memoProduce.Produced(deps, memoStamp) // measurement only: what a joiner would have taken
 		effects := memoEffects.Effects()
 		effects.Ages = cache.CopyAgesFromContext(ctx, deps, memoStamp) // #1928
+		effects.Copies = cache.MarksCopiesSince(ctx, copiesMark)
 		// What the hitter's own caller replays:
 		effects.StageOutcomes = api.StorableStageOutcomes(memoOutcomes) // #1319
 		effects.Failures = memoFailures.Stored()                        // #1569

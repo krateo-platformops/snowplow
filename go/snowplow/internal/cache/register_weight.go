@@ -26,6 +26,10 @@
 //     Record also runs under the store lock (reassertOwnEdges).
 //   - DEPS_MAX_RECORDS, unset by default, is a second limit with the same effect.
 //
+//   - What an entry keeps about the filters of its lists (keyRights, marks_by_rights.go)
+//     weighs with its records, as it stands: it is taken from the capacity of what holds
+//     it, and goes with the set. For whom the entry is stored, and the filters themselves,
+//     are held once for all entries that share them, and do not weigh.
 //   - The coordinates the records point at are shared. The stored entries weigh the
 //     part of them that their part of all records is.
 //   - An entry that is too heavy for the limit on its own is not stored, and evicts
@@ -87,8 +91,8 @@ func (ds *depSet) unmarkStored() int64 {
 // noteStored is told by the store of every write it accepted: the key's class
 // (#479 1b / #603 PR-0) and whether the entry weighs in its budget. It makes the set
 // of a key that has none yet, so that records made after the write are weighed too.
-// Runs under the store lock, as every strip of a stored key does; it takes no lock and
-// must not call back into the store.
+// Runs under the store lock, as every strip of a stored key does; the only lock it takes
+// is keyRights.mu, under which nothing is called, and it must not call back into the store.
 func (d *DepTracker) noteStored(l1Key, class string, weighed bool) {
 	for {
 		dsI, ok := d.reverse.Load(l1Key)
@@ -102,11 +106,64 @@ func (d *DepTracker) noteStored(l1Key, class string, weighed bool) {
 		} else {
 			d.storedRecords.Add(-ds.unmarkStored())
 		}
+		d.weighRights(ds, weighed)
 		if !ds.gone.Load() {
 			return
 		}
 		d.storedRecords.Add(-ds.unmarkStored()) // the set was being taken away: mark the next one
+		d.weighRights(ds, false)
 	}
+}
+
+// weighRights says that the store weighs the set, or no longer does, for what it keeps
+// about its lists.
+func (d *DepTracker) weighRights(ds *depSet, weighed bool) {
+	kr := &ds.rights
+	kr.mu.Lock()
+	defer kr.mu.Unlock()
+	switch {
+	case weighed && !kr.weighed:
+		d.storedRights.Add(kr.bytes)
+	case !weighed && kr.weighed:
+		d.storedRights.Add(-kr.bytes)
+	}
+	kr.weighed = weighed
+}
+
+// rightsGrewLocked weighs what was added to kr. kr.mu is held.
+func (d *DepTracker) rightsGrewLocked(kr *keyRights) {
+	now := kr.bytesLocked()
+	if kr.weighed {
+		d.storedRights.Add(now - kr.bytes)
+	}
+	kr.bytes = now
+}
+
+// bytesLocked is what kr holds beside itself. Neither the slice nor the map gives room
+// back when an edge is forgotten, so it never falls. A map has eight slots or twice, four
+// times … as many, and grows when seven of eight are taken. kr.mu is held.
+func (kr *keyRights) bytesLocked() int64 {
+	bytes := int64(cap(kr.edges)) * edgeRightsBytes
+	if kr.at != nil {
+		slots := 8
+		for slots*7/8 < len(kr.at) {
+			slots *= 2
+		}
+		bytes += int64(slots) * edgeIndexBytes
+	}
+	return max(bytes, kr.bytes)
+}
+
+// rightsOf is what l1Key's set keeps about its lists, in bytes.
+func (d *DepTracker) rightsOf(l1Key string) int64 {
+	dsI, ok := d.reverse.Load(l1Key)
+	if !ok {
+		return 0
+	}
+	kr := &dsI.(*depSet).rights
+	kr.mu.Lock()
+	defer kr.mu.Unlock()
+	return kr.bytes
 }
 
 // storedRegister is what the store asks at a write: the records of the entries it
@@ -142,7 +199,10 @@ func (d *DepTracker) RecordOfStored(ctx context.Context, l1Key string, gvr schem
 	if name == "" {
 		name = listWildcard
 	}
-	if d.recordInternalMode(ctx, l1Key, DepKey{GVR: gvr, Namespace: namespace, Name: name}, recordPlain) {
+	dk := DepKey{GVR: gvr, Namespace: namespace, Name: name}
+	added := d.recordInternalMode(ctx, l1Key, dk, recordPlain)
+	d.rightsPlainRecord(ctx, l1Key, dk)
+	if added {
 		d.ReleaseUnstored(ctx, l1Key)
 	}
 }
@@ -181,6 +241,9 @@ func (d *DepTracker) dropForeignEdges(ctx context.Context, key string) {
 			continue
 		}
 		d.storedRecords.Add(-ds.uncountEdge())
+		if dk.Name == listWildcard {
+			ds.rights.forget(dk)
+		}
 		if ksI, ok := d.forward.Load(dk); ok {
 			ks := ksI.(*keySet)
 			if _, in := ks.keys.LoadAndDelete(key); in {
@@ -236,6 +299,11 @@ var (
 	// first branch of the bucket's map.
 	coordinateBytes = int64(trieEntryBytes + heapBytes[DepKey]() +
 		heapBytes[keySet]() + heapBytes[trieBranch]())
+
+	// edgeRightsBytes is what is kept about one list of an entry, and edgeIndexBytes one
+	// slot of the map that finds it among many: key, value and a control byte.
+	edgeRightsBytes = int64(reflect.TypeFor[edgeRights]().Size())
+	edgeIndexBytes  = int64(reflect.TypeFor[DepKey]().Size()+reflect.TypeFor[int]().Size()) + 1
 )
 
 // StoreLoad is what the store holds against its limits. Pinned entries are not in it.
@@ -294,8 +362,14 @@ func (l StoreLoad) MeanEntryBytes() int64 {
 // no back-pointer, like the strip (setDepStripHook).
 type registerHooks struct {
 	noteStored func(l1Key, class string, weighed bool)
-	stored     func() (records, limit, coordinates int64)
-	recordsOf  func(l1Key string) int64
+	// noteStoredFor comes after noteStored: for whom the key was stored.
+	noteStoredFor func(l1Key string, in *ResolvedKeyInputs)
+	stored        func() (records, limit, coordinates int64)
+	recordsOf     func(l1Key string) int64
+	// storedRights and rightsOf are the bytes of what is kept about lists: of all entries
+	// that weigh, and of one.
+	storedRights func() int64
+	rightsOf     func(l1Key string) int64
 }
 
 // setRegisterHooks is called by DepTracker.SetStore. A store without a tracker has no
@@ -317,6 +391,9 @@ func (c *ResolvedCacheStore) noteStoredLocked(key string, entry *ResolvedEntry) 
 		class = entry.Inputs.CacheEntryClass
 	}
 	h.noteStored(key, class, !entry.Pinned)
+	if h.noteStoredFor != nil {
+		h.noteStoredFor(key, entry.Inputs)
+	}
 }
 
 // loadLocked reads the store's load. O(1); c.mu is held.
@@ -330,7 +407,7 @@ func (c *ResolvedCacheStore) loadLocked() StoreLoad {
 	if h := c.register.Load(); h != nil {
 		var coordinates int64
 		l.Records, l.MaxRecords, coordinates = h.stored()
-		l.RegisterBytes = l.Records*recordBytes + l.Entries*recordSetBytes + coordinates*coordinateBytes
+		l.RegisterBytes = l.Records*recordBytes + l.Entries*recordSetBytes + coordinates*coordinateBytes + h.storedRights()
 	}
 	return l
 }
@@ -356,7 +433,7 @@ func (c *ResolvedCacheStore) tooLargeLocked(written *list.Element) (victim *list
 	if h := c.register.Load(); h != nil {
 		_, limit, _ = h.stored()
 		records = h.recordsOf(item.key)
-		bytes += recordSetBytes + records*recordBytes
+		bytes += recordSetBytes + records*recordBytes + h.rightsOf(item.key)
 	}
 	if bytes <= c.maxBytes && (limit <= 0 || records <= limit) {
 		return nil, false

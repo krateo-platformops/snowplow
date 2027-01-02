@@ -43,6 +43,7 @@ package cache
 
 import (
 	"encoding/json"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -89,6 +90,10 @@ type bytesObject struct {
 	// answers is what was worked out from raw, once (#1334, spec_answer.go). It
 	// follows from raw alone, so the object is still immutable to its readers.
 	answers specAnswers
+
+	// decoded is when the object was decoded, before any store held it: nanoseconds since
+	// marksCountingSince (decodedAt).
+	decoded int64
 }
 
 // Compile-time assertions: bytesObject must satisfy both interfaces the
@@ -107,6 +112,16 @@ var (
 	_ metav1.Object  = (*bytesObject)(nil)
 	_ runtime.Object = (*bytesObject)(nil)
 )
+
+// decodedAt is when obj was decoded, and with it the first moment in which somebody could
+// read it. Zero when that is not known, for an object that is kept in another form. A
+// deletion the watch missed brings the object as it was last, with the time of then.
+func decodedAt(obj any) time.Time {
+	if b, ok := obj.(*bytesObject); ok && b != nil && b.decoded > 0 {
+		return marksCountingSince.Add(time.Duration(b.decoded))
+	}
+	return time.Time{}
+}
 
 // newBytesObject builds a bytesObject from an already-decoded (and
 // already-stripped, per the existing defaultStripUnstructured policy)
@@ -136,7 +151,8 @@ func newBytesObject(uns *unstructured.Unstructured) (*bytesObject, error) {
 			Kind:       gvk.Kind,
 			APIVersion: gvk.GroupVersion().String(),
 		},
-		raw: raw,
+		raw:     raw,
+		decoded: int64(time.Since(marksCountingSince)),
 	}
 
 	// Copy the metadata the indexer + event handlers read. unstructured
@@ -218,7 +234,8 @@ func newBytesObjectFromRaw(raw []byte) (*bytesObject, error) {
 			Kind:       envelope.Kind,
 			APIVersion: envelope.APIVersion,
 		},
-		raw: raw,
+		raw:     raw,
+		decoded: int64(time.Since(marksCountingSince)),
 	}
 
 	// Decode the metadata sub-object directly into the embedded
@@ -458,6 +475,7 @@ func (b *bytesObject) DeepCopyObject() runtime.Object {
 		TypeMeta:   b.TypeMeta,
 		ObjectMeta: *b.ObjectMeta.DeepCopy(),
 		raw:        rawCopy,
+		decoded:    b.decoded,
 	}
 }
 

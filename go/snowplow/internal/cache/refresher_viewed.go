@@ -206,7 +206,7 @@ func (r *refresher) promoteOnArm(key string) {
 		return
 	}
 	r.promotedKeys.Store(key, promotedViewedPending)
-	r.enqueueViewed(key, &r.viewed.promoted)
+	askedAgain(key, false, func() { r.enqueueViewed(key, &r.viewed.promoted) })
 }
 
 // notePromoteOnArm is the /refreshes arm hook: each armed key with a pending
@@ -556,7 +556,7 @@ func (r *refresher) releaseInFlight(key string) {
 	delete(r.inFlightKeys, key)
 	r.inFlightMu.Unlock()
 	if deferred {
-		r.routeDirty(key, &r.viewed.rerouted)
+		askedAgain(key, false, func() { r.routeDirty(key, &r.viewed.rerouted) })
 	}
 }
 

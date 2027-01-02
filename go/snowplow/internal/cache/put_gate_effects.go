@@ -71,6 +71,10 @@ type PutGateEffects struct {
 	// apiref.Resolve records it, the memo judges its entry by it, and Replay notes it on
 	// the hitter's resolve, so its write is checked against the age of what it holds.
 	Ages *CopyAges
+	// Copies is the stored answers that the producing resolve was cut from as they are
+	// (MarksCopiesSince, marks_check.go). No Put-gate sink either, and counted only: Replay
+	// notes them on the hitter's resolve, whose answer has looked at no more than they have.
+	Copies *MarksCopies
 	// StageOutcomes (#1319) is the producing resolve's stored
 	// X-Snowplow-Stage-Outcomes value ("" = every stage succeeded). It is no
 	// Put-gate sink and Replay does not touch it: the memo's caller
@@ -220,4 +224,5 @@ func (e PutGateEffects) Replay(ctx context.Context) {
 		cur.count.Add(e.Access)
 	}
 	e.Ages.replay(ctx)
+	e.Copies.replay(ctx)
 }

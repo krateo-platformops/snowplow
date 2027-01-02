@@ -388,11 +388,13 @@ func knownStaleRetryState(key string) (stale, resident bool) {
 
 // enqueueRevalidation queues key's background revalidation on its own tier.
 func (r *refresher) enqueueRevalidation(key string) {
-	if _, isCL := r.clusterListKeys.Load(key); isCL {
-		r.enqueueClusterList(key)
-	} else {
-		r.enqueue(key)
-	}
+	askedAgain(key, true, func() {
+		if _, isCL := r.clusterListKeys.Load(key); isCL {
+			r.enqueueClusterList(key)
+		} else {
+			r.enqueue(key)
+		}
+	})
 }
 
 // settleBackgroundRevalidation settles key's background revalidation slot and

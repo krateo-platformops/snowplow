@@ -455,6 +455,9 @@ func (r *resolveRun) recordRBACDeny(dictMu *sync.Mutex, itemErrs *stageSlots, id
 		itemErr = fmt.Errorf("api %s item %d failed: %w", id, i, deny)
 	}
 	r.recordItemError(dictMu, itemErrs, id, i, call.ErrorKey, canonicalForbiddenBody(canonicalAnswerOf(deny)), errSample(deny).asCertain(), itemErr)
+	if itemErr == nil { // a resolve that stops here has not read the rest
+		r.explainFailure()
+	}
 	notePerIdentityForbidden(r.ctx, false)
 }
 
@@ -474,6 +477,9 @@ func (r *resolveRun) recordDefiniteNotFound(dictMu *sync.Mutex, itemErrs *stageS
 	// client), not the NotFound a plain 404 reads: the errorKey body is the
 	// same canonical 404 Status.
 	r.recordItemErrorAs(StageReasonNotFoundForRequester, dictMu, itemErrs, id, i, call.ErrorKey, canonicalNotFoundBody(notFound), ownSample(msg).asCertain(), itemErr)
+	if itemErr == nil {
+		r.explainFailure()
+	}
 	notePerIdentityForbidden(r.ctx, false)
 }
 
@@ -1042,6 +1048,7 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 			r.stageErrSink.Bump(id, msg)
 			r.outcomes.fail(id, StageReasonError)
 		},
+		filtered: func(rf refilterResult) { r.noteRightsFiltered(id, call.Path, apiCall.UserAccessFilter, rf) },
 	}
 	inner := jsonHandler(gctx, hOpts)
 	innerBytesFn := jsonHandlerBytes(gctx, hOpts)
@@ -2036,6 +2043,8 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 		}
 		if isOwnDenied && !refusedByRBACToo(gctx, call) {
 			r.reads.note(readGapApiserverRefused) // #1883: an empty plan of this resolve keeps its target's edge
+		} else if (isOwnDenied || isOwnNotFound) && itemErr == nil {
+			r.explainFailure()
 		}
 		// Fall through to the success-log line (preserves
 		// pre-0.30.95 behaviour where the

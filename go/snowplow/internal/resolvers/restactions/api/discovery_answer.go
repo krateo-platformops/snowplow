@@ -99,6 +99,7 @@ func (r *resolveRun) answerDiscovery(ctx context.Context, apiCall *templates.API
 		}
 	}
 	cache.Deps().RecordDiscovery(r.ctx, page, d.group, d.version != "")
+	r.noteDiscoveryAnswered()
 	if state == cache.Installed {
 		return raw, false
 	}

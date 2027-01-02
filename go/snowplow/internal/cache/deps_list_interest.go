@@ -285,7 +285,12 @@ func (d *DepTracker) RecordListNarrowable(ctx context.Context, l1Key string, gvr
 		if ei := d.edgeInterestOf(l1Key, dk); ei != nil {
 			ei.take(sc.id)
 		}
+		if mode == recordNarrowable {
+			d.rightsTake(l1Key, dk, sc.id)
+			return
+		}
 	}
+	d.rightsPlainRecord(ctx, l1Key, dk)
 }
 
 // supersededPut is an accepted Put of a computation that no longer owns the edge
@@ -471,6 +476,8 @@ type EdgeNarrowState struct {
 	reason uint8
 	// why the producer edge reads everything (allWhys index), for rsAll (#1719).
 	why uint8
+	// rights: how the producer's reads were filtered (marks_by_rights.go).
+	rights RightsVerdict
 }
 
 // Replay outcomes (closed enum, OTLP attribute outcome) and sites (site).
@@ -533,6 +540,16 @@ func (d *DepTracker) EdgeNarrowStates(l1Key string, dks []DepKey) []EdgeNarrowSt
 			out[i] = EdgeNarrowState{li: cur.li, reason: rsNarrowed}
 		}
 	}
+	for i, dk := range dks {
+		switch {
+		case ds == nil:
+			out[i].rights = RightsVerdict{part: RightsPart{Unwatched: true}}
+		case dk.Name == listWildcard:
+			out[i].rights = ds.rights.verdict(dk)
+		default: // what holds for the whole part comes with every edge
+			out[i].rights = RightsVerdict{part: ds.rights.wholePart()}
+		}
+	}
 	return out
 }
 
@@ -556,6 +573,7 @@ func (d *DepTracker) replayListEdge(ctx context.Context, dst string, dk DepKey, 
 			mode = recordAllFor(st.why)
 		}
 		d.recordInternalMode(ctx, dst, dk, mode)
+		d.rightsAccount(ctx, dst, dk, st.rights)
 		return
 	}
 	d.RecordListNarrowable(ctx, dst, dk.GVR, dk.Namespace)
@@ -568,6 +586,7 @@ func (d *DepTracker) replayListEdge(ctx context.Context, dst string, dk DepKey, 
 	// leaves the edge pending, which reads as all.
 	if sc := NarrowScopeFromContext(ctx, dst); sc != nil {
 		sc.addReplay(dk, st.li)
+		sc.addRights(dk, st.rights)
 	}
 }
 
@@ -691,6 +710,17 @@ type eventMask struct {
 	// values. Computed by updateMask only when some live interest did NOT
 	// change (an avoided mark is then possible); empty otherwise.
 	paths changedPaths
+	// decoded: when the object of the first merged event was decoded (decodedAt). Zero as
+	// soon as that is not known of one of them.
+	decoded time.Time
+}
+
+// of notes which object the event brought, and returns m. For a mask that nobody has seen yet.
+func (m *eventMask) of(obj any) *eventMask {
+	if m != nil {
+		m.decoded = decodedAt(obj)
+	}
+	return m
 }
 
 func (m *eventMask) merge(o *eventMask) {

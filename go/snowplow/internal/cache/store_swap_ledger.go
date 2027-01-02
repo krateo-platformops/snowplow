@@ -287,6 +287,14 @@ var swapLedger = &ledgerState{
 	byKey: map[string]map[*ledgerEntry]struct{}{},
 }
 
+// waitsFor reports whether key has an open entry.
+func (l *ledgerState) waitsFor(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, open := l.byKey[key]
+	return open
+}
+
 // decideLocked counts a reason's outcome: keys_total and builds_total.
 func (l *ledgerState) decideLocked(ra *reasonAccount, outcome string) {
 	n := uint64(len(ra.keys))

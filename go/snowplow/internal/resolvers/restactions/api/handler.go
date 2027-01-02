@@ -83,6 +83,8 @@ type jsonHandlerOptions struct {
 	// declines on, and the Error stage outcome. Set by the resolver for its
 	// own stage; nil-safe.
 	stageFailed func(msg string)
+	// filtered hears what the userAccessFilter did with this response; nil-safe.
+	filtered func(rf refilterResult)
 	// filterCode, when set, is filter compiled once for all the items of the stage
 	// (#1915, stageFilterCode). nil compiles it here.
 	filterCode func() (*gojq.Code, error)
@@ -314,6 +316,9 @@ func jsonHandlerCore(ctx context.Context, opts jsonHandlerOptions, tmp any) erro
 			case rf.CutShort:
 				opts.stageFailed(uafCutShortMsg)
 			}
+		}
+		if opts.filtered != nil {
+			opts.filtered(rf)
 		}
 	}
 

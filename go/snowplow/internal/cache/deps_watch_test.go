@@ -15,6 +15,7 @@ package cache
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,9 +37,64 @@ func withCleanDepWatch(t *testing.T) func() {
 	resetDepWatchForTest()
 	resetDepsForTest()
 	return func() {
+		// The refresher's workers first: a refresh that is under way stores its answer and
+		// reads Deps() after the store has let go of its lock (noteMarksWrite). Stop + join;
+		// the test has cancelled their context by now. The refresher itself goes only after
+		// the event worker, which can still ask for it.
+		resetRefresherForTestKeepTerminalCounters()
 		stopBoundDepWatcherForTest()
 		resetDepWatchForTest()
+		if refresherPeek() != nil {
+			resetRefresherForTest()
+		}
 		resetDepsForTest()
+	}
+}
+
+// A refresh that is under way when the test is over has ended before the register is reset.
+func TestWithCleanDepWatch_TheRefresherEndsBeforeTheRegisterIsReset(t *testing.T) {
+	CompleteRBACSnapshotForTest(t)
+	t.Setenv("CACHE_ENABLED", "true")
+	t.Cleanup(SetRefresherRateFloorForTest("0"))
+	t.Setenv("RESOLVED_CACHE_REFRESHER_PARALLELISM", "1")
+	resetRefresherForTest()
+	t.Cleanup(resetRefresherForTest)
+	cleanup := withCleanDepWatch(t)
+	store := ResolvedCache()
+	if store == nil {
+		t.Fatal("SETUP: no store")
+	}
+	Deps().SetStore(store)
+	inputs := widgetInputs(gvrFlexes(), "krateo-system", "under-way")
+	key := ComputeKey(*inputs)
+	if !store.put(key, &ResolvedEntry{RawJSON: []byte(`{"v":"prior"}`), Inputs: inputs}) {
+		t.Fatal("SETUP: the store refused the part")
+	}
+	t.Cleanup(func() { store.DeleteForTest(key) })
+
+	began, free := make(chan struct{}), make(chan struct{})
+	var ended atomic.Bool
+	RegisterRefreshFunc("widgets", func(context.Context, string, ResolvedKeyInputs) error {
+		close(began)
+		<-free
+		ended.Store(true)
+		return nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	StartRefresher(ctx)
+	EnqueueRefresh(key)
+	select {
+	case <-began:
+	case <-time.After(20 * time.Second):
+		t.Fatal("SETUP: no refresh began")
+	}
+	cancel()
+	// Only once the cleanup has begun; if it does not wait, it is over long before.
+	time.AfterFunc(200*time.Millisecond, func() { close(free) })
+	cleanup()
+	if !ended.Load() {
+		t.Error("RED: the register was reset while a refresh was under way")
 	}
 }
 

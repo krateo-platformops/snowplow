@@ -326,6 +326,9 @@ func (w *depWatch) mergeMask(k depEventKey, m *eventMask) {
 	}
 	if cur, ok := w.masks[k]; ok {
 		cur.merge(m)
+		if m.decoded.Before(cur.decoded) {
+			cur.decoded = m.decoded
+		}
 	} else {
 		cp := *m
 		cp.changed = nil
@@ -808,7 +811,7 @@ func (rw *ResourceWatcher) depEventHandler(gvr schema.GroupVersionResource) depE
 		w.counters.addPropagated.Add(1)
 		rw.noteInformerEvent(gvr) // 1.12.5 #187 — freshness clock
 		// #603 PR-2 — an ADD is a membership change.
-		w.submitDepEventMask(rw, depEventKey{gvr: gvr, namespace: ns, name: name}, source, narrowMembershipMask(gvr),
+		w.submitDepEventMask(rw, depEventKey{gvr: gvr, namespace: ns, name: name}, source, narrowMembershipMask(gvr).of(obj),
 			installAnswerMoved(gvr, name, nil, obj))
 		// Ship 0.30.233 — CRD-ADD discovery side-effect, off the informer
 		// processor goroutine. See crd_discovery_side_effect.go.
@@ -831,7 +834,7 @@ func (rw *ResourceWatcher) depEventHandler(gvr schema.GroupVersionResource) depE
 		// with the new object on every live interest of the GVR, per
 		// transition, before the queue coalesces it (read-only on both).
 		w.submitDepEventMask(rw, depEventKey{gvr: gvr, namespace: ns, name: name}, source,
-			narrowUpdateMask(gvr, oldObj, newObj), installAnswerMoved(gvr, name, oldObj, newObj))
+			narrowUpdateMask(gvr, oldObj, newObj).of(newObj), installAnswerMoved(gvr, name, oldObj, newObj))
 		// Ship L / 0.30.246 — CRD UPDATE lifecycle hook.
 		if crdSideEffect {
 			crdDiscoverySingleton().submitCRDLifecycleEvent(newObj, crdLifecycleUpdate)
@@ -848,7 +851,7 @@ func (rw *ResourceWatcher) depEventHandler(gvr schema.GroupVersionResource) depE
 		ns, name := metaNSName(obj)
 		rw.noteInformerEvent(gvr) // 1.12.5 #187 — freshness clock
 		// #603 PR-2 — a DELETE (or a tombstone) is a membership change.
-		w.submitDepEventMask(rw, depEventKey{gvr: gvr, namespace: ns, name: name}, source, narrowMembershipMask(gvr),
+		w.submitDepEventMask(rw, depEventKey{gvr: gvr, namespace: ns, name: name}, source, narrowMembershipMask(gvr).of(obj),
 			installAnswerMoved(gvr, name, obj, nil))
 		// Ship L / 0.30.246 — CRD DELETE lifecycle hook (triggerCRDDelete).
 		if crdSideEffect {

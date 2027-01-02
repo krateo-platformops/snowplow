@@ -208,6 +208,7 @@ func narrowAuditForget(key string) {
 
 // onEnqueueAudit is the refresher funnel's hook.
 func (r *refresher) onEnqueueAudit(key string) {
+	Deps().seenOf(key).enqueued() // marks_check.go
 	if !listNarrowShadowOn() || key == "" {
 		return
 	}

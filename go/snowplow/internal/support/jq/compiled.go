@@ -88,7 +88,7 @@ var processPrograms = newProgramCache(func() *layeredModuleLoader {
 })
 
 func init() {
-	afterEveryGC(processPrograms.sweep)
+	AfterEveryGC(processPrograms.sweep)
 }
 
 // Compile parses and compiles query with WithModuleLoader(ModuleLoader()) —
@@ -164,12 +164,12 @@ func (c *programCache) sweep() {
 	}
 }
 
-// afterEveryGC runs f once after every GC cycle, on the runtime's cleanup
+// AfterEveryGC runs f once after every GC cycle, on the runtime's cleanup
 // goroutine: a sentinel is allocated unreachable, and its cleanup — run after
 // the cycle that frees it — calls f and allocates the next one. The sentinel
 // holds a pointer so it is never tiny-allocated (a tiny block can outlive its
 // object and delay the cleanup).
-func afterEveryGC(f func()) {
+func AfterEveryGC(f func()) {
 	type sentinel struct{ _ *byte }
 	var arm func()
 	arm = func() {

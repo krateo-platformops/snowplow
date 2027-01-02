@@ -624,6 +624,8 @@ type depGenSink struct {
 	// each with its Put identity and the deps it covers. A declined-external
 	// mark folds them in: the mark retires when a served cell is re-Put or gone.
 	served []ServedCell
+	// copies: the stored answers this resolve was cut from as they are (marks_check.go).
+	copies []marksCopy
 	// key / ownN — #890: the L1 key this resolve populates (set by WithL1KeyContext*;
 	// "" for a content child sink), and how many of the deps this resolve recorded
 	// UNDER that key — the edges an accepted write of key re-asserts if a
@@ -796,6 +798,10 @@ type depSet struct {
 	// taken out of their buckets (RemoveL1Key). Set before that walk starts, so an
 	// edge added to a set that is not gone yet is seen by the walk (addEdge).
 	gone atomic.Bool
+	// rights: whose part the key is, and how its list reads were filtered
+	// (marks_by_rights.go). seen: what its next refresh is for (marks_check.go).
+	rights keyRights
+	seen   marksSeen
 }
 
 // entryClassIdx returns the learned class index, or the unknown index when not
@@ -898,7 +904,10 @@ type DepTracker struct {
 	// is the optional limit on that part, 0: none.
 	totalRecords  atomic.Int64
 	storedRecords atomic.Int64
-	maxRecords    int64
+	// storedRights is the bytes of what those entries keep about the filters of their
+	// lists (keyRights.bytes).
+	storedRights atomic.Int64
+	maxRecords   int64
 
 	// coordinates is the number of live buckets in the forward index, i.e.
 	// DISTINCT dependency coordinates (GVR, namespace, name). #239.
@@ -958,6 +967,8 @@ type DepTracker struct {
 	// per-edge interest, the handler-side masks' registry, the would-avoid
 	// decisions and the would-change audit. Observes only; never changes a mark.
 	narrow *listNarrow
+	// rights counts the marks by what the rights say of them (marks_by_rights.go).
+	rights *rightsCount
 
 	// #239 dirty-mark attribution: the {path,cause,class} distribution, per-
 	// submit-source counts, fan-out denominator and /debug/vars-only GVR
@@ -1034,6 +1045,7 @@ func newDepTracker(maxRecords int64) *DepTracker {
 		maxRecords: maxRecords,
 		dmAttr:     newDMAttribution(),
 		narrow:     newListNarrow(),
+		rights:     &rightsCount{},
 	}
 }
 
@@ -1060,7 +1072,8 @@ func (d *DepTracker) SetStore(s *ResolvedCacheStore) {
 	// single production call site is resolved.go's, with a real store.
 	if s != nil {
 		s.setDepStripHook(d.RemoveL1Key)
-		s.setRegisterHooks(registerHooks{noteStored: d.noteStored, stored: d.storedRegister, recordsOf: d.recordsOf})
+		s.setRegisterHooks(registerHooks{noteStored: d.noteStored, noteStoredFor: d.noteStoredFor, stored: d.storedRegister, recordsOf: d.recordsOf,
+			storedRights: d.storedRights.Load, rightsOf: d.rightsOf})
 	}
 }
 
@@ -1138,6 +1151,7 @@ func (d *DepTracker) RecordList(ctx context.Context, l1Key string, gvr schema.Gr
 // recordInternal is the shared body of Record + RecordList. Idempotent.
 func (d *DepTracker) recordInternal(ctx context.Context, l1Key string, dk DepKey) {
 	d.recordInternalMode(ctx, l1Key, dk, recordPlain)
+	d.rightsPlainRecord(ctx, l1Key, dk)
 }
 
 // recordInternalMode is recordInternal with the #603 PR-2 interest mode. The
@@ -1433,6 +1447,7 @@ func (d *DepTracker) reassertOwnEdges(ctx context.Context, key string) {
 				// No ctx: the resolve's sink already holds dk, and the remark /
 				// capture bookkeeping a ctx would drive belongs to the original record.
 				d.recordInternalMode(context.Background(), key, dk, recordPlain)
+				d.rightsReasserted(key, dk)
 				d.reassertedEdgesTotal.Add(1)
 			}
 		}
@@ -1937,6 +1952,14 @@ func (d *DepTracker) ReplayEdgesWithStates(ctx context.Context, dst string, edge
 	if Inert(ctx) {
 		return
 	}
+	if sc := NarrowScopeFromContext(ctx, dst); sc != nil {
+		if len(states) == 0 { // nothing is known of the producer
+			sc.addPart(RightsPart{Unwatched: true})
+		}
+		for i := range states {
+			sc.addPart(states[i].rights.part)
+		}
+	}
 	for i, e := range edges {
 		d.ensureInformer(ctx, e.GVR)
 		if e.Name == listWildcard {
@@ -2202,7 +2225,8 @@ func (d *DepTracker) OnObjectEvent(gvr schema.GroupVersionResource, namespace, n
 
 // onObjectEventMasked is OnObjectEvent with the transition mask the informer
 // handler computed for this coordinate (#603 PR-2 SHADOW, deps_list_interest.go).
-// The mask is read ONLY by the shadow classification of list_dep marks: the
+// The mask is read ONLY by the shadow classification of list_dep marks and by the count
+// of the marks that could be left out (marks_by_rights.go): the
 // evict/mark partition, every enqueue and every counter are those of
 // OnObjectEvent whatever the mask says. A nil mask (a caller with no
 // transition) classifies every narrowed mark as kept{no_mask}.
@@ -2351,6 +2375,9 @@ func (d *DepTracker) onObjectEventMasked(gvr schema.GroupVersionResource, namesp
 	if len(toEvict) > 0 {
 		d.runEvictionBatch(toEvict)
 	}
+	// Counted here, made below all the same and in the same order: the marks of people who
+	// may not see the object (marks_by_rights.go).
+	enqueue = d.countMarks(gvr, namespace, name, state, mask, installMoved, toMark, matched, enqueue)
 	for _, l1Key := range toMark {
 		if enqueue != nil {
 			if av, avoid := wouldAvoid[l1Key]; avoid {
@@ -2871,6 +2898,7 @@ func (d *DepTracker) RemoveL1Key(l1Key string) {
 	fireDepRecordHook("removed", l1Key)
 	ds.gone.Store(true) // before the walk: see addEdge
 	d.storedRecords.Add(-ds.unmarkStored())
+	d.weighRights(ds, false)
 	fireDepRecordHook("stripped", l1Key)
 	ds.deps.Range(func(k, _ any) bool {
 		dk := k.(DepKey)
