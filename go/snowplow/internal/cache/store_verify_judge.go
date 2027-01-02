@@ -29,7 +29,11 @@
 //     (store_verify_delivery.go "PENDING KEYS");
 //   - a relist tombstone removed the key during or after
 //     the pass that read it, and says nothing of when        -> held PENDING
-//     for the next pass, whose read comes after that relist.
+//     for the next pass, whose read comes after that relist;
+//   - the store lacks a key that its dep handler still counts
+//     as there: the store has removed it, and the note about
+//     the removal is still to come                           -> held PENDING
+//     until the handler is told.
 //
 // Nothing is timed and nothing depends on how long a pass takes: each verdict
 // compares versions the store and the read carry. #875 re-read each candidate
@@ -164,6 +168,9 @@ func (j judge) key(key string, read readState) verdict {
 		rec, hasRec = j.log.receivedFor(key)
 		hasRec = hasRec && rec.seq <= j.receivedMark
 	}
+	// And what the dep handler was told of, also before the store. Not on the
+	// snapshot path: there the read is the next state of the store.
+	told := read.present && !j.pos.always && j.log.toldOf(key)
 	obj, exists, err := j.idx.GetByKey(key)
 	if err != nil || (exists && obj == nil) {
 		return undecided()
@@ -251,6 +258,12 @@ func (j judge) key(key string, read readState) verdict {
 				}
 			}
 		}
+	}
+	if told && !exists {
+		// The store held the key and has removed it, and the dep handler has
+		// not been told yet: the note about the removal (deletes) may still be
+		// to come, and it decides. The handler being told re-judges the key.
+		return verdict{outcome: outcomeUndecided, reverify: true}
 	}
 
 	// Behind the read. Lost only if the store has applied everything up to it.

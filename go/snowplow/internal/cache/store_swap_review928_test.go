@@ -94,6 +94,7 @@ func TestRev928_A_LaggingCandidateListenerAtUnmute(t *testing.T) {
 		o, ok := c.storeGet(swapKey("o00"))
 		return ok && rvOf(o) == "3"
 	})
+	f.sentAll(c) // v3 is queued at the held listener, ahead of the unmute
 	pre := f.rec.forKey(swapKey("o00"))
 	if last := pre[len(pre)-1]; last.rv != "3" {
 		t.Fatalf("setup: the consumer's last o00 event is %v, want rv 3", last)

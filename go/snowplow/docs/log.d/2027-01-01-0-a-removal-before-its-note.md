@@ -1,0 +1,5 @@
+## 2027-01-01: store verification: a removal by a relist is not called a lost object while its note is still to come
+
+The check that compares a stored type with the apiserver could report a lost object that was not lost. When a relist removed an object while the check was reading the list, the object left the store a moment before snowplow's handler had written down that the relist had removed it. Judged in that moment, the object looked as if it had never arrived: `store_divergent_lost_add_forced_total` counted it, and the copy of that type was built again once without need. No wrong answer was served. An ordinary DELETE was protected already.
+
+The check now looks whether the handler that follows the store still counts the object as there. If it does and the store does not have it, a removal is on its way: the object is held, as any other that cannot be decided yet, and it is judged again when that handler has been told. There is no wait and no limit. An object that no handler was ever told of is reported as lost as before.

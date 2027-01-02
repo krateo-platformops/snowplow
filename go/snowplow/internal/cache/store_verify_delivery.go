@@ -40,6 +40,13 @@
 // entry is what lets the rule read a delete the store has applied before the
 // handler has caught up (store_verify_judge.go, #923 review H3).
 //
+// A relist's removal has no such entry: nothing was received for it. There the
+// dep handler's own record tells (storeInstance.depAdpt, `seen`): it still
+// counts the key as there, and the store lacks it, so a removal is on its way to
+// the handlers (toldOf). That handler's adapter writes the tombstone down here
+// BEFORE it forgets the key, so at every moment either the key is counted as
+// there or the note exists, whichever of the two handlers is first.
+//
 // # WHERE THE TRANSFORM RECORDS (F1 of the #923 review)
 //
 // AFTER the strip, and only when the strip returned no error and a non-nil
@@ -177,6 +184,8 @@ type deliveryLog struct {
 	// inf and reg remove the handler when the log closes.
 	inf clientcache.SharedIndexInformer
 	reg clientcache.ResourceEventHandlerRegistration
+	// inst is the copy the log records, for toldOf. nil: a log without one.
+	inst *storeInstance
 
 	mu sync.Mutex
 	// seq numbers the transform's deliveries.
@@ -374,6 +383,47 @@ func (l *deliveryLog) deleteFor(key string) (appliedDelete, bool) {
 	defer l.mu.Unlock()
 	d, ok := l.deletes[key]
 	return d, ok
+}
+
+// toldOf reports whether the copy's dep handler was told that key is there and
+// not yet that it is gone. Takes the instance's and the adapter's mutex, both
+// leaves; never called with l.mu held.
+func (l *deliveryLog) toldOf(key string) bool {
+	if l == nil || l.inst == nil {
+		return false
+	}
+	l.inst.mu.Lock()
+	a := l.inst.depAdpt
+	l.inst.mu.Unlock()
+	if a == nil {
+		return false
+	}
+	_, told, live := a.seenObject(key)
+	return live && told
+}
+
+// depHandlerTold runs the dep handler's delivery of a removal. A relist's
+// tombstone is noted before it, while the handler still counts the key as there
+// (see the file header); after it, the keys still pending are judged again,
+// because the handler no longer counts this one.
+func (l *deliveryLog) depHandlerTold(obj any, deliver func()) {
+	if l == nil {
+		deliver()
+		return
+	}
+	if _, tomb := obj.(clientcache.DeletedFinalStateUnknown); tomb {
+		l.appliedEvent(obj, true)
+	}
+	deliver()
+	if l.hasPending() {
+		l.signal()
+	}
+}
+
+func (l *deliveryLog) hasPending() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.pending) > 0
 }
 
 // passGen is the current pass generation: a read a pass takes carries it.
@@ -837,7 +887,7 @@ func (rw *ResourceWatcher) installDeliveryLogLocked(gvr schema.GroupVersionResou
 		}
 		return err
 	}
-	dl.inf, dl.reg = inf, reg
+	dl.inf, dl.reg, dl.inst = inf, reg, in
 	dl.bind(inf)
 	if s, ok := gi.(*streamingDynamicInformer); ok && s.verifier != nil {
 		s.verifier.setDeliveryLog(dl)
