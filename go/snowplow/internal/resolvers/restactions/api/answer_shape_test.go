@@ -1,7 +1,7 @@
 package api
 
 // answer_shape_test.go: how the userAccessFilter reads an answer. A Kubernetes
-// LIST is judged entry by entry, one object as a whole.
+// LIST is judged entry by entry, anything else as a whole.
 //
 // The expectations come from shpAllows, Kubernetes' RBAC decision over the table
 // shpGrants. It never calls snowplow's evaluator, which reads RBAC objects built
@@ -146,6 +146,7 @@ func shpObjects(gvr schema.GroupVersionResource) []map[string]any {
 		items    any
 	}{
 		{shpNS, "array", true, shpEntries()},
+		{shpNS, "array-and-spec", true, shpEntries()},
 		{shpNS, "map", true, map[string]any{"s1": map[string]any{"sku": "s1"}}},
 		{shpNS, "null", true, nil},
 		{shpNS, "text", true, "s1, s2"},
@@ -155,6 +156,9 @@ func shpObjects(gvr schema.GroupVersionResource) []map[string]any {
 		m := shpObject(shpShelves, "Shelf", o.ns, o.name)
 		if o.set {
 			m["items"] = o.items
+		}
+		if o.name == "array" {
+			delete(m, "spec") // the fields of a LIST, and a name
 		}
 		out = append(out, m)
 	}
@@ -173,6 +177,41 @@ var shpServices = map[string]string{
 	"map":     `{"items":{"a":{"sku":"a"}}}`,
 }
 
+// shpOneValues are answers that are no LIST. Each is asked for below a service's
+// /proxy and judged as one value, by the right in the namespace namespaceFrom
+// reads from it: ns, "" for the whole cluster. nobody: it can't be read there.
+var shpOneValues = []struct {
+	name, body, namespaceFrom, ns string
+	nobody                        bool
+}{
+	{"no-items", `{"kind":"Note","metadata":{"namespace":"team-a"}}`, ".metadata.namespace", shpNS, false},
+	{"spec", `{"metadata":{"namespace":"team-a"},"spec":{"note":"n"},"items":[{"metadata":{"namespace":"team-a"}},{"metadata":{"namespace":"team-b"}}]}`, ".metadata.namespace", shpNS, false},
+	{"total", `{"items":[{"metadata":{"namespace":"team-a"}}],"total":1}`, ".metadata.namespace", "", false},
+	{"null-and-more", `{"items":null,"note":"n"}`, ".metadata.namespace", "", false},
+	{"text", `"team-a"`, ".", shpNS, false},
+	{"number", `42`, ".", "42", false},
+	{"true", `true`, ".", "true", false},
+	{"text-without-a-namespace", `"a text"`, `try .metadata.namespace catch ""`, "", false},
+	{"text-and-a-field", `"a text"`, ".metadata.namespace", "", true},
+}
+
+// shpLists are LISTs of aggregated APIs, by path: the metrics APIs and the
+// pending workloads of Kueue. Each has an entry of team-a and one of team-b.
+var shpLists = []struct{ name, path, body, namespaceFrom string }{
+	{"pod-metrics", "/apis/metrics.k8s.io/v1beta1/pods",
+		`{"kind":"PodMetricsList","apiVersion":"metrics.k8s.io/v1beta1","metadata":{},"items":[` +
+			`{"metadata":{"name":"a","namespace":"team-a"},"containers":[]},{"metadata":{"name":"b","namespace":"team-b"},"containers":[]}]}`,
+		".metadata.namespace"},
+	{"custom-metrics", "/apis/custom.metrics.k8s.io/v1beta2/namespaces/team-a/pods/a/memory",
+		`{"kind":"MetricValueList","apiVersion":"custom.metrics.k8s.io/v1beta2","metadata":{},"items":[` +
+			`{"describedObject":{"name":"a","namespace":"team-a"},"value":"1"},{"describedObject":{"name":"b","namespace":"team-b"},"value":"2"}]}`,
+		".describedObject.namespace"},
+	{"pending-workloads", "/apis/visibility.kueue.x-k8s.io/v1beta2/clusterqueues/q/pendingworkloads",
+		`{"kind":"PendingWorkloadsSummary","apiVersion":"visibility.kueue.x-k8s.io/v1beta2","metadata":{"creationTimestamp":null},"items":[` +
+			`{"metadata":{"name":"a","namespace":"team-a"},"priority":0},{"metadata":{"name":"b","namespace":"team-b"},"priority":0}]}`,
+		".metadata.namespace"},
+}
+
 const shpTable = `{"apiVersion":"meta.k8s.io/v1","kind":"Table","metadata":{"resourceVersion":"1"},` +
 	`"columnDefinitions":[{"name":"Name","type":"string"}],"rows":[{"cells":["array"]}]}`
 
@@ -180,6 +219,7 @@ type shpEnv struct {
 	rw    *cache.ResourceWatcher
 	sa    *httptest.Server
 	dials atomic.Int64
+	asked int64 // requests to the apiserver in the last resolve
 }
 
 func (e *shpEnv) serve(w http.ResponseWriter, r *http.Request) {
@@ -187,8 +227,21 @@ func (e *shpEnv) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	path := strings.TrimSuffix(r.URL.Path, "/status")
 	if svc, ok := strings.CutPrefix(path, "/api/v1/namespaces/"+shpNS+"/services/"); ok {
-		if body, ok := shpServices[strings.TrimSuffix(svc, "/proxy")]; ok {
+		svc = strings.TrimSuffix(svc, "/proxy")
+		if body, ok := shpServices[svc]; ok {
 			_, _ = io.WriteString(w, body)
+			return
+		}
+		for _, v := range shpOneValues {
+			if v.name == svc {
+				_, _ = io.WriteString(w, v.body)
+				return
+			}
+		}
+	}
+	for _, l := range shpLists {
+		if l.path == path {
+			_, _ = io.WriteString(w, l.body)
 			return
 		}
 	}
@@ -324,8 +377,17 @@ func (e *shpEnv) resolve(t *testing.T, arm, user string, stage templates.API) st
 	if err != nil {
 		t.Fatalf("SETUP: %v", err)
 	}
-	t.Logf("requests to the apiserver: %d", e.dials.Load()-before)
+	e.asked = e.dials.Load() - before
 	return string(b)
+}
+
+// served checks who answered the last resolve: own_copy without the apiserver,
+// apiserver with it.
+func (e *shpEnv) served(t *testing.T, arm string) {
+	t.Helper()
+	if (arm == "own_copy") != (e.asked == 0) {
+		t.Errorf("%s: %d requests asked the apiserver", arm, e.asked)
+	}
 }
 
 func shpFilter(verb string, gr schema.GroupResource) *templates.UserAccessFilterSpec {
@@ -375,6 +437,7 @@ func TestAnswerShape_OneObject(t *testing.T) {
 						Path:             "/apis/" + shpGroup + "/v1/namespaces/" + ns + "/shelves/" + name,
 						UserAccessFilter: shpFilter("get", shpShelves.GroupResource()),
 					})
+					e.served(t, arm)
 					shpExpect(t, got, shpAllows(user, "get", shpShelves.GroupResource(), ns, name), o)
 				})
 			}
@@ -391,11 +454,12 @@ func TestAnswerShape_TheStagesFilter(t *testing.T) {
 			got := e.resolve(t, "own_copy", user, templates.API{
 				Path:             "/apis/" + shpGroup + "/v1/namespaces/" + shpNS + "/shelves/array",
 				UserAccessFilter: shpFilter("get", shpShelves.GroupResource()),
-				Filter:           ptr.To(`[.answer.spec.note, (.answer.items | length)]`),
+				Filter:           ptr.To(`[.answer.metadata.uid, (.answer.items | length)]`),
 			})
+			e.served(t, "own_copy")
 			want := `[null,0]`
 			if shpAllows(user, "get", shpShelves.GroupResource(), shpNS, "array") {
-				want = `["note of array",2]`
+				want = `["uid-array",2]`
 			}
 			if got != want {
 				t.Errorf("got %s, want %s", got, want)
@@ -433,6 +497,7 @@ func TestAnswerShape_AList(t *testing.T) {
 						Path:             "/apis/" + shpGroup + "/v1/" + c.in + "shelves",
 						UserAccessFilter: shpFilter("list", shpShelves.GroupResource()),
 					})
+					e.served(t, arm)
 					want := map[string]map[string]any{}
 					for _, o := range shpObjects(shpShelves) {
 						ns := shpMeta(o, "namespace")
@@ -517,6 +582,98 @@ func TestAnswerShape_AServicesAnswer(t *testing.T) {
 		t.Run(user+"/map", func(t *testing.T) {
 			shpExpect(t, ask(t, "map"), shpAllows(user, "list", shpShelves.GroupResource(), "", ""), shpDecode(t, shpServices["map"]))
 		})
+	}
+}
+
+// shpOneValue: the value is as the service sent it, or {} if not allowed.
+func shpOneValue(t *testing.T, got, user string, i int) {
+	t.Helper()
+	v := shpOneValues[i]
+	want := `{}`
+	if !v.nobody && shpAllows(user, "list", shpShelves.GroupResource(), v.ns, "") {
+		want = v.body
+	}
+	var g, w any
+	if err := json.Unmarshal([]byte(got), &g); err != nil {
+		t.Fatalf("no JSON: %s", got)
+	}
+	if err := json.Unmarshal([]byte(want), &w); err != nil {
+		t.Fatalf("SETUP: %v", err)
+	}
+	if !reflect.DeepEqual(g, w) {
+		t.Errorf("got %s, want %s", got, want)
+	}
+}
+
+func shpOneValueFilter(i int) *templates.UserAccessFilterSpec {
+	uaf := shpFilter("list", shpShelves.GroupResource())
+	uaf.NamespaceFrom = shpOneValues[i].namespaceFrom
+	return uaf
+}
+
+// TestAnswerShape_OneValue: an object with other fields than a LIST, a text, a
+// number and true come whole or as {}.
+func TestAnswerShape_OneValue(t *testing.T) {
+	e := newShpEnv(t)
+	for _, user := range shpUsers {
+		for i, v := range shpOneValues {
+			t.Run(user+"/"+v.name, func(t *testing.T) {
+				shpOneValue(t, e.resolve(t, "own_copy", user, templates.API{
+					Path:             "/api/v1/namespaces/" + shpNS + "/services/" + v.name + "/proxy",
+					UserAccessFilter: shpOneValueFilter(i),
+				}), user, i)
+			})
+		}
+	}
+}
+
+// TestAnswerShape_OneValueBothEntryPoints: the same, asked of both functions.
+func TestAnswerShape_OneValueBothEntryPoints(t *testing.T) {
+	newRefilterTestWatcher(t, shpRBAC()...)
+	for _, user := range shpUsers {
+		for i, v := range shpOneValues {
+			t.Run(user+"/"+v.name, func(t *testing.T) {
+				var a, b any
+				if json.Unmarshal([]byte(v.body), &a) != nil || json.Unmarshal([]byte(v.body), &b) != nil {
+					t.Fatalf("SETUP: %s", v.body)
+				}
+				one, two := map[string]any{"answer": a}, map[string]any{"answer": b}
+				applyUserAccessFilter(ctxWithUser(user), one, &templates.API{Name: "answer", UserAccessFilter: shpOneValueFilter(i),
+					Path: "/api/v1/namespaces/" + shpNS + "/services/" + v.name + "/proxy"})
+				applyUserAccessFilterOnPig(ctxWithUser(user), two, nil, "answer", shpOneValueFilter(i), schema.GroupResource{Resource: "services"}, true)
+				for _, dict := range []map[string]any{one, two} {
+					got, err := json.Marshal(dict["answer"])
+					if err != nil {
+						t.Fatalf("SETUP: %v", err)
+					}
+					shpOneValue(t, string(got), user, i)
+				}
+			})
+		}
+	}
+}
+
+// TestAnswerShape_ListsOfAggregatedAPIs: each keeps the entries the user may list.
+func TestAnswerShape_ListsOfAggregatedAPIs(t *testing.T) {
+	e := newShpEnv(t)
+	for _, user := range shpUsers {
+		for _, l := range shpLists {
+			t.Run(user+"/"+l.name, func(t *testing.T) {
+				uaf := shpFilter("list", shpShelves.GroupResource())
+				uaf.NamespaceFrom = l.namespaceFrom
+				got := e.resolve(t, "apiserver", user, templates.API{Path: l.path, UserAccessFilter: uaf})
+				want := []any{}
+				all, _ := shpDecode(t, l.body)["items"].([]any)
+				for i, ns := range []string{"team-a", "team-b"} {
+					if shpAllows(user, "list", shpShelves.GroupResource(), ns, "") {
+						want = append(want, all[i])
+					}
+				}
+				if entries, ok := shpDecode(t, got)["items"].([]any); !ok || !reflect.DeepEqual(entries, want) {
+					t.Errorf("got %s, want the entries %v", got, want)
+				}
+			})
+		}
 	}
 }
 

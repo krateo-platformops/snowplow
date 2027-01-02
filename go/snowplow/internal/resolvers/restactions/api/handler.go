@@ -156,16 +156,9 @@ func normaliseListEnvelope(gvr schema.GroupVersionResource, tmp any) any {
 	if !ok {
 		return tmp
 	}
-	items, ok := m[listenvelope.Items].([]any)
-	if !ok {
+	items, isList := listItems(m)
+	if !isList || m[listenvelope.Items] == nil {
 		return tmp
-	}
-	for k := range m {
-		switch k {
-		case listenvelope.APIVersion, listenvelope.Kind, listenvelope.Items, "metadata":
-		default:
-			return tmp
-		}
 	}
 	av := listenvelope.APIVersionFor(gvr.Group, gvr.Version)
 	kind := listenvelope.KindFor(gvr.Resource)
@@ -173,6 +166,26 @@ func normaliseListEnvelope(gvr schema.GroupVersionResource, tmp any) any {
 		return tmp
 	}
 	return listenvelope.New(av, kind, items)
+}
+
+// listItems returns the items of answer if it has the fields of a Kubernetes
+// LIST: none beside apiVersion, kind, metadata and items, and items is an array
+// or null (an empty list: isList is true and items nil). It is the one rule for
+// normaliseListEnvelope and for the userAccessFilter (listEntries).
+func listItems(answer map[string]any) (items []any, isList bool) {
+	for k := range answer {
+		switch k {
+		case listenvelope.APIVersion, listenvelope.Kind, listenvelope.Items, "metadata":
+		default:
+			return nil, false
+		}
+	}
+	value, ok := answer[listenvelope.Items]
+	if !ok || value == nil {
+		return nil, ok
+	}
+	items, isList = value.([]any)
+	return items, isList
 }
 
 // jsonHandler is the HTTP-body-shaped entry point — the form

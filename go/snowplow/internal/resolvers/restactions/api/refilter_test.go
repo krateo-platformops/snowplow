@@ -7,8 +7,7 @@
 //   2. non-permitted objects are dropped;
 //   3. user identity drives the keep/drop decision (admin sees all,
 //      cyberjoker sees the granted subset);
-//   4. JQ NamespaceFrom drives the per-object namespace correctly;
-//   5. unrecognised shapes pass through (operator alert path).
+//   4. JQ NamespaceFrom drives the per-object namespace correctly.
 //
 // Per feedback_no_special_cases.md the tests exercise GENERIC GVRs
 // — no per-resource carve-outs.
