@@ -34,7 +34,6 @@ package api
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 
 	"github.com/itchyny/gojq"
@@ -184,14 +183,11 @@ const uafResourcesUnresolvedMsg = "userAccessFilter: resourcesFrom did not resol
 // in place, replacing the SA-dispatched result with the refiltered
 // subset.
 //
-// Shape detection: dict[apiCall.Name] is either:
-//   - map[string]any with an "items" slice (typical K8s list response);
-//   - []any (rare; some endpoints flatten the list).
-//
-// Other shapes are passed through unchanged with a WARN (we cannot
-// safely refilter what we don't understand — the user sees the full
-// SA-dispatched response, which is the conservative-deny choice for
-// security but a leak by definition; the WARN is the operator alert).
+// Shape detection: dict[apiCall.Name] is one of:
+//   - a Kubernetes LIST (listEntries): judged entry by entry;
+//   - []any (rare; some endpoints flatten the list): the same;
+//   - anything else, an object as well as a text, a number or true/false: one
+//     value, judged as a whole. It comes whole, or as {}.
 //
 // Errors during JQ eval or RBAC eval are treated as DENIES per object
 // (fail-closed semantics) so a transient evaluator hiccup never
@@ -291,59 +287,53 @@ func applyUserAccessFilter(ctx context.Context, dict map[string]any, apiCall *te
 		return res
 	}
 
-	switch v := raw.(type) {
-	case map[string]any:
-		// Typical K8s list shape: {"items": [...]}
-		itemsRaw, hasItems := v["items"]
-		if !hasItems {
-			// Some endpoints return a single object without an "items"
-			// wrapper (cluster-scoped GET-by-name). Treat the whole
-			// map as the single object. #121 1b — compile the
-			// NamespaceFrom expression once (single item, but shares the
-			// hoisted signature). #123 — compile NameFrom too.
-			nsExpr, nsCode := compileNamespaceFrom(uaf)
-			nameExpr, nameCode := compileNameFrom(uaf)
-			permitted := evalSingle(ctx, log, user.Username, user.Groups, uaf, resources, v, nsExpr, nsCode, nameExpr, nameCode)
-			res.EvaluateRBACCalls++
-			if permitted {
-				res.Kept++
-			} else {
-				res.Dropped++
-				dict[apiCall.Name] = map[string]any{}
-			}
-			return res
-		}
-		items, ok := itemsRaw.([]any)
-		if !ok {
-			log.Log(ctx, FailureLogLevel(ctx, slog.LevelWarn, "uaf.shape\x00"+apiCall.Name, fmt.Sprintf("items:%T", itemsRaw)),
-				"userAccessFilter: items is not a slice; passing through unchanged",
-				slog.String("api", apiCall.Name),
-				slog.Any("items_type", fmt.Sprintf("%T", itemsRaw)),
-			)
-			return res
-		}
-		kept, dropped, calls := refilterSlice(ctx, log, user.Username, user.Groups, uaf, resources, items)
-		v["items"] = kept
-		res.Kept = len(kept)
-		res.Dropped = dropped
-		res.EvaluateRBACCalls = calls
-
-	case []any:
-		kept, dropped, calls := refilterSlice(ctx, log, user.Username, user.Groups, uaf, resources, v)
+	if entries, isArray := raw.([]any); isArray {
+		kept, dropped, calls := refilterSlice(ctx, log, user.Username, user.Groups, uaf, resources, entries)
 		dict[apiCall.Name] = kept
 		res.Kept = len(kept)
 		res.Dropped = dropped
 		res.EvaluateRBACCalls = calls
-
-	default:
-		log.Log(ctx, FailureLogLevel(ctx, slog.LevelWarn, "uaf.shape\x00"+apiCall.Name, fmt.Sprintf("result:%T", raw)),
-			"userAccessFilter: unrecognised result shape; passing through unchanged",
-			slog.String("api", apiCall.Name),
-			slog.Any("result_type", fmt.Sprintf("%T", raw)),
-		)
+		return res
+	}
+	answer, _ := raw.(map[string]any)
+	if entries, isList := listEntries(answer); isList {
+		if answer["items"] == nil {
+			return res // an empty list
+		}
+		kept, dropped, calls := refilterSlice(ctx, log, user.Username, user.Groups, uaf, resources, entries)
+		answer["items"] = kept
+		res.Kept = len(kept)
+		res.Dropped = dropped
+		res.EvaluateRBACCalls = calls
+		return res
 	}
 
+	// One value, e.g. the object of a GET by name: it is judged as a whole.
+	// #121 1b, #123 — compile the two expressions once (the hoisted signature).
+	nsExpr, nsCode := compileNamespaceFrom(uaf)
+	nameExpr, nameCode := compileNameFrom(uaf)
+	permitted := evalSingle(ctx, log, user.Username, user.Groups, uaf, resources, raw, nsExpr, nsCode, nameExpr, nameCode)
+	res.EvaluateRBACCalls++
+	if permitted {
+		res.Kept++
+	} else {
+		res.Dropped++
+		dict[apiCall.Name] = map[string]any{}
+	}
 	return res
+}
+
+// listEntries returns the entries of answer if it is a Kubernetes LIST: it has
+// the fields of one (listItems), and its metadata has no name. A LIST has
+// ListMeta, which knows no name; every object has one. isList is false for
+// anything else: it is one object.
+func listEntries(answer map[string]any) (entries []any, isList bool) {
+	if metadata, ok := answer["metadata"].(map[string]any); ok {
+		if name, _ := metadata["name"].(string); name != "" {
+			return nil, false
+		}
+	}
+	return listItems(answer)
 }
 
 // refilterSlice walks items[] and returns (kept, droppedCount, calls).
@@ -1106,58 +1096,42 @@ func applyUserAccessFilterOnPig(ctx context.Context, pig map[string]any, dict ma
 		return res
 	}
 
-	switch v := raw.(type) {
-	case map[string]any:
-		itemsRaw, hasItems := v["items"]
-		if !hasItems {
-			// Single-object shape (GET-by-name). #121 1b — compile the
-			// NamespaceFrom expression once (shares the hoisted signature).
-			// #123 — compile NameFrom too.
-			nsExpr, nsCode := compileNamespaceFrom(uaf)
-			nameExpr, nameCode := compileNameFrom(uaf)
-			permitted := evalSingle(ctx, log, user.Username, user.Groups, uaf, resources, v, nsExpr, nsCode, nameExpr, nameCode)
-			res.EvaluateRBACCalls++
-			if permitted {
-				res.Kept++
-			} else {
-				res.Dropped++
-				pig[stageName] = map[string]any{}
-			}
-			res.CutShort = uafCutShort(ctx, res.Dropped)
-			return res
-		}
-		items, ok := itemsRaw.([]any)
-		if !ok {
-			log.Log(ctx, FailureLogLevel(ctx, slog.LevelWarn, "uaf.shape\x00"+stageName, fmt.Sprintf("items:%T", itemsRaw)),
-				"userAccessFilter: items is not a slice; passing through unchanged",
-				slog.String("api", stageName),
-				slog.Any("items_type", fmt.Sprintf("%T", itemsRaw)),
-			)
-			return res
-		}
-		kept, dropped, calls := refilterSlice(ctx, log, user.Username, user.Groups, uaf, resources, items)
-		v["items"] = kept
-		res.Kept = len(kept)
-		res.Dropped = dropped
-		res.EvaluateRBACCalls = calls
-		res.CutShort = uafCutShort(ctx, dropped)
-
-	case []any:
-		kept, dropped, calls := refilterSlice(ctx, log, user.Username, user.Groups, uaf, resources, v)
+	if entries, isArray := raw.([]any); isArray {
+		kept, dropped, calls := refilterSlice(ctx, log, user.Username, user.Groups, uaf, resources, entries)
 		pig[stageName] = kept
 		res.Kept = len(kept)
 		res.Dropped = dropped
 		res.EvaluateRBACCalls = calls
 		res.CutShort = uafCutShort(ctx, dropped)
-
-	default:
-		log.Log(ctx, FailureLogLevel(ctx, slog.LevelWarn, "uaf.shape\x00"+stageName, fmt.Sprintf("result:%T", raw)),
-			"userAccessFilter: unrecognised result shape; passing through unchanged",
-			slog.String("api", stageName),
-			slog.Any("result_type", fmt.Sprintf("%T", raw)),
-		)
+		return res
+	}
+	answer, _ := raw.(map[string]any)
+	if entries, isList := listEntries(answer); isList {
+		if answer["items"] == nil {
+			return res // an empty list
+		}
+		kept, dropped, calls := refilterSlice(ctx, log, user.Username, user.Groups, uaf, resources, entries)
+		answer["items"] = kept
+		res.Kept = len(kept)
+		res.Dropped = dropped
+		res.EvaluateRBACCalls = calls
+		res.CutShort = uafCutShort(ctx, dropped)
+		return res
 	}
 
+	// One value, e.g. the object of a GET by name: it is judged as a whole.
+	// #121 1b, #123 — compile the two expressions once (the hoisted signature).
+	nsExpr, nsCode := compileNamespaceFrom(uaf)
+	nameExpr, nameCode := compileNameFrom(uaf)
+	permitted := evalSingle(ctx, log, user.Username, user.Groups, uaf, resources, raw, nsExpr, nsCode, nameExpr, nameCode)
+	res.EvaluateRBACCalls++
+	if permitted {
+		res.Kept++
+	} else {
+		res.Dropped++
+		pig[stageName] = map[string]any{}
+	}
+	res.CutShort = uafCutShort(ctx, res.Dropped)
 	return res
 }
 

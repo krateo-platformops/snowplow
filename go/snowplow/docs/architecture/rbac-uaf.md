@@ -366,6 +366,8 @@ SkipBindingUID=true)` and consuming only `allowed`:
   matches the objects it names. `NameFrom` is evaluated *only* for name-specific verbs — for
   `list`/`watch` the evaluator never consults `Name` (a `resourceNames` rule cannot grant
   collection verbs), so an irrelevant `NameFrom` jq error cannot fail-close a list refilter.
+  An answer that is no LIST (`listEntries`), such as an object read by name, is checked once as one
+  value: it comes whole, or as `{}`.
 - **`informer_dispatch_rbac.go`** — `filterListByRBAC` and `filterGetByRBAC`: post-LIST per-item
   drop and single-object GET gate for the informer-served path. Errors fail closed (item
   dropped).
