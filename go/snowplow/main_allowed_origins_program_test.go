@@ -47,8 +47,8 @@ func TestAllowedOrigins_ProgramRefusesAWrongEntry(t *testing.T) {
 				t.Errorf("RED: with %q the program does not say %q:\n%s", c.setting, want, out)
 			}
 		}
-		if said := strings.Contains(string(out), "invalid allowed origins"); said != (len(c.want) > 1) {
-			t.Errorf("RED: with %q the program complains about the origins: %v", c.setting, said)
+		if refused, next := strings.Contains(string(out), "invalid allowed origins"), strings.Contains(string(out), "no JWKS URL"); refused == next {
+			t.Errorf("RED: with %q the program refuses the origins: %v, and goes on to the next check: %v", c.setting, refused, next)
 		}
 	}
 }
