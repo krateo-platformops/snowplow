@@ -1404,7 +1404,11 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 	// x509 failure. We surface it exactly as an httpcall.Do
 	// StatusFailure: write call.ErrorKey under dictMu, then
 	// honour ContinueOnError.
-	if raw, served, ierr := dispatchViaInternalRESTConfig(gctx, call); served || ierr != nil {
+	readCtx := gctx
+	if apiCall.UserAccessFilter != nil && r.opts.Provenance != ProvenanceCallerSupplied {
+		readCtx = withFilterAfter(gctx) // as uafContent above
+	}
+	if raw, served, ierr := dispatchViaInternalRESTConfig(readCtx, call); served || ierr != nil {
 		dispatch := "internal-rest-config"
 		if ierr != nil {
 			// #1481 — a client-go transport error quotes the request's URL,
