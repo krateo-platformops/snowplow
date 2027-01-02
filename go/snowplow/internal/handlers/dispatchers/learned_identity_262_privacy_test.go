@@ -92,7 +92,7 @@ func TestF6_262_Privacy_NoClassTokenInLogsOrDebug(t *testing.T) {
 	e := newTestEngine()
 	e.scopeHandler = makeBootScopeHandler(env.deps)
 	registerEngineLearnedClassHook(e)
-	l262StartWorker(t, e)
+	finishWorker := l262StartWorker(t, e)
 	upd := l262ClientconfigSecret(t, secretName, cn, []string{l262Group, privGroup, privGroup2}, time.Now(), "2")
 	if _, err := env.kube.CoreV1().Secrets(l262AuthnNS).Update(context.Background(), upd, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
@@ -108,6 +108,8 @@ func TestF6_262_Privacy_NoClassTokenInLogsOrDebug(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+
+	finishWorker() // every cell is there, but its pass may still run: this goroutine runs the next one
 
 	// The #258 rotation reseed naming the user.
 	cache.NotifyRBACShiftForTest([]cache.RotatedSubject{{Kind: "User", Name: cn}})

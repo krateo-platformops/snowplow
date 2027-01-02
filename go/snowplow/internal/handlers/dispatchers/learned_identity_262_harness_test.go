@@ -486,7 +486,11 @@ func l262LearnedTargets(gvr schema.GroupVersionResource) map[string]int {
 // the cleanup cancels the worker ctx and waits for runWorker to return BEFORE
 // the earlier-registered cleanups (LIFO) restore the resolver seams the worker
 // reads — an un-joined worker raced those restores (reviewer-415, 1/100 -race).
-func l262StartWorker(t *testing.T, e *prewarmEngine) {
+//
+// finish lets the worker end every pass that is queued, uncut, and waits for it. It is for
+// an arm that then runs a pass itself: what the passes remember has no lock, because in
+// production the one worker runs all of them.
+func l262StartWorker(t *testing.T, e *prewarmEngine) (finish func()) {
 	t.Helper()
 	wctx, wcancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -494,14 +498,22 @@ func l262StartWorker(t *testing.T, e *prewarmEngine) {
 		defer close(done)
 		e.runWorker(wctx)
 	}()
-	t.Cleanup(func() {
-		wcancel()
+	wait := func() {
+		t.Helper()
 		select {
 		case <-done:
 		case <-time.After(30 * time.Second):
-			t.Error("the engine worker did not exit within 30s of its ctx cancel")
+			t.Error("the engine worker did not exit within 30s of its ctx cancel or of its queue's end")
 		}
+	}
+	t.Cleanup(func() {
+		wcancel()
+		wait()
 	})
+	return func() {
+		e.queue.ShutDown()
+		wait()
+	}
 }
 
 // l262WarmByKind splits a customer's warm units into widgets and RESTActions.
