@@ -145,7 +145,7 @@ targetTokens: []
 # every origin. Write each one as a browser sends it: scheme://host in lower case, with :port
 # only if it isn't the usual one (443 for https, 80 for http), and no / at the end. Anything
 # else is refused when the chart is rendered. A page of an origin in this list can also send the
-# person's session cookie and read the answer; with "*" a browser does not allow that. See
+# person's session cookie and read the answer; with "*" it can't. See
 # docs/configuration.md.
 cors:
   allowedOrigins:

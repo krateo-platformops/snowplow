@@ -155,12 +155,15 @@ What a list changes:
 - List the portal's own origin if the portal calls snowplow at another address than its own. Pages at the same address as
   snowplow don't need an entry, and neither does anything that isn't a browser: a request without an `Origin` header is
   answered as before. snowplow refuses no request because of its origin; the browser keeps the answer from the page.
-- A page of a listed origin can also send the session cookie and read the answer, which a browser doesn't allow with `*`.
-  The routes that take the cookie are `/refreshes`, `/telemetry/v1/traces` and `/debug/*`. This is meant for the portal: list
-  only origins whose pages may see what the person who is signed in may see. Whether the browser sends the cookie at all
-  also depends on the cookie's `SameSite` setting.
-- Every answer has `Vary: Origin`, with or without a list, so a cache between them keeps the answers of different origins
+- A page of a listed origin can also send the session cookie and read the answer: snowplow sends
+  `Access-Control-Allow-Credentials` to listed origins only, never with `*`. So a page at another address that uses the
+  session cookie needs an entry. The routes that take the cookie are `/refreshes`, `/telemetry/v1/traces` and, for people
+  with its grant, `/debug/*`. This is meant for the portal: list only origins whose pages may see what the person who is
+  signed in may see. Whether the browser sends the cookie at all also depends on the cookie's `SameSite` setting.
+- Every answer has `Vary: Origin`, with or without a list, so a cache in between keeps the answers of different origins
   apart.
+- If a gateway in front of snowplow has a CORS policy of its own, that policy decides: it answers the preflights and can
+  replace snowplow's headers. Give it the same origins.
 
 ## The CRDs chart
 

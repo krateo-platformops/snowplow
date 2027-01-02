@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -96,10 +97,11 @@ var (
 // headers (X-Snowplow-Refresh-Key / X-Snowplow-Refresh-Class) plus Link — is
 // unit-testable without standing up the full server (H4). Returning a freshly
 // built value per call (no shared package-level struct) keeps the seam free of
-// mutable shared state. The returned options are byte-identical to the previous
-// inline literal.
+// mutable shared state.
 //
 // origins are corsOrigins' answer; without any, the library lets every origin in.
+// Access-Control-Allow-Credentials goes to listed origins only: with "*" a browser
+// doesn't accept it.
 func snowplowCORSOptions(origins ...string) cors.Options {
 	return cors.Options{
 		AllowedOrigins: origins,
@@ -162,7 +164,7 @@ func snowplowCORSOptions(origins ...string) cors.Options {
 			// How old an answer is, in seconds: the oldest kept response in it.
 			"Age",
 		},
-		AllowCredentials: true,
+		AllowCredentials: len(origins) > 0 && !slices.Contains(origins, "*"),
 		MaxAge:           300, // Maximum value not ignored by any of major browsers
 	}
 }

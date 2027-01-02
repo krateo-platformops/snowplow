@@ -67,7 +67,8 @@ switches the public identity on, `GET /call`.
 
 From a page at another address than snowplow's, a browser can read the answers of every route if the page's origin is
 allowed. By default every origin is; the chart value `cors.allowedOrigins` sets a list
-([the allowed origins](./configuration.md#the-allowed-origins)).
+([the allowed origins](./configuration.md#the-allowed-origins)). If a gateway in front of snowplow has a CORS policy
+of its own, that policy decides.
 
 | Route | What it does |
 |---|---|

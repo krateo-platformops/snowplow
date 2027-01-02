@@ -98,9 +98,10 @@ func TestSnowplowCORS_ABrowserMaySendCacheControl(t *testing.T) {
 
 // TestSnowplowCORS_ExposesRefreshHeaders — a cross-origin GET with an Origin
 // header gets an Access-Control-Expose-Headers that CONTAINS all three
-// frontend-required headers, Access-Control-Allow-Credentials: true, and an
-// Access-Control-Allow-Origin. This is the production contract exercised through
-// the real use.CORS(snowplowCORSOptions()) construction.
+// frontend-required headers and an Access-Control-Allow-Origin. With a list of
+// origins it gets Access-Control-Allow-Credentials: true too, by default not.
+// This is the production contract exercised through the real
+// use.CORS(snowplowCORSOptions()) construction.
 func TestSnowplowCORS_ExposesRefreshHeaders(t *testing.T) {
 	hdr := serveCORS(t, snowplowCORSOptions())
 
@@ -112,8 +113,11 @@ func TestSnowplowCORS_ExposesRefreshHeaders(t *testing.T) {
 		}
 	}
 
-	if got := hdr.Get("Access-Control-Allow-Credentials"); got != "true" {
-		t.Fatalf("H4: Access-Control-Allow-Credentials must be \"true\"; got %q", got)
+	if got := hdr.Values("Access-Control-Allow-Credentials"); len(got) != 0 {
+		t.Fatalf("H4: by default there must be no Access-Control-Allow-Credentials; got %q", got)
+	}
+	if got := serveCORS(t, snowplowCORSOptions("https://frontend.example")).Get("Access-Control-Allow-Credentials"); got != "true" {
+		t.Fatalf("H4: for a listed origin Access-Control-Allow-Credentials must be \"true\"; got %q", got)
 	}
 	if got := hdr.Get("Access-Control-Allow-Origin"); got == "" {
 		t.Fatalf("H4: a cross-origin GET must receive an Access-Control-Allow-Origin; got empty")
@@ -122,12 +126,16 @@ func TestSnowplowCORS_ExposesRefreshHeaders(t *testing.T) {
 
 // TestSnowplowCORS_OptionsShapeInvariants pins the options-level invariants the
 // http.Server relies on, independent of the header round-trip: AllowCredentials
-// on, the three exposed headers present. This is the cheap, wiring-level half
-// (the round-trip test above is the behavioural half).
+// on with a list of origins and off without, the three exposed headers
+// present. This is the cheap, wiring-level half (the round-trip test above is the
+// behavioural half).
 func TestSnowplowCORS_OptionsShapeInvariants(t *testing.T) {
 	opts := snowplowCORSOptions()
-	if !opts.AllowCredentials {
-		t.Fatalf("H4: snowplowCORSOptions().AllowCredentials must be true")
+	if opts.AllowCredentials || snowplowCORSOptions("*").AllowCredentials {
+		t.Fatalf("H4: AllowCredentials must be false when every origin is allowed")
+	}
+	if !snowplowCORSOptions("https://frontend.example").AllowCredentials {
+		t.Fatalf("H4: AllowCredentials must be true with a list of origins")
 	}
 	have := map[string]bool{}
 	for _, h := range opts.ExposedHeaders {

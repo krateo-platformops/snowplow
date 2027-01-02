@@ -10,7 +10,7 @@ package main
 //     (internal/cache/allowed_origins_chart_test.go).
 //   - EveryRoute: each route as main mounts it, and an address that is none, through
 //     newServerHandler, asked by pages of several origins and without an origin.
-//   - ByDefault: every origin, and never with the session cookie.
+//   - ByDefault: every origin, and without Access-Control-Allow-Credentials, on each route.
 //   - SessionCookie: a page of a listed origin can read the routes that take the
 //     session cookie, no other page can.
 //   - VaryStays: nothing behind the CORS layer takes its Vary away.
@@ -20,7 +20,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -190,33 +189,44 @@ func TestAllowedOrigins_EveryRoute(t *testing.T) {
 
 func TestAllowedOrigins_ByDefault(t *testing.T) {
 	r := signInRoutes(t)
-	plain := newServerHandler(r.mux)
+	asked := append(slices.Clone(r.patterns), "GET /not-there")
+	if len(asked) < len(debugRoutePatterns)+len(noStoreRoutes) {
+		t.Fatalf("SETUP: only %d routes were recorded", len(asked))
+	}
+	handlers := map[string]http.Handler{"no origins": newServerHandler(r.mux)}
 	for _, setting := range []string{"", "*"} {
 		origins, err := corsOrigins(setting)
 		if err != nil {
 			t.Fatal(err)
 		}
-		h := newServerHandler(r.mux, origins...)
-		for _, origin := range []string{"", "null", aoPortal} {
-			for what, ask := range map[string]func() *http.Request{
-				"the answer":    func() *http.Request { return requestFor("GET /health") },
-				"the preflight": func() *http.Request { return aoPreflight("GET /health") },
-			} {
-				got := aoSend(h, ask(), origin).Result().Header
-				if before := aoSend(plain, ask(), origin).Result().Header; !maps.EqualFunc(got, before, slices.Equal) {
-					t.Errorf("RED: setting %q, %s for %q: %v, want %v", setting, what, origin, got, before)
-				}
-				if !aoVaryOrigin(got) {
-					t.Errorf("RED: setting %q, %s for %q: no Vary: Origin", setting, what, origin)
-				}
-				if origin == "" {
-					if names := aoCORSHeaders(got); len(names) != 0 {
-						t.Errorf("RED: setting %q, %s without an origin has %q", setting, what, names)
+		handlers[fmt.Sprintf("setting %q", setting)] = newServerHandler(r.mux, origins...)
+	}
+	// All of the Access-Control headers there are, and no Allow-Credentials among them.
+	want := map[string][]string{
+		"the answer":    {"Access-Control-Allow-Origin", "Access-Control-Expose-Headers"},
+		"the preflight": {"Access-Control-Allow-Headers", "Access-Control-Allow-Methods", "Access-Control-Allow-Origin", "Access-Control-Max-Age"},
+	}
+	for name, h := range handlers {
+		for _, p := range asked {
+			for _, origin := range []string{"", "null", aoPortal} {
+				for what, req := range map[string]*http.Request{"the answer": requestFor(p), "the preflight": aoPreflight(p)} {
+					got := aoSend(h, req, origin).Result().Header
+					if !aoVaryOrigin(got) {
+						t.Errorf("RED: %s, %s, %s for %q: no Vary: Origin", name, p, what, origin)
 					}
-					continue
-				}
-				if allow := got.Values("Access-Control-Allow-Origin"); !slices.Equal(allow, []string{"*"}) || aoReadable(got, origin, true) {
-					t.Errorf("RED: setting %q, %s for %q: Allow-Origin %q, want *, which a browser does not accept for a request with cookies", setting, what, origin, allow)
+					names := aoCORSHeaders(got)
+					if origin == "" {
+						if len(names) != 0 {
+							t.Errorf("RED: %s, %s, %s without an origin has %q", name, p, what, names)
+						}
+						continue
+					}
+					if slices.Sort(names); !slices.Equal(names, want[what]) {
+						t.Errorf("RED: %s, %s, %s for %q has %q, want %q", name, p, what, origin, names, want[what])
+					}
+					if allow := got.Values("Access-Control-Allow-Origin"); !slices.Equal(allow, []string{"*"}) {
+						t.Errorf("RED: %s, %s, %s for %q: Allow-Origin %q, want *", name, p, what, origin, allow)
+					}
 				}
 			}
 		}
@@ -245,6 +255,9 @@ func TestAllowedOrigins_SessionCookie(t *testing.T) {
 				rec := aoSend(h, req, origin)
 				if rec.Code != c.code {
 					t.Fatalf("SETUP: %s with the cookie is answered %d %.200s, want %d", c.pattern, rec.Code, rec.Body.String(), c.code)
+				}
+				if got := rec.Result().Header.Values("Access-Control-Allow-Credentials"); what == "every origin" && len(got) != 0 {
+					t.Errorf("RED: %s, %s, for %s: Allow-Credentials %q, want none", c.pattern, what, origin, got)
 				}
 				if got, want := aoReadable(rec.Result().Header, origin, true), what == "listed" && origin == aoPortal; got != want {
 					t.Errorf("RED: %s, %s: a page of %s can read the answer with the cookie: %v, want %v", c.pattern, what, origin, got, want)
