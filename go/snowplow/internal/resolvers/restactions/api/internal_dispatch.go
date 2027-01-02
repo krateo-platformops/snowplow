@@ -134,6 +134,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8sdynamic "k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 )
@@ -623,11 +624,12 @@ func dispatchViaInternalRESTConfig(ctx context.Context, call httpcall.RequestOpt
 	// below unchanged.
 	//
 	// RBAC: the walk runs under the SA identity and the live LIST it replaces
-	// is the SAME cluster/namespace-wide SA read — ListServableEnvelopeJSON
-	// returns the full informer set (no per-user narrowing), byte-parity with
-	// the SA LIST. The downstream userAccessFilter refilter (if any) runs
-	// identically on either envelope. No per-user path reaches here (scope
-	// gate above), so there is no cross-user serve.
+	// is the SAME cluster/namespace-wide SA read: it gets the full informer
+	// set, byte-parity with the SA LIST. So does a stage whose own stored
+	// userAccessFilter narrows the answer afterwards (withFilterAfter), as in
+	// the api-stage content layer. Everybody else (the cohort seed resolves as
+	// the cohort) is decided by narrowListToRequester, as the live LIST below
+	// is and as the informer path decides the same LIST of the same type.
 	//
 	// #618: a selector LIST is served from the informer too, filtered with the
 	// SAME predicate the request path uses (listQuery.matches) — only the
@@ -659,7 +661,28 @@ func dispatchViaInternalRESTConfig(ctx context.Context, call httpcall.RequestOpt
 			recordServeSyncWait(time.Since(waitStart)) // #796
 		}
 		if synced && rw.IsServable(gvr) {
-			if served, ok := rw.ListServableEnvelopeJSONWhere(ctx, gvr, namespace, keep, query.exactName()...); ok {
+			var served []byte
+			var ok bool
+			if serveUnnarrowed || filterAfter(ctx) {
+				served, ok = rw.ListServableEnvelopeJSONWhere(ctx, gvr, namespace, keep, query.exactName()...)
+			} else if items, servable := rw.ListObjectsServable(ctx, gvr, namespace, query.exactName()...); servable {
+				selected := make([]*unstructured.Unstructured, 0, len(items))
+				for _, it := range items {
+					if it != nil && (keep == nil || keep(it)) {
+						selected = append(selected, it)
+					}
+				}
+				kept, decided, gateErr := narrowListToRequester(ctx, call.Path, gvr, namespace, selected)
+				if !decided {
+					return nil, false, gateErr
+				}
+				raw, mErr := marshalAsList(apiVersionForGVR(gvr), listKindForResource(gvr.Resource), kept)
+				if mErr != nil {
+					return nil, false, mErr
+				}
+				served, ok = raw, true
+			}
+			if ok {
 				recordListQuery(query) // applied in process (no-op without a query)
 				xcontext.Logger(ctx).Info("internal_dispatch.list.informer_served",
 					slog.String("subsystem", "cache"),
@@ -826,33 +849,15 @@ func dispatchViaInternalRESTConfig(ctx context.Context, call httpcall.RequestOpt
 	// re-gate Forbidden (#961) — the apiserver's own answer for that caller,
 	// and the informer path's: filterListByRBAC decides it from the RBAC rules,
 	// never from how many items survive. An allowed LIST keeps the caller's
-	// items (possibly none). The informer-serve early return above is
-	// unreachable for a per-user request (it is gated on a serve-watcher,
-	// which is itself clause (a) of serveUnnarrowed), so this is the single
-	// narrowing site for a live-LIST branch-C serve.
+	// items (possibly none).
 	if !serveUnnarrowed {
-		if internalDispatchRBACSnapshotUnpublished() {
-			// RC1 guard: cannot evaluate under an unpublished snapshot — fall
-			// through to the per-user apiserver path rather than serve/store
-			// an empty LIST that would re-populate a warm cell empty.
-			return nil, false, nil
-		}
 		items := make([]*unstructured.Unstructured, len(resultList.Items))
 		for i := range resultList.Items {
 			items[i] = &resultList.Items[i]
 		}
-		// #1049: the requester's own request, query included.
-		_, rawQuery, _ := splitPathQuery(call.Path)
-		filtered, gateErr := filterListByRBAC(ctx, gvr, namespace, rawQuery, items)
-		if isRegateDenied(gateErr) {
+		filtered, decided, gateErr := narrowListToRequester(ctx, call.Path, gvr, namespace, items)
+		if !decided {
 			return nil, false, gateErr
-		}
-		if gateErr != nil {
-			// filterListByRBAC's not-decided contract (fall-through, not
-			// serve): no identity — unreachable here, clause (c) already
-			// exempts a no-identity ctx before we narrow — or an evaluator
-			// error.
-			return nil, false, nil
 		}
 		narrowed := make([]unstructured.Unstructured, len(filtered))
 		for i, p := range filtered {
@@ -881,6 +886,45 @@ func dispatchViaInternalRESTConfig(ctx context.Context, call httpcall.RequestOpt
 		return nil, false, mErr
 	}
 	return raw, true, nil
+}
+
+// narrowListToRequester leaves of items, a LIST this dispatcher read as snowplow
+// (live, or from the informer), what the ctx identity may list. path is the
+// request as written, query included (#1049).
+//
+// decided is false when nothing may be served. err then says why: the typed
+// re-gate Forbidden of a LIST the identity may not make at all (#961), or nil when
+// there is no verdict (the RC1 guard: no published RBAC snapshot, so a deny would
+// say nothing; no identity; an evaluator error). Without a verdict the caller
+// falls through instead of serving or storing an empty LIST.
+func narrowListToRequester(ctx context.Context, path string, gvr schema.GroupVersionResource, namespace string, items []*unstructured.Unstructured) (kept []*unstructured.Unstructured, decided bool, err error) {
+	if internalDispatchRBACSnapshotUnpublished() {
+		return nil, false, nil
+	}
+	_, rawQuery, _ := splitPathQuery(path)
+	kept, gateErr := filterListByRBAC(ctx, gvr, namespace, rawQuery, items)
+	if isRegateDenied(gateErr) {
+		return nil, false, gateErr
+	}
+	if gateErr != nil {
+		return nil, false, nil
+	}
+	return kept, true, nil
+}
+
+// filterAfterKey is the ctx key of withFilterAfter.
+type filterAfterKey struct{}
+
+// withFilterAfter marks the read of a stage whose own STORED userAccessFilter
+// narrows the answer afterwards (jsonHandlerCore). That filter needs the whole
+// LIST: what it checks can differ from the right to the LIST itself.
+func withFilterAfter(ctx context.Context) context.Context {
+	return context.WithValue(ctx, filterAfterKey{}, true)
+}
+
+func filterAfter(ctx context.Context) bool {
+	marked, _ := ctx.Value(filterAfterKey{}).(bool)
+	return marked
 }
 
 // pathHasNullPathSegment reports whether a RESOLVED apiserver path carries the
