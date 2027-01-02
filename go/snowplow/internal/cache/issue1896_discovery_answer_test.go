@@ -141,7 +141,7 @@ func TestIssue1896_TwoAnswersOnOneObject(t *testing.T) {
 		}), allAnswersMoved},
 		{"a delete", nil, allAnswersMoved},
 	} {
-		if got := installAnswerMoved(crdGVR, crd, base, tc.after); got != tc.want {
+		if got := installAnswerMoved(crdGVR, crd, base, tc.after) & allAnswersMoved; got != tc.want {
 			t.Errorf("RED #1896: %s changed the answers %b, want %b", tc.what, got, tc.want)
 		}
 	}

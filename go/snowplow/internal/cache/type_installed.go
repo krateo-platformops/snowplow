@@ -3,7 +3,8 @@
 // (restactions/api/not_installed.go), the registration of its informer
 // (ensureResourceType), the seed's classification of a 404 (api/not_served.go) and the
 // look ahead for nested writes (api/nested_write.go, by NameStateOf). The
-// discovery documents (#1896, discovery_answer.go) are made of the same facts. A
+// discovery documents (#1896, discovery_answer.go) and the OpenAPI documents
+// (openapi_answer.go) are made of the same facts. A
 // direct read of an object keeps its own (statusdetails.TypeNotInstalledError, #1414).
 //
 // THE ANSWER IS THE API SERVER'S OWN RULE, read from the objects it is made of.
@@ -174,7 +175,8 @@ type installFact struct {
 	accepted bool
 	other    bool // an APIService the API server does not keep for a group of CRDs
 
-	discovery discoveryFact // what the discovery documents take from it (discovery_answer.go)
+	discovery discoveryFact     // what the discovery documents take from it (discovery_answer.go)
+	openAPI   map[string]string // the same for the OpenAPI documents: a digest per version (openapi_answer.go)
 }
 
 // serves are the versions the API server serves by this CRD; none for a nil fact.
@@ -193,6 +195,20 @@ func (f *installFact) otherServer() bool { return f != nil && f.other }
 // give installState the same answer for every type. It compares what installState reads.
 func sayTheSame(a, b *installFact) bool {
 	return maps.Equal(a.serves(), b.serves()) && a.otherServer() == b.otherServer()
+}
+
+// InstallsInterrupted reports that snowplow cannot tell AT THE MOMENT what the CRDs and the
+// APIServices say, although it has listed both: the watch of one is broken, or its type is
+// not confirmed. It is false before the first lists.
+func InstallsInterrupted() (interrupted bool) {
+	for _, gvr := range []schema.GroupVersionResource{crdGVR, apiServiceGVR} {
+		s := Global().ServabilitySnapshotFor(gvr)
+		if !s.Registered || !s.HasSynced {
+			return false
+		}
+		interrupted = interrupted || !s.WatchHealthy || !s.TypeConfirmed
+	}
+	return interrupted
 }
 
 type installFactKey struct {
@@ -266,6 +282,7 @@ func readInstallFact(gvr schema.GroupVersionResource, u *unstructured.Unstructur
 		}
 	}
 	f.discovery = crdDiscoveryFact(u)
+	f.openAPI = crdOpenAPIDigests(u, f.discovery.resources)
 	return f
 }
 
@@ -285,8 +302,10 @@ func isInstallGVR(gvr schema.GroupVersionResource) bool { return gvr == crdGVR |
 type installChange uint8
 
 const (
-	typeAnswerMoved  installChange = 1 << iota // is the type installed (installAnswerNS)
-	groupAnswerMoved                           // the discovery documents of its group (groupAnswerNS)
+	typeAnswerMoved   installChange = 1 << iota // is the type installed (installAnswerNS)
+	groupAnswerMoved                            // the discovery documents of its group (groupAnswerNS)
+	openAPIMoved                                // the OpenAPI documents of the versions noted (openAPIVersionsMoved)
+	openAPIGroupMoved                           // the OpenAPI documents of its group, whatever the version
 
 	allAnswersMoved = typeAnswerMoved | groupAnswerMoved
 )
@@ -294,7 +313,10 @@ const (
 // unknownInstallChange is the change of an event that does not know what the object said
 // before: every answer, if gvr is one of the two types.
 func unknownInstallChange(gvr schema.GroupVersionResource) installChange {
-	if isInstallGVR(gvr) {
+	switch gvr {
+	case crdGVR:
+		return allAnswersMoved | openAPIGroupMoved
+	case apiServiceGVR:
 		return allAnswersMoved
 	}
 	return 0
@@ -311,15 +333,32 @@ func unknownInstallChange(gvr schema.GroupVersionResource) installChange {
 // records its dependency after this. (It also keeps the CRDs nobody asks about from being
 // decoded.) While a key depends on the answer, "no" is true for one that comes later too:
 // whichever of the two states it read, they say the same.
+//
+// The OpenAPI documents are no exception, although such a key records its dependency before
+// it reads (RecordOpenAPI). Another request for the same key that ends without storing takes
+// the edges away, and they come back only when the first one's answer is stored (#890,
+// reassertOwnEdges). So a change that finds no key says that the documents of the whole
+// group moved, and a key that is there again when the event is worked on gets its mark.
 func installAnswerMoved(gvr schema.GroupVersionResource, name string, before, after any) installChange {
 	if !isInstallGVR(gvr) {
 		return 0
 	}
+	openAPI := openAPIAsked(gvr, name)
+	var openAPIUnknown installChange
+	if gvr == crdGVR {
+		openAPIUnknown = openAPIGroupMoved
+	}
+	if gvr == crdGVR && (after == nil || !openAPI) {
+		dropOpenAPI(installGroupOf(name), "")
+	}
 	if after == nil {
 		installFacts.Delete(installFactKey{gvr, name})
-		return allAnswersMoved
+		return allAnswersMoved | openAPIUnknown
 	}
 	moved := allAnswersMoved
+	if !openAPI {
+		moved |= openAPIUnknown
+	}
 	_, asked := Deps().forward.Load(installAnswerDep(gvr, name))
 	if asked {
 		moved &^= typeAnswerMoved
@@ -327,7 +366,7 @@ func installAnswerMoved(gvr schema.GroupVersionResource, name string, before, af
 	if groupAnswerAsked(gvr, name) {
 		moved &^= groupAnswerMoved
 	}
-	if moved == allAnswersMoved {
+	if moved&allAnswersMoved == allAnswersMoved && !openAPI {
 		// Nobody reads the fact of the old state again, and it would hold the old object.
 		installFacts.Delete(installFactKey{gvr, name})
 		return moved
@@ -336,12 +375,21 @@ func installAnswerMoved(gvr schema.GroupVersionResource, name string, before, af
 	if before != nil {
 		var ok bool
 		if old, ok = factOfObject(gvr, name, before); !ok {
-			return allAnswersMoved
+			return allAnswersMoved | openAPIUnknown
 		}
 	}
 	now, ok := factOfObject(gvr, name, after)
 	if !ok {
-		return allAnswersMoved
+		return allAnswersMoved | openAPIUnknown
+	}
+	if openAPI {
+		if versions := openAPIVersionsChanged(old, now); len(versions) > 0 {
+			noteOpenAPIVersions(name, versions)
+			for _, v := range versions {
+				dropOpenAPI(installGroupOf(name), v)
+			}
+			moved |= openAPIMoved
+		}
 	}
 	if !sayTheSame(old, now) {
 		moved |= typeAnswerMoved

@@ -74,10 +74,14 @@ func (d discoveryRead) document() (doc any, state cache.InstallState) {
 // answerDiscovery returns the document call reads, or records that there is none (done).
 // With neither, the request is sent.
 func (r *resolveRun) answerDiscovery(ctx context.Context, apiCall *templates.API, dictMu *sync.Mutex, itemErrs *stageSlots, id string, i int, call httpcall.RequestOptions) (raw []byte, done bool) {
+	if gv, ok := openAPIReadOf(ctx, call); ok {
+		return r.answerOpenAPI(ctx, apiCall, dictMu, itemErrs, id, i, call, gv)
+	}
 	d, ok := discoveryReadOf(ctx, call)
 	if !ok {
 		return nil, false
 	}
+	interrupted := cache.InstallsInterrupted()
 	doc, state := d.document()
 	page := cache.L1KeyFromContext(r.ctx)
 	if state == cache.InstallUnknown {
@@ -85,6 +89,9 @@ func (r *resolveRun) answerDiscovery(ctx context.Context, apiCall *templates.API
 			// What the API server says now is stored. The dependency makes the page read
 			// again once snowplow watches both types and can say it.
 			cache.Deps().RecordDiscovery(r.ctx, page, d.group, d.version != "")
+		} else if renewalMustWait(ctx, interrupted) && r.mayAskFor(ctx, apiCall, call) == askAllowed {
+			r.recordNotKnownNow(ctx, dictMu, itemErrs, id, i, call) // the stored answer stays
+			return nil, true
 		}
 		cache.Global().WatchInstalls(ctx)
 		return nil, false

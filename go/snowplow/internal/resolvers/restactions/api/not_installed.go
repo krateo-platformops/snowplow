@@ -163,8 +163,13 @@ func (r *resolveRun) mayAskFor(ctx context.Context, apiCall *templates.API, call
 // attributes the apiserver authorizes. decided is false when there is no verdict.
 func requesterMayRead(ctx context.Context, call httpcall.RequestOptions) (allowed, decided bool) {
 	gvr, ns, name, ok := cache.ParseAPIServerPathToDep(call.Path)
-	group, isGroup := cache.ParseAPIServerDiscoveryGroup(call.Path) // #1896: no resource
-	if !ok && !isGroup {
+	path := "" // of a document: no resource
+	if group, isGroup := cache.ParseAPIServerDiscoveryGroup(call.Path); isGroup {
+		path = "/apis/" + group // #1896
+	} else if gv, isOpenAPI := cache.ParseAPIServerOpenAPIPath(call.Path); isOpenAPI {
+		path = "/openapi/v3/apis/" + gv.String()
+	}
+	if !ok && path == "" {
 		return false, false
 	}
 	user, err := xcontext.UserInfo(ctx)
@@ -172,8 +177,8 @@ func requesterMayRead(ctx context.Context, call httpcall.RequestOptions) (allowe
 		return false, false
 	}
 	var check rbac.EvaluateOptions
-	if isGroup {
-		check = rbac.NonResourceCheck(user.Username, user.Groups, http.MethodGet, "/apis/"+group)
+	if path != "" {
+		check = rbac.NonResourceCheck(user.Username, user.Groups, http.MethodGet, path)
 	} else if name == "" {
 		_, rawQuery, _ := splitPathQuery(call.Path)
 		check = rbac.CollectionCheck(user.Username, user.Groups, gvr, ns, rawQuery)

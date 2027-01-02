@@ -1549,7 +1549,8 @@ func (r *resolveRun) dispatchOneCall(sc *stageCtx, i int) error {
 	// StatusFailure (ContinueOnError / ErrorKey honoured).
 	//
 	// #1896 — first from what snowplow watches (discovery_answer.go): then the page has a
-	// dependency on it.
+	// dependency on it. So has one that reads a group's OpenAPI document (openapi_answer.go);
+	// the DEBUG line names both discovery-watched.
 	dispatch := "discovery-watched"
 	raw, done := r.answerDiscovery(gctx, apiCall, dictMu, itemErrs, id, i, call)
 	if done {

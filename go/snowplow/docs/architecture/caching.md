@@ -532,6 +532,33 @@ extension API servers are asked with snowplow's own account and stored, as befor
 refreshes them when their types change (#1825). A page stored before both informers have loaded has
 its dependency already, and is refreshed when they have (#1787).
 
+**The OpenAPI document of a group's version.** `/openapi/v3/apis/<group>/<version>` of a group of CRDs
+is built from the watched CRDs too (`cache/openapi_answer.go`), with the API server's own builder
+(`internal/crdopenapi`), for a stage that reads it as JSON and without a query
+(`restactions/api/openapi_answer.go`). It is not fetched: the API server publishes it some time after
+the CRD's event, and neither an ETag nor a condition says that a change is in it. Asked of the API server it
+would go out as the caller, so it is answered only to one whom RBAC allows the path, like `/apis/<group>`. A page that
+read one depends on two coordinates (`openAPIAnswerNS`): `<version>.<group>`, which moves when a write
+of a CRD changes what the builder reads of that version, and `<group>`, for an event that can't say
+which versions it changed (a deletion). A label, a status, a printer column and another version of the
+group move neither. One copy of each document that a page asked for stays in memory, for everybody,
+until a CRD of it changes. What comes from the CRDs is what the cluster has; the shared `io.k8s.*`
+definitions and the query parameters of the paths are those of the Kubernetes version in `go.mod`.
+When a CRD stops serving a version, the schema leaves this document at once, and the API server's own
+when the CRD is deleted or the API server starts again. Read from the API server as the
+caller, at every visit: built-in groups, extension API servers, the index `/openapi/v3`, `?hash=`, other
+forms than JSON, any read before both informers have loaded, and every read in the browser build. A change
+of one CRD builds the document of its whole version anew, at the next read.
+
+**While the watch of CRDs or APIServices is broken**, snowplow can't say what `/apis/<group>` and the
+OpenAPI documents are. A person's read that no stored answer serves is sent as that person. A
+**renewal** of a stored answer (the refresher's, or the one a person's read of a known-stale answer starts)
+sends nothing and fails (`restactions/api/not_known_now.go`): the stored answer stays with its key, is
+retried while a page shows it, and says that it may be old by the rules of `failed_renewal.go`. The watch
+counts as sound again at the confirmation pass after it has listed again (every 30 s), and the next retry
+comes at most a minute later: it brings the page all changes at once. A person's live read
+(`Cache-Control: no-cache`) and a prewarm seed compute the answer from the API server.
+
 The **invalidation rules**, stated by state:
 
 - **`EXISTS` (ADD / UPDATE / a stale DELETE for an object that is back) → dirty-mark only,

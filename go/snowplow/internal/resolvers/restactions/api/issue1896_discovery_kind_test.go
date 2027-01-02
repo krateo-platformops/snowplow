@@ -81,49 +81,7 @@ func TestIssue1896_Kind_TheAPIServersOwnDocuments(t *testing.T) {
 }
 
 func k1896Run(t *testing.T, rc *rest.Config) {
-	t.Setenv("CACHE_ENABLED", "true")
-	t.Setenv("RESOLVED_CACHE_ENABLED", "true")
-	k := &k1896{t: t, host: rc.Host}
-	var err error
-	if k.dyn, err = dynamic.NewForConfig(rc); err != nil {
-		t.Fatal(err)
-	}
-	if k.cs, err = kubernetes.NewForConfig(rc); err != nil {
-		t.Fatal(err)
-	}
-	as := rest.CopyConfig(rc)
-	as.Impersonate = rest.ImpersonationConfig{UserName: "person-1896", Groups: []string{"system:authenticated"}}
-	if k.person, err = rest.HTTPClientFor(as); err != nil {
-		t.Fatal(err)
-	}
-	k.ctx = ownClusterCtx(xcontext.BuildContext(context.Background(), xcontext.WithUserInfo(jwtutil.UserInfo{Username: "person-1896"})))
-	prev := saRESTConfigForDiscoveryFn
-	saRESTConfigForDiscoveryFn = func() (*rest.Config, error) { return rc, nil }
-	resetDiscoveryClientCacheForTest()
-	t.Cleanup(func() { saRESTConfigForDiscoveryFn = prev; resetDiscoveryClientCacheForTest() })
-
-	rw, err := cache.NewResourceWatcher(context.Background(), k.dyn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(rw.Stop)
-	sctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	if err := rw.WaitForCacheSync(sctx, time.Minute); err != nil {
-		t.Fatal(err)
-	}
-	cache.SetGlobal(rw)
-	t.Cleanup(func() { cache.SetGlobal(nil) })
-	rw.EnsureResourceType(k1896CRDs)
-	rw.EnsureResourceType(k1896APIs)
-	k.until("the two informers", func() error {
-		if !rw.IsServable(k1896CRDs) || !rw.IsServable(k1896APIs) {
-			return errors.New("not servable yet")
-		}
-		return nil
-	})
-	t.Cleanup(k.clean)
-	k.clean()
+	k := k1896Start(t, rc)
 
 	k.step("a fresh cluster", nil, []string{k1896Group, k1896Ext, k1896None})
 
@@ -206,6 +164,55 @@ func k1896Run(t *testing.T, rc *rest.Config) {
 	k.rights(false)
 	restore()
 	k.rights(true)
+}
+
+// k1896Start makes snowplow watch the CRDs and the APIServices of the cluster.
+func k1896Start(t *testing.T, rc *rest.Config) *k1896 {
+	t.Helper()
+	t.Setenv("CACHE_ENABLED", "true")
+	t.Setenv("RESOLVED_CACHE_ENABLED", "true")
+	k := &k1896{t: t, host: rc.Host}
+	var err error
+	if k.dyn, err = dynamic.NewForConfig(rc); err != nil {
+		t.Fatal(err)
+	}
+	if k.cs, err = kubernetes.NewForConfig(rc); err != nil {
+		t.Fatal(err)
+	}
+	as := rest.CopyConfig(rc)
+	as.Impersonate = rest.ImpersonationConfig{UserName: "person-1896", Groups: []string{"system:authenticated"}}
+	if k.person, err = rest.HTTPClientFor(as); err != nil {
+		t.Fatal(err)
+	}
+	k.ctx = ownClusterCtx(xcontext.BuildContext(context.Background(), xcontext.WithUserInfo(jwtutil.UserInfo{Username: "person-1896"})))
+	prev := saRESTConfigForDiscoveryFn
+	saRESTConfigForDiscoveryFn = func() (*rest.Config, error) { return rc, nil }
+	resetDiscoveryClientCacheForTest()
+	t.Cleanup(func() { saRESTConfigForDiscoveryFn = prev; resetDiscoveryClientCacheForTest() })
+
+	rw, err := cache.NewResourceWatcher(context.Background(), k.dyn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(rw.Stop)
+	sctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := rw.WaitForCacheSync(sctx, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	cache.SetGlobal(rw)
+	t.Cleanup(func() { cache.SetGlobal(nil) })
+	rw.EnsureResourceType(k1896CRDs)
+	rw.EnsureResourceType(k1896APIs)
+	k.until("the two informers", func() error {
+		if !rw.IsServable(k1896CRDs) || !rw.IsServable(k1896APIs) {
+			return errors.New("not servable yet")
+		}
+		return nil
+	})
+	t.Cleanup(k.clean)
+	k.clean()
+	return k
 }
 
 // ── one comparison ───────────────────────────────────────────────────────────
