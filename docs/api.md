@@ -93,7 +93,7 @@ of its own, that policy decides.
 ### Names
 
 Kubernetes takes no name and no namespace that is `.` or `..`, or that has a `/` or a `%` in it. `/call` (with `/call/read` and
-`/call/dry-run`), `/export`, `/list` and `/rbac` answer such a one with a `400`, to everybody and before anything is read. The
+`/call/dry-run`), `/export`, `/list` and `/rbac` answer such a one with a `400`, before anything is read. The
 message names the parameter and the reason. The `name` in the query of a create (`POST`) isn't checked: it isn't sent, the
 name is in the body. `/refreshes` doesn't refuse such a part.
 

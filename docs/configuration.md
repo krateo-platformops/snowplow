@@ -163,7 +163,8 @@ What a list changes:
 - Every answer has `Vary: Origin`, with or without a list, so a cache in between keeps the answers of different origins
   apart.
 - If a gateway in front of snowplow has a CORS policy of its own, that policy decides: it answers the preflights and can
-  replace snowplow's headers. Give it the same origins.
+  replace snowplow's headers. Give it the same origins, and if a page at another address uses the session cookie, let the
+  gateway allow credentials for them too: only with a list, never with `*`.
 
 ## The CRDs chart
 

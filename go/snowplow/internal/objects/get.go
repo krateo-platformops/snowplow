@@ -85,7 +85,13 @@ func Get(ctx context.Context, ref templatesv1.ObjectReference) (res Result) {
 	// read is refused here with a 400: before the informer, before any
 	// discovery, before any dial.
 	if st := checkReference(ref); st != nil {
-		xcontext.Logger(ctx).Log(ctx, resolveapi.FailureLogLevel(ctx, slog.LevelError, getTarget("objects.reference", ref), strconv.Itoa(st.Code)),
+		// A page's subscription names its parts itself, and one that isn't there is no
+		// failure of snowplow's (informerOnlyMiss): DEBUG, as for any other.
+		level := slog.LevelError
+		if cache.InformerOnlyReadsFromContext(ctx) {
+			level = slog.LevelDebug
+		}
+		xcontext.Logger(ctx).Log(ctx, resolveapi.FailureLogLevel(ctx, level, getTarget("objects.reference", ref), strconv.Itoa(st.Code)),
 			"reference is not an apiserver path",
 			redact.UpstreamStatus(st.Code, string(st.Reason), st.Message)) // #1682, #1688
 		res.Err = st
