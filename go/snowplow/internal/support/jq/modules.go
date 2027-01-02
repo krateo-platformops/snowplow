@@ -101,6 +101,19 @@ func builtinModuleNames(fsys fs.FS, root string) []string {
 	return names
 }
 
+// moduleFault is the error of a module that snowplow holds and cannot use: a
+// built-in one, or an operator's file that is there and cannot be read or
+// parsed. It says what err says.
+type moduleFault struct{ err error }
+
+func (f *moduleFault) Error() string { return f.err.Error() }
+func (f *moduleFault) Unwrap() error { return f.err }
+
+func isModuleFault(err error) bool {
+	var f *moduleFault
+	return errors.As(err, &f)
+}
+
 // layeredModuleLoader resolves a reserved (built-in) name from the embedded
 // set and any other name from the operator directory.
 type layeredModuleLoader struct {
@@ -133,11 +146,11 @@ func (l *layeredModuleLoader) LoadModule(name string) (*gojq.Query, error) {
 func (l *layeredModuleLoader) loadBuiltin(name string) (*gojq.Query, error) {
 	dat, err := fs.ReadFile(l.builtin, path.Join(l.root, name+moduleExt))
 	if err != nil {
-		return nil, fmt.Errorf("built-in module %q: %w", name, err)
+		return nil, &moduleFault{fmt.Errorf("built-in module %q: %w", name, err)}
 	}
 	parsed, err := gojq.Parse(string(dat))
 	if err != nil {
-		return nil, fmt.Errorf("error parsing built-in module %q: %w", name, err)
+		return nil, &moduleFault{fmt.Errorf("error parsing built-in module %q: %w", name, err)}
 	}
 	return parsed, nil
 }
@@ -166,12 +179,18 @@ func (l *layeredModuleLoader) loadCustomSource(name string) (*gojq.Query, *modul
 		return nil, nil, fmt.Errorf("module %q not found", name)
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("custom module %q: unable to read: %w", name, err)
+		unread := fmt.Errorf("custom module %q: unable to read: %w", name, err)
+		// A name that no file can have (too long, a path through a file) fails
+		// here too: that one is the query's, and there is nothing at p.
+		if _, serr := os.Lstat(p); serr == nil || errors.Is(serr, fs.ErrPermission) {
+			return nil, nil, &moduleFault{unread}
+		}
+		return nil, nil, unread
 	}
 	read := &moduleSource{path: p, src: dat}
 	parsed, err := gojq.Parse(string(dat))
 	if err != nil {
-		return nil, read, fmt.Errorf("custom module %q: parse error: %w", name, err)
+		return nil, read, &moduleFault{fmt.Errorf("custom module %q: parse error: %w", name, err)}
 	}
 	return parsed, read, nil
 }
