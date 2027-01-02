@@ -144,6 +144,10 @@ type storeInstance struct {
 	// (primeConfirmAsyncLocked) is answered; nil when none was asked. Guarded by
 	// rw.mu.
 	primed chan struct{}
+
+	// unreadable: a wait for this copy ran out and the live LIST after it failed
+	// (unreadable_note.go). A new copy starts without it.
+	unreadable atomic.Bool
 }
 
 func newStoreInstance(gvr schema.GroupVersionResource, gi informers.GenericInformer, shape instanceShape, stop chan struct{}) *storeInstance {
