@@ -114,7 +114,7 @@ func fillCRDSchema(ctx context.Context, rc *rest.Config, gvr runtimeschema.Group
 	// stored the schema: do not read the CRD again.
 	if v, ok := crdSchemaMemo.Load(gvr); ok {
 		crdSchemaFlightsMu.Unlock()
-		return v.(*apiextensions.CustomResourceValidation), nil // storeCRDSchema stores only non-nil
+		return v.(*keptSchema).crv, nil // storeCRDSchema stores only non-nil
 	}
 	if f := crdSchemaFlights[key]; f != nil {
 		crdSchemaFlightsMu.Unlock()
