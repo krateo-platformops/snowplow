@@ -229,6 +229,8 @@ func TestIssue657_Kind_CrdgenCRDAdmittedAndRulesEnforced(t *testing.T) {
 			return err
 		})
 	})
+
+	t.Run("two-copies", func(t *testing.T) { twoCopiesKind(t, ctx, cfg) })
 }
 
 func waitEstablished(t *testing.T, ctx context.Context, ext *apiextclient.Clientset, name string) {

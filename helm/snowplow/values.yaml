@@ -19,6 +19,13 @@ global:
   # When set, it replaces the per-image `registry` host; repository paths are preserved.
   imageRegistry: ""
 
+# One copy by default. Each copy holds its own answers in its own memory, and pages that use live refresh need a
+# gateway that sends each person always to the same copy: read "Running two copies" in docs/configuration.md first.
+# With more than one copy (replicaCount, or autoscaling.minReplicas with autoscaling on) the chart also renders a
+# PodDisruptionBudget (maxUnavailable: 1) and, unless you set `affinity` yourself, prefers different machines and zones
+# for the copies. Autoscaling that starts from one copy (minReplicas: 1) gets neither: set minReplicas to 2.
+# With one copy it renders neither: a budget for a single copy would add nothing with maxUnavailable: 1, and any
+# stricter one would keep its machine from being drained.
 replicaCount: 1
 
 # Deployment strategy (C5, 1.5.29 prewarm-gated readiness). maxUnavailable:0 +

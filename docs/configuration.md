@@ -71,7 +71,7 @@ A `checksum/configmap` pod annotation rolls the Deployment when the ConfigMap ch
 | `image.registry` / `image.repository` | `ghcr.io` / `krateo-platformops/snowplow` | The app image. `global.imageRegistry` relocates the registry host for mirror/air-gapped installs (repository path preserved). |
 | `image.tag` | `""` (= chart `appVersion`) | Pin only to diverge from the released pairing. |
 | `service.type` / `service.port` | `LoadBalancer` / `8081` | One port serves everything: content, probes, debug. |
-| `replicaCount` | `1` | With `autoscaling.enabled: false` (default). |
+| `replicaCount` | `1` | With `autoscaling.enabled: false` (default). More than one: see [Running two copies](#running-two-copies). |
 | `strategy` | `RollingUpdate`, `maxSurge: 1`, `maxUnavailable: 0` | Zero-gap deploys: the new pod prewarms behind `/readyz` while the old warm pod keeps serving. |
 | `progressDeadlineSeconds` | `1200` | Rollout deadline; must exceed informer sync + prewarm seed at scale. |
 | `terminationGracePeriodSeconds` | `75` | Time the pod has to end. Until everything is sent, snowplow takes up to 55 seconds; with a shorter time the pod can be killed before that, and the audit records that still wait are lost and not counted. |
@@ -165,6 +165,55 @@ What a list changes:
 - If a gateway in front of snowplow has a CORS policy of its own, that policy decides: it answers the preflights and can
   replace snowplow's headers. Give it the same origins, and if a page at another address uses the session cookie, let the
   gateway allow credentials for them too: only with a list, never with `*`.
+
+## Running two copies
+
+The chart starts one copy. Two copies keep the portal working when the machine of one of them is lost. They need a gateway that sends each person always to the same copy.
+
+**Why the gateway has to.** Each copy stores answers in its own memory, and a live stream (`/refreshes`) reports only the changes of the answers that the copy at its other end has stored. The keys of parts that depend on the person also differ between copies. With requests spread at random, a page can miss a change, open its stream again and again, and show something older than before.
+
+**The rule.** With agentgateway it is a session affinity on the token, set on the snowplow Service, so that it covers every route to it:
+
+```yaml
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: snowplow-same-copy
+  namespace: <namespace of snowplow>
+spec:
+  targetRefs:
+    - group: ""
+      kind: Service
+      name: snowplow
+  backend:
+    sessionAffinity:
+      source: request.headers["authorization"]
+    tcp:
+      keepalive:
+        time: 15s
+        interval: 5s
+        retries: 3
+```
+
+- The token is the same for a person's requests and for the stream. After a new token a person can move to the other copy once.
+- `keepalive` lets the gateway notice a copy that stops answering without closing its connections. Without it a live stream to a lost machine can stay open and silent for a long time.
+- A request without a token has no fixed copy.
+- Another gateway needs a rule that does the same. If it can't, run one copy.
+
+**With the Krateo Installer** the Installer makes this rule beside snowplow's route, and refuses more than one copy where it can't make it. Two copies need the Installer version that makes this rule; without it people can see older data again. Without the Installer, apply the rule above yourself before you ask for the second copy.
+
+**Then ask for the copies** with `replicaCount: 2`. With more than one copy (with autoscaling on: `autoscaling.minReplicas`) the chart also renders:
+
+- a PodDisruptionBudget with `maxUnavailable: 1`, so that draining machines doesn't take both copies at once;
+- a preference for different machines and zones (a preferred pod anti-affinity on `kubernetes.io/hostname` and `topology.kubernetes.io/zone`). It is a wish, not a condition: with one machine both copies run on it, and losing it stops both. Nodes without a zone label are still kept apart by machine. If you set `affinity` yourself, yours replaces it, all of it. To make it a condition, set a required pod anti-affinity there; an update then needs a machine more for the new copy.
+
+With one copy the chart renders neither. Autoscaling that starts from one copy (`autoscaling.minReplicas: 1`, the default) gets neither the budget nor the preference, also while it runs several: set `minReplicas` to 2. Each change of the number of copies moves people, so prefer a fixed `replicaCount`.
+
+**What happens when a copy is lost.** The other copy keeps serving its own people. The people of the lost one get failed requests until Kubernetes takes it out of the Service; then their pages reconnect to the other copy and are loaded again, and what only they had opened is computed anew. Each copy must be able to carry everybody. When the new copy is ready, some people move to it, and their pages open the stream again.
+
+**What stays different from one copy, also with the rule.** The rule acts at the gateway: a caller in the cluster that uses the Service directly can get either copy. After a right is taken away or a sign-in ends, one copy can refuse a moment before the other. After a write to a service outside the cluster, only the copy that wrote forgets the responses it kept of that service; the other can still give one to other people, where the read accepts an older response.
+
+**What each copy costs.** Its own memory and CPU, with the full `resources.requests` of one copy, its own watches on the API server, and its own work: each copy prepares and renews the prepared answers by itself. Only what people open is divided between the two. Two copies do not halve the work.
 
 ## The CRDs chart
 
