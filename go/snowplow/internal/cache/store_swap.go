@@ -300,13 +300,23 @@ func (rw *ResourceWatcher) actedRecordLocked(gvr schema.GroupVersionResource, na
 	return r
 }
 
-// wireInstanceLocked attaches the handler adapters (the dep handler, then
-// every matching extension, in registry order) and the instance-aware watch
-// error handler. Called before Run. Callers hold rw.mu.Lock.
+// wireInstanceLocked adds the name index (slotsNamed) and attaches the handler
+// adapters (the dep handler, then every matching extension, in registry order)
+// and the instance-aware watch error handler. Called before Run. Callers hold
+// rw.mu.Lock.
 func (rw *ResourceWatcher) wireInstanceLocked(ctx context.Context, gvr schema.GroupVersionResource, in *storeInstance, path string) {
 	resourceType := gvrResourceTypeString(gvr)
 	owned := in.shape.owned()
 	inf := in.gi.Informer()
+	if err := inf.AddIndexers(clientcache.Indexers{nameIndex: nameIndexFunc}); err != nil {
+		// Reads by name then go through the whole store (slotsNamed).
+		slog.WarnContext(ctx, "cache.store.name_index_not_added",
+			slog.String("subsystem", "cache"),
+			slog.String("resource_type", resourceType),
+			slog.String("path", path),
+			redact.UpstreamErr(err),
+		)
+	}
 	dep := in.adapt(depHandlerName, rw.depEventHandler(gvr), rw.actedRecordLocked(gvr, depHandlerName, owned))
 	if _, regErr := inf.AddEventHandler(dep); regErr != nil {
 		in.forgetListener(dep)

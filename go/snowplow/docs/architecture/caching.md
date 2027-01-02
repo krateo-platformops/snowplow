@@ -106,6 +106,15 @@ Resolvers do not call the apiserver directly; they call:
   (`listFromIndexer`); `modePassthrough` issues a fresh paged apiserver LIST
   (`listPassthrough`) with **no** in-process caching.
 
+A LIST that asks for one name (`fieldSelector=metadata.name=<x>`) is looked up (`indexerPartition`,
+`slotsNamed`): with a namespace in the path it is the one object with that key, without one the objects
+that a second index of every informer, on `metadata.name`, holds for the name. Either way it is one
+read of the store, which touches the objects of that name only. The rest of the selector is then applied as for every
+other list. The index takes memory for every object. On a cluster-wide path,
+`metadata.name` together with `metadata.namespace` is not answered from the informer: the API server
+refuses `metadata.namespace` for kinds without a namespace, and the path does not say which kind it
+is. Put the namespace in the path instead (`/namespaces/<ns>/...`).
+
 The mode split is the L3 half of the toggle invariant: same `GetObject`/`ListObjects` surface,
 two backing implementations chosen once at construction. `NewResourceWatcher` logs
 `"CACHE_ENABLED=false — typed-RBAC + informer cache + L1 ALL disabled"` and sets

@@ -106,7 +106,7 @@ var preRunWiring1146 = map[string]struct {
 		callers: []string{"addResourceTypeLocked", "addResourceTypeMetadataOnlyLocked", "constructCandidateLocked"},
 	},
 	"wireInstanceLocked": {
-		calls:   []string{"AddEventHandler"},
+		calls:   []string{"AddEventHandler", "AddIndexers"},
 		callers: []string{"addResourceTypeLocked", "addResourceTypeMetadataOnlyLocked", "constructCandidateLocked"},
 	},
 	"attachMatchingHandlerExtensions": { // its attacher's AddEventHandler, on the instance being wired

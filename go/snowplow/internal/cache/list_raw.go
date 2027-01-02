@@ -72,8 +72,12 @@ import (
 // mutated once newBytesObject returns). Callers MUST NOT write to them; every
 // caller today only appends them into a fresh envelope buffer.
 //
+// name, when given, is the ONE metadata.name the caller asks for: only objects of
+// that name are read (indexerPartition). The caller still applies its whole
+// selector; passthrough mode ignores name.
+//
 // Safe for concurrent use; takes rw.mu in read mode.
-func (rw *ResourceWatcher) ListRawServable(ctx context.Context, gvr schema.GroupVersionResource, namespace string) ([][]byte, bool) {
+func (rw *ResourceWatcher) ListRawServable(ctx context.Context, gvr schema.GroupVersionResource, namespace string, name ...string) ([][]byte, bool) {
 	if rw == nil {
 		return nil, false
 	}
@@ -95,7 +99,7 @@ func (rw *ResourceWatcher) ListRawServable(ctx context.Context, gvr schema.Group
 	if !rw.assertServeRequiresServableLocked(ctx, gvr, "ListRawServable") {
 		return nil, false
 	}
-	raws, err := rawFromIndexer(gi, namespace)
+	raws, err := rawFromIndexer(gi, namespace, name...)
 	if err != nil {
 		// #624: fail closed, counted — never a shorter list served as true.
 		recordUnrenderableStoreItem(ctx, unrenderableSiteListRaw, gvr, err)
@@ -109,7 +113,8 @@ func (rw *ResourceWatcher) ListRawServable(ctx context.Context, gvr schema.Group
 // rendering, copying or sorting them — index keys only. #710 PR-2a: the
 // content-fill admission gate predicts a cold LIST's envelope size from it
 // before the dispatch builds the envelope. false = unknown (not servable).
-func (rw *ResourceWatcher) PartitionLen(gvr schema.GroupVersionResource, namespace string) (int, bool) {
+// name, when given, counts only the objects of that metadata.name.
+func (rw *ResourceWatcher) PartitionLen(gvr schema.GroupVersionResource, namespace string, name ...string) (int, bool) {
 	if rw == nil || rw.mode == modePassthrough {
 		return 0, false
 	}
@@ -120,6 +125,9 @@ func (rw *ResourceWatcher) PartitionLen(gvr schema.GroupVersionResource, namespa
 		return 0, false
 	}
 	store := gi.Informer().GetIndexer()
+	if len(name) > 0 {
+		return len(slotsNamed(store, namespace, name[0])), true
+	}
 	if namespace == "" {
 		return len(store.ListKeys()), true
 	}
@@ -140,10 +148,10 @@ func (rw *ResourceWatcher) PartitionLen(gvr schema.GroupVersionResource, namespa
 // renders every non-bytes slot THROUGH storeItemToUnstructured. Before #624
 // both silently skipped such a slot, and the typed-RBAC slots were all of
 // them.
-func rawFromIndexer(gi informers.GenericInformer, namespace string) ([][]byte, error) {
+func rawFromIndexer(gi informers.GenericInformer, namespace string, name ...string) ([][]byte, error) {
 	// #579: deterministic (namespace, name) order — a LIST rebuilt from
 	// unchanged data must produce identical bytes. See indexer_order.go.
-	items := indexerPartition(gi, namespace)
+	items := indexerPartition(gi, namespace, name...)
 
 	out := make([][]byte, 0, len(items))
 	for _, it := range items {
