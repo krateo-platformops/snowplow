@@ -19,6 +19,8 @@ package dispatchers
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -81,6 +83,24 @@ func (o *oneWaitEngine) idle(when string) {
 	}
 }
 
+// oneWaitAnswers is the prepared answers of a widget by the group of people they are for.
+// The answer that all share is not among them.
+func oneWaitAnswers(name string, groups []string) map[string]string {
+	out := map[string]string{}
+	for _, k := range h643WidgetKeysFor(name) {
+		e, ok := cache.ResolvedCache().GetNoTouch(k)
+		if !ok || e == nil || e.Inputs == nil || e.Inputs.CacheEntryClass != "widgets" {
+			continue
+		}
+		for _, g := range groups {
+			if slices.Contains(e.Inputs.RepresentativeGroups, g) {
+				out[g] = string(e.RawJSON)
+			}
+		}
+	}
+	return out
+}
+
 func TestOneWaitHeal_ThePagesGetWarmWithoutAVisit(t *testing.T) {
 	t.Setenv("PHASE1_SYNC_PASS_GRACE_SECONDS", "1")
 	t.Setenv("PHASE1_SYNC_QUIESCENCE_SECONDS", "1")
@@ -128,9 +148,9 @@ func TestOneWaitHeal_ThePagesGetWarmWithoutAVisit(t *testing.T) {
 	if !cache.IsPhase1Done() {
 		t.Fatal("SETUP: the start is not over")
 	}
-	const want = 2 // one for each group of people; the shared one depends on the page
-	if warm(root) < want || warm(page) != 0 || warm(plain) != 0 || warm(below) != 0 || b2WalkObs(below) != 0 {
-		t.Fatalf("SETUP: after the start %s must be warm, %s and %s cold, and %s not found yet (walked %d times)", root, page, plain, below, b2WalkObs(below))
+	groups := []string{"h643-g0", "h643-g1"} // the fixture's cohorts
+	if len(oneWaitAnswers(root, groups)) != len(groups) || warm(page) != 0 || warm(plain) != 0 || warm(below) != 0 || b2WalkObs(below) != 0 {
+		t.Fatalf("SETUP: after the start %s must be warm for each group, %s and %s cold, and %s not found yet (walked %d times)", root, page, plain, below, b2WalkObs(below))
 	}
 	if env.rw.IsServable(h643ThingsGVR) {
 		t.Fatal("SETUP: the type was read during the start")
@@ -147,8 +167,19 @@ func TestOneWaitHeal_ThePagesGetWarmWithoutAVisit(t *testing.T) {
 	engine.idle("the type is back")
 
 	for _, name := range []string{page, below, plain} {
-		if got := warm(name); got < want {
-			t.Errorf("RED: %s has %d prepared answers after the type came back, want %d", name, got, want)
+		answers := oneWaitAnswers(name, groups)
+		if len(answers) != len(groups) {
+			t.Errorf("RED: %s has %d prepared answers after the type came back, want one for each of %v", name, len(answers), groups)
+		}
+		if name == below {
+			continue // it does not read the type
+		}
+		for g, body := range answers {
+			for _, thing := range []string{"thing-0", "thing-1"} {
+				if !strings.Contains(body, `"`+thing+`"`) {
+					t.Errorf("RED: the prepared answer of %s for %s does not have %s: %s", name, g, thing, body)
+				}
+			}
 		}
 	}
 	if got := engine.boots.Load() - before; got != 1 {

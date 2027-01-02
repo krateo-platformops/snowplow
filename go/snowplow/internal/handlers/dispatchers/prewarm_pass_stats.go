@@ -76,7 +76,8 @@ type prewarmPassStats struct {
 	// does not read as "planned 0, done 0, complete" by accident of zero values.
 	plannedSet atomic.Bool
 
-	// walked: the pass has walked, to the end of its roots (rePrewarmBootScoped).
+	// walked: the pass has walked, to the end of its roots or until the budget ended and
+	// nothing new was found (rePrewarmBootScoped).
 	walked atomic.Bool
 
 	// The units of this pass that really resolved (a skip never reaches the

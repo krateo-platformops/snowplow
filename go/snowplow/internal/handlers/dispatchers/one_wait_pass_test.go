@@ -84,6 +84,7 @@ type oneWaitWalk struct {
 	walk   *walkCountingLister
 	roots  rootsLister // instead of walk, if not nil
 	seeded map[string]bool
+	cuts   int // walks of cutPass that found something
 }
 
 // newOneWaitWalk has walked once and found widget-A. Now there is a widget-B to find, and a
@@ -133,17 +134,37 @@ func (o *oneWaitWalk) pass(t *testing.T) {
 // noRoots is the navigation roots as long as they can't be read.
 func noRoots(context.Context) ([]navigationRoot, error) { return nil, errors.New("503") }
 
-// cutPass is a pass whose budget ends while it walks. The passes after it can't walk either.
-func (o *oneWaitWalk) cutPass(t *testing.T) {
+// oneWaitCut says where the budget ends the walk: with a root left, or in the last one.
+type oneWaitCut struct {
+	name string
+	left []navigationRoot // never walked: the budget is over
+}
+
+var oneWaitCuts = []oneWaitCut{{"a root is left", []navigationRoot{{}}}, {"in the last root", nil}}
+
+// cutPass is a pass whose budget ends while it walks. The walk finds widget-A, which is known,
+// and, if finds, one more that no walk found before.
+func (o *oneWaitWalk) cutPass(t *testing.T, cut oneWaitCut, finds bool) {
 	t.Helper()
-	budget := prewarmScopeTimeoutFn
+	names := []string{"widget-A"}
+	if finds {
+		o.cuts++
+		names = append(names, "cut-"+itoaLine(o.cuts))
+	}
+	o.walk.setTopology(names...)
+	budget, walks := prewarmScopeTimeoutFn, o.walk.walkCount()
 	prewarmScopeTimeoutFn = func(prewarmScope) time.Duration { return 20 * time.Millisecond }
 	o.roots = func(ctx context.Context) ([]navigationRoot, error) {
+		_, _ = o.walk.lister(ctx) // finds them
 		<-ctx.Done()
-		return []navigationRoot{{}}, nil // never walked: the budget is over
+		return cut.left, nil
 	}
 	o.pass(t)
-	o.roots, prewarmScopeTimeoutFn = noRoots, budget
+	o.roots, prewarmScopeTimeoutFn = nil, budget
+	o.walk.setTopology("widget-A", "widget-B")
+	if n := o.walk.walkCount() - walks; n != 1 {
+		t.Fatalf("RED: the pass that is cut walked %d times, want 1", n)
+	}
 }
 
 // unreadablePass is a pass that can't read the roots. Nor can the passes after it.
@@ -164,19 +185,24 @@ func oneWaitUnfinished(t *testing.T, fail func(*oneWaitWalk, *testing.T)) {
 	t.Run("a boot pass as before", func(t *testing.T) {
 		o := newOneWaitWalk(t, false)
 		fail(o, t)
+		walks := o.walk.walkCount()
+		clear(o.seeded)
 		o.pass(t)
 		before = o.seeded
-		if !before["widget-A"] || o.walk.walkCount() != 1 {
-			t.Fatalf("SETUP: the pass after the failed walk must prepare widget-A without a walk: %v, %d walks", before, o.walk.walkCount())
+		if n := o.walk.walkCount() - walks; !before["widget-A"] || n != 0 {
+			t.Fatalf("SETUP: the pass after the failed walk must prepare widget-A without a walk: %v, %d walks", before, n)
 		}
 	})
 	t.Run("a type that came back", func(t *testing.T) {
 		o := newOneWaitWalk(t, true)
 		for round := 1; round <= 3; round++ {
 			fail(o, t)
-			pauses := o.e.queue.NumRequeues(boot)
+			pauses, walks := o.e.queue.NumRequeues(boot), o.walk.walkCount()
 			clear(o.seeded)
 			o.pass(t)
+			if n := o.walk.walkCount() - walks; n != 0 {
+				t.Fatalf("RED: failed walk %d: the next pass walks, before it prepares what is known", round)
+			}
 			for name := range before {
 				if !o.seeded[name] {
 					t.Fatalf("RED: failed walk %d: the next pass prepared %v, and before it was %v", round, o.seeded, before)
@@ -187,26 +213,60 @@ func oneWaitUnfinished(t *testing.T, fail func(*oneWaitWalk, *testing.T)) {
 			}
 		}
 		o.roots = nil
+		walks := o.walk.walkCount()
 		o.pass(t)
-		if n := o.walk.walkCount(); n != 2 || !o.seeded["widget-B"] {
-			t.Fatalf("RED: the walk can be done: %d walks, prepared %v, want 2 and widget-B", n, o.seeded)
+		if n := o.walk.walkCount() - walks; n != 1 || !o.seeded["widget-B"] {
+			t.Fatalf("RED: the walk can be done: %d walks, prepared %v, want 1 and widget-B", n, o.seeded)
 		}
-		if n := o.e.queue.NumRequeues(boot); n != 0 {
-			t.Fatalf("RED: the walk is done, and the pass is queued again (%d)", n)
-		}
-		time.Sleep(200 * time.Millisecond) // longer than any pause so far
-		if n := o.e.queue.Len(); n != 0 {
-			t.Fatalf("RED: the walk is done, and %d passes wait", n)
-		}
+		o.noneFollows(t, "the walk is done")
 	})
+}
+
+// noneFollows: no pass is left behind.
+func (o *oneWaitWalk) noneFollows(t *testing.T, when string) {
+	t.Helper()
+	if n := o.e.queue.NumRequeues(prewarmScope{kind: scopeKindBoot}); n != 0 {
+		t.Fatalf("RED: %s, and the pass is queued again (%d)", when, n)
+	}
+	time.Sleep(200 * time.Millisecond) // longer than the pauses here
+	if n := o.e.queue.Len(); n != 0 {
+		t.Fatalf("RED: %s, and %d passes wait", when, n)
+	}
 }
 
 func TestOneWaitPass_RootsThatCannotBeRead(t *testing.T) {
 	oneWaitUnfinished(t, (*oneWaitWalk).unreadablePass)
 }
 
+// A walk that is cut is done again as long as it finds something new.
 func TestOneWaitPass_ABudgetThatEndsInTheWalk(t *testing.T) {
-	oneWaitUnfinished(t, (*oneWaitWalk).cutPass)
+	for _, cut := range oneWaitCuts {
+		t.Run(cut.name, func(t *testing.T) {
+			oneWaitUnfinished(t, func(o *oneWaitWalk, t *testing.T) { o.cutPass(t, cut, true) })
+		})
+	}
+}
+
+// A walk that is cut and finds nothing new would be cut at the same place again: what is
+// known is prepared, and no pass is left behind.
+func TestOneWaitPass_ACutWalkThatFindsNothingNew(t *testing.T) {
+	engineLatchTestMu.Lock()
+	defer engineLatchTestMu.Unlock()
+	for _, cut := range oneWaitCuts {
+		t.Run(cut.name, func(t *testing.T) {
+			o := newOneWaitWalk(t, true)
+			o.cutPass(t, cut, true) // finds cut-1, so there is another walk
+			o.pass(t)
+			o.cutPass(t, cut, false)
+			walks := o.walk.walkCount()
+			clear(o.seeded)
+			o.pass(t)
+			if n := o.walk.walkCount() - walks; n != 0 || !o.seeded["widget-A"] || !o.seeded["cut-1"] {
+				t.Fatalf("RED: the pass after it: %d walks, prepared %v, want none, and widget-A and cut-1", n, o.seeded)
+			}
+			o.noneFollows(t, "the cut walk found nothing new")
+		})
+	}
 }
 
 // Nothing is known yet: every pass walks, as at any start.

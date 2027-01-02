@@ -263,6 +263,9 @@ type navWidgetHarvester struct {
 	// each FIRST harvest of a distinct widget so NavOrder captures the walk's
 	// first-nav priority sequence (roots in config.json order, depth-first).
 	navSeq int
+	// widgetsAdded counts the entries ever added. It never goes down, unlike len(entries)
+	// (forgetCoordinate).
+	widgetsAdded int
 	// #42 FIX-F seam — zero-based current config-root index. BeginRoot()
 	// increments it as the walk advances to the next root (roots resolve
 	// sequentially — phase1WarmupWith). curRoot starts at -1 so the first
@@ -604,6 +607,7 @@ func (h *navWidgetHarvester) harvestNavWidget(w *unstructured.Unstructured, gvr 
 	if rootIdx < 0 {
 		rootIdx = 0
 	}
+	h.widgetsAdded++
 	h.entries[key] = navWidgetEntry{
 		GVR:        gvr,
 		Namespace:  w.GetNamespace(),
@@ -612,6 +616,17 @@ func (h *navWidgetHarvester) harvestNavWidget(w *unstructured.Unstructured, gvr 
 		NavOrder:   seq,
 		RootIndex:  rootIdx,
 	}
+}
+
+// widgetsFound is how many widgets were new when a walk reached them, in all walks
+// together. Nil-safe.
+func (h *navWidgetHarvester) widgetsFound() int {
+	if h == nil {
+		return 0
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.widgetsAdded
 }
 
 // harvestRESTActionChild records a declared child whose /call path the

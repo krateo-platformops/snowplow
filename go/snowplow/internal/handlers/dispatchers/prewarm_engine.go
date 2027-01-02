@@ -910,11 +910,13 @@ func (e *prewarmEngine) processScope(ctx context.Context, s prewarmScope) {
 }
 
 // settleOwedWalk is the end of a pass that took walkAgain, and reports whether the walk is
-// still to be done. A walk that was not finished (the roots could not be read, or the
-// budget ended) stays owed, but the next pass prepares what is known already, as it does
-// after any cut pass: unreadable roots or a walk that never fits must not keep the known
-// pages cold. The pass after that one walks. Each of them is queued with the backoff, which
-// grows until the walk is done. Without anything known the next pass walks (bootShouldWalk).
+// still to be done. It is if the roots could not be read, or if the budget ended the walk
+// after it had found something new. The next pass prepares what is known already, as it does
+// after any cut pass: the known pages must not stay cold meanwhile. The pass after that one
+// walks. Each of them is queued with the backoff, which grows until no walk is owed. A walk
+// that the budget ended and that found nothing new is not owed any more: the next pass
+// prepares what is known, and that is the end. So a walk that never fits is not repeated for
+// ever. Without anything known the next pass walks (bootShouldWalk).
 func (e *prewarmEngine) settleOwedWalk(walked bool, err error) (left bool) {
 	if walked {
 		return false
