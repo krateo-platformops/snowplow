@@ -11,6 +11,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -452,8 +454,8 @@ func TestListSameDecision_ForAWidget(t *testing.T) {
 	}
 }
 
-// A renewal never reads the informer a second time: when it comes back during the read, the
-// apiserver's list is decided by the same right.
+// A renewal asks the informer once and then lists at the apiserver. Here the informer comes
+// back while that LIST is under way: the list is decided by the same right.
 func TestListSameDecision_ARenewalWhileTheInformerReturns(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -467,20 +469,36 @@ func TestListSameDecision_ARenewalWhileTheInformerReturns(t *testing.T) {
 			cr := lsdRA(lsdInX, "", false)
 			w := newLSDWorld(t, lsdReturns, cr, s425Group, c.grant)
 			rw := cache.Global()
+			apiserver, err := url.Parse(w.saURL)
+			if err != nil {
+				t.Fatalf("SETUP: %v", err)
+			}
+			var asked atomic.Int64 // LISTs of the type that reached the apiserver
+			front := httptest.NewServer(http.HandlerFunc(func(rec http.ResponseWriter, req *http.Request) {
+				if req.URL.Path == lsdInX {
+					asked.Add(1)
+					rw.MarkWatchRecovered(s425CMs)
+				}
+				httputil.NewSingleHostReverseProxy(apiserver).ServeHTTP(rec, req)
+			}))
+			t.Cleanup(front.Close)
+			w.saURL = front.URL
 			seedCtx, _ := s425Seed(t, seedTarget{Groups: []string{s425Group}}, cr, w.saURL)
 			w.wentAs(t)
 			key := s425Key(t, seedCtx)
 			e, ok := cache.ResolvedCache().Get(key)
-			if !ok || e.Inputs == nil {
-				t.Fatal("SETUP: nothing is stored to renew")
+			if !ok || e.Inputs == nil || !e.SeededAtBoot {
+				t.Fatal("SETUP: no answer of the seed is stored to renew")
 			}
 			for _, k := range cache.ResolvedCache().KeysForTest() {
 				if k != key {
 					cache.ResolvedCache().DeleteForTest(k) // the kept whole list would answer
 				}
 			}
-			before := w.count(lsdNotThere)
 			rw.FireWatchError(s425CMs)
+			if rw.IsServable(s425CMs) {
+				t.Fatal("SETUP: the type must not be servable when the renewal begins")
+			}
 			restore := setResolveOnceForTest(func(ctx context.Context, in cache.ResolvedKeyInputs) ([]byte, error) {
 				return resolveRestActionForRefresh(cache.WithBackgroundResolve(ctx),
 					objects.Result{GVR: h1RAGVR, Unstructured: cr.DeepCopy()}, in, s425AuthnNS)
@@ -491,11 +509,14 @@ func TestListSameDecision_ARenewalWhileTheInformerReturns(t *testing.T) {
 				&endpoints.Endpoint{ServerURL: w.saURL, Token: tok}, &rest.Config{Host: w.saURL, BearerToken: tok}); err != nil {
 				t.Fatalf("SETUP: the renewal: %v", err)
 			}
-			if w.count(lsdNotThere) == before || !rw.IsServable(s425CMs) {
-				t.Fatalf("SETUP: the informer did not return during the renewal: %s", w.story())
+			if n := asked.Load(); n != 1 || !rw.IsServable(s425CMs) {
+				t.Fatalf("SETUP: the informer did not return during the renewal's LIST: %d LISTs, servable=%v", n, rw.IsServable(s425CMs))
 			}
 			if e, ok = cache.ResolvedCache().Get(key); !ok {
 				t.Fatal("RED: the renewal left nothing stored")
+			}
+			if e.SeededAtBoot {
+				t.Fatal("SETUP: the stored answer is still the one of the seed")
 			}
 			if got := lsdLook(e.RawJSON); got != c.want {
 				t.Fatalf("RED: renewed %+v, want %+v: %s", got, c.want, s425Trunc(e.RawJSON))
