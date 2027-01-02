@@ -145,7 +145,7 @@ func TestS1013_ExactlyOneServerSpanPerRequest(t *testing.T) {
 		{"GET", "/api-info/names?apiVersion=v1", "", "GET /api-info/names"},
 		{"GET", "/capabilities", "", "GET /capabilities"},
 		{"POST", "/jq", `{}`, "POST /jq"},
-		{"GET", "/swagger/index.html", "", "GET /swagger/"},
+		{"GET", "/swagger/doc.json", "", "GET /swagger/"},
 		{"GET", "/no-such-route", "", "GET"},
 		{"GET", "/health", "", ""},
 		{"GET", "/readyz", "", ""},

@@ -34,7 +34,6 @@ import (
 	"github.com/krateo-platformops/plumbing/kubeutil"
 	"github.com/krateo-platformops/plumbing/server/use"
 	"github.com/krateo-platformops/plumbing/server/use/cors"
-	_ "github.com/krateo-platformops/snowplow/docs"
 	"github.com/krateo-platformops/snowplow/internal/authn"
 	"github.com/krateo-platformops/snowplow/internal/cache"
 	"github.com/krateo-platformops/snowplow/internal/clientgolog"
